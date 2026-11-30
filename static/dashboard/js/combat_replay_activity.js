@@ -6,6 +6,7 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
     const selected = new Set(players.filter(p => query.has('casters') ? shared.has(p.guid) : p.role === 'tank').map(p => p.id));
     const mutedBosses = new Set((query.get('bossOff') || '').split(',').filter(Boolean));
     const bossWindows = data.boss_windows || [];
+    const bossesByPull = new Map(bossWindows.map(w => [w.id,w]));
     let currentWindow = null, bosses = [];
     let damagePlayers = query.has('casters') ? selected : new Set(players.map(p => p.id));
     document.querySelector('.activity-picker').open = !query.has('casters') || !selected.size;
@@ -106,9 +107,9 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
         return label;
     }
     for (const p of players) byId('activity-players').append(makeChoice(p));
-    function syncBosses(t) {
-        const candidate = bossWindows[upper(bossWindows,t)-1];
-        const next = candidate && t <= candidate.end ? candidate : null;
+    function syncBosses(t, activePull) {
+        const candidate = picked ? bossesByPull.get(picked.id) : bossWindows[upper(bossWindows,t)-1];
+        const next = candidate && !(activePull?.id > 0) && (picked || t <= candidate.end) ? candidate : null;
         if (next === currentWindow) return false;
         currentWindow = next;
         for (const b of bosses) {
@@ -261,8 +262,9 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
         update(time, chunk, playing) {
             const now = performance.now();
             const t = Math.floor(time);
-            const pull = picked || (usePull ? currentPull(t) : null);
-            const bossesChanged = syncBosses(t);
+            const activePull = currentPull(t);
+            const pull = picked || (usePull ? activePull : null);
+            const bossesChanged = syncBosses(t,activePull);
             if (pull !== rosterPull || bossesChanged) {
                 rosterPull = pull;
                 waveActors = pull ? new Set(pull.actors) : null;

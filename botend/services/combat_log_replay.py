@@ -1,5 +1,7 @@
 """按战斗行号隔离俯视回放，坐标和事件共用开战毫秒时钟。"""
 
+import json
+
 from botend.services.combat_replay_state import health_thresholds, party_aura_counts, read_subject
 from botend.services.combat_log_facts import DAMAGE, HEAL
 from botend.services.combat_replay_maps import attach_floor_assets
@@ -57,6 +59,17 @@ def _events(db, report, fight, start, end, *, query="", kind="", page=None):
         sql += " LIMIT ? OFFSET ?"
         params.extend([EVENT_PAGE_SIZE + 1, page * EVENT_PAGE_SIZE])
     return [dict(r, url=evidence_url(report, r["line"])) for r in db.execute(sql, params)]
+
+
+def _player_coordinates(db, players, lines, origin, start, end, facing, *, latest=False):
+    order = "DESC" if latest else "ASC"
+    return db.execute(f"""
+        SELECT s.actor,s.ms-?,s.map,s.x,s.y,s.hp,s.maximum,{facing}
+        FROM json_each(?) p JOIN sample s ON s.line=(
+            SELECT line FROM sample WHERE actor=p.value AND line BETWEEN ? AND ?
+            AND ms BETWEEN ? AND ? AND map IS NOT NULL AND x IS NOT NULL AND y IS NOT NULL
+            ORDER BY ms {order},line {order} LIMIT 1
+        )""", (origin, json.dumps(sorted(players)), *lines, start, end))
 
 
 def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", subject=None, threshold=None, threshold_page=0, party_auras=False, casts_only=False):
@@ -125,6 +138,19 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
                     ORDER BY h.ms,h.line""", (origin, *lines, lo, hi)
                 )]
             payload = dict(points=points, events=events, vitals=vitals)
+            if lo > origin:
+                players = activity.player_ids(db, report, fight)
+                payload["player_positions"] = [tuple(r) for r in _player_coordinates(
+                    db, players, lines, origin, origin, lo-1, facing, latest=True
+                )]
+                if report.summary.get("state_revision"):
+                    previous = db.execute("""
+                        SELECT h.actor,h.ms-?,h.hp,h.maximum
+                        FROM json_each(?) p JOIN replay_hp h ON h.line=(
+                            SELECT line FROM replay_hp WHERE actor=p.value AND line BETWEEN ? AND ?
+                            AND ms BETWEEN ? AND ? ORDER BY ms DESC,line DESC LIMIT 1
+                        )""", (origin, json.dumps(sorted(players)), *lines, origin, lo-1))
+                    payload["vitals"] = [tuple(r) for r in previous] + vitals
             payload["activity"] = activity.read_chunk(db, fight, start, min(end, start+CHUNK_MS-1),
                                                       activity.boss_groups(db, report, fight))
             if party_auras and report.summary.get("state_revision"):
@@ -148,19 +174,23 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
                 fight.update(dungeon_name=parent["name"], level_label=level_label(parent["level"]))
         attach_floor_assets(maps, int(instance_id) if instance_id and str(instance_id).isdigit() else None)
         axis = "keystone" if fight["kind"] == "钥匙" else "boss"
-        extra_hp = "UNION SELECT actor FROM replay_hp WHERE line BETWEEN ? AND ?" if report.summary.get("state_revision") else ""
+        players = activity.player_ids(db, report, fight)
         actors = [dict(r) for r in db.execute(
-            f"""WITH participants AS (
-                SELECT src id FROM fact WHERE {axis}=? UNION SELECT dst FROM fact WHERE {axis}=?
-                UNION SELECT credited FROM fact WHERE {axis}=? AND credited IS NOT NULL
-            ), subjects AS (
-                SELECT actor FROM sample WHERE line BETWEEN ? AND ?
-                UNION SELECT p.id FROM participants p JOIN actor a ON a.id=p.id WHERE a.family IN ('Player','Creature','Vehicle','Pet')
-                {extra_hp}
-            ) SELECT a.id,a.name,a.family,a.guid FROM actor a JOIN subjects s ON s.actor=a.id
+            f"""WITH subjects AS (
+                SELECT src id FROM fact WHERE {axis}=? AND line BETWEEN ? AND ?
+                UNION SELECT dst FROM fact WHERE {axis}=? AND line BETWEEN ? AND ?
+                UNION SELECT actor FROM sample WHERE line BETWEEN ? AND ?
+            ) SELECT a.id,a.name,a.family,a.guid FROM actor a
+            WHERE (a.family IN ('Creature','Vehicle','Pet') AND a.id IN (SELECT id FROM subjects))
+            OR a.id IN (SELECT value FROM json_each(?))
             ORDER BY a.family='Player' DESC,a.name,a.id""",
-            (fight_id, fight_id, fight_id, *lines, *(lines if extra_hp else ()))
+            (fight_id, *lines, fight_id, *lines, *lines, json.dumps(sorted(players)))
         )]
+        fields = ("t", "map", "x", "y", "hp", "max", "facing")
+        facing = "s.facing" if report.summary.get("position_revision", 0) >= 2 else "NULL"
+        anchors = {r[0]: dict(zip(fields, tuple(r)[1:])) for r in _player_coordinates(
+            db, players, lines, origin, origin, end, facing
+        )}
         specs = {s["spec_id"]: s for s in specialization_catalog()}
         for actor in actors:
             if actor["family"] != "Player":
@@ -179,12 +209,13 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
             """SELECT f.ms-? t,f.dst actor,a.name,f.line FROM fact f JOIN actor a ON a.id=f.dst
             WHERE f.line BETWEEN ? AND ? AND f.kind='UNIT_DIED' AND a.family='Player'
             AND f.ms BETWEEN ? AND ? ORDER BY f.ms,f.line""", (origin,*lines,origin,end)
-        )]
+        ) if r["actor"] in players]
         bosses = activity.boss_groups(db, report, fight)
-        pulls = activity.pulls(db, fight, end)
+        pulls = activity.pulls(db, fight, end, players)
         scopes = pulls if fight["kind"] == "钥匙" else [dict(id=-fight_id,t=0,end=duration)]
-        boss_windows = [dict(t=p["t"], end=p["end"], actors=bosses[p["id"]]) for p in scopes if p["id"] in bosses]
-        return fight, dict(duration=duration, maps=maps, actors=actors, deaths=deaths, boss_windows=boss_windows,
+        boss_windows = [dict(id=p["id"], t=p["t"], end=p["end"], actors=bosses[p["id"]]) for p in scopes if p["id"] in bosses]
+        return fight, dict(duration=duration, maps=maps, actors=actors, player_anchors=anchors,
+                           deaths=deaths, boss_windows=boss_windows,
                            damage_buckets=activity.checkpoints(db, fight, end, report.summary.get("replay_damage_revision")),
                            pulls=pulls, cast_window=activity.CAST_WINDOW_MS,
                            cast_icons=activity.cast_icons(db, fight, bosses),

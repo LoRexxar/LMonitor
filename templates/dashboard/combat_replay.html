@@ -1,7 +1,7 @@
 {% extends 'dashboard/combat_base.html' %}{% load static %}
 {% block title %}{{ fight.name }} · 战斗回放{% endblock %}
 {% block assets %}
-<link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}?v=event-timeline"><link rel="stylesheet" href="{% static 'dashboard/css/combat_replay.css' %}?v=wide-map"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2"><script defer src="{% static 'dashboard/js/combat_replay_state.js' %}"></script><script defer src="{% static 'dashboard/js/combat_replay_cast_axis.js' %}?v=follow-input"></script><script defer src="{% static 'dashboard/js/combat_replay_activity.js' %}?v=wave-roster"></script><script defer src="{% static 'dashboard/js/combat_replay.js' %}?v=map-timeline"></script>
+<link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}?v=event-timeline"><link rel="stylesheet" href="{% static 'dashboard/css/combat_replay.css' %}?v=unit-legend"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2"><script defer src="{% static 'dashboard/js/combat_replay_state.js' %}"></script><script defer src="{% static 'dashboard/js/combat_replay_cast_axis.js' %}?v=follow-input"></script><script defer src="{% static 'dashboard/js/combat_replay_activity.js' %}?v=boss-waves"></script><script defer src="{% static 'dashboard/js/combat_replay.js' %}?v=unit-legend"></script>
 {% endblock %}
 {% block trail %}{% url 'combat_report' report.pk as report_directory %}<i class="crumb-separator" aria-hidden="true"></i><a href="{{ directory_url|default:report_directory }}">{{ report.filename }}</a><i class="crumb-separator" aria-hidden="true"></i><a href="{{ analysis_url }}">单场分析</a><i class="crumb-separator" aria-hidden="true"></i><span aria-current="page">战斗回放</span>{% endblock %}
 {% block content %}
@@ -25,8 +25,15 @@
 <p id="meter-empty">等待读取此时段。</p>
 <div class="meter-total"><span id="meter-total-label">所选合计</span><strong id="meter-value">—</strong></div>
 <small id="damage-note" hidden>≥ 表示已知伤害下限</small></div>
-</section></div>
-<div class="map-caption"><span id="map-reading"></span><button type="button" id="retry-map" hidden>重新加载底图</button><span><i class="player-dot"></i>玩家　<i class="npc-dot"></i>非玩家单位</span></div>
+</section>
+<section id="unit-legend" class="unit-legend" aria-labelledby="unit-legend-title">
+<header><h2 id="unit-legend-title">当前单位</h2><button type="button" id="unit-legend-reset" hidden>全部显示</button>
+<button type="button" id="unit-legend-toggle" aria-controls="unit-legend-list" aria-expanded="true" aria-label="收起当前单位"><i class="disclosure-mark" aria-hidden="true"></i></button></header>
+<div id="unit-legend-list" role="group" aria-labelledby="unit-legend-title"></div>
+</section>
+<div id="arena-tooltip" class="arena-tooltip" role="tooltip" hidden><strong id="arena-tooltip-name"></strong><div id="arena-tooltip-role"></div><div id="arena-tooltip-health"></div></div>
+</div>
+<div class="map-caption"><span id="map-reading"></span><button type="button" id="retry-map" hidden>重新加载底图</button></div>
 <div class="transport">{% if replay.deaths %}<div id="death-strip" aria-label="死亡时间标记"></div>{% endif %}<label class="scrub"><span id="scrub-time" aria-hidden="true" hidden></span><span class="sr-only">回放时间</span><span id="loop-band" aria-hidden="true" hidden></span><input aria-label="回放时间" type="range" id="clock" min="0" max="{{ replay.duration }}" step="1" value="0"></label>
 <div class="play-row"><button id="play" type="button">播放</button><button data-skip="-5000" aria-label="后退 5 秒">−5 秒</button><button data-skip="5000" aria-label="前进 5 秒">+5 秒</button><output id="time"></output><button type="button" id="loop-toggle" aria-pressed="false">循环前后 5 秒</button><label>速度 <select id="speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label><a id="moment">此刻链接</a><a class="mobile-replay-jump" href="#replay-activity">查看施法序列</a></div><div id="loop-editor" hidden><p id="loop-window"></p>
 <label>起点 <input type="range" id="loop-start" min="0" max="{{ replay.duration }}" step="1"></label>

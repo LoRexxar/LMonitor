@@ -36,9 +36,6 @@
     justify-content: space-between; padding-block: 7px; font-size: 12px;
     color: var(--secondary); background: var(--subtle); border-bottom: 1px solid var(--grid);
 }
-.player-dot, .npc-dot { width: 10px; height: 10px; display: inline-block; background: #38bdf8; border: 1.5px solid #fff; }
-.player-dot { border-radius: 50%; }
-.npc-dot { transform: rotate(45deg); background: #f59e0b; }
 
 .scrub, .scrub input { display: block; width: 100%; }
 .scrub { position: relative; margin-bottom: 8px; }
@@ -289,6 +286,45 @@
 
 /* Frosted Floating Damage Meter */
 .replay-stage { position: relative; }
+.arena-tooltip, .unit-legend {
+    position: absolute; border: 1px solid var(--line); border-radius: var(--radius-md);
+    background: var(--surface-elevated); color: var(--ink); font-size: 12px;
+}
+.arena-tooltip {
+    z-index: 2; box-sizing: border-box; max-width: min(230px, calc(100% - 12px));
+    padding: 7px 10px; pointer-events: none; overflow-wrap: anywhere;
+    box-shadow: var(--shadow-md); line-height: 1.5;
+}
+.arena-tooltip > div { color: var(--secondary); font-variant-numeric: tabular-nums; }
+#arena.has-unit-hover { cursor: pointer; }
+.unit-legend { left: 8px; bottom: 40px; width: min(172px, calc(38% - 24px)); }
+.unit-legend header { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; padding: 3px 5px; }
+.unit-legend h2 { margin: 0 auto 0 0; font-size: 12px; font-weight: 680; }
+.unit-legend header button { min-height: 24px; padding: 1px 4px; font-size: 11px; white-space: nowrap; }
+#unit-legend-toggle { width: 24px; }
+#unit-legend-list {
+    display: grid; max-height: min(148px, 20vh); overflow-y: auto;
+    overscroll-behavior: contain; scrollbar-width: thin;
+}
+#unit-legend-list button {
+    display: flex; align-items: center; gap: 5px; min-height: 26px; padding: 3px 6px;
+    border: 0; border-top: 1px solid var(--grid); border-radius: 0; background: transparent;
+    color: var(--ink); text-align: left;
+}
+#unit-legend-list button:hover, #unit-legend-list button:focus-visible { background: var(--subtle); }
+#unit-legend-list button[aria-pressed="false"] { color: var(--muted); text-decoration: line-through; }
+#unit-legend-list button[aria-pressed="false"] .legend-marker { opacity: .5; }
+.legend-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.legend-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.legend-marker {
+    display: grid; place-items: center; flex: none; width: 14px; height: 14px; overflow: hidden;
+    border: 1px solid #12202d; border-radius: 50%; background: var(--marker); color: #12202d;
+    font-size: 8px; font-weight: 700;
+}
+.legend-marker img { width: 100%; height: 100%; object-fit: cover; }
+.legend-marker.is-npc { width: 10px; height: 10px; margin-inline: 2px; border-radius: 0; transform: rotate(45deg); }
+.arena-tooltip[hidden], #unit-legend-list[hidden], .unit-legend [hidden],
+:is(.no-map, .focus-state) :is(.unit-legend, .arena-tooltip) { display: none; }
 .damage-meter {
     --meter-row: 26px; margin: 0; padding: 0; position: absolute; right: 10px; bottom: 10px;
     width: min(260px, 62%); box-sizing: border-box; overflow: hidden;

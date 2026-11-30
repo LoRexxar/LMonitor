@@ -79,6 +79,9 @@
         tabs[0].focus({preventScroll:true});
     });
     const actors = new Map(data.actors.map(a => [a.id,a]));
+    const playerAnchors = new Map(Object.entries(data.player_anchors).map(([id,p]) => [Number(id),p]));
+    const anchorTracks = new Map([...playerAnchors.keys()].map(id => [id,[]]));
+    const bossIds = new Set(data.boss_windows.flatMap(window => window.actors));
     const maps = new Map(data.maps.map(m => [m.id,m]));
     const cache = new Map(), requests = new Map();
     const deaths = new Map();
@@ -90,6 +93,12 @@
     let prefetch = -1, loop = null;
     let scrubPointer = null, scrubTarget = null, scrubFrame = 0, lastScrub = 0;
     let hits = [], camera = null, eventKey = '', drag = null;
+    let pointer = null, hoveredId = null;
+    const stage = canvas.closest('.replay-stage');
+    const tooltip = $('arena-tooltip'), tooltipName = $('arena-tooltip-name');
+    const tooltipRole = $('arena-tooltip-role'), tooltipHealth = $('arena-tooltip-health');
+    const legendList = $('unit-legend-list'), legendToggle = $('unit-legend-toggle'), legendReset = $('unit-legend-reset');
+    const legendRows = new Map(), hiddenUnits = new Map();
     let customZoom = null;
     const layers = {};
     const layerControls = [...document.querySelectorAll('[data-layer]')];
@@ -166,17 +175,23 @@
             if (response.redirected) throw Error('登录状态已失效，请重新登录后刷新回放。');
             if (!response.ok) throw Error(response.status === 409 ? '索引已更新，请刷新页面。' : '读取回放失败，可重试此时段。');
             const payload = await response.json();
-            const tracks = new Map();
-            for (const [id,t,map,x,y,hp,max,facing] of payload.points) {
+            const tracks = new Map([...playerAnchors.keys()].map(id => [id,[]]));
+            for (const [id,t,map,x,y,hp,max,facing] of [...(payload.player_positions || []), ...payload.points]) {
+                if (!actors.has(id) || x == null || y == null || !maps.has(map)) continue;
                 if (!tracks.has(id)) tracks.set(id,[]);
                 tracks.get(id).push({t,map,x,y,hp,max,facing});
+            }
+            const health = new Map();
+            for (const [id,t,hp,max] of payload.vitals) {
+                if (!health.has(id)) health.set(id,[]);
+                health.get(id).push({t,hp,max});
             }
             const partyAuras = payload.party_auras ? new Map() : null;
             for (const [id,t,buffs,debuffs] of payload.party_auras || []) {
                 if (!partyAuras.has(id)) partyAuras.set(id,[]);
                 partyAuras.get(id).push({t,buffs,debuffs});
             }
-            const value = {activity:activity.prepare(n,payload.activity),tracks,events:payload.events,vitals:payload.vitals || [],partyAuras};
+            const value = {activity:activity.prepare(n,payload.activity),tracks,health,events:payload.events,vitals:payload.vitals,partyAuras};
             if (controller.signal.aborted) return value;
             cache.set(n,value);
             while (cache.size > 4) cache.delete(cache.keys().next().value);
@@ -279,29 +294,39 @@
         if (current) schedule();
         else if (!$('retry').hidden) switchChunk(wanted);
     }
-    // 对同一单位按时间二分，只在连续、同图且距离合理的两个实测点之间插值。
-    function at(id, track) {
-        let lo = 0, hi = track.length;
+    function upperTime(rows) {
+        let lo = 0, hi = rows.length;
         while (lo < hi) {
             const mid = (lo + hi) >>> 1;
-            if (track[mid].t <= time) lo = mid + 1;
+            if (rows[mid].t <= time) lo = mid + 1;
             else hi = mid;
         }
-        const p = track[lo-1], q = track[lo];
-        if (!p || time-p.t > data.gap) return null;
-        const death = (deaths.get(id) || []).find(t => t >= p.t && (!q || t <= q.t));
-        const dead = p.hp === 0 || (death != null && death <= time);
-        let x = p.x, y = p.y;
-        const interpolate = q && q.map === p.map && q.t - p.t <= data.gap && death == null &&
-            Math.hypot(q.x-p.x,q.y-p.y) <= Math.max(12, (q.t-p.t)*0.016);
-        if (interpolate) {
-            const f = (time-p.t)/(q.t-p.t);
-            x += (q.x-p.x)*f;
-            y += (q.y-p.y)*f;
-        }
-        const quality = time === p.t ? '采样' : interpolate ? '插值' : '上次采样';
-        return {id, ...p, x,y, dead, quality, track, index:lo-1,
-            alpha:interpolate ? 1 : 1 - 0.65 * (time-p.t)/data.gap};
+        return lo;
+    }
+    // 只在连续、同图且距离合理的两个实测点之间插值。
+    function at(id, track) {
+        const index = upperTime(track)-1;
+        const anchor = playerAnchors.get(id);
+        const p = track[index] || anchor, q = track[index+1];
+        if (!p) return null;
+        const age = time-p.t;
+        if (!anchor && age > data.gap) return null;
+        const unitDeaths = deaths.get(id) || [];
+        const death = unitDeaths.findLast(t => t <= time);
+        const vitals = current?.health.get(id) || [];
+        const health = vitals[upperTime(vitals)-1];
+        const observed = health && (age < 0 || health.t >= p.t) ? health : p;
+        const dead = (observed.t <= time && observed.hp === 0) ||
+            (death != null && (observed.t > time || death >= observed.t));
+        const interpolate = age >= 0 && !dead && q && q.t > p.t && q.map === p.map &&
+            q.t-p.t <= data.gap && !unitDeaths.some(t => t >= p.t && t <= q.t) &&
+            Math.hypot(q.x-p.x,q.y-p.y) <= Math.max(12,(q.t-p.t)*0.016);
+        const f = interpolate ? age/(q.t-p.t) : 0;
+        const x = interpolate ? p.x+(q.x-p.x)*f : p.x;
+        const y = interpolate ? p.y+(q.y-p.y)*f : p.y;
+        const quality = age < 0 ? '初始位置' : age === 0 ? '采样' : interpolate ? '插值' : '上次采样';
+        const alpha = age < 0 ? .82 : interpolate ? 1 : 1-(anchor ? .22 : .65)*Math.min(age/data.gap,1);
+        return {id, ...p, x,y, hp:dead ? 0 : observed.hp, max:observed.max, dead, quality, alpha, track, index};
     }
     function mapFor(points, selected) {
         if (floorSelect.value) return maps.get(Number(floorSelect.value));
@@ -601,6 +626,119 @@
         seek(t) { stop(); seek(t); },
         retry() { draw(); }
     });
+    function unitKey(actor) {
+        return actor.family === 'Player' ? 'player:'+actor.id : 'npc:'+actor.name;
+    }
+    function markerColor(actor) {
+        if (actor.family === 'Player') return actor.color || '#66c8e0';
+        if (bossIds.has(actor.id)) return '#ef7b83';
+        return actor.family === 'Pet' ? '#a89bd8' : '#e8a75d';
+    }
+    function updateLegend(points) {
+        const groups = new Map();
+        for (const {id} of points) {
+            const actor = actors.get(id), key = unitKey(actor);
+            if (!groups.has(key)) groups.set(key,{actor,count:0});
+            groups.get(key).count++;
+        }
+        for (const [key, actor] of hiddenUnits) {
+            if (!groups.has(key)) groups.set(key,{actor,count:0});
+        }
+        for (const [key, row] of legendRows) {
+            if (groups.has(key)) continue;
+            row.button.remove();
+            legendRows.delete(key);
+        }
+        let index = 0;
+        for (const [key, {actor,count}] of groups) {
+            const player = actor.family === 'Player';
+            if (!legendRows.has(key)) {
+                const button = document.createElement('button');
+                const icon = document.createElement('span'), name = document.createElement('span');
+                const quantity = document.createElement('span');
+                button.type = 'button';
+                icon.className = player ? 'legend-marker' : 'legend-marker is-npc';
+                icon.setAttribute('aria-hidden','true');
+                name.className = 'legend-name';
+                name.textContent = button.title = actor.name;
+                quantity.className = 'legend-count';
+                button.append(icon,name,quantity);
+                button.onclick = () => {
+                    if (!hiddenUnits.delete(key)) hiddenUnits.set(key,actor);
+                    draw();
+                };
+                legendRows.set(key,{button,icon,quantity});
+            }
+            const {button,icon,quantity} = legendRows.get(key);
+            const color = markerColor(actor);
+            if (icon.style.getPropertyValue('--marker') !== color) icon.style.setProperty('--marker',color);
+            const image = player ? specImage(actor) : null;
+            if (image && !icon.firstElementChild) icon.replaceChildren(image.cloneNode());
+            if (player && !image && !icon.textContent) icon.textContent = actor.id;
+            const label = player ? '' : '×'+count;
+            if (quantity.textContent !== label) quantity.textContent = label;
+            const visible = String(!hiddenUnits.has(key));
+            if (button.getAttribute('aria-pressed') !== visible) button.setAttribute('aria-pressed',visible);
+            if (legendList.children[index] !== button) legendList.insertBefore(button,legendList.children[index] || null);
+            index++;
+        }
+        legendReset.hidden = !hiddenUnits.size;
+    }
+    legendToggle.onclick = () => {
+        const open = legendList.hidden;
+        legendList.hidden = !open;
+        legendToggle.setAttribute('aria-expanded',String(open));
+        legendToggle.setAttribute('aria-label',open ? '收起当前单位' : '展开当前单位');
+    };
+    legendReset.onclick = () => {
+        hiddenUnits.clear();
+        legendToggle.focus();
+        draw();
+    };
+
+    function hitAt(clientX,clientY) {
+        const rect = canvas.getBoundingClientRect();
+        let nearest = null, distance = 14;
+        for (const hit of hits) {
+            const d = Math.hypot(clientX-rect.left-hit.x,clientY-rect.top-hit.y);
+            if (d < distance || (d === distance && (!nearest ||
+                (hit.actor.family === 'Player' && nearest.actor.family !== 'Player')))) {
+                nearest = hit;
+                distance = d;
+            }
+        }
+        return nearest;
+    }
+    function syncHover() {
+        const hit = pointer && !drag ? hitAt(pointer.x,pointer.y) : null;
+        hoveredId = hit?.actor.id ?? null;
+        canvas.classList.toggle('has-unit-hover',!!hit);
+        tooltip.hidden = !hit;
+        if (!hit) return null;
+        const {actor,point} = hit;
+        const role = actor.family === 'Player' ? (actor.spec || actor.class_label || '玩家') :
+            bossIds.has(actor.id) ? '首领' : actor.family === 'Pet' ? '宠物' : '怪物';
+        const status = role+' · '+(point.dead ? '阵亡' : '存活');
+        const health = Number.isFinite(point.hp) && point.max > 0 ?
+            point.hp.toLocaleString('zh-CN')+' / '+point.max.toLocaleString('zh-CN')+
+                '（'+Math.round(point.hp*100/point.max)+'%）' : '';
+        if (tooltipName.textContent !== actor.name) tooltipName.textContent = actor.name;
+        if (tooltipRole.textContent !== status) tooltipRole.textContent = status;
+        if (tooltipHealth.textContent !== health) tooltipHealth.textContent = health;
+        const rect = stage.getBoundingClientRect();
+        const x = pointer.x-rect.left, y = pointer.y-rect.top, pad = 6, offset = 14;
+        const width = tooltip.offsetWidth, height = tooltip.offsetHeight;
+        const left = x+offset+width > rect.width-pad ? x-offset-width : x+offset;
+        const top = y+offset+height > rect.height-pad ? y-offset-height : y+offset;
+        tooltip.style.left = Math.max(pad,Math.min(left,rect.width-width-pad))+'px';
+        tooltip.style.top = Math.max(pad,Math.min(top,rect.height-height-pad))+'px';
+        return hit;
+    }
+    function clearHover() {
+        pointer = null;
+        if (hoveredId != null) draw();
+    }
+
     function draw() {
         const w = canvas.clientWidth, h = canvas.clientHeight;
         const dpr = Math.min(window.devicePixelRatio || 1,2);
@@ -615,6 +753,7 @@
         activity.update(time, current?.activity, playing);
         states.update(time, selectedId, compareId, current, playing);
         if (data.maps.length && w && h) drawMap(w,h,dpr,selectedId,compareId);
+        else { pointer = null; syncHover(); }
         const clockTime = scrubTarget ?? time;
         clock.value=Math.floor(clockTime);
         $('time').textContent=(playing ? format(clockTime) : precise(clockTime))+' / '+format(data.duration);
@@ -630,7 +769,7 @@
         ctx.setTransform(dpr,0,0,dpr,0,0);
         ctx.fillStyle = '#16202c'; ctx.fillRect(0,0,w,h);
         const points = [];
-        for (const [id, track] of current?.tracks || []) {
+        for (const [id, track] of current?.tracks || anchorTracks) {
             const p = at(id,track);
             if (p) points.push(p);
         }
@@ -638,7 +777,8 @@
         const selected = points.find(p => p.id === selectedId);
         const partner = points.find(p => p.id === compareId);
         const sameFloor = selected && partner && selected.map === partner.map;
-        const measured = sameFloor && selected.quality !== '上次采样' && partner.quality !== '上次采样';
+        const estimated = [selected,partner].filter(p => p && (p.quality === '初始位置' || p.quality === '上次采样'));
+        const measured = sameFloor && !estimated.length;
         const distance = measured ? Math.hypot(selected.x-partner.x,selected.y-partner.y) : null;
         const floorName = id => maps.get(id)?.terrain?.name || '地图 '+id;
         const pairReading = $('pair-reading');
@@ -649,7 +789,7 @@
                 const missing = [!selected && actors.get(selectedId).name, !partner && actors.get(compareId).name].filter(Boolean);
                 reading = missing.join('、')+' 此刻缺少位置采样';
             } else if (!sameFloor) reading = '分处两层 · A 在'+floorName(selected.map)+'，B 在'+floorName(partner.map);
-            else if (!measured) reading = '同层 · '+[selected,partner].filter(p => p.quality === '上次采样').map(p => actors.get(p.id).name).join('、')+' 仅有上次位置';
+            else if (!measured) reading = '同层 · '+estimated.map(p => actors.get(p.id).name+' '+p.quality).join('、');
             else reading = '平面间距 '+distance.toFixed(1)+' 码 · '+(selected.quality === '插值' || partner.quality === '插值' ? '插值估算' : '同步采样');
             if (pairReading.textContent !== reading) pairReading.textContent = reading;
         }
@@ -707,7 +847,10 @@
         ctx.fillRect(14,h-11,spacing,2);
         hits = [];
         const labels = [];
-        const shown = points.filter(p => p.map === map.id && ($('npcs').checked || actors.get(p.id).family === 'Player' || p.id === selectedId));
+        const showNpcs = $('npcs').checked;
+        const candidates = points.filter(p => p.map === map.id && (showNpcs || actors.get(p.id).family === 'Player' || p.id === selectedId));
+        updateLegend(candidates);
+        const shown = candidates.filter(p => !hiddenUnits.has(unitKey(actors.get(p.id))));
         if ($('effects').checked && current) {
             const positions = new Map(shown.map(p => [p.id,p]));
             for (const event of current.events) {
@@ -729,7 +872,7 @@
             }
             ctx.globalAlpha = 1;
         }
-        if (measured && selected.map === map.id) {
+        if (measured && selected.map === map.id && [selected,partner].every(p => !hiddenUnits.has(unitKey(actors.get(p.id))))) {
             ctx.save();
             ctx.strokeStyle='#ade2f5';ctx.lineWidth=2;ctx.setLineDash([4,4]);
             ctx.beginPath();ctx.moveTo(px(selected.y),py(selected.x));ctx.lineTo(px(partner.y),py(partner.x));ctx.stroke();
@@ -760,7 +903,7 @@
                 ctx.strokeStyle=accent;ctx.lineWidth=2;ctx.stroke();
             }
             ctx.globalAlpha=p.alpha;
-            ctx.fillStyle = p.dead ? '#a4a7ac' : isPlayer ? (a.color || '#66c8e0') : a.family==='Pet' ? '#a89bd8' : '#e8a75d';
+            ctx.fillStyle = markerColor(a);
             ctx.strokeStyle=chosen ? accent : '#12202d';ctx.lineWidth=chosen?3:1.5;
             const icon = isPlayer ? specImage(a) : null;
             const radius = isPlayer ? 10 : 7;
@@ -814,7 +957,13 @@
                 ctx.lineWidth=3;ctx.strokeStyle='#16202c';ctx.strokeText(name,labelX,labelY);
                 ctx.fillStyle=chosen ? accent : '#f4f6f8';ctx.fillText(name,labelX,labelY);labels.push({x:labelX,end:room,y:labelY});
             }
-            ctx.globalAlpha=1;hits.push({id:p.id,x,y});
+            ctx.globalAlpha=1;hits.push({point:p, actor:a, x,y});
+        }
+        const hover = syncHover();
+        if (hover) {
+            const {x,y,actor} = hover;
+            ctx.beginPath();ctx.arc(x,y,actor.family === 'Player' ? 15 : 13,0,Math.PI*2);
+            ctx.lineWidth = 2;ctx.strokeStyle = 'rgba(228,244,255,.75)';ctx.stroke();
         }
         if (!hits.length) {
             ctx.textAlign='center';ctx.fillStyle='#bdc9d4';
@@ -1006,9 +1155,18 @@
     canvas.onpointerdown=e => {
         if (e.button!==0 || !camera || drag) return;
         drag={id:e.pointerId,x:e.clientX,y:e.clientY,camera,moved:false};canvas.setPointerCapture(e.pointerId);
+        clearHover();
     };
+    canvas.onpointerleave = clearHover;
     canvas.onpointermove=e => {
-        if (drag?.id !== e.pointerId) return;
+        if (!drag) {
+            const previousHover = hoveredId;
+            pointer = e.pointerType === 'touch' ? null : {x:e.clientX,y:e.clientY};
+            syncHover();
+            if (hoveredId !== previousHover) draw();
+            return;
+        }
+        if (drag.id !== e.pointerId) return;
         const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
         if (!drag.moved && Math.hypot(dx,dy)<5) return;
         drag.moved=true;
@@ -1017,12 +1175,9 @@
     };
     canvas.onpointerup=e => {
         if (drag?.id !== e.pointerId) return;
-        if (!drag.moved) {
-            const rect=canvas.getBoundingClientRect();
-            const near=hits.map(p=>({...p,d:Math.hypot(e.clientX-rect.left-p.x,e.clientY-rect.top-p.y)})).filter(p=>p.d<=14).sort((a,b)=>a.d-b.d);
-            if (near.length) {actorSelect.value=String(near[0].id);pan=null;draw();}
-        }
+        const hit = !drag.moved && hitAt(e.clientX,e.clientY);
         drag=null;
+        if (hit) {actorSelect.value=String(hit.actor.id);pan=null;draw();}
     };
     canvas.onpointercancel=canvas.onlostpointercapture=e => {if (drag?.id === e.pointerId) drag=null;};
     $('focus-players').onclick=$('reset-view').onclick=canvas.ondblclick=() => {setZoomPreset('battle');draw();};
@@ -1034,7 +1189,7 @@
         draw();
     }
     asideToggle.onclick = () => setAside(aside.hidden);
-    const stage = canvas.parentElement, meter = stage.querySelector('.damage-meter');
+    const meter = stage.querySelector('.damage-meter');
     const meterHead = meter.querySelector('.meter-head');
     let meterPosition = null, meterDrag = null;
     function placeMeter(x,y) {

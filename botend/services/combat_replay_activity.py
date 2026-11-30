@@ -16,7 +16,7 @@ from django.db.models import Q
 from botend.journal_models import JournalEncounter, JournalState
 from botend.models import MythicDungeonAbility, MythicDungeonEnemy, MythicDungeonSpell, WowSpellSnapshot, WowTalentNodeMetadata
 from botend.services import combat_log_localization as localization
-from botend.services.combat_log_facts import DAMAGE, pull_catalog
+from botend.services.combat_log_facts import DAMAGE, HEAL, pull_catalog
 from botend.services.site_image_assets import published_image_url
 from botend.services.wow_skill_report_metadata import _tooltip_icon
 from botend.templatetags.wow_tags import named_icon_source, wow_icon_oss_url
@@ -36,17 +36,42 @@ def _scope(fight):
     return f"f.{axis}=? AND f.line BETWEEN ? AND ?", (fight["id"], fight["start_line"], fight["end_line"])
 
 
+def player_ids(db, report, fight):
+    def collect():
+        from botend.services.combat_log_visuals import CAST_KINDS, participants
+
+        roster = participants(db, report, fight, active_only=True)
+        scope, params = _scope(fight)
+        kinds = sorted(DAMAGE | HEAL | set(CAST_KINDS))
+        markers = ",".join("?" for _ in kinds)
+        return {row[0] for row in db.execute(f"""
+            SELECT a.id FROM json_each(?) r JOIN actor a ON a.guid=r.value
+            UNION
+            SELECT a.id FROM fact f JOIN actor a ON a.id=f.credited
+            WHERE {scope} AND f.credited!=f.src AND a.family='Player'
+            AND f.kind IN ({markers})""", (json.dumps(list(roster)), *params, *kinds))}
+
+    return localization.cached(report, f"replay-players:{fight['id']}", collect)
+
+
+def _pull_key(fight):
+    return str(-fight["id"]) if fight["kind"] == "首领" else _PULL
+
+
 def boss_groups(db, report, fight):
     """按实际参战单位识别首领，负编号对应首领战，正编号对应大秘境波次。"""
+    if fight["kind"] not in ("钥匙", "首领"):
+        return {}
+
     def resolve():
         scope, params = _scope(fight)
         members = list(db.execute(f"""
             WITH scoped AS (
-                SELECT {_PULL} pull,f.src,f.dst
+                SELECT {_pull_key(fight)} pull,f.src,f.dst
                 FROM fact f WHERE {scope}
             ), units AS (
-                SELECT pull,src id FROM scoped WHERE pull!=0
-                UNION SELECT pull,dst FROM scoped WHERE pull!=0
+                SELECT pull,src id FROM scoped WHERE pull<0
+                UNION SELECT pull,dst FROM scoped WHERE pull<0
             )
             SELECT u.pull,a.id,a.guid,a.name,raw.name original FROM units u
             JOIN actor a ON a.id=u.id JOIN main.actor raw ON raw.id=a.id
@@ -80,14 +105,14 @@ def boss_groups(db, report, fight):
             ):
                 result[pull].append(row["id"])
         return dict(result)
-    return localization.cached(report, f"boss-groups:{fight['id']}", resolve)
+    return localization.cached(report, f"boss-groups-v2:{fight['id']}", resolve)
 
 
 def _cast_spell_query(fight, bosses, joins=""):
     scope, params = _scope(fight)
     actors = "s.family='Player'"
     if bosses:
-        actors += f""" OR ({_PULL},f.src) IN (
+        actors += f""" OR ({_pull_key(fight)},f.src) IN (
             SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)
         )"""
         params = (*params,json.dumps([(pull,actor) for pull,group in bosses.items() for actor in group]))
@@ -330,16 +355,17 @@ def checkpoints(db, fight, end, revision):
     return [tuple(row) for row in rows]
 
 
-def pulls(db, fight, end):
+def pulls(db, fight, end, players):
+    scope, params = _scope(fight)
     result = []
     for pull in pull_catalog(db, dict(fight, end_ms=end)):
         actors = [row[0] for row in db.execute(
-            """SELECT DISTINCT a.id FROM fact f
+            f"""SELECT DISTINCT a.id FROM fact f
             JOIN actor a ON a.id IN (f.src,f.dst,f.credited) AND a.family='Player'
-            WHERE f.keystone=? AND f.ms BETWEEN ? AND ? AND f.line BETWEEN ? AND ?
+            WHERE {scope} AND f.ms BETWEEN ? AND ? AND f.line BETWEEN ? AND ?
             ORDER BY a.id""",
-            (fight["id"], pull["start_ms"], pull["end_ms"], pull["first_line"], pull["last_line"]),
-        )]
+            (*params, pull["start_ms"], pull["end_ms"], pull["first_line"], pull["last_line"]),
+        ) if row[0] in players]
         summary = {key: pull[key] for key in ("id", "t", "end", "label", "caption")}
         summary["actors"] = actors
         result.append(summary)

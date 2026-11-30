@@ -990,12 +990,20 @@ class CombatWorkbenchTests(TestCase):
     def test_replay_reports_pull_players_and_filters_recent_events(self):
         rows = replay_wave_fixture().splitlines(keepends=True)
         rows.insert(3, '9/1/2026 18:00:02.000+8  SPELL_CAST_SUCCESS,Player-3,"丙",0,0,Creature-1,"首领",0,0,99,"技能",4\r\n'.encode())
+        snapshot = b"9/1/2026 18:00:04.500+8  COMBATANT_INFO,Player-4,0,63,[]\r\n"
+        passive = rows[7].replace(b"18:00:07.000", b"18:00:07.500")
+        passive = passive.replace('Player-1,"甲"'.encode(), 'Player-5,"路人"'.encode()).replace(b"Player-1", b"Player-5")
+        rows.insert(8, passive)
+        rows.insert(5, snapshot)
+        teammate = '9/1/2026 18:00:20.000+8  SPELL_CAST_SUCCESS,Creature-1,"首领",0,0,Player-4,"丁",0,0,22,"读条",4\r\n'
+        rows.insert(-1, teammate.encode())
         report = self.ingest(self.owner, 2, b"".join(rows))
         url = reverse("combat_replay", args=[report.pk, 1])
         replay = self.client.get(url).context["replay"]
-        names = {a["id"]: a["name"] for a in replay["actors"]}
-        self.assertIn("丙", names.values())
-        self.assertEqual([[names[a] for a in p["actors"]] for p in replay["pulls"]], [["甲"], ["甲"], ["乙"]])
+        players = {a["id"]: a["guid"] for a in replay["actors"] if a["family"] == "Player"}
+        self.assertEqual(set(players.values()), {"Player-1", "Player-2", "Player-3", "Player-4"})
+        self.assertEqual([[players[a] for a in p["actors"]] for p in replay["pulls"]],
+                         [["Player-1"], ["Player-1"], ["Player-2"]])
         for kind, expected in [
             ("HEAL", [(7000, "治疗")]),
             ("DEBUFF", [(8000, "光环"), (10000, "光环")]),
@@ -1022,8 +1030,8 @@ class CombatWorkbenchTests(TestCase):
         first,second = [next(p["id"] for p in data["actors"] if tag in p["guid"])
                         for tag in ("999111","999222")]
         windows = data["boss_windows"]
-        self.assertEqual([(w["t"],w["end"],set(w["actors"])) for w in windows],
-                         [(1000,1000,{first}),(3000,14000,{first,second}),(15000,15000,{first})])
+        self.assertEqual([(w["id"],w["t"],w["end"],set(w["actors"])) for w in windows],
+                         [(-2,3000,14000,{first,second})])
         for fid in (1,2):
             scoped = reverse("combat_replay",args=[report.pk,fid])
             casts = self.client.get(scoped,{"track":"casts","chunk":0}).json()["casts"]
@@ -1177,8 +1185,11 @@ class CombatWorkbenchTests(TestCase):
         page = self.client.get(url)
         self.assertEqual([m["id"] for m in page.context["replay"]["maps"]], [2201, 2202])
         actor = next(a["id"] for a in page.context["replay"]["actors"] if a["family"] == "Player")
+        self.assertEqual(page.context["replay"]["player_anchors"][actor]["t"], 6000)
         first = self.client.get(url, {"chunk": 0}).json()["points"]
-        second = self.client.get(url, {"chunk": 1}).json()["points"]
+        next_chunk = self.client.get(url, {"chunk": 1}).json()
+        self.assertEqual(next_chunk["player_positions"][0][:2], [actor,7000])
+        second = next_chunk["points"]
         for point in [p for p in first if p[1] >= 28000]:
             self.assertEqual(point[0], actor)
             self.assertIn(point, second)
@@ -1355,7 +1366,8 @@ class CombatWorkbenchTests(TestCase):
         def health(second, value):
             return (rows[6].replace(b":07.", f":{second:02}.".encode()).replace(b",700,1000,", f",{value},1000,".encode())
                     .replace(b",2201,", b",0,"))
-        report = self.ingest(self.owner, 2, b"".join([rows[0], rows[1], rows[3], health(5,900),
+        snapshot = b"9/1/2026 18:00:04.500+8  COMBATANT_INFO,Player-1,0,63,[]\r\n"
+        report = self.ingest(self.owner, 2, b"".join([rows[0], rows[1], rows[3], snapshot, health(5,900),
             health(6,350),health(7,150),health(8,850),health(9,200),health(14,180),rows[14],rows[-1]]))
         url = reverse("combat_replay", args=[report.pk, 2])
         manifest = self.client.get(url).context["replay"]
@@ -2197,6 +2209,85 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 self.assertFalse(errors)
             finally:
                 browser.close()
+
+    def test_replay_map_unit_legend_hover_and_trash_lanes(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(self.settings(COMBAT_LOG_ROOT=root/"hot", COMBAT_LOG_COLD_ROOT=root/"cold"))
+        user = get_user_model().objects.create_user(username="地图图例验收")
+        rows = fixture().replace('Creature-1,"首领"'.encode(), 'Creature-1,"团本首领"'.encode()).splitlines(keepends=True)
+        guard = rows[2].replace(b"18:00:02.000", b"18:00:07.500").replace(
+            'Creature-1,"团本首领"'.encode(), 'Creature-2,"卫士"'.encode()
+        ).replace(b",4,Creature-1,", b",4,Creature-2,")
+        rows[7:7] = [guard, guard.replace(b"Creature-2", b"Creature-3").replace(b",101.0,55.0,", b",103.0,57.0,")]
+        rows[-1] = rows[-1].replace(b"18:00:30", b"18:00:45").replace(b"29000", b"44000")
+        raw = b"".join(rows)
+        report = archive.create(user, "地图图例.txt", len(raw))
+        archive.put_part(user, report.pk, 0, raw)
+        with patch.object(archive, "launch", side_effect=archive.collect):
+            archive.enqueue(user, report.pk)
+        self.client.force_login(user)
+        url = reverse("combat_replay", args=[report.pk, 1])
+        pulls = self.client.get(url).context["replay"]["pulls"]
+
+        with sync_playwright() as pw, pw.chromium.launch(channel="msedge") as browser:
+            page = browser.new_page(viewport={"width":1440,"height":1000})
+            page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(self.live_server_url) else route.abort())
+            page.context.add_cookies([{"url":self.live_server_url, "name":"sessionid",
+                                       "value":self.client.cookies["sessionid"].value}])
+            page.add_init_script("""{
+                const arc = CanvasRenderingContext2D.prototype.arc;
+                CanvasRenderingContext2D.prototype.arc = function(x,y,r,...rest) {
+                    if (this.canvas.id === 'arena' && r === 10) this.canvas.playerPoint = {x,y};
+                    return arc.call(this,x,y,r,...rest);
+                };
+            }""")
+            page.goto(self.live_server_url + url + "?t=0&background=grid")
+            canvas = page.locator("#arena")
+            reading = page.locator("#map-reading")
+            tooltip = page.locator("#arena-tooltip")
+            player = page.locator("#unit-legend").get_by_role("button", name="甲", exact=True)
+            expect(reading).to_contain_text("视野内 1 个单位")
+            point = canvas.evaluate("c => c.playerPoint")
+            canvas.hover(position=point)
+            expect(tooltip).to_contain_text("甲")
+            expect(tooltip).to_contain_text("70%")
+            player.click()
+            expect(reading).to_contain_text("视野内 0 个单位")
+            canvas.hover(position=point)
+            expect(tooltip).to_be_hidden()
+            player.click()
+            expect(reading).to_contain_text("视野内 1 个单位")
+
+            clock = page.locator("#clock")
+            clock.fill("8500")
+            guards = page.locator("#unit-legend").get_by_role("button", name="卫士 ×2")
+            expect(guards).to_be_visible()
+            expect(reading).to_contain_text("视野内 3 个单位")
+            guards.click()
+            expect(reading).to_contain_text("视野内 1 个单位")
+            page.locator("#unit-legend-reset").click()
+            expect(reading).to_contain_text("视野内 3 个单位")
+
+            lane = page.locator(".cast-player").filter(has_text="团本首领")
+            expect(lane).to_have_count(1)
+            wave = page.locator("#replay-wave")
+            wave.select_option(str(pulls[0]["id"]))
+            expect(lane).to_have_count(0)
+            expect(page.locator("#activity-bosses label")).to_have_count(0)
+            wave.select_option(str(pulls[1]["id"]))
+            expect(lane).to_have_count(1)
+            clock.fill(str(pulls[0]["t"]))
+            expect(lane).to_have_count(0)
+            wave.select_option("all")
+
+            with page.expect_response(lambda response: "chunk=1" in response.url and "track=" not in response.url):
+                clock.fill("36000")
+            expect(page.locator("#load-state")).to_have_text("")
+            expect(reading).to_contain_text("视野内 1 个单位")
+            canvas.hover(position=canvas.evaluate("c => c.playerPoint"))
+            expect(tooltip).to_contain_text("阵亡")
 
     def test_wait_page_handles_gateway_failure_offline_and_deadline(self):
         from playwright.sync_api import expect, sync_playwright
