@@ -1,14 +1,45 @@
-.combat-wait .source-heading {align-items:baseline}
-.wait-scope {color:var(--secondary);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.combat-wait .wait-panel {padding:0; margin:0; background:var(--surface); border:1px solid var(--line); border-radius:10px; overflow:hidden}
-.wait-content {display:flex; align-items:flex-start; gap:16px; padding:clamp(20px,4vw,38px)}
-.wait-icon {width:42px; height:42px; padding:9px; flex:none; color:var(--action-ink); background:var(--action-tint); border-radius:9px}
-.wait-panel h2 {font-size:clamp(17px,2vw,22px); line-height:1.45; margin:0; overflow-wrap:anywhere}
-.wait-panel p {margin:5px 0 0; color:var(--secondary); font-variant-numeric:tabular-nums}
-.wait-track {height:3px; background:var(--grid); overflow:hidden}
-.wait-panel[data-state=loading] .wait-track::after {display:block; content:''; height:100%; width:30%; background:var(--action-fill); animation:wait-travel 2.4s ease-in-out infinite alternate}
-@keyframes wait-travel {to {transform:translateX(234%)}}
-@media (prefers-reduced-motion:reduce) {.wait-panel[data-state=loading] .wait-track::after {animation:none}}
-.wait-actions {display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:14px clamp(20px,4vw,38px); background:var(--subtle)}
-.wait-panel [hidden] {display:none!important}
-.wait-panel[data-state=error] .wait-icon {color:var(--accent); background:var(--accent-bg)}
+main.combat-wait {
+    width: min(620px, calc(100% - 32px)); margin-inline: auto;
+    padding: clamp(28px, 8vh, 92px) 0 44px;
+}
+main.combat-wait .wait-panel {
+    --wait-padding: clamp(18px, 4vw, 36px);
+    margin: 0; padding: 0; overflow: hidden; background: var(--surface);
+    border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-md);
+}
+.wait-content { display: flex; align-items: start; gap: clamp(12px, 3vw, 20px); padding: var(--wait-padding); }
+.wait-copy { min-width: 0; flex: 1; }
+.wait-copy h1 { margin: 0; font-size: var(--title-size); line-height: 1.25; }
+.wait-copy p { margin: 6px 0 0; }
+.wait-scope { color: var(--secondary); font-size: .88rem; }
+.wait-copy .wait-stage { margin-top: 14px; font-size: 1rem; font-weight: 650; line-height: 1.5; }
+.wait-symbol {
+    display: grid; place-items: center; position: relative; flex: none;
+    width: clamp(40px, 9vw, 54px); aspect-ratio: 1; border-radius: var(--radius-md);
+    color: var(--action-ink); background: var(--action-tint);
+}
+.wait-icon { width: 50%; height: 50%; }
+.wait-panel[data-state="loading"] .wait-symbol { animation: wait-breathe 2.8s ease-in-out infinite; }
+@keyframes wait-breathe { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--action-fill) 14%, transparent); } }
+.wait-copy .combat-wait-time { display: flex; margin-top: 10px; align-items: center; flex-wrap: wrap; gap: 6px 10px; color: var(--secondary); font-size: 12px; }
+[data-elapsed]:not(:empty) { font-variant-numeric: tabular-nums; }
+.combat-wait-time [data-elapsed]:not(:empty) { padding: 3px 8px; border: 1px solid var(--grid); border-radius: 999px; background: var(--subtle); }
+.wait-copy [data-connection] { color: var(--secondary); font-size: 12px; }
+.wait-track { display: none; height: 4px; overflow: hidden; background: var(--action-tint); }
+.wait-panel[data-state="loading"] .wait-track { display: block; }
+.wait-track::after {
+    display: block; content: ''; width: 44%; height: 100%;
+    background: linear-gradient(90deg, transparent, var(--action-fill), transparent);
+    animation: wait-travel 2.4s ease-in-out infinite;
+}
+@keyframes wait-travel { from { transform: translateX(-100%); } to { transform: translateX(228%); } }
+.wait-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 8px; padding: 14px var(--wait-padding); border-top: 1px solid var(--grid); background: var(--subtle); }
+.wait-panel [hidden] { display: none !important; }
+.combat-wait .wait-panel[data-state="error"] { border-color: var(--danger-border); }
+.wait-panel[data-state="error"] :is(.wait-symbol,.wait-actions) { background: var(--danger-bg); }
+.wait-panel[data-state="error"] :is(.wait-symbol,.wait-stage) { color: var(--danger); }
+.wait-panel[data-state="error"] .wait-actions { border-color: var(--danger-border); }
+.wait-panel noscript { display: block; padding: 12px var(--wait-padding); }
+@media (prefers-reduced-motion: reduce) {
+    .wait-panel[data-state="loading"] .wait-symbol, .wait-track::after { animation: none; }
+}

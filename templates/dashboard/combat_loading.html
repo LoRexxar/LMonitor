@@ -1,15 +1,15 @@
 {% extends 'dashboard/combat_base.html' %}{% load static %}
 {% block title %}{{ loading_title }}{% endblock %}
-{% block assets %}<link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2"><link rel="stylesheet" href="{% static 'dashboard/css/combat_library.css' %}"><link rel="stylesheet" href="{% static 'dashboard/css/combat_wait.css' %}">{% endblock %}
+{% block assets %}<link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2"><link rel="stylesheet" href="{% static 'dashboard/css/combat_library.css' %}"><link rel="stylesheet" href="{% static 'dashboard/css/combat_wait.css' %}?v=wait-card"></link>{% endblock %}
 {% block trail %}{% if directory_url %}<i class="crumb-separator" aria-hidden="true"></i><a href="{{ directory_url }}">战斗目录</a>{% endif %}<i class="crumb-separator" aria-hidden="true"></i><span aria-current="page">{{ loading_title }}</span>{% endblock %}
 {% block content %}
 <main class="wrap log-library combat-wait" {% if not loading_error %}data-wait-page data-continue="{{ continue_url }}" data-progress="{{ progress_url }}" data-root="{% url 'combat_logs' %}"{% endif %}>
-    <header class="source-heading"><h1>{{ loading_title }}</h1>{% if loading_scope %}<span class="wait-scope">{{ loading_scope }}</span>{% endif %}</header>
-    <section class="wait-panel" data-state="{% if loading_error %}error{% else %}loading{% endif %}">
+    <section class="wait-panel" aria-labelledby="wait-title" data-state="{% if loading_error %}error{% else %}loading{% endif %}">
         <div class="wait-content">
-            <svg class="wait-icon" aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-chart"></use></svg>
-            <div><h2 data-stage {% if loading_error %}role="alert"{% else %}role="status"{% endif %}>{{ loading_error|default:'正在连接分析服务…' }}</h2>
-            <p class="combat-wait-time"><span data-elapsed>{% if not loading_error %}已等待 0 秒{% endif %}</span><span data-slow hidden> · 读取时间较长，可继续等待或返回</span></p>
+            <div class="wait-symbol"><svg class="wait-icon" aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-chart"></use></svg></div>
+            <div class="wait-copy"><h1 id="wait-title">{{ loading_title }}</h1>{% if loading_scope %}<p class="wait-scope">{{ loading_scope }}</p>{% endif %}
+            <p class="wait-stage" data-stage {% if loading_error %}role="alert"{% else %}role="status"{% endif %}>{{ loading_error|default:'正在连接分析服务…' }}</p>
+            <p class="combat-wait-time"><span data-elapsed>{% if not loading_error %}已等待 0 秒{% endif %}</span><span data-slow hidden>读取时间较长，可继续等待或返回</span></p>
             <p data-connection role="status" hidden></p></div>
         </div>
         <div class="wait-track" aria-hidden="true"></div>

@@ -9,6 +9,14 @@
             selection.querySelector('[data-clear-selection]').hidden = !count;
         };
         selection.addEventListener('change', refresh);
+        const remove = document.getElementById('remove-log-form');
+        selection.addEventListener('click', event => {
+            const button = event.target.closest('[data-remove-url]');
+            if (!button || !window.confirm(`删除《${button.dataset.logTitle}》？这将同时删除服务器上的原始归档与索引文件。`)) return;
+            remove.action = button.dataset.removeUrl;
+            remove.elements.next.value = location.pathname + location.search;
+            remove.requestSubmit();
+        });
         window.addEventListener('pageshow', refresh);
         refresh();
         const sync = selection.querySelector('[data-sync-url]');

@@ -440,8 +440,12 @@ class CombatWorkbenchTests(TestCase):
         report.save(update_fields=["summary"])
         url = reverse("combat_battles")
         old = self.client.get(url, {"log": report.pk})
-        group, = old.context["groups"]
+        group, fragments = old.context["groups"]
         self.assertEqual(group["name"], key["name"])
+        self.assertEqual(fragments["key"], "fragments")
+        focused = self.client.get(fragments["focus_url"])
+        self.assertEqual(focused.context["active"]["key"], "fragments")
+        self.assertEqual(focused.context["active"]["pulls"][0]["name"], boss["name"])
         self.assertContains(old, "未归入场次的地下城记录")
         self.assertContains(old, "从已有归档重新识别场次")
         self.assertNotContains(old, "团本首领 · 难度")
@@ -454,34 +458,54 @@ class CombatWorkbenchTests(TestCase):
         self.assertContains(fresh, "大秘境首领明细")
 
     def test_dungeon_comparison_keeps_log_map_and_key_level(self):
-        higher = fixture(2).replace(b"55,2,10,[", b"55,2,21,[").replace(b"END,55,1,10,", b"END,55,1,21,")
+        higher = fixture(2).replace(b"55,2,10,[9,10]", b"55,7,21,[11]").replace(b"END,55,1,10,", b"END,55,1,21,")
         second = self.ingest(self.owner, 2, higher)
         second.source_filename = "第二晚原始日志.txt"
         second.save(update_fields=["source_filename"])
         different = self.ingest(self.owner, 3, fixture(3).replace(b",55,", b",66,").replace(b",5,55", b",5,66"))
         directory = self.client.get(reverse("combat_battles"), {"log":[self.report.pk, second.pk, different.pk]})
-        bosses = [p["bosses"][0] for g in directory.context["groups"] for p in g["pulls"]]
-        entries = {s["report"].pk:s for s in bosses}
-        self.assertNotIn("compare_url", entries[different.pk])
-        self.assertCountEqual(
-            [s["compare_url"] for group in directory.context["groups"] for s in group["sidebar_comparisons"]],
-            [entries[self.report.pk]["compare_url"], entries[second.pk]["compare_url"]],
-        )
-        from urllib.parse import urlsplit
-        from django.http import QueryDict
-        url = urlsplit(entries[second.pk]["compare_url"])
-        params = QueryDict(url.query, mutable=True)
-        page = self.client.get(url.path + "?" + params.urlencode())
+        primary, other = directory.context["groups"]
+        self.assertEqual([p["level_label"] for p in primary["pulls"]], ["+10", "+21"])
+        panel, = primary["sidebar_comparisons"]
+        other_panel, = other["sidebar_comparisons"]
+        self.assertNotIn("compare_url", other_panel)
+        focused = self.client.get(panel["focus_url"])
+        self.assertEqual(focused.context["active"]["key"], panel["key"])
+        self.assertEqual([p["level_label"] for p in panel["pulls"]], ["+10", "+21"])
+        page = self.client.get(panel["compare_url"])
         self.assertContains(page, "地城 +21")
         self.assertContains(page, "第二晚原始日志.txt")
         self.assertNotContains(page, "难度 8")
-        self.assertEqual([s["report"].pk for s in page.context["shown"]], [second.pk])
-        params["bracket"] = "all"
-        page = self.client.get(url.path + "?" + params.urlencode())
+        self.assertEqual({s["report"].pk for s in page.context["shown"]}, {self.report.pk, second.pk})
         self.assertEqual({s["level_label"] for s in page.context["shown"]}, {"+10","+21"})
         for s in page.context["shown"]:
             detail = self.client.get(s["url"])
             self.assertEqual((detail.context["report"].pk, detail.context["active_wave"]["id"]), (s["report"].pk, -s["id"]))
+
+    def test_delayed_and_repeated_headers_keep_key_boss_boundaries(self):
+        rows = fixture().splitlines(keepends=True)
+        raw = b"".join([
+            rows[1], rows[3].replace(b",5,55", b",5,0"), rows[0].replace(b":00.000", b":04.500"),
+            *rows[4:14], rows[0].replace(b":00.", b":15."), rows[14], rows[15],
+            rows[0].replace(b":00.", b":29."), rows[-1],
+        ])
+        report = self.ingest(self.owner, 3, raw)
+        key, boss = report.summary["activity_index"]
+        self.assertEqual((key["result"], boss["result"], boss["parent"]), ("已完成", "失败", key["id"]))
+        self.assertEqual((key["session"], boss["session"], report.summary["orphan_keys"]), (1, 1, 0))
+        with analysis.database(report) as db:
+            self.assertEqual(db.execute("SELECT DISTINCT keystone FROM fact WHERE boss=?", (boss["id"],)).fetchone()[0], key["id"])
+
+    def test_non_key_combat_has_its_own_directory_panel(self):
+        rows = fixture().splitlines(keepends=True)
+        zone = b'9/1/2026 18:00:01.000+8  ZONE_CHANGE,55,"Normal",23\r\n'
+        report = self.ingest(self.owner, 3, b"".join([rows[0], zone, rows[2]]))
+        page = self.client.get(reverse("combat_battles"), {"log":report.pk, "focus":"non-key"})
+        group, = page.context["groups"]
+        self.assertEqual(page.context["active"], group)
+        pull, = group["pulls"]
+        self.assertEqual((pull["level_label"], pull["result"]), ("史诗（非钥匙）", "已记录"))
+        self.assertEqual(self.client.get(pull["url"]).status_code, 200)
 
     def test_target_boundaries_participants_and_public_benchmarks(self):
         rows = fixture(2).splitlines(keepends=True)
@@ -1505,6 +1529,68 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
     def _make_connections_override(cls):
         return {}
 
+    def test_library_delete_confirmation_and_dungeon_sidebar(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(self.settings(COMBAT_LOG_ROOT=root/"hot", COMBAT_LOG_COLD_ROOT=root/"cold"))
+        user = get_user_model().objects.create_user(username="目录验收")
+        reports = []
+        for day, level in ((1,10), (2,14)):
+            raw = fixture(day).replace(b",10,[", f",{level},[".encode()).replace(b",1,10,29000", f",1,{level},29000".encode())
+            report = archive.create(user, f"目录验收{day}.txt", len(raw))
+            archive.put_part(user, report.pk, 0, raw)
+            with patch.object(archive, "launch", side_effect=archive.collect):
+                archive.enqueue(user, report.pk)
+            reports.append(report)
+        self.client.force_login(user)
+        directory = reverse("combat_battles") + "?" + "&".join(f"log={r.pk}" for r in reports)
+        library = reverse("combat_logs") + "?source=uploads"
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="msedge")
+            try:
+                page = browser.new_page(viewport={"width":1280,"height":820})
+                page.context.add_cookies([{"url":self.live_server_url,"name":"sessionid",
+                                           "value":self.client.cookies["sessionid"].value}])
+                page.goto(self.live_server_url + directory)
+                boss = page.locator(".picker-comparisons [data-focus]")
+                expect(boss).to_be_visible()
+                starting_url = page.url
+                key = boss.get_attribute("data-focus")
+                boss.click()
+                self.assertTrue(page.url.startswith(starting_url + "&focus="))
+                panel = page.locator(f"#panel-{key}")
+                expect(panel.locator(".picker-level")).to_have_text(["+10", "+14"])
+                expect(panel.get_by_role("link", name="进入首领横向对比")).to_be_visible()
+                page.go_back()
+                expect(panel).to_be_hidden()
+                page.set_viewport_size({"width":390,"height":820})
+                page.locator(".picker-select select").select_option(key)
+                expect(panel).to_be_visible()
+                self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 391)
+                panel.get_by_role("link", name="进入首领横向对比").click()
+                expect(page.get_by_role("heading", name="对照场次")).to_be_visible()
+                expect(page.get_by_role("link", name="目录验收2.txt", exact=True)).to_be_visible()
+
+                page.goto(self.live_server_url + library)
+                remove = page.get_by_role("button", name="删除 目录验收1.txt")
+                message = []
+                def cancel(dialog):
+                    message.append(dialog.message)
+                    dialog.dismiss()
+                page.once("dialog", cancel)
+                remove.click()
+                self.assertIn("同时删除服务器上的原始归档与索引文件", message[0])
+                expect(remove).to_be_visible()
+                page.once("dialog", lambda dialog: dialog.accept())
+                remove.click()
+                expect(remove).to_have_count(0)
+                expect(page).to_have_url(self.live_server_url + library)
+                expect(page.get_by_role("button", name="删除 目录验收2.txt")).to_be_visible()
+                self.assertFalse(archive.directory(reports[0], create=False).exists())
+            finally:
+                browser.close()
+
     def test_replay_map_panels_wave_following_and_review_timeline(self):
         from playwright.sync_api import expect, sync_playwright
 
@@ -1662,12 +1748,14 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="msedge")
             try:
-                page = browser.new_page(viewport={"width":390, "height":820}, color_scheme="dark")
+                page = browser.new_page(viewport={"width":390, "height":820}, color_scheme="dark", reduced_motion="reduce")
                 page.context.add_cookies([{"url":self.live_server_url, "name":"sessionid",
                                            "value":self.client.cookies["sessionid"].value}])
                 page.route("**/*_clwait=*", lambda route:route.fulfill(status=504, body="Gateway timeout"))
                 page.goto(url)
                 expect(page.get_by_role("alert")).to_contain_text("服务器响应超时")
+                expect(page.locator(".wait-panel")).to_have_attribute("data-state", "error")
+                self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 391)
                 expect(page.locator(".portal-header")).to_be_visible()
                 expect(page.get_by_role("link",name="返回日志库")).to_be_visible()
                 page.unroute("**/*_clwait=*")
@@ -1681,6 +1769,7 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 page.clock.install()
                 page.get_by_role("link", name="重新读取").click()
                 expect(page.locator("[data-stop]")).to_be_visible()
+                expect(page.locator(".wait-symbol")).to_have_css("animation-name", "none")
                 page.clock.fast_forward(121000)
                 expect(page.get_by_role("alert")).to_contain_text("已超过 2 分钟")
                 page.get_by_role("link", name="重新读取").click()

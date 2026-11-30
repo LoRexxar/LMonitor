@@ -14,7 +14,7 @@ STAMP = re.compile(
     rb"(\d{1,2})/(\d{1,2})(?:/(\d{4}))? (\d{1,2}):(\d{2}):(\d{2})\.(\d{3})(?:([+-]?)(\d{1,2})(?::(\d{2}))?)?"
 )
 MAX_LINE = 2 * 1024 * 1024
-BOUNDARY_REVISION = 4
+BOUNDARY_REVISION = 5
 DUNGEON_DIFFICULTIES = {"1", "2", "8", "23", "24", "150"}
 RAID_DIFFICULTIES = {"3", "4", "5", "6", "7", "9", "14", "15", "16", "17", "33", "151", "220"}
 # 只在短暂中断且后续边界明确证实同一钥匙地图时衔接版本头。
@@ -80,7 +80,7 @@ def dungeon_detail(fight, *, wcl=False):
 def needs_boundary_rebuild(summary):
     fights = summary.get("activity_index")
     return (summary.get("boundary_revision", 0) < BOUNDARY_REVISION and fights is not None
-            and (not fights or any(f["kind"] == "钥匙" for f in fights)))
+            and (not fights or any(f["kind"] == "钥匙" or dungeon_detail(f) for f in fights)))
 
 SCHEMA = """
 CREATE TABLE fight(id INTEGER PRIMARY KEY, session INTEGER, kind TEXT, game_id TEXT, name TEXT, level TEXT,
@@ -134,9 +134,30 @@ def iter_lines(chunks):
         yield offset, length, bytes(pending) if length <= MAX_LINE else b""
 
 
+def boundary_row(raw):
+    try:
+        return next(csv.reader([raw.partition(b"  ")[2].decode("utf-8", "replace").rstrip("\r\n")]), [])
+    except csv.Error:
+        return []
+
+
+def key_opening_context(kind, raw, game_map):
+    if kind == b"COMBATANT_INFO":
+        return True
+    if not game_map or kind not in (b"ENCOUNTER_START", b"ZONE_CHANGE"):
+        return False
+    row = boundary_row(raw)
+    if len(row) < 4 or row[3] != "8":
+        return False
+    if kind == b"ZONE_CHANGE":
+        return row[1] == game_map
+    return len(row) < 6 or row[5] in ("", "0", game_map)
+
+
 def session_order(chunks, segment_starts=(), headers_first=False):
     """正式服有时先写开战和队伍信息，再写本段版本头。原文行号和偏移始终不变。"""
     opening = []
+    opening_map = ""
     size = 0
     for line, (offset, length, raw) in enumerate(iter_lines(chunks), 1):
         record = (line, offset, length, raw, line)
@@ -155,7 +176,7 @@ def session_order(chunks, segment_starts=(), headers_first=False):
             yield from opening
             opening.clear()
         if opening:
-            if kind == b"COMBATANT_INFO" and size + length <= 4 * 1024 * 1024 and len(opening) < 256:
+            if size + length <= 4 * 1024 * 1024 and len(opening) < 256 and key_opening_context(kind, raw, opening_map):
                 opening.append(record)
                 size += length
                 continue
@@ -175,6 +196,8 @@ def session_order(chunks, segment_starts=(), headers_first=False):
             opening.clear()
         if kind == b"CHALLENGE_MODE_START":
             opening.append(record)
+            row = boundary_row(raw)
+            opening_map = row[2] if len(row) > 2 else ""
             size = length
         else:
             yield record
@@ -206,18 +229,21 @@ def header_evidence(chunks, segment_starts=(), *, headers_first=False):
             record = next(records, None)
 
 
-def continues_key(raw, game_map, header_ms, year):
-    stamp, _, payload = raw.partition(b"  ")
+def continues_key(raw, game_map, boss_id, header_ms, year):
+    stamp = raw.partition(b"  ")[0]
     match = STAMP.fullmatch(stamp)
     try:
         delay = timestamp(match, year) - header_ms if match else None
-        row = next(csv.reader([payload.decode("utf-8", "replace").strip()]), [])
-    except (ValueError, csv.Error):
+    except ValueError:
         return False
     if delay is None or not -1000 <= delay <= HEADER_GAP_MS:
         return False
+    row = boundary_row(raw)
     return ((len(row) >= 4 and row[0] == "ZONE_CHANGE" and row[1] == game_map and row[3] == "8")
-            or (len(row) >= 6 and row[0] == "ENCOUNTER_START" and row[3] == "8" and row[5] == game_map))
+            or (len(row) >= 6 and row[0] == "ENCOUNTER_START" and row[3] == "8" and row[5] == game_map)
+            or (len(row) >= 6 and row[0] == "ENCOUNTER_END" and row[3] == "8" and row[1] == boss_id and row[5] in ("0", "1"))
+            or (len(row) >= 5 and row[0] == "CHALLENGE_MODE_END" and row[1] == game_map
+                and row[2] in ("0", "1") and row[4].isascii() and row[4].isdigit()))
 
 
 class ActivityIndex:
@@ -311,12 +337,12 @@ class ActivityIndex:
                 (row[3] != self.normal_zone[2] or (len(row) > 5 and row[5] != self.normal_zone[0]))):
             self.normal_zone = None
         if kind in ("ENCOUNTER_START", "ENCOUNTER_END") and "钥匙" in self.active:
-            map_changed = kind == "ENCOUNTER_START" and len(row) > 5 and row[5] and row[5] != self.active["钥匙"][1]
+            map_changed = kind == "ENCOUNTER_START" and len(row) > 5 and row[5] not in ("", "0", self.active["钥匙"][1])
             if row[3] != "8" or map_changed:
                 self.close("钥匙", line - 1, None, "未结算")
         if kind == "ENCOUNTER_START":
             self.start("首领", row[1], row[2], row[3], line, ms)
-            self.boss_zone = (row[5] if len(row) > 5 else "", row[3])
+            self.boss_zone = (row[5] if len(row) > 5 and row[5] != "0" else "", row[3])
         elif kind == "CHALLENGE_MODE_START":
             self.close("首领", line - 1, None, "终点缺失")
             level = key_level(row[4]) if len(row) > 4 else ""
@@ -424,10 +450,11 @@ def build_index(path, chunks, *, segment_starts=(), headers_first=False):
                 last_ms, previous_ms = previous_ms, ms
                 if event_type == "COMBAT_LOG_VERSION":
                     key = fights.active.get("钥匙")
+                    boss = fights.active.get("首领")
                     if (offset not in segment_starts and (not headers_first or segment_starts)
                             and supported and key and row == header and last_ms is not None
                             and 0 <= ms - last_ms <= HEADER_GAP_MS
-                            and continues_key(following, key[1], ms, year)):
+                            and continues_key(following, key[1], boss[1] if boss else None, ms, year)):
                         continue
                     header = row
                 if event_type == "ZONE_CHANGE":

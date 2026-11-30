@@ -5,18 +5,22 @@ import gzip
 import hashlib
 import logging
 import os
+import pickle
 import shutil
 import threading
 import time
 import uuid
 import zipfile
+import zlib
 from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.db import close_old_connections, connections, transaction
+from django.core.cache.backends.filebased import FileBasedCache
+from django.db import DEFAULT_DB_ALIAS, close_old_connections, connections, transaction
 from django.db.models import Q, Sum
 from django.db.models.functions import Coalesce
 from django.utils import timezone
@@ -59,7 +63,43 @@ def policy_for(owner):
     return policies.get(str(owner.pk)) or policies.get("default") or CombatLogPolicy(scope="default")
 
 
-def purge_files(pk):
+def page_report_versions(versions):
+    # 复盘页在报告版本之外还保留复盘结果的版本。
+    if isinstance(versions, tuple) and versions:
+        versions = versions[0]
+    return versions if isinstance(versions, dict) else {}
+
+
+def discard_deleted_report_page(key, versions):
+    """若生成页面期间删除了报告，移除刚写入的缓存。"""
+    reports = [pk for pk, (_, updated) in page_report_versions(versions).items() if updated is not None]
+    if reports and CombatLogReport.objects.filter(pk__in=reports).count() < len(reports):
+        from botend.services.combat_page_cache import _storage
+        _storage().delete(key)
+
+
+def purge_report_pages(pk):
+    root = directory(SimpleNamespace(pk="analysis-pages"), create=False)
+    if root.is_symlink() or root.resolve().parent != root.parent:
+        raise ValueError("页面缓存路径异常，停止清理。")
+    for path in root.glob("*" + FileBasedCache.cache_suffix):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            with path.open("rb") as stream:
+                # 与项目使用的 Django 文件缓存格式一致。版本映射包含授权读取的报告 UUID。
+                pickle.load(stream)
+                versions, _, _ = pickle.loads(zlib.decompress(stream.read()))
+        except FileNotFoundError:
+            continue
+        except (EOFError, pickle.UnpicklingError, zlib.error, TypeError, ValueError):
+            logger.warning("无法读取页面缓存版本 %s", path.name)
+            continue
+        if str(pk) in page_report_versions(versions):
+            path.unlink(missing_ok=True)
+
+
+def purge_files(pk, *, using=DEFAULT_DB_ALIAS):
     # 路径只来自数据库 UUID；删除失败时保留持久任务，下次维护继续。
     pk = uuid.UUID(str(pk))
     report = CombatLogReport(pk=pk)
@@ -68,14 +108,19 @@ def purge_files(pk):
         if path.is_symlink() or path.resolve().parent != path.parent or path.name != str(pk):
             raise ValueError("归档路径异常，停止清理。")
         if path.exists():
-            shutil.rmtree(path)
-    CombatLogPurge.objects.filter(pk=pk).delete()
+            try:
+                shutil.rmtree(path)
+            except FileNotFoundError:
+                if path.exists():
+                    raise
+    purge_report_pages(pk)
+    CombatLogPurge.objects.using(using).filter(pk=pk).delete()
 
 
 def record_purge(sender, instance, using, **kwargs):
     pk = instance.pk
     CombatLogPurge.objects.using(using).get_or_create(pk=pk)
-    transaction.on_commit(lambda: purge_files(pk), using=using, robust=True)
+    transaction.on_commit(lambda: purge_files(pk, using=using), using=using, robust=True)
 
 
 def expire_reports():

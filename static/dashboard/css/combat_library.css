@@ -45,7 +45,7 @@
 
 .library-columns, .library-row {
     display: grid;
-    grid-template-columns: 40px minmax(0, 1fr) minmax(8rem, 16%) 7rem 5.5rem;
+    grid-template-columns: 40px minmax(0, 1fr) minmax(8rem, 16%) 7rem 8.4rem;
     align-items: center;
     column-gap: 14px;
     padding-inline: 18px;
@@ -98,6 +98,12 @@
 }
 .log-library .archive-link:hover { background: var(--action-tint); text-decoration: none; }
 .log-library .archive-link .nav-arrow { font-size: 9px; margin-inline-start: 5px; }
+.library-row-actions { display: flex; gap: 4px; align-items: center; justify-content: end; }
+.log-library .library-remove {
+    padding: 4px 7px; border-color: transparent; background: transparent;
+    color: var(--danger); font-size: 13px; white-space: nowrap;
+}
+.log-library .library-remove:hover { background: var(--danger-bg); border-color: var(--danger-border); }
 
 .log-library .selection-actions {
     position: sticky; bottom: 0; z-index: 3; margin: 0; gap: 14px;
@@ -137,7 +143,7 @@
     .library-meta { grid-column: 2; font-size: 12px; color: var(--secondary); }
     .library-row .library-meta small { display: inline; margin-inline-start: 6px; }
     .library-date { grid-column: 2; font-size: 12px; }
-    .log-library .archive-link { grid-column: 3; grid-row: 2 / 4; }
+    .library-row-actions { grid-column: 3; grid-row: 2 / 4; }
     .source-heading { padding: 14px 0 18px; }
     .log-library .selection-actions { gap: 9px; padding: 11px 14px max(11px, env(safe-area-inset-bottom)); }
 }

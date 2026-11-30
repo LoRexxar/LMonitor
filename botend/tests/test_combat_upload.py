@@ -287,6 +287,60 @@ class RecyclingLifecycleTests(TransactionTestCase):
             shell.assert_not_called()
         return report
 
+    def test_library_delete_preserves_filters_and_purges_only_the_target(self):
+        from botend.services import combat_page_cache
+
+        collection = CombatLogCollection.objects.create(owner=self.owner, title="归档集合")
+        raw = sample()
+        report = self.upload("删除验收.txt", raw)
+        collection.reports.add(report)
+        other = self.upload("保留验收.txt", raw)
+        hot, cold = archive.directory(report), archive.directory(report, "cold")
+        (cold / "archive.zip").write_bytes(b"archive")
+        (hot / "upload.pending").write_bytes(b"pending")
+        storage = combat_page_cache._storage()
+        versions = {str(report.pk): (str(report.pk), timezone.now())}
+        other_versions = {str(other.pk): (str(other.pk), timezone.now())}
+        storage.set("shared-directory", ({**versions, **other_versions}, "text/html", b"cache"))
+        storage.set("single-review", ((versions, None), "text/html", b"cache"))
+        storage.set("other-directory", (other_versions, "text/html", b"other"))
+
+        url = reverse("combat_remove", args=[report.pk])
+        library = reverse("combat_logs")
+        self.assertEqual(self.client.get(url).status_code, 405)
+        stranger = get_user_model().objects.create_user(username="共享读取者")
+        collection.readers.add(stranger)
+        self.client.force_login(stranger)
+        row, = self.client.get(library, {"source":"uploads"}).context["rows"]
+        self.assertFalse(row["removable"])
+        self.assertEqual(self.client.post(url).status_code, 404)
+        self.client.force_login(self.owner)
+        CombatLogReport.objects.filter(pk=report.pk).update(state="queued")
+        rows = self.client.get(library, {"source":"uploads"}).context["rows"]
+        self.assertFalse(next(r for r in rows if r["value"] == str(report.pk))["removable"])
+        self.assertEqual(self.client.post(url).status_code, 400)
+        CombatLogReport.objects.filter(pk=report.pk).update(state="ready")
+        target = f"{library}?source=uploads&q=验收&log={report.pk}"
+        response = self.client.post(url, {"next":target})
+        self.assertRedirects(response, f"{library}?source=uploads&q=%E9%AA%8C%E6%94%B6")
+        self.assertFalse(collection.reports.exists())
+        self.assertFalse(report.parts.exists())
+        self.assertFalse(hot.exists() or cold.exists())
+        self.assertFalse(CombatLogPurge.objects.filter(pk=report.pk).exists())
+        self.assertIsNone(storage.get("shared-directory"))
+        self.assertIsNone(storage.get("single-review"))
+        self.assertEqual(storage.get("other-directory")[2], b"other")
+        self.assertTrue(archive.directory(other, create=False).exists())
+
+    def test_delete_falls_back_for_outside_or_ambiguous_destinations(self):
+        self.client.force_login(self.owner)
+        library = reverse("combat_logs")
+        for target in ("https://example.com/", "//example.com/", "/portal/", f"{library}../", f"{library}%2e%2e/", f"{library}\\example.com/"):
+            with self.subTest(target=target):
+                report = archive.create(self.owner, "重定向验收.txt", 512)
+                response = self.client.post(reverse("combat_remove", args=[report.pk]), {"next":target})
+                self.assertRedirects(response, library, fetch_redirect_response=False)
+
     def test_upload_recycles_only_after_success_and_preserves_old_on_failure(self):
         from botend.management.commands.combat_log_storage import transfer
 

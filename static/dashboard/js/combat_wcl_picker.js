@@ -1,15 +1,15 @@
 (() => {
     const picker = document.querySelector("[data-fight-picker]");
     if (!picker) return;
-    const links = Array.from(picker.querySelectorAll("[data-focus]"));
+    const links = new Map(Array.from(picker.querySelectorAll("[data-focus]"), link => [link.dataset.focus, link]));
     const panels = picker.querySelectorAll("[data-group]");
     const select = picker.querySelector("select");
     const initial = select.value;
 
     function show(key) {
-        const current = links.find(link => link.dataset.focus === key);
+        const current = links.get(key);
         if (!current) return;
-        for (const link of links) {
+        for (const link of links.values()) {
             if (link === current) link.setAttribute("aria-current", "true");
             else link.removeAttribute("aria-current");
         }
@@ -18,13 +18,13 @@
     }
 
     function choose(key) {
-        const link = links.find(item => item.dataset.focus === key);
+        const link = links.get(key);
         if (!link || link.hasAttribute("aria-current")) return;
         history.pushState(null, "", link.href);
         show(key);
     }
 
-    for (const link of links) {
+    for (const link of links.values()) {
         link.addEventListener("click", event => {
             if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             event.preventDefault();

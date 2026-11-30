@@ -1,7 +1,6 @@
 """选择日志和选择战斗的公共入口。来源只决定目录数据的读取方式。"""
 
 import re
-from collections import Counter
 from hashlib import sha256
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
@@ -114,8 +113,10 @@ def library_page(request, lookup=None, *, private_binding=None):
             detail = " · ".join(filter(None, (count, "、".join(names[:3]))))
         if r.source_filename and r.source_filename != r.filename:
             detail += f" · 来源 {r.source_filename}"
+        removable = r.owner_id == request.user.pk and r.state not in ("queued", "running")
         rows.append(dict(field=key[0],value=key[1],title=r.filename,date=r.created_at,
                          source="上传日志",owner=r.owner.username,detail=detail,
+                         removable=removable, remove_url=reverse("combat_remove", args=[r.pk]) if removable else "",
                          selectable=ready,archive=archive,url=directory_url(carry+[key]) if ready else archive))
     public_rows = []
     remote_page = 1
@@ -187,18 +188,39 @@ def library_page(request, lookup=None, *, private_binding=None):
     return render(request,"dashboard/combat_library.html",ctx)
 
 
+def local_pull(sample, *, url=None):
+    start = sample["start_ms"]
+    official_end = sample["end_ms"]
+    end = official_end if official_end is not None else sample.get("observed_end_ms")
+    date = datetime(1, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=start - 86400000) if start and start >= 86400000 else None
+    seconds = (end-start)//1000 if start is not None and end is not None else None
+    return dict(date=date, result=sample["result"], file=sample["source_log"], name=sample["name"],
+                end_only=start is None and official_end is not None, level_label=sample["level_label"],
+                level_markers=sample.get("level_markers"),
+                opening_only=sample["kind"] == "钥匙" and start is not None and end is None,
+                elapsed=f"{seconds//60}:{seconds%60:02d}" if seconds is not None else "—",
+                observed_only=official_end is None and seconds is not None,
+                url=url or sample["url"], kill=sample["result"] in ("已完成", "击杀"), local=True)
+
+
+def finish_group(group):
+    pulls = group["pulls"]
+    pulls.sort(key=lambda p:(p["date"] is None, p["date"]))
+    group["kills"] = sum(p["kill"] for p in pulls)
+    group["wipes"] = sum(p["result"] in analysis.FAILED_RESULTS for p in pulls)
+    group["unsettled"] = sum(p["result"] == "未结算" for p in pulls)
+    for number, pull in enumerate(pulls, 1):
+        pull["number"] = number
+
+
 def local_groups(reports):
     samples, _, skipped = analysis.catalog(reports)
     groups, children, fragments, failed_bosses = {}, {}, [], []
-    boss_counts = Counter(s["cohort"] for s in samples if s["comparable_key_boss"])
     selection = [("log", str(report.pk)) for report in reports]
     for s in samples:
         if s["kind"] == "首领" and s["result"] in analysis.FAILED_RESULTS:
             failed_bosses.append(s)
         if s["parent"]:
-            if s["comparable_key_boss"] and boss_counts[s["cohort"]] > 1:
-                s["compare_url"] = reverse("combat_workspace") + "?" + urlencode(
-                    [*selection, ("cohort", s["cohort"]), ("panel", "dungeon_boss"), ("bracket", s["key_bracket"])])
             children.setdefault((s["report"].pk, s["parent"]), []).append(s)
     for s in samples:
         if s["parent"]:
@@ -206,41 +228,31 @@ def local_groups(reports):
         if s["dungeon_detail"]:
             fragments.append(s)
             continue
-        group = groups.setdefault(s["cohort"],dict(key="local-"+sha256(s["cohort"].encode()).hexdigest()[:24],name=s["name"],dungeon=s["kind"]=="钥匙",
+        dungeon = s["kind"] == "钥匙"
+        map_id = s["game_id"] if s["game_id"] not in ("", "0") else s["name"]
+        identity = f"钥匙/{map_id}" if dungeon else s["cohort"]
+        group = groups.setdefault(identity,dict(key="local-"+sha256(identity.encode()).hexdigest()[:24],name=s["name"],dungeon=dungeon,
                                   raid=s["raid"],
-                                  difficulty=(f"大秘境 {s['level_label']}" if s["kind"]=="钥匙" else
+                                  difficulty=("大秘境" if dungeon else
                                               f"{'团本首领' if s['raid'] else '首领记录'} · 难度 {s['level']}"),
-                                  pulls=[],kills=0,wipes=0,source_label="上传日志"))
-        start = s["start_ms"]
-        end = s["end_ms"] if s["end_ms"] is not None else s.get("observed_end_ms")
-        date = datetime(1,1,1,tzinfo=timezone.utc)+timedelta(milliseconds=start-86400000) if start and start>=86400000 else None
-        seconds = int((end-start)/1000) if start is not None and end is not None else None
-        kill = s["result"] in ("已完成","击杀")
+                                  pulls=[],cohorts=set(),source_label="上传日志"))
+        group["cohorts"].add(s["cohort"])
         url = s["url"]
         if len(reports)>1:
-            url = reverse("combat_workspace")+"?"+urlencode([*(("log",str(r.pk)) for r in reports),
+            url = reverse("combat_workspace")+"?"+urlencode([*selection,
                                                              ("sample",str(s["report"].pk)),("fight",s["id"])])
-        group["pulls"].append(dict(number=0,date=date,result=s["result"],file=s["source_log"],
-                                   end_only=start is None and s["end_ms"] is not None,
-                                   level_markers=s.get("level_markers"),
-                                   opening_only=s["kind"] == "钥匙" and start is not None and end is None,
-                                   elapsed=f"{seconds//60}:{seconds%60:02d}" if seconds is not None else "—",
-                                   observed_only=s["end_ms"] is None and seconds is not None,
-                                   url=url,kill=kill,local=True,
-                                   bosses=children.get((s["report"].pk, s["id"]), ())))
-        group["kills"] += int(kill)
-        group["wipes"] += int(s["result"] in analysis.FAILED_RESULTS)
-    for cohort,g in groups.items():
-        items = [("log",str(r.pk)) for r in reports]+[("cohort",cohort)]
-        base = reverse("combat_workspace")+"?"
-        g["combined_url"] = base+urlencode(items)
-        g["players_url"] = base+urlencode(items+[("mode","players"),("target_group",cohort)])
-        if g["raid"]:
-            g["review_url"] = base+urlencode(items+[("panel","boss")])
-        g["pulls"].sort(key=lambda p:(p["date"] is None,p["date"]))
-        g["unsettled"] = sum(p["result"] == "未结算" for p in g["pulls"])
-        for n,p in enumerate(g["pulls"],1):
-            p["number"]=n
+        group["pulls"].append(dict(local_pull(s, url=url), bosses=children.get((s["report"].pk, s["id"]), ())))
+    for g in groups.values():
+        cohorts = g.pop("cohorts")
+        if len(cohorts) == 1:
+            cohort, = cohorts
+            items = [*selection, ("cohort", cohort)]
+            base = reverse("combat_workspace") + "?"
+            g["combined_url"] = base + urlencode(items)
+            g["players_url"] = base + urlencode(items + [("mode", "players"), ("target_group", cohort)])
+            if g["raid"]:
+                g["review_url"] = base + urlencode(items + [("panel", "boss")])
+        finish_group(g)
     return list(groups.values()), skipped, fragments, failed_bosses
 
 
@@ -252,6 +264,12 @@ def battles(request):
         return redirect(reverse("combat_logs")+"?analyze=battle")
     local = combat_workbench.selected_reports(request.user,q)
     groups, skipped, fragments, failed_bosses = local_groups(local)
+    for key, title, normal in (("non-key", "非钥匙地下城交战", True), ("fragments", "未归入场次的地下城记录", False)):
+        pulls = [local_pull(s) for s in fragments if (s["kind"] == "地下城交战") == normal]
+        if pulls:
+            group = dict(key=key, name=title, difficulty="地下城记录", supplemental=True, pulls=pulls)
+            finish_group(group)
+            groups.append(group)
     report_count = len(local)
     picked_ref = ""
     picked_group = ""
@@ -271,6 +289,8 @@ def battles(request):
             remote = catalog.fetch_reports(codes,binding)
             report_count += len(remote)
             titles = {r["code"]:r["title_label"] for r in remote}
+            members = {r["code"]: {a["id"]: a["name"] for a in (r.get("masterData") or {}).get("actors", ())
+                                   if a.get("name")} for r in remote}
             pick = q.get("pick") if len(items) == 1 else None
             if pick == "last" and remote and remote[0]["fights"]:
                 pick = remote[0]["fights"][-1]["id"]
@@ -288,10 +308,14 @@ def battles(request):
                     minutes,seconds=divmod(int(p["duration"]),60)
                     p.update(elapsed=f"{minutes}:{seconds:02d}",file=titles[p["code"]],
                              url=combat_wcl.single_url(p["code"],p["id"],private,""))
+                    if g["dungeon"]:
+                        names = members[p["code"]]
+                        p["members"] = list(dict.fromkeys(names[ident] for ident in p["friendlyPlayers"] or () if ident in names))
                 groups.append(g)
     except (ValueError,wcl.WclError) as exc:
         status = exc.status if isinstance(exc, wcl.WclError) else 400
         return render(request,"dashboard/combat_battles.html",dict(error=str(exc),listing_url=library_url),status=status)
+    panels = list(groups)
     for g in groups:
         location = state+items+[("focus",g["key"])]
         g["focus_url"] = directory_url(location)
@@ -304,16 +328,25 @@ def battles(request):
             pull["url"] += ("&" if "?" in pull["url"] else "?")+back
             for boss in pull.get("bosses", ()):
                 boss["wave_url"] = pull["url"] + "&" + urlencode({"wave": -boss["id"]})
-                if boss.get("compare_url"):
-                    boss["compare_url"] += "&" + back
-                    comparisons.setdefault(boss["compare_url"], boss)
+                comparisons.setdefault(boss["cohort"], []).append(boss)
             for view in pull.get("views", ()):
                 view["single_url"] += ("&" if "?" in view["single_url"] else "?")+back
-        g["sidebar_comparisons"] = list(comparisons.values())
-    active = next((g for g in groups if g["key"]==(q.get("focus") or picked_group)),groups[0] if groups else None)
+        g["sidebar_comparisons"] = []
+        for cohort, attempts in comparisons.items():
+            key = "boss-" + sha256(cohort.encode()).hexdigest()[:24]
+            location = state + items + [("focus", key)]
+            comparable, _ = analysis.unique_attempts([s for s in attempts if s["comparable_key_boss"]])
+            panel = dict(key=key, name=attempts[0]["name"], difficulty=g["name"], dungeon_boss=True,
+                         focus_url=directory_url(location), pulls=[local_pull(s, url=s["wave_url"]) for s in attempts])
+            if len(comparable) >= 2:
+                panel["compare_url"] = reverse("combat_workspace") + "?" + urlencode([
+                    *(("log", str(r.pk)) for r in local), ("cohort", cohort), ("panel", "dungeon_boss"),
+                    ("bracket", "all"), ("back_catalog", urlencode(location))])
+            finish_group(panel)
+            g["sidebar_comparisons"].append(panel)
+            panels.append(panel)
+    active = next((g for g in panels if g["key"]==(q.get("focus") or picked_group)),groups[0] if groups else None)
     back = urlencode({"back_catalog": urlencode(state + items)})
-    for boss in fragments:
-        boss["url"] += "&" + back
     for boss in failed_bosses:
         if boss["start_ms"] is not None:
             url = boss.get("wave_url") or (analysis.work_url(boss["report"], boss["id"]) + "&" + back)
@@ -322,9 +355,7 @@ def battles(request):
             if boss.get("first_death") is not None:
                 boss["first_death_seconds"] = (boss["first_death"] - boss["start_ms"]) / 1000
     failed_bosses.sort(key=lambda s: s["start_ms"] if s["start_ms"] is not None else s["end_ms"])
-    normal_runs = [s for s in fragments if s["kind"] == "地下城交战"]
-    fragments = [s for s in fragments if s["kind"] != "地下城交战"]
     rebuild_reports = [r for r in local if r.owner_id == request.user.pk and needs_boundary_rebuild(r.summary)]
-    return render(request,"dashboard/combat_battles.html",dict(groups=groups,active=active,report_count=report_count,
-                  fragments=fragments,normal_runs=normal_runs,rebuild_reports=rebuild_reports,failed_bosses=failed_bosses,
+    return render(request,"dashboard/combat_battles.html",dict(groups=groups,picker_panels=panels,active=active,report_count=report_count,
+                  rebuild_reports=rebuild_reports,failed_bosses=failed_bosses,
                   shared_directory=True,listing_url=library_url,picked=picked_ref,skipped=skipped,pull_count=sum(len(g["pulls"]) for g in groups)))

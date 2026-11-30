@@ -79,6 +79,7 @@ html.portal-theme-dark .picker-comparisons { --compare-ink: #5eead4; --compare-b
 .picker-comparisons a .nav-arrow { flex: none; color: var(--compare-ink); }
 .picker-comparisons a:is(:hover, :focus-visible) { color: var(--compare-ink); background: var(--surface); text-decoration: none; }
 .picker-comparisons a:focus-visible { outline: 2px solid var(--focus); }
+.picker-comparisons [data-focus] { padding: .25rem .5rem; }
 
 .picker-select { display: none; }
 .fight-picker section.picker-panel {
@@ -111,6 +112,14 @@ html.portal-theme-dark .picker-comparisons { --compare-ink: #5eead4; --compare-b
     white-space: nowrap; background: var(--subtle); border-bottom: 1px solid var(--line);
 }
 .picker-table th small { max-width: 16rem; white-space: normal; overflow-wrap: anywhere; font-weight: 400; }
+.picker-level {
+    display: inline-block; margin-inline-start: 6px; padding: 2px 7px;
+    border-radius: 5px; background: var(--action-tint); color: var(--action-ink);
+    font: 700 .88rem/1.4 var(--num); font-variant-numeric: tabular-nums;
+}
+.picker-level.conflict { background: var(--accent-bg); color: var(--accent); }
+.picker-run-name { display: block; font-size: .86rem; overflow-wrap: anywhere; }
+.picker-table th .picker-members { color: var(--secondary); }
 .picker-table tbody { font-size: .88rem; }
 .picker-table tbody tr { position: relative; transition: background-color 120ms var(--ease); }
 .picker-table tbody tr:is(:hover, :focus-within, .picked) { background: var(--subtle); }
@@ -147,8 +156,6 @@ html.portal-theme-dark .picker-comparisons { --compare-ink: #5eead4; --compare-b
 .picker-views details a { display: inline-block; margin: .35rem 1rem .2rem 0; }
 .picker-views summary { cursor: pointer; color: var(--secondary); font-size: 12.5px; }
 
-.picker-fragments { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }
-.picker-fragments h2 { font-size: 1rem; }
 .picker-failures {
     margin: .75rem 0 1.25rem; padding: 4px 16px;
     border: 1px solid var(--danger-border); border-radius: var(--radius-md);

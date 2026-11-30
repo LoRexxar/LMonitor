@@ -2,7 +2,7 @@
 
 import json
 import uuid
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from functools import wraps
 
 from django.conf import settings
@@ -13,7 +13,7 @@ from django.db import transaction
 from django.db.models import Count, Q
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
-from django.http import Http404, JsonResponse, StreamingHttpResponse
+from django.http import Http404, JsonResponse, QueryDict, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -57,6 +57,7 @@ def endpoint(*methods):
                     response = view(request, *args, **kwargs)
                     if key:
                         combat_page_cache.remember(key, versions, request, response)
+                        archive.discard_deleted_report_page(key, versions)
                     if request.headers.get("X-Combat-Navigation") == "continue" and response.get("Content-Type", "").startswith("text/html"):
                         response["X-Combat-Document"] = "1"
                     return response
@@ -228,7 +229,21 @@ def remove_upload(request, pk):
         if report.state in ("running","queued"):
             raise ValueError("请等待此日志解析结束。")
         report.delete()
-    return redirect("combat_logs")
+    fallback = reverse("combat_logs")
+    target = request.POST.get("next", "")
+    if not target.startswith(fallback) or any(ord(c) < 32 or ord(c) == 127 for c in target):
+        return redirect(fallback)
+    parts = urlsplit(target)
+    if "\\" in parts.path or "%" in parts.path or any(part in (".", "..") for part in parts.path.split("/")):
+        return redirect(fallback)
+    if parts.path == fallback:
+        query = QueryDict(parts.query, mutable=True)
+        selected = query.getlist("log")
+        if str(pk) in selected:
+            query.setlist("log", [value for value in selected if value != str(pk)])
+            encoded = query.urlencode()
+            target = fallback + ("?" + encoded if encoded else "")
+    return redirect(target)
 
 
 @endpoint("GET", "POST")

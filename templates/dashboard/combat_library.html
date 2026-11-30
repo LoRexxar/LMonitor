@@ -3,8 +3,8 @@
 {% block assets %}
 <link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}">
 <link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2">
-<link rel="stylesheet" href="{% static 'dashboard/css/combat_library.css' %}?v=public-directory1">
-<script defer src="{% static 'dashboard/js/combat_logs.js' %}?v=oss-images2"></script>
+<link rel="stylesheet" href="{% static 'dashboard/css/combat_library.css' %}?v=remove-upload">
+<script defer src="{% static 'dashboard/js/combat_logs.js' %}?v=remove-upload"></script>
 {% endblock %}
 {% block breadcrumb %}{% endblock %}
 {% block content %}
@@ -44,7 +44,7 @@
                 <div class="log-name"><a class="row-title" href="{{ r.url }}">{{ r.title }}</a><small>{{ r.detail }}</small></div>
                 <div class="library-meta">{{ r.source }}<small>{{ r.owner|default:'记录者未知' }}</small></div>
                 <time class="library-date" datetime="{{ r.date|date:'c' }}" title="{{ r.date|date:'Y-m-d H:i' }}">{{ r.date|date:"m-d H:i" }}</time>
-                {% if r.archive %}<a class="archive-link" href="{{ r.archive }}">归档详情<i class="nav-arrow" aria-hidden="true"></i></a>{% endif %}
+                {% if r.archive %}<div class="library-row-actions"><a class="archive-link" href="{{ r.archive }}">归档详情<i class="nav-arrow" aria-hidden="true"></i></a>{% if r.removable %}<button class="library-remove" type="button" data-remove-url="{{ r.remove_url }}" data-log-title="{{ r.title }}" aria-label="删除 {{ r.title }}">删除</button>{% endif %}</div>{% endif %}
             </div>
             {% empty %}<p>{% if query %}当前页没有匹配的日志。{% else %}当前查询没有可选日志。可以上传战斗日志，或关联角色读取公开报告。{% endif %}</p>{% endfor %}
             <input type="hidden" name="page" value="{{ page.number }}"><input type="hidden" name="wpage" value="{{ remote_page }}">
@@ -54,6 +54,7 @@
             </div><div class="selection-actions"><output aria-live="polite">已选 {{ selected_count }} 份日志</output><a href="{{ clear_url }}" data-clear-selection{% if not selected_count %} hidden{% endif %}>清空选择</a><button class="log-action log-primary" name="analyze" value="battle">分析所选日志<i class="nav-arrow" aria-hidden="true"></i></button></div>
             {% if need_selection %}<p role="status">请先勾选要查看的日志。</p>{% endif %}
         </form>
+        <form id="remove-log-form" method="post" hidden>{% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}"></form>
     </section>
     <details id="saved-collections"><summary>已保存的团队分析册</summary>
         {% for item in books %}<a class="entry" href="{% url 'combat_collection' item.pk %}">{{ item.title }} · {{ item.owner.username }}</a>{% endfor %}

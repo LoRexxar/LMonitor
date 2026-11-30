@@ -75,8 +75,10 @@ def catalog(reports):
                 label = "史诗（非钥匙）"
             title = f"{detail or scope} · {row['name']} · {label} · {session['build']}"
             if parent:
-                cohort += f"/{parent['game_id']}/{parent.get('challenge_id') or ''}"
-                title = f"{parent['name']} · {detail} · {row['name']} · {session['build']}"
+                encounter = row["game_id"] if row["game_id"] not in ("", "0") else row["name"]
+                map_id = parent["game_id"] if parent["game_id"] not in ("", "0") else parent["name"]
+                cohort = f"地下城首领/{map_id}/{encounter}"
+                title = f"{parent['name']} · {detail} · {row['name']}"
             if row["affixes"]:
                 title += " · 词缀 " + row["affixes"]
             groups[cohort] = title
