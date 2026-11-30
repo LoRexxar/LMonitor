@@ -40,8 +40,8 @@ def endpoint(*methods):
                 entry = combat_page_cache.lookup(key) if key and not request.combat_refresh else None
                 versions = None
                 if entry is not None:
-                    initial = request.headers.get("Sec-Fetch-Dest") == "document" and "_clwait" not in request.GET
-                    versions = combat_page_cache.scope(request, quick=initial)
+                    # 已缓存的正文只需要复核授权和索引版本，WCL 授权过期也无需重建视图。
+                    versions = combat_page_cache.scope(request)
                     if versions == entry[0]:
                         return combat_page_cache.response(entry, request)
                 with combat_loading.navigation(request) as waiting:
@@ -52,7 +52,7 @@ def endpoint(*methods):
                         del query["refresh"]
                         request.GET = query
                         request.META["QUERY_STRING"] = query.urlencode()
-                    if key and entry is None:
+                    if key and versions is None:
                         versions = combat_page_cache.scope(request)
                     response = view(request, *args, **kwargs)
                     if key:

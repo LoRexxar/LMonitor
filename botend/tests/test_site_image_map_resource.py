@@ -146,6 +146,19 @@ class SiteImageMapResourceTests(SimpleTestCase):
                         self.assertCountEqual(seen, [mirror + 'spell_799.jpg'] if visit < 3 else [])
                         self.assertFalse(any(src.startswith(upstream) for src in seen))
                         self.assertEqual(requests, [url])  # second navigation: no HTTP round trip
+                    queried = []
+                    page.on('request', lambda req: queried.append(req.url) if '/spell-icons/' in req.url else None)
+                    page.evaluate('''() => {
+                        document.open();
+                        document.write('<main data-icon-sources="/spell-icons/"><combat-spell-icon data-spell="123">' +
+                            '<img width="22" height="22" loading="lazy" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">' +
+                            '</combat-spell-icon></main><script>window.duplicateIcon = document.querySelector("combat-spell-icon").childElementCount > 1</script>');
+                        document.close();
+                    }''')
+                    page.wait_for_function("document.querySelector('combat-spell-icon img')?.naturalWidth === 1")
+                    self.assertFalse(page.evaluate('window.duplicateIcon'))
+                    self.assertEqual(page.locator('combat-spell-icon .combat-icon-placeholder').count(), 0)
+                    self.assertFalse(queried)
                     browser.close()
             finally:
                 httpd.shutdown()

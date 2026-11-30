@@ -48,10 +48,12 @@
     function enhance() {
         updateTimeAxis();
         const metricToggle = document.querySelector('.metric-toggle');
-        metricToggle.hidden = false;
-        metricToggle.onclick = () => {
-            metricToggle.setAttribute('aria-expanded', String(metricToggle.getAttribute('aria-expanded') !== 'true'));
-        };
+        if (metricToggle) {
+            metricToggle.hidden = false;
+            metricToggle.onclick = () => {
+                metricToggle.setAttribute('aria-expanded', String(metricToggle.getAttribute('aria-expanded') !== 'true'));
+            };
+        }
         const wave = document.getElementById('analysis-wave');
         if (wave) {
             wave.form.querySelector('button').hidden = true;
@@ -64,6 +66,7 @@
             form.querySelector('[data-cancel]').hidden = false;
             updatePicker(form);
         }
+        document.dispatchEvent(new Event('simc:reference-updated'));
     }
     enhance();
     document.addEventListener('input', event => {
@@ -121,6 +124,41 @@
         for (const field of ['log', 'sample', 'duel']) query.delete(field);
         try { if (query.size) sessionStorage.setItem(key, '?' + query); } catch { /* 存储不可用时仍可直接分享网址。 */ }
     }
+    const cacheName = 'combat:explorer:v1';
+    const capacity = 1250000, countLimit = 12;
+    const identity = node => node?.dataset.resumeKey;
+    const currentView = () => document.getElementById('explorer');
+    function cacheUrl(url) {
+        const result = new URL(url, location.href);
+        result.searchParams.delete('refresh');
+        result.searchParams.sort();
+        result.hash = '';
+        return result.href;
+    }
+    let views = [];
+    try {
+        const saved = JSON.parse(sessionStorage.getItem(cacheName) || '[]');
+        if (Array.isArray(saved)) views = saved.filter(view => view.scope === identity(currentView()) && typeof view.html === 'string');
+    } catch { /* 浏览器可能禁用存储。 */ }
+    function persist() {
+        try { sessionStorage.setItem(cacheName, JSON.stringify(views)); } catch { /* 保留内存中的视图。 */ }
+    }
+    function rememberFragment(url, node, navigation, title) {
+        const scope = identity(node);
+        if (!scope || node.querySelector('[name=csrfmiddlewaretoken]')) return;
+        const key = cacheUrl(url);
+        const html = node.outerHTML + (navigation?.outerHTML || '');
+        views = views.filter(view => view.scope === scope && view.key !== key);
+        if (html.length <= capacity) views.unshift({scope, key, html, title});
+        let remaining = capacity;
+        views = views.slice(0, countLimit).filter(view => (remaining -= view.html.length) >= 0);
+        persist();
+    }
+    function invalidate(scope) {
+        views = views.filter(view => view.scope !== scope);
+        persist();
+    }
+    rememberFragment(location.href, currentView(), document.getElementById('combat-navigation'), document.title);
     rememberView();
     let pending, pendingUrl;
     const notice = document.querySelector('.query-notice');
@@ -130,36 +168,47 @@
     }
     notice.querySelector('button').onclick = () => {notice.hidden = true;};
     async function navigate(url, push, trigger) {
-        const target = new URL(url, location.href).href;
-        if (pendingUrl === target && !pending.signal.aborted) return;
+        const href = new URL(url, location.href);
+        const refresh = href.searchParams.has('refresh') || trigger?.matches('form');
+        const target = cacheUrl(href);
+        if (pendingUrl === target && !pending.signal.aborted && !refresh) return;
         pending?.abort();
-        if (push && target === location.href) return;
+        if (push && target === cacheUrl(location.href) && !refresh) return;
         const request = new AbortController();
         pending = request;
         pendingUrl = target;
-        const previous = document.querySelector('#explorer');
-        previous.setAttribute('aria-busy', 'true');
-        const endLoading = window.combatPending?.start('正在按当前场次和筛选条件读取战斗数据…');
+        const previous = currentView();
+        const scope = identity(previous);
+        const cached = !refresh && scope && views.find(view => view.scope === scope && view.key === target);
+        let endLoading;
+        if (!cached) {
+            previous.setAttribute('aria-busy', 'true');
+            endLoading = window.combatPending?.start('正在按当前场次和筛选条件读取战斗数据…');
+        }
         notice.hidden = true;
         const stripOffset = previous.querySelector('.attempt-strip')?.scrollLeft;
         const inResults = Boolean(trigger?.closest('.results, .inspect-options'));
         try {
-            const response = await fetch(url, {signal: request.signal});
-            if (push && !response.ok && !response.redirected) {
+            if (refresh) href.searchParams.set('refresh', '1');
+            const response = cached ? null : await fetch(href, {signal: request.signal});
+            if (response && push && !response.ok && !response.redirected) {
                 let reason = '无法更新视图，请重试。';
                 if (response.headers.get('Content-Type')?.includes('application/json')) reason = (await response.json()).message || reason;
                 if (!request.signal.aborted) notify(reason);
                 return;
             }
-            const html = await response.text();
+            const html = cached ? cached.html : await response.text();
             const doc = window.publishedImageFragment(html);
             const next = doc.querySelector('#explorer');
             if (request.signal.aborted) return;
-            if (!response.ok || !next || response.redirected) {
+            if (!next || response && (!response.ok || response.redirected)) {
                 location.assign(url);
                 return;
             }
             const navigation = doc.getElementById('combat-navigation');
+            const title = cached?.title || doc.querySelector('title')?.textContent;
+            if (scope && scope !== identity(next)) invalidate(scope);
+            rememberFragment(target, next, navigation, title);
             if (navigation) document.getElementById('combat-navigation').replaceWith(navigation);
             previous.replaceWith(next);
             enhance();
@@ -171,7 +220,7 @@
                 let focus;
                 if (trigger.closest('.metric-links')) {
                     const toggle = next.querySelector('.metric-toggle');
-                    focus = toggle.offsetWidth ? toggle : next.querySelector('.metric-links [aria-current]');
+                    focus = toggle?.offsetWidth ? toggle : next.querySelector('.metric-links [aria-current]');
                 } else {
                     focus = applied ? next.querySelector('[data-dimension="' + CSS.escape(applied) + '"]') : next.querySelector(wavePicker ? '#analysis-wave' : inResults ? '.results h2' : '.canvas h1');
                 }
@@ -181,9 +230,8 @@
                     if (inResults && focus.getBoundingClientRect().top < 0) focus.scrollIntoView({block:'start'});
                 }
             }
-            const title = doc.querySelector('title')?.textContent;
             if (title) document.title = title;
-            if (push) history.pushState(null, '', url);
+            if (push && target !== cacheUrl(location.href)) history.pushState(null, '', target);
             rememberView();
         } catch (error) {
             if (error.name !== 'AbortError') {
@@ -206,7 +254,8 @@
             event.preventDefault();
             return;
         }
-        if (link.closest('.analysis-scope') || link.origin !== location.origin || link.pathname !== location.pathname) return;
+        if (link.closest('.analysis-scope') || link.origin !== location.origin || link.pathname !== location.pathname ||
+            (link.hash && link.search === location.search)) return;
         event.preventDefault();
         navigate(link.href, true, link);
     });
@@ -229,6 +278,29 @@
         navigate(url, true, form);
     });
     window.addEventListener('popstate', () => navigate(location.href, false));
+    let checking = false;
+    async function verifyScope() {
+        const scope = identity(currentView());
+        if (checking || !scope || document.hidden) return;
+        checking = true;
+        try {
+            const response = await fetch(location.href, {headers:{'X-Combat-View':'revision'}, signal:AbortSignal.timeout(10000)});
+            if (scope !== identity(currentView())) return;
+            if (response.redirected || [401,403,404].includes(response.status)) {
+                invalidate(scope);
+                location.reload();
+            } else if (response.ok && (await response.json()).identity !== scope && scope === identity(currentView())) {
+                invalidate(scope);
+                const url = new URL(location.href);
+                url.searchParams.set('refresh', '1');
+                navigate(url, false);
+            }
+        } catch { /* 离线时保留当前已加载视图。 */ }
+        finally { checking = false; }
+    }
+    document.addEventListener('visibilitychange', verifyScope);
+    addEventListener('focus', verifyScope);
+    addEventListener('pageshow', event => { if (event.persisted) verifyScope(); });
 
     let drag, skipPlotClick = false;
     function bucketAt(plot, x) {

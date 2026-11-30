@@ -17,12 +17,13 @@ PAGES = {
     "combat_actor", "combat_evidence", "combat_replay", "combat_review", "combat_wcl_report", "combat_wcl_workspace",
 }
 REMOTE = {"combat_wcl_report", "combat_wcl_workspace"}
-MAX_BYTES = 512 * 1024
+MAX_BYTES = 4 * 1024 * 1024
+INDEXED_TTL = 3600
 
 
 def _storage():
     root = directory(SimpleNamespace(pk="analysis-pages"), create=False)
-    return FileBasedCache(str(root), {"TIMEOUT": 300, "OPTIONS": {"MAX_ENTRIES": 256}})
+    return FileBasedCache(str(root), {"TIMEOUT": INDEXED_TTL, "OPTIONS": {"MAX_ENTRIES": 512}})
 
 
 def page_key(request):
@@ -33,7 +34,8 @@ def page_key(request):
                     or request.headers.get("X-Combat-Navigation") == "continue")
             or params.keys() & {"read_public", "private_report", "book", "rule", "cast_icon"}
             or params.get("channel") == "private" or params.get("panel") == "review"
-            or params.get("pairing") == "public" or not request.session.session_key):
+            or params.get("pairing") == "public" or not request.session.session_key
+            or request.headers.get("X-Combat-View") == "revision"):
         return None
     # CSRF 掩码随渲染随机化，表单实际绑定到当前会话的密钥。
     get_token(request)
@@ -41,7 +43,7 @@ def page_key(request):
              request.user.is_staff, request.META["CSRF_COOKIE"], request.build_absolute_uri(request.path),
              get_language(), request.headers.get("X-Combat-View", ""),
              sorted((k, v) for k, v in params.lists() if k not in ("_clwait", "refresh")))
-    return "analysis-page:v7:" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+    return "analysis-page:v8:" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
 def scope(request, *, quick=False):
@@ -54,7 +56,7 @@ def scope(request, *, quick=False):
     ids = set(request.GET.getlist("log")) if name in ("combat_workspace", "combat_battles") else set()
     if pk := request.resolver_match.kwargs.get("pk"):
         ids.add(str(pk))
-    if name == "combat_replay" and request.GET.get("back"):
+    if name in ("combat_replay", "combat_actor", "combat_evidence", "combat_review") and request.GET.get("back"):
         ids.update(QueryDict(request.GET["back"]).getlist("log"))
     ids = {str(UUID(pk)) for pk in ids}
     global_scope = not ids and (name == "combat_player_comparison" or name == "combat_workspace")
@@ -105,7 +107,13 @@ def remember(key, versions, request, result):
             or not content_type.startswith(("text/html", "application/json")) or len(result.content) > MAX_BYTES):
         return
     # 公开报告可能仍在记录，目录与 WCL 访问检查使用相同的短时间窗口。
-    ttl = 30 if request.resolver_match.url_name in REMOTE or "also" in request.GET else 300
+    name = request.resolver_match.url_name
+    if name in REMOTE or "also" in request.GET:
+        ttl = 30
+    elif versions and name != "combat_battles":
+        ttl = INDEXED_TTL
+    else:
+        ttl = 300
     try:
         _storage().set(key, (versions, content_type, result.content), timeout=ttl)
     except OSError:

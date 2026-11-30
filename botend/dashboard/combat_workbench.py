@@ -338,10 +338,100 @@ def restore_directory(ctx, params):
         ctx["change_url"] = reverse("combat_logs") + "?" + directory.partition("?")[2]
 
 
+def analysis_return(request, report, fight):
+    back = QueryDict(request.GET.get("back", ""))
+    if "back" not in request.GET:
+        return analysis.work_url(report, fight), back
+    route = reverse("combat_analysis", args=[report.pk])
+    if back.getlist("log"):
+        if report.pk not in {r.pk for r in selected_reports(request.user, back)} or back.get("sample", str(report.pk)) != str(report.pk):
+            raise Http404
+        route = reverse("combat_workspace")
+    return route + ("?" + back.urlencode() if back else ""), back
+
+
+def with_analysis_back(url, back):
+    return url + ("&" if "?" in url else "?") + urlencode({"back": back})
+
+
+def player_navigation(ctx, params, roster, mode=None):
+    if not roster:
+        if mode:
+            raise Http404
+        return
+    default = next((guid for key in ("actor", "source", "target") if (guid := params.get(key)) in roster), next(iter(roster)))
+
+    def link(panel, guid, *, keep_cast_filters=False):
+        query = params.copy()
+        for key in ("after", "page", "eventpage", "colpage", "term", "rule", "options"):
+            query.pop(key, None)
+        if not keep_cast_filters:
+            for key in ("cast_kind", "from_ms", "to_ms"):
+                query.pop(key, None)
+        if "fight" not in query:
+            query["fight"] = ctx["selected"]["id"]
+        if not mode:
+            query["player_back"] = ctx["replay_back"]
+        query["panel"], query["actor"] = panel, guid
+        return "?" + query.urlencode()
+
+    ctx["player_tabs"] = [(label, link(panel, default), panel == mode) for panel, label in
+                          (("player", "玩家详情"), ("casts", "施法序列"))]
+    for entry in roster.values():
+        entry["player_url"] = link("player", entry["guid"])
+        entry["switch_url"] = link(mode or "player", entry["guid"], keep_cast_filters=mode == "casts")
+        entry["current"] = entry["guid"] == default
+    return default
+
+
+def render_player_panel(request, ctx, params, mode):
+    report, fight = ctx["report"], ctx["selected"]
+    with analysis.database(report) as db:
+        roster = {guid:dict(player, **visuals.identity(player["specs"], player.get("class_name")))
+                  for guid, player in visuals.participants(db, report, fight).items()}
+    guid = player_navigation(ctx, params, roster, mode)
+    try:
+        ctx.update(combat_log_actor.inspect(report, fight["id"], guid, analysis.nonnegative(params, "after", 0),
+            analysis.nonnegative(params, "from_ms", 0), analysis.nonnegative(params, "to_ms"),
+            mode=mode, kind=params.get("cast_kind", "")))
+    except LookupError:
+        raise Http404
+    if ctx["cursor"]:
+        q = params.copy()
+        q["after"] = ctx["cursor"]
+        ctx["next_casts"] = "?" + q.urlencode()
+    if params.get("after"):
+        q = params.copy()
+        del q["after"]
+        ctx["first_casts"] = "?" + q.urlencode()
+    stats = params.copy()
+    for key in ("panel", "actor", "after", "cast_kind", "from_ms", "to_ms", "player_back"):
+        stats.pop(key, None)
+    ctx.update(players=list(roster.values()), player_view=mode, fight_id=fight["id"],
+               metric_label="玩家详情" if mode == "player" else "施法序列",
+               cast_filter_fields=[(k, v) for k, values in params.lists() for v in values
+                                   if k not in ("from_ms", "to_ms", "cast_kind", "after", "actor")]+[("actor", guid)],
+               cast_kinds=[(key, analysis.event_label(key)) for key in combat_log_actor.CAST_KINDS],
+               icon_sources=[reverse("combat_spell_icons", args=[report.pk])],
+               replay_back=params.urlencode())
+    ctx["metric_tabs"] = []
+    original = QueryDict(params.get("player_back", ""))
+    for key, label in analysis.METRICS.items():
+        stats["metric"] = key
+        query = original if "player_back" in params and key == original.get("metric", "damage") else stats
+        ctx["metric_tabs"].append((label, "?" + query.urlencode(), False, key))
+    profile, casts = ctx["player_tabs"]
+    ctx["profile_url"], ctx["casts_url"] = profile[1], casts[1]
+    return render(request, "dashboard/combat_explorer.html", ctx)
+
+
 def render_analysis(request, reports, ctx, selected=None):
     from botend.services.combat_loading import message
     message("正在整理所选战斗的场次、波次和统计数据。")
     params = request.GET
+    if request.headers.get("X-Combat-View") == "revision" and ctx.get("report"):
+        report = ctx["report"]
+        return JsonResponse({"identity": f"combat:{request.user.pk}:{report.pk}:{report.published}"})
     restore_directory(ctx, params)
     if ctx.get("scope_logs"):
         link_players(ctx, params)
@@ -435,6 +525,10 @@ def render_analysis(request, reports, ctx, selected=None):
                     entry["boss_url"] += "&mode=boss"
     if "report" in ctx or cohort:
         panel = params.get("panel", "table")
+        if panel in ("player", "casts"):
+            if not ctx.get("selected") or not ctx.get("report"):
+                raise Http404
+            return render_player_panel(request, ctx, params, panel)
         if samples and all(s["raid"] and s["game_id"] not in ("", "0") for s in samples) and cohort:
             ctx["boss_url"] = boss_compare.link(params, panel="boss", rule=None, wave=None)
             if ctx.get("wcl_progression") and selected == ctx["report"].wcl_source["fight"]:
@@ -468,10 +562,20 @@ def render_analysis(request, reports, ctx, selected=None):
         # 从普通单场入口先看第一波，带有既有分析条件的深链接沿用其原范围。
         ctx.update(analysis.run(samples, query, single=selected is not None,
                                 first_wave=not (params.keys() - {"fight", "part", "log", "sample", "duel", "cohort", "origin","back_catalog"})))
+        ctx["replay_back"] = params.urlencode()
         if ctx["active_wave"] and not params.get("wave"):
             params = params.copy()
             params["wave"] = str(ctx["active_wave"]["id"])
-        ctx["replay_back"] = params.urlencode()
+        player_navigation(ctx, params, {p["guid"]:p for p in ctx["players"]})
+        if selected is not None:
+            for event in ctx["events"]:
+                for key in ("url", "review_url"):
+                    if event.get(key):
+                        event[key] = with_analysis_back(event[key], ctx["replay_back"])
+            for death in ctx["deaths"]:
+                for key in ("evidence_url", "review_url"):
+                    if death.get(key):
+                        death[key] = with_analysis_back(death[key], ctx["replay_back"])
         actor_links = {}
         for player in ctx["players"]:
             url = reverse("combat_actor", args=[ctx["report"].pk, selected, player["guid"]])
@@ -1198,23 +1302,12 @@ def replay(request, pk, fight):
         raise Http404
     if chunk is not None or event_page is not None or threshold is not None:
         return JsonResponse(data)
-    analysis_url = analysis.work_url(report, fight)
-    back = request.GET.get("back", "")
+    analysis_url, previous = analysis_return(request, report, fight)
     scope = source_context([report])
     wave_fields = []
-    if back:
-        previous = QueryDict(back, mutable=True)
-        previous["fight"] = str(fight)
-        if previous.getlist("log"):
-            reports = selected_reports(request.user, previous)
-            if report.pk not in {r.pk for r in reports}:
-                raise Http404
-            scope = source_context(reports)
-            previous["sample"] = str(report.pk)
-            wave_fields = [*scope["scope_fields"], ("sample", str(report.pk))]
-            analysis_url = reverse("combat_workspace") + "?" + previous.urlencode()
-        else:
-            analysis_url = reverse("combat_analysis", args=[report.pk]) + "?" + previous.urlencode()
+    if previous.getlist("log"):
+        scope = source_context(selected_reports(request.user, previous))
+        wave_fields = [*scope["scope_fields"], ("sample", str(report.pk))]
     state = QueryDict(analysis_url.partition("?")[2], mutable=True)
     restore_directory(scope, state)
     scope["battle_url"] = analysis_url
@@ -1242,15 +1335,7 @@ def actor_view(request, pk, fight, guid):
         )
     except LookupError:
         raise Http404
-    back = QueryDict(request.GET.get("back", ""), mutable=True)
-    back["fight"] = str(fight)
-    route = reverse("combat_analysis", args=[pk])
-    if back.getlist("log"):
-        if report.pk not in {r.pk for r in selected_reports(request.user, back)}:
-            raise Http404
-        back["sample"] = str(report.pk)
-        route = reverse("combat_workspace")
-    context["analysis_url"] = route + "?" + back.urlencode()
+    context["analysis_url"], back = analysis_return(request, report, fight)
     if context["cursor"]:
         query = request.GET.copy()
         query["after"] = context["cursor"]
@@ -1259,11 +1344,8 @@ def actor_view(request, pk, fight, guid):
     if hasattr(report, "wcl_source") and not context.get("directory_url"):
         from botend.dashboard.combat_wcl import source_directory
         context["directory_url"] = source_directory(report)
-    return render(
-        request,
-        "dashboard/combat_workbench.html",
-        dict(context, view="actor", report=report, fight_id=fight),
-    )
+    return render(request, "dashboard/combat_explorer.html", dict(context, legacy_actor=True, player_view="legacy",
+        report=report, fight_id=fight, icon_sources=[reverse("combat_spell_icons", args=[pk])], metric_label="玩家详情"))
 
 
 @endpoint("GET")
@@ -1307,6 +1389,8 @@ def event(request, pk, line):
             "ability": row["ability"], "kind": row["kind"], "kind_label": row["kind_label"], "amount": row["amount"],
             "raw": raw.decode("utf-8", "replace"), "clipped": len(raw) < row["length"],
         })
+    fight = row["boss"] or row["keystone"]
+    analysis_url = analysis_return(request, report, fight)[0] if fight else reverse("combat_report", args=[report.pk])
     return render(
         request,
         "dashboard/combat_workbench.html",
@@ -1316,8 +1400,8 @@ def event(request, pk, line):
             "event": row,
             "raw": raw.decode("utf-8", "replace"),
             "clipped": len(raw) < row["length"],
-            "fight_id": row["boss"] or row["keystone"],
-            "analysis_url": analysis.work_url(report, row["boss"] or row["keystone"]) if row["boss"] or row["keystone"] else reverse("combat_report", args=[report.pk]),
+            "fight_id": fight,
+            "analysis_url": analysis_url,
         },
     )
 
@@ -1360,7 +1444,7 @@ def review(request, pk, fight, topic, anchor):
             "view": "review",
             "report": report,
             "packet": packet,
-            "analysis_url": analysis.work_url(report, fight) + ("&metric=deaths&panel=events" if topic == "death" else ""),
+            "analysis_url": analysis_return(request, report, fight)[0],
             "findings": findings,
             "error": error,
             "fight_id": fight,

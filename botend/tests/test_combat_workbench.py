@@ -9,7 +9,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from botend.management.commands.combat_log_storage import transfer
-from botend.models import CombatLogCollection, CombatLogReview, WowSpellSnapshot
+from botend.models import CombatLogCollection, CombatLogReview, WowItemSnapshot, WowSpellSnapshot
 from botend.models import JournalEncounter, JournalInstance, JournalRelease, JournalState, MythicDungeon, MythicDungeonDataVersion, MythicDungeonEnemy
 from botend.models import SeasonMeta, SpecDungeonRanking, SpecRaidRanking, WowTalentNodeMetadata, WowTalentVersion
 from botend.services import combat_log_analysis as analysis
@@ -162,6 +162,106 @@ class CombatWorkbenchTests(TestCase):
             self.assertEqual(self.client.get(url, **fetch).content, page.content)
             self.assertEqual(self.client.get(url, {"chunk":0}, **fetch).json(), chunk.json())
             self.assertEqual(read.call_count, 2)
+
+    def test_analysis_back_preserves_first_wave_cache_key_and_large_pages(self):
+        from django.http import HttpResponse
+        from botend.dashboard import combat_workbench
+        from uuid import uuid4
+
+        url = reverse("combat_analysis", args=[self.report.pk]) + "?fight=1"
+        browser = {"HTTP_SEC_FETCH_DEST":"document", "HTTP_ACCEPT":"text/html"}
+        ajax = {"HTTP_SEC_FETCH_DEST":"empty"}
+        first = self.client.get(url, **ajax)
+        self.assertEqual(first.context["active_wave"]["label"], "第 1 波")
+        key = first.context["replay_back"]
+        self.assertEqual(key, "fight=1")
+        replay = self.client.get(reverse("combat_replay", args=[self.report.pk, 1]), {"back":key})
+        self.assertEqual(replay.context["analysis_url"], url)
+        with patch.object(analysis, "run", wraps=analysis.run) as run:
+            for subpage in (replay, self.client.get(first.context["players"][0]["actor_url"]),
+                    self.client.get(reverse("combat_evidence", args=[self.report.pk, 7]), {"back":key}),
+                    self.client.get(reverse("combat_review", args=[self.report.pk, 1, "death", 14]), {"back":key})):
+                self.assertEqual(subpage.context["analysis_url"], url)
+                returned = self.client.get(subpage.context["analysis_url"], **browser)
+                self.assertEqual(returned.content, first.content)
+                self.assertIn("no-store", returned["Cache-Control"])
+            run.assert_not_called()
+
+        large = b"a" * (600 * 1024)
+        with patch.object(combat_workbench, "render_analysis", side_effect=[HttpResponse(large), HttpResponse(large+b"2"), HttpResponse(large+b"3")]) as compute:
+            url += "&wave=all"
+            self.assertEqual(self.client.get(url, **ajax).content, large)
+            self.assertEqual(self.client.get(url, **browser).content, large)
+            self.assertEqual(self.client.get(url+"&refresh=1", **ajax).content, large+b"2")
+            self.assertEqual(self.client.get(url, **browser).content, large+b"2")
+            new_version = uuid4()
+            type(self.report).objects.filter(pk=self.report.pk).update(published=new_version)
+            self.assertEqual(self.client.get(url, **ajax).content, large+b"3")
+            self.assertEqual(compute.call_count, 3)
+        probe = self.client.get(url, **ajax, HTTP_X_COMBAT_VIEW="revision")
+        self.assertTrue(probe.json()["identity"].endswith(str(new_version)))
+
+    def test_player_panel_uses_recorded_build_and_cast_filters(self):
+        import sqlite3
+        from contextlib import closing
+
+        version = WowTalentVersion.objects.create(key="combat-tree", current_build="12.1.0", branch="retail")
+        for index, tree in enumerate(("class", "hero", "spec"), 1):
+            WowTalentNodeMetadata.objects.create(talent_version=version, class_name="Mage", spec_name="Fire",
+                tree_type=tree, talent_id=700+index, node_id=800+index, spell_id=100+index, row=1, column=1,
+                name_zh=f"快照天赋{index}", source="db2", db2_subtree_id=10 if tree == "hero" else 0)
+        WowItemSnapshot.objects.create(item_id=300, name_zh="快照法杖")
+        rows = fixture(2).splitlines(keepends=True)
+        ratings = [100,200,300,400,0]+list(range(17))
+        info = ('9/2/2026 18:00:01.500+8  COMBATANT_INFO,Player-1,0,' + ','.join(map(str, ratings))
+                + ',63,[(701,801,1),(702,802,1),(703,803,1)],(),[(300,613,(990),(3),(991,610))],[]\r\n').encode()
+        cast = '9/2/2026 18:00:05.500+8  SPELL_CAST_SUCCESS,Player-1,"甲",0,0,Creature-1,"首领",0,0,409,"法术",4\r\n'.encode()
+        other = cast.replace(b"Player-1", b"Player-2").replace("甲".encode(), "乙".encode())
+        report = self.ingest(self.owner, 2, b"".join([*rows[:2], info, *rows[2:5], *([cast]*82), other, *rows[5:]]))
+        path = reverse("combat_analysis", args=[report.pk])
+        page = self.client.get(path, {"fight":1})
+        self.assertNotContains(page, "角色与天赋")
+        self.assertEqual([tab[0] for tab in page.context["player_tabs"]], ["玩家详情", "施法序列"])
+        detail = self.client.get(path, {"fight":1, "panel":"player", "source":"Player-1"})
+        self.assertTemplateUsed(detail, "portal/spec_detail/_talent_tree.html")
+        build, = detail.context["builds"]
+        self.assertEqual([tree["tree_type"] for tree in build["render_model"]["trees"]], ["class", "hero", "spec"])
+        self.assertEqual((dict(build["stats"])["智力"], build["item_level"], build["gear"][0]["name"]), (400,613,"快照法杖"))
+        self.assertEqual(detail.context["player_metrics"]["damage"], 70)
+        detail = self.client.get(path, {"fight":1, "panel":"player", "target":"Player-2"})
+        self.assertEqual(detail.context["actor"]["guid"], "Player-2")
+        params = dict(fight=1, panel="casts", actor="Player-1", cast_kind="SPELL_CAST_SUCCESS", from_ms=4000, to_ms=5000)
+        casts = self.client.get(path, params)
+        self.assertEqual(len(casts.context["casts"]), 80)
+        later = self.client.get(path + casts.context["next_casts"])
+        self.assertEqual(len(later.context["casts"]), 2)
+        self.assertEqual({c["kind"] for c in later.context["casts"]}, {"SPELL_CAST_SUCCESS"})
+        self.assertFalse(self.client.get(path, dict(params, to_ms=4400)).context["casts"])
+        with closing(sqlite3.connect(archive.index_path(report))) as db:
+            db.execute("DROP TABLE combatant_profile")
+            db.commit()
+        legacy = self.client.get(reverse("combat_actor", args=[report.pk, 1, "Player-1"]))
+        self.assertEqual(legacy.context["builds"][0]["gear"][0]["id"], 300)
+
+    def test_wcl_combatant_profile_persists_without_talent_payload(self):
+        import json
+        import sqlite3
+        from contextlib import closing
+        from botend.services import combat_wcl_index
+
+        code = "A" * 16
+        raw = dict(code=code, startTime=0, masterData=dict(actors=[dict(id=1, type="Player", name="甲")], abilities=[]))
+        fight = dict(id=1, startTime=0, endTime=1000, dungeon=False, kill=True, encounterID=1, label="首领", difficulty=16)
+        snapshots = [dict(type="combatantinfo", sourceID=1, timestamp=0, specID=63, strength=25,
+                          versatilityDamageDone=14, gear=[dict(id=301, itemLevel=613, permanentEnchant=901, gems=[dict(id=902)])]),
+                     dict(type="cast", sourceID=1, timestamp=200, abilityGameID=100)]
+        with closing(sqlite3.connect(":memory:")) as db:
+            combat_wcl_index.build(db, raw, fight, snapshots)
+            guid, payload = db.execute("SELECT guid,payload FROM combatant_profile").fetchone()
+            self.assertEqual(guid, f"Player-WCL-{code}-1")
+            data = json.loads(payload)
+            self.assertEqual(data["stats"], {"strength":25, "versatility":14})
+            self.assertEqual(data["gear"], [dict(id=301, slot=0, itemLevel=613, enchants=[901], gems=[902])])
 
     def test_observed_talent_spec_and_spell_icons_reach_workbench(self):
         version = WowTalentVersion.objects.create(key="visual-retail", branch="retail")
@@ -1528,6 +1628,66 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
     @classmethod
     def _make_connections_override(cls):
         return {}
+
+    def test_player_panels_keep_navigation_and_reuse_session_fragments(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(self.settings(COMBAT_LOG_ROOT=root/"hot", COMBAT_LOG_COLD_ROOT=root/"cold"))
+        user = get_user_model().objects.create_user(username="玩家工作台验收")
+        version = WowTalentVersion.objects.create(key="combat-browser-tree", current_build="12.1.0", branch="retail")
+        for n, tree in enumerate(("class", "hero", "spec"), 1):
+            WowTalentNodeMetadata.objects.create(talent_version=version, class_name="Mage", spec_name="Fire",
+                tree_type=tree, node_id=800+n, talent_id=700+n, row=1, column=1, name_zh=f"实战天赋{n}",
+                source="db2", db2_subtree_id=10 if tree == "hero" else 0)
+        rows = replay_wave_fixture().splitlines(keepends=True)
+        info = b"9/1/2026 18:00:01.500+8  COMBATANT_INFO,Player-1,0,63,[(701,801,1),(702,802,1),(703,803,1)]\r\n"
+        raw = b"".join([*rows[:2], info, *rows[2:]])
+        report = archive.create(user, "玩家工作台.txt", len(raw))
+        archive.put_part(user, report.pk, 0, raw)
+        with patch.object(archive, "launch", side_effect=archive.collect):
+            archive.enqueue(user, report.pk)
+        self.client.force_login(user)
+        path = reverse("combat_analysis", args=[report.pk])
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="msedge")
+            try:
+                page = browser.new_page(viewport={"width":1280,"height":820})
+                page.context.add_cookies([{"url":self.live_server_url,"name":"sessionid",
+                                           "value":self.client.cookies["sessionid"].value}])
+                page.goto(self.live_server_url + path + "?fight=1&source=Player-1")
+                rail = page.get_by_role("navigation", name="分析视图")
+                expect(rail.get_by_role("link", name="玩家详情")).to_be_visible()
+                loads = []
+                page.on("request", lambda req: loads.append(req.url) if req.resource_type == "fetch"
+                        and path in req.url and "X-Combat-View".lower() not in req.headers else None)
+                rail.get_by_role("link", name="玩家详情").click()
+                expect(page.get_by_role("heading", name="本场实战")).to_be_visible()
+                stage = page.locator(".talent-stage-scale-wrapper")
+                expect(stage.locator(".talent-panel")).to_have_count(3)
+                page.wait_for_function("parseFloat(document.querySelector('.talent-stage-scale-wrapper')?.style.height) > 0")
+                roster = page.get_by_role("navigation", name="参战玩家")
+                expect(roster.get_by_role("link", name="甲")).to_have_attribute("aria-current", "true")
+                roster.get_by_role("link", name="乙").click()
+                expect(roster.get_by_role("link", name="乙")).to_have_attribute("aria-current", "true")
+                rail.get_by_role("link", name="施法序列").click()
+                expect(page.get_by_role("heading", name="施法序列", exact=True)).to_be_visible()
+                captured = len(loads)
+                page.go_back()
+                expect(page.get_by_role("heading", name="本场实战")).to_be_visible()
+                expect(roster.get_by_role("link", name="乙")).to_have_attribute("aria-current", "true")
+                page.go_forward()
+                expect(page.get_by_role("heading", name="施法序列", exact=True)).to_be_visible()
+                self.assertEqual(len(loads), captured)
+                rail.get_by_role("link", name=analysis.METRICS["damage"], exact=True).click()
+                expect(page.get_by_role("heading", name="贡献明细")).to_be_visible()
+                self.assertEqual(len(loads), captured)
+                page.go_back()
+                expect(page.get_by_role("heading", name="施法序列", exact=True)).to_be_visible()
+                with page.expect_request(lambda req: path in req.url and "refresh=1" in req.url):
+                    page.get_by_role("button", name="应用施法筛选").click()
+            finally:
+                browser.close()
 
     def test_library_delete_confirmation_and_dungeon_sidebar(self):
         from playwright.sync_api import expect, sync_playwright

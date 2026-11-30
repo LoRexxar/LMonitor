@@ -16,7 +16,6 @@
 }
 .combat-talents li { display: flex; align-items: center; min-height: 2rem; }
 .combat-talents li small { margin-inline-start: auto; padding-inline-start: .5rem; white-space: nowrap; }
-.ranked-list .build-link, .pivot-grid .build-link { display: block; width: fit-content; font-size: .78rem; margin-block-start: .2rem; }
 .roster-switch .choices h2 { font-size: .95rem; margin: .35rem 0; }
 .roster-switch .fight-choice small { display: block; margin-inline-start: 1.85rem; font-size: .76rem; }
 .combat-attempt-option { display: flex; align-items: baseline; justify-content: space-between; gap: .8rem; }
@@ -24,3 +23,4 @@
 combat-spell-icon:not([hidden]) { display: inline-block; width: 1.375rem; height: 1.375rem; vertical-align: middle; margin-inline-end: .45rem; }
 combat-spell-icon .combat-entity-icon { display: block; margin: 0; }
 .combat-icon-placeholder { display: grid; place-items: center; width: 100%; height: 100%; border-radius: .25rem; background: color-mix(in srgb, currentColor 12%, transparent); font-size: .85rem; font-weight: 600; }
+combat-spell-icon:has(> img) > .combat-icon-placeholder { display: none; }

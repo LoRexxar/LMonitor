@@ -1,6 +1,7 @@
 """将已选 WCL 场次映射为单场工作台读取的事件索引。"""
 
 import json
+import math
 import os
 import sqlite3
 import tempfile
@@ -32,6 +33,7 @@ EVENTS = """query($code:String!,$ids:[Int]!,$start:Float!,$end:Float!){reportDat
 }}}"""
 ACCESS = """query($code:String!){reportData{report(code:$code){code}}}"""
 TTL = 86400
+INDEX_REVISION = 3
 KINDS = {"cast":"SPELL_CAST_SUCCESS", "begincast":"SPELL_CAST_START", "interrupt":"SPELL_INTERRUPT",
          "dispel":"SPELL_DISPEL", "death":"UNIT_DIED", "summon":"SPELL_SUMMON",
          "damage":"SPELL_DAMAGE", "heal":"SPELL_HEAL"}
@@ -119,6 +121,31 @@ def wcl_integer(value):
     return value if type(value) is int and 0 < value < 2**32 else 0
 
 
+def combatant_profile(event):
+    fields = {field:(field,) for field in ("strength", "agility", "stamina", "armor", "avoidance", "speed", "mastery")}
+    fields.update(intellect=("intellect", "intelligence"), leech=("leech", "lifesteal"),
+                  crit=("critMelee", "critSpell", "critRanged", "crit"), haste=("hasteMelee", "hasteSpell", "hasteRanged", "haste"),
+                  versatility=("versatilityDamageDone", "versatility", "versa"))
+    stats = {}
+    for field, keys in fields.items():
+        for key in keys:
+            value = event.get(key)
+            if type(value) in (int, float) and -2**32 < value < 2**32 and math.isfinite(value):
+                stats[field] = value
+                break
+    gear = []
+    raw_items = event.get("gear")
+    for slot, item in enumerate(raw_items if isinstance(raw_items, list) else []):
+        if not isinstance(item, dict) or not wcl_integer(item.get("id")):
+            continue
+        gems = item.get("gems")
+        gear.append(dict(id=item["id"], slot=item.get("slot", slot), itemLevel=wcl_integer(item.get("itemLevel")),
+            enchants=[item[key] for key in ("permanentEnchant", "temporaryEnchant", "onUseEnchant") if wcl_integer(item.get(key))],
+            gems=[gem["id"] for gem in (gems if isinstance(gems, list) else []) if isinstance(gem, dict) and wcl_integer(gem.get("id"))]))
+    return {key: value for key, value in (("stats", stats), ("gear", gear),
+                                          ("item_level", wcl_integer(event.get("itemLevel") or event.get("itemlevel")))) if value}
+
+
 def build(db, raw, fight, stream):
     db.executescript(combat_log_index.SCHEMA)
     db.execute("CREATE TABLE wcl_event(line INTEGER PRIMARY KEY,payload BLOB)")
@@ -152,11 +179,13 @@ def build(db, raw, fight, stream):
         src, source = unit(e.get("sourceID"),e.get("sourceInstance"))
         dst, target = unit(e.get("targetID"),e.get("targetInstance"))
         if typ == "combatantinfo":
-            if isinstance(e.get("talentTree"), list):
-                entries = [[t["id"], t["rank"], wcl_integer(t.get("nodeID")), wcl_integer(t.get("spellID"))] for t in e["talentTree"]
-                           if isinstance(t, dict) and type(t.get("id")) is int and 0 < t["id"] < 2**32
-                           and type(t.get("rank")) is int and 0 < t["rank"] < 256]
-                writer.record_build(1, src, last+1, e.get("specID") or 0, entries)
+            tree = e.get("talentTree")
+            entries = [[t["id"], t["rank"], wcl_integer(t.get("nodeID")), wcl_integer(t.get("spellID"))]
+                       for t in (tree if isinstance(tree, list) else [])
+                       if isinstance(t, dict) and wcl_integer(t.get("id")) and type(t.get("rank")) is int and 0 < t["rank"] < 256]
+            profile = combatant_profile(e)
+            if src.startswith("Player-") and (isinstance(tree, list) or profile):
+                writer.record_build(1, src, last+1, wcl_integer(e.get("specID")), entries, profile)
             if e.get("specID") in writer.known_specs:
                 writer.specs[src] = e["specID"]
             continue
@@ -220,7 +249,7 @@ def current(path):
         if path.stat().st_mtime <= time.time() - TTL:
             return False
         with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True)) as db:
-            return db.execute("PRAGMA user_version").fetchone()[0] == 2
+            return db.execute("PRAGMA user_version").fetchone()[0] == INDEX_REVISION
     except (FileNotFoundError, sqlite3.DatabaseError):
         return False
 
@@ -261,7 +290,7 @@ def write_index(user, binding, code, fid, path):
             meta = dict(user=user.pk, account=binding.wcl_id if binding else None, code=code, fight=fid, focus=fight["key"],
                         title=raw["title_label"], talent_revision=1, revision=str(uuid.uuid4()),
                         replay_damage_revision=combat_replay_activity.DAMAGE_REVISION)
-            db.execute("PRAGMA user_version=2")
+            db.execute(f"PRAGMA user_version={INDEX_REVISION}")
             db.execute("CREATE TABLE wcl_source(meta TEXT)")
             db.execute("INSERT INTO wcl_source VALUES (?)",(json.dumps(meta),))
             db.commit()

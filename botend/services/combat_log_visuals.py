@@ -1,18 +1,33 @@
 """战斗分析共用的参战身份、技能图标与天赋快照读视图。"""
 
+import csv
 import json
+import logging
 import re
 
-from django.db.models import Case, IntegerField, Value, When
+from django.db.models import Case, IntegerField, Q, Value, When
 
 from botend.constants.wow import CLASS_CN, specialization_catalog
-from botend.models import WowTalentNodeMetadata
+from botend.models import WowTalentNodeMetadata, WowTalentVersion
+from botend.services import combat_log_archive as archive
 from botend.services import combat_log_localization as localization
+from botend.services.combat_log_facts import GEAR_SLOTS, combatant_profile
+from botend.services.combat_log_index import iter_lines
 from botend.services.content_image_display import display_image_url
 from botend.services.combat_replay_activity import published_spell_icon, spell_icons
+from botend.services.wow_item_display import load_enchantment_catalog, load_item_display_metadata
 from botend.templatetags.wow_tags import wow_icon_oss_url
+from botend.wow.talents.metadata import TalentMetadataProvider
+from botend.wow.talents.render import build_talent_render_model
+from botend.wow.talents.versioning import TalentVersionResolver
 
 SPECS = {s["spec_id"]: s for s in specialization_catalog()}
+logger = logging.getLogger(__name__)
+STAT_NAMES = {"strength":"力量", "agility":"敏捷", "intellect":"智力", "stamina":"耐力", "armor":"护甲",
+              "crit":"暴击", "haste":"急速", "mastery":"精通", "versatility":"全能", "leech":"吸血",
+              "avoidance":"闪避", "speed":"加速"}
+SLOT_NAMES = dict(zip(GEAR_SLOTS, ("头部", "颈部", "肩部", "衬衣", "胸部", "腰部", "腿部", "脚部", "腕部",
+                                  "手部", "戒指一", "戒指二", "饰品一", "饰品二", "背部", "主手", "副手", "战袍")))
 
 
 def identity(spec_ids, class_name=""):
@@ -103,6 +118,88 @@ def decorate(ctx):
             event[side + "_identity"] = identity([event[side + "_spec"]], ctx["actor_classes"].get(event[side + "_guid"]))
 
 
+def archived_profile(db, report, line, guid):
+    anchor = db.execute("SELECT line,offset FROM fact WHERE line<? ORDER BY line DESC LIMIT 1", (line,)).fetchone()
+    first, offset = anchor if anchor else (1, 0)
+    number, skip = divmod(offset, report.part_size)
+
+    def chunks():
+        parts = report.parts.filter(number__gte=number).order_by("number").values_list("number", "digest")
+        for index, digest in parts.iterator():
+            data = archive.read_block(report, digest)
+            yield data[skip:] if index == number else data
+
+    try:
+        for index, (_, _, raw) in enumerate(iter_lines(chunks()), first):
+            if index != line:
+                continue
+            row = next(csv.reader([raw.partition(b"  ")[2].decode("utf-8").rstrip("\r\n")]), [])
+            if row[:2] == ["COMBATANT_INFO", guid]:
+                boundary = next((i for i, value in enumerate(row[3:], 3) if value.startswith("[")), 0)
+                if boundary:
+                    return combatant_profile(row, boundary)
+            break
+    except (OSError, ValueError, csv.Error) as exc:
+        logger.warning("无法补读日志角色资料 %s 第 %s 行：%s", report.pk, line, type(exc).__name__)
+    return {}
+
+
+def describe_profile(profile, items, enchants):
+    gear = []
+    for item in profile.get("gear", ()):
+        meta = items.get(item["id"], {})
+        slot = item["slot"]
+        if isinstance(slot, int) and 0 <= slot < len(GEAR_SLOTS):
+            slot = GEAR_SLOTS[slot]
+        icon = meta.get("icon_url") or meta.get("icon")
+        gear.append(dict(item, name=meta.get("display_name") or f"物品 #{item['id']}",
+                         slot_name=SLOT_NAMES.get(slot, "装备"), icon=(display_image_url(icon) or wow_icon_oss_url(icon)) if icon else "",
+                         enchant_names=[enchants.get(i, {}).get("name_zh") or enchants.get(i, {}).get("name") or f"#{i}"
+                                        for i in item["enchants"]],
+                         gem_names=[items.get(i, {}).get("display_name") or f"#{i}" for i in item["gems"]]))
+    levels = [item["itemLevel"] for item in gear if item.get("itemLevel") and item["slot_name"] not in ("衬衣", "战袍")]
+    return dict(stats=[(label, profile["stats"][key]) for key, label in STAT_NAMES.items() if key in profile.get("stats", {})],
+                gear=gear, item_level=profile.get("item_level") or (round(sum(levels)/len(levels), 1) if levels else None),
+                estimated_item_level=not profile.get("item_level") and bool(levels))
+
+
+def talent_tree(entries, spec, provider):
+    if not entries or not spec or not provider.resolved_version:
+        return None
+    ranks = {entry: (rank, trait) for entry, rank, trait, _ in entries}
+    nodes = []
+    matched = set()
+    for node in provider.get_full_tree_nodes(spec["class_name"], spec["spec_name"]):
+        options = node.get("choice_options") or []
+        candidates = {item["node_id"]: item for item in [node, *options]}
+        selected = [ident for ident in {*candidates, *(node.get("node_aliases") or [])} & ranks.keys()
+                    if not ranks[ident][1] or ranks[ident][1] == (candidates.get(ident) or node)["talent_id"]]
+        if len(selected) > 1 and not node.get("is_apex_talent"):
+            return None
+        points = 0
+        if selected:
+            ident = min(selected)
+            option = candidates.get(ident) or node
+            points = sum(ranks[key][0] for key in selected)
+            choice = next((i for i, item in enumerate(options) if item["node_id"] == ident), None)
+            node = dict(node, **{key: option.get(key) for key in ("name", "name_zh", "icon", "description", "description_zh", "spell_id")},
+                        choice_selection=choice)
+            matched.update(selected)
+        nodes.append(dict(node, points=points, selected=bool(points)))
+    unmatched = ranks.keys() - matched
+    if unmatched:
+        anchors = set(WowTalentNodeMetadata.objects.filter(talent_version=provider.resolved_version,
+            class_name=spec["class_name"], spec_name=spec["spec_name"], tree_type="hero_anchor",
+            node_id__in=unmatched).values_list("node_id", flat=True))
+        if unmatched - anchors:
+            return None
+    if {node["tree_type"] for node in nodes} != {"class", "hero", "spec"}:
+        return None
+    model = build_talent_render_model(nodes, class_name=spec["class_name"], spec_name=spec["spec_name"],
+                                      source_type="combat_log", metadata_provider=provider)
+    return dict(layout_mode=model.layout_mode, layout=model.layout, trees=model.trees)
+
+
 def talents(db, report, fight, actor):
     if not report.summary.get("talent_revision"):
         return None
@@ -118,15 +215,27 @@ def talents(db, report, fight, actor):
         WHERE session=? AND guid=? AND line>? AND line<=? ORDER BY line""", (*args, first, fight["end_line"])))
     builds = []
     previous = None
+    has_profile = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='combatant_profile'").fetchone()
+    profiles = {}
+    if has_profile:
+        for line, payload in db.execute("SELECT line,payload FROM combatant_profile WHERE session=? AND guid=? AND line<=?",
+                                        (*args, fight["end_line"])):
+            profiles[line] = json.loads(payload)
     for line, spec, payload in snapshots:
         entries = json.loads(payload)
-        if (spec, entries) != previous:
-            builds.append(dict(line=line, spec=spec, entries=entries, **identity([spec])))
-        previous = spec, entries
+        profile = profiles.get(line, {}) if has_profile or hasattr(report, "wcl_source") else archived_profile(db, report, line, actor["guid"])
+        if (spec, entries, profile) != previous:
+            builds.append(dict(line=line, spec=spec, entries=entries, profile=profile, **identity([spec])))
+        previous = spec, entries, profile
     ids = {item[0] for b in builds for item in b["entries"]}
     metadata = {}
     classes = {SPECS[b["spec"]]["class_name"] for b in builds if b["spec"] in SPECS}
     patch = report.summary["sessions"][fight["session"]-1]["build"]
+    version = None
+    if patch != "WCL":
+        version = WowTalentVersion.objects.filter(Q(current_build=patch) | Q(current_build__startswith=patch+"."),
+            branch="retail").order_by(Case(When(current_build=patch, then=Value(0)), default=Value(1)), "-is_active", "-pk").first()
+    provider = TalentMetadataProvider(talent_version=version, usage=TalentVersionResolver.USAGE_STATS) if version or patch == "WCL" else None
     nodes = WowTalentNodeMetadata.objects.filter(node_id__in=ids, class_name__in=classes,
                                                   name_kind="talent", talent_version__branch="retail")
     # 同一条目优先使用与日志构建相同的资料，其次使用生效正式服资料。
@@ -140,10 +249,14 @@ def talents(db, report, fight, actor):
     source_spells = {item[3] for b in builds for item in b["entries"] if item[3]}
     missing = spell_icons(fallback_ids + list(source_spells), report_icons(db, report))
     names = localization.spell_names({sid: "" for sid in source_spells})
+    gear = [item for build in builds for item in build["profile"].get("gear", ())]
+    item_names = load_item_display_metadata({i for item in gear for i in (item["id"], *item["gems"])})
+    enchants = load_enchantment_catalog({i for item in gear for i in item["enchants"]})
     for build in builds:
         spec = SPECS.get(build["spec"], {})
         items = []
-        for entry, rank, node, spell in build.pop("entries"):
+        entries = build.pop("entries")
+        for entry, rank, node, spell in entries:
             row = metadata.get((entry, spec.get("class_name"), spec.get("spec_name")), {})
             if node and row.get("talent_id") and node != row["talent_id"]:
                 row = {}
@@ -154,4 +267,6 @@ def talents(db, report, fight, actor):
                               name=row.get("name_zh") or names.get(spell) or row.get("name") or f"天赋 #{entry}",
                               icon=display_image_url(icon) or missing.get(spell or row.get("display_spell_id") or row.get("spell_id"))))
         build["items"] = items
+        build["render_model"] = talent_tree(entries, spec, provider) if provider else None
+        build.update(describe_profile(build.pop("profile"), item_names, enchants))
     return builds

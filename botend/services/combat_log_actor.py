@@ -4,10 +4,54 @@ from collections import defaultdict
 
 from botend.services import combat_log_visuals as visuals
 from botend.services.combat_log_analysis import aura_coverage, database
+from botend.services.combat_log_facts import DAMAGE, HEAL
 from botend.services.combat_log_index import event_label
 
 
-def inspect(report, fight_id, guid, after, start_offset=0, end_offset=None):
+CAST_KINDS = ("SPELL_CAST_SUCCESS", "SPELL_CAST_START", "SPELL_CAST_FAILED", "SPELL_INTERRUPT", "SPELL_DISPEL")
+
+
+def performance(db, fight, actor, duration):
+    ident = actor["id"]
+    axis = "keystone" if fight["kind"] == "钥匙" else "boss"
+    rows = db.execute(f"""SELECT kind,
+        SUM(CASE WHEN credited=:actor THEN amount END),SUM(CASE WHEN dst=:actor THEN amount END),
+        SUM(CASE WHEN credited=:actor THEN excess END),
+        SUM(credited=:actor),SUM(dst=:actor),
+        SUM(credited=:actor AND amount IS NULL),SUM(dst=:actor AND amount IS NULL)
+        FROM fact WHERE {axis}=:fight AND line BETWEEN :first AND :last
+        AND (credited=:actor OR dst=:actor) GROUP BY kind""",
+        dict(actor=ident, fight=fight["id"], first=fight["start_line"], last=fight["end_line"]))
+    totals = {metric:0 for metric in ("damage", "taken", "heal", "overheal", "deaths", "interrupts", "dispels")}
+    unknown = 0
+    for kind, given, taken, waste, outgoing, incoming, unknown_out, unknown_in in rows:
+        if kind in DAMAGE:
+            totals["damage"] += given or 0
+            totals["taken"] += taken or 0
+            unknown += unknown_out + unknown_in
+        elif kind in HEAL:
+            totals["heal"] += given or 0
+            totals["overheal"] += waste or 0
+            unknown += unknown_out
+        elif kind == "UNIT_DIED":
+            totals["deaths"] += incoming
+        elif kind == "SPELL_INTERRUPT":
+            totals["interrupts"] += outgoing
+        elif kind == "SPELL_DISPEL":
+            totals["dispels"] += outgoing
+    total_heal = totals["heal"] + totals["overheal"]
+    totals["overheal_pct"] = 100 * totals["overheal"] / total_heal if total_heal else None
+    totals["unknown"] = unknown
+    for metric, rate in (("damage", "dps"), ("heal", "hps"), ("taken", "dtps")):
+        totals[rate] = totals[metric] * 1000 / duration if duration > 0 else None
+    return totals
+
+
+def inspect(report, fight_id, guid, after, start_offset=0, end_offset=None, *, mode="legacy", kind=""):
+    if kind and kind not in CAST_KINDS:
+        raise ValueError("未知的施法动作类型。")
+    if end_offset is not None and end_offset < start_offset:
+        raise ValueError("结束时间须晚于开始时间。")
     with database(report) as db:
         actor = db.execute("SELECT * FROM actor WHERE guid=? AND family='Player'", (guid,)).fetchone()
         fight = db.execute("SELECT * FROM fight WHERE id=?", (fight_id,)).fetchone()
@@ -23,35 +67,39 @@ def inspect(report, fight_id, guid, after, start_offset=0, end_offset=None):
         participant = visuals.participants(db, report, fight).get(guid, {})
         actor.update(visuals.identity(participant.get("specs", ()), participant.get("class_name")))
         source_icons = visuals.report_icons(db, report)
-        builds = visuals.talents(db, report, fight, actor)
+        builds = visuals.talents(db, report, fight, actor) if mode != "casts" else None
         origin = fight["start_ms"]
-        casts = [
-            dict(r, kind_label=event_label(r["kind"]), sec=round((r["ms"] - origin) / 1000, 3))
-            for r in db.execute(
-                """
-            SELECT f.line,f.ms,f.kind,f.spell spell_id,a.name spell,t.name target FROM fact f JOIN ability a ON a.id=f.spell
-            JOIN actor t ON t.id=f.dst WHERE f.line BETWEEN ? AND ? AND f.src=? AND f.line>?
-            AND f.kind IN ('SPELL_CAST_START','SPELL_CAST_SUCCESS','SPELL_CAST_FAILED','SPELL_INTERRUPT','SPELL_DISPEL')
-            ORDER BY f.line LIMIT 81""",
-                [*bounds, actor["id"], after],
-            )
-        ]
         end = fight["end_ms"]
         if end is None:
             end = db.execute("SELECT MAX(ms) FROM fact WHERE line BETWEEN ? AND ?", bounds).fetchone()[0] or origin
         stop = min(end, origin + end_offset) if end_offset is not None else end
         start = min(origin + start_offset, stop)
+        kinds = (kind,) if kind else CAST_KINDS
+        markers = ",".join("?" for _ in kinds)
+        cast_from, cast_to = (start, stop) if mode == "casts" else (origin, end)
+        casts = [
+            dict(r, kind_label=event_label(r["kind"]), sec=round((r["ms"] - origin) / 1000, 3))
+            for r in db.execute(
+                f"""
+            SELECT f.line,f.ms,f.kind,f.spell spell_id,a.name spell,t.name target FROM fact f JOIN ability a ON a.id=f.spell
+            JOIN actor t ON t.id=f.dst WHERE f.line BETWEEN ? AND ? AND f.src=? AND f.line>?
+            AND f.ms BETWEEN ? AND ? AND f.kind IN ({markers})
+            ORDER BY f.line LIMIT 81""",
+                [*bounds, actor["id"], after, cast_from, cast_to, *kinds],
+            )
+        ] if mode != "player" else []
         auras = []
-        if report.summary.get("state_revision"):
+        if mode != "casts" and report.summary.get("state_revision"):
             auras = aura_coverage(db, dict(fight, report=report), {"target": guid}, start, stop, include_debuffs=True)
         # 按时间桶选出一条真实采样，采样点和证据行保持一一对应。
         maps = defaultdict(list)
         step = max(1000, (end - origin) // 220)
-        for r in db.execute(
+        samples = db.execute(
             """SELECT s.* FROM sample s JOIN (SELECT min(line) chosen FROM sample
             WHERE actor=? AND line BETWEEN ? AND ? GROUP BY map,(ms-?)/?) g ON s.line=g.chosen ORDER BY s.line""",
             [actor["id"], *bounds, origin, step],
-        ):
+        ) if mode != "casts" else ()
+        for r in samples:
             maps[r["map"]].append(dict(r, sec=round((r["ms"] - origin) / 1000, 2)))
         for points in maps.values():
             x0, x1 = min(p["x"] for p in points), max(p["x"] for p in points)
@@ -59,13 +107,19 @@ def inspect(report, fight_id, guid, after, start_offset=0, end_offset=None):
             scale = min(360 / max(1, x1 - x0), 144 / max(1, y1 - y0))
             for p in points:
                 p.update(cx=round(10 + (p["x"] - x0) * scale, 2), cy=round(154 - (p["y"] - y0) * scale, 2))
+        metrics = performance(db, fight, actor, end - origin) if mode != "casts" else {}
+        health = {}
+        if mode != "casts" and report.summary.get("state_revision"):
+            health = dict(db.execute("""SELECT count(*) samples, min(hp) lowest,
+                min(CASE WHEN maximum>0 THEN 100.0*hp/maximum END) lowest_percent
+                FROM replay_hp WHERE actor=? AND line BETWEEN ? AND ?""", (actor["id"], *bounds)).fetchone())
     icons = visuals.spell_icons([c["spell_id"] for c in casts] + [a["spell"] for a in auras], source_icons)
     for c in casts:
         c["icon"] = icons.get(visuals.localization.number(c["spell_id"]))
     for a in auras:
         a["icon"] = icons.get(visuals.localization.number(a["spell"]))
     return dict(
-        builds=builds, actor=actor,
+        builds=builds, actor=actor, player_metrics=metrics, health=health,
         fight=fight,
         casts=casts[:80],
         cursor=casts[79]["line"] if len(casts) > 80 else None,

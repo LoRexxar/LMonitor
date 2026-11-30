@@ -12,7 +12,9 @@
     } catch { /* 浏览器可能禁用存储。 */ }
 
     function placeholder(node) {
-        const mark = document.createElement('span');
+        const existing = node.querySelector('.combat-icon-placeholder');
+        if (existing && node.childElementCount === 1) return;
+        const mark = existing || document.createElement('span');
         mark.className = 'combat-icon-placeholder';
         mark.textContent = '?';
         mark.title = '暂无技能图标 · #' + node.dataset.spell;
@@ -20,7 +22,7 @@
     }
 
     function show(node, url) {
-        if (!node.isConnected || !url) return;
+        if (!node.isConnected || !url || node.querySelector('img')) return;
         const img = new Image(22, 22);
         img.className = 'combat-entity-icon';
         img.alt = '';
@@ -68,6 +70,11 @@
                 const scope = sources(queue.values().next().value);
                 const nodes = [], ids = new Set();
                 for (const node of queue) {
+                    if (!node.isConnected || node.querySelector('img')) {
+                        queue.delete(node);
+                        visible.unobserve(node);
+                        continue;
+                    }
                     const id = node.dataset.spell;
                     if (sources(node) !== scope || (ids.size === 8 && !ids.has(id))) continue;
                     queue.delete(node);
@@ -85,21 +92,35 @@
 
     const visible = new IntersectionObserver(entries => {
         for (const {target, isIntersecting} of entries) {
-            if (isIntersecting) queue.add(target);
+            if (isIntersecting && target.isConnected && !target.querySelector('img')) queue.add(target);
             else queue.delete(target);
         }
         drain();
     });
     customElements.define('combat-spell-icon', class extends HTMLElement {
         connectedCallback() {
-            const img = this.querySelector('img');
-            if (img) {
-                img.onerror = () => placeholder(this);
-                if (img.complete && !img.naturalWidth) placeholder(this);
-                return;
-            }
-            placeholder(this);
-            if (/^[1-9]\d{0,9}$/.test(this.dataset.spell)) visible.observe(this);
+            const initialize = () => {
+                if (!this.isConnected) return;
+                const img = this.querySelector('img');
+                if (img) {
+                    this.querySelectorAll('.combat-icon-placeholder').forEach(mark => mark.remove());
+                    const failed = () => {
+                        if (this.isConnected && img.parentNode === this && img.complete && img.currentSrc && !img.naturalWidth) placeholder(this);
+                    };
+                    img.onerror = failed;
+                    failed();
+                    return;
+                }
+                placeholder(this);
+                if (/^[1-9]\d{0,9}$/.test(this.dataset.spell)) visible.observe(this);
+            };
+            queueMicrotask(() => {
+                if (!this.isConnected) return;
+                // 已注册的元素也可能是 document.write 尚未解析完的一个起始标签。
+                if (!this.firstElementChild && this.ownerDocument.readyState === 'loading') {
+                    this.ownerDocument.addEventListener('DOMContentLoaded', initialize, {once:true});
+                } else initialize();
+            });
         }
         disconnectedCallback() {
             queue.delete(this);

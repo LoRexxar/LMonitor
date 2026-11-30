@@ -71,6 +71,34 @@ DAMAGE = {
     "DAMAGE_SPLIT",
 }
 HEAL = {"SPELL_HEAL", "SPELL_PERIODIC_HEAL"}
+GEAR_SLOTS = ("head", "neck", "shoulder", "shirt", "chest", "waist", "legs", "feet", "wrist", "hands",
+              "finger1", "finger2", "trinket1", "trinket2", "back", "main_hand", "off_hand", "tabard")
+GEAR_TUPLE = re.compile(r"\((\d{1,10}),(\d{1,6}),\(([\d,]*)\),\(([\d,]*)\),\(([\d,]*)\)\)")
+
+
+def combatant_profile(row, boundary):
+    """读取正式服队伍快照中的属性和装备，保留日志数值口径。"""
+    profile = {}
+    ratings = row[3:boundary-1]
+    # 正式服前四项和末尾 17 项含义稳定，部分构建在两者之间插入额外属性。
+    if len(ratings) in (21, 22) and all(re.fullmatch(r"-?\d{1,10}", value) for value in ratings):
+        tail = list(map(int, ratings[-17:]))
+        stats = dict(zip(("strength", "agility", "stamina", "intellect"), map(int, ratings[:4])))
+        stats.update(crit=tail[5], speed=tail[6], leech=tail[7], haste=tail[10], avoidance=tail[11],
+                     mastery=tail[12], versatility=tail[13], armor=tail[16])
+        profile["stats"] = stats
+    lists = ",".join(row[boundary:])
+    gear = re.search(r"^\[[^\[\]]*\],\([^()]*\),\[(.*?)\]", lists)
+    if gear:
+        slots = []
+        for slot, (item, level, enchants, _, gems) in enumerate(GEAR_TUPLE.findall(gear[1])):
+            if int(item):
+                slots.append(dict(slot=slot, id=int(item), itemLevel=int(level),
+                                  enchants=[int(v) for v in enchants.split(",") if 0 < len(v) <= 10 and int(v)],
+                                  gems=[int(v) for v in gems.split(",")[::2] if 0 < len(v) <= 10 and int(v)]))
+        if slots:
+            profile["gear"] = slots
+    return profile
 
 
 def hostile_damage(row):
@@ -100,6 +128,8 @@ CREATE TABLE wave(id INTEGER PRIMARY KEY, keystone INTEGER, first_line INTEGER, 
                   start_ms INTEGER, end_ms INTEGER);
 CREATE TABLE combatant_build(session INTEGER, guid TEXT, line INTEGER, spec INTEGER, entries TEXT,
                              PRIMARY KEY(session,guid,line)) WITHOUT ROWID;
+CREATE TABLE combatant_profile(session INTEGER, guid TEXT, line INTEGER, payload TEXT,
+                               PRIMARY KEY(session,guid,line)) WITHOUT ROWID;
 CREATE TABLE opportunity(line INTEGER PRIMARY KEY, boss INTEGER, keystone INTEGER, wave INTEGER,
                          enemy INTEGER, spell TEXT, outcome TEXT, response_line INTEGER);
 CREATE TABLE sample(line INTEGER PRIMARY KEY, actor INTEGER, ms INTEGER, hp INTEGER, maximum INTEGER,
@@ -274,9 +304,12 @@ class FactWriter:
                 actor = src if row[start] == row[1] else dst
                 self.db.execute("INSERT INTO replay_hp VALUES (?,?,?,?,?)", (line, actor, ms, hp, maximum))
 
-    def record_build(self, session, guid, line, spec, entries):
+    def record_build(self, session, guid, line, spec, entries, profile=None):
         self.db.execute("INSERT OR REPLACE INTO combatant_build VALUES (?,?,?,?,?)",
                         (session, guid, line, spec, json.dumps(entries, separators=(",", ":"))))
+        if profile:
+            self.db.execute("INSERT OR REPLACE INTO combatant_profile VALUES (?,?,?,?)",
+                            (session, guid, line, json.dumps(profile, separators=(",", ":"))))
 
     def write(self, row, line, ms, offset, length, active, session, *, measured=None, session_id=1):
         if row[0] == "COMBATANT_INFO":
@@ -291,7 +324,7 @@ class FactWriter:
                         field = ",".join(row[boundary:stop+1]).partition("]")[0][1:]
                         triples = re.findall(r"\((\d{1,10}),(\d{1,10}),(\d{1,3})\)", field)
                         entries = [[int(entry), int(rank), int(node), 0] for node, entry, rank in triples if int(rank)]
-                        self.record_build(session_id, row[1], line, self.specs[row[1]], entries)
+                        self.record_build(session_id, row[1], line, self.specs[row[1]], entries, combatant_profile(row, boundary))
             return
         if len(row) < 9:
             return

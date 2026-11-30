@@ -18,6 +18,28 @@ small, .axis, .group-count, .crumb, header p { color: var(--secondary); font-siz
     align-items: start;
 }
 .analysis-results { min-width: 0; }
+.workspace.player-legacy { grid-template-columns: minmax(0, 1fr); }
+.metric-links .player-group-title { margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--grid); }
+.player-switch, .player-actions, .cast-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.player-switch { margin: 0 0 12px; }
+.player-switch a, .player-actions a { padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
+.player-switch a[aria-current] { color: var(--action-ink); border-color: var(--action-fill); background: var(--action-tint); }
+.player-data { display: grid; gap: 12px; }
+.player-card { min-width: 0; padding: clamp(12px, 2vw, 22px); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
+.player-card > :not(:first-child), .player-build > :not(summary) { margin-top: 10px; }
+.player-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
+.player-card summary { cursor: pointer; font-weight: 640; }
+.player-build { padding-block: 8px; border-bottom: 1px solid var(--grid); }
+.player-build:last-child { border-bottom: 0; }
+.player-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px,1fr)); gap: 8px; margin: 0; }
+.player-metrics > div { padding: 8px 10px; border-radius: var(--radius-sm); background: var(--subtle); }
+.player-metrics dt { color: var(--secondary); font-size: 12px; }
+.player-metrics dd { margin: 0; color: var(--ink); font: 650 19px var(--num); }
+.player-metrics small { display: block; }
+.cast-filters { align-items: end; }
+.cast-filters label { display: grid; gap: 3px; font-size: 12px; }
+.cast-filters input { width: 9rem; }
+.player-card .talent-stage-scroll { min-width: 0; }
 
 /* Sticky left metric rail */
 .metrics {
