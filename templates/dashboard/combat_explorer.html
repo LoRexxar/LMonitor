@@ -1,7 +1,7 @@
 {% extends 'dashboard/combat_base.html' %}{% load static %}
 {% block title %}{% firstof actor.name selected.name report.filename book.title "多日志分析" %} · 战斗数据浏览器{% endblock %}
 {% block assets %}
-<link rel="stylesheet" href="{% static 'dashboard/css/combat_explorer.css' %}?v=player-panels"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2"><script defer src="{% static 'dashboard/js/combat_explorer.js' %}?v=player-panels"></script><script defer src="{% static 'dashboard/js/combat_inspect.js' %}?v=buff1"></script>
+<link rel="stylesheet" href="{% static 'dashboard/css/combat_explorer.css' %}?v=player-recovery"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=player-recovery"><script defer src="{% static 'dashboard/js/combat_explorer.js' %}?v=player-recovery"></script><script defer src="{% static 'dashboard/js/combat_inspect.js' %}?v=buff1"></script>
 <link rel="stylesheet" href="{% static 'portal/css/player-talent-tree.css' %}"><script defer src="{% static 'portal/js/player-talent-tree.js' %}?v=20261119_stats"></script>
 {% endblock %}
 {% block trail %}{% if report %}{% url 'combat_report' report.pk as report_directory %}<i class="crumb-separator" aria-hidden="true"></i><a href="{{ directory_url|default:report_directory }}">{{ report.filename }}</a>{% elif book %}<i class="crumb-separator" aria-hidden="true"></i><a href="{% url 'combat_collection' book.pk %}">{{ book.title }}</a>{% else %}<i class="crumb-separator" aria-hidden="true"></i><a href="{{ battle_url }}">所选日志</a>{% endif %}<i class="crumb-separator" aria-hidden="true"></i><span aria-current="page">{% if selected %}单场分析{% elif legacy_actor %}玩家详情{% else %}多场分析{% endif %}</span>{% endblock %}
@@ -45,21 +45,23 @@
             <a href="{{ url }}"{% if active %} aria-current="true"{% endif %}><svg class="icon" aria-hidden="true"><use href="{% static 'dashboard/combat_symbols.svg' %}?v=controls2#{{ key }}"></use></svg>{{ label }}</a>
             {% endfor %}
             {% if player_tabs %}<h2 class="player-group-title">角色剖析</h2>
-            {% for label,url,active in player_tabs %}<a href="{{ url }}"{% if active %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}{% endif %}
+            {% for label,url,active,key in player_tabs %}<a href="{{ url }}"{% if active %} aria-current="true"{% endif %}><svg class="icon" aria-hidden="true"><use href="{% static 'dashboard/combat_symbols.svg' %}?v=player-rail#{{ key }}"></use></svg>{{ label }}</a>{% endfor %}{% endif %}
         </div>
     </nav>{% endif %}
     <div class="analysis-results">
 {% if player_view %}
-{% if not legacy_actor %}
+{% if not legacy_actor and players %}
 <nav class="player-switch" aria-label="参战玩家">{% for p in players %}<a href="{{ p.switch_url }}"{% if p.current %} aria-current="true"{% endif %}>{% include 'dashboard/combat_entity_icon.html' with icon=p.icon label=p.icon_label only %}{{ p.name }}</a>{% endfor %}</nav>
 {% endif %}
 <div class="data player-data">
+{% if actor %}
 <section class="player-card player-heading">
 <div><h2>{% include 'dashboard/combat_entity_icon.html' with icon=actor.icon label=actor.icon_label only %}{{ actor.name }}{% if player_view == 'casts' %} · 施法序列{% endif %}</h2>{% if actor.icon_label %}<p>{{ actor.icon_label }}</p>{% endif %}</div>
 <nav class="player-actions" aria-label="角色操作">
 {% if player_view == 'player' %}<a href="{{ casts_url }}">查看施法序列</a>{% elif player_view == 'casts' %}<a href="{{ profile_url }}">查看玩家详情</a>{% endif %}
 <a href="{% url 'combat_workspace' %}?log={{ report.pk }}&amp;mode=players&amp;pairing=same&amp;run={{ report.pk }}.{{ fight_id }}&amp;left={{ actor.guid|urlencode }}">角色对比</a>
 </nav></section>
+{% endif %}
 {% if player_view != 'casts' %}
 <section class="player-card" aria-labelledby="player-metrics"><h2 id="player-metrics">本场实战</h2>
 <dl class="player-metrics">
@@ -92,7 +94,7 @@
 {% endif %}
 {% if player_view != 'player' %}
 <section class="player-card"><h2>施法序列</h2>
-{% if player_view == 'casts' %}<form class="cast-filters" method="get">
+{% if player_view == 'casts' and actor %}<form class="cast-filters" method="get">
 {% for k,v in cast_filter_fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
 <label>动作类型<select name="cast_kind"><option value="">全部</option>{% for key,label in cast_kinds %}<option value="{{ key }}"{% if request.GET.cast_kind == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
 <label>开始（毫秒）<input type="number" name="from_ms" min="0" value="{{ request.GET.from_ms }}"></label>
@@ -100,7 +102,7 @@
 <button type="submit">应用施法筛选</button></form>{% endif %}
 <div class="scroll"><table><thead><tr><th>开战后（秒）</th><th>动作</th><th>技能</th><th>目标</th><th>原文</th></tr></thead><tbody>
 {% for c in casts %}<tr><td>{{ c.sec }}</td><td>{{ c.kind_label }}</td><td>{% include 'dashboard/combat_entity_icon.html' with spell=c.spell_id icon=c.icon only %}{{ c.spell }}</td><td>{{ c.target }}</td><td><a href="{% url 'combat_evidence' report.pk c.line %}{% if not legacy_actor %}?back={{ replay_back|urlencode }}{% endif %}" data-evidence>#{{ c.line }}</a></td></tr>
-{% empty %}<tr><td colspan="5">当前时间与动作筛选下没有匹配的施法。</td></tr>{% endfor %}</tbody></table></div>
+{% empty %}<tr><td colspan="5">{% if actors_unavailable %}本场没有可确认的参战玩家。{% else %}当前时间与动作筛选下没有匹配的施法。{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 <nav class="pages" aria-label="施法分页">{% if first_casts %}<a href="{{ first_casts }}">回到第一批</a>{% endif %}{% if next_casts %}<a href="{{ next_casts }}">后续施法<i class="nav-arrow" aria-hidden="true"></i></a>{% endif %}</nav>
 </section>{% endif %}
 </div>
@@ -208,7 +210,7 @@
 <nav class="pages">{% if previous_groups %}<a href="{{ previous_groups }}">上一页分组</a>{% endif %}{% if next_groups %}<a href="{{ next_groups }}">下一页分组</a>{% endif %}{% if prev_cols %}<a href="{{ prev_cols }}">上一页列</a>{% endif %}{% if next_cols %}<a href="{{ next_cols }}">下一页列</a>{% endif %}</nav></section>{% endif %}
 </div>{% if skipped or excluded %}<details><summary>已排除的样本</summary>{% for s in skipped %}<p>{{ s }}</p>{% endfor %}{% for s in excluded %}<p>{{ s }}</p>{% endfor %}</details>{% endif %}
 {% endif %}</div></div></div></main>
-<div class="query-notice" role="status" hidden><span></span> <button type="button" data-dismiss>关闭</button></div>
+<div class="query-notice" role="status" hidden><span></span><div class="query-notice-actions"><button type="button" data-retry>重试</button><button type="button" data-dismiss>关闭</button></div></div>
 <dialog class="inspect" id="filter-inspect" aria-labelledby="filter-title"><header><h2 id="filter-title">添加筛选</h2><button type="button" data-close>关闭</button></header>
 <label class="inspect-search">搜索名称或编号<input type="search" autocomplete="off"></label><p role="status"></p>
 <div class="inspect-options"></div><footer><button data-page="previous" type="button">上一页</button><button data-page="next" type="button">下一页</button><button data-retry type="button" hidden>重试</button></footer></dialog>

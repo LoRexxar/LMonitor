@@ -4,14 +4,21 @@ import csv
 import json
 import logging
 import re
+import sqlite3
+import zlib
+from contextlib import ExitStack, closing, contextmanager
+from itertools import chain
+from math import isfinite
+from zipfile import BadZipFile
 
+from django.db import DatabaseError, transaction
 from django.db.models import Case, IntegerField, Q, Value, When
 
 from botend.constants.wow import CLASS_CN, specialization_catalog
 from botend.models import WowTalentNodeMetadata, WowTalentVersion
 from botend.services import combat_log_archive as archive
 from botend.services import combat_log_localization as localization
-from botend.services.combat_log_facts import GEAR_SLOTS, combatant_profile
+from botend.services.combat_log_facts import DAMAGE, GEAR_SLOTS, HEAL, combatant_profile
 from botend.services.combat_log_index import iter_lines
 from botend.services.content_image_display import display_image_url
 from botend.services.combat_replay_activity import published_spell_icon, spell_icons
@@ -23,6 +30,9 @@ from botend.wow.talents.versioning import TalentVersionResolver
 
 SPECS = {s["spec_id"]: s for s in specialization_catalog()}
 logger = logging.getLogger(__name__)
+CAST_KINDS = ("SPELL_CAST_SUCCESS", "SPELL_CAST_START", "SPELL_CAST_FAILED", "SPELL_INTERRUPT", "SPELL_DISPEL")
+PROFILE_SCAN_LINES = 20_000
+PROFILE_SCAN_BLOCKS = 16
 STAT_NAMES = {"strength":"力量", "agility":"敏捷", "intellect":"智力", "stamina":"耐力", "armor":"护甲",
               "crit":"暴击", "haste":"急速", "mastery":"精通", "versatility":"全能", "leech":"吸血",
               "avoidance":"闪避", "speed":"加速"}
@@ -62,26 +72,68 @@ def report_icons(db, report):
     return {}
 
 
-def participants(db, report, sample):
+def has_index_table(db, name):
+    return db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+@contextmanager
+def player_database(report):
+    path = archive.index_path(report)
+    with ExitStack() as stack:
+        try:
+            with transaction.atomic():
+                db = stack.enter_context(localization.database(report, path))
+        except DatabaseError as exc:
+            logger.warning("日志 %s 的角色资料本地化查询失败，使用归档名称：%s", report.pk, exc)
+            db = stack.enter_context(closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)))
+            db.row_factory = sqlite3.Row
+        yield db
+
+
+def participants(db, report, sample, *, active_only=False):
     def collect():
+        fight = dict(sample)
         axis = "keystone" if sample["kind"] == "钥匙" else "boss"
+        first, last = fight.get("start_line"), fight.get("end_line")
+        if first is not None and last is not None:
+            bounds, limits = "AND line BETWEEN ? AND ?", (first, last)
+        elif first is not None:
+            bounds, limits = "AND line>=?", (first,)
+        elif last is not None:
+            bounds, limits = "AND line<=?", (last,)
+        else:
+            bounds, limits = "", ()
+        active_kinds = sorted(DAMAGE | HEAL | set(CAST_KINDS))
+        markers = ",".join("?" for _ in active_kinds)
+        scope = (sample["id"], *limits)
+        members = []
+        if limits and fight.get("session") is not None and has_index_table(db, "combatant_build"):
+            members = list(db.execute(f"""
+                SELECT b.guid,COALESCE(NULLIF(a.name,''),b.guid),b.spec,1 FROM combatant_build b
+                LEFT JOIN actor a ON a.guid=b.guid
+                WHERE b.session=? AND b.guid LIKE 'Player-%' {bounds}
+            """, (sample["session"], *limits)))
         rows = db.execute(f"""
-            SELECT a.guid,a.name,p.spec FROM (
-                SELECT src AS actor,src_spec AS spec FROM fact WHERE {axis}=?
-                UNION SELECT dst,dst_spec FROM fact WHERE {axis}=?
-            ) p JOIN actor a ON a.id=p.actor WHERE a.family='Player' ORDER BY a.name,a.guid
-        """, (sample["id"], sample["id"]))
+            SELECT a.guid,a.name,p.spec,p.active FROM (
+                SELECT src AS actor,src_spec AS spec,kind IN ({markers}) AS active FROM fact WHERE {axis}=? {bounds}
+                UNION SELECT dst,dst_spec,0 FROM fact WHERE {axis}=? {bounds}
+            ) p JOIN actor a ON a.id=p.actor WHERE a.family='Player'
+        """, (*active_kinds, *scope, *scope))
         actors = {}
-        for guid, name, spec in rows:
-            actor = actors.setdefault(guid, dict(guid=guid, name=name, specs=set()))
+        for guid, name, spec, active in chain(members, rows):
+            actor = actors.setdefault(guid, dict(guid=guid, name=name, specs=set(), active=False))
+            actor["active"] |= bool(active)
             if spec in SPECS:
                 actor["specs"].add(spec)
+        if members:
+            actors = {guid: actor for guid, actor in actors.items() if actor["active"]}
         if hasattr(report, "wcl_source") and report.summary.get("talent_revision"):
             for guid, cls in db.execute("SELECT guid,class_name FROM wcl_class"):
                 if guid in actors and cls in CLASS_CN:
                     actors[guid]["class_name"] = cls
-        return actors
-    return localization.cached(report, f"roster:{sample['id']}", collect)
+        return dict(sorted(actors.items(), key=lambda item: (item[1]["name"], item[0])))
+    roster = localization.cached(report, f"roster-v2:{sample['id']}", collect)
+    return {guid: actor for guid, actor in roster.items() if actor["active"]} if active_only else roster
 
 
 def decorate_spells(rows, field, source_icons=None):
@@ -119,13 +171,21 @@ def decorate(ctx):
 
 
 def archived_profile(db, report, line, guid):
+    if type(report.part_size) is not int or report.part_size <= 0:
+        logger.warning("无法补读日志角色资料 %s 第 %s 行，归档分块大小无效", report.pk, line)
+        return {}
     anchor = db.execute("SELECT line,offset FROM fact WHERE line<? ORDER BY line DESC LIMIT 1", (line,)).fetchone()
     first, offset = anchor if anchor else (1, 0)
+    if type(offset) is not int or offset < 0 or not 0 <= line - first < PROFILE_SCAN_LINES:
+        logger.warning("无法补读日志角色资料 %s 第 %s 行，归档偏移无效或超出行数上限", report.pk, line)
+        return {}
     number, skip = divmod(offset, report.part_size)
 
     def chunks():
-        parts = report.parts.filter(number__gte=number).order_by("number").values_list("number", "digest")
-        for index, digest in parts.iterator():
+        parts = report.parts.filter(number__gte=number, number__lt=number + PROFILE_SCAN_BLOCKS)
+        for expected, (index, digest) in enumerate(parts.order_by("number").values_list("number", "digest").iterator(), number):
+            if index != expected:
+                raise ValueError("归档缺少连续分块")
             data = archive.read_block(report, digest)
             yield data[skip:] if index == number else data
 
@@ -139,7 +199,9 @@ def archived_profile(db, report, line, guid):
                 if boundary:
                     return combatant_profile(row, boundary)
             break
-    except (OSError, ValueError, csv.Error) as exc:
+        else:
+            logger.warning("无法补读日志角色资料 %s 第 %s 行，分块扫描未找到目标行", report.pk, line)
+    except (OSError, ValueError, csv.Error, zlib.error, EOFError, BadZipFile) as exc:
         logger.warning("无法补读日志角色资料 %s 第 %s 行：%s", report.pk, line, type(exc).__name__)
     return {}
 
@@ -163,17 +225,49 @@ def describe_profile(profile, items, enchants):
                 estimated_item_level=not profile.get("item_level") and bool(levels))
 
 
+def _has_layout_box(box):
+    return isinstance(box, dict) and all(
+        type(box.get(key)) in (int, float) and isfinite(box[key]) for key in ("x", "y", "width", "height")
+    ) and box["width"] > 0 and box["height"] > 0
+
+
+def _renderable_talent_tree(tree):
+    if not isinstance(tree, dict) or not isinstance(tree.get("title"), str) or not _has_layout_box(tree.get("panel")):
+        return False
+    nodes, paths = tree.get("nodes"), tree.get("paths")
+    return (isinstance(nodes, list) and bool(nodes) and all(
+        _has_layout_box(node) and {"node_key", "tree_type", "name", "points", "max_points", "description", "description_zh"} <= node.keys()
+        and isinstance(node.get("choice_options"), list)
+        and all(isinstance(option, dict) and "description" in option for option in node["choice_options"])
+        for node in nodes
+    ) and isinstance(paths, list) and all(isinstance(path, dict) and all(
+        isinstance(path.get(key), str) and path[key] for key in ("svg_path", "parent_key", "child_key")
+    ) for path in paths))
+
+
 def talent_tree(entries, spec, provider):
-    if not entries or not spec or not provider.resolved_version:
+    if not entries or not isinstance(spec, dict) or not provider:
         return None
+    class_name, spec_name = spec.get("class_name"), spec.get("spec_name")
+    if not class_name or not spec_name:
+        return None
+    try:
+        with transaction.atomic():
+            return _build_talent_tree(entries, class_name, spec_name, provider) if provider.resolved_version else None
+    except (AttributeError, DatabaseError, KeyError, TypeError, ValueError) as exc:
+        logger.warning("无法绘制日志天赋树 %s/%s，使用紧凑列表：%s", class_name, spec_name, type(exc).__name__)
+        return None
+
+
+def _build_talent_tree(entries, class_name, spec_name, provider):
     ranks = {entry: (rank, trait) for entry, rank, trait, _ in entries}
     nodes = []
     matched = set()
-    for node in provider.get_full_tree_nodes(spec["class_name"], spec["spec_name"]):
+    for node in provider.get_full_tree_nodes(class_name, spec_name):
         options = node.get("choice_options") or []
-        candidates = {item["node_id"]: item for item in [node, *options]}
+        candidates = {item.get("node_id"): item for item in [node, *options] if item.get("node_id")}
         selected = [ident for ident in {*candidates, *(node.get("node_aliases") or [])} & ranks.keys()
-                    if not ranks[ident][1] or ranks[ident][1] == (candidates.get(ident) or node)["talent_id"]]
+                    if not ranks[ident][1] or ranks[ident][1] == candidates.get(ident, node).get("talent_id")]
         if len(selected) > 1 and not node.get("is_apex_talent"):
             return None
         points = 0
@@ -181,7 +275,7 @@ def talent_tree(entries, spec, provider):
             ident = min(selected)
             option = candidates.get(ident) or node
             points = sum(ranks[key][0] for key in selected)
-            choice = next((i for i, item in enumerate(options) if item["node_id"] == ident), None)
+            choice = next((i for i, item in enumerate(options) if item.get("node_id") == ident), None)
             node = dict(node, **{key: option.get(key) for key in ("name", "name_zh", "icon", "description", "description_zh", "spell_id")},
                         choice_selection=choice)
             matched.update(selected)
@@ -189,25 +283,54 @@ def talent_tree(entries, spec, provider):
     unmatched = ranks.keys() - matched
     if unmatched:
         anchors = set(WowTalentNodeMetadata.objects.filter(talent_version=provider.resolved_version,
-            class_name=spec["class_name"], spec_name=spec["spec_name"], tree_type="hero_anchor",
+            class_name=class_name, spec_name=spec_name, tree_type="hero_anchor",
             node_id__in=unmatched).values_list("node_id", flat=True))
         if unmatched - anchors:
             return None
-    if {node["tree_type"] for node in nodes} != {"class", "hero", "spec"}:
+    tree_types = {"class", "hero", "spec"}
+    if {node.get("tree_type") for node in nodes} != tree_types:
         return None
-    model = build_talent_render_model(nodes, class_name=spec["class_name"], spec_name=spec["spec_name"],
+    model = build_talent_render_model(nodes, class_name=class_name, spec_name=spec_name,
                                       source_type="combat_log", metadata_provider=provider)
-    return dict(layout_mode=model.layout_mode, layout=model.layout, trees=model.trees)
+    layout = getattr(model, "layout", None)
+    trees = getattr(model, "trees", None)
+    layout_mode = getattr(model, "layout_mode", None)
+    sizes = (getattr(layout, "width", None), getattr(layout, "height", None))
+    if (isinstance(layout_mode, str) and layout_mode and all(type(size) in (int, float) and isfinite(size) and size > 0 for size in sizes)
+            and isinstance(trees, list) and len(trees) == len(tree_types) and all(_renderable_talent_tree(tree) for tree in trees)
+            and {tree.get("tree_type") for tree in trees} == tree_types):
+        return dict(layout_mode=layout_mode, layout=layout, trees=trees)
+    return None
+
+
+def report_session(report, number):
+    sessions = report.summary.get("sessions")
+    if isinstance(sessions, (list, tuple)) and type(number) is int and 1 <= number <= len(sessions):
+        session = sessions[number - 1]
+        if isinstance(session, dict):
+            return session
+    return {}
+
+
+def player_metadata(report, load, ids, *args):
+    if not ids:
+        return {}
+    try:
+        with transaction.atomic():
+            return load(ids, *args)
+    except DatabaseError as exc:
+        logger.warning("日志 %s 的辅助资料查询 %s 失败，显示已记录的数据：%s", report.pk, load.__name__, exc)
+        return {}
 
 
 def talents(db, report, fight, actor):
-    if not report.summary.get("talent_revision"):
+    if not report.summary.get("talent_revision") or not has_index_table(db, "combatant_build"):
         return None
     # 取本次参战前最近的配置，也保留长钥匙中途记录的换天赋。
     first = db.execute("""SELECT MIN(line) FROM (
         SELECT MIN(line) line FROM fact WHERE src=? AND line BETWEEN ? AND ?
         UNION ALL SELECT MIN(line) FROM fact WHERE dst=? AND line BETWEEN ? AND ?)""",
-        (actor["id"], fight["start_line"], fight["end_line"])*2).fetchone()[0]
+        (actor["id"], fight["start_line"], fight["end_line"])*2).fetchone()[0] or fight["start_line"]
     args = (fight["session"], actor["guid"])
     opening = db.execute("""SELECT line,spec,entries FROM combatant_build
         WHERE session=? AND guid=? AND line<=? ORDER BY line DESC LIMIT 1""", (*args, first)).fetchone()
@@ -215,7 +338,7 @@ def talents(db, report, fight, actor):
         WHERE session=? AND guid=? AND line>? AND line<=? ORDER BY line""", (*args, first, fight["end_line"])))
     builds = []
     previous = None
-    has_profile = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='combatant_profile'").fetchone()
+    has_profile = has_index_table(db, "combatant_profile")
     profiles = {}
     if has_profile:
         for line, payload in db.execute("SELECT line,payload FROM combatant_profile WHERE session=? AND guid=? AND line<=?",
@@ -230,9 +353,10 @@ def talents(db, report, fight, actor):
     ids = {item[0] for b in builds for item in b["entries"]}
     metadata = {}
     classes = {SPECS[b["spec"]]["class_name"] for b in builds if b["spec"] in SPECS}
-    patch = report.summary["sessions"][fight["session"]-1]["build"]
+    patch = report_session(report, fight["session"]).get("build")
+    patch = patch.strip() if isinstance(patch, str) else ""
     version = None
-    if patch != "WCL":
+    if patch and patch != "WCL":
         version = WowTalentVersion.objects.filter(Q(current_build=patch) | Q(current_build__startswith=patch+"."),
             branch="retail").order_by(Case(When(current_build=patch, then=Value(0)), default=Value(1)), "-is_active", "-pk").first()
     provider = TalentMetadataProvider(talent_version=version, usage=TalentVersionResolver.USAGE_STATS) if version or patch == "WCL" else None
@@ -241,24 +365,24 @@ def talents(db, report, fight, actor):
     # 同一条目优先使用与日志构建相同的资料，其次使用生效正式服资料。
     priority = Case(When(talent_version__current_build=patch, then=Value(0)),
                     When(talent_version__current_build__startswith=patch+".", then=Value(1)),
-                    default=Value(2), output_field=IntegerField())
+                    default=Value(2), output_field=IntegerField()) if patch else Value(2, output_field=IntegerField())
     for row in nodes.order_by(priority, "-talent_version__is_active", "-talent_version_id", "pk").values(
             "node_id", "talent_id", "class_name", "spec_name", "name_zh", "name", "icon", "display_spell_id", "spell_id"):
         metadata.setdefault((row["node_id"], row["class_name"], row["spec_name"]), row)
     fallback_ids = [row["display_spell_id"] or row["spell_id"] for row in metadata.values() if not row["icon"]]
     source_spells = {item[3] for b in builds for item in b["entries"] if item[3]}
-    missing = spell_icons(fallback_ids + list(source_spells), report_icons(db, report))
-    names = localization.spell_names({sid: "" for sid in source_spells})
+    missing = player_metadata(report, spell_icons, fallback_ids + list(source_spells), report_icons(db, report))
+    names = player_metadata(report, localization.spell_names, {sid: "" for sid in source_spells})
     gear = [item for build in builds for item in build["profile"].get("gear", ())]
-    item_names = load_item_display_metadata({i for item in gear for i in (item["id"], *item["gems"])})
-    enchants = load_enchantment_catalog({i for item in gear for i in item["enchants"]})
+    item_names = player_metadata(report, load_item_display_metadata, {i for item in gear for i in (item["id"], *item["gems"])})
+    enchants = player_metadata(report, load_enchantment_catalog, {i for item in gear for i in item["enchants"]})
     for build in builds:
         spec = SPECS.get(build["spec"], {})
         items = []
         entries = build.pop("entries")
         for entry, rank, node, spell in entries:
             row = metadata.get((entry, spec.get("class_name"), spec.get("spec_name")), {})
-            if node and row.get("talent_id") and node != row["talent_id"]:
+            if node and row.get("talent_id") and node != row.get("talent_id"):
                 row = {}
             icon = row.get("icon") or ""
             if icon and not icon.startswith(("https://", "/static/")):

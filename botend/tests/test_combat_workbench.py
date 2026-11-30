@@ -203,7 +203,14 @@ class CombatWorkbenchTests(TestCase):
 
     def test_player_panel_uses_recorded_build_and_cast_filters(self):
         import sqlite3
+        import zlib
         from contextlib import closing
+        from types import SimpleNamespace
+
+        from django.core.cache import cache
+        from django.db import OperationalError, connection
+        from botend.models import WowSpellEffectSnapshot
+        from botend.services import combat_log_visuals as visuals
 
         version = WowTalentVersion.objects.create(key="combat-tree", current_build="12.1.0", branch="retail")
         for index, tree in enumerate(("class", "hero", "spec"), 1):
@@ -217,7 +224,18 @@ class CombatWorkbenchTests(TestCase):
                 + ',63,[(701,801,1),(702,802,1),(703,803,1)],(),[(300,613,(990),(3),(991,610))],[]\r\n').encode()
         cast = '9/2/2026 18:00:05.500+8  SPELL_CAST_SUCCESS,Player-1,"甲",0,0,Creature-1,"首领",0,0,409,"法术",4\r\n'.encode()
         other = cast.replace(b"Player-1", b"Player-2").replace("甲".encode(), "乙".encode())
-        report = self.ingest(self.owner, 2, b"".join([*rows[:2], info, *rows[2:5], *([cast]*82), other, *rows[5:]]))
+        teammate = b"9/2/2026 18:00:06.500+8  COMBATANT_INFO,Player-4,0,63,[(701,801,1)]\r\n"
+        outsider = rows[8].replace('Player-1,"甲"'.encode(), 'Player-3,"路过玩家"'.encode())
+        report = self.ingest(self.owner, 2, b"".join([*rows[:2], info, *rows[2:5], *([cast]*82), other,
+                                                     *rows[5:8], teammate, rows[8], outsider, *rows[9:]]))
+        with closing(sqlite3.connect(archive.index_path(report))) as db:
+            self.assertEqual(db.execute("SELECT kind FROM fact JOIN actor ON actor.id=dst WHERE guid='Player-3'").fetchone(),
+                             ("SPELL_AURA_APPLIED",))
+            # 模拟旧索引中同一轴上落到场次边界外的残留事件。
+            db.execute("INSERT INTO actor VALUES (999,'Player-5','其他场次玩家','Player')")
+            db.execute("INSERT INTO fact(line,ms,keystone,kind,src,spell) "
+                       "SELECT end_line+1,end_ms,id,'SPELL_CAST_SUCCESS',999,'409' FROM fight WHERE id=1")
+            db.commit()
         path = reverse("combat_analysis", args=[report.pk])
         page = self.client.get(path, {"fight":1})
         self.assertNotContains(page, "角色与天赋")
@@ -232,16 +250,81 @@ class CombatWorkbenchTests(TestCase):
         self.assertEqual(detail.context["actor"]["guid"], "Player-2")
         params = dict(fight=1, panel="casts", actor="Player-1", cast_kind="SPELL_CAST_SUCCESS", from_ms=4000, to_ms=5000)
         casts = self.client.get(path, params)
+        self.assertEqual({p["guid"] for p in casts.context["players"]}, {"Player-1", "Player-2", "Player-4"})
+        self.assertNotContains(casts, "路过玩家")
+        self.assertNotContains(casts, "其他场次玩家")
+        bench = self.client.get(path, dict(params, actor="Player-4"))
+        self.assertEqual(bench.context["actor"]["guid"], "Player-4")
+        self.assertContains(bench, "当前时间与动作筛选下没有匹配的施法。")
         self.assertEqual(len(casts.context["casts"]), 80)
         later = self.client.get(path + casts.context["next_casts"])
         self.assertEqual(len(later.context["casts"]), 2)
         self.assertEqual({c["kind"] for c in later.context["casts"]}, {"SPELL_CAST_SUCCESS"})
         self.assertFalse(self.client.get(path, dict(params, to_ms=4400)).context["casts"])
+        profile = {"fight":1, "panel":"player", "actor":"Player-1"}
+        original_nodes = visuals.TalentMetadataProvider.get_full_tree_nodes
+
+        def incomplete_choice(provider, *args):
+            nodes = original_nodes(provider, *args)
+            node = next(node for node in nodes if node["node_id"] == 801)
+            node["choice_options"] = [{"node_id": 801, "name": "缺少编号的选项"}]
+            return nodes
+
+        with patch.object(visuals.TalentMetadataProvider, "get_full_tree_nodes", incomplete_choice):
+            incomplete = self.client.get(path, profile)
+        self.assertContains(incomplete, "缺少与该快照匹配的完整天赋树资料")
+        self.assertContains(incomplete, "快照天赋1")
+        self.assertTemplateNotUsed(incomplete, "portal/spec_detail/_talent_tree.html")
+        with patch.object(visuals, "build_talent_render_model", return_value=SimpleNamespace(layout_mode="three-column")):
+            self.assertContains(self.client.get(path, profile), "快照天赋1")
+
+        for model in (WowItemSnapshot, WowSpellEffectSnapshot, WowSpellSnapshot):
+            with self.subTest(missing_catalog=model.__name__):
+                table = connection.ops.quote_name(model._meta.db_table)
+
+                def missing_catalog(execute, sql, params, many, context):
+                    if table in sql:
+                        raise OperationalError("辅助资料表不可用")
+                    return execute(sql, params, many, context)
+
+                if model is WowSpellSnapshot:
+                    cache.delete(f"combat-zh-v1:{report.pk}:{report.published}:entities")
+                with connection.execute_wrapper(missing_catalog), self.assertLogs(visuals.__name__, level="WARNING"):
+                    missing_gear = self.client.get(path, profile)
+                self.assertContains(missing_gear, "物品 #300" if model is WowItemSnapshot else "快照法杖")
+                self.assertContains(missing_gear, "#990")
+                if model is WowSpellSnapshot:
+                    self.assertContains(missing_gear, "缺少与该快照匹配的完整天赋树资料")
         with closing(sqlite3.connect(archive.index_path(report))) as db:
             db.execute("DROP TABLE combatant_profile")
+            db.execute("DROP TABLE replay_hp")
             db.commit()
+        old_panel = self.client.get(path, profile)
+        self.assertContains(old_panel, "快照法杖")
+        self.assertEqual(old_panel.context["health"], {})
         legacy = self.client.get(reverse("combat_actor", args=[report.pk, 1, "Player-1"]))
         self.assertEqual(legacy.context["builds"][0]["gear"][0]["id"], 300)
+        with patch.object(archive, "read_block", side_effect=zlib.error), self.assertLogs(visuals.__name__, level="WARNING"):
+            self.assertContains(self.client.get(path, profile), "这条快照缺少可识别的属性与装备")
+        report.part_size = 0
+        for sessions in ([], [{}]):
+            with self.subTest(sessions=sessions):
+                report.summary["sessions"] = sessions
+                report.save(update_fields=["summary", "part_size"])
+                with patch.object(archive, "read_block") as read_block, self.assertLogs(visuals.__name__, level="WARNING"):
+                    invalid = self.client.get(path, profile)
+                    read_block.assert_not_called()
+                self.assertContains(invalid, "快照天赋1")
+                self.assertTemplateNotUsed(invalid, "portal/spec_detail/_talent_tree.html")
+
+    def test_cast_panel_with_only_passive_targets_shows_empty_state(self):
+        rows = fixture(2).splitlines(keepends=True)
+        report = self.ingest(self.owner, 2, b"".join([*rows[:3], rows[3], rows[8], rows[14], rows[-1]]))
+        fight = next(s for s in analysis.catalog([report])[0] if s["kind"] == "首领")
+        url = reverse("combat_analysis", args=[report.pk])
+        page = self.client.get(url, {"fight":fight["id"], "panel":"casts", "actor":"Player-1"})
+        self.assertContains(page, "本场没有可确认的参战玩家。")
+        self.assertFalse(page.context["players"])
 
     def test_wcl_combatant_profile_persists_without_talent_payload(self):
         import json
@@ -262,6 +345,31 @@ class CombatWorkbenchTests(TestCase):
             data = json.loads(payload)
             self.assertEqual(data["stats"], {"strength":25, "versatility":14})
             self.assertEqual(data["gear"], [dict(id=301, slot=0, itemLevel=613, enchants=[901], gems=[902])])
+
+    def test_wcl_player_panel_renders_recorded_gear_and_talents(self):
+        from botend.services import combat_wcl_index
+
+        code = "C" * 16
+        fight = dict(id=1, startTime=0, endTime=1000, kill=True, encounterID=1, name="测试首领", difficulty=16, fightPercentage=0)
+        actor = dict(id=1, type="Player", name="归档法师", subType="Mage")
+        ability = dict(gameID=100, name="测试技能")
+        raw = dict(code=code, title="归档报告", startTime=1730000000000, zone={"id":55},
+                   fights=[fight], masterData=dict(actors=[actor], abilities=[ability]))
+        snapshots = [dict(type="combatantinfo", fight=1, timestamp=0, sourceID=1, specID=63,
+                          gear=[dict(id=301, itemLevel=613)], talentTree=[dict(id=801, rank=2, spellID=100)]),
+                     dict(type="cast", fight=1, timestamp=200, sourceID=1, abilityGameID=100)]
+        guid = f"Player-WCL-{code}-1"
+        WowItemSnapshot.objects.create(item_id=301, name_zh="归档装备")
+        with patch.object(combat_wcl_index, "read", side_effect=[raw, {"events":{"data":snapshots, "nextPageTimestamp":None}}]):
+            landing = self.client.get(reverse("combat_wcl_single", args=[code, 1]), follow=True)
+        self.assertEqual(landing.status_code, 200)
+        url = reverse("combat_analysis", args=[landing.context["report"].pk])
+        page = self.client.get(url, {"fight":1, "panel":"player", "actor":guid})
+        self.assertContains(page, "本场实战")
+        self.assertContains(page, "归档装备")
+        self.assertEqual(page.context["builds"][0]["gear"][0]["itemLevel"], 613)
+        self.assertEqual(page.context["actor"]["guid"], guid)
+        self.assertEqual(page.context["builds"][0]["items"][0]["rank"], 2)
 
     def test_observed_talent_spec_and_spell_icons_reach_workbench(self):
         version = WowTalentVersion.objects.create(key="visual-retail", branch="retail")
@@ -1628,6 +1736,112 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
     @classmethod
     def _make_connections_override(cls):
         return {}
+
+    def test_player_sidebar_and_navigation_recover_from_failed_requests(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        from playwright.sync_api import expect, sync_playwright
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(self.settings(COMBAT_LOG_ROOT=root/"hot", COMBAT_LOG_COLD_ROOT=root/"cold"))
+        user = get_user_model().objects.create_user(username="导航恢复验收")
+        raw = fixture()
+        report = archive.create(user, "导航恢复.txt", len(raw))
+        archive.put_part(user, report.pk, 0, raw)
+        with patch.object(archive, "launch", side_effect=archive.collect):
+            archive.enqueue(user, report.pk)
+        self.client.force_login(user)
+        path = reverse("combat_analysis", args=[report.pk])
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="msedge")
+            try:
+                page = browser.new_page(viewport={"width":1280,"height":820})
+                page.context.add_cookies([{"url":self.live_server_url,"name":"sessionid",
+                                           "value":self.client.cookies["sessionid"].value}])
+                page.goto(self.live_server_url + path + "?fight=1&metric=damage&panel=table")
+                rail = page.get_by_role("navigation", name="分析视图")
+                player = rail.get_by_role("link", name="玩家详情", exact=True)
+                casts = rail.get_by_role("link", name="施法序列", exact=True)
+                damage = rail.get_by_role("link", name=analysis.METRICS["damage"], exact=True)
+                heal = rail.get_by_role("link", name=analysis.METRICS["heal"], exact=True)
+                notice = page.locator(".query-notice")
+                explorer = page.locator("#explorer")
+                expect(notice).to_be_hidden()
+                for link, glyph in ((player, "player"), (casts, "cast-sequence")):
+                    expect(link.locator("svg.icon")).to_have_attribute("aria-hidden", "true")
+                    self.assertTrue(link.locator("svg use").get_attribute("href").endswith("#" + glyph))
+                    for prop in ("font-size", "line-height", "padding"):
+                        self.assertEqual(link.evaluate("(el, key) => getComputedStyle(el)[key]", prop),
+                                         damage.evaluate("(el, key) => getComputedStyle(el)[key]", prop))
+                    expect(link.locator("svg.icon")).to_have_css("width", "15px")
+                page.set_viewport_size({"width":390,"height":820})
+                rail.locator(".metric-toggle").click()
+                title = rail.get_by_role("heading", name="角色剖析")
+                expect(title).to_be_visible()
+                expect(title).to_have_css("grid-column", "1 / -1")
+                expect(player).to_be_visible()
+                expect(casts).to_be_visible()
+                page.set_viewport_size({"width":1280,"height":820})
+
+                player_failure = "status"
+
+                def route_request(route):
+                    request = route.request
+                    query = parse_qs(urlsplit(request.url).query)
+                    if (request.resource_type == "fetch" and request.headers.get("x-combat-navigation") != "continue"
+                            and query.get("panel") == ["player"]):
+                        if player_failure == "status":
+                            return route.fulfill(status=500, content_type="application/json", body="无效响应")
+                        if player_failure == "network":
+                            return route.abort("connectionfailed")
+                    route.continue_()
+
+                page.route(lambda url: urlsplit(url).path == path, route_request)
+                player.click()
+                expect(notice).to_contain_text("无法更新视图，请重试。")
+                expect(notice).to_be_visible()
+                expect(explorer).not_to_have_attribute("aria-busy", "true")
+                expect(page.locator("#combat-pending")).to_be_hidden()
+                notice.get_by_role("button", name="关闭").click()
+                expect(notice).to_be_hidden()
+                player.click()
+                expect(notice).to_be_visible()
+                page.keyboard.press("Escape")
+                expect(notice).to_be_hidden()
+                player.click()
+                expect(notice).to_be_visible()
+                self.assertEqual(urlsplit(damage.get_attribute("href")).query, urlsplit(page.url).query)
+                with page.expect_request(lambda request: "refresh=1" in request.url and "metric=damage" in request.url):
+                    damage.click()
+                expect(notice).to_be_hidden()
+                expect(explorer).not_to_have_attribute("aria-busy", "true")
+                player_failure = "network"
+                player.click()
+                expect(notice).to_contain_text("连接失败")
+                expect(notice).to_be_visible()
+                heal.click()
+                expect(heal).to_have_attribute("aria-current", "true")
+                expect(notice).to_be_hidden()
+                player_failure = "status"
+                player.click()
+                expect(notice).to_be_visible()
+                player_failure = None
+                notice.get_by_role("button", name="重试").click()
+                expect(page.get_by_role("heading", name="本场实战")).to_be_visible()
+                expect(player).to_have_attribute("aria-current", "true")
+                expect(notice).to_be_hidden()
+                expect(explorer).not_to_have_attribute("aria-busy", "true")
+
+                page.goto(self.live_server_url + path + "?fight=1&metric=damage&panel=table")
+                player_failure = "status"
+                player.click()
+                expect(notice).to_be_visible()
+                with page.expect_request(lambda request: request.is_navigation_request() and "panel=player" in request.url):
+                    notice.get_by_role("button", name="重试").click()
+                expect(page.get_by_role("heading", name="本场实战")).to_be_visible()
+                expect(notice).to_be_hidden()
+            finally:
+                browser.close()
 
     def test_player_panels_keep_navigation_and_reuse_session_fragments(self):
         from playwright.sync_api import expect, sync_playwright

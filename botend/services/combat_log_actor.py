@@ -3,12 +3,10 @@
 from collections import defaultdict
 
 from botend.services import combat_log_visuals as visuals
-from botend.services.combat_log_analysis import aura_coverage, database
+from botend.services.combat_log_analysis import aura_coverage
 from botend.services.combat_log_facts import DAMAGE, HEAL
 from botend.services.combat_log_index import event_label
-
-
-CAST_KINDS = ("SPELL_CAST_SUCCESS", "SPELL_CAST_START", "SPELL_CAST_FAILED", "SPELL_INTERRUPT", "SPELL_DISPEL")
+from botend.services.combat_log_visuals import CAST_KINDS
 
 
 def performance(db, fight, actor, duration):
@@ -52,19 +50,16 @@ def inspect(report, fight_id, guid, after, start_offset=0, end_offset=None, *, m
         raise ValueError("未知的施法动作类型。")
     if end_offset is not None and end_offset < start_offset:
         raise ValueError("结束时间须晚于开始时间。")
-    with database(report) as db:
+    with visuals.player_database(report) as db:
         actor = db.execute("SELECT * FROM actor WHERE guid=? AND family='Player'", (guid,)).fetchone()
         fight = db.execute("SELECT * FROM fight WHERE id=?", (fight_id,)).fetchone()
-        if not actor or not fight or fight["start_line"] is None:
+        if not fight or fight["start_line"] is None:
             raise LookupError
         bounds = [fight["start_line"], fight["end_line"]]
-        if not db.execute(
-            "SELECT 1 FROM fact WHERE line BETWEEN ? AND ? AND (src=? OR dst=?) LIMIT 1",
-            [*bounds, actor["id"], actor["id"]],
-        ).fetchone():
+        participant = visuals.participants(db, report, fight, active_only=mode == "casts").get(guid)
+        if not participant:
             raise LookupError
-        actor = dict(actor)
-        participant = visuals.participants(db, report, fight).get(guid, {})
+        actor = dict(actor) if actor else dict(id=None, guid=guid, name=participant["name"])
         actor.update(visuals.identity(participant.get("specs", ()), participant.get("class_name")))
         source_icons = visuals.report_icons(db, report)
         builds = visuals.talents(db, report, fight, actor) if mode != "casts" else None
@@ -77,15 +72,16 @@ def inspect(report, fight_id, guid, after, start_offset=0, end_offset=None, *, m
         kinds = (kind,) if kind else CAST_KINDS
         markers = ",".join("?" for _ in kinds)
         cast_from, cast_to = (start, stop) if mode == "casts" else (origin, end)
+        axis = "keystone" if fight["kind"] == "钥匙" else "boss"
         casts = [
             dict(r, kind_label=event_label(r["kind"]), sec=round((r["ms"] - origin) / 1000, 3))
             for r in db.execute(
                 f"""
             SELECT f.line,f.ms,f.kind,f.spell spell_id,a.name spell,t.name target FROM fact f JOIN ability a ON a.id=f.spell
-            JOIN actor t ON t.id=f.dst WHERE f.line BETWEEN ? AND ? AND f.src=? AND f.line>?
+            JOIN actor t ON t.id=f.dst WHERE f.{axis}=? AND f.line BETWEEN ? AND ? AND f.src=? AND f.line>?
             AND f.ms BETWEEN ? AND ? AND f.kind IN ({markers})
             ORDER BY f.line LIMIT 81""",
-                [*bounds, actor["id"], after, cast_from, cast_to, *kinds],
+                [fight_id, *bounds, actor["id"], after, cast_from, cast_to, *kinds],
             )
         ] if mode != "player" else []
         auras = []
@@ -109,11 +105,11 @@ def inspect(report, fight_id, guid, after, start_offset=0, end_offset=None, *, m
                 p.update(cx=round(10 + (p["x"] - x0) * scale, 2), cy=round(154 - (p["y"] - y0) * scale, 2))
         metrics = performance(db, fight, actor, end - origin) if mode != "casts" else {}
         health = {}
-        if mode != "casts" and report.summary.get("state_revision"):
+        if mode != "casts" and report.summary.get("state_revision") and visuals.has_index_table(db, "replay_hp"):
             health = dict(db.execute("""SELECT count(*) samples, min(hp) lowest,
                 min(CASE WHEN maximum>0 THEN 100.0*hp/maximum END) lowest_percent
                 FROM replay_hp WHERE actor=? AND line BETWEEN ? AND ?""", (actor["id"], *bounds)).fetchone())
-    icons = visuals.spell_icons([c["spell_id"] for c in casts] + [a["spell"] for a in auras], source_icons)
+    icons = visuals.player_metadata(report, visuals.spell_icons, [c["spell_id"] for c in casts] + [a["spell"] for a in auras], source_icons)
     for c in casts:
         c["icon"] = icons.get(visuals.localization.number(c["spell_id"]))
     for a in auras:

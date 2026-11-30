@@ -380,6 +380,7 @@ html:has(.combat-page), .combat-page { scroll-padding-top: var(--combat-header-h
 .source-settings .public-role form { margin: 0; }
 
 #combat-pending small { color: var(--secondary); font-variant-numeric: tabular-nums; }
+#combat-pending[hidden] { display: none; }
 #combat-pending:not([hidden]) {
     position: fixed; z-index: 40;
     inset: auto max(16px, 3vw) max(16px, env(safe-area-inset-bottom)) auto;

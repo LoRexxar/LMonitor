@@ -1,5 +1,6 @@
 """团队分析册、同口径多场查询和有行号依据的复盘页面。"""
 
+from copy import copy
 from urllib.parse import urlencode
 import zlib
 
@@ -375,8 +376,8 @@ def player_navigation(ctx, params, roster, mode=None):
         query["panel"], query["actor"] = panel, guid
         return "?" + query.urlencode()
 
-    ctx["player_tabs"] = [(label, link(panel, default), panel == mode) for panel, label in
-                          (("player", "玩家详情"), ("casts", "施法序列"))]
+    ctx["player_tabs"] = [(label, link(panel, default), panel == mode, icon) for panel, label, icon in
+                          (("player", "玩家详情", "player"), ("casts", "施法序列", "cast-sequence"))]
     for entry in roster.values():
         entry["player_url"] = link("player", entry["guid"])
         entry["switch_url"] = link(mode or "player", entry["guid"], keep_cast_filters=mode == "casts")
@@ -386,21 +387,25 @@ def player_navigation(ctx, params, roster, mode=None):
 
 def render_player_panel(request, ctx, params, mode):
     report, fight = ctx["report"], ctx["selected"]
-    with analysis.database(report) as db:
+    with visuals.player_database(report) as db:
         roster = {guid:dict(player, **visuals.identity(player["specs"], player.get("class_name")))
-                  for guid, player in visuals.participants(db, report, fight).items()}
-    guid = player_navigation(ctx, params, roster, mode)
-    try:
-        ctx.update(combat_log_actor.inspect(report, fight["id"], guid, analysis.nonnegative(params, "after", 0),
-            analysis.nonnegative(params, "from_ms", 0), analysis.nonnegative(params, "to_ms"),
-            mode=mode, kind=params.get("cast_kind", "")))
-    except LookupError:
-        raise Http404
-    if ctx["cursor"]:
+                  for guid, player in visuals.participants(db, report, fight, active_only=mode == "casts").items()}
+    guid = None
+    if roster or mode == "player":
+        guid = player_navigation(ctx, params, roster, mode)
+        try:
+            ctx.update(combat_log_actor.inspect(report, fight["id"], guid, analysis.nonnegative(params, "after", 0),
+                analysis.nonnegative(params, "from_ms", 0), analysis.nonnegative(params, "to_ms"),
+                mode=mode, kind=params.get("cast_kind", "")))
+        except LookupError:
+            raise Http404
+    else:
+        ctx["actors_unavailable"] = True
+    if ctx.get("cursor"):
         q = params.copy()
         q["after"] = ctx["cursor"]
         ctx["next_casts"] = "?" + q.urlencode()
-    if params.get("after"):
+    if guid and params.get("after"):
         q = params.copy()
         del q["after"]
         ctx["first_casts"] = "?" + q.urlencode()
@@ -420,9 +425,30 @@ def render_player_panel(request, ctx, params, mode):
         stats["metric"] = key
         query = original if "player_back" in params and key == original.get("metric", "damage") else stats
         ctx["metric_tabs"].append((label, "?" + query.urlencode(), False, key))
-    profile, casts = ctx["player_tabs"]
-    ctx["profile_url"], ctx["casts_url"] = profile[1], casts[1]
+    if guid:
+        profile, casts = ctx["player_tabs"]
+        ctx["profile_url"], ctx["casts_url"] = profile[1], casts[1]
     return render(request, "dashboard/combat_explorer.html", ctx)
+
+
+def _player_catalog_report(report):
+    if not report.published or report.summary.get("index_version", 0) < analysis.VERSION:
+        return report
+    indexed_activities = report.summary.get("activity_index")
+    activities = indexed_activities
+    if indexed_activities is None:
+        with visuals.player_database(report) as db:
+            activities = [dict(row) for row in db.execute("SELECT * FROM fight ORDER BY id")]
+    last_session = max((fight["session"] for fight in activities), default=0)
+    sessions = [visuals.report_session(report, number) for number in range(1, last_session + 1)]
+    if indexed_activities is not None and all(isinstance(session.get("build"), str) for session in sessions):
+        return report
+    # 目录需要版本来分组。仅为当前请求补齐标题所需字段，角色详情仍使用原始快照。
+    catalog_report = copy(report)
+    catalog_report.summary = dict(report.summary, activity_index=activities, sessions=[
+        session if isinstance(session.get("build"), str) else dict(session, build="版本未知") for session in sessions
+    ])
+    return catalog_report
 
 
 def render_analysis(request, reports, ctx, selected=None):
@@ -439,7 +465,8 @@ def render_analysis(request, reports, ctx, selected=None):
         reports = [r for r in reports if str(r.pk) == params["file"]]
         if not reports:
             raise Http404
-    samples, cohorts, skipped = analysis.catalog(reports)
+    catalog_reports = [_player_catalog_report(r) for r in reports] if params.get("panel") in ("player", "casts") else reports
+    samples, cohorts, skipped = analysis.catalog(catalog_reports)
     if ctx.get("boss_discovery"):
         samples = [s for s in samples if s["raid"] and s["game_id"] not in ("", "0")]
         cohorts = {s["cohort"]: cohorts[s["cohort"]] for s in samples}

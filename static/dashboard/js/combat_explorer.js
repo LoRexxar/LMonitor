@@ -51,6 +51,7 @@
         if (metricToggle) {
             metricToggle.hidden = false;
             metricToggle.onclick = () => {
+                hideNotice();
                 metricToggle.setAttribute('aria-expanded', String(metricToggle.getAttribute('aria-expanded') !== 'true'));
             };
         }
@@ -115,7 +116,10 @@
     });
     document.addEventListener('pointerdown', event => dismissControls(event.target, false));
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape') dismissControls(null, true);
+        if (event.key === 'Escape') {
+            hideNotice();
+            dismissControls(null, true);
+        }
     });
     function rememberView() {
         const key = document.querySelector('#explorer')?.dataset.resumeKey;
@@ -124,7 +128,7 @@
         for (const field of ['log', 'sample', 'duel']) query.delete(field);
         try { if (query.size) sessionStorage.setItem(key, '?' + query); } catch { /* 存储不可用时仍可直接分享网址。 */ }
     }
-    const cacheName = 'combat:explorer:v1';
+    const cacheName = 'combat:explorer:v2';
     const capacity = 1250000, countLimit = 12;
     const identity = node => node?.dataset.resumeKey;
     const currentView = () => document.getElementById('explorer');
@@ -160,49 +164,66 @@
     }
     rememberFragment(location.href, currentView(), document.getElementById('combat-navigation'), document.title);
     rememberView();
-    let pending, pendingUrl;
+    let pending, pendingUrl, failedTarget;
     const notice = document.querySelector('.query-notice');
-    function notify(message) {
+    function hideNotice() {
+        notice.hidden = true;
+    }
+    function notify(message, url) {
+        failedTarget = url;
         notice.querySelector('span').textContent = message;
         notice.hidden = false;
     }
-    notice.querySelector('button').onclick = () => {notice.hidden = true;};
-    async function navigate(url, push, trigger) {
+    async function navigate(url, push, trigger, retry = false) {
+        const recovering = !notice.hidden;
+        hideNotice();
         const href = new URL(url, location.href);
-        const refresh = href.searchParams.has('refresh') || trigger?.matches('form');
         const target = cacheUrl(href);
+        const samePage = target === cacheUrl(location.href);
+        const refresh = retry || href.searchParams.has('refresh') || trigger?.matches('form') || (recovering && samePage);
         if (pendingUrl === target && !pending.signal.aborted && !refresh) return;
         pending?.abort();
-        if (push && target === cacheUrl(location.href) && !refresh) return;
+        if (push && samePage && !refresh) return;
+        const previous = currentView();
+        if (!previous) {
+            location.assign(href);
+            return;
+        }
         const request = new AbortController();
         pending = request;
         pendingUrl = target;
-        const previous = currentView();
-        const scope = identity(previous);
-        const cached = !refresh && scope && views.find(view => view.scope === scope && view.key === target);
         let endLoading;
-        if (!cached) {
-            previous.setAttribute('aria-busy', 'true');
-            endLoading = window.combatPending?.start('正在按当前场次和筛选条件读取战斗数据…');
-        }
-        notice.hidden = true;
-        const stripOffset = previous.querySelector('.attempt-strip')?.scrollLeft;
-        const inResults = Boolean(trigger?.closest('.results, .inspect-options'));
         try {
+            const scope = identity(previous);
+            const cached = !refresh && scope && views.find(view => view.scope === scope && view.key === target);
+            const stripOffset = previous.querySelector('.attempt-strip')?.scrollLeft;
+            const inResults = Boolean(trigger?.closest('.results, .inspect-options'));
+            if (!cached) {
+                previous.setAttribute('aria-busy', 'true');
+                endLoading = window.combatPending?.start('正在按当前场次和筛选条件读取战斗数据…');
+            }
             if (refresh) href.searchParams.set('refresh', '1');
             const response = cached ? null : await fetch(href, {signal: request.signal});
-            if (response && push && !response.ok && !response.redirected) {
+            if (request.signal.aborted) return;
+            if (response && !response.ok && !response.redirected) {
+                if (!push || (retry && response.status >= 500)) {
+                    location.assign(href);
+                    return;
+                }
                 let reason = '无法更新视图，请重试。';
-                if (response.headers.get('Content-Type')?.includes('application/json')) reason = (await response.json()).message || reason;
-                if (!request.signal.aborted) notify(reason);
+                if (response.headers.get('Content-Type')?.includes('application/json')) {
+                    const error = await response.json().catch(() => null);
+                    reason = error?.message || reason;
+                }
+                if (!request.signal.aborted) notify(reason, href.href);
                 return;
             }
             const html = cached ? cached.html : await response.text();
             const doc = window.publishedImageFragment(html);
             const next = doc.querySelector('#explorer');
             if (request.signal.aborted) return;
-            if (!next || response && (!response.ok || response.redirected)) {
-                location.assign(url);
+            if (!next || response?.redirected) {
+                location.assign(href);
                 return;
             }
             const navigation = doc.getElementById('combat-navigation');
@@ -234,33 +255,51 @@
             if (push && target !== cacheUrl(location.href)) history.pushState(null, '', target);
             rememberView();
         } catch (error) {
-            if (error.name !== 'AbortError') {
-                if (push) notify('连接失败。当前筛选和结果已保留，可以再次操作。');
-                else location.assign(url);
+            if (!request.signal.aborted && error.name !== 'AbortError') {
+                if (push) notify('连接失败。当前筛选和结果已保留，可以再次操作。', href.href);
+                else location.assign(href);
             }
         } finally {
             endLoading?.();
+            if (!previous.isConnected) previous.removeAttribute('aria-busy');
             if (pending === request) {
                 pending = pendingUrl = undefined;
                 previous.removeAttribute('aria-busy');
+                currentView()?.removeAttribute('aria-busy');
                 if (previous.isConnected && trigger?.matches('.wave-picker')) trigger.reset();
             }
         }
     }
     document.addEventListener('click', event => {
+        if (event.target.closest('.query-notice [data-dismiss]')) {
+            hideNotice();
+            return;
+        }
+        if (event.target.closest('.query-notice [data-retry]') && failedTarget) {
+            navigate(failedTarget, true, undefined, true);
+            return;
+        }
         const link = event.target.closest('a');
-        if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        if (!link) return;
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+            hideNotice();
+            return;
+        }
         if (link.closest('.plot') && skipPlotClick) {
             event.preventDefault();
             return;
         }
         if (link.closest('.analysis-scope') || link.origin !== location.origin || link.pathname !== location.pathname ||
-            (link.hash && link.search === location.search)) return;
+            (link.hash && link.search === location.search)) {
+            hideNotice();
+            return;
+        }
         event.preventDefault();
         navigate(link.href, true, link);
     });
     document.addEventListener('submit', event => {
         const form = event.target;
+        hideNotice();
         if (form.method.toLowerCase() !== 'get') return;
         event.preventDefault();
         const url = new URL(location.href);

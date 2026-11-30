@@ -19,7 +19,7 @@ small, .axis, .group-count, .crumb, header p { color: var(--secondary); font-siz
 }
 .analysis-results { min-width: 0; }
 .workspace.player-legacy { grid-template-columns: minmax(0, 1fr); }
-.metric-links .player-group-title { margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--grid); }
+.metric-links .player-group-title { grid-column: 1 / -1; margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--grid); }
 .player-switch, .player-actions, .cast-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .player-switch { margin: 0 0 12px; }
 .player-switch a, .player-actions a { padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
@@ -525,13 +525,18 @@ td small { display: block; margin-top: 2px; font-size: 11.5px; }
     border-radius: var(--radius-sm); font: 12.5px/1.6 var(--mono);
 }
 
-.query-notice {
-    position: fixed; z-index: 20; bottom: 18px; left: 50%; transform: translateX(-50%);
-    display: inline-flex; align-items: center; gap: 10px;
+.query-notice[hidden] { display: none !important; }
+.query-notice:not([hidden]) {
+    position: fixed; z-index: 50; bottom: max(18px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
+    display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px;
     width: max-content; max-width: 94vw; padding: 10px 16px;
-    color: var(--ink); background: var(--surface-elevated);
-    border: 1px solid var(--line); border-radius: var(--radius-md); box-shadow: var(--shadow);
+    color: var(--danger); background: var(--danger-bg); pointer-events: auto;
+    border: 1px solid var(--danger-border); border-radius: var(--radius-md); box-shadow: var(--shadow);
 }
+.query-notice span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.query-notice-actions { display: flex; gap: 6px; }
+.query-notice button { cursor: pointer; border-color: var(--danger-border); white-space: nowrap; }
+.query-notice button:hover { color: var(--danger); border-color: var(--danger); }
 
 /* WCL-style Deaths Card List */
 .death-list { display: grid; gap: 12px; margin-top: 14px; }
@@ -613,7 +618,7 @@ td small { display: block; margin-top: 2px; font-size: 11.5px; }
     .metric-toggle span { color: var(--secondary); font-size: 12px; }
     .metric-toggle strong { color: var(--action-ink); font-size: 13px; }
     .metric-toggle[aria-expanded=true] .disclosure-mark { transform: translateY(2px) rotate(225deg); }
-    .metrics:has(.metric-toggle:not([hidden])) h2, .metric-toggle:not([hidden])[aria-expanded=false] + .metric-links { display: none; }
+    .metrics:has(.metric-toggle:not([hidden])) > h2, .metric-toggle:not([hidden])[aria-expanded=false] + .metric-links { display: none; }
     .metric-links { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 6px; }
     .metric-links a { padding: 6px 6px; font-size: 12px; gap: 5px; }
     .canvas { padding: 14px 0 40px; }

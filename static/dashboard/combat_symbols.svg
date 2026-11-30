@@ -7,6 +7,8 @@
   <symbol id="heal" viewBox="0 0 24 24"><path d="M20 5c-3-3-7-1-8 2-2-3-6-5-9-1-4 5 4 11 9 15 5-4 13-10 8-16z M9 12h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="overheal" viewBox="0 0 24 24"><path d="M3 13h4l3-8 4 14 2-7h5" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="casts" viewBox="0 0 24 24"><path d="M14 2L5 14h6l-1 8 10-13h-7z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="player" viewBox="0 0 24 24"><path d="M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="cast-sequence" viewBox="0 0 24 24"><path d="M5 4v16m0-13h5m-5 5h8m-8 5h5m4-13-3 6h4l-2 6 7-8h-4l2-4z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="interrupts" viewBox="0 0 24 24"><path d="M4 6h5v12H4z M15 6h5v12h-5z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="deaths" viewBox="0 0 24 24"><path d="M5 13a8 8 0 1 1 14 0l-2 2v4H7v-4z M8 11h1m6 0h1m-5 5v3m3-3v3" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="dispels" viewBox="0 0 24 24"><path d="M4 20l10-10m-3-2 5 5m2-10v4m-2-2h4M5 6v4m-2-2h4" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
