@@ -415,7 +415,7 @@ class CombatWorkbenchTests(TestCase):
         self.assertEqual([(a["category"], a["seconds"]) for a in actor.context["auras"]], [("BUFF", 3), ("DEBUFF", 1)])
         whole = self.client.get(path, {**query, "start":0, "end":25}).context["coverage"][0]
         self.assertEqual((whole["seconds"], whole["window_seconds"], whole["percent"]), (8, 11, 72.73))
-        self.assertEqual(self.client.get(path, {**query, "source":"Creature-1"}).context["coverage"][0]["seconds"], 2)
+        self.assertEqual(self.client.get(path, {**query, "aura_view":"self", "source":"Creature-1"}).context["coverage"][0]["seconds"], 2)
         self.assertEqual(self.client.get(path, {**query, "start":13, "end":15}).context["coverage"], [])
         pick = self.client.get(path, {**query, "panel":"pick", "group":"ability"}, HTTP_X_COMBAT_VIEW="choices")
         self.assertEqual([(r["id"], r["hits"]) for r in pick.json()["items"]], [("55", 0)])
@@ -428,6 +428,89 @@ class CombatWorkbenchTests(TestCase):
         result = analysis.run(samples, {"metric":"auras", "panel":"table", "start":"5", "end":"15"})
         self.assertEqual([(r["seconds"], r["window_seconds"], r["percent"]) for r in result["coverage"]],
                          [(2, 6, 33.33), (2, 10, 20)])
+
+    def test_cast_sides_and_failed_keypresses(self):
+        rows = fixture(2).splitlines(keepends=True)
+        player_cast = rows[5].replace('Creature-1,"首领",0,0,Player-1,"甲"'.encode(),
+                                      'Player-1,"甲",0,0,Creature-1,"首领"'.encode())
+        failed = player_cast.replace(b"SPELL_CAST_SUCCESS", b"SPELL_CAST_FAILED")
+        summon = player_cast.replace(b"SPELL_CAST_SUCCESS", b"SPELL_SUMMON").replace(b"Creature-1", b"Creature-9")
+        pet_cast = player_cast.replace(b"Player-1", b"Creature-9")
+        report = self.ingest(self.owner, 2, b"".join(rows[:6] + [player_cast, failed, summon, pet_cast] + rows[6:]))
+        path = reverse("combat_analysis", args=[report.pk])
+        query = {"fight": 2, "panel": "casts", "actor": "Player-1"}
+        sequence = self.client.get(path, query)
+        self.assertContains(sequence, "默认隐藏")
+        kinds = [row["kind"] for row in sequence.context["casts"]]
+        self.assertIn("SPELL_CAST_SUCCESS", kinds)
+        self.assertNotIn("SPELL_CAST_FAILED", kinds)
+        failures = self.client.get(path, dict(query, cast_kind="SPELL_CAST_FAILED"))
+        self.assertEqual([row["kind"] for row in failures.context["casts"]], ["SPELL_CAST_FAILED"])
+        player = self.client.get(path, {"fight": 2, "metric": "casts", "side": "all"})
+        self.assertEqual([(r["ident"], r["hits"]) for r in player.context["rows"]], [("Player-1", 1)])
+        self.assertNotContains(player, '<select name="side">')
+        for attribution, expected in (("owner", {"Player-1": 2}), ("separate", {"Player-1": 1, "Creature-9": 1})):
+            pets = self.client.get(path, {"fight": 2, "metric": "casts", "pets": attribution})
+            self.assertEqual({r["ident"]: r["hits"] for r in pets.context["rows"]}, expected)
+        enemy_url = next(url for _, url, _, metric in player.context["cast_tabs"] if metric == "enemycasts")
+        enemies = self.client.get(path + enemy_url)
+        self.assertEqual([(r["ident"], r["hits"]) for r in enemies.context["rows"]], [("Creature-1", 3)])
+
+    def test_heal_totals_and_incoming_damage_drilldown(self):
+        rows = fixture(2).splitlines(keepends=True)
+        npc_heal = rows[7].replace(b"Player-1", b"Creature-1")
+        npc_heals_player = rows[7].replace(b"Player-1", b"Creature-1", 1)
+        report = self.ingest(self.owner, 2, b"".join(rows[:8] + [npc_heal, npc_heals_player] + rows[8:]))
+        path = reverse("combat_analysis", args=[report.pk])
+        heal = self.client.get(path, {"fight": 2, "metric": "heal", "side": "npc", "group": "target"})
+        self.assertContains(heal, "过量治疗量")
+        self.assertContains(heal, "<th>过量治疗</th>")
+        tabs = {key: label for label, _, _, key in heal.context["metric_tabs"]}
+        self.assertEqual(tabs["heal"], "治疗")
+        self.assertNotIn("overheal", tabs)
+        self.assertEqual([(r["ident"], r["value"], r["excess"], r["hits"]) for r in heal.context["rows"]],
+                         [("Player-1", 75, 15, 1)])
+        self.assertEqual((heal.context["total_excess"], round(heal.context["total_excess_pct"], 1)), (15, 16.7))
+        legacy = self.client.get(path, {"fight": 2, "metric": "overheal"})
+        self.assertContains(legacy, "有效治疗量")
+        self.assertEqual(legacy.context["metric"], "heal")
+        taken = self.client.get(path, {"fight": 2, "metric": "taken"})
+        spells = self.client.get(path + taken.context["rows"][0]["url"])
+        sources = self.client.get(path + spells.context["rows"][0]["url"])
+        self.assertEqual((sources.context["group"], sources.wsgi_request.GET["target"],
+                          sources.wsgi_request.GET["ability"]), ("source", "Player-1", "33"))
+        self.assertEqual([r["ident"] for r in sources.context["rows"]], ["Creature-1"])
+
+    def test_applied_debuff_keeps_enemy_targets_and_separates_casters(self):
+        rows = fixture(2).splitlines(keepends=True)
+        outgoing = rows[8].replace('Creature-1,"首领",0,0,Player-1,"甲"'.encode(),
+                                   'Player-1,"甲",0,0,Creature-1,"首领"'.encode())
+        second = outgoing.replace(b"Player-1", b"Player-2")
+        shared_buff = outgoing.replace(b"Creature-1", b"Player-2").replace(b"DEBUFF", b"BUFF")
+        self_buff = shared_buff.replace(b"Player-2", b"Player-1")
+        report = self.ingest(self.owner, 2, b"".join(rows[:9] + [outgoing, second, shared_buff, self_buff] + rows[9:]))
+        path = reverse("combat_analysis", args=[report.pk])
+        buffs = self.client.get(path, {"fight": 2, "metric": "auras", "target": "Player-1"})
+        self.assertEqual([r["guid"] for r in buffs.context["coverage"]], ["Player-1"])
+        buffs_given = self.client.get(path + buffs.context["aura_perspective"]["applied_url"])
+        self.assertEqual([r["guid"] for r in buffs_given.context["coverage"]], ["Player-2"])
+        held = self.client.get(path, {"fight": 2, "metric": "debuffs"})
+        self.assertContains(held, "持有 Debuff（自身获得）")
+        self.assertContains(held, "施加 Debuff（对外施加）")
+        self.assertEqual([r["guid"] for r in held.context["coverage"]], ["Player-1"])
+        applied = self.client.get(path + held.context["aura_perspective"]["applied_url"])
+        self.assertContains(applied, "<th>施加者</th>")
+        self.assertEqual({(r["guid"], tuple(r["sources"])) for r in applied.context["coverage"]},
+                         {("Creature-1", ("Player-1",)), ("Creature-1", ("Player-2",))})
+        mine = self.client.get(path, {"fight": 2, "metric": "debuffs", "target": "Player-1"})
+        applied = self.client.get(path + mine.context["aura_perspective"]["applied_url"])
+        self.assertNotIn("target", applied.wsgi_request.GET)
+        self.assertEqual([(r["guid"], tuple(r["sources"])) for r in applied.context["coverage"]],
+                         [("Creature-1", ("Player-1",))])
+        self.assertEqual(applied.context["matched_hits"], 1)
+        restored = self.client.get(path + applied.context["aura_perspective"]["self_url"])
+        self.assertEqual(restored.wsgi_request.GET["target"], "Player-1")
+        self.assertNotIn("source", restored.wsgi_request.GET)
 
     def test_damage_metrics_and_buff_debuff_self_perspective(self):
         rows = fixture(2).decode().splitlines(True)
@@ -1505,7 +1588,7 @@ class CombatWorkbenchTests(TestCase):
             ("damage", "npc", 80),
             ("dispels", "players", 1),
             ("auras", "players", 0),
-            ("enemycasts", "players", 2),
+            ("enemycasts", "players", 3),
             ("deaths", "players", 1),
         ]:
             page = self.client.get(

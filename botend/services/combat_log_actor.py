@@ -69,7 +69,7 @@ def inspect(report, fight_id, guid, after, start_offset=0, end_offset=None, *, m
             end = db.execute("SELECT MAX(ms) FROM fact WHERE line BETWEEN ? AND ?", bounds).fetchone()[0] or origin
         stop = min(end, origin + end_offset) if end_offset is not None else end
         start = min(origin + start_offset, stop)
-        kinds = (kind,) if kind else CAST_KINDS
+        kinds = (kind,) if kind else tuple(action for action in CAST_KINDS if action != "SPELL_CAST_FAILED")
         markers = ",".join("?" for _ in kinds)
         cast_from, cast_to = (start, stop) if mode == "casts" else (origin, end)
         axis = "keystone" if fight["kind"] == "钥匙" else "boss"

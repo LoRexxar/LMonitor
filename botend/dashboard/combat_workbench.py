@@ -31,6 +31,7 @@ from botend.services import combat_replay_activity, combat_replay_maps
 from requests import RequestException
 
 FILTERS = (
+    "aura_view",
     "panel",
     "cross",
     "kind",
@@ -422,6 +423,8 @@ def render_player_panel(request, ctx, params, mode):
     ctx["metric_tabs"] = []
     original = QueryDict(params.get("player_back", ""))
     for key, label in analysis.METRICS.items():
+        if key == "overheal":
+            continue
         stats["metric"] = key
         query = original if "player_back" in params and key == original.get("metric", "damage") else stats
         ctx["metric_tabs"].append((label, "?" + query.urlencode(), False, key))
@@ -584,6 +587,11 @@ def render_analysis(request, reports, ctx, selected=None):
             return render(request, "dashboard/combat_boss_comparison.html", ctx)
         if panel not in ("table", "pivot", "events", "review", "pick"):
             raise ValueError("该数据视图不存在。")
+        if params.get("metric") in ("casts", "enemycasts", "heal", "overheal"):
+            params = params.copy()
+            params.pop("side", None)
+            if params["metric"] == "overheal":
+                params["metric"] = "heal"
         query = params.copy()
         query["panel"] = "review" if params.get("rule") else panel
         # 从普通单场入口先看第一波，带有既有分析条件的深链接沿用其原范围。
@@ -638,11 +646,16 @@ def render_analysis(request, reports, ctx, selected=None):
         def _metric_tab_url(target_metric):
             extra = {}
             if ctx["metric"] in _source_metrics and target_metric in _aura_metrics:
-                if params.get("source") and not params.get("target"):
-                    extra = {"source": None, "target": params["source"], "group": None}
+                extra = {"aura_view": "self", "source": None, "target": params.get("source") or params.get("target"), "group": None}
             elif ctx["metric"] in _aura_metrics and target_metric in _source_metrics:
                 if params.get("target") and not params.get("source"):
                     extra = {"target": None, "source": params["target"], "group": None}
+            if target_metric not in _aura_metrics:
+                extra["aura_view"] = None
+            if target_metric in ("casts", "enemycasts", "heal"):
+                extra["side"] = None
+            if {ctx["metric"], target_metric} == {"casts", "enemycasts"}:
+                extra.update(source=None, target=None, ability=None, kind=None, spec=None, role=None)
             return link(
                 metric=target_metric,
                 cross=None,
@@ -658,8 +671,10 @@ def render_analysis(request, reports, ctx, selected=None):
                 key == ctx["metric"],
                 key,
             )
-            for key, name in analysis.METRICS.items()
+            for key, name in analysis.METRICS.items() if key != "overheal"
         ]
+        if ctx["metric"] in ("casts", "enemycasts"):
+            ctx["cast_tabs"] = [tab for tab in ctx["metric_tabs"] if tab[3] in ("casts", "enemycasts")]
         ctx["dimension_tabs"] = [
             (name, link(group=key, cross=None), key == axis)
             for key, name in analysis.GROUPS.items()
@@ -772,18 +787,13 @@ def render_analysis(request, reports, ctx, selected=None):
             if term:
                 ctx["coverage"] = [r for r in ctx["coverage"] if any(
                     term in str(r[key]).casefold() for key in ("name", "target", "spell", "filename", "source_label"))]
-            if params.get("target") and not params.get("source"):
-                ctx["aura_perspective"] = {
-                    "mode": "self",
-                    "self_url": link(),
-                    "applied_url": link(source=params["target"], target=None),
-                }
-            elif params.get("source") and not params.get("target"):
-                ctx["aura_perspective"] = {
-                    "mode": "applied",
-                    "self_url": link(target=params["source"], source=None),
-                    "applied_url": link(),
-                }
+            applied = analysis.applied_auras(params)
+            unit = params.get("source" if applied else "target")
+            ctx["aura_perspective"] = {
+                "mode": "applied" if applied else "self",
+                "self_url": link(aura_view="self", target=unit, source=None),
+                "applied_url": link(aura_view="applied", source=unit, target=None),
+            }
             ctx["aura_switch_tabs"] = [
                 ("Buff（增益）", link(metric="auras"), ctx["metric"] == "auras"),
                 ("Debuff（减益）", link(metric="debuffs"), ctx["metric"] == "debuffs"),
@@ -803,7 +813,7 @@ def render_analysis(request, reports, ctx, selected=None):
         ctx["coverage"] = ctx["coverage"][(page - 1) * 40 : page * 40]
         ctx["deaths"] = ctx["deaths"][(page - 1) * 40 : page * 40]
         for row in ctx["coverage"]:
-            row["target_url"] = link(target=row["guid"])
+            row["target_url"] = link(target=row["guid"], aura_view=ctx["aura_perspective"]["mode"])
             row["ability_url"] = link(ability=row["spell"])
         ctx["icon_sources"] = [reverse("combat_spell_icons", args=[pk]) for pk in
                                dict.fromkeys(c["report"].pk for c in ctx["comparisons"])]
@@ -832,6 +842,12 @@ def render_analysis(request, reports, ctx, selected=None):
             curve["remove"] = link(
                 series=[k for k in series if k != curve["ident"]], seriesgroup=axis
             )
+        target_metric = ctx["metric"] in ("taken", "deaths")
+        other = "ability"
+        if axis == "ability":
+            other = "source" if target_metric or params.get("target") else "target"
+        elif axis == "source" and target_metric and params.get("ability") and not params.get("target"):
+            other = "target"
         for item in ctx["rows"]:
             ident = str(item["ident"])
             if axis in ("source", "target"):
@@ -840,7 +856,6 @@ def render_analysis(request, reports, ctx, selected=None):
                 item["plot_url"] = link(
                     series=[*series, ident], seriesgroup=axis, page=page, term=term
                 )
-            other = "ability" if axis != "ability" else "target"
             item["url"] = link(
                 **{axis: item["ident"]}, group=other, cross=None, panel="table"
             )

@@ -176,15 +176,15 @@ def overview(samples):
 METRICS = {
     "damage": "造成伤害",
     "taken": "受到伤害",
-    "heal": "有效治疗",
+    "heal": "治疗",
     "overheal": "过量治疗",
-    "casts": "成功施法",
+    "casts": "玩家施法",
     "interrupts": "成功打断",
     "deaths": "死亡",
     "dispels": "成功驱散",
     "auras": "Buff",
     "debuffs": "Debuff",
-    "enemycasts": "NPC 读条",
+    "enemycasts": "敌方施法",
     "events": "全部索引事件",
 }
 GROUPS = {
@@ -221,6 +221,10 @@ def pull_filter(wave):
             [abs(wave["id"]),wave["first_line"],wave["last_line"],wave["start_ms"],wave["end_ms"]])
 
 
+def applied_auras(params):
+    return params.get("aura_view", "applied" if params.get("source") and not params.get("target") else "self") == "applied"
+
+
 def build_selection(sample, params, metric, wave):
     db_axis = "keystone" if sample["kind"] == "钥匙" else "boss"
     clauses, binds = [f"f.{db_axis}=?"], [sample["id"]]
@@ -246,25 +250,38 @@ def build_selection(sample, params, metric, wave):
         lo = max(lo, wave["start_ms"])
         hi = min(hi, wave["end_ms"]) if hi is not None else wave["end_ms"]
     family = "t" if metric in ("taken", "deaths", "auras", "debuffs") else "s"
+    applied = metric in ("auras", "debuffs") and applied_auras(params)
+    if applied:
+        family = "s"
+        clauses.append("f.src<>f.dst")
     pets = params.get("pets", "players")
     if pets not in ("players", "separate", "owner"):
         raise ValueError("未知的召唤物归属方式。")
     side = params.get("side", "players")
     if side not in ("players", "npc", "all"):
         raise ValueError("未知的单位范围。")
+    if metric in ("heal", "overheal", "casts"):
+        side = "players"
     joins = JOINS
-    if family == "s" and pets == "owner" and metric not in ("enemycasts", "events"):
+    if family == "s" and pets == "owner" and metric not in ("enemycasts", "events") and not applied:
         joins = joins.replace("s.id=f.src", "s.id=f.credited")
     if metric == "enemycasts":
-        clauses.append("s.family IN ('Creature','Vehicle')")
+        clauses.append("""s.family IN ('Creature','Vehicle') AND NOT EXISTS (
+            SELECT 1 FROM actor owner WHERE f.src<>f.credited AND owner.id=f.credited AND owner.family='Player')""")
     elif metric != "events" and side == "npc":
         clauses.append(f"{family}.family IN ('Creature','Vehicle')")
     elif metric == "events" or side == "all":
         pass
-    elif family == "s" and pets == "separate":
-        clauses.append("(s.family IN ('Player','Pet') OR f.src<>f.credited)")
+    elif family == "s" and pets == "separate" and not applied:
+        if metric in ("casts", "heal", "overheal"):
+            clauses.append("""(s.family='Player' OR EXISTS (
+                SELECT 1 FROM actor owner WHERE f.src<>f.credited AND owner.id=f.credited AND owner.family='Player'))""")
+        else:
+            clauses.append("(s.family IN ('Player','Pet') OR f.src<>f.credited)")
     else:
         clauses.append(f"{family}.family='Player'")
+    if metric in ("heal", "overheal") and params.get("group") == "target":
+        clauses.append("t.family='Player'")
     joins += (
         " JOIN spec sp ON sp.id=f."
         + ("dst_spec" if family == "t" else "src_spec")
@@ -281,7 +298,7 @@ def build_selection(sample, params, metric, wave):
         "dispels": ["SPELL_DISPEL"],
         "auras": ["SPELL_AURA_APPLIED"],
         "debuffs": ["SPELL_AURA_APPLIED"],
-        "enemycasts": ["SPELL_CAST_START"],
+        "enemycasts": ["SPELL_CAST_START", "SPELL_CAST_SUCCESS"],
         "events": [],
     }[metric]
     if kinds:
@@ -319,10 +336,14 @@ def aura_coverage(db, sample, params, start, end, *, include_debuffs=False, cate
     elif not include_debuffs:
         conditions.append("u.category='BUFF'")
     side = params.get("side", "players")
+    applied = applied_auras(params)
+    unit = "s" if applied else "t"
+    if applied:
+        conditions.append("u.src<>u.dst")
     if side == "players":
-        conditions.append("t.family='Player'")
+        conditions.append(f"{unit}.family='Player'")
     elif side == "npc":
-        conditions.append("t.family IN ('Creature','Vehicle')")
+        conditions.append(f"{unit}.family IN ('Creature','Vehicle')")
     for key, field in (("source", "s.guid"), ("target", "t.guid"), ("ability", "u.spell")):
         if params.get(key):
             conditions.append(field + "=?")
@@ -330,7 +351,8 @@ def aura_coverage(db, sample, params, start, end, *, include_debuffs=False, cate
     if params.get("kind"):
         conditions.append("u.line IN (SELECT line FROM fact WHERE kind=?)")
         args.append(params["kind"])
-    roster_conditions, roster_args = ["roster.actor=u.dst"], []
+    roster_conditions, roster_args = ["roster.actor=u.src" if applied else "roster.actor=u.dst"], []
+    source_order = "s.guid," if applied else ""
     for key, field in (("spec", "sp.id"), ("role", "sp.role")):
         if params.get(key):
             roster_conditions.append(field + "=?")
@@ -345,7 +367,7 @@ def aura_coverage(db, sample, params, start, end, *, include_debuffs=False, cate
         WHERE EXISTS (SELECT 1 FROM roster JOIN spec sp ON sp.id=roster.spec
                       WHERE {" AND ".join(roster_conditions)})
         AND {" AND ".join(conditions)}
-        ORDER BY t.guid,u.spell,u.category,u.ms,u.line
+        ORDER BY t.guid,u.spell,u.category,{source_order}u.ms,u.line
     """, [sample["id"], sample["id"], *roster_args, *args])
     result = []
     previous = None
@@ -353,7 +375,7 @@ def aura_coverage(db, sample, params, start, end, *, include_debuffs=False, cate
         stop = min(finish if finish is not None else end, end)
         if stop <= max(begin, start):
             continue
-        key = (guid, spell, cat)
+        key = (guid, spell, cat, source if applied else None)
         if key != previous:
             previous, covered_until = key, start
             item = dict(target=target, guid=guid, spell=spell, name=name, covered_ms=0, category=cat,
@@ -516,7 +538,7 @@ def death_records(db, sample, params, sql, args, reference, origin, wave, limit=
 def run(samples, params, *, single=False, first_wave=False):
     metric = params.get("metric", "damage")
     group = params.get("group") or (
-        "target" if metric in ("taken", "deaths", "auras", "debuffs") else "source"
+        "target" if metric in ("taken", "deaths") or metric in ("auras", "debuffs") and not applied_auras(params) else "source"
     )
     if metric not in METRICS or group not in GROUPS:
         raise ValueError("未知的指标或分组。")
@@ -763,6 +785,7 @@ def run(samples, params, *, single=False, first_wave=False):
                 mechanisms.append(
                     dict(r, report=report, url=evidence_url(report, r["example"]))
                 )
+    total_excess = sum(row["excess"] for row in groups.values()) if metric == "heal" else 0
     ranked = sorted(groups.values(), key=lambda r: (-r["value"], r["ident"]))
     for row in ranked:
         row["share"] = round(row["value"] * 100 / total, 1) if total else 0
@@ -835,6 +858,8 @@ def run(samples, params, *, single=False, first_wave=False):
         metrics=METRICS,
         dimensions=GROUPS,
         total=total,
+        total_excess=total_excess,
+        total_excess_pct=100 * total_excess / (total + total_excess) if total + total_excess else 0,
         unknown=unknown,
         rate=round(total * 1000 / duration, 2)
         if duration_known and duration and not unknown
