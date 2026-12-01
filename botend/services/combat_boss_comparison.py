@@ -64,18 +64,14 @@ def health(db, s):
         return []
     largest = max(actors, key=lambda actor: actor["max_hp"])
     counts = Counter(actor["unit"] for actor in actors)
-    unit_hp = defaultdict(int)
-    for actor in actors:
-        unit_hp[actor["unit"]] = max(unit_hp[actor["unit"]], actor["max_hp"])
-    main = []
-    for actor in actors:
-        points = actor["points"]
-        if (counts[actor["unit"]] >= 2 and unit_hp[actor["unit"]] < largest["max_hp"] * 0.5
-                or actor["max_hp"] < largest["max_hp"] * 0.25
-                or len(points) < 3 and max(pct for _, pct in points) - min(pct for _, pct in points) < 1):
-            continue
-        main.append(actor)
-    return phase_curves(main or [largest], s["start_ms"], max(1000, ceil(s["duration_ms"] / 450)))
+    main = [actor for actor in actors
+            if counts[actor["unit"]] < 2 and actor["max_hp"] >= largest["max_hp"] * 0.25]
+    damaged = []
+    for actor in main:
+        percentages = [pct for _, pct in actor["points"]]
+        if max(percentages) - min(percentages) >= 1:
+            damaged.append(actor)
+    return phase_curves(damaged or main or [largest], s["start_ms"], max(1000, ceil(s["duration_ms"] / 450)))
 
 
 def phase_curves(actors, origin, bucket):
@@ -83,11 +79,25 @@ def phase_curves(actors, origin, bucket):
     for actor in actors:
         points = actor["points"]
         start = 0
+        trough_idx = 0
+        recovering = False
         for i in range(1, len(points)):
-            before, after = points[i-1][1], points[i][1]
-            if before <= 55 and after >= 85 and after - before >= 30:
-                segments.append((actor, points[start:i], points[i-1][0], start > 0))
-                start = i
+            ms, pct = points[i]
+            trough_ms, trough_pct = points[trough_idx]
+            recovery = pct - trough_pct
+            if recovering and recovery >= 0:
+                trough_idx = i
+                continue
+            recovering = False
+            if pct <= trough_pct:
+                trough_idx = i
+            elif (trough_pct <= 55 and recovery >= 25
+                  or ms - points[i-1][0] >= 30_000 and recovery >= 15):
+                segments.append((actor, points[start:trough_idx + 1], trough_ms, start > 0))
+                start = trough_idx + 1
+                # Track the rise until health starts falling again.
+                trough_idx = i
+                recovering = True
         segments.append((actor, points[start:], actor["end"], start > 0))
 
     curves = []
@@ -97,11 +107,15 @@ def phase_curves(actors, origin, bucket):
     for actor, points, end, reset in sorted(segments, key=lambda segment: segment[1][0][0]):
         start = points[0][0] if reset else actor["start"]
         initial = points[0][1]
-        different = all(other["unit"] != actor["unit"] for other in active)
+        synchronized = reset and any(
+            other_reset and other["unit"] != actor["unit"] and start - other_start < PHASE_GAP_MS
+            for other, other_start, other_reset in active
+        )
+        different = all(other["unit"] != actor["unit"] for other, _, _ in active)
         retired = all(other["last_ms"] < start or other["zero_ms"] is not None and other["zero_ms"] <= start
-                      for other in active)
+                      for other, _, _ in active)
         late = start - phase_start >= PHASE_GAP_MS and initial >= 85
-        if reset or retired or (different and late):
+        if not synchronized and (reset or retired or (different and late)):
             phase += 1
             phase_start = start
             active = []
@@ -109,12 +123,14 @@ def phase_curves(actors, origin, bucket):
         sampled = [list(group)[-1] for _, group in groupby(points, key=lambda point: (point[0] - start) // bucket)]
         if sampled[0] != points[0]:
             sampled.insert(0, points[0])
+        peak_idx = max(range(len(points)), key=lambda i: points[i][1]) if reset else 0
+        combat_points = points[peak_idx:]
         curve = dict(name=actor["name"], unit=actor["unit"], phase=f"P{phase}",
                      start_sec=(start-origin)/1000, end_sec=(end-origin)/1000,
-                     last_ms=end, zero_ms=next((ms for ms, pct in points if pct == 0), None),
-                     minimum=min(pct for _, pct in points),
+                     last_ms=end, zero_ms=next((ms for ms, pct in combat_points if pct == 0), None),
+                     minimum=min(pct for _, pct in combat_points),
                      points=[[(ms-origin)/1000, round(pct, 2)] for ms, pct in sampled])
-        active.append(curve)
+        active.append((curve, start, reset))
         curves.append(curve)
     return curves
 
@@ -136,7 +152,7 @@ def attempt_progress(db, s):
     s["observed_end"] = max(end or origin, origin)
     s["duration_ms"] = s["observed_end"] - origin
     s["duration_label"] = clock(s["duration_ms"])
-    s["curves"] = localization.cached(s["report"], f"boss-review-hp-v2:{s['id']}", lambda: health(db, s))
+    s["curves"] = localization.cached(s["report"], f"boss-review-hp-v3:{s['id']}", lambda: health(db, s))
     milestones = []
     for phase, grouped in groupby(s["curves"], key=lambda curve: curve["phase"]):
         group = list(grouped)

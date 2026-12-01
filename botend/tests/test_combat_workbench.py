@@ -92,7 +92,7 @@ def raid_fixture(day, second=False):
                     if b"CHALLENGE_MODE_" not in line)
 
 
-def phased_raid_fixture(reset=False):
+def phased_raid_fixture(reset=False, gradual_reset=False):
     def timestamp(ms, row):
         minutes, within_minute = divmod(ms, 60_000)
         seconds, millis = divmod(within_minute, 1000)
@@ -104,6 +104,7 @@ def phased_raid_fixture(reset=False):
     add1 = 'Creature-0-0-0-0-261218-0003,"重复小怪",0,0'
     add2 = add1.replace("0003", "0004")
     summon = 'Creature-0-0-0-0-261521-0005,"短命召唤物",0,0'
+    illusion = add1.replace("261218-0003", "261219-0006")
     player = 'Player-1,"玩家1",0,0'
 
     def damage(source, target, hp, maximum, spell='33,"爆炸"'):
@@ -112,22 +113,34 @@ def phased_raid_fixture(reset=False):
         return f"SPELL_DAMAGE,{source},{target},{spell},4,{unit},100,120,20,4,0,0,0,nil,nil,nil,ST"
 
     rows = [timestamp(0, "COMBAT_LOG_VERSION,22,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,12.1.0,PROJECT_ID,1")]
-    for i in range(1 if reset else 8):
-        last_hp = 450 if reset else (0 if i in (1, 2) else 50)
+    attempt_count = 1 if reset else (2 if gradual_reset else 8)
+    for i in range(attempt_count):
+        last_hp = 450 if reset else (0 if gradual_reset or i in (1, 2) else 50)
+        end = 65000 if gradual_reset and i == 1 else 25000
         events = [
             (0, 'ENCOUNTER_START,3429,"阶段首领",16,20'),
             (1000, damage(player, first, 1000, 1000)),
             (7000, damage(player, first, 800, 1000)),
             (12000, damage(player, first, last_hp, 1000)),
-            (25000, 'ENCOUNTER_END,3429,"阶段首领",16,20,0'),
+            (end, 'ENCOUNTER_END,3429,"阶段首领",16,20,0'),
         ]
         if reset:
             events.extend([(12100, damage(player, first, 1000, 1000)), (20000, damage(player, first, 600, 1000))])
+        elif gradual_reset:
+            events.extend([(16000, damage(player, second, 1000, 1000)), (20000, damage(player, second, 0, 1000))])
+            if i == 1:
+                for actor, offset, health in (
+                    (first, 21000, (19, 140, 300, 440, 512, 456)),
+                    (second, 23000, (5, 190, 350, 540, 782, 716)),
+                ):
+                    for delta, hp in zip((0, 8000, 17000, 25000, 35000, 39000), health):
+                        events.append((offset + delta, damage(player, actor, hp, 1000)))
         elif i == 1:
-            for offset, add in enumerate((add1, add2, summon), 2):
-                maximum = 100 if add == summon else 400
-                for step, hp in enumerate((maximum, maximum-10, maximum-20)):
-                    events.append((offset*1000 + step*100, damage(player, add, hp, maximum)))
+            for offset, add in enumerate((add1, add2, illusion), 21):
+                for step in range(3):
+                    events.append((offset*1000 + step*100, damage(player, add, 1000, 1000)))
+            for step, hp in enumerate((100, 90, 80)):
+                events.append((4000 + step*100, damage(player, summon, hp, 100)))
             events.extend([(16000, damage(player, second, 1000, 1000)), (20000, damage(player, second, 600, 1000))])
             for n, moment in enumerate((11000, 17000, 19000, 21000), 1):
                 target = f'Player-{n},"玩家{n}",0,0'
@@ -759,9 +772,7 @@ class CombatWorkbenchTests(TestCase):
         self.assertEqual(automatic.request["PATH_INFO"], library)
         self.assertContains(automatic, "请先勾选")
 
-    def test_boss_review_ranks_relay_attempts_and_limits_wipe_review_to_first_three_deaths(self):
-        from bs4 import BeautifulSoup
-
+    def register_phased_raid_bosses(self):
         release = JournalRelease.objects.create(build="12.1.0", status="complete")
         JournalState.objects.create(active_release=release)
         instance = JournalInstance.objects.create(release=release, journal_id=21, name="测试团本", kind="raid")
@@ -770,6 +781,11 @@ class CombatWorkbenchTests(TestCase):
             payload={"dungeon_encounter_id": 3429, "creatures": [{"name": name}
                      for name in ("首领甲", "首领乙", "重复小怪", "短命召唤物")]},
         )
+
+    def test_boss_review_ranks_relay_attempts_and_limits_wipe_review_to_first_three_deaths(self):
+        from bs4 import BeautifulSoup
+
+        self.register_phased_raid_bosses()
         report = self.ingest(self.owner, 2, phased_raid_fixture())
         directory = self.client.get(reverse("combat_battles"), {"log": report.pk})
         self.assertContains(directory, "首领开荒复盘")
@@ -835,6 +851,22 @@ class CombatWorkbenchTests(TestCase):
         p1, p2 = page.context["charts"]
         self.assertEqual((p1["phase"], p2["phase"]), ("P1", "P2"))
         self.assertEqual((p1["points"][-1], p2["points"][0]), ([12, 45], [12.1, 100]))
+
+    def test_boss_review_groups_gradual_resets_and_ranks_them_ahead_of_p2(self):
+        self.register_phased_raid_bosses()
+        report = self.ingest(self.owner, 2, phased_raid_fixture(gradual_reset=True))
+        page = self.client.get(reverse("combat_workspace"), {
+            "log": report.pk, "panel": "boss", "cohort": analysis.catalog([report])[0][0]["cohort"],
+        })
+        self.assertEqual(page.status_code, 200)
+        p2, p3 = page.context["choices"]
+        self.assertEqual((p2["stage_index"], p2["stage_hp"]), (2, 0))
+        self.assertEqual([(c["phase"], c["name"], c["minimum"]) for c in p3["curves"]], [
+            ("P1", "首领甲", 0), ("P2", "首领乙", 0),
+            ("P3", "首领甲", 45.6), ("P3", "首领乙", 71.6),
+        ])
+        self.assertEqual(p3["stage_label"], "P3 · 首领甲 45.6%")
+        self.assertEqual([s["key"] for s in page.context["shown"]], [p3["key"], p2["key"]])
 
     def test_dungeon_boss_is_a_wave_of_a_specific_run(self):
         other = self.ingest(self.owner, 2)
