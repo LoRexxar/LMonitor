@@ -46,20 +46,35 @@ def health(db, s):
     marks = ",".join("?" for _ in bosses)
     condition = f"actor IN ({marks}) AND line BETWEEN ? AND ? AND ms BETWEEN ? AND ? AND maximum>0 AND hp BETWEEN 0 AND maximum"
     sources = [f"SELECT actor,ms,line,hp,maximum FROM {table} WHERE {condition}" for table in tables]
-    bounds = (*bosses, s["start_line"], s["end_line"], s["start_ms"], s["observed_end"])
-    rows = db.execute(f"""WITH samples AS ({' UNION ALL '.join(sources)})
-        SELECT p.actor,a.name,a.guid,p.ms,100.0*p.hp/p.maximum pct,
-               MAX(maximum) OVER unit AS max_hp, MIN(ms) OVER unit AS first_ms, MAX(ms) OVER unit AS last_ms
-        FROM samples p JOIN actor a ON a.id=p.actor
-        WINDOW unit AS (PARTITION BY p.actor)
-        ORDER BY p.actor,p.ms,p.line""", bounds * len(sources))
+    origin = s["start_ms"]
+    bucket = max(1000, ceil(s["duration_ms"] / 450))
+    bounds = (*bosses, s["start_line"], s["end_line"], origin, s["observed_end"])
+    rows = db.execute(f"""WITH samples AS ({' UNION ALL '.join(sources)}),
+        first_pts AS (
+            SELECT actor,(ms-?)/? AS tick,MIN(ms) AS ms,100.0*hp/maximum AS pct,MAX(maximum) AS max_hp
+            FROM samples GROUP BY actor,tick
+        ),
+        last_pts AS (
+            SELECT actor,(ms-?)/? AS tick,MAX(ms) AS ms,100.0*hp/maximum AS pct
+            FROM samples GROUP BY actor,tick
+        )
+        SELECT f.actor,a.name,a.guid,f.ms AS ms1,f.pct AS pct1,l.ms AS ms2,l.pct AS pct2,f.max_hp
+        FROM first_pts f JOIN last_pts l ON l.actor=f.actor AND l.tick=f.tick
+        JOIN actor a ON a.id=f.actor
+        ORDER BY f.actor,f.tick""", (*bounds * len(sources), origin, bucket, origin, bucket))
     actors = []
     for _, grouped in groupby(rows, key=lambda row: row["actor"]):
         data = list(grouped)
         first = data[0]
+        points = []
+        for r in data:
+            points.append((r["ms1"], r["pct1"]))
+            if r["ms2"] != r["ms1"] or r["pct2"] != r["pct1"]:
+                points.append((r["ms2"], r["pct2"]))
         actors.append(dict(name=first["name"], unit=localization.npc_id(first["guid"]) or first["name"],
-                           max_hp=first["max_hp"], start=first["first_ms"], end=first["last_ms"],
-                           points=[(r["ms"], r["pct"]) for r in data]))
+                           max_hp=max(r["max_hp"] for r in data),
+                           start=data[0]["ms1"], end=data[-1]["ms2"],
+                           points=points))
     if not actors:
         return []
     largest = max(actors, key=lambda actor: actor["max_hp"])

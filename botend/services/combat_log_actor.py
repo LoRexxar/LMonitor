@@ -4,7 +4,6 @@ import json
 from collections import defaultdict
 
 from django.db.models import Max
-from django.db.models.functions import Lower
 
 from botend.constants.wow import SPEC_ROLE
 from botend.models import PlayerSpecTopPlayer
@@ -33,15 +32,41 @@ def roster_summary(report, fight, roster):
         if end is None:
             end = db.execute("SELECT MAX(ms) FROM fact WHERE line BETWEEN ? AND ?", bounds).fetchone()[0]
         duration = (end if end is not None else fight["start_ms"]) - fight["start_ms"]
-        totals = {guid: (damage, heal, deaths) for guid, damage, heal, deaths in db.execute(f"""
-            SELECT a.guid,
-                   SUM(CASE WHEN f.kind IN ({damage_markers}) THEN f.amount ELSE 0 END),
-                   SUM(CASE WHEN f.kind IN ({heal_markers}) THEN f.amount ELSE 0 END),
-                   SUM(f.kind='UNIT_DIED')
-            FROM fact f JOIN actor a ON a.id=CASE WHEN f.kind='UNIT_DIED' THEN f.dst ELSE f.credited END
-            WHERE f.{axis}=? AND f.line BETWEEN ? AND ? AND a.guid IN ({markers})
+        damage_totals, heal_totals = {}, {}
+        if fight["end_ms"] is not None and visuals.has_index_table(db, "player_total"):
+            for guid, metric, amount in db.execute(
+                "SELECT guid, metric, amount FROM player_total WHERE fight=?",
+                (fight["id"],),
+            ):
+                if metric == "damage":
+                    damage_totals[guid] = amount or 0
+                elif metric == "heal":
+                    heal_totals[guid] = amount or 0
+        else:
+            for guid, damage in db.execute(f"""
+                SELECT a.guid, SUM(f.amount)
+                FROM fact f JOIN actor a ON a.id=f.credited
+                WHERE f.{axis}=? AND f.kind IN ({damage_markers}) AND f.line BETWEEN ? AND ? AND a.guid IN ({markers})
+                GROUP BY a.guid
+            """, (fight["id"], *damage_kinds, *bounds, *roster)):
+                damage_totals[guid] = damage or 0
+            for guid, heal in db.execute(f"""
+                SELECT a.guid, SUM(f.amount)
+                FROM fact f JOIN actor a ON a.id=f.credited
+                WHERE f.{axis}=? AND f.kind IN ({heal_markers}) AND f.line BETWEEN ? AND ? AND a.guid IN ({markers})
+                GROUP BY a.guid
+            """, (fight["id"], *heal_kinds, *bounds, *roster)):
+                heal_totals[guid] = heal or 0
+        death_totals = {guid: count for guid, count in db.execute(f"""
+            SELECT a.guid, COUNT(*)
+            FROM fact f JOIN actor a ON a.id=f.dst
+            WHERE f.{axis}=? AND f.kind='UNIT_DIED' AND f.line BETWEEN ? AND ? AND a.guid IN ({markers})
             GROUP BY a.guid
-        """, (*damage_kinds, *heal_kinds, fight["id"], *bounds, *roster))}
+        """, (fight["id"], *bounds, *roster))}
+        totals = {
+            guid: (damage_totals.get(guid, 0), heal_totals.get(guid, 0), death_totals.get(guid, 0))
+            for guid in roster
+        }
         if visuals.has_index_table(db, "combatant_profile"):
             for guid, spec, payload in db.execute(f"""
                 SELECT b.guid,b.spec,p.payload FROM combatant_build b
@@ -62,14 +87,18 @@ def roster_summary(report, fight, roster):
                         profiles[guid] = level
 
     names = {guid: player["name"].partition("-") for guid, player in roster.items()}
-    scores = PlayerSpecTopPlayer.objects.annotate(name=Lower("character_name")).filter(
-        name__in={parts[0].lower() for parts in names.values()}, score__isnull=False,
-    ).values("name", "realm").annotate(best=Max("score"))
+    raw_names = {parts[0] for parts in names.values() if parts[0]}
+    candidate_names = raw_names | {n.lower() for n in raw_names} | {n.capitalize() for n in raw_names}
     by_realm, by_name = {}, {}
-    for row in scores:
-        name, realm, score = row["name"], row["realm"].casefold().replace(" ", "-"), row["best"]
-        by_realm[name, realm] = max(by_realm.get((name, realm), score), score)
-        by_name[name] = max(by_name.get(name, score), score)
+    if candidate_names:
+        qs = PlayerSpecTopPlayer.objects.filter(character_name__in=candidate_names, score__isnull=False)
+        latest_season = PlayerSpecTopPlayer.objects.aggregate(latest=Max("season_id"))["latest"]
+        if latest_season is not None:
+            qs = qs.filter(season_id=latest_season)
+        for row in qs.values("character_name", "realm").annotate(best=Max("score")):
+            name, realm, score = row["character_name"].lower(), row["realm"].casefold().replace(" ", "-"), row["best"]
+            by_realm[name, realm] = max(by_realm.get((name, realm), score), score)
+            by_name[name] = max(by_name.get(name, score), score)
 
     roles = {"tank": "坦克", "healer": "治疗", "dps": "输出"}
     order = {role: rank for rank, role in enumerate(roles)}
