@@ -244,11 +244,11 @@ def altar_mechanics_fixture():
         (9000, aura("APPLIED", second, '1310881,"幽暗炸弹"')),
         (9800, damage(second, '1283290,"剧毒之地"', 105, 55)),
         (9900, damage(tank, '130001,"测试位置"', 110, 55)),
-        (9950, damage(first, '130001,"测试位置"', 130, 55, hp=0)),
         (10000, aura("REMOVED", second, '1310881,"幽暗炸弹"')),
         (10100, aura("APPLIED", tank, '1286837,"墓缚"')),
         (11000, aura("APPLIED", second, '1310881,"幽暗炸弹"')),
         (11300, damage(second, '1310882,"幽暗炸弹"', 105, 55)),
+        (11300, aura("REMOVED", second, '1310881,"幽暗炸弹"')),
         (12000, aura("APPLIED", second, '1299838,"毒液爆裂"')),
         (13000, aura("APPLIED_DOSE", second, '1299838,"毒液爆裂"', 3)),
         (14000, aura("REMOVED", second, '1299838,"毒液爆裂"')),
@@ -948,7 +948,9 @@ class CombatWorkbenchTests(TestCase):
 
         report = self.ingest(self.owner, 2, altar_mechanics_fixture())
         sample = analysis.catalog([report])[0][0]
-        result = mechanics.evaluate_fight(report, sample)
+        with patch.object(mechanics, "_positions", wraps=mechanics._positions) as positions:
+            result = mechanics.evaluate_fight(report, sample)
+        self.assertEqual([ms-sample["start_ms"] for _, ms in positions.call_args.args[-1]], [10000, 11300])
         self.assertEqual(result["encounter_id"], 3429)
         rules = {item["id"]: item for item in result["items"] if item["source"] == "custom"}
         self.assertEqual(len(rules), 10)
@@ -972,6 +974,7 @@ class CombatWorkbenchTests(TestCase):
         bomb = shadow["occurrences"][0]
         self.assertIn("墓缚", bomb["detail"])
         self.assertIn("坦克（5 码）", bomb["detail"])
+        self.assertNotIn("甲（", bomb["detail"])
         self.assertEqual(bomb["t_ms"], 10000)
         splash = shadow["occurrences"][1]
         self.assertEqual((splash["t_ms"], splash["status"]), (11300, "warn"))
@@ -1101,6 +1104,118 @@ class CombatWorkbenchTests(TestCase):
         bomb = next(e for e in manifest["mechanics"]["events"] if e["rule_id"] == "shadow_bomb_splash")
         self.assertEqual((bomb["t"], bomb["shape"], bomb["status"]), (10000, "circle", "fail"))
         self.assertEqual(len(bomb["targets"]), 2)
+
+    def test_mechanics_positions_seek_once_for_each_player(self):
+        import sqlite3
+        from contextlib import closing
+
+        from botend.services import combat_boss_mechanics as mechanics
+        from botend.services.combat_log_facts import INDEXES, SCHEMA
+
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory = sqlite3.Row
+            db.executescript(SCHEMA + INDEXES)
+            db.executemany(
+                "INSERT INTO sample(line,actor,ms,map,x,y,hp) VALUES (?,1,?,2201,105,55,700)",
+                ((line, line) for line in range(1, 20001))
+            )
+            db.executemany("INSERT INTO sample(line,actor,ms,map,x,y,hp) VALUES (?,?,?,?,?,?,?)", [
+                (20001, 2, 22900, 2201, 105, 55, 700),
+                (20002, 3, 22910, 2201, 110, 55, 700),
+                (20003, 3, 22920, None, None, None, 700),
+            ])
+            players = {1, 2, 3}
+            steps, plans = [], []
+
+            class InstrumentedConnection:
+                def execute(self, sql, params):
+                    plans.append([row[3] for row in db.execute("EXPLAIN QUERY PLAN "+sql, params)])
+                    return db.execute(sql, params)
+
+            db.set_progress_handler(lambda: steps.append(None) or 0, 1)
+            with patch.object(mechanics.combat_replay_activity, "player_ids", return_value=players):
+                positions = mechanics._positions(
+                    InstrumentedConnection(), self.report, self.samples[1], (2, 1, 20004, 0, 24000),
+                    [(20004, 24000)]
+                )
+            db.set_progress_handler(None, 0)
+            self.assertEqual([row["actor"] for row in positions[20004]], [2])
+            self.assertEqual(len(plans), len(players))
+            self.assertTrue(all(len(plan) == 1 and "sample_actor_line" in plan[0] and "SEARCH" in plan[0]
+                                for plan in plans), plans)
+            self.assertLess(len(steps), 300)
+
+    def test_mechanics_prioritizes_active_phases(self):
+        from botend.services import combat_boss_mechanics as mechanics
+
+        p2_spells = (b"1286399,", b"9996399,", b"1310881,", b"1310882,", b"1286837,")
+        raw = b"".join(row for row in altar_mechanics_fixture().splitlines(keepends=True)
+                       if not any(spell in row for spell in p2_spells))
+        report = self.ingest(self.owner, 2, raw)
+        sample = analysis.catalog([report])[0][0]
+        items = mechanics.evaluate_fight(report, sample)["items"]
+        phases = list(dict.fromkeys(item["phase"] for item in items))
+        self.assertEqual(phases[-1], "P2 / P3")
+        self.assertEqual((items[0]["phase"], items[0]["status"]), ("P1 / P3", "fail"))
+        p1 = [item["status"] for item in items if item["phase"] == "P1 / P3"]
+        self.assertEqual(p1[:4], ["fail", "fail", "warn", "warn"])
+        self.assertTrue(all(item["status"] == "unseen" for item in items if item["phase"] == "P2 / P3"))
+
+    def test_mechanics_damage_fallback_deduplicates_same_target(self):
+        from botend.services import combat_boss_mechanics as mechanics
+
+        rows = [row for row in altar_mechanics_fixture().splitlines(keepends=True)
+                if not (b"SPELL_AURA_REMOVED" in row and b"1310881," in row)]
+        duplicates = [row.replace(b".300+8", b".500+8") for row in rows if b"1310882," in row]
+        raw = b"".join(sorted(rows+duplicates, key=lambda row: row[9:21]))
+        report = self.ingest(self.owner, 2, raw)
+        sample = analysis.catalog([report])[0][0]
+        with patch.object(mechanics, "_positions", wraps=mechanics._positions) as positions:
+            result = mechanics.evaluate_fight(report, sample)
+        moments = positions.call_args.args[-1]
+        self.assertEqual([ms-sample["start_ms"] for _, ms in moments], [11300])
+        shadow = next(rule for rule in result["items"] if rule["id"] == "shadow_bomb_splash")
+        blast = next(event for event in shadow["occurrences"] if event["t_ms"] == 11300)
+        self.assertEqual(blast["status"], "warn")
+        self.assertIn("坦克（5 码）", blast["detail"])
+
+    def test_replay_mechanics_limits_passive_rules_and_preserves_custom_events(self):
+        from collections import Counter
+        from botend.services import combat_log_replay
+
+        release = JournalRelease.objects.create(build="12.1.0", status="complete")
+        JournalState.objects.create(active_release=release)
+        instance = JournalInstance.objects.create(release=release, journal_id=21, name="测试团本", kind="raid")
+        spells = [(1282403, "凝结的毒液"), *((770000+n, f"周期伤害 {n}") for n in range(15))]
+        JournalEncounter.objects.create(instance=instance, journal_id=999, name="盘卷祭坛", payload={
+            "dungeon_encounter_id": 3429,
+            "sections": [dict(id=index, parent=0, title=name, spell_id=spell, difficulty_ids=[16])
+                         for index, (spell, name) in enumerate(spells, 1)],
+        })
+        source = 'Creature-0-1-1-1-257911-A,"祖尔加",0,0'
+        player = 'Player-4,"持续伤害目标",0,0'
+        coords = "Player-4,0,700,1000,0,0,0,0,0,0,3,60,100,0,150.0,65.0,2201,1.25,80"
+        extra = ['9/2/2026 18:00:08.500+8  UNIT_DIED,0,nil,0,0,' + player]
+        for spell, name in spells:
+            count, start, step = (650, 2000, 8) if spell == 1282403 else (45, 6000, 35)
+            for i in range(count):
+                sec, ms = divmod(start+i*step, 1000)
+                extra.append(f'9/2/2026 18:00:{sec:02}.{ms:03}+8  SPELL_DAMAGE,{source},{player},{spell},"{name}",4,'
+                             f'{coords},100,120,20,4,0,0,0,nil,nil,nil,ST')
+        lines = altar_mechanics_fixture().decode().splitlines() + extra
+        report = self.ingest(self.owner, 2, ("\r\n".join(sorted(lines, key=lambda row: row[9:21]))+"\r\n").encode())
+        _, manifest = combat_log_replay.read(report, 1)
+        mechanics = manifest["mechanics"]
+        passive_id = "journal-1282403"
+        passive = next(rule for rule in mechanics["rules"] if rule["id"] == passive_id)
+        self.assertEqual(passive["trigger_count"], 650)
+        events = mechanics["events"]
+        self.assertEqual(len(events), 600)
+        counts = Counter(event["rule_id"] for event in events if event["rule_id"].startswith("journal-"))
+        self.assertEqual(counts[passive_id], 40)
+        self.assertLessEqual(max(counts.values()), 40)
+        self.assertTrue(all(event["status"] == "warn" for event in events if event["rule_id"] == passive_id))
+        self.assertTrue(any(event["rule_id"] == "venom_fang_dispel" and event["status"] == "pass" for event in events))
 
     def register_phased_raid_bosses(self):
         release = JournalRelease.objects.create(build="12.1.0", status="complete")

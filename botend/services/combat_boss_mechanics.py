@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 from django.urls import reverse
 
 from botend.journal_models import JournalEncounter, JournalState
+from botend.services import combat_replay_activity
 from botend.services import combat_log_analysis as analysis
 from botend.services import combat_log_localization as localization
 from botend.services.combat_log_facts import DAMAGE
@@ -164,29 +165,41 @@ def _actors(db, ids):
         FROM json_each(?) j JOIN actor a ON a.id=j.value""", (dumps(sorted(ids - {None})),))}
 
 
-def _positions(db, report, bounds, lines):
-    if not lines:
+def _positions(db, report, fight, bounds, moments):
+    if not moments:
         return {}
     result = defaultdict(list)
-    # 先定位三秒内有采样的玩家，再按单位和行号取爆炸前的最近有效位置。
-    by_time = "INDEXED BY sample_time" if report.summary.get("position_revision", 0) >= 2 else ""
-    for row in db.execute(f"""
-        WITH candidates AS (
-            SELECT DISTINCT f.line,f.ms,p.actor FROM json_each(?) m JOIN fact f ON f.line=m.value
-            CROSS JOIN sample p {by_time} ON p.ms BETWEEN f.ms-3000 AND f.ms
-            JOIN main.actor a ON a.id=p.actor AND a.family='Player'
-            WHERE p.line BETWEEN ? AND f.line
-        )
-        SELECT c.line,p.actor,p.line sample_line,p.ms,p.map,p.x,p.y,p.hp
-        FROM candidates c JOIN sample p ON p.line=(
-            SELECT s.line FROM sample s INDEXED BY sample_actor_line
-            WHERE s.actor=c.actor AND s.line BETWEEN ? AND c.line AND s.ms BETWEEN c.ms-3000 AND c.ms
-              AND s.map IS NOT NULL AND s.x IS NOT NULL AND s.y IS NOT NULL
-            ORDER BY s.line DESC LIMIT 1
-        )
-    """, (dumps(sorted(lines)), bounds[1], bounds[1])):
-        result[row["line"]].append(row)
+    players = sorted(combat_replay_activity.player_ids(db, report, fight))
+    # 只读行号上最近的一条，过旧或缺坐标就舍弃，避免为已阵亡玩家倒扫历史。
+    sql = """
+        SELECT s.actor,s.line sample_line,s.ms,s.map,s.x,s.y,s.hp
+        FROM sample s INDEXED BY sample_actor_line
+        WHERE s.actor=? AND s.line BETWEEN ? AND ?
+        ORDER BY s.line DESC LIMIT 1
+    """
+    for line, ms in moments:
+        for player in players:
+            row = db.execute(sql, (player, bounds[1], line)).fetchone()
+            if (row and row["ms"] >= ms - 3000 and row["map"] is not None
+                    and row["x"] is not None and row["y"] is not None):
+                result[line].append(row)
     return result
+
+
+def _splash_moments(rows):
+    removed = [(row["line"], row["ms"]) for row in rows if row["kind"] == "SPELL_AURA_REMOVED"]
+    if removed:
+        return removed
+    moments, latest = [], {}
+    for row in rows:
+        if row["kind"] not in DAMAGE:
+            continue
+        player, ms = row["dst"], row["ms"]
+        if player in latest and ms - latest[player] <= 1500:
+            continue
+        latest[player] = ms
+        moments.append((row["line"], ms))
+    return moments
 
 
 @dataclass
@@ -438,7 +451,7 @@ def _debuff(data, rule, rows, punish, spells):
         peak = max(peak, stacks)
         detonation = (end or blast) if radius else None
         row = detonation or top
-        nearby = data.nearby(detonation, radius) if detonation else ()
+        nearby = data.nearby(detonation, radius) if detonation and detonation["spell"] in spells else ()
         status = "fail" if stacks >= fail or penalties else "warn" if stacks >= warn or nearby else "pass"
         detail = f"最高 {stacks} 层" if warn != _LIMIT else "观测到点名"
         if penalties:
@@ -546,14 +559,9 @@ def _read_checks(db, report, fight, *, spells=None):
     if journal is None:
         for rule in _fallback(data, covered):
             checks.append((rule, spells.resolve(rule, reserved=covered), set()))
-    moment_lines = set()
-    for rule, main, penalized in checks:
-        if rule.get("splash_radius_yards"):
-            moment_lines.update(row["line"] for row in data.events(main)
-                                if row["kind"] == "SPELL_AURA_REMOVED" or row["kind"] in DAMAGE)
-            moment_lines.update(row["line"] for row in _punishments(data.events(penalized))
-                                if row["target_family"] == "Player")
-    data.positions = _positions(db, report, bounds, moment_lines)
+    moments = {(line, ms) for rule, main, _ in checks if rule.get("splash_radius_yards")
+               for line, ms in _splash_moments(data.events(main))}
+    data.positions = _positions(db, report, fight, bounds, sorted(moments))
 
     results = []
     for rule, main, penalized in checks:
@@ -611,6 +619,16 @@ def _supported(fight):
     return bool(fight and fight["kind"] == "首领" and fight["start_ms"] is not None and fight["end_line"] is not None)
 
 
+def _ordered_mechanics(items):
+    phases = {}
+    for item in items:
+        phase, status = item["phase"], _ORDER[item["status"]]
+        phases[phase] = min(phases.get(phase, status), status)
+    ranked = {phase: index for index, phase in enumerate(sorted(phases, key=phases.__getitem__))}
+    return sorted(items, key=lambda item: (ranked[item["phase"]], _ORDER[item["status"]],
+                                          item["source"] != "custom", _SEVERITY[item["severity"]]))
+
+
 def evaluate_fight(report, sample, *, wave=None, replay_back=""):
     """读取单场的机制检查，钥匙首领链接使用原回放的时间轴。"""
     empty = dict(is_boss=False, message="请选择单场首领战或大秘境的首领波次。")
@@ -661,7 +679,7 @@ def evaluate_fight(report, sample, *, wave=None, replay_back=""):
             ))
         items.append(fields)
         deaths.update(died)
-    return dict(is_boss=True, encounter_id=encounter, has_custom_rules=custom, items=items,
+    return dict(is_boss=True, encounter_id=encounter, has_custom_rules=custom, items=_ordered_mechanics(items),
                 mode_label="专属精调规则 + 冒险手册" if custom else "冒险手册自动识别" if journal else "日志自动识别",
                 statuses=Counter(item["status"] for item in items), deaths=len(deaths),
                 replay_url=replay_url(max(0, fight["start_ms"] - origin)))
@@ -692,7 +710,7 @@ def _replay_geometry(item, *, aura=False):
 
 def _replay_priority(candidate):
     item, _, observation = candidate
-    return _ORDER[observation.status], _SEVERITY[item["severity"]], *_time(observation.row)
+    return item["source"] != "custom", _ORDER[observation.status], _SEVERITY[item["severity"]], *_time(observation.row)
 
 
 def _replay_payload(db, report, fight):
@@ -703,7 +721,7 @@ def _replay_payload(db, report, fight):
     children = [child for child in candidates if _supported(child)]
     encounter_id = None
     custom = journal = False
-    rules, pending, ordered = {}, [], []
+    rules, pending, ordered, automatic = {}, [], [], {}
     if children:
         spells = SpellCatalog(db)
         for child in children:
@@ -712,10 +730,16 @@ def _replay_payload(db, report, fight):
                 encounter_id = encounter
             custom |= tuned
             journal |= official
-            events = ((item, geometry, observation) for item, geometry, observations, _ in results
-                      for observation in observations)
-            ordered = nsmallest(600, chain(ordered, events), key=_replay_priority)
+            custom_events = ((item, geometry, observation)
+                             for item, geometry, observations, _ in results if item["source"] == "custom"
+                             for observation in observations)
+            ordered = nsmallest(600, chain(ordered, custom_events), key=_replay_priority)
             for item, geometry, observations, _ in results:
+                if item["source"] != "custom":
+                    events = ((item, geometry, observation) for observation in observations)
+                    automatic[item["id"]] = nsmallest(
+                        40, chain(automatic.get(item["id"], ()), events), key=_replay_priority
+                    )
                 meta = {name: item[name] for name in (
                     "id", "title", "phase", "severity", "source", "check_type", "status",
                     "status_label", "fail_count", "warn_count", "trigger_count"
@@ -733,6 +757,7 @@ def _replay_payload(db, report, fight):
                     if _ORDER[meta["status"]] < _ORDER[previous["status"]]:
                         previous.update(status=meta["status"], status_label=meta["status_label"])
 
+    ordered = nsmallest(600, chain(ordered, *automatic.values()), key=_replay_priority)
     actors = _actors(db, {ident for _, _, observation in ordered
                           for ident in (observation.row["dst"], *observation.targets)}) if ordered else {}
     origin = fight["start_ms"]
@@ -758,5 +783,5 @@ def replay_mechanics(db, report, fight):
     """用当前回放的时间轴汇总首领事件，优先保留异常轮次。"""
     if fight["start_ms"] is None or (fight["kind"] != "钥匙" and not _supported(fight)):
         return dict(encounter_id=None, has_custom_rules=False, mode_label="", rules=[], events=[])
-    return localization.cached(report, f"replay-mechanics-v1:{fight['id']}",
+    return localization.cached(report, f"replay-mechanics-v2:{fight['id']}",
                                lambda: _replay_payload(db, report, fight))
