@@ -15,6 +15,7 @@ from botend.constants.wow import CLASS_CN, SPEC_CN, SPEC_ICON, SPEC_ROLE, canoni
 from botend.wow_i18n import cn_dungeon_from_slug
 from botend.services.simc_benchmark_result_snapshot import _load, _lock, _write
 from botend.services.character_navigation import character_link
+from botend.services.mplus_run_detail import repair_raiderio_run_url, run_detail_url
 from botend.services.raiderio_run_roster import _profile_url, run_reference, validate_details
 from botend.raiderio_identity import normalized_name
 
@@ -72,8 +73,7 @@ def _mplus_to_dict(row):
             return []
     party = parsed(getattr(row, 'party_json', None))
     party = [_mplus_member_to_dict(member) for member in party if isinstance(member, dict)] if isinstance(party, list) else []
-    from botend.services.mplus_run_detail import run_detail_url
-    run_url = _normalize_url(row.run_url)
+    run_url = repair_raiderio_run_url(_normalize_url(row.run_url), row.season)
     return {'rank': row.rank, 'dungeon': row.dungeon, 'dungeon_slug': row.dungeon_slug or '',
             'dungeon_cn': cn_dungeon_from_slug(row.dungeon_slug or '', row.dungeon),
             'level': row.level, 'time_seconds': row.time_seconds, 'score': row.score,
@@ -241,7 +241,9 @@ def _published(entry, coordinate):
                     and data.get('coordinate') == coordinate and isinstance(data.get('items'), list)) else None
 
 
-def _character_party(run):
+def _character_party(run, season):
+    run_url = repair_raiderio_run_url(_normalize_url(run.get('run_url')), season)
+    detail_url = run.get('detail_url') or run_detail_url(run_url, season)
     party = []
     for member in run.get('party', []):
         url = member.get('profile_url', '')
@@ -249,7 +251,7 @@ def _character_party(run):
         if not url and isinstance(path, str) and path.startswith('/characters/'):
             url = 'https://raider.io' + path
         party.append({**member, 'character_url': character_link(url=url)})
-    return {**run, 'party': party}
+    return {**run, 'party': party, 'season': season, 'run_url': run_url, 'detail_url': detail_url}
 
 
 def read_rankings(module, *, season='', region='world', dungeon='', role='', catalog=False):
@@ -270,10 +272,10 @@ def read_rankings(module, *, season='', region='world', dungeon='', role='', cat
         dungeon = (dungeon or '').strip()
         result['dungeons'] = (published or {}).get('dungeons', [])
         runs = (published or {}).get('runs_by_dungeon', {})
-        result['items'] = [_character_party(run) for run in
+        result['items'] = [_character_party(run, season) for run in
                            (runs.get(dungeon, []) if dungeon else (published or {}).get('items', []))]
         if catalog:
-            result['runs_by_dungeon'] = {slug: [_character_party(run) for run in rows] for slug, rows in runs.items()}
+            result['runs_by_dungeon'] = {slug: [_character_party(run, season) for run in rows] for slug, rows in runs.items()}
     else:
         role = (role or '').strip().lower()
         role = role if role in ('tank', 'healer', 'dps') else 'all'

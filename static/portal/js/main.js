@@ -1664,16 +1664,24 @@ function renderMplusRuns(containerId, items) {
     const dpsHtml = dpsList.length
       ? dpsList.map(renderMember).join("")
       : (Array.isArray(it.dps) ? it.dps.map((x) => `<span class="text-xs text-slate-600">${escapeHtml(x)}</span>`).join(" / ") : "-");
-    const detailHref = sanitizeHref(it.detail_url || "");
-    const runHref = sanitizeHref(it.run_url || "");
+    let runHref = sanitizeHref(it.run_url);
+    const runRef = runHref.match(/^https?:\/\/(?:www\.)?(?:raider\.io|raiderio\.com)\/(?:[a-z]{2}\/)?mythic-plus-runs\/(?:(season-[a-z0-9-]+)\/)?([1-9][0-9]*)(?:-[a-zA-Z0-9-]+)?\/?(?:[?#].*)?$/);
+    const season = runRef?.[1] || it.season;
+    let fallbackDetail = "";
+    if (runRef && /^season-[a-z0-9-]+$/.test(season)) {
+      fallbackDetail = `/portal/mplus/runs/${season}/${runRef[2]}/`;
+      if (!runRef[1]) runHref = `https://raider.io/mythic-plus-runs/${season}/${runRef[2]}`;
+    }
+    const detailHref = sanitizeHref(it.detail_url) || fallbackDetail;
     const dungeonCell = detailHref
       ? `<a class="font-medium text-slate-900 hover:text-indigo-600" href="${escapeHtml(detailHref)}">${dungeon}</a>`
       : `<div class="font-medium text-slate-900">${dungeon}</div>`;
-    const link = detailHref
-      ? `<a class="text-indigo-600 hover:text-indigo-800 text-xs font-medium" href="${escapeHtml(detailHref)}">查看详情</a>`
-      : (runHref
-        ? `<a class="text-indigo-600 hover:text-indigo-800 text-xs font-medium" href="${escapeHtml(runHref)}" target="_blank" rel="noreferrer">Raider.IO</a>`
-        : "");
+    const detailLink = detailHref
+      ? `<a class="rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100" href="${escapeHtml(detailHref)}">详情看板</a>`
+      : "";
+    const ioLink = runHref
+      ? `<a class="text-xs font-medium text-slate-600 hover:text-indigo-700" href="${escapeHtml(runHref)}" target="_blank" rel="noopener noreferrer">IO ↗</a>`
+      : "";
 
     return `<tr class="border-t border-slate-100 hover:bg-slate-50/50">
       <td class="px-3 py-2.5">
@@ -1691,7 +1699,9 @@ function renderMplusRuns(containerId, items) {
           <span class="text-slate-400 text-xs ml-1">D</span>${dpsHtml}
         </div>
       </td>
-      <td class="px-3 py-2.5 text-right">${link}</td>
+      <td class="px-3 py-2.5">
+        <div class="flex items-center justify-end gap-2 whitespace-nowrap">${detailLink}${ioLink}</div>
+      </td>
     </tr>`;
   });
 

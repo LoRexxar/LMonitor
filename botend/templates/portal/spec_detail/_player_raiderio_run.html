@@ -3,6 +3,7 @@
         <strong class="rio-run__name">{% if run.detail_url %}<a href="{{ run.detail_url }}">{{ run.dungeon_name }}</a>{% elif run.url %}<a href="{{ run.url }}" target="_blank" rel="noopener noreferrer">{{ run.dungeon_name }} <span aria-hidden="true">↗</span></a>{% else %}{{ run.dungeon_name }}{% endif %}</strong>
         <span class="rio-run__level">+{{ run.level }}</span>
         <span class="rio-run__score">得分 <strong>{% if run.score != None %}{{ run.score|floatformat:1 }}{% else %}—{% endif %}</strong></span>
+        {% if run.detail_url %}<a href="{{ run.detail_url }}" style="color:var(--portal-accent-primary, #6155b7);font-weight:700">详情看板 →</a>{% endif %}
     </div>
     <div class="rio-run__facts">
         <span class="rio-run__result{% if run.timed == True %} rio-run__result--timed{% endif %}">{% if run.timed == True %}已限时{% elif run.timed == False %}未限时{% else %}限时未知{% endif %}</span>

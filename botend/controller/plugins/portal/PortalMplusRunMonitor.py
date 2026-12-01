@@ -13,6 +13,7 @@ from botend.models import PortalMplusRun, SeasonMeta
 from botend.services.rio_rankings_snapshot import publish_rankings, mark_failure, snapshot_root
 from botend.services.simc_benchmark_result_snapshot import _lock
 from botend.services.raiderio_run_roster import _profile_url
+from botend.services.mplus_run_detail import parse_run_reference, raiderio_run_url
 from utils.log import logger
 
 
@@ -168,7 +169,10 @@ class PortalMplusRunMonitor(BaseScan):
         score = row.get("score")
         run = row.get("run") or {}
         run_id = run.get("keystone_run_id") or run.get("id")
-        run_url = f"https://raider.io/mythic-plus-runs/{run_id}" if run_id else None
+        run_url = run.get("url")
+        reference = parse_run_reference(run_url)
+        if not reference or reference[0] != season or str(reference[1]) != str(run_id):
+            run_url = raiderio_run_url(season, run_id) if run_id else None
 
         dungeon = _get(run, ["dungeon", "name"]) or _get(run, ["dungeon", "short_name"]) or run.get("dungeon") or ""
         dungeon_slug = _get(run, ["dungeon", "slug"]) or None

@@ -1,59 +1,63 @@
-{% extends 'portal/base.html' %}
+{% extends base_template|default:'portal/base.html' %}
 {% load static %}
-{% block title %}{{ run.dungeon_name }} +{{ run.level }} · 大秘境详情看板 · WowDaily{% endblock %}
+{% block title %}{% if run.dungeon_name %}{{ run.dungeon_name }} +{{ run.level }} · {% endif %}大秘境详情看板 · WowDaily{% endblock %}
 {% block extra_head %}
-<link rel="stylesheet" href="{% static 'portal/css/mplus-run-detail.css' %}?v=1">
+<link rel="stylesheet" href="{% static 'portal/css/mplus-run-detail.css' %}?v=2">
 {% endblock %}
 {% block content %}
-<main class="mplus-run-page">
-    <nav class="mplus-run-crumb" aria-label="面包屑导航">
-        <a href="/">首页</a>
-        <span aria-hidden="true">/</span>
-        <a href="{% url 'portal_rio_statistics' %}">大秘境数据</a>
-        <span aria-hidden="true">/</span>
-        <span>{{ run.dungeon_name }} +{{ run.level }}</span>
-    </nav>
+<div class="mplus-run-page"
+      data-detail-url="{% url 'portal_mplus_run_data' run.season run.run_id %}"
+      data-needs-load="{{ run.needs_load|yesno:'true,false' }}">
+    <div class="mplus-run-toolbar">
+        <nav class="mplus-run-crumb" aria-label="面包屑导航">
+            <a href="/">首页</a>
+            <span aria-hidden="true">/</span>
+            <a href="{% url 'portal_rio_statistics' %}">大秘境数据</a>
+            <span aria-hidden="true">/</span>
+            <span>详情看板</span>
+        </nav>
+        <div class="mplus-run-actions">
+            <button type="button" class="mplus-btn" id="mplus-data-refresh">刷新数据</button>
+            <button type="button" class="mplus-btn mplus-btn--primary" id="mplus-log-btn" data-lookup-url="{{ run.combat_log_lookup_url }}">
+                日志详细分析
+            </button>
+            <a class="mplus-btn" id="mplus-rio-link" href="{{ run.rio_url }}" target="_blank" rel="noopener noreferrer">Raider.IO 原页 ↗</a>
+        </div>
+    </div>
 
-    {% if run.source_notice %}
-    <p class="mplus-run-notice" role="status">{{ run.source_notice }}</p>
-    {% endif %}
+    <div id="mplus-data-status" class="mplus-status mplus-status--info" role="status"{% if not run.needs_load %} hidden{% endif %}>
+        <span id="mplus-data-message">正在加载 Raider.IO 场次详情…</span>
+        <button type="button" class="mplus-btn" id="mplus-data-retry" hidden>重试加载</button>
+    </div>
 
+    <div id="mplus-log-status" class="mplus-status" role="status" hidden>
+        <span id="mplus-log-message"></span>
+        <button type="button" class="mplus-btn" id="mplus-log-retry" hidden>重试抓取</button>
+    </div>
+
+    <div id="mplus-run-dashboard">
+    {% block run_dashboard %}
     <section class="mplus-run-hero" aria-labelledby="run-title">
-        <div class="mplus-run-hero-top">
-            <div>
-                <div class="mplus-run-title-row">
-                    <h1 id="run-title">{{ run.dungeon_name }}</h1>
-                    <span class="mplus-badge mplus-badge--level">+{{ run.level }}</span>
-                    {% if run.timed == True %}
-                    <span class="mplus-badge mplus-badge--timed">已限时{% if run.upgrades %} +{{ run.upgrades }}{% endif %}</span>
-                    {% elif run.timed == False %}
-                    <span class="mplus-badge mplus-badge--overtime">已超时</span>
-                    {% endif %}
-                    {% if run.score != None %}
-                    <span class="mplus-badge mplus-badge--score">评分 {{ run.score|floatformat:1 }}</span>
-                    {% endif %}
-                </div>
-                <p class="mplus-run-meta">
-                    <span>赛季 {{ run.season }}</span>
-                    {% if run.region %}<span>· {{ run.region }}</span>{% endif %}
-                    {% if run.completed_at %}<span>· 完成于 <time datetime="{{ run.completed_at|date:'c' }}">{{ run.completed_at|date:"Y-m-d H:i" }}</time></span>{% endif %}
-                    <span>· 场次 #{{ run.run_id }}</span>
-                </p>
-            </div>
-
-            <div class="mplus-run-actions">
-                <button type="button" class="mplus-btn mplus-btn--primary" id="mplus-log-btn" data-lookup-url="{{ run.combat_log_lookup_url }}">
-                    日志详细分析
-                </button>
-                <a class="mplus-btn" href="{{ run.rio_url }}" target="_blank" rel="noopener noreferrer">Raider.IO 原页 ↗</a>
-            </div>
+        <div class="mplus-run-title-row">
+            <h1 id="run-title">{{ run.dungeon_name|default:"大秘境详情看板" }}</h1>
+            {% if run.level %}<span class="mplus-badge mplus-badge--level">+{{ run.level }}</span>{% endif %}
+            {% if run.timed == True %}
+            <span class="mplus-badge mplus-badge--timed">已限时{% if run.upgrades %} +{{ run.upgrades }}{% endif %}</span>
+            {% elif run.timed == False %}
+            <span class="mplus-badge mplus-badge--overtime">已超时</span>
+            {% endif %}
+            {% if run.score != None %}
+            <span class="mplus-badge mplus-badge--score">评分 {{ run.score|floatformat:1 }}</span>
+            {% endif %}
         </div>
+        <p class="mplus-run-meta">
+            <span>赛季 {{ run.season }}</span>
+            {% if run.region %}<span>· {{ run.region }}</span>{% endif %}
+            {% if run.completed_at %}<span>· 完成于 <time datetime="{{ run.completed_at|date:'c' }}">{{ run.completed_at|date:"Y-m-d H:i" }}</time></span>{% endif %}
+            <span>· 场次 #{{ run.run_id }}</span>
+        </p>
 
-        <div id="mplus-log-status" class="mplus-log-status" role="status" hidden>
-            <span id="mplus-log-message"></span>
-            <button type="button" class="mplus-btn" id="mplus-log-retry" hidden>重试抓取</button>
-        </div>
-
+        {% if run.dungeon_name %}
         <dl class="mplus-stats-grid">
             <div class="mplus-stat-box">
                 <dt>实际用时</dt>
@@ -101,8 +105,10 @@
             {% endfor %}
         </div>
         {% endif %}
+        {% endif %}
     </section>
 
+    {% if run.dungeon_name %}
     <section class="mplus-run-card" aria-labelledby="roster-title">
         <div class="mplus-section-head">
             <h2 id="roster-title">参战阵容（{{ run.members|length }} 人）</h2>
@@ -155,8 +161,51 @@
             {% endfor %}
         </div>
     </section>
-</main>
+    {% endif %}
+    {% endblock %}
+    </div>
+</div>
 <script>
+(() => {
+    const page = document.querySelector('.mplus-run-page');
+    const dashboard = document.getElementById('mplus-run-dashboard');
+    const refreshBtn = document.getElementById('mplus-data-refresh');
+    const retryBtn = document.getElementById('mplus-data-retry');
+    const statusBox = document.getElementById('mplus-data-status');
+    const statusMsg = document.getElementById('mplus-data-message');
+    const rioLink = document.getElementById('mplus-rio-link');
+
+    async function loadDetail(refresh = false) {
+        const url = page.dataset.detailUrl + (refresh ? '?refresh=1' : '');
+        refreshBtn.disabled = true;
+        retryBtn.hidden = true;
+        statusBox.hidden = false;
+        statusBox.className = 'mplus-status mplus-status--info';
+        statusMsg.textContent = '正在加载 Raider.IO 场次详情…';
+        try {
+            const response = await fetch(url, { cache: 'no-store', headers: { 'Accept': 'application/json' } });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok || !payload?.success) {
+                throw new Error(payload?.error || '暂时无法获取场次详情，请重试。');
+            }
+            dashboard.innerHTML = payload.html;
+            rioLink.href = payload.data.rio_url;
+            document.title = `${payload.data.dungeon_name} +${payload.data.level} · 大秘境详情看板 · WowDaily`;
+            statusBox.hidden = true;
+        } catch (error) {
+            statusBox.className = 'mplus-status mplus-status--error';
+            statusMsg.textContent = error instanceof TypeError ? '网络请求失败，请重试。' : error.message;
+            retryBtn.hidden = false;
+        } finally {
+            refreshBtn.disabled = false;
+        }
+    }
+
+    refreshBtn.addEventListener('click', () => loadDetail(true));
+    retryBtn.addEventListener('click', () => loadDetail(true));
+    if (page.dataset.needsLoad === 'true') loadDetail();
+})();
+
 (() => {
     const btn = document.getElementById('mplus-log-btn');
     const statusBox = document.getElementById('mplus-log-status');
@@ -170,7 +219,7 @@
         btn.disabled = true;
         retryBtn.hidden = true;
         statusBox.hidden = false;
-        statusBox.className = 'mplus-log-status mplus-log-status--info';
+        statusBox.className = 'mplus-status mplus-status--info';
         statusMsg.textContent = '正在向 WCL 匹配该场大秘境的公开战斗日志…';
         try {
             const resp = await fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } });
@@ -180,11 +229,11 @@
                 window.location.assign(data.url);
                 return;
             }
-            statusBox.className = 'mplus-log-status mplus-log-status--error';
+            statusBox.className = 'mplus-status mplus-status--error';
             statusMsg.textContent = data?.message || '日志抓取失败：暂时无法获取该场战斗日志。';
             retryBtn.hidden = false;
         } catch {
-            statusBox.className = 'mplus-log-status mplus-log-status--error';
+            statusBox.className = 'mplus-status mplus-status--error';
             statusMsg.textContent = '日志抓取失败：网络请求异常，请稍后重试。';
             retryBtn.hidden = false;
         } finally {

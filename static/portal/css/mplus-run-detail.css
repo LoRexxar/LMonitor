@@ -33,12 +33,17 @@
     box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
 }
 
-.mplus-run-hero-top {
+.mplus-run-toolbar {
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
-    align-items: flex-start;
-    gap: 16px;
+    align-items: center;
+    gap: 12px;
+}
+
+#mplus-run-dashboard {
+    display: grid;
+    gap: 18px;
 }
 
 .mplus-run-title-row {
@@ -140,8 +145,7 @@
     cursor: wait;
 }
 
-.mplus-log-status {
-    margin-top: 12px;
+.mplus-status {
     padding: 10px 14px;
     border-radius: 9px;
     font-size: 13px;
@@ -152,30 +156,21 @@
     flex-wrap: wrap;
 }
 
-.mplus-log-status[hidden] {
-    display: none !important;
+.mplus-status[hidden],
+.mplus-btn[hidden] {
+    display: none;
 }
 
-.mplus-log-status--error {
+.mplus-status--error {
     background: rgba(239, 68, 68, 0.1);
     border: 1px solid rgba(239, 68, 68, 0.3);
     color: #b91c1c;
 }
 
-.mplus-log-status--info {
+.mplus-status--info {
     background: rgba(79, 70, 229, 0.08);
     border: 1px solid rgba(79, 70, 229, 0.22);
     color: #3730a3;
-}
-
-.mplus-run-notice {
-    margin: 0;
-    padding: 10px 14px;
-    border-radius: 10px;
-    font-size: 13px;
-    background: rgba(245, 158, 11, 0.12);
-    border: 1px solid rgba(245, 158, 11, 0.3);
-    color: #92400e;
 }
 
 .mplus-stats-grid {
@@ -278,7 +273,7 @@
 
 .mplus-roster-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
     gap: 14px;
 }
 
@@ -437,7 +432,12 @@ html.dark .mplus-btn--primary {
     border-color: #4f46e5;
 }
 
-html.dark .mplus-log-status--error {
+html.dark .mplus-status--error {
     background: rgba(239, 68, 68, 0.16);
     color: #fca5a5;
+}
+
+html.dark .mplus-status--info {
+    background: rgba(99, 102, 241, 0.16);
+    color: #c7d2fe;
 }

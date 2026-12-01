@@ -20,7 +20,7 @@ from django.contrib import admin
 from botend.dashboard.class_guides import (GuidePage, GuideCatalogAPI, GuideDetailAPI,
     GuidePreviewPage, GuideDisclaimerAPI)
 from botend.portal.class_guides import PortalClassGuideCatalogView, PortalClassGuideArticleView
-from botend.portal.mplus_run_views import mplus_run_combat_log_view, mplus_run_detail_view
+from botend.portal.mplus_run_views import MplusRunDataView, mplus_run_combat_log_view, mplus_run_detail_view
 from botend.portal.adventure_journal import (
     PortalAdventureJournalView, PortalAdventureJournalDetailView, PortalAdventureJournalAPIView, PortalAdventureJournalArtView,
     PortalAdventureJournalTooltipView,
@@ -225,6 +225,7 @@ urlpatterns = [
     path('portal/specs/', PortalSpecsView.as_view(), name='portal_specs'),
     path('portal/mplus/dps-rankings/', PortalMplusDpsRankingsView.as_view(), name='portal_mplus_dps_rankings'),
     path('portal/mplus/runs/<slug:season>/<int:run_id>/', mplus_run_detail_view, name='portal_mplus_run_detail'),
+    path('portal/mplus/runs/<slug:season>/<int:run_id>/data/', MplusRunDataView.as_view(), name='portal_mplus_run_data'),
     path('portal/mplus/runs/<slug:season>/<int:run_id>/combat-log/', mplus_run_combat_log_view, name='portal_mplus_run_combat_log'),
     path('portal/wow-updates/', PortalWowUpdatesView.as_view(), name='portal_wow_updates'),
     path('portal/article/<int:article_id>/', PortalArticleView.as_view(), name='portal_article'),

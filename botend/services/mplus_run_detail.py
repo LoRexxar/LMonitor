@@ -3,7 +3,7 @@
 import json
 import logging
 import re
-from datetime import datetime, timezone as dt_timezone
+from datetime import datetime
 from urllib.parse import quote, urlencode, urlsplit
 
 import requests
@@ -67,10 +67,12 @@ HIGHLIGHT_SLOTS = (
 
 def parse_run_reference(run_url, fallback_season=""):
     """从 Raider.IO 单场链接中提取 (season, run_id)。"""
-    raw = (run_url or "").strip()
-    if not raw:
+    if not isinstance(run_url, str) or not run_url.strip():
         return None
-    parsed = urlsplit(raw)
+    try:
+        parsed = urlsplit(run_url.strip())
+    except ValueError:
+        return None
     if parsed.scheme not in ("http", "https") or parsed.netloc not in ("raider.io", "www.raider.io", "raiderio.com", "www.raiderio.com"):
         return None
     match = RUN_URL_RE.fullmatch(parsed.path)
@@ -80,6 +82,16 @@ def parse_run_reference(run_url, fallback_season=""):
     if legacy and SEASON_RE.fullmatch(fallback_season or ""):
         return fallback_season, int(legacy[1])
     return None
+
+
+def raiderio_run_url(season, run_id):
+    return f"https://raider.io/mythic-plus-runs/{season}/{run_id}"
+
+
+def repair_raiderio_run_url(run_url, season):
+    if not parse_run_reference(run_url) and (ref := parse_run_reference(run_url, season)):
+        return raiderio_run_url(*ref)
+    return run_url
 
 
 def run_detail_url(run_url, fallback_season=""):
@@ -105,13 +117,14 @@ def _proxies():
     return cfg.get("proxies") if cfg.get("enable_proxy") else None
 
 
-def fetch_raiderio_run_details(season, run_id, *, force_refresh=False):
+def fetch_raiderio_run_details(season, run_id, *, force_refresh=False, cache_only=False):
     """单场按需拉取 Raider.IO run-details，带 6 小时缓存。"""
     cache_key = f"mplus-run-detail:v1:{season}:{run_id}"
-    if not force_refresh:
-        cached = cache.get(cache_key)
-        if cached is not None:
-            return cached.get("data"), cached.get("error", "")
+    cached = cache.get(cache_key)
+    if cached is not None and not force_refresh:
+        return cached.get("data"), cached.get("error", "")
+    if cache_only:
+        return None, ""
     try:
         resp = requests.get(
             "https://raider.io/api/v1/mythic-plus/run-details",
@@ -125,28 +138,26 @@ def fetch_raiderio_run_details(season, run_id, *, force_refresh=False):
             return None, "not_found"
         resp.raise_for_status()
         payload = resp.json()
-        if not isinstance(payload, dict) or payload.get("deleted_at"):
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("Raider.IO did not return run details")
+        if payload.get("deleted_at"):
             cache.set(cache_key, {"data": None, "error": "not_found"}, ERROR_CACHE_TTL)
             return None, "not_found"
         cache.set(cache_key, {"data": payload, "error": ""}, DETAIL_CACHE_TTL)
         return payload, ""
     except (requests.RequestException, ValueError) as exc:
         logger.warning("Raider.IO run-details 请求失败 %s/%s: %s", season, run_id, exc)
-        cache.set(cache_key, {"data": None, "error": "upstream_error"}, ERROR_CACHE_TTL)
+        cache.add(cache_key, {"data": None, "error": "upstream_error"}, ERROR_CACHE_TTL)
         return None, "upstream_error"
 
 
 def _local_sources(season, run_id):
-    roster_row = RaiderIORunRoster.objects.filter(rio_season=season, run_id=run_id).first()
-    mplus_row = (
+    roster_row = RaiderIORunRoster.objects.filter(rio_season=season, run_id=run_id, roster_visible=True).first()
+    candidates = (
         PortalMplusRun.objects.filter(season=season, run_url__contains=f"/{run_id}")
         .order_by("-is_active", "rank", "id")
-        .first()
     )
-    if mplus_row:
-        ref = parse_run_reference(mplus_row.run_url, season)
-        if not ref or ref[1] != run_id:
-            mplus_row = None
+    mplus_row = next((row for row in candidates if parse_run_reference(row.run_url, season) == (season, run_id)), None)
     return mplus_row, roster_row
 
 
@@ -270,22 +281,28 @@ def _members_from_local_mplus(mplus_row):
     return sorted(members, key=lambda m: (m["role_order"], m["name"]))
 
 
-def build_run_detail(season, run_id, *, force_refresh=False):
+def build_run_detail(season, run_id, *, force_refresh=False, cache_only=False):
     if not SEASON_RE.fullmatch(season or "") or not isinstance(run_id, int) or run_id <= 0:
         raise LookupError("invalid_run_reference")
 
-    mplus_row, roster_row = _local_sources(season, run_id)
-    rio_data, rio_error = fetch_raiderio_run_details(season, run_id, force_refresh=force_refresh)
+    rio_data, rio_error = fetch_raiderio_run_details(
+        season, run_id, force_refresh=force_refresh, cache_only=cache_only,
+    )
+    detail = {
+        "season": season,
+        "run_id": run_id,
+        "rio_url": raiderio_run_url(season, run_id),
+        "combat_log_lookup_url": reverse("portal_mplus_run_combat_log", args=[season, run_id]),
+        "needs_load": not rio_data,
+        "rio_error": rio_error,
+    }
 
+    mplus_row, roster_row = _local_sources(season, run_id)
     source_payload = rio_data
-    source_notice = ""
     if not source_payload and roster_row and isinstance(roster_row.payload_json, dict) and roster_row.payload_json.get("roster"):
         source_payload = roster_row.payload_json
-        source_notice = "Raider.IO 实时接口暂不可达，当前展示站内已缓存的队伍与场次信息。"
-    elif not source_payload and mplus_row:
-        source_notice = "Raider.IO 实时接口暂不可达，当前展示站内大秘境榜单基础信息。"
-    elif not source_payload:
-        raise LookupError("run_not_found")
+    if not source_payload and not mplus_row:
+        return detail
 
     if source_payload:
         dungeon = source_payload.get("dungeon") or {}
@@ -353,13 +370,11 @@ def build_run_detail(season, run_id, *, force_refresh=False):
     if clear_ms is not None and timer_ms and timer_ms > 0:
         timer_percent = min(100.0, round(100.0 * clear_ms / timer_ms, 1))
 
-    rio_url = f"https://raider.io/cn/mythic-plus-runs/{season}/{run_id}"
     if dungeon_slug and level:
-        rio_url = f"https://raider.io/cn/mythic-plus-runs/{season}/{run_id}-{level}-{quote(dungeon_slug, safe='-')}"
+        detail["rio_url"] = f"https://raider.io/cn/mythic-plus-runs/{season}/{run_id}-{level}-{quote(dungeon_slug, safe='-')}"
 
     return {
-        "season": season,
-        "run_id": run_id,
+        **detail,
         "dungeon_name": dungeon_name,
         "dungeon_slug": dungeon_slug,
         "challenge_mode_id": challenge_mode_id,
@@ -380,10 +395,6 @@ def build_run_detail(season, run_id, *, force_refresh=False):
         "region": region.upper() if region else "",
         "affixes": affixes,
         "members": members,
-        "rio_url": rio_url,
-        "source_notice": source_notice,
-        "rio_error": rio_error,
-        "combat_log_lookup_url": reverse("portal_mplus_run_combat_log", args=[season, run_id]),
         "raw_logged_details": (source_payload or {}).get("logged_details"),
         "raw_logged_sources": (source_payload or {}).get("loggedSources") or [],
     }
@@ -448,6 +459,8 @@ def resolve_combat_log(season, run_id, *, force_refresh=False):
     try:
         detail = build_run_detail(season, run_id)
     except LookupError:
+        detail = {}
+    if "level" not in detail:
         return {"ok": False, "message": "日志抓取失败：未找到该场大秘境记录。"}
 
     completed_at = detail.get("completed_at")
