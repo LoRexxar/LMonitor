@@ -96,8 +96,8 @@ def ossUploadObject(file_path: str, object_key: str = ""):
         return ""
 
 
-def ossUploadBytes(content: bytes, object_key: str):
-    """直接上传小型二进制对象，供图标同步使用。"""
+def ossUploadBytes(content: bytes, object_key: str, content_type: str = ""):
+    """直接上传小型二进制对象。"""
     object_key = str(object_key or '').lstrip('/')
     if not object_key or not isinstance(content, (bytes, bytearray, memoryview)) or not content:
         logger.error("二进制对象上传失败: 参数为空")
@@ -126,6 +126,7 @@ def ossUploadBytes(content: bytes, object_key: str):
         bucket=OSS_CONFIG["bucket_name"],
         key=object_key,
         body=bytes(content),
+        content_type=content_type or None,
     ))
     if result.status_code == 200:
         return _build_public_url(object_key)

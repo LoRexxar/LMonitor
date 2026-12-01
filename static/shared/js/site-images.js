@@ -23,6 +23,7 @@
         const map = releaseMap();
         const key = source.startsWith('//') ? 'https:' + source : source;
         if (Object.hasOwn(map, key)) return oss(map[key]);
+        if (/^\/static\/portal\/favicons\/[A-Za-z0-9_-]+\.(?:ico|png|svg|webp|jpg|jpeg|gif)$/.test(source)) return source;
         const direct = oss(source);
         if (direct) return direct;
         try {

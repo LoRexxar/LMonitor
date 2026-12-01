@@ -14,6 +14,7 @@ RASTER = r'\.(?:jpg|jpeg|png|webp|gif)'
 _ICON = re.compile(r'https://wow\.zamimg\.com/images/wow/icons/(tiny|small|medium|large)/(' + SLUG + r')\.jpg')
 _LARGE = re.compile(r'https://(?:static\.icy-veins\.com/images/wow/large_icons|render\.worldofwarcraft\.com/us/icons/56)/(' + SLUG + r')\.jpg')
 _BILI = re.compile(r'https?://i[012]\.hdslb\.com/bfs/archive/[0-9a-f]{40}' + RASTER)
+_LOCAL_FAVICON = re.compile(r'/static/portal/favicons/[A-Za-z0-9_-]+\.(?:ico|png|svg|webp|jpg|jpeg|gif)')
 _SOURCES = (_ICON, _LARGE, _BILI, *(re.compile(x) for x in (
     # Official CN news CMS objects and our legacy WoWHead editorial mirror only.
     r'https://wow\.res\.netease\.com/images/20[0-9]{6}/[0-9]{13}_[0-9a-f]{10}' + RASTER,
@@ -128,6 +129,8 @@ def published_image_url(url):
     mapped = exact_receipt_url(url)
     if mapped:
         return mapped
+    if _LOCAL_FAVICON.fullmatch(url):
+        return url
     if url.startswith(CDN) and not url.startswith(CDN + 'wow_icons_oss/'):
         return url  # Already managed; never manufacture this URL from an external one.
     from botend.services.published_wow_icons import indexed_icon_url

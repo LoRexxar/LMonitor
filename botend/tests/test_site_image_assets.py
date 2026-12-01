@@ -11,7 +11,7 @@ from PIL import Image
 
 from tools import publish_site_images as pub
 
-from botend.services import site_image_assets as assets
+from botend.services import published_wow_icons, site_image_assets as assets
 
 
 class AssetPolicyTests(unittest.TestCase):
@@ -23,6 +23,34 @@ class AssetPolicyTests(unittest.TestCase):
                         url.replace('small/', 'small/../small/'), url.replace('/icons/', '/avatars/'),
                         url.replace('.com/', '.com.attacker/'), url.replace('spell_fire', '%73pell_fire')):
             self.assertIsNone(assets.source_url(invalid), invalid)
+
+
+    def test_local_favicon_is_allowed_after_exact_manifest_lookup(self):
+        local = '/static/portal/favicons/brand_1-test.ico'
+        placeholder = '/static/portal/favicons/default.svg'
+        published = assets.CDN + 'site-images/v1/default.svg'
+        with mock.patch.object(assets, '_published', return_value={placeholder: published}):
+            self.assertEqual(assets.published_image_url(placeholder), published)
+            self.assertEqual(assets.published_image_url(local), local)
+            for invalid in (
+                local + '?v=1', local + '#icon', local.replace('brand', '../brand'),
+                '/unpublished.ico', 'https://other.example' + local,
+            ):
+                self.assertEqual(assets.published_image_url(invalid), '', invalid)
+
+    def test_wow_icon_falls_back_to_a_published_size(self):
+        upstream = 'https://wow.zamimg.com/images/wow/icons/'
+        cdn = assets.CDN + 'wow_icons_oss/'
+        index = {'fixture_all': 15, 'fixture_large': 8, 'fixture_small': 2}
+        with mock.patch.object(published_wow_icons, '_index', return_value=index):
+            for source, expected in (
+                (upstream + 'tiny/fixture_all.jpg', cdn + 'small/fixture_all.jpg'),
+                (upstream + 'large/fixture_all.jpg', cdn + 'large/fixture_all.jpg'),
+                (upstream + 'medium/fixture_large.jpg', cdn + 'large/fixture_large.jpg'),
+                (cdn + 'large/fixture_small.jpg', cdn + 'small/fixture_small.jpg'),
+                (upstream + 'small/fixture_missing.jpg', ''),
+            ):
+                self.assertEqual(assets.published_image_url(source), expected, source)
 
 
 class PublisherTests(unittest.TestCase):

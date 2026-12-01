@@ -1,18 +1,31 @@
+import datetime
+import hashlib
+import json
 import re
 import time
-import datetime
-import json
+from urllib.parse import urlparse, urlsplit
 
-from botend.controller.BaseScan import BaseScan
-from botend.models import PortalVideo, VideoMonitorTarget
+import requests
+from alibabacloud_oss_v2.exceptions import OperationError
 from django.utils import timezone
-from utils.log import logger
-from botend.models import TargetAuth
+
 from botend.alerting import upsert_system_alert
-from urllib.parse import urlparse
+from botend.controller.BaseScan import BaseScan
+from botend.interface.ossupload import ossUploadBytes
+from botend.models import PortalVideo, TargetAuth, VideoMonitorTarget
+from botend.services.site_image_assets import CDN
+from utils.log import logger
 
 
 BILIBILI_DYNAMIC_FEATURES = "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote"
+_COVER_HOSTS = {"i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com"}
+_COVER_MAX_BYTES = 5 * 1024 * 1024
+_COVER_EXTENSIONS = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
 
 
 def _extract_mid(url):
@@ -62,6 +75,7 @@ class PortalVideoMonitor(BaseScan):
                     pass
         if failed_targets:
             self.last_error_detail = '视频来源未全部成功，目标 ID：' + ','.join(map(str, failed_targets))[:900] + '；详见来源告警。'
+        self._backfill_active_video_covers()
         return not failed_targets
 
     def update_target(self, target):
@@ -97,7 +111,7 @@ class PortalVideoMonitor(BaseScan):
                 defaults={
                     "title": (item.get("title") or bvid).strip(),
                     "bvid": bvid,
-                    "cover_url": (item.get("cover_url") or "").strip() or None,
+                    "cover_url": self._mirror_cover_to_oss(item.get("cover_url")),
                     "published_at": published_at,
                     "author_name": (item.get("author_name") or target.name or "").strip(),
                     "author_url": target.target_url or f"https://space.bilibili.com/{mid}",
@@ -111,6 +125,59 @@ class PortalVideoMonitor(BaseScan):
             target.last_seen_bvid = newest_bvid
             target.save(update_fields=["last_seen_bvid"])
         return True
+
+    def _mirror_cover_to_oss(self, cover_url):
+        cover_url = (cover_url or "").strip()
+        if not cover_url:
+            return None
+        if cover_url.startswith(CDN) and "?" not in cover_url and "#" not in cover_url:
+            return cover_url
+
+        try:
+            download_url = "https:" + cover_url if cover_url.startswith("//") else cover_url
+            source = urlsplit(download_url)
+            if source.scheme not in ("http", "https") or source.netloc.lower() not in _COVER_HOSTS:
+                raise ValueError("封面地址不属于 B 站图片 CDN")
+            with requests.get(
+                download_url, timeout=15, stream=True, allow_redirects=False,
+                headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"},
+            ) as response:
+                mime = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+                if response.status_code != 200 or not mime.startswith("image/"):
+                    raise ValueError(f"封面响应无效 (HTTP {response.status_code})")
+                body = bytearray()
+                for chunk in response.iter_content(chunk_size=64 * 1024):
+                    if len(body) + len(chunk) > _COVER_MAX_BYTES:
+                        raise ValueError("封面超过 5 MiB")
+                    body.extend(chunk)
+                if not body:
+                    raise ValueError("封面响应为空")
+
+            content = bytes(body)
+            digest = hashlib.sha256(content).hexdigest()[:16]
+            ext = _COVER_EXTENSIONS.get(mime, ".jpg")
+            published_url = ossUploadBytes(content, f"portal/videos/covers/{digest}{ext}", content_type=mime)
+            if not published_url:
+                raise ValueError("OSS 未返回封面地址")
+            return urlsplit(published_url)._replace(query="", fragment="").geturl()
+        except (requests.RequestException, OperationError) as exc:
+            logger.warning("[PortalVideoMonitor] 封面转存失败 (%s)", type(exc).__name__)
+        except ValueError as exc:
+            logger.warning("[PortalVideoMonitor] 封面转存失败 (%s)", exc)
+        return cover_url
+
+    def _backfill_active_video_covers(self, limit=20):
+        since = timezone.now() - datetime.timedelta(days=14)
+        videos = (
+            PortalVideo.objects.filter(is_active=True, published_at__gte=since, cover_url__isnull=False)
+            .exclude(cover_url="").exclude(cover_url__startswith=CDN)
+            .order_by("-published_at", "-pk")[:limit]
+        )
+        for video in videos:
+            cover_url = self._mirror_cover_to_oss(video.cover_url)
+            if cover_url and cover_url != video.cover_url:
+                video.cover_url = cover_url
+                video.save(update_fields=["cover_url"])
 
     def _get_bilibili_cookies(self, domain):
         cookies = ""
@@ -145,7 +212,6 @@ class PortalVideoMonitor(BaseScan):
                     else:
                         fetch_error = f"{source} 接口返回为空"
             else:
-                import requests
                 headers = {"User-Agent": "Mozilla/5.0", "Referer": referer, "Cookie": cookies}
                 resp = requests.get(api, timeout=20, headers=headers)
                 if resp.status_code != 200:

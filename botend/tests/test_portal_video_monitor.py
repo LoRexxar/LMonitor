@@ -1,6 +1,11 @@
+import datetime
+import hashlib
 import json
+from unittest.mock import Mock, patch
 
 from django.test import TestCase
+from django.utils import timezone
+from requests import Response, Timeout
 
 from botend.controller.plugins.portal.PortalVideoMonitor import PortalVideoMonitor
 from botend.models import PortalVideo, VideoMonitorTarget
@@ -54,7 +59,9 @@ class PortalVideoMonitorTest(TestCase):
             last_seen_bvid=last_seen_bvid,
         )
 
-    def test_dynamic_feed_creates_video_with_full_fields(self):
+    @patch(PortalVideoMonitor.__module__ + ".ossUploadBytes")
+    @patch(PortalVideoMonitor.__module__ + ".requests.get")
+    def test_dynamic_feed_creates_video_with_full_fields(self, download, upload):
         target = self._target()
         payload = {
             "code": 0,
@@ -86,15 +93,29 @@ class PortalVideoMonitorTest(TestCase):
             },
         }
 
+        content = b"cover image bytes"
+        response = Mock(spec=Response, status_code=200, headers={"Content-Type": "image/webp"})
+        response.iter_content.return_value = [content]
+        download.return_value.__enter__.return_value = response
+        digest = hashlib.sha256(content).hexdigest()[:16]
+        key = f"portal/videos/covers/{digest}.webp"
+        published = f"https://oss.wowdaily.cn/{key}"
+        upload.return_value = published + "?signature=test#cover"
+
         monitor = PortalVideoMonitor(_Request([("web-dynamic", payload)]), None)
         monitor.update_target(target)
 
+        download.assert_called_once_with(
+            "https://i0.hdslb.com/cover.jpg", timeout=15, stream=True, allow_redirects=False,
+            headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"},
+        )
+        upload.assert_called_once_with(content, key, content_type="image/webp")
         video = PortalVideo.objects.get(bvid="BV1dQ7x65E7z")
         self.assertEqual(video.title, "第九期下")
         self.assertEqual(video.url, "https://www.bilibili.com/video/BV1dQ7x65E7z")
         self.assertEqual(video.author_name, "劳瑞")
         self.assertEqual(video.author_url, target.target_url)
-        self.assertEqual(video.cover_url, "https://i0.hdslb.com/cover.jpg")
+        self.assertEqual(video.cover_url, published)
         self.assertEqual(video.tag, "wow")
         self.assertEqual(video.target, target)
         self.assertIsNotNone(video.published_at)
@@ -169,7 +190,8 @@ class PortalVideoMonitorTest(TestCase):
         target.refresh_from_db()
         self.assertIsNone(target.last_seen_bvid)
 
-    def test_stops_at_last_seen_bvid(self):
+    @patch(PortalVideoMonitor.__module__ + ".requests.get", side_effect=Timeout)
+    def test_stops_at_last_seen_bvid(self, download):
         target = self._target(last_seen_bvid="BV1old")
         payload = {
             "code": 0,
@@ -232,8 +254,41 @@ class PortalVideoMonitorTest(TestCase):
         monitor = PortalVideoMonitor(_Request([("web-dynamic", payload)]), None)
         monitor.update_target(target)
 
-        self.assertTrue(PortalVideo.objects.filter(bvid="BV1new").exists())
+        self.assertEqual(PortalVideo.objects.get(bvid="BV1new").cover_url, "https://i0.hdslb.com/new.jpg")
+        download.assert_called_once()
         self.assertFalse(PortalVideo.objects.filter(bvid="BV1old").exists())
         self.assertFalse(PortalVideo.objects.filter(bvid="BV1older").exists())
         target.refresh_from_db()
         self.assertEqual(target.last_seen_bvid, "BV1new")
+
+    def test_scan_backfills_at_most_twenty_recent_active_covers(self):
+        now = timezone.now()
+        upstream = "https://i1.hdslb.com/cover.jpg"
+        published = "https://oss.wowdaily.cn/portal/videos/covers/fixture.jpg"
+
+        def create_video(key, cover_url=upstream, published_at=now, is_active=True):
+            return PortalVideo.objects.create(
+                title=str(key), url=f"https://www.bilibili.com/video/{key}",
+                cover_url=cover_url, published_at=published_at, is_active=is_active,
+            )
+
+        oldest = create_video("overflow", published_at=now - datetime.timedelta(days=1))
+        eligible = [create_video(i).pk for i in range(20)]
+        excluded = [
+            (oldest, upstream),
+            (create_video("old", published_at=now - datetime.timedelta(days=15)), upstream),
+            (create_video("inactive", is_active=False), upstream),
+            (create_video("published", cover_url=published), published),
+            (create_video("empty", cover_url=""), ""),
+            (create_video("no-cover", cover_url=None), None),
+        ]
+
+        monitor = PortalVideoMonitor(None, None)
+        with patch.object(monitor, "_mirror_cover_to_oss", return_value=published) as mirror:
+            self.assertTrue(monitor.scan(""))
+        self.assertEqual(mirror.call_count, 20)
+        self.assertEqual(PortalVideo.objects.filter(pk__in=eligible, cover_url=published).count(), 20)
+        for video, expected in excluded:
+            video.refresh_from_db()
+            self.assertEqual(video.cover_url, expected)
+

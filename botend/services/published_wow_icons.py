@@ -3,10 +3,17 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
-from botend.services.site_image_assets import CDN, canonical_icon, published_image_url
+from botend.services.site_image_assets import CDN, canonical_icon, exact_receipt_url, published_image_url
 
 INDEX = Path(__file__).resolve().parents[2] / 'static/shared/data/published-wow-icons.json'
 SIZES = ('tiny', 'small', 'medium', 'large')
+# Legacy tiny/ may contain 18px small bytes rather than a true tiny.
+_SIZE_PREFERENCE = {
+    'tiny': ('small', 'medium', 'large'),
+    'small': ('small', 'medium', 'large'),
+    'medium': ('medium', 'large', 'small'),
+    'large': ('large', 'medium', 'small'),
+}
 
 
 @lru_cache(maxsize=1)
@@ -24,16 +31,15 @@ def _index():
 def indexed_icon_url(source):
     if source.startswith(CDN + 'wow_icons_oss/'):
         source = 'https://wow.zamimg.com/images/wow/icons/' + source[len(CDN + 'wow_icons_oss/'):]
-        from botend.services.site_image_assets import _published
-        if mapped := _published().get(source):
+        if mapped := exact_receipt_url(source):
             return mapped
     icon = canonical_icon(source) if isinstance(source, str) and len(source) <= 512 else None
     if icon:
-        key = icon[0]
-        _, size, filename = key.split('/')
-        # Legacy tiny/ may contain 18px small bytes rather than a true tiny.
-        if size != 'tiny' and _index().get(filename[:-4], 0) & (1 << SIZES.index(size)):
-            return CDN + key
+        _, size, filename = icon[0].split('/')
+        mask = _index().get(filename[:-4], 0)
+        for candidate in _SIZE_PREFERENCE[size]:
+            if mask & (1 << SIZES.index(candidate)):
+                return f'{CDN}wow_icons_oss/{candidate}/{filename}'
     return ''
 
 
