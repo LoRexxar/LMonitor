@@ -376,7 +376,8 @@ class CombatWorkbenchTests(TestCase):
         page = self.client.get(path, {"fight":1})
         self.assertNotContains(page, "角色与天赋")
         self.assertEqual([tab[0] for tab in page.context["player_tabs"]], ["玩家详情", "施法序列"])
-        self.assertNotIn("actor=", page.context["player_tabs"][0][1])
+        for _, url, _, _ in page.context["player_tabs"]:
+            self.assertNotIn("actor=", url)
         for season, score in ((1, 2400), (2, 2550)):
             PlayerSpecTopPlayer.objects.create(season_id=season, region="tw", realm="测试服",
                                                character_name="甲", class_name="Mage", spec_name="Fire", score=score)
@@ -414,10 +415,28 @@ class CombatWorkbenchTests(TestCase):
         self.assertEqual(detail.context["player_metrics"]["damage"], 70)
         detail = self.client.get(path, dict(profile, actor="Player-2"))
         self.assertEqual(detail.context["actor"]["guid"], "Player-2")
-        default_casts = self.client.get(path, {"fight":1, "panel":"casts"})
-        self.assertEqual(default_casts.context["actor"]["guid"], default_casts.context["players"][0]["guid"])
+        with patch.object(combat_log_actor, "inspect") as inspect:
+            default_casts = self.client.get(path, {"fight":1, "panel":"casts"})
+            inspect.assert_not_called()
+        self.assertContains(default_casts, "点击上方任意玩家加载其施法序列")
+        self.assertNotContains(default_casts, "应用施法筛选")
+        self.assertEqual([p["guid"] for p in default_casts.context["player_roster"]],
+                         [p["guid"] for p in roster_page.context["player_roster"]])
+        direct_casts = self.client.get(path + fragment.context["casts_url"])
+        self.assertEqual(direct_casts.context["actor"]["guid"], "Player-1")
+        self.assertEqual(direct_casts.context["profile_url"], "?fight=1&panel=player&actor=Player-1")
         params = dict(fight=1, panel="casts", actor="Player-1", cast_kind="SPELL_CAST_SUCCESS", from_ms=4000, to_ms=5000)
+        cast_fragment = self.client.get(path, params, headers={"X-Combat-View": "player-detail"})
+        self.assertTemplateUsed(cast_fragment, "dashboard/_combat_player_detail.html")
+        self.assertTemplateNotUsed(cast_fragment, "dashboard/combat_explorer.html")
+        self.assertContains(cast_fragment, "甲")
+        self.assertContains(cast_fragment, "应用施法筛选")
+        self.assertContains(cast_fragment, "后续施法")
+        self.assertEqual(len(cast_fragment.context["casts"]), 80)
         casts = self.client.get(path, params)
+        self.assertContains(casts, "参战玩家列表（3 人）")
+        self.assertContains(casts, "应用施法筛选")
+        self.assertContains(casts, "后续施法")
         self.assertEqual({p["guid"] for p in casts.context["players"]}, {"Player-1", "Player-2", "Player-4"})
         self.assertNotContains(casts, "路过玩家")
         self.assertNotContains(casts, "其他场次玩家")
@@ -489,9 +508,11 @@ class CombatWorkbenchTests(TestCase):
         report = self.ingest(self.owner, 2, b"".join([*rows[:3], rows[3], rows[8], rows[14], rows[-1]]))
         fight = next(s for s in analysis.catalog([report])[0] if s["kind"] == "首领")
         url = reverse("combat_analysis", args=[report.pk])
-        page = self.client.get(url, {"fight":fight["id"], "panel":"casts", "actor":"Player-1"})
+        params = {"fight":fight["id"], "panel":"casts"}
+        page = self.client.get(url, params)
         self.assertContains(page, "本场没有可确认的参战玩家。")
-        self.assertFalse(page.context["players"])
+        self.assertFalse(page.context["player_roster"])
+        self.assertEqual(self.client.get(url, dict(params, actor="Player-1")).status_code, 404)
 
     def test_wcl_combatant_profile_persists_without_talent_payload(self):
         import json
@@ -2218,8 +2239,15 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 roster.get_by_role("cell", name="乙", exact=True).click()
                 expect(second).to_have_attribute("aria-current", "true")
                 self.assertIn("actor=Player-2", page.url)
-                rail.get_by_role("link", name="施法序列").click()
+                casts_tab = rail.get_by_role("link", name="施法序列", exact=True)
+                casts_tab.click()
+                expect(roster).to_be_visible()
+                expect(page.get_by_text("点击上方任意玩家加载其施法序列")).to_be_visible()
+                cast_link = roster.get_by_role("link", name="查看施法 · 乙")
+                with page.expect_request(lambda req: req.headers.get("x-combat-view") == "player-detail"):
+                    cast_link.click()
                 expect(page.get_by_role("heading", name="施法序列", exact=True)).to_be_visible()
+                expect(cast_link).to_have_attribute("aria-current", "true")
                 captured = len(loads)
                 page.go_back()
                 expect(page.get_by_role("heading", name="本场实战")).to_be_visible()

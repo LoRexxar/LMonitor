@@ -2,7 +2,7 @@
 <section class="player-card player-heading" data-player-detail>
 <div><h2>{% include 'dashboard/combat_entity_icon.html' with icon=actor.icon label=actor.icon_label only %}{{ actor.name }}{% if player_view == 'casts' %} · 施法序列{% endif %}</h2>{% if actor.icon_label %}<p>{{ actor.icon_label }}</p>{% endif %}</div>
 <nav class="player-actions" aria-label="角色操作">
-{% if player_view == 'player' %}<a href="{{ casts_url }}" data-player-casts>查看施法序列</a>{% elif player_view == 'casts' %}<a href="{{ profile_url }}">查看玩家详情</a>{% endif %}
+{% if player_view == 'player' %}<a href="{{ casts_url }}">查看施法序列</a>{% elif player_view == 'casts' %}<a href="{{ profile_url }}">查看玩家详情</a>{% endif %}
 <a href="{% url 'combat_workspace' %}?log={{ report.pk }}&amp;mode=players&amp;pairing=same&amp;run={{ report.pk }}.{{ fight_id }}&amp;left={{ actor.guid|urlencode }}">角色对比</a>
 </nav></section>
 {% endif %}
@@ -35,4 +35,18 @@
 {% empty %}<tr><td colspan="6">{% if report.summary.state_revision %}此区间没有观测到生效的 Buff 或 Debuff。{% else %}此日志缺少状态索引，无法计算覆盖率。{% endif %}</td></tr>{% endfor %}</tbody></table></div></details>
 <details class="player-card"><summary>位置、血量与资源采样</summary>{% if health.samples %}<p>记录 {{ health.samples }} 次血量采样，最低 {{ health.lowest_percent|floatformat:"-2" }}%。</p>{% endif %}{% for map,pts in maps.items %}<h3>地图 {{ map }}</h3><svg viewBox="0 0 380 165" width="380" style="max-width:100%" role="img" aria-label="按实际坐标等比绘制的玩家采样点">{% for p in pts %}<a href="{% url 'combat_evidence' report.pk p.line %}"><circle cx="{{ p.cx|stringformat:'f' }}" cy="{{ p.cy|stringformat:'f' }}" r="2.6" fill="var(--plot)"><title>{{ p.sec }} 秒 · 血量 {{ p.hp }}/{{ p.maximum }}</title></circle></a>{% endfor %}</svg>
 <details><summary>查看 {{ pts|length }} 个实际采样点</summary><div class="table-wrap"><table><thead><tr><th>秒</th><th>坐标</th><th>血量</th><th>资源类型／当前／上限</th><th>依据</th></tr></thead><tbody>{% for p in pts %}<tr><td>{{ p.sec }}</td><td>{{ p.x }}, {{ p.y }}</td><td>{{ p.hp }}/{{ p.maximum }}</td><td>{{ p.power_type }} · {{ p.power }}/{{ p.power_max }}</td><td><a href="{% url 'combat_evidence' report.pk p.line %}">#{{ p.line }}</a></td></tr>{% endfor %}</tbody></table></div></details>{% empty %}<p>本场没有可确认归属的高级位置采样。</p>{% endfor %}</details>
+{% endif %}
+{% if player_view != 'player' %}
+<section class="player-card"><h2>施法序列</h2>
+{% if player_view == 'casts' %}<form class="cast-filters" method="get">
+{% for k,v in cast_filter_fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+<label>动作类型<select name="cast_kind"><option value="">有效施法与关键动作</option>{% for key,label in cast_kinds %}<option value="{{ key }}"{% if request.GET.cast_kind == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label>开始（毫秒）<input type="number" name="from_ms" min="0" value="{{ request.GET.from_ms }}"></label>
+<label>结束（毫秒）<input type="number" name="to_ms" min="0" value="{{ request.GET.to_ms }}"></label>
+<button type="submit">应用施法筛选</button><small>默认隐藏按键冷却/GCD 触发的施法失败，可按动作类型单独查看。</small></form>{% endif %}
+<div class="scroll"><table><thead><tr><th>开战后（秒）</th><th>动作</th><th>技能</th><th>目标</th><th>原文</th></tr></thead><tbody>
+{% for c in casts %}<tr><td>{{ c.sec }}</td><td>{{ c.kind_label }}</td><td>{% include 'dashboard/combat_entity_icon.html' with spell=c.spell_id icon=c.icon only %}{{ c.spell }}</td><td>{{ c.target }}</td><td><a href="{% url 'combat_evidence' report.pk c.line %}{% if not legacy_actor %}?back={{ replay_back|urlencode }}{% endif %}" data-evidence>#{{ c.line }}</a></td></tr>
+{% empty %}<tr><td colspan="5">当前时间与动作筛选下没有匹配的施法。</td></tr>{% endfor %}</tbody></table></div>
+<nav class="pages" aria-label="施法分页">{% if first_casts %}<a href="{{ first_casts }}">回到第一批</a>{% endif %}{% if next_casts %}<a href="{{ next_casts }}">后续施法<i class="nav-arrow" aria-hidden="true"></i></a>{% endif %}</nav>
+</section>
 {% endif %}

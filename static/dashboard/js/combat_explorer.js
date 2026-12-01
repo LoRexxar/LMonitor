@@ -281,7 +281,7 @@
         const status = document.createElement('p');
         status.className = 'player-card player-detail-status';
         status.setAttribute('role', 'status');
-        status.textContent = '正在加载玩家详情…';
+        status.textContent = '正在加载…';
         slot.prepend(status);
         slot.setAttribute('aria-busy', 'true');
         try {
@@ -289,13 +289,12 @@
                 headers: {'X-Combat-View': 'player-detail'},
                 signal: request.signal,
             });
-            if (!response.ok || response.redirected) throw new Error('无法加载玩家详情');
+            if (!response.ok || response.redirected) throw new Error('无法加载玩家数据');
             const detail = window.publishedImageFragment(await response.text());
             if (request.signal.aborted) return;
-            if (!detail.querySelector('[data-player-detail]')) throw new Error('缺少玩家详情片段');
+            if (!detail.querySelector('[data-player-detail]')) throw new Error('缺少玩家数据片段');
 
             const view = currentView();
-            view.querySelector('[data-cast-tab]').href = detail.querySelector('[data-player-casts]').href;
             const replay = view.querySelector('[data-player-replay]');
             const replayUrl = new URL(replay.href);
             const selectedUrl = new URL(link.href);
