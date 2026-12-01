@@ -1,7 +1,8 @@
 {% extends 'dashboard/combat_base.html' %}{% load static %}
 {% block title %}{% firstof actor.name selected.name report.filename book.title "多日志分析" %} · 战斗数据浏览器{% endblock %}
 {% block assets %}
-<link rel="stylesheet" href="{% static 'dashboard/css/combat_explorer.css' %}?v=metric-tables"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=player-recovery"><script defer src="{% static 'dashboard/js/combat_explorer.js' %}?v=player-recovery"></script><script defer src="{% static 'dashboard/js/combat_inspect.js' %}?v=buff1"></script>
+<link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}?v=player-roster">
+<link rel="stylesheet" href="{% static 'dashboard/css/combat_explorer.css' %}?v=metric-tables"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=player-recovery"><script defer src="{% static 'dashboard/js/combat_explorer.js' %}?v=player-roster"></script><script defer src="{% static 'dashboard/js/combat_inspect.js' %}?v=buff1"></script>
 <link rel="stylesheet" href="{% static 'portal/css/player-talent-tree.css' %}"><script defer src="{% static 'portal/js/player-talent-tree.js' %}?v=20261119_stats"></script>
 {% endblock %}
 {% block trail %}{% if report %}{% url 'combat_report' report.pk as report_directory %}<i class="crumb-separator" aria-hidden="true"></i><a href="{{ directory_url|default:report_directory }}">{{ report.filename }}</a>{% elif book %}<i class="crumb-separator" aria-hidden="true"></i><a href="{% url 'combat_collection' book.pk %}">{{ book.title }}</a>{% else %}<i class="crumb-separator" aria-hidden="true"></i><a href="{{ battle_url }}">所选日志</a>{% endif %}<i class="crumb-separator" aria-hidden="true"></i><span aria-current="page">{% if selected %}单场分析{% elif legacy_actor %}玩家详情{% else %}多场分析{% endif %}</span>{% endblock %}
@@ -13,7 +14,7 @@
 {% if legacy_actor %}<header class="analysis-head"><div><h1>{{ actor.name }} · 玩家详情</h1></div><a class="replay-link" href="{{ analysis_url }}">返回本场分析</a></header>
 {% elif player_view %}
 <header class="analysis-head"><div><h1>{{ selected.name }}</h1><p>{{ selected.kind }} · {{ selected.result }}</p></div>
-<div class="controls"><a class="replay-link" href="{% url 'combat_replay' report.pk selected.id %}?back={{ replay_back|urlencode }}">战斗回放</a>{% if directory_url %}<a class="replay-link" href="{{ directory_url }}">选择场次</a>{% endif %}</div></header>
+<div class="controls"><a class="replay-link" data-player-replay href="{% url 'combat_replay' report.pk selected.id %}?back={{ replay_back|urlencode }}">战斗回放</a>{% if directory_url %}<a class="replay-link" href="{{ directory_url }}">选择场次</a>{% endif %}</div></header>
 {% else %}
 <header class="analysis-head"><div><h1>{% if selected %}{{ selected.name }}{% elif combined %}多场战斗分析{% else %}{% firstof cohort_label book.title "所选日志" %}{% endif %}</h1><p>{% if selected %}<span>{% if selected.kind == '钥匙' %}大秘境 {{ selected.level_label }}{% elif selected.dungeon_detail %}{{ selected.dungeon_detail }}补充分析 · {{ selected.dungeon_name }} {{ selected.level_label }}{% else %}{{ selected.kind }} · 难度 {{ selected.level }}{% endif %}</span><span>{{ selected.result }}{% if selected.observed_end_ms %} · 按已记录时段统计{% endif %}</span>{% elif combined %}{% if request.GET.part %}所选场次{% else %}同一目标{% endif %} · {{ comparisons|length }} 场纳入统计{% else %}跨日志样本 · {{ comparisons|length }} 场{% endif %}</p></div><div class="controls">{% if boss_url %}<a class="replay-link" href="{{ boss_url }}">首领对比复盘</a>{% endif %}{% if selected %}<a class="replay-link" href="{% url 'combat_replay' report.pk selected.id %}?{% if active_wave %}t={{ active_wave.t }}&amp;{% endif %}back={{ replay_back|urlencode }}"><svg class="icon" aria-hidden="true"><use href="{% static 'dashboard/combat_symbols.svg' %}?v=controls2#play"></use></svg>战斗回放</a>{% endif %}{% if directory_url %}<a class="replay-link" href="{{ directory_url }}">选择场次</a>{% elif activities %}<details class="switch" name="analysis-controls"><summary>选择场次</summary><div class="choices"><form method="get" class="fight-picker">
 <div class="fight-tools" hidden><label>查找场次<input type="search" placeholder="首领、场次编号或结果"></label><div class="fight-actions"><button type="button" data-check="visible">勾选匹配项</button><button type="button" data-check="clear">清空选择</button></div></div><div class="fight-list">
@@ -45,54 +46,47 @@
             <a href="{{ url }}"{% if active %} aria-current="true"{% endif %}><svg class="icon" aria-hidden="true"><use href="{% static 'dashboard/combat_symbols.svg' %}?v=controls2#{{ key }}"></use></svg>{{ label }}</a>
             {% endfor %}
             {% if player_tabs %}<h2 class="player-group-title">角色剖析</h2>
-            {% for label,url,active,key in player_tabs %}<a href="{{ url }}"{% if active %} aria-current="true"{% endif %}><svg class="icon" aria-hidden="true"><use href="{% static 'dashboard/combat_symbols.svg' %}?v=player-rail#{{ key }}"></use></svg>{{ label }}</a>{% endfor %}{% endif %}
+            {% for label,url,active,key in player_tabs %}<a href="{{ url }}"{% if key == 'cast-sequence' %} data-cast-tab{% endif %}{% if active %} aria-current="true"{% endif %}><svg class="icon" aria-hidden="true"><use href="{% static 'dashboard/combat_symbols.svg' %}?v=player-rail#{{ key }}"></use></svg>{{ label }}</a>{% endfor %}{% endif %}
         </div>
     </nav>{% endif %}
     <div class="analysis-results">
 {% if player_view %}
+{% if player_view == 'player' %}
+<div class="data player-data">
+<section class="player-card player-roster" aria-labelledby="player-roster-heading">
+<h2 id="player-roster-heading">参战玩家列表（{{ player_roster|length }} 人）</h2>
+{% if player_roster %}
+<div class="scroll" role="region" aria-labelledby="player-roster-heading" tabindex="0">
+<table>
+<thead><tr><th scope="col">玩家 / 专精</th><th scope="col">职责</th><th scope="col">装等</th><th scope="col">评分</th><th scope="col">本场 DPS / HPS</th><th scope="col">死亡</th><th scope="col">操作</th></tr></thead>
+<tbody>
+{% for p in player_roster %}
+<tr>
+<td>{% include 'dashboard/combat_entity_icon.html' with icon=p.icon label=p.icon_label only %}<strong>{{ p.name }}</strong>{% if p.icon_label %}<small>{{ p.icon_label }}</small>{% endif %}</td>
+<td>{{ p.role_label|default_if_none:"—" }}</td>
+<td>{{ p.item_level|floatformat:"-1"|default:"—" }}</td>
+<td>{{ p.rio_score|floatformat:"-1g"|default:"—" }}</td>
+<td>{{ p.dps|floatformat:"-1g"|default:"—" }} / {{ p.hps|floatformat:"-1g"|default:"—" }}</td>
+<td>{{ p.deaths }}</td>
+<td><a href="{{ p.player_url }}" data-player-open aria-label="查看详情 · {{ p.name }}"{% if p.current %} aria-current="true"{% endif %}>查看详情</a></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% else %}<p>本场没有可确认的参战玩家。</p>{% endif %}
+</section>
+<div id="player-detail-slot" class="player-data" tabindex="-1">
+{% if actor %}{% include 'dashboard/_combat_player_detail.html' %}
+{% elif player_roster %}<p class="player-card player-detail-status">点击上方任意玩家查看其装备、天赋与本场详细数据。</p>{% endif %}
+</div>
+</div>
+{% else %}
 {% if not legacy_actor and players %}
 <nav class="player-switch" aria-label="参战玩家">{% for p in players %}<a href="{{ p.switch_url }}"{% if p.current %} aria-current="true"{% endif %}>{% include 'dashboard/combat_entity_icon.html' with icon=p.icon label=p.icon_label only %}{{ p.name }}</a>{% endfor %}</nav>
 {% endif %}
 <div class="data player-data">
-{% if actor %}
-<section class="player-card player-heading">
-<div><h2>{% include 'dashboard/combat_entity_icon.html' with icon=actor.icon label=actor.icon_label only %}{{ actor.name }}{% if player_view == 'casts' %} · 施法序列{% endif %}</h2>{% if actor.icon_label %}<p>{{ actor.icon_label }}</p>{% endif %}</div>
-<nav class="player-actions" aria-label="角色操作">
-{% if player_view == 'player' %}<a href="{{ casts_url }}">查看施法序列</a>{% elif player_view == 'casts' %}<a href="{{ profile_url }}">查看玩家详情</a>{% endif %}
-<a href="{% url 'combat_workspace' %}?log={{ report.pk }}&amp;mode=players&amp;pairing=same&amp;run={{ report.pk }}.{{ fight_id }}&amp;left={{ actor.guid|urlencode }}">角色对比</a>
-</nav></section>
-{% endif %}
-{% if player_view != 'casts' %}
-<section class="player-card" aria-labelledby="player-metrics"><h2 id="player-metrics">本场实战</h2>
-<dl class="player-metrics">
-<div><dt>总伤害 <small>DPS {{ player_metrics.dps|floatformat:"-1g"|default:"—" }}</small></dt><dd>{{ player_metrics.damage|floatformat:"0g" }}</dd></div>
-<div><dt>有效治疗 <small>HPS {{ player_metrics.hps|floatformat:"-1g"|default:"—" }}</small></dt><dd>{{ player_metrics.heal|floatformat:"0g" }}</dd></div>
-<div><dt>总承伤 <small>DTPS {{ player_metrics.dtps|floatformat:"-1g"|default:"—" }}</small></dt><dd>{{ player_metrics.taken|floatformat:"0g" }}</dd></div>
-<div><dt>过量治疗</dt><dd>{% if player_metrics.overheal_pct != None %}{{ player_metrics.overheal_pct|floatformat:"-1" }}%{% else %}—{% endif %}</dd></div>
-<div><dt>死亡</dt><dd>{{ player_metrics.deaths }}</dd></div><div><dt>打断</dt><dd>{{ player_metrics.interrupts }}</dd></div><div><dt>驱散</dt><dd>{{ player_metrics.dispels }}</dd></div>
-</dl>{% if player_metrics.unknown %}<p>共有 {{ player_metrics.unknown }} 条伤害或治疗事件数值未知，合计为已知值。</p>{% endif %}</section>
-<section class="player-card combat-talents" id="talents"><h2>属性、装备与天赋快照</h2>
-{% for build in builds %}<details class="player-build"{% if forloop.first %} open{% endif %}>
-<summary>{{ build.icon_label|default:actor.name }} · 日志第 {{ build.line }} 行{% if build.item_level %} · {% if build.estimated_item_level %}已记录装备平均{% else %}平均{% endif %}装等 {{ build.item_level|floatformat:"-1" }}{% endif %}</summary>
-{% if build.stats %}<dl class="player-metrics">{% for name,value in build.stats %}<div><dt>{{ name }}</dt><dd>{{ value|floatformat:"-2g" }}</dd></div>{% endfor %}</dl>{% endif %}
-{% if build.gear %}<div class="scroll"><table><thead><tr><th>部位</th><th>装备</th><th>装等</th><th>附魔</th><th>宝石</th></tr></thead><tbody>
-{% for item in build.gear %}<tr><td>{{ item.slot_name }}</td><td>{% include 'dashboard/combat_entity_icon.html' with icon=item.icon only %}{{ item.name }} <small>#{{ item.id }}</small></td><td>{{ item.itemLevel|default:"—" }}</td><td>{{ item.enchant_names|join:"、"|default:"—" }}</td><td>{{ item.gem_names|join:"、"|default:"—" }}</td></tr>{% endfor %}
-</tbody></table></div>{% elif not build.stats %}<p>这条快照缺少可识别的属性与装备。</p>{% endif %}
-<h3>本场天赋</h3>
-{% if build.render_model %}{% include 'portal/spec_detail/_talent_tree.html' with render_model=build.render_model only %}{% elif build.items %}
-<p>缺少与该快照匹配的完整天赋树资料，以下为日志中记录的选择。</p>
-<ul>{% for t in build.items %}<li>{% include 'dashboard/combat_entity_icon.html' with spell=t.icon_id icon=t.icon only %}<span>{{ t.name }}</span><small>{{ t.rank }} 点</small></li>{% endfor %}</ul>
-{% else %}<p>这条快照没有记录已选天赋。</p>{% endif %}
-</details>{% empty %}{% if not report.summary.talent_revision and report.owner_id == user.pk %}<p>这份日志使用旧索引，可从已上传的归档中补读天赋。</p><form method="post" action="{% url 'combat_rebuild' report.pk %}">{% csrf_token %}<button>补建天赋索引</button></form>{% else %}<p>这场战斗没有该角色的快照。</p>{% endif %}{% endfor %}</section>
-<details class="player-card"><summary>Buff 与 Debuff 覆盖率</summary><p>统计区间为开战后 {{ aura_start|floatformat:"-3" }} 至 {{ aura_end|floatformat:"-3" }} 秒。</p>
-<div class="table-wrap"><table><thead><tr><th>名称</th><th>类型</th><th>覆盖秒数</th><th>区间秒数</th><th>覆盖率</th><th>首条依据</th></tr></thead><tbody>
-{% for a in auras %}<tr><td>{% include 'dashboard/combat_entity_icon.html' with spell=a.spell icon=a.icon only %}{{ a.name }}</td><td>{% if a.category == 'BUFF' %}Buff{% else %}Debuff{% endif %}</td>
-<td>{{ a.seconds|floatformat:"-3" }}</td><td>{{ a.window_seconds|floatformat:"-3" }}</td><td>{{ a.percent|floatformat:"-2" }}%</td><td><a href="{% url 'combat_evidence' report.pk a.first %}">#{{ a.first }}</a></td></tr>
-{% empty %}<tr><td colspan="6">{% if report.summary.state_revision %}此区间没有观测到生效的 Buff 或 Debuff。{% else %}此日志缺少状态索引，无法计算覆盖率。{% endif %}</td></tr>{% endfor %}</tbody></table></div></details>
-<details class="player-card"><summary>位置、血量与资源采样</summary>{% if health.samples %}<p>记录 {{ health.samples }} 次血量采样，最低 {{ health.lowest_percent|floatformat:"-2" }}%。</p>{% endif %}{% for map,pts in maps.items %}<h3>地图 {{ map }}</h3><svg viewBox="0 0 380 165" width="380" style="max-width:100%" role="img" aria-label="按实际坐标等比绘制的玩家采样点">{% for p in pts %}<a href="{% url 'combat_evidence' report.pk p.line %}"><circle cx="{{ p.cx|stringformat:'f' }}" cy="{{ p.cy|stringformat:'f' }}" r="2.6" fill="var(--plot)"><title>{{ p.sec }} 秒 · 血量 {{ p.hp }}/{{ p.maximum }}</title></circle></a>{% endfor %}</svg>
-<details><summary>查看 {{ pts|length }} 个实际采样点</summary><div class="table-wrap"><table><thead><tr><th>秒</th><th>坐标</th><th>血量</th><th>资源类型／当前／上限</th><th>依据</th></tr></thead><tbody>{% for p in pts %}<tr><td>{{ p.sec }}</td><td>{{ p.x }}, {{ p.y }}</td><td>{{ p.hp }}/{{ p.maximum }}</td><td>{{ p.power_type }} · {{ p.power }}/{{ p.power_max }}</td><td><a href="{% url 'combat_evidence' report.pk p.line %}">#{{ p.line }}</a></td></tr>{% endfor %}</tbody></table></div></details>{% empty %}<p>本场没有可确认归属的高级位置采样。</p>{% endfor %}</details>
-{% endif %}
-{% if player_view != 'player' %}
+{% include 'dashboard/_combat_player_detail.html' %}
 <section class="player-card"><h2>施法序列</h2>
 {% if player_view == 'casts' and actor %}<form class="cast-filters" method="get">
 {% for k,v in cast_filter_fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
@@ -104,8 +98,9 @@
 {% for c in casts %}<tr><td>{{ c.sec }}</td><td>{{ c.kind_label }}</td><td>{% include 'dashboard/combat_entity_icon.html' with spell=c.spell_id icon=c.icon only %}{{ c.spell }}</td><td>{{ c.target }}</td><td><a href="{% url 'combat_evidence' report.pk c.line %}{% if not legacy_actor %}?back={{ replay_back|urlencode }}{% endif %}" data-evidence>#{{ c.line }}</a></td></tr>
 {% empty %}<tr><td colspan="5">{% if actors_unavailable %}本场没有可确认的参战玩家。{% else %}当前时间与动作筛选下没有匹配的施法。{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 <nav class="pages" aria-label="施法分页">{% if first_casts %}<a href="{{ first_casts }}">回到第一批</a>{% endif %}{% if next_casts %}<a href="{{ next_casts }}">后续施法<i class="nav-arrow" aria-hidden="true"></i></a>{% endif %}</nav>
-</section>{% endif %}
+</section>
 </div>
+{% endif %}
 {% else %}
 <nav class="filter-strip" aria-label="筛选战斗数据"><strong>数据筛选</strong>{% for axis,name,url,active in pickers %}<span class="filter-pair"><a data-dimension="{{ axis }}" data-label="{{ name }}" href="{{ url }}">{{ name }}{% if active %}<b>{{ active.0 }}</b>{% else %}<i class="disclosure-mark" aria-hidden="true"></i>{% endif %}</a>{% if active %}<a class="clear-dimension" href="{{ active.1 }}" aria-label="移除{{ name }}筛选">×</a>{% endif %}</span>{% endfor %}</nav>{% for name,value,url in chips %}<a class="chip" href="{{ url }}" title="移除此条件">{{ name }} · {{ value }} ×</a>{% endfor %}
 

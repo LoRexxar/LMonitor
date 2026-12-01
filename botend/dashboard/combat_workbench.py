@@ -366,11 +366,14 @@ def with_analysis_back(url, back):
 
 
 def player_navigation(ctx, params, roster, mode=None):
-    if not roster:
-        if mode:
-            raise Http404
+    if not roster and mode != "player":
         return
-    default = next((guid for key in ("actor", "source", "target") if (guid := params.get(key)) in roster), next(iter(roster)))
+    default = next((guid for key in ("actor", "source", "target") if (guid := params.get(key)) in roster), next(iter(roster), None))
+    selected_guid = default
+    if mode == "player":
+        selected_guid = params.get("actor") or None
+        if selected_guid and selected_guid not in roster:
+            raise Http404
 
     def link(panel, guid, *, keep_cast_filters=False):
         query = params.copy()
@@ -383,16 +386,20 @@ def player_navigation(ctx, params, roster, mode=None):
             query["fight"] = ctx["selected"]["id"]
         if not mode:
             query["player_back"] = ctx["replay_back"]
-        query["panel"], query["actor"] = panel, guid
+        query["panel"] = panel
+        if guid:
+            query["actor"] = guid
+        else:
+            query.pop("actor", None)
         return "?" + query.urlencode()
 
-    ctx["player_tabs"] = [(label, link(panel, default), panel == mode, icon) for panel, label, icon in
-                          (("player", "玩家详情", "player"), ("casts", "施法序列", "cast-sequence"))]
+    ctx["player_tabs"] = [("玩家详情", link("player", None), mode == "player", "player"),
+                          ("施法序列", link("casts", default), mode == "casts", "cast-sequence")]
     for entry in roster.values():
         entry["player_url"] = link("player", entry["guid"])
         entry["switch_url"] = link(mode or "player", entry["guid"], keep_cast_filters=mode == "casts")
-        entry["current"] = entry["guid"] == default
-    return default
+        entry["current"] = entry["guid"] == selected_guid
+    return selected_guid
 
 
 def render_player_panel(request, ctx, params, mode):
@@ -400,17 +407,23 @@ def render_player_panel(request, ctx, params, mode):
     with visuals.player_database(report) as db:
         roster = {guid:dict(player, **visuals.identity(player["specs"], player.get("class_name")))
                   for guid, player in visuals.participants(db, report, fight, active_only=mode == "casts").items()}
-    guid = None
-    if roster or mode == "player":
-        guid = player_navigation(ctx, params, roster, mode)
+    guid = player_navigation(ctx, params, roster, mode)
+    ctx.update(player_view=mode, fight_id=fight["id"])
+    if guid:
         try:
             ctx.update(combat_log_actor.inspect(report, fight["id"], guid, analysis.nonnegative(params, "after", 0),
                 analysis.nonnegative(params, "from_ms", 0), analysis.nonnegative(params, "to_ms"),
                 mode=mode, kind=params.get("cast_kind", "")))
         except LookupError:
             raise Http404
-    else:
+        ctx["profile_url"] = roster[guid]["player_url"]
+        ctx["casts_url"] = ctx["player_tabs"][1][1]
+        if mode == "player" and request.headers.get("X-Combat-View") == "player-detail":
+            return render(request, "dashboard/_combat_player_detail.html", ctx)
+    if not roster:
         ctx["actors_unavailable"] = True
+    if mode == "player":
+        ctx["player_roster"] = combat_log_actor.roster_summary(report, fight, roster)
     if ctx.get("cursor"):
         q = params.copy()
         q["after"] = ctx["cursor"]
@@ -422,7 +435,7 @@ def render_player_panel(request, ctx, params, mode):
     stats = params.copy()
     for key in ("panel", "actor", "after", "cast_kind", "from_ms", "to_ms", "player_back"):
         stats.pop(key, None)
-    ctx.update(players=list(roster.values()), player_view=mode, fight_id=fight["id"],
+    ctx.update(players=list(roster.values()),
                metric_label="玩家详情" if mode == "player" else "施法序列",
                cast_filter_fields=[(k, v) for k, values in params.lists() for v in values
                                    if k not in ("from_ms", "to_ms", "cast_kind", "after", "actor")]+[("actor", guid)],
@@ -437,9 +450,6 @@ def render_player_panel(request, ctx, params, mode):
         stats["metric"] = key
         query = original if "player_back" in params and key == original.get("metric", "damage") else stats
         ctx["metric_tabs"].append((label, "?" + query.urlencode(), False, key))
-    if guid:
-        profile, casts = ctx["player_tabs"]
-        ctx["profile_url"], ctx["casts_url"] = profile[1], casts[1]
     return render(request, "dashboard/combat_explorer.html", ctx)
 
 

@@ -11,7 +11,8 @@ from django.urls import reverse
 from botend.management.commands.combat_log_storage import transfer
 from botend.models import CombatLogCollection, CombatLogPolicy, CombatLogReview, WowItemSnapshot, WowSpellSnapshot
 from botend.models import JournalEncounter, JournalInstance, JournalRelease, JournalState, MythicDungeon, MythicDungeonDataVersion, MythicDungeonEnemy
-from botend.models import SeasonMeta, SpecDungeonRanking, SpecRaidRanking, WowTalentNodeMetadata, WowTalentVersion
+from botend.models import PlayerSpecTopPlayer, SeasonMeta, SpecDungeonRanking, SpecRaidRanking, WowTalentNodeMetadata, WowTalentVersion
+from botend.services import combat_log_actor
 from botend.services import combat_log_analysis as analysis
 from botend.services import combat_log_archive as archive
 from botend.services import combat_log_localization as localization
@@ -358,9 +359,10 @@ class CombatWorkbenchTests(TestCase):
                 + ',63,[(701,801,1),(702,802,1),(703,803,1)],(),[(300,613,(990),(3),(991,610))],[]\r\n').encode()
         cast = '9/2/2026 18:00:05.500+8  SPELL_CAST_SUCCESS,Player-1,"甲",0,0,Creature-1,"首领",0,0,409,"法术",4\r\n'.encode()
         other = cast.replace(b"Player-1", b"Player-2").replace("甲".encode(), "乙".encode())
-        teammate = b"9/2/2026 18:00:06.500+8  COMBATANT_INFO,Player-4,0,63,[(701,801,1)]\r\n"
+        healer = b"9/2/2026 18:00:05.500+8  COMBATANT_INFO,Player-2,0,105,[(701,801,1)]\r\n"
+        teammate = b"9/2/2026 18:00:06.500+8  COMBATANT_INFO,Player-4,0,73,[(701,801,1)]\r\n"
         outsider = rows[8].replace('Player-1,"甲"'.encode(), 'Player-3,"路过玩家"'.encode())
-        report = self.ingest(self.owner, 2, b"".join([*rows[:2], info, *rows[2:5], *([cast]*82), other,
+        report = self.ingest(self.owner, 2, b"".join([*rows[:2], info, *rows[2:5], *([cast]*82), healer, other,
                                                      *rows[5:8], teammate, rows[8], outsider, *rows[9:]]))
         with closing(sqlite3.connect(archive.index_path(report))) as db:
             self.assertEqual(db.execute("SELECT kind FROM fact JOIN actor ON actor.id=dst WHERE guid='Player-3'").fetchone(),
@@ -374,14 +376,46 @@ class CombatWorkbenchTests(TestCase):
         page = self.client.get(path, {"fight":1})
         self.assertNotContains(page, "角色与天赋")
         self.assertEqual([tab[0] for tab in page.context["player_tabs"]], ["玩家详情", "施法序列"])
-        detail = self.client.get(path, {"fight":1, "panel":"player", "source":"Player-1"})
+        self.assertNotIn("actor=", page.context["player_tabs"][0][1])
+        for season, score in ((1, 2400), (2, 2550)):
+            PlayerSpecTopPlayer.objects.create(season_id=season, region="tw", realm="测试服",
+                                               character_name="甲", class_name="Mage", spec_name="Fire", score=score)
+        profile = {"fight":1, "panel":"player", "actor":"Player-1"}
+        with patch.object(combat_log_actor, "inspect") as inspect:
+            roster_page = self.client.get(path, {"fight":1, "panel":"player", "source":"Player-1"})
+            inspect.assert_not_called()
+        self.assertContains(roster_page, "参战玩家列表（3 人）")
+        self.assertNotContains(roster_page, "本场实战")
+        tank, healer_row, damage = roster_page.context["player_roster"]
+        self.assertEqual([(p["guid"], p["role_label"]) for p in (tank, healer_row, damage)],
+                         [("Player-4", "坦克"), ("Player-2", "治疗"), ("Player-1", "输出")])
+        self.assertIsNone(healer_row["rio_score"])
+        self.assertEqual((damage["item_level"], damage["rio_score"], damage["deaths"]), (613, 2550, 1))
+        self.assertAlmostEqual(damage["dps"], 70 / 29)
+        self.assertAlmostEqual(damage["hps"], 75 / 29)
+        for text in ("613", "2,550", "2.4 / 2.6"):
+            self.assertContains(roster_page, text)
+        self.assertEqual(self.client.get(path, dict(profile, actor="Player-99")).status_code, 404)
+
+        fragment = self.client.get(path, profile, headers={"X-Combat-View": "player-detail"})
+        self.assertTemplateUsed(fragment, "dashboard/_combat_player_detail.html")
+        self.assertTemplateNotUsed(fragment, "dashboard/combat_explorer.html")
+        self.assertNotContains(fragment, "参战玩家列表")
+        for text in ("快照法杖", "快照天赋1", "本场实战"):
+            self.assertContains(fragment, text)
+
+        detail = self.client.get(path, profile)
+        self.assertContains(detail, "参战玩家列表（3 人）")
+        self.assertContains(detail, "本场实战")
         self.assertTemplateUsed(detail, "portal/spec_detail/_talent_tree.html")
         build, = detail.context["builds"]
         self.assertEqual([tree["tree_type"] for tree in build["render_model"]["trees"]], ["class", "hero", "spec"])
         self.assertEqual((dict(build["stats"])["智力"], build["item_level"], build["gear"][0]["name"]), (400,613,"快照法杖"))
         self.assertEqual(detail.context["player_metrics"]["damage"], 70)
-        detail = self.client.get(path, {"fight":1, "panel":"player", "target":"Player-2"})
+        detail = self.client.get(path, dict(profile, actor="Player-2"))
         self.assertEqual(detail.context["actor"]["guid"], "Player-2")
+        default_casts = self.client.get(path, {"fight":1, "panel":"casts"})
+        self.assertEqual(default_casts.context["actor"]["guid"], default_casts.context["players"][0]["guid"])
         params = dict(fight=1, panel="casts", actor="Player-1", cast_kind="SPELL_CAST_SUCCESS", from_ms=4000, to_ms=5000)
         casts = self.client.get(path, params)
         self.assertEqual({p["guid"] for p in casts.context["players"]}, {"Player-1", "Player-2", "Player-4"})
@@ -395,7 +429,6 @@ class CombatWorkbenchTests(TestCase):
         self.assertEqual(len(later.context["casts"]), 2)
         self.assertEqual({c["kind"] for c in later.context["casts"]}, {"SPELL_CAST_SUCCESS"})
         self.assertFalse(self.client.get(path, dict(params, to_ms=4400)).context["casts"])
-        profile = {"fight":1, "panel":"player", "actor":"Player-1"}
         original_nodes = visuals.TalentMetadataProvider.get_full_tree_nodes
 
         def incomplete_choice(provider, *args):
@@ -485,15 +518,18 @@ class CombatWorkbenchTests(TestCase):
 
         code = "C" * 16
         fight = dict(id=1, startTime=0, endTime=1000, kill=True, encounterID=1, name="测试首领", difficulty=16, fightPercentage=0)
-        actor = dict(id=1, type="Player", name="归档法师", subType="Mage")
+        actor = dict(id=1, type="Player", name="ArchiveMage-Test-Realm", subType="Mage")
         ability = dict(gameID=100, name="测试技能")
         raw = dict(code=code, title="归档报告", startTime=1730000000000, zone={"id":55},
                    fights=[fight], masterData=dict(actors=[actor], abilities=[ability]))
-        snapshots = [dict(type="combatantinfo", fight=1, timestamp=0, sourceID=1, specID=63,
+        snapshots = [dict(type="combatantinfo", fight=1, timestamp=0, sourceID=1, specID=63, itemLevel=617,
                           gear=[dict(id=301, itemLevel=613)], talentTree=[dict(id=801, rank=2, spellID=100)]),
                      dict(type="cast", fight=1, timestamp=200, sourceID=1, abilityGameID=100)]
         guid = f"Player-WCL-{code}-1"
         WowItemSnapshot.objects.create(item_id=301, name_zh="归档装备")
+        for realm, score in (("Test Realm", 2600), ("another-realm", 3000)):
+            PlayerSpecTopPlayer.objects.create(season_id=1, region="tw", realm=realm,
+                                               character_name="archivemage", class_name="Mage", spec_name="Fire", score=score)
         with patch.object(combat_wcl_index, "read", side_effect=[raw, {"events":{"data":snapshots, "nextPageTimestamp":None}}]):
             landing = self.client.get(reverse("combat_wcl_single", args=[code, 1]), follow=True)
         self.assertEqual(landing.status_code, 200)
@@ -502,6 +538,8 @@ class CombatWorkbenchTests(TestCase):
         self.assertContains(page, "本场实战")
         self.assertContains(page, "归档装备")
         self.assertEqual(page.context["builds"][0]["gear"][0]["itemLevel"], 613)
+        player, = page.context["player_roster"]
+        self.assertEqual((player["item_level"], player["rio_score"]), (617, 2600))
         self.assertEqual(page.context["actor"]["guid"], guid)
         self.assertEqual(page.context["builds"][0]["items"][0]["rank"], 2)
 
@@ -2116,7 +2154,7 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 expect(notice).to_be_visible()
                 player_failure = None
                 notice.get_by_role("button", name="重试").click()
-                expect(page.get_by_role("heading", name="本场实战")).to_be_visible()
+                expect(page.get_by_role("heading", name="参战玩家列表（1 人）")).to_be_visible()
                 expect(player).to_have_attribute("aria-current", "true")
                 expect(notice).to_be_hidden()
                 expect(explorer).not_to_have_attribute("aria-busy", "true")
@@ -2127,7 +2165,7 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 expect(notice).to_be_visible()
                 with page.expect_request(lambda request: request.is_navigation_request() and "panel=player" in request.url):
                     notice.get_by_role("button", name="重试").click()
-                expect(page.get_by_role("heading", name="本场实战")).to_be_visible()
+                expect(page.get_by_role("heading", name="参战玩家列表（1 人）")).to_be_visible()
                 expect(notice).to_be_hidden()
             finally:
                 browser.close()
@@ -2165,20 +2203,27 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 page.on("request", lambda req: loads.append(req.url) if req.resource_type == "fetch"
                         and path in req.url and "X-Combat-View".lower() not in req.headers else None)
                 rail.get_by_role("link", name="玩家详情").click()
+                roster = page.get_by_role("region", name="参战玩家列表（2 人）")
+                expect(roster).to_be_visible()
+                expect(page.get_by_role("heading", name="本场实战")).to_have_count(0)
+                first = roster.get_by_role("link", name="查看详情 · 甲")
+                second = roster.get_by_role("link", name="查看详情 · 乙")
+                with page.expect_request(lambda req: req.headers.get("x-combat-view") == "player-detail"):
+                    first.click()
                 expect(page.get_by_role("heading", name="本场实战")).to_be_visible()
                 stage = page.locator(".talent-stage-scale-wrapper")
                 expect(stage.locator(".talent-panel")).to_have_count(3)
                 page.wait_for_function("parseFloat(document.querySelector('.talent-stage-scale-wrapper')?.style.height) > 0")
-                roster = page.get_by_role("navigation", name="参战玩家")
-                expect(roster.get_by_role("link", name="甲")).to_have_attribute("aria-current", "true")
-                roster.get_by_role("link", name="乙").click()
-                expect(roster.get_by_role("link", name="乙")).to_have_attribute("aria-current", "true")
+                expect(first).to_have_attribute("aria-current", "true")
+                roster.get_by_role("cell", name="乙", exact=True).click()
+                expect(second).to_have_attribute("aria-current", "true")
+                self.assertIn("actor=Player-2", page.url)
                 rail.get_by_role("link", name="施法序列").click()
                 expect(page.get_by_role("heading", name="施法序列", exact=True)).to_be_visible()
                 captured = len(loads)
                 page.go_back()
                 expect(page.get_by_role("heading", name="本场实战")).to_be_visible()
-                expect(roster.get_by_role("link", name="乙")).to_have_attribute("aria-current", "true")
+                expect(second).to_have_attribute("aria-current", "true")
                 page.go_forward()
                 expect(page.get_by_role("heading", name="施法序列", exact=True)).to_be_visible()
                 self.assertEqual(len(loads), captured)

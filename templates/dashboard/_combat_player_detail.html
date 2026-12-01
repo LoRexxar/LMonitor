@@ -1,0 +1,38 @@
+{% if actor %}
+<section class="player-card player-heading" data-player-detail>
+<div><h2>{% include 'dashboard/combat_entity_icon.html' with icon=actor.icon label=actor.icon_label only %}{{ actor.name }}{% if player_view == 'casts' %} · 施法序列{% endif %}</h2>{% if actor.icon_label %}<p>{{ actor.icon_label }}</p>{% endif %}</div>
+<nav class="player-actions" aria-label="角色操作">
+{% if player_view == 'player' %}<a href="{{ casts_url }}" data-player-casts>查看施法序列</a>{% elif player_view == 'casts' %}<a href="{{ profile_url }}">查看玩家详情</a>{% endif %}
+<a href="{% url 'combat_workspace' %}?log={{ report.pk }}&amp;mode=players&amp;pairing=same&amp;run={{ report.pk }}.{{ fight_id }}&amp;left={{ actor.guid|urlencode }}">角色对比</a>
+</nav></section>
+{% endif %}
+{% if player_view != 'casts' %}
+<section class="player-card" aria-labelledby="player-metrics"><h2 id="player-metrics">本场实战</h2>
+<dl class="player-metrics">
+<div><dt>总伤害 <small>DPS {{ player_metrics.dps|floatformat:"-1g"|default:"—" }}</small></dt><dd>{{ player_metrics.damage|floatformat:"0g" }}</dd></div>
+<div><dt>有效治疗 <small>HPS {{ player_metrics.hps|floatformat:"-1g"|default:"—" }}</small></dt><dd>{{ player_metrics.heal|floatformat:"0g" }}</dd></div>
+<div><dt>总承伤 <small>DTPS {{ player_metrics.dtps|floatformat:"-1g"|default:"—" }}</small></dt><dd>{{ player_metrics.taken|floatformat:"0g" }}</dd></div>
+<div><dt>过量治疗</dt><dd>{% if player_metrics.overheal_pct != None %}{{ player_metrics.overheal_pct|floatformat:"-1" }}%{% else %}—{% endif %}</dd></div>
+<div><dt>死亡</dt><dd>{{ player_metrics.deaths }}</dd></div><div><dt>打断</dt><dd>{{ player_metrics.interrupts }}</dd></div><div><dt>驱散</dt><dd>{{ player_metrics.dispels }}</dd></div>
+</dl>{% if player_metrics.unknown %}<p>共有 {{ player_metrics.unknown }} 条伤害或治疗事件数值未知，合计为已知值。</p>{% endif %}</section>
+<section class="player-card combat-talents" id="talents"><h2>属性、装备与天赋快照</h2>
+{% for build in builds %}<details class="player-build"{% if forloop.first %} open{% endif %}>
+<summary>{{ build.icon_label|default:actor.name }} · 日志第 {{ build.line }} 行{% if build.item_level %} · {% if build.estimated_item_level %}已记录装备平均{% else %}平均{% endif %}装等 {{ build.item_level|floatformat:"-1" }}{% endif %}</summary>
+{% if build.stats %}<dl class="player-metrics">{% for name,value in build.stats %}<div><dt>{{ name }}</dt><dd>{{ value|floatformat:"-2g" }}</dd></div>{% endfor %}</dl>{% endif %}
+{% if build.gear %}<div class="scroll"><table><thead><tr><th>部位</th><th>装备</th><th>装等</th><th>附魔</th><th>宝石</th></tr></thead><tbody>
+{% for item in build.gear %}<tr><td>{{ item.slot_name }}</td><td>{% include 'dashboard/combat_entity_icon.html' with icon=item.icon only %}{{ item.name }} <small>#{{ item.id }}</small></td><td>{{ item.itemLevel|default:"—" }}</td><td>{{ item.enchant_names|join:"、"|default:"—" }}</td><td>{{ item.gem_names|join:"、"|default:"—" }}</td></tr>{% endfor %}
+</tbody></table></div>{% elif not build.stats %}<p>这条快照缺少可识别的属性与装备。</p>{% endif %}
+<h3>本场天赋</h3>
+{% if build.render_model %}{% include 'portal/spec_detail/_talent_tree.html' with render_model=build.render_model only %}{% elif build.items %}
+<p>缺少与该快照匹配的完整天赋树资料，以下为日志中记录的选择。</p>
+<ul>{% for t in build.items %}<li>{% include 'dashboard/combat_entity_icon.html' with spell=t.icon_id icon=t.icon only %}<span>{{ t.name }}</span><small>{{ t.rank }} 点</small></li>{% endfor %}</ul>
+{% else %}<p>这条快照没有记录已选天赋。</p>{% endif %}
+</details>{% empty %}{% if not report.summary.talent_revision and report.owner_id == user.pk %}<p>这份日志使用旧索引，可从已上传的归档中补读天赋。</p><form method="post" action="{% url 'combat_rebuild' report.pk %}">{% csrf_token %}<button>补建天赋索引</button></form>{% else %}<p>这场战斗没有该角色的快照。</p>{% endif %}{% endfor %}</section>
+<details class="player-card"><summary>Buff 与 Debuff 覆盖率</summary><p>统计区间为开战后 {{ aura_start|floatformat:"-3" }} 至 {{ aura_end|floatformat:"-3" }} 秒。</p>
+<div class="table-wrap"><table><thead><tr><th>名称</th><th>类型</th><th>覆盖秒数</th><th>区间秒数</th><th>覆盖率</th><th>首条依据</th></tr></thead><tbody>
+{% for a in auras %}<tr><td>{% include 'dashboard/combat_entity_icon.html' with spell=a.spell icon=a.icon only %}{{ a.name }}</td><td>{% if a.category == 'BUFF' %}Buff{% else %}Debuff{% endif %}</td>
+<td>{{ a.seconds|floatformat:"-3" }}</td><td>{{ a.window_seconds|floatformat:"-3" }}</td><td>{{ a.percent|floatformat:"-2" }}%</td><td><a href="{% url 'combat_evidence' report.pk a.first %}">#{{ a.first }}</a></td></tr>
+{% empty %}<tr><td colspan="6">{% if report.summary.state_revision %}此区间没有观测到生效的 Buff 或 Debuff。{% else %}此日志缺少状态索引，无法计算覆盖率。{% endif %}</td></tr>{% endfor %}</tbody></table></div></details>
+<details class="player-card"><summary>位置、血量与资源采样</summary>{% if health.samples %}<p>记录 {{ health.samples }} 次血量采样，最低 {{ health.lowest_percent|floatformat:"-2" }}%。</p>{% endif %}{% for map,pts in maps.items %}<h3>地图 {{ map }}</h3><svg viewBox="0 0 380 165" width="380" style="max-width:100%" role="img" aria-label="按实际坐标等比绘制的玩家采样点">{% for p in pts %}<a href="{% url 'combat_evidence' report.pk p.line %}"><circle cx="{{ p.cx|stringformat:'f' }}" cy="{{ p.cy|stringformat:'f' }}" r="2.6" fill="var(--plot)"><title>{{ p.sec }} 秒 · 血量 {{ p.hp }}/{{ p.maximum }}</title></circle></a>{% endfor %}</svg>
+<details><summary>查看 {{ pts|length }} 个实际采样点</summary><div class="table-wrap"><table><thead><tr><th>秒</th><th>坐标</th><th>血量</th><th>资源类型／当前／上限</th><th>依据</th></tr></thead><tbody>{% for p in pts %}<tr><td>{{ p.sec }}</td><td>{{ p.x }}, {{ p.y }}</td><td>{{ p.hp }}/{{ p.maximum }}</td><td>{{ p.power_type }} · {{ p.power }}/{{ p.power_max }}</td><td><a href="{% url 'combat_evidence' report.pk p.line %}">#{{ p.line }}</a></td></tr>{% endfor %}</tbody></table></div></details>{% empty %}<p>本场没有可确认归属的高级位置采样。</p>{% endfor %}</details>
+{% endif %}

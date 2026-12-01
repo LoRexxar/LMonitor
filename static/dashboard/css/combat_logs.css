@@ -1,4 +1,4 @@
-@scope (.combat-shell) {
+@scope (.combat-shell) to (#explorer) {
 .wrap { width: var(--content-width); margin-inline: auto; }
 a { color: var(--link); text-underline-offset: 3px; text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -214,4 +214,12 @@ progress { width: 100%; accent-color: var(--action-fill); margin-top: 14px; }
     .skill-tools label:first-child, .skill-tools output { grid-column: 1 / -1; }
     .time-reading { display: grid; gap: 7px; }
 }
+}
+
+@scope (#explorer) {
+    .player-roster tbody tr { cursor: pointer; }
+    .player-roster tr:has([aria-current]) td { background: var(--action-tint); }
+    .player-roster a[data-player-open] { font-weight: 620; }
+    #player-detail-slot { scroll-margin-top: calc(var(--combat-header-height, 4rem) + 16px); }
+    .player-detail-status { color: var(--secondary); }
 }

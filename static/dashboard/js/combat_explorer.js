@@ -128,7 +128,7 @@
         for (const field of ['log', 'sample', 'duel']) query.delete(field);
         try { if (query.size) sessionStorage.setItem(key, '?' + query); } catch { /* 存储不可用时仍可直接分享网址。 */ }
     }
-    const cacheName = 'combat:explorer:v2';
+    const cacheName = 'combat:explorer:v3';
     const capacity = 1250000, countLimit = 12;
     const identity = node => node?.dataset.resumeKey;
     const currentView = () => document.getElementById('explorer');
@@ -164,7 +164,7 @@
     }
     rememberFragment(location.href, currentView(), document.getElementById('combat-navigation'), document.title);
     rememberView();
-    let pending, pendingUrl, failedTarget;
+    let pending, pendingUrl, pendingDetail, failedTarget;
     const notice = document.querySelector('.query-notice');
     function hideNotice() {
         notice.hidden = true;
@@ -175,6 +175,7 @@
         notice.hidden = false;
     }
     async function navigate(url, push, trigger, retry = false) {
+        pendingDetail?.abort();
         const recovering = !notice.hidden;
         hideNotice();
         const href = new URL(url, location.href);
@@ -270,6 +271,56 @@
             }
         }
     }
+    async function loadPlayerDetail(link) {
+        pending?.abort();
+        pendingDetail?.abort();
+        hideNotice();
+        const request = new AbortController();
+        pendingDetail = request;
+        const slot = document.getElementById('player-detail-slot');
+        const status = document.createElement('p');
+        status.className = 'player-card player-detail-status';
+        status.setAttribute('role', 'status');
+        status.textContent = '正在加载玩家详情…';
+        slot.prepend(status);
+        slot.setAttribute('aria-busy', 'true');
+        try {
+            const response = await fetch(link.href, {
+                headers: {'X-Combat-View': 'player-detail'},
+                signal: request.signal,
+            });
+            if (!response.ok || response.redirected) throw new Error('无法加载玩家详情');
+            const detail = window.publishedImageFragment(await response.text());
+            if (request.signal.aborted) return;
+            if (!detail.querySelector('[data-player-detail]')) throw new Error('缺少玩家详情片段');
+
+            const view = currentView();
+            view.querySelector('[data-cast-tab]').href = detail.querySelector('[data-player-casts]').href;
+            const replay = view.querySelector('[data-player-replay]');
+            const replayUrl = new URL(replay.href);
+            const selectedUrl = new URL(link.href);
+            replayUrl.searchParams.set('back', selectedUrl.search.slice(1));
+            replay.href = replayUrl;
+            slot.replaceChildren(detail);
+            slot.removeAttribute('aria-busy');
+            view.querySelector('[data-player-open][aria-current]')?.removeAttribute('aria-current');
+            link.setAttribute('aria-current', 'true');
+            history.replaceState(history.state, '', selectedUrl);
+            enhance();
+            rememberFragment(location.href, view, document.getElementById('combat-navigation'), document.title);
+            rememberView();
+            slot.focus({preventScroll:true});
+            slot.scrollIntoView({behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+        } catch {
+            if (!request.signal.aborted) location.assign(link.href);
+        } finally {
+            status.remove();
+            if (pendingDetail === request) {
+                pendingDetail = undefined;
+                slot.removeAttribute('aria-busy');
+            }
+        }
+    }
     document.addEventListener('click', event => {
         if (event.target.closest('.query-notice [data-dismiss]')) {
             hideNotice();
@@ -279,7 +330,7 @@
             navigate(failedTarget, true, undefined, true);
             return;
         }
-        const link = event.target.closest('a');
+        const link = event.target.closest('a') || event.target.closest('.player-roster tr')?.querySelector('[data-player-open]');
         if (!link) return;
         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
             hideNotice();
@@ -295,7 +346,8 @@
             return;
         }
         event.preventDefault();
-        navigate(link.href, true, link);
+        if (link.hasAttribute('data-player-open')) loadPlayerDetail(link);
+        else navigate(link.href, true, link);
     });
     document.addEventListener('submit', event => {
         const form = event.target;

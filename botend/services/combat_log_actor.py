@@ -1,12 +1,93 @@
 """角色施法时间线、光环已观测区间与地图分层的位置采样。"""
 
+import json
 from collections import defaultdict
 
+from django.db.models import Max
+from django.db.models.functions import Lower
+
+from botend.constants.wow import SPEC_ROLE
+from botend.models import PlayerSpecTopPlayer
 from botend.services import combat_log_visuals as visuals
 from botend.services.combat_log_analysis import aura_coverage
-from botend.services.combat_log_facts import DAMAGE, HEAL
+from botend.services.combat_log_facts import DAMAGE, GEAR_SLOTS, HEAL
 from botend.services.combat_log_index import event_label
 from botend.services.combat_log_visuals import CAST_KINDS
+
+
+def roster_summary(report, fight, roster):
+    """汇总当前场次的参战玩家，仅查询本地索引和站内评分。"""
+    if not roster:
+        return []
+    axis = "keystone" if fight["kind"] == "钥匙" else "boss"
+    bounds = (fight["start_line"], fight["end_line"])
+    markers = ",".join("?" for _ in roster)
+    damage_kinds, heal_kinds = sorted(DAMAGE), sorted(HEAL)
+    damage_markers = ",".join("?" for _ in damage_kinds)
+    heal_markers = ",".join("?" for _ in heal_kinds)
+    gear_slots = dict(enumerate(GEAR_SLOTS))
+    profiles, specs = {}, {}
+
+    with visuals.player_database(report) as db:
+        end = fight["end_ms"]
+        if end is None:
+            end = db.execute("SELECT MAX(ms) FROM fact WHERE line BETWEEN ? AND ?", bounds).fetchone()[0]
+        duration = (end if end is not None else fight["start_ms"]) - fight["start_ms"]
+        totals = {guid: (damage, heal, deaths) for guid, damage, heal, deaths in db.execute(f"""
+            SELECT a.guid,
+                   SUM(CASE WHEN f.kind IN ({damage_markers}) THEN f.amount ELSE 0 END),
+                   SUM(CASE WHEN f.kind IN ({heal_markers}) THEN f.amount ELSE 0 END),
+                   SUM(f.kind='UNIT_DIED')
+            FROM fact f JOIN actor a ON a.id=CASE WHEN f.kind='UNIT_DIED' THEN f.dst ELSE f.credited END
+            WHERE f.{axis}=? AND f.line BETWEEN ? AND ? AND a.guid IN ({markers})
+            GROUP BY a.guid
+        """, (*damage_kinds, *heal_kinds, fight["id"], *bounds, *roster))}
+        if visuals.has_index_table(db, "combatant_profile"):
+            for guid, spec, payload in db.execute(f"""
+                SELECT b.guid,b.spec,p.payload FROM combatant_build b
+                LEFT JOIN combatant_profile p USING (session,guid,line)
+                WHERE b.session=? AND b.line BETWEEN ? AND ? AND b.guid IN ({markers})
+                ORDER BY b.line DESC
+            """, (fight["session"], *bounds, *roster)):
+                if spec in visuals.SPECS:
+                    specs.setdefault(guid, spec)
+                if payload and guid not in profiles:
+                    profile = json.loads(payload)
+                    level = profile.get("item_level")
+                    if not level:
+                        levels = [item["itemLevel"] for item in profile.get("gear", ()) if item.get("itemLevel")
+                                  and gear_slots.get(item["slot"], item["slot"]) not in ("shirt", "tabard")]
+                        level = round(sum(levels) / len(levels), 1) if levels else None
+                    if level is not None:
+                        profiles[guid] = level
+
+    names = {guid: player["name"].partition("-") for guid, player in roster.items()}
+    scores = PlayerSpecTopPlayer.objects.annotate(name=Lower("character_name")).filter(
+        name__in={parts[0].lower() for parts in names.values()}, score__isnull=False,
+    ).values("name", "realm").annotate(best=Max("score"))
+    by_realm, by_name = {}, {}
+    for row in scores:
+        name, realm, score = row["name"], row["realm"].casefold().replace(" ", "-"), row["best"]
+        by_realm[name, realm] = max(by_realm.get((name, realm), score), score)
+        by_name[name] = max(by_name.get(name, score), score)
+
+    roles = {"tank": "坦克", "healer": "治疗", "dps": "输出"}
+    order = {role: rank for rank, role in enumerate(roles)}
+    players = []
+    for guid, player in roster.items():
+        spec_id = specs.get(guid) or min(player["specs"], default=0)
+        spec = visuals.SPECS.get(spec_id, {})
+        role = spec.get("role") or SPEC_ROLE.get((spec.get("class_name"), spec.get("spec_name")))
+        name, _, realm = names[guid]
+        name = name.lower()
+        score = by_realm.get((name, realm.casefold().replace(" ", "-"))) if realm else by_name.get(name)
+        damage, heal, deaths = totals.get(guid, (0, 0, 0))
+        players.append(dict(player, **visuals.identity([spec_id], player.get("class_name")),
+            role=role, role_label=roles.get(role), item_level=profiles.get(guid), rio_score=score,
+            dps=(damage or 0) * 1000 / duration if duration > 0 else None,
+            hps=(heal or 0) * 1000 / duration if duration > 0 else None, deaths=deaths))
+    return sorted(players, key=lambda p: (order.get(p["role"], len(order)),
+                                          -(p["hps" if p["role"] == "healer" else "dps"] or 0)))
 
 
 def performance(db, fight, actor, duration):
