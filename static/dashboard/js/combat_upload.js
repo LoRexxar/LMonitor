@@ -162,6 +162,15 @@
             status.textContent = '正在等待当前请求结束并保存续传进度。';
         }
     };
+    async function compressPart(part) {
+        if (typeof CompressionStream !== 'function') return part;
+        try {
+            const packed = await new Response(part.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+            return packed.size < part.size ? packed : part;
+        } catch {
+            return part;
+        }
+    }
     async function api(url,method='GET',body,headers={}) {
         let r;
         try { r=await fetch(url,{method,body,headers:{'X-CSRFToken':token,...headers}}); }
@@ -204,7 +213,12 @@
                 if (expected && crypto.subtle) {
                     const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',await part.arrayBuffer()));
                     if (Array.from(bytes,v=>v.toString(16).padStart(2,'0')).join('')!==expected) throw Error('已接收的分片与此文件不符。');
-                } else await api(url+'parts/'+n+'/','PUT',part);
+                } else {
+                    const packed = await compressPart(part);
+                    if (pauseRequested) return;
+                    const headers = packed === part ? {} : {'X-Combat-Part-Encoding':'gzip'};
+                    await api(url+'parts/'+n+'/','PUT',packed,headers);
+                }
                 bar.value=100*(offset+part.size)/payload.size;
             }
             if (pauseRequested) return;

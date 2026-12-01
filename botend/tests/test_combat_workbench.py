@@ -9,7 +9,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from botend.management.commands.combat_log_storage import transfer
-from botend.models import CombatLogCollection, CombatLogReview, WowItemSnapshot, WowSpellSnapshot
+from botend.models import CombatLogCollection, CombatLogPolicy, CombatLogReview, WowItemSnapshot, WowSpellSnapshot
 from botend.models import JournalEncounter, JournalInstance, JournalRelease, JournalState, MythicDungeon, MythicDungeonDataVersion, MythicDungeonEnemy
 from botend.models import SeasonMeta, SpecDungeonRanking, SpecRaidRanking, WowTalentNodeMetadata, WowTalentVersion
 from botend.services import combat_log_analysis as analysis
@@ -117,6 +117,39 @@ class CombatWorkbenchTests(TestCase):
         r.refresh_from_db()
         self.assertEqual(r.state, "ready", r.message)
         return r
+
+    def test_new_index_uses_partial_indexes_for_boss_events_and_deaths(self):
+        with analysis.database(self.report) as db:
+            self.assertEqual(db.execute("PRAGMA page_size").fetchone()[0], 8192)
+            for table, expected in (
+                ("event", {"death_lines"}),
+                ("fact", {"fact_boss_time", "fact_key_time", "fact_wave"}),
+                ("opportunity", {"opportunity_boss", "opportunity_key"}),
+            ):
+                indexes = db.execute(f"PRAGMA index_list({table})").fetchall()
+                self.assertTrue(expected <= {row["name"] for row in indexes if row["partial"]})
+            self.assertNotIn("fact_skill_line", {row["name"] for row in db.execute("PRAGMA index_list(fact)")})
+            self.assertTrue(db.execute("SELECT 1 FROM sqlite_stat1 WHERE idx='fact_boss_time'").fetchone())
+
+            boss_plan = db.execute(
+                "EXPLAIN QUERY PLAN SELECT line FROM fact WHERE boss=? AND kind=? AND ms BETWEEN ? AND ?",
+                (2, "SPELL_CAST_START", 0, 10**15),
+            ).fetchall()
+            death_plan = db.execute(
+                "EXPLAIN QUERY PLAN SELECT line FROM event WHERE kind='UNIT_DIED' AND line BETWEEN ? AND ?",
+                (4, 15),
+            ).fetchall()
+            self.assertIn("fact_boss_time", boss_plan[0]["detail"])
+            self.assertIn("death_lines", death_plan[0]["detail"])
+
+    def test_detail_groups_repeated_session_versions(self):
+        different = fixture(4).replace(b"PROJECT_ID,1", b"PROJECT_ID,2")
+        report = self.ingest(self.owner, 2, fixture(1) + fixture(2) + fixture(3) + different)
+        url = reverse("combat_report", args=[report.pk])
+        response = self.client.get(url)
+        self.assertContains(response, "12.1.0 · 格式 22 · 高级日志已开启 · ×3", count=1)
+        self.assertContains(response, "12.1.0 · 格式 22 · 高级日志已开启 · 已跳过非正式服会话", count=1)
+        self.assertEqual(len(report.summary["sessions"]), 4)
 
     def test_superuser_can_read_unshared_logs_and_collections(self):
         admin = get_user_model().objects.create_superuser(username="管理员")
@@ -1494,6 +1527,7 @@ class CombatWorkbenchTests(TestCase):
         self.assertEqual(combined.wsgi_request.GET.getlist("part"), ["2", "4"])
 
     def test_players_best_manual_fallback_and_access(self):
+        CombatLogPolicy.objects.create(scope=str(self.owner.pk), max_reports=5)
         better = self.ingest(
             self.owner, 2, fixture(2).replace(b",20,30,-1", b",200,300,-1")
         )

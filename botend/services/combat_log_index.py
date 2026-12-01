@@ -387,6 +387,7 @@ class ActivityIndex:
 def build_index(path, chunks, *, segment_starts=(), headers_first=False):
     db = sqlite3.connect(path)
     try:
+        db.execute("PRAGMA page_size = 8192")
         db.executescript(SCHEMA)
         fights = ActivityIndex(db)
         writer = facts.FactWriter(db)
@@ -556,7 +557,7 @@ def build_index(path, chunks, *, segment_starts=(), headers_first=False):
         writer.finish_wave()
         fights.publish_normal_spans()
         db.executescript(facts.INDEXES + combat_replay_state.INDEXES)
-        db.execute("CREATE INDEX death_lines ON event(kind,line)")
+        db.execute("CREATE INDEX death_lines ON event(kind,line) WHERE kind='UNIT_DIED'")
         db.execute("CREATE INDEX player_time ON event(dst,ms,line)")
         db.row_factory = sqlite3.Row
         activity_index = [
@@ -601,6 +602,7 @@ def build_index(path, chunks, *, segment_starts=(), headers_first=False):
                 if len(roster) >= 2
                 else ""
             )
+        db.execute("ANALYZE")
         db.commit()
         return {
             "lines": last_line,

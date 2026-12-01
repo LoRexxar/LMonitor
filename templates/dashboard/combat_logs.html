@@ -20,7 +20,7 @@
 <p id="notice" role="status" aria-live="polite"></p>
 {% if report.published or report.state == 'ready' %}
 <details><summary>归档与解析信息</summary><p>原文件 {{ report.summary.lines }} 行 · 玩家相关索引 {{ report.summary.events }} 条 · 异常行 {{ report.summary.bad }} 条 · 孤立钥匙结束标记 {{ report.summary.orphan_keys }} 条</p>
-{% for session in report.summary.sessions %}<div>{{ session.build }} · 格式 {{ session.format }} · {% if session.advanced %}高级日志已开启{% else %}高级日志关闭{% endif %}{% if not session.retail %} · 已跳过非正式服会话{% endif %}</div>{% endfor %}
+{% for session in session_versions %}<div>{{ session.build }} · 格式 {{ session.format }} · {% if session.advanced %}高级日志已开启{% else %}高级日志关闭{% endif %}{% if not session.retail %} · 已跳过非正式服会话{% endif %}{% if session.count > 1 %} · ×{{ session.count }}{% endif %}</div>{% endfor %}
 <p class="raw">SHA-256　{{ report.digest }}</p>原文存储：{% if report.storage_tier == 'cold' %}冷卷{% else %}热卷{% endif %}。索引版本 {{ report.summary.index_version }}。
 {% if report.owner_id == user.pk %}<a href="{% url 'combat_download' report.pk %}">下载归档原文</a>{% endif %}</details>
 {% if report.published and report.owner_id == user.pk %}{% if not report.summary.boundary_revision or legacy_partial_key or report.state == 'failed' %}

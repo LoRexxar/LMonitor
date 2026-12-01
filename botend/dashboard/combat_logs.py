@@ -2,12 +2,15 @@
 
 import json
 import uuid
+import zlib
+from collections import Counter
 from urllib.parse import urlencode, urlsplit
 from functools import wraps
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth import get_user_model
+from botend.common.api import parse_text
 from botend.dashboard.permissions import dashboard_permission_required
 from django.db import transaction
 from django.db.models import Count, Q
@@ -279,6 +282,14 @@ def detail(request, pk):
         "stalled": report.updated_at < timezone.now() - archive.LEASE,
     }
     if report.published or report.state == "ready":
+        sessions = Counter(
+            (session.get("build"), session.get("format"), session.get("advanced"), session.get("retail"))
+            for session in report.summary.get("sessions", [])
+        )
+        context["session_versions"] = [
+            {"build": build, "format": format_number, "advanced": advanced, "retail": retail, "count": count}
+            for (build, format_number, advanced, retail), count in sessions.items()
+        ]
         fight_id = request.GET.get("fight")
         death = request.GET.get("death")
         if not fight_id and not death and report.summary.get("index_version", 0) >= 3:
@@ -331,6 +342,19 @@ def upload_part(request, pk, number):
     data = request.read(archive.PART_SIZE + 1)
     if len(data) > archive.PART_SIZE:
         raise ValueError("分片超出大小限制。")
+    if any(
+        parse_text(request.headers.get(header)).lower() == "gzip"
+        for header in ("X-Combat-Part-Encoding", "Content-Encoding")
+    ):
+        decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        try:
+            data = decoder.decompress(data, archive.PART_SIZE + 1)
+        except zlib.error as exc:
+            raise ValueError("gzip 分片格式无效。") from exc
+        if len(data) > archive.PART_SIZE or decoder.unconsumed_tail:
+            raise ValueError("解压后的分片超出大小限制。")
+        if not decoder.eof or decoder.unused_data:
+            raise ValueError("gzip 分片格式无效。")
     archive.put_part(request.user, pk, number, data)
     return JsonResponse({"ok": True})
 

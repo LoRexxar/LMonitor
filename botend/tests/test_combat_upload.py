@@ -1,4 +1,6 @@
 """独立上传页、浏览器本地分割和归档生命周期验收。"""
+import gzip
+import hashlib
 import uuid
 import os
 import time
@@ -29,6 +31,52 @@ class RetentionTests(TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(self.settings(COMBAT_LOG_ROOT=self.root/"hot", COMBAT_LOG_COLD_ROOT=self.root/"cold"))
         self.client.force_login(self.admin)
+
+    def test_default_policy_recycles_oldest_at_three_reports(self):
+        policy = archive.policy_for(self.owner)
+        self.assertEqual((policy.max_reports, policy.retention_days, policy.recycle_oldest), (3, 7, True))
+        reports = [archive.create(self.owner, f"第{i}份.txt", 100) for i in range(3)]
+        for report in reports:
+            self.assertTrue(timedelta(days=6) < report.expires_at - timezone.now() <= timedelta(days=7))
+        CombatLogReport.objects.filter(owner=self.owner).update(state="ready")
+
+        replacement = archive.create(self.owner, "替换.txt", 100)
+        self.assertEqual(list(replacement.replacements.values_list("pk", flat=True)), [reports[0].pk])
+
+    def test_gzip_part_preserves_original_bytes_and_digest(self):
+        self.client.force_login(self.owner)
+        raw = b"log line\n" * 100
+        report = archive.create(self.owner, "分片.txt", len(raw))
+        url = reverse("combat_part", args=[report.pk, 0])
+        for body, headers in (
+            (gzip.compress(raw), {"X-Combat-Part-Encoding": "gzip"}),
+            (gzip.compress(raw), {"Content-Encoding": "gzip"}),
+            (raw, {}),
+        ):
+            with self.subTest(headers=headers):
+                response = self.client.put(url, body, content_type="application/octet-stream", headers=headers)
+                self.assertEqual(response.status_code, 200, response.content)
+
+        manifest = self.client.get(reverse("combat_manifest", args=[report.pk])).json()
+        digest = hashlib.sha256(raw).hexdigest()
+        self.assertEqual(manifest["parts"], {"0": digest})
+        self.assertEqual(gzip.decompress((archive.directory(report) / (digest + ".gz")).read_bytes()), raw)
+
+    def test_invalid_gzip_part_does_not_write_a_part(self):
+        self.client.force_login(self.owner)
+        raw = b"x" * archive.PART_SIZE
+        report = archive.create(self.owner, "无效分片.txt", len(raw))
+        url = reverse("combat_part", args=[report.pk, 0])
+        for body, message in (
+            (gzip.compress(raw + b"x"), "解压后的分片超出大小限制。"),
+            (gzip.compress(raw)[:-1], "gzip 分片格式无效。"),
+            (b"invalid gzip", "gzip 分片格式无效。"),
+        ):
+            with self.subTest(message=message, size=len(body)):
+                response = self.client.put(url, body, content_type="application/octet-stream",
+                                           headers={"X-Combat-Part-Encoding": "gzip"})
+                self.assertEqual((response.status_code, response.json()), (400, {"message": message}))
+        self.assertFalse(report.parts.exists())
 
     def test_policy_admission_publication_and_cleanup(self):
         url = reverse("dashboard") + "?section=combat-upload-policy"
@@ -78,7 +126,7 @@ class RetentionTests(TestCase):
         self.assertFalse(CombatLogPurge.objects.exists())
 
     def test_reject_full_and_inherit(self):
-        CombatLogPolicy.objects.create(scope="default",max_reports=1)
+        CombatLogPolicy.objects.create(scope="default", max_reports=1, recycle_oldest=False)
         first = archive.create(self.owner,"第一.txt",512)
         with self.assertRaises(ValueError):
             archive.create(self.owner,"第二.txt",512)
@@ -146,6 +194,7 @@ class RetentionTests(TestCase):
                 response = self.client.get(url)
                 self.assertContains(response, self.admin.username)
             return len(queries)
+        CombatLogPolicy.objects.create(scope=str(self.admin.pk), max_reports=5)
         archive.create(self.admin, "第一份.txt", 100)
         CombatLogCollection.objects.create(owner=self.admin, title="第一册")
         baseline = render_count()
@@ -253,7 +302,7 @@ class RetentionTests(TestCase):
         CombatLogReport.objects.filter(pk=current.pk).update(state="paused", reserved_bytes=200)
         response = self.client.get(url)
         self.assertEqual((response.context["slots"], response.context["remaining"], response.context["reserved"]),
-                         (1, 9, 1000))
+                         (1, 2, 1000))
         self.assertContains(response, "待替换回收")
         self.assertContains(response, "暂停上传")
         self.assertNotContains(response, "别人的日志")

@@ -4430,14 +4430,14 @@ class MythicCompositionJob(models.Model):
 
 
 def combat_log_expiry():
-    return timezone.now() + timedelta(days=30)
+    return timezone.now() + timedelta(days=7)
 
 
 class CombatLogPolicy(models.Model):
     scope = models.CharField(max_length=64, primary_key=True)
-    max_reports = models.PositiveIntegerField(default=10)
-    recycle_oldest = models.BooleanField(default=False)
-    retention_days = models.PositiveIntegerField(default=30)
+    max_reports = models.PositiveIntegerField(default=3)
+    recycle_oldest = models.BooleanField(default=True)
+    retention_days = models.PositiveIntegerField(default=7)
 
 
 class CombatLogPurge(models.Model):

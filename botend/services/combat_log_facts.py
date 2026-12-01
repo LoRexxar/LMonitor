@@ -136,12 +136,11 @@ CREATE TABLE sample(line INTEGER PRIMARY KEY, actor INTEGER, ms INTEGER, hp INTE
                     map INTEGER,x REAL,y REAL,power_type INTEGER,power INTEGER,power_max INTEGER, facing REAL);
 """
 INDEXES = """
-CREATE INDEX fact_boss_time ON fact(boss,ms,line);
-CREATE INDEX fact_key_time ON fact(keystone,ms,line);
-CREATE INDEX fact_wave ON fact(wave,line);
-CREATE INDEX opportunity_boss ON opportunity(boss,line);
-CREATE INDEX opportunity_key ON opportunity(keystone,line);
-CREATE INDEX fact_skill_line ON fact(spell,line);
+CREATE INDEX fact_boss_time ON fact(boss,kind,ms,line) WHERE boss IS NOT NULL;
+CREATE INDEX fact_key_time ON fact(keystone,kind,ms,line) WHERE keystone IS NOT NULL;
+CREATE INDEX fact_wave ON fact(wave,line) WHERE wave IS NOT NULL;
+CREATE INDEX opportunity_boss ON opportunity(boss,line) WHERE boss IS NOT NULL;
+CREATE INDEX opportunity_key ON opportunity(keystone,line) WHERE keystone IS NOT NULL;
 CREATE INDEX sample_time ON sample(ms,line);
 CREATE INDEX sample_actor_line ON sample(actor,line);
 CREATE INDEX fact_src_line ON fact(src,line);
