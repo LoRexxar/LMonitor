@@ -27,10 +27,10 @@ _MAX_DEPTH = 128
 _CONTAINER_TAGS = {
     "b", "bold", "i", "italic", "u", "s", "strike", "del", "ins",
     "center", "left", "right", "quote", "code", "pre", "url", "color",
-    "size", "img", "table", "thead", "tbody", "tfoot", "tr", "td", "th",
+    "size", "table", "thead", "tbody", "tfoot", "tr", "td", "th",
     "ul", "ol", "list", "li", "html", "h1", "h2", "h3", "h4", "h5", "h6",
 }
-_VOID_TAGS = {"item", "spell", "npc", "object", "quest", "achievement", "screenshot", "br", "db"}
+_VOID_TAGS = {"item", "spell", "npc", "object", "quest", "achievement", "screenshot", "img", "br", "db"}
 _STRUCTURAL_CONTEXTS = {"center", "table", "thead", "tbody", "tfoot", "tr", "ul", "ol", "list"}
 
 
@@ -126,14 +126,22 @@ def parse_wowhead_bbcode(markup: str) -> BBNode:
     stack = [root]
     token_count = 0
     cursor = 0
+    pending_image = None
     source = (markup or "")[:_MAX_MARKUP_LENGTH]
     for match in re.finditer(r"\[([^\[\]\r\n]{1,2048})\]", source):
         if token_count >= _MAX_TOKENS:
             break
-        if match.start() > cursor:
-            stack[-1].children.append(BBNode(kind="text", text=source[cursor:match.start()]))
         raw = match.group(0)
         body = match.group(1).strip()
+        if match.start() > cursor:
+            text = source[cursor:match.start()]
+            # Images never own the rest of the article. Only an explicit
+            # [img]URL[/img] pair consumes the intervening text as its source.
+            if body.lower() == "/img" and pending_image is not None:
+                pending_image.attrs["src"] = text.strip()
+            else:
+                stack[-1].children.append(BBNode(kind="text", text=text))
+        pending_image = None
         cursor = match.end()
         token_count += 1
         if body.startswith("/"):
@@ -152,6 +160,8 @@ def parse_wowhead_bbcode(markup: str) -> BBNode:
             stack[-1].children.append(BBNode(kind="text", text=raw))
             continue
         stack[-1].children.append(node)
+        if node.name == "img" and "src" not in node.attrs:
+            pending_image = node
         # All non-void tags may be wrappers.  The renderer decides whether the
         # wrapper itself is supported; unknown wrappers still retain children.
         if node.name not in _VOID_TAGS and len(stack) < _MAX_DEPTH:
@@ -247,8 +257,17 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str]) -> str:
     if name == "br":
         return "<br/>"
     if name == "img":
-        src = _safe_url(_plain_children(node), context["base_url"])
-        return '<img src="{}"/>'.format(html.escape(src, quote=True)) if src else ""
+        src = _safe_url(node.attrs.get("src", ""), context["base_url"])
+        if not src:
+            return ""
+        attrs = ['src="{}"'.format(html.escape(src, quote=True))]
+        if "alt" in node.attrs:
+            attrs.append('alt="{}"'.format(html.escape(html.unescape(node.attrs["alt"]), quote=True)))
+        for key in ("width", "height"):
+            value = node.attrs.get(key, "")
+            if re.fullmatch(r"[1-9][0-9]{0,3}", value) and int(value) <= 4096:
+                attrs.append('{}="{}"'.format(key, value))
+        return '<img {}/>'.format(" ".join(attrs))
     if name == "html":
         return _render_safe_html(_plain_children(node), context["base_url"])
     if name == "screenshot":

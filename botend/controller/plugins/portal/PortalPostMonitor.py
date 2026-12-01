@@ -56,10 +56,12 @@ class PortalPostMonitor(BaseScan):
             return False
         return True
 
-    def _upsert_article(self, *, title, url, source, category, author=None, description=None, publish_time=None, reply_count=None):
+    def _upsert_article(self, *, title, url, source, category, author=None, description=None, publish_time=None, reply_count=None, body_blocks=None, exwind_before=None):
         url = (url or '').strip()
         if not url:
             return
+        if source == 'exwind':
+            return self._upsert_exwind_article(title, url, publish_time, body_blocks, exwind_before)
         url_hash = _hash_url(url)
         existing = WowArticle.objects.filter(url_hash=url_hash).only("id", "publish_time").first()
         try:
@@ -176,19 +178,19 @@ class PortalPostMonitor(BaseScan):
                 if not title or not link:
                     continue
                 self._forum_metadata_collector().check_lease()
-                obj = self._upsert_article(
-                    title=title,
-                    url=link,
-                    source='blizzard_tracker',
-                    category='bluepost',
-                    author=creator,
-                    description=None,
-                    publish_time=dt,
+                # RSS owns metadata, not the last verified body's description.
+                metadata = dict(title=title, url=link, source='blizzard_tracker',
+                                category='bluepost', author=creator or None, is_active=True)
+                obj, _ = WowArticle.objects.update_or_create(
+                    url_hash=_hash_url(link), defaults=metadata,
+                    create_defaults={**metadata, 'publish_time': dt or timezone.now()},
                 )
+                if dt and obj.publish_time is None:
+                    WowArticle.objects.filter(pk=obj.pk, publish_time__isnull=True).update(publish_time=dt)
                 # Board classification has no translation quota and also repairs complete articles.
                 if obj:
                     self.ensure_article_channel(obj)
-                # 1) 抓取主楼内容并落库（content/description）
+                # 1) 仅采集链接指定的楼层（不一定是主楼）
                 # 2) 标题/内容分段走 GLM 翻译（title_cn/content_cn）
                 if obj and self._translate_budget > 0:
                     did = self._ensure_article_filled_and_translated(obj, source='blizzard_tracker')
@@ -221,16 +223,23 @@ class PortalPostMonitor(BaseScan):
             # 先补正文（抓不到就下次再试）
             need_fetch = (not (article.content or "").strip()) or len((article.content or "").strip()) < 200
             if need_fetch and source == "blizzard_tracker":
+                from botend.services.article_content_service import loads_blocks
+
                 blocks = self._fetch_blizzard_tracker_blocks(article.url)
                 body = blocks_to_plain_text(blocks)
-                if body:
-                    article.content = body
-                    if blocks and not (getattr(article, "content_blocks", "") or "").strip():
-                        article.content_blocks = dumps_blocks(blocks)
-                        updated.append("content_blocks")
-                    if not (article.description or "").strip():
-                        article.description = body[:1200]
-                    updated.extend(["content", "description"])
+                if not body:
+                    return False
+                values = dict(description=body[:1200])
+                # The text projection omits hrefs. Compare both source forms before
+                # updating either, ignoring differences in JSON serialization.
+                old_source = (article.content, loads_blocks(article.content_blocks))
+                if old_source != (body, blocks):
+                    values.update(content=body, content_blocks=dumps_blocks(blocks),
+                                  content_cn='', content_blocks_cn='')
+                for field, value in values.items():
+                    if getattr(article, field) != value:
+                        setattr(article, field, value)
+                        updated.append(field)
 
             if updated:
                 self._save_article_fields(article, updated, source)
@@ -260,6 +269,8 @@ class PortalPostMonitor(BaseScan):
         return blocks_to_plain_text(self._fetch_blizzard_tracker_blocks(url))
 
     def _fetch_blizzard_tracker_blocks(self, url: str):
+        from botend.services.blizzard_post_body import extract_post_blocks
+
         url = (url or "").strip()
         if not url:
             return []
@@ -272,37 +283,22 @@ class PortalPostMonitor(BaseScan):
             html_text = ""
         if not html_text:
             return []
-        blocks = extract_structured_article(html_text, base_url=url, source="blizzard_tracker")
-        if blocks:
-            return upload_article_images_in_blocks(
-                blocks,
-                req=self.req,
-                article_url=url,
-                source="blizzard_tracker",
-            )
-        try:
-            from bs4 import BeautifulSoup
-        except Exception:
+        blocks = extract_post_blocks(html_text, url)
+        if not blocks:
             return []
-        try:
-            soup = BeautifulSoup(html_text, "html.parser")
-            for tag in soup(["script", "style", "nav", "header", "footer", "aside", "iframe"]):
-                tag.decompose()
-            # discourse crawler 结构：.topic-body.crawler-post 里会有 div.post=itemprop text
-            el = soup.select_one(".topic-body.crawler-post .post") or soup.select_one(".crawler-post .post")
-            if not el:
-                el = soup.find("div", class_="post")
-            if not el:
-                return []
-            txt = el.get_text(separator="\n", strip=True)
-            txt = re.sub(r"\n{3,}", "\n\n", txt).strip()
-            return plain_text_to_blocks(txt)
-        except Exception:
-            return []
+        return upload_article_images_in_blocks(blocks, req=self.req, article_url=url, source='blizzard_tracker')
 
     @staticmethod
     def _parse_exwind_datetime(value):
         value = re.sub(r'\s+', ' ', str(value or '')).strip()
+        if 'T' in value:
+            from django.utils.dateparse import parse_datetime
+            try:
+                parsed = parse_datetime(value)
+            except ValueError:
+                return None
+            if parsed is not None:
+                return timezone.make_aware(parsed) if timezone.is_naive(parsed) else parsed
         match = re.search(
             r'([0-9]{4}-[0-9]{2}-[0-9]{2})\s+([0-9]{2}:[0-9]{2})(?::([0-9]{2}))?',
             value,
@@ -325,20 +321,21 @@ class PortalPostMonitor(BaseScan):
 
         try:
             from bs4 import BeautifulSoup
+            from botend.services.exwind_article_body import exwind_post_key
 
             soup = BeautifulSoup(html_text or '', 'html.parser')
             for anchor in soup.select('a[href]'):
                 href = str(anchor.get('href') or '').strip()
-                absolute_url = urljoin(base_url, href)
-                parsed_url = urlparse(absolute_url)
-                hostname = (parsed_url.hostname or '').lower()
-                if not (hostname == 'exwind.net' or hostname.endswith('.exwind.net')):
+                try:
+                    absolute_url = urljoin(base_url, href)
+                except ValueError:
                     continue
-                if not parsed_url.path.startswith('/post/') or absolute_url in seen:
+                key = exwind_post_key(absolute_url)
+                if not key or key in seen:
                     continue
 
                 title_node = anchor.select_one(
-                    '[data-title], .post-title, .entry-title, '
+                    '.lq-line__title, [data-title], .post-title, .entry-title, '
                     '.font-bold.text-lg, h1, h2, h3, h4'
                 )
                 title = title_node.get_text(' ', strip=True) if title_node else ''
@@ -361,70 +358,110 @@ class PortalPostMonitor(BaseScan):
                     if publish_time:
                         break
 
-                seen.add(absolute_url)
+                seen.add(key)
                 items.append({
                     'title': html.unescape(title).strip(),
                     'url': absolute_url,
                     'publish_time': publish_time,
                 })
+                if len(items) >= 40:
+                    break
         except Exception:
             pass
 
-        # 旧版首页的文章链接可能没有标题节点类名，保留简单链接回退。
-        for match in re.finditer(
-            r'<a[^>]+href=[\'\"]([^\'\"]*?/post/[^\'\"]+)[\'\"][^>]*>(.*?)</a>',
-            html_text or '',
-            flags=re.I | re.S,
-        ):
-            href = (match.group(1) or '').strip()
-            absolute_url = urljoin(base_url, href)
-            if not href or absolute_url in seen:
-                continue
-            title = re.sub(r'<[^>]+>', ' ', match.group(2) or '')
-            title = re.sub(r'\s+', ' ', html.unescape(title)).strip()
-            title = re.sub(r'\s*阅读全文\s*(?:→|›|»)?\s*$', '', title).strip()
-            if not title or title in {'阅读全文', '返回列表'}:
-                continue
-            seen.add(absolute_url)
-            items.append({'title': title, 'url': absolute_url, 'publish_time': None})
-
         return items
 
-    def update_exwind_latest(self):
-        try:
-            resp = self.req.get('https://exwind.net/', 'Response', 0, '', headers={'User-Agent': 'Mozilla/5.0'})
-            if not resp or resp.status_code != 200:
+    _EXWIND_BODY_FIELDS = ('content', 'content_blocks', 'content_cn', 'content_blocks_cn')
+
+    def _exwind_matches(self, urls, *, lock=False):
+        qs = WowArticle.objects.filter(url_hash__in=[_hash_url(u) for u in urls]).order_by('pk')
+        return list((qs.select_for_update() if lock else qs)[:2])
+
+    def _upsert_exwind_article(self, title, url, dt, blocks, before):
+        from botend.services.exwind_article_body import exwind_post_urls
+        urls = exwind_post_urls(url)
+        if not urls:
+            return
+        body = blocks_to_plain_text(blocks)
+        with transaction.atomic():
+            matches = self._exwind_matches(urls, lock=True)
+            if len(matches) > 1 or (matches and (matches[0].source != 'exwind' or matches[0].url not in urls)):
+                logger.warning('[Exwind] ambiguous stored post: %s', url)
                 return
-            html_text = resp.text or ''
+            if matches:
+                obj, created = matches[0], False
+            elif before is not None:
+                return  # Do not recreate an article removed during the request.
+            else:
+                obj, created = WowArticle.objects.select_for_update().get_or_create(
+                    url_hash=_hash_url(urls[0]), defaults=dict(url=urls[0], title=title, source='exwind',
+                                                              category='news', publish_time=dt))
+                if obj.source != 'exwind' or obj.url != urls[0]:
+                    return
+            values = dict(title=title, is_active=True, category='news', source='exwind')
+            if obj.publish_time is None and dt:
+                values['publish_time'] = dt
+            # Compare under the row lock, including a lost insert race. Never attach
+            # an image-only fragment over a legacy description used by the reader.
+            if blocks and (body or not obj.description):
+                unchanged = created if before is None else (
+                    before.pk == obj.pk and not created and before.description == obj.description
+                    and all(getattr(before, f) == getattr(obj, f) for f in self._EXWIND_BODY_FIELDS))
+                if unchanged:
+                    values.update(content=body, content_blocks=dumps_blocks(blocks))
+                    if not obj.description and body:
+                        values['description'] = body[:240]
+            changed = [field for field, value in values.items() if getattr(obj, field) != value]
+            if changed:
+                for field in changed:
+                    setattr(obj, field, values[field])
+                obj.save(update_fields=changed)
+            return obj
+
+    def update_exwind_latest(self):
+        from botend.services.exwind_article_body import exwind_article_blocks, exwind_post_urls
+
+        try:
+            html_text = self._get_exwind_html('https://exwind.net/zhCN/')
             items = self._parse_exwind_latest(html_text)
             if not items:
                 logger.warning('[PortalPostMonitor] exwind listing parsed zero articles')
                 return
 
             enriched = []
-            for it in items:
-                dt = it.get('publish_time') or self._get_exwind_publish_time(it['url'])
-                enriched.append((dt or timezone.now(), it))
-                if len(enriched) >= 40:
-                    break
+            details = {}
+            for it in items[:40]:
+                urls = exwind_post_urls(it['url'])
+                matches = self._exwind_matches(urls)
+                if len(matches) > 1 or (matches and (matches[0].source != 'exwind' or matches[0].url not in urls)):
+                    logger.warning('[Exwind] ambiguous stored post: %s', it['url'])
+                    continue
+                existing = matches[0] if matches else None
+                dt = it.get('publish_time')
+                if not dt:
+                    details[it['url']] = self._get_exwind_html(it['url'])
+                    dt = self._get_exwind_publish_time(it['url'], details[it['url']])
+                enriched.append((dt or timezone.now(), it, existing))
             enriched.sort(key=lambda x: x[0], reverse=True)
-            for dt, it in enriched[:20]:
-                desc_full = None
-                try:
-                    existing = WowArticle.objects.filter(url=it['url']).only("id", "description").first()
-                except Exception:
-                    existing = None
-                existing_description = (getattr(existing, "description", "") or "").strip()
-                if not existing_description or len(existing_description) < 800:
-                    desc_full = self._fetch_full_text(it['url'], source='exwind')
+            for dt, it, existing in enriched[:20]:
+                url = it['url']
+                blocks = []
+                if not existing or not any(getattr(existing, f) for f in self._EXWIND_BODY_FIELDS):
+                    raw = details[url] if url in details else self._get_exwind_html(url)
+                    if raw:
+                        blocks = exwind_article_blocks(raw, url, mirror_images=True, req=self.req)
+                    if not blocks:
+                        logger.warning('[Exwind] detail body unavailable: %s', url)
                 self._upsert_article(
                     title=it['title'],
                     url=it['url'],
                     source='exwind',
                     category='news',
                     author=None,
-                    description=desc_full or existing_description or None,
+                    description=existing.description if existing else None,
                     publish_time=dt,
+                    body_blocks=blocks,
+                    exwind_before=existing,
                 )
         except Exception as e:
             logger.error(f"[PortalPostMonitor] exwind error: {str(e)}")
@@ -554,6 +591,8 @@ class PortalPostMonitor(BaseScan):
 
     def _fetch_full_text(self, url, source=''):
         try:
+            if source == 'exwind':
+                return self._extract_exwind_body(self._get_exwind_html(url))
             resp = self.req.get(url, 'Response', 0, '', headers={'User-Agent': 'Mozilla/5.0'})
             if not resp or resp.status_code != 200:
                 return None
@@ -562,8 +601,7 @@ class PortalPostMonitor(BaseScan):
                 return None
             if source == 'blizzard_cn':
                 return self._extract_blizzard_cn_body(html_text)
-            if source == 'exwind':
-                return self._extract_exwind_body(html_text)
+
             return self._strip_html_text(html_text)
         except Exception:
             return None
@@ -600,40 +638,35 @@ class PortalPostMonitor(BaseScan):
         return blocks_to_plain_text(blocks) or None
 
     def _extract_exwind_body(self, html_text):
-        t = html_text or ""
-        try:
-            from bs4 import BeautifulSoup
-            soup = BeautifulSoup(t, "html.parser")
-            el = soup.select_one(".EXWIND_content") or soup.select_one("#EXWIND_capture_area .EXWIND_content")
-            if el:
-                for tag in el(["script", "style", "noscript", "button", "svg"]):
-                    tag.decompose()
-                text = el.get_text(separator="\n", strip=True)
-                text = re.sub(r"\n{3,}", "\n\n", text).strip()
-                if text:
-                    return text
-        except Exception:
-            pass
+        from botend.services.exwind_article_body import exwind_article_blocks
+        return blocks_to_plain_text(exwind_article_blocks(html_text, 'https://exwind.net/')) or None
 
-        blocks = []
-        for pat in (
-            r'<div[^>]+class="[^"]*(?:EXWIND_content|entry-content|post-content|content)[^"]*"[^>]*>([\s\S]*?)</div>',
-            r'<article[^>]*>([\s\S]*?)</article>',
-        ):
-            m = re.search(pat, t, flags=re.I)
-            if m:
-                blocks.append(m.group(1) or "")
-        if not blocks:
-            return None
-        raw = max(blocks, key=lambda x: len(x or ""))
-        return self._strip_html_text(raw)
+    def _get_exwind_html(self, url):
+        from botend.services.exwind_article_body import exwind_post_key
 
-    def _get_exwind_publish_time(self, url):
         try:
+            listing = url == 'https://exwind.net/zhCN/'
+            key = exwind_post_key(url)
+            if not listing and not key:
+                return ''
             resp = self.req.get(url, 'Response', 0, '', headers={'User-Agent': 'Mozilla/5.0'})
             if not resp or resp.status_code != 200:
-                return None
-            t = resp.text or ''
+                return ''
+            if not listing and exwind_post_key(getattr(resp, 'url', None)) != key:
+                return ''
+            raw = getattr(resp, 'content', None)
+            if isinstance(raw, bytes) and raw:
+                return raw.decode('utf-8-sig')
+            return resp.text or ''
+        except Exception:
+            return ''
+
+    def _get_exwind_publish_time(self, url, html_text=None):
+        try:
+            t = self._get_exwind_html(url) if html_text is None else html_text
+            m = re.search(r'<time\b[^>]*\bdatetime=[\'"]([^\'"]+)', t, flags=re.I)
+            if m and (dt := self._parse_exwind_datetime(m.group(1))):
+                return dt
             m = re.search(r'网站发布\s*[:：]?\s*([0-9]{4}-[0-9]{2}-[0-9]{2})\s+([0-9]{2}:[0-9]{2}:[0-9]{2})', t)
             if m:
                 dt = datetime.datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H:%M:%S")

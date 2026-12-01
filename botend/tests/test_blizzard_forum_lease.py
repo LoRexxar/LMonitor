@@ -98,7 +98,7 @@ class BlizzardForumLeaseTests(TestCase):
         a, b = self.article(), self.article(2)
         with replay.replay_server() as (routes, received, Req):
             routes[urlsplit(a.url).path] = (200, replay.body_html(replay.sample_html(), 'FIRST'))
-            routes[urlsplit(b.url).path] = (200, replay.body_html(replay.sample_html(), 'SECOND'))
+            routes[urlsplit(b.url).path] = (200, replay.body_html(replay.sample_html(), 'SECOND', post_number=2))
             req = Req(is_chrome=False)
             self.addCleanup(req.s.close)
             collector = ForumMetadataCollector(req)

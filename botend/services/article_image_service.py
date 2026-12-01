@@ -9,6 +9,20 @@ from django.conf import settings
 from utils.log import logger
 
 
+def wowhead_image_allowed(image_url, *, include_managed=False):
+    """Only the two source CDNs are fetchable. Managed objects are display-only."""
+    try:
+        parsed = urlparse(image_url)
+        if (parsed.scheme != 'https' or not parsed.hostname or
+                parsed.netloc.lower() not in {parsed.hostname, parsed.hostname + ':443'} or
+                re.search(r'[\s\\\x00-\x1f\x7f]', image_url)):
+            return False
+        return (parsed.hostname in {'wow.zamimg.com', 'bnetcmsus-a.akamaihd.net'} or
+                (include_managed and _is_managed_article_image_url(image_url)))
+    except ValueError:
+        return False
+
+
 def upload_article_images_in_blocks(blocks, *, req=None, article_url="", source="portal", upload_cache=None):
     result = []
     upload_cache = upload_cache if isinstance(upload_cache, dict) else {}
@@ -135,7 +149,7 @@ def download_and_upload_article_image(image_url, *, req=None, article_url="", so
         return ""
     try:
         from botend.interface.ossupload import ossUploadObject
-        resp = _fetch_image_response(image_url, req=req)
+        resp = _fetch_image_response(image_url, req=req, source=source)
         if not resp:
             return ""
         status_code = getattr(resp, "status_code", 200)
@@ -166,9 +180,18 @@ def download_and_upload_article_image(image_url, *, req=None, article_url="", so
         return ""
 
 
-def _fetch_image_response(image_url, *, req=None):
+def _fetch_image_response(image_url, *, req=None, source="portal"):
     try:
         import requests
+        options = {}
+        if source in {'wowhead', 'exwind'}:
+            if source == 'wowhead' and not wowhead_image_allowed(image_url):
+                return None
+            if source == 'exwind':
+                from botend.services.exwind_article_body import exwind_image_allowed
+                if not exwind_image_allowed(image_url):
+                    return None
+            options['allow_redirects'] = False
         headers = {"User-Agent": "Mozilla/5.0"}
         session = getattr(req, "s", None) if req else None
         if session is not None:
@@ -179,10 +202,13 @@ def _fetch_image_response(image_url, *, req=None):
             except Exception:
                 headers = {"User-Agent": "Mozilla/5.0"}
             proxies = _get_request_proxies(req)
-            return session.get(image_url, timeout=(8, 20), headers=headers, proxies=proxies or None)
-
-        proxies = _get_configured_proxies()
-        return requests.get(image_url, timeout=(8, 20), headers=headers, proxies=proxies or None)
+        else:
+            proxies = _get_configured_proxies()
+        get = session.get if session is not None else requests.get
+        response = get(image_url, timeout=(8, 20), headers=headers, proxies=proxies or None, **options)
+        if source in {'wowhead', 'exwind'} and not 200 <= response.status_code < 300:
+            return None
+        return response
     except Exception:
         logger.warning("[article_image_service] Direct image request failed: {}".format(image_url))
         return None

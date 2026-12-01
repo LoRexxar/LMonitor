@@ -54,10 +54,13 @@ def cloned_html(topic_id, source_id=2404092):
     return alter_html(sample_html(source_id), lambda t, *_: t.update(id=topic_id))
 
 
-def body_html(text, body='Controlled loopback article body. ' * 20):
-    # Deliberately synthetic body; only metadata comes from official source extracts.
-    return text.replace('</body>', '<div class="topic-body crawler-post"><div class="post">'
-                        + '<p>' + escape(body) + '</p></div></div></body>')
+def body_html(text, body='Controlled loopback article body. ' * 20, *, post_number=1):
+    # The synthetic post belongs to the response topic, not necessarily the requested one.
+    def add_post(topic, *_):
+        topic['post_stream'] = {'posts': [{'topic_id': topic['id'], 'post_number': post_number,
+                                           'cooked': '<p>' + escape(body) + '</p>'}]}
+
+    return alter_html(text, add_post)
 
 
 def synthetic_metadata(categories, topic_id=900001):
@@ -283,7 +286,7 @@ class BlizzardForumTests(TestCase):
             url1 = FORUM_URL + '/t/class-tuning/2404092/1'
             url2 = FORUM_URL + '/t/class-tuning/2404092/2'
             routes[urlsplit(url1).path] = (200, body_html(sample_html(), 'First post unique body. ' * 20))
-            routes[urlsplit(url2).path] = (200, body_html(sample_html(), 'Second post different body. ' * 20))
+            routes[urlsplit(url2).path] = (200, body_html(sample_html(), 'Second post different body. ' * 20, post_number=2))
             task = MonitorTask.objects.create(name='PortalPostMonitor', target=FORUM_URL)
             req = Req(is_chrome=False)
             req.set_current_task(task)
@@ -336,7 +339,11 @@ class BlizzardForumTests(TestCase):
         with replay_server() as (routes, received, Req):
             a = self.article(content='')
             path = urlsplit(a.url).path
-            routes[path] = (200, body_html('<html><body>metadata absent</body></html>'))
+            # Crawler response identifies the post but contains no category metadata.
+            canonical = BY_ID[2404092]['url'].rsplit('/', 1)[0]
+            routes[path] = (200, f'<link rel="canonical" href="{canonical}">'
+                            '<div class="topic-body crawler-post" id="post_1"><div class="post" itemprop="text"><p>'
+                            + 'Controlled loopback article body. ' * 20 + '</p></div></div>')
             req = Req(is_chrome=False)
             self.addCleanup(req.s.close)
             monitor = PortalPostMonitor(req, None)

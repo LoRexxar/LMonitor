@@ -321,6 +321,7 @@ def _html_block(root, *, base_url: str) -> Dict[str, Any]:
     for tag in cloned.find_all(True):
         _sanitize_html_tag(tag, base_url=base_url)
     _normalize_html_inline_markup(cloned, base_url=base_url)
+
     html_text = _clean_html_fragment("".join(str(child) for child in cloned.children))
     if not html_text:
         return {}
@@ -381,6 +382,22 @@ def _wowhead_fallback_entity_metadata(soup) -> Dict[tuple, Dict[str, str]]:
     return result
 
 
+def _wowhead_lost_body_tail(fragment, fallback, markup: str) -> bool:
+    """Trust a longer fallback only with evidence its missing tail came from this call."""
+    reference = " ".join(fallback.stripped_strings)
+    visible = " ".join(fragment.stripped_strings)
+    reference = " ".join(reference.split())
+    visible = " ".join(visible.split())
+    if len(reference) - len(visible) < 64:
+        return False
+    tail = reference[-64:]
+    if tail in visible:
+        return False
+    # Token attributes (e.g. image alt text) are not missing body prose.
+    prose = re.sub(r"\[[^\[\]\r\n]{1,2048}\]", " ", markup)
+    return tail in " ".join(html.unescape(prose).split())
+
+
 def _materialize_wowhead_print_html(soup, *, base_url: str) -> bool:
     """Render authoritative Wowhead BBCode into its target nodes.
 
@@ -390,6 +407,7 @@ def _materialize_wowhead_print_html(soup, *, base_url: str) -> bool:
     """
     if not BeautifulSoup:
         return False
+    from botend.services.article_image_service import wowhead_image_allowed
     entities = _wowhead_fallback_entity_metadata(soup)
     screenshot_extensions = _wowhead_screenshot_extensions_by_id(soup)
     rendered_any = False
@@ -411,6 +429,15 @@ def _materialize_wowhead_print_html(soup, *, base_url: str) -> bool:
             if not rendered:
                 continue
             fragment = BeautifulSoup(rendered, "html.parser")
+            for img in fragment.select('img'):
+                if not wowhead_image_allowed(img.get('src') or '', include_managed=True):
+                    img.decompose()
+            for tag in fragment.select('img[srcset], picture source[srcset]'):
+                del tag['srcset']
+            # A shared fallback cannot be compared with just one of several calls.
+            if (len(calls) == 1 and fallback is not None
+                    and _wowhead_lost_body_tail(fragment, fallback, call["markup"])):
+                continue
             target = soup.find(id=call.get("target_id")) if call.get("target_id") else None
             if target is not None and article_root is not None and target not in article_root.descendants:
                 target = None

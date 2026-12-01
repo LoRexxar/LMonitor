@@ -1,10 +1,12 @@
 import json
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
+from django.utils import timezone
 
 from botend.controller.plugins.portal.PortalPostMonitor import PortalPostMonitor, _hash_url
 from botend.services.article_content_service import extract_structured_article
+from botend.models import WowArticle
 
 
 class PortalPostMonitorUpsertTests(SimpleTestCase):
@@ -70,6 +72,7 @@ class PortalPostMonitorExwindTests(SimpleTestCase):
             "publish_time": None,
         }])
 
+class ExwindListingPersistenceTests(TestCase):
     def test_update_reuses_listing_time_and_preserves_existing_description(self):
         response = MagicMock(status_code=200)
         response.text = """
@@ -82,25 +85,23 @@ class PortalPostMonitorExwindTests(SimpleTestCase):
         monitor = PortalPostMonitor.__new__(PortalPostMonitor)
         monitor.req = MagicMock()
         monitor.req.get.return_value = response
-        monitor._get_exwind_publish_time = MagicMock()
-        monitor._fetch_full_text = MagicMock()
-        monitor._upsert_article = MagicMock()
         existing_description = "已有正文摘要" * 200
-        existing = MagicMock(description=existing_description)
-
-        with patch(
-            "botend.controller.plugins.portal.PortalPostMonitor.WowArticle.objects"
-        ) as objects:
-            objects.filter.return_value.only.return_value.first.return_value = existing
-            monitor.update_exwind_latest()
-
-        monitor._get_exwind_publish_time.assert_not_called()
-        monitor._fetch_full_text.assert_not_called()
-        monitor._upsert_article.assert_called_once()
-        saved = monitor._upsert_article.call_args.kwargs
-        self.assertEqual(saved["title"], "职业调整即将到来 – 9月1日")
-        self.assertEqual(saved["description"], existing_description)
-        self.assertEqual(saved["publish_time"].strftime("%Y-%m-%d %H:%M:%S"), "2026-08-29 06:27:00")
+        url = 'https://exwind.net/zhCN/post/blue/29958493/'
+        row = WowArticle.objects.create(url=url, url_hash=_hash_url(url), title='旧标题', source='exwind',
+                                        description=existing_description, content='已有正文', publish_time=None)
+        monitor.update_exwind_latest()
+        monitor.req.get.assert_called_once()
+        self.assertEqual(WowArticle.objects.get().pk, row.pk)
+        row.refresh_from_db()
+        self.assertEqual((row.title, row.description, row.content),
+                         ('职业调整即将到来 – 9月1日', existing_description, '已有正文'))
+        self.assertEqual(timezone.localtime(row.publish_time).strftime('%Y-%m-%d %H:%M:%S'), '2026-08-29 06:27:00')
+        original_time = row.publish_time
+        response.text = response.text.replace('06:27', '09:00')
+        monitor.update_exwind_latest()
+        self.assertEqual(monitor.req.get.call_count, 2)
+        row.refresh_from_db()
+        self.assertEqual(row.publish_time, original_time)
 
 
 class PortalPostMonitorBlizzardChinaTests(SimpleTestCase):

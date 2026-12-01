@@ -21,9 +21,9 @@ import DrissionPage
 from utils.log import logger
 from botend.controller.BaseScan import BaseScan
 from botend.interface.xxxbot import xxxbotInterface
-from botend.services.article_image_service import upload_article_images_in_blocks
+from botend.services.article_image_service import _is_managed_article_image_url, upload_article_images_in_blocks
 from botend.services.article_translation_service import build_translation_service
-from botend.services.article_content_service import article_blocks_match_reference, blocks_to_plain_text, dumps_blocks, extract_structured_article, plain_text_to_blocks
+from botend.services.article_content_service import article_blocks_match_reference, blocks_to_plain_text, dumps_blocks, extract_structured_article, loads_blocks, plain_text_to_blocks
 
 from botend.models import WowArticle
 from datetime import datetime
@@ -278,16 +278,8 @@ class wowheadMonitor(BaseScan):
                         self._translate_with_budget(wa)
                         continue
                     if wa:
-                        existing_blocks = []
-                        try:
-                            existing_blocks = json.loads(getattr(wa, "content_blocks", "") or "[]")
-                        except Exception:
-                            existing_blocks = []
-                        existing_blocks_cn = []
-                        try:
-                            existing_blocks_cn = json.loads(getattr(wa, "content_blocks_cn", "") or "[]")
-                        except Exception:
-                            existing_blocks_cn = []
+                        existing_blocks = loads_blocks(wa.content_blocks)
+                        existing_blocks_cn = loads_blocks(wa.content_blocks_cn)
                         needs_image_blocks = not existing_blocks
                         needs_image_upload = self._needs_article_image_upload(existing_blocks)
                         needs_image_upload_cn = self._needs_article_image_upload(existing_blocks_cn)
@@ -307,31 +299,31 @@ class wowheadMonitor(BaseScan):
                                     update_fields.append("content_blocks_cn")
                             if update_fields:
                                 wa.save(update_fields=update_fields)
-                        if not (getattr(wa, "description", "") or "").strip() or len((getattr(wa, "description", "") or "")) < 800 or needs_image_blocks or needs_image_upload:
-                            blocks = self._fetch_article_blocks(post_link, cookies="", reference_text=wa.content or wa.description or "", reference_title=wa.title or "")
+                        # A feed preview can be short even when the stored body is complete.
+                        if (needs_image_blocks or needs_image_upload or not wa.content
+                                or wa.content.strip() != blocks_to_plain_text(existing_blocks)):
+                            blocks = self._fetch_article_blocks(
+                                post_link, reference_text=wa.content or wa.description or "",
+                                reference_title=wa.title or "", allow_plain_fallback=False,
+                            )
                             body = blocks_to_plain_text(blocks)
-                            if body:
-                                wa.description = body
-                                update_fields = ["description"]
-                                if blocks and (needs_image_blocks or needs_image_upload or not (getattr(wa, "content_blocks", "") or "").strip()):
+                            # A refresh returning only a prefix is not evidence that
+                            # the publisher removed the ending of the stored article.
+                            candidate = ' '.join(body.split())
+                            old_bodies = (wa.content or '', blocks_to_plain_text(existing_blocks))
+                            truncated = any(old != candidate and old.startswith(candidate)
+                                            for old in (' '.join(raw.split()) for raw in old_bodies))
+                            if body and not truncated:
+                                update_fields = []
+                                if body != wa.content:
+                                    wa.content, wa.content_cn = body, ''
+                                    update_fields.extend(['content', 'content_cn'])
+                                if blocks != existing_blocks:
                                     wa.content_blocks = dumps_blocks(blocks)
                                     update_fields.append("content_blocks")
-                                # 同步写入 content，供 Portal 详情页与翻译监控使用
-                                if not (getattr(wa, "content", "") or "").strip():
-                                    wa.content = body
-                                    update_fields.append("content")
-                                wa.save(update_fields=update_fields)
-                        # 若 content 缺失，补抓正文
-                        if not (getattr(wa, "content", "") or "").strip() or len((getattr(wa, "content", "") or "")) < 800:
-                            blocks = self._fetch_article_blocks(post_link, cookies="", reference_text=wa.content or wa.description or "", reference_title=wa.title or "")
-                            body = blocks_to_plain_text(blocks)
-                            if body:
-                                wa.content = body
-                                update_fields = ["content"]
-                                if blocks and (needs_image_blocks or not (getattr(wa, "content_blocks", "") or "").strip()):
-                                    wa.content_blocks = dumps_blocks(blocks)
-                                    update_fields.append("content_blocks")
-                                wa.save(update_fields=update_fields)
+                                if update_fields:
+                                    wa.description, wa.content_blocks_cn = body, ''
+                                    wa.save(update_fields=update_fields + ['description', 'content_blocks_cn'])
                         # 若译文缺失，补翻译（标题/内容）
                         self._translate_with_budget(wa)
                         continue
@@ -627,7 +619,7 @@ class wowheadMonitor(BaseScan):
         blocks = self._fetch_article_blocks(url, cookies=cookies)
         return blocks_to_plain_text(blocks)
 
-    def _fetch_article_blocks(self, url, cookies="", reference_text="", reference_title=""):
+    def _fetch_article_blocks(self, url, cookies="", reference_text="", reference_title="", allow_plain_fallback=True):
         try:
             html_text = self._fetch_article_html(url, cookies=cookies)
             if not html_text:
@@ -651,6 +643,8 @@ class wowheadMonitor(BaseScan):
                         return []
                     return candidate_blocks
                 logger.warning("[wowheadMonitor] Skip unsafe article blocks for {}".format(url))
+                return []
+            if not allow_plain_fallback:
                 return []
             body = self._extract_body_from_html(html_text)
             fallback_blocks = plain_text_to_blocks(body)
@@ -753,13 +747,9 @@ class wowheadMonitor(BaseScan):
         if not image_url.startswith(("http://", "https://")):
             return False
         try:
-            from django.conf import settings
-            base_url = ((getattr(settings, "OSS_CONFIG", {}) or {}).get("base_url") or "").strip()
-            if base_url and image_url.startswith(base_url.rstrip("/") + "/"):
-                return False
-        except Exception:
-            pass
-        return True
+            return not _is_managed_article_image_url(image_url)
+        except ValueError:
+            return True  # Malformed legacy source: request a fresh article body.
 
     def _download_and_upload_image(self, image_url, article_url=""):
         image_url = (image_url or "").strip()
