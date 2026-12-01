@@ -28,4 +28,5 @@
   <symbol id="chart" viewBox="0 0 24 24"><path d="M3 18l6-7 4 3 7-10" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/></symbol>
   <symbol id="compare" viewBox="0 0 24 24"><path d="M3 8h16l-4-4m6 12H5l4 4" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="mechanics" viewBox="0 0 24 24"><path d="M5 4h14v16H5z M8 9l1 1 2-2m2 1h3m-8 6 1 1 2-2m2 1h3" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>

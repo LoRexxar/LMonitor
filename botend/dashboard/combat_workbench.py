@@ -20,7 +20,7 @@ from botend.models import (
     CombatLogReview,
 )
 from botend.services import combat_log_actor, combat_log_mechanics, combat_log_duel, combat_log_replay
-from botend.services import combat_log_benchmark, combat_public_events
+from botend.services import combat_boss_mechanics, combat_log_benchmark, combat_public_events
 from botend.services import combat_wcl_index
 from botend.services import combat_log_analysis as analysis
 from botend.services import combat_log_visuals as visuals
@@ -452,6 +452,63 @@ def render_player_panel(request, ctx, params, mode):
     return render(request, "dashboard/combat_explorer.html", ctx)
 
 
+def mechanics_navigation(ctx, params):
+    scope = QueryDict(mutable=True)
+    for key in ("log", "sample", "fight", "wave", "cohort", "part", "file", "attempt",
+                "origin", "back_catalog", "duel", "metric", "mode"):
+        if key in params:
+            scope.setlist(key, params.getlist(key))
+    if ctx.get("selected"):
+        scope["fight"] = ctx["selected"]["id"]
+    ctx["mechanics_url"] = boss_compare.link(scope, panel="mechanics")
+    return scope
+
+
+def render_mechanics_panel(request, ctx, params):
+    scope = mechanics_navigation(ctx, params)
+    selected, report = ctx.get("selected"), ctx.get("report")
+    wave = None
+    if selected and selected["kind"] == "钥匙":
+        with analysis.database(report) as db:
+            ctx["waves"] = analysis.pull_catalog(db, selected)
+        if params.get("wave") not in (None, "", "all"):
+            wave = next((item for item in ctx["waves"] if str(item["id"]) == params["wave"]), None)
+            if not wave:
+                raise ValueError("所选波次不在当前场次。")
+    scope["panel"] = "mechanics"
+    phase = params.get("mechanic_phase", "")
+    status = params.get("mechanic_status", "")
+    if phase:
+        scope["mechanic_phase"] = phase
+    if status:
+        scope["mechanic_status"] = status
+    result = combat_boss_mechanics.evaluate_fight(report, selected, wave=wave, replay_back=scope.urlencode())
+    items = result.get("items", ())
+    phases = list(dict.fromkeys(item["phase"] for item in items))
+    grouped = {}
+    for item in items:
+        if (not phase or item["phase"] == phase) and (not status or item["status"] == status):
+            grouped.setdefault(item["phase"], []).append(item)
+
+    clear = {"mechanic_phase": None, "mechanic_status": None}
+    statuses = (("", "全部状态"), ("fail", "失误"), ("warn", "告警"), ("pass", "正常"), ("unseen", "未触发"))
+    ctx.update(panel="mechanics", metric_label="机制检查", mechanics=result, active_wave=wave,
+               replay_back=scope.urlencode(), mechanic_groups=list(grouped.items()),
+               wave_fields=boss_compare.fields(scope, "wave", *clear),
+               metric_tabs=[(label, boss_compare.link(scope, metric=key, panel=None, **clear), False, key)
+                            for key, label in analysis.METRICS.items() if key != "overheal"],
+               mechanic_phases=[(title, boss_compare.link(scope, mechanic_phase=value or None), phase == value)
+                                for value, title in [("", "全部阶段"), *((name, name) for name in phases)]],
+               mechanic_statuses=[(title, boss_compare.link(scope, mechanic_status=value or None), status == value)
+                                  for value, title in statuses])
+    if selected:
+        ctx["player_tabs"] = [
+            ("玩家详情", boss_compare.link(scope, panel="player", **clear), False, "player"),
+            ("施法序列", boss_compare.link(scope, panel="casts", **clear), False, "cast-sequence"),
+        ]
+    return render(request, "dashboard/combat_explorer.html", ctx)
+
+
 def _player_catalog_report(report):
     if not report.published or report.summary.get("index_version", 0) < analysis.VERSION:
         return report
@@ -571,7 +628,10 @@ def render_analysis(request, reports, ctx, selected=None):
                 entry["boss_url"] = entry["url"] + "&panel=boss"
                 if ctx.get("boss_discovery"):
                     entry["boss_url"] += "&mode=boss"
+    if params.get("panel") == "mechanics":
+        return render_mechanics_panel(request, ctx, params)
     if "report" in ctx or cohort:
+        mechanics_navigation(ctx, params)
         panel = params.get("panel", "table")
         if panel in ("player", "casts"):
             if not ctx.get("selected") or not ctx.get("report"):
@@ -619,6 +679,7 @@ def render_analysis(request, reports, ctx, selected=None):
         if ctx["active_wave"] and not params.get("wave"):
             params = params.copy()
             params["wave"] = str(ctx["active_wave"]["id"])
+            mechanics_navigation(ctx, params)
         player_navigation(ctx, params, {p["guid"]:p for p in ctx["players"]})
         if selected is not None:
             for event in ctx["events"]:

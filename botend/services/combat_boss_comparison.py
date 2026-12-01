@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 from django.urls import reverse
 from django.utils.text import Truncator
 
+from botend.services import combat_boss_mechanics
 from botend.services import combat_log_analysis as analysis
 from botend.services import combat_log_localization as localization
 from botend.services.combat_log_facts import DAMAGE
@@ -232,6 +233,26 @@ def fatal_skills(shown):
     ]
 
 
+def _mechanic_comparison(shown):
+    core, seen = {}, set()
+    attempts = []
+    for sample in shown:
+        summary = sample["mechanics"]
+        by_id = {item["id"]: item for item in summary["items"]}
+        attempts.append((sample, summary, by_id))
+        for key, item in by_id.items():
+            core.setdefault(key, item)
+            if item["status"] != "unseen":
+                seen.add(key)
+    priority = {"critical": 0, "important": 1, "info": 2}
+    columns = sorted(core.values(), key=lambda item: (item["source"] != "custom", priority[item["severity"]],
+                                                       item["id"] not in seen))[:8]
+    rows = [dict(number=sample["number"], fail_total=summary["fail_total"], warn_total=summary["warn_total"],
+                 url=sample["url"] + "&panel=mechanics", cells=[by_id.get(item["id"]) for item in columns])
+            for sample, summary, by_id in attempts]
+    return dict(columns=columns, rows=rows)
+
+
 def comparison(samples, params):
     brackets = sorted({s["key_bracket"] for s in samples})
     bracket = params.get("bracket", brackets[0] if brackets else "")
@@ -278,6 +299,9 @@ def comparison(samples, params):
         with analysis.database(report_samples[0]["report"]) as db:
             for s in report_samples:
                 s["early_deaths"] = early_deaths(db, s)
+                s["mechanics"] = localization.cached(
+                    s["report"], f"boss-mechanics-v1:{s['id']}", lambda: combat_boss_mechanics.attempt_summary(db, s)
+                )
 
     groups = []
     for (kill, phase), grouped in groupby(ranked, key=lambda s: (1, 0) if s["result"] == "??" else (0, s["stage_index"])):
@@ -307,5 +331,5 @@ def comparison(samples, params):
                groups=groups, active_phase=active, all_phases_url=link(params, phase=None) + "#attempts",
                chooser_fields=chooser_fields, restore_url=restore_url, shown=shown, shown_keys=shown_keys,
                charts=charts, duration=max(1, ceil(max(s["duration_ms"] for s in shown)/1000)),
-               fatal_skills=fatal_skills(shown))
+               fatal_skills=fatal_skills(shown), mechanic_comparison=_mechanic_comparison(shown))
     return ctx

@@ -1,0 +1,249 @@
+{
+  "3429": [
+    {
+      "id": "fearsome_wail_interrupt",
+      "title": "恐惧哀嚎",
+      "phase": "P2 / P3",
+      "check_type": "interrupt",
+      "severity": "critical",
+      "spells": [
+        "1286399",
+        "1308011"
+      ],
+      "spell_names": [
+        "恐惧哀嚎"
+      ],
+      "summary_hint": "敌方完成读条计为漏断，读条结果缺失时单独标记。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#ff6b6b",
+        "radius_yards": 10,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "soak_chop",
+      "title": "处斩 / 冷酷处斩分摊",
+      "phase": "P1 / P3",
+      "check_type": "soak_or_split",
+      "severity": "critical",
+      "spells": [
+        "1283489",
+        "1283594",
+        "1299267"
+      ],
+      "spell_names": [
+        "处斩",
+        "冷酷处斩"
+      ],
+      "summary_hint": "每轮至少 5 人，人数不足或触发处决计为失误。",
+      "punish_spells": [
+        "1283606",
+        "1299301"
+      ],
+      "punish_names": [
+        "处决"
+      ],
+      "min_targets": 5,
+      "cluster_ms": 1500,
+      "replay": {
+        "shape": "circle",
+        "color": "#f59e0b",
+        "radius_yards": 9,
+        "duration_ms": 4000
+      }
+    },
+    {
+      "id": "cleave_frontal",
+      "title": "撕裂 / 凋零撕裂头前顺劈",
+      "phase": "P1 / P3",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1299680",
+        "1299684",
+        "1307279"
+      ],
+      "spell_names": [
+        "撕裂",
+        "凋零撕裂"
+      ],
+      "summary_hint": "排除已确认的坦克，其余受击记为失误。",
+      "exclude_roles": [
+        "tank"
+      ],
+      "max_safe_ticks": 0,
+      "replay": {
+        "shape": "cone",
+        "color": "#ef4444",
+        "cone_range_yards": 18,
+        "cone_angle_deg": 60,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "shadow_bomb_splash",
+      "title": "幽暗炸弹与墓缚",
+      "phase": "P2 / P3",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1310881",
+        "1310882"
+      ],
+      "spell_names": [
+        "幽暗炸弹"
+      ],
+      "summary_hint": "关联炸弹结束时 15 码内的存活队友与实测墓缚。",
+      "punish_spells": [
+        "1286837",
+        "1308330"
+      ],
+      "punish_names": [
+        "墓缚"
+      ],
+      "splash_radius_yards": 15,
+      "replay": {
+        "shape": "circle",
+        "color": "#818cf8",
+        "radius_yards": 15,
+        "duration_ms": 5000
+      }
+    },
+    {
+      "id": "unsettling_gaze",
+      "title": "令人不安的凝视 / 恶毒共鸣",
+      "phase": "P2 / P3",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1285911"
+      ],
+      "spell_names": [
+        "令人不安的凝视"
+      ],
+      "summary_hint": "记录点名与叠层，触发恶毒共鸣或恐惧行军计为失误。",
+      "punish_spells": [
+        "1310732",
+        "1285643"
+      ],
+      "punish_names": [
+        "恶毒共鸣",
+        "恐惧行军"
+      ],
+      "replay": {
+        "shape": "line",
+        "color": "#c084fc",
+        "duration_ms": 6000
+      }
+    },
+    {
+      "id": "eternal_nightfall",
+      "title": "永恒夜幕打断",
+      "phase": "P2 / P3",
+      "check_type": "interrupt",
+      "severity": "critical",
+      "spells": [
+        "1286918"
+      ],
+      "spell_names": [
+        "永恒夜幕"
+      ],
+      "summary_hint": "敌方完成读条计为漏断，读条结果缺失时单独标记。",
+      "replay": {
+        "shape": "circle",
+        "color": "#6366f1",
+        "radius_yards": 25,
+        "duration_ms": 6000
+      }
+    },
+    {
+      "id": "venom_pool_avoid",
+      "title": "剧毒之地 / 亵渎大地站位",
+      "phase": "P1 / P3",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1283290",
+        "1298591"
+      ],
+      "spell_names": [
+        "剧毒之地",
+        "亵渎大地"
+      ],
+      "summary_hint": "连续受击至多 2 跳记为告警，超过阈值或随后阵亡计为失误。",
+      "max_safe_ticks": 2,
+      "replay": {
+        "shape": "pulse",
+        "color": "#4ade80",
+        "radius_yards": 6,
+        "duration_ms": 1500
+      }
+    },
+    {
+      "id": "shattered_axe_avoid",
+      "title": "碎斧躲避",
+      "phase": "P1",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1283832",
+        "1285017",
+        "1283841"
+      ],
+      "spell_names": [
+        "碎斧"
+      ],
+      "summary_hint": "单次受击记为告警，连续受击或随后阵亡计为失误。",
+      "max_safe_ticks": 1,
+      "replay": {
+        "shape": "circle",
+        "color": "#fb923c",
+        "radius_yards": 4,
+        "duration_ms": 1500
+      }
+    },
+    {
+      "id": "venom_fang_dispel",
+      "title": "毒牙毒药驱散",
+      "phase": "P1",
+      "check_type": "dispel",
+      "severity": "important",
+      "spells": [
+        "1282287"
+      ],
+      "spell_names": [
+        "毒牙"
+      ],
+      "summary_hint": "在 14 秒内核对驱散，超过 5 秒记为失误，单独移除仅表示光环结束。",
+      "window_s": 14,
+      "max_delay_s": 5,
+      "replay": {
+        "shape": "ring",
+        "color": "#a3e635",
+        "duration_ms": 14000
+      }
+    },
+    {
+      "id": "venom_burst_stack",
+      "title": "毒液爆裂叠层",
+      "phase": "P1 / P3",
+      "check_type": "debuff_tracking",
+      "severity": "important",
+      "spells": [
+        "1299838"
+      ],
+      "spell_names": [
+        "毒液爆裂"
+      ],
+      "summary_hint": "达到 3 层记为告警，达到 5 层记为失误。",
+      "warn_stacks": 3,
+      "fail_stacks": 5,
+      "replay": {
+        "shape": "ring",
+        "color": "#22c55e",
+        "duration_ms": 10000
+      }
+    }
+  ]
+}

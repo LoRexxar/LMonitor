@@ -210,6 +210,59 @@ def phased_raid_fixture(reset=False, gradual_reset=False):
     return "".join(rows).encode()
 
 
+def altar_mechanics_fixture():
+    boss = 'Creature-0-1-1-1-257911-A,"祖尔加",0,0'
+    first, second = 'Player-1,"甲",0,0', 'Player-2,"乙",0,0'
+    tank = 'Player-3,"坦克",0,0'
+
+    def damage(target, spell, x, y, *, source=boss, hp=700):
+        guid = target.split(",", 1)[0]
+        sample = f"{guid},0,{hp},1000,0,0,0,0,0,0,3,60,100,0,{x:.1f},{y:.1f},2201,1.25,80"
+        return f"SPELL_DAMAGE,{source},{target},{spell},4,{sample},100,120,20,4,0,0,0,nil,nil,nil,ST"
+
+    def aura(kind, target, spell, stacks=None):
+        count = f",{stacks}" if stacks is not None else ""
+        return f"SPELL_AURA_{kind},{boss},{target},{spell},4,DEBUFF{count}"
+
+    events = [
+        (0, 'ENCOUNTER_START,3429,"盘卷祭坛",16,20'),
+        (200, 'COMBATANT_INFO,Player-3,0,73,[]'),
+        (400, damage(boss, '11,"进攻"', 100, 55, source=first, hp=950)),
+        (1000, f'SPELL_CAST_START,{boss},{first},1286399,"恐惧哀嚎",4'),
+        (1500, f'SPELL_INTERRUPT,{second},{boss},77,"打断",4,1286399,"恐惧哀嚎",4'),
+        (3000, f'SPELL_CAST_START,{boss},{first},9996399,"恐惧哀嚎",4'),
+        (3800, f'SPELL_CAST_SUCCESS,{boss},{first},9996399,"恐惧哀嚎",4'),
+        (4500, damage(first, '1283594,"处斩"', 101, 55)),
+        (4550, damage(second, '1283594,"处斩"', 109, 55)),
+        (4650, damage(first, '1283606,"处决"', 101, 55)),
+        (6000, damage(tank, '1299684,"撕裂"', 100, 55)),
+        (6200, damage(first, '1299684,"撕裂"', 101, 55)),
+        (7000, f"UNIT_DIED,0,nil,0,0,{first}"),
+        (7100, aura("APPLIED", second, '1282287,"毒牙"')),
+        (8700, f'SPELL_DISPEL,{tank},{second},66,"净化",4,1282287,"毒牙",4,DEBUFF'),
+        (8701, aura("REMOVED", second, '1282287,"毒牙"')),
+        (9000, aura("APPLIED", second, '1310881,"幽暗炸弹"')),
+        (9800, damage(second, '1283290,"剧毒之地"', 105, 55)),
+        (9900, damage(tank, '130001,"测试位置"', 110, 55)),
+        (9950, damage(first, '130001,"测试位置"', 130, 55, hp=0)),
+        (10000, aura("REMOVED", second, '1310881,"幽暗炸弹"')),
+        (10100, aura("APPLIED", tank, '1286837,"墓缚"')),
+        (11000, aura("APPLIED", second, '1310881,"幽暗炸弹"')),
+        (11300, damage(second, '1310882,"幽暗炸弹"', 105, 55)),
+        (12000, aura("APPLIED", second, '1299838,"毒液爆裂"')),
+        (13000, aura("APPLIED_DOSE", second, '1299838,"毒液爆裂"', 3)),
+        (14000, aura("REMOVED", second, '1299838,"毒液爆裂"')),
+        (14500, damage(boss, '11,"进攻"', 100, 55, source=second, hp=200)),
+        (15000, 'ENCOUNTER_END,3429,"盘卷祭坛",16,20,0'),
+    ]
+    rows = ["9/2/2026 18:00:00.000+8  COMBAT_LOG_VERSION,22,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,12.1.0,PROJECT_ID,1"]
+    for start in (1000, 20000):
+        for delta, event in events:
+            seconds, millis = divmod(start + delta, 1000)
+            rows.append(f"9/2/2026 18:00:{seconds:02}.{millis:03}+8  {event}")
+    return ("\r\n".join(rows)+"\r\n").encode()
+
+
 class CombatWorkbenchTests(TestCase):
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
@@ -886,6 +939,114 @@ class CombatWorkbenchTests(TestCase):
         automatic = self.client.get(library, {"analyze":"players"}, follow=True)
         self.assertEqual(automatic.request["PATH_INFO"], library)
         self.assertContains(automatic, "请先勾选")
+
+    def test_altar_mechanics_rules_evidence_replay_and_comparison(self):
+        from bs4 import BeautifulSoup
+        from urllib.parse import parse_qs, urlsplit
+        from botend.services import combat_boss_mechanics as mechanics
+
+        report = self.ingest(self.owner, 2, altar_mechanics_fixture())
+        sample = analysis.catalog([report])[0][0]
+        result = mechanics.evaluate_fight(report, sample)
+        self.assertEqual(result["encounter_id"], 3429)
+        rules = {item["id"]: item for item in result["items"] if item["source"] == "custom"}
+        self.assertEqual(len(rules), 10)
+        fear = rules["fearsome_wail_interrupt"]
+        self.assertEqual((fear["status"], fear["trigger_count"], fear["fail_count"]), ("fail", 2, 1))
+        self.assertEqual([o["status"] for o in fear["occurrences"]], ["pass", "fail"])
+        self.assertEqual(fear["players"][0]["guid"], "Player-2")
+        soak = rules["soak_chop"]
+        self.assertEqual((soak["status"], soak["trigger_count"]), ("fail", 1))
+        self.assertIn("2 人参与", soak["occurrences"][0]["detail"])
+        self.assertIn("处决", soak["occurrences"][0]["detail"])
+        cleave = rules["cleave_frontal"]
+        self.assertEqual((cleave["status"], cleave["deaths"], len(cleave["players"])), ("fail", 1, 1))
+        self.assertEqual(cleave["players"][0]["guid"], "Player-1")
+        self.assertEqual(rules["venom_fang_dispel"]["status"], "pass")
+        self.assertIn("均耗 1.6", rules["venom_fang_dispel"]["headline"])
+        self.assertEqual(rules["venom_burst_stack"]["status"], "warn")
+        self.assertEqual(rules["venom_pool_avoid"]["status"], "warn")
+        shadow = rules["shadow_bomb_splash"]
+        self.assertEqual(shadow["status"], "fail")
+        bomb = shadow["occurrences"][0]
+        self.assertIn("墓缚", bomb["detail"])
+        self.assertIn("坦克（5 码）", bomb["detail"])
+        self.assertEqual(bomb["t_ms"], 10000)
+        splash = shadow["occurrences"][1]
+        self.assertEqual((splash["t_ms"], splash["status"]), (11300, "warn"))
+        self.assertIn("坦克（5 码）", splash["detail"])
+
+        with analysis.database(report) as db:
+            fight = dict(db.execute("SELECT * FROM fight WHERE id=?", (sample["id"],)).fetchone())
+            replay = mechanics.replay_mechanics(db, report, fight)
+        event = next(e for e in replay["events"] if e["rule_id"] == "shadow_bomb_splash")
+        self.assertEqual((event["shape"], event["radius_yards"], event["t"], event["end_t"]),
+                         ("circle", 15, 10000, 15000))
+        self.assertEqual(event["line"], bomb["line"])
+        self.assertTrue(event["target_id"])
+
+        url = reverse("combat_analysis", args=[report.pk])
+        data = self.client.get(url, {"fight": sample["id"]})
+        soup = BeautifulSoup(data.content, "html.parser")
+        navigation = soup.select_one('.metric-links a[href*="panel=mechanics"]')
+        page = self.client.get(url + navigation["href"])
+        self.assertContains(page, "机制检查")
+        soup = BeautifulSoup(page.content, "html.parser")
+        self.assertEqual(soup.select_one("#mechanic-shadow_bomb_splash .mechanic-status").get_text(), "失误")
+        jump = soup.select_one('#mechanic-shadow_bomb_splash a[href*="mech="]')
+        self.assertEqual(parse_qs(urlsplit(jump["href"]).query)["t"], ["10000"])
+        self.assertEqual(parse_qs(urlsplit(jump["href"]).query)["mech"], ["shadow_bomb_splash"])
+        self.assertEqual(self.client.get(bomb["evidence_url"]).status_code, 200)
+        filtered = self.client.get(url, {"fight": sample["id"], "panel": "mechanics", "mechanic_status": "warn"})
+        self.assertContains(filtered, "毒液爆裂叠层")
+        self.assertNotContains(filtered, "幽暗炸弹与墓缚")
+
+        compare = self.client.get(reverse("combat_workspace"), {"log": report.pk, "panel": "boss", "cohort": sample["cohort"]})
+        self.assertContains(compare, "首领机制检查对比")
+        table = BeautifulSoup(compare.content, "html.parser").select_one("#boss-mechanics table")
+        self.assertEqual(len(table.select("thead th")), 10)
+        self.assertEqual(len(table.select("tbody tr")), 2)
+        self.assertTrue(all("panel=mechanics" in a["href"] for a in table.select("tbody th a")))
+
+    def test_boss_mechanics_uses_journal_difficulty_and_log_fallback(self):
+        from botend.services import combat_boss_mechanics as mechanics
+
+        fight = self.samples[1]
+        raw = mechanics.evaluate_fight(self.report, fight)
+        self.assertEqual(raw["mode_label"], "日志自动识别")
+        self.assertTrue(any(item["title"] == "读条" and item["source"] == "log" for item in raw["items"]))
+
+        release = JournalRelease.objects.create(build="12.1.0", status="complete")
+        JournalState.objects.create(active_release=release)
+        instance = JournalInstance.objects.create(release=release, journal_id=21, name="测试地城", kind="dungeon")
+        JournalEncounter.objects.create(instance=instance, journal_id=998, name="团本首领", payload={
+            "dungeon_encounter_id": 42, "sections": [
+                dict(id=1, parent=0, title="第一阶段", spell_id=0, difficulty_ids=[8]),
+                dict(id=2, parent=1, title="读条", spell_id=22, difficulty_ids=[8], tags=["可打断"],
+                     roles=["dps"], descriptions={"8": "打断关键技能"}),
+                dict(id=3, parent=1, title="关键读条", spell_id=999, difficulty_ids=[8], tags=["致命"]),
+                dict(id=4, parent=0, title="其他难度", spell_id=888, difficulty_ids=[16], tags=["致命"]),
+            ],
+        })
+        key = self.samples[0]
+        with analysis.database(self.report) as db:
+            wave = next(wave for wave in analysis.pull_catalog(db, key) if wave["id"] < 0)
+        result = mechanics.evaluate_fight(self.report, key, wave=wave)
+        self.assertFalse(result["has_custom_rules"])
+        self.assertEqual(result["mode_label"], "冒险手册自动识别")
+        checks = {item["id"]: item for item in result["items"]}
+        self.assertEqual(set(checks), {"journal-22", "journal-999"})
+        self.assertEqual(checks["journal-22"]["phase"], "第一阶段")
+        self.assertEqual(checks["journal-22"]["fail_count"], 1)
+        self.assertEqual(checks["journal-22"]["roles"], ["dps"])
+        self.assertEqual(checks["journal-999"]["status"], "unseen")
+        event = checks["journal-22"]["occurrences"][0]
+        self.assertEqual(event["t_ms"], 4000)
+        self.assertIn("wave=-2", event["replay_url"])
+        url = reverse("combat_analysis", args=[self.report.pk])
+        self.assertContains(self.client.get(url, {"fight": 1, "panel": "mechanics", "wave": -2}), "打断关键技能")
+        self.assertContains(self.client.get(url, {"fight": 1, "panel": "mechanics", "wave": "all"}), "请选择单场首领战")
+        self.assertContains(self.client.get(url, {"panel": "mechanics", "part": 1}), "请选择单场首领战")
 
     def register_phased_raid_bosses(self):
         release = JournalRelease.objects.create(build="12.1.0", status="complete")

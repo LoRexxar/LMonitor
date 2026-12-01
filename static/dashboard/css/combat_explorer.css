@@ -668,3 +668,35 @@ td small { display: block; margin-top: 2px; font-size: 11.5px; }
     .filter-pair a { min-height: 36px; }
 }
 }
+
+.mechanic-panel { display: grid; gap: 16px; min-width: 0; }
+.mechanic-heading, .mechanic-card > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.mechanic-heading h2, .mechanic-card h4 { margin: 0; }
+.mechanic-heading p, .mechanic-phase h3 { margin: 4px 0 0; color: var(--secondary); }
+.mechanic-totals { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 8px; }
+.mechanic-totals > div, .mechanic-card, .mechanic-empty { padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
+.mechanic-totals dt { color: var(--secondary); }
+.mechanic-totals dd { margin: 2px 0 0; font-weight: 680; font-size: 1.25em; font-variant-numeric: tabular-nums; }
+.mechanic-filters, .mechanic-phase { display: grid; gap: 8px; min-width: 0; }
+.mechanic-filters .axes { flex-wrap: wrap; margin: 0; }
+.mechanic-card { display: grid; gap: 8px; min-width: 0; }
+.mechanic-card h4 { font-size: 1rem; }
+.mechanic-tags, .mechanic-players { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.mechanic-tags span, .mechanic-status { display: inline-block; border-radius: 4px; padding: 2px 6px; font-size: .85em; }
+.mechanic-tags span { background: var(--subtle); color: var(--secondary); }
+.mechanic-status { font-weight: 650; white-space: nowrap; }
+.mechanic-status[data-status="fail"] { background: var(--danger-bg); color: var(--danger); }
+.mechanic-status[data-status="warn"] { background: color-mix(in srgb, #f59e0b 24%, var(--surface)); color: var(--ink); }
+.mechanic-status[data-status="pass"] { background: var(--success-bg); color: var(--success); }
+.mechanic-status[data-status="unseen"] { background: var(--subtle); color: var(--secondary); }
+.mechanic-card p { margin: 0; }
+.mechanic-metric { font-weight: 650; }
+.mechanic-hint, .mechanic-player-label, .mechanic-players small { color: var(--secondary); }
+.mechanic-players { margin: 0; padding: 0; list-style: none; }
+.mechanic-players li { padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; }
+.mechanic-evidence { border-top: 1px solid var(--line); padding-top: 8px; }
+.mechanic-evidence summary { cursor: pointer; }
+.mechanic-evidence .scroll { margin-top: 6px; }
+.mechanic-evidence table { min-width: 500px; }
+.mechanic-evidence td:last-child { white-space: nowrap; }
+.mechanic-evidence td:last-child a + a { margin-inline-start: 8px; }
