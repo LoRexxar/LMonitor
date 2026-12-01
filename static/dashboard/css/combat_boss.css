@@ -18,12 +18,19 @@
 .boss-review .table-wrap {overflow:auto}
 .boss-review small {display:block}
 .boss-dot {display:inline-block;width:.7em;height:.7em;border-radius:50%;margin-right:.45em;background:var(--series)}
-#boss-chart {width:100%;height:220px;display:block;cursor:crosshair}
+#boss-chart {width:100%;height:220px;display:block;cursor:crosshair;touch-action:pan-y}
+.boss-review .boss-picker {display:block}
+.boss-filters a {padding:4px 10px;border:1px solid var(--line);border-radius:999px;text-decoration:none}
+.boss-filters a:hover,.boss-filters [aria-current] {border-color:var(--link);background:var(--subtle)}
+.boss-group {border-bottom:1px solid var(--grid)}
+.boss-group summary {padding:10px 0;font-weight:600}
+.boss-best {margin-inline-start:.5rem;color:var(--link);font-size:.85rem}
+.boss-attempt {display:inline-flex;align-items:center;gap:.25rem;white-space:nowrap}
+.boss-attempt input {margin:0;accent-color:var(--link)}
+.boss-time {white-space:nowrap}
+.boss-controls,.boss-scrub {display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-block:12px}
 .boss-scrub input[type=range] {width:auto;flex:1 1 9rem;accent-color:var(--link)}
-.boss-actions {display:flex;overflow:auto;gap:1.5rem}
-.boss-actions>div {min-width:15rem;flex:1;max-height:24rem;overflow:auto}
-.boss-actions>div>div {padding:.4rem 0;border-bottom:1px solid var(--grid)}
-.boss-review .boss-choices {display:grid;gap:6px;max-height:13rem;overflow:auto}
+#wipe-review h3 {margin-top:1rem}
 .wcl-entry {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:12px;padding:14px 2px;border-bottom:1px solid var(--grid)}
 .wcl-entry input {margin-top:4px}
 .wcl-entry-title {font-size:1rem;font-weight:650}

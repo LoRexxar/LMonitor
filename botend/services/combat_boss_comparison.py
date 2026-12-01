@@ -1,28 +1,20 @@
-"""以开怪为零点对照同首领的各次尝试，仅使用有归属的实测事件。"""
-import json
-from bisect import bisect_right
+"""以开怪为零点对照同一首领的各次尝试。"""
 from collections import Counter, defaultdict
 from itertools import groupby
 from math import ceil
+from pathlib import PurePath
+from urllib.parse import urlencode
 
-from django.core.paginator import Paginator
 from django.urls import reverse
+from django.utils.text import Truncator
 
 from botend.services import combat_log_analysis as analysis
-from botend.services import combat_log_visuals as visuals
 from botend.services import combat_log_localization as localization
 from botend.services.combat_log_facts import DAMAGE
 from botend.services.combat_replay_activity import boss_groups
 
-ACTIONS = {
-    "casts": ("成功施法", "SPELL_CAST_SUCCESS"),
-    "failed": ("施法失败", "SPELL_CAST_FAILED"),
-    "interrupts": ("成功打断", "SPELL_INTERRUPT"),
-    "dispels": ("成功驱散", "SPELL_DISPEL"),
-    "deaths": ("死亡", "UNIT_DIED"),
-}
 COLORS = ("#3483cf", "#d37818", "#138b78", "#a36bc4", "#c5536b", "#6b8b34")
-ANCHOR_LIMIT = 200
+PHASE_GAP_MS = 15_000
 
 
 def fields(query, *omit):
@@ -39,10 +31,9 @@ def link(params, **changes):
     return "?" + q.urlencode()
 
 
-def event_links(sample, line, ms):
-    offset = max(0, ms - sample["start_ms"])
-    return dict(ms=offset, sec=round(offset / 1000, 1), line=line, evidence=analysis.evidence_url(sample["report"], line),
-                replay=reverse("combat_replay", args=[sample["report"].pk, sample["id"]]) + f"?t={offset}")
+def clock(ms):
+    minutes, seconds = divmod(ms // 1000, 60)
+    return f"{minutes}:{seconds:02d}"
 
 
 def health(db, s):
@@ -55,165 +46,159 @@ def health(db, s):
     marks = ",".join("?" for _ in bosses)
     condition = f"actor IN ({marks}) AND line BETWEEN ? AND ? AND ms BETWEEN ? AND ? AND maximum>0 AND hp BETWEEN 0 AND maximum"
     sources = [f"SELECT actor,ms,line,hp,maximum FROM {table} WHERE {condition}" for table in tables]
-    # 每个时间桶取最后一条实测记录，同时保留该桶的最低值和首次经过各血量线的时间。
-    bucket = max(1000, ceil(s["duration_ms"] / 450))
-    query = f"""WITH samples AS ({' UNION ALL '.join(sources)}), ranked AS (
-        SELECT actor,ms,line,100.0*hp/maximum pct,(ms-?)/? tick,
-               ROW_NUMBER() OVER(PARTITION BY actor,(ms-?)/? ORDER BY ms DESC,line DESC) last
-        FROM samples)
-        SELECT r.actor,a.name,r.tick,MAX(CASE WHEN last=1 THEN ms END) ms,
-               MAX(CASE WHEN last=1 THEN pct END) pct,MIN(r.pct) low,
-               MIN(CASE WHEN pct<=75 THEN ms END),MIN(CASE WHEN pct<=50 THEN ms END),
-               MIN(CASE WHEN pct<=25 THEN ms END),a.guid
-        FROM ranked r JOIN actor a ON a.id=r.actor GROUP BY r.actor,r.tick ORDER BY r.actor,r.tick"""
     bounds = (*bosses, s["start_line"], s["end_line"], s["start_ms"], s["observed_end"])
-    origin = s["start_ms"]
-    rows = db.execute(query, (*bounds * len(sources), origin, bucket, origin, bucket))
-    series = []
-    for actor, grouped in groupby(rows, key=lambda r: r[0]):
+    rows = db.execute(f"""WITH samples AS ({' UNION ALL '.join(sources)})
+        SELECT p.actor,a.name,a.guid,p.ms,100.0*p.hp/p.maximum pct,
+               MAX(maximum) OVER unit AS max_hp, MIN(ms) OVER unit AS first_ms, MAX(ms) OVER unit AS last_ms
+        FROM samples p JOIN actor a ON a.id=p.actor
+        WINDOW unit AS (PARTITION BY p.actor)
+        ORDER BY p.actor,p.ms,p.line""", bounds * len(sources))
+    actors = []
+    for _, grouped in groupby(rows, key=lambda row: row["actor"]):
         data = list(grouped)
-        thresholds = []
-        for i in (6, 7, 8):
-            first = min((r[i] for r in data if r[i] is not None), default=None)
-            thresholds.append(None if first is None else round((first-origin)/1000, 1))
-        unit = str(localization.npc_id(data[0][9]) or data[0][1])
-        series.append(dict(name=data[0][1], unit=unit, actor=actor, points=[[(r[3]-origin)/1000, round(r[4], 2)] for r in data],
-                           minimum=round(min(r[5] for r in data), 1), thresholds=thresholds))
-    return series
+        first = data[0]
+        actors.append(dict(name=first["name"], unit=localization.npc_id(first["guid"]) or first["name"],
+                           max_hp=first["max_hp"], start=first["first_ms"], end=first["last_ms"],
+                           points=[(r["ms"], r["pct"]) for r in data]))
+    if not actors:
+        return []
+    largest = max(actors, key=lambda actor: actor["max_hp"])
+    counts = Counter(actor["unit"] for actor in actors)
+    unit_hp = defaultdict(int)
+    for actor in actors:
+        unit_hp[actor["unit"]] = max(unit_hp[actor["unit"]], actor["max_hp"])
+    main = []
+    for actor in actors:
+        points = actor["points"]
+        if (counts[actor["unit"]] >= 2 and unit_hp[actor["unit"]] < largest["max_hp"] * 0.5
+                or actor["max_hp"] < largest["max_hp"] * 0.25
+                or len(points) < 3 and max(pct for _, pct in points) - min(pct for _, pct in points) < 1):
+            continue
+        main.append(actor)
+    return phase_curves(main or [largest], s["start_ms"], max(1000, ceil(s["duration_ms"] / 450)))
 
 
-def health_at(curves, ms):
-    second = ms / 1000
-    observed = []
-    for curve in curves:
-        index = bisect_right(curve["points"], second, key=lambda point: point[0]) - 1
-        if index >= 0:
-            t, pct = curve["points"][index]
-            if second - t <= 5:
-                observed.append(dict(name=curve["name"], pct=pct, sec=t))
-    return observed
+def phase_curves(actors, origin, bucket):
+    segments = []
+    for actor in actors:
+        points = actor["points"]
+        start = 0
+        for i in range(1, len(points)):
+            before, after = points[i-1][1], points[i][1]
+            if before <= 55 and after >= 85 and after - before >= 30:
+                segments.append((actor, points[start:i], points[i-1][0], start > 0))
+                start = i
+        segments.append((actor, points[start:], actor["end"], start > 0))
+
+    curves = []
+    phase = 0
+    active = []
+    phase_start = origin
+    for actor, points, end, reset in sorted(segments, key=lambda segment: segment[1][0][0]):
+        start = points[0][0] if reset else actor["start"]
+        initial = points[0][1]
+        different = all(other["unit"] != actor["unit"] for other in active)
+        retired = all(other["last_ms"] < start or other["zero_ms"] is not None and other["zero_ms"] <= start
+                      for other in active)
+        late = start - phase_start >= PHASE_GAP_MS and initial >= 85
+        if reset or retired or (different and late):
+            phase += 1
+            phase_start = start
+            active = []
+        # Detect resets and minima before sampling the chart, including multiple events in one bucket.
+        sampled = [list(group)[-1] for _, group in groupby(points, key=lambda point: (point[0] - start) // bucket)]
+        if sampled[0] != points[0]:
+            sampled.insert(0, points[0])
+        curve = dict(name=actor["name"], unit=actor["unit"], phase=f"P{phase}",
+                     start_sec=(start-origin)/1000, end_sec=(end-origin)/1000,
+                     last_ms=end, zero_ms=next((ms for ms, pct in points if pct == 0), None),
+                     minimum=min(pct for _, pct in points),
+                     points=[[(ms-origin)/1000, round(pct, 2)] for ms, pct in sampled])
+        active.append(curve)
+        curves.append(curve)
+    return curves
 
 
-def read_attempt(s, metric, at, player, sync):
-    with analysis.database(s["report"]) as db:
-        bounds = (s["id"], s["start_line"], s["end_line"])
-        scope = "f.boss=? AND f.line BETWEEN ? AND ?"
-        origin = s["start_ms"]
-        end = s["end_ms"]
-        if end is None:
-            end = db.execute(f"SELECT MAX(f.ms) FROM fact f WHERE {scope}", bounds).fetchone()[0]
-        s["observed_end"] = max(end or origin, origin)
-        s["duration_ms"] = s["observed_end"] - origin
-        s["duration"] = round(s["duration_ms"]/1000, 1)
-        s["curves"] = localization.cached(s["report"], f"boss-review-hp:{s['id']}", lambda: health(db, s))
-        s["anchors"], s["anchors_limited"] = localization.cached(
-            s["report"], f"boss-review-anchors-v3:{s['id']}", lambda: read_anchors(db, s))
-        center = None if at is None else at*1000
-        if sync:
-            if sync == "first-death":
-                anchor = next((v for k,v in s["anchors"].items() if k[0] == "death"), None)
-            else:
-                anchor = next((v for k,v in s["anchors"].items() if json.dumps(k, ensure_ascii=False) == sync), None)
-            center = anchor[2]["ms"] if anchor else None
-            if anchor:
-                s["sync_label"] = "各场首次玩家死亡" if sync == "first-death" else anchor[0]
-                s["sync_sec"] = anchor[2]["sec"]
-        s["roster"] = visuals.participants(db, s["report"], s)
-        roster = {guid: actor["name"] for guid, actor in s["roster"].items()}
-        start = origin if center is None else max(origin, origin+center-5000)
-        stop = s["observed_end"] if center is None else min(s["observed_end"], origin+center+5000)
-        if sync and center is None:
-            stop = start-1
-        s["covered"] = start <= stop
-        s["coverage"] = round(max(0, stop-start)/1000, 1)
-        where = scope + " AND f.ms BETWEEN ? AND ?"
-        args = (*bounds, start, stop)
-        side = "dst" if metric == "deaths" else "src"
-        counts = dict(db.execute(f"""SELECT a.guid,COUNT(*) FROM fact f JOIN actor a ON a.id=f.{side}
-            WHERE {where} AND f.kind=? AND a.family='Player' GROUP BY a.guid""", (*args, ACTIONS[metric][1])))
-        s["people"] = {guid: (name, counts.get(guid, 0)) for guid, name in roster.items()}
-        s["skills"] = {}
-        if player in roster:
-            for spell, label, count, first in db.execute(f"""SELECT f.spell,sp.name,COUNT(*),MIN(f.ms)
-                FROM fact f JOIN actor a ON a.id=f.src JOIN ability sp ON sp.id=f.spell
-                WHERE {where} AND a.guid=? AND f.kind='SPELL_CAST_SUCCESS' GROUP BY f.spell""", (*args, player)):
-                s["skills"][spell] = (label, count, round((first-origin)/1000, 1))
-        s["timeline"] = []
-        if center is not None:
-            labels = {code: name for name, code in ACTIONS.values()}
-            kinds = ",".join("?" for _ in labels)
-            events = db.execute(f"""SELECT f.kind,f.ms,f.line,a.name,sp.name,t.name FROM fact f
-                JOIN actor a ON a.id=CASE WHEN f.kind='UNIT_DIED' THEN f.dst ELSE f.src END
-                JOIN actor t ON t.id=f.dst LEFT JOIN ability sp ON sp.id=f.spell
-                WHERE {where} AND f.kind IN ({kinds}) AND a.family='Player' ORDER BY f.ms,f.line LIMIT 41""",
-                                (*args, *labels))
-            for kind, ms, line, who, spell, target in events:
-                s["timeline"].append(dict(who=who, action=labels[kind], spell=spell, target=target,
-                                          relative=f"{(ms-origin-center)/1000:+.1f}",
-                                          **event_links(s, line, ms)))
-            s["more_events"] = len(s["timeline"]) > 40
-            s["timeline"] = s["timeline"][:40]
+def death_rows(db, s, limit):
+    return db.execute("""SELECT f.line,f.ms,f.dst,a.name
+        FROM fact f JOIN actor a ON a.id=f.dst
+        WHERE f.boss=? AND f.line BETWEEN ? AND ? AND f.kind='UNIT_DIED' AND a.family='Player' AND f.ms>=?
+        ORDER BY f.ms,f.line LIMIT ?""",
+        (s["id"], s["start_line"], s["end_line"], s["start_ms"], limit)).fetchall()
 
 
-def read_anchors(db, s):
-    scope = "f.boss=? AND f.line BETWEEN ? AND ?"
-    bounds = (s["id"], s["start_line"], s["end_line"])
+def attempt_progress(db, s):
     origin = s["start_ms"]
-    anchors = {}
-    limited = False
-    occurrences = Counter()
+    end = s["end_ms"]
+    if end is None:
+        end = db.execute("SELECT MAX(ms) FROM fact WHERE boss=? AND line BETWEEN ? AND ?",
+                         (s["id"], s["start_line"], s["end_line"])).fetchone()[0]
+    s["observed_end"] = max(end or origin, origin)
+    s["duration_ms"] = s["observed_end"] - origin
+    s["duration_label"] = clock(s["duration_ms"])
+    s["curves"] = localization.cached(s["report"], f"boss-review-hp-v2:{s['id']}", lambda: health(db, s))
+    milestones = []
+    for phase, grouped in groupby(s["curves"], key=lambda curve: curve["phase"]):
+        group = list(grouped)
+        lowest = min(group, key=lambda curve: curve["minimum"])
+        milestones.append(dict(phase=phase, name=lowest["name"], start_sec=group[0]["start_sec"],
+                               end_sec=max(curve["end_sec"] for curve in group),
+                               min_hp=round(lowest["minimum"], 1)))
+    last = milestones[-1] if milestones else None
+    kill = s["result"] == "击杀"
+    hp = last["min_hp"] if last else None
+    label = "击杀" if kill else "血量未观测"
+    if last and not kill:
+        name = f"{last['name']} " if len(milestones) > 1 else ""
+        label = f"{last['phase']} · {name}{hp:.1f}%"
+    s.update(stage_index=len(milestones), stage_boss=last["name"] if last else "", stage_hp=hp,
+             stage_label=label, phase_milestones=milestones,
+             progress_key=(int(kill), len(milestones), -hp if hp is not None else -100, s["duration_ms"]/1000))
+
+    def first_death():
+        rows = death_rows(db, s, 1)
+        return [rows[0]["name"], clock(rows[0]["ms"] - origin)] if rows else []
+
+    s["first_death"] = localization.cached(s["report"], f"boss-review-first-death:{s['id']}", first_death)
+
+
+def early_deaths(db, s):
+    report = s["report"].pk
+    origin = s["start_ms"]
     damage = sorted(DAMAGE)
-    deaths = db.execute(f"""SELECT f.line,f.ms,a.guid,a.name,h.line,h.ms,sp.name,h.amount
-        FROM fact f JOIN actor a ON a.id=f.dst LEFT JOIN fact h ON h.line=(
-            SELECT hit.line FROM fact hit WHERE hit.dst=f.dst AND hit.boss=f.boss AND hit.line<f.line
-            AND hit.ms BETWEEN f.ms-5000 AND f.ms AND hit.kind IN ({','.join('?' for _ in damage)})
-            ORDER BY hit.ms DESC,hit.line DESC LIMIT 1)
-        LEFT JOIN ability sp ON sp.id=h.spell
-        WHERE {scope} AND f.kind='UNIT_DIED' AND a.family='Player' AND f.ms>=? ORDER BY f.line LIMIT ?""",
-                        (*damage, *bounds, origin, ANCHOR_LIMIT+1))
-    for i, (line, ms, guid, name, hit, hit_ms, spell, amount) in enumerate(deaths):
-        if i == ANCHOR_LIMIT:
-            limited = True
-            break
-        occurrences[guid] += 1
-        detail = event_links(s, line, ms)
-        detail["review"] = reverse("combat_review", args=[s["report"].pk, s["id"], "death", line])
-        if hit is not None:
-            detail.update(hit=analysis.evidence_url(s["report"], hit), hit_spell=spell,
-                          hit_amount=amount, hit_before=round((ms-hit_ms)/1000, 1))
-        anchors[("death", guid, occurrences[guid])] = (name+" 死亡", "死亡", detail)
-    failures = db.execute(f"""SELECT f.line,f.ms,a.guid,a.name,f.spell,sp.name FROM fact f
-        JOIN actor a ON a.id=f.src LEFT JOIN ability sp ON sp.id=f.spell
-        WHERE {scope} AND f.kind='SPELL_CAST_FAILED' AND a.family='Player' AND f.ms>=?
-        ORDER BY f.line LIMIT ?""", (*bounds, origin, ANCHOR_LIMIT+1))
-    for i, (line, ms, guid, name, spell, label) in enumerate(failures):
-        if i == ANCHOR_LIMIT:
-            limited = True
-            break
-        failure = ("failed", guid, spell)
-        occurrences[failure] += 1
-        anchors[(*failure, occurrences[failure])] = (
-            f"{name} · {label or spell}", "施法失败", event_links(s, line, ms))
-    casts = db.execute("""SELECT o.line,f.ms,e.guid,e.name,o.spell,sp.name,o.outcome,o.response_line,r.ms,responder.name
-        FROM opportunity o JOIN fact f ON f.line=o.line JOIN actor e ON e.id=o.enemy
-        LEFT JOIN ability sp ON sp.id=o.spell LEFT JOIN fact r ON r.line=o.response_line
-        LEFT JOIN actor responder ON responder.id=r.src
-        WHERE o.boss=? AND o.line BETWEEN ? AND ? AND f.ms>=? ORDER BY o.line LIMIT ?""",
-                       (*bounds, origin, ANCHOR_LIMIT+1))
-    for i, (line, ms, guid, name, spell, label, result, response, response_ms, responder) in enumerate(casts):
-        if i == ANCHOR_LIMIT:
-            limited = True
-            break
-        unit_spell = (localization.npc_id(guid) or name, spell)
-        occurrences[unit_spell] += 1
-        detail = event_links(s, line, ms)
-        if response is not None and response_ms is not None:
-            detail["response"] = analysis.evidence_url(s["report"], response)
-            detail["delay"] = round((response_ms-ms)/1000, 1)
-            detail["responder"] = responder if result == "打断" else ""
-        anchors[("cast", *unit_spell, occurrences[unit_spell])] = (
-            f"{name} · {label or spell}", result, detail)
-    return anchors, limited
+    marks = ",".join("?" for _ in damage)
+    deaths = []
+    for line, ms, actor, name in death_rows(db, s, 3):
+        hit = db.execute(f"""SELECT f.spell,a.name,f.amount FROM fact f LEFT JOIN ability a ON a.id=f.spell
+            WHERE f.boss=? AND f.dst=? AND f.line>=? AND f.line<?
+                AND f.ms BETWEEN ? AND ? AND f.kind IN ({marks})
+            ORDER BY f.ms DESC,f.line DESC LIMIT 1""",
+            (s["id"], actor, s["start_line"], line, max(origin, ms-10_000), ms, *damage)).fetchone()
+        offset = ms - origin
+        phase = next((m["phase"] for m in reversed(s["phase_milestones"]) if m["start_sec"] <= offset/1000), "—")
+        spell, spell_name, amount = hit if hit else (None, None, None)
+        deaths.append(dict(name=name, phase=phase, ms=offset, time=clock(offset), spell=spell,
+                           spell_name=spell_name or spell, amount=amount,
+                           review=reverse("combat_review", args=[report, s["id"], "death", line]),
+                           replay=reverse("combat_replay", args=[report, s["id"]]) + f"?t={offset}"))
+    return deaths
+
+
+def fatal_skills(shown):
+    by_spell = defaultdict(list)
+    total = 0
+    for s in shown:
+        for death in s["early_deaths"]:
+            total += 1
+            if death["spell"] is not None:
+                by_spell[death["spell"]].append(death)
+    top = sorted(by_spell.values(), key=lambda deaths: (-len(deaths), deaths[0]["spell_name"]))[:10]
+    return [
+        dict(name=deaths[0]["spell_name"], count=len(deaths), share=100*len(deaths)/total,
+             phase=Counter(d["phase"] for d in deaths).most_common(1)[0][0],
+             time=clock(sum(d["ms"] for d in deaths) // len(deaths)))
+        for deaths in top
+    ]
 
 
 def comparison(samples, params):
@@ -223,126 +208,73 @@ def comparison(samples, params):
     if brackets and not all_levels and bracket not in brackets:
         raise ValueError("所选钥匙层数或词缀不在当前首领范围中。")
     kept, excluded = analysis.unique_attempts([s for s in samples if all_levels or s["key_bracket"] == bracket])
-    kept.sort(key=lambda s: (s["start_ms"], str(s["report"].pk), s["id"]))
     ctx = dict(excluded_attempts=excluded, bracket=bracket, brackets=brackets,
-               bracket_fields=fields(params, "bracket", "base", "batch", "at", "attempt", "sync"),
-               metric_fields=fields(params, "behavior"), baseline_fields=fields(params, "base", "batch"),
-               window_fields=fields(params, "at", "sync"), full_url=link(params, at=None, sync=None))
+               bracket_fields=fields(params, "bracket", "base", "attempt", "compare_attempt", "phase"))
     if not kept:
         return ctx
-    for idx, s in enumerate(kept, 1):
-        s.update(key=f"{s['report'].pk}.{s['start_line']}", number=idx)
-    base = next((s for s in kept if s["result"] == "击杀"), kept[0])
-    if params.get("base"):
-        base = next((s for s in kept if s["key"] == params["base"]), None)
-        if base is None:
-            raise ValueError("所选基准场次不在当前范围内。")
-    page = Paginator([s for s in kept if s is not base], 5).get_page(params.get("batch"))
-    shown = [base, *page]
-    metric = params.get("behavior", "casts")
-    if metric not in ACTIONS:
-        raise ValueError("未知的玩家行为指标。")
-    at = analysis.nonnegative(params, "at")
-    if at is not None and at > 604800:
-        raise ValueError("对齐时间超出范围。")
-    player = params.get("player", "")
-    sync = params.get("sync", "")
-    if sync and (len(sync)>512 or at is not None):
-        raise ValueError("请选择开怪时间或一个事件锚点进行对齐。")
-    for s, color in zip(shown, COLORS):
-        s["color"] = color
-        read_attempt(s, metric, at, player, sync)
-    duration = max(1, at or 0, ceil(max(s["duration"] for s in shown)))
+
+    kept.sort(key=lambda s: (s["start_ms"], str(s["report"].pk), s["id"]))
+    reports = defaultdict(list)
+    for number, s in enumerate(kept, 1):
+        s.update(key=f"{s['report'].pk}.{s['start_line']}", number=number)
+        reports[s["report"].pk].append(s)
+    for report_samples in reports.values():
+        with analysis.database(report_samples[0]["report"]) as db:
+            for s in report_samples:
+                attempt_progress(db, s)
+                if len(reports) > 1:
+                    s["short_source"] = Truncator(PurePath(s["source_log"]).stem).chars(24)
+
+    ranked = sorted(kept, key=lambda s: s["progress_key"], reverse=True)
+    keys = {s["key"]: s for s in ranked}
+    base_key = params.get("base")
+    if base_key and base_key not in keys:
+        raise ValueError("所选基准场次不在当前范围内。")
+    wanted = set(params.getlist("compare_attempt") or params.getlist("attempt"))
+    selected = [s for s in ranked if s["key"] in wanted] if wanted else ranked
+    base = keys.get(base_key) or (selected or ranked)[0]
+    others = [s for s in selected if s is not base]
+    shown = [base, *(others if wanted else others[:5])]
+    shown_keys = {s["key"] for s in shown}
     charts = []
-    baseline_units = defaultdict(list)
-    for curve in base["curves"]:
-        baseline_units[curve["unit"]].append(curve)
-    for s in shown:
-        deaths = [v for k, v in s["anchors"].items() if k[0] == "death"]
-        if deaths:
-            name, _, first = min(deaths, key=lambda v: v[2]["sec"])
-            s["first_death_anchor"] = dict(name=name, sec=first["sec"], url=link(params, at=round(first["sec"]), sync=None)+"#behavior")
-        units = Counter(curve["unit"] for curve in s["curves"])
-        for curve in s["curves"]:
-            reference = baseline_units[curve["unit"]]
-            comparable = s is not base and units[curve["unit"]] == 1 and len(reference) == 1
-            curve["phases"] = []
-            for index, sec in enumerate(curve["thresholds"]):
-                other = reference[0]["thresholds"][index] if comparable else None
-                delta = sec - other if sec is not None and other is not None else None
-                curve["phases"].append(dict(sec=sec, delta=f"{delta:+.1f}" if delta else "",
-                                            url=link(params, at=round(sec), sync=None)+"#behavior") if sec is not None else None)
-            charts.append(dict(name=f"第 {s['number']} 次 · {curve['name']}", color=s["color"], unit=curve["unit"],
-                               number=s["number"], baseline=s is base, points=curve["points"], end=s["duration"]))
-    names = {guid: name for s in shown for guid, (name, _) in s["people"].items()}
-    players = []
-    for guid in sorted(names, key=lambda g: (names[g], g)):
-        cells = []
-        gaps = []
-        reference = base["people"].get(guid) if base["covered"] else None
-        for s in shown:
-            person = s["people"].get(guid) if s["covered"] else None
-            delta = person[1]-reference[1] if person and reference and s is not base else None
-            if delta is not None:
-                gaps.append(abs(delta))
-            cells.append(dict(value=person[1] if person else None, delta=f"{delta:+}" if delta else "",
-                              url=reverse("combat_actor", args=[s["report"].pk, s["id"], guid]) if person else ""))
-        specs = {spec for sample in shown for spec in sample["roster"].get(guid, {}).get("specs", ())}
-        players.append(dict(name=names[guid], guid=guid, **visuals.identity(specs), cells=cells, gap=max(gaps, default=-1),
-                            url=link(params, player=guid)+"#player-skills"))
-    players.sort(key=lambda row: -row["gap"])
-    skills = []
-    for spell in {k for s in shown for k in s["skills"]}:
-        observed = [s["skills"].get(spell) for s in shown]
-        counts = [(v[1] if v else 0) if s["covered"] and player in s["people"] else None
-                  for v, s in zip(observed, shown)]
-        cells = []
-        for idx, (count, v) in enumerate(zip(counts, observed)):
-            delta = count-counts[0] if idx and count is not None and counts[0] is not None else 0
-            cells.append(dict(count=count, delta=f"{delta:+}" if delta else "", first=v[2] if v else None))
-        gap = max((abs(n-counts[0]) for n in counts if n is not None and counts[0] is not None), default=-1)
-        skills.append(dict(name=next(v[0] for v in observed if v), spell=spell, cells=cells, gap=gap,
-                           total=sum(v for v in counts if v)))
-    icons = visuals.spell_icons([s["spell"] for s in skills])
-    for skill in skills:
-        skill["icon"] = icons.get(localization.number(skill["spell"]))
-    skills.sort(key=lambda r:(-r["gap"], -r["total"], r["spell"]))
-    anchors = []
-    for key in dict.fromkeys(k for s in shown for k in s["anchors"]):
-        observed = [s["anchors"].get(key) for s in shown]
-        label = next(v[0] for v in observed if v)
-        results = {v[1] for v in observed if v}
-        different = "完成" in results and "打断" in results
-        times = [v[2]["sec"] for v in observed if v]
-        cells = []
-        for v, s in zip(observed, shown):
-            if v:
-                _, outcome, detail = v
-                reference = observed[0]
-                delta = detail["sec"]-reference[2]["sec"] if reference else None
-                cells.append(dict(detail, outcome=outcome, hp=health_at(s["curves"], detail["ms"]),
-                                  timing=f"{delta:+.1f}" if delta else "",
-                                  window=link(params, at=round(detail["sec"]), sync=None) + "#behavior"))
-            else:
-                cells.append(None)
-        anchors.append(dict(label=label, round=key[-1], flagged=key[0] in ("death", "failed") or different, different=different,
-                            align=link(params, at=None, sync=json.dumps(key, ensure_ascii=False))+"#behavior",
-                            time=min(times), cells=cells))
-    anchors.sort(key=lambda a:(not a["flagged"], a["time"], a["label"], a["round"]))
-    focused = [a for a in anchors if a["flagged"]]
-    all_events = params.get("anchor_view") == "all"
-    anchor_page = Paginator(anchors if all_events else focused, 30).get_page(params.get("anchor_page"))
-    ctx.update(at=at, choices=kept, base=base, build=base["report"].summary["sessions"][base["session"]-1]["build"], shown=shown, charts=charts, duration=duration, players=players,
-               sync=sync, sync_label=next((s["sync_label"] for s in shown if s.get("sync_label")), "未观测到所选锚点"),
-               windowed=bool(sync) or at is not None,
-               first_death_url=link(params, at=None, sync="first-death")+"#behavior" if any(s.get("first_death_anchor") for s in shown) else "",
-               skills=skills, player_name=names.get(player, player), chosen_fields=fields(params, "attempt", "base", "batch", "bracket"),
-               behavior=metric, metrics=[(k,v[0]) for k,v in ACTIONS.items()], anchors=anchor_page,
-               anchor_count=len(anchors), focused_count=len(focused), all_events=all_events,
-               anchor_toggle=link(params, anchor_view=None if all_events else "all", anchor_page=None)+"#anchors",
-               anchor_prev=link(params, anchor_page=anchor_page.previous_page_number())+"#anchors" if anchor_page.has_previous() else "",
-               anchor_next=link(params, anchor_page=anchor_page.next_page_number())+"#anchors" if anchor_page.has_next() else "",
-               previous=link(params, batch=page.previous_page_number()) if page.has_previous() else "",
-               following=link(params, batch=page.next_page_number()) if page.has_next() else "",
-               page=page, window_start=max(0,(at or 0)-5), window_end=(at or 0)+5)
+    shown_reports = defaultdict(list)
+    for i, s in enumerate(shown):
+        s["color"] = COLORS[i % len(COLORS)]
+        shown_reports[s["report"].pk].append(s)
+        charts.extend(dict(number=s["number"], color=s["color"], phase=c["phase"], name=c["name"],
+                           points=c["points"]) for c in s["curves"])
+    for report_samples in shown_reports.values():
+        with analysis.database(report_samples[0]["report"]) as db:
+            for s in report_samples:
+                s["early_deaths"] = early_deaths(db, s)
+
+    groups = []
+    for (kill, phase), grouped in groupby(ranked, key=lambda s: (1, 0) if s["result"] == "??" else (0, s["stage_index"])):
+        group = list(grouped)
+        key = "kill" if kill else f"P{phase}" if phase else "unobserved"
+        label = "击杀" if kill else "止步 P1" if phase == 1 else f"进入 P{phase}" if phase else "血量未观测"
+        groups.append(dict(key=key, label=label, attempts=group))
+    active = params.get("phase", "")
+    if not any(group["key"] == active for group in groups):
+        active = ""
+    for i, group in enumerate(groups):
+        group["open"] = group["key"] == active if active else i == 0
+        group["hidden"] = bool(active and group["key"] != active)
+        group["url"] = link(params, phase=group["key"]) + "#attempts"
+
+    # The workspace applies attempt to its scope before calling comparison.
+    # Keep the chooser in that scope with a comparison-specific selection.
+    chooser_fields = fields(params, "base", "compare_attempt")
+    restore_url = ""
+    if params.getlist("attempt"):
+        restored = params.copy()
+        restored.pop("attempt")
+        restored.setlist("compare_attempt", [s["key"] for s in shown])
+        restore_url = "?" + restored.urlencode() + "#attempts"
+    ctx.update(choices=kept, base=base, best=ranked[0],
+               build=base["report"].summary["sessions"][base["session"]-1]["build"],
+               groups=groups, active_phase=active, all_phases_url=link(params, phase=None) + "#attempts",
+               chooser_fields=chooser_fields, restore_url=restore_url, shown=shown, shown_keys=shown_keys,
+               charts=charts, duration=max(1, ceil(max(s["duration_ms"] for s in shown)/1000)),
+               fatal_skills=fatal_skills(shown))
     return ctx

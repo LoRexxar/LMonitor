@@ -92,6 +92,54 @@ def raid_fixture(day, second=False):
                     if b"CHALLENGE_MODE_" not in line)
 
 
+def phased_raid_fixture(reset=False):
+    def timestamp(ms, row):
+        minutes, within_minute = divmod(ms, 60_000)
+        seconds, millis = divmod(within_minute, 1000)
+        return f"9/2/2026 18:{minutes:02}:{seconds:02}.{millis:03}+8  {row}\r\n"
+
+    boss = 'Creature-0-0-0-0-257911-0001,"阶段首领",0,0'
+    first = boss if reset else boss.replace("阶段首领", "首领甲")
+    second = 'Creature-0-0-0-0-259854-0002,"首领乙",0,0'
+    add1 = 'Creature-0-0-0-0-261218-0003,"重复小怪",0,0'
+    add2 = add1.replace("0003", "0004")
+    summon = 'Creature-0-0-0-0-261521-0005,"短命召唤物",0,0'
+    player = 'Player-1,"玩家1",0,0'
+
+    def damage(source, target, hp, maximum, spell='33,"爆炸"'):
+        guid = target.split(",", 1)[0]
+        unit = f"{guid},0,{hp},{maximum},0,0,0,0,0,0,3,60,100,0,101.0,55.0,2201,1.25,80"
+        return f"SPELL_DAMAGE,{source},{target},{spell},4,{unit},100,120,20,4,0,0,0,nil,nil,nil,ST"
+
+    rows = [timestamp(0, "COMBAT_LOG_VERSION,22,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,12.1.0,PROJECT_ID,1")]
+    for i in range(1 if reset else 8):
+        last_hp = 450 if reset else (0 if i in (1, 2) else 50)
+        events = [
+            (0, 'ENCOUNTER_START,3429,"阶段首领",16,20'),
+            (1000, damage(player, first, 1000, 1000)),
+            (7000, damage(player, first, 800, 1000)),
+            (12000, damage(player, first, last_hp, 1000)),
+            (25000, 'ENCOUNTER_END,3429,"阶段首领",16,20,0'),
+        ]
+        if reset:
+            events.extend([(12100, damage(player, first, 1000, 1000)), (20000, damage(player, first, 600, 1000))])
+        elif i == 1:
+            for offset, add in enumerate((add1, add2, summon), 2):
+                maximum = 100 if add == summon else 400
+                for step, hp in enumerate((maximum, maximum-10, maximum-20)):
+                    events.append((offset*1000 + step*100, damage(player, add, hp, maximum)))
+            events.extend([(16000, damage(player, second, 1000, 1000)), (20000, damage(player, second, 600, 1000))])
+            for n, moment in enumerate((11000, 17000, 19000, 21000), 1):
+                target = f'Player-{n},"玩家{n}",0,0'
+                skill = '88,"震击"' if n in (2, 3) else '89,"烈焰"'
+                events.extend([(moment-100, damage(first if n == 1 else second, target, 0, 1000, skill)),
+                               (moment, f"UNIT_DIED,0,nil,0,0,{target}")])
+        elif i == 2:
+            events.extend([(3000, damage(player, second, 1000, 1000)), (14000, damage(player, second, 600, 1000))])
+        rows.extend(timestamp(1000 + i*30000 + moment, row) for moment, row in sorted(events))
+    return "".join(rows).encode()
+
+
 class CombatWorkbenchTests(TestCase):
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
@@ -711,42 +759,82 @@ class CombatWorkbenchTests(TestCase):
         self.assertEqual(automatic.request["PATH_INFO"], library)
         self.assertContains(automatic, "请先勾选")
 
-    def test_same_boss_review_aligns_health_player_casts_and_outcomes(self):
-        left = self.ingest(self.owner, 2, raid_fixture(2))
-        right = self.ingest(self.owner, 3, raid_fixture(3, True))
-        params = {"log": [left.pk, right.pk], "panel": "boss", "cohort": analysis.catalog([left])[0][0]["cohort"]}
-        directory = reverse("combat_battles")
-        single = self.client.get(directory, {"log": left.pk})
-        self.assertContains(single, "首领开荒复盘")
-        self.assertNotContains(single, "副本首领对比")
-        self.assertContains(self.client.get(directory, {"log": [left.pk, right.pk]}), "首领开荒复盘")
+    def test_boss_review_ranks_relay_attempts_and_limits_wipe_review_to_first_three_deaths(self):
+        from bs4 import BeautifulSoup
+
+        release = JournalRelease.objects.create(build="12.1.0", status="complete")
+        JournalState.objects.create(active_release=release)
+        instance = JournalInstance.objects.create(release=release, journal_id=21, name="测试团本", kind="raid")
+        JournalEncounter.objects.create(
+            instance=instance, journal_id=999, name="阶段首领",
+            payload={"dungeon_encounter_id": 3429, "creatures": [{"name": name}
+                     for name in ("首领甲", "首领乙", "重复小怪", "短命召唤物")]},
+        )
+        report = self.ingest(self.owner, 2, phased_raid_fixture())
+        directory = self.client.get(reverse("combat_battles"), {"log": report.pk})
+        self.assertContains(directory, "首领开荒复盘")
         url = reverse("combat_workspace")
-        response = self.client.get(url, params)
-        self.assertContains(response, "首领血量走势")
-        ctx = response.context
-        self.assertEqual(len(ctx["shown"]), 2)
-        self.assertEqual(ctx["shown"][0]["curves"][0]["thresholds"], [1, 7, 7])
-        self.assertEqual(ctx["charts"][0]["points"], [[1, 70], [7, 25]])
-        self.assertEqual(ctx["players"][0]["cells"][1]["delta"], "+1")
-        anchor = next(a for a in ctx["anchors"] if a["different"])
-        self.assertEqual([c["outcome"] for c in anchor["cells"]], ["完成", "打断"])
-        self.assertEqual(anchor["cells"][1]["responder"], "甲")
-        self.assertEqual(anchor["cells"][1]["hp"][0]["pct"], 70)
-        self.assertTrue(any(c and c["outcome"] == "施法失败" for a in ctx["anchors"] for c in a["cells"]))
-        for kind in ("evidence", "replay", "response"):
-            self.assertEqual(self.client.get(anchor["cells"][1][kind]).status_code, 200)
-        window = self.client.get(url + anchor["cells"][1]["window"].split("#")[0]).context
-        self.assertEqual(window["at"], 2)
-        self.assertTrue(window["shown"][1]["timeline"])
-        aligned = self.client.get(url + anchor["align"].split("#")[0]).context
-        self.assertEqual([s["sync_sec"] for s in aligned["shown"]], [1, 1.5])
-        self.assertEqual(aligned["shown"][1]["timeline"][0]["relative"], "-0.5")
-        swapped = self.client.get(url, dict(params, base=ctx["shown"][1]["key"], player="Player-1")).context
-        self.assertEqual(swapped["players"][0]["cells"][1]["delta"], "-1")
-        self.assertTrue(swapped["skills"])
+        params = {"log": report.pk, "panel": "boss", "cohort": analysis.catalog([report])[0][0]["cohort"]}
+        page = self.client.get(url, params)
+        self.assertContains(page, "首领血量走势")
+        self.assertContains(page, "团灭归因与早死复盘")
+        self.assertNotContains(page, "玩家行为对照")
+        self.assertNotContains(page, "失误复盘锚点")
+        soup = BeautifulSoup(page.content, "html.parser")
+        self.assertNotIn(report.filename, soup.select_one("#attempts").get_text())
+
+        ctx = page.context
+        low, advanced, twins = ctx["choices"][:3]
+        self.assertEqual((low["stage_index"], low["stage_hp"]), (1, 5))
+        self.assertEqual((advanced["stage_index"], advanced["stage_hp"]), (2, 60))
+        self.assertEqual([c["phase"] for c in twins["curves"]], ["P1", "P1"])
+        self.assertEqual(ctx["base"]["key"], advanced["key"])
+        self.assertEqual(len(ctx["shown"]), 6)
+        self.assertEqual([(c["phase"], c["name"]) for c in advanced["curves"]],
+                         [("P1", "首领甲"), ("P2", "首领乙")])
+        self.assertEqual(advanced["phase_milestones"], [
+            {"phase": "P1", "name": "首领甲", "start_sec": 1, "end_sec": 12, "min_hp": 0},
+            {"phase": "P2", "name": "首领乙", "start_sec": 16, "end_sec": 20, "min_hp": 60},
+        ])
+        groups = soup.select(".boss-group")
+        self.assertEqual([g.has_attr("open") for g in groups], [True, False])
+        filtered = self.client.get(url, dict(params, phase="P1"))
+        filtered_groups = BeautifulSoup(filtered.content, "html.parser").select(".boss-group")
+        self.assertEqual([g.has_attr("hidden") for g in filtered_groups], [True, False])
+        self.assertTrue(filtered_groups[1].has_attr("open"))
+
+        self.assertEqual([(d["name"], d["phase"]) for d in advanced["early_deaths"]],
+                         [("玩家1", "P1"), ("玩家2", "P2"), ("玩家3", "P2")])
+        self.assertEqual(ctx["fatal_skills"], [
+            {"name": "震击", "count": 2, "share": 200/3, "phase": "P2", "time": "0:18"},
+            {"name": "烈焰", "count": 1, "share": 100/3, "phase": "P1", "time": "0:11"},
+        ])
+        death = advanced["early_deaths"][1]
+        for kind in ("review", "replay"):
+            self.assertIn(death[kind], [a["href"] for a in soup.select("#wipe-review a")])
+            self.assertEqual(self.client.get(death[kind]).status_code, 200)
+        self.assertTrue(death["replay"].endswith("?t=17000"))
+
+        manual = self.client.get(url, dict(params, compare_attempt=[low["key"], advanced["key"]], base=low["key"]))
+        self.assertEqual([s["key"] for s in manual.context["shown"]], [low["key"], advanced["key"]])
+        self.assertEqual(len(manual.context["choices"]), 8)
+        scoped = self.client.get(url, dict(params, attempt=low["key"]))
+        self.assertEqual([s["key"] for s in scoped.context["shown"]], [low["key"]])
         invalid = self.client.get(url, dict(params, base="other"))
         self.assertEqual(invalid.status_code, 400)
         self.assertIn("基准场次", invalid.json()["message"])
+
+    def test_boss_review_splits_same_actor_reset_before_chart_sampling(self):
+        report = self.ingest(self.owner, 2, phased_raid_fixture(reset=True))
+        url = reverse("combat_workspace")
+        page = self.client.get(url, {"log": report.pk, "panel": "boss",
+                                     "cohort": analysis.catalog([report])[0][0]["cohort"]})
+        self.assertEqual(page.status_code, 200)
+        sample = page.context["base"]
+        self.assertEqual((sample["stage_index"], sample["stage_boss"], sample["stage_hp"]), (2, "阶段首领", 60))
+        p1, p2 = page.context["charts"]
+        self.assertEqual((p1["phase"], p2["phase"]), ("P1", "P2"))
+        self.assertEqual((p1["points"][-1], p2["points"][0]), ([12, 45], [12.1, 100]))
 
     def test_dungeon_boss_is_a_wave_of_a_specific_run(self):
         other = self.ingest(self.owner, 2)
@@ -2455,7 +2543,7 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 release.set()
                 browser.close()
 
-    def test_raid_chart_window_and_anchor_navigation(self):
+    def test_raid_chart_cursor_and_early_death_navigation(self):
         from playwright.sync_api import expect, sync_playwright
 
         root = Path(self.enterContext(TemporaryDirectory()))
@@ -2485,16 +2573,15 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 expect(page.locator("#boss-chart")).to_be_visible()
                 page.locator("#boss-cursor").fill("7")
                 readings = page.locator("[data-cursor-hp]")
-                expect(readings.first).to_have_text("25%")
-                expect(readings.nth(1)).to_contain_text("+10.0 个百分点")
-                page.get_by_role("button", name="对比前后 5 秒").click()
-                expect(page.get_by_role("heading", name="窗口内的行动顺序")).to_be_visible()
+                expect(readings.first).to_have_text("P1 · 团本首领 25%")
+                expect(readings.nth(1)).to_have_text("P1 · 团本首领 35%")
+                chart = page.locator("#boss-chart")
+                chart.click(position={"x": 42, "y": 30})
+                expect(page.locator("#boss-cursor")).to_have_value("0")
                 page.set_viewport_size({"width":390, "height":844})
-                row = page.locator("#anchors tbody tr").filter(has_text="打断结果不同")
-                row.locator("summary").last.click()
-                anchor = row.get_by_role("link", name="定位回放").last
-                expect(anchor).to_be_visible()
-                self.assertIn("?t=1500", anchor.get_attribute("href"))
+                death = page.locator("#wipe-review").get_by_role("link", name="定位回放").first
+                expect(death).to_be_visible()
+                self.assertIn("?t=10000", death.get_attribute("href"))
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 391)
                 self.assertFalse(errors)
             finally:
