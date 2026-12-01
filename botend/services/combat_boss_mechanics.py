@@ -4,6 +4,8 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from functools import lru_cache
+from heapq import nsmallest
+from itertools import chain
 from json import dumps, loads
 from math import hypot
 from pathlib import Path
@@ -162,15 +164,16 @@ def _actors(db, ids):
         FROM json_each(?) j JOIN actor a ON a.id=j.value""", (dumps(sorted(ids - {None})),))}
 
 
-def _positions(db, bounds, lines):
+def _positions(db, report, bounds, lines):
     if not lines:
         return {}
     result = defaultdict(list)
     # 先定位三秒内有采样的玩家，再按单位和行号取爆炸前的最近有效位置。
-    for row in db.execute("""
+    by_time = "INDEXED BY sample_time" if report.summary.get("position_revision", 0) >= 2 else ""
+    for row in db.execute(f"""
         WITH candidates AS (
             SELECT DISTINCT f.line,f.ms,p.actor FROM json_each(?) m JOIN fact f ON f.line=m.value
-            CROSS JOIN sample p INDEXED BY sample_time ON p.ms BETWEEN f.ms-3000 AND f.ms
+            CROSS JOIN sample p {by_time} ON p.ms BETWEEN f.ms-3000 AND f.ms
             JOIN main.actor a ON a.id=p.actor AND a.family='Player'
             WHERE p.line BETWEEN ? AND f.line
         )
@@ -506,11 +509,11 @@ def _fallback(data, covered):
     return rules
 
 
-def _read_checks(db, report, fight):
+def _read_checks(db, report, fight, *, spells=None):
     encounter = localization.number(fight["game_id"])
     bounds = (fight["id"], fight["start_line"], fight["end_line"], fight["start_ms"], fight["end_ms"] or _LIMIT)
     journal = _journal(encounter, localization.number(fight["level"]))
-    spells = SpellCatalog(db)
+    spells = spells if spells is not None else SpellCatalog(db)
     custom = [dict(rule, source="custom", tags=[]) for rule in _rules().get(str(encounter), ())]
     identities = {sid for rule in custom for sid in (*rule["spells"], *rule.get("punish_spells", ()))}
     names = {name for rule in custom for name in (*rule["spell_names"], *rule.get("punish_names", ()))}
@@ -550,7 +553,7 @@ def _read_checks(db, report, fight):
                                 if row["kind"] == "SPELL_AURA_REMOVED" or row["kind"] in DAMAGE)
             moment_lines.update(row["line"] for row in _punishments(data.events(penalized))
                                 if row["target_family"] == "Player")
-    data.positions = _positions(db, bounds, moment_lines)
+    data.positions = _positions(db, report, bounds, moment_lines)
 
     results = []
     for rule, main, penalized in checks:
@@ -675,25 +678,85 @@ def attempt_summary(db, sample):
                 warn_total=sum(item["warn_count"] for item in items), items=items)
 
 
-def replay_mechanics(db, report, fight):
-    """给回放返回可序列化的规则和有限数量的几何事件。"""
-    if not _supported(fight):
-        return dict(encounter_id=None, has_custom_rules=False, rules=[], events=[])
-    encounter, custom, _, results = _read_checks(db, report, fight)
-    rules, events = [], []
+def _replay_geometry(item, *, aura=False):
+    kind = item["check_type"]
+    if kind == "dispel":
+        return dict(shape="ring", color="#a3e635", duration_ms=6000)
+    if kind == "interrupt":
+        return dict(shape="pulse", color="#ff6b6b", radius_yards=10, duration_ms=2000)
+    color = "#f59e0b" if item["severity"] == "critical" else "#38bdf8"
+    if aura:
+        return dict(shape="ring", color=color, duration_ms=4000)
+    return dict(shape="pulse", color=color, radius_yards=8, duration_ms=2200)
+
+
+def _replay_priority(candidate):
+    item, _, observation = candidate
+    return _ORDER[observation.status], _SEVERITY[item["severity"]], *_time(observation.row)
+
+
+def _replay_payload(db, report, fight):
+    key = fight["kind"] == "钥匙"
+    candidates = db.execute("""
+        SELECT * FROM fight WHERE parent=? AND kind='首领' ORDER BY start_ms,id
+    """, (fight["id"],)) if key else (fight,)
+    children = [child for child in candidates if _supported(child)]
+    encounter_id = None
+    custom = journal = False
+    rules, pending, ordered = {}, [], []
+    if children:
+        spells = SpellCatalog(db)
+        for child in children:
+            encounter, tuned, official, results = _read_checks(db, report, child, spells=spells)
+            if not key:
+                encounter_id = encounter
+            custom |= tuned
+            journal |= official
+            events = ((item, geometry, observation) for item, geometry, observations, _ in results
+                      for observation in observations)
+            ordered = nsmallest(600, chain(ordered, events), key=_replay_priority)
+            for item, geometry, observations, _ in results:
+                meta = {name: item[name] for name in (
+                    "id", "title", "phase", "severity", "source", "check_type", "status",
+                    "status_label", "fail_count", "warn_count", "trigger_count"
+                )}
+                aura = item["check_type"] == "debuff_tracking" or any(
+                    o.row.get("kind") in _AURA for o in observations
+                )
+                meta["replay"] = geometry or _replay_geometry(item, aura=aura)
+                previous = rules.get(item["id"])
+                if previous is None:
+                    rules[item["id"]] = meta
+                else:
+                    for name in ("fail_count", "warn_count", "trigger_count"):
+                        previous[name] += meta[name]
+                    if _ORDER[meta["status"]] < _ORDER[previous["status"]]:
+                        previous.update(status=meta["status"], status_label=meta["status_label"])
+
+    actors = _actors(db, {ident for _, _, observation in ordered
+                          for ident in (observation.row["dst"], *observation.targets)}) if ordered else {}
     origin = fight["start_ms"]
-    for item, geometry, observations, _ in results:
-        meta = {key: item[key] for key in ("id", "title", "phase", "severity", "source", "check_type")}
-        rules.append(dict(meta, replay=geometry))
-        if not geometry:
-            continue
-        shape = {key: geometry.get(key) for key in ("shape", "color", "radius_yards", "cone_angle_deg", "cone_range_yards")}
-        for observation in _ranked(observations, 600):
-            row = observation.row
-            time = row["ms"] - origin
-            events.append(dict(t=time, end_t=time + geometry["duration_ms"], rule_id=item["id"], title=item["title"],
-                               severity=item["severity"], status=observation.status, source_id=row["src"],
-                               target_id=row["dst"], detail=observation.detail, line=row["line"], **shape))
-    events.sort(key=lambda e: (_ORDER[e["status"]], e["t"], e["line"]))
-    return dict(encounter_id=encounter, has_custom_rules=custom, rules=rules,
-                events=sorted(events[:600], key=lambda e: (e["t"], e["line"])))
+    for item, geometry, observation in ordered:
+        row = observation.row
+        time = row["ms"] - origin
+        visual = geometry or _replay_geometry(item, aura=row.get("kind") in _AURA)
+        shape = {name: visual.get(name) for name in ("shape", "color", "radius_yards", "cone_angle_deg", "cone_range_yards")}
+        involved = () if item["check_type"] == "dispel" else observation.targets
+        targets = [ident for ident in dict.fromkeys((row["dst"], *involved))
+                   if actors.get(ident, {}).get("family") == "Player"][:8]
+        pending.append(dict(t=time, end_t=time + visual["duration_ms"], rule_id=item["id"], title=item["title"],
+                            phase=item["phase"], severity=item["severity"], status=observation.status,
+                            status_label=_STATUS[observation.status], source_id=row["src"], target_id=row["dst"],
+                            targets=targets, detail=observation.detail, line=row["line"],
+                            evidence_url=analysis.evidence_url(report, row["line"]), **shape))
+    mode = "专属精调规则 + 冒险手册" if custom else "冒险手册自动识别" if journal else "日志自动识别"
+    return dict(encounter_id=encounter_id, has_custom_rules=custom, mode_label=mode,
+                rules=list(rules.values()), events=sorted(pending, key=lambda event: (event["t"], event["line"])))
+
+
+def replay_mechanics(db, report, fight):
+    """用当前回放的时间轴汇总首领事件，优先保留异常轮次。"""
+    if fight["start_ms"] is None or (fight["kind"] != "钥匙" and not _supported(fight)):
+        return dict(encounter_id=None, has_custom_rules=False, mode_label="", rules=[], events=[])
+    return localization.cached(report, f"replay-mechanics-v1:{fight['id']}",
+                               lambda: _replay_payload(db, report, fight))

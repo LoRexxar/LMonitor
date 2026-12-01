@@ -944,6 +944,7 @@ class CombatWorkbenchTests(TestCase):
         from bs4 import BeautifulSoup
         from urllib.parse import parse_qs, urlsplit
         from botend.services import combat_boss_mechanics as mechanics
+        from botend.services import combat_log_replay
 
         report = self.ingest(self.owner, 2, altar_mechanics_fixture())
         sample = analysis.catalog([report])[0][0]
@@ -976,14 +977,22 @@ class CombatWorkbenchTests(TestCase):
         self.assertEqual((splash["t_ms"], splash["status"]), (11300, "warn"))
         self.assertIn("坦克（5 码）", splash["detail"])
 
-        with analysis.database(report) as db:
-            fight = dict(db.execute("SELECT * FROM fight WHERE id=?", (sample["id"],)).fetchone())
-            replay = mechanics.replay_mechanics(db, report, fight)
+        _, manifest = combat_log_replay.read(report, sample["id"])
+        replay = manifest["mechanics"]
+        self.assertEqual(replay["mode_label"], "专属精调规则 + 冒险手册")
+        rule = next(item for item in replay["rules"] if item["id"] == "shadow_bomb_splash")
+        self.assertEqual((rule["status_label"], rule["fail_count"], rule["warn_count"], rule["trigger_count"]),
+                         ("失误", 1, 1, 2))
         event = next(e for e in replay["events"] if e["rule_id"] == "shadow_bomb_splash")
         self.assertEqual((event["shape"], event["radius_yards"], event["t"], event["end_t"]),
                          ("circle", 15, 10000, 15000))
         self.assertEqual(event["line"], bomb["line"])
         self.assertTrue(event["target_id"])
+        self.assertEqual(event["status_label"], "失误")
+        self.assertEqual(event["phase"], "P2 / P3")
+        self.assertIn(event["target_id"], event["targets"])
+        self.assertEqual(len(event["targets"]), 2)
+        self.assertEqual(event["evidence_url"], bomb["evidence_url"])
 
         url = reverse("combat_analysis", args=[report.pk])
         data = self.client.get(url, {"fight": sample["id"]})
@@ -1010,11 +1019,20 @@ class CombatWorkbenchTests(TestCase):
 
     def test_boss_mechanics_uses_journal_difficulty_and_log_fallback(self):
         from botend.services import combat_boss_mechanics as mechanics
+        from botend.services import combat_log_replay
 
         fight = self.samples[1]
         raw = mechanics.evaluate_fight(self.report, fight)
         self.assertEqual(raw["mode_label"], "日志自动识别")
         self.assertTrue(any(item["title"] == "读条" and item["source"] == "log" for item in raw["items"]))
+        _, manifest = combat_log_replay.read(self.report, fight["id"])
+        logged = manifest["mechanics"]
+        self.assertEqual(logged["mode_label"], "日志自动识别")
+        cast = next(event for event in logged["events"] if event["rule_id"] == "log-22")
+        self.assertEqual((cast["shape"], cast["status"], cast["radius_yards"]), ("pulse", "pass", 8))
+        self.assertTrue(cast["targets"])
+        debuff = next(event for event in logged["events"] if event["rule_id"] == "log-55")
+        self.assertEqual((debuff["shape"], debuff["end_t"]-debuff["t"]), ("ring", 4000))
 
         release = JournalRelease.objects.create(build="12.1.0", status="complete")
         JournalState.objects.create(active_release=release)
@@ -1043,10 +1061,46 @@ class CombatWorkbenchTests(TestCase):
         event = checks["journal-22"]["occurrences"][0]
         self.assertEqual(event["t_ms"], 4000)
         self.assertIn("wave=-2", event["replay_url"])
+        _, manifest = combat_log_replay.read(self.report, key["id"])
+        key_mechanics = manifest["mechanics"]
+        self.assertEqual(key_mechanics["mode_label"], "冒险手册自动识别")
+        recorded = next(event for event in key_mechanics["events"] if event["rule_id"] == "journal-22")
+        self.assertEqual((recorded["t"], recorded["shape"], recorded["radius_yards"]), (4000, "pulse", 10))
+        self.assertTrue(any(item["status"] == "unseen" for item in key_mechanics["rules"]))
         url = reverse("combat_analysis", args=[self.report.pk])
         self.assertContains(self.client.get(url, {"fight": 1, "panel": "mechanics", "wave": -2}), "打断关键技能")
         self.assertContains(self.client.get(url, {"fight": 1, "panel": "mechanics", "wave": "all"}), "请选择单场首领战")
         self.assertContains(self.client.get(url, {"panel": "mechanics", "part": 1}), "请选择单场首领战")
+
+    def test_key_replay_mechanics_offsets_and_aggregates_repeated_bosses(self):
+        from botend.services import combat_log_replay
+
+        rows = fixture().decode().splitlines(keepends=True)
+        boss_rows = [r for r in rows if 4 <= int(r[15:17]) <= 15]
+        repeated = [r[:15]+f"{int(r[15:17])+13:02}"+r[17:] for r in boss_rows]
+        report = self.ingest(self.owner, 1, "".join(rows[:-1]+repeated+rows[-1:]).encode())
+        _, manifest = combat_log_replay.read(report, 1)
+        replay = manifest["mechanics"]
+        rule = next(item for item in replay["rules"] if item["id"] == "log-22")
+        self.assertEqual(rule["trigger_count"], 4)
+        self.assertEqual(sum(item["id"] == rule["id"] for item in replay["rules"]), 1)
+        self.assertEqual([e["t"] for e in replay["events"] if e["rule_id"] == rule["id"]],
+                         [4000, 11000, 17000, 24000])
+
+    def test_replay_mechanics_reads_legacy_positions_without_sample_time(self):
+        import sqlite3
+        from contextlib import closing
+        from botend.services import combat_log_replay
+
+        report = self.ingest(self.owner, 2, altar_mechanics_fixture())
+        with closing(sqlite3.connect(archive.index_path(report))) as db:
+            db.execute("DROP INDEX sample_time")
+            db.commit()
+        report.summary["position_revision"] = 1
+        _, manifest = combat_log_replay.read(report, 1)
+        bomb = next(e for e in manifest["mechanics"]["events"] if e["rule_id"] == "shadow_bomb_splash")
+        self.assertEqual((bomb["t"], bomb["shape"], bomb["status"]), (10000, "circle", "fail"))
+        self.assertEqual(len(bomb["targets"]), 2)
 
     def register_phased_raid_bosses(self):
         release = JournalRelease.objects.create(build="12.1.0", status="complete")
@@ -2347,6 +2401,95 @@ class CombatWorkbenchTests(TestCase):
             self.assertFalse(archive.collect(self.report.pk, abandoned))
 
 @override_settings(SESSION_ENGINE="django.contrib.sessions.backends.signed_cookies")
+class CombatReplayBrowserTests(StaticLiveServerTestCase):
+    def test_boss_mechanics_deep_link_filters_and_draws_hidden_target(self):
+        from playwright.sync_api import expect, sync_playwright
+        from urllib.parse import parse_qs, urlsplit
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(self.settings(COMBAT_LOG_ROOT=root/"hot", COMBAT_LOG_COLD_ROOT=root/"cold"))
+        user = get_user_model().objects.create_user(username="回放机制验收")
+        raw = altar_mechanics_fixture()
+        report = archive.create(user, "盘卷祭坛回放.txt", len(raw))
+        archive.put_part(user, report.pk, 0, raw)
+        with patch.object(archive, "launch", side_effect=archive.collect):
+            archive.enqueue(user, report.pk)
+        self.client.force_login(user)
+        url = self.live_server_url + reverse("combat_replay", args=[report.pk, 1])
+        deep_link = url + "?t=10000&mech=shadow_bomb_splash&background=grid"
+        with sync_playwright() as pw, pw.chromium.launch(channel="msedge") as browser:
+            page = browser.new_page(viewport={"width":1440,"height":1000})
+            page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(self.live_server_url) else route.abort())
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("console", lambda event: errors.append(event.text)
+                    if event.type == "error" and not event.text.endswith(("net::ERR_FAILED", "net::ERR_ABORTED")) else None)
+            page.context.add_cookies([{"url":self.live_server_url,"name":"sessionid",
+                                       "value":self.client.cookies["sessionid"].value}])
+            page.add_init_script("""{
+                localStorage.setItem('combat-replay.display.v1','{"names":false}');
+                const prototype = CanvasRenderingContext2D.prototype;
+                const transform = prototype.setTransform, text = prototype.fillText;
+                prototype.setTransform = function(...args) {
+                    if (this.canvas.id === 'arena') this.canvas.mechanicLabels = [];
+                    return transform.apply(this,args);
+                };
+                prototype.fillText = function(value,...args) {
+                    if (this.canvas.id === 'arena' && this.canvas.mechanicLabels && value.includes('幽暗炸弹'))
+                        this.canvas.mechanicLabels.push(value);
+                    return text.call(this,value,...args);
+                };
+            }""")
+            page.goto(deep_link)
+            mechanics_tab = page.locator("#tab-mechanics")
+            expect(mechanics_tab).to_have_attribute("aria-selected","true")
+            expect(page.locator("#mech-rule")).to_have_value("shadow_bomb_splash")
+            layer = page.locator("#show-mechanics")
+            expect(layer).to_be_checked()
+            expect(page.locator("#names")).not_to_be_checked()
+            expect(page.locator("#mechanic-strip button")).to_have_count(2)
+            items = page.locator('#mech-list [data-rule-id="shadow_bomb_splash"]')
+            expect(items).to_have_count(2)
+            expect(page.locator("#mech-active")).to_contain_text("幽暗炸弹")
+            expect(page.locator("#load-state")).to_have_text("")
+            labels = "() => document.querySelector('#arena').mechanicLabels.some(text => text.includes('15码'))"
+            page.wait_for_function(labels)
+
+            target = page.locator("#unit-legend-list").get_by_role("button", name="乙", exact=True)
+            target.click()
+            expect(target).to_have_attribute("aria-pressed","false")
+            page.wait_for_function(labels)
+            layer.uncheck()
+            page.wait_for_function("() => document.querySelector('#arena').mechanicLabels.length === 0")
+            layer.check()
+            page.wait_for_function(labels)
+
+            clock = page.locator("#clock")
+            clock.fill("2000")
+            items.first.get_by_role("button",name="定位").click()
+            expect(clock).to_have_value("10000")
+            expect(items.first).to_have_class("replay-event-card mech-card is-focused")
+            page.locator("#mech-status").select_option("warn")
+            expect(items).to_have_count(1)
+            marker = page.locator("#mechanic-strip button")
+            expect(marker).to_have_count(1)
+            marker.click()
+            expect(clock).to_have_value("11300")
+            expect(page.locator("#mech-active")).to_contain_text("告警")
+            expect(items.first.get_by_role("link",name="原文")).to_be_visible()
+            items.first.get_by_role("button",name="循环±5s").click()
+            expect(page.locator("#loop-toggle")).to_have_attribute("aria-pressed","true")
+
+            page.locator("#tab-casts").click()
+            share = parse_qs(urlsplit(page.locator("#moment").get_attribute("href")).query)
+            self.assertEqual(share["mech"],["shadow_bomb_splash"])
+            self.assertEqual(share["tab"],["casts"])
+            page.goto(deep_link+"&tab=units")
+            expect(page.locator("#tab-units")).to_have_attribute("aria-selected","true")
+            expect(page.locator("#mech-rule")).to_have_value("shadow_bomb_splash")
+            self.assertEqual(errors, [])
+
+
 class BossReviewBrowserTests(StaticLiveServerTestCase):
     @classmethod
     def _make_connections_override(cls):

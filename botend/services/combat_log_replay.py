@@ -10,6 +10,7 @@ from botend.constants.wow import SPEC_ROLE, specialization_catalog
 from botend.services.combat_log_analysis import database, evidence_url
 from botend.services.combat_log_index import dungeon_detail, level_label
 
+from botend.services import combat_boss_mechanics
 from botend.services import combat_replay_activity as activity
 from botend.services.combat_replay_activity import CHUNK_MS
 GAP_MS = 4000
@@ -253,7 +254,7 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
                 boss_anchors.setdefault(ident, anchor)
         return fight, dict(duration=duration, maps=maps, actors=actors, player_anchors=anchors(players),
                            boss_anchors=boss_anchors, deaths=deaths, boss_deaths=boss_deaths,
-                           boss_windows=boss_windows,
+                           boss_windows=boss_windows, mechanics=combat_boss_mechanics.replay_mechanics(db, report, fight),
                            damage_buckets=activity.checkpoints(db, fight, end, report.summary.get("replay_damage_revision")),
                            pulls=pulls, cast_window=activity.CAST_WINDOW_MS,
                            cast_icons=activity.cast_icons(db, fight, bosses),

@@ -1,7 +1,7 @@
 {% extends 'dashboard/combat_base.html' %}{% load static %}
 {% block title %}{{ fight.name }} · 战斗回放{% endblock %}
 {% block assets %}
-<link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}?v=event-timeline"><link rel="stylesheet" href="{% static 'dashboard/css/combat_replay.css' %}?v=replay-units-v2"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2"><script defer src="{% static 'dashboard/js/combat_replay_state.js' %}"></script><script defer src="{% static 'dashboard/js/combat_replay_cast_axis.js' %}?v=replay-units-v2"></script><script defer src="{% static 'dashboard/js/combat_replay_activity.js' %}?v=replay-units-v2"></script><script defer src="{% static 'dashboard/js/combat_replay.js' %}?v=replay-units-v2"></script>
+<link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}?v=event-timeline"><link rel="stylesheet" href="{% static 'dashboard/css/combat_replay.css' %}?v=replay-mechanics-v1"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2"><script defer src="{% static 'dashboard/js/combat_replay_state.js' %}"></script><script defer src="{% static 'dashboard/js/combat_replay_cast_axis.js' %}?v=replay-units-v2"></script><script defer src="{% static 'dashboard/js/combat_replay_activity.js' %}?v=replay-units-v2"></script><script defer src="{% static 'dashboard/js/combat_replay_mechanics.js' %}?v=replay-mechanics-v1"></script><script defer src="{% static 'dashboard/js/combat_replay.js' %}?v=replay-mechanics-v1"></script>
 {% endblock %}
 {% block trail %}{% url 'combat_report' report.pk as report_directory %}<i class="crumb-separator" aria-hidden="true"></i><a href="{{ directory_url|default:report_directory }}">{{ report.filename }}</a><i class="crumb-separator" aria-hidden="true"></i><a href="{{ analysis_url }}">单场分析</a><i class="crumb-separator" aria-hidden="true"></i><span aria-current="page">战斗回放</span>{% endblock %}
 {% block content %}
@@ -39,7 +39,7 @@
 <div id="arena-tooltip" class="arena-tooltip" role="tooltip" hidden><strong id="arena-tooltip-name"></strong><div id="arena-tooltip-role"></div><div id="arena-tooltip-health"></div></div>
 </div>
 <div class="map-caption"><span id="map-reading"></span><button type="button" id="retry-map" hidden>重新加载底图</button></div>
-<div class="transport">{% if replay.deaths %}<div id="death-strip" aria-label="死亡时间标记"></div>{% endif %}<label class="scrub"><span id="scrub-time" aria-hidden="true" hidden></span><span class="sr-only">回放时间</span><span id="loop-band" aria-hidden="true" hidden></span><input aria-label="回放时间" type="range" id="clock" min="0" max="{{ replay.duration }}" step="1" value="0"></label>
+<div class="transport">{% if replay.deaths %}<div id="death-strip" aria-label="死亡时间标记"></div>{% endif %}<div id="mechanic-strip" aria-label="首领机制时间标记" hidden></div><label class="scrub"><span id="scrub-time" aria-hidden="true" hidden></span><span class="sr-only">回放时间</span><span id="loop-band" aria-hidden="true" hidden></span><input aria-label="回放时间" type="range" id="clock" min="0" max="{{ replay.duration }}" step="1" value="0"></label>
 <div class="play-row"><button id="play" type="button">播放</button><button data-skip="-5000" aria-label="后退 5 秒">−5 秒</button><button data-skip="5000" aria-label="前进 5 秒">+5 秒</button><output id="time"></output><button type="button" id="loop-toggle" aria-pressed="false">循环前后 5 秒</button><label>速度 <select id="speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label><a id="moment">此刻链接</a><a class="mobile-replay-jump" href="#replay-activity">查看施法序列</a></div><div id="loop-editor" hidden><p id="loop-window"></p>
 <label>起点 <input type="range" id="loop-start" min="0" max="{{ replay.duration }}" step="1"></label>
 <label>终点 <input type="range" id="loop-end" min="0" max="{{ replay.duration }}" step="1"></label></div></div>
@@ -48,6 +48,7 @@
 <label><input type="checkbox" id="status-bars" data-layer="health"> 血量</label>
 <label><input type="checkbox" id="buffs" data-layer="buffs"> 增益（Buff）</label>
 <label><input type="checkbox" id="debuffs" data-layer="debuffs"> 减益（Debuff）</label>
+<label><input type="checkbox" id="show-mechanics" data-layer="mechanics" checked> 首领机制</label>
 </fieldset>
 <section class="state-panel" aria-labelledby="state-title"><h2 id="state-title">战斗状态</h2>
 <div id="team-health" aria-label="选择玩家查看状态"></div>
@@ -58,6 +59,7 @@
 <button type="button" role="tab" id="tab-casts" aria-controls="replay-activity" aria-selected="true">玩家施法</button>
 <button type="button" role="tab" id="tab-units" aria-controls="replay-units" aria-selected="false">观察单位</button>
 <button type="button" role="tab" id="tab-events" aria-controls="replay-events" aria-selected="false">战斗事件</button>
+<button type="button" role="tab" id="tab-mechanics" aria-controls="replay-mechanics" aria-selected="false">首领机制{% if replay.mechanics.events %} <small>{{ replay.mechanics.events|length }}</small>{% endif %}</button>
 </div><section class="replay-activity no-casters" aria-labelledby="tab-casts" id="replay-activity">
 <header class="activity-heading"><h2 id="activity-heading">施法时间轴</h2><a class="mobile-replay-jump" href="#clock">回到时间轴</a></header>
 <details class="activity-picker" open><summary>选择施法单位 <span id="activity-count"></span></summary>
@@ -82,6 +84,16 @@
 <label for="event-query">技能名、技能 ID 或单位名</label><div class="query-row"><input id="event-query" type="search" maxlength="100"><button type="submit">查找</button></div></form>
 <p role="status" id="finder-state"></p><ul class="replay-events" id="found-events"></ul>
 <div class="finder-pages" hidden><button type="button" id="prev-events">上一页</button><span id="event-page"></span><button type="button" id="next-events">下一页</button></div></details>
+</section>
+<section id="replay-mechanics" aria-labelledby="tab-mechanics" hidden>
+<h2>首领机制</h2>
+<p id="mech-summary" class="activity-caption"></p>
+<div class="mech-filters">
+<label for="mech-rule">机制<select id="mech-rule"><option value="">全部机制</option></select></label>
+<label for="mech-status">状态<select id="mech-status"><option value="">全部</option><option value="abnormal">仅异常</option><option value="fail">失误</option><option value="warn">告警</option><option value="pass">正常</option></select></label>
+</div>
+<div id="mech-active" aria-label="此刻活跃机制"></div>
+<ul class="replay-events" id="mech-list" aria-label="机制轮次"></ul>
 </section></aside></div>
 <p class="replay-note">底图与角色使用同一世界坐标，北向朝上。滚轮围绕指针缩放，拖动地图可平移镜头。拖动时间轴可前后预览，松开后停在所选时刻。用方向键前后移动 1 秒，按住 Shift 可微调 0.25 秒。短间隔采样之间平滑移动，缺少新位置的单位会淡出。{% if not fight.end_ms %}本场缺少结束记录，回放止于最后一次观测。{% endif %}</p>
 {{ replay|json_script:"replay-data" }}

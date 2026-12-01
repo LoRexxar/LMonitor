@@ -409,3 +409,37 @@
     #cast-scroll { height: 52vh; min-height: 280px; }
     .mobile-replay-jump { display: inline; font-size: 12px; }
 }
+
+/* 首领机制标记与同步列表 */
+#mechanic-strip { position: relative; height: 18px; margin: 0 8px; }
+#mechanic-strip button {
+    position: absolute; top: 0; transform: translateX(-50%);
+    width: 15px; height: 18px; padding: 0; border: 0; background: transparent;
+}
+#mechanic-strip button::after {
+    content: ""; display: block; width: 5px; height: 10px; margin: auto;
+    border-radius: 2px; background: var(--mech-tone);
+}
+#mechanic-strip button:is(:hover, :focus-visible)::after { width: 8px; height: 13px; }
+:is(#mechanic-strip button, .mech-badge, .mech-card)[data-status="fail"] { --mech-tone: var(--danger); }
+:is(#mechanic-strip button, .mech-badge, .mech-card)[data-status="warn"] { --mech-tone: var(--accent); }
+:is(#mechanic-strip button, .mech-badge, .mech-card)[data-status="pass"] { --mech-tone: var(--success); }
+#tab-mechanics small { font-size: .77em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.mech-filters { display: grid; grid-template-columns: minmax(0,1.5fr) minmax(0,1fr); gap: 8px; }
+#mech-active:not(:empty) {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px;
+    margin: 6px 0 10px; padding: 7px; border: 1px solid var(--line);
+    border-radius: var(--radius-sm); font-size: 12px;
+}
+.mech-now { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.mech-badge {
+    border-radius: 4px; padding: 1px 5px; color: var(--mech-tone);
+    background: color-mix(in srgb, var(--mech-tone) 11%, var(--surface));
+    font-size: 11px; font-weight: 650; white-space: nowrap;
+}
+#mech-list { margin-top: 6px; }
+.mech-card { grid-template-columns: 7.5ch minmax(0,1fr); row-gap: 4px; border-inline-start: 3px solid var(--mech-tone); }
+.mech-card.is-focused { outline: 1px solid var(--mech-tone); outline-offset: -1px; background: var(--surface); }
+.mech-card-body strong { margin-inline-end: 5px; }
+.mech-units { color: var(--secondary); }
+.mech-card .replay-event-actions { grid-column: 2; justify-content: start; gap: 3px 10px; }

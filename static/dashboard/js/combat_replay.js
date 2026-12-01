@@ -71,7 +71,10 @@
             next.click();
         };
     }
-    selectTab(tabs.find(tab => tab.id === 'tab-' + replayQuery.get('tab')) || tabs[0]);
+    const mechanicsTab = $('tab-mechanics');
+    const rule = replayQuery.get('mech');
+    const defaultTab = !replayQuery.has('tab') && data.mechanics.rules.some(item => item.id === rule) ? mechanicsTab : tabs[0];
+    selectTab(tabs.find(tab => tab.id === 'tab-' + replayQuery.get('tab')) || defaultTab);
     tabs[0].parentElement.hidden = false;
     document.querySelector('a[href="#replay-activity"]').addEventListener('click', () => {
         setAside(true);
@@ -118,7 +121,7 @@
     try { savedLayers = JSON.parse(localStorage.getItem(preferenceKey)); } catch {}
     for (const control of layerControls) {
         const key = control.dataset.layer;
-        control.checked = savedLayers?.[key] === true;
+        control.checked = typeof savedLayers?.[key] === 'boolean' ? savedLayers[key] : control.defaultChecked;
         layers[key] = control.checked;
         layout.classList.toggle('show-'+key,control.checked);
     }
@@ -361,6 +364,11 @@
         if (scores.size) return maps.get([...scores].sort((a,b) => b[1]-a[1])[0][0]);
         return data.maps.filter(map => map.first <= time).at(-1) || data.maps[0];
     }
+    function showReplayMap() {
+        if (!window.matchMedia('(max-width:800px)').matches) return;
+        (canvas.clientWidth ? canvas : $('state-title')).scrollIntoView({block:'start'});
+        $('play').focus({preventScroll:true});
+    }
     function eventItem(e) {
         const li = document.createElement('li'), jump = document.createElement('button'), raw = document.createElement('a');
         const timestamp = document.createElement('time'), summary = document.createElement('div');
@@ -385,22 +393,17 @@
         jump.textContent = '跳转';
         const title = timestamp.textContent+' '+badge.textContent+' '+description.textContent;
         jump.setAttribute('aria-label','跳转回放 '+title);
-        function showMap() {
-            if (!window.matchMedia('(max-width:800px)').matches) return;
-            (canvas.clientWidth ? canvas : $('state-title')).scrollIntoView({block:'start'});
-            $('play').focus({preventScroll:true});
-        }
         const subject = e.kind==='SPELL_CAST_START' ? e.source_id : e.target_id;
         function followTarget() {
             if (!actorSelect.value && actors.has(subject)) actorSelect.value=subject;
         }
-        jump.onclick = () => { stop(); followTarget(); setLoop(null); seek(e.t); showMap(); };
+        jump.onclick = () => { stop(); followTarget(); setLoop(null); seek(e.t); showReplayMap(); };
         const repeat = document.createElement('button');
         repeat.type = 'button';
         repeat.textContent = '循环';
         repeat.setAttribute('aria-label','循环回看 '+title+' 前后 5 秒');
         repeat.disabled = !data.duration;
-        repeat.onclick = () => { followTarget(); startLoop(e.t); showMap(); };
+        repeat.onclick = () => { followTarget(); startLoop(e.t); showReplayMap(); };
         raw.href = e.url; raw.textContent = '原文';
         raw.setAttribute('aria-label','查看原文 '+title);
         actions.className = 'replay-event-actions';
@@ -648,6 +651,20 @@
         seek(t) { stop(); seek(t); },
         retry() { draw(); }
     });
+    const mechanics = window.CombatReplayMechanics({
+        data:data.mechanics, duration:data.duration, actors, query:replayQuery, precise, redraw:draw,
+        jump(t, fromStrip) {
+            if (fromStrip) {
+                selectTab(mechanicsTab);
+                if ($('replay-aside').hidden) setAside(true);
+            }
+            stop();
+            setLoop(null);
+            seek(t);
+            if (!fromStrip) showReplayMap();
+        },
+        loop(t) { startLoop(t); showReplayMap(); }
+    });
     function unitKey(actor) {
         if (actor.family === 'Player') return 'player:'+actor.id;
         if (actor.sub_unit) return 'friendly:'+actor.sub_kind;
@@ -796,7 +813,8 @@
         const compareId = Number(compareSelect.value);
         activity.update(time, current?.activity, playing);
         states.update(time, selectedId, compareId, current, playing);
-        if (data.maps.length && w && h) drawMap(w,h,dpr,selectedId,compareId);
+        const activeMechanics = mechanics.update(time);
+        if (data.maps.length && w && h) drawMap(w,h,dpr,selectedId,compareId,activeMechanics);
         else { pointer = null; syncHover(); }
         const clockTime = scrubTarget ?? time;
         clock.value=Math.floor(clockTime);
@@ -806,7 +824,7 @@
         if (!playing) updateMoment();
         eventList();
     }
-    function drawMap(w,h,dpr,selectedId,compareId) {
+    function drawMap(w,h,dpr,selectedId,compareId,activeMechanics) {
         if (canvas.width !== Math.round(w*dpr) || canvas.height !== Math.round(h*dpr)) {
             canvas.width = Math.round(w*dpr); canvas.height = Math.round(h*dpr);
         }
@@ -884,6 +902,11 @@
         for (let y = ((py(0)%spacing)+spacing)%spacing; y<h; y+=spacing) {ctx.moveTo(0,y);ctx.lineTo(w,y);}
         ctx.stroke();
         if (entry?.status === 'ready') drawFloor(terrain,entry.image,px,py);
+        const overlays = layers.mechanics && activeMechanics.length ? {
+            active:activeMechanics, positions:new Map(points.filter(p => p.map === map.id).map(p => [p.id,p])),
+            px,py,scale,time,w,h
+        } : null;
+        if (overlays) mechanics.draw(ctx,{...overlays,foreground:false});
         ctx.font = '12px "Segoe UI",sans-serif';ctx.fillStyle='rgba(20,30,40,.8)';
         ctx.fillRect(8,7,38,21);
         ctx.fillRect(8,h-32,Math.max(spacing+16,72),28);
@@ -1012,6 +1035,7 @@
             }
             ctx.globalAlpha=1;hits.push({point:p, actor:a, x,y});
         }
+        if (overlays) mechanics.draw(ctx,{...overlays,foreground:true});
         const hover = syncHover();
         if (hover) {
             const {x,y,actor} = hover;
@@ -1034,7 +1058,8 @@
         const url = new URL(location.href);
         url.search = new URLSearchParams({t:Math.floor(time)});
         const tab = tabs.find(item => item.getAttribute('aria-selected') === 'true');
-        if (tab !== tabs[0]) url.searchParams.set('tab', tab.id.slice(4));
+        mechanics.share(url.searchParams);
+        if (tab !== tabs[0] || url.searchParams.has('mech')) url.searchParams.set('tab', tab.id.slice(4));
         if (replayQuery.has('back')) url.searchParams.set('back', replayQuery.get('back'));
         activity.share(url.searchParams);
         if (actorSelect.value) url.searchParams.set('unit',actors.get(Number(actorSelect.value)).guid);
