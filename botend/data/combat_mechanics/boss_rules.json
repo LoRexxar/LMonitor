@@ -13,12 +13,32 @@
       "spell_names": [
         "恐惧哀嚎"
       ],
-      "summary_hint": "敌方完成读条计为漏断，读条结果缺失时单独标记。",
+      "summary_hint": "完成读条计为漏断。读条中被击杀单独计数。",
       "replay": {
         "shape": "pulse",
         "color": "#ff6b6b",
         "radius_yards": 10,
         "duration_ms": 2000
+      }
+    },
+    {
+      "id": "eternal_nightfall",
+      "title": "永恒夜幕打断",
+      "phase": "P2 / P3",
+      "check_type": "interrupt",
+      "severity": "critical",
+      "spells": [
+        "1286918"
+      ],
+      "spell_names": [
+        "永恒夜幕"
+      ],
+      "summary_hint": "完成读条计为漏断。读条中被击杀单独计数。",
+      "replay": {
+        "shape": "circle",
+        "color": "#6366f1",
+        "radius_yards": 25,
+        "duration_ms": 6000
       }
     },
     {
@@ -30,7 +50,8 @@
       "spells": [
         "1283489",
         "1283594",
-        "1299267"
+        "1299267",
+        "1299296"
       ],
       "spell_names": [
         "处斩",
@@ -54,6 +75,29 @@
       }
     },
     {
+      "id": "widows_kiss_avoid",
+      "title": "寡妇之吻 / 死亡之拥（50 码爆裂）",
+      "phase": "P1 / P3",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1283623",
+        "1299396"
+      ],
+      "spell_names": [
+        "寡妇之吻",
+        "死亡之拥"
+      ],
+      "summary_hint": "处斩后的 50 码爆裂受击计为失误。",
+      "max_safe_ticks": 0,
+      "replay": {
+        "shape": "circle",
+        "color": "#dc2626",
+        "radius_yards": 50,
+        "duration_ms": 2500
+      }
+    },
+    {
       "id": "cleave_frontal",
       "title": "撕裂 / 凋零撕裂头前顺劈",
       "phase": "P1 / P3",
@@ -62,7 +106,8 @@
       "spells": [
         "1299680",
         "1299684",
-        "1307279"
+        "1307279",
+        "1307292"
       ],
       "spell_names": [
         "撕裂",
@@ -83,24 +128,21 @@
     },
     {
       "id": "shadow_bomb_splash",
-      "title": "幽暗炸弹与墓缚",
+      "title": "幽暗炸弹溅射",
       "phase": "P2 / P3",
       "check_type": "debuff_tracking",
       "severity": "critical",
       "spells": [
         "1310881",
-        "1310882"
+        "1310882",
+        "1310883"
       ],
       "spell_names": [
         "幽暗炸弹"
       ],
-      "summary_hint": "关联炸弹结束时 15 码内的存活队友与实测墓缚。",
+      "summary_hint": "炸弹波及其他玩家并施加墓缚计为失误。15 码内存在存活队友计为告警。",
       "punish_spells": [
-        "1286837",
-        "1308330"
-      ],
-      "punish_names": [
-        "墓缚"
+        "1286837"
       ],
       "splash_radius_yards": 15,
       "replay": {
@@ -108,6 +150,31 @@
         "color": "#818cf8",
         "radius_yards": 15,
         "duration_ms": 5000
+      },
+      "punish_exclude_carrier": true,
+      "ignore_leftovers": true
+    },
+    {
+      "id": "gravebound_survival",
+      "title": "墓缚收魂生存",
+      "phase": "P2 / P3",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1286837"
+      ],
+      "spell_names": [],
+      "summary_hint": "墓缚处决或携带墓缚期间及结束后 3 秒内阵亡计为失误。",
+      "punish_spells": [
+        "1297906"
+      ],
+      "punish_names": [],
+      "fail_on_death": true,
+      "ignore_leftovers": true,
+      "replay": {
+        "shape": "ring",
+        "color": "#a855f7",
+        "duration_ms": 10000
       }
     },
     {
@@ -122,39 +189,41 @@
       "spell_names": [
         "令人不安的凝视"
       ],
-      "summary_hint": "记录点名与叠层，触发恶毒共鸣或恐惧行军计为失误。",
+      "summary_hint": "触发恶毒共鸣，或玩家在凝视期间及结束后 3 秒内阵亡，计为失误。",
       "punish_spells": [
         "1310732",
-        "1285643"
+        "1312132",
+        "1310744"
       ],
       "punish_names": [
-        "恶毒共鸣",
-        "恐惧行军"
+        "恶毒共鸣"
       ],
       "replay": {
         "shape": "line",
         "color": "#c084fc",
         "duration_ms": 6000
-      }
+      },
+      "fail_on_death": true
     },
     {
-      "id": "eternal_nightfall",
-      "title": "永恒夜幕打断",
-      "phase": "P2 / P3",
-      "check_type": "interrupt",
+      "id": "soul_obliteration_intermission",
+      "title": "精魂抹除（转阶段）",
+      "phase": "转阶段",
+      "check_type": "avoidable_damage",
       "severity": "critical",
       "spells": [
-        "1286918"
+        "1287722"
       ],
       "spell_names": [
-        "永恒夜幕"
+        "精魂抹除"
       ],
-      "summary_hint": "敌方完成读条计为漏断，读条结果缺失时单独标记。",
+      "summary_hint": "连续受击至多 3 跳记为告警，超过阈值或随后阵亡计为失误。",
+      "max_safe_ticks": 3,
       "replay": {
-        "shape": "circle",
-        "color": "#6366f1",
-        "radius_yards": 25,
-        "duration_ms": 6000
+        "shape": "pulse",
+        "color": "#a855f7",
+        "radius_yards": 10,
+        "duration_ms": 2000
       }
     },
     {
@@ -194,8 +263,8 @@
       "spell_names": [
         "碎斧"
       ],
-      "summary_hint": "单次受击记为告警，连续受击或随后阵亡计为失误。",
-      "max_safe_ticks": 1,
+      "summary_hint": "连续受击至多 2 跳记为告警，超过阈值或随后阵亡计为失误。",
+      "max_safe_ticks": 2,
       "replay": {
         "shape": "circle",
         "color": "#fb923c",
@@ -210,7 +279,9 @@
       "check_type": "dispel",
       "severity": "important",
       "spells": [
-        "1282287"
+        "1282287",
+        "1306906",
+        "1306635"
       ],
       "spell_names": [
         "毒牙"
@@ -236,14 +307,16 @@
       "spell_names": [
         "毒液爆裂"
       ],
-      "summary_hint": "达到 3 层记为告警，达到 5 层记为失误。",
-      "warn_stacks": 3,
-      "fail_stacks": 5,
+      "summary_hint": "按全团波次检查峰值，达到 6 层记为告警，达到 8 层记为失误。",
+      "warn_stacks": 6,
+      "fail_stacks": 8,
       "replay": {
         "shape": "ring",
         "color": "#22c55e",
         "duration_ms": 10000
-      }
+      },
+      "group_by_wave": true,
+      "cluster_ms": 4000
     }
   ]
 }

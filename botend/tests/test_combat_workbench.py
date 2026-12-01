@@ -210,7 +210,7 @@ def phased_raid_fixture(reset=False, gradual_reset=False):
     return "".join(rows).encode()
 
 
-def altar_mechanics_fixture():
+def altar_mechanics_fixture(extra_events=()):
     boss = 'Creature-0-1-1-1-257911-A,"祖尔加",0,0'
     first, second = 'Player-1,"甲",0,0', 'Player-2,"乙",0,0'
     tank = 'Player-3,"坦克",0,0'
@@ -237,6 +237,7 @@ def altar_mechanics_fixture():
         (4650, damage(first, '1283606,"处决"', 101, 55)),
         (6000, damage(tank, '1299684,"撕裂"', 100, 55)),
         (6200, damage(first, '1299684,"撕裂"', 101, 55)),
+        (6250, damage(second, '772001,"撕裂"', 109, 55, source=first)),
         (7000, f"UNIT_DIED,0,nil,0,0,{first}"),
         (7100, aura("APPLIED", second, '1282287,"毒牙"')),
         (8700, f'SPELL_DISPEL,{tank},{second},66,"净化",4,1282287,"毒牙",4,DEBUFF'),
@@ -250,14 +251,14 @@ def altar_mechanics_fixture():
         (11300, damage(second, '1310882,"幽暗炸弹"', 105, 55)),
         (11300, aura("REMOVED", second, '1310881,"幽暗炸弹"')),
         (12000, aura("APPLIED", second, '1299838,"毒液爆裂"')),
-        (13000, aura("APPLIED_DOSE", second, '1299838,"毒液爆裂"', 3)),
+        (13000, aura("APPLIED_DOSE", second, '1299838,"毒液爆裂"', 6)),
         (14000, aura("REMOVED", second, '1299838,"毒液爆裂"')),
         (14500, damage(boss, '11,"进攻"', 100, 55, source=second, hp=200)),
         (15000, 'ENCOUNTER_END,3429,"盘卷祭坛",16,20,0'),
     ]
     rows = ["9/2/2026 18:00:00.000+8  COMBAT_LOG_VERSION,22,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,12.1.0,PROJECT_ID,1"]
     for start in (1000, 20000):
-        for delta, event in events:
+        for delta, event in sorted([*events, *extra_events], key=lambda item: item[0]):
             seconds, millis = divmod(start + delta, 1000)
             rows.append(f"9/2/2026 18:00:{seconds:02}.{millis:03}+8  {event}")
     return ("\r\n".join(rows)+"\r\n").encode()
@@ -953,7 +954,7 @@ class CombatWorkbenchTests(TestCase):
         self.assertEqual([ms-sample["start_ms"] for _, ms in positions.call_args.args[-1]], [10000, 11300])
         self.assertEqual(result["encounter_id"], 3429)
         rules = {item["id"]: item for item in result["items"] if item["source"] == "custom"}
-        self.assertEqual(len(rules), 10)
+        self.assertEqual(len(rules), 13)
         fear = rules["fearsome_wail_interrupt"]
         self.assertEqual((fear["status"], fear["trigger_count"], fear["fail_count"]), ("fail", 2, 1))
         self.assertEqual([o["status"] for o in fear["occurrences"]], ["pass", "fail"])
@@ -1011,7 +1012,7 @@ class CombatWorkbenchTests(TestCase):
         self.assertEqual(self.client.get(bomb["evidence_url"]).status_code, 200)
         filtered = self.client.get(url, {"fight": sample["id"], "panel": "mechanics", "mechanic_status": "warn"})
         self.assertContains(filtered, "毒液爆裂叠层")
-        self.assertNotContains(filtered, "幽暗炸弹与墓缚")
+        self.assertNotContains(filtered, "幽暗炸弹溅射")
 
         compare = self.client.get(reverse("combat_workspace"), {"log": report.pk, "panel": "boss", "cohort": sample["cohort"]})
         self.assertContains(compare, "首领机制检查对比")
@@ -1155,7 +1156,8 @@ class CombatWorkbenchTests(TestCase):
         sample = analysis.catalog([report])[0][0]
         items = mechanics.evaluate_fight(report, sample)["items"]
         phases = list(dict.fromkeys(item["phase"] for item in items))
-        self.assertEqual(phases[-1], "P2 / P3")
+        self.assertLess(phases.index("P1 / P3"), phases.index("P2 / P3"))
+        self.assertLess(phases.index("P1"), phases.index("P2 / P3"))
         self.assertEqual((items[0]["phase"], items[0]["status"]), ("P1 / P3", "fail"))
         p1 = [item["status"] for item in items if item["phase"] == "P1 / P3"]
         self.assertEqual(p1[:4], ["fail", "fail", "warn", "warn"])
@@ -1216,6 +1218,135 @@ class CombatWorkbenchTests(TestCase):
         self.assertLessEqual(max(counts.values()), 40)
         self.assertTrue(all(event["status"] == "warn" for event in events if event["rule_id"] == passive_id))
         self.assertTrue(any(event["rule_id"] == "venom_fang_dispel" and event["status"] == "pass" for event in events))
+
+    def test_mechanics_tank_cleave_and_enemy_death_are_normal(self):
+        from botend.services import combat_boss_mechanics as mechanics
+        from botend.services import combat_log_replay
+
+        boss = 'Creature-0-1-1-1-257911-A,"祖尔加",0,0'
+        caster = 'Creature-0-1-1-1-261218-A,"怨毒盘魂者",0,0'
+        unresolved = caster.replace("261218-A", "261218-B")
+        extra = [
+            (5750, f'SPELL_CAST_SUCCESS,{boss},0,nil,0,0,1307292,"凋零撕裂",4'),
+            (8000, f'SPELL_CAST_START,{caster},0,nil,0,0,1308011,"恐惧哀嚎",4'),
+            (10480, f"UNIT_DIED,0,nil,0,0,{caster}"),
+            (11200, f'SPELL_CAST_START,{unresolved},0,nil,0,0,1286399,"恐惧哀嚎",4'),
+        ]
+        lines = altar_mechanics_fixture(extra).splitlines(keepends=True)
+        raw = b"".join(
+            row.replace(b"SPELL_CAST_SUCCESS", b"SPELL_CAST_START") if b"18:00:25.750" in row else row
+            for row in lines if not (b",1299684," in row and (b"Player-1," in row or b"18:00:26.000" in row))
+        )
+        report = self.ingest(self.owner, 2, raw)
+        first, second = analysis.catalog([report])[0]
+        rules = {item["id"]: item for item in mechanics.evaluate_fight(report, first)["items"]}
+        cleave = rules["cleave_frontal"]
+        self.assertEqual((cleave["status"], cleave["trigger_count"], cleave["players"]), ("pass", 1, []))
+        self.assertIn("0 名非坦受击（坦克承受 1 次）", cleave["headline"])
+        cast_only = next(item for item in mechanics.evaluate_fight(report, second)["items"]
+                         if item["id"] == "cleave_frontal")
+        self.assertEqual(cast_only["status"], "pass")
+        self.assertIn("观测到 1 次施法", cast_only["headline"])
+        fear = rules["fearsome_wail_interrupt"]
+        self.assertEqual((fear["fail_count"], fear["warn_count"], fear["trigger_count"]), (1, 1, 4))
+        self.assertIn("1 / 4 打断 · 1 次读条中击杀 · 漏断 1 次", fear["headline"])
+        killed = next(event for event in fear["occurrences"] if event["t_ms"] == 8000)
+        self.assertEqual((killed["status"], killed["detail"]), ("pass", "读条中被击杀中断"))
+
+        for sample, time in ((first, 6000), (second, 5750)):
+            _, manifest = combat_log_replay.read(report, sample["id"])
+            cone = next(event for event in manifest["mechanics"]["events"] if event["rule_id"] == "cleave_frontal")
+            self.assertEqual((cone["t"], cone["status"], cone["shape"]), (time, "pass", "cone"))
+            self.assertEqual((cone["cone_range_yards"], cone["cone_angle_deg"]), (18, 60))
+            self.assertEqual(cone["targets"], [])
+            self.assertTrue(cone["source_id"])
+
+    def test_mechanics_separates_shadow_gravebound_and_resonance_evidence(self):
+        from botend.services import combat_boss_mechanics as mechanics
+        from botend.services import combat_log_replay
+
+        boss = 'Creature-0-1-1-1-257911-A,"祖尔加",0,0'
+        carrier, tank = 'Player-2,"乙",0,0', 'Player-3,"坦克",0,0'
+        victim, executed = 'Player-4,"期间阵亡者",0,0', 'Player-5,"处决目标",0,0'
+
+        def event(kind, target, spell, detail=""):
+            return f"SPELL_{kind},{boss},{target},{spell},4{detail}"
+
+        extra = [
+            (2000, event("CAST_SUCCESS", "0,nil,0,0", '1285643,"恐惧行军"')),
+            (2200, event("CAST_SUCCESS", "0,nil,0,0", '1312132,"恶毒共鸣"')),
+            (4700, event("AURA_APPLIED", tank, '1286837,"墓缚"', ",DEBUFF")),
+            (4900, event("AURA_REMOVED", tank, '1286837,"墓缚"', ",DEBUFF")),
+            (4950, event("CAST_SUCCESS", executed, '1297906,"墓缚处决"')),
+            (5000, event("AURA_APPLIED", victim, '1286837,"墓缚"', ",DEBUFF")),
+            (5250, event("DAMAGE", victim, '1287722,"精魂抹除"', ",100,100,0,4,0,0,0")),
+            (5400, f"UNIT_DIED,0,nil,0,0,{victim}"),
+            (6500, event("DAMAGE", carrier, '1299396,"死亡之拥"', ",100,100,0,4,0,0,0")),
+            (7300, event("AURA_APPLIED", executed, '1286837,"墓缚"', ",DEBUFF")),
+            (7700, event("CAST_SUCCESS", executed, '1297906,"墓缚处决"')),
+            (10150, event("AURA_APPLIED", carrier, '1286837,"墓缚"', ",DEBUFF")),
+            (10200, event("DAMAGE", carrier, '1308330,"墓缚"', ",100,100,0,4,0,0,0")),
+            (10210, event("DAMAGE", tank, '1308330,"墓缚"', ",100,100,0,4,0,0,0")),
+            (10300, event("AURA_REMOVED", carrier, '1286837,"墓缚"', ",DEBUFF")),
+            (12200, event("AURA_APPLIED", executed, '1285911,"令人不安的凝视"', ",DEBUFF")),
+            (13500, event("AURA_REMOVED", executed, '1285911,"令人不安的凝视"', ",DEBUFF")),
+            (13600, event("AURA_APPLIED", carrier, '1312132,"恶毒共鸣"', ",DEBUFF")),
+        ]
+        original_splash_times = (b"18:00:11.100", b"18:00:30.100")
+        raw = b"".join(row for row in altar_mechanics_fixture(extra).splitlines(keepends=True)
+                       if not (b",1286837," in row and any(time in row for time in original_splash_times)))
+        report = self.ingest(self.owner, 2, raw)
+        sample = analysis.catalog([report])[0][0]
+        rules = {item["id"]: item for item in mechanics.evaluate_fight(report, sample)["items"]}
+
+        shadow = rules["shadow_bomb_splash"]
+        self.assertEqual((shadow["trigger_count"], shadow["fail_count"], shadow["warn_count"]), (2, 0, 2))
+        self.assertTrue(all("坦克（5 码）" in event["detail"] for event in shadow["occurrences"]))
+        gravebound = rules["gravebound_survival"]
+        self.assertEqual((gravebound["trigger_count"], gravebound["fail_count"], gravebound["deaths"]), (4, 2, 1))
+        by_player = {event["target_name"]:event for event in gravebound["occurrences"]}
+        self.assertEqual(by_player["坦克"]["status"], "pass")
+        self.assertEqual(by_player["乙"]["status"], "pass")
+        self.assertIn("期间或随后阵亡", by_player["期间阵亡者"]["detail"])
+        self.assertIn("墓缚处决", by_player["处决目标"]["detail"])
+        gaze = rules["unsettling_gaze"]
+        self.assertEqual((gaze["trigger_count"], gaze["fail_count"]), (1, 1))
+        self.assertIn("恶毒共鸣", gaze["occurrences"][0]["detail"])
+        self.assertEqual(rules["soul_obliteration_intermission"]["deaths"], 1)
+        _, manifest = combat_log_replay.read(report, sample["id"])
+        widow = next(event for event in manifest["mechanics"]["events"] if event["rule_id"] == "widows_kiss_avoid")
+        self.assertEqual((widow["status"], widow["radius_yards"]), ("fail", 50))
+
+    def test_mechanics_groups_twenty_venom_players_into_each_wave(self):
+        from botend.services import combat_boss_mechanics as mechanics
+        from botend.services import combat_log_replay
+
+        boss = 'Creature-0-1-1-1-257911-A,"祖尔加",0,0'
+        extra = []
+        for number in range(1, 21):
+            player = f'Player-{number+10},"叠层玩家 {number}",0,0'
+            aura = f'{boss},{player},1299838,"毒液爆裂",4,DEBUFF'
+            extra.extend([
+                (1000, f"SPELL_AURA_APPLIED,{aura}"),
+                (1500, f"SPELL_AURA_APPLIED_DOSE,{aura},6"),
+                (6200, f"SPELL_AURA_APPLIED_DOSE,{aura},{8 if number == 20 else 7}"),
+                (8000, f"SPELL_AURA_REMOVED,{aura}"),
+            ])
+        original_stacks = 'Player-2,"乙",0,0,1299838,'.encode()
+        raw = b"".join(row for row in altar_mechanics_fixture(extra).splitlines(keepends=True)
+                       if original_stacks not in row)
+        report = self.ingest(self.owner, 2, raw)
+        sample = analysis.catalog([report])[0][0]
+        rule = next(item for item in mechanics.evaluate_fight(report, sample)["items"]
+                    if item["id"] == "venom_burst_stack")
+        self.assertEqual((rule["trigger_count"], rule["fail_count"], rule["warn_count"]), (2, 1, 1))
+        self.assertEqual(rule["headline"], "共 2 波 · 1 波超限 · 峰值 8 层")
+        self.assertEqual([event["detail"] for event in rule["occurrences"]],
+                         ["全团 20 人 · 最高 6 层", "全团 20 人 · 最高 8 层"])
+        _, manifest = combat_log_replay.read(report, sample["id"])
+        events = [event for event in manifest["mechanics"]["events"] if event["rule_id"] == rule["id"]]
+        self.assertEqual([(e["t"],e["status"],len(e["targets"])) for e in events],
+                         [(1000, "warn", 8), (6200, "fail", 8)])
 
     def register_phased_raid_bosses(self):
         release = JournalRelease.objects.create(build="12.1.0", status="complete")

@@ -120,6 +120,7 @@ def _opportunities(db, bounds, spells, fallback):
     return [dict(r) for r in db.execute(f"""
         SELECT o.line,o.spell,o.outcome,f.ms,f.src,f.dst,r.src responder
         FROM opportunity o INDEXED BY opportunity_boss JOIN fact f ON f.line=o.line
+        JOIN main.actor s ON s.id=f.src AND s.family IN ('Creature','Vehicle')
         LEFT JOIN fact r ON r.line=o.response_line AND r.boss=o.boss AND r.line BETWEEN ? AND ?
         WHERE o.boss=? AND o.line BETWEEN ? AND ? AND f.ms BETWEEN ? AND ? {clause}
         ORDER BY f.ms,f.line
@@ -152,10 +153,12 @@ def _facts(db, report, bounds, spells, fallback):
         LEFT JOIN main.actor s ON s.id=f.src LEFT JOIN main.actor d ON d.id=f.dst
         WHERE f.boss=? AND f.line BETWEEN ? AND ? AND f.ms BETWEEN ? AND ?
           AND f.kind IN ({_marks(_KINDS)})
-          AND ((d.family='Player' AND f.kind='UNIT_DIED')
-            OR ((d.family='Player' OR f.kind='SPELL_CAST_SUCCESS')
-              AND (f.spell IN (SELECT value FROM json_each(?)){fallback_spells}
-                OR (f.kind='SPELL_DISPEL' AND f.extra_spell IN (SELECT value FROM json_each(?))))))
+          AND ((f.kind='UNIT_DIED' AND d.family IN ('Player','Creature','Vehicle'))
+            OR (f.kind NOT IN ('UNIT_DIED','SPELL_DISPEL') AND s.family IN ('Creature','Vehicle')
+                AND (d.family='Player' OR f.kind='SPELL_CAST_SUCCESS')
+                AND (f.spell IN (SELECT value FROM json_each(?)){fallback_spells}))
+            OR (f.kind='SPELL_DISPEL' AND d.family='Player'
+                AND f.extra_spell IN (SELECT value FROM json_each(?))))
         ORDER BY f.ms,f.line
     """, (*args, *bounds, *_KINDS, selected, selected))]
 
@@ -210,6 +213,7 @@ class Observation:
     targets: tuple = ()
     hits: tuple = ()
     nearby: tuple = ()
+    death_lines: tuple = ()
 
 
 def _time(row):
@@ -236,9 +240,8 @@ def _damage(rows):
 
 
 def _punishments(rows):
-    return [r for r in rows if r["kind"] in DAMAGE or r["kind"] in (
-        "SPELL_CAST_SUCCESS", "SPELL_AURA_APPLIED", "SPELL_AURA_APPLIED_DOSE"
-    )]
+    return [r for r in rows if r["target_family"] == "Player" and
+            (r["kind"] in DAMAGE or r["kind"] in ("SPELL_CAST_SUCCESS", "SPELL_AURA_APPLIED", "SPELL_AURA_APPLIED_DOSE"))]
 
 
 def _by_target(rows):
@@ -272,11 +275,18 @@ class FightEvents:
     def opportunities(self, spells):
         return sorted((row for spell in spells for row in self.casts_by_spell[spell]), key=_time)
 
-    def death_after(self, row):
-        deaths = self.deaths[row["dst"]]
+    def death_in_window(self, actor, row, end_ms):
+        deaths = self.deaths.get(actor, ())
         index = bisect_right(deaths, _time(row))
-        if index < len(deaths) and deaths[index][0] <= row["ms"] + 3000:
+        if index < len(deaths) and deaths[index][0] <= end_ms:
             return deaths[index][1]
+
+    def death_after(self, row):
+        if row["target_family"] == "Player":
+            return self.death_in_window(row["dst"], row, row["ms"] + 3000)
+
+    def caster_died_after(self, row, window_ms=6000):
+        return self.death_in_window(row["src"], row, row["ms"] + window_ms)
 
     def nearby(self, row, radius):
         positions = self.positions.get(row["line"], ())
@@ -301,15 +311,28 @@ def _interrupt(data, rule, rows, punish, spells):
     observations = []
     outcomes = {"打断": ("pass", "成功打断"), "完成": ("fail", "敌方完成读条"),
                 "失败": ("warn", "读条失败，未记录打断")}
+    kicked = killed = 0
     for row in data.opportunities(spells):
         outcome = row["outcome"] if row["responder"] is not None else "未知"
         status, detail = outcomes.get(outcome, ("warn", "读条结果未观测"))
-        targets = (row["responder"],) if status == "pass" else ()
+        targets = ()
+        if outcome == "打断":
+            kicked += 1
+            targets = (row["responder"],)
+        elif outcome == "未知" and data.caster_died_after(row) is not None:
+            killed += 1
+            status, detail = "pass", "读条中被击杀中断"
         observations.append(Observation(row, status, detail, targets))
     counts = Counter(item.status for item in observations)
-    total, success = len(observations), counts["pass"]
-    short = f"{success} / {total} 打断"
-    headline = f"{short}（{success / total:.0%}） · 漏断 {counts['fail']} 次" if total else short
+    total = len(observations)
+    short = f"{kicked} / {total} 打断"
+    headline = short
+    if killed:
+        headline += f" · {killed} 次读条中击杀"
+    elif total:
+        headline += f"（{kicked / total:.0%}）"
+    if total:
+        headline += f" · 漏断 {counts['fail']} 次"
     if counts["warn"]:
         headline += f" · 未确认 {counts['warn']} 次"
     return observations, headline, short
@@ -340,7 +363,18 @@ def _soak(data, rule, rows, punish, spells):
 def _avoidable(data, rule, rows, punish, spells):
     excluded = {_ROLE_NAMES[role] for role in rule.get("exclude_roles", ())}
     safe = rule.get("max_safe_ticks", 0)
-    hits = [row for row in _damage(rows) if row["role"] not in excluded]
+    damage = _damage(rows)
+    hits = [row for row in damage if row["role"] not in excluded]
+    label = "非坦" if excluded == {"坦克"} else "非" + "、".join(sorted(excluded)) if excluded else "玩家"
+    if excluded and not hits:
+        casts = [row for row in rows if row["kind"] == "SPELL_CAST_SUCCESS"] or data.opportunities(spells)
+        if damage or casts:
+            observed = (f"{'、'.join(sorted(excluded))}承受 {len(damage)} 次" if damage else
+                        f"观测到 {len(casts)} 次施法")
+            groups = _clusters(sorted(chain(damage, casts), key=_time), 1500)
+            observations = [Observation(next((r for r in group if r.get("kind") in DAMAGE), group[0]),
+                                        "pass", f"本轮无{label}受击") for group in groups]
+            return observations, f"0 名{label}受击（{observed}）", f"0 {label}受击"
     observations = []
     for player, player_hits in _by_target(hits).items():
         for group in _clusters(player_hits, rule.get("cluster_ms", 3000), rolling=True):
@@ -352,7 +386,6 @@ def _avoidable(data, rule, rows, punish, spells):
             observations.append(Observation(group[0], status, detail, (player,), tuple(group)))
     players = len({row["dst"] for row in hits})
     deaths = {ident for row in hits if (ident := data.death_after(row)) is not None}
-    label = "非坦" if excluded == {"坦克"} else "玩家"
     return observations, f"{players} 名{label}受击 · {len(hits)} 次 · {len(deaths)} 次随后阵亡", f"{players} 人受击"
 
 
@@ -397,10 +430,9 @@ def _dispels(data, rule, rows, punish, spells):
     return observations, f"{total} 次点名 · {done} 次驱散{duration}", f"{done} / {total} 驱散"
 
 
-def _debuff(data, rule, rows, punish, spells):
-    episodes = []
-    by_target = defaultdict(list)
-    for group in _by_target(r for r in rows if r["kind"] in _AURA).values():
+def _debuff_episodes(rows, wave_width):
+    episodes = defaultdict(list)
+    for player, group in _by_target(r for r in rows if r["kind"] in _AURA).items():
         active = {}
         for row in group:
             key = row["src"], row["spell"]
@@ -409,59 +441,111 @@ def _debuff(data, rule, rows, punish, spells):
                 if current:
                     current["end"] = row
                     del active[key]
-            elif not current or kind == "SPELL_AURA_APPLIED":
-                current = dict(start=row, peak=row, end=None, blast=None, damage=[], punishment=[])
+                continue
+            next_wave = (wave_width and current and kind == "SPELL_AURA_APPLIED_DOSE"
+                         and row["ms"] - current["start"]["ms"] > wave_width)
+            if not current or kind == "SPELL_AURA_APPLIED" or next_wave:
+                if current:
+                    current["replaced_at"] = row["ms"]
+                current = dict(start=row, peak=row, end=None, blast=None, damage=[], punishment=[], replaced_at=None)
                 active[key] = current
-                episodes.append(current)
-                by_target[row["dst"]].append(current)
+                episodes[player].append(current)
             elif (row["aura_stacks"] or 1) > (current["peak"]["aura_stacks"] or 1):
                 current["peak"] = row
+    return episodes
 
-    endings = sorted((e for e in episodes if e["end"]), key=lambda e: _time(e["end"]))
-    times = [e["end"]["ms"] for e in endings]
-    openings = {player: [e["start"]["ms"] for e in group] for player, group in by_target.items()}
-    leftovers = []
+
+def _debuff_wave_summary(episodes, width):
+    observations = []
+    by_line = {row["line"]: (stacks, observation) for row, stacks, observation in episodes}
+    for wave in _clusters(sorted((row for row, _, _ in episodes), key=_time), width):
+        records = [by_line[row["line"]] for row in wave]
+        peaks, items = zip(*records)
+        players = tuple(dict.fromkeys(row["dst"] for row in wave))
+        status = min((item.status for item in items), key=_ORDER.__getitem__)
+        hits = tuple(hit for item in items for hit in item.hits)
+        deaths = tuple(line for item in items for line in item.death_lines)
+        observations.append(Observation(wave[0], status, f"全团 {len(players)} 人 · 最高 {max(peaks)} 层",
+                                        players, hits, death_lines=deaths))
+    peak = max((stacks for _, stacks, _ in episodes), default=0)
+    fails = sum(item.status == "fail" for item in observations)
+    return observations, f"共 {len(observations)} 波 · {fails} 波超限 · 峰值 {peak} 层", f"峰值 {peak} 层"
+
+
+def _debuff(data, rule, rows, punish, spells):
+    wave_width = rule.get("cluster_ms", 4000) if rule.get("group_by_wave") else None
+    by_target = _debuff_episodes(rows, wave_width)
+    episodes = list(chain.from_iterable(by_target.values()))
+    openings = {player: [_time(e["start"]) for e in group] for player, group in by_target.items()}
     width = rule.get("cluster_ms", 1500)
     radius = rule.get("splash_radius_yards")
-    for row in sorted([*(_damage(rows) if radius else ()), *_punishments(punish)], key=_time):
-        penalty = row["spell"] not in spells
-        player = row["dst"]
-        index = bisect_right(openings.get(player, ()), row["ms"]) - 1
-        pending = by_target[player][index] if index >= 0 else None
-        if pending and pending["end"] and _time(pending["end"]) < _time(row):
-            pending = None
-        near = endings[bisect_left(times, row["ms"]-width):bisect_right(times, row["ms"]+width)]
-        near = [e for e in near if e["start"]["ms"] <= row["ms"] and (penalty or e["end"]["dst"] == player)]
-        episode = pending
-        if near and (penalty or not pending):
-            episode = min(near, key=lambda e: (e["end"]["dst"] != player, abs(e["end"]["ms"]-row["ms"])))
-        if not episode:
-            leftovers.append(row)
-            continue
-        episode["punishment" if penalty else "damage"].append(row)
-        if radius and row["dst"] == episode["start"]["dst"] and not episode["blast"]:
-            episode["blast"] = row
+    exclude_carrier = rule.get("punish_exclude_carrier")
+    ignore_leftovers = rule.get("ignore_leftovers")
+    leftovers = []
 
-    observations = []
-    peak = 0
+    def attach(events, anchors, *, penalty=False):
+        timed = sorted(((e, anchor) for e in episodes if (anchor := anchors(e))), key=lambda pair: _time(pair[1]))
+        times = [anchor["ms"] for _, anchor in timed]
+        cross_target = penalty and (exclude_carrier or not ignore_leftovers)
+        for row in events:
+            player, ms = row["dst"], row["ms"]
+            index = bisect_right(openings.get(player, ()), _time(row)) - 1
+            pending = by_target[player][index] if index >= 0 else None
+            if pending and pending["end"] and _time(pending["end"]) < _time(row):
+                pending = None
+            near = timed[bisect_left(times, ms-width):bisect_right(times, ms+width)]
+            closest = min(
+                ((e, anchor) for e, anchor in near if e["start"]["ms"] <= ms
+                 and (cross_target or e["start"]["dst"] == player)),
+                key=lambda pair: (pair[0]["start"]["dst"] != player, abs(pair[1]["ms"]-ms)), default=None
+            )
+            if closest and (penalty or not pending):
+                pending = closest[0]
+            if not pending:
+                if not (penalty and ignore_leftovers):
+                    leftovers.append(row)
+                continue
+            if penalty and exclude_carrier and player == pending["start"]["dst"]:
+                continue
+            pending["punishment" if penalty else "damage"].append(row)
+            if radius and not penalty and pending["blast"] is None:
+                pending["blast"] = row
+
+    if radius:
+        attach(_damage(rows), lambda episode: episode["end"])
+    attach(_punishments(punish), lambda episode: episode["end"] or episode["blast"], penalty=True)
+
+    records = []
     warn, fail = rule.get("warn_stacks", _LIMIT), rule.get("fail_stacks", _LIMIT)
     for episode in episodes:
         start, top, end, blast, penalties = (episode[k] for k in ("start", "peak", "end", "blast", "punishment"))
         stacks = top["aura_stacks"] or 1
-        peak = max(peak, stacks)
         detonation = (end or blast) if radius else None
         row = detonation or top
-        nearby = data.nearby(detonation, radius) if detonation and detonation["spell"] in spells else ()
-        status = "fail" if stacks >= fail or penalties else "warn" if stacks >= warn or nearby else "pass"
+        nearby = data.nearby(detonation, radius) if detonation else ()
+        death = None
+        if rule.get("fail_on_death"):
+            until = (end["ms"] if end else data.end) + 3000
+            if episode["replaced_at"] is not None:
+                until = min(until, episode["replaced_at"])
+            death = data.death_in_window(start["dst"], start, until)
+        status = "fail" if stacks >= fail or penalties or death is not None else "warn" if stacks >= warn or nearby else "pass"
         detail = f"最高 {stacks} 层" if warn != _LIMIT else "观测到点名"
         if penalties:
             detail += " · 触发 " + "、".join(dict.fromkeys(data.spells.names[p["spell"]] for p in penalties))
+        if death is not None:
+            detail += " · 期间或随后阵亡"
         if nearby:
             detail += f" · {len(nearby)} 名存活队友位于 {radius:g} 码内"
         hits = (*episode["damage"], *_damage(penalties))
         involved = tuple(dict.fromkeys((start["dst"], *_targets(penalties), *(pid for pid, _ in nearby))))
-        observations.append(Observation(row, status, detail, involved, hits, nearby))
-    for group in _clusters(leftovers, width):
+        deaths = () if death is None else (death,)
+        records.append((start, stacks, Observation(row, status, detail, involved, hits, nearby, deaths)))
+
+    if wave_width:
+        return _debuff_wave_summary(records, wave_width)
+    observations = [item for _, _, item in records]
+    for group in _clusters(sorted(leftovers, key=_time), width):
         row = group[0]
         names = "、".join(dict.fromkeys(data.spells.names[event["spell"]] for event in group))
         blast = next((event for event in group if event["spell"] in spells), None)
@@ -469,6 +553,7 @@ def _debuff(data, rule, rows, punish, spells):
         verdict = "fail" if any(event["spell"] not in spells for event in group) else "warn" if nearby else "pass"
         involved = tuple(dict.fromkeys((*_targets(group), *(pid for pid, _ in nearby))))
         observations.append(Observation(blast or row, verdict, f"触发 {names} · 未关联到点名", involved, _damage(group), nearby))
+    peak = max((stacks for _, stacks, _ in records), default=0)
     short = f"最高 {peak} 层" if warn != _LIMIT else f"{len(episodes)} 次点名"
     headline = f"{len(episodes)} 次点名 · {sum(item.status == 'fail' for item in observations)} 次失误"
     if warn != _LIMIT:
@@ -572,7 +657,8 @@ def _read_checks(db, report, fight, *, spells=None):
         counts = Counter(item.status for item in observations)
         status = next((state for state in ("fail", "warn", "pass") if counts[state]), "unseen")
         hits = {row["line"]: row for item in observations for row in item.hits}
-        deaths = {line for row in hits.values() if (line := data.death_after(row)) is not None}
+        deaths = {line for item in observations for line in item.death_lines}
+        deaths.update(line for row in hits.values() if (line := data.death_after(row)) is not None)
         fields = {key: rule[key] for key in (
             "id", "title", "phase", "source", "check_type", "severity", "tags", "summary_hint"
         )}
@@ -766,8 +852,10 @@ def _replay_payload(db, report, fight):
         time = row["ms"] - origin
         visual = geometry or _replay_geometry(item, aura=row.get("kind") in _AURA)
         shape = {name: visual.get(name) for name in ("shape", "color", "radius_yards", "cone_angle_deg", "cone_range_yards")}
-        involved = () if item["check_type"] == "dispel" else observation.targets
-        targets = [ident for ident in dict.fromkeys((row["dst"], *involved))
+        involved = (row["dst"],) if item["check_type"] == "dispel" else (row["dst"], *observation.targets)
+        if item["check_type"] == "avoidable_damage" and observation.status == "pass":
+            involved = observation.targets
+        targets = [ident for ident in dict.fromkeys(involved)
                    if actors.get(ident, {}).get("family") == "Player"][:8]
         pending.append(dict(t=time, end_t=time + visual["duration_ms"], rule_id=item["id"], title=item["title"],
                             phase=item["phase"], severity=item["severity"], status=observation.status,
@@ -783,5 +871,5 @@ def replay_mechanics(db, report, fight):
     """用当前回放的时间轴汇总首领事件，优先保留异常轮次。"""
     if fight["start_ms"] is None or (fight["kind"] != "钥匙" and not _supported(fight)):
         return dict(encounter_id=None, has_custom_rules=False, mode_label="", rules=[], events=[])
-    return localization.cached(report, f"replay-mechanics-v2:{fight['id']}",
+    return localization.cached(report, f"replay-mechanics-v3:{fight['id']}",
                                lambda: _replay_payload(db, report, fight))

@@ -300,7 +300,7 @@ def comparison(samples, params):
             for s in report_samples:
                 s["early_deaths"] = early_deaths(db, s)
                 s["mechanics"] = localization.cached(
-                    s["report"], f"boss-mechanics-v1:{s['id']}", lambda: combat_boss_mechanics.attempt_summary(db, s)
+                    s["report"], f"boss-mechanics-v2:{s['id']}", lambda: combat_boss_mechanics.attempt_summary(db, s)
                 )
 
     groups = []
