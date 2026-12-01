@@ -58,6 +58,12 @@ def _pull_key(fight):
     return str(-fight["id"]) if fight["kind"] == "首领" else _PULL
 
 
+def _known_boss_ids(npc_ids):
+    return set(MythicDungeonEnemy.objects.filter(
+        dungeon__data_version__is_active=True, is_active=True, is_boss=True, npc_id__in=npc_ids
+    ).values_list("npc_id", flat=True))
+
+
 def unit_affiliation(db, report, fight):
     """从事件事实读取友方归属，并保留首领战的召唤关系。"""
     def resolve():
@@ -67,45 +73,69 @@ def unit_affiliation(db, report, fight):
             FROM fact f JOIN main.actor s ON s.id=f.src JOIN main.actor d ON d.id=f.dst
             WHERE {scope} AND f.kind='SPELL_SUMMON'
             AND d.family IN ('Creature','Vehicle','Pet')""", params))
-        support = " OR f.aura_type='BUFF'" if report.summary.get("state_revision") else ""
+        buff = ""
+        if report.summary.get("state_revision"):
+            buff = """ OR (f.aura_type='BUFF' AND (u.id=f.src OR f.kind IN (
+                'SPELL_AURA_APPLIED','SPELL_AURA_REFRESH','SPELL_AURA_APPLIED_DOSE'
+            )))"""
         heal = ",".join("?" for _ in HEAL)
+        player_interaction = "(s.family='Player' OR d.family='Player')"
         evidence = list(db.execute(f"""
-            SELECT f.src,
-                   MAX(f.src!=f.credited AND owner.family='Player') owned,
-                   MAX(d.family='Player' AND (f.kind IN ({heal}){support})) helpful,
-                   MAX(d.family='Player' AND f.kind IN ({_DAMAGE_MARKERS})) hostile
-            FROM fact f JOIN main.actor s ON s.id=f.src
-            LEFT JOIN main.actor owner ON owner.id=f.credited
+            SELECT u.id,u.guid,
+                   MAX(u.id=f.src AND f.src!=f.credited AND owner.family='Player') owned,
+                   MAX({player_interaction} AND (f.kind IN ({heal}){buff})) helpful,
+                   MAX({player_interaction} AND f.kind IN ({_DAMAGE_MARKERS})) hostile
+            FROM fact f JOIN main.actor u ON u.id IN (f.src,f.dst) AND u.family IN ('Creature','Vehicle')
+            LEFT JOIN main.actor s ON s.id=f.src
             LEFT JOIN main.actor d ON d.id=f.dst
-            WHERE {scope} AND s.family IN ('Creature','Vehicle')
-            AND (f.src!=f.credited OR d.family='Player')
-            GROUP BY f.src""", (*sorted(HEAL), *_DAMAGE_KINDS, *params)))
-        owned = {src for src, credited, _, _ in evidence if credited}
-        inferred = {src for src, _, helpful, hostile in evidence if helpful and not hostile}
+            LEFT JOIN main.actor owner ON owner.id=f.credited
+            WHERE {scope}
+            GROUP BY u.id""", (*sorted(HEAL), *_DAMAGE_KINDS, *params)))
+        npcs = {ident: localization.npc_id(guid) for ident, guid, *_ in evidence}
+        npcs.update((ident, localization.npc_id(guid)) for ident, guid in db.execute("""
+            SELECT DISTINCT a.id,a.guid FROM sample p JOIN main.actor a ON a.id=p.actor
+            WHERE p.line BETWEEN ? AND ? AND a.family IN ('Creature','Vehicle')""", params[1:]))
+
+        known_bosses = _known_boss_ids(set(npcs.values()) - {0})
+        boss_actors = {ident for ident, npc in npcs.items() if npc in known_bosses}
+        hostile_npcs = {npcs[ident] for ident, _, _, _, hostile in evidence if hostile}
+        peers = defaultdict(set)
+        for ident, npc in npcs.items():
+            if npc and npc not in hostile_npcs and npc not in known_bosses:
+                peers[npc].add(ident)
+
+        owned = {ident for ident, _, credited, _, _ in evidence if credited}
+        inferred = {ident for ident, _, _, helpful, hostile in evidence if helpful and not hostile}
         children = defaultdict(set)
         for _, src, dst, family in edges:
             children[src].add(dst)
             if family in ("Player", "Pet"):
                 owned.add(dst)
 
-        def descendants(seeds):
-            found = set(seeds)
-            pending = list(seeds)
+        def spread(seeds):
+            found = seeds - boss_actors
+            pending = list(found)
+            expanded = set()
             while pending:
-                new = children[pending.pop()] - found
+                ident = pending.pop()
+                new = children[ident] - found - boss_actors
+                npc = npcs.get(ident)
+                if npc in peers and npc not in expanded:
+                    new.update(peers[npc] - found)
+                    expanded.add(npc)
                 found.update(new)
                 pending.extend(new)
             return found
 
-        owned = descendants(owned)
-        friendly = descendants(owned | inferred)
+        owned = spread(owned)
+        friendly = spread(owned | inferred)
         summons = defaultdict(set)
         for pull, src, dst, family in edges:
             if pull < 0 and family in ("Creature", "Vehicle") and src not in friendly and dst not in friendly:
                 summons[pull].add(dst)
         return owned, friendly, dict(summons)
 
-    return localization.cached(report, f"replay-affiliation-v1:{fight['id']}", resolve)
+    return localization.cached(report, f"replay-affiliation-v2:{fight['id']}", resolve)
 
 
 def _boss_health(db, report, ids, lines):
@@ -143,9 +173,7 @@ def _boss_catalog(db, report, fight):
         if not members:
             return {}, {}
         npc_ids = {localization.npc_id(r["guid"]) for r in members} - {0}
-        known = set(MythicDungeonEnemy.objects.filter(
-            dungeon__data_version__is_active=True, is_active=True, is_boss=True, npc_id__in=npc_ids
-        ).values_list("npc_id", flat=True))
+        known = _known_boss_ids(npc_ids)
         names = defaultdict(set)
         by_encounter = defaultdict(list)
         lines = {}
@@ -208,7 +236,7 @@ def _boss_catalog(db, report, fight):
                             if r["id"] in primary or r["id"] in adds or (listed and r["id"] not in friendly)]
         return roster, groups
 
-    return localization.cached(report, f"boss-roster-v3:{fight['id']}", resolve)
+    return localization.cached(report, f"boss-roster-v4:{fight['id']}", resolve)
 
 
 def boss_roster(db, report, fight):

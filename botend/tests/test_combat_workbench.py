@@ -103,10 +103,10 @@ def replay_unit_fixture():
     def row(t, kind, source, target, tail):
         return f"9/1/2026 18:00:{t}+8  {kind},{source},{target},{tail}"
 
-    def coord(t, unit, x, y, hp=700, maximum=1000):
+    def coord(t, unit, x, y, hp=700, maximum=1000, *, kind="SPELL_DAMAGE"):
         guid = unit.split(",", 1)[0]
         sample = f"{guid},0,{hp},{maximum},0,0,0,0,0,0,3,60,100,0,{x},{y},2201,1.25,80"
-        return row(t, "SPELL_DAMAGE", player, unit, f'11,"位置采样",4,{sample},20,30,-1,4,0,0,0,nil,nil,nil,ST')
+        return row(t, kind, player, unit, f'11,"位置采样",4,{sample},20,30,-1,4,0,0,0,nil,nil,nil,ST')
 
     rows[4:-2] = [r.replace('Creature-1,"首领",0,0', boss) for r in rows[4:-2]]
     rows[-1] = rows[-1].replace("18:00:30", "18:00:45").replace("29000", "44000")
@@ -119,9 +119,9 @@ def replay_unit_fixture():
         row("07.020", "SPELL_SUMMON", pets[0], totem, '87,"召唤",4'),
         row("07.030", "SPELL_SUMMON", boss, passive, '87,"召唤",4'),
         row("07.040", "SPELL_AURA_APPLIED", helper, player, '55,"增益",4,BUFF'),
-        coord("07.500", summon, 98, 55),
+        coord("07.500", summon, 98, 55, kind="SPELL_ENERGIZE"),
         coord("07.501", totem, 98, 57),
-        coord("07.502", helper, 99, 55),
+        coord("07.502", helper, 99, 55, kind="SPELL_ENERGIZE"),
     ]
     for n, (guard, pet) in enumerate(zip(guards, pets)):
         events.extend([
@@ -1350,8 +1350,21 @@ class CombatWorkbenchTests(TestCase):
 
     def test_replay_units_classify_bosses_and_friendly_sub_units(self):
         register_replay_unit_encounter()
-        raw = replay_unit_fixture().replace(b"18:00:15.000", b"18:00:43.000")
-        report = self.ingest(self.owner, 7, b"".join(sorted(raw.splitlines(keepends=True), key=lambda r: r[9:21])))
+        raw = replay_unit_fixture().decode().replace("18:00:15.000", "18:00:43.000")
+        rows = raw.splitlines()
+        summon_sample = next(r for r in rows if "18:00:07.500" in r)
+
+        def player_buff(t, guid, name):
+            return f'9/1/2026 18:00:{t}+8  SPELL_AURA_APPLIED,Player-1,"甲",0,0,{guid},"{name}",0,0,55,"先知先觉",4,BUFF'
+
+        rows.extend([
+            summon_sample.replace("07.500", "07.600").replace("999444-A", "999444-B"),
+            player_buff("07.601", "Creature-0-1-1-1-999448-A", "阿卡丽之魂"),
+            summon_sample.replace("07.500", "07.602").replace("999444-A", "999448-B").replace("野生小鬼", "阿卡丽之魂"),
+            player_buff("07.603", "Creature-0-1-1-1-999333-A", "卫士"),
+            player_buff("07.604", "Creature-0-1-1-1-999333-C", "训练守护者"),
+        ])
+        report = self.ingest(self.owner, 7, ("\r\n".join(sorted(rows, key=lambda r: r[9:21]))+"\r\n").encode())
         url = reverse("combat_replay", args=[report.pk, 2])
         replay = self.client.get(url).context["replay"]
         actors = {a["guid"]: a for a in replay["actors"]}
@@ -1360,9 +1373,14 @@ class CombatWorkbenchTests(TestCase):
             "Pet-1": ("friendly", True, "pet"),
             "Pet-2": ("friendly", True, "pet"),
             "Creature-0-1-1-1-999444-A": ("friendly", True, "summon"),
+            "Creature-0-1-1-1-999444-B": ("friendly", True, "summon"),
             "Creature-0-1-1-1-999447-A": ("friendly", True, "summon"),
+            "Creature-0-1-1-1-999448-A": ("friendly", True, "summon"),
+            "Creature-0-1-1-1-999448-B": ("friendly", True, "summon"),
             "Vehicle-0-1-1-1-999445-A": ("friendly", True, "totem"),
             "Creature-0-1-1-1-999333-A": ("enemy", False, None),
+            "Creature-0-1-1-1-999333-B": ("enemy", False, None),
+            "Creature-0-1-1-1-999333-C": ("friendly", True, "summon"),
             "Creature-0-1-1-1-999111-A": ("enemy", False, None),
         }
         for guid, semantics in expected.items():
