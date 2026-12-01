@@ -11,7 +11,7 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="{% static 'shared/css/bluepost-channel.css' %}?v=20261108_channel_colors_1">
     <script src="{% static 'portal/js/portal-theme.js' %}?v=shared-header2"></script>
-    <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
+    <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261201_activity_calendar">
     <link rel="stylesheet" href="{% static 'portal/css/home-news.css' %}?v=20261112_icy_veins_1">
 </head>
 <body class="portal-bg portal-home-page font-sans">
@@ -188,7 +188,7 @@
 
     <nav id="snap-dots" class="snap-dots" aria-label="首页板块导航"></nav>
 
-    <script src="{% static 'portal/js/main.js' %}?v=home-recovery1{% if request.GET.home_retry %}&amp;r={% now 'U' %}{% endif %}"></script>
+    <script src="{% static 'portal/js/main.js' %}?v=20261201_activity_calendar{% if request.GET.home_retry %}&amp;r={% now 'U' %}{% endif %}"></script>
     <script src="{% static 'portal/js/home-news-layout.js' %}?v=20261106_home_masonry_1"></script>
     <script src="{% static 'portal/js/site-updates.js' %}?v=20260911_focus_digest"></script>
 </body>

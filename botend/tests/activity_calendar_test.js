@@ -3,7 +3,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const {execFileSync} = require('node:child_process');
 const source = fs.readFileSync(path.resolve(__dirname, '../../static/portal/js/main.js'), 'utf8');
 // Frozen real API sample; no source-of-truth data file or external request.
 const real = {title:'时空漫游地下城活动', url:'https://wago.tools/db2/Holidays?build=12.1.7.70740&locale=zhCN&filter%5BID%5D=exact%3A1065', source:'db2_holidays', tag:'日历活动', status:'已结束', start_at:'2026-10-29 08:00:00', end_at:'2026-11-05 07:00:00', summary:'在此活动期间，10级及以上玩家可以加入特殊的随机时空漫游地下城队列，将地下城与奖励调整到与玩家相同的等级水平，重温“德拉诺之王”内容更新的地下城。'};
@@ -20,7 +19,7 @@ function setup(items = [real]) {
   }, get innerHTML() { return this.html; }, querySelectorAll() { return controls; }, querySelector(selector) {
     const m = selector.match(/\[([^=]+)="([^"]*)"\]/); return controls.find(b => m && b.attrs[m[1]] === m[2]) || null;
   }};
-  const context = vm.createContext({console, URL, Intl,
+  const context = vm.createContext({console, URL, Intl, URLSearchParams, window:{}, location:{search:''},
     Date:class extends Date { constructor(...args) { super(...(args.length ? args : ['2026-11-09T04:00:00Z'])); } },
     fetch() { throw Error('calendar must not fetch'); },
     document:{addEventListener(){}, getElementById(id) { return id === 'events-list' ? el : null; }}});
@@ -34,8 +33,10 @@ function setup(items = [real]) {
 test('default today, real cross-month occurrence and original seconds/description, safe gate', () => {
   const s = setup(); assert.equal(s.state().selectedDay,'2026-11-09');
   s.click('data-cal-day','2026-11-01');
-  assert.match(s.el.innerHTML,/时空漫游地下城活动/); assert.match(s.el.innerHTML,/2026-10-29 08:00:00/); assert.match(s.el.innerHTML,/2026-11-05 07:00:00/);
-  assert.match(s.el.innerHTML,/活动说明/); assert.match(s.el.innerHTML,/重温“德拉诺之王”/); assert.doesNotMatch(s.el.innerHTML,/href="https:\/\/wago/);
+  assert.match(s.el.innerHTML, /<details class="portal-monthly-event">\s*<summary class="portal-monthly-event-trigger">.*时空漫游地下城活动.*<\/summary>/);
+  assert.match(s.el.innerHTML, /<span class="portal-monthly-time"[^>]*><span>2026-10-29 08:00:00<\/span> <span class="portal-monthly-time-sep">–<\/span> <span>2026-11-05 07:00:00<\/span><\/span>/);
+  assert.match(s.el.innerHTML, /<div class="portal-monthly-summary">[^<]*重温“德拉诺之王”/);
+  assert.doesNotMatch(s.el.innerHTML, /活动说明|portal-monthly-description|开始：|结束：|href="https:\/\/wago/);
   assert.match(s.el.innerHTML,/aria-current="date"/); assert.match(s.el.innerHTML,/aria-pressed="true"/);
 });
 test('month navigation, today, adjacent month selection, focus and boundary', () => {
@@ -75,22 +76,42 @@ test('search changes selection, unmatched state and clear restore today and avai
 });
 test('empty data/day, invalid times, missing/reversed ends are honest and single-day', () => {
   assert.match(setup([]).el.innerHTML,/暂无活动数据/);
-  const s=setup([{...real,start_at:'2026-11-09 08:00:00',end_at:'2026-11-08 23:00:00'}, {...real,start_at:'2026-11-10 08:00:00',end_at:''}]);
+  const s=setup([{...real,start_at:'2026-11-09 08:00:00',end_at:'2026-11-08 23:00:00'}, {...real,start_at:'2026-11-10 08:00:00',end_at:'',summary:''}]);
   s.click('data-cal-day','2026-11-08'); assert.match(s.el.innerHTML,/已收录活动中，当天暂无安排/);
+  s.click('data-cal-day', '2026-11-10');
+  assert.match(s.el.innerHTML, /<article class="portal-monthly-event">[^\n]*<span class="portal-monthly-time"[^>]*><span>2026-11-10 08:00:00<\/span><\/span><\/article>/);
   assert.equal(s.context.activityCalendarTime('2026-02-30 08:00:00'),null);
   assert.equal(s.context.activityCalendarTime('2026-11-09 25:00:00'),null);
   assert.equal(s.context.activityCalendarTime('2026-02-30T08:00:00Z'),null);
 });
-test('titles and descriptions escaped; details outside safe link; all link gates preserved', () => {
+test('titles and descriptions escaped; safe link stays inside the event header', () => {
   const s=setup([{...real,title:'<img onerror="alert(1)">',summary:'<script>bad</script>\nFull description',url:'https://wowhead.com/event=1',start_at:'2026-11-09 08:00:00'}]);
-  assert.doesNotMatch(s.el.innerHTML,/<img|<script>/); assert.match(s.el.innerHTML,/&lt;script&gt;/); assert.match(s.el.innerHTML,/<details class="portal-monthly-description">/); for (const link of s.el.innerHTML.matchAll(/<a\b[^>]*>[\s\S]*?<\/a>/g)) assert.doesNotMatch(link[0], /<details|<summary|<button/);
+  assert.doesNotMatch(s.el.innerHTML, /<img|<script>/);
+  assert.match(s.el.innerHTML, /<div class="portal-monthly-summary">&lt;script&gt;bad&lt;\/script&gt;\nFull description<\/div>/);
+  assert.match(s.el.innerHTML, /<summary class="portal-monthly-event-trigger"><span class="portal-monthly-event-head"><a\b[^>]*href="https:\/\/wowhead\.com\/event=1"/);
+  for (const link of s.el.innerHTML.matchAll(/<a\b[^>]*>[\s\S]*?<\/a>/g)) assert.doesNotMatch(link[0], /<details|<summary|<button/);
   for(const url of ['https://wago.tools/db2/Holidays','javascript:alert(1)','https://wowhead.com.evil.test/','//evil.test/']) assert.equal(s.context.getPortalEventHref({url}), '');
   assert.equal(s.context.getPortalEventHref({url:'/portal/event/1'}),'/portal/event/1');
 });
 test('civil dates, DST and aware offsets are host-timezone independent', () => {
-  const snippet = `const vm=require('node:vm'),fs=require('node:fs');const c=vm.createContext({URL,document:{addEventListener(){},getElementById(){return null}}});vm.runInContext(fs.readFileSync(${JSON.stringify(path.resolve(__dirname,'../../static/portal/js/main.js'))},'utf8'),c);console.log(JSON.stringify(['2026-03-08 02:30:00','2026-11-01 01:30:00','2026-11-08T23:30:12-08:00','2026-11-09T00:30:12+09:00'].map(x=>c.activityCalendarTime(x))))`;
-  const results=['UTC','America/Los_Angeles','Asia/Shanghai'].map(TZ=>execFileSync(process.execPath,['-e',snippet],{env:{...process.env,TZ},encoding:'utf8'}));
-  assert.equal(new Set(results).size,1); const parsed=JSON.parse(results[0]); assert.equal(parsed[2].day,'2026-11-09'); assert.equal(parsed[3].day,'2026-11-08');
+  const previousTZ = process.env.TZ;
+  const times = ['2026-03-08 02:30:00', '2026-11-01 01:30:00', '2026-11-08T23:30:12-08:00', '2026-11-09T00:30:12+09:00'];
+  try {
+    const results = ['UTC', 'America/Los_Angeles', 'Asia/Shanghai'].map((zone) => {
+      process.env.TZ = zone;
+      const {context} = setup([]);
+      return JSON.stringify(times.map((time) => context.activityCalendarTime(time)));
+    });
+    assert.equal(new Set(results).size, 1);
+    const parsed = JSON.parse(results[0]);
+    assert.equal(parsed[2].day, '2026-11-09');
+    assert.equal(parsed[3].day, '2026-11-08');
+  } finally {
+    if (previousTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTZ;
+  }
+  const s = setup([{...real, start_at:'2026-11-08T23:30:12.123-08:00', end_at:'2026-11-09T10:30:45-08:00'}]);
+  assert.match(s.el.innerHTML, /<span>2026-11-09 15:30:12\.123（原值：2026-11-08T23:30:12\.123-08:00）<\/span>.*<span>2026-11-10 02:30:45（原值：2026-11-09T10:30:45-08:00）<\/span>/);
 });
 
 test('event links reject browser-stripped controls before relative URL approval', () => {

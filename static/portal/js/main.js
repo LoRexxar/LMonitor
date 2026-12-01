@@ -1980,7 +1980,7 @@ function diffPortalDays(start, end) {
 
 function renderPortalEventLink(item, className, innerHtml) {
   const href = getPortalEventHref(item);
-  if (!href) return `<div class="${className}">${innerHtml}</div>`;
+  if (!href) return `<span class="${className}">${innerHtml}</span>`;
   return `<a class="${className}" href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${innerHtml}</a>`;
 }
 
@@ -2080,11 +2080,18 @@ function activityCalendarEvent(row) {
   const { item, start, end } = row;
   const status = String(item.status || "");
   const title = `<span class="portal-monthly-event-title">${escapeHtml(item.title || "未命名活动")}</span>`;
-  const range = `<div class="portal-monthly-time"><span>开始：${escapeHtml(start.display)}</span>${item.end_at ? `<span>结束：${escapeHtml(end ? end.display : item.end_at)}</span>` : ""}</div>`;
-  return `<article class="portal-monthly-event">
-    <div class="portal-monthly-event-head">${renderPortalEventLink(item, "portal-monthly-event-link", title)}${status ? `<span class="portal-monthly-status" data-status="${activityCalendarStatus(status)}">${escapeHtml(status)}</span>` : ""}</div>
-    ${range}${item.summary ? `<details class="portal-monthly-description"><summary>活动说明</summary><div>${escapeHtml(item.summary)}</div></details>` : ""}
-  </article>`;
+  const endDisplay = end?.display || item.end_at;
+  const time = endDisplay ? `${start.display} – ${endDisplay}` : start.display;
+  const range = `<span class="portal-monthly-time" title="${escapeHtml(time)}"><span>${escapeHtml(start.display)}</span>${endDisplay ? ` <span class="portal-monthly-time-sep">–</span> <span>${escapeHtml(endDisplay)}</span>` : ""}</span>`;
+  const link = renderPortalEventLink(item, "portal-monthly-event-link", title);
+  const badge = status ? `<span class="portal-monthly-status" data-status="${activityCalendarStatus(status)}">${escapeHtml(status)}</span>` : "";
+  const indicator = item.summary ? '<span class="portal-monthly-chevron" aria-hidden="true"></span>' : "";
+  const head = `<span class="portal-monthly-event-head">${link}${badge}${indicator}</span>`;
+  if (!item.summary) return `<article class="portal-monthly-event">${head}${range}</article>`;
+  return `<details class="portal-monthly-event">
+    <summary class="portal-monthly-event-trigger">${head}${range}</summary>
+    <div class="portal-monthly-summary">${escapeHtml(item.summary)}</div>
+  </details>`;
 }
 
 function renderEvents(items) {
@@ -2140,7 +2147,7 @@ function renderEvents(items) {
   const empty = !items?.length ? "暂无活动数据" : query && !rows.length ? "无匹配活动" : "已收录活动中，当天暂无安排";
   el.innerHTML = `<div class="portal-monthly" aria-label="游戏活动日历">
     <div class="portal-monthly-calendar">
-      <div class="portal-monthly-toolbar"><div><h3>${year} 年 ${Number(monthNumber)} 月</h3><p>游戏活动日历 · 北京时间</p></div>
+      <div class="portal-monthly-toolbar"><h3>${year} 年 ${Number(monthNumber)} 月</h3>
         <div class="portal-monthly-controls">
           <button type="button" data-cal-action="prev" aria-label="上个月" ${previousIndex === null ? "disabled" : ""}>‹</button>
           <button type="button" data-cal-action="today">回到今天</button>
@@ -2160,13 +2167,16 @@ function renderEvents(items) {
           ${events.length ? `<span class="portal-monthly-count">${events.length}项<span class="portal-monthly-dots" aria-hidden="true">${statuses.map((status) => `<i data-status="${status}"></i>`).join("")}</span></span><span class="portal-monthly-preview">${escapeHtml(events[0].item.title || "")}</span>` : ""}
         </button>`;
       }).join("")}</div>
-      <p class="portal-monthly-boundary">仅浏览已收录活动涉及月份及当前月 · 点击日期查看详情</p>
       <details class="portal-monthly-all"><summary>本月全部活动（${monthly.length}）</summary><div>${monthly.length ? monthly.map(activityCalendarEvent).join("") : `<p class="portal-monthly-empty">${query ? "无匹配活动" : "本月暂无已收录活动"}</p>`}</div></details>
     </div>
     <section class="portal-monthly-agenda" aria-label="选定日活动详情"><div class="portal-monthly-agenda-head"><h3>${dateLabel}${state.selectedDay === today ? '<span class="portal-monthly-today">今天</span>' : ""}</h3><p>${selected.length} 项活动${query ? " · 搜索结果" : ""}</p></div>
       <div class="portal-monthly-agenda-list">${selected.length ? selected.map(activityCalendarEvent).join("") : `<p class="portal-monthly-empty" role="status">${empty}</p>`}</div>
     </section>
   </div>`;
+  el.onclick = (event) => {
+    const description = event.target.closest(".portal-monthly-summary");
+    if (description) description.parentElement.open = false;
+  };
   const repaint = (selector) => {
     renderEvents(items);
     const control = el.querySelector(selector);
