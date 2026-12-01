@@ -57,16 +57,25 @@ FILTERS = (
 )
 
 
-def collections(user):
+def member_collections(user):
     return CombatLogCollection.objects.filter(
         Q(owner=user) | Q(readers=user)
     ).distinct()
 
 
+def collections(user):
+    if getattr(user, "is_superuser", False):
+        return CombatLogCollection.objects.all()
+    return member_collections(user)
+
+
 def visible(user):
-    return CombatLogReport.objects.filter(
+    reports = CombatLogReport.objects.filter(expires_at__gt=timezone.now())
+    if getattr(user, "is_superuser", False):
+        return reports
+    return reports.filter(
         Q(owner=user) | Q(collections__in=collections(user))
-    ).filter(expires_at__gt=timezone.now()).distinct()
+    ).distinct()
 
 
 def readable_report(user, pk):
@@ -180,7 +189,7 @@ def collection(request, pk):
             book = get_object_or_404(
                 CombatLogCollection.objects.select_for_update(), pk=book.pk
             )
-            if not collections(request.user).filter(pk=book.pk).exists():
+            if not member_collections(request.user).filter(pk=book.pk).exists():
                 raise Http404
             if action == "attach":
                 report = get_object_or_404(

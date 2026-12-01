@@ -101,8 +101,8 @@ class CombatWorkbenchTests(TestCase):
             )
         )
         User = get_user_model()
-        self.owner = User.objects.create_superuser(username="主视角")
-        self.member = User.objects.create_superuser(username="队员")
+        self.owner = User.objects.create_user(username="主视角")
+        self.member = User.objects.create_user(username="队员")
         self.client.force_login(self.owner)
         self.report = self.ingest(self.owner, 1)
         self.samples = analysis.catalog([self.report])[0]
@@ -117,6 +117,46 @@ class CombatWorkbenchTests(TestCase):
         r.refresh_from_db()
         self.assertEqual(r.state, "ready", r.message)
         return r
+
+    def test_superuser_can_read_unshared_logs_and_collections(self):
+        admin = get_user_model().objects.create_superuser(username="管理员")
+        book = CombatLogCollection.objects.create(owner=self.owner, title="未共享合集")
+        library = reverse("combat_logs") + "?source=uploads"
+        battles = reverse("combat_battles") + f"?source=1&log={self.report.pk}"
+        detail = reverse("combat_report", args=[self.report.pk])
+        download = reverse("combat_download", args=[self.report.pk])
+        collection = reverse("combat_collection", args=[book.pk])
+        highlights = reverse("combat_highlights", args=[self.report.pk])
+        death = {"fight": 1, "death": 14}
+
+        self.client.force_login(admin)
+        page = self.client.get(library)
+        self.assertContains(page, self.report.filename)
+        self.assertContains(page, book.title)
+        self.assertContains(self.client.get(battles), "团本首领")
+        self.assertContains(self.client.get(detail), self.report.filename)
+        self.assertContains(self.client.get(collection), book.title)
+        response = self.client.get(download)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b"".join(response.streaming_content), fixture())
+        with patch("core.glm.GLMClient") as model:
+            model.return_value.available = True
+            model.return_value.send_message.return_value = "[7]"
+            self.assertEqual(self.client.post(highlights, death).json(), {"lines": [7]})
+
+        own_report = self.ingest(admin, 2)
+        response = self.client.post(collection, {"action": "attach", "report": own_report.pk})
+        self.assertEqual(response.status_code, 404)
+        remove = reverse("combat_remove", args=[self.report.pk])
+        self.assertEqual(self.client.post(remove).status_code, 404)
+
+        self.client.force_login(self.member)
+        page = self.client.get(library)
+        self.assertNotContains(page, self.report.filename)
+        self.assertNotContains(page, book.title)
+        for url in (battles, detail, download, collection):
+            self.assertEqual(self.client.get(url).status_code, 404, url)
+        self.assertEqual(self.client.post(highlights, death).status_code, 404)
 
     def test_cached_battle_directory_rechecks_filters_revision_and_reader(self):
         from botend.dashboard import combat_library

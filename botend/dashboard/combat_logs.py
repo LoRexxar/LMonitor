@@ -295,9 +295,18 @@ def detail(request, pk):
     return render(request, "dashboard/combat_logs.html", context)
 
 
+def owner_or_superuser_reports(user):
+    reports = CombatLogReport.objects.filter(expires_at__gt=timezone.now())
+    if not user.is_superuser:
+        reports = reports.filter(owner=user)
+    return reports
+
+
 @endpoint("GET")
 def download(request, pk):
-    report = get_object_or_404(CombatLogReport, pk=pk, owner=request.user, published__isnull=False, expires_at__gt=timezone.now())
+    report = get_object_or_404(
+        owner_or_superuser_reports(request.user), pk=pk, published__isnull=False
+    )
     response = StreamingHttpResponse(archive.archived_chunks(report), content_type="application/octet-stream")
     response["Content-Disposition"] = content_disposition_header(True, report.filename)
     response["Content-Length"] = report.size
@@ -345,7 +354,9 @@ def highlights(request, pk):
     """模型仅选择证据行，页面使用本地已核实的事件呈现结果。"""
     from core.glm import GLMClient
 
-    report = get_object_or_404(CombatLogReport, pk=pk, owner=request.user, state="ready", expires_at__gt=timezone.now())
+    report = get_object_or_404(
+        owner_or_superuser_reports(request.user), pk=pk, state="ready"
+    )
     try:
         result = archive.read_report(report, int(request.POST["fight"]), int(request.POST["death"]))
     except (KeyError, ValueError, LookupError):
