@@ -57,8 +57,8 @@ class BlizzardPostBodyTests(TestCase):
             with self.subTest(html=html[:60], url=url):
                 self.assertEqual(self.blocks(html, url), [])
 
-    def test_overview_persists_official_intro_and_link_not_mannequins_reply(self):
-        # Audit 53060, topic 2434760: preserve the official teaser as a teaser.
+    def test_overview_follows_official_floor_link_not_mannequins_reply(self):
+        # Only the designated floor can select the linked official story.
         url = BASE + 'world-of-warcraft-midnight-eclipse%E2%80%9D-overview/2434760/1'
         intro = ('<p>The ultimate showdown with Xal’atath draws near as Light and Void clash deep within the '
                  'Worldcore in an eclipse like no other.</p><p><a href="https://worldofwarcraft.com/en-us/news/24315285">'
@@ -67,10 +67,16 @@ class BlizzardPostBodyTests(TestCase):
         html = page([(1, intro), (2, other)], topic=2434760, dom=f'<main>{other}</main>')
         article = WowArticle.objects.create(source='blizzard_tracker', url=url, content='Missing Mannequins',
                                             content_blocks='Old blocks', content_cn='旧译文')
-        with patch.object(self.monitor, '_blizzard_detail_html', return_value=html):
+        official = 'https://worldofwarcraft.com/en-us/news/24315285'
+        full = [{'type': 'html', 'html': '<p>Complete official overview.</p>', 'official_article_url': official}]
+        with patch.object(self.monitor, '_blizzard_detail_html', return_value=html), patch(
+            'botend.controller.plugins.portal.PortalPostMonitor.fetch_official_blocks', return_value=full
+        ) as fetch:
             self.assertTrue(self.monitor._ensure_article_filled_and_translated(article, 'blizzard_tracker'))
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(fetch.call_args.args[1], official)
         article.refresh_from_db()
-        self.assertIn('The ultimate showdown', article.content)
+        self.assertEqual(article.content, 'Complete official overview.')
         self.assertEqual(article.description, article.content)
         self.assertIn('https://worldofwarcraft.com/en-us/news/24315285', article.content_blocks)
         self.assertNotIn('Mannequins', article.content_blocks)
@@ -80,7 +86,7 @@ class BlizzardPostBodyTests(TestCase):
         url = URL + '/1'
         old_href = 'https://example.org/obsolete'
         new_href = 'https://example.org/correct'
-        label = 'View the full article'
+        label = 'Source notes'  # ordinary inline link, not a Blizzard full-article CTA
 
         def link(href, text):
             return f'<p><a href="{href}">{text}</a></p>'

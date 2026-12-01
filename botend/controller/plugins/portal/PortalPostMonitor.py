@@ -5,6 +5,7 @@ import time
 import xml.etree.ElementTree as ET
 import email.utils
 import datetime
+from copy import copy
 from urllib.parse import urljoin, urlparse
 
 from botend.controller.BaseScan import BaseScan
@@ -14,9 +15,11 @@ from botend.services.article_image_service import upload_article_images_in_block
 from django.utils import timezone
 from django.db import transaction
 from utils.log import logger
-from botend.services.article_content_service import blocks_to_plain_text, dumps_blocks, extract_structured_article, plain_text_to_blocks
+from botend.services.article_content_service import blocks_to_plain_text, dumps_blocks, extract_structured_article, loads_blocks, plain_text_to_blocks
 from botend.services.article_translation_service import build_translation_service
 from botend.services.blizzard_forum import ForumMetadataCollector, validate_metadata_lease
+from botend.services.blizzard_official_article import official_news_id, official_news_link
+from botend.services.blizzard_official_transport import fetch_official_blocks
 
 
 def _hash_url(url):
@@ -32,6 +35,7 @@ class PortalPostMonitor(BaseScan):
         self.task = task
         self.translation_service = build_translation_service()
         self._translate_budget = 3
+        self._official_budget = 3
 
     @staticmethod
     def _normalize_nga_url(url):
@@ -145,6 +149,7 @@ class PortalPostMonitor(BaseScan):
         return self._forum_metadata_collector().html_for_url(url)
 
     def update_blueposts(self):
+        self._official_budget = 3  # attempts, not successes; do not exhaust the feed on failures
         if hasattr(self, '_forum_collector'):
             del self._forum_collector
         self._forum_metadata_collector().check_lease()
@@ -204,71 +209,102 @@ class PortalPostMonitor(BaseScan):
         except Exception as e:
             logger.error(f"[PortalPostMonitor] blueposts error: {str(e)}")
 
-    def _save_article_fields(self, article, fields, source):
-        guard = self._forum_metadata_collector().write_guard if source == 'blizzard_tracker' else None
-        with transaction.atomic():
-            if guard:
-                guard()
-            article.save(update_fields=list(set(fields)))
-
     def _ensure_article_filled_and_translated(self, article: WowArticle, source: str) -> bool:
-        """
-        保证端到端链路可跑通：
-        - 先把正文抓到 content（以及 description）
-        - 再把 title/content 分段翻译写入 title_cn/content_cn
-        - 若失败，下次 scan 继续补齐（不会永久跳过）
-        """
-        updated = []
+        """Stage body and translations outside locks; publish only to the unchanged post."""
+        if source != 'blizzard_tracker':
+            return self.translation_service.translate_article_fields(article, logger_prefix='PortalPostMonitor')
+        if article.source != source or not article.is_active:
+            return False
+        collector = self._forum_metadata_collector()
+        fields = ('source', 'category', 'is_active', 'url', 'blizzard_topic_id', 'title', 'title_cn', 'description',
+                  'content', 'content_blocks', 'content_cn', 'content_blocks_cn', 'content_fetch_retry_at')
+        before = {f: getattr(article, f) for f in fields}
+        # The translation service saves fields separately. Buffer its mutations so loss
+        # during translation (or an editor publishing during HTTP) can't partially write.
+        draft = copy(article)  # retain the forum board context used by the glossary
+        draft.save = lambda **kwargs: None
         try:
-            # 先补正文（抓不到就下次再试）
-            need_fetch = (not (article.content or "").strip()) or len((article.content or "").strip()) < 200
-            if need_fetch and source == "blizzard_tracker":
-                from botend.services.article_content_service import loads_blocks
-
-                blocks = self._fetch_blizzard_tracker_blocks(article.url)
+            old_blocks = loads_blocks(article.content_blocks)
+            full = old_blocks and official_news_id(old_blocks[0].get('official_article_url'))
+            stored_link = '' if full else official_news_link(old_blocks)
+            if stored_link is None:  # conflicting/unsafe stored evidence is not an ordinary post
+                return False
+            if not full and (len((article.content or '').strip()) < 200 or stored_link):
+                retry_at = article.content_fetch_retry_at
+                if retry_at and retry_at > timezone.now():
+                    return False  # failed new posts can have no stored CTA (or body) yet
+                if stored_link and self._official_budget <= 0:
+                    return False
+                forum = self._exact_blizzard_post_blocks(article.url)
+                link = official_news_link(forum)
+                if link is None:
+                    return False
+                if stored_link and official_news_id(link) != official_news_id(stored_link):
+                    return False  # cached blocks are only a hint, never an outbound URL
+                if link:
+                    if self._official_budget <= 0:
+                        return False
+                    self._official_budget -= 1
+                    try:
+                        blocks = fetch_official_blocks(self.req, link, check=collector.check_lease)
+                    except MonitorTaskLeaseLost:
+                        raise
+                    except Exception:
+                        self._publish_tracker_changes(article, collector, before, {
+                            'content_fetch_retry_at': timezone.now() + datetime.timedelta(hours=1),
+                        })
+                        raise
+                    draft.content_fetch_retry_at = None
+                else:
+                    blocks = self._upload_forum_blocks(forum, article.url)
                 body = blocks_to_plain_text(blocks)
                 if not body:
                     return False
-                values = dict(description=body[:1200])
-                # The text projection omits hrefs. Compare both source forms before
-                # updating either, ignoring differences in JSON serialization.
-                old_source = (article.content, loads_blocks(article.content_blocks))
-                if old_source != (body, blocks):
-                    values.update(content=body, content_blocks=dumps_blocks(blocks),
-                                  content_cn='', content_blocks_cn='')
-                for field, value in values.items():
-                    if getattr(article, field) != value:
-                        setattr(article, field, value)
-                        updated.append(field)
+                draft.description = body[:1200]
+                if (article.content, old_blocks) != (body, blocks):
+                    draft.content, draft.content_blocks = body, dumps_blocks(blocks)
+                    draft.content_cn = draft.content_blocks_cn = ''
 
-            if updated:
-                self._save_article_fields(article, updated, source)
-
-            if source == 'blizzard_tracker':
-                self._forum_metadata_collector().check_lease()
-            did_translate = self.translation_service.translate_article_fields(
-                article,
-                logger_prefix="PortalPostMonitor",
-            )
-            return bool(updated or did_translate)
+            collector.check_lease()
+            self.translation_service.translate_article_fields(draft, logger_prefix='PortalPostMonitor')
+            changes = {f: getattr(draft, f) for f in fields if before[f] != getattr(draft, f)}
+            return self._publish_tracker_changes(article, collector, before, changes)
         except MonitorTaskLeaseLost:
             raise
-        except Exception as e:
-            logger.error(f"[PortalPostMonitor] fill/translate article error: {e}; article_id={getattr(article, 'id', None)} url={getattr(article, 'url', '')}")
-            try:
-                if updated:
-                    self._save_article_fields(article, updated, source)
-                    return True
-            except MonitorTaskLeaseLost:
-                raise
-            except Exception:
-                pass
+        except Exception as exc:
+            collector.check_lease()
+            logger.warning('[PortalPostMonitor] body unavailable article_id={} ({})'.format(article.pk, type(exc).__name__))
             return False
+
+    @staticmethod
+    def _publish_tracker_changes(article, collector, before, changes):
+        # Both successful publication and failure cooldown use the same lease,
+        # post snapshot and original retry clock. Neither can undo newer work.
+        with transaction.atomic():
+            if collector.write_guard:
+                collector.write_guard()
+            if not changes:
+                return False
+            current = WowArticle.objects.select_for_update().filter(pk=article.pk).values(*before).first()
+            if current != before:
+                return False
+            for field, value in changes.items():
+                setattr(article, field, value)
+            article.save(update_fields=list(changes))
+        return True
 
     def _fetch_blizzard_tracker_body(self, url: str) -> str:
         return blocks_to_plain_text(self._fetch_blizzard_tracker_blocks(url))
 
     def _fetch_blizzard_tracker_blocks(self, url: str):
+        return self._upload_forum_blocks(self._exact_blizzard_post_blocks(url), url)
+
+    def _upload_forum_blocks(self, blocks, url):
+        if not blocks:
+            return []
+        return upload_article_images_in_blocks(blocks, req=self.req, article_url=url, source='blizzard_tracker')
+
+    def _exact_blizzard_post_blocks(self, url):
         from botend.services.blizzard_post_body import extract_post_blocks
 
         url = (url or "").strip()
@@ -283,10 +319,7 @@ class PortalPostMonitor(BaseScan):
             html_text = ""
         if not html_text:
             return []
-        blocks = extract_post_blocks(html_text, url)
-        if not blocks:
-            return []
-        return upload_article_images_in_blocks(blocks, req=self.req, article_url=url, source='blizzard_tracker')
+        return extract_post_blocks(html_text, url)
 
     @staticmethod
     def _parse_exwind_datetime(value):

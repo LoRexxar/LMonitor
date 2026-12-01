@@ -2,11 +2,13 @@ import json
 import re
 import time
 import html
+from copy import copy
 from datetime import timedelta
 from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -39,6 +41,13 @@ class PortalArticleTranslateMonitor(BaseScan):
         # every run. Persist the bounded cooldown across backend restarts.
         has_content = Q(content__isnull=False) & ~Q(content='')
         eligible = has_content | Q(content_fetch_retry_at__isnull=True) | Q(content_fetch_retry_at__lte=timezone.now())
+        # The primary collector owns exact-floor fetches, including forum links
+        # filed as news. Non-forum news retains the normal fetch/backoff path.
+        forum = Q(source='blizzard_tracker') & (
+            Q(category='bluepost') | Q(blizzard_topic__isnull=False) |
+            Q(url__iregex=r'^https?://([a-z0-9-]+\.)*forums\.blizzard\.com([:/]|$)')
+        )
+        eligible &= ~forum | Q(content__regex=r'\S')
         articles = WowArticle.objects.filter(query & eligible).order_by('-publish_time', '-pk')[:10]
 
         fetched_count = 0
@@ -73,10 +82,7 @@ class PortalArticleTranslateMonitor(BaseScan):
                         logger.info(f"[PortalArticleTranslateMonitor] fetched content: {article.title[:50]}")
 
                 had_content_cn = bool((article.content_cn or "").strip())
-                did_translate = self.translation_service.translate_article_fields(
-                    article,
-                    logger_prefix="PortalArticleTranslateMonitor",
-                )
+                did_translate = self._translate(article)
                 if did_translate and not had_content_cn and (article.content_cn or "").strip():
                     translated_count += 1
                     logger.info(f"[PortalArticleTranslateMonitor] translated: {article.title[:50]}")
@@ -87,6 +93,34 @@ class PortalArticleTranslateMonitor(BaseScan):
                 continue
 
         logger.info(f"[PortalArticleTranslateMonitor] fetched {fetched_count}, translated {translated_count}")
+        return True
+
+    def _translate(self, article):
+        translate = self.translation_service.translate_article_fields
+        if article.source != 'blizzard_tracker':
+            return translate(article, logger_prefix='PortalArticleTranslateMonitor')
+
+        translated = ('title_cn', 'content_cn', 'content_blocks_cn')
+        fields = ('source', 'url', 'category', 'is_active', 'blizzard_topic_id', 'title',
+                  'description', 'content', 'content_blocks', *translated)
+        before = {f: getattr(article, f) for f in fields}
+        # The service saves title and body separately. Buffer both while the
+        # engine runs, retaining the model's forum context for the glossary.
+        draft = copy(article)
+        draft.save = lambda **kwargs: None
+        if not translate(draft, logger_prefix='PortalArticleTranslateMonitor'):
+            return False
+        changes = {f: getattr(draft, f) for f in translated if getattr(draft, f) != before[f]}
+        if not changes:
+            return False
+        with transaction.atomic():
+            current = WowArticle.objects.select_for_update().filter(pk=article.pk).values(*fields).first()
+            # Compare exact text in Python, not under the database collation.
+            if current != before:
+                return False
+            for field, value in changes.items():
+                setattr(article, field, value)
+            article.save(update_fields=list(changes))
         return True
 
     def _fetch_content(self, url, source, reference_text="", reference_title=""):
