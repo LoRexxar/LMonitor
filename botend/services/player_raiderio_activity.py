@@ -688,7 +688,8 @@ def project_player_activity(player):
         block = view[module]
         block['status'] = 'ready'
         if module in ('best_runs', 'recent_runs'):
-            block['rows'] = [_run(run) for run in raw]
+            from botend.services.mplus_run_detail import run_detail_url
+            block['rows'] = [{**_run(run), 'detail_url': run_detail_url(run.get('url', ''), season.rio_season)} for run in raw]
             if module == 'best_runs':
                 from botend.services.raiderio_run_roster import project_run_rosters
                 for projected, roster in zip(block['rows'], project_run_rosters(raw, season.rio_season)):

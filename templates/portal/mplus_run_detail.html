@@ -1,0 +1,199 @@
+{% extends 'portal/base.html' %}
+{% load static %}
+{% block title %}{{ run.dungeon_name }} +{{ run.level }} · 大秘境详情看板 · WowDaily{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'portal/css/mplus-run-detail.css' %}?v=1">
+{% endblock %}
+{% block content %}
+<main class="mplus-run-page">
+    <nav class="mplus-run-crumb" aria-label="面包屑导航">
+        <a href="/">首页</a>
+        <span aria-hidden="true">/</span>
+        <a href="{% url 'portal_rio_statistics' %}">大秘境数据</a>
+        <span aria-hidden="true">/</span>
+        <span>{{ run.dungeon_name }} +{{ run.level }}</span>
+    </nav>
+
+    {% if run.source_notice %}
+    <p class="mplus-run-notice" role="status">{{ run.source_notice }}</p>
+    {% endif %}
+
+    <section class="mplus-run-hero" aria-labelledby="run-title">
+        <div class="mplus-run-hero-top">
+            <div>
+                <div class="mplus-run-title-row">
+                    <h1 id="run-title">{{ run.dungeon_name }}</h1>
+                    <span class="mplus-badge mplus-badge--level">+{{ run.level }}</span>
+                    {% if run.timed == True %}
+                    <span class="mplus-badge mplus-badge--timed">已限时{% if run.upgrades %} +{{ run.upgrades }}{% endif %}</span>
+                    {% elif run.timed == False %}
+                    <span class="mplus-badge mplus-badge--overtime">已超时</span>
+                    {% endif %}
+                    {% if run.score != None %}
+                    <span class="mplus-badge mplus-badge--score">评分 {{ run.score|floatformat:1 }}</span>
+                    {% endif %}
+                </div>
+                <p class="mplus-run-meta">
+                    <span>赛季 {{ run.season }}</span>
+                    {% if run.region %}<span>· {{ run.region }}</span>{% endif %}
+                    {% if run.completed_at %}<span>· 完成于 <time datetime="{{ run.completed_at|date:'c' }}">{{ run.completed_at|date:"Y-m-d H:i" }}</time></span>{% endif %}
+                    <span>· 场次 #{{ run.run_id }}</span>
+                </p>
+            </div>
+
+            <div class="mplus-run-actions">
+                <button type="button" class="mplus-btn mplus-btn--primary" id="mplus-log-btn" data-lookup-url="{{ run.combat_log_lookup_url }}">
+                    日志详细分析
+                </button>
+                <a class="mplus-btn" href="{{ run.rio_url }}" target="_blank" rel="noopener noreferrer">Raider.IO 原页 ↗</a>
+            </div>
+        </div>
+
+        <div id="mplus-log-status" class="mplus-log-status" role="status" hidden>
+            <span id="mplus-log-message"></span>
+            <button type="button" class="mplus-btn" id="mplus-log-retry" hidden>重试抓取</button>
+        </div>
+
+        <dl class="mplus-stats-grid">
+            <div class="mplus-stat-box">
+                <dt>实际用时</dt>
+                <dd>{{ run.clear_time }}</dd>
+            </div>
+            <div class="mplus-stat-box">
+                <dt>副本限时标准</dt>
+                <dd>{{ run.timer_limit }}</dd>
+            </div>
+            <div class="mplus-stat-box">
+                <dt>{% if run.overtime %}超时时长{% else %}剩余时间{% endif %}</dt>
+                <dd>{% if run.remaining_time %}{% if run.overtime %}+{% else %}-{% endif %}{{ run.remaining_time }}{% else %}—{% endif %}</dd>
+            </div>
+            <div class="mplus-stat-box">
+                <dt>队伍平均装等</dt>
+                <dd>{% if run.avg_item_level %}{{ run.avg_item_level }}{% else %}—{% endif %}</dd>
+            </div>
+            {% if run.num_bosses %}
+            <div class="mplus-stat-box">
+                <dt>首领数量</dt>
+                <dd>{{ run.num_bosses }} 个</dd>
+            </div>
+            {% endif %}
+        </dl>
+
+        {% if run.timer_percent != None %}
+        <div class="mplus-timer-bar">
+            <div class="mplus-timer-bar-head">
+                <span>限时进度</span>
+                <span>{{ run.clear_time }} / {{ run.timer_limit }}（{{ run.timer_percent }}%）</span>
+            </div>
+            <div class="mplus-timer-track">
+                <div class="mplus-timer-fill{% if run.overtime %} mplus-timer-fill--overtime{% endif %}" style="width: {{ run.timer_percent }}%;"></div>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if run.affixes %}
+        <div class="mplus-affixes" aria-label="本场词缀">
+            {% for affix in run.affixes %}
+            <span class="mplus-affix-pill" title="{{ affix.description }}">
+                {% if affix.icon %}<img src="{{ affix.icon }}" alt="" loading="lazy" decoding="async">{% endif %}
+                <span>{{ affix.name }}</span>
+            </span>
+            {% endfor %}
+        </div>
+        {% endif %}
+    </section>
+
+    <section class="mplus-run-card" aria-labelledby="roster-title">
+        <div class="mplus-section-head">
+            <h2 id="roster-title">参战阵容（{{ run.members|length }} 人）</h2>
+            <small>点击玩家跳转站内玩家详情</small>
+        </div>
+        <div class="mplus-roster-grid">
+            {% for m in run.members %}
+            <article class="mplus-member-card" style="--member-color: {{ m.class_color }};">
+                <div class="mplus-member-head">
+                    {% if m.spec_icon %}<img class="mplus-member-icon" src="{{ m.spec_icon }}" alt="" loading="lazy" decoding="async">{% endif %}
+                    <div class="mplus-member-ident">
+                        {% if m.player_url %}
+                        <a class="mplus-member-name" href="{{ m.player_url }}">{{ m.name }}</a>
+                        {% else %}
+                        <span class="mplus-member-name">{{ m.name }}</span>
+                        {% endif %}
+                        <div class="mplus-member-sub">
+                            {{ m.spec_label }} {{ m.class_label }}{% if m.realm_name %} · {{ m.realm_name }}{% endif %}{% if m.region %}（{{ m.region|upper }}）{% endif %}
+                        </div>
+                    </div>
+                    <span class="mplus-role-tag">{{ m.role_label }}</span>
+                </div>
+
+                <div class="mplus-member-stats">
+                    {% if m.item_level %}<span>装等 <strong>{{ m.item_level }}</strong></span>{% endif %}
+                    {% if m.score != None %}<span>分数 <strong>{{ m.score }}</strong></span>{% endif %}
+                    {% if m.guild_name %}<span>公会 <strong>&lt;{{ m.guild_name }}&gt;</strong></span>{% endif %}
+                </div>
+
+                {% if m.gear_highlights %}
+                <div class="mplus-member-gear" aria-label="核心装备缩略">
+                    {% for item in m.gear_highlights %}
+                    <div class="mplus-gear-row" title="{{ item.name }}">
+                        <span class="mplus-gear-slot">{{ item.slot }}</span>
+                        {% if item.icon %}<img src="{{ item.icon }}" alt="" loading="lazy" decoding="async">{% endif %}
+                        <span class="mplus-gear-name">{{ item.name }}</span>
+                        {% if item.item_level %}<span class="mplus-gear-ilvl">{{ item.item_level }}</span>{% endif %}
+                    </div>
+                    {% endfor %}
+                </div>
+                {% endif %}
+
+                <div class="mplus-member-foot">
+                    {% if m.player_url %}<a href="{{ m.player_url }}">玩家详情 →</a>{% endif %}
+                    {% if m.talent_url %}<a href="{{ m.talent_url }}">查看天赋树</a>{% endif %}
+                </div>
+            </article>
+            {% empty %}
+            <p>该场次暂未提供公开队伍成员信息。</p>
+            {% endfor %}
+        </div>
+    </section>
+</main>
+<script>
+(() => {
+    const btn = document.getElementById('mplus-log-btn');
+    const statusBox = document.getElementById('mplus-log-status');
+    const statusMsg = document.getElementById('mplus-log-message');
+    const retryBtn = document.getElementById('mplus-log-retry');
+    if (!btn) return;
+
+    async function lookup(refresh = false) {
+        const base = btn.dataset.lookupUrl;
+        const url = refresh ? (base + '?refresh=1') : base;
+        btn.disabled = true;
+        retryBtn.hidden = true;
+        statusBox.hidden = false;
+        statusBox.className = 'mplus-log-status mplus-log-status--info';
+        statusMsg.textContent = '正在向 WCL 匹配该场大秘境的公开战斗日志…';
+        try {
+            const resp = await fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } });
+            const data = await resp.json().catch(() => null);
+            if (resp.ok && data?.ok && data.url) {
+                statusMsg.textContent = '已匹配到战斗日志，正在跳转分析页面…';
+                window.location.assign(data.url);
+                return;
+            }
+            statusBox.className = 'mplus-log-status mplus-log-status--error';
+            statusMsg.textContent = data?.message || '日志抓取失败：暂时无法获取该场战斗日志。';
+            retryBtn.hidden = false;
+        } catch {
+            statusBox.className = 'mplus-log-status mplus-log-status--error';
+            statusMsg.textContent = '日志抓取失败：网络请求异常，请稍后重试。';
+            retryBtn.hidden = false;
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    btn.addEventListener('click', () => lookup(false));
+    retryBtn.addEventListener('click', () => lookup(true));
+})();
+</script>
+{% endblock %}

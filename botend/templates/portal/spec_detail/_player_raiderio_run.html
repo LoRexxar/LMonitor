@@ -1,6 +1,6 @@
 <li class="rio-run{% if show_roster %} rio-run--compact{% endif %}">
     <div class="rio-run__heading">
-        <strong class="rio-run__name">{% if run.url %}<a href="{{ run.url }}" target="_blank" rel="noopener noreferrer">{{ run.dungeon_name }} <span aria-hidden="true">↗</span></a>{% else %}{{ run.dungeon_name }}{% endif %}</strong>
+        <strong class="rio-run__name">{% if run.detail_url %}<a href="{{ run.detail_url }}">{{ run.dungeon_name }}</a>{% elif run.url %}<a href="{{ run.url }}" target="_blank" rel="noopener noreferrer">{{ run.dungeon_name }} <span aria-hidden="true">↗</span></a>{% else %}{{ run.dungeon_name }}{% endif %}</strong>
         <span class="rio-run__level">+{{ run.level }}</span>
         <span class="rio-run__score">得分 <strong>{% if run.score != None %}{{ run.score|floatformat:1 }}{% else %}—{% endif %}</strong></span>
     </div>

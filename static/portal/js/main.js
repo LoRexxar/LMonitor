@@ -1664,14 +1664,20 @@ function renderMplusRuns(containerId, items) {
     const dpsHtml = dpsList.length
       ? dpsList.map(renderMember).join("")
       : (Array.isArray(it.dps) ? it.dps.map((x) => `<span class="text-xs text-slate-600">${escapeHtml(x)}</span>`).join(" / ") : "-");
+    const detailHref = sanitizeHref(it.detail_url || "");
     const runHref = sanitizeHref(it.run_url || "");
-    const link = runHref
-      ? `<a class="text-indigo-600 hover:text-indigo-800 text-xs font-medium" href="${escapeHtml(runHref)}" target="_blank" rel="noreferrer">Raider.IO</a>`
-      : "";
+    const dungeonCell = detailHref
+      ? `<a class="font-medium text-slate-900 hover:text-indigo-600" href="${escapeHtml(detailHref)}">${dungeon}</a>`
+      : `<div class="font-medium text-slate-900">${dungeon}</div>`;
+    const link = detailHref
+      ? `<a class="text-indigo-600 hover:text-indigo-800 text-xs font-medium" href="${escapeHtml(detailHref)}">查看详情</a>`
+      : (runHref
+        ? `<a class="text-indigo-600 hover:text-indigo-800 text-xs font-medium" href="${escapeHtml(runHref)}" target="_blank" rel="noreferrer">Raider.IO</a>`
+        : "");
 
     return `<tr class="border-t border-slate-100 hover:bg-slate-50/50">
       <td class="px-3 py-2.5">
-        <div class="font-medium text-slate-900">${dungeon}</div>
+        ${dungeonCell}
       </td>
       <td class="px-3 py-2.5 text-center">
         <span class="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-semibold text-sm">+${level}</span>

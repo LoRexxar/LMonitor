@@ -72,11 +72,14 @@ def _mplus_to_dict(row):
             return []
     party = parsed(getattr(row, 'party_json', None))
     party = [_mplus_member_to_dict(member) for member in party if isinstance(member, dict)] if isinstance(party, list) else []
+    from botend.services.mplus_run_detail import run_detail_url
+    run_url = _normalize_url(row.run_url)
     return {'rank': row.rank, 'dungeon': row.dungeon, 'dungeon_slug': row.dungeon_slug or '',
             'dungeon_cn': cn_dungeon_from_slug(row.dungeon_slug or '', row.dungeon),
             'level': row.level, 'time_seconds': row.time_seconds, 'score': row.score,
             'tank': row.tank or '', 'healer': row.healer or '', 'party': party, 'dps': parsed(row.dps_json),
-            'run_url': _normalize_url(row.run_url), 'source': row.source or '',
+            'run_url': run_url, 'detail_url': run_detail_url(run_url, row.season or ''),
+            'source': row.source or '',
             'season': row.season or '', 'region': row.region or ''}
 
 
