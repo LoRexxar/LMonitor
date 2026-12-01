@@ -80,8 +80,16 @@
     });
     const actors = new Map(data.actors.map(a => [a.id,a]));
     const playerAnchors = new Map(Object.entries(data.player_anchors).map(([id,p]) => [Number(id),p]));
-    const anchorTracks = new Map([...playerAnchors.keys()].map(id => [id,[]]));
-    const bossIds = new Set(data.boss_windows.flatMap(window => window.actors));
+    const bossAnchors = new Map(Object.entries(data.boss_anchors || {}).map(([id,p]) => [Number(id),p]));
+    const bossWindows = new Map();
+    for (const window of data.boss_windows) {
+        for (const id of window.primary_actors || window.actors) {
+            if (!bossWindows.has(id)) bossWindows.set(id,[]);
+            bossWindows.get(id).push(window);
+        }
+    }
+    const primaryBossIds = new Set(bossWindows.keys());
+    const anchorTracks = new Map([...playerAnchors.keys(),...bossAnchors.keys()].map(id => [id,[]]));
     const maps = new Map(data.maps.map(m => [m.id,m]));
     const cache = new Map(), requests = new Map();
     const deaths = new Map();
@@ -98,7 +106,9 @@
     const tooltip = $('arena-tooltip'), tooltipName = $('arena-tooltip-name');
     const tooltipRole = $('arena-tooltip-role'), tooltipHealth = $('arena-tooltip-health');
     const legendList = $('unit-legend-list'), legendToggle = $('unit-legend-toggle'), legendReset = $('unit-legend-reset');
-    const legendRows = new Map(), hiddenUnits = new Map();
+    const legendRows = new Map(), unitOverrides = new Map();
+    const legendSections = new Map([...legendList.children].map(section => [section.dataset.side,section]));
+    const subNames = {pet:'宠物',totem:'图腾',summon:'召唤物'};
     let customZoom = null;
     const layers = {};
     const layerControls = [...document.querySelectorAll('[data-layer]')];
@@ -144,6 +154,10 @@
         deaths.get(death.actor).push(death.t);
         $('death').add(new Option(format(death.t) + ' · ' + death.name, death.line));
     }
+    for (const death of data.boss_deaths || []) {
+        if (!deaths.has(death.actor)) deaths.set(death.actor,[]);
+        deaths.get(death.actor).push(death.t);
+    }
     function jumpDeath(death) {
         stop(); setLoop(null); pan=null; floorSelect.value='';
         actorSelect.value=actors.has(death.actor) ? String(death.actor) : '';
@@ -175,7 +189,7 @@
             if (response.redirected) throw Error('登录状态已失效，请重新登录后刷新回放。');
             if (!response.ok) throw Error(response.status === 409 ? '索引已更新，请刷新页面。' : '读取回放失败，可重试此时段。');
             const payload = await response.json();
-            const tracks = new Map([...playerAnchors.keys()].map(id => [id,[]]));
+            const tracks = new Map([...anchorTracks.keys()].map(id => [id,[]]));
             for (const [id,t,map,x,y,hp,max,facing] of [...(payload.player_positions || []), ...payload.points]) {
                 if (!actors.has(id) || x == null || y == null || !maps.has(map)) continue;
                 if (!tracks.has(id)) tracks.set(id,[]);
@@ -306,11 +320,15 @@
     // 只在连续、同图且距离合理的两个实测点之间插值。
     function at(id, track) {
         const index = upperTime(track)-1;
-        const anchor = playerAnchors.get(id);
-        const p = track[index] || anchor, q = track[index+1];
-        if (!p) return null;
+        const boss = primaryBossIds.has(id);
+        const window = boss && bossWindows.get(id).find(w => w.t <= time && time <= w.end);
+        if (boss && !window) return null;
+        const anchor = boss ? bossAnchors.get(id) : playerAnchors.get(id);
+        const q = track[index+1];
+        const last = track[index] || anchor;
+        const p = boss && (!last || last.t < window.t) ? q : last;
+        if (!p || (boss && (p.t > window.end || (p.t > time && p.t-window.t > data.gap)))) return null;
         const age = time-p.t;
-        if (!anchor && age > data.gap) return null;
         const unitDeaths = deaths.get(id) || [];
         const death = unitDeaths.findLast(t => t <= time);
         const vitals = current?.health.get(id) || [];
@@ -318,6 +336,8 @@
         const observed = health && (age < 0 || health.t >= p.t) ? health : p;
         const dead = (observed.t <= time && observed.hp === 0) ||
             (death != null && (observed.t > time || death >= observed.t));
+        const hold = boss && !dead ? Math.max(data.gap,12000) : data.gap;
+        if ((boss || !anchor) && age > hold) return null;
         const interpolate = age >= 0 && !dead && q && q.t > p.t && q.map === p.map &&
             q.t-p.t <= data.gap && !unitDeaths.some(t => t >= p.t && t <= q.t) &&
             Math.hypot(q.x-p.x,q.y-p.y) <= Math.max(12,(q.t-p.t)*0.016);
@@ -325,7 +345,7 @@
         const x = interpolate ? p.x+(q.x-p.x)*f : p.x;
         const y = interpolate ? p.y+(q.y-p.y)*f : p.y;
         const quality = age < 0 ? '初始位置' : age === 0 ? '采样' : interpolate ? '插值' : '上次采样';
-        const alpha = age < 0 ? .82 : interpolate ? 1 : 1-(anchor ? .22 : .65)*Math.min(age/data.gap,1);
+        const alpha = age < 0 ? .82 : interpolate ? 1 : 1-(anchor || boss ? .22 : .65)*Math.min(age/hold,1);
         return {id, ...p, x,y, hp:dead ? 0 : observed.hp, max:observed.max, dead, quality, alpha, track, index};
     }
     function mapFor(points, selected) {
@@ -333,7 +353,9 @@
         if (selected) return maps.get(selected.map);
         const scores = new Map();
         for (const point of points) {
-            const weight = actors.get(point.id)?.family === 'Player' ? 10 : 1;
+            const actor = actors.get(point.id);
+            if (actor.sub_unit && !unitVisible(actor)) continue;
+            const weight = actor.family === 'Player' || primaryBossIds.has(actor.id) ? 10 : 1;
             scores.set(point.map,(scores.get(point.map) || 0) + weight * point.alpha);
         }
         if (scores.size) return maps.get([...scores].sort((a,b) => b[1]-a[1])[0][0]);
@@ -627,21 +649,28 @@
         retry() { draw(); }
     });
     function unitKey(actor) {
-        return actor.family === 'Player' ? 'player:'+actor.id : 'npc:'+actor.name;
+        if (actor.family === 'Player') return 'player:'+actor.id;
+        if (actor.sub_unit) return 'friendly:'+actor.sub_kind;
+        return 'enemy:'+actor.name;
+    }
+    function unitVisible(actor) {
+        return unitOverrides.has(unitKey(actor)) === Boolean(actor.sub_unit);
     }
     function markerColor(actor) {
         if (actor.family === 'Player') return actor.color || '#66c8e0';
-        if (bossIds.has(actor.id)) return '#ef7b83';
-        return actor.family === 'Pet' ? '#a89bd8' : '#e8a75d';
+        if (primaryBossIds.has(actor.id)) return '#ef7b83';
+        return actor.sub_unit ? '#a89bd8' : '#e8a75d';
     }
     function updateLegend(points) {
         const groups = new Map();
         for (const {id} of points) {
             const actor = actors.get(id), key = unitKey(actor);
             if (!groups.has(key)) groups.set(key,{actor,count:0});
-            groups.get(key).count++;
+            const group = groups.get(key);
+            if (primaryBossIds.has(id)) group.actor = actor;
+            group.count++;
         }
-        for (const [key, actor] of hiddenUnits) {
+        for (const [key, actor] of unitOverrides) {
             if (!groups.has(key)) groups.set(key,{actor,count:0});
         }
         for (const [key, row] of legendRows) {
@@ -649,9 +678,13 @@
             row.button.remove();
             legendRows.delete(key);
         }
-        let index = 0;
-        for (const [key, {actor,count}] of groups) {
-            const player = actor.family === 'Player';
+        const counts = {enemy:0,friendly:0}, indices = {enemy:0,friendly:0};
+        const ordered = [...groups].sort(([,a],[,b]) =>
+            Number(primaryBossIds.has(b.actor.id))-Number(primaryBossIds.has(a.actor.id)) ||
+            Number(!!a.actor.sub_unit)-Number(!!b.actor.sub_unit));
+        for (const [key, {actor,count}] of ordered) {
+            const player = actor.family === 'Player', boss = primaryBossIds.has(actor.id);
+            const side = actor.side || (player ? 'friendly' : 'enemy');
             if (!legendRows.has(key)) {
                 const button = document.createElement('button');
                 const icon = document.createElement('span'), name = document.createElement('span');
@@ -660,16 +693,21 @@
                 icon.className = player ? 'legend-marker' : 'legend-marker is-npc';
                 icon.setAttribute('aria-hidden','true');
                 name.className = 'legend-name';
-                name.textContent = button.title = actor.name;
+                name.textContent = actor.sub_unit ? subNames[actor.sub_kind] : actor.name;
                 quantity.className = 'legend-count';
                 button.append(icon,name,quantity);
+                const row = {button,icon,quantity,actor};
                 button.onclick = () => {
-                    if (!hiddenUnits.delete(key)) hiddenUnits.set(key,actor);
+                    if (!unitOverrides.delete(key)) unitOverrides.set(key,row.actor);
                     draw();
                 };
-                legendRows.set(key,{button,icon,quantity});
+                legendRows.set(key,row);
             }
-            const {button,icon,quantity} = legendRows.get(key);
+            const row = legendRows.get(key), {button,icon,quantity} = row;
+            row.actor = actor;
+            button.classList.toggle('is-boss',boss);
+            icon.classList.toggle('is-boss',boss);
+            button.title = (actor.sub_unit ? subNames[actor.sub_kind] : actor.name)+(boss ? ' · 首领' : '');
             const color = markerColor(actor);
             if (icon.style.getPropertyValue('--marker') !== color) icon.style.setProperty('--marker',color);
             const image = player ? specImage(actor) : null;
@@ -677,12 +715,19 @@
             if (player && !image && !icon.textContent) icon.textContent = actor.id;
             const label = player ? '' : '×'+count;
             if (quantity.textContent !== label) quantity.textContent = label;
-            const visible = String(!hiddenUnits.has(key));
+            const visible = String(unitVisible(actor));
             if (button.getAttribute('aria-pressed') !== visible) button.setAttribute('aria-pressed',visible);
-            if (legendList.children[index] !== button) legendList.insertBefore(button,legendList.children[index] || null);
-            index++;
+            const rows = legendSections.get(side).lastElementChild;
+            const index = indices[side]++;
+            if (rows.children[index] !== button) rows.insertBefore(button,rows.children[index] || null);
+            counts[side] += count;
         }
-        legendReset.hidden = !hiddenUnits.size;
+        for (const [side,section] of legendSections) {
+            section.hidden = !indices[side];
+            const heading = (side === 'enemy' ? '敌方' : '友方')+' · '+counts[side];
+            if (section.firstElementChild.textContent !== heading) section.firstElementChild.textContent = heading;
+        }
+        legendReset.hidden = !unitOverrides.size;
     }
     legendToggle.onclick = () => {
         const open = legendList.hidden;
@@ -691,7 +736,7 @@
         legendToggle.setAttribute('aria-label',open ? '收起当前单位' : '展开当前单位');
     };
     legendReset.onclick = () => {
-        hiddenUnits.clear();
+        unitOverrides.clear();
         legendToggle.focus();
         draw();
     };
@@ -701,8 +746,7 @@
         let nearest = null, distance = 14;
         for (const hit of hits) {
             const d = Math.hypot(clientX-rect.left-hit.x,clientY-rect.top-hit.y);
-            if (d < distance || (d === distance && (!nearest ||
-                (hit.actor.family === 'Player' && nearest.actor.family !== 'Player')))) {
+            if (d < distance || (d === distance && nearest)) {
                 nearest = hit;
                 distance = d;
             }
@@ -717,7 +761,7 @@
         if (!hit) return null;
         const {actor,point} = hit;
         const role = actor.family === 'Player' ? (actor.spec || actor.class_label || '玩家') :
-            bossIds.has(actor.id) ? '首领' : actor.family === 'Pet' ? '宠物' : '怪物';
+            primaryBossIds.has(actor.id) ? '首领' : actor.sub_unit ? subNames[actor.sub_kind] : '怪物';
         const status = role+' · '+(point.dead ? '阵亡' : '存活');
         const health = Number.isFinite(point.hp) && point.max > 0 ?
             point.hp.toLocaleString('zh-CN')+' / '+point.max.toLocaleString('zh-CN')+
@@ -808,16 +852,17 @@
         const battle = base === 'battle';
         const zoom = customZoom?.ratio ?? (battle ? 1 : Number(zoomSelect.value));
         const pull = activity.currentPull(time);
-        const activePlayers = battle ? points.filter(p => p.map === map.id && !p.dead &&
-            actors.get(p.id).family === 'Player' && (!pull || p.t >= pull.t && pull.actors.includes(p.id))) : [];
+        const activeUnits = battle ? points.filter(p => p.map === map.id && !p.dead &&
+            (primaryBossIds.has(p.id) || (actors.get(p.id).family === 'Player' &&
+             (!pull || p.t >= pull.t && pull.actors.includes(p.id))))) : [];
         let bounds = terrain && base === 'full' ? terrain.bounds : [map.x0,map.y0,map.x1,map.y1];
-        if (activePlayers.length) {
-            const xs = activePlayers.map(p => p.x), ys = activePlayers.map(p => p.y);
+        if (activeUnits.length) {
+            const xs = activeUnits.map(p => p.x), ys = activeUnits.map(p => p.y);
             bounds = [Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)];
         }
         const [x0,y0,x1,y1] = bounds;
-        const margin = activePlayers.length ? 1.23 : terrain && base !== 'full' ? 1.45 : 1;
-        const minSpan = terrain && base !== 'full' && !activePlayers.length ? 90 : 20;
+        const margin = activeUnits.length ? 1.23 : terrain && base !== 'full' ? 1.45 : 1;
+        const minSpan = terrain && base !== 'full' && !activeUnits.length ? 90 : 20;
         let scale = Math.min(Math.max(1,w-52)/Math.max(minSpan,(y1-y0)*margin),
                              Math.max(1,h-56)/Math.max(minSpan,(x1-x0)*margin))*zoom;
         const onFloor = selected?.map === map.id ? selected : partner?.map === map.id ? partner : null;
@@ -848,9 +893,10 @@
         hits = [];
         const labels = [];
         const showNpcs = $('npcs').checked;
-        const candidates = points.filter(p => p.map === map.id && (showNpcs || actors.get(p.id).family === 'Player' || p.id === selectedId));
+        const candidates = points.filter(p => p.map === map.id && (showNpcs || primaryBossIds.has(p.id) ||
+            actors.get(p.id).side === 'friendly' || actors.get(p.id).family === 'Player' || p.id === selectedId));
         updateLegend(candidates);
-        const shown = candidates.filter(p => !hiddenUnits.has(unitKey(actors.get(p.id))));
+        const shown = candidates.filter(p => unitVisible(actors.get(p.id)));
         if ($('effects').checked && current) {
             const positions = new Map(shown.map(p => [p.id,p]));
             for (const event of current.events) {
@@ -872,7 +918,7 @@
             }
             ctx.globalAlpha = 1;
         }
-        if (measured && selected.map === map.id && [selected,partner].every(p => !hiddenUnits.has(unitKey(actors.get(p.id))))) {
+        if (measured && selected.map === map.id && [selected,partner].every(p => unitVisible(actors.get(p.id)))) {
             ctx.save();
             ctx.strokeStyle='#ade2f5';ctx.lineWidth=2;ctx.setLineDash([4,4]);
             ctx.beginPath();ctx.moveTo(px(selected.y),py(selected.x));ctx.lineTo(px(partner.y),py(partner.x));ctx.stroke();
@@ -885,9 +931,12 @@
             }
             ctx.restore();
         }
-        shown.sort((a,b) => Number(a.id === selectedId || a.id === compareId)-Number(b.id === selectedId || b.id === compareId));
+        const priority = id => id === selectedId || id === compareId ? 3 :
+            primaryBossIds.has(id) ? 2 : actors.get(id).family === 'Player' ? 1 : 0;
+        shown.sort((a,b) => priority(a.id)-priority(b.id));
         for (const p of shown) {
             const a = actors.get(p.id), isPlayer = a.family === 'Player', chosen = p.id === selectedId || p.id === compareId;
+            const boss = primaryBossIds.has(p.id);
             const accent = p.id === compareId ? '#83dbff' : '#ffe297';
             const x = px(p.y), y = py(p.x);
             if (x < -12 || y < -12 || x > w+12 || y > h+12) continue;
@@ -904,12 +953,16 @@
             }
             ctx.globalAlpha=p.alpha;
             ctx.fillStyle = markerColor(a);
-            ctx.strokeStyle=chosen ? accent : '#12202d';ctx.lineWidth=chosen?3:1.5;
+            ctx.strokeStyle=chosen ? accent : boss ? '#ffe297' : '#12202d';
+            ctx.lineWidth=chosen || boss ? 3 : 1.5;
             const icon = isPlayer ? specImage(a) : null;
-            const radius = isPlayer ? 10 : 7;
+            const radius = boss ? 12 : isPlayer ? 10 : 7;
             ctx.beginPath();
             if (isPlayer) ctx.arc(x,y,radius,0,Math.PI*2);
-            else {ctx.moveTo(x,y-8);ctx.lineTo(x+7,y);ctx.lineTo(x,y+8);ctx.lineTo(x-7,y);ctx.closePath();}
+            else {
+                ctx.moveTo(x,y-radius-1);ctx.lineTo(x+radius,y);
+                ctx.lineTo(x,y+radius+1);ctx.lineTo(x-radius,y);ctx.closePath();
+            }
             ctx.fill();
             if (icon) {
                 ctx.save();ctx.clip();
@@ -962,7 +1015,7 @@
         const hover = syncHover();
         if (hover) {
             const {x,y,actor} = hover;
-            ctx.beginPath();ctx.arc(x,y,actor.family === 'Player' ? 15 : 13,0,Math.PI*2);
+            ctx.beginPath();ctx.arc(x,y,primaryBossIds.has(actor.id) ? 17 : actor.family === 'Player' ? 15 : 13,0,Math.PI*2);
             ctx.lineWidth = 2;ctx.strokeStyle = 'rgba(228,244,255,.75)';ctx.stroke();
         }
         if (!hits.length) {
@@ -1216,6 +1269,40 @@
         meterDrag = null;
         meterHead.classList.remove('is-dragging');
     };
+    for (const panel of [stage.querySelector('.unit-legend'),meter]) {
+        const handle = panel.querySelector('.panel-resize-handle');
+        const direction = panel === meter ? -1 : 1;
+        const bounds = () => ({
+            x:panel.offsetLeft, y:panel.offsetTop, width:panel.offsetWidth, height:panel.offsetHeight
+        });
+        function resize(start, dx, dy) {
+            const right = start.x+start.width, bottom = start.y+start.height;
+            const maxWidth = direction < 0 ? right : stage.clientWidth-start.x;
+            const width = Math.max(0,Math.min(maxWidth,start.width+direction*dx));
+            const height = Math.max(0,Math.min(bottom,start.height-dy));
+            panel.style.setProperty('--panel-width',width+'px');
+            panel.style.setProperty('--panel-height',height+'px');
+            if (panel === meter && meterPosition) placeMeter(right-panel.offsetWidth,bottom-panel.offsetHeight);
+        }
+        let resizing = null;
+        handle.onpointerdown = event => {
+            if (event.button !== 0 || resizing) return;
+            resizing = {id:event.pointerId,x:event.clientX,y:event.clientY,start:bounds()};
+            handle.setPointerCapture(event.pointerId);
+        };
+        handle.onpointermove = event => {
+            if (resizing?.id === event.pointerId) {
+                resize(resizing.start,event.clientX-resizing.x,event.clientY-resizing.y);
+            }
+        };
+        handle.onlostpointercapture = () => { resizing = null; };
+        handle.onkeydown = event => {
+            const delta = {ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}[event.key];
+            if (!delta) return;
+            event.preventDefault();
+            resize(bounds(),...delta);
+        };
+    }
     const meterResize = new ResizeObserver(() => {
         if (meterPosition) placeMeter(meterPosition.x,meterPosition.y);
     });

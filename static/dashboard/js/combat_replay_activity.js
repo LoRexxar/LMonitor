@@ -5,9 +5,10 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
     const shared = new Set(query.getAll('casters').flatMap(value => value.split(',')));
     const selected = new Set(players.filter(p => query.has('casters') ? shared.has(p.guid) : p.role === 'tank').map(p => p.id));
     const mutedBosses = new Set((query.get('bossOff') || '').split(',').filter(Boolean));
+    const enabledAdds = new Set((query.get('bossOn') || '').split(',').filter(Boolean));
     const bossWindows = data.boss_windows || [];
     const bossesByPull = new Map(bossWindows.map(w => [w.id,w]));
-    let currentWindow = null, bosses = [];
+    let currentWindow = null, bosses = new Map();
     let damagePlayers = query.has('casters') ? selected : new Set(players.map(p => p.id));
     document.querySelector('.activity-picker').open = !query.has('casters') || !selected.size;
     const attempts = byId('activity-attempts');
@@ -83,26 +84,35 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
         updateCount();
         redraw();
     }
+    function chosen(p) {
+        if (p.family === 'Player') return selected.has(p.id);
+        return p.primary ? !mutedBosses.has(p.guid) : enabledAdds.has(p.guid);
+    }
+    function choiceRole(p) {
+        return p.family === 'Player' ? (p.role === 'tank' ? '坦克' : '') : p.primary ? '首领' : '小怪';
+    }
     function setSelection(p, on) {
         if (p.family === 'Player') {
             damagePlayers = selected;
             if (on) selected.add(p.id);
             else selected.delete(p.id);
-        } else if (on) mutedBosses.delete(p.guid);
-        else mutedBosses.add(p.guid);
+        } else {
+            const overrides = p.primary ? mutedBosses : enabledAdds;
+            if (on !== p.primary) overrides.add(p.guid);
+            else overrides.delete(p.guid);
+        }
     }
     function makeChoice(p) {
         const label = document.createElement('label'), input = document.createElement('input');
         input.type = 'checkbox';
         input.value = p.id;
-        const isPlayer = p.family === 'Player';
-        input.checked = isPlayer ? selected.has(p.id) : !mutedBosses.has(p.guid);
+        input.checked = chosen(p);
         input.onchange = () => {
             setSelection(p, input.checked);
             changed();
         };
-        const role = isPlayer ? (p.role === 'tank' ? '坦克' : '') : '首领';
-        label.append(input, badge(p), document.createTextNode(role ? p.name + ' · ' + role : p.name));
+        const role = choiceRole(p), name = p.displayName || p.name;
+        label.append(input, badge(p), document.createTextNode(role ? name + ' · ' + role : name));
         inputs.set(p.id,input);
         return label;
     }
@@ -112,12 +122,30 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
         const next = candidate && !(activePull?.id > 0) && (picked || t <= candidate.end) ? candidate : null;
         if (next === currentWindow) return false;
         currentWindow = next;
-        for (const b of bosses) {
-            inputs.get(b.id).closest('label').remove();
-            inputs.delete(b.id);
+        for (const id of bosses.keys()) {
+            inputs.get(id).closest('label').remove();
+            inputs.delete(id);
         }
-        bosses = (next?.actors || []).map(id => actors.get(id)).filter(Boolean);
-        byId('activity-bosses').append(...bosses.map(makeChoice));
+        bosses.clear();
+        const primary = new Set(next?.primary_actors || next?.actors || []);
+        const adds = (next?.actors || []).filter(id => !primary.has(id));
+        const counts = new Map(), ranks = new Map();
+        for (const id of adds) {
+            const name = actors.get(id).name;
+            counts.set(name,(counts.get(name) || 0)+1);
+        }
+        for (const id of [...primary,...adds]) {
+            const actor = actors.get(id);
+            const main = primary.has(id);
+            let displayName = actor.name;
+            if (!main && counts.get(actor.name) > 1) {
+                const rank = (ranks.get(actor.name) || 0)+1;
+                ranks.set(actor.name,rank);
+                displayName += ' #'+rank;
+            }
+            bosses.set(id,{...actor,primary:main,displayName});
+        }
+        byId('activity-bosses').append(...Array.from(bosses.values(),makeChoice));
         return true;
     }
     const search = byId('activity-search');
@@ -125,10 +153,10 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
         const term = search.value.trim().toLowerCase();
         let matches = 0;
         for (const [id,input] of inputs) {
-            const p = actors.get(id);
-            const role = p.family !== 'Player' ? '首领 boss' : p.role === 'tank' ? '坦克 T' : '';
+            const p = bosses.get(id) || actors.get(id);
+            const role = choiceRole(p);
             const inScope = p.family !== 'Player' || !waveActors || waveActors.has(id);
-            const visible = inScope && [p.name,p.spec,role].join(' ').toLowerCase().includes(term);
+            const visible = inScope && [p.displayName || p.name,p.spec,role].join(' ').toLowerCase().includes(term);
             input.closest('label').hidden = !visible;
             if (visible) matches++;
         }
@@ -143,7 +171,7 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
         for (const [id,input] of inputs) {
             if (input.closest('label').hidden) continue;
             input.checked = on;
-            setSelection(actors.get(id),on);
+            setSelection(bosses.get(id) || actors.get(id),on);
         }
         changed();
     }
@@ -272,7 +300,7 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
                 filterPlayers();
                 updateCount();
             }
-            axis.update(t,version,bosses,mutedBosses,waveActors);
+            axis.update(t,version,[...bosses.values()].filter(chosen),waveActors);
             if (playing && chunk === lastChunk && now-lastPaint < 80) return;
             lastChunk = chunk;
             lastPaint = now;
@@ -282,6 +310,7 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
             if (picked) params.set('wave',picked.id);
             if (damagePlayers === selected) params.set('casters', players.filter(p => selected.has(p.id)).map(p => p.guid).join(','));
             if (mutedBosses.size) params.set('bossOff', [...mutedBosses].join(','));
+            if (enabledAdds.size) params.set('bossOn', [...enabledAdds].join(','));
             if (attempts.checked) params.set('attempts','1');
             axis.share(params);
             if (metric.value !== 'average') params.set('damage',metric.value);

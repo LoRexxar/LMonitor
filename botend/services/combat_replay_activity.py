@@ -4,7 +4,7 @@ import csv
 import json
 import re
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from functools import lru_cache
@@ -58,37 +58,104 @@ def _pull_key(fight):
     return str(-fight["id"]) if fight["kind"] == "首领" else _PULL
 
 
-def boss_groups(db, report, fight):
-    """按实际参战单位识别首领，负编号对应首领战，正编号对应大秘境波次。"""
+def unit_affiliation(db, report, fight):
+    """从事件事实读取友方归属，并保留首领战的召唤关系。"""
+    def resolve():
+        scope, params = _scope(fight)
+        edges = list(db.execute(f"""
+            SELECT DISTINCT {_pull_key(fight)} pull,f.src,f.dst,s.family
+            FROM fact f JOIN main.actor s ON s.id=f.src JOIN main.actor d ON d.id=f.dst
+            WHERE {scope} AND f.kind='SPELL_SUMMON'
+            AND d.family IN ('Creature','Vehicle','Pet')""", params))
+        support = " OR f.aura_type='BUFF'" if report.summary.get("state_revision") else ""
+        heal = ",".join("?" for _ in HEAL)
+        evidence = list(db.execute(f"""
+            SELECT f.src,
+                   MAX(f.src!=f.credited AND owner.family='Player') owned,
+                   MAX(d.family='Player' AND (f.kind IN ({heal}){support})) helpful,
+                   MAX(d.family='Player' AND f.kind IN ({_DAMAGE_MARKERS})) hostile
+            FROM fact f JOIN main.actor s ON s.id=f.src
+            LEFT JOIN main.actor owner ON owner.id=f.credited
+            LEFT JOIN main.actor d ON d.id=f.dst
+            WHERE {scope} AND s.family IN ('Creature','Vehicle')
+            AND (f.src!=f.credited OR d.family='Player')
+            GROUP BY f.src""", (*sorted(HEAL), *_DAMAGE_KINDS, *params)))
+        owned = {src for src, credited, _, _ in evidence if credited}
+        inferred = {src for src, _, helpful, hostile in evidence if helpful and not hostile}
+        children = defaultdict(set)
+        for _, src, dst, family in edges:
+            children[src].add(dst)
+            if family in ("Player", "Pet"):
+                owned.add(dst)
+
+        def descendants(seeds):
+            found = set(seeds)
+            pending = list(seeds)
+            while pending:
+                new = children[pending.pop()] - found
+                found.update(new)
+                pending.extend(new)
+            return found
+
+        owned = descendants(owned)
+        friendly = descendants(owned | inferred)
+        summons = defaultdict(set)
+        for pull, src, dst, family in edges:
+            if pull < 0 and family in ("Creature", "Vehicle") and src not in friendly and dst not in friendly:
+                summons[pull].add(dst)
+        return owned, friendly, dict(summons)
+
+    return localization.cached(report, f"replay-affiliation-v1:{fight['id']}", resolve)
+
+
+def _boss_health(db, report, ids, lines):
+    tables = ["sample"]
+    if report.summary.get("state_revision"):
+        tables.append("replay_hp")
+    queries = [f"""SELECT h.actor,h.hp,h.maximum FROM json_each(?) a
+        JOIN {table} h ON h.actor=a.value
+        WHERE h.line BETWEEN ? AND ? AND h.maximum>0 AND h.hp BETWEEN 0 AND h.maximum"""
+        for table in tables]
+    return {actor: (maximum, spread) for actor, maximum, spread in db.execute(f"""
+        SELECT actor,MAX(maximum),MAX(100.0*hp/maximum)-MIN(100.0*hp/maximum)
+        FROM ({' UNION ALL '.join(queries)}) GROUP BY actor""",
+        (json.dumps(ids), *lines) * len(tables))}
+
+
+def _boss_catalog(db, report, fight):
     if fight["kind"] not in ("钥匙", "首领"):
-        return {}
+        return {}, {}
 
     def resolve():
         scope, params = _scope(fight)
         members = list(db.execute(f"""
-            WITH scoped AS (
-                SELECT {_pull_key(fight)} pull,f.src,f.dst
-                FROM fact f WHERE {scope}
-            ), units AS (
-                SELECT pull,src id FROM scoped WHERE pull<0
-                UNION SELECT pull,dst FROM scoped WHERE pull<0
+            WITH units AS (
+                SELECT {_pull_key(fight)} pull,f.src id,MAX({_CAST_KINDS}) casts
+                FROM fact f WHERE {scope} AND f.boss>0 GROUP BY 1,2
+                UNION ALL
+                SELECT {_pull_key(fight)} pull,f.dst id,0 casts
+                FROM fact f WHERE {scope} AND f.boss>0 GROUP BY 1,2
             )
-            SELECT u.pull,a.id,a.guid,a.name,raw.name original FROM units u
-            JOIN actor a ON a.id=u.id JOIN main.actor raw ON raw.id=a.id
-            WHERE a.family IN ('Creature','Vehicle') ORDER BY u.pull,a.id""", params))
+            SELECT u.pull,a.id,a.guid,a.name,raw.name original,MAX(u.casts) casts
+            FROM units u JOIN actor a ON a.id=u.id JOIN main.actor raw ON raw.id=a.id
+            WHERE raw.family IN ('Creature','Vehicle')
+            GROUP BY u.pull,a.id ORDER BY u.pull,a.id""", (*params, *params)))
         if not members:
-            return {}
+            return {}, {}
         npc_ids = {localization.npc_id(r["guid"]) for r in members} - {0}
         known = set(MythicDungeonEnemy.objects.filter(
             dungeon__data_version__is_active=True, is_active=True, is_boss=True, npc_id__in=npc_ids
         ).values_list("npc_id", flat=True))
         names = defaultdict(set)
         by_encounter = defaultdict(list)
-        for fid, eid, name, original in db.execute("""
-            SELECT f.id,f.game_id,f.name,r.name FROM fight f JOIN main.fight r ON r.id=f.id
+        lines = {}
+        for fid, eid, name, original, start, end in db.execute("""
+            SELECT f.id,f.game_id,f.name,r.name,f.start_line,f.end_line FROM fight f JOIN main.fight r ON r.id=f.id
             WHERE f.kind='首领' AND (f.id=? OR f.parent=?)""", (fight["id"],fight["id"])):
             names[-fid].update(n.casefold() for n in (name,original) if n)
             by_encounter[localization.number(eid)].append(-fid)
+            lines[-fid] = start, end
+        journal_names = defaultdict(set)
         if by_encounter:
             release = JournalState.objects.filter(pk="wow-zhCN").values_list("active_release_id",flat=True).first()
             if release:
@@ -96,16 +163,61 @@ def boss_groups(db, report, fight):
                     instance__release_id=release, payload__dungeon_encounter_id__in=list(by_encounter)
                 ).values_list("payload",flat=True):
                     for pull in by_encounter[localization.number(payload["dungeon_encounter_id"])]:
-                        names[pull].update(c["name"].casefold() for c in payload.get("creatures",[]) if c.get("name"))
-        result = defaultdict(list)
+                        journal_names[pull].update(c["name"].casefold() for c in payload.get("creatures",[]) if c.get("name"))
+
+        owned, friendly, summoned = unit_affiliation(db, report, fight)
+        candidates = defaultdict(list)
+        instances = defaultdict(Counter)
         for row in members:
-            pull = row["pull"]
-            if localization.npc_id(row["guid"]) in known or any(
-                name and name.casefold() in names[pull] for name in (row["name"],row["original"])
-            ):
-                result[pull].append(row["id"])
-        return dict(result)
-    return localization.cached(report, f"boss-groups-v2:{fight['id']}", resolve)
+            pull, ident = row["pull"], row["id"]
+            if ident in owned:
+                continue
+            npc = localization.npc_id(row["guid"])
+            labels = {n.casefold() for n in (row["name"],row["original"]) if n}
+            named = bool(labels & names[pull])
+            listed = npc in known or named or bool(labels & journal_names[pull])
+            if ident in friendly and not listed:
+                continue
+            if npc:
+                instances[pull][npc] += 1
+            if listed or (row["casts"] and ident in summoned.get(pull, ())):
+                candidates[pull].append((row, npc, named, listed))
+
+        roster, groups = {}, {}
+        for pull, rows in candidates.items():
+            health = _boss_health(db, report, [r["id"] for r, *_ in rows], lines[pull])
+            largest = max((maximum for maximum, _ in health.values()), default=0)
+            singletons = []
+            primary = []
+            for row, npc, named, _ in rows:
+                ident = row["id"]
+                if instances[pull][npc] >= 2 or ident in summoned.get(pull, ()):
+                    continue
+                singletons.append((ident, named))
+                maximum, spread = health.get(ident, (0, 0))
+                if npc in known or named or (maximum >= largest * 0.25 and spread >= 1):
+                    primary.append(ident)
+            if not primary:
+                fallback = singletons or [(r["id"], named) for r, _, named, _ in rows]
+                primary = [max(fallback, key=lambda item: (health.get(item[0], (0, 0))[0], item[1]))[0]]
+            adds = [r["id"] for r, _, _, _ in sorted(rows, key=lambda item: (item[0]["name"], item[0]["id"]))
+                    if r["id"] not in primary and r["id"] not in friendly and r["casts"]]
+            roster[pull] = {"primary": primary, "summons": adds}
+            # 首领对比还需要冒险手册中没有施法的候选单位的血量。
+            groups[pull] = [r["id"] for r, _, _, listed in rows
+                            if r["id"] in primary or r["id"] in adds or (listed and r["id"] not in friendly)]
+        return roster, groups
+
+    return localization.cached(report, f"boss-roster-v3:{fight['id']}", resolve)
+
+
+def boss_roster(db, report, fight):
+    return _boss_catalog(db, report, fight)[0]
+
+
+def boss_groups(db, report, fight):
+    """保留按场次读取首领单位 ID 列表的接口。"""
+    return _boss_catalog(db, report, fight)[1]
 
 
 def _cast_spell_query(fight, bosses, joins=""):

@@ -88,6 +88,62 @@ def replay_wave_fixture():
     return b"".join(rows)
 
 
+def replay_unit_fixture():
+    rows = fixture().decode().splitlines()
+    player = 'Player-1,"甲",0,0'
+    boss = 'Creature-0-1-1-1-999111-A,"团本首领",0,0'
+    phase = 'Creature-0-1-1-1-999112-B,"后续首领",0,0'
+    guards = [f'Creature-0-1-1-1-999333-{n},"卫士",0,0' for n in ("A", "B")]
+    pets = ['Pet-1,"克鲁昆",0,0', 'Pet-2,"厚皮冬",0,0']
+    summon = 'Creature-0-1-1-1-999444-A,"野生小鬼",0,0'
+    totem = 'Vehicle-0-1-1-1-999445-A,"治疗图腾",0,0'
+    passive = 'Creature-0-1-1-1-999446-A,"背景单位",0,0'
+    helper = 'Creature-0-1-1-1-999447-A,"先祖",0,0'
+
+    def row(t, kind, source, target, tail):
+        return f"9/1/2026 18:00:{t}+8  {kind},{source},{target},{tail}"
+
+    def coord(t, unit, x, y, hp=700, maximum=1000):
+        guid = unit.split(",", 1)[0]
+        sample = f"{guid},0,{hp},{maximum},0,0,0,0,0,0,3,60,100,0,{x},{y},2201,1.25,80"
+        return row(t, "SPELL_DAMAGE", player, unit, f'11,"位置采样",4,{sample},20,30,-1,4,0,0,0,nil,nil,nil,ST')
+
+    rows[4:-2] = [r.replace('Creature-1,"首领",0,0', boss) for r in rows[4:-2]]
+    rows[-1] = rows[-1].replace("18:00:30", "18:00:45").replace("29000", "44000")
+    events = [
+        coord("04.010", player, 101, 55),
+        coord("04.041", boss, 104, 58),
+        coord("12.100", phase, 109, 58, 1000),
+        coord("13.000", phase, 109, 58, 600),
+        row("07.010", "SPELL_SUMMON", player, summon, '87,"召唤",4'),
+        row("07.020", "SPELL_SUMMON", pets[0], totem, '87,"召唤",4'),
+        row("07.030", "SPELL_SUMMON", boss, passive, '87,"召唤",4'),
+        row("07.040", "SPELL_AURA_APPLIED", helper, player, '55,"增益",4,BUFF'),
+        coord("07.500", summon, 98, 55),
+        coord("07.501", totem, 98, 57),
+        coord("07.502", helper, 99, 55),
+    ]
+    for n, (guard, pet) in enumerate(zip(guards, pets)):
+        events.extend([
+            row(f"07.1{n}0", "SPELL_SUMMON", boss, guard, '87,"召唤",4'),
+            row(f"07.4{n}0", "SPELL_CAST_SUCCESS", guard, player, '88,"震击",4'),
+            coord(f"07.5{n}3", guard, 101+n, 57+n),
+            coord(f"07.5{n}4", pet, 107+n, 56+n),
+        ])
+    return ("\r\n".join(sorted(rows+events, key=lambda value: value[9:21]))+"\r\n").encode()
+
+
+def register_replay_unit_encounter():
+    release = JournalRelease.objects.create(build="12.1.0", status="complete")
+    JournalState.objects.create(active_release=release)
+    instance = JournalInstance.objects.create(release=release, journal_id=21, name="测试团本", kind="raid")
+    JournalEncounter.objects.create(
+        instance=instance, journal_id=999, name="团本首领",
+        payload={"dungeon_encounter_id": 42, "creatures": [{"name": name}
+                 for name in ("团本首领", "后续首领", "背景单位")]},
+    )
+
+
 def raid_fixture(day, second=False):
     return b"".join(line.replace(b',8,5,', b',16,20,') for line in boss_fixture(day, second).splitlines(keepends=True)
                     if b"CHALLENGE_MODE_" not in line)
@@ -1292,6 +1348,38 @@ class CombatWorkbenchTests(TestCase):
         solo = self.client.get(scoped).context["replay"]
         self.assertEqual((solo["boss_windows"][0]["t"],solo["boss_windows"][0]["end"]), (0,11000))
 
+    def test_replay_units_classify_bosses_and_friendly_sub_units(self):
+        register_replay_unit_encounter()
+        raw = replay_unit_fixture().replace(b"18:00:15.000", b"18:00:43.000")
+        report = self.ingest(self.owner, 7, b"".join(sorted(raw.splitlines(keepends=True), key=lambda r: r[9:21])))
+        url = reverse("combat_replay", args=[report.pk, 2])
+        replay = self.client.get(url).context["replay"]
+        actors = {a["guid"]: a for a in replay["actors"]}
+        expected = {
+            "Player-1": ("friendly", False, None),
+            "Pet-1": ("friendly", True, "pet"),
+            "Pet-2": ("friendly", True, "pet"),
+            "Creature-0-1-1-1-999444-A": ("friendly", True, "summon"),
+            "Creature-0-1-1-1-999447-A": ("friendly", True, "summon"),
+            "Vehicle-0-1-1-1-999445-A": ("friendly", True, "totem"),
+            "Creature-0-1-1-1-999333-A": ("enemy", False, None),
+            "Creature-0-1-1-1-999111-A": ("enemy", False, None),
+        }
+        for guid, semantics in expected.items():
+            actor = actors[guid]
+            self.assertEqual((actor["side"], actor["sub_unit"], actor.get("sub_kind")), semantics, guid)
+        bosses = [actors[f"Creature-0-1-1-1-999{npc}"]["id"] for npc in ("111-A", "112-B")]
+        guards = sorted(a["id"] for a in actors.values() if a["name"] == "卫士")
+        window = replay["boss_windows"][0]
+        self.assertEqual(window["primary_actors"], bosses)
+        self.assertEqual(window["actors"], bosses+guards)
+        self.assertEqual({a["id"] for a in actors.values() if a.get("is_boss")}, set(bosses))
+        self.assertEqual({a["id"] for a in actors.values() if a.get("is_boss_add")}, set(guards))
+        anchor = replay["boss_anchors"][bosses[0]]
+        self.assertEqual((anchor["t"], anchor["map"], anchor["x"], anchor["y"]), (41, 2201, 104, 58))
+        carry = self.client.get(url, {"chunk": 1}).json()["player_positions"]
+        self.assertTrue(set(bosses).issubset({row[0] for row in carry}))
+
     def test_replay_damage_checkpoints_casts_and_pet_credit(self):
         rows = fixture().splitlines(keepends=True)
         cast = 'SPELL_CAST_SUCCESS,Player-1,"甲",0,0,Creature-1,"首领",0,0,22,"读条",4'
@@ -2483,13 +2571,8 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(self.settings(COMBAT_LOG_ROOT=root/"hot", COMBAT_LOG_COLD_ROOT=root/"cold"))
         user = get_user_model().objects.create_user(username="地图图例验收")
-        rows = fixture().replace('Creature-1,"首领"'.encode(), 'Creature-1,"团本首领"'.encode()).splitlines(keepends=True)
-        guard = rows[2].replace(b"18:00:02.000", b"18:00:07.500").replace(
-            'Creature-1,"团本首领"'.encode(), 'Creature-2,"卫士"'.encode()
-        ).replace(b",4,Creature-1,", b",4,Creature-2,")
-        rows[7:7] = [guard, guard.replace(b"Creature-2", b"Creature-3").replace(b",101.0,55.0,", b",103.0,57.0,")]
-        rows[-1] = rows[-1].replace(b"18:00:30", b"18:00:45").replace(b"29000", b"44000")
-        raw = b"".join(rows)
+        register_replay_unit_encounter()
+        raw = replay_unit_fixture()
         report = archive.create(user, "地图图例.txt", len(raw))
         archive.put_part(user, report.pk, 0, raw)
         with patch.object(archive, "launch", side_effect=archive.collect):
@@ -2510,9 +2593,16 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                     return arc.call(this,x,y,r,...rest);
                 };
             }""")
-            page.goto(self.live_server_url + url + "?t=0&background=grid")
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
             canvas = page.locator("#arena")
             reading = page.locator("#map-reading")
+            solo = reverse("combat_replay", args=[report.pk, 2])
+            page.goto(self.live_server_url + solo + "?background=grid")
+            expect(page.locator("#clock")).to_have_value("10")
+            expect(reading).to_contain_text("视野内 2 个单位")
+            expect(page.locator(".legend-group[data-side=enemy]").get_by_role("button")).to_have_accessible_name("团本首领 ×1")
+            page.goto(self.live_server_url + url + "?t=0&background=grid")
             tooltip = page.locator("#arena-tooltip")
             player = page.locator("#unit-legend").get_by_role("button", name="甲", exact=True)
             expect(reading).to_contain_text("视野内 1 个单位")
@@ -2528,17 +2618,97 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
             expect(reading).to_contain_text("视野内 1 个单位")
 
             clock = page.locator("#clock")
-            clock.fill("8500")
-            guards = page.locator("#unit-legend").get_by_role("button", name="卫士 ×2")
-            expect(guards).to_be_visible()
+            clock.fill("3010")
+            enemy = page.locator(".legend-group[data-side=enemy]")
+            friendly = page.locator(".legend-group[data-side=friendly]")
+            first_boss = enemy.get_by_role("button", name="团本首领 ×1")
+            expect(enemy.locator(".legend-group-head")).to_have_text("敌方 · 2")
+            expect(friendly.locator(".legend-group-head")).to_have_text("友方 · 1")
+            expect(first_boss).to_be_visible()
+            expect(enemy.get_by_text("后续首领")).to_have_count(0)
             expect(reading).to_contain_text("视野内 3 个单位")
-            guards.click()
+            page.locator("#tab-units").click()
+            page.locator("#npcs").uncheck()
+            expect(reading).to_contain_text("视野内 2 个单位")
+            first_boss.click()
             expect(reading).to_contain_text("视野内 1 个单位")
             page.locator("#unit-legend-reset").click()
-            expect(reading).to_contain_text("视野内 3 个单位")
+            page.locator("#npcs").check()
+            page.locator("#tab-casts").click()
+
+            clock.fill("8500")
+            expect(enemy.get_by_text("后续首领")).to_have_count(0)
+            guards = enemy.get_by_role("button", name="卫士 ×2")
+            pets = friendly.get_by_role("button", name="宠物 ×2")
+            summons = friendly.get_by_role("button", name="召唤物 ×2")
+            totems = friendly.get_by_role("button", name="图腾 ×1")
+            expect(guards).to_be_visible()
+            expect(enemy.get_by_role("button").first).to_have_class("is-boss")
+            expect(friendly.get_by_role("button").first).to_have_accessible_name("甲")
+            for choice in (pets, summons, totems):
+                expect(choice).to_have_attribute("aria-pressed", "false")
+            expect(reading).to_contain_text("视野内 4 个单位")
+            pets.click()
+            expect(reading).to_contain_text("视野内 6 个单位")
+            summons.click()
+            expect(reading).to_contain_text("视野内 8 个单位")
+            guards.click()
+            expect(reading).to_contain_text("视野内 6 个单位")
+            page.locator("#unit-legend-reset").click()
+            expect(reading).to_contain_text("视野内 4 个单位")
+
+            for selector, dx, toggle in ((".unit-legend", 56, "#unit-legend-toggle"),
+                                         (".damage-meter", -56, "#meter-toggle")):
+                panel = page.locator(selector)
+                handle = panel.locator(".panel-resize-handle")
+                handle.scroll_into_view_if_needed()
+                before = panel.bounding_box()
+                grip = handle.bounding_box()
+                x, y = grip["x"]+grip["width"]/2, grip["y"]+grip["height"]/2
+                page.mouse.move(x,y)
+                page.mouse.down()
+                page.mouse.move(x+dx,y-46,steps=4)
+                page.mouse.up()
+                after = panel.bounding_box()
+                self.assertGreater(after["width"], before["width"]+40)
+                self.assertGreater(after["height"], before["height"]+35)
+                page.locator(toggle).click()
+                expect(handle).to_be_hidden()
+                self.assertLess(panel.bounding_box()["height"], before["height"])
+                page.locator(toggle).click()
+                expect(handle).to_be_visible()
 
             lane = page.locator(".cast-player").filter(has_text="团本首领")
+            add_lanes = page.locator(".cast-player").filter(has_text="首领小怪")
             expect(lane).to_have_count(1)
+            expect(add_lanes).to_have_count(0)
+            guard_pick = page.locator("#activity-bosses").get_by_role("checkbox", name="卫士 #1 · 小怪")
+            expect(guard_pick).not_to_be_checked()
+            guard_pick.check()
+            expect(add_lanes).to_have_count(1)
+            expect(add_lanes.first).to_contain_text("卫士 #1")
+            main_pick = page.locator("#activity-bosses").get_by_role("checkbox", name="团本首领 · 首领")
+            main_pick.uncheck()
+            page.locator("#moment").focus()
+            share = page.locator("#moment").get_attribute("href")
+            self.assertIn("bossOff=Creature-0-1-1-1-999111-A", share)
+            self.assertIn("bossOn=Creature-0-1-1-1-999333-A", share)
+            page.goto(share)
+            expect(lane).to_have_count(0)
+            expect(add_lanes).to_have_count(1)
+            search = page.locator("#activity-search")
+            search.fill("小怪")
+            expect(page.locator("#activity-bosses label:visible")).to_have_count(2)
+            page.locator("#activity-all").click()
+            expect(add_lanes).to_have_count(2)
+            page.locator("#activity-none").click()
+            expect(add_lanes).to_have_count(0)
+            search.fill("首领")
+            expect(page.locator("#activity-bosses label:visible")).to_have_count(2)
+            page.locator("#activity-all").click()
+            expect(lane).to_have_count(1)
+            expect(add_lanes).to_have_count(0)
+            search.fill("")
             wave = page.locator("#replay-wave")
             wave.select_option(str(pulls[0]["id"]))
             expect(lane).to_have_count(0)
@@ -2555,6 +2725,7 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
             expect(reading).to_contain_text("视野内 1 个单位")
             canvas.hover(position=canvas.evaluate("c => c.playerPoint"))
             expect(tooltip).to_contain_text("阵亡")
+            self.assertEqual(errors, [])
 
     def test_wait_page_handles_gateway_failure_offline_and_deadline(self):
         from playwright.sync_api import expect, sync_playwright

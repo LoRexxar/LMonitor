@@ -82,7 +82,7 @@ window.createReplayCastAxis = function ({data, players, selected, badge, precise
     $('cast-retry').onclick = () => { failures.clear(); windowKey = ''; paint(); };
 
     function buildLanes(roster) {
-        const key = roster.map(p => p.id).join(',');
+        const key = roster.map(p => p.id + ':' + (p.displayName || '') + ':' + p.primary).join(',');
         if (key === layoutKey && head.childElementCount) return;
         layoutKey = key;
         windowKey = '';
@@ -109,10 +109,11 @@ window.createReplayCastAxis = function ({data, players, selected, badge, precise
             header.className = 'cast-player';
             header.style.setProperty('--class-color',p.color || 'var(--line)');
             const shortName = p.name.split('-')[0];
-            const isBoss = p.family !== 'Player';
-            name.textContent = !isBoss && shortNames.indexOf(shortName) === shortNames.lastIndexOf(shortName) ? shortName : p.name;
-            spec.textContent = isBoss ? '首领' : p.class_label || '职业未知';
-            header.title = p.name + ' · ' + (isBoss ? '首领' : p.spec || '职业未知');
+            const bossRole = p.family === 'Player' ? '' : p.primary ? '首领' : '首领小怪';
+            name.textContent = !bossRole && shortNames.indexOf(shortName) === shortNames.lastIndexOf(shortName)
+                ? shortName : p.displayName || p.name;
+            spec.textContent = bossRole || p.class_label || '职业未知';
+            header.title = name.textContent + ' · ' + (bossRole || p.spec || '职业未知');
             header.append(badge(p), name, spec);
             head.append(header);
             lane.className = 'cast-lane';
@@ -230,15 +231,15 @@ window.createReplayCastAxis = function ({data, players, selected, badge, precise
             ruler.append(tick);
         }
         $('casts-empty').textContent = !roster.length ? '请勾选要观察的玩家。' : failed ? '此段施法加载失败。' :
-            pending ? '正在读取施法…' : !visible.size ? '这一段没有所选玩家的施法。' : '';
+            pending ? '正在读取施法…' : !visible.size ? '这一段没有所选单位的施法。' : '';
         $('cast-retry').hidden = !failed;
     }
     return {
         prime, follow,
-        update(t, version, bosses, mutedBosses, waveActors) {
+        update(t, version, bosses, waveActors) {
             time = t;
             if (selectionRevision !== version) {
-                roster = [...bosses.filter(b => !mutedBosses.has(b.guid)),
+                roster = [...bosses,
                     ...players.filter(p => selected.has(p.id) && (!waveActors || waveActors.has(p.id)))];
                 buildLanes(roster);
                 selectionRevision = version;

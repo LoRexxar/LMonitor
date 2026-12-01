@@ -1,6 +1,7 @@
 """按战斗行号隔离俯视回放，坐标和事件共用开战毫秒时钟。"""
 
 import json
+import re
 
 from botend.services.combat_replay_state import health_thresholds, party_aura_counts, read_subject
 from botend.services.combat_log_facts import DAMAGE, HEAL
@@ -17,6 +18,7 @@ BUCKET_MS = 250
 
 EVENT_PAGE_SIZE = 25
 EVENT_KINDS = ("UNIT_DIED", "SPELL_INTERRUPT", "SPELL_CAST_START")
+_TOTEM_NAMES = re.compile(r"图腾|雕像|战旗|totem|statue|banner", re.IGNORECASE)
 
 
 def _events(db, report, fight, start, end, *, query="", kind="", page=None):
@@ -61,7 +63,7 @@ def _events(db, report, fight, start, end, *, query="", kind="", page=None):
     return [dict(r, url=evidence_url(report, r["line"])) for r in db.execute(sql, params)]
 
 
-def _player_coordinates(db, players, lines, origin, start, end, facing, *, latest=False):
+def _unit_coordinates(db, units, lines, origin, start, end, facing, *, latest=False):
     order = "DESC" if latest else "ASC"
     return db.execute(f"""
         SELECT s.actor,s.ms-?,s.map,s.x,s.y,s.hp,s.maximum,{facing}
@@ -69,7 +71,7 @@ def _player_coordinates(db, players, lines, origin, start, end, facing, *, lates
             SELECT line FROM sample WHERE actor=p.value AND line BETWEEN ? AND ?
             AND ms BETWEEN ? AND ? AND map IS NOT NULL AND x IS NOT NULL AND y IS NOT NULL
             ORDER BY ms {order},line {order} LIMIT 1
-        )""", (origin, json.dumps(sorted(players)), *lines, start, end))
+        )""", (origin, json.dumps(sorted(units)), *lines, start, end))
 
 
 def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", subject=None, threshold=None, threshold_page=0, party_auras=False, casts_only=False):
@@ -114,6 +116,8 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
             event_start, event_end = max(origin, start-5000), min(end, start+CHUNK_MS-1)
             if kind:
                 return fight, {"events": _events(db, report, fight, event_start, event_end, kind=kind)}
+            roster = activity.boss_roster(db, report, fight)
+            primary = {ident for group in roster.values() for ident in group["primary"]}
             current_index = report.summary.get("position_revision", 0) >= 2
             facing = "s.facing" if current_index else "NULL"
             by_time = "INDEXED BY sample_time" if current_index else ""
@@ -134,14 +138,15 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
             if report.summary.get("state_revision"):
                 vitals = [tuple(r) for r in db.execute(
                     """SELECT h.actor,h.ms-?,h.hp,h.maximum FROM replay_hp h JOIN actor a ON a.id=h.actor
-                    WHERE a.family='Player' AND h.line BETWEEN ? AND ? AND h.ms BETWEEN ? AND ?
-                    ORDER BY h.ms,h.line""", (origin, *lines, lo, hi)
+                    WHERE (a.family='Player' OR h.actor IN (SELECT value FROM json_each(?)))
+                    AND h.line BETWEEN ? AND ? AND h.ms BETWEEN ? AND ?
+                    ORDER BY h.ms,h.line""", (origin, json.dumps(sorted(primary)), *lines, lo, hi)
                 )]
             payload = dict(points=points, events=events, vitals=vitals)
             if lo > origin:
-                players = activity.player_ids(db, report, fight)
-                payload["player_positions"] = [tuple(r) for r in _player_coordinates(
-                    db, players, lines, origin, origin, lo-1, facing, latest=True
+                units = activity.player_ids(db, report, fight) | primary
+                payload["player_positions"] = [tuple(r) for r in _unit_coordinates(
+                    db, units, lines, origin, origin, lo-1, facing, latest=True
                 )]
                 if report.summary.get("state_revision"):
                     previous = db.execute("""
@@ -149,7 +154,7 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
                         FROM json_each(?) p JOIN replay_hp h ON h.line=(
                             SELECT line FROM replay_hp WHERE actor=p.value AND line BETWEEN ? AND ?
                             AND ms BETWEEN ? AND ? ORDER BY ms DESC,line DESC LIMIT 1
-                        )""", (origin, json.dumps(sorted(players)), *lines, origin, lo-1))
+                        )""", (origin, json.dumps(sorted(units)), *lines, origin, lo-1))
                     payload["vitals"] = [tuple(r) for r in previous] + vitals
             payload["activity"] = activity.read_chunk(db, fight, start, min(end, start+CHUNK_MS-1),
                                                       activity.boss_groups(db, report, fight))
@@ -186,14 +191,34 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
             ORDER BY a.family='Player' DESC,a.name,a.id""",
             (fight_id, *lines, fight_id, *lines, *lines, json.dumps(sorted(players)))
         )]
+        roster = activity.boss_roster(db, report, fight)
+        primary = {ident for group in roster.values() for ident in group["primary"]}
+        adds = {ident for group in roster.values() for ident in group["summons"]}
+        _, friendly, _ = activity.unit_affiliation(db, report, fight)
         fields = ("t", "map", "x", "y", "hp", "max", "facing")
         facing = "s.facing" if report.summary.get("position_revision", 0) >= 2 else "NULL"
-        anchors = {r[0]: dict(zip(fields, tuple(r)[1:])) for r in _player_coordinates(
-            db, players, lines, origin, origin, end, facing
-        )}
+
+        def anchors(units, start=origin, stop=end):
+            return {r[0]: dict(zip(fields, tuple(r)[1:])) for r in _unit_coordinates(
+                db, units, lines, origin, start, stop, facing
+            )}
+
         specs = {s["spec_id"]: s for s in specialization_catalog()}
         for actor in actors:
-            if actor["family"] != "Player":
+            ident, family = actor["id"], actor["family"]
+            actor.update(side="enemy", sub_unit=False)
+            if family == "Player":
+                actor["side"] = "friendly"
+            elif ident in primary:
+                actor["is_boss"] = True
+            elif ident in adds:
+                actor["is_boss_add"] = True
+            elif family == "Pet":
+                actor.update(side="friendly", sub_unit=True, sub_kind="pet")
+            elif ident in friendly:
+                kind = "totem" if _TOTEM_NAMES.search(actor["name"] or "") else "summon"
+                actor.update(side="friendly", sub_unit=True, sub_kind=kind)
+            if family != "Player":
                 continue
             spec_id = db.execute(
                 """SELECT COALESCE(
@@ -205,17 +230,30 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
                 spec = specs[spec_id]
                 actor.update(spec=spec["label"], class_label=spec["class_label"], color=spec["color"],
                              spec_icon=spec["icon"], role=SPEC_ROLE.get((spec["class_name"],spec["spec_name"])))
-        deaths = [dict(r) for r in db.execute(
+        death_rows = [dict(r) for r in db.execute(
             """SELECT f.ms-? t,f.dst actor,a.name,f.line FROM fact f JOIN actor a ON a.id=f.dst
-            WHERE f.line BETWEEN ? AND ? AND f.kind='UNIT_DIED' AND a.family='Player'
-            AND f.ms BETWEEN ? AND ? ORDER BY f.ms,f.line""", (origin,*lines,origin,end)
-        ) if r["actor"] in players]
+            WHERE f.line BETWEEN ? AND ? AND f.kind='UNIT_DIED'
+            AND (a.family='Player' OR f.dst IN (SELECT value FROM json_each(?)))
+            AND f.ms BETWEEN ? AND ? ORDER BY f.ms,f.line""",
+            (origin, *lines, json.dumps(sorted(primary)), origin, end)
+        )]
+        deaths = [r for r in death_rows if r["actor"] in players]
+        boss_deaths = [r for r in death_rows if r["actor"] in primary]
         bosses = activity.boss_groups(db, report, fight)
         pulls = activity.pulls(db, fight, end, players)
         scopes = pulls if fight["kind"] == "钥匙" else [dict(id=-fight_id,t=0,end=duration)]
-        boss_windows = [dict(id=p["id"], t=p["t"], end=p["end"], actors=bosses[p["id"]]) for p in scopes if p["id"] in bosses]
-        return fight, dict(duration=duration, maps=maps, actors=actors, player_anchors=anchors,
-                           deaths=deaths, boss_windows=boss_windows,
+        boss_windows = [
+            dict(id=p["id"], t=p["t"], end=p["end"], primary_actors=roster[p["id"]]["primary"],
+                 actors=roster[p["id"]]["primary"] + roster[p["id"]]["summons"])
+            for p in scopes if p["id"] in roster
+        ]
+        boss_anchors = {}
+        for window in boss_windows:
+            for ident, anchor in anchors(window["primary_actors"], origin+window["t"], origin+window["end"]).items():
+                boss_anchors.setdefault(ident, anchor)
+        return fight, dict(duration=duration, maps=maps, actors=actors, player_anchors=anchors(players),
+                           boss_anchors=boss_anchors, deaths=deaths, boss_deaths=boss_deaths,
+                           boss_windows=boss_windows,
                            damage_buckets=activity.checkpoints(db, fight, end, report.summary.get("replay_damage_revision")),
                            pulls=pulls, cast_window=activity.CAST_WINDOW_MS,
                            cast_icons=activity.cast_icons(db, fight, bosses),
