@@ -287,6 +287,15 @@ def _state_to_dict(s):
         'build_changed_has_class_change': '更新：有职业更新',
         'build_changed_no_class_change': '更新：无职业更新',
         'hotfix_source_behind_cursor': '源站推送落后游标，待重试',
+        'diff_unavailable': '差分暂不可用，待重试',
+        'source_incomplete': '源站数据不完整，待重试',
+        'complete_report_preserved': '已保留完整报告',
+        'hotfix_region_unverified': '热修大区未核验',
+        'build_detected': '发现新构建，待分析',
+        'init_build_detected': '初始化构建，待分析',
+        'verified_empty': '已核验：区间无热修',
+        'no_class_change': '无职业更新',
+        'report_generated': '已生成报告',
         'has_class_change': '有职业更新',
         'failed': '失败',
     }
@@ -294,6 +303,8 @@ def _state_to_dict(s):
     run_map = {
         'success': '正常',
         'failed': '异常',
+        'running': '执行中',
+        'no_data': '暂无热修',
     }
     summary_title = ''
     ext_raw = (getattr(s, 'ext', '') or '').strip()

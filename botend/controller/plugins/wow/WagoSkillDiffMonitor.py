@@ -125,7 +125,6 @@ class WagoSkillDiffMonitor(BaseScan):
             'spell',
             'spelleffect',
             'spellname',
-            'spelldescription',
             'spellmisc',
             'spellauraoptions',
             'spellpower',
@@ -547,9 +546,10 @@ class WagoSkillDiffMonitor(BaseScan):
                 '[WagoSkillDiffMonitor] Hotfix region is unverified; preserve legacy cursor %s',
                 last_push,
             )
+            st.hotfix_last_run_at = now
             st.hotfix_last_run_status = 'failed'
             st.hotfix_last_event_status = 'hotfix_region_unverified'
-            st.save(update_fields=['hotfix_last_run_status', 'hotfix_last_event_status'])
+            st.save(update_fields=['hotfix_last_run_at', 'hotfix_last_run_status', 'hotfix_last_event_status'])
             return False
         try:
             self._check_hotfix_cooldown()
@@ -571,9 +571,10 @@ class WagoSkillDiffMonitor(BaseScan):
                 return False
             except (HotfixSourceIncomplete, WagoDiffUnavailable, OSError) as exc:
                 logger.warning('[WagoSkillDiffMonitor] Hotfix discovery incomplete: %s', exc)
+                st.hotfix_last_run_at = now
                 st.hotfix_last_run_status = 'failed'
                 st.hotfix_last_event_status = 'source_incomplete'
-                st.save(update_fields=['hotfix_last_run_status', 'hotfix_last_event_status'])
+                st.save(update_fields=['hotfix_last_run_at', 'hotfix_last_run_status', 'hotfix_last_event_status'])
                 return False
         observed_push = latest_push
         is_init = last_push <= 0
@@ -600,9 +601,10 @@ class WagoSkillDiffMonitor(BaseScan):
                 if latest_push <= last_push:
                     logger.warning('[WagoSkillDiffMonitor] no free endpoint in (%s, %s]; '
                                    'region=%s observed_tip=%s', last_push, bound, region_id, observed_push)
+                    st.hotfix_last_run_at = now
                     st.hotfix_last_run_status = 'failed'
                     st.hotfix_last_event_status = 'complete_report_preserved'
-                    st.save(update_fields=['hotfix_last_run_status', 'hotfix_last_event_status'])
+                    st.save(update_fields=['hotfix_last_run_at', 'hotfix_last_run_status', 'hotfix_last_event_status'])
                     return False
             attempt_kind = (self.HOTFIX_AUTO_OBSERVED_TIP if latest_push == observed_push
                             else self.HOTFIX_AUTO_SEGMENT)
@@ -644,9 +646,10 @@ class WagoSkillDiffMonitor(BaseScan):
         if backfill_interval is None and WowHotfixReport.objects.filter(
             **event_scope, to_push=latest_push, collection_complete=True,
         ).exists():
+            st.hotfix_last_run_at = now
             st.hotfix_last_run_status = 'failed'
             st.hotfix_last_event_status = 'complete_report_preserved'
-            st.save(update_fields=['hotfix_last_run_status', 'hotfix_last_event_status'])
+            st.save(update_fields=['hotfix_last_run_at', 'hotfix_last_run_status', 'hotfix_last_event_status'])
             return False
         hotfix_event, _ = WowWagoHotfixEvent.objects.update_or_create(
             branch=branch,
@@ -1137,6 +1140,7 @@ class WagoSkillDiffMonitor(BaseScan):
             candidate = 0
             expected_total = None
             source_ids = {}
+            exhausted = False
             for page in range(1, max_pages + 1):
                 url = 'https://wago.tools/hotfixes?' + urlencode({'search': search, 'page': page})
                 props = self._extract_inertia_props(self._http_get_text(url, timeout=max(60, self.http_timeout)))
@@ -1170,8 +1174,13 @@ class WagoSkillDiffMonitor(BaseScan):
                 if candidate > after_push:
                     return candidate
                 if page == last:
+                    exhausted = True
                     break
             if candidate <= 0:
+                if exhausted:
+                    if len(source_ids) != expected_total:
+                        raise WagoDiffUnavailable(f'Hotfix candidate pages incomplete: {build_num} region={region_id}')
+                    return max(after_push, 0)
                 raise WagoDiffUnavailable(f'Hotfix candidate not observed in bounded build search: {build_num} region={region_id}')
             return candidate
         max_pages = int(getattr(settings, 'WAGO_HOTFIX_MAX_PAGES', 8) or 8)
@@ -2530,13 +2539,22 @@ class WagoSkillDiffMonitor(BaseScan):
 
     def _fetch_current_build(self, branch):
         resp = self._http_get_text('https://wago.tools/')
-        if not resp:
+        if resp:
+            props = self._extract_inertia_props(resp)
+            for row in props.get('versions') or []:
+                if (row.get('product') or '').strip() == branch:
+                    version = (row.get('version') or '').strip()
+                    if version:
+                        return version
+        try:
+            payload = json.loads(self._http_get_text(f'https://wago.tools/api/builds/{branch}/latest'))
+        except (TypeError, ValueError):
             return ''
-        props = self._extract_inertia_props(resp)
-        versions = props.get('versions') or []
-        for v in versions:
-            if (v.get('product') or '').strip() == branch:
-                return (v.get('version') or '').strip()
+        if not isinstance(payload, dict):
+            return ''
+        product, version = payload.get('product'), payload.get('version')
+        if isinstance(product, str) and product.strip() == branch and isinstance(version, str):
+            return version.strip()
         return ''
 
     def _generate_report(self, branch, from_build, to_build, display_from_build='', display_to_build='', wowhead_url=''):
@@ -2556,22 +2574,6 @@ class WagoSkillDiffMonitor(BaseScan):
                 'class_count': 0,
             }
         relevant_tables = [t for t in sorted(changed_tables) if (t or '').lower() in self.core_tables]
-        if not relevant_tables:
-            for t in sorted(self.core_tables):
-                try:
-                    diff_rows = self._run_stage('build_diff_rows',
-                        lambda: self._fetch_db2_diff_rows(t, from_build, to_build), table=t)
-                except WagoDiffUnavailable as e:
-                    return {
-                        'diff_unavailable': True,
-                        'error': str(e),
-                        'changed_tables_json': json.dumps(sorted(changed_tables), ensure_ascii=False),
-                        'spell_count': 0,
-                        'class_count': 0,
-                    }
-                if diff_rows:
-                    relevant_tables.append(t)
-                    changed_tables.add(t)
         if not relevant_tables:
             return None
 

@@ -7,6 +7,7 @@ import json
 import tempfile
 
 from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.utils import timezone
 
 from botend.portal.views import (
     PortalReportFileView,
@@ -19,6 +20,7 @@ from botend.portal.views import (
 )
 from botend.services.wago_report_html import build_wow_skill_diff_fallback_html
 from botend.portal.api import _normalize_url as _normalize_portal_url
+from botend.portal.api import _state_to_dict
 from botend.controller.plugins.wow.WagoSkillDiffMonitor import WagoDiffUnavailable, WagoSkillDiffMonitor
 
 
@@ -47,6 +49,29 @@ class PortalWowSkillDiffReportViewTests(SimpleTestCase):
         request = self.factory.get(f'/portal/wow-skill-diff/{report.id}/')
         with patch('botend.portal.views.WowSkillDiffReport.objects', _FakeManager(report)):
             return PortalWowSkillDiffReportView.as_view()(request, report_id=report.id)
+
+    def test_monitor_state_localizes_build_and_hotfix_statuses(self):
+        messages = {
+            'diff_unavailable': '差分暂不可用，待重试',
+            'source_incomplete': '源站数据不完整，待重试',
+            'complete_report_preserved': '已保留完整报告',
+            'hotfix_region_unverified': '热修大区未核验',
+            'build_detected': '发现新构建，待分析',
+            'init_build_detected': '初始化构建，待分析',
+            'verified_empty': '已核验：区间无热修',
+            'no_class_change': '无职业更新',
+            'report_generated': '已生成报告',
+        }
+        for code, message in messages.items():
+            with self.subTest(status=code):
+                result = _state_to_dict(SimpleNamespace(
+                    last_event_status=code, hotfix_last_event_status=code,
+                    last_run_status='running', hotfix_last_run_status='no_data',
+                ))
+                self.assertEqual(result['last_event_status'], message)
+                self.assertEqual(result['hotfix_last_event_status'], message)
+                self.assertEqual(result['last_run_status'], '执行中')
+                self.assertEqual(result['hotfix_last_run_status'], '暂无热修')
 
     def test_missing_html_report_renders_inline_html_summary(self):
         report = SimpleNamespace(
@@ -1471,6 +1496,22 @@ class WagoSkillDiffMonitorCursorTests(SimpleTestCase):
             monitor._discard_hotfix_staging(full, cls)
             self.assertFalse(Path(cls['staging_path']).exists())
 
+    def test_hotfix_discovery_failure_saves_run_timestamp_and_status(self):
+        monitor = WagoSkillDiffMonitor(None, SimpleNamespace())
+        now = timezone.now()
+        state = SimpleNamespace(hotfix_region_id=3, hotfix_push_id=112208, hotfix_last_run_at=None, save=Mock())
+        with patch.object(monitor, '_check_hotfix_cooldown'), patch.object(
+            monitor, '_hotfix_discovery_target', side_effect=WagoDiffUnavailable('source incomplete'),
+        ) as discover, patch.object(timezone, 'now', return_value=now):
+            self.assertFalse(monitor._scan_hotfix_locked(state, 'wow', '12.1.0.69933'))
+        discover.assert_called_once_with('wow', 'enUS', 3, '12.1.0.69933', 112208)
+        self.assertEqual(state.hotfix_last_run_at, now)
+        self.assertEqual((state.hotfix_last_run_status, state.hotfix_last_event_status), ('failed', 'source_incomplete'))
+        self.assertEqual(state.hotfix_push_id, 112208)
+        self.assertEqual(set(state.save.call_args.kwargs['update_fields']),
+                         {'hotfix_last_run_at', 'hotfix_last_run_status', 'hotfix_last_event_status'})
+        state.save.assert_called_once()
+
     def test_unknown_legacy_region_never_reuses_unscoped_cursor(self):
         monitor = WagoSkillDiffMonitor(None, SimpleNamespace())
         state = SimpleNamespace(hotfix_region_id=0, hotfix_push_id=112208, save=lambda update_fields: None)
@@ -1782,6 +1823,17 @@ class WagoSkillDiffMonitorCursorTests(SimpleTestCase):
         with patch.object(monitor, '_http_get_text', return_value=f'<div data-page="{payload}"></div>'):
             with self.assertRaisesRegex(WagoDiffUnavailable, 'incomplete'):
                 monitor._fetch_changed_db2_tables('old', 'new')
+
+    def test_complete_build_manifest_without_core_tables_skips_table_diff_requests(self):
+        monitor = WagoSkillDiffMonitor(None, SimpleNamespace())
+        self.assertNotIn('spelldescription', monitor.core_tables)
+        for tables in ({'tactkey', 'mount'}, set()):
+            with self.subTest(tables=tables), patch.object(
+                monitor, '_fetch_changed_db2_tables', return_value=tables,
+            ) as manifest, patch.object(monitor, '_fetch_db2_diff_rows') as fetch:
+                self.assertIsNone(monitor._generate_report('wow', '12.1.7.71238', '12.1.7.71240'))
+            manifest.assert_called_once_with('12.1.7.71238', '12.1.7.71240')
+            fetch.assert_not_called()
 
     def test_missing_class_mapping_does_not_advance_as_no_class_change(self):
         monitor = WagoSkillDiffMonitor(None, SimpleNamespace())

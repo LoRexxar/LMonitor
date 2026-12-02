@@ -1,7 +1,9 @@
 """Source discovery stays scoped; partial source data never means no change."""
+import html
+import json
 from copy import deepcopy
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, patch
 from urllib.parse import parse_qs, urlsplit
 
 from django.test import SimpleTestCase, override_settings
@@ -24,6 +26,36 @@ class WagoDiscoveryBoundsTests(SimpleTestCase):
                                 'FDID': page, 'Action': 'modified'}],
                       'next_page_url': '/builds-diff?page=2' if page == 1 else None},
         }
+
+    def test_current_build_falls_back_to_latest_json_for_same_branch(self):
+        home, latest = 'https://wago.tools/', 'https://wago.tools/api/builds/wow/latest'
+        build = '12.1.7.71240'
+
+        def inertia(*versions):
+            payload = html.escape(json.dumps({'props': {'versions': versions}}), quote=True)
+            return f'<div data-page="{payload}"></div>'
+
+        for homepage in ('', inertia({'product': 'wowt', 'version': '12.1.7.71138'}),
+                         inertia({'product': 'wow', 'version': ' '})):
+            with self.subTest(homepage=homepage), patch.object(self.monitor, '_http_get_text', side_effect=[
+                homepage, json.dumps({'product': 'wow ', 'version': f' {build} '}),
+            ]) as fetch:
+                self.assertEqual(self.monitor._fetch_current_build('wow'), build)
+                self.assertEqual(fetch.call_args_list, [call(home), call(latest)])
+
+        for response in ('', 'not JSON', '[]', '{"product":"wowt","version":"12.1.7.71138"}',
+                         '{"product":"wow","version":" "}', '{"product":"wow","version":71240}'):
+            with self.subTest(response=response), patch.object(
+                self.monitor, '_http_get_text', side_effect=['', response],
+            ) as fetch:
+                self.assertEqual(self.monitor._fetch_current_build('wow'), '')
+                self.assertEqual(fetch.call_args_list, [call(home), call(latest)])
+
+        with patch.object(self.monitor, '_http_get_text', return_value=inertia(
+            {'product': 'wow', 'version': build},
+        )) as fetch:
+            self.assertEqual(self.monitor._fetch_current_build('wow'), build)
+            fetch.assert_called_once_with(home)
 
     def test_filtered_manifest_keeps_scope_on_every_page(self):
         urls = []
@@ -102,6 +134,33 @@ class WagoDiscoveryBoundsTests(SimpleTestCase):
             self.assertEqual(self.monitor._fetch_latest_hotfix_push_id(
                 locale='enUS', region_id=3, current_build='12.1.5.70575', after_push=113268), 113269)
         self.assertEqual(transport.call_count, 2)
+
+    @override_settings(WAGO_HOTFIX_DISCOVERY_MAX_PAGES=2)
+    def test_hotfix_exhausted_pages_without_region_candidate_preserve_cursor(self):
+        def payload(total, current, last, rows):
+            return {'hotfixes': {'total': total, 'current_page': current, 'last_page': last, 'per_page': 1, 'data': rows}}
+
+        empty = [payload(0, 1, 1, [])]
+        other_region = [
+            payload(2, page, 2, [{'id': page, 'region_id': 1, 'locale': 'enUS',
+                                  'build': 70575, 'push_id': 113267 + page}])
+            for page in (1, 2)
+        ]
+        for responses in (empty, other_region):
+            for after_push in (0, 113268):
+                with self.subTest(pages=len(responses), after_push=after_push), patch.object(
+                    self.monitor, '_http_get_text', side_effect=responses,
+                ) as fetch, patch.object(self.monitor, '_extract_inertia_props', side_effect=lambda value: value):
+                    self.assertEqual(self.monitor._fetch_latest_hotfix_push_id(
+                        locale='enUS', region_id=3, current_build='12.1.5.70575', after_push=after_push,
+                    ), after_push)
+                    self.assertEqual(fetch.call_count, len(responses))
+
+        with patch.object(self.monitor, '_http_get_text', return_value=payload(1, 1, 1, [])), patch.object(
+            self.monitor, '_extract_inertia_props', side_effect=lambda value: value,
+        ):
+            with self.assertRaisesRegex(WagoDiffUnavailable, 'pages incomplete'):
+                self.monitor._fetch_latest_hotfix_push_id(locale='enUS', region_id=3, current_build='12.1.5.70575')
 
     @override_settings(WAGO_HOTFIX_DISCOVERY_MAX_PAGES=2)
     def test_hotfix_no_exact_candidate_fails_without_claiming_complete(self):
