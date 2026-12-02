@@ -87,67 +87,143 @@ def health(db, s):
         percentages = [pct for _, pct in actor["points"]]
         if max(percentages) - min(percentages) >= 1:
             damaged.append(actor)
-    return phase_curves(damaged or main or [largest], s["start_ms"], max(1000, ceil(s["duration_ms"] / 450)))
+    return phase_curves(damaged or main or [largest], origin, bucket, encounter_id=s.get("game_id"))
 
 
-def phase_curves(actors, origin, bucket):
-    segments = []
-    for actor in actors:
-        points = actor["points"]
-        start = 0
-        trough_idx = 0
-        recovering = False
-        for i in range(1, len(points)):
-            ms, pct = points[i]
-            trough_ms, trough_pct = points[trough_idx]
-            recovery = pct - trough_pct
-            if recovering and recovery >= 0:
-                trough_idx = i
+def _health_segments(actor):
+    points = actor["points"]
+    start = trough_idx = 0
+    first_zero_idx = 0 if points[0][1] == 0 else None
+    peak_idx = None
+    for i, (ms, pct) in enumerate(points[1:], 1):
+        if peak_idx is not None:
+            peak = points[peak_idx][1]
+            if pct >= peak:
+                peak_idx = trough_idx = i
                 continue
-            recovering = False
-            if pct <= trough_pct:
-                trough_idx = i
-            elif (trough_pct <= 55 and recovery >= 25
-                  or ms - points[i-1][0] >= 30_000 and recovery >= 15):
-                segments.append((actor, points[start:trough_idx + 1], trough_ms, start > 0))
-                start = trough_idx + 1
-                # Track the rise until health starts falling again.
-                trough_idx = i
-                recovering = True
-        segments.append((actor, points[start:], actor["end"], start > 0))
+            if peak - pct < 15:
+                if pct < points[trough_idx][1]:
+                    trough_idx = i
+                continue
+            peak_idx = None
+            trough_idx = i
+            first_zero_idx = i if pct == 0 else None
+            continue
 
-    curves = []
-    phase = 0
+        trough_pct = points[trough_idx][1]
+        recovery = pct - trough_pct
+        if pct <= trough_pct:
+            trough_idx = i
+            if pct == 0 and first_zero_idx is None:
+                first_zero_idx = i
+        elif (trough_pct <= 55 and recovery >= 25
+              or trough_pct <= 1 and recovery >= 10
+              or ms - points[i-1][0] >= 30_000 and recovery >= 15):
+            cut_end = first_zero_idx if trough_pct == 0 and first_zero_idx is not None else trough_idx
+            yield actor, points[start:cut_end + 1], points[cut_end][0], start > 0
+            start = trough_idx + 1
+            peak_idx = trough_idx = i
+            first_zero_idx = None
+
+    if peak_idx is None and first_zero_idx is not None and points[-1][1] == 0:
+        yield actor, points[start:first_zero_idx + 1], points[first_zero_idx][0], start > 0
+    else:
+        yield actor, points[start:], actor["end"], start > 0
+
+
+def _phase_curve(segment, phase, origin, bucket, *, kind="combat", post_idx=None):
+    points = segment["points"]
+    start, end = segment["start"], segment["end"]
+    peak_idx = segment["peak_idx"]
+    if kind == "regen":
+        points = points[:peak_idx + 1]
+        end, minimum = points[-1]
+        zero_ms = None
+    else:
+        if post_idx is not None:
+            points = points[post_idx:]
+            start = points[0][0]
+            peak_idx = 0
+        combat_points = points[peak_idx:]
+        minimum = min(pct for _, pct in combat_points)
+        zero_ms = next((ms for ms, pct in combat_points if pct == 0), None)
+
+    sampled = [list(group)[-1] for _, group in groupby(points, key=lambda point: (point[0] - start) // bucket)]
+    if sampled[0] != points[0]:
+        sampled.insert(0, points[0])
+    return dict(name=segment["actor"]["name"], unit=segment["actor"]["unit"], phase=f"P{phase}", kind=kind,
+                start_sec=(start-origin)/1000, end_sec=(end-origin)/1000, last_ms=end,
+                zero_ms=zero_ms, minimum=minimum,
+                points=[[(ms-origin)/1000, round(pct, 2)] for ms, pct in sampled])
+
+
+def _regen_targets(group, encounter_id):
+    resets = [segment for segment in group if segment["reset"]]
+    if not any(
+        segment["points"][segment["peak_idx"]][0] - segment["start"] >= 8_000
+        and segment["peak_hp"] - segment["points"][0][1] >= 10
+        for segment in resets
+    ):
+        return []
+    if str(encounter_id) == "3429":
+        altar_target = next((segment for segment in group if str(segment["actor"]["unit"]) == "257911"), None)
+        if altar_target is not None:
+            return [altar_target]
+    primary = min(resets, key=lambda segment: segment["peak_hp"])
+    return [primary] if max(s["peak_hp"] for s in resets) - primary["peak_hp"] >= 15 else resets
+
+
+def phase_curves(actors, origin, bucket, encounter_id=None):
+    segments = (segment for actor in actors for segment in _health_segments(actor))
+    raw_groups = []
     active = []
     phase_start = origin
     for actor, points, end, reset in sorted(segments, key=lambda segment: segment[1][0][0]):
         start = points[0][0] if reset else actor["start"]
         initial = points[0][1]
         synchronized = reset and any(
-            other_reset and other["unit"] != actor["unit"] and start - other_start < PHASE_GAP_MS
-            for other, other_start, other_reset in active
+            other["reset"] and other["actor"]["unit"] != actor["unit"] and start - other["start"] < PHASE_GAP_MS
+            for other in active
         )
-        different = all(other["unit"] != actor["unit"] for other, _, _ in active)
-        retired = all(other["last_ms"] < start or other["zero_ms"] is not None and other["zero_ms"] <= start
-                      for other, _, _ in active)
+        different = all(other["actor"]["unit"] != actor["unit"] for other in active)
+        retired = all(other["end"] < start or other["zero_ms"] is not None and other["zero_ms"] <= start
+                      for other in active)
         late = start - phase_start >= PHASE_GAP_MS and initial >= 85
         if not synchronized and (reset or retired or (different and late)):
-            phase += 1
             phase_start = start
             active = []
-        # Detect resets and minima before sampling the chart, including multiple events in one bucket.
-        sampled = [list(group)[-1] for _, group in groupby(points, key=lambda point: (point[0] - start) // bucket)]
-        if sampled[0] != points[0]:
-            sampled.insert(0, points[0])
+            raw_groups.append(active)
         peak_idx = max(range(len(points)), key=lambda i: points[i][1]) if reset else 0
-        combat_points = points[peak_idx:]
-        curve = dict(name=actor["name"], unit=actor["unit"], phase=f"P{phase}",
-                     start_sec=(start-origin)/1000, end_sec=(end-origin)/1000,
-                     last_ms=end, zero_ms=next((ms for ms, pct in combat_points if pct == 0), None),
-                     minimum=min(pct for _, pct in combat_points),
-                     points=[[(ms-origin)/1000, round(pct, 2)] for ms, pct in sampled])
-        active.append((curve, start, reset))
-        curves.append(curve)
+        zero_ms = next((ms for ms, pct in points[peak_idx:] if pct == 0), None)
+        active.append(dict(actor=actor, points=points, start=start, end=end, reset=reset,
+                           peak_idx=peak_idx, peak_hp=points[peak_idx][1], zero_ms=zero_ms))
+
+    curves = []
+    phase = 0
+    for group in raw_groups:
+        phase += 1
+        targets = _regen_targets(group, encounter_id)
+        if not targets:
+            curves.extend(_phase_curve(segment, phase, origin, bucket) for segment in group)
+            continue
+        curves.extend(_phase_curve(segment, phase, origin, bucket, kind="regen") for segment in targets)
+        primary = min(targets, key=lambda segment: segment["peak_hp"])
+        regen_peak_ms = primary["points"][primary["peak_idx"]][0]
+        post_indices = []
+        entered_combat = False
+        for segment in group:
+            points, peak_idx = segment["points"], segment["peak_idx"]
+            post_idx = peak_idx
+            if abs(points[peak_idx][0] - regen_peak_ms) > 5_000:
+                post_idx = next((i for i, (ms, _) in enumerate(points) if ms >= regen_peak_ms), len(points) - 1)
+            post_indices.append(post_idx)
+            post = points[post_idx:]
+            if post[-1][0] - post[0][0] >= 3_000 and post[0][1] - min(pct for _, pct in post) >= 1.5:
+                entered_combat = True
+        if entered_combat:
+            phase += 1
+            curves.extend(_phase_curve(segment, phase, origin, bucket, post_idx=post_idx)
+                          for segment, post_idx in zip(group, post_indices))
     return curves
 
 
@@ -168,24 +244,49 @@ def attempt_progress(db, s):
     s["observed_end"] = max(end or origin, origin)
     s["duration_ms"] = s["observed_end"] - origin
     s["duration_label"] = clock(s["duration_ms"])
-    s["curves"] = localization.cached(s["report"], f"boss-review-hp-v3:{s['id']}", lambda: health(db, s))
+    s["curves"] = localization.cached(s["report"], f"boss-review-hp-v4:{s['id']}", lambda: health(db, s))
     milestones = []
     for phase, grouped in groupby(s["curves"], key=lambda curve: curve["phase"]):
         group = list(grouped)
-        lowest = min(group, key=lambda curve: curve["minimum"])
-        milestones.append(dict(phase=phase, name=lowest["name"], start_sec=group[0]["start_sec"],
-                               end_sec=max(curve["end_sec"] for curve in group),
-                               min_hp=round(lowest["minimum"], 1)))
+        start_sec = min(curve["start_sec"] for curve in group)
+        end_sec = max(curve["end_sec"] for curve in group)
+        if all(curve.get("kind") == "regen" for curve in group):
+            primary = min(group, key=lambda curve: curve["minimum"])
+            hp = round(primary["minimum"], 1)
+            milestones.append(dict(phase=phase, name=f"{primary['name']}（复活回血）",
+                                   start_sec=start_sec, end_sec=end_sec, min_hp=hp,
+                                   hp_label=f"回血至 {hp:.1f}%", kind="regen", targets=[(primary["name"], hp)]))
+        elif len(group) > 1:
+            targets = [(curve["name"], round(curve["minimum"], 1)) for curve in group]
+            average = round(sum(curve["minimum"] for curve in group) / len(group), 1)
+            milestones.append(dict(phase=phase, name=" + ".join(name for name, _ in targets),
+                                   start_sec=start_sec, end_sec=end_sec, min_hp=average,
+                                   hp_label=" / ".join(f"{hp:.1f}%" for _, hp in targets), kind="multi", targets=targets))
+        else:
+            only = group[0]
+            milestones.append(dict(phase=phase, name=only["name"], start_sec=start_sec,
+                                   end_sec=end_sec, min_hp=round(only["minimum"], 1)))
     last = milestones[-1] if milestones else None
     kill = s["result"] == "击杀"
     hp = last["min_hp"] if last else None
+    kind = last.get("kind") if last else None
     label = "击杀" if kill else "血量未观测"
     if last and not kill:
-        name = f"{last['name']} " if len(milestones) > 1 else ""
-        label = f"{last['phase']} · {name}{hp:.1f}%"
+        if kind == "regen":
+            target_name = last["targets"][0][0]
+            label = f"{last['phase']} · 复活{target_name}（{last['hp_label']}）"
+        elif kind == "multi":
+            targets_label = " / ".join(f"{name} {value:.1f}%" for name, value in last["targets"])
+            label = f"{last['phase']} · {targets_label}"
+        else:
+            name = f"{last['name']} " if len(milestones) > 1 else ""
+            label = f"{last['phase']} · {name}{hp:.1f}%"
+    if kind == "regen":
+        progress_key = (int(kill), len(milestones), 0, round(last["end_sec"] - last["start_sec"], 1), -hp)
+    else:
+        progress_key = (int(kill), len(milestones), 1, -hp if hp is not None else -100, s["duration_ms"]/1000)
     s.update(stage_index=len(milestones), stage_boss=last["name"] if last else "", stage_hp=hp,
-             stage_label=label, phase_milestones=milestones,
-             progress_key=(int(kill), len(milestones), -hp if hp is not None else -100, s["duration_ms"]/1000))
+             stage_label=label, phase_milestones=milestones, progress_key=progress_key)
 
     def first_death():
         rows = death_rows(db, s, 1)
@@ -304,7 +405,7 @@ def comparison(samples, params):
                 )
 
     groups = []
-    for (kill, phase), grouped in groupby(ranked, key=lambda s: (1, 0) if s["result"] == "??" else (0, s["stage_index"])):
+    for (kill, phase), grouped in groupby(ranked, key=lambda s: (1, 0) if s["result"] == "击杀" else (0, s["stage_index"])):
         group = list(grouped)
         key = "kill" if kill else f"P{phase}" if phase else "unobserved"
         label = "击杀" if kill else "止步 P1" if phase == 1 else f"进入 P{phase}" if phase else "血量未观测"

@@ -88,7 +88,7 @@
                     {% if s.key == base.key %}<small>基准</small>{% endif %}
                 </th>
                 <td>{{ s.stage_label }}</td>
-                <td>{% for phase in s.phase_milestones %}<small><strong>{{ phase.phase }}</strong> · {{ phase.name }} · {{ phase.start_sec|floatformat:1 }}–{{ phase.end_sec|floatformat:1 }} 秒 · {{ phase.min_hp|floatformat:1 }}%</small>{% empty %}—{% endfor %}</td>
+                <td>{% for phase in s.phase_milestones %}<small><strong>{{ phase.phase }}</strong> · {{ phase.name }} · {{ phase.start_sec|floatformat:1 }}–{{ phase.end_sec|floatformat:1 }} 秒 · {% if phase.hp_label %}{{ phase.hp_label }}{% else %}{{ phase.min_hp|floatformat:1 }}%{% endif %}</small>{% empty %}—{% endfor %}</td>
                 <td data-cursor-hp="{{ s.number }}" data-duration-ms="{{ s.duration_ms }}">—</td>
             </tr>
             {% endfor %}

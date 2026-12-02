@@ -210,6 +210,60 @@ def phased_raid_fixture(reset=False, gradual_reset=False):
     return "".join(rows).encode()
 
 
+def altar_raid_progress_fixture():
+    origin = 1000
+    zul = 'Creature-0-0-0-0-257911-0001,"祖尔加",0,0'
+    mal = 'Creature-0-0-0-0-259854-0002,"妖术领主玛拉卡斯",0,0'
+    player = 'Player-1,"玩家1",0,0'
+
+    def timestamp(ms, row):
+        minutes, within_minute = divmod(ms, 60_000)
+        seconds, millis = divmod(within_minute, 1000)
+        return f"9/2/2026 18:{minutes:02}:{seconds:02}.{millis:03}+8  {row}\r\n"
+
+    def samples(boss, observations):
+        guid = boss.split(",", 1)[0]
+        for moment, pct in observations:
+            unit = f"{guid},0,{round(pct * 1000)},100000,0,0,0,0,0,0,3,60,100,0,101.0,55.0,2201,1.25,80"
+            yield moment, f'SPELL_DAMAGE,{player},{boss},33,"攻击",4,{unit},100,120,20,4,0,0,0,nil,nil,nil,ST'
+
+    initial_zul = [(100, 100), (60_000, 77), (150_000, 5), (157_000, 0), (250_000, 0), (350_000, 0)]
+    initial_mal = [(165_000, 100), (260_000, 48), (347_000, 0), (350_000, 0)]
+    early_zul = [(351_900, 1.2), (357_000, 10), (359_000, 9.95)]
+    early_mal = [(353_000, 2), (359_000, 25.9), (361_000, 25.85)]
+    attempts = [
+        (352_000, 0, [], []),
+        (366_000, 0, early_zul + [(365_000, 24)], early_mal + [(365_000, 40)]),
+    ]
+    for zul_peak, zul_residual, mal_peak, mal_residual in ((49.3, 42.6, 79.7, 71.9), (40.6, 32.1, 69.8, 62.3),
+                                                           (65, 0, 62, 0)):
+        zul_recovery = early_zul + [(371_000, 25), (386_000, zul_peak), (400_000, zul_peak - 2),
+                                    (449_400, zul_residual)]
+        mal_recovery = early_mal + [(371_000, 51.8), (373_000, 51.75), (386_000, mal_peak),
+                                    (400_000, mal_peak - 2), (449_400, mal_residual)]
+        attempts.append((450_000, int(zul_residual == 0), zul_recovery, mal_recovery))
+
+    rows = [timestamp(0, "COMBAT_LOG_VERSION,22,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,12.1.0,PROJECT_ID,1")]
+    for end, kill, zul_recovery, mal_recovery in attempts:
+        events = [(0, 'ENCOUNTER_START,3429,"盘卷祭坛",16,20'),
+                  (end, f'ENCOUNTER_END,3429,"盘卷祭坛",16,20,{kill}')]
+        events.extend(samples(zul, initial_zul + zul_recovery))
+        events.extend(samples(mal, initial_mal + mal_recovery))
+        rows.extend(timestamp(origin + moment, row) for moment, row in sorted(events))
+        origin += end + 5000
+    return "".join(rows).encode()
+
+
+def register_phased_raid_bosses(name="阶段首领", creatures=("首领甲", "首领乙", "重复小怪", "短命召唤物")):
+    release = JournalRelease.objects.create(build="12.1.0", status="complete")
+    JournalState.objects.create(active_release=release)
+    instance = JournalInstance.objects.create(release=release, journal_id=21, name="测试团本", kind="raid")
+    JournalEncounter.objects.create(
+        instance=instance, journal_id=999, name=name,
+        payload={"dungeon_encounter_id": 3429, "creatures": [{"name": creature} for creature in creatures]},
+    )
+
+
 def altar_mechanics_fixture(extra_events=()):
     boss = 'Creature-0-1-1-1-257911-A,"祖尔加",0,0'
     first, second = 'Player-1,"甲",0,0', 'Player-2,"乙",0,0'
@@ -1510,20 +1564,10 @@ class CombatWorkbenchTests(TestCase):
         self.assertEqual([(e["t"],e["status"],len(e["targets"])) for e in events],
                          [(1000, "warn", 8), (6200, "fail", 8)])
 
-    def register_phased_raid_bosses(self):
-        release = JournalRelease.objects.create(build="12.1.0", status="complete")
-        JournalState.objects.create(active_release=release)
-        instance = JournalInstance.objects.create(release=release, journal_id=21, name="测试团本", kind="raid")
-        JournalEncounter.objects.create(
-            instance=instance, journal_id=999, name="阶段首领",
-            payload={"dungeon_encounter_id": 3429, "creatures": [{"name": name}
-                     for name in ("首领甲", "首领乙", "重复小怪", "短命召唤物")]},
-        )
-
     def test_boss_review_ranks_relay_attempts_and_limits_wipe_review_to_first_three_deaths(self):
         from bs4 import BeautifulSoup
 
-        self.register_phased_raid_bosses()
+        register_phased_raid_bosses()
         report = self.ingest(self.owner, 2, phased_raid_fixture())
         directory = self.client.get(reverse("combat_battles"), {"log": report.pk})
         self.assertContains(directory, "首领开荒复盘")
@@ -1591,20 +1635,82 @@ class CombatWorkbenchTests(TestCase):
         self.assertEqual((p1["points"][-1], p2["points"][0]), ([12, 45], [12.1, 100]))
 
     def test_boss_review_groups_gradual_resets_and_ranks_them_ahead_of_p2(self):
-        self.register_phased_raid_bosses()
+        register_phased_raid_bosses()
         report = self.ingest(self.owner, 2, phased_raid_fixture(gradual_reset=True))
         page = self.client.get(reverse("combat_workspace"), {
             "log": report.pk, "panel": "boss", "cohort": analysis.catalog([report])[0][0]["cohort"],
         })
         self.assertEqual(page.status_code, 200)
-        p2, p3 = page.context["choices"]
+        p2, p4 = page.context["choices"]
         self.assertEqual((p2["stage_index"], p2["stage_hp"]), (2, 0))
-        self.assertEqual([(c["phase"], c["name"], c["minimum"]) for c in p3["curves"]], [
-            ("P1", "首领甲", 0), ("P2", "首领乙", 0),
-            ("P3", "首领甲", 45.6), ("P3", "首领乙", 71.6),
+        self.assertEqual([(c["phase"], c["name"], c["minimum"]) for c in p4["curves"]], [
+            ("P1", "首领甲", 0), ("P2", "首领乙", 0), ("P3", "首领甲", 51.2),
+            ("P4", "首领甲", 45.6), ("P4", "首领乙", 71.6),
         ])
-        self.assertEqual(p3["stage_label"], "P3 · 首领甲 45.6%")
-        self.assertEqual([s["key"] for s in page.context["shown"]], [p3["key"], p2["key"]])
+        self.assertEqual((p4["stage_index"], p4["stage_label"]), (4, "P4 · 首领甲 45.6% / 首领乙 71.6%"))
+        self.assertEqual([s["key"] for s in page.context["shown"]], [p4["key"], p2["key"]])
+
+    def test_altar_boss_review_splits_noisy_recovery_and_ranks_joint_health(self):
+        register_phased_raid_bosses("盘卷祭坛", ("祖尔加", "妖术领主玛拉卡斯"))
+        report = self.ingest(self.owner, 2, altar_raid_progress_fixture())
+        page = self.client.get(reverse("combat_workspace"), {
+            "log": report.pk, "panel": "boss", "cohort": analysis.catalog([report])[0][0]["cohort"],
+        })
+        self.assertEqual(page.status_code, 200)
+        p2, p3, p4_high, p4_low, kill = page.context["choices"]
+        for attempt in page.context["choices"]:
+            self.assertEqual(attempt["phase_milestones"][:2], [
+                {"phase": "P1", "name": "祖尔加", "start_sec": 0.1, "end_sec": 157, "min_hp": 0},
+                {"phase": "P2", "name": "妖术领主玛拉卡斯", "start_sec": 165, "end_sec": 347, "min_hp": 0},
+            ])
+            self.assertEqual(attempt["curves"][0]["points"][-1], [157, 0])
+        self.assertEqual((p2["stage_index"], p3["stage_index"], p4_high["stage_index"], p4_low["stage_index"]),
+                         (2, 3, 4, 4))
+        self.assertEqual(p3["stage_label"], "P3 · 复活祖尔加（回血至 24.0%）")
+        self.assertEqual(p3["phase_milestones"][-1]["targets"], [("祖尔加", 24)])
+        self.assertEqual(p3["curves"][-1]["points"][0], [351.9, 1.2])
+
+        for attempt, peaks, residuals, average in ((p4_high, (49.3, 79.7), (42.6, 71.9), 57.2),
+                                                    (p4_low, (40.6, 69.8), (32.1, 62.3), 47.2)):
+            with self.subTest(number=attempt["number"]):
+                regen, main, other = attempt["curves"][2:]
+                self.assertEqual((regen["phase"], regen["kind"], regen["name"], regen["minimum"]),
+                                 ("P3", "regen", "祖尔加", peaks[0]))
+                self.assertIsNone(regen["zero_ms"])
+                self.assertEqual(regen["points"][-1], [386, peaks[0]])
+                self.assertEqual([(curve["phase"], curve["kind"], curve["name"], curve["points"][0],
+                                   curve["minimum"]) for curve in (main, other)], [
+                    ("P4", "combat", "祖尔加", [386, peaks[0]], residuals[0]),
+                    ("P4", "combat", "妖术领主玛拉卡斯", [386, peaks[1]], residuals[1]),
+                ])
+                self.assertEqual(attempt["stage_hp"], average)
+                self.assertEqual(attempt["stage_label"],
+                                 f"P4 · 祖尔加 {residuals[0]:.1f}% / 妖术领主玛拉卡斯 {residuals[1]:.1f}%")
+        # 即使玛拉卡斯峰值更低，盘卷祭坛的回血阶段也只追踪祖尔加。
+        self.assertEqual(kill["phase_milestones"][2]["targets"], [("祖尔加", 65)])
+        self.assertEqual([(group["key"], [a["number"] for a in group["attempts"]])
+                          for group in page.context["groups"]],
+                         [("kill", [5]), ("P4", [4, 3]), ("P3", [2]), ("P2", [1])])
+        self.assertEqual(kill["stage_label"], "击杀")
+        self.assertContains(page, "祖尔加（复活回血） · 351.9–386.0 秒 · 回血至 40.6%")
+        self.assertContains(page, "祖尔加 + 妖术领主玛拉卡斯 · 386.0–449.4 秒 · 32.1% / 62.3%")
+
+    def test_boss_health_curves_keep_similar_recovery_targets(self):
+        from botend.services.combat_boss_comparison import phase_curves
+
+        def actor(name, unit, points):
+            return dict(name=name, unit=unit, start=points[0][0], end=points[-1][0], points=points)
+
+        first = actor("首领甲", 1, [(100, 100), (10_000, 0), (20_000, 5), (28_000, 20),
+                                     (31_000, 30), (34_000, 28.5)])
+        for other_peak, expected in ((44, ["首领甲", "首领乙"]), (45, ["首领甲"])):
+            with self.subTest(other_peak=other_peak):
+                second = actor("首领乙", 2, [(12_000, 100), (18_000, 0), (20_000, 5), (28_000, 25),
+                                              (31_000, other_peak), (34_000, other_peak)])
+                curves = phase_curves([first, second], 0, 1000)
+                self.assertEqual([c["name"] for c in curves if c["phase"] == "P3"], expected)
+                self.assertEqual([(c["name"], c["minimum"]) for c in curves if c["phase"] == "P4"],
+                                 [("首领甲", 28.5), ("首领乙", other_peak)])
 
     def test_dungeon_boss_is_a_wave_of_a_specific_run(self):
         other = self.ingest(self.owner, 2)
@@ -3589,6 +3695,47 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 expect(death).to_be_visible()
                 self.assertIn("?t=10000", death.get_attribute("href"))
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 391)
+                self.assertFalse(errors)
+            finally:
+                browser.close()
+
+    def test_altar_boss_chart_cursor_reads_recovery_then_both_targets(self):
+        from urllib.parse import urlencode
+
+        from playwright.sync_api import expect, sync_playwright
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(self.settings(COMBAT_LOG_ROOT=root/"hot", COMBAT_LOG_COLD_ROOT=root/"cold"))
+        register_phased_raid_bosses("盘卷祭坛", ("祖尔加", "妖术领主玛拉卡斯"))
+        user = get_user_model().objects.create_user(username="盘卷祭坛阶段验收")
+        raw = altar_raid_progress_fixture()
+        report = archive.create(user, "盘卷祭坛阶段.txt", len(raw))
+        archive.put_part(user, report.pk, 0, raw)
+        with patch.object(archive, "launch", side_effect=archive.collect):
+            archive.enqueue(user, report.pk)
+        self.client.force_login(user)
+        report.refresh_from_db()
+        self.assertEqual(report.state, "ready", report.message)
+        path = reverse("combat_workspace") + "?" + urlencode({
+            "log": report.pk, "panel": "boss", "cohort": analysis.catalog([report])[0][0]["cohort"],
+        })
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="msedge")
+            try:
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.context.add_cookies([{"url": self.live_server_url, "name": "sessionid",
+                                           "value": self.client.cookies["sessionid"].value}])
+                page.goto(self.live_server_url + path)
+                cursor = page.locator("#boss-cursor")
+                reading = page.locator('[data-cursor-hp="4"]')
+                expect(page.locator("#boss-chart")).to_be_visible()
+                for second, expected in (("150", "P1 · 祖尔加 5%"), ("165", "P2 · 妖术领主玛拉卡斯 100%"),
+                                         ("371", "P3 · 祖尔加 25%"),
+                                         ("400", "P4 · 祖尔加 38.6%、妖术领主玛拉卡斯 67.8%")):
+                    cursor.fill(second)
+                    expect(reading).to_have_text(expected)
                 self.assertFalse(errors)
             finally:
                 browser.close()
