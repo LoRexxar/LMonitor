@@ -227,10 +227,10 @@ def altar_raid_progress_fixture():
             unit = f"{guid},0,{round(pct * 1000)},100000,0,0,0,0,0,0,3,60,100,0,101.0,55.0,2201,1.25,80"
             yield moment, f'SPELL_DAMAGE,{player},{boss},33,"攻击",4,{unit},100,120,20,4,0,0,0,nil,nil,nil,ST'
 
-    initial_zul = [(100, 100), (60_000, 77), (150_000, 5), (157_000, 0), (250_000, 0), (350_000, 0)]
-    initial_mal = [(165_000, 100), (260_000, 48), (347_000, 0), (350_000, 0)]
+    initial_zul = [(100, 100), (60_000, 77), (150_000, 5), (157_000, 0.001), (250_000, 0.001), (350_000, 0)]
+    initial_mal = [(165_000, 100), (260_000, 48), (347_000, 0.001), (349_000, 0), (350_000, 0.001)]
     early_zul = [(351_900, 1.2), (357_000, 10), (359_000, 9.95)]
-    early_mal = [(353_000, 2), (359_000, 25.9), (361_000, 25.85)]
+    early_mal = [(351_870, 2), (359_000, 25.9), (361_000, 25.85)]
     attempts = [
         (352_000, 0, [], []),
         (366_000, 0, early_zul + [(365_000, 24)], early_mal + [(365_000, 40)]),
@@ -239,7 +239,7 @@ def altar_raid_progress_fixture():
                                                            (65, 0, 62, 0)):
         zul_recovery = early_zul + [(371_000, 25), (386_000, zul_peak), (400_000, zul_peak - 2),
                                     (449_400, zul_residual)]
-        mal_recovery = early_mal + [(371_000, 51.8), (373_000, 51.75), (386_000, mal_peak),
+        mal_recovery = early_mal + [(371_000, 51.8), (373_000, 51.75), (385_970, mal_peak),
                                     (400_000, mal_peak - 2), (449_400, mal_residual)]
         attempts.append((450_000, int(zul_residual == 0), zul_recovery, mal_recovery))
 
@@ -1681,7 +1681,7 @@ class CombatWorkbenchTests(TestCase):
                 self.assertEqual([(curve["phase"], curve["kind"], curve["name"], curve["points"][0],
                                    curve["minimum"]) for curve in (main, other)], [
                     ("P4", "combat", "祖尔加", [386, peaks[0]], residuals[0]),
-                    ("P4", "combat", "妖术领主玛拉卡斯", [386, peaks[1]], residuals[1]),
+                    ("P4", "combat", "妖术领主玛拉卡斯", [385.97, peaks[1]], residuals[1]),
                 ])
                 self.assertEqual(attempt["stage_hp"], average)
                 self.assertEqual(attempt["stage_label"],
@@ -1711,6 +1711,22 @@ class CombatWorkbenchTests(TestCase):
                 self.assertEqual([c["name"] for c in curves if c["phase"] == "P3"], expected)
                 self.assertEqual([(c["name"], c["minimum"]) for c in curves if c["phase"] == "P4"],
                                  [("首领甲", 28.5), ("首领乙", other_peak)])
+
+    def test_boss_health_curves_distinguish_dormant_hp_from_low_health(self):
+        from botend.services.combat_boss_comparison import phase_curves
+
+        points = [(100, 100), (10_000, 0.001), (15_000, 0), (20_000, 0.001),
+                  (24_000, 1.2), (34_000, 24)]
+        actor = dict(name="首领甲", unit=1, start=100, end=34_000, points=points)
+        combat, regen = phase_curves([actor], 0, 1000)
+        self.assertEqual((combat["end_sec"], combat["zero_ms"], regen["start_sec"]), (10, 10_000, 24))
+
+        for residual in (0.05, 0.1):
+            with self.subTest(residual=residual):
+                points = [(100, 100), (10_000, residual), (15_000, residual)]
+                actor = dict(name="首领甲", unit=1, start=100, end=15_000, points=points)
+                combat, = phase_curves([actor], 0, 1000)
+                self.assertEqual((combat["end_sec"], combat["zero_ms"], combat["minimum"]), (15, None, residual))
 
     def test_dungeon_boss_is_a_wave_of_a_specific_run(self):
         other = self.ingest(self.owner, 2)

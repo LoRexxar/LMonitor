@@ -16,6 +16,7 @@ from botend.services.combat_replay_activity import boss_groups
 
 COLORS = ("#3483cf", "#d37818", "#138b78", "#a36bc4", "#c5536b", "#6b8b34")
 PHASE_GAP_MS = 15_000
+ZERO_HP_PCT = 0.05
 
 
 def fields(query, *omit):
@@ -93,9 +94,10 @@ def health(db, s):
 def _health_segments(actor):
     points = actor["points"]
     start = trough_idx = 0
-    first_zero_idx = 0 if points[0][1] == 0 else None
+    first_zero_idx = 0 if points[0][1] < ZERO_HP_PCT else None
     peak_idx = None
     for i, (ms, pct) in enumerate(points[1:], 1):
+        at_zero = pct < ZERO_HP_PCT
         if peak_idx is not None:
             peak = points[peak_idx][1]
             if pct >= peak:
@@ -107,25 +109,25 @@ def _health_segments(actor):
                 continue
             peak_idx = None
             trough_idx = i
-            first_zero_idx = i if pct == 0 else None
+            first_zero_idx = i if at_zero else None
             continue
 
         trough_pct = points[trough_idx][1]
         recovery = pct - trough_pct
-        if pct <= trough_pct:
+        if pct <= trough_pct or (trough_pct < ZERO_HP_PCT and at_zero):
             trough_idx = i
-            if pct == 0 and first_zero_idx is None:
+            if at_zero and first_zero_idx is None:
                 first_zero_idx = i
         elif (trough_pct <= 55 and recovery >= 25
               or trough_pct <= 1 and recovery >= 10
               or ms - points[i-1][0] >= 30_000 and recovery >= 15):
-            cut_end = first_zero_idx if trough_pct == 0 and first_zero_idx is not None else trough_idx
+            cut_end = first_zero_idx if trough_pct < ZERO_HP_PCT and first_zero_idx is not None else trough_idx
             yield actor, points[start:cut_end + 1], points[cut_end][0], start > 0
             start = trough_idx + 1
             peak_idx = trough_idx = i
             first_zero_idx = None
 
-    if peak_idx is None and first_zero_idx is not None and points[-1][1] == 0:
+    if peak_idx is None and first_zero_idx is not None and points[-1][1] < ZERO_HP_PCT:
         yield actor, points[start:first_zero_idx + 1], points[first_zero_idx][0], start > 0
     else:
         yield actor, points[start:], actor["end"], start > 0
@@ -146,7 +148,7 @@ def _phase_curve(segment, phase, origin, bucket, *, kind="combat", post_idx=None
             peak_idx = 0
         combat_points = points[peak_idx:]
         minimum = min(pct for _, pct in combat_points)
-        zero_ms = next((ms for ms, pct in combat_points if pct == 0), None)
+        zero_ms = next((ms for ms, pct in combat_points if pct < ZERO_HP_PCT), None)
 
     sampled = [list(group)[-1] for _, group in groupby(points, key=lambda point: (point[0] - start) // bucket)]
     if sampled[0] != points[0]:
@@ -194,7 +196,7 @@ def phase_curves(actors, origin, bucket, encounter_id=None):
             active = []
             raw_groups.append(active)
         peak_idx = max(range(len(points)), key=lambda i: points[i][1]) if reset else 0
-        zero_ms = next((ms for ms, pct in points[peak_idx:] if pct == 0), None)
+        zero_ms = next((ms for ms, pct in points[peak_idx:] if pct < ZERO_HP_PCT), None)
         active.append(dict(actor=actor, points=points, start=start, end=end, reset=reset,
                            peak_idx=peak_idx, peak_hp=points[peak_idx][1], zero_ms=zero_ms))
 
@@ -222,8 +224,10 @@ def phase_curves(actors, origin, bucket, encounter_id=None):
                 entered_combat = True
         if entered_combat:
             phase += 1
+            ordered = sorted(zip(group, post_indices),
+                             key=lambda item: (item[0]["actor"]["start"], item[0]["actor"]["name"]))
             curves.extend(_phase_curve(segment, phase, origin, bucket, post_idx=post_idx)
-                          for segment, post_idx in zip(group, post_indices))
+                          for segment, post_idx in ordered)
     return curves
 
 
@@ -244,7 +248,7 @@ def attempt_progress(db, s):
     s["observed_end"] = max(end or origin, origin)
     s["duration_ms"] = s["observed_end"] - origin
     s["duration_label"] = clock(s["duration_ms"])
-    s["curves"] = localization.cached(s["report"], f"boss-review-hp-v4:{s['id']}", lambda: health(db, s))
+    s["curves"] = localization.cached(s["report"], f"boss-review-hp-v5:{s['id']}", lambda: health(db, s))
     milestones = []
     for phase, grouped in groupby(s["curves"], key=lambda curve: curve["phase"]):
         group = list(grouped)
