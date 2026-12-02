@@ -1468,7 +1468,7 @@ class WagoSkillDiffMonitor(BaseScan):
                             and str(filters.get('build') or '') == version
                             and str(filters.get('locale') or '') == source['locale']):
                         candidate = records[0]
-                schema_cache[key] = candidate if isinstance(candidate, dict) and list(candidate)[:1] == ['ID'] else None
+                schema_cache[key] = candidate if isinstance(candidate, dict) and 'ID' in candidate else None
             return schema_cache[key]
 
         def previous_for(source):

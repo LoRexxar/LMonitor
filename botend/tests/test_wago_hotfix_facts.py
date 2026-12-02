@@ -7,6 +7,25 @@ from botend.services.wago_hotfix_facts import decode_hotfix_row, previous_hotfix
 from botend.services.wago_hotfix_source import collect_hotfix_build_rows, collect_hotfix_push_rows, collect_hotfix_record_history, HotfixSourceIncomplete
 
 
+def spell_visual_missile_fixture():
+    # Wago SpellVisualMissile, 布局 EC765EB2；美服 push 114291、record 30754。
+    columns = (
+        'CastOffset_0', 'CastOffset_1', 'CastOffset_2',
+        'ImpactOffset_0', 'ImpactOffset_1', 'ImpactOffset_2',
+        'ID', 'SpellVisualEffectNameID', 'SoundEntriesID', 'Attachment', 'DestinationAttachment',
+        'CastPositionerID', 'ImpactPositionerID', 'FollowGroundHeight', 'FollowGroundDropSpeed',
+        'FollowGroundApproach', 'Flags', 'SpellMissileMotionID', 'AnimKitID', 'ClutterLevel',
+        'DecayTimeAfterImpact', 'Field_11_0_0_54210_017', 'MinimumSpellVisualDensityFilterType',
+        'MinimumSpellVisualDensityFilterParam', 'ReducedSpellVisualDensityFilterType',
+        'ReducedSpellVisualDensityFilterParam', 'SpellVisualMissileSetID',
+    )
+    payload = [
+        ['0.60000002384186', '0.60000002384186', '0'], ['0', '0', '0'],
+        30754, 58042, 381128, -1, 19, 23, 0, 100, 200, 1000, 262156, 5256, 0, 0, 0, 0, 0, 0, 0, 0, 25628,
+    ]
+    return dict.fromkeys(columns), payload
+
+
 class WagoHotfixFactsTests(SimpleTestCase):
     def test_push_search_recovers_from_repeated_pages_by_conserved_record_prefixes(self):
         rows = [
@@ -157,6 +176,20 @@ class WagoHotfixFactsTests(SimpleTestCase):
             {'field': 'BonusCoefficientFromAP', 'before': '6.9677400588989', 'after': '10.451600074768'},
             {'field': 'PvpMultiplier', 'before': '0.68000000715256', 'after': '0.5440000295639'},
         ])
+
+    def test_decodes_spell_visual_missile_with_id_after_array_columns(self):
+        schema, payload = spell_visual_missile_fixture()
+        row = decode_hotfix_row(payload, schema, record_id=30754)
+        self.assertIsNotNone(row)
+        self.assertEqual(list(row), list(schema))
+        self.assertEqual(row['ID'], '30754')
+        self.assertEqual([row[f'CastOffset_{i}'] for i in range(3)], payload[0])
+        self.assertEqual([row[f'ImpactOffset_{i}'] for i in range(3)], payload[1])
+        self.assertEqual(row['SpellVisualMissileSetID'], '25628')
+        self.assertEqual(decode_hotfix_row([*payload[:2], '', *payload[3:]], schema, record_id=30754), row)
+        self.assertIsNone(decode_hotfix_row(payload, schema, record_id=30755))
+        del schema['ID']
+        self.assertIsNone(decode_hotfix_row([*payload[:2], *payload[3:]], schema, record_id=30754))
 
     def test_rejects_missing_or_wrong_payload_identity_and_layout(self):
         self.assertIsNone(decode_hotfix_row(None, self.schema, record_id=1106904))

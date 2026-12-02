@@ -296,6 +296,11 @@ def _state_to_dict(s):
         'verified_empty': '已核验：区间无热修',
         'no_class_change': '无职业更新',
         'report_generated': '已生成报告',
+        'has_update_fallback': '检测到热修，明细待补全',
+        'init_has_update_fallback': '初始化检测到热修，明细待补全',
+        'source_unavailable_preserved': '源站不可用，已保留旧报告',
+        'generate_failed_fallback_report': '报告生成异常，已保留占位',
+        'no_data_fallback_report': '暂未获取到热修明细',
         'has_class_change': '有职业更新',
         'failed': '失败',
     }

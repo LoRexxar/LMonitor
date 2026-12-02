@@ -22,6 +22,7 @@ from botend.services.wago_report_html import build_wow_skill_diff_fallback_html
 from botend.portal.api import _normalize_url as _normalize_portal_url
 from botend.portal.api import _state_to_dict
 from botend.controller.plugins.wow.WagoSkillDiffMonitor import WagoDiffUnavailable, WagoSkillDiffMonitor
+from botend.tests.test_wago_hotfix_facts import spell_visual_missile_fixture
 
 
 class _FakeQuerySet:
@@ -61,6 +62,11 @@ class PortalWowSkillDiffReportViewTests(SimpleTestCase):
             'verified_empty': '已核验：区间无热修',
             'no_class_change': '无职业更新',
             'report_generated': '已生成报告',
+            'has_update_fallback': '检测到热修，明细待补全',
+            'init_has_update_fallback': '初始化检测到热修，明细待补全',
+            'source_unavailable_preserved': '源站不可用，已保留旧报告',
+            'generate_failed_fallback_report': '报告生成异常，已保留占位',
+            'no_data_fallback_report': '暂未获取到热修明细',
         }
         for code, message in messages.items():
             with self.subTest(status=code):
@@ -1924,6 +1930,33 @@ class WagoSkillDiffMonitorCursorTests(SimpleTestCase):
             self.assertEqual(monitor._fetch_latest_hotfix_push_id(
                 locale='enUS', region_id=3, current_build='12.1.0.69933',
             ), 112218)
+    def test_hotfix_facts_verify_spell_visual_missile_schema_with_nonleading_id(self):
+        monitor = WagoSkillDiffMonitor(None, SimpleNamespace())
+        schema, payload = spell_visual_missile_fixture()
+        sources = [(71138, 28889931552), (71238, 28884765577), (71240, 28889935092)]
+        builds = [f'12.1.7.{build}' for build, _ in sources]
+        monitor._build_versions_cache = {'versions': builds}
+        rows = [
+            {'id': source_id, 'region_id': 1, 'locale': 'enUS', 'table_name': 'SpellVisualMissile',
+             'record_id': 30754, 'push_id': 114291, 'build': build, 'status': 1, 'data': payload}
+            for build, source_id in sources
+        ]
+
+        with patch.object(monitor, '_fetch_db2_row_by_id', return_value=schema) as lookup, patch.object(
+            monitor, '_http_get_text', side_effect=AssertionError('unexpected network request'),
+        ) as fetch:
+            facts = monitor._resolve_hotfix_facts(rows, db2_build=builds[-1], interval_only=True)
+
+        fetch.assert_not_called()
+        self.assertEqual([call.args for call in lookup.call_args_list],
+                         [('SpellVisualMissile', build, 30754) for build in builds])
+        self.assertEqual([fact.get('source_build') for fact in facts], builds)
+        for fact in facts:
+            with self.subTest(build=fact['source_build']):
+                self.assertTrue(fact['after_verified'])
+                self.assertEqual(fact['after']['ID'], '30754')
+                self.assertEqual(fact['after']['SpellVisualMissileSetID'], '25628')
+
     def test_hotfix_facts_use_each_source_builds_schema_not_current_build_for_all(self):
         from collections import OrderedDict
         monitor = WagoSkillDiffMonitor(None, SimpleNamespace())

@@ -25,7 +25,7 @@ def decode_hotfix_row(payload, schema_row: Mapping, *, record_id: int):
     if not isinstance(payload, list) or not isinstance(schema_row, Mapping):
         return None
     keys = list(schema_row)
-    if not keys or keys[0] != 'ID':
+    if not keys or 'ID' not in keys:
         return None
     result = {}
     col = 0
