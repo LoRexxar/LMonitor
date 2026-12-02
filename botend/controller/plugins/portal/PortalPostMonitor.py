@@ -149,6 +149,7 @@ class PortalPostMonitor(BaseScan):
         return self._forum_metadata_collector().html_for_url(url)
 
     def update_blueposts(self):
+        self._translate_budget = 3
         self._official_budget = 3  # attempts, not successes; do not exhaust the feed on failures
         if hasattr(self, '_forum_collector'):
             del self._forum_collector
@@ -197,9 +198,12 @@ class PortalPostMonitor(BaseScan):
                     self.ensure_article_channel(obj)
                 # 1) 仅采集链接指定的楼层（不一定是主楼）
                 # 2) 标题/内容分段走 GLM 翻译（title_cn/content_cn）
-                if obj and self._translate_budget > 0:
-                    did = self._ensure_article_filled_and_translated(obj, source='blizzard_tracker')
-                    if did:
+                if obj and (self._translate_budget > 0 or self._official_budget > 0):
+                    allow_translate = self._translate_budget > 0
+                    did = self._ensure_article_filled_and_translated(
+                        obj, source='blizzard_tracker', allow_translate=allow_translate,
+                    )
+                    if did and allow_translate:
                         self._translate_budget -= 1
                 i += 1
                 if i >= 20:
@@ -209,10 +213,12 @@ class PortalPostMonitor(BaseScan):
         except Exception as e:
             logger.error(f"[PortalPostMonitor] blueposts error: {str(e)}")
 
-    def _ensure_article_filled_and_translated(self, article: WowArticle, source: str) -> bool:
+    def _ensure_article_filled_and_translated(self, article: WowArticle, source: str, *, allow_translate: bool = True) -> bool:
         """Stage body and translations outside locks; publish only to the unchanged post."""
         if source != 'blizzard_tracker':
-            return self.translation_service.translate_article_fields(article, logger_prefix='PortalPostMonitor')
+            return allow_translate and self.translation_service.translate_article_fields(
+                article, logger_prefix='PortalPostMonitor',
+            )
         if article.source != source or not article.is_active:
             return False
         collector = self._forum_metadata_collector()
@@ -229,7 +235,11 @@ class PortalPostMonitor(BaseScan):
             stored_link = '' if full else official_news_link(old_blocks)
             if stored_link is None:  # conflicting/unsafe stored evidence is not an ordinary post
                 return False
-            if not full and (len((article.content or '').strip()) < 200 or stored_link):
+            content = (article.content or '').strip()
+            needs_body = not full and (stored_link or (len(content) < 200 if allow_translate else not content))
+            if not allow_translate and (not needs_body or self._official_budget <= 0):
+                return False
+            if needs_body:
                 retry_at = article.content_fetch_retry_at
                 if retry_at and retry_at > timezone.now():
                     return False  # failed new posts can have no stored CTA (or body) yet
@@ -237,7 +247,7 @@ class PortalPostMonitor(BaseScan):
                     return False
                 forum = self._exact_blizzard_post_blocks(article.url)
                 link = official_news_link(forum)
-                if link is None:
+                if link is None or (not allow_translate and not link):
                     return False
                 if stored_link and official_news_id(link) != official_news_id(stored_link):
                     return False  # cached blocks are only a hint, never an outbound URL
@@ -266,7 +276,8 @@ class PortalPostMonitor(BaseScan):
                     draft.content_cn = draft.content_blocks_cn = ''
 
             collector.check_lease()
-            self.translation_service.translate_article_fields(draft, logger_prefix='PortalPostMonitor')
+            if allow_translate:
+                self.translation_service.translate_article_fields(draft, logger_prefix='PortalPostMonitor')
             changes = {f: getattr(draft, f) for f in fields if before[f] != getattr(draft, f)}
             return self._publish_tracker_changes(article, collector, before, changes)
         except MonitorTaskLeaseLost:

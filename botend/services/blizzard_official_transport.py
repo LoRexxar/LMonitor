@@ -13,7 +13,7 @@ from botend.services.exwind_article_body import exwind_image_allowed  # same pub
 
 
 MAX_HOPS = 3  # total HTML requests per article, including the initial URL
-MAX_IMAGES = 16
+MAX_IMAGES = 64
 HTML_LIMIT = 2 * 1024 * 1024
 IMAGE_LIMIT = 8 * 1024 * 1024
 

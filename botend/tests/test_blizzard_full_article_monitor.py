@@ -1,19 +1,22 @@
 """Bounded monitor/transport integration; real floor and official parsers, no live writes or sockets."""
 import json
 from datetime import timedelta
-from io import BytesIO
+from io import BytesIO, StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import requests
 from requests.adapters import HTTPAdapter
 from bs4 import BeautifulSoup
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import TestCase
 from django.utils import timezone
 
 from botend.controller.plugins.portal.PortalPostMonitor import PortalPostMonitor
-from botend.models import MonitorTaskLeaseLost, WowArticle
+from botend.models import MonitorTask, MonitorTaskLeaseLost, WowArticle
 from botend.services import blizzard_official_transport as transport
+from botend.tests.test_blizzard_forum import alter_html, synthetic_metadata
 from botend.tests.test_blizzard_post_body import page
 
 FORUM = 'https://us.forums.blizzard.com/en/wow/t/news/2434761/1'
@@ -121,6 +124,186 @@ class FullArticleMonitorTests(TestCase):
         self.assertTrue(all(d and d > timezone.now() for d in deadlines[:3]))
         self.assertIsNone(deadlines[3])
         self.assertTrue(rows.get(url=forums[3]).content.endswith('Final item.'))
+
+    def test_rss_official_upgrades_continue_after_translation_budget(self):
+        rss = 'https://us.forums.blizzard.com/en/wow/g/blizzard-tracker/posts.rss'
+        topics = range(2434761, 2434767)
+        forums = [FORUM.replace('2434761', str(topic)) for topic in topics]
+        fresh_news, fresh_final = NEWS[:-1] + '5', FINAL[:-1] + '5'
+        fresh_img = IMG.replace('item.png', 'other.png')
+        fragments = ['<p>Ordinary blue post.</p>'] * 3 + [CTA, CTA.replace(NEWS, fresh_news), '<p>Other reply.</p>']
+        teaser = WowArticle.objects.create(
+            url=forums[3], source='blizzard_tracker', content='Original preview. ' * 20,
+            content_blocks=json.dumps([{'type': 'html', 'html': CTA}]),
+            content_cn='旧摘要', content_blocks_cn='旧摘要结构',
+        )
+        forum_routes = {}
+        for topic, url, fragment in zip(topics, forums, fragments):
+            def add_post(data, *_):
+                data['post_stream'] = {'posts': [{'topic_id': topic, 'post_number': 1, 'cooked': fragment}]}
+            metadata = synthetic_metadata([{'id': 170, 'name': 'News', 'slug': 'news'}], topic_id=topic)
+            forum_routes[url] = alter_html(metadata, add_post)
+        feed = ''.join(f'<item><title>News</title><link>{url}</link></item>' for url in forums)
+        forum_routes[rss] = f'<rss><channel>{feed}</channel></rss>'
+        self.monitor.req.get = Mock(side_effect=lambda url, *a, **kw: SimpleNamespace(
+            url=url, status_code=200, text=forum_routes[url]))
+        self.detail.side_effect = lambda url: self.monitor._forum_metadata_collector().html_for_url(url)
+        self.valid()
+        self.routes.update({
+            fresh_news: reply(fresh_news, status=301, Location=fresh_final),
+            fresh_final: reply(fresh_final, HTML.replace(FINAL, fresh_final).replace(IMG, fresh_img)),
+            fresh_img: reply(fresh_img, b'\x89PNG\r\n\x1a\nother', mime='image/png'),
+        })
+        self.monitor._translate_budget = self.monitor._official_budget = 0
+
+        self.monitor.update_blueposts()
+
+        rows = {article.url: article for article in WowArticle.objects.all()}
+        self.assertEqual((self.monitor._translate_budget, self.monitor._official_budget), (0, 1))
+        self.assertEqual([rows[url].content for url in forums[:3]], ['Ordinary blue post.'] * 3)
+        self.assertEqual([call.args[0].pk for call in self.translate.call_args_list],
+                         [rows[url].pk for url in forums[:3]])
+        self.assertEqual(rows[forums[3]].pk, teaser.pk)
+        for url, requested, final in ((forums[3], NEWS, FINAL), (forums[4], fresh_news, fresh_final)):
+            with self.subTest(url=url):
+                article = rows[url]
+                self.assertEqual(article.content, 'Rewards\nFirst item.\nFinal item.')
+                self.assertEqual((article.content_cn, article.content_blocks_cn), ('', ''))
+                block, = json.loads(article.content_blocks)
+                self.assertEqual((block['official_article_url'], block['official_article_final_url']), (requested, final))
+                doc = BeautifulSoup(block['html'], 'html.parser')
+                self.assertTrue(doc.img['src'].startswith('https://oss.wowdaily.cn/portal/articles/'))
+                self.assertEqual(doc.a['href'], doc.img['src'])
+        self.assertFalse(rows[forums[5]].content)
+        self.assertEqual([call.args[0] for call in self.monitor.req.get.call_args_list], [rss, *forums])
+        self.assertEqual(self.calls, [NEWS, FINAL, IMG, fresh_news, fresh_final, fresh_img])
+        self.assertEqual(self.oss.call_count, 2)
+
+    def test_official_gallery_mirrors_22_images_and_rejects_65(self):
+        def gallery(count):
+            urls = [IMG.replace('item.png', f'reward-{i}.jpg') for i in range(count)]
+            images = ''.join(f'<a href="{url}"><img src="{url}"></a>' for url in urls)
+            self.valid()
+            self.routes[FINAL] = reply(FINAL, HTML.replace(f'<a href="{IMG}"><img src="{IMG}"></a>', images))
+            for i, url in enumerate(urls):
+                self.routes[url] = reply(url, b'\xff\xd8\xff' + str(i).encode(), mime='image/jpeg')
+            return urls
+
+        self.teaser()
+        urls = gallery(22)
+        self.assertTrue(self.fill())
+        block, = json.loads(self.snapshot()['content_blocks'])
+        doc = BeautifulSoup(block['html'], 'html.parser')
+        sources = [img['src'] for img in doc.select('img')]
+        self.assertEqual(len(set(sources)), 22)
+        self.assertEqual(sources, [link['href'] for link in doc.select('a')])
+        self.assertTrue(all(src.startswith('https://oss.wowdaily.cn/portal/articles/') for src in sources))
+        self.assertEqual(self.calls, [NEWS, FINAL, *urls])
+        self.assertEqual(self.oss.call_count, 22)
+
+        self.article = WowArticle.objects.create(url=FORUM[:-1] + '2', source='blizzard_tracker', category='bluepost')
+        self.detail.return_value = page([(2, CTA)], topic=2434761)
+        self.teaser()
+        before = self.snapshot()
+        self.calls.clear()
+        self.oss.reset_mock()
+        urls = gallery(65)
+        errors = []
+
+        def fetch(*args, **kwargs):
+            try:
+                return transport.fetch_official_blocks(*args, **kwargs)
+            except transport.OfficialFetchError as exc:
+                errors.append(str(exc))
+                raise
+
+        with patch('botend.controller.plugins.portal.PortalPostMonitor.fetch_official_blocks', side_effect=fetch):
+            self.assertFalse(self.fill())
+        self.assertEqual(errors, ['image_limit'])
+        self.assertEqual(self.calls, [NEWS, FINAL, *urls[:64]])
+        self.assertEqual(self.oss.call_count, 64)
+        self.assert_only_fetch_backoff(before)
+
+    def test_backfill_selects_teasers_and_reuses_verified_publication(self):
+        self.teaser()
+        self.article.title = 'Earlier preview'
+        self.article.save(update_fields=['title'])
+        latest = WowArticle.objects.create(
+            url=FORUM[:-1] + '2', title='Latest preview', source='blizzard_tracker', content='Latest summary',
+            content_blocks=self.article.content_blocks, content_cn='旧摘要', content_blocks_cn='旧摘要结构',
+        )
+        full = WowArticle.objects.create(
+            url=FORUM[:-1] + '3', source='blizzard_tracker', content='Verified full body',
+            content_blocks=json.dumps([{'type': 'html', 'html': CTA, 'official_article_url': NEWS}]),
+        )
+        ordinary = WowArticle.objects.create(url=FORUM[:-1] + '4', source='blizzard_tracker', content='A forum reply')
+        WowArticle.objects.create(url=FORUM[:-1] + '5', source='blizzard_tracker', is_active=False,
+                                  content_blocks=self.article.content_blocks)
+        WowArticle.objects.create(url=FORUM[:-1] + '6', source='icy_veins', content_blocks=self.article.content_blocks)
+        task = MonitorTask.objects.create(name='PortalPostMonitor', target=FORUM, proxy_enabled=True)
+        forum_get = Mock(return_value=SimpleNamespace(
+            status_code=200, text=page([(1, CTA), (2, CTA)], topic=2434761)))
+        req = SimpleNamespace(s=self.monitor.req.s, get=forum_get, set_current_task=Mock())
+        cmd = 'backfill_blizzard_official_articles'
+
+        def run(*args):
+            stdout = StringIO()
+            call_command(cmd, *args, stdout=stdout)
+            return json.loads(stdout.getvalue())
+
+        def translate(draft, **kwargs):
+            draft.content_cn = '官网全文译文'
+            return True
+
+        with (patch('botend.management.commands.backfill_blizzard_official_articles.LReq', return_value=req) as client,
+              patch('botend.controller.plugins.portal.PortalPostMonitor.build_translation_service',
+                    return_value=self.monitor.translation_service)):
+            before = list(WowArticle.objects.order_by('pk').values())
+            self.assertEqual(run('--dry-run', '--limit', '1'), {
+                'mode': 'dry-run', 'upgraded': 0, 'skipped': 0,
+                'targets': [{'id': latest.pk, 'title': latest.title, 'forum_url': latest.url, 'official_url': NEWS}],
+            })
+            explicit = run('--dry-run', '--ids', str(self.article.pk), str(full.pk), str(ordinary.pk))
+            self.assertEqual([row['id'] for row in explicit['targets']], [self.article.pk])
+            self.assertEqual(explicit['skipped'], 2)
+            self.assertEqual(list(WowArticle.objects.order_by('pk').values()), before)
+            for invalid in ('0', '51'):
+                with self.assertRaises(CommandError):
+                    run('--limit', invalid)
+            client.assert_not_called()
+            forum_get.assert_not_called()
+            self.oss.assert_not_called()
+            self.translate.assert_not_called()
+            self.assertEqual(self.calls, [])
+
+            self.valid()
+            self.translate.side_effect = translate
+            explicit = run('--ids', str(self.article.pk), str(full.pk), str(ordinary.pk))
+            self.assertEqual((explicit['upgraded'], explicit['skipped']), (1, 2))
+            self.assertEqual(self.snapshot()['content_cn'], '官网全文译文')
+            self.assertEqual(self.translate.call_args.args[0].content, 'Rewards\nFirst item.\nFinal item.')
+            self.translate.assert_called_once()
+
+            self.valid()
+            automatic = run('--limit', '1', '--no-translate')
+            self.assertEqual((automatic['upgraded'], automatic['skipped']), (1, 0))
+            self.assertEqual([row['id'] for row in automatic['targets']], [latest.pk])
+            self.translate.assert_called_once()
+            latest.refresh_from_db()
+            self.assertEqual((latest.content_cn, latest.content_blocks_cn), ('', ''))
+            for row in (self.snapshot(), {'content_blocks': latest.content_blocks}):
+                block, = json.loads(row['content_blocks'])
+                self.assertEqual((block['official_article_url'], block['official_article_final_url']), (NEWS, FINAL))
+                self.assertIn('https://oss.wowdaily.cn/portal/articles/', block['html'])
+            self.assertEqual([call.args[0] for call in forum_get.call_args_list], [FORUM, latest.url])
+            self.assertEqual(self.calls, [NEWS, FINAL, IMG] * 2)
+            self.assertEqual(self.oss.call_count, 2)
+            self.assertEqual([call.args[0] for call in req.set_current_task.call_args_list], [task, task])
+
+            repeated = run('--ids', str(self.article.pk), str(latest.pk))
+            self.assertEqual((repeated['upgraded'], repeated['skipped'], repeated['targets']), (0, 2, []))
+            self.assertEqual(client.call_count, 2)
+            self.translate.assert_called_once()
 
     def test_recovery_clears_only_observed_deadline(self):
         expired = timezone.now() - timedelta(minutes=1)
