@@ -871,5 +871,5 @@ def replay_mechanics(db, report, fight):
     """用当前回放的时间轴汇总首领事件，优先保留异常轮次。"""
     if fight["start_ms"] is None or (fight["kind"] != "钥匙" and not _supported(fight)):
         return dict(encounter_id=None, has_custom_rules=False, mode_label="", rules=[], events=[])
-    return localization.cached(report, f"replay-mechanics-v3:{fight['id']}",
+    return localization.cached(report, f"replay-mechanics-v4:{fight['id']}",
                                lambda: _replay_payload(db, report, fight))

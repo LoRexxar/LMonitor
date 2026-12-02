@@ -264,6 +264,67 @@ def altar_mechanics_fixture(extra_events=()):
     return ("\r\n".join(rows)+"\r\n").encode()
 
 
+def venom_raid_mechanics_fixture():
+    tank = 'Player-1,"坦克",0,0'
+    players = [tank, *(f'Player-{number},"队员{number}",0,0' for number in range(2, 7))]
+    carrier, partner = players[1:3]
+    rows = ["9/2/2026 18:00:00.000+8  COMBAT_LOG_VERSION,22,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,12.1.0,PROJECT_ID,1"]
+
+    def damage(boss, target, spell, x=100):
+        guid = target.split(",", 1)[0]
+        sample = f"{guid},0,700,1000,0,0,0,0,0,0,3,60,100,0,{x:.1f},55.0,2201,1.25,80"
+        return f"SPELL_DAMAGE,{boss},{target},{spell},4,{sample},100,120,20,4,0,0,0,nil,nil,nil,ST"
+
+    def encounter(start, encounter_id, name, events):
+        common = [
+            (0, f'ENCOUNTER_START,{encounter_id},"{name}",16,20'),
+            (200, 'COMBATANT_INFO,Player-1,0,73,[]'),
+            (11000, f'ENCOUNTER_END,{encounter_id},"{name}",16,20,0'),
+        ]
+        for delta, event in sorted([*common, *events], key=lambda item: item[0]):
+            seconds, millis = divmod(start + delta, 1000)
+            rows.append(f"9/2/2026 18:00:{seconds:02}.{millis:03}+8  {event}")
+
+    boss = 'Creature-0-1-1-1-3470-A,"盘魂者内克扎莉",0,0'
+    encounter(1000, 3470, "盘魂者内克扎莉", [
+        (1000, f'SPELL_AURA_APPLIED,{boss},{carrier},1290361,"盘魂",4,DEBUFF'),
+        (2000, f'SPELL_AURA_APPLIED,{boss},{partner},1287426,"精华撕裂",4,DEBUFF'),
+        (4500, f'SPELL_DISPEL,{tank},{partner},66,"净化",4,1287426,"精华撕裂",4,DEBUFF'),
+    ])
+
+    boss = 'Creature-0-1-1-1-3420-A,"斯索拉克",0,0'
+    mutilate, ravage = '1277027,"毁伤"', '1277002,"劫掠"'
+    encounter(13000, 3420, "斯索拉克", [
+        (1000, damage(boss, tank, ravage)),
+        *((2000 + index * 10, damage(boss, player, mutilate)) for index, player in enumerate(players[:5])),
+        *((5000 + index * 10, damage(boss, player, mutilate)) for index, player in enumerate(players)),
+    ])
+
+    boss = 'Creature-0-1-1-1-3421-A,"双子毒牙",0,0'
+    hatchling = 'Creature-0-1-1-1-3421-B,"幼蛇",0,0'
+    encounter(25000, 3421, "双子毒牙", [
+        (1000, f'SPELL_AURA_APPLIED,{boss},{carrier},1290336,"永恒毒液",4,DEBUFF'),
+        (2000, f'SPELL_AURA_APPLIED_DOSE,{boss},{carrier},1290336,"永恒毒液",4,DEBUFF,8'),
+        (3000, f'SPELL_CAST_START,{hatchling},0,nil,0,0,1308385,"脏腑爆裂",4'),
+        (3500, f'SPELL_INTERRUPT,{tank},{hatchling},77,"打断",4,1308385,"脏腑爆裂",4'),
+        (4600, damage(boss, partner, '1291478,"腐蚀唾液"')),
+    ])
+
+    boss = 'Creature-0-1-1-1-3492-A,"乌拉特克",0,0'
+    encounter(37000, 3492, "乌拉特克", [
+        (400, f'SPELL_CAST_SUCCESS,{carrier},{boss},1002,"进攻",4'),
+        (500, f'SPELL_CAST_SUCCESS,{partner},{boss},1002,"进攻",4'),
+        (1000, f'SPELL_AURA_APPLIED,{boss},{carrier},1307612,"剧毒之壳",4,DEBUFF'),
+        (1050, f'SPELL_AURA_APPLIED,{boss},{partner},1307612,"剧毒之壳",4,DEBUFF'),
+        (3000, damage(boss, carrier, '1001,"测试位置"', 100)),
+        (3050, damage(boss, partner, '1001,"测试位置"', 102)),
+        (4000, f'SPELL_AURA_REMOVED,{boss},{carrier},1307612,"剧毒之壳",4,DEBUFF'),
+        (6000, f'SPELL_AURA_APPLIED,{boss},{carrier},1295905,"毒蛇之咬",4,DEBUFF'),
+        (7500, f'SPELL_AURA_APPLIED,{boss},{carrier},1318329,"钙化尸骸",4,DEBUFF'),
+    ])
+    return ("\r\n".join(rows) + "\r\n").encode()
+
+
 class CombatWorkbenchTests(TestCase):
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
@@ -1020,6 +1081,107 @@ class CombatWorkbenchTests(TestCase):
         self.assertEqual(len(table.select("thead th")), 10)
         self.assertEqual(len(table.select("tbody tr")), 2)
         self.assertTrue(all("panel=mechanics" in a["href"] for a in table.select("tbody th a")))
+
+    def test_venom_raid_mechanics_rules_cover_all_eight_encounters(self):
+        from botend.services import combat_boss_mechanics as mechanics
+
+        expected = {"3470": 8, "3445": 8, "3497": 8, "3455": 8, "3420": 8, "3421": 9, "3429": 13, "3492": 10}
+        rules = mechanics._rules()
+        self.assertEqual({key: len(rules.get(key, ())) for key in expected}, expected)
+        self.assertEqual(sum(len(rules[key]) for key in expected), 72)
+        for encounter_id in expected:
+            encounter_rules = rules[encounter_id]
+            self.assertEqual(len({rule["id"] for rule in encounter_rules}), len(encounter_rules))
+            for rule in encounter_rules:
+                with self.subTest(encounter_id=encounter_id, rule=rule["id"]):
+                    for key in ("id", "title", "phase", "summary_hint"):
+                        self.assertTrue(rule[key].strip(), key)
+                    self.assertIn(rule["check_type"], mechanics._CHECKS)
+                    self.assertIn(rule["severity"], ("critical", "important", "info"))
+                    self.assertTrue(rule["spells"])
+                    for spell in (*rule["spells"], *rule.get("punish_spells", ())):
+                        self.assertIsInstance(spell, str)
+                        self.assertGreater(int(spell), 0)
+                    for spell_name in (*rule["spell_names"], *rule.get("punish_names", ())):
+                        self.assertTrue(spell_name.strip())
+
+                    replay = rule["replay"]
+                    shape = replay["shape"]
+                    self.assertIn(shape, ("circle", "cone", "line", "ring", "pulse"))
+                    self.assertRegex(replay["color"], r"^#[0-9a-fA-F]{6}$")
+                    self.assertGreater(replay["duration_ms"], 0)
+                    if shape in ("circle", "pulse"):
+                        self.assertGreater(replay["radius_yards"], 0)
+                    if shape == "cone":
+                        self.assertGreater(replay["cone_range_yards"], 0)
+                        self.assertGreater(replay["cone_angle_deg"], 0)
+                        self.assertLessEqual(replay["cone_angle_deg"], 360)
+
+    def test_venom_raid_mechanics_evaluate_and_replay_multiple_encounters(self):
+        from botend.services import combat_boss_mechanics as mechanics
+        from botend.services import combat_log_replay
+
+        report = self.ingest(self.owner, 2, venom_raid_mechanics_fixture())
+        samples = {int(sample["game_id"]): sample for sample in analysis.catalog([report])[0]}
+        checks = {
+            3470: [
+                ("soulcoiled_mc", "fail", "ring", 1000, "最高 1 层"),
+                ("essence_rend_dispel", "pass", "ring", 2000, "2.5 秒后驱散"),
+            ],
+            3420: [
+                ("ravage_frontal", "pass", "cone", 1000, "本轮无非坦受击"),
+                ("mutilate_soak", "fail", "cone", 2000, "5 人参与"),
+                ("mutilate_soak", "pass", "cone", 5000, "6 人参与"),
+            ],
+            3421: [
+                ("eternal_venom_stacks", "fail", "ring", 2000, "最高 8 层"),
+                ("visceral_burst_interrupt", "pass", "pulse", 3000, "成功打断"),
+                ("corrosive_spittle_avoid", "fail", "line", 4600, "连续受击 1 次"),
+            ],
+            3492: [
+                ("toxic_shell_splash", "warn", "circle", 4000, "3 码内"),
+                ("serpents_bite_calcify", "fail", "circle", 6000, "钙化尸骸"),
+            ],
+        }
+        self.assertEqual(samples.keys(), checks.keys())
+        for encounter_id, expected in checks.items():
+            with self.subTest(encounter_id=encounter_id):
+                sample = samples[encounter_id]
+                evaluated = mechanics.evaluate_fight(report, sample)
+                self.assertTrue(evaluated["has_custom_rules"])
+                self.assertEqual(evaluated["mode_label"], "专属精调规则 + 冒险手册")
+                custom = {item["id"]: item for item in evaluated["items"] if item["source"] == "custom"}
+                _, manifest = combat_log_replay.read(report, sample["id"])
+                replay = manifest["mechanics"]
+                self.assertTrue(replay["has_custom_rules"])
+                self.assertEqual(replay["encounter_id"], encounter_id)
+                self.assertEqual(replay["mode_label"], evaluated["mode_label"])
+                events = {(event["rule_id"], event["t"]): event for event in replay["events"]}
+
+                for rule_id, status, shape, time, detail in expected:
+                    with self.subTest(rule=rule_id, time=time):
+                        item = custom[rule_id]
+                        occurrence = next(row for row in item["occurrences"] if row["t_ms"] == time)
+                        self.assertEqual(occurrence["status"], status)
+                        self.assertIn(detail, occurrence["detail"])
+                        event = events[rule_id, time]
+                        self.assertEqual((event["status"], event["shape"], event["line"]),
+                                         (status, shape, occurrence["line"]))
+                        self.assertTrue(event["source_id"])
+                        if shape == "pulse":
+                            self.assertEqual(len(event["targets"]), 1)
+                        else:
+                            self.assertTrue(event["target_id"])
+
+                if encounter_id == 3420:
+                    cleave = events["ravage_frontal", 1000]
+                    self.assertEqual(custom["ravage_frontal"]["players"], [])
+                    self.assertEqual((cleave["cone_range_yards"], cleave["cone_angle_deg"]), (20, 60))
+                    self.assertEqual(len(events["mutilate_soak", 5000]["targets"]), 6)
+                if encounter_id == 3492:
+                    splash = events["toxic_shell_splash", 4000]
+                    self.assertEqual(splash["radius_yards"], 3)
+                    self.assertEqual(len(splash["targets"]), 2)
 
     def test_boss_mechanics_uses_journal_difficulty_and_log_fallback(self):
         from botend.services import combat_boss_mechanics as mechanics

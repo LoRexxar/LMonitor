@@ -318,5 +318,1362 @@
       "group_by_wave": true,
       "cluster_ms": 4000
     }
+  ],
+  "3470": [
+    {
+      "id": "soulcoiler_curse_interrupt",
+      "title": "盘魂者诅咒打断",
+      "phase": "转阶段 · 觉醒仪式",
+      "check_type": "interrupt",
+      "severity": "critical",
+      "spells": [
+        "1300238"
+      ],
+      "spell_names": [
+        "盘魂者诅咒"
+      ],
+      "summary_hint": "溺亡的回响完成读条会将井内玩家喷出并施加致命盘魂，漏断计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#ff6b6b",
+        "radius_yards": 10,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "soulcoiled_mc",
+      "title": "盘魂失控献祭",
+      "phase": "全程",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1290361"
+      ],
+      "spell_names": [
+        "盘魂"
+      ],
+      "warn_stacks": 1,
+      "fail_stacks": 1,
+      "fail_on_death": true,
+      "ignore_leftovers": true,
+      "summary_hint": "在井内阵亡或漏断盘魂者诅咒会导致玩家被盘魂献祭，触发即计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#dc2626",
+        "duration_ms": 8000
+      }
+    },
+    {
+      "id": "essence_rend_dispel",
+      "title": "精华撕裂魔法驱散",
+      "phase": "P1 / P2",
+      "check_type": "dispel",
+      "severity": "important",
+      "spells": [
+        "1287426"
+      ],
+      "spell_names": [
+        "精华撕裂"
+      ],
+      "window_s": 15,
+      "max_delay_s": 6,
+      "summary_hint": "15 秒内核对魔法驱散，超过 6 秒计为失误；移除时脚下生成潜藏的教徒。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 15000
+      }
+    },
+    {
+      "id": "lurking_cultist_avoid",
+      "title": "潜藏的教徒 6 码规避",
+      "phase": "P1 / P2",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1287198"
+      ],
+      "spell_names": [
+        "潜藏的教徒"
+      ],
+      "max_safe_ticks": 2,
+      "summary_hint": "潜藏的教徒 6 码范围造成持续暗影伤害与减速，连续超过 2 跳计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#a855f7",
+        "radius_yards": 6,
+        "duration_ms": 3000
+      }
+    },
+    {
+      "id": "echo_of_agony_avoid",
+      "title": "苦痛回响 5 码躲避",
+      "phase": "P1 · 盘魂启动",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1294846"
+      ],
+      "spell_names": [
+        "苦痛回响"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "盘魂点燃期间从井中突现的 5 码击退落点，受击即计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#f97316",
+        "radius_yards": 5,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "cremation_soak",
+      "title": "噬灭烈焰 10 码分摊",
+      "phase": "转阶段 · 觉醒仪式",
+      "check_type": "soak_or_split",
+      "severity": "critical",
+      "spells": [
+        "1289855"
+      ],
+      "spell_names": [
+        "噬灭烈焰"
+      ],
+      "punish_spells": [
+        "1294933",
+        "1289875"
+      ],
+      "punish_names": [
+        "蛇行烈焰",
+        "焚化"
+      ],
+      "min_targets": 4,
+      "cluster_ms": 1500,
+      "summary_hint": "贾瓦埃的回响 10 码内至少 4 人分摊，未达标或触发蛇行烈焰/焚化计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#f59e0b",
+        "radius_yards": 10,
+        "duration_ms": 4000
+      }
+    },
+    {
+      "id": "soulcoiling_ritual_stacks",
+      "title": "盘魂仪式 / 仪式灼烧叠层",
+      "phase": "全程",
+      "check_type": "debuff_tracking",
+      "severity": "important",
+      "spells": [
+        "1284033",
+        "1297624"
+      ],
+      "spell_names": [
+        "盘魂仪式",
+        "仪式灼烧"
+      ],
+      "group_by_wave": true,
+      "cluster_ms": 4000,
+      "warn_stacks": 4,
+      "fail_stacks": 6,
+      "summary_hint": "按全团波次监控仪式叠层，达到 4 层告警，达到 6 层计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#c084fc",
+        "duration_ms": 8000
+      }
+    },
+    {
+      "id": "soulcoil_well_avoid",
+      "title": "盘魂之井 / 不朽缠绕站位",
+      "phase": "全程",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1284032",
+        "1299988"
+      ],
+      "spell_names": [
+        "盘魂之井",
+        "不朽缠绕"
+      ],
+      "max_safe_ticks": 3,
+      "summary_hint": "停留井内超过 3 跳或随后阵亡计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#6366f1",
+        "radius_yards": 8,
+        "duration_ms": 2000
+      }
+    }
+  ],
+  "3445": [
+    {
+      "id": "protovenom_eruption",
+      "title": "变幻原型毒液防误撞",
+      "phase": "全程",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1296878"
+      ],
+      "spell_names": [
+        "变幻的原型毒液"
+      ],
+      "punish_spells": [
+        "1296962"
+      ],
+      "punish_names": [
+        "原型毒液爆发"
+      ],
+      "splash_radius_yards": 10,
+      "summary_hint": "与另一团原型毒液中和无害，误撞未污染队友触发 10 码原型毒液爆发计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#84cc16",
+        "radius_yards": 10,
+        "duration_ms": 4000
+      }
+    },
+    {
+      "id": "caustic_impact_miss",
+      "title": "剧毒水滴漏踩爆炸",
+      "phase": "乌拉特克之息",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1284452"
+      ],
+      "spell_names": [
+        "剧毒冲击"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "12 秒内未踩掉剧毒水滴会触发全团剧毒冲击，任何触发即计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#ef4444",
+        "radius_yards": 20,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "living_venom_avoid",
+      "title": "活体毒液回飞躲避",
+      "phase": "乌拉特克之息",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1284207"
+      ],
+      "spell_names": [
+        "活体毒液"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "软泥 4 秒后飞回魔像路径，受击即计为失误。",
+      "replay": {
+        "shape": "line",
+        "color": "#22c55e",
+        "duration_ms": 4000
+      }
+    },
+    {
+      "id": "withering_blood_dispel",
+      "title": "凋零之血魔法驱散",
+      "phase": "乌拉特克之血",
+      "check_type": "dispel",
+      "severity": "important",
+      "spells": [
+        "1284471"
+      ],
+      "spell_names": [
+        "凋零之血"
+      ],
+      "window_s": 18,
+      "max_delay_s": 6,
+      "summary_hint": "18 秒内核对魔法驱散，超过 6 秒计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#a855f7",
+        "duration_ms": 18000
+      }
+    },
+    {
+      "id": "unstable_miasma_soak",
+      "title": "不稳定的瘴气 7.5 码分摊",
+      "phase": "乌拉特克之血",
+      "check_type": "soak_or_split",
+      "severity": "critical",
+      "spells": [
+        "1288232"
+      ],
+      "spell_names": [
+        "不稳定的瘴气"
+      ],
+      "min_targets": 4,
+      "cluster_ms": 1500,
+      "summary_hint": "8 秒后 7.5 码内至少 4 人均摊伤害，人数不足计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#f59e0b",
+        "radius_yards": 7.5,
+        "duration_ms": 4000
+      }
+    },
+    {
+      "id": "blood_venom_pool_avoid",
+      "title": "鲜血毒液池站位规避",
+      "phase": "乌拉特克之血",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1284208"
+      ],
+      "spell_names": [
+        "鲜血毒液"
+      ],
+      "max_safe_ticks": 2,
+      "summary_hint": "连续站在鲜血毒液池中超过 2 跳计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#dc2626",
+        "radius_yards": 6,
+        "duration_ms": 1500
+      }
+    },
+    {
+      "id": "coiling_toxins_burst",
+      "title": "螺旋毒素中和 / 培育爆裂",
+      "phase": "强酸静滞",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1284590"
+      ],
+      "spell_names": [
+        "螺旋毒素"
+      ],
+      "punish_spells": [
+        "1284941"
+      ],
+      "punish_names": [
+        "培育爆裂"
+      ],
+      "fail_on_death": true,
+      "summary_hint": "28 秒内撞满 4 层中和；未中和触发致命培育爆裂或期间阵亡计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#ec4899",
+        "duration_ms": 10000
+      }
+    },
+    {
+      "id": "mark_stacks_swap",
+      "title": "酸液 / 鲜血印记叠层",
+      "phase": "双哨兵",
+      "check_type": "debuff_tracking",
+      "severity": "important",
+      "spells": [
+        "1284494",
+        "1284503"
+      ],
+      "spell_names": [
+        "酸液印记",
+        "鲜血印记"
+      ],
+      "warn_stacks": 5,
+      "fail_stacks": 7,
+      "summary_hint": "40 码光环每 5 秒叠加，达到 5 层告警，达到 7 层计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#fbbf24",
+        "duration_ms": 8000
+      }
+    }
+  ],
+  "3497": [
+    {
+      "id": "frozen_flame_interrupt",
+      "title": "冰封烈焰打断",
+      "phase": "书卷贤者伊库",
+      "check_type": "interrupt",
+      "severity": "critical",
+      "spells": [
+        "1286921"
+      ],
+      "spell_names": [
+        "冰封烈焰"
+      ],
+      "summary_hint": "完成读条计为漏断，读条中被击杀单独计数。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#ff6b6b",
+        "radius_yards": 10,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "frozen_flame_dispel",
+      "title": "冰封烈焰魔法驱散",
+      "phase": "书卷贤者伊库",
+      "check_type": "dispel",
+      "severity": "important",
+      "spells": [
+        "1286921"
+      ],
+      "spell_names": [
+        "冰封烈焰"
+      ],
+      "window_s": 12,
+      "max_delay_s": 4,
+      "summary_hint": "12 秒内高伤减速魔法，超过 4 秒未驱散计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 12000
+      }
+    },
+    {
+      "id": "elemental_detonation",
+      "title": "霜火连射与元素爆炸",
+      "phase": "书卷贤者伊库",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1295928",
+        "1295954"
+      ],
+      "spell_names": [
+        "燃烧烈焰",
+        "穿刺冰霜"
+      ],
+      "punish_spells": [
+        "1295952"
+      ],
+      "punish_names": [
+        "元素爆炸"
+      ],
+      "splash_radius_yards": 10,
+      "summary_hint": "10 码冲击命中已有冰火减益玩家会触发全团元素爆炸，触发计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#f97316",
+        "radius_yards": 10,
+        "duration_ms": 5000
+      }
+    },
+    {
+      "id": "mighty_slam_soak",
+      "title": "巨力重击 6 码分摊",
+      "phase": "大副纳玛",
+      "check_type": "soak_or_split",
+      "severity": "critical",
+      "spells": [
+        "1296092"
+      ],
+      "spell_names": [
+        "巨力重击"
+      ],
+      "min_targets": 3,
+      "cluster_ms": 1500,
+      "summary_hint": "每次跳跃 6 码内至少 3 人分摊，无人接圈会触发全团重击。",
+      "replay": {
+        "shape": "circle",
+        "color": "#f59e0b",
+        "radius_yards": 6,
+        "duration_ms": 3000
+      }
+    },
+    {
+      "id": "spinning_shell_avoid",
+      "title": "旋壳头前昏迷躲避",
+      "phase": "大副纳玛",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1296061"
+      ],
+      "spell_names": [
+        "旋壳"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "前方锥形掷出 3 个旋转龟壳并昏迷 4 秒，受击即计为失误。",
+      "replay": {
+        "shape": "cone",
+        "color": "#ef4444",
+        "cone_range_yards": 22,
+        "cone_angle_deg": 60,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "relic_detonation_avoid",
+      "title": "遗物爆裂漏踩箱子",
+      "phase": "商人盖博",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1310027"
+      ],
+      "spell_names": [
+        "遗物爆裂"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "25 秒内无人踩破箱子会触发全团遗物爆裂，触发即计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#dc2626",
+        "radius_yards": 15,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "shockwave_bomb_avoid",
+      "title": "冲击波 / 震荡炸弹 / 真菌爆炸躲避",
+      "phase": "商人盖博",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1305844",
+        "1296247",
+        "1305618",
+        "1297650"
+      ],
+      "spell_names": [
+        "冲击波",
+        "震荡冲击",
+        "真菌爆炸",
+        "延烧之火"
+      ],
+      "max_safe_ticks": 1,
+      "summary_hint": "炸弹冲击波与延烧火焰可规避，连续受击或随后阵亡计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#fb923c",
+        "radius_yards": 10,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "evil_eye_avoid",
+      "title": "邪眼 3 码躲避",
+      "phase": "莫尔扎希",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1292388"
+      ],
+      "spell_names": [
+        "邪眼"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "雕像 3 码精魂之焰落点，受击即计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#a855f7",
+        "radius_yards": 3,
+        "duration_ms": 1800
+      }
+    }
+  ],
+  "3455": [
+    {
+      "id": "malignant_eruption",
+      "title": "活体毒液进池恶性爆发",
+      "phase": "痛饮",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1280189"
+      ],
+      "spell_names": [
+        "恶性爆发"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "活体毒液抵达万毒之穴会触发全团可叠加高伤，任何触发计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#dc2626",
+        "radius_yards": 25,
+        "duration_ms": 3000
+      }
+    },
+    {
+      "id": "malice_totem_wave",
+      "title": "恶念图腾毒浪",
+      "phase": "痛饮 · 史诗",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1304459"
+      ],
+      "spell_names": [
+        "恶念"
+      ],
+      "group_by_wave": true,
+      "cluster_ms": 4000,
+      "warn_stacks": 1,
+      "fail_stacks": 2,
+      "summary_hint": "未及时打掉恶念图腾会叠加 60 秒全团毒浪，1 层告警，2 层计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#ef4444",
+        "radius_yards": 20,
+        "duration_ms": 3000
+      }
+    },
+    {
+      "id": "catalytic_bile_soak",
+      "title": "催化胆汁 6 码接圈",
+      "phase": "恶性催化剂",
+      "check_type": "soak_or_split",
+      "severity": "critical",
+      "spells": [
+        "1282601"
+      ],
+      "spell_names": [
+        "催化胆汁"
+      ],
+      "min_targets": 1,
+      "cluster_ms": 1500,
+      "summary_hint": "6 码落点需至少 1 名玩家承接，漏接将全团爆炸。",
+      "replay": {
+        "shape": "circle",
+        "color": "#22c55e",
+        "radius_yards": 6,
+        "duration_ms": 3000
+      }
+    },
+    {
+      "id": "pestilent_foam_wave",
+      "title": "瘟疫泡沫 4.5 码与瘟疫浪潮躲避",
+      "phase": "全程",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1295798",
+        "1281907"
+      ],
+      "spell_names": [
+        "瘟疫浪潮",
+        "瘟疫泡沫"
+      ],
+      "max_safe_ticks": 1,
+      "summary_hint": "四向喷发的瘟疫浪潮与 4.5 码泡沫超过 1 跳计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#84cc16",
+        "radius_yards": 4.5,
+        "duration_ms": 3000
+      }
+    },
+    {
+      "id": "explosive_infection_dispel",
+      "title": "爆炸感染驱散",
+      "phase": "适应性感染 · 火焰",
+      "check_type": "dispel",
+      "severity": "critical",
+      "spells": [
+        "1295173"
+      ],
+      "spell_names": [
+        "爆炸感染"
+      ],
+      "window_s": 15,
+      "max_delay_s": 5,
+      "summary_hint": "史诗每 1.5 秒叠层直至驱散，超过 5 秒未驱散计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#f97316",
+        "duration_ms": 10000
+      }
+    },
+    {
+      "id": "stygian_eruption_avoid",
+      "title": "冥河爆发 3.5 码躲避",
+      "phase": "适应性感染 · 暗影",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1302489"
+      ],
+      "spell_names": [
+        "冥河爆发"
+      ],
+      "max_safe_ticks": 1,
+      "summary_hint": "暗影感染者周期性 3.5 码爆发，连续受击计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#818cf8",
+        "radius_yards": 3.5,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "shadow_spray_avoid",
+      "title": "幽影喷射 3 码躲避",
+      "phase": "暗影喷泉",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1286737"
+      ],
+      "spell_names": [
+        "幽影喷射"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "幽蔽毒液死亡破裂 3 码落点，受击即计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#a855f7",
+        "radius_yards": 3,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "corrosive_surge_wave",
+      "title": "腐蚀涌动全团叠层",
+      "phase": "火焰喷泉",
+      "check_type": "debuff_tracking",
+      "severity": "important",
+      "spells": [
+        "1285979"
+      ],
+      "spell_names": [
+        "腐蚀涌动"
+      ],
+      "group_by_wave": true,
+      "cluster_ms": 3000,
+      "warn_stacks": 2,
+      "fail_stacks": 3,
+      "summary_hint": "错开击杀燃烧毒液，同波次叠加达到 2 层告警，达到 3 层计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#fb923c",
+        "duration_ms": 4000
+      }
+    }
+  ],
+  "3420": [
+    {
+      "id": "serpents_wrath_rampage",
+      "title": "毒蛇之怒 14 人分摊 / 怒不可遏",
+      "phase": "全程",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1297367"
+      ],
+      "spell_names": [
+        "毒蛇之怒"
+      ],
+      "punish_spells": [
+        "1296898"
+      ],
+      "punish_names": [
+        "怒不可遏"
+      ],
+      "fail_on_death": true,
+      "summary_hint": "被点名目标 8 码内需集齐 14 人触发大开杀戒，满怒触发怒不可遏计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#dc2626",
+        "radius_yards": 8,
+        "duration_ms": 6000
+      }
+    },
+    {
+      "id": "rampage_virulence",
+      "title": "大开杀戒与剧毒传染",
+      "phase": "全程",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1297707"
+      ],
+      "spell_names": [
+        "剧毒"
+      ],
+      "warn_stacks": 2,
+      "fail_stacks": 3,
+      "fail_on_death": true,
+      "summary_hint": "冲锋后剧毒结束爆裂会传染，达到 3 层或期间阵亡计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#22c55e",
+        "duration_ms": 5000
+      }
+    },
+    {
+      "id": "ravage_frontal",
+      "title": "劫掠头前顺劈",
+      "phase": "顶级掠食者",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1277002"
+      ],
+      "spell_names": [
+        "劫掠"
+      ],
+      "exclude_roles": [
+        "tank"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "排除已确认坦克，其余玩家吃头前顺劈计为失误。",
+      "replay": {
+        "shape": "cone",
+        "color": "#ef4444",
+        "cone_range_yards": 20,
+        "cone_angle_deg": 60,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "mutilate_soak",
+      "title": "毁伤头前分摊（至少 6 人）",
+      "phase": "顶级掠食者",
+      "check_type": "soak_or_split",
+      "severity": "critical",
+      "spells": [
+        "1277027"
+      ],
+      "spell_names": [
+        "毁伤"
+      ],
+      "min_targets": 6,
+      "cluster_ms": 1500,
+      "summary_hint": "前方锥形分摊要求超过 5 名玩家（至少 6 人），人数不足造成致命伤害。",
+      "replay": {
+        "shape": "cone",
+        "color": "#f59e0b",
+        "cone_range_yards": 20,
+        "cone_angle_deg": 70,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "tempest_dispel",
+      "title": "风暴毒药驱散",
+      "phase": "顶级掠食者",
+      "check_type": "dispel",
+      "severity": "important",
+      "spells": [
+        "1287072"
+      ],
+      "spell_names": [
+        "风暴"
+      ],
+      "window_s": 8,
+      "max_delay_s": 4,
+      "summary_hint": "6 秒毒药漩涡，超过 4 秒未驱散计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#a3e635",
+        "duration_ms": 6000
+      }
+    },
+    {
+      "id": "corrosive_talons_avoid",
+      "title": "腐蚀利爪 6 码与腐蚀残渣站位",
+      "phase": "剧毒涌动",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1305998",
+        "1296602"
+      ],
+      "spell_names": [
+        "腐蚀利爪",
+        "腐蚀残渣"
+      ],
+      "max_safe_ticks": 2,
+      "summary_hint": "6 码落点与易伤酸液池连续超过 2 跳计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#4ade80",
+        "radius_yards": 6,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "viscous_cyst_avoid",
+      "title": "粘稠囊肿爆裂波次",
+      "phase": "剧毒涌动",
+      "check_type": "debuff_tracking",
+      "severity": "important",
+      "spells": [
+        "1287008"
+      ],
+      "spell_names": [
+        "粘稠囊肿"
+      ],
+      "group_by_wave": true,
+      "cluster_ms": 3000,
+      "warn_stacks": 2,
+      "fail_stacks": 3,
+      "summary_hint": "避免同时引爆多个囊肿，同波次叠到 2 层告警、3 层计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#84cc16",
+        "radius_yards": 8,
+        "duration_ms": 4000
+      }
+    },
+    {
+      "id": "furious_crosswinds_splash",
+      "title": "狂怒侧风 8 码分散",
+      "phase": "全程",
+      "check_type": "debuff_tracking",
+      "severity": "important",
+      "spells": [
+        "1285419"
+      ],
+      "spell_names": [
+        "狂怒侧风"
+      ],
+      "splash_radius_yards": 8,
+      "ignore_leftovers": true,
+      "summary_hint": "8 秒结束时 8 码内存在存活队友计为告警。",
+      "replay": {
+        "shape": "circle",
+        "color": "#38bdf8",
+        "radius_yards": 8,
+        "duration_ms": 8000
+      }
+    }
+  ],
+  "3421": [
+    {
+      "id": "eternal_venom_stacks",
+      "title": "永恒毒液叠层（9 层即死）",
+      "phase": "全程",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1290336"
+      ],
+      "spell_names": [
+        "永恒毒液"
+      ],
+      "warn_stacks": 6,
+      "fail_stacks": 8,
+      "fail_on_death": true,
+      "summary_hint": "达到 6 层告警，达到 8 层或期间阵亡计为失误（9 层瞬杀并生液滴）。",
+      "replay": {
+        "shape": "ring",
+        "color": "#22c55e",
+        "duration_ms": 10000
+      }
+    },
+    {
+      "id": "visceral_burst_interrupt",
+      "title": "脏腑爆裂致命打断",
+      "phase": "伊斯拉兹 · 幼蛇",
+      "check_type": "interrupt",
+      "severity": "critical",
+      "spells": [
+        "1308385"
+      ],
+      "spell_names": [
+        "脏腑爆裂"
+      ],
+      "summary_hint": "幼蛇完成读条触发全团致命叠加暗影伤，漏断计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#ff6b6b",
+        "radius_yards": 12,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "foul_flood_avoid",
+      "title": "邪恶洪流头前躲避",
+      "phase": "维克苏尔",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1294293"
+      ],
+      "spell_names": [
+        "邪恶洪流"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "前方 14 秒持续致命毒流并叠永恒毒液，受击即计为失误。",
+      "replay": {
+        "shape": "cone",
+        "color": "#dc2626",
+        "cone_range_yards": 35,
+        "cone_angle_deg": 45,
+        "duration_ms": 3000
+      }
+    },
+    {
+      "id": "voracious_feast_soak",
+      "title": "贪婪盛宴 14 码分摊消层",
+      "phase": "伊斯拉兹",
+      "check_type": "soak_or_split",
+      "severity": "critical",
+      "spells": [
+        "1290516"
+      ],
+      "spell_names": [
+        "贪婪盛宴"
+      ],
+      "punish_spells": [
+        "1310105"
+      ],
+      "punish_names": [
+        "污秽爆发"
+      ],
+      "min_targets": 4,
+      "cluster_ms": 1500,
+      "summary_hint": "14 码内至少 4 人分摊消层，漏吸污血触发致命污秽爆发计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#f59e0b",
+        "radius_yards": 14,
+        "duration_ms": 3500
+      }
+    },
+    {
+      "id": "corrosive_spittle_avoid",
+      "title": "腐蚀唾液直线喷吐躲避",
+      "phase": "维克苏尔之嗣",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1291478"
+      ],
+      "spell_names": [
+        "腐蚀唾液"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "锁定直线喷吐并叠永恒毒液，受击即计为失误。",
+      "replay": {
+        "shape": "line",
+        "color": "#4ade80",
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "churning_depths_wave",
+      "title": "搅动深渊巨浪躲避",
+      "phase": "维克苏尔",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1290956"
+      ],
+      "spell_names": [
+        "搅动深渊"
+      ],
+      "max_safe_ticks": 2,
+      "summary_hint": "巨浪席卷平台并叠永恒毒液，连续超过 2 跳计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#14b8a6",
+        "radius_yards": 12,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "coiled_ichor_pool",
+      "title": "凝结的鲜血 / 血色风暴躲避",
+      "phase": "伊斯拉兹",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1292505",
+        "1306922",
+        "1306872"
+      ],
+      "spell_names": [
+        "凝结的鲜血",
+        "血色风暴"
+      ],
+      "max_safe_ticks": 2,
+      "summary_hint": "4 码血块落点与淤血池连续超过 2 跳计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#ef4444",
+        "radius_yards": 4,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "submerge_sludge_avoid",
+      "title": "下潜 6 码落点与剧毒粘液",
+      "phase": "全程",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1308556",
+        "1309471"
+      ],
+      "spell_names": [
+        "下潜",
+        "剧毒粘液"
+      ],
+      "max_safe_ticks": 2,
+      "summary_hint": "下潜 6 码落点及 30% 易伤粘液池连续超过 2 跳计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#84cc16",
+        "radius_yards": 6,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "crag_slam_check",
+      "title": "碎石击 3.5 码接圈",
+      "phase": "伊斯拉兹",
+      "check_type": "soak_or_split",
+      "severity": "important",
+      "spells": [
+        "1288538"
+      ],
+      "spell_names": [
+        "碎石击"
+      ],
+      "min_targets": 1,
+      "cluster_ms": 1200,
+      "summary_hint": "3.5 码落点需至少 1 名坦克/玩家承接，漏接触发全团击退重击。",
+      "replay": {
+        "shape": "circle",
+        "color": "#fb923c",
+        "radius_yards": 3.5,
+        "duration_ms": 2500
+      }
+    }
+  ],
+  "3492": [
+    {
+      "id": "malice_guard_interrupt",
+      "title": "厄鳞守卫「恶意」致命打断",
+      "phase": "P2 · 厄鳞之嗣",
+      "check_type": "interrupt",
+      "severity": "critical",
+      "spells": [
+        "1290779"
+      ],
+      "spell_names": [
+        "恶意"
+      ],
+      "summary_hint": "厄鳞守卫完成读条会造成 6 秒全团高额自然伤，漏断计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#ff6b6b",
+        "radius_yards": 12,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "agonizing_wail_interrupt",
+      "title": "痛苦哀嚎 / 险恶回音打断",
+      "phase": "P2 / P3",
+      "check_type": "interrupt",
+      "severity": "critical",
+      "spells": [
+        "1305650",
+        "1310764"
+      ],
+      "spell_names": [
+        "痛苦哀嚎",
+        "险恶回音"
+      ],
+      "summary_hint": "漏断会导致大范围 6 秒昏迷，完成读条计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#f43f5e",
+        "radius_yards": 12,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "corrosive_wave_avoid",
+      "title": "腐蚀浪潮致命躲避",
+      "phase": "P1 / P3",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1292403"
+      ],
+      "spell_names": [
+        "腐蚀浪潮"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "浪潮路径命中叠 10 秒 DoT 且触卵即孵化，受击即计为失误。",
+      "replay": {
+        "shape": "line",
+        "color": "#22c55e",
+        "duration_ms": 3000
+      }
+    },
+    {
+      "id": "toxic_shell_splash",
+      "title": "剧毒之壳运卵 3 码防撞",
+      "phase": "史诗 · 疫鳞子嗣",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1307612"
+      ],
+      "spell_names": [
+        "剧毒之壳"
+      ],
+      "punish_spells": [
+        "1307635"
+      ],
+      "punish_names": [
+        "剧毒喷溅"
+      ],
+      "splash_radius_yards": 3,
+      "summary_hint": "两名运卵玩家 3 码内相撞会立刻孵化并触发致命剧毒喷溅。",
+      "replay": {
+        "shape": "circle",
+        "color": "#84cc16",
+        "radius_yards": 3,
+        "duration_ms": 6000
+      }
+    },
+    {
+      "id": "falling_rocks_avoid",
+      "title": "被缚之怒落石 7 码躲避",
+      "phase": "P1 / P2 / P3",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1286885"
+      ],
+      "spell_names": [
+        "落石"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "7 码致命落石，受击即计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#dc2626",
+        "radius_yards": 7,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "spectral_coil_soak",
+      "title": "幽魂盘卷 10 码分摊",
+      "phase": "P1 / 转阶段",
+      "check_type": "soak_or_split",
+      "severity": "critical",
+      "spells": [
+        "1287265"
+      ],
+      "spell_names": [
+        "幽魂盘卷"
+      ],
+      "min_targets": 4,
+      "cluster_ms": 1500,
+      "summary_hint": "10 码落点至少 4 人分摊以降低全团伤害，人数不足计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#818cf8",
+        "radius_yards": 10,
+        "duration_ms": 3500
+      }
+    },
+    {
+      "id": "serpents_bite_calcify",
+      "title": "毒蛇之咬传毒与钙化尸骸",
+      "phase": "P3 · 飞升",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1295905"
+      ],
+      "spell_names": [
+        "毒蛇之咬"
+      ],
+      "punish_spells": [
+        "1318329"
+      ],
+      "punish_names": [
+        "钙化尸骸"
+      ],
+      "fail_on_death": true,
+      "summary_hint": "15 秒内需由 7 码内队友吸毒清除，未清除变钙化尸骸或阵亡计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#a855f7",
+        "radius_yards": 7,
+        "duration_ms": 8000
+      }
+    },
+    {
+      "id": "acid_poison_dispel",
+      "title": "酸液喷发 / 酸液爆发 / 剧毒撕咬驱散",
+      "phase": "P2 / P3 · 蛇卵小怪",
+      "check_type": "dispel",
+      "severity": "important",
+      "spells": [
+        "1313531",
+        "1301800",
+        "1287036"
+      ],
+      "spell_names": [
+        "酸液喷发",
+        "酸液爆发",
+        "剧毒撕咬"
+      ],
+      "window_s": 18,
+      "max_delay_s": 5,
+      "summary_hint": "可驱散毒药，超过 5 秒未驱散计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#a3e635",
+        "duration_ms": 12000
+      }
+    },
+    {
+      "id": "coiled_prey_avoid",
+      "title": "盘绕猎物 13 码躲避",
+      "phase": "P3 · 飞升",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1301510"
+      ],
+      "spell_names": [
+        "盘绕猎物"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "拉拽后 13 码内致命击退，受击即计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#f97316",
+        "radius_yards": 13,
+        "duration_ms": 3000
+      }
+    },
+    {
+      "id": "desperate_thrash_frontal",
+      "title": "绝望鞭笞头前顺劈",
+      "phase": "P2 · 厄鳞之嗣",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1305709"
+      ],
+      "spell_names": [
+        "绝望鞭笞"
+      ],
+      "exclude_roles": [
+        "tank"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "排除已确认坦克，其余玩家吃头前顺劈计为失误。",
+      "replay": {
+        "shape": "cone",
+        "color": "#ef4444",
+        "cone_range_yards": 15,
+        "cone_angle_deg": 60,
+        "duration_ms": 2000
+      }
+    }
   ]
 }
