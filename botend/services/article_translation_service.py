@@ -8,8 +8,9 @@ import requests
 from django.conf import settings
 
 from core.glm import GLMClient
-from botend.services.article_content_service import TEXT_BLOCK_TYPES, article_blocks_match_reference, blocks_to_plain_text, dumps_blocks, html_block_text_nodes, html_block_translate_texts, loads_blocks, translate_blocks
+from botend.services.article_content_service import article_blocks_match_reference, blocks_to_plain_text, dumps_blocks, html_block_translate_texts, loads_blocks, translate_blocks
 from botend.services.wow_news_glossary_service import WowNewsGlossary
+from botend.services.news_talent_scope import block_text_items, plain_scopes, protect_units, title_scope
 from utils.log import logger
 
 
@@ -198,7 +199,7 @@ class ArticleTranslationService:
         if not title or not self.available():
             return ""
         title_for_translation = _NEWS_TITLE_PREFIX_RE.sub("", _LIVE_TITLE_PREFIX_RE.sub("", title, count=1), count=1)
-        protected = glossary.protect(title_for_translation)
+        protected, = protect_units(glossary, [title_for_translation], [title_scope(title_for_translation)])
         prompt = (
             "请将以下英文标题翻译成自然、完整的中文，只返回翻译结果，不要添加任何解释。"
             "除形如 ⟦WOWTERM_001⟧ 的术语占位符外，不得保留英文普通词或英文说明词；"
@@ -226,6 +227,7 @@ class ArticleTranslationService:
             return ""
 
         translated_pairs = []
+        protected_units = protect_units(glossary, paragraphs, list(plain_scopes(paragraphs)))
         i = 0
         while i < len(paragraphs):
             batch = []
@@ -238,7 +240,7 @@ class ArticleTranslationService:
                 total += len(p)
                 i += 1
 
-            protected_batch = [glossary.protect(text) for text in batch]
+            protected_batch = protected_units[i - len(batch):i]
             prompt = self._translation_prompt([protected.text for protected in protected_batch])
             result = self.engine.send_message(prompt, max_tokens=2400)
             translated_list = None
@@ -270,11 +272,12 @@ class ArticleTranslationService:
         if not source_blocks or not self.available():
             return []
 
-        text_items = self._block_text_items(source_blocks)
+        text_items, scopes = block_text_items(source_blocks)
         if not text_items:
             return source_blocks
 
         translated_by_index: Dict[int, str] = {}
+        protected_units = protect_units(glossary, [text for _, _, text in text_items], scopes)
         i = 0
         while i < len(text_items):
             batch = []
@@ -289,7 +292,7 @@ class ArticleTranslationService:
                 total += len(text)
                 i += 1
 
-            protected_batch = [glossary.protect(text) for text in batch]
+            protected_batch = protected_units[i - len(batch):i]
             translated_list = self._translate_protected_batch(protected_batch, glossary=glossary)
             for item_index, translated in zip(batch_indexes, translated_list):
                 if translated:
@@ -404,18 +407,6 @@ class ArticleTranslationService:
             for original_index, value in zip(indexes, batch_result):
                 translated[original_index] = value
         return translated
-
-    def _block_text_items(self, blocks: List[Dict[str, Any]]) -> List[Any]:
-        text_items = []
-        for block_index, block in enumerate(blocks):
-            if block.get("type") in TEXT_BLOCK_TYPES:
-                text = (block.get("text") or "").strip()
-                if text:
-                    text_items.append((len(text_items), block_index, text))
-            elif block.get("type") == "html":
-                for text in html_block_text_nodes(block.get("html") or ""):
-                    text_items.append((len(text_items), block_index, text))
-        return text_items
 
     def _blocks_look_polluted(self, source_blocks: List[Dict[str, Any]], translated_blocks: List[Dict[str, Any]]) -> bool:
         source_text = blocks_to_plain_text(source_blocks).lower()

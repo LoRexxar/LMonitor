@@ -515,16 +515,20 @@ class WowNewsGlossary:
     def term_count(self) -> int:
         return len(self._terms)
 
-    def protect(self, text: str) -> ProtectedText:
+    def protect(self, text: str, *, local_matches=()) -> ProtectedText:
         text = text or ""
-        if not text or not self._pattern:
+        if self._suppress_fallback:
+            local_matches = ()
+        if not text or not (self._pattern or local_matches):
             return ProtectedText(text=text, replacements={})
 
         replacements: Dict[str, str] = {}
         term_tokens: Dict[str, str] = {}
 
-        def replace(match: re.Match) -> str:
+        def replace(match: re.Match, localized=None) -> str:
             english = match.group(0)
+            if localized == '':  # ambiguous only at this source occurrence
+                return english
             english_key = english.casefold()
             if english_key in self._controlled_terms:
                 # Scope admits a candidate, not every ordinary use of that word.
@@ -535,14 +539,30 @@ class WowNewsGlossary:
                 skill_before = re.search(r'\b(?:casts?|casting|channels?|channeling|uses?)\s+$', before, re.I)
                 if not (skill_after or skill_before):
                     return english
-            token = term_tokens.get(english_key)
+            chinese = localized or self._terms_by_key[english_key]
+            identity = (english_key, chinese)
+            token = term_tokens.get(identity)
             if token is None:
                 token = _TOKEN_TEMPLATE.format(len(term_tokens) + 1)
-                term_tokens[english_key] = token
-                replacements[token] = self._terms_by_key[english_key]
+                term_tokens[identity] = token
+                replacements[token] = chinese
             return token
 
-        return ProtectedText(text=self._pattern.sub(replace, text), replacements=replacements)
+        if not local_matches:
+            return ProtectedText(text=self._pattern.sub(replace, text), replacements=replacements)
+
+        # A scoped reading wins only its exact occurrence. Keep the normal
+        # leftmost/longest match (e.g. a longer shared name containing it).
+        reserved = self._blocked_terms | self._controlled_terms
+        matches = [(m, zh) for m, zh in local_matches if m.group().casefold() not in reserved]
+        if self._pattern:
+            matches.extend((m, None) for m in self._pattern.finditer(text))
+        parts, pos = [], 0
+        for match, localized in sorted(matches, key=lambda pair: (pair[0].start(), -pair[0].end())):
+            if match.start() >= pos:
+                parts.extend((text[pos:match.start()], replace(match, localized)))
+                pos = match.end()
+        return ProtectedText(''.join(parts) + text[pos:], replacements)
 
     @staticmethod
     def restore(text: str, replacements: Dict[str, str]) -> str:
