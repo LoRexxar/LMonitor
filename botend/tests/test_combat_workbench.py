@@ -1178,11 +1178,23 @@ class CombatWorkbenchTests(TestCase):
         url = reverse("combat_analysis", args=[report.pk])
         data = self.client.get(url, {"fight": sample["id"]})
         soup = BeautifulSoup(data.content, "html.parser")
-        navigation = soup.select_one('.metric-links a[href*="panel=mechanics"]')
+        navigation = soup.select_one('.analysis-tabs a[href*="panel=mechanics"]')
+        self.assertIsNone(soup.select_one('.metric-links a[href*="panel=mechanics"]'))
         page = self.client.get(url + navigation["href"])
         self.assertContains(page, "机制检查")
         soup = BeautifulSoup(page.content, "html.parser")
-        self.assertEqual(soup.select_one("#mechanic-shadow_bomb_splash .mechanic-status").get_text(), "失误")
+        failure = soup.select_one("#mechanic-shadow_bomb_splash")
+        self.assertEqual(failure["data-status"], "fail")
+        self.assertEqual(failure.select_one(".mechanic-status").get_text(), "失误")
+        self.assertTrue(failure.select_one(".mechanic-evidence").has_attr("open"))
+        self.assertIsNone(soup.select_one(".mechanics-view .metrics"))
+        statuses = soup.select_one('[aria-label="机制状态筛选"]')
+        self.assertIn(f'失误 ({result["statuses"]["fail"]})', statuses.get_text())
+        lethal = soup.select_one('.mechanic-totals a[href*="mechanic_status=deaths"]')
+        self.assertIn("is-danger", lethal["class"])
+        lethal_page = BeautifulSoup(self.client.get(url + lethal["href"]).content, "html.parser")
+        self.assertIsNotNone(lethal_page.select_one("#mechanic-cleave_frontal"))
+        self.assertIsNone(lethal_page.select_one("#mechanic-shadow_bomb_splash"))
         jump = soup.select_one('#mechanic-shadow_bomb_splash a[href*="mech="]')
         self.assertEqual(parse_qs(urlsplit(jump["href"]).query)["t"], ["10000"])
         self.assertEqual(parse_qs(urlsplit(jump["href"]).query)["mech"], ["shadow_bomb_splash"])
@@ -3024,7 +3036,10 @@ class CombatReplayBrowserTests(StaticLiveServerTestCase):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(self.settings(COMBAT_LOG_ROOT=root/"hot", COMBAT_LOG_COLD_ROOT=root/"cold"))
         user = get_user_model().objects.create_user(username="回放机制验收")
-        raw = altar_mechanics_fixture()
+        raw = altar_mechanics_fixture(extra_events=(
+            (201, 'COMBATANT_INFO,Player-1,0,63,[]'),
+            (202, 'COMBATANT_INFO,Player-2,0,65,[]'),
+        ))
         report = archive.create(user, "盘卷祭坛回放.txt", len(raw))
         archive.put_part(user, report.pk, 0, raw)
         with patch.object(archive, "launch", side_effect=archive.collect):
@@ -3099,9 +3114,47 @@ class CombatReplayBrowserTests(StaticLiveServerTestCase):
             share = parse_qs(urlsplit(page.locator("#moment").get_attribute("href")).query)
             self.assertEqual(share["mech"],["shadow_bomb_splash"])
             self.assertEqual(share["tab"],["casts"])
+            self.assertEqual(share["mechStatus"],["warn"])
+            actions = page.get_by_role("group", name="快速选择施法单位")
+            roster = page.locator("#activity-players")
+            for role, key, name in (("治疗", "healer", "乙"), ("输出", "dps", "甲"), ("坦克", "tank", "坦克")):
+                actions.get_by_role("button", name=role, exact=True).click()
+                expect(roster.locator("input:checked")).to_have_count(1)
+                expect(roster.locator(f'.caster-chip[data-role="{key}"]').get_by_role("checkbox", name=f"{name} · {role}")).to_be_checked()
             page.goto(deep_link+"&tab=units")
             expect(page.locator("#tab-units")).to_have_attribute("aria-selected","true")
             expect(page.locator("#mech-rule")).to_have_value("shadow_bomb_splash")
+            mechanics_tab.click()
+            quick = page.locator("#mech-quick-bar")
+            stage_bar = page.locator("#stage-mechanics-bar")
+            bomb = quick.get_by_role("button", name="幽暗炸弹溅射", exact=False)
+            expect(bomb).to_have_attribute("aria-pressed","true")
+            expect(stage_bar).to_contain_text("幽暗炸弹溅射")
+            quick.get_by_role("button",name="关闭机制").click()
+            expect(layer).not_to_be_checked()
+            expect(stage_bar).to_be_hidden()
+            expect(page.locator("#mech-active")).to_be_empty()
+            page.wait_for_function("() => document.querySelector('#arena').mechanicLabels.length === 0")
+            quick.get_by_role("button",name="开启机制").click()
+            expect(layer).to_be_checked()
+            page.wait_for_function(labels)
+            stage_bar.get_by_role("button",name="关闭 幽暗炸弹溅射").click()
+            expect(stage_bar).to_be_hidden()
+            expect(bomb).to_have_attribute("aria-pressed","false")
+            expect(items).to_have_count(0)
+            expect(page.locator("#mechanic-strip")).to_be_hidden()
+            quick.get_by_role("button",name="全部", exact=True).click()
+            expect(bomb).to_have_attribute("aria-pressed","true")
+            expect(page.locator("#mech-rule")).to_have_value("")
+            quick.get_by_role("button",name="仅异常").click()
+            expect(page.locator("#mech-status")).to_have_value("abnormal")
+            expect(page.locator('#mech-list [data-status="pass"]')).to_have_count(0)
+            bomb.click()
+            expect(items).to_have_count(0)
+            expect(page.locator('#mechanic-strip [data-rule-id="shadow_bomb_splash"]')).to_have_count(0)
+            page.locator("#mech-rule").select_option("shadow_bomb_splash")
+            expect(bomb).to_have_attribute("aria-pressed","true")
+            expect(items).to_have_count(2)
             self.assertEqual(errors, [])
 
 
@@ -3109,6 +3162,52 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
     @classmethod
     def _make_connections_override(cls):
         return {}
+
+    def test_mechanics_mode_tabs_and_failure_shortcut(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(self.settings(COMBAT_LOG_ROOT=root/"hot", COMBAT_LOG_COLD_ROOT=root/"cold"))
+        user = get_user_model().objects.create_user(username="机制标签验收")
+        raw = altar_mechanics_fixture()
+        report = archive.create(user, "机制标签.txt", len(raw))
+        archive.put_part(user, report.pk, 0, raw)
+        with patch.object(archive, "launch", side_effect=archive.collect):
+            archive.enqueue(user, report.pk)
+        self.client.force_login(user)
+        url = self.live_server_url + reverse("combat_analysis", args=[report.pk]) + "?fight=1"
+        with sync_playwright() as pw, pw.chromium.launch(channel="msedge") as browser:
+            page = browser.new_page(viewport={"width":1440,"height":1000})
+            page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(self.live_server_url) else route.abort())
+            page.context.add_cookies([{"url":self.live_server_url,"name":"sessionid",
+                                       "value":self.client.cookies["sessionid"].value}])
+            page.goto(url)
+            tabs = page.get_by_role("navigation", name="分析模式")
+            stats = tabs.get_by_role("link", name="数据统计")
+            mechanics = tabs.get_by_role("link", name="机制检查", exact=False)
+            sidebar = page.get_by_role("navigation", name="分析视图", exact=True)
+            expect(stats).to_have_attribute("aria-current","page")
+            expect(sidebar.get_by_text("角色剖析")).to_be_visible()
+            expect(sidebar.get_by_role("link", name="机制检查")).to_have_count(0)
+            mechanics.click()
+            expect(mechanics).to_have_attribute("aria-current","page")
+            expect(sidebar).to_have_count(0)
+            work = page.locator(".mechanics-view")
+            panel = work.locator(".mechanic-panel")
+            self.assertAlmostEqual(panel.bounding_box()["width"],work.bounding_box()["width"],delta=1)
+            failure = page.locator("#mechanic-shadow_bomb_splash")
+            expect(failure).to_have_attribute("data-status","fail")
+            expect(failure).to_have_css("border-inline-start-width","4px")
+            expect(failure.locator(".mechanic-evidence")).to_have_attribute("open","")
+            page.locator(".mechanic-totals").get_by_role("link", name="失误项", exact=False).click()
+            expect(page.locator('.mechanic-card:not([data-status="fail"])')).to_have_count(0)
+            expect(failure).to_be_visible()
+            page.set_viewport_size({"width":390,"height":820})
+            self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"),391)
+            stats.click()
+            expect(stats).to_have_attribute("aria-current","page")
+            expect(sidebar.get_by_text("角色剖析")).to_be_attached()
+            self.assertNotIn("mechanic_status",page.url)
 
     def test_player_sidebar_and_navigation_recover_from_failed_requests(self):
         from urllib.parse import parse_qs, urlsplit
@@ -3598,31 +3697,81 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
             page.locator("#unit-legend-reset").click()
             expect(reading).to_contain_text("视野内 4 个单位")
 
-            for selector, dx, toggle in ((".unit-legend", 56, "#unit-legend-toggle"),
-                                         (".damage-meter", -56, "#meter-toggle")):
-                panel = page.locator(selector)
-                handle = panel.locator(".panel-resize-handle")
+            boss_only = page.locator("#unit-legend-boss-only")
+            self.assertAlmostEqual(page.locator(".unit-legend").bounding_box()["width"],148,delta=1)
+            boss_only.click()
+            expect(guards).to_have_attribute("aria-pressed","false")
+            expect(reading).to_contain_text("视野内 2 个单位")
+            page.locator("#unit-legend-reset").click()
+            expect(guards).to_have_attribute("aria-pressed","true")
+            player_id = page.locator("#actor").locator("option").filter(has_text="甲 ·").get_attribute("value")
+            player.click(modifiers=["Shift"])
+            expect(page.locator("#actor")).to_have_value(player_id)
+            expect(page.locator("#tab-units")).to_have_attribute("aria-selected","true")
+            expect(player).to_have_attribute("aria-pressed","true")
+            page.locator("#actor").select_option("")
+            page.locator("#reset-view").click()
+            page.locator("#tab-casts").click()
+
+            def drag(handle, dx, dy):
                 handle.scroll_into_view_if_needed()
-                before = panel.bounding_box()
                 grip = handle.bounding_box()
                 x, y = grip["x"]+grip["width"]/2, grip["y"]+grip["height"]/2
                 page.mouse.move(x,y)
                 page.mouse.down()
-                page.mouse.move(x+dx,y-46,steps=4)
+                page.mouse.move(x+dx,y+dy,steps=4)
                 page.mouse.up()
+
+            for selector, dx, toggle in ((".unit-legend", 56, "#unit-legend-toggle"),
+                                         (".damage-meter", -56, "#meter-toggle")):
+                panel = page.locator(selector)
+                handle = panel.locator(".panel-resize-handle")
+                if selector == ".damage-meter":
+                    drag(panel.locator("#meter-title"), -42, -35)
+                    expect(panel).to_have_class("damage-meter is-positioned")
+                before = panel.bounding_box()
+                drag(handle, dx, -46)
                 after = panel.bounding_box()
                 self.assertGreater(after["width"], before["width"]+40)
                 self.assertGreater(after["height"], before["height"]+35)
+                if selector == ".damage-meter":
+                    for offset, size in (("x", "width"), ("y", "height")):
+                        self.assertAlmostEqual(after[offset]+after[size], before[offset]+before[size], delta=2)
+                drag(panel.locator('[data-resize="height"]'), 0, 32)
+                drag(panel.locator('[data-resize="width"]'), -dx*0.75, 0)
+                reduced = panel.bounding_box()
+                self.assertLess(reduced["width"], after["width"]-35)
+                self.assertLess(reduced["height"], after["height"]-28)
+                if selector == ".damage-meter":
+                    for offset, size in (("x", "width"), ("y", "height")):
+                        self.assertAlmostEqual(reduced[offset]+reduced[size], before[offset]+before[size], delta=2)
                 page.locator(toggle).click()
                 expect(handle).to_be_hidden()
                 self.assertLess(panel.bounding_box()["height"], before["height"])
                 page.locator(toggle).click()
                 expect(handle).to_be_visible()
 
+            splitter = page.get_by_role("separator", name="调整右侧面板宽度")
+            aside = page.locator("#replay-aside")
+            base_width = aside.bounding_box()["width"]
+            drag(splitter, -54, 0)
+            self.assertAlmostEqual(aside.bounding_box()["width"],base_width+54,delta=2)
+            splitter.press("ArrowRight")
+            self.assertAlmostEqual(aside.bounding_box()["width"],base_width+30,delta=2)
+            splitter.press("Home")
+            self.assertAlmostEqual(aside.bounding_box()["width"],300,delta=2)
+            page.locator("#activity-damage").get_by_role("button",name="观察 甲").click()
+            expect(page.locator("#actor")).to_have_value(player_id)
+            expect(page.locator("#tab-units")).to_have_attribute("aria-selected","true")
+            page.locator("#tab-casts").click()
+
             lane = page.locator(".cast-player").filter(has_text="团本首领")
             add_lanes = page.locator(".cast-player").filter(has_text="首领小怪")
             expect(lane).to_have_count(1)
             expect(add_lanes).to_have_count(0)
+            page.get_by_role("group", name="快速选择施法单位").get_by_role("button", name="仅首领").click()
+            expect(page.locator('#activity-players input:checked')).to_have_count(0)
+            expect(page.locator('#activity-bosses .caster-chip[data-role="boss"] input:checked')).to_have_count(2)
             guard_pick = page.locator("#activity-bosses").get_by_role("checkbox", name="卫士 #1 · 小怪")
             expect(guard_pick).not_to_be_checked()
             guard_pick.check()
@@ -3666,6 +3815,8 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
             expect(reading).to_contain_text("视野内 1 个单位")
             canvas.hover(position=canvas.evaluate("c => c.playerPoint"))
             expect(tooltip).to_contain_text("阵亡")
+            # 关闭浏览器前等尾部回放请求结束，避免 Windows 仍占用测试索引。
+            page.wait_for_load_state("networkidle")
             self.assertEqual(errors, [])
 
     def test_wait_page_handles_gateway_failure_offline_and_deadline(self):

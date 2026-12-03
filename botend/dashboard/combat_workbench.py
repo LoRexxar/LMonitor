@@ -1,5 +1,6 @@
 """团队分析册、同口径多场查询和有行号依据的复盘页面。"""
 
+from collections import Counter
 from copy import copy
 from urllib.parse import urlencode
 import zlib
@@ -461,6 +462,7 @@ def mechanics_navigation(ctx, params):
     if ctx.get("selected"):
         scope["fight"] = ctx["selected"]["id"]
     ctx["mechanics_url"] = boss_compare.link(scope, panel="mechanics")
+    ctx["stats_url"] = boss_compare.link(scope, panel=None, mechanic_phase=None, mechanic_status=None)
     return scope
 
 
@@ -485,27 +487,32 @@ def render_mechanics_panel(request, ctx, params):
     result = combat_boss_mechanics.evaluate_fight(report, selected, wave=wave, replay_back=scope.urlencode())
     items = result.get("items", ())
     phases = list(dict.fromkeys(item["phase"] for item in items))
+    phase_items = [item for item in items if not phase or item["phase"] == phase]
+    counts = Counter(item["status"] for item in phase_items)
+    counts["deaths"] = sum(bool(item["deaths"]) for item in phase_items)
+    counts[""] = len(phase_items)
+    order = {"fail": 0, "warn": 1, "pass": 2, "unseen": 3}
     grouped = {}
-    for item in items:
-        if (not phase or item["phase"] == phase) and (not status or item["status"] == status):
+    for item in phase_items:
+        if not status or item["status"] == status or (status == "deaths" and item["deaths"]):
             grouped.setdefault(item["phase"], []).append(item)
 
-    clear = {"mechanic_phase": None, "mechanic_status": None}
-    statuses = (("", "全部状态"), ("fail", "失误"), ("warn", "告警"), ("pass", "正常"), ("unseen", "未触发"))
+    def kpi_link(value):
+        return boss_compare.link(scope, mechanic_phase=None, mechanic_status=value)
+
+    statuses = (("", "全部状态"), ("fail", "失误"), ("warn", "告警"), ("pass", "正常"),
+                ("unseen", "未触发"), ("deaths", "含致死"))
     ctx.update(panel="mechanics", metric_label="机制检查", mechanics=result, active_wave=wave,
-               replay_back=scope.urlencode(), mechanic_groups=list(grouped.items()),
-               wave_fields=boss_compare.fields(scope, "wave", *clear),
-               metric_tabs=[(label, boss_compare.link(scope, metric=key, panel=None, **clear), False, key)
-                            for key, label in analysis.METRICS.items() if key != "overheal"],
+               replay_back=scope.urlencode(), active_mechanic_status=status, active_mechanic_phase=phase,
+               mechanic_groups=[(name, sorted(rows, key=lambda item: order[item["status"]]))
+                                for name, rows in grouped.items()],
+               wave_fields=boss_compare.fields(scope, "wave", "mechanic_phase", "mechanic_status"),
+               fail_filter_url=kpi_link("fail"), warn_filter_url=kpi_link("warn"), pass_filter_url=kpi_link("pass"),
+               all_filter_url=kpi_link(None), death_filter_url=kpi_link("deaths"),
                mechanic_phases=[(title, boss_compare.link(scope, mechanic_phase=value or None), phase == value)
                                 for value, title in [("", "全部阶段"), *((name, name) for name in phases)]],
-               mechanic_statuses=[(title, boss_compare.link(scope, mechanic_status=value or None), status == value)
-                                  for value, title in statuses])
-    if selected:
-        ctx["player_tabs"] = [
-            ("玩家详情", boss_compare.link(scope, panel="player", **clear), False, "player"),
-            ("施法序列", boss_compare.link(scope, panel="casts", **clear), False, "cast-sequence"),
-        ]
+               mechanic_statuses=[(f"{title} ({counts[value]})", boss_compare.link(scope, mechanic_status=value or None),
+                                   status == value) for value, title in statuses])
     return render(request, "dashboard/combat_explorer.html", ctx)
 
 

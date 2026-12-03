@@ -1,4 +1,4 @@
-window.createReplayActivity = function ({data, actors, badge, precise, redraw, jump}) {
+window.createReplayActivity = function ({data, actors, badge, precise, redraw, jump, focusActor}) {
     const byId = id => document.getElementById(id);
     const players = [...actors.values()].filter(actor => actor.family === 'Player');
     const query = new URLSearchParams(location.search);
@@ -88,8 +88,9 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
         if (p.family === 'Player') return selected.has(p.id);
         return p.primary ? !mutedBosses.has(p.guid) : enabledAdds.has(p.guid);
     }
+    const roleLabels = {tank:'坦克',healer:'治疗',dps:'输出',boss:'首领',add:'小怪'};
     function choiceRole(p) {
-        return p.family === 'Player' ? (p.role === 'tank' ? '坦克' : '') : p.primary ? '首领' : '小怪';
+        return p.family === 'Player' ? p.role || 'player' : p.primary ? 'boss' : 'add';
     }
     function setSelection(p, on) {
         if (p.family === 'Player') {
@@ -112,7 +113,11 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
             changed();
         };
         const role = choiceRole(p), name = p.displayName || p.name;
-        label.append(input, badge(p), document.createTextNode(role ? name + ' · ' + role : name));
+        label.className = 'caster-chip';
+        label.dataset.role = role;
+        if (p.color) label.style.setProperty('--caster-tone',p.color);
+        const roleLabel = roleLabels[role];
+        label.append(input, badge(p), document.createTextNode(roleLabel ? name + ' · ' + roleLabel : name));
         inputs.set(p.id,input);
         return label;
     }
@@ -149,17 +154,23 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
         return true;
     }
     const search = byId('activity-search');
+    const roleButtons = [...document.querySelectorAll('[data-caster-role]')];
     function filterPlayers() {
         const term = search.value.trim().toLowerCase();
         let matches = 0;
+        const roles = new Set();
         for (const [id,input] of inputs) {
             const p = bosses.get(id) || actors.get(id);
             const role = choiceRole(p);
             const inScope = p.family !== 'Player' || !waveActors || waveActors.has(id);
-            const visible = inScope && [p.displayName || p.name,p.spec,role].join(' ').toLowerCase().includes(term);
+            const visible = inScope && [p.displayName || p.name,p.spec,roleLabels[role]].join(' ').toLowerCase().includes(term);
             input.closest('label').hidden = !visible;
-            if (visible) matches++;
+            if (visible) {
+                matches++;
+                roles.add(role);
+            }
         }
+        for (const button of roleButtons) button.disabled = !roles.has(button.dataset.casterRole);
         byId('activity-all').textContent = term ? '勾选匹配项' : '全选';
         byId('activity-none').textContent = term ? '取消匹配项' : '清空';
         byId('activity-all').disabled = byId('activity-none').disabled = !matches;
@@ -167,16 +178,19 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
     }
     search.addEventListener('input', filterPlayers);
     filterPlayers();
-    function selectAll(on) {
+    function selectMatching(matches) {
         for (const [id,input] of inputs) {
             if (input.closest('label').hidden) continue;
-            input.checked = on;
-            setSelection(bosses.get(id) || actors.get(id),on);
+            const actor = bosses.get(id) || actors.get(id);
+            input.checked = matches(actor);
+            setSelection(actor,input.checked);
         }
         changed();
     }
-    byId('activity-all').onclick = () => selectAll(true);
-    byId('activity-none').onclick = () => selectAll(false);
+    byId('activity-all').onclick = () => selectMatching(() => true);
+    byId('activity-none').onclick = () => selectMatching(() => false);
+    for (const button of roleButtons) button.onclick = () =>
+        selectMatching(actor => choiceRole(actor) === button.dataset.casterRole);
     attempts.onchange = redraw;
     updateCount();
 
@@ -223,6 +237,10 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
     };
     function meterRow(id) {
         const actor = actors.get(id), row = document.createElement('li');
+        const focus = document.createElement('button');
+        focus.type = 'button';
+        focus.setAttribute('aria-label','观察 '+actor.name);
+        focus.onclick = () => focusActor(id);
         const part = cls => {
             const node = document.createElement('span');
             node.className = cls;
@@ -234,7 +252,8 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
         row.className = 'meter-row';
         row.style.setProperty('--meter-color',actor.color || 'var(--plot)');
         name.textContent = name.title = actor.name;
-        row.append(fill,rank,badge(actor),name,value);
+        focus.append(fill,rank,badge(actor),name,value);
+        row.append(focus);
         return {row,fill,rank,value};
     }
     function renderDamage(t, chunk) {

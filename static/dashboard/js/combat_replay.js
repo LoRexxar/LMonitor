@@ -109,7 +109,9 @@
     const tooltip = $('arena-tooltip'), tooltipName = $('arena-tooltip-name');
     const tooltipRole = $('arena-tooltip-role'), tooltipHealth = $('arena-tooltip-health');
     const legendList = $('unit-legend-list'), legendToggle = $('unit-legend-toggle'), legendReset = $('unit-legend-reset');
+    const legendBossOnly = $('unit-legend-boss-only');
     const legendRows = new Map(), unitOverrides = new Map();
+    let bossOnly = false;
     const legendSections = new Map([...legendList.children].map(section => [section.dataset.side,section]));
     const subNames = {pet:'宠物',totem:'图腾',summon:'召唤物'};
     let customZoom = null;
@@ -642,7 +644,7 @@
         ctx.restore();
     }
     const activity = window.createReplayActivity({
-        data, actors, badge, precise, redraw:draw,
+        data, actors, badge, precise, redraw:draw, focusActor,
         jump(t) { stop(); seek(t); }
     });
     const states = window.createReplayState({
@@ -670,8 +672,21 @@
         if (actor.sub_unit) return 'friendly:'+actor.sub_kind;
         return 'enemy:'+actor.name;
     }
+    function enemyAdd(actor) {
+        return actor.family !== 'Player' && !actor.sub_unit && !primaryBossIds.has(actor.id);
+    }
     function unitVisible(actor) {
-        return unitOverrides.has(unitKey(actor)) === Boolean(actor.sub_unit);
+        const hiddenByDefault = actor.sub_unit || (bossOnly && enemyAdd(actor));
+        return unitOverrides.has(unitKey(actor)) === Boolean(hiddenByDefault);
+    }
+    function focusActor(id) {
+        actorSelect.value = id;
+        floorSelect.value = '';
+        if (['battle','1'].includes(zoomSelect.value)) setZoomPreset('2');
+        pan = null;
+        selectTab($('tab-units'));
+        if ($('replay-aside').hidden) setAside(true);
+        else draw();
     }
     function markerColor(actor) {
         if (actor.family === 'Player') return actor.color || '#66c8e0';
@@ -714,7 +729,11 @@
                 quantity.className = 'legend-count';
                 button.append(icon,name,quantity);
                 const row = {button,icon,quantity,actor};
-                button.onclick = () => {
+                button.onclick = event => {
+                    if (event.shiftKey) {
+                        focusActor(row.actor.id);
+                        return;
+                    }
                     if (!unitOverrides.delete(key)) unitOverrides.set(key,row.actor);
                     draw();
                 };
@@ -744,7 +763,7 @@
             const heading = (side === 'enemy' ? '敌方' : '友方')+' · '+counts[side];
             if (section.firstElementChild.textContent !== heading) section.firstElementChild.textContent = heading;
         }
-        legendReset.hidden = !unitOverrides.size;
+        legendReset.hidden = !unitOverrides.size && !bossOnly;
     }
     legendToggle.onclick = () => {
         const open = legendList.hidden;
@@ -752,7 +771,15 @@
         legendToggle.setAttribute('aria-expanded',String(open));
         legendToggle.setAttribute('aria-label',open ? '收起当前单位' : '展开当前单位');
     };
+    legendBossOnly.onclick = () => {
+        bossOnly = !bossOnly;
+        legendBossOnly.setAttribute('aria-pressed',String(bossOnly));
+        for (const [key,actor] of unitOverrides) if (enemyAdd(actor)) unitOverrides.delete(key);
+        draw();
+    };
     legendReset.onclick = () => {
+        bossOnly = false;
+        legendBossOnly.setAttribute('aria-pressed','false');
         unitOverrides.clear();
         legendToggle.focus();
         draw();
@@ -1213,6 +1240,7 @@
         control.onchange = () => {
             const requestedAuras = layers.buffs || layers.debuffs;
             layers[control.dataset.layer] = control.checked;
+            if (control.dataset.layer === 'mechanics') mechanics.setLinked(control.checked);
             layout.classList.toggle('show-'+control.dataset.layer,control.checked);
             try { localStorage.setItem(preferenceKey,JSON.stringify(layers)); } catch {}
             states.changeLayers();
@@ -1267,9 +1295,62 @@
         draw();
     }
     asideToggle.onclick = () => setAside(aside.hidden);
+    function dragControl(handle, begin, move, finish) {
+        let pointerId = null, start;
+        handle.onpointerdown = event => {
+            if (event.button !== 0 || pointerId !== null) return;
+            start = begin(event);
+            if (!start) return;
+            event.preventDefault();
+            event.stopPropagation();
+            pointerId = event.pointerId;
+            handle.setPointerCapture(pointerId);
+        };
+        handle.onpointermove = event => {
+            if (event.pointerId !== pointerId) return;
+            event.stopPropagation();
+            move(start,event);
+        };
+        handle.onpointerup = handle.onpointercancel = handle.onlostpointercapture = event => {
+            if (event.pointerId !== pointerId) return;
+            event.stopPropagation();
+            pointerId = null;
+            finish();
+        };
+    }
+
+    const splitter = $('replay-splitter'), replayLayout = splitter.parentElement;
+    const splitterWidth = () => Math.min(680,Math.floor(replayLayout.clientWidth/2));
+    function readSplitter() {
+        if (!splitter.offsetWidth) return;
+        splitter.setAttribute('aria-valuemax',splitterWidth());
+        splitter.setAttribute('aria-valuenow',aside.offsetWidth);
+        splitter.setAttribute('aria-valuetext',aside.offsetWidth+' 像素');
+    }
+    function resizeAside(width) {
+        replayLayout.style.setProperty('--aside-width',Math.max(300,Math.min(splitterWidth(),width))+'px');
+        readSplitter();
+        draw();
+    }
+    dragControl(splitter, event => {
+        splitter.focus({preventScroll:true});
+        splitter.classList.add('is-adjusting');
+        return {x:event.clientX,width:aside.offsetWidth};
+    }, (start,event) => resizeAside(start.width+start.x-event.clientX),
+    () => splitter.classList.remove('is-adjusting'));
+    splitter.onkeydown = event => {
+        const width = {ArrowLeft:aside.offsetWidth+24, ArrowRight:aside.offsetWidth-24, Home:300, End:splitterWidth()}[event.key];
+        if (width === undefined) return;
+        event.preventDefault();
+        resizeAside(width);
+    };
+    const splitterObserver = new ResizeObserver(readSplitter);
+    splitterObserver.observe(replayLayout);
+    splitterObserver.observe(aside);
+
     const meter = stage.querySelector('.damage-meter');
     const meterHead = meter.querySelector('.meter-head');
-    let meterPosition = null, meterDrag = null;
+    let meterPosition = null, resizingMeter = false;
     function placeMeter(x,y) {
         if (!canvas.clientWidth) return;
         meterPosition = {
@@ -1280,56 +1361,61 @@
         meter.style.setProperty('--meter-y',meterPosition.y+'px');
         meter.classList.add('is-positioned');
     }
-    meterHead.onpointerdown = event => {
-        if (event.button !== 0 || meterDrag || !canvas.clientWidth || event.target.closest('select,button')) return;
-        meterDrag = {id:event.pointerId,x:event.clientX-meter.offsetLeft,y:event.clientY-meter.offsetTop};
-        meterHead.setPointerCapture(event.pointerId);
+    dragControl(meterHead, event => {
+        if (resizingMeter || !canvas.clientWidth || event.target.closest('select,button')) return;
         meterHead.classList.add('is-dragging');
-    };
-    meterHead.onpointermove = event => {
-        if (meterDrag?.id === event.pointerId) placeMeter(event.clientX-meterDrag.x,event.clientY-meterDrag.y);
-    };
-    meterHead.onpointerup = meterHead.onpointercancel = meterHead.onlostpointercapture = event => {
-        if (meterDrag?.id !== event.pointerId) return;
-        meterDrag = null;
+        meter.classList.add('is-adjusting');
+        return {x:event.clientX-meter.offsetLeft,y:event.clientY-meter.offsetTop};
+    }, (start,event) => placeMeter(event.clientX-start.x,event.clientY-start.y), () => {
         meterHead.classList.remove('is-dragging');
-    };
+        meter.classList.remove('is-adjusting');
+    });
     for (const panel of [stage.querySelector('.unit-legend'),meter]) {
-        const handle = panel.querySelector('.panel-resize-handle');
-        const direction = panel === meter ? -1 : 1;
-        const bounds = () => ({
-            x:panel.offsetLeft, y:panel.offsetTop, width:panel.offsetWidth, height:panel.offsetHeight
-        });
-        function resize(start, dx, dy) {
-            const right = start.x+start.width, bottom = start.y+start.height;
-            const maxWidth = direction < 0 ? right : stage.clientWidth-start.x;
-            const width = Math.max(0,Math.min(maxWidth,start.width+direction*dx));
-            const height = Math.max(0,Math.min(bottom,start.height-dy));
-            panel.style.setProperty('--panel-width',width+'px');
-            panel.style.setProperty('--panel-height',height+'px');
-            if (panel === meter && meterPosition) placeMeter(right-panel.offsetWidth,bottom-panel.offsetHeight);
+        const isMeter = panel === meter;
+        function bounds() {
+            const style = getComputedStyle(panel);
+            return {
+                x:panel.offsetLeft, y:panel.offsetTop, width:panel.offsetWidth, height:panel.offsetHeight,
+                minWidth:parseFloat(style.minWidth), minHeight:parseFloat(style.minHeight),
+            };
         }
-        let resizing = null;
-        handle.onpointerdown = event => {
-            if (event.button !== 0 || resizing) return;
-            resizing = {id:event.pointerId,x:event.clientX,y:event.clientY,start:bounds()};
-            handle.setPointerCapture(event.pointerId);
-        };
-        handle.onpointermove = event => {
-            if (resizing?.id === event.pointerId) {
-                resize(resizing.start,event.clientX-resizing.x,event.clientY-resizing.y);
+        function resize(start, dx, dy, axis) {
+            const right = start.x+start.width, bottom = start.y+start.height;
+            if (axis !== 'height') {
+                const max = isMeter ? right : stage.clientWidth-start.x;
+                const width = Math.min(max,Math.max(start.minWidth,start.width+(isMeter ? -dx : dx)));
+                panel.style.setProperty('--panel-width',width+'px');
             }
-        };
-        handle.onlostpointercapture = () => { resizing = null; };
-        handle.onkeydown = event => {
-            const delta = {ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}[event.key];
-            if (!delta) return;
-            event.preventDefault();
-            resize(bounds(),...delta);
-        };
+            if (axis !== 'width') {
+                const height = Math.min(bottom,Math.max(start.minHeight,start.height-dy));
+                panel.style.setProperty('--panel-height',height+'px');
+            }
+            if (isMeter && meterPosition) placeMeter(right-panel.offsetWidth,bottom-panel.offsetHeight);
+        }
+        for (const handle of panel.querySelectorAll('[data-resize]')) {
+            const axis = handle.dataset.resize;
+            dragControl(handle, event => {
+                if (panel.classList.contains('is-adjusting')) return;
+                if (isMeter) resizingMeter = true;
+                panel.classList.add('is-adjusting');
+                return {x:event.clientX,y:event.clientY,bounds:bounds()};
+            }, (start,event) => resize(start.bounds,event.clientX-start.x,event.clientY-start.y,axis), () => {
+                panel.classList.remove('is-adjusting');
+                if (isMeter) {
+                    resizingMeter = false;
+                    if (meterPosition) placeMeter(meterPosition.x,meterPosition.y);
+                }
+            });
+            if (axis === 'both') handle.onkeydown = event => {
+                const delta = {ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}[event.key];
+                if (!delta) return;
+                event.preventDefault();
+                resize(bounds(),...delta,axis);
+            };
+        }
     }
     const meterResize = new ResizeObserver(() => {
-        if (meterPosition) placeMeter(meterPosition.x,meterPosition.y);
+        if (!resizingMeter && meterPosition) placeMeter(meterPosition.x,meterPosition.y);
     });
     meterResize.observe(stage);
     meterResize.observe(meter);

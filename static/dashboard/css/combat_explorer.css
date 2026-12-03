@@ -669,17 +669,58 @@ td small { display: block; margin-top: 2px; font-size: 11.5px; }
 }
 }
 
-.mechanic-panel { display: grid; gap: 16px; min-width: 0; }
+.mechanic-panel { display: grid; gap: 14px; min-width: 0; padding: clamp(12px, 2vw, 22px); }
+.mechanic-panel .mechanic-phase { padding: 0; margin-top: 4px; }
 .mechanic-heading, .mechanic-card > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .mechanic-heading h2, .mechanic-card h4 { margin: 0; }
 .mechanic-heading p, .mechanic-phase h3 { margin: 4px 0 0; color: var(--secondary); }
+.analysis-tabs {
+    display: flex; align-items: end; gap: 4px; border-bottom: 1px solid var(--line); margin: 12px 0 16px;
+}
+.analysis-tabs a {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 42px; padding: 7px clamp(12px, 2.5vw, 22px); margin-bottom: -1px;
+    border: 1px solid transparent; border-radius: var(--radius-md) var(--radius-md) 0 0;
+    color: var(--secondary); font-weight: 640; white-space: nowrap;
+}
+.analysis-tabs .icon { width: 16px; height: 16px; }
+.analysis-tabs a:hover { background: var(--subtle); color: var(--ink); text-decoration: none; }
+.analysis-tabs a[aria-current] {
+    border-color: var(--line); border-bottom-color: var(--surface);
+    background: var(--surface); color: var(--action-ink); box-shadow: inset 0 2px var(--action-fill);
+}
+.analysis-tabs .tab-badge { padding: 1px 6px; border-radius: 6px; font-size: 11px; }
+.analysis-tabs .is-fail { background: var(--danger-bg); color: var(--danger); }
+.analysis-tabs + .workspace { margin-top: 0; padding-top: 0; border-top: 0; }
+.workspace.mechanics-view { grid-template-columns: minmax(0, 1fr); }
+.mechanics-view .mechanic-panel { margin-top: 0; }
 .mechanic-totals { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 8px; }
-.mechanic-totals > div, .mechanic-card, .mechanic-empty { padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
-.mechanic-totals dt { color: var(--secondary); }
-.mechanic-totals dd { margin: 2px 0 0; font-weight: 680; font-size: 1.25em; font-variant-numeric: tabular-nums; }
+.mechanic-totals > a, .mechanic-card, .mechanic-empty { padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
+.mechanic-totals a { display: grid; gap: 2px; color: var(--secondary); text-decoration: none; }
+.mechanic-totals strong { font-weight: 720; font-size: 1.3em; font-variant-numeric: tabular-nums; color: var(--ink); }
+.mechanic-totals a.is-danger { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger); }
+.mechanic-totals a.is-danger strong { color: inherit; }
+.mechanic-totals a:hover, .mechanic-totals a[aria-current] { border-color: currentColor; }
+.mechanic-totals a[aria-current] { box-shadow: inset 0 -2px currentColor; }
+.mechanic-clear { justify-self: start; font-size: 12px; }
 .mechanic-filters, .mechanic-phase { display: grid; gap: 8px; min-width: 0; }
 .mechanic-filters .axes { flex-wrap: wrap; margin: 0; }
 .mechanic-card { display: grid; gap: 8px; min-width: 0; }
+.mechanic-card { --card-inset: 16px; }
+.mechanic-card[data-status="fail"] { --mechanic-accent: var(--danger); --mechanic-tint: var(--danger-bg); }
+.mechanic-card[data-status="warn"] { --mechanic-accent: var(--accent); --mechanic-tint: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.mechanic-card:is([data-status="fail"], [data-status="warn"]) {
+    border-inline-start: 4px solid var(--mechanic-accent); overflow: hidden;
+}
+.mechanic-card:is([data-status="fail"], [data-status="warn"]) > header {
+    margin: -12px calc(-1 * var(--card-inset)) 2px; padding: 9px var(--card-inset);
+    background: var(--mechanic-tint);
+}
+.mechanic-card:is([data-status="pass"], [data-status="unseen"]) {
+    gap: 4px; padding-block: 7px; border-color: var(--grid); border-radius: var(--radius-sm);
+}
+.mechanic-card:is([data-status="pass"], [data-status="unseen"]) :is(h4, .mechanic-metric) { font-size: .875rem; }
+.mechanic-card:is([data-status="pass"], [data-status="unseen"]) :is(.mechanic-hint, .mechanic-evidence) { font-size: .8rem; }
 .mechanic-card h4 { font-size: 1rem; }
 .mechanic-tags, .mechanic-players { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .mechanic-tags span, .mechanic-status { display: inline-block; border-radius: 4px; padding: 2px 6px; font-size: .85em; }
@@ -700,3 +741,7 @@ td small { display: block; margin-top: 2px; font-size: 11.5px; }
 .mechanic-evidence table { min-width: 500px; }
 .mechanic-evidence td:last-child { white-space: nowrap; }
 .mechanic-evidence td:last-child a + a { margin-inline-start: 8px; }
+
+@media (max-width: 600px) {
+    .mechanic-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

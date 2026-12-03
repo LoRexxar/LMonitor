@@ -3,8 +3,12 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
     const $ = id => document.getElementById(id);
     const ruleControl = $('mech-rule'), statusControl = $('mech-status');
     const strip = $('mechanic-strip'), list = $('mech-list'), activePanel = $('mech-active');
-    const panel = $('replay-mechanics');
-    const events = data.events;
+    const panel = $('replay-mechanics'), stageBar = $('stage-mechanics-bar');
+    const toggle = $('mech-link-toggle'), layer = $('show-mechanics');
+    const all = $('mech-quick-all'), abnormal = $('mech-quick-abnormal');
+    const rules = data.rules, events = data.events, chips = new Map();
+    const disabledRules = new Set(query.getAll('mechOff').filter(id => rules.some(rule => rule.id === id)));
+    let linked = layer.checked;
     const priority = {fail:0,warn:1,pass:2};
     const severity = {critical:0,important:1,info:2};
     const tones = {fail:'#fb7185',warn:'#fbbf24',pass:'#5eead4'};
@@ -84,6 +88,7 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
             button.title = precise(event.t)+' · '+event.title+' · '+event.status_label;
             button.setAttribute('aria-label',button.title);
             button.dataset.status = event.status;
+            button.dataset.ruleId = event.rule_id;
             button.style.left = (100*event.t/Math.max(1,duration))+'%';
             button.onclick = () => go(event,true);
             return button;
@@ -101,22 +106,80 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
         if (!filtered.length) list.append(element('li',events.length ? '当前筛选下没有机制轮次。' : '本场没有可展示的首领机制轮次。','replay-event-empty'));
     }
     function renderFilters() {
-        const ruleId = ruleControl.value, status = statusControl.value;
-        filtered = events.filter(event => (!ruleId || event.rule_id === ruleId) &&
+        const status = statusControl.value;
+        filtered = events.filter(event => ruleEnabled(event.rule_id) &&
             (!status || (status === 'abnormal' ? event.status !== 'pass' : event.status === status)));
+        for (const [id,chip] of chips) chip.setAttribute('aria-pressed',String(ruleEnabled(id)));
+        ruleControl.options[0].textContent = disabledRules.size ? '已启用机制（'+(rules.length-disabledRules.size)+'）' : '全部机制';
+        all.setAttribute('aria-pressed',String(!status && !ruleControl.value && !disabledRules.size));
+        abnormal.setAttribute('aria-pressed',String(status === 'abnormal'));
         longest = filtered.reduce((span,event) => Math.max(span,event.end_t-event.t),0);
         listDirty = true;
         const count = filtered.length === events.length ? events.length+' 条轮次' : filtered.length+' / '+events.length+' 条轮次';
         $('mech-summary').textContent = [data.mode_label,count].filter(Boolean).join(' · ');
         renderStrip();
     }
-    for (const rule of data.rules) {
+    function ruleEnabled(id) {
+        return !disabledRules.has(id) && (!ruleControl.value || ruleControl.value === id);
+    }
+    function applyFilters() {
+        renderFilters();
+        redraw();
+    }
+    function setRuleEnabled(id, enabled) {
+        if (ruleControl.value) {
+            for (const rule of rules) if (rule.id !== ruleControl.value) disabledRules.add(rule.id);
+        }
+        if (enabled) disabledRules.delete(id);
+        else disabledRules.add(id);
+        const remaining = rules.filter(rule => !disabledRules.has(rule.id));
+        ruleControl.value = remaining.length === 1 ? remaining[0].id : '';
+        applyFilters();
+    }
+    function setLinked(on) {
+        linked = on;
+        toggle.setAttribute('aria-pressed',String(on));
+        toggle.textContent = on ? '关闭机制' : '开启机制';
+    }
+    for (const rule of rules) {
         const option = new Option(rule.title,rule.id);
         if (rule.phase) option.title = rule.phase;
         ruleControl.add(option);
+        const chip = element('button',rule.title,'mech-chip');
+        chip.type = 'button';
+        chip.title = rule.phase;
+        for (const [status,label] of [['fail','失误'],['warn','告警']]) {
+            const count = rule[status+'_count'];
+            if (count) chip.append(statusBadge({status,status_label:label+' '+count}));
+        }
+        chip.onclick = () => setRuleEnabled(rule.id,!ruleEnabled(rule.id));
+        chips.set(rule.id,chip);
     }
-    if (data.rules.some(rule => rule.id === query.get('mech'))) ruleControl.value = query.get('mech');
-    for (const select of [ruleControl,statusControl]) select.onchange = () => { renderFilters(); redraw(); };
+    $('mech-chips').append(...chips.values());
+    $('mech-quick-bar').hidden = !rules.length;
+    if (rules.some(rule => rule.id === query.get('mech'))) ruleControl.value = query.get('mech');
+    if ([...statusControl.options].some(option => option.value === query.get('mechStatus'))) {
+        statusControl.value = query.get('mechStatus');
+    }
+    ruleControl.onchange = () => {
+        disabledRules.clear();
+        applyFilters();
+    };
+    statusControl.onchange = applyFilters;
+    all.onclick = () => {
+        ruleControl.value = statusControl.value = '';
+        disabledRules.clear();
+        applyFilters();
+    };
+    abnormal.onclick = () => {
+        statusControl.value = 'abnormal';
+        applyFilters();
+    };
+    toggle.onclick = () => {
+        layer.checked = !linked;
+        layer.dispatchEvent(new Event('change'));
+    };
+    setLinked(linked);
     renderFilters();
 
     function upperTime(time) {
@@ -129,6 +192,7 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
         return lo;
     }
     function activeAt(time) {
+        if (!linked) return [];
         const end = upperTime(time);
         const active = filtered.slice(upperTime(time-longest),end).filter(event => time < event.end_t);
         if (focused && time >= focused.t && time < focused.end_t+2000 &&
@@ -148,6 +212,25 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
             });
             if (active.length > visible.length) visible.push(element('small','另有 '+(active.length-visible.length)+' 条'));
             activePanel.replaceChildren(...visible);
+            const current = new Map();
+            for (const event of active) {
+                const prior = current.get(event.rule_id);
+                if (!prior || priority[event.status] < priority[prior.status]) current.set(event.rule_id,event);
+            }
+            stageBar.replaceChildren(...[...current.values()].slice(0,6).map(event => {
+                const label = element('span',event.title,'mech-now');
+                label.dataset.ruleId = event.rule_id;
+                const dismiss = element('button','×');
+                dismiss.type = 'button';
+                dismiss.setAttribute('aria-label','关闭 '+event.title);
+                dismiss.onclick = () => {
+                    chips.get(event.rule_id).focus({preventScroll:true});
+                    setRuleEnabled(event.rule_id,false);
+                };
+                label.append(statusBadge(event),dismiss);
+                return label;
+            }));
+            stageBar.hidden = !active.length;
         }
         return active;
     }
@@ -257,7 +340,11 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
         }
     }
     return {
-        activeAt, update, draw,
-        share(params) { if (ruleControl.value) params.set('mech',ruleControl.value); }
+        activeAt, update, draw, setLinked,
+        share(params) {
+            if (ruleControl.value) params.set('mech',ruleControl.value);
+            else for (const id of disabledRules) params.append('mechOff',id);
+            if (statusControl.value) params.set('mechStatus',statusControl.value);
+        }
     };
 };

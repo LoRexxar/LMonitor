@@ -6,14 +6,15 @@
   {% if not mechanics.is_boss %}
     <p class="mechanic-empty">{{ mechanics.message }}</p>
   {% else %}
-    <dl class="mechanic-totals">
-      <div><dt>失误项</dt><dd>{{ mechanics.statuses.fail|default:"0" }}</dd></div>
-      <div><dt>告警项</dt><dd>{{ mechanics.statuses.warn|default:"0" }}</dd></div>
-      <div><dt>正常项</dt><dd>{{ mechanics.statuses.pass|default:"0" }}</dd></div>
-      <div><dt>机制致死数</dt><dd>{{ mechanics.deaths }}</dd></div>
-    </dl>
+    <nav class="mechanic-totals" aria-label="机制摘要与快捷筛选">
+      <a href="{{ fail_filter_url }}"{% if mechanics.statuses.fail %} class="is-danger"{% endif %}{% if active_mechanic_status == 'fail' and not active_mechanic_phase %} aria-current="true"{% endif %}><span>失误项</span><strong>{{ mechanics.statuses.fail|default:"0" }}</strong></a>
+      <a href="{{ warn_filter_url }}"{% if active_mechanic_status == 'warn' and not active_mechanic_phase %} aria-current="true"{% endif %}><span>告警项</span><strong>{{ mechanics.statuses.warn|default:"0" }}</strong></a>
+      <a href="{{ pass_filter_url }}"{% if active_mechanic_status == 'pass' and not active_mechanic_phase %} aria-current="true"{% endif %}><span>正常项</span><strong>{{ mechanics.statuses.pass|default:"0" }}</strong></a>
+      <a href="{{ death_filter_url }}"{% if mechanics.deaths %} class="is-danger"{% endif %}{% if active_mechanic_status == 'deaths' and not active_mechanic_phase %} aria-current="true"{% endif %}><span>机制致死数</span><strong>{{ mechanics.deaths }}</strong></a>
+    </nav>
     {% if mechanics.items %}
     <div class="mechanic-filters">
+      {% if active_mechanic_status or active_mechanic_phase %}<a class="mechanic-clear" href="{{ all_filter_url }}">清除筛选</a>{% endif %}
       <nav class="axes" aria-label="机制阶段筛选">{% for label,url,active in mechanic_phases %}<a href="{{ url }}"{% if active %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</nav>
       <nav class="axes" aria-label="机制状态筛选">{% for label,url,active in mechanic_statuses %}<a href="{{ url }}"{% if active %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</nav>
     </div>
@@ -22,7 +23,7 @@
     <section class="mechanic-phase">
       <h3>{{ phase }}</h3>
       {% for item in items %}
-      <article class="mechanic-card" id="mechanic-{{ item.id }}">
+      <article class="mechanic-card" data-status="{{ item.status }}" id="mechanic-{{ item.id }}">
         <header>
           <h4>{{ item.title }}</h4>
           <span class="mechanic-status" data-status="{{ item.status }}">{{ item.status_label }}</span>
@@ -41,7 +42,7 @@
         </ul>
         {% endif %}
         {% if item.occurrences %}
-        <details class="mechanic-evidence">
+        <details class="mechanic-evidence"{% if item.status == 'fail' %} open{% endif %}>
           <summary>轮次证据 · {{ item.occurrences|length }} 条{% if item.trigger_count > item.occurrences|length %}（共 {{ item.trigger_count }} 条）{% endif %}</summary>
           <div class="scroll"><table>
             <thead><tr><th scope="col">时间</th><th scope="col">涉及单位</th><th scope="col">详情</th><th scope="col">证据</th></tr></thead>
