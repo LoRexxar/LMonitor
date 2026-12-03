@@ -1,11 +1,12 @@
 import json
 from types import SimpleNamespace
 
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 
 from botend.models import WowTalentNodeMetadata, WowTalentVersion
 from botend.services.article_content_service import html_block_text_nodes
 from botend.services.article_translation_service import ArticleTranslationService
+from botend.services.news_talent_scope import plain_scopes
 from botend.services.wow_news_glossary_service import TRUSTED_NEWS_TERM_EVIDENCE_PREFIX
 
 
@@ -24,6 +25,21 @@ class EchoInputs:
         batch = json.loads(source.split('\n', 1)[1])
         self.batches.append(batch)
         return json.dumps(batch)
+
+
+class PlainHeroSubtreeTests(SimpleTestCase):
+    def test_subtree_keeps_only_its_parent_class(self):
+        sentence = 'The one button rotation now uses Shiv as a rotational generator when you have the Season 3 class set bonus.'
+        for path, expected in [
+            (['Hero Talents', 'Trickster'], ('Rogue', 'Assassination')),
+            (['Hero Talents', 'Colossus'], ('', '')),  # Warrior subtree
+            (['Hero Talents', 'World Events'], ('', '')),
+            (['World Events', 'Hero Talents', 'Trickster'], ('', '')),
+        ]:
+            with self.subTest(path=path):
+                lines = ['ROGUE', *path, 'Outlaw', 'Disorienting Strikes no longer reduces the cooldown of Killing Spree.',
+                         'Assassination', sentence]
+                self.assertEqual(list(plain_scopes(lines))[-1], expected)
 
 
 class NewsTalentScopeTests(TestCase):

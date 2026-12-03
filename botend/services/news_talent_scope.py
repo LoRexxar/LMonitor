@@ -2,6 +2,7 @@
 from collections import defaultdict
 import re
 
+from botend.constants.hero_talents import SPEC_HERO_SUBTREE_NAMES
 from botend.constants.wow import CLASS_SPEC_MAP
 from botend.services.article_content_service import (
     BeautifulSoup, TEXT_BLOCK_TYPES, _clean_inline_text, _translatable_html_text_nodes,
@@ -61,7 +62,16 @@ def title_scope(text):
 def plain_scopes(texts):
     scope = _EMPTY
     talent_list = False
+    after_hero_heading = False
     for text in texts:
+        # Flattening removes the list nesting. Only a known child of this
+        # class immediately under Hero Talents can carry the class forward.
+        if after_hero_heading and any(text in SPEC_HERO_SUBTREE_NAMES.get((scope[0], spec), ())
+                                      for spec in CLASS_SPEC_MAP[scope[0]]):
+            after_hero_heading = False
+            yield _EMPTY
+            continue
+        after_hero_heading = bool(scope[0] and text.casefold() == 'hero talents')
         # Plain extraction loses list depth. A list of removed talent names
         # is not a succession of new sections; the next real heading still is.
         if talent_list and _SECTION.fullmatch(text) and not text.isupper() and not _heading_scope(text, scope)[0]:
