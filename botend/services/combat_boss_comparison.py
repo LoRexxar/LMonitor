@@ -1,5 +1,6 @@
 """以开怪为零点对照同一首领的各次尝试。"""
 from collections import Counter, defaultdict
+from contextlib import ExitStack
 from itertools import groupby
 from math import ceil
 from pathlib import PurePath
@@ -8,7 +9,7 @@ from urllib.parse import urlencode
 from django.urls import reverse
 from django.utils.text import Truncator
 
-from botend.services import combat_boss_mechanics
+from botend.services import combat_boss_mechanics, combat_loading
 from botend.services import combat_log_analysis as analysis
 from botend.services import combat_log_localization as localization
 from botend.services.combat_log_facts import DAMAGE
@@ -248,7 +249,7 @@ def attempt_progress(db, s):
     s["observed_end"] = max(end or origin, origin)
     s["duration_ms"] = s["observed_end"] - origin
     s["duration_label"] = clock(s["duration_ms"])
-    s["curves"] = localization.cached(s["report"], f"boss-review-hp-v5:{s['id']}", lambda: health(db, s))
+    s["curves"] = localization.cached(s["report"], f"boss-review-hp-v5:{s['id']}", lambda: health(db, s), persistent=True)
     milestones = []
     for phase, grouped in groupby(s["curves"], key=lambda curve: curve["phase"]):
         group = list(grouped)
@@ -296,7 +297,7 @@ def attempt_progress(db, s):
         rows = death_rows(db, s, 1)
         return [rows[0]["name"], clock(rows[0]["ms"] - origin)] if rows else []
 
-    s["first_death"] = localization.cached(s["report"], f"boss-review-first-death:{s['id']}", first_death)
+    s["first_death"] = localization.cached(s["report"], f"boss-review-first-death:{s['id']}", first_death, persistent=True)
 
 
 def early_deaths(db, s):
@@ -375,38 +376,40 @@ def comparison(samples, params):
     for number, s in enumerate(kept, 1):
         s.update(key=f"{s['report'].pk}.{s['start_line']}", number=number)
         reports[s["report"].pk].append(s)
-    for report_samples in reports.values():
-        with analysis.database(report_samples[0]["report"]) as db:
+    with ExitStack() as stack:
+        combat_loading.message("正在计算各场首领血线与阶段进度…")
+        connections = {}
+        for report_id, report_samples in reports.items():
+            db = connections[report_id] = stack.enter_context(analysis.database(report_samples[0]["report"]))
             for s in report_samples:
                 attempt_progress(db, s)
                 if len(reports) > 1:
                     s["short_source"] = Truncator(PurePath(s["source_log"]).stem).chars(24)
 
-    ranked = sorted(kept, key=lambda s: s["progress_key"], reverse=True)
-    keys = {s["key"]: s for s in ranked}
-    base_key = params.get("base")
-    if base_key and base_key not in keys:
-        raise ValueError("所选基准场次不在当前范围内。")
-    wanted = set(params.getlist("compare_attempt") or params.getlist("attempt"))
-    selected = [s for s in ranked if s["key"] in wanted] if wanted else ranked
-    base = keys.get(base_key) or (selected or ranked)[0]
-    others = [s for s in selected if s is not base]
-    shown = [base, *(others if wanted else others[:5])]
-    shown_keys = {s["key"] for s in shown}
-    charts = []
-    shown_reports = defaultdict(list)
-    for i, s in enumerate(shown):
-        s["color"] = COLORS[i % len(COLORS)]
-        shown_reports[s["report"].pk].append(s)
-        charts.extend(dict(number=s["number"], color=s["color"], phase=c["phase"], name=c["name"],
-                           points=c["points"]) for c in s["curves"])
-    for report_samples in shown_reports.values():
-        with analysis.database(report_samples[0]["report"]) as db:
-            for s in report_samples:
-                s["early_deaths"] = early_deaths(db, s)
-                s["mechanics"] = localization.cached(
-                    s["report"], f"boss-mechanics-v3:{s['id']}", lambda: combat_boss_mechanics.attempt_summary(db, s)
-                )
+        ranked = sorted(kept, key=lambda s: s["progress_key"], reverse=True)
+        keys = {s["key"]: s for s in ranked}
+        base_key = params.get("base")
+        if base_key and base_key not in keys:
+            raise ValueError("所选基准场次不在当前范围内。")
+        wanted = set(params.getlist("compare_attempt") or params.getlist("attempt"))
+        selected = [s for s in ranked if s["key"] in wanted] if wanted else ranked
+        base = keys.get(base_key) or (selected or ranked)[0]
+        others = [s for s in selected if s is not base]
+        shown = [base, *(others if wanted else others[:5])]
+        shown_keys = {s["key"] for s in shown}
+        charts = []
+        for i, s in enumerate(shown):
+            s["color"] = COLORS[i % len(COLORS)]
+            charts.extend(dict(number=s["number"], color=s["color"], phase=c["phase"], name=c["name"],
+                               points=c["points"]) for c in s["curves"])
+        combat_loading.message("正在汇总重点场次的早期减员与机制检查…")
+        for s in shown:
+            db = connections[s["report"].pk]
+            s["early_deaths"] = early_deaths(db, s)
+            s["mechanics"] = localization.cached(
+                s["report"], f"boss-mechanics-v3:{s['id']}",
+                lambda: combat_boss_mechanics.attempt_summary(db, s), persistent=True,
+            )
 
     groups = []
     for (kill, phase), grouped in groupby(ranked, key=lambda s: (1, 0) if s["result"] == "击杀" else (0, s["stage_index"])):

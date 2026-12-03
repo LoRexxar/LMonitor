@@ -7,7 +7,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 
 from django.core.cache import cache
@@ -64,37 +64,78 @@ def _known_boss_ids(npc_ids):
     ).values_list("npc_id", flat=True))
 
 
+def _fact_indexes(db):
+    return {row[1] for row in db.execute("PRAGMA main.index_list('fact')")}
+
+
+def _index_hint(indexes, name):
+    return f"INDEXED BY {name}" if name in indexes else ""
+
+
+def _actor_fact(indexes, axis, side, condition="", player_column="", *, keystone=False):
+    player = (f"JOIN main.actor p ON p.id=f.{player_column} AND p.family='Player'"
+              if player_column else "")
+    key_scope = "AND f.keystone=:keystone" if keystone else ""
+    # 先限定单位与行号。战斗范围只用于复核，避免优化器改扫整场 fact。
+    return f"""EXISTS (SELECT 1 FROM fact f {_index_hint(indexes, f'fact_{side}_line')} {player}
+        WHERE f.{side}=u.id AND f.line BETWEEN :lo AND :hi
+        AND +f.{axis}=:fight {key_scope} {condition})"""
+
+
+def _affiliation_evidence(db, fight, indexes, *, buffs):
+    axis = "keystone" if fight["kind"] == "钥匙" else "boss"
+    event = partial(_actor_fact, indexes, axis)
+    bounds = dict(fight=fight["id"], lo=fight["start_line"], hi=fight["end_line"])
+    damage = "AND f.kind IN (" + ",".join(f"'{kind}'" for kind in _DAMAGE_KINDS) + ")"
+    heal = "f.kind IN (" + ",".join(f"'{kind}'" for kind in sorted(HEAL)) + ")"
+    helped = f"({heal} OR f.aura_type='BUFF')" if buffs else heal
+    received = (f"({heal} OR (f.aura_type='BUFF' AND f.kind IN "
+                "('SPELL_AURA_APPLIED','SPELL_AURA_REFRESH','SPELL_AURA_APPLIED_DOSE')))"
+                if buffs else heal)
+    return db.execute(f"""
+        WITH units AS MATERIALIZED (
+            SELECT u.id,u.guid,
+                   {event('src', 'AND f.src!=f.credited', 'credited')} owned,
+                   ({event('src', damage, 'dst')} OR
+                    {event('dst', damage, 'src')}) hostile
+            FROM main.actor u WHERE u.family IN ('Creature','Vehicle')
+            AND ({event('src')} OR {event('dst')} OR EXISTS (
+                SELECT 1 FROM sample p WHERE p.actor=u.id AND p.line BETWEEN :lo AND :hi))
+        )
+        SELECT u.id,u.guid,u.owned,CASE WHEN NOT u.hostile THEN
+            ({event('src', 'AND ' + helped, 'dst')} OR
+             {event('dst', 'AND ' + received, 'src')})
+            ELSE 0 END helpful,u.hostile FROM units u""", bounds)
+
+
+def _boss_members(db, fight, lines):
+    key = fight["kind"] == "钥匙"
+    event = partial(_actor_fact, _fact_indexes(db), "boss", keystone=key)
+    casts = event("src", "AND " + _CAST_KINDS)
+    src = event("src")
+    dst = event("dst")
+    for pull, (lo, hi) in sorted(lines.items()):
+        yield from db.execute(f"""
+            SELECT :pull pull,u.id,u.guid,a.name,u.name original,{casts} casts
+            FROM main.actor u JOIN actor a ON a.id=u.id
+            WHERE u.family IN ('Creature','Vehicle') AND ({src} OR {dst})
+            ORDER BY u.id""", dict(pull=pull, fight=-pull, lo=lo, hi=hi, keystone=fight["id"]))
+
+
 def unit_affiliation(db, report, fight):
     """从事件事实读取友方归属，并保留首领战的召唤关系。"""
     def resolve():
         scope, params = _scope(fight)
+        indexes = _fact_indexes(db)
+        axis = "key" if fight["kind"] == "钥匙" else "boss"
+        hint = _index_hint(indexes, f"fact_{axis}_time")
         edges = list(db.execute(f"""
             SELECT DISTINCT {_pull_key(fight)} pull,f.src,f.dst,s.family
-            FROM fact f JOIN main.actor s ON s.id=f.src JOIN main.actor d ON d.id=f.dst
+            FROM fact f {hint} JOIN main.actor s ON s.id=f.src JOIN main.actor d ON d.id=f.dst
             WHERE {scope} AND f.kind='SPELL_SUMMON'
             AND d.family IN ('Creature','Vehicle','Pet')""", params))
-        buff = ""
-        if report.summary.get("state_revision"):
-            buff = """ OR (f.aura_type='BUFF' AND (u.id=f.src OR f.kind IN (
-                'SPELL_AURA_APPLIED','SPELL_AURA_REFRESH','SPELL_AURA_APPLIED_DOSE'
-            )))"""
-        heal = ",".join("?" for _ in HEAL)
-        player_interaction = "(s.family='Player' OR d.family='Player')"
-        evidence = list(db.execute(f"""
-            SELECT u.id,u.guid,
-                   MAX(u.id=f.src AND f.src!=f.credited AND owner.family='Player') owned,
-                   MAX({player_interaction} AND (f.kind IN ({heal}){buff})) helpful,
-                   MAX({player_interaction} AND f.kind IN ({_DAMAGE_MARKERS})) hostile
-            FROM fact f JOIN main.actor u ON u.id IN (f.src,f.dst) AND u.family IN ('Creature','Vehicle')
-            LEFT JOIN main.actor s ON s.id=f.src
-            LEFT JOIN main.actor d ON d.id=f.dst
-            LEFT JOIN main.actor owner ON owner.id=f.credited
-            WHERE {scope}
-            GROUP BY u.id""", (*sorted(HEAL), *_DAMAGE_KINDS, *params)))
+        evidence = list(_affiliation_evidence(db, fight, indexes, buffs=report.summary.get("state_revision")))
         npcs = {ident: localization.npc_id(guid) for ident, guid, *_ in evidence}
-        npcs.update((ident, localization.npc_id(guid)) for ident, guid in db.execute("""
-            SELECT DISTINCT a.id,a.guid FROM sample p JOIN main.actor a ON a.id=p.actor
-            WHERE p.line BETWEEN ? AND ? AND a.family IN ('Creature','Vehicle')""", params[1:]))
 
         known_bosses = _known_boss_ids(set(npcs.values()) - {0})
         boss_actors = {ident for ident, npc in npcs.items() if npc in known_bosses}
@@ -135,7 +176,7 @@ def unit_affiliation(db, report, fight):
                 summons[pull].add(dst)
         return owned, friendly, dict(summons)
 
-    return localization.cached(report, f"replay-affiliation-v2:{fight['id']}", resolve)
+    return localization.cached(report, f"replay-affiliation-v2:{fight['id']}", resolve, persistent=True)
 
 
 def _boss_health(db, report, ids, lines):
@@ -157,23 +198,6 @@ def _boss_catalog(db, report, fight):
         return {}, {}
 
     def resolve():
-        scope, params = _scope(fight)
-        members = list(db.execute(f"""
-            WITH units AS (
-                SELECT {_pull_key(fight)} pull,f.src id,MAX({_CAST_KINDS}) casts
-                FROM fact f WHERE {scope} AND f.boss>0 GROUP BY 1,2
-                UNION ALL
-                SELECT {_pull_key(fight)} pull,f.dst id,0 casts
-                FROM fact f WHERE {scope} AND f.boss>0 GROUP BY 1,2
-            )
-            SELECT u.pull,a.id,a.guid,a.name,raw.name original,MAX(u.casts) casts
-            FROM units u JOIN actor a ON a.id=u.id JOIN main.actor raw ON raw.id=a.id
-            WHERE raw.family IN ('Creature','Vehicle')
-            GROUP BY u.pull,a.id ORDER BY u.pull,a.id""", (*params, *params)))
-        if not members:
-            return {}, {}
-        npc_ids = {localization.npc_id(r["guid"]) for r in members} - {0}
-        known = _known_boss_ids(npc_ids)
         names = defaultdict(set)
         by_encounter = defaultdict(list)
         lines = {}
@@ -183,6 +207,10 @@ def _boss_catalog(db, report, fight):
             names[-fid].update(n.casefold() for n in (name,original) if n)
             by_encounter[localization.number(eid)].append(-fid)
             lines[-fid] = start, end
+        members = list(_boss_members(db, fight, lines))
+        if not members:
+            return {}, {}
+        known = _known_boss_ids({localization.npc_id(r["guid"]) for r in members} - {0})
         journal_names = defaultdict(set)
         if by_encounter:
             release = JournalState.objects.filter(pk="wow-zhCN").values_list("active_release_id",flat=True).first()
@@ -236,7 +264,7 @@ def _boss_catalog(db, report, fight):
                             if r["id"] in primary or r["id"] in adds or (listed and r["id"] not in friendly)]
         return roster, groups
 
-    return localization.cached(report, f"boss-roster-v4:{fight['id']}", resolve)
+    return localization.cached(report, f"boss-roster-v4:{fight['id']}", resolve, persistent=True)
 
 
 def boss_roster(db, report, fight):

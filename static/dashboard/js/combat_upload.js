@@ -2,7 +2,7 @@
     const root = document.querySelector('#importer'), fileInput = document.querySelector('#source-file');
     const list = document.querySelector('#scene-list'), send = document.querySelector('#send-log');
     const status = document.querySelector('#upload-status'), bar = document.querySelector('#upload-progress');
-    const stop = document.querySelector('#stop-log'), uploaded = document.querySelector('#uploaded');
+    const stop = document.querySelector('#stop-log');
     const modes = [...root.querySelectorAll('[name=mode]')], selections = new Set();
     const token = root.querySelector('[name=csrfmiddlewaretoken]').value;
     let worker, file, sourceHash, unterminated, scenes = [], busy = false, pauseRequested = false;
@@ -128,7 +128,7 @@
     });
     fileInput.onchange = scan;
     function scan() {
-        worker?.terminate(); worker=null; file=fileInput.files[0]; scenes=[]; selections.clear(); uploaded.replaceChildren();
+        worker?.terminate(); worker=null; file=fileInput.files[0]; scenes=[]; selections.clear();
         bar.hidden=true;stop.hidden=true;sourceSize.textContent=sourceLimit;
         range.hidden = !!root.dataset.resume;
         status.textContent='';list.replaceChildren();refresh(); if (!file) return;
@@ -180,7 +180,7 @@
     }
     send.onclick=async()=>{
         if(busy) return;
-        const items=chosen(); pauseRequested=false;stop.disabled=false;setBusy(true);uploaded.replaceChildren();
+        const items=chosen(); pauseRequested=false;stop.disabled=false;setBusy(true);
         bar.hidden=false;bar.value=0;stop.textContent='暂停上传';
         let url, finished = false;
         try {
@@ -225,10 +225,10 @@
             await api(url+'finish/','POST');
             finished=true;
             if (!legacy) { try { localStorage.removeItem(receipt(key)); } catch {} }
-            const a=document.createElement('a');a.href=url;a.textContent='查看解析进度 · '+name;uploaded.append(a);
-            document.getElementById('choose-uploads').hidden=false;
-            status.textContent='上传完成，正在打开日志详情…';
-            window.location.assign(url);
+            const library = document.getElementById('choose-uploads');
+            library.hidden = false;
+            status.textContent = '上传完成，正在返回日志库…';
+            window.location.assign(library.href);
         } catch(e){status.textContent=e.message;}
         finally {
             if (pauseRequested && url && !finished) {

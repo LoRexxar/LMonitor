@@ -3,7 +3,6 @@
 import json
 import uuid
 import zlib
-from collections import Counter
 from urllib.parse import urlencode, urlsplit
 from functools import wraps
 
@@ -28,7 +27,7 @@ from django.views.decorators.http import require_http_methods
 from botend.models import CombatLogReport, CombatLogPolicy
 from botend.services import combat_log_archive as archive
 from botend.services import combat_loading, combat_page_cache
-from botend.services.combat_log_index import needs_boundary_rebuild
+from botend.services import combat_log_analysis as analysis
 from botend.services.combat_wcl_account import WclError
 
 
@@ -276,34 +275,12 @@ def detail(request, pk):
         if not remote:
             raise Http404
         return redirect(source_directory(remote,request.GET.get("origin","")))
-    context = {
-        "report": report,
-        "label": STATES[report.state],
-        "stalled": report.updated_at < timezone.now() - archive.LEASE,
-    }
-    if report.published or report.state == "ready":
-        sessions = Counter(
-            (session.get("build"), session.get("format"), session.get("advanced"), session.get("retail"))
-            for session in report.summary.get("sessions", [])
-        )
-        context["session_versions"] = [
-            {"build": build, "format": format_number, "advanced": advanced, "retail": retail, "count": count}
-            for (build, format_number, advanced, retail), count in sessions.items()
-        ]
+    if report.state == "ready" and report.published and report.summary.get("index_version", 0) >= analysis.VERSION:
         fight_id = request.GET.get("fight")
-        death = request.GET.get("death")
-        if not fight_id and not death and report.summary.get("index_version", 0) >= 3:
-            context["legacy_partial_key"] = needs_boundary_rebuild(report.summary)
-            return render(request, "dashboard/combat_logs.html", context)
-        try:
-            context.update(
-                archive.read_report(
-                    report, int(fight_id) if fight_id else None, int(death) if death else None
-                )
-            )
-        except (ValueError, LookupError):
-            raise Http404
-    return render(request, "dashboard/combat_logs.html", context)
+        if fight_id:
+            return redirect(reverse("combat_analysis", args=[report.pk]) + "?" + urlencode({"fight": fight_id}))
+        return redirect(reverse("combat_battles") + "?" + urlencode({"log": report.pk}))
+    return redirect(reverse("combat_logs") + "?source=uploads")
 
 
 def owner_or_superuser_reports(user):
@@ -364,7 +341,7 @@ def pause(request, pk):
     archive.pause_upload(request.user, pk)
     if request.headers.get("Accept") == "application/json":
         return JsonResponse({"ok": True})
-    return redirect("combat_report", pk=pk)
+    return redirect(reverse("combat_logs") + "?source=uploads")
 
 
 @endpoint("POST")

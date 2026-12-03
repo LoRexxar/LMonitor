@@ -872,4 +872,4 @@ def replay_mechanics(db, report, fight):
     if fight["start_ms"] is None or (fight["kind"] != "钥匙" and not _supported(fight)):
         return dict(encounter_id=None, has_custom_rules=False, mode_label="", rules=[], events=[])
     return localization.cached(report, f"replay-mechanics-v4:{fight['id']}",
-                               lambda: _replay_payload(db, report, fight))
+                               lambda: _replay_payload(db, report, fight), persistent=True)

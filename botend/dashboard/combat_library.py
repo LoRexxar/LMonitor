@@ -8,14 +8,16 @@ from urllib.parse import urlencode
 from django.utils import timezone as django_timezone
 from django.core.paginator import Paginator
 from django.db.models import Q
+from django.utils.text import Truncator
 from django.http import Http404, JsonResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 
 from botend.dashboard import combat_wcl, combat_workbench
-from botend.dashboard.combat_logs import STATES, endpoint
+from botend.dashboard.combat_logs import endpoint
 from botend.models import CombatPublicReportEntry, CombatPublicReportPage, CombatPublicSource, WclUserBinding
 from botend.services import combat_log_analysis as analysis
+from botend.services import combat_log_archive as archive
 from botend.services.combat_log_index import dungeon_detail, needs_boundary_rebuild
 from botend.services import combat_loading
 from botend.services import combat_public_list_cache as list_cache
@@ -94,30 +96,45 @@ def library_page(request, lookup=None, *, private_binding=None):
                    "title", "owner__username", "created_at").order_by("-created_at"),
                private_available=private_available)
     reports = combat_workbench.visible(request.user).select_related("owner").only(
-        "filename", "source_filename", "created_at", "published", "summary", "state", "owner__username").order_by("-created_at","pk")
+        "filename", "source_filename", "created_at", "published", "summary", "state", "message", "updated_at", "owner__username").order_by("-created_at","pk")
     if ctx["query"]:
         reports = reports.filter(Q(filename__icontains=ctx["query"]) | Q(source_filename__icontains=ctx["query"])
                                  | Q(summary__activity_index__icontains=ctx["query"]))
     page = Paginator(reports,30).get_page(1 if q.get("filter") else q.get("page"))
     rows = []
     for r in page:
-        ready = bool(r.published and r.summary.get("index_version",0) >= analysis.VERSION)
-        key = ("log",str(r.pk))
-        archive = reverse("combat_report",args=[r.pk])
-        detail = STATES.get(r.state, r.state)
+        ready = r.state == "ready" and bool(r.published and r.summary.get("index_version", 0) >= analysis.VERSION)
+        key = ("log", str(r.pk))
+        owner = r.owner_id == request.user.pk
+        status_kind = status_label = status_message = retry_url = resume_url = ""
+        detail = ""
         fights = r.summary.get("activity_index")
-        if ready and fights:
-            primary = [f for f in fights if not dungeon_detail(f)]
-            names = list(dict.fromkeys(f["name"] for f in (primary or fights) if f.get("name")))
-            count = f"{len(primary)} 场" if primary else f"{len(fights)} 个地下城片段"
+        if ready:
+            primary = [f for f in (fights or ()) if not dungeon_detail(f)]
+            names = list(dict.fromkeys(f["name"] for f in (primary or fights or ()) if f.get("name")))
+            count = f"{len(primary)} 场" if primary or not fights else f"{len(fights)} 个地下城片段"
             detail = " · ".join(filter(None, (count, "、".join(names[:3]))))
+        elif r.state in ("queued", "running"):
+            status_kind, status_label = "parsing", "解析中"
+            if owner and r.updated_at < django_timezone.now() - archive.LEASE:
+                retry_url = reverse("combat_finish", args=[r.pk])
+        elif r.state == "failed":
+            status_kind, status_label = "failed", "失败"
+            status_message = r.message
+            detail = Truncator(status_message).chars(120) if status_message else ""
+            if owner:
+                retry_url = reverse("combat_finish", args=[r.pk])
+        elif owner and r.state in ("uploading", "paused"):
+            resume_url = reverse("combat_upload") + "?" + urlencode({"resume": r.pk})
         if r.source_filename and r.source_filename != r.filename:
-            detail += f" · 来源 {r.source_filename}"
-        removable = r.owner_id == request.user.pk and r.state not in ("queued", "running")
-        rows.append(dict(field=key[0],value=key[1],title=r.filename,date=r.created_at,
-                         source="上传日志",owner=r.owner.username,detail=detail,
-                         removable=removable, remove_url=reverse("combat_remove", args=[r.pk]) if removable else "",
-                         selectable=ready,archive=archive,url=directory_url(carry+[key]) if ready else archive))
+            detail = " · ".join(filter(None, (detail, f"来源 {r.source_filename}")))
+        removable = owner and r.state not in ("queued", "running")
+        rows.append(dict(field=key[0], value=key[1], title=r.filename, date=r.created_at,
+                         source="上传日志", owner=r.owner.username, detail=detail, removable=removable,
+                         remove_url=reverse("combat_remove", args=[r.pk]) if removable else "",
+                         selectable=ready, url=directory_url(carry+[key]) if ready else resume_url,
+                         status_kind=status_kind, status_label=status_label, status_message=status_message,
+                         retry_url=retry_url, resume_url=resume_url))
     public_rows = []
     remote_page = 1
     try:
@@ -181,6 +198,7 @@ def library_page(request, lookup=None, *, private_binding=None):
         if row["selectable"]:
             visible_keys.add(key)
     ctx.update(rows=sorted(rows,key=lambda r:r["date"],reverse=True),page=page,
+               has_parsing_uploads=any(row.get("status_kind") == "parsing" for row in rows),
                reports=public_rows,off_page=[s for s in selected if s not in visible_keys],
                selected_count=len(selected), remote_page=remote_page,
                clear_url=reverse("combat_logs")+("?" + urlencode(carry) if carry else ""),

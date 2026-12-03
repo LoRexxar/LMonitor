@@ -162,7 +162,7 @@ def rebuild(request, pk):
         CombatLogReport, pk=pk, owner=request.user, published__isnull=False
     )
     archive.enqueue(request.user, report.pk, rebuild=True)
-    return redirect("combat_report", pk=pk)
+    return redirect(reverse("combat_logs") + "?source=uploads")
 
 
 @endpoint("GET", "POST")

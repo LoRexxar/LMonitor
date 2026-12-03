@@ -429,14 +429,75 @@ class CombatWorkbenchTests(TestCase):
             self.assertIn("fact_boss_time", boss_plan[0]["detail"])
             self.assertIn("death_lines", death_plan[0]["detail"])
 
-    def test_detail_groups_repeated_session_versions(self):
-        different = fixture(4).replace(b"PROJECT_ID,1", b"PROJECT_ID,2")
-        report = self.ingest(self.owner, 2, fixture(1) + fixture(2) + fixture(3) + different)
+    def test_legacy_report_redirects_by_report_state_and_access(self):
+        from django.utils import timezone
+
+        report = self.report
         url = reverse("combat_report", args=[report.pk])
-        response = self.client.get(url)
-        self.assertContains(response, "12.1.0 · 格式 22 · 高级日志已开启 · ×3", count=1)
-        self.assertContains(response, "12.1.0 · 格式 22 · 高级日志已开启 · 已跳过非正式服会话", count=1)
-        self.assertEqual(len(report.summary["sessions"]), 4)
+        library = reverse("combat_logs") + "?source=uploads"
+        self.assertRedirects(self.client.get(url), reverse("combat_battles") + f"?log={report.pk}",
+                             fetch_redirect_response=False)
+        self.assertRedirects(self.client.get(url, {"fight": "2"}),
+                             reverse("combat_analysis", args=[report.pk]) + "?fight=2",
+                             fetch_redirect_response=False)
+        report.summary["index_version"] = analysis.VERSION - 1
+        report.save(update_fields=["summary"])
+        self.assertRedirects(self.client.get(url), library, fetch_redirect_response=False)
+        for state in ("uploading", "paused", "queued", "running", "failed"):
+            with self.subTest(state=state):
+                type(report).objects.filter(pk=report.pk).update(state=state)
+                self.assertRedirects(self.client.get(url), library, fetch_redirect_response=False)
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.client.force_login(self.owner)
+        type(report).objects.filter(pk=report.pk).update(expires_at=timezone.now())
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_comparison_reuses_localized_database_and_reports_progress(self):
+        from django.http import QueryDict
+        from botend.services import combat_boss_comparison as bosses
+
+        report = self.ingest(self.owner, 2, phased_raid_fixture())
+        samples = analysis.catalog([report])[0]
+        with patch.object(analysis, "database", wraps=analysis.database) as database, patch.object(
+            bosses.combat_loading, "message",
+        ) as message:
+            result = bosses.comparison(samples, QueryDict())
+        database.assert_called_once_with(report)
+        self.assertEqual(len(result["choices"]), 8)
+        self.assertTrue(all("mechanics" in sample and "early_deaths" in sample for sample in result["shown"]))
+        self.assertEqual([call.args[0] for call in message.call_args_list], [
+            "正在计算各场首领血线与阶段进度…", "正在汇总重点场次的早期减员与机制检查…",
+        ])
+
+    def test_immutable_derived_cache_survives_local_cache_reset(self):
+        from types import SimpleNamespace
+        from django.conf import settings
+        from django.core.cache.backends.locmem import LocMemCache
+
+        first = LocMemCache("derived-first-worker", {})
+        second = LocMemCache("derived-second-worker", {})
+        kind = "fixture:hp"
+        report = self.report
+        expected = {1: ([3, 4], {7})}
+        with patch.object(localization, "cache", first):
+            self.assertEqual(localization.cached(report, kind, lambda: expected, persistent=True), expected)
+        self.assertTrue(list((Path(settings.COMBAT_LOG_ROOT) / "analysis-derived").glob("*.djcache")))
+
+        def unexpected():
+            self.fail("应命中磁盘缓存")
+
+        with patch.object(localization, "cache", second):
+            self.assertEqual(localization.cached(report, kind, unexpected, persistent=True), expected)
+            other = SimpleNamespace(pk=report.pk, published="new-publication")
+            self.assertEqual(localization.cached(other, kind, lambda: "new", persistent=True), "new")
+            with TemporaryDirectory() as folder, self.settings(COMBAT_LOG_ROOT=Path(folder)/"hot"):
+                self.assertEqual(localization.cached(report, kind, lambda: "other root", persistent=True), "other root")
+
+        with patch.object(localization, "cache", second), patch.object(
+            localization, "_derived_storage", side_effect=OSError("disk unavailable"),
+        ):
+            self.assertEqual(localization.cached(report, "unavailable", lambda: "computed", persistent=True), "computed")
 
     def test_superuser_can_read_unshared_logs_and_collections(self):
         admin = get_user_model().objects.create_superuser(username="管理员")
@@ -454,7 +515,8 @@ class CombatWorkbenchTests(TestCase):
         self.assertContains(page, self.report.filename)
         self.assertContains(page, book.title)
         self.assertContains(self.client.get(battles), "团本首领")
-        self.assertContains(self.client.get(detail), self.report.filename)
+        self.assertRedirects(self.client.get(detail), reverse("combat_battles") + f"?log={self.report.pk}",
+                             fetch_redirect_response=False)
         self.assertContains(self.client.get(collection), book.title)
         response = self.client.get(download)
         self.assertEqual(response.status_code, 200)
@@ -2078,6 +2140,29 @@ class CombatWorkbenchTests(TestCase):
         add = rows[5].replace("999111-A","999333-C").replace('"首领"','"小怪"')
         outside = second.replace("18:00:06","18:00:16").replace('22,"读条"','99,"战后施法"')
         report = self.ingest(self.owner, 7, "".join(rows[:6] + [second,add] + rows[6:-1] + [outside,rows[-1]]).encode())
+        from botend.services import combat_replay_activity as activity
+
+        key = next(sample for sample in analysis.catalog([report])[0] if sample["kind"] == "钥匙")
+        with analysis.database(report) as database:
+            class Plans:
+                def __init__(self):
+                    self.rows = []
+
+                def execute(self, sql, params=()):
+                    self.rows.extend(row["detail"] for row in database.execute("EXPLAIN QUERY PLAN " + sql, params))
+                    return database.execute(sql, params)
+
+            checked = Plans()
+            _, _, summons = activity.unit_affiliation(checked, report, key)
+            self.assertEqual(summons, {})
+            self.assertTrue(any("fact_src_line" in row for row in checked.rows), checked.rows)
+            self.assertTrue(any("fact_dst_line" in row for row in checked.rows), checked.rows)
+            checked.rows.clear()
+            groups = activity.boss_groups(checked, report, key)
+            self.assertEqual(set(groups), {-2})
+            self.assertTrue(any("fact_src_line" in row for row in checked.rows), checked.rows)
+            self.assertTrue(any("fact_dst_line" in row for row in checked.rows), checked.rows)
+
         url = reverse("combat_replay", args=[report.pk,1])
         data = self.client.get(url).context["replay"]
         first,second = [next(p["id"] for p in data["actors"] if tag in p["guid"])
@@ -2684,7 +2769,7 @@ class CombatWorkbenchTests(TestCase):
         for path in [event, url, reverse("combat_report", args=[self.report.pk])]:
             self.assertEqual(self.client.get(path).status_code, 404)
         self.assertEqual(
-            self.client.get(reverse("combat_report", args=[other.pk])).status_code, 200
+            self.client.get(reverse("combat_report", args=[other.pk])).status_code, 302
         )
 
     def test_explore_pivot_cell_and_event_scope(self):
@@ -3164,7 +3249,8 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 page.on("request", lambda req: loads.append(req.url) if req.resource_type == "fetch"
                         and path in req.url and "X-Combat-View".lower() not in req.headers else None)
                 rail.get_by_role("link", name="玩家详情").click()
-                roster = page.get_by_role("region", name="参战玩家列表（2 人）")
+                roster = page.locator("section.player-roster")
+                expect(roster.get_by_role("heading", name="参战玩家列表（2 人）")).to_be_visible()
                 expect(roster).to_be_visible()
                 expect(page.get_by_role("heading", name="本场实战")).to_have_count(0)
                 first = roster.get_by_role("link", name="查看详情 · 甲")
@@ -3246,7 +3332,10 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 391)
                 panel.get_by_role("link", name="进入首领横向对比").click()
                 expect(page.get_by_role("heading", name="对照场次")).to_be_visible()
-                expect(page.get_by_role("link", name="目录验收2.txt", exact=True)).to_be_visible()
+                report_row = page.get_by_role("row").filter(has_text="目录验收2")
+                single = report_row.get_by_role("link", name="单场分析")
+                expect(single).to_be_visible()
+                self.assertIn(f"sample={reports[1].pk}", single.get_attribute("href"))
 
                 page.goto(self.live_server_url + library)
                 remove = page.get_by_role("button", name="删除 目录验收1.txt")
@@ -3608,6 +3697,11 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 page.get_by_role("link", name="重新读取").click()
                 expect(page.locator("[data-stop]")).to_be_visible()
                 expect(page.locator(".wait-symbol")).to_have_css("animation-name", "none")
+                expect(page.locator(".wait-skeleton")).to_be_visible()
+                self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 391)
+                page.set_viewport_size({"width": 1440, "height": 900})
+                self.assertGreater(page.locator(".wait-panel").bounding_box()["width"], 1200)
+                expect(page.get_by_role("link", name="返回日志库", exact=True)).to_have_count(1)
                 page.clock.fast_forward(121000)
                 expect(page.get_by_role("alert")).to_contain_text("已超过 2 分钟")
                 page.get_by_role("link", name="重新读取").click()

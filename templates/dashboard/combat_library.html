@@ -3,8 +3,8 @@
 {% block assets %}
 <link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}">
 <link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2">
-<link rel="stylesheet" href="{% static 'dashboard/css/combat_library.css' %}?v=remove-upload">
-<script defer src="{% static 'dashboard/js/combat_logs.js' %}?v=remove-upload"></script>
+<link rel="stylesheet" href="{% static 'dashboard/css/combat_library.css' %}?v=status1">
+<script defer src="{% static 'dashboard/js/combat_logs.js' %}?v=status1"></script>
 {% endblock %}
 {% block breadcrumb %}{% endblock %}
 {% block content %}
@@ -37,14 +37,20 @@
             {% if list_warning %}<p role="status">{{ list_warning }}</p>{% endif %}
             {% if error %}<p role="alert">{{ error }} <a href="{{ request.get_full_path }}">重新读取日志列表</a></p>{% endif %}
             {% if matches %}<p>请选择同名角色{% for realm,region,url in matches %}　<a href="{% url 'combat_wcl' %}{{ url }}">{{ region|upper }} · {{ realm }}</a>{% endfor %}</p>{% endif %}
-            <div data-directory-rows>{% if rows %}<div class="library-columns" aria-hidden="true"><span>日志名称</span><span>来源 / 记录者</span><span>记录时间</span></div>{% endif %}
+            <p id="library-feedback" role="alert" hidden></p>
+            <div data-directory-rows{% if has_parsing_uploads %} data-has-parsing="1"{% endif %}>{% if rows %}<div class="library-columns" aria-hidden="true"><span>日志名称</span><span>来源 / 记录者</span><span>记录时间</span></div>{% endif %}
             {% for r in rows %}
             <div class="library-row">
                 {% if r.selectable %}<label class="row-check"><input type="checkbox" data-log-choice name="{{ r.field }}" value="{{ r.value }}" aria-label="勾选 {{ r.title }} {{ r.date|date:'m-d H:i' }}"{% if r.checked %} checked{% endif %}></label>{% else %}<span></span>{% endif %}
-                <div class="log-name"><a class="row-title" href="{{ r.url }}">{{ r.title }}</a><small>{{ r.detail }}</small></div>
+                <div class="log-name">{% if r.url %}<a class="row-title" href="{{ r.url }}">{{ r.title }}</a>{% else %}<span class="row-title">{{ r.title }}</span>{% endif %}{% if r.detail %}<small>{{ r.detail }}</small>{% endif %}</div>
                 <div class="library-meta">{{ r.source }}<small>{{ r.owner|default:'记录者未知' }}</small></div>
                 <time class="library-date" datetime="{{ r.date|date:'c' }}" title="{{ r.date|date:'Y-m-d H:i' }}">{{ r.date|date:"m-d H:i" }}</time>
-                {% if r.archive %}<div class="library-row-actions"><a class="archive-link" href="{{ r.archive }}">归档详情<i class="nav-arrow" aria-hidden="true"></i></a>{% if r.removable %}<button class="library-remove" type="button" data-remove-url="{{ r.remove_url }}" data-log-title="{{ r.title }}" aria-label="删除 {{ r.title }}">删除</button>{% endif %}</div>{% endif %}
+                <div class="library-row-actions">
+                    {% if r.status_label %}<span class="library-status" data-status="{{ r.status_kind }}"{% if r.status_message %} title="{{ r.status_message }}"{% endif %}>{{ r.status_label }}</span>{% endif %}
+                    {% if r.resume_url %}<a class="library-resume" href="{{ r.resume_url }}">继续上传</a>{% endif %}
+                    {% if r.retry_url %}<button class="library-retry" type="button" data-retry-url="{{ r.retry_url }}">重试</button>{% endif %}
+                    {% if r.removable %}<button class="library-remove" type="button" data-remove-url="{{ r.remove_url }}" data-log-title="{{ r.title }}" aria-label="删除 {{ r.title }}">删除</button>{% endif %}
+                </div>
             </div>
             {% empty %}<p>{% if query %}当前页没有匹配的日志。{% else %}当前查询没有可选日志。可以上传战斗日志，或关联角色读取公开报告。{% endif %}</p>{% endfor %}
             <input type="hidden" name="page" value="{{ page.number }}"><input type="hidden" name="wpage" value="{{ remote_page }}">

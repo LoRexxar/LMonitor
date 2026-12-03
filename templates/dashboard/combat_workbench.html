@@ -20,7 +20,7 @@
 <p>本册成员可查看贡献报告的整场明细、事件原文节选和已生成的复盘。上传者保留整文件下载及调用模型的权限。</p>
 <form method="post">{% csrf_token %}<input type="hidden" name="action" value="attach"><label>贡献我的报告
 <select name="report" required>{% for r in available %}<option value="{{ r.pk }}">{{ r.filename }}</option>{% endfor %}</select></label> <button {% if not available %}disabled{% endif %}>加入本册</button></form>
-{% for r in reports %}<div class="wb-member"><a href="{% url 'combat_report' r.pk %}">{{ r.filename }}</a> · {{ r.owner.username }}
+{% for r in reports %}<div class="wb-member"><a href="{% url 'combat_battles' %}?log={{ r.pk }}">{{ r.filename }}</a> · {{ r.owner.username }}
 {% if user.pk == r.owner_id or user.pk == book.owner_id %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="detach"><input type="hidden" name="report" value="{{ r.pk }}"><button>移出本册</button></form>{% endif %}</div>{% endfor %}
 {% if book.owner_id == user.pk %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="invite"><label>成员账号 <input name="username" required></label> <button>授权阅读与贡献</button></form>{% endif %}
 {% for reader in readers %}<div class="wb-member">{{ reader.username }} {% if book.owner_id == user.pk %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="revoke"><input type="hidden" name="username" value="{{ reader.username }}"><button>撤销成员及其贡献</button></form>{% endif %}</div>{% endfor %}</details>{% endif %}

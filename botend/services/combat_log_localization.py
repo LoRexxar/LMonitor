@@ -3,8 +3,11 @@
 import sqlite3
 from collections import defaultdict
 from contextlib import closing, contextmanager
+from functools import lru_cache
+from types import SimpleNamespace
 
 from django.core.cache import cache
+from django.core.cache.backends.filebased import FileBasedCache
 from django.db.models import Q
 
 from botend.journal_models import JournalEncounter, JournalInstance, JournalState
@@ -183,12 +186,41 @@ def _fight_names(rows):
     return names
 
 
-def cached(report, kind, load):
+@lru_cache(maxsize=8)
+def _derived_storage(root):
+    return FileBasedCache(str(root), {"TIMEOUT": 86400, "OPTIONS": {"MAX_ENTRIES": 2048}})
+
+
+def cached(report, kind, load, *, persistent=False):
     key = f"combat-zh-v1:{report.pk}:{report.published}:{kind}"
-    result = cache.get(key)
+    root = None
+    if persistent:
+        from botend.services.combat_log_archive import directory
+
+        try:
+            root = directory(SimpleNamespace(pk="analysis-derived"), create=False)
+        except OSError:
+            pass
+    local_key = f"{root}:{key}" if root else key
+    result = cache.get(local_key)
+    if result is not None:
+        return result
+    storage = None
+    if root:
+        try:
+            storage = _derived_storage(root)
+            result = storage.get(key)
+        except OSError:
+            result = None
     if result is None:
         result = load()
-        cache.set(key, result, 60)
+        if storage:
+            try:
+                storage.set(key, result)
+            except OSError:
+                # 私有磁盘缓存不可用时，仍可使用本轮计算结果。
+                pass
+    cache.set(local_key, result, 600)
     return result
 
 

@@ -17,12 +17,72 @@
             remove.elements.next.value = location.pathname + location.search;
             remove.requestSubmit();
         });
+        const feedback = document.getElementById('library-feedback');
+        selection.addEventListener('click', async event => {
+            const button = event.target.closest('[data-retry-url]');
+            if (!button || button.disabled) return;
+            button.disabled = true;
+            feedback.hidden = true;
+            try {
+                await api(button.dataset.retryUrl, 'POST');
+                location.reload();
+            } catch (error) {
+                feedback.textContent = error.message;
+                feedback.hidden = false;
+                button.disabled = false;
+            }
+        });
+        watchUploads(selection);
         window.addEventListener('pageshow', refresh);
         refresh();
         const sync = selection.querySelector('[data-sync-url]');
         if (sync) bindPublicDirectory(sync);
         if (location.hash === '#saved-collections') document.getElementById('saved-collections').open = true;
     }
+    function watchUploads(selection) {
+        const rows = () => selection.querySelector('[data-directory-rows]');
+        const interacting = () => selection.querySelector(
+            '[data-log-choice]:checked, input[type=hidden][data-log-choice], .library-row:hover, :focus');
+        let timer, request, active = true;
+
+        function schedule() {
+            if (active && !timer && !request && rows()?.hasAttribute('data-has-parsing')) {
+                timer = setTimeout(read, 4000);
+            }
+        }
+        async function read() {
+            timer = undefined;
+            if (document.hidden || interacting()) {
+                schedule();
+                return;
+            }
+            const controller = new AbortController();
+            request = controller;
+            try {
+                const response = await fetch(location.href, {
+                    signal: controller.signal, credentials: 'same-origin', cache: 'no-store',
+                });
+                if (!response.ok || response.redirected) return;
+                const updated = window.publishedImageFragment(await response.text()).querySelector('[data-directory-rows]');
+                if (updated && !controller.signal.aborted && !interacting()) rows()?.replaceWith(updated);
+            } catch {
+                // 临时断网时保留当前列表，下轮继续读取。
+            } finally {
+                if (request === controller) request = null;
+                schedule();
+            }
+        }
+        window.addEventListener('pagehide', () => {
+            active = false;
+            clearTimeout(timer);
+            timer = undefined;
+            request?.abort();
+            request = null;
+        });
+        window.addEventListener('pageshow', () => { active = true; schedule(); });
+        schedule();
+    }
+
     function bindPublicDirectory(sync) {
         const button = sync.querySelector('[name=refresh]');
         const apply = sync.querySelector('[data-show-updates]');
@@ -120,10 +180,10 @@
     showResumeLinks();
     window.addEventListener('pageshow', showResumeLinks);
     if (!main) return;
-    const token = main.querySelector('[name=csrfmiddlewaretoken]').value;
     const notice = document.getElementById('notice');
     const current = location.pathname;
     async function api(url, method = 'GET', body) {
+        const token = document.querySelector('[name=csrfmiddlewaretoken]').value;
         const response = await fetch(url, {
             method, body, headers: {'X-CSRFToken': token}, credentials: 'same-origin',
         });

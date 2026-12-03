@@ -32,6 +32,53 @@ class RetentionTests(TestCase):
         self.enterContext(self.settings(COMBAT_LOG_ROOT=self.root/"hot", COMBAT_LOG_COLD_ROOT=self.root/"cold"))
         self.client.force_login(self.admin)
 
+    def test_upload_library_shows_status_retry_and_resume_instead_of_archive_details(self):
+        from bs4 import BeautifulSoup
+        from botend.services import combat_log_analysis as analysis
+
+        CombatLogPolicy.objects.create(scope=str(self.owner.pk), max_reports=6)
+        self.client.force_login(self.owner)
+        states = {}
+        for state in ("ready", "queued", "running", "failed", "paused", "uploading"):
+            report = archive.create(self.owner, state + ".txt", 10)
+            changes = dict(state=state, source_filename=state + "-source.txt")
+            if state == "ready":
+                changes.update(published=uuid.uuid4(), summary={"index_version": analysis.VERSION})
+            if state == "running":
+                changes["updated_at"] = timezone.now() - archive.LEASE - timedelta(seconds=1)
+            if state == "failed":
+                changes["message"] = "战斗日志格式无法解析"
+            CombatLogReport.objects.filter(pk=report.pk).update(**changes)
+            states[state] = report
+        url = reverse("combat_logs") + "?source=uploads"
+        page = self.client.get(url)
+        self.assertNotContains(page, "归档详情")
+        self.assertNotContains(page, "已就绪")
+        soup = BeautifulSoup(page.content, "html.parser")
+        self.assertTrue(soup.select_one("[data-directory-rows]").has_attr("data-has-parsing"))
+        rows = {row.select_one(".row-title").text: row for row in soup.select(".library-row")}
+        ready = rows["ready.txt"]
+        self.assertIsNone(ready.select_one(".library-status"))
+        self.assertIn("log=" + str(states["ready"].pk), ready.select_one("a.row-title")["href"])
+        self.assertTrue(ready.select_one("[data-remove-url]"))
+        for state in ("queued", "running", "failed"):
+            row = rows[state + ".txt"]
+            self.assertEqual(row.select_one(".row-title").name, "span")
+            self.assertEqual(row.select_one(".library-status").text, "失败" if state == "failed" else "解析中")
+            if state != "queued":
+                self.assertEqual(row.select_one("[data-retry-url]")["data-retry-url"],
+                                 reverse("combat_finish", args=[states[state].pk]))
+        failed = rows["failed.txt"]
+        self.assertIn("战斗日志格式无法解析", failed.select_one(".log-name small").text)
+        self.assertEqual(failed.select_one(".library-status")["title"], "战斗日志格式无法解析")
+        for state in ("paused", "uploading"):
+            row = rows[state + ".txt"]
+            expected = reverse("combat_upload") + f"?resume={states[state].pk}"
+            self.assertEqual(row.select_one("a.row-title")["href"], expected)
+            self.assertEqual(row.select_one(".library-resume")["href"], expected)
+        self.assertRedirects(self.client.post(reverse("combat_pause", args=[states["uploading"].pk])), url,
+                             fetch_redirect_response=False)
+
     def test_default_policy_recycles_oldest_at_three_reports(self):
         policy = archive.policy_for(self.owner)
         self.assertEqual((policy.max_reports, policy.retention_days, policy.recycle_oldest), (3, 7, True))
@@ -524,7 +571,7 @@ class UploadBrowserTests(StaticLiveServerTestCase):
                 self.assertEqual(writes, [])
                 expect(page.locator("#send-log")).to_be_enabled()
                 page.locator("#send-log").click()
-                expect(page.locator("main[data-state]")).to_be_visible()
+                expect(page.locator("#log-selection")).to_be_visible()
             finally:
                 browser.close()
         self.wait_for_indexes()
@@ -610,7 +657,7 @@ class UploadBrowserTests(StaticLiveServerTestCase):
                 parts = []
                 resume.on("request", lambda r: parts.append(urlsplit(r.url).path) if r.method == "PUT" else None)
                 resume.locator("#send-log").click()
-                expect(resume).to_have_url(self.live_server_url + reverse("combat_report", args=[report.pk]))
+                expect(resume).to_have_url(self.live_server_url + reverse("combat_logs") + "?source=uploads")
                 self.assertEqual(parts, [reverse("combat_part", args=[report.pk, i])
                                          for i in range(1, archive.part_count(report))])
                 self.wait_for_indexes()
@@ -720,12 +767,13 @@ class UploadBrowserTests(StaticLiveServerTestCase):
                 days = dialog.get_by_label("有效期（天）")
                 action = dialog.get_by_role("combobox")
                 save = dialog.get_by_role("button", name="保存", exact=True)
+                initial_limit = limit.input_value()
                 limit.fill("99")
                 page.keyboard.press("Escape")
                 expect(dialog).not_to_be_visible()
                 expect(edit).to_be_focused()
                 edit.click()
-                expect(limit).to_have_value("10")
+                expect(limit).to_have_value(initial_limit)
                 limit.fill("6")
                 days.fill("45")
                 action.select_option("recycle")
@@ -737,6 +785,7 @@ class UploadBrowserTests(StaticLiveServerTestCase):
                 expect(dialog.get_by_role("heading")).to_have_text("编辑全站默认设置")
                 limit.fill("18")
                 days.fill("90")
+                action.select_option("reject")
                 save.click()
                 expect(inherited).to_contain_text("18 份")
                 expect(custom).to_contain_text("6 份")
@@ -807,7 +856,7 @@ class UploadBrowserTests(StaticLiveServerTestCase):
                 page.locator("#scene-list label").filter(has_text="Voidscar Arena").first.locator("input").check()
                 self.assertEqual(writes, [])
                 page.locator("#send-log").click()
-                expect(page.locator("main[data-state]")).to_be_visible(timeout=90000)
+                expect(page.locator("#log-selection")).to_be_visible(timeout=90000)
                 self.wait_for_indexes()
             finally:
                 browser.close()
@@ -827,6 +876,61 @@ class UploadBrowserTests(StaticLiveServerTestCase):
         contents = b"".join(archive.archived_chunks(report))
         self.assertNotIn(b"The Blinding Vale", contents)
         self.assertIn(b"COMBATANT_INFO", contents)
+
+    def test_library_polls_upload_status_and_retries_failed_report(self):
+        from playwright.sync_api import expect, sync_playwright
+        from botend.services import combat_log_analysis as analysis
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(self.settings(COMBAT_LOG_ROOT=root/"hot", COMBAT_LOG_COLD_ROOT=root/"cold"))
+        owner = get_user_model().objects.create_user(username="上传状态验收")
+        self.client.force_login(owner)
+        raw = sample()
+        report = archive.create(owner, "解析验收.txt", len(raw))
+        archive.put_part(owner, report.pk, 0, raw)
+        ready = archive.create(owner, "可选日志.txt", 10)
+        CombatLogReport.objects.filter(pk=ready.pk).update(
+            state="ready", published=uuid.uuid4(), summary={"index_version": analysis.VERSION},
+        )
+        CombatLogReport.objects.filter(pk=report.pk).update(state="queued")
+        with sync_playwright() as pw, patch.object(archive, "launch", side_effect=archive.collect):
+            browser = pw.chromium.launch(channel="msedge")
+            try:
+                page = browser.new_page(viewport={"width": 390, "height": 820})
+                page.clock.install()
+                page.context.add_cookies([{"name": "sessionid", "value": self.client.cookies["sessionid"].value,
+                                           "url": self.live_server_url}])
+                page.goto(self.live_server_url + reverse("combat_logs") + "?source=uploads")
+                row = page.locator(".library-row").filter(has_text="解析验收.txt")
+                status = row.locator(".library-status")
+                expect(status).to_have_text("解析中")
+                self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 391)
+                checkbox = page.get_by_role("checkbox", name="勾选 可选日志.txt", exact=False)
+                checkbox.check()
+                def fail_parse():
+                    try:
+                        CombatLogReport.objects.filter(pk=report.pk).update(state="failed", message="解压失败")
+                    finally:
+                        connection.close()
+
+                with ThreadPoolExecutor(max_workers=1) as worker:
+                    worker.submit(fail_parse).result()
+                page.clock.fast_forward(4200)
+                expect(status).to_have_text("解析中")
+                checkbox.uncheck()
+                checkbox.blur()
+                page.mouse.move(0, 0)
+                page.clock.fast_forward(4200)
+                expect(status).to_have_text("失败")
+                expect(row).to_contain_text("解压失败")
+                retry = reverse("combat_finish", args=[report.pk])
+                with page.expect_response(lambda response: response.url.endswith(retry)) as saved:
+                    row.get_by_role("button", name="重试").click()
+                self.assertTrue(saved.value.ok)
+                expect(row.locator("a.row-title")).to_be_visible()
+                expect(status).to_have_count(0)
+            finally:
+                browser.close()
 
     def test_resume_legacy_single_scene(self):
         from playwright.sync_api import expect, sync_playwright
@@ -858,7 +962,7 @@ class UploadBrowserTests(StaticLiveServerTestCase):
                 expect(rows).to_contain_text("Raid boss")
                 self.assertEqual(parts, [])
                 page.locator("#send-log").click()
-                expect(page).to_have_url(self.live_server_url + reverse("combat_report", args=[old.pk]))
+                expect(page).to_have_url(self.live_server_url + reverse("combat_logs") + "?source=uploads")
                 self.assertEqual(parts, [reverse("combat_part", args=[old.pk, i]) for i in range(1, archive.part_count(old))])
             finally:
                 browser.close()
@@ -933,7 +1037,7 @@ class UploadBrowserTests(StaticLiveServerTestCase):
                 expect(resume.locator("#send-log")).to_be_enabled()
                 self.assertEqual(writes, [])
                 resume.locator("#send-log").click()
-                expect(resume).to_have_url(self.live_server_url + reverse("combat_report", args=[paused.pk]))
+                expect(resume).to_have_url(self.live_server_url + reverse("combat_logs") + "?source=uploads")
                 self.assertEqual([path for method, path in writes if method == "PUT"],
                                  [reverse("combat_part", args=[paused.pk, i]) for i in range(1, archive.part_count(paused))])
                 self.wait_for_indexes()
@@ -944,8 +1048,10 @@ class UploadBrowserTests(StaticLiveServerTestCase):
                 self.assertIn(b'CHALLENGE_MODE_START', content)
                 self.assertNotIn(b'EXCLUDED_SCENE_SENTINEL', content)
                 self.assertNotIn(b'OUTDOOR_ENTRY', content)
-                expect(resume.locator('main[data-state="ready"]')).to_be_visible(timeout=15000)
-                resume.get_by_role("link", name="进入战斗目录").click()
+                ready_link = resume.locator(".library-row a.row-title")
+                expect(ready_link).to_be_visible(timeout=15000)
+                expect(resume.locator(".library-status")).to_have_count(0)
+                ready_link.click()
                 directory = resume.locator("[data-fight-picker]")
                 for name in ("测试, 地城", "Raid boss"):
                     expect(directory.locator(".picker-index-group").get_by_text(name, exact=True)).to_be_visible()
@@ -956,10 +1062,10 @@ class UploadBrowserTests(StaticLiveServerTestCase):
                 page.get_by_label("全部副本场次", exact=False).check()
                 expect(rows).to_have_count(3)
                 page.locator("#send-log").click()
-                expect(page.locator("main[data-state]")).to_be_visible()
+                expect(page.locator("#log-selection")).to_be_visible()
                 self.wait_for_indexes()
                 other = checks.submit(lambda: CombatLogReport.objects.exclude(pk=report.pk).get()).result()
-                expect(page).to_have_url(self.live_server_url + reverse("combat_report", args=[other.pk]))
+                expect(page).to_have_url(self.live_server_url + reverse("combat_logs") + "?source=uploads")
                 self.assertEqual(other.state, "ready", other.message)
                 self.assertEqual(checks.submit(lambda: CombatLogReport.objects.filter(state="ready").count()).result(), 2)
                 self.assertCountEqual([f["name"] for f in other.summary["activity_index"]],
