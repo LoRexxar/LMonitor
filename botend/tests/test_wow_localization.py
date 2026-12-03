@@ -8,7 +8,7 @@ from botend.services.wow_localization import current_reference_version, names_fo
 from botend.services.class_guide_content import resolve_references
 from botend.services.wow_spell_display import sync_spell_display
 from botend.services.class_guide_service import build_guide_glossary
-from botend.services.wow_news_glossary_service import WowNewsGlossary
+from botend.services.wow_news_glossary_service import TRUSTED_NEWS_TERM_EVIDENCE_PREFIX, WowNewsGlossary
 from botend.guide_models import ClassGuide
 
 
@@ -59,6 +59,51 @@ class SharedNameTests(TestCase):
             glossary.restore(protected.text, protected.replacements),
             '迪詹崔乌斯 and Blizzard',
         )
+
+    def test_news_glossary_prioritizes_verified_phrase_over_same_named_spell_and_talent(self):
+        ptr = WowTalentVersion.objects.create(
+            key='ptr-12.2', major_version='12.2', branch='ptr',
+            current_build='12.2.0.456', is_active=True,
+        )
+        WowTalentNodeMetadata.all_objects.create(
+            talent_version=self.version, localization_only=True, name_kind='phrase',
+            reference_id=1, name='Eclipse', name_zh='临界蚀刻',
+            localization_evidence=TRUSTED_NEWS_TERM_EVIDENCE_PREFIX + '暴雪新闻 24315285',
+        )
+        for version in (self.version, ptr):
+            for kind in ('spell', 'talent'):
+                WowTalentNodeMetadata.all_objects.create(
+                    talent_version=version, localization_only=True, name_kind=kind,
+                    reference_id=2, name='Eclipse', name_zh='日月之蚀',
+                )
+            WowTalentNodeMetadata.all_objects.create(
+                talent_version=version, localization_only=True, name_kind='spell',
+                reference_id=30451, name='Arcane Blast', name_zh='奥术冲击',
+            )
+
+        for prefix in ('', 'PTR: '):
+            with self.subTest(prefix=prefix):
+                source = prefix + 'Eclipse and Arcane Blast'
+                glossary = WowNewsGlossary.from_shared_localization(source)
+                protected = glossary.protect(source)
+                self.assertEqual(glossary.restore(protected.text, protected.replacements),
+                                 prefix + '临界蚀刻 and 奥术冲击')
+
+    def test_news_glossary_leaves_conflicting_verified_phrases_and_untrusted_single_words_unprotected(self):
+        for identity, chinese in enumerate(('临界蚀刻', '冲突译名'), 1):
+            WowTalentNodeMetadata.all_objects.create(
+                talent_version=self.version, localization_only=True, name_kind='phrase',
+                reference_id=identity, name='Eclipse', name_zh=chinese,
+                localization_evidence=TRUSTED_NEWS_TERM_EVIDENCE_PREFIX + f'新闻证据 {identity}',
+            )
+        WowTalentNodeMetadata.all_objects.create(
+            talent_version=self.version, localization_only=True, name_kind='spell',
+            reference_id=3, name='Blizzard', name_zh='暴风雪', localization_evidence='官方技能快照',
+        )
+
+        source = 'Eclipse and Blizzard'
+        glossary = WowNewsGlossary.from_shared_localization(source)
+        self.assertEqual(glossary.protect(source).text, source)
 
     def test_ptr_news_without_active_ptr_version_reuses_retail_phrase(self):
         write_name(dict(game_version='12.1', kind='phrase', object_id=1,

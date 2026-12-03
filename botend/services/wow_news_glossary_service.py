@@ -417,29 +417,30 @@ class WowNewsGlossary:
             # phrase 是跨分支的官方专名；复用正式服中央记录，不能为 PTR 复制一份。
             sources.append((reference.key, 'phrase'))
 
-        rows = []
+        trusted_phrase_pairs = []
+        other_pairs = []
         seen = set()
         for version_key, required_kind in sources:
             for row in effective_names(version_key, source_text=source_text):
-                if row['kind'] == 'macro' or (required_kind and row['kind'] != required_kind):
+                kind, english, chinese = row['kind'], row['name_en'], row['name_zh']
+                if kind == 'macro' or (required_kind and kind != required_kind):
                     continue
-                if not _contains_english_term(source_text, row['name_en']):
+                if not _contains_english_term(source_text, english):
                     continue
-                key = (row['kind'], str(row['name_en']).casefold())
+                if kind == 'phrase' and str(row.get('evidence') or '').startswith(TRUSTED_NEWS_TERM_EVIDENCE_PREFIX):
+                    # 保留所有官方候选，让词表按译名唯一性判断是否保护。
+                    trusted_phrase_pairs.append((english, chinese))
+                    continue
+                key = (kind, str(english).casefold())
                 if key in seen:
                     continue
                 seen.add(key)
-                rows.append(row)
+                other_pairs.append((english, chinese))
 
-        pairs = []
-        trusted = []
-        for row in rows:
-            row_pairs = _pairs_with_source_aliases([(row['name_en'], row['name_zh'])], source_text)
-            pairs.extend(row_pairs)
-            if row['kind'] == 'phrase' and str(row.get('evidence') or '').startswith(
-                    TRUSTED_NEWS_TERM_EVIDENCE_PREFIX):
-                trusted.extend(english for english, _chinese in row_pairs)
-        return cls(pairs, trusted_terms=trusted)
+        return cls.prioritized(
+            cls.from_trusted_pairs(_pairs_with_source_aliases(trusted_phrase_pairs, source_text)),
+            cls.from_pairs(_pairs_with_source_aliases(other_pairs, source_text)),
+        )
 
     @classmethod
     def from_news_journal(cls, source_text: str) -> "WowNewsGlossary":
