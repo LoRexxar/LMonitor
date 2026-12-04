@@ -14,6 +14,27 @@ INVENTORY_SLOTS = {
     16: 'back', 17: 'main_hand', 20: 'chest', 21: 'main_hand',
     22: 'off_hand', 23: 'off_hand', 25: 'main_hand', 26: 'main_hand',
 }
+HAN_TEXT = re.compile(r'[\u3400-\u9fff]')
+
+
+def _journal_item_text(loot, field):
+    text = loot.get(field) or ''
+    if 'ptr_text_sources' in loot:
+        # PTR 展示值只有逐字段标为官方原文时才可写入共享中文。
+        key = f'{field}_zh'
+        if (loot['ptr_text_sources'] or {}).get(key) == 'official' and HAN_TEXT.search(text):
+            return '', text
+        original = (loot.get('ptr_original_text') or {}).get(key) or ''
+        if field == 'name' and not original:
+            original_name = loot.get('ptr_original_name') or ''
+            if not HAN_TEXT.search(original_name):
+                original = original_name
+        return original, ''
+
+    source = str(loot.get('source') or '')
+    if (source == 'wago' or source.startswith('wago-localization-')) and HAN_TEXT.search(text):
+        return '', text
+    return text, ''
 
 
 def upsert_journal_base_item_facts(rows, build):
@@ -42,15 +63,13 @@ def upsert_journal_base_item_facts(rows, build):
         metadata['journal_item'] = journal_item
         inventory_type = int(loot.get('slot') or 0)
         item_class_id = int(loot.get('class_id') or 0)
-        source = str(loot.get('source') or '')
-        official_locale = source == 'wago' or source.startswith('wago-localization-')
-        is_localized = official_locale and bool(re.search(r'[\u3400-\u9fff]', loot.get('name') or ''))
-        description_is_localized = official_locale and bool(re.search(r'[\u3400-\u9fff]', loot.get('description') or ''))
+        name, name_zh = _journal_item_text(loot, 'name')
+        description, description_zh = _journal_item_text(loot, 'description')
         defaults = {
-            'name': (existing.name if existing else '') or ('' if is_localized else loot.get('name') or ''),
-            'name_zh': (existing.name_zh if existing else '') or (loot.get('name') or '' if is_localized else ''),
-            'description': (existing.description if existing else '') or ('' if description_is_localized else loot.get('description') or ''),
-            'description_zh': (existing.description_zh if existing else '') or (loot.get('description') or '' if description_is_localized else ''),
+            'name': (existing.name if existing else '') or name,
+            'name_zh': (existing.name_zh if existing else '') or name_zh,
+            'description': (existing.description if existing else '') or description,
+            'description_zh': (existing.description_zh if existing else '') or description_zh,
             'icon': existing.icon if existing else '',
             'quality': (existing.quality if existing and existing.quality else int(loot.get('quality') or 0)),
             'source': (existing.source if existing and existing.source else 'wago-db2-journal'),
