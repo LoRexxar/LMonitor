@@ -453,7 +453,7 @@ def item_display_metadata(
     item_id, snapshot=None, *, item_level=0, variant=None, stats=None, effects=None,
     sources=None, icon_size='small', primary_stat='',
     game_build='', is_ptr=None, frozen_identity=None, legacy_identity=False,
-    strict_difficulty=False, data_branch='', strict_variant=False,
+    strict_difficulty=False, data_branch='', strict_variant=False, rank_effects_verified=False,
 ):
     """返回三个装备入口共同消费的稳定展示契约。"""
     from botend.services.wow_item_identity import (
@@ -510,13 +510,18 @@ def item_display_metadata(
     )
     native_journal = _native_journal_variant(variant)
     from botend.services.wow_item_effects import resolve_effects
-    shared_effects, effects_status = resolve_effects(
-        central_snapshot, variant, branch=effect_branch, raw_effects=effects, item_id=normalized_id,
-        known_empty=native_journal and not variant.effects_data,
-        allow_reference=not strict_variant and not frozen_identity and variant is None and (
-            not strict_difficulty or data_branch in ('retail', 'ptr', 'beta')),
-    )
-    effects = shared_effects
+    if rank_effects_verified:
+        # Do not retranslate a sealed rank using shared or historical definitions.
+        effects_status = ('none' if not effects else 'localized' if all(e.get('description_zh') for e in effects)
+                          else 'untranslated')
+    else:
+        shared_effects, effects_status = resolve_effects(
+            central_snapshot, variant, branch=effect_branch, raw_effects=effects, item_id=normalized_id,
+            known_empty=native_journal and not variant.effects_data,
+            allow_reference=not strict_variant and not frozen_identity and variant is None and (
+                not strict_difficulty or data_branch in ('retail', 'ptr', 'beta')),
+        )
+        effects = shared_effects
     if strict_variant or (strict_difficulty and native_journal):
         # Base descriptions describe a reference variant, not this exact drop.
         # Keep central names/icons, but never borrow its upgrade track or layout.

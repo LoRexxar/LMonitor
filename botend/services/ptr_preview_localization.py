@@ -358,7 +358,8 @@ def apply_localization(path, checksum):
     if batch != plan['batch']:
         raise ValueError('装备批次与中文计划不一致')
     variants = list(WowItemVariantSnapshot.objects.select_for_update().filter(
-        season=season, batch_key=batch, game_build=plan['build'], data_branch='ptr').select_related('item'))
+        season=season, batch_key=batch, game_build=plan['build'], data_branch='ptr'
+    ).exclude(variant_key__startswith='ptr-mplus:').select_related('item'))
     if {str(v.item.item_id) for v in variants} != plan['items'].keys():
         raise ValueError('中文计划与已发布装备身份不一致')
     if all(previous.manifest['ptr_overlays'][str(iid)].get('localization_sha256') == text_digest for iid in rows):

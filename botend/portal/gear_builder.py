@@ -112,9 +112,16 @@ def _ptr_snapshot(request, *, kind):
         data = enhancement_snapshot_payload(**arguments, season=season)
     else:
         data = enhancement_items(**arguments, equipment_variant_id=request.GET.get('variant_id'))
-    return JsonResponse({'success': True, **data, 'catalog': catalog,
+    from botend.services.ptr_keystone import picker_state
+    state = picker_state(season)
+    if kind == 'equipment' and request.GET.get('text_format') == '1' and state not in ('defaults', 'pending'):
+        from botend.services.variant_text import catalog_text
+        data = catalog_text(data)
+    response = JsonResponse({'success': True, **data, 'catalog': catalog,
                          'snapshot': {'state': 'ready', 'coordinate': coords,
-                                      'generation': catalog['batch_key'] or 'ptr-not-synced'}})
+                                      'generation': f"{catalog['batch_key'] or 'ptr-not-synced'}:{state}"}})
+    response['Cache-Control'] = 'no-store'
+    return response
 
 
 class PortalGearBuilderBootstrapAPIView(GearBuilderAPIView):

@@ -28,6 +28,7 @@ def run(browser, width):
     delay = False
     pending_import = []
     available = True
+    ranks_live = False
     loadouts, owned = {}, {}
     writes = []
 
@@ -42,7 +43,7 @@ def run(browser, width):
         branch = 'ptr' if ptr else 'retail'
         item_id = 202 if ptr else 101
         variant = dict(id=item_id, key=branch, item_level=item_id, type='drop_equipment', stats={'crit': item_id})
-        item = dict(item_id=item_id, name=branch + ' helm', slot='head', variants=[variant])
+        item: dict = dict(item_id=item_id, name=branch + ' helm', slot='head', variants=[variant])
         catalog = dict(available=available or not ptr, batch_key=branch, game_build=branch)
         if uri.hostname != 'localhost':
             return r.abort()
@@ -66,7 +67,12 @@ def run(browser, width):
                 classes[1]['specs'].append({'key': 'Frost', 'name': '冰霜'})
             return r.fulfill(json=dict(classes=classes, catalog=catalog, slots=[{'key': 'head', 'label': '头部'}], rules={}))
         if api == 'catalog/':
-            response = dict(items=[item] if catalog['available'] else [], catalog=catalog, snapshot={'state': 'ready', 'generation': branch})
+            response: dict = dict(items=[item] if catalog['available'] else [], catalog=catalog, snapshot={'state': 'ready', 'generation': branch})
+            if ptr and ranks_live:
+                item['variants'] = [dict(variant, id=idx, key=key, track=key, track_label=label,
+                    track_rank=1, track_max_rank=1, item_level=300, _filter={'sources':['mythic_plus']})
+                    for idx, key, label in [(203, 'hero', '英雄'), (204, 'myth', '神话')]]
+                response['snapshot']['generation'] = 'ptr:ranked'
             if ptr and delay:
                 held.append((r, response))
                 return
@@ -149,6 +155,24 @@ def run(browser, width):
     candidate.click()
     if width < 700:
         page.locator('#gear-detail-close').click()
+    if width == 1440:
+        # One open tab, same batch/item; switching the source must re-read the
+        # new publication without silently equipping its first rank.
+        ranks_live = True
+        select = page.locator('#gear-detail-variant')
+        page.locator('#gear-source-filter').select_option('mythic_plus')
+        expect(select.locator('option:checked')).to_contain_text('已保存')
+        assert select.locator('option:checked').evaluate('option => option.disabled')
+        draft = "JSON.parse(localStorage.getItem('wowdaily:gear-builder:ptr-12.2:v1:Mage:Fire')).equipment.head.variant"
+        assert page.evaluate(draft)['id'] == 202
+        expect(select).to_contain_text('英雄 1/1 · 300')
+        expect(select).to_contain_text('神话 1/1 · 300')
+        select.select_option('204')
+        assert page.evaluate(draft)['key'] == 'myth'
+        ranks_live = False
+        page.locator('#gear-source-filter').select_option('all')
+        expect(select.locator('option:checked')).to_contain_text('已保存')
+        select.select_option('202')
     page.locator('#gear-view-editor').press('End')
     expect(page.locator('#gear-preview')).to_be_visible()
     expect(page.locator('#gear-preview-left')).to_contain_text('ptr helm')
@@ -169,7 +193,7 @@ def run(browser, width):
     assert parse_qs(parsed.query)['code'][0]
     assert page.evaluate("localStorage.getItem('wowdaily:gear-builder:v1:Mage:Frost')") == retail_draft
     assert all(b == 'ptr' for b, *_ in calls[ptr_start:]), calls[ptr_start:]
-    assert page.locator('[data-exclude-source]').evaluate_all('nodes => nodes.map(n => n.dataset.excludeSource)') == ['dungeon', 'raid']
+    assert page.locator('[data-exclude-source]').evaluate_all('nodes => nodes.map(n => n.dataset.excludeSource)') == ['dungeon', 'mythic_plus', 'raid']
     assert page.evaluate('window.sameDocument') == 731 and len(docs) == 1
     bars = [el.bounding_box() for el in page.locator('.gear-toolbar-tabs [role=tablist]').all()]
     assert bars[0]['y'] == bars[1]['y'] and bars[0]['height'] == bars[1]['height']

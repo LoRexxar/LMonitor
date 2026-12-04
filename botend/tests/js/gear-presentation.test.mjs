@@ -3,6 +3,23 @@ import {test} from 'node:test';
 import harness from '../vm_harness.js';
 const {gearRenderer} = harness;
 
+test("rank tooltip without cached text keeps equipment information outside totals", () => {
+  const {qa} = gearRenderer("globalThis.qa = {tooltipText, addStats};");
+  const variant = {data_branch: 'ptr', key: 'ptr-mplus:test:hero:1:350',
+    stats: {min_damage: 93, max_damage: 156, weapon_dps: 62.3},
+    equipment_info: {damage_school: 'shadow', weapon_speed: 2}};
+  const text = qa.tooltipText({}, variant);
+  assert.match(text, /93–156 暗影伤害/);
+  assert.match(text, /攻击速度：2\.00/);
+  assert.doesNotMatch(text, /最低伤害|最高伤害/);
+  assert.doesNotMatch(qa.tooltipText({}, {...variant, key: 'ptr2-tooltip:38'}), /暗影伤害|攻击速度/);
+  const shield = {...variant, stats: {armor: 1424}, equipment_info: {block: 3560}};
+  assert.match(qa.tooltipText({}, shield), /格挡：3,?560/);
+  const totals = {};
+  for (const v of [variant, shield]) qa.addStats(totals, v.stats);
+  assert.deepEqual(totals, {...variant.stats, armor: 1424});
+});
+
 test("gem and embellishment text: normalization, provenance, missing values", () => {
 
 // 调用页面真实格式化函数，验证整段提示清理时不误删有效特效。

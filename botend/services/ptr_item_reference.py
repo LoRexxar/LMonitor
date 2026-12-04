@@ -74,7 +74,7 @@ def reference_rows(release, instance_id, source, ids):
         item__item_id__in=ids, season__season_key=PTR_SEASON, season__is_active=False,
         season__gear_batch_key=batch, season__gear_sync_report__preview_digest=digest,
         season__game_build=build, batch_key=batch, data_branch='ptr', game_build=build,
-        variant_type='drop_equipment').select_related('item')
+        variant_type='drop_equipment', variant_key__startswith='ptr2-tooltip:').select_related('item')
     result = {}
     for variant in variants:
         ident, meta = variant.item.item_id, variant.metadata or {}

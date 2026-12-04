@@ -493,7 +493,7 @@ class GearBuilderApiTests(GearBuilderTestDataMixin, TestCase):
         self.assertEqual([(row['name'], [v['key'] for v in row['variants']]) for row in ptr_rows],
                          [('测试版头盔', ['verified'])])
         self.assertEqual(ptr_rows[0]['variants'][0]['stats']['strength'], 222)
-        self.assertEqual(snapshot['source_groups'], {'dungeon': ['dungeon'], 'raid': ['raid']})
+        self.assertEqual(snapshot['source_groups'], {'dungeon': ['dungeon'], 'mythic_plus': ['mythic_plus'], 'raid': ['raid']})
         self.assertEqual(ptr_rows[0]['variants'][0]['sources'][0]['type_zh'], '地下城')
         self.assertTrue(self.client.get(root + 'catalog/?branch=ptr&slot=head&source=dungeon').json()['items'])
         self.assertFalse(self.client.get(root + 'catalog/?branch=ptr&slot=head&exclude_sources=dungeon').json()['items'])

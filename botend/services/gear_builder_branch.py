@@ -48,9 +48,11 @@ def builder_season():
 
 def builder_variants(query):
     if builder_branch() == 'ptr':
-        return query.filter(data_branch='ptr', season__season_key=PTR_SEASON,
-                            game_build__startswith='12.2.', metadata__has_key='ptr_item',
-                            batch_key__startswith=Concat(Value(PTR_BATCH_PREFIX), F('game_build'), Value(':')))
+        from botend.services.ptr_keystone import reference_variants
+        return reference_variants(query.filter(
+            data_branch='ptr', season__season_key=PTR_SEASON, game_build__startswith='12.2.',
+            metadata__has_key='ptr_item', batch_key__startswith=Concat(Value(PTR_BATCH_PREFIX), F('game_build'), Value(':')),
+        ))
     return query.filter(data_branch='retail').exclude(season__season_key=PTR_SEASON).filter(
         Q(metadata__data_branch__isnull=True) | Q(metadata__data_branch='retail'),
         Q(metadata__ptr_preview__isnull=True) | Q(metadata__ptr_preview=False),

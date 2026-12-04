@@ -91,8 +91,8 @@
   let candidateError = "";
   let candidateRetryTimer = 0;
   let candidateRetryCount = 0;
-  const readCatalog = globalThis.window?.WowGearCatalog?.createLoader(url => requestJson(url));
-  const readEnhancements = globalThis.window?.WowGearCatalog?.createLoader(url => requestJson(url), {kind: "enhancements"});
+  const readCatalog = globalThis.window?.WowGearCatalog?.createLoader(url => requestJson(url), isPtr ? {ttlMs: 0} : {});
+  const readEnhancements = globalThis.window?.WowGearCatalog?.createLoader(url => requestJson(url), {kind: "enhancements", ...(isPtr ? {ttlMs: 0} : {})});
   let enhancementRequestId = 0;
   let enhancementRetryTimer = 0;
   let enhancementRetryCount = 0;
@@ -191,7 +191,19 @@
     }
     const values = [];
     if (variant?.item_level) values.push(`物品等级 ${variant.item_level}`);
-    sortedStatEntries(variant?.stats).forEach(([key, value]) => values.push(`+${formatNumber(value)} ${STAT_LABELS[key] || key}`));
+    const info = variant?.data_branch === "ptr" && variant.key?.startsWith("ptr-mplus:") ? variant.equipment_info : null;
+    const stats = {...variant?.stats};
+    if (info?.damage_school && stats.min_damage && stats.max_damage) {
+      const school = {untyped: "伤害", shadow: "暗影伤害"}[info.damage_school];
+      if (school) {
+        values.push(`${formatNumber(stats.min_damage)}–${formatNumber(stats.max_damage)} ${school}`);
+        delete stats.min_damage;
+        delete stats.max_damage;
+      }
+    }
+    if (info?.weapon_speed) values.push(`攻击速度：${Number(info.weapon_speed).toFixed(2)}`);
+    if (info?.block) values.push(`格挡：${formatNumber(info.block)}`);
+    sortedStatEntries(stats).forEach(([key, value]) => values.push(`+${formatNumber(value)} ${STAT_LABELS[key] || key}`));
     variantEffectDescriptions(item, variant).forEach((description) => {
       values.push(String(description).replace(/\r\n?/g, "\n").split("\n")
         .filter((line) => !isRedundantDescriptionLine(line, variant)).join("\n"));
@@ -1260,7 +1272,11 @@
     const item = entry.item;
     const variant = entry.variant;
     const candidate = findCandidate(item.item_id);
-    const availableVariants = candidate?.variants || [variant];
+    const availableVariants = candidate?.variants || (isPtr ? [] : [variant]);
+    // A saved default is not the first newly available rank. Show its actual
+    // identity until the user explicitly chooses a replacement.
+    const savedOption = isPtr && !availableVariants.some(row => row.id === variant.id)
+      ? `<option selected disabled value="">已保存：${escapeHtml(variantLabel(variant))}</option>` : "";
     const stats = entry.resolvedStats || variant.stats || {};
     const source = sourceText(variant).replaceAll("\n", " · ");
     const crafting = variant.type === "crafted_equipment" ? craftingFields(entry) : "";
@@ -1270,7 +1286,7 @@
     els.detail_content.innerHTML = `
       <div class="gear-detail-identity"${tooltipAttrs(item, variant)}>${iconMarkup(item)}<div><h3 class="gear-detail-name">${escapeHtml(item.name)}</h3><div class="gear-detail-meta">装等 ${variant.item_level || entry.itemLevel || "-"}<br>${escapeHtml(source)}</div></div></div>
       <div class="gear-detail-fields">
-        <label class="gear-detail-field"><span>${variant.type === "crafted_equipment" ? "品质/装等" : "品级/等级"}</span><select id="gear-detail-variant">${availableVariants.map((row) => `<option value="${row.id}"${row.id === variant.id ? " selected" : ""}>${escapeHtml(variantLabel(row))}</option>`).join("")}</select></label>
+        <label class="gear-detail-field"><span>${variant.type === "crafted_equipment" ? "品质/装等" : "品级/等级"}</span><select id="gear-detail-variant">${savedOption}${availableVariants.map((row) => `<option value="${row.id}"${row.id === variant.id ? " selected" : ""}>${escapeHtml(variantLabel(row))}</option>`).join("")}</select></label>
         ${crafting}
       </div>
       <div class="gear-detail-stats">${sortedStatEntries(stats).filter(([, value]) => number(value)).map(([key, value]) => `<div class="gear-detail-stat"><span>${escapeHtml(STAT_LABELS[key] || key)}</span><span>${formatNumber(value)}</span></div>`).join("") || '<span class="gear-no-effects">该变体没有可直接累加的静态属性。</span>'}</div>

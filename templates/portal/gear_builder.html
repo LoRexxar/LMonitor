@@ -149,7 +149,7 @@
                             <select id="gear-source-filter">
                                 <option value="all">全部</option>
                                 <option data-for-branch="ptr" value="dungeon">地下城</option>
-                                <option data-for-branch="retail" value="mythic_plus">大秘境</option>
+                                <option value="mythic_plus">大秘境</option>
                                 <option data-for-branch="retail" value="great_vault">低保</option>
                                 <option value="raid">团本</option>
                                 <option data-for-branch="retail" value="delve">地下堡</option>
@@ -162,7 +162,7 @@
                             <span class="gear-quick-filter-label">隐藏来源</span>
                             <div class="gear-filter-chips" role="group" aria-label="按来源隐藏">
                                 <label class="gear-filter-chip" data-for-branch="ptr"><input type="checkbox" data-exclude-source="dungeon"><span>地下城</span></label>
-                                <label class="gear-filter-chip" data-for-branch="retail"><input type="checkbox" data-exclude-source="mythic_plus"><span>大秘境</span></label>
+                                <label class="gear-filter-chip"><input type="checkbox" data-exclude-source="mythic_plus"><span>大秘境</span></label>
                                 <label class="gear-filter-chip"><input type="checkbox" data-exclude-source="raid"><span>团本</span></label>
                                 <label class="gear-filter-chip" data-for-branch="retail"><input type="checkbox" data-exclude-source="delve"><span>地下堡</span></label>
                             </div>
@@ -335,6 +335,6 @@
     <script src="{% static 'portal/js/gear-catalog.js' %}?v=20261023_text_templates"></script>
     <script src="{% static 'shared/js/wow-gear-sources.js' %}?v=20261010_sources"></script>
     <script src="{% static 'portal/js/gear-builder-navigation.js' %}?v=20261205_tabs"></script>
-    <script src="{% static 'portal/js/gear_builder.js' %}?v=20261205_tabs"></script>
+    <script src="{% static 'portal/js/gear_builder.js' %}?v=20261205_ptr_keystone_display"></script>
 </body>
 </html>

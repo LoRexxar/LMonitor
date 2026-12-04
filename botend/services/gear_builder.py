@@ -200,7 +200,7 @@ FILTERABLE_SECONDARY_STATS = {'crit', 'haste', 'mastery', 'versatility'}
 
 def quick_source_filters():
     if builder_branch() == 'ptr':
-        return {'dungeon': {'dungeon'}, 'raid': QUICK_SOURCE_FILTERS['raid']}
+        return {'dungeon': {'dungeon'}, 'mythic_plus': {'mythic_plus'}, 'raid': QUICK_SOURCE_FILTERS['raid']}
     return QUICK_SOURCE_FILTERS
 
 
@@ -278,7 +278,7 @@ def active_season():
 def _catalog_exists(season):
     if not season or not season.gear_batch_key:
         return False
-    return _variants().filter(
+    return _picker_variants(season).filter(
         season_id=season.pk,
         batch_key=season.gear_batch_key,
     ).exists()
@@ -649,8 +649,14 @@ def _ptr_variant_text(variant):
         return {}
     localized = metadata.get('ptr_localization') or {}
     from botend.services.ptr_item_reference import effect_rows
-    return {**localized, 'effects': effect_rows(variant.game_build, variant.item.item_id,
-                                                variant.effects_data, localized.get('effects') or [])}
+    from botend.services.ptr_keystone import ranked
+    raw = variant.effects_data
+    if ranked(variant):
+        from botend.services.ptr_keystone_text import rank_effect_row
+        effects = [rank_effect_row(variant.game_build, variant.item.item_id, e) for e in raw]
+    else:
+        effects = effect_rows(variant.game_build, variant.item.item_id, raw, localized.get('effects') or [])
+    return {**localized, 'effects': effects}
 
 
 def _mark_ptr_translation(display, localized):
@@ -658,6 +664,40 @@ def _mark_ptr_translation(display, localized):
     if any('machine' in field.get('ptr_text_sources', {}).values() for field in fields):
         for key in ('tooltip', 'display_description'):
             display[key] = '\n'.join(filter(None, (display[key], '文字含机器译文')))
+
+
+def _builder_item_display(item, variant, **kwargs):
+    from botend.services.ptr_keystone import equipment_info, ranked
+    if not ranked(variant):
+        return item_display_metadata(item.item_id, item, variant=variant, **kwargs)
+
+    # Qualify the *display* copy only. The replayable provider text and its
+    # localized proof are unchanged. No mapping to the selected spec is known.
+    effects = []
+    for effect in kwargs.pop('effects') or []:
+        row = dict(effect)
+        if 'spell_role_modifiers' in row:
+            factor = next(iter(row['spell_role_modifiers'].values()))[0][1]
+            row['description'] += f' (Default values; conditional multiplier ×{factor}. Not adjusted for specialization.)'
+            if row.get('description_zh'):
+                row['description_zh'] += f'（显示默认值；条件倍率 ×{factor}，未按当前专精换算。）'
+        effects.append(row)
+    info = equipment_info(variant)
+    stats = kwargs.pop('stats')
+    tooltip_stats = ({k: v for k, v in stats.items() if k not in ('min_damage', 'max_damage')}
+                     if 'damage_school' in info else stats)
+    display = item_display_metadata(item.item_id, item, variant=variant, effects=effects, stats=tooltip_stats, rank_effects_verified=True, **kwargs)
+    if info:
+        lines = display['tooltip'].splitlines()
+        extra = []
+        if 'damage_school' in info:
+            school = {'untyped': '伤害', 'shadow': '暗影伤害'}[info['damage_school']]
+            extra = [f"{stats['min_damage']:,}–{stats['max_damage']:,} {school}", f"攻击速度：{info['weapon_speed']:.2f}"]
+        if 'block' in info:
+            extra.append(f"格挡：{info['block']:,}")
+        lines[1:1] = extra
+        display.update(tooltip='\n'.join(lines), display_description='\n'.join(lines), equipment_info=info)
+    return display
 
 
 def serialize_variant(variant, class_name='', spec_name=''):
@@ -685,8 +725,8 @@ def serialize_variant(variant, class_name='', spec_name=''):
     sources = None if ptr else tier_set_sources(metadata, item.slot_key)
     if sources is None:
         sources = [localize_gear_source(row) for row in localized.get('sources', variant.source_json or []) if isinstance(row, dict)]
-    display = item_display_metadata(
-        item.item_id, item, item_level=variant.item_level, variant=variant,
+    display = _builder_item_display(
+        item, variant, item_level=variant.item_level,
         stats=stats, sources=sources, effects=localized.get('effects'), legacy_identity=ptr,
     )
     _mark_ptr_translation(display, localized)
@@ -711,6 +751,7 @@ def serialize_variant(variant, class_name='', spec_name=''):
         'socket_types': socket_types,
         'socket_count': socket_count,
         'stats': stats,
+        **({'equipment_info': display['equipment_info']} if 'equipment_info' in display else {}),
         'effects': display['effect_details'],
         'effects_status': display['effects_status'],
         'text_schema_version': 2,
@@ -733,7 +774,7 @@ def serialize_item(item, variants, class_name='', spec_name=''):
         item = _variant_item(first_variant)
     ptr = bool(first_variant and (first_variant.metadata or {}).get('ptr_item'))
     localized = _ptr_variant_text(first_variant) if first_variant else {}
-    display = item_display_metadata(item.item_id, item, icon_size='medium', variant=first_variant, legacy_identity=ptr,
+    display = _builder_item_display(item, first_variant, icon_size='medium', legacy_identity=ptr,
         effects=localized.get('effects'), sources=localized.get('sources'),
         stats=stats_for_identity(first_variant.stats_json, first_variant.metadata, class_name, spec_name) if first_variant else None)
     _mark_ptr_translation(display, localized)
@@ -765,8 +806,18 @@ def _variants():
     return builder_variants(WowItemVariantSnapshot.objects.all()).exclude(metadata__has_key='difficulty_drop')
 
 
+def _picker_variants(season):
+    # Share/owned references resolve exact history using _variants(), not this
+    # selection policy. In particular a base ref must never become a rank.
+    qs = _variants()
+    if builder_branch() == 'ptr':
+        from botend.services.ptr_keystone import picker_variants
+        return picker_variants(qs, season)
+    return qs
+
+
 def _catalog_queryset(season, variant_types, query=''):
-    qs = _variants().filter(
+    qs = _picker_variants(season).filter(
         season=season,
         batch_key=season.gear_batch_key,
         variant_type__in=variant_types,
@@ -1642,6 +1693,8 @@ def _canonical_crafted_stats(values):
 
 
 def import_simc_profile(profile_text):
+    from botend.services.ptr_keystone import ranked
+
     if not str(profile_text or '').strip():
         raise GearBuilderError('请粘贴 SimC Profile')
     parsed = parse_simc_player_profile(profile_text)
@@ -1662,7 +1715,7 @@ def import_simc_profile(profile_text):
         enhancer_ids.extend(_simc_item_id(gem) for gem in (row.get('gems') or []))
         enhancer_ids.append(_simc_enchantment_id(row.get('enchant')))
     requested_ids = [value for value in item_ids + enhancer_ids if value]
-    variants = list(_variants().filter(
+    variants = list(_picker_variants(season).filter(
         Q(item__item_id__in=requested_ids) | Q(item__enchantment_id__in=requested_ids),
         season=season,
         batch_key=batch_key,
@@ -1675,15 +1728,23 @@ def import_simc_profile(profile_text):
         if enchantment_id:
             by_enchantment[int(enchantment_id)].append(variant)
 
-    mapped = []
+    equipped_mapped, bag_mapped = [], []
     warnings = []
-    for row in all_equipment:
+    for input_index, row in enumerate(all_equipment):
+        from_bag = input_index >= len(equipment)
         slot = canonical_equipment_slot(row.get('slot'))
         item_id = _simc_item_id(row)
         candidates = by_item.get(item_id, [])
         requested_bonus = {str(value) for value in (row.get('bonus_ids') or [])}
         requested_level = int(row.get('item_level') or 0)
         selected = next((value for value in candidates if requested_bonus and set(map(str, value.bonus_ids or [])) == requested_bonus), None)
+        if builder_branch() == 'ptr' and any((v.metadata or {}).get('keystone') for v in candidates):
+            exact = [v for v in candidates if (not requested_level or v.item_level == requested_level)
+                     and (not requested_bonus or set(map(str, v.bonus_ids)) == requested_bonus)]
+            if len(exact) != 1:
+                warnings.append(f"{SLOT_LABELS.get(slot, slot)} 的物品 #{item_id} 缺少唯一匹配的 PTR 变体。")
+                continue
+            selected = exact[0]
         if builder_branch() != 'ptr' or not requested_bonus:
             selected = selected or next((value for value in candidates if requested_level and value.item_level == requested_level), None)
         if builder_branch() == 'ptr' and (
@@ -1712,14 +1773,15 @@ def import_simc_profile(profile_text):
                 'external': not bool(gem_variant),
                 'name': gem.get('display_name') or f'#{gem_id}',
             })
-        mapped.append({
+        spec_args = normalized_identity if normalized_identity and ranked(selected) else ()
+        (bag_mapped if from_bag else equipped_mapped).append({
             'slot': slot,
             'item_id': item_id,
             'name': row.get('display_name') or f'#{item_id}',
             'item_level': requested_level,
             'variant_id': selected.id if selected else None,
-            'variant': serialize_variant(selected) if selected else None,
-            'item': serialize_item(selected.item, [selected]) if selected else None,
+            'variant': serialize_variant(selected, *spec_args) if selected else None,
+            'item': serialize_item(selected.item, [selected], *spec_args) if selected else None,
             'external': external,
             'bonus_ids': row.get('bonus_ids') or [],
             'crafted_stats': _canonical_crafted_stats(row.get('crafted_stats')),
@@ -1734,10 +1796,8 @@ def import_simc_profile(profile_text):
                 'name': enchant_payload.get('display_name') or (f'#{enchant_id}' if enchant_id else ''),
             } if enchant_id else None,
             'raw_value': row.get('raw_value') or '',
-            'import_source': 'simc_bag' if row in bag_equipment else 'simc_equipped',
+            'import_source': 'simc_bag' if from_bag else 'simc_equipped',
         })
-    equipped_mapped = mapped[:len(equipment)]
-    bag_mapped = mapped[len(equipment):]
     return {
         'identity': {
             'class_name': normalized_identity[0] if normalized_identity else '',
@@ -1747,7 +1807,7 @@ def import_simc_profile(profile_text):
         },
         'equipment': equipped_mapped,
         'bag_equipment': bag_mapped,
-        'owned_equipment': mapped,
+        'owned_equipment': [*equipped_mapped, *bag_mapped],
         'warnings': warnings,
         'catalog': catalog_context(season),
     }
