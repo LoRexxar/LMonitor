@@ -515,6 +515,10 @@ class WowNewsGlossary:
     def term_count(self) -> int:
         return len(self._terms)
 
+    def allows_local_name(self, name: str) -> bool:
+        key = name.casefold()
+        return key not in self._blocked_terms and key not in self._controlled_terms
+
     def protect(self, text: str, *, local_matches=()) -> ProtectedText:
         text = text or ""
         if self._suppress_fallback:
@@ -553,8 +557,7 @@ class WowNewsGlossary:
 
         # A scoped reading wins only its exact occurrence. Keep the normal
         # leftmost/longest match (e.g. a longer shared name containing it).
-        reserved = self._blocked_terms | self._controlled_terms
-        matches = [(m, zh) for m, zh in local_matches if m.group().casefold() not in reserved]
+        matches = [(m, zh) for m, zh in local_matches if self.allows_local_name(m.group())]
         if self._pattern:
             matches.extend((m, None) for m in self._pattern.finditer(text))
         parts, pos = [], 0

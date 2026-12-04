@@ -1,13 +1,14 @@
 import json
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase
 
 from botend.models import WowTalentNodeMetadata, WowTalentVersion
 from botend.services.article_content_service import html_block_text_nodes
 from botend.services.article_translation_service import ArticleTranslationService
-from botend.services.news_talent_scope import plain_scopes
-from botend.services.wow_news_glossary_service import TRUSTED_NEWS_TERM_EVIDENCE_PREFIX
+from botend.services.news_talent_scope import plain_scopes, protect_units
+from botend.services.wow_news_glossary_service import TRUSTED_NEWS_TERM_EVIDENCE_PREFIX, WowNewsGlossary
 
 
 class EchoInputs:
@@ -40,6 +41,43 @@ class PlainHeroSubtreeTests(SimpleTestCase):
                 lines = ['ROGUE', *path, 'Outlaw', 'Disorienting Strikes no longer reduces the cooldown of Killing Spree.',
                          'Assassination', sentence]
                 self.assertEqual(list(plain_scopes(lines))[-1], expected)
+
+
+    def test_second_hero_tree_requires_unbroken_class_and_spec_evidence(self):
+        for path, expected in [
+            (['Hero Talents', 'Archon', 'Shadow'], ('Priest', 'Discipline')),
+            (['Shadow'], ('', '')),
+            (['Hero Talents', 'Archon', 'Holy'], ('', '')),  # Not a Voidweaver spec.
+            (['Hero Talents', 'Archon', 'Shadow', 'NPCs:'], ('', '')),
+        ]:
+            with self.subTest(path=path):
+                units = ['PRIEST', *path, 'Voidweaver', 'Shadow', 'Discipline', 'Atonement healing reduced by 15%.']
+                self.assertEqual(list(plain_scopes(units))[-1], expected)
+
+
+class CoordinatedTalentTests(SimpleTestCase):
+    def test_only_observed_skill_phrases_restore_central_names(self):
+        guardian, disc = ('Druid', 'Guardian'), ('Priest', 'Discipline')
+        names = [(*guardian, 'Maul', '重殴'), (*guardian, 'Raze', '摧折'), (*guardian, 'Ravage', '毁灭'),
+                 (*disc, 'Atonement', '救赎')]
+        bonus = '2-Set Bonus: Maul/Raze and Ravage deal 20% increased damage.'
+        proc = '4-Set Bonus: After collecting 5 shards, your next Maul/Raze or Ravage unleashes them.'
+        note = 'Developers’ notes: making Atonement fall off less sharply in raid, spreading Atonements. Quickly ramp up Atonements.'
+        ordinary = 'Developers’ notes: selling Atonements and spreading Rumors.'
+        cases = [(guardian, bonus, bonus.replace('Maul/Raze and Ravage', '重殴/摧折 and 毁灭')),
+                 (guardian, proc, proc.replace('Maul/Raze or Ravage', '重殴/摧折 or 毁灭')),
+                 (disc, note, note.replace('Atonements', '救赎').replace('Atonement', '救赎')),
+                 (guardian, ordinary, ordinary), (disc, ordinary, ordinary), (('', ''), note, note),
+                 (('Druid', 'Feral'), bonus, bonus), (guardian, 'Visit Maul/Raze and Ravage.', 'Visit Maul/Raze and Ravage.')]
+        with patch('botend.services.news_talent_scope._name_candidate_queries', return_value=[names]):
+            for scope, text, expected in cases:
+                with self.subTest(scope=scope, text=text):
+                    g = WowNewsGlossary.empty()
+                    protected, = protect_units(g, [text], [scope])
+                    self.assertEqual(g.restore(protected.text, protected.replacements), expected)
+            g = WowNewsGlossary([], blocked_terms=['Atonement'])
+            protected, = protect_units(g, [note], [disc])
+            self.assertEqual(protected.text, note)
 
 
 class NewsTalentScopeTests(TestCase):
@@ -122,6 +160,28 @@ class NewsTalentScopeTests(TestCase):
         self.assertIn('Rampage damage increased.', texts)
         self.assertIn('href="/Phalanx"', rendered)
         self.assertIn('<pre>WARRIOR</pre>', rendered)
+
+    def test_tier_set_labels_authorize_only_the_adjacent_spec_bonus(self):
+        bonus = '<ul><li>2-Set Bonus: Phalanx damage increased.</li></ul>'
+        specs = f'<ul><li><strong>Protection</strong> {bonus}</li></ul>'
+        comment_spec = specs.replace('Protection', '<!--Protection-->')
+        hidden_spec = specs.replace('<strong>', '<strong hidden>')
+        for html in [
+            f'<details>\n<summary>\nWarrior</summary>\n{specs}</details>'
+            f'<details><summary>Warrior</summary>{comment_spec}</details>'
+            f'<details><summary>Warrior</summary>{hidden_spec}</details>'
+            f'<details><summary hidden>Warrior</summary>{specs}</details>'
+            f'<details><summary>NPCs</summary>{specs}</details>',
+            f'<blockquote class="wh-quote"> Warrior {specs} NPCs {specs}'
+            f'<strong>Warrior</strong>{specs}</blockquote>',
+        ]:
+            with self.subTest(html=html):
+                html += f'<h3>World Events</h3>{specs}'
+                glossary = self.service._glossary_for_article(SimpleNamespace(title='PTR', content='Meet Phalanx.'))
+                rendered, = self.service.translate_content_blocks([{'type': 'html', 'html': html}], glossary=glossary)
+                rows = [s for s in html_block_text_nodes(rendered['html']) if s.startswith('2-Set Bonus:')]
+                self.assertEqual(rows, ['2-Set Bonus: 英武方阵 damage increased.'] +
+                                 ['2-Set Bonus: 法拉克斯 damage increased.'] * (html.count(bonus) - 1))
 
     def test_plain_peer_heading_and_ordinary_verbs_do_not_promote_npc(self):
         for label, middle in [('peer', ['World Events:']), ('inside section', []),

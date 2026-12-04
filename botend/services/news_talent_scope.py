@@ -62,22 +62,27 @@ def title_scope(text):
 def plain_scopes(texts):
     scope = _EMPTY
     talent_list = False
-    after_hero_heading = False
+    first_subtree = False
+    subtree = ''
     for text in texts:
-        # Flattening removes the list nesting. Only a known child of this
-        # class immediately under Hero Talents can carry the class forward.
-        if after_hero_heading and any(text in SPEC_HERO_SUBTREE_NAMES.get((scope[0], spec), ())
-                                      for spec in CLASS_SPEC_MAP[scope[0]]):
-            after_hero_heading = False
+        # Flattening loses the boundary between sibling hero trees (Archon →
+        # Voidweaver). Require the Hero Talents opener and the central relation.
+        if ((first_subtree and any(text in SPEC_HERO_SUBTREE_NAMES.get((scope[0], spec), ())
+                                   for spec in CLASS_SPEC_MAP[scope[0]]))
+                or (subtree and text in SPEC_HERO_SUBTREE_NAMES.get(scope, ()))):
+            first_subtree, subtree = False, text
+            scope = scope[0], ''  # A peer subtree does not inherit the previous spec.
             yield _EMPTY
             continue
-        after_hero_heading = bool(scope[0] and text.casefold() == 'hero talents')
+        first_subtree = bool(scope[0] and text.casefold() == 'hero talents')
         # Plain extraction loses list depth. A list of removed talent names
         # is not a succession of new sections; the next real heading still is.
         if talent_list and _SECTION.fullmatch(text) and not text.isupper() and not _heading_scope(text, scope)[0]:
             yield scope
             continue
         current, scope = _flat_unit(text, scope)
+        if current == _EMPTY and subtree not in SPEC_HERO_SUBTREE_NAMES.get(scope, ()):
+            subtree = ''  # Unknown section, new class, or spec outside the active tree.
         talent_list = bool(scope[0] and text.endswith(':') and 'talent' in text.lower())
         yield current
 
@@ -105,6 +110,40 @@ def _inline_neighbor(node, *, before):
         node = sibling
 
 
+def _tier_bonus_scope(node, items):
+    """A class label outside the list owns only the adjacent spec's bonus rows."""
+    from bs4.element import NavigableString
+
+    if len(items) != 2:
+        return _EMPTY
+    row, spec_item = items
+    bonuses, specs = row.parent, spec_item.parent
+    if (row.string is not node or bonuses.name != 'ul' or bonuses.parent is not spec_item
+            or specs.name != 'ul'):
+        return _EMPTY
+    children = [c for c in spec_item.contents if not (isinstance(c, str) and not c.strip())]
+    if len(children) != 2 or children[0].name != 'strong' or children[1] is not bonuses:
+        return _EMPTY
+    label = next((s for s in specs.previous_siblings if not (isinstance(s, str) and not s.strip())), None)
+    def direct_label(tag):
+        # These source labels are bare text. Tag.string also returns comments
+        # and recursively unwraps nested tags, neither of which proves a label.
+        if tag.attrs or len(tag.contents) != 1 or type(tag.contents[0]) is not NavigableString:
+            return None
+        return tag.contents[0]
+
+    if specs.parent.name == 'details' and getattr(label, 'name', None) == 'summary':
+        label = direct_label(label)
+    elif specs.parent.name != 'blockquote' or 'wh-quote' not in specs.parent.get('class', ()):
+        return _EMPTY
+    spec_label = direct_label(children[0])
+    if type(label) is not NavigableString or spec_label is None:
+        return _EMPTY
+    parent = _heading_scope(str(label), _EMPTY)
+    scope = _heading_scope(str(spec_label), parent)
+    return scope if scope[1] else _EMPTY
+
+
 def _html_units(html, outer, headings):
     # Use precisely the renderer's visible-node iterator and cleaning. List
     # headings own their descendants, not the next sibling or following prose.
@@ -130,6 +169,8 @@ def _html_units(html, outer, headings):
             if id(li) in list_scopes:
                 current = list_scopes[id(li)]
                 break
+        if not current[0] and text.startswith(('2-Set Bonus:', '4-Set Bonus:')):
+            current = _tier_bonus_scope(node, items)
         if items and (_heading_scope(text, current)[0] or text.isupper()):
             li = items[0]
             label = ''.join(str(c) if isinstance(c, str) else c.get_text() for c in li.contents
@@ -169,6 +210,28 @@ def block_text_items(blocks):
     return items, scopes
 
 
+_GROUP_NAME = re.compile(r'[A-Z][a-z]+')
+_GUARDIAN_GROUP = re.compile(r'(?<=2-Set Bonus: )Maul/Raze and Ravage(?= deal \d+% increased damage\b)'
+                            r'|(?<=your next )Maul/Raze or Ravage(?= unleashes them\b)')
+_DISC_NOTE = re.compile(r'(?<=making )Atonement(?= fall off less sharply in raid\b)'
+                        r'|(?<=spreading )Atonements\b|(?<=ramp up )Atonements\b')
+
+
+def _skill_mentions(text, cls, spec):
+    for m in _WORD.finditer(text):
+        name = m.group()
+        if name.lower() not in _CLASSES and name.lower() not in _SPECS and (
+                _BEFORE.search(text[:m.start()]) or _AFTER.match(text[m.end():]) or name == text):
+            yield m, name
+    if (cls, spec) == ('Druid', 'Guardian') and text.startswith(('2-Set Bonus:', '4-Set Bonus:')):
+        for group in _GUARDIAN_GROUP.finditer(text):
+            for m in _GROUP_NAME.finditer(text, *group.span()):
+                yield m, m.group()
+    if (cls, spec) == ('Priest', 'Discipline') and text.startswith('Developers’ notes:'):
+        for m in _DISC_NOTE.finditer(text):
+            yield m, 'Atonement'  # Consume the full plural; query only its evidenced central name.
+
+
 def protect_units(glossary, texts, scopes):
     """Collect exact mentions before batching; do not alter shared names."""
     from botend.models import WowTalentNodeMetadata, WowTalentVersion
@@ -176,16 +239,10 @@ def protect_units(glossary, texts, scopes):
     mentions = []
     names, classes = set(), set()
     for text, (cls, spec) in zip(texts, scopes):
-        matches = []
-        if cls:
-            for m in _WORD.finditer(text):
-                name = m.group()
-                if name.lower() in _CLASSES or name.lower() in _SPECS:
-                    continue
-                if _BEFORE.search(text[:m.start()]) or _AFTER.match(text[m.end():]) or name == text:
-                    matches.append(m)
-                    names.add(name)
-                    classes.add(cls)
+        matches = list(_skill_mentions(text, cls, spec)) if cls else []
+        if matches:
+            names.update(key for _, key in matches)
+            classes.add(cls)
         mentions.append(matches)
 
     translations = defaultdict(set)
@@ -204,8 +261,9 @@ def protect_units(glossary, texts, scopes):
     result = []
     for text, (cls, spec), matches in zip(texts, scopes, mentions):
         local = []
-        for m in matches:
-            key = m.group()
+        for m, key in matches:
+            if key != m.group() and not glossary.allows_local_name(key):
+                continue  # An inflection cannot bypass a fence on the canonical spelling.
             values = translations.get((cls, spec or None, key), set()) | translations.get((cls, '', key), set())
             if values:
                 # Conflicting ranks/readings are not evidence for either a
