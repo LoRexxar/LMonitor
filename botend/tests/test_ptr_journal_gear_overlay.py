@@ -1,7 +1,9 @@
 import json
+import re
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.conf import settings
 from django.core.management import call_command
@@ -16,6 +18,153 @@ from botend.services.ptr_journal_gear_overlay import (
 
 
 class PtrJournalGearOverlayTests(TestCase):
+    def test_ptr12_localization_reuses_names_and_cache_without_changing_batch(self):
+        from botend.services.article_translation_service import build_translation_service
+        from botend.services.ptr_12_2_preview import PTR_TIER, sync_ptr_12_2_preview
+        from botend.services.ptr_preview_localization import apply_localization, prepare_localization
+
+        build = '12.2.0.71269'
+        WowDataUpdateState.objects.create(branch='ptr', published_build=build)
+        WowTalentVersion.objects.create(key='ptr12-localization-test', branch='ptr', is_active=True, current_build=build)
+        baseline = JournalState.objects.get(pk='wow-zhCN').active_release
+        catalog = {'art_ids': [], 'tiers': [PTR_TIER], 'difficulties': [{'id': 14, 'name': '普通', 'context': 3}]}
+        baseline.manifest['catalog'] = catalog
+        baseline.save(update_fields=['manifest'])
+        item = WowItemSnapshot.objects.get(gear_variants__season=self.season)
+        drop = {'id': 1, 'item_id': item.item_id, 'name': 'Owner Bucket', 'quality': 4, 'slot': 5,
+                'class_id': 4, 'subclass_id': 1, 'icon': 0, 'description': '', 'faction': 'both',
+                'condition_id': 0, 'display_season_id': 0, 'difficulty_ids': [14]}
+        text = 'Noctinaxx casts |Hspell:1234|h[Shadow Glyph]|h for $s1 damage at 40%.'
+        section = {'id': 5000, 'title': 'Shadow Glyph', 'source_text': text, 'spell_id': 1234, 'type': 2, 'roles': [],
+                   'parent': 0, 'descriptions': {'14': text}, 'dynamic': {'14': ['$s1']}, 'difficulty_ids': [14]}
+        creatures = [{'name': '小怪', 'image': 0}, {'name': '艾泽巨兽', 'image': 1}]
+        bosses = [{'id': 4000, 'name': 'Azhemoth', 'order': 1, 'difficulty_ids': [14],
+                   'sections': [], 'loot': [], 'description': '', 'creatures': creatures},
+                  {'id': 4001, 'name': 'Noctinaxx', 'order': 2, 'difficulty_ids': [14],
+                   'sections': [section], 'loot': [drop], 'description': 'Noctinaxx appears.',
+                   'creatures': [{'name': 'Noctinaxx', 'image': 2}]}]
+        raw_rows = [{'id': 1327, 'name': 'Worldcore', 'description': '', 'kind': 'raid', 'expansion': 11,
+                     'tier_ids': [-122], 'difficulty_ids': [14], 'boss_counts': {'14': 2}, 'encounters': bosses}]
+        native = deepcopy(raw_rows)
+        native[0]['name'] = '世界之核'
+        english = deepcopy(raw_rows)
+        english[0]['encounters'][0]['creatures'] = [{'name': 'Add', 'image': 0}, {'name': 'Azhemoth', 'image': 1}]
+        effect = 'Use: Heal for 56587 and redirect 40% for 20 sec. (20 Sec Cooldown)'
+        variations = {item.item_id: {'variant_key': 'ptr2-tooltip:380', 'variant_type': 'drop_equipment',
+                                     'item_level': 380, 'stats_json': {'intellect': 111}, 'compatible_slots': ['chest'],
+                                     'metadata': {'ptr_item': {'name': 'Owner Bucket', 'name_zh': '', 'description': '',
+                                                              'description_zh': '', 'icon': ''}},
+                                     'source_json': [{'instance_id': 1327, 'encounter_id': 4001, 'type': 'raid'}],
+                                     'effects_json': [{'description': effect}]}}
+        inputs = (native, english, {item.item_id: {'Display_lang': ''}},
+                  {item.item_id: {'Display_lang': 'Owner Bucket'}}, {(str(item.item_id), effect): (321,)},
+                  {321: {'Description_lang': '恢复$s1点并转移$s2%伤害，持续$d。'}},
+                  {321: {'Description_lang': 'Heal for $s1 and redirect $s2% for $d.'}}, [('Azhemoth', '艾泽巨兽')])
+        engine = Mock()
+        name_map = {'Noctinaxx': '夜鳞龙', 'Shadow Glyph': '影之符文', 'Owner Bucket': '主人的桶'}
+        prompts = []
+
+        def answer(prompt, **kwargs):
+            batch = json.loads(prompt.split('输入JSON：\n')[1])
+            prompts.extend(batch)
+            return json.dumps([name_map.get(value) or '出现并施放' + ' '.join(re.findall(r'⟦WOWTERM_\d+⟧', value))
+                               for value in batch], ensure_ascii=False)
+
+        engine.send_message.side_effect = answer
+        service = build_translation_service(engine=engine)
+        report = {'encounters_without_sections': [], 'encounters_without_loot': []}
+        with TemporaryDirectory() as directory, patch('botend.services.download_checkpoint.fsync_directory'), \
+                patch('botend.services.ptr_12_2_preview._source_build'), \
+                patch('botend.services.ptr_12_2_preview.active_ptr_build', return_value=build), \
+                patch('botend.services.ptr_12_2_preview.collect_journal', return_value=(raw_rows, catalog, report, {}, {})), \
+                patch('botend.services.ptr_12_2_preview.collect_gear', return_value=(variations, {}, set())), \
+                patch('botend.services.ptr_preview_localization._language_inputs', return_value=inputs):
+            raw = sync_ptr_12_2_preview(build, directory)
+            original = sync_ptr_12_2_preview(build, directory, apply=True, candidate=raw['candidate'], confirm_sha256=raw['sha256'])
+            variant = WowItemVariantSnapshot.objects.get(batch_key=original['batch'])
+            waiting = prepare_localization(raw['candidate'], directory)
+            self.assertFalse(waiting['publishable'])
+            with self.assertRaisesRegex(ValueError, '未完成译文'):
+                apply_localization(waiting['plan'], waiting['sha256'])
+            stage = prepare_localization(raw['candidate'], directory, service)
+            self.assertTrue(stage['publishable'], stage)
+            self.assertEqual(prompts.count('Noctinaxx'), 1)
+            self.assertFalse(any('Noctinaxx casts' in value for value in prompts))
+            self.assertEqual(engine.send_message.call_count, 2)
+            localized = apply_localization(stage['plan'], stage['sha256'])
+            variant.refresh_from_db()
+            self.assertEqual((variant.batch_key, variant.stats_json, variant.effects_json, variant.metadata['ptr_item']['name']),
+                             (original['batch'], {'intellect': 111}, [{'description': effect}], 'Owner Bucket'))
+            self.assertEqual(variant.metadata['ptr_localization']['effects'][0]['ptr_text_sources']['description_zh'], 'official')
+            prepared_again = prepare_localization(raw['candidate'], directory, service)
+            self.assertEqual(prepared_again['sha256'], stage['sha256'])
+            self.assertTrue(apply_localization(stage['plan'], stage['sha256'])['unchanged'])
+            update = sync_ptr_12_2_preview(build, directory, translator=service)
+            self.assertEqual(update['localization']['unresolved'], 0)
+            self.assertTrue(sync_ptr_12_2_preview(build, directory, apply=True, candidate=update['candidate'],
+                                                 confirm_sha256=update['sha256'])['unchanged'])
+            self.assertEqual(engine.send_message.call_count, 2)
+
+            state = JournalState.objects.select_related('active_release').get(pk='wow-zhCN')
+            self.assertEqual(state.active_release_id, localized['release'])
+            self.assertTrue(state.active_release.instances.filter(journal_id=10, name='正式服测试团本').exists())
+            call_command('refresh_journal_snapshot')
+            call_command('refresh_journal_loot_snapshots', instance=1327)
+            portal = '/portal/api/adventure-journal/'
+            self.assertEqual(self.client.get(portal + '?q=Noctinaxx&tier=-122').json()['instances'][0]['name'], '世界之核')
+            skill = self.client.get(portal + '1327/tooltip/spell/1234/?boss=4001').json()
+            self.assertEqual(skill['name'], '影之符文')
+            for value in ('夜鳞龙', '影之符文', '|Hspell:1234|h[', ']|h', '$s1', '40%'):
+                self.assertIn(value, skill['lines'][0])
+            self.assertIn('机器译文', skill['note'])
+            loot = self.client.get(portal + '1327/?tab=loot&loot_q=Owner+Bucket').json()['loot'][0]
+            self.assertEqual(loot['name'], '主人的桶')
+            gear = self.client.get('/portal/api/gear-builder/catalog/?branch=ptr&class=Mage&spec=Frost&slot=chest&q=主人的桶')
+            row = gear.json()['items'][0]
+            self.assertEqual((row['name'], row['name_en']), ('主人的桶', 'Owner Bucket'))
+            self.assertEqual(row['variants'][0]['sources'][0]['encounter_zh'], '夜鳞龙')
+            for value in ('56587', '40%', '20秒'):
+                self.assertIn(value, row['variants'][0]['tooltip'])
+            self.assertEqual(engine.send_message.call_count, 2)
+
+            native[0]['encounters'][1]['name'] = '官方夜鳞'
+            inputs[-1].append(('Noctinaxx', '官方夜鳞'))
+            late = prepare_localization(raw['candidate'], directory, service, refresh=True)
+            self.assertTrue(late['publishable'], late)
+            apply_localization(late['plan'], late['sha256'])
+            variant.refresh_from_db()
+            self.assertEqual(variant.metadata['ptr_localization']['sources'][0]['encounter_zh'], '官方夜鳞')
+            boss = JournalState.objects.get(pk='wow-zhCN').active_release.instances.get(journal_id=1327).encounters.get(journal_id=4001)
+            self.assertEqual((boss.name, boss.payload['ptr_text_sources']['name']), ('官方夜鳞', 'official'))
+            self.assertIn('官方夜鳞', boss.payload['sections'][0]['descriptions']['14'])
+            self.assertEqual(boss.payload['ptr_original_text']['description'], 'Noctinaxx appears.')
+            self.assertEqual(boss.payload['sections'][0]['ptr_original_text']['descriptions']['14'], text)
+
+    def test_ptr12_linked_and_meaningful_official_spell_names_precede_placeholders(self):
+        from botend.services.ptr_preview_localization import _official_section_titles
+
+        def rows(names):
+            return [{'encounters': [{'sections': [
+                {'id': ident, 'spell_id': sid, 'title': title}
+                for ident, sid, title in zip((35874, 35898, 35899), (1308551, 1307463, 1308392), names, strict=True)
+            ]}]}]
+
+        original = ['Crystalline Sling', 'Voidclaw Slam', 'Omega Beam']
+        cn = rows(original)
+        en = rows(original)
+        tables_cn = {'JournalEncounterSection': [
+            {'ID': '35874', 'Title_lang': '第7部分', 'BodyText_lang': ''},
+            {'ID': '35898', 'Title_lang': '虚爪猛击', 'BodyText_lang': '施放|Hspell:1308551|h[晶体投掷]|h。'},
+            {'ID': '35899', 'Title_lang': '欧米伽光束', 'BodyText_lang': ''},
+        ]}
+        tables_en = {'JournalEncounterSection': [
+            {'ID': '35874', 'Title_lang': 'Section 7'}, {'ID': '35898', 'Title_lang': 'Voidclaw Slam'},
+            {'ID': '35899', 'Title_lang': 'Omega Beam'},
+        ]}
+        names = ['晶体投掷', '虚爪猛击', '欧米伽光束']
+        self.assertEqual(_official_section_titles(cn, en, tables_cn, tables_en, {}), list(zip(original, names)))
+        self.assertEqual([s['title'] for s in cn[0]['encounters'][0]['sections']], names)
+
     def test_ptr12_catalog_keeps_combat_effect_trinket_and_excludes_cosmetic(self):
         from botend.services.ptr_12_2_preview import collect_gear
 

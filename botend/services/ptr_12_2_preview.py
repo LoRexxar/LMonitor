@@ -225,7 +225,8 @@ def _image_plan(rows, variants):
                 f'/portal/adventure-journal/art/{ident}/?v=2'))}
 
 
-def sync_ptr_12_2_preview(build, directory, *, apply=False, candidate=None, confirm_sha256='', progress=print):
+def sync_ptr_12_2_preview(build, directory, *, apply=False, candidate=None, confirm_sha256='', progress=print,
+                         translator=None, refresh_localization_sources=False):
     state = JournalState.objects.select_related('active_release').get(pk='wow-zhCN')
     previous = state.active_release
     if not previous or _sync_in_progress(state):
@@ -246,12 +247,15 @@ def sync_ptr_12_2_preview(build, directory, *, apply=False, candidate=None, conf
             raise ValueError('手册副本身份已变化')
         if any(message.startswith('暂时不可用：') for message in missing.values()):
             raise ValueError('预检包含暂时不可用的来源，请重新收集后发布')
+        localization = package.get('localization')
+        if localization and (localization['unresolved'] or localization['counts'].get('missing')):
+            raise ValueError('预检有待补中文，请重跑预检，缓存会复用已完成译文')
         release_digest = hashlib.sha256(encoded({
             key: package[key] for key in ('build', 'rows', 'catalog', 'variants', 'missing', 'source')
         })).hexdigest()
         return {**package['report'], 'apply': True, **_publish(
             state, previous, rows, package['catalog'], package['source'], build, variants, missing,
-            release_digest, package['base_release'],
+            release_digest, package['base_release'], localization=localization,
         )}
 
     _source_build(build)
@@ -280,16 +284,26 @@ def sync_ptr_12_2_preview(build, directory, *, apply=False, candidate=None, conf
     }
     content = {'build': build, 'base_release': previous.pk, 'rows': rows, 'catalog': catalog,
                'variants': variants, 'missing': missing, 'source': source.manifest, 'report': result}
+    unresolved = False
+    if translator is not None:
+        from botend.services.ptr_preview_localization import candidate_localization
+
+        localization = candidate_localization(content, directory, translator, progress,
+                                              refresh=refresh_localization_sources)
+        content['localization'] = localization
+        unresolved = bool(localization['unresolved'])
+        result['localization'] = {'counts': localization['counts'], 'unresolved': len(localization['unresolved'])}
     raw = encoded(content)
     digest = hashlib.sha256(raw).hexdigest()
     path = Path(directory) / build / f'candidate-{digest}.json'
     atomic_bytes(path, raw)
     return {**result, 'candidate': str(path), 'sha256': digest,
-            'publishable': not any(message.startswith('暂时不可用：') for message in missing.values())}
+            'publishable': not unresolved and not any(message.startswith('暂时不可用：') for message in missing.values())}
 
 
 @transaction.atomic
-def _publish(state, previous, rows, catalog, source_manifest, build, variants, missing, digest, base_release):
+def _publish(state, previous, rows, catalog, source_manifest, build, variants, missing, digest, base_release, *,
+             localization=None):
     locked = JournalState.objects.select_for_update().get(pk=state.pk)
     if locked.active_release_id != previous.pk or _sync_in_progress(locked) or active_ptr_build() != build:
         raise ValueError('预检后手册或 PTR 构建变化，请重试')
@@ -301,10 +315,19 @@ def _publish(state, previous, rows, catalog, source_manifest, build, variants, m
         raise ValueError('PTR 预览赛季不得设置为正式服活动赛季')
     batch = PTR_BATCH_PREFIX + build + ':' + digest[:12]
     targets = {row['id'] for row in rows}
+    text_digest = ''
+    if localization:
+        from botend.services.ptr_preview_localization import localization_digest
+
+        if {row['id'] for row in localization['rows']} != targets or localization['items'].keys() != variants.keys():
+            raise ValueError('中文计划与 PTR 副本或装备身份不一致')
+        text_digest = localization_digest(localization)
+        rows = localization['rows']
     manifest = deepcopy(previous.manifest)
     overlays = manifest.setdefault('ptr_overlays', {})
     if (season.gear_batch_key == batch and season.gear_sync_report.get('preview_digest') == digest
-            and all(overlays.get(str(iid), {}).get('artifact_sha256') == digest for iid in targets)):
+            and all(overlays.get(str(iid), {}).get('artifact_sha256') == digest and (
+                not text_digest or overlays[str(iid)].get('localization_sha256') == text_digest) for iid in targets)):
         return {'release': previous.pk, 'batch': batch, 'unchanged': True}
     if previous.pk != base_release:
         raise ValueError('正式服手册发布指针已变化，请重新预检')
@@ -323,6 +346,8 @@ def _publish(state, previous, rows, catalog, source_manifest, build, variants, m
         }
         overlays[str(row['id'])] = {'source_build': build, 'artifact_sha256': digest, 'catalog': overlay_catalog,
                                     'manifest': source_manifest}
+        if text_digest:
+            overlays[str(row['id'])]['localization_sha256'] = text_digest
         manifest['catalog'] = _merge_catalog_preserving_base(manifest['catalog'], overlay_catalog)
     combined = [*current_rows, *rows]
     retail_build = previous.manifest.get('retail_build') or previous.build.split('+ptr-', 1)[0]
@@ -343,6 +368,8 @@ def _publish(state, previous, rows, catalog, source_manifest, build, variants, m
     for ident, variant in variants.items():
         item, _ = WowItemSnapshot.objects.get_or_create(item_id=ident)
         defaults = {key: value for key, value in variant.items() if key != 'variant_key'}
+        if localization:
+            defaults['metadata'] = {**defaults['metadata'], 'ptr_localization': localization['items'][ident]}
         WowItemVariantSnapshot.objects.update_or_create(
             season=season, batch_key=batch, item=item, variant_key=variant['variant_key'],
             defaults={**defaults, 'data_branch': 'ptr', 'game_build': build},

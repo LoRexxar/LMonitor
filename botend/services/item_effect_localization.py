@@ -83,6 +83,21 @@ def _translate(text, template):
     return rendered
 
 
+def match_item_effect_templates(text, spell_id, english, chinese):
+    """用同一技能的双语模板复用精确英文匹配和数值回填。"""
+    from botend.services.simc_benchmark_tooltip_generator import render_spell_description
+
+    trigger = 0 if text.startswith('Use: ') else 1
+    if english.count('$pri') == chinese.count('$pri'):
+        english = re.sub(r'\$pri(?![A-Za-z0-9_])', 'Primary Stat', english)
+        chinese = re.sub(r'\$pri(?![A-Za-z0-9_])', '主属性', chinese)
+    en, _ = render_spell_description(english, base_spell_id=spell_id, spell_queries={})
+    zh, _ = render_spell_description(chinese, base_spell_id=spell_id, spell_queries={})
+    if not re.search(r'[\u3400-\u9fff]', zh) or Counter(TOKEN.findall(en)) != Counter(TOKEN.findall(zh)):
+        return None
+    return _translate(text, (spell_id, _space(en), _space(zh), trigger))
+
+
 def localize_item_effects(item_id, effects, *, branch):
     if branch != 'ptr' or not effects:
         return effects

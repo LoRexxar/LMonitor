@@ -453,6 +453,10 @@ def _variant_item(variant):
         item = copy(variant.item)
         for field, value in facts.items():
             setattr(item, field, value)
+        if variant.data_branch == 'ptr':
+            localized = metadata.get('ptr_localization') or {}
+            item.name_zh = localized.get('name_zh') or item.name_zh
+            item.description_zh = localized.get('description_zh') or item.description_zh
         item.icon = ptr2_variant_icon_source(variant.item.item_id, metadata) if variant.data_branch == 'ptr' else ''
         item.metadata = {}
         item.effects = {}
@@ -639,11 +643,24 @@ def _source_track_is_valid(variant, *, source_types=None):
                 and bool((variant.metadata or {}).get('delve_myth'))))
 
 
+def _ptr_variant_text(variant):
+    metadata = variant.metadata or {}
+    return (metadata.get('ptr_localization') or {}) if variant.data_branch == 'ptr' and metadata.get('ptr_item') else {}
+
+
+def _mark_ptr_translation(display, localized):
+    fields = [localized, *localized.get('effects', []), *localized.get('sources', [])]
+    if any('machine' in field.get('ptr_text_sources', {}).values() for field in fields):
+        for key in ('tooltip', 'display_description'):
+            display[key] = '\n'.join(filter(None, (display[key], '文字含机器译文')))
+
+
 def serialize_variant(variant, class_name='', spec_name=''):
     item = _variant_item(variant)
     metadata = {k: v for k, v in {**(item.metadata or {}), **(variant.metadata or {})}.items()
-                if k != 'ptr_item'}
+                if k not in ('ptr_item', 'ptr_localization')}
     ptr = variant.data_branch == 'ptr' and bool((variant.metadata or {}).get('ptr_item'))
+    localized = _ptr_variant_text(variant)
     metadata.setdefault('two_handed', int(item.inventory_type or 0) == 17)
     socket_types = list(variant.socket_types or [])
     socket_count = max(int(variant.socket_count or 0), len(socket_types))
@@ -662,11 +679,12 @@ def serialize_variant(variant, class_name='', spec_name=''):
     stats = stats_for_identity(variant.stats_json, variant.metadata, class_name, spec_name)
     sources = None if ptr else tier_set_sources(metadata, item.slot_key)
     if sources is None:
-        sources = [localize_gear_source(row) for row in (variant.source_json or []) if isinstance(row, dict)]
+        sources = [localize_gear_source(row) for row in localized.get('sources', variant.source_json or []) if isinstance(row, dict)]
     display = item_display_metadata(
         item.item_id, item, item_level=variant.item_level, variant=variant,
-        stats=stats, sources=sources, legacy_identity=ptr,
+        stats=stats, sources=sources, effects=localized.get('effects'), legacy_identity=ptr,
     )
+    _mark_ptr_translation(display, localized)
     return {
         'id': variant.id,
         'batch_key': variant.batch_key,
@@ -698,6 +716,7 @@ def serialize_variant(variant, class_name='', spec_name=''):
         'max_equipped': variant.max_equipped,
         'is_intrinsic_embellishment': variant.is_intrinsic_embellishment,
         'metadata': metadata,
+        **({'ptr_text_sources': localized.get('ptr_text_sources', {})} if localized else {}),
         'tooltip': display['tooltip'],
         'tooltip_complete': display['tooltip_complete'],
     }
@@ -708,8 +727,11 @@ def serialize_item(item, variants, class_name='', spec_name=''):
     if first_variant:
         item = _variant_item(first_variant)
     ptr = bool(first_variant and (first_variant.metadata or {}).get('ptr_item'))
+    localized = _ptr_variant_text(first_variant) if first_variant else {}
     display = item_display_metadata(item.item_id, item, icon_size='medium', variant=first_variant, legacy_identity=ptr,
+        effects=localized.get('effects'), sources=localized.get('sources'),
         stats=stats_for_identity(first_variant.stats_json, first_variant.metadata, class_name, spec_name) if first_variant else None)
+    _mark_ptr_translation(display, localized)
     return {
         'item_id': item.item_id,
         'name': display['display_name'],
@@ -728,6 +750,7 @@ def serialize_item(item, variants, class_name='', spec_name=''):
         'simc_token': item.simc_token,
         'enchantment_id': item.enchantment_id,
         'metadata': item.metadata or {},
+        **({'ptr_text_sources': localized.get('ptr_text_sources', {})} if localized else {}),
         'wowhead_url': f'https://www.wowhead.com/ptr-2/item={item.item_id}' if ptr else display['wowhead_url'],
         'variants': [serialize_variant(variant, class_name, spec_name) for variant in variants],
     }
@@ -747,7 +770,8 @@ def _catalog_queryset(season, variant_types, query=''):
     if query:
         lookup = Q(item__name__icontains=query) | Q(item__name_zh__icontains=query)
         if builder_branch() == 'ptr':
-            lookup = Q(metadata__ptr_item__name__icontains=query) | Q(metadata__ptr_item__name_zh__icontains=query)
+            lookup = (Q(metadata__ptr_item__name__icontains=query) | Q(metadata__ptr_item__name_zh__icontains=query)
+                      | Q(metadata__ptr_localization__name_zh__icontains=query))
         if query.isdigit():
             lookup |= Q(item__item_id=int(query))
         qs = qs.filter(lookup)

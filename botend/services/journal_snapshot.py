@@ -60,12 +60,16 @@ def project_difficulty(payload, difficulty):
     for section in payload['sections']:
         if difficulty not in section['difficulty_ids']:
             continue
-        row = {key: value for key, value in section.items() if key not in ('source_text', 'descriptions', 'dynamic')}
+        row = {key: value for key, value in section.items()
+               if key not in ('source_text', 'descriptions', 'dynamic', 'ptr_original_text')}
         row['text'] = section['descriptions'].get(str(difficulty), '')
         row['has_dynamic'] = bool(section['dynamic'].get(str(difficulty)))
         row['role_names'] = [label for _, key, label in ROLE_FLAGS if key in row['roles']]
         if row.get('spell_id'):
-            tooltips.setdefault(str(row['spell_id']), {'title': row['title'], 'text': row['text']})
+            tooltip = {'title': row['title'], 'text': row['text']}
+            if sources := row.get('ptr_text_sources'):
+                tooltip['ptr_text_sources'] = {key: sources[key] for key in ('title', f'descriptions.{difficulty}') if key in sources}
+            tooltips.setdefault(str(row['spell_id']), tooltip)
         if section['type'] == 3:
             if section['roles']:
                 roles.append(row)
@@ -75,7 +79,8 @@ def project_difficulty(payload, difficulty):
             flat.append(row)
     return {'boss': {'id': payload['id'], 'name': payload['name'],
                      'description': payload.get('description', ''), 'creatures': payload.get('creatures', []),
-                     'faction': payload.get('faction', 'both'), 'overview': overview or '', 'available': True},
+                     'faction': payload.get('faction', 'both'), 'overview': overview or '', 'available': True,
+                     **({'ptr_text_sources': payload['ptr_text_sources']} if 'ptr_text_sources' in payload else {})},
             'sections': flat, 'roles': roles, 'tooltips': tooltips}
 
 
@@ -181,6 +186,7 @@ def refresh_journal_snapshot(*, poll=False):
                                     ptr_drops[str(drop['item_id'])] = {
                                         key: drop.get(key) for key in (
                                             'name', 'quality', 'class_id', 'description', 'ptr_default', 'ptr_cosmetic',
+                                            'ptr_text_sources',
                                         )
                                     }
                                 owners = references[str(difficulty)].setdefault(str(drop['item_id']), [])
@@ -194,7 +200,8 @@ def refresh_journal_snapshot(*, poll=False):
                 counts = [number for number in instance.payload.get('boss_counts', {}).values() if number] or [len(bosses)]
                 row = {**projected, 'boss_count': len(bosses),
                        'boss_count_label': str(max(counts)) if min(counts) == max(counts) else f'{min(counts)}–{max(counts)}',
-                       'url': f'/portal/adventure-journal/{instance.journal_id}/', '_boss_names': [boss.name for boss in bosses]}
+                       'url': f'/portal/adventure-journal/{instance.journal_id}/', '_boss_names': [
+                           name for boss in bosses for name in (boss.name, boss.payload.get('ptr_original_name')) if name]}
                 catalog.append(row)
                 detail = {**projected, 'ptr_drops': ptr_drops} if ptr_drops else projected
                 files[str(instance.journal_id)] = _save({'coordinate': identity, 'instance': detail, 'bosses': menus,

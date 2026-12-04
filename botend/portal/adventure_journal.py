@@ -81,14 +81,17 @@ def catalog_data(request):
     rows = []
     filters = []
     for entry in catalog['instances']:
+        names = [entry['name'], *entry['_boss_names']]
+        if original := entry.get('ptr_original_name'):
+            names.append(original)
         visible = (kind not in KINDS or entry['kind'] == kind) and (not tier or tier in entry['tier_ids']) and (
-            not query or any(query.casefold() in name.casefold() for name in [entry['name'], *entry['_boss_names']]))
+            not query or any(query.casefold() in name.casefold() for name in names))
         row = {key: value for key, value in entry.items() if not key.startswith('_')}
         rows.append({**row, 'visible': visible})
         if visible:
             result['instances'].append(row)
         filters.append({'id': row['id'], 'kind': row['kind'], 'tier_ids': row['tier_ids'],
-                        'search_names': [row['name'], *entry['_boss_names']]})
+                        'search_names': names})
     result.update(instance_catalog=rows, catalog_filter_data={'rows': filters}, snapshot={'state': 'ready'})
     return result
 
@@ -198,13 +201,16 @@ def _ptr_drop_details(item_id, row, source):
         note += '此物品用于外观收藏。'
     if default:
         note += f' PTR-2 默认变体为装等 {default["item_level"]}。'
+    text_sources = row.get('ptr_text_sources') or {}
+    if 'machine' in text_sources.values():
+        note += ' 文字含机器译文。'
     return {'name': row['name'], 'quality': row.get('quality'), 'source': source['label'],
             'url': f'https://www.wowhead.com/ptr-2/item={item_id}',
             'icon': _ptr_drop_icon(row),
             'status': 'unresolved' if gear else 'not_equipment',
             'complete': False, 'item_level': None, 'stats': [], 'effects': [],
             'lines': [row['description']] if row.get('description') else [],
-            'note': note}
+            'note': note, **({'ptr_text_sources': text_sources} if text_sources else {})}
 
 
 def build_loot_projection(release, instance_id, bosses, difficulty, source):
@@ -230,8 +236,11 @@ def build_loot_projection(release, instance_id, bosses, difficulty, source):
     seen = set()
     for row in drops:
         row['search_names'] = [row['name']]
+        if ptr_preview and row.get('ptr_original_name'):
+            row['search_names'].append(row['ptr_original_name'])
         display = display_metadata.get(row['item_id'], {})
-        row['name_localized'] = bool(display.get('name_zh')) or bool(row.get('name_localized'))
+        row['name_localized'] = (bool(display.get('name_zh')) or bool(row.get('name_localized'))
+                                 or bool((row.get('ptr_text_sources') or {}).get('name_zh')))
         if display.get('name_zh'):
             row['name'] = display['name_zh']
         row['icon_url'] = display.get('icon_url', '')
@@ -344,9 +353,13 @@ class PortalAdventureJournalTooltipView(View):
                 referenced = skills['tooltips'].get(str(entry_id))
                 if not referenced:
                     raise Http404('此首领当前难度未引用该技能')
+                note = f'{source["label"]}，按当前难度解析；动态效果以游戏内实际状态为准。'
+                text_sources = referenced.get('ptr_text_sources') or {}
+                if 'machine' in text_sources.values():
+                    note += ' 文字含机器译文。'
                 return JsonResponse({'name': referenced['title'], 'lines': referenced['text'].splitlines(),
                                      'source': 'Wago', 'url': f'https://wago.tools/journal/{instance_id}?build={source.get("text_build") or source["build"]}',
-                                     'note': f'{source["label"]}，按当前难度解析；动态效果以游戏内实际状态为准。'},
+                                     'note': note, **({'ptr_text_sources': text_sources} if text_sources else {})},
                                     json_dumps_params={'ensure_ascii': False})
             referenced = data['references'][str(difficulty)].get(str(entry_id))
             if not referenced:
