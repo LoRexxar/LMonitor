@@ -22,6 +22,7 @@ class PtrJournalGearOverlayTests(TestCase):
         from botend.services.article_translation_service import build_translation_service
         from botend.services.ptr_12_2_preview import PTR_TIER, sync_ptr_12_2_preview
         from botend.services.ptr_preview_localization import apply_localization, prepare_localization
+        from botend.services.ptr_preview_translation import SINGLE_RETRY_PROMPT
 
         build = '12.2.0.71269'
         WowDataUpdateState.objects.create(branch='ptr', published_build=build)
@@ -63,12 +64,28 @@ class PtrJournalGearOverlayTests(TestCase):
         engine = Mock()
         name_map = {'Noctinaxx': '夜鳞龙', 'Shadow Glyph': '影之符文', 'Owner Bucket': '主人的桶'}
         prompts = []
+        single_retries = []
+        block_name = True
 
         def answer(prompt, **kwargs):
             batch = json.loads(prompt.split('输入JSON：\n')[1])
             prompts.extend(batch)
-            return json.dumps([name_map.get(value) or '出现并施放' + ' '.join(re.findall(r'⟦WOWTERM_\d+⟧', value))
-                               for value in batch], ensure_ascii=False)
+            retry = prompt.startswith(SINGLE_RETRY_PROMPT)
+            if retry:
+                self.assertEqual(len(batch), 1)
+                single_retries.extend(batch)
+            translations = []
+            for value in batch:
+                if value == 'Noctinaxx' and (block_name or not retry):
+                    translations.append(value)
+                elif value in name_map:
+                    translations.append(name_map[value])
+                else:
+                    tokens = re.findall(r'⟦WOWTERM_\d+⟧', value)
+                    if ' casts ' in value and not retry:
+                        tokens.reverse()
+                    translations.append('出现并施放' + ' '.join(tokens))
+            return json.dumps(translations, ensure_ascii=False)
 
         engine.send_message.side_effect = answer
         service = build_translation_service(engine=engine)
@@ -86,11 +103,27 @@ class PtrJournalGearOverlayTests(TestCase):
             self.assertFalse(waiting['publishable'])
             with self.assertRaisesRegex(ValueError, '未完成译文'):
                 apply_localization(waiting['plan'], waiting['sha256'])
+
+            incomplete = prepare_localization(raw['candidate'], directory, service)
+            self.assertFalse(incomplete['publishable'])
+            self.assertIn('Noctinaxx', json.loads(Path(incomplete['plan']).read_bytes())['unresolved'])
+            self.assertEqual(single_retries, ['Noctinaxx'])
+            self.assertEqual(engine.send_message.call_count, 2)
+            with self.assertRaisesRegex(ValueError, '未完成译文'):
+                apply_localization(incomplete['plan'], incomplete['sha256'])
+            self.assertEqual(JournalState.objects.get(pk='wow-zhCN').active_release_id, original['release'])
+
+            block_name = False
             stage = prepare_localization(raw['candidate'], directory, service)
             self.assertTrue(stage['publishable'], stage)
-            self.assertEqual(prompts.count('Noctinaxx'), 1)
-            self.assertFalse(any('Noctinaxx casts' in value for value in prompts))
-            self.assertEqual(engine.send_message.call_count, 2)
+            self.assertEqual(single_retries[:2], ['Noctinaxx', 'Noctinaxx'])
+            self.assertEqual(len(single_retries), 3)
+            self.assertIn(' casts ', single_retries[2])
+            self.assertNotIn('Noctinaxx', single_retries[2])
+            self.assertEqual(prompts.count('Shadow Glyph'), 1)
+            self.assertEqual(prompts.count('Owner Bucket'), 1)
+            self.assertEqual(sum(' appears.' in text for text in prompts), 1)
+            self.assertEqual(engine.send_message.call_count, 6)
             localized = apply_localization(stage['plan'], stage['sha256'])
             variant.refresh_from_db()
             self.assertEqual((variant.batch_key, variant.stats_json, variant.effects_json, variant.metadata['ptr_item']['name']),
@@ -103,7 +136,7 @@ class PtrJournalGearOverlayTests(TestCase):
             self.assertEqual(update['localization']['unresolved'], 0)
             self.assertTrue(sync_ptr_12_2_preview(build, directory, apply=True, candidate=update['candidate'],
                                                  confirm_sha256=update['sha256'])['unchanged'])
-            self.assertEqual(engine.send_message.call_count, 2)
+            self.assertEqual(engine.send_message.call_count, 6)
 
             state = JournalState.objects.select_related('active_release').get(pk='wow-zhCN')
             self.assertEqual(state.active_release_id, localized['release'])
@@ -125,7 +158,7 @@ class PtrJournalGearOverlayTests(TestCase):
             self.assertEqual(row['variants'][0]['sources'][0]['encounter_zh'], '夜鳞龙')
             for value in ('56587', '40%', '20秒'):
                 self.assertIn(value, row['variants'][0]['tooltip'])
-            self.assertEqual(engine.send_message.call_count, 2)
+            self.assertEqual(engine.send_message.call_count, 6)
 
             native[0]['encounters'][1]['name'] = '官方夜鳞'
             inputs[-1].append(('Noctinaxx', '官方夜鳞'))

@@ -20,6 +20,12 @@ STRUCTURE = re.compile(f'{MARKUP}|{VARIABLE}')
 PROTECTED = re.compile(f'{INVARIANT.pattern}|{CJK.pattern}')
 TOKEN = re.compile(r'⟦WOWTERM_8\d{5}⟧')
 ABBREVIATIONS = {'pvp', 'pve', 'ptr', 'aoe', 'dps', 'npc', 'id'}
+SINGLE_RETRY_LIMIT = 12
+SINGLE_RETRY_PROMPT = (
+    '上一轮未通过 PTR 文本校验。只重译这一项，完整翻译名称或说明。'
+    '逐字保留每个术语、数值、链接及变量占位符，次数和相对顺序与输入一致。'
+    '只返回一个含单个中文字符串的 JSON 数组。\n'
+)
 
 
 def needs_translation(text):
@@ -78,8 +84,18 @@ class PreviewTranslator:
                 return
         self.pending[source] = PendingText(source, protected, tokens, cache)
 
+    def _accept(self, entry, answer):
+        if not answer or Counter(TOKEN.findall(answer)) != Counter(entry.restore_tokens.keys()):
+            return
+        result = TOKEN.sub(lambda match: entry.restore_tokens[match[0]], answer)
+        if faithful(entry.source, result):
+            cached = entry.cache.store(result)
+            if not faithful(entry.source, cached):
+                raise ValueError('同源翻译缓存与 PTR 原文标记不一致')
+            self.results[entry.source] = (cached, 'machine')
+
     def generate(self, service, progress):
-        pending = list(self.pending.values())
+        pending = [entry for entry in self.pending.values() if entry.source not in self.results]
         if not pending:
             return
         if not service.available():
@@ -95,16 +111,19 @@ class PreviewTranslator:
             batch = pending[offset:end]
             translated = service._translate_protected_batch([entry.packed for entry in batch], glossary=self.glossary)
             for entry, answer in zip(batch, translated, strict=True):
-                if not answer or Counter(TOKEN.findall(answer)) != Counter(entry.restore_tokens.keys()):
-                    continue
-                result = TOKEN.sub(lambda match: entry.restore_tokens[match[0]], answer)
-                if faithful(entry.source, result):
-                    cached = entry.cache.store(result)
-                    if not faithful(entry.source, cached):
-                        raise ValueError('同源翻译缓存与 PTR 原文标记不一致')
-                    self.results[entry.source] = (cached, 'machine')
+                self._accept(entry, answer)
             progress(f'PTR 文本翻译 {end}/{len(pending)}')
             offset = end
+        unresolved = [entry for entry in pending if entry.source not in self.results]
+        retries = unresolved[:SINGLE_RETRY_LIMIT]
+        for entry in retries:
+            answer, = service._translate_protected_batch(
+                [entry.packed], glossary=self.glossary, request_budget=[1], prompt_prefix=SINGLE_RETRY_PROMPT,
+            )
+            self._accept(entry, answer)
+        if retries:
+            recovered = sum(entry.source in self.results for entry in retries)
+            progress(f'PTR 逐条重试 {recovered}/{len(retries)} 条通过，{len(unresolved) - recovered} 条仍待补')
 
 
 def build_glossary(pairs, learned=()):

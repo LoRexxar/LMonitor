@@ -349,6 +349,7 @@ class ArticleTranslationService:
         *,
         glossary: WowNewsGlossary,
         request_budget: Optional[List[int]] = None,
+        prompt_prefix: str = "",
     ) -> List[Optional[str]]:
         """Translate a batch while preserving indexes and bounding retries."""
         if not protected_batch:
@@ -367,7 +368,7 @@ class ArticleTranslationService:
             request_budget[0] -= 1
             try:
                 result = self.engine.send_message(
-                    self._translation_prompt([protected.text for protected in pending_batch]),
+                    prompt_prefix + self._translation_prompt([protected.text for protected in pending_batch]),
                     max_tokens=5000,
                 )
                 if result:
@@ -414,6 +415,7 @@ class ArticleTranslationService:
                 [protected_batch[index] for index in indexes],
                 glossary=glossary,
                 request_budget=request_budget,
+                prompt_prefix=prompt_prefix,
             )
             for original_index, value in zip(indexes, batch_result):
                 translated[original_index] = value
