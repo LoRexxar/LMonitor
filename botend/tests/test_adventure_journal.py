@@ -536,7 +536,7 @@ class JournalPublicationTests(TestCase):
         response = self.client.get('/portal/adventure-journal/10/', {
             'difficulty': 2, 'role': 'healer', 'class': 1, 'slot': 1,
             'spec': 71,
-            'faction': 'alliance', 'loot_q': '英雄', 'tab': 'loot',
+            'loot_boss': 30, 'loot_q': '英雄', 'tab': 'loot',
         })
         params = parse_qs(urlsplit(response.context['bosses'][0]['url']).query)
         self.assertEqual(params['tab'], ['skills'])
@@ -544,10 +544,17 @@ class JournalPublicationTests(TestCase):
         self.assertEqual(params['class'], ['1'])
         self.assertEqual(params['spec'], ['71'])
         self.assertEqual(params['loot_q'], ['英雄'])
-        self.assertContains(response, 'name="slot" value="1"')
-        self.assertContains(response, 'name="class" value="1"')
-        self.assertContains(response, 'name="spec" value="71"')
-        self.assertContains(response, 'data-auto-filter')
+        from bs4 import BeautifulSoup
+        form = BeautifulSoup(response.content, 'html.parser').select_one('#panel-loot form')
+        for name, value in {'difficulty': '2', 'loot_boss': '30', 'slot': '1',
+                            'class': '1', 'spec': '71'}.items():
+            with self.subTest(name=name):
+                self.assertEqual([opt['value'] for opt in form.select(
+                    f'select[name="{name}"] option[selected]')], [value])
+                self.assertEqual(len(form.select(f'[name="{name}"]')), 1)
+        self.assertEqual(form.select_one('[name="role"]')['value'], 'healer')
+        self.assertEqual(form.select_one('[name="loot_q"]')['value'], '英雄')
+        self.assertIsNotNone(form.select_one('noscript button[type="submit"]'))
 
     def test_equipment_details_are_inline_when_cached(self):
         from botend.models import WowItemVariantSnapshot
@@ -662,7 +669,8 @@ class JournalPublicationTests(TestCase):
             name_zh='中央目录饰品',
             icon='inv_trinket_test',
         )
-        with patch('botend.services.journal_tooltip.tooltip', side_effect=ValueError('unavailable')):
+        with patch('botend.services.journal_loot_snapshot.read_loot_projection', return_value={'snapshot': {'state': 'building'}}), \
+                patch('botend.services.journal_tooltip.tooltip', side_effect=ValueError('unavailable')):
             data = self.client.get(
                 '/portal/api/adventure-journal/10/tooltip/item/60/', {'difficulty': 1}
             ).json()
@@ -852,10 +860,11 @@ class JournalPublicationTests(TestCase):
             url = '/portal/api/adventure-journal/10/tooltip/item/60/'
             self.assertEqual(self.client.get(url, {'difficulty': 1}).json()['name'], '普通饰品')
             self.assertEqual(self.client.get(url, {'difficulty': 2}).status_code, 404)
-            self.assertEqual(fetch.call_count, 1)
+            fetch.assert_not_called()  # Referenced item came from its published shard.
 
     def test_tooltip_failure_is_recoverable(self):
-        with patch('botend.services.journal_tooltip.tooltip', side_effect=ValueError('来源失败')):
+        with patch('botend.services.journal_loot_snapshot.read_loot_projection', return_value={'snapshot': {'state': 'building'}}), \
+                patch('botend.services.journal_tooltip.tooltip', side_effect=ValueError('来源失败')):
             response = self.client.get('/portal/api/adventure-journal/10/tooltip/item/60/')
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()['source'], 'LMonitor 中央物品目录')

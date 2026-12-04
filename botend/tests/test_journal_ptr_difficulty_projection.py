@@ -1,0 +1,110 @@
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from django.test import TestCase
+
+from botend.models import SeasonMeta, WowItemSnapshot, WowItemVariantSnapshot
+from botend.services import ptr_journal_difficulty as central
+from botend.services.journal_loot_snapshot import coordinate
+
+
+class ResidualProjectionTests(TestCase):
+    source = dict(key='ptr', data_branch='ptr', build=central.BUILD, label='12.2 PTR')
+
+    def project(self, native, difficulty, drops, **overrides):
+        from botend.portal.adventure_journal import build_loot_projection
+        instance = 1220000 + native
+        release = SimpleNamespace(pk=overrides.get('release', 12), manifest={'ptr_overlays': {str(instance): {
+            'source_build': central.BUILD, 'artifact_sha256': central.OVERLAY,
+            'source_journal_id': overrides.get('source_native', native)}}})
+        bosses = [SimpleNamespace(journal_id=owner, name=str(owner), payload={'loot': [dict(
+            id=drop, item_id=item, difficulty_ids=[difficulty], class_id=4, slot=11, faction=0,
+            condition_id=condition, display_season_id=0, name='测试', quality=3)]})
+            for owner, drop, item, condition in drops]
+        reference = dict(status='reference', complete=True, variant_scope='ptr-2-default', quality=3,
+                         item_level=999, stats=['+999 耐力'], effects=[], lines=['PTR-2 默认装等 999'], note='默认')
+        fixture = {
+            '1221022:2': ('test-seal', 1022, {(2131, 47538, 159134): 'event_ineligible'}),
+            '1220067:1': ('test-seal', 67, {(110, 36853, 56331): 'legacy_normal'}),
+        }
+        with patch.object(central, '_residual_index', return_value=fixture), patch.object(central, 'exact_rows', return_value={}), patch(
+                'botend.services.ptr_item_reference.reference_rows', return_value={d[2]: reference for d in drops}):
+            return build_loot_projection(release, instance, bosses, difficulty, {**self.source, **overrides.get('source', {})})['loot']
+
+    def test_only_gated_coordinate_removed_before_owner_and_condition_union(self):
+        rows = self.project(1022, 2, [(2131, 47538, 159134, 50427), (2132, 47538, 159134, 0)])
+        self.assertEqual(([s['id'] for s in rows[0]['sources']], rows[0]['condition_id']), ([2132], 0))
+        for diff, drop, item, opts in [(1, 47538, 159134, {}), (2, 47538, 159134, {'release': 13}),
+                (2, 47538, 159134, {'source': {'build': '12.2.0.71270'}}),
+                (2, 47538, 159134, {'source': {'data_branch': 'retail'}})]:
+            self.assertEqual(len(self.project(1022, diff, [(2131, drop, item, 50427)], **opts)), 1)
+
+    def test_reviewed_residual_shard_rejects_drift_before_projection(self):
+        for drops, changes in [([(110, 36853, 56331, 0)], {'source_native': 68}),
+                               ([(110, 36854, 56331, 0)], {}), ([], {}),
+                               ([(110, 36853, 56331, 0), (111, 36900, 56331, 0)], {})]:
+            with self.subTest(drops=drops, changes=changes), self.assertRaisesMessage(ValueError, 'residual selector mismatch'):
+                self.project(67, 1, drops, **changes)
+
+    def test_reviewed_normal_separates_default_from_selected_difficulty(self):
+        details = self.project(67, 1, [(110, 36853, 56331, 0)])[0]['details']
+        self.assertIsNone(details['item_level'])
+        self.assertFalse(details['complete'])
+        self.assertEqual((details['stats'], details['effects']), ([], []))
+        self.assertIn('随等级', details['lines'][0])
+        self.assertNotIn('999', repr(details['lines']) + details['note'])
+        self.assertEqual(details['default_reference']['item_level'], 999)
+
+
+class PtrDropCoordinateTests(TestCase):
+    def setUp(self):
+        self.season = SeasonMeta.objects.create(season_key=central.PTR_SEASON, gear_batch_key=central.BATCH,
+            game_build=central.BUILD, is_active=False, gear_sync_status='ready',
+            gear_sync_report={'preview_digest': central.OVERLAY}, mplus_zone_id=1, raid_zone_id=2)
+        self.item = WowItemSnapshot.objects.create(item_id=100, name_zh='测试')
+        self.source = dict(key='ptr', data_branch='ptr', build=central.BUILD)
+        self.release = SimpleNamespace(pk=12, manifest={'ptr_overlays': {'1329': {'source_build': central.BUILD,
+            'artifact_sha256': central.OVERLAY, 'source_journal_id': 1329}}})
+        fields = dict(variant_key=central.prefix(1329,23)+'23:88:99', variant_type='drop_equipment', game_build='',
+            data_branch='ptr', item_level=337, stats_json={'versatility':145}, effects_json=[{'description':'Use: 36667'}],
+            bonus_ids=[1001], metadata={'primary_stat_values': {}, 'difficulty_drop': {'quality':4, 'item_id':100,
+                'reward_scope':'initial', 'difficulty_id':23, 'item_context':23, 'native_instance_id':1329,
+                'encounter_id':88,'drop_id':99}})
+        self.variant = WowItemVariantSnapshot.objects.create(item=self.item, season=self.season, batch_key=central.BATCH, **fields)
+        seal = central.digest([[100,central.variant_fields(self.variant)]])
+        self.index = patch.object(central, 'shard_index', return_value={'1329:23':seal}); self.index.start(); self.addCleanup(self.index.stop)
+
+    def read(self, **changes):
+        args = dict(release=self.release, instance=1329, difficulty=23, context=23, owners={100:{(88,99)}}, source=self.source)
+        return central.exact_rows(**{**args, **changes})
+
+    def test_exact_native_owner_or_no_match(self):
+        details = self.read()[100]
+        self.assertEqual(details['lines'], ['装等 337', '+145 全能', 'Use: 36667'])
+        self.assertEqual(details['effect_text_sources'], ['enUS'])
+        for change in ({'owners':{}}, {'owners':{100:{(89,99)}}}, {'owners':{100:{(88,98)}}},
+                       {'owners':{100:{(88,99),(88,98)}}}, {'context':16}):
+            with self.subTest(change=change), self.assertRaisesMessage(ValueError, 'selector mismatch'):
+                self.read(**change)
+        for change in ({'difficulty':8}, {'source':{**self.source,'data_branch':'retail'}},
+                       {'source':{**self.source,'build':'12.2.0.71270'}}):
+            self.assertEqual(self.read(**change), {})
+        self.release.pk += 1
+        self.assertEqual(self.read(), {})
+        self.release.pk -= 1
+        self.release.manifest['ptr_overlays']['1329']['artifact_sha256'] = 'a'*64
+        with self.assertRaisesMessage(ValueError, 'selector mismatch'):
+            self.read()
+
+    def test_reviewed_seal_cannot_bless_missing_or_mutated_rows(self):
+        self.assertIn('ptr_difficulty_sha256',coordinate(12,1329,23,self.source))
+        for field,wrong in [('batch_key','foreign'),('data_branch','retail'),('game_build',central.BUILD),
+                            ('item_level',999),('effects_json',[]),('bonus_ids',[2])]:
+            old=getattr(self.variant,field);rows=WowItemVariantSnapshot.objects.filter(pk=self.variant.pk)
+            rows.update(**{field:wrong})
+            with self.assertRaisesMessage(ValueError,'missing or changed'):
+                self.read()
+            rows.update(**{field:old})
+        self.season.is_active=True;self.season.save(update_fields=['is_active'])
+        with self.assertRaisesMessage(ValueError,'missing or changed'):
+            self.read()

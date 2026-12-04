@@ -1,0 +1,150 @@
+"""Release-scoped references to immutable central PTR difficulty variants.
+
+Only the offline projection worker queries SQL. The index contains a digest of
+central records per selector, never a second source of display properties.
+"""
+from functools import lru_cache
+import hashlib
+import json
+from pathlib import Path
+
+from botend.models import WowItemVariantSnapshot
+from botend.services.gear_builder_branch import PTR_BATCH_PREFIX, PTR_SEASON
+from botend.services.wow_item_display import STAT_LABELS
+
+BUILD = '12.2.0.71269'
+RELEASE = 12
+OVERLAY = '5d3185fc5dd967716df9403965165743c8800007a6c56fd16fa8bd9750d3b5cc'
+BATCH = PTR_BATCH_PREFIX + BUILD + ':' + OVERLAY[:12]
+INDEX = Path(__file__).resolve().parents[1] / 'data' / 'ptr_drop_index_71269.json'
+FIELDS = ('variant_key', 'variant_type', 'data_branch', 'game_build', 'item_level', 'upgrade_track',
+          'track_rank', 'track_max_rank', 'bonus_ids', 'stats_json', 'effects_json', 'metadata',
+          'socket_types', 'socket_count')
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+
+
+def variant_fields(v):
+    return {key: v.effects_data if key == 'effects_json' else getattr(v, key) for key in FIELDS}
+
+
+def prefix(instance, difficulty):
+    return f'ptr2-drop:{RELEASE}:{instance}:{difficulty}:'
+
+
+@lru_cache(maxsize=1)
+def shard_index():
+    return json.loads(INDEX.read_bytes())
+
+
+def _reviewed_source(release_id, difficulty, source):
+    return (release_id == RELEASE and source.get('key') == source.get('data_branch') == 'ptr'
+            and source.get('build') == BUILD and difficulty != 8)
+
+
+def selector(release_id, instance, difficulty, source):
+    if _reviewed_source(release_id, difficulty, source):
+        return shard_index().get(f'{instance}:{difficulty}', '')
+    return ''
+
+
+# Reviewed selectors only. Attribute values and their provenance stay in SQL.
+RESIDUAL_LABELS = {
+    'legacy_normal': '随等级缩放；手册预览装等未确认',
+    'uldaman_picker': '普通难度预览装等未确认',
+    'timewalking': '时空漫游装等未确认',
+    'late_lfr': '随机团队装等未确认',
+    'late_mythic': '史诗难度初始掉落装等未确认',
+}
+
+
+@lru_cache(maxsize=1)
+def _residual_index():
+    raw = json.loads(INDEX.with_name('ptr_residual_index_71269.json').read_bytes())
+    return {pair: (digest(shard), shard['native_instance_id'],
+                   {tuple(key): category for category, keys in shard['selectors'].items() for key in keys})
+            for pair, shard in raw.items()}
+
+
+def residual_seal(release_id, instance, difficulty, source):
+    if _reviewed_source(release_id, difficulty, source):
+        shard = _residual_index().get(f'{instance}:{difficulty}')
+        if shard:
+            return shard[0]
+    return ''
+
+
+def residual_selectors(release, instance, difficulty, source, *, bosses=None):
+    if not residual_seal(getattr(release, 'pk', None), instance, difficulty, source):
+        return {}
+    _, native, selectors = _residual_index()[f'{instance}:{difficulty}']
+    overlay = release.manifest.get('ptr_overlays', {}).get(str(instance), {})
+    if (overlay.get('source_build'), overlay.get('artifact_sha256'), overlay.get('source_journal_id')) != (BUILD, OVERLAY, native):
+        raise ValueError(f'PTR residual selector mismatch: overlay {instance}/{difficulty}')
+    if bosses is not None:
+        actual = {(boss.journal_id, drop['id'], drop['item_id']) for boss in bosses
+                  for drop in boss.payload['loot'] if difficulty in drop['difficulty_ids']}
+        # A reviewed uncertain item must retain its complete set of owners. An
+        # exclusion, by contrast, removes only that tuple, not other owners.
+        uncertain = {item for (_, _, item), category in selectors.items() if category != 'event_ineligible'}
+        if selectors.keys() - actual or any(item in uncertain for _, _, item in actual - selectors.keys()):
+            raise ValueError(f'PTR residual selector mismatch: loot {instance}/{difficulty}')
+    return selectors
+
+
+def residual_category(selectors, item_id, owners):
+    # An item-level presentation can describe only a uniform owner/drop set.
+    categories = {selectors.get((boss, drop, item_id)) for boss, drop in owners}
+    return categories.pop() if len(categories) == 1 else None
+
+
+def render(fields):
+    meta = fields['metadata']; drop = meta['difficulty_drop']
+    stats = [f'+{v:,} {STAT_LABELS[k]}' for k, v in fields['stats_json'].items()]
+    primary = meta['primary_stat_values']
+    if primary:
+        stats.append(' 或 '.join(f'+{primary[k]:,} {STAT_LABELS[k]}' for k in ('strength', 'agility', 'intellect') if k in primary))
+    stats.extend('棱彩插槽' for socket in fields['socket_types'] if socket == 'prismatic')
+    effects = fields['effects_json']
+    texts = [e.get('description_zh') or e['description'] for e in effects]
+    origins = [e.get('ptr_text_sources', {}).get('description_zh', 'enUS') for e in effects]
+    level = fields['item_level']; bonuses = fields['bonus_ids']; ident = drop['item_id']
+    scope = drop['reward_scope']; cap = scope == 'initial:max-level-90'
+    return dict(status='complete', complete=True, variant_scope='difficulty-drop', reward_scope=scope,
+                difficulty_id=drop['difficulty_id'], item_context=drop['item_context'], quality=drop['quality'],
+                item_level=level, bonus_ids=bonuses, upgrade_track=fields['upgrade_track'],
+                track_rank=fields['track_rank'], track_max_rank=fields['track_max_rank'],
+                stats=stats, effects=texts, effect_text_sources=origins,
+                url=f'https://www.wowhead.com/ptr-2/item={ident}?bonus=' + ':'.join(map(str, bonuses)),
+                lines=[f'装等 {level}' + ('（90级）' if cap else ''), *stats, *texts],
+                note=('90级角色的初始掉落；非升级途中装等。' if cap else '此难度的初始掉落。') +
+                     (' 特效含非官方译文。' if 'machine' in origins else '') +
+                     (' 未核实中文的特效保留原文。' if 'enUS' in origins else ''))
+
+
+def exact_rows(release, instance, difficulty, context, owners, source):
+    seal = selector(getattr(release, 'pk', None), instance, difficulty, source)
+    overlay = release.manifest.get('ptr_overlays', {}).get(str(instance), {})
+    if not seal:
+        return {}
+    if overlay.get('source_build') != BUILD or overlay.get('artifact_sha256') != OVERLAY:
+        raise ValueError('PTR difficulty overlay selector mismatch')
+    variants = WowItemVariantSnapshot.objects.filter(
+        season__season_key=PTR_SEASON, season__is_active=False, season__game_build=BUILD,
+        season__gear_batch_key=BATCH, season__gear_sync_report__preview_digest=OVERLAY, season__gear_sync_status='ready',
+        batch_key=BATCH, data_branch='ptr', game_build='', variant_type='drop_equipment',
+        variant_key__startswith=prefix(instance, difficulty)).select_related('item').order_by('item__item_id')
+    facts = [[v.item.item_id, variant_fields(v)] for v in variants]
+    if digest(facts) != seal:
+        raise ValueError('PTR difficulty variant set missing or changed')
+    result = {}
+    for ident, fields in facts:
+        drop = fields['metadata']['difficulty_drop']
+        if (type(context) is not int or drop['item_context'] != context
+                or drop['native_instance_id'] != overlay.get('source_journal_id')
+                or owners.get(ident) != {(drop['encounter_id'], drop['drop_id'])}):
+            raise ValueError(f'PTR difficulty drop selector mismatch: {instance}/{difficulty}/{ident}')
+        result[ident] = render(fields)
+    return result

@@ -17,13 +17,12 @@
     form.querySelectorAll('input[type="search"]').forEach(input => {
       input.addEventListener('search', () => form.requestSubmit());
     });
-    form.addEventListener('submit', () => {
-      if (document.body.dataset.journalInstance) {
-        try {
-          sessionStorage.setItem('journal-filter-scroll', JSON.stringify({path: location.pathname, y: scrollY}));
-        } catch (_) { /* 存储限制不影响表单提交。 */ }
-      }
-    });
+  });
+  document.addEventListener('submit', event => {
+    if (event.defaultPrevented || !event.target.matches('form[data-auto-filter]') || !document.body.dataset.journalInstance) return;
+    try {
+      sessionStorage.setItem('journal-filter-scroll', JSON.stringify({path: location.pathname, y: scrollY}));
+    } catch (_) { /* 存储限制不影响表单提交。 */ }
   });
   try {
     const saved = JSON.parse(sessionStorage.getItem('journal-filter-scroll') || 'null');
@@ -171,6 +170,9 @@
             if (data.status === 'not_equipment') {
               stats.textContent = '非装备掉落';
               effects.textContent = '无装备属性或特效，可点击名称查看基础资料。';
+            } else if (data.status === 'scaling' || data.status === 'unconfirmed') {
+              stats.textContent = data.lines[0];
+              effects.textContent = '此难度特效未确认';
             } else if (data.status === 'partial') {
               stats.textContent = '此难度装等与属性待确认';
               effects.replaceChildren(...(data.effects || []).map(text => {
@@ -201,7 +203,7 @@
             element.textContent = text;
             parent.append(element);
           };
-          if (data.item_level) append(stats, 'strong', `装等 ${data.item_level}`);
+          if (data.item_level) append(stats, 'strong', `装等 ${data.item_level}${data.reward_scope === 'initial:max-level-90' ? '（90级）' : ''}`);
           (data.stats?.length ? data.stats : ['无基础属性']).forEach(text => append(stats, 'span', text));
           (data.effects || []).forEach(text => append(effects, 'p', text));
           emphasizeValues(effects);
@@ -232,10 +234,6 @@
       const url = new URL(location.href);
       keys.forEach(key => { if (filters[key]) url.searchParams.set(key, filters[key]); else url.searchParams.delete(key); });
       history.replaceState(null, '', url);
-      // 切换难度或战斗指南时保留浏览器当前选择。
-      document.querySelectorAll('.journal-battle-filters input').forEach(input => {
-        if (keys.includes(input.name)) input.value = filters[input.name];
-      });
       document.querySelectorAll('.journal-sidebar a[href*="?"]').forEach(link => {
         const target = new URL(link.href);
         keys.forEach(key => { if (filters[key]) target.searchParams.set(key, filters[key]); else target.searchParams.delete(key); });
@@ -243,8 +241,14 @@
       });
       loadLoot();
     };
-    lootForm.addEventListener('submit', event => { event.preventDefault(); apply(); });
+    lootForm.addEventListener('submit', event => {
+      if (lootForm.elements.difficulty.value !== document.body.dataset.journalDifficulty) return;
+      event.preventDefault();
+      apply();
+    });
     lootForm.addEventListener('change', event => {
+      // Difficulty selects a different server snapshot; never re-filter the old rows.
+      if (event.target.name === 'difficulty') { lootForm.requestSubmit(); return; }
       if (event.target.name === 'class') {
         const options = filterData.specs[event.target.value] || [];
         const select = lootForm.elements.spec;

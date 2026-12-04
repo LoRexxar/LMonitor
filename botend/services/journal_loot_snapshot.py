@@ -31,6 +31,13 @@ def coordinate(release_id, instance_id, difficulty, source, *, journal_version=N
     if source.get('key') == 'ptr' and source.get('build', '').startswith('12.2.'):
         # Older files omit every reference stat/effect; they must not pass as ready.
         key['ptr_item_reference'] = 1
+        from botend.services.ptr_journal_difficulty import selector, residual_seal
+        digest = selector(release_id, instance_id, difficulty, source)
+        residual = residual_seal(release_id, instance_id, difficulty, source)
+        if residual:
+            key['ptr_residual_sha256'] = residual
+        if digest:
+            key['ptr_difficulty_sha256'] = digest
     if journal_version is not None:
         key['journal_version'] = journal_version
     return key
@@ -43,7 +50,7 @@ def _scope_entry(row, *, equipment):
         'boss_ids': sorted(owner['id'] for owner in row['sources']), 'equipment': equipment}
 
 
-def _expected_scope(bosses, difficulty, source):
+def _expected_scope(release, instance, bosses, difficulty, source):
     """Freeze the actual compiled difficulty scope, not another difficulty's count.
 
     Only the worker queries the central catalog; readers verify this frozen proof
@@ -54,11 +61,19 @@ def _expected_scope(bosses, difficulty, source):
         equipment_type, enrich_loot_specializations, class_matches, specialization_options)
     from botend.services.wow_item_display import load_item_display_metadata
     ptr_preview = _is_ptr_preview(source)
+    from botend.services.ptr_journal_difficulty import residual_category, residual_selectors
+    selectors = residual_selectors(release, instance, difficulty, source, bosses=bosses) if ptr_preview else {}
     rows = {}
+    owners = {}
     for boss in bosses:
         for drop in boss.payload['loot']:
             if difficulty not in drop['difficulty_ids']:
                 continue
+            if selectors:
+                identity = (boss.journal_id, drop['id'], drop['item_id'])
+                if selectors.get(identity) == 'event_ineligible':
+                    continue
+                owners.setdefault(drop['item_id'], set()).add(identity[:2])
             cosmetic = ptr_preview and drop.get('ptr_cosmetic')
             row = rows.setdefault(drop['item_id'], {**drop,
                 'item_type': 'item:cosmetic' if cosmetic else equipment_type(drop)[0], 'sources': []})
@@ -81,7 +96,12 @@ def _expected_scope(bosses, difficulty, source):
         row['filter_classes'] = [cid for cid, _ in CLASSES if class_matches(row, cid)]
         row['filter_specs'] = [spec['id'] for cid, _ in CLASSES for spec in specialization_options(cid)
                                if class_matches(row, cid, spec['id'])]
-        expected.append(_scope_entry(row, equipment=gear))
+        entry = _scope_entry(row, equipment=gear)
+        if selectors:
+            category = residual_category(selectors, row['item_id'], owners[row['item_id']])
+            if category:
+                entry['residual_category'] = category
+        expected.append(entry)
     return sorted(expected, key=lambda row: row['item_id'])
 
 
@@ -125,6 +145,21 @@ def _validate_coverage(payload, key, expected):
             raise ValueError('装备不能标为非装备')
         if item['equipment']:
             # 掉落范围完整与属性完整分别校验；公共特效可独立发布，不借用其他难度数值。
+            if category := item.get('residual_category'):
+                from botend.services.ptr_journal_difficulty import RESIDUAL_LABELS
+                status = 'scaling' if category == 'legacy_normal' else 'unconfirmed'
+                if (not ptr_preview or not key.get('ptr_residual_sha256') or details.get('status') != status
+                        or details.get('difficulty_id') != key['difficulty'] or details.get('complete') is not False
+                        or details['item_level'] is not None or details['stats'] != [] or details['effects'] != []
+                        or details['lines'] != [RESIDUAL_LABELS[category]] or details['note'] != ''):
+                    raise ValueError('PTR 未确认坐标不能发布难度数值')
+                actual[-1]['residual_category'] = category
+                # Apply the same complete default-variant checks as before, now to the nested reference.
+                details = details['default_reference']
+                if details is None and not row.get('ptr_default'):
+                    continue
+                if not isinstance(details, dict) or (details.get('variant_scope'), details.get('status')) != ('ptr-2-default', 'reference'):
+                    raise ValueError('PTR 已核验默认装备缺少属性快照')
             if ptr_preview and details.get('status') == 'unresolved':
                 if row.get('ptr_default'):
                     raise ValueError(f"PTR 已核验默认装备缺少属性快照：{row['item_id']}")
@@ -141,7 +176,11 @@ def _validate_coverage(payload, key, expected):
                     raise ValueError('公共特效部分展示状态无效')
                 continue
             expected_status = 'reference' if ptr_preview else 'complete'
-            if ptr_preview and details.get('variant_scope') != 'ptr-2-default':
+            if ptr_preview and details.get('variant_scope') == 'difficulty-drop':
+                if not key.get('ptr_difficulty_sha256') or details.get('difficulty_id') != key['difficulty']:
+                    raise ValueError('PTR 属性缺少难度变体坐标')
+                expected_status = 'complete'
+            elif ptr_preview and details.get('variant_scope') != 'ptr-2-default':
                 raise ValueError('PTR 属性缺少默认变体坐标')
             if (details.get('complete') is not True or details.get('status') != expected_status
                     or type(details.get('item_level')) is not int or details['item_level'] <= 0
@@ -275,6 +314,9 @@ def refresh_journal_loot_snapshots(*, batch_size=4, force=False, poll=False, tar
             key = _load(path, {})
             if key.get('schema') != SCHEMA or key.get('release_id') != release.id or _directory(key) != path.parent:
                 continue
+            if key != coordinate(release.id, key['instance_id'], key['difficulty'], key['source'],
+                                 journal_version=key.get('journal_version')):
+                continue  # A newer proof superseded only this instance/difficulty.
             previous = _read_projection(key) or {}
             if not strict and not force and previous.get('source_version') == version and time.time() - previous.get('built_at', 0) < 3600:
                 continue
@@ -295,11 +337,14 @@ def refresh_journal_loot_snapshots(*, batch_size=4, force=False, poll=False, tar
                 bosses = [boss for boss in instance.encounters.all() if key['difficulty'] in boss.payload['difficulty_ids']]
                 if key.get('journal_version') and loot_version(bosses, key['difficulty']) != key['journal_version']:
                     continue
-                expected_scope = _expected_scope(bosses, key['difficulty'], source)
+                expected_scope = _expected_scope(release, instance.journal_id, bosses, key['difficulty'], source)
                 payload = build_loot_projection(release, instance.journal_id, bosses, key['difficulty'], source)
                 coverage = _validate_coverage(payload, key, expected_scope)
                 if _source()[2] != version:
                     break
+                if key != coordinate(release.id, instance.journal_id, key['difficulty'], source,
+                                     journal_version=key.get('journal_version')):
+                    continue
                 active = current_release()
                 latest_bosses = list(instance.encounters.all())
                 if (not active or active.id != release.id
@@ -337,7 +382,7 @@ def refresh_journal_loot_snapshots(*, batch_size=4, force=False, poll=False, tar
                 data = _read_projection(key)
                 bosses = [boss for boss in instance.encounters.all() if key['difficulty'] in boss.payload['difficulty_ids']]
                 try:
-                    scope = _expected_scope(bosses, key['difficulty'], key['source'])
+                    scope = _expected_scope(active, instance.journal_id, bosses, key['difficulty'], key['source'])
                     valid = data and data['coverage'] == _validate_coverage(data, key, scope)
                 except (KeyError, TypeError, ValueError) as exc:
                     raise RuntimeError('冒险手册掉落业务覆盖回读失败') from exc

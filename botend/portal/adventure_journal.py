@@ -64,6 +64,15 @@ def _present_tooltip(data, source):
     return data
 
 
+def _published_item_details(row, projection, source):
+    details = row['details']
+    if _is_ptr_preview(source):
+        details = {**details, 'icon': _ptr_drop_icon(row)}
+    if projection['snapshot'].get('representation') == 'legacy_reference' and details.get('complete'):
+        details = {**details, 'status': 'reference', 'note': projection['snapshot']['reference_note']}
+    return _present_tooltip(details, source)
+
+
 def catalog_data(request):
     query = request.GET.get('q', '').strip()[:100]
     kind = request.GET.get('kind', '')
@@ -150,14 +159,13 @@ def detail_data(request, instance_id, *, for_html=False):
     drops = []
     ptr_preview = _is_ptr_preview(source)
     for row in projection.get('loot', []):
-        details = row.get('details') or {}
+        details = _published_item_details(row, projection, source)
         if ptr_preview:
             icon_url = _ptr_drop_icon(row)
-            details = {**details, 'icon': icon_url}
             row = {**row, 'icon': 0}
         else:
             icon_url = display_image_url(row.get('icon_url'))
-        drops.append({**row, 'icon_url': icon_url, 'details': _present_tooltip(details, source),
+        drops.append({**row, 'icon_url': icon_url, 'details': details,
                       'visible': loot_matches(row, result)})
     filtered = [row for row in drops if row['visible']]
     result['loot_catalog'] = drops
@@ -232,11 +240,18 @@ def build_loot_projection(release, instance_id, bosses, difficulty, source):
     item_context = difficulty_item_context((release.manifest or {}).get('catalog', {}).get('difficulties', []), difficulty)
     ptr_preview = _is_ptr_preview(source)
     by_item = {}
+    from botend.services.ptr_journal_difficulty import RESIDUAL_LABELS, residual_category, residual_selectors
+    selectors = residual_selectors(release, instance_id, difficulty, source, bosses=bosses) if ptr_preview else {}
+    drop_owners = {}
     for owner in bosses:
         for drop in owner.payload['loot']:
             if difficulty not in drop['difficulty_ids']:
                 continue
+            if selectors and selectors.get((owner.journal_id, drop['id'], drop['item_id'])) == 'event_ineligible':
+                continue
             type_id, type_name = ('item:cosmetic', '外观') if ptr_preview and drop.get('ptr_cosmetic') else equipment_type(drop)
+            if ptr_preview:
+                drop_owners.setdefault(drop['item_id'], set()).add((owner.journal_id, drop['id']))
             row = by_item.setdefault(drop['item_id'], {**drop, 'item_type': type_id, 'type_name': type_name, 'sources': []})
             if owner.journal_id not in {s['id'] for s in row['sources']}:
                 row['sources'].append({'id': owner.journal_id, 'name': owner.name})
@@ -247,6 +262,9 @@ def build_loot_projection(release, instance_id, bosses, difficulty, source):
     # 基础身份独立于 tooltip 完整度；只投影副本掉落，不改发布快照。
     from botend.services.ptr_item_reference import reference_rows
     ptr_items = reference_rows(release, instance_id, source, by_item) if ptr_preview else {}
+    if ptr_preview:
+        from botend.services.ptr_journal_difficulty import exact_rows
+        ptr_items = {**ptr_items, **exact_rows(release, instance_id, difficulty, item_context, drop_owners, source)}
     display_metadata = {} if ptr_preview else load_item_display_metadata(by_item)
     filtered = []
     seen = set()
@@ -270,6 +288,16 @@ def build_loot_projection(release, instance_id, bosses, difficulty, source):
         seen.add(identity)
         if ptr_preview:
             details = _ptr_drop_details(row['item_id'], row, source, ptr_items.get(row['item_id']))
+            category = residual_category(selectors, row['item_id'], drop_owners[row['item_id']]) if selectors else None
+            if category:
+                reference = ptr_items.get(row['item_id'])
+                if reference and reference['variant_scope'] != 'ptr-2-default':
+                    raise ValueError('PTR 难度证据与未确认坐标冲突')
+                details = {k: details[k] for k in ('name', 'quality', 'icon', 'source', 'url', 'ptr_text_sources') if k in details}
+                label = RESIDUAL_LABELS[category]
+                details.update(status='scaling' if category == 'legacy_normal' else 'unconfirmed',
+                               complete=False, difficulty_id=difficulty, item_level=None, stats=[], effects=[],
+                               lines=[label], note='', default_reference=reference)
             filtered.append({**row, 'quality': details['quality'], 'icon_url': details['icon'], 'details': details})
             continue
         details = _present_tooltip(cached_tooltip(
@@ -382,19 +410,17 @@ class PortalAdventureJournalTooltipView(View):
                 raise Http404('此副本当前难度未引用该物品')
         except journal_files.JournalSnapshotUnavailable:
             return JsonResponse({'message': '手册详情暂不可用，请稍后重试。'}, status=503)
-        if _is_ptr_preview(source):
-            drop = data['instance'].get('ptr_drops', {}).get(str(entry_id))
-            if drop is None:
-                raise Http404('PTR 物品来源未核对')
-            from botend.services.journal_loot_snapshot import read_loot_projection
-            projection = read_loot_projection(index['release']['id'], instance_id, difficulty, source,
-                                              journal_version=data['loot_versions'][str(difficulty)])
-            if projection['snapshot']['state'] != 'ready':
-                return JsonResponse({'error': '掉落详情暂不可用，请稍后重试。'}, status=503)
+        from botend.services.journal_loot_snapshot import read_loot_projection
+        projection = read_loot_projection(index['release']['id'], instance_id, difficulty, source,
+                                          journal_version=data['loot_versions'][str(difficulty)])
+        if projection['snapshot']['state'] == 'ready':
             row = next((r for r in projection['loot'] if r['item_id'] == entry_id), None)
             if row is None:
                 raise Http404('当前掉落中没有该物品')
-            return JsonResponse({**row['details'], 'icon': _ptr_drop_icon(drop)})
+            return JsonResponse(_published_item_details(row, projection, source), json_dumps_params={'ensure_ascii': False})
+        if _is_ptr_preview(source):
+            return JsonResponse({'error': '掉落详情暂不可用，请稍后重试。'}, status=503)
+        # Retail can still serve a catalog-only tooltip when no listing exists yet.
         from botend.services.journal_tooltip import tooltip
         try:
             return JsonResponse(_present_tooltip(tooltip(

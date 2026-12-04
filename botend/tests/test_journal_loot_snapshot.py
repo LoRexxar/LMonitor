@@ -82,6 +82,19 @@ class JournalLootSnapshotTests(TestCase):
                 call_command('refresh_journal_loot_snapshots', instance=10, force=True)
         self.assertEqual(self.read(), previous)
 
+    def test_item_endpoint_keeps_published_values_until_shard_rebuilt(self):
+        from botend.models import WowItemVariantSnapshot
+        from django.core.management import call_command
+        self.read(2)
+        call_command('refresh_journal_loot_snapshots', instance=10, difficulty=1, force=True)
+        self.assertEqual(self.read(2)['snapshot']['state'], 'building')
+        row = next(r for r in self.read()['loot'] if r['details']['complete'])
+        WowItemVariantSnapshot.objects.filter(item__item_id=row['item_id']).update(item_level=888)
+        response = self.client.get(f"/portal/api/adventure-journal/10/tooltip/item/{row['item_id']}/?difficulty=1")
+        self.assertEqual(response.status_code, 200)
+        for field in ('status', 'item_level', 'quality', 'stats', 'effects', 'lines'):
+            self.assertEqual(response.json()[field], row['details'][field], field)
+
     def test_command_rejects_unknown_instance(self):
         from django.core.management import call_command
         from django.core.management.base import CommandError

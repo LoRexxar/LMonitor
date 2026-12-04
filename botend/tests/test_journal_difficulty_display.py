@@ -201,9 +201,10 @@ class JournalDifficultyDisplayTests(TestCase):
         from django.test import RequestFactory
         from botend.portal.adventure_journal import PortalAdventureJournalTooltipView
         data = {'instance': {'difficulty_ids': [1, 2], 'source': {'key': 'retail', 'build': '12.1.0.69587'}},
-                'references': {'2': {str(self.item.item_id): [{'id': 1, 'name': 'Boss'}]}}}
-        index = {'difficulties': [{'id': 2, 'context': 2}]}
-        with patch('botend.portal.adventure_journal.journal_files.read_index', return_value=index), \
+                'loot_versions': {'2': 'unit'}, 'references': {'2': {str(self.item.item_id): [{'id': 1, 'name': 'Boss'}]}}}
+        index = {'release': {'id': 3}, 'difficulties': [{'id': 2, 'context': 2}]}
+        with patch('botend.services.journal_loot_snapshot.read_loot_projection', return_value={'snapshot': {'state': 'building'}}), \
+                patch('botend.portal.adventure_journal.journal_files.read_index', return_value=index), \
                 patch('botend.portal.adventure_journal.journal_files.read_instance', return_value=data), \
                 patch('botend.portal.adventure_journal.journal_files.select_boss', return_value=([], {'id': 1})), \
                 patch('botend.services.journal_tooltip.requests.Session', side_effect=AssertionError('network')):
@@ -239,7 +240,7 @@ class Node {
       querySelector:s=>s==='.journal-loot-table' ? {} : null,
       querySelectorAll:s=>s==='[data-loot-id][data-details-loaded="false"]' && row.dataset.detailsLoaded==='false' ? [row] : [],
       getElementById:()=>null, addEventListener:()=>{}, createElement:()=>new Node()};
-    const context={document, sessionStorage:{getItem:()=>null,removeItem:()=>{}},
+    const context={document, window:{}, AbortSignal, sessionStorage:{getItem:()=>null,removeItem:()=>{}},
       fetch:async()=>{count++;return {ok:true,json:async()=>data};}, console};
     vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), context);
     await new Promise(resolve=>setImmediate(resolve));
