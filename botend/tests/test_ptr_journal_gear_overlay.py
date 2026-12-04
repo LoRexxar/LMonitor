@@ -63,8 +63,13 @@ class PtrJournalGearOverlayTests(TestCase):
         previous.save(update_fields=['manifest'])
         item = WowItemSnapshot.objects.get(gear_variants__season=self.season)
         before = item.name_zh
+        item.icon, item.source = '8593518', 'wago-db2'
+        item.save(update_fields=['icon', 'source'])
+        source_icon = 'https://wow.zamimg.com/images/wow/icons/medium/8593518.jpg'
+        published_icon = 'https://oss.wowdaily.cn/wow_icons_oss/medium/8593518.jpg'
+        receipts = {}
         drop = {'id': 1, 'item_id': item.item_id, 'name': '测试服掉落', 'quality': 4, 'slot': 1,
-                'class_id': 4, 'subclass_id': 4, 'icon': 0, 'description': '', 'faction': 'both',
+                'class_id': 4, 'subclass_id': 4, 'icon': 900002, 'description': '', 'faction': 'both',
                 'condition_id': 0, 'display_season_id': 0, 'difficulty_ids': [14],
                 'url': f'https://www.wowhead.com/ptr-2/item={item.item_id}'}
         rows = [{
@@ -76,16 +81,20 @@ class PtrJournalGearOverlayTests(TestCase):
         catalog = {'art_ids': [], 'tiers': [PTR_TIER], 'difficulties': [{'id': 14, 'name': 'PTR', 'context': 9}]}
         report = {'encounters_without_sections': [4000], 'encounters_without_loot': [4000]}
         variants = {item.item_id: {'variant_key': 'ptr2-tooltip:380', 'variant_type': 'drop_equipment',
-                                  'item_level': 380, 'stats_json': {'strength': 111},
-                                  'metadata': {'ptr_item': {'name_zh': '测试服同 ID 装备', 'icon': 'inv_sample'}}}}
+                                  'item_level': 380, 'stats_json': {'intellect': 111}, 'compatible_slots': ['head'],
+                                  'metadata': {'variant_scope': 'ptr-2-default',
+                                               'tooltip_evidence': {'sha256': 'a' * 64, 'url':
+                                                   f'https://nether.wowhead.com/ptr-2/tooltip/item/{item.item_id}?locale=enus'},
+                                               'ptr_item': {'name_zh': '测试服同 ID 装备', 'icon': '8593518',
+                                                            'source': 'wowhead_ptr_2', 'slot_key': 'head', 'inventory_type': 1}}}}
         with TemporaryDirectory() as directory, patch('botend.services.download_checkpoint.fsync_directory'), \
+                patch('botend.services.site_image_assets._published', return_value=receipts), \
+                patch('botend.services.published_wow_icons._index', return_value={}), \
                 patch('botend.services.ptr_12_2_preview._source_build') as discover, \
                 patch('botend.services.ptr_12_2_preview.collect_journal', return_value=(rows, catalog, report, {}, {})), \
                 patch('botend.services.ptr_12_2_preview.collect_gear', return_value=(variants, {}, set())) as collect:
             candidate = sync_ptr_12_2_preview(build, directory)
-            self.assertEqual(candidate['image_plan']['gear_icons'], [
-                'https://wow.zamimg.com/images/wow/icons/medium/inv_sample.jpg',
-            ])
+            self.assertEqual(candidate['image_plan']['gear_icons'], [source_icon])
             self.assertFalse(SeasonMeta.objects.filter(season_key=PTR_SEASON).exists())
             options = dict(apply=True, candidate=candidate['candidate'], confirm_sha256=candidate['sha256'])
             result = sync_ptr_12_2_preview(build, directory, **options)
@@ -108,9 +117,26 @@ class PtrJournalGearOverlayTests(TestCase):
             self.assertEqual(loot['details']['status'], 'unresolved')
             self.assertIsNone(loot['details']['item_level'])
             self.assertIn('PTR-2 默认变体为装等 380', loot['details']['note'])
-            tooltip = self.client.get(path + f'tooltip/item/{item.item_id}/').json()
+            tooltip_path = path + f'tooltip/item/{item.item_id}/'
+            tooltip = self.client.get(tooltip_path).json()
             self.assertEqual(tooltip['source'], '12.2 PTR')
             self.assertEqual(tooltip['url'], drop['url'])
+            self.assertEqual((loot['icon_url'], loot['icon'], tooltip['icon']), ('', 0, ''))
+            gear_url = '/portal/api/gear-builder/catalog/?class=Mage&spec=Frost&slot='
+            self.assertEqual(self.client.get(gear_url + 'head&branch=ptr').json()['items'][0]['icon_url'], '')
+
+            # 发布图标后，先前缓存的掉落列表也会读到新凭据。
+            receipts[source_icon] = published_icon
+            self.assertEqual(self.client.get(gear_url + 'head&branch=ptr').json()['items'][0]['icon_url'], published_icon)
+            self.assertEqual(self.client.get(gear_url + 'chest').json()['items'][0]['icon_url'], '')
+            loot = self.client.get(path + '?tab=loot').json()['loot'][0]
+            self.assertEqual((loot['icon_url'], loot['details']['icon']), (published_icon, published_icon))
+            self.assertEqual(self.client.get(tooltip_path).json()['icon'], published_icon)
+
+            ptr_variant = WowItemVariantSnapshot.objects.get(season=season)
+            ptr_variant.metadata['tooltip_evidence']['url'] = 'https://nether.wowhead.com/ptr-2/tooltip/item/1?locale=enus'
+            ptr_variant.save(update_fields=['metadata'])
+            self.assertEqual(self.client.get(gear_url + 'head&branch=ptr').json()['items'][0]['icon_url'], '')
             item.refresh_from_db()
             self.assertEqual(item.name_zh, before)
             collect.return_value = ({}, {item.item_id: 'PTR-2 缺少原有变体'}, set())

@@ -12,6 +12,7 @@ from botend.services.journal_loot import class_matches, equipment_type, speciali
 from botend.services.content_image_display import display_image_url
 from botend.services.journal_tooltip import cached_tooltip
 from botend.services.wow_item_display import load_item_display_metadata
+from botend.services.wow_item_icon_asset import ptr2_tooltip_icon_source
 from botend.services.season_keys import canonical_season_key
 from botend.services.gear_builder import active_season
 from botend.services import journal_snapshot as journal_files
@@ -136,11 +137,19 @@ def detail_data(request, instance_id, *, for_html=False):
                                       journal_version=data['loot_versions'][str(difficulty)])
     result.update({key: projection.get(key, []) for key in ('slots', 'item_types')})
     result['loot_snapshot'] = projection['snapshot']
-    drops = projection.get('loot', [])
     result['loot_total'] = projection.get('loot_total', 0)
-    drops = [{**row, 'icon_url': display_image_url(row.get('icon_url')),
-              'details': _present_tooltip(row.get('details') or {}, source),
-              'visible': loot_matches(row, result)} for row in drops]
+    drops = []
+    ptr_preview = _is_ptr_preview(source)
+    for row in projection.get('loot', []):
+        details = row.get('details') or {}
+        if ptr_preview:
+            icon_url = _ptr_drop_icon(row)
+            details = {**details, 'icon': icon_url}
+            row = {**row, 'icon': 0}
+        else:
+            icon_url = display_image_url(row.get('icon_url'))
+        drops.append({**row, 'icon_url': icon_url, 'details': _present_tooltip(details, source),
+                      'visible': loot_matches(row, result)})
     filtered = [row for row in drops if row['visible']]
     result['loot_catalog'] = drops
     result['loot_filter_data'] = {
@@ -174,9 +183,11 @@ def _is_ptr_preview(source):
     return source.get('key') == 'ptr' and source.get('build', '').startswith('12.2.')
 
 
-def _ptr_drop_details(item_id, row, source):
-    from botend.templatetags.wow_tags import wow_icon_oss_url
+def _ptr_drop_icon(row):
+    return display_image_url(ptr2_tooltip_icon_source((row.get('ptr_default') or {}).get('icon')))
 
+
+def _ptr_drop_details(item_id, row, source):
     default = row.get('ptr_default') or {}
     cosmetic = row.get('ptr_cosmetic')
     gear = row.get('class_id') in (2, 4) and not cosmetic
@@ -189,7 +200,7 @@ def _ptr_drop_details(item_id, row, source):
         note += f' PTR-2 默认变体为装等 {default["item_level"]}。'
     return {'name': row['name'], 'quality': row.get('quality'), 'source': source['label'],
             'url': f'https://www.wowhead.com/ptr-2/item={item_id}',
-            'icon': wow_icon_oss_url(default.get('icon'), 'medium') if default.get('icon') else '',
+            'icon': _ptr_drop_icon(row),
             'status': 'unresolved' if gear else 'not_equipment',
             'complete': False, 'item_level': None, 'stats': [], 'effects': [],
             'lines': [row['description']] if row.get('description') else [],

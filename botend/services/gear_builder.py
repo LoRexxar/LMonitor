@@ -34,6 +34,7 @@ from botend.services.simc_player_config import (
     simc_spec_slug,
 )
 from botend.services.wow_item_display import item_display_metadata
+from botend.services.wow_item_icon_asset import ptr2_variant_icon_source
 from botend.services.gear_builder_branch import PTR_BATCH_PREFIX, builder_branch, builder_season, builder_variants
 from botend.services.gear_builder_tier_sources import tier_set_source_catalog, tier_set_sources
 from botend.services.gear_builder_venomstone import legacy_340_target, matches_legacy_340
@@ -447,10 +448,12 @@ def canonical_spec(class_name, spec_name):
 
 
 def _variant_item(variant):
-    if facts := (variant.metadata or {}).get('ptr_item'):
+    metadata = variant.metadata or {}
+    if facts := metadata.get('ptr_item'):
         item = copy(variant.item)
         for field, value in facts.items():
             setattr(item, field, value)
+        item.icon = ptr2_variant_icon_source(variant.item.item_id, metadata) if variant.data_branch == 'ptr' else ''
         item.metadata = {}
         item.effects = {}
         item.variant_text_templates = {}

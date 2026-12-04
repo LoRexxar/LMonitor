@@ -26,6 +26,25 @@ def _sha256(value):
     return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) is not None
 
 
+def ptr2_tooltip_icon_source(icon):
+    """把已绑定的 PTR-2 提示图标映射到发布清单使用的原图地址。"""
+    from botend.services.site_image_assets import source_url
+
+    if _valid_stem(icon):
+        return source_url(f'https://wow.zamimg.com/images/wow/icons/medium/{icon}.jpg') or ''
+    return ''
+
+
+def ptr2_variant_icon_source(item_id, metadata):
+    facts = metadata.get('ptr_item') or {}
+    evidence = metadata.get('tooltip_evidence') or {}
+    if (facts.get('source') == 'wowhead_ptr_2' and metadata.get('variant_scope') == 'ptr-2-default'
+            and evidence.get('url') == f'https://nether.wowhead.com/ptr-2/tooltip/item/{item_id}?locale=enus'
+            and _sha256(evidence.get('sha256'))):
+        return ptr2_tooltip_icon_source(facts.get('icon'))
+    return ''
+
+
 def _source_image_size(item_id, icon, provenance):
     """Require exact item request and exact asset URL, not truthy provenance."""
     if (type(item_id) is not int or item_id <= 0 or not _valid_stem(icon)
