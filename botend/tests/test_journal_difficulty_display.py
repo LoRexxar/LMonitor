@@ -213,6 +213,19 @@ class JournalDifficultyDisplayTests(TestCase):
         shown = json.loads(response.content)
         self.assertEqual((shown['item_level'], shown['quality']), (260, 4))
 
+    def test_effect_column_contains_only_effect_lines(self):
+        from bs4 import BeautifulSoup
+        from django.template.loader import render_to_string
+        rows = [dict(item_id=n, description='背景文字', details=dict(status=status, effects=effects,
+                    note='90级角色的初始掉落；非升级途中装等。'))
+                for n, (status, effects) in enumerate([('complete', []), ('partial', ['装备：测试效果。']),
+                                                       ('scaling', []), ('not_equipment', []), ('', [])], 1)]
+        rows[2]['details']['default_reference'] = {'lines': ['参考装等 38']}
+        context = {'tab': 'loot', 'loot_catalog': rows, 'instance': {'id': 1}, 'source': {'build': 'test'}}
+        html = render_to_string('portal/adventure_journal_detail.html', context)
+        cells = BeautifulSoup(html, 'html.parser').select('[data-item-effects]')
+        self.assertEqual([cell.get_text(strip=True) for cell in cells], ['', '装备：测试效果。', '', '', ''])
+
     def test_lazy_javascript_applies_quality_and_stops_on_unresolved(self):
         import subprocess
         from pathlib import Path
@@ -245,6 +258,8 @@ class Node {
     vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), context);
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(count,1);
+    assert.equal(effects.textContent,'');
+    assert.deepEqual(effects.children.map(line=>line.textContent),data.effects || []);
     const quality = data.quality === null ? 'unknown' : String(data.quality);
     assert(title.classList.has(`quality-${quality}`));
     assert(symbol.classList.has(`quality-${quality}`));

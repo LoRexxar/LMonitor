@@ -166,30 +166,23 @@
             icon.addEventListener('error', () => { icon.hidden = true; });
             row.querySelector('.journal-loot-symbol').append(icon);
           }
+          effects.replaceChildren(...(data.effects || []).map(text => {
+            const line = document.createElement('p');
+            line.textContent = text;
+            return line;
+          }));
+          emphasizeValues(effects);
           if (!data.complete) {
             if (data.status === 'not_equipment') {
               stats.textContent = '非装备掉落';
-              effects.textContent = '无装备属性或特效，可点击名称查看基础资料。';
             } else if (data.status === 'scaling' || data.status === 'unconfirmed') {
               stats.textContent = data.lines[0];
-              effects.textContent = '此难度特效未确认';
             } else if (data.status === 'partial') {
               stats.textContent = '此难度装等与属性待确认';
-              effects.replaceChildren(...(data.effects || []).map(text => {
-                const line = document.createElement('div');
-                line.textContent = text;
-                return line;
-              }));
-                const note = document.createElement('small');
-                note.textContent = '此难度适用性及具体数值待确认';
-                effects.append(note);
-              emphasizeValues(effects);
             } else if (data.status === 'unresolved') {
               stats.textContent = '此难度装等与属性未知';
-              effects.textContent = data.note || '尚无经过验证的此难度装备变体。';
             } else if (data.status === 'basic') {
               stats.textContent = '基础资料已同步';
-              effects.textContent = '无可展示的装备数值，可点击名称查看基础资料。';
             } else {
               throw new Error('补充资料暂不可用');
             }
@@ -197,7 +190,6 @@
             continue;
           }
           stats.replaceChildren();
-          effects.replaceChildren();
           const append = (parent, tag, text) => {
             const element = document.createElement(tag);
             element.textContent = text;
@@ -205,13 +197,11 @@
           };
           if (data.item_level) append(stats, 'strong', `装等 ${data.item_level}${data.reward_scope === 'initial:max-level-90' ? '（90级）' : ''}`);
           (data.stats?.length ? data.stats : ['无基础属性']).forEach(text => append(stats, 'span', text));
-          (data.effects || []).forEach(text => append(effects, 'p', text));
-          emphasizeValues(effects);
           row.dataset.detailsLoaded = 'true';
         } catch (_) {
           row.dataset.detailsLoaded = 'error';
           stats.textContent = '属性暂不可用';
-          effects.textContent = '特效资料暂不可用，可点击装备名称重试。';
+          effects.replaceChildren();
           row.querySelector('.journal-loot-link').dataset.wowItemTooltip = '属性详情暂时不可用，可点击装备名称重试。';
         }
       }
