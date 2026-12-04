@@ -15,6 +15,7 @@ from django.db.models import F
 from django.utils import timezone
 
 from botend.models import GearBuilderShareLink, GearBuilderUserLoadout
+from botend.services.gear_builder_branch import PTR_BATCH_PREFIX, builder_branch
 
 
 MAX_ENCODED_STATE_LENGTH = 16000
@@ -92,7 +93,11 @@ def _loadout_payload(row, include_code=False):
 
 
 def list_user_loadouts(user):
-    return [_loadout_payload(row) for row in GearBuilderUserLoadout.objects.filter(user=user)[:MAX_USER_LOADOUTS]]
+    return [_loadout_payload(row) for row in _user_loadouts(user)[:MAX_USER_LOADOUTS]]
+
+
+def _user_loadouts(user):
+    return GearBuilderUserLoadout.objects.filter(user=user, data_branch=builder_branch())
 
 
 def save_user_loadout(user, *, name, code, loadout_id=None):
@@ -100,7 +105,7 @@ def save_user_loadout(user, *, name, code, loadout_id=None):
     if not name:
         raise GearBuilderStorageError('请输入线上配装名称')
     code, _, metadata = _decode_state(code)
-    queryset = GearBuilderUserLoadout.objects.filter(user=user)
+    queryset = _user_loadouts(user)
     row = None
     if loadout_id:
         try:
@@ -113,7 +118,7 @@ def save_user_loadout(user, *, name, code, loadout_id=None):
         ).first()
     if row is None and queryset.count() >= MAX_USER_LOADOUTS:
         raise GearBuilderStorageError(f'每个账号最多保存 {MAX_USER_LOADOUTS} 套线上配装')
-    row = row or GearBuilderUserLoadout(user=user)
+    row = row or GearBuilderUserLoadout(user=user, data_branch=builder_branch())
     row.name = name
     row.encoded_state = code
     row.state_hash = metadata['state_hash']
@@ -130,14 +135,14 @@ def save_user_loadout(user, *, name, code, loadout_id=None):
 
 def get_user_loadout(user, loadout_id):
     try:
-        row = GearBuilderUserLoadout.objects.get(user=user, id=int(loadout_id))
+        row = _user_loadouts(user).get(id=int(loadout_id))
     except (TypeError, ValueError, GearBuilderUserLoadout.DoesNotExist):
         raise GearBuilderStorageError('线上配装不存在或无权访问')
     return _loadout_payload(row, include_code=True)
 
 
 def delete_user_loadout(user, loadout_id):
-    deleted, _ = GearBuilderUserLoadout.objects.filter(user=user, id=loadout_id).delete()
+    deleted, _ = _user_loadouts(user).filter(id=loadout_id).delete()
     if not deleted:
         raise GearBuilderStorageError('线上配装不存在或无权删除')
 
@@ -181,6 +186,8 @@ def resolve_short_link(token):
         row = GearBuilderShareLink.objects.get(token=token, is_active=True)
     except GearBuilderShareLink.DoesNotExist:
         raise GearBuilderStorageError('短链接不存在或已失效')
+    if row.batch_key.startswith(PTR_BATCH_PREFIX) != (builder_branch() == 'ptr'):
+        raise GearBuilderStorageError('短链接与当前配装器分支不一致')
     now = timezone.now()
     GearBuilderShareLink.objects.filter(id=row.id).update(
         access_count=F('access_count') + 1,

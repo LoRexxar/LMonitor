@@ -826,6 +826,14 @@ class PortalNavigationAPIView(View):
                 'icon_key': group.icon_key or 'globe',
             })
             items.extend(group_items)
+        ptr_url = '/portal/gear-builder/ptr/'
+        if not any(_normalize_url(item.url) == ptr_url for group in groups for item in group.items.all()):
+            for pos, item in enumerate(items):
+                if item['url'] == '/portal/gear-builder/':
+                    items.insert(pos + 1, {**item, 'url': ptr_url, 'name': '12.2 PTR 配装器',
+                                           'desc': '搭配已核验的 12.2 PTR 装备与属性',
+                                           'badge': '', 'badge_tone': 'default'})
+                    break
         return JsonResponse({
             'status': 'success',
             'data': {'items': items, 'categories': categories},

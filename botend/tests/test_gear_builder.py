@@ -23,6 +23,8 @@ from botend.models import (
     SimcSecondaryStatRule,
     WowItemSnapshot,
     WowItemVariantSnapshot,
+    WowTalentVersion,
+    WowDataUpdateState,
 )
 from botend.management.commands.sync_gear_builder_catalog import Command as SyncGearBuilderCatalogCommand
 from botend.services.gear_builder import (
@@ -416,15 +418,14 @@ class GearBuilderApiTests(GearBuilderTestDataMixin, TestCase):
         journal_variant.refresh_from_db()
         journal_only_variant.refresh_from_db()
 
-    def test_catalog_journal_variants_do_not_poison_branch_inference(self):
-        """新增 retail 手册变体不能顶掉原本唯一的 PTR 目录分支。"""
+    def test_retail_catalog_excludes_legacy_ptr_and_journal_display_variants(self):
         item = WowItemSnapshot.objects.create(
             item_id=10022, name='PTR Only Helm', name_zh='PTR专属头盔',
             catalog_type='equipment', slot_key='head', item_class_id=4,
             item_subclass_id=4, inventory_type=1, armor_type='板甲',
             eligible_specs=['Warrior:Fury'],
         )
-        ptr_variant = WowItemVariantSnapshot.objects.create(
+        WowItemVariantSnapshot.objects.create(
             item=item, season=self.season, batch_key='test-batch',
             game_build='12.1.0.99999', variant_key='ptr-hero-1',
             variant_type=WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT,
@@ -454,9 +455,73 @@ class GearBuilderApiTests(GearBuilderTestDataMixin, TestCase):
         rows = self.client.get('/portal/api/gear-builder/catalog/', {
             'class': 'Warrior', 'spec': 'Fury', 'slot': 'head',
         }).json()['items']
-        row = next(row for row in rows if row['item_id'] == 10022)
-        self.assertEqual([variant['id'] for variant in row['variants']], [ptr_variant.pk])
-        self.assertEqual(row['variants'][0]['item_level'], 705)
+        self.assertNotIn(10022, {row['item_id'] for row in rows})
+
+    def test_ptr_catalog_share_and_saved_loadouts_are_branch_scoped(self):
+        from botend.services.gear_builder_branch import PTR_BATCH_PREFIX, PTR_SEASON
+
+        build = '12.2.0.71269'
+        batch = PTR_BATCH_PREFIX + build + ':123456789abc'
+        ptr_season = SeasonMeta.objects.create(
+            season_key=PTR_SEASON, season_name='12.2 PTR', is_active=False, mplus_zone_id=0, raid_zone_id=0,
+            game_build=build, gear_batch_key=batch, gear_sync_status='ready', gear_sync_report={'preview_digest': 'proof'},
+        )
+        active = WowDataUpdateState.objects.create(branch='ptr', published_build=build)
+        WowTalentVersion.objects.create(key='ptr-12-2-test', branch='ptr', is_active=True, current_build=build)
+        facts = {
+            'name': 'PTR Helm', 'name_zh': '测试版头盔', 'description_zh': '只显示 PTR 说明',
+            'description': '', 'icon': '', 'quality': 4, 'inventory_type': 1, 'item_class_id': 4,
+            'item_subclass_id': 4, 'slot_key': 'head', 'allowable_class_mask': 0, 'eligible_specs': [],
+            'catalog_type': 'equipment', 'armor_type': '板甲', 'weapon_type': '', 'unique_group': '',
+            'simc_token': '', 'enchantment_id': 0,
+        }
+        for source_build, key, strength in ((build, 'verified', 222), ('12.1.7.71138', 'old', 99)):
+            WowItemVariantSnapshot.objects.create(
+                item=self.helm, season=ptr_season, data_branch='ptr', batch_key=batch, game_build=source_build,
+                variant_key=key, variant_type='drop_equipment', item_level=380, compatible_slots=['head'],
+                stats_json={'strength': strength}, metadata={'ptr_item': facts},
+                source_json=[{'type': 'dungeon', 'type_zh': '地下城', 'instance': '斯雷加坚守之地'}],
+            )
+        self.assertContains(self.client.get('/portal/gear-builder/ptr/'), '12.2 PTR 职业配装器')
+        root = '/portal/api/gear-builder/'
+        snapshot = self.client.get(root + 'catalog/?branch=ptr&snapshot=1&slot=head').json()
+        ptr_rows = snapshot['items']
+        self.assertEqual([(row['name'], [v['key'] for v in row['variants']]) for row in ptr_rows],
+                         [('测试版头盔', ['verified'])])
+        self.assertEqual(ptr_rows[0]['variants'][0]['stats']['strength'], 222)
+        self.assertEqual(snapshot['source_groups'], {'dungeon': ['dungeon'], 'raid': ['raid']})
+        self.assertEqual(ptr_rows[0]['variants'][0]['sources'][0]['type_zh'], '地下城')
+        self.assertTrue(self.client.get(root + 'catalog/?branch=ptr&slot=head&source=dungeon').json()['items'])
+        self.assertFalse(self.client.get(root + 'catalog/?branch=ptr&slot=head&exclude_sources=dungeon').json()['items'])
+        retail = self.client.get(root + 'catalog/?slot=head').json()['items']
+        self.assertIn('裂隙头盔', [row['name'] for row in retail])
+        self.assertNotIn('测试版头盔', [row['name'] for row in retail])
+        self.assertFalse(self.client.get(root + 'enhancements/?branch=ptr&slot=head').json()['groups']['gems'])
+        active.published_build = '12.2.0.71300'
+        active.save(update_fields=['published_build'])
+        self.assertEqual(self.client.get(root + 'bootstrap/?branch=ptr').json()['catalog']['game_build'], build)
+
+        arguments = {'v': 4, 'c': 'Warrior', 's': 'Fury', 'b': batch,
+                     'e': [['head', self.helm.item_id, 'verified', [], 0, [], 0, 0]], 'strict': True}
+        share = self.client.post(root + 'resolve-share/?branch=ptr', arguments, content_type='application/json')
+        self.assertEqual(share.status_code, 200, share.content)
+        self.assertEqual(share.json()['equipment']['head']['variant']['data_branch'], 'ptr')
+        self.assertEqual(self.client.post(root + 'resolve-share/', arguments, content_type='application/json').status_code, 400)
+
+        self.client.force_login(get_user_model().objects.create_user(username='branch-loadouts'))
+        code = 'j' + base64.urlsafe_b64encode(json.dumps(arguments).encode()).decode().rstrip('=')
+        online = root + 'online-loadouts/'
+        self.assertEqual(self.client.post(online, {'name': '常用', 'code': self.encoded_share_code()},
+                                          content_type='application/json').status_code, 200)
+        self.assertEqual(self.client.post(online + '?branch=ptr', {'name': '常用', 'code': code},
+                                          content_type='application/json').status_code, 200)
+        self.assertEqual(len(self.client.get(online).json()['loadouts']), 1)
+        self.assertEqual(self.client.get(online + '?branch=ptr').json()['loadouts'][0]['batch_key'], batch)
+        short_root = root + 'short-links/'
+        token = self.client.post(short_root + '?branch=ptr', {'code': code},
+                                 content_type='application/json').json()['token']
+        self.assertEqual(self.client.get(f'{short_root}{token}/').status_code, 404)
+        self.assertEqual(self.client.get(f'{short_root}{token}/?branch=ptr').json()['code'], code)
 
     def test_catalog_quick_filters_exclude_sources_and_secondary_stats(self):
         mythic_plus = WowItemVariantSnapshot.objects.create(

@@ -16,8 +16,13 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 
 from botend.services.gear_builder import (
     GearBuilderError,
+    quick_source_filters,
     bootstrap_payload,
+    catalog_context,
     catalog_items,
+    catalog_snapshot_items,
+    enhancement_items,
+    enhancement_snapshot_payload,
     hydrate_shared_state,
     share_payload_arguments,
     import_simc_profile,
@@ -42,7 +47,8 @@ from botend.services.gear_builder_owned import (
 )
 from botend.services.gear_assistant import assistant_bootstrap
 from botend.services.gear_assistant_jobs import ActiveGearJob, enqueue, latest_job
-from botend.services.gear_catalog_projection import compact_equipment_payload
+from botend.services.gear_catalog_projection import compact_catalog_content, compact_equipment_payload
+from botend.services.gear_builder_branch import builder_scope, builder_branch, builder_season
 
 
 def _json_body(request):
@@ -61,9 +67,10 @@ def _error_response(exc, status=400):
 
 @method_decorator(ensure_csrf_cookie, name='dispatch')
 class PortalGearBuilderView(View):
-    def get(self, request, share_token=''):
+    def get(self, request, share_token='', ptr=False):
         return render(request, 'portal/gear_builder.html', {
             'initial_share_token': str(share_token or ''),
+            'gear_branch': 'ptr' if ptr else 'retail',
         })
 
 
@@ -75,15 +82,48 @@ class PortalGearAssistantView(LoginRequiredMixin, View):
         return render(request, 'portal/gear_assistant.html')
 
 
-class PortalGearBuilderBootstrapAPIView(View):
+class GearBuilderAPIView(View):
+    def dispatch(self, request, *args, **kwargs):
+        branch = request.GET.get('branch', 'retail')
+        if branch not in ('retail', 'ptr'):
+            return _error_response('未知配装器分支')
+        with builder_scope(branch):
+            return super().dispatch(request, *args, **kwargs)
+
+
+def _ptr_snapshot(request, *, kind):
+    from botend.services.gear_catalog_snapshot import coordinate
+
+    coords = coordinate(request.GET.get('class') or 'Warrior', request.GET.get('spec') or 'Fury',
+                        request.GET.get('slot') or 'head', kind)
+    arguments = {key: value for key, value in coords.items() if key != 'kind'}
+    season = builder_season()
+    catalog = catalog_context(season)
+    if kind == 'equipment':
+        data = compact_catalog_content({
+            'items': catalog_snapshot_items(**arguments, season=season),
+            'source_groups': {key: sorted(values) for key, values in quick_source_filters().items()},
+        })
+    elif request.GET.get('snapshot') == '1':
+        data = enhancement_snapshot_payload(**arguments, season=season)
+    else:
+        data = enhancement_items(**arguments, equipment_variant_id=request.GET.get('variant_id'))
+    return JsonResponse({'success': True, **data, 'catalog': catalog,
+                         'snapshot': {'state': 'ready', 'coordinate': coords,
+                                      'generation': catalog['batch_key'] or 'ptr-not-synced'}})
+
+
+class PortalGearBuilderBootstrapAPIView(GearBuilderAPIView):
     def get(self, request):
         return JsonResponse({'success': True, **bootstrap_payload()})
 
 
-class PortalGearBuilderCatalogAPIView(View):
+class PortalGearBuilderCatalogAPIView(GearBuilderAPIView):
     def get(self, request):
         try:
             if request.GET.get('snapshot') == '1':
+                if builder_branch() == 'ptr':
+                    return _ptr_snapshot(request, kind='equipment')
                 from botend.services.gear_catalog_snapshot import catalog_snapshot_response
                 return catalog_snapshot_response(request)
             payload = catalog_items(
@@ -102,16 +142,18 @@ class PortalGearBuilderCatalogAPIView(View):
         return JsonResponse({'success': True, **payload})
 
 
-class PortalGearBuilderEnhancementsAPIView(View):
+class PortalGearBuilderEnhancementsAPIView(GearBuilderAPIView):
     def get(self, request):
         try:
+            if builder_branch() == 'ptr':
+                return _ptr_snapshot(request, kind='enhancements')
             from botend.services.gear_catalog_snapshot import catalog_snapshot_response
             return catalog_snapshot_response(request, kind='enhancements')
         except GearBuilderError as exc:
             return _error_response(exc)
 
 
-class PortalGearBuilderCraftedResolveAPIView(View):
+class PortalGearBuilderCraftedResolveAPIView(GearBuilderAPIView):
     def post(self, request):
         try:
             body = _json_body(request)
@@ -127,7 +169,7 @@ class PortalGearBuilderCraftedResolveAPIView(View):
         return JsonResponse({'success': True, **payload})
 
 
-class PortalGearBuilderShareResolveAPIView(View):
+class PortalGearBuilderShareResolveAPIView(GearBuilderAPIView):
     def post(self, request):
         try:
             from botend.services.gear_builder_storage import MAX_DECODED_STATE_LENGTH
@@ -147,7 +189,7 @@ class PortalGearBuilderShareResolveAPIView(View):
         return JsonResponse({'success': True, **compact_equipment_payload(payload, snapshot_slots=snapshot_slots)})
 
 
-class PortalGearBuilderSimcImportAPIView(View):
+class PortalGearBuilderSimcImportAPIView(GearBuilderAPIView):
     def post(self, request):
         try:
             body = _json_body(request)
@@ -159,7 +201,7 @@ class PortalGearBuilderSimcImportAPIView(View):
         return JsonResponse({'success': True, **payload})
 
 
-class PortalGearBuilderOnlineLoadoutAPIView(View):
+class PortalGearBuilderOnlineLoadoutAPIView(GearBuilderAPIView):
     def _unauthorized(self):
         return _error_response('请登录后使用线上配装', status=401)
 
@@ -200,7 +242,7 @@ class PortalGearBuilderOnlineLoadoutAPIView(View):
         return JsonResponse({'success': True})
 
 
-class PortalGearBuilderShortLinkAPIView(View):
+class PortalGearBuilderShortLinkAPIView(GearBuilderAPIView):
     def post(self, request):
         if not request.user.is_authenticated:
             return _error_response('请登录后创建配装短链接', status=401)
@@ -212,7 +254,7 @@ class PortalGearBuilderShortLinkAPIView(View):
         return JsonResponse({'success': True, 'token': row.token})
 
 
-class PortalGearBuilderShortLinkDetailAPIView(View):
+class PortalGearBuilderShortLinkDetailAPIView(GearBuilderAPIView):
     def get(self, request, share_token):
         try:
             payload = resolve_short_link(share_token)
@@ -221,7 +263,7 @@ class PortalGearBuilderShortLinkDetailAPIView(View):
         return JsonResponse({'success': True, **payload})
 
 
-class PortalGearBuilderOwnedItemsAPIView(View):
+class PortalGearBuilderOwnedItemsAPIView(GearBuilderAPIView):
     def _unauthorized(self):
         return _error_response('请登录后管理备选装备', status=401)
 

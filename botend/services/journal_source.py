@@ -99,7 +99,7 @@ def project_spell_names(content):
 
 class WagoJournalSource:
     def __init__(self, build, directory, *, offline=False, refresh=False, progress=None, max_workers=6,
-                 branch='unspecified'):
+                 branch='unspecified', segmented=True):
         if not re.fullmatch(r'\d+\.\d+\.\d+\.\d+', build):
             raise ValueError('必须指定完整游戏版本号')
         self.build = build
@@ -107,6 +107,7 @@ class WagoJournalSource:
         self.directory = Path(directory) / build / 'zhCN'
         self.offline = offline
         self.refresh = refresh
+        self.segmented = segmented
         self.progress = progress or (lambda message: None)
         self.max_workers = max(1, min(6, int(max_workers)))
         self.manifest = {}
@@ -188,7 +189,7 @@ class WagoJournalSource:
         if table in ('Spell', 'SpellName'):
             with self._spell_lock:
                 return self._table_locked(table, locale, row_filter=row_filter, required_fields=required_fields)
-        if table not in ('ItemSparse', 'SpellEffect', 'SpellMisc'):
+        if not self.segmented or table not in ('ItemSparse', 'SpellEffect', 'SpellMisc'):
             return self._table_locked(table, locale, row_filter=row_filter, required_fields=required_fields)
         from .download_retention import download_lock
 
@@ -212,14 +213,24 @@ class WagoJournalSource:
             raise ValueError('Spell 来源在派生 SpellName 期间变化')
         return project_spell_names(content), source['rows'], digest
 
-    def _table_locked(self, table, locale='zhCN', *, row_filter=None, required_fields=()):
+    def _table_locked(self, table, locale='zhCN', *, row_filter=None, required_fields=(), lower_id=None, range_field='ID'):
         key = table if locale == 'zhCN' else f'{table}.{locale}'
+        identity = self.identity(table, locale)
+        params = {'build': self.build, 'locale': locale}
+        if lower_id is not None:
+            key += f'.gt-{lower_id}' if range_field == 'ID' else f'.{range_field}.gt-{lower_id}'
+            params[f'filter[{range_field}]'] = f'>{lower_id}'
+            identity['lower_id'] = lower_id
+            if range_field != 'ID':
+                identity['range_field'] = range_field
         path = self.directory / f'{key}.csv'
         url = f'https://wago.tools/db2/{table}/csv?build={self.build}&locale={locale}'
+        if lower_id is not None:
+            url += f'&filter%5B{range_field}%5D=%3E{lower_id}'
         metadata_path = path.with_suffix('.csv.manifest.json')
         saved = read_json(metadata_path) if not self.offline or table == 'SpellName' else None
         cached = path.read_bytes() if path.exists() else None
-        verified = (isinstance(saved, dict) and saved.get('identity') == self.identity(table, locale)
+        verified = (isinstance(saved, dict) and saved.get('identity') == identity
                     and cached is not None and saved.get('sha256') == hashlib.sha256(cached).hexdigest())
         if verified and table == 'SpellName' and saved.get('derived_from') == 'Spell':
             verified = (saved.get('url') == '' and saved.get('headers') == ['ID', 'Name_lang']
@@ -231,7 +242,7 @@ class WagoJournalSource:
         source_sha256 = ''
         reused_projection = False
         if not self.offline and (self.refresh or not verified):
-            if table in ('ItemSparse', 'SpellEffect', 'SpellMisc'):
+            if lower_id is None and self.segmented and table in ('ItemSparse', 'SpellEffect', 'SpellMisc'):
                 content = self.segmented_table(table, locale)
             else:
                 with http_session() as session:
@@ -258,6 +269,8 @@ class WagoJournalSource:
             if 'ID' not in row or None in row or None in row.values():
                 raise ValueError(f'{table} 返回空表或不完整 CSV，拒绝发布')
             row_id = row['ID']
+            if lower_id is not None and int(row[range_field]) <= lower_id:
+                raise ValueError(f'{table} 返回筛选范围外的 {range_field}')
             if row_id in seen_ids:
                 raise ValueError(f'{table} 包含重复记录')
             seen_ids.add(row_id)
@@ -267,23 +280,28 @@ class WagoJournalSource:
         if not total_rows:
             raise ValueError(f'{table} 返回空表或不完整 CSV，拒绝发布')
         # 联机下载额外比较页面声明总数，阻止截断但语法仍合法的 CSV。
-        if derived_rows is not None:
+        reused_source = (not self.offline and not self.refresh and verified and saved.get('url') == url
+                         and (lower_id is not None or not self.segmented))
+        if reused_source:
+            if total_rows != saved.get('rows'):
+                raise ValueError(f'{table} 缓存条数与清单不符')
+        elif derived_rows is not None:
             if total_rows != derived_rows:
                 raise ValueError('SpellName 的派生条数与 Spell 不一致')
         elif not self.offline:
             with http_session() as session:
                 response = session.get(f'https://wago.tools/db2/{table}',
-                                       params={'build': self.build, 'locale': locale}, timeout=(10, 90))
+                                       params=params, timeout=(10, 90))
                 response.raise_for_status()
                 props = inertia(response.text)
             if props.get('currentVersion') != self.build or int(props['data']['total']) != total_rows:
                 raise ValueError(f'{table} 的版本或完整条数校验不通过')
         metadata = {'rows': total_rows, 'sha256': hashlib.sha256(content).hexdigest(),
                     'url': '' if derived_rows is not None else url,
-                    'identity': self.identity(table, locale), 'headers': reader.fieldnames}
+                    'identity': identity, 'headers': reader.fieldnames}
         if derived_rows is not None:
             metadata.update(derived_from='Spell', source_sha256=source_sha256)
-        if not self.offline and not reused_projection:
+        if not self.offline and not (reused_projection or reused_source):
             atomic_bytes(path, content)
             try:
                 atomic_json(metadata_path, metadata)
@@ -305,6 +323,19 @@ class WagoJournalSource:
         suffix = f'（选中 {len(rows)} 条）' if row_filter is not None else ''
         self.progress(f'{table}：{total_rows} 条{suffix}')
         return rows
+
+    def select_tail(self, table, values, *, locale, field='ID', required_fields=()):
+        """核对 Wago 高位区间后，仅保留实际引用的行。"""
+        if (table, field) not in {('Item', 'ID'), ('ItemSparse', 'ID'), ('Spell', 'ID'),
+                                  *((name, 'SpellID') for name in ('SpellEffect', 'SpellMisc',
+                                    'SpellAuraOptions', 'SpellTargetRestrictions'))}:
+            raise ValueError('不支持该预览区间字段')
+        ids = {int(value) for value in values}
+        if not ids:
+            return []
+        lower_id = min(ids) - 1
+        return self._table_locked(table, locale, row_filter=lambda row: int(row[field]) in ids,
+                                  required_fields=(field, *required_fields), lower_id=lower_id, range_field=field)
 
     def select(self, table, values, *, field='ID', locale=None):
         """完整校验来源表，但只保留业务引用的行，避免大表常驻内存。"""

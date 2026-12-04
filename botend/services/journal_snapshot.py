@@ -166,6 +166,7 @@ def refresh_journal_snapshot(*, poll=False):
                 bosses = list(instance.encounters.all())
                 menus = []
                 references = {str(d): {} for d in instance.payload['difficulty_ids']}
+                ptr_drops = {}
                 for boss in bosses:
                     payload = boss.payload
                     skill_files = {}
@@ -176,6 +177,12 @@ def refresh_journal_snapshot(*, poll=False):
                                                              **project_difficulty(payload, difficulty)})
                         for drop in payload['loot']:
                             if difficulty in drop['difficulty_ids']:
+                                if source.get('key') == 'ptr' and source.get('build', '').startswith('12.2.'):
+                                    ptr_drops[str(drop['item_id'])] = {
+                                        key: drop.get(key) for key in (
+                                            'name', 'quality', 'class_id', 'description', 'ptr_default', 'ptr_cosmetic',
+                                        )
+                                    }
                                 owners = references[str(difficulty)].setdefault(str(drop['item_id']), [])
                                 owner = {'id': boss.journal_id, 'name': boss.name}
                                 if owner not in owners:
@@ -189,7 +196,8 @@ def refresh_journal_snapshot(*, poll=False):
                        'boss_count_label': str(max(counts)) if min(counts) == max(counts) else f'{min(counts)}–{max(counts)}',
                        'url': f'/portal/adventure-journal/{instance.journal_id}/', '_boss_names': [boss.name for boss in bosses]}
                 catalog.append(row)
-                files[str(instance.journal_id)] = _save({'coordinate': identity, 'instance': projected, 'bosses': menus,
+                detail = {**projected, 'ptr_drops': ptr_drops} if ptr_drops else projected
+                files[str(instance.journal_id)] = _save({'coordinate': identity, 'instance': detail, 'bosses': menus,
                                                        'references': references,
                                                        'loot_versions': {str(d): loot_version(bosses, d)
                                                                          for d in instance.payload['difficulty_ids']}})

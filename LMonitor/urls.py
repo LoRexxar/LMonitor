@@ -231,6 +231,7 @@ urlpatterns = [
     path('portal/article/<int:article_id>/', PortalArticleView.as_view(), name='portal_article'),
     path('portal/talents/', PortalTalentSimulatorView.as_view(), name='portal_talent_simulator'),
     path('portal/gear-builder/', PortalGearBuilderView.as_view(), name='portal_gear_builder'),
+    path('portal/gear-builder/ptr/', PortalGearBuilderView.as_view(), {'ptr': True}, name='portal_gear_builder_ptr'),
     path('portal/gear-assistant/', PortalGearAssistantView.as_view(), name='portal_gear_assistant'),
     path('g/<slug:share_token>/', PortalGearBuilderView.as_view(), name='portal_gear_builder_short_link'),
     path('portal/mythic-planner/', PortalMythicPlannerView.as_view(), name='portal_mythic_planner'),

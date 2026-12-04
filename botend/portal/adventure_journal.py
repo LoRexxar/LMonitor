@@ -46,6 +46,8 @@ def instance_source(release, instance_id, *, season=_UNSET):
                     'data_branch': 'ptr' if overlay else 'retail'}
     if overlay:
         build = str(overlay.get('source_build') or '')
+        if build.startswith('12.2.'):
+            return {'key': 'ptr', 'label': '12.2 PTR', 'build': build, 'data_branch': 'ptr'}
         return {'key': 'ptr', 'label': f'PTR {_version_label(build)}', 'build': build}
     build = str(manifest.get('retail_build') or release.build.split('+ptr-', 1)[0])
     return {'key': 'retail', 'label': f'正式服 {_version_label(build)}', 'build': build}
@@ -70,7 +72,8 @@ def catalog_data(request):
         catalog = journal_files.read_catalog(index)
     except journal_files.JournalSnapshotUnavailable:
         return {**result, 'snapshot': {'state': 'building'}}
-    result.update(release=journal_files.release_summary(index), tiers=catalog['tiers'], season_label=catalog['season_label'])
+    result.update(release=journal_files.release_summary(index), tiers=catalog['tiers'], season_label=catalog['season_label'],
+                  has_ptr_preview=any(_is_ptr_preview(entry.get('source', {})) for entry in catalog['instances']))
     if 'tier' not in request.GET:
         tier = next((row['id'] for row in result['tiers'] if row['order'] == 9000), 0)
         result['tier'] = tier
@@ -167,15 +170,42 @@ def difficulty_item_context(difficulties, difficulty):
     return rows[0]['context']
 
 
+def _is_ptr_preview(source):
+    return source.get('key') == 'ptr' and source.get('build', '').startswith('12.2.')
+
+
+def _ptr_drop_details(item_id, row, source):
+    from botend.templatetags.wow_tags import wow_icon_oss_url
+
+    default = row.get('ptr_default') or {}
+    cosmetic = row.get('ptr_cosmetic')
+    gear = row.get('class_id') in (2, 4) and not cosmetic
+    note = '12.2 PTR 手册掉落。'
+    if gear:
+        note += '此难度的装等和属性尚未核实。'
+    elif cosmetic:
+        note += '此物品用于外观收藏。'
+    if default:
+        note += f' PTR-2 默认变体为装等 {default["item_level"]}。'
+    return {'name': row['name'], 'quality': row.get('quality'), 'source': source['label'],
+            'url': f'https://www.wowhead.com/ptr-2/item={item_id}',
+            'icon': wow_icon_oss_url(default.get('icon'), 'medium') if default.get('icon') else '',
+            'status': 'unresolved' if gear else 'not_equipment',
+            'complete': False, 'item_level': None, 'stats': [], 'effects': [],
+            'lines': [row['description']] if row.get('description') else [],
+            'note': note}
+
+
 def build_loot_projection(release, instance_id, bosses, difficulty, source):
     """后台构建完整副本掉落，保留旧的资格、分支和数值展示规则。"""
     item_context = difficulty_item_context((release.manifest or {}).get('catalog', {}).get('difficulties', []), difficulty)
+    ptr_preview = _is_ptr_preview(source)
     by_item = {}
     for owner in bosses:
         for drop in owner.payload['loot']:
             if difficulty not in drop['difficulty_ids']:
                 continue
-            type_id, type_name = equipment_type(drop)
+            type_id, type_name = ('item:cosmetic', '外观') if ptr_preview and drop.get('ptr_cosmetic') else equipment_type(drop)
             row = by_item.setdefault(drop['item_id'], {**drop, 'item_type': type_id, 'type_name': type_name, 'sources': []})
             if owner.journal_id not in {s['id'] for s in row['sources']}:
                 row['sources'].append({'id': owner.journal_id, 'name': owner.name})
@@ -184,16 +214,16 @@ def build_loot_projection(release, instance_id, bosses, difficulty, source):
     drops = enrich_loot_specializations(list(by_item.values()), source['key'], fallback_branch=(
         'ptr' if str(instance_id) in (release.manifest or {}).get('ptr_overlays', {}) else 'retail'))
     # 基础身份独立于 tooltip 完整度；只投影副本掉落，不改发布快照。
-    display_metadata = load_item_display_metadata(by_item)
+    display_metadata = {} if ptr_preview else load_item_display_metadata(by_item)
     filtered = []
     seen = set()
     for row in drops:
         row['search_names'] = [row['name']]
-        display = display_metadata[row['item_id']]
-        row['name_localized'] = bool(display['name_zh']) or bool(row.get('name_localized'))
-        if display['name_zh']:
+        display = display_metadata.get(row['item_id'], {})
+        row['name_localized'] = bool(display.get('name_zh')) or bool(row.get('name_localized'))
+        if display.get('name_zh'):
             row['name'] = display['name_zh']
-        row['icon_url'] = display['icon_url']
+        row['icon_url'] = display.get('icon_url', '')
         row['search_names'].append(row['name'])
         row['filter_classes'] = [cid for cid, _ in CLASSES if class_matches(row, cid)]
         row['filter_specs'] = [spec['id'] for cid, _ in CLASSES for spec in specialization_options(cid)
@@ -202,6 +232,10 @@ def build_loot_projection(release, instance_id, bosses, difficulty, source):
         if identity in seen:
             continue
         seen.add(identity)
+        if ptr_preview:
+            details = _ptr_drop_details(row['item_id'], row, source)
+            filtered.append({**row, 'icon_url': details['icon'], 'details': details})
+            continue
         details = _present_tooltip(cached_tooltip(
             'item', row['item_id'], difficulty, source['build'],
             use_current_catalog=source['key'] == 'current',
@@ -308,6 +342,11 @@ class PortalAdventureJournalTooltipView(View):
                 raise Http404('此副本当前难度未引用该物品')
         except journal_files.JournalSnapshotUnavailable:
             return JsonResponse({'message': '手册详情暂不可用，请稍后重试。'}, status=503)
+        if _is_ptr_preview(source):
+            drop = data['instance'].get('ptr_drops', {}).get(str(entry_id))
+            if drop is None:
+                raise Http404('PTR 物品来源未核对')
+            return JsonResponse(_ptr_drop_details(entry_id, drop, source))
         from botend.services.journal_tooltip import tooltip
         try:
             return JsonResponse(_present_tooltip(tooltip(

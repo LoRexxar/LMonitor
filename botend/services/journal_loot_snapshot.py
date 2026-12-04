@@ -46,30 +46,34 @@ def _expected_scope(bosses, difficulty, source):
     Only the worker queries the central catalog; readers verify this frozen proof
     without ORM or network work. Compiler already applies flags/difficulty masks.
     """
-    from botend.portal.adventure_journal import CLASSES
+    from botend.portal.adventure_journal import CLASSES, _is_ptr_preview
     from botend.services.journal_loot import (
         equipment_type, enrich_loot_specializations, class_matches, specialization_options)
     from botend.services.wow_item_display import load_item_display_metadata
+    ptr_preview = _is_ptr_preview(source)
     rows = {}
     for boss in bosses:
         for drop in boss.payload['loot']:
             if difficulty not in drop['difficulty_ids']:
                 continue
+            cosmetic = ptr_preview and drop.get('ptr_cosmetic')
             row = rows.setdefault(drop['item_id'], {**drop,
-                'item_type': equipment_type(drop)[0], 'sources': []})
+                'item_type': 'item:cosmetic' if cosmetic else equipment_type(drop)[0], 'sources': []})
             if boss.journal_id not in {owner['id'] for owner in row['sources']}:
                 row['sources'].append({'id': boss.journal_id})
             for field in ('condition_id', 'display_season_id'):
                 row[field] = row[field] or drop[field]
-    metadata = load_item_display_metadata(rows)
+    metadata = {} if ptr_preview else load_item_display_metadata(rows)
     fallback = source.get('data_branch') or ('ptr' if source['key'] == 'ptr' else 'retail')
     drops = enrich_loot_specializations(list(rows.values()), source['key'], fallback_branch=fallback)
     expected = []
     for row in drops:
-        central = metadata[row['item_id']].get('catalog_type')
+        central = metadata.get(row['item_id'], {}).get('catalog_type')
         # Slot alone must not turn mounts, consumables or miscellaneous loot into gear.
         gear = row.get('class_id') in (2, 4) or central == 'equipment'
-        if not gear and central not in ('misc', 'consumable', 'gem', 'enchant', 'recipe'):
+        if ptr_preview and row.get('ptr_cosmetic'):
+            gear = False
+        if not ptr_preview and not gear and central not in ('misc', 'consumable', 'gem', 'enchant', 'recipe'):
             raise ValueError(f"未知掉落物品类型：{row['item_id']}")
         row['filter_classes'] = [cid for cid, _ in CLASSES if class_matches(row, cid)]
         row['filter_specs'] = [spec['id'] for cid, _ in CLASSES for spec in specialization_options(cid)
@@ -91,6 +95,9 @@ def _has_properties(details):
 
 
 def _validate_coverage(payload, key, expected):
+    from botend.portal.adventure_journal import _is_ptr_preview
+
+    ptr_preview = _is_ptr_preview(key['source'])
     if not isinstance(expected, list) or any(type(row.get('equipment')) is not bool for row in expected):
         raise ValueError('掉落冻结范围无效')
     rows = payload.get('loot')
@@ -110,10 +117,16 @@ def _validate_coverage(payload, key, expected):
         details = row.get('details')
         if not isinstance(details, dict):
             raise ValueError('掉落缺少详情事实')
-        if row.get('class_id') in (2, 4) and not item['equipment']:
+        if (row.get('class_id') in (2, 4) and not item['equipment']
+                and not (ptr_preview and row.get('ptr_cosmetic') and item['item_type'] == 'item:cosmetic')):
             raise ValueError('装备不能标为非装备')
         if item['equipment']:
             # 掉落范围完整与属性完整分别校验；公共特效可独立发布，不借用其他难度数值。
+            if ptr_preview and details.get('status') == 'unresolved':
+                if (details.get('complete') is not False or details.get('item_level') is not None
+                        or details.get('stats') != [] or details.get('effects') != []):
+                    raise ValueError('PTR 未核验难度不得携带装等、属性或特效')
+                continue
             if details.get('status') == 'partial':
                 if (details.get('complete') is not False or details.get('stats_status') != 'unknown'
                         or details.get('item_level') is not None or details.get('stats') != []

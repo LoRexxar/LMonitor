@@ -20,11 +20,10 @@ from botend.tests.test_gear_builder import GearBuilderTestDataMixin
 
 
 class GearCatalogSnapshotTests(GearBuilderTestDataMixin, TestCase):
-    def test_retail_is_preferred_and_ptr_only_items_remain_without_deletion(self):
+    def test_retail_snapshot_excludes_ptr_variants_without_deletion(self):
         baseline = gb.catalog_items(**self.key)
         originals = list(WowItemVariantSnapshot.objects.filter(pk__in=[self.hero.pk, self.crafted.pk]))
         ptr_ids = []
-        ptr_helm_ids = []
         for original in originals:
             for index, flags in enumerate((
                 {'data_branch': 'ptr'},
@@ -37,8 +36,6 @@ class GearCatalogSnapshotTests(GearBuilderTestDataMixin, TestCase):
                 values.update(flags, variant_key=f'ptr-test-{original.pk}-{index}')
                 created = WowItemVariantSnapshot.objects.create(**values)
                 ptr_ids.append(created.pk)
-                if original.item_id == self.helm.pk:
-                    ptr_helm_ids.append(created.pk)
         # 同 ID 存在正式服时，PTR 的其他装等也不作为第二行或额外变体混入。
         self.myth.data_branch = 'ptr'
         self.myth.save(update_fields=['data_branch'])
@@ -53,10 +50,10 @@ class GearCatalogSnapshotTests(GearBuilderTestDataMixin, TestCase):
         self.hero.metadata = {'ptr_preview': True}
         self.hero.save(update_fields=['metadata', 'updated_at'])
         fallback = gb.catalog_items(**self.key)
-        self.assertEqual(fallback['total'], 2)
-        expected_ids = {*ptr_helm_ids, self.hero.pk, self.myth.pk, self.crafted.pk}
+        self.assertEqual(fallback['total'], 1)
+        expected_ids = {self.crafted.pk}
         self.assertEqual({v['id'] for row in fallback['items'] for v in row['variants']}, expected_ids)
-        self.assertEqual(len({row['item_id'] for row in fallback['items']}), 2)
+        self.assertEqual(len({row['item_id'] for row in fallback['items']}), 1)
         self.assertEqual(snapshots.refresh_catalog_snapshots(), [self.key])
         published = self.body(self.client.get(self.url))
         self.assertEqual({v['id'] for row in published['items'] for v in row['variants']}, expected_ids)

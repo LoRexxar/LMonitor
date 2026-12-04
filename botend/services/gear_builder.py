@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict, defaultdict
+from copy import copy
 from math import floor
 
 from django.db.models import Exists, OuterRef, Q
@@ -33,6 +34,7 @@ from botend.services.simc_player_config import (
     simc_spec_slug,
 )
 from botend.services.wow_item_display import item_display_metadata
+from botend.services.gear_builder_branch import PTR_BATCH_PREFIX, builder_branch, builder_season, builder_variants
 from botend.services.gear_builder_tier_sources import tier_set_source_catalog, tier_set_sources
 from botend.services.gear_builder_venomstone import legacy_340_target, matches_legacy_340
 
@@ -195,6 +197,12 @@ QUICK_SOURCE_FILTERS = {
 FILTERABLE_SECONDARY_STATS = {'crit', 'haste', 'mastery', 'versatility'}
 
 
+def quick_source_filters():
+    if builder_branch() == 'ptr':
+        return {'dungeon': {'dungeon'}, 'raid': QUICK_SOURCE_FILTERS['raid']}
+    return QUICK_SOURCE_FILTERS
+
+
 class GearBuilderError(ValueError):
     def __init__(self, message, *, issues=None):
         super().__init__(message)
@@ -269,27 +277,26 @@ def active_season():
 def _catalog_exists(season):
     if not season or not season.gear_batch_key:
         return False
-    annotated = getattr(season, 'has_gear_catalog', None)
-    if annotated is not None:
-        return bool(annotated)
-    return WowItemVariantSnapshot.objects.filter(
+    return _variants().filter(
         season_id=season.pk,
         batch_key=season.gear_batch_key,
     ).exists()
 
 
 def catalog_context(season=None):
-    season = season or active_season()
-    monitor = WowWagoMonitorState.objects.filter(branch='wow', locale='enUS', is_active=True).first()
+    branch = builder_branch()
+    season = season or builder_season()
+    monitor = (WowWagoMonitorState.objects.filter(branch='wow', locale='enUS', is_active=True).first()
+               if branch == 'retail' else None)
     if not season:
         return {
-            'available': False, 'season': None, 'batch_key': '',
+            'available': False, 'season': None, 'batch_key': '', 'data_branch': branch,
             'game_build': str(getattr(monitor, 'build', '') or ''),
             'sync_status': 'missing_season', 'synced_at': None, 'sync_report': {},
         }
     available = _catalog_exists(season)
     return {
-        'available': available,
+        'available': available, 'data_branch': branch,
         'season': {
             'id': season.id,
             'key': season.season_key,
@@ -387,7 +394,8 @@ def raid_boss_numbers(season):
 
 
 def bootstrap_payload():
-    season = active_season()
+    season = builder_season()
+    ptr = builder_branch() == 'ptr'
     sync_report = season.gear_sync_report if season and isinstance(season.gear_sync_report, dict) else {}
     catalog_rules = sync_report.get('catalog_rules') if isinstance(sync_report.get('catalog_rules'), dict) else {}
     # 旧版 Tooltip 补齐命令会覆盖 catalog_rules；仅恢复当前已知版本的规则。
@@ -410,8 +418,8 @@ def bootstrap_payload():
     return {
         'catalog': catalog_context(season),
         'classes': specs_payload(),
-        'raid_boss_numbers': raid_boss_numbers(season),
-        'tier_set_sources': tier_set_source_catalog(),
+        'raid_boss_numbers': {} if ptr else raid_boss_numbers(season),
+        'tier_set_sources': {} if ptr else tier_set_source_catalog(),
         'slots': [
             {'key': key, 'label': label, 'family': SLOT_FAMILIES.get(key, key), 'simc_key': SLOT_SIMC_KEYS[key]}
             for key, label in EQUIPMENT_SLOTS
@@ -425,7 +433,7 @@ def bootstrap_payload():
             'max_share_length': 8000,
             'crafted_secondary_count': 2,
             'temporary_enchants_supported': False,
-            'secondary_stat_conversion': secondary_stat_conversion_rules(),
+            'secondary_stat_conversion': {} if ptr else secondary_stat_conversion_rules(),
             **catalog_rules,
         },
     }
@@ -439,6 +447,14 @@ def canonical_spec(class_name, spec_name):
 
 
 def _variant_item(variant):
+    if facts := (variant.metadata or {}).get('ptr_item'):
+        item = copy(variant.item)
+        for field, value in facts.items():
+            setattr(item, field, value)
+        item.metadata = {}
+        item.effects = {}
+        item.variant_text_templates = {}
+        return item
     from botend.services.wow_item_identity import variant_identity, project_item_identity
     from botend.services.wow_data_branch import branch_item, variant_branch
     item = branch_item(variant.item, variant_branch(variant))
@@ -598,7 +614,8 @@ def _source_is_excluded(variant, excluded_sources):
         for row in (variant.source_json or [])
         if isinstance(row, dict) and row.get('type')
     }
-    return any(source_types.intersection(QUICK_SOURCE_FILTERS[group]) for group in excluded_sources)
+    filters = quick_source_filters()
+    return any(source_types.intersection(filters[group]) for group in excluded_sources)
 
 
 def _secondary_stat_is_excluded(variant, excluded_stats):
@@ -621,11 +638,13 @@ def _source_track_is_valid(variant, *, source_types=None):
 
 def serialize_variant(variant, class_name='', spec_name=''):
     item = _variant_item(variant)
-    metadata = {**(item.metadata or {}), **(variant.metadata or {})}
+    metadata = {k: v for k, v in {**(item.metadata or {}), **(variant.metadata or {})}.items()
+                if k != 'ptr_item'}
+    ptr = variant.data_branch == 'ptr' and bool((variant.metadata or {}).get('ptr_item'))
     metadata.setdefault('two_handed', int(item.inventory_type or 0) == 17)
     socket_types = list(variant.socket_types or [])
     socket_count = max(int(variant.socket_count or 0), len(socket_types))
-    if int(item.inventory_type or 0) in JEWELRY_INVENTORY_TYPES:
+    if not ptr and int(item.inventory_type or 0) in JEWELRY_INVENTORY_TYPES:
         if not metadata.get('jewelry_socket_baseline_applied') and not (
             int(item.inventory_type or 0) == 2
             and variant.variant_type == WowItemVariantSnapshot.TYPE_CRAFTED_EQUIPMENT
@@ -638,12 +657,12 @@ def serialize_variant(variant, class_name='', spec_name=''):
         socket_types = socket_types[:socket_count]
         metadata['jewelry_socket_baseline_applied'] = True
     stats = stats_for_identity(variant.stats_json, variant.metadata, class_name, spec_name)
-    sources = tier_set_sources(metadata, item.slot_key)
+    sources = None if ptr else tier_set_sources(metadata, item.slot_key)
     if sources is None:
         sources = [localize_gear_source(row) for row in (variant.source_json or []) if isinstance(row, dict)]
     display = item_display_metadata(
         item.item_id, item, item_level=variant.item_level, variant=variant,
-        stats=stats, sources=sources,
+        stats=stats, sources=sources, legacy_identity=ptr,
     )
     return {
         'id': variant.id,
@@ -685,7 +704,8 @@ def serialize_item(item, variants, class_name='', spec_name=''):
     first_variant = variants[0] if variants else None
     if first_variant:
         item = _variant_item(first_variant)
-    display = item_display_metadata(item.item_id, item, icon_size='medium', variant=first_variant,
+    ptr = bool(first_variant and (first_variant.metadata or {}).get('ptr_item'))
+    display = item_display_metadata(item.item_id, item, icon_size='medium', variant=first_variant, legacy_identity=ptr,
         stats=stats_for_identity(first_variant.stats_json, first_variant.metadata, class_name, spec_name) if first_variant else None)
     return {
         'item_id': item.item_id,
@@ -705,13 +725,17 @@ def serialize_item(item, variants, class_name='', spec_name=''):
         'simc_token': item.simc_token,
         'enchantment_id': item.enchantment_id,
         'metadata': item.metadata or {},
-        'wowhead_url': display['wowhead_url'],
+        'wowhead_url': f'https://www.wowhead.com/ptr-2/item={item.item_id}' if ptr else display['wowhead_url'],
         'variants': [serialize_variant(variant, class_name, spec_name) for variant in variants],
     }
 
 
+def _variants():
+    return builder_variants(WowItemVariantSnapshot.objects.all()).exclude(metadata__has_key='difficulty_drop')
+
+
 def _catalog_queryset(season, variant_types, query=''):
-    qs = WowItemVariantSnapshot.objects.filter(
+    qs = _variants().filter(
         season=season,
         batch_key=season.gear_batch_key,
         variant_type__in=variant_types,
@@ -719,48 +743,22 @@ def _catalog_queryset(season, variant_types, query=''):
     query = str(query or '').strip()
     if query:
         lookup = Q(item__name__icontains=query) | Q(item__name_zh__icontains=query)
+        if builder_branch() == 'ptr':
+            lookup = Q(metadata__ptr_item__name__icontains=query) | Q(metadata__ptr_item__name_zh__icontains=query)
         if query.isdigit():
             lookup |= Q(item__item_id=int(query))
         qs = qs.filter(lookup)
     return qs.order_by('-item_level', 'item__name_zh', 'item__name', 'variant_key')
 
 
-def _is_ptr_equipment(variant):
-    """识别 PTR，兼容分支字段及旧目录中的预览标记。"""
-    metadata = variant.metadata or {}
-    return (variant.data_branch == 'ptr' or metadata.get('data_branch') == 'ptr'
-            or bool(metadata.get('ptr_preview')))
-
-
-def _is_journal_display_variant(variant):
-    """手册专用难度变体只服务掉落展示，不参与配装目录的分支推断与选择。"""
-    return isinstance(variant.metadata, dict) and 'difficulty_drop' in variant.metadata
-
-
 def _equipment_catalog_variants(season, class_name, spec_name, slot, query=''):
-    """按物品 ID 选择一个分支：优先正式服，缺少正式服时保留 PTR。"""
-    from botend.services.wow_data_branch import variant_branch
-    selected = {}
-    for variant in _catalog_queryset(season, (
+    variants = _catalog_queryset(season, (
         WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT,
         WowItemVariantSnapshot.TYPE_CRAFTED_EQUIPMENT,
-    ), query).exclude(metadata__has_key='difficulty_drop').select_related(None).prefetch_related('item'):
-        # 在 SQL 侧避免水合无关的大体积手册证据；Python 判据继续保守兜底。
-        if _is_journal_display_variant(variant):
-            continue
-        if (not _source_track_is_valid(variant)
-                or not slot_matches(variant, slot, class_name, spec_name)
-                or not spec_matches(variant.item, class_name, spec_name, variant, slot)):
-            continue
-        branch = 'ptr' if _is_ptr_equipment(variant) else variant_branch(variant)
-        priority = {'retail': 0, 'ptr': 1}.get(branch, 2)
-        previous = selected.get(variant.item_id)
-        if previous is None or priority < previous[0]:
-            selected[variant.item_id] = (priority, [variant])
-        elif priority == previous[0]:
-            previous[1].append(variant)
-    # 分支选择先于来源、绿字和分页筛选，避免筛选时重新出现同 ID 的 PTR 副本。
-    return [variant for _priority, variants in selected.values() for variant in variants]
+    ), query).select_related(None).prefetch_related('item')
+    return [variant for variant in variants if _source_track_is_valid(variant)
+            and slot_matches(variant, slot, class_name, spec_name)
+            and spec_matches(variant.item, class_name, spec_name, variant, slot)]
 
 
 def catalog_items(
@@ -770,11 +768,11 @@ def catalog_items(
     class_name, spec_name = canonical_spec(class_name, spec_name)
     if slot not in SLOT_LABELS:
         raise GearBuilderError('未知装备槽位')
-    season = active_season()
+    season = builder_season()
     if not season or not season.gear_batch_key:
         return {'items': [], 'total': 0, 'page': 1, 'page_size': page_size, 'catalog': catalog_context(season)}
 
-    excluded_sources = _filter_values(excluded_sources, set(QUICK_SOURCE_FILTERS))
+    excluded_sources = _filter_values(excluded_sources, set(quick_source_filters()))
     excluded_stats = _filter_values(excluded_stats, FILTERABLE_SECONDARY_STATS)
     grouped = defaultdict(list)
     for variant in _equipment_catalog_variants(season, class_name, spec_name, slot, query):
@@ -811,7 +809,8 @@ def catalog_snapshot_items(*, class_name, spec_name, slot, season):
     rows = []
     for variants in grouped.values():
         row = serialize_item(variants[0].item, variants, class_name, spec_name)
-        row['_search'] = [variants[0].item.name, variants[0].item.name_zh]
+        item = _variant_item(variants[0])
+        row['_search'] = [item.name, item.name_zh]
         for variant, output in zip(variants, row['variants']):
             output['_order'] = positions[variant.pk]
             output['_filter'] = {
@@ -830,12 +829,12 @@ def enhancement_items(*, class_name, spec_name, slot, equipment_variant_id=None)
     class_name, spec_name = canonical_spec(class_name, spec_name)
     if slot not in SLOT_LABELS:
         raise GearBuilderError('未知装备槽位')
-    season = active_season()
+    season = builder_season()
     if not season or not season.gear_batch_key:
         return {'groups': {'embellishments': [], 'gems': [], 'enchants': []}, 'catalog': catalog_context(season)}
     equipment_variant = None
     if equipment_variant_id:
-        equipment_variant = WowItemVariantSnapshot.objects.filter(
+        equipment_variant = _variants().filter(
             id=equipment_variant_id,
             season=season,
             batch_key=season.gear_batch_key,
@@ -964,10 +963,10 @@ def _resolve_crafted_rows(variant, selected_stats, embellishment, class_name, sp
 def resolve_crafted_variant(*, variant_id, selected_stats=None, embellishment_variant_id=None,
                              class_name='Warrior', spec_name='Fury'):
     class_name, spec_name = canonical_spec(class_name, spec_name)
-    season = active_season()
+    season = builder_season()
     if not season or not season.gear_batch_key:
         raise GearBuilderError('当前赛季装备目录尚未同步')
-    variant = WowItemVariantSnapshot.objects.filter(
+    variant = _variants().filter(
         id=variant_id,
         season=season,
         batch_key=season.gear_batch_key,
@@ -977,7 +976,7 @@ def resolve_crafted_variant(*, variant_id, selected_stats=None, embellishment_va
         raise GearBuilderError('制造装备变体不存在或已过期')
     embellishment = None
     if embellishment_variant_id:
-        embellishment = WowItemVariantSnapshot.objects.filter(
+        embellishment = _variants().filter(
             id=embellishment_variant_id,
             season=season,
             batch_key=season.gear_batch_key,
@@ -1049,7 +1048,7 @@ def _resolve_share_variant(reference, expected_types, variants_by_reference):
 def current_variants(rows, season=None):
     """刷新相同身份，另兼容毒液石旧 340 装等；不回写历史记录。"""
     rows = list(rows)
-    season = season or active_season()
+    season = season or builder_season()
     if not season or not rows:
         return {row.pk: row for row in rows}
     from botend.services.wow_data_branch import variant_branch
@@ -1062,7 +1061,7 @@ def current_variants(rows, season=None):
         branch = variant_branch(row)
         key = row.variant_key.removeprefix(f'{branch}:')
         keys.update((row.variant_key, key, f'{branch}:{key}'))
-    latest = list(WowItemVariantSnapshot.objects.filter(
+    latest = list(_variants().filter(
         season=season, batch_key=season.gear_batch_key,
         item_id__in={row.item_id for row in historical}, variant_key__in=keys,
     ).prefetch_related('item'))
@@ -1165,6 +1164,9 @@ def _validated_share_snapshot(snapshot, slot, class_name, spec_name, batch_key):
         component_batch = variant.get('batch_key', batch_key)
         if not isinstance(component_batch, str) or not component_batch or len(component_batch) > 160:
             raise GearBuilderError('分享快照中的装备批次无效')
+        # 历史自含快照可保留当时的显式身份。新 PTR 批次不能进入旧快照通道。
+        if component_batch.startswith(PTR_BATCH_PREFIX):
+            raise GearBuilderError('分享快照与当前配装器分支不一致')
         metadata = variant.get('metadata') if variant.get('metadata') is not None else {}
         if not isinstance(metadata, dict):
             raise GearBuilderError('分享快照元数据无效')
@@ -1236,9 +1238,10 @@ def _validated_share_snapshot(snapshot, slot, class_name, spec_name, batch_key):
             stats_json=variant.get('stats') or {})
         if not spec_matches(model_item, class_name, spec_name, model_variant, slot):
             raise GearBuilderError('分享快照中的装备不适用于当前专精')
-        existing = WowItemVariantSnapshot.objects.filter(pk=pk).select_related('item').first() if pk else None
+        historical = WowItemVariantSnapshot.objects.exclude(batch_key__startswith=PTR_BATCH_PREFIX)
+        existing = historical.filter(pk=pk).select_related('item').first() if pk else None
         if not existing and variant.get('key'):
-            existing = WowItemVariantSnapshot.objects.filter(item__item_id=item_id,
+            existing = historical.filter(item__item_id=item_id,
                 variant_key=variant['key'], batch_key=component_batch).select_related('item').first()
         if existing:
             from botend.services.wow_data_branch import variant_branch
@@ -1314,6 +1317,8 @@ def hydrate_shared_state(*, share_version, class_name, spec_name, batch_key, ent
     class_name, spec_name = canonical_spec(class_name, spec_name)
     if not isinstance(batch_key, str) or not batch_key or len(batch_key) > 160:
         raise GearBuilderError('分享链接缺少有效装备批次')
+    if batch_key.startswith(PTR_BATCH_PREFIX) != (builder_branch() == 'ptr'):
+        raise GearBuilderError('请在此方案所属版本的配装器中打开')
     if not isinstance(entries, list) or len(entries) > len(EQUIPMENT_SLOTS) + len(SLOT_ALIASES):
         raise GearBuilderError('分享链接中的装备槽位数量无效')
     raw_slots, rows, raw_contents = set(), {}, {}
@@ -1353,6 +1358,8 @@ def hydrate_shared_state(*, share_version, class_name, spec_name, batch_key, ent
         if any(ref is None for ref in refs[2]):
             raise GearBuilderError('分享链接中的宝石引用无效')
         if len(row) == 9:
+            if builder_branch() == 'ptr':
+                raise GearBuilderError('PTR 分享需要可核对的目录变体')
             snapshot = _validated_share_snapshot(row[8], slot, class_name, spec_name, batch_key)
             components = [snapshot, snapshot.get('embellishment'), snapshot.get('gems') or [], snapshot.get('enchant')]
             if refs[0] and (bool(components[1]) != bool(refs[1]) or bool(components[3]) != bool(refs[3])
@@ -1370,7 +1377,7 @@ def hydrate_shared_state(*, share_version, class_name, spec_name, batch_key, ent
 
     legacy_ids = {ref[1] for refs in references.values() for ref in [refs[0], refs[1], *refs[2], refs[3]]
                   if ref and ref[0] == 'pk'}
-    legacy = {row.pk: row for row in WowItemVariantSnapshot.objects.filter(
+    legacy = {row.pk: row for row in _variants().filter(
         pk__in=legacy_ids, batch_key=batch_key).select_related('item')} if legacy_ids else {}
     issues, converted = [], []
     for slot, row in rows.items():
@@ -1427,7 +1434,7 @@ def _hydrate_catalog_shared_state(*, share_version, class_name, spec_name, batch
         raise GearBuilderError('分享链接版本已过期，请使用当前配装器重新生成')
     class_name, spec_name = canonical_spec(class_name, spec_name)
     batch_key = str(batch_key or '').strip()
-    current_season = active_season() if current else None
+    current_season = builder_season() if current else None
     if not batch_key and current_season:
         batch_key = current_season.gear_batch_key
     if not batch_key or len(batch_key) > 160:
@@ -1466,7 +1473,7 @@ def _hydrate_catalog_shared_state(*, share_version, class_name, spec_name, batch
     identities = Q(pk__in=[])
     for item_id, key in sorted(requested):
         identities |= Q(item__item_id=item_id, variant_key=key)
-    batch_variants = list(WowItemVariantSnapshot.objects.filter(
+    batch_variants = list(_variants().filter(
         selection, identities,
     ).prefetch_related('item'))
     # Prefer original-batch facts; only current_variants may refresh a proven
@@ -1530,9 +1537,10 @@ def _hydrate_catalog_shared_state(*, share_version, class_name, spec_name, batch
 
         gems = []
         socket_family = SLOT_FAMILIES.get(slot, slot)
-        if added_socket and socket_family not in ADDITIONAL_SOCKET_SLOTS:
+        socket_allowed = (socket_family in ADDITIONAL_SOCKET_SLOTS and builder_branch() != 'ptr')
+        if added_socket and not socket_allowed:
             issue(slot, 'addedSocket', f'{SLOT_LABELS[slot]}不支持额外插槽', 'invalid_socket')
-        added_socket = bool(added_socket and socket_family in ADDITIONAL_SOCKET_SLOTS)
+        added_socket = added_socket and socket_allowed
         capacity = int(variant_payload.get('socket_count') or 0) + (1 if added_socket else 0)
         if len(gem_refs) > capacity:
             issue(slot, 'gems', f'{SLOT_LABELS[slot]}的宝石数量超过插槽容量', 'socket_capacity')
@@ -1614,7 +1622,7 @@ def import_simc_profile(profile_text):
         row['gems'] = [{'item_id': value, 'id': value} for value in (row.get('gem_ids') or [])]
         row['enchant'] = {'enchantment_id': row.get('enchant_id'), 'id': row.get('enchant_id')} if row.get('enchant_id') else None
     all_equipment = [*equipment, *bag_equipment]
-    season = active_season()
+    season = builder_season()
     batch_key = season.gear_batch_key if season else ''
     item_ids = [_simc_item_id(row) for row in all_equipment]
     enhancer_ids = []
@@ -1622,7 +1630,7 @@ def import_simc_profile(profile_text):
         enhancer_ids.extend(_simc_item_id(gem) for gem in (row.get('gems') or []))
         enhancer_ids.append(_simc_enchantment_id(row.get('enchant')))
     requested_ids = [value for value in item_ids + enhancer_ids if value]
-    variants = list(WowItemVariantSnapshot.objects.filter(
+    variants = list(_variants().filter(
         Q(item__item_id__in=requested_ids) | Q(item__enchantment_id__in=requested_ids),
         season=season,
         batch_key=batch_key,
@@ -1631,8 +1639,9 @@ def import_simc_profile(profile_text):
     by_enchantment = defaultdict(list)
     for variant in variants:
         by_item[int(variant.item.item_id)].append(variant)
-        if variant.item.enchantment_id:
-            by_enchantment[int(variant.item.enchantment_id)].append(variant)
+        enchantment_id = _variant_item(variant).enchantment_id
+        if enchantment_id:
+            by_enchantment[int(enchantment_id)].append(variant)
 
     mapped = []
     warnings = []
@@ -1643,7 +1652,15 @@ def import_simc_profile(profile_text):
         requested_bonus = {str(value) for value in (row.get('bonus_ids') or [])}
         requested_level = int(row.get('item_level') or 0)
         selected = next((value for value in candidates if requested_bonus and set(map(str, value.bonus_ids or [])) == requested_bonus), None)
-        selected = selected or next((value for value in candidates if requested_level and value.item_level == requested_level), None)
+        if builder_branch() != 'ptr' or not requested_bonus:
+            selected = selected or next((value for value in candidates if requested_level and value.item_level == requested_level), None)
+        if builder_branch() == 'ptr' and (
+            not candidates or ((requested_level or requested_bonus) and (
+                not selected or (requested_level and selected.item_level != requested_level)
+            ))
+        ):
+            warnings.append(f"{SLOT_LABELS.get(slot, slot)} 的物品 #{item_id} 缺少匹配的 PTR 变体。")
+            continue
         selected = selected or (candidates[0] if candidates else None)
         external = selected is None
         if external:

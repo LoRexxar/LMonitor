@@ -35,8 +35,9 @@ def text_spell_ids(text):
     return {integer(left or right) for left, right in SPELL_REFERENCE.findall(str(text or '')) if integer(left or right)}
 
 
-def load_referenced_spells(source, sections):
+def load_referenced_spells(source, sections, *, select_spell=None):
     """递归加载手册正文真正引用的 Spell 行；缺失 ID 仍进入关联表筛选与缺项语义。"""
+    select_spell = select_spell or (lambda ids: source.select('Spell', ids))
     needed = set()
     for section in sections:
         spell_id = integer(section.get('SpellID'))
@@ -48,7 +49,7 @@ def load_referenced_spells(source, sections):
     selected = {}
     while pending := needed - queried:
         queried.update(pending)
-        for row in source.select('Spell', pending):
+        for row in select_spell(pending):
             spell_id = integer(row['ID'])
             selected[spell_id] = row
             needed.update(text_spell_ids(row.get('Description_lang')))

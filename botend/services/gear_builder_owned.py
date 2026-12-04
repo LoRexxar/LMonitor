@@ -12,11 +12,11 @@ from botend.services.gear_builder import (
     GearBuilderError,
     SLOT_ALIASES,
     SLOT_LABELS,
-    active_season,
     canonical_equipment_slot,
     serialize_item,
     serialize_variant,
 )
+from botend.services.gear_builder_branch import PTR_BATCH_PREFIX, builder_branch, builder_season, builder_variants
 
 
 def _fingerprint(payload):
@@ -30,6 +30,8 @@ def _fingerprint(payload):
         'enhancements': payload.get('enhancements') or {},
     }
     raw = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    if builder_branch() == 'ptr':
+        raw = PTR_BATCH_PREFIX + raw
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()
 
 
@@ -85,8 +87,15 @@ def serialize_owned_item(row, class_name='', spec_name=''):
     }
 
 
-def load_owned_rows(user, *, slot='', require_variant=False):
+def _owned_rows(user):
     rows = GearBuilderOwnedItem.objects.filter(user=user)
+    if builder_branch() == 'ptr':
+        return rows.filter(batch_key__startswith=PTR_BATCH_PREFIX)
+    return rows.exclude(batch_key__startswith=PTR_BATCH_PREFIX).exclude(variant__data_branch='ptr')
+
+
+def load_owned_rows(user, *, slot='', require_variant=False):
+    rows = _owned_rows(user)
     if slot:
         slot = canonical_equipment_slot(slot)
         rows = rows.filter(slot_key__in=[slot, *[alias for alias, target in SLOT_ALIASES.items() if target == slot]])
@@ -121,7 +130,7 @@ def save_owned_item(user, payload, *, set_quantity=False):
     variant_id = int(payload.get('variant_id') or 0)
     variant = None
     if variant_id:
-        variant = WowItemVariantSnapshot.objects.select_related('item').filter(id=variant_id).first()
+        variant = builder_variants(WowItemVariantSnapshot.objects.select_related('item')).filter(id=variant_id).first()
         if not variant:
             raise GearBuilderError('装备变体不存在或已被清理')
     item_id = int(payload.get('item_id') or (variant.item.item_id if variant else 0))
@@ -140,7 +149,9 @@ def save_owned_item(user, payload, *, set_quantity=False):
         'item_level': int(payload.get('item_level') or (variant.item_level if variant else 0)),
     }
     fingerprint = _fingerprint(normalized)
-    season = active_season()
+    season = builder_season()
+    if builder_branch() == 'ptr' and (not season or not variant or variant.batch_key != season.gear_batch_key):
+        raise GearBuilderError('备选装备必须来自当前 12.2 PTR 目录')
     row, created = GearBuilderOwnedItem.objects.get_or_create(
         user=user,
         fingerprint=fingerprint,
@@ -187,12 +198,12 @@ def save_owned_items(user, rows):
 @transaction.atomic
 def clear_owned_items(user):
     """Clear only this account's owned collection, counting owned rows only."""
-    _total, deleted_by_model = GearBuilderOwnedItem.objects.filter(user=user).delete()
+    _total, deleted_by_model = _owned_rows(user).delete()
     return deleted_by_model.get(GearBuilderOwnedItem._meta.label, 0)
 
 
 def delete_owned_item(user, owned_id):
-    row = GearBuilderOwnedItem.objects.filter(user=user, id=owned_id).first()
+    row = _owned_rows(user).filter(id=owned_id).first()
     if not row:
         raise GearBuilderError('备选装备不存在')
     row.delete()

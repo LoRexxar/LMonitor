@@ -3590,6 +3590,7 @@ class GearBuilderUserLoadout(models.Model):
     """账号级职业配装字符串；正文继续使用配装器压缩编码。"""
 
     id = models.BigAutoField(primary_key=True)
+    data_branch = models.CharField(max_length=16, default='retail')
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -3609,8 +3610,8 @@ class GearBuilderUserLoadout(models.Model):
         ordering = ('-updated_at', '-id')
         constraints = [
             models.UniqueConstraint(
-                fields=('user', 'class_name', 'spec_name', 'name'),
-                name='uniq_gear_loadout_user_spec_name',
+                fields=('user', 'data_branch', 'class_name', 'spec_name', 'name'),
+                name='uniq_gear_loadout_branch_spec_name',
             ),
         ]
         indexes = [

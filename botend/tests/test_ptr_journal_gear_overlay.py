@@ -1,12 +1,14 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from django.conf import settings
+from django.core.management import call_command
 from django.test import TestCase
 
 from botend.journal_models import JournalEncounter, JournalInstance, JournalRelease, JournalState
-from botend.models import SeasonMeta, WowItemSnapshot, WowItemVariantSnapshot
+from botend.models import SeasonMeta, WowDataUpdateState, WowItemSnapshot, WowItemVariantSnapshot, WowTalentVersion
 from botend.services.ptr_journal_gear_overlay import (
     _load_artifact,
     import_ptr_journal_gear_overlay,
@@ -14,6 +16,111 @@ from botend.services.ptr_journal_gear_overlay import (
 
 
 class PtrJournalGearOverlayTests(TestCase):
+    def test_ptr12_catalog_keeps_combat_effect_trinket_and_excludes_cosmetic(self):
+        from botend.services.ptr_12_2_preview import collect_gear
+
+        rows = [{'id': 1327, 'kind': 'raid', 'name': '世界之核', 'encounters': [{
+            'id': 4000, 'name': '预览首领', 'order': 1, 'loot': [{'item_id': 292506}, {'item_id': 281643}],
+        }]}]
+        items = [{'ID': str(i), 'ClassID': '4', 'SubclassID': '0'} for i in (292506, 281643)]
+        english = {292506: {'ID': '292506', 'InventoryType': '1', 'Display_lang': 'Test Glasses'},
+                   281643: {'ID': '281643', 'InventoryType': '12', 'Display_lang': 'Test Trinket'}}
+        payloads = {
+            292506: {'name': 'Test Glasses', 'tooltip': '<span class="whtt-transmogrified-to">Cosmetic</span>'
+                     '<br>Item Level <!--ilvl-->1<br>Use: Add this appearance to your Warband collection.'},
+            281643: {'name': 'Test Trinket', 'tooltip': 'Item Level <!--ilvl-->380<br>'
+                     'Upgrade Level: Myth <!--uindex-->6/6<br>'
+                     'Equip: Your attacks may summon a helper.'},
+        }
+        with TemporaryDirectory() as directory:
+            for item_id, payload in payloads.items():
+                (Path(directory) / f'{item_id}.json').write_text(json.dumps(payload), encoding='utf-8')
+            variants, missing, cosmetics = collect_gear(
+                rows, {'Item': items, 'ItemSparse': list(english.values())}, english, '12.2.0.71269',
+                lambda text: None, cache_dir=directory,
+            )
+        self.assertEqual(cosmetics, {292506})
+        self.assertFalse(missing)
+        self.assertEqual(set(variants), {281643})
+        trinket = variants[281643]
+        self.assertEqual((trinket['upgrade_track'], trinket['track_rank'], trinket['item_level']), ('myth', 6, 380))
+        self.assertFalse(trinket['stats_json'])
+        self.assertTrue(trinket['effects_json'])
+
+    def test_ptr12_candidate_is_reused_without_network_and_preserves_retail(self):
+        from botend.services.gear_builder_branch import PTR_SEASON
+        from botend.services.ptr_12_2_preview import PTR_TIER, sync_ptr_12_2_preview
+
+        build = '12.2.0.71269'
+        WowDataUpdateState.objects.create(branch='ptr', published_build=build)
+        WowTalentVersion.objects.create(key='ptr12-test', branch='ptr', is_active=True, current_build=build)
+        state = JournalState.objects.select_related('active_release').get(pk='wow-zhCN')
+        previous = state.active_release
+        previous.manifest['catalog'] = {
+            'art_ids': [], 'tiers': [{'id': 70, 'name': '正式服', 'order': 11}],
+            'difficulties': [{'id': 14, 'name': '普通', 'context': 3}],
+        }
+        previous.save(update_fields=['manifest'])
+        item = WowItemSnapshot.objects.get(gear_variants__season=self.season)
+        before = item.name_zh
+        drop = {'id': 1, 'item_id': item.item_id, 'name': '测试服掉落', 'quality': 4, 'slot': 1,
+                'class_id': 4, 'subclass_id': 4, 'icon': 0, 'description': '', 'faction': 'both',
+                'condition_id': 0, 'display_season_id': 0, 'difficulty_ids': [14],
+                'url': f'https://www.wowhead.com/ptr-2/item={item.item_id}'}
+        rows = [{
+            'id': 1327, 'name': '世界之核', 'kind': 'raid', 'expansion': 11, 'tier_ids': [-122],
+            'difficulty_ids': [14], 'boss_counts': {'14': 1},
+            'encounters': [{'id': 4000, 'name': '预览首领', 'order': 1, 'difficulty_ids': [14],
+                            'sections': [], 'loot': [drop], 'description': '', 'creatures': []}],
+        }]
+        catalog = {'art_ids': [], 'tiers': [PTR_TIER], 'difficulties': [{'id': 14, 'name': 'PTR', 'context': 9}]}
+        report = {'encounters_without_sections': [4000], 'encounters_without_loot': [4000]}
+        variants = {item.item_id: {'variant_key': 'ptr2-tooltip:380', 'variant_type': 'drop_equipment',
+                                  'item_level': 380, 'stats_json': {'strength': 111},
+                                  'metadata': {'ptr_item': {'name_zh': '测试服同 ID 装备', 'icon': 'inv_sample'}}}}
+        with TemporaryDirectory() as directory, patch('botend.services.download_checkpoint.fsync_directory'), \
+                patch('botend.services.ptr_12_2_preview._source_build') as discover, \
+                patch('botend.services.ptr_12_2_preview.collect_journal', return_value=(rows, catalog, report, {}, {})), \
+                patch('botend.services.ptr_12_2_preview.collect_gear', return_value=(variants, {}, set())) as collect:
+            candidate = sync_ptr_12_2_preview(build, directory)
+            self.assertEqual(candidate['image_plan']['gear_icons'], [
+                'https://wow.zamimg.com/images/wow/icons/medium/inv_sample.jpg',
+            ])
+            self.assertFalse(SeasonMeta.objects.filter(season_key=PTR_SEASON).exists())
+            options = dict(apply=True, candidate=candidate['candidate'], confirm_sha256=candidate['sha256'])
+            result = sync_ptr_12_2_preview(build, directory, **options)
+            self.assertFalse(result['unchanged'])
+            self.assertTrue(sync_ptr_12_2_preview(build, directory, **options)['unchanged'])
+            discover.assert_called_once()
+            collect.assert_called_once()
+            state.refresh_from_db()
+            season = SeasonMeta.objects.get(season_key=PTR_SEASON)
+            self.assertFalse(season.is_active)
+            self.assertEqual(state.active_release.manifest['catalog']['difficulties'][0]['context'], 3)
+            self.assertEqual(set(state.active_release.instances.values_list('journal_id', flat=True)), {10, 1327})
+            call_command('refresh_journal_snapshot')
+            call_command('refresh_journal_loot_snapshots', instance=1327)
+            listing = self.client.get('/portal/api/adventure-journal/?tier=-122').json()
+            self.assertEqual([row['id'] for row in listing['instances']], [1327])
+            path = '/portal/api/adventure-journal/1327/'
+            loot = self.client.get(path + '?tab=loot').json()['loot'][0]
+            self.assertEqual((loot['item_id'], loot['name']), (item.item_id, '测试服掉落'))
+            self.assertEqual(loot['details']['status'], 'unresolved')
+            self.assertIsNone(loot['details']['item_level'])
+            self.assertIn('PTR-2 默认变体为装等 380', loot['details']['note'])
+            tooltip = self.client.get(path + f'tooltip/item/{item.item_id}/').json()
+            self.assertEqual(tooltip['source'], '12.2 PTR')
+            self.assertEqual(tooltip['url'], drop['url'])
+            item.refresh_from_db()
+            self.assertEqual(item.name_zh, before)
+            collect.return_value = ({}, {item.item_id: 'PTR-2 缺少原有变体'}, set())
+            incomplete = sync_ptr_12_2_preview(build, directory)
+            with self.assertRaisesRegex(ValueError, '保留原发布'):
+                sync_ptr_12_2_preview(build, directory, apply=True,
+                                      candidate=incomplete['candidate'], confirm_sha256=incomplete['sha256'])
+            season.refresh_from_db()
+            self.assertEqual(season.gear_batch_key, result['batch'])
+
     def setUp(self):
         from botend.tests.journal_snapshot_fixtures import isolate_journal_snapshots
         isolate_journal_snapshots(self)
@@ -149,13 +256,7 @@ class PtrJournalGearOverlayTests(TestCase):
             'source': 'raid',
         })
         self.assertEqual(response.status_code, 200)
-        catalog_item = next(row for row in response.json()['items'] if row['item_id'] == 281235)
-        self.assertEqual(catalog_item['name'], "Voidweaver's Vestments")
-        self.assertTrue(catalog_item['metadata']['ptr_preview'])
-        self.assertTrue(all(v['metadata']['stats_status'] == 'exact_build_simc'
-                            for v in catalog_item['variants']))
-        self.assertTrue(all(v['metadata']['effects_status'] == 'exact_build_db2_simc'
-                            for v in catalog_item['variants']))
+        self.assertNotIn(281235, {row['item_id'] for row in response.json()['items']})
 
         release_count = JournalRelease.objects.count()
         repeated = import_ptr_journal_gear_overlay(artifact, apply=True)

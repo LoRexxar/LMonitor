@@ -13,6 +13,30 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PortalHomeNavigationTests(TestCase):
+    def test_ptr_gear_navigation_inherits_retail_group_and_respects_custom_entries(self):
+        url = '/portal/gear-builder/ptr/'
+        retail = PortalNavigationItem.objects.get(url='/portal/gear-builder/')
+        retail.subheading = '我的配装分组'
+        retail.save(update_fields=['subheading'])
+
+        def items():
+            return self.client.get('/portal/api/navigation/').json()['data']['items']
+
+        rows = items()
+        index = next(i for i, row in enumerate(rows) if row['url'] == retail.url)
+        self.assertEqual((rows[index + 1]['url'], rows[index + 1]['category'], rows[index + 1]['subheading']),
+                         (url, retail.group.key, retail.subheading))
+        retail.is_active = False
+        retail.save(update_fields=['is_active'])
+        self.assertFalse(any(row['url'] == url for row in items()))
+        retail.is_active = True
+        retail.save(update_fields=['is_active'])
+        custom = PortalNavigationItem.objects.create(group=retail.group, name='自定义测试服入口', url=url, is_active=False)
+        self.assertFalse(any(row['url'] == url for row in items()))
+        custom.is_active = True
+        custom.save(update_fields=['is_active'])
+        self.assertEqual([row['name'] for row in items() if row['url'] == url], [custom.name])
+
     def test_simc_navigation_moves_to_existing_page_without_changing_custom_settings(self):
         migration = import_module('botend.migrations.0206_move_simc_baselines_navigation')
         group = PortalNavigationGroup.objects.create(key='simc-migration-test', name='模拟数据')

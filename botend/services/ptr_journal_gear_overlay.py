@@ -59,6 +59,14 @@ def _merge_catalog(current, overlay):
     return merged
 
 
+def _merge_catalog_preserving_base(current, overlay):
+    new = {**overlay}
+    for key in ('tiers', 'difficulties'):
+        existing = {row['id'] for row in current.get(key, [])}
+        new[key] = [row for row in overlay.get(key, []) if row['id'] not in existing]
+    return _merge_catalog(current, new)
+
+
 def _release_totals(instances):
     encounters = [encounter for instance in instances for encounter in instance['encounters']]
     return {
@@ -151,7 +159,10 @@ def preserve_active_ptr_journal_overlay(active_release, rows, catalog, report, r
         rows.append(retained_row)
         metadata = metadata if isinstance(metadata, dict) else {}
         overlay_catalog = metadata.get('catalog') or _legacy_overlay_catalog(active_release, retained_row)
-        catalog = _merge_catalog(catalog, overlay_catalog)
+        if str(metadata.get('source_build') or '').startswith('12.2.'):
+            catalog = _merge_catalog_preserving_base(catalog, overlay_catalog)
+        else:
+            catalog = _merge_catalog(catalog, overlay_catalog)
         retained[str(instance_id)] = deepcopy(metadata)
         retained[str(instance_id)]['catalog'] = deepcopy(overlay_catalog)
 

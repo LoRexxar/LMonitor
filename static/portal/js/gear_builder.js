@@ -4,6 +4,14 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
 
   const page = document.querySelector(".gear-builder-page");
   if (!page) return;
+  const isPtr = page.dataset.branch === "ptr";
+
+  function branchUrl(url) {
+    if (!isPtr) return url;
+    const scoped = new URL(url, location.origin);
+    scoped.searchParams.set("branch", "ptr");
+    return scoped.toString();
+  }
 
   const endpoints = {
     bootstrap: page.dataset.bootstrapUrl,
@@ -58,7 +66,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
   };
   const SECONDARY_STATS = new Set(SUMMARY_STATS);
   const SHARE_FORMAT_VERSION = 4;
-  const LOADOUT_LIBRARY_KEY = "wowdaily:gear-builder:loadouts:v1";
+  const LOADOUT_LIBRARY_KEY = isPtr ? "wowdaily:gear-builder:ptr-12.2:loadouts:v1" : "wowdaily:gear-builder:loadouts:v1";
   const MAX_SAVED_LOADOUTS = 30;
   const BASE_SECONDARY_PERCENTAGES = Object.freeze({
     crit: 5,
@@ -258,7 +266,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
   }
 
   function storageKey(className = state.className, specName = state.specName) {
-    return `wowdaily:gear-builder:v1:${className}:${specName}`;
+    return `wowdaily:gear-builder:${isPtr ? "ptr-12.2:" : ""}v1:${className}:${specName}`;
   }
 
   function compactItem(item) {
@@ -437,7 +445,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
   }
 
   async function requestJson(url, options = {}) {
-    const response = await fetch(url, {headers: {"Accept": "application/json", ...(options.headers || {})}, ...options});
+    const response = await fetch(branchUrl(url), {headers: {"Accept": "application/json", ...(options.headers || {})}, ...options});
     let payload = {};
     try { payload = await response.json(); } catch (_error) { /* 使用统一错误 */ }
     if (!response.ok || payload.success === false) throw new Error(payload.error || `请求失败（${response.status}）`);
@@ -552,7 +560,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
     els.catalog_status.classList.toggle("is-error", !catalog.available);
     els.catalog_status.textContent = catalog.available
       ? `${catalog.season?.name || "当前赛季"} · ${catalog.game_build || "正式服"}`
-      : "装备目录尚未同步";
+      : isPtr ? "当前 12.2 PTR 装备目录尚未同步" : "装备目录尚未同步";
   }
 
   function compactNames(rows) {
@@ -753,7 +761,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
     const excludedStats = [...els.quick_filters.querySelectorAll("[data-exclude-stat]:checked")]
       .map((control) => control.dataset.excludeStat);
     try {
-      const snapshot = await readCatalog(`${endpoints.catalog}?${params}`);
+      const snapshot = await readCatalog(branchUrl(`${endpoints.catalog}?${params}`));
       if (requestId !== candidateRequestId) return;
       if (snapshot.snapshot?.state === "building") {
         candidatePreparing = true;
@@ -939,7 +947,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
       && String(variantId) === String(selectedEntry()?.variant?.id || "");
     try {
       if (!readEnhancements) throw new Error("增强目录组件未加载，请刷新页面重试。");
-      const payload = await readEnhancements(`${endpoints.enhancements}?${params}`);
+      const payload = await readEnhancements(branchUrl(`${endpoints.enhancements}?${params}`));
       if (!current()) return;
       if (payload.snapshot.state === "building") {
         enhancementGroups = {embellishments: [], gems: [], enchants: []};
@@ -1588,6 +1596,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
       const mixedBatch = equipmentComponents(entry).some((component) => component.variant?.batch_key
         && component.variant.batch_key !== currentState.batchKey);
       if (mixedBatch || currentState.snapshotSlots.includes(slot) || !equipmentSlots().some((row) => row.key === slot) || shareEntryNeedsSnapshot(entry)) {
+        if (isPtr) throw new Error("请先从当前 PTR 目录重新选择无法核对的装备。");
         return [slot, 0, 0, [], 0, [], 0, entry?.addedSocket ? 1 : 0, structuredClone(entry)];
       }
       return [
@@ -1979,7 +1988,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
 
   async function copyShare() {
     const code = await encodeShare(compactShareState(state));
-    const url = new URL(location.href);
+    const url = new URL(page.dataset.pageUrl || location.pathname, location.origin);
     url.search = "";
     url.searchParams.set("code", code);
     if (url.toString().length > Number(bootstrap?.rules?.max_share_length || 8000)) {
@@ -1998,9 +2007,10 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
       headers: {"Content-Type": "application/json", ...csrfHeaders()},
       body: JSON.stringify({code}),
     });
-    const url = new URL(`/g/${payload.token}/`, location.origin).toString();
-    await navigator.clipboard.writeText(url);
-    toast(`分享短链接已复制（${url.length} 字符）。`);
+    const url = new URL(isPtr ? page.dataset.pageUrl : `/g/${payload.token}/`, location.origin);
+    if (isPtr) url.searchParams.set("share", payload.token);
+    await navigator.clipboard.writeText(url.toString());
+    toast(`分享短链接已复制（${url.toString().length} 字符）。`);
   }
 
   function simcToken(value, fallback) {
@@ -2447,9 +2457,9 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
       const payload = await requestJson(endpoints.bootstrap);
       bootstrap = payload;
       const restored = await restoreShareIfPresent();
-      if (!restored) state = loadStored(state.className, state.specName);
+      if (!restored && (!isPtr || bootstrap.catalog?.available)) state = loadStored(state.className, state.specName);
       if (!state.batchKey) state.batchKey = bootstrap.catalog?.batch_key || "";
-      persist();
+      if (!isPtr || bootstrap.catalog?.available) persist();
       document.addEventListener("visibilitychange", () => {
         if (document.hidden) return;
         void refreshCurrentState();

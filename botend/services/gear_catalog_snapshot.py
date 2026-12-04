@@ -48,7 +48,7 @@ def coordinate(class_name, spec_name, slot, kind='equipment'):
 
 def _directory(key):
     prefix = 'enhancements-' if key.get('kind') == 'enhancements' else ''
-    return snapshot_root() / f"{prefix}{key['class_name']}-{key['spec_name']}-{key['slot']}"
+    return snapshot_root() / f"retail-{prefix}{key['class_name']}-{key['spec_name']}-{key['slot']}"
 
 
 def request_refresh(key):

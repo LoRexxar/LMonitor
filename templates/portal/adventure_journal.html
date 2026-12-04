@@ -9,7 +9,7 @@
 </head><body class="portal-bg journal-page">{% include 'portal/_header.html' %}
 <main class="journal-shell">
 <header class="journal-hero"><div><p class="journal-eyebrow">艾泽拉斯 · 冒险指南</p><h1>冒险手册</h1>
-<p class="journal-lead">了解每一场战斗，找到下一件装备。</p><p class="journal-muted">副本背景、首领技能、职责要点与掉落，一册尽览。</p></div>
+<p class="journal-lead">了解每一场战斗，找到下一件装备。</p><p class="journal-muted">副本背景、首领技能、职责要点与掉落，一册尽览。</p>{% if has_ptr_preview %}<a class="journal-primary" href="{% url 'portal_adventure_journal' %}?tier=-122">12.2 PTR 副本</a>{% endif %}</div>
 {% if release %}<div class="journal-stats"><div><strong>{{ release.counts.instances }}</strong><span>个副本</span></div><div><strong>{{ release.counts.encounters }}</strong><span>份首领档案</span></div></div>{% endif %}</header>
 <form class="journal-filters" method="get" aria-label="筛选副本" data-catalog-filter data-auto-filter>
 <label class="journal-search">搜索副本或首领<input type="search" name="q" value="{{ q }}" placeholder="例如：死亡矿井、乌拉特克" maxlength="100"></label>
