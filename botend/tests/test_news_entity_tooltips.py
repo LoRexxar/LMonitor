@@ -1,0 +1,252 @@
+from base64 import b64decode
+from types import SimpleNamespace
+from unittest import skipUnless
+
+from bs4 import BeautifulSoup
+from django.contrib.staticfiles.testing import StaticLiveServerTestCase
+from django.test import TestCase
+from django.urls import reverse
+
+from botend.models import (
+    BlizzardForumCategory, BlizzardForumTopic, WowArticle, WowItemSnapshot, WowSpellSnapshot,
+    WowTalentNodeMetadata, WowTalentVersion,
+)
+from botend.services.article_content_service import dumps_blocks
+from botend.services.news_entity_tooltips import (
+    decorate_article_blocks_with_tooltips, decorate_legacy_pairs_with_tooltips,
+)
+
+try:
+    from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
+except ImportError:
+    sync_playwright = None
+
+
+_ICON_ROOT = 'https://oss.wowdaily.cn/news-test/'
+_SPELL_LINK = 'https://www.wowhead.com/cn/spell=701/spark-burst'
+_ITEM_LINK = 'https://www.wowhead.com/ptr/item=901/sea-glass-relic'
+
+
+def _html(value):
+    return [{'type': 'html', 'html': value}]
+
+
+def _soup(blocks):
+    return BeautifulSoup(''.join(block.get('html', '') for block in blocks), 'html.parser')
+
+
+def _article(title='[PTR] Class Updates', **values):
+    return SimpleNamespace(title=title, source='wowhead', **values)
+
+
+def _spell(branch, ident, name, chinese, description, icon):
+    WowSpellSnapshot.objects.create(
+        branch=branch, locale='zhCN', spell_id=ident, name=name, name_zh=chinese,
+        description=description, icon=_ICON_ROOT + icon + '.jpg',
+    )
+
+
+def _data():
+    for branch, spell_source, label in [('ptr', 'wowxptr', '测试服'), ('retail', 'wow', '正式服')]:
+        version = WowTalentVersion.objects.create(
+            key='news-tooltip-' + branch, branch=branch, is_active=True, is_default_player_tree=True,
+        )
+        _spell(spell_source, 701, 'Spark Burst', '火花爆发', f'{label}火花描述', branch + '_spark')
+        _spell(spell_source, 702, "Witch's Lantern", '巫师提灯', f'{label}提灯描述', branch + '_lantern')
+        for cls, spec, node_id, sid in [('Warrior', 'Fury', 801, 710), ('Mage', 'Frost', 802, 711)]:
+            _spell(spell_source, sid, 'Flaring', '炽涌', f'{label}{cls}描述', f'{branch}_{cls}')
+            WowTalentNodeMetadata.objects.create(
+                talent_version=version, class_name=cls, spec_name=spec, node_id=node_id, spell_id=sid,
+                name='Flaring', name_zh='炽涌', description_zh='节点备用说明',
+            )
+    _spell('wow', 703, 'Retail Spark', '正式服专有火花', '仅有正式服描述', 'retail_only')
+    _spell('wowxptr', 704, 'Broken Token', '损坏符文', '造成 $s1 点伤害', 'ptr_broken')
+    _spell('wowxptr', 705, 'Feedback', '反馈', '技能反馈描述', 'ptr_feedback')
+    _spell('wowt', 706, 'Legacy Ember', '古旧余烬', '测试服历史别名描述', 'ptr_alias')
+    _spell('wowxptr', 707, 'Absent Flame', '原文缺失之焰', '原文未提到', 'ptr_missing')
+    _spell('wowxptr', 708, 'Healing Damage', '治疗', '普通词候选描述', 'ptr_common')
+    WowItemSnapshot.objects.create(
+        item_id=901, name='Sea Glass Relic', name_zh='海玻璃遗物', description_zh='正式服旧底稿',
+        icon=_ICON_ROOT + 'retail_relic.jpg',
+        metadata={'branch_display': {
+            'ptr': {'name': 'Test Sea Glass Relic', 'name_zh': '海玻璃遗物', 'icon': _ICON_ROOT + 'ptr_relic.jpg',
+                    'description_zh': '物品等级 90\n装备：触发测试服海浪。'},
+            'retail': {'name': 'Sea Glass Relic', 'name_zh': '海玻璃遗物', 'icon': _ICON_ROOT + 'retail_relic.jpg',
+                       'description_zh': '物品等级 80\n装备：触发正式服海浪。'},
+        }},
+    )
+    WowItemSnapshot.objects.create(
+        item_id=902, name='Incomplete Relic', name_zh='不完整遗物', description_zh='仅正式服有描述',
+        icon=_ICON_ROOT + 'retail_only_relic.jpg',
+        metadata={'branch_display': {'ptr': {'name': 'Incomplete Relic', 'name_zh': '不完整遗物'}}},
+    )
+
+
+def _saved_article(title, *, source='wowhead', channel=None, translated=None, english=None, legacy=False):
+    topic = None
+    if channel:
+        forum_url = 'https://us.forums.blizzard.com/en/wow'
+        category, _ = BlizzardForumCategory.objects.get_or_create(
+            forum_url=forum_url, external_id={'test': 23, 'retail': 171}[channel],
+            defaults={'name': '新闻板块', 'slug': channel, 'url': forum_url, 'game_version': channel},
+        )
+        topic = BlizzardForumTopic.objects.create(
+            forum_url=forum_url, external_id=100 + BlizzardForumTopic.objects.count(), category=category,
+        )
+    return WowArticle.objects.create(
+        title=title, source=source, blizzard_topic=topic,
+        content_blocks=dumps_blocks(english or _html('<p>Spark Burst</p>')),
+        content_blocks_cn=dumps_blocks(translated or _html(f'<a href="{_SPELL_LINK}">火花爆发</a>')) if not legacy else '',
+        content_cn=dumps_blocks([{'original': 'Spark Burst', 'translated': '火花爆发'}]) if legacy else '',
+    )
+
+
+class NewsEntityTooltipTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        _data()
+
+    def test_article_api_binds_forum_and_wowhead_versions_without_changing_english(self):
+        for source, channel, title, version, label in [
+            ('wowhead', None, '【PTR】Class Changes', 'ptr', '测试服'),
+            ('wowhead', None, '[Live] Class Changes', 'retail', '正式服'),
+            ('blizzard_tracker', 'test', 'Class Changes', 'ptr', '测试服'),
+            ('blizzard_tracker', 'retail', 'Class Changes', 'retail', '正式服'),
+            ('blizzard_tracker', 'retail', 'World of Warcraft: Forever', 'forever', ''),
+            ('wowhead', None, '[无限] 更新说明', 'forever', ''),
+            ('wowhead', None, '[Classic] 更新说明', 'classic', ''),
+        ]:
+            with self.subTest(source=source, title=title, channel=channel):
+                original = _html('<p>Spark Burst</p>')
+                translated = _html(f'<a href="{_SPELL_LINK}" target="_blank" rel="noreferrer">Spark Burst</a>'
+                                   '<h3>战士狂怒</h3><p>炽涌</p>'
+                                   f'<a href="{_ITEM_LINK}">海玻璃遗物</a>')
+                original[0]['html'] += '<p>Flaring</p>'
+                article = _saved_article(title, source=source, channel=channel, translated=translated, english=original)
+                response = self.client.get(reverse('portal_article_detail', args=[article.pk]))
+                self.assertEqual(response.status_code, 200)
+                data = response.json()['data']
+                self.assertEqual(data['resolved_game_version'], version)
+                self.assertEqual(data['tooltip_branch'], version if label else '')
+                self.assertEqual(data['content_blocks'], original)
+                if channel:
+                    self.assertEqual(data['game_version'], channel)
+                soup = _soup(data['content_blocks_cn'])
+                if not label:
+                    self.assertFalse(soup.select('.guide-ref, [data-guide-tooltip], [data-wow-item-tooltip]'))
+                    continue
+                spell, talent, item = soup.select('.guide-ref')
+                self.assertEqual(spell['href'], _SPELL_LINK)
+                self.assertEqual(spell['target'], '_blank')
+                self.assertEqual(spell['rel'], ['noreferrer'])
+                self.assertEqual(spell.get_text(), '火花爆发')
+                self.assertEqual(spell['data-tooltip-body'], f'{label}火花描述')
+                self.assertEqual(spell.img['src'], _ICON_ROOT + version + '_spark.jpg')
+                self.assertEqual(talent['data-tooltip-body'], f'{label}Warrior描述')
+                self.assertEqual(talent.img['src'], _ICON_ROOT + version + '_Warrior.jpg')
+                self.assertIn(f'{label}海浪', item['data-wow-item-tooltip'])
+                self.assertEqual(item.img['src'], _ICON_ROOT + version + '_relic.jpg')
+                for tag in (spell, talent, item):
+                    self.assertEqual(tag['data-reference-branch'], version)
+                article.refresh_from_db()
+                self.assertEqual(article.content_blocks_cn, dumps_blocks(translated))
+
+    def test_text_anchors_context_and_dom_boundaries(self):
+        english = _html('<p>fLaRiNg, spark burst, Witch’s <em>Lantern</em>, Feedback, Healing Damage, '
+                        'Test Sea Glass Relic, Legacy Ember and Broken Token.</p>')
+        translated = _html(
+            '<p>炽涌 反馈 治疗 伤害 平衡 原文缺失之焰。</p>'
+            '<h2>战士</h2><ul><li><strong>狂怒</strong><ul><li>炽涌</li></ul></li></ul>'
+            '<h3>冰霜法师</h3><p>炽涌、火花爆发、巫师提灯、海玻璃遗物、古旧余烬、损坏符文。</p>'
+            '<h2>火花爆发</h2><h4>火花爆发</h4><a href="https://example.org/">火花爆发</a>'
+            f'<pre><a href="{_SPELL_LINK}">火花爆发</a></pre><code>火花爆发</code>'
+            '<button>火花爆发</button><span class="guide-ref">火花爆发</span>'
+            f'<a href="{_SPELL_LINK.replace("www.wowhead.com", "www.wowhead.com.example.org")}">外站</a>'
+            '<a href="https://www.wowhead.com/spell=703">正式服专有火花</a>'
+            '<a href="https://www.wowhead.com/item=902">不完整遗物</a>'
+        )
+        result = decorate_article_blocks_with_tooltips(translated, article=_article(), blocks_en=english)
+        soup = _soup(result)
+        refs = soup.select('[data-reference-kind]')
+        self.assertEqual([(ref.get_text(), ref['data-reference-kind']) for ref in refs], [
+            ('炽涌', 'talent'), ('炽涌', 'talent'), ('火花爆发', 'spell'), ('巫师提灯', 'spell'),
+            ('海玻璃遗物', 'item'), ('古旧余烬', 'spell'),
+        ])
+        self.assertEqual([ref['data-tooltip-body'] for ref in refs[:2]], ['测试服Warrior描述', '测试服Mage描述'])
+        self.assertEqual(refs[2]['tabindex'], '0')
+        self.assertEqual(refs[2]['role'], 'button')
+        self.assertFalse(soup.select('h2 [data-reference-id], h4 [data-reference-id], pre [data-reference-id]'))
+        self.assertNotIn('$s1', result[0]['html'])
+        self.assertFalse(_soup(translated).select('[data-reference-id]'))
+        self.assertEqual(decorate_article_blocks_with_tooltips(result, article=_article(), blocks_en=english), result)
+
+    def test_plain_and_legacy_text_is_escaped_and_disabled_branches_do_not_query(self):
+        translated = [{'type': kind, 'text': '火花爆发 <em>原样</em>'}
+                      for kind in ('paragraph', 'list_item', 'quote')]
+        result = decorate_article_blocks_with_tooltips(translated, article=_article(), content_en='spark burst')
+        self.assertEqual(len(_soup(result).select('.guide-ref')), 3)
+        self.assertIn('&lt;em&gt;原样&lt;/em&gt;', result[0]['html'])
+        self.assertNotIn('html', translated[0])
+        pair = {'original': 'Spark Burst', 'translated': '火花爆发 <em>原样</em>'}
+        translated_pairs = decorate_legacy_pairs_with_tooltips([pair], article=_article())
+        self.assertEqual(translated_pairs[0]['translated'], pair['translated'])
+        self.assertIn('&lt;em&gt;', translated_pairs[0]['translated_html'])
+        article = _saved_article('[PTR] Legacy', legacy=True)
+        data = self.client.get(reverse('portal_article_detail', args=[article.pk])).json()['data']
+        self.assertIn('data-reference-branch="ptr"', data['content_cn'][0]['translated_html'])
+        no_original = _html(f'<p>火花爆发</p><a href="{_SPELL_LINK}">火花爆发</a>')
+        direct = decorate_article_blocks_with_tooltips(no_original, article=_article())
+        self.assertEqual(len(_soup(direct).select('.guide-ref')), 1)
+        for article in (_article('[无限] 更新'), _article('[Classic] Updates'), SimpleNamespace()):
+            with self.assertNumQueries(0):
+                self.assertEqual(decorate_article_blocks_with_tooltips(no_original, article=article), no_original)
+                self.assertEqual(decorate_legacy_pairs_with_tooltips([pair], article=article), [pair])
+
+
+@skipUnless(sync_playwright, '需要 Playwright')
+class NewsEntityTooltipBrowserTests(StaticLiveServerTestCase):
+    def test_edge_shares_guide_and_item_tooltips(self):
+        _data()
+        article = _saved_article('[PTR] Preview', translated=_html(
+            f'<p>预览：火花爆发与 <a href="{_ITEM_LINK}">海玻璃遗物</a></p>'
+            f'<p><a href="{_SPELL_LINK}">火花爆发</a></p>'
+        ))
+        pixel = b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jg2sAAAAASUVORK5CYII=')
+        with sync_playwright() as pw:
+            try:
+                browser = pw.chromium.launch(channel='msedge')
+            except PlaywrightError as exc:
+                if 'distribution' not in str(exc) and 'Executable doesn' not in str(exc):
+                    raise
+                self.skipTest('本机未安装 Edge')
+            with browser:
+                page = browser.new_page()
+                errors = []
+                page.on('pageerror', lambda error: errors.append(str(error)))
+
+                def route_request(route):
+                    if route.request.url.startswith(_ICON_ROOT):
+                        route.fulfill(body=pixel, content_type='image/png')
+                    elif route.request.url.startswith(self.live_server_url + '/'):
+                        route.continue_()
+                    else:
+                        route.fulfill(body='', status=204)
+
+                page.route('**/*', route_request)
+                page.goto(self.live_server_url + reverse('portal_article', args=[article.pk]))
+                expect(page.locator('.bluepost-channel-badge[data-game-version="test"]')).to_have_text('[测试服]')
+                spell = page.locator('.article-content span.guide-ref[data-reference-kind="spell"]')
+                icon = spell.locator('img')
+                expect(icon).to_have_css('display', 'inline-block')
+                expect(icon).to_have_css('width', '18px')
+                expect(icon).to_have_css('height', '18px')
+                spell.hover()
+                expect(page.locator('#guide-reference-tooltip')).to_contain_text('测试服火花描述')
+                item = page.locator('.article-content a[data-wow-item-tooltip]')
+                item.hover()
+                expect(page.locator('.wow-item-tooltip')).to_contain_text('触发测试服海浪')
+                item.focus()
+                page.keyboard.press('Shift+Tab')
+                expect(spell).to_be_focused()
+                expect(page.locator('#guide-reference-tooltip')).to_be_visible()
+                self.assertEqual(errors, [])

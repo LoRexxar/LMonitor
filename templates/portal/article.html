@@ -9,6 +9,8 @@
     {% load static %}
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="{% static 'shared/css/bluepost-channel.css' %}?v=20261108_channel_colors_1">
+    <link rel="stylesheet" href="{% static 'shared/css/class-guide-tooltip.css' %}?v=20260910_local">
+    <link rel="stylesheet" href="{% static 'shared/css/wow-item-tooltip.css' %}?v=20261115_guide_variants">
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
     <style>
@@ -28,6 +30,14 @@
         .article-content ol { list-style: decimal; }
         .article-content li { margin-bottom: 0.4rem; line-height: 1.6; }
         .article-content img { max-width: 100%; border-radius: 0.75rem; margin: 1rem auto; display: block; }
+        .article-content .guide-ref { display: inline; font-size: inherit; font-weight: 600; color: #4654b4; }
+        .portal-theme-dark .article-content .guide-ref { color: #b1baff; }
+        .article-content a.guide-ref { text-decoration-style: dotted; }
+        .article-content .guide-ref img {
+            display: inline-block; width: 18px; height: 18px; margin: 0 3px 0 0;
+            border-radius: 3px; vertical-align: -3px; max-width: none;
+        }
+        .article-content .guide-ref img[hidden] { display: none; }
         .article-content .wowhead-youtube { width: 100%; max-width: 800px; aspect-ratio: 16 / 9; margin: 1rem auto; }
         .article-content .wowhead-youtube iframe { display: block; width: 100%; height: 100%; border: 0; }
         .article-content .d-image-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.75rem; margin: 1.25rem 0; }
@@ -74,11 +84,8 @@
             return "";
         }
 
-        function renderBlocks(blocks) {
+        function renderBlocks(blocks, branch) {
             if (!Array.isArray(blocks) || !blocks.length) return '';
-            if (blocks.length === 1 && blocks[0] && blocks[0].type === 'html') {
-                return sanitizeArticleHtml(blocks[0].html || '');
-            }
             let html = '';
             let listOpen = false;
             let listType = '';
@@ -93,10 +100,14 @@
                 if (!block || typeof block !== 'object') return;
                 const type = block.type || 'paragraph';
                 if (type !== 'list_item') closeList();
-                if (type === 'heading') {
+                const text = block.html && branch && ['paragraph', 'list_item', 'quote'].includes(type)
+                    ? sanitizeArticleHtml(block.html, branch) : escapeHtml(block.text || '');
+                if (type === 'html') {
+                    html += sanitizeArticleHtml(block.html, branch);
+                } else if (type === 'heading') {
                     html += `<h2>${escapeHtml(block.text || '')}</h2>`;
                 } else if (type === 'quote') {
-                    html += `<blockquote>${escapeHtml(block.text || '')}</blockquote>`;
+                    html += `<blockquote>${text}</blockquote>`;
                 } else if (type === 'list_item') {
                     const wantedList = block.ordered ? 'ol' : 'ul';
                     if (!listOpen || listType !== wantedList) {
@@ -105,16 +116,16 @@
                         html += `<${listType}>`;
                         listOpen = true;
                     }
-                    html += `<li>${escapeHtml(block.text || '')}</li>`;
-                } else if (block.text) {
-                    html += `<p>${escapeHtml(block.text)}</p>`;
+                    html += `<li>${text}</li>`;
+                } else if (text) {
+                    html += `<p>${text}</p>`;
                 }
             });
             closeList();
             return html;
         }
 
-        function sanitizeArticleHtml(html) {
+        function sanitizeArticleHtml(html, branch) {
             const template = document.createElement('template');
             template.innerHTML = String(html || '');
             template.content.querySelectorAll('script, style, form').forEach(el => el.remove());
@@ -136,8 +147,18 @@
             });
             template.content.querySelectorAll('noscript').forEach(el => el.replaceWith(...el.childNodes));
             template.content.querySelectorAll('*').forEach(el => {
+                const reference = ['ptr', 'retail'].includes(branch)
+                    && el.matches('a.guide-ref, span.guide-ref')
+                    && el.dataset.referenceBranch === branch
+                    && /^(spell|talent|item)$/.test(el.dataset.referenceKind || '')
+                    && /^[1-9][0-9]*$/.test(el.dataset.referenceId || '');
+                if (!reference) el.classList.remove('guide-ref');
                 [...el.attributes].forEach(attr => {
                     if (/^on/i.test(attr.name)) el.removeAttribute(attr.name);
+                    if (attr.name === 'data-wow-item-tooltip-url' || (!reference &&
+                        /^data-(reference-|guide-tooltip$|tooltip-|wow-item-tooltip)/.test(attr.name))) {
+                        el.removeAttribute(attr.name);
+                    }
                     if ((attr.name === 'href' || attr.name === 'src') && /^javascript:/i.test(attr.value.trim())) {
                         el.removeAttribute(attr.name);
                     }
@@ -156,12 +177,13 @@
             });
         }
 
-        function renderLegacyTranslation(pairs) {
+        function renderLegacyTranslation(pairs, branch) {
             if (!Array.isArray(pairs)) return '';
-            return pairs.map(pair => `
+            return pairs.filter(pair => pair && typeof pair === 'object').map(pair => `
                 <div class="translation-pair">
                     ${pair.translated
-                        ? `<div class="translated-text">${escapeHtml(pair.translated)}</div>
+                        ? `<div class="translated-text">${branch && pair.translated_html
+                            ? sanitizeArticleHtml(pair.translated_html, branch) : escapeHtml(pair.translated)}</div>
                            <div class="original-text">${escapeHtml(pair.original)}</div>`
                         : `<div class="translated-text">${escapeHtml(pair.original)}</div>`
                     }
@@ -203,17 +225,21 @@
                     ? article.source
                     : 'other';
                 const sourceName = sourceNames[article.source] || article.source;
-                const versionLabel = article.source === 'blizzard_tracker' ? article.game_version_label : '';
+                const versions = {ptr: '测试服', retail: '正式服', forever: '无限服', classic: '怀旧服'};
+                const resolvedVersion = article.resolved_game_version;
+                const boardVersion = article.source === 'blizzard_tracker' ? article.game_version : '';
+                const version = resolvedVersion === 'ptr' ? 'test' : resolvedVersion || boardVersion;
+                const versionLabel = (boardVersion === version && article.game_version_label)
+                    || versions[resolvedVersion] || '';
                 const versionTooltip = article.forum_category?.name
                     ? ` title="${escapeHtml(article.forum_category.name)}"` : '';
                 const versionBadge = versionLabel
-                    ? `<span class="bluepost-channel-badge" data-game-version="${escapeHtml(article.game_version || '')}"${versionTooltip}>[${escapeHtml(versionLabel)}]</span>` : '';
+                    ? `<span class="bluepost-channel-badge" data-game-version="${escapeHtml(version || '')}"${versionTooltip}>[${escapeHtml(versionLabel)}]</span>` : '';
                 const href = sanitizeHref(article.url);
 
-                let contentHtml = renderBlocks(article.content_blocks_cn) || renderBlocks(article.content_blocks);
-                if (!contentHtml && article.content_cn && Array.isArray(article.content_cn)) {
-                    contentHtml = renderLegacyTranslation(article.content_cn);
-                }
+                let contentHtml = renderBlocks(article.content_blocks_cn, article.tooltip_branch)
+                    || renderLegacyTranslation(article.content_cn, article.tooltip_branch)
+                    || renderBlocks(article.content_blocks);
                 if (!contentHtml) {
                     contentHtml = '<div class="text-slate-500">暂无内容，请访问原文查看。</div>';
                 }
@@ -235,6 +261,10 @@
                     </div>
                 `;
                 markArticleSubheadings(container, sourceKey);
+                container.querySelectorAll('.article-content .guide-ref img').forEach(img => {
+                    img.addEventListener('error', () => { img.hidden = true; }, {once: true});
+                    if (img.complete && !img.naturalWidth) img.hidden = true;
+                });
             } catch (e) {
                 container.innerHTML = '<div class="text-center text-red-500">加载失败：' + escapeHtml(e.message) + '</div>';
             }
@@ -242,5 +272,7 @@
 
         loadArticle();
     </script>
+    <script src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover" defer></script>
+    <script src="{% static 'shared/js/class-guide-tooltip.js' %}?v=20260910_local" defer></script>
 </body>
 </html>

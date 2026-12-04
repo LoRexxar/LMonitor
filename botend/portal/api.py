@@ -690,6 +690,11 @@ class PortalNewsIndexAPIView(View):
 
 class PortalArticleDetailAPIView(View):
     def get(self, request, article_id):
+        from botend.services.news_entity_tooltips import (
+            decorate_article_blocks_with_tooltips, decorate_legacy_pairs_with_tooltips,
+        )
+        from botend.services.wow_news_glossary_service import article_tooltip_branch, resolve_article_game_version
+
         try:
             article = WowArticle.objects.select_related('blizzard_topic__category').get(id=article_id, is_active=True)
         except WowArticle.DoesNotExist:
@@ -699,10 +704,18 @@ class PortalArticleDetailAPIView(View):
         if article.content_cn:
             try:
                 content_cn = json.loads(article.content_cn)
-            except Exception:
+            except ValueError:
                 content_cn = None
         content_blocks = loads_blocks(article.content_blocks)
         content_blocks_cn = loads_blocks(article.content_blocks_cn)
+        resolved_game_version = resolve_article_game_version(article)
+        tooltip_branch = article_tooltip_branch(article)
+        display_blocks_cn = decorate_article_blocks_with_tooltips(
+            display_article_blocks(content_blocks_cn), article=article,
+            blocks_en=content_blocks, content_en=article.content or '',
+        )
+        if isinstance(content_cn, list):
+            content_cn = decorate_legacy_pairs_with_tooltips(content_cn, article=article)
         content = article.content or ''
         if article.source == 'nga':
             # Keep the legacy hover/generic-article contract plain text while the
@@ -725,7 +738,9 @@ class PortalArticleDetailAPIView(View):
                 'content': display_image_html(content),
                 'content_cn': content_cn,
                 'content_blocks': display_article_blocks(content_blocks),
-                'content_blocks_cn': display_article_blocks(content_blocks_cn),
+                'content_blocks_cn': display_blocks_cn,
+                'resolved_game_version': resolved_game_version,
+                'tooltip_branch': tooltip_branch,
                 **_article_channel(article),
             }
         })
