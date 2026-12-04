@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from botend.services.journal_text import integer
+from botend.services.journal_ptr_season import PTR_TIER
 from botend.services.season_keys import canonical_season_key
 
 
@@ -40,6 +41,11 @@ class JournalClassification:
         links = payload.get('tier_links')
         if links is None:
             links = self.legacy_links.get(build, {}).get(iid)
+        if build.startswith('12.2.') and overlay and PTR_TIER['id'] in original:
+            # Neither historical expansion filters nor the active retail season
+            # should pick up a second, PTR copy of the same instance.
+            return {**payload, 'tier_ids': [PTR_TIER['id']], 'tier_names': [PTR_TIER['name']],
+                    'tier_name': PTR_TIER['name'], 'is_current_season': False, 'season_label': PTR_TIER['name']}
         if links is not None:
             current = any(
                 integer(link['tier_id']) in self.current_ids and (

@@ -1,0 +1,444 @@
+{
+  "12.2.0.71269": {
+    "281643": [
+      {
+        "en": "Equip: Your attacks have a high chance to uncover a shiny to stash in the bucket. Up to 20 shinies can fit at a time.",
+        "zh": "装备：你的攻击很有可能找出一件亮闪闪的宝贝，收进桶里。桶里最多能装20件。",
+        "source": "official",
+        "spell_id": 1312036
+      },
+      {
+        "en": "Use: Dump your stash to bribe a gronnling to assist you for 20 sec. Your minion gains 56587 health and deals increased damage per shiny. 40% of your damage taken is redirected to the gronnling until its demise. (20 Sec Cooldown)",
+        "zh": "使用：倒出桶里的宝贝，贿赂一只小戈隆，让它协助你战斗，持续20秒。每给出一件宝贝，你的仆从就会获得56587点生命值且造成的伤害增加。你所受伤害的40%会转移给小戈隆，直到它阵亡。（冷却时间：20秒）",
+        "source": "official",
+        "spell_id": 1312069
+      }
+    ],
+    "281647": [
+      {
+        "en": "Use: Engulf yourself in a torus of Azerite power, granting you 158 Primary Stat for 20 sec and increasing by 158 additional Primary Stat every 1 sec for the remaining duration as you become attuned to its harmonics. (3 Min Cooldown)",
+        "zh": "使用：将自己包裹在艾泽里特能量环中，获得158点主属性，持续20秒。随着你逐渐与能量环的谐波共鸣，在剩余时间内每1秒额外获得158点主属性。（冷却时间：3分钟）",
+        "source": "official",
+        "spell_id": 1312060
+      }
+    ],
+    "281654": [
+      {
+        "en": "Equip: Your attacks have a high chance to grant you authorization to exterminate your foes, increasing your 382 Mastery for 10 sec.\nWhile authorized, you have a chance to instantly reoriginate non-elite enemies.",
+        "zh": "装备：你的攻击有高几率赋予你灭绝敌人的权限，使你的精通提高382点，持续10秒。 获得权限期间，你有几率立即重组非精英敌人。",
+        "source": "official",
+        "spell_id": 1312093
+      }
+    ],
+    "281656": [
+      {
+        "en": "Equip: Your attacks have a high chance to grant Triangulate Target. At 3 stacks, gain 134 Critical Strike for 15 sec as you seize on your enemies' weaknesses.\nIf authorized, your chance to reoriginate foes is increased by 100%.",
+        "zh": "装备：你的攻击有高几率触发三角定位。叠加至3层时，你会抓住敌人的弱点，获得134点爆击，持续15秒。 若获得授权，你重组敌人的几率将提高100%。",
+        "source": "official",
+        "spell_id": 1312102
+      }
+    ],
+    "281658": [
+      {
+        "en": "Equip: You have a high chance to follow up your attacks with a Reorigination Strike, dealing (92124 * 1) Cosmic damage to your target and reduced damage to up to 8 nearby enemies.",
+        "zh": "装备：你的攻击有很高的几率触发一次重组打击，对目标造成(92124 * 1)点宇宙伤害，并对附近最多8名敌人造成较低的伤害。",
+        "source": "official",
+        "spell_id": 1312105
+      }
+    ],
+    "282505": [
+      {
+        "en": "Equip: Your spells and abilities have a chance to let out a resonating hymn which uproots a nearby Azerite crystal. These crystals last for 20 sec, and standing within 10 yards of them grants a stacking 156 Primary Stat.",
+        "zh": "装备：你的法术和技能有一定几率奏出共鸣的圣歌，将附近的一株艾泽里特水晶连根拔起。这些水晶持续20秒，站在其10码范围内可获得可叠加的156点主属性。",
+        "source": "machine"
+      }
+    ],
+    "282506": [
+      {
+        "en": "Use: Align the prism for 2 sec and unleash an orb of destruction in front of you, dealing (1 * 36437 * 6) Cosmic damage over 6 sec to all enemies struck.\nIf the orb strikes 3 or fewer enemies, absorb the remaining cosmic energy and gain 648 Primary Stat for 15 sec. (3 Min Cooldown)",
+        "zh": "使用：将棱镜校准2秒，然后在你面前释放一颗毁灭之球，在6秒内对所有被击中的敌人造成（1 * 36437 * 6）点宇宙伤害。\n如果毁灭之球只击中了3个或更少的敌人，则吸收剩余的宇宙能量，获得648点主属性，持续15秒。（3分钟冷却）",
+        "source": "machine"
+      }
+    ],
+    "282507": [
+      {
+        "en": "Equip: 5% of your healing is stored within the heart. Up to 2195341 healing can be stored.",
+        "zh": "装备：你造成的治疗量有5%会储存在心脏中。最多可储存2195341点治疗量。",
+        "source": "machine"
+      },
+      {
+        "en": "Use: Release your stored healing as purified motes that aid 4 wounded allies, each absorbing damage equal to your stored power split evenly. (20 Sec Cooldown)",
+        "zh": "使用：将储存的治疗量释放为纯净的光尘，救助4名受伤的盟友，每名盟友平均分摊吸收相当于你储存能量的伤害。（20秒冷却）",
+        "source": "machine"
+      }
+    ],
+    "282508": [
+      {
+        "en": "Equip: Every 20 sec the fragment shows you the innermost fears of a nearby ally.\nDirectly healing them casts those fears aside, granting you 289 of your highest secondary stat and your ally 102 of their highest secondary stat for 10 sec.",
+        "zh": "装备：每隔20秒，该碎片会向你展示附近一名盟友内心深处的恐惧。\n直接治疗该盟友可驱散这些恐惧，使你获得289点你最高的次要属性，并使你的盟友获得102点其最高的次要属性，持续10秒。",
+        "source": "machine"
+      }
+    ],
+    "282509": [
+      {
+        "en": "Use: Activate the beacon and Titanforge yourself. The process is excruciating, reducing you to 1% of your maximum health, but you gain a shield that absorbs all damage for 8 sec. If an attack would deal more than 200% of your maximum health to you, the shield breaks immediately.\nThe shield arcs lightning from you every 2 sec, dealing 96043 Nature damage to foes nearby.\nValid only for tank specializations. (5 Min Cooldown)",
+        "zh": "使用：启动信标，对自己进行泰坦锻造。这一过程极其痛苦，会将你的生命值降至最大值的1%，但你会获得一面护盾，在8秒内吸收所有伤害。如果一次攻击对你造成的伤害超过你最大生命值的200%，护盾会立即破碎。\n该护盾每隔2秒从你身上放出闪电，对附近的敌人造成96043点自然伤害。\n仅对坦克专精有效。（5分钟冷却）",
+        "source": "machine"
+      }
+    ],
+    "282510": [
+      {
+        "en": "Equip: Every 20 sec the canister will store 1 charge of Realmguard Shielding. Each charge grants you 55 Strength or Agility. You may store up to 6 charges.\nTaking damage exceeding 50% of your maximum health in a single hit consumes a charge to reduce the incoming damage by 50%, up to a maximum of 463852.\nValid only for tank specializations.",
+        "zh": "装备：每隔20秒，该容器会储存1层领域守护护盾充能。每层充能为你提供55点力量或敏捷。你最多可储存6层充能。\n单次受到的伤害超过你最大生命值的50%时，消耗一层充能，将所受伤害降低50%，最多降低463852点。\n仅对坦克专精有效。",
+        "source": "machine"
+      }
+    ],
+    "282511": [
+      {
+        "en": "Equip: Your damaging spells have a chance to power the device, forging a combat drone that fires a Focused Blast at your target, inflicting (1 * 8972 * 6) Arcane damage over 6 sec to your target. (5s cooldown)",
+        "zh": "装备：你的伤害性法术有一定几率为该装置充能，锻造出一台战斗无人机，向你的目标发射聚能轰击，在6秒内对你的目标造成（1 * 8972 * 6）点奥术伤害。（5秒冷却）",
+        "source": "machine"
+      },
+      {
+        "en": "Use: Toggle your combat drone's attack mode to Arcane Forgeblasts. (20 Sec Cooldown)",
+        "zh": "使用：切换你的战斗无人机的攻击模式为奥术锻炉轰击。（20秒冷却）",
+        "source": "machine"
+      }
+    ],
+    "282512": [
+      {
+        "en": "Use: Mark your target with an ominous constellation and gain 755 Haste for 20 sec. Damaging them aligns the stars.\nAligning 5 stars shatters the constellation, granting you an additional 333 Haste for the remaining duration. (1s cooldown) (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：用一组不祥的星座标记你的目标，获得755急速，持续20秒。对其造成伤害会使星辰逐渐对齐。\n对齐5颗星辰后，星座会碎裂，在剩余持续时间内额外为你提供333急速。（1秒冷却）（1分钟30秒冷却）",
+        "source": "machine"
+      }
+    ],
+    "282513": [
+      {
+        "en": "Use: Commune with the Worldsoul and gain 327 Mastery, Critical Strike, and Haste for 15 sec. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：与世界之魂沟通，获得327精通、暴击和急速，持续15秒。（1分钟30秒冷却）",
+        "source": "machine"
+      }
+    ],
+    "282514": [
+      {
+        "en": "Equip: Your spells have a high chance to coalesce a stack of Void Essence, granting 82 Intellect. Coalescing 6 Void Essence converts it into Void Infusion which grants you (6 * 82 + 142) Intellect for 10 sec.",
+        "zh": "装备：你的法术有很大几率凝聚一层虚空精华，提供82点智力。凝聚6层虚空精华后，会将其转化为虚空灌注，为你提供（6 * 82 + 142）点智力，持续10秒。",
+        "source": "machine"
+      }
+    ],
+    "282515": [
+      {
+        "en": "Equip: Critical strikes have a chance to Overheat, granting 24 Critical Strike for 15 sec. Critical strikes during Overheat stack it up to 10 times. The duration is not refreshed.\nEvery 10 critical strikes cause an overload, unleashing a Titanic Strike which deals (1 * 80163) Fire damage to your target and stacks Overheat. (15s cooldown)",
+        "zh": "装备：暴击有一定几率引发过热，提供24暴击，持续15秒。过热期间打出暴击可叠加此效果，最多叠加10次。持续时间不会刷新。\n每打出10次暴击会引发一次过载，释放出一记泰坦之击，对你的目标造成（1 * 80163）点火焰伤害并叠加过热。（15秒冷却）",
+        "source": "machine"
+      }
+    ],
+    "282516": [
+      {
+        "en": "Use: Receive a list of scientific requests from the Titans. Everybody loves science, so complete any 1 of the 3 experiments to gain 1010 Mastery, Haste, or Critical Strike for 20 sec. (2 Min Cooldown)",
+        "zh": "使用：接收一份来自泰坦的科学请求清单。人人都爱科学，完成3项实验中的任意1项，即可获得1010点精通、急速或暴击，持续20秒。（2分钟冷却）",
+        "source": "machine"
+      }
+    ],
+    "282517": [
+      {
+        "en": "Equip: Dealing damage has a chance to slam your target and all nearby enemies with an Abyssal Crush, inflicting 37796 Shadow damage.\nIf Abyssal Crush only strikes 1 target, the damage increases by 300% and you gain 268 Mastery for 10 sec.",
+        "zh": "装备：造成伤害时有一定几率用深渊冲撞猛击你的目标及附近所有敌人，造成37796点暗影伤害。\n如果深渊冲撞只击中了1个目标，则伤害提高300%，并为你提供268点精通，持续10秒。",
+        "source": "machine"
+      }
+    ],
+    "282518": [
+      {
+        "en": "Equip: Your attacks have a chance to make you proliferate, creating a double who attacks your foes for 20 sec.\nYour doubles attacks return some of the target's essence to you, granting a stacking 16 Haste which remains as long as your double still stands.",
+        "zh": "装备：你的攻击有一定几率使你获得增殖，召唤出一个分身，在20秒内攻击你的敌人。\n你的分身攻击会将目标的部分精华返还给你，为你提供可叠加的16急速效果，只要分身仍然存在，该效果就会持续。",
+        "source": "machine"
+      }
+    ],
+    "282519": [
+      {
+        "en": "Use: Ingest worldsoul energy and gain Unstable Infusion for 30 sec, granting 1743 of a random secondary stat or 1082 Strength or Agility. Inflicting damage may cause the chosen effect to change. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：摄入世界之魂能量，获得不稳定灌注，持续30秒。随机获得1743点某项次要属性，或获得1082点力量或敏捷。造成伤害时，此效果可能改变。（冷却时间：1分钟30秒）",
+        "source": "machine"
+      }
+    ],
+    "282542": [
+      {
+        "en": "Equip: Your damaging spells have a chance to unleash Lingering Infinity at your target, dealing (1439 * 6) Cosmic damage over 6 sec.",
+        "zh": "装备：你的伤害性法术有一定几率向目标释放绵延无穷，在6秒内造成（1439 * 6）点宇宙伤害。",
+        "source": "machine"
+      },
+      {
+        "en": "(2) Set : Lingering Infinity is unleashed 100% more often while Ascended.",
+        "zh": "（2）件套：在飞升状态下，绵延无穷的释放频率提高100%。",
+        "source": "machine"
+      }
+    ],
+    "284458": [
+      {
+        "en": "Equip: Your healing spells have a high chance to grant your target a Titanflux Shield for 20 sec which absorbs 109061 damage.",
+        "zh": "装备：你的治疗法术有很高几率为目标提供泰坦涌流护盾，持续20秒，可吸收109061点伤害。",
+        "source": "machine"
+      }
+    ],
+    "284590": [
+      {
+        "en": "Equip: Your damaging spells and abilities have a chance to imbue you with Stellar Might, granting 569 Strength or Agility for 15 sec.",
+        "zh": "装备：你的伤害性法术和技能有一定几率使你获得星辉之力，赋予569点力量或敏捷，持续15秒。",
+        "source": "machine"
+      }
+    ],
+    "290267": [
+      {
+        "en": "Equip: Taking Cosmic damage has a chance to unleash the latent powers of the graft, granting you 97 Leech for 8 sec.",
+        "zh": "装备：受到宇宙伤害时有一定几率激发嫁接体中沉睡的力量，为你提供97点吸血效果，持续8秒。",
+        "source": "machine"
+      }
+    ],
+    "56328": [
+      {
+        "zh": "装备：你的近战和远程攻击有一定几率使你获得敏捷提高36点的效果，持续15秒。",
+        "en": "Equip: Your melee and ranged attacks have a chance to grant 36 Agility for 15 sec.",
+        "source": "official",
+        "spell_id": 92093
+      }
+    ],
+    "56339": [
+      {
+        "zh": "装备：你的法术有几率唤醒埋藏的黑暗卷须，使你的精通提高54，持续15秒。",
+        "en": "Equip: Your spells have a chance to awaken buried tendrils of darkness, granting 54 Mastery for 15 sec.",
+        "source": "official",
+        "spell_id": 90899
+      }
+    ],
+    "56345": [
+      {
+        "en": "Use: Increases your Strength by 28 for 15 sec. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：力量提高28点，持续15秒。（冷却时间：1分钟30秒）",
+        "source": "machine"
+      }
+    ],
+    "56347": [
+      {
+        "en": "Equip: Melee attacks which reduce you below 35% health cause you to gain 14 armor for 10 sec.   Cannot occur more than once every 30 sec. (30s cooldown)",
+        "zh": "装备：当一次近战攻击使你的生命值降至35%以下时，获得14点护甲，持续10秒。此效果每30秒最多触发一次。（冷却时间：30秒）",
+        "source": "machine"
+      }
+    ],
+    "56351": [
+      {
+        "zh": "装备：你的治疗法术造成爆击后有一定几率使你获得33全能，持续15秒。",
+        "en": "Equip: Your healing spell critical strikes have a chance to grant 33 Versatility for 15 sec.",
+        "source": "official",
+        "spell_id": 91140
+      }
+    ],
+    "109997": [
+      {
+        "zh": "使用：精通提高66点，持续20秒。（冷却时间：2分钟）",
+        "en": "Use: Grants 66 Mastery for 20 sec. (2 Min Cooldown)",
+        "source": "official",
+        "spell_id": 165485
+      }
+    ],
+    "110002": [
+      {
+        "zh": "使用：一支燃烧的箭矢刺穿目标，造成(788 * 1)点火焰伤害，由附近的敌人分摊。其中剩余生命值最高的受击目标会燃起烈焰，额外受到(131 * 1)点火焰伤害。（冷却时间：1分钟）",
+        "en": "Use: A burning arrow pierces your target, inflicting (788 * 1) Fire damage, split among nearby enemies. The struck enemy with the highest remaining health erupts in flames, taking an additional (131 * 1) Fire damage. (1 Min Cooldown)",
+        "source": "official",
+        "spell_id": 1323750
+      }
+    ],
+    "110017": [
+      {
+        "zh": "使用：全能提高91点，持续20秒。（冷却时间：2分钟）",
+        "en": "Use: Grants 91 Versatility for 20 sec. (2 Min Cooldown)",
+        "source": "official",
+        "spell_id": 165534
+      },
+      {
+        "zh": "使用：启动起搏器，电缆间顿时火花四溅，涌动的能量使你的急速提高66点，持续10秒。（冷却时间：2分钟）",
+        "en": "Use: Crackle the jumper cables, surging with energy that increases your Haste by 66 for 10 sec. (2 Min Cooldown)",
+        "source": "official",
+        "spell_id": 1323746
+      }
+    ],
+    "133206": [
+      {
+        "zh": "装备：你的近战和远程攻击有一定几率使你获得敏捷提高33点的效果，持续15秒。",
+        "en": "Equip: Your melee and ranged attacks have a chance to grant 33 Agility for 15 sec.",
+        "source": "official",
+        "spell_id": 92093
+      }
+    ],
+    "133216": [
+      {
+        "zh": "装备：你的法术有几率唤醒埋藏的黑暗卷须，使你的精通提高49，持续15秒。",
+        "en": "Equip: Your spells have a chance to awaken buried tendrils of darkness, granting 49 Mastery for 15 sec.",
+        "source": "official",
+        "spell_id": 90899
+      }
+    ],
+    "133222": [
+      {
+        "en": "Use: Increases your Strength by 26 for 15 sec. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：力量提高26点，持续15秒。（冷却时间：1分钟30秒）",
+        "source": "machine"
+      }
+    ],
+    "133224": [
+      {
+        "en": "Equip: Melee attacks which reduce you below 35% health cause you to gain 13 armor for 10 sec.   Cannot occur more than once every 30 sec. (30s cooldown)",
+        "zh": "装备：当一次近战攻击使你的生命值降至35%以下时，获得13点护甲，持续10秒。此效果每30秒最多触发一次。（冷却时间：30秒）",
+        "source": "machine"
+      }
+    ],
+    "133227": [
+      {
+        "zh": "装备：你的治疗法术造成爆击后有一定几率使你获得30全能，持续15秒。",
+        "en": "Equip: Your healing spell critical strikes have a chance to grant 30 Versatility for 15 sec.",
+        "source": "official",
+        "spell_id": 91140
+      }
+    ],
+    "159624": [
+      {
+        "en": "Use: Brandish the Voodoo Doll at your target, dealing 275 Shadow damage over 6 sec, and an additional 413 Shadow damage after 6 sec. (2 Min Cooldown)",
+        "zh": "使用：向目标挥动巫毒人偶，在6秒内造成275点暗影伤害，并在6秒后额外造成413点暗影伤害。（冷却时间：2分钟）",
+        "source": "machine"
+      }
+    ],
+    "159625": [
+      {
+        "en": "Use: Sip from the vial, gaining (3 * 9) Strength, which decays over 18 sec. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：饮下瓶中的液体，获得（3 * 9）点力量，力量加成在18秒内逐渐衰减。（冷却时间：1分钟30秒）",
+        "source": "machine"
+      }
+    ],
+    "159626": [
+      {
+        "zh": "装备：你的攻击和受到的攻击都有几率触发孢子生长，持续4秒后爆炸。爆炸时会为你恢复217点生命值，并且造成55点伤害，由附近的所有敌人分摊。击中多个目标时会提高所造成的伤害。",
+        "en": "Equip: Your attacks and attacks made against you have a chance to trigger spores to grow for 4 sec before bursting. When they burst, they restore 217 health to you and deal 55 damage split among all nearby enemies. Deals increased damage when striking multiple targets.",
+        "source": "official",
+        "spell_id": 268035
+      }
+    ],
+    "159653": [
+      {
+        "en": "Equip: Your melee attacks have a chance to poison the enemy for 21 Nature damage over 9 sec, stacking up to 3 times.",
+        "zh": "装备：你的近战攻击有几率使敌人中毒，在9秒内造成21点自然伤害，最多叠加3层。",
+        "source": "machine"
+      }
+    ],
+    "178849": [
+      {
+        "en": "Use: Open the cage, creating a pool of anima at the target location for 15 sec. The pool grants 13 Critical Strike to up to 5 allies standing within it. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：打开笼子，在目标位置形成一片心能池，持续15秒。站在池中的最多5名盟友获得13点暴击。（冷却时间：1分钟30秒）",
+        "source": "machine"
+      }
+    ],
+    "178850": [
+      {
+        "en": "Use: Create a patch of light at the target location for 12 sec. Allies within the light split [544 * (1 + Versatility)] absorption every 4 sec while it persists.\nAbsorption is increased for each ally within the patch of light, up to 5. (2 Min Cooldown)",
+        "zh": "使用：在目标位置形成一片光域，持续12秒。光域内的盟友每4秒平分可吸收 [544 * (1 + 全能)] 点伤害的护盾。光域内的盟友越多，吸收量越高，最多计入5名盟友。（冷却时间：2分钟）",
+        "source": "machine"
+      }
+    ],
+    "178861": [
+      {
+        "en": "Equip: Your melee attacks have a chance to deal 513 Arcane damage split between enemies in a 10 yd cone in front of you.\nDamage is increased for each enemy struck, up to 5 enemies.",
+        "zh": "装备：你的近战攻击有几率对前方10码锥形范围内的敌人造成共计513点奥术伤害，由命中的敌人分摊。命中的敌人越多，伤害越高，最多计入5个敌人。",
+        "source": "machine"
+      }
+    ],
+    "178862": [
+      {
+        "en": "Use: Whirling blades form a shield that absorbs 60% of incoming damage, up to 3275, for 10 sec. (1 Min Cooldown)",
+        "zh": "使用：旋转的刀刃形成一道护盾，在10秒内吸收所受伤害的60%，最多吸收3275点。（冷却时间：1分钟）",
+        "source": "machine"
+      }
+    ],
+    "193791": [
+      {
+        "zh": "使用：撕裂时间，窃取自己未来的力量，使智力提高57点，持续20秒。效果结束后智力降低18点，持续20秒。（冷却时间：2分钟）",
+        "en": "Use: Tear through time and steal power from your future self, gaining 57 Intellect for 20 sec, then losing 18 Intellect for 20 sec. (2 Min Cooldown)",
+        "source": "official",
+        "spell_id": 385884
+      }
+    ],
+    "193815": [
+      {
+        "zh": "使用：召唤失落的矮人向你所在位置开火，在3秒内造成241点火焰伤害，由你和所有敌人分摊。 每有一个目标被击中，伤害都会提高，至多为5个目标。（冷却时间：2分钟）",
+        "en": "Use: Call on the Lost Dwarves to rain down cannon fire at your location dealing 241 Fire damage split between you and all enemies over 3 sec.\nDamage is increased for each target struck, up to 5 targets. (2 Min Cooldown)",
+        "source": "official",
+        "spell_id": 382139
+      }
+    ],
+    "212756": [
+      {
+        "en": "Equip: Falling below 75% health activates the defense matrix for up to 15 sec, absorbing 50% of damage taken up to a maximum of 3483. While the matrix holds, the resonator pulses every 1 sec to deal 38 Fire damage to all nearby enemies. Damage is reduced beyond 8 enemies.\nThis may only occur once every 1.5 min.",
+        "zh": "装备：当你的生命值降至75%以下时，启动防御矩阵，持续最多15秒。矩阵吸收所受伤害的50%，最多吸收3483点。矩阵存在期间，共鸣器每1秒发出一次脉冲，对附近所有敌人造成38点火焰伤害。超过8个敌人时伤害降低。此效果每1.5分钟最多触发一次。",
+        "source": "machine"
+      }
+    ],
+    "250223": [
+      {
+        "zh": "装备：你的伤害性法术有一定几率诅咒目标，在12秒内造成(2777 * 12)点暗影伤害。 如果目标在受诅咒期间死亡，该效果将转移至附近一名敌人，并在剩余持续时间内造成150%的暗影伤害。",
+        "en": "Equip: Your damaging spells have a chance to haunt the target, dealing (2777 * 12) Shadow damage over 12 sec.\nIf the target dies while haunted, the effect transfers to a nearby enemy, inflicting 150% of the Shadow damage over the remaining duration.",
+        "source": "official",
+        "spell_id": 1250541
+      }
+    ],
+    "250242": [
+      {
+        "en": "Equip: Taking damage has a chance to form a jelly shield for 10 sec, absorbing 40% of incoming damage, up to 194710.\nIf your health falls below 35%, the jelly instinctively thickens around you for 5 sec, absorbing up to 64903 damage. This effect can only activate once every 1 min.",
+        "zh": "装备：受到伤害时有几率生成一个持续10秒的凝胶护盾，吸收所受伤害的40%，最多吸收194710点。当你的生命值降至35%以下时，凝胶会本能地在你周围变厚，持续5秒，最多吸收64903点伤害。此效果每1分钟只能触发一次。",
+        "source": "machine"
+      }
+    ],
+    "250246": [
+      {
+        "en": "Equip: Your spells and abilities have a chance to release an energy orb that bounces between up to 5 nearby allies, increasing their Versatility by 63 for 12 sec. If an ally is below 50% health, the orb heals them for 11085 instead.",
+        "zh": "装备：你的法术和技能有几率释放一颗能量球，在附近最多5名盟友之间弹跳，使其全能提高63点，持续12秒。如果一名盟友的生命值低于50%，能量球会改为为其恢复11085点生命值。",
+        "source": "machine"
+      }
+    ],
+    "250257": [
+      {
+        "zh": "装备：你的伤害法术和技能有几率在目标体内撕开虚空的裂隙，爆发出邪恶能量，对附近敌人造成(1 * 19111)点暗影伤害。",
+        "en": "Equip: Your damaging spells and abilities have a chance to tear open a rift of the Void within your target, erupting for (1 * 19111) Shadow damage split among nearby enemies.",
+        "source": "official",
+        "spell_id": 1250601
+      }
+    ],
+    "250258": [
+      {
+        "en": "Equip: Your spells and abilities have a chance to awaken a soul within the vessel. Each soul increases your Primary Stat by 41 for 1 min.",
+        "zh": "装备：你的法术和技能有几率唤醒容器中的一个灵魂。每个灵魂使你的主属性提高41点，持续1分钟。",
+        "source": "machine"
+      }
+    ],
+    "287547": [
+      {
+        "zh": "装备：你的攻击有几率激荡体内受诅咒的鲜血，使你的爆击提高26，持续20秒。",
+        "en": "Equip: Your attacks have a chance to stir the cursed blood within, granting 26 Critical Strike for 20 sec.",
+        "source": "official",
+        "spell_id": 1323754
+      }
+    ],
+    "287548": [
+      {
+        "zh": "使用：破碎的灵魂自目标体内迸发而出，造成(76914 * 1)点暗影伤害，由附近敌人分摊。 被释放的灵魂有较低的几率使你的爆击提高128，持续5秒。（冷却时间：3分钟）",
+        "en": "Use: Torn souls erupt from your target, dealing (76914 * 1) Shadow damage split among nearby enemies.\nThe released souls have a low chance to empower you, granting 128 Critical Strike for 5 sec. (3 Min Cooldown)",
+        "source": "official",
+        "spell_id": 1323755
+      }
+    ],
+    "287549": [
+      {
+        "en": "Use: Stonevault Resonator empowers your next three healing spells and abilities to heal an additional 3803. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：矶石宝库共鸣器强化你接下来的三个治疗法术或技能，使其各额外恢复3803点生命值。（冷却时间：1分钟30秒）",
+        "source": "machine"
+      }
+    ]
+  }
+}

@@ -44,7 +44,7 @@ class PtrJournalGearOverlayTests(TestCase):
                   {'id': 4001, 'name': 'Noctinaxx', 'order': 2, 'difficulty_ids': [14],
                    'sections': [section], 'loot': [drop], 'description': 'Noctinaxx appears.',
                    'creatures': [{'name': 'Noctinaxx', 'image': 2}]}]
-        raw_rows = [{'id': 1327, 'name': 'Worldcore', 'description': '', 'kind': 'raid', 'expansion': 11,
+        raw_rows = [{'id': 1327, 'map_id': 3051, 'name': 'Worldcore', 'description': '', 'kind': 'raid', 'expansion': 11,
                      'tier_ids': [-122], 'difficulty_ids': [14], 'boss_counts': {'14': 2}, 'encounters': bosses}]
         native = deepcopy(raw_rows)
         native[0]['name'] = '世界之核'
@@ -53,7 +53,10 @@ class PtrJournalGearOverlayTests(TestCase):
         effect = 'Use: Heal for 56587 and redirect 40% for 20 sec. (20 Sec Cooldown)'
         variations = {item.item_id: {'variant_key': 'ptr2-tooltip:380', 'variant_type': 'drop_equipment',
                                      'item_level': 380, 'stats_json': {'intellect': 111}, 'compatible_slots': ['chest'],
-                                     'metadata': {'ptr_item': {'name': 'Owner Bucket', 'name_zh': '', 'description': '',
+                                     'metadata': {'variant_scope': 'ptr-2-default', 'tooltip_evidence': {
+                                         'sha256': 'a' * 64, 'url': f'https://nether.wowhead.com/ptr-2/tooltip/item/{item.item_id}?locale=enus'},
+                                         'ptr_item': {'source': 'wowhead_ptr_2', 'quality': 4,
+                                                      'name': 'Owner Bucket', 'name_zh': '', 'description': '',
                                                               'description_zh': '', 'icon': ''}},
                                      'source_json': [{'instance_id': 1327, 'encounter_id': 4001, 'type': 'raid'}],
                                      'effects_json': [{'description': effect}]}}
@@ -92,6 +95,7 @@ class PtrJournalGearOverlayTests(TestCase):
         report = {'encounters_without_sections': [], 'encounters_without_loot': []}
         with TemporaryDirectory() as directory, patch('botend.services.download_checkpoint.fsync_directory'), \
                 patch('botend.services.ptr_12_2_preview._source_build'), \
+                patch('botend.services.ptr_12_2_preview.TARGETS', {1327: (3051, 'raid')}), \
                 patch('botend.services.ptr_12_2_preview.active_ptr_build', return_value=build), \
                 patch('botend.services.ptr_12_2_preview.collect_journal', return_value=(raw_rows, catalog, report, {}, {})), \
                 patch('botend.services.ptr_12_2_preview.collect_gear', return_value=(variations, {}, set())), \
@@ -255,7 +259,7 @@ class PtrJournalGearOverlayTests(TestCase):
                 'condition_id': 0, 'display_season_id': 0, 'difficulty_ids': [14],
                 'url': f'https://www.wowhead.com/ptr-2/item={item.item_id}'}
         rows = [{
-            'id': 1327, 'name': '世界之核', 'kind': 'raid', 'expansion': 11, 'tier_ids': [-122],
+            'id': 1327, 'map_id': 3051, 'name': '世界之核', 'kind': 'raid', 'expansion': 11, 'tier_ids': [-122],
             'difficulty_ids': [14], 'boss_counts': {'14': 1},
             'encounters': [{'id': 4000, 'name': '预览首领', 'order': 1, 'difficulty_ids': [14],
                             'sections': [], 'loot': [drop], 'description': '', 'creatures': []}],
@@ -273,6 +277,7 @@ class PtrJournalGearOverlayTests(TestCase):
                 patch('botend.services.site_image_assets._published', return_value=receipts), \
                 patch('botend.services.published_wow_icons._index', return_value={}), \
                 patch('botend.services.ptr_12_2_preview._source_build') as discover, \
+                patch('botend.services.ptr_12_2_preview.TARGETS', {1327: (3051, 'raid')}), \
                 patch('botend.services.ptr_12_2_preview.collect_journal', return_value=(rows, catalog, report, {}, {})), \
                 patch('botend.services.ptr_12_2_preview.collect_gear', return_value=(variants, {}, set())) as collect:
             candidate = sync_ptr_12_2_preview(build, directory)
@@ -296,9 +301,10 @@ class PtrJournalGearOverlayTests(TestCase):
             path = '/portal/api/adventure-journal/1327/'
             loot = self.client.get(path + '?tab=loot').json()['loot'][0]
             self.assertEqual((loot['item_id'], loot['name']), (item.item_id, '测试服掉落'))
-            self.assertEqual(loot['details']['status'], 'unresolved')
-            self.assertIsNone(loot['details']['item_level'])
-            self.assertIn('PTR-2 默认变体为装等 380', loot['details']['note'])
+            self.assertEqual(loot['details']['status'], 'reference')
+            self.assertEqual(loot['details']['item_level'], 380)
+            self.assertEqual(loot['details']['stats'], ['+111 智力'])
+            self.assertIn('非所选难度', loot['details']['note'])
             tooltip_path = path + f'tooltip/item/{item.item_id}/'
             tooltip = self.client.get(tooltip_path).json()
             self.assertEqual(tooltip['source'], '12.2 PTR')

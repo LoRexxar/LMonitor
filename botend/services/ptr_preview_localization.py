@@ -20,6 +20,8 @@ from botend.services.journal_service import compile_journal, load_referenced_spe
 from botend.services.journal_source import WagoJournalSource
 from botend.services.journal_text import index
 from botend.services.ptr_12_2_preview import TARGETS, collect_journal
+from botend.services.journal_ptr_season import preview_id, published_row
+from botend.services.ptr_item_reference import matched_effect
 from botend.services.ptr_journal_gear_overlay import _sync_in_progress
 from botend.services.ptr_preview_translation import PreviewTranslator, build_glossary, faithful, needs_translation, official_text
 
@@ -51,7 +53,7 @@ def _scope(state, season, build, digest, targets):
             or season.gear_batch_key != batch or season.gear_sync_report.get('preview_digest') != digest):
         raise ValueError('候选必须对应当前已发布的 12.2 PTR 手册和装备批次')
     overlays = active.manifest.get('ptr_overlays', {})
-    if any(overlays.get(str(iid), {}).get('artifact_sha256') != digest for iid in targets):
+    if any(overlays.get(str(preview_id(iid)), {}).get('artifact_sha256') != digest for iid in targets):
         raise ValueError('候选与当前手册覆盖项不一致')
     return active, batch
 
@@ -164,17 +166,15 @@ def _boss_name(zh, en):
 
 def _effect_text(ident, effect, links, cn_spells, us_spells):
     english = effect.get('description') or ''
-    current = effect.get('description_zh') or ''
-    if current and (not english or faithful(english, current)):
-        return current, english
     for sid in links.get((ident, english), ()):
         chinese = cn_spells.get(sid, {}).get('Description_lang') or ''
         template = us_spells.get(sid, {}).get('Description_lang') or ''
         if chinese and template:
             result = match_item_effect_templates(english, sid, template, chinese)
             if result and faithful(english, result):
+                effect['ptr_spell_template'] = {'id': sid, 'en': template, 'zh': chinese}
                 return result, english
-    return current if not english else '', english
+    return '', english
 
 
 @dataclass
@@ -218,6 +218,7 @@ def _localization_plan(package, inputs, service, progress):
     rows = deepcopy(package['rows'])
     variants = {str(ident): row for ident, row in package['variants'].items()}
     fields, items = [], {}
+    effect_counts, unreviewed_effects = Counter(), set()
     for ident, en in us_items.items():
         cn = cn_items.get(ident, {})
         variant = variants.get(str(ident), {})
@@ -229,7 +230,20 @@ def _localization_plan(package, inputs, service, progress):
                 'name_zh', 'description_zh')
         for effect in item['effects']:
             chinese, english = _effect_text(str(ident), effect, links, cn_spells, us_spells)
-            _fields(fields, effect, {'description_zh': chinese}, {'description_zh': english}, 'description_zh')
+            # Do not queue an unmatched combat effect for unrestricted machine
+            # translation. A cache hit passing token counts is not semantic proof.
+            reviewed = matched_effect(package['build'], ident, english)
+            effect.pop('description_zh', None)
+            effect['ptr_original_text'] = {'description_zh': english}
+            if chinese or reviewed:
+                origin = 'official' if chinese else reviewed['source']
+                effect['description_zh'] = chinese or reviewed['zh']
+                effect['ptr_text_sources'] = {'description_zh': origin}
+                effect_counts[origin] += 1
+            else:
+                effect['ptr_text_sources'] = {}
+                unreviewed_effects.add(english or f'ItemID {ident}: 缺少可核验特效原文')
+                effect_counts['missing'] += 1
 
     zh_instances = {row['id']: row for row in zh_rows}
     en_instances = {row['id']: row for row in en_rows}
@@ -273,6 +287,7 @@ def _localization_plan(package, inputs, service, progress):
         translator.generate(service, progress)
     pending = name_translator.pending.keys() | translator.pending.keys()
     counts = Counter(field.write(translator) for field in fields)
+    counts.update(effect_counts)
     counts.pop('', None)
     names = {}
     for instance in rows:
@@ -297,7 +312,7 @@ def _localization_plan(package, inputs, service, progress):
         items[ident]['sources'] = [({**source, **label}
                                     if (label := names.get((source.get('instance_id'), source.get('encounter_id'))))
                                     else source) for source in variant['source_json']]
-    return rows, {ident: items[ident] for ident in variants}, counts, sorted(pending - translator.results.keys())
+    return rows, {ident: items[ident] for ident in variants}, counts, sorted((pending - translator.results.keys()) | unreviewed_effects)
 
 
 def candidate_localization(package, directory, service, progress, *, refresh=False):
@@ -339,6 +354,7 @@ def apply_localization(path, checksum):
     state = JournalState.objects.select_for_update().get(pk='wow-zhCN')
     season = SeasonMeta.objects.select_for_update().get(season_key=PTR_SEASON)
     previous, batch = _scope(state, season, plan['build'], plan['artifact_sha256'], rows.keys())
+    rows = {preview_id(iid): published_row(row) for iid, row in rows.items()}
     if batch != plan['batch']:
         raise ValueError('装备批次与中文计划不一致')
     variants = list(WowItemVariantSnapshot.objects.select_for_update().filter(

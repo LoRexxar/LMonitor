@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import re
+from urllib.parse import urlencode
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import BoundedSemaphore, RLock
@@ -213,9 +214,9 @@ class WagoJournalSource:
             raise ValueError('Spell 来源在派生 SpellName 期间变化')
         return project_spell_names(content), source['rows'], digest
 
-    def _table_locked(self, table, locale='zhCN', *, row_filter=None, required_fields=(), lower_id=None, range_field='ID'):
+    def _table_locked(self, table, locale='zhCN', *, row_filter=None, required_fields=(), lower_id=None, range_field='ID', exact_ids=()):
         key = table if locale == 'zhCN' else f'{table}.{locale}'
-        identity = self.identity(table, locale)
+        identity: dict = self.identity(table, locale)
         params = {'build': self.build, 'locale': locale}
         if lower_id is not None:
             key += f'.gt-{lower_id}' if range_field == 'ID' else f'.{range_field}.gt-{lower_id}'
@@ -223,10 +224,17 @@ class WagoJournalSource:
             identity['lower_id'] = lower_id
             if range_field != 'ID':
                 identity['range_field'] = range_field
+        if exact_ids:
+            joined = '|'.join(map(str, exact_ids))
+            key += f'.{range_field}.in-{hashlib.sha256(joined.encode()).hexdigest()}'
+            params[f'filter[{range_field}]'] = joined
+            identity.update(range_field=range_field, exact_ids=list(exact_ids))
         path = self.directory / f'{key}.csv'
         url = f'https://wago.tools/db2/{table}/csv?build={self.build}&locale={locale}'
         if lower_id is not None:
             url += f'&filter%5B{range_field}%5D=%3E{lower_id}'
+        if exact_ids:
+            url = f'https://wago.tools/db2/{table}/csv?{urlencode(params)}'
         metadata_path = path.with_suffix('.csv.manifest.json')
         saved = read_json(metadata_path) if not self.offline or table == 'SpellName' else None
         cached = path.read_bytes() if path.exists() else None
@@ -259,7 +267,9 @@ class WagoJournalSource:
                 reused_projection = True
         reader = csv.DictReader(io.StringIO(content.decode('utf-8-sig'), newline=''))
         missing_fields = {'ID', *required_fields} - set(reader.fieldnames or ())
-        if missing_fields:
+        # Wago returns an empty body (no CSV header) for a verified empty
+        # exact-ID slice. Its independent page count below must still be zero.
+        if missing_fields and not (exact_ids and not content.strip()):
             missing = '、'.join(sorted(missing_fields))
             raise ValueError(f'{table} 缺少投影字段 {missing}')
         rows = []
@@ -277,7 +287,7 @@ class WagoJournalSource:
             total_rows += 1
             if row_filter is None or row_filter(row):
                 rows.append(row)
-        if not total_rows:
+        if not total_rows and not exact_ids:
             raise ValueError(f'{table} 返回空表或不完整 CSV，拒绝发布')
         # 联机下载额外比较页面声明总数，阻止截断但语法仍合法的 CSV。
         reused_source = (not self.offline and not self.refresh and verified and saved.get('url') == url
@@ -333,6 +343,22 @@ class WagoJournalSource:
         ids = {int(value) for value in values}
         if not ids:
             return []
+        # Legacy season drops/spells span nearly the entire ID range. Avoid
+        # materializing two full client tables for a few hundred references.
+        if self.branch == 'ptr' and min(ids) < 250000:
+            selected = []
+            ordered = sorted(ids)
+            for start in range(0, len(ordered), 100):
+                chunk = ordered[start:start + 100]
+                # Wago uses substring search for a single bare number, but
+                # pipe-delimited values select an exact set (also for one ID).
+                exact = chunk if len(chunk) > 1 else chunk * 2
+                group = self._table_locked(table, locale, required_fields=(field, *required_fields),
+                                           exact_ids=exact, range_field=field)
+                if any(int(row[field]) not in chunk for row in group):
+                    raise ValueError(f'{table} 返回未请求的 PTR 记录')
+                selected.extend(group)
+            return selected
         lower_id = min(ids) - 1
         return self._table_locked(table, locale, row_filter=lambda row: int(row[field]) in ids,
                                   required_fields=(field, *required_fields), lower_id=lower_id, range_field=field)

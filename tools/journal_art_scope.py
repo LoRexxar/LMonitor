@@ -11,6 +11,7 @@ def inventory():
     django.setup()
     from botend.services import journal_snapshot as journal, journal_loot_snapshot as loot
     from botend.services.site_image_assets import published_image_url, published_image_map
+    from botend.services.journal_skill_art import section_icon_urls
     resolve = lru_cache(maxsize=65536)(published_image_url)
     published = published_image_map()
     if not published:
@@ -35,6 +36,12 @@ def inventory():
                 continue
             for boss in bosses:
                 skills = journal.read_skills(idx, data, boss, d)
+                ready = section_icon_urls(skills['sections'])
+                for section in skills['sections']:
+                    if section.get('icon') in ready:
+                        primary.add(section['icon'])
+                    else:
+                        add('skill', section.get('icon'), root + f'?difficulty={d}&boss={boss["id"]}&tab=skills#skill-{section["id"]}')
                 creatures = skills['boss']['creatures']
                 if creatures:
                     add('portrait', creatures[0]['image'], root + f'?difficulty={d}&boss={boss["id"]}&tab=skills')
@@ -54,7 +61,7 @@ def inventory():
                     primary.add(icon)
                 else:
                     add('loot', icon, root + f'?difficulty={d}&tab=loot&loot_q={row["item_id"]}')
-    refs = {i: page for kind in ('loot', 'portrait', 'card') for i, page in slots[kind].items()}
+    refs = {i: page for kind in ('loot', 'skill', 'portrait', 'card') for i, page in slots[kind].items()}
     known = {i for i in ids if f'/portal/adventure-journal/art/{i}/?v=2' in published}
     missing = ids - known
     if journal.read_index()['generation'] != idx['generation']:

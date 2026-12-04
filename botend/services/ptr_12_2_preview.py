@@ -18,13 +18,12 @@ from botend.services.gear_builder_catalog_source import INVENTORY_SLOTS, _toolti
 from botend.services.journal_service import SPELL_RELATION_TABLES, compile_journal, load_referenced_spells
 from botend.services.journal_source import WagoJournalSource, http_session
 from botend.services.journal_text import index, integer
+from botend.services.journal_ptr_season import PTR_TIER, TARGETS, preview_id, published_row
 from botend.services.ptr_journal_gear_overlay import (
     _active_release_rows, _catalog_references, _merge_catalog_preserving_base, _release_totals, _sync_in_progress,
 )
 from botend.services.site_image_assets import published_image_url, source_url
 
-PTR_TIER = {'id': -122, 'name': '12.2 PTR', 'order': 1202}
-TARGETS = {1327: (3051, 'raid'), 1328: (3086, 'raid'), 1329: (3062, 'dungeon')}
 STRUCTURE_TABLES = (
     'JournalTier', 'Difficulty', 'SpellDuration', 'SpellRadius', 'SpellRange',
 )
@@ -134,6 +133,9 @@ def _tooltip(item_id, english, cache_dir=None):
         detail.update(upgrade_track=track[1].lower(), track_rank=int(track[2]), track_max_rank=int(track[3]))
     if 'Unique-Equipped<!--ue--><!--ue-->' in tooltip:
         detail['max_equipped'] = 1
+    if not cosmetic:
+        from botend.services.wow_item_difficulty_import import _lossless_attributes
+        detail['stats'], detail['primary_options'] = _lossless_attributes(payload, detail)
     if path is not None and not cached:
         atomic_bytes(path, raw)
     if cosmetic:
@@ -207,7 +209,24 @@ def collect_gear(rows, tables, english, build, progress, *, cache_dir=None):
 def _eligible_instances(release):
     overlays = release.manifest.get('ptr_overlays') or {}
     owned = set(release.instances.values_list('journal_id', flat=True))
-    return set(TARGETS) - (owned - {int(ident) for ident in overlays})
+    # A full season is one publication unit. Never drop a returning dungeon
+    # just because retail owns its canonical ID, or overwrite an unrelated row.
+    for iid in TARGETS:
+        key = preview_id(iid)
+        if key in owned:
+            meta = overlays.get(str(key), {})
+            if (not str(meta.get('source_build', '')).startswith('12.2.')
+                    or meta.get('source_journal_id', key) != iid):
+                raise ValueError(f'PTR 副本坐标 {key} 已由其他来源占用')
+    return set(TARGETS)
+
+
+def _validate_members(rows, wanted):
+    if (len(rows) != len(wanted) or {row['id'] for row in rows} != wanted
+            or any((row.get('map_id'), row.get('kind')) != TARGETS[row['id']]
+                   or not any(boss.get('difficulty_ids') and boss.get('loot') for boss in row['encounters'])
+                   for row in rows)):
+        raise ValueError('PTR 赛季副本身份或掉落不完整')
 
 
 def _image_plan(rows, variants):
@@ -242,12 +261,13 @@ def sync_ptr_12_2_preview(build, directory, *, apply=False, candidate=None, conf
         if package['build'] != build or build != active_ptr_build():
             raise ValueError('预检构建与当前已激活 PTR 不一致')
         rows, variants, missing = package['rows'], package['variants'], package['missing']
-        targets = {row['id'] for row in rows}
-        if not targets or not targets <= _eligible_instances(previous):
-            raise ValueError('手册副本身份已变化')
+        wanted = _eligible_instances(previous)
+        _validate_members(rows, wanted)
         if any(message.startswith('暂时不可用：') for message in missing.values()):
             raise ValueError('预检包含暂时不可用的来源，请重新收集后发布')
         localization = package.get('localization')
+        if localization:
+            _validate_members(localization['rows'], wanted)
         if localization and (localization['unresolved'] or localization['counts'].get('missing')):
             raise ValueError('预检有待补中文，请重跑预检，缓存会复用已完成译文')
         release_digest = hashlib.sha256(encoded({
@@ -260,10 +280,9 @@ def sync_ptr_12_2_preview(build, directory, *, apply=False, candidate=None, conf
 
     _source_build(build)
     wanted = _eligible_instances(previous)
-    if not wanted:
-        raise ValueError('目标副本已全部进入正式服手册')
     source = WagoJournalSource(build, directory, branch='ptr', progress=progress, max_workers=3, segmented=False)
     rows, catalog, report, tables, english = collect_journal(source, wanted)
+    _validate_members(rows, wanted)
     variants, missing, cosmetics = collect_gear(rows, tables, english, build, progress,
                                                 cache_dir=Path(directory) / build / 'wowhead-ptr-2')
     for instance in rows:
@@ -323,7 +342,13 @@ def _publish(state, previous, rows, catalog, source_manifest, build, variants, m
             raise ValueError('中文计划与 PTR 副本或装备身份不一致')
         text_digest = localization_digest(localization)
         rows = localization['rows']
+    rows = [published_row(row) for row in rows]
+    targets = {row['id'] for row in rows}
     manifest = deepcopy(previous.manifest)
+    # Replace only our synthetic tier label; keep retail metadata authoritative.
+    for tier in manifest['catalog']['tiers']:
+        if tier['id'] == PTR_TIER['id']:
+            tier.update(PTR_TIER)
     overlays = manifest.setdefault('ptr_overlays', {})
     if (season.gear_batch_key == batch and season.gear_sync_report.get('preview_digest') == digest
             and all(overlays.get(str(iid), {}).get('artifact_sha256') == digest and (
@@ -345,7 +370,7 @@ def _publish(state, previous, rows, catalog, source_manifest, build, variants, m
             'art_ids': sorted(art),
         }
         overlays[str(row['id'])] = {'source_build': build, 'artifact_sha256': digest, 'catalog': overlay_catalog,
-                                    'manifest': source_manifest}
+                                    'manifest': source_manifest, 'source_journal_id': row['source_journal_id']}
         if text_digest:
             overlays[str(row['id'])]['localization_sha256'] = text_digest
         manifest['catalog'] = _merge_catalog_preserving_base(manifest['catalog'], overlay_catalog)

@@ -24,3 +24,22 @@ html.portal-theme-dark .journal-page{--j-ink:#e0e8ec;--j-muted:#a7b6bf;--j-line:
 
 /* 浏览器本地筛选必须覆盖行布局的 display 规则。 */
 .journal-loot-row[hidden], .journal-empty[hidden] { display: none !important; }
+
+/* A catalogue destination, not a second primary action in the hero. */
+.journal-catalog-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 20px;margin:24px 0 16px}
+.journal-catalog-heading .journal-section-label{align-items:baseline;justify-content:start;flex-wrap:wrap;gap:4px 12px;margin:0}
+.journal-ptr-entry{display:inline-flex;align-items:center;gap:12px;min-height:48px;padding:8px 14px;border:1px solid #bfafd0;border-radius:9px;background:var(--j-paper)}
+.journal-ptr-entry:hover{border-color:#866497;background:var(--j-wash)}
+.journal-ptr-entry strong,.journal-ptr-entry small{display:block;line-height:1.45}.journal-ptr-entry small{font-size:12px;color:var(--j-muted)}
+.journal-ptr-stamp{flex:none;padding:7px;background:#503565;color:#fff;border-radius:6px}
+.journal-ptr-arrow{margin-left:auto;color:var(--j-accent);font-size:18px}
+.journal-skill-icon{object-fit:cover;vertical-align:middle;border-radius:5px;margin:0 7px 2px 1px}
+.journal-skill>summary:focus-visible{outline-offset:-3px}.journal-skill-title{overflow-wrap:anywhere}.journal-skill-tags{vertical-align:middle;max-width:100%;margin:2px 0 2px 6px}
+.journal-skill-tags>span{font-size:11px;line-height:1.65;font-weight:650;border:1px solid currentColor;border-radius:4px;padding:0 6px;background:var(--badge-bg,#eaf0f3);color:var(--badge-fg,#334959)}
+.journal-skill-tags [data-role]{border-radius:999px;border-style:dashed}
+.journal-skill-tags [data-tag="重要"]{--badge-fg:#764607;--badge-bg:#fff1c9}
+.journal-skill-tags [data-tag="致命"]{--badge-fg:#fff;--badge-bg:#962740;border-color:var(--badge-bg)}
+.journal-skill-tags [data-tag="可打断"]{--badge-fg:#07584f;--badge-bg:#dcf5e9}
+.journal-skill-tags [data-tag^="可驱散"]{--badge-fg:#194b85;--badge-bg:#e2efff}
+.journal-skill-tags [data-tag="高难度机制"],.journal-skill-tags [data-tag="激怒"]{--badge-fg:#633378;--badge-bg:#f4eafa}
+@media(max-width:760px){.journal-ptr-entry{width:100%}.journal-catalog-heading{margin-top:18px}.journal-skill-icon{width:24px;height:24px}}

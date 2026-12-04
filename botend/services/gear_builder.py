@@ -645,7 +645,12 @@ def _source_track_is_valid(variant, *, source_types=None):
 
 def _ptr_variant_text(variant):
     metadata = variant.metadata or {}
-    return (metadata.get('ptr_localization') or {}) if variant.data_branch == 'ptr' and metadata.get('ptr_item') else {}
+    if variant.data_branch != 'ptr' or not metadata.get('ptr_item'):
+        return {}
+    localized = metadata.get('ptr_localization') or {}
+    from botend.services.ptr_item_reference import effect_rows
+    return {**localized, 'effects': effect_rows(variant.game_build, variant.item.item_id,
+                                                variant.effects_data, localized.get('effects') or [])}
 
 
 def _mark_ptr_translation(display, localized):

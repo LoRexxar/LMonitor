@@ -28,6 +28,9 @@ def _directory(key):
 def coordinate(release_id, instance_id, difficulty, source, *, journal_version=None):
     key = {'schema': SCHEMA, 'release_id': release_id, 'instance_id': instance_id,
            'difficulty': difficulty, 'source': source}
+    if source.get('key') == 'ptr' and source.get('build', '').startswith('12.2.'):
+        # Older files omit every reference stat/effect; they must not pass as ready.
+        key['ptr_item_reference'] = 1
     if journal_version is not None:
         key['journal_version'] = journal_version
     return key
@@ -123,6 +126,8 @@ def _validate_coverage(payload, key, expected):
         if item['equipment']:
             # 掉落范围完整与属性完整分别校验；公共特效可独立发布，不借用其他难度数值。
             if ptr_preview and details.get('status') == 'unresolved':
+                if row.get('ptr_default'):
+                    raise ValueError(f"PTR 已核验默认装备缺少属性快照：{row['item_id']}")
                 if (details.get('complete') is not False or details.get('item_level') is not None
                         or details.get('stats') != [] or details.get('effects') != []):
                     raise ValueError('PTR 未核验难度不得携带装等、属性或特效')
@@ -135,7 +140,10 @@ def _validate_coverage(payload, key, expected):
                         or not all(isinstance(effect, str) and effect.strip() for effect in details['effects'])):
                     raise ValueError('公共特效部分展示状态无效')
                 continue
-            if (details.get('complete') is not True or details.get('status') != 'complete'
+            expected_status = 'reference' if ptr_preview else 'complete'
+            if ptr_preview and details.get('variant_scope') != 'ptr-2-default':
+                raise ValueError('PTR 属性缺少默认变体坐标')
+            if (details.get('complete') is not True or details.get('status') != expected_status
                     or type(details.get('item_level')) is not int or details['item_level'] <= 0
                     or type(details.get('quality')) is not int or not 0 <= details['quality'] <= 7
                     or type(row.get('quality')) is not int or row['quality'] != details['quality']

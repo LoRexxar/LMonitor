@@ -8,6 +8,7 @@ from django.views import View
 from botend.journal_models import JournalState
 from botend.services.journal_service import ROLE_FLAGS, SLOTS
 from botend.services.journal_text import integer
+from botend.services.journal_ptr_season import PTR_TIER
 from botend.services.journal_loot import class_matches, equipment_type, specialization_options, enrich_loot_specializations
 from botend.services.content_image_display import display_image_url
 from botend.services.journal_tooltip import cached_tooltip
@@ -92,6 +93,11 @@ def catalog_data(request):
             result['instances'].append(row)
         filters.append({'id': row['id'], 'kind': row['kind'], 'tier_ids': row['tier_ids'],
                         'search_names': names})
+    result['ptr_season_label'] = PTR_TIER['name']
+    result['is_ptr_season'] = tier == PTR_TIER['id']
+    result['retail_season_label'] = catalog['season_label']
+    if result['is_ptr_season']:
+        result['season_label'] = PTR_TIER['name']
     result.update(instance_catalog=rows, catalog_filter_data={'rows': filters}, snapshot={'state': 'ready'})
     return result
 
@@ -165,6 +171,9 @@ def detail_data(request, instance_id, *, for_html=False):
     result['loot'] = filtered
     if not for_html or result['tab'] == 'skills':
         skills = journal_files.read_skills(index, data, boss, difficulty)
+        from botend.services.journal_skill_art import section_icon_urls
+        icons = section_icon_urls(skills['sections'])
+        skills = {**skills, 'sections': [{**row, 'icon_url': icons.get(row.get('icon'), '')} for row in skills['sections']]}
         result['boss'] = journal_files.filter_skills(skills, role)
         result['skill_filter_data'] = {key: skills[key] for key in ('boss', 'sections', 'roles')}
     else:
@@ -190,13 +199,18 @@ def _ptr_drop_icon(row):
     return display_image_url(ptr2_tooltip_icon_source((row.get('ptr_default') or {}).get('icon')))
 
 
-def _ptr_drop_details(item_id, row, source):
+def _ptr_drop_details(item_id, row, source, reference=None):
     default = row.get('ptr_default') or {}
     cosmetic = row.get('ptr_cosmetic')
     gear = row.get('class_id') in (2, 4) and not cosmetic
     note = '12.2 PTR 手册掉落。'
+    if gear and reference:
+        return {'name': row['name'], 'source': source['label'],
+                'url': f'https://www.wowhead.com/ptr-2/item={item_id}', 'icon': _ptr_drop_icon(row),
+                'ptr_text_sources': row.get('ptr_text_sources') or {}, **reference,
+                'quality': reference['quality'] if reference['quality'] is not None else row.get('quality')}
     if gear:
-        note += '此难度的装等和属性尚未核实。'
+        note += '暂无已核验的属性。'
     elif cosmetic:
         note += '此物品用于外观收藏。'
     if default:
@@ -231,6 +245,8 @@ def build_loot_projection(release, instance_id, bosses, difficulty, source):
     drops = enrich_loot_specializations(list(by_item.values()), source['key'], fallback_branch=(
         'ptr' if str(instance_id) in (release.manifest or {}).get('ptr_overlays', {}) else 'retail'))
     # 基础身份独立于 tooltip 完整度；只投影副本掉落，不改发布快照。
+    from botend.services.ptr_item_reference import reference_rows
+    ptr_items = reference_rows(release, instance_id, source, by_item) if ptr_preview else {}
     display_metadata = {} if ptr_preview else load_item_display_metadata(by_item)
     filtered = []
     seen = set()
@@ -253,8 +269,8 @@ def build_loot_projection(release, instance_id, bosses, difficulty, source):
             continue
         seen.add(identity)
         if ptr_preview:
-            details = _ptr_drop_details(row['item_id'], row, source)
-            filtered.append({**row, 'icon_url': details['icon'], 'details': details})
+            details = _ptr_drop_details(row['item_id'], row, source, ptr_items.get(row['item_id']))
+            filtered.append({**row, 'quality': details['quality'], 'icon_url': details['icon'], 'details': details})
             continue
         details = _present_tooltip(cached_tooltip(
             'item', row['item_id'], difficulty, source['build'],
@@ -358,7 +374,7 @@ class PortalAdventureJournalTooltipView(View):
                 if 'machine' in text_sources.values():
                     note += ' 文字含机器译文。'
                 return JsonResponse({'name': referenced['title'], 'lines': referenced['text'].splitlines(),
-                                     'source': 'Wago', 'url': f'https://wago.tools/journal/{instance_id}?build={source.get("text_build") or source["build"]}',
+                                     'source': 'Wago', 'url': f'https://wago.tools/journal/{data["instance"].get("source_journal_id", instance_id)}?build={source.get("text_build") or source["build"]}',
                                      'note': note, **({'ptr_text_sources': text_sources} if text_sources else {})},
                                     json_dumps_params={'ensure_ascii': False})
             referenced = data['references'][str(difficulty)].get(str(entry_id))
@@ -370,7 +386,15 @@ class PortalAdventureJournalTooltipView(View):
             drop = data['instance'].get('ptr_drops', {}).get(str(entry_id))
             if drop is None:
                 raise Http404('PTR 物品来源未核对')
-            return JsonResponse(_ptr_drop_details(entry_id, drop, source))
+            from botend.services.journal_loot_snapshot import read_loot_projection
+            projection = read_loot_projection(index['release']['id'], instance_id, difficulty, source,
+                                              journal_version=data['loot_versions'][str(difficulty)])
+            if projection['snapshot']['state'] != 'ready':
+                return JsonResponse({'error': '掉落详情暂不可用，请稍后重试。'}, status=503)
+            row = next((r for r in projection['loot'] if r['item_id'] == entry_id), None)
+            if row is None:
+                raise Http404('当前掉落中没有该物品')
+            return JsonResponse({**row['details'], 'icon': _ptr_drop_icon(drop)})
         from botend.services.journal_tooltip import tooltip
         try:
             return JsonResponse(_present_tooltip(tooltip(

@@ -4,6 +4,10 @@
       "site-images/v1/2dbb7f4fc31cd3dfd52e077ab9973780b2d762cce09dfd9311f84f947a9579d1.webp",
       "2dbb7f4fc31cd3dfd52e077ab9973780b2d762cce09dfd9311f84f947a9579d1"
     ],
+    "/portal/adventure-journal/art/1016351/?v=2": [
+      "site-images/v1/e859bb26bf451ec5ef000f633f88947d79fe482092f5b2dfdc95bf194675848b.webp",
+      "e859bb26bf451ec5ef000f633f88947d79fe482092f5b2dfdc95bf194675848b"
+    ],
     "/portal/adventure-journal/art/1020350/?v=2": [
       "site-images/v1/0ed9b516a02c4444355ea7891fca33b844aa5c4041b3fad6cb5002a076e4dd16.webp",
       "0ed9b516a02c4444355ea7891fca33b844aa5c4041b3fad6cb5002a076e4dd16"
@@ -47,6 +51,10 @@
     "/portal/adventure-journal/art/1042000/?v=2": [
       "site-images/v1/a313338e3afc69779733dee0159381cc03b31452686b57fa216332f022c99196.webp",
       "a313338e3afc69779733dee0159381cc03b31452686b57fa216332f022c99196"
+    ],
+    "/portal/adventure-journal/art/1044087/?v=2": [
+      "site-images/v1/e3d7c24b321a223a3a0cea106517065669f9ecf5c52b32b38626d6a52102a525.webp",
+      "e3d7c24b321a223a3a0cea106517065669f9ecf5c52b32b38626d6a52102a525"
     ],
     "/portal/adventure-journal/art/1044334/?v=2": [
       "site-images/v1/4d8711268bc3e6f9917548317386f596b0a1145568221beb75f461ca4a33074d.webp",
@@ -192,6 +200,10 @@
       "site-images/v1/5292ea5e75fde984b7bde960076c0f3f3222b7be05f9b1a0b0e18ac153d1fba2.webp",
       "5292ea5e75fde984b7bde960076c0f3f3222b7be05f9b1a0b0e18ac153d1fba2"
     ],
+    "/portal/adventure-journal/art/1044801/?v=2": [
+      "site-images/v1/f3f4a0358a594bb5a2a90c5ea2cad76299788b796949b570bec146ee57a71014.webp",
+      "f3f4a0358a594bb5a2a90c5ea2cad76299788b796949b570bec146ee57a71014"
+    ],
     "/portal/adventure-journal/art/1053564/?v=2": [
       "site-images/v1/6b5b7a8be593e7abada7e2a2de70e077bdbdc707bab93eb1fdd8010323d0ddc9.webp",
       "6b5b7a8be593e7abada7e2a2de70e077bdbdc707bab93eb1fdd8010323d0ddc9"
@@ -296,6 +308,18 @@
       "site-images/v1/6a1e091c24039bf28995c0a93df8600fcf6cc15322a023ac85edb0a7647f6241.webp",
       "6a1e091c24039bf28995c0a93df8600fcf6cc15322a023ac85edb0a7647f6241"
     ],
+    "/portal/adventure-journal/art/1137555/?v=2": [
+      "site-images/v1/0a642b00855ea67d353f911e398ea0524d7b41f83a07ea7468e946f1c3a1172a.webp",
+      "0a642b00855ea67d353f911e398ea0524d7b41f83a07ea7468e946f1c3a1172a"
+    ],
+    "/portal/adventure-journal/art/1279720/?v=2": [
+      "site-images/v1/159b4ec929e78e818dd7d109ba26e2c0550da23bfec42db6a845f10bc6534b84.webp",
+      "159b4ec929e78e818dd7d109ba26e2c0550da23bfec42db6a845f10bc6534b84"
+    ],
+    "/portal/adventure-journal/art/132224/?v=2": [
+      "site-images/v1/f3c9bdc49d2d5dabd7ed25fe995a57ed68f7c7b03d0dd8ffec5f57f415656378.webp",
+      "f3c9bdc49d2d5dabd7ed25fe995a57ed68f7c7b03d0dd8ffec5f57f415656378"
+    ],
     "/portal/adventure-journal/art/132389/?v=2": [
       "site-images/v1/4412daa1033733d1f443f34edd68667db813e2f91e662f51564ba95be929cc58.webp",
       "4412daa1033733d1f443f34edd68667db813e2f91e662f51564ba95be929cc58"
@@ -324,6 +348,10 @@
       "site-images/v1/b6fb617a086f367c44471e7be4c2dc33f7cc2bf2245a2ac6024f499d9e170a70.webp",
       "b6fb617a086f367c44471e7be4c2dc33f7cc2bf2245a2ac6024f499d9e170a70"
     ],
+    "/portal/adventure-journal/art/132857/?v=2": [
+      "site-images/v1/136e7603c832daca6014e9605aa1867c89085854b1cc880b34f86340a0a095a7.webp",
+      "136e7603c832daca6014e9605aa1867c89085854b1cc880b34f86340a0a095a7"
+    ],
     "/portal/adventure-journal/art/132862/?v=2": [
       "site-images/v1/19c37582bbc8cf79e3a55984f6415f67734c5ad3fa9c5e829d81e0e7a9fbcd3c.webp",
       "19c37582bbc8cf79e3a55984f6415f67734c5ad3fa9c5e829d81e0e7a9fbcd3c"
@@ -335,6 +363,14 @@
     "/portal/adventure-journal/art/132953/?v=2": [
       "site-images/v1/c5c48141145de67ac8ae42170d711a32e6f6ce2a63f56836cd7bf1e5e8c89825.webp",
       "c5c48141145de67ac8ae42170d711a32e6f6ce2a63f56836cd7bf1e5e8c89825"
+    ],
+    "/portal/adventure-journal/art/133015/?v=2": [
+      "site-images/v1/323d1d9ea63268e4109cbd3d8db67c8dbddbeab84639666cce9acd59de6491a8.webp",
+      "323d1d9ea63268e4109cbd3d8db67c8dbddbeab84639666cce9acd59de6491a8"
+    ],
+    "/portal/adventure-journal/art/133035/?v=2": [
+      "site-images/v1/182342d78ff3b3e54c00bc02b948cfe9d1aab09180e78b38c745560259d3b9b1.webp",
+      "182342d78ff3b3e54c00bc02b948cfe9d1aab09180e78b38c745560259d3b9b1"
     ],
     "/portal/adventure-journal/art/133048/?v=2": [
       "site-images/v1/0f54df8eb084607f3aae24c3c633d89080f7c81119b5004e011e43dea4710060.webp",
@@ -352,9 +388,21 @@
       "site-images/v1/d80242d2cfe1bb4412bf87f2d68c0e4d10b88d5c595d7f2524822cfce2c074fd.webp",
       "d80242d2cfe1bb4412bf87f2d68c0e4d10b88d5c595d7f2524822cfce2c074fd"
     ],
+    "/portal/adventure-journal/art/133576/?v=2": [
+      "site-images/v1/f8b6dd373ec5d463a8595870d10b1ad5cb682ca8f1752ce62e85627792e938a5.webp",
+      "f8b6dd373ec5d463a8595870d10b1ad5cb682ca8f1752ce62e85627792e938a5"
+    ],
+    "/portal/adventure-journal/art/133578/?v=2": [
+      "site-images/v1/f9169f747185f2d9d9845881a06aa50fbf3bd03e3c2b72f6da5a8abe9cd60ba4.webp",
+      "f9169f747185f2d9d9845881a06aa50fbf3bd03e3c2b72f6da5a8abe9cd60ba4"
+    ],
     "/portal/adventure-journal/art/133757/?v=2": [
       "site-images/v1/e278decfa5d01d29849fb6f60afa55c8184071891481ce3d40d8a4db9ad0d612.webp",
       "e278decfa5d01d29849fb6f60afa55c8184071891481ce3d40d8a4db9ad0d612"
+    ],
+    "/portal/adventure-journal/art/133833/?v=2": [
+      "site-images/v1/8caf234d8a92399fdf0c2c0d835af467d84a77213a2ea7c48804a0fa50deb3c0.webp",
+      "8caf234d8a92399fdf0c2c0d835af467d84a77213a2ea7c48804a0fa50deb3c0"
     ],
     "/portal/adventure-journal/art/134043/?v=2": [
       "site-images/v1/63bd87302015c4912a5205e0ef27164415c8877dc259a0d10e8ae26bd0c92996.webp",
@@ -368,6 +416,10 @@
       "site-images/v1/7e6fc73851a9eb94ff0fcf46c8ea7b8332e7a22629f26a714ecaba72bdb058d8.webp",
       "7e6fc73851a9eb94ff0fcf46c8ea7b8332e7a22629f26a714ecaba72bdb058d8"
     ],
+    "/portal/adventure-journal/art/134522/?v=2": [
+      "site-images/v1/288fad341541b0ccd11eef40f86dd886fe5372933c5464bd12f733acb029027f.webp",
+      "288fad341541b0ccd11eef40f86dd886fe5372933c5464bd12f733acb029027f"
+    ],
     "/portal/adventure-journal/art/134591/?v=2": [
       "site-images/v1/905d938cd026323f37ebb28a8a99a7eef7f1ec55e28c26b2320f3784cff6aa6a.webp",
       "905d938cd026323f37ebb28a8a99a7eef7f1ec55e28c26b2320f3784cff6aa6a"
@@ -379,6 +431,10 @@
     "/portal/adventure-journal/art/135169/?v=2": [
       "site-images/v1/a17209ba03ce0494e0182a4fdf8e729f857715e19d4e3e2c1f1cea41232e14d0.webp",
       "a17209ba03ce0494e0182a4fdf8e729f857715e19d4e3e2c1f1cea41232e14d0"
+    ],
+    "/portal/adventure-journal/art/135235/?v=2": [
+      "site-images/v1/0f78b6bb89a22cd560eaaae66615a8ee3392cdee5ffb0f93f02dfd10e0b61b8c.webp",
+      "0f78b6bb89a22cd560eaaae66615a8ee3392cdee5ffb0f93f02dfd10e0b61b8c"
     ],
     "/portal/adventure-journal/art/135273/?v=2": [
       "site-images/v1/4fcf00c8f572e8c7b3d93c0e1a6be528a108279c8aaae02dfacfc6ec6856875f.webp",
@@ -840,6 +896,14 @@
       "site-images/v1/1fb3930282390c2f42a23e3d33123db20503c33164f8685363a82d05518a3cfd.webp",
       "1fb3930282390c2f42a23e3d33123db20503c33164f8685363a82d05518a3cfd"
     ],
+    "/portal/adventure-journal/art/1391536/?v=2": [
+      "site-images/v1/7e9dffc9723a5eb3f09bceaaba17ac416f37356fb67fc8e8374a24753a6690bc.webp",
+      "7e9dffc9723a5eb3f09bceaaba17ac416f37356fb67fc8e8374a24753a6690bc"
+    ],
+    "/portal/adventure-journal/art/1391537/?v=2": [
+      "site-images/v1/6f3f988b4c6e3e0eaf377fab9b26069fd5dc6a653cf2357104237d2576a7200f.webp",
+      "6f3f988b4c6e3e0eaf377fab9b26069fd5dc6a653cf2357104237d2576a7200f"
+    ],
     "/portal/adventure-journal/art/1391765/?v=2": [
       "site-images/v1/dfb77cfe3c9e871c164c4367ebd0b24aad41920de5c681e2e7e576de10edf0bf.webp",
       "dfb77cfe3c9e871c164c4367ebd0b24aad41920de5c681e2e7e576de10edf0bf"
@@ -915,6 +979,10 @@
     "/portal/adventure-journal/art/1396596/?v=2": [
       "site-images/v1/dee2e9469328422d35c92c400a5e2e4ac6b209c47e8bca964fd85b5533ea3a09.webp",
       "dee2e9469328422d35c92c400a5e2e4ac6b209c47e8bca964fd85b5533ea3a09"
+    ],
+    "/portal/adventure-journal/art/1396971/?v=2": [
+      "site-images/v1/78e186c22c7f3be6bc904748baac0df496ad99fc73b0758afa9a183e229b3462.webp",
+      "78e186c22c7f3be6bc904748baac0df496ad99fc73b0758afa9a183e229b3462"
     ],
     "/portal/adventure-journal/art/1410933/?v=2": [
       "site-images/v1/0c2d00e4847fae933550a600d9896e1d426985e667efed91ccd12dbe3e9a1bc5.webp",
@@ -1344,9 +1412,17 @@
       "site-images/v1/85b2855f3201d6319d10c2e813281758e0c58d61fb6756b43e03b432a8be4c1e.webp",
       "85b2855f3201d6319d10c2e813281758e0c58d61fb6756b43e03b432a8be4c1e"
     ],
+    "/portal/adventure-journal/art/1618564/?v=2": [
+      "site-images/v1/6a25bdb068d6ff9c933a93904b7d66ec4a1e913cc8ca7ee79c716785c4ba5706.webp",
+      "6a25bdb068d6ff9c933a93904b7d66ec4a1e913cc8ca7ee79c716785c4ba5706"
+    ],
     "/portal/adventure-journal/art/1658496/?v=2": [
       "site-images/v1/733b1a6a7bef6cc1d907d34489125f98c14623343c7c0446b903de27e9594303.webp",
       "733b1a6a7bef6cc1d907d34489125f98c14623343c7c0446b903de27e9594303"
+    ],
+    "/portal/adventure-journal/art/1694232/?v=2": [
+      "site-images/v1/130eaf72622baee088c3dd31774713817a0d819413146353d8ab32aaf884938c.webp",
+      "130eaf72622baee088c3dd31774713817a0d819413146353d8ab32aaf884938c"
     ],
     "/portal/adventure-journal/art/1715207/?v=2": [
       "site-images/v1/0f57eec8e9ebbb16a11b170716ced63e9dfb05907d864f684e74e8b01c64a1e2.webp",
@@ -1432,6 +1508,14 @@
       "site-images/v1/f659a3f1e7f660e55878a0357d1b85ac4fe059e8fa969305c7ae511cef3f10c4.webp",
       "f659a3f1e7f660e55878a0357d1b85ac4fe059e8fa969305c7ae511cef3f10c4"
     ],
+    "/portal/adventure-journal/art/1723700/?v=2": [
+      "site-images/v1/f9efd8da94e770238d6dc6c9017cb3bb238255f106f5c90de6824de39c21f214.webp",
+      "f9efd8da94e770238d6dc6c9017cb3bb238255f106f5c90de6824de39c21f214"
+    ],
+    "/portal/adventure-journal/art/1726347/?v=2": [
+      "site-images/v1/4291d850d8109295d32a7626b1d9f0bb97c2dea1a49007ee780563a44b3eae83.webp",
+      "4291d850d8109295d32a7626b1d9f0bb97c2dea1a49007ee780563a44b3eae83"
+    ],
     "/portal/adventure-journal/art/1778346/?v=2": [
       "site-images/v1/702b51b4c3aa9ff71c2cc2f0acd7f1fc98d036e22ae9847e94fe56b755d36977.webp",
       "702b51b4c3aa9ff71c2cc2f0acd7f1fc98d036e22ae9847e94fe56b755d36977"
@@ -1488,9 +1572,85 @@
       "site-images/v1/67b1d1115ed32464975a169a2128f18aafe4341f9a4a21f2f5f477b9ad200f69.webp",
       "67b1d1115ed32464975a169a2128f18aafe4341f9a4a21f2f5f477b9ad200f69"
     ],
+    "/portal/adventure-journal/art/2000855/?v=2": [
+      "site-images/v1/55234c2ce143b99599dc1027d2984306590dc068fb849e22522187fc3303557b.webp",
+      "55234c2ce143b99599dc1027d2984306590dc068fb849e22522187fc3303557b"
+    ],
+    "/portal/adventure-journal/art/2000858/?v=2": [
+      "site-images/v1/4a33bc34e14f1ac18ce7b72742eb840908859c4d77f881b3e047d7f1a4d6e8da.webp",
+      "4a33bc34e14f1ac18ce7b72742eb840908859c4d77f881b3e047d7f1a4d6e8da"
+    ],
+    "/portal/adventure-journal/art/2000861/?v=2": [
+      "site-images/v1/1fb492b6652af999f2e3c6475756f3be4b5c086f40340feba4054b7f0ffdc0cf.webp",
+      "1fb492b6652af999f2e3c6475756f3be4b5c086f40340feba4054b7f0ffdc0cf"
+    ],
+    "/portal/adventure-journal/art/2011119/?v=2": [
+      "site-images/v1/d46e078c99c90c52aa990ccd7e6b75336a6d141e0e4d6300ca1b98247b92a224.webp",
+      "d46e078c99c90c52aa990ccd7e6b75336a6d141e0e4d6300ca1b98247b92a224"
+    ],
+    "/portal/adventure-journal/art/2032577/?v=2": [
+      "site-images/v1/f0d60deecfe25ff616f58ee0c64fbcfb74cdf6926ece56ff07ed2ef2e1392080.webp",
+      "f0d60deecfe25ff616f58ee0c64fbcfb74cdf6926ece56ff07ed2ef2e1392080"
+    ],
+    "/portal/adventure-journal/art/2032579/?v=2": [
+      "site-images/v1/da43c2455b656980143be1b332b88ae23ec41938d32b42775673f7f048a186d4.webp",
+      "da43c2455b656980143be1b332b88ae23ec41938d32b42775673f7f048a186d4"
+    ],
+    "/portal/adventure-journal/art/2032606/?v=2": [
+      "site-images/v1/c968c452c71fb53094361283b46a3f37ddd2dbbd643c0a507757a308ffbefdba.webp",
+      "c968c452c71fb53094361283b46a3f37ddd2dbbd643c0a507757a308ffbefdba"
+    ],
+    "/portal/adventure-journal/art/2065558/?v=2": [
+      "site-images/v1/f0d60deecfe25ff616f58ee0c64fbcfb74cdf6926ece56ff07ed2ef2e1392080.webp",
+      "f0d60deecfe25ff616f58ee0c64fbcfb74cdf6926ece56ff07ed2ef2e1392080"
+    ],
+    "/portal/adventure-journal/art/2065560/?v=2": [
+      "site-images/v1/da43c2455b656980143be1b332b88ae23ec41938d32b42775673f7f048a186d4.webp",
+      "da43c2455b656980143be1b332b88ae23ec41938d32b42775673f7f048a186d4"
+    ],
+    "/portal/adventure-journal/art/2065561/?v=2": [
+      "site-images/v1/47bdee85f204961524c69f0cf278b38d94e0bff11a48f36009fb2949b8971d4d.webp",
+      "47bdee85f204961524c69f0cf278b38d94e0bff11a48f36009fb2949b8971d4d"
+    ],
+    "/portal/adventure-journal/art/2065562/?v=2": [
+      "site-images/v1/6fbf23a3b3176a9a262b44fe63b942969b5e9691175695192eb8e83d936b8af3.webp",
+      "6fbf23a3b3176a9a262b44fe63b942969b5e9691175695192eb8e83d936b8af3"
+    ],
+    "/portal/adventure-journal/art/2065585/?v=2": [
+      "site-images/v1/91981efd5340f550c26693d361c1f96b5b8ca06624b84763413b288789283f24.webp",
+      "91981efd5340f550c26693d361c1f96b5b8ca06624b84763413b288789283f24"
+    ],
+    "/portal/adventure-journal/art/2065586/?v=2": [
+      "site-images/v1/6d204b5e32fb5ab4cf5211034c8f6637f3ab72b4e2c75cc47d21890589a1616d.webp",
+      "6d204b5e32fb5ab4cf5211034c8f6637f3ab72b4e2c75cc47d21890589a1616d"
+    ],
+    "/portal/adventure-journal/art/2065603/?v=2": [
+      "site-images/v1/da43c2455b656980143be1b332b88ae23ec41938d32b42775673f7f048a186d4.webp",
+      "da43c2455b656980143be1b332b88ae23ec41938d32b42775673f7f048a186d4"
+    ],
+    "/portal/adventure-journal/art/2065610/?v=2": [
+      "site-images/v1/c968c452c71fb53094361283b46a3f37ddd2dbbd643c0a507757a308ffbefdba.webp",
+      "c968c452c71fb53094361283b46a3f37ddd2dbbd643c0a507757a308ffbefdba"
+    ],
+    "/portal/adventure-journal/art/2065611/?v=2": [
+      "site-images/v1/91981efd5340f550c26693d361c1f96b5b8ca06624b84763413b288789283f24.webp",
+      "91981efd5340f550c26693d361c1f96b5b8ca06624b84763413b288789283f24"
+    ],
+    "/portal/adventure-journal/art/2065617/?v=2": [
+      "site-images/v1/574995c0df1df90187de10ca2efbd6e124b1bc537eee601810fd0a61842c9e09.webp",
+      "574995c0df1df90187de10ca2efbd6e124b1bc537eee601810fd0a61842c9e09"
+    ],
+    "/portal/adventure-journal/art/2065622/?v=2": [
+      "site-images/v1/bfe1c00e8bc1148588239b266e7ad5d393a26d0576a2eb5990c303858d549908.webp",
+      "bfe1c00e8bc1148588239b266e7ad5d393a26d0576a2eb5990c303858d549908"
+    ],
     "/portal/adventure-journal/art/2103819/?v=2": [
       "site-images/v1/cbb10f0827ce6f1b2484c436ee9f2d83775883d1374764edffa37251eb0e2cf3.webp",
       "cbb10f0827ce6f1b2484c436ee9f2d83775883d1374764edffa37251eb0e2cf3"
+    ],
+    "/portal/adventure-journal/art/2103878/?v=2": [
+      "site-images/v1/6966d04ef9fe4a0b0f9d95e502908ab849faab782dccf9ee9948f1ce1c1d693e.webp",
+      "6966d04ef9fe4a0b0f9d95e502908ab849faab782dccf9ee9948f1ce1c1d693e"
     ],
     "/portal/adventure-journal/art/2176710/?v=2": [
       "site-images/v1/b4e0e4620c1f560f10fa3b1a8e603fed07c683e57877a41e51d17b8811e900b6.webp",
@@ -1712,6 +1872,10 @@
       "site-images/v1/1877831d223e92d3382caec11244d0228058d520e40a835c248c6a0e4aa43277.webp",
       "1877831d223e92d3382caec11244d0228058d520e40a835c248c6a0e4aa43277"
     ],
+    "/portal/adventure-journal/art/237004/?v=2": [
+      "site-images/v1/08a02d045b28a3c0ae494f29f1eef525c9e4084bf82798447d4bd5e6395fc2e5.webp",
+      "08a02d045b28a3c0ae494f29f1eef525c9e4084bf82798447d4bd5e6395fc2e5"
+    ],
     "/portal/adventure-journal/art/237019/?v=2": [
       "site-images/v1/31f029a7cf623c0ae566bb627c72d517e71c57823ad218cf0ba4f3e7d8e52a76.webp",
       "31f029a7cf623c0ae566bb627c72d517e71c57823ad218cf0ba4f3e7d8e52a76"
@@ -1731,6 +1895,10 @@
     "/portal/adventure-journal/art/237242/?v=2": [
       "site-images/v1/fbc9ff541e781119cb50c06337ae50c13c71e7ba6f417b37f96d4f7a4532c939.webp",
       "fbc9ff541e781119cb50c06337ae50c13c71e7ba6f417b37f96d4f7a4532c939"
+    ],
+    "/portal/adventure-journal/art/237391/?v=2": [
+      "site-images/v1/7b7382f2610b5827303dcf333517c668452ac98aae1d3b73dbfa3052867ee6d5.webp",
+      "7b7382f2610b5827303dcf333517c668452ac98aae1d3b73dbfa3052867ee6d5"
     ],
     "/portal/adventure-journal/art/2482729/?v=2": [
       "site-images/v1/986b0223764f33c2ac24c21ee7be1a8721b2a7d06c64fb9b06493f588f6e2d68.webp",
@@ -1791,6 +1959,26 @@
     "/portal/adventure-journal/art/255126/?v=2": [
       "site-images/v1/ec3f32c948ab55b80912635f80af8ad900dd07729051d8a9e3a955901a99dc69.webp",
       "ec3f32c948ab55b80912635f80af8ad900dd07729051d8a9e3a955901a99dc69"
+    ],
+    "/portal/adventure-journal/art/2967101/?v=2": [
+      "site-images/v1/ae12a860d768d39e2d77feef2e099809d394fae801fbfefacb98cd9c284a929a.webp",
+      "ae12a860d768d39e2d77feef2e099809d394fae801fbfefacb98cd9c284a929a"
+    ],
+    "/portal/adventure-journal/art/2967103/?v=2": [
+      "site-images/v1/cc1117abdef76db2f0c34e84b627819778a4fe6cb271f27ef1c3188a300fb63d.webp",
+      "cc1117abdef76db2f0c34e84b627819778a4fe6cb271f27ef1c3188a300fb63d"
+    ],
+    "/portal/adventure-journal/art/2967105/?v=2": [
+      "site-images/v1/4c4af3aeb4660abe3ad7ea1517b2abf6c9b923c4c4a31c20993c7064483a7690.webp",
+      "4c4af3aeb4660abe3ad7ea1517b2abf6c9b923c4c4a31c20993c7064483a7690"
+    ],
+    "/portal/adventure-journal/art/2967106/?v=2": [
+      "site-images/v1/38c742999865a360f898c2efb176edce82fd7f1129f6abab3aa4a853b20d800a.webp",
+      "38c742999865a360f898c2efb176edce82fd7f1129f6abab3aa4a853b20d800a"
+    ],
+    "/portal/adventure-journal/art/2967113/?v=2": [
+      "site-images/v1/0e88922f71492157f5a4454f2bb72da8a23f01916357292f3f89e924ae22c3b6.webp",
+      "0e88922f71492157f5a4454f2bb72da8a23f01916357292f3f89e924ae22c3b6"
     ],
     "/portal/adventure-journal/art/3012047/?v=2": [
       "site-images/v1/46c5a03d24bf9f70528ce4fbff923904e3067812598058872b317e19d1e52ac9.webp",
@@ -1860,6 +2048,14 @@
       "site-images/v1/871956fb42f01035fe16b324712c4ec028fa7b4dd9e2ed6c01943a1cd2392294.webp",
       "871956fb42f01035fe16b324712c4ec028fa7b4dd9e2ed6c01943a1cd2392294"
     ],
+    "/portal/adventure-journal/art/3015740/?v=2": [
+      "site-images/v1/d362661efc5d83d093da9e69944bb443bcaf56010592b429de92451bea13987e.webp",
+      "d362661efc5d83d093da9e69944bb443bcaf56010592b429de92451bea13987e"
+    ],
+    "/portal/adventure-journal/art/3015743/?v=2": [
+      "site-images/v1/4e63257577bc1e0b65070a80fd6f432edfbdae932e494d5f353ff90e2d1180da.webp",
+      "4e63257577bc1e0b65070a80fd6f432edfbdae932e494d5f353ff90e2d1180da"
+    ],
     "/portal/adventure-journal/art/3025320/?v=2": [
       "site-images/v1/f2c8021536f029cd6b52bdec1a6d396e4fd946d1b572718215ed4eb208f8925d.webp",
       "f2c8021536f029cd6b52bdec1a6d396e4fd946d1b572718215ed4eb208f8925d"
@@ -1867,6 +2063,10 @@
     "/portal/adventure-journal/art/3025325/?v=2": [
       "site-images/v1/55054f4f239a2468acd3d18f0480cf0dd5aac6497723502399056215b2e1fb54.webp",
       "55054f4f239a2468acd3d18f0480cf0dd5aac6497723502399056215b2e1fb54"
+    ],
+    "/portal/adventure-journal/art/3199068/?v=2": [
+      "site-images/v1/d3fd2c71d1974a63b29b2e2f6a875876d8f3819654a949d7f41397e95f8e5106.webp",
+      "d3fd2c71d1974a63b29b2e2f6a875876d8f3819654a949d7f41397e95f8e5106"
     ],
     "/portal/adventure-journal/art/3221463/?v=2": [
       "site-images/v1/44d8fabc3f9c942d2bcaa33d1e32421531049503baaad549cae6edf708cf67e7.webp",
@@ -1911,6 +2111,14 @@
     "/portal/adventure-journal/art/338485/?v=2": [
       "site-images/v1/eca6bc2b92b870d4bc3a4496e95fd3efb9da8c7140443ed3711c8b5fc4507109.webp",
       "eca6bc2b92b870d4bc3a4496e95fd3efb9da8c7140443ed3711c8b5fc4507109"
+    ],
+    "/portal/adventure-journal/art/3528284/?v=2": [
+      "site-images/v1/4ed04d43fd83f511fd2230d21dc112189976785dfa138ed1d56a3687c7800878.webp",
+      "4ed04d43fd83f511fd2230d21dc112189976785dfa138ed1d56a3687c7800878"
+    ],
+    "/portal/adventure-journal/art/3528285/?v=2": [
+      "site-images/v1/4df69676249534034724ab5cf6595168cf3c59bc1e1ddf04ab3f4b0febdfc18f.webp",
+      "4df69676249534034724ab5cf6595168cf3c59bc1e1ddf04ab3f4b0febdfc18f"
     ],
     "/portal/adventure-journal/art/3536116/?v=2": [
       "site-images/v1/2488cd72a1046a1e0d0b2c9037966b69c1442099605192fd8cd6e9d5f4374e73.webp",
@@ -2116,6 +2324,10 @@
       "site-images/v1/d883132dea08263161b998d421dfd15fabc467eff782f849f70d6a8bcef421bb.webp",
       "d883132dea08263161b998d421dfd15fabc467eff782f849f70d6a8bcef421bb"
     ],
+    "/portal/adventure-journal/art/3886634/?v=2": [
+      "site-images/v1/ffaeefc7526de901bbdb567051579e070b1cc78b3bdcaa9e3ca1695ad55b5928.webp",
+      "ffaeefc7526de901bbdb567051579e070b1cc78b3bdcaa9e3ca1695ad55b5928"
+    ],
     "/portal/adventure-journal/art/4071426/?v=2": [
       "site-images/v1/413986d26856e19371821f3679b7bd605375c34c2e187332c660da1a50430f37.webp",
       "413986d26856e19371821f3679b7bd605375c34c2e187332c660da1a50430f37"
@@ -2172,6 +2384,10 @@
       "site-images/v1/d3c1cc2d054f2be56b1aea5e22a99a6820c7862553f1242238275e7fe8285690.webp",
       "d3c1cc2d054f2be56b1aea5e22a99a6820c7862553f1242238275e7fe8285690"
     ],
+    "/portal/adventure-journal/art/409595/?v=2": [
+      "site-images/v1/ace4c1d4ec01ee9837589e5683eecb4c2676cbc7c7f689e15161b27d6f34e4da.webp",
+      "ace4c1d4ec01ee9837589e5683eecb4c2676cbc7c7f689e15161b27d6f34e4da"
+    ],
     "/portal/adventure-journal/art/4182020/?v=2": [
       "site-images/v1/a64d406fb978c554a578dd25831a00db236201413beb2a36ce3e61ba522f2fea.webp",
       "a64d406fb978c554a578dd25831a00db236201413beb2a36ce3e61ba522f2fea"
@@ -2179,6 +2395,10 @@
     "/portal/adventure-journal/art/4182022/?v=2": [
       "site-images/v1/eff1c68fed149e1a8352149a9c4e762bb454f69b966a5c9f556250833b721e87.webp",
       "eff1c68fed149e1a8352149a9c4e762bb454f69b966a5c9f556250833b721e87"
+    ],
+    "/portal/adventure-journal/art/429378/?v=2": [
+      "site-images/v1/7951c44b248b63e8d45ffa7201c20007a7ed3e1073b8618243ac236c973b8ac0.webp",
+      "7951c44b248b63e8d45ffa7201c20007a7ed3e1073b8618243ac236c973b8ac0"
     ],
     "/portal/adventure-journal/art/4423738/?v=2": [
       "site-images/v1/56f94a364945abccbf60baf27fcc90f9ea14ea85455f0de27cd583d9604d31ba.webp",
@@ -2232,6 +2452,10 @@
       "site-images/v1/24926173b7dae5ba89019af9b8e6b72af00bdc9697c279581807571b3d064cc4.webp",
       "24926173b7dae5ba89019af9b8e6b72af00bdc9697c279581807571b3d064cc4"
     ],
+    "/portal/adventure-journal/art/4548881/?v=2": [
+      "site-images/v1/041b2488deae4d30925d808f4968ac2eb23cf4012e0dd4bad760c57647cd62df.webp",
+      "041b2488deae4d30925d808f4968ac2eb23cf4012e0dd4bad760c57647cd62df"
+    ],
     "/portal/adventure-journal/art/4549189/?v=2": [
       "site-images/v1/e3857df84ed8c6e2af47b08583f4a05067765c51c9cb468747ad65c2205a4d06.webp",
       "e3857df84ed8c6e2af47b08583f4a05067765c51c9cb468747ad65c2205a4d06"
@@ -2276,9 +2500,21 @@
       "site-images/v1/0da53430aab5c214d8b45e6c9c9d2ffd7b4e87b2009bc7cadfc87d2ab0064706.webp",
       "0da53430aab5c214d8b45e6c9c9d2ffd7b4e87b2009bc7cadfc87d2ab0064706"
     ],
+    "/portal/adventure-journal/art/458969/?v=2": [
+      "site-images/v1/463d5dc60b8c6cc489159b45174769ea4cc8fd1a35c0b439e725077b5b5fc3cd.webp",
+      "463d5dc60b8c6cc489159b45174769ea4cc8fd1a35c0b439e725077b5b5fc3cd"
+    ],
+    "/portal/adventure-journal/art/4622290/?v=2": [
+      "site-images/v1/e3c1559792ebd8f15ef49d4efb037dc7267660a42420d47d0deb75344051f164.webp",
+      "e3c1559792ebd8f15ef49d4efb037dc7267660a42420d47d0deb75344051f164"
+    ],
     "/portal/adventure-journal/art/4624619/?v=2": [
       "site-images/v1/4fe4822180c017b9305b1b28817fab22af6867c08da9567c8fc410918a1fd250.webp",
       "4fe4822180c017b9305b1b28817fab22af6867c08da9567c8fc410918a1fd250"
+    ],
+    "/portal/adventure-journal/art/4635204/?v=2": [
+      "site-images/v1/2e23224c11b9f76dc243f29ce2baccf30b94721c54f973755c072f33fe0cb070.webp",
+      "2e23224c11b9f76dc243f29ce2baccf30b94721c54f973755c072f33fe0cb070"
     ],
     "/portal/adventure-journal/art/463527/?v=2": [
       "site-images/v1/f174da258b6eaa3e48d047cc75646a19e5c95d70056cb30a92e7712d7f06acd7.webp",
@@ -2503,6 +2739,22 @@
     "/portal/adventure-journal/art/4776138/?v=2": [
       "site-images/v1/a544f4d1462d6706c0df0f5f9ad43d7af3b21e53271d5d6ad369bad8499149b4.webp",
       "a544f4d1462d6706c0df0f5f9ad43d7af3b21e53271d5d6ad369bad8499149b4"
+    ],
+    "/portal/adventure-journal/art/4914675/?v=2": [
+      "site-images/v1/ff921751f97b11b91f99b00b98b23eec26e63744b9e8af4d0f2b044df5d60b8d.webp",
+      "ff921751f97b11b91f99b00b98b23eec26e63744b9e8af4d0f2b044df5d60b8d"
+    ],
+    "/portal/adventure-journal/art/4914676/?v=2": [
+      "site-images/v1/78e71970f6e8a880b91b71f6891d217bf105bfa3f2c0790e19a93c5916fc5974.webp",
+      "78e71970f6e8a880b91b71f6891d217bf105bfa3f2c0790e19a93c5916fc5974"
+    ],
+    "/portal/adventure-journal/art/4914678/?v=2": [
+      "site-images/v1/a5fb97a138dcf391759652120daaa835083a3d3209fc32164f92718cfdb86f75.webp",
+      "a5fb97a138dcf391759652120daaa835083a3d3209fc32164f92718cfdb86f75"
+    ],
+    "/portal/adventure-journal/art/5009042/?v=2": [
+      "site-images/v1/aaa7f5385b3508cf455373dab401d75e53582f1da3110938a15b9b4b97f4ed2f.webp",
+      "aaa7f5385b3508cf455373dab401d75e53582f1da3110938a15b9b4b97f4ed2f"
     ],
     "/portal/adventure-journal/art/5149418/?v=2": [
       "site-images/v1/a7aa8c2c51f37fbf75e49a9fd7841eba0d5259782903f557b354156b6d0f529b.webp",
@@ -2952,6 +3204,10 @@
       "site-images/v1/1cf03a05ba6bd005236af21dd697ae05198cc28ec089bc6bfa57c744dd4db1dd.webp",
       "1cf03a05ba6bd005236af21dd697ae05198cc28ec089bc6bfa57c744dd4db1dd"
     ],
+    "/portal/adventure-journal/art/5246684/?v=2": [
+      "site-images/v1/62d34ab81c63b21870a6a46b51708ad576e127d4a0cadc1d7cf5acf7b55e11a0.webp",
+      "62d34ab81c63b21870a6a46b51708ad576e127d4a0cadc1d7cf5acf7b55e11a0"
+    ],
     "/portal/adventure-journal/art/536053/?v=2": [
       "site-images/v1/9e920f008f36f779ab87535b78137c6cac49e883e15fd0429f7e63efb4d93c59.webp",
       "9e920f008f36f779ab87535b78137c6cac49e883e15fd0429f7e63efb4d93c59"
@@ -3091,6 +3347,18 @@
     "/portal/adventure-journal/art/571756/?v=2": [
       "site-images/v1/d81ad79219a1ddc7769f0b2932c7d19a5f257d6648eeb3bf92107b4e9fe84919.webp",
       "d81ad79219a1ddc7769f0b2932c7d19a5f257d6648eeb3bf92107b4e9fe84919"
+    ],
+    "/portal/adventure-journal/art/571868/?v=2": [
+      "site-images/v1/4447064b308e18d1d26ba29389428deaa07ebd2c0e9a9f6ca3639eb9fc46621b.webp",
+      "4447064b308e18d1d26ba29389428deaa07ebd2c0e9a9f6ca3639eb9fc46621b"
+    ],
+    "/portal/adventure-journal/art/5779391/?v=2": [
+      "site-images/v1/cb71cc12b2011ec471d0373868863963f39f29265df6dbb6676575cd6ddced36.webp",
+      "cb71cc12b2011ec471d0373868863963f39f29265df6dbb6676575cd6ddced36"
+    ],
+    "/portal/adventure-journal/art/5788297/?v=2": [
+      "site-images/v1/92596a32dceb1551d899427edcf9e1f6564434a3d8f31c01529b43addf7ccbe4.webp",
+      "92596a32dceb1551d899427edcf9e1f6564434a3d8f31c01529b43addf7ccbe4"
     ],
     "/portal/adventure-journal/art/5875505/?v=2": [
       "site-images/v1/42264b28b8685dfbe1b0b7fcc9b100cbabbd92a6bb9d7a32331df773f55e6b71.webp",
@@ -4380,6 +4648,10 @@
       "site-images/v1/bf99c9a955e50adcb10863382b483117ecd67a9b7666ec25dd051a704ac5953b.webp",
       "bf99c9a955e50adcb10863382b483117ecd67a9b7666ec25dd051a704ac5953b"
     ],
+    "/portal/adventure-journal/art/629054/?v=2": [
+      "site-images/v1/dffa91f445127f088bd26adc655206c121c12f38af91b377a31345f4818dbfbc.webp",
+      "dffa91f445127f088bd26adc655206c121c12f38af91b377a31345f4818dbfbc"
+    ],
     "/portal/adventure-journal/art/630815/?v=2": [
       "site-images/v1/fb44e5d842406754c6f726ef373f3c15fb5ff689bdcbfd95a633e05174b2222c.webp",
       "fb44e5d842406754c6f726ef373f3c15fb5ff689bdcbfd95a633e05174b2222c"
@@ -4608,6 +4880,10 @@
       "site-images/v1/58f1756829dcd880264399f12c59e245f2ff305395593af7fb3dddd83f0cd78d.webp",
       "58f1756829dcd880264399f12c59e245f2ff305395593af7fb3dddd83f0cd78d"
     ],
+    "/portal/adventure-journal/art/6392621/?v=2": [
+      "site-images/v1/c2a5b54226c08fbf556e646ff5effd566542dd26785963fe933a280344913d6c.webp",
+      "c2a5b54226c08fbf556e646ff5effd566542dd26785963fe933a280344913d6c"
+    ],
     "/portal/adventure-journal/art/6393160/?v=2": [
       "site-images/v1/dc65d5278f08f3d878165d6b35d87982896b5dbe00a3aff3bbde2872ca0610e4.webp",
       "dc65d5278f08f3d878165d6b35d87982896b5dbe00a3aff3bbde2872ca0610e4"
@@ -4636,6 +4912,10 @@
       "site-images/v1/44f3f892c9a86beed55e97d8a0a1e3408f0fbb44be416ec189d5a0fd062d5bba.webp",
       "44f3f892c9a86beed55e97d8a0a1e3408f0fbb44be416ec189d5a0fd062d5bba"
     ],
+    "/portal/adventure-journal/art/648644/?v=2": [
+      "site-images/v1/c68191bb2db823833c1a634f34912b85a39f486c3450dcf7f8bc7fcf7f8ff8f4.webp",
+      "c68191bb2db823833c1a634f34912b85a39f486c3450dcf7f8bc7fcf7f8ff8f4"
+    ],
     "/portal/adventure-journal/art/652218/?v=2": [
       "site-images/v1/b2a1fe913977919e904cd009d8a8eb2e04580bfe6d9ca913a16a851898095171.webp",
       "b2a1fe913977919e904cd009d8a8eb2e04580bfe6d9ca913a16a851898095171"
@@ -4651,6 +4931,26 @@
     "/portal/adventure-journal/art/6636193/?v=2": [
       "site-images/v1/48421609643d431f5f0348029db5993ff810a2332b953cf95a799a1f1b55f8f8.webp",
       "48421609643d431f5f0348029db5993ff810a2332b953cf95a799a1f1b55f8f8"
+    ],
+    "/portal/adventure-journal/art/6841593/?v=2": [
+      "site-images/v1/903397c841823d7f838c672a8986bd6e422e417b6368017c322ed576dd64f4ca.webp",
+      "903397c841823d7f838c672a8986bd6e422e417b6368017c322ed576dd64f4ca"
+    ],
+    "/portal/adventure-journal/art/6883015/?v=2": [
+      "site-images/v1/c88744cdbf6432ee378a22a9b8b6dd65467e36ce3d74da8e32b335cf8fb3eb9f.webp",
+      "c88744cdbf6432ee378a22a9b8b6dd65467e36ce3d74da8e32b335cf8fb3eb9f"
+    ],
+    "/portal/adventure-journal/art/6891026/?v=2": [
+      "site-images/v1/30f13153402ef8f593d3070f232ff0be969fed49489dec145996bcd9eb028763.webp",
+      "30f13153402ef8f593d3070f232ff0be969fed49489dec145996bcd9eb028763"
+    ],
+    "/portal/adventure-journal/art/6922083/?v=2": [
+      "site-images/v1/1ac0fb750066efce1c276688c8749fd359b6d9aa27f4598f867e88d3717575ce.webp",
+      "1ac0fb750066efce1c276688c8749fd359b6d9aa27f4598f867e88d3717575ce"
+    ],
+    "/portal/adventure-journal/art/6922086/?v=2": [
+      "site-images/v1/a33a51c39c5efa8bf4d86d3664eddd6a72f2740bbcb3a2d11373bda1157556bd.webp",
+      "a33a51c39c5efa8bf4d86d3664eddd6a72f2740bbcb3a2d11373bda1157556bd"
     ],
     "/portal/adventure-journal/art/6980553/?v=2": [
       "site-images/v1/9cc37f93226b3d5a1a72de63736fac58e870bcf8ec3b02f4d253707571055302.webp",
@@ -4699,6 +4999,26 @@
     "/portal/adventure-journal/art/7074042/?v=2": [
       "site-images/v1/847e2f71793b739c996cf34bd78cd706955c3e0940fbdc7243579338a45b699b.webp",
       "847e2f71793b739c996cf34bd78cd706955c3e0940fbdc7243579338a45b699b"
+    ],
+    "/portal/adventure-journal/art/7127720/?v=2": [
+      "site-images/v1/0462311e0877dc8bd505f400119ee068a003490986bb5044a9e4667943120732.webp",
+      "0462311e0877dc8bd505f400119ee068a003490986bb5044a9e4667943120732"
+    ],
+    "/portal/adventure-journal/art/7127723/?v=2": [
+      "site-images/v1/c895d3b4d04ca7fa558e76f4de206aca8c04367c2b5363362f64f7efc9e2447f.webp",
+      "c895d3b4d04ca7fa558e76f4de206aca8c04367c2b5363362f64f7efc9e2447f"
+    ],
+    "/portal/adventure-journal/art/7127724/?v=2": [
+      "site-images/v1/0c6747785977b1ea3a2375124d056fb5ad59f8d609390f4a72d91dfb97a82793.webp",
+      "0c6747785977b1ea3a2375124d056fb5ad59f8d609390f4a72d91dfb97a82793"
+    ],
+    "/portal/adventure-journal/art/7127726/?v=2": [
+      "site-images/v1/8e85f3e51696dbd684352a78cc07dd6ef52135c1f8c25c8913b87f4cb1ba6d27.webp",
+      "8e85f3e51696dbd684352a78cc07dd6ef52135c1f8c25c8913b87f4cb1ba6d27"
+    ],
+    "/portal/adventure-journal/art/7235282/?v=2": [
+      "site-images/v1/495f778d562c23ddcc94d6d77909b348045d54fe0a5cd8590a7b8e1efa343acc.webp",
+      "495f778d562c23ddcc94d6d77909b348045d54fe0a5cd8590a7b8e1efa343acc"
     ],
     "/portal/adventure-journal/art/7372482/?v=2": [
       "site-images/v1/fbc0a9024e7fa0238522311b80773e74cc7d20b168fe8743a077eb047d2b4f6e.webp",
@@ -4824,6 +5144,14 @@
       "site-images/v1/4939984fc00e2a3b7365ab7288e09c946f352d4f3c0dc7662f3d0bc40efd1810.webp",
       "4939984fc00e2a3b7365ab7288e09c946f352d4f3c0dc7662f3d0bc40efd1810"
     ],
+    "/portal/adventure-journal/art/7448204/?v=2": [
+      "site-images/v1/9fa6c4cd744ebbb4e2216fb17a88b53aa0a7dd3ccd7be99ea863374c1afc9291.webp",
+      "9fa6c4cd744ebbb4e2216fb17a88b53aa0a7dd3ccd7be99ea863374c1afc9291"
+    ],
+    "/portal/adventure-journal/art/7448205/?v=2": [
+      "site-images/v1/6679424dfa6ccb5d3f67cfb6bf29990bdf277950ab7eb771bbf4b8606b2234a4.webp",
+      "6679424dfa6ccb5d3f67cfb6bf29990bdf277950ab7eb771bbf4b8606b2234a4"
+    ],
     "/portal/adventure-journal/art/7455020/?v=2": [
       "site-images/v1/97b70d42785f80b44427288d9e9b6387ac35bdea32e73cdcf53b6b3e41fc65e6.webp",
       "97b70d42785f80b44427288d9e9b6387ac35bdea32e73cdcf53b6b3e41fc65e6"
@@ -4908,9 +5236,17 @@
       "site-images/v1/26e7f89a217a729f8f4d5554f2fb21895152206e4ebfcf9403e3a5d08efcbcd7.webp",
       "26e7f89a217a729f8f4d5554f2fb21895152206e4ebfcf9403e3a5d08efcbcd7"
     ],
+    "/portal/adventure-journal/art/7501328/?v=2": [
+      "site-images/v1/c46f128f7b8c4d72d3f81d4e7b8edc7029bb2b10f4b5464c0b63bcf3ca05f1d9.webp",
+      "c46f128f7b8c4d72d3f81d4e7b8edc7029bb2b10f4b5464c0b63bcf3ca05f1d9"
+    ],
     "/portal/adventure-journal/art/7501330/?v=2": [
       "site-images/v1/6d097c2574b621e6ac4adb0606e8c5fd10df0eef7dc1be6d7ff242327486bcfe.webp",
       "6d097c2574b621e6ac4adb0606e8c5fd10df0eef7dc1be6d7ff242327486bcfe"
+    ],
+    "/portal/adventure-journal/art/7501331/?v=2": [
+      "site-images/v1/7e58a6f6e931d54947f21ce279f36d8222668871b63045452be7c9ede43184e9.webp",
+      "7e58a6f6e931d54947f21ce279f36d8222668871b63045452be7c9ede43184e9"
     ],
     "/portal/adventure-journal/art/7506601/?v=2": [
       "site-images/v1/0e1c5f44a0c7e2f9830c9daab126502a9748734ddb50d74e704852d03d623c6b.webp",
@@ -4968,9 +5304,17 @@
       "site-images/v1/279ae277621c7dff05e700c6ee865521e1cd488241e9da82d020592947f56015.webp",
       "279ae277621c7dff05e700c6ee865521e1cd488241e9da82d020592947f56015"
     ],
+    "/portal/adventure-journal/art/7548988/?v=2": [
+      "site-images/v1/24854fb4ef483efa0abb801dda6c368ec5b7e0e196b1927095b9ad7d6541aee3.webp",
+      "24854fb4ef483efa0abb801dda6c368ec5b7e0e196b1927095b9ad7d6541aee3"
+    ],
     "/portal/adventure-journal/art/7551432/?v=2": [
       "site-images/v1/c13b373ae8c44ac1105060a73241abb9019b0329666a7094c9ad331a4328af2a.webp",
       "c13b373ae8c44ac1105060a73241abb9019b0329666a7094c9ad331a4328af2a"
+    ],
+    "/portal/adventure-journal/art/7554164/?v=2": [
+      "site-images/v1/c33c45507d9460ab3ec0d416b80aad18c8adf3b20a5dcdea6582064b99f25a26.webp",
+      "c33c45507d9460ab3ec0d416b80aad18c8adf3b20a5dcdea6582064b99f25a26"
     ],
     "/portal/adventure-journal/art/7558868/?v=2": [
       "site-images/v1/d7bb9b98c135ab2f81df2f5cc138adcc615c9f77a9d23e40f7ab8c3cd66a83ac.webp",
@@ -5019,6 +5363,14 @@
     "/portal/adventure-journal/art/7636520/?v=2": [
       "site-images/v1/b8dbd4a70a367e7c30645a72a04b94f2d9beccf54a0a16a7f0997b92f2242b8c.webp",
       "b8dbd4a70a367e7c30645a72a04b94f2d9beccf54a0a16a7f0997b92f2242b8c"
+    ],
+    "/portal/adventure-journal/art/7636522/?v=2": [
+      "site-images/v1/4d8d9b5a340bb0140aaa0874c700dffb99f0c87c6dc8e7199eaffab5e3d76d2c.webp",
+      "4d8d9b5a340bb0140aaa0874c700dffb99f0c87c6dc8e7199eaffab5e3d76d2c"
+    ],
+    "/portal/adventure-journal/art/7636523/?v=2": [
+      "site-images/v1/3c59e0140771e7d74b30f728d37715381e4a21e8388ea42595680e520134c6dd.webp",
+      "3c59e0140771e7d74b30f728d37715381e4a21e8388ea42595680e520134c6dd"
     ],
     "/portal/adventure-journal/art/7636525/?v=2": [
       "site-images/v1/6dd8d46ca1dc05821ac15f4c4f12261ec2c84abcbbbe4d381564ee70a42fc9c0.webp",
@@ -5224,6 +5576,30 @@
       "site-images/v1/5aae157029a3bcc45bd8b3ab9284200c1d9cd154895f34d12f878afca2aee93c.webp",
       "5aae157029a3bcc45bd8b3ab9284200c1d9cd154895f34d12f878afca2aee93c"
     ],
+    "/portal/adventure-journal/art/7658124/?v=2": [
+      "site-images/v1/1817b5f31ec913809490852d9a1a549905df2f6797a0b37f50905517d6242273.webp",
+      "1817b5f31ec913809490852d9a1a549905df2f6797a0b37f50905517d6242273"
+    ],
+    "/portal/adventure-journal/art/7658125/?v=2": [
+      "site-images/v1/abeafa2e1ffe6ae836c40a3f9a7e9909f1b1c9e849af82d910983ad9e2747fa1.webp",
+      "abeafa2e1ffe6ae836c40a3f9a7e9909f1b1c9e849af82d910983ad9e2747fa1"
+    ],
+    "/portal/adventure-journal/art/7658127/?v=2": [
+      "site-images/v1/33bd932e4257401e3f5e695e5ee6fee1382ffb4fbbd820a8069f3d8cf65be4a3.webp",
+      "33bd932e4257401e3f5e695e5ee6fee1382ffb4fbbd820a8069f3d8cf65be4a3"
+    ],
+    "/portal/adventure-journal/art/7658132/?v=2": [
+      "site-images/v1/324ba027b286730503640398cc60318e7fefacafb20bf83e0d9d80d401647fcd.webp",
+      "324ba027b286730503640398cc60318e7fefacafb20bf83e0d9d80d401647fcd"
+    ],
+    "/portal/adventure-journal/art/7670581/?v=2": [
+      "site-images/v1/8ce86f2ecfebd12e7bf7b6ade92b371786e9f5368bd7fb5f0689156dc215b543.webp",
+      "8ce86f2ecfebd12e7bf7b6ade92b371786e9f5368bd7fb5f0689156dc215b543"
+    ],
+    "/portal/adventure-journal/art/7670582/?v=2": [
+      "site-images/v1/331c89e435221b34cdeb3d8df7b5b989a0d5a44c2ed46fd8298a918edbd03b71.webp",
+      "331c89e435221b34cdeb3d8df7b5b989a0d5a44c2ed46fd8298a918edbd03b71"
+    ],
     "/portal/adventure-journal/art/7696309/?v=2": [
       "site-images/v1/bf613687c8a0c8c7518a35ed361086949bb33d02b4555acfa16094a84d477cae.webp",
       "bf613687c8a0c8c7518a35ed361086949bb33d02b4555acfa16094a84d477cae"
@@ -5251,6 +5627,10 @@
     "/portal/adventure-journal/art/7807103/?v=2": [
       "site-images/v1/48dbadcdfdccc84709afecdf895b75b0b41203cf9f09502c1e9035c45da9816b.webp",
       "48dbadcdfdccc84709afecdf895b75b0b41203cf9f09502c1e9035c45da9816b"
+    ],
+    "/portal/adventure-journal/art/7816851/?v=2": [
+      "site-images/v1/5bb4d3fb541a0b397dc55b158ba1b420f3694403872dc54a00f66a9f20c4a6d6.webp",
+      "5bb4d3fb541a0b397dc55b158ba1b420f3694403872dc54a00f66a9f20c4a6d6"
     ],
     "/portal/adventure-journal/art/7852030/?v=2": [
       "site-images/v1/fb76af409b99eb116233ba5f66c73f817303f720078a449b38b78ed7f229afbb.webp",
@@ -5287,6 +5667,18 @@
     "/portal/adventure-journal/art/7866608/?v=2": [
       "site-images/v1/529f8bd87dc62641fa6db9ae49d4baf3d3dc217718dd7658e6eecb3118e65dda.webp",
       "529f8bd87dc62641fa6db9ae49d4baf3d3dc217718dd7658e6eecb3118e65dda"
+    ],
+    "/portal/adventure-journal/art/7868264/?v=2": [
+      "site-images/v1/51c4e89c06aa10e63ab4a7faa1ec308e3bce6b0d91aee7c982c6aa1e5679effa.webp",
+      "51c4e89c06aa10e63ab4a7faa1ec308e3bce6b0d91aee7c982c6aa1e5679effa"
+    ],
+    "/portal/adventure-journal/art/7881336/?v=2": [
+      "site-images/v1/73cc5ce7286ad9e2499f4b6e3d99c6734017e45d5dd10e61ac1066f782f45842.webp",
+      "73cc5ce7286ad9e2499f4b6e3d99c6734017e45d5dd10e61ac1066f782f45842"
+    ],
+    "/portal/adventure-journal/art/7930128/?v=2": [
+      "site-images/v1/61b14766211e7d2917b837ca8b6ccd9f0a248fea5638843c44e76f4f054f06ae.webp",
+      "61b14766211e7d2917b837ca8b6ccd9f0a248fea5638843c44e76f4f054f06ae"
     ],
     "/portal/adventure-journal/art/7937272/?v=2": [
       "site-images/v1/efecc5f0744ddf931ba074ae6fa91e9f6914848110bbbda85f7ce28b345406ad.webp",
@@ -5351,6 +5743,14 @@
     "/portal/adventure-journal/art/7956757/?v=2": [
       "site-images/v1/2adce845784b766c913443f0f02c42ab47832400eabcb2b5db17517558d56c18.webp",
       "2adce845784b766c913443f0f02c42ab47832400eabcb2b5db17517558d56c18"
+    ],
+    "/portal/adventure-journal/art/796635/?v=2": [
+      "site-images/v1/082f4dca240e906fab398e77105adad3c425ed58d5c6711fb902f11bb71fe0f3.webp",
+      "082f4dca240e906fab398e77105adad3c425ed58d5c6711fb902f11bb71fe0f3"
+    ],
+    "/portal/adventure-journal/art/796638/?v=2": [
+      "site-images/v1/add3ef5734e0bdfcf4e25bf89ee9d77d54889f79ef7a5ecd8c9597051ae9dbc4.webp",
+      "add3ef5734e0bdfcf4e25bf89ee9d77d54889f79ef7a5ecd8c9597051ae9dbc4"
     ],
     "/portal/adventure-journal/art/7966627/?v=2": [
       "site-images/v1/37e668d719fd8905de2471cb09d662b0e35bcf3aa78fa9e058cec951bcc47acc.webp",
@@ -5464,6 +5864,10 @@
       "site-images/v1/13e7e3487fa3db20eca8a2b5ee2854630a310c28cda33a27cf88b8371c202f3f.webp",
       "13e7e3487fa3db20eca8a2b5ee2854630a310c28cda33a27cf88b8371c202f3f"
     ],
+    "/portal/adventure-journal/art/8147685/?v=2": [
+      "site-images/v1/81748ef7cc0869e1b58bfa5492a46461569b6c9055020c3997e6cf83671309a6.webp",
+      "81748ef7cc0869e1b58bfa5492a46461569b6c9055020c3997e6cf83671309a6"
+    ],
     "/portal/adventure-journal/art/8164253/?v=2": [
       "site-images/v1/02f3d801f072995b11006dadf464b4f1d60f522b7cfe14c404741495815fe719.webp",
       "02f3d801f072995b11006dadf464b4f1d60f522b7cfe14c404741495815fe719"
@@ -5471,6 +5875,26 @@
     "/portal/adventure-journal/art/8214195/?v=2": [
       "site-images/v1/77710cac5418e769cd95ae51b49f1a5c1e1ec068b74685aef8dfc656033b183c.webp",
       "77710cac5418e769cd95ae51b49f1a5c1e1ec068b74685aef8dfc656033b183c"
+    ],
+    "/portal/adventure-journal/art/8243132/?v=2": [
+      "site-images/v1/ab4a102f666ec1bb616aa4b1cde0ecd41a9bdefc97df79fd9a06e55c4d262ea1.webp",
+      "ab4a102f666ec1bb616aa4b1cde0ecd41a9bdefc97df79fd9a06e55c4d262ea1"
+    ],
+    "/portal/adventure-journal/art/8243143/?v=2": [
+      "site-images/v1/f8dff2d5162bb2dac700674cdb6715ea78936e40de3d85ec0946f4f74c687b08.webp",
+      "f8dff2d5162bb2dac700674cdb6715ea78936e40de3d85ec0946f4f74c687b08"
+    ],
+    "/portal/adventure-journal/art/8243146/?v=2": [
+      "site-images/v1/b4eb43f3776a8e729a04b4e97c803975577a2d0ffcff00cca5091160cb8ebca8.webp",
+      "b4eb43f3776a8e729a04b4e97c803975577a2d0ffcff00cca5091160cb8ebca8"
+    ],
+    "/portal/adventure-journal/art/8243150/?v=2": [
+      "site-images/v1/51dba7228909ebde06a43c1549222c3d063cbadd618f9ad1fd009f7d6e0e8c50.webp",
+      "51dba7228909ebde06a43c1549222c3d063cbadd618f9ad1fd009f7d6e0e8c50"
+    ],
+    "/portal/adventure-journal/art/8243152/?v=2": [
+      "site-images/v1/b21b7885b7b5b090150b8efa99f214885fcf82aec7faf3e1d874a31a8d2d369e.webp",
+      "b21b7885b7b5b090150b8efa99f214885fcf82aec7faf3e1d874a31a8d2d369e"
     ],
     "/portal/adventure-journal/art/8268560/?v=2": [
       "site-images/v1/861c84969493daac1e15bd5e9e358372679067a889209dd62e2ee4a9ba0b0299.webp",
@@ -5504,6 +5928,10 @@
       "site-images/v1/023e2ece19e7eeb6f47bfd70ae7776a82af21cc4ad11aa66901421fdc28fb314.webp",
       "023e2ece19e7eeb6f47bfd70ae7776a82af21cc4ad11aa66901421fdc28fb314"
     ],
+    "/portal/adventure-journal/art/838553/?v=2": [
+      "site-images/v1/020e15249e073f3a1a47e6bdda4476550126f8b1ad08f0fd3e8e3a16d1cbaeb7.webp",
+      "020e15249e073f3a1a47e6bdda4476550126f8b1ad08f0fd3e8e3a16d1cbaeb7"
+    ],
     "/portal/adventure-journal/art/841218/?v=2": [
       "site-images/v1/20bab16755a1d398ade7690c178dd6decf641a99e7d9d58b23f7a64eea27c851.webp",
       "20bab16755a1d398ade7690c178dd6decf641a99e7d9d58b23f7a64eea27c851"
@@ -5512,13 +5940,161 @@
       "site-images/v1/d1efd7b2d0d69a535948ea221f6b4b8586a689ec9b8d734273aa0f854289ddba.webp",
       "d1efd7b2d0d69a535948ea221f6b4b8586a689ec9b8d734273aa0f854289ddba"
     ],
+    "/portal/adventure-journal/art/8444442/?v=2": [
+      "site-images/v1/3df0b5e97bc94e6d30a34312e8efdef63e9e649c706709cd34a80d24a40bfa92.webp",
+      "3df0b5e97bc94e6d30a34312e8efdef63e9e649c706709cd34a80d24a40bfa92"
+    ],
+    "/portal/adventure-journal/art/8444443/?v=2": [
+      "site-images/v1/1decc76ab9698a219cea6bfc25c62cae415dceaca22cd9ef63ef40c8810a0c41.webp",
+      "1decc76ab9698a219cea6bfc25c62cae415dceaca22cd9ef63ef40c8810a0c41"
+    ],
+    "/portal/adventure-journal/art/8444444/?v=2": [
+      "site-images/v1/3576855cc193614412ec21e3dbaa29e142f2fd972a9d93352635da43b69942cc.webp",
+      "3576855cc193614412ec21e3dbaa29e142f2fd972a9d93352635da43b69942cc"
+    ],
+    "/portal/adventure-journal/art/8444445/?v=2": [
+      "site-images/v1/2c11e5c2565bd766cc59ba624cd8d53d9e3509129a58d86ed280fc0a4cac1239.webp",
+      "2c11e5c2565bd766cc59ba624cd8d53d9e3509129a58d86ed280fc0a4cac1239"
+    ],
+    "/portal/adventure-journal/art/8469898/?v=2": [
+      "site-images/v1/27afcf78fddfb76be68d4612dd70f0c0764af9b1a9816b6dc4675c51853b0951.webp",
+      "27afcf78fddfb76be68d4612dd70f0c0764af9b1a9816b6dc4675c51853b0951"
+    ],
+    "/portal/adventure-journal/art/8469899/?v=2": [
+      "site-images/v1/a32e81d066149b329ff93f98d3ef4ea05f96789b9fa45726f290478ba49ac26e.webp",
+      "a32e81d066149b329ff93f98d3ef4ea05f96789b9fa45726f290478ba49ac26e"
+    ],
+    "/portal/adventure-journal/art/8469901/?v=2": [
+      "site-images/v1/6593e5efbb515c90fee55e598e2977b50fe8de56716fc5d4e5545544f9cc700f.webp",
+      "6593e5efbb515c90fee55e598e2977b50fe8de56716fc5d4e5545544f9cc700f"
+    ],
+    "/portal/adventure-journal/art/8469902/?v=2": [
+      "site-images/v1/2c3ea692237a8f5f8e2710209f5499e0d463fe308406a7f93f68e826d98e0035.webp",
+      "2c3ea692237a8f5f8e2710209f5499e0d463fe308406a7f93f68e826d98e0035"
+    ],
+    "/portal/adventure-journal/art/8469903/?v=2": [
+      "site-images/v1/83ee93f5a4ea021fdc347db73c416eae9eefe5524a53f8d8724522b4aef12c69.webp",
+      "83ee93f5a4ea021fdc347db73c416eae9eefe5524a53f8d8724522b4aef12c69"
+    ],
+    "/portal/adventure-journal/art/8469905/?v=2": [
+      "site-images/v1/b227180d2930aba1990c85d53d24f86459350f5afd951ea42beb53d379f8eeed.webp",
+      "b227180d2930aba1990c85d53d24f86459350f5afd951ea42beb53d379f8eeed"
+    ],
+    "/portal/adventure-journal/art/8469906/?v=2": [
+      "site-images/v1/856cddc952b8784e4403584708e7c31317a5b99315881160f10b986d1c8d0f92.webp",
+      "856cddc952b8784e4403584708e7c31317a5b99315881160f10b986d1c8d0f92"
+    ],
+    "/portal/adventure-journal/art/8469907/?v=2": [
+      "site-images/v1/b7d1ff0c50b8a244dbdb181a235e7ab95931a39dd60b29691be59897b68e646a.webp",
+      "b7d1ff0c50b8a244dbdb181a235e7ab95931a39dd60b29691be59897b68e646a"
+    ],
+    "/portal/adventure-journal/art/8469908/?v=2": [
+      "site-images/v1/bf6e1b14098bb77a1dc499d4ebe8556c58f74634238350a6f4ef7cc8a6c44645.webp",
+      "bf6e1b14098bb77a1dc499d4ebe8556c58f74634238350a6f4ef7cc8a6c44645"
+    ],
+    "/portal/adventure-journal/art/8469909/?v=2": [
+      "site-images/v1/be8470b07159c4023cef18a4ca7b00fc78cbb706453e95e2285aa4b252230219.webp",
+      "be8470b07159c4023cef18a4ca7b00fc78cbb706453e95e2285aa4b252230219"
+    ],
+    "/portal/adventure-journal/art/8469910/?v=2": [
+      "site-images/v1/b15b6df01bf732e414fe91203900b189f251d42cab1ef6bdd745337d3ecb7978.webp",
+      "b15b6df01bf732e414fe91203900b189f251d42cab1ef6bdd745337d3ecb7978"
+    ],
     "/portal/adventure-journal/art/8500169/?v=2": [
       "site-images/v1/f12194819d4eb0cc6f2fd0c4698be5c3a97b466b36e31d52bbd16c3d8017d48d.webp",
       "f12194819d4eb0cc6f2fd0c4698be5c3a97b466b36e31d52bbd16c3d8017d48d"
     ],
+    "/portal/adventure-journal/art/8516132/?v=2": [
+      "site-images/v1/b7f3416c6023fd1bb9c233e3c7dd2f567c047995e9a470e1d81c1047bc636aa6.webp",
+      "b7f3416c6023fd1bb9c233e3c7dd2f567c047995e9a470e1d81c1047bc636aa6"
+    ],
+    "/portal/adventure-journal/art/8516255/?v=2": [
+      "site-images/v1/7808058d97fdb410e54fe24d6e0df996ae5ffab2d75f2328f422fa87a9842a08.webp",
+      "7808058d97fdb410e54fe24d6e0df996ae5ffab2d75f2328f422fa87a9842a08"
+    ],
     "/portal/adventure-journal/art/8572862/?v=2": [
       "site-images/v1/b0e7f889ab6adf8660ee9e37484ef4b4b2e266a0ff1de0bbd06c17cf86b3c5ca.webp",
       "b0e7f889ab6adf8660ee9e37484ef4b4b2e266a0ff1de0bbd06c17cf86b3c5ca"
+    ],
+    "/portal/adventure-journal/art/8592921/?v=2": [
+      "site-images/v1/cd3d465957d25324e81c3ea738d4476bf30270ae5a7d0eadfc6aeeb245f5baf1.webp",
+      "cd3d465957d25324e81c3ea738d4476bf30270ae5a7d0eadfc6aeeb245f5baf1"
+    ],
+    "/portal/adventure-journal/art/8592943/?v=2": [
+      "site-images/v1/5ca0c423be5b15ac48fa816a2f691781d69372d2e0db0bb734bb12b6da317491.webp",
+      "5ca0c423be5b15ac48fa816a2f691781d69372d2e0db0bb734bb12b6da317491"
+    ],
+    "/portal/adventure-journal/art/8592944/?v=2": [
+      "site-images/v1/5d5e62bc801518e1282987d12bfe277576a7c44aff78315854cd78f3ba765f90.webp",
+      "5d5e62bc801518e1282987d12bfe277576a7c44aff78315854cd78f3ba765f90"
+    ],
+    "/portal/adventure-journal/art/8592987/?v=2": [
+      "site-images/v1/14aee5d29297c91f9e64e675dbddbb964fffcf545b8cb1b1bdb407ee461e8206.webp",
+      "14aee5d29297c91f9e64e675dbddbb964fffcf545b8cb1b1bdb407ee461e8206"
+    ],
+    "/portal/adventure-journal/art/8592989/?v=2": [
+      "site-images/v1/b76707d7a510bc2d6e91f5be77f8da8e1cc95675abe2b89e02f42788628cb02f.webp",
+      "b76707d7a510bc2d6e91f5be77f8da8e1cc95675abe2b89e02f42788628cb02f"
+    ],
+    "/portal/adventure-journal/art/8592990/?v=2": [
+      "site-images/v1/8fef8d043af8c1abe861165263a22cebca56fe3078e76c737159787f49ee9c08.webp",
+      "8fef8d043af8c1abe861165263a22cebca56fe3078e76c737159787f49ee9c08"
+    ],
+    "/portal/adventure-journal/art/8592991/?v=2": [
+      "site-images/v1/2fd82972eeaa4e6090394ea76c13a03c70f88e193e1d4fbcec5f62fbb74eb978.webp",
+      "2fd82972eeaa4e6090394ea76c13a03c70f88e193e1d4fbcec5f62fbb74eb978"
+    ],
+    "/portal/adventure-journal/art/8592992/?v=2": [
+      "site-images/v1/ff4b4f1bc6148b1ed7a8f9e3289ca3042e304514a7054264e38bcc2611ad00c5.webp",
+      "ff4b4f1bc6148b1ed7a8f9e3289ca3042e304514a7054264e38bcc2611ad00c5"
+    ],
+    "/portal/adventure-journal/art/8592993/?v=2": [
+      "site-images/v1/4e001e95769e6b1ee09d4d737b89c36371e4711080267518404d2447872cdf0b.webp",
+      "4e001e95769e6b1ee09d4d737b89c36371e4711080267518404d2447872cdf0b"
+    ],
+    "/portal/adventure-journal/art/8593011/?v=2": [
+      "site-images/v1/424453d6463187f04febdd815f77a614b2b79913f306eaa88f63a4e68b621209.webp",
+      "424453d6463187f04febdd815f77a614b2b79913f306eaa88f63a4e68b621209"
+    ],
+    "/portal/adventure-journal/art/8593012/?v=2": [
+      "site-images/v1/9e32680ece1da820fb98bce5ba125f2ee41cb6cd8e0931c734a2744c06fd68f9.webp",
+      "9e32680ece1da820fb98bce5ba125f2ee41cb6cd8e0931c734a2744c06fd68f9"
+    ],
+    "/portal/adventure-journal/art/8593013/?v=2": [
+      "site-images/v1/f4f12d04e8ed18f20104c545fa883149cfab184a956b48deece265ca5fa44c81.webp",
+      "f4f12d04e8ed18f20104c545fa883149cfab184a956b48deece265ca5fa44c81"
+    ],
+    "/portal/adventure-journal/art/8593014/?v=2": [
+      "site-images/v1/ac5470dd254fe8746ae527f45f25d831023a80215c8c053727e7c3b392dd7950.webp",
+      "ac5470dd254fe8746ae527f45f25d831023a80215c8c053727e7c3b392dd7950"
+    ],
+    "/portal/adventure-journal/art/8593016/?v=2": [
+      "site-images/v1/c793f9419cc3373ca394faefc7ab5b8eacc0a26ed2a9063cf02b4748bd24e659.webp",
+      "c793f9419cc3373ca394faefc7ab5b8eacc0a26ed2a9063cf02b4748bd24e659"
+    ],
+    "/portal/adventure-journal/art/8593017/?v=2": [
+      "site-images/v1/448b2866ace5fb6a5f6463446c5130210cc3b47fabdde942b6109c9a4537c3e9.webp",
+      "448b2866ace5fb6a5f6463446c5130210cc3b47fabdde942b6109c9a4537c3e9"
+    ],
+    "/portal/adventure-journal/art/8593041/?v=2": [
+      "site-images/v1/2a0dc2b3e3b4dd81f58251b29cce13976be03c69da6bdf38d94d7a9fa3d6b889.webp",
+      "2a0dc2b3e3b4dd81f58251b29cce13976be03c69da6bdf38d94d7a9fa3d6b889"
+    ],
+    "/portal/adventure-journal/art/8593046/?v=2": [
+      "site-images/v1/32c64bc2b1553b73b8bf9b3554daafd78e12073e8c6a3da29cc11192a35215e5.webp",
+      "32c64bc2b1553b73b8bf9b3554daafd78e12073e8c6a3da29cc11192a35215e5"
+    ],
+    "/portal/adventure-journal/art/8593048/?v=2": [
+      "site-images/v1/f7b649c26d95d115d71eb3b796f4c0aa090362c2baafaae8f60110e1caa91014.webp",
+      "f7b649c26d95d115d71eb3b796f4c0aa090362c2baafaae8f60110e1caa91014"
+    ],
+    "/portal/adventure-journal/art/897135/?v=2": [
+      "site-images/v1/99b3c047730c53d79e6a7d054c9b79acec189531b1f54a0e61618c4679d8aca6.webp",
+      "99b3c047730c53d79e6a7d054c9b79acec189531b1f54a0e61618c4679d8aca6"
+    ],
+    "/portal/adventure-journal/art/897140/?v=2": [
+      "site-images/v1/78683749d2d8135056e1c61994d78021fcbe6f23c3774e44b3fcf0ccb7f649a0.webp",
+      "78683749d2d8135056e1c61994d78021fcbe6f23c3774e44b3fcf0ccb7f649a0"
     ],
     "/portal/adventure-journal/art/901155/?v=2": [
       "site-images/v1/69d15475533e7348029f67810cbc93b1b68b5b691a21d22b401a3b86a7e4fa09.webp",

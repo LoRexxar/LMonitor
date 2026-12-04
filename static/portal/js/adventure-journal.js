@@ -43,6 +43,9 @@
       });
       const label = document.querySelector('[data-catalog-count]');
       if (label) label.textContent = count;
+      const ptrSeason = filters.tier === '-122';
+      for (const node of document.querySelectorAll('[data-retail-season-label]')) node.hidden = ptrSeason;
+      for (const node of document.querySelectorAll('[data-ptr-season-label]')) node.hidden = !ptrSeason;
       document.querySelector('[data-catalog-empty]').hidden = count > 0;
       const url = new URL(location.href);
       ['q', 'tier', 'kind'].forEach(key => {
@@ -63,8 +66,16 @@
     const escape = value => String(value || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
     const lines = value => escape(value).replace(/\r\n|\r|\n/g, '<br>');
+    const skillIcon = url => {
+      return url ? `<img class="journal-skill-icon" src="${escape(url)}" width="28" height="28" loading="lazy" alt="" onerror="this.hidden=true">` : '';
+    };
+    const skillTags = row => {
+      const badges = [['role', row.role_names], ['tag', row.tags]].flatMap(([kind, labels]) =>
+        (labels || []).map(label => `<span data-${kind}="${escape(label)}">${escape(label)}</span>`));
+      return badges.length ? `<span class="journal-skill-tags">${badges.join('')}</span>` : '';
+    };
     const renderSkill = row => `<details class="journal-skill" ${row.children.length ? 'open' : ''} id="skill-${Number(row.id)}">
-      <summary><span>${escape(row.title || '技能说明')}</span><span class="journal-skill-tags">${[...row.role_names, ...(row.tags || [])].map(tag => `<em>${escape(tag)}</em>`).join('')}</span></summary>
+      <summary>${skillIcon(row.icon_url)}<span class="journal-skill-title">${escape(row.title || '技能说明')}</span>${skillTags(row)}</summary>
       <div class="journal-skill-body">${row.text ? `<p>${lines(row.text)}</p>` : ''}
       ${row.spell_id ? `<a data-tooltip-kind="spell" data-tooltip-id="${Number(row.spell_id)}" class="journal-spell-link" href="https://www.wowhead.com/cn/spell=${Number(row.spell_id)}" target="_blank" rel="noopener">查看技能详情 ↗</a>` : ''}
       ${row.children.map(renderSkill).join('')}</div></details>`;
@@ -114,7 +125,8 @@
     const key = `${kind}:${id}`;
     if (!itemRequests.has(key)) {
       const {journalInstance: instance, journalBoss: boss, journalDifficulty: difficulty} = document.body.dataset;
-      itemRequests.set(key, fetch(`/portal/api/adventure-journal/${instance}/tooltip/${kind}/${id}/?${kind === 'spell' ? `boss=${boss}&` : ''}difficulty=${difficulty}`)
+      itemRequests.set(key, fetch(`/portal/api/adventure-journal/${instance}/tooltip/${kind}/${id}/?${kind === 'spell' ? `boss=${boss}&` : ''}difficulty=${difficulty}`,
+        kind === 'item' ? {signal: AbortSignal.timeout(10000)} : {})
         .then(async response => {
           const data = await response.json();
           if (!response.ok) throw new Error(data.error || '来源暂不可用');
@@ -195,6 +207,7 @@
           emphasizeValues(effects);
           row.dataset.detailsLoaded = 'true';
         } catch (_) {
+          row.dataset.detailsLoaded = 'error';
           stats.textContent = '属性暂不可用';
           effects.textContent = '特效资料暂不可用，可点击装备名称重试。';
           row.querySelector('.journal-loot-link').dataset.wowItemTooltip = '属性详情暂时不可用，可点击装备名称重试。';
@@ -247,7 +260,8 @@
     let attempts = 0;
     const waitForLoot = async () => {
       try {
-        const response = await fetch(`/portal/api/adventure-journal/${document.body.dataset.journalInstance}/?difficulty=${document.body.dataset.journalDifficulty}&snapshot_status=1`);
+        const response = await fetch(`/portal/api/adventure-journal/${document.body.dataset.journalInstance}/?difficulty=${document.body.dataset.journalDifficulty}&snapshot_status=1`,
+          {signal: AbortSignal.timeout(8000)});
         if (!response.ok) throw new Error('读取失败');
         const data = await response.json();
         if (data.snapshot?.state === 'ready') { location.reload(); return; }
@@ -275,6 +289,21 @@
     pending?.abort();
     const controller = new AbortController();
     pending = controller;
+    // PTR rows already carry the checked server projection. A click need not
+    // wait for a second HTTP request (or show an endless loading indicator).
+    if (link.dataset.ptrItemReady === 'true') {
+      content.replaceChildren();
+      const title = document.createElement('h3');
+      title.textContent = link.dataset.wowItemTooltipName;
+      content.append(title);
+      for (const text of link.dataset.wowItemTooltip.split('\n').filter(Boolean)) {
+        const line = document.createElement('p');
+        line.textContent = text;
+        content.append(line);
+      }
+      dialog.showModal();
+      return;
+    }
     content.textContent = '正在获取详情…';
     dialog.showModal();
     const source = link.dataset.tooltipKind === 'item' ? null : document.createElement('a');
@@ -309,7 +338,7 @@
       content.append(note);
       if (source) content.append(source);
     } catch (error) {
-      if (error.name === 'AbortError' || pending !== controller) return;
+      if (controller.signal.aborted || pending !== controller) return;
       content.textContent = '来源详情暂时不可用，请稍后重试。';
       if (source) content.append(document.createElement('br'), source);
     }

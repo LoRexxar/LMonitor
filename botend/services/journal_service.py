@@ -174,6 +174,14 @@ def compile_journal(tables, *, item_fallback=None):
                 descriptions = {}
                 unresolved = {}
                 spell_id = integer(section['SpellID'])
+                # The section can override its spell's normal journal artwork. Both IDs
+                # come from the same build; SpellID itself is never an image ID.
+                icon = integer(section.get('IconFileDataID'))
+                if not icon and spell_id:
+                    normal_icons = {integer(row.get('SpellIconFileDataID'))
+                                    for row in resolver.select(resolver.misc.get(spell_id, []), 0)} - {0}
+                    if len(normal_icons) == 1:
+                        icon = normal_icons.pop()
                 body = section.get('BodyText_lang') or ''
                 # 客户端节正文是补充说明；关联技能的主说明来自 Spell 表。
                 spell_body = resolver.spells.get(spell_id, {}).get('Description_lang', '')
@@ -190,7 +198,7 @@ def compile_journal(tables, *, item_fallback=None):
                 source_title = resolver.names.get(spell_id, {}).get('Name_lang') or section.get('Title_lang', '')
                 title, _ = resolver.resolve(source_title, spell_id, ds[0] if ds else 0)
                 compiled.append({'id': sid, 'parent': parent, 'depth': depth, 'title': title,
-                                 'spell_id': integer(section['SpellID']), 'icon': integer(section.get('IconFileDataID')),
+                                 'spell_id': spell_id, 'icon': icon,
                                  'type': integer(section['Type']), 'roles': roles,
                                  'tags': [label for flag, label in ICON_FLAGS if flags & flag],
                                  'difficulty_ids': ds, 'descriptions': descriptions, 'dynamic': unresolved,
@@ -268,6 +276,8 @@ def compile_journal(tables, *, item_fallback=None):
     art_ids = {integer(r.get(key)) for r in tables['JournalInstance'] for key in ('ButtonFileDataID', 'BackgroundFileDataID')}
     art_ids.update(integer(r.get('FileDataID')) for r in tables['JournalEncounterCreature'])
     art_ids.update(integer(r.get('IconFileDataID')) for r in tables['JournalEncounterSection'])
+    art_ids.update(section['icon'] for instance in output for boss in instance['encounters']
+                   for section in boss['sections'])
     art_ids.update(integer(items.get(integer(r['ItemID']), {}).get('IconFileDataID')) for r in tables['JournalEncounterItem'])
     catalog = {'art_ids': sorted(art_ids - {0}),
                'tiers': [{'id': tid, 'name': r['Name_lang'], 'order': integer(r['Expansion'])} for tid, r in tiers.items()],
