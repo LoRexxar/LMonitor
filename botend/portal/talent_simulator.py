@@ -497,8 +497,10 @@ class PortalTalentSimulatorEncodeAPIView(View):
     def post(self, request):
         try:
             body = json.loads(request.body.decode('utf-8') or '{}')
-        except Exception:
-            body = {}
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return JsonResponse({'success': False, 'error': '无法读取天赋编码请求'}, status=400)
         class_name = body.get('class_name') or body.get('class') or DEFAULT_CLASS
         spec_name = body.get('spec_name') or body.get('spec') or (CLASS_SPEC_MAP.get(class_name) or [DEFAULT_SPEC])[0]
         reference_build_code = str(body.get('reference_build_code') or body.get('build_code') or '').strip()
@@ -509,6 +511,11 @@ class PortalTalentSimulatorEncodeAPIView(View):
         except Http404:
             return JsonResponse({'success': False, 'error': '未知职业或专精'}, status=404)
 
+        if (class_name, spec_name) not in SPEC_IDENTITY_MAP.values():
+            return JsonResponse({'success': False, 'error': '无法识别当前专精的 ID'}, status=400)
+        if not selected_nodes:
+            return JsonResponse({'success': False, 'error': '请先选择需要编码的天赋节点'}, status=400)
+        active_subtree = _to_int(body.get('active_hero_subtree') or body.get('hero_subtree')) or None
         build_code = TalentBuildCodeService.encode_build_code_from_nodes(
             selected_nodes,
             class_name=class_name,
@@ -516,9 +523,10 @@ class PortalTalentSimulatorEncodeAPIView(View):
             reference_build_code=reference_build_code,
             version_key=version_key,
             usage=TalentVersionResolver.USAGE_SIMULATOR,
+            active_hero_subtree=active_subtree,
         )
         return JsonResponse({
             'success': bool(build_code),
             'build_code': build_code,
-            'error': '' if build_code else '当前专精缺少可复用的参考导入头，暂时无法生成 Blizzard 导入字符串',
+            'error': '' if build_code else '当前版本缺少可编码的天赋节点，或节点状态无法通过校验',
         })

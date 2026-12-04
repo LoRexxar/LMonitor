@@ -1,9 +1,14 @@
 # -*- coding: utf-8 -*-
 
 import copy
+import csv
 import json
 from collections import defaultdict
 from functools import lru_cache
+from pathlib import Path
+
+from botend.constants.wow import SPEC_IDENTITY_MAP
+from botend.services.talent_source_retention import protect_sources
 
 from botend.wow.talents.build_code import TalentBuildCodeDecoder, TalentBuildCodeEncoder, _build_node_key, _node_alias_keys
 from botend.wow.talents.metadata import TalentMetadataProvider
@@ -96,7 +101,9 @@ class TalentBuildCodeService:
         }
 
     @classmethod
-    def encode_build_code_from_nodes(cls, talents_json=None, class_name='', spec_name='', reference_build_code='', talent_version=None, version_key='', usage=TalentVersionResolver.USAGE_SIMULATOR):
+    def encode_build_code_from_nodes(cls, talents_json=None, class_name='', spec_name='', reference_build_code='',
+                                     talent_version=None, version_key='', usage=TalentVersionResolver.USAGE_SIMULATOR,
+                                     *, active_hero_subtree=None):
         selected_nodes = cls._normalize_nodes_for_encoding(talents_json, class_name=class_name, spec_name=spec_name)
         if not selected_nodes:
             return ''
@@ -110,10 +117,54 @@ class TalentBuildCodeService:
         if not decoder_nodes:
             return ''
 
-        reference = str(reference_build_code or '').strip() or cls._find_reference_build_code(class_name, spec_name)
-        if not reference:
+        resolved_version = provider.resolved_version
+        branch = getattr(resolved_version, 'branch', 'retail') or 'retail'
+        reference = str(reference_build_code or '').strip()
+        if not reference and branch == 'retail':
+            reference = cls._find_reference_build_code(class_name, spec_name)
+        if TalentBuildCodeDecoder.matches_spec(reference, class_name, spec_name):
+            return TalentBuildCodeEncoder.encode_node_states(reference, decoder_nodes, selected_nodes)
+
+        spec_id = next((key for key, identity in SPEC_IDENTITY_MAP.items()
+                        if identity == (class_name, spec_name)), None)
+        if spec_id is None:
             return ''
-        return TalentBuildCodeEncoder.encode_node_states(reference, decoder_nodes, selected_nodes)
+        grant_snapshot = getattr(resolved_version, 'granted_entries_json', None) or {}
+        grant_ids = ()
+        if grant_snapshot.get('build') and grant_snapshot['build'] == resolved_version.current_build:
+            grant_ids = grant_snapshot.get('specs', {}).get(str(spec_id), ())
+        decoder_nodes = cls._with_selector_subtrees(decoder_nodes, getattr(resolved_version, 'source_dir', ''))
+        return TalentBuildCodeEncoder.encode_for_spec(
+            spec_id, decoder_nodes, selected_nodes, granted_entry_ids=grant_ids,
+            active_hero_subtree=active_hero_subtree,
+        )
+
+    @staticmethod
+    @protect_sources
+    def _with_selector_subtrees(nodes, source_dir):
+        """完整解码序列保留选择位序，按同构建 Entry 补齐选项的子树 ID。"""
+        missing = {
+            option['node_id']
+            for node in nodes if TalentBuildCodeEncoder._is_hidden_hero_selector(node)
+            for option in node.get('choice_options') or ()
+            if option.get('node_id') and not (option.get('db2_subtree_id') or option.get('subtree_id'))
+        }
+        if not source_dir or not missing:
+            return nodes
+        try:
+            with (Path(source_dir) / 'TraitNodeEntry.csv').open(encoding='utf-8-sig', newline='') as handle:
+                subtrees = {int(row['ID']): int(row.get('TraitSubTreeID') or 0)
+                            for row in csv.DictReader(handle) if int(row['ID']) in missing}
+        except FileNotFoundError:
+            return nodes
+        return [
+            dict(node, choice_options=[
+                dict(option, db2_subtree_id=subtrees[option['node_id']])
+                if option.get('node_id') in subtrees else option
+                for option in node.get('choice_options') or ()
+            ]) if TalentBuildCodeEncoder._is_hidden_hero_selector(node) else node
+            for node in nodes
+        ]
 
     @classmethod
     def _canonicalize_build_code_from_payload(cls, payload, class_name='', spec_name='', reference_build_code='', talent_version=None, version_key='', usage=TalentVersionResolver.USAGE_SIMULATOR):

@@ -7,7 +7,9 @@ from botend.constants.wow import CLASS_SPEC_MAP
 from botend.services.article_content_service import (
     BeautifulSoup, TEXT_BLOCK_TYPES, _clean_inline_text, _translatable_html_text_nodes,
 )
-from botend.services.wow_news_glossary_service import _name_candidate_queries
+from botend.services.wow_news_glossary_service import (
+    _COMMON_ENGLISH_NON_SKILL_WORDS, _name_candidate_queries, _skill_context,
+)
 
 
 _EMPTY = ('', '')
@@ -16,9 +18,6 @@ _SPECS = {spec.lower(): spec for specs in CLASS_SPEC_MAP.values() for spec in sp
 # The normal glossary already handles multi-word talents. Match just the name,
 # not its grammatical suffix, and never promote a lowercase common noun.
 _WORD = re.compile(r"(?<![\w'’/-])[A-Z][a-zA-Z]+(?![\w/-])")
-_BEFORE = re.compile(r'\b(?:cast(?:s|ing)?|us(?:e|es|ing)|during|damage (?:dealt )?by|reset (?:the )?cooldown of)\s+$', re.I)
-_AFTER = re.compile(r"^(?:['’]s?\s+|\s+|\s*\()(?:ranks?|movement speed|cone of damage|damage|cooldown|"
-                    r"duration|healing|(?:(?:now|will)\s+(?:always\s+)?)?triggers?|has a \d+% chance)\b", re.I)
 _SECTION = re.compile(r'(?:[A-Z][\w’\'-]*(?:\s+|$)|(?:and|of|the|for)\s+){1,8}$')
 _INLINE = {'a', 'b', 'em', 'i', 'span', 'strong', 'u'}
 
@@ -183,8 +182,7 @@ def _html_units(html, outer, headings):
         # not a standalone talent entry. Neighbours inform the reading only;
         # the actual text, offsets and model request remain the renderer's node.
         if (current[0] and _WORD.fullmatch(text)
-                and not _BEFORE.search(_inline_neighbor(node, before=True))
-                and not _AFTER.match(_inline_neighbor(node, before=False))):
+                and not _skill_context(_inline_neighbor(node, before=True), _inline_neighbor(node, before=False))):
             current = _EMPTY
         yield text, current
 
@@ -220,8 +218,9 @@ _DISC_NOTE = re.compile(r'(?<=making )Atonement(?= fall off less sharply in raid
 def _skill_mentions(text, cls, spec):
     for m in _WORD.finditer(text):
         name = m.group()
-        if name.lower() not in _CLASSES and name.lower() not in _SPECS and (
-                _BEFORE.search(text[:m.start()]) or _AFTER.match(text[m.end():]) or name == text):
+        key = name.casefold()
+        if key not in _CLASSES and key not in _SPECS and key not in _COMMON_ENGLISH_NON_SKILL_WORDS and (
+                _skill_context(text[:m.start()], text[m.end():]) or name == text):
             yield m, name
     if (cls, spec) == ('Druid', 'Guardian') and text.startswith(('2-Set Bonus:', '4-Set Bonus:')):
         for group in _GUARDIAN_GROUP.finditer(text):
@@ -232,9 +231,12 @@ def _skill_mentions(text, cls, spec):
             yield m, 'Atonement'  # Consume the full plural; query only its evidenced central name.
 
 
-def protect_units(glossary, texts, scopes):
-    """Collect exact mentions before batching; do not alter shared names."""
-    from botend.models import WowTalentNodeMetadata, WowTalentVersion
+def protect_units(glossary, texts, scopes, *, branch: str = 'retail'):
+    """按文章版本和段落职责找到可保护的单词天赋。"""
+    if branch in ('forever', 'classic'):
+        return [glossary.protect(text) for text in texts]
+
+    from botend.models import WowTalentNodeMetadata
 
     mentions = []
     names, classes = set(), set()
@@ -247,8 +249,17 @@ def protect_units(glossary, texts, scopes):
 
     translations = defaultdict(set)
     if names:
-        version = WowTalentVersion.objects.filter(is_active=True, is_default_player_tree=True,
-                                                  branch='retail').order_by('-id').values('pk')[:1]
+        from django.db.models import Case, IntegerField, Value, When
+        from botend.models import WowTalentVersion
+
+        target = branch or 'retail'
+        branches = ('ptr', 'retail') if target == 'ptr' else (target,)
+        version = WowTalentVersion.objects.filter(
+            is_active=True, branch__in=branches,
+        ).order_by(
+            Case(When(branch=target, then=Value(0)), default=Value(1), output_field=IntegerField()),
+            '-is_default_player_tree', '-id',
+        ).values('pk')[:1]
         query = WowTalentNodeMetadata.all_objects.filter(
             talent_version=version, name_kind='talent', is_current=True, localization_only=False,
             class_name__in=classes,

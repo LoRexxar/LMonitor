@@ -7,8 +7,11 @@ from html import unescape
 import re
 from typing import Dict, Iterable, Sequence, Set, Tuple
 
+from django.db import DatabaseError
+
 from botend.constants.hero_talents import HERO_SUBTREE_NAME_ZH
-from botend.constants.wow import CLASS_CN, SPEC_CN
+from botend.constants.wow import CLASS_CN, CLASS_SPEC_MAP, SPEC_CN
+from botend.wow.branches import spell_branch_aliases
 from utils.log import logger
 
 
@@ -17,6 +20,82 @@ _TOKEN_PATTERN = re.compile(r"⟦WOWTERM_\d{3,}⟧")
 _WORD_BOUNDARY = r"(?<![A-Za-z0-9]){}(?![A-Za-z0-9])"
 _NAME_CONNECTORS = {"a", "an", "and", "for", "from", "in", "of", "on", "the", "to", "with"}
 TRUSTED_NEWS_TERM_EVIDENCE_PREFIX = "新闻译名官方证据："
+_COMMON_ENGLISH_NON_SKILL_WORDS = frozenset("""
+    feedback blizzard patch update guide play mail gear track one two three four five
+    season tier raid boss pvp arena dungeon delve quest event reward vendor mount title
+    forum thread post testing schedule notes design changes overview preview live forever
+    classic midnight eclipse warcraft azeroth balance
+""".split())
+_FOREVER_NAME = re.compile(r"\b(?:World of Warcraft:\s*Forever|WoW(?:\s*:\s*|\s+)Forever)\b", re.I)
+_PTR_MENTION = re.compile(r"\bPTR\b|\bPublic Test Realm\b", re.I)
+_FROST_MAGE_CONTEXT = re.compile(r"\b(?:Frost\s+Mage|Mage\s*(?:[/:\s]\s*)Frost)\b", re.I)
+_SKILL_BEFORE = re.compile(
+    r"\b(?:cast(?:s|ing)?|channel(?:s|ing)?|us(?:e|es|ing)|during|damage (?:dealt )?by|"
+    r"reset (?:the )?cooldown of)\s+$", re.I,
+)
+_SKILL_AFTER = re.compile(
+    r"^(?:['’]s?\s+|\s+|\s*\()(?:(?:initial|impact|periodic|over time)\s+)?"
+    r"(?:ranks?|movement speed|cone of damage|damage|cooldown|duration|healing|"
+    r"cast(?:s|ing)?|targets?|(?:(?:now|will)\s+(?:always\s+)?)?triggers?|has a \d+% chance)\b", re.I,
+)
+_ARTICLE_CHANNEL_PREFIXES = {
+    branch: re.compile(r"^\s*[\[【]\s*(?:" + names + r")\s*[\]】]", re.I)
+    for branch, names in {
+        'forever': r'无限',
+        'classic': r'怀旧服|Classic|MoP Classic|Cataclysm|TBC|Hardcore|Season of Discovery',
+        'ptr': r'PTR|测试服|Beta',
+        'retail': r'Live|正式服',
+    }.items()
+}
+
+
+def resolve_article_game_version(article) -> str:
+    """从文章标题、论坛板块和链接识别新闻所属版本。"""
+    source = getattr(article, 'source', '')
+    titles = (getattr(article, 'title', '') or '', getattr(article, 'title_cn', '') or '')
+    url = (getattr(article, 'url', '') or '').casefold()
+    channel = ''
+    topic = getattr(article, 'blizzard_topic', None) if source == 'blizzard_tracker' and getattr(article, 'blizzard_topic_id', None) else None
+    if topic:
+        from botend.services.blizzard_forum import article_channel
+
+        channel = article_channel(article)['game_version']
+        if not channel and getattr(topic.category, 'game_version', '') == 'classic':
+            channel = 'classic'
+
+    def has_prefix(branch):
+        return any(_ARTICLE_CHANNEL_PREFIXES[branch].match(title) for title in titles)
+
+    if channel == 'forever' or has_prefix('forever') or any(map(_FOREVER_NAME.search, titles)) or '/forever/' in url:
+        return 'forever'
+    if channel == 'classic' or has_prefix('classic') or any(
+        path in url for path in ('/classic/', '/cata/', '/mop-classic/', '/tbc/')
+    ):
+        return 'classic'
+    if channel == 'test' or has_prefix('ptr') or any(map(_PTR_MENTION.search, titles)) or any(
+        path in url for path in ('/ptr/', '/ptr-2/')
+    ):
+        return 'ptr'
+    if channel == 'retail' or has_prefix('retail') or source in ('wowhead', 'icy_veins', 'blizzard_cn', 'exwind'):
+        return 'retail'
+    return ''
+
+
+def article_tooltip_branch(article) -> str:
+    branch = resolve_article_game_version(article)
+    return branch if branch in ('ptr', 'retail') else ''
+
+
+def _active_talent_version(branch):
+    from botend.models import WowTalentVersion
+
+    return WowTalentVersion.objects.filter(branch=branch, is_active=True).order_by(
+        '-is_default_player_tree', '-id',
+    ).first()
+
+
+def _skill_context(before, after):
+    return bool(_SKILL_BEFORE.search(before) or _SKILL_AFTER.match(after))
 
 # 数据库不可用时仍可保护少量稳定地下城名；正式数据优先来自激活的 MDT 版本。
 _FALLBACK_DUNGEON_TERMS = (
@@ -41,6 +120,28 @@ _FALLBACK_DUNGEON_TERMS = (
 
 def _split_pascal_name(value: str) -> str:
     return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(value or "")).strip()
+
+
+_SPEC_CONTEXT_TERMS = {name.casefold() for name in SPEC_CN if " " not in _split_pascal_name(name)}
+_CLASS_NAMES = "|".join(re.escape(_split_pascal_name(name)) for name in CLASS_SPEC_MAP)
+_SPEC_NAMES = "|".join(re.escape(_split_pascal_name(name)) for name in SPEC_CN)
+_SPEC_CLASS_BEFORE = re.compile(r"\b(?:" + _CLASS_NAMES + r")\s+$", re.I)
+_SPEC_CLASS_AFTER = re.compile(r"^\s+(?:" + _CLASS_NAMES + r")\b", re.I)
+_SPEC_LIST_BEFORE = re.compile(r"\b(?:" + _SPEC_NAMES + r")(?:\s*[,/]\s*|\s+(?:and|or)\s+)$", re.I)
+_SPEC_LIST_AFTER = re.compile(r"^(?:\s*[,/]\s*|\s+(?:and|or)\s+)(?:" + _SPEC_NAMES + r")\b", re.I)
+
+
+def _specialization_context(english, before, after):
+    if not english[:1].isupper() or re.match(r"\s+(?:damage|resistance|school)\b", after, re.I):
+        return False
+    if re.search(r"(?:\bBattle\.net|\bclass|\bgame)\s+$", before, re.I):
+        return False
+    return bool(
+        (not before.strip() and after.strip() in ("", ":", "："))
+        or _SPEC_CLASS_BEFORE.search(before) or _SPEC_CLASS_AFTER.match(after)
+        or _SPEC_LIST_BEFORE.search(before) or _SPEC_LIST_AFTER.match(after)
+        or (re.search(r"\bfor\s+$", before, re.I) and re.match(r"\s*[,，:：]", after))
+    )
 
 
 def _contains_english_term(text: str, term: str) -> bool:
@@ -176,11 +277,13 @@ class WowNewsGlossary:
         trusted_terms: Iterable[str] = (),
         blocked_terms: Iterable[str] = (),
         controlled_terms: Iterable[str] = (),
+        spec_terms: Iterable[str] = (),
         suppress_fallback: bool = False,
     ):
         self._suppress_fallback = suppress_fallback
         self._blocked_terms = {term.casefold() for term in blocked_terms}
         self._controlled_terms = {term.casefold() for term in controlled_terms}
+        self._spec_terms = {term.casefold() for term in spec_terms}
         trusted_keys = {str(term or "").strip().casefold() for term in trusted_terms if str(term or "").strip()}
         candidates: Dict[str, set[str]] = {}
         english_names: Dict[str, str] = {}
@@ -228,38 +331,37 @@ class WowNewsGlossary:
             pairs.extend(((english, chinese), (_split_pascal_name(english), chinese)))
         for english, chinese in SPEC_CN.items():
             pairs.extend(((english, chinese), (_split_pascal_name(english), chinese)))
+        pairs.extend(
+            (f"{_split_pascal_name(spec)} {_split_pascal_name(class_name)}", SPEC_CN[spec] + CLASS_CN[class_name])
+            for class_name, specs in CLASS_SPEC_MAP.items() for spec in specs
+        )
+        pairs.extend((
+            ("World of Warcraft: Forever", "《魔兽世界》：“无限”"),
+            ("WoW: Forever", "《魔兽世界》：“无限”"),
+            ("WoW Forever", "《魔兽世界》：“无限”"),
+        ))
         pairs.extend(HERO_SUBTREE_NAME_ZH.items())
         pairs.extend(_FALLBACK_DUNGEON_TERMS)
-        return cls.from_trusted_pairs(pairs)
+        return cls(pairs, trusted_terms=[name for name, _ in pairs], spec_terms=_SPEC_CONTEXT_TERMS)
 
     @classmethod
-    def from_active_talent_metadata(cls) -> "WowNewsGlossary":
-        """只加载激活的正式服天赋版本，避免跨构建混用。"""
+    def from_active_talent_metadata(cls, *, branch: str = 'retail') -> "WowNewsGlossary":
+        """读取文章对应的激活天赋版本。"""
+        if branch in ('forever', 'classic'):
+            return cls.empty()
         try:
-            from botend.models import WowTalentNodeMetadata, WowTalentVersion
+            from botend.models import WowTalentNodeMetadata
 
-            version = (
-                WowTalentVersion.objects.filter(
-                    is_active=True,
-                    is_default_player_tree=True,
-                    branch="retail",
-                )
-                .order_by("-id")
-                .first()
-            )
+            version = _active_talent_version(branch or 'retail')
+            if not version and branch == 'ptr':
+                version = _active_talent_version('retail')
             if not version:
                 return cls.empty()
             pairs = WowTalentNodeMetadata.all_objects.filter(
                 talent_version=version, name_kind="talent",
-            ).exclude(
-                tree_type="hero_anchor",
-            ).exclude(
-                name="",
-            ).exclude(
-                name_zh="",
-            ).values_list("name", "name_zh")
+            ).exclude(tree_type="hero_anchor").exclude(name="").exclude(name_zh="").values_list("name", "name_zh")
             return cls.from_pairs(pairs)
-        except Exception as exc:  # 元数据不可用时仍允许模型继续翻译。
+        except DatabaseError as exc:
             logger.warning("[WowNewsGlossary] cannot load active talent metadata: %s", str(exc)[:300])
             return cls.empty()
 
@@ -328,54 +430,54 @@ class WowNewsGlossary:
             return cls.from_trusted_pairs(_FALLBACK_DUNGEON_TERMS)
 
     @classmethod
-    def from_current_spell_metadata(cls, source_text: str) -> "WowNewsGlossary":
-        """按文章已有文本批量查询当前构建法术名称，不扫描网页或外部接口。"""
+    def from_current_spell_metadata(cls, source_text: str, *, branch: str = '') -> "WowNewsGlossary":
+        """按文章文本查询所属版本的法术，单词技能还需出现于技能语境。"""
+        if branch in ('forever', 'classic'):
+            return cls.empty()
         candidates = _extract_name_candidates(source_text)
         if not candidates:
             return cls.empty()
-        lowered = source_text.lower()
-        branch = "wow"
-        if re.search(r"\bptr\b|public test realm", lowered, flags=re.IGNORECASE):
-            branch = "wowt"
-        elif re.search(r"\bbeta\b", lowered, flags=re.IGNORECASE):
-            branch = "wow_beta"
+        if not branch:
+            if _PTR_MENTION.search(source_text):
+                branch = 'ptr'
+            else:
+                branch = 'beta' if re.search(r"\bbeta\b", source_text, re.I) else 'retail'
+        branches = spell_branch_aliases(branch) if branch == 'ptr' else (
+            'wow_beta' if branch == 'beta' else 'wow',
+        )
 
         try:
             from botend.models import WowSpellSnapshot, WowSpellSnapshotState
 
-            state = (
-                WowSpellSnapshotState.objects.filter(branch=branch, locale="zhCN")
-                .only("snapshot_build")
-                .first()
-            )
-            snapshot_build = (getattr(state, "snapshot_build", "") or "").strip()
-            if not snapshot_build:
-                return cls.empty()
-            query = (
-                WowSpellSnapshot.objects.filter(
-                    branch=branch,
-                    locale="zhCN",
-                    snapshot_build=snapshot_build,
+            for upstream in branches:
+                query = WowSpellSnapshot.objects.filter(branch=upstream, locale='zhCN').exclude(name='').exclude(name_zh='')
+                state = WowSpellSnapshotState.objects.filter(branch=upstream, locale='zhCN').only('snapshot_build').first()
+                if state:
+                    if not state.snapshot_build:
+                        continue
+                    query = query.filter(snapshot_build=state.snapshot_build)
+                elif branch != 'ptr':
+                    continue
+                if branch == 'ptr' and not query.exists():
+                    continue
+
+                query = query.values_list('name', 'name_zh')
+                pairs = [pair for batch in _name_candidate_queries(query, candidates) for pair in batch]
+                has_combat_context = any(
+                    _contains_english_term(source_text, _split_pascal_name(name))
+                    or _contains_english_term(source_text, name) for name in (*CLASS_CN, *SPEC_CN)
                 )
-                .exclude(name="").exclude(name_zh="")
-                .values_list("name", "name_zh")
-            )
-            pairs = [pair for batch in _name_candidate_queries(query, candidates) for pair in batch]
-            combat_context_terms = (
-                list(CLASS_CN)
-                + [_split_pascal_name(name) for name in CLASS_CN]
-                + list(SPEC_CN)
-                + [_split_pascal_name(name) for name in SPEC_CN]
-            )
-            has_combat_context = any(
-                _contains_english_term(source_text, term)
-                for term in combat_context_terms
-            )
-            trusted = [english for english, _chinese in pairs if has_combat_context and len(english.split()) == 1]
-            return cls(pairs, trusted_terms=trusted)
-        except Exception as exc:  # 快照不可用时继续使用常量和天赋术语。
+                # Blizzard 可指公司。仅在明确的冰法语境中允许其作为技能候选。
+                scoped_blizzard = _FROST_MAGE_CONTEXT.search(source_text)
+                controlled = [
+                    name for name, _ in pairs if has_combat_context and len(name.split()) == 1
+                    and (name.casefold() not in _COMMON_ENGLISH_NON_SKILL_WORDS
+                         or (name.casefold() == 'blizzard' and scoped_blizzard))
+                ]
+                return cls(pairs, controlled_terms=controlled)
+        except DatabaseError as exc:
             logger.warning("[WowNewsGlossary] cannot load current spell metadata: %s", str(exc)[:300])
-            return cls.empty()
+        return cls.empty()
 
     @classmethod
     def from_current_item_metadata(cls, source_text: str) -> "WowNewsGlossary":
@@ -398,15 +500,24 @@ class WowNewsGlossary:
             return cls.empty()
 
     @classmethod
-    def from_shared_localization(cls, source_text):
-        """读取当前分支共享名称，并为 PTR 复用正式服全局专名。"""
-        from botend.models import WowTalentVersion
+    def from_shared_localization(cls, source_text, *, branch: str = ''):
+        """读取所属版本共享名称，正式服官方专名可跨分支复用。"""
+        from botend.models import WowTalentNodeMetadata
         from botend.services.wow_localization import effective_names
-        branch = 'ptr' if re.search(r'\bptr\b|public test realm', source_text, re.I) else 'retail'
-        version = WowTalentVersion.objects.filter(branch=branch, is_active=True).order_by('-is_default_player_tree', '-id').first()
-        reference = WowTalentVersion.objects.filter(
-            branch='retail', is_active=True,
-        ).order_by('-is_default_player_tree', '-id').first()
+
+        branch = branch or ('ptr' if _PTR_MENTION.search(source_text) else 'retail')
+        reference = _active_talent_version('retail')
+        if branch in ('forever', 'classic'):
+            if not reference:
+                return cls.empty()
+            official = WowTalentNodeMetadata.all_objects.filter(
+                talent_version=reference, name_kind='phrase', is_current=True,
+                localization_evidence__startswith=TRUSTED_NEWS_TERM_EVIDENCE_PREFIX,
+            ).values_list('name', 'name_zh')
+            pairs = ((english, chinese) for english, chinese in official
+                     if _contains_english_term(source_text, english))
+            return cls.from_trusted_pairs(_pairs_with_source_aliases(pairs, source_text))
+        version = reference if branch == 'retail' else _active_talent_version(branch)
         if not version and not (branch == 'ptr' and reference):
             return cls.empty()
 
@@ -470,7 +581,8 @@ class WowNewsGlossary:
         ]
         return cls(pairs, trusted_terms=trusted,
                    blocked_terms=set().union(*(g._blocked_terms for g in glossaries)),
-                   controlled_terms=set().union(*(g._controlled_terms for g in glossaries)))
+                   controlled_terms=set().union(*(g._controlled_terms for g in glossaries)),
+                   spec_terms=set().union(*(g._spec_terms for g in glossaries)))
 
     @classmethod
     def prioritized(cls, *glossaries: "WowNewsGlossary") -> "WowNewsGlossary":
@@ -486,6 +598,7 @@ class WowNewsGlossary:
         pairs = []
         trusted = []
         controlled = set()
+        specs = set()
         blocked = set().union(*(g._blocked_terms for g in glossaries))
         seen = set()
         for glossary in glossaries:
@@ -499,7 +612,9 @@ class WowNewsGlossary:
                     trusted.append(english)
                 if key in glossary._controlled_terms:
                     controlled.add(key)
-        return cls(pairs, trusted_terms=trusted, blocked_terms=blocked, controlled_terms=controlled,
+                if key in glossary._spec_terms:
+                    specs.add(key)
+        return cls(pairs, trusted_terms=trusted, blocked_terms=blocked, controlled_terms=controlled, spec_terms=specs,
                    suppress_fallback=any(g._suppress_fallback for g in glossaries))
 
     @staticmethod
@@ -534,14 +649,13 @@ class WowNewsGlossary:
             if localized == '':  # ambiguous only at this source occurrence
                 return english
             english_key = english.casefold()
-            if english_key in self._controlled_terms:
-                # Scope admits a candidate, not every ordinary use of that word.
+            if english_key in self._controlled_terms or english_key in self._spec_terms:
                 before, after = text[:match.start()], text[match.end():]
-                skill_after = re.match(
-                    r'\s+(?:(?:initial|impact|periodic|over time)\s+)?'
-                    r'(?:damage|duration|cast(?:s|ing)?|cooldown|movement speed|healing|targets?)\b', after, re.I)
-                skill_before = re.search(r'\b(?:casts?|casting|channels?|channeling|uses?)\s+$', before, re.I)
-                if not (skill_after or skill_before):
+                if english_key in self._controlled_terms and (
+                    (len(english.split()) == 1 and not english[:1].isupper()) or not _skill_context(before, after)
+                ):
+                    return english
+                if english_key in self._spec_terms and not _specialization_context(english, before, after):
                     return english
             chinese = localized or self._terms_by_key[english_key]
             identity = (english_key, chinese)

@@ -9,11 +9,13 @@ from django.conf import settings
 
 from core.glm import GLMClient
 from botend.services.article_content_service import article_blocks_match_reference, blocks_to_plain_text, dumps_blocks, html_block_translate_texts, loads_blocks, translate_blocks
-from botend.services.wow_news_glossary_service import WowNewsGlossary
+from botend.services.wow_news_glossary_service import WowNewsGlossary, resolve_article_game_version
 from botend.services.news_talent_scope import block_text_items, plain_scopes, protect_units, title_scope
 from utils.log import logger
 
 
+_PTR_TITLE_PREFIX_RE = re.compile(r"^\s*\[\s*ptr\s*\]\s*", re.I)
+_TRANSLATED_PTR_TITLE_PREFIX_RE = re.compile(r"^(?:\s*[\[【]\s*(?:PTR|测试服|公共测试服)\s*[\]】]\s*)+", re.I)
 _LIVE_TITLE_PREFIX_RE = re.compile(r"^\s*\[\s*live\s*\]\s*", re.IGNORECASE)
 _TRANSLATED_LIVE_TITLE_PREFIX_RE = re.compile(r"^\s*\[(?:直播|实时|正式服)\]\s*")
 _FOREVER_TITLE_PREFIX_RE = re.compile(r"^\s*\[无限\]\s*")
@@ -23,6 +25,8 @@ _NEWS_TITLE_PREFIX_RE = re.compile(r"^\s*\[(?:正式服|怀旧服|无限|魔兽�
 def normalize_translated_title(source_title: str, translated_title: str) -> str:
     """Restore source channel labels without asking the translation engine."""
     translated_title = (translated_title or "").strip()
+    if translated_title and _PTR_TITLE_PREFIX_RE.match(source_title or ''):
+        return "[PTR]" + _TRANSLATED_PTR_TITLE_PREFIX_RE.sub('', translated_title)
     news_prefix = _NEWS_TITLE_PREFIX_RE.match(source_title or '')
     if translated_title and news_prefix and news_prefix.group().strip() != '[无限]':
         translated_title = _NEWS_TITLE_PREFIX_RE.sub('', translated_title).strip()
@@ -168,10 +172,16 @@ class ArticleTranslationService:
     def __init__(self, engine: Any = None, engine_name: str = "fallback", sleep_func: Callable[[float], None] = time.sleep, glossary: Optional[WowNewsGlossary] = None):
         self.engine = engine if engine is not None else build_translation_engine(engine_name)
         self.sleep_func = sleep_func
-        self.glossary = glossary if glossary is not None else WowNewsGlossary.prioritized(
-            WowNewsGlossary.from_builtin_terms(),
-            WowNewsGlossary.from_active_talent_metadata(),
-        )
+        self.glossary = glossary if glossary is not None else WowNewsGlossary.from_builtin_terms()
+        self._use_active_talents = glossary is None
+
+    def _talent_glossary(self, branch):
+        if self._use_active_talents:
+            return WowNewsGlossary.from_active_talent_metadata(branch=branch or 'retail')
+        return WowNewsGlossary.empty()
+
+    def _default_glossary(self, branch):
+        return WowNewsGlossary.prioritized(self.glossary, self._talent_glossary(branch))
 
     def _translation_prompt(self, batch: List[str]) -> str:
         return (
@@ -193,13 +203,14 @@ class ArticleTranslationService:
     def last_error(self) -> str:
         return getattr(self.engine, "last_error", "") or ""
 
-    def translate_title(self, title: str, *, glossary: Optional[WowNewsGlossary] = None) -> str:
-        glossary = glossary or self.glossary
+    def translate_title(self, title: str, *, glossary: Optional[WowNewsGlossary] = None, branch: str = 'retail') -> str:
         title = (title or "").strip()
         if not title or not self.available():
             return ""
-        title_for_translation = _NEWS_TITLE_PREFIX_RE.sub("", _LIVE_TITLE_PREFIX_RE.sub("", title, count=1), count=1)
-        protected, = protect_units(glossary, [title_for_translation], [title_scope(title_for_translation)])
+        glossary = glossary or self._default_glossary(branch)
+        title_for_translation = _PTR_TITLE_PREFIX_RE.sub("", title, count=1)
+        title_for_translation = _NEWS_TITLE_PREFIX_RE.sub("", _LIVE_TITLE_PREFIX_RE.sub("", title_for_translation, count=1), count=1)
+        protected, = protect_units(glossary, [title_for_translation], [title_scope(title_for_translation)], branch=branch)
         prompt = (
             "请将以下英文标题翻译成自然、完整的中文，只返回翻译结果，不要添加任何解释。"
             "除形如 ⟦WOWTERM_001⟧ 的术语占位符外，不得保留英文普通词或英文说明词；"
@@ -217,8 +228,7 @@ class ArticleTranslationService:
         translated = glossary.restore(result, protected.replacements) if result else ""
         return normalize_translated_title(title, translated)
 
-    def translate_content(self, content: str, *, glossary: Optional[WowNewsGlossary] = None) -> str:
-        glossary = glossary or self.glossary
+    def translate_content(self, content: str, *, glossary: Optional[WowNewsGlossary] = None, branch: str = 'retail') -> str:
         content = (content or "").strip()
         if not content or not self.available():
             return ""
@@ -227,7 +237,8 @@ class ArticleTranslationService:
             return ""
 
         translated_pairs = []
-        protected_units = protect_units(glossary, paragraphs, list(plain_scopes(paragraphs)))
+        glossary = glossary or self._default_glossary(branch)
+        protected_units = protect_units(glossary, paragraphs, list(plain_scopes(paragraphs)), branch=branch)
         i = 0
         while i < len(paragraphs):
             batch = []
@@ -266,8 +277,7 @@ class ArticleTranslationService:
 
         return json.dumps(translated_pairs, ensure_ascii=False)
 
-    def translate_content_blocks(self, blocks: List[Dict[str, Any]], *, glossary: Optional[WowNewsGlossary] = None) -> List[Dict[str, Any]]:
-        glossary = glossary or self.glossary
+    def translate_content_blocks(self, blocks: List[Dict[str, Any]], *, glossary: Optional[WowNewsGlossary] = None, branch: str = 'retail') -> List[Dict[str, Any]]:
         source_blocks = [dict(b) for b in (blocks or []) if isinstance(b, dict)]
         if not source_blocks or not self.available():
             return []
@@ -277,7 +287,8 @@ class ArticleTranslationService:
             return source_blocks
 
         translated_by_index: Dict[int, str] = {}
-        protected_units = protect_units(glossary, [text for _, _, text in text_items], scopes)
+        glossary = glossary or self._default_glossary(branch)
+        protected_units = protect_units(glossary, [text for _, _, text in text_items], scopes, branch=branch)
         i = 0
         while i < len(text_items):
             batch = []
@@ -475,11 +486,12 @@ class ArticleTranslationService:
         any_translated = False
         article_id = getattr(article, "id", None)
         url = getattr(article, "url", "")
-        glossary = self._glossary_for_article(article)
+        branch = resolve_article_game_version(article)
+        glossary = self._glossary_for_article(article, branch=branch)
 
         if needs_title:
             try:
-                title_cn = self.translate_title(article.title, glossary=glossary)
+                title_cn = self.translate_title(article.title, glossary=glossary, branch=branch)
                 if title_cn:
                     article.title_cn = title_cn
                     article.save(update_fields=["title_cn"])
@@ -498,7 +510,7 @@ class ArticleTranslationService:
                 update_fields = []
                 content_cn = getattr(article, "content_cn", "") or ""
                 if needs_content_cn:
-                    content_cn = self.translate_content(article.content, glossary=glossary)
+                    content_cn = self.translate_content(article.content, glossary=glossary, branch=branch)
                     if content_cn:
                         article.content_cn = content_cn
                         update_fields.append("content_cn")
@@ -508,7 +520,7 @@ class ArticleTranslationService:
                         )
 
                 if needs_blocks_cn:
-                    new_blocks = self.translate_content_blocks(blocks, glossary=glossary)
+                    new_blocks = self.translate_content_blocks(blocks, glossary=glossary, branch=branch)
                     if not new_blocks and content_cn:
                         new_blocks = translate_blocks(blocks, content_cn)
                     if new_blocks and self._blocks_look_polluted(blocks, new_blocks):
@@ -534,18 +546,25 @@ class ArticleTranslationService:
 
         return any_translated
 
-    def _glossary_for_article(self, article) -> WowNewsGlossary:
+    def _glossary_for_article(self, article, *, branch=None) -> WowNewsGlossary:
         """按稳定术语、地下城上下文、当前构建法术的顺序构建文章词表。"""
         source_text = " ".join([
             getattr(article, "title", "") or "",
             getattr(article, "content", "") or "",
         ])
+        branch = resolve_article_game_version(article) if branch is None else branch
+        if branch in ('forever', 'classic'):
+            return WowNewsGlossary.prioritized(
+                WowNewsGlossary.from_builtin_terms(),
+                WowNewsGlossary.from_shared_localization(source_text, branch=branch),
+            )
         return WowNewsGlossary.prioritized(
             WowNewsGlossary.from_news_journal(source_text),
             self.glossary,
-            WowNewsGlossary.from_shared_localization(source_text),
+            WowNewsGlossary.from_shared_localization(source_text, branch=branch),
+            self._talent_glossary(branch),
             WowNewsGlossary.from_active_mythic_dungeon_metadata(source_text=source_text),
-            WowNewsGlossary.from_current_spell_metadata(source_text),
+            WowNewsGlossary.from_current_spell_metadata(source_text, branch=branch),
             WowNewsGlossary.from_current_item_metadata(source_text),
         )
 

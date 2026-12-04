@@ -1135,6 +1135,66 @@ class TalentTreeAdapterTests(SimpleTestCase):
 
 
 class TalentMetadataProviderTests(TestCase):
+    def test_ptr_simulator_encodes_native_header_and_same_build_defaults(self):
+        from botend.models import WowTalentNodeMetadata, WowTalentVersion
+
+        source_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (source_dir / 'TraitNodeXTraitNodeEntry.csv').write_text(
+            'TraitNodeID,TraitNodeEntryID,_Index\n10,1002,0\n10,1001,1\n', encoding='utf-8',
+        )
+        (source_dir / 'TraitNodeEntry.csv').write_text(
+            'ID,TraitSubTreeID\n1001,91\n1002,92\n', encoding='utf-8',
+        )
+        version, _ = WowTalentVersion.objects.update_or_create(key='ptr', defaults=dict(
+            branch='ptr', status='active', is_active=True, source_dir=str(source_dir),
+            current_build='12.2.0.71269',
+            granted_entries_json={'build': '12.2.0.71269', 'specs': {'62': [1003], '63': [1004]}},
+        ))
+        rows = [
+            ('hero_anchor', 1001, 10, 0), ('hero_anchor', 1002, 10, 0),
+            ('class', 1003, 20, 0), ('class', 1004, 21, 0),
+            ('hero', 1005, 30, 91), ('spec', 1006, 40, 0),
+        ]
+        for tree, entry, node, subtree in rows:
+            WowTalentNodeMetadata.objects.create(
+                talent_version=version, class_name='Mage', spec_name='Arcane', source='db2',
+                tree_type=tree, node_id=entry, talent_id=node, spell_id=entry,
+                db2_subtree_id=subtree, max_points=1, name=f'节点 {entry}',
+            )
+        decoder = TalentMetadataProvider(talent_version=version).get_decoder_node_list('Mage')
+        payload = dict(branch='ptr', class_name='Mage', spec_name='Arcane', selected_nodes=[
+            dict(tree_type='hero', node_id=1005, points=1),
+            dict(tree_type='spec', node_id=1006, points=1),
+        ])
+        url = '/portal/api/talents/simulator/encode/'
+        with patch.object(TalentBuildCodeService, '_find_reference_build_code',
+                          side_effect=AssertionError('测试服查询了正式服榜单参考串')):
+            response = self.client.post(url, payload, content_type='application/json')
+            alternate = self.client.post(url, dict(payload, hero_subtree=92, selected_nodes=payload['selected_nodes'][1:]),
+                                         content_type='application/json')
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body['success'], body)
+        code = body['build_code']
+        header = _ImportBitStream(code)
+        self.assertEqual((header.extract(8), header.extract(16)), (2, 62))
+        self.assertEqual([header.extract(8) for _ in range(16)], [0] * 16)
+        states = TalentBuildCodeDecoder.decode_node_states(code, decoder)
+        self.assertEqual(set(states), {'hero_anchor:1002', 'class:1003', 'hero:1005', 'spec:1006'})
+        self.assertEqual(states['hero_anchor:1002'], dict(
+            selected=True, purchased=True, points=1, is_choice_node=True, choice_selection=1,
+        ))
+        self.assertEqual((states['class:1003']['points'], states['class:1003']['purchased']), (1, False))
+        self.assertEqual(TalentBuildCodeEncoder.encode_node_states(
+            code, decoder, [dict(state, tree_type=key.split(':')[0], node_id=int(key.split(':')[1]))
+                            for key, state in states.items()],
+        ), code)
+        self.assertTrue(alternate.json()['success'], alternate.json())
+        chosen = TalentBuildCodeDecoder.decode_node_states(alternate.json()['build_code'], decoder)
+        self.assertEqual(chosen['hero_anchor:1002']['choice_selection'], 0)
+        self.assertEqual(self.client.post(url, dict(payload, selected_nodes=[]), content_type='application/json').status_code, 400)
+
     def test_spell_resolvers_keep_english_and_chinese_dump_locales_separate(self):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, 'SpellName_enUS.csv').write_text('ID,Name_lang\n6673,Battle Shout\n')
@@ -1819,6 +1879,23 @@ class TalentSimulatorBuildCodeTests(SimpleTestCase):
         self.assertTrue(build_code)
         self.assertEqual(decoded['class:96203']['choice_selection'], 1)
         self.assertEqual(decoded['class:96203']['points'], 1)
+
+    @patch('botend.wow.talents.service.TalentMetadataProvider')
+    def test_retail_falls_back_to_native_encoding_without_a_matching_ranked_code(self, provider):
+        provider.return_value.resolved_version = SimpleNamespace(branch='retail')
+        provider.return_value.get_decoder_node_list.return_value = list(self.FULL_NODES)
+        selected = [{'tree_type': 'class', 'node_id': 96200, 'points': 1}]
+        wrong_spec = TalentBuildCodeEncoder.encode_for_spec(62, self.FULL_NODES, [])
+        for reference in ('', wrong_spec):
+            with self.subTest(has_reference=bool(reference)), patch.object(
+                TalentBuildCodeService, '_find_reference_build_code', return_value=reference,
+            ) as ranked:
+                code = TalentBuildCodeService.encode_build_code_from_nodes(selected, 'DeathKnight', 'Blood')
+                self.assertTrue(TalentBuildCodeDecoder.matches_spec(code, 'DeathKnight', 'Blood'))
+                header = _ImportBitStream(code)
+                self.assertEqual(header.extract(8), 2)
+                self.assertEqual(set(TalentBuildCodeDecoder.decode_node_states(code, self.FULL_NODES)), {'class:96200'})
+                ranked.assert_called_once_with('DeathKnight', 'Blood')
 
     def test_decoder_treats_selected_unpurchased_node_as_granted_display_point(self):
         decoder_nodes = [
@@ -3663,6 +3740,7 @@ class SpecStatsTalentRenderTests(TestCase):
             realm_rank=1,
             avatar_url='',
             profile_url='https://raider.io/characters/us/stormrage/Zenwalker',
+            season_id=None,
             achievement_points=12345,
             item_level=684.2,
             gear_json=[{

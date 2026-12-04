@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 
+from botend.constants.hero_talents import hero_subtree_name_by_id, hero_subtree_name_zh
 from botend.constants.wow import SPEC_IDENTITY_MAP
 
+DEFAULT_HEADER_VERSION = 2
 BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 BASE64_LOOKUP = {char: index for index, char in enumerate(BASE64_ALPHABET)}
 
@@ -148,13 +150,7 @@ class TalentBuildCodeDecoder:
 
 
 class TalentBuildCodeEncoder:
-    """Encode selected talent nodes into a Blizzard import string.
-
-    The import header contains Blizzard version/spec/hash data. LMonitor does not
-    currently persist the tree hash, so encoding reuses the header from a known
-    valid build code for the same class/spec and rewrites only the per-node state
-    payload. The result is validated by decoding it back before it is used.
-    """
+    """使用同版本节点位序生成并校验 Blizzard 导入字符串。"""
 
     @classmethod
     def encode_node_states(cls, reference_build_code, full_nodes, selected_nodes):
@@ -213,6 +209,68 @@ class TalentBuildCodeEncoder:
             state = reference_states.get(key)
             if state:
                 selected_lookup[key] = dict(state)
+        return cls._encode_states(writer, ordered_nodes, selected_lookup)
+
+    @classmethod
+    def encode_for_spec(cls, spec_id, full_nodes, selected_nodes, *, granted_entry_ids=(),
+                        active_hero_subtree=None, header_version=DEFAULT_HEADER_VERSION,
+                        tree_hash_bytes=b'\x00' * 16):
+        if spec_id not in SPEC_IDENTITY_MAP or not full_nodes or len(tree_hash_bytes) != 16:
+            return ''
+        ordered_nodes = TalentBuildCodeDecoder._ordered_nodes(full_nodes)
+        if not ordered_nodes:
+            return ''
+        selected_nodes = list(selected_nodes or ())
+        explicit_keys = set()
+        selected_lookup = cls._build_selected_lookup(selected_nodes, ordered_nodes, explicit_keys)
+        granted_entry_ids = {_to_int(entry) for entry in granted_entry_ids} - {None, 0}
+        hero_subtrees = {
+            _to_int(node.get('db2_subtree_id')) for node in ordered_nodes
+            if node.get('tree_type') == 'hero' and _build_node_key(node) in selected_lookup
+        } - {None, 0}
+        if not hero_subtrees:
+            hero_subtrees = {
+                _to_int(node.get('db2_subtree_id')) for node in selected_nodes
+                if isinstance(node, dict) and node.get('tree_type') == 'hero'
+                and (_to_int(node.get('points') or node.get('rank')) or 0) > 0
+            } - {None, 0}
+        active = _to_int(active_hero_subtree)
+        if len(hero_subtrees) > 1 or (active and hero_subtrees and active not in hero_subtrees):
+            return ''
+        active = active or next(iter(hero_subtrees), None)
+        for node in ordered_nodes:
+            key = _build_node_key(node)
+            if key in explicit_keys:
+                continue
+            options = node.get('choice_options') or []
+            if any(_to_int(entry.get('node_id')) in granted_entry_ids for entry in (node, *options)):
+                selected_lookup[key] = {'points': 1, 'purchased': False}
+            elif active and cls._is_hidden_hero_selector(node):
+                index = cls._hero_choice_index(options, active)
+                if index is not None:
+                    selected_lookup[key] = {'points': 1, 'purchased': True, 'choice_selection': index}
+
+        writer = _ImportBitWriter()
+        writer.write(header_version, TalentBuildCodeDecoder.HEADER_VERSION_BITS)
+        writer.write(spec_id, TalentBuildCodeDecoder.SPEC_ID_BITS)
+        for value in tree_hash_bytes:
+            writer.write(value, 8)
+        return cls._encode_states(writer, ordered_nodes, selected_lookup)
+
+    @staticmethod
+    def _hero_choice_index(options, subtree):
+        ids = [_to_int(option.get('db2_subtree_id') or option.get('subtree_id')) for option in options]
+        if subtree in ids:
+            return ids.index(subtree)
+        name = hero_subtree_name_by_id(subtree)
+        if not name:
+            return None
+        matches = [i for i, (entry_id, option) in enumerate(zip(ids, options))
+                   if not entry_id and (option.get('name') == name or option.get('name_zh') == hero_subtree_name_zh(name))]
+        return matches[0] if len(matches) == 1 else None
+
+    @classmethod
+    def _encode_states(cls, writer, ordered_nodes, selected_lookup):
         for node in ordered_nodes:
             key = _build_node_key(node)
             state = selected_lookup.get(key)
@@ -225,7 +283,7 @@ class TalentBuildCodeEncoder:
             points = min(points, max_points)
             is_purchased = state.get('purchased') is not False
             is_partially_ranked = points < max_points
-            choice_selection = state.get('choice_selection')
+            choice_selection = state.get('choice_selection') if state.get('is_choice_node', True) else None
             is_choice_node = choice_selection is not None
 
             writer.write(1, 1)  # selected
@@ -240,7 +298,7 @@ class TalentBuildCodeEncoder:
                 writer.write(max(0, min(3, int(choice_selection or 0))), 2)
 
         build_code = writer.to_string()
-        decoded = TalentBuildCodeDecoder.decode_node_states(build_code, full_nodes)
+        decoded = TalentBuildCodeDecoder.decode_node_states(build_code, ordered_nodes)
         if not cls._states_match(selected_lookup, decoded):
             return ''
         return build_code
@@ -304,11 +362,15 @@ class TalentBuildCodeEncoder:
             decoded_state = decoded.get(key) or {}
             if int(expected_state.get('points') or 0) != int(decoded_state.get('points') or 0):
                 return False
-            if expected_state.get('purchased') is False and decoded_state.get('purchased') is not False:
+            purchased = expected_state.get('purchased') is not False
+            if purchased != decoded_state.get('purchased'):
                 return False
-            expected_choice = expected_state.get('choice_selection')
-            if expected_choice is not None and int(expected_choice) != int(decoded_state.get('choice_selection') or 0):
-                return False
+            if purchased:
+                expected_choice = expected_state.get('choice_selection') if expected_state.get('is_choice_node', True) else None
+                if (expected_choice is not None) != decoded_state.get('is_choice_node'):
+                    return False
+                if expected_choice is not None and int(expected_choice) != decoded_state.get('choice_selection'):
+                    return False
         return True
 
 

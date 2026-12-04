@@ -104,6 +104,52 @@ class NewsTalentScopeTests(TestCase):
         self.engine = EchoInputs()
         self.service = ArticleTranslationService(engine=self.engine, sleep_func=lambda _: None)
 
+    def test_article_routes_title_plain_and_html_to_ptr_and_isolates_forever(self):
+        retail = WowTalentVersion.objects.get(key='scope-retail')
+        ptr = WowTalentVersion.objects.create(key='scope-ptr', branch='ptr', is_active=True)
+        for version, zh in ((retail, '正式服怒击'), (ptr, '测试服怒击')):
+            for entry, name, translated in ((300, 'Procblade', zh), (301, 'Burning Sigil', zh + '印记')):
+                WowTalentNodeMetadata.all_objects.create(
+                    talent_version=version, class_name='Warrior', spec_name='Fury',
+                    node_id=entry, spell_id=entry, name=name, name_zh=translated,
+                )
+        WowTalentNodeMetadata.all_objects.create(
+            talent_version=retail, localization_only=True, name_kind='phrase', reference_id=302,
+            name='Borrowed Time', name_zh='借来的时间',
+            localization_evidence=TRUSTED_NEWS_TERM_EVIDENCE_PREFIX + '官方新闻',
+        )
+        WowTalentNodeMetadata.all_objects.create(
+            talent_version=retail, localization_only=True, name_kind='phrase', reference_id=303,
+            name='Raid Signal', name_zh='团本信号', localization_evidence='攻略候选术语',
+        )
+        lines = 'WARRIOR\nFury\nProcblade damage increased. Burning Sigil and Borrowed Time and Raid Signal.'
+        html = ('<h2>WARRIOR</h2><h3>Fury</h3>'
+                '<p>Procblade damage increased. Burning Sigil and Borrowed Time and Raid Signal.</p>')
+        for title, prefix, expected in (
+            ('[PTR] Fury Warrior: Procblade damage increased', '[PTR]', '测试服怒击'),
+            ('Fury Warrior: Procblade damage increased in World of Warcraft: Forever', '狂怒战士', 'Procblade'),
+        ):
+            with self.subTest(title=title):
+                article = SimpleNamespace(
+                    source='wowhead', title=title, title_cn='', content=lines, content_cn='',
+                    content_blocks=json.dumps([{'type': 'html', 'html': html}]), content_blocks_cn='',
+                    save=lambda **fields: None,
+                )
+                self.assertTrue(self.service.translate_article_fields(article))
+                self.assertTrue(article.title_cn.startswith(prefix))
+                self.assertIn(expected, article.title_cn)
+                self.assertNotIn('正式服怒击', article.title_cn)
+                plain = json.loads(article.content_cn)[-1]['translated']
+                structured = html_block_text_nodes(json.loads(article.content_blocks_cn)[0]['html'])[-1]
+                for surface in (plain, structured):
+                    self.assertIn(expected, surface)
+                    self.assertIn('借来的时间', surface)
+                    self.assertNotIn('正式服怒击', surface)
+                    if expected == 'Procblade':
+                        self.assertIn('Burning Sigil and 借来的时间 and Raid Signal', surface)
+                    else:
+                        self.assertIn('测试服怒击印记', surface)
+
     def test_rogue_set_mentions_reset_the_skill_not_another_attack(self):
         version = WowTalentVersion.objects.get(key='scope-retail')
         WowTalentNodeMetadata.all_objects.create(talent_version=version, class_name='Rogue', spec_name='Assassination',

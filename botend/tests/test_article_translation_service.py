@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -21,7 +22,9 @@ from botend.services.article_translation_service import (
     GLMTranslationEngine,
     build_translation_service,
 )
-from botend.services.wow_news_glossary_service import WowNewsGlossary
+from botend.services.wow_news_glossary_service import (
+    WowNewsGlossary, article_tooltip_branch, resolve_article_game_version,
+)
 from botend.models import (
     MythicDungeon,
     MythicDungeonAbility,
@@ -84,6 +87,49 @@ class WowNewsGlossaryBuiltinTests(SimpleTestCase):
 
         self.assertEqual(restored, "死亡骑士 冰霜 and 哨兵 enter 红玉新生法池.")
 
+    def test_builtin_specs_require_a_specialization_reading(self):
+        glossary = WowNewsGlossary.from_builtin_terms()
+        for original, expected in (
+            ('Battle.net Balance, class balance, game balance, balance changes.', None),
+            ('Shadow damage, Fire damage, Frost damage, Holy damage, Arcane damage.', None),
+            ('Balance Druid and Protection Warrior', '平衡德鲁伊 and 防护战士'),
+            ('Frost Death Knight', '冰霜死亡骑士'),
+            ('Balance and Restoration', '平衡 and 恢复'),
+            ('For Balance, here are some updates.', 'For 平衡, here are some updates.'),
+            ('Frost:', '冰霜:'),
+            ('World of Warcraft: Forever', '《魔兽世界》：“无限”'),
+            ('WoW: Forever', '《魔兽世界》：“无限”'),
+        ):
+            with self.subTest(original=original):
+                protected = glossary.protect(original)
+                self.assertEqual(glossary.restore(protected.text, protected.replacements), expected or original)
+
+    def test_article_version_uses_product_priority_and_forum_channel(self):
+        def tracker(channel, title):
+            category = SimpleNamespace(game_version=channel, external_id=1, name='板块', url='/forums/')
+            return SimpleNamespace(source='blizzard_tracker', title=title, blizzard_topic_id=1,
+                                   blizzard_topic=SimpleNamespace(category=category))
+
+        for article, branch in (
+            (tracker('', 'World of Warcraft: Forever Beta Update'), 'forever'),
+            (tracker('test', 'PTR Notes'), 'ptr'),
+            (tracker('test', 'WoW Forever Updates'), 'forever'),
+            (tracker('forever', 'Public Test Realm Update'), 'forever'),
+            (tracker('classic', 'PTR Build Notes'), 'classic'),
+            (tracker('retail', 'Latest Updates'), 'retail'),
+            (SimpleNamespace(source='wowhead', title='[PTR] Update'), 'ptr'),
+            (SimpleNamespace(source='wowhead', title='[Live] Update'), 'retail'),
+            (SimpleNamespace(source='wowhead', title='[无限] Update'), 'forever'),
+            (SimpleNamespace(source='wowhead', title='[Classic] Update'), 'classic'),
+            (SimpleNamespace(source='wowhead', title_cn='【怀旧服】最新消息'), 'classic'),
+            (SimpleNamespace(source='icy_veins', url='https://example.com/ptr-2/article'), 'ptr'),
+            (SimpleNamespace(source='blizzard_cn', title='News'), 'retail'),
+            (SimpleNamespace(title='News'), ''),
+        ):
+            with self.subTest(article=article):
+                self.assertEqual(resolve_article_game_version(article), branch)
+                self.assertEqual(article_tooltip_branch(article), branch if branch in ('ptr', 'retail') else '')
+
     def test_builtin_terms_match_source_names_case_insensitively(self):
         glossary = WowNewsGlossary.from_builtin_terms()
 
@@ -109,6 +155,14 @@ class ArticleTranslationServiceTests(SimpleTestCase):
         for loader in self.glossary_loaders:
             loader.start()
             self.addCleanup(loader.stop)
+
+    def test_ptr_title_prefix_is_removed_from_prompt_and_normalized(self):
+        for response in ('版本更新', '【PTR】版本更新', '[测试服]【PTR】版本更新'):
+            with self.subTest(response=response):
+                engine = FakeEngine([response])
+                svc = ArticleTranslationService(engine=engine)
+                self.assertEqual(svc.translate_title(' [ ptr ] Version Update'), '[PTR]版本更新')
+                self.assertEqual(engine.prompts[0][0].split('\n\n')[-1], 'Version Update')
 
     def test_needs_translation_preserves_block_completeness_and_english_checks(self):
         article = FakeArticle()
@@ -551,12 +605,12 @@ class WowNewsGlossaryDatabaseTests(TestCase):
         )
 
         glossary = WowNewsGlossary.from_current_spell_metadata(
-            "Arcane changes: Arcane Surge, Arcane Barrage, and Blink."
+            "Arcane changes: Arcane Surge, Arcane Barrage, and Blink cooldown reduced."
         )
-        protected = glossary.protect("Arcane Surge, Arcane Barrage, and Blink.")
+        protected = glossary.protect("Arcane Surge, Arcane Barrage, and Blink cooldown reduced.")
         restored = glossary.restore(protected.text, protected.replacements)
 
-        self.assertEqual(restored, "奥术涌动, Arcane Barrage, and 闪现术.")
+        self.assertEqual(restored, "奥术涌动, Arcane Barrage, and 闪现术 cooldown reduced.")
 
     def test_single_word_spell_requires_class_context(self):
         WowSpellSnapshotState.objects.create(
@@ -578,6 +632,50 @@ class WowNewsGlossaryDatabaseTests(TestCase):
         )
 
         self.assertEqual(glossary.protect("Blink").text, "Blink")
+
+    def test_common_spell_homonyms_stay_ordinary_outside_skill_uses(self):
+        WowSpellSnapshotState.objects.create(branch='wow', locale='zhCN', snapshot_build='current')
+        rows = (
+            ('Feedback', '反噬'), ('Blizzard', '暴风雪'), ('Mail', '锁甲'),
+            ('Play', '嬉戏'), ('Guide', '向导'), ('Gear', '齿轮'), ('Track', '轨道'),
+            ('Blink', '闪现术'), ('Arcane Surge', '奥术涌动'),
+        )
+        for spell_id, (name, zh) in enumerate(rows, 100):
+            WowSpellSnapshot.objects.create(branch='wow', locale='zhCN', snapshot_build='current',
+                                            spell_id=spell_id, name=name, name_zh=zh)
+        examples = (
+            ('Feedback: your feedback matters. Blizzard confirmed the schedule.', None),
+            ('Accept Mail. Play the game. Gear Guide. Track the event.', None),
+            ('Battle.net Balance. Shadow damage.', None),
+            ('Blizzard damage increased.', '暴风雪 damage increased.'),
+            ('Blink cooldown reduced. Arcane Surge damage increased.', '闪现术 cooldown reduced. 奥术涌动 damage increased.'),
+            ('Reset the cooldown of Blink; Blink’s duration increased.', 'Reset the cooldown of 闪现术; 闪现术’s duration increased.'),
+            ('Blink and blink cooldown messages.', None),
+        )
+        source = 'MAGE\nFrost\nArcane\n' + '\n'.join(original for original, _ in examples)
+        glossary = WowNewsGlossary.prioritized(
+            WowNewsGlossary.from_builtin_terms(), WowNewsGlossary.from_current_spell_metadata(source),
+        )
+        for original, expected in examples:
+            with self.subTest(original=original):
+                protected = glossary.protect(original)
+                self.assertEqual(glossary.restore(protected.text, protected.replacements), expected or original)
+
+    def test_ptr_spell_aliases_prefer_stateless_wowxptr_and_respect_retail_route(self):
+        for branch, build, zh in (
+            ('wowxptr', '12.2.0.71269', '新版奥术涌动'), ('wowt', 'legacy', '旧测试技能'),
+            ('wow', 'live', '正式服奥术涌动'),
+        ):
+            WowSpellSnapshot.objects.create(branch=branch, locale='zhCN', snapshot_build=build,
+                                            spell_id=2, name='Arcane Surge', name_zh=zh)
+        WowSpellSnapshotState.objects.create(branch='wowt', locale='zhCN', snapshot_build='legacy')
+        WowSpellSnapshotState.objects.create(branch='wow', locale='zhCN', snapshot_build='live')
+        for branch, expected in (('ptr', '新版奥术涌动'), ('retail', '正式服奥术涌动')):
+            with self.subTest(branch=branch):
+                text = 'PTR: Arcane Surge changes'
+                glossary = WowNewsGlossary.from_current_spell_metadata(text, branch=branch)
+                result = glossary.protect(text)
+                self.assertEqual(glossary.restore(result.text, result.replacements), f'PTR: {expected} changes')
 
     def test_dungeon_entities_are_scoped_to_dungeon_mentioned_in_article(self):
         version = MythicDungeonDataVersion.objects.create(
