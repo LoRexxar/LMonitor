@@ -1,6 +1,6 @@
 """为新闻译文添加有原文证据、且与文章同分支的实体引用。"""
-from collections import defaultdict
-from dataclasses import dataclass
+from collections import OrderedDict, defaultdict
+from dataclasses import dataclass, field
 import re
 from threading import RLock
 from time import monotonic
@@ -8,7 +8,8 @@ from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 from django.db import connection
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Case, Exists, F, OuterRef, Q, TextField, When
+from django.db.models.fields.json import KeyTextTransform, KeyTransform
 
 from botend.constants.hero_talents import HERO_SUBTREE_NAME_ZH
 from botend.constants.wow import CLASS_CN, CLASS_SPEC_MAP, SPEC_CN
@@ -29,8 +30,9 @@ _SKIP = {'script', 'style', 'code', 'pre', 'button', 'a'}
 _PLAIN_BLOCKS = {'paragraph', 'list_item', 'quote'}
 _WORD_TOKEN = re.compile(r"[\w]+(?:['-][\w]+)*")
 _INDEX_TTL = 300
-_INDEX_LOCK = RLock()
+_INDEX_LOCKS = {branch: RLock() for branch in ('retail', 'ptr')}
 _INDEX_CACHE = {}
+_DETAIL_LIMIT = 2048
 _WOWHEAD_PATH = re.compile(
     r'/(?:(?:ptr|ptr-2|beta|cn|tbc|classic|cata|mop-classic)/)?(spell|item)=([0-9]{1,19})(?:/[^/]*)?/?$',
     re.I,
@@ -76,22 +78,30 @@ class Reference:
 
 @dataclass(frozen=True)
 class _BranchTooltipIndex:
-    by_en_key: dict[str, list[Reference]]
+    by_en_key: dict[str, list[tuple[str, int]]]
     first_words: set[str]
     max_words: int
-    by_spell_id: dict[int, Reference]
-    by_item_id: dict[int, Reference]
+    talent_links: dict[int, list[int]]
+    details: OrderedDict = field(default_factory=OrderedDict)
+
+
+class _ArticleSpellReader(SpellDisplayReader):
+    def preload(self, spell_ids):
+        # 已批量登记的 ID 只做字典查找，避免每个 get 遍历全部已加载 ID。
+        missing = [sid for sid in spell_ids if sid not in self.rows]
+        if missing:
+            super().preload(missing)
 
 
 def clear_news_tooltip_cache():
-    with _INDEX_LOCK:
+    with _INDEX_LOCKS['retail'], _INDEX_LOCKS['ptr']:
         _INDEX_CACHE.clear()
 
 
 def _branch_index(branch):
     if connection.in_atomic_block:
         return _build_tooltip_index(branch)
-    with _INDEX_LOCK:
+    with _INDEX_LOCKS[branch]:
         cached = _INDEX_CACHE.get(branch)
         if cached and monotonic() < cached[0]:
             return cached[1]
@@ -109,11 +119,11 @@ def _source_has(name, source, start):
     return re.compile(rf'(?<![\w\-]){re.escape(name)}(?![\w\-])').match(source, start) is not None
 
 
-def _text_references(index, source):
+def _text_candidates(index, source):
     source = _english_key(source)
     tokens = list(_WORD_TOKEN.finditer(source))
     supported = set()
-    by_name = defaultdict(list)
+    candidates = set()
     for i, token in enumerate(tokens):
         word = token[0]
         if word not in index.first_words and word.removesuffix("'s") not in index.first_words:
@@ -126,9 +136,8 @@ def _text_references(index, source):
             for key in (window, window.removesuffix("'s")):
                 if key in index.by_en_key and key not in supported and _source_has(key, source, start):
                     supported.add(key)
-                    for ref in index.by_en_key[key]:
-                        by_name[ref.name].append(ref)
-    return by_name
+                    candidates.update(index.by_en_key[key])
+    return candidates
 
 
 def _description(value, *, item=False):
@@ -205,112 +214,137 @@ def _spell_reference(reader, sid):
     return None
 
 
+def _item_name_rows(branch):
+    displays = KeyTransform('branch_display', 'metadata')
+    branch_name = KeyTextTransform('name', KeyTransform(branch, displays))
+    if branch == 'retail':
+        branch_name = Case(
+            When(Q(metadata__branch_display__isnull=True) | Q(metadata__branch_display={}), then=F('name')),
+            default=branch_name,
+            output_field=TextField(),
+        )
+    return WowItemSnapshot.objects.values_list('item_id', branch_name).iterator()
+
+
 def _build_tooltip_index(branch):
-    talent_nodes = []
-    if version := _active_talent_version(branch):
-        talent_nodes = list(WowTalentNodeMetadata.all_objects.filter(
-            talent_version=version, is_current=True, localization_only=False,
-        ).exclude(tree_type='hero_anchor').exclude(name='').exclude(name_zh='').only(
-            'class_name', 'spec_name', 'tree_type', 'node_id', 'spell_id', 'display_spell_id', 'talent_id',
-            'name', 'name_zh', 'icon', 'description', 'description_zh',
-        ).order_by('pk'))
-
-    reader = SpellDisplayReader(branch)
-    node_spells = [(node, node_spell_id(node)) for node in talent_nodes]
-    reader.preload({sid for node, linked in node_spells for sid in (linked, node.spell_id, node.display_spell_id)})
-    missing = {sid for sid, row in reader.rows.items() if row is None or row.locale != 'zhCN'}
-    branches = spell_branch_aliases(branch)
-    snapshots = WowSpellSnapshot.objects.filter(branch__in=branches, locale='zhCN')
-    displayable = ~Q(name='') & ~Q(name_zh='') & (~Q(description='') | ~Q(aura_description='') | ~Q(icon=''))
-    catalog_ids = set()
-    rows = _preferred_spell_rows(
-        snapshots.filter(displayable | Q(branch__in=branches[1:], spell_id__in=missing)), branches,
-    )
-    for row in rows.iterator():
-        reader.rows[row.spell_id] = row
-        if row.name and row.name_zh and (row.description or row.aura_description or row.icon):
-            catalog_ids.add(row.spell_id)
-
     by_en_key = defaultdict(list)
     first_words = set()
     max_words = 0
 
-    def add(ref):
+    def add(kind, ident, english):
         nonlocal max_words
-        if len(ref.name) < 2 or not _HAN.search(ref.name) or ref.name in _STOP_NAMES:
-            return
-        key = _english_key(ref.english)
+        key = _english_key(english)
         words = _WORD_TOKEN.findall(key)
         if 0 < len(words) <= 8:
-            by_en_key[key].append(ref)
+            by_en_key[key].append((kind, ident))
             first_words.add(words[0])
             max_words = max(max_words, len(words))
 
     talent_links = defaultdict(list)
+    if version := _active_talent_version(branch):
+        nodes = WowTalentNodeMetadata.all_objects.filter(
+            talent_version=version, is_current=True, localization_only=False,
+        ).exclude(tree_type='hero_anchor').exclude(name='').exclude(name_zh='').order_by('pk').values_list(
+            'pk', 'name', 'spell_id', 'display_spell_id',
+        )
+        for pk, name, skill, display in nodes.iterator():
+            add('talent', pk, name)
+            for sid in {skill, display} - {None, 0}:
+                talent_links[sid].append(pk)
+
+    branches = spell_branch_aliases(branch)
+    snapshots = WowSpellSnapshot.objects.filter(branch__in=branches, locale='zhCN')
+    displayable = ~Q(name='') & ~Q(name_zh='') & (~Q(description='') | ~Q(aura_description='') | ~Q(icon=''))
+    rows = _preferred_spell_rows(snapshots.filter(displayable), branches)
+    for sid, name in rows.values_list('spell_id', 'name').iterator():
+        add('spell', sid, name)
+
+    for ident, name in _item_name_rows(branch):
+        if name and len(name.split()) >= 2:
+            add('item', ident, name)
+    return _BranchTooltipIndex(dict(by_en_key), first_words, max_words, dict(talent_links))
+
+
+def _load_details(branch, keys):
+    spell_ids = {ident for kind, ident in keys if kind == 'spell'}
+    item_ids = {ident for kind, ident in keys if kind == 'item'}
+    talent_ids = {ident for kind, ident in keys if kind == 'talent'}
+    nodes = WowTalentNodeMetadata.all_objects.filter(pk__in=talent_ids).only(
+        'class_name', 'spec_name', 'tree_type', 'node_id', 'spell_id', 'display_spell_id', 'talent_id',
+        'name', 'name_zh', 'icon', 'description', 'description_zh',
+    )
+    node_spells = [(node, node_spell_id(node)) for node in nodes]
+    branches = spell_branch_aliases(branch)
+    reader = _ArticleSpellReader(branch)
+    reader.rows.update(dict.fromkeys(spell_ids | {sid for _, sid in node_spells if sid}))
+    snapshots = WowSpellSnapshot.objects.filter(spell_id__in=reader.rows)
+    chinese = _preferred_spell_rows(snapshots.filter(locale='zhCN'), branches)
+    english = snapshots.filter(branch=branches[0], locale='enUS')
+    for row in (chinese | english).iterator():
+        if row.locale == 'enUS':
+            reader.english[row.spell_id] = row
+        if row.locale == 'zhCN' or reader.rows[row.spell_id] is None:
+            reader.rows[row.spell_id] = row
+
+    details = dict.fromkeys(keys)
+    for sid in spell_ids:
+        details['spell', sid] = _spell_reference(reader, sid)
     for node, sid in node_spells:
         display = reader.get(sid, class_name=node.class_name, spec_name=node.spec_name, node_id=node.node_id)
         body = _spell_body(display) or _description(node.description_zh)
-        if not body:
-            continue
-        icon = _icon(display.get('icon')) or _icon(node.icon)
         ident = node.node_id or node.talent_id or sid
-        if ident:
-            add(Reference('talent', ident, node.name, node.name_zh, body, icon,
-                          _key(node.class_name), _key(node.spec_name)))
-        for linked in {node.spell_id, node.display_spell_id} - {None, 0}:
-            talent_links[linked].append(Reference('spell', linked, node.name, node.name_zh, body, icon))
-
-    by_spell_id = {}
-    for sid in reader.rows:
-        if ref := _spell_reference(reader, sid):
-            by_spell_id[sid] = ref
-            if sid in catalog_ids:
-                add(ref)
-    for sid, refs in talent_links.items():
-        if sid not in by_spell_id and (ref := _unambiguous(refs)):
-            by_spell_id[sid] = ref
-
-    by_item_id = {}
-    for item in WowItemSnapshot.objects.all().iterator():
-        ref = _item_reference(item, branch)
-        if ref is None or not ref.body or not ref.name:
-            continue
-        by_item_id[ref.ident] = ref
-        if ref.icon and len(ref.english.split()) >= 2:
-            add(ref)
-    return _BranchTooltipIndex(dict(by_en_key), first_words, max_words, by_spell_id, by_item_id)
-
-
-def _link_references(index, branch, links):
-    by_link = {}
-    missing_spells, missing_items = set(), set()
-    for kind, ident in links:
-        if kind == 'spell':
-            ref, missing = index.by_spell_id.get(ident), missing_spells
-        else:
-            ref, missing = index.by_item_id.get(ident), missing_items
-        if ref:
-            by_link[kind, ident] = ref
-        else:
-            missing.add(ident)
-
-    if missing_spells:
-        branches = spell_branch_aliases(branch)
-        snapshots = WowSpellSnapshot.objects.filter(spell_id__in=missing_spells)
-        chinese = _preferred_spell_rows(snapshots.filter(locale='zhCN'), branches)
-        english = snapshots.filter(branch=branches[0], locale='enUS')
-        reader = SpellDisplayReader(branch)
-        for row in chinese | english:
-            if row.locale == 'zhCN' or row.spell_id not in reader.rows:
-                reader.rows[row.spell_id] = row
-        for sid in reader.rows:
-            if ref := _spell_reference(reader, sid):
-                by_link['spell', sid] = ref
-    for item in WowItemSnapshot.objects.filter(item_id__in=missing_items):
+        if body and ident:
+            icon = _icon(display.get('icon')) or _icon(node.icon)
+            details['talent', node.pk] = Reference('talent', ident, node.name, node.name_zh, body, icon,
+                                                   _key(node.class_name), _key(node.spec_name))
+    for item in WowItemSnapshot.objects.filter(item_id__in=item_ids).iterator():
         ref = _item_reference(item, branch)
         if ref is not None and ref.body and ref.name:
-            by_link['item', ref.ident] = ref
-    return by_link
+            details['item', item.item_id] = ref
+    return details
+
+
+def _details_for(index, branch, keys):
+    if connection.in_atomic_block:
+        return _load_details(branch, keys)
+    with _INDEX_LOCKS[branch]:
+        found = {key: index.details[key] for key in keys if key in index.details}
+    missing = keys - found.keys()
+    if missing:
+        loaded = _load_details(branch, missing)
+        with _INDEX_LOCKS[branch]:
+            index.details.update(loaded)
+            while len(index.details) > _DETAIL_LIMIT:
+                index.details.popitem(last=False)
+        found.update(loaded)
+    return found
+
+
+def _resolve_references(index, branch, source, links):
+    candidates = _text_candidates(index, source)
+    talents = {('talent', pk) for kind, sid in links if kind == 'spell'
+               for pk in index.talent_links.get(sid, ())}
+    details = _details_for(index, branch, candidates | links | talents)
+    by_name = defaultdict(list)
+    for key in sorted(candidates):
+        ref = details[key]
+        if (ref and len(ref.name) >= 2 and _HAN.search(ref.name) and ref.name not in _STOP_NAMES
+                and (ref.kind != 'item' or ref.icon)):
+            by_name[ref.name].append(ref)
+
+    by_link = {}
+    for kind, ident in links:
+        ref = details[kind, ident]
+        if ref:
+            by_link[kind, ident] = ref
+        elif kind == 'spell':
+            alternatives = [
+                Reference(kind, ident, node.english, node.name, node.body, node.icon)
+                for pk in index.talent_links.get(ident, ()) if (node := details['talent', pk])
+            ]
+            if ref := _unambiguous(alternatives):
+                by_link[kind, ident] = ref
+    return by_link, by_name
 
 
 def _unambiguous(refs):
@@ -390,8 +424,7 @@ def _decorate(blocks, branch, english):
     if not any(doc for _, doc in documents) or not (english.strip() or links):
         return blocks
     index = _branch_index(branch)
-    by_link = _link_references(index, branch, links)
-    by_name = _text_references(index, english) if english else {}
+    by_link, by_name = _resolve_references(index, branch, english, links)
     if not by_link and not by_name:
         return blocks
     names = sorted(by_name, key=lambda name: (-len(name), name))

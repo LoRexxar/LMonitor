@@ -1,11 +1,13 @@
 from base64 import b64decode
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import patch
 
 from bs4 import BeautifulSoup
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
-from django.db import connection, transaction
+from django.db import connection, connections, transaction
 from django.test import TestCase, TransactionTestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -15,6 +17,7 @@ from botend.models import (
     WowTalentNodeMetadata, WowTalentVersion,
 )
 from botend.services.article_content_service import dumps_blocks
+from botend.services import news_entity_tooltips as tooltips
 from botend.services.news_entity_tooltips import (
     clear_news_tooltip_cache, decorate_article_blocks_with_tooltips, decorate_legacy_pairs_with_tooltips,
 )
@@ -236,10 +239,10 @@ class NewsEntityTooltipCacheTests(TransactionTestCase):
                            + f'<p>虚痕印记、自然迅捷、凯兹雷萨、火花爆发。<a href="{_ITEM_LINK}">海玻璃遗物</a></p>')
         with CaptureQueriesContext(connection) as cold_queries:
             cold = decorate_article_blocks_with_tooltips(translated, article=_article(), blocks_en=english)
-        self.assertEqual(len(cold_queries), 5)
+        self.assertLessEqual(len(cold_queries), 7)
         for query in cold_queries:
             self.assertNotRegex(query['sql'].lower(), r'["`]name["`]\s+in\s*\(')
-            self.assertNotIn('branch_display', query['sql'])
+            self.assertNotIn('branch_display', query['sql'].lower().partition(' where ')[2])
         with self.assertNumQueries(0):
             hot = decorate_article_blocks_with_tooltips(translated, article=_article(), blocks_en=english)
         self.assertEqual(hot, cold)
@@ -277,6 +280,81 @@ class NewsEntityTooltipCacheTests(TransactionTestCase):
         self.assertEqual([node['data-tooltip-body'] for node in _soup(output).select('.guide-ref')], [
             '仅中央展示的说明', '仅中央展示的说明',
         ])
+
+    @skipUnless(connection.vendor == 'sqlite', '目录规模夹具使用 SQLite')
+    def test_retail_api_only_materializes_matched_details_at_catalog_scale(self):
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < 414015)
+                INSERT INTO wow_spell_snapshot
+                    (branch, locale, spell_id, name, name_zh, description, aura_description,
+                     icon, snapshot_build, updated_at, display_data)
+                SELECT 'wow', 'zhCN', n + 1000, 'Catalog Spell ' || n, '目录法术' || n,
+                       CASE WHEN n <= 10000 THEN '造成额外伤害。' ELSE '' END, '', '',
+                       '12.1.7.71240', '2026-12-01', '{}'
+                FROM ids
+            """)
+        WowItemSnapshot.objects.bulk_create([
+            WowItemSnapshot(item_id=5000 + i, name=f'Archivist Relic {i}', name_zh=f'典籍遗物{i}',
+                            description_zh='使用：延长描述。' * 50, metadata={'details': 'data' * 500})
+            for i in range(5000)
+        ], batch_size=200)
+        filler = '<p>Class ability updates and bug fixes.</p>' * 300
+        article = _saved_article('[Live] Catalog Updates',
+                                 english=_html(filler + '<p>Spark Burst and Sea Glass Relic.</p>'),
+                                 translated=_html('<p>职业改动。</p>' * 300 + '<p>火花爆发和海玻璃遗物。</p>'))
+        address = reverse('portal_article_detail', args=[article.pk])
+        with CaptureQueriesContext(connection) as cold_queries, patch.object(
+            WowSpellSnapshot, 'from_db', wraps=WowSpellSnapshot.from_db,
+        ) as spells, patch.object(
+            WowItemSnapshot, 'from_db', wraps=WowItemSnapshot.from_db,
+        ) as items, patch.object(
+            tooltips, '_item_reference', wraps=tooltips._item_reference,
+        ) as item_tooltip, patch.object(tooltips.SpellDisplayReader, 'preload') as preload:
+            cold = self.client.get(address)
+        self.assertEqual(cold.status_code, 200)
+        self.assertLessEqual(len(cold_queries), 7)
+        self.assertEqual(spells.call_count, 1)
+        self.assertEqual(items.call_count, 1)
+        item_tooltip.assert_called_once()
+        preload.assert_not_called()
+        data = cold.json()['data']
+        self.assertEqual([(node.get_text(), node['data-reference-branch'])
+                          for node in _soup(data['content_blocks_cn']).select('.guide-ref')], [
+            ('火花爆发', 'retail'), ('海玻璃遗物', 'retail'),
+        ])
+        with self.assertNumQueries(1):
+            hot = self.client.get(address)
+        self.assertEqual(hot.json(), cold.json())
+
+    def test_ptr_can_build_while_retail_index_is_waiting(self):
+        building_retail, allow_retail = Event(), Event()
+        original_build = tooltips._build_tooltip_index
+
+        def build(branch):
+            if branch == 'retail':
+                building_retail.set()
+                if not allow_retail.wait(10):
+                    raise AssertionError('正式服等待超时')
+            return original_build(branch)
+
+        def render(title):
+            try:
+                translated, original = _html('<p>火花爆发</p>'), _html('<p>Spark Burst</p>')
+                return decorate_article_blocks_with_tooltips(translated, article=_article(title), blocks_en=original)
+            finally:
+                connections.close_all()
+
+        with patch.object(tooltips, '_build_tooltip_index', side_effect=build), ThreadPoolExecutor(2) as pool:
+            retail = pool.submit(render, '[Live] Catalog Updates')
+            try:
+                self.assertTrue(building_retail.wait(5))
+                ptr = pool.submit(render, '[PTR] Catalog Updates').result(timeout=5)
+                self.assertIn('测试服火花描述', ptr[0]['html'])
+                self.assertFalse(retail.done())
+            finally:
+                allow_retail.set()
+            self.assertIn('正式服火花描述', retail.result(timeout=5)[0]['html'])
 
 
 @skipUnless(sync_playwright, '需要 Playwright')
