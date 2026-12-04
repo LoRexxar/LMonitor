@@ -714,7 +714,7 @@ class PortalArticleDetailAPIView(View):
             display_article_blocks(content_blocks_cn), article=article,
             blocks_en=content_blocks, content_en=article.content or '',
         )
-        if isinstance(content_cn, list):
+        if not display_blocks_cn and isinstance(content_cn, list):
             content_cn = decorate_legacy_pairs_with_tooltips(content_cn, article=article)
         content = article.content or ''
         if article.source == 'nga':

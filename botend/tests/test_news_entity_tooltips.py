@@ -1,10 +1,13 @@
 from base64 import b64decode
 from types import SimpleNamespace
 from unittest import skipUnless
+from unittest.mock import patch
 
 from bs4 import BeautifulSoup
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
-from django.test import TestCase
+from django.db import connection, transaction
+from django.test import TestCase, TransactionTestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from botend.models import (
@@ -13,7 +16,7 @@ from botend.models import (
 )
 from botend.services.article_content_service import dumps_blocks
 from botend.services.news_entity_tooltips import (
-    decorate_article_blocks_with_tooltips, decorate_legacy_pairs_with_tooltips,
+    clear_news_tooltip_cache, decorate_article_blocks_with_tooltips, decorate_legacy_pairs_with_tooltips,
 )
 
 try:
@@ -202,10 +205,85 @@ class NewsEntityTooltipTests(TestCase):
                 self.assertEqual(decorate_article_blocks_with_tooltips(no_original, article=article), no_original)
                 self.assertEqual(decorate_legacy_pairs_with_tooltips([pair], article=article), [pair])
 
+    def test_modern_article_leaves_legacy_pairs_unprocessed(self):
+        article = _saved_article('[PTR] Modern')
+        pairs = [{'original': 'Spark Burst', 'translated': '火花爆发'}]
+        article.content_cn = dumps_blocks(pairs)
+        article.save(update_fields=['content_cn'])
+        with patch('botend.services.news_entity_tooltips.decorate_legacy_pairs_with_tooltips') as legacy:
+            response = self.client.get(reverse('portal_article_detail', args=[article.pk]))
+        self.assertEqual(response.status_code, 200)
+        legacy.assert_not_called()
+        self.assertEqual(response.json()['data']['content_cn'], pairs)
+        self.assertEqual(len(_soup(response.json()['data']['content_blocks_cn']).select('.guide-ref')), 1)
+
+
+class NewsEntityTooltipCacheTests(TransactionTestCase):
+    def setUp(self):
+        clear_news_tooltip_cache()
+        self.addCleanup(clear_news_tooltip_cache)
+        _data()
+
+    def test_long_ptr_article_uses_bounded_cold_queries_and_zero_hot_queries(self):
+        _spell('wowxptr', 720, 'Void-Scarred', '虚痕印记', '虚空强化说明', 'ptr_void')
+        _spell('wowxptr', 721, "Nature's Swiftness", '自然迅捷', '瞬发法术说明', 'ptr_nature')
+        _spell('wowxptr', 722, "Keth'rezar", '凯兹雷萨', '召唤技能说明', 'ptr_keth')
+        filler = ' '.join(f'<p>Class changes for specialization {i}; adjustments and bug fixes.</p>'
+                          for i in range(300))
+        english = _html(filler + '<p>vOiD-sCaRrEd, NATURE’S Swiftness and Keth\'REZAR.</p>'
+                                  '<p>Spark Burst’s cooldown and Test Sea Glass Relic.</p>')
+        translated = _html('<p>职业调整和问题修复。</p>' * 300
+                           + f'<p>虚痕印记、自然迅捷、凯兹雷萨、火花爆发。<a href="{_ITEM_LINK}">海玻璃遗物</a></p>')
+        with CaptureQueriesContext(connection) as cold_queries:
+            cold = decorate_article_blocks_with_tooltips(translated, article=_article(), blocks_en=english)
+        self.assertEqual(len(cold_queries), 5)
+        for query in cold_queries:
+            self.assertNotRegex(query['sql'].lower(), r'["`]name["`]\s+in\s*\(')
+            self.assertNotIn('branch_display', query['sql'])
+        with self.assertNumQueries(0):
+            hot = decorate_article_blocks_with_tooltips(translated, article=_article(), blocks_en=english)
+        self.assertEqual(hot, cold)
+        self.assertEqual([node.get_text() for node in _soup(hot).select('.guide-ref')], [
+            '虚痕印记', '自然迅捷', '凯兹雷萨', '火花爆发', '海玻璃遗物',
+        ])
+        partial = _html("<p>super-void-scarred, Nature's SwiftnessExtra, Keth'rezarish.</p>")
+        unlinked = _html('<p>虚痕印记、自然迅捷、凯兹雷萨。</p>')
+        with self.assertNumQueries(0):
+            self.assertEqual(decorate_article_blocks_with_tooltips(unlinked, article=_article(), blocks_en=partial),
+                             unlinked)
+
+    def test_atomic_reads_do_not_replace_index_and_explicit_misses_batch_by_id(self):
+        for sid in (730, 731):
+            WowSpellSnapshot.objects.create(
+                branch='wowxptr', locale='zhCN', spell_id=sid, name=f'Hidden Spell {sid}', name_zh='特效技能',
+                display_data={'default': {'name_zh': '特效技能', 'description_zh': '仅中央展示的说明'}},
+            )
+        translated = _html('<p>火花爆发</p>')
+        original = _html('<p>Spark Burst and Hidden Spell 730</p>')
+        cold = decorate_article_blocks_with_tooltips(translated, article=_article(), blocks_en=original)
+        with transaction.atomic():
+            WowSpellSnapshot.objects.filter(branch='wowxptr', locale='zhCN', spell_id=701).update(
+                description='事务内临时说明',
+            )
+            atomic = decorate_article_blocks_with_tooltips(translated, article=_article(), blocks_en=original)
+            self.assertIn('事务内临时说明', atomic[0]['html'])
+            transaction.set_rollback(True)
+        with self.assertNumQueries(0):
+            self.assertEqual(decorate_article_blocks_with_tooltips(translated, article=_article(), blocks_en=original),
+                             cold)
+        links = _html(''.join(f'<a href="https://www.wowhead.com/spell={sid}">特效技能</a>' for sid in (730, 731)))
+        with self.assertNumQueries(1):
+            output = decorate_article_blocks_with_tooltips(links, article=_article())
+        self.assertEqual([node['data-tooltip-body'] for node in _soup(output).select('.guide-ref')], [
+            '仅中央展示的说明', '仅中央展示的说明',
+        ])
+
 
 @skipUnless(sync_playwright, '需要 Playwright')
 class NewsEntityTooltipBrowserTests(StaticLiveServerTestCase):
     def test_edge_shares_guide_and_item_tooltips(self):
+        clear_news_tooltip_cache()
+        self.addCleanup(clear_news_tooltip_cache)
         _data()
         article = _saved_article('[PTR] Preview', translated=_html(
             f'<p>预览：火花爆发与 <a href="{_ITEM_LINK}">海玻璃遗物</a></p>'
