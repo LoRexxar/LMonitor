@@ -482,7 +482,11 @@ class GearBuilderApiTests(GearBuilderTestDataMixin, TestCase):
                 stats_json={'strength': strength}, metadata={'ptr_item': facts},
                 source_json=[{'type': 'dungeon', 'type_zh': '地下城', 'instance': '斯雷加坚守之地'}],
             )
-        self.assertContains(self.client.get('/portal/gear-builder/ptr/'), '12.2 PTR 职业配装器')
+        legacy = self.client.get('/portal/gear-builder/ptr/?code=abc&branch=retail')
+        self.assertRedirects(legacy, '/portal/gear-builder/?code=abc&branch=ptr', fetch_redirect_response=False)
+        page = self.client.get('/portal/gear-builder/?branch=ptr')
+        self.assertContains(page, 'data-branch="ptr"')
+        self.assertNotContains(page, '装等与属性来自 PTR-2')
         root = '/portal/api/gear-builder/'
         snapshot = self.client.get(root + 'catalog/?branch=ptr&snapshot=1&slot=head').json()
         ptr_rows = snapshot['items']
@@ -522,6 +526,20 @@ class GearBuilderApiTests(GearBuilderTestDataMixin, TestCase):
                                  content_type='application/json').json()['token']
         self.assertEqual(self.client.get(f'{short_root}{token}/').status_code, 404)
         self.assertEqual(self.client.get(f'{short_root}{token}/?branch=ptr').json()['code'], code)
+
+        # The same account and item have distinct owned collections in each branch.
+        owned = root + 'owned-items/'
+        retail_row = self.client.post(owned, {'variant_id': self.hero.pk}, content_type='application/json').json()['item']
+        ptr_row = self.client.post(owned + '?branch=ptr', {'variant_id': ptr_rows[0]['variants'][0]['id']},
+                                   content_type='application/json').json()['item']
+        self.assertNotEqual(ptr_row['id'], retail_row['id'])
+        self.assertEqual([r['id'] for r in self.client.get(owned).json()['items']], [retail_row['id']])
+        self.assertEqual([r['id'] for r in self.client.get(owned + '?branch=ptr').json()['items']], [ptr_row['id']])
+        self.assertEqual(self.client.delete(f"{owned}{retail_row['id']}/?branch=ptr").status_code, 404)
+        self.assertEqual(self.client.delete(f"{owned}{ptr_row['id']}/").status_code, 404)
+        self.assertEqual(self.client.delete(f"{owned}{ptr_row['id']}/?branch=ptr").status_code, 200)
+        self.assertEqual(self.client.get(owned + '?branch=ptr').json()['items'], [])
+        self.assertEqual(self.client.get(owned).json()['items'][0]['id'], retail_row['id'])
 
     def test_catalog_quick_filters_exclude_sources_and_secondary_stats(self):
         mythic_plus = WowItemVariantSnapshot.objects.create(
@@ -1940,12 +1958,11 @@ class GearBuilderFrontendContractTests(TestCase):
             self.assertIn(value, script)
         tooltip_script = (root / 'static/shared/js/wow-item-tooltip.js').read_text(encoding='utf-8')
         self.assertIn('window.__wowItemTooltipInitialized', tooltip_script)
-        self.assertIn("portal/css/gear_builder.css' %}?v=20261013_gem_quantity", template)
+        self.assertRegex(template, r"portal/css/gear_builder\.css' %}\?v=\d{8}_[a-z0-9_]+")
         for value in ('gear-owned-add-icon', 'gear-owned-add-label', 'is-saving', 'is-added', '再次点击会增加数量'):
             self.assertIn(value, script)
         self.assertIn('.gear-owned-add:focus-visible', styles)
         self.assertIn('event.target.closest("button")', script)
-        self.assertEqual(template.count('data-exclude-source='), 3)
         self.assertEqual(template.count('data-exclude-stat='), 4)
         self.assertIn('excludedSources, excludedStats', script)
         self.assertIn('WowGearCatalog.filter', script)

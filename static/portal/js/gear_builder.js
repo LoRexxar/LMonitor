@@ -1,9 +1,11 @@
-(() => {
-  "use strict";
-const publishedImageUrl = window.publishedImageUrl || (() => '');
+"use strict";
+(function mountBuilder(session = {}) {
+  const publishedImageUrl = globalThis.window?.publishedImageUrl || (() => '');
 
   const page = document.querySelector(".gear-builder-page");
   if (!page) return;
+  if (!session.signal && globalThis.window?.WowGearNavigation) return window.WowGearNavigation.start(mountBuilder);
+  const {signal} = session;
   const isPtr = page.dataset.branch === "ptr";
 
   function branchUrl(url) {
@@ -24,7 +26,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
     shortLinks: page.dataset.shortLinksUrl,
     shortLinkDetail: page.dataset.shortLinkDetailTemplate,
     ownedItems: page.dataset.ownedItemsUrl,
-    assistant: page.dataset.assistantUrl,
+    assistant: isPtr ? null : page.dataset.assistantUrl,
   };
   const els = Object.fromEntries([
     "gear-class-select", "gear-spec-select", "gear-catalog-status", "gear-slot-list",
@@ -341,7 +343,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
     next.specName = String(raw.specName || next.specName);
     next.batchKey = String(raw.batchKey || "");
     next.selectedSlot = canonicalSlot(raw.selectedSlot || next.selectedSlot);
-    next.mode = ["equipment", "enhancement", "owned"].includes(raw.mode) ? raw.mode : "equipment";
+    next.mode = raw.mode === "enhancement" || (raw.mode === "owned" && els.mode_owned) ? raw.mode : "equipment";
     next.viewMode = raw.viewMode === "preview" ? "preview" : "editor";
     next.mobileView = ["slots", "browser", "stats"].includes(raw.mobileView) ? raw.mobileView : "browser";
     next.equipment = normalizeEquipment(raw.equipment);
@@ -391,6 +393,9 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
 
   let refreshSequence = 0;
   async function refreshCurrentState() {
+    // Without a PTR catalog the local snapshot is authoritative; even an empty
+    // resolution must not normalize and persist it on mount or visibilitychange.
+    if (isPtr && !bootstrap?.catalog?.available) return;
     const sequence = ++refreshSequence;
     const original = JSON.stringify(state);
     try {
@@ -425,6 +430,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
   }
 
   function persist() {
+    if (signal?.aborted) return;
     requireRestoredState();
     state = normalizeState(state);
     // Never relabel old identities merely because the catalog advanced. Move
@@ -432,11 +438,13 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
     const batches = new Set(Object.values(state.equipment).flatMap(equipmentComponents)
       .map((component) => component.variant?.batch_key || state.batchKey).filter(Boolean));
     state.batchKey = batches.size === 1 ? [...batches][0] : state.batchKey || bootstrap?.catalog?.batch_key || "";
+    session.remember?.(state.className, state.specName);
     localStorage.setItem(storageKey(), JSON.stringify(state));
     els.save_status.textContent = `已保存到浏览器 · ${new Date().toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit"})}`;
   }
 
   function toast(message, error = false) {
+    if (signal?.aborted) return;
     const node = document.createElement("div");
     node.className = `gear-toast${error ? " is-error" : ""}`;
     node.textContent = message;
@@ -445,9 +453,12 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
   }
 
   async function requestJson(url, options = {}) {
-    const response = await fetch(branchUrl(url), {headers: {"Accept": "application/json", ...(options.headers || {})}, ...options});
+    signal?.throwIfAborted();
+    // Use this mount’s branch, never the live URL after a tab switch.
+    const response = await fetch(branchUrl(url), {signal, headers: {"Accept": "application/json", ...(options.headers || {})}, ...options});
     let payload = {};
     try { payload = await response.json(); } catch (_error) { /* 使用统一错误 */ }
+    signal?.throwIfAborted();
     if (!response.ok || payload.success === false) throw new Error(payload.error || `请求失败（${response.status}）`);
     return payload;
   }
@@ -609,16 +620,19 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
     els.browser_title.textContent = `${label} · ${selectedEntry()?.item?.name || "未选择"}`;
   }
 
+  function selectTab(button, selected) {
+    button.classList.toggle("is-active", selected);
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+  }
+
   function renderMode() {
     const enhancement = state.mode === "enhancement";
     const owned = state.mode === "owned" && Boolean(els.mode_owned);
-    els.mode_equipment.classList.toggle("is-active", !enhancement && !owned);
-    els.mode_equipment.setAttribute("aria-selected", String(!enhancement && !owned));
-    els.mode_enhancement.classList.toggle("is-active", enhancement);
-    els.mode_enhancement.setAttribute("aria-selected", String(enhancement));
+    selectTab(els.mode_equipment, !enhancement && !owned);
+    selectTab(els.mode_enhancement, enhancement);
     if (els.mode_owned) {
-      els.mode_owned.classList.toggle("is-active", owned);
-      els.mode_owned.setAttribute("aria-selected", String(owned));
+      selectTab(els.mode_owned, owned);
     }
     els.equipment_browser.hidden = enhancement || owned;
     els.enhancement_browser.hidden = !enhancement;
@@ -786,7 +800,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
       candidatePage = responsePage;
       candidateGeneration = snapshot.snapshot.generation;
       candidateTotal = payload.total || 0;
-      if (refreshCachedEquipmentStats(payload.items || [])) {
+      if ((!isPtr || bootstrap.catalog?.available) && refreshCachedEquipmentStats(payload.items || [])) {
         persist();
         renderAll();
       }
@@ -1475,17 +1489,15 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
 
   function renderView() {
     const preview = state.viewMode === "preview";
-    document.querySelectorAll("[data-gear-editor]").forEach((node) => { node.hidden = preview; });
+    page.querySelectorAll("[data-gear-editor]").forEach((node) => { node.hidden = preview; });
     els.preview.hidden = !preview;
-    els.view_editor.classList.toggle("is-active", !preview);
-    els.view_editor.setAttribute("aria-selected", String(!preview));
-    els.view_preview.classList.toggle("is-active", preview);
-    els.view_preview.setAttribute("aria-selected", String(preview));
+    selectTab(els.view_editor, !preview);
+    selectTab(els.view_preview, preview);
   }
 
   function renderMobileView() {
     page.dataset.mobileView = state.mobileView;
-    document.querySelectorAll("[data-mobile-view]").forEach((button) => button.classList.toggle("is-active", button.dataset.mobileView === state.mobileView));
+    page.querySelectorAll("button[data-mobile-view]").forEach((button) => selectTab(button, button.dataset.mobileView === state.mobileView));
   }
 
   function renderAll() {
@@ -1777,6 +1789,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
   }
 
   function writeSavedLoadouts() {
+    if (signal?.aborted) return;
     try {
       localStorage.setItem(LOADOUT_LIBRARY_KEY, JSON.stringify(savedLoadouts));
     } catch (_error) {
@@ -1990,11 +2003,13 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
     const code = await encodeShare(compactShareState(state));
     const url = new URL(page.dataset.pageUrl || location.pathname, location.origin);
     url.search = "";
+    if (isPtr) url.searchParams.set("branch", "ptr");
     url.searchParams.set("code", code);
     if (url.toString().length > Number(bootstrap?.rules?.max_share_length || 8000)) {
       toast("分享链接仍然过长，请减少目录外装备后重试。", true);
       return;
     }
+    signal?.throwIfAborted();
     await navigator.clipboard.writeText(url.toString());
     toast(`紧凑分享链接已复制（${url.toString().length} 字符）。`)
   }
@@ -2008,7 +2023,11 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
       body: JSON.stringify({code}),
     });
     const url = new URL(isPtr ? page.dataset.pageUrl : `/g/${payload.token}/`, location.origin);
-    if (isPtr) url.searchParams.set("share", payload.token);
+    if (isPtr) {
+      url.searchParams.set("branch", "ptr");
+      url.searchParams.set("share", payload.token);
+    }
+    signal?.throwIfAborted();
     await navigator.clipboard.writeText(url.toString());
     toast(`分享短链接已复制（${url.toString().length} 字符）。`);
   }
@@ -2087,6 +2106,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
       return;
     }
     const profile = buildSimcProfile();
+    signal?.throwIfAborted();
     await navigator.clipboard.writeText(profile);
     toast(`已复制 ${equippedCount()} 件装备的 SimC Profile。`);
     const unsupported = unsupportedEquipmentSlots();
@@ -2258,11 +2278,11 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
     document.addEventListener("click", (event) => {
       if (!els.loadout_panel.hidden && !els.loadout_manager.contains(event.target)) setLoadoutPanel(false);
       if (!els.actions_panel.hidden && !els.action_manager.contains(event.target)) setActionPanel(false);
-    });
+    }, {signal});
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && !els.loadout_panel.hidden) setLoadoutPanel(false);
       if (event.key === "Escape" && !els.actions_panel.hidden) setActionPanel(false);
-    });
+    }, {signal});
     els.preview_spec_icon.addEventListener("load", () => {
       els.preview_spec_icon.hidden = false;
       els.preview_spec_fallback.hidden = true;
@@ -2432,7 +2452,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
       if (remove) removeEnhancement(remove.dataset.removeEnhancement);
       if (event.target.closest("[data-open-enhancements]")) { state.mode = "enhancement"; persist(); renderMode(); loadEnhancements(); closeDetail(); }
     });
-    document.querySelectorAll("[data-mobile-view]").forEach((button) => button.addEventListener("click", () => { state.mobileView = button.dataset.mobileView; persist(); renderMobileView(); }));
+    page.querySelectorAll("button[data-mobile-view]").forEach((button) => button.addEventListener("click", () => { state.mobileView = button.dataset.mobileView; persist(); renderMobileView(); }));
     els.detail_close.addEventListener("click", closeDetail);
     els.import_simc.addEventListener("click", () => els.simc_dialog.showModal());
     if (els.open_assistant) els.open_assistant.addEventListener("click", () => {
@@ -2455,26 +2475,40 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
   async function initialize() {
     try {
       const payload = await requestJson(endpoints.bootstrap);
+      signal?.throwIfAborted();
       bootstrap = payload;
-      const restored = await restoreShareIfPresent();
-      if (!restored && (!isPtr || bootstrap.catalog?.available)) state = loadStored(state.className, state.specName);
+      const restored = !session.shareImported && await restoreShareIfPresent();
+      signal?.throwIfAborted();
+      if (!restored) {
+        const desired = session.selection || {};
+        const classes = bootstrap.classes || [];
+        const cls = classes.find(row => row.key === (desired.className || state.className)) || classes[0];
+        const spec = cls?.specs?.find(row => row.key === (desired.specName || state.specName)) || cls?.specs?.[0];
+        const className = cls?.key || state.className, specName = spec?.key || state.specName;
+        state = {...loadStored(className, specName), className, specName};
+      }
       if (!state.batchKey) state.batchKey = bootstrap.catalog?.batch_key || "";
-      if (!isPtr || bootstrap.catalog?.available) persist();
+      syncSelectors();
+      if (!isPtr || bootstrap.catalog?.available) {
+        persist();
+        if (restored) session.markShareImported?.();
+      }
       document.addEventListener("visibilitychange", () => {
         if (document.hidden) return;
         void refreshCurrentState();
-      });
-      syncSelectors();
+      }, {signal});
       renderCatalogStatus();
       renderAll();
       // 先显示本地装备；方案库恢复完成后再开放保存操作，避免覆盖旧方案。
       savedLoadouts = await readSavedLoadouts();
+      signal?.throwIfAborted();
       renderSavedLoadouts();
       bindEvents();
       page.setAttribute("aria-busy", "false");
       if (els.online_list) refreshOnlineLoadouts().catch((error) => toast(error.message || "线上配装读取失败。", true));
       await Promise.all([refreshCurrentState(), loadActiveBrowser()]);
     } catch (error) {
+      if (signal?.aborted) return;
       restorationError = error.message || "配装恢复失败";
       els.catalog_status.textContent = "配装器初始化失败";
       els.catalog_status.classList.add("is-error");
@@ -2485,5 +2519,9 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
     }
   }
 
+  signal?.addEventListener("abort", () => {
+    ++candidateRequestId; ++enhancementRequestId; ++refreshSequence;
+    clearTimeout(candidateRetryTimer); clearTimeout(enhancementRetryTimer); clearTimeout(searchTimer);
+  });
   initialize();
 })();

@@ -11,15 +11,16 @@
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
     <link rel="stylesheet" href="{% static 'shared/css/wow-item-tooltip.css' %}?v=20260813_simc_equipment_icon">
-    <link rel="stylesheet" href="{% static 'portal/css/gear_builder.css' %}?v=20261013_gem_quantity">
+    <link rel="stylesheet" href="{% static 'portal/css/gear_builder.css' %}?v=20261205_tabs">
 </head>
 <body class="portal-bg font-sans">
     {% include 'portal/_header.html' %}
 
+    <div id="gear-builder-root">
     <main
         class="gear-builder-page"
         data-branch="{{ gear_branch }}"
-        data-page-url="{% if gear_branch == 'ptr' %}{% url 'portal_gear_builder_ptr' %}{% else %}{% url 'portal_gear_builder' %}{% endif %}"
+        data-page-url="{% url 'portal_gear_builder' %}"
         data-bootstrap-url="{% url 'portal_gear_builder_bootstrap' %}"
         data-catalog-url="{% url 'portal_gear_builder_catalog' %}"
         data-enhancements-url="{% url 'portal_gear_builder_enhancements' %}"
@@ -31,25 +32,25 @@
         data-short-link-detail-template="{% url 'portal_gear_builder_short_link_detail' share_token='__TOKEN__' %}"
         {% if request.user.is_authenticated %}
         data-owned-items-url="{% url 'portal_gear_builder_owned_items' %}"
-        {% if gear_branch != 'ptr' %}data-assistant-url="{% url 'portal_gear_assistant' %}"{% endif %}
+        data-assistant-url="{% url 'portal_gear_assistant' %}"
         {% endif %}
         data-initial-share-token="{{ initial_share_token|default:'' }}"
         aria-busy="true"
     >
         <header class="gear-builder-toolbar">
             <div class="gear-builder-heading">
-                <h1>{% if gear_branch == 'ptr' %}12.2 PTR {% endif %}职业配装器</h1>
+                <h1>职业配装器</h1>
                 <span id="gear-catalog-status" class="gear-catalog-status">正在读取装备目录</span>
-                {% if gear_branch == 'ptr' %}
-                <a class="gear-btn" href="{% url 'portal_gear_builder' %}">正式服配装器</a>
-                <a class="gear-btn" href="{% url 'portal_adventure_journal' %}?tier=-122">12.2 PTR 冒险手册</a>
-                {% else %}
-                <a class="gear-btn" href="{% url 'portal_gear_builder_ptr' %}">12.2 PTR 配装器</a>
-                {% endif %}
             </div>
-            <div class="gear-view-switch" role="tablist" aria-label="切换配装与预览">
-                <button type="button" id="gear-view-editor" class="is-active" role="tab" aria-selected="true">编辑配装</button>
-                <button type="button" id="gear-view-preview" role="tab" aria-selected="false">游戏预览</button>
+            <div class="gear-toolbar-tabs">
+                <div class="gear-view-switch" role="tablist" aria-label="游戏版本">
+                    <button type="button" role="tab" data-game-branch="retail" aria-selected="{% if gear_branch == 'ptr' %}false{% else %}true{% endif %}">正式服</button>
+                    <button type="button" role="tab" data-game-branch="ptr" aria-selected="{% if gear_branch == 'ptr' %}true{% else %}false{% endif %}">12.2 PTR</button>
+                </div>
+                <div class="gear-view-switch" role="tablist" aria-label="切换配装与预览">
+                    <button type="button" id="gear-view-editor" role="tab" aria-selected="true">编辑配装</button>
+                    <button type="button" id="gear-view-preview" role="tab" aria-selected="false" tabindex="-1">游戏预览</button>
+                </div>
             </div>
             <div class="gear-builder-controls">
                 <label class="gear-select-control">
@@ -97,9 +98,10 @@
                             {% if request.user.is_authenticated %}
                             <button type="button" id="gear-save-online" class="gear-action-item" role="menuitem"><span aria-hidden="true">☁</span><span><strong>保存配装到线上</strong><small>同步到当前登录账号</small></span></button>
                             <button type="button" id="gear-copy-short-share" class="gear-action-item" role="menuitem"><span aria-hidden="true">↗</span><span><strong>分享短链接</strong><small>生成适合发送的短地址</small></span></button>
-                            {% if gear_branch != 'ptr' %}<button type="button" id="gear-open-assistant" class="gear-action-item" role="menuitem"><span aria-hidden="true">◎</span><span><strong>辅助配装</strong><small>生成覆盖全部装备槽的三套目标属性方案</small></span></button>{% endif %}
+                            <button data-for-branch="retail" type="button" id="gear-open-assistant" class="gear-action-item" role="menuitem"><span aria-hidden="true">◎</span><span><strong>辅助配装</strong><small>生成覆盖全部装备槽的三套目标属性方案</small></span></button>
                             {% endif %}
                         </div>
+                        <a data-for-branch="ptr" role="menuitem" class="gear-action-item" href="{% url 'portal_adventure_journal' %}?tier=-122"><span aria-hidden="true">↗</span><strong>12.2 PTR 冒险手册</strong></a>
                         <div class="gear-actions-danger">
                             <button type="button" id="gear-clear" class="gear-action-item gear-action-item--danger" role="menuitem"><span aria-hidden="true">×</span><span><strong>清空当前配装</strong><small>移除当前专精的全部选择</small></span></button>
                         </div>
@@ -108,10 +110,10 @@
             </div>
         </header>
 
-        <nav class="gear-mobile-tabs" data-gear-editor aria-label="配装器区域">
-            <button type="button" data-mobile-view="slots" class="is-active">装备 <span id="gear-mobile-count">0/—</span></button>
-            <button type="button" data-mobile-view="browser">候选与强化</button>
-            <button type="button" data-mobile-view="stats">属性汇总</button>
+        <nav class="gear-mobile-tabs" role="tablist" data-gear-editor aria-label="配装器区域">
+            <button type="button" role="tab" data-mobile-view="slots" class="is-active">装备 <span id="gear-mobile-count">0/—</span></button>
+            <button type="button" role="tab" data-mobile-view="browser">候选与强化</button>
+            <button type="button" role="tab" data-mobile-view="stats">属性汇总</button>
         </nav>
 
         <section class="gear-builder-workspace" data-gear-editor aria-label="职业配装工作区">
@@ -137,7 +139,6 @@
                 </div>
 
                 <div id="gear-equipment-browser">
-                    {% if gear_branch == 'ptr' %}<p class="gear-browser-eyeline">装等与属性来自 PTR-2 默认装备提示。具体难度掉落见冒险手册。</p>{% endif %}
                     <div class="gear-filter-row">
                         <label class="gear-search">
                             <span aria-hidden="true">⌕</span>
@@ -147,16 +148,12 @@
                             <span>来源</span>
                             <select id="gear-source-filter">
                                 <option value="all">全部</option>
-                                {% if gear_branch == 'ptr' %}
-                                <option value="dungeon">地下城</option>
+                                <option data-for-branch="ptr" value="dungeon">地下城</option>
+                                <option data-for-branch="retail" value="mythic_plus">大秘境</option>
+                                <option data-for-branch="retail" value="great_vault">低保</option>
                                 <option value="raid">团本</option>
-                                {% else %}
-                                <option value="mythic_plus">大秘境</option>
-                                <option value="great_vault">低保</option>
-                                <option value="raid">团本</option>
-                                <option value="delve">地下堡</option>
-                                <option value="crafted">制造</option>
-                                {% endif %}
+                                <option data-for-branch="retail" value="delve">地下堡</option>
+                                <option data-for-branch="retail" value="crafted">制造</option>
                             </select>
                         </label>
                     </div>
@@ -164,9 +161,10 @@
                         <div class="gear-quick-filter-group">
                             <span class="gear-quick-filter-label">隐藏来源</span>
                             <div class="gear-filter-chips" role="group" aria-label="按来源隐藏">
-                                <label class="gear-filter-chip"><input type="checkbox" data-exclude-source="{% if gear_branch == 'ptr' %}dungeon{% else %}mythic_plus{% endif %}"><span>{% if gear_branch == 'ptr' %}地下城{% else %}大秘境{% endif %}</span></label>
+                                <label class="gear-filter-chip" data-for-branch="ptr"><input type="checkbox" data-exclude-source="dungeon"><span>地下城</span></label>
+                                <label class="gear-filter-chip" data-for-branch="retail"><input type="checkbox" data-exclude-source="mythic_plus"><span>大秘境</span></label>
                                 <label class="gear-filter-chip"><input type="checkbox" data-exclude-source="raid"><span>团本</span></label>
-                                {% if gear_branch != 'ptr' %}<label class="gear-filter-chip"><input type="checkbox" data-exclude-source="delve"><span>地下堡</span></label>{% endif %}
+                                <label class="gear-filter-chip" data-for-branch="retail"><input type="checkbox" data-exclude-source="delve"><span>地下堡</span></label>
                             </div>
                         </div>
                         <div class="gear-quick-filter-group">
@@ -331,10 +329,12 @@
     {% endif %}
 
     <div id="gear-toast-root" class="gear-toast-root" aria-live="polite"></div>
+    </div>
     <script src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover"></script>
     <script src="{% static 'shared/js/wow-gear-state.js' %}?v=20261008"></script>
     <script src="{% static 'portal/js/gear-catalog.js' %}?v=20261023_text_templates"></script>
     <script src="{% static 'shared/js/wow-gear-sources.js' %}?v=20261010_sources"></script>
-    <script src="{% static 'portal/js/gear_builder.js' %}?v=20261204_ptr_12_2"></script>
+    <script src="{% static 'portal/js/gear-builder-navigation.js' %}?v=20261205_tabs"></script>
+    <script src="{% static 'portal/js/gear_builder.js' %}?v=20261205_tabs"></script>
 </body>
 </html>

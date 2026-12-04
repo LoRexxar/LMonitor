@@ -7,7 +7,7 @@ from uuid import UUID
 
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import JsonResponse
-from django.shortcuts import render
+from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -68,9 +68,13 @@ def _error_response(exc, status=400):
 @method_decorator(ensure_csrf_cookie, name='dispatch')
 class PortalGearBuilderView(View):
     def get(self, request, share_token='', ptr=False):
+        if ptr:
+            query = request.GET.copy()
+            query['branch'] = 'ptr'
+            return redirect(f"{reverse('portal_gear_builder')}?{query.urlencode()}")
         return render(request, 'portal/gear_builder.html', {
             'initial_share_token': str(share_token or ''),
-            'gear_branch': 'ptr' if ptr else 'retail',
+            'gear_branch': 'ptr' if request.GET.get('branch') == 'ptr' else 'retail',
         })
 
 

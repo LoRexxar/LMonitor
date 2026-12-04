@@ -46,10 +46,6 @@
                             <span class="portal-nav-item-icon"><svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-tools"></use></svg></span>
                             <span class="portal-nav-item-copy"><strong>职业配装器</strong><small>搭配装备、宝石、附魔并计算属性</small></span>
                         </a>
-                        <a href="{% url 'portal_gear_builder_ptr' %}" class="portal-quick-nav-link{% if request.path == '/portal/gear-builder/ptr/' %} is-active{% endif %}">
-                            <span class="portal-nav-item-icon"><svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-tools"></use></svg></span>
-                            <span class="portal-nav-item-copy"><strong>12.2 PTR 配装器</strong><small>搭配已核验的 12.2 PTR 装备与属性</small></span>
-                        </a>
                         <a href="/portal/talents/" class="portal-quick-nav-link{% if request.path == '/portal/talents/' %} is-active{% endif %}">
                             <span class="portal-nav-item-icon"><svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-chart"></use></svg></span>
                             <span class="portal-nav-item-copy"><strong>天赋模拟器</strong><small>导入、编辑并导出天赋字符串</small></span>

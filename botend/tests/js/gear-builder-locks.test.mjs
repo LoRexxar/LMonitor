@@ -312,7 +312,7 @@ console.log('项链缓存孔数修正、自选绿字保留、超额宝石清理�
         };
     `, {slotKeys, effects, structuredClone,
         window: {confirm(message) { prompts.push(message); return confirmed; }},
-        document: {querySelector: () => ({dataset: {}}), getElementById: getElement,
+        document: {querySelector: () => ({dataset: {}, querySelectorAll: () => []}), getElementById: getElement,
             querySelectorAll: () => [], addEventListener() {}},
         localStorage: {getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value)},
     });
