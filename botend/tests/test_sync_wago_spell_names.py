@@ -2,9 +2,9 @@ import csv
 import tempfile
 from io import StringIO
 from pathlib import Path
-
 from unittest import mock
 
+import requests
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase
@@ -56,6 +56,36 @@ class SyncWagoSpellNamesTests(TestCase):
             WowSpellSnapshotState.objects.get(branch='wow', locale='zhCN').snapshot_build,
             '12.0.7.68453',
         )
+
+    @mock.patch('botend.management.commands.sync_wago_spell_names.requests.get')
+    def test_download_pairs_both_locales_when_spell_name_has_merged_into_spell(self, get):
+        build = '12.2.0.71269'
+        data = {'enUS': 'ID,Name_lang,Description_lang\n100,Bloodthirst,damage\n200,Rampage,damage\n',
+                'zhCN': 'ID,Name_lang,Description_lang\n200,暴怒,造成伤害\n100,嗜血,造成伤害\n'}
+
+        def response(url, *, timeout):
+            result = requests.Response()
+            result.url = url
+            locale = url.rsplit('=', 1)[1]
+            if '/SpellName/' in url:
+                result.status_code = 400
+                result._content = b'{"errors":"Table not found."}'
+            else:
+                result.status_code = 200
+                result.headers['Content-Type'] = 'text/csv; charset=utf-8'
+                result._content = data[locale].encode('utf-8')
+            return result
+
+        get.side_effect = response
+        self.run_sync(dump_dir='', build=build)
+        self.assertEqual([call.args[0] for call in get.call_args_list], [
+            f'https://wago.tools/db2/{table}/csv?build={build}&locale={locale}'
+            for locale in ('enUS', 'zhCN') for table in ('SpellName', 'Spell')
+        ])
+        self.assertEqual(list(WowSpellSnapshot.objects.order_by('spell_id').values_list('spell_id', 'name', 'name_zh')), [
+            (100, 'Bloodthirst', '嗜血'), (200, 'Rampage', '暴怒'),
+        ])
+        self.assertEqual(WowSpellSnapshotState.objects.get(branch='wow', locale='zhCN').snapshot_build, build)
 
     def test_is_idempotent_and_preserves_description_fields(self):
         row = WowSpellSnapshot.objects.create(

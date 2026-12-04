@@ -1,8 +1,16 @@
 """验证原位更新、分支隔离、旧 build 展示、失败回滚和持久化补偿。"""
 from copy import deepcopy
 from datetime import timedelta
+from hashlib import sha256
+from html import escape
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch, Mock
+from urllib.parse import parse_qs, urlsplit
+
+import requests
 
 from botend.tests.aggregation_cache_helpers import isolate_work_cache
 from django.test import TestCase
@@ -620,6 +628,62 @@ class IncrementalUpdateTests(TestCase):
 
 
 class TalentPreparationTests(TestCase):
+    def test_122_talent_source_publishes_both_locales_with_derived_spell_names(self):
+        build = '12.2.0.71269'
+        csv_requests = []
+        expected = {'enUS': 'Fire Breath', 'zhCN': '火焰吐息'}
+
+        def get(url, *, params=None, timeout):
+            route = urlsplit(url)
+            table = route.path.split('/')[2]
+            response = requests.Response()
+            response.status_code = 200
+            response.url = url
+            if route.path.endswith('/csv'):
+                query = parse_qs(route.query)
+                self.assertEqual(query['build'], [build])
+                locale = query['locale'][0]
+                csv_requests.append((table, locale))
+                if table == 'SpellName':
+                    response.status_code = 400
+                    body = '{"errors":"Table not found."}'
+                elif table == 'Spell':
+                    body = f'ID,Name_lang,Description_lang\n10,{expected[locale]},\n'
+                else:
+                    self.assertEqual(table, 'TraitDefinition')
+                    body = 'ID,SpellID\n100,10\n'
+            else:
+                self.assertEqual(params['build'], build)
+                props = {'props': {'currentVersion': build, 'data': {'total': 1}}}
+                body = f'<div data-page="{escape(json.dumps(props))}"></div>'
+            response._content = body.encode('utf-8')
+            return response
+
+        with TemporaryDirectory() as directory, self.settings(BASE_DIR=Path(directory)), \
+                patch.object(update, 'TALENT_TABLES', ('TraitDefinition',)), \
+                patch.object(update, 'fsync_directory'), patch('botend.services.download_checkpoint.fsync_directory'), \
+                patch('botend.services.journal_source.http_session') as session:
+            session.return_value.__enter__.return_value.get.side_effect = get
+            output = update.UpdateSource.talents(Path(directory), build, Mock(), branch='ptr')
+            manifest = json.loads((output / 'manifest.json').read_bytes())
+            for locale, name in expected.items():
+                with self.subTest(locale=locale):
+                    spell = (output / f'Spell_{locale}.csv').read_bytes()
+                    names = (output / f'SpellName_{locale}.csv').read_bytes()
+                    self.assertEqual(spell.decode(), f'ID,Name_lang,Description_lang\n10,{name},\n')
+                    self.assertEqual(names.decode().splitlines(), ['ID,Name_lang', f'10,{name}'])
+                    key = 'SpellName' if locale == 'zhCN' else 'SpellName.enUS'
+                    self.assertEqual(manifest[key]['identity'], {
+                        'branch': 'ptr', 'build': build, 'table': 'SpellName', 'locale': locale,
+                    })
+                    self.assertEqual(manifest[key]['sha256'], sha256(names).hexdigest())
+                    self.assertEqual(manifest[key]['source_sha256'], sha256(spell).hexdigest())
+                    self.assertEqual(manifest[key]['derived_from'], 'Spell')
+            self.assertEqual([entry for entry in csv_requests if entry[0].startswith('Spell')], [
+                ('Spell', 'enUS'), ('Spell', 'zhCN'), ('SpellName', 'enUS'), ('SpellName', 'zhCN'),
+            ])
+            self.assertEqual((Path(directory) / 'source_build.txt').read_text(), build)
+
     def test_staging_import_is_rolled_back_but_prepared_nodes_remain_available(self):
         # 真实 ORM 事务配合受控导入数据，验证候选永不变成构建历史副本。
         def import_fixture(command, **kwargs):

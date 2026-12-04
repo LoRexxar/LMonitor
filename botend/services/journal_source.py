@@ -8,7 +8,7 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, RLock
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -68,6 +68,35 @@ def latest_retail_build():
     return max(builds, key=lambda b: tuple(map(int, b.split('.'))))
 
 
+def spell_name_table_missing(response):
+    return response.status_code in (400, 404) and 'table not found' in response.text.casefold()
+
+
+def project_spell_names(content):
+    """从新版 Spell CSV 保留原始顺序，仅输出 SpellName 的两列。"""
+    fields = ('ID', 'Name_lang')
+    reader = csv.reader(io.StringIO(content.decode('utf-8-sig'), newline=''))
+    headers = next(reader, [])
+    if not set(fields).issubset(headers):
+        raise ValueError('Spell 缺少投影字段 ID 或 Name_lang')
+    ident, name = (headers.index(field) for field in fields)
+    buffer = io.StringIO(newline='')
+    writer = csv.writer(buffer)
+    writer.writerow(fields)
+    seen_ids = set()
+    for row in reader:
+        if not row:
+            continue
+        if len(row) != len(headers):
+            raise ValueError('Spell 返回不完整 CSV，拒绝派生 SpellName')
+        spell_id = int(row[ident])
+        if spell_id in seen_ids:
+            raise ValueError('Spell 包含重复记录，拒绝派生 SpellName')
+        seen_ids.add(spell_id)
+        writer.writerow((row[ident], row[name]))
+    return buffer.getvalue().encode('utf-8')
+
+
 class WagoJournalSource:
     def __init__(self, build, directory, *, offline=False, refresh=False, progress=None, max_workers=6,
                  branch='unspecified'):
@@ -83,6 +112,7 @@ class WagoJournalSource:
         self.manifest = {}
         self._selected_row_ids = {}
         self._part_downloads = {}
+        self._spell_lock = RLock()
 
     def identity(self, table, locale):
         return dict(branch=self.branch, build=self.build, table=table, locale=locale)
@@ -153,9 +183,15 @@ class WagoJournalSource:
         return buffer.getvalue().encode('utf-8')
 
     def table(self, table, locale='zhCN', *, row_filter=None, required_fields=()):
-        from .download_retention import download_lock, maintain_download_parts
-        if self.offline or table not in ('ItemSparse', 'SpellEffect', 'SpellMisc'):
+        if self.offline:
             return self._table_locked(table, locale, row_filter=row_filter, required_fields=required_fields)
+        if table in ('Spell', 'SpellName'):
+            with self._spell_lock:
+                return self._table_locked(table, locale, row_filter=row_filter, required_fields=required_fields)
+        if table not in ('ItemSparse', 'SpellEffect', 'SpellMisc'):
+            return self._table_locked(table, locale, row_filter=row_filter, required_fields=required_fields)
+        from .download_retention import download_lock
+
         root = self.directory / f'{table}.{locale}.parts'
         with download_lock(root):
             self._part_downloads.pop((table, locale), None)
@@ -164,27 +200,53 @@ class WagoJournalSource:
             _maintenance(root)
             return result
 
+    def _derive_spell_names(self, locale):
+        key = 'Spell' if locale == 'zhCN' else f'Spell.{locale}'
+        source = self.manifest.get(key)
+        if source is None:
+            self.table('Spell', locale, row_filter=lambda row: False, required_fields=('Name_lang',))
+            source = self.manifest[key]
+        content = (self.directory / f'{key}.csv').read_bytes()
+        digest = hashlib.sha256(content).hexdigest()
+        if digest != source['sha256']:
+            raise ValueError('Spell 来源在派生 SpellName 期间变化')
+        return project_spell_names(content), source['rows'], digest
+
     def _table_locked(self, table, locale='zhCN', *, row_filter=None, required_fields=()):
-        path = self.directory / f'{table}{"" if locale == "zhCN" else "." + locale}.csv'
+        key = table if locale == 'zhCN' else f'{table}.{locale}'
+        path = self.directory / f'{key}.csv'
         url = f'https://wago.tools/db2/{table}/csv?build={self.build}&locale={locale}'
         metadata_path = path.with_suffix('.csv.manifest.json')
-        saved = read_json(metadata_path) if not self.offline else None
+        saved = read_json(metadata_path) if not self.offline or table == 'SpellName' else None
         cached = path.read_bytes() if path.exists() else None
         verified = (isinstance(saved, dict) and saved.get('identity') == self.identity(table, locale)
                     and cached is not None and saved.get('sha256') == hashlib.sha256(cached).hexdigest())
+        if verified and table == 'SpellName' and saved.get('derived_from') == 'Spell':
+            verified = (saved.get('url') == '' and saved.get('headers') == ['ID', 'Name_lang']
+                        and type(saved.get('rows')) is int and saved['rows'] > 0
+                        and bool(re.fullmatch(r'[a-f0-9]{64}', str(saved.get('source_sha256') or ''))))
         if self.offline and not path.exists():
             raise ValueError(f'离线数据缺少 {table}')
+        derived_rows = None
+        source_sha256 = ''
+        reused_projection = False
         if not self.offline and (self.refresh or not verified):
             if table in ('ItemSparse', 'SpellEffect', 'SpellMisc'):
                 content = self.segmented_table(table, locale)
             else:
                 with http_session() as session:
-                    response = session.get(url, timeout=(15, 90))
-                    response.raise_for_status()
-                    content = response.content
+                    response = session.get(url, timeout=(15, 180))
+                    if table == 'SpellName' and spell_name_table_missing(response):
+                        content, derived_rows, source_sha256 = self._derive_spell_names(locale)
+                    else:
+                        response.raise_for_status()
+                        content = response.content
         else:
             content = cached
-        reader = csv.DictReader(io.StringIO(content.decode('utf-8-sig')))
+            if table == 'SpellName' and verified and saved.get('derived_from') == 'Spell':
+                derived_rows, source_sha256 = saved['rows'], saved['source_sha256']
+                reused_projection = True
+        reader = csv.DictReader(io.StringIO(content.decode('utf-8-sig'), newline=''))
         missing_fields = {'ID', *required_fields} - set(reader.fieldnames or ())
         if missing_fields:
             missing = '、'.join(sorted(missing_fields))
@@ -205,7 +267,10 @@ class WagoJournalSource:
         if not total_rows:
             raise ValueError(f'{table} 返回空表或不完整 CSV，拒绝发布')
         # 联机下载额外比较页面声明总数，阻止截断但语法仍合法的 CSV。
-        if not self.offline:
+        if derived_rows is not None:
+            if total_rows != derived_rows:
+                raise ValueError('SpellName 的派生条数与 Spell 不一致')
+        elif not self.offline:
             with http_session() as session:
                 response = session.get(f'https://wago.tools/db2/{table}',
                                        params={'build': self.build, 'locale': locale}, timeout=(10, 90))
@@ -213,10 +278,12 @@ class WagoJournalSource:
                 props = inertia(response.text)
             if props.get('currentVersion') != self.build or int(props['data']['total']) != total_rows:
                 raise ValueError(f'{table} 的版本或完整条数校验不通过')
-        key = table if locale == 'zhCN' else f'{table}.{locale}'
-        metadata = {'rows': total_rows, 'sha256': hashlib.sha256(content).hexdigest(), 'url': url,
+        metadata = {'rows': total_rows, 'sha256': hashlib.sha256(content).hexdigest(),
+                    'url': '' if derived_rows is not None else url,
                     'identity': self.identity(table, locale), 'headers': reader.fieldnames}
-        if not self.offline:
+        if derived_rows is not None:
+            metadata.update(derived_from='Spell', source_sha256=source_sha256)
+        if not self.offline and not reused_projection:
             atomic_bytes(path, content)
             try:
                 atomic_json(metadata_path, metadata)

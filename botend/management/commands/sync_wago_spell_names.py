@@ -13,6 +13,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from botend.models import WowSpellSnapshot, WowSpellSnapshotState
+from botend.services.journal_source import project_spell_names, spell_name_table_missing
 
 
 @dataclass
@@ -199,20 +200,30 @@ class Command(CentralTalentCommand):
     @staticmethod
     def _download_names(build, dump_dir):
         for locale in ('enUS', 'zhCN'):
-            url = f'https://wago.tools/db2/SpellName/csv?build={build}&locale={locale}'
+            query = f'build={build}&locale={locale}'
+            table = 'SpellName'
             try:
-                response = requests.get(url, timeout=120)
+                response = requests.get(f'https://wago.tools/db2/{table}/csv?{query}', timeout=(15, 180))
+                if spell_name_table_missing(response):
+                    table = 'Spell'
+                    response = requests.get(f'https://wago.tools/db2/{table}/csv?{query}', timeout=(15, 180))
                 response.raise_for_status()
             except requests.RequestException as exc:
-                raise CommandError(f'下载 {locale} SpellName CSV 失败: {exc}') from exc
+                raise CommandError(f'下载 {locale} {table} CSV 失败: {exc}') from exc
             content_type = str(response.headers.get('Content-Type') or '').lower()
             if 'text/csv' not in content_type:
                 raise CommandError(
-                    f'下载 {locale} SpellName 返回非 CSV 内容: {content_type or "unknown"}')
+                    f'下载 {locale} {table} 返回非 CSV 内容: {content_type or "unknown"}')
+            content = response.content
+            if table == 'Spell':
+                try:
+                    content = project_spell_names(content)
+                except (ValueError, csv.Error) as exc:
+                    raise CommandError(f'解析 {locale} Spell CSV 失败: {exc}') from exc
             path = os.path.join(dump_dir, f'SpellName_{locale}.csv')
             try:
                 with open(path, 'wb') as handle:
-                    handle.write(response.content)
+                    handle.write(content)
             except OSError as exc:
                 raise CommandError(f'保存 {locale} SpellName CSV 失败: {exc}') from exc
 

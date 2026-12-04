@@ -1,11 +1,16 @@
 """冒险手册难度、职责、同步原子性及公开页面回归。"""
 from copy import deepcopy
 from datetime import timedelta
+from hashlib import sha256
+from html import escape
 from io import StringIO
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
+import requests
 from django.core.management import call_command
 from django.test import TestCase, SimpleTestCase
 from django.utils import timezone
@@ -881,6 +886,104 @@ class JournalPublicationTests(TestCase):
 
 
 class JournalSourceTests(SimpleTestCase):
+    @staticmethod
+    def spell_response(url, status, content):
+        response = requests.Response()
+        response.status_code = status
+        response.url = url
+        response._content = content.encode('utf-8')
+        return response
+
+    def test_spell_names_are_derived_from_verified_spell_and_reused_without_network(self):
+        from botend.services.news_journal_glossary import _proof, _read
+
+        build = '12.2.0.71269'
+        data = 'ID,Name_lang,NameSubtext_lang,Description_lang,AuraDescription_lang\n20,"二,号",,描述,\n10,一号,,,\n'
+
+        def get(url, *, timeout, params=None):
+            if '/SpellName/csv?' in url:
+                self.assertTrue(url.endswith(f'build={build}&locale=zhCN'))
+                return self.spell_response(url, 400, '{"errors":"Table not found."}')
+            if '/Spell/csv?' in url:
+                self.assertTrue(url.endswith(f'build={build}&locale=zhCN'))
+                self.assertEqual(timeout, (15, 180))
+                return self.spell_response(url, 200, data)
+            self.assertTrue(url.endswith('/Spell'))
+            self.assertEqual(params, {'build': build, 'locale': 'zhCN'})
+            props = {'props': {'currentVersion': build, 'data': {'total': 2}}}
+            return self.spell_response(url, 200, f'<div data-page="{escape(json.dumps(props))}"></div>')
+
+        with TemporaryDirectory() as directory, patch('botend.services.download_checkpoint.fsync_directory'), \
+                patch('botend.services.journal_source.http_session') as session:
+            client = session.return_value.__enter__.return_value
+            client.get.side_effect = get
+            source = WagoJournalSource(build, directory, branch='ptr')
+            rows = source.table('SpellName', 'zhCN', required_fields=('Name_lang',))
+            self.assertEqual(rows, [{'ID': '20', 'Name_lang': '二,号'}, {'ID': '10', 'Name_lang': '一号'}])
+            path = source.directory / 'SpellName.csv'
+            metadata = json.loads(path.with_suffix('.csv.manifest.json').read_bytes())
+            self.assertEqual(metadata, {
+                'rows': 2, 'headers': ['ID', 'Name_lang'], 'url': '', 'derived_from': 'Spell',
+                'identity': source.identity('SpellName', 'zhCN'), 'sha256': sha256(path.read_bytes()).hexdigest(),
+                'source_sha256': sha256(data.encode('utf-8')).hexdigest(),
+            })
+            self.assertEqual(metadata['source_sha256'], source.manifest['Spell']['sha256'])
+            self.assertEqual(_proof(metadata, 'SpellName', build, 'zhCN', branch='ptr'), metadata['sha256'])
+            self.assertEqual(_read(path, metadata, 'SpellName', build, 'zhCN', ('Name_lang',), branch='ptr',
+                                   selected={10}), {10: {'Name_lang': '一号'}})
+            self.assertEqual(client.get.call_count, 3)
+            client.reset_mock()
+            cached = WagoJournalSource(build, directory, branch='ptr')
+            self.assertEqual(cached.select('SpellName', {10}), [rows[1]])
+            self.assertEqual(cached.manifest['SpellName'], {**metadata, 'selected_rows': 1})
+            client.get.assert_not_called()
+
+    def test_spell_name_fallback_rejects_http_errors_and_unverified_spell(self):
+        build = '12.2.0.71269'
+        for status, error, data, reported_build, total, problem in (
+            (500, 'Table not found.', None, build, 1, requests.HTTPError),
+            (400, 'Invalid build.', None, build, 1, requests.HTTPError),
+            (404, 'Table not found.', 'ID,Description_lang\n1,说明\n', build, 1, ValueError),
+            (400, 'Table not found.', 'ID,Name_lang\n1,名称\n', '12.1.7.71240', 1, ValueError),
+            (400, 'Table not found.', 'ID,Name_lang\n1,名称\n', build, 2, ValueError),
+        ):
+            with self.subTest(status=status, error=error, data=data, build=reported_build, total=total), \
+                    TemporaryDirectory() as directory, patch('botend.services.journal_source.http_session') as session:
+                client = session.return_value.__enter__.return_value
+                props = {'props': {'currentVersion': reported_build, 'data': {'total': total}}}
+                client.get.side_effect = [
+                    self.spell_response('https://wago.tools/db2/SpellName/csv', status, error),
+                    self.spell_response('https://wago.tools/db2/Spell/csv', 200, data or ''),
+                    self.spell_response('https://wago.tools/db2/Spell', 200,
+                                        f'<div data-page="{escape(json.dumps(props))}"></div>'),
+                ]
+                source = WagoJournalSource(build, directory, branch='ptr')
+                with self.assertRaises(problem) as raised:
+                    source.table('SpellName', 'enUS')
+                if 'Description_lang' in (data or ''):
+                    self.assertIn('Name_lang', str(raised.exception))
+                self.assertEqual(client.get.call_count, 1 if data is None else 2 if 'Description_lang' in data else 3)
+                self.assertFalse((source.directory / 'SpellName.enUS.csv').exists())
+                self.assertNotIn('SpellName.enUS', source.manifest)
+
+    def test_native_spell_name_still_uses_its_own_csv_and_count(self):
+        build = '12.1.7.71240'
+        url = 'https://wago.tools/db2/SpellName'
+        props = {'props': {'currentVersion': build, 'data': {'total': 1}}}
+        with TemporaryDirectory() as directory, patch('botend.services.download_checkpoint.fsync_directory'), \
+                patch('botend.services.journal_source.http_session') as session:
+            client = session.return_value.__enter__.return_value
+            csv_url = f'{url}/csv?build={build}&locale=enUS'
+            client.get.side_effect = [
+                self.spell_response(csv_url, 200, 'ID,Name_lang\n1,Spell One\n'),
+                self.spell_response(url, 200, f'<div data-page="{escape(json.dumps(props))}"></div>'),
+            ]
+            source = WagoJournalSource(build, directory, branch='retail')
+            self.assertEqual(source.table('SpellName', 'enUS'), [{'ID': '1', 'Name_lang': 'Spell One'}])
+            self.assertEqual([call.args[0] for call in client.get.call_args_list], [csv_url, url])
+            self.assertEqual(source.manifest['SpellName.enUS']['url'], csv_url)
+            self.assertNotIn('derived_from', source.manifest['SpellName.enUS'])
+
     def test_basic_item_icon_is_inserted_before_incomplete_details_exit(self):
         script = (
             Path(__file__).resolve().parents[2]

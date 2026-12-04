@@ -337,7 +337,7 @@ class UpdateSource:
                                    max_workers=2, branch=branch)
         tables = [(table, 'zhCN', table) for table in TALENT_TABLES]
         tables += [(table, locale, f'{table}_{locale}')
-                   for table in ('SpellName', 'Spell', 'TraitDefinition') for locale in ('enUS', 'zhCN')]
+                   for table in ('Spell', 'SpellName', 'TraitDefinition') for locale in ('enUS', 'zhCN')]
         for table, locale in dict.fromkeys((table, locale) for table, locale, _ in tables):
             heartbeat()
             source.table(table, locale)
