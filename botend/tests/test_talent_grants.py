@@ -3,11 +3,35 @@ from django.test import SimpleTestCase, TestCase
 
 from botend.models import WowTalentNodeMetadata, WowTalentVersion
 from botend.portal.talent_simulator import _merge_nodes_for_simulator
+from botend.wow.talents.grants import PTR_VISIBILITY_REVISION, derive_hidden_spec_nodes
 from botend.wow.talents.parser import normalize_talent_payload
 from botend.wow.talents.metadata import TalentMetadataProvider
 
 
 class TalentStarterDisplayTests(SimpleTestCase):
+    def test_visible_alternatives_keep_group_scope_and_player_requirements(self):
+        requirements = ('QuestID', 'AchievementID', 'RequiredLevel', 'TraitCondAccountElementID',
+                        'TraitNodeID', 'TraitNodeEntryID', 'SpentAmountRequired')
+        tables = {
+            'TraitCond': [dict(ID=49026, CondType=1, SpecSetID=44, Flags=4),
+                          dict(ID=49027, CondType=1, SpecSetID=14, Flags=4),
+                          dict(ID=26671, CondType=1, SpecSetID=0, Flags=4),
+                          *[dict(ID=i, CondType=1, SpecSetID=0, Flags=4, **{field: 1})
+                            for i, field in enumerate(requirements, 1)]],
+            'SpecSetMember': [dict(SpecSet=44, ChrSpecializationID=253), dict(SpecSet=14, ChrSpecializationID=254)],
+            'TraitNodeXTraitCond': [],
+            'TraitNodeGroupXTraitCond': [dict(TraitNodeGroupID=group, TraitCondID=cond) for group, cond in
+                                        [(12430, 49026), (12431, 49027), (1, 26671),
+                                         *((9347, i) for i in range(1, len(requirements) + 1))]],
+            'TraitNodeGroupXTraitNode': [dict(TraitNodeGroupID=group, TraitNodeID=node) for node, groups in
+                                        [(1, (9347, 12430)), (2, (12430, 12431)), (3, (1, 12430))]
+                                        for group in groups],
+        }
+        metadata = [dict(class_name='Hunter', spec_name=spec, talent_id=node)
+                    for spec in ('BeastMastery', 'Marksmanship', 'Survival') for node in (1, 2, 3)]
+        hidden = derive_hidden_spec_nodes(tables, metadata)
+        self.assertEqual([hidden[spec] for spec in ('253', '254', '255')], [[], [1, 3], [1, 2, 3]])
+
     def test_empty_protection_tree_grants_two_entries_without_spending_points(self):
         raw = [
             {'tree_type': 'class', 'node_id': 112112, 'talent_id': 90261,
@@ -41,7 +65,7 @@ class TalentStarterDisplayTests(SimpleTestCase):
 class TalentStarterSnapshotTests(TestCase):
     def test_ptr_spec_switch_projects_visible_nodes_without_changing_decoder_order(self):
         from botend.wow.talents.build_code import TalentBuildCodeDecoder
-        from botend.wow.talents.grants import derive_granted_entries, derive_hidden_spec_nodes
+        from botend.wow.talents.grants import derive_granted_entries
 
         build = '12.2.0.71269'
         version, _ = WowTalentVersion.objects.update_or_create(key='ptr', defaults={
@@ -56,12 +80,20 @@ class TalentStarterSnapshotTests(TestCase):
         tables = {
             'TraitCond': [dict(ID=cid, CondType=kind, SpecSetID=s, Flags=flags, GrantedRanks=ranks)
                           for _, cid, kind, s, flags, ranks in conditions] + [
-                              dict(ID=20224, CondType=2, SpecSetID=18, Flags=0, GrantedRanks=1)],
+                              dict(ID=20224, CondType=2, SpecSetID=18, Flags=0, GrantedRanks=1),
+                              dict(ID=26672, CondType=1, SpecSetID=171, Flags=4),
+                              dict(ID=26671, CondType=1, SpecSetID=0, Flags=4),
+                              dict(ID=23392, CondType=1, SpecSetID=172, Flags=4, SpentAmountRequired=1,
+                                   TraitNodeGroupID=9339),
+                              dict(ID=26674, CondType=1, SpecSetID=0, Flags=4)],
             'SpecSetMember': [dict(SpecSet=s, ChrSpecializationID=spec) for s, spec in
-                              [(21, 62), (22, 64), (23, 63), (171, 1467), (174, 1473), (17, 104), (15, 102), (18, 105)]],
+                              [(21, 62), (22, 64), (23, 63), (171, 1467), (172, 1468), (174, 1473),
+                               (17, 104), (15, 102), (18, 105)]],
             'TraitNodeXTraitCond': [dict(TraitNodeID=n, TraitCondID=cid) for n, cid, *_ in conditions],
-            'TraitNodeGroupXTraitCond': [dict(TraitNodeGroupID=8519, TraitCondID=20224)],
-            'TraitNodeGroupXTraitNode': [dict(TraitNodeGroupID=8519, TraitNodeID=n) for n in (82241, 104084)],
+            'TraitNodeGroupXTraitCond': [dict(TraitNodeGroupID=group, TraitCondID=cond) for group, cond in
+                                        [(8519, 20224), (9336, 26671), (9336, 26672), (9333, 23392), (9333, 26674)]],
+            'TraitNodeGroupXTraitNode': [dict(TraitNodeGroupID=group, TraitNodeID=node) for group, node in
+                                        [(8519, 82241), (8519, 104084), (9336, 94952), (9333, 94954), (9333, 94948)]],
             'TraitNodeXTraitNodeEntry': [],
         }
         rows = []
@@ -69,7 +101,9 @@ class TalentStarterSnapshotTests(TestCase):
             ('Mage', ('Arcane', 'Fire', 'Frost'), 'class', 0, [(80176, 62117, 11426), (80178, 62119, 235313),
                                                              (80180, 62121, 235450), (80181, 62122, 130)]),
             ('Druid', ('Balance', 'Guardian', 'Restoration'), 'class', 0, [(103320, 82241, 2782), (128590, 104084, 392378)]),
-            ('Evoker', ('Devastation', 'Augmentation'), 'hero', 36, [(117536, 94939, 436335), (122279, 98931, 438587)]),
+            ('Evoker', ('Devastation', 'Augmentation'), 'hero', 36, [(117536, 94939, 436335), (122279, 98931, 438587),
+                                                                  (117549, 94952, 441705)]),
+            ('Evoker', ('Preservation', 'Augmentation'), 'hero', 38, [(117551, 94954, 431442), (117545, 94948, 429483)]),
         ):
             tables['TraitNodeXTraitNodeEntry'].extend(dict(TraitNodeID=n, TraitNodeEntryID=e) for e, n, _ in entries)
             for spec in specs:
@@ -78,19 +112,31 @@ class TalentStarterSnapshotTests(TestCase):
                     rows.append(row)
                     WowTalentNodeMetadata.objects.create(
                         **row, talent_version=version, source='db2_backfill', spell_id=spell,
-                        row=1500 if entry != 80181 else 2100, column=3900, name=str(spell), db2_subtree_id=subtree,
+                        row=2100 if entry in (80181, 117549, 117545) else 1500,
+                        column=3900, name=str(spell), db2_subtree_id=subtree,
                     )
+        api = '/portal/api/talents/simulator/'
+        version.granted_entries_json = {'build': build, 'specs': {}, 'hidden_spec_nodes': {'1473': [94952, 94954, 94948]}}
+        version.save(update_fields=['granted_entries_json'])
+        request = {'class': 'Evoker', 'spec': 'Augmentation', 'version': version.key}
+        legacy = self.client.get(api, request).json()
+        self.assertEqual({x['id']: x['node_count'] for x in legacy['hero_subtrees']}, {36: 3, 38: 2})
+
         hidden = derive_hidden_spec_nodes(tables, rows)
         grants = derive_granted_entries(tables, (row for row in rows if row['tree_type'] == 'class'), hidden_by_spec=hidden)
-        version.granted_entries_json = {'build': build, 'specs': grants, 'hidden_spec_nodes': hidden}
+        version.granted_entries_json = {'build': build, 'specs': grants, 'hidden_spec_nodes': hidden,
+                                        'visibility_revision': PTR_VISIBILITY_REVISION}
         version.save(update_fields=['granted_entries_json'])
+        corrected = self.client.get(api, request).json()
+        self.assertEqual({x['id']: x['node_count'] for x in corrected['hero_subtrees']}, {36: 2, 38: 2})
 
-        api = '/portal/api/talents/simulator/'
         for cls, spec, hero, expected, grant in (
             ('Mage', 'Frost', 0, {80176, 80181}, 80176), ('Mage', 'Fire', 0, {80178, 80181}, 80178),
             ('Mage', 'Arcane', 0, {80180, 80181}, 80180), ('Druid', 'Balance', 0, {103320}, None),
             ('Druid', 'Guardian', 0, {103320}, None), ('Druid', 'Restoration', 0, {128590}, 128590),
-            ('Evoker', 'Augmentation', 36, {122279}, 122279), ('Evoker', 'Devastation', 36, {117536}, 117536),
+            ('Evoker', 'Augmentation', 36, {122279, 117549}, 122279),
+            ('Evoker', 'Augmentation', 38, {117551, 117545}, 117551),
+            ('Evoker', 'Devastation', 36, {117536, 117549}, 117536),
         ):
             with self.subTest(spec=spec):
                 response = self.client.get(api, {'class': cls, 'spec': spec, 'version': version.key, 'hero': hero})

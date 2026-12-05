@@ -8,7 +8,9 @@ from django.db import transaction
 
 from botend.constants.wow import SPEC_IDENTITY_MAP
 from botend.models import WowTalentNodeMetadata, WowTalentVersion
-from botend.wow.talents.grants import DB2_GRANT_TABLES, derive_granted_entries, derive_hidden_spec_nodes
+from botend.wow.talents.grants import (
+    DB2_GRANT_TABLES, PTR_VISIBILITY_REVISION, derive_granted_entries, derive_hidden_spec_nodes,
+)
 from botend.wow.talents.metadata import AUTHORITATIVE_TALENT_SOURCES
 
 
@@ -58,7 +60,8 @@ class Command(BaseCommand):
         snapshot = {'build': build, 'specs': specs}
         if hidden is not None:
             snapshot['hidden_spec_nodes'] = hidden
-            self.stdout.write(f'PTR 隐藏节点关系={sum(map(len, hidden.values()))}')
+            snapshot['visibility_revision'] = PTR_VISIBILITY_REVISION
+            self.stdout.write(f'PTR 可见性版本={PTR_VISIBILITY_REVISION} 隐藏节点关系={sum(map(len, hidden.values()))}')
         total = sum(map(len, specs.values()))
         self.stdout.write(f'预检通过：build={build} 专精={len(specs)} Entry关系={total} 防战={specs.get("73")}')
         if not options['apply']:

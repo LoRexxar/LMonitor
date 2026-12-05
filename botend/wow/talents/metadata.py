@@ -21,6 +21,7 @@ from typing import Any
 from botend.models import WowSpellSnapshot, WowTalentNodeMetadata
 from botend.constants.wow import SPEC_ACTIVE_AURA_IDS, SPEC_CONDITION_INDEX, SPEC_IDENTITY_MAP
 from botend.wow.spell_text import SpellTextResolver
+from botend.wow.talents.grants import PTR_VISIBILITY_REVISION
 from botend.wow.talents.icon_source import ptr_talent_display_icon
 from botend.wow.talents.versioning import TalentVersionResolver
 
@@ -275,10 +276,14 @@ class TalentMetadataProvider:
                         if identity == (class_name, spec_name)), None)
         grant_ids = set()
         hidden_spec_nodes = ()
+        hidden_tree_types = ('class',)
         if grant_snapshot.get('build') and grant_snapshot.get('build') == getattr(version, 'current_build', None) and spec_id is not None:
             grant_ids = set(grant_snapshot.get('specs', {}).get(str(spec_id), ()))
             if getattr(version, 'branch', None) == 'ptr' and self.usage == TalentVersionResolver.USAGE_SIMULATOR:
                 hidden_spec_nodes = grant_snapshot.get('hidden_spec_nodes', {}).get(str(spec_id), ())
+                # 尚未重算的旧快照只用于职业树，避免继续隐藏已知受影响的英雄树。
+                if grant_snapshot.get('visibility_revision') == PTR_VISIBILITY_REVISION:
+                    hidden_tree_types = ('class', 'hero')
         cache_key = (self.version_cache_key, class_name or '', spec_name or '', 'full_nodes')
         if cache_key in self._spec_cache:
             return [dict(node) for node in self._spec_cache[cache_key]]
@@ -288,7 +293,7 @@ class TalentMetadataProvider:
             spec_name=spec_name or '',
             source__in=AUTHORITATIVE_TALENT_SOURCES,
             talent_version=version,
-        ).exclude(tree_type='hero_anchor').exclude(tree_type__in=('class', 'hero'), talent_id__in=hidden_spec_nodes).order_by(
+        ).exclude(tree_type='hero_anchor').exclude(tree_type__in=hidden_tree_types, talent_id__in=hidden_spec_nodes).order_by(
             'tree_type', 'row', 'column', 'node_id', 'spell_id', 'talent_id')
 
         grouped_by_node = {}

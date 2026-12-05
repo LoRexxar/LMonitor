@@ -30,7 +30,7 @@ from botend.services.gear_builder_catalog_source import CurrentGearCatalogSource
 from botend.services.journal_source import WagoJournalSource, inertia
 from botend.services.download_checkpoint import atomic_bytes, atomic_json, encoded, fsync_directory
 from botend.management.commands.sync_gear_builder_catalog import Command as CatalogImporter
-from botend.wow.talents.grants import DB2_GRANT_TABLES
+from botend.wow.talents.grants import DB2_GRANT_TABLES, PTR_VISIBILITY_REVISION
 from botend.services.wow_data_branch import variant_branch
 from botend.services.talent_source_retention import source_access, retained_sources, prune_talent_sources, protect_sources
 from utils.log import logger
@@ -479,7 +479,7 @@ def prepare_talent_version(bundle, branch, build, heartbeat):
                 files.append((path.name, hashlib.file_digest(handle, 'sha256').hexdigest()))
         fallback_path = directory / 'display_fallback.json'
         fallback = json.loads(fallback_path.read_text(encoding='utf-8')) if fallback_path.exists() else {}
-        fingerprint = content_digest(['talent-parse-v3-ptr-visibility-icons' if branch == 'ptr' else
+        fingerprint = content_digest(['talent-parse-v4-ptr-visibility-groups' if branch == 'ptr' else
                                       'talent-parse-v2-entry-subtree-names', branch, build, str(directory), files,
             json.loads((directory / 'manifest.json').read_text(encoding='utf-8')),
             {key: {field: value for field, value in row.items() if not field.startswith('_cache_')}
@@ -563,7 +563,8 @@ def validate_talents(version):
     grants = version.granted_entries_json
     if grants.get('build') != version.current_build or set(grants.get('specs', {})) != {str(v) for v in SPEC_IDENTITY_MAP}:
         raise ValueError('天赋赠送节点未覆盖同版本全部专精')
-    if version.branch == 'ptr' and grants['specs'].keys() != grants.get('hidden_spec_nodes', {}).keys():
+    if version.branch == 'ptr' and (grants.get('visibility_revision') != PTR_VISIBILITY_REVISION
+                                    or grants['specs'].keys() != grants.get('hidden_spec_nodes', {}).keys()):
         raise ValueError('PTR 天赋可见条件未覆盖同版本全部专精')
     baseline = WowTalentVersion.objects.filter(branch=version.branch, status='active', is_active=True).order_by('-activated_at', '-id').first()
     if baseline and len(rows) < WowTalentNodeMetadata.objects.filter(talent_version=baseline).count() * .8:

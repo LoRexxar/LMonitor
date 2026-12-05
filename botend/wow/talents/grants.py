@@ -9,6 +9,11 @@ DB2_GRANT_TABLES = (
     'TraitNodeGroupXTraitCond', 'TraitNodeGroupXTraitNode',
     'TraitNodeXTraitNodeEntry',
 )
+PTR_VISIBILITY_REVISION = 2
+_PLAYER_REQUIREMENTS = (
+    'QuestID', 'AchievementID', 'RequiredLevel', 'TraitCondAccountElementID',
+    'TraitNodeGroupID', 'TraitNodeID', 'TraitNodeEntryID', 'TraitCurrencyID', 'SpentAmountRequired', 'GrantedRanks',
+)
 
 
 def derive_granted_entries(tables, metadata_rows, *, hidden_by_spec=None):
@@ -66,28 +71,42 @@ def derive_hidden_spec_nodes(tables, metadata_rows):
     spec_sets = defaultdict(set)
     for row in tables['SpecSetMember']:
         spec_sets[int(row['SpecSet'])].add(int(row['ChrSpecializationID']))
-    visibility = {
-        int(row['ID']): (int(row['SpecSetID']), bool(int(row['Flags']) & 4))
-        for row in tables['TraitCond'] if int(row['CondType']) == 1 and int(row['SpecSetID'])
-    }
+    visibility = {}
+    for row in tables['TraitCond']:
+        if int(row['CondType']) != 1:
+            continue
+        spec_set_id = int(row['SpecSetID'])
+        sufficient = bool(int(row['Flags']) & 4)
+        if not spec_set_id and sufficient and any(int(row.get(key) or 0) for key in _PLAYER_REQUIREMENTS):
+            # 玩家进度未知时，无专精的动态条件不能当作静态充分替代。
+            continue
+        if spec_set_id or sufficient:
+            visibility[int(row['ID'])] = (spec_set_id, sufficient)
+
+    def static_scope(rules):
+        # 同组的无条件替代使该组不限制专精，不能放行其他组或节点自身的限制。
+        return set() if (0, True) in rules else rules
+
     node_conditions = defaultdict(set)
     for row in tables['TraitNodeXTraitCond']:
         if (condition := int(row['TraitCondID'])) in visibility:
-            node_conditions[int(row['TraitNodeID'])].add(condition)
+            node_conditions[int(row['TraitNodeID'])].add(visibility[condition])
+    node_conditions = {node_id: static_scope(rules) for node_id, rules in node_conditions.items()}
     group_conditions = defaultdict(set)
     for row in tables['TraitNodeGroupXTraitCond']:
         if (condition := int(row['TraitCondID'])) in visibility:
-            group_conditions[int(row['TraitNodeGroupID'])].add(condition)
+            group_conditions[int(row['TraitNodeGroupID'])].add(visibility[condition])
+    group_conditions = {group_id: static_scope(rules) for group_id, rules in group_conditions.items()}
     for row in tables['TraitNodeGroupXTraitNode']:
         if rules := group_conditions.get(int(row['TraitNodeGroupID'])):
-            node_conditions[int(row['TraitNodeID'])].update(rules)
+            node_conditions.setdefault(int(row['TraitNodeID']), set()).update(rules)
 
     hidden = {spec_id: set() for spec_id in SPEC_IDENTITY_MAP}
     identities = {identity: spec_id for spec_id, identity in SPEC_IDENTITY_MAP.items()}
     for row in metadata_rows:
         spec_id = identities.get((row['class_name'], row['spec_name']))
         node_id = int(row['talent_id'] or 0)
-        rules = [visibility[c] for c in node_conditions.get(node_id, ())]
+        rules = node_conditions.get(node_id, ())
         if spec_id is None or not rules:
             continue
         if any(set_id not in spec_sets for set_id, _ in rules):
