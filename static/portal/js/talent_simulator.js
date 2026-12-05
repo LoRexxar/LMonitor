@@ -28,13 +28,14 @@
         specPoints: document.getElementById('talent-spec-points'),
         apexPoints: document.getElementById('talent-apex-points'),
         codeOutput: document.getElementById('talent-build-code-output'),
-        inspectorEmpty: document.getElementById('talent-inspector-empty'),
-        inspectorContent: document.getElementById('talent-inspector-content'),
-        inspectorIcon: document.getElementById('talent-inspector-icon'),
-        inspectorName: document.getElementById('talent-inspector-name'),
-        inspectorMeta: document.getElementById('talent-inspector-meta'),
-        inspectorDesc: document.getElementById('talent-inspector-desc'),
-        inspectorOptions: document.getElementById('talent-inspector-options'),
+        jumpToTree: document.getElementById('talent-jump-to-tree'),
+        details: document.getElementById('talent-details'),
+        detailsName: document.getElementById('talent-details-name'),
+        detailsExplanation: document.getElementById('talent-details-explanation'),
+        detailsOptions: document.getElementById('talent-details-options'),
+        detailsPoints: document.getElementById('talent-details-points'),
+        detailsRemove: document.getElementById('talent-details-remove'),
+        detailsAdd: document.getElementById('talent-details-add'),
         tooltipRoot: document.getElementById('talent-tooltip-root'),
         toastRoot: document.getElementById('talent-toast-root'),
     };
@@ -49,7 +50,7 @@
         payload: null,
         nodes: new Map(),
         parentKeysByChild: new Map(),
-        selectedKey: '',
+        detailsKey: '',
         encodeTimer: null,
         encodeRequestSeq: 0,
         encodeAbortController: null,
@@ -60,6 +61,11 @@
         tooltipNodeKey: '',
         tooltipHideTimer: null,
     };
+
+    const coarsePointer = window.matchMedia('(pointer: coarse)');
+    const touchLayout = () => state.versionKey === 'ptr' && coarsePointer.matches;
+    const touchNode = pointerType =>
+        state.versionKey === 'ptr' && (pointerType === 'touch' || (!pointerType && coarsePointer.matches));
 
     function nodeKey(node) {
         const identity = node.node_id || node.talent_id || node.spell_id || node.display_spell_id;
@@ -131,7 +137,7 @@
         els.specSelect.value = state.specName;
     }
 
-    async function loadTree() {
+    async function loadTree({revealHero = ''} = {}) {
         invalidateEncode();
         state.treeLoading = true;
         state.payload = null;
@@ -139,10 +145,11 @@
         els.copyUrlBtn.disabled = true;
         state.nodes.clear();
         state.parentKeysByChild.clear();
-        state.selectedKey = '';
         state.hoverKey = '';
-        updateInspector();
-        document.querySelector('.talent-hero-switcher')?.remove();
+        state.detailsKey = '';
+        if (els.details.open) els.details.close();
+        page.toggleAttribute('data-touch-tree', touchLayout());
+        if (!revealHero || !touchLayout()) document.querySelector('.talent-hero-switcher')?.remove();
         const loadRequestSeq = ++state.loadRequestSeq;
         if (state.loadAbortController) state.loadAbortController.abort();
         const controller = new AbortController();
@@ -199,7 +206,7 @@
         indexNodes();
         renderHeader();
         renderStage();
-        updateInspector();
+        if (revealHero === state.heroSubtree && revealHero && touchLayout()) revealHeroTree(data.render_model);
         updateUrl(false);
         els.copyUrlBtn.disabled = false;
         if (!state.buildCode) {
@@ -261,19 +268,19 @@
     }
 
     function renderHeroSwitcher() {
+        document.querySelector('.talent-hero-switcher')?.remove();
         const subtrees = state.payload.hero_subtrees || [];
         if (subtrees.length <= 1) return;
         const wrapper = document.createElement('div');
         wrapper.className = 'talent-hero-switcher';
-        const activeLabel = state.heroSubtree ? '已选择英雄天赋' : '先选择英雄天赋';
+        const activeLabel = state.heroSubtree ? '已选择英雄天赋' : (touchLayout() ? '选择英雄天赋' : '先选择英雄天赋');
         wrapper.innerHTML = `<span class="talent-hero-switcher-label">${escapeHtml(activeLabel)}</span>` + subtrees.map(item => `
             <button type="button" class="talent-sim-btn ${String(item.id) === String(state.heroSubtree) ? 'talent-sim-btn--primary' : 'talent-sim-btn--ghost'}" data-hero-subtree="${escapeHtml(item.id)}">
                 ${escapeHtml(item.title)}
             </button>
         `).join('');
-        const existing = document.querySelector('.talent-hero-switcher');
-        if (existing) existing.remove();
-        document.querySelector('.talent-sim-summary')?.appendChild(wrapper);
+        if (touchLayout()) document.querySelector('.talent-tree-search').prepend(wrapper);
+        else document.querySelector('.talent-sim-summary')?.appendChild(wrapper);
         wrapper.addEventListener('click', (event) => {
             const btn = event.target.closest('[data-hero-subtree]');
             if (!btn) return;
@@ -285,7 +292,7 @@
         if (!subtreeId || String(state.heroSubtree) === String(subtreeId)) return;
         state.heroSubtree = String(subtreeId);
         state.buildCode = '';
-        loadTree();
+        loadTree({revealHero: state.heroSubtree});
     }
 
     function nodeMatchesSearch(node, query) {
@@ -319,9 +326,12 @@
     }
 
     function renderStage() {
+        const mobile = touchLayout();
+        page.toggleAttribute('data-touch-tree', mobile);
         const model = state.payload.render_model || {};
         const trees = model.trees || [];
         const nodeCount = trees.reduce((total, tree) => total + (tree.nodes || []).length, 0);
+        els.jumpToTree.hidden = !mobile || !nodeCount;
         if (!nodeCount) {
             els.stageContainer.innerHTML = '<div class="talent-loading">当前版本暂无该专精天赋元数据，请先导入/回填对应版本的 DB2 数据。</div>';
             updateSearch();
@@ -355,7 +365,7 @@
                 stage.appendChild(renderNode(node));
             }
         }
-        renderHeroChoicePanel(stage, width, height);
+        if (!mobile) renderHeroChoicePanel(stage, width, height);
         const wrapper = document.createElement('div');
         wrapper.className = 'talent-stage-scale-wrapper';
         const availableWidth = Math.max(320, els.stageContainer.clientWidth - 36);
@@ -364,14 +374,26 @@
             .map(tree => Number(tree.panel.x || 0) + Number(tree.panel.width || 0));
         const panelRightEdge = panelRightEdges.length ? Math.max(...panelRightEdges) : width;
         const scaleBaseWidth = Math.min(width, panelRightEdge);
-        const scale = Math.min(1.35, Math.max(0.72, availableWidth / scaleBaseWidth));
+        const scale = mobile ? 1 : Math.min(1.35, Math.max(0.72, availableWidth / scaleBaseWidth));
         wrapper.style.width = `${Math.ceil(scaleBaseWidth * scale)}px`;
         wrapper.style.height = `${Math.ceil(height * scale)}px`;
         stage.style.transform = `scale(${scale})`;
         wrapper.appendChild(stage);
-        els.stageContainer.innerHTML = '';
-        els.stageContainer.appendChild(wrapper);
+        const {scrollLeft, scrollTop} = els.stageContainer;
+        els.stageContainer.replaceChildren(wrapper);
+        if (mobile) els.stageContainer.scrollTo(scrollLeft, scrollTop);
         updateSearch();
+    }
+
+    function revealHeroTree(model) {
+        const stage = els.stageContainer;
+        const tree = model?.trees?.find(tree => tree.tree_type === 'hero' && tree.panel && tree.nodes?.length);
+        if (!tree) return;
+        const {x, width} = tree.panel;
+        const first = tree.nodes[0];
+        const center = width <= stage.clientWidth ? x + width / 2 : first.x + first.width / 2;
+        const padding = parseFloat(getComputedStyle(stage).paddingLeft);
+        stage.scrollLeft = center + padding - stage.clientWidth / 2;
     }
 
     function renderHeroChoicePanel(stage, width, height) {
@@ -635,8 +657,12 @@
         const related = state.hoverKey && (state.hoverKey === key || parentKeysFor(node).includes(state.hoverKey) || childKeysFor(node).includes(state.hoverKey));
         const stateClass = node.points > 0 ? 'is-selected' : (selectable ? 'is-available' : 'is-locked');
         btn.className = `talent-node-card--tree ${stateClass} ${related ? 'is-related' : ''} ${node.is_choice_node ? 'is-choice-node' : ''} ${node.is_apex_talent ? 'is-apex-talent' : ''}`;
-        btn.setAttribute('aria-pressed', node.points > 0 ? 'true' : 'false');
-        btn.setAttribute('aria-disabled', selectable ? 'false' : 'true');
+        if (touchLayout()) {
+            btn.setAttribute('aria-haspopup', 'dialog');
+        } else {
+            btn.setAttribute('aria-pressed', node.points > 0 ? 'true' : 'false');
+            btn.setAttribute('aria-disabled', selectable ? 'false' : 'true');
+        }
         btn.setAttribute('aria-label', nodeAccessibilityLabel(node, selectable));
         btn.dataset.nodeKey = key;
         btn.style.left = `${node.x}px`;
@@ -644,7 +670,16 @@
         btn.style.width = `${Math.max(30, Number(node.width || 36))}px`;
         btn.style.height = `${Math.max(30, Number(node.height || 36))}px`;
         btn.innerHTML = iconMarkup(node);
-        btn.addEventListener('mouseenter', event => {
+        // WebKit 会给触摸产生的 click 报告 mouse，使用本次按下记录识别实际输入。
+        let press = null;
+        btn.addEventListener('pointerdown', event => {
+            press = {id: event.pointerId, type: event.pointerType, cancelled: false};
+        });
+        btn.addEventListener('pointercancel', event => {
+            if (press?.id === event.pointerId) press.cancelled = true;
+        });
+        btn.addEventListener(state.versionKey === 'ptr' ? 'pointerenter' : 'mouseenter', event => {
+            if (touchNode(event.pointerType) || els.details.open) return;
             setHoverKey(key);
             showTooltip(node, selectable, event.currentTarget);
         });
@@ -653,12 +688,20 @@
             if (state.hoverKey === key) setHoverKey('');
             hideTooltip(key);
         });
-        btn.addEventListener('focus', event => showTooltip(node, selectable, event.currentTarget));
+        btn.addEventListener('focus', event => {
+            if (!touchLayout() && !touchNode(press?.type) && !state.detailsKey) showTooltip(node, selectable, event.currentTarget);
+        });
         btn.addEventListener('blur', () => hideTooltip(key));
-        btn.addEventListener('click', () => selectNode(node, 1));
+        btn.addEventListener('click', event => {
+            const gesture = event.detail === 0 ? null : press;
+            press = null;
+            if (state.versionKey === 'ptr' && gesture?.cancelled) return;
+            if (touchNode(event.detail === 0 ? '' : (gesture?.type || event.pointerType))) showDetails(node);
+            else selectNode(node, 1);
+        });
         btn.addEventListener('contextmenu', event => {
             event.preventDefault();
-            selectNode(node, -1);
+            if (!touchNode(press?.type || event.pointerType)) selectNode(node, -1);
         });
         return btn;
     }
@@ -807,24 +850,20 @@
 
     function selectNode(node, delta) {
         hideTooltip(node.node_key);
-        state.selectedKey = node.node_key;
         const max = nodeMaxPoints(node);
         // 赠送天赋不能被取消
         if (delta < 0 && node.purchased === false) {
             toast('赠送天赋无法取消');
-            updateInspector();
             return;
         }
         const ruleBlocker = treeRuleBlocker(node, delta);
         if (ruleBlocker) {
             toast(ruleBlocker);
-            updateInspector();
             return;
         }
         if (delta > 0 && !canSelect(node) && node.points <= 0) {
             const names = parentNamesFor(node);
             toast(names.length ? `需要先点亮前置：${names.slice(0, 2).join(' / ')}` : '需要先点亮前置天赋');
-            updateInspector();
             return;
         }
         if (delta < 0 && hasSelectedChild(node)) {
@@ -834,7 +873,7 @@
         node.selected = node.points > 0;
         state.profileId = '';
         if (pruneInvalidSelections()) toast('已清除失去前置条件的后续天赋');
-        updateInspector();
+        updateDetails(node);
         renderStage();
         updateCounters();
         scheduleEncode();
@@ -866,63 +905,49 @@
         if (els.apexPoints) els.apexPoints.textContent = apexMax ? `${totals.apex || 0}/${apexMax}` : '0/4';
     }
 
-    function updateInspector() {
-        if (!els.inspectorContent || !els.inspectorEmpty) return;
-        const node = state.nodes.get(state.selectedKey);
-        if (!node) {
-            els.inspectorEmpty.hidden = false;
-            els.inspectorContent.hidden = true;
-            return;
-        }
-        els.inspectorEmpty.hidden = true;
-        els.inspectorContent.hidden = false;
-        const icon = publishedImageUrl(node.icon_url);
-        if (icon) els.inspectorIcon.src = icon;
-        else els.inspectorIcon.removeAttribute('src');
-        els.inspectorName.textContent = node.display_name || '未命名天赋';
+    function showDetails(node) {
+        hideTooltip('', true);
+        setHoverKey('');
+        state.detailsKey = node.node_key;
+        updateDetails(node);
+        els.details.showModal();
+        els.details.querySelector('.talent-details-body').scrollTop = 0;
+    }
+
+    function updateDetails(node) {
+        if (state.detailsKey !== node.node_key) return;
+        const points = Number(node.points || 0);
+        const max = nodeMaxPoints(node);
         const selectable = canSelect(node);
+        const granted = node.purchased === false && points > 0;
         const parents = parentNamesFor(node);
-        const parentText = parents.length ? `<span class="talent-inspector-meta-text">前置：${escapeHtml(parents.slice(0, 2).join(' / '))}</span>` : '';
-        const blocker = treeRuleBlocker(node, 1);
-        const blockerText = blocker && Number(node.points || 0) <= 0 ? `<span class="talent-inspector-meta-text">${escapeHtml(blocker)}</span>` : '';
-        els.inspectorMeta.innerHTML = `<span class="talent-inspector-status talent-inspector-status--${nodeStatusKey(node, selectable)}">${escapeHtml(nodeStateLabel(node, selectable))}</span><span class="talent-inspector-meta-text">${escapeHtml(treeLabel(node.tree_type, node.point_pool))} · ${node.points || 0}/${nodeMaxPoints(node)} 点</span>${blockerText || parentText}`;
-        els.inspectorDesc.textContent = '技能说明请悬停天赋图标查看。';
-        renderOptions(node);
-    }
-
-    function nodeStatusKey(node, selectable) {
-        if (Number(node.points || 0) > 0) return 'selected';
-        if (selectable) return 'available';
-        return 'locked';
-    }
-
-    function renderOptions(node) {
-        if (!els.inspectorOptions) return;
-        const options = node.choice_options || [];
-        if (!options.length) {
-            els.inspectorOptions.innerHTML = '';
-            return;
+        const blocker = treeRuleBlocker(node, 1) || (parents.length && !selectable
+            ? `需要先点亮：${parents.join(' / ')}` : '');
+        els.detailsName.textContent = node.display_name || '未命名天赋';
+        els.detailsPoints.textContent = `${granted ? '赠送 · ' : ''}${points}/${max} 点`;
+        els.detailsRemove.disabled = !points || granted;
+        els.detailsAdd.disabled = points >= max || !selectable || granted || (node.is_choice_node && !points);
+        els.detailsExplanation.innerHTML = `
+            <div class="talent-details-meta">${escapeHtml(treeLabel(node.tree_type, node.point_pool))} · ${granted ? '赠送天赋' : nodeStateLabel(node, selectable)}</div>
+            ${blocker && !granted ? `<p class="talent-details-meta">${escapeHtml(blocker)}</p>` : ''}
+            ${node.is_choice_node && node.choice_options?.length ? '' : `<p class="talent-details-description">${escapeHtml(node.display_desc || '暂无描述')}</p>`}
+        `;
+        const focusedOption = document.activeElement?.dataset.detailsOption;
+        els.detailsOptions.innerHTML = (node.choice_options || []).map((option, index) => {
+            const name = option.display_name || '未命名选项';
+            const active = points > 0 && Number(node.choice_selection || 0) === index;
+            const action = active ? '已选' : (points ? '切换至' : '选择并加点：') + name;
+            const disabled = active || granted || option.is_unresolved || (!points && !selectable);
+            return `<section class="talent-details-option">
+                <h3>${talentIconMarkup(option)}${escapeHtml(name)}${node.is_choice_node ? '' : ` · ${Number(option.max_points || 1)}点`}</h3>
+                <p class="talent-details-description">${escapeHtml(option.display_desc || '暂无描述')}</p>
+                ${node.is_choice_node ? `<button type="button" class="talent-sim-btn talent-sim-btn--ghost" data-details-option="${index}" ${disabled ? 'disabled' : ''}>${escapeHtml(action)}</button>` : ''}
+            </section>`;
+        }).join('');
+        if (focusedOption !== undefined) {
+            const option = els.detailsOptions.querySelector(`[data-details-option="${focusedOption}"]`);
+            (option?.disabled ? els.details.querySelector('.talent-details-body') : option)?.focus({preventScroll: true});
         }
-        if (node.is_apex_talent && !node.is_choice_node) {
-            els.inspectorOptions.innerHTML = `<div class="talent-inspector-apex-entries">
-                ${options.map(option => `
-                    <div class="talent-inspector-option is-apex-entry">
-                        ${talentIconMarkup(option)}
-                        <span><strong>${escapeHtml(option.display_name || '未命名阶段')} · ${Number(option.max_points || 1)}点</strong><span>${escapeHtml(option.display_desc || '').slice(0, 90)}</span></span>
-                    </div>
-                `).join('')}
-            </div>`;
-            return;
-        }
-        els.inspectorOptions.innerHTML = options.map((option, index) => `
-            <button type="button" class="talent-inspector-option ${Number(node.choice_selection || 0) === index ? 'is-active' : ''}" data-option-index="${index}" ${option.is_unresolved ? 'disabled aria-disabled="true"' : ''}>
-                ${talentIconMarkup(option)}
-                <span><strong>${escapeHtml(option.display_name)}</strong><span>${escapeHtml(option.display_desc).slice(0, 90)}</span></span>
-            </button>
-        `).join('');
-        els.inspectorOptions.querySelectorAll('[data-option-index]').forEach(btn => {
-            btn.addEventListener('click', () => chooseOption(node, Number(btn.dataset.optionIndex || 0)));
-        });
     }
 
     function chooseOption(node, index) {
@@ -949,7 +974,7 @@
             return;
         }
         node.selected = true;
-        updateInspector();
+        updateDetails(node);
         renderStage();
         updateCounters();
         scheduleEncode();
@@ -1109,11 +1134,34 @@
         }
         renderStage();
         updateCounters();
-        updateInspector();
         scheduleEncode();
     });
     els.copyUrlBtn.addEventListener('click', () => copyText(location.href));
     els.copyCodeBtn.addEventListener('click', () => copyText(state.buildCode));
+    els.jumpToTree.addEventListener('click', () => {
+        const workspace = els.stageContainer.closest('.talent-sim-workspace');
+        const header = document.querySelector('.portal-header');
+        const pinnedHeader = header && ['fixed', 'sticky'].includes(getComputedStyle(header).position);
+        workspace.style.scrollMarginTop = `${pinnedHeader ? header.getBoundingClientRect().height + 12 : 12}px`;
+        workspace.scrollIntoView({block: 'start'});
+    });
+    els.detailsAdd.addEventListener('click', () => selectNode(state.nodes.get(state.detailsKey), 1));
+    els.detailsRemove.addEventListener('click', () => selectNode(state.nodes.get(state.detailsKey), -1));
+    els.detailsOptions.addEventListener('click', event => {
+        const button = event.target.closest('[data-details-option]');
+        if (button) chooseOption(state.nodes.get(state.detailsKey), Number(button.dataset.detailsOption));
+    });
+    els.details.addEventListener('close', () => {
+        if (els.details.open || !state.detailsKey) return;
+        const nodeButton = els.stageContainer.querySelector(`[data-node-key="${cssEscape(state.detailsKey)}"]`);
+        nodeButton?.focus({preventScroll: true});
+        state.detailsKey = '';
+    });
+    coarsePointer.addEventListener('change', () => {
+        if (!state.payload) return;
+        renderHeroSwitcher();
+        renderStage();
+    });
     if (els.tooltipRoot) {
         els.tooltipRoot.addEventListener('mouseenter', () => clearTimeout(state.tooltipHideTimer));
         els.tooltipRoot.addEventListener('mouseleave', () => hideTooltip(state.tooltipNodeKey, true));

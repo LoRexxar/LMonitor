@@ -23,6 +23,7 @@ const context = {
     console,
     URL,
     URLSearchParams,
+    matchMedia: () => ({matches: false}),
     location: {search: ''},
     document: {
         querySelector: selector => selector === '.talent-sim-page' ? page : null,
@@ -110,8 +111,8 @@ assert.match(invalidateEncodeSource, /abort\(\)/, 'invalidating must cancel the 
 assert.match(invalidateEncodeSource, /copyCodeBtn\.disabled = true/, 'invalidating must disable copying stale build strings');
 
 const loadTreeSource = rawSource.slice(
-    rawSource.indexOf('    async function loadTree()'),
-    rawSource.indexOf('    function indexNodes()', rawSource.indexOf('    async function loadTree()')),
+    rawSource.indexOf('    async function loadTree('),
+    rawSource.indexOf('    function indexNodes()', rawSource.indexOf('    async function loadTree(')),
 );
 assert.match(loadTreeSource, /invalidateEncode\(\)/, 'loading another tree context must invalidate the previous encode request');
 assert.match(loadTreeSource, /state\.loadRequestSeq/, 'tree loads must carry their own request generation');

@@ -16,7 +16,7 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/talent_simulator.css' %}?v=20261012_search_compact">
+    <link rel="stylesheet" href="{% static 'portal/css/talent_simulator.css' %}?v=20261205_ptr_touch">
     {% endif %}
 </head>
 <body class="{% if mini_mode %}talent-mini-body{% else %}portal-bg font-sans{% endif %}">
@@ -44,6 +44,7 @@
                 <p>基于站内已有 DB2 天赋树、中文描述和 Blizzard 导入字符串编码逻辑。职业树独立使用34点；专精普通天赋与顶峰天赋共享34点预算，专精树前7层投入20点、满足最后3层条件后即可点顶峰天赋。</p>
             </div>
             <div class="talent-sim-actions">
+                <button type="button" id="talent-jump-to-tree" class="talent-sim-btn talent-sim-btn--primary" hidden>查看天赋树</button>
                 <button type="button" id="talent-reset-btn" class="talent-sim-btn talent-sim-btn--ghost">清空当前选择</button>
                 <button type="button" id="talent-copy-url-btn" class="talent-sim-btn talent-sim-btn--ghost">复制分享链接</button>
             </div>
@@ -102,6 +103,7 @@
                     <button type="button" id="talent-search-clear" class="talent-sim-btn talent-sim-btn--ghost" disabled>清空搜索</button>
                 </div>
                 <div id="talent-search-status" class="talent-search-status" role="status" aria-live="polite" aria-atomic="true">搜索当前天赋树的名称和描述（含备选天赋）</div>
+                <div class="talent-touch-hint">在树内横滑或竖滑浏览，轻点天赋查看说明与加减点。</div>
             </div>
             <div id="talent-stage-container" class="talent-stage-scroll portal-card">
                 <div id="talent-loading" class="talent-loading">正在加载天赋树...</div>
@@ -109,12 +111,28 @@
         </section>
     </main>
 
+    <dialog id="talent-details" class="talent-details" aria-labelledby="talent-details-name">
+        <div class="talent-details-head">
+            <h2 id="talent-details-name"></h2>
+            <form method="dialog"><button class="talent-sim-btn talent-sim-btn--ghost" autofocus>关闭</button></form>
+        </div>
+        <div class="talent-details-body" tabindex="0" role="region" aria-label="天赋说明">
+            <div id="talent-details-explanation"></div>
+            <div id="talent-details-options" class="talent-details-options"></div>
+        </div>
+        <div class="talent-details-actions">
+            <output id="talent-details-points"></output>
+            <button type="button" id="talent-details-remove" class="talent-sim-btn talent-sim-btn--ghost">减点</button>
+            <button type="button" id="talent-details-add" class="talent-sim-btn talent-sim-btn--primary">加点</button>
+        </div>
+    </dialog>
+
     <div id="talent-tooltip-root" class="talent-floating-tooltip" hidden></div>
     <div id="talent-toast-root" class="talent-toast-root"></div>
     {% endif %}
     <script src="{% static 'portal/js/talent_tree_thumbnail.js' %}?v=20260817_thumbnail_compact"></script>
     {% if not mini_mode %}
-    <script src="{% static 'portal/js/talent_simulator.js' %}?v=20261205_ptr_visibility"></script>
+    <script src="{% static 'portal/js/talent_simulator.js' %}?v=20261205_ptr_touch"></script>
     {% endif %}
 </body>
 </html>

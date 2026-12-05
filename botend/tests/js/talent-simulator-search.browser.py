@@ -58,31 +58,69 @@ def simulator_payload(spec="Blood", hero="", empty=False):
     )
 
 
+def simulator_html():
+    import django
+    from django.conf import settings
+
+    if not settings.configured:
+        settings.configure(STATIC_URL="/static/")
+        django.setup()
+    engine = Engine(
+        dirs=[str(ROOT / "templates")],
+        libraries={"static": "django.templatetags.static"},
+        loaders=[("django.template.loaders.locmem.Loader", {
+            "portal/_header.html": "", "shared/_site_images.html": "",
+        }), "django.template.loaders.filesystem.Loader"],
+    )
+    return engine.get_template("portal/talent_simulator.html").render(Context(dict(
+        mini_mode=False, class_name="DeathKnight", spec_name="Blood",
+        default_talent_version={"key": "retail"},
+        talent_versions=[dict(key="retail"), dict(key="ptr")],
+        specs_payload=[dict(class_name="DeathKnight", class_cn="测试职业", specs=[
+            dict(spec_name="Blood", spec_cn="鲜血"),
+            dict(spec_name="Frost", spec_cn="冰霜"),
+        ])],
+    )))
+
+
+def touch_payload(spec, hero):
+    payload = simulator_payload(spec, hero)
+    model = payload["render_model"]
+    model["layout"].update(width=1080, height=1050)
+    tree = model["trees"][0]
+    tree["panel"].update(width=450, height=1000)
+    if spec != "Blood":
+        return payload
+    available, locked, choice, granted, *hero_nodes = tree["nodes"]
+    available.update(x=145, y=155, display_desc="每次攻击吸收伤害。[10%]\n" * 140)
+    locked.update(x=190, y=155)
+    choice.update(x=785, y=700, points=0, selected=False, tree_type="spec", node_key="spec:3")
+    granted.update(x=250, y=155, points=1, selected=True, purchased=False, display_name="默认赠送")
+    tree["nodes"] = [available, locked, granted]
+    model["trees"].append(dict(tree_type="spec", title="专精天赋", nodes=[choice], paths=[],
+                               panel=dict(x=700, y=0, width=360, height=1000)))
+    if hero_nodes:
+        hero_nodes[0].update(x=530, y=180)
+        model["trees"].append(dict(tree_type="hero", title="英雄天赋", nodes=hero_nodes, paths=[],
+                                   panel=dict(x=465, y=0, width=220, height=1000)))
+    return payload
+
+
+def swipe(page, cdp, x, y, dx, dy):
+    def dispatch(event_type, points):
+        cdp.send("Input.dispatchTouchEvent", {"type": event_type, "touchPoints": points})
+
+    dispatch("touchStart", [{"x": x, "y": y}])
+    for step in range(1, 11):
+        page.wait_for_timeout(28)
+        dispatch("touchMove", [{"x": x + dx * step / 10, "y": y + dy * step / 10}])
+    page.wait_for_timeout(100)
+    dispatch("touchEnd", [])
+
+
 class TalentSimulatorSearchBrowserTest(unittest.TestCase):
     def test_search_highlights_without_editing_build_and_survives_redraws(self):
-        import django
-        from django.conf import settings
-
-        if not settings.configured:
-            settings.configure(STATIC_URL="/static/")
-            django.setup()
-        engine = Engine(
-            dirs=[str(ROOT / "templates")],
-            libraries={"static": "django.templatetags.static"},
-            loaders=[("django.template.loaders.locmem.Loader", {
-                "portal/_header.html": "", "shared/_site_images.html": "",
-            }),
-                     "django.template.loaders.filesystem.Loader"],
-        )
-        html = engine.get_template("portal/talent_simulator.html").render(Context(dict(
-            mini_mode=False, class_name="DeathKnight", spec_name="Blood",
-            default_talent_version={"key": "retail"},
-            talent_versions=[dict(key="retail"), dict(key="ptr")],
-            specs_payload=[dict(class_name="DeathKnight", class_cn="测试职业", specs=[
-                dict(spec_name="Blood", spec_cn="鲜血"),
-                dict(spec_name="Frost", spec_cn="冰霜"),
-            ])],
-        )))
+        html = simulator_html()
         requests = []
         fail_next = False
         ptr_has_tree = False
@@ -240,6 +278,9 @@ class TalentSimulatorSearchBrowserTest(unittest.TestCase):
             options = page.locator(".talent-floating-tooltip-option")
             expect(options.nth(0).locator("img")).to_have_attribute("src", "https://oss.wowdaily.cn/choice.jpg")
             expect(options.nth(1).locator("img")).to_have_count(0)
+            ordinary = page.locator('[data-node-key="class:1"]')
+            ordinary.click(button="right")
+            expect(ordinary).to_have_attribute("aria-pressed", "false")
 
             page.set_viewport_size({"width": 375, "height": 812})
             expect(search).to_be_visible()
@@ -250,6 +291,160 @@ class TalentSimulatorSearchBrowserTest(unittest.TestCase):
                 self.assertLessEqual(box["x"] + box["width"], 375)
             self.assertEqual(errors, [])
 
+    def test_ptr_portrait_touch_pans_and_prioritizes_inspection_over_editing(self):
+        html = simulator_html()
+        encoded = []
+        with sync_playwright() as pw, pw.chromium.launch() as browser:
+            context = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+            page = context.new_page()
+            cdp = context.new_cdp_session(page)
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+
+            def route_request(route):
+                url = urlparse(route.request.url)
+                if url.path == "/portal/api/talents/simulator/":
+                    params = parse_qs(url.query)
+                    route.fulfill(json=touch_payload(params.get("spec", ["Blood"])[0], params.get("hero", [""])[0]))
+                elif url.path == "/portal/api/talents/simulator/encode/":
+                    encoded.append(route.request.post_data_json)
+                    route.fulfill(json={"success": True, "build_code": f"touch-edit-{len(encoded)}"})
+                elif url.path == "/portal/talents/":
+                    route.fulfill(content_type="text/html", body=html)
+                elif url.path in ("/static/portal/js/talent_simulator.js", "/static/portal/css/talent_simulator.css"):
+                    route.fulfill(path=str(ROOT / url.path.lstrip("/")))
+                else:
+                    route.fulfill(body="")
+
+            page.route("**/*", route_request)
+            page.goto("https://talent.test/portal/talents/?version=ptr")
+            stage = page.locator("#talent-stage-container")
+            available = page.locator('[data-node-key="class:1"]')
+            details = page.get_by_role("dialog")
+            close = page.get_by_role("button", name="关闭", exact=True)
+            points = page.locator("#talent-details-points")
+            add = page.get_by_role("button", name="加点", exact=True)
+            remove = page.get_by_role("button", name="减点", exact=True)
+            code = page.locator("#talent-build-code-output")
+
+            def position():
+                return stage.evaluate("el => [el.scrollLeft, el.scrollTop, window.scrollY + document.body.scrollTop]")
+
+            def center(locator):
+                box = locator.bounding_box()
+                return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+            expect(available).to_be_visible()
+            swipe(page, cdp, 340, 590, 0, -230)
+            page.wait_for_function("window.scrollY > 0")
+            page.get_by_role("button", name="查看天赋树").tap()
+            expect(stage).to_be_in_viewport()
+            expect(page.locator(".talent-hero-choice-panel")).to_have_count(0)
+            expect(page.get_by_role("button", name="测试英雄一")).to_be_in_viewport()
+            self.assertEqual(available.bounding_box()["width"], 36)
+            self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
+
+            x, y = center(available)
+            swipe(page, cdp, x, y, -105, 0)
+            page.wait_for_function("document.querySelector('#talent-stage-container').scrollLeft > 50")
+            sx, sy = center(stage)
+            swipe(page, cdp, sx, sy + 110, 0, -170)
+            page.wait_for_function("document.querySelector('#talent-stage-container').scrollTop > 80")
+            expect(details).to_have_count(0)
+            expect(code).to_have_text("fixture-code")
+            self.assertEqual(encoded, [])
+            swipe(page, cdp, sx, sy - 80, 0, 180)
+            page.wait_for_function("document.querySelector('#talent-stage-container').scrollTop < 40")
+
+            available.tap()
+            expect(details).to_have_accessible_name("符文护盾")
+            expect(points).to_have_text("0/1 点")
+            expect(code).to_have_text("fixture-code")
+            body = details.get_by_role("region", name="天赋说明")
+            bx, by = center(body)
+            before = position()
+            swipe(page, cdp, bx, by, 0, -180)
+            page.wait_for_function("document.querySelector('.talent-details-body').scrollTop > 80")
+            expect(add).to_be_in_viewport()
+            expect(close).to_be_in_viewport()
+            add.tap()
+            expect(points).to_have_text("1/1 点")
+            expect(code).to_have_text("touch-edit-1")
+            remove.tap()
+            expect(points).to_have_text("0/1 点")
+            expect(code).to_have_text("touch-edit-2")
+            close.tap()
+            expect(details).to_have_count(0)
+            self.assertEqual(position(), before)
+
+            for key, title in (("class:2", "防御姿态"), ("class:4", "默认赠送")):
+                page.locator(f'[data-node-key="{key}"]').tap()
+                expect(details).to_have_accessible_name(title)
+                expect(add).to_be_disabled()
+                expect(remove).to_be_disabled()
+                if key == "class:4":
+                    expect(points).to_have_text("赠送 · 1/1 点")
+                else:
+                    expect(body).to_contain_text("符文护盾")
+                close.tap()
+
+            hero_selector = page.get_by_role("button", name="测试英雄一")
+            expect(hero_selector).to_be_in_viewport(ratio=1)
+            hx, hy = center(hero_selector)
+            self.assertTrue(hero_selector.evaluate(
+                "(el, [x, y]) => el.contains(document.elementFromPoint(x, y))", [hx, hy],
+            ))
+            before_hero = position()
+            page.touchscreen.tap(hx, hy)
+            hero = page.locator('[data-node-key="hero:6"]')
+            expect(hero).to_be_in_viewport(ratio=1)
+            self.assertGreater(position()[0], before_hero[0])
+            self.assertEqual(position()[2], before_hero[2])
+            sx, sy = center(stage)
+            hero.tap()
+            expect(details).to_have_accessible_name("英雄护盾")
+            close.tap()
+
+            swipe(page, cdp, sx + 110, sy, -240, 0)
+            for _ in range(2):
+                swipe(page, cdp, sx, sy + 160, 0, -230)
+            choice = page.locator('[data-node-key="spec:3"]')
+            expect(choice).to_be_in_viewport(ratio=1)
+            choice.tap()
+            expect(body).to_contain_text("无关效果")
+            expect(body).to_contain_text("触发 Arcane Burst")
+            expect(points).to_have_text("0/1 点")
+            expect(add).to_be_disabled()
+            self.assertEqual(len(encoded), 2)
+            page.get_by_role("button", name="选择并加点：备用护盾").tap()
+            expect(details).to_have_accessible_name("备用护盾")
+            expect(points).to_have_text("1/1 点")
+            expect(code).to_have_text("touch-edit-3")
+            page.get_by_role("button", name="切换至当前选项").tap()
+            expect(details).to_have_accessible_name("当前选项")
+            expect(points).to_have_text("1/1 点")
+            expect(code).to_have_text("touch-edit-4")
+            self.assertEqual(encoded[-2]["selected_nodes"][-1]["choice_selection"], 1)
+            self.assertEqual(encoded[-1]["selected_nodes"][-1]["choice_selection"], 0)
+
+            page.locator("#talent-spec-select").evaluate("el => { el.value = 'Frost'; el.dispatchEvent(new Event('change')); }")
+            expect(details).to_have_count(0)
+            frost = page.locator('[data-node-key="spec:5"]')
+            expect(frost).to_have_count(1)
+            frost.evaluate("""el => el.addEventListener('click', event => {
+                Object.defineProperty(event, 'pointerType', {value: 'mouse'});
+            }, {capture: true, once: true})""")
+            frost.tap()
+            expect(details).to_have_accessible_name("冰霜护盾")
+            expect(points).to_have_text("0/1 点")
+            close.tap()
+            frost.press("Enter")
+            expect(details).to_have_accessible_name("冰霜护盾")
+            close.tap()
+            frost.click()
+            expect(details).to_have_count(0)
+            expect(code).to_have_text("touch-edit-5")
+            self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":
