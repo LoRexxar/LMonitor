@@ -17,7 +17,8 @@ from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 from django.conf import settings
 from django.db import close_old_connections, transaction
-from django.db.models import Case, CharField, Value, When
+from django.db.models import BooleanField, Case, CharField, Func, Value, When
+from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Substr
 from django.db.models.signals import post_delete, post_save
 from django.http import HttpResponse, JsonResponse
@@ -25,14 +26,15 @@ from django.utils import timezone
 from django.utils.http import parse_etags
 
 from botend.models import WowArticle
+from botend.services.blizzard_official_article import official_news_id
+from botend.services.home_ptr_news import PTR_SECTION, select_ptr_rows
 from botend.services.home_news_version import home_news_version, is_home_ptr_12_2
 from botend.services.simc_benchmark_result_snapshot import _load, _lock, _write
 
 logger = logging.getLogger(__name__)
 SCHEMA = 1
 CHUNK_SIZE = 500
-PTR_LIMIT = 6
-PTR_LEGACY_SHARDS = 2
+
 NEWS_TIMEZONE = ZoneInfo('Asia/Shanghai')
 HOME_NEWS_SECTIONS = ('blueposts', 'exwind', 'wowhead', 'icy_veins', 'nga_preview')
 SOURCE_LABELS = {
@@ -95,6 +97,22 @@ def lightweight_rows():
             .order_by('-publish_time', '-id').iterator(chunk_size=1000))
 
 
+def _ptr_originals(rows):
+    # The original is stored on the first rich-content block, not on WowArticle.
+    # Project only its scalar URL, only for eligible candidates, on the publisher.
+    ids = [row['id'] for row in rows if row['source'] in ('blizzard_tracker', 'exwind')]
+    original = Case(When(Func('content_blocks', function='JSON_VALID', output_field=BooleanField()),
+                         then=KeyTextTransform('official_article_url', KeyTransform(0, 'content_blocks'))),
+                    default=Value(''), output_field=CharField())
+    result = {}
+    for start in range(0, len(ids), CHUNK_SIZE):
+        for pk, url in (WowArticle.objects.filter(pk__in=ids[start:start + CHUNK_SIZE])
+                        .values_list('pk', Substr(original, 1, 2001))):
+            if url and len(url) <= 2000 and (news_id := official_news_id(url)):
+                result[pk] = news_id
+    return result
+
+
 def _project(row):
     url = (row['url'] or '').strip()
     if url in ('-', '#'):
@@ -152,9 +170,12 @@ def _ptr_href(row):
     return ''
 
 
-def _ptr_card(row):
-    if row['publish_time'] and is_home_ptr_12_2(row):
-        return {**_public(row), 'home_news_version': 'test', 'href': _ptr_href(row)}
+def _ptr_eligible(row):
+    return row['source'] != 'nga' and row['publish_time'] and is_home_ptr_12_2(row)
+
+
+def _ptr_cards(rows):
+    return [{**_public(row), 'home_news_version': 'test', 'href': _ptr_href(row)} for row in rows]
 
 
 def _save_content(body):
@@ -210,7 +231,7 @@ def refresh_news_snapshot(*, poll=False):
             source_counts = Counter()
             # 旧首页容器仅供 NGA 热帖读取，保留其结构；新来源写入日期分片。
             home = {key: [] for key in ('blueposts', 'exwind', 'wowhead', 'nga_preview', 'nga_hot', 'nga_fallback')}
-            home['ptr_12_2'] = []
+            ptr_candidates = []
             def save_chunk():
                 counts = dict(Counter(row['source'] for row in chunk))
                 shards.append({'month': month, 'file': _save_content({'schema': SCHEMA, 'items': chunk}),
@@ -254,8 +275,8 @@ def refresh_news_snapshot(*, poll=False):
                 if not row['title']:
                     continue
                 # The central archive stream is already ordered by -publish_time, -id.
-                if len(home['ptr_12_2']) < PTR_LIMIT and (card := _ptr_card(row)):
-                    home['ptr_12_2'].append(card)
+                if _ptr_eligible(row):
+                    ptr_candidates.append(row)
                 source_counts[row['source']] += 1
                 row_month = timezone.localtime(raw['publish_time']).strftime('%Y-%m') if raw['publish_time'] else 'undated'
                 if chunk and row_month != month:
@@ -271,6 +292,7 @@ def refresh_news_snapshot(*, poll=False):
                 save_chunk()
             if home_chunk:
                 save_home_chunk()
+            home[PTR_SECTION] = _ptr_cards(select_ptr_rows(ptr_candidates, _ptr_originals(ptr_candidates)))
             body = {'schema': SCHEMA, 'shards': shards, 'sources': dict(source_counts),
                     'home': _save_content({'schema': SCHEMA, 'sections': home}), 'home_shards': home_shards}
             generation = _digest(body)
@@ -411,21 +433,11 @@ def read_home_ptr_news():
     index = _index()
     if index is None:
         return _pending_home_news()
-    rows = _content(index['home'])['sections'].get('ptr_12_2')
+    rows = _content(index['home'])['sections'].get(PTR_SECTION)
     if rows is None:
-        # Warm pre-panel generation: its archive is in the same stable order as
-        # the publisher. Stop at six; never present a truncated search as EMPTY.
-        rows = []
-        for shard in index['shards'][:PTR_LEGACY_SHARDS]:
-            for row in _content(shard['file'])['items']:
-                if card := _ptr_card(row):
-                    rows.append(card)
-                    if len(rows) == PTR_LIMIT:
-                        break
-            if len(rows) == PTR_LIMIT:
-                break
-        if len(rows) < PTR_LIMIT and len(index['shards']) > PTR_LEGACY_SHARDS:
-            return _pending_home_news()
+        # Neither legacy format retained original CMS identities. Only the publisher
+        # can resolve them; never serve guessed representatives or rebuild on GET.
+        return _pending_home_news()
     return {'status': 'success', 'data': rows, 'snapshot': _state(index)}
 
 

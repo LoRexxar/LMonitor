@@ -1,10 +1,18 @@
-.home-ptr {
+.portal-card.home-ptr {
+    --portal-accent-primary: #9f253f;
+    --portal-accent-primary-soft: #ffe0e5;
     margin-top: 1rem;
     padding: clamp(1rem, 2vw, 1.5rem);
     color: var(--portal-text);
-    background: linear-gradient(115deg, var(--portal-surface-accent), transparent 55%), var(--portal-surface-raised);
-    border: 1px solid var(--portal-border);
+    background: #fff1f2;
+    border: 1px solid #f3c2c9;
     border-radius: 1rem;
+}
+.portal-theme-dark .portal-card.home-ptr {
+    --portal-accent-primary: #ffb6c3;
+    --portal-accent-primary-soft: #542e39;
+    background: #36232a;
+    border-color: #75404d;
 }
 .home-ptr-header { display: flex; align-items: center; gap: .65rem; margin-bottom: 1rem; }
 .home-ptr h2 { margin: 0; font-size: 1.25rem; font-weight: 800; }

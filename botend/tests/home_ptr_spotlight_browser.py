@@ -45,6 +45,13 @@ class HomePtrSpotlightTests(unittest.TestCase):
             panel = page.locator('#portal-topbar + #home-ptr-spotlight:has(+ #section-news)')
             items = panel.get_by_role('listitem')
             expect(items).to_have_count(6)
+            panel_color = lambda: panel.evaluate('node => getComputedStyle(node).backgroundColor')
+            # Both themes distinguish the panel from neutral homepage cards.
+            page.locator('html').evaluate("el => el.classList.remove('portal-theme-dark')")
+            self.assertEqual(panel_color(), 'rgb(255, 241, 242)')
+            page.locator('html').evaluate("el => el.classList.add('portal-theme-dark')")
+            self.assertEqual(panel_color(), 'rgb(54, 35, 42)')
+            page.locator('html').evaluate("el => el.classList.remove('portal-theme-dark')")
             expect(items.first.get_by_role('link')).to_have_attribute('href', '/portal/article/1/')
             expect(items.first).to_contain_text('PTR <更新> 1')
             expect(items.first.locator('time')).to_contain_text('12-04 23:45')

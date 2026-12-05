@@ -159,6 +159,30 @@ class NewsSnapshotTests(TestCase):
             self.assertEqual(actual['data'], [self.public_row(row) for row in expected[offset:offset + meta['page_size']]])
             self.assertEqual(sum(row['count'] for row in actual['sources']), base.count())
 
+    def test_ptr_uses_stored_original_in_different_regional_posts_only_on_publish(self):
+        origin = 'https://worldofwarcraft.com/en-us/news/24316984'
+        cn = WowArticle.objects.create(source='blizzard_cn', title='[PTR] 12.2 国服公告',
+            url='https://wow.blizzard.cn/news/24316984/index.html', publish_time=self.now)
+        for i, region in enumerate(('us', 'eu')):
+            WowArticle.objects.create(source='blizzard_tracker', title=f'Patch 12.2 PTR announcement {region}',
+                url=f'https://{region}.forums.blizzard.com/en/wow/t/announcement/{20 + i}/1',
+                content_blocks=json.dumps([{'type': 'html', 'html': 'article body' * 5000,
+                                            'official_article_url': origin}]),
+                publish_time=self.now - timedelta(days=i + 1))
+        distinct = WowArticle.objects.create(source='exwind', title='[PTR] 12.2 未知来源',
+            url='https://exwind.net/zhCN/post/patch/88/', content_blocks='malformed legacy text',
+            publish_time=self.now - timedelta(seconds=1))
+        mirror = WowArticle.objects.create(source='exwind', title='[PTR] 12.2 转发',
+            url='https://worldofwarcraft.blizzard.com/en-gb/news/24316984/announcement',
+            publish_time=self.now + timedelta(seconds=1))
+        ns.refresh_news_snapshot()
+        with self.assertNumQueries(0):
+            rows = ns.read_home_ptr_news()['data']
+            self.assertEqual([row['id'] for row in rows], [cn.pk, distinct.pk])
+            self.assertIn(mirror.pk, [r['id'] for r in ns.read_home_news('exwind')['data']])
+            self.assertEqual(ns.read_news_page({'q': 'announcement'})['meta']['total'], 2)
+        self.assertTrue(all(not any(key.startswith('_') for key in row) for row in rows))
+
     def test_publisher_reads_limited_fields_and_no_body_is_published(self):
         with CaptureQueriesContext(connection) as queries:
             ns.refresh_news_snapshot()

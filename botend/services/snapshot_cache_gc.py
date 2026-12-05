@@ -14,13 +14,15 @@ import stat
 import time
 
 from django.conf import settings
+from botend.services.home_ptr_news import PTR_SECTION
 from botend.services.simc_benchmark_result_snapshot import _lock, _write
 
 HISTORY = 'gc-history.manifest'
 BLOCKED = 'gc-blocked.manifest'
 GRACE_SECONDS = 48 * 3600
 NEWS_SECTIONS = ('blueposts', 'exwind', 'wowhead', 'nga_preview', 'nga_hot', 'nga_fallback')
-NEWS_SECTION_SETS = (set(NEWS_SECTIONS), {*NEWS_SECTIONS, 'ptr_12_2'})
+
+NEWS_SECTION_SETS = (set(NEWS_SECTIONS), {*NEWS_SECTIONS, 'ptr_12_2'}, {*NEWS_SECTIONS, PTR_SECTION})
 ROOTS = {'news': ('NEWS_SNAPSHOT_ROOT', 'var/news'),
          'rio': ('RIO_RANKINGS_SNAPSHOT_ROOT', 'var/rio-rankings'),
          'journal': ('JOURNAL_SNAPSHOT_ROOT', 'var/journal')}
