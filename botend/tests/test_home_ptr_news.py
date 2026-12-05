@@ -50,13 +50,27 @@ class HomePtrNewsTests(SimpleTestCase):
         index['generation'] = ns._digest({k: v for k, v in index.items() if k not in ('generation', 'generated_at')})
         ns._write(self.root / 'index.json', index)
 
+    def test_feedback_titles_excluded_before_lists_counts_and_ptr_limit(self):
+        rows = [self.row(i, f'[PTR] 12.2 update {i}', author='feedback team') for i in range(1, 7)]
+        rows.extend([self.row(7, 'Patch 12.2 PTR: Raid FeEdBaCk thread', title_cn='团本测试'),
+                     self.row(8, 'Patch 12.2 PTR: notes', title_cn='玩家FEEDBACK汇总')])
+        self.publish(rows)
+        expected = [6, 5, 4, 3, 2, 1]
+        date_str = self.published.date().isoformat()
+        with patch.object(ns.timezone, 'now', return_value=self.published):
+            home = ns.read_home_news('exwind', {'start_date': date_str, 'end_date': date_str})
+        archive = ns.read_news_page({'source': 'exwind'})
+        for result in (self.get()[1], home, archive):
+            self.assertEqual([row['id'] for row in result['data']], expected)
+        self.assertEqual(archive['meta']['total'], len(expected))
+
     def test_latest_six_from_published_candidates(self):
         board = dict(blizzard_topic__category__game_version='test', blizzard_topic__category__external_id=353,
                      blizzard_topic__category__name='Midnight: Eclipse PTR', category='bluepost')
         rows = [self.row(100, 'Patch 12.2 PTR', publish_time=self.published - timedelta(days=30)),
                 self.row(2, '[PTR] 12.2 套装', url='javascript:alert(1)'),
                 self.row(3, '至暗之夜：临界蚀刻团队副本测试时间表', 'exwind'),
-                self.row(4, 'Feedback: The Gearhold (Heroic)', 'blizzard_tracker', **board),
+                self.row(4, 'Testing: The Gearhold (Heroic)', 'blizzard_tracker', **board),
                 self.row(5, 'Midnight: Eclipse PTR Development Notes', 'wowhead'),
                 self.row(6, '[正式服] Patch 12.2.0 PTR', 'icy_veins'),
                 self.row(7, 'Armor sets', 'nga', title_cn='【PTR】12.2职业套装'),
@@ -65,13 +79,13 @@ class HomePtrNewsTests(SimpleTestCase):
                 self.row(9, '[PTR] 12.2 Classic beta'), self.row(10, '[PTR] 12.2 Forever Beta'),
                 self.row(11, '[PTR] generic changes'), self.row(12, 'Patch 12.2 live notes'),
                 self.row(13, '[PTR] 12.2.5 changes'), self.row(14, '[PTR] 12.20 changes'),
-                self.row(15, 'Generic feedback', 'blizzard_tracker',
+                self.row(15, 'Generic discussion', 'blizzard_tracker',
                          **{**board, 'blizzard_topic__category__external_id': 23,
                             'blizzard_topic__category__name': 'In Development'}),
                 self.row(16, 'Patch 12.2 PTR comparison with 11.2'),
                 self.row(17, 'Patch 12.2 PTR', title_cn='12.1.7测试服'),
                 self.row(18, 'PTR buffed by 12.2%'), self.row(20, '[Beta] 12.2 changes'),
-                self.row(19, '12.2 PTR feedback', 'blizzard_tracker',
+                self.row(19, '12.2 PTR discussion', 'blizzard_tracker',
                          **{**board, 'blizzard_topic__category__name': 'Classic PTR'})]
         self.publish(rows)
         with patch.object(ns, '_content', wraps=ns._content) as reads:
@@ -194,7 +208,7 @@ class HomePtrNewsTests(SimpleTestCase):
 
     def test_published_result_can_come_from_beyond_the_legacy_read_budget(self):
         with patch.object(ns, 'CHUNK_SIZE', 1):
-            self.publish([self.row(i, 'Generic PTR feedback') for i in range(4)] + [
+            self.publish([self.row(i, 'Generic PTR discussion') for i in range(4)] + [
                 self.row(10, '[PTR] 12.2 raid', publish_time=self.published - timedelta(days=40))])
         ns._write(self.root / 'failure.json', {'message': 'previous generation'})
         code, payload = self.get(days='1')
@@ -208,7 +222,7 @@ class HomePtrNewsTests(SimpleTestCase):
     def test_empty_pending_and_bounded_legacy_reads(self):
         self.assertEqual(self.get()[0], 202)
         with patch.object(ns, 'CHUNK_SIZE', 1):
-            self.publish([self.row(i, 'Generic PTR feedback') for i in range(20)])
+            self.publish([self.row(i, 'Generic PTR discussion') for i in range(20)])
         code, payload = self.get()
         self.assertEqual((code, payload['snapshot']['state'], payload['data']), (200, 'ready', []))
         self.old_home()

@@ -242,6 +242,9 @@ def refresh_news_snapshot(*, poll=False):
                                     'count': len(home_chunk),
                                     'sources': dict(Counter(row['source'] for row in home_chunk))})
             for raw in lightweight_rows():
+                # Exclude feedback threads from all news lists, not from the article store.
+                if any('feedback' in (raw[key] or '').casefold() for key in ('title', 'title_cn')):
+                    continue
                 row = _project(raw)
                 flags = {
                     'blueposts': row['category'] == 'bluepost',
