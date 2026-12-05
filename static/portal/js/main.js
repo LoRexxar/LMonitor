@@ -315,13 +315,13 @@ function getSearchQuery() {
   return String(PORTAL_STATE.query || "").trim().toLowerCase();
 }
 
-function matchItem(item, q) {
+function matchItem(item, q, versionLabel = item?.source === "blizzard_tracker" ? item.game_version_label : "") {
   if (!q) return true;
   const parts = [
     item?.title,
     item?.title_cn,
     item?.source,
-    item?.source === 'blizzard_tracker' ? item?.game_version_label : '',
+    versionLabel,
     item?.source === 'blizzard_tracker' ? item?.forum_category?.name : '',
     item?.author,
     item?.tag,
@@ -598,6 +598,10 @@ const SECTION_MAP = {
   peak_spec_rankings: { url: "/portal/api/peak/spec-rankings/", listId: "peak-spec-rankings" },
 };
 
+const HOME_NEWS_VERSIONS = {test: "测试服", retail: "正式服", forever: "无限服", other: "其他"};
+const HOME_NEWS_VERSION_KEYS = Object.keys(HOME_NEWS_VERSIONS);
+const HOME_NEWS_VERSION_PREF = "wowdaily:home-news:versions:v1";
+
 const PORTAL_STATE = {
   query: "",
   todaySourcesSettled: {},
@@ -614,7 +618,7 @@ const PORTAL_STATE = {
   sectionRequests: {},
   sectionFailures: {},
   mplusCutoffsMeta: { season: "", updated_at: "" },
-  homeNews: { preset: 3, range: null, status: {}, snapshots: {}, bound: false },
+  homeNews: { preset: 3, range: null, versions: loadHomeNewsVersions(), status: {}, snapshots: {}, bound: false },
   searchBound: false,
   dailyReport: null,
   wowToday: null,
@@ -847,15 +851,21 @@ function renderWowTodayPanel() {
   });
 }
 
-function firstArrayItem(sectionKey) {
+function firstMatchingHomeNews(sectionKey) {
   const items = PORTAL_STATE.dataBySection[sectionKey];
-  return Array.isArray(items) && items.length ? items[0] : null;
+  const query = getSearchQuery();
+  if (PORTAL_STATE.homeNews.status[sectionKey] === "pending") return null;
+  return Array.isArray(items) ? items.find(item => matchesHomeNews(item, query)) : null;
 }
 
 function renderBluepostChannelBadge(item) {
   if (item?.source !== 'blizzard_tracker' || !item.game_version_label) return '';
-  const tooltip = item.forum_category?.name ? ` title="${escapeHtml(item.forum_category.name)}"` : '';
-  return `<span class="bluepost-channel-badge" data-game-version="${escapeHtml(item.game_version || '')}"${tooltip}>[${escapeHtml(item.game_version_label)}]</span>`;
+  return renderVersionBadge(item.game_version, item.game_version_label, item.forum_category?.name);
+}
+
+function renderVersionBadge(version, label, category) {
+  const tooltip = category ? ` title="${escapeHtml(category)}"` : '';
+  return `<span class="bluepost-channel-badge" data-game-version="${escapeHtml(version || '')}"${tooltip}>[${escapeHtml(label)}]</span>`;
 }
 
 function getItemTitle(it) {
@@ -873,7 +883,7 @@ function makeTodayChip(label, text, targetSectionId, mutedText, url, channelItem
   const safeText = escapeHtml(text || "");
   const safeTarget = escapeHtml(targetSectionId || "");
   const safeMuted = mutedText ? `<span class="portal-today-chip-muted">${escapeHtml(mutedText)}</span>` : "";
-  const channelBadge = renderBluepostChannelBadge(channelItem);
+  const channelBadge = channelItem ? renderHomeNewsBadge(channelItem) : "";
   const inner = `<span class="portal-today-chip-label">${safeLabel}</span><span class="portal-today-chip-text">${channelBadge}${channelBadge ? " " : ""}${safeText}</span>${safeMuted}`;
   if (url) return `<a class="portal-today-chip" href="${escapeHtml(sanitizeHref(url))}" title="${escapeHtml(`${label} · ${text}`)}">${inner}</a>`;
   return `<button type="button" class="portal-today-chip" data-today-target="${safeTarget}">${inner}</button>`;
@@ -985,7 +995,7 @@ function renderTodayStrip() {
     });
   }
 
-  const bluepost = firstArrayItem("blueposts");
+  const bluepost = firstMatchingHomeNews("blueposts");
   if (bluepost && getItemTitle(bluepost)) {
     candidates.push({
       label: "蓝帖速递",
@@ -998,11 +1008,12 @@ function renderTodayStrip() {
     });
   }
 
-  const news = firstArrayItem("exwind");
+  const news = firstMatchingHomeNews("exwind");
   if (news && getItemTitle(news)) {
     candidates.push({
       label: "新闻资讯",
       text: getItemTitle(news),
+      channelItem: news,
       target: "section-news",
       muted: news.source || news.published_at || "",
       priority: 35,
@@ -1010,11 +1021,12 @@ function renderTodayStrip() {
     });
   }
 
-  const wowheadNews = firstArrayItem("wowhead");
+  const wowheadNews = firstMatchingHomeNews("wowhead");
   if (wowheadNews && getItemTitle(wowheadNews)) {
     candidates.push({
       label: "Wowhead 新闻",
       text: getItemTitle(wowheadNews),
+      channelItem: wowheadNews,
       target: "section-news",
       muted: "Wowhead",
       priority: 40,
@@ -1074,6 +1086,30 @@ const HOME_NEWS_SOURCE_NAMES = {
   blizzard_tracker: "Blizzard Tracker", blizzard_cn: "魔兽世界中国",
   exwind: "Exwind", nga: "NGA", wowhead: "Wowhead", icy_veins: "Icy Veins",
 };
+
+function loadHomeNewsVersions() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(HOME_NEWS_VERSION_PREF));
+    if (Array.isArray(saved)) return HOME_NEWS_VERSION_KEYS.filter(key => saved.includes(key));
+  } catch (_) { /* 本地存储不可用时仍可筛选。 */ }
+  return HOME_NEWS_VERSION_KEYS;
+}
+
+function homeNewsVersion(item) {
+  return HOME_NEWS_VERSION_KEYS.includes(item.home_news_version) ? item.home_news_version : "other";
+}
+
+function matchesHomeNews(item, query) {
+  const version = homeNewsVersion(item);
+  return PORTAL_STATE.homeNews.versions.includes(version) && (matchItem(item, query, HOME_NEWS_VERSIONS[version])
+    || homeNewsSourceName(item).toLowerCase().includes(query));
+}
+
+function renderHomeNewsBadge(item) {
+  const version = homeNewsVersion(item);
+  return renderVersionBadge(version, HOME_NEWS_VERSIONS[version],
+    item.source === 'blizzard_tracker' ? item.forum_category?.name : '');
+}
 
 function homeNewsKeys() {
   return Object.keys(SECTION_MAP).filter((key) => SECTION_MAP[key].homeNews);
@@ -1147,23 +1183,40 @@ function homeNewsSourceName(item) {
 function renderHomeNews(key) {
   const list = document.getElementById(SECTION_MAP[key].listId);
   if (!list) return;
+  const news = PORTAL_STATE.homeNews;
   const setVisible = (visible) => {
     for (const id of [`news-source-${key}`, `news-jump-${key}`]) {
       const element = document.getElementById(id);
       if (element) element.hidden = !visible;
     }
+    const empty = document.getElementById("home-news-empty");
+    if (empty) {
+      let message = "";
+      if (!news.versions.length) message = "请至少选择一个新闻版本以查看资讯。";
+      else if (homeNewsKeys().every(k => news.status[k] === "ready" && document.getElementById(`news-source-${k}`)?.hidden)) {
+        message = getSearchQuery() || news.versions.length < HOME_NEWS_VERSION_KEYS.length
+          ? "未找到符合筛选条件的新闻，请调整版本、日期或搜索词。" : "所选日期暂无新闻。";
+      }
+      if (empty.textContent !== message) empty.textContent = message;
+    }
   };
-  setVisible(true);
-  const news = PORTAL_STATE.homeNews;
   const state = news.status[key] || "loading";
   const count = document.getElementById(`news-count-${key}`);
   list.setAttribute?.("aria-busy", String(state === "loading"));
+  if (!news.versions.length) {
+    list.innerHTML = "";
+    if (count) count.textContent = "0 条";
+    setVisible(false);
+    return;
+  }
   if (state === "loading") {
+    setVisible(true);
     if (count) count.textContent = "正在读取";
     list.innerHTML = '<p class="home-news-message">正在读取所选日期的新闻…</p>';
     return;
   }
   if (state === "error" || state === "pending") {
+    setVisible(true);
     if (count) count.textContent = state === "pending" ? "数据准备中" : "暂未读取";
     const message = state === "pending" ? "新闻数据正在准备，请稍后重试。" : "该来源暂时无法读取，请重试。";
     list.innerHTML = `<p class="home-news-message" role="status">${message}<button type="button" data-home-news-retry="${escapeHtml(key)}">重试</button></p>`;
@@ -1171,9 +1224,9 @@ function renderHomeNews(key) {
   }
   const allItems = PORTAL_STATE.dataBySection[key] || [];
   const query = getSearchQuery();
-  const items = allItems.filter((item) => matchItem(item, query) || (query && homeNewsSourceName(item).toLowerCase().includes(query)))
+  const items = allItems.filter(item => matchesHomeNews(item, query))
     .sort((a, b) => String(b.publish_time || "").localeCompare(String(a.publish_time || "")) || Number(b.id || 0) - Number(a.id || 0));
-  if (count) count.textContent = query ? `匹配 ${items.length} / ${allItems.length} 条` : `所选日期 · ${allItems.length} 条`;
+  if (count) count.textContent = query || news.versions.length < HOME_NEWS_VERSION_KEYS.length ? `匹配 ${items.length} / ${allItems.length} 条` : `所选日期 · ${allItems.length} 条`;
   const snapshot = news.snapshots[key];
   const notice = snapshot?.state === "stale"
     ? `<p class="home-news-notice" role="status">${escapeHtml(snapshot.message || "新闻更新暂未完成，正在展示上次数据。")}</p>` : "";
@@ -1182,6 +1235,7 @@ function renderHomeNews(key) {
     setVisible(false);
     return;
   }
+  setVisible(true);
   // 每个来源按发布时间连续排列，日期仅用于范围筛选，不拆成每日分组。
   const entries = items.map((item) => {
       const title = escapeHtml(item.title_cn || item.title || "未提供标题");
@@ -1193,7 +1247,7 @@ function renderHomeNews(key) {
         : `<span class="home-news-title">${title}</span>`;
       const author = item.author && item.author !== item.source && item.author !== homeNewsSourceName(item)
         ? `<span>${escapeHtml(item.author)}</span>` : "";
-      const versionBadge = renderBluepostChannelBadge(item);
+      const versionBadge = renderHomeNewsBadge(item);
       const published = String(item.publish_time || "");
       return `<li class="home-news-row">
         <div>${link}<div class="home-news-meta"><span class="home-news-origin">${escapeHtml(homeNewsSourceName(item))}</span>${versionBadge}${author}
@@ -1230,6 +1284,7 @@ async function reloadHomeNews() {
     PORTAL_STATE.homeNews.status[key] = "loading";
     renderHomeNews(key);
   }
+  renderTodayStrip();
   updateSearchMeta();
   await loadHomepageSections(keys);
 }
@@ -1240,6 +1295,18 @@ function bindHomeNewsControls() {
   const custom = document.getElementById("home-news-custom");
   const toggle = document.getElementById("home-news-custom-toggle");
   const error = document.getElementById("home-news-date-error");
+  const versions = controls.querySelectorAll('input[name="home-news-version"]');
+  versions.forEach(input => {
+    input.checked = PORTAL_STATE.homeNews.versions.includes(input.value);
+    input.addEventListener("change", () => {
+      const selected = Array.from(versions).filter(box => box.checked).map(box => box.value);
+      PORTAL_STATE.homeNews.versions = selected;
+      try { localStorage.setItem(HOME_NEWS_VERSION_PREF, JSON.stringify(selected)); } catch (_) { /* 仅保留本页状态。 */ }
+      homeNewsKeys().forEach(renderHomeNews);
+      renderTodayStrip();
+      updateSearchMeta();
+    });
+  });
   controls.querySelectorAll(".home-news-jumps a").forEach((link) => {
     link.addEventListener("click", (event) => {
       const section = document.getElementById(link.hash.slice(1));
@@ -1289,6 +1356,7 @@ function bindHomeNewsControls() {
   });
   PORTAL_STATE.homeNews.bound = true;
   renderHomeNewsControls();
+  if (!PORTAL_STATE.homeNews.versions.length) homeNewsKeys().forEach(renderHomeNews);
 }
 
 function classColor(slug) {
@@ -2329,7 +2397,7 @@ function updateSearchMeta() {
       : (Array.isArray(rawItems?.items) ? rawItems.items : []);
     total += Array.isArray(items) ? items.length : 0;
     shown += ep.homeNews
-      ? items.filter((item) => matchItem(item, q) || homeNewsSourceName(item).toLowerCase().includes(q)).length
+      ? (PORTAL_STATE.homeNews.status[key] === "ready" ? items.filter(item => matchesHomeNews(item, q)).length : 0)
       : filterItems(items, q).length;
   });
   meta.textContent = `过滤结果：${shown}/${total}`;
@@ -2368,6 +2436,7 @@ function bindSearch() {
           }
         }
       });
+      renderTodayStrip();
       updateSearchMeta();
     });
     PORTAL_STATE.searchBound = true;

@@ -24,6 +24,7 @@ from django.utils import timezone
 from django.utils.http import parse_etags
 
 from botend.models import WowArticle
+from botend.services.home_news_version import home_news_version
 from botend.services.simc_benchmark_result_snapshot import _load, _lock, _write
 
 logger = logging.getLogger(__name__)
@@ -397,8 +398,11 @@ def read_home_news(section, params=None):
                     rows.append(row)
         rows.sort(key=lambda row: (row['_published'], row['id']), reverse=True)
         meta = {'meta': {**date_range, 'total': len(rows)}}
-    return {'status': 'success', 'data': [_public(row, nga=nga) for row in rows],
-            **meta, 'snapshot': _state(index)}
+    # Only enrich dated homepage cards, never the shared cached rows or archive.
+    data = [_public(row, nga=True) for row in rows] if nga else [
+        {**_public(row), 'home_news_version': home_news_version(row)} for row in rows
+    ]
+    return {'status': 'success', 'data': data, **meta, 'snapshot': _state(index)}
 
 
 def news_response(request, section=None):

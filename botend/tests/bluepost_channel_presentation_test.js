@@ -23,19 +23,12 @@ const articleScript = replaceMarker(replaceMarker(articleInline,
 const renderers = {
   legacy: async item => {
     const {element, document} = dom();
-    const context = vm.createContext({document, console, URL, Date});
+    const context = vm.createContext({document, console, window: {}, location: {search: ""}, URLSearchParams, URL, Date});
     vm.runInContext(readSource('static/portal/js/main.js'), context);
     context.renderSimpleList('blueposts-list', [item]);
     return element('blueposts-list').innerHTML;
   },
-  home: async item => {
-    const {element, document} = dom();
-    const context = vm.createContext({document, console, URL, Date, item});
-    vm.runInContext(readSource('static/portal/js/main.js'), context);
-    vm.runInContext(`PORTAL_STATE.homeNews.status.blueposts = 'ready';
-      PORTAL_STATE.dataBySection.blueposts = [item]; renderHomeNews('blueposts');`, context);
-    return element('blueposts-list').innerHTML;
-  },
+  // Date-based homepage rows now use home_news_version (home_news_versions_browser.py).
   news: async item => {
     const {element, document} = dom();
     const context = vm.createContext({document, console, URL, URLSearchParams});
@@ -127,7 +120,7 @@ for (const [surface, render] of Object.entries(renderers)) {
 
 test('today strip and search use backend channel text without rewriting titles or inferring from names', () => {
   const {document} = dom();
-  const context = vm.createContext({document, console, URL, Date});
+  const context = vm.createContext({document, console, window: {}, location: {search: ""}, URLSearchParams, URL, Date});
   vm.runInContext(readSource('static/portal/js/main.js'), context);
   const item = article({game_version_label: '无限服', forum_category: {name: '真实板块'}});
   assert.equal(context.getItemTitle(item), '[无限服] ' + item.title);
@@ -141,9 +134,9 @@ test('today strip and search use backend channel text without rewriting titles o
 
 test('today strip has a separate color badge, keeps title text, and does not color unrelated sources', () => {
   const {document} = dom();
-  const context = vm.createContext({document, console, URL, Date});
+  const context = vm.createContext({document, console, window: {}, location: {search: ""}, URLSearchParams, URL, Date});
   vm.runInContext(readSource('static/portal/js/main.js'), context);
-  const item = article({game_version: 'forever', game_version_label: '无限服'});
+  const item = article({home_news_version: 'forever', game_version: 'forever', game_version_label: '无限服'});
   const html = context.makeTodayChip('蓝帖速递', item.title, 'section-news', '', '', item);
   assert.match(html, /class="bluepost-channel-badge" data-game-version="forever"/);
   assert.equal((html.match(/\[无限服\]/g) || []).length, 1);

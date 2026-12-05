@@ -57,10 +57,23 @@ class NewsSnapshotTests(TestCase):
         WowArticle.objects.create(title='过期新闻', source='icy_veins', category='news', publish_time=self.now - timedelta(days=40))
         ns.refresh_news_snapshot()
         self.assertIs(resolve('/portal/api/icy-veins/latest/').func.view_class, PortalIcyVeinsLatestAPIView)
-        with self.assertNumQueries(0):
+        # Warm the old-format immutable shard; reading the new field must not
+        # depend on republication, modify the shared cache, or query articles.
+        index = ns._index()
+        assert index is not None
+        month = self.now.astimezone(ns.NEWS_TIMEZONE).strftime('%Y-%m')
+        shard = next(shard for shard in index['home_shards']
+                     if shard['month'] == month and shard['sources'].get('icy_veins'))
+        cached = next(row for row in ns._content(shard['file'])['items'] if row['id'] == article.pk)
+        self.assertNotIn('home_news_version', cached)
+        with self.assertNumQueries(0), patch.object(ns, '_write') as write:
             latest = self.payload(self.response(PortalIcyVeinsLatestAPIView, {'days': '7'}))
             archive = ns.read_news_page({'source': 'icy_veins'})
+        write.assert_not_called()
+        self.assertNotIn('home_news_version', cached)
+        self.assertNotIn('home_news_version', archive['data'][0])
         self.assertEqual([row['id'] for row in latest['data']], [article.pk])
+        self.assertEqual(latest['data'][0]['home_news_version'], 'retail')
         self.assertEqual(latest['data'][0]['title_cn'], '[正式服]中文新闻标题')
         self.assertEqual(latest['data'][0]['category'], 'news')
         self.assertEqual(latest['data'][0]['source'], 'icy_veins')
@@ -103,7 +116,8 @@ class NewsSnapshotTests(TestCase):
                 Q(nga_board_id='310') | Q(nga_board_id='', category='nga', author='nga前瞻区'))),
         ]
         for view, params, query in examples:
-            expected = [self.public_row(row) for row in query.order_by('-publish_time', '-id')]
+            expected = [{**self.public_row(row), 'home_news_version': 'other'}
+                        for row in query.order_by('-publish_time', '-id')]
             for _ in range(2):
                 with self.assertNumQueries(0), patch.object(ns, '_write') as write:
                     response = self.response(view, params)

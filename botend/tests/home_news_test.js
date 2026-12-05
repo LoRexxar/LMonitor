@@ -63,7 +63,7 @@ function setup(localStorage) {
     element(`${key}-list`); element(`news-count-${key}`);
     element(`news-source-${key}`); element(`news-jump-${key}`);
   }
-  const context = vm.createContext({console, URL, Date, localStorage, document: {
+  const context = vm.createContext({console, window: {}, location: {search: ""}, URLSearchParams, URL, Date, localStorage, document: {
     addEventListener() {}, getElementById(id) { return elements.get(id) || null; },
   }});
   vm.runInContext(readSource('static/portal/js/main.js'), context);
@@ -207,6 +207,27 @@ test('同一天620条新闻全部渲染，长标题、来源与转义保留', as
   vm.runInContext('PORTAL_STATE.query = "完整细节"', context);
   context.renderHomeNews('wowhead');
   assert.equal((element('wowhead-list').innerHTML.match(/class="home-news-row"/g) || []).length, 619);
+});
+
+test('版本筛选保留准备中、错误与过期提示，不从论坛板块猜测版本', async () => {
+  const {context, element} = setup();
+  vm.runInContext('PORTAL_STATE.homeNews.versions = ["other"]', context);
+  const row = {id: 41, source: 'blizzard_tracker', title: 'PTR 更新', game_version_label: '正式服',
+    forum_category: {name: '"><img src=x>'}, home_news_version: 'unexpected'};
+  context.fetchJson = async () => ({data: [row], snapshot: {state: 'pending'}});
+  await context.loadSection('blueposts');
+  assert.match(element('blueposts-list').innerHTML, /新闻数据正在准备/);
+  assert.doesNotMatch(element('blueposts-list').innerHTML, /PTR/);
+  context.fetchJson = async () => { throw Error('模拟失败'); };
+  await context.loadSection('blueposts');
+  assert.match(element('blueposts-list').innerHTML, /data-home-news-retry="blueposts"/);
+  context.fetchJson = async () => ({data: [row], snapshot: {state: 'stale', message: '上次数据'}});
+  await context.loadSection('blueposts');
+  const html = element('blueposts-list').innerHTML;
+  assert.match(html, /上次数据/);
+  assert.match(html, /href="\/portal\/article\/41\/">PTR 更新</);
+  assert.match(html, /data-game-version="other" title="&quot;&gt;&lt;img src=x&gt;">\[其他\]/);
+  assert.doesNotMatch(html, /正式服|<img/);
 });
 
 test('切换日期立即清空旧新闻，迟到请求不覆盖新结果，失败可重试', async () => {
