@@ -324,6 +324,112 @@ class ArticleTranslationServiceTests(SimpleTestCase):
         self.assertIn("织法者之触", translated[0]["html"])
         self.assertEqual(translated[1]["text"], "瞄准射击")
 
+    def test_wowhead_html_comments_are_not_translated_or_made_visible(self):
+        # Excerpts from Wowhead article 53818. The values are outside the comments.
+        href = "https://www.wowhead.com/ptr-2/spell=1328249"
+        source_html = (
+            f'<p><a href="{href}">Splintering Shield</a>: A thick Azerite crust reduces damage taken by '
+            '<!--pts2:0:0:1328249-->99<!-- -->%</p>'
+            '<p><!--pts2:0:0:1328247-->264461<!-- --> Fire damage every 2 sec for 20 sec to all players.</p>'
+        )
+        sent = []
+
+        class EchoEngine(FakeEngine):
+            def send_message(self, prompt, *, max_tokens):
+                batch = json.loads(prompt.split("输入JSON：\n", 1)[1])
+                sent.extend(batch)
+                return json.dumps(batch, ensure_ascii=False)
+
+        svc = ArticleTranslationService(engine=EchoEngine(), sleep_func=lambda _: None)
+        block, = svc.translate_content_blocks(
+            [{"type": "html", "html": source_html}],
+            glossary=WowNewsGlossary.from_pairs([("Splintering Shield", "碎裂护盾")]),
+        )
+        soup = BeautifulSoup(block["html"], "html.parser")
+        self.assertEqual(block["original_html"], source_html)
+        self.assertFalse(any("pts2:" in text for text in sent), sent)
+        self.assertEqual(soup.a["href"], href)
+        self.assertEqual(soup.a.get_text(), "碎裂护盾")
+        self.assertTrue(soup.p.get_text().endswith("99%"))
+        self.assertEqual(soup.find_all("p")[1].get_text(" ", strip=True),
+                         "264461 Fire damage every 2 sec for 20 sec to all players.")
+        self.assertNotIn("pts2:", soup.get_text())
+
+    def test_wowhead_pts_clauses_keep_damage_range_and_timing_together(self):
+        first = 'Inflicts 158676 Fire damage to players within 100 yards every 3 sec.'
+        second = 'Inflicts 264461 Fire damage every 2 sec for 20 sec.'
+        first_cn = '造成158676点火焰伤害，目标为100码内的玩家，每3秒一次。'
+        second_cn = '造成264461点火焰伤害，每2秒一次，持续20秒。'
+        source = ('<p><a href="/spell=1328247">Explode</a> '
+                  'Inflicts <!--pts1:0:0:1328247-->158676<!-- --> Fire damage to players within 100 yards every 3 sec.</p>'
+                  '<p>Inflicts <!--pts2:0:0:1328247-->264461<!-- --> Fire damage every 2 sec for 20 sec.</p>')
+        # Test the actual outbound JSON, not just a helper's list of strings.
+        for range_reply, timer_reply in (
+            (first_cn, second_cn),
+            ('范围为158676100码，每3秒一次。', second_cn),
+            ('范围为158676码，造成100点火焰伤害，每3秒一次。', second_cn),
+            (first_cn, '造成264461点火焰伤害，持续20秒。'),
+            (first_cn, second_cn.replace('2秒', '2秒2秒')),
+            (first_cn, second_cn.replace('每2秒', '每2秒半')),
+            (first_cn, '每2秒造成264461点火焰伤害，持续20秒。'),
+            (first_cn, '造成264461点火焰伤害，持续2秒，每20秒一次。'),
+        ):
+            with self.subTest(range_reply=range_reply, timer_reply=timer_reply):
+                engine = FakeEngine([json.dumps(['爆炸', range_reply, timer_reply])])
+                svc = ArticleTranslationService(engine=engine, sleep_func=lambda _: None)
+                block, = svc.translate_content_blocks([{'type': 'html', 'html': source}], glossary=WowNewsGlossary.empty())
+                self.assertEqual(json.loads(engine.prompts[0][0].split('输入JSON：\n')[1]), ['Explode', first, second])
+                self.assertEqual(block['original_html'], source)
+                doc = BeautifulSoup(block['html'], 'html.parser')
+                self.assertEqual(doc.a['href'], '/spell=1328247')
+                self.assertEqual(doc.a.get_text(), '爆炸')
+                self.assertEqual(doc.p.get_text(), '爆炸 ' + (first_cn if range_reply == first_cn else first))
+                self.assertIn('<!--pts1:0:0:1328247-->158676<!-- -->', block['html'])
+                if timer_reply == second_cn:
+                    self.assertEqual(doc.find_all('p')[1].get_text(), second_cn)
+                else:
+                    self.assertTrue(block['html'].endswith(source[source.rindex('<p>'):]))
+
+    def test_wowhead_raw_comments_stay_hidden_through_writeback(self):
+        for marker in ('<!--pts2:0:0:1328249-->99<!-- -->%',
+                       '<!--[secret](https://example.com/hidden)-->'):
+            with self.subTest(marker=marker):
+                raw = '<div class="news-post-content">' + marker + '<p>Outside</p></div>'
+                blocks = extract_structured_article(raw, source='wowhead')
+                engine = FakeEngine([json.dumps(['外部'])])
+                svc = ArticleTranslationService(engine=engine, sleep_func=lambda _: None)
+                block, = svc.translate_content_blocks(blocks, glossary=WowNewsGlossary.empty())
+                self.assertEqual(json.loads(engine.prompts[0][0].split('输入JSON：\n')[1]), ['Outside'])
+                self.assertEqual(block['original_html'], marker + '<p>Outside</p>')
+                self.assertEqual(block['html'], marker + '<p>外部</p>')
+                self.assertEqual(normalize_wowhead_html_fragment(block['html']), block['html'])
+
+    def test_wowhead_ambiguous_sentences_are_not_partially_writable(self):
+        for sentence, wrong in (
+            ('<a href="/spell=1328247">Explode (every 2 sec for 20 sec)</a>: '
+             'Inflicts <!--pts2:0:0:1328247-->264461<!-- --> Fire damage.',
+             '爆炸（持续2秒，每20秒一次）'),
+            ('Inflicts <!--pts2:0:0:1328247-->264461<!-- --> Fire damage to '
+             '<a href="/players">marked players</a> every 2 sec for 20 sec.',
+             '持续2秒，每20秒一次。'),
+            ('Increases damage dealt by <!--pts2:0:0:1328249-->99<!-- -->% and damage taken by 10%.',
+             '受到的伤害提高99%，造成的伤害提高10%。'),
+        ):
+            with self.subTest(sentence=sentence):
+                sent = []
+
+                class WrongEngine(FakeEngine):
+                    def send_message(self, prompt, *, max_tokens):
+                        batch = json.loads(prompt.split('输入JSON：\n')[1])
+                        sent.extend(batch)
+                        return json.dumps(['外部' if text == 'Outside' else wrong for text in batch])
+
+                src = '<p>' + sentence + '</p><p>Outside</p>'
+                svc = ArticleTranslationService(engine=WrongEngine(), sleep_func=lambda _: None)
+                block, = svc.translate_content_blocks([{'type': 'html', 'html': src}], glossary=WowNewsGlossary.empty())
+                self.assertEqual(block['html'], '<p>' + sentence + '</p><p>外部</p>')
+                self.assertEqual(sent, ['Outside'])
+
     def test_translate_content_blocks_keeps_html_nodes_aligned_when_one_translation_fails(self):
         class MissingWorldcoreEngine(FakeEngine):
             def send_message(self, prompt, *, max_tokens):

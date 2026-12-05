@@ -2,6 +2,7 @@ import copy
 import html
 import json
 import re
+from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urljoin
 
@@ -252,8 +253,8 @@ def html_block_translate_texts(
         return new_block
     soup = BeautifulSoup(html_text, "html.parser")
     queue_index = 0
-    for node_index, text_node in enumerate(_translatable_html_text_nodes(soup)):
-        original = _clean_inline_text(str(text_node))
+    for node_index, (text_node, clause) in enumerate(_html_translation_units(soup)):
+        original = _clean_inline_text(clause.source if clause else str(text_node))
         if not original:
             continue
         if translated_by_node_index is not None:
@@ -263,7 +264,9 @@ def html_block_translate_texts(
             if not translated and queue_index < len(translated_queue):
                 translated = translated_queue[queue_index]
                 queue_index += 1
-        if translated:
+        if clause:
+            clause.apply(translated)
+        elif translated:
             _replace_with_safe_inline_translation(text_node, translated)
     new_block["html"] = str(soup)
     if block.get("html"):
@@ -295,20 +298,109 @@ def html_block_text_nodes(html_text: str) -> List[str]:
     return texts
 
 
-def _translatable_html_text_nodes(soup):
+_PTS_MARKER = re.compile(r'pts\d+:\d+:\d+:\d+')
+# Inline markup isn't a sentence boundary. Fence its enclosing prose block,
+# not just the siblings on one side of a link, emphasis tag or line break.
+_PROSE_BLOCKS = frozenset('address article aside blockquote dd div dt figcaption footer header '
+                         'h1 h2 h3 h4 h5 h6 li main p pre section td th'.split())
+
+
+@dataclass
+class _PtsClause:
+    nodes: list
+    source: str
+    chinese_tail: str
+
+    def apply(self, translated):
+        lead, _, amount, _, tail = self.nodes
+        # Compare the WHOLE meaning; do not infer equivalence from nearby digits.
+        if translated == f'造成{amount}{self.chinese_tail}':
+            lead.replace_with(str(lead)[:len(lead) - len(lead.lstrip())] + '造成')
+            tail.replace_with(self.chinese_tail + str(tail)[len(tail.rstrip()):])
+
+
+def _pts_clause(nodes):
+    from bs4 import Comment, NavigableString
+
+    # Support only a complete, literal Inflicts sentence with one marked amount.
+    if len(nodes) != 5 or any(a.next_sibling is not b for a, b in zip(nodes, nodes[1:])):
+        return None
+    lead, opener, amount, closer, tail = nodes
+    if not (all(type(n) is NavigableString for n in (lead, amount, tail))
+            and isinstance(opener, Comment) and _PTS_MARKER.fullmatch(opener)
+            and isinstance(closer, Comment) and not closer.strip() and re.fullmatch(r'[0-9]+', amount)
+            and re.fullmatch(r'\s*Inflicts\s+', lead)):
+        return None
+    for grammar, template in (
+        (r' Fire damage to players within ([0-9]+) yards every ([0-9]+) sec\.',
+         '点火焰伤害，目标为{}码内的玩家，每{}秒一次。'),
+        (r' Fire damage every ([0-9]+) sec for ([0-9]+) sec\.', '点火焰伤害，每{}秒一次，持续{}秒。'),
+    ):
+        match = re.fullmatch(grammar, tail.rstrip())
+        if match:
+            return _PtsClause(nodes, lead + amount + tail, template.format(*match.groups()))
+    return None
+
+
+def _wowhead_pts_units(strings, soup):
+    from bs4 import Comment
+
+    def owner(node):
+        return id(next((p for p in node.parents if p.name in _PROSE_BLOCKS), soup))
+
+    blocks = {owner(n): [] for n in strings if isinstance(n, Comment) and _PTS_MARKER.fullmatch(n)}
+    frozen, clauses = set(), {}
+    if not blocks:
+        return frozen, clauses
+    for node in strings:
+        group = blocks.get(owner(node))
+        if group is not None:
+            group.append(node)
+    for group in blocks.values():
+        frozen.update(map(id, group))
+        # A leading spell label is independent only before a description opener.
+        nodes = group[next(i for i, n in enumerate(group) if n.strip()):]
+        label = nodes[0]
+        if (label.parent.name == 'a' and len(label.parent.contents) == 1
+                and not any(char.isnumeric() for char in label)
+                and re.search(r'/spell=[0-9]+(?:[/#?]|$)', label.parent.get('href', ''))
+                and len(nodes) > 1 and re.match(r'\s*(?::|Inflicts\b)', str(nodes[1]))):
+            frozen.discard(id(label))
+            nodes = nodes[1:]
+        clause = _pts_clause(nodes)
+        if clause:
+            frozen.discard(id(nodes[0]))
+            clauses[id(nodes[0])] = clause
+    return frozen, clauses
+
+
+def _html_translation_units(soup):
+    from bs4 import Comment
+
     skip_parents = {"script", "style", "iframe", "form", "noscript", "svg", "path", "title", "code", "pre"}
-    for text_node in soup.find_all(string=True):
-        parent = getattr(text_node, "parent", None)
-        if not parent:
+    strings = soup.find_all(string=True)
+    frozen, clauses = _wowhead_pts_units(strings, soup)
+    for node in strings:
+        if isinstance(node, Comment) or id(node) in frozen:
             continue
-        if any(getattr(ancestor, "name", None) in skip_parents for ancestor in getattr(text_node, "parents", [])):
+        if not node.parent or any(p.name in skip_parents for p in node.parents):
             continue
-        text = _clean_inline_text(str(text_node))
-        if not text:
-            continue
-        if parent.name == "a" and len(text) < 3:
-            continue
-        yield text_node
+        clause = clauses.get(id(node))
+        text = _clean_inline_text(clause.source if clause else str(node))
+        if text and not (node.parent.name == 'a' and len(text) < 3):
+            yield node, clause
+
+
+def _translatable_html_text_nodes(soup):
+    for node, clause in _html_translation_units(soup):
+        if clause:
+            # Only the glossary/prompt reader needs a single DOM text node.
+            merged = soup.new_string(clause.source)
+            node.replace_with(merged)
+            for sibling in clause.nodes[1:]:
+                sibling.extract()
+            node = merged
+        yield node
 
 
 def _html_block(root, *, base_url: str) -> Dict[str, Any]:
@@ -322,7 +414,7 @@ def _html_block(root, *, base_url: str) -> Dict[str, Any]:
         _sanitize_html_tag(tag, base_url=base_url)
     _normalize_html_inline_markup(cloned, base_url=base_url)
 
-    html_text = _clean_html_fragment("".join(str(child) for child in cloned.children))
+    html_text = _clean_html_fragment(cloned.decode_contents())
     if not html_text:
         return {}
     return {"type": "html", "html": html_text}
@@ -702,6 +794,8 @@ def _restore_wowhead_markup_diff_marks(soup):
     """
     if not BeautifulSoup:
         return
+    from bs4 import Comment
+
     segments = []
     for script in soup.find_all("script"):
         text = script.string or script.get_text("", strip=False) or ""
@@ -728,6 +822,8 @@ def _restore_wowhead_markup_diff_marks(soup):
     for seg in segments:
         wanted = seg["plain"].replace(" ", "")
         for text_node in list(soup.find_all(string=True)):
+            if isinstance(text_node, Comment):
+                continue
             parent = getattr(text_node, "parent", None)
             if not parent or parent.name in {"script", "style", "del", "ins"}:
                 continue
@@ -861,9 +957,12 @@ def _normalize_html_inline_markup(root, *, base_url: str):
     """Normalize imported Markdown links and double-escaped entities in text nodes."""
     if not BeautifulSoup:
         return
+    from bs4 import Comment
     from botend.services.wowhead_bbcode_renderer import render_wowhead_bbcode
 
     for text_node in list(root.find_all(string=True)):
+        if isinstance(text_node, Comment):
+            continue
         parent = getattr(text_node, "parent", None)
         if not parent or parent.name in {"script", "style", "code", "pre"}:
             continue
@@ -903,7 +1002,7 @@ def normalize_wowhead_html_fragment(html_text: str) -> str:
         token.replace_with(*list(rendered.contents))
 
     _normalize_wowhead_inline_breaks(soup)
-    return _clean_html_fragment("".join(str(child) for child in soup.contents))
+    return _clean_html_fragment(soup.decode_contents())
 
 
 def _node_inline_text(node) -> str:
