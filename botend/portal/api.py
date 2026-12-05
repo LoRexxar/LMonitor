@@ -683,6 +683,11 @@ class PortalIcyVeinsLatestAPIView(View):
         return news_response(request, 'icy_veins')
 
 
+class PortalHomePtrNewsAPIView(View):
+    def get(self, request):
+        return news_response(request, 'ptr_12_2')
+
+
 class PortalNewsIndexAPIView(View):
     def get(self, request):
         return news_response(request)

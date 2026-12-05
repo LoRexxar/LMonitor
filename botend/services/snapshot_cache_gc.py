@@ -20,6 +20,7 @@ HISTORY = 'gc-history.manifest'
 BLOCKED = 'gc-blocked.manifest'
 GRACE_SECONDS = 48 * 3600
 NEWS_SECTIONS = ('blueposts', 'exwind', 'wowhead', 'nga_preview', 'nga_hot', 'nga_fallback')
+NEWS_SECTION_SETS = (set(NEWS_SECTIONS), {*NEWS_SECTIONS, 'ptr_12_2'})
 ROOTS = {'news': ('NEWS_SNAPSHOT_ROOT', 'var/news'),
          'rio': ('RIO_RANKINGS_SNAPSHOT_ROOT', 'var/rio-rankings'),
          'journal': ('JOURNAL_SNAPSHOT_ROOT', 'var/journal')}
@@ -126,7 +127,7 @@ class Reader:
             else:
                 require(set(body) == {'schema', 'sections'}
                         and isinstance(body.get('sections'), dict)
-                        and set(body['sections']) == set(NEWS_SECTIONS)
+                        and set(body['sections']) in NEWS_SECTION_SETS
                         and all(isinstance(rows, list) and all(isinstance(row, dict) for row in rows)
                                 for rows in body['sections'].values()), 'unknown news content shape')
         elif self.kind == 'rio':
@@ -203,7 +204,7 @@ class Reader:
             require(digest({k: index[k] for k in keys}) == index['generation'], 'news generation mismatch')
             require(isinstance(index['shards'], list) and isinstance(index['sources'], dict), 'invalid news index')
             sections = load(index['home']).get('sections')
-            require(isinstance(sections, dict) and set(sections) == set(NEWS_SECTIONS)
+            require(isinstance(sections, dict) and set(sections) in NEWS_SECTION_SETS
                     and all(isinstance(v, list) for v in sections.values()), 'invalid news home')
             totals = Counter()
             for shard in index['shards']:

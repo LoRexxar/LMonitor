@@ -1180,6 +1180,38 @@ function homeNewsSourceName(item) {
   return HOME_NEWS_SOURCE_NAMES[item.source] || item.source || "来源未标注";
 }
 
+async function loadHomePtrNews() {
+  const list = document.getElementById("home-ptr-news");
+  const status = document.getElementById("home-ptr-status");
+  if (!list || !status) return;
+  try {
+    const payload = await fetchJson("/portal/api/home/ptr-news/");
+    const state = payload?.snapshot?.state;
+    if (payload?.status !== "success" || state === "error" || !Array.isArray(payload.data)) {
+      throw new Error("测试服新闻暂时无法读取");
+    }
+    if (state === "pending") {
+      status.textContent = "测试服新闻正在准备中。";
+      return;
+    }
+    const rows = payload.data.slice(0, 6);
+    list.innerHTML = rows.map(item => {
+      const published = String(item.publish_time || "");
+      const title = escapeHtml(item.title_cn || item.title || "未提供标题");
+      // The PTR projection chooses the local reader or the source; an empty href is intentional.
+      const href = sanitizeHref(item.href);
+      const link = href ? `<a class="home-ptr-news-title" href="${escapeHtml(href)}">${title}</a>`
+        : `<span class="home-ptr-news-title">${title}</span>`;
+      const time = published ? `<time datetime="${escapeHtml(published.replace(" ", "T"))}+08:00">${escapeHtml(published.slice(0, 16))}</time>` : "";
+      return `<li>${link}<div class="home-ptr-meta">${time}<span>${escapeHtml(homeNewsSourceName(item))}</span></div></li>`;
+    }).join("");
+    status.textContent = state === "stale" ? (rows.length ? "更新延迟，以下为上次同步的新闻。" : "更新延迟，上次同步暂无测试服新闻。")
+      : rows.length ? "" : "暂无测试服新闻。";
+  } catch (_) {
+    status.textContent = "暂时无法读取测试服新闻，请稍后刷新。";
+  }
+}
+
 function renderHomeNews(key) {
   const list = document.getElementById(SECTION_MAP[key].listId);
   if (!list) return;
@@ -2558,6 +2590,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   bindLogoBackgroundRemoval();
   bindPortalGuideInteractions();
+  loadHomePtrNews();
   loadAll();
   initSectionDots();
 });

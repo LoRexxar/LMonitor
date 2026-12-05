@@ -11,6 +11,7 @@ import re
 import threading
 import time
 import uuid
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
@@ -24,12 +25,14 @@ from django.utils import timezone
 from django.utils.http import parse_etags
 
 from botend.models import WowArticle
-from botend.services.home_news_version import home_news_version
+from botend.services.home_news_version import home_news_version, is_home_ptr_12_2
 from botend.services.simc_benchmark_result_snapshot import _load, _lock, _write
 
 logger = logging.getLogger(__name__)
 SCHEMA = 1
 CHUNK_SIZE = 500
+PTR_LIMIT = 6
+PTR_LEGACY_SHARDS = 2
 NEWS_TIMEZONE = ZoneInfo('Asia/Shanghai')
 HOME_NEWS_SECTIONS = ('blueposts', 'exwind', 'wowhead', 'icy_veins', 'nga_preview')
 SOURCE_LABELS = {
@@ -130,6 +133,30 @@ def _public(row, *, nga=False):
     return result
 
 
+def _ptr_href(row):
+    # Mirror the dated homepage: local reader for blueposts/Wowhead/Icy Veins,
+    # otherwise the source. Never turn a non-HTTP scheme into a clickable URL.
+    if row['category'] == 'bluepost' or row['source'] in ('wowhead', 'icy_veins'):
+        return f"/portal/article/{int(row['id'])}/"
+    url = row['url']
+    if '\\' in url or any(ord(c) < 32 for c in url):
+        return ''
+    if url.startswith('/') and not url.startswith('//'):
+        return url
+    try:
+        parts = urlsplit(url)
+        if parts.scheme in ('http', 'https') and parts.hostname:
+            return url
+    except ValueError:
+        pass
+    return ''
+
+
+def _ptr_card(row):
+    if row['publish_time'] and is_home_ptr_12_2(row):
+        return {**_public(row), 'home_news_version': 'test', 'href': _ptr_href(row)}
+
+
 def _save_content(body):
     filename = _digest(body) + '.json'
     path = snapshot_root() / filename
@@ -183,6 +210,7 @@ def refresh_news_snapshot(*, poll=False):
             source_counts = Counter()
             # 旧首页容器仅供 NGA 热帖读取，保留其结构；新来源写入日期分片。
             home = {key: [] for key in ('blueposts', 'exwind', 'wowhead', 'nga_preview', 'nga_hot', 'nga_fallback')}
+            home['ptr_12_2'] = []
             def save_chunk():
                 counts = dict(Counter(row['source'] for row in chunk))
                 shards.append({'month': month, 'file': _save_content({'schema': SCHEMA, 'items': chunk}),
@@ -225,6 +253,9 @@ def refresh_news_snapshot(*, poll=False):
                 # 历史列表保留原先排除空标题的规则，首页仍允许来源自身的空标题条目。
                 if not row['title']:
                     continue
+                # The central archive stream is already ordered by -publish_time, -id.
+                if len(home['ptr_12_2']) < PTR_LIMIT and (card := _ptr_card(row)):
+                    home['ptr_12_2'].append(card)
                 source_counts[row['source']] += 1
                 row_month = timezone.localtime(raw['publish_time']).strftime('%Y-%m') if raw['publish_time'] else 'undated'
                 if chunk and row_month != month:
@@ -371,15 +402,43 @@ def read_news_page(params):
                      'has_next': page < pages, 'has_previous': page > 1}, 'snapshot': _state(index)}
 
 
+def _pending_home_news():
+    return {'status': 'success', 'data': [],
+            'snapshot': {'state': 'pending', 'message': '新闻数据正在准备，请稍后重试。'}}
+
+
+def read_home_ptr_news():
+    index = _index()
+    if index is None:
+        return _pending_home_news()
+    rows = _content(index['home'])['sections'].get('ptr_12_2')
+    if rows is None:
+        # Warm pre-panel generation: its archive is in the same stable order as
+        # the publisher. Stop at six; never present a truncated search as EMPTY.
+        rows = []
+        for shard in index['shards'][:PTR_LEGACY_SHARDS]:
+            for row in _content(shard['file'])['items']:
+                if card := _ptr_card(row):
+                    rows.append(card)
+                    if len(rows) == PTR_LIMIT:
+                        break
+            if len(rows) == PTR_LIMIT:
+                break
+        if len(rows) < PTR_LIMIT and len(index['shards']) > PTR_LEGACY_SHARDS:
+            return _pending_home_news()
+    return {'status': 'success', 'data': rows, 'snapshot': _state(index)}
+
+
 def read_home_news(section, params=None):
+    if section == 'ptr_12_2':
+        return read_home_ptr_news()
     params = params or {}
     nga = section == 'nga'
     if not nga:
         date_range, since, until = home_news_range(params)
     index = _index()
     if index is None or (not nga and 'home_shards' not in index):
-        return {'status': 'success', 'data': [],
-                'snapshot': {'state': 'pending', 'message': '新闻数据正在准备，请稍后重试。'}}
+        return _pending_home_news()
     if nga:
         sections = _content(index['home'])['sections']
         rows = sections['nga_hot'] or sections['nga_fallback']

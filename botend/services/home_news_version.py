@@ -22,6 +22,44 @@ _CLASSIC = re.compile(r'怀旧服|\b(?:classic|remix)\b', re.I | re.ASCII)
 _MIDNIGHT = re.compile(r'至暗之夜|\b(?:wow[: ]+|world of warcraft[: ]+)midnight\b|'
                        r'\bmidnight (?:season|patch|hotfixes)\b', re.I | re.ASCII)
 
+# Match the complete patch, not a prefix of 12.20 or the 12.2.5 PTR.
+_PATCH_NUMBER = re.compile(r'(?<![\d.])\d+(?:\.\d+)+(?!\d|\.\d)', re.ASCII)
+_PATCH_PREFIX = re.compile(r'(?:^|[\]】]|\b(?:patch|version|ptr|versus|vs\.?|compared to|comparison with|changes?\s+(?:in|for))|补丁|版本|测试服)\s*$', re.I | re.ASCII)
+_PATCH_SUFFIX = re.compile(r'\s*(?:ptr\b|patch\b|测试服|补丁|版本)', re.I | re.ASCII)
+_QUANTITY_UNIT = re.compile(r'\s*(?:[%％日秒码米倍点]|(?:seconds?|minutes?|hours?|yards?|ms|sec|s)\b)', re.I | re.ASCII)
+
+
+def _headline_patches(title):
+    for match in _PATCH_NUMBER.finditer(title):
+        tail = title[match.end():]
+        if not _QUANTITY_UNIT.match(tail) and (_PATCH_PREFIX.search(title[:match.start()]) or _PATCH_SUFFIX.match(tail)):
+            yield match[0]
+
+_ECLIPSE = re.compile(r'\bmidnight\s*:\s*eclipse\b|临界蚀刻', re.I | re.ASCII)
+_OTHER_PRODUCT = re.compile(r'\bforever\b|怀旧|魔兽世界：永恒|[\[【]无限[\]】]', re.I | re.ASCII)
+
+
+def is_home_ptr_12_2(row):
+    """A test realm is necessary but not sufficient evidence of this patch."""
+    if home_news_version(row) != 'test':
+        return False
+    if row.get('source') == 'wowhead' and _wowhead_news_branch(row.get('url') or '') == 'beta':
+        return False
+    text = '\n'.join((row.get('title') or '', row.get('title_cn') or ''))
+    category = row.get('forum_category') or {}
+    evidence = text + '\n' + (category.get('name') or '')
+    if _CLASSIC.search(evidence) or _FOREVER.search(evidence) or _OTHER_PRODUCT.search(evidence):
+        return False
+    if re.search(r'\b(?:alpha|beta)\b', evidence, re.I | re.ASCII):
+        return False
+    patches = [p for title in evidence.splitlines() for p in _headline_patches(title)]
+    if any(p not in ('12.2', '12.2.0') and not p.startswith('12.2.0.') for p in patches):
+        return False
+    # Discourse category 353 = In Development / Midnight: Eclipse PTR;
+    # the generic In Development parent does not establish a patch.
+    eclipse_board = (row.get('source') == 'blizzard_tracker' and row.get('game_version') == 'test'
+                     and category.get('id') == 353)
+    return eclipse_board or bool(patches or _ECLIPSE.search(text))
 
 
 def _prefix_versions(title):
@@ -35,7 +73,7 @@ def _prefix_versions(title):
     return versions
 
 
-def _wowhead_version(url):
+def _wowhead_news_branch(url):
     try:
         parsed = urlsplit(url)
     except ValueError:
@@ -44,9 +82,13 @@ def _wowhead_version(url):
         return None
     parts = parsed.path.strip('/').split('/')
     if len(parts) == 3 and parts[1] == 'news':
-        return {'forever': 'forever', 'ptr': 'test', 'ptr-2': 'test', 'beta': 'test',
-                'classic': 'other', 'mop-classic': 'other', 'tbc': 'other', 'cata': 'other'}.get(parts[0])
+        return parts[0]
     return None  # /news/ alone is not a retail category.
+
+
+def _wowhead_version(url):
+    return {'forever': 'forever', 'ptr': 'test', 'ptr-2': 'test', 'beta': 'test',
+            'classic': 'other', 'mop-classic': 'other', 'tbc': 'other', 'cata': 'other'}.get(_wowhead_news_branch(url) or '')
 
 
 def home_news_version(row):

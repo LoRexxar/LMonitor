@@ -1,0 +1,29 @@
+{% load static %}
+<section id="home-ptr-spotlight" class="portal-card home-ptr" aria-labelledby="home-ptr-title">
+    <header class="home-ptr-header">
+        <span class="home-ptr-badge" aria-hidden="true">PTR</span>
+        <h2 id="home-ptr-title">12.2 测试服</h2>
+    </header>
+    <div class="home-ptr-grid">
+        <div>
+            <h3>测试服新闻</h3>
+            <p id="home-ptr-status" role="status">正在读取测试服新闻…</p>
+            <ul id="home-ptr-news"></ul>
+        </div>
+        <nav class="home-ptr-tools" aria-labelledby="home-ptr-tools-title">
+            <h3 id="home-ptr-tools-title">测试服工具</h3>
+            <a href="{% url 'portal_adventure_journal' %}?tier=-122">
+                <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-globe"></use></svg>
+                <span><strong>冒险手册</strong><small>查看首领机制与副本掉落</small></span>
+            </a>
+            <a href="{% url 'portal_gear_builder' %}?branch=ptr">
+                <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-tools"></use></svg>
+                <span><strong>职业配装器</strong><small>搭配测试服装备，比较属性</small></span>
+            </a>
+            <a href="{% url 'portal_talent_simulator' %}?version=ptr">
+                <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-chart"></use></svg>
+                <span><strong>天赋模拟器</strong><small>编辑与导出测试服天赋</small></span>
+            </a>
+        </nav>
+    </div>
+</section>
