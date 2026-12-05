@@ -8,12 +8,12 @@ from django.db import transaction
 
 from botend.constants.wow import SPEC_IDENTITY_MAP
 from botend.models import WowTalentNodeMetadata, WowTalentVersion
-from botend.wow.talents.grants import DB2_GRANT_TABLES, derive_granted_entries
+from botend.wow.talents.grants import DB2_GRANT_TABLES, derive_granted_entries, derive_hidden_spec_nodes
 from botend.wow.talents.metadata import AUTHORITATIVE_TALENT_SOURCES
 
 
 class Command(BaseCommand):
-    help = '按同 build 的 TraitCond / SpecSetMember 同步职业树默认赠送天赋；默认只读预览'
+    help = '按同 build 的 TraitCond 同步职业树赠点与 PTR 专精可见性，默认只读预览'
 
     def add_arguments(self, parser):
         parser.add_argument('--version-key', required=True)
@@ -43,17 +43,22 @@ class Command(BaseCommand):
             if not tables[name]:
                 raise CommandError(f'DB2 表为空: {path}')
         rows = list(WowTalentNodeMetadata.objects.filter(
-            talent_version=version, tree_type='class',
+            talent_version=version, tree_type__in=('class', 'hero') if version.branch == 'ptr' else ('class',),
             source__in=AUTHORITATIVE_TALENT_SOURCES,
-        ).values('class_name', 'spec_name', 'talent_id', 'node_id'))
+        ).values('class_name', 'spec_name', 'tree_type', 'talent_id', 'node_id'))
         try:
-            specs = derive_granted_entries(tables, rows)
+            hidden = derive_hidden_spec_nodes(tables, rows) if version.branch == 'ptr' else None
+            class_rows = (row for row in rows if row['tree_type'] == 'class')
+            specs = derive_granted_entries(tables, class_rows, hidden_by_spec=hidden)
         except (KeyError, ValueError, TypeError) as exc:
-            raise CommandError(f'DB2 赠送关系不可用: {exc}') from exc
+            raise CommandError(f'DB2 职业树条件不可用: {exc}') from exc
         identities = {str(spec_id) for spec_id in SPEC_IDENTITY_MAP}
         if set(specs) != identities:
             raise CommandError(f'赠送专精覆盖不完整：缺失 {sorted(identities - set(specs))}，未知 {sorted(set(specs) - identities)}')
         snapshot = {'build': build, 'specs': specs}
+        if hidden is not None:
+            snapshot['hidden_spec_nodes'] = hidden
+            self.stdout.write(f'PTR 隐藏节点关系={sum(map(len, hidden.values()))}')
         total = sum(map(len, specs.values()))
         self.stdout.write(f'预检通过：build={build} 专精={len(specs)} Entry关系={total} 防战={specs.get("73")}')
         if not options['apply']:
@@ -63,6 +68,7 @@ class Command(BaseCommand):
             locked = WowTalentVersion.objects.select_for_update().get(pk=version.pk)
             if locked.current_build != build:
                 raise CommandError('版本 build 在预检期间发生变化，拒绝写入')
-            locked.granted_entries_json = snapshot
-            locked.save(update_fields=['granted_entries_json'])
-        self.stdout.write(self.style.SUCCESS('已写入版本行赠送快照；请独立回查 API/DB。'))
+            if locked.granted_entries_json != snapshot:
+                locked.granted_entries_json = snapshot
+                locked.save(update_fields=['granted_entries_json'])
+        self.stdout.write(self.style.SUCCESS('版本行职业树条件已同步，请回查 API。'))

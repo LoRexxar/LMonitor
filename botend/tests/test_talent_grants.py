@@ -39,6 +39,75 @@ class TalentStarterDisplayTests(SimpleTestCase):
 
 
 class TalentStarterSnapshotTests(TestCase):
+    def test_ptr_spec_switch_projects_visible_nodes_without_changing_decoder_order(self):
+        from botend.wow.talents.build_code import TalentBuildCodeDecoder
+        from botend.wow.talents.grants import derive_granted_entries, derive_hidden_spec_nodes
+
+        build = '12.2.0.71269'
+        version, _ = WowTalentVersion.objects.update_or_create(key='ptr', defaults={
+            'branch': 'ptr', 'current_build': build, 'status': 'active', 'is_active': True,
+        })
+        conditions = [(62117, 18039, 1, 22, 0, 0), (62117, 18040, 2, 22, 0, 1),
+                      (62119, 18045, 1, 23, 0, 0), (62119, 18036, 2, 23, 0, 1),
+                      (62121, 18041, 1, 21, 0, 0), (62121, 18032, 2, 21, 0, 1),
+                      (94939, 25888, 1, 171, 4, 0), (98931, 25886, 1, 174, 4, 0),
+                      (82241, 41978, 1, 17, 4, 0), (82241, 41980, 1, 15, 4, 0),
+                      (104084, 41977, 1, 18, 0, 0)]
+        tables = {
+            'TraitCond': [dict(ID=cid, CondType=kind, SpecSetID=s, Flags=flags, GrantedRanks=ranks)
+                          for _, cid, kind, s, flags, ranks in conditions] + [
+                              dict(ID=20224, CondType=2, SpecSetID=18, Flags=0, GrantedRanks=1)],
+            'SpecSetMember': [dict(SpecSet=s, ChrSpecializationID=spec) for s, spec in
+                              [(21, 62), (22, 64), (23, 63), (171, 1467), (174, 1473), (17, 104), (15, 102), (18, 105)]],
+            'TraitNodeXTraitCond': [dict(TraitNodeID=n, TraitCondID=cid) for n, cid, *_ in conditions],
+            'TraitNodeGroupXTraitCond': [dict(TraitNodeGroupID=8519, TraitCondID=20224)],
+            'TraitNodeGroupXTraitNode': [dict(TraitNodeGroupID=8519, TraitNodeID=n) for n in (82241, 104084)],
+            'TraitNodeXTraitNodeEntry': [],
+        }
+        rows = []
+        for cls, specs, kind, subtree, entries in (
+            ('Mage', ('Arcane', 'Fire', 'Frost'), 'class', 0, [(80176, 62117, 11426), (80178, 62119, 235313),
+                                                             (80180, 62121, 235450), (80181, 62122, 130)]),
+            ('Druid', ('Balance', 'Guardian', 'Restoration'), 'class', 0, [(103320, 82241, 2782), (128590, 104084, 392378)]),
+            ('Evoker', ('Devastation', 'Augmentation'), 'hero', 36, [(117536, 94939, 436335), (122279, 98931, 438587)]),
+        ):
+            tables['TraitNodeXTraitNodeEntry'].extend(dict(TraitNodeID=n, TraitNodeEntryID=e) for e, n, _ in entries)
+            for spec in specs:
+                for entry, node, spell in entries:
+                    row = dict(class_name=cls, spec_name=spec, tree_type=kind, talent_id=node, node_id=entry)
+                    rows.append(row)
+                    WowTalentNodeMetadata.objects.create(
+                        **row, talent_version=version, source='db2_backfill', spell_id=spell,
+                        row=1500 if entry != 80181 else 2100, column=3900, name=str(spell), db2_subtree_id=subtree,
+                    )
+        hidden = derive_hidden_spec_nodes(tables, rows)
+        grants = derive_granted_entries(tables, (row for row in rows if row['tree_type'] == 'class'), hidden_by_spec=hidden)
+        version.granted_entries_json = {'build': build, 'specs': grants, 'hidden_spec_nodes': hidden}
+        version.save(update_fields=['granted_entries_json'])
+
+        api = '/portal/api/talents/simulator/'
+        for cls, spec, hero, expected, grant in (
+            ('Mage', 'Frost', 0, {80176, 80181}, 80176), ('Mage', 'Fire', 0, {80178, 80181}, 80178),
+            ('Mage', 'Arcane', 0, {80180, 80181}, 80180), ('Druid', 'Balance', 0, {103320}, None),
+            ('Druid', 'Guardian', 0, {103320}, None), ('Druid', 'Restoration', 0, {128590}, 128590),
+            ('Evoker', 'Augmentation', 36, {122279}, 122279), ('Evoker', 'Devastation', 36, {117536}, 117536),
+        ):
+            with self.subTest(spec=spec):
+                response = self.client.get(api, {'class': cls, 'spec': spec, 'version': version.key, 'hero': hero})
+                self.assertEqual(response.status_code, 200)
+                visible = {n['node_id']: n for t in response.json()['render_model']['trees'] for n in t['nodes']}
+                self.assertEqual(set(visible), expected)
+                self.assertEqual({e for e, n in visible.items() if n['purchased'] is False}, {grant} if grant else set())
+
+        decoder = TalentMetadataProvider(talent_version=version).get_decoder_node_list('Mage')
+        self.assertEqual([n['talent_id'] for n in decoder], [62117, 62119, 62121, 62122])
+        encoded = self.client.post(api + 'encode/', {'class_name': 'Mage', 'spec_name': 'Fire', 'version': version.key,
+                                   'selected_nodes': [{'tree_type': 'class', 'node_id': 80181, 'points': 1}]},
+                                   content_type='application/json').json()
+        self.assertTrue(encoded['success'], encoded)
+        states = TalentBuildCodeDecoder.decode_node_states(encoded['build_code'], decoder)
+        self.assertEqual(set(states), {'class:80178', 'class:80181'})
+
     def test_versioned_entry_ids_not_spells_grant_matching_physical_nodes(self):
         version = WowTalentVersion.objects.create(
             key='grant-test', current_build='12.1.0.test', branch='retail',

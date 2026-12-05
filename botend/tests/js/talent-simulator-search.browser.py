@@ -30,8 +30,8 @@ def simulator_payload(spec="Blood", hero="", empty=False):
              display_desc="获得护盾效果", points=0, parents=[1]),
         dict(node_key="class:3", tree_type="class", display_name="当前选项",
              display_desc="无关效果", points=1, selected=True, is_choice_node=True,
-             choice_selection=0, choice_options=[
-                 dict(display_name="当前选项", display_desc="无关效果"),
+             icon_url="https://oss.wowdaily.cn/choice.jpg", choice_selection=0, choice_options=[
+                 dict(display_name="当前选项", display_desc="无关效果", icon_url="https://oss.wowdaily.cn/choice.jpg"),
                  dict(display_name="备用护盾", display_desc="触发 Arcane Burst"),
              ]),
         dict(node_key="class:4", tree_type="class", display_name="普通攻击",
@@ -69,7 +69,9 @@ class TalentSimulatorSearchBrowserTest(unittest.TestCase):
         engine = Engine(
             dirs=[str(ROOT / "templates")],
             libraries={"static": "django.templatetags.static"},
-            loaders=[("django.template.loaders.locmem.Loader", {"portal/_header.html": ""}),
+            loaders=[("django.template.loaders.locmem.Loader", {
+                "portal/_header.html": "", "shared/_site_images.html": "",
+            }),
                      "django.template.loaders.filesystem.Loader"],
         )
         html = engine.get_template("portal/talent_simulator.html").render(Context(dict(
@@ -83,8 +85,10 @@ class TalentSimulatorSearchBrowserTest(unittest.TestCase):
         )))
         requests = []
         fail_next = False
+        ptr_has_tree = False
         with sync_playwright() as pw, pw.chromium.launch() as browser:
             page = browser.new_page(viewport={"width": 1200, "height": 900})
+            page.add_init_script("window.publishedImageUrl = value => value || ''")
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
 
@@ -101,7 +105,7 @@ class TalentSimulatorSearchBrowserTest(unittest.TestCase):
                         route.fulfill(json=simulator_payload(
                             spec=params.get("spec", ["Blood"])[0],
                             hero=params.get("hero", [""])[0],
-                            empty=params.get("version") == ["ptr"],
+                            empty=params.get("version") == ["ptr"] and not ptr_has_tree,
                         ))
                 elif url.path == "/portal/api/talents/simulator/encode/":
                     requests.append((route.request.method, json.loads(route.request.post_data)))
@@ -199,6 +203,44 @@ class TalentSimulatorSearchBrowserTest(unittest.TestCase):
             expect(status).to_have_text("当前没有可搜索的天赋节点")
             page.locator("#talent-import-btn").click()
             expect(matches).to_have_count(1)
+
+            ptr_has_tree = True
+            page.locator("#talent-version-select").select_option("ptr")
+            expect(nodes).to_have_count(1)
+            page.evaluate("""() => {
+                const nativeFetch = window.fetch.bind(window);
+                window.delayedTalentResponses = [];
+                window.fetch = async (url, options) => {
+                    const delay = url.includes('/encode/') || url.includes('spec=Blood');
+                    if (!delay) return nativeFetch(url, options);
+                    const response = await nativeFetch(url, {...options, signal: undefined});
+                    return new Promise(resolve => window.delayedTalentResponses.push(() => resolve(response)));
+                };
+            }""")
+            nodes.first.click()
+            page.wait_for_function("delayedTalentResponses.length === 1")
+            spec = page.locator("#talent-spec-select")
+            spec.select_option("Blood")
+            page.wait_for_function("delayedTalentResponses.length === 2")
+            spec.select_option("Frost")
+            expect(nodes).to_have_count(1)
+            page.evaluate("async () => {delayedTalentResponses.splice(0).forEach(resolve => resolve()); await new Promise(requestAnimationFrame);}")
+            expect(page.locator("#talent-build-code-output")).to_have_text("fixture-code")
+            expect(page).to_have_url("https://talent.test/portal/talents/?class=DeathKnight&spec=Frost&version=ptr&code=fixture-code")
+
+            before_pop = len(requests)
+            page.evaluate("() => window.dispatchEvent(new PopStateEvent('popstate'))")
+            page.wait_for_function("document.querySelectorAll('.talent-node-card--tree').length === 1")
+            spec.select_option("Blood")
+            page.wait_for_function("delayedTalentResponses.length >= 1")
+            page.evaluate("() => delayedTalentResponses.splice(0).forEach(resolve => resolve())")
+            expect(nodes).to_have_count(4)
+            self.assertEqual(len(requests) - before_pop, 2)
+            page.locator('[data-node-key="class:3"]').hover()
+            options = page.locator(".talent-floating-tooltip-option")
+            expect(options.nth(0).locator("img")).to_have_attribute("src", "https://oss.wowdaily.cn/choice.jpg")
+            expect(options.nth(1).locator("img")).to_have_count(0)
+
             page.set_viewport_size({"width": 375, "height": 812})
             expect(search).to_be_visible()
             expect(clear).to_be_visible()

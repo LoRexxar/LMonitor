@@ -90,7 +90,6 @@
     function initSelects() {
         if (els.versionSelect) {
             els.versionSelect.innerHTML = versionsPayload.map(item => `<option value="${escapeHtml(item.key)}">${escapeHtml(({retail: '正式服', ptr: 'PTR', beta: 'Beta'})[item.branch] || item.label || item.key)}</option>`).join('');
-            els.versionSelect.value = state.versionKey;
             els.versionSelect.addEventListener('change', () => {
                 state.versionKey = els.versionSelect.value;
                 state.buildCode = '';
@@ -100,8 +99,7 @@
             });
         }
         els.classSelect.innerHTML = specsPayload.map(item => `<option value="${escapeHtml(item.class_name)}">${escapeHtml(item.class_cn)}</option>`).join('');
-        els.classSelect.value = state.className;
-        renderSpecSelect();
+        syncSelects();
         els.classSelect.addEventListener('change', () => {
             state.className = els.classSelect.value;
             const cls = currentClassPayload();
@@ -121,6 +119,12 @@
         });
     }
 
+    function syncSelects() {
+        if (els.versionSelect) els.versionSelect.value = state.versionKey;
+        els.classSelect.value = state.className;
+        renderSpecSelect();
+    }
+
     function renderSpecSelect() {
         const cls = currentClassPayload();
         els.specSelect.innerHTML = (cls?.specs || []).map(spec => `<option value="${escapeHtml(spec.spec_name)}">${escapeHtml(spec.spec_cn)}</option>`).join('');
@@ -130,15 +134,20 @@
     async function loadTree() {
         invalidateEncode();
         state.treeLoading = true;
+        state.payload = null;
         els.resetBtn.disabled = true;
+        els.copyUrlBtn.disabled = true;
         state.nodes.clear();
         state.parentKeysByChild.clear();
         state.selectedKey = '';
+        state.hoverKey = '';
+        updateInspector();
+        document.querySelector('.talent-hero-switcher')?.remove();
         const loadRequestSeq = ++state.loadRequestSeq;
         if (state.loadAbortController) state.loadAbortController.abort();
         const controller = new AbortController();
         state.loadAbortController = controller;
-        hideTooltip();
+        hideTooltip('', true);
         els.codeOutput.textContent = '正在加载当前天赋字符串…';
         els.stageContainer.innerHTML = '<div class="talent-loading">正在加载天赋树...</div>';
         updateSearch();
@@ -179,21 +188,20 @@
         state.payload = data;
         if (data.talent_version?.key) {
             state.versionKey = data.talent_version.key;
-            if (els.versionSelect) els.versionSelect.value = state.versionKey;
         }
         if (data.class_name && data.spec_name) {
             state.className = data.class_name;
             state.specName = data.spec_name;
-            els.classSelect.value = state.className;
-            renderSpecSelect();
         }
+        syncSelects();
         state.buildCode = String(data.build_code || '');
-        state.heroSubtree = String(data.active_hero_subtree || state.heroSubtree || '');
+        state.heroSubtree = String(data.active_hero_subtree || '');
         indexNodes();
         renderHeader();
         renderStage();
         updateInspector();
         updateUrl(false);
+        els.copyUrlBtn.disabled = false;
         if (!state.buildCode) {
             scheduleEncode();
         } else {
@@ -681,11 +689,10 @@
         return `<div class="talent-floating-tooltip-name">${escapeHtml(node.display_name)}</div><div class="talent-floating-tooltip-state">${escapeHtml(nodeStateLabel(node, selectable))} · ${escapeHtml(unlockText)}</div><div class="talent-floating-tooltip-desc">${escapeHtml(node.display_desc || '暂无描述')}</div>${options}`;
     }
 
-    function choiceOptionIconMarkup(option, fallbackUrl = '') {
-        if (option.is_unresolved) {
-            return '<span class="talent-choice-unresolved-mark" aria-hidden="true">—</span>';
-        }
-        return `<img src="${escapeHtml(publishedImageUrl(option.icon_url || fallbackUrl))}" alt="">`;
+    function talentIconMarkup(node) {
+        const url = node.is_unresolved ? '' : publishedImageUrl(node.icon_url);
+        return url ? `<img src="${escapeHtml(url)}" alt="">`
+            : '<span class="talent-choice-unresolved-mark" aria-hidden="true">—</span>';
     }
 
     function choiceOptionsTooltipHtml(node) {
@@ -695,7 +702,7 @@
             return `<div class="talent-floating-tooltip-options talent-floating-tooltip-options--apex" role="list" aria-label="顶峰天赋阶段">
                 ${options.map(option => `
                     <div class="talent-floating-tooltip-option is-apex-entry" role="listitem">
-                        <img src="${escapeHtml(publishedImageUrl(option.icon_url || node.icon_url))}" alt="">
+                        ${talentIconMarkup(option)}
                         <span><strong>${escapeHtml(option.display_name || '未命名阶段')} · ${Number(option.max_points || 1)}点</strong><small>${escapeHtml(option.display_desc || '暂无描述')}</small></span>
                     </div>
                 `).join('')}
@@ -704,7 +711,7 @@
         return `<div class="talent-floating-tooltip-options" role="group" aria-label="二选一天赋选项">
             ${options.map((option, index) => `
                 <button type="button" class="talent-floating-tooltip-option ${Number(node.choice_selection || 0) === index ? 'is-active' : ''}" data-option-index="${index}" ${option.is_unresolved ? 'disabled aria-disabled="true"' : ''}>
-                    ${choiceOptionIconMarkup(option, node.icon_url)}
+                    ${talentIconMarkup(option)}
                     <span><strong>${escapeHtml(option.display_name || '未命名选项')}</strong><small>${escapeHtml(option.display_desc || '暂无描述')}</small></span>
                 </button>
             `).join('')}
@@ -772,9 +779,9 @@
         if (node.is_choice_node && points <= 0 && (node.choice_options || []).length >= 2
             && node.choice_options.every(option => !option.is_unresolved)) {
             const [left, right] = node.choice_options;
-            return `<span class="talent-node-icon"><span class="talent-icon-split"><span class="talent-icon-split-half"><img src="${escapeHtml(publishedImageUrl(left.icon_url || node.icon_url))}" alt=""></span><span class="talent-icon-split-half is-right"><img src="${escapeHtml(publishedImageUrl(right.icon_url || node.icon_url))}" alt=""></span></span>${pointsMarkup}</span>`;
+            return `<span class="talent-node-icon"><span class="talent-icon-split"><span class="talent-icon-split-half">${talentIconMarkup(left)}</span><span class="talent-icon-split-half is-right">${talentIconMarkup(right)}</span></span>${pointsMarkup}</span>`;
         }
-        return `<span class="talent-node-icon"><img src="${escapeHtml(publishedImageUrl(node.icon_url))}" alt="">${pointsMarkup}</span>`;
+        return `<span class="talent-node-icon">${talentIconMarkup(node)}${pointsMarkup}</span>`;
     }
 
     function resetNodeSelection(node) {
@@ -869,7 +876,9 @@
         }
         els.inspectorEmpty.hidden = true;
         els.inspectorContent.hidden = false;
-        els.inspectorIcon.src = publishedImageUrl(node.icon_url) || '';
+        const icon = publishedImageUrl(node.icon_url);
+        if (icon) els.inspectorIcon.src = icon;
+        else els.inspectorIcon.removeAttribute('src');
         els.inspectorName.textContent = node.display_name || '未命名天赋';
         const selectable = canSelect(node);
         const parents = parentNamesFor(node);
@@ -898,7 +907,7 @@
             els.inspectorOptions.innerHTML = `<div class="talent-inspector-apex-entries">
                 ${options.map(option => `
                     <div class="talent-inspector-option is-apex-entry">
-                        <img src="${escapeHtml(publishedImageUrl(option.icon_url || node.icon_url))}" alt="">
+                        ${talentIconMarkup(option)}
                         <span><strong>${escapeHtml(option.display_name || '未命名阶段')} · ${Number(option.max_points || 1)}点</strong><span>${escapeHtml(option.display_desc || '').slice(0, 90)}</span></span>
                     </div>
                 `).join('')}
@@ -907,7 +916,7 @@
         }
         els.inspectorOptions.innerHTML = options.map((option, index) => `
             <button type="button" class="talent-inspector-option ${Number(node.choice_selection || 0) === index ? 'is-active' : ''}" data-option-index="${index}" ${option.is_unresolved ? 'disabled aria-disabled="true"' : ''}>
-                ${choiceOptionIconMarkup(option)}
+                ${talentIconMarkup(option)}
                 <span><strong>${escapeHtml(option.display_name)}</strong><span>${escapeHtml(option.display_desc).slice(0, 90)}</span></span>
             </button>
         `).join('');
@@ -932,7 +941,7 @@
         state.profileId = '';
         node.display_spell_id = option.display_spell_id || option.spell_id || node.display_spell_id;
         node.spell_id = option.spell_id || node.spell_id;
-        node.icon_url = option.icon_url || node.icon_url;
+        node.icon_url = option.icon_url || '';
         node.display_name = option.display_name || node.display_name;
         node.display_desc = option.display_desc || node.display_desc;
         if (!wasSelected) {
@@ -997,6 +1006,7 @@
     }
 
     async function encodeCurrent(requestSeq) {
+        if (state.treeLoading || requestSeq !== state.encodeRequestSeq) return;
         const selected = selectedNodesPayload();
         if (!selected.length) {
             state.buildCode = '';
@@ -1016,6 +1026,7 @@
                     spec_name: state.specName,
                     reference_build_code: state.buildCode,
                     version: state.versionKey,
+                    active_hero_subtree: state.heroSubtree,
                     selected_nodes: selected,
                 }),
             });
@@ -1114,7 +1125,8 @@
         state.versionKey = params.get('version') || page.dataset.defaultVersion || state.versionKey;
         state.buildCode = params.get('code') || '';
         state.heroSubtree = params.get('hero') || '';
-        initSelects();
+        state.profileId = params.get('profile_id') || params.get('profile') || '';
+        syncSelects();
         loadTree();
     });
 

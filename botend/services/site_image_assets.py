@@ -13,9 +13,10 @@ RASTER = r'\.(?:jpg|jpeg|png|webp|gif)'
 # Bilibili public covers and our legacy editorial mirror accept http aliases (never fetched).
 _ICON = re.compile(r'https://wow\.zamimg\.com/images/wow/icons/(tiny|small|medium|large)/(' + SLUG + r')\.jpg')
 _LARGE = re.compile(r'https://(?:static\.icy-veins\.com/images/wow/large_icons|render\.worldofwarcraft\.com/us/icons/56)/(' + SLUG + r')\.jpg')
+_BLIZZARD_TGA_ICON = re.compile(r'https://render\.worldofwarcraft\.com/us/icons/56/' + SLUG + r'\.tga\.jpg')
 _BILI = re.compile(r'https?://i[012]\.hdslb\.com/bfs/archive/[0-9a-f]{40}' + RASTER)
 _LOCAL_FAVICON = re.compile(r'/static/portal/favicons/[A-Za-z0-9_-]+\.(?:ico|png|svg|webp|jpg|jpeg|gif)')
-_SOURCES = (_ICON, _LARGE, _BILI, *(re.compile(x) for x in (
+_SOURCES = (_ICON, _LARGE, _BLIZZARD_TGA_ICON, _BILI, *(re.compile(x) for x in (
     # Official CN news CMS objects and our legacy WoWHead editorial mirror only.
     r'https://wow\.res\.netease\.com/images/20[0-9]{6}/[0-9]{13}_[0-9a-f]{10}' + RASTER,
     r'https://nie\.res\.netease\.com/r/pic/20[0-9]{6}/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}' + RASTER,

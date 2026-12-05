@@ -140,10 +140,11 @@ def _decorate_render_model(render_model):
     """补充前端需要但模板 tag 无法在 JS 中计算的字段。"""
     if not isinstance(render_model, dict):
         return {}
+
     for tree in render_model.get('trees') or []:
         for node in tree.get('nodes') or []:
             node['node_key'] = node.get('node_key') or _node_key(node)
-            node['icon_url'] = wow_icon(node.get('icon'), 'small') if node.get('icon') else wow_icon('', 'small')
+            node['icon_url'] = wow_icon(node.get('icon'), 'small')
             node['display_name'] = node.get('name_zh') or node.get('name') or '未命名天赋'
             node['display_desc'] = node.get('description_zh') or node.get('description') or ''
             for option in node.get('choice_options') or []:
@@ -275,8 +276,7 @@ def _merge_nodes_for_simulator(full_nodes, decoded_states=None, active_hero_subt
                     payload['spell_id'] = selected_option.get('spell_id')
                 if selected_option.get('talent_id'):
                     payload['talent_id'] = selected_option.get('talent_id')
-                if selected_option.get('icon'):
-                    payload['icon'] = selected_option.get('icon')
+                payload['icon'] = selected_option.get('icon') or ''
                 if selected_option.get('name'):
                     payload['name'] = selected_option.get('name')
                 if selected_option.get('description'):

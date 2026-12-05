@@ -18,6 +18,7 @@ from botend.models import WowTalentNodeMetadata, WowTalentVersion
 from botend.wow.talents.default_versions import ensure_default_talent_versions
 from botend.wow.talents.versioning import TalentVersionResolver
 from botend.wow.talents.db2_components import TalentDb2ComponentResolver
+from botend.wow.talents.icon_source import ptr_talent_entry_icon
 
 
 from botend.management.central_talent_command import CentralTalentCommand
@@ -47,6 +48,7 @@ class Command(CentralTalentCommand):
                                                       allow_inactive=options.get('allow_inactive', False))
         if not talent_version:
             raise CommandError('未找到默认天赋版本，请先执行迁移创建 WowTalentVersion')
+        is_ptr = talent_version.branch == 'ptr'
         if not dump_dir:
             dump_dir = talent_version.source_dir or '.cache/wago_db2_dumps/latest'
 
@@ -302,7 +304,11 @@ class Command(CentralTalentCommand):
                                     name = d['name']
                                 # 图标解析：OverrideIcon FileDataID → IconName，兜底 spell_icon_map
                                 icon_fdid = d['icon_fdid']
-                                if icon_fdid and icon_fdid in fdid_to_icon:
+                                if is_ptr:
+                                    spell_ids = (d['visible_spell_id'], d['spell_id'], d['override_spell_id'])
+                                    icon_fdid = icon_fdid or next((spell_to_fdid[sid] for sid in spell_ids if sid in spell_to_fdid), 0)
+                                    icon = ptr_talent_entry_icon(icon_fdid, fdid_to_icon.get(icon_fdid, ''))
+                                elif icon_fdid and icon_fdid in fdid_to_icon:
                                     icon = fdid_to_icon[icon_fdid]
                                 elif not icon_fdid:
                                     # 没有 OverrideIcon，用 spell 的图标兜底

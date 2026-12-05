@@ -2,14 +2,16 @@
 import csv
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, TestCase
 
-from botend.models import WowTalentNodeMetadata, WowTalentVersion
+from botend.models import WowSpellSnapshot, WowTalentNodeMetadata, WowTalentVersion
 from botend.portal.talent_simulator import _decorate_render_model
-from botend.wow.talents.icon_source import resolve_talent_entry_icon
+from botend.services.site_image_assets import source_url
+from botend.wow.talents.icon_source import ptr_talent_entry_icon, resolve_talent_entry_icon
 from botend.wow.talents.metadata import TalentMetadataProvider
 from botend.wow.talents.view_model import build_talent_view_model
 
@@ -46,6 +48,65 @@ class TalentEntryIconSourceTests(SimpleTestCase):
 
 
 class TalentIconReconciliationTests(TestCase):
+    def test_ptr_exact_entry_icons_and_zero_definition_use_published_identity(self):
+        version, _ = WowTalentVersion.objects.update_or_create(key='ptr', defaults={
+            'branch': 'ptr', 'current_build': '12.2.0.71269', 'status': 'active', 'is_active': True,
+        })
+        for entry, spell, real_spell, name, icon in (
+            (124871, 197900, 197900, '缭绕之雾', 'ability_monk_pathofmists'),
+            (124870, 124870, None, '放置一桶烟花', 'unrelated_firework'),
+        ):
+            WowTalentNodeMetadata.objects.create(talent_version=version, class_name='Monk', spec_name='Mistweaver',
+                node_id=entry, talent_id=101093, spell_id=spell, display_spell_id=real_spell, name=name, icon=icon,
+                tree_type='spec', source='db2_backfill', row=1800, column=8000)
+            WowSpellSnapshot.objects.create(branch='wowxptr', locale='zhCN', spell_id=spell,
+                                             name_zh=name, icon='unrelated_spell_icon')
+        WowTalentNodeMetadata.objects.create(talent_version=version, class_name='Druid', spec_name='Feral',
+            node_id=103299, talent_id=82221, spell_id=22570, display_spell_id=22570, name='割碎',
+            icon='ability_druid_mangle.tga', tree_type='class', source='db2_backfill', row=2100, column=3000)
+        WowTalentNodeMetadata.objects.create(talent_version=version, class_name='Druid', spec_name='Balance',
+            node_id=117194, talent_id=94597, spell_id=1321775, display_spell_id=1321775, name='荒野不容侵犯',
+            icon='inv_ability_keeperofthegrovedruid_dreamsurge_hostile', tree_type='hero', source='db2_backfill',
+            db2_subtree_id=23, row=2100, column=3000)
+        WowTalentNodeMetadata.objects.create(talent_version=version, class_name='Warlock', spec_name='Affliction',
+            node_id=141733, talent_id=113988, spell_id=1329239, display_spell_id=1329239, name='暗影掌握',
+            icon='spell_shadow_shadetruesight', tree_type='spec', source='db2_backfill', row=2100, column=9000)
+
+        prefix = 'https://oss.wowdaily.cn/site-images/v1/'
+        tga = 'https://render.worldofwarcraft.com/us/icons/56/ability_druid_mangle.tga.jpg'
+        normal = 'https://wow.zamimg.com/images/wow/icons/small/ability_monk_pathofmists.jpg'
+        large = 'https://wow.zamimg.com/images/wow/icons/large/inv_ability_keeperofthegrovedruid_dreamsurge_hostile.jpg'
+        blizzard = 'https://render.worldofwarcraft.com/us/icons/56/spell_shadow_shadetruesight.jpg'
+        number = 'https://assets-ng.maxroll.gg/wow/icons/8026695.webp'
+        self.assertEqual(source_url(tga), tga)
+        self.assertIsNone(source_url(tga + '?build=12.2'))
+        with patch('botend.services.site_image_assets._published', return_value={}):
+            self.assertEqual(ptr_talent_entry_icon(8026695, 'inv121_ability_monk_strikeofthewindlord'),
+                             'inv121_ability_monk_strikeofthewindlord')
+        api = '/portal/api/talents/simulator/'
+        with patch('botend.services.site_image_assets._published', return_value={
+            tga: prefix + 'druid.jpg', normal: prefix + 'monk.jpg', number: prefix + 'monk-number.webp',
+            large: prefix + 'druid-large.jpg', blizzard: prefix + 'warlock.jpg',
+            'https://assets-ng.maxroll.gg/wow/icons/136195.webp': prefix + 'warlock-alternative.webp',
+        }):
+            self.assertEqual(ptr_talent_entry_icon(8026695, 'inv121_ability_monk_strikeofthewindlord'), number)
+            self.assertEqual(ptr_talent_entry_icon(136195, 'spell_shadow_shadetruesight'), 'spell_shadow_shadetruesight')
+            for cls, spec, entry, hero, expected in (('Druid', 'Feral', 103299, 0, prefix + 'druid.jpg'),
+                    ('Monk', 'Mistweaver', 124871, 0, prefix + 'monk.jpg'),
+                    ('Druid', 'Balance', 117194, 23, prefix + 'druid-large.jpg'),
+                    ('Warlock', 'Affliction', 141733, 0, prefix + 'warlock.jpg')):
+                response = self.client.get(api, {'class': cls, 'spec': spec, 'version': version.key, 'hero': hero})
+                self.assertEqual(response.status_code, 200)
+                nodes = [n for t in response.json()['render_model']['trees'] for n in t['nodes']]
+                candidates = {o['node_id']: o for n in nodes for o in (n['choice_options'] or [n])}
+                self.assertEqual(candidates[entry]['icon_url'], expected)
+                if cls == 'Monk':
+                    unresolved = candidates[124870]
+                    self.assertTrue(unresolved['is_unresolved'])
+                    self.assertEqual((unresolved['icon_url'], unresolved['display_name']), ('', '来源缺失（不可选）'))
+        decoder = TalentMetadataProvider(talent_version=version).get_decoder_node_list('Monk')
+        self.assertEqual({o['node_id'] for o in decoder[0]['choice_options']}, {124870, 124871})
+
     def test_unsourced_choice_entry_keeps_code_slot_without_fake_questionmark_icon(self):
         version = WowTalentVersion.objects.create(
             key='icon-choice-test', current_build='12.1.0.test', branch='retail',

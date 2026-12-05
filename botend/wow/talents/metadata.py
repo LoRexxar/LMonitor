@@ -21,6 +21,7 @@ from typing import Any
 from botend.models import WowSpellSnapshot, WowTalentNodeMetadata
 from botend.constants.wow import SPEC_ACTIVE_AURA_IDS, SPEC_CONDITION_INDEX, SPEC_IDENTITY_MAP
 from botend.wow.spell_text import SpellTextResolver
+from botend.wow.talents.icon_source import ptr_talent_display_icon
 from botend.wow.talents.versioning import TalentVersionResolver
 
 STRUCTURAL_FIELDS = {'tree_type', 'row', 'column', 'max_points', 'parents', 'db2_subtree_id'}
@@ -118,8 +119,14 @@ class TalentMetadataProvider:
         from botend.services.wow_spell_display import node_spell_id
         rows = list(rows)
         if not self.compile_display:
-            self._reader().preload(node_spell_id(row) for row in rows)
+            self._reader().preload(node_spell_id(row) for row in rows if not self._is_unresolved_ptr_entry(row))
         return rows
+
+    def _is_unresolved_ptr_entry(self, row):
+        return (getattr(self.resolved_version, 'branch', None) == 'ptr'
+                and getattr(row, 'source', '') in AUTHORITATIVE_TALENT_SOURCES
+                and row.tree_type != 'hero_anchor' and not row.display_spell_id
+                and row.node_id == row.spell_id)
 
     def _reader(self):
         if self._display_reader is None:
@@ -267,8 +274,11 @@ class TalentMetadataProvider:
         spec_id = next((key for key, identity in SPEC_IDENTITY_MAP.items()
                         if identity == (class_name, spec_name)), None)
         grant_ids = set()
+        hidden_spec_nodes = ()
         if grant_snapshot.get('build') and grant_snapshot.get('build') == getattr(version, 'current_build', None) and spec_id is not None:
             grant_ids = set(grant_snapshot.get('specs', {}).get(str(spec_id), ()))
+            if getattr(version, 'branch', None) == 'ptr' and self.usage == TalentVersionResolver.USAGE_SIMULATOR:
+                hidden_spec_nodes = grant_snapshot.get('hidden_spec_nodes', {}).get(str(spec_id), ())
         cache_key = (self.version_cache_key, class_name or '', spec_name or '', 'full_nodes')
         if cache_key in self._spec_cache:
             return [dict(node) for node in self._spec_cache[cache_key]]
@@ -278,7 +288,8 @@ class TalentMetadataProvider:
             spec_name=spec_name or '',
             source__in=AUTHORITATIVE_TALENT_SOURCES,
             talent_version=version,
-        ).exclude(tree_type='hero_anchor').order_by('tree_type', 'row', 'column', 'node_id', 'spell_id', 'talent_id')
+        ).exclude(tree_type='hero_anchor').exclude(tree_type__in=('class', 'hero'), talent_id__in=hidden_spec_nodes).order_by(
+            'tree_type', 'row', 'column', 'node_id', 'spell_id', 'talent_id')
 
         grouped_by_node = {}
         spell_groups = {}
@@ -602,6 +613,9 @@ class TalentMetadataProvider:
 
     def display_fields(self, row):
         from botend.services.wow_spell_display import plain_text, node_spell_id
+        if self._is_unresolved_ptr_entry(row):
+            # 空 Definition 的占位键只用于解码，不能按同号 Spell 查中央展示资料。
+            return dict.fromkeys(('name', 'name_zh', 'icon', 'description', 'description_zh'), '')
         spell_id = node_spell_id(row)
         desc = getattr(row, 'description', '') or ''
         desc_zh = getattr(row, 'description_zh', '') or ''
@@ -615,7 +629,10 @@ class TalentMetadataProvider:
             display = self._reader().get(spell_id, class_name=row.class_name, spec_name=row.spec_name, node_id=row.node_id)
             localized_name = display.get('name_zh') or display.get('name') or row.name_zh or row.name
             name_zh = display.get('name_zh') or row.name_zh
-            localized_icon = display.get('icon') or row.icon
+            if getattr(self.resolved_version, 'branch', None) == 'ptr':
+                localized_icon = ptr_talent_display_icon(row.icon)
+            else:
+                localized_icon = display.get('icon') or row.icon
             # 未迁移资料只兼容普通原文；请求期间绝不重新解析模板。
             desc = display.get('description', plain_text(desc))
             desc_zh = display.get('description_zh', plain_text(desc_zh))

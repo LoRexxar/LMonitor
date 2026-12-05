@@ -479,7 +479,8 @@ def prepare_talent_version(bundle, branch, build, heartbeat):
                 files.append((path.name, hashlib.file_digest(handle, 'sha256').hexdigest()))
         fallback_path = directory / 'display_fallback.json'
         fallback = json.loads(fallback_path.read_text(encoding='utf-8')) if fallback_path.exists() else {}
-        fingerprint = content_digest(['talent-parse-v2-entry-subtree-names', branch, build, str(directory), files,
+        fingerprint = content_digest(['talent-parse-v3-ptr-visibility-icons' if branch == 'ptr' else
+                                      'talent-parse-v2-entry-subtree-names', branch, build, str(directory), files,
             json.loads((directory / 'manifest.json').read_text(encoding='utf-8')),
             {key: {field: value for field, value in row.items() if not field.startswith('_cache_')}
              for key, row in fallback.items()}])
@@ -525,9 +526,11 @@ def _prepare_talent_version(bundle, branch, build, heartbeat):
     fallback_path = Path(bundle['dump_dir']) / 'display_fallback.json'
     fallback = json.loads(fallback_path.read_text(encoding='utf-8')) if fallback_path.is_file() else {}
     for node in WowTalentNodeMetadata.objects.filter(talent_version=version):
+        if branch == 'ptr' and not node.display_spell_id and node.spell_id == node.node_id:
+            continue
         details = fallback.get(str(node.display_spell_id or node.spell_id), {})
         changed = []
-        for field in ('name_zh', 'description_zh', 'icon'):
+        for field in (('name_zh', 'description_zh') if branch == 'ptr' else ('name_zh', 'description_zh', 'icon')):
             if not getattr(node, field) and details.get(field):
                 setattr(node, field, details[field])
                 changed.append(field)
@@ -560,6 +563,8 @@ def validate_talents(version):
     grants = version.granted_entries_json
     if grants.get('build') != version.current_build or set(grants.get('specs', {})) != {str(v) for v in SPEC_IDENTITY_MAP}:
         raise ValueError('天赋赠送节点未覆盖同版本全部专精')
+    if version.branch == 'ptr' and grants['specs'].keys() != grants.get('hidden_spec_nodes', {}).keys():
+        raise ValueError('PTR 天赋可见条件未覆盖同版本全部专精')
     baseline = WowTalentVersion.objects.filter(branch=version.branch, status='active', is_active=True).order_by('-activated_at', '-id').first()
     if baseline and len(rows) < WowTalentNodeMetadata.objects.filter(talent_version=baseline).count() * .8:
         raise ValueError('天赋节点较当前版本减少超过 20%，需核实上游结构后发布')
@@ -665,6 +670,7 @@ def publish(bundle, version, state, run, task):
                         display[key] = ref[key]
             item.save(update_fields=['metadata'])
     source_history = retained_sources(version.source_dir, target.source_dir if target else '', state.report)
+    preserve_missing_icon = run.branch != 'ptr' or (target is not None and target.current_build == run.build)
     if target is None:
         target = WowTalentVersion.objects.create(key=run.branch, branch=run.branch)
     fields = ('label', 'major_version', 'current_build', 'source_dir', 'granted_entries_json')
@@ -686,8 +692,9 @@ def publish(bundle, version, state, run, task):
         if old:
             identity_changed = old.talent_id != node.talent_id or old.spell_id != node.spell_id
             display_fields = ('name', 'name_zh', 'description', 'description_zh', 'icon')
+            preserved_fields = display_fields if preserve_missing_icon else display_fields[:-1]
             changed = [field for field in node_fields if getattr(old, field) != getattr(node, field)
-                       and not (field in display_fields and not getattr(node, field) and not identity_changed)]
+                       and not (field in preserved_fields and not getattr(node, field) and not identity_changed)]
             if identity_changed:
                 changed.extend(field for field in display_fields if field not in changed)
             if changed:

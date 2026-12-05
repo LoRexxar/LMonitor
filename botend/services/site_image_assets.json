@@ -12896,6 +12896,10 @@
       "site-images/v1/ccba75d8cddb2dc9ff20973c33c3d59e6cd717e18687cf0ca02bf4928a5f442d.webp",
       "ccba75d8cddb2dc9ff20973c33c3d59e6cd717e18687cf0ca02bf4928a5f442d"
     ],
+    "https://assets-ng.maxroll.gg/wow/icons/8026695.webp": [
+      "site-images/v1/ae5da236eb8ca3cdac873a957c84acc264799594f3811b548428835346214070.webp",
+      "ae5da236eb8ca3cdac873a957c84acc264799594f3811b548428835346214070"
+    ],
     "https://assets-ng.maxroll.gg/wow/icons/8026696.webp": [
       "wow_icons_oss/small/inv121_ability_shaman_ascendance_air.jpg",
       "23768e01694098cf7ba7d424b7d31dfdbfe389683d9c64d6bd9c11045f4f01c5"
@@ -18348,6 +18352,14 @@
       "site-images/v1/ce31f54db35addbdaf48fb3926838449c73dda30edda4481bf4fe58b7c7a33dd.jpg",
       "ce31f54db35addbdaf48fb3926838449c73dda30edda4481bf4fe58b7c7a33dd"
     ],
+    "https://render.worldofwarcraft.com/us/icons/56/ability_demonhunter_chaoticimprint_shadow.jpg": [
+      "site-images/v1/a0fa881bcb700545b7f06290c6a9192a0df5a00fc91c26050360402f3bab321c.jpg",
+      "a0fa881bcb700545b7f06290c6a9192a0df5a00fc91c26050360402f3bab321c"
+    ],
+    "https://render.worldofwarcraft.com/us/icons/56/ability_druid_mangle.tga.jpg": [
+      "site-images/v1/2d77f788bbcb22b9ada56f5ae4f6880dd62ad2f2992c048a9569829e24234a5e.jpg",
+      "2d77f788bbcb22b9ada56f5ae4f6880dd62ad2f2992c048a9569829e24234a5e"
+    ],
     "https://render.worldofwarcraft.com/us/icons/56/classicon_deathknight.jpg": [
       "site-images/v1/158b01eee6479ae1d83b4d769c2defa254399c29a6006cb3b1926fdad8d22e97.jpg",
       "158b01eee6479ae1d83b4d769c2defa254399c29a6006cb3b1926fdad8d22e97"
@@ -18399,6 +18411,10 @@
     "https://render.worldofwarcraft.com/us/icons/56/classicon_warrior.jpg": [
       "site-images/v1/7ede428c9a375cd2d03bc495a4956e4a0e16c1a271aee3828c2cbd0b7de95c08.jpg",
       "7ede428c9a375cd2d03bc495a4956e4a0e16c1a271aee3828c2cbd0b7de95c08"
+    ],
+    "https://render.worldofwarcraft.com/us/icons/56/spell_shadow_shadetruesight.jpg": [
+      "site-images/v1/6deda89a1811e53a53cf9082702f7eba247aa5127d58393516a9f202ca3e35a9.jpg",
+      "6deda89a1811e53a53cf9082702f7eba247aa5127d58393516a9f202ca3e35a9"
     ],
     "https://static.icy-veins.com/images/common/button-icons/important.png": [
       "site-images/v1/a8df2aa8f048e059c907da25a5bc33b3de41321f04c2d5fa17d27a352992cf03.png",
@@ -20699,6 +20715,14 @@
     "https://wow.res.netease.com/images/20260913/1789264181505_81266fece0.png": [
       "site-images/v1/8a528ddc20332f0d23baf2518522399f3c99009abf85b2fb80395c0f02b6825f.jpg",
       "8a528ddc20332f0d23baf2518522399f3c99009abf85b2fb80395c0f02b6825f"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/large/inv_121_professions_specialreagentfoozles_cursed_green.jpg": [
+      "site-images/v1/1c20e615134498080e712d48f19b9b263b2e93f230447b925b98acdaa3610ee1.jpg",
+      "1c20e615134498080e712d48f19b9b263b2e93f230447b925b98acdaa3610ee1"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/large/inv_ability_keeperofthegrovedruid_dreamsurge_hostile.jpg": [
+      "site-images/v1/5315e0a7e473e9810b07a99001454f036a388db4add4c614a646295c7b329712.jpg",
+      "5315e0a7e473e9810b07a99001454f036a388db4add4c614a646295c7b329712"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8023233.jpg": [
       "site-images/v1/c9a1c2a0fbc6ecb75c0b79a088c0cc37e10dc42f75d2603b8d859b7b03df08d8.jpg",
