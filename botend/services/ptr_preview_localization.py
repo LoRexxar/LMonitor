@@ -309,9 +309,10 @@ def _localization_plan(package, inputs, service, progress):
         if field.key not in name_keys and field.pending:
             translator.queue(field.pending)
     progress(f'PTR 查缺：{len(fields)} 个字段，{len(translator.pending)} 条未缓存说明')
-    if service and not (name_translator.pending.keys() - name_translator.results.keys()):
+    unresolved_names = name_translator.pending.keys() - name_translator.results.keys()
+    if service and not unresolved_names:
         translator.generate(service, progress)
-    pending = name_translator.pending.keys() | translator.pending.keys()
+    unresolved = ((unresolved_names | translator.pending.keys()) - translator.results.keys()) | unreviewed_effects
     counts = Counter(field.write(translator) for field in fields)
     counts.update(effect_counts)
     counts.pop('', None)
@@ -338,7 +339,8 @@ def _localization_plan(package, inputs, service, progress):
         items[ident]['sources'] = [({**source, **label}
                                     if (label := names.get((source.get('instance_id'), source.get('encounter_id'))))
                                     else source) for source in variant['source_json']]
-    return rows, {ident: items[ident] for ident in variants}, counts, sorted((pending - translator.results.keys()) | unreviewed_effects)
+    ordered_unresolved = sorted(unresolved, key=lambda source: (source not in unresolved_names, source))
+    return rows, {ident: items[ident] for ident in variants}, counts, ordered_unresolved
 
 
 def candidate_localization(package, directory, service, progress, *, refresh=False):

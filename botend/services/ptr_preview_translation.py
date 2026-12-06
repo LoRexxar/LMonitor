@@ -21,6 +21,7 @@ STRUCTURE = re.compile(f'{MARKUP}|{VARIABLE}')
 PROTECTED = re.compile(f'{INVARIANT.pattern}|{CJK.pattern}')
 TOKEN = re.compile(r'⟦WOWTERM_8\d{5}⟧')
 ABBREVIATIONS = {'pvp', 'pve', 'ptr', 'aoe', 'dps', 'npc', 'id', 'xl'}
+ROMAN_NUMERALS = {'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'}
 SINGLE_RETRY_LIMIT = 80
 SINGLE_RETRY_PROMPT = (
     '上一轮未通过 PTR 文本校验。只重译这一项，完整翻译名称或说明。'
@@ -31,7 +32,9 @@ SINGLE_RETRY_PROMPT = (
 
 def needs_translation(text):
     words = LATIN.findall(STRUCTURE.sub(' ', text or ''))
-    return bool(words) and (not CJK.search(text) or any(word.lower() not in ABBREVIATIONS for word in words))
+    return bool(words) and (not CJK.search(text) or any(
+        word.lower() not in ABBREVIATIONS and word not in ROMAN_NUMERALS for word in words
+    ))
 
 
 def official_text(text):

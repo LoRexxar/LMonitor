@@ -223,6 +223,24 @@ class PtrJournalGearOverlayTests(TestCase):
         for changed in ('11%', '[1][1]', '[1] [1]%'):
             self.assertFalse(faithful(samples[2][0], samples[2][1].replace('[1][1]%', changed)))
 
+    def test_preview_official_chinese_allows_only_uppercase_roman_numerals_i_to_x(self):
+        from botend.services.ptr_preview_translation import needs_translation, official_text
+
+        for numeral in ('I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'):
+            name = f'泰坦训练矩阵 {numeral}'
+            with self.subTest(name=name):
+                self.assertTrue(official_text(name))
+                self.assertFalse(needs_translation(name))
+        for text in (
+            'II', 'IV', 'Titan Training Matrix IV', '泰坦训练矩阵 i', '泰坦训练矩阵 iv',
+            '泰坦训练矩阵 v', '泰坦训练矩阵 x', '泰坦训练矩阵 XI', '泰坦训练矩阵 II Matrix',
+            '欧泽鲁克在正面形成一道Elementium Bulwark',
+            '布罗马奇猛击地面，对所有玩家造成（动态数值）点自然伤害，并引发（随战斗条件变化） In。',
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(needs_translation(text))
+                self.assertFalse(official_text(text))
+
     def test_preview_translation_retries_at_most_80_items_in_each_of_two_rounds(self):
         from botend.services.ptr_preview_translation import PreviewTranslator, SINGLE_RETRY_PROMPT, build_glossary
 
@@ -263,11 +281,17 @@ class PtrJournalGearOverlayTests(TestCase):
         drop = {'id': 301, 'item_id': 281643, 'name': '宝桶', 'url': 'https://www.wowhead.com/ptr-2/item=281643',
                 'image': 801, 'difficulty_ids': [14, 16], 'ptr_default': {'item_level': 380}, 'ptr_cosmetic': False}
         bottle = {**drop, 'id': 302, 'item_id': 293001, 'name': 'Vase of the Keepers', 'ptr_cosmetic': True}
+        matrices = dict(zip((198056, 198058, 198059), ('II', 'III', 'IV'), strict=True))
+        matrix_drops = [{'id': ident, 'item_id': ident, 'name': f'泰坦训练矩阵 {numeral}',
+                         'difficulty_ids': [14, 16]} for ident, numeral in matrices.items()]
+        body = 'A silent witness waits.'
         rows = []
         for iid, (_, kind) in TARGETS.items():
             name = 'The Stonecore' if iid == 67 else '已中文副本'
             boss = {'id': iid + 10000, 'name': '首领', 'order': 1, 'creatures': [], 'sections': [],
                     'difficulty_ids': [14, 16], 'loot': [drop, bottle] if iid == 67 else []}
+            if iid == 1197:
+                boss.update(loot=matrix_drops, description=body)
             row = {'id': iid, 'name': name, 'kind': kind, 'expansion': 12, 'background': 902,
                    'difficulty_ids': [14, 16], 'encounters': [boss]}
             rows.append(row)
@@ -292,12 +316,14 @@ class PtrJournalGearOverlayTests(TestCase):
             data_branch='ptr', variant_key='ptr-mplus:380', metadata={'reviewed': True})
         difficulty = WowItemVariantSnapshot.objects.create(item=item, season=season, batch_key=BATCH, game_build='',
             data_branch='ptr', variant_key='ptr2-drop:12:1220067:16:301', item_level=385)
-        inputs = (deepcopy(rows), rows, {281643: {'Display_lang': '宝桶'}},
-                  {281643: {'Display_lang': 'Bucket'}, 293001: {'Display_lang': 'Vase of the Keepers'}},
-                  {}, {}, {}, [])
+        cn_items = {281643: {'Display_lang': '宝桶'}}
+        cn_items.update({ident: {'Display_lang': f'泰坦训练矩阵 {numeral}'} for ident, numeral in matrices.items()})
+        us_items = {281643: {'Display_lang': 'Bucket'}, 293001: {'Display_lang': 'Vase of the Keepers'}}
+        us_items.update({ident: {'Display_lang': f'Titan Training Matrix {numeral}'} for ident, numeral in matrices.items()})
+        inputs = (deepcopy(rows), rows, cn_items, us_items, {}, {}, {}, [])
 
         engine = Mock()
-        translated = {'The Stonecore': '巨石之核', 'Vase of the Keepers': '守护者花瓶'}
+        translated = {'The Stonecore': '巨石之核', 'Vase of the Keepers': '守护者花瓶', body: '沉默的见证者在等待。'}
         engine.send_message.side_effect = lambda prompt, **_: json.dumps([
             translated[text] for text in json.loads(prompt.split('输入JSON：\n')[1])
         ], ensure_ascii=False)
@@ -321,12 +347,16 @@ class PtrJournalGearOverlayTests(TestCase):
                 command('--from-active', '--candidate', 'different.json')
             preflight = command('--from-active')
             self.assertFalse(preflight['publishable'])
-            self.assertEqual(preflight['unresolved_samples'], ['The Stonecore', 'Vase of the Keepers'])
+            self.assertEqual(preflight['unresolved'], 3)
+            self.assertEqual(preflight['unresolved_samples'], ['The Stonecore', 'Vase of the Keepers', body])
+            engine.send_message.assert_not_called()
             self.assertEqual(fetch.call_args.args[0]['variants'].keys(), {'281643'})
             self.assertEqual(set(row['id'] for row in fetch.call_args.args[0]['rows']), set(TARGETS))
             self.assertEqual(JournalState.objects.get().active_release_id, 12)
             prepared = command('--from-active', '--prepare')
             self.assertTrue(prepared['publishable'], prepared)
+            batches = [json.loads(call.args[0].split('输入JSON：\n')[1]) for call in engine.send_message.call_args_list]
+            self.assertEqual([set(batch) for batch in batches], [{'The Stonecore', 'Vase of the Keepers'}, {body}])
             plan = json.loads(Path(prepared['plan']).read_bytes())
             altered = deepcopy(plan)
             next(row for row in altered['rows'] if row['id'] == 67)['encounters'][0]['loot'][0]['difficulty_ids'] = [14]
@@ -350,6 +380,11 @@ class PtrJournalGearOverlayTests(TestCase):
             self.assertEqual({k: drops[0][k] for k in drop}, drop)
             self.assertEqual(drops[1]['name'], '守护者花瓶')
             self.assertTrue(drops[1]['ptr_cosmetic'])
+            uldaman = active.instances.get(journal_id=preview_id(1197)).encounters.get().payload
+            self.assertEqual(uldaman['description'], translated[body])
+            self.assertEqual(uldaman['ptr_text_sources']['description'], 'machine')
+            self.assertEqual([(row['item_id'], row['name'], row['ptr_text_sources']['name_zh']) for row in uldaman['loot']],
+                             [(ident, f'泰坦训练矩阵 {numeral}', 'official') for ident, numeral in matrices.items()])
             variant.refresh_from_db()
             self.assertEqual(variant.stats_json, {'intellect': 777})
             self.assertIn('20件', variant.metadata['ptr_localization']['effects'][0]['description_zh'])
