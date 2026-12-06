@@ -2,6 +2,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from bs4 import BeautifulSoup
 from django.test import SimpleTestCase, TestCase
 
 from botend.models import WowTalentNodeMetadata, WowTalentVersion
@@ -257,3 +258,20 @@ class NewsTalentScopeTests(TestCase):
             '战士', '防护', 'Speak to', '法拉克斯', 'in town.', 'Cast', '英武方阵', '.',
             '狂怒', 'Cast', '暴怒', '.', 'Cast', 'Rampage', 'through town.',
         ])
+
+    def test_scoped_terms_preserve_nested_markers_in_a_complete_sentence(self):
+        html = ('<h2>WARRIOR</h2><h3>Fury</h3><p>'
+                'During <strong><a href="/spell=1719">Recklessness</a></strong>, cast '
+                '<span><img src="/icon.png"/><em>Rampage</em></span> after 2 seconds.</p>'
+                '<p>Watch the crowds rampage.</p>')
+        glossary = WowNewsGlossary.from_pairs([('Fury Warrior', '狂怒战士')])
+        block, = self.service.translate_content_blocks([{'type': 'html', 'html': html}], glossary=glossary)
+        whole_sentence = self.engine.batches[0][2]
+        self.assertIn('⟦TAG_1⟧⟦TAG_2⟧⟦WOWTERM_001⟧⟦/TAG_2⟧⟦/TAG_1⟧', whole_sentence)
+        self.assertIn('⟦TAG_3⟧⟦ATOM_4⟧⟦TAG_5⟧⟦WOWTERM_002⟧⟦/TAG_5⟧⟦/TAG_3⟧', whole_sentence)
+        self.assertTrue(whole_sentence.endswith('after 2 seconds.'))
+        self.assertEqual(self.engine.batches[0][3], 'Watch the crowds rampage.')
+        soup = BeautifulSoup(block['html'], 'html.parser')
+        self.assertEqual(soup.select_one('strong a').get_text(), '鲁莽')
+        self.assertEqual(soup.select_one('span em').get_text(), '暴怒')
+        self.assertEqual(soup.img['src'], '/icon.png')

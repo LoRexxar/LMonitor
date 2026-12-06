@@ -184,6 +184,19 @@ class ArticleTranslationServiceTests(SimpleTestCase):
         self.assertEqual(engine.prompts, [])
         self.assertEqual(article.saved_fields, [])
 
+    def test_short_chinese_html_with_many_numbers_does_not_trigger_retranslation(self):
+        article = FakeArticle()
+        article.title_cn = '技能说明'
+        article.content = 'The Azerite crystal inflicts 528921 Fire damage to players upon impact. ' * 20
+        article.content_cn = '已有正文'
+        article.content_blocks = dumps_blocks([{'type': 'html', 'html': f'<p>{article.content}</p>'}])
+        article.content_blocks_cn = dumps_blocks([{'type': 'html', 'html': '<p>' + '晶体撞击造成528921点火焰伤害。' * 20 + '</p>'}])
+        svc = ArticleTranslationService(engine=FakeEngine(), glossary=WowNewsGlossary.empty())
+
+        self.assertFalse(svc.needs_translation(article))
+        article.content_blocks_cn = article.content_blocks
+        self.assertTrue(svc.needs_translation(article))
+
     def test_translate_title_strips_quotes(self):
         svc = ArticleTranslationService(engine=FakeEngine(['"中文标题"']), sleep_func=lambda _: None)
 
@@ -266,7 +279,7 @@ class ArticleTranslationServiceTests(SimpleTestCase):
         svc = ArticleTranslationService(
             engine=FakeEngine([
                 "⟦WOWTERM_001⟧更新",
-                json.dumps(["⟦WOWTERM_001⟧", "强化⟦WOWTERM_001⟧。"], ensure_ascii=False),
+                json.dumps(["⟦TAG_1⟧⟦WOWTERM_001⟧⟦/TAG_1⟧强化⟦WOWTERM_002⟧。"], ensure_ascii=False),
             ]),
             glossary=glossary,
             sleep_func=lambda _: None,
@@ -324,111 +337,154 @@ class ArticleTranslationServiceTests(SimpleTestCase):
         self.assertIn("织法者之触", translated[0]["html"])
         self.assertEqual(translated[1]["text"], "瞄准射击")
 
-    def test_wowhead_html_comments_are_not_translated_or_made_visible(self):
-        # Excerpts from Wowhead article 53818. The values are outside the comments.
-        href = "https://www.wowhead.com/ptr-2/spell=1328249"
-        source_html = (
-            f'<p><a href="{href}">Splintering Shield</a>: A thick Azerite crust reduces damage taken by '
-            '<!--pts2:0:0:1328249-->99<!-- -->%</p>'
-            '<p><!--pts2:0:0:1328247-->264461<!-- --> Fire damage every 2 sec for 20 sec to all players.</p>'
+    def test_wowhead_journal_translates_complete_inline_descriptions(self):
+        source = (
+            '<p><span><b><img src="https://wow.zamimg.com/images/wow/icons/small/inv_a.jpg"/>'
+            '<a href="https://www.wowhead.com/ptr-2/spell=1310225" target="_blank" data-entry="a">'
+            'Crystalline Impact</a></b></span>: The Azerite crystal inflicts '
+            '<!--pts1:0:0:1310225-->528921<!-- --> Fire damage upon impact.</p>'
+            '<p>Firing a <a href="/spell=1308577">Colossal Titanshell</a> inflicts '
+            '<!--pts1:0:0:1308577-->660813<!-- --> Arcane damage every 0.5 sec and increases damage taken by '
+            '<!--pts2:0:0:1308577-->5<!-- -->% for 20 sec.</p>'
+            '<p>Shield of Many reduces damage taken by <!--pts2:0:0:1328249-->99<!-- -->% for '
+            '<!--difficulty:14--><!--difficulty--><!--difficulty:15-->20 sec<!--difficulty-->.</p>'
+            '<p>Writhing Madness calls <!--singular:Guardian:Guardians-->Guardians<!--singular-->. '
+            '<!--difficulty:14-->10 sec<!--difficulty--> <!--difficulty:15--><!--difficulty-->'
+            '<!--difficulty:16--><!--pts1:0:0:1305273-->20<!-- --> sec<!--difficulty--></p>'
+            '<p>Lens Flare hits enemies within 8yd for 264461 Arcane damage. Cast '
+            '<a href="https://www.wowhead.com/ptr-2/spell=1308551/crystalline-sling"></a>.</p>'
         )
-        sent = []
+        answers = [
+            '⟦TAG_1⟧⟦TAG_2⟧⟦ATOM_3⟧⟦TAG_4⟧晶体冲击⟦/TAG_4⟧⟦/TAG_2⟧⟦/TAG_1⟧：'
+            '艾泽里特晶体在撞击时造成528,921点火焰伤害。',
+            '发射⟦TAG_1⟧巨型泰坦炮弹⟦/TAG_1⟧后，每0.5秒造成660813点奥术伤害，'
+            '使目标受到的伤害提高5%，持续20秒。',
+            '众生之盾使受到的伤害降低99%，持续20秒。',
+            '扭曲疯狂召唤守护者。10秒 / 20秒',
+            '透镜耀斑对8码内的敌人造成264461点奥术伤害。施放⟦TAG_1⟧晶体投掷⟦/TAG_1⟧。',
+        ]
+        engine = FakeEngine([json.dumps(answers, ensure_ascii=False)])
+        service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+        block, = service.translate_content_blocks([{"type": "html", "html": source}])
+        sent = json.loads(engine.prompts[0][0].split('输入JSON：\n')[1])
+        self.assertEqual(len(sent), 5)
+        self.assertEqual(len(engine.prompts), 1)
+        self.assertIn('660813 Arcane damage every 0.5 sec', sent[1])
+        self.assertIn('5% for 20 sec', sent[1])
+        self.assertIn('99% for 20 sec', sent[2])
+        self.assertIn('calls Guardians', sent[3])
+        self.assertRegex(sent[3], r'10 sec\s*/\s*20 sec')
+        self.assertIn('⟦TAG_1⟧Crystalline Sling⟦/TAG_1⟧', sent[4])
+        soup = BeautifulSoup(block['html'], 'html.parser')
+        self.assertEqual(block['original_html'], source)
+        self.assertNotIn('<!--', block['html'])
+        self.assertEqual(soup.a['target'], '_blank')
+        self.assertEqual(soup.a['data-entry'], 'a')
+        self.assertEqual(soup.a['href'], 'https://www.wowhead.com/ptr-2/spell=1310225')
+        self.assertEqual(soup.img['src'], 'https://wow.zamimg.com/images/wow/icons/small/inv_a.jpg')
+        self.assertEqual(soup.find_all('a')[-1].get_text(), '晶体投掷')
+        self.assertIn('528,921点', soup.p.get_text())
+        self.assertIn('每0.5秒造成660813点奥术伤害', soup.find_all('p')[1].get_text())
+        self.assertIn('99%，持续20秒', soup.find_all('p')[2].get_text())
 
-        class EchoEngine(FakeEngine):
+    def test_wowhead_wrong_numbers_units_and_nesting_retry_without_losing_valid_items(self):
+        source = (
+            '<p>Damage changes from <del>10%</del> to <ins>15%</ins> at 8 yards.</p>'
+            '<p>Deals 264461 Fire damage every 2 seconds for 20 seconds.</p>'
+            '<p><span><b>Ready</b></span></p>'
+            '<p>Increases damage dealt by 99% and damage taken by 10%.</p>'
+            '<p>Outside</p>'
+        )
+        ok_diff = '8码处伤害由⟦TAG_1⟧10%⟦/TAG_1⟧变更为⟦TAG_2⟧15%⟦/TAG_2⟧。'
+        ok_timer = '每2秒造成264,461点火焰伤害，持续20秒。'
+        ok_markup = '⟦TAG_1⟧⟦TAG_2⟧就绪⟦/TAG_2⟧⟦/TAG_1⟧'
+        ok_damage = '受到的伤害提高10%，造成的伤害提高99%。'
+        engine = FakeEngine([json.dumps(row, ensure_ascii=False) for row in [
+            [ok_diff.replace('10%', '15%').replace('15%⟦/TAG_2', '10%⟦/TAG_2'),
+             '持续2秒，每20秒造成264461点火焰伤害。',
+             '⟦TAG_1⟧⟦TAG_2⟧就绪⟦/TAG_1⟧⟦/TAG_2⟧',
+             '受到的伤害提高99%，造成的伤害提高10%。', '外部'],
+            [ok_diff.replace('8码', '8秒'), ok_timer.replace('264,461', '264,462'),
+             ok_markup + '⟦ATOM_9⟧', ok_damage],
+            [ok_diff, ok_timer, ok_markup],
+        ]])
+        service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+        block, = service.translate_content_blocks([{'type': 'html', 'html': source}])
+        doc = BeautifulSoup(block['html'], 'html.parser')
+        self.assertEqual(doc.find('del').get_text(), '10%')
+        self.assertEqual(doc.find('ins').get_text(), '15%')
+        self.assertEqual(doc.p.get_text(), '8码处伤害由10%变更为15%。')
+        self.assertEqual(doc.find_all('p')[1].get_text(), ok_timer)
+        self.assertEqual(doc.select_one('span b').get_text(), '就绪')
+        self.assertEqual(doc.find_all('p')[3].get_text(), ok_damage)
+        self.assertEqual(doc.find_all('p')[4].get_text(), '外部')
+        self.assertEqual([len(json.loads(prompt.split('输入JSON：\n')[1])) for prompt, _ in engine.prompts], [5, 4, 3])
+
+    def test_wowhead_nested_markup_uses_validated_text_fallback(self):
+        source = (
+            '<p><span><b><a href="/spell=1">Arcane Shot</a></b></span> inflicts '
+            '<!--pts1:0:0:1310225-->528921<!-- --> Fire damage every 2 sec for 20 sec.</p>'
+        )
+        engine = FakeEngine([
+            json.dumps(['造成528921点火焰伤害，每2秒一次，持续20秒。']),
+            json.dumps(['造成528921点火焰伤害，每2秒一次，持续20秒。']),
+            json.dumps(['造成528921点火焰伤害，每2秒一次，持续20秒。']),
+            json.dumps(['奥术射击', '造成5289点火焰伤害，每2秒一次，持续20秒。']),
+            json.dumps(['造成528921点火焰伤害，每2秒一次，持续20秒。']),
+        ])
+        service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+        block, = service.translate_content_blocks([{'type': 'html', 'html': source}])
+        self.assertEqual(len(engine.prompts), 5)
+        self.assertEqual(block['original_html'], source)
+        document = BeautifulSoup(block['html'], 'html.parser')
+        self.assertEqual(document.select_one('span b a')['href'], '/spell=1')
+        self.assertEqual(document.p.get_text(), '奥术射击 造成528921点火焰伤害，每2秒一次，持续20秒。')
+
+    def test_wowhead_normalizes_gatherer_names_highlights_and_bbcode(self):
+        source = (
+            '<script>WH.Gatherer.addData(6, 2, {"1308551":{"name_enus":"Crystalline Sling"}});</script>'
+            '<div class="news-post-content"><noscript>'
+            '<ul>\'<li><span style="color:#FFFFFF;font-weight:bold">Umbral Formation</span> '
+            '<a href="https://www.wowhead.com/ptr-2/spell=1308551/incorrect-slug"></a>'
+            '<a href="https://www.wowhead.com/item=2/helm-of-the-deep"></a></li></ul>'
+            '<p>[icon name=spell_shadow_test] [model npc=101003 img=x] [video=embed id=1] '
+            '[span class="fa fa-check"][/span] [span class="normal"]Choice[/span] [item-set=29]</p>'
+            '<p>Keep <span class="wh-unsupported-token"><span class="wh-unsupported-token">'
+            '[unknown=9]</span></span> clean.</p>'
+            '<p><!--difficulty:14-->10 sec<!--difficulty--><!--difficulty:15-->15 sec<!--difficulty-->'
+            '<!--difficulty:16-->20 sec<!--difficulty--></p>'
+            '<div><!--difficulty:16--><p class="ej-difficult">Mythic</p>A text<br/>Tail<!--difficulty--></div>'
+            '</noscript></div>'
+        )
+        block, = extract_structured_article(source, source='wowhead', base_url='https://www.wowhead.com/')
+        doc = BeautifulSoup(block['html'], 'html.parser')
+        self.assertEqual(doc.select_one('.wh-highlight')['style'], 'font-weight:bold')
+        self.assertEqual(doc.ul.get_text(strip=True), 'Umbral FormationCrystalline SlingHelm of the Deep')
+        self.assertEqual(doc.select_one('img.wh-inline-icon')['src'],
+                         'https://wow.zamimg.com/images/wow/icons/small/spell_shadow_test.jpg')
+        self.assertEqual(doc.select_one('a[data-wh-entity="item-set"]')['href'], 'https://www.wowhead.com/item-set=29')
+        self.assertEqual(len(doc.select('.wh-unsupported-token')), 1)
+        self.assertEqual(doc.select_one('.wh-inline-symbol').get_text(), '✓')
+        self.assertIn('10 sec / 15 sec / 20 sec', doc.get_text())
+        self.assertEqual(doc.select_one('p.ej-difficult').get_text(), 'Mythic')
+        self.assertIn('A text<br/>Tail', block['html'])
+        self.assertEqual(normalize_wowhead_html_fragment(block['html']), block['html'])
+
+        class InspectingEngine(FakeEngine):
             def send_message(self, prompt, *, max_tokens):
-                batch = json.loads(prompt.split("输入JSON：\n", 1)[1])
-                sent.extend(batch)
-                return json.dumps(batch, ensure_ascii=False)
+                self.prompts.append((prompt, max_tokens))
+                items = json.loads(prompt.split('输入JSON：\n')[1])
+                return json.dumps([item.replace('Keep', '保持').replace('clean.', '清晰。') for item in items])
 
-        svc = ArticleTranslationService(engine=EchoEngine(), sleep_func=lambda _: None)
-        block, = svc.translate_content_blocks(
-            [{"type": "html", "html": source_html}],
-            glossary=WowNewsGlossary.from_pairs([("Splintering Shield", "碎裂护盾")]),
-        )
-        soup = BeautifulSoup(block["html"], "html.parser")
-        self.assertEqual(block["original_html"], source_html)
-        self.assertFalse(any("pts2:" in text for text in sent), sent)
-        self.assertEqual(soup.a["href"], href)
-        self.assertEqual(soup.a.get_text(), "碎裂护盾")
-        self.assertTrue(soup.p.get_text().endswith("99%"))
-        self.assertEqual(soup.find_all("p")[1].get_text(" ", strip=True),
-                         "264461 Fire damage every 2 sec for 20 sec to all players.")
-        self.assertNotIn("pts2:", soup.get_text())
-
-    def test_wowhead_pts_clauses_keep_damage_range_and_timing_together(self):
-        first = 'Inflicts 158676 Fire damage to players within 100 yards every 3 sec.'
-        second = 'Inflicts 264461 Fire damage every 2 sec for 20 sec.'
-        first_cn = '造成158676点火焰伤害，目标为100码内的玩家，每3秒一次。'
-        second_cn = '造成264461点火焰伤害，每2秒一次，持续20秒。'
-        source = ('<p><a href="/spell=1328247">Explode</a> '
-                  'Inflicts <!--pts1:0:0:1328247-->158676<!-- --> Fire damage to players within 100 yards every 3 sec.</p>'
-                  '<p>Inflicts <!--pts2:0:0:1328247-->264461<!-- --> Fire damage every 2 sec for 20 sec.</p>')
-        # Test the actual outbound JSON, not just a helper's list of strings.
-        for range_reply, timer_reply in (
-            (first_cn, second_cn),
-            ('范围为158676100码，每3秒一次。', second_cn),
-            ('范围为158676码，造成100点火焰伤害，每3秒一次。', second_cn),
-            (first_cn, '造成264461点火焰伤害，持续20秒。'),
-            (first_cn, second_cn.replace('2秒', '2秒2秒')),
-            (first_cn, second_cn.replace('每2秒', '每2秒半')),
-            (first_cn, '每2秒造成264461点火焰伤害，持续20秒。'),
-            (first_cn, '造成264461点火焰伤害，持续2秒，每20秒一次。'),
-        ):
-            with self.subTest(range_reply=range_reply, timer_reply=timer_reply):
-                engine = FakeEngine([json.dumps(['爆炸', range_reply, timer_reply])])
-                svc = ArticleTranslationService(engine=engine, sleep_func=lambda _: None)
-                block, = svc.translate_content_blocks([{'type': 'html', 'html': source}], glossary=WowNewsGlossary.empty())
-                self.assertEqual(json.loads(engine.prompts[0][0].split('输入JSON：\n')[1]), ['Explode', first, second])
-                self.assertEqual(block['original_html'], source)
-                doc = BeautifulSoup(block['html'], 'html.parser')
-                self.assertEqual(doc.a['href'], '/spell=1328247')
-                self.assertEqual(doc.a.get_text(), '爆炸')
-                self.assertEqual(doc.p.get_text(), '爆炸 ' + (first_cn if range_reply == first_cn else first))
-                self.assertIn('<!--pts1:0:0:1328247-->158676<!-- -->', block['html'])
-                if timer_reply == second_cn:
-                    self.assertEqual(doc.find_all('p')[1].get_text(), second_cn)
-                else:
-                    self.assertTrue(block['html'].endswith(source[source.rindex('<p>'):]))
-
-    def test_wowhead_raw_comments_stay_hidden_through_writeback(self):
-        for marker in ('<!--pts2:0:0:1328249-->99<!-- -->%',
-                       '<!--[secret](https://example.com/hidden)-->'):
-            with self.subTest(marker=marker):
-                raw = '<div class="news-post-content">' + marker + '<p>Outside</p></div>'
-                blocks = extract_structured_article(raw, source='wowhead')
-                engine = FakeEngine([json.dumps(['外部'])])
-                svc = ArticleTranslationService(engine=engine, sleep_func=lambda _: None)
-                block, = svc.translate_content_blocks(blocks, glossary=WowNewsGlossary.empty())
-                self.assertEqual(json.loads(engine.prompts[0][0].split('输入JSON：\n')[1]), ['Outside'])
-                self.assertEqual(block['original_html'], marker + '<p>Outside</p>')
-                self.assertEqual(block['html'], marker + '<p>外部</p>')
-                self.assertEqual(normalize_wowhead_html_fragment(block['html']), block['html'])
-
-    def test_wowhead_ambiguous_sentences_are_not_partially_writable(self):
-        for sentence, wrong in (
-            ('<a href="/spell=1328247">Explode (every 2 sec for 20 sec)</a>: '
-             'Inflicts <!--pts2:0:0:1328247-->264461<!-- --> Fire damage.',
-             '爆炸（持续2秒，每20秒一次）'),
-            ('Inflicts <!--pts2:0:0:1328247-->264461<!-- --> Fire damage to '
-             '<a href="/players">marked players</a> every 2 sec for 20 sec.',
-             '持续2秒，每20秒一次。'),
-            ('Increases damage dealt by <!--pts2:0:0:1328249-->99<!-- -->% and damage taken by 10%.',
-             '受到的伤害提高99%，造成的伤害提高10%。'),
-        ):
-            with self.subTest(sentence=sentence):
-                sent = []
-
-                class WrongEngine(FakeEngine):
-                    def send_message(self, prompt, *, max_tokens):
-                        batch = json.loads(prompt.split('输入JSON：\n')[1])
-                        sent.extend(batch)
-                        return json.dumps(['外部' if text == 'Outside' else wrong for text in batch])
-
-                src = '<p>' + sentence + '</p><p>Outside</p>'
-                svc = ArticleTranslationService(engine=WrongEngine(), sleep_func=lambda _: None)
-                block, = svc.translate_content_blocks([{'type': 'html', 'html': src}], glossary=WowNewsGlossary.empty())
-                self.assertEqual(block['html'], '<p>' + sentence + '</p><p>外部</p>')
-                self.assertEqual(sent, ['Outside'])
+        engine = InspectingEngine()
+        service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+        rendered, = service.translate_content_blocks([block])
+        for prompt, _ in engine.prompts:
+            payload = prompt.split('输入JSON：\n')[1]
+            for raw in ('[unknown=', '[model ', '[video=', '[span ', '[icon '):
+                self.assertNotIn(raw, payload)
+        self.assertIn('保持', rendered['html'])
+        self.assertIn('[unknown=9]', rendered['html'])
 
     def test_translate_content_blocks_keeps_html_nodes_aligned_when_one_translation_fails(self):
         class MissingWorldcoreEngine(FakeEngine):
@@ -438,7 +494,7 @@ class ArticleTranslationServiceTests(SimpleTestCase):
                 translations = {
                     "Full Summary": "完整摘要",
                     "Story twist.": "剧情转折",
-                    "Transmog": "幻化",
+                    "⟦TAG_1⟧Transmog⟦/TAG_1⟧": "⟦TAG_1⟧幻化⟦/TAG_1⟧",
                     "Armor identity.": "护甲定位",
                 }
                 return json.dumps([
@@ -488,7 +544,7 @@ class ArticleTranslationServiceTests(SimpleTestCase):
 
     def test_translate_content_blocks_keeps_valid_items_from_partial_aligned_response(self):
         engine = FakeEngine([
-            json.dumps(["完整摘要", "", "剧情转折", "幻化", "护甲定位"], ensure_ascii=False),
+            json.dumps(["完整摘要", "", "剧情转折", "⟦TAG_1⟧幻化⟦/TAG_1⟧", "护甲定位"], ensure_ascii=False),
         ])
         svc = ArticleTranslationService(engine=engine, sleep_func=lambda _: None)
         source_html = (
@@ -1088,7 +1144,7 @@ class ArticleContentServiceTests(SimpleTestCase):
 
         self.assertIn('<img src="https://bnetcmsus-a.akamaihd.net/cms/content_entry_media/ay/IMAGE.png"/>', html_result)
         self.assertIn('href="https://bnetcmsus-a.akamaihd.net/cms/content_entry_media/ay/IMAGE.png"', html_result)
-        self.assertIn('<a href="https://www.wowhead.com/item=1"></a>', html_result)
+        self.assertIn('<a href="https://www.wowhead.com/item=1">Item 1</a>', html_result)
 
     def test_extract_wowhead_article_restores_screenshot_markup_from_script(self):
         html = r'''

@@ -8,7 +8,10 @@ import requests
 from django.conf import settings
 
 from core.glm import GLMClient
-from botend.services.article_content_service import article_blocks_match_reference, blocks_to_plain_text, dumps_blocks, html_block_translate_texts, loads_blocks, translate_blocks
+from botend.services.article_content_service import (
+    apply_html_block_translations, article_blocks_match_reference, blocks_to_plain_text, dumps_blocks,
+    has_matching_numbers, html_block_translation_segments, loads_blocks, translate_blocks,
+)
 from botend.services.wow_news_glossary_service import WowNewsGlossary, resolve_article_game_version
 from botend.services.news_talent_scope import block_text_items, plain_scopes, protect_units, title_scope
 from utils.log import logger
@@ -189,6 +192,8 @@ class ArticleTranslationService:
             "除形如 ⟦WOWTERM_001⟧ 的术语占位符外，不得保留英文普通词、英文说明词或英文技能名；"
             "术语没有本地中文映射时，也应译成中文而不是保留英文。"
             "数组中形如 ⟦WOWTERM_001⟧ 的术语占位符必须原样保留，不得翻译、改写、拆分或删除。"
+            "原样保留所有成对的 ⟦TAG_1⟧…⟦/TAG_1⟧ 和独立的 ⟦ATOM_1⟧，保持配对与嵌套，标签内文字仍需翻译。"
+            "完整保留数值、小数、百分比、时间与距离单位及其含义。勿互换持续时间、触发间隔、删除值与新增值。"
             "仅输出 JSON 数组（不要输出其它文字/解释/Markdown）。\n\n"
             f"输入JSON：\n{json.dumps(batch, ensure_ascii=False)}"
         )
@@ -282,66 +287,86 @@ class ArticleTranslationService:
         if not source_blocks or not self.available():
             return []
 
-        text_items, scopes = block_text_items(source_blocks)
-        if not text_items:
-            return source_blocks
-
-        translated_by_index: Dict[int, str] = {}
+        fragments = {
+            index: html_block_translation_segments(block["html"])
+            for index, block in enumerate(source_blocks)
+            if block.get("type") == "html" and block.get("html")
+        }
+        text_items, scopes = block_text_items(source_blocks, {
+            index: segments for index, (_, segments) in fragments.items()
+        })
+        items_by_block = {}
+        for item_index, block_index, _ in text_items:
+            items_by_block.setdefault(block_index, []).append(item_index)
+        segment_by_item = {
+            item: segment
+            for block_index, (_, segments) in fragments.items()
+            for item, segment in zip(items_by_block.get(block_index, ()), segments)
+        }
         glossary = glossary or self._default_glossary(branch)
-        protected_units = protect_units(glossary, [text for _, _, text in text_items], scopes, branch=branch)
-        i = 0
-        while i < len(text_items):
-            batch = []
-            batch_indexes = []
-            total = 0
-            while i < len(text_items) and len(batch) < 10:
-                item_index, _block_index, text = text_items[i]
-                if batch and (total + len(text) > 4000):
-                    break
-                batch.append(text)
-                batch_indexes.append(item_index)
-                total += len(text)
-                i += 1
-
-            protected_batch = protected_units[i - len(batch):i]
-            translated_list = self._translate_protected_batch(protected_batch, glossary=glossary)
-            for item_index, translated in zip(batch_indexes, translated_list):
-                if translated:
-                    translated_by_index[item_index] = translated
-
-            self.sleep_func(0.6)
+        texts = [text for _, _, text in text_items]
+        validators = [
+            segment_by_item[index].accepts if index in segment_by_item else
+            (lambda translated, source=source: has_matching_numbers(source, translated))
+            for index, source in enumerate(texts)
+        ]
+        translations, rejected = self._translate_block_units(texts, scopes, validators, glossary, branch)
+        fallback = []
+        for index in sorted(rejected):
+            segment = segment_by_item.get(index)
+            if not translations[index] and segment and segment.has_markup:
+                fallback.extend((index, part, text) for part, text in segment.fallback_parts())
+        if fallback:
+            retry_values, _ = self._translate_block_units(
+                [text for _, _, text in fallback],
+                [scopes[index] for index, _, _ in fallback],
+                [lambda value, source=text: has_matching_numbers(source, value) for _, _, text in fallback],
+                glossary, branch,
+            )
+            parts_by_item = {}
+            for (index, part, _), value in zip(fallback, retry_values):
+                if value:
+                    parts_by_item.setdefault(index, {})[part] = value
+            for index, parts in parts_by_item.items():
+                segment = segment_by_item[index]
+                candidate = segment.join_fallback(parts)
+                if segment.accepts(candidate):
+                    translations[index] = candidate
 
         result_blocks = []
         for index, block in enumerate(source_blocks):
-            new_block = dict(block)
-            if block.get("type") == "html":
-                translations_by_node_index = {
-                    node_index: translated_by_index[item_index]
-                    for node_index, (item_index, _block_index, _text) in enumerate(
-                        item for item in text_items if item[1] == index
-                    )
-                    if item_index in translated_by_index
-                }
-                new_block = html_block_translate_texts(
-                    block,
-                    {},
-                    [],
-                    translated_by_node_index=translations_by_node_index,
-                )
-            else:
-                translated = next(
-                    (
-                        translated_by_index[item_index]
-                        for item_index, block_index, _text in text_items
-                        if block_index == index and item_index in translated_by_index
-                    ),
-                    None,
-                )
-                if translated:
-                    new_block["original"] = (block.get("text") or "").strip()
-                    new_block["text"] = translated
-            result_blocks.append(new_block)
+            values = [translations[item] for item in items_by_block.get(index, ())]
+            if index in fragments:
+                soup, segments = fragments[index]
+                block = apply_html_block_translations(block, soup, segments, values)
+            elif values and values[0]:
+                block = {**block, "original": (block.get("text") or "").strip(), "text": values[0]}
+            result_blocks.append(block)
         return result_blocks
+
+    def _translate_block_units(self, texts, scopes, validators, glossary, branch):
+        if not texts:
+            return [], set()
+        protected_units = protect_units(glossary, texts, scopes, branch=branch)
+        translations, rejected = [], set()
+        i = 0
+        while i < len(texts):
+            start = i
+            total = 0
+            while i < len(texts) and i - start < 10:
+                length = len(protected_units[i].text)
+                if i > start and total + length > 4000:
+                    break
+                total += length
+                i += 1
+            rejected_batch = set()
+            translations.extend(self._translate_protected_batch(
+                protected_units[start:i], glossary=glossary, validators=validators[start:i], rejected=rejected_batch,
+            ))
+            rejected.update(start + index for index in rejected_batch)
+            self.sleep_func(0.6)
+
+        return translations, rejected
 
     def _translate_protected_batch(
         self,
@@ -350,6 +375,8 @@ class ArticleTranslationService:
         glossary: WowNewsGlossary,
         request_budget: Optional[List[int]] = None,
         prompt_prefix: str = "",
+        validators=None,
+        rejected=None,
     ) -> List[Optional[str]]:
         """Translate a batch while preserving indexes and bounding retries."""
         if not protected_batch:
@@ -374,7 +401,7 @@ class ArticleTranslationService:
                 if result:
                     received_result = True
                 parsed = json.loads(result)
-            except Exception:
+            except (TypeError, ValueError):
                 parsed = None
 
             if isinstance(parsed, list) and len(parsed) == len(pending_batch):
@@ -389,9 +416,11 @@ class ArticleTranslationService:
                         value = ""
                     if value and protected.is_intact(value):
                         restored = glossary.restore(value, protected.replacements).strip()
-                        if restored:
+                        if restored and (validators is None or validators[original_index](restored)):
                             translated[original_index] = restored
                             continue
+                    if value and rejected is not None:
+                        rejected.add(original_index)
                     unresolved_indexes.append(original_index)
                 pending_indexes = unresolved_indexes
                 if not pending_indexes:
@@ -411,12 +440,17 @@ class ArticleTranslationService:
 
         split_at = max(1, len(pending_indexes) // 2)
         for indexes in (pending_indexes[:split_at], pending_indexes[split_at:]):
+            split_rejected = set()
             batch_result = self._translate_protected_batch(
                 [protected_batch[index] for index in indexes],
                 glossary=glossary,
                 request_budget=request_budget,
                 prompt_prefix=prompt_prefix,
+                validators=[validators[index] for index in indexes] if validators is not None else None,
+                rejected=split_rejected,
             )
+            if rejected is not None:
+                rejected.update(indexes[index] for index in split_rejected)
             for original_index, value in zip(indexes, batch_result):
                 translated[original_index] = value
         return translated
@@ -438,14 +472,23 @@ class ArticleTranslationService:
             return False
         if not translated_blocks or len(translated_blocks) != len(source_blocks):
             return True
-        source_text_len = len(blocks_to_plain_text(source_blocks))
-        translated_text_len = len(blocks_to_plain_text(translated_blocks))
+        source_plain = blocks_to_plain_text(source_blocks)
+        translated_plain = blocks_to_plain_text(translated_blocks)
+        source_text_len = len(source_plain)
+        translated_text_len = len(translated_plain)
+        if all(block.get("type") == "html" for block in source_blocks):
+            if source_plain and not translated_plain:
+                return True
+            if source_text_len < 500:
+                return False
+            if translated_text_len < source_text_len * 0.18:
+                return True
+            letters = [char for char in translated_plain if char.isalpha()]
+            return sum(char.isascii() for char in letters) > len(letters) * 0.6
         # 部分翻译检测：翻译文本长度应接近原文（至少 60%）
         if source_text_len >= 500 and translated_text_len < max(300, int(source_text_len * 0.6)):
             return True
         # 检查是否有未翻译的英文段落残留
-        source_plain = blocks_to_plain_text(source_blocks)
-        translated_plain = blocks_to_plain_text(translated_blocks)
         # 如果翻译后仍有大量英文（>30%字符是 ASCII），可能翻译不完整
         if source_text_len >= 1000:
             ascii_count = sum(1 for c in translated_plain if ord(c) < 128)

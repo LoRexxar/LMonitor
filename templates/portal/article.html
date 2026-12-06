@@ -46,6 +46,11 @@
         .article-content a { color: #4f46e5; text-decoration: underline; }
         .article-content del { color: #b91c1c; text-decoration: line-through; text-decoration-thickness: 2px; background: #fef2f2; padding: 0 0.12rem; }
         .article-content ins { color: #047857; text-decoration: none; background: #ecfdf5; padding: 0 0.12rem; }
+        .article-content .wh-highlight { color: #4338ca; font-weight: 700; }
+        .article-content img.wh-inline-icon { display: inline-block; width: 16px; height: 16px; margin: 0 0.2em 0 0; border-radius: 3px; vertical-align: -2px; }
+        .portal-theme-dark .article-content .wh-highlight { color: #c7d2fe; }
+        .portal-theme-dark .article-content del { color: #fecaca; background: #450a0a; }
+        .portal-theme-dark .article-content ins { color: #a7f3d0; background: #022c22; }
         .article-content a:hover { color: #4338ca; }
         .article-content code { background: #f1f5f9; padding: 0.15rem 0.4rem; border-radius: 0.25rem; font-family: 'Courier New', monospace; font-size: 0.9em; }
         .article-content pre { background: #1e293b; color: #e2e8f0; padding: 1rem; border-radius: 0.5rem; overflow-x: auto; margin: 1rem 0; }
@@ -147,6 +152,13 @@
             });
             template.content.querySelectorAll('noscript').forEach(el => el.replaceWith(...el.childNodes));
             template.content.querySelectorAll('*').forEach(el => {
+                const color = (el.style?.color || '').toLowerCase().replace(/\s/g, '');
+                const rgb = color.match(/^rgba?\((\d+),(\d+),(\d+)(?:,[\d.]+)?\)$/);
+                if (color === 'white' || (rgb && rgb.slice(1).every(channel => Number(channel) >= 235))) {
+                    el.style.removeProperty('color');
+                    if (!el.getAttribute('style')?.trim()) el.removeAttribute('style');
+                    el.classList.add('wh-highlight');
+                }
                 const reference = ['ptr', 'retail'].includes(branch)
                     && el.matches('a.guide-ref, span.guide-ref')
                     && el.dataset.referenceBranch === branch

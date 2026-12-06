@@ -28,9 +28,13 @@ _CONTAINER_TAGS = {
     "b", "bold", "i", "italic", "u", "s", "strike", "del", "ins",
     "center", "left", "right", "quote", "code", "pre", "url", "color",
     "size", "table", "thead", "tbody", "tfoot", "tr", "td", "th",
-    "ul", "ol", "list", "li", "html", "h1", "h2", "h3", "h4", "h5", "h6",
+    "ul", "ol", "list", "li", "html", "span", "h1", "h2", "h3", "h4", "h5", "h6",
 }
-_VOID_TAGS = {"item", "spell", "npc", "object", "quest", "achievement", "screenshot", "img", "br", "db"}
+ENTITY_TAGS = {"item", "item-set", "spell", "npc", "object", "quest", "achievement", "currency", "faction"}
+_VOID_TAGS = ENTITY_TAGS | {"screenshot", "img", "br", "db", "icon", "model", "video", "youtube"}
+INLINE_BBCODE = re.compile(
+    r"\[/?(?:del|ins|strike|s|span|icon|model|video|item-set|youtube)(?=[\s=\]])", re.I,
+)
 _STRUCTURAL_CONTEXTS = {"center", "table", "thead", "tbody", "tfoot", "tr", "ul", "ol", "list"}
 
 
@@ -274,8 +278,22 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str]) -> str:
         return _render_screenshot(node, context)
     if name == "youtube":
         return _render_youtube(node)
-    if name in {"item", "spell", "npc", "object", "quest", "achievement"}:
+    if name in ENTITY_TAGS:
         return _render_entity(node, context, ancestors)
+    if name == "span":
+        classes = set(node.attrs.get("class", "").lower().split())
+        if not children.strip() and classes & {"fa-check", "fa-times"}:
+            return '<span class="wh-inline-symbol" aria-hidden="true">{}</span>'.format(
+                '✓' if 'fa-check' in classes else '×',
+            )
+        return f"<span>{children}</span>" if children else ""
+    if name == "icon":
+        icon = node.attrs.get("name", "") or node.value
+        if re.fullmatch(r"[A-Za-z0-9_-]+", icon):
+            return f'<img class="wh-inline-icon" src="https://wow.zamimg.com/images/wow/icons/small/{icon}.jpg" alt="" loading="lazy"/>'
+        return ""
+    if name in {"model", "video"}:
+        return '<span class="wh-media-placeholder" hidden></span>'
     if name == "db":
         return children
     if name in {"color", "size"}:

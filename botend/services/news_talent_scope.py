@@ -5,10 +5,10 @@ import re
 from botend.constants.hero_talents import SPEC_HERO_SUBTREE_NAMES
 from botend.constants.wow import CLASS_SPEC_MAP
 from botend.services.article_content_service import (
-    BeautifulSoup, TEXT_BLOCK_TYPES, _clean_inline_text, _translatable_html_text_nodes,
+    BeautifulSoup, INLINE_MARK, TEXT_BLOCK_TYPES, html_block_translation_segments,
 )
 from botend.services.wow_news_glossary_service import (
-    _COMMON_ENGLISH_NON_SKILL_WORDS, _name_candidate_queries, _skill_context,
+    ProtectedText, _COMMON_ENGLISH_NON_SKILL_WORDS, _name_candidate_queries, _skill_context,
 )
 
 
@@ -19,7 +19,6 @@ _SPECS = {spec.lower(): spec for specs in CLASS_SPEC_MAP.values() for spec in sp
 # not its grammatical suffix, and never promote a lowercase common noun.
 _WORD = re.compile(r"(?<![\w'’/-])[A-Z][a-zA-Z]+(?![\w/-])")
 _SECTION = re.compile(r'(?:[A-Z][\w’\'-]*(?:\s+|$)|(?:and|of|the|for)\s+){1,8}$')
-_INLINE = {'a', 'b', 'em', 'i', 'span', 'strong', 'u'}
 
 
 def _heading_scope(text, parent):
@@ -86,30 +85,7 @@ def plain_scopes(texts):
         yield current
 
 
-def _inline_neighbor(node, *, before):
-    """Nearest literal text in the same inline flow; don't cross a block, break or code."""
-    from bs4.element import NavigableString
-
-    raw = str(node)
-    space = ' ' if (raw[:1] if before else raw[-1:]).isspace() else ''
-    while True:
-        sibling = node.previous_sibling if before else node.next_sibling
-        if sibling is None:
-            node = node.parent
-            if node.name not in _INLINE:
-                return ''
-            continue
-        while getattr(sibling, 'name', None) in _INLINE and sibling.contents:
-            sibling = sibling.contents[-1 if before else 0]
-        if type(sibling) is not NavigableString:  # Not e.g. a Comment containing 'Cast'.
-            return ''
-        if sibling.strip():
-            return str(sibling) + space if before else space + str(sibling)
-        space += str(sibling)
-        node = sibling
-
-
-def _tier_bonus_scope(node, items):
+def _tier_bonus_scope(text, items):
     """A class label outside the list owns only the adjacent spec's bonus rows."""
     from bs4.element import NavigableString
 
@@ -117,7 +93,7 @@ def _tier_bonus_scope(node, items):
         return _EMPTY
     row, spec_item = items
     bonuses, specs = row.parent, spec_item.parent
-    if (row.string is not node or bonuses.name != 'ul' or bonuses.parent is not spec_item
+    if (row.get_text().strip() != text or bonuses.name != 'ul' or bonuses.parent is not spec_item
             or specs.name != 'ul'):
         return _EMPTY
     children = [c for c in spec_item.contents if not (isinstance(c, str) and not c.strip())]
@@ -143,24 +119,23 @@ def _tier_bonus_scope(node, items):
     return scope if scope[1] else _EMPTY
 
 
-def _html_units(html, outer, headings):
-    # Use precisely the renderer's visible-node iterator and cleaning. List
-    # headings own their descendants, not the next sibling or following prose.
-    if not BeautifulSoup:
-        return
-    soup = BeautifulSoup(html, 'html.parser')
+def _html_units(segments, outer, headings):
     list_scopes = {}
+    seen_headings = set()
 
-    for node in _translatable_html_text_nodes(soup):
-        text = _clean_inline_text(str(node))
+    for segment in segments:
+        node = segment.nodes[0]
+        text = segment.visible_text
         heading = node.find_parent(re.compile('^h[1-6]$'))
         if heading is not None:
-            level = int(heading.name[1])
-            while headings and headings[-1][0] >= level:
-                headings.pop()
-            parent = headings[-1][1] if headings else outer
-            headings.append((level, _heading_scope(heading.get_text(' ', strip=True), parent)))
-            yield text, _EMPTY
+            if id(heading) not in seen_headings:
+                seen_headings.add(id(heading))
+                level = int(heading.name[1])
+                while headings and headings[-1][0] >= level:
+                    headings.pop()
+                parent = headings[-1][1] if headings else outer
+                headings.append((level, _heading_scope(heading.get_text(' ', strip=True), parent)))
+            yield segment.source, _EMPTY
             continue
         current = headings[-1][1] if headings else outer
         items = node.find_parents('li')
@@ -169,31 +144,33 @@ def _html_units(html, outer, headings):
                 current = list_scopes[id(li)]
                 break
         if not current[0] and text.startswith(('2-Set Bonus:', '4-Set Bonus:')):
-            current = _tier_bonus_scope(node, items)
+            current = _tier_bonus_scope(text, items)
         if items and (_heading_scope(text, current)[0] or text.isupper()):
             li = items[0]
             label = ''.join(str(c) if isinstance(c, str) else c.get_text() for c in li.contents
                             if getattr(c, 'name', None) not in ('ul', 'ol')).strip()
             if label == text:
                 list_scopes[id(li)] = _heading_scope(text, current)
-                yield text, _EMPTY
+                yield segment.source, _EMPTY
                 continue
-        # A node consisting of one name is often just an inline link or emphasis,
-        # not a standalone talent entry. Neighbours inform the reading only;
-        # the actual text, offsets and model request remain the renderer's node.
-        if (current[0] and _WORD.fullmatch(text)
-                and not _skill_context(_inline_neighbor(node, before=True), _inline_neighbor(node, before=False))):
+        if current[0] and _WORD.fullmatch(text):
             current = _EMPTY
-        yield text, current
+        yield segment.source, current
 
 
-def block_text_items(blocks):
+def block_text_items(blocks, segments_by_block=None):
     items, scopes = [], []
     outer = _EMPTY
     headings = []
     for index, block in enumerate(blocks):
         if block.get('type') == 'html':
-            units = _html_units(block.get('html') or '', outer, headings)
+            if segments_by_block is None:
+                if not BeautifulSoup:
+                    continue
+                _, segments = html_block_translation_segments(block.get('html') or '')
+            else:
+                segments = segments_by_block.get(index, ())
+            units = _html_units(segments, outer, headings)
         elif block.get('type') in TEXT_BLOCK_TYPES and (text := (block.get('text') or '').strip()):
             if headings:
                 outer = headings[-1][1]
@@ -220,7 +197,7 @@ def _skill_mentions(text, cls, spec):
         name = m.group()
         key = name.casefold()
         if key not in _CLASSES and key not in _SPECS and key not in _COMMON_ENGLISH_NON_SKILL_WORDS and (
-                _skill_context(text[:m.start()], text[m.end():]) or name == text):
+                _skill_context(text[:m.start()], text[m.end():]) or name == text.strip()):
             yield m, name
     if (cls, spec) == ('Druid', 'Guardian') and text.startswith(('2-Set Bonus:', '4-Set Bonus:')):
         for group in _GUARDIAN_GROUP.finditer(text):
@@ -231,16 +208,39 @@ def _skill_mentions(text, cls, spec):
             yield m, 'Atonement'  # Consume the full plural; query only its evidenced central name.
 
 
+_MASKED_MARK = re.compile(r'\u2002[\u2000\u2001]+\u2003')
+
+
+def _mask_inline_marks(text):
+    # 先用唯一的空白序列表示标签，让前后文判定能越过标签，同时保留原有占位符边界。
+    marks = {}
+
+    def replace(match):
+        bits = f'{len(marks):b}'.translate(str.maketrans('01', '\u2000\u2001'))
+        key = '\u2002' + bits + '\u2003'
+        marks[key] = match[0]
+        return key
+
+    return INLINE_MARK.sub(replace, text), marks
+
+
+def _restore_inline_marks(protected, marks):
+    if not marks:
+        return protected
+    return ProtectedText(_MASKED_MARK.sub(lambda match: marks[match[0]], protected.text), protected.replacements)
+
+
 def protect_units(glossary, texts, scopes, *, branch: str = 'retail'):
     """按文章版本和段落职责找到可保护的单词天赋。"""
+    masked = [_mask_inline_marks(text) for text in texts]
     if branch in ('forever', 'classic'):
-        return [glossary.protect(text) for text in texts]
+        return [_restore_inline_marks(glossary.protect(text), marks) for text, marks in masked]
 
     from botend.models import WowTalentNodeMetadata
 
     mentions = []
     names, classes = set(), set()
-    for text, (cls, spec) in zip(texts, scopes):
+    for (text, _), (cls, spec) in zip(masked, scopes):
         matches = list(_skill_mentions(text, cls, spec)) if cls else []
         if matches:
             names.update(key for _, key in matches)
@@ -270,7 +270,7 @@ def protect_units(glossary, texts, scopes, *, branch: str = 'retail'):
                 translations[cls, None, name].add(zh)
 
     result = []
-    for text, (cls, spec), matches in zip(texts, scopes, mentions):
+    for (text, marks), (cls, spec), matches in zip(masked, scopes, mentions):
         local = []
         for m, key in matches:
             if key != m.group() and not glossary.allows_local_name(key):
@@ -280,5 +280,6 @@ def protect_units(glossary, texts, scopes, *, branch: str = 'retail'):
                 # Conflicting ranks/readings are not evidence for either a
                 # talent name or a lower-priority world/NPC homonym.
                 local.append((m, next(iter(values)) if len(values) == 1 else ''))
-        result.append(glossary.protect(text, local_matches=local) if local else glossary.protect(text))
+        protected = glossary.protect(text, local_matches=local) if local else glossary.protect(text)
+        result.append(_restore_inline_marks(protected, marks))
     return result
