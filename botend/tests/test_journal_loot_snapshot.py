@@ -39,6 +39,36 @@ class JournalLootSnapshotTests(TestCase):
         return snapshots.read_loot_projection(self.release.id, 10, difficulty, self.source,
                                              journal_version=data['loot_versions'][str(difficulty)])
 
+    def test_localized_ptr_snapshot_uses_new_release_and_same_verified_seals(self):
+        from botend.services.ptr_journal_difficulty import BUILD, OVERLAY, RELEASE
+
+        iid = 1221022
+        overlay = {'source_build': BUILD, 'artifact_sha256': OVERLAY, 'source_journal_id': 1022}
+        original = JournalRelease(pk=RELEASE, build=BUILD, manifest={'ptr_overlays': {str(iid): overlay}})
+        derived = JournalRelease(pk=RELEASE + 1, build=BUILD, manifest={'ptr_overlays': {
+            str(iid): {**overlay, 'base_release_id': RELEASE, 'localization_sha256': 'a' * 64},
+        }})
+        before = snapshots.coordinate(original.pk, iid, 2, instance_source(original, iid))
+        source = instance_source(derived, iid)
+        self.assertEqual(source['base_release_id'], RELEASE)
+        with self.assertNumQueries(0):
+            queued = snapshots.read_loot_projection(derived.pk, iid, 2, source)
+        self.assertEqual(queued['snapshot']['state'], 'building')
+        after, = (json.loads(path.read_bytes()) for path in snapshots.snapshot_root().glob('*/request.json'))
+        self.assertEqual(after['release_id'], derived.pk)
+        for seal in ('ptr_difficulty_sha256', 'ptr_residual_sha256'):
+            self.assertTrue(before[seal])
+            self.assertEqual(after[seal], before[seal])
+        for changed in ({'localization_sha256': ''}, {'base_release_id': '12'}, {'base_release_id': 12.0}):
+            derived.manifest['ptr_overlays'][str(iid)] = {
+                **overlay, 'base_release_id': RELEASE, 'localization_sha256': 'a' * 64, **changed,
+            }
+            source = instance_source(derived, iid)
+            self.assertNotIn('base_release_id', source)
+            key = snapshots.coordinate(derived.pk, iid, 2, source)
+            self.assertNotIn('ptr_difficulty_sha256', key)
+            self.assertNotIn('ptr_residual_sha256', key)
+
     def test_scoped_command_builds_only_requested_instance(self):
         from django.core.management import call_command
         from botend.services.journal_snapshot import loot_version

@@ -16,7 +16,7 @@ class ResidualProjectionTests(TestCase):
         instance = 1220000 + native
         release = SimpleNamespace(pk=overrides.get('release', 12), manifest={'ptr_overlays': {str(instance): {
             'source_build': central.BUILD, 'artifact_sha256': central.OVERLAY,
-            'source_journal_id': overrides.get('source_native', native)}}})
+            'source_journal_id': overrides.get('source_native', native), **overrides.get('overlay', {})}}})
         bosses = [SimpleNamespace(journal_id=owner, name=str(owner), payload={'loot': [dict(
             id=drop, item_id=item, difficulty_ids=[difficulty], class_id=4, slot=11, faction=0,
             condition_id=condition, display_season_id=0, name='测试', quality=3)]})
@@ -45,6 +45,17 @@ class ResidualProjectionTests(TestCase):
                                ([(110, 36853, 56331, 0), (111, 36900, 56331, 0)], {})]:
             with self.subTest(drops=drops, changes=changes), self.assertRaisesMessage(ValueError, 'residual selector mismatch'):
                 self.project(67, 1, drops, **changes)
+
+    def test_reviewed_residual_shard_requires_matching_derived_overlay(self):
+        drops = [(2131, 47538, 159134, 50427), (2132, 47538, 159134, 0)]
+        source = {'base_release_id': 12}
+        overlay = {'base_release_id': 12, 'localization_sha256': 'a' * 64}
+        rows = self.project(1022, 2, drops, release=13, source=source, overlay=overlay)
+        self.assertEqual([boss['id'] for boss in rows[0]['sources']], [2132])
+        for changed in ({'base_release_id': 14}, {'base_release_id': 12.0}, {'localization_sha256': ''},
+                        {'source_journal_id': 1023}, {'artifact_sha256': 'b' * 64}):
+            with self.subTest(changed=changed), self.assertRaisesMessage(ValueError, 'residual selector mismatch'):
+                self.project(1022, 2, drops, release=13, source=source, overlay={**overlay, **changed})
 
     def test_reviewed_normal_separates_default_from_selected_difficulty(self):
         details = self.project(67, 1, [(110, 36853, 56331, 0)])[0]['details']
@@ -108,3 +119,21 @@ class PtrDropCoordinateTests(TestCase):
         self.season.is_active=True;self.season.save(update_fields=['is_active'])
         with self.assertRaisesMessage(ValueError,'missing or changed'):
             self.read()
+
+    def test_exact_drops_reuse_reviewed_batch_only_with_confirmed_localization(self):
+        expected = self.read()
+        self.release.pk = 13
+        overlay = self.release.manifest['ptr_overlays']['1329']
+        original = {**overlay, 'base_release_id': 12, 'localization_sha256': 'a' * 64}
+        source = {**self.source, 'base_release_id': 12}
+        overlay.update(original)
+        self.assertEqual(self.read(source=source), expected)
+        self.assertEqual(self.read(), {})
+        for changed in ({'base_release_id': 14}, {'base_release_id': 12.0}, {'localization_sha256': ''},
+                        {'source_journal_id': 1328}, {'source_build': '12.2.0.71270'}, {'artifact_sha256': 'b' * 64}):
+            overlay.update({**original, **changed})
+            with self.subTest(changed=changed), self.assertRaisesMessage(ValueError, 'selector mismatch'):
+                self.read(source=source)
+        overlay.update(original)
+        with self.assertRaisesMessage(ValueError, 'selector mismatch'):
+            self.read(source=source, owners={100: {(88, 101)}})

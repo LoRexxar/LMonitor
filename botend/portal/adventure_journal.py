@@ -49,7 +49,11 @@ def instance_source(release, instance_id, *, season=_UNSET):
     if overlay:
         build = str(overlay.get('source_build') or '')
         if build.startswith('12.2.'):
-            return {'key': 'ptr', 'label': '12.2 PTR', 'build': build, 'data_branch': 'ptr'}
+            source = {'key': 'ptr', 'label': '12.2 PTR', 'build': build, 'data_branch': 'ptr'}
+            base = overlay.get('base_release_id')
+            if overlay.get('localization_sha256') and type(base) is int and base > 0:
+                source['base_release_id'] = base
+            return source
         return {'key': 'ptr', 'label': f'PTR {_version_label(build)}', 'build': build}
     build = str(manifest.get('retail_build') or release.build.split('+ptr-', 1)[0])
     return {'key': 'retail', 'label': f'正式服 {_version_label(build)}', 'build': build}

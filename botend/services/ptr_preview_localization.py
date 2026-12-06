@@ -47,15 +47,41 @@ def _artifact(package):
 
 def _scope(state, season, build, digest, targets):
     active = state.active_release
+    if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest):
+        raise ValueError('PTR 候选制品哈希无效')
     batch = PTR_BATCH_PREFIX + build + ':' + digest[:12]
     if (not re.fullmatch(r'12\.2\.\d+\.\d+', build) or not targets or not targets <= TARGETS.keys()
-            or not active or _sync_in_progress(state) or season.is_active or season.game_build != build
+            or not active or active.status != 'completed' or _sync_in_progress(state)
+            or season.is_active or season.game_build != build
             or season.gear_batch_key != batch or season.gear_sync_report.get('preview_digest') != digest):
         raise ValueError('候选必须对应当前已发布的 12.2 PTR 手册和装备批次')
     overlays = active.manifest.get('ptr_overlays', {})
-    if any(overlays.get(str(preview_id(iid)), {}).get('artifact_sha256') != digest for iid in targets):
-        raise ValueError('候选与当前手册覆盖项不一致')
+    for iid in targets:
+        overlay = overlays.get(str(preview_id(iid)), {})
+        source_id = overlay.get('source_journal_id')
+        if type(source_id) is not int or (overlay.get('source_build'), overlay.get('artifact_sha256'), source_id) != (build, digest, iid):
+            raise ValueError('候选与当前手册覆盖项不一致')
     return active, batch
+
+
+def _release_rows(release, targets):
+    native_ids = {preview_id(iid): iid for iid in targets}
+    instances = release.instances.filter(journal_id__in=native_ids).order_by('journal_id').prefetch_related('encounters')
+    rows = {native_ids[instance.journal_id]: {
+        **deepcopy(instance.payload),
+        'id': native_ids[instance.journal_id], 'name': instance.name, 'kind': instance.kind,
+        'expansion': instance.expansion,
+        'encounters': [deepcopy(boss.payload) for boss in instance.encounters.all()],
+    } for instance in instances}
+    if rows.keys() != targets:
+        raise ValueError('当前发布缺少指定 PTR 副本快照')
+    return rows
+
+
+def _batch_variants(season, build, batch):
+    return WowItemVariantSnapshot.objects.filter(
+        season=season, batch_key=batch, game_build=build, data_branch='ptr',
+    ).exclude(variant_key__startswith='ptr-mplus:').select_related('item')
 
 
 def _effect_spell_links(package, cache):
@@ -331,14 +357,59 @@ def prepare_localization(candidate, directory, service=None, progress=print, *, 
     state = JournalState.objects.select_related('active_release').get(pk='wow-zhCN')
     season = SeasonMeta.objects.get(season_key=PTR_SEASON)
     _, batch = _scope(state, season, build, digest, {row['id'] for row in package['rows']})
+    return _write_plan(package, directory, digest, batch, service, progress, refresh=refresh)
+
+
+def prepare_localization_from_active(directory, service=None, progress=print, *, refresh=False):
+    state = JournalState.objects.select_related('active_release').get(pk='wow-zhCN')
+    season = SeasonMeta.objects.get(season_key=PTR_SEASON)
+    build = season.game_build
+    digest = season.gear_sync_report.get('preview_digest')
+    active, batch = _scope(state, season, build, digest, TARGETS.keys())
+    rows = _release_rows(active, TARGETS.keys())
+    variants = {
+        str(variant.item.item_id): {
+            'metadata': deepcopy(variant.metadata),
+            'effects_json': deepcopy(variant.effects_data),
+            'source_json': deepcopy(variant.source_json),
+        }
+        for variant in _batch_variants(season, build, batch)
+    }
+    package = {'build': build, 'rows': list(rows.values()), 'variants': variants}
+    return _write_plan(package, directory, digest, batch, service, progress, refresh=refresh, source_release_id=active.pk)
+
+
+def _write_plan(package, directory, digest, batch, service, progress, *, refresh, source_release_id=None):
+    build = package['build']
     text = candidate_localization(package, directory, service, progress, refresh=refresh)
     plan = {'schema': 1, 'build': build, 'artifact_sha256': digest, 'batch': batch, **text}
+    if source_release_id is not None:
+        plan['source_release_id'] = source_release_id
     raw = encoded(plan)
     checksum = hashlib.sha256(raw).hexdigest()
     path = Path(directory) / build / f'localization-{checksum}.json'
     atomic_bytes(path, raw)
     return {'plan': str(path), 'sha256': checksum, 'build': build, 'batch': batch, 'counts': text['counts'],
-            'unresolved': len(text['unresolved']), 'publishable': not text['unresolved']}
+            'unresolved': len(text['unresolved']), 'unresolved_samples': text['unresolved'][:20],
+            'publishable': not text['unresolved']}
+
+
+_TEXT_METADATA = {'ptr_original_name', 'ptr_original_text', 'ptr_text_sources', 'ptr_has_machine_translation'}
+
+
+def _mechanics_facts(row):
+    # 发布只允许替换文案及其来源，掉落坐标、条件和其他制品字段必须与基线相等。
+    def without_text(node, *keys):
+        excluded = _TEXT_METADATA.union(keys)
+        return {key: value for key, value in node.items() if key not in excluded}
+
+    return {**without_text(row, 'name', 'description', 'encounters'), 'encounters': [
+        {**without_text(boss, 'name', 'description', 'creatures', 'sections', 'loot'),
+         'creatures': [without_text(creature, 'name') for creature in boss['creatures']],
+         'sections': [without_text(section, 'title', 'descriptions') for section in boss['sections']],
+         'loot': [without_text(drop, 'name', 'description') for drop in boss['loot']]}
+        for boss in row['encounters']
+    ]}
 
 
 @transaction.atomic
@@ -354,20 +425,33 @@ def apply_localization(path, checksum):
     state = JournalState.objects.select_for_update().get(pk='wow-zhCN')
     season = SeasonMeta.objects.select_for_update().get(season_key=PTR_SEASON)
     previous, batch = _scope(state, season, plan['build'], plan['artifact_sha256'], rows.keys())
-    rows = {preview_id(iid): published_row(row) for iid, row in rows.items()}
+    source_release_id = plan.get('source_release_id')
     if batch != plan['batch']:
         raise ValueError('装备批次与中文计划不一致')
-    variants = list(WowItemVariantSnapshot.objects.select_for_update().filter(
-        season=season, batch_key=batch, game_build=plan['build'], data_branch='ptr'
-    ).exclude(variant_key__startswith='ptr-mplus:').select_related('item'))
+    variants = list(_batch_variants(season, plan['build'], batch).select_for_update())
     if {str(v.item.item_id) for v in variants} != plan['items'].keys():
         raise ValueError('中文计划与已发布装备身份不一致')
-    if all(previous.manifest['ptr_overlays'][str(iid)].get('localization_sha256') == text_digest for iid in rows):
+    if all(previous.manifest['ptr_overlays'][str(preview_id(iid))].get('localization_sha256') == text_digest for iid in rows):
         return {'release': previous.pk, 'batch': batch, 'unchanged': True}
+    if source_release_id is not None and source_release_id != previous.pk:
+        raise ValueError('活跃手册发布已变化，请重新预检中文计划')
+
+    original = _release_rows(previous, rows.keys())
+    rows = {
+        preview_id(iid): {**row, 'id': preview_id(iid)} if source_release_id is not None else published_row(row)
+        for iid, row in rows.items()
+    }
+    for iid, row in original.items():
+        projected = {**row, 'id': preview_id(iid)}
+        if _mechanics_facts(rows[preview_id(iid)]) != _mechanics_facts(projected):
+            raise ValueError(f'中文计划不能修改副本 {iid} 的非文本数据')
 
     manifest = deepcopy(previous.manifest)
     for iid in rows:
-        manifest['ptr_overlays'][str(iid)]['localization_sha256'] = text_digest
+        overlay = manifest['ptr_overlays'][str(iid)]
+        base = overlay.get('base_release_id')
+        overlay['base_release_id'] = base if overlay.get('localization_sha256') and type(base) is int and base > 0 else previous.pk
+        overlay['localization_sha256'] = text_digest
     release = JournalRelease.objects.create(build=previous.build, status='completed', manifest=manifest,
                                             report=previous.report, completed_at=timezone.now())
     for instance in previous.instances.prefetch_related('encounters').all():

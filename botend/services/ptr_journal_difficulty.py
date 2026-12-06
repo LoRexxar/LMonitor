@@ -10,6 +10,7 @@ from pathlib import Path
 
 from botend.models import WowItemVariantSnapshot
 from botend.services.gear_builder_branch import PTR_BATCH_PREFIX, PTR_SEASON
+from botend.services.journal_ptr_season import TARGETS, preview_id
 from botend.services.wow_item_display import STAT_LABELS
 
 BUILD = '12.2.0.71269'
@@ -20,6 +21,7 @@ INDEX = Path(__file__).resolve().parents[1] / 'data' / 'ptr_drop_index_71269.jso
 FIELDS = ('variant_key', 'variant_type', 'data_branch', 'game_build', 'item_level', 'upgrade_track',
           'track_rank', 'track_max_rank', 'bonus_ids', 'stats_json', 'effects_json', 'metadata',
           'socket_types', 'socket_count')
+NATIVE_INSTANCES = {preview_id(native): native for native in TARGETS}
 
 
 def digest(value):
@@ -40,8 +42,19 @@ def shard_index():
 
 
 def _reviewed_source(release_id, difficulty, source):
-    return (release_id == RELEASE and source.get('key') == source.get('data_branch') == 'ptr'
+    base = source.get('base_release_id')
+    return ((release_id == RELEASE or (type(base) is int and base == RELEASE))
+            and source.get('key') == source.get('data_branch') == 'ptr'
             and source.get('build') == BUILD and difficulty != 8)
+
+
+def _reviewed_overlay(release, overlay, native):
+    source_id = overlay.get('source_journal_id')
+    if type(source_id) is not int or (overlay.get('source_build'), overlay.get('artifact_sha256'), source_id) != (BUILD, OVERLAY, native):
+        return False
+    base = overlay.get('base_release_id')
+    return (getattr(release, 'pk', None) == RELEASE
+            or (type(base) is int and base == RELEASE and bool(overlay.get('localization_sha256'))))
 
 
 def selector(release_id, instance, difficulty, source):
@@ -81,7 +94,7 @@ def residual_selectors(release, instance, difficulty, source, *, bosses=None):
         return {}
     _, native, selectors = _residual_index()[f'{instance}:{difficulty}']
     overlay = release.manifest.get('ptr_overlays', {}).get(str(instance), {})
-    if (overlay.get('source_build'), overlay.get('artifact_sha256'), overlay.get('source_journal_id')) != (BUILD, OVERLAY, native):
+    if not _reviewed_overlay(release, overlay, native):
         raise ValueError(f'PTR residual selector mismatch: overlay {instance}/{difficulty}')
     if bosses is not None:
         actual = {(boss.journal_id, drop['id'], drop['item_id']) for boss in bosses
@@ -129,7 +142,7 @@ def exact_rows(release, instance, difficulty, context, owners, source):
     overlay = release.manifest.get('ptr_overlays', {}).get(str(instance), {})
     if not seal:
         return {}
-    if overlay.get('source_build') != BUILD or overlay.get('artifact_sha256') != OVERLAY:
+    if instance not in NATIVE_INSTANCES or not _reviewed_overlay(release, overlay, NATIVE_INSTANCES[instance]):
         raise ValueError('PTR difficulty overlay selector mismatch')
     variants = WowItemVariantSnapshot.objects.filter(
         season__season_key=PTR_SEASON, season__is_active=False, season__game_build=BUILD,

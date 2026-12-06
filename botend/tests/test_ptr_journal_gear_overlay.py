@@ -1,12 +1,14 @@
 import json
 import re
+from collections import Counter
 from copy import deepcopy
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from django.conf import settings
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.test import TestCase
 
 from botend.journal_models import JournalEncounter, JournalInstance, JournalRelease, JournalState
@@ -111,8 +113,8 @@ class PtrJournalGearOverlayTests(TestCase):
             incomplete = prepare_localization(raw['candidate'], directory, service)
             self.assertFalse(incomplete['publishable'])
             self.assertIn('Noctinaxx', json.loads(Path(incomplete['plan']).read_bytes())['unresolved'])
-            self.assertEqual(single_retries, ['Noctinaxx'])
-            self.assertEqual(engine.send_message.call_count, 2)
+            self.assertEqual(single_retries, ['Noctinaxx', 'Noctinaxx'])
+            self.assertEqual(engine.send_message.call_count, 3)
             with self.assertRaisesRegex(ValueError, '未完成译文'):
                 apply_localization(incomplete['plan'], incomplete['sha256'])
             self.assertEqual(JournalState.objects.get(pk='wow-zhCN').active_release_id, original['release'])
@@ -120,14 +122,14 @@ class PtrJournalGearOverlayTests(TestCase):
             block_name = False
             stage = prepare_localization(raw['candidate'], directory, service)
             self.assertTrue(stage['publishable'], stage)
-            self.assertEqual(single_retries[:2], ['Noctinaxx', 'Noctinaxx'])
-            self.assertEqual(len(single_retries), 3)
-            self.assertIn(' casts ', single_retries[2])
-            self.assertNotIn('Noctinaxx', single_retries[2])
+            self.assertEqual(single_retries[:3], ['Noctinaxx'] * 3)
+            self.assertEqual(len(single_retries), 4)
+            self.assertIn(' casts ', single_retries[3])
+            self.assertNotIn('Noctinaxx', single_retries[3])
             self.assertEqual(prompts.count('Shadow Glyph'), 1)
             self.assertEqual(prompts.count('Owner Bucket'), 1)
             self.assertEqual(sum(' appears.' in text for text in prompts), 1)
-            self.assertEqual(engine.send_message.call_count, 6)
+            self.assertEqual(engine.send_message.call_count, 7)
             localized = apply_localization(stage['plan'], stage['sha256'])
             variant.refresh_from_db()
             self.assertEqual((variant.batch_key, variant.stats_json, variant.effects_json, variant.metadata['ptr_item']['name']),
@@ -140,7 +142,7 @@ class PtrJournalGearOverlayTests(TestCase):
             self.assertEqual(update['localization']['unresolved'], 0)
             self.assertTrue(sync_ptr_12_2_preview(build, directory, apply=True, candidate=update['candidate'],
                                                  confirm_sha256=update['sha256'])['unchanged'])
-            self.assertEqual(engine.send_message.call_count, 6)
+            self.assertEqual(engine.send_message.call_count, 7)
 
             state = JournalState.objects.select_related('active_release').get(pk='wow-zhCN')
             self.assertEqual(state.active_release_id, localized['release'])
@@ -162,7 +164,7 @@ class PtrJournalGearOverlayTests(TestCase):
             self.assertEqual(row['variants'][0]['sources'][0]['encounter_zh'], '夜鳞龙')
             for value in ('56587', '40%', '20秒'):
                 self.assertIn(value, row['variants'][0]['tooltip'])
-            self.assertEqual(engine.send_message.call_count, 6)
+            self.assertEqual(engine.send_message.call_count, 7)
 
             native[0]['encounters'][1]['name'] = '官方夜鳞'
             inputs[-1].append(('Noctinaxx', '官方夜鳞'))
@@ -176,6 +178,204 @@ class PtrJournalGearOverlayTests(TestCase):
             self.assertIn('官方夜鳞', boss.payload['sections'][0]['descriptions']['14'])
             self.assertEqual(boss.payload['ptr_original_text']['description'], 'Noctinaxx appears.')
             self.assertEqual(boss.payload['sections'][0]['ptr_original_text']['descriptions']['14'], text)
+
+    def test_active_preview_translation_preserves_mixed_text_and_item_names(self):
+        from botend.services.article_translation_service import build_translation_service
+        from botend.services.ptr_preview_translation import PreviewTranslator, build_glossary, faithful, needs_translation
+
+        samples = [
+            ('• Neesa periodically shocks players with [Malfunctioning Jumper Cables 9000-XL].',
+             '• 妮莎会定期用[故障跨接线9000-XL]电击玩家。'),
+            ('Volatile masses inflict （动态数值） Shadow damage to players struck and additionaly reduce their movement speed by 70% for 5秒.',
+             '不稳定团块对命中的玩家造成（动态数值）暗影伤害，并使其移动速度降低70%，持续5秒。'),
+            ("The victim's life force becomes trapped in time, absorbing （随战斗条件变化）[1][1]% of the caster's maximum health.",
+             '受害者的生命力被困在时间中，吸收施法者最大生命值的（随战斗条件变化）[1][1]%。'),
+            ('欧泽鲁克在正面形成一道Elementium Bulwark，持续15秒。每3秒触发Quaking Earth和Falling Boulder。',
+             '欧泽鲁克在正面形成一道源质壁垒，持续15秒。每3秒触发震地和坠落巨石。'),
+            ("长者莉娅克萨受到Taint of G'huun的影响，触发Tainted Explosion。",
+             '长者莉娅克萨受到戈霍恩的污染的影响，触发污染爆炸。'),
+            ('Vase of the Keepers', '守护者花瓶'), ('Bloodwax Candle Cluster', '血蜡烛簇'),
+            ('Decaying Sporebush', '腐朽孢子丛'), ('Twilight Ritual Lamp', '暮光仪式灯'),
+        ]
+        glossary = build_glossary([
+            ('Elementium Bulwark', '源质壁垒'), ('Quaking Earth', '震地'), ('Falling Boulder', '坠落巨石'),
+            ("Taint of G'huun", '戈霍恩的污染'), ('Tainted Explosion', '污染爆炸'),
+        ])
+        translator = PreviewTranslator(glossary)
+        replies = {}
+        for source, chinese in samples:
+            translator.queue(source)
+            if source in translator.pending:
+                entry = translator.pending[source]
+                for token, literal in {**entry.restore_tokens, **entry.packed.replacements}.items():
+                    chinese = chinese.replace(literal, token, 1)
+                replies[entry.packed.text] = chinese
+        engine = Mock()
+        engine.send_message.side_effect = lambda prompt, **_: json.dumps([
+            replies[text] for text in json.loads(prompt.split('输入JSON：\n')[1])
+        ], ensure_ascii=False)
+        translator.generate(build_translation_service(engine=engine), lambda _: None)
+        self.assertEqual({en: row[0] for en, row in translator.results.items()}, dict(samples))
+        self.assertTrue(needs_translation('XL'))
+        self.assertFalse(needs_translation('故障跨接线9000-XL'))
+        self.assertFalse(faithful(samples[0][0], samples[0][1].replace('9000', '9001')))
+        self.assertFalse(faithful(samples[0][0], samples[0][1].replace('-XL', '')))
+        for changed in ('11%', '[1][1]', '[1] [1]%'):
+            self.assertFalse(faithful(samples[2][0], samples[2][1].replace('[1][1]%', changed)))
+
+    def test_preview_translation_retries_at_most_80_items_in_each_of_two_rounds(self):
+        from botend.services.ptr_preview_translation import PreviewTranslator, SINGLE_RETRY_PROMPT, build_glossary
+
+        translator = PreviewTranslator(build_glossary(()))
+        for number in range(81):
+            translator.queue(f'Untranslated text {number}')
+        service = Mock()
+        service._translate_protected_batch.side_effect = lambda batch, **_: [None] * len(batch)
+        messages = []
+        translator.generate(service, messages.append)
+        calls = [call for call in service._translate_protected_batch.call_args_list
+                 if call.kwargs.get('prompt_prefix') == SINGLE_RETRY_PROMPT]
+        self.assertEqual(len(calls), 160)
+        self.assertEqual(sorted(Counter(id(call.args[0][0]) for call in calls).values()), [2] * 80)
+        self.assertEqual(len({entry.source for entry in translator.pending.values()}), 81)
+        self.assertFalse(translator.results)
+        self.assertIn('第 2 轮', messages[-1])
+
+    def test_localize_command_from_active_keeps_other_overlays_and_drop_facts(self):
+        from botend.services.download_checkpoint import encoded
+        from botend.services.journal_ptr_season import TARGETS, preview_id, published_row
+        from botend.services.ptr_journal_difficulty import BATCH, BUILD, OVERLAY, PTR_SEASON
+        from botend.services.ptr_preview_localization import _digest
+
+        state = JournalState.objects.get(pk='wow-zhCN')
+        previous = state.active_release
+        overlays = {str(preview_id(iid)): dict(source_build=BUILD, artifact_sha256=OVERLAY, source_journal_id=iid)
+                    for iid in TARGETS}
+        overlays['1324'] = {'source_build': '12.1.5.63000', 'artifact_sha256': 'a' * 64, 'legacy': True}
+        release = JournalRelease.objects.create(pk=12, build=f'{previous.build}+ptr-{BUILD}', status='completed',
+                                                manifest={**previous.manifest, 'ptr_overlays': overlays})
+        untouched = {'id': 1324, 'name': '基希克斯破封', 'kind': 'raid', 'expansion': 12, 'background': 901}
+        for payload in (previous.instances.get(journal_id=10).payload, untouched):
+            JournalInstance.objects.create(release=release, journal_id=payload['id'], name=payload['name'],
+                                           kind=payload['kind'], expansion=payload['expansion'], payload=payload)
+        state.active_release = release
+        state.save(update_fields=['active_release'])
+        drop = {'id': 301, 'item_id': 281643, 'name': '宝桶', 'url': 'https://www.wowhead.com/ptr-2/item=281643',
+                'image': 801, 'difficulty_ids': [14, 16], 'ptr_default': {'item_level': 380}, 'ptr_cosmetic': False}
+        bottle = {**drop, 'id': 302, 'item_id': 293001, 'name': 'Vase of the Keepers', 'ptr_cosmetic': True}
+        rows = []
+        for iid, (_, kind) in TARGETS.items():
+            name = 'The Stonecore' if iid == 67 else '已中文副本'
+            boss = {'id': iid + 10000, 'name': '首领', 'order': 1, 'creatures': [], 'sections': [],
+                    'difficulty_ids': [14, 16], 'loot': [drop, bottle] if iid == 67 else []}
+            row = {'id': iid, 'name': name, 'kind': kind, 'expansion': 12, 'background': 902,
+                   'difficulty_ids': [14, 16], 'encounters': [boss]}
+            rows.append(row)
+            payload = published_row(row)
+            instance = JournalInstance.objects.create(
+                release=release, journal_id=payload['id'], name=name, kind=kind, expansion=12,
+                payload={key: value for key, value in payload.items() if key != 'encounters'},
+            )
+            JournalEncounter.objects.create(instance=instance, journal_id=boss['id'], name=boss['name'], order=1, payload=boss)
+        season = SeasonMeta.objects.create(season_key=PTR_SEASON, game_build=BUILD, is_active=False,
+                                           gear_batch_key=BATCH, gear_sync_report={'preview_digest': OVERLAY},
+                                           mplus_zone_id=1, raid_zone_id=2)
+        item = WowItemSnapshot.objects.create(item_id=281643)
+        effect = 'Equip: Your attacks have a high chance to uncover a shiny to stash in the bucket. Up to 20 shinies can fit at a time.'
+        variant = WowItemVariantSnapshot.objects.create(
+            item=item, season=season, batch_key=BATCH, game_build=BUILD, data_branch='ptr', variant_key='ptr2-tooltip:380',
+            metadata={'ptr_item': {'name': 'Bucket'}, 'tooltip_evidence': {'sha256': 'b' * 64}},
+            effects_json=[{'description': effect}], source_json=[{'instance_id': 67, 'encounter_id': 10067}],
+            stats_json={'intellect': 777}, item_level=380,
+        )
+        excluded = WowItemVariantSnapshot.objects.create(item=item, season=season, batch_key=BATCH, game_build=BUILD,
+            data_branch='ptr', variant_key='ptr-mplus:380', metadata={'reviewed': True})
+        difficulty = WowItemVariantSnapshot.objects.create(item=item, season=season, batch_key=BATCH, game_build='',
+            data_branch='ptr', variant_key='ptr2-drop:12:1220067:16:301', item_level=385)
+        inputs = (deepcopy(rows), rows, {281643: {'Display_lang': '宝桶'}},
+                  {281643: {'Display_lang': 'Bucket'}, 293001: {'Display_lang': 'Vase of the Keepers'}},
+                  {}, {}, {}, [])
+
+        engine = Mock()
+        translated = {'The Stonecore': '巨石之核', 'Vase of the Keepers': '守护者花瓶'}
+        engine.send_message.side_effect = lambda prompt, **_: json.dumps([
+            translated[text] for text in json.loads(prompt.split('输入JSON：\n')[1])
+        ], ensure_ascii=False)
+        from botend.services.article_translation_service import build_translation_service
+
+        def command(*args):
+            output = StringIO()
+            call_command('localize_ptr_12_2_preview', *args, cache_dir=directory, stdout=output, stderr=StringIO())
+            return json.loads(output.getvalue())
+
+        with (
+            TemporaryDirectory() as directory,
+            patch('botend.services.download_checkpoint.fsync_directory'),
+            patch('botend.services.ptr_preview_localization._language_inputs', return_value=inputs) as fetch,
+            patch('botend.management.commands.localize_ptr_12_2_preview.build_translation_service',
+                  return_value=build_translation_service(engine=engine)),
+        ):
+            with self.assertRaises(CommandError):
+                command()
+            with self.assertRaises(CommandError):
+                command('--from-active', '--candidate', 'different.json')
+            preflight = command('--from-active')
+            self.assertFalse(preflight['publishable'])
+            self.assertEqual(preflight['unresolved_samples'], ['The Stonecore', 'Vase of the Keepers'])
+            self.assertEqual(fetch.call_args.args[0]['variants'].keys(), {'281643'})
+            self.assertEqual(set(row['id'] for row in fetch.call_args.args[0]['rows']), set(TARGETS))
+            self.assertEqual(JournalState.objects.get().active_release_id, 12)
+            prepared = command('--from-active', '--prepare')
+            self.assertTrue(prepared['publishable'], prepared)
+            plan = json.loads(Path(prepared['plan']).read_bytes())
+            altered = deepcopy(plan)
+            next(row for row in altered['rows'] if row['id'] == 67)['encounters'][0]['loot'][0]['difficulty_ids'] = [14]
+            forged = Path(directory) / 'altered-plan.json'
+            forged.write_bytes(encoded(altered))
+            with self.assertRaisesMessage(CommandError, '非文本数据'):
+                command('--apply', '--plan', str(forged), '--confirm-sha256', _digest(altered))
+            self.assertEqual(JournalState.objects.get().active_release_id, 12)
+            apply = ['--apply', '--plan', prepared['plan'], '--confirm-sha256', prepared['sha256']]
+            first = command(*apply)
+            self.assertTrue(command(*apply)['unchanged'])
+            repeated = command('--from-active', '--prepare')
+            self.assertTrue(command('--apply', '--plan', repeated['plan'], '--confirm-sha256', repeated['sha256'])['unchanged'])
+            active = JournalRelease.objects.get(pk=first['release'])
+            self.assertEqual(active.manifest['ptr_overlays']['1324'], overlays['1324'])
+            self.assertEqual(active.instances.get(journal_id=1324).payload, untouched)
+            self.assertEqual(active.instances.get(journal_id=10).payload, previous.instances.get(journal_id=10).payload)
+            instance = active.instances.get(journal_id=preview_id(67))
+            self.assertEqual((instance.payload['source_journal_id'], instance.payload['background']), (67, 902))
+            drops = instance.encounters.get().payload['loot']
+            self.assertEqual({k: drops[0][k] for k in drop}, drop)
+            self.assertEqual(drops[1]['name'], '守护者花瓶')
+            self.assertTrue(drops[1]['ptr_cosmetic'])
+            variant.refresh_from_db()
+            self.assertEqual(variant.stats_json, {'intellect': 777})
+            self.assertIn('20件', variant.metadata['ptr_localization']['effects'][0]['description_zh'])
+            excluded.refresh_from_db()
+            difficulty.refresh_from_db()
+            self.assertEqual(excluded.metadata, {'reviewed': True})
+            self.assertEqual(difficulty.metadata, {})
+            next(row for row in inputs[0] if row['id'] == 67)['name'] = '巨石之核官方'
+            updated = command('--from-active', '--prepare')
+            self.assertTrue(updated['publishable'])
+            applied = command('--apply', '--plan', updated['plan'], '--confirm-sha256', updated['sha256'])
+            self.assertNotEqual(first['release'], applied['release'])
+            final = JournalRelease.objects.get(pk=applied['release'])
+            self.assertEqual(final.instances.get(journal_id=preview_id(67)).name, '巨石之核官方')
+            for iid in TARGETS:
+                marker = final.manifest['ptr_overlays'][str(preview_id(iid))]
+                self.assertEqual(marker['base_release_id'], 12)
+                self.assertTrue(marker['localization_sha256'])
+            with self.assertRaisesMessage(CommandError, '活跃手册发布已变化'):
+                command(*apply)
+            final.manifest['ptr_overlays'][str(preview_id(67))]['source_journal_id'] = 68
+            final.save(update_fields=['manifest'])
+            fetched = fetch.call_count
+            with self.assertRaisesMessage(CommandError, '覆盖项不一致'):
+                command('--from-active')
+            self.assertEqual(fetch.call_count, fetched)
 
     def test_ptr12_linked_and_meaningful_official_spell_names_precede_placeholders(self):
         from botend.services.ptr_preview_localization import _official_section_titles

@@ -12,15 +12,16 @@ from botend.services.wow_news_glossary_service import ProtectedText, WowNewsGlos
 CJK = re.compile(r'[\u3400-\u9fff]+')
 LATIN = re.compile(r'[A-Za-z]+')
 MARKUP = (r'<[^>]+>|https?://[^\s<>]+|\[\[[^\n]+?\]\]|'
+          r'(?:\[\d+\])+[%％]?|（(?:动态数值|随战斗条件变化)）|'
           r'\|(?:H[^|]+\|h\[?|T[^|]+\|t|A[^|]+\|a|c[0-9a-fA-F]{8}|cn[A-Za-z_]+:|r|n)|\]?\|h|&(?:#[0-9]+|[A-Za-z]+);')
 VARIABLE = r'\$\{[^{}]+\}|\$\[[!\d,\s]*|\$\]|\$\??[\w@.]+(?:;)?|\$[<>=*/+-]'
-NUMBER = r'[+\-−]?\d+(?:[.,]\d+)*[%％]?'
+NUMBER = r'[+\-−]?\d+(?:[.,]\d+)*(?:-[Xx][Ll](?![A-Za-z0-9_]))?[%％]?'
 INVARIANT = re.compile(f'{MARKUP}|{VARIABLE}|{NUMBER}')
 STRUCTURE = re.compile(f'{MARKUP}|{VARIABLE}')
 PROTECTED = re.compile(f'{INVARIANT.pattern}|{CJK.pattern}')
 TOKEN = re.compile(r'⟦WOWTERM_8\d{5}⟧')
-ABBREVIATIONS = {'pvp', 'pve', 'ptr', 'aoe', 'dps', 'npc', 'id'}
-SINGLE_RETRY_LIMIT = 12
+ABBREVIATIONS = {'pvp', 'pve', 'ptr', 'aoe', 'dps', 'npc', 'id', 'xl'}
+SINGLE_RETRY_LIMIT = 80
 SINGLE_RETRY_PROMPT = (
     '上一轮未通过 PTR 文本校验。只重译这一项，完整翻译名称或说明。'
     '逐字保留每个术语、数值、链接及变量占位符，次数和相对顺序与输入一致。'
@@ -114,16 +115,18 @@ class PreviewTranslator:
                 self._accept(entry, answer)
             progress(f'PTR 文本翻译 {end}/{len(pending)}')
             offset = end
-        unresolved = [entry for entry in pending if entry.source not in self.results]
-        retries = unresolved[:SINGLE_RETRY_LIMIT]
-        for entry in retries:
-            answer, = service._translate_protected_batch(
-                [entry.packed], glossary=self.glossary, request_budget=[1], prompt_prefix=SINGLE_RETRY_PROMPT,
-            )
-            self._accept(entry, answer)
-        if retries:
+        for round_number in (1, 2):
+            unresolved = [entry for entry in pending if entry.source not in self.results]
+            if not unresolved:
+                break
+            retries = unresolved[:SINGLE_RETRY_LIMIT]
+            for entry in retries:
+                answer, = service._translate_protected_batch(
+                    [entry.packed], glossary=self.glossary, request_budget=[1], prompt_prefix=SINGLE_RETRY_PROMPT,
+                )
+                self._accept(entry, answer)
             recovered = sum(entry.source in self.results for entry in retries)
-            progress(f'PTR 逐条重试 {recovered}/{len(retries)} 条通过，{len(unresolved) - recovered} 条仍待补')
+            progress(f'PTR 第 {round_number} 轮逐条重试 {recovered}/{len(retries)} 条通过，{len(unresolved) - recovered} 条仍待补')
 
 
 def build_glossary(pairs, learned=()):
