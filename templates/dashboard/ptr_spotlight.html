@@ -1,4 +1,5 @@
 <!doctype html>
+{% load tz %}
 <html lang="zh-CN">
 <head>
     <meta charset="utf-8">
@@ -25,6 +26,11 @@
         <section><h2>专区设置</h2>
             {% if config %}<p><strong>{{ config.title }}</strong> · {{ config.enabled|yesno:'已显示,已隐藏' }}</p>
             <p>新闻栏：{{ config.news_heading }}　工具栏：{{ config.tools_heading }}</p>
+            {% if config.countdown_target %}
+            <p>倒计时：{{ config.countdown_label|default:'测试服倒计时' }} · {{ config.countdown_target|timezone:'Asia/Shanghai'|date:'Y-m-d H:i' }}（北京时间）</p>
+            {% else %}
+            <p>倒计时：未设置（首页隐藏）</p>
+            {% endif %}
             <p>新闻优先展示启用的手动条目，按排序取前六条。自动补位：{{ config.auto_news|yesno:'已开启,已关闭' }}。</p>
             <a href="?settings=1">编辑专区设置</a>{% else %}
             <p>专区尚未配置，首页不会显示。已有条目保留。</p><a href="?settings=1">创建专区设置</a>{% endif %}

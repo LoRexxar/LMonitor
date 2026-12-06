@@ -6,28 +6,56 @@ import logging
 from django import forms
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.serializers.json import DjangoJSONEncoder
 from django.db import DatabaseError, IntegrityError, transaction
 from django.http import Http404
 from django.shortcuts import redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.cache import never_cache
 
 from botend.dashboard.permissions import DashboardPermissionRequiredMixin
 from botend.models import PtrSpotlightItem, PtrSpotlightSettings, validate_ptr_spotlight_url
-from botend.services.ptr_spotlight import automatic_rows
+from botend.services.ptr_spotlight import SPOTLIGHT_TIMEZONE, automatic_rows
 
 logger = logging.getLogger(__name__)
 TEMPLATE = 'dashboard/ptr_spotlight.html'
 
 
+class BeijingDateTimeField(forms.DateTimeField):
+    def to_python(self, value):
+        with timezone.override(SPOTLIGHT_TIMEZONE):
+            return super().to_python(value)
+
+
 class SettingsForm(forms.ModelForm):
+    countdown_target = BeijingDateTimeField(
+        required=False,
+        label='倒计时目标时间（北京时间）',
+        help_text='留空则首页隐藏倒计时。按北京时间填写，例如 2027-01-21 07:00。',
+        input_formats=['%Y-%m-%dT%H:%M', '%Y-%m-%dT%H:%M:%S', '%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M'],
+        widget=forms.DateTimeInput(attrs={'type': 'datetime-local'}, format='%Y-%m-%dT%H:%M'),
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        target = self.instance.countdown_target
+        if target is not None:
+            self.initial['countdown_target'] = timezone.localtime(target, SPOTLIGHT_TIMEZONE).strftime('%Y-%m-%dT%H:%M')
+
     class Meta:
         model = PtrSpotlightSettings
-        fields = ('title', 'news_heading', 'tools_heading', 'enabled', 'auto_news')
+        fields = ('title', 'news_heading', 'tools_heading', 'enabled', 'auto_news',
+                  'countdown_label', 'countdown_target', 'countdown_done_text')
         labels = {'title': '专区标题', 'news_heading': '新闻栏标题', 'tools_heading': '工具栏标题',
-                  'enabled': '在首页显示专区', 'auto_news': '用自动新闻补足六条'}
+                  'enabled': '在首页显示专区', 'auto_news': '用自动新闻补足六条',
+                  'countdown_label': '倒计时标题', 'countdown_done_text': '到期后显示文案'}
+        help_texts = {
+            'countdown_label': '例如「距 12.2 预计上线」或「距团本测试开启」。留空显示「测试服倒计时」。',
+            'countdown_done_text': '倒计时归零后显示的文案。留空显示「已开启」。',
+        }
 
 
 class ItemForm(forms.ModelForm):
@@ -90,8 +118,11 @@ def _form_context(request, *, locked=False):
 
     form = form_class(request.POST if locked else None, instance=instance)
     # No version column: compare the displayed fields and target under the row lock.
-    state = [key, value, instance._state.adding, form.initial]
-    revision = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+    initial = dict(form.initial)
+    if isinstance(instance, PtrSpotlightSettings) and instance.countdown_target is not None:
+        initial['countdown_target'] = instance.countdown_target.isoformat()
+    state = [key, value, instance._state.adding, initial]
+    revision = hashlib.sha256(json.dumps(state, cls=DjangoJSONEncoder, sort_keys=True).encode()).hexdigest()
     return {'form': form, 'heading': heading, 'revision': revision, 'original': original,
             'source_id': getattr(instance, 'source_article_id', None), 'used_reader': used_reader,
             'can_delete': key == 'edit'}

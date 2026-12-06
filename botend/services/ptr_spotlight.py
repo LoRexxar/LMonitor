@@ -2,8 +2,10 @@
 import logging
 import posixpath
 from urllib.parse import unquote, urlsplit
+from zoneinfo import ZoneInfo
 
 from django.db.models import Q
+from django.utils import timezone
 
 from botend.models import PtrSpotlightItem, PtrSpotlightSettings
 from botend.services.home_ptr_news import PTR_LIMIT
@@ -11,6 +13,7 @@ from botend.services.news_snapshot import read_home_ptr_news
 
 logger = logging.getLogger(__name__)
 _NGA_DOMAINS = ('nga.cn', 'ngabbs.com', 'nga.178.com')
+SPOTLIGHT_TIMEZONE = ZoneInfo('Asia/Shanghai')
 
 
 def _settings():
@@ -19,8 +22,20 @@ def _settings():
 
 def page_context():
     settings = _settings()
-    tools = list(PtrSpotlightItem.objects.filter(kind='tool', enabled=True)) if settings else []
-    return {'settings': settings, 'tools': tools}
+    if settings is None:
+        return {'settings': None, 'tools': [], 'countdown': None}
+
+    countdown = None
+    if settings.countdown_target is not None:
+        target = timezone.localtime(settings.countdown_target, SPOTLIGHT_TIMEZONE)
+        countdown = {
+            'label': settings.countdown_label.strip() or '测试服倒计时',
+            'target_iso': target.isoformat(),
+            'target_display': target.strftime('%Y-%m-%d %H:%M'),
+            'done_text': settings.countdown_done_text.strip() or '已开启',
+        }
+    tools = list(PtrSpotlightItem.objects.filter(kind='tool', enabled=True))
+    return {'settings': settings, 'tools': tools, 'countdown': countdown}
 
 
 def _is_nga_url(url):

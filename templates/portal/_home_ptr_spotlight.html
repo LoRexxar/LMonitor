@@ -1,25 +1,51 @@
 {% load static %}
 {% if spotlight.settings.enabled %}
-<section id="home-ptr-spotlight" class="portal-card home-ptr" aria-labelledby="home-ptr-title">
+<section id="home-ptr-spotlight" class="portal-card portal-card-accent portal-accent-rose home-ptr" aria-labelledby="home-ptr-title">
     <header class="home-ptr-header">
-        <span class="home-ptr-badge" aria-hidden="true">PTR</span>
-        <h2 id="home-ptr-title">{{ spotlight.settings.title }}</h2>
+        <div class="home-ptr-heading">
+            <span class="home-ptr-badge" aria-hidden="true">PTR</span>
+            <h2 id="home-ptr-title">{{ spotlight.settings.title }}</h2>
+        </div>
+        {% if spotlight.countdown %}
+        <div id="home-ptr-countdown" class="home-ptr-countdown"
+             data-ptr-countdown-target="{{ spotlight.countdown.target_iso }}"
+             data-ptr-countdown-done="{{ spotlight.countdown.done_text }}">
+            <div class="home-ptr-countdown-label" id="home-ptr-countdown-label">
+                <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-clock"></use></svg>
+                <span>{{ spotlight.countdown.label }}</span>
+            </div>
+            <div class="home-ptr-countdown-timer" role="timer" aria-labelledby="home-ptr-countdown-label">
+                <time datetime="{{ spotlight.countdown.target_iso }}">{{ spotlight.countdown.target_display }}（北京时间）</time>
+            </div>
+        </div>
+        {% endif %}
     </header>
     <div class="home-ptr-grid">
-        <div>
-            <h3>{{ spotlight.settings.news_heading }}</h3>
-            <p id="home-ptr-status" role="status">正在读取新闻…</p>
-            <ul id="home-ptr-news"></ul>
+        <div class="home-ptr-panel home-ptr-panel--news">
+            <div class="home-ptr-panel-heading">
+                <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-newspaper"></use></svg>
+                <h3>{{ spotlight.settings.news_heading }}</h3>
+            </div>
+            <div class="home-ptr-panel-body">
+                <p id="home-ptr-status" role="status">正在读取新闻…</p>
+                <ul id="home-ptr-news"></ul>
+            </div>
         </div>
         {% if spotlight.tools %}
-        <nav class="home-ptr-tools" aria-labelledby="home-ptr-tools-title">
-            <h3 id="home-ptr-tools-title">{{ spotlight.settings.tools_heading }}</h3>
-            {% for tool in spotlight.tools %}
-            <a href="{{ tool.url }}">
-                <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-{% if tool.icon == 'globe' or tool.icon == 'tools' or tool.icon == 'chart' %}{{ tool.icon }}{% else %}external{% endif %}"></use></svg>
-                <span><strong>{{ tool.title }}</strong>{% if tool.description %}<small>{{ tool.description }}</small>{% endif %}</span>
-            </a>
-            {% endfor %}
+        <nav class="home-ptr-panel home-ptr-panel--tools home-ptr-tools" aria-labelledby="home-ptr-tools-title">
+            <div class="home-ptr-panel-heading">
+                <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-tools"></use></svg>
+                <h3 id="home-ptr-tools-title">{{ spotlight.settings.tools_heading }}</h3>
+            </div>
+            <div class="home-ptr-panel-body home-ptr-tool-links">
+                {% for tool in spotlight.tools %}
+                <a href="{{ tool.url }}">
+                    <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-{% if tool.icon == 'globe' or tool.icon == 'tools' or tool.icon == 'chart' %}{{ tool.icon }}{% else %}external{% endif %}"></use></svg>
+                    <span><strong>{{ tool.title }}</strong>{% if tool.description %}<small>{{ tool.description }}</small>{% endif %}</span>
+                    <span class="home-ptr-tool-arrow" aria-hidden="true">›</span>
+                </a>
+                {% endfor %}
+            </div>
         </nav>
         {% endif %}
     </div>

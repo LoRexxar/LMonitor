@@ -1,4 +1,5 @@
 """Offline: python manage.py test botend.tests.home_ptr_spotlight_browser --settings=LMonitor.settings_test_sqlite"""
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
@@ -27,7 +28,15 @@ class HomePtrSpotlightTests(TestCase):
         hidden.enabled = False
         hidden.save()
         html = homepage()
-        manual = PtrSpotlightItem.objects.create(kind='news', title='编辑通知', url='/portal/news/?source=icy_veins')
+        target_time = datetime(2027, 1, 20, 23, tzinfo=timezone.utc)
+        settings.countdown_target = target_time
+        settings.countdown_label = '距离团本测试'
+        settings.countdown_done_text = '测试已开启 <排队>'
+        settings.save()
+        countdown_html = homepage()
+        settings.countdown_target = None
+        manual = PtrSpotlightItem.objects.create(kind='news', title='编辑通知', description='版本 <提示>',
+                                                 url='/portal/news/?source=icy_veins')
         with TemporaryDirectory() as root, self.settings(NEWS_SNAPSHOT_ROOT=root):
             pending_auto = self.client.get('/portal/api/home/ptr-news/')
         settings.title = '本周精选'
@@ -52,6 +61,8 @@ class HomePtrSpotlightTests(TestCase):
 
         def handle(route):
             url = urlsplit(route.request.url)
+            if url.hostname != 'home.test':
+                return route.abort()
             if url.path == '/':
                 return route.fulfill(content_type='text/html', body=html)
             if url.path.startswith('/static/') and url.path.endswith(('.js', '.css', '.svg')):
@@ -71,17 +82,20 @@ class HomePtrSpotlightTests(TestCase):
             page.goto('http://home.test/')
             panel = page.locator('#portal-topbar + #home-ptr-spotlight:has(+ #section-news)')
             items = panel.get_by_role('listitem')
+            countdown = panel.locator('#home-ptr-countdown')
+            expect(countdown).to_have_count(0)
             expect(items).to_have_count(6)
-            panel_color = lambda: panel.evaluate('node => getComputedStyle(node).backgroundColor')
-            # Both themes distinguish the panel from neutral homepage cards.
+            expect(panel.locator('.home-ptr-header')).to_have_css('border-bottom-width', '1px')
+            self.assertEqual(panel.evaluate("el => getComputedStyle(el, '::before').height"), '3px')
             page.locator('html').evaluate("el => el.classList.remove('portal-theme-dark')")
-            self.assertEqual(panel_color(), 'rgb(255, 241, 242)')
+            expect(panel).to_have_css('background-color', 'rgba(250, 251, 252, 0.97)')
             page.locator('html').evaluate("el => el.classList.add('portal-theme-dark')")
-            self.assertEqual(panel_color(), 'rgb(54, 35, 42)')
+            expect(panel).to_have_css('background-color', 'rgba(36, 41, 50, 0.97)')
             page.locator('html').evaluate("el => el.classList.remove('portal-theme-dark')")
             expect(items.first.get_by_role('link')).to_have_attribute('href', '/portal/article/1/')
             expect(items.first).to_contain_text('PTR <更新> 1')
             expect(items.first.locator('time')).to_contain_text('12-04 23:45')
+            expect(items.first.locator('.home-ptr-source')).to_have_text('Wowhead')
             expect(items.nth(1).get_by_role('link')).to_have_count(0)
             expect(items.nth(3).get_by_role('link')).to_have_count(0)
             expect(items.nth(4).get_by_role('link')).to_have_attribute('href', 'https://example.test/source')
@@ -89,12 +103,16 @@ class HomePtrSpotlightTests(TestCase):
             expect(panel).to_have_accessible_name('编辑推荐')
             expect(panel.get_by_role('heading', name='编辑快讯')).to_be_visible()
             expect(nav).to_have_accessible_name('实用入口')
-            expect(nav.get_by_role('link')).to_have_text(['新入口编辑说明', '另一个入口'])
-            expect(nav.locator('use').first).to_have_attribute('href', '/static/portal/icons/icons.svg#icon-external')
+            expect(nav.get_by_role('link').first).to_have_accessible_name('新入口 编辑说明')
+            expect(nav.get_by_role('link').nth(1)).to_have_accessible_name('另一个入口')
+            expect(nav.get_by_role('link').first.locator('use')).to_have_attribute('href', '/static/portal/icons/icons.svg#icon-external')
+            news_panel = panel.locator('.home-ptr-panel--news')
             self.assertGreater(nav.bounding_box()['x'], items.first.bounding_box()['x'])
+            self.assertAlmostEqual(nav.bounding_box()['height'], news_panel.bounding_box()['height'], delta=1)
             page.set_viewport_size({'width': 320, 'height': 700})
             self.assertGreater(nav.bounding_box()['y'], items.last.bounding_box()['y'])
             self.assertTrue(panel.evaluate('el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth'))
+            self.assertEqual(page.evaluate('document.documentElement.scrollWidth'), 320)
             page.get_by_role('checkbox', name='测试服', exact=True).uncheck()
             page.get_by_role('button', name='今天', exact=True).click()
             expect(items).to_have_count(6)
@@ -113,6 +131,7 @@ class HomePtrSpotlightTests(TestCase):
             page.reload()
             expect(items).to_have_count(1)
             expect(panel.get_by_role('status')).to_contain_text('准备')
+            expect(items.first.locator('.home-ptr-news-desc')).to_have_text('版本 <提示>')
             items.get_by_role('link', name=manual.title).click()
             expect(page).to_have_url('http://home.test' + manual.url)
             page.go_back()
@@ -126,8 +145,62 @@ class HomePtrSpotlightTests(TestCase):
             page.goto('http://home.test/')
             expect(panel).to_have_accessible_name('本周精选')
             expect(nav).to_have_count(0)
+            self.assertAlmostEqual(news_panel.bounding_box()['width'], panel.locator('.home-ptr-grid').evaluate(
+                "el => el.clientWidth - parseFloat(getComputedStyle(el).paddingLeft)"
+                " - parseFloat(getComputedStyle(el).paddingRight)"
+            ), delta=1)
             for html in (disabled, missing):
                 before = len(requests)
                 page.reload()
                 expect(panel).to_have_count(0)
                 self.assertEqual(len(requests), before)
+
+            html = countdown_html
+            snapshot_time = target_time - timedelta(days=12, hours=5, minutes=23, seconds=8)
+            page = browser.new_page(viewport={'width': 1200, 'height': 800}, timezone_id='America/Los_Angeles')
+            page_errors = []
+            page.on('pageerror', lambda error: page_errors.append(str(error)))
+            page.route('**/*', handle)
+            page.clock.install(time=snapshot_time - timedelta(seconds=1))
+            page.clock.pause_at(snapshot_time)
+            page.goto('http://home.test/')
+            panel = page.locator('#home-ptr-spotlight')
+            countdown = panel.locator('#home-ptr-countdown')
+            timer = countdown.get_by_role('timer', name='距离团本测试')
+            values = timer.locator('strong')
+            expect(countdown).to_have_attribute('data-ptr-countdown-target', '2027-01-21T07:00:00+08:00')
+            expect(countdown).to_have_attribute('data-state', 'active')
+            expect(values).to_have_text(['12', '05', '23', '08'])
+            self.assertGreater(countdown.bounding_box()['x'], panel.get_by_role('heading', level=2).bounding_box()['x'])
+            page.clock.fast_forward(1000)
+            expect(values.last).to_have_text('07')
+            page.set_viewport_size({'width': 320, 'height': 700})
+            for theme in ('light', 'dark'):
+                with self.subTest(countdown_theme=theme):
+                    page.locator('html').evaluate("(el, dark) => el.classList.toggle('portal-theme-dark', dark)", theme == 'dark')
+                    expect(timer).to_be_visible()
+                    self.assertTrue(panel.evaluate('el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth'))
+                    self.assertTrue(countdown.evaluate('el => el.scrollWidth <= el.clientWidth'))
+
+            page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}))")
+            page.clock.fast_forward(1000)
+            expect(values.last).to_have_text('07')
+            page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))")
+            expect(values.last).to_have_text('06')
+            page.clock.set_system_time(target_time - timedelta(seconds=1))
+            page.clock.fast_forward(1000)
+            expect(countdown).to_have_attribute('data-state', 'ended')
+            expect(timer).to_have_text('测试已开启 <排队>')
+            expect(values).to_have_count(0)
+            page.clock.fast_forward(3000)
+            expect(timer).to_have_text('测试已开启 <排队>')
+            page.reload()
+            expect(countdown).to_have_attribute('data-state', 'ended')
+            self.assertEqual(page_errors, [])
+
+            no_js = browser.new_page(java_script_enabled=False)
+            no_js.route('**/*', handle)
+            no_js.goto('http://home.test/')
+            fallback = no_js.locator('#home-ptr-countdown time')
+            expect(fallback).to_have_attribute('datetime', '2027-01-21T07:00:00+08:00')
+            expect(fallback).to_have_text('2027-01-21 07:00（北京时间）')

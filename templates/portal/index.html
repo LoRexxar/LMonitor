@@ -13,7 +13,7 @@
     <script src="{% static 'portal/js/portal-theme.js' %}?v=shared-header2"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261201_activity_calendar">
     <link rel="stylesheet" href="{% static 'portal/css/home-news.css' %}?v=20261205_news_versions">
-    <link rel="stylesheet" href="{% static 'portal/css/home-ptr.css' %}?v=3">
+    <link rel="stylesheet" href="{% static 'portal/css/home-ptr.css' %}?v=4">
 </head>
 <body class="portal-bg portal-home-page font-sans">
     {% include 'portal/_header.html' %}
@@ -201,7 +201,7 @@
 
     <nav id="snap-dots" class="snap-dots" aria-label="首页板块导航"></nav>
 
-    <script src="{% static 'portal/js/main.js' %}?v=20261206_ptr_editor{% if request.GET.home_retry %}&amp;r={% now 'U' %}{% endif %}"></script>
+    <script src="{% static 'portal/js/main.js' %}?v=20261206_ptr_countdown{% if request.GET.home_retry %}&amp;r={% now 'U' %}{% endif %}"></script>
     <script src="{% static 'portal/js/home-news-layout.js' %}?v=20261106_home_masonry_1"></script>
     <script src="{% static 'portal/js/site-updates.js' %}?v=20260911_focus_digest"></script>
 </body>

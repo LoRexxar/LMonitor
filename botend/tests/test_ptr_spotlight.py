@@ -7,6 +7,7 @@ from django.core.exceptions import ValidationError
 from django.db import connection, transaction, IntegrityError
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone as django_timezone
 
 from botend.services import news_snapshot
 
@@ -20,6 +21,7 @@ class SpotlightDefaultsTests(TestCase):
         settings = context['settings']
         self.assertEqual((settings.pk, settings.title, settings.news_heading, settings.tools_heading,
                           settings.enabled, settings.auto_news), (1, '12.2 测试服', '测试服新闻', '测试服工具', True, True))
+        self.assertIsNone(context['countdown'])
         self.assertEqual([(t.title, t.description, t.icon, t.url) for t in context['tools']], [
             ('冒险手册', '查看首领机制与副本掉落', 'globe', '/portal/adventure-journal/?tier=-122'),
             ('职业配装器', '搭配测试服装备，比较属性', 'tools', '/portal/gear-builder/?branch=ptr'),
@@ -28,7 +30,7 @@ class SpotlightDefaultsTests(TestCase):
         PtrSpotlightItem.objects.all().delete()
         self.assertEqual(spotlight.page_context()['tools'], [])
         PtrSpotlightSettings.objects.all().delete()
-        self.assertEqual(spotlight.page_context(), {'settings': None, 'tools': []})
+        self.assertEqual(spotlight.page_context(), {'settings': None, 'tools': [], 'countdown': None})
 
     def test_settings_and_tools_reflect_edits(self):
         first, second, third = spotlight.page_context()['tools']
@@ -40,9 +42,26 @@ class SpotlightDefaultsTests(TestCase):
         self.assertEqual([(x.pk, x.url) for x in context['tools']], [(second.pk, second.url), (third.pk, '/edited/')])
         PtrSpotlightSettings.objects.update(enabled=False)
         with patch.object(spotlight, 'read_home_ptr_news') as read:
-            self.assertEqual(spotlight.page_context(), {'settings': None, 'tools': []})
+            self.assertEqual(spotlight.page_context(), {'settings': None, 'tools': [], 'countdown': None})
             self.assertEqual(spotlight.news_payload()['data'], [])
             read.assert_not_called()
+
+    def test_countdown_context_uses_beijing_time_and_defaults(self):
+        PtrSpotlightSettings.objects.update(
+            countdown_target=datetime(2027, 1, 20, 23, tzinfo=timezone.utc),
+            countdown_label='  ', countdown_done_text='  ',
+        )
+        with django_timezone.override('America/Los_Angeles'), self.assertNumQueries(2):
+            context = spotlight.page_context()
+        self.assertEqual(context['countdown'], {
+            'label': '测试服倒计时',
+            'target_iso': '2027-01-21T07:00:00+08:00',
+            'target_display': '2027-01-21 07:00',
+            'done_text': '已开启',
+        })
+        PtrSpotlightSettings.objects.update(countdown_label='  预计开启  ', countdown_done_text='  测试中 ')
+        countdown = spotlight.page_context()['countdown']
+        self.assertEqual((countdown['label'], countdown['done_text']), ('预计开启', '测试中'))
 
     def test_model_validation_and_database_constraints(self):
         base = dict(kind='news', title='Title', url='/news/1/')

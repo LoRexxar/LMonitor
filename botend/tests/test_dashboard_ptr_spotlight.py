@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from bs4 import BeautifulSoup
@@ -5,6 +6,7 @@ from django.contrib.auth import get_user_model
 from django.db import OperationalError
 from django.test import Client, SimpleTestCase, TestCase
 from django.urls import resolve, reverse
+from django.utils import timezone as django_timezone
 
 from botend.models import DashboardUserGroup, PtrSpotlightItem, PtrSpotlightSettings, WowArticle
 
@@ -101,6 +103,34 @@ class SpotlightEditorTests(TestCase):
         self.assertContains(response, '已变化', status_code=409)
         settings.refresh_from_db()
         self.assertEqual(settings.title, '测试中')
+
+    def test_countdown_settings_save_display_validate_and_clear(self):
+        query = '?settings=1'
+        self.assertContains(self.client.get(PATH), '倒计时：未设置（首页隐藏）')
+        field = BeautifulSoup(self.client.get(PATH + query).content, 'html.parser').select_one('[name="countdown_target"]')
+        self.assertEqual(field['type'], 'datetime-local')
+        form = dict(self.form(query), countdown_label='团本测试倒计时',
+                    countdown_target='2027-01-21T07:00', countdown_done_text='团本测试已开启')
+        with django_timezone.override('America/Los_Angeles'):
+            response = self.save(query, form)
+            self.assertContains(response, '团本测试倒计时 · 2027-01-21 07:00（北京时间）')
+            settings = PtrSpotlightSettings.objects.get(pk=1)
+            self.assertEqual(settings.countdown_target, datetime(2027, 1, 20, 23, tzinfo=timezone.utc))
+            existing = self.form(query)
+            self.assertEqual(existing['countdown_target'], '2027-01-21T07:00')
+            self.assertEqual(existing['countdown_done_text'], '团本测试已开启')
+            for invalid in ({'countdown_target': '2027-02-31T07:00'}, {'countdown_label': '长' * 81}):
+                with self.subTest(invalid=invalid):
+                    self.assertEqual(self.client.post(PATH + query, {**existing, **invalid}).status_code, 400)
+            # 即使浏览器上显示的分钟一致，后台改变秒数也会让旧表单过期。
+            PtrSpotlightSettings.objects.update(countdown_target=settings.countdown_target.replace(second=42))
+            self.assertEqual(self.client.post(PATH + query, dict(existing, countdown_done_text='旧表单')).status_code, 409)
+            current = self.form(query)
+            self.assertEqual(current['countdown_target'], existing['countdown_target'])
+            cleared = self.save(query, dict(current, countdown_target=''))
+            self.assertContains(cleared, '倒计时：未设置（首页隐藏）')
+            settings.refresh_from_db()
+            self.assertIsNone(settings.countdown_target)
 
     def test_missing_settings_recover_only_on_explicit_save(self):
         PtrSpotlightSettings.objects.all().delete()

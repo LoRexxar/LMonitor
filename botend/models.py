@@ -37,6 +37,9 @@ class PtrSpotlightSettings(models.Model):
     tools_heading = models.CharField(max_length=120)
     enabled = models.BooleanField(default=True)
     auto_news = models.BooleanField(default=True)
+    countdown_label = models.CharField(max_length=80, blank=True, default='')
+    countdown_target = models.DateTimeField(null=True, blank=True)
+    countdown_done_text = models.CharField(max_length=80, blank=True, default='')
 
     class Meta:
         constraints = [models.CheckConstraint(condition=models.Q(id=1), name='ptr_spotlight_singleton')]

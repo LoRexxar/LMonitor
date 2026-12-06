@@ -1180,6 +1180,58 @@ function homeNewsSourceName(item) {
   return HOME_NEWS_SOURCE_NAMES[item.source] || item.source || "来源未标注";
 }
 
+function initHomePtrCountdown() {
+  const countdown = document.querySelector("#home-ptr-countdown[data-ptr-countdown-target]");
+  if (!countdown) return;
+  const target = Date.parse(countdown.dataset.ptrCountdownTarget);
+  if (!Number.isFinite(target)) return;
+  const timer = countdown.querySelector(".home-ptr-countdown-timer");
+  const parts = ["天", "时", "分", "秒"].map(unit => {
+    const part = document.createElement("span");
+    part.className = "home-ptr-countdown-part";
+    const value = document.createElement("strong");
+    part.append(value, ` ${unit}`);
+    return {part, value};
+  });
+  let interval;
+
+  function stop() {
+    window.clearInterval(interval);
+    interval = undefined;
+  }
+
+  function render() {
+    const remaining = target - Date.now();
+    if (remaining <= 0) {
+      countdown.dataset.state = "ended";
+      timer.textContent = countdown.dataset.ptrCountdownDone || "已开启";
+      stop();
+      return false;
+    }
+    if (countdown.dataset.state !== "active") {
+      countdown.dataset.state = "active";
+      timer.replaceChildren(...parts.map(({part}) => part));
+    }
+    const seconds = Math.ceil(remaining / 1000);
+    const values = [Math.floor(seconds / 86400), Math.floor(seconds / 3600) % 24,
+      Math.floor(seconds / 60) % 60, seconds % 60];
+    parts.forEach(({value}, index) => {
+      value.textContent = String(values[index]).padStart(2, "0");
+    });
+    return true;
+  }
+
+  function start() {
+    if (render()) interval = window.setInterval(render, 1000);
+  }
+
+  start();
+  window.addEventListener("pagehide", stop);
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) start();
+  });
+}
+
 async function loadHomePtrNews() {
   const list = document.getElementById("home-ptr-news");
   const status = document.getElementById("home-ptr-status");
@@ -1199,7 +1251,8 @@ async function loadHomePtrNews() {
       const link = href ? `<a class="home-ptr-news-title" href="${escapeHtml(href)}">${title}</a>`
         : `<span class="home-ptr-news-title">${title}</span>`;
       const time = published ? `<time datetime="${escapeHtml(published.replace(" ", "T"))}+08:00">${escapeHtml(published.slice(0, 16))}</time>` : "";
-      return `<li>${link}<div class="home-ptr-meta">${time}<span>${escapeHtml(homeNewsSourceName(item))}</span></div></li>`;
+      const description = item.description ? `<p class="home-ptr-news-desc">${escapeHtml(item.description)}</p>` : "";
+      return `<li>${link}<div class="home-ptr-meta">${time}<span class="home-ptr-source">${escapeHtml(homeNewsSourceName(item))}</span></div>${description}</li>`;
     }).join("");
     const autoState = payload.snapshot?.auto_state || state;
     status.textContent = autoState === "pending" ? "自动新闻正在准备中。"
@@ -2589,6 +2642,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   bindLogoBackgroundRemoval();
   bindPortalGuideInteractions();
+  initHomePtrCountdown();
   loadHomePtrNews();
   loadAll();
   initSectionDots();

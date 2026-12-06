@@ -1,54 +1,180 @@
 .portal-card.home-ptr {
-    --portal-accent-primary: #9f253f;
-    --portal-accent-primary-soft: #ffe0e5;
+    --home-ptr-accent: #be123c;
+    --home-ptr-tint: rgba(244, 63, 94, .10);
+    --portal-accent-soft: rgba(244, 63, 94, .07);
     margin-top: 1rem;
-    padding: clamp(1rem, 2vw, 1.5rem);
     color: var(--portal-text);
-    background: #fff1f2;
-    border: 1px solid #f3c2c9;
-    border-radius: 1rem;
+    background: var(--portal-surface-raised);
+    border: 1px solid var(--portal-border);
+    border-radius: 1.125rem;
+    box-shadow: 0 2px 8px var(--portal-shadow);
 }
 .portal-theme-dark .portal-card.home-ptr {
-    --portal-accent-primary: #ffb6c3;
-    --portal-accent-primary-soft: #542e39;
-    background: #36232a;
-    border-color: #75404d;
+    --home-ptr-accent: #fda4af;
+    --home-ptr-tint: rgba(251, 113, 133, .16);
+    --portal-accent-soft: rgba(251, 113, 133, .11);
 }
-.home-ptr-header { display: flex; align-items: center; gap: .65rem; margin-bottom: 1rem; }
-.home-ptr h2 { margin: 0; font-size: 1.25rem; font-weight: 800; }
+.home-ptr-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: .75rem 1.25rem;
+    padding: .9rem clamp(.75rem, 2vw, 1.25rem);
+    border-bottom: 1px solid var(--portal-border-subtle);
+}
+.home-ptr-heading,
+.home-ptr-panel-heading,
+.home-ptr-countdown-label {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    min-width: 0;
+}
+.home-ptr h2 {
+    margin: 0;
+    font-size: 1.2rem;
+    font-weight: 800;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
 .home-ptr-badge {
-    padding: .25rem .5rem; border-radius: .45rem; background: var(--portal-accent-primary-soft);
-    color: var(--portal-accent-primary); font-size: .75rem; font-weight: 800; letter-spacing: .08em;
+    padding: .2rem .55rem;
+    border-radius: 999px;
+    background: var(--home-ptr-tint);
+    color: var(--home-ptr-accent);
+    font-size: .72rem;
+    font-weight: 800;
+    letter-spacing: .08em;
 }
-.home-ptr-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 1.5rem; }
+.home-ptr-countdown {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .4rem .7rem;
+    min-width: 0;
+    max-width: 100%;
+    padding: .4rem .6rem;
+    border: 1px solid var(--portal-border-subtle);
+    border-radius: .65rem;
+    background: var(--portal-surface);
+    font-size: .8rem;
+    overflow-wrap: anywhere;
+}
+.home-ptr-countdown-label { gap: .35rem; font-weight: 700; }
+.home-ptr-countdown-label svg,
+.home-ptr-panel-heading svg {
+    width: 1rem;
+    height: 1rem;
+    flex: none;
+    color: var(--home-ptr-accent);
+}
+.home-ptr-countdown-timer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .25rem .4rem;
+    min-width: 0;
+    color: var(--portal-text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+.home-ptr-countdown-part { display: inline-flex; align-items: baseline; gap: .18rem; white-space: nowrap; }
+.home-ptr-countdown-part strong {
+    min-width: 2ch;
+    padding: .08rem .25rem;
+    border-radius: .25rem;
+    color: var(--home-ptr-accent);
+    background: var(--home-ptr-tint);
+    text-align: center;
+}
+.home-ptr-countdown[data-state="ended"] .home-ptr-countdown-timer {
+    color: var(--home-ptr-accent);
+    font-weight: 700;
+}
+.home-ptr-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+    align-items: stretch;
+    gap: 1rem;
+    padding: 1rem clamp(.75rem, 2vw, 1.25rem);
+}
 .home-ptr-grid > :only-child { grid-column: 1 / -1; }
-.home-ptr :is(h2, h3, strong, small) { overflow-wrap: anywhere; }
-.home-ptr h3 { margin: 0; font-size: .875rem; font-weight: 700; color: var(--portal-text-secondary); }
-#home-ptr-status { margin: .7rem 0 0; font-size: .875rem; color: var(--portal-text-muted); }
+.home-ptr-panel {
+    min-width: 0;
+    border: 1px solid var(--portal-border-subtle);
+    border-radius: .85rem;
+    background: var(--portal-surface-muted);
+}
+.home-ptr-panel-heading {
+    padding: .65rem .8rem;
+    border-bottom: 1px solid var(--portal-border-subtle);
+}
+.home-ptr-panel-heading h3 {
+    margin: 0;
+    color: var(--portal-text-secondary);
+    font-size: .875rem;
+    font-weight: 750;
+    overflow-wrap: anywhere;
+}
+.home-ptr-panel-body { padding: .45rem .55rem; }
+#home-ptr-status { margin: .4rem .3rem; font-size: .825rem; color: var(--portal-text-muted); }
 #home-ptr-status:empty { display: none; }
-#home-ptr-news { list-style: none; margin: .35rem 0 0; padding: 0; }
-#home-ptr-news li { padding: .45rem 0; line-height: 1.4; overflow-wrap: anywhere; }
-#home-ptr-news li + li { border-top: 1px solid var(--portal-border-subtle); }
-.home-ptr-news-title { color: var(--portal-text); font-size: .9375rem; font-weight: 600; text-decoration: none; }
-.home-ptr-meta { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .15rem; color: var(--portal-text-muted); font-size: .78rem; }
+#home-ptr-news { list-style: none; margin: 0; padding: 0; }
+#home-ptr-news li {
+    padding: .45rem .4rem;
+    border-radius: .5rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+#home-ptr-news li:is(:hover, :focus-within) { background: var(--portal-surface-raised); }
+.home-ptr-news-title { color: var(--portal-text); font-size: .92rem; font-weight: 650; text-decoration: none; }
+.home-ptr-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .3rem .5rem;
+    margin-top: .16rem;
+    color: var(--portal-text-muted);
+    font-size: .76rem;
+}
 .home-ptr-meta time { font-variant-numeric: tabular-nums; }
-.home-ptr-tools { display: grid; align-content: start; gap: .45rem; }
-.home-ptr-tools a {
-    display: flex; align-items: center; gap: .65rem; padding: .65rem .8rem;
-    background: var(--portal-surface-raised); border: 1px solid var(--portal-border-subtle);
-    border-radius: .7rem; color: var(--portal-text); text-decoration: none;
+.home-ptr-source { padding: .03rem .35rem; border: 1px solid var(--portal-border-subtle); border-radius: .3rem; }
+.home-ptr-news-desc { margin: .2rem 0 0; color: var(--portal-text-secondary); font-size: .8rem; }
+.home-ptr-tool-links { display: grid; gap: .45rem; }
+.home-ptr-tool-links a {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    min-width: 0;
+    padding: .55rem .65rem;
+    background: var(--portal-surface-raised);
+    border: 1px solid var(--portal-border-subtle);
+    border-radius: .65rem;
+    color: var(--portal-text);
+    text-decoration: none;
 }
-.home-ptr-tools a::after { content: '›'; margin-inline-start: auto; color: var(--portal-text-muted); }
-.home-ptr-tools svg {
-    box-sizing: content-box; width: 1rem; height: 1rem; padding: .45rem; flex: none;
-    border-radius: .5rem; color: var(--portal-accent-primary); background: var(--portal-accent-primary-soft);
+.home-ptr-tool-arrow { flex: none; margin-inline-start: auto; color: var(--home-ptr-accent); font-size: 1.2rem; }
+.home-ptr-tool-links svg {
+    box-sizing: content-box;
+    width: 1rem;
+    height: 1rem;
+    padding: .42rem;
+    flex: none;
+    border-radius: .5rem;
+    color: var(--home-ptr-accent);
+    background: var(--home-ptr-tint);
 }
-.home-ptr-tools strong, .home-ptr-tools small { display: block; }
-.home-ptr-tools strong { font-size: .9375rem; }
-.home-ptr-tools small { font-size: .78rem; color: var(--portal-text-secondary); }
-.home-ptr-tools a:hover { border-color: var(--portal-accent-primary); }
-.home-ptr a.home-ptr-news-title:is(:hover, :focus-visible) { color: var(--portal-accent-primary); text-decoration: underline; }
-.home-ptr a:focus-visible { outline: 2px solid var(--portal-accent-primary); outline-offset: 2px; }
-@media (max-width: 700px) {
-    .home-ptr-grid { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.home-ptr-tool-links :is(strong, small) { display: block; overflow-wrap: anywhere; }
+.home-ptr-tool-links strong { font-size: .9rem; }
+.home-ptr-tool-links small { font-size: .77rem; color: var(--portal-text-secondary); }
+.home-ptr-tool-links a:hover { border-color: var(--home-ptr-accent); }
+.home-ptr a.home-ptr-news-title:is(:hover, :focus-visible) { color: var(--home-ptr-accent); text-decoration: underline; }
+.home-ptr a:focus-visible { outline: 2px solid var(--home-ptr-accent); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: no-preference) {
+    .home-ptr-tool-links a { transition: border-color .15s ease; }
+}
+@media (max-width: 768px) {
+    .home-ptr-countdown { flex-basis: 100%; }
+    .home-ptr-grid { grid-template-columns: minmax(0, 1fr); }
 }
