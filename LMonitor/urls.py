@@ -99,6 +99,7 @@ from botend.dashboard.player_analysis_management import (
     PlayerAnalysisDetailAPI, PlayerAnalysisCharactersAPI, PlayerAnalysisRecheckAPI,
 )
 from botend.dashboard.portal_navigation_management import DashboardPortalNavigationAPIView
+from botend.dashboard.ptr_spotlight import PtrSpotlightEditor
 from botend.portal.api import (
     PortalBluepostsAPIView,
     PortalNgaHotAPIView,
@@ -263,6 +264,7 @@ urlpatterns = [
     path('api/dashboard/gear-builder/<str:resource>/<int:object_id>/', DashboardGearBuilderManagementAPIView.as_view(), name='dashboard_gear_builder_management_detail'),
     path('api/dashboard/wow-today-sections/', DashboardWowTodaySectionAPIView.as_view(), name='dashboard_wow_today_sections'),
     path('api/dashboard/portal-navigation/', DashboardPortalNavigationAPIView.as_view(), name='dashboard_portal_navigation'),
+    path('dashboard/ptr-spotlight/', PtrSpotlightEditor.as_view(), name='dashboard_ptr_spotlight'),
     path('dashboard/mythic-composition/', composition_search, name='dashboard_mythic_composition'),
     path('dashboard/combat-logs/', combat_logs.legacy_combat_url),
     path('dashboard/combat-logs/upload/policy/', combat_logs.upload_policy, name='combat_upload_policy'),

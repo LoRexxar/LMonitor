@@ -5,14 +5,17 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from django.test import RequestFactory, SimpleTestCase
+from django.db import connection
+from django.test import RequestFactory, TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import resolve
 
+from botend.models import PtrSpotlightItem, PtrSpotlightSettings, WowArticle
 from botend.services import news_snapshot as ns
-from botend.services.snapshot_cache_gc import Reader
+from botend.services.snapshot_cache_gc import Reader, publish_snapshot_index
 
 
-class HomePtrNewsTests(SimpleTestCase):
+class HomePtrNewsTests(TestCase):
     url = '/portal/api/home/ptr-news/'
     published = datetime(2026, 12, 4, tzinfo=timezone.utc)
 
@@ -26,7 +29,7 @@ class HomePtrNewsTests(SimpleTestCase):
 
     def row(self, pk, title, source='exwind', **extra):
         return dict(dict(id=pk, title=title, title_cn='', source=source, category='news',
-                         publish_time=self.published, url='https://example.org/source', author='',
+                         publish_time=self.published, url=f'https://example.org/source/{pk}', author='',
                          reply_count=0, nga_board_id='310', content_flag='', translation_flag=''), **extra)
 
     def publish(self, rows):
@@ -35,20 +38,84 @@ class HomePtrNewsTests(SimpleTestCase):
             self.assertTrue(ns.refresh_news_snapshot())
 
     def get(self, **params):
-        with patch.object(ns, '_write', side_effect=AssertionError('write on GET')):
+        with CaptureQueriesContext(connection) as queries, patch.object(ns, '_write', side_effect=AssertionError('write on GET')):
             response = resolve(self.url).func(RequestFactory().get(self.url, params))
+        for query in queries:
+            self.assertNotIn(WowArticle._meta.db_table, query['sql'])
         return response.status_code, json.loads(response.content)
 
-    def old_home(self, old_cards=None):
+    def test_spotlight_template_has_no_seeded_editorial_literals(self):
+        template = Path(__file__).resolve().parents[2] / 'templates/portal/_home_ptr_spotlight.html'
+        source = template.read_text(encoding='utf-8')
+        settings = PtrSpotlightSettings.objects.get(pk=1)
+        literals = [settings.title, settings.news_heading, settings.tools_heading]
+        for tool in PtrSpotlightItem.objects.filter(kind='tool'):
+            literals.extend([tool.title, tool.description, tool.url])
+        for literal in filter(None, literals):
+            self.assertNotIn(literal, source)
+
+    def test_editorial_response_revalidates_edits_even_without_a_new_snapshot(self):
+        def get(tag=''):
+            return resolve(self.url).func(RequestFactory().get(self.url, HTTP_IF_NONE_MATCH=tag))
+
+        manual = PtrSpotlightItem.objects.create(kind='news', title='手动推荐', url='/portal/news/', position=1)
+        pending = get('*')
+        self.assertEqual((pending.status_code, pending['Cache-Control'], pending['Retry-After']),
+                         (202, 'no-store', '15'))
+        rows = json.loads(pending.content)['data']
+        self.assertEqual([(r['title'], r['href']) for r in rows], [(manual.title, manual.url)])
+
+        self.publish([self.row(1, '[PTR] 12.2 update')])
+        ready = get()
+        self.assertIn('no-cache', ready['Cache-Control'])
+        self.assertEqual(get('W/' + ready['ETag']).status_code, 304)
+        manual.title = '已编辑'
+        manual.save()
+        edited = get(ready['ETag'])
+        self.assertEqual(edited.status_code, 200)
+        self.assertEqual([r['title'] for r in json.loads(edited.content)['data']], [manual.title, '[PTR] 12.2 update'])
+        self.assertNotEqual(edited['ETag'], ready['ETag'])
+
+    def old_home(self, old_cards=None, section='ptr_12_2'):
         index = ns._index()
         assert index is not None
         home = ns._content(index['home'])
         sections = {k: v for k, v in home['sections'].items() if k not in ('ptr_12_2', 'ptr_12_2_v2')}
         if old_cards is not None:
-            sections['ptr_12_2'] = old_cards
+            sections[section] = old_cards
+        index.pop('ptr_candidates', None)
         index['home'] = ns._save_content({**home, 'sections': sections})
         index['generation'] = ns._digest({k: v for k, v in index.items() if k not in ('generation', 'generated_at')})
-        ns._write(self.root / 'index.json', index)
+        with ns._lock(self.root / 'publish.lock'):
+            publish_snapshot_index('news', self.root, index)
+
+    def test_hide_backfills_from_published_candidates_and_unchanged_v2_upgrades(self):
+        WowArticle.objects.bulk_create([
+            WowArticle(pk=i, source='wowhead', category='news', title=f'[PTR] 12.2 story {i}',
+                       url=f'https://example.org/{i}', publish_time=self.published) for i in range(1, 9)])
+        self.assertTrue(ns.refresh_news_snapshot())
+        latest = ns.read_home_news('ptr_12_2')['data']
+        self.assertEqual([r['id'] for r in latest], [8, 7, 6, 5, 4, 3])
+        self.assertEqual(self.get()[1]['data'], latest)
+        self.assertEqual([r['id'] for r in ns.read_home_ptr_news()['data']], list(range(8, 0, -1)))
+        PtrSpotlightItem.objects.create(kind='news', source_article_id=8, enabled=False)
+        expected = [7, 6, 5, 4, 3, 2]
+        self.assertEqual([r['id'] for r in self.get()[1]['data']], expected)
+
+        self.old_home(latest, section='ptr_12_2_v2')
+        self.assertEqual(ns.read_home_ptr_news()['data'], latest)
+        code, legacy = self.get()
+        self.assertEqual((code, [r['id'] for r in legacy['data']]), (200, expected[:-1]))
+        # Ordinary periodic check, with no new article or revision notification.
+        with patch.object(ns.time, 'time', return_value=ns.time.time() + 301):
+            self.assertTrue(ns.refresh_news_snapshot(poll=True))
+        index = ns._index()
+        assert index is not None
+        self.assertNotEqual(index['generation'], legacy['snapshot']['generation'])
+        self.assertIn(index['ptr_candidates'], Reader(self.root, 'news').closure(index))
+        with patch.object(ns, '_content', wraps=ns._content) as reads:
+            self.assertEqual([r['id'] for r in self.get()[1]['data']], expected)
+        reads.assert_called_once_with(index['ptr_candidates'])
 
     def test_feedback_titles_excluded_before_lists_counts_and_ptr_limit(self):
         rows = [self.row(i, f'[PTR] 12.2 update {i}', author='feedback team') for i in range(1, 7)]
@@ -63,6 +130,15 @@ class HomePtrNewsTests(SimpleTestCase):
         for result in (self.get()[1], home, archive):
             self.assertEqual([row['id'] for row in result['data']], expected)
         self.assertEqual(archive['meta']['total'], len(expected))
+
+    def test_manual_news_respects_normalized_same_site_destination(self):
+        PtrSpotlightSettings.objects.update(auto_news=False)
+        for url in ('/portal/nga/8/', 'https://wowdaily.cn/portal/./nga/8/',
+                    '/portal/archive/%2e%2e/nga/8/', 'https://wowdaily.cn/portal/article/8/'):
+            PtrSpotlightItem.objects.create(kind='news', title='编辑推荐', url=url)
+        code, payload = self.get()
+        self.assertEqual(code, 200)
+        self.assertEqual([r['href'] for r in payload['data']], ['https://wowdaily.cn/portal/article/8/'])
 
     def test_latest_six_from_published_candidates(self):
         board = dict(blizzard_topic__category__game_version='test', blizzard_topic__category__external_id=353,
@@ -95,7 +171,7 @@ class HomePtrNewsTests(SimpleTestCase):
             result = payload['data']
             self.assertEqual([r['id'] for r in result], [6, 5, 4, 3, 2, 1])
             self.assertEqual([r['href'] for r in result], ['/portal/article/6/', '/portal/article/5/',
-                '/portal/article/4/', 'https://example.org/source', '', '/portal/article/1/'])
+                '/portal/article/4/', 'https://example.org/source/3', '', '/portal/article/1/'])
             self.assertTrue(all(r['home_news_version'] == 'test' for r in result))
             self.assertLessEqual(reads.call_count, 1)
 

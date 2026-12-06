@@ -3,13 +3,73 @@ from botend.raiderio_identity import activity_identity_digest, normalized_name
 import hashlib
 import secrets
 import uuid
+import unicodedata
+from urllib.parse import urlsplit
 from datetime import timedelta
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import MinValueValidator
+from django.core.validators import MinValueValidator, URLValidator
 from django.db import connection, models, transaction
 from django.utils import timezone
+
+
+def validate_ptr_spotlight_url(value):
+    error = ValidationError('请输入站内绝对路径或无登录信息的 HTTPS 链接。')
+    if '\\' in value or any(c.isspace() or unicodedata.category(c) == 'Cc' for c in value):
+        raise error
+    if value.startswith('/') and not value.startswith('//'):
+        return
+    try:
+        parts = urlsplit(value)
+        if parts.scheme != 'https' or not parts.hostname or parts.username is not None:
+            raise error
+        _ = parts.port  # Reject non-numeric or out-of-range ports.
+    except ValueError:
+        raise error
+    URLValidator(schemes=['https'])(value)
+
+
+class PtrSpotlightSettings(models.Model):
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    title = models.CharField(max_length=120)
+    news_heading = models.CharField(max_length=120)
+    tools_heading = models.CharField(max_length=120)
+    enabled = models.BooleanField(default=True)
+    auto_news = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(id=1), name='ptr_spotlight_singleton')]
+
+
+class PtrSpotlightItem(models.Model):
+    class Kind(models.TextChoices):
+        TOOL = 'tool', '工具'
+        NEWS = 'news', '新闻'
+
+    class Icon(models.TextChoices):
+        GLOBE = 'globe', '地球'
+        TOOLS = 'tools', '工具'
+        CHART = 'chart', '图表'
+        LINK = 'link', '链接'
+
+    kind = models.CharField(max_length=4, choices=Kind.choices)
+    title = models.CharField(max_length=240)
+    description = models.CharField(max_length=500, blank=True)
+    url = models.CharField(max_length=2048, validators=[validate_ptr_spotlight_url])
+    icon = models.CharField(max_length=5, choices=Icon.choices, default=Icon.LINK)
+    position = models.PositiveIntegerField(default=0)
+    enabled = models.BooleanField(default=True)
+    # Snapshot identity, not a foreign key: never query or change the article store.
+    source_article_id = models.PositiveBigIntegerField(null=True, blank=True, unique=True,
+                                                      validators=[MinValueValidator(1)])
+
+    class Meta:
+        ordering = ['position', 'pk']
+        constraints = [models.CheckConstraint(
+            condition=models.Q(source_article_id__isnull=True) | models.Q(kind='news', source_article_id__gt=0),
+            name='ptr_spotlight_news_source',
+        )]
 
 
 class WclUserBinding(models.Model):

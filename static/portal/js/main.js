@@ -1188,11 +1188,7 @@ async function loadHomePtrNews() {
     const payload = await fetchJson("/portal/api/home/ptr-news/");
     const state = payload?.snapshot?.state;
     if (payload?.status !== "success" || state === "error" || !Array.isArray(payload.data)) {
-      throw new Error("测试服新闻暂时无法读取");
-    }
-    if (state === "pending") {
-      status.textContent = "测试服新闻正在准备中。";
-      return;
+      throw new Error("新闻暂时无法读取");
     }
     const rows = payload.data.slice(0, 6);
     list.innerHTML = rows.map(item => {
@@ -1205,10 +1201,13 @@ async function loadHomePtrNews() {
       const time = published ? `<time datetime="${escapeHtml(published.replace(" ", "T"))}+08:00">${escapeHtml(published.slice(0, 16))}</time>` : "";
       return `<li>${link}<div class="home-ptr-meta">${time}<span>${escapeHtml(homeNewsSourceName(item))}</span></div></li>`;
     }).join("");
-    status.textContent = state === "stale" ? (rows.length ? "更新延迟，以下为上次同步的新闻。" : "更新延迟，上次同步暂无测试服新闻。")
-      : rows.length ? "" : "暂无测试服新闻。";
+    const autoState = payload.snapshot?.auto_state || state;
+    status.textContent = autoState === "pending" ? "自动新闻正在准备中。"
+      : autoState === "error" ? "暂时无法读取自动新闻。"
+      : autoState === "stale" ? "自动新闻更新延迟，使用上次同步的数据。"
+      : rows.length ? "" : "暂无新闻。";
   } catch (_) {
-    status.textContent = "暂时无法读取测试服新闻，请稍后刷新。";
+    status.textContent = "暂时无法读取新闻，请稍后刷新。";
   }
 }
 

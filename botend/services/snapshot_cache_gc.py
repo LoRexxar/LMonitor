@@ -200,11 +200,12 @@ class Reader:
             return self.metadata(name)
         if self.kind == 'news':
             keys = ('schema', 'shards', 'sources', 'home')
-            if 'home_shards' in index:
-                keys += ('home_shards',)
+            keys += tuple(key for key in ('home_shards', 'ptr_candidates') if key in index)
             require(set(index) == {*keys, 'generation', 'generated_at'}, 'unknown news index fields')
             require(digest({k: index[k] for k in keys}) == index['generation'], 'news generation mismatch')
             require(isinstance(index['shards'], list) and isinstance(index['sources'], dict), 'invalid news index')
+            if 'ptr_candidates' in index:
+                require(isinstance(load(index['ptr_candidates']).get('items'), list), 'invalid PTR candidates')
             sections = load(index['home']).get('sections')
             require(isinstance(sections, dict) and set(sections) in NEWS_SECTION_SETS
                     and all(isinstance(v, list) for v in sections.values()), 'invalid news home')

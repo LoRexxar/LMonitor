@@ -92,6 +92,4 @@ def select_ptr_rows(candidates, originals):
                     if len(stories) == 1:
                         continue
         selected.append(row)
-        if len(selected) == PTR_LIMIT:
-            break
     return selected

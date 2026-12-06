@@ -27,7 +27,7 @@ from django.utils.http import parse_etags
 
 from botend.models import WowArticle
 from botend.services.blizzard_official_article import official_news_id
-from botend.services.home_ptr_news import PTR_SECTION, select_ptr_rows
+from botend.services.home_ptr_news import PTR_LIMIT, PTR_SECTION, select_ptr_rows
 from botend.services.home_news_version import home_news_version, is_home_ptr_12_2
 from botend.services.simc_benchmark_result_snapshot import _load, _lock, _write
 
@@ -295,9 +295,12 @@ def refresh_news_snapshot(*, poll=False):
                 save_chunk()
             if home_chunk:
                 save_home_chunk()
-            home[PTR_SECTION] = _ptr_cards(select_ptr_rows(ptr_candidates, _ptr_originals(ptr_candidates)))
+            cards = _ptr_cards(select_ptr_rows(ptr_candidates, _ptr_originals(ptr_candidates)))
+            home[PTR_SECTION] = cards[:PTR_LIMIT]
             body = {'schema': SCHEMA, 'shards': shards, 'sources': dict(source_counts),
                     'home': _save_content({'schema': SCHEMA, 'sections': home}), 'home_shards': home_shards}
+            if len(cards) > PTR_LIMIT:
+                body['ptr_candidates'] = _save_content({'schema': SCHEMA, 'items': cards})
             generation = _digest(body)
             previous = _load(root / 'index.json', {})
             if revision != _load(root / 'revision.json', {}):
@@ -340,8 +343,9 @@ def _index():
     if not isinstance(index, dict) or index.get('schema') != SCHEMA:
         raise ValueError('新闻索引不可用')
     body = {key: index[key] for key in ('schema', 'shards', 'sources', 'home')}
-    if 'home_shards' in index:
-        body['home_shards'] = index['home_shards']
+    for key in ('home_shards', 'ptr_candidates'):
+        if key in index:
+            body[key] = index[key]
     if _digest(body) != index.get('generation'):
         raise ValueError('新闻索引校验失败')
     return index
@@ -432,11 +436,15 @@ def _pending_home_news():
             'snapshot': {'state': 'pending', 'message': '新闻数据正在准备，请稍后重试。'}}
 
 
-def read_home_ptr_news():
+def read_home_ptr_news(*, latest_six=False):
+    """Return published candidates for editorial selection, or the compact public six."""
     index = _index()
     if index is None:
         return _pending_home_news()
-    rows = _content(index['home'])['sections'].get(PTR_SECTION)
+    if not latest_six and 'ptr_candidates' in index:
+        rows = _content(index['ptr_candidates'])['items']
+    else:
+        rows = _content(index['home'])['sections'].get(PTR_SECTION)
     if rows is None:
         # Neither legacy format retained original CMS identities. Only the publisher
         # can resolve them; never serve guessed representatives or rebuild on GET.
@@ -446,7 +454,7 @@ def read_home_ptr_news():
 
 def read_home_news(section, params=None):
     if section == 'ptr_12_2':
-        return read_home_ptr_news()
+        return read_home_ptr_news(latest_six=True)
     params = params or {}
     nga = section == 'nga'
     if not nga:

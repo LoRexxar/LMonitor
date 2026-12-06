@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex,nofollow">
+    <title>12.2 测试服专区管理 · Dashboard</title>
+    <style>
+        * {box-sizing:border-box} body {margin:0;background:#f4f6fa;color:#1c283b;font:16px/1.6 system-ui,sans-serif}
+        main {max-width:56rem;margin:auto;padding:1rem} nav,.actions {display:flex;gap:1rem;align-items:center;flex-wrap:wrap}
+        a {color:#194f94} section {background:white;border:1px solid #d7dfe9;border-radius:.6rem;padding:1.2rem;margin:1rem 0}
+        h1 {font-size:1.6rem} h2 {font-size:1.2rem;margin:0 0 .4rem} p {margin:.5rem 0} ul {padding-left:1.3rem}
+        li {padding:.35rem 0;overflow-wrap:anywhere} .meta,small {color:#526070} form p {margin:1rem 0}
+        label {font-weight:600} input:not([type=checkbox]),textarea,select {display:block;width:100%;padding:.5rem;border:1px solid #8090a4;border-radius:.3rem;font:inherit}
+        .helptext {display:block;color:#526070;font-size:.9rem} button {background:#1c5394;color:white;border:0;border-radius:.35rem;font:inherit;padding:.5rem 1rem;cursor:pointer}
+        .danger {background:#92352c}.errorlist,[role=alert] {color:#9a211b} [role=status] {color:#155f3d}
+    </style>
+</head>
+<body><main>
+    <nav aria-label="返回导航"><a href="{% url 'dashboard' %}?section=portal-navigation">返回后台导航管理</a><a href="{% url 'portal_home' %}">查看网站首页</a></nav>
+    <h1>12.2 测试服专区管理</h1>
+    {% for message in messages %}<p role="status">{{ message }}</p>{% endfor %}
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    {% if overview %}
+        <section><h2>专区设置</h2>
+            {% if config %}<p><strong>{{ config.title }}</strong> · {{ config.enabled|yesno:'已显示,已隐藏' }}</p>
+            <p>新闻栏：{{ config.news_heading }}　工具栏：{{ config.tools_heading }}</p>
+            <p>新闻优先展示启用的手动条目，按排序取前六条。自动补位：{{ config.auto_news|yesno:'已开启,已关闭' }}。</p>
+            <a href="?settings=1">编辑专区设置</a>{% else %}
+            <p>专区尚未配置，首页不会显示。已有条目保留。</p><a href="?settings=1">创建专区设置</a>{% endif %}
+        </section>
+        <section><h2>工具</h2><a href="?new=tool">添加工具</a>
+            <ul>{% for item in tools %}<li><span class="meta">{{ item.position }} · {{ item.enabled|yesno:'显示,隐藏' }}</span>　<a href="?edit={{ item.pk }}">{{ item.title }}</a></li>{% empty %}<li>暂无工具。</li>{% endfor %}</ul>
+        </section>
+        <section><h2>手动新闻与覆盖</h2><a href="?new=news">添加手动新闻</a>
+            <ul>{% for item in news %}<li><span class="meta">{{ item.position }} · {{ item.enabled|yesno:'显示,隐藏' }} · {% if item.source_article_id %}覆盖 #{{ item.source_article_id }}{% else %}手动{% endif %}</span>　<a href="?edit={{ item.pk }}">{{ item.title }}</a></li>{% empty %}<li>尚未添加手动新闻或覆盖。</li>{% endfor %}</ul>
+        </section>
+        <section><h2>当前自动新闻</h2><p>从已筛选的新闻中选择一条，更改专区标题、链接或隐藏它。更改不会写回原文。</p>
+            <ul>{% for row, override in sources %}<li>{{ row.title_cn|default:row.title }} <small>{{ row.publish_time }}</small> · {% if override %}<a href="?edit={{ override.pk }}">编辑已有覆盖</a>{% else %}<a href="?source={{ row.id }}">设置覆盖</a>{% endif %}</li>{% empty %}<li>当前没有可选择的自动新闻。</li>{% endfor %}</ul>
+        </section>
+    {% else %}
+        <a href="{% url 'dashboard_ptr_spotlight' %}">返回专区列表</a>
+        {% if form %}<section><h2>{{ heading }}</h2>
+            {% if source_id %}<p>关联新闻 #{{ source_id }}{% if original %} · {{ original.title_cn|default:original.title }}{% endif %}。取消「在专区显示」可隐藏这条自动新闻；删除覆盖将恢复自动筛选与补位，不会删除原文。</p>{% endif %}
+            {% if used_reader %}<p>原链接不能用于专区，已预填这篇文章的站内阅读地址。</p>{% endif %}
+            <form method="post">
+                {% csrf_token %}<input type="hidden" name="revision" value="{{ revision }}">
+                {{ form.as_p }}
+                <div class="actions"><button name="action" value="save">保存</button>
+                    {% if can_delete %}<details><summary>删除此条目…</summary><p>{% if source_id %}删除后恢复自动规则。{% else %}删除后不能撤销。{% endif %}</p><button type="submit" class="danger" name="action" value="delete" formnovalidate>确认删除{% if source_id %}覆盖{% endif %}</button></details>{% endif %}
+                </div>
+            </form>
+        </section>{% endif %}
+    {% endif %}
+</main></body></html>

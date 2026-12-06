@@ -10,6 +10,7 @@ from django.views import View
 from django.core.cache import cache
 from django.db.models import Count, Q
 from django.db.models.functions import Substr
+from django.utils.cache import get_conditional_response, set_response_etag
 from django.utils import timezone
 from datetime import date, timedelta
 
@@ -17,6 +18,7 @@ from botend.models import PortalEvent, PortalMplusSeasonCutoff, PortalNavigation
 from botend.services.article_content_service import loads_blocks
 from botend.services.content_image_display import display_article_blocks, display_image_html, display_image_url
 from botend.services.news_snapshot import news_response
+from botend.services.ptr_spotlight import news_payload
 from botend.services.wow_hotfix_entries import continuous_entries, public_hotfix_entry
 from botend.services.wow_today_service import (
     apply_wow_today_section_settings,
@@ -685,7 +687,20 @@ class PortalIcyVeinsLatestAPIView(View):
 
 class PortalHomePtrNewsAPIView(View):
     def get(self, request):
-        return news_response(request, 'ptr_12_2')
+        payload = news_payload()
+        state = payload['snapshot']['state']
+        if state == 'error':
+            return JsonResponse(payload, status=503, headers={'Cache-Control': 'no-store'})
+        pending = state == 'pending'
+        response = JsonResponse(payload, status=202 if pending else 200)
+        set_response_etag(response)
+        if pending:
+            response['Cache-Control'] = 'no-store'
+            response['Retry-After'] = '15'
+            return response
+        # A snapshot generation alone doesn't identify edits to its public rows.
+        response['Cache-Control'] = 'public, no-cache'
+        return get_conditional_response(request, etag=response['ETag'], response=response)
 
 
 class PortalNewsIndexAPIView(View):

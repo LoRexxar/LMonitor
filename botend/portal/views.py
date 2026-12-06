@@ -10,6 +10,7 @@ from django.views.decorators.cache import never_cache
 from django.shortcuts import render
 from django.http import HttpResponse, JsonResponse
 
+from botend.services.ptr_spotlight import page_context
 from botend.services.content_image_display import display_image_html, display_image_url
 from botend.models import WowSkillDiffReport, WowHotfixReport
 from botend.controller.plugins.wow.wago_regions import wago_region_name
@@ -69,8 +70,9 @@ def portal_report_url(content_html_path):
 
 
 class PortalHomeView(View):
+    @method_decorator(never_cache)
     def get(self, request):
-        return render(request, 'portal/index.html')
+        return render(request, 'portal/index.html', {'spotlight': page_context()})
 
 
 class PortalSimcBenchmarkResultsView(View):

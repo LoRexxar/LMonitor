@@ -1,0 +1,176 @@
+from unittest.mock import patch
+
+from bs4 import BeautifulSoup
+from django.contrib.auth import get_user_model
+from django.db import OperationalError
+from django.test import Client, SimpleTestCase, TestCase
+from django.urls import resolve, reverse
+
+from botend.models import DashboardUserGroup, PtrSpotlightItem, PtrSpotlightSettings, WowArticle
+
+
+PATH = '/dashboard/ptr-spotlight/'
+
+
+class SpotlightRouteTests(SimpleTestCase):
+    def test_editor_route(self):
+        self.assertEqual(reverse('dashboard_ptr_spotlight'), PATH)
+        self.assertEqual(resolve(PATH).url_name, 'dashboard_ptr_spotlight')
+
+
+class SpotlightEditorTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        for username, permission in [('editor', 'portal.navigation'), ('other', 'news.index')]:
+            user = get_user_model().objects.create_user(username, password='fixture-only', is_staff=True)
+            DashboardUserGroup.objects.create(name=username, permission_codes=[permission]).users.add(user)
+
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.assertTrue(self.client.login(username='editor', password='fixture-only'))
+
+    def form(self, query):
+        response = self.client.get(PATH + query)
+        self.assertEqual(response.status_code, 200)
+        form = BeautifulSoup(response.content, 'html.parser').select_one('form[method="post"]')
+        data = {}
+        for field in form.select('input[name], textarea[name], select[name]'):
+            if field.get('type') == 'checkbox' and not field.has_attr('checked'):
+                continue
+            value = field.get('value', 'on' if field.get('type') == 'checkbox' else '')
+            if field.name == 'select':
+                value = (field.select_one('option[selected]') or field.option)['value']
+            if field.name == 'textarea':
+                value = field.get_text().strip()
+            data[field['name']] = value
+        return dict(data, action='save')
+
+    def save(self, query, data):
+        response = self.client.post(PATH + query, data)
+        self.assertRedirects(response, PATH, fetch_redirect_response=False)
+        return self.client.get(PATH)
+
+    def test_access_and_csrf(self):
+        query = '?new=news'
+        form = self.form(query)
+        form.update(title='禁止写入', url='/denied/')
+        cookie = self.client.cookies['csrftoken'].value
+        sidebar = BeautifulSoup(self.client.get('/dashboard/').content, 'html.parser')
+        self.assertEqual(sidebar.select_one('#sidebar [data-section="portal-navigation"] .submenu-item a')['href'], PATH)
+        self.assertEqual(self.client.post(PATH + query, {k:v for k,v in form.items() if k != 'csrfmiddlewaretoken'}).status_code, 403)
+        for who in ('other', None):
+            with self.subTest(who=who):
+                self.client.logout()
+                if who:
+                    self.assertTrue(self.client.login(username=who, password='fixture-only'))
+                    self.assertNotContains(self.client.get('/dashboard/'), f'href="{PATH}"')
+                self.assertEqual(self.client.get(PATH).status_code, 403)
+                # Supply valid CSRF to exercise permission checks, not a middleware denial.
+                self.client.cookies['csrftoken'] = cookie
+                response = self.client.post(PATH + query, form)
+                self.assertEqual(response.status_code, 403)
+                self.assertIn('无权', response.json()['message'])
+        self.assertFalse(PtrSpotlightItem.objects.filter(title='禁止写入').exists())
+
+    def test_navigation_permission_without_staff_cannot_enter_editor(self):
+        reader = get_user_model().objects.create_user('group-reader', password='fixture-only')
+        DashboardUserGroup.objects.get(name='editor').users.add(reader)
+        self.assertTrue(self.client.login(username='group-reader', password='fixture-only'))
+        self.assertNotContains(self.client.get('/dashboard/'), f'href="{PATH}"')
+        self.assertEqual(self.client.get(PATH).status_code, 403)
+
+    def test_write_failure_is_not_reported_as_success(self):
+        query = '?settings=1'
+        form = dict(self.form(query), title='数据库写入失败')
+        with patch.object(PtrSpotlightSettings, 'save', side_effect=OperationalError('test write failure')), \
+             self.assertLogs('botend.dashboard.ptr_spotlight', level='ERROR'):
+            response = self.client.post(PATH + query, form)
+        self.assertContains(response, '未保存', status_code=503)
+        self.assertNotEqual(PtrSpotlightSettings.objects.get(pk=1).title, form['title'])
+
+    def test_settings_and_stale_edit(self):
+        query = '?settings=1'
+        form = self.form(query)
+        form.update(title='测试中', news_heading='快讯', tools_heading='入口')
+        form.pop('auto_news'); form.pop('enabled')
+        self.assertContains(self.save(query, form), '已保存')
+        settings = PtrSpotlightSettings.objects.get(pk=1)
+        self.assertEqual((settings.title, settings.news_heading, settings.tools_heading, settings.auto_news, settings.enabled),
+                         ('测试中', '快讯', '入口', False, False))
+        response = self.client.post(PATH + query, dict(form, title='过期修改'))
+        self.assertContains(response, '已变化', status_code=409)
+        settings.refresh_from_db()
+        self.assertEqual(settings.title, '测试中')
+
+    def test_missing_settings_recover_only_on_explicit_save(self):
+        PtrSpotlightSettings.objects.all().delete()
+        tools = list(PtrSpotlightItem.objects.values_list('pk', flat=True))
+        self.assertContains(self.client.get(PATH), '尚未配置')
+        query = '?settings=1'
+        form = self.form(query)
+        self.assertFalse(PtrSpotlightSettings.objects.exists())
+        self.save(query, dict(form, title='重新设置', news_heading='快讯', tools_heading='入口'))
+        self.assertEqual(PtrSpotlightSettings.objects.get(pk=1).title, '重新设置')
+        self.assertEqual(self.client.post(PATH + query, dict(form, title='旧表单')).status_code, 409)
+        self.assertEqual(list(PtrSpotlightItem.objects.values_list('pk', flat=True)), tools)
+
+    def test_manual_item_lifecycle(self):
+        for kind in ('tool', 'news'):
+            with self.subTest(kind=kind):
+                query = '?new=' + kind
+                form = self.form(query)
+                form.update(title='<b>新卡片</b>', url='/reader/', position=0)
+                page = self.save(query, form)
+                self.assertContains(page, '&lt;b&gt;新卡片&lt;/b&gt;')
+                item = PtrSpotlightItem.objects.get(kind=kind, title=form['title'])
+                self.assertIsNone(item.source_article_id)
+                query = f'?edit={item.pk}'
+                old = self.form(query)
+                form = dict(old, position=7, description='更新', url='https://example.org/ptr/', title='新标题')
+                form.pop('enabled')
+                self.save(query, form)
+                item.refresh_from_db()
+                self.assertEqual((item.enabled, item.position, item.title, item.description, item.url),
+                                 (False, 7, '新标题', '更新', 'https://example.org/ptr/'))
+                self.assertEqual(self.client.post(PATH + query, dict(old, action='delete')).status_code, 409)
+                self.save(query, dict(self.form(query), enabled='on'))
+                item.refresh_from_db(); self.assertTrue(item.enabled)
+                self.save(query, dict(self.form(query), action='delete'))
+                self.assertFalse(PtrSpotlightItem.objects.filter(pk=item.pk).exists())
+
+    def test_invalid_data_creates_nothing(self):
+        query = '?new=tool'
+        form = dict(self.form(query), title='无效卡片', url='/ok/')
+        for change in ({'url': 'javascript:bad'}, {'position': -1}, {'icon': 'invalid'}, {'title': ''}):
+            with self.subTest(change=change):
+                self.assertContains(self.client.post(PATH + query, {**form, **change}), '未保存', status_code=400)
+        self.assertFalse(PtrSpotlightItem.objects.filter(title='无效卡片').exists())
+
+    @patch('botend.services.ptr_spotlight.read_home_ptr_news')
+    def test_automatic_override_uses_current_snapshot_only(self, snapshot):
+        source = WowArticle.objects.create(title='Original', title_cn='档案原题', url='https://example.org/source')
+        row = {'id': source.pk, 'title': source.title, 'title_cn': source.title_cn,
+               'href': f'/portal/article/{source.pk}/', 'publish_time': '2026-12-01T09:00:00Z'}
+        snapshot.return_value = {'status':'success', 'data':[row], 'snapshot':{'state':'ready'}}
+        query = f'?source={source.pk}'
+        form = self.form(query)
+        self.assertEqual((form['title'], form['url']), ('档案原题', row['href']))
+        form.update(title='编辑标题', url='/edited/')
+        form.pop('enabled')
+        self.assertIn(self.client.post(PATH + '?source=99999999', form).status_code, (404, 409))
+        snapshot.return_value['data'] = []
+        self.assertIn(self.client.post(PATH + query, form).status_code, (404, 409))
+        self.assertFalse(PtrSpotlightItem.objects.filter(source_article_id__isnull=False).exists())
+        snapshot.return_value['data'] = [row]
+        self.save(query, form)
+        override = PtrSpotlightItem.objects.get(source_article_id=source.pk)
+        self.assertEqual((override.kind, override.title, override.url, override.enabled), ('news','编辑标题','/edited/',False))
+        self.assertEqual(self.client.post(PATH + query, form).status_code, 409)
+        edit = f'?edit={override.pk}'
+        self.assertContains(self.client.get(PATH + edit), '恢复自动')
+        self.save(edit, dict(self.form(edit), action='delete'))
+        self.assertEqual(self.form(query)['title'], source.title_cn)
+        row['href'] = 'http://example.org/legacy'
+        self.assertEqual(self.form(query)['url'], reverse('portal_article', args=[source.pk]))
+        source.refresh_from_db()
+        self.assertEqual((source.title, source.title_cn, source.url), ('Original', '档案原题', 'https://example.org/source'))

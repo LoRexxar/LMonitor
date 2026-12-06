@@ -21,6 +21,8 @@
     color: var(--portal-accent-primary); font-size: .75rem; font-weight: 800; letter-spacing: .08em;
 }
 .home-ptr-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 1.5rem; }
+.home-ptr-grid > :only-child { grid-column: 1 / -1; }
+.home-ptr :is(h2, h3, strong, small) { overflow-wrap: anywhere; }
 .home-ptr h3 { margin: 0; font-size: .875rem; font-weight: 700; color: var(--portal-text-secondary); }
 #home-ptr-status { margin: .7rem 0 0; font-size: .875rem; color: var(--portal-text-muted); }
 #home-ptr-status:empty { display: none; }
