@@ -547,7 +547,8 @@
         html[data-dashboard-theme="dark"] #simc-skill-damage select { background-color: #fff !important; border-color: #d6d0c7 !important; color: #292b2f !important; }
 
     </style>
-    <script src="{% static 'dashboard/js/sidebar.js' %}?v=20261126_shared_header" defer></script>
+    <script src="{% static 'dashboard/js/sidebar.js' %}?v=20261206_ptr_sections" defer></script>
+    {% if ptr_recovery_url %}<script>history.replaceState(null, '', '{{ ptr_recovery_url|escapejs }}');</script>{% endif %}
     {% block dashboard_extra_head %}{% endblock %}
     {{ dashboard_permissions|json_script:"dashboard-permissions-data" }}
     {{ dashboard_permission_catalog|json_script:"dashboard-permission-catalog-data" }}
@@ -558,7 +559,7 @@
     <script src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover" defer></script>
     <script src="{% static 'portal/js/talent_tree_thumbnail.js' %}?v=20260817_thumbnail_compact" defer></script>
 <script src="{% static 'dashboard/js/simc_skill_query.js' %}?v=20261031_actor_page" defer></script>
-<script src="{% static 'dashboard/js/main.js' %}?v=oss-images2" defer></script>
+<script src="{% static 'dashboard/js/main.js' %}?v=20261206_ptr_sections" defer></script>
     {% if 'content.class-guides' in dashboard_permissions or 'tools.wow-localization' in dashboard_permissions %}
     <link rel="stylesheet" href="{% static 'dashboard/css/class_guides.css' %}?v=20260908_shared_localization">
     <script src="{% static 'dashboard/js/guide_management.js' %}?v=20260909_tag_disclaimers" defer></script>
@@ -779,16 +780,26 @@
                             <i class="fas fa-compass mr-3"></i>
                             首页导航管理
                         </a>
-                        {% if user.is_staff or user.is_superuser %}
-                        <ul>
-                            <li class="submenu-item" data-dashboard-url="{% url 'dashboard_ptr_spotlight' %}">
-                                <a href="{% url 'dashboard_ptr_spotlight' %}" class="flex items-center px-4 py-2 text-gray-700 rounded-lg hover:bg-blue-50">
-                                    <i class="fas fa-newspaper mr-3" aria-hidden="true"></i>12.2 测试服专区管理
-                                </a>
+                    </li>
+                    {% if user.is_staff or user.is_superuser %}
+                    <li class="nav-item has-submenu open" data-section="ptr-spotlight" data-controller-url="{% static 'dashboard/js/ptr_spotlight_management.js' %}?v=20261206_ptr_recovery">
+                        <a href="#" aria-expanded="true" aria-controls="ptr-spotlight-submenu" class="flex items-center px-4 py-3 text-gray-700 rounded-lg hover:bg-blue-50">
+                            <i class="fas fa-newspaper mr-3" aria-hidden="true"></i>12.2 测试服
+                            <i class="fas fa-chevron-down ml-auto text-xs" aria-hidden="true"></i>
+                        </a>
+                        <ul id="ptr-spotlight-submenu" class="sidebar-submenu submenu">
+                            <li class="submenu-item" data-dashboard-section="ptr-spotlight-settings">
+                                <a href="{% url 'dashboard' %}?section=ptr-spotlight-settings" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100">专区设置</a>
+                            </li>
+                            <li class="submenu-item" data-dashboard-section="ptr-spotlight-news">
+                                <a href="{% url 'dashboard' %}?section=ptr-spotlight-news" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100">新闻管理</a>
+                            </li>
+                            <li class="submenu-item" data-dashboard-section="ptr-spotlight-tools">
+                                <a href="{% url 'dashboard' %}?section=ptr-spotlight-tools" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100">工具管理</a>
                             </li>
                         </ul>
-                        {% endif %}
                     </li>
+                    {% endif %}
                     {% endif %}
                     {% if 'reports.hotfix' in dashboard_permissions %}
                     <li class="nav-item" data-section="wago-hotfix-reports">
@@ -1283,6 +1294,11 @@
                 {% endif %}
             </div>
             {% if 'portal.navigation' in dashboard_permissions %}
+            {% if user.is_staff or user.is_superuser %}
+            {% include 'dashboard/_ptr_spotlight_workspace.html' with section_id='ptr-spotlight-settings' area='settings' %}
+            {% include 'dashboard/_ptr_spotlight_workspace.html' with section_id='ptr-spotlight-news' area='news' %}
+            {% include 'dashboard/_ptr_spotlight_workspace.html' with section_id='ptr-spotlight-tools' area='tools' %}
+            {% endif %}
             <div
                 class="content-section"
                 id="portal-navigation"

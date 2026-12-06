@@ -5,6 +5,9 @@ from django.core.exceptions import ValidationError
 from django.http import JsonResponse
 
 
+PTR_SPOTLIGHT_SECTIONS = ('ptr-spotlight-settings', 'ptr-spotlight-news', 'ptr-spotlight-tools')
+
+
 DASHBOARD_PAGE_PERMISSIONS = OrderedDict((item['code'], item) for item in (
     {'code': 'dashboard.home', 'label': '首页', 'section': 'dashboard-home', 'parent': '概览'},
     {'code': 'dashboard.user-management', 'label': '用户管理', 'section': 'user-management', 'parent': '系统', 'superuser_only': True},
@@ -13,7 +16,7 @@ DASHBOARD_PAGE_PERMISSIONS = OrderedDict((item['code'], item) for item in (
     {'code': 'content.class-guides', 'label': '攻略与免责声明', 'section': 'class-guides', 'sections': ['guide-disclaimers'], 'parent': '职业攻略'},
     {'code': 'reports.wow-daily', 'label': 'WoW 日报', 'section': 'wow-daily-reports', 'parent': '内容'},
     {'code': 'reports.wow-today-settings', 'label': '今日魔兽板块', 'section': 'wow-today-settings', 'parent': '内容'},
-    {'code': 'portal.navigation', 'label': '首页导航', 'section': 'portal-navigation', 'parent': '内容'},
+    {'code': 'portal.navigation', 'label': '首页导航', 'section': 'portal-navigation', 'sections': PTR_SPOTLIGHT_SECTIONS, 'parent': '内容'},
     {'code': 'reports.hotfix', 'label': 'Hotfix 报告', 'section': 'wago-hotfix-reports', 'parent': '内容'},
     {'code': 'system.ai-management', 'label': 'AI 管理', 'section': 'ai-management', 'parent': '系统', 'superuser_only': True},
     {'code': 'system.player-analyses', 'label': '角色分析管理', 'section': 'player-analyses', 'parent': '内容', 'superuser_only': True},

@@ -87,7 +87,7 @@
             {key: 'content', label: '内容运营', entries: [
                 section('class-guide-module'), section('player-analyses'), section('frontend-simulations'),
                 folder('news', '资讯与报告', 'fa-newspaper', [section('news'), section('wow-daily-reports'), section('wago-hotfix-reports')]),
-                folder('site', '站点编排', 'fa-compass', [section('wow-today-settings'), section('portal-navigation')]),
+                folder('site', '站点编排', 'fa-compass', [section('wow-today-settings'), section('portal-navigation'), section('ptr-spotlight')]),
             ]},
             {key: 'tools', label: '游戏工具', entries: [section('mythic-composition'), section('simc'), section('mythic-planner'), section('gear-builder-management'), section('tools')]},
             {key: 'access', label: '账号权限', entries: [

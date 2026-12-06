@@ -38,6 +38,7 @@ from botend.services.blizzard_forum import channel_payload
 from botend.dashboard.permissions import (
     DashboardPermissionRequiredMixin,
     SECTION_PERMISSION_CODES,
+    PTR_SPOTLIGHT_SECTIONS,
     effective_dashboard_permissions,
     permission_catalog,
 )
@@ -449,7 +450,8 @@ class DashboardView(View):
             permission_code = SECTION_PERMISSION_CODES.get(section)
             if section and not permission_code and not binding_admin_section:
                 return JsonResponse({'status': 'error', 'message': '未知 Dashboard 页面'}, status=404)
-            if permission_code and permission_code not in permissions:
+            staff_only_section = section in PTR_SPOTLIGHT_SECTIONS and not (request.user.is_staff or request.user.is_superuser)
+            if staff_only_section or (permission_code and permission_code not in permissions):
                 return JsonResponse({'status': 'error', 'message': '无权访问该 Dashboard 页面'}, status=403)
             if section == 'mythic-composition':
                 return redirect('dashboard_mythic_composition')

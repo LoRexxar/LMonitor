@@ -265,6 +265,7 @@ urlpatterns = [
     path('api/dashboard/wow-today-sections/', DashboardWowTodaySectionAPIView.as_view(), name='dashboard_wow_today_sections'),
     path('api/dashboard/portal-navigation/', DashboardPortalNavigationAPIView.as_view(), name='dashboard_portal_navigation'),
     path('dashboard/ptr-spotlight/', PtrSpotlightEditor.as_view(), name='dashboard_ptr_spotlight'),
+    path('dashboard/ptr-spotlight/<slug:area>/', PtrSpotlightEditor.as_view(), name='dashboard_ptr_spotlight_panel'),
     path('dashboard/mythic-composition/', composition_search, name='dashboard_mythic_composition'),
     path('dashboard/combat-logs/', combat_logs.legacy_combat_url),
     path('dashboard/combat-logs/upload/policy/', combat_logs.upload_policy, name='combat_upload_policy'),

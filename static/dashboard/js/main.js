@@ -259,7 +259,9 @@ function syncDashboardLocation({ section = '', tool = '', table = '', resource =
         ['account', 'q', 'page', 'saved'].forEach(key => url.searchParams.delete(key));
         url.hash = '';
     }
-    url.searchParams.delete('section');
+    // Preserve a legacy edit target only on its own history entry.
+    if (section !== url.searchParams.get('section')) url.searchParams.delete('ptr_target');
+    if (!section || section === 'dashboard-home') url.searchParams.delete('section');
     url.searchParams.delete('tool');
     url.searchParams.delete('table');
     url.searchParams.delete('resource');
@@ -374,6 +376,32 @@ function deactivateSimcWorkbench() {
     }
     stopSimcAttributeSearch();
     stopSimcCandidateComparisonPolling();
+}
+
+// Only fetch the editor bundle on entry. If the user switches panels while
+// it downloads, mount the currently visible editor, not the original target.
+function activatePtrSpotlight(menu, section) {
+    if (window.loadPtrSpotlight) {
+        window.loadPtrSpotlight(section.id);
+        return;
+    }
+    if (menu.dataset.loading) return;
+    menu.dataset.loading = '1';
+    const script = document.createElement('script');
+    script.src = menu.dataset.controllerUrl;
+    script.onload = () => {
+        delete menu.dataset.loading;
+        const active = document.querySelector('.content-section.active');
+        if (active && menu.querySelector(`[data-dashboard-section="${active.id}"]`)) {
+            window.loadPtrSpotlight(active.id);
+        }
+    };
+    script.onerror = () => {
+        delete menu.dataset.loading;
+        script.remove();
+        showMessage('测试服编辑器未加载，请重新选择栏目重试。', 'error');
+    };
+    document.head.appendChild(script);
 }
 
 /**
@@ -571,6 +599,7 @@ function initNavigation() {
                         },
                     }));
                     syncDashboardLocation({ section: dashboardSection, resource: mythicResource });
+                    if (parentNavItem.dataset.controllerUrl) activatePtrSpotlight(parentNavItem, targetSection);
                 }
             } else if (toolName) {
                 // 处理工具菜单项
@@ -8539,7 +8568,7 @@ function initSidebarToggle() {
         if (navigationTarget && window.innerWidth < 1024) {
             closeSidebar();
         }
-    });
+    }, true); // Submenu handlers stop bubbling after routing.
 
     // ESC键关闭侧边栏
     document.addEventListener('keydown', function(e) {

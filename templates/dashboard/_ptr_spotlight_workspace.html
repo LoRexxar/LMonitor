@@ -1,0 +1,17 @@
+<section id="{{ section_id }}" class="content-section" style="display:none" data-ptr-area="{{ area }}" data-ptr-endpoint="{% url 'dashboard_ptr_spotlight_panel' area %}" aria-labelledby="{{ section_id }}-title">
+    <header class="mb-5">
+        <h2 id="{{ section_id }}-title" class="text-2xl font-bold text-gray-800">测试服专区 · {% if area == 'settings' %}专区设置{% elif area == 'news' %}新闻管理{% else %}工具管理{% endif %}</h2>
+        <p class="mt-1 text-sm text-gray-600">{% if area == 'settings' %}设置首页专区标题、显示状态和自动新闻补位方式。{% elif area == 'news' %}维护手动新闻，或调整自动新闻在专区中的展示。{% else %}维护专区的工具入口、显示状态和顺序。{% endif %}</p>
+    </header>
+    <p role="status" aria-live="polite" data-ptr-status class="mb-2 text-sm text-gray-700"></p>
+    <button type="button" data-ptr-retry hidden class="mb-3 rounded-lg border border-gray-300 px-3 py-2 text-sm">重新加载</button>
+    <a hidden data-ptr-list data-ptr-target="" href="{% url 'dashboard' %}?section={{ section_id }}" class="ml-2 text-sm text-blue-700">返回列表</a>
+    <div data-ptr-content class="space-y-4"{% if area == ptr_recovery_area %} data-ptr-initial-target="{{ ptr_recovery_target }}"{% if ptr_recovery_form %} inert{% endif %}{% endif %}>
+        {% if area == ptr_recovery_area %}
+            {% if ptr_recovery_form %}{{ ptr_recovery_form }}{% else %}
+                <p role="alert" class="text-red-700">{{ ptr_recovery_error }}</p>
+                <a href="{{ ptr_recovery_url }}" class="text-blue-700 underline">重新打开当前内容</a>
+            {% endif %}
+        {% endif %}
+    </div>
+</section>
