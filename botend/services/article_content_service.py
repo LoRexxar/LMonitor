@@ -317,7 +317,11 @@ _UNIT = re.compile(
 )
 _INTERVAL = re.compile(r"(?:\b(?:every|per)\s+|(?:每(?:隔)?|间隔)\s*)$", re.I)
 _DURATION = re.compile(
-    r"(?:\b(?:for|lasts?|lasting|duration of|over|within)\s+|(?:持续(?:时间[为是])?|维持|长达|为期|历时)\s*)$",
+    r"(?:\b(?:for|lasts?|lasting|duration of|over|within)\s+"
+    r"|(?:持续(?:时间[为是])?|维持|长达|为期|历时)\s*"
+    r"|(?:昏迷|眩晕|击晕|沉默|定身|缠绕|恐惧|惊恐|魅惑|迷惑|困惑|瘫痪|冰冻|冻结|减速|"
+    r"禁锢|囚禁|睡眠|沉睡|致盲|缴械|封印|放逐|压制|打断|免疫|无敌|隐身|潜行|变形|迷失方向)"
+    r"\s*(?:(?:目标|玩家|其)\s*)?(?:(?:在原地|原地)\s*)?)$",
     re.I,
 )
 _DAMAGE_ROLE = re.compile(

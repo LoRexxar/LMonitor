@@ -10,6 +10,7 @@ from botend.services.article_content_service import (
     blocks_to_plain_text,
     dumps_blocks,
     extract_structured_article,
+    has_matching_numbers,
     loads_blocks,
     normalize_blizzard_tracker_html_fragment,
     normalize_wowhead_html_fragment,
@@ -954,6 +955,24 @@ class ArticleContentServiceTests(SimpleTestCase):
         for loader in self.glossary_loaders:
             loader.start()
             self.addCleanup(loader.stop)
+
+    def test_natural_chinese_control_phrases_keep_duration(self):
+        for source, translated in (
+            ("stuns them for 1 sec.", "使其昏迷1秒。"),
+            ("silencing them for 12 sec.", "使其沉默12秒。"),
+            ("stunning them in place for 20 sec.", "使其原地昏迷20秒。"),
+            ("stunning the target in place for 8 sec.", "使目标原地定身8秒。"),
+            ("stuns them for 6 sec.", "击晕目标在原地6秒。"),
+            ("grants immunity for 0.5 sec.", "免疫0.5秒。"),
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(has_matching_numbers(source, translated))
+
+    def test_control_duration_cannot_be_swapped_with_interval(self):
+        source = "Deals damage every 1 sec and stuns them for 6 sec."
+        self.assertTrue(has_matching_numbers(source, "每1秒造成伤害，使其昏迷6秒。"))
+        self.assertFalse(has_matching_numbers("every 1 sec for 6 sec", "持续1秒，每6秒一次"))
+        self.assertFalse(has_matching_numbers(source, "使其昏迷1秒，每6秒造成伤害。"))
 
     def test_extract_structured_article_keeps_source_html(self):
         html = """
