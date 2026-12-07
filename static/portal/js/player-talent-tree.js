@@ -1,5 +1,87 @@
 // 玩家详情与专精资料共用的天赋缩放及选择节点提示。
 (function() {
+    const svgNamespace = 'http://www.w3.org/2000/svg';
+    const arrowIdsBySvg = new WeakMap();
+    const arrowIdsByPath = new WeakMap();
+    let nextArrowSet = 0;
+
+    function arrowIds(svg) {
+        if (arrowIdsBySvg.has(svg)) return arrowIdsBySvg.get(svg);
+        const prefix = `talent-arrow-${++nextArrowSet}`;
+        const ids = {};
+        const defs = document.createElementNS(svgNamespace, 'defs');
+        defs.dataset.talentArrows = '';
+        for (const status of ['locked', 'active', 'unlocked', 'related']) {
+            const marker = document.createElementNS(svgNamespace, 'marker');
+            ids[status] = marker.id = `${prefix}-${status}`;
+            for (const [name, value] of Object.entries({
+                markerUnits: 'userSpaceOnUse', markerWidth: '7', markerHeight: '6',
+                viewBox: '0 0 7 6', refX: '5.5', refY: '3', orient: 'auto',
+            })) {
+                marker.setAttribute(name, value);
+            }
+            const arrow = document.createElementNS(svgNamespace, 'path');
+            arrow.setAttribute('d', 'M0 0 L7 3 L0 6 Z');
+            arrow.style.fill = `var(--talent-path-${status})`;
+            marker.appendChild(arrow);
+            defs.appendChild(marker);
+        }
+        // 局部刷新可能克隆已有的树，为新舞台重新分配文档内唯一的箭头 ID。
+        svg.querySelector('defs[data-talent-arrows]')?.remove();
+        svg.prepend(defs);
+        arrowIdsBySvg.set(svg, ids);
+        return ids;
+    }
+
+    function syncPathArrow(path) {
+        const ids = arrowIdsByPath.get(path);
+        if (!ids) return;
+        const {classList} = path;
+        const key = classList.contains('is-active') ? 'active'
+            : classList.contains('is-unlocked') ? 'unlocked'
+            : classList.contains('is-related') ? 'related' : 'locked';
+        const marker = `url(#${ids[key]})`;
+        if (path.getAttribute('marker-end') !== marker) path.setAttribute('marker-end', marker);
+    }
+
+    function centerOf(card) {
+        const {left, top, width, height} = card.style;
+        const icon = card.querySelector('.talent-node-icon');
+        if (!icon) return;
+        const center = {
+            x: parseFloat(left) + parseFloat(width) / 2,
+            y: parseFloat(top) + parseFloat(height) / 2,
+            radius: parseFloat(getComputedStyle(icon).width) / 2,
+        };
+        if (Number.isFinite(center.x) && Number.isFinite(center.y) && center.radius > 0) return center;
+    }
+
+    function initializePaths(stage) {
+        const svg = stage.querySelector('.talent-stage-svg');
+        const paths = svg?.querySelectorAll('.talent-path[data-parent-key][data-child-key]');
+        if (!paths?.length) return;
+        const centers = new Map(Array.from(stage.querySelectorAll('.talent-node-card--tree[data-node-key]'),
+            card => [card.dataset.nodeKey, centerOf(card)]));
+        const ids = arrowIds(svg);
+        for (const path of paths) {
+            const parent = centers.get(path.dataset.parentKey);
+            const child = centers.get(path.dataset.childKey);
+            if (!parent || !child) continue;
+            const dx = child.x - parent.x;
+            const dy = child.y - parent.y;
+            const length = Math.hypot(dx, dy);
+            const start = (parent.radius + 2) / length;
+            const end = (child.radius + 4.5) / length;
+            if (start + end >= 1) continue;
+            path.setAttribute('d', `M${parent.x + dx * start} ${parent.y + dy * start} L${child.x - dx * end} ${child.y - dy * end}`);
+            arrowIdsByPath.set(path, ids);
+            syncPathArrow(path);
+        }
+    }
+
+    window.TalentTreePaths = {initialize: initializePaths, syncArrow: syncPathArrow};
+    if (document.querySelector('.talent-sim-page')) return;
+
     /* ===== Responsive Scaling ===== */
     function scaleTalentStage() {
         var wrappers = document.querySelectorAll('.talent-stage-scale-wrapper');
@@ -49,6 +131,7 @@
                 path.classList.toggle('is-unlocked', parentSelected && !childSelected);
                 path.classList.toggle('is-locked', !parentSelected);
             }
+            initializePaths(stage);
         }
         initializeChoices();
         scaleTalentStage();

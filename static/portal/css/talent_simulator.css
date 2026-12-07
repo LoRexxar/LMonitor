@@ -549,3 +549,33 @@
 }
 .talent-import-row input::placeholder,
 .talent-search-row input::placeholder { color: var(--talent-muted); }
+.talent-gate-line {
+    position: absolute;
+    inset-inline: 6px 10px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    transform: translateY(calc(-50% - 1px));
+    color: var(--talent-gate-ink);
+    pointer-events: none;
+}
+.talent-gate-badge {
+    flex: 0 0 23px;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    background: var(--talent-gate-surface);
+    font-size: 11px;
+    font-weight: 750;
+    line-height: 15px;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    pointer-events: auto;
+}
+.talent-gate-rule {
+    flex: 1;
+    border-top: 1px dashed currentColor;
+    opacity: .50;
+}
+.talent-gate-line.is-unlocked { color: var(--talent-gate-open-ink); }
+.talent-gate-line.is-unlocked .talent-gate-badge { background: var(--talent-gate-open-surface); }
+.talent-gate-line.is-unlocked .talent-gate-rule { opacity: .25; }

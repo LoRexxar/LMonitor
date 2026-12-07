@@ -43,6 +43,18 @@
 .talent-node-name { display: block; color: var(--talent-text); font-weight: 700; margin-bottom: 4px; }
 .talent-node-card--tree .talent-node-name { max-width: 100%; font-size: 13px; line-height: 1.25; }
 .talent-node-card--tree .talent-node-meta { justify-content: center; }
+.talent-node-card--tree > .talent-node-points {
+    right: calc(50% - var(--talent-icon-radius) - 2px);
+    bottom: calc(50% - var(--talent-icon-radius) - 2px);
+}
+.talent-node-card--tree > .talent-node-usage {
+    right: calc(50% - var(--talent-icon-radius) - 3px);
+    bottom: calc(50% - var(--talent-icon-radius) - 5px);
+}
+.talent-node-card--tree > .talent-node-usage.is-rank-distribution {
+    right: 50%;
+    bottom: calc(50% - var(--talent-icon-radius) - 15px);
+}
 .talent-node-meta { color: var(--talent-muted); font-size: 12px; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 /* Talent Node Tooltip - shows on hover for all nodes */
 .talent-node-tooltip {

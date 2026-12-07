@@ -348,6 +348,7 @@
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('class', 'talent-stage-svg');
         svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+        svg.setAttribute('preserveAspectRatio', 'xMinYMin meet');
         stage.appendChild(svg);
 
         for (const tree of model.trees || []) {
@@ -381,6 +382,7 @@
         wrapper.appendChild(stage);
         const {scrollLeft, scrollTop} = els.stageContainer;
         els.stageContainer.replaceChildren(wrapper);
+        window.TalentTreePaths?.initialize(stage);
         if (mobile) els.stageContainer.scrollTo(scrollLeft, scrollTop);
         syncStageStates();
     }
@@ -433,6 +435,7 @@
         el.style.width = `${panel.width}px`;
         el.style.height = `${panel.height}px`;
         el.innerHTML = `<div class="talent-panel-head"><div class="talent-panel-title">${escapeHtml(tree.title)}</div></div>`;
+        renderGateLines(tree, el);
         return el;
     }
 
@@ -462,6 +465,51 @@
         classDeepGatePoints: 23,
         specDeepGatePoints: 20,
     };
+
+    function renderGateLines(tree, panel) {
+        const type = tree.tree_type;
+        if (type !== 'class' && type !== 'spec') return;
+        const {earlyGateRows, earlyGatePoints, deepGateRows, classDeepGatePoints, specDeepGatePoints} = TALENT_TREE_RULES;
+        const bounds = new Map();
+        for (const node of tree.nodes || []) {
+            const layer = nodeLayer(node);
+            const top = Number(node.y);
+            const bottom = top + Math.max(30, Number(node.height || 36));
+            const current = bounds.get(layer) || {top, bottom};
+            bounds.set(layer, {top: Math.min(top, current.top), bottom: Math.max(bottom, current.bottom)});
+        }
+        const deepGatePoints = type === 'class' ? classDeepGatePoints : specDeepGatePoints;
+        for (const [rows, required] of [[earlyGateRows, earlyGatePoints], [deepGateRows, deepGatePoints]]) {
+            const above = bounds.get(rows);
+            const below = bounds.get(rows + 1);
+            if (!above || !below) continue;
+            const gate = document.createElement('div');
+            gate.className = 'talent-gate-line';
+            gate.dataset.gateTree = type;
+            gate.dataset.gateLayer = rows + 1;
+            gate.dataset.gateRequired = required;
+            gate.style.top = `${(above.bottom + below.top) / 2 - Number(tree.panel.y)}px`;
+            gate.setAttribute('role', 'img');
+            gate.innerHTML = '<span class="talent-gate-badge" aria-hidden="true">0</span><span class="talent-gate-rule" aria-hidden="true"></span>';
+            panel.appendChild(gate);
+        }
+    }
+
+    function syncGateLines(stage) {
+        for (const gate of stage.querySelectorAll('.talent-gate-line')) {
+            const {gateTree, gateLayer, gateRequired} = gate.dataset;
+            const rows = Number(gateLayer) - 1;
+            const remaining = Math.max(0, Number(gateRequired) - pointsInTree(gateTree, rows));
+            if (gate.dataset.gateRemaining === String(remaining)) continue;
+            const treeName = gateTree === 'class' ? '职业树' : '专精树';
+            const title = remaining ? `${treeName}前${rows}层还需投入 ${remaining} 点进入第${gateLayer}层` : `第${gateLayer}层已解锁`;
+            gate.dataset.gateRemaining = remaining;
+            gate.classList.toggle('is-unlocked', remaining === 0);
+            gate.title = title;
+            gate.setAttribute('aria-label', remaining ? title : `${treeName}${title}`);
+            gate.querySelector('.talent-gate-badge').firstChild.data = remaining ? String(remaining) : '✓';
+        }
+    }
 
     function ruleTreeType(node) {
         if (!node) return '';
@@ -626,6 +674,7 @@
         }
         for (const path of stage.querySelectorAll('.talent-path')) {
             path.classList.toggle('is-related', Boolean(node && (key === path.dataset.parentKey || key === path.dataset.childKey)));
+            window.TalentTreePaths?.syncArrow(path);
         }
     }
 
@@ -665,6 +714,7 @@
                 path.classList.toggle(value, value === status);
             }
         }
+        syncGateLines(stage);
         syncStageHover(stage);
         updateSearch();
         const tooltipKey = state.tooltipNodeKey;
@@ -694,6 +744,7 @@
             btn.setAttribute('aria-haspopup', 'dialog');
         }
         btn.dataset.nodeKey = key;
+        btn.dataset.treeType = node.tree_type;
         btn.style.left = `${node.x}px`;
         btn.style.top = `${node.y}px`;
         btn.style.width = `${Math.max(30, Number(node.width || 36))}px`;

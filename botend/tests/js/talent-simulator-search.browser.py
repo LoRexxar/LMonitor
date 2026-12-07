@@ -9,7 +9,9 @@ and unmodified simulator script execute in Chromium. No database/server needed.
 """
 import copy
 import json
+import math
 from pathlib import Path
+import re
 import sys
 import unittest
 from urllib.parse import parse_qs, urlparse
@@ -21,6 +23,7 @@ from playwright.sync_api import expect, sync_playwright
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 SIMULATOR_ASSETS = {
+    "/static/portal/js/player-talent-tree.js",
     "/static/portal/js/talent_simulator.js",
     "/static/portal/css/talent_simulator.css",
     "/static/portal/css/talent-tree-theme.css",
@@ -96,6 +99,52 @@ def simulator_html():
     )))
 
 
+def gated_payload():
+    payload = simulator_payload()
+    payload["hero_subtrees"] = []
+    model = payload["render_model"]
+    model["trees"] = []
+    for type_, panel_x in (("class", 12), ("spec", 456)):
+        nodes = []
+        for index in range(8):
+            nodes.append(dict(
+                node_key=f"{type_}:{index + 1}", tree_type=type_, node_id=index + 1,
+                display_name=f"测试天赋 {index + 1}", points=0, max_points=4,
+                row=1000 * (index + 1), x=panel_x + 38 + (index % 2) * 61,
+                y=48 + index * 61, width=36, height=36,
+            ))
+        paths = [dict(parent_key=f"{type_}:1", child_key=f"{type_}:2", svg_path="M0 0 L1 1")]
+        if type_ == "class":
+            nodes.append(dict(nodes[0], node_key="class:90", node_id=90, x=panel_x + 180,
+                              points=1, selected=True, purchased=False))
+        model["trees"].append(dict(tree_type=type_, title=type_, nodes=nodes, paths=paths,
+                                   panel=dict(x=panel_x, y=0, width=425, height=620)))
+    return payload
+
+
+def arrow_geometry(path):
+    return path.evaluate("""edge => {
+        const stage = edge.closest('.talent-render-stage');
+        function center(key) {
+            const card = stage.querySelector(`[data-node-key="${key}"]`);
+            return {x: parseFloat(card.style.left) + parseFloat(card.style.width) / 2,
+                y: parseFloat(card.style.top) + parseFloat(card.style.height) / 2};
+        }
+        const parent = center(edge.dataset.parentKey);
+        const child = center(edge.dataset.childKey);
+        const start = edge.getPointAtLength(0);
+        const end = edge.getPointAtLength(edge.getTotalLength());
+        const marker = document.getElementById(edge.getAttribute('marker-end').slice(5, -1));
+        return {start: Math.hypot(start.x - parent.x, start.y - parent.y),
+            end: Math.hypot(end.x - child.x, end.y - child.y),
+            angle: Math.atan2(end.y - start.y, end.x - start.x),
+            units: marker.getAttribute('markerUnits'),
+            fill: getComputedStyle(marker.firstElementChild).fill,
+            stroke: getComputedStyle(edge).stroke,
+            id: marker.id};
+    }""")
+
+
 def shared_tree_html():
     from django.conf import settings
     if not settings.configured:
@@ -109,6 +158,7 @@ def shared_tree_html():
         for option in node.get("choice_options", []):
             option.update(name=option["display_name"], description=option["display_desc"])
     model["trees"][0]["nodes"][0].update(points=1, selected=True)
+    model["trees"][0]["nodes"][1].update(y=190)
     tree = engine.get_template("portal/spec_detail/_talent_tree.html").render(Context({"render_model": model}))
     return f"""<!doctype html><html><meta charset="utf-8" name="viewport" content="width=device-width, initial-scale=1">
     <link rel="stylesheet" href="/static/portal/css/talent-tree-theme.css">
@@ -172,11 +222,17 @@ class TalentSimulatorSearchBrowserTest(unittest.TestCase):
             self.assertGreater(float(paths.nth(1).evaluate("el => parseFloat(getComputedStyle(el).strokeWidth)")),
                                float(paths.nth(0).evaluate("el => parseFloat(getComputedStyle(el).strokeWidth)")))
             panel = page.locator('.talent-panel')
-            expect(panel).to_have_css('background-image', 'linear-gradient(rgb(236, 239, 243), rgb(228, 233, 239))')
+            expect(panel).to_have_css('background-image', 'linear-gradient(rgb(239, 242, 246), rgb(232, 237, 243))')
+            edge = arrow_geometry(paths.nth(0))
+            self.assertAlmostEqual(edge["start"], 17, places=3)
+            self.assertAlmostEqual(edge["end"], 19.5, places=3)
+            self.assertAlmostEqual(edge["angle"], math.pi / 4, places=3)
+            self.assertEqual(edge["units"], "userSpaceOnUse")
+            self.assertEqual(edge["fill"], edge["stroke"])
             page.locator('html').evaluate("el => { el.dataset.theme = 'dark'; }")
             expect(panel).to_have_css('background-image', 'linear-gradient(rgb(33, 39, 51), rgb(27, 32, 42))')
             unselected = page.locator('[data-node-key="class:2"]')
-            expect(unselected).to_have_css('opacity', '0.56')
+            expect(unselected).to_have_css('opacity', '0.54')
             box = unselected.bounding_box()
             unselected.hover()
             self.assertEqual(unselected.bounding_box(), box)
@@ -188,6 +244,89 @@ class TalentSimulatorSearchBrowserTest(unittest.TestCase):
             }""")
             expect(page.locator('.talent-path.is-locked')).to_have_count(2)
             expect(paths.nth(0)).to_have_css('stroke-width', '2px')
+            expect(page.locator('.talent-stage-svg defs[data-talent-arrows]')).to_have_count(1)
+            updated = arrow_geometry(paths.nth(0))
+            self.assertNotEqual(updated["id"], edge["id"])
+            self.assertEqual(updated["fill"], updated["stroke"])
+            self.assertAlmostEqual(updated["end"], 19.5, places=3)
+
+    def test_gate_points_and_centered_arrows_update_in_place(self):
+        html = simulator_html()
+        with sync_playwright() as pw, pw.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": 1200, "height": 900})
+
+            def route_request(route):
+                path = urlparse(route.request.url).path
+                if path == "/portal/api/talents/simulator/":
+                    route.fulfill(json=gated_payload())
+                elif path == "/portal/api/talents/simulator/encode/":
+                    route.fulfill(json={"success": True, "build_code": "fixture-edited"})
+                elif path == "/portal/talents/":
+                    route.fulfill(content_type="text/html", body=html)
+                elif path in SIMULATOR_ASSETS:
+                    route.fulfill(path=str(ROOT / path.lstrip("/")))
+                else:
+                    route.fulfill(body="")
+
+            page.route('**/*', route_request)
+            page.goto('https://talent.test/portal/talents/')
+            gates = page.locator('.talent-gate-line')
+            expect(gates).to_have_count(4)
+            expect(gates).to_have_text(['8', '23', '8', '20'])
+            gates.evaluate_all("""lines => {
+                window.originalGates = lines.map(el => [el, el.querySelector('.talent-gate-badge').firstChild]);
+            }""")
+            path = page.locator('.talent-path[data-parent-key="class:1"]')
+            geometry = arrow_geometry(path)
+            self.assertAlmostEqual(geometry['angle'], math.pi / 4, places=3)
+            self.assertAlmostEqual(geometry['start'], 17, places=3)
+            self.assertAlmostEqual(geometry['end'], 19.5, places=3)
+            self.assertEqual(geometry['fill'], geometry['stroke'])
+            self.assertEqual(geometry['units'], 'userSpaceOnUse')
+            gate = gates.first
+            self.assertAlmostEqual(gate.evaluate("""el => {
+                const center = el.getBoundingClientRect();
+                const upper = document.querySelector('[data-node-key="class:4"]').getBoundingClientRect();
+                const lower = document.querySelector('[data-node-key="class:5"]').getBoundingClientRect();
+                return (center.top + center.bottom - upper.bottom - lower.top) / 2;
+            }"""), 0, delta=1)
+
+            def spend(tree, node, count=1, button='left'):
+                target = page.locator(f'[data-node-key="{tree}:{node}"]')
+                for _ in range(count):
+                    target.click(button=button)
+
+            parent = page.locator('[data-node-key="class:1"]')
+            parent.scroll_into_view_if_needed()
+            box = parent.bounding_box()
+            spend('class', 1, 4)
+            expect(gates).to_have_text(['4', '19', '8', '20'])
+            expect(path).to_have_class(re.compile(r'is-unlocked'))
+            spend('class', 2, 4)
+            expect(gate).to_have_attribute('data-gate-remaining', '0')
+            expect(gate).to_have_attribute('title', '第5层已解锁')
+            expect(gate).to_have_text('✓')
+            expect(path).to_have_class(re.compile(r'is-active'))
+            self.assertEqual(parent.bounding_box(), box)
+            spend('class', 2, button='right')
+            expect(gates).to_have_text(['1', '16', '8', '20'])
+            spend('class', 2)
+            for tree, ranks in (('class', (4, 4, 3, 4, 4, 4)),
+                                ('spec', (4, 4, 4, 4, 4, 0))):
+                for node, rank in enumerate(ranks, 1):
+                    if tree == 'class' and node <= 2:
+                        continue
+                    spend(tree, node, rank)
+            expect(gates).to_have_text(['✓', '✓', '✓', '✓'])
+            expect(page.locator('.talent-gate-line.is-unlocked')).to_have_count(4)
+            updated = arrow_geometry(path)
+            self.assertEqual(updated['fill'], updated['stroke'])
+            self.assertAlmostEqual(updated['angle'], geometry['angle'])
+            self.assertNotEqual(updated['id'], geometry['id'])
+            page.locator('#talent-reset-btn').click()
+            expect(gates).to_have_text(['8', '23', '8', '20'])
+            self.assertTrue(gates.evaluate_all("""lines => lines.every((el, i) =>
+                el === originalGates[i][0] && el.querySelector('.talent-gate-badge').firstChild === originalGates[i][1])"""))
 
     def test_search_highlights_without_editing_build_and_survives_redraws(self):
         html = simulator_html()

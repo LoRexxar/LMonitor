@@ -6,9 +6,9 @@
 
 {% block extra_head %}
 {% if boss_detail %}
-<link rel="stylesheet" href="{% static 'portal/css/talent-tree-theme.css' %}?v=talent-ui-20261207">
-<link rel="stylesheet" href="{% static 'portal/css/player-talent-tree.css' %}?v=talent-ui-20261207">
-<script defer src="{% static 'portal/js/player-talent-tree.js' %}?v=talent-ui-20261207"></script>
+<link rel="stylesheet" href="{% static 'portal/css/talent-tree-theme.css' %}?v=talent-ui-20261207b">
+<link rel="stylesheet" href="{% static 'portal/css/player-talent-tree.css' %}?v=talent-ui-20261207b">
+<script defer src="{% static 'portal/js/player-talent-tree.js' %}?v=talent-ui-20261207b"></script>
 {% endif %}
 <link rel="stylesheet" href="{% static 'portal/css/spec-overview.css' %}?v=20261120_trinkets_3">
 {% endblock %}
@@ -1439,7 +1439,7 @@
     border-top: 1px solid #e5e7eb;
     color: #1e293b;
 }
-.gear-icon, .popularity-icon, .talent-card-icon-wrap, .talent-node-icon {
+.gear-icon, .popularity-icon, .talent-card-icon-wrap {
     background: #e2e8f0;
     box-shadow: 0 0 0 1px rgba(148,163,184,.18), 0 8px 18px rgba(15,23,42,.1);
 }

@@ -16,8 +16,8 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/talent-tree-theme.css' %}?v=talent-ui-20261207">
-    <link rel="stylesheet" href="{% static 'portal/css/talent_simulator.css' %}?v=talent-ui-20261207">
+    <link rel="stylesheet" href="{% static 'portal/css/talent-tree-theme.css' %}?v=talent-ui-20261207b">
+    <link rel="stylesheet" href="{% static 'portal/css/talent_simulator.css' %}?v=talent-ui-20261207b">
     {% endif %}
 </head>
 <body class="{% if mini_mode %}talent-mini-body{% else %}portal-bg font-sans{% endif %}">
@@ -133,7 +133,8 @@
     {% endif %}
     <script src="{% static 'portal/js/talent_tree_thumbnail.js' %}?v=20260817_thumbnail_compact"></script>
     {% if not mini_mode %}
-    <script src="{% static 'portal/js/talent_simulator.js' %}?v=talent-ui-20261207"></script>
+    <script src="{% static 'portal/js/player-talent-tree.js' %}?v=talent-ui-20261207b"></script>
+    <script src="{% static 'portal/js/talent_simulator.js' %}?v=talent-ui-20261207b"></script>
     {% endif %}
 </body>
 </html>
