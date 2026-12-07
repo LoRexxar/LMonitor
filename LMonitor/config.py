@@ -51,6 +51,7 @@ from botend.controller.plugins.portal.RaidBurstAggregationMonitor import RaidBur
 from botend.controller.plugins.portal.SpecDungeonDpsRankingMonitor import SpecDungeonDpsRankingMonitor
 from botend.controller.plugins.portal.PlayerRaiderIOActivityMonitor import PlayerRaiderIOActivityMonitor
 from botend.controller.plugins.portal.RioStatisticsMonitor import RioStatisticsMonitor
+from botend.controller.plugins.portal.PtrMplusMonitor import PtrMplusMonitor
 
 class DedicatedSimcWorkerSlot(BaseScan):
     """保留历史 MonitorTask.type=15 索引；SimC 仅由 simc_worker 消费。"""
@@ -101,4 +102,5 @@ Monitor_Type_BaseObject_List = [
     PlayerRaiderIOActivityMonitor,
     RioStatisticsMonitor,
     MythicRouteMonitor,
+    PtrMplusMonitor,
 ]

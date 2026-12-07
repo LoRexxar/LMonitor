@@ -346,6 +346,13 @@ DUNGEON_CN = {
     "Temple of Sethraliss": "塞塔里斯神庙",
     "The Blinding Vale": "夺目谷",
     "Voidscar Arena": "虚空之痕竞技场",
+    # 午夜 S3（12.2 PTR，Wago MapChallengeMode DB2 wowxptr zhCN）
+    "Iron Docks": "钢铁码头",
+    "The Underrot": "地渊孢林",
+    "Sanguine Depths": "赤红深渊",
+    "Uldaman: Legacy of Tyr": "奥达曼：提尔的遗产",
+    "The Stonecore": "巨石之核",
+    "Thraegar's Stand": "斯雷加坚守之地",
     # 其他可能复用的副本
     "Mechagon Workshop": "麦卡贡车间",
     "Tazavesh, Veiled Market": "塔扎维什·帷纱集市",

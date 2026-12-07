@@ -75,6 +75,89 @@ class PtrSpotlightItem(models.Model):
         )]
 
 
+class PtrMplusConfig(models.Model):
+    """PTR 大秘境采集配置与增量水位。"""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    enabled = models.BooleanField(default=True)
+    zone_id = models.IntegerField(default=64)
+    season_name = models.CharField(max_length=120, default='12.2 测试服 · 午夜第 3 赛季 (PTR)')
+    min_keystone_level = models.IntegerField(default=15)
+    sample_cap_per_spec = models.IntegerField(default=20)
+    decay_factor = models.FloatField(default=0.8)
+    decay_cap_days = models.IntegerField(default=7)
+    refresh_interval_hours = models.IntegerField(default=6)
+    cutoff_at = models.DateTimeField(null=True, blank=True)
+    dungeon_timers_json = models.JSONField(default=dict, blank=True)
+    last_report_watermark_ms = models.BigIntegerField(null=True, blank=True)
+    last_synced_at = models.DateTimeField(null=True, blank=True)
+    last_sync_summary = models.JSONField(default=dict, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(id=1), name='ptr_mplus_singleton')]
+
+
+class PtrMplusFight(models.Model):
+    """PTR 限时战斗原始池，详情状态与入选名次分开。"""
+
+    zone_id = models.IntegerField(default=64, db_index=True)
+    report_code = models.CharField(max_length=50)
+    fight_id = models.IntegerField()
+    encounter_id = models.IntegerField(db_index=True)
+    dungeon_name = models.CharField(max_length=120, blank=True, default='')
+    keystone_level = models.IntegerField(db_index=True)
+    keystone_time_ms = models.IntegerField(null=True, blank=True)
+    par_time_ms = models.IntegerField(null=True, blank=True)
+    keystone_bonus = models.IntegerField(null=True, blank=True)
+    is_timed = models.BooleanField(default=True, db_index=True)
+    rating = models.FloatField(null=True, blank=True)
+    region = models.CharField(max_length=16, blank=True, default='')
+    report_start_ms = models.BigIntegerField(null=True, blank=True)
+    fight_started_at = models.DateTimeField(db_index=True)
+    duration_ms = models.IntegerField(null=True, blank=True)
+    fetch_status = models.CharField(max_length=24, default='pending', db_index=True)
+    detail_fetched_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=120, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['report_code', 'fight_id'],
+                                               name='uniq_ptr_mplus_fight_report_fight')]
+        indexes = [
+            models.Index(fields=['zone_id', 'fetch_status', 'keystone_level'], name='ptr_mplus_pending_idx'),
+            models.Index(fields=['zone_id', 'is_timed', 'fight_started_at'], name='ptr_mplus_timed_start_idx'),
+        ]
+
+
+class PtrMplusSample(models.Model):
+    """PTR 单场角色样本，持续保留供跨副本重选。"""
+
+    fight = models.ForeignKey(PtrMplusFight, on_delete=models.CASCADE, related_name='samples')
+    actor_id = models.IntegerField()
+    class_name = models.CharField(max_length=40)
+    spec_name = models.CharField(max_length=40)
+    role = models.CharField(max_length=16)
+    character_name = models.CharField(max_length=80)
+    realm = models.CharField(max_length=80, blank=True, default='')
+    region = models.CharField(max_length=16, blank=True, default='')
+    total_damage = models.BigIntegerField(default=0)
+    dps = models.FloatField(default=0.0)
+    active_dps = models.FloatField(default=0.0)
+    item_level = models.FloatField(null=True, blank=True)
+    has_combatant_info = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['fight', 'actor_id'], name='uniq_ptr_mplus_sample_fight_actor')]
+        indexes = [
+            models.Index(fields=['class_name', 'spec_name', 'fight'], name='ptr_mplus_spec_fight_idx'),
+            models.Index(fields=['role', 'class_name', 'spec_name'], name='ptr_mplus_role_spec_idx'),
+        ]
+
+
 class WclUserBinding(models.Model):
     """站内登录账号的 WCL 授权，凭据仅在服务端解密。"""
 

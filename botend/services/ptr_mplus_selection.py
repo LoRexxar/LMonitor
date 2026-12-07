@@ -1,0 +1,177 @@
+"""12.2 PTR 限时判定与按专精选样。"""
+
+from collections import defaultdict
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone as dt_timezone
+from math import isfinite
+
+from django.utils import timezone
+
+from botend.constants.wow import DUNGEON_CN
+from botend.models import PtrMplusConfig, PtrMplusSample
+from botend.services.wcl_combatant_store import normalize_combatant_realm
+
+DEFAULT_PTR_ZONE_ID = 64
+DEFAULT_PTR_DUNGEON_TIMERS = {
+    str(encounter): dict(encounter_id=encounter, map_id=map_id, challenge_mode_id=challenge,
+                         name_en=name, name_zh=DUNGEON_CN[name], par_time_ms=seconds * 1000)
+    for encounter, map_id, challenge, name, seconds in (
+        (161195, 1195, 169, 'Iron Docks', 1800),
+        (162811, 2811, 558, "Magisters' Terrace", 2040),
+        (162874, 2874, 560, 'Maisara Caverns', 1980),
+        (112284, 2284, 380, 'Sanguine Depths', 1980),
+        (60725, 725, 541, 'The Stonecore', 1800),
+        (161841, 1841, 251, 'The Underrot', 1800),
+        (63062, 3062, 593, "Thraegar's Stand", 1800),
+        (162451, 2451, 403, 'Uldaman: Legacy of Tyr', 1980),
+    )
+}
+SAMPLE_FIELDS = ('actor_id', 'class_name', 'spec_name', 'role', 'character_name', 'realm', 'region',
+                 'total_damage', 'dps', 'active_dps', 'item_level', 'has_combatant_info', 'created_at', 'updated_at')
+FIGHT_FIELDS = ('fight_started_at', 'report_code', 'fight_id', 'encounter_id', 'dungeon_name', 'keystone_level',
+                'keystone_time_ms', 'par_time_ms', 'rating', 'is_timed')
+
+
+def get_ptr_mplus_config(*, persist=True):
+    config = PtrMplusConfig.objects.filter(pk=1).first()
+    if config is None:
+        defaults = {'dungeon_timers_json': deepcopy(DEFAULT_PTR_DUNGEON_TIMERS)}
+        if not persist:
+            return PtrMplusConfig(pk=1, **defaults)
+        config, _ = PtrMplusConfig.objects.get_or_create(pk=1, defaults=defaults)
+    previous_timers = config.dungeon_timers_json
+    if not previous_timers:
+        config.dungeon_timers_json = deepcopy(DEFAULT_PTR_DUNGEON_TIMERS)
+        if persist:
+            PtrMplusConfig.objects.filter(pk=1, dungeon_timers_json=previous_timers).update(
+                dungeon_timers_json=config.dungeon_timers_json, updated_at=timezone.now())
+            config.refresh_from_db()
+    return config
+
+
+def integer(value):
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 19:
+        return int(value)
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
+
+
+def numeric(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if isfinite(number) else None
+
+
+def dungeon_par_time_ms(encounter_id, timers=None):
+    if timers is None:
+        timers = DEFAULT_PTR_DUNGEON_TIMERS
+    if not isinstance(timers, dict):
+        return None
+    timer = timers.get(str(encounter_id), timers.get(integer(encounter_id)))
+    value = timer.get('par_time_ms') if isinstance(timer, dict) else timer
+    milliseconds = integer(value)
+    return milliseconds if milliseconds is not None and milliseconds > 0 else None
+
+
+def evaluate_fight_timed(encounter_id, keystone_level, keystone_time_ms, keystone_bonus, *,
+                         min_keystone_level=15, timers=None):
+    par_time = dungeon_par_time_ms(encounter_id, timers)
+    level, time_ms, bonus = map(integer, (keystone_level, keystone_time_ms, keystone_bonus))
+    eligible = level is not None and level >= min_keystone_level and (
+        (bonus is not None and bonus >= 1) or
+        (par_time is not None and time_ms is not None and 0 < time_ms <= par_time)
+    )
+    return eligible, par_time
+
+
+def _utc(value):
+    if isinstance(value, datetime) and timezone.is_aware(value):
+        return value.astimezone(dt_timezone.utc)
+    return None
+
+
+def score_sample(keystone_level, fight_started_at, as_of, *, min_keystone_level=15,
+                 decay_factor=0.8, decay_cap_days=7):
+    started, reference = _utc(fight_started_at), _utc(as_of)
+    level = integer(keystone_level)
+    if started is None or reference is None or level is None or started - reference > timedelta(days=1):
+        return None
+    if not 0 < decay_factor <= 1 or not isfinite(decay_cap_days) or decay_cap_days < 0:
+        raise ValueError('衰减因子需在 (0, 1]，封顶天数需为非负有限值。')
+    age_days = max(0.0, (reference - started).total_seconds() / 86400.0)
+    effective_age_days = min(age_days, float(decay_cap_days))
+    time_weight = decay_factor ** effective_age_days
+    level_weight = (1.0 / decay_factor) ** (level - min_keystone_level)
+    return dict(age_days=age_days, effective_age_days=effective_age_days,
+                effective_level=round(level - effective_age_days, 9),
+                time_weight=time_weight, level_weight=level_weight,
+                selection_score=round(time_weight * level_weight, 6))
+
+
+def _sample_entry(sample):
+    if isinstance(sample, dict):
+        fight = sample.get('fight')
+        return {**(fight if isinstance(fight, dict) else {}), **sample}
+    return {**{key: getattr(sample, key) for key in SAMPLE_FIELDS},
+            **{key: getattr(sample.fight, key) for key in FIGHT_FIELDS}}
+
+
+def select_spec_samples(samples, *, as_of=None, sample_cap=20, min_keystone_level=15,
+                        decay_factor=0.8, decay_cap_days=7, cutoff_at=None, encounter_id=None):
+    reference = _utc(as_of if as_of is not None else timezone.now())
+    cutoff = _utc(cutoff_at)
+    if reference is None or (cutoff_at is not None and cutoff is None):
+        raise ValueError('选样基准时间和截止时间必须带时区。')
+    by_spec = defaultdict(dict)
+    for sample in samples:
+        entry = _sample_entry(sample)
+        dps, level = numeric(entry.get('dps')), integer(entry.get('keystone_level'))
+        name = str(entry.get('character_name') or '').strip().casefold()
+        started = _utc(entry.get('fight_started_at'))
+        spec = entry.get('class_name'), entry.get('spec_name')
+        if (entry.get('is_timed') is not True or level is None or level < min_keystone_level
+                or dps is None or dps <= 0 or name in ('', 'anonymous') or not all(spec)
+                or started is None or (cutoff is not None and started < cutoff)
+                or (encounter_id is not None and integer(entry.get('encounter_id')) != integer(encounter_id))):
+            continue
+        score = score_sample(level, started, reference, min_keystone_level=min_keystone_level,
+                             decay_factor=decay_factor, decay_cap_days=decay_cap_days)
+        if score is None:
+            continue
+        identity = (str(entry.get('region') or '').strip().lower(),
+                    normalize_combatant_realm(entry.get('realm')), name)
+        order = (-score['effective_level'], -level, reference - started, -dps,
+                 str(entry.get('report_code') or ''), integer(entry.get('fight_id')) or 0,
+                 integer(entry.get('actor_id')) or 0)
+        previous = by_spec[spec].get(identity)
+        if previous is None or order < previous[0]:
+            by_spec[spec][identity] = (order, {
+                **dict.fromkeys(FIGHT_FIELDS), **entry, **score,
+                'fight_started_at': started, 'keystone_level': level, 'dps': dps,
+            })
+    return {spec: [entry for _, entry in sorted(characters.values(), key=lambda item: item[0])[:max(0, sample_cap)]]
+            for spec, characters in sorted(by_spec.items())}
+
+
+def select_all_spec_samples_from_db(config=None, *, as_of=None, encounter_id=None):
+    if config is None:
+        config = get_ptr_mplus_config(persist=False)
+    rows = PtrMplusSample.objects.select_related('fight').filter(
+        fight__zone_id=config.zone_id, fight__is_timed=True, fight__fetch_status='fetched',
+        fight__keystone_level__gte=config.min_keystone_level,
+    )
+    if encounter_id is not None:
+        rows = rows.filter(fight__encounter_id=encounter_id)
+    if config.cutoff_at is not None:
+        rows = rows.filter(fight__fight_started_at__gte=config.cutoff_at)
+    return select_spec_samples(rows.iterator(), as_of=as_of, sample_cap=config.sample_cap_per_spec,
+                               min_keystone_level=config.min_keystone_level, decay_factor=config.decay_factor,
+                               decay_cap_days=config.decay_cap_days, cutoff_at=config.cutoff_at,
+                               encounter_id=encounter_id)

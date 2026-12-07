@@ -1,0 +1,22 @@
+"""通过公共监控调度采集 PTR 大秘境原始池。"""
+
+import json
+
+from botend.controller.plugins.portal.SpecDetailBase import SpecDetailBase
+from botend.services.ptr_mplus_collector import sync_ptr_mplus
+from botend.services.ptr_mplus_selection import get_ptr_mplus_config
+
+
+class PtrMplusMonitor(SpecDetailBase):
+    default_is_active = True
+    default_target = ''
+    requires_browser = False
+
+    def scan(self, url=None):
+        if not get_ptr_mplus_config(persist=False).enabled:
+            return True
+        result = sync_ptr_mplus(client=self)
+        if result['enabled']:
+            self.task.flag = json.dumps(result, ensure_ascii=False)
+            self.task.save(update_fields=['flag'])
+        return True

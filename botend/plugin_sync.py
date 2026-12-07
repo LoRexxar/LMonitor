@@ -33,6 +33,7 @@ LONG_MONITOR_TASKS = (
     'MaxrollClassGuideMonitor', 'SpecDetailPlayerMonitor',
     'SpecDetailRankingMonitor', 'SpecDetailAggregationMonitor', 'WagoSkillDiffMonitor',
     'MythicRouteMonitor', 'AliyunAvdScan', 'OscsScan', 'QaxScan', 'RaidBurstAggregationMonitor',
+    'PtrMplusMonitor',
 )
 NIGHT_LANE_TASKS = LONG_MONITOR_TASKS  # Compatibility for existing callers/tests.
 DAILY_MONITOR_TASKS = (
@@ -76,6 +77,8 @@ def monitor_default_wait_time(name):
         return 3600
     if name == "SpecDungeonDpsRankingMonitor":
         return 3600
+    if name == "PtrMplusMonitor":
+        return 21600
     if name == "WagoSkillDiffMonitor":
         return 3600  # 1h，Wago build/hotfix 变更不需要 10 分钟级轮询
     if name == "SpecDetailSeasonMonitor":
