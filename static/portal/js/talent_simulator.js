@@ -358,7 +358,7 @@
                 pathEl.setAttribute('d', path.svg_path || '');
                 pathEl.dataset.parentKey = path.parent_key || '';
                 pathEl.dataset.childKey = path.child_key || '';
-                pathEl.setAttribute('class', `talent-path ${pathStateClass(path)}`);
+                pathEl.setAttribute('class', 'talent-path');
                 svg.appendChild(pathEl);
             }
             for (const node of tree.nodes || []) {
@@ -382,7 +382,7 @@
         const {scrollLeft, scrollTop} = els.stageContainer;
         els.stageContainer.replaceChildren(wrapper);
         if (mobile) els.stageContainer.scrollTo(scrollLeft, scrollTop);
-        updateSearch();
+        syncStageStates();
     }
 
     function revealHeroTree(model) {
@@ -436,16 +436,10 @@
         return el;
     }
 
-    function pathStateClass(path) {
-        const parent = state.nodes.get(path.parent_key);
-        const child = state.nodes.get(path.child_key);
-        const hover = state.hoverKey && (state.hoverKey === path.parent_key || state.hoverKey === path.child_key);
-        const classes = [];
-        if (parent?.points > 0 && child?.points > 0) classes.push('is-active');
-        else if (parent?.points > 0) classes.push('is-unlocked');
-        else classes.push('is-locked');
-        if (hover) classes.push('is-related');
-        return classes.join(' ');
+    function pathStateClass(parentKey, childKey, selectable) {
+        if (!(state.nodes.get(parentKey)?.points > 0)) return 'is-locked';
+        if (state.nodes.get(childKey)?.points > 0) return 'is-active';
+        return selectable.has(childKey) ? 'is-unlocked' : 'is-locked';
     }
 
     function parentKeysFor(node) {
@@ -619,29 +613,69 @@
 
     function setHoverKey(key) {
         if (state.hoverKey === key) return;
-        const previousKey = state.hoverKey;
         state.hoverKey = key || '';
-        const relatedKeys = new Set();
-        if (state.hoverKey) {
-            relatedKeys.add(state.hoverKey);
-            for (const parentKey of parentKeysFor(state.nodes.get(state.hoverKey) || {})) relatedKeys.add(parentKey);
-            for (const childKey of childKeysFor(state.nodes.get(state.hoverKey) || {})) relatedKeys.add(childKey);
+        syncStageHover(els.stageContainer);
+    }
+
+    function syncStageHover(stage) {
+        const key = state.hoverKey;
+        const node = state.nodes.get(key);
+        const related = new Set(node ? [key, ...parentKeysFor(node), ...childKeysFor(node)] : []);
+        for (const card of stage.querySelectorAll('.talent-node-card--tree')) {
+            card.classList.toggle('is-related', related.has(card.dataset.nodeKey));
         }
-        if (previousKey) {
-            relatedKeys.add(previousKey);
-            for (const parentKey of parentKeysFor(state.nodes.get(previousKey) || {})) relatedKeys.add(parentKey);
-            for (const childKey of childKeysFor(state.nodes.get(previousKey) || {})) relatedKeys.add(childKey);
+        for (const path of stage.querySelectorAll('.talent-path')) {
+            path.classList.toggle('is-related', Boolean(node && (key === path.dataset.parentKey || key === path.dataset.childKey)));
         }
-        document.querySelectorAll('.talent-node-card--tree.is-related').forEach(el => el.classList.remove('is-related'));
-        for (const nodeKey of relatedKeys) {
-            if (!state.hoverKey) continue;
-            document.querySelector(`[data-node-key="${cssEscape(nodeKey)}"]`)?.classList.add('is-related');
+    }
+
+    const choiceArtwork = new WeakMap();
+
+    function syncStageStates() {
+        const stage = els.stageContainer.querySelector('.talent-render-stage');
+        if (!stage) return;
+        const selectableNodes = new Set();
+        for (const card of stage.querySelectorAll('.talent-node-card--tree')) {
+            const node = state.nodes.get(card.dataset.nodeKey);
+            const selectable = canSelect(node);
+            if (selectable) selectableNodes.add(node.node_key);
+            const selected = Number(node.points || 0) > 0;
+            card.classList.toggle('is-selected', selected);
+            card.classList.toggle('is-available', !selected && selectable);
+            card.classList.toggle('is-locked', !selected && !selectable);
+            if (!card.hasAttribute('aria-haspopup')) {
+                card.setAttribute('aria-pressed', String(selected));
+                card.setAttribute('aria-disabled', String(!selectable));
+            }
+            card.setAttribute('aria-label', nodeAccessibilityLabel(node, selectable));
+            card.querySelector('.talent-node-points').textContent = `${node.points || 0}/${nodeMaxPoints(node)}`;
+            card.querySelector('.talent-node-state-badge').textContent = nodeStateLabel(node, selectable);
+            if (node.is_choice_node) {
+                const art = card.querySelector('.talent-node-art');
+                const markup = iconArtwork(node);
+                if (markup !== choiceArtwork.get(art)) {
+                    art.innerHTML = markup;
+                    choiceArtwork.set(art, markup);
+                }
+            }
         }
-        document.querySelectorAll('.talent-path').forEach(el => {
-            const parentKey = el.dataset.parentKey || '';
-            const childKey = el.dataset.childKey || '';
-            el.classList.toggle('is-related', Boolean(state.hoverKey && (state.hoverKey === parentKey || state.hoverKey === childKey)));
-        });
+        for (const path of stage.querySelectorAll('.talent-path')) {
+            const status = pathStateClass(path.dataset.parentKey, path.dataset.childKey, selectableNodes);
+            for (const value of ['is-active', 'is-unlocked', 'is-locked']) {
+                path.classList.toggle(value, value === status);
+            }
+        }
+        syncStageHover(stage);
+        updateSearch();
+        const tooltipKey = state.tooltipNodeKey;
+        if (tooltipKey && !els.tooltipRoot.hidden && !els.details.open) {
+            const anchor = stage.querySelector(`[data-node-key="${cssEscape(tooltipKey)}"]`);
+            if (anchor && (state.hoverKey === tooltipKey || anchor === document.activeElement
+                || els.tooltipRoot.matches(':hover') || els.tooltipRoot.contains(document.activeElement))) {
+                const node = state.nodes.get(tooltipKey);
+                showTooltip(node, canSelect(node), anchor);
+            }
+        }
     }
 
     function cssEscape(value) {
@@ -653,23 +687,18 @@
         const key = node.node_key;
         const btn = document.createElement('button');
         btn.type = 'button';
-        const selectable = canSelect(node);
-        const related = state.hoverKey && (state.hoverKey === key || parentKeysFor(node).includes(state.hoverKey) || childKeysFor(node).includes(state.hoverKey));
-        const stateClass = node.points > 0 ? 'is-selected' : (selectable ? 'is-available' : 'is-locked');
-        btn.className = `talent-node-card--tree ${stateClass} ${related ? 'is-related' : ''} ${node.is_choice_node ? 'is-choice-node' : ''} ${node.is_apex_talent ? 'is-apex-talent' : ''}`;
+        btn.className = 'talent-node-card--tree';
+        btn.classList.toggle('is-choice-node', Boolean(node.is_choice_node));
+        btn.classList.toggle('is-apex-talent', Boolean(node.is_apex_talent));
         if (touchLayout()) {
             btn.setAttribute('aria-haspopup', 'dialog');
-        } else {
-            btn.setAttribute('aria-pressed', node.points > 0 ? 'true' : 'false');
-            btn.setAttribute('aria-disabled', selectable ? 'false' : 'true');
         }
-        btn.setAttribute('aria-label', nodeAccessibilityLabel(node, selectable));
         btn.dataset.nodeKey = key;
         btn.style.left = `${node.x}px`;
         btn.style.top = `${node.y}px`;
         btn.style.width = `${Math.max(30, Number(node.width || 36))}px`;
         btn.style.height = `${Math.max(30, Number(node.height || 36))}px`;
-        btn.innerHTML = iconMarkup(node);
+        btn.innerHTML = `<span class="talent-node-icon"><span class="talent-node-art">${node.is_choice_node ? '' : iconArtwork(node)}</span><span class="talent-node-points"></span></span><span class="talent-node-state-badge"></span>`;
         // WebKit 会给触摸产生的 click 报告 mouse，使用本次按下记录识别实际输入。
         let press = null;
         btn.addEventListener('pointerdown', event => {
@@ -681,7 +710,7 @@
         btn.addEventListener(state.versionKey === 'ptr' ? 'pointerenter' : 'mouseenter', event => {
             if (touchNode(event.pointerType) || els.details.open) return;
             setHoverKey(key);
-            showTooltip(node, selectable, event.currentTarget);
+            showTooltip(node, canSelect(node), event.currentTarget);
         });
         btn.addEventListener('mousemove', event => positionTooltipNear(event.currentTarget));
         btn.addEventListener('mouseleave', () => {
@@ -689,7 +718,7 @@
             hideTooltip(key);
         });
         btn.addEventListener('focus', event => {
-            if (!touchLayout() && !touchNode(press?.type) && !state.detailsKey) showTooltip(node, selectable, event.currentTarget);
+            if (!touchLayout() && !touchNode(press?.type) && !state.detailsKey) showTooltip(node, canSelect(node), event.currentTarget);
         });
         btn.addEventListener('blur', () => hideTooltip(key));
         btn.addEventListener('click', event => {
@@ -761,16 +790,13 @@
         </div>`;
     }
 
-    function bindTooltipActions(node, anchorEl) {
+    function bindTooltipActions(node) {
         if (!els.tooltipRoot) return;
         els.tooltipRoot.querySelectorAll('[data-option-index]').forEach(btn => {
             btn.addEventListener('click', event => {
                 event.preventDefault();
                 event.stopPropagation();
                 chooseOption(node, Number(btn.dataset.optionIndex || 0));
-                const latestNode = state.nodes.get(node.node_key) || node;
-                const latestAnchor = els.stageContainer.querySelector(`[data-node-key="${CSS.escape(node.node_key)}"]`) || anchorEl;
-                showTooltip(latestNode, canSelect(latestNode), latestAnchor);
             });
         });
     }
@@ -780,7 +806,7 @@
         clearTimeout(state.tooltipHideTimer);
         state.tooltipNodeKey = node.node_key || '';
         els.tooltipRoot.innerHTML = tooltipHtml(node, selectable);
-        bindTooltipActions(node, anchorEl);
+        bindTooltipActions(node);
         els.tooltipRoot.hidden = false;
         positionTooltipNear(anchorEl);
     }
@@ -814,17 +840,14 @@
         els.tooltipRoot.style.top = `${Math.round(top)}px`;
     }
 
-    function iconMarkup(node) {
-        const max = nodeMaxPoints(node);
+    function iconArtwork(node) {
         const points = Number(node.points || 0);
-        const selectable = canSelect(node);
-        const pointsMarkup = `<span class="talent-node-points">${points}/${max}</span><span class="talent-node-state-badge">${escapeHtml(nodeStateLabel(node, selectable))}</span>`;
         if (node.is_choice_node && points <= 0 && (node.choice_options || []).length >= 2
             && node.choice_options.every(option => !option.is_unresolved)) {
             const [left, right] = node.choice_options;
-            return `<span class="talent-node-icon"><span class="talent-icon-split"><span class="talent-icon-split-half">${talentIconMarkup(left)}</span><span class="talent-icon-split-half is-right">${talentIconMarkup(right)}</span></span>${pointsMarkup}</span>`;
+            return `<span class="talent-icon-split"><span class="talent-icon-split-half is-left">${talentIconMarkup(left)}</span><span class="talent-icon-split-half is-right">${talentIconMarkup(right)}</span></span>`;
         }
-        return `<span class="talent-node-icon">${talentIconMarkup(node)}${pointsMarkup}</span>`;
+        return talentIconMarkup(node);
     }
 
     function resetNodeSelection(node) {
@@ -849,7 +872,6 @@
     }
 
     function selectNode(node, delta) {
-        hideTooltip(node.node_key);
         const max = nodeMaxPoints(node);
         // 赠送天赋不能被取消
         if (delta < 0 && node.purchased === false) {
@@ -874,7 +896,7 @@
         state.profileId = '';
         if (pruneInvalidSelections()) toast('已清除失去前置条件的后续天赋');
         updateDetails(node);
-        renderStage();
+        syncStageStates();
         updateCounters();
         scheduleEncode();
     }
@@ -975,7 +997,7 @@
         }
         node.selected = true;
         updateDetails(node);
-        renderStage();
+        syncStageStates();
         updateCounters();
         scheduleEncode();
     }
@@ -1132,7 +1154,7 @@
             }
             resetNodeSelection(node);
         }
-        renderStage();
+        syncStageStates();
         updateCounters();
         scheduleEncode();
     });

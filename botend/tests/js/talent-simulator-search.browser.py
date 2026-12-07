@@ -10,6 +10,7 @@ and unmodified simulator script execute in Chromium. No database/server needed.
 import copy
 import json
 from pathlib import Path
+import sys
 import unittest
 from urllib.parse import parse_qs, urlparse
 
@@ -18,6 +19,12 @@ from playwright.sync_api import expect, sync_playwright
 
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT))
+SIMULATOR_ASSETS = {
+    "/static/portal/js/talent_simulator.js",
+    "/static/portal/css/talent_simulator.css",
+    "/static/portal/css/talent-tree-theme.css",
+}
 
 
 def simulator_payload(spec="Blood", hero="", empty=False):
@@ -25,9 +32,11 @@ def simulator_payload(spec="Blood", hero="", empty=False):
     # botend.portal.talent_simulator._decorate_render_model, not a locale map.
     nodes = [
         dict(node_key="class:1", tree_type="class", display_name="符文护盾",
-             name="Rune Shield", display_desc="吸收伤害 [10%]", points=0),
+             name="Rune Shield", display_desc="吸收伤害 [10%]", points=0,
+             icon_url="https://oss.wowdaily.cn/shield.jpg"),
         dict(node_key="class:2", tree_type="class", display_name="防御姿态",
-             display_desc="获得护盾效果", points=0, parents=[1]),
+             display_desc="获得护盾效果", points=0, parents=[1],
+             icon_url="https://oss.wowdaily.cn/defense.jpg"),
         dict(node_key="class:3", tree_type="class", display_name="当前选项",
              display_desc="无关效果", points=1, selected=True, is_choice_node=True,
              icon_url="https://oss.wowdaily.cn/choice.jpg", choice_selection=0, choice_options=[
@@ -46,13 +55,17 @@ def simulator_payload(spec="Blood", hero="", empty=False):
     for i, node in enumerate(nodes):
         node.update(node_id=i + 1, talent_id=i + 100, x=70 + i * 90, y=100,
                     width=36, height=36, max_points=1, row=1000)
+    paths = [] if spec != "Blood" else [
+        dict(parent_key="class:1", child_key="class:2", svg_path="M88 118 L178 118"),
+        dict(parent_key="class:1", child_key="class:3", svg_path="M88 118 L268 118"),
+    ]
     return dict(
         success=True, class_name="DeathKnight", spec_name=spec,
         class_cn="测试职业", spec_cn=spec, build_code="fixture-code",
         parse_status="success", active_hero_subtree=hero,
         hero_subtrees=[dict(id="1", title="测试英雄一"), dict(id="2", title="测试英雄二")],
         render_model=dict(layout=dict(width=900, height=680), trees=[] if empty else [
-            dict(tree_type="class", title="测试树", nodes=nodes, paths=[],
+            dict(tree_type="class", title="测试树", nodes=nodes, paths=paths,
                  panel=dict(x=0, y=0, width=850, height=650)),
         ]),
     )
@@ -81,6 +94,26 @@ def simulator_html():
             dict(spec_name="Frost", spec_cn="冰霜"),
         ])],
     )))
+
+
+def shared_tree_html():
+    from django.conf import settings
+    if not settings.configured:
+        simulator_html()
+    engine = Engine(dirs=[str(ROOT / "botend/templates")], libraries={
+        "wow_tags": "botend.templatetags.wow_tags", "l10n": "django.templatetags.l10n",
+    })
+    model = simulator_payload()["render_model"]
+    for node in model["trees"][0]["nodes"]:
+        node.update(name=node["display_name"], description=node["display_desc"] or '')
+        for option in node.get("choice_options", []):
+            option.update(name=option["display_name"], description=option["display_desc"])
+    model["trees"][0]["nodes"][0].update(points=1, selected=True)
+    tree = engine.get_template("portal/spec_detail/_talent_tree.html").render(Context({"render_model": model}))
+    return f"""<!doctype html><html><meta charset="utf-8" name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="/static/portal/css/talent-tree-theme.css">
+    <link rel="stylesheet" href="/static/portal/css/player-talent-tree.css">
+    <main>{tree}</main><script src="/static/portal/js/player-talent-tree.js"></script></html>"""
 
 
 def touch_payload(spec, hero):
@@ -119,6 +152,43 @@ def swipe(page, cdp, x, y, dx, dy):
 
 
 class TalentSimulatorSearchBrowserTest(unittest.TestCase):
+    def test_shared_tree_styles_edges_again_after_simc_refresh(self):
+        html = shared_tree_html()
+        with sync_playwright() as pw, pw.chromium.launch() as browser:
+            page = browser.new_page()
+
+            def route_request(route):
+                path = urlparse(route.request.url).path
+                if path.startswith('/static/portal/'):
+                    route.fulfill(path=str(ROOT / path.lstrip('/')))
+                else:
+                    route.fulfill(content_type="text/html", body=html)
+
+            page.route('**/*', route_request)
+            page.goto('https://talent.test/')
+            paths = page.locator('.talent-path')
+            expect(paths.nth(0)).to_have_css('stroke-dasharray', '5px, 5px')
+            expect(paths.nth(1)).to_have_css('stroke-dasharray', 'none')
+            self.assertGreater(float(paths.nth(1).evaluate("el => parseFloat(getComputedStyle(el).strokeWidth)")),
+                               float(paths.nth(0).evaluate("el => parseFloat(getComputedStyle(el).strokeWidth)")))
+            panel = page.locator('.talent-panel')
+            expect(panel).to_have_css('background-image', 'linear-gradient(rgb(236, 239, 243), rgb(228, 233, 239))')
+            page.locator('html').evaluate("el => { el.dataset.theme = 'dark'; }")
+            expect(panel).to_have_css('background-image', 'linear-gradient(rgb(33, 39, 51), rgb(27, 32, 42))')
+            unselected = page.locator('[data-node-key="class:2"]')
+            expect(unselected).to_have_css('opacity', '0.56')
+            box = unselected.bounding_box()
+            unselected.hover()
+            self.assertEqual(unselected.bounding_box(), box)
+            page.locator('main').evaluate("""el => {
+                const updated = el.firstElementChild.cloneNode(true);
+                updated.querySelector('[data-node-key="class:1"]').classList.remove('is-selected');
+                el.replaceChildren(updated);
+                document.dispatchEvent(new Event('simc:reference-updated'));
+            }""")
+            expect(page.locator('.talent-path.is-locked')).to_have_count(2)
+            expect(paths.nth(0)).to_have_css('stroke-width', '2px')
+
     def test_search_highlights_without_editing_build_and_survives_redraws(self):
         html = simulator_html()
         requests = []
@@ -150,8 +220,7 @@ class TalentSimulatorSearchBrowserTest(unittest.TestCase):
                     route.fulfill(json={"success": True, "build_code": "fixture-edited"})
                 elif url.path == "/portal/talents/":
                     route.fulfill(content_type="text/html", body=html)
-                elif url.path in ("/static/portal/js/talent_simulator.js",
-                                  "/static/portal/css/talent_simulator.css"):
+                elif url.path in SIMULATOR_ASSETS:
                     route.fulfill(path=str(ROOT / url.path.lstrip("/")))
                 else:
                     route.fulfill(body="")
@@ -209,13 +278,39 @@ class TalentSimulatorSearchBrowserTest(unittest.TestCase):
             self.assertEqual(requests_before, requests)
 
             search.fill("护盾")
-            page.locator('[data-node-key="class:1"]').click()
+            root = page.locator('[data-node-key="class:1"]')
+            root.scroll_into_view_if_needed()
+            root.evaluate("""el => {
+                window.originalTalentNode = el;
+                window.originalTalentIcon = el.querySelector('img');
+                window.originalTalentPath = document.querySelector('.talent-path');
+            }""")
+            geometry = root.bounding_box()
+            root.hover()
+            tooltip = page.locator('.talent-floating-tooltip-state')
+            expect(tooltip).to_contain_text('可点')
+            self.assertEqual(root.bounding_box(), geometry)
+            root.click()
             expect(matches).to_have_count(3)
-            expect(page.locator('[data-node-key="class:1"]')).to_have_attribute("aria-pressed", "true")
+            expect(root).to_have_attribute("aria-pressed", "true")
+            expect(tooltip).to_contain_text('已选')
+            expect(root.locator('img')).to_have_css('filter', 'none')
+            self.assertIn('saturate', locked.locator('img').evaluate("el => getComputedStyle(el).filter"))
+            self.assertEqual(root.bounding_box(), geometry)
+            self.assertTrue(root.evaluate("""el => el === originalTalentNode &&
+                el.querySelector('img') === originalTalentIcon &&
+                document.querySelector('.talent-path') === originalTalentPath"""))
+            active = page.locator('.talent-path.is-active')
+            unlocked = page.locator('.talent-path.is-unlocked')
+            expect(active).to_have_css('stroke-dasharray', 'none')
+            expect(unlocked).to_have_css('stroke-dasharray', '5px, 5px')
+            self.assertGreater(float(active.evaluate("el => parseFloat(getComputedStyle(el).strokeWidth)")),
+                               float(unlocked.evaluate("el => parseFloat(getComputedStyle(el).strokeWidth)")))
             expect(page.locator("#talent-build-code-output")).to_have_text("fixture-edited")
             self.assertTrue(any(method == "POST" for method, _ in requests))
             page.locator("#talent-reset-btn").click()
             expect(matches).to_have_count(3)
+            self.assertTrue(root.evaluate("el => el === originalTalentNode && el.querySelector('img') === originalTalentIcon"))
             clear.click()
             expect(search).to_have_value("")
             expect(search).to_be_focused()
@@ -311,7 +406,7 @@ class TalentSimulatorSearchBrowserTest(unittest.TestCase):
                     route.fulfill(json={"success": True, "build_code": f"touch-edit-{len(encoded)}"})
                 elif url.path == "/portal/talents/":
                     route.fulfill(content_type="text/html", body=html)
-                elif url.path in ("/static/portal/js/talent_simulator.js", "/static/portal/css/talent_simulator.css"):
+                elif url.path in SIMULATOR_ASSETS:
                     route.fulfill(path=str(ROOT / url.path.lstrip("/")))
                 else:
                     route.fulfill(body="")

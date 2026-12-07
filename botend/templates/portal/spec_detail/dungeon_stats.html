@@ -6,8 +6,9 @@
 
 {% block extra_head %}
 {% if dungeon_detail %}
-<link rel="stylesheet" href="{% static 'portal/css/player-talent-tree.css' %}?v=20261116_dynamic_tree">
-<script defer src="{% static 'portal/js/player-talent-tree.js' %}?v=20261119_stats"></script>
+<link rel="stylesheet" href="{% static 'portal/css/talent-tree-theme.css' %}?v=talent-ui-20261207">
+<link rel="stylesheet" href="{% static 'portal/css/player-talent-tree.css' %}?v=talent-ui-20261207">
+<script defer src="{% static 'portal/js/player-talent-tree.js' %}?v=talent-ui-20261207"></script>
 {% endif %}
 <link rel="stylesheet" href="{% static 'portal/css/spec-overview.css' %}?v=20261120_trinkets_3">
 {% endblock %}
@@ -178,7 +179,7 @@
 
         <!-- 天赋热门度 -->
         {% if dungeon_detail.talent_popularity_tree.render_model %}
-        <div class="section-block">
+        <div class="section-block talent-popularity-section">
             {% with talent_tree=dungeon_detail.talent_popularity_tree %}
             {% with render_model=talent_tree.render_model %}
             <div class="section-head">
@@ -626,63 +627,7 @@
 .section-head { display: flex; justify-content: flex-start; gap: 16px; align-items: center; margin-bottom: 8px; }
 .section-head h4 { margin: 0; border-bottom: 0; padding-bottom: 0; }
 .talent-tree-meta { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; font-size: 0.78em; color: #64748b; }
-.talent-tree-meta span { padding: 6px 10px; border-radius: 999px; background: #f8fafc; border: 1px solid #e5e7eb; }
-.talent-stage-scroll { overflow: visible; padding-bottom: 0; }
-.talent-render-stage { position: relative; min-width: 100%; border-radius: 20px; }
-.talent-stage-svg { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; }
-.talent-path {
-    fill: none;
-    stroke: rgba(59,130,246,.35);
-    stroke-width: 5;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-}
-.talent-panel {
-    position: absolute;
-    z-index: 1;
-    border-radius: 22px;
-    background: linear-gradient(180deg, #ffffff 0, #ffffff 64px, #f8fbff 100%);
-    border: 1px solid #dbeafe;
-    box-shadow: 0 12px 30px rgba(37,99,235,.08);
-}
-.talent-panel-head { padding: 16px 18px 0; }
-.talent-panel-title { font-size: 14px; font-weight: 700; color: #1d4ed8; }
-.talent-panel-subtitle { color: #64748b; font-size: 12px; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
-.talent-node-card--tree {
-    position: absolute;
-    z-index: 3;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    text-decoration: none;
-    color: inherit;
-    border-radius: 999px;
-    background: radial-gradient(circle at top, #ffffff, #eff6ff 70%);
-    border: 1px solid rgba(148,163,184,.24);
-    box-shadow: 0 10px 24px rgba(15,23,42,.12);
-    transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease;
-}
-.talent-node-card--tree:hover { transform: translateY(-2px); border-color: rgba(37,99,235,.45); box-shadow: 0 10px 20px rgba(37,99,235,.16); }
-.talent-node-card--tree.is-selected .talent-node-icon { box-shadow: 0 0 0 1px rgba(96,165,250,.8), 0 0 7px rgba(37,99,235,.3); }
-.talent-render-stage .talent-node-card--tree.is-unselected {
-    background: transparent;
-    border: none;
-    opacity: .85;
-}
-.talent-node-card--tree.is-unselected .talent-node-icon img { filter: grayscale(1) saturate(.4) brightness(.82); opacity: .92; }
-.talent-node-icon {
-    width: 36px;
-    height: 36px;
-    border-radius: 50%;
-    overflow: hidden;
-    background: #e2e8f0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #64748b;
-    box-shadow: 0 8px 20px rgba(15,23,42,.12);
-}
-.talent-node-icon img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
+.talent-tree-meta span { padding: 6px 10px; border-radius: 999px; background: var(--talent-muted-surface); border: 1px solid var(--talent-border); color: var(--talent-muted); }
 .talent-node-usage {
     position: absolute;
     right: -1px;
@@ -692,64 +637,11 @@
     line-height: 14px;
     border-radius: 999px;
     padding: 0 3px;
-    background: #2563eb;
-    color: #eff6ff;
+    background: var(--talent-node-badge);
+    color: var(--talent-badge-text);
     font-size: 8px;
     font-weight: 700;
     text-align: center;
-    box-shadow: 0 6px 12px rgba(37,99,235,.25);
-}
-.talent-node-tooltip {
-    display: none;
-    position: absolute;
-    left: 50%;
-    bottom: calc(100% + 12px);
-    transform: translateX(-50%);
-    min-width: 160px;
-    max-width: 280px;
-    padding: 10px 14px;
-    border-radius: 10px;
-    background: rgba(15,23,42,.98);
-    border: 1px solid rgba(96,165,250,.4);
-    box-shadow: 0 8px 24px rgba(0,0,0,.5);
-    z-index: 9998;
-    pointer-events: none;
-}
-.talent-node-tooltip::after {
-    content: "";
-    position: absolute;
-    left: 50%;
-    top: 100%;
-    width: 8px;
-    height: 8px;
-    background: rgba(15,23,42,.98);
-    border-right: 1px solid rgba(96,165,250,.4);
-    border-bottom: 1px solid rgba(96,165,250,.4);
-    transform: translateX(-50%) rotate(45deg);
-}
-.talent-node-card--tree:not(.is-choice-node):hover .talent-node-tooltip {
-    display: block;
-}
-/* Choice nodes use the two-option popup + option tooltip, not the base node tooltip. */
-.talent-node-card--tree.is-choice-node .talent-node-tooltip,
-.talent-node-card--tree.is-choice-node:hover .talent-node-tooltip,
-.talent-node-card--tree.is-choice-node.popup-active .talent-node-tooltip {
-    display: none;
-}
-.talent-node-card--tree.is-choice-node.popup-active {
-    z-index: 100;
-}
-.talent-node-tooltip-name {
-    color: #f1f5f9;
-    font-size: 14px;
-    font-weight: 700;
-    margin-bottom: 4px;
-}
-.talent-node-tooltip-desc {
-    color: #cbd5e1;
-    font-size: 12px;
-    line-height: 1.5;
-    white-space: normal;
 }
 .talent-node-usage.is-rank-distribution {
     right: 50%;
@@ -766,8 +658,8 @@
 .talent-node-tooltip-ranks {
     margin-top: 8px;
     padding-top: 8px;
-    border-top: 1px solid rgba(148,163,184,.22);
-    color: #bfdbfe;
+    border-top: 1px solid var(--talent-border);
+    color: var(--talent-panel-title);
     font-size: 11px;
     line-height: 1.5;
     white-space: normal;
@@ -777,12 +669,12 @@
     flex-wrap: wrap;
     gap: 2px 8px;
     margin-top: 3px;
-    color: #cbd5e1;
+    color: var(--talent-secondary);
 }
 .talent-tooltip-top-players {
     margin-top: 8px;
     padding-top: 8px;
-    border-top: 1px solid rgba(148,163,184,.22);
+    border-top: 1px solid var(--talent-border);
 }
 .talent-tooltip-top-players.is-compact {
     width: 100%;
@@ -790,7 +682,7 @@
     padding-top: 6px;
 }
 .talent-tooltip-top-title {
-    color: #93c5fd;
+    color: var(--talent-panel-title);
     font-size: 11px;
     font-weight: 700;
     letter-spacing: .03em;
@@ -801,7 +693,7 @@
     display: flex;
     justify-content: space-between;
     gap: 10px;
-    color: #e2e8f0;
+    color: var(--talent-text);
     font-size: 11px;
     line-height: 1.5;
 }
@@ -813,214 +705,19 @@
 }
 .talent-tooltip-player-dps {
     flex: 0 0 auto;
-    color: #facc15;
+    color: var(--talent-hero-text);
     font-variant-numeric: tabular-nums;
 }
 
-/* ===== Choice Node Popup (hover to reveal options) ===== */
-.talent-choice-popup {
-    display: none;
-    position: absolute;
-    bottom: calc(100% + 8px);
-    left: 50%;
-    transform: translateX(-50%);
-    flex-direction: column;
-    gap: 6px;
-    z-index: 9999;
-    pointer-events: auto;
-    padding-bottom: 10px;
-    margin-bottom: -10px;
-}
-.talent-node-card--tree.is-choice-node:hover .talent-choice-popup,
-.talent-node-card--tree.is-choice-node.popup-active .talent-choice-popup,
-.talent-node-card--tree.is-choice-node:focus-within .talent-choice-popup {
-    display: flex;
-}
-.talent-choice-popup::before {
-    content: '';
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 14px;
-}
-.talent-choice-popup::after {
-    content: '';
-    position: absolute;
-    top: 100%;
-    left: 50%;
-    transform: translateX(-50%);
-    border: 6px solid transparent;
-    border-top-color: rgba(30,41,59,1);
-}
-.talent-choice-popup-option {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    border-radius: 10px;
-    background: rgba(30,41,59,1);
-    border: 1px solid rgba(148,163,184,.18);
-    text-decoration: none;
-    color: #cbd5e1;
-    white-space: nowrap;
-    position: relative;
-    transition: background .15s ease, border-color .15s ease;
-}
-.talent-choice-popup-option:hover {
-    background: rgba(51,65,85,.95);
-    border-color: rgba(96,165,250,.45);
-}
-.talent-choice-popup-option.is-active {
-    border-color: rgba(96,165,250,.55);
-    background: rgba(30,64,175,.7);
-    color: #eff6ff;
-}
-.talent-choice-popup-icon {
-    width: 28px;
-    height: 28px;
-    border-radius: 50%;
-    overflow: hidden;
-    flex-shrink: 0;
-    background: rgba(51,65,85,.6);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
-.talent-choice-popup-icon img {
-    width: 100%;
-    height: 100%;
-    display: block;
-    object-fit: cover;
-}
-.talent-choice-popup-icon span {
-    color: #64748b;
-    font-size: 12px;
-    font-weight: 700;
-}
-.talent-choice-popup-name {
-    font-size: 13px;
-    font-weight: 600;
-    color: #e2e8f0;
-}
-.talent-choice-popup-option.is-active .talent-choice-popup-name {
-    color: #93c5fd;
-}
 .talent-choice-popup-rate {
-    color: #94a3b8;
+    color: var(--talent-muted);
     font-size: 12px;
     font-weight: 600;
     margin-top: 2px;
 }
 .talent-choice-popup-option.is-active .talent-choice-popup-rate {
-    color: #bfdbfe;
+    color: var(--talent-panel-title);
 }
-
-/* Game-like choice node presentation */
-.talent-node-card--tree.is-choice-node {
-    border-style: none;
-}
-.talent-node-card--tree.is-choice-node::before,
-.talent-node-card--tree.is-choice-node::after {
-    content: '';
-    position: absolute;
-    top: 50%;
-    width: 0;
-    height: 0;
-    border-top: 7px solid transparent;
-    border-bottom: 7px solid transparent;
-    filter: drop-shadow(0 0 4px rgba(251,191,36,.65));
-    z-index: 5;
-    pointer-events: none;
-}
-.talent-node-card--tree.is-choice-node::before {
-    right: calc(100% - 9px);
-    border-right: 9px solid #facc15;
-    transform: translateY(-50%);
-}
-.talent-node-card--tree.is-choice-node::after {
-    left: calc(100% - 9px);
-    border-left: 9px solid #facc15;
-    transform: translateY(-50%);
-}
-.talent-node-card--tree.is-choice-node .talent-node-icon {
-    outline: 1.5px solid rgba(250,204,21,.88);
-    outline-offset: 1px;
-    box-shadow: 0 0 10px rgba(250,204,21,.28), 0 8px 20px rgba(2,6,23,.28);
-}
-.talent-node-card--tree.is-choice-node.is-unselected .talent-node-icon {
-    background: #111827;
-}
-.talent-node-card--tree.is-choice-node.is-unselected .talent-node-icon img,
-.talent-node-card--tree.is-choice-node.is-unselected .talent-icon-split img {
-    filter: grayscale(1) saturate(.25) brightness(.64);
-    opacity: .9;
-}
-.talent-icon-split {
-    width: 100%;
-    height: 100%;
-    display: flex;
-    border-radius: inherit;
-    overflow: hidden;
-    background: #020617;
-}
-.talent-icon-split-half {
-    width: 50%;
-    height: 100%;
-    overflow: hidden;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
-.talent-icon-split-half img {
-    width: 200%;
-    height: 100%;
-    object-fit: cover;
-    max-width: none;
-    border-radius: 0;
-}
-.talent-icon-split-half.is-left img { transform: translateX(25%); }
-.talent-icon-split-half.is-right img { transform: translateX(-25%); }
-.talent-icon-split-half + .talent-icon-split-half {
-    border-left: 1px solid rgba(250,204,21,.45);
-}
-
-
-
-/* Dynamic tooltip for popup options */
-.talent-option-tooltip {
-    position: fixed;
-    min-width: 180px;
-    max-width: 320px;
-    padding: 12px 16px;
-    border-radius: 10px;
-    background: rgba(15,23,42,.98);
-    border: 1px solid rgba(96,165,250,.45);
-    box-shadow: 0 12px 32px rgba(0,0,0,.6);
-    z-index: 99999;
-    pointer-events: none;
-}
-.talent-option-tooltip-name {
-    color: #f1f5f9;
-    font-size: 14px;
-    font-weight: 700;
-    margin-bottom: 6px;
-}
-.talent-option-tooltip-desc {
-    color: #cbd5e1;
-    font-size: 12px;
-    line-height: 1.6;
-    white-space: normal;
-}
-
-/* ===== Responsive Scaling ===== */
-.talent-stage-scale-wrapper {
-    width: 100%;
-    overflow: visible;
-    position: relative;
-}
-
-/* ===== Hero Tree Title ===== */
 
 /* ===== Talent Grid (detail page) ===== */
 .talent-usage-grid {
@@ -1606,8 +1303,8 @@
     width: min(320px, 80vw);
     padding: 10px 12px;
     border-radius: 10px;
-    background: rgba(15,23,42,.98);
-    border: 1px solid rgba(96,165,250,.35);
+    background: #252b36;
+    border: 1px solid #4b5669;
     box-shadow: 0 12px 30px rgba(15,23,42,.28);
     color: #e2e8f0;
     font-size: 12px;
@@ -1621,9 +1318,9 @@
 .tooltip-desc-line:first-child { margin-top: 0; }
 .tooltip-desc-line--equip, .tooltip-desc-line--use { color: #86efac; }
 .tooltip-desc-line--requirement { color: #fca5a5; }
-.tooltip-desc-line--set { color: #93c5fd; }
+.tooltip-desc-line--set { color: #b7c7e2; }
 .tooltip-desc-line--sell { color: #94a3b8; }
-.popularity-tooltip span { color:#93c5fd; font-weight:700; }
+.popularity-tooltip span { color:#b7c7e2; font-weight:700; }
 .gear-pop-card:hover .popularity-tooltip,
 .popularity-mini-card:hover .popularity-tooltip { display:block; }
 
@@ -1678,7 +1375,7 @@
     box-shadow: 0 14px 34px rgba(15,23,42,.08);
 }
 .detail-section h2 { color: #0f172a; }
-.text-muted, .aggregation-pending, .popularity-section-note, .secondary-stat-meta,
+.text-muted, .aggregation-pending, .secondary-stat-meta,
 .talent-tree-meta, .talent-card-tree, .talent-card-count, .dungeon-meta, .zone-name-en {
     color: #64748b !important;
 }
@@ -1755,35 +1452,6 @@
     box-shadow: 0 12px 28px rgba(15,23,42,.1);
 }
 .popularity-stat small { color: #64748b; }
-.popularity-tooltip {
-    background: rgba(15,23,42,.98);
-    border-color: rgba(96,165,250,.4);
-    color: #e2e8f0;
-}
-.popularity-tooltip strong { color: #f8fafc; }
-.popularity-tooltip p, .popularity-tooltip span { color: #cbd5e1; }
-.talent-panel {
-    background: linear-gradient(180deg, #ffffff 0, #ffffff 64px, #f8fbff 100%);
-    border: 1px solid #dbeafe;
-    box-shadow: 0 14px 34px rgba(37,99,235,.08);
-}
-.talent-panel-title { color: #1d4ed8; }
-.talent-tree-meta span {
-    background: #f8fafc;
-    border: 1px solid #e5e7eb;
-    color: #64748b;
-}
-.talent-node-card--tree {
-    background: radial-gradient(circle at top, #ffffff, #eff6ff 70%);
-    border: 1px solid rgba(148,163,184,.24);
-    box-shadow: 0 10px 24px rgba(15,23,42,.12);
-}
-.talent-node-card--tree:hover { border-color: rgba(37,99,235,.45); box-shadow: 0 10px 20px rgba(37,99,235,.16); }
-.talent-node-usage {
-    background: linear-gradient(135deg, #2563eb, #1d4ed8);
-    color: #eff6ff;
-    box-shadow: 0 6px 12px rgba(37,99,235,.25);
-}
 .dungeon-card {
     background: #fff;
     border: 1px solid #e5e7eb;

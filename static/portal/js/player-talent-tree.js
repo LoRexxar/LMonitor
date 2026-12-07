@@ -37,6 +37,19 @@
     function initializeTrees() {
         stageObserver?.disconnect();
         document.querySelectorAll('.talent-stage-scale-wrapper').forEach(wrapper => stageObserver?.observe(wrapper.parentElement));
+        for (const stage of document.querySelectorAll('.talent-render-stage')) {
+            const selections = new Map(Array.from(stage.querySelectorAll('.talent-node-card--tree[data-node-key]'), node =>
+                [node.dataset.nodeKey, node.classList.contains('is-selected')]));
+            for (const path of stage.querySelectorAll('.talent-path[data-parent-key][data-child-key]')) {
+                const {parentKey, childKey} = path.dataset;
+                if (!selections.has(parentKey) || !selections.has(childKey)) continue;
+                const parentSelected = selections.get(parentKey);
+                const childSelected = selections.get(childKey);
+                path.classList.toggle('is-active', parentSelected && childSelected);
+                path.classList.toggle('is-unlocked', parentSelected && !childSelected);
+                path.classList.toggle('is-locked', !parentSelected);
+            }
+        }
         initializeChoices();
         scaleTalentStage();
     }
