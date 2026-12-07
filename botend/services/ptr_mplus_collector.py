@@ -15,14 +15,17 @@ from botend.services.ptr_mplus_selection import (
 )
 
 FIGHT_FIELDS = 'id encounterID name startTime endTime kill keystoneLevel keystoneTime keystoneBonus rating'
+# 包含预算字段的发现查询需要在 WCL 单次复杂度上限内留出余量。
+DISCOVERY_PAGE_LIMIT = 30
+DISCOVERY_MAX_PAGES = 50
 DISCOVERY_QUERY = """
 query PtrMplusReports($zoneId:Int!, $startTime:Float!, $endTime:Float!, $page:Int!) {
-  reportData { reports(zoneID:$zoneId, startTime:$startTime, endTime:$endTime, limit:50, page:$page) {
+  reportData { reports(zoneID:$zoneId, startTime:$startTime, endTime:$endTime, limit:PAGE_LIMIT, page:$page) {
     current_page has_more_pages
     data { code startTime region { slug } zone { id } fights(killType:Kills) { FIELDS } }
   } }
 }
-""".replace('FIELDS', FIGHT_FIELDS)
+""".replace('FIELDS', FIGHT_FIELDS).replace('PAGE_LIMIT', str(DISCOVERY_PAGE_LIMIT))
 DETAIL_QUERY = """
 query PtrMplusDetail($code:String!, $fightId:Int!, $filter:String!) {
   reportData { report(code:$code) {
@@ -147,7 +150,8 @@ def _store_fight(code, fight_id, defaults, *, dry_run):
         return created
 
 
-def discover_zone_reports(client, config, *, lookback_days=None, max_pages=30, now=None, dry_run=False):
+def discover_zone_reports(client, config, *, lookback_days=None, max_pages=DISCOVERY_MAX_PAGES,
+                          now=None, dry_run=False):
     now = now if now is not None else timezone.now()
     end = int(now.timestamp() * 1000)
     if lookback_days is None and config.last_report_watermark_ms is not None:
@@ -394,7 +398,7 @@ def fetch_pending_fight_details(client, config, *, max_fights=120, dry_run=False
     return summary
 
 
-def sync_ptr_mplus(*, client=None, lookback_days=None, max_pages=30, max_fights=120,
+def sync_ptr_mplus(*, client=None, lookback_days=None, max_pages=DISCOVERY_MAX_PAGES, max_fights=120,
                   skip_discover=False, skip_details=False, dry_run=False, now=None):
     now = now if now is not None else timezone.now()
     config = get_ptr_mplus_config(persist=not dry_run)

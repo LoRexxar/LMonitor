@@ -197,6 +197,22 @@ class PtrMplusCollectionTests(TestCase):
         self.assertEqual(final['discovered'], 0)
         self.assertIsNotNone(PtrMplusConfig.objects.get().last_report_watermark_ms)
 
+    def test_discovery_default_covers_1500_reports_with_a_30_report_query(self):
+        responses = [
+            reports_page(*(wcl_report(f'report-{page}-{i}', 2) for i in range(30)), page=page, more=True)
+            for page in range(1, 51)
+        ]
+        config = get_ptr_mplus_config()
+        for discover in (
+            lambda client: discover_zone_reports(client, config, now=NOW, dry_run=True),
+            lambda client: sync_ptr_mplus(client=client, now=NOW, dry_run=True)['discovery'],
+        ):
+            client = FakeWcl(*responses)
+            result = discover(client)
+            self.assertEqual((result['pages'], result['reports'], result['reason']), (50, 1500, 'page_limit'))
+            self.assertEqual([variables['page'] for _, variables in client.calls], list(range(1, 51)))
+            self.assertTrue(all('limit:30, page:$page' in query for query, _ in client.calls))
+
     def test_detail_pagination_writes_shared_facts_and_preserves_five_roster_samples(self):
         fight = self.fight()
         first = detail()
@@ -295,6 +311,10 @@ class PtrMplusCollectionTests(TestCase):
         with self.assertRaises(CommandError):
             call_command('sync_ptr_mplus_stats', '--max-pages', '0', stdout=StringIO())
         with patch('botend.management.commands.sync_ptr_mplus_stats.sync_ptr_mplus', return_value={}) as sync:
+            call_command('sync_ptr_mplus_stats', '--dry-run', stdout=StringIO())
+            sync.assert_called_once_with(lookback_days=None, max_pages=50, max_fights=120,
+                                         skip_discover=False, skip_details=False, dry_run=True)
+            sync.reset_mock()
             call_command('sync_ptr_mplus_stats', '--lookback-days=3', '--max-pages=4', '--max-fights=6',
                          '--skip-discover', '--skip-details', '--dry-run', stdout=StringIO())
             sync.assert_called_once_with(lookback_days=3, max_pages=4, max_fights=6,

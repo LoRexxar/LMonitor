@@ -8,7 +8,7 @@ from django.core.management.base import BaseCommand, CommandError
 from botend.constants.wow import CLASS_SPEC_MAP
 from botend.models import MonitorTask, MonitorTaskLeaseLost, PtrMplusFight, PtrMplusSample
 from botend.services.monitor_task_execution import MonitorTaskAdmissionBusy, monitor_task_execution
-from botend.services.ptr_mplus_collector import sync_ptr_mplus
+from botend.services.ptr_mplus_collector import DISCOVERY_MAX_PAGES, sync_ptr_mplus
 from botend.services.ptr_mplus_selection import get_ptr_mplus_config, select_all_spec_samples_from_db
 from botend.services.ptr_mplus_spec_stats import publish_ptr_mplus_snapshots
 
@@ -35,7 +35,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--lookback-days', type=int, help='显式指定报告回溯天数。')
-        parser.add_argument('--max-pages', type=int, default=30, help='本批报告列表页数上限。')
+        parser.add_argument('--max-pages', type=int, default=DISCOVERY_MAX_PAGES, help='本批报告列表页数上限。')
         parser.add_argument('--max-fights', type=int, default=120, help='本批待抓详情的战斗数上限。')
         parser.add_argument('--skip-discover', action='store_true', help='跳过新报告发现。')
         parser.add_argument('--skip-details', action='store_true', help='跳过待抓战斗详情。')
