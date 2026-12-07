@@ -9,6 +9,7 @@ from botend.constants.wow import CLASS_SPEC_MAP
 from botend.models import MonitorTask, MonitorTaskLeaseLost, PtrMplusFight, PtrMplusSample
 from botend.services.monitor_task_execution import MonitorTaskAdmissionBusy, monitor_task_execution
 from botend.services.ptr_mplus_collector import DISCOVERY_MAX_PAGES, sync_ptr_mplus
+from botend.services.ptr_mplus_items import sync_ptr_mplus_items
 from botend.services.ptr_mplus_selection import get_ptr_mplus_config, select_all_spec_samples_from_db
 from botend.services.ptr_mplus_spec_stats import publish_ptr_mplus_snapshots
 
@@ -43,6 +44,10 @@ class Command(BaseCommand):
         parser.add_argument('--summary-only', action='store_true', help='仅从本地库输出 40 个专精的当前选样统计。')
         parser.add_argument('--recompute-only', action='store_true', help='从本地库重算并发布 PTR 快照。')
         parser.add_argument('--skip-publish', action='store_true', help='同步数据后跳过快照发布。')
+        parser.add_argument('--sync-items', action='store_true',
+                            help='仅补全 PTR 装备，和 --recompute-only 一起使用可立即发布快照。')
+        parser.add_argument('--max-items', type=int, default=None,
+                            help='本批装备补全上限。常规同步默认 60，显式补全默认 0（不限）。')
 
     def handle(self, *args, **options):
         lookback = options['lookback_days']
@@ -50,23 +55,34 @@ class Command(BaseCommand):
             raise CommandError('回溯天数必须为正整数。')
         if options['max_pages'] <= 0 or options['max_fights'] < 0:
             raise CommandError('页数上限必须为正整数，战斗数上限必须为非负整数。')
+        max_items = options['max_items']
+        if max_items is not None and max_items < 0:
+            raise CommandError('装备补全上限必须为非负整数。')
+        sync_items = options['sync_items']
         recompute = options['recompute_only']
         dry_run = options['dry_run']
         skip_publish = options['skip_publish']
         if recompute and (options['summary_only'] or dry_run or skip_publish):
             raise CommandError('--recompute-only 与 --summary-only、--dry-run、--skip-publish 互斥。')
+        if sync_items and (options['summary_only'] or dry_run):
+            raise CommandError('--sync-items 与 --summary-only、--dry-run 互斥。')
         result = {}
         if not options['summary_only']:
             sync_options = dict(
                 lookback_days=lookback, max_pages=options['max_pages'], max_fights=options['max_fights'],
                 skip_discover=options['skip_discover'], skip_details=options['skip_details'], dry_run=dry_run)
+            if max_items:
+                sync_options['max_items'] = max_items
             registered = not dry_run and MonitorTask.objects.filter(name='PtrMplusMonitor').exists()
             # 离线重算和同步发布都与自动任务共用租约。
             try:
                 with (monitor_task_execution('PtrMplusMonitor') if registered else nullcontext()):
-                    if not recompute:
+                    if sync_items:
+                        config = get_ptr_mplus_config(persist=False)
+                        result['items'] = sync_ptr_mplus_items(config, limit=max_items or 0)
+                    elif not recompute:
                         result['sync'] = sync_ptr_mplus(**sync_options)
-                    if recompute or (not dry_run and not skip_publish and result['sync']['enabled']):
+                    if recompute or ('sync' in result and not dry_run and not skip_publish and result['sync']['enabled']):
                         result['publish'] = publish_ptr_mplus_snapshots()
             except (MonitorTaskAdmissionBusy, MonitorTaskLeaseLost) as exc:
                 raise CommandError(str(exc)) from exc

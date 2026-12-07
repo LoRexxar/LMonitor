@@ -148,8 +148,7 @@ def select_spec_samples(samples, *, as_of=None, sample_cap=20, min_keystone_leve
                              decay_factor=decay_factor, decay_cap_days=decay_cap_days)
         if score is None:
             continue
-        identity = (encounter, str(entry.get('region') or '').strip().lower(),
-                    normalize_combatant_realm(entry.get('realm')), name)
+        identity = (encounter, normalize_combatant_realm(entry.get('realm')), name)
         order = (-score['effective_level'], -level, reference - started, -dps,
                  str(entry.get('report_code') or ''), integer(entry.get('fight_id')) or 0,
                  integer(entry.get('actor_id')) or 0)

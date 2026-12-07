@@ -69,6 +69,7 @@ class PtrDpsRankingTests(SimpleTestCase):
         self.assertEqual(result['summary'], dict(total_fights=5, total_samples=42, dps_spec_count=8, all_spec_count=10))
         self.assertEqual(result['method']['aggregation_weight'], 'equal')
         self.assertEqual(result['method']['dedup_scope'], 'per_spec_dungeon_character')
+        self.assertIs(result['method']['dedup_ignores_region'], True)
         self.assertEqual(result['source_updated_at'], NOW.isoformat())
 
 

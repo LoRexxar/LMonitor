@@ -10,6 +10,7 @@ from botend.constants.wow import SPEC_IDENTITY_MAP, SPEC_ROLE, canonical_class_s
 from botend.controller.plugins.portal.SpecDetailBase import SpecDetailBase
 from botend.models import PtrMplusConfig, PtrMplusFight, PtrMplusSample, WclConsumableObservation
 from botend.services import wcl_combatant_store, wcl_consumables
+from botend.services.ptr_mplus_items import DEFAULT_ITEM_LIMIT, sync_ptr_mplus_items
 from botend.services.ptr_mplus_selection import (
     DEFAULT_PTR_DUNGEON_TIMERS, evaluate_fight_timed, get_ptr_mplus_config, integer, numeric,
 )
@@ -399,7 +400,8 @@ def fetch_pending_fight_details(client, config, *, max_fights=120, dry_run=False
 
 
 def sync_ptr_mplus(*, client=None, lookback_days=None, max_pages=DISCOVERY_MAX_PAGES, max_fights=120,
-                  skip_discover=False, skip_details=False, dry_run=False, now=None):
+                  skip_discover=False, skip_details=False, dry_run=False, now=None,
+                  sync_items=True, max_items=DEFAULT_ITEM_LIMIT):
     now = now if now is not None else timezone.now()
     config = get_ptr_mplus_config(persist=not dry_run)
     summary = dict(enabled=config.enabled, zone_id=config.zone_id, dry_run=dry_run,
@@ -421,6 +423,8 @@ def sync_ptr_mplus(*, client=None, lookback_days=None, max_pages=DISCOVERY_MAX_P
         samples = samples.filter(fight__fight_started_at__gte=config.cutoff_at)
     summary['spec_count'] = samples.values('class_name', 'spec_name').distinct().count()
     if not dry_run:
+        if sync_items:
+            summary['items'] = sync_ptr_mplus_items(config, limit=max_items)
         config.last_synced_at = now
         config.last_sync_summary = summary
         config.save(update_fields=['last_synced_at', 'last_sync_summary', 'updated_at'])

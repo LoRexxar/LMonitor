@@ -139,16 +139,15 @@ class PtrMplusSelectionTests(SimpleTestCase):
         fire = selected[('Mage', 'Fire')]
         self.assertEqual(len(fire), 20)
         self.assertEqual([r['character_name'] for r in fire[:8]],
-                         ['Old23', 'new16', 'same', 'Old22', 'Same', ' same ', 'now15', 'No.9'])
-        self.assertEqual([r['report_code'] for r in fire[8:11]], ['00', '01', '02'])
+                         ['Old23', 'new16', 'same', 'Old22', ' same ', 'now15', 'No.9', 'No.0'])
+        self.assertEqual([r['report_code'] for r in fire[7:11]], ['00', '01', '02', '03'])
         self.assertEqual([(r['encounter_id'], r['report_code']) for r in fire
-                          if r['character_name'].strip().casefold() == 'same' and r['region'].strip().lower() == 'us'],
-                         [(IRON_DOCKS, 'Same'), (63062, ' same ')])
-        for encounter, code in ((IRON_DOCKS, 'Same'), (63062, ' same ')):
+                          if r['character_name'].strip().casefold() == 'same'],
+                         [(IRON_DOCKS, 'same'), (63062, ' same ')])
+        for encounter, code in ((IRON_DOCKS, 'same'), (63062, ' same ')):
             single = select_spec_samples(rows, as_of=NOW, encounter_id=encounter)
             self.assertEqual([r['report_code'] for r in single[('Mage', 'Fire')]
-                              if r['character_name'].strip().casefold() == 'same'
-                              and r['region'].strip().lower() == 'us'], [code])
+                              if r['character_name'].strip().casefold() == 'same'], [code])
         self.assertEqual(selected[('Mage', 'Frost')][0]['character_name'], 'same')
         timed = select_spec_samples(rows, as_of=NOW, cutoff_at=NOW, encounter_id=63062)
         self.assertEqual([r['character_name'] for r in timed[('Mage', 'Fire')]], [' same '])

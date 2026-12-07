@@ -644,7 +644,10 @@ def item_display_metadata(
         "item_class_id": (snapshot.item_class_id if snapshot else 0) or 0,
         "item_subclass_id": (snapshot.item_subclass_id if snapshot else 0) or 0,
         "journal_item": snapshot_metadata.get('journal_item') or {},
-        "wowhead_url": f"https://www.wowhead.com/cn/item={normalized_id}" if normalized_id else "",
+        "wowhead_url": (
+            f"https://www.wowhead.com/{'ptr-2' if effect_branch == 'ptr' else 'cn'}/item={normalized_id}"
+            if normalized_id else ""
+        ),
     }
 
 
@@ -842,9 +845,15 @@ def _ptr_aggregate_item_display(item_id, snapshot, candidates, item_level, bonus
 
     # 仅投影明确属于 PTR 的共享目录字段，空分支资料保留为物品 ID。
     base = WowItemSnapshot(item_id=item_id)
+    tooltip_icon = ''
     if snapshot is not None:
-        base.metadata = {'branch_display': (snapshot.metadata or {}).get('branch_display', {})}
+        branches = (snapshot.metadata or {}).get('branch_display')
+        branches = branches if isinstance(branches, dict) else {}
+        base.metadata = {'branch_display': branches}
         base = branch_item(base, 'ptr')
+        ptr_display = branches.get('ptr')
+        if isinstance(ptr_display, dict) and ptr_display.get('source') == 'wowhead_ptr_2':
+            tooltip_icon = ptr_display.get('tooltip_icon')
         base.metadata = {}
         base.effects = snapshot.effects
     if variant is not None and variant.metadata.get('ptr_item'):
@@ -877,10 +886,15 @@ def _ptr_aggregate_item_display(item_id, snapshot, candidates, item_level, bonus
     for field in ('name_zh', 'description_zh'):
         if localized.get(field):
             setattr(base, field, localized[field])
-    return item_display_metadata(
+    display = item_display_metadata(
         item_id, base, variant=variant, item_level=item_level, primary_stat=primary_stat,
         is_ptr=True, legacy_identity=True, data_branch='ptr', effects=localized.get('effects'),
     )
+    if tooltip_icon and tooltip_icon == base.icon and not display['icon_url']:
+        from botend.services.site_image_assets import published_image_url
+        from botend.services.wow_item_icon_asset import ptr2_tooltip_icon_source
+        display['icon_url'] = published_image_url(ptr2_tooltip_icon_source(tooltip_icon))
+    return display
 
 
 def load_item_tooltip_metadata(requests, *, aggregate_branch=''):
@@ -1128,7 +1142,7 @@ def refresh_localized_equipment(value, *, class_name='', spec_name='', data_bran
                 continue
             row[field] = display[field]
         if data_branch == 'ptr':
-            for field in ('name', 'description', 'icon', 'icon_url', 'quality'):
+            for field in ('name', 'description', 'icon', 'icon_url', 'quality', 'wowhead_url'):
                 if display[field]:
                     row[field] = display[field]
         row['tooltip'] = display['tooltip']

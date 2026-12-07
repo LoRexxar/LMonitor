@@ -129,7 +129,7 @@ def build_ptr_dps_rankings_payload(config, *, samples_by_scope=None, as_of=None)
                     sample_cap_per_spec=config.sample_cap_per_spec, decay_factor=config.decay_factor,
                     decay_cap_days=config.decay_cap_days, age_unit='continuous_24h', expiration='none',
                     cutoff_at=config.cutoff_at.isoformat() if config.cutoff_at else None,
-                    dedup_scope='per_spec_dungeon_character', aggregation_weight='equal',
+                    dedup_scope='per_spec_dungeon_character', dedup_ignores_region=True, aggregation_weight='equal',
                     low_sample_threshold=LOW_SAMPLE_THRESHOLD),
     )
 
