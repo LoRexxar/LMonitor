@@ -593,6 +593,11 @@
     <script src="{% static 'dashboard/js/combat_upload_policy.js' %}?v=oss-images2" defer></script>
     {% endif %}
     <link rel="stylesheet" href="{% static 'dashboard/css/home.css' %}?v=20261022_traffic_home">
+    {% if 'portal.navigation' in dashboard_permissions %}
+    {% if user.is_staff or user.is_superuser %}
+    <link rel="stylesheet" href="{% static 'dashboard/css/ptr_spotlight.css' %}?v=ptr-admin-20261207">
+    {% endif %}
+    {% endif %}
     <script src="{% static 'dashboard/js/character_bindings.js' %}?v=oss-images2" defer></script>
     {% if user.is_superuser %}
     <script src="{% static 'dashboard/js/bilibili_binding_admin.js' %}?v=20260929_workspace" defer></script>
@@ -782,7 +787,7 @@
                         </a>
                     </li>
                     {% if user.is_staff or user.is_superuser %}
-                    <li class="nav-item has-submenu open" data-section="ptr-spotlight" data-controller-url="{% static 'dashboard/js/ptr_spotlight_management.js' %}?v=20261206_ptr_recovery">
+                    <li class="nav-item has-submenu open" data-section="ptr-spotlight" data-controller-url="{% static 'dashboard/js/ptr_spotlight_management.js' %}?v=ptr-admin-20261207">
                         <a href="#" aria-expanded="true" aria-controls="ptr-spotlight-submenu" class="flex items-center px-4 py-3 text-gray-700 rounded-lg hover:bg-blue-50">
                             <i class="fas fa-newspaper mr-3" aria-hidden="true"></i>12.2 测试服
                             <i class="fas fa-chevron-down ml-auto text-xs" aria-hidden="true"></i>

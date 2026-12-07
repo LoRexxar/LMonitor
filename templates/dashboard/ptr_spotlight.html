@@ -1,67 +1,161 @@
-{% load tz %}
-{% with primary="inline-flex items-center justify-center rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700" secondary="inline-flex items-center justify-center rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50" card="min-w-0 rounded-xl border border-gray-200 bg-white p-4 shadow-sm sm:p-5" %}
-{% for message in messages %}<p role="status" class="text-sm text-gray-700">{{ message }}</p>{% endfor %}
+{% load static tz %}
+{% for message in messages %}<p role="status" class="ptr-note">{{ message }}</p>{% endfor %}
 {% if form %}
-<section class="{{ card }}">
-    <h3 class="mb-3 text-lg font-semibold text-gray-800">{{ heading }}</h3>
-    {% if source_id %}<p class="mb-3 text-sm text-gray-600">关联新闻 #{{ source_id }}{% if original %} · {{ original.display_title }}{% endif %}。取消「在专区显示」可隐藏此新闻；删除覆盖将恢复自动规则，不会删除原文。</p>{% endif %}
-    {% if used_reader %}<p class="mb-3 text-sm text-gray-600">原链接不能用于专区，已预填站内阅读地址。</p>{% endif %}
+<section class="ptr-card">
+    <h3 class="ptr-card-title">{{ heading }}</h3>
+    {% if source_id %}
+        <div class="ptr-note">
+            <strong>关联新闻 #{{ source_id }}{% if original %} · {{ original.display_title }}{% endif %}</strong>
+            <p>取消「在专区显示」可隐藏此新闻；删除覆盖将恢复自动规则，不会删除原文。</p>
+        </div>
+    {% endif %}
+    {% if used_reader %}<p class="ptr-note">原链接不能用于专区，已预填站内阅读地址。</p>{% endif %}
     <form method="post" data-ptr-form>
         {% csrf_token %}<input type="hidden" name="revision" value="{{ revision }}">
-        {% if error %}<p role="alert" class="mb-2 text-sm text-red-700">{{ error }}</p>{% endif %}
+        {% if error %}<p role="alert" class="ptr-error">{{ error }}</p>{% endif %}
         {{ form.non_field_errors }}
-        <div class="grid gap-3 sm:grid-cols-2">
-            {% for field in form %}
-            <div class="min-w-0">
-                {% if field.widget_type == 'checkbox' %}<label for="{{ field.id_for_label }}" class="inline-flex min-h-10 items-center gap-2 text-sm text-gray-700">{{ field }} {{ field.label }}</label>
-                {% else %}<label for="{{ field.id_for_label }}" class="mb-1 block text-sm font-medium text-gray-700">{{ field.label }}</label>{{ field }}{% endif %}
-                {% if field.help_text %}<p id="{{ field.auto_id }}_helptext" class="mt-1 text-xs text-gray-500">{{ field.help_text }}</p>{% endif %}
-                {% if field.errors %}<div class="text-sm text-red-700">{{ field.errors }}</div>{% endif %}
+        {% if area == 'news' %}
+            <input type="hidden" name="icon" value="{{ form.icon.value|default:'link' }}">
+            {{ form.icon.errors }}
+        {% endif %}
+        {% for label, layout, fields in form_groups %}
+        <fieldset class="ptr-fieldset">
+            <legend>{{ label }}</legend>
+            <div class="ptr-fields ptr-fields--{{ layout }}">
+                {% for field in fields %}
+                <div class="ptr-field ptr-field--{{ field.name }}{% if field.widget_type == 'checkbox' %} ptr-switch{% endif %}">
+                    {% if field.widget_type == 'checkbox' %}
+                        <label for="{{ field.id_for_label }}">{{ field }} <span>{{ field.label }}</span></label>
+                    {% else %}
+                        <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+                        {{ field }}
+                    {% endif %}
+                    {% if field.name == 'countdown_target' %}
+                        <button type="button" data-ptr-clear-countdown class="ptr-button">清空时间</button>
+                    {% endif %}
+                    {{ field.errors }}
+                    {% if field.help_text %}<p id="{{ field.auto_id }}_helptext" class="ptr-help">{{ field.help_text }}</p>{% endif %}
+                </div>
+                {% endfor %}
             </div>
-            {% endfor %}
-        </div>
-        <div class="mt-4 flex flex-wrap items-center gap-2">
-            <button type="submit" name="action" value="save" class="{{ primary }}">保存</button>
-            <a href="{{ shell_url }}" data-ptr-target="" class="{{ secondary }}">取消</a>
-            {% if can_delete %}<button type="submit" name="action" value="delete" formnovalidate class="ml-auto rounded-lg border border-red-200 px-3 py-2 text-sm text-red-700 hover:bg-red-50" data-ptr-confirm="{% if source_id %}删除这条覆盖并恢复自动规则？原文不会被删除。{% else %}确定删除此条目？删除后不能撤销。{% endif %}">删除{% if source_id %}覆盖{% endif %}</button>{% endif %}
+        </fieldset>
+        {% endfor %}
+        <div class="ptr-form-actions">
+            <button type="submit" name="action" value="save" class="ptr-button ptr-primary">保存</button>
+            <a href="{{ shell_url }}" data-ptr-target="" class="ptr-button">取消</a>
+            {% if can_delete %}
+                <button type="submit" name="action" value="delete" formnovalidate class="ptr-button ptr-danger" data-ptr-confirm="{% if source_id %}删除这条覆盖并恢复自动规则？原文不会被删除。{% else %}确定删除此条目？删除后不能撤销。{% endif %}">删除{% if source_id %}覆盖{% endif %}</button>
+            {% endif %}
         </div>
     </form>
 </section>
 {% elif area == 'settings' %}
-<section class="{{ card }}">
-    {% if config %}<h3 class="break-words text-lg font-semibold text-gray-800">{{ config.title }}</h3>
-    <dl class="my-3 grid gap-3 text-sm sm:grid-cols-2"><div><dt class="text-gray-500">首页展示</dt><dd>{{ config.enabled|yesno:'已显示,已隐藏' }}</dd></div><div><dt class="text-gray-500">自动新闻补位</dt><dd>{{ config.auto_news|yesno:'已开启,已关闭' }}</dd></div><div><dt class="text-gray-500">新闻栏标题</dt><dd class="break-words">{{ config.news_heading }}</dd></div><div><dt class="text-gray-500">工具栏标题</dt><dd class="break-words">{{ config.tools_heading }}</dd></div></dl>
-            {% if config.countdown_target %}
-            <p>倒计时：{{ config.countdown_label|default:'测试服倒计时' }} · {{ config.countdown_target|timezone:'Asia/Shanghai'|date:'Y-m-d H:i' }}（北京时间）</p>
-            {% else %}
-            <p>倒计时：未设置（首页隐藏）</p>
+<section class="ptr-card">
+    <div class="ptr-card-header">
+        <div>
+            <h3 class="ptr-card-title">{% if config %}{{ config.title }}{% else %}板块设置{% endif %}</h3>
+            {% if config %}
+                <div class="ptr-tags">
+                    <span class="ptr-badge{% if config.enabled %} is-on{% endif %}">首页{{ config.enabled|yesno:'已显示,已隐藏' }}</span>
+                    <span class="ptr-badge{% if config.auto_news %} is-on{% endif %}">自动补位{{ config.auto_news|yesno:'已开启,已关闭' }}</span>
+                </div>
             {% endif %}
-    {% else %}<p class="mb-3 text-sm text-gray-600">专区尚未配置，首页不会显示。已有条目保留。</p>{% endif %}
-    <a href="{{ shell_url }}&amp;ptr_target=settings:1" data-ptr-target="settings:1" class="{{ primary }}">{% if config %}编辑专区设置{% else %}创建专区设置{% endif %}</a>
+        </div>
+        <a href="{{ shell_url }}&amp;ptr_target=settings:1" data-ptr-target="settings:1" class="ptr-button ptr-primary">{% if config %}编辑专区设置{% else %}创建专区设置{% endif %}</a>
+    </div>
+    {% if config %}
+        <dl class="ptr-config">
+            <div><dt>新闻栏标题</dt><dd>{{ config.news_heading }}</dd></div>
+            <div><dt>工具栏标题</dt><dd>{{ config.tools_heading }}</dd></div>
+            <div class="ptr-config-clock">
+                <dt>倒计时</dt>
+                <dd>{% if config.countdown_target %}倒计时：{{ config.countdown_label|default:'测试服倒计时' }} · {{ config.countdown_target|timezone:'Asia/Shanghai'|date:'Y-m-d H:i' }}（北京时间）{% else %}倒计时：未设置（首页隐藏）{% endif %}</dd>
+                {% if config.countdown_target %}<dd class="ptr-help">到期文案：{{ config.countdown_done_text|default:'已开启' }}</dd>{% endif %}
+            </div>
+        </dl>
+    {% else %}
+        <p class="ptr-muted">专区尚未配置，首页不会显示。已有条目保留。</p>
+    {% endif %}
+</section>
+<section class="ptr-card">
+    <h3 class="ptr-card-title">当前板块配置</h3>
+    <div class="ptr-overview">
+        <section>
+            <h4>手动新闻与覆盖</h4>
+            <p class="ptr-muted">共 <strong>{{ news_total }}</strong> 条 · <strong>{{ news_enabled }}</strong> 条启用 · <strong>{{ news_hidden }}</strong> 条隐藏</p>
+            <a class="ptr-button" href="{% url 'dashboard' %}?section=ptr-spotlight-news" data-ptr-section="ptr-spotlight-news">管理新闻</a>
+        </section>
+        <section>
+            <h4>工具入口</h4>
+            <p class="ptr-muted"><strong>{{ visible_tools|length }}</strong> 项启用 · 共 <strong>{{ tools_total }}</strong> 项</p>
+            {% if visible_tools %}
+                <ul class="ptr-tool-summary">
+                    {% for item in visible_tools %}
+                    <li><svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-{% if item.icon == 'link' %}external{% else %}{{ item.icon }}{% endif %}"></use></svg>{{ item.title }}</li>
+                    {% endfor %}
+                </ul>
+            {% endif %}
+            <a class="ptr-button" href="{% url 'dashboard' %}?section=ptr-spotlight-tools" data-ptr-section="ptr-spotlight-tools">管理工具</a>
+        </section>
+    </div>
 </section>
 {% else %}
-<section class="{{ card }}">
-    <header class="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <h3 class="text-lg font-semibold text-gray-800">{% if area == 'tools' %}工具入口{% else %}手动新闻与覆盖{% endif %}</h3>
-        <a href="{{ shell_url }}&amp;ptr_target=new:{{ kind }}" data-ptr-target="new:{{ kind }}" class="{{ primary }}">{% if area == 'tools' %}添加工具{% else %}添加手动新闻{% endif %}</a>
+<section class="ptr-card">
+    <header class="ptr-card-header">
+        <div>
+            <h3 class="ptr-card-title">{% if area == 'tools' %}工具入口{% else %}手动新闻与覆盖{% endif %}</h3>
+            <p class="ptr-muted">{{ enabled_count }} {% if area == 'tools' %}项启用 · 共 {{ items|length }} 项{% else %}条启用 · 共 {{ items|length }} 条{% endif %}</p>
+        </div>
+        <a href="{{ shell_url }}&amp;ptr_target=new:{{ kind }}" data-ptr-target="new:{{ kind }}" class="ptr-button ptr-primary">{% if area == 'tools' %}添加工具{% else %}添加手动新闻{% endif %}</a>
     </header>
-    <ul class="divide-y divide-gray-200">
-        {% for item in items %}<li class="flex items-center justify-between gap-3 py-2" data-ptr-item="{{ item.pk }}">
-            <div class="min-w-0"><strong class="block break-words text-sm text-gray-800">{{ item.title }}</strong><small class="text-gray-600">排序 {{ item.position }} · {{ item.enabled|yesno:'显示,隐藏' }}{% if item.source_article_id %} · 覆盖 #{{ item.source_article_id }}{% elif area == 'news' %} · 手动{% endif %}</small></div>
-            <a href="{{ shell_url }}&amp;ptr_target=edit:{{ item.pk }}" data-ptr-target="edit:{{ item.pk }}" class="{{ secondary }} shrink-0" aria-label="编辑：{{ item.title }}">编辑</a>
-        </li>{% empty %}<li class="py-3 text-sm text-gray-500">{% if area == 'tools' %}暂无工具。{% else %}尚未添加手动新闻或覆盖。{% endif %}</li>{% endfor %}
+    <ul class="ptr-rows">
+        {% for item in items %}
+        <li class="ptr-row" data-ptr-item="{{ item.pk }}">
+            {% if area == 'tools' %}
+                <span class="ptr-tool-icon" title="{{ item.get_icon_display }}"><svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-{% if item.icon == 'link' %}external{% else %}{{ item.icon }}{% endif %}"></use></svg></span>
+            {% endif %}
+            <div class="ptr-row-body">
+                <h4>{{ item.title }}</h4>
+                {% if item.description %}<p class="ptr-description">{{ item.description }}</p>{% endif %}
+                <code class="ptr-url" title="{{ item.url }}">{{ item.url }}</code>
+                <div class="ptr-tags">
+                    <span class="ptr-badge">{% if area == 'tools' %}排序 {% else %}#{% endif %}{{ item.position }}</span>
+                    {% if item.source_article_id %}<span class="ptr-badge">覆盖 #{{ item.source_article_id }}</span>{% elif area == 'news' %}<span class="ptr-badge">手动</span>{% endif %}
+                    <span class="ptr-badge{% if item.enabled %} is-on{% endif %}">{{ item.enabled|yesno:'显示,隐藏' }}</span>
+                </div>
+            </div>
+            <a href="{{ shell_url }}&amp;ptr_target=edit:{{ item.pk }}" data-ptr-target="edit:{{ item.pk }}" class="ptr-button ptr-edit" aria-label="编辑：{{ item.title }}">编辑</a>
+        </li>
+        {% empty %}<li class="ptr-empty">{% if area == 'tools' %}暂无工具。{% else %}尚未添加手动新闻或覆盖。{% endif %}</li>{% endfor %}
     </ul>
 </section>
-{% if area == 'news' %}<section class="{{ card }}">
-    <h3 class="text-lg font-semibold text-gray-800">当前自动新闻</h3>
-    <p class="my-2 text-sm text-gray-600">覆盖仅改变专区标题、链接或显示状态，不修改原文。</p>
-    <ul class="divide-y divide-gray-200">
-        {% for row, override in sources %}<li class="flex items-center justify-between gap-3 py-2" data-ptr-source="{{ row.id }}">
-            <div class="min-w-0"><strong class="block break-words text-sm text-gray-800">{{ row.display_title }}</strong><small class="text-gray-600">{{ row.publish_time }}</small></div>
-            {% if override %}<a href="{{ shell_url }}&amp;ptr_target=edit:{{ override.pk }}" data-ptr-target="edit:{{ override.pk }}" class="{{ secondary }} shrink-0">编辑已有覆盖</a>
-            {% else %}<a href="{{ shell_url }}&amp;ptr_target=source:{{ row.id }}" data-ptr-target="source:{{ row.id }}" class="{{ secondary }} shrink-0">设置覆盖</a>{% endif %}
-        </li>{% empty %}<li class="py-3 text-sm text-gray-500">当前没有可选择的自动新闻。</li>{% endfor %}
+{% if area == 'news' %}
+<section class="ptr-card">
+    <header class="ptr-card-header">
+        <div>
+            <h3 class="ptr-card-title">当前自动新闻候选</h3>
+            <p class="ptr-muted">覆盖仅改变专区标题、链接或显示状态，不修改原文。自动展示取决于补位开关及空余名额。</p>
+        </div>
+        <span class="ptr-badge">{{ sources|length }} 条候选</span>
+    </header>
+    <ul class="ptr-rows">
+        {% for row, override in sources %}
+        <li class="ptr-row" data-ptr-source="{{ row.id }}">
+            <div class="ptr-row-body">
+                <h4>{{ row.display_title }}</h4>
+                <p class="ptr-muted">{% if row.source_label %}{{ row.source_label }} · {% elif row.source %}{{ row.source }} · {% endif %}{{ row.publish_time }}</p>
+                <div class="ptr-tags">
+                    <span class="ptr-badge{% if not override or override.enabled %} is-on{% endif %}">{% if override %}已设覆盖（{{ override.enabled|yesno:'显示,隐藏' }}）{% else %}自动展示{% endif %}</span>
+                </div>
+            </div>
+            {% if override %}
+                <a href="{{ shell_url }}&amp;ptr_target=edit:{{ override.pk }}" data-ptr-target="edit:{{ override.pk }}" class="ptr-button ptr-edit">编辑已有覆盖</a>
+            {% else %}
+                <a href="{{ shell_url }}&amp;ptr_target=source:{{ row.id }}" data-ptr-target="source:{{ row.id }}" class="ptr-button ptr-edit">设置覆盖</a>
+            {% endif %}
+        </li>
+        {% empty %}<li class="ptr-empty">当前没有可选择的自动新闻。</li>{% endfor %}
     </ul>
-</section>{% endif %}
+</section>
 {% endif %}
-{% endwith %}
+{% endif %}

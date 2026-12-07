@@ -5,10 +5,30 @@
     function mount(root) {
         const content = root.querySelector('[data-ptr-content]');
         const status = root.querySelector('[data-ptr-status]');
-        const retry = root.querySelector('[data-ptr-retry]');
-        const list = root.querySelector('[data-ptr-list]');
+        const recovery = root.querySelector('[data-ptr-recovery]');
+        const skeleton = root.querySelector('[data-ptr-skeleton]');
         // A legacy document POST may already contain this exact bound form/error.
-        let target = content.dataset.ptrInitialTarget, version = 0, writing = false;
+        let target = content.dataset.ptrInitialTarget;
+        let renderedTarget = target, version = 0, reading = false, writing = false, activated = false;
+
+        function report(message = '', tone = 'info') {
+            status.dataset.ptrTone = tone;
+            recovery.hidden = tone !== 'error';
+            status.textContent = message;
+        }
+
+        function setLoading(active) {
+            reading = active;
+            if (active) {
+                content.dataset.ptrLoading = 'true';
+                content.setAttribute('aria-busy', 'true');
+            } else {
+                delete content.dataset.ptrLoading;
+                content.removeAttribute('aria-busy');
+            }
+            skeleton.hidden = !active || !!content.firstElementChild;
+            content.inert = active || renderedTarget !== target;
+        }
 
         function syncTarget(value) {
             const url = new URL(location.href);
@@ -37,12 +57,11 @@
             return `请求失败（${response.status}），请检查当前内容。`;
         }
 
-        async function read(value, notice = '') {
+        async function read(value, {notice = '', silent = false} = {}) {
             target = value;
             const stamp = ++version;
-            content.replaceChildren();
-            status.textContent = '正在加载…';
-            retry.hidden = list.hidden = true;
+            setLoading(true);
+            report(silent ? '' : notice || '正在加载…', notice ? 'success' : 'info');
             try {
                 const response = await fetch(endpoint(value), {cache: 'no-store'});
                 if (!response.ok || response.headers.get('X-Ptr-Panel') !== root.dataset.ptrArea) {
@@ -51,23 +70,41 @@
                 const html = await response.text();
                 if (stamp !== version) return;
                 content.innerHTML = html;
-                status.textContent = notice;
-                if (value && root.classList.contains('active')) content.querySelector('input:not([type=hidden])')?.focus();
+                renderedTarget = value;
+                report(notice, notice ? 'success' : 'info');
             } catch (e) {
                 if (stamp !== version) return;
-                status.textContent = [notice, e.message || '加载失败。'].filter(Boolean).join(' ');
-                retry.hidden = false;
-                list.hidden = !value;
+                report([notice, e.message || '加载失败。'].filter(Boolean).join(' '), 'error');
+            } finally {
+                if (stamp === version) setLoading(false);
+            }
+            if (stamp === version && renderedTarget === value && value && root.classList.contains('active')) {
+                content.querySelector('input:not([type=hidden])')?.focus({preventScroll: true});
             }
         }
 
         root.addEventListener('click', event => {
             if (event.target.closest('[data-ptr-retry]')) {
-                read(target);
+                if (!writing && !reading) read(target);
+                return;
+            }
+            const clear = event.target.closest('[data-ptr-clear-countdown]');
+            if (clear) {
+                const field = clear.form.elements.countdown_target;
+                field.value = '';
+                field.focus();
+                field.dispatchEvent(new Event('input', {bubbles: true}));
+                return;
+            }
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            const section = event.target.closest('[data-ptr-section]');
+            if (section && typeof window.showDashboardSection === 'function') {
+                event.preventDefault();
+                window.showDashboardSection(section.dataset.ptrSection);
                 return;
             }
             const link = event.target.closest('[data-ptr-target]');
-            if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            if (!link) return;
             event.preventDefault();
             if (writing) return;
             syncTarget(link.dataset.ptrTarget);
@@ -78,7 +115,7 @@
             const form = event.target;
             if (!form.matches('[data-ptr-form]')) return;
             event.preventDefault();
-            if (writing) return;
+            if (writing || reading || renderedTarget !== target) return;
             const button = event.submitter;
             if (button?.dataset.ptrConfirm && !window.confirm(button.dataset.ptrConfirm)) return;
             const body = new FormData(form);
@@ -87,14 +124,16 @@
             buttons.forEach(b => { b.disabled = true; });
             const stamp = version;
             writing = true;
-            status.textContent = '正在提交…';
+            setLoading(true);
+            report('正在提交…');
             try {
                 const response = await fetch(endpoint(target), {method: 'POST', body});
                 if (response.status === 400 && response.headers.get('X-Ptr-Panel') === root.dataset.ptrArea) {
                     const html = await response.text();
                     if (stamp === version) {
                         content.innerHTML = html; // Bound ModelForm, including submitted values and field errors.
-                        status.textContent = '';
+                        report();
+                        setLoading(false);
                         if (root.classList.contains('active')) content.querySelector('[aria-invalid=true]')?.focus();
                     }
                     return;
@@ -103,10 +142,11 @@
                 const result = await response.json();
                 if (stamp !== version) return;
                 syncTarget('');
-                await read('', result.message);
+                await read('', {notice: result.message});
             } catch (e) {
-                if (stamp === version) status.textContent = e.message || '未收到保存结果，请返回列表核对后再试。';
+                if (stamp === version) report(e.message || '未收到保存结果，请返回列表核对后再试。', 'error');
             } finally {
+                if (stamp === version) setLoading(false);
                 writing = false;
                 buttons.forEach(b => { b.disabled = false; });
             }
@@ -121,6 +161,8 @@
             const value = url.searchParams.get('ptr_target') ?? (history.state?.ptrPanel === root.id ? '' : target || '');
             syncTarget(value);
             if (value !== target) read(value);
+            else if (activated && !value && !writing && !reading) read(value, {silent: true});
+            activated = true;
         };
     }
 

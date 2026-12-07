@@ -27,6 +27,21 @@ logger = logging.getLogger(__name__)
 TEMPLATE = 'dashboard/ptr_spotlight.html'
 AREAS = {'settings', 'news', 'tools'}
 KIND_AREA = {'tool': 'tools', 'news': 'news'}
+FORM_GROUPS = {
+    'settings': (
+        ('板块标题与栏目名称', 'headings', ('title', 'news_heading', 'tools_heading')),
+        ('首页展示与补位开关', 'visibility', ('enabled', 'auto_news')),
+        ('倒计时设置', 'countdown', ('countdown_label', 'countdown_target', 'countdown_done_text')),
+    ),
+    'news': (
+        ('新闻内容', 'news', ('title', 'url', 'position', 'description')),
+        ('展示状态', 'visibility', ('enabled',)),
+    ),
+    'tools': (
+        ('入口内容', 'tools', ('title', 'description', 'url', 'icon', 'position')),
+        ('展示状态', 'visibility', ('enabled',)),
+    ),
+}
 
 
 class BeijingDateTimeField(forms.DateTimeField):
@@ -58,6 +73,8 @@ class SettingsForm(forms.ModelForm):
                   'enabled': '在首页显示专区', 'auto_news': '用自动新闻补足六条',
                   'countdown_label': '倒计时标题', 'countdown_done_text': '到期后显示文案'}
         help_texts = {
+            'enabled': '将本专区展示给首页访问者。',
+            'auto_news': '手动新闻不足六条时，从当前自动新闻补足。',
             'countdown_label': '例如「距 12.2 预计上线」或「距团本测试开启」。留空显示「测试服倒计时」。',
             'countdown_done_text': '倒计时归零后显示的文案。留空显示「已开启」。',
         }
@@ -110,6 +127,10 @@ def _shell_url(area, target=None):
     return reverse('dashboard') + '?' + urlencode(params)
 
 
+def _source_row(pk):
+    return next((row for row in automatic_rows() if row['id'] == pk), None)
+
+
 def _form_context(request, area, *, locked=False):
     """Resolve the target from the URL, never from editable fields."""
     key, value = _selector(request.GET)
@@ -134,9 +155,11 @@ def _form_context(request, area, *, locked=False):
     elif item is not None:  # Existing manual item or source override.
         instance = item
         heading = '编辑' + ('自动新闻覆盖' if instance.source_article_id else instance.get_kind_display())
+        if instance.source_article_id and not locked:
+            original = _source_row(instance.source_article_id)
     else:  # Newly selected automatic source.
         pk = int(value)
-        original = next((row for row in automatic_rows() if row['id'] == pk), None)
+        original = _source_row(pk)
         if original is None or items.filter(source_article_id=pk).exists():
             raise EditConflict('自动新闻列表或覆盖记录已变化。')
         url = original['href']
@@ -151,17 +174,15 @@ def _form_context(request, area, *, locked=False):
         heading = '覆盖自动新闻'
 
     form = form_class(request.POST if locked else None, instance=instance, auto_id=f'ptr-{target_area}-%s')
-    for field in form.fields.values():
-        field.widget.attrs['class'] = ('h-5 w-5 rounded border-gray-300 text-blue-600'
-                                       if isinstance(field.widget, forms.CheckboxInput) else
-                                       'min-h-10 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm')
     # No version column: compare the displayed fields and target under the row lock.
     initial = dict(form.initial)
     if isinstance(instance, PtrSpotlightSettings) and instance.countdown_target is not None:
         initial['countdown_target'] = instance.countdown_target.isoformat()
     state = [key, value, instance._state.adding, initial]
     revision = hashlib.sha256(json.dumps(state, cls=DjangoJSONEncoder, sort_keys=True).encode()).hexdigest()
-    return {'form': form, 'heading': heading, 'revision': revision, 'original': original,
+    groups = [(label, layout, [form[name] for name in fields])
+              for label, layout, fields in FORM_GROUPS[target_area]]
+    return {'form': form, 'form_groups': groups, 'heading': heading, 'revision': revision, 'original': original,
             'source_id': getattr(instance, 'source_article_id', None), 'used_reader': used_reader,
             'can_delete': key == 'edit', 'area': target_area, 'shell_url': _shell_url(target_area)}
 
@@ -177,6 +198,8 @@ def _fragment(request, context, status=200):
 
 
 def _post_error(request, area, context, message, status, *, invalid_form=False):
+    if invalid_form and context['source_id'] and context['original'] is None:
+        context['original'] = _source_row(context['source_id'])
     if area is not None:  # Canonical panel protocol.
         if invalid_form:
             return _fragment(request, {**context, 'error': message}, status=status)
@@ -232,10 +255,17 @@ class PtrSpotlightEditor(DashboardPermissionRequiredMixin, View):
                 return _error(str(exc), 409)
         elif area == 'settings':
             context['config'] = PtrSpotlightSettings.objects.filter(pk=1).first()
+            items = list(PtrSpotlightItem.objects.order_by('position', 'pk'))
+            news = [item for item in items if item.kind == 'news']
+            tools = [item for item in items if item.kind == 'tool']
+            visible_tools = [item for item in tools if item.enabled]
+            news_enabled = sum(item.enabled for item in news)
+            context.update(news_total=len(news), news_enabled=news_enabled, news_hidden=len(news) - news_enabled,
+                           tools_total=len(tools), visible_tools=visible_tools)
         else:
             kind = 'tool' if area == 'tools' else 'news'
             items = list(PtrSpotlightItem.objects.filter(kind=kind).order_by('position', 'pk'))
-            context.update(items=items, kind=kind)
+            context.update(items=items, kind=kind, enabled_count=sum(item.enabled for item in items))
             if area == 'news':
                 overrides = {item.source_article_id: item for item in items if item.source_article_id}
                 context['sources'] = [(row, overrides.get(row['id'])) for row in automatic_rows()]

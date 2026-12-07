@@ -122,12 +122,22 @@ class SpotlightEditorTests(TestCase):
 
     @patch('botend.dashboard.ptr_spotlight.automatic_rows', return_value=[])
     def test_only_news_list_reads_snapshot(self, rows):
-        tool = PtrSpotlightItem.objects.create(kind='tool', title='隔离工具', url='/example/')
+        PtrSpotlightItem.objects.all().delete()
+        tool = PtrSpotlightItem.objects.create(kind='tool', title='隔离工具', url='/example/',
+                                               description='查看测试进度', icon='chart')
         manual = PtrSpotlightItem.objects.create(kind='news', title='隔离新闻', url='/news/')
+        PtrSpotlightItem.objects.create(kind='news', title='隐藏新闻', url='/hidden/', enabled=False)
+        PtrSpotlightItem.objects.create(kind='tool', title='隐藏工具', url='/hidden/', enabled=False)
         self.client.get('/dashboard/')
-        self.client.get(PATH + 'settings/')
+        overview = self.client.get(PATH + 'settings/')
+        self.assertContains(overview, '共 <strong>2</strong> 条 · <strong>1</strong> 条启用 · <strong>1</strong> 条隐藏')
+        self.assertContains(overview, '1</strong> 项启用 · 共 <strong>2</strong> 项')
+        self.assertContains(overview, tool.title)
+        self.assertNotContains(overview, '隐藏工具')
         tools = self.client.get(PATH + 'tools/')
         self.assertContains(tools, tool.title)
+        self.assertContains(tools, '查看测试进度')
+        self.assertContains(tools, 'icons.svg#icon-chart')
         self.assertNotContains(tools, manual.title)
         form = self.form(PATH + f'tools/?edit={tool.pk}')
         for bad in ('tools/?source=1', 'tools/?new=tool&new=news', f'news/?edit={tool.pk}'):
@@ -255,8 +265,10 @@ class SpotlightEditorTests(TestCase):
         self.save(query, form)
         override = PtrSpotlightItem.objects.get(source_article_id=source.pk)
         self.assertEqual((override.kind, override.title, override.url, override.enabled), ('news','编辑标题','/edited/',False))
+        self.assertContains(self.client.get(PATH + 'news/'), '已设覆盖（隐藏）')
         self.assertEqual(self.client.post(query, form).status_code, 409)
         edit = PATH + f'news/?edit={override.pk}'
+        self.assertContains(self.client.get(edit), '档案原题')
         self.assertContains(self.client.get(edit), '恢复自动')
         self.save(edit, dict(self.form(edit), action='delete'))
         self.assertEqual(self.form(query)['title'], source.title_cn)

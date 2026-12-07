@@ -2,6 +2,7 @@
 python manage.py test botend.tests.dashboard_ptr_workspace_browser --settings=LMonitor.settings_test_sqlite
 """
 import re
+from datetime import datetime, timezone
 from secrets import token_urlsafe
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
@@ -43,7 +44,11 @@ class PtrWorkspaceBrowserTests(StaticLiveServerTestCase):
         DashboardUserGroup.objects.create(name='PTR fixture', permission_codes=['portal.navigation']).users.add(user)
         # LiveServerTestCase flushes migration seeds between cases. Keep the
         # public panel available even when this case is run last or on its own.
-        PtrSpotlightSettings.objects.update_or_create(pk=1, defaults={'enabled': True, 'auto_news': False})
+        PtrSpotlightSettings.objects.update_or_create(pk=1, defaults={
+            'title': '12.2 测试服', 'news_heading': '测试服新闻', 'tools_heading': '测试服工具',
+            'enabled': True, 'auto_news': False,
+            'countdown_target': datetime(2027, 1, 20, 23, tzinfo=timezone.utc),
+        })
         pw = self.enterContext(sync_playwright())
         self.browser = pw.chromium.launch()
         self.addCleanup(self.browser.close)
@@ -120,6 +125,75 @@ class PtrWorkspaceBrowserTests(StaticLiveServerTestCase):
         self.assert_active(page, 'news')
         expect(toggle).to_have_attribute('aria-expanded', 'false')
         expect(page.locator('#sidebar-overlay')).to_be_hidden()
+
+    def test_workspace_tabs_refresh_overview_and_save_settings_and_news(self):
+        page = self.new_page(mobile=True)
+        self.login(page)
+        page.goto(self.live_server_url + path('settings'))
+        page.evaluate('window.__ptrDocument = "original"')
+        settings, news, tools = (self.panel(page, name) for name in SECTIONS)
+        expect(settings.get_by_role('link', name='预览首页')).to_have_attribute('href', '/')
+        expect(settings.locator('.ptr-tabs a[aria-current=page]')).to_have_text('专区设置')
+        expect(settings.locator('.ptr-overview')).to_have_css('display', 'grid')
+        settings.get_by_role('link', name='编辑专区设置').tap()
+        form = settings.locator('[data-ptr-form]')
+        clock = form.get_by_label('倒计时目标时间（北京时间）')
+        expect(clock).to_have_value('2027-01-21T07:00')
+        expect(form.locator('.ptr-fields--countdown')).to_have_css('display', 'grid')
+        expect(form.get_by_role('button', name='清空时间')).to_have_css('min-height', '40px')
+        form.get_by_role('button', name='清空时间').tap()
+        expect(clock).to_have_value('')
+        form.get_by_role('button', name='保存').tap()
+        expect(settings.get_by_text('倒计时：未设置（首页隐藏）')).to_be_visible()
+        expect(settings.locator('[data-ptr-status]')).to_have_attribute('data-ptr-tone', 'success')
+        settings.get_by_role('link', name='管理新闻').tap()
+        self.assert_active(page, 'news')
+        expect(news.locator('.ptr-tabs a[aria-current=page]')).to_have_text('新闻管理')
+        news.get_by_role('link', name='添加手动新闻').tap()
+        form = news.locator('[data-ptr-form]')
+        expect(form.locator('[name=icon]')).to_have_attribute('type', 'hidden')
+        title = '测试服手动公告'
+        form.get_by_label('标题').fill(title)
+        form.get_by_label('说明').fill('用于确认异步保存后的列表')
+        form.get_by_label('链接地址').fill('/portal/news/?ptr=' + 'field' * 35)
+        form.get_by_role('button', name='保存').tap()
+        expect(news.locator('[data-ptr-item]').get_by_role('heading', name=title)).to_be_visible()
+        expect(news.locator('.ptr-badge').get_by_text('显示', exact=True)).to_be_visible()
+        self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+
+        news.locator('.ptr-tabs').get_by_role('link', name='工具管理').tap()
+        self.assert_active(page, 'tools')
+        expect(tools.locator('.ptr-tabs a[aria-current=page]')).to_have_text('工具管理')
+        tools.locator('.ptr-tabs').get_by_role('link', name='专区设置').tap()
+        self.assert_active(page, 'settings')
+        expect(settings.locator('.ptr-overview')).to_contain_text('1 条启用')
+        expect(settings.locator('[data-ptr-status]')).to_be_hidden()
+        self.assertEqual(page.evaluate('window.__ptrDocument'), 'original')
+
+    def test_failed_load_keeps_list_visible_and_can_retry(self):
+        page = self.new_page()
+        self.login(page)
+        page.goto(self.live_server_url + path('settings'))
+        settings = self.panel(page, 'settings')
+        edit = settings.get_by_role('link', name='编辑专区设置')
+        expect(edit).to_be_visible()
+        retained = settings.locator('.ptr-config')
+        pending = []
+        route_pattern = '**/dashboard/ptr-spotlight/settings/?settings=1'
+        page.route(route_pattern, lambda route: pending.append(route))
+        with page.expect_request(route_pattern):
+            edit.click()
+        expect(settings.locator('[data-ptr-content]')).to_have_attribute('data-ptr-loading', 'true')
+        expect(retained).to_be_visible()
+        expect(settings.locator('[data-ptr-skeleton]')).to_be_hidden()
+        pending[0].fulfill(status=503, json={'message': '暂时无法载入'})
+        expect(settings.locator('[data-ptr-status]')).to_have_attribute('data-ptr-tone', 'error')
+        expect(retained).to_be_visible()
+        expect(settings.get_by_role('link', name='返回列表')).to_be_visible()
+        page.unroute(route_pattern)
+        settings.get_by_role('button', name='重新加载').click()
+        expect(settings.locator('[data-ptr-form]')).to_be_visible()
+        expect(settings.locator('[data-ptr-status]')).to_be_hidden()
 
     def tool_form(self, page):
         # Some layouts edit inline, others in a document-level dialog.
