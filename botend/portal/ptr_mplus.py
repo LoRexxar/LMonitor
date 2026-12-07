@@ -12,7 +12,8 @@ from django.views import View
 from django.views.decorators.cache import never_cache
 
 from botend.common.api import BaseJsonAPIView
-from botend.constants.wow import CLASS_CN, CLASS_SPEC_MAP, canonical_class_spec
+from botend.constants.wow import CLASS_CN, CLASS_COLOR, CLASS_SPEC_MAP, SPEC_ICON, canonical_class_spec
+from botend.services.content_image_display import display_image_url
 from botend.services.ptr_mplus_dps_rankings import _scope_definitions, load_ptr_dps_rankings, ptr_spec_identity
 from botend.services.ptr_mplus_selection import get_ptr_mplus_config
 
@@ -61,9 +62,14 @@ class PtrMplusSpecsView(View):
                 spec = ptr_spec_identity(class_name, spec_name)
                 spec.update(role_label=ROLE_LABELS[spec['role']], sample_size=row.get('sample_size', 0),
                             sample_cap=row.get('sample_cap', config.sample_cap_per_spec),
-                            avg_keystone_level=row.get('avg_keystone_level'))
+                            avg_keystone_level=row.get('avg_keystone_level'),
+                            name=spec['spec_name_cn'], icon=display_image_url(SPEC_ICON[class_name, spec_name]))
                 specs.append(spec)
-            classes.append({'name': CLASS_CN[class_name], 'class_name': class_name, 'specs': specs})
+            classes.append({
+                'key': class_name, 'name': CLASS_CN[class_name], 'color': CLASS_COLOR[class_name],
+                'icon': display_image_url(f'https://render.worldofwarcraft.com/us/icons/56/classicon_{class_name.lower()}.jpg'),
+                'specs': specs,
+            })
         return render(request, 'portal/ptr_specs.html', {
             'classes': classes, 'covered': index.get('covered_specs', 0), 'total_fights': index.get('total_fights', 0),
             'total_specs': sum(map(len, CLASS_SPEC_MAP.values())), 'generated': snapshot_timestamp(index.get('generated_at')),
@@ -92,15 +98,10 @@ class PtrMplusSpecDetailView(View):
 
         spec = ptr_spec_identity(*identity)
         summary = load_ptr_spec_summary(*identity) or {}
-        trinkets = summary.get('trinket_popularity', {})
-        names = {item['itemID']: (item.get('display_name') or item.get('name') or f"#{item['itemID']}")
-                 for item in trinkets.get('singles', [])}
-        pairs = [dict(pair, names=[names.get(item_id, f'#{item_id}') for item_id in pair['item_ids']])
-                 for pair in trinkets.get('pairs', [])]
         simulator_query = urlencode({'class': class_name, 'spec': spec_name, 'version': 'ptr'})
         return render(request, 'portal/ptr_spec_detail.html', {
             'spec': spec, 'role_label': ROLE_LABELS[spec['role']], 'summary': summary,
-            'trinket_pairs': pairs,
+            'season_name': summary.get('season_name') or get_ptr_mplus_config(persist=False).season_name,
             'runs': [_run_for_display(row) for row in summary.get('selected_runs', [])],
             'simulator_url': f"{reverse('portal_talent_simulator')}?{simulator_query}",
         })

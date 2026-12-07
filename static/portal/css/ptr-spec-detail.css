@@ -1,0 +1,608 @@
+.section-head { display: flex; justify-content: flex-start; gap: 16px; align-items: center; margin-bottom: 8px; }
+.section-head h4 { margin: 0; border-bottom: 0; padding-bottom: 0; }
+.talent-tree-meta { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; font-size: 0.78em; color: #64748b; }
+.talent-tree-meta span { padding: 6px 10px; border-radius: 999px; background: var(--talent-muted-surface); border: 1px solid var(--talent-border); color: var(--talent-muted); }
+.talent-node-usage {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    min-width: 24px;
+    height: 14px;
+    line-height: 14px;
+    border-radius: 999px;
+    padding: 0 3px;
+    background: var(--talent-node-badge);
+    color: var(--talent-badge-text);
+    font-size: 8px;
+    font-weight: 700;
+    text-align: center;
+}
+.talent-node-usage.is-rank-distribution {
+    right: 50%;
+    bottom: -10px;
+    width: max-content;
+    height: auto;
+    line-height: 1.25;
+    padding: 2px 4px;
+    transform: translateX(50%);
+    display: inline-flex;
+    gap: 5px;
+    white-space: nowrap;
+}
+.talent-node-tooltip-ranks {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--talent-border);
+    color: var(--talent-panel-title);
+    font-size: 11px;
+    line-height: 1.5;
+    white-space: normal;
+}
+.talent-node-tooltip-rank-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+    margin-top: 3px;
+    color: var(--talent-secondary);
+}
+.talent-tooltip-top-players {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--talent-border);
+}
+.talent-tooltip-top-players.is-compact {
+    width: 100%;
+    margin-top: 6px;
+    padding-top: 6px;
+}
+.talent-tooltip-top-title {
+    color: var(--talent-panel-title);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .03em;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+}
+.talent-tooltip-player-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    color: var(--talent-text);
+    font-size: 11px;
+    line-height: 1.5;
+}
+.talent-tooltip-player-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.talent-tooltip-player-dps {
+    flex: 0 0 auto;
+    color: var(--talent-hero-text);
+    font-variant-numeric: tabular-nums;
+}
+
+.talent-choice-popup-rate {
+    color: var(--talent-muted);
+    font-size: 12px;
+    font-weight: 600;
+    margin-top: 2px;
+}
+.talent-choice-popup-option.is-active .talent-choice-popup-rate {
+    color: var(--talent-panel-title);
+}
+
+/* ===== Talent Grid (detail page) ===== */
+.talent-usage-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 10px;
+}
+.talent-usage-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    background: #f8fafc;
+    border: 1px solid #e5e7eb;
+    border-radius: 12px;
+    font-size: 0.85em;
+    transition: border-color 0.15s, box-shadow 0.15s;
+}
+.talent-usage-card:hover { border-color: #2563eb; box-shadow: 0 2px 8px rgba(37,99,235,0.08); }
+.talent-usage-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.talent-usage-right { display: flex; flex-direction: column; align-items: flex-end; white-space: nowrap; }
+.talent-card-icon-wrap {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    overflow: hidden;
+    flex-shrink: 0;
+    background: #e2e8f0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.talent-card-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    object-fit: cover;
+}
+.talent-card-icon.placeholder {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: #e5e7eb;
+    color: #6b7280;
+    font-size: 0.5em;
+    text-decoration: none;
+}
+.talent-card-info { flex: 1; min-width: 0; }
+.talent-card-name { display: block; font-weight: 500; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.85em; }
+.talent-card-tree { display: block; font-size: 0.72em; color: #64748b; margin-top: 2px; }
+.talent-card-bar { height: 4px; background: #e5e7eb; border-radius: 2px; margin-top: 4px; overflow: hidden; }
+.talent-card-fill { height: 100%; background: #2563eb; border-radius: 2px; }
+.talent-card-pct { font-weight: 700; color: #1e293b; font-size: 0.85em; white-space: nowrap; }
+.talent-card-count { color: #94a3b8; font-size: 0.75em; white-space: nowrap; }
+
+/* ===== Detail Section ===== */
+.detail-section { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
+.detail-section h2 { margin: 0 0 8px; }
+.stat-cards { display: flex; gap: 12px; flex-wrap: wrap; }
+.stat-card { background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 18px; min-width: 120px; transition: box-shadow 0.15s; }
+.stat-card:hover { box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
+.stat-card.highlight { background: #fef3c7; border-color: #f59e0b; }
+.stat-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 0;
+    margin-top: 12px;
+    border: 1px solid #e5e7eb;
+    border-radius: 10px;
+    overflow: hidden;
+    background: #fff;
+}
+.stat-strip:first-of-type { margin-top: 16px; }
+.stat-strip .stat-card {
+    min-width: 0;
+    border: 0;
+    border-right: 1px solid #e5e7eb;
+    border-radius: 0;
+    background: #fff;
+    padding: 11px 14px;
+    box-shadow: none;
+}
+.stat-strip .stat-card:last-child { border-right: 0; }
+.stat-strip .stat-card:hover { box-shadow: none; background: #f8fafc; }
+.stat-strip .stat-card.highlight { background: linear-gradient(180deg, #fffbeb 0%, #fff 100%); border-color: #e5e7eb; }
+.stat-label { font-size: 0.78em; color: #6b7280; margin-bottom: 3px; white-space: nowrap; }
+.stat-value { font-size: 1.18em; font-weight: 750; color: #1e293b; line-height: 1.15; }
+
+.section-block { margin-top: 18px; }
+.section-block h4 { font-size: 1em; color: #374151; margin: 0 0 10px; border-bottom: 1px solid #e5e7eb; padding-bottom: 6px; }
+
+.secondary-stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.secondary-stat-row { border: 1px solid #e5e7eb; border-radius: 10px; padding: 12px 14px; background: #fff; }
+.secondary-stat-name { font-weight: 700; color: #1e293b; margin-bottom: 8px; }
+.secondary-stat-range { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px; color: #475569; font-size: 0.82em; }
+.secondary-stat-bar { position: relative; height: 8px; background: #f1f5f9; border-radius: 999px; overflow: hidden; }
+.secondary-stat-fill { position: absolute; top: 0; bottom: 0; background: #93c5fd; border-radius: 999px; }
+.secondary-stat-marker { position: absolute; top: -3px; width: 2px; height: 14px; background: #2563eb; border-radius: 2px; }
+.secondary-stat-meta { margin-top: 6px; color: #64748b; font-size: 0.78em; }
+
+/* ===== Popularity: Gear / Gems / Enchants ===== */
+.popularity-section-note {
+    margin: -2px 0 12px;
+    color: #64748b;
+    font-size: 0.86em;
+}
+.gear-slot-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 12px;
+}
+.gear-slot-section {
+    border: 1px solid #e5e7eb;
+    border-radius: 14px;
+    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+    padding: 12px;
+    box-shadow: 0 8px 20px rgba(15, 23, 42, .04);
+}
+.slot-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: #eef2ff;
+    color: #3730a3;
+    font-size: 0.78em;
+    font-weight: 800;
+    margin-bottom: 10px;
+}
+.gear-pop-card {
+    display: grid;
+    grid-template-columns: 40px 1fr auto;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 0;
+    border-top: 1px solid #eef2f7;
+}
+.gear-pop-card:first-of-type { border-top: none; }
+.gear-icon, .popularity-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 8px;
+    object-fit: cover;
+    box-shadow: 0 0 0 1px rgba(15,23,42,.12), 0 4px 10px rgba(15,23,42,.08);
+    display: block;
+}
+.popularity-icon--round { border-radius: 50%; }
+.gear-pop-main { min-width: 0; }
+.gear-name-link, .popularity-name {
+    color: #1e293b;
+    text-decoration: none;
+    font-size: 0.9em;
+    font-weight: 700;
+    line-height: 1.28;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+.gear-name-link { white-space: normal; }
+.gear-name-link:hover { color: #2563eb; text-decoration: underline; }
+.gear-pop-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+}
+.gear-ilvl {
+    color: #047857;
+    background: #d1fae5;
+    border: 1px solid #a7f3d0;
+    border-radius: 999px;
+    padding: 1px 6px;
+    font-size: 0.75em;
+    font-weight: 800;
+}
+.popularity-bar {
+    position: relative;
+    flex: 1;
+    height: 7px;
+    background: #e2e8f0;
+    border-radius: 999px;
+    overflow: hidden;
+}
+.popularity-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #60a5fa 0%, #2563eb 100%);
+    border-radius: 999px;
+}
+.popularity-stat {
+    min-width: 62px;
+    text-align: right;
+    font-weight: 900;
+    color: #0f172a;
+}
+.popularity-stat small {
+    display: block;
+    margin-top: 2px;
+    color: #64748b;
+    font-size: 0.72em;
+    font-weight: 700;
+}
+.popularity-card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 10px;
+}
+.popularity-mini-card {
+    display: grid;
+    grid-template-columns: 42px 1fr auto;
+    align-items: center;
+    gap: 10px;
+    border: 1px solid #e5e7eb;
+    border-radius: 13px;
+    background: #fff;
+    padding: 10px 12px;
+    box-shadow: 0 6px 16px rgba(15, 23, 42, .035);
+}
+.popularity-mini-card:hover {
+    border-color: #bfdbfe;
+    box-shadow: 0 10px 24px rgba(37, 99, 235, .08);
+}
+.popularity-mini-main { min-width: 0; }
+.popularity-mini-meta {
+    margin-top: 7px;
+}
+.popularity-rank {
+    color: #94a3b8;
+    font-size: 0.75em;
+    font-weight: 800;
+    margin-bottom: 3px;
+}
+@media (max-width: 720px) {
+    .gear-slot-grid, .popularity-card-grid { grid-template-columns: 1fr; }
+    .gear-pop-card, .popularity-mini-card { grid-template-columns: 34px 1fr auto; }
+    .gear-icon, .popularity-icon { width: 34px; height: 34px; }
+}
+
+
+/* ===== Talent Build Popularity ===== */
+.popularity-mini-card--link { color: inherit; text-decoration: none; }
+.gear-pop-card, .popularity-mini-card { position: relative; }
+.popularity-tooltip {
+    display: none;
+    position: absolute;
+    left: 12px;
+    top: calc(100% + 8px);
+    z-index: 80;
+    width: min(320px, 80vw);
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: #252b36;
+    border: 1px solid #4b5669;
+    box-shadow: 0 12px 30px rgba(15,23,42,.28);
+    color: #e2e8f0;
+    font-size: 12px;
+    line-height: 1.5;
+    pointer-events: none;
+}
+.popularity-tooltip strong { display:block; color:#fff; font-size:13px; margin-bottom:4px; }
+.popularity-tooltip p { margin:0 0 6px; color:#cbd5e1; }
+.tooltip-desc-lines { margin: 0 0 6px; }
+.tooltip-desc-line { margin-top: 4px; color: #cbd5e1; }
+.tooltip-desc-line:first-child { margin-top: 0; }
+.tooltip-desc-line--equip, .tooltip-desc-line--use { color: #86efac; }
+.tooltip-desc-line--requirement { color: #fca5a5; }
+.tooltip-desc-line--set { color: #b7c7e2; }
+.tooltip-desc-line--sell { color: #94a3b8; }
+.popularity-tooltip span { color:#b7c7e2; font-weight:700; }
+.gear-pop-card:hover .popularity-tooltip,
+.popularity-mini-card:hover .popularity-tooltip { display:block; }
+
+
+
+.data-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    overflow: hidden;
+    border-radius: 14px;
+    border: 1px solid #e5e7eb;
+}
+.data-table th {
+    background: #f8fafc;
+    color: #475569;
+    border-bottom: 1px solid #e5e7eb;
+}
+.data-table td {
+    background: #ffffff;
+    color: #1e293b;
+    border-bottom: 1px solid #e5e7eb;
+}
+.data-table tbody tr:hover td { background: #eff6ff; }
+.enchant-popularity-matrix {
+    table-layout: fixed;
+}
+.enchant-popularity-matrix th:nth-child(1) { width: 88px; text-align: center; }
+.enchant-popularity-matrix th:nth-child(2) { width: 52px; text-align: center; }
+.enchant-popularity-matrix th:nth-child(4) { width: 150px; }
+.enchant-popularity-matrix th:nth-child(5),
+.enchant-popularity-matrix th:nth-child(6) {
+    width: 72px;
+    text-align: right;
+}
+.enchant-popularity-matrix tbody tr:hover th,
+.enchant-popularity-matrix tbody tr:hover td {
+    background: #eff6ff;
+}
+.enchant-slot-cell {
+    padding: 12px 14px !important;
+    background: #f8fafc !important;
+    border-bottom: 1px solid #e5e7eb;
+    border-right: 1px solid #e5e7eb;
+    color: #334155;
+    font-weight: 800;
+    text-align: center;
+    vertical-align: middle;
+    white-space: nowrap;
+}
+.enchant-rank-cell { text-align: center; }
+.enchant-rank {
+    width: 22px;
+    height: 22px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    background: #e0f2fe;
+    color: #0369a1;
+    font-size: .78em;
+    font-weight: 800;
+}
+.enchant-name-cell { min-width: 0; }
+.enchant-name {
+    color: #1e293b;
+    font-weight: 650;
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+a.enchant-name:hover { color: #2563eb; }
+.enchant-meter-cell { padding-left: 10px !important; padding-right: 10px !important; }
+.enchant-meter {
+    display: block;
+    height: 7px;
+    border-radius: 999px;
+    background: #e2e8f0;
+    overflow: hidden;
+}
+.enchant-meter span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #38bdf8, #2563eb);
+}
+.enchant-pct,
+.enchant-count {
+    color: #475569;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
+}
+.enchant-pct { font-weight: 800; color: #1d4ed8; }
+@media (max-width: 760px) {
+    .enchant-popularity-matrix th:nth-child(4),
+    .enchant-popularity-matrix td.enchant-meter-cell,
+    .enchant-popularity-matrix th:nth-child(6),
+    .enchant-count { display: none; }
+    .enchant-popularity-matrix th:nth-child(1) { width: 64px; }
+    .enchant-popularity-matrix th:nth-child(2) { width: 42px; }
+}
+.empty-state {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    color: #64748b;
+    border-radius: 18px;
+}
+
+
+/* 复用专精详情的布局，以门户令牌保证 PTR 深浅主题一致。 */
+.ptr-spec-detail {
+    --detail-panel: var(--portal-surface-raised, #fff);
+    --detail-card: var(--portal-surface, #f8fafc);
+    --detail-border: var(--portal-border-subtle, #e2e8f0);
+    --detail-text: var(--portal-text, #1e293b);
+    --detail-muted: var(--portal-text-muted, #64748b);
+    color: var(--detail-text);
+    min-width: 0;
+    padding: 24px;
+}
+.ptr-spec-detail .detail-section {
+    padding: 22px;
+    border-radius: 22px;
+    border-color: var(--detail-border);
+    background: var(--detail-panel);
+    box-shadow: 0 14px 34px rgb(15 23 42 / .08);
+}
+.ptr-spec-detail :is(.section-block, .empty-state) {
+    padding: 18px;
+    border-radius: 18px;
+    border: 1px solid var(--detail-border);
+    background: linear-gradient(135deg, var(--detail-panel), var(--detail-card));
+    box-shadow: 0 10px 26px rgb(15 23 42 / .06);
+}
+.ptr-spec-detail :is(.section-block h4, .gear-pop-card, .data-table th, .data-table td) {
+    border-color: var(--detail-border);
+}
+.ptr-spec-detail :is(.detail-section h2, .section-block h4, .stat-value, .secondary-stat-name,
+    .gear-name-link, .popularity-name, .popularity-stat, .talent-card-name, .talent-card-pct, .enchant-name) {
+    color: var(--detail-text);
+}
+.ptr-spec-detail :is(.text-muted, .empty-state, .stat-label, .secondary-stat-meta, .secondary-stat-range,
+    .popularity-section-note, .popularity-stat small, .popularity-rank, .data-table th, .enchant-count,
+    .talent-card-tree, .talent-card-count) { color: var(--detail-muted); }
+.ptr-spec-detail :is(.secondary-stat-row, .gear-slot-section, .popularity-mini-card, .stat-strip,
+    .talent-usage-card, .data-table, .data-table th) {
+    background: var(--detail-panel);
+    border-color: var(--detail-border);
+}
+.ptr-spec-detail .stat-strip .stat-card {
+    flex: 1 1 0;
+    min-width: 0;
+    background: var(--detail-card);
+    border-color: var(--detail-border);
+}
+.ptr-spec-detail .stat-strip .stat-card.highlight {
+    background: linear-gradient(180deg, color-mix(in srgb, #fbbf24 15%, var(--detail-panel)), var(--detail-panel));
+}
+.ptr-spec-detail :is(.slot-name, .gear-ilvl, .enchant-rank) {
+    background: var(--portal-surface-accent);
+    color: var(--portal-accent-primary);
+    border-color: var(--detail-border);
+}
+.ptr-spec-detail :is(.secondary-stat-bar, .popularity-bar, .enchant-meter, .talent-card-bar, .gear-icon-placeholder) {
+    background: var(--portal-surface-muted);
+}
+.ptr-spec-detail :is(.data-table tbody tr:hover td, .enchant-popularity-matrix tbody tr:hover th,
+    .enchant-popularity-matrix tbody tr:hover td, .enchant-slot-cell) {
+    background: var(--portal-surface-muted);
+}
+.ptr-spec-detail :is(.enchant-pct, .data-table a, details summary, .gear-name-link:hover) { color: var(--portal-accent-primary); }
+.ptr-spec-detail details summary { cursor: pointer; font-weight: 650; }
+.ptr-spec-detail .data-table { margin-block: 0; }
+.ptr-spec-detail .popularity-tooltip { z-index: 5; }
+.ptr-spec-detail :is(.gear-pop-card, .popularity-mini-card):focus-within .popularity-tooltip { display: block; }
+.ptr-detail-table-scroll { overflow-x: auto; }
+.ptr-runs-table { min-width: 790px; }
+.ptr-runs-table th[scope="row"] { text-align: start; }
+.ptr-runs-table small { display: block; font-weight: 400; }
+.ptr-detail-dungeons { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 0; list-style: none; }
+.ptr-detail-dungeons li { padding: 3px 8px; border-radius: 99px; background: var(--portal-surface-muted); }
+.ptr-spec-detail .gear-icon-placeholder {
+    display: inline-block;
+    width: 32px;
+    height: 32px;
+    flex: none;
+    border-radius: 8px;
+}
+.ptr-spec-detail .trinket-pair-item { min-width: 0; }
+.ptr-spec-detail .trinket-pair-item .gear-icon-placeholder { width: 24px; height: 24px; }
+.ptr-spec-detail .spec-overview-identity { min-width: 0; }
+.ptr-spec-detail .spec-overview-icon { flex: none; }
+.ptr-spec-detail .spec-overview-season { flex-shrink: 0; }
+.ptr-spec-detail .talent-stage-scroll { max-width: 100%; }
+html.portal-theme-dark .ptr-spec-detail :is(.data-table, .data-table tbody td, .data-table tbody th) {
+    background: var(--detail-panel);
+    border-color: var(--detail-border);
+    color: var(--detail-text);
+}
+html.portal-theme-dark .ptr-spec-detail .data-table tbody tr:hover,
+html.portal-theme-dark .ptr-spec-detail .data-table tbody tr:hover > :is(td, th) {
+    background: var(--portal-surface-muted);
+}
+html.portal-theme-dark .ptr-spec-detail .data-table tbody a {
+    color: var(--portal-accent-primary);
+    text-underline-offset: 3px;
+}
+html.portal-theme-dark .ptr-spec-detail .data-table tbody a:hover,
+html.portal-theme-dark .ptr-spec-detail .data-table tbody a:focus-visible {
+    text-decoration: underline;
+}
+html.portal-theme-dark .ptr-spec-detail .spec-overview-hero {
+    background: linear-gradient(135deg, var(--detail-panel), var(--detail-card));
+    border-color: var(--detail-border);
+}
+html.portal-theme-dark .ptr-spec-detail .spec-overview-hero h1 { color: var(--detail-text); }
+html.portal-theme-dark .ptr-spec-detail .spec-overview-hero p,
+html.portal-theme-dark .ptr-spec-detail .spec-overview-season dt { color: var(--detail-muted); }
+html.portal-theme-dark .ptr-spec-detail .spec-overview-season {
+    background: var(--portal-surface-muted);
+    border-color: var(--detail-border);
+}
+html.portal-theme-dark .ptr-spec-detail .spec-overview-season dd { color: var(--detail-text); }
+html.portal-theme-dark .ptr-spec-detail .spec-overview-links a:not([aria-current="page"]):not(:hover) {
+    background: var(--detail-panel);
+    border-color: var(--detail-border);
+    color: var(--detail-text);
+}
+@media (max-width: 760px) {
+    .ptr-spec-detail { padding: 0; }
+    .ptr-spec-detail .spec-overview-hero { align-items: flex-start; flex-direction: column; gap: 12px; padding: 14px; }
+    .ptr-spec-detail .detail-section { padding: 12px; border-radius: 14px; }
+    .ptr-spec-detail .section-block { padding: 10px; }
+    .ptr-spec-detail .stat-strip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ptr-spec-detail .stat-strip .stat-card { border-radius: 0; }
+    .ptr-spec-detail .stat-strip .stat-label { white-space: normal; }
+    .ptr-spec-detail .secondary-stat-grid { grid-template-columns: minmax(0, 1fr); }
+    .ptr-spec-detail .popularity-tooltip { width: min(240px, 100%); white-space: normal; }
+    .ptr-talent-strip { overflow-x: auto; }
+    .ptr-talent-strip > .talent-stage-scroll { min-width: 660px; max-width: none; margin: 0; }
+}

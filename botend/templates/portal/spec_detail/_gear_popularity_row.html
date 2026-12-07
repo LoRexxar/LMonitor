@@ -1,10 +1,12 @@
-{% load wow_tags %}
+{% load wow_tags site_images %}
 <div class="gear-pop-card">
-    {% if item.icon %}
+    {% wow_icon item.icon "small" as icon_src %}
+    {% if not icon_src %}{% firstof item.icon_url|published_image_url as icon_src %}{% endif %}
+    {% if icon_src %}
     <a href="{% if item.wowhead_url %}{{ item.wowhead_url }}{% else %}https://www.wowhead.com/cn/item={{ item.itemID }}{% endif %}" target="_blank" aria-label="{{ item.display_name|default:item.name|default:item.itemID }}">
-        <img src="{% wow_icon item.icon "small" %}" class="gear-icon" alt="{{ item.display_name|default:item.name|default:item.itemID }}">
+        <img src="{{ icon_src }}" class="gear-icon" alt="{{ item.display_name|default:item.name|default:item.itemID }}">
     </a>
-    {% else %}<span aria-hidden="true"></span>{% endif %}
+    {% else %}<span class="gear-icon-placeholder" aria-hidden="true"></span>{% endif %}
     <div class="gear-pop-main">
         <a href="{% if item.wowhead_url %}{{ item.wowhead_url }}{% else %}https://www.wowhead.com/cn/item={{ item.itemID }}{% endif %}" target="_blank" class="gear-name-link" title="{{ item.display_name|default:item.name|default:item.itemID }}">{{ item.display_name|default:item.name|default:item.itemID }}</a>
         <div class="gear-pop-meta">

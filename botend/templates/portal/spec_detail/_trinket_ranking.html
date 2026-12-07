@@ -1,4 +1,4 @@
-{% load wow_tags %}
+{% load wow_tags site_images %}
 {% for row in rows %}
     {% if forloop.counter == 9 %}<details><summary>查看其余 {{ rows|length|add:"-8" }} {% if show_pairs %}组{% else %}件{% endif %}</summary>{% endif %}
     {% if show_pairs %}
@@ -7,7 +7,9 @@
             {% for item in row.items %}
             {% if not forloop.first %}<span class="trinket-pair-plus">+</span>{% endif %}
             <a class="trinket-pair-item" href="{{ item.wowhead_url }}" title="{{ item.display_name }}" target="_blank" rel="noopener">
-                {% if item.icon %}<img src="{% wow_icon item.icon 'small' %}" class="gear-icon" alt="" loading="lazy">{% endif %}
+                {% wow_icon item.icon "small" as icon_src %}
+                {% if not icon_src %}{% firstof item.icon_url|published_image_url as icon_src %}{% endif %}
+                {% if icon_src %}<img src="{{ icon_src }}" class="gear-icon" alt="" loading="lazy">{% else %}<span class="gear-icon-placeholder" aria-hidden="true"></span>{% endif %}
                 <span class="gear-name-link">{{ item.display_name }}</span>
             </a>
             {% endfor %}

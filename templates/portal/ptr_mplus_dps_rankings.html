@@ -3,77 +3,96 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
+    {% include 'shared/_site_images.html' %}
     <meta name="viewport" content="width=device-width, initial-scale=1">
     {% include 'shared/_site_favicon.html' %}
     <title>12.2 PTR 大秘境 DPS 榜单 - 魔兽世界每日节奏</title>
+    <script src="https://cdn.tailwindcss.com"></script>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
     <link rel="stylesheet" href="{% static 'portal/css/mplus-dps-rankings.css' %}?v=20261104_local_equal_range_readable_rail">
-    <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus.css' %}?v=20261207_ptr_stats">
-    <script defer src="{% static 'portal/js/ptr-mplus-dps-rankings.js' %}?v=20261207_ptr_dedup"></script>
+    <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus.css' %}?v=20261207_ptr_unified">
+    <script defer src="{% static 'portal/js/ptr-mplus-dps-rankings.js' %}?v=20261207_ptr_unified"></script>
 </head>
-<body class="portal-bg ptr-stats-page">
+<body class="portal-bg font-sans">
     {% include 'portal/_header.html' %}
-    <main class="ptr-shell" data-ptr-rankings data-api-url="{% url 'portal_ptr_mplus_dps_rankings_api' %}">
-        <header class="ptr-panel ptr-hero">
+    <main class="mplus-rank-shell" data-ptr-rankings data-api-url="{% url 'portal_ptr_mplus_dps_rankings_api' %}">
+        <section class="portal-card mplus-rank-hero">
             <div>
-                <span class="ptr-branch">12.2 PTR</span>
+                <div class="mplus-rank-eyebrow">12.2 PTR · MYTHIC+ DPS 数据</div>
                 <h1>12.2 PTR 大秘境 DPS 榜单</h1>
-                <p>{{ config.season_name }} <span aria-hidden="true">·</span> Warcraft Logs Zone {{ config.zone_id }}</p>
+                <p>{{ config.season_name }} · Warcraft Logs Zone {{ config.zone_id }} · {{ config.min_keystone_level }}+ 限时样本</p>
             </div>
-            <nav class="ptr-actions" aria-label="相关页面">
-                <a class="ptr-button ptr-button-accent" href="{% url 'portal_ptr_specs' %}">查看 PTR 全职业数据</a>
-                <a class="ptr-button" href="{% url 'portal_home' %}">返回首页</a>
-            </nav>
-        </header>
-
-        <section class="ptr-panel ptr-ranking-panel" aria-labelledby="ptr-ranking-title">
-            <div class="ptr-section-head">
-                <h2 id="ptr-ranking-title">专精排名</h2>
-                <p data-rank-updated>等待榜单数据</p>
+            <div class="mplus-rank-updated">
+                <span>快照更新时间</span>
+                <strong data-rank-updated>加载中…</strong>
+                <a class="ptr-page-link" href="{% url 'portal_ptr_specs' %}">查看 PTR 全职业数据</a>
             </div>
-            <div class="ptr-filter-bar">
-                <div class="ptr-role-tabs" data-role-tabs role="tablist" aria-label="角色">
-                    <button type="button" id="ptr-role-dps" role="tab" aria-selected="true" aria-controls="ptr-scope-results" data-role="dps">输出 (DPS)</button>
-                    <button type="button" id="ptr-role-tank" role="tab" aria-selected="false" aria-controls="ptr-scope-results" tabindex="-1" data-role="tank">坦克</button>
-                    <button type="button" id="ptr-role-healer" role="tab" aria-selected="false" aria-controls="ptr-scope-results" tabindex="-1" data-role="healer">治疗</button>
-                </div>
-                <div class="ptr-scope-tabs" data-scope-tabs role="group" aria-label="统计范围">
-                    <button type="button" aria-pressed="true" data-scope="overall">全副本综合</button>
-                    {% for timer in timers %}
-                    <button type="button" aria-pressed="false" data-scope="{{ timer.key }}">{{ timer.label }}</button>
-                    {% endfor %}
-                </div>
-            </div>
-            <div id="ptr-scope-results" role="tabpanel" aria-labelledby="ptr-role-dps" aria-busy="true">
-                <p class="ptr-state" role="status" data-rank-status>正在加载 PTR 榜单…</p>
-                <button type="button" class="ptr-button ptr-retry" data-rank-retry hidden>重新加载</button>
-                <section class="ptr-tiers" data-tier-board hidden aria-labelledby="ptr-tier-title">
-                    <h3 id="ptr-tier-title">档位总览</h3>
-                    <div data-tier-groups class="ptr-tier-grid"></div>
-                </section>
-                <div class="ptr-table-wrap" data-rank-table hidden tabindex="0" role="region" aria-label="专精排名明细">
-                    <table class="ptr-table ptr-ranking-table">
-                        <thead><tr>
-                            <th scope="col">名次</th><th scope="col">档位</th><th scope="col">职业专精</th>
-                            <th scope="col">平均 DPS 与分布</th><th scope="col">样本数</th>
-                            <th scope="col">平均层数</th><th scope="col">副本贡献</th>
-                        </tr></thead>
-                        <tbody data-rank-rows></tbody>
-                    </table>
-                </div>
-            </div>
-            <noscript><p class="ptr-state">启用 JavaScript 后可以切换角色与副本。</p></noscript>
         </section>
 
-        <details class="ptr-panel ptr-method">
-            <summary>选样与分档方法</summary>
-            <p data-rank-method>取 Zone {{ config.zone_id }} {{ config.min_keystone_level }} 层及以上的限时记录。连续 24 小时记为一天，分数为 {{ config.decay_factor }}^min(天数, {{ config.decay_cap_days }}) × {{ decay_gain }}^(层数 − {{ config.min_keystone_level }})。同专精内按副本与角色去重，每个角色在每个副本最多入选 1 份最高优先级限时日志。取分数最高的 {{ config.sample_cap_per_spec }} 份，入选样本等权平均。默认无硬性过期。</p>
-            <p>全副本综合使用所有已采集副本，单本独立选样。至少有五份样本的专精才在页面显示档位。平均 DPS 区间等分为七档。</p>
-            <div class="ptr-method-timers" data-method-timers aria-label="副本限时基准">
-                {% for timer in timers %}{% if timer.par_time_ms %}<span>{{ timer.label }} {% widthratio timer.par_time_ms 1000 1 %} 秒</span>{% endif %}{% endfor %}
+        <section class="portal-card mplus-rank-panel">
+            <div class="mplus-rank-source-tabs" role="tablist" aria-label="角色">
+                <button type="button" id="ptr-role-dps" class="mplus-rank-source-tab active" role="tab" aria-selected="true" aria-controls="ptr-scope-results" data-role="dps">输出 (DPS)</button>
+                <button type="button" id="ptr-role-tank" class="mplus-rank-source-tab" role="tab" aria-selected="false" aria-controls="ptr-scope-results" tabindex="-1" data-role="tank">坦克</button>
+                <button type="button" id="ptr-role-healer" class="mplus-rank-source-tab" role="tab" aria-selected="false" aria-controls="ptr-scope-results" tabindex="-1" data-role="healer">治疗</button>
             </div>
-        </details>
+            <div id="ptr-scope-results" role="tabpanel" aria-labelledby="ptr-role-dps" aria-busy="true">
+                <div class="mplus-rank-tabs" data-scope-tabs role="group" aria-label="统计范围">
+                    <button type="button" class="mplus-rank-tab active" aria-pressed="true" data-scope="overall">全副本综合</button>
+                    {% for timer in timers %}
+                    <button type="button" class="mplus-rank-tab" aria-pressed="false" data-scope="{{ timer.key }}">{{ timer.label }}</button>
+                    {% endfor %}
+                </div>
+                <details class="mplus-rank-method ptr-rank-method-fold">
+                    <summary class="ptr-rank-method-summary">
+                        <span>排名计算与选样方法</span>
+                        <span class="ptr-rank-method-hint" aria-hidden="true"><span>点击展开查看</span><span>点击收起</span></span>
+                    </summary>
+                    <dl class="mplus-rank-explanation">
+                        <dt>选样口径</dt>
+                        <dd data-rank-method>取 Zone {{ config.zone_id }} {{ config.min_keystone_level }} 层及以上限时战斗。连续 24 小时记为一天，分数为 {{ config.decay_factor }}^min(天数, {{ config.decay_cap_days }}) × {{ decay_gain }}^(层数 − {{ config.min_keystone_level }})。{% if config.cutoff_at %}仅统计配置的截止时间之后的战斗。{% else %}无硬性过期。{% endif %}</dd>
+                        <dt>去重规则</dt>
+                        <dd data-rank-dedup>测试服为单一服务器集群，去重忽略 WCL 上传区服差异。同专精内每个角色在每个副本最多入选 1 份最高优先级限时日志。取前 {{ config.sample_cap_per_spec }} 份等权平均。</dd>
+                        <dt>档位划分</dt>
+                        <dd data-rank-bands>同角色类型、同统计范围内，至少有 5 份样本的专精按平均 DPS 极差等分为 7 档（S–F）。样本不足的专精保留排序，档位显示为 —。</dd>
+                        <dt>限时基准</dt>
+                        <dd class="ptr-method-timers" data-method-timers>
+                            {% for timer in timers %}{% if timer.par_time_ms %}<span>{{ timer.label }} {% widthratio timer.par_time_ms 1000 1 %} 秒</span>{% endif %}{% endfor %}
+                        </dd>
+                    </dl>
+                </details>
+                <section class="mplus-rank-tier-board" data-tier-board hidden aria-labelledby="ptr-tier-title">
+                    <div class="mplus-rank-tier-heading">
+                        <div>
+                            <span class="mplus-rank-tier-kicker">TIER OVERVIEW</span>
+                            <h2 id="ptr-tier-title">档位总览</h2>
+                        </div>
+                        <span data-tier-count></span>
+                    </div>
+                    <div class="mplus-rank-tier-groups" data-tier-groups></div>
+                </section>
+                <p class="mplus-rank-status" role="status" data-rank-status>正在加载 PTR 榜单…</p>
+                <button type="button" class="mplus-rank-tab" data-rank-retry hidden>重新加载</button>
+                <div class="mplus-rank-list mplus-rank-list-ptr" data-rank-table hidden>
+                    <div class="mplus-rank-list-heading">
+                        <h2 data-rank-heading>专精排名</h2>
+                        <span data-rank-count></span>
+                    </div>
+                    <div class="mplus-rank-legend">
+                        <span><i class="legend-average"></i>平均 DPS</span>
+                        <span><i class="ptr-rank-legend-peak"></i>最高 DPS</span>
+                        <span>S–F 档位</span>
+                    </div>
+                    <div class="mplus-rank-header" aria-hidden="true">
+                        <span>排名</span>
+                        <div class="mplus-rank-metrics-header"><span>档位</span><span>平均 DPS</span><span>最高 DPS</span><span>样本数</span><span>平均层数</span></div>
+                        <span>职业专精</span>
+                    </div>
+                    <div data-rank-rows></div>
+                </div>
+            </div>
+            <noscript><p class="mplus-rank-status">启用 JavaScript 后可以切换角色与副本。</p></noscript>
+        </section>
     </main>
 </body>
 </html>
