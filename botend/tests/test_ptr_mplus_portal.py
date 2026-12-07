@@ -131,7 +131,8 @@ class PtrMplusPortalTests(TestCase):
         rankings = self.client.get(API).json()
         self.assertEqual((rankings['status'], rankings['data']['branch'], rankings['data']['zone_id']), ('ok', 'ptr', 64))
         self.assertEqual(len(rankings['data']['scopes']), 9)
-        page = self.client.get(BALANCE)
+        with patch('botend.portal.ptr_mplus.reverse', side_effect=lambda viewname: reverse(viewname)):
+            page = self.client.get(BALANCE)
         document = BeautifulSoup(page.content, 'html.parser')
         for title in ('热门 PTR 天赋树', '日志常用天赋方案', '绿字属性区间', '饰品组合', '装备部位排行',
                       '附魔与宝石', '种族分布', '入选 Top-20 限时日志'):
@@ -140,7 +141,8 @@ class PtrMplusPortalTests(TestCase):
         self.assertContains(page, '月华披风')
         self.assertContains(page, '晶核棱镜 + 黎明号角')
         self.assertTrue(document.select('.talent-stage-svg path[data-child-key]'))
-        self.assertIn('version=ptr', document.find('a', string='PTR 天赋模拟器')['href'])
+        self.assertEqual(document.find('a', string='PTR 天赋模拟器')['href'],
+                         '/portal/talents/?class=Druid&spec=Balance&version=ptr')
         link = document.select_one('.ptr-runs-table a')
         self.assertTrue(link['href'].startswith('https://www.warcraftlogs.com/reports/PTRDruid'))
         self.assertEqual((link['target'], link['rel']), ('_blank', ['noopener', 'noreferrer']))

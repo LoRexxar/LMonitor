@@ -1,6 +1,7 @@
 """12.2 PTR 大秘境公开快照页面。"""
 
 import re
+from urllib.parse import urlencode
 
 from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
@@ -96,11 +97,10 @@ class PtrMplusSpecDetailView(View):
                  for item in trinkets.get('singles', [])}
         pairs = [dict(pair, names=[names.get(item_id, f'#{item_id}') for item_id in pair['item_ids']])
                  for pair in trinkets.get('pairs', [])]
+        simulator_query = urlencode({'class': class_name, 'spec': spec_name, 'version': 'ptr'})
         return render(request, 'portal/ptr_spec_detail.html', {
             'spec': spec, 'role_label': ROLE_LABELS[spec['role']], 'summary': summary,
             'trinket_pairs': pairs,
             'runs': [_run_for_display(row) for row in summary.get('selected_runs', [])],
-            'simulator_url': reverse('portal_talent_simulator', query={
-                'class': class_name, 'spec': spec_name, 'version': 'ptr',
-            }),
+            'simulator_url': f"{reverse('portal_talent_simulator')}?{simulator_query}",
         })
