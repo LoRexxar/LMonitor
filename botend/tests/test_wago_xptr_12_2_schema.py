@@ -26,6 +26,11 @@ NEW_SPELL = (
     '1,Stable,,Stable description,Stable aura\n2,New name,,Same description,Same aura\n'
     '3,Described,,New description,Aura\n5,Added,,Added description,Added aura\n'
 )
+PLACEHOLDER_FIELDS = tuple(f'Field_12_2_0_71269_{index:03}_lang' for index in range(4))
+PLACEHOLDER_HEADER = 'ID,' + ','.join(PLACEHOLDER_FIELDS)
+CANONICAL_HEADER = NEW_SPELL.splitlines()[0]
+SHIELD_DESCRIPTION = 'Shields an ally for $d, absorbing $s1 damage.'
+SHIELD_AURA = 'Absorbs $w1 damage.'
 
 
 def inertia(props):
@@ -47,7 +52,7 @@ class CsvResponse:
 
 
 class SchemaFixture:
-    def __init__(self, monitor, exports=None, totals=None, diff_total=20000):
+    def __init__(self, monitor, exports=None, totals=None, diff_total=20000, diff_rows=None):
         self.monitor = monitor
         self.exports = exports if exports is not None else {
             ('spell', OLD): OLD_SPELL, ('spellname', OLD): OLD_NAMES,
@@ -55,6 +60,9 @@ class SchemaFixture:
         }
         self.totals = totals or {}
         self.diff_total = diff_total
+        self.diff_rows = diff_rows if diff_rows is not None else [
+            {'ID': '2', 'Name_lang': 'New name', 'Action': 'changed', 'oldData': {'ID': '2'}},
+        ]
         self.requests = []
 
     def pages(self, url, **kwargs):
@@ -63,9 +71,7 @@ class SchemaFixture:
         params = parse_qs(path.query)
         self.requests.append((table, *tail))
         if tail == ['diff'] and table == 'spell':
-            return inertia({'entries': {'total': self.diff_total, 'current_page': 1, 'data': [
-                {'ID': '2', 'Name_lang': 'New name', 'Action': 'changed', 'oldData': {'ID': '2'}},
-            ]}})
+            return inertia({'entries': {'total': self.diff_total, 'current_page': 1, 'data': self.diff_rows}})
         if not tail:
             build, locale = params['build'][0], params['locale'][0]
             export = self.exports[table, build]
@@ -115,6 +121,72 @@ class WagoCsvSchemaTests(SimpleTestCase):
         fixture = SchemaFixture(self.monitor, totals={('spellname', OLD): 5})
         with fixture.mocked(), self.assertRaisesRegex(WagoDiffUnavailable, 'incomplete SpellName'):
             self.monitor._fetch_db2_diff_rows_from_csv('Spell', OLD, NEW, 50)
+
+    def test_placeholder_spell_export_matches_canonical_diff(self):
+        fixture = SchemaFixture(self.monitor)
+        fixture.exports['spell', OLD] += f'17,,"{SHIELD_DESCRIPTION}",{SHIELD_AURA}\n'
+        fixture.exports['spellname', OLD] += '17,Power Word: Shield\n'
+        canonical = NEW_SPELL + f'17,Power Word: Shield,,"{SHIELD_DESCRIPTION}",{SHIELD_AURA}\n'
+        fixture.exports['spell', NEW] = canonical
+        with fixture.mocked():
+            expected = self.monitor._fetch_db2_diff_rows_from_csv('spell', OLD, NEW, 4)
+            fixture.exports['spell', NEW] = canonical.replace(CANONICAL_HEADER, PLACEHOLDER_HEADER, 1)
+            self.assertTrue(self.monitor._spellname_merged_into_spell(NEW))
+            actual = self.monitor._fetch_db2_diff_rows_from_csv('spell', OLD, NEW, 4)
+        self.assertEqual(actual, expected)
+        self.assertEqual([row['ID'] for row in actual], ['2', '3', '5', '4'])
+        fields = ('Name_lang', 'Description_lang')
+        self.assertEqual(self.monitor._diff_fields(fields, actual[0]['oldData'], actual[0]), [
+            {'field': 'Name_lang', 'before': 'Old name', 'after': 'New name'},
+        ])
+        self.assertEqual(self.monitor._diff_fields(fields, actual[1]['oldData'], actual[1]), [
+            {'field': 'Description_lang', 'before': 'Old description', 'after': 'New description'},
+        ])
+
+    def test_small_web_diff_with_placeholders_on_either_side_uses_csv(self):
+        placeholder = dict(zip(PLACEHOLDER_FIELDS, ('Old', '', 'description', 'aura')))
+        for fields, old_fields in ((placeholder, {}), ({}, placeholder)):
+            with self.subTest(fields=fields):
+                fixture = SchemaFixture(self.monitor, diff_total=1, diff_rows=[
+                    {'ID': 17, 'Action': 'changed', 'oldData': {'ID': 17, **old_fields}, **fields},
+                ])
+                fixture.exports['spell', NEW] = NEW_SPELL.replace(CANONICAL_HEADER, PLACEHOLDER_HEADER, 1)
+                with fixture.mocked():
+                    rows = self.monitor._fetch_db2_diff_rows('Spell', OLD, NEW)
+                self.assertEqual(rows[0]['Name_lang'], 'New name')
+                self.assertEqual(rows[0]['oldData']['Name_lang'], 'Old name')
+
+    def test_incomplete_mixed_or_other_table_placeholders_remain_raw(self):
+        for table, fields in (
+            ('Spell', PLACEHOLDER_FIELDS[:-1]),
+            ('Spell', (*PLACEHOLDER_FIELDS[:-1], 'Field_12_2_0_71270_003_lang')),
+            ('Spell', (*PLACEHOLDER_FIELDS, 'NameSubtext_lang')),
+            ('SpellDuration', PLACEHOLDER_FIELDS),
+        ):
+            with self.subTest(table=table, fields=fields):
+                header = ('ID', *fields)
+                export = ','.join(header) + '\n17,' + ','.join('text' for _ in fields) + '\n'
+                fixture = SchemaFixture(self.monitor, {(table.lower(), NEW): export})
+                output_fields = set()
+                with fixture.mocked():
+                    rows = list(self.monitor._iter_db2_csv_rows(table, NEW, fields_out=output_fields))
+                self.assertEqual(output_fields, set(header))
+                self.assertEqual(rows, [{'ID': '17', **dict.fromkeys(fields, 'text')}])
+
+    def test_spellname_lookup_falls_back_to_placeholder_spell_row(self):
+        placeholder = {'ID': 17, **dict(zip(PLACEHOLDER_FIELDS, (
+            'Power Word: Shield', '', SHIELD_DESCRIPTION, SHIELD_AURA,
+        )))}
+        page = inertia({'filters': {'build': NEW, 'locale': 'enUS'}, 'data': {'data': [placeholder]}})
+        with patch.object(self.monitor, '_http_get_text', side_effect=['', page]), patch(
+                'botend.controller.plugins.wow.WagoSkillDiffMonitor.requests.get', side_effect=[
+                    SimpleNamespace(status_code=400), SimpleNamespace(status_code=200, content=page.encode('utf-8')),
+                ]):
+            row = self.monitor._fetch_db2_row_by_id('SpellName', NEW, 17)
+            requests_row = self.monitor._fetch_db2_row_by_id_requests('SpellName', NEW, 17, locale_override='enUS')
+        self.assertEqual(row, requests_row)
+        self.assertEqual(row, {'ID': 17, 'Name_lang': 'Power Word: Shield', 'NameSubtext_lang': '',
+                               'Description_lang': SHIELD_DESCRIPTION, 'AuraDescription_lang': SHIELD_AURA})
 
         fixture = SchemaFixture(self.monitor)
         fixture.exports['spellname', OLD] = OLD_NAMES.replace('2,Old name', '6,Wrong ID')
