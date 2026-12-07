@@ -1,13 +1,26 @@
 from copy import deepcopy
+import json
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 from types import SimpleNamespace
 
+from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.test import TestCase
 from botend.models import SeasonMeta, WowItemSnapshot, WowItemVariantSnapshot
 from botend.services.wow_item_display import load_item_tooltip_metadata
 from botend.services.journal_tooltip import cached_tooltip, tooltip
 from botend.portal.adventure_journal import build_loot_projection
 from botend.services.journal_loot_snapshot import coordinate
+
+
+def _ptr_reference_details(status):
+    label = '普通难度装等随角色等级缩放' if status == 'scaling' else '所选难度初始装等未确认'
+    effects = ['装备：造成 800 点伤害。', '使用：提高急速 20%。']
+    reference = {'item_level': 380, 'stats': ['+125 智力', '+90 急速'], 'effects': effects,
+                 'lines': ['PTR-2 默认参考装等 380', '+125 智力', '+90 急速', *effects],
+                 'note': 'PTR-2 默认变体参考，非此难度初始掉落。'}
+    return {'status': status, 'complete': False, 'lines': [label], 'note': '', 'quality': 4,
+            'item_level': None, 'stats': [], 'effects': [], 'default_reference': reference}
 
 
 class JournalDifficultyDisplayTests(TestCase):
@@ -226,6 +239,30 @@ class JournalDifficultyDisplayTests(TestCase):
         cells = BeautifulSoup(html, 'html.parser').select('[data-item-effects]')
         self.assertEqual([cell.get_text(strip=True) for cell in cells], ['', '装备：测试效果。', '', '', ''])
 
+    def test_unconfirmed_ptr_details_show_reference_without_claiming_exact_stats(self):
+        from bs4 import BeautifulSoup
+        from django.template.loader import render_to_string
+
+        for status in ('scaling', 'unconfirmed'):
+            with self.subTest(status=status):
+                details = _ptr_reference_details(status)
+                reference = details['default_reference']
+                row = {'item_id': 60, 'name': '测试饰品', 'visible': True, 'details': details}
+                html = render_to_string('portal/adventure_journal_detail.html', {
+                    'tab': 'loot', 'loot_catalog': [row], 'instance': {'id': 1},
+                    'source': {'key': 'ptr', 'label': '12.2 PTR', 'build': '12.2.0.71269'}})
+                dom = BeautifulSoup(html, 'html.parser')
+                stats = dom.select_one('[data-item-stats]')
+                self.assertIsNone(stats.select_one('details'))
+                self.assertEqual(stats.select_one('.journal-status-pill').get_text(strip=True), details['lines'][0])
+                self.assertEqual(stats.select_one('strong').get_text(strip=True), '参考装等 380（PTR-2 默认）')
+                self.assertEqual([span.text for span in stats.select('.journal-ref-stats span')], reference['stats'])
+                self.assertEqual([p.text for p in dom.select('[data-item-effects] p')], reference['effects'])
+                tips = dom.select_one('[data-wow-item-tooltip]')['data-wow-item-tooltip'].splitlines()
+                self.assertEqual(tips, [*details['lines'], *reference['lines'], reference['note']])
+                self.assertEqual((details['complete'], details['item_level'], details['stats'], details['effects']),
+                                 (False, None, [], []))
+
     def test_lazy_javascript_applies_quality_and_stops_on_unresolved(self):
         import subprocess
         from pathlib import Path
@@ -243,7 +280,8 @@ class Node {
 }
 (async () => {
   for (const data of [{quality:4, complete:true, item_level:260, stats:['+20 智力'], effects:[], lines:['测试装备']},
-                     {quality:null, complete:false, status:'unresolved', note:'此难度未知', lines:['测试装备']}]) {
+                     {quality:null, complete:false, status:'unresolved', note:'此难度未知', lines:['测试装备']},
+                     ...JSON.parse(process.argv[2])]) {
     const stats=new Node(), effects=new Node(), link=new Node(), symbol=new Node('quality-3'), title=new Node('quality-3');
     const row=new Node(); row.dataset={lootId:'250243',detailsLoaded:'false'};
     row.querySelector=s=>({'[data-item-stats]':stats,'[data-item-effects]':effects,
@@ -259,17 +297,155 @@ class Node {
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(count,1);
     assert.equal(effects.textContent,'');
-    assert.deepEqual(effects.children.map(line=>line.textContent),data.effects || []);
+    const reference=data.default_reference;
+    assert.deepEqual(effects.children.map(line=>line.textContent),reference?.effects || data.effects || []);
     const quality = data.quality === null ? 'unknown' : String(data.quality);
     assert(title.classList.has(`quality-${quality}`));
     assert(symbol.classList.has(`quality-${quality}`));
     assert.equal(link.dataset.wowItemTooltipQuality, data.quality === null ? '' : quality);
     if (data.quality === null) assert(!title.classList.has('quality-3'));
-    assert.equal(row.dataset.detailsLoaded,data.complete ? 'true' : 'unresolved');
-    if (!data.complete) assert.equal(stats.textContent,'此难度装等与属性未知');
+    assert.equal(row.dataset.detailsLoaded,data.complete ? 'true' : data.status);
+    if (data.status==='unresolved') assert.equal(stats.textContent,'此难度装等与属性未知');
+    if (reference) {
+      assert.equal(stats.children[0].textContent,data.lines[0]);
+      assert.match(stats.children[1].children[0].textContent,/参考装等 380/);
+      assert.deepEqual(stats.children[1].children[1].children.map(node=>node.textContent),reference.stats);
+      assert.equal(link.dataset.wowItemTooltip,[...data.lines,...reference.lines,reference.note].join('\n'));
+    }
   }
 })().catch(error=>{console.error(error);process.exit(1)});
 '''
-        result = subprocess.run(['node', '-e', script, str(Path(settings.BASE_DIR) / 'static/portal/js/adventure-journal.js')],
+        references = json.dumps([_ptr_reference_details(status) for status in ('scaling', 'unconfirmed')])
+        result = subprocess.run(['node', '-e', script, str(Path(settings.BASE_DIR) / 'static/portal/js/adventure-journal.js'), references],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class JournalDropBrowserTests(StaticLiveServerTestCase):
+    def test_edge_switches_boss_and_displays_ptr_reference(self):
+        try:
+            from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
+        except ImportError:
+            self.skipTest('需要 Playwright')
+
+        bosses = [{'id': 30, 'name': '测试首领', 'difficulty_ids': [1]},
+                  {'id': 31, 'name': '第二首领', 'difficulty_ids': [1]}]
+        source = {'key': 'ptr', 'label': '12.2 PTR', 'build': '12.2.0.71269'}
+        instance = {'id': 1221197, 'name': '奥达曼', 'kind': 'dungeon', 'kind_label': '地下城',
+                    'difficulty_ids': [1], 'source': source}
+        index = {'release': {'id': 12}, 'difficulties': [{'id': 1, 'name': '普通'}]}
+        data = {'instance': instance, 'bosses': bosses, 'loot_versions': {'1': 'fixture'}}
+        projection = {'snapshot': {'state': 'ready'}, 'loot_total': 2, 'loot': [
+            {'item_id': ident, 'name': name, 'quality': 4, 'slot': 12, 'slot_name': '饰品',
+             'item_type': 'slot:12', 'type_name': '饰品', 'filter_classes': [1], 'filter_specs': [71],
+             'search_names': [name], 'sources': owners, 'details': _ptr_reference_details(status)}
+            for ident, name, owners, status in [(60, '共享饰品', bosses, 'scaling'),
+                                                (61, '专属饰品', bosses[1:], 'unconfirmed')]
+        ]}
+
+        def skills(_index, _data, boss, _difficulty):
+            return {'boss': boss, 'roles': [], 'sections': []}
+
+        with (patch('botend.portal.adventure_journal.journal_files.read_index', return_value=index),
+              patch('botend.portal.adventure_journal.journal_files.read_instance', return_value=data),
+              patch('botend.portal.adventure_journal.journal_files.read_skills', side_effect=skills),
+              patch('botend.services.journal_loot_snapshot.read_loot_projection', return_value=projection),
+              sync_playwright() as pw):
+            try:
+                browser = pw.chromium.launch(channel='msedge')
+            except PlaywrightError as exc:
+                if 'distribution' not in str(exc) and 'Executable doesn' not in str(exc):
+                    raise
+                self.skipTest('本机未安装 Edge')
+            with browser:
+                for theme in ('light', 'dark'):
+                    for width in (1280, 375, 320):
+                        with self.subTest(theme=theme, width=width):
+                            mobile = width < 500
+                            page = browser.new_page(viewport={'width': width, 'height': 850},
+                                                    is_mobile=mobile, has_touch=mobile)
+                            try:
+                                page.add_init_script(f'localStorage.setItem("lmonitor-portal-theme", "{theme}");')
+                                self.exercise_edge(page, expect, mobile, width, theme)
+                            finally:
+                                page.close()
+
+    def exercise_edge(self, page, expect, mobile, width, theme):
+        errors, requests = [], []
+        page.on('pageerror', lambda error: errors.append(error.stack or str(error)))
+        page.on('request', lambda request: requests.append(request.url))
+        page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(self.live_server_url + '/')
+                   else route.fulfill(status=204))
+        page.goto(self.live_server_url + '/portal/adventure-journal/1221197/?tab=skills&boss=30&difficulty=1&role=tank')
+        if theme == 'dark':
+            expect(page.locator('html.portal-theme-dark')).to_have_count(1)
+        else:
+            expect(page.locator('html.portal-theme-dark')).to_have_count(0)
+
+        def activate(locator):
+            locator.tap() if mobile else locator.click()
+
+        def check_width():
+            self.assertLessEqual(page.evaluate('Math.max(document.body.scrollWidth, document.documentElement.scrollWidth)'), width)
+
+        check_width()
+        activate(page.get_by_role('link', name='本首领掉落 1'))
+        page.locator('.journal-boss-pills').wait_for()
+        page.evaluate('window.journalDocument = true')
+        before_switch = len([url for url in requests if '/portal/adventure-journal/1221197/' in url])
+        sidebar = page.locator('.journal-sidebar')
+        pills = page.locator('.journal-boss-pills')
+        select = page.locator('select[name="loot_boss"]')
+        skills_tab = page.locator('[data-journal-skills-tab]')
+        visible_rows = page.locator('[data-loot-id]:visible')
+
+        def check_boss(ident, name, count):
+            expect(page.locator('[data-loot-heading]')).to_have_text(f'{name} · 首领掉落' if ident else '副本掉落')
+            expect(visible_rows).to_have_count(count)
+            expect(page.locator('[data-loot-tab-count]')).to_have_text(str(count))
+            expect(select).to_have_value(ident)
+            selector = f'[data-loot-boss-trigger="{ident}"]'
+            expect(sidebar.locator(selector)).to_have_attribute('aria-current', 'page')
+            expect(pills.locator(selector)).to_have_attribute('aria-pressed', 'true')
+            params = parse_qs(urlsplit(page.url).query)
+            self.assertEqual(params.get('loot_boss', ['']), [ident])
+            self.assertEqual(params['difficulty'], ['1'])
+            back = parse_qs(urlsplit(skills_tab.get_attribute('href')).query)
+            self.assertEqual((back['boss'], back['role']), ([ident or '30'], ['tank']))
+            expect(skills_tab).to_have_text(f'查看「{name}」战斗指南' if ident else '首领战斗指南')
+            check_width()
+
+        check_boss('30', '测试首领', 1)
+        page.locator('[name="loot_q"]').fill('饰品')
+        activate(sidebar.locator('[data-loot-boss-trigger="31"]'))
+        check_boss('31', '第二首领', 2)
+        self.assertEqual(parse_qs(urlsplit(skills_tab.get_attribute('href')).query)['loot_q'], ['饰品'])
+        for item_id in (60, 61):
+            row = page.locator(f'[data-loot-id="{item_id}"]')
+            expect(row.locator('.journal-ref-stats')).to_contain_text('参考装等 380（PTR-2 默认）')
+            expect(row.locator('[data-item-stats]')).to_contain_text('+125 智力')
+            expect(row.locator('[data-item-effects] strong').first).to_have_text('800')
+            link = row.locator('.journal-loot-link')
+            if not mobile:
+                link.hover()
+                expect(page.locator('#wow-item-tooltip')).to_contain_text('使用：提高急速 20%')
+            activate(link)
+            tooltip = page.get_by_role('dialog')
+            expect(tooltip).to_contain_text('+90 急速')
+            expect(tooltip).to_contain_text('使用：提高急速 20%')
+            expect(tooltip).to_contain_text('非此难度初始掉落')
+            activate(tooltip.get_by_role('button', name='关闭详情'))
+
+        activate(page.locator('[data-loot-id="60"] .journal-drop-source-btn[data-loot-boss-trigger="30"]'))
+        check_boss('30', '测试首领', 1)
+        activate(pills.locator('[data-loot-boss-trigger="31"]'))
+        check_boss('31', '第二首领', 2)
+        activate(sidebar.locator('[data-loot-boss-trigger=""]'))
+        check_boss('', '', 2)
+        select.select_option('31')
+        check_boss('31', '第二首领', 2)
+        self.assertTrue(page.evaluate('window.journalDocument'))
+        self.assertEqual(len([url for url in requests if '/portal/adventure-journal/1221197/' in url]), before_switch)
+        activate(skills_tab)
+        expect(page.locator('.journal-boss-heading h2')).to_have_text('第二首领')
+        self.assertEqual(errors, [])

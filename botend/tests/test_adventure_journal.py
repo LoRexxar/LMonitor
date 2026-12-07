@@ -556,6 +556,33 @@ class JournalPublicationTests(TestCase):
         self.assertEqual(form.select_one('[name="loot_q"]')['value'], '英雄')
         self.assertIsNotNone(form.select_one('noscript button[type="submit"]'))
 
+    def test_ptr_dungeon_defaults_to_mythic_but_honors_explicit_difficulty(self):
+        from botend.portal import adventure_journal
+
+        path = '/portal/adventure-journal/1221197/'
+        difficulties = [1, 2, 23, 24]
+        source = {'key': 'ptr', 'label': '12.2 PTR', 'build': '12.2.0.71269'}
+        instance = {'id': 1221197, 'kind': 'dungeon', 'name': '奥达曼', 'difficulty_ids': difficulties, 'source': source}
+        index = {'release': {'id': 12}, 'difficulties': [{'id': d, 'name': str(d)} for d in difficulties]}
+        data = {'instance': instance, 'bosses': [{'id': 30, 'name': '测试首领', 'difficulty_ids': difficulties}],
+                'loot_versions': {str(d): f'loot-{d}' for d in difficulties}}
+        with patch.object(adventure_journal.journal_files, 'read_index', return_value=index), \
+                patch.object(adventure_journal.journal_files, 'read_instance', return_value=data), \
+                patch('botend.services.journal_loot_snapshot.read_loot_projection', return_value={
+                    'snapshot': {'state': 'ready'}}) as projection:
+            for query, expected in (({}, 23), ({'difficulty': '无效'}, 23), ({'difficulty': '0'}, 23),
+                                    ({'difficulty': '1'}, 1), ({'difficulty': '2'}, 2), ({'difficulty': '24'}, 24)):
+                with self.subTest(query=query):
+                    response = self.client.get(path, query)
+                    self.assertEqual(response.context['difficulty'], expected)
+                    projection.assert_called_with(12, 1221197, expected, source, journal_version=f'loot-{expected}')
+            self.assertEqual(self.client.get(path, {'difficulty': 99}).status_code, 404)
+            for kind, origin, available in (('raid', source, difficulties),
+                    ('dungeon', {**source, 'key': 'retail'}, difficulties), ('dungeon', source, [1, 2])):
+                with self.subTest(kind=kind, origin=origin, available=available):
+                    instance.update(kind=kind, source=origin, difficulty_ids=available)
+                    self.assertEqual(self.client.get(path).context['difficulty'], 1)
+
     def test_equipment_details_are_inline_when_cached(self):
         from botend.models import WowItemVariantSnapshot
         WowItemVariantSnapshot.objects.filter(item__item_id=60).update(
@@ -635,6 +662,9 @@ class JournalPublicationTests(TestCase):
         self.assertNotContains(response, '无额外装备特效')
 
     def test_instance_loot_aggregates_sources_and_filters_type_independently_of_guide(self):
+        from urllib.parse import parse_qs, urlsplit
+        from bs4 import BeautifulSoup
+
         tables = fixture()
         tables['JournalEncounter'].append({**tables['JournalEncounter'][0], 'ID': '31', 'Name_lang': '第二首领', 'FirstSectionID': '0'})
         tables['Item'].append({'ID': '63', 'ClassID': '4', 'SubclassID': '4', 'InventoryType': '5'})
@@ -658,11 +688,28 @@ class JournalPublicationTests(TestCase):
         self.assertEqual([r['item_id'] for r in first['loot']], [60])
         second = self.client.get(url, {'loot_boss': 31}).json()
         self.assertEqual({r['item_id'] for r in second['loot']}, {60, 63})
+        self.assertEqual([(b['id'], b['loot_count']) for b in second['bosses']], [(30, 1), (31, 2)])
         with patch('botend.services.journal_tooltip.tooltip', return_value={'name': '板甲胸甲', 'lines': []}):
             self.assertEqual(self.client.get('/portal/api/adventure-journal/10/tooltip/item/63/').status_code, 200)
-        guide = self.client.get('/portal/adventure-journal/10/', {'boss': 31, 'tab': 'skills'})
+        path = '/portal/adventure-journal/10/'
+        guide = self.client.get(path, {'boss': 31, 'tab': 'skills', 'difficulty': 1, 'role': 'tank', 'loot_q': '胸甲'})
         self.assertContains(guide, '战斗指南')
         self.assertNotContains(guide, 'class="journal-loot-table"')
+        tabs = BeautifulSoup(guide.content, 'html.parser').select_one('.journal-tabs')
+        self.assertEqual(tabs.select_one('[aria-current="page"]').get_text(' ', strip=True), '战斗指南 0')
+        boss_loot = next(a['href'] for a in tabs.select('a') if '本首领掉落' in a.get_text())
+        params = parse_qs(urlsplit(boss_loot).query)
+        self.assertEqual(params, {'tab': ['loot'], 'loot_boss': ['31'], 'difficulty': ['1'],
+                                  'role': ['tank'], 'loot_q': ['胸甲']})
+        loot = self.client.get(path + boss_loot)
+        dom = BeautifulSoup(loot.content, 'html.parser')
+        self.assertEqual(dom.select_one('[data-loot-heading]').get_text(strip=True), '第二首领 · 首领掉落')
+        self.assertEqual([row['data-loot-id'] for row in dom.select('[data-loot-id]:not([hidden])')], ['63'])
+        self.assertEqual(dom.select_one('.journal-sidebar [aria-current]')['data-loot-boss-trigger'], '31')
+        back = parse_qs(urlsplit(dom.select_one('[data-journal-skills-tab]')['href']).query)
+        self.assertEqual(back, {'tab': ['skills'], 'boss': ['31'], 'difficulty': ['1'], 'role': ['tank'], 'loot_q': ['胸甲']})
+        all_link = dom.select_one('.journal-loot-nav')['href']
+        self.assertNotIn('loot_boss', parse_qs(urlsplit(all_link).query))
 
     def test_central_catalog_fallback_marks_equipment_as_basic(self):
         WowItemSnapshot.objects.filter(item_id=60).update(

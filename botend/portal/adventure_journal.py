@@ -1,4 +1,5 @@
 """冒险手册公开目录、首领详情及其共用数据接口。"""
+from collections import Counter
 from urllib.parse import urlencode
 
 from django.http import Http404, HttpResponse, HttpResponseRedirect, JsonResponse
@@ -115,14 +116,23 @@ def catalog_data(request):
     return result
 
 
+def _detail_difficulty(request, instance):
+    available = instance['difficulty_ids']
+    difficulty = integer(request.GET.get('difficulty'), available[0] if available else 0)
+    if (integer(request.GET.get('difficulty')) <= 0 and instance.get('kind') == 'dungeon'
+            and 23 in available and _is_ptr_preview(instance['source'])):
+        difficulty = 23
+    if difficulty not in available:
+        raise Http404('此副本不支持所选难度')
+    return difficulty
+
+
 def detail_data(request, instance_id, *, for_html=False):
     index = journal_files.read_index()
     data = journal_files.read_instance(index, instance_id)
     instance = data['instance']
     available = instance['difficulty_ids']
-    difficulty = integer(request.GET.get('difficulty'), available[0] if available else 0)
-    if difficulty not in available:
-        raise Http404('此副本不支持所选难度')
+    difficulty = _detail_difficulty(request, instance)
     role = request.GET.get('role', '')
     role = role if role in ('tank', 'healer', 'dps') else ''
     selected = integer(request.GET.get('boss'))
@@ -134,26 +144,33 @@ def detail_data(request, instance_id, *, for_html=False):
     spec_id = integer(request.GET.get('spec'))
     if spec_id not in {spec['id'] for spec in specs}:
         spec_id = 0
-    keep = {key: request.GET[key] for key in ('slot', 'item_type', 'loot_q', 'loot_boss') if key in request.GET}
+    keep = {key: request.GET[key] for key in ('slot', 'item_type', 'loot_q') if key in request.GET}
     keep.update({'class': class_id or '', 'spec': spec_id or '', 'difficulty': difficulty, 'role': role})
+    boss_links = {row['id']: {'id': row['id'], 'name': row['name'], 'loot_count': 0,
+                             'url': '?' + urlencode({**keep, 'tab': 'skills', 'boss': row['id']}),
+                             'loot_url': '?' + urlencode({**keep, 'tab': 'loot', 'loot_boss': row['id']})}
+                  for row in bosses}
+    selected_loot = boss_links.get(integer(request.GET.get('loot_boss')))
+    selected_guide = boss_links.get(boss['id']) if boss else None
+    skills_link = selected_loot or selected_guide
+    all_loot_url = '?' + urlencode({**keep, 'tab': 'loot'})
     source = instance['source']
     result = {'release': journal_files.release_summary(index), 'source': source, 'instance': instance,
-              'bosses': [{'id': row['id'], 'name': row['name'], 'url': '?' + urlencode({**keep, 'tab': 'skills', 'boss': row['id']})}
-                         for row in bosses], 'boss': None, 'difficulty': difficulty, 'role': role,
+              'bosses': list(boss_links.values()), 'boss': None, 'difficulty': difficulty, 'role': role,
               'difficulties': [row for row in index['difficulties'] if row['id'] in available],
               'roles': [{'id': key, 'name': label} for _, key, label in ROLE_FLAGS],
               'slots': [], 'classes': [{'id': cid, 'name': label} for cid, label in CLASSES],
               'slot': request.GET.get('slot', ''), 'class_id': class_id, 'spec_id': spec_id, 'specs': specs,
-              'item_type': request.GET.get('item_type', ''), 'loot_boss': integer(request.GET.get('loot_boss')),
+              'item_type': request.GET.get('item_type', ''), 'loot_boss': selected_loot['id'] if selected_loot else 0,
               'loot_q': request.GET.get('loot_q', '').strip()[:100], 'loot': [], 'loot_total': 0, 'item_types': [],
-              'loot_url': '?' + urlencode({**keep, 'tab': 'loot'}),
+              'all_loot_url': all_loot_url, 'loot_url': selected_loot['loot_url'] if selected_loot else all_loot_url,
+              'active_loot_boss': selected_loot, 'boss_loot_url': selected_guide['loot_url'] if selected_guide else '',
+              'skills_url': skills_link['url'] if skills_link else '',
               'tab': 'skills' if request.GET.get('tab') == 'skills' or ('tab' not in request.GET and selected) else 'loot'}
     if instance['kind'] == 'world':
         result['difficulties'] = [{'id': difficulty, 'name': '世界首领'}]
     if not boss:
         return result
-    if result['loot_boss'] and result['loot_boss'] not in {row['id'] for row in bosses}:
-        result['loot_boss'] = 0
     from botend.services.journal_loot_snapshot import read_loot_projection
     projection = read_loot_projection(index['release']['id'], instance_id, difficulty, source,
                                       journal_version=data['loot_versions'][str(difficulty)])
@@ -171,10 +188,14 @@ def detail_data(request, instance_id, *, for_html=False):
             icon_url = display_image_url(row.get('icon_url'))
         drops.append({**row, 'icon_url': icon_url, 'details': details,
                       'visible': loot_matches(row, result)})
+    loot_counts = Counter(owner['id'] for row in drops for owner in row['sources'])
+    for entry in boss_links.values():
+        entry['loot_count'] = loot_counts[entry['id']]
     filtered = [row for row in drops if row['visible']]
     result['loot_catalog'] = drops
     result['loot_filter_data'] = {
         'specs': {str(cid): specialization_options(cid) for cid, _ in CLASSES},
+        'bosses': [{key: row[key] for key in ('id', 'name', 'url', 'loot_count')} for row in result['bosses']],
         'rows': [{key: row[key] for key in ('item_id', 'slot', 'item_type', 'sources', 'search_names', 'filter_classes', 'filter_specs')}
                  for row in drops],
     }
@@ -192,7 +213,7 @@ def detail_data(request, instance_id, *, for_html=False):
         # 掉落 HTML 只需要首领身份；不加载任何战斗技能正文。
         result['boss'] = {'id': boss['id'], 'name': boss['name']}
     result['boss'].update(loot=[row for row in filtered if boss['id'] in {owner['id'] for owner in row['sources']}],
-                          loot_total=sum(boss['id'] in {owner['id'] for owner in row['sources']} for row in drops))
+                          loot_total=loot_counts[boss['id']])
     return result
 
 
@@ -348,10 +369,7 @@ class PortalAdventureJournalAPIView(View):
                 from botend.services.journal_loot_snapshot import read_loot_projection
                 index = journal_files.read_index()
                 data = journal_files.read_instance(index, instance_id)
-                available = data['instance']['difficulty_ids']
-                difficulty = integer(request.GET.get('difficulty'), available[0] if available else 0)
-                if difficulty not in available:
-                    raise Http404
+                difficulty = _detail_difficulty(request, data['instance'])
                 projection = read_loot_projection(index['release']['id'], instance_id, difficulty, data['instance']['source'],
                                                   journal_version=data['loot_versions'][str(difficulty)])
                 response = JsonResponse({'snapshot': projection['snapshot']})
@@ -387,10 +405,7 @@ class PortalAdventureJournalTooltipView(View):
         try:
             index = journal_files.read_index()
             data = journal_files.read_instance(index, instance_id)
-            available = data['instance']['difficulty_ids']
-            difficulty = integer(request.GET.get('difficulty'), available[0] if available else 0)
-            if difficulty not in available:
-                raise Http404('此副本不支持所选难度')
+            difficulty = _detail_difficulty(request, data['instance'])
             owners, boss = journal_files.select_boss(data, difficulty, integer(request.GET.get('boss')))
             if not boss:
                 raise Http404('没有首领')

@@ -87,12 +87,13 @@
       document.querySelector('[data-journal-skills]').innerHTML = boss.skills.map(renderSkill).join('') ||
         '<div class="journal-empty"><p>游戏手册暂无此首领在当前筛选条件下的技能说明。</p></div>';
       document.querySelector('[data-journal-dynamic]').hidden = !boss.has_dynamic;
+      document.querySelector('[data-skill-tab-count]').textContent = boss.skill_total;
       document.getElementById('journal-expand').textContent = '展开全部';
       const url = new URL(location.href);
       if (role) url.searchParams.set('role', role); else url.searchParams.delete('role');
       history.replaceState(null, '', url);
       document.querySelectorAll('input[name="role"]').forEach(input => { input.value = role; });
-      document.querySelectorAll('.journal-sidebar a[href*="?"]').forEach(link => {
+      document.querySelectorAll('[data-journal-filter-link]').forEach(link => {
         const target = new URL(link.href);
         if (role) target.searchParams.set('role', role); else target.searchParams.delete('role');
         link.href = target.pathname + target.search;
@@ -108,6 +109,16 @@
   }
 
   const itemRequests = new Map();
+  const tooltipLines = data => [
+    ...(data.lines || []), data.note, ...(data.default_reference?.lines || []), data.default_reference?.note,
+  ].filter(Boolean);
+  const appendText = (parent, tag, text, className = '') => {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    if (className) element.className = className;
+    parent.append(element);
+    return element;
+  };
   const emphasizeValues = parent => {
     parent.querySelectorAll('p').forEach(paragraph => {
       const pieces = paragraph.textContent.split(/(\d[\d,.]*%?)/g);
@@ -149,7 +160,7 @@
         try {
           const data = await fetchDetails('item', row.dataset.lootId);
           const link = row.querySelector('.journal-loot-link');
-          link.dataset.wowItemTooltip = [...(data.lines || []), data.note || ''].join('\n');
+          link.dataset.wowItemTooltip = tooltipLines(data).join('\n');
           if (Number.isInteger(data.quality) || data.quality === null) {
             link.dataset.wowItemTooltipQuality = data.quality === null ? '' : String(data.quality);
             const qualityClass = data.quality === null ? 'quality-unknown' : `quality-${data.quality}`;
@@ -166,17 +177,24 @@
             icon.addEventListener('error', () => { icon.hidden = true; });
             row.querySelector('.journal-loot-symbol').append(icon);
           }
-          effects.replaceChildren(...(data.effects || []).map(text => {
-            const line = document.createElement('p');
-            line.textContent = text;
-            return line;
-          }));
+          effects.replaceChildren();
+          const reference = data.default_reference;
+          const effectLines = data.effects?.length ? data.effects : (reference?.effects || []);
+          effectLines.forEach(text => appendText(effects, 'p', text));
           emphasizeValues(effects);
           if (!data.complete) {
             if (data.status === 'not_equipment') {
               stats.textContent = '非装备掉落';
             } else if (data.status === 'scaling' || data.status === 'unconfirmed') {
-              stats.textContent = data.lines[0];
+              stats.replaceChildren();
+              appendText(stats, 'span', data.lines[0], 'journal-status-pill');
+              if (reference) {
+                const block = appendText(stats, 'div', '', 'journal-ref-stats');
+                appendText(block, 'strong', `参考装等 ${reference.item_level}（PTR-2 默认）`);
+                const attributes = appendText(block, 'div', '');
+                (reference.stats || []).forEach(text => appendText(attributes, 'span', text));
+                appendText(block, 'small', '非此难度初始装等', 'journal-ref-note');
+              }
             } else if (data.status === 'partial') {
               stats.textContent = '此难度装等与属性待确认';
             } else if (data.status === 'unresolved') {
@@ -190,13 +208,8 @@
             continue;
           }
           stats.replaceChildren();
-          const append = (parent, tag, text) => {
-            const element = document.createElement(tag);
-            element.textContent = text;
-            parent.append(element);
-          };
-          if (data.item_level) append(stats, 'strong', `装等 ${data.item_level}${data.reward_scope === 'initial:max-level-90' ? '（90级）' : ''}`);
-          (data.stats?.length ? data.stats : ['无基础属性']).forEach(text => append(stats, 'span', text));
+          if (data.item_level) appendText(stats, 'strong', `装等 ${data.item_level}${data.reward_scope === 'initial:max-level-90' ? '（90级）' : ''}`);
+          (data.stats?.length ? data.stats : ['无基础属性']).forEach(text => appendText(stats, 'span', text));
           row.dataset.detailsLoaded = 'true';
         } catch (_) {
           row.dataset.detailsLoaded = 'error';
@@ -210,9 +223,26 @@
   };
   if (lootForm && filterData && snapshot?.state === 'ready') {
     const rows = Array.from(document.querySelectorAll('[data-loot-id]'));
-    const keys = ['slot', 'class', 'spec', 'item_type', 'loot_boss', 'loot_q'];
+    const sharedKeys = ['slot', 'class', 'spec', 'item_type', 'loot_q'];
+    const bossSelect = lootForm.elements.loot_boss;
+    const bosses = new Map(filterData.bosses.map(boss => [String(boss.id), boss]));
+    const fallbackGuide = bosses.get(document.body.dataset.journalBoss);
+    const sidebarChoices = document.querySelectorAll('.journal-sidebar [data-loot-boss-trigger]');
+    const pills = document.querySelector('.journal-boss-pills');
+    const heading = document.querySelector('[data-loot-heading]');
+    const guideTab = document.querySelector('[data-journal-skills-tab]');
+    const tabCount = document.querySelector('[data-loot-tab-count]');
+    const filterLinks = document.querySelectorAll('[data-journal-filter-link]');
+    const syncFilters = (target, filters, keys) => {
+      keys.forEach(key => {
+        if (filters[key]) target.searchParams.set(key, filters[key]);
+        else target.searchParams.delete(key);
+      });
+    };
     const apply = () => {
-      const filters = Object.fromEntries(keys.map(key => [key, lootForm.elements[key]?.value || '']));
+      const filters = Object.fromEntries(sharedKeys.map(key => [key, lootForm.elements[key].value]));
+      filters.loot_boss = bossSelect.value;
+      const boss = bosses.get(filters.loot_boss);
       let count = 0;
       filterData.rows.forEach((item, index) => {
         const visible = JournalLootFilter(item, filters);
@@ -221,16 +251,39 @@
       });
       document.querySelector('[data-loot-count]').textContent = `${count} 件匹配物品 · ${filters.spec ? '已按拾取专精筛选。' : '选择职业和拾取专精，查看对应掉落。'}`;
       document.querySelector('[data-loot-empty]').hidden = count > 0;
+      heading.textContent = boss ? `${boss.name} · 首领掉落` : '副本掉落';
+      if (tabCount) tabCount.textContent = count;
+      if (guideTab) {
+        guideTab.textContent = boss ? `查看「${boss.name}」战斗指南` : '首领战斗指南';
+        guideTab.href = (boss || fallbackGuide).url;
+      }
+      sidebarChoices.forEach(link => {
+        if (link.dataset.lootBossTrigger === filters.loot_boss) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
+      });
+      pills?.querySelectorAll('button').forEach(button => {
+        button.setAttribute('aria-pressed', String(button.dataset.lootBossTrigger === filters.loot_boss));
+      });
       const url = new URL(location.href);
-      keys.forEach(key => { if (filters[key]) url.searchParams.set(key, filters[key]); else url.searchParams.delete(key); });
+      url.searchParams.set('tab', 'loot');
+      syncFilters(url, filters, [...sharedKeys, 'loot_boss']);
       history.replaceState(null, '', url);
-      document.querySelectorAll('.journal-sidebar a[href*="?"]').forEach(link => {
+      filterLinks.forEach(link => {
         const target = new URL(link.href);
-        keys.forEach(key => { if (filters[key]) target.searchParams.set(key, filters[key]); else target.searchParams.delete(key); });
+        syncFilters(target, filters, sharedKeys);
         link.href = target.pathname + target.search;
       });
       loadLoot();
     };
+    document.addEventListener('click', event => {
+      const trigger = event.target.closest?.('[data-loot-boss-trigger]');
+      if (!trigger || event.defaultPrevented || event.button !== 0 || event.ctrlKey
+          || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      bossSelect.value = trigger.dataset.lootBossTrigger;
+      apply();
+    });
+    if (pills) pills.hidden = false;
     lootForm.addEventListener('submit', event => {
       if (lootForm.elements.difficulty.value !== document.body.dataset.journalDifficulty) return;
       event.preventDefault();
@@ -314,22 +367,19 @@
         source.href = data.url || link.href;
         source.textContent = `在 ${data.source || 'Wowhead'} 查看来源 ↗`;
       } else {
-        link.dataset.wowItemTooltip = [...(data.lines || []), data.note || ''].join('\n');
+        link.dataset.wowItemTooltip = tooltipLines(data).join('\n');
       }
       content.replaceChildren();
       const title = document.createElement('h3');
       title.textContent = data.name;
       if (Number.isInteger(data.quality)) title.classList.add(`quality-${data.quality}`);
       content.append(title);
-      data.lines.forEach(line => {
-        const paragraph = document.createElement('p');
-        paragraph.textContent = line;
-        content.append(paragraph);
-      });
-      const note = document.createElement('p');
-      note.className = 'journal-note';
-      note.textContent = data.note;
-      content.append(note);
+      if (source) {
+        data.lines.forEach(line => appendText(content, 'p', line));
+        appendText(content, 'p', data.note, 'journal-note');
+      } else {
+        tooltipLines(data).forEach(line => appendText(content, 'p', line));
+      }
       if (source) content.append(source);
     } catch (error) {
       if (controller.signal.aborted || pending !== controller) return;
