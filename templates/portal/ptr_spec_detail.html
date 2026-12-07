@@ -1,0 +1,220 @@
+{% load static tz l10n wow_tags site_images %}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    {% include 'shared/_site_favicon.html' %}
+    <title>{{ spec.spec_name_cn }}{{ spec.class_name_cn }} · 12.2 PTR 大秘境 - 魔兽世界每日节奏</title>
+    <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
+    <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
+    <link rel="stylesheet" href="{% static 'portal/css/spec-overview.css' %}?v=20261120_trinkets_3">
+    <link rel="stylesheet" href="{% static 'portal/css/talent-tree-theme.css' %}?v=talent-ui-20261207c">
+    <link rel="stylesheet" href="{% static 'portal/css/player-talent-tree.css' %}?v=talent-ui-20261207c">
+    <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus.css' %}?v=20261207_ptr_stats">
+    <script defer src="{% static 'portal/js/player-talent-tree.js' %}?v=talent-ui-20261207c"></script>
+    <script defer src="{% static 'portal/js/ptr-mplus-dps-rankings.js' %}?v=20261207_ptr_stats"></script>
+</head>
+<body class="portal-bg ptr-stats-page">
+    {% include 'portal/_header.html' %}
+    <main class="ptr-shell">
+        <header class="ptr-panel ptr-hero">
+            <div>
+                <span class="ptr-branch">12.2 PTR</span>
+                <div class="ptr-spec-heading">
+                    {% with icon=spec.icon_url|published_image_url %}{% if icon %}<img src="{{ icon }}" width="44" height="44" alt="">{% endif %}{% endwith %}
+                    <h1>{{ spec.spec_name_cn }}{{ spec.class_name_cn }}大秘境统计</h1>
+                </div>
+                <p>{{ role_label }}{% if summary.talent_version.current_build %} <span aria-hidden="true">·</span> PTR 天赋构建 {{ summary.talent_version.current_build }}{% endif %}</p>
+            </div>
+            <nav class="ptr-actions" aria-label="相关页面">
+                <a class="ptr-button ptr-button-accent" href="{{ simulator_url }}">PTR 天赋模拟器</a>
+                <a class="ptr-button" href="{% url 'portal_ptr_specs' %}">PTR 全职业数据</a>
+                <a class="ptr-button" href="{% url 'portal_ptr_mplus_dps_rankings' %}">PTR 大秘境 DPS 榜单</a>
+            </nav>
+        </header>
+
+        {% if not summary.sample_size %}
+        <p class="ptr-panel ptr-state" role="status">还没有此专精的 PTR 限时样本。采集完成后会在此显示统计与日志。</p>
+        {% else %}
+        <dl class="ptr-metrics ptr-detail-metrics" aria-label="专精数据总览">
+            <div><dt>样本覆盖</dt><dd>{{ summary.sample_size }}<small> / {{ summary.sample_cap }}</small></dd>{% if summary.low_sample %}<small class="ptr-low">样本不足</small>{% endif %}</div>
+            <div><dt>平均 DPS</dt><dd>{{ summary.dps.avg|floatformat:'0g' }}</dd><small>中位 {{ summary.dps.median|floatformat:'0g' }} · {{ summary.dps.min|floatformat:'0g' }}–{{ summary.dps.max|floatformat:'0g' }}</small></div>
+            <div><dt>平均层数</dt><dd>+{{ summary.avg_keystone_level|floatformat:1 }}</dd><small>最低 +{{ summary.keystone.min }} · 最高 +{{ summary.keystone.max }}</small></div>
+            <div><dt>平均通关</dt><dd>{{ summary.clear_time.avg_fmt|default:'—' }}</dd><small>中位 {{ summary.clear_time.median_fmt|default:'—' }}</small></div>
+        </dl>
+        <div class="ptr-tags ptr-dungeons" aria-label="副本贡献">
+            {% for dungeon in summary.dungeon_breakdown %}<span>{{ dungeon.dungeon_name }} <b>{{ dungeon.count }} 场</b></span>{% endfor %}
+        </div>
+
+        <section class="ptr-panel ptr-section ptr-talent" aria-labelledby="ptr-talent-title">
+            <div class="ptr-section-head"><h2 id="ptr-talent-title">热门 PTR 天赋树</h2><p>有效天赋样本 {{ summary.talent_sample_size|default:0 }} 份</p></div>
+            {% with model=summary.talent_popularity_tree.render_model %}
+            {% if model.layout.width and model.layout.height %}
+            {% localize off %}
+            <p class="ptr-tree-hint ptr-muted">可横向滑动查看全部天赋树。</p>
+            <div class="talent-stage-scroll" tabindex="0" role="region" aria-label="热门 PTR 天赋树图">
+                <div class="ptr-tree-canvas">
+                <div class="talent-stage-scale-wrapper" data-fit-content-height data-stage-width="{{ model.layout.width }}" data-stage-height="{{ model.layout.height }}">
+                    <div class="talent-render-stage" style="width:{{ model.layout.width }}px;height:{{ model.layout.height }}px" data-layout-mode="{{ model.layout_mode }}">
+                        <svg class="talent-stage-svg" viewBox="0 0 {{ model.layout.width }} {{ model.layout.height }}" preserveAspectRatio="xMinYMin meet" aria-hidden="true">
+                        {% for tree in model.trees %}{% if tree.panel %}
+                            <g class="talent-path-group talent-path-group--{{ tree.tree_type }}" data-tree-type="{{ tree.tree_type }}">
+                                {% for path in tree.paths %}<path class="talent-path" d="{{ path.svg_path }}" data-parent-key="{{ path.parent_key }}" data-child-key="{{ path.child_key }}"></path>{% endfor %}
+                            </g>
+                        {% endif %}{% endfor %}
+                        </svg>
+                        {% for tree in model.trees %}{% if tree.panel %}
+                            <section class="talent-panel talent-panel--{{ tree.tree_type }}" style="left:{{ tree.panel.x }}px;top:{{ tree.panel.y }}px;width:{{ tree.panel.width }}px;height:{{ tree.panel.height }}px" data-tree-type="{{ tree.tree_type }}">
+                                <div class="talent-panel-head"><div><div class="talent-panel-title">{{ tree.title }}</div>{% if tree.tree_type == 'hero' %}<div class="talent-panel-subtitle">选择率 {{ tree.subtree_usage_pct }}%</div>{% endif %}</div></div>
+                            </section>
+                            {% for node in tree.nodes %}
+                            <a class="talent-node-card talent-node-card--tree{% if node.selected %} is-selected{% else %} is-unselected{% endif %}{% if node.is_choice_node %} is-choice-node{% endif %}"
+                               style="left:{{ node.x }}px;top:{{ node.y }}px;width:{{ node.width }}px;height:{{ node.height }}px"
+                               href="{% if node.spell_id %}https://www.wowhead.com/ptr-2/spell={{ node.spell_id }}{% else %}#ptr-talent-title{% endif %}"{% if node.spell_id %} target="_blank" rel="noopener noreferrer"{% endif %}
+                               data-node-key="{{ node.node_key }}" data-tree-type="{{ node.tree_type }}" aria-label="{{ node.name }}，选择率 {{ node.usage_pct|default:0 }}%">
+                                <div class="talent-node-icon">
+                                    {% if node.is_choice_node and node.choice_options and not node.selected %}
+                                    <div class="talent-icon-split">
+                                        {% for option in node.choice_options|slice:':2' %}
+                                        <span class="talent-icon-split-half {% if forloop.first %}is-left{% else %}is-right{% endif %}">{% if option.icon %}<img src="{% wow_icon option.icon 'small' %}" alt="{{ option.name }}">{% else %}<span>?</span>{% endif %}</span>
+                                        {% endfor %}
+                                    </div>
+                                    {% elif node.icon %}<img src="{% wow_icon node.icon 'small' %}" width="42" height="42" alt="">{% else %}<span>ID</span>{% endif %}
+                                </div>
+                                {% if node.selected %}<span class="talent-node-points">{{ node.usage_pct|default:0 }}%</span>{% endif %}
+                                {% if node.is_choice_node and node.choice_options %}
+                                <div class="talent-choice-popup">
+                                    {% for option in node.choice_options %}
+                                    <span class="talent-choice-popup-option{% if node.selected_choice_index == forloop.counter0 %} is-active{% endif %}" data-option-name="{{ option.name }}" data-option-desc="{{ option.description_zh|default:option.description }}">
+                                        {% if option.icon %}<img class="talent-choice-popup-icon" src="{% wow_icon option.icon 'small' %}" alt="">{% endif %}
+                                        <span class="talent-choice-popup-name">{{ option.name }}</span>
+                                    </span>
+                                    {% endfor %}
+                                </div>
+                                {% endif %}
+                                <div class="talent-node-tooltip"><div class="talent-node-tooltip-name">{{ node.name }}</div><div class="talent-node-tooltip-desc">{{ node.description_zh|default:node.description }}</div></div>
+                            </a>
+                            {% endfor %}
+                        {% endif %}{% endfor %}
+                    </div>
+                </div>
+                </div>
+            </div>
+            {% endlocalize %}
+            {% else %}
+            <p class="ptr-muted">{% if summary.talent_version_available %}当前样本没有可匹配的完整天赋树。{% else %}PTR 天赋元数据尚未准备好。{% endif %}</p>
+            {% endif %}
+            {% endwith %}
+            {% if summary.talent_build_popularity.total %}
+            <div class="ptr-builds">
+                <h3>日志常用天赋方案</h3>
+                {% for group in summary.talent_build_popularity.hero_groups %}
+                <details class="ptr-fold"{% if forloop.first %} open{% endif %}>
+                    <summary>{{ group.hero_talent_name }} · {{ group.total }} 份日志</summary>
+                    {% with build=group.template_family.builds.0 %}
+                        <p>最常用方案 {{ build.count }} 份 · 组内 {{ build.pct }}%</p>
+                        {% if build.code %}
+                        <div class="ptr-actions">
+                            <button type="button" class="ptr-button" data-ptr-copy="{{ build.code }}">复制导入码</button>
+                            <a href="{{ simulator_url }}&amp;code={{ build.code|urlencode }}" class="ptr-button">在 PTR 模拟器查看</a>
+                        </div>
+                        <details class="ptr-build-code"><summary>查看导入码</summary><code>{{ build.code }}</code></details>
+                        {% else %}<p class="ptr-muted">该方案的导入码暂不可用。</p>{% endif %}
+                    {% endwith %}
+                </details>
+                {% endfor %}
+            </div>
+            {% endif %}
+        </section>
+
+        <div class="ptr-detail-grid">
+            <section class="ptr-panel ptr-section" aria-labelledby="ptr-secondary-title">
+                <div class="ptr-section-head"><h2 id="ptr-secondary-title">绿字属性区间</h2><p>P25–P75</p></div>
+                {% if summary.secondary_stats %}
+                <dl class="ptr-stat-list">
+                {% for stat in summary.secondary_stats %}<div>
+                    <dt>{{ stat.label }} <small>{{ stat.sample_size }} 份</small></dt>
+                    <dd>{% if stat.rating %}{{ stat.rating.p25|floatformat:'0g' }}–{{ stat.rating.p75|floatformat:'0g' }}{% endif %}{% if stat.pct %}<small>{{ stat.pct.p25|floatformat:1 }}%–{{ stat.pct.p75|floatformat:1 }}%</small>{% endif %}</dd>
+                </div>{% endfor %}
+                </dl>
+                {% else %}<p class="ptr-muted">日志未提供可统计的绿字。</p>{% endif %}
+            </section>
+            <section class="ptr-panel ptr-section" aria-labelledby="ptr-race-title">
+                <div class="ptr-section-head"><h2 id="ptr-race-title">种族分布</h2></div>
+                <dl class="ptr-stat-list">
+                {% for race in summary.race_distribution %}<div><dt>{{ race.race_cn }}</dt><dd>{{ race.pct }}% <small>{{ race.count }} 人</small></dd></div>
+                {% empty %}<div><dt>日志未提供种族。</dt></div>{% endfor %}
+                </dl>
+            </section>
+            <section class="ptr-panel ptr-section" aria-labelledby="ptr-trinket-title">
+                <div class="ptr-section-head"><h2 id="ptr-trinket-title">饰品排行</h2><p>{{ summary.trinket_popularity.sample_size|default:0 }} 份</p></div>
+                <dl class="ptr-stat-list">
+                {% for item in summary.trinket_popularity.singles %}<div><dt><span title="{{ item.tooltip|default:item.display_description }}">{{ item.display_name|default:item.name }}</span></dt><dd>{{ item.pct }}% <small>{{ item.count }} 份</small></dd></div>
+                {% empty %}<div><dt>暂无单件饰品记录。</dt></div>{% endfor %}
+                </dl>
+                {% if trinket_pairs %}
+                <h3 class="ptr-subheading">饰品组合</h3>
+                <dl class="ptr-stat-list">
+                {% for pair in trinket_pairs %}<div><dt>{{ pair.names|join:' + ' }}</dt><dd>{{ pair.pct }}% <small>{{ pair.count }} 份</small></dd></div>{% endfor %}
+                </dl>
+                {% endif %}
+            </section>
+            <section class="ptr-panel ptr-section" aria-labelledby="ptr-gear-title">
+                <div class="ptr-section-head"><h2 id="ptr-gear-title">装备部位排行</h2></div>
+                {% for slot, items in summary.gear_popularity.items %}
+                <details class="ptr-fold"{% if forloop.first %} open{% endif %}><summary>{{ slot }}</summary><dl class="ptr-stat-list">
+                    {% for item in items %}<div><dt><span title="{{ item.tooltip|default:item.display_description }}">{{ item.display_name|default:item.name }}</span></dt><dd>{{ item.pct }}% <small>{{ item.count }} 份</small></dd></div>{% endfor %}
+                </dl></details>
+                {% empty %}<p class="ptr-muted">暂无装备记录。</p>{% endfor %}
+            </section>
+            <section class="ptr-panel ptr-section" aria-labelledby="ptr-enhancements-title">
+                <div class="ptr-section-head"><h2 id="ptr-enhancements-title">附魔与宝石</h2></div>
+                <h3 class="ptr-subheading">附魔</h3>
+                <dl class="ptr-stat-list">
+                {% for slot in summary.enchant_popularity %}{% for enchant in slot.enchants %}<div><dt>{{ enchant.display_label }}</dt><dd>{{ enchant.pct }}% <small>{{ enchant.count }} 份</small></dd></div>{% endfor %}
+                {% empty %}<div><dt>暂无附魔记录。</dt></div>{% endfor %}
+                </dl>
+                <h3 class="ptr-subheading">宝石</h3>
+                <dl class="ptr-stat-list">
+                {% for gem in summary.gem_popularity %}<div><dt><span title="{{ gem.tooltip|default:gem.display_description }}">{{ gem.display_name|default:gem.name }}</span></dt><dd>{{ gem.pct }}% <small>{{ gem.count }} 份</small></dd></div>
+                {% empty %}<div><dt>暂无宝石记录。</dt></div>{% endfor %}
+                </dl>
+            </section>
+            <section class="ptr-panel ptr-section" aria-labelledby="ptr-consumables-title">
+                <div class="ptr-section-head"><h2 id="ptr-consumables-title">消耗品</h2></div>
+                {% for group in summary.consumables %}
+                {% if group.samples %}
+                <h3 class="ptr-subheading">{{ group.label }} <small>{{ group.samples }} 份</small></h3>
+                <dl class="ptr-stat-list">
+                    {% for item in group.rows %}<div><dt>{{ item.name }}</dt><dd>{{ item.pct }}% <small>{{ item.count }} 份</small></dd></div>
+                    {% empty %}<div><dt>有完整记录，未观察到使用。</dt></div>{% endfor %}
+                </dl>
+                {% endif %}
+                {% endfor %}
+                {% if not summary.field_sources.consumables %}<p class="ptr-muted">暂无消耗品记录。</p>{% endif %}
+            </section>
+        </div>
+
+        <section class="ptr-panel ptr-section" aria-labelledby="ptr-runs-title">
+            <div class="ptr-section-head"><h2 id="ptr-runs-title">入选 Top-{{ summary.sample_cap }} 限时日志</h2><p>{{ summary.sample_size }} 场</p></div>
+            <div class="ptr-table-wrap" tabindex="0" role="region" aria-label="入选限时日志明细">
+                <table class="ptr-table ptr-runs-table">
+                    <thead><tr><th scope="col">名次</th><th scope="col">角色 / 服务器 / 大区</th><th scope="col">副本</th><th scope="col">层数</th><th scope="col">通关</th><th scope="col">整场 DPS</th><th scope="col">装等</th><th scope="col">有效层数</th><th scope="col">战斗时间（北京时间）</th><th scope="col">报告</th></tr></thead>
+                    <tbody>
+                    {% for run in runs %}<tr>
+                        <td>{{ run.rank }}</td><th scope="row">{{ run.character_name }}<small>{{ run.realm|default:'未知服务器' }} / {{ run.region|default:'未知大区' }}</small></th>
+                        <td>{{ run.dungeon_name }}</td><td>+{{ run.keystone_level }}</td><td>{{ run.clear_time_fmt|default:'—' }}</td>
+                        <td>{{ run.dps|floatformat:'0g' }}</td><td>{{ run.item_level|floatformat:1|default:'—' }}</td>
+                        <td>{{ run.effective_level|floatformat:2 }}</td>
+                        <td>{% if run.started %}<time datetime="{{ run.started|date:'c' }}">{{ run.started|timezone:'Asia/Shanghai'|date:'m-d H:i' }}</time>{% else %}—{% endif %}</td>
+                        <td>{% if run.wcl_url %}<a href="{{ run.wcl_url }}" target="_blank" rel="noopener noreferrer">WCL 日志</a>{% else %}—{% endif %}</td>
+                    </tr>{% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        {% endif %}
+    </main>
+</body>
+</html>

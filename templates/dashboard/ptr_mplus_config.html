@@ -1,0 +1,88 @@
+{% load static tz %}
+<!DOCTYPE html>
+<html lang="zh-CN" data-dashboard-shell>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    {% include 'shared/_site_favicon.html' %}
+    <title>PTR 大秘境统计配置 - 管理后台</title>
+    <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
+    <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
+    <link rel="stylesheet" href="{% static 'dashboard/css/topbar.css' %}?v=20261207_ptr_stats">
+    <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus.css' %}?v=20261207_ptr_stats">
+</head>
+<body class="portal-bg ptr-stats-page">
+    {% include 'portal/_header.html' %}
+    <main class="ptr-shell ptr-config-shell">
+        <header class="ptr-panel ptr-hero">
+            <div>
+                <span class="ptr-branch">12.2 PTR</span>
+                <h1>大秘境统计配置</h1>
+                <p>管理测试服采集范围、选样和副本限时。</p>
+            </div>
+            <nav class="ptr-actions" aria-label="相关页面">
+                <a class="ptr-button" href="{% url 'dashboard' %}?section=ptr-spotlight-tools">返回测试服专区</a>
+                <a class="ptr-button" href="{% url 'portal_ptr_mplus_dps_rankings' %}">查看前台榜单</a>
+            </nav>
+        </header>
+        {% for message in messages %}<p class="ptr-state ptr-panel" role="status">{{ message }}</p>{% endfor %}
+        <section class="ptr-panel ptr-section" aria-labelledby="ptr-sync-title">
+            <div class="ptr-section-head"><h2 id="ptr-sync-title">采集与快照</h2><p>Warcraft Logs · Zone {{ config.zone_id }}</p></div>
+            <dl class="ptr-config-status">
+                <div><dt>原始池战斗 / 样本</dt><dd>{{ fight_count }} / {{ sample_count }}</dd></div>
+                <div><dt>快照覆盖专精</dt><dd>{{ covered }} / 40</dd></div>
+                <div><dt>最近同步</dt><dd>{{ config.last_synced_at|timezone:'Asia/Shanghai'|date:'Y-m-d H:i'|default:'未同步' }}</dd></div>
+                <div><dt>报告采集水位</dt><dd>{{ report_watermark|timezone:'Asia/Shanghai'|date:'Y-m-d H:i'|default:'待发现' }}</dd></div>
+                <div><dt>最近快照</dt><dd>{{ generated|timezone:'Asia/Shanghai'|date:'Y-m-d H:i'|default:'未发布' }}</dd></div>
+            </dl>
+            <form method="post" class="ptr-actions">
+                {% csrf_token %}
+                <button class="ptr-button" type="submit" name="action" value="recompute">离线重算快照</button>
+                <small>使用已采集的日志，时间均为北京时间。</small>
+            </form>
+        </section>
+
+        <form method="post" class="ptr-config-form">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="save">
+            {{ form.non_field_errors }}
+            <section class="ptr-panel ptr-section" aria-labelledby="ptr-settings-title">
+                <div class="ptr-section-head"><h2 id="ptr-settings-title">采集与选样规则</h2></div>
+                <label class="ptr-switch-row">{{ form.enabled }} {{ form.enabled.label }}</label>
+                {{ form.enabled.errors }}
+                <div class="ptr-fields">
+                    {% for field in settings_fields %}
+                    <div class="ptr-field">
+                        {{ field.label_tag }} {{ field }} {{ field.errors }}
+                    </div>
+                    {% endfor %}
+                </div>
+                <div class="ptr-field">
+                    {{ form.cutoff_at.label_tag }}
+                    <div class="ptr-actions">{{ form.cutoff_at }}<button class="ptr-button" name="clear_cutoff" value="1" type="submit">清空截止时间</button></div>
+                    <small>{{ form.cutoff_at.help_text }} 清空后会保存表单。</small>
+                    {{ form.cutoff_at.errors }}
+                </div>
+            </section>
+            <section class="ptr-panel ptr-section" aria-labelledby="ptr-timer-title">
+                <div class="ptr-section-head"><h2 id="ptr-timer-title">副本限时基准</h2><p>按秒填写</p></div>
+                <div class="ptr-table-wrap" role="region" aria-label="八个副本的限时秒数" tabindex="0">
+                    <table class="ptr-table ptr-config-table">
+                        <thead><tr><th scope="col">副本</th><th scope="col">场次 ID</th><th scope="col">限时（秒）</th></tr></thead>
+                        <tbody>
+                        {% for encounter, dungeon, field in form.timer_rows %}
+                            <tr>
+                                <th scope="row"><label for="{{ field.id_for_label }}">{{ dungeon.name_zh }}</label><small>{{ dungeon.name_en }}</small></th>
+                                <td>{{ encounter }}</td>
+                                <td>{{ field }}{{ field.errors }}</td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                <div class="ptr-actions ptr-save"><button type="submit" class="ptr-button ptr-button-accent">保存配置</button></div>
+            </section>
+        </form>
+    </main>
+</body>
+</html>

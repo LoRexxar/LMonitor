@@ -100,6 +100,10 @@ from botend.dashboard.player_analysis_management import (
 )
 from botend.dashboard.portal_navigation_management import DashboardPortalNavigationAPIView
 from botend.dashboard.ptr_spotlight import PtrSpotlightEditor
+from botend.dashboard.ptr_mplus_config import PtrMplusConfigView
+from botend.portal.ptr_mplus import (
+    PtrMplusDpsRankingsAPIView, PtrMplusDpsRankingsView, PtrMplusSpecDetailView, PtrMplusSpecsView,
+)
 from botend.portal.api import (
     PortalBluepostsAPIView,
     PortalNgaHotAPIView,
@@ -225,6 +229,9 @@ urlpatterns = [
     path('portal/simc-benchmarks/<int:panel_id>/', PortalSimcBenchmarkResultsView.as_view(), name='portal_simc_benchmark_panel_results'),
     path('portal/news/', PortalNewsView.as_view(), name='portal_news'),
     path('portal/specs/', PortalSpecsView.as_view(), name='portal_specs'),
+    path('portal/ptr/mplus/dps-rankings/', PtrMplusDpsRankingsView.as_view(), name='portal_ptr_mplus_dps_rankings'),
+    path('portal/ptr/specs/', PtrMplusSpecsView.as_view(), name='portal_ptr_specs'),
+    path('portal/ptr/spec/<str:class_name>/<str:spec_name>/', PtrMplusSpecDetailView.as_view(), name='portal_ptr_spec_detail'),
     path('portal/mplus/dps-rankings/', PortalMplusDpsRankingsView.as_view(), name='portal_mplus_dps_rankings'),
     path('portal/mplus/runs/<slug:season>/<int:run_id>/', mplus_run_detail_view, name='portal_mplus_run_detail'),
     path('portal/mplus/runs/<slug:season>/<int:run_id>/data/', MplusRunDataView.as_view(), name='portal_mplus_run_data'),
@@ -265,6 +272,7 @@ urlpatterns = [
     path('api/dashboard/wow-today-sections/', DashboardWowTodaySectionAPIView.as_view(), name='dashboard_wow_today_sections'),
     path('api/dashboard/portal-navigation/', DashboardPortalNavigationAPIView.as_view(), name='dashboard_portal_navigation'),
     path('dashboard/ptr-spotlight/', PtrSpotlightEditor.as_view(), name='dashboard_ptr_spotlight'),
+    path('dashboard/ptr-mplus/', PtrMplusConfigView.as_view(), name='dashboard_ptr_mplus_config'),
     path('dashboard/ptr-spotlight/<slug:area>/', PtrSpotlightEditor.as_view(), name='dashboard_ptr_spotlight_panel'),
     path('dashboard/mythic-composition/', composition_search, name='dashboard_mythic_composition'),
     path('dashboard/combat-logs/', combat_logs.legacy_combat_url),
@@ -297,6 +305,7 @@ urlpatterns = [
     path('portal/api/mplus/cutoff/', csrf_exempt(PortalMplusCutoffAPIView.as_view()), name="portal_mplus_cutoff"),
     path('portal/api/mplus/rankings/', csrf_exempt(PortalMplusRankingsAPIView.as_view()), name="portal_mplus_rankings"),
     path('portal/api/mplus/dps-rankings/', csrf_exempt(PortalMplusDpsRankingsAPIView.as_view()), name="portal_mplus_dps_rankings_api"),
+    path('portal/api/ptr/mplus/dps-rankings/', PtrMplusDpsRankingsAPIView.as_view(), name='portal_ptr_mplus_dps_rankings_api'),
     path('portal/api/peak/spec-rankings/', csrf_exempt(PortalPeakSpecRankingsAPIView.as_view()), name="portal_peak_spec_rankings"),
     path('portal/api/raid/rankings/', csrf_exempt(PortalRaidRankingsAPIView.as_view()), name="portal_raid_rankings"),
     path('portal/character/', character_redirect, name='portal_character_redirect'),

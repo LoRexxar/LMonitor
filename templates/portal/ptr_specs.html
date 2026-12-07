@@ -1,0 +1,55 @@
+{% load static tz site_images %}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    {% include 'shared/_site_favicon.html' %}
+    <title>12.2 PTR 全职业数据 - 魔兽世界每日节奏</title>
+    <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
+    <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
+    <link rel="stylesheet" href="{% static 'portal/css/spec-overview.css' %}?v=20261120_trinkets_3">
+    <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus.css' %}?v=20261207_ptr_stats">
+</head>
+<body class="portal-bg ptr-stats-page">
+    {% include 'portal/_header.html' %}
+    <main class="ptr-shell">
+        <header class="ptr-panel ptr-hero">
+            <div>
+                <span class="ptr-branch">12.2 PTR</span>
+                <h1>12.2 PTR 全职业数据</h1>
+                <p>{{ season_name }}</p>
+            </div>
+            <nav class="ptr-actions" aria-label="相关页面">
+                <a class="ptr-button ptr-button-accent" href="{% url 'portal_ptr_mplus_dps_rankings' %}">PTR 大秘境 DPS 榜单</a>
+                <a class="ptr-button" href="{% url 'portal_home' %}">返回首页</a>
+            </nav>
+        </header>
+        <dl class="ptr-metrics" aria-label="赛季覆盖">
+            <div><dt>已覆盖专精</dt><dd>{{ covered }}<small> / {{ total_specs }}</small></dd></div>
+            <div><dt>入选限时战斗</dt><dd>{{ total_fights }}</dd></div>
+            <div><dt>快照更新（北京时间）</dt><dd class="ptr-time">{% if generated %}<time datetime="{{ generated|date:'c' }}">{{ generated|timezone:'Asia/Shanghai'|date:'m-d H:i' }}</time>{% else %}待生成{% endif %}</dd></div>
+        </dl>
+        <div class="ptr-class-grid">
+            {% for cls in classes %}
+            <section class="ptr-panel ptr-class" data-ptr-class="{{ cls.class_name }}">
+                <h2>{{ cls.name }}</h2>
+                <ul>
+                {% for spec in cls.specs %}
+                    <li>
+                        <a href="{% url 'portal_ptr_spec_detail' spec.class_name spec.spec_name %}">
+                            {% with icon=spec.icon_url|published_image_url %}{% if icon %}<img src="{{ icon }}" width="34" height="34" loading="lazy" alt="">{% endif %}{% endwith %}
+                            <span class="ptr-spec-label"><strong>{{ spec.spec_name_cn }}</strong><small>{{ spec.role_label }}</small></span>
+                            <span class="ptr-coverage{% if not spec.sample_size %} is-empty{% endif %}">
+                                {% if spec.sample_size %}<strong>{{ spec.sample_size }}/{{ spec.sample_cap }}</strong><small>均层 +{{ spec.avg_keystone_level|floatformat:1 }}</small>{% else %}<strong>待采集</strong><small>0/{{ spec.sample_cap }}</small>{% endif %}
+                            </span>
+                        </a>
+                    </li>
+                {% endfor %}
+                </ul>
+            </section>
+            {% endfor %}
+        </div>
+    </main>
+</body>
+</html>

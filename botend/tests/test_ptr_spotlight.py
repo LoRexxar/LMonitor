@@ -26,6 +26,8 @@ class SpotlightDefaultsTests(TestCase):
             ('冒险手册', '查看首领机制与副本掉落', 'globe', '/portal/adventure-journal/?tier=-122'),
             ('职业配装器', '搭配测试服装备，比较属性', 'tools', '/portal/gear-builder/?branch=ptr'),
             ('天赋模拟器', '编辑与导出测试服天赋', 'chart', '/portal/talents/?version=ptr'),
+            ('PTR 大秘境 DPS 榜单', '12.2 测试服 15+ 限时 Top-20 跨副本排名', 'chart', '/portal/ptr/mplus/dps-rankings/'),
+            ('PTR 全职业数据', '测试服各专精天赋、属性、装备与日志样本', 'tools', '/portal/ptr/specs/'),
         ])
         PtrSpotlightItem.objects.all().delete()
         self.assertEqual(spotlight.page_context()['tools'], [])
@@ -33,13 +35,15 @@ class SpotlightDefaultsTests(TestCase):
         self.assertEqual(spotlight.page_context(), {'settings': None, 'tools': [], 'countdown': None})
 
     def test_settings_and_tools_reflect_edits(self):
-        first, second, third = spotlight.page_context()['tools']
+        first, second, third, rankings, specs = spotlight.page_context()['tools']
         PtrSpotlightItem.objects.filter(pk=first.pk).update(enabled=False)
         PtrSpotlightItem.objects.filter(pk=third.pk).update(position=second.position, url='/edited/')
         PtrSpotlightSettings.objects.update(title='新标题')
         context = spotlight.page_context()
         self.assertEqual(context['settings'].title, '新标题')
-        self.assertEqual([(x.pk, x.url) for x in context['tools']], [(second.pk, second.url), (third.pk, '/edited/')])
+        self.assertEqual([(x.pk, x.url) for x in context['tools']], [
+            (second.pk, second.url), (third.pk, '/edited/'), (rankings.pk, rankings.url), (specs.pk, specs.url),
+        ])
         PtrSpotlightSettings.objects.update(enabled=False)
         with patch.object(spotlight, 'read_home_ptr_news') as read:
             self.assertEqual(spotlight.page_context(), {'settings': None, 'tools': [], 'countdown': None})

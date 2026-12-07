@@ -802,6 +802,9 @@
                             <li class="submenu-item" data-dashboard-section="ptr-spotlight-tools">
                                 <a href="{% url 'dashboard' %}?section=ptr-spotlight-tools" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100">工具管理</a>
                             </li>
+                            <li class="submenu-item" data-dashboard-url="{% url 'dashboard_ptr_mplus_config' %}">
+                                <a href="{% url 'dashboard_ptr_mplus_config' %}" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100">大秘境统计配置</a>
+                            </li>
                         </ul>
                     </li>
                     {% endif %}
