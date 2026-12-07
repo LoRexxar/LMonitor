@@ -170,8 +170,11 @@
                 const gain = Number((1 / method.decay_factor).toFixed(4));
                 const cutoff = method.cutoff_at
                     ? '仅统计 ' + shanghaiTime.format(new Date(method.cutoff_at)) + '（北京时间）起的战斗。' : '无硬性过期。';
+                const dedup = method.dedup_scope === 'per_spec_dungeon_character'
+                    ? '同专精内按副本与角色去重，每个角色在每个副本最多入选 1 份最高优先级限时日志。'
+                    : '同专精按角色去重。';
                 pick('[data-rank-method]').textContent =
-                    `取 Zone ${method.zone_id} ${method.min_keystone_level} 层及以上的限时记录。连续 24 小时记为一天，分数为 ${method.decay_factor}^min(天数, ${method.decay_cap_days}) × ${gain}^(层数 − ${method.min_keystone_level})。同专精按角色去重，取分数最高的 ${method.sample_cap_per_spec} 份，入选样本等权平均。${cutoff}`;
+                    `取 Zone ${method.zone_id} ${method.min_keystone_level} 层及以上的限时记录。连续 24 小时记为一天，分数为 ${method.decay_factor}^min(天数, ${method.decay_cap_days}) × ${gain}^(层数 − ${method.min_keystone_level})。${dedup}取分数最高的 ${method.sample_cap_per_spec} 份，入选样本等权平均。${cutoff}`;
             }
         }
 

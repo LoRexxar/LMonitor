@@ -129,23 +129,26 @@ def select_spec_samples(samples, *, as_of=None, sample_cap=20, min_keystone_leve
     cutoff = _utc(cutoff_at)
     if reference is None or (cutoff_at is not None and cutoff is None):
         raise ValueError('选样基准时间和截止时间必须带时区。')
+    encounter_filter = integer(encounter_id)
     by_spec = defaultdict(dict)
     for sample in samples:
         entry = _sample_entry(sample)
         dps, level = numeric(entry.get('dps')), integer(entry.get('keystone_level'))
+        encounter = integer(entry.get('encounter_id'))
         name = str(entry.get('character_name') or '').strip().casefold()
         started = _utc(entry.get('fight_started_at'))
         spec = entry.get('class_name'), entry.get('spec_name')
         if (entry.get('is_timed') is not True or level is None or level < min_keystone_level
                 or dps is None or dps <= 0 or name in ('', 'anonymous') or not all(spec)
                 or started is None or (cutoff is not None and started < cutoff)
-                or (encounter_id is not None and integer(entry.get('encounter_id')) != integer(encounter_id))):
+                or encounter is None or encounter <= 0
+                or (encounter_id is not None and encounter != encounter_filter)):
             continue
         score = score_sample(level, started, reference, min_keystone_level=min_keystone_level,
                              decay_factor=decay_factor, decay_cap_days=decay_cap_days)
         if score is None:
             continue
-        identity = (str(entry.get('region') or '').strip().lower(),
+        identity = (encounter, str(entry.get('region') or '').strip().lower(),
                     normalize_combatant_realm(entry.get('realm')), name)
         order = (-score['effective_level'], -level, reference - started, -dps,
                  str(entry.get('report_code') or ''), integer(entry.get('fight_id')) or 0,
@@ -154,7 +157,7 @@ def select_spec_samples(samples, *, as_of=None, sample_cap=20, min_keystone_leve
         if previous is None or order < previous[0]:
             by_spec[spec][identity] = (order, {
                 **dict.fromkeys(FIGHT_FIELDS), **entry, **score,
-                'fight_started_at': started, 'keystone_level': level, 'dps': dps,
+                'fight_started_at': started, 'encounter_id': encounter, 'keystone_level': level, 'dps': dps,
             })
     return {spec: [entry for _, entry in sorted(characters.values(), key=lambda item: item[0])[:max(0, sample_cap)]]
             for spec, characters in sorted(by_spec.items())}

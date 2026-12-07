@@ -68,6 +68,7 @@ class PtrDpsRankingTests(SimpleTestCase):
         self.assertEqual(sum(scope['has_samples'] for scope in result['scopes']), 2)
         self.assertEqual(result['summary'], dict(total_fights=5, total_samples=42, dps_spec_count=8, all_spec_count=10))
         self.assertEqual(result['method']['aggregation_weight'], 'equal')
+        self.assertEqual(result['method']['dedup_scope'], 'per_spec_dungeon_character')
         self.assertEqual(result['source_updated_at'], NOW.isoformat())
 
 
@@ -95,6 +96,7 @@ class PtrSnapshotTests(TestCase):
 
     def test_published_scopes_reselect_and_spec_index_contains_all_40_specs(self):
         self.sample('iron', dps=100)
+        self.sample('iron-repeat', dps=1000, age=1)
         self.sample('stone', dps=250, level=17, dungeon=STONECORE)
         self.sample('stone', player='其他职业', actor_id=2, class_name='Druid', spec_name='Guardian',
                     dps=40, level=17, dungeon=STONECORE)
@@ -113,19 +115,21 @@ class PtrSnapshotTests(TestCase):
             self.assertIsNone(load_ptr_spec_summary('../Mage', 'Fire'))
             self.assertIsNone(load_ptr_spec_summary('Mage', 'Holy'))
         self.assertEqual(retail.read_bytes(), b'retail')
-        self.assertEqual((published['total_fights'], published['total_samples'], published['covered_specs']), (2, 3, 2))
+        self.assertEqual((published['total_fights'], published['total_samples'], published['covered_specs']), (3, 4, 2))
         self.assertEqual(len(index['specs']), 40)
         self.assertEqual([group['class_name'] for group in index['classes']], list(CLASS_SPEC_MAP))
         self.assertEqual(len(list(ptr_mplus_snapshot_dir().glob('*/*/summary.json'))), 40)
-        self.assertEqual(result['rankings']['overall'][0]['average_dps'], 200)
-        self.assertEqual(result['rankings'][f'dungeon:{IRON_DOCKS}'][0]['average_dps'], 125)
-        self.assertEqual(result['rankings'][f'dungeon:{STONECORE}'][0]['average_dps'], 250)
+        self.assertEqual(result['rankings']['overall'][0]['average_dps'], 500 / 3)
+        iron = result['rankings'][f'dungeon:{IRON_DOCKS}'][0]
+        stone = result['rankings'][f'dungeon:{STONECORE}'][0]
+        self.assertEqual((iron['sample_size'], iron['average_dps']), (2, 125))
+        self.assertEqual((stone['sample_size'], stone['average_dps']), (1, 250))
         self.assertEqual(result['rankings']['overall'][0]['dungeon_breakdown'], [
+            dict(encounter_id=IRON_DOCKS, dungeon_name='钢铁码头', count=2),
             dict(encounter_id=STONECORE, dungeon_name='巨石之核', count=1),
-            dict(encounter_id=IRON_DOCKS, dungeon_name='钢铁码头', count=1),
         ])
-        self.assertEqual(fire['dps']['avg'], 200)
-        self.assertEqual([run['report_code'] for run in fire['selected_runs']], ['stone', 'other'])
+        self.assertEqual(fire['dps']['avg'], 500 / 3)
+        self.assertEqual([run['report_code'] for run in fire['selected_runs']], ['stone', 'iron', 'other'])
         self.assertEqual(fire['selected_runs'][0]['wcl_url'], 'https://www.warcraftlogs.com/reports/stone#fight=1')
         self.assertEqual(fire['selected_runs'][0]['clear_time_fmt'], '2:03')
         self.assertEqual((empty['sample_size'], empty['selected_runs'], empty['talent_version_available']), (0, [], False))

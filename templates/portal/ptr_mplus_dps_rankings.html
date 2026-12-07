@@ -10,7 +10,7 @@
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
     <link rel="stylesheet" href="{% static 'portal/css/mplus-dps-rankings.css' %}?v=20261104_local_equal_range_readable_rail">
     <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus.css' %}?v=20261207_ptr_stats">
-    <script defer src="{% static 'portal/js/ptr-mplus-dps-rankings.js' %}?v=20261207_ptr_stats"></script>
+    <script defer src="{% static 'portal/js/ptr-mplus-dps-rankings.js' %}?v=20261207_ptr_dedup"></script>
 </head>
 <body class="portal-bg ptr-stats-page">
     {% include 'portal/_header.html' %}
@@ -68,7 +68,7 @@
 
         <details class="ptr-panel ptr-method">
             <summary>选样与分档方法</summary>
-            <p data-rank-method>取 Zone {{ config.zone_id }} {{ config.min_keystone_level }} 层及以上的限时记录。连续 24 小时记为一天，分数为 {{ config.decay_factor }}^min(天数, {{ config.decay_cap_days }}) × {{ decay_gain }}^(层数 − {{ config.min_keystone_level }})。同专精按角色去重，取分数最高的 {{ config.sample_cap_per_spec }} 份，入选样本等权平均。默认无硬性过期。</p>
+            <p data-rank-method>取 Zone {{ config.zone_id }} {{ config.min_keystone_level }} 层及以上的限时记录。连续 24 小时记为一天，分数为 {{ config.decay_factor }}^min(天数, {{ config.decay_cap_days }}) × {{ decay_gain }}^(层数 − {{ config.min_keystone_level }})。同专精内按副本与角色去重，每个角色在每个副本最多入选 1 份最高优先级限时日志。取分数最高的 {{ config.sample_cap_per_spec }} 份，入选样本等权平均。默认无硬性过期。</p>
             <p>全副本综合使用所有已采集副本，单本独立选样。至少有五份样本的专精才在页面显示档位。平均 DPS 区间等分为七档。</p>
             <div class="ptr-method-timers" data-method-timers aria-label="副本限时基准">
                 {% for timer in timers %}{% if timer.par_time_ms %}<span>{{ timer.label }} {% widthratio timer.par_time_ms 1000 1 %} 秒</span>{% endif %}{% endfor %}

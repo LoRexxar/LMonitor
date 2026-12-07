@@ -120,24 +120,35 @@ class PtrMplusSelectionTests(SimpleTestCase):
         started, as_of = datetime(2026, 3, 7, 12, tzinfo=dst), datetime(2026, 3, 8, 12, tzinfo=dst)
         self.assertAlmostEqual(score_sample(16, started, as_of)['age_days'], 23 / 24)
 
-    def test_top20_dedupe_across_dungeons_and_stable_ties(self):
+    def test_top20_dedupes_within_dungeons_and_preserves_stable_ties(self):
         rows = [
             sample('Old22', 22, 10), sample('Old23', 23, 10),
             sample('Same', 18, 3, region=' us ', realm='Quel Thalas'),
+            sample('same', 17, 2, report_code='repeat', encounter_id=str(IRON_DOCKS)),
             sample(' same ', 15, dps=99000, realm='quel-thalas', encounter_id=63062),
             sample('same', 16, region='EU'), sample('same', 16, spec_name='Frost'),
             sample('new16', 16), sample('now15'), sample(' Anonymous '), sample(''),
             sample('naive', fight_started_at=NOW.replace(tzinfo=None)),
             sample('future', days=-2), sample('invalid_damage', dps=float('nan')),
             sample('below_min', 14), sample('untimed', is_timed=False),
-        ] + [sample(f'No.{i}', days=1, report_code=f'{i:02}', dps=700 if i == 9 else 500)
+        ] + [sample(f'invalid-{encounter}', 30, encounter_id=encounter)
+             for encounter in (None, 0, -1, 'unknown')] + [
+            sample(f'No.{i}', days=1, report_code=f'{i:02}', dps=700 if i == 9 else 500)
              for i in reversed(range(25))]
         selected = select_spec_samples(rows, as_of=NOW)
         fire = selected[('Mage', 'Fire')]
         self.assertEqual(len(fire), 20)
-        self.assertEqual([r['character_name'] for r in fire[:7]],
-                         ['Old23', 'new16', 'same', 'Old22', 'Same', 'now15', 'No.9'])
-        self.assertEqual([r['report_code'] for r in fire[7:10]], ['00', '01', '02'])
+        self.assertEqual([r['character_name'] for r in fire[:8]],
+                         ['Old23', 'new16', 'same', 'Old22', 'Same', ' same ', 'now15', 'No.9'])
+        self.assertEqual([r['report_code'] for r in fire[8:11]], ['00', '01', '02'])
+        self.assertEqual([(r['encounter_id'], r['report_code']) for r in fire
+                          if r['character_name'].strip().casefold() == 'same' and r['region'].strip().lower() == 'us'],
+                         [(IRON_DOCKS, 'Same'), (63062, ' same ')])
+        for encounter, code in ((IRON_DOCKS, 'Same'), (63062, ' same ')):
+            single = select_spec_samples(rows, as_of=NOW, encounter_id=encounter)
+            self.assertEqual([r['report_code'] for r in single[('Mage', 'Fire')]
+                              if r['character_name'].strip().casefold() == 'same'
+                              and r['region'].strip().lower() == 'us'], [code])
         self.assertEqual(selected[('Mage', 'Frost')][0]['character_name'], 'same')
         timed = select_spec_samples(rows, as_of=NOW, cutoff_at=NOW, encounter_id=63062)
         self.assertEqual([r['character_name'] for r in timed[('Mage', 'Fire')]], [' same '])
