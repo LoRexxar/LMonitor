@@ -5,6 +5,7 @@ import json
 from botend.controller.plugins.portal.SpecDetailBase import SpecDetailBase
 from botend.services.ptr_mplus_collector import sync_ptr_mplus
 from botend.services.ptr_mplus_selection import get_ptr_mplus_config
+from botend.services.ptr_mplus_spec_stats import publish_ptr_mplus_snapshots
 
 
 class PtrMplusMonitor(SpecDetailBase):
@@ -17,6 +18,7 @@ class PtrMplusMonitor(SpecDetailBase):
             return True
         result = sync_ptr_mplus(client=self)
         if result['enabled']:
+            result['publish'] = publish_ptr_mplus_snapshots()
             self.task.flag = json.dumps(result, ensure_ascii=False)
             self.task.save(update_fields=['flag'])
         return True

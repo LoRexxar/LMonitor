@@ -479,7 +479,7 @@ class SpecStatsService:
     def _compute_dungeon_records(selected_records, season_id, dungeon_id, dungeon_name,
                                  class_name, spec_name, full=False, *, include_talent_build_popularity=True,
                                  enriched_records=None, phase_timings=None, prepared_log_records=None,
-                                 talent_provider=None, cached_log_statistics=None):
+                                 talent_provider=None, cached_log_statistics=None, data_branch=''):
         """Shared single/combined detail statistics over actual selected records."""
         stats = {
             'dungeon_id': dungeon_id,
@@ -583,41 +583,54 @@ class SpecStatsService:
         from botend.services.log_talent_analysis import prepare_log_talents
         phase_timings = phase_timings if phase_timings is not None else defaultdict(float)
         phase_started = time.monotonic()
-        provider = talent_provider or TalentMetadataProvider(usage=TalentVersionResolver.USAGE_STATS)
-        if prepared_log_records is None:
-            records = prepare_log_talents(records, class_name, spec_name,
-                                      encode_builds=include_talent_build_popularity,
-                                      provider=provider)
-        elif not include_talent_build_popularity:
-            records = [dict(row, talent_build_code='') for row in records]
-        phase_timings['talent_prepare'] += time.monotonic() - phase_started
-        phase_started = time.monotonic()
-        talent_limit = 20 if full else 10
         gear_limit = 5 if full else 3
-        usage_snapshot = _build_talent_usage_snapshot(records, class_name, spec_name, provider=provider)
-        stats['talent_sample_size'] = usage_snapshot.get('total', 0)
-        stats['talent_popularity'] = _compute_talent_popularity(
-            records, top_n=talent_limit, snapshot=usage_snapshot,
-        )
-        stats['talent_usage'] = _compute_talent_usage(
-            records,
-            class_name,
-            spec_name,
-            top_n=talent_limit,
-            snapshot=usage_snapshot,
-        )
-        stats['talent_popularity_tree'] = _compute_talent_popularity_tree(
-            records,
-            class_name,
-            spec_name,
-            top_n=talent_limit,
-            snapshot=usage_snapshot,
-        )
-        if include_talent_build_popularity:
-            stats['talent_build_popularity'] = _compute_talent_build_popularity(
-                records, class_name, spec_name, top_n=20 if full else 5, provider=provider,
-                trees=stats['talent_popularity_tree'].get('render_model', {}).get('trees', []),
+        if data_branch != 'ptr' or talent_provider is not None:
+            provider = talent_provider or TalentMetadataProvider(usage=TalentVersionResolver.USAGE_STATS)
+            if prepared_log_records is None:
+                records = prepare_log_talents(records, class_name, spec_name,
+                                          encode_builds=include_talent_build_popularity,
+                                          provider=provider)
+            elif not include_talent_build_popularity:
+                records = [dict(row, talent_build_code='') for row in records]
+            if data_branch == 'ptr':
+                hero_names = {}
+                for row in records:
+                    for hero in (row.get('_log_talent_state') or {}).get('hero_talent_summary', []):
+                        subtree_id = hero['subtree_id']
+                        if subtree_id not in hero_names:
+                            hero_names[subtree_id] = _hero_subtree_display_title(
+                                class_name, spec_name, subtree_id, branch=data_branch)
+                        hero['name'] = hero_names[subtree_id]
+            phase_timings['talent_prepare'] += time.monotonic() - phase_started
+            phase_started = time.monotonic()
+            talent_limit = 20 if full else 10
+            usage_snapshot = _build_talent_usage_snapshot(records, class_name, spec_name, provider=provider)
+            stats['talent_sample_size'] = usage_snapshot.get('total', 0)
+            stats['talent_popularity'] = _compute_talent_popularity(
+                records, top_n=talent_limit, snapshot=usage_snapshot,
             )
+            stats['talent_usage'] = _compute_talent_usage(
+                records,
+                class_name,
+                spec_name,
+                top_n=talent_limit,
+                snapshot=usage_snapshot,
+            )
+            stats['talent_popularity_tree'] = _compute_talent_popularity_tree(
+                records,
+                class_name,
+                spec_name,
+                top_n=talent_limit,
+                snapshot=usage_snapshot, provider=provider if data_branch else None,
+                branch=data_branch or 'retail',
+            )
+            if include_talent_build_popularity:
+                stats['talent_build_popularity'] = _compute_talent_build_popularity(
+                    records, class_name, spec_name, top_n=20 if full else 5, provider=provider,
+                    trees=stats['talent_popularity_tree'].get('render_model', {}).get('trees', []),
+                )
+        else:
+            stats['talent_sample_size'] = 0
         phase_timings['talent_statistics'] += time.monotonic() - phase_started
         phase_started = time.monotonic()
 
@@ -631,9 +644,19 @@ class SpecStatsService:
             from .wcl_consumables import statistics as consumable_statistics
             stats['consumables'] = consumable_statistics(records)
             # Gear and enhancements are frozen in the same WCL observations.
-            stats.update(_compute_equipment_statistics(records, top_n=gear_limit))
-            stats['gem_popularity'] = _compute_gem_popularity(records, top_n=20)
-            stats['enchant_popularity'] = _compute_enchant_popularity(records, top_n=20)
+            if data_branch == 'ptr':
+                stats.update(_compute_equipment_statistics(
+                    records, top_n=gear_limit, data_branch=data_branch, class_name=class_name, spec_name=spec_name))
+                from botend.services.wow_item_display import refresh_localized_equipment
+                stats['gem_popularity'] = refresh_localized_equipment(
+                    _compute_gem_popularity(records, top_n=20, data_branch=data_branch),
+                    class_name=class_name, spec_name=spec_name, data_branch=data_branch,
+                )
+                stats['enchant_popularity'] = _compute_enchant_popularity(records, top_n=20, data_branch=data_branch)
+            else:
+                stats.update(_compute_equipment_statistics(records, top_n=gear_limit))
+                stats['gem_popularity'] = _compute_gem_popularity(records, top_n=20)
+                stats['enchant_popularity'] = _compute_enchant_popularity(records, top_n=20)
             stats['secondary_stats'] = _compute_secondary_stats_distribution(records)
             for stat in stats['secondary_stats']:
                 stat['sample_size'] = sum(bool((row.get('stats_json') or {}).get(stat['key'])) for row in records)
@@ -930,13 +953,13 @@ def _is_placeholder_hero_subtree_name(name):
 
 
 def _hero_subtree_name_from_table(subtree_id, *, branch='retail', class_name='', spec_name=''):
-    """Prefer the canonical subtree catalog; unknown IDs require scoped DB evidence."""
+    """正式服沿用标准目录，PTR 优先使用本分支精确专精的记录。"""
     if not subtree_id:
         return ''
     canonical_name = hero_subtree_name_by_id(subtree_id)
-    if canonical_name:
-        if (class_name or spec_name) and canonical_name not in spec_hero_subtree_names(class_name, spec_name):
-            return ''
+    if canonical_name and (class_name or spec_name) and canonical_name not in spec_hero_subtree_names(class_name, spec_name):
+        return ''
+    if canonical_name and branch == 'retail':
         return hero_subtree_name_zh(canonical_name)
     try:
         version = TalentVersionResolver.resolve(version_key=branch)
@@ -950,7 +973,7 @@ def _hero_subtree_name_from_table(subtree_id, *, branch='retail', class_name='',
     names = {name for name in names if not _is_placeholder_hero_subtree_name(name)}
     if len(names) == 1:
         return names.pop()
-    return ''
+    return hero_subtree_name_zh(canonical_name) if canonical_name else ''
 
 
 def _stats_talent_version_filter():
@@ -961,9 +984,9 @@ def _stats_talent_version_filter():
     return {'talent_version': version} if version else {}
 
 
-def _hero_subtree_display_title(class_name, spec_name, subtree_id, hero_index=None):
+def _hero_subtree_display_title(class_name, spec_name, subtree_id, hero_index=None, *, branch='retail'):
     return _hero_subtree_name_from_table(
-        subtree_id, class_name=class_name, spec_name=spec_name,
+        subtree_id, branch=branch, class_name=class_name, spec_name=spec_name,
     ) or _talent_tree_render_title('hero', hero_index)
 
 
@@ -1792,9 +1815,11 @@ def _aggregate_talent_build_popularity(records, class_name, spec_name, top_n=20,
     }
 
 
-def _compute_talent_popularity_tree(records, class_name, spec_name, top_n=20, snapshot=None):
+def _compute_talent_popularity_tree(records, class_name, spec_name, top_n=20, snapshot=None, *,
+                                    provider=None, branch='retail'):
     """把热门天赋聚合成可直接给模板消费的 render_model。"""
-    snapshot = snapshot or _build_talent_usage_snapshot(records, class_name, spec_name)
+    provider = provider or TalentMetadataProvider(usage=TalentVersionResolver.USAGE_STATS)
+    snapshot = snapshot or _build_talent_usage_snapshot(records, class_name, spec_name, provider=provider)
     usage_list = snapshot.get('usage_list') or []
     usage_map = snapshot.get('usage_map') or {}
     hero_subtree_counts = snapshot.get('hero_subtree_counts') or {}
@@ -1802,7 +1827,6 @@ def _compute_talent_popularity_tree(records, class_name, spec_name, top_n=20, sn
     highlighted_keys = [item['node_key'] for item in usage_list[:top_n] if item.get('node_key')]
 
     # 使用全量节点作为底板
-    provider = TalentMetadataProvider(usage=TalentVersionResolver.USAGE_STATS)
     full_tree_nodes = provider.get_full_tree_nodes(class_name, spec_name)
     if not full_tree_nodes:
         return {}
@@ -2041,7 +2065,7 @@ def _compute_talent_popularity_tree(records, class_name, spec_name, top_n=20, sn
             if subtree_id is not None:
                 subtree_count = hero_subtree_counts.get(subtree_id, 0)
                 subtree_usage_pct = round(subtree_count / total_samples * 100, 1) if total_samples else 0
-                subtree_title = _hero_subtree_display_title(class_name, spec_name, subtree_id, hero_index)
+                subtree_title = _hero_subtree_display_title(class_name, spec_name, subtree_id, hero_index, branch=branch)
         default_columns = TREE_COLUMNS.get(tree_type, 8)
         rows = [node.row for node in nodes if node.row is not None]
         columns = [node.column for node in nodes if node.column is not None]
@@ -2779,9 +2803,10 @@ def _merge_player_profile_gear(records, season_id, class_name, spec_name, *, pro
         return records
 
 
-def _compute_gem_popularity(records, top_n=20):
+def _compute_gem_popularity(records, top_n=20, *, data_branch=''):
     """计算宝石选取率：按玩家去重，并从 WowItemSnapshot 读取中文名/描述。"""
-    snapshots = _collect_item_ids_from_records(records, include_gear=False, include_gems=True, include_enchants=False)
+    snapshots = ({} if data_branch == 'ptr' else
+                 _collect_item_ids_from_records(records, include_gear=False, include_gems=True, include_enchants=False))
     gem_players = {}  # gem_id → set of player indices
     gem_info = {}
     total = len(records)
@@ -2833,9 +2858,16 @@ def _format_enchant_display_label(slot_label, enchant_name):
     return f'{slot_label}：{label}' if label else slot_label
 
 
-def _compute_enchant_popularity(enchant_records, top_n=20):
+def _compute_enchant_popularity(enchant_records, top_n=20, *, data_branch=''):
     """计算附魔选取率：按装备位置分组，每个位置内按附魔统计玩家去重。"""
-    snapshots = _collect_item_ids_from_records(enchant_records, include_gear=False, include_gems=False, include_enchants=True)
+    snapshots = ({} if data_branch == 'ptr' else _collect_item_ids_from_records(
+        enchant_records, include_gear=False, include_gems=False, include_enchants=True))
+    if data_branch == 'ptr':
+        from botend.services.wow_item_display import load_enchantment_catalog
+        catalog = load_enchantment_catalog(
+            (enchant.get('enchantment_id') for row in enchant_records for item in row.get('gear_json') or []
+             if isinstance(item, dict) for enchant in item.get('enchants_detail') or []), data_branch=data_branch,
+        )
     slot_enchant_players = {}
     enchant_info = {}
     total = len(enchant_records)
@@ -2850,18 +2882,22 @@ def _compute_enchant_popularity(enchant_records, top_n=20):
             for e in g.get('enchants_detail') or []:
                 if not isinstance(e, dict):
                     continue
-                eid = _coerce_item_id(e.get('id'))
+                eid = _coerce_item_id(e.get('enchantment_id') if data_branch == 'ptr' else e.get('id'))
                 if not eid:
                     continue
                 key = (slot_label, eid)
                 player_enchants.add(key)
                 if key not in enchant_info:
+                    metadata = catalog.get(eid, {}) if data_branch == 'ptr' else e
+                    name = metadata.get('name_zh') or metadata.get('name', '')
                     payload = _item_snapshot_payload(
                         eid,
-                        fallback_name=_translate_enchant_name(e.get('name', '')),
-                        fallback_icon=e.get('icon', ''),
+                        fallback_name=_translate_enchant_name(name),
+                        fallback_icon=metadata.get('icon', ''),
                         snapshots=snapshots,
                     )
+                    if data_branch == 'ptr':
+                        payload.update(enchantment_id=eid, item_id=metadata.get('item_id'))
                     display_name = payload.get('display_name') or payload.get('name_zh') or payload.get('name') or f'#{eid}'
                     enchant_info[key] = {
                         **payload,
@@ -2941,9 +2977,10 @@ def _trinket_pair(slots):
     return tuple(sorted(items)) if len(items) == 2 else None
 
 
-def _compute_equipment_statistics(records, top_n=5):
+def _compute_equipment_statistics(records, top_n=5, *, data_branch='', class_name='', spec_name=''):
     """按角色场次统计装备；同场单件去重，组合保留两个饰品槽位。"""
-    snapshots = _collect_item_ids_from_records(records, include_gear=True, include_gems=False, include_enchants=False)
+    snapshots = ({} if data_branch == 'ptr' else
+                 _collect_item_ids_from_records(records, include_gear=True, include_gems=False, include_enchants=False))
     counts = defaultdict(Counter)
     info = {}
     pairs = Counter()
@@ -2979,6 +3016,8 @@ def _compute_equipment_statistics(records, top_n=5):
                 info[key] = _item_snapshot_payload(item_id, fallback_name=item.get('name', ''),
                     fallback_icon=item.get('icon', ''), fallback_quality=item.get('quality') or 0, snapshots=snapshots)
                 info[key]['itemLevel'] = item.get('itemLevel')
+                if data_branch == 'ptr':
+                    info[key]['bonus_ids'] = item.get('bonusIDs') or item.get('bonus_ids') or []
         for label, item_id in equipped:
             counts[label][item_id] += 1
         if trinkets:
@@ -3011,4 +3050,4 @@ def _compute_equipment_statistics(records, top_n=5):
         }
 
     from botend.services.wow_item_display import refresh_localized_equipment
-    return refresh_localized_equipment(result)
+    return refresh_localized_equipment(result, class_name=class_name, spec_name=spec_name, data_branch=data_branch)

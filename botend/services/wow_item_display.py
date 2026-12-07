@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from copy import copy
 from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit
 
@@ -824,7 +825,65 @@ def _strict_item_variant(candidates, context):
     return min(matching, key=lambda row: row.pk), ''
 
 
-def load_item_tooltip_metadata(requests):
+def _ptr_aggregate_item_display(item_id, snapshot, candidates, item_level, bonus_ids, primary_stat, context):
+    from botend.services.wow_data_branch import branch_item
+    from botend.services.gear_builder import (
+        _builder_item_display, _mark_ptr_translation, _ptr_variant_text, _variant_item, stats_for_identity,
+    )
+
+    candidates = [row for row in candidates if row.metadata.get('data_branch', 'ptr') == 'ptr'
+                  and 'difficulty_drop' not in row.metadata]
+    matching = [row for row in candidates if (not item_level or row.item_level == item_level)
+                and (not bonus_ids or set(row.bonus_ids) == set(bonus_ids))]
+    variant, _ = _select_ordinary_item_variant(
+        matching, item_level=item_level, bonus_ids=bonus_ids, default_order='lowest',
+        allow_default_variant=context['allow_default_variant'], context=context,
+    )
+
+    # 仅投影明确属于 PTR 的共享目录字段，空分支资料保留为物品 ID。
+    base = WowItemSnapshot(item_id=item_id)
+    if snapshot is not None:
+        base.metadata = {'branch_display': (snapshot.metadata or {}).get('branch_display', {})}
+        base = branch_item(base, 'ptr')
+        base.metadata = {}
+        base.effects = snapshot.effects
+    if variant is not None and variant.metadata.get('ptr_item'):
+        localized = _ptr_variant_text(variant)
+        stats = stats_for_identity(variant.stats_json, variant.metadata, context['class_name'], context['spec_name'])
+        ptr_variant = copy(variant)
+        base.pk = variant.item_id
+        ptr_variant.item = base
+        display = _builder_item_display(
+            _variant_item(ptr_variant), ptr_variant, item_level=item_level, primary_stat=primary_stat,
+            stats=stats, effects=localized.get('effects'), legacy_identity=True, data_branch='ptr',
+        )
+        _mark_ptr_translation(display, localized)
+        return display
+
+    if variant is None:
+        name_source = next((row for row in candidates if row.metadata.get('ptr_item')), None)
+        if name_source is not None:
+            named_variant = copy(name_source)
+            base.pk = name_source.item_id
+            named_variant.item = base
+            item = _variant_item(named_variant)
+            base.name, base.name_zh, base.icon = item.name, item.name_zh, item.icon
+        elif not base.name_zh:
+            names = {name for row in candidates
+                     if (name := (row.metadata.get('ptr_localization') or {}).get('name_zh'))}
+            if len(names) == 1:
+                base.name_zh = names.pop()
+    localized = (variant.metadata.get('ptr_localization') or {}) if variant else {}
+    for field in ('name_zh', 'description_zh'):
+        if localized.get(field):
+            setattr(base, field, localized[field])
+    return item_display_metadata(
+        item_id, base, variant=variant, item_level=item_level, primary_stat=primary_stat,
+        is_ptr=True, legacy_identity=True, data_branch='ptr', effects=localized.get('effects'),
+    )
+
+
+def load_item_tooltip_metadata(requests, *, aggregate_branch=''):
     """按输入顺序批量匹配活动目录的具体装备变体。"""
     requests = list(requests or [])
     normalized = [_request_values(request) for request in requests]
@@ -841,24 +900,34 @@ def load_item_tooltip_metadata(requests):
     snapshots = {
         int(row.item_id): row for row in WowItemSnapshot.objects.filter(item_id__in=item_ids)
     }
-    season = _active_item_catalog_season()
+    ptr_requested = aggregate_branch == 'ptr'
+    season = None
+    if ptr_requested:
+        from botend.services.gear_builder_branch import builder_scope, builder_season
+        with builder_scope('ptr'):
+            season = builder_season()
+    season = season or _active_item_catalog_season()
     variants_by_item = {}
     if season and snapshots:
         snapshots_by_pk = {row.pk: row for row in snapshots.values()}
         # Grouping only needs per-item order; the model's item__name_zh ordering
         # would otherwise reintroduce a JOIN. Reuse the full central instance
         # (including call-local compiled effects) instead of decoding it per variant.
-        for variant in WowItemVariantSnapshot.objects.filter(
+        catalog = WowItemVariantSnapshot.objects.filter(
             season=season, batch_key=season.gear_batch_key,
             item_id__in=snapshots_by_pk,
-        ).order_by('item_level', 'variant_key'):
+        )
+        if ptr_requested:
+            from botend.services.ptr_keystone import reference_variants
+            catalog = reference_variants(catalog.filter(data_branch='ptr', game_build__startswith='12.2.'))
+        for variant in catalog.order_by('item_level', 'variant_key'):
             variant.item = snapshots_by_pk[variant.item_id]
             variants_by_item.setdefault(int(variant.item.item_id), []).append(variant)
     result = []
     from botend.services.wow_item_effects import compile_effects
     for item_id, snapshot in snapshots.items():
         # 兼容尚未回填的目录，只在本次已批量加载的资料中解析，不写库。
-        if _needs_effects_compilation(snapshot):
+        if not ptr_requested and _needs_effects_compilation(snapshot):
             snapshot.effects = compile_effects(variants_by_item.get(item_id, []))[0]
     from botend.services.wow_item_identity import has_identity_store, resolve_display_identity
     for request, (
@@ -923,6 +992,11 @@ def load_item_tooltip_metadata(requests):
                 projected['display_description'] = projected['tooltip']
             result.append(projected)
             continue
+        if ptr_requested:
+            result.append(_ptr_aggregate_item_display(
+                item_id, snapshot, variants_by_item.get(item_id, []), item_level, bonus_ids, primary_stat, context,
+            ))
+            continue
         variant, data_branch = _select_ordinary_item_variant(
             variants_by_item.get(item_id, []), item_level=item_level, bonus_ids=bonus_ids,
             allow_default_variant=allow_default_variant, default_order=default_order,
@@ -959,11 +1033,21 @@ def load_item_display_metadata(item_ids):
     }
 
 
-def load_enchantment_catalog(enchantment_ids):
+def load_enchantment_catalog(enchantment_ids, *, data_branch=''):
     """Resolve explicit Enchantment IDs through the central item relation only."""
     ids = {_positive_int(value) for value in enchantment_ids} - {0}
     matches = {}
-    if ids:
+    if ids and data_branch == 'ptr':
+        for item in WowItemSnapshot.objects.filter(enchantment_id__in=ids):
+            facts = (item.metadata or {}).get('branch_display', {}).get('ptr', {})
+            eid = _positive_int(facts.get('enchantment_id'))
+            if eid not in ids:
+                continue
+            matches.setdefault(eid, []).append(dict(
+                enchantment_id=eid, item_id=item.item_id, name=facts.get('name', ''),
+                name_zh=facts.get('name_zh', ''), icon=facts.get('icon', ''),
+            ))
+    elif ids:
         for row in WowItemSnapshot.objects.filter(enchantment_id__in=ids).values(
                 'enchantment_id', 'item_id', 'name', 'name_zh', 'icon'):
             matches.setdefault(row['enchantment_id'], []).append(row)
@@ -976,26 +1060,31 @@ def load_enchantment_catalog(enchantment_ids):
     # Runes/oils may have no scroll item. Use the actual enchant effect relation,
     # never a same-numbered ItemID/SpellID or an unrelated effect's misc value.
     from botend.models import WowSpellEffectSnapshot, WowSpellSnapshot
+    from botend.wow.branches import spell_branch_aliases
+    branches = spell_branch_aliases('ptr') if data_branch == 'ptr' else ('wow',)
     spell_ids = {}
     for row in WowSpellEffectSnapshot.objects.filter(
-            branch='wow', locale__in=['zhCN', 'enUS'], effect__in=[53, 54],
+            branch__in=branches, locale__in=['zhCN', 'enUS'], effect__in=[53, 54],
             misc_value__in=missing).values('misc_value', 'spell_id'):
         spell_ids.setdefault(row['misc_value'], set()).add(row['spell_id'])
     unique = {eid: next(iter(sids)) for eid, sids in spell_ids.items() if len(sids) == 1}
     names = {}
     if unique:
         for row in WowSpellSnapshot.objects.filter(
-                branch='wow', locale__in=['enUS', 'zhCN'], spell_id__in=unique.values()
-        ).order_by('locale').values('spell_id', 'name', 'name_zh', 'icon'):
+                branch__in=branches, locale__in=['enUS', 'zhCN'], spell_id__in=unique.values()
+        ).order_by('locale').values('spell_id', 'name', 'name_zh', 'icon', 'branch'):
             if row['name_zh'] or row['name']:
-                names[row['spell_id']] = row
+                previous = names.get(row['spell_id'])
+                if previous is None or branches.index(row['branch']) <= branches.index(previous['branch']):
+                    names[row['spell_id']] = row
     for eid, sid in unique.items():
         if sid in names:
-            result[eid] = {**names[sid], 'enchantment_id': eid, 'item_id': None}
+            result[eid] = {**{key: value for key, value in names[sid].items() if key != 'branch'},
+                           'enchantment_id': eid, 'item_id': None}
     return result
 
 
-def refresh_localized_equipment(value, *, class_name='', spec_name=''):
+def refresh_localized_equipment(value, *, class_name='', spec_name='', data_branch=''):
     """批量刷新已修复物品的旧聚合展示，保留样本数、占比和装等。"""
     rows = []
 
@@ -1014,22 +1103,34 @@ def refresh_localized_equipment(value, *, class_name='', spec_name=''):
     visit(value)
     if not rows:
         return value
-    localized = {
-        item_id for item_id, name_zh in WowItemSnapshot.objects.filter(
-            item_id__in={iid for _, iid in rows},
-        ).values_list('item_id', 'name_zh')
-        if name_zh
-    }
-    selected = [(row, iid) for row, iid in rows if iid in localized]
+    if data_branch == 'ptr':
+        selected = rows
+    else:
+        localized = {
+            item_id for item_id, name_zh in WowItemSnapshot.objects.filter(
+                item_id__in={iid for _, iid in rows},
+            ).values_list('item_id', 'name_zh')
+            if name_zh
+        }
+        selected = [(row, iid) for row, iid in rows if iid in localized]
     requests = [{
         'item_id': iid, 'item_level': row.get('itemLevel') or row.get('item_level'),
         'bonus_ids': row.get('bonusIDs') or row.get('bonus_ids'),
         'allow_default_variant': True, 'default_variant_order': 'lowest',
         'class_name': class_name, 'spec_name': spec_name,
+        **({'data_branch': data_branch} if data_branch else {}),
     } for row, iid in selected]
-    for (row, _iid), display in zip(selected, load_item_tooltip_metadata(requests)):
+    displays = (load_item_tooltip_metadata(requests, aggregate_branch=data_branch) if data_branch
+                else load_item_tooltip_metadata(requests))
+    for (row, _iid), display in zip(selected, displays):
         for field in ('name_zh', 'display_name', 'description_zh', 'display_description'):
+            if data_branch == 'ptr' and field == 'display_name' and not (display['name_zh'] or display['name']):
+                continue
             row[field] = display[field]
+        if data_branch == 'ptr':
+            for field in ('name', 'description', 'icon', 'icon_url', 'quality'):
+                if display[field]:
+                    row[field] = display[field]
         row['tooltip'] = display['tooltip']
     return value
 
