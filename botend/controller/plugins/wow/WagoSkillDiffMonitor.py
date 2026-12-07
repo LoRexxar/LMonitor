@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, InvalidOperation
 from datetime import timedelta
 from email.utils import parsedate_to_datetime
+from itertools import chain
 from pathlib import Path
 from threading import Lock
 from urllib.parse import urlencode, urlsplit
@@ -49,6 +50,10 @@ except Exception:
 
 class WagoDiffUnavailable(RuntimeError):
     """Raised when Wago has exposed a build before diff pages are ready."""
+
+
+class WagoDB2TableNotFound(WagoDiffUnavailable):
+    """Wago 明确确认当前构建缺少此表。"""
 
 
 class WagoHotfixRateLimited(WagoDiffUnavailable):
@@ -2576,6 +2581,10 @@ class WagoSkillDiffMonitor(BaseScan):
         relevant_tables = [t for t in sorted(changed_tables) if (t or '').lower() in self.core_tables]
         if not relevant_tables:
             return None
+        if any(t.lower() == 'spellname' for t in relevant_tables) and self._spellname_merged_into_spell(to_build):
+            relevant_tables = [t for t in relevant_tables if t.lower() != 'spellname']
+            if not any(t.lower() == 'spell' for t in relevant_tables):
+                relevant_tables.insert(0, 'Spell')
 
         class_names = self._run_stage('build_class_names', lambda: self._load_chr_classes(to_build), build=to_build)
         spec_meta = self._run_stage('build_specializations',
@@ -2663,19 +2672,12 @@ class WagoSkillDiffMonitor(BaseScan):
                         payload['meta'] = meta
                     entry['diffs'].setdefault(tkey, []).append(payload)
 
-                if tkey == 'spellname':
-                    n = (after or {}).get('Name_lang')
-                    if n is not None:
-                        snap_spells.setdefault(spell_id, {})
-                        snap_spells[spell_id]['name'] = str(n)
-                elif tkey == 'spelldescription':
-                    d = (after or {}).get('Description_lang')
-                    a = (after or {}).get('AuraDescription_lang')
-                    snap_spells.setdefault(spell_id, {})
-                    if d is not None:
-                        snap_spells[spell_id]['description'] = str(d)
-                    if a is not None:
-                        snap_spells[spell_id]['aura_description'] = str(a)
+                if tkey in ('spell', 'spellname', 'spelldescription'):
+                    for source, target in (('Name_lang', 'name'), ('Description_lang', 'description'),
+                                           ('AuraDescription_lang', 'aura_description')):
+                        value = (after or {}).get(source)
+                        if value is not None:
+                            snap_spells.setdefault(spell_id, {})[target] = str(value)
                 elif tkey == 'spelleffect':
                     meta = payload.get('meta') if diffs else {}
                     eff_idx = (meta or {}).get('EffectIndex')
@@ -5694,6 +5696,7 @@ class WagoSkillDiffMonitor(BaseScan):
         seen_ids = set()
         legacy_limit = _positive_setting('WAGO_SKILL_DIFF_MAX_DIFF_ROWS', None)
         max_rows = legacy_limit or 10000
+        csv_max_rows = _positive_setting('WAGO_SKILL_DIFF_MAX_CSV_DIFF_ROWS', legacy_limit or 50000)
         expected_total = None
         page = 1
         while next_url:
@@ -5721,7 +5724,6 @@ class WagoSkillDiffMonitor(BaseScan):
                 if total > max_rows:
                     # Keep the web pagination threshold low. The CSV path
                     # verifies both exports on disk and only collects the actual changes.
-                    csv_max_rows = _positive_setting('WAGO_SKILL_DIFF_MAX_CSV_DIFF_ROWS', legacy_limit or 50000)
                     return self._fetch_db2_diff_rows_from_csv(table, from_build, to_build, csv_max_rows)
             if total != expected_total:
                 raise WagoDiffUnavailable(f'Wago DB2 diff total changed during pagination for {table}')
@@ -5734,6 +5736,10 @@ class WagoSkillDiffMonitor(BaseScan):
                 identity = str(row['ID']).strip()
                 if identity in seen_ids:
                     raise WagoDiffUnavailable(f'Wago DB2 diff duplicate ID for {table}: {identity}')
+                before = row.get('oldData')
+                if (table.lower() == 'spell' and row.get('Action') == 'changed' and isinstance(before, dict)
+                        and ('Name_lang' in row) != ('Name_lang' in before)):
+                    return self._fetch_db2_diff_rows_from_csv(table, from_build, to_build, csv_max_rows)
                 seen_ids.add(identity)
             rows.extend(data)
             next_url = entries.get('next_page_url')
@@ -5763,10 +5769,12 @@ class WagoSkillDiffMonitor(BaseScan):
             raise WagoDiffUnavailable(f'Wago DB2 table count unavailable for {table} {build}: {exc}') from exc
         return total
 
-    def _iter_db2_csv_rows(self, table, build):
+    def _iter_db2_csv_rows(self, table, build, *, fields_out=None):
         url = f'https://wago.tools/db2/{table}/csv?build={build}&locale={self.locale}'
         try:
             with closing(self._http_session.get(url, stream=True, timeout=max(60, self.http_timeout))) as response:
+                if response.status_code in (400, 404) and 'table not found' in response.text.casefold():
+                    raise WagoDB2TableNotFound(f'Wago DB2 table not found for {table} {build}: HTTP {response.status_code}')
                 if response.status_code != 200 or 'text/csv' not in response.headers.get('Content-Type', '').lower():
                     raise WagoDiffUnavailable(f'Wago DB2 CSV unavailable for {table} {build}: HTTP {response.status_code}')
                 disposition = response.headers.get('Content-Disposition', '')
@@ -5804,12 +5812,45 @@ class WagoSkillDiffMonitor(BaseScan):
                 fields = reader.fieldnames or []
                 if 'ID' not in fields or len(fields) != len(set(fields)):
                     raise WagoDiffUnavailable(f'Wago DB2 CSV missing unique ID/header for {table} {build}')
+                if fields_out is not None:
+                    fields_out.update(fields)
                 for row in reader:
                     if None in row or any(value is None for value in row.values()) or not (row.get('ID') or '').strip():
                         raise WagoDiffUnavailable(f'Wago DB2 CSV malformed row for {table} {build}')
                     yield row
         except (OSError, ValueError, UnicodeError, csv.Error, requests.RequestException) as exc:
             raise WagoDiffUnavailable(f'Wago DB2 CSV interrupted for {table} {build}: {exc}') from exc
+
+    def _spellname_merged_into_spell(self, build):
+        try:
+            with closing(self._iter_db2_csv_rows('SpellName', build)) as names:
+                next(names, None)
+        except WagoDB2TableNotFound:
+            fields = set()
+            with closing(self._iter_db2_csv_rows('Spell', build, fields_out=fields)) as spells:
+                next(spells, None)
+            if 'Name_lang' not in fields:
+                raise WagoDiffUnavailable(f'Wago DB2 SpellName missing and Spell lacks Name_lang for {build}')
+            return True
+        return False
+
+    def _load_csv_spell_names(self, conn, build, check_storage):
+        expected = self._fetch_db2_table_count('SpellName', build)
+        conn.execute('CREATE TABLE spell_names (id TEXT PRIMARY KEY, name TEXT NOT NULL)')
+        fields = set()
+        count = 0
+        with closing(self._iter_db2_csv_rows('SpellName', build, fields_out=fields)) as names:
+            first = next(names, None)
+            if 'Name_lang' not in fields:
+                raise WagoDiffUnavailable(f'Wago DB2 CSV SpellName lacks Name_lang for {build}')
+            for row in chain(() if first is None else (first,), names):
+                conn.execute('INSERT INTO spell_names VALUES (?, ?)', (row['ID'], row['Name_lang']))
+                count += 1
+                if count % 2000 == 0:
+                    check_storage()
+        check_storage()
+        if count != expected:
+            raise WagoDiffUnavailable(f'Wago DB2 CSV incomplete SpellName for {build}: {count}/{expected}')
 
     def _fetch_db2_diff_rows_from_csv(self, table, from_build, to_build, max_rows):
         """Compare exact-build exports on disk; never publish a capped prefix of a diff."""
@@ -5837,13 +5878,15 @@ class WagoSkillDiffMonitor(BaseScan):
                     conn.execute('PRAGMA synchronous=OFF')
                     conn.execute('CREATE TABLE old_rows (id TEXT PRIMARY KEY, payload TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0)')
                     conn.execute('CREATE TABLE added_ids (id TEXT PRIMARY KEY)')
+                    old_fields, new_fields = set(), set()
                     old_count = 0
-                    for row in self._iter_db2_csv_rows(table, from_build):
-                        conn.execute('INSERT INTO old_rows (id, payload) VALUES (?, ?)',
-                                     (row['ID'], json.dumps(row, ensure_ascii=False)))
-                        old_count += 1
-                        if old_count % 2000 == 0:
-                            check_storage()
+                    with closing(self._iter_db2_csv_rows(table, from_build, fields_out=old_fields)) as old:
+                        for row in old:
+                            conn.execute('INSERT INTO old_rows (id, payload) VALUES (?, ?)',
+                                         (row['ID'], json.dumps(row, ensure_ascii=False)))
+                            old_count += 1
+                            if old_count % 2000 == 0:
+                                check_storage()
                     check_storage()
                     if old_count != old_total:
                         raise WagoDiffUnavailable(f'Wago DB2 CSV incomplete for {table} {from_build}: {old_count}/{old_total}')
@@ -5860,31 +5903,50 @@ class WagoSkillDiffMonitor(BaseScan):
                             raise WagoDiffUnavailable(f'Wago DB2 CSV real diff exceeds {max_diff_bytes} bytes for {table}')
                         rows.append(row)
 
+                    def joined_name(record_id, build):
+                        result = conn.execute('SELECT name FROM spell_names WHERE id=?', (record_id,)).fetchone()
+                        if result is None:
+                            raise WagoDiffUnavailable(f'Wago DB2 SpellName missing ID {record_id} for {build}')
+                        return result[0]
+
                     new_count = 0
-                    for row in self._iter_db2_csv_rows(table, to_build):
-                        record_id = row['ID']
-                        original = conn.execute('SELECT payload, seen FROM old_rows WHERE id=?', (record_id,)).fetchone()
-                        if original:
-                            if original[1]:
-                                raise WagoDiffUnavailable(f'Wago DB2 CSV duplicate ID for {table} {to_build}: {record_id}')
-                            before = json.loads(original[0])
-                            conn.execute('UPDATE old_rows SET seen=1 WHERE id=?', (record_id,))
-                            fields = (set(before) | set(row)) - {'ID'}
-                            if any(before.get(field, '') != row.get(field, '') for field in fields):
-                                append_diff({**row, 'Action': 'changed', 'oldData': before})
-                        else:
-                            try:
-                                conn.execute('INSERT INTO added_ids (id) VALUES (?)', (record_id,))
-                            except sqlite3.IntegrityError as exc:
-                                raise WagoDiffUnavailable(f'Wago DB2 CSV duplicate ID for {table} {to_build}: {record_id}') from exc
-                            append_diff({**row, 'Action': 'added'})
-                        new_count += 1
-                        if new_count % 2000 == 0:
-                            check_storage()
+                    with closing(self._iter_db2_csv_rows(table, to_build, fields_out=new_fields)) as new:
+                        first = next(new, None)
+                        old_needs_name = table.lower() == 'spell' and 'Name_lang' in (new_fields - old_fields)
+                        new_needs_name = table.lower() == 'spell' and 'Name_lang' in (old_fields - new_fields)
+                        if old_needs_name or new_needs_name:
+                            self._load_csv_spell_names(conn, from_build if old_needs_name else to_build, check_storage)
+                        fields = (old_fields | new_fields) - {'ID'}
+                        for row in chain(() if first is None else (first,), new):
+                            record_id = row['ID']
+                            if new_needs_name:
+                                row['Name_lang'] = joined_name(record_id, to_build)
+                            original = conn.execute('SELECT payload, seen FROM old_rows WHERE id=?', (record_id,)).fetchone()
+                            if original:
+                                if original[1]:
+                                    raise WagoDiffUnavailable(f'Wago DB2 CSV duplicate ID for {table} {to_build}: {record_id}')
+                                before = json.loads(original[0])
+                                if old_needs_name:
+                                    before['Name_lang'] = joined_name(record_id, from_build)
+                                conn.execute('UPDATE old_rows SET seen=1 WHERE id=?', (record_id,))
+                                if any(self._db2_field_changed(field, before, row) for field in fields):
+                                    append_diff({**row, 'Action': 'changed', 'oldData': before})
+                            else:
+                                try:
+                                    conn.execute('INSERT INTO added_ids (id) VALUES (?)', (record_id,))
+                                except sqlite3.IntegrityError as exc:
+                                    raise WagoDiffUnavailable(f'Wago DB2 CSV duplicate ID for {table} {to_build}: {record_id}') from exc
+                                append_diff({**row, 'Action': 'added'})
+                            new_count += 1
+                            if new_count % 2000 == 0:
+                                check_storage()
                     if new_count != new_total:
                         raise WagoDiffUnavailable(f'Wago DB2 CSV incomplete for {table} {to_build}: {new_count}/{new_total}')
                     for record_id, payload in conn.execute('SELECT id, payload FROM old_rows WHERE seen=0'):
-                        append_diff({'ID': record_id, 'Action': 'removed', 'oldData': json.loads(payload)})
+                        before = json.loads(payload)
+                        if old_needs_name:
+                            before['Name_lang'] = joined_name(record_id, from_build)
+                        append_diff({'ID': record_id, 'Action': 'removed', 'oldData': before})
                     check_storage()
                     logger.info(f'[WagoSkillDiffMonitor] exact-build CSV diff {table} {from_build}->{to_build}: old={old_count} new={new_count} real={len(rows)}')
                     return rows
@@ -6233,22 +6295,26 @@ class WagoSkillDiffMonitor(BaseScan):
             return {}
         url = f"https://wago.tools/db2/{table}?build={build}&locale={self.locale}&filter%5BID%5D=exact%3A{record_id}"
         text = self._http_get_text(url, timeout=max(60, self.http_timeout))
-        if not text:
+        row = self._db2_exact_page_row(text, build, self.locale, record_id)
+        if not row and table.lower() == 'spellname':
+            merged = self._fetch_db2_row_by_id('Spell', build, record_id)
+            return merged if 'Name_lang' in merged else {}
+        return row
+
+    def _db2_exact_page_row(self, text, build, locale, record_id):
+        props = self._extract_inertia_props(text or '')
+        if not isinstance(props, dict) or props.get('currentVersion', build) != build:
             return {}
-        props = self._extract_inertia_props(text)
-        returned_build = (props.get('filters') or {}).get('build') if isinstance(props, dict) else None
-        if returned_build and str(returned_build) != str(build):
+        filters = props.get('filters') or {}
+        if not isinstance(filters, dict) or any(
+                filters.get(field) and str(filters[field]) != str(expected)
+                for field, expected in (('build', build), ('locale', locale))):
             return {}
-        data = []
-        if 'entries' in props:
-            entries = props.get('entries') or {}
-            data = entries.get('data') if isinstance(entries, dict) else (entries if isinstance(entries, list) else [])
-        elif 'data' in props:
-            payload = props.get('data')
-            data = payload.get('data') if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
-        if isinstance(data, list) and data:
-            row = data[0]
-            return row if isinstance(row, dict) else {}
+        entries = props.get('entries', props.get('data'))
+        rows = entries.get('data') if isinstance(entries, dict) else entries
+        if (isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+                and str(rows[0].get('ID', '')).strip() == str(record_id)):
+            return rows[0]
         return {}
 
     def _extract_inertia_props(self, html_text):
@@ -6278,12 +6344,20 @@ class WagoSkillDiffMonitor(BaseScan):
         before = before or {}
         after = after or {}
         out = []
+        compare_existing = bool(before and after)
         for f in fields:
-            bv = before.get(f, '')
-            av = after.get(f, '')
-            if str(bv) != str(av):
-                out.append({'field': f, 'before': str(bv), 'after': str(av)})
+            bv, av = str(before.get(f, '')), str(after.get(f, ''))
+            changed = self._db2_field_changed(f, before, after) if compare_existing else bv != av
+            if changed:
+                out.append({'field': f, 'before': bv, 'after': av})
         return out
+
+    @staticmethod
+    def _db2_field_changed(field, before, after):
+        if field in before and field in after:
+            return str(before[field]) != str(after[field])
+        value = before[field] if field in before else after.get(field, '')
+        return str(value).strip() not in ('', '0', '0.0')
 
     def _extract_spell_id(self, table_key, row):
         for k in ('SpellID', 'Spell', 'spellid', 'spell'):
@@ -6541,8 +6615,8 @@ class WagoSkillDiffMonitor(BaseScan):
             if table_key in ('spellname',):
                 if name != 'Name_lang':
                     continue
-            if table_key in ('spelldescription', 'spell'):
-                if name not in ('Description_lang', 'AuraDescription_lang'):
+            if table_key in ('spelldescription', 'spell') and name not in ('Description_lang', 'AuraDescription_lang'):
+                if table_key != 'spell' or name != 'Name_lang':
                     continue
             if table_key in ('spellcooldowns',):
                 if name not in ('Cooldown', 'CooldownRecoveryTime', 'CategoryRecoveryTime', 'StartRecoveryTime', 'GCD'):
@@ -6551,7 +6625,7 @@ class WagoSkillDiffMonitor(BaseScan):
                 if name not in ('PowerType', 'ManaCost', 'PowerCost', 'PowerCostPerSecond', 'PowerCostPerSecondPerLevel', 'PowerCostPct', 'PowerCostMaxPct'):
                     continue
             if table_key in ('spellduration',):
-                if name not in ('Duration', 'MaxDuration'):
+                if name not in ('Duration', 'MaxDuration', 'DurationPerLevel'):
                     continue
             if table_key in ('spellcasttimes',):
                 if name not in ('Base', 'Minimum', 'PerLevel'):
@@ -6567,7 +6641,7 @@ class WagoSkillDiffMonitor(BaseScan):
         build = (build or '').strip()
         try:
             record_id = int(record_id)
-        except Exception:
+        except (TypeError, ValueError, OverflowError):
             return {}
         if not table or not build or record_id <= 0:
             return {}
@@ -6575,26 +6649,15 @@ class WagoSkillDiffMonitor(BaseScan):
         url = f"https://wago.tools/db2/{table}?build={build}&locale={use_locale}&filter[ID]=exact:{record_id}"
         try:
             r = requests.get(url, timeout=max(30, self.http_timeout), headers={'User-Agent': 'Mozilla/5.0'})
-        except Exception:
+        except requests.RequestException:
             return {}
-        if r.status_code != 200:
-            return {}
-        try:
-            text = r.content.decode('utf-8', 'replace')
-        except Exception:
-            text = r.text or ''
-        props = self._extract_inertia_props(text or '')
-        data = []
-        if 'entries' in props:
-            entries = props.get('entries') or {}
-            data = entries.get('data') if isinstance(entries, dict) else (entries if isinstance(entries, list) else [])
-        elif 'data' in props:
-            payload = props.get('data')
-            data = payload.get('data') if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
-        if isinstance(data, list) and data:
-            row = data[0]
-            return row if isinstance(row, dict) else {}
-        return {}
+        row = self._db2_exact_page_row(
+            r.content.decode('utf-8', 'replace'), build, use_locale, record_id,
+        ) if r.status_code == 200 else {}
+        if not row and table.lower() == 'spellname' and r.status_code in (200, 400, 404):
+            merged = self._fetch_db2_row_by_id_requests('Spell', build, record_id, locale_override=use_locale)
+            return merged if 'Name_lang' in merged else {}
+        return row
 
     def _fetch_db2_rows_by_ids_requests(self, table, build, record_ids, locale_override=None, chunk_size=80):
         """批量拉取 DB2 行，显著减少 HTTP 次数。
