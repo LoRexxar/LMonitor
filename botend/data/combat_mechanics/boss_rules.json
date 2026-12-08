@@ -1675,5 +1675,770 @@
         "duration_ms": 2000
       }
     }
+  ],
+  "3544": [
+    {
+      "id": "desolation_beam_avoid",
+      "title": "荒芜光束躲避",
+      "phase": "第二阶段",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1319598",
+        "1319578"
+      ],
+      "spell_names": [
+        "荒芜光束"
+      ],
+      "summary_hint": "连续受击至多 1 跳记为告警，超过阈值或随后阵亡计为失误。",
+      "max_safe_ticks": 1,
+      "cluster_ms": 2500,
+      "replay": {
+        "shape": "cone",
+        "color": "#dc2626",
+        "cone_range_yards": 40,
+        "cone_angle_deg": 25,
+        "duration_ms": 3000
+      }
+    },
+    {
+      "id": "void_mist_avoid",
+      "title": "虚空迷雾站位",
+      "phase": "第二阶段",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1319411",
+        "1319410"
+      ],
+      "spell_names": [
+        "虚空迷雾"
+      ],
+      "summary_hint": "迷雾沉默并造成高额暗影伤害，连续受击超过 1 跳或阵亡计为失误。",
+      "max_safe_ticks": 1,
+      "cluster_ms": 2500,
+      "replay": {
+        "shape": "pulse",
+        "color": "#7c3aed",
+        "radius_yards": 8,
+        "duration_ms": 3000
+      }
+    },
+    {
+      "id": "mindshatter_soak",
+      "title": "心智碎裂攻势分摊",
+      "phase": "第二阶段",
+      "check_type": "soak_or_split",
+      "severity": "critical",
+      "spells": [
+        "1319374",
+        "1319370"
+      ],
+      "spell_names": [
+        "心智碎裂攻势"
+      ],
+      "summary_hint": "每轮至少 4 人分摊，人数不足计为失误。",
+      "min_targets": 4,
+      "cluster_ms": 1500,
+      "replay": {
+        "shape": "circle",
+        "color": "#f59e0b",
+        "radius_yards": 10,
+        "duration_ms": 4000
+      }
+    },
+    {
+      "id": "shattered_mind_fear",
+      "title": "心智碎裂漏分摊恐惧",
+      "phase": "第二阶段",
+      "check_type": "debuff_tracking",
+      "severity": "important",
+      "spells": [
+        "1319387"
+      ],
+      "spell_names": [
+        "心智碎裂"
+      ],
+      "summary_hint": "未进入心智碎裂攻势范围而被恐惧记为失误。",
+      "warn_stacks": 1,
+      "fail_stacks": 1,
+      "fail_on_death": true,
+      "replay": {
+        "shape": "ring",
+        "color": "#a855f7",
+        "duration_ms": 4000
+      }
+    },
+    {
+      "id": "dark_discharge_tank",
+      "title": "黑暗释能溅射与生存",
+      "phase": "P1 / P2",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1322175"
+      ],
+      "spell_names": [],
+      "punish_spells": [
+        "1322176"
+      ],
+      "punish_names": [],
+      "punish_exclude_carrier": true,
+      "ignore_leftovers": true,
+      "splash_radius_yards": 8,
+      "fail_on_death": true,
+      "summary_hint": "黑暗释能波及其他队友或目标期间阵亡计为失误，8 码内有存活队友计为告警。",
+      "replay": {
+        "shape": "circle",
+        "color": "#818cf8",
+        "radius_yards": 8,
+        "duration_ms": 5000
+      }
+    },
+    {
+      "id": "blinding_light_interrupt",
+      "title": "盲目之光打断",
+      "phase": "未来视界",
+      "check_type": "interrupt",
+      "severity": "critical",
+      "spells": [
+        "1317550"
+      ],
+      "spell_names": [
+        "盲目之光"
+      ],
+      "summary_hint": "光铸战斗法师群体迷惑读条，完成读条计为漏断。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#ff6b6b",
+        "radius_yards": 12,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "cosmic_threads_avoid",
+      "title": "宇宙丝线站位",
+      "phase": "第一阶段",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1318243"
+      ],
+      "spell_names": [],
+      "summary_hint": "连续站在丝线中超过 2 跳或随后阵亡计为失误。",
+      "max_safe_ticks": 2,
+      "cluster_ms": 2500,
+      "replay": {
+        "shape": "pulse",
+        "color": "#38bdf8",
+        "radius_yards": 6,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "lights_hammer_avoid",
+      "title": "圣光之锤光圈规避",
+      "phase": "未来视界",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1320595"
+      ],
+      "spell_names": [],
+      "summary_hint": "连续受击超过 2 跳或随后阵亡计为失误。",
+      "max_safe_ticks": 2,
+      "cluster_ms": 2500,
+      "replay": {
+        "shape": "circle",
+        "color": "#facc15",
+        "radius_yards": 8,
+        "duration_ms": 3500
+      }
+    },
+    {
+      "id": "devour_soul_survival",
+      "title": "吞噬灵魂治疗吸收",
+      "phase": "P1 / P2",
+      "check_type": "debuff_tracking",
+      "severity": "important",
+      "spells": [
+        "1318060",
+        "1317648"
+      ],
+      "spell_names": [
+        "吞噬灵魂"
+      ],
+      "fail_on_death": true,
+      "summary_hint": "吞噬灵魂期间或结束后 3 秒内阵亡计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#c084fc",
+        "duration_ms": 6000
+      }
+    }
+  ],
+  "3545": [
+    {
+      "id": "silent_oblivion_interrupt",
+      "title": "寂灭湮空打断",
+      "phase": "全程",
+      "check_type": "interrupt",
+      "severity": "critical",
+      "spells": [
+        "1325658"
+      ],
+      "spell_names": [
+        "寂灭湮空"
+      ],
+      "summary_hint": "完成读条会沉默全团并计为漏断，读条中被击杀单独计数。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#ff6b6b",
+        "radius_yards": 15,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "minoris_casts_interrupt",
+      "title": "小型吉美尔鲁斯读条打断",
+      "phase": "全程",
+      "check_type": "interrupt",
+      "severity": "important",
+      "spells": [
+        "1319554",
+        "1319555"
+      ],
+      "spell_names": [],
+      "summary_hint": "小型吉美尔鲁斯的星界燃烬与心灵灼烧可打断，完成读条计为漏断。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#fb923c",
+        "radius_yards": 10,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "astral_cinders_dispel",
+      "title": "星界燃烬驱散",
+      "phase": "全程",
+      "check_type": "dispel",
+      "severity": "critical",
+      "spells": [
+        "1322963",
+        "1315895",
+        "1319554"
+      ],
+      "spell_names": [
+        "星界燃烬"
+      ],
+      "window_s": 20,
+      "max_delay_s": 8,
+      "summary_hint": "点名后超过 8 秒才驱散或未驱散计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#a3e635",
+        "duration_ms": 6000
+      }
+    },
+    {
+      "id": "psychic_sear_splash",
+      "title": "心灵灼烧分散溅射",
+      "phase": "全程",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1315863",
+        "1319555",
+        "1319768"
+      ],
+      "spell_names": [],
+      "punish_spells": [
+        "1315869"
+      ],
+      "punish_names": [],
+      "punish_exclude_carrier": true,
+      "ignore_leftovers": true,
+      "splash_radius_yards": 8,
+      "fail_on_death": true,
+      "summary_hint": "心灵灼烧波及其他玩家或点名目标阵亡计为失误，8 码内存在存活队友计为告警。",
+      "replay": {
+        "shape": "circle",
+        "color": "#ef4444",
+        "radius_yards": 8,
+        "duration_ms": 5000
+      }
+    },
+    {
+      "id": "cosmic_rip_stacks",
+      "title": "寰宇裂伤叠层",
+      "phase": "全程",
+      "check_type": "debuff_tracking",
+      "severity": "critical",
+      "spells": [
+        "1318409"
+      ],
+      "spell_names": [
+        "寰宇裂伤"
+      ],
+      "warn_stacks": 2,
+      "fail_stacks": 3,
+      "fail_on_death": true,
+      "summary_hint": "叠至 2 层记为告警，3 层及以上或期间阵亡计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#f97316",
+        "duration_ms": 6000
+      }
+    },
+    {
+      "id": "null_zone_avoid",
+      "title": "零度空间地板规避",
+      "phase": "全程",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1318431",
+        "1318429"
+      ],
+      "spell_names": [
+        "零度空间"
+      ],
+      "max_safe_ticks": 2,
+      "cluster_ms": 2500,
+      "summary_hint": "连续站在零度空间中超过 2 跳或随后阵亡计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#6366f1",
+        "radius_yards": 6,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "galactic_blast_tank",
+      "title": "星河轰击换坦叠层",
+      "phase": "全程",
+      "check_type": "debuff_tracking",
+      "severity": "important",
+      "spells": [
+        "1315808"
+      ],
+      "spell_names": [
+        "星河轰击"
+      ],
+      "warn_stacks": 2,
+      "fail_stacks": 3,
+      "fail_on_death": true,
+      "summary_hint": "易伤叠至 2 层记为告警，3 层及以上或期间阵亡计为失误。",
+      "replay": {
+        "shape": "cone",
+        "color": "#eab308",
+        "cone_range_yards": 18,
+        "cone_angle_deg": 45,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "gravity_pulse_observed",
+      "title": "引力脉冲致死监控",
+      "phase": "全程",
+      "check_type": "observed",
+      "severity": "important",
+      "spells": [
+        "1320328",
+        "1318162"
+      ],
+      "spell_names": [
+        "引力脉冲"
+      ],
+      "summary_hint": "记录引力脉冲全团受击，命中后 3 秒内阵亡记为告警。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#38bdf8",
+        "radius_yards": 12,
+        "duration_ms": 2500
+      }
+    }
+  ],
+  "3546": [
+    {
+      "id": "titanic_barrage_interrupt",
+      "title": "泰坦之力弹幕射击打断",
+      "phase": "第一阶段",
+      "check_type": "interrupt",
+      "severity": "critical",
+      "spells": [
+        "1319739"
+      ],
+      "spell_names": [
+        "泰坦之力弹幕射击"
+      ],
+      "summary_hint": "抑制装置读条完成会叠加高额奥术流血，完成读条计为漏断。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#ff6b6b",
+        "radius_yards": 12,
+        "duration_ms": 2000
+      }
+    },
+    {
+      "id": "titanic_barrage_dispel",
+      "title": "泰坦之力弹幕射击驱散",
+      "phase": "第一阶段",
+      "check_type": "dispel",
+      "severity": "critical",
+      "spells": [
+        "1322677"
+      ],
+      "spell_names": [],
+      "window_s": 20,
+      "max_delay_s": 8,
+      "summary_hint": "受击减益超过 8 秒未驱散计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#a3e635",
+        "duration_ms": 6000
+      }
+    },
+    {
+      "id": "purging_protocol_avoid",
+      "title": "清除协议站位失误",
+      "phase": "第一阶段",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1333950"
+      ],
+      "spell_names": [
+        "清除协议"
+      ],
+      "max_safe_ticks": 2,
+      "cluster_ms": 2500,
+      "summary_hint": "携带未授权访问停留在黑暗蚀月外持续受击，超过 2 跳或阵亡计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#ef4444",
+        "radius_yards": 8,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "void_convulsions_observed",
+      "title": "虚空痉挛越界全团爆发",
+      "phase": "第一阶段",
+      "check_type": "observed",
+      "severity": "critical",
+      "spells": [
+        "1327328"
+      ],
+      "spell_names": [
+        "虚空痉挛"
+      ],
+      "summary_hint": "玩家或构装体跨越黑暗蚀月边缘触发的全团暗影爆发，受击后 3 秒内阵亡记为告警。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#7c3aed",
+        "radius_yards": 12,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "extermination_beam_avoid",
+      "title": "歼灭光束躲避",
+      "phase": "第一阶段",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1326894",
+        "1326892"
+      ],
+      "spell_names": [
+        "歼灭光束"
+      ],
+      "max_safe_ticks": 1,
+      "cluster_ms": 2000,
+      "summary_hint": "抑制装置光束连续受击超过 1 跳或随后阵亡计为失误。",
+      "replay": {
+        "shape": "cone",
+        "color": "#dc2626",
+        "cone_range_yards": 35,
+        "cone_angle_deg": 20,
+        "duration_ms": 3000
+      }
+    },
+    {
+      "id": "directive_bulwark_avoid",
+      "title": "指令：壁垒击退晕眩",
+      "phase": "第一阶段",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1322168",
+        "1318179"
+      ],
+      "spell_names": [
+        "指令：壁垒"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "误入全息守护者壁垒受到击退晕眩计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#f59e0b",
+        "radius_yards": 6,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "replication_circuit_avoid",
+      "title": "复制回路引爆规避",
+      "phase": "第一阶段",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1329402"
+      ],
+      "spell_names": [],
+      "max_safe_ticks": 0,
+      "summary_hint": "回路引爆时仍停留在范围内受到伤害计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#a855f7",
+        "radius_yards": 10,
+        "duration_ms": 3500
+      }
+    },
+    {
+      "id": "forging_strike_frontal",
+      "title": "锻造打击非坦溅射",
+      "phase": "第一阶段",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1321915",
+        "1321916"
+      ],
+      "spell_names": [
+        "锻造打击"
+      ],
+      "exclude_roles": [
+        "tank"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "排除已确认的坦克，其余玩家受到锻造打击范围伤害计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#fb923c",
+        "radius_yards": 8,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "fractured_will_tank",
+      "title": "破碎意志换坦叠层",
+      "phase": "第一阶段",
+      "check_type": "debuff_tracking",
+      "severity": "important",
+      "spells": [
+        "1329815"
+      ],
+      "spell_names": [
+        "破碎意志"
+      ],
+      "warn_stacks": 2,
+      "fail_stacks": 3,
+      "fail_on_death": true,
+      "summary_hint": "每层会放大下次锻造打击并额外锻造守护者，叠至 2 层告警、3 层及以上计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#f97316",
+        "duration_ms": 8000
+      }
+    },
+    {
+      "id": "dark_lightning_splash",
+      "title": "暗影闪电分散溅射",
+      "phase": "阶段转换",
+      "check_type": "debuff_tracking",
+      "severity": "important",
+      "spells": [
+        "1325254"
+      ],
+      "spell_names": [],
+      "punish_spells": [
+        "1325258"
+      ],
+      "punish_names": [],
+      "punish_exclude_carrier": true,
+      "ignore_leftovers": true,
+      "splash_radius_yards": 8,
+      "fail_on_death": true,
+      "summary_hint": "暗影闪电波及其他队友或目标阵亡计为失误，8 码内有存活队友计为告警。",
+      "replay": {
+        "shape": "circle",
+        "color": "#818cf8",
+        "radius_yards": 8,
+        "duration_ms": 4000
+      }
+    }
+  ],
+  "3549": [
+    {
+      "id": "divebomb_soak",
+      "title": "俯冲轰炸分摊",
+      "phase": "全程",
+      "check_type": "soak_or_split",
+      "severity": "critical",
+      "spells": [
+        "1297084",
+        "1297079"
+      ],
+      "spell_names": [
+        "俯冲轰炸"
+      ],
+      "min_targets": 5,
+      "cluster_ms": 1500,
+      "summary_hint": "每轮至少 5 人分摊，人数不足计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#f59e0b",
+        "radius_yards": 10,
+        "duration_ms": 3500
+      }
+    },
+    {
+      "id": "sonic_blast_frontal",
+      "title": "音波冲击头前直线",
+      "phase": "全程",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1323466",
+        "1323462"
+      ],
+      "spell_names": [
+        "音波冲击"
+      ],
+      "exclude_roles": [
+        "tank"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "排除已确认的坦克，其余玩家命中音波冲击计为失误。",
+      "replay": {
+        "shape": "cone",
+        "color": "#ef4444",
+        "cone_range_yards": 35,
+        "cone_angle_deg": 25,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "discordant_ringing_tank",
+      "title": "不谐鸣响换坦叠层",
+      "phase": "全程",
+      "check_type": "debuff_tracking",
+      "severity": "important",
+      "spells": [
+        "1328963"
+      ],
+      "spell_names": [
+        "不谐鸣响"
+      ],
+      "warn_stacks": 2,
+      "fail_stacks": 3,
+      "fail_on_death": true,
+      "summary_hint": "叠至 2 层记为告警，3 层及以上或期间阵亡计为失误。",
+      "replay": {
+        "shape": "ring",
+        "color": "#f97316",
+        "duration_ms": 8000
+      }
+    },
+    {
+      "id": "shatterfall_avoid",
+      "title": "崩落结晶落点规避",
+      "phase": "全程",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1295052",
+        "1294387"
+      ],
+      "spell_names": [
+        "崩落"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "命中艾泽里特结晶下坠冲击点计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#dc2626",
+        "radius_yards": 8,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "malignant_echo_avoid",
+      "title": "恶毒回响爆炸规避",
+      "phase": "全程",
+      "check_type": "avoidable_damage",
+      "severity": "critical",
+      "spells": [
+        "1302891",
+        "1323668"
+      ],
+      "spell_names": [
+        "恶毒回响"
+      ],
+      "max_safe_ticks": 0,
+      "summary_hint": "声波收拢引爆恶毒回响受击计为失误。",
+      "replay": {
+        "shape": "circle",
+        "color": "#a855f7",
+        "radius_yards": 8,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "echo_assault_wave",
+      "title": "回响突袭波次重击",
+      "phase": "全程",
+      "check_type": "avoidable_damage",
+      "severity": "important",
+      "spells": [
+        "1294410"
+      ],
+      "spell_names": [],
+      "max_safe_ticks": 1,
+      "cluster_ms": 2000,
+      "summary_hint": "单波受击 1 次记为告警，同波连续溅射超过 1 次或随后阵亡计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#38bdf8",
+        "radius_yards": 8,
+        "duration_ms": 2500
+      }
+    },
+    {
+      "id": "azerite_shards_wave",
+      "title": "艾泽里特碎片全团层数",
+      "phase": "全程",
+      "check_type": "debuff_tracking",
+      "severity": "important",
+      "spells": [
+        "1294385"
+      ],
+      "spell_names": [
+        "艾泽里特碎片"
+      ],
+      "warn_stacks": 2,
+      "fail_stacks": 4,
+      "group_by_wave": true,
+      "cluster_ms": 4000,
+      "summary_hint": "共鸣尖啸震碎残留水晶会叠加全团碎片，每波 2 层告警、4 层及以上计为失误。",
+      "replay": {
+        "shape": "pulse",
+        "color": "#fbbf24",
+        "radius_yards": 12,
+        "duration_ms": 4000
+      }
+    }
   ]
 }

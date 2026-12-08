@@ -1,9 +1,11 @@
 """按游戏 ID 为私有日志索引提供中文读视图，归档和原始索引保持可核对。"""
 
+import json
 import sqlite3
 from collections import defaultdict
 from contextlib import closing, contextmanager
 from functools import lru_cache
+from pathlib import Path
 from types import SimpleNamespace
 
 from django.core.cache import cache
@@ -28,6 +30,11 @@ def number(value):
     return int(text) if text.isascii() and text.isdecimal() and len(text) <= 10 else 0
 
 
+def canonical_encounter_id(value):
+    eid = number(value)
+    return eid - 50000 if 50000 < eid < 60000 else eid
+
+
 def npc_id(guid):
     parts = str(guid or "").split("-")
     return (
@@ -43,6 +50,25 @@ def _add(names, identity, *labels):
             if chinese(label):
                 names[identity] = label.strip()
                 break
+
+
+@lru_cache(maxsize=1)
+def _ptr_raid_localization():
+    path = Path(__file__).resolve().parents[1] / "data/combat_mechanics/ptr_raid_localization.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, {}
+    return tuple({int(identity): label for identity, label in data[key].items()} for key in ("spells", "npcs"))
+
+
+@lru_cache(maxsize=4)
+def _journal_spell_names(release_id):
+    names = {}
+    for payload in JournalEncounter.objects.filter(instance__release_id=release_id).values_list("payload", flat=True):
+        for section in payload.get("sections", ()):
+            _add(names, number(section.get("spell_id")), section.get("title"))
+    return names
 
 
 def spell_names(original):
@@ -122,6 +148,13 @@ def spell_names(original):
         for sid, labels in compatible.items():
             if len(labels) == 1:
                 _add(names, sid, next(iter(labels)))
+    missing = original.keys() - names.keys()
+    if missing:
+        release = JournalState.objects.filter(pk="wow-zhCN").values_list("active_release_id", flat=True).first()
+        journal = _journal_spell_names(release) if release else {}
+        ptr, _ = _ptr_raid_localization()
+        for sid in missing:
+            _add(names, sid, journal.get(sid), ptr.get(sid))
     return names
 
 
@@ -131,6 +164,7 @@ def _fight_names(rows):
     bosses = {number(r["game_id"]) for r in rows if r["kind"] == "首领"}
     if not (maps or bosses):
         return names
+    bosses |= {canonical_encounter_id(mid) for mid in bosses}
     release = (
         JournalState.objects.filter(pk="wow-zhCN")
         .values_list("active_release_id", flat=True)
@@ -182,7 +216,7 @@ def _fight_names(rows):
                 slug_name,
             )
         else:
-            _add(names, row["id"], encounters.get(mid))
+            _add(names, row["id"], encounters.get(mid), encounters.get(canonical_encounter_id(mid)))
     return names
 
 
@@ -239,6 +273,9 @@ def npc_names(ids):
         )
         for nid, zh, name in rows:
             _add(translated, nid, zh, name)
+    _, ptr = _ptr_raid_localization()
+    for nid in set(ids) - translated.keys():
+        _add(translated, nid, ptr.get(nid))
     return translated
 
 

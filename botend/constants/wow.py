@@ -366,6 +366,11 @@ DUNGEON_CN = {
 
 # 团本区域英文 → 中文
 RAID_ZONE_CN = {
+    # JournalRelease 13 / build 12.2.0.71269
+    "The Worldcore": "世界之核",
+    "The Worldcore (PTR)": "世界之核（PTR）",
+    "Gearhold": "齿轮堡",
+    "Gearhold (PTR)": "齿轮堡（PTR）",
     # 来源：中央中文手册制品 kithix_localization_12_1_5.json。
     "The Unbinding of Kith'ix": "基希克斯破封",
     # TWW
@@ -445,6 +450,16 @@ def localize_gear_source(source):
     return row
 
 RAID_BOSS_CN = {
+    # JournalRelease 13 / build 12.2.0.71269
+    "Azhemoth": "艾泽巨兽",
+    "Keth'rezar, Oblivion's Grasp": "凯瑟雷扎尔，遗忘之握",
+    "Forgewatcher Eccutus": "熔炉守望者埃库图斯",
+    "Vixilath": "维希拉斯",
+    "The Oracle": "神谕者",
+    "Gemellus Prime": "至尊吉美尔鲁斯",
+    "Echo of Archaedas": "阿扎达斯的回响",
+    "Xal'atath": "萨拉塔斯",
+    "Noctinaxx": "诺克提纳克斯",
     # Nerub-ar Palace (尼鲁巴尔王宫)
     "Ulgrax the Devourer": "吞噬者乌格拉克斯",
     "The Bloodbound Horror": "血缚恐惧",

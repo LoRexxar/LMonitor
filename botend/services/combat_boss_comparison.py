@@ -168,7 +168,7 @@ def _regen_targets(group, encounter_id):
         for segment in resets
     ):
         return []
-    if str(encounter_id) == "3429":
+    if localization.canonical_encounter_id(encounter_id) == 3429:
         altar_target = next((segment for segment in group if str(segment["actor"]["unit"]) == "257911"), None)
         if altar_target is not None:
             return [altar_target]
@@ -249,7 +249,7 @@ def attempt_progress(db, s):
     s["observed_end"] = max(end or origin, origin)
     s["duration_ms"] = s["observed_end"] - origin
     s["duration_label"] = clock(s["duration_ms"])
-    s["curves"] = localization.cached(s["report"], f"boss-review-hp-v5:{s['id']}", lambda: health(db, s), persistent=True)
+    s["curves"] = localization.cached(s["report"], f"boss-review-hp-v6:{s['id']}", lambda: health(db, s), persistent=True)
     milestones = []
     for phase, grouped in groupby(s["curves"], key=lambda curve: curve["phase"]):
         group = list(grouped)
@@ -407,7 +407,7 @@ def comparison(samples, params):
             db = connections[s["report"].pk]
             s["early_deaths"] = early_deaths(db, s)
             s["mechanics"] = localization.cached(
-                s["report"], f"boss-mechanics-v3:{s['id']}",
+                s["report"], f"boss-mechanics-v4:{s['id']}",
                 lambda: combat_boss_mechanics.attempt_summary(db, s), persistent=True,
             )
 

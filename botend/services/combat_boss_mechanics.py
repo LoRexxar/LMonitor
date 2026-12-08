@@ -30,6 +30,7 @@ _SEVERITY = {"critical": 0, "important": 1, "info": 2}
 _ROLE_NAMES = {"tank": "坦克", "healer": "治疗", "dps": "输出"}
 _STAGE = re.compile(r"阶段|^P\d|^Phase\b", re.IGNORECASE)
 _LIMIT = (1 << 63) - 1
+_WCL_RAID_DIFFICULTY = {1: 17, 2: 14, 3: 14, 4: 15, 5: 16}
 
 
 @lru_cache(maxsize=1)
@@ -50,18 +51,41 @@ def _notable(tags):
     return any(tag in ("致命", "可打断") or tag.startswith("可驱散") for tag in tags)
 
 
-def _journal(encounter, difficulty):
+def _resolve_encounter(raw_id):
+    eid = localization.number(raw_id)
+    return eid if str(eid) in _rules() else localization.canonical_encounter_id(eid)
+
+
+def _wcl_boss(report, fight):
+    sessions = report.summary.get("sessions") or [{}]
+    return fight["kind"] == "首领" and (hasattr(report, "wcl_source") or sessions[0].get("format") == "WCL")
+
+
+def _resolve_difficulty(report, fight):
+    level = localization.number(fight["level"])
+    return _WCL_RAID_DIFFICULTY.get(level, level) if _wcl_boss(report, fight) else level
+
+
+def _journal(encounter, difficulty, *, raw_encounter=None, strict_difficulty=False):
     release = JournalState.objects.filter(pk="wow-zhCN").values_list("active_release_id", flat=True).first()
     if not release or not encounter:
         return None
-    payload = JournalEncounter.objects.filter(
-        instance__release_id=release, payload__dungeon_encounter_id=encounter
-    ).values_list("payload", flat=True).first()
+    encounter_ids = {encounter, raw_encounter} if raw_encounter else {encounter}
+    payloads = {}
+    for payload in JournalEncounter.objects.filter(
+        instance__release_id=release, payload__dungeon_encounter_id__in=encounter_ids
+    ).values_list("payload", flat=True):
+        payloads.setdefault(localization.number(payload["dungeon_encounter_id"]), payload)
+    payload = payloads.get(raw_encounter, payloads.get(encounter))
     if payload is None:
         return None
     sections = payload.get("sections", ())
-    matched = [s for s in sections if difficulty in map(localization.number, s.get("difficulty_ids", ()))]
-    visible = matched if any(localization.number(s.get("spell_id")) for s in matched) else sections
+    if strict_difficulty:
+        visible = [s for s in sections if not s.get("difficulty_ids")
+                   or difficulty in map(localization.number, s["difficulty_ids"])]
+    else:
+        matched = [s for s in sections if difficulty in map(localization.number, s.get("difficulty_ids", ()))]
+        visible = matched if any(localization.number(s.get("spell_id")) for s in matched) else sections
     parents = {section["id"]: section for section in sections}
 
     def phase(section):
@@ -143,7 +167,9 @@ def _facts(db, report, bounds, spells, fallback):
             GROUP BY f.spell ORDER BY COUNT(*) DESC,f.spell LIMIT 8
         )"""
         args.extend((*bounds, *_FALLBACK_DAMAGE, selected))
-    fallback_spells = " OR f.spell IN (SELECT spell FROM fallback)" if fallback else ""
+    fallback_spells = """OR (s.family IN ('Creature','Vehicle')
+                AND (d.family='Player' OR f.kind='SPELL_CAST_SUCCESS')
+                AND f.spell IN (SELECT spell FROM fallback))""" if fallback else ""
     aura = "f.aura_type,f.aura_stacks" if report.summary.get("state_revision") else "NULL aura_type,NULL aura_stacks"
     return [dict(r) for r in db.execute(f"""
         {cte}
@@ -154,9 +180,11 @@ def _facts(db, report, bounds, spells, fallback):
         WHERE f.boss=? AND f.line BETWEEN ? AND ? AND f.ms BETWEEN ? AND ?
           AND f.kind IN ({_marks(_KINDS)})
           AND ((f.kind='UNIT_DIED' AND d.family IN ('Player','Creature','Vehicle'))
-            OR (f.kind NOT IN ('UNIT_DIED','SPELL_DISPEL') AND s.family IN ('Creature','Vehicle')
-                AND (d.family='Player' OR f.kind='SPELL_CAST_SUCCESS')
-                AND (f.spell IN (SELECT value FROM json_each(?)){fallback_spells}))
+            OR (f.kind NOT IN ('UNIT_DIED','SPELL_DISPEL') AND (
+                (s.family NOT IN ('Player','Pet') AND f.src=f.credited
+                    AND (d.family='Player' OR (f.kind='SPELL_CAST_SUCCESS' AND s.family IN ('Creature','Vehicle')))
+                    AND f.spell IN (SELECT value FROM json_each(?)))
+                {fallback_spells}))
             OR (f.kind='SPELL_DISPEL' AND d.family='Player'
                 AND f.extra_spell IN (SELECT value FROM json_each(?))))
         ORDER BY f.ms,f.line
@@ -576,7 +604,7 @@ def _observed(data, rule, rows, punish, spells):
     observations.extend(Observation(row, "pass", "敌方读条 · " + row["outcome"]) for row in casts)
     if not casts:
         observations.extend(Observation(row, "pass", "观测到敌方施法") for row in rows
-                            if row["kind"] == "SPELL_CAST_SUCCESS" and row["source_family"] in ("Creature", "Vehicle"))
+                            if row["kind"] == "SPELL_CAST_SUCCESS")
     short = f"{len(observations)} 次观测"
     return observations, short, short
 
@@ -608,9 +636,11 @@ def _fallback(data, covered):
 
 
 def _read_checks(db, report, fight, *, spells=None):
-    encounter = localization.number(fight["game_id"])
+    encounter = _resolve_encounter(fight["game_id"])
     bounds = (fight["id"], fight["start_line"], fight["end_line"], fight["start_ms"], fight["end_ms"] or _LIMIT)
-    journal = _journal(encounter, localization.number(fight["level"]))
+    difficulty = _resolve_difficulty(report, fight)
+    journal = _journal(encounter, difficulty, raw_encounter=localization.number(fight["game_id"]),
+                       strict_difficulty=_wcl_boss(report, fight) and difficulty in _WCL_RAID_DIFFICULTY.values())
     spells = spells if spells is not None else SpellCatalog(db)
     custom = [dict(rule, source="custom", tags=[]) for rule in _rules().get(str(encounter), ())]
     identities = {sid for rule in custom for sid in (*rule["spells"], *rule.get("punish_spells", ()))}
@@ -871,5 +901,5 @@ def replay_mechanics(db, report, fight):
     """用当前回放的时间轴汇总首领事件，优先保留异常轮次。"""
     if fight["start_ms"] is None or (fight["kind"] != "钥匙" and not _supported(fight)):
         return dict(encounter_id=None, has_custom_rules=False, mode_label="", rules=[], events=[])
-    return localization.cached(report, f"replay-mechanics-v4:{fight['id']}",
+    return localization.cached(report, f"replay-mechanics-v5:{fight['id']}",
                                lambda: _replay_payload(db, report, fight), persistent=True)

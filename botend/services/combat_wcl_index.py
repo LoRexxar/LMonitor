@@ -4,6 +4,7 @@ import json
 import math
 import os
 import sqlite3
+import sys
 import tempfile
 from botend.services import combat_loading
 import time
@@ -33,7 +34,7 @@ EVENTS = """query($code:String!,$ids:[Int]!,$start:Float!,$end:Float!){reportDat
 }}}"""
 ACCESS = """query($code:String!){reportData{report(code:$code){code}}}"""
 TTL = 86400
-INDEX_REVISION = 3
+INDEX_REVISION = 4
 KINDS = {"cast":"SPELL_CAST_SUCCESS", "begincast":"SPELL_CAST_START", "interrupt":"SPELL_INTERRUPT",
          "dispel":"SPELL_DISPEL", "death":"UNIT_DIED", "summon":"SPELL_SUMMON",
          "damage":"SPELL_DAMAGE", "heal":"SPELL_HEAL"}
@@ -119,6 +120,20 @@ def pull_windows(db, fight, base):
 
 def wcl_integer(value):
     return value if type(value) is int and 0 < value < 2**32 else 0
+
+
+def wcl_coordinates(event):
+    map_id = wcl_integer(event.get("mapID"))
+    if not map_id:
+        return None
+    x, y = event.get("x"), event.get("y")
+    limit = sys.float_info.max
+    if any(type(value) not in (int, float) or not -limit <= value <= limit for value in (x, y)):
+        return None
+    facing = event.get("facing")
+    world_facing = ((-facing / 100.0 - math.pi / 2) % math.tau
+                    if type(facing) in (int, float) and -limit <= facing <= limit else None)
+    return map_id, y / 100.0, -x / 100.0, world_facing
 
 
 def combatant_profile(event):
@@ -220,7 +235,13 @@ def build(db, raw, fight, stream):
         writer.auras.observe(writer,1,row,last,ms)
         if valid_hp:
             actor = writer.actors[src if e["resourceActor"] == 1 else dst]
-            db.execute("INSERT INTO replay_hp VALUES (?,?,?,?,?)",(last,actor,ms,hp,maximum))
+            coordinates = wcl_coordinates(e)
+            if coordinates is None:
+                db.execute("INSERT INTO replay_hp VALUES (?,?,?,?,?)", (last, actor, ms, hp, maximum))
+            else:
+                map_id, x, y, facing = coordinates
+                db.execute("INSERT INTO sample VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (last, actor, ms, hp, maximum, map_id, x, y, None, None, None, facing))
         db.execute("INSERT INTO wcl_event VALUES (?,?)",(last,zlib.compress(payload,1)))
     if not last:
         raise wcl.WclError("这场战斗没有可读取的事件。")

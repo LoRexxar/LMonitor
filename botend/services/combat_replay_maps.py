@@ -25,6 +25,13 @@ def catalog():
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _art_builds(index):
+    builds = {}
+    for floor in index["floors"].values():
+        builds.setdefault(str(floor["art"]), set()).add(floor.get("build") or index["build"])
+    return builds
+
+
 def attach_floor_assets(maps, instance_id=None):
     index = catalog()
     for observed in maps:
@@ -35,9 +42,10 @@ def attach_floor_assets(maps, instance_id=None):
         if observed["x1"] < x0 or observed["x0"] > x1 or observed["y1"] < y0 or observed["y0"] > y1:
             continue
         art = floor["art"]
+        floor_build = floor.get("build") or index["build"]
         native_url = (
-            static(f"dashboard/maps/{index['build']}/{art}.webp")
-            if floor.get("bundled") else reverse("combat_replay_map", args=[index["build"], art])
+            static(f"dashboard/maps/{floor_build}/{art}.webp")
+            if floor.get("bundled") else reverse("combat_replay_map", args=[floor_build, art])
         )
         terrain = {"bounds": floor["bounds"], "name": floor["name"]}
         mdt = floor.get("mdt")
@@ -91,7 +99,7 @@ _locks = [Lock() for _ in range(8)]
 
 def native_art(build, art):
     index = catalog()
-    if build != index["build"] or str(art) not in index["art"]:
+    if str(art) not in index["art"] or build not in _art_builds(index).get(str(art), {index["build"]}):
         raise LookupError
     cache = FileBasedCache(Path(settings.BASE_DIR) / ".cache/combat-replay-maps", {"OPTIONS": {"MAX_ENTRIES": 800}})
     key = f"floor:{build}:{art}"

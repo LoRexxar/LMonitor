@@ -205,7 +205,7 @@ def _boss_catalog(db, report, fight):
             SELECT f.id,f.game_id,f.name,r.name,f.start_line,f.end_line FROM fight f JOIN main.fight r ON r.id=f.id
             WHERE f.kind='首领' AND (f.id=? OR f.parent=?)""", (fight["id"],fight["id"])):
             names[-fid].update(n.casefold() for n in (name,original) if n)
-            by_encounter[localization.number(eid)].append(-fid)
+            by_encounter[localization.canonical_encounter_id(eid)].append(-fid)
             lines[-fid] = start, end
         members = list(_boss_members(db, fight, lines))
         if not members:
@@ -264,7 +264,7 @@ def _boss_catalog(db, report, fight):
                             if r["id"] in primary or r["id"] in adds or (listed and r["id"] not in friendly)]
         return roster, groups
 
-    return localization.cached(report, f"boss-roster-v4:{fight['id']}", resolve, persistent=True)
+    return localization.cached(report, f"boss-roster-v5:{fight['id']}", resolve, persistent=True)
 
 
 def boss_roster(db, report, fight):
