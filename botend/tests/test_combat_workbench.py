@@ -3724,6 +3724,232 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                     finally:
                         page.close()
 
+    def test_replay_exports_downloadable_video_and_cancels(self):
+        import json
+        import re
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from io import BytesIO
+        from threading import Thread
+
+        from PIL import Image
+        from playwright.sync_api import expect, sync_playwright
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(self.settings(COMBAT_LOG_ROOT=root/"hot", COMBAT_LOG_COLD_ROOT=root/"cold"))
+        user = get_user_model().objects.create_user(username="回放视频导出")
+        raw = replay_wave_fixture().replace(
+            '"地城",55,'.encode(), '"地城",3086,'.encode(),
+        ).replace(b"18:00:30.000+8  CHALLENGE_MODE_END,55,1,10,29000",
+                  b"18:04:30.000+8  CHALLENGE_MODE_END,3086,1,10,269000").replace(
+            'ENCOUNTER_START,42,"团本首领",8,5,55'.encode(), 'ENCOUNTER_START,42,"团本首领",8,5,3086'.encode(),
+        ).replace(
+            b",101.0,55.0,2201,", b",860.0,-1440.0,2698,",
+        )
+        report = archive.create(user, "齿轮堡导出.txt", len(raw))
+        archive.put_part(user, report.pk, 0, raw)
+        with patch.object(archive, "launch", side_effect=archive.collect):
+            archive.enqueue(user, report.pk)
+        self.client.force_login(user)
+        path = reverse("combat_replay", args=[report.pk, 1])
+        response = self.client.get(path)
+        replay = response.context["replay"]
+        self.assertGreater(replay["duration"], 180000)
+        floor, = replay["maps"]
+        terrain = floor["terrain"]
+        art = terrain["url"]
+        tile = BytesIO()
+        Image.new("RGB", (16,16), "#396177").save(tile, "WEBP")
+        pixels = tile.getvalue()
+
+        class AssetHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type","image/webp")
+                self.send_header("Cache-Control","no-store")
+                self.end_headers()
+                self.wfile.write(pixels)
+
+            def log_message(self, *args):
+                return
+
+        # 必须走真实二源 HTTP。Playwright 的 fulfill 会绕过这一图片请求的 CORS 校验。
+        asset_server = ThreadingHTTPServer(("127.0.0.1",0),AssetHandler)
+        self.addCleanup(asset_server.server_close)
+        asset_thread = Thread(target=asset_server.serve_forever,daemon=True)
+        asset_thread.start()
+        self.addCleanup(asset_thread.join)
+        self.addCleanup(asset_server.shutdown)
+        asset_origin = f"http://127.0.0.1:{asset_server.server_port}"
+        asset_prefix = asset_origin+"/task062-cors/"
+        bad_icon, bad_atlas = asset_prefix+"spec.webp", asset_prefix+"atlas.webp"
+        terrain.update(url=bad_atlas, nativeUrl=art)
+        next(actor for actor in replay["actors"] if actor["family"] == "Player")["spec_icon"] = bad_icon
+        html, replacements = re.subn(
+            r'(<script id="replay-data" type="application/json">).*?(</script>)',
+            lambda match: match[1]+json.dumps(replay)+match[2], response.content.decode(), flags=re.S,
+        )
+        self.assertEqual(replacements,1)
+        image_policy = response.headers.get("Content-Security-Policy","img-src 'self' https://oss.wowdaily.cn data: blob:")
+
+        with sync_playwright() as pw, pw.chromium.launch(channel="msedge") as browser:
+            for width, scheme in ((1440,"light"),(390,"dark")):
+                with self.subTest(width=width):
+                    page = browser.new_page(viewport={"width":width,"height":844}, color_scheme=scheme)
+                    try:
+                        errors, console_errors = [], []
+                        page.on("pageerror", lambda error: errors.append(str(error)))
+
+                        def console(message):
+                            if message.type != "error":
+                                return
+                            if (asset_prefix not in message.text
+                                  and asset_prefix not in (message.location.get("url") or "")
+                                  and message.text != "Failed to load resource: net::ERR_FAILED"):
+                                console_errors.append(message.text)
+
+                        def external(route):
+                            if route.request.url.startswith((self.live_server_url,asset_prefix)):
+                                route.continue_()
+                            else:
+                                route.fulfill(status=200, body="")
+
+                        page.on("console", console)
+                        page.context.add_cookies([{"url":self.live_server_url,"name":"sessionid",
+                                                   "value":self.client.cookies["sessionid"].value}])
+                        page.route("**/*",external)
+                        page.route(self.live_server_url+art, lambda route: route.fulfill(
+                            content_type="image/webp", body=pixels,
+                        ))
+                        page.route(self.live_server_url+path+"?t=8000", lambda route: route.fulfill(
+                            content_type="text/html; charset=utf-8", body=html, headers={
+                                "Content-Security-Policy":image_policy+" "+asset_origin,
+                            },
+                        ))
+                        page.add_init_script("""{
+                            const prefix = """+json.dumps(asset_prefix)+""";
+                            let original;
+                            Object.defineProperty(window,'publishedImageUrl',{
+                                set: fn => { original = fn; },
+                                get: () => url => url?.startsWith(prefix) ? url : original?.(url)
+                            });
+                        }""")
+                        page.add_init_script(r"""{
+                            window.replayCapture = {tracks:[],images:[],rejected:[],fallback:false};
+                            const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');
+                            Object.defineProperty(HTMLImageElement.prototype,'src',{...src,set(url) {
+                                if (this.crossOrigin === 'anonymous' && url.includes('/task062-cors/')) {
+                                    this.addEventListener('error',() => replayCapture.rejected.push(url),{once:true});
+                                }
+                                src.set.call(this,url);
+                            }});
+                            const capture = HTMLCanvasElement.prototype.captureStream;
+                            HTMLCanvasElement.prototype.captureStream = function(...args) {
+                                const stream = capture.apply(this,args);
+                                replayCapture.tracks.push({id:this.id,size:[this.width,this.height],track:stream.getVideoTracks()[0]});
+                                return stream;
+                            };
+                            const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+                            CanvasRenderingContext2D.prototype.drawImage = function(image,...args) {
+                                if (!this.canvas.id && this.canvas.width === 1280) {
+                                    const images = replayCapture.images;
+                                    if (!images.includes(image.src)) images.push(image.src);
+                                }
+                                return drawImage.call(this,image,...args);
+                            };
+                            const fill = CanvasRenderingContext2D.prototype.fillText;
+                            CanvasRenderingContext2D.prototype.fillText = function(value,...args) {
+                                if (!this.canvas.id && this.canvas.width === 1280 && /^\d+$/.test(value)) {
+                                    replayCapture.fallback = true;
+                                }
+                                return fill.call(this,value,...args);
+                            };
+                        }""")
+                        page.goto(self.live_server_url+path+"?t=8000")
+                        expect(page.locator("#load-state")).to_have_text("")
+                        dialog = page.locator("#export-dialog")
+                        page.locator("#export-video").click()
+                        expect(dialog).to_be_visible()
+                        self.assertTrue(dialog.evaluate(
+                            "(el) => el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth "
+                            "&& el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth"
+                        ))
+                        range_select = page.locator("#export-range")
+                        speed = page.locator("#export-speed")
+                        start_button = page.locator("#export-start-btn")
+                        summary = page.locator("#export-summary")
+                        expect(range_select).to_have_value("around30")
+                        self.assertTrue(range_select.locator("option[value=loop]").evaluate("option => option.disabled"))
+                        range_select.select_option("full")
+                        expect(speed).to_have_value("4")
+                        speed.select_option("1")
+                        expect(summary).to_contain_text("最多 180 秒")
+                        expect(start_button).to_be_disabled()
+                        page.keyboard.press("Escape")
+                        expect(dialog).not_to_be_visible()
+                        page.locator("#loop-toggle").click()
+                        page.locator("#export-video").click()
+                        expect(range_select).to_have_value("loop")
+                        expect(range_select.locator("option[value=loop]")).to_contain_text("00:")
+                        range_select.select_option("custom")
+                        page.locator("#export-start").fill("6")
+                        page.locator("#export-end").fill("10")
+                        speed.select_option("2")
+                        expect(summary).to_contain_text("预计录制 2 秒")
+                        status = page.locator("#export-status")
+                        start_button.click()
+                        expect(status).to_contain_text("正在录制", timeout=12000)
+                        expect(page.locator("#play")).to_have_text("播放")
+                        playhead = page.locator("#clock").input_value()
+                        page.locator("#export-cancel-btn").click()
+                        expect(status).to_have_text("已取消导出。")
+                        expect(page.locator("#export-result")).not_to_be_visible()
+                        expect(start_button).to_be_enabled()
+                        page.wait_for_function("replayCapture.tracks.every(({track}) => track.readyState === 'ended')")
+
+                        with page.expect_download(timeout=20000) as saved:
+                            start_button.click()
+                            expect(status).to_contain_text("已生成", timeout=16000)
+                        download = saved.value
+                        name = download.suggested_filename
+                        self.assertRegex(name, r"_00m06s-00m10s_2x\.(mp4|webm)$")
+                        content = download.path().read_bytes()
+                        self.assertGreater(len(content),1000)
+                        if name.endswith(".mp4"):
+                            self.assertEqual(content[4:8],b"ftyp")
+                        else:
+                            self.assertTrue(content.startswith(bytes.fromhex("1a45dfa3")))
+                        expect(page.locator("#export-download")).to_be_visible()
+                        expect(page.locator("#clock")).to_have_value(playhead)
+                        rejected = page.evaluate("replayCapture.rejected")
+                        self.assertTrue({bad_atlas,bad_icon} <= set(rejected),rejected)
+                        self.assertEqual(page.evaluate("replayCapture.images"),[self.live_server_url+art])
+                        self.assertTrue(page.evaluate("replayCapture.fallback"))
+                        tracks = page.evaluate("replayCapture.tracks.map(({id,size,track}) => [id,size,track.readyState])")
+                        self.assertGreaterEqual(len(tracks),2)
+                        self.assertTrue(all(track == ["",[1280,720],"ended"] for track in tracks),tracks)
+                        playable = page.locator("#export-download").evaluate("""link => new Promise((resolve,reject) => {
+                            const video = document.createElement('video');
+                            const timer = setTimeout(() => reject(Error('读取下载的视频超时')),5000);
+                            video.onloadeddata = () => {
+                                clearTimeout(timer);
+                                resolve([video.videoWidth,video.videoHeight]);
+                            };
+                            video.onerror = () => {
+                                clearTimeout(timer);
+                                reject(Error(video.error.message));
+                            };
+                            video.src = link.href;
+                        })""")
+                        self.assertEqual(playable,[1280,720])
+                        blob_url = page.locator("#export-download").get_attribute("href")
+                        page.locator("#export-close").click()
+                        expect(dialog).not_to_be_visible()
+                        self.assertFalse(errors,errors)
+                        self.assertFalse(console_errors,console_errors)
+                        self.assertFalse(page.evaluate("url => fetch(url).then(() => true, () => false)",blob_url))
+                    finally:
+                        page.close()
+
     def test_replay_map_unit_legend_hover_and_trash_lanes(self):
         from playwright.sync_api import expect, sync_playwright
 

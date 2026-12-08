@@ -183,35 +183,41 @@
         mark.onclick = () => jumpDeath(d);
         $('death-strip').append(mark);
     }
+    async function fetchChunk(n, withAuras, signal) {
+        const url = new URL(location.href);
+        url.search = new URLSearchParams({chunk:n, revision:data.revision});
+        if (withAuras) url.searchParams.set('party_auras','1');
+        url.hash = '';
+        const response = await fetch(url,{signal});
+        if (response.redirected) throw Error('登录状态已失效，请重新登录后刷新回放。');
+        if (!response.ok) throw Error(response.status === 409 ? '索引已更新，请刷新页面。' : '读取回放失败，可重试此时段。');
+        return response.json();
+    }
+    function parseChunk(payload) {
+        const tracks = new Map([...anchorTracks.keys()].map(id => [id,[]]));
+        for (const [id,t,map,x,y,hp,max,facing] of [...(payload.player_positions || []), ...payload.points]) {
+            if (!actors.has(id) || x == null || y == null || !maps.has(map)) continue;
+            if (!tracks.has(id)) tracks.set(id,[]);
+            tracks.get(id).push({t,map,x,y,hp,max,facing});
+        }
+        const health = new Map();
+        for (const [id,t,hp,max] of payload.vitals) {
+            if (!health.has(id)) health.set(id,[]);
+            health.get(id).push({t,hp,max});
+        }
+        const partyAuras = payload.party_auras ? new Map() : null;
+        for (const [id,t,buffs,debuffs] of payload.party_auras || []) {
+            if (!partyAuras.has(id)) partyAuras.set(id,[]);
+            partyAuras.get(id).push({t,buffs,debuffs});
+        }
+        return {tracks,health,events:payload.events,vitals:payload.vitals,partyAuras};
+    }
     function load(n) {
         if (cache.has(n)) return Promise.resolve(cache.get(n));
         if (requests.has(n)) return requests.get(n).promise;
         const controller = new AbortController();
-        const url = new URL(location.href);
-        url.search = new URLSearchParams({chunk:n, revision:data.revision});
-        if (layers.buffs || layers.debuffs) url.searchParams.set('party_auras','1');
-        url.hash = '';
-        const promise = fetch(url,{signal:controller.signal}).then(async response => {
-            if (response.redirected) throw Error('登录状态已失效，请重新登录后刷新回放。');
-            if (!response.ok) throw Error(response.status === 409 ? '索引已更新，请刷新页面。' : '读取回放失败，可重试此时段。');
-            const payload = await response.json();
-            const tracks = new Map([...anchorTracks.keys()].map(id => [id,[]]));
-            for (const [id,t,map,x,y,hp,max,facing] of [...(payload.player_positions || []), ...payload.points]) {
-                if (!actors.has(id) || x == null || y == null || !maps.has(map)) continue;
-                if (!tracks.has(id)) tracks.set(id,[]);
-                tracks.get(id).push({t,map,x,y,hp,max,facing});
-            }
-            const health = new Map();
-            for (const [id,t,hp,max] of payload.vitals) {
-                if (!health.has(id)) health.set(id,[]);
-                health.get(id).push({t,hp,max});
-            }
-            const partyAuras = payload.party_auras ? new Map() : null;
-            for (const [id,t,buffs,debuffs] of payload.party_auras || []) {
-                if (!partyAuras.has(id)) partyAuras.set(id,[]);
-                partyAuras.get(id).push({t,buffs,debuffs});
-            }
-            const value = {activity:activity.prepare(n,payload.activity),tracks,health,events:payload.events,vitals:payload.vitals,partyAuras};
+        const promise = fetchChunk(n, layers.buffs || layers.debuffs, controller.signal).then(payload => {
+            const value = {...parseChunk(payload), activity:activity.prepare(n,payload.activity)};
             if (controller.signal.aborted) return value;
             cache.set(n,value);
             while (cache.size > 4) cache.delete(cache.keys().next().value);
@@ -314,7 +320,7 @@
         if (current) schedule();
         else if (!$('retry').hidden) switchChunk(wanted);
     }
-    function upperTime(rows) {
+    function upperTime(rows, time) {
         let lo = 0, hi = rows.length;
         while (lo < hi) {
             const mid = (lo + hi) >>> 1;
@@ -324,8 +330,8 @@
         return lo;
     }
     // 只在连续、同图且距离合理的两个实测点之间插值。
-    function at(id, track) {
-        const index = upperTime(track)-1;
+    function at(id, track, time, chunk) {
+        const index = upperTime(track,time)-1;
         const boss = primaryBossIds.has(id);
         const window = boss && bossWindows.get(id).find(w => w.t <= time && time <= w.end);
         if (boss && !window) return null;
@@ -337,8 +343,8 @@
         const age = time-p.t;
         const unitDeaths = deaths.get(id) || [];
         const death = unitDeaths.findLast(t => t <= time);
-        const vitals = current?.health.get(id) || [];
-        const health = vitals[upperTime(vitals)-1];
+        const vitals = chunk?.health.get(id) || [];
+        const health = vitals[upperTime(vitals,time)-1];
         const observed = health && (age < 0 || health.t >= p.t) ? health : p;
         const dead = (observed.t <= time && observed.hp === 0) ||
             (death != null && (observed.t > time || death >= observed.t));
@@ -354,13 +360,13 @@
         const alpha = age < 0 ? .82 : interpolate ? 1 : 1-(anchor || boss ? .22 : .65)*Math.min(age/hold,1);
         return {id, ...p, x,y, hp:dead ? 0 : observed.hp, max:observed.max, dead, quality, alpha, track, index};
     }
-    function mapFor(points, selected) {
-        if (floorSelect.value) return maps.get(Number(floorSelect.value));
+    function mapFor(points, selected, {floor, visible}, time) {
+        if (floor) return maps.get(floor);
         if (selected) return maps.get(selected.map);
         const scores = new Map();
         for (const point of points) {
             const actor = actors.get(point.id);
-            if (actor.sub_unit && !unitVisible(actor)) continue;
+            if (actor.sub_unit && !visible(actor)) continue;
             const weight = actor.family === 'Player' || primaryBossIds.has(actor.id) ? 10 : 1;
             scores.set(point.map,(scores.get(point.map) || 0) + weight * point.alpha);
         }
@@ -578,6 +584,10 @@
         pan = null;
         draw();
     };
+    function nativeArt(url) {
+        return typeof url === 'string' && !/\s/.test(url) &&
+            /^(?:\/static\/dashboard\/maps\/\d+(?:\.\d+){3}\/\d+\.webp|\/portal\/combat-logs\/maps\/\d+(?:\.\d+){3}\/\d+\/)$/.test(url);
+    }
     const artCache = new Map();
     function imageFor(terrain) {
         let entry = artCache.get(terrain.url);
@@ -589,9 +599,7 @@
         image.onerror = () => { entry.status = 'error'; draw(); };
         // Native client artwork stays on its existing static or build/art view.
         // Never fall back to a supplied host, report media, or an arbitrary path.
-        const native = typeof terrain.url === 'string' && !/\s/.test(terrain.url) &&
-            /^(?:\/static\/dashboard\/maps\/\d+(?:\.\d+){3}\/\d+\.webp|\/portal\/combat-logs\/maps\/\d+(?:\.\d+){3}\/\d+\/)$/.test(terrain.url);
-        const display = publishedImageUrl(terrain.url) || (native ? terrain.url : '');
+        const display = publishedImageUrl(terrain.url) || (nativeArt(terrain.url) ? terrain.url : '');
         if (display) image.src = display;
         else entry.status = 'error';
         return entry;
@@ -611,19 +619,20 @@
             return inside;
         });
     }
-    function chooseTerrain(map, points) {
-        const mode = $('map-mode').value;
+    function nativeTerrain(primary) {
+        return {...primary,url:primary.nativeUrl,nativeUrl:null,source:'客户端',matrix:[1,0,0,1,0,0],clip:[]};
+    }
+    function chooseTerrain(map, points, {mapMode, terrainFailed}) {
         const primary = map.terrain;
-        if (mode === 'grid' || !primary) return null;
+        if (mapMode === 'grid' || !primary) return null;
         if (!primary.nativeUrl) return primary;
-        if (mode === 'native' || artCache.get(primary.url)?.status === 'error' ||
+        if (mapMode === 'native' || terrainFailed(primary.url) ||
             points.some(p => p.map === map.id && actors.get(p.id).family === 'Player' && !onAtlas(p,primary))) {
-            return {name:primary.name, bounds:primary.bounds, url:primary.nativeUrl,
-                    source:'客户端', matrix:[1,0,0,1,0,0], clip:[]};
+            return nativeTerrain(primary);
         }
         return primary;
     }
-    function drawFloor(terrain, image, px, py) {
+    function drawFloor(ctx, terrain, image, px, py) {
         const [x0,y0,x1,y1] = terrain.bounds;
         // 先从客户端楼层平面投影到视口，再把 MDT 总图逆变换到这一层。
         ctx.save();
@@ -676,9 +685,9 @@
     function enemyAdd(actor) {
         return actor.family !== 'Player' && !actor.sub_unit && !primaryBossIds.has(actor.id);
     }
-    function unitVisible(actor) {
-        const hiddenByDefault = actor.sub_unit || (bossOnly && enemyAdd(actor));
-        return unitOverrides.has(unitKey(actor)) === Boolean(hiddenByDefault);
+    function unitVisible(actor, onlyBoss = bossOnly, overrides = unitOverrides) {
+        const hiddenByDefault = actor.sub_unit || (onlyBoss && enemyAdd(actor));
+        return overrides.has(unitKey(actor)) === Boolean(hiddenByDefault);
     }
     function focusActor(id) {
         actorSelect.value = id;
@@ -857,19 +866,13 @@
             canvas.width = Math.round(w*dpr); canvas.height = Math.round(h*dpr);
         }
         ctx.setTransform(dpr,0,0,dpr,0,0);
-        ctx.fillStyle = '#16202c'; ctx.fillRect(0,0,w,h);
-        const points = [];
-        for (const [id, track] of current?.tracks || anchorTracks) {
-            const p = at(id,track);
-            if (p) points.push(p);
-        }
+        const view = sceneView();
+        const {map, terrain, entry, selected, partner, sameFloor, estimated, measured, distance,
+            viewCamera, sceneHits, candidates, points} = renderScene(ctx,w,h,time,current,selectedId,compareId,activeMechanics,view);
+        camera = viewCamera;
+        hits = sceneHits;
         updateRoster(points,selectedId);
-        const selected = points.find(p => p.id === selectedId);
-        const partner = points.find(p => p.id === compareId);
-        const sameFloor = selected && partner && selected.map === partner.map;
-        const estimated = [selected,partner].filter(p => p && (p.quality === '初始位置' || p.quality === '上次采样'));
-        const measured = sameFloor && !estimated.length;
-        const distance = measured ? Math.hypot(selected.x-partner.x,selected.y-partner.y) : null;
+        updateLegend(candidates);
         const floorName = id => maps.get(id)?.terrain?.name || '地图 '+id;
         const pairReading = $('pair-reading');
         pairReading.hidden = !compareId;
@@ -883,7 +886,6 @@
             else reading = '平面间距 '+distance.toFixed(1)+' 码 · '+(selected.quality === '插值' || partner.quality === '插值' ? '插值估算' : '同步采样');
             if (pairReading.textContent !== reading) pairReading.textContent = reading;
         }
-        const map = mapFor(points,selected || partner);
         const split = selected && partner && !sameFloor;
         $('pair-floors').hidden = !split;
         if (split) {
@@ -892,14 +894,52 @@
             $('floor-a').disabled = map.id === selected.map;
             $('floor-b').disabled = map.id === partner.map;
         }
-        const terrain = chooseTerrain(map,points);
-        const entry = terrain ? imageFor(terrain) : null;
+        const hover = syncHover();
+        if (hover) {
+            const {x,y,actor} = hover;
+            ctx.beginPath();ctx.arc(x,y,primaryBossIds.has(actor.id) ? 17 : actor.family === 'Player' ? 15 : 13,0,Math.PI*2);
+            ctx.lineWidth = 2;ctx.strokeStyle = 'rgba(228,244,255,.75)';ctx.stroke();
+        }
+        const source = !terrain ? (map.terrain ? '坐标网格' : '未校准 · 坐标网格') :
+            entry.status === 'ready' ? terrain.source+' 底图' :
+            entry.status === 'loading' ? '底图加载中' : '底图读取失败 · 坐标网格';
+        $('map-reading').textContent = (map.terrain ? map.terrain.name+' · ' : '')+'地图 '+map.id+' · '+source+' · 视野内 '+hits.length+' 个单位';
+        $('retry-map').hidden = entry?.status !== 'error';
+        $('unit-reading').textContent=selected ? (layers.names ? actors.get(selected.id).name : 'A')+' · '+selected.quality+'坐标 ('+selected.x.toFixed(1)+', '+selected.y.toFixed(1)+') · '+(maps.get(selected.map).terrain?.name || '地图 '+selected.map) :
+            selectedId ? '此时没有该单位的位置采样。' : '点击图标或从列表中选择单位。';
+    }
+    function sceneView() {
+        return {
+            floor:Number(floorSelect.value), mapMode:$('map-mode').value,
+            zoomPreset:zoomSelect.value, customZoom, pan, layers, visible:unitVisible,
+            showNpcs:$('npcs').checked, effects:$('effects').checked,
+            terrainFailed:url => artCache.get(url)?.status === 'error',
+            floorImage:imageFor, unitImage:specImage
+        };
+    }
+    function renderScene(ctx,w,h,time,chunk,selectedId,compareId,activeMechanics,view) {
+        const {zoomPreset,customZoom,pan,layers,visible,showNpcs,effects} = view;
+        ctx.fillStyle = '#16202c'; ctx.fillRect(0,0,w,h);
+        const points = [];
+        for (const [id, track] of chunk?.tracks || anchorTracks) {
+            const p = at(id,track,time,chunk);
+            if (p) points.push(p);
+        }
+        const selected = points.find(p => p.id === selectedId);
+        const partner = points.find(p => p.id === compareId);
+        const sameFloor = selected && partner && selected.map === partner.map;
+        const estimated = [selected,partner].filter(p => p && (p.quality === '初始位置' || p.quality === '上次采样'));
+        const measured = sameFloor && !estimated.length;
+        const distance = measured ? Math.hypot(selected.x-partner.x,selected.y-partner.y) : null;
+        const map = mapFor(points,selected || partner,view,time);
+        const terrain = chooseTerrain(map,points,view);
+        const entry = terrain ? view.floorImage(terrain) : null;
         const fullBounds = terrain ? terrain.bounds : [map.x0,map.y0,map.x1,map.y1];
         const fullScale = Math.min(Math.max(1,w-52)/Math.max(20,fullBounds[3]-fullBounds[1]),
                                    Math.max(1,h-56)/Math.max(20,fullBounds[2]-fullBounds[0]));
-        const base = customZoom?.base || ({battle:'battle',1:'full'}[zoomSelect.value] ?? 'region');
+        const base = customZoom?.base || ({battle:'battle',1:'full'}[zoomPreset] ?? 'region');
         const battle = base === 'battle';
-        const zoom = customZoom?.ratio ?? (battle ? 1 : Number(zoomSelect.value));
+        const zoom = customZoom?.ratio ?? (battle ? 1 : Number(zoomPreset));
         const pull = activity.currentPull(time);
         const activeUnits = battle ? points.filter(p => p.map === map.id && !p.dead &&
             (primaryBossIds.has(p.id) || (actors.get(p.id).family === 'Player' &&
@@ -926,7 +966,7 @@
         const center = pan?.map === map.id ? pan : !fit && follow ? focus : {x:(left+right)/2,y:(bottom+top)/2};
         const {x:cx,y:cy} = center;
         if (center === pan && pan.scale) scale = pan.scale;
-        camera = {cx,cy,scale,map:map.id,zoom,base,fullScale,hasTerrain:!!terrain};
+        const viewCamera = {cx,cy,scale,map:map.id,zoom,base,fullScale,hasTerrain:!!terrain};
         const px = y => w/2 - (y-cy)*scale, py = x => h/2 - (x-cx)*scale;
         const unit = Math.pow(10,Math.floor(Math.log10(75/scale)));
         const grid = [unit,unit*2,unit*5,unit*10].find(n => n*scale >= 42) || unit*10;
@@ -935,7 +975,7 @@
         for (let x = ((px(0)%spacing)+spacing)%spacing; x<w; x+=spacing) {ctx.moveTo(x,0);ctx.lineTo(x,h);}
         for (let y = ((py(0)%spacing)+spacing)%spacing; y<h; y+=spacing) {ctx.moveTo(0,y);ctx.lineTo(w,y);}
         ctx.stroke();
-        if (entry?.status === 'ready') drawFloor(terrain,entry.image,px,py);
+        if (entry?.status === 'ready') drawFloor(ctx,terrain,entry.image,px,py);
         const overlays = layers.mechanics && activeMechanics.length ? {
             active:activeMechanics, positions:new Map(points.filter(p => p.map === map.id).map(p => [p.id,p])),
             px,py,scale,time,w,h
@@ -947,16 +987,14 @@
         ctx.fillStyle='#f2f5f8';ctx.fillText('↑ 北',14,22);
         ctx.fillText(Number(grid.toPrecision(3))+' 码',14,h-16);
         ctx.fillRect(14,h-11,spacing,2);
-        hits = [];
+        const sceneHits = [];
         const labels = [];
-        const showNpcs = $('npcs').checked;
         const candidates = points.filter(p => p.map === map.id && (showNpcs || primaryBossIds.has(p.id) ||
             actors.get(p.id).side === 'friendly' || actors.get(p.id).family === 'Player' || p.id === selectedId));
-        updateLegend(candidates);
-        const shown = candidates.filter(p => unitVisible(actors.get(p.id)));
-        if ($('effects').checked && current) {
+        const shown = candidates.filter(p => visible(actors.get(p.id)));
+        if (effects && chunk) {
             const positions = new Map(shown.map(p => [p.id,p]));
-            for (const event of current.events) {
+            for (const event of chunk.events) {
                 const elapsed = time - event.t;
                 if (elapsed < 0 || elapsed >= 1200) continue;
                 const dead = event.kind === 'UNIT_DIED';
@@ -975,7 +1013,7 @@
             }
             ctx.globalAlpha = 1;
         }
-        if (measured && selected.map === map.id && [selected,partner].every(p => unitVisible(actors.get(p.id)))) {
+        if (measured && selected.map === map.id && [selected,partner].every(p => visible(actors.get(p.id)))) {
             ctx.save();
             ctx.strokeStyle='#ade2f5';ctx.lineWidth=2;ctx.setLineDash([4,4]);
             ctx.beginPath();ctx.moveTo(px(selected.y),py(selected.x));ctx.lineTo(px(partner.y),py(partner.x));ctx.stroke();
@@ -1012,7 +1050,7 @@
             ctx.fillStyle = markerColor(a);
             ctx.strokeStyle=chosen ? accent : boss ? '#ffe297' : '#12202d';
             ctx.lineWidth=chosen || boss ? 3 : 1.5;
-            const icon = isPlayer ? specImage(a) : null;
+            const icon = isPlayer ? view.unitImage(a) : null;
             const radius = boss ? 12 : isPlayer ? 10 : 7;
             ctx.beginPath();
             if (isPlayer) ctx.arc(x,y,radius,0,Math.PI*2);
@@ -1040,8 +1078,8 @@
                 ctx.strokeStyle='#c8d8e7';ctx.lineWidth=2;ctx.stroke();
             }
             if (isPlayer || chosen) {
-                const detail = chosen ? states.marker(p.id,time) : null;
-                const party = states.partyMarker(p.id,time,current);
+                const detail = chosen && !view.exportMode ? states.marker(p.id,time) : null;
+                const party = states.partyMarker(p.id,time,chunk);
                 const hp = detail?.hp ?? (p.dead ? 0 : p.hp/p.max);
                 if (layers.health && Number.isFinite(hp)) {
                     ctx.fillStyle='#16202c';ctx.fillRect(x-12,y+12,24,5);
@@ -1067,26 +1105,102 @@
                 ctx.lineWidth=3;ctx.strokeStyle='#16202c';ctx.strokeText(name,labelX,labelY);
                 ctx.fillStyle=chosen ? accent : '#f4f6f8';ctx.fillText(name,labelX,labelY);labels.push({x:labelX,end:room,y:labelY});
             }
-            ctx.globalAlpha=1;hits.push({point:p, actor:a, x,y});
+            ctx.globalAlpha=1;sceneHits.push({point:p, actor:a, x,y});
         }
         if (overlays) mechanics.draw(ctx,{...overlays,foreground:true});
-        const hover = syncHover();
-        if (hover) {
-            const {x,y,actor} = hover;
-            ctx.beginPath();ctx.arc(x,y,primaryBossIds.has(actor.id) ? 17 : actor.family === 'Player' ? 15 : 13,0,Math.PI*2);
-            ctx.lineWidth = 2;ctx.strokeStyle = 'rgba(228,244,255,.75)';ctx.stroke();
-        }
-        if (!hits.length) {
+        if (!sceneHits.length) {
             ctx.textAlign='center';ctx.fillStyle='#bdc9d4';
-            ctx.fillText(current ? '该时刻视野内没有已观测单位' : '读取坐标中…',w/2,h/2);ctx.textAlign='left';
+            ctx.fillText(chunk ? '该时刻视野内没有已观测单位' : '读取坐标中…',w/2,h/2);ctx.textAlign='left';
         }
-        const source = !terrain ? (map.terrain ? '坐标网格' : '未校准 · 坐标网格') :
-            entry.status === 'ready' ? terrain.source+' 底图' :
-            entry.status === 'loading' ? '底图加载中' : '底图读取失败 · 坐标网格';
-        $('map-reading').textContent = (map.terrain ? map.terrain.name+' · ' : '')+'地图 '+map.id+' · '+source+' · 视野内 '+hits.length+' 个单位';
-        $('retry-map').hidden = entry?.status !== 'error';
-        $('unit-reading').textContent=selected ? (layers.names ? actors.get(selected.id).name : 'A')+' · '+selected.quality+'坐标 ('+selected.x.toFixed(1)+', '+selected.y.toFixed(1)+') · '+(maps.get(selected.map).terrain?.name || '地图 '+selected.map) :
-            selectedId ? '此时没有该单位的位置采样。' : '点击图标或从列表中选择单位。';
+        return {map,terrain,entry,selected,partner,sameFloor,estimated,measured,distance,
+            viewCamera,sceneHits,candidates,points};
+    }
+    function exportImage(cache, url, signal) {
+        if (cache.has(url)) return cache.get(url);
+        const entry = {status:'error',image:null,ready:Promise.resolve()};
+        cache.set(url,entry);
+        if (!url || signal.aborted) return entry;
+        const image = new Image();
+        entry.status = 'loading';
+        entry.ready = new Promise(resolve => {
+            function finish(loaded) {
+                signal.removeEventListener('abort', abort);
+                image.onload = image.onerror = null;
+                entry.status = loaded ? 'ready' : 'error';
+                entry.image = loaded ? image : null;
+                resolve();
+            }
+            function abort() {
+                finish(false);
+                image.removeAttribute('src');
+            }
+            signal.addEventListener('abort',abort,{once:true});
+            image.onload = () => finish(true);
+            image.onerror = () => finish(false);
+            // 即使同源地址被重定向，也只允许把通过 CORS 校验的图片交给录制画布。
+            image.crossOrigin = 'anonymous';
+            image.src = url;
+        });
+        return entry;
+    }
+    function createExportScene(signal) {
+        const view = sceneView(), onlyBoss = bossOnly, overrides = new Map(unitOverrides);
+        const {clientWidth,clientHeight} = canvas;
+        const selectedId = Number(actorSelect.value), compareId = Number(compareSelect.value);
+        const exportFloors = new Map(), exportSpecImages = new Map(), prepared = new Set();
+        function exportImageFor(terrain) {
+            const url = nativeArt(terrain.url) ? terrain.url : publishedImageUrl(terrain.url);
+            return exportImage(exportFloors,url,signal);
+        }
+        async function exportSpecImage(actor) {
+            const url = await (window.publishedWowIconUrl || publishedImageUrl)(actor.spec_icon);
+            const entry = exportImage(exportSpecImages,url,signal);
+            await entry.ready;
+            if (entry.image) exportSpecImages.set(actor.spec_icon,entry);
+        }
+        const iconRequests = data.actors.filter(actor => actor.family === 'Player' && actor.spec_icon)
+            .map(exportSpecImage);
+        Object.assign(view,{
+            exportMode:true, layers:{...layers}, visible:actor => unitVisible(actor,onlyBoss,overrides),
+            terrainFailed:url => exportImageFor({url}).status !== 'ready',
+            floorImage:exportImageFor, unitImage:actor => exportSpecImages.get(actor.spec_icon)?.image
+        });
+        return {
+            loadChunk:async n => {
+                const withAuras = view.layers.buffs || view.layers.debuffs;
+                const cached = cache.get(n);
+                if (cached && (!withAuras || cached.partyAuras)) return cached;
+                return parseChunk(await fetchChunk(n,withAuras,signal));
+            },
+            prepareTerrain(frameTime, chunk) {
+                if (view.mapMode === 'grid') return [];
+                const floors = new Set([view.floor ||
+                    (data.maps.findLast(map => map.first <= frameTime) || data.maps[0]).id]);
+                if (!view.floor) {
+                    for (const [,track] of chunk.tracks) for (const point of track) floors.add(point.map);
+                    for (const anchor of playerAnchors.values()) floors.add(anchor.map);
+                    for (const anchor of bossAnchors.values()) floors.add(anchor.map);
+                }
+                const requests = [];
+                for (const id of floors) {
+                    const terrain = maps.get(id)?.terrain;
+                    if (!terrain || prepared.has(id)) continue;
+                    prepared.add(id);
+                    if (view.mapMode !== 'native' || !terrain.nativeUrl) requests.push(exportImageFor(terrain).ready);
+                    if (terrain.nativeUrl) requests.push(exportImageFor(nativeTerrain(terrain)).ready);
+                }
+                return requests;
+            },
+            iconRequests,
+            renderFrame(targetCtx,w,h,frameTime,chunkData) {
+                const activeMechanics = view.layers.mechanics ? mechanics.activeAt(frameTime) : [];
+                const scaledPan = view.pan && {...view.pan,
+                    scale:view.pan.scale*Math.min(w/(clientWidth || w),h/(clientHeight || h))};
+                const {map} = renderScene(targetCtx,w,h,frameTime,chunkData,selectedId,compareId,
+                    activeMechanics,{...view,pan:scaledPan});
+                return {floorName:map.terrain?.name || '地图 '+map.id,activeMechanics};
+            }
+        };
     }
     function updateMoment() {
         const url = new URL(location.href);
@@ -1481,6 +1595,16 @@
         if (params.get('view')==='state') setMapVisible(false);
     }
     if (!data.maps.length && !unit) actorSelect.value=data.actors.find(a=>a.family==='Player')?.id || '';
+    if ($('export-video')) window.createReplayExport({
+        data,
+        getState:() => ({
+            time,loop,speed:Number(speedSelect.value),
+            fightTitle:document.querySelector('.replay-head h1').textContent.trim(),
+            floorName:(maps.get(camera?.map) || data.maps[0]).terrain?.name || ''
+        }),
+        createScene:createExportScene,
+        stopPlayback:stop
+    });
     const requested=params.get('t');
     const initial=requested===null ? (data.maps[0]?.first || 0) : Number(requested);
     seek(Number.isFinite(initial)?initial:0);

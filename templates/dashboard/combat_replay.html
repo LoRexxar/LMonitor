@@ -1,7 +1,7 @@
 {% extends 'dashboard/combat_base.html' %}{% load static %}
 {% block title %}{{ fight.name }} · 战斗回放{% endblock %}
 {% block assets %}
-<link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}?v=event-timeline"><link rel="stylesheet" href="{% static 'dashboard/css/combat_replay.css' %}?v=replay-ux-v3"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2"><script defer src="{% static 'dashboard/js/combat_replay_state.js' %}"></script><script defer src="{% static 'dashboard/js/combat_replay_cast_axis.js' %}?v=replay-units-v2"></script><script defer src="{% static 'dashboard/js/combat_replay_activity.js' %}?v=replay-ux-v2"></script><script defer src="{% static 'dashboard/js/combat_replay_mechanics.js' %}?v=replay-ux-v2"></script><script defer src="{% static 'dashboard/js/combat_replay.js' %}?v=replay-ux-v3"></script>
+<link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}?v=event-timeline"><link rel="stylesheet" href="{% static 'dashboard/css/combat_replay.css' %}?v=replay-ux-v4"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2"><script defer src="{% static 'dashboard/js/combat_replay_state.js' %}"></script><script defer src="{% static 'dashboard/js/combat_replay_cast_axis.js' %}?v=replay-units-v2"></script><script defer src="{% static 'dashboard/js/combat_replay_activity.js' %}?v=replay-ux-v2"></script><script defer src="{% static 'dashboard/js/combat_replay_mechanics.js' %}?v=replay-ux-v2"></script><script defer src="{% static 'dashboard/js/combat_replay_export.js' %}?v=replay-ux-v4"></script><script defer src="{% static 'dashboard/js/combat_replay.js' %}?v=replay-ux-v4"></script>
 {% endblock %}
 {% block trail %}{% url 'combat_report' report.pk as report_directory %}<i class="crumb-separator" aria-hidden="true"></i><a href="{{ directory_url|default:report_directory }}">{{ report.filename }}</a><i class="crumb-separator" aria-hidden="true"></i><a href="{{ analysis_url }}">单场分析</a><i class="crumb-separator" aria-hidden="true"></i><span aria-current="page">战斗回放</span>{% endblock %}
 {% block content %}
@@ -43,7 +43,7 @@
 </div>
 <div class="map-caption"><span id="map-reading"></span><button type="button" id="retry-map" hidden>重新加载底图</button></div>
 <div class="transport">{% if replay.deaths %}<div id="death-strip" aria-label="死亡时间标记"></div>{% endif %}<div id="mechanic-strip" aria-label="首领机制时间标记" hidden></div><label class="scrub"><span id="scrub-time" aria-hidden="true" hidden></span><span class="sr-only">回放时间</span><span id="loop-band" aria-hidden="true" hidden></span><input aria-label="回放时间" type="range" id="clock" min="0" max="{{ replay.duration }}" step="1" value="0"></label>
-<div class="play-row"><button id="play" type="button">播放</button><button data-skip="-5000" aria-label="后退 5 秒">−5 秒</button><button data-skip="5000" aria-label="前进 5 秒">+5 秒</button><output id="time"></output><button type="button" id="loop-toggle" aria-pressed="false">循环前后 5 秒</button><button type="button" id="slow-toggle" aria-pressed="false">0.5× 慢放</button><label>速度 <select id="speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label><a id="moment">此刻链接</a><a class="mobile-replay-jump" href="#replay-activity">查看施法序列</a></div><div id="loop-editor" hidden><p id="loop-window"></p>
+<div class="play-row"><button id="play" type="button">播放</button><button data-skip="-5000" aria-label="后退 5 秒">−5 秒</button><button data-skip="5000" aria-label="前进 5 秒">+5 秒</button><output id="time"></output><button type="button" id="loop-toggle" aria-pressed="false">循环前后 5 秒</button><button type="button" id="slow-toggle" aria-pressed="false">0.5× 慢放</button><label>速度 <select id="speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>{% if replay.maps %}<button type="button" id="export-video" aria-haspopup="dialog">导出视频</button>{% endif %}<a id="moment">此刻链接</a><a class="mobile-replay-jump" href="#replay-activity">查看施法序列</a></div><div id="loop-editor" hidden><p id="loop-window"></p>
 <label>起点 <input type="range" id="loop-start" min="0" max="{{ replay.duration }}" step="1"></label>
 <label>终点 <input type="range" id="loop-end" min="0" max="{{ replay.duration }}" step="1"></label></div></div>
 <fieldset class="replay-layers"><legend>回放显示</legend>
@@ -110,5 +110,35 @@
 <p class="replay-note">底图与角色使用同一世界坐标，北向朝上。滚轮围绕指针缩放，拖动地图可平移镜头。拖动时间轴可前后预览，松开后停在所选时刻。用方向键前后移动 1 秒，按住 Shift 可微调 0.25 秒。短间隔采样之间平滑移动，缺少新位置的单位会淡出。{% if not fight.end_ms %}本场缺少结束记录，回放止于最后一次观测。{% endif %}</p>
 {{ replay|json_script:"replay-data" }}
 {% else %}<section><h2>本场没有可播放的坐标</h2><p>{% if not fight.start_line %}日志缺少这场战斗的开始记录。{% else %}当前索引未记录有效位置。需要在游戏中开启高级战斗日志，并在战斗时记录。{% endif %}</p><a href="{{ analysis_url }}">查看本场事件</a></section>{% endif %}
+{% if replay.maps %}
+<dialog id="export-dialog" class="export-dialog" aria-labelledby="export-title">
+  <header><h2 id="export-title">导出战斗回放视频</h2><button type="button" id="export-close" aria-label="关闭导出">×</button></header>
+  <div class="export-body">
+    <div class="export-fields">
+      <label>导出范围
+        <select id="export-range" autofocus>
+          <option value="loop">当前循环区间</option><option value="around30">当前时刻前后 15 秒（共 30 秒）</option>
+          <option value="around60">当前时刻前后 30 秒（共 60 秒）</option><option value="full">整场战斗</option>
+          <option value="custom">自定义时间区间</option>
+        </select>
+      </label>
+      <label>导出倍速
+        <select id="export-speed"><option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select>
+      </label>
+    </div>
+    <div id="export-custom" class="export-fields export-custom" hidden>
+      <label>开始时间（秒）<input id="export-start" type="number" min="0" step="0.001" inputmode="decimal"></label>
+      <label>结束时间（秒）<input id="export-end" type="number" min="0" step="0.001" inputmode="decimal"></label>
+    </div>
+    <p id="export-summary" aria-live="polite"></p>
+    <div id="export-progress-wrap" hidden>
+      <progress id="export-progress" max="100" value="0" aria-label="导出进度"></progress>
+      <p id="export-status" role="status"></p>
+    </div>
+    <div id="export-result" hidden><a id="export-download">再次下载</a><span id="export-size"></span></div>
+  </div>
+  <footer><button type="button" id="export-cancel-btn">关闭</button><button type="button" id="export-start-btn" disabled>开始导出</button></footer>
+</dialog>
+{% endif %}
 </main>
 {% endblock %}

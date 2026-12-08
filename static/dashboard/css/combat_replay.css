@@ -510,3 +510,37 @@ button.mech-chip[aria-pressed="true"] { background: var(--action-tint); border-c
     background: var(--surface-elevated); color: var(--ink); font-size: 11.5px; max-width: 100%; overflow-wrap: anywhere;
 }
 #stage-mechanics-bar button { min-width: 23px; min-height: 22px; padding: 0 3px; border-radius: 50%; pointer-events: auto; }
+
+#export-video { color: var(--action-ink); background: var(--action-tint); }
+.export-dialog {
+    box-sizing: border-box; width: min(34rem, calc(100% - 24px)); max-width: none;
+    max-height: calc(100% - 24px); max-height: calc(100dvh - 24px); padding: 0; overflow: auto;
+    color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow);
+}
+.export-dialog::backdrop { background: rgb(8 15 27 / .62); }
+.export-dialog [hidden] { display: none; }
+.export-dialog > header, .export-dialog > footer {
+    display: flex; align-items: center; gap: 8px; padding: 12px clamp(12px, 4vw, 20px);
+}
+.export-dialog > header { justify-content: space-between; border-bottom: 1px solid var(--line); }
+.export-dialog > footer { justify-content: flex-end; flex-wrap: wrap; border-top: 1px solid var(--line); }
+.export-dialog h2 { margin: 0; font-size: 18px; line-height: 1.3; }
+.export-dialog #export-close { flex-shrink: 0; min-width: 36px; font-size: 20px; }
+.export-body { display: grid; gap: 14px; padding: 16px clamp(12px, 4vw, 20px); }
+.export-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 7.5rem); gap: 12px; }
+.export-custom { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.export-fields label { display: grid; gap: 5px; min-width: 0; font-size: 13px; color: var(--secondary); }
+.export-fields :is(select, input) { box-sizing: border-box; width: 100%; min-width: 0; font-size: 14px; }
+.export-fields input { color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: var(--control-radius); padding: 7px 9px; }
+#export-summary { margin: 0; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--subtle); font-size: 13px; line-height: 1.55; }
+#export-summary.is-invalid { color: var(--danger); background: var(--danger-bg); }
+#export-progress { width: 100%; height: 10px; accent-color: var(--action-fill); }
+#export-status { margin: 4px 0 0; font-size: 13px; color: var(--secondary); overflow-wrap: anywhere; }
+#export-result:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--secondary); font-size: 13px; }
+#export-download { color: var(--link); text-decoration: underline; }
+#export-start-btn:not(:disabled) { color: var(--action-on); background: var(--action-fill); border-color: var(--action-fill); }
+#export-start-btn:disabled { opacity: .6; cursor: not-allowed; }
+@media (max-width: 480px) {
+    .export-fields:not(.export-custom) { grid-template-columns: minmax(0, 1fr); }
+    .export-dialog button, .export-fields :is(select, input) { min-height: 42px; }
+}
