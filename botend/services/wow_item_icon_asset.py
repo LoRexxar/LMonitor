@@ -38,9 +38,13 @@ def ptr2_tooltip_icon_source(icon):
 def ptr2_variant_icon_source(item_id, metadata):
     facts = metadata.get('ptr_item') or {}
     evidence = metadata.get('tooltip_evidence') or {}
-    if (facts.get('source') == 'wowhead_ptr_2' and metadata.get('variant_scope') in ('ptr-2-default', 'ptr-keystone')
-            and evidence.get('url') == f'https://nether.wowhead.com/ptr-2/tooltip/item/{item_id}?locale=enus'
-            and _sha256(evidence.get('sha256'))):
+    url = evidence.get('url')
+    scope = metadata.get('variant_scope')
+    if facts.get('source') != 'wowhead_ptr_2' or not _sha256(evidence.get('sha256')) or not isinstance(url, str):
+        return ''
+    base = f'https://nether.wowhead.com/ptr-2/tooltip/item/{item_id}'
+    if (scope in ('ptr-2-default', 'ptr-keystone') and url == f'{base}?locale=enus'
+            or scope == 'ptr-fabled' and re.fullmatch(re.escape(base) + r'\?bonus=[0-9]+(?::[0-9]+)*&locale=enus', url)):
         return ptr2_tooltip_icon_source(facts.get('icon'))
     return ''
 

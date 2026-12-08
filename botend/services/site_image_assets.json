@@ -21416,6 +21416,14 @@
       "site-images/v1/cdb5fe021f395e5c8e300912d4c5959d008722844b5fb70c0b7f8d098054c1dc.jpg",
       "cdb5fe021f395e5c8e300912d4c5959d008722844b5fb70c0b7f8d098054c1dc"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_cloth_revendrethraid_d_01_boot.jpg": [
+      "site-images/v1/bcba015e2da1deffc2d1c09c3054db6f6fcb451f780e73e8bd6977230ecca4d7.jpg",
+      "bcba015e2da1deffc2d1c09c3054db6f6fcb451f780e73e8bd6977230ecca4d7"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_cloth_revendrethraid_d_01_chest_.jpg": [
+      "site-images/v1/d9c13507d980c4c8fa25264f1618435c704210506081693e6c1a8e774462429e.jpg",
+      "d9c13507d980c4c8fa25264f1618435c704210506081693e6c1a8e774462429e"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_firearm_2h_outdoorazerite_c_01.jpg": [
       "site-images/v1/7cf24a552c0282db75fc430a9b33a47a946dc2d3a3336ba9aff8e1b1fb1e70d9.jpg",
       "7cf24a552c0282db75fc430a9b33a47a946dc2d3a3336ba9aff8e1b1fb1e70d9"
@@ -21435,6 +21443,10 @@
     "https://wow.zamimg.com/images/wow/icons/medium/inv_helm_mail_raidhunterworldsoul_d_01.jpg": [
       "site-images/v1/8665fbebf01bbddc71629672c145af4b1c7165550182ac9d64f5b77216c4c27f.jpg",
       "8665fbebf01bbddc71629672c145af4b1c7165550182ac9d64f5b77216c4c27f"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_helm_mail_revendrethraid_d_01.jpg": [
+      "site-images/v1/6e99c72c945a4b8246d8fc1db7cdacd4cef67623fbad97df266baabc67afcc68.jpg",
+      "6e99c72c945a4b8246d8fc1db7cdacd4cef67623fbad97df266baabc67afcc68"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_helm_plate_raidpaladinworldsoul_d_01.jpg": [
       "site-images/v1/fa83fcc34de8903d0004633769f8f0e2d2a8d21b1b2ede200a9af0a071047b46.jpg",
@@ -21456,6 +21468,10 @@
       "site-images/v1/f31dca988965120ae4550da3da0f465d78556e0662302b420383a816d42be266.jpg",
       "f31dca988965120ae4550da3da0f465d78556e0662302b420383a816d42be266"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_pant_leather_revendrethraid_d_01.jpg": [
+      "site-images/v1/f95b8ff23c374c320dcfd8ec5cde0088fc73890d50861c0ac509eb43cde346fc.jpg",
+      "f95b8ff23c374c320dcfd8ec5cde0088fc73890d50861c0ac509eb43cde346fc"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_pant_mail_raidhunterworldsoul_d_01.jpg": [
       "site-images/v1/42a34d415f977c5d01bfa81df7daa625991e76780536f18e7af81e7ad41ebffb.jpg",
       "42a34d415f977c5d01bfa81df7daa625991e76780536f18e7af81e7ad41ebffb"
@@ -21463,6 +21479,14 @@
     "https://wow.zamimg.com/images/wow/icons/medium/inv_pant_plate_raidpaladinworldsoul_d_01.jpg": [
       "site-images/v1/df4017e0eba4dcbd30818b16e32a5483fd71e7dbecbec56faeeb9e2d71ffbe63.jpg",
       "df4017e0eba4dcbd30818b16e32a5483fd71e7dbecbec56faeeb9e2d71ffbe63"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_plate_revendrethraid_d_01_cape.jpg": [
+      "site-images/v1/b124b32abac7fcfd6d60fd1737c40b58d2bad0de86ed8c1b6b0eb69152f08234.jpg",
+      "b124b32abac7fcfd6d60fd1737c40b58d2bad0de86ed8c1b6b0eb69152f08234"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_plate_revendrethraid_d_01_glove.jpg": [
+      "site-images/v1/a752e71a570a5451d56b804a70b3b9d73a0465cdf4dc966a59727d4748ace867.jpg",
+      "a752e71a570a5451d56b804a70b3b9d73a0465cdf4dc966a59727d4748ace867"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_radientazeritematrix.jpg": [
       "site-images/v1/8348d3b47cc7d77a08613c6102bd1fda77d36a4c6cdb7ec29a90481bd7bdbda0.jpg",
@@ -21475,6 +21499,10 @@
     "https://wow.zamimg.com/images/wow/icons/medium/inv_shoulder_mail_raidhunterworldsoul_d_01.jpg": [
       "site-images/v1/157054a68b28a063b48dbdc7e61da2dec8c73e345283c5a7b700b12b2ab31e91.jpg",
       "157054a68b28a063b48dbdc7e61da2dec8c73e345283c5a7b700b12b2ab31e91"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_shoulder_mail_revendrethraid_d_01.jpg": [
+      "site-images/v1/68ec591f20d9432867d384ab0e63aff3a070e114a59d8b28ddd22814c6ad313f.jpg",
+      "68ec591f20d9432867d384ab0e63aff3a070e114a59d8b28ddd22814c6ad313f"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_shoulder_plate_raidpaladinworldsoul_d_01.jpg": [
       "site-images/v1/8905e6c16ee6416c65133794390cb88d906d55bf4151e7594cc61debe27e110d.jpg",

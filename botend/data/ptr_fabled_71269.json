@@ -1,0 +1,594 @@
+{
+  "batch": "ptr-12.2:12.2.0.71269:5d3185fc5dd9",
+  "branch": "ptr",
+  "build": "12.2.0.71269",
+  "items": [
+    {
+      "allowable_class_mask": -1,
+      "bonus_ids": [
+        13955,
+        13959,
+        13964,
+        13974,
+        14052
+      ],
+      "compatible_slots": [
+        "chest"
+      ],
+      "db2_base_level": 219,
+      "description": "",
+      "description_zh": "",
+      "fabled_stats": [
+        {
+          "amount": 54,
+          "key": "spirit",
+          "name_en": "Spirit",
+          "name_zh": "精神充盈",
+          "spell_id": 1329564
+        },
+        {
+          "amount": 61,
+          "key": "critical_overpower",
+          "name_en": "Critical Overpower",
+          "name_zh": "强效爆击",
+          "spell_id": 1328805
+        }
+      ],
+      "icon": "inv_chest_plate_raidpaladinworldsoul_d_01",
+      "inventory_type": 5,
+      "item_class_id": 4,
+      "item_id": 284155,
+      "item_level": 389,
+      "item_subclass_id": 4,
+      "max_equipped": 0,
+      "name": "Forged Order Breastplate",
+      "name_zh": "锻铸秩序胸甲",
+      "primary": {
+        "intellect": 315,
+        "strength": 315
+      },
+      "quality": 4,
+      "slot_key": "chest",
+      "sockets": [],
+      "stats": {
+        "armor": 648,
+        "crit": 170,
+        "haste": 75,
+        "stamina": 7331
+      },
+      "tooltip_evidence": {
+        "sha256": "4bbae50a8c5d097fef85d740e568e66e7902897481a039053ef0cdf6731c6f4a",
+        "url": "https://nether.wowhead.com/ptr-2/tooltip/item/284155?bonus=13955:13959:13964:13974:14052&locale=enus"
+      }
+    },
+    {
+      "allowable_class_mask": -1,
+      "bonus_ids": [
+        13668,
+        13954,
+        13955,
+        13962,
+        14052
+      ],
+      "compatible_slots": [
+        "finger"
+      ],
+      "db2_base_level": 219,
+      "description": "Engraved with impossibly intricate hands all reaching towards what seems to be a big red button.",
+      "description_zh": "上面刻着精巧得不可思议的手形图案，全都伸向一个看似红色大按钮的东西。",
+      "fabled_stats": [
+        {
+          "amount": 52,
+          "key": "readiness",
+          "name_en": "Readiness",
+          "name_zh": "进攻整备",
+          "spell_id": 1328946
+        },
+        {
+          "amount": 61,
+          "key": "warding",
+          "name_en": "Warding",
+          "name_zh": "聚能结界",
+          "spell_id": 1329506
+        }
+      ],
+      "icon": "inv_10_dungeonjewelry_explorer_ring_1_color4",
+      "inventory_type": 11,
+      "item_class_id": 4,
+      "item_id": 285241,
+      "item_level": 389,
+      "item_subclass_id": 0,
+      "max_equipped": 1,
+      "name": "Perfected Ingenuity Band",
+      "name_zh": "至臻巧思指环",
+      "primary": {},
+      "quality": 4,
+      "slot_key": "finger",
+      "sockets": [
+        "prismatic"
+      ],
+      "stats": {
+        "crit": 99,
+        "mastery": 432,
+        "stamina": 4124
+      },
+      "tooltip_evidence": {
+        "sha256": "781103578cec1dc5a87aa808d1f99f08bff2203c11da4a30a83c67d32e08ae94",
+        "url": "https://nether.wowhead.com/ptr-2/tooltip/item/285241?bonus=13668:13954:13955:13962:14052&locale=enus"
+      }
+    },
+    {
+      "allowable_class_mask": -1,
+      "bonus_ids": [
+        13955,
+        13956,
+        13961,
+        13974,
+        14052
+      ],
+      "compatible_slots": [
+        "feet"
+      ],
+      "db2_base_level": 219,
+      "description": "",
+      "description_zh": "",
+      "fabled_stats": [
+        {
+          "amount": 57,
+          "key": "reaping",
+          "name_en": "Reaping",
+          "name_zh": "趁势收割",
+          "spell_id": 1328804
+        },
+        {
+          "amount": 52,
+          "key": "grit",
+          "name_en": "Grit",
+          "name_zh": "坚毅不屈",
+          "spell_id": 1329560
+        }
+      ],
+      "icon": "inv_cloth_revendrethraid_d_01_boot",
+      "inventory_type": 8,
+      "item_class_id": 4,
+      "item_id": 288773,
+      "item_level": 389,
+      "item_subclass_id": 1,
+      "max_equipped": 0,
+      "name": "Starbound Slippers",
+      "name_zh": "逐星软鞋",
+      "primary": {},
+      "quality": 4,
+      "slot_key": "feet",
+      "sockets": [],
+      "stats": {
+        "armor": 106,
+        "crit": 53,
+        "haste": 131,
+        "intellect": 236,
+        "stamina": 5498
+      },
+      "tooltip_evidence": {
+        "sha256": "aa012861d5a86a107b4477b9cf9b0ba0f8b9caf4f05e6d0846fa8823a2468eb4",
+        "url": "https://nether.wowhead.com/ptr-2/tooltip/item/288773?bonus=13955:13956:13961:13974:14052&locale=enus"
+      }
+    },
+    {
+      "allowable_class_mask": -1,
+      "bonus_ids": [
+        13955,
+        13959,
+        13964,
+        13974,
+        14052
+      ],
+      "compatible_slots": [
+        "chest"
+      ],
+      "db2_base_level": 219,
+      "description": "",
+      "description_zh": "",
+      "fabled_stats": [
+        {
+          "amount": 54,
+          "key": "spirit",
+          "name_en": "Spirit",
+          "name_zh": "精神充盈",
+          "spell_id": 1329564
+        },
+        {
+          "amount": 61,
+          "key": "critical_overpower",
+          "name_en": "Critical Overpower",
+          "name_zh": "强效爆击",
+          "spell_id": 1328805
+        }
+      ],
+      "icon": "inv_cloth_revendrethraid_d_01_chest_",
+      "inventory_type": 5,
+      "item_class_id": 4,
+      "item_id": 288774,
+      "item_level": 389,
+      "item_subclass_id": 1,
+      "max_equipped": 0,
+      "name": "Robes of Celestial Wisdom",
+      "name_zh": "天穹睿智之袍",
+      "primary": {},
+      "quality": 4,
+      "slot_key": "chest",
+      "sockets": [],
+      "stats": {
+        "armor": 170,
+        "crit": 72,
+        "intellect": 315,
+        "mastery": 173,
+        "stamina": 7331
+      },
+      "tooltip_evidence": {
+        "sha256": "9ea1264183e133bb8b8f63e4660683df8a8b25ffb33a085936a85ec631dd8c52",
+        "url": "https://nether.wowhead.com/ptr-2/tooltip/item/288774?bonus=13955:13959:13964:13974:14052&locale=enus"
+      }
+    },
+    {
+      "allowable_class_mask": -1,
+      "bonus_ids": [
+        13696,
+        13955,
+        13956,
+        13961,
+        13974,
+        14052
+      ],
+      "compatible_slots": [
+        "waist"
+      ],
+      "db2_base_level": 219,
+      "description": "",
+      "description_zh": "",
+      "fabled_stats": [
+        {
+          "amount": 57,
+          "key": "reaping",
+          "name_en": "Reaping",
+          "name_zh": "趁势收割",
+          "spell_id": 1328804
+        },
+        {
+          "amount": 52,
+          "key": "grit",
+          "name_en": "Grit",
+          "name_zh": "坚毅不屈",
+          "spell_id": 1329560
+        }
+      ],
+      "icon": "inv_belt_leather_revendrethraid_d_01",
+      "inventory_type": 6,
+      "item_class_id": 4,
+      "item_id": 288775,
+      "item_level": 389,
+      "item_subclass_id": 2,
+      "max_equipped": 0,
+      "name": "Eternal Dreamer's Clasp",
+      "name_zh": "永梦者腰扣",
+      "primary": {
+        "agility": 236,
+        "intellect": 236
+      },
+      "quality": 4,
+      "slot_key": "waist",
+      "sockets": [],
+      "stats": {
+        "armor": 164,
+        "crit": 127,
+        "haste": 57,
+        "stamina": 5498
+      },
+      "tooltip_evidence": {
+        "sha256": "a642e79c12b03f91138533ec72205dc303949a48f20bf15393c6cfb83762b719",
+        "url": "https://nether.wowhead.com/ptr-2/tooltip/item/288775?bonus=13696:13955:13956:13961:13974:14052&locale=enus"
+      }
+    },
+    {
+      "allowable_class_mask": -1,
+      "bonus_ids": [
+        13955,
+        13959,
+        13964,
+        13974,
+        14052
+      ],
+      "compatible_slots": [
+        "legs"
+      ],
+      "db2_base_level": 219,
+      "description": "",
+      "description_zh": "",
+      "fabled_stats": [
+        {
+          "amount": 54,
+          "key": "spirit",
+          "name_en": "Spirit",
+          "name_zh": "精神充盈",
+          "spell_id": 1329564
+        },
+        {
+          "amount": 61,
+          "key": "critical_overpower",
+          "name_en": "Critical Overpower",
+          "name_zh": "强效爆击",
+          "spell_id": 1328805
+        }
+      ],
+      "icon": "inv_pant_leather_revendrethraid_d_01",
+      "inventory_type": 7,
+      "item_class_id": 4,
+      "item_id": 288776,
+      "item_level": 389,
+      "item_subclass_id": 2,
+      "max_equipped": 0,
+      "name": "Tights of the Titanic Vigil",
+      "name_zh": "泰坦守望紧身裤",
+      "primary": {
+        "agility": 315,
+        "intellect": 315
+      },
+      "quality": 4,
+      "slot_key": "legs",
+      "sockets": [],
+      "stats": {
+        "armor": 256,
+        "haste": 75,
+        "mastery": 170,
+        "stamina": 7331
+      },
+      "tooltip_evidence": {
+        "sha256": "8ae1f741061429e2b225b96de95c9816366e914846f282081930a986cb8687f8",
+        "url": "https://nether.wowhead.com/ptr-2/tooltip/item/288776?bonus=13955:13959:13964:13974:14052&locale=enus"
+      }
+    },
+    {
+      "allowable_class_mask": -1,
+      "bonus_ids": [
+        13955,
+        13956,
+        13961,
+        13974,
+        14052
+      ],
+      "compatible_slots": [
+        "shoulders"
+      ],
+      "db2_base_level": 219,
+      "description": "",
+      "description_zh": "",
+      "fabled_stats": [
+        {
+          "amount": 57,
+          "key": "reaping",
+          "name_en": "Reaping",
+          "name_zh": "趁势收割",
+          "spell_id": 1328804
+        },
+        {
+          "amount": 52,
+          "key": "grit",
+          "name_en": "Grit",
+          "name_zh": "坚毅不屈",
+          "spell_id": 1329560
+        }
+      ],
+      "icon": "inv_shoulder_mail_revendrethraid_d_01",
+      "inventory_type": 3,
+      "item_class_id": 4,
+      "item_id": 288777,
+      "item_level": 389,
+      "item_subclass_id": 3,
+      "max_equipped": 0,
+      "name": "Blooming Life Mantle",
+      "name_zh": "生机绽放披肩",
+      "primary": {
+        "agility": 236,
+        "intellect": 236
+      },
+      "quality": 4,
+      "slot_key": "shoulders",
+      "sockets": [],
+      "stats": {
+        "armor": 296,
+        "crit": 124,
+        "haste": 60,
+        "stamina": 5498
+      },
+      "tooltip_evidence": {
+        "sha256": "1d81d2d96b69b7b9dbf13ae2e99544e0f66bfb283866a93d865233e6c36924e8",
+        "url": "https://nether.wowhead.com/ptr-2/tooltip/item/288777?bonus=13955:13956:13961:13974:14052&locale=enus"
+      }
+    },
+    {
+      "allowable_class_mask": -1,
+      "bonus_ids": [
+        13696,
+        13955,
+        13959,
+        13964,
+        13974,
+        14052
+      ],
+      "compatible_slots": [
+        "head"
+      ],
+      "db2_base_level": 219,
+      "description": "",
+      "description_zh": "",
+      "fabled_stats": [
+        {
+          "amount": 54,
+          "key": "spirit",
+          "name_en": "Spirit",
+          "name_zh": "精神充盈",
+          "spell_id": 1329564
+        },
+        {
+          "amount": 61,
+          "key": "critical_overpower",
+          "name_en": "Critical Overpower",
+          "name_zh": "强效爆击",
+          "spell_id": 1328805
+        }
+      ],
+      "icon": "inv_helm_mail_revendrethraid_d_01",
+      "inventory_type": 1,
+      "item_class_id": 4,
+      "item_id": 288778,
+      "item_level": 389,
+      "item_subclass_id": 3,
+      "max_equipped": 0,
+      "name": "Gaze of the Cosmic Watch",
+      "name_zh": "寰宇守望的凝视",
+      "primary": {
+        "agility": 315,
+        "intellect": 315
+      },
+      "quality": 4,
+      "slot_key": "head",
+      "sockets": [],
+      "stats": {
+        "armor": 323,
+        "crit": 72,
+        "mastery": 173,
+        "stamina": 7331
+      },
+      "tooltip_evidence": {
+        "sha256": "db3c6d893054d891586767c95cfc7921c1ef8c42189ed473695b415e32488eae",
+        "url": "https://nether.wowhead.com/ptr-2/tooltip/item/288778?bonus=13696:13955:13959:13964:13974:14052&locale=enus"
+      }
+    },
+    {
+      "allowable_class_mask": -1,
+      "bonus_ids": [
+        13955,
+        13956,
+        13961,
+        13974,
+        14052
+      ],
+      "compatible_slots": [
+        "hands"
+      ],
+      "db2_base_level": 219,
+      "description": "",
+      "description_zh": "",
+      "fabled_stats": [
+        {
+          "amount": 57,
+          "key": "reaping",
+          "name_en": "Reaping",
+          "name_zh": "趁势收割",
+          "spell_id": 1328804
+        },
+        {
+          "amount": 52,
+          "key": "grit",
+          "name_en": "Grit",
+          "name_zh": "坚毅不屈",
+          "spell_id": 1329560
+        }
+      ],
+      "icon": "inv_plate_revendrethraid_d_01_glove",
+      "inventory_type": 10,
+      "item_class_id": 4,
+      "item_id": 288779,
+      "item_level": 389,
+      "item_subclass_id": 4,
+      "max_equipped": 0,
+      "name": "Grasps of the Shaper",
+      "name_zh": "塑造者之握",
+      "primary": {
+        "intellect": 236,
+        "strength": 236
+      },
+      "quality": 4,
+      "slot_key": "hands",
+      "sockets": [],
+      "stats": {
+        "armor": 365,
+        "crit": 55,
+        "mastery": 129,
+        "stamina": 5498
+      },
+      "tooltip_evidence": {
+        "sha256": "6986d9e744aaa42ce4329af91f05354e039648282ccd12683f0469e1755b8002",
+        "url": "https://nether.wowhead.com/ptr-2/tooltip/item/288779?bonus=13955:13956:13961:13974:14052&locale=enus"
+      }
+    },
+    {
+      "allowable_class_mask": -1,
+      "bonus_ids": [
+        13955,
+        13958,
+        13960,
+        13974,
+        14052
+      ],
+      "compatible_slots": [
+        "back"
+      ],
+      "db2_base_level": 219,
+      "description": "Digging too deep into your past might bring an abrupt end to your future.",
+      "description_zh": "对你的过去了解得越多，你的未来就越危险。",
+      "fabled_stats": [
+        {
+          "amount": 54,
+          "key": "chronosurge",
+          "name_en": "Chronosurge",
+          "name_zh": "时流涌动",
+          "spell_id": 1328806
+        },
+        {
+          "amount": 56,
+          "key": "vigilance",
+          "name_en": "Vigilance",
+          "name_zh": "防御整备",
+          "spell_id": 1328930
+        }
+      ],
+      "icon": "inv_plate_revendrethraid_d_01_cape",
+      "inventory_type": 16,
+      "item_class_id": 4,
+      "item_id": 288780,
+      "item_level": 389,
+      "item_subclass_id": 1,
+      "max_equipped": 0,
+      "name": "Protocloak of Thulian Order",
+      "name_zh": "铥序原生披风",
+      "primary": {
+        "agility": 177,
+        "intellect": 177,
+        "strength": 177
+      },
+      "quality": 4,
+      "slot_key": "back",
+      "sockets": [],
+      "stats": {
+        "armor": 117,
+        "haste": 98,
+        "mastery": 40,
+        "stamina": 4124
+      },
+      "tooltip_evidence": {
+        "sha256": "0da7c600c11e8b078b6e824ca1e9e74a0f3c538152cd5963fe2d39c43dbdf07d",
+        "url": "https://nether.wowhead.com/ptr-2/tooltip/item/288780?bonus=13955:13958:13960:13974:14052&locale=enus"
+      }
+    }
+  ],
+  "schema": 1,
+  "season": "midnight-ptr-12-2",
+  "source": {
+    "encounter": "Fabled Ember",
+    "encounter_zh": "异闻余烬",
+    "instance": "Silvermoon Catalyst",
+    "instance_zh": "银月城化生台",
+    "type": "fabled",
+    "type_zh": "异闻装备"
+  }
+}

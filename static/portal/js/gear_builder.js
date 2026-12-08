@@ -272,6 +272,7 @@
 
   function variantLabel(variant) {
     if (!variant) return "未知变体";
+    if (variant.track === "fabled") return `异闻 · ${variant.item_level || "-"}`;
     if (variant.type === "crafted_equipment") {
       return `制造 ${variant.crafting_quality ? `${variant.crafting_quality}星` : ""} · ${variant.item_level}${variant.metadata?.venomstone ? " · 晋升毒液石" : ""}`;
     }
@@ -678,12 +679,21 @@
         ? item.variants.find((row) => row.id === current.variant?.id) || item.variants[0]
         : item.variants[0];
       const equipped = current?.item?.item_id === item.item_id && current?.variant?.id === variant?.id;
+      const fabled = variant.track === "fabled";
+      const fabledSubtitle = [
+        variant.max_equipped === 1 ? "装备唯一" : "",
+        variant.socket_count ? `${variant.socket_count} 插槽` : "",
+      ].filter(Boolean).join(" · ");
+      const subtitle = equipped ? "当前装备" : fabled ? fabledSubtitle || "异闻装备"
+        : item.armor_type || item.weapon_type || (variant.type === "crafted_equipment" ? "制造装备" : "装备");
+      const fabledStats = (variant.fabled_stats || []).map((stat) =>
+        `<span class="gear-stat-fabled">${escapeHtml(stat.name_zh)} ${formatNumber(stat.amount)}</span>`).join("");
       return `<div class="gear-candidate-row${equipped ? " is-equipped" : ""}" role="button"${equipped ? ' aria-current="true"' : ""} data-select-item="${item.item_id}" data-variant-id="${variant.id}" data-candidate-slot="${escapeHtml(candidateSlot)}"${tooltipAttrs(item, variant)}>
-        <div class="gear-candidate-name">${iconMarkup(item)}<span class="gear-candidate-copy"><strong class="gear-candidate-title">${escapeHtml(item.name)}</strong><small class="gear-candidate-subtitle">${escapeHtml(equipped ? "当前装备" : item.armor_type || item.weapon_type || (variant.type === "crafted_equipment" ? "制造装备" : "装备"))}</small></span></div>
+        <div class="gear-candidate-name">${iconMarkup(item)}<span class="gear-candidate-copy"><strong class="gear-candidate-title">${escapeHtml(item.name)}</strong><small class="gear-candidate-subtitle">${escapeHtml(subtitle)}</small></span></div>
         <div class="gear-candidate-level">${variant.item_level || "-"}</div>
         <div class="gear-track gear-track--${escapeHtml(variant.track || "crafted")}">${escapeHtml(variant.type === "crafted_equipment" ? `制造 ${variant.crafting_quality || ""}星` : `${variant.track_label || variant.track || "-"} ${variant.track_rank ? `${variant.track_rank}/${variant.track_max_rank}` : ""}`)}</div>
         <div class="gear-source-copy">${sourceMarkup(variant)}</div>
-        <div class="gear-candidate-tail"><div class="gear-stat-copy">${statMarkup(variant.stats)}</div>${endpoints.ownedItems ? `<div class="gear-candidate-actions"><button type="button" class="gear-owned-add" data-add-owned="${item.item_id}" data-owned-variant-id="${variant.id}" aria-label="将${escapeHtml(item.name)}加入备选" title="加入辅助配装备选；再次加入会增加数量"><span class="gear-owned-add-icon" aria-hidden="true">＋</span><span class="gear-owned-add-label">加入备选</span></button></div>` : ""}</div>
+        <div class="gear-candidate-tail"><div class="gear-stat-copy">${statMarkup(variant.stats)}${fabledStats}</div>${endpoints.ownedItems ? `<div class="gear-candidate-actions"><button type="button" class="gear-owned-add" data-add-owned="${item.item_id}" data-owned-variant-id="${variant.id}" aria-label="将${escapeHtml(item.name)}加入备选" title="加入辅助配装备选；再次加入会增加数量"><span class="gear-owned-add-icon" aria-hidden="true">＋</span><span class="gear-owned-add-label">加入备选</span></button></div>` : ""}</div>
       </div>`;
     }).join("");
     els.load_more.hidden = candidates.length >= candidateTotal;
@@ -1043,6 +1053,11 @@
       const fresh = item?.variants?.find((row) => Number(row.id) === Number(entry.variant.id)
         && Number(row.item_level) === Number(entry.variant.item_level));
       if (!fresh) return;
+      if (Array.isArray(fresh.fabled_stats)
+          && JSON.stringify(fresh.fabled_stats) !== JSON.stringify(entry.variant.fabled_stats)) {
+        entry.variant = {...entry.variant, fabled_stats: fresh.fabled_stats};
+        changed = true;
+      }
       // 同一项链变体的中央孔数纠错须同步到旧配装，不改变制造绿字或锁定。
       if (slot === "neck" && Number.isInteger(fresh.socket_count)
           && (entry.variant.socket_count !== fresh.socket_count
@@ -1289,7 +1304,8 @@
         <label class="gear-detail-field"><span>${variant.type === "crafted_equipment" ? "品质/装等" : "品级/等级"}</span><select id="gear-detail-variant">${savedOption}${availableVariants.map((row) => `<option value="${row.id}"${row.id === variant.id ? " selected" : ""}>${escapeHtml(variantLabel(row))}</option>`).join("")}</select></label>
         ${crafting}
       </div>
-      <div class="gear-detail-stats">${sortedStatEntries(stats).filter(([, value]) => number(value)).map(([key, value]) => `<div class="gear-detail-stat"><span>${escapeHtml(STAT_LABELS[key] || key)}</span><span>${formatNumber(value)}</span></div>`).join("") || '<span class="gear-no-effects">该变体没有可直接累加的静态属性。</span>'}</div>
+      <div class="gear-detail-stats">${sortedStatEntries(stats).filter(([, value]) => number(value)).map(([key, value]) => `<div class="gear-detail-stat"><span>${escapeHtml(STAT_LABELS[key] || key)}</span><span>${formatNumber(value)}</span></div>`).join("") || '<span class="gear-no-effects">该变体没有可直接累加的静态属性。</span>'}
+        ${(variant.fabled_stats || []).map((stat) => `<div class="gear-detail-stat gear-detail-stat--fabled"><span>${escapeHtml(stat.name_zh)}</span><span>+${formatNumber(stat.amount)}</span></div>`).join("")}</div>
       ${applied}
       ${description ? '<div class="gear-detail-effects"><h3>装备描述</h3><div class="gear-detail-description"></div></div>' : ""}
       <div class="gear-detail-effects"><h3>装备特效</h3>${effects.length ? effects.map((effect) => `<div class="gear-effect-line">${escapeHtml(effectText(effect))}</div>`).join("") : '<span class="gear-no-effects">无触发型特效</span>'}</div>
@@ -1357,6 +1373,7 @@
       {key: "equipment", label: "装备特效", unit: "件", empty: "暂无装备特效"},
       {key: "embellishments", label: "美化", unit: "件", empty: "未应用美化"},
     ].map((group) => ({...group, count: 0, stats: {}, rows: new Map()}));
+    const fabled = {key: "fabled", label: "异闻装备", count: 0, stats: {}, rows: []};
     function collect(groupIndex, applied, slot, includeStats = true, requireEffect = false) {
       if (!applied) return;
       const variant = applied.variant || {};
@@ -1386,20 +1403,33 @@
       const intrinsic = Boolean(entry.variant?.is_intrinsic_embellishment);
       collect(intrinsic ? 3 : 2, entry, slot, false, !intrinsic);
       collect(3, entry.embellishment, slot);
+      if (isPtr && Array.isArray(entry.variant?.fabled_stats) && entry.variant.fabled_stats.length) {
+        entry.variant.fabled_stats.forEach(({key, amount}) => {
+          fabled.stats[key] = number(fabled.stats[key]) + number(amount);
+        });
+        fabled.count += 1;
+        fabled.rows.push({name: entry.item?.name || "异闻装备", sources: [slotLabel(slot)], count: 1});
+      }
     });
-    return groups.map((group) => ({...group, rows: [...group.rows.values()].map((row) => ({
+    const summaries = groups.map((group) => ({...group, rows: [...group.rows.values()].map((row) => ({
       ...row, sources: [...row.sources].map(([slot, count]) => `${slot}${count > 1 ? ` ×${count}` : ""}`),
     }))}));
+    if (fabled.count) summaries.push(fabled);
+    return summaries;
   }
 
   function effectSummaryMarkup(groups) {
     const statText = (stats) => sortedStatEntries(stats).filter(([, value]) => number(value))
       .map(([key, value]) => `${STAT_LABELS[key] || key} ${number(value) > 0 ? "+" : ""}${formatNumber(value)}`).join(" · ");
     return groups.map((group) => {
-      const total = statText(group.stats);
+      const fabled = group.key === "fabled";
+      const config = bootstrap?.fabled;
+      const total = fabled ? Object.entries(config?.stat_labels || {}).filter(([key]) => number(group.stats[key]))
+        .map(([key, label]) => `${label} +${formatNumber(group.stats[key])}`).join(" · ") : statText(group.stats);
+      const count = fabled ? `${group.count}/${config?.max_equipped || 4} 件` : `${group.count} ${group.unit}`;
       return `<section class="gear-effect-group" data-effect-group="${group.key}">
-        <header class="gear-effect-group-heading"><h4>${group.label}</h4><span>${group.count} ${group.unit}</span></header>
-        ${total ? `<p class="gear-effect-group-total" title="已计入上方属性，不含触发增益">常驻属性合计：${escapeHtml(total)}</p>` : ""}
+        <header class="gear-effect-group-heading"><h4>${group.label}</h4><span>${count}</span></header>
+        ${total ? `<p class="gear-effect-group-total"${fabled ? "" : ' title="已计入上方属性，不含触发增益"'}>${fabled ? "异闻属性合计" : "常驻属性合计"}：${escapeHtml(total)}</p>` : ""}
         ${group.rows.length ? `<ul class="gear-effect-group-items">${group.rows.map((row) =>
           `<li class="gear-effect-entry" title="${escapeHtml(row.sources.join("、"))}"><div class="gear-effect-entry-heading"><strong>${escapeHtml(row.name)}</strong>${row.count > 1 ? `<span class="gear-effect-count">×${row.count}</span>` : ""}</div></li>`
         ).join("")}</ul>` : `<p class="gear-no-effects">${group.empty}</p>`}

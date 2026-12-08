@@ -2,6 +2,7 @@
 from django.db.models import Count, F, Q
 
 from botend.models import WowItemVariantSnapshot as Variant
+from botend.services import ptr_fabled
 from botend.services.gear_builder_branch import PTR_SEASON, active_ptr_build
 from botend.services.ptr_journal_difficulty import BATCH, BUILD, OVERLAY
 
@@ -56,12 +57,16 @@ def picker_state(season):
 
 
 def defaults_only():
-    return ~reserved()
+    return ~reserved() & ~ptr_fabled.reserved()
 
 
 def reference_variants(query):
     defaults = defaults_only()
-    return query.filter(defaults | approved() if REVIEWED_SHA256 and REVIEWED_ROWS else defaults)
+    if REVIEWED_SHA256 and REVIEWED_ROWS:
+        defaults |= approved()
+    if ptr_fabled.REVIEWED_SHA256 and ptr_fabled.REVIEWED_ROWS:
+        defaults |= ptr_fabled.approved()
+    return query.filter(defaults)
 
 
 def picker_variants(query, season):
@@ -69,4 +74,8 @@ def picker_variants(query, season):
     if state == 'defaults':
         return query.filter(defaults_only())
     raid = defaults_only() & Q(metadata__variant_scope='ptr-2-default', source_json__0__type='raid')
-    return query.filter(raid | approved() if state == REVIEWED_SHA256 else raid)
+    if state == REVIEWED_SHA256:
+        raid |= approved()
+    if ptr_fabled.picker_state(season) == ptr_fabled.REVIEWED_SHA256:
+        raid |= ptr_fabled.approved()
+    return query.filter(raid)

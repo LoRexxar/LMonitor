@@ -88,7 +88,7 @@ STAT_LABELS = {
     'avoidance': '闪避', 'speed': '速度', 'weapon_dps': '武器秒伤',
     'min_damage': '最低伤害', 'max_damage': '最高伤害',
 }
-UPGRADE_TRACK_LABELS = {'champion': '勇士', 'hero': '英雄', 'myth': '神话'}
+UPGRADE_TRACK_LABELS = {'champion': '勇士', 'hero': '英雄', 'myth': '神话', 'fabled': '异闻'}
 ADDITIONAL_SOCKET_SLOTS = {'head', 'wrists', 'waist'}
 JEWELRY_INVENTORY_TYPES = {2, 11}
 CLASS_MASKS = {
@@ -200,7 +200,8 @@ FILTERABLE_SECONDARY_STATS = {'crit', 'haste', 'mastery', 'versatility'}
 
 def quick_source_filters():
     if builder_branch() == 'ptr':
-        return {'dungeon': {'dungeon'}, 'mythic_plus': {'mythic_plus'}, 'raid': QUICK_SOURCE_FILTERS['raid']}
+        return {'dungeon': {'dungeon'}, 'mythic_plus': {'mythic_plus'}, 'raid': QUICK_SOURCE_FILTERS['raid'],
+                'fabled': {'fabled'}}
     return QUICK_SOURCE_FILTERS
 
 
@@ -397,6 +398,7 @@ def raid_boss_numbers(season):
 def bootstrap_payload():
     season = builder_season()
     ptr = builder_branch() == 'ptr'
+    from botend.services.ptr_fabled import FABLED_STAT_LABELS, MAX_EQUIPPED_FABLED
     sync_report = season.gear_sync_report if season and isinstance(season.gear_sync_report, dict) else {}
     catalog_rules = sync_report.get('catalog_rules') if isinstance(sync_report.get('catalog_rules'), dict) else {}
     # 旧版 Tooltip 补齐命令会覆盖 catalog_rules；仅恢复当前已知版本的规则。
@@ -427,7 +429,10 @@ def bootstrap_payload():
         ],
         'slot_aliases': dict(SLOT_ALIASES),
         'stats': [{'key': key, 'label': label} for key, label in STAT_LABELS.items()],
-        'upgrade_tracks': [{'key': key, 'label': label} for key, label in UPGRADE_TRACK_LABELS.items()],
+        'upgrade_tracks': [{'key': key, 'label': label} for key, label in UPGRADE_TRACK_LABELS.items()
+                           if key != 'fabled' or ptr],
+        **({'fabled': {'max_equipped': MAX_EQUIPPED_FABLED, 'stat_labels': FABLED_STAT_LABELS}}
+           if ptr else {}),
         'rules': {
             'state_version': 1,
             'share_version': 4,
@@ -667,7 +672,27 @@ def _mark_ptr_translation(display, localized):
 
 
 def _builder_item_display(item, variant, **kwargs):
+    from botend.services.ptr_fabled import fabled_stats, is_fabled
     from botend.services.ptr_keystone import equipment_info, ranked
+    if is_fabled(variant):
+        kwargs['effects'] = []
+        display = item_display_metadata(item.item_id, item, variant=variant, rank_effects_verified=True, **kwargs)
+        stats = fabled_stats(variant)
+        for field in ('tooltip', 'display_description'):
+            lines = display[field].splitlines()
+            title = ['异闻']
+            if variant.max_equipped == 1 and '装备唯一' not in lines:
+                title.append('装备唯一')
+            lines[1:1] = title
+            end = next((i for i, line in enumerate(lines[1 + len(title):], 1 + len(title))
+                        if not line.startswith('+')), len(lines))
+            detail = [f"+{row['amount']:,} {row['name_zh']}" for row in stats]
+            if 'prismatic' in variant.socket_types and '棱彩插槽' not in lines:
+                detail.append('棱彩插槽')
+            lines[end:end] = detail
+            display[field] = '\n'.join(lines)
+        display['fabled_stats'] = stats
+        return display
     if not ranked(variant):
         return item_display_metadata(item.item_id, item, variant=variant, **kwargs)
 
@@ -752,6 +777,7 @@ def serialize_variant(variant, class_name='', spec_name=''):
         'socket_count': socket_count,
         'stats': stats,
         **({'equipment_info': display['equipment_info']} if 'equipment_info' in display else {}),
+        **({'fabled_stats': display['fabled_stats']} if 'fabled_stats' in display else {}),
         'effects': display['effect_details'],
         'effects_status': display['effects_status'],
         'text_schema_version': 2,
@@ -1693,6 +1719,7 @@ def _canonical_crafted_stats(values):
 
 
 def import_simc_profile(profile_text):
+    from botend.services.ptr_fabled import is_fabled
     from botend.services.ptr_keystone import ranked
 
     if not str(profile_text or '').strip():
@@ -1738,9 +1765,13 @@ def import_simc_profile(profile_text):
         requested_bonus = {str(value) for value in (row.get('bonus_ids') or [])}
         requested_level = int(row.get('item_level') or 0)
         selected = next((value for value in candidates if requested_bonus and set(map(str, value.bonus_ids or [])) == requested_bonus), None)
-        if builder_branch() == 'ptr' and any((v.metadata or {}).get('keystone') for v in candidates):
-            exact = [v for v in candidates if (not requested_level or v.item_level == requested_level)
-                     and (not requested_bonus or set(map(str, v.bonus_ids)) == requested_bonus)]
+        if builder_branch() == 'ptr' and any(ranked(v) or is_fabled(v) for v in candidates):
+            exact = [
+                v for v in candidates
+                if (not is_fabled(v) or (requested_level and requested_bonus))
+                and (not requested_level or v.item_level == requested_level)
+                and (not requested_bonus or set(map(str, v.bonus_ids)) == requested_bonus)
+            ]
             if len(exact) != 1:
                 warnings.append(f"{SLOT_LABELS.get(slot, slot)} 的物品 #{item_id} 缺少唯一匹配的 PTR 变体。")
                 continue
@@ -1773,7 +1804,7 @@ def import_simc_profile(profile_text):
                 'external': not bool(gem_variant),
                 'name': gem.get('display_name') or f'#{gem_id}',
             })
-        spec_args = normalized_identity if normalized_identity and ranked(selected) else ()
+        spec_args = normalized_identity if normalized_identity and (ranked(selected) or is_fabled(selected)) else ()
         (bag_mapped if from_bag else equipped_mapped).append({
             'slot': slot,
             'item_id': item_id,

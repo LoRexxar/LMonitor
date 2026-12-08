@@ -426,6 +426,7 @@
 .gear-track--champion { color: #168a57; }
 .gear-track--hero { color: #7c3aed; }
 .gear-track--myth { color: #d95d0b; }
+.gear-track--fabled, .gear-stat-fabled, .gear-detail-stat--fabled { color: var(--gear-fabled, #be185d); font-weight: 650; }
 .gear-source-copy,
 .gear-stat-copy { color: var(--gear-text); font-size: .7rem; line-height: 1.42; }
 .gear-option-description { display: block; margin-top: 4px; color: var(--gear-muted); font-size: .7rem; line-height: 1.4; }
@@ -477,6 +478,7 @@
 .gear-detail-description .wow-item-tooltip__name { color: var(--gear-purple); font-size: .8rem; }
 .gear-detail-description .wow-item-tooltip__stat { color: var(--gear-text); }
 .gear-detail-description .wow-item-tooltip__effect { color: var(--gear-gold); }
+.gear-detail-description .wow-item-tooltip__fabled { color: var(--gear-fabled, #be185d); }
 .gear-detail-actions { display: flex; gap: 8px; padding-top: 10px; }
 .gear-detail-actions .gear-btn { flex: 1; }
 .gear-icon-btn { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 7px; font-size: 1.1rem; }
@@ -550,6 +552,7 @@
 .gear-effect-group[data-effect-group="gems"] { --effect-accent: #059669; }
 .gear-effect-group[data-effect-group="enchants"] { --effect-accent: #2563eb; }
 .gear-effect-group[data-effect-group="embellishments"] { --effect-accent: #9333ea; }
+.gear-effect-group[data-effect-group="fabled"] { --effect-accent: #d63384; grid-column: 1 / -1; }
 .gear-effect-group-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .gear-effect-group-heading h4 { margin: 0; color: var(--gear-text); font-size: .8rem; }
 .gear-effect-group-heading > span { color: var(--gear-muted); font-size: .72rem; white-space: nowrap; }
@@ -710,6 +713,7 @@
 @keyframes gear-toast-in { from { opacity: 0; transform: translateY(8px); } }
 
 html.portal-theme-dark .gear-builder-page {
+    --gear-fabled: #f472b6;
     --gear-blue-soft: rgba(55, 98, 210, .16);
     --gear-purple: #bca4ff;
     --gear-green: #72d6a8;

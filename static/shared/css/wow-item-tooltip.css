@@ -55,6 +55,7 @@
 }
 
 .wow-item-tooltip__line,
+.wow-item-tooltip__fabled,
 .wow-item-tooltip__stat,
 .wow-item-tooltip__effect {
   display: block;
@@ -62,6 +63,11 @@
 
 .wow-item-tooltip__stat {
   color: #86efac;
+}
+
+.wow-item-tooltip__fabled {
+  color: #f472b6;
+  font-weight: 600;
 }
 
 .wow-item-tooltip__effect {

@@ -3,11 +3,11 @@
   "use strict";
   const SOURCE_LABELS = {
     mythic_plus: "大秘境", great_vault: "宏伟宝库", raid: "团队副本", delve: "地下堡",
-    crafted: "专业制造", profession: "专业制造", bonus_roll: "额外掉落",
+    crafted: "专业制造", profession: "专业制造", bonus_roll: "额外掉落", fabled: "异闻装备",
   };
   const SOURCE_PLACE_FALLBACKS = {
     mythic_plus: "当前大秘境", great_vault: "宏伟宝库", raid: "当前团队副本",
-    delve: "当前赛季地下堡", crafted: "专业制造", profession: "专业制造",
+    delve: "当前赛季地下堡", crafted: "专业制造", profession: "专业制造", fabled: "银月城化生台",
   };
 
   function variantSources(variant, bootstrap = {}) {
@@ -53,6 +53,7 @@
       if (typeof row === "string") return row;
       const instance = row.instance_zh || row.instance || "";
       if (row.type === "crafted" || row.type === "profession") return "专业制造";
+      if (row.type === "fabled") return "异闻装备";
       if (row.type === "mythic_plus") {
         const grouped = Number(row.instance_id) < 0 || ["大秘境", "Mythic+ Dungeons"].includes(instance);
         return (grouped ? row.encounter_zh || row.encounter : instance) || "大秘境";

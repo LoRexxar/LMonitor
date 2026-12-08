@@ -381,6 +381,7 @@ RAID_ZONE_CN = {
 }
 
 GEAR_SOURCE_TYPE_CN = {
+    "fabled": "异闻装备",
     "mythic_plus": "大秘境",
     "great_vault": "宏伟宝库",
     "raid": "团队副本",
@@ -391,6 +392,8 @@ GEAR_SOURCE_TYPE_CN = {
 }
 
 GEAR_SOURCE_NAME_CN = {
+    "Silvermoon Catalyst": "银月城化生台",
+    "Fabled Ember": "异闻余烬",
     "Mythic+ Dungeons": "大秘境",
     "Delves Season 2": "地下堡",
     "Epic Profession Items": "专业制造",

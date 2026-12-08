@@ -103,23 +103,32 @@ def _ptr_snapshot(request, *, kind):
     arguments = {key: value for key, value in coords.items() if key != 'kind'}
     season = builder_season()
     catalog = catalog_context(season)
+    from botend.services import ptr_fabled
+    from botend.services.ptr_keystone import picker_state
+    state = picker_state(season)
+    fabled_state = ptr_fabled.picker_state(season)
+    fabled_ready = fabled_state == ptr_fabled.REVIEWED_SHA256
     if kind == 'equipment':
         data = compact_catalog_content({
             'items': catalog_snapshot_items(**arguments, season=season),
-            'source_groups': {key: sorted(values) for key, values in quick_source_filters().items()},
+            'source_groups': {key: sorted(values) for key, values in quick_source_filters().items()
+                              if key != 'fabled' or fabled_ready},
         })
     elif request.GET.get('snapshot') == '1':
         data = enhancement_snapshot_payload(**arguments, season=season)
     else:
         data = enhancement_items(**arguments, equipment_variant_id=request.GET.get('variant_id'))
-    from botend.services.ptr_keystone import picker_state
-    state = picker_state(season)
-    if kind == 'equipment' and request.GET.get('text_format') == '1' and state not in ('defaults', 'pending'):
+    if kind == 'equipment' and request.GET.get('text_format') == '1' and (
+        state not in ('defaults', 'pending') or fabled_ready
+    ):
         from botend.services.variant_text import catalog_text
         data = catalog_text(data)
+    generation = f"{catalog['batch_key'] or 'ptr-not-synced'}:{state}"
+    if fabled_ready:
+        generation = f'{generation}:{fabled_state}'
     response = JsonResponse({'success': True, **data, 'catalog': catalog,
                          'snapshot': {'state': 'ready', 'coordinate': coords,
-                                      'generation': f"{catalog['batch_key'] or 'ptr-not-synced'}:{state}"}})
+                                      'generation': generation}})
     response['Cache-Control'] = 'no-store'
     return response
 

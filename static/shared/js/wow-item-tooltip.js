@@ -43,6 +43,9 @@
   }
 
   function lineClass(line) {
+    if (line === "异闻" || /^\+\d[\d,]*\s*(?:进攻整备|趁势收割|时流涌动|精神充盈|防御整备|坚毅不屈|聚能结界|强效爆击)$/.test(line)) {
+      return "wow-item-tooltip__fabled";
+    }
     if (/^(?:装备：|使用：|被动：|效果：|Equip:|Use:|Passive:|Effect:)/i.test(line)) {
       return "wow-item-tooltip__effect";
     }
