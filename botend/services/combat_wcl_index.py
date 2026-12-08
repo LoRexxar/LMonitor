@@ -35,6 +35,8 @@ EVENTS = """query($code:String!,$ids:[Int]!,$start:Float!,$end:Float!){reportDat
 ACCESS = """query($code:String!){reportData{report(code:$code){code}}}"""
 TTL = 86400
 INDEX_REVISION = 4
+LOCK_WAIT_SECONDS = 50.0
+LOCK_POLL_SECONDS = 0.35
 KINDS = {"cast":"SPELL_CAST_SUCCESS", "begincast":"SPELL_CAST_START", "interrupt":"SPELL_INTERRUPT",
          "dispel":"SPELL_DISPEL", "death":"UNIT_DIED", "summon":"SPELL_SUMMON",
          "damage":"SPELL_DAMAGE", "heal":"SPELL_HEAL"}
@@ -42,6 +44,10 @@ for category in ("buff", "debuff"):
     for prefix, suffix in (("apply","APPLIED"),("remove","REMOVED"),("refresh","REFRESH"),
                            ("apply","APPLIED_DOSE"),("remove","REMOVED_DOSE")):
         KINDS[prefix + category + ("stack" if suffix.endswith("DOSE") else "")] = "SPELL_AURA_" + suffix
+
+
+class IndexBuilding(wcl.WclError):
+    status = 202
 
 
 def folder():
@@ -282,13 +288,29 @@ def materialize(user, binding, code, fid):
     path = root / f"{key}.sqlite3"
     if current(path):
         return key
+    scope = f"wcl-index:{key}"
     with path.with_suffix(".lock").open("ab") as guard:
-        if not locks.lock(guard,locks.LOCK_EX | locks.LOCK_NB):
-            raise wcl.WclError("这场战斗正在建立事件索引，请稍后重新打开。")
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while True:
+            if current(path):
+                cache.set(f"wcl-view:{key}", True, 30)
+                combat_loading.message("事件索引已就绪，正在打开分析页面。")
+                return key
+            if locks.lock(guard, locks.LOCK_EX | locks.LOCK_NB):
+                break
+            shared = combat_loading.get_shared(scope)
+            combat_loading.message(shared or "后台正在建立该场战斗的事件索引，完成后将自动打开。")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise IndexBuilding(shared or "后台正在建立该场战斗的事件索引，请稍候…")
+            time.sleep(min(LOCK_POLL_SECONDS, remaining))
         if not current(path):
-            os.utime(guard.name,None)
-            write_index(user,binding,code,fid,path)
-            cache.set(f"wcl-view:{key}",True,30)
+            with combat_loading.share(scope):
+                os.utime(guard.name, None)
+                write_index(user, binding, code, fid, path)
+        else:
+            combat_loading.message("事件索引已就绪，正在打开分析页面。")
+        cache.set(f"wcl-view:{key}", True, 30)
     return key
 
 

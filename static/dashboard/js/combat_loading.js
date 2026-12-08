@@ -10,9 +10,10 @@
         const connection = waiting.querySelector('[data-connection]');
         const start = performance.now();
         const controller = new AbortController();
-        let poll, tick, failures = 0;
+        let poll, tick, continuation, failures = 0, networkRetries = 0, pendingExtended = false;
         function cleanup() {
             clearTimeout(poll);
+            clearTimeout(continuation);
             clearInterval(tick);
             controller.abort();
             window.removeEventListener('offline', offline);
@@ -58,6 +59,19 @@
                 }
                 const html = await response.text();
                 if (controller.signal.aborted) return;
+                if (response.status === 202 && response.headers.get('X-Combat-Pending') === '1') {
+                    pendingExtended = true;
+                    if ((performance.now() - start) >= 300000) {
+                        finish('等待已超过 5 分钟。可以重新读取，或返回选择其他战斗。');
+                        return;
+                    }
+                    try {
+                        const message = JSON.parse(html)?.message;
+                        if (typeof message === 'string' && message) stage.textContent = message;
+                    } catch { /* 本次仍在构建，下一轮可以取得新进度。 */ }
+                    continuation = setTimeout(loadDocument, 1000);
+                    return;
+                }
                 const trusted = response.headers.get('X-Combat-Document') === '1';
                 if (!response.ok || !trusted) {
                     let reason;
@@ -82,7 +96,14 @@
                 document.write(html);
                 document.close();
             } catch {
-                if (!controller.signal.aborted) finish('连接分析服务失败，请检查网络后重新读取。');
+                if (controller.signal.aborted) return;
+                if (navigator.onLine && networkRetries < 1) {
+                    networkRetries++;
+                    stage.textContent = '连接短暂中断，正在重新衔接加载进度…';
+                    continuation = setTimeout(loadDocument, 800);
+                    return;
+                }
+                finish('连接分析服务失败，请检查网络后重新读取。');
             }
         }
         stop.hidden = false;
@@ -96,7 +117,8 @@
             const seconds = Math.floor((performance.now() - start) / 1000);
             elapsed.textContent = '已等待 ' + seconds + ' 秒';
             slow.hidden = seconds < 12;
-            if (seconds >= 120) finish('等待已超过 2 分钟。可以重新读取，或返回选择其他战斗。');
+            if (!pendingExtended && seconds >= 120) finish('等待已超过 2 分钟。可以重新读取，或返回选择其他战斗。');
+            if (pendingExtended && seconds >= 300) finish('等待已超过 5 分钟。可以重新读取，或返回选择其他战斗。');
         }, 1000);
         poll = setTimeout(readStage, 800);
         if (navigator.onLine) loadDocument(); else offline();

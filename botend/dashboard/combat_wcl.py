@@ -85,18 +85,26 @@ def single(request, code, fight):
                 if waiting is not None:
                     return waiting
                 key = combat_wcl_index.materialize(request.user,binding,code,fight)
+    except combat_wcl_index.IndexBuilding as exc:
+        if request.headers.get("X-Combat-Navigation") == "continue":
+            response = JsonResponse({"pending": True, "message": str(exc)}, status=exc.status)
+            response["X-Combat-Pending"] = "1"
+            return response
+        error, status = str(exc), wcl.WclError.status
     except wcl.WclError as exc:
-        directory = workspace_url([code],private,origin)
-        return render(request,"dashboard/combat_wcl.html",
-                      dict(section="report",error=str(exc),private=private,directory_url=directory,
-                           listing_url=listing_url(origin,private)),
-                      status=exc.status)
-    args = {"fight":fight}
-    if request.GET.get("back_catalog"):
-        args["back_catalog"] = request.GET["back_catalog"]
-    if origin:
-        args["origin"] = origin
-    return redirect(reverse("combat_analysis",args=[key]) + "?" + urlencode(args))
+        error, status = str(exc), exc.status
+    else:
+        args = {"fight":fight}
+        if request.GET.get("back_catalog"):
+            args["back_catalog"] = request.GET["back_catalog"]
+        if origin:
+            args["origin"] = origin
+        return redirect(reverse("combat_analysis",args=[key]) + "?" + urlencode(args))
+    directory = workspace_url([code],private,origin)
+    return render(request,"dashboard/combat_wcl.html",
+                  dict(section="report",error=error,private=private,directory_url=directory,
+                       listing_url=listing_url(origin,private)),
+                  status=status)
 
 
 def back(request, message):

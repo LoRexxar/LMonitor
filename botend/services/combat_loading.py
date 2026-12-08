@@ -10,6 +10,7 @@ from django.shortcuts import render
 from django.urls import reverse
 
 _active_key = ContextVar("combat_loading_key", default=None)
+_shared_scope = ContextVar("combat_loading_shared", default=None)
 PARAM = "_clwait"
 PAGES = {
     "combat_logs": "读取日志列表",
@@ -36,11 +37,47 @@ def _cache():
 
 def message(value):
     key = _active_key.get()
-    if key:
+    shared = _shared_scope.get()
+    if key or shared:
         try:
-            _cache().set(key, value)
+            storage = _cache()
+            if key:
+                storage.set(key, value)
+            if shared:
+                storage.set(f"shared:{shared}", value)
         except OSError:
             pass
+
+
+def set_shared(scope, value):
+    try:
+        _cache().set(f"shared:{scope}", value)
+    except OSError:
+        pass
+
+
+def get_shared(scope):
+    try:
+        return _cache().get(f"shared:{scope}")
+    except OSError:
+        return None
+
+
+def clear_shared(scope):
+    try:
+        _cache().delete(f"shared:{scope}")
+    except OSError:
+        pass
+
+
+@contextmanager
+def share(scope):
+    context = _shared_scope.set(scope)
+    try:
+        yield
+    finally:
+        _shared_scope.reset(context)
+        clear_shared(scope)
 
 
 def status(user, token):
