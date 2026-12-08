@@ -20724,9 +20724,25 @@
       "site-images/v1/5315e0a7e473e9810b07a99001454f036a388db4add4c614a646295c7b329712.jpg",
       "5315e0a7e473e9810b07a99001454f036a388db4add4c614a646295c7b329712"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8023228.jpg": [
+      "site-images/v1/153e77d2027e9aca6d3857be61ac0a77e91c053c9ffc9c20a1971d56fd5d1acf.jpg",
+      "153e77d2027e9aca6d3857be61ac0a77e91c053c9ffc9c20a1971d56fd5d1acf"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8023230.jpg": [
+      "site-images/v1/7c7379ad3fb34ff6cc0df4d2f66a81d692ade433c0d1aca609d8734ffec3b9bc.jpg",
+      "7c7379ad3fb34ff6cc0df4d2f66a81d692ade433c0d1aca609d8734ffec3b9bc"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8023231.jpg": [
+      "site-images/v1/9a4f021c179db9300db67e1f2f6e70c8e51c35b7b8f831f2236b53a3d7d7e540.jpg",
+      "9a4f021c179db9300db67e1f2f6e70c8e51c35b7b8f831f2236b53a3d7d7e540"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8023233.jpg": [
       "site-images/v1/c9a1c2a0fbc6ecb75c0b79a088c0cc37e10dc42f75d2603b8d859b7b03df08d8.jpg",
       "c9a1c2a0fbc6ecb75c0b79a088c0cc37e10dc42f75d2603b8d859b7b03df08d8"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8023234.jpg": [
+      "site-images/v1/bf3bd8b3f7d46f3fa6b10797d8b21536faee7ed66817290a9086b30492e96ccc.jpg",
+      "bf3bd8b3f7d46f3fa6b10797d8b21536faee7ed66817290a9086b30492e96ccc"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8023236.jpg": [
       "site-images/v1/f2ad28a5f2cb3e615adc53e95b978f658547d39d2bb1d0ac3a3f7c13dd470293.jpg",
@@ -20739,6 +20755,10 @@
     "https://wow.zamimg.com/images/wow/icons/medium/8023239.jpg": [
       "site-images/v1/eee2878c778a4bb968f141e00fb8eb5cbb0155f4f607814dc3149b8065d40740.jpg",
       "eee2878c778a4bb968f141e00fb8eb5cbb0155f4f607814dc3149b8065d40740"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8023241.jpg": [
+      "site-images/v1/54317772260b25c552a38cff69bc470a9036bb0968e00a85643950fcfcd8a2bb.jpg",
+      "54317772260b25c552a38cff69bc470a9036bb0968e00a85643950fcfcd8a2bb"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8026855.jpg": [
       "site-images/v1/450e162fcd1761f36e1a364a877c43a77e96871eefeab1bddac8c52d8ce9b38d.jpg",
@@ -20756,17 +20776,57 @@
       "site-images/v1/0f6c6d73d1e70f97198a13f11c3b43b2d8cec57e0df8ea08526ef1103c982dcb.jpg",
       "0f6c6d73d1e70f97198a13f11c3b43b2d8cec57e0df8ea08526ef1103c982dcb"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8030555.jpg": [
+      "site-images/v1/490efd12ba9e23acadbef2486fe8075a0ee3f6cfb5d2e798c941e9345749002b.jpg",
+      "490efd12ba9e23acadbef2486fe8075a0ee3f6cfb5d2e798c941e9345749002b"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8030557.jpg": [
+      "site-images/v1/244f295c4bdaa92d88d37f5e013b2a29316bc1cbf16af744e7ae86b73a6a6ecd.jpg",
+      "244f295c4bdaa92d88d37f5e013b2a29316bc1cbf16af744e7ae86b73a6a6ecd"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8030560.jpg": [
+      "site-images/v1/4de9a507d704913535573eb6b98403b92b2b32324125f4d31c55e1f823c6184e.jpg",
+      "4de9a507d704913535573eb6b98403b92b2b32324125f4d31c55e1f823c6184e"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8030561.jpg": [
       "site-images/v1/deac9f77ea04939a5b065afec23bef9dabd45f2828b7621ce999068604955b1f.jpg",
       "deac9f77ea04939a5b065afec23bef9dabd45f2828b7621ce999068604955b1f"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8030562.jpg": [
+      "site-images/v1/57f9aa17797f0fef92fa0f6ff95df80cec14ed5d154b3680bd81e9b50572316e.jpg",
+      "57f9aa17797f0fef92fa0f6ff95df80cec14ed5d154b3680bd81e9b50572316e"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8030563.jpg": [
       "site-images/v1/fd7eb282221bce457a17d3fc0d6a3898cc135af216813ba571795d6379c79b14.jpg",
       "fd7eb282221bce457a17d3fc0d6a3898cc135af216813ba571795d6379c79b14"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8030564.jpg": [
+      "site-images/v1/c2f94697ab1ea1a0e79488f7fdbe07f5b916c01c5c8ccd3068f31966c3e5e586.jpg",
+      "c2f94697ab1ea1a0e79488f7fdbe07f5b916c01c5c8ccd3068f31966c3e5e586"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8030565.jpg": [
+      "site-images/v1/cec5f1b71367896e49d6160e446fd24aaee8a9a37b1efe883f74bd392ec285bc.jpg",
+      "cec5f1b71367896e49d6160e446fd24aaee8a9a37b1efe883f74bd392ec285bc"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8063292.jpg": [
+      "site-images/v1/8fd4a89b5bd38cbe71d37c6c0fc1e8abf96c98917652f1efc342e0ffd0f4dc83.jpg",
+      "8fd4a89b5bd38cbe71d37c6c0fc1e8abf96c98917652f1efc342e0ffd0f4dc83"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8063293.jpg": [
       "site-images/v1/98a83eec2a54f0852c8bb9f10ad99e4f0930a842f0e85a3291e34aabf7162181.jpg",
       "98a83eec2a54f0852c8bb9f10ad99e4f0930a842f0e85a3291e34aabf7162181"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8063294.jpg": [
+      "site-images/v1/ae184fabbadf10262b354c849aa8129878aa4e07dfd510b9419f1d655676fca3.jpg",
+      "ae184fabbadf10262b354c849aa8129878aa4e07dfd510b9419f1d655676fca3"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8063295.jpg": [
+      "site-images/v1/82d9c7aae626ed7884787270f3a1ccaaf22138c9e74a88119718f11bd212e335.jpg",
+      "82d9c7aae626ed7884787270f3a1ccaaf22138c9e74a88119718f11bd212e335"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8063296.jpg": [
+      "site-images/v1/a37c881fa00ccd530f3fa365f6487bb2a736c3886e20f64d12e47abaf70f7fd5.jpg",
+      "a37c881fa00ccd530f3fa365f6487bb2a736c3886e20f64d12e47abaf70f7fd5"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8063297.jpg": [
       "site-images/v1/20cfb59947d9d71daaf930ecdf2bf44bc9bc9a533750e643cb2fab1b69f4c20c.jpg",
@@ -20775,6 +20835,14 @@
     "https://wow.zamimg.com/images/wow/icons/medium/8063298.jpg": [
       "site-images/v1/5ce762d879e0ce46725b879614d584e46c95361077646aa1a2c1347bf0f803a3.jpg",
       "5ce762d879e0ce46725b879614d584e46c95361077646aa1a2c1347bf0f803a3"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8063300.jpg": [
+      "site-images/v1/6476fb4981a73dd5b05c02d28b863486b7de5e2d40ece238f5056c61bd956164.jpg",
+      "6476fb4981a73dd5b05c02d28b863486b7de5e2d40ece238f5056c61bd956164"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8063301.jpg": [
+      "site-images/v1/85f7d0e6381b1946c07c56d374f9af1c04c9df5564df4a2ef49f55c016dfa640.jpg",
+      "85f7d0e6381b1946c07c56d374f9af1c04c9df5564df4a2ef49f55c016dfa640"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8067604.jpg": [
       "site-images/v1/0dc5fcd14a9a035675b5f3f65176ffb649c6f2c5c2b8bda95feb8c0c35cb6e16.jpg",
@@ -20788,9 +20856,29 @@
       "site-images/v1/56ceb5df2fcdbe91200ce4c072d538e8568b07d4ebe2d651ba2aaaf984e7351b.jpg",
       "56ceb5df2fcdbe91200ce4c072d538e8568b07d4ebe2d651ba2aaaf984e7351b"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8172303.jpg": [
+      "site-images/v1/7d27675c78b08d6c65a071a8add8e941869170a7834c0cc6b0292db55ea20d2f.jpg",
+      "7d27675c78b08d6c65a071a8add8e941869170a7834c0cc6b0292db55ea20d2f"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8172304.jpg": [
+      "site-images/v1/fc8a31fb400f540ef97198fa76112e485425bac7623addfbef6ff9e9681c5475.jpg",
+      "fc8a31fb400f540ef97198fa76112e485425bac7623addfbef6ff9e9681c5475"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8172305.jpg": [
       "site-images/v1/dc0328126137421fb4e10aa821643ef8a3aff8ea379be8f0e56e0902886f2b3d.jpg",
       "dc0328126137421fb4e10aa821643ef8a3aff8ea379be8f0e56e0902886f2b3d"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8172306.jpg": [
+      "site-images/v1/db096770c21ba0cffa2f977765841d3ce5522bc6a9ee8611fc5ccafaf714f6c1.jpg",
+      "db096770c21ba0cffa2f977765841d3ce5522bc6a9ee8611fc5ccafaf714f6c1"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8172307.jpg": [
+      "site-images/v1/e9fdf6f8896402730dcaee64c1c976a535a2da5879cdf48ec8e2a13b0144617e.jpg",
+      "e9fdf6f8896402730dcaee64c1c976a535a2da5879cdf48ec8e2a13b0144617e"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8172308.jpg": [
+      "site-images/v1/eb7598d0538c69811eca9f0a434af9ee751365389e4e966883cbd8bbdc673231.jpg",
+      "eb7598d0538c69811eca9f0a434af9ee751365389e4e966883cbd8bbdc673231"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8172309.jpg": [
       "site-images/v1/9e6f0bbcfaa173f128e41263f87e819cfdbc731ec95b2baf167d12bee5939745.jpg",
@@ -20844,6 +20932,10 @@
       "site-images/v1/8fa9dfbf2881ee5e63b3c2343bd721932359c2f46f1dd0c58e479143487cd049.jpg",
       "8fa9dfbf2881ee5e63b3c2343bd721932359c2f46f1dd0c58e479143487cd049"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8243097.jpg": [
+      "site-images/v1/8564f6d4506049fb434993779ca4993c422ba65d92f2657c6dda1e7fc15290cd.jpg",
+      "8564f6d4506049fb434993779ca4993c422ba65d92f2657c6dda1e7fc15290cd"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8244500.jpg": [
       "site-images/v1/800001e5e73bd1a4273a9722e8363d552a2b60f0d21665823c51bd8463860a0a.jpg",
       "800001e5e73bd1a4273a9722e8363d552a2b60f0d21665823c51bd8463860a0a"
@@ -20856,6 +20948,22 @@
       "site-images/v1/d44bc59f336c2ccae32b978b107179680b3e3e4aa581b484bbfc177f883a2e75.jpg",
       "d44bc59f336c2ccae32b978b107179680b3e3e4aa581b484bbfc177f883a2e75"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8283593.jpg": [
+      "site-images/v1/4e80195c337cb6164a3e4c10779b2e0d1a27f4bc0c44ee6de219ce6fe30e472e.jpg",
+      "4e80195c337cb6164a3e4c10779b2e0d1a27f4bc0c44ee6de219ce6fe30e472e"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8283594.jpg": [
+      "site-images/v1/2e98a245f26c63b49646c360c763f8a9aac6e023fb3c8fb30a07037ab377f892.jpg",
+      "2e98a245f26c63b49646c360c763f8a9aac6e023fb3c8fb30a07037ab377f892"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8283595.jpg": [
+      "site-images/v1/1e463cd056f747cf32885928c506176d7669e90d98137e9212b3a5743fd3c393.jpg",
+      "1e463cd056f747cf32885928c506176d7669e90d98137e9212b3a5743fd3c393"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8283597.jpg": [
+      "site-images/v1/535d651f377c3bc6d5289988264aedaca1f42c13098eea22c5571e6683f1a8d6.jpg",
+      "535d651f377c3bc6d5289988264aedaca1f42c13098eea22c5571e6683f1a8d6"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8283598.jpg": [
       "site-images/v1/1170de191e4b0ca096025e7cf74d479b3ba1f2c4be220d91d04373346e3d4c95.jpg",
       "1170de191e4b0ca096025e7cf74d479b3ba1f2c4be220d91d04373346e3d4c95"
@@ -20863,6 +20971,18 @@
     "https://wow.zamimg.com/images/wow/icons/medium/8283599.jpg": [
       "site-images/v1/23ececc84137c780b1b4779783097282cdadbae1fbb1607240ca996105c18886.jpg",
       "23ececc84137c780b1b4779783097282cdadbae1fbb1607240ca996105c18886"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8283600.jpg": [
+      "site-images/v1/9fb2af36f58d1a28ec96416e0bc4c255b7c9dd734ed5ca30cd00de3a565cdf65.jpg",
+      "9fb2af36f58d1a28ec96416e0bc4c255b7c9dd734ed5ca30cd00de3a565cdf65"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8347740.jpg": [
+      "site-images/v1/3e09d9d8fa5c10770475e982066a9c5ba70101c5d12be171deccad9e862804b5.jpg",
+      "3e09d9d8fa5c10770475e982066a9c5ba70101c5d12be171deccad9e862804b5"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8347742.jpg": [
+      "site-images/v1/d8c6a7733e43644dd239a60fb176a5a9f6a465001d7ab2c903b5b0571a075c73.jpg",
+      "d8c6a7733e43644dd239a60fb176a5a9f6a465001d7ab2c903b5b0571a075c73"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8347744.jpg": [
       "site-images/v1/2c6c7fe338aa66ba323db6fe4c1fa4147e9133a965de4d8f78311506829bec57.jpg",
@@ -20872,33 +20992,101 @@
       "site-images/v1/812af8ae7bbdf741c1590205ae0bf376252fd3754686f8f26e2796867194be68.jpg",
       "812af8ae7bbdf741c1590205ae0bf376252fd3754686f8f26e2796867194be68"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8347748.jpg": [
+      "site-images/v1/2cbd13c2ff4213994045718a95003f9a15f8ca361697338b3417b108fbc5ab3f.jpg",
+      "2cbd13c2ff4213994045718a95003f9a15f8ca361697338b3417b108fbc5ab3f"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8347749.jpg": [
+      "site-images/v1/49a599ce2664c145b86c201140590c5943b86fc6ca1620258a9eb9d27fcfe485.jpg",
+      "49a599ce2664c145b86c201140590c5943b86fc6ca1620258a9eb9d27fcfe485"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8347751.jpg": [
+      "site-images/v1/e7c79a489bb3b0dbefaedf1a757dfd82cd47614d64be1a1a77d507962091a945.jpg",
+      "e7c79a489bb3b0dbefaedf1a757dfd82cd47614d64be1a1a77d507962091a945"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8347753.jpg": [
+      "site-images/v1/f0944e32b79e9d19fa0efd191c0dc162e9c204f779db6385290d70152725bffd.jpg",
+      "f0944e32b79e9d19fa0efd191c0dc162e9c204f779db6385290d70152725bffd"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8347755.jpg": [
       "site-images/v1/bb7951d7ca85afb5da90ac5380c7344e77fab78805b47eeb6ae5dc4d9e8e425e.jpg",
       "bb7951d7ca85afb5da90ac5380c7344e77fab78805b47eeb6ae5dc4d9e8e425e"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8427335.jpg": [
+      "site-images/v1/4836d7d441e6493ba161806c3ce31a811092da8d59f09a8b9dbcccac0a2cc48e.jpg",
+      "4836d7d441e6493ba161806c3ce31a811092da8d59f09a8b9dbcccac0a2cc48e"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8427336.jpg": [
       "site-images/v1/5fbc115568ca190fbf40b590a235315f4e5ff4816c5c615ab253a7033a323c0f.jpg",
       "5fbc115568ca190fbf40b590a235315f4e5ff4816c5c615ab253a7033a323c0f"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8427337.jpg": [
+      "site-images/v1/6717aa0b27ac5e8d3e9fd7aedb605a95801057c4a7dcf94d4b5146041812f29f.jpg",
+      "6717aa0b27ac5e8d3e9fd7aedb605a95801057c4a7dcf94d4b5146041812f29f"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8427338.jpg": [
       "site-images/v1/e7285d84e080f0c2c99566419dfd511289c14967641c1afe17618996344dd402.jpg",
       "e7285d84e080f0c2c99566419dfd511289c14967641c1afe17618996344dd402"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8427339.jpg": [
+      "site-images/v1/1ad77ccbb8c56b13780f55517a7d1556fcae3413e73831b1595b1a178827a075.jpg",
+      "1ad77ccbb8c56b13780f55517a7d1556fcae3413e73831b1595b1a178827a075"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8427343.jpg": [
+      "site-images/v1/eefc7aa05d8f5e9f43cb3c5d1a7940c2d031fda6f862b62f8d6adff44a3161e8.jpg",
+      "eefc7aa05d8f5e9f43cb3c5d1a7940c2d031fda6f862b62f8d6adff44a3161e8"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8427344.jpg": [
+      "site-images/v1/4b23a7e524f3445dfde16dee2d2506dce7840da8f4221c79f86c06ab1a7246d6.jpg",
+      "4b23a7e524f3445dfde16dee2d2506dce7840da8f4221c79f86c06ab1a7246d6"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8427345.jpg": [
       "site-images/v1/556ef3aabca54d9c2dd217557be27449033cd37a23e40e5d20cb008cd26449e9.jpg",
       "556ef3aabca54d9c2dd217557be27449033cd37a23e40e5d20cb008cd26449e9"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8427346.jpg": [
+      "site-images/v1/c43ad215023fb7caa95fa882a55f52088fbc35ddf19c349efdb9e909a057d51b.jpg",
+      "c43ad215023fb7caa95fa882a55f52088fbc35ddf19c349efdb9e909a057d51b"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8449955.jpg": [
       "site-images/v1/c4b20ba77a23d1128eaeee6c094b0028dad84e13adde93fee188f551e29c801a.jpg",
       "c4b20ba77a23d1128eaeee6c094b0028dad84e13adde93fee188f551e29c801a"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8449956.jpg": [
+      "site-images/v1/5bddd1d6b243898779dc4b0b4aa565d395c9a2890dd02e5042d16c466aa07da7.jpg",
+      "5bddd1d6b243898779dc4b0b4aa565d395c9a2890dd02e5042d16c466aa07da7"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8449957.jpg": [
+      "site-images/v1/06ae7919f051ff65d2a908ce35e65c9e59066e54314b54043a19c8f0666fbf8b.jpg",
+      "06ae7919f051ff65d2a908ce35e65c9e59066e54314b54043a19c8f0666fbf8b"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8449958.jpg": [
+      "site-images/v1/af6bebdd0bb18e9357a7ac28db06ee8a69b60787724857561b88f660babe1d23.jpg",
+      "af6bebdd0bb18e9357a7ac28db06ee8a69b60787724857561b88f660babe1d23"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8449959.jpg": [
+      "site-images/v1/aa95a62b90b64b7967f094d897f785c24b7ac634f679ddd9ae1cc486d4762e62.jpg",
+      "aa95a62b90b64b7967f094d897f785c24b7ac634f679ddd9ae1cc486d4762e62"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8449960.jpg": [
       "site-images/v1/59559d31dfcf181b3a5eae971d6efd315b109563481e098bf7f21f7ec6f82f48.jpg",
       "59559d31dfcf181b3a5eae971d6efd315b109563481e098bf7f21f7ec6f82f48"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8449961.jpg": [
+      "site-images/v1/073cfaa3f8e1fe14187de46555eb3a9716250f668b76b68e173de6905286f19e.jpg",
+      "073cfaa3f8e1fe14187de46555eb3a9716250f668b76b68e173de6905286f19e"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8449962.jpg": [
       "site-images/v1/bdedb3178f7ebea8b17f36099aadb1f154e8ffb3e4d633a601945112b0adf0ed.jpg",
       "bdedb3178f7ebea8b17f36099aadb1f154e8ffb3e4d633a601945112b0adf0ed"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8449963.jpg": [
+      "site-images/v1/9a35bbb5aa1a6df3c7999e3b359b9eac3262d1956d3295fdb87c7e29082a5f67.jpg",
+      "9a35bbb5aa1a6df3c7999e3b359b9eac3262d1956d3295fdb87c7e29082a5f67"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8470111.jpg": [
+      "site-images/v1/0f883f6234c2915ccd104ba72861dfa35bcddf238f814b59329d40acedf61c9c.jpg",
+      "0f883f6234c2915ccd104ba72861dfa35bcddf238f814b59329d40acedf61c9c"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8470112.jpg": [
       "site-images/v1/81f129bb8c48df7231a6b98453b103c035e5d14fbfac92a5bbc149b82805c955.jpg",
@@ -20912,6 +21100,26 @@
       "site-images/v1/57ee303a3b467b7577acbb9922460a2c853331590e09e8d5f2835f311a97913a.jpg",
       "57ee303a3b467b7577acbb9922460a2c853331590e09e8d5f2835f311a97913a"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8470115.jpg": [
+      "site-images/v1/132b8dee91131d90cea35a561173197eeae889cdb3f5c4799b52e17e3c4ebda2.jpg",
+      "132b8dee91131d90cea35a561173197eeae889cdb3f5c4799b52e17e3c4ebda2"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8470116.jpg": [
+      "site-images/v1/c5d561990670ba073520ebb9a230186193a69115f2abba5bc2849eee62b0d625.jpg",
+      "c5d561990670ba073520ebb9a230186193a69115f2abba5bc2849eee62b0d625"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8470117.jpg": [
+      "site-images/v1/0ffff4ff7f7cbcebc08964ab08e62c2bb135b000f8282bf3a779d9d99a86236b.jpg",
+      "0ffff4ff7f7cbcebc08964ab08e62c2bb135b000f8282bf3a779d9d99a86236b"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8470118.jpg": [
+      "site-images/v1/a93436cfdf09436e2ed23324cc0c243926a2010ba02f03e990bc3eeb1edbe6b5.jpg",
+      "a93436cfdf09436e2ed23324cc0c243926a2010ba02f03e990bc3eeb1edbe6b5"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8470119.jpg": [
+      "site-images/v1/42a863d255283e4aebca1a7c2e9b5bcd14e135ea99697e0f932a1687816215ae.jpg",
+      "42a863d255283e4aebca1a7c2e9b5bcd14e135ea99697e0f932a1687816215ae"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8471235.jpg": [
       "site-images/v1/feb94507325a9c15725eb11724eafd9c16bd856d4939e6a0582a54fa146429a6.jpg",
       "feb94507325a9c15725eb11724eafd9c16bd856d4939e6a0582a54fa146429a6"
@@ -20924,6 +21132,10 @@
       "site-images/v1/39deeed1d06b92e80388bd4b0f4ee4365a898ee1db7c4491b76546bc26137649.jpg",
       "39deeed1d06b92e80388bd4b0f4ee4365a898ee1db7c4491b76546bc26137649"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8474476.jpg": [
+      "site-images/v1/59a17a869638a97b617de9bde57a507fa49c9c641fa57cb7823f8924ac18050b.jpg",
+      "59a17a869638a97b617de9bde57a507fa49c9c641fa57cb7823f8924ac18050b"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8474477.jpg": [
       "site-images/v1/9278213e2298818be73bda7e4ecb977f142cb0b29f2cc1071e1b95ad3333281f.jpg",
       "9278213e2298818be73bda7e4ecb977f142cb0b29f2cc1071e1b95ad3333281f"
@@ -20932,21 +21144,69 @@
       "site-images/v1/6bf847153589e5eaef830eec154ef2b8e7d81f15e7f862629f405474dff96971.jpg",
       "6bf847153589e5eaef830eec154ef2b8e7d81f15e7f862629f405474dff96971"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8474479.jpg": [
+      "site-images/v1/a368dd1bcb7883f3a85941b8f52c7d1273e382ceddf11f77ace749afb860788a.jpg",
+      "a368dd1bcb7883f3a85941b8f52c7d1273e382ceddf11f77ace749afb860788a"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8474480.jpg": [
+      "site-images/v1/7ac168c25f7070fa234684348b4b2cf78dcb50770dce9213079fbe3f627e3ed6.jpg",
+      "7ac168c25f7070fa234684348b4b2cf78dcb50770dce9213079fbe3f627e3ed6"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8474481.jpg": [
+      "site-images/v1/338c43054980b45c88da1f90004309210b7e94cdcfc7c4205522d815cb24a04d.jpg",
+      "338c43054980b45c88da1f90004309210b7e94cdcfc7c4205522d815cb24a04d"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8474865.jpg": [
+      "site-images/v1/4b4c3f314a891626c7855edce6d97b015313f54c130d00e0dd2ff26fcf9a2f05.jpg",
+      "4b4c3f314a891626c7855edce6d97b015313f54c130d00e0dd2ff26fcf9a2f05"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8516132.jpg": [
+      "site-images/v1/aeac2d72c8484ec04d4e373ee956858ccc0f7d06c446ef12648bdb52af352e92.jpg",
+      "aeac2d72c8484ec04d4e373ee956858ccc0f7d06c446ef12648bdb52af352e92"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8516255.jpg": [
       "site-images/v1/d5d1ec1cd7510905052b6a8be96725309d90da6be537fa49e8dc395a24b406f3.jpg",
       "d5d1ec1cd7510905052b6a8be96725309d90da6be537fa49e8dc395a24b406f3"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8523051.jpg": [
+      "site-images/v1/405471275782e84e0fc84c4bd6178142ca7d12a85d03b7c52778c34429def336.jpg",
+      "405471275782e84e0fc84c4bd6178142ca7d12a85d03b7c52778c34429def336"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8523052.jpg": [
+      "site-images/v1/f2647cce32b11e674ad48679f761255851c26e3f1cb070067e533ff1617684b2.jpg",
+      "f2647cce32b11e674ad48679f761255851c26e3f1cb070067e533ff1617684b2"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8523053.jpg": [
+      "site-images/v1/72205240c72e5aa61d27ba3a0aa5d715a42e61f5fde33429b12c8a51ecdf5f3d.jpg",
+      "72205240c72e5aa61d27ba3a0aa5d715a42e61f5fde33429b12c8a51ecdf5f3d"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8523054.jpg": [
+      "site-images/v1/14d7c21cc6c23ff192cd9ae0ffc3c3910d4dbbe7fd114a011c2976ca65dd2e4f.jpg",
+      "14d7c21cc6c23ff192cd9ae0ffc3c3910d4dbbe7fd114a011c2976ca65dd2e4f"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8523056.jpg": [
       "site-images/v1/25f7f30b4b6265ce3a46b32aff6c3e203eafb433f5f3151d6b02a4c52b7690aa.jpg",
       "25f7f30b4b6265ce3a46b32aff6c3e203eafb433f5f3151d6b02a4c52b7690aa"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8523057.jpg": [
+      "site-images/v1/6fc5294a5e93a2a5dd9a82e1123c041c0787e68dae90b42d3c8a56f589a17f36.jpg",
+      "6fc5294a5e93a2a5dd9a82e1123c041c0787e68dae90b42d3c8a56f589a17f36"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8523058.jpg": [
       "site-images/v1/9bd25f0a7a6eef013b88c00cdf9175ee0f99b680be1876a18ec0f8eb9ca74e96.jpg",
       "9bd25f0a7a6eef013b88c00cdf9175ee0f99b680be1876a18ec0f8eb9ca74e96"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8523059.jpg": [
+      "site-images/v1/cc85167c210fa91a1ca6b148eea003ea78fe6d79d273804c01f97f3c1b1bb673.jpg",
+      "cc85167c210fa91a1ca6b148eea003ea78fe6d79d273804c01f97f3c1b1bb673"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8523060.jpg": [
       "site-images/v1/36033e7f3489959498122aad6baf96f2a5ef48868861364fa9863b888e0f72d5.jpg",
       "36033e7f3489959498122aad6baf96f2a5ef48868861364fa9863b888e0f72d5"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8552208.jpg": [
+      "site-images/v1/4ad18fc4142e7e12c874df380bd0a5b48b5768429a2b13fec570b543ab21e697.jpg",
+      "4ad18fc4142e7e12c874df380bd0a5b48b5768429a2b13fec570b543ab21e697"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8552216.jpg": [
       "site-images/v1/4aae71baeaa83fcd7fd36cabfbbdc806a07592975fe95738b045d91652a9d201.jpg",
@@ -20955,6 +21215,14 @@
     "https://wow.zamimg.com/images/wow/icons/medium/8552220.jpg": [
       "site-images/v1/f7a7bb62350287852ed53c84ee63461cad6dcc400d707528b819d6b8128994ff.jpg",
       "f7a7bb62350287852ed53c84ee63461cad6dcc400d707528b819d6b8128994ff"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8560403.jpg": [
+      "site-images/v1/dd942861bf0b866e851170b8795db68e316a5a4b15465257c4f1a6c84cbc2bbe.jpg",
+      "dd942861bf0b866e851170b8795db68e316a5a4b15465257c4f1a6c84cbc2bbe"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8560406.jpg": [
+      "site-images/v1/864281e6330f829a7ed8a9cc1708b68edd300c7c8fd576da7ebad52f10020ee2.jpg",
+      "864281e6330f829a7ed8a9cc1708b68edd300c7c8fd576da7ebad52f10020ee2"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/8561666.jpg": [
       "site-images/v1/54edd8ee7125d8f8e98a15e3e61f8945e676556ef069722868e6c3251a29fe31.jpg",
@@ -21044,6 +21312,10 @@
       "site-images/v1/bc57de7907391ba2c84fc2e666271501314a2a93609d415a7421fb00fcc924a8.jpg",
       "bc57de7907391ba2c84fc2e666271501314a2a93609d415a7421fb00fcc924a8"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/8593521.jpg": [
+      "site-images/v1/9d8bd853f766db170619150faa1787a1fc26b8b44e81f4519290fbd4a18c4a16.jpg",
+      "9d8bd853f766db170619150faa1787a1fc26b8b44e81f4519290fbd4a18c4a16"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/8624768.jpg": [
       "site-images/v1/64e0ef2ee7ca902d5344208f6e70652231805935d2397f5e800083c3613e2cac.jpg",
       "64e0ef2ee7ca902d5344208f6e70652231805935d2397f5e800083c3613e2cac"
@@ -21056,13 +21328,25 @@
       "site-images/v1/2e4c390838a4cb86ed054b3232a91640d9ec14b35dae4d99984d9f466ceff39d.jpg",
       "2e4c390838a4cb86ed054b3232a91640d9ec14b35dae4d99984d9f466ceff39d"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_10_dungeonjewelry_explorer_ring_1_color4.jpg": [
+      "site-images/v1/678129b87d8740ab53c3de61beb82989c4bfc1a001eac14e97e20e21a4fe22ae.jpg",
+      "678129b87d8740ab53c3de61beb82989c4bfc1a001eac14e97e20e21a4fe22ae"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_10_dungeonjewelry_titan_necklace_1_color1.jpg": [
       "site-images/v1/6806cd445fd2f60bf7de93bfc7455d6f674279441b22c8d6c21a1d04153b57ef.jpg",
       "6806cd445fd2f60bf7de93bfc7455d6f674279441b22c8d6c21a1d04153b57ef"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_112_raidtrinkets_necklace03_etherealtechnomancerstyle_terra.jpg": [
+      "site-images/v1/cdb916bf7aeea2e406379b3ce857b6117146eebc926874c2ea05f907f1e4aaae.jpg",
+      "cdb916bf7aeea2e406379b3ce857b6117146eebc926874c2ea05f907f1e4aaae"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_112_raidtrinkets_ring02_etherealribbonorrunestyle_gold.jpg": [
       "site-images/v1/8fd4619518e40309749e5aad76c322904751ebf0d0e7380d22f1b3c910bee94e.jpg",
       "8fd4619518e40309749e5aad76c322904751ebf0d0e7380d22f1b3c910bee94e"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_11_0_arathor_necklace_01_color4.jpg": [
+      "site-images/v1/8f2caaf36b38b9e99d6b375ec2639cbc42ed632a27b5e7be4840bab653fd581a.jpg",
+      "8f2caaf36b38b9e99d6b375ec2639cbc42ed632a27b5e7be4840bab653fd581a"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_11_0_ventureco_necklace02_color2.jpg": [
       "site-images/v1/00ff6fd4963a14eafaf404a606e22618bff195ad579632329069fb7743ab68ad.jpg",
@@ -21084,6 +21368,10 @@
       "wow_icons_oss/medium/inv_7_0raid_necklace_03c.jpg",
       "159c7f9d68df871b8e2b9f91af46e360d344e8ebb776a4a03f03ec5d47660e7a"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_arathor_necklace_01_color2.jpg": [
+      "site-images/v1/686a48dfd67bfab1f67703dc1f3b451f39fa504c4140385381762536fbb4e844.jpg",
+      "686a48dfd67bfab1f67703dc1f3b451f39fa504c4140385381762536fbb4e844"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_belt_leather_revendrethraid_d_01.jpg": [
       "site-images/v1/373d0a48a767b8212893d9c3c6ab65c9e0e75f024216ee7e1a020b7384ff01e1.jpg",
       "373d0a48a767b8212893d9c3c6ab65c9e0e75f024216ee7e1a020b7384ff01e1"
@@ -21096,9 +21384,29 @@
       "site-images/v1/073990995139894ec13bbb0dd15d3d7956d1b342c01c085a6325ff8c5b4b15b2.jpg",
       "073990995139894ec13bbb0dd15d3d7956d1b342c01c085a6325ff8c5b4b15b2"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_boot_mail_raidhunterworldsoul_d_01.jpg": [
+      "site-images/v1/923e1c3fec4e23ccdcdb7b77e802133a6b129077379a4e6f356dfa13272d40d8.jpg",
+      "923e1c3fec4e23ccdcdb7b77e802133a6b129077379a4e6f356dfa13272d40d8"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_boot_plate_raidpaladinworldsoul_d_01.jpg": [
       "site-images/v1/09cfca38ee1d66d61d76659de8fcb6a1f36120f8876df4915a5f8ca94a568744.jpg",
       "09cfca38ee1d66d61d76659de8fcb6a1f36120f8876df4915a5f8ca94a568744"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_bracer_mail_raidhunterworldsoul_d_01.jpg": [
+      "site-images/v1/9cf56dd420177c6ee7656c6ea1a3dad49b97631d6ce448d78de867553060c06a.jpg",
+      "9cf56dd420177c6ee7656c6ea1a3dad49b97631d6ce448d78de867553060c06a"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_bracer_plate_raidpaladinworldsoul_d_01.jpg": [
+      "site-images/v1/2a22497fbeaca4e0dd4c42a27ae7ea9b0ac0d900163d34bcb57be40dc2810273.jpg",
+      "2a22497fbeaca4e0dd4c42a27ae7ea9b0ac0d900163d34bcb57be40dc2810273"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_cape_mail_raidhunterworldsoul_d_01.jpg": [
+      "site-images/v1/3315da0b09af6853e87d2d9c4ee0dba8a8b3d62b56b39c8c697ba6cc8dc95d6e.jpg",
+      "3315da0b09af6853e87d2d9c4ee0dba8a8b3d62b56b39c8c697ba6cc8dc95d6e"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_cape_plate_raidpaladinworldsoul_d_01.jpg": [
+      "site-images/v1/69104bdccf8fe679617535f9040eec466e097a4c8479f9bb975f4d4cb9421a6f.jpg",
+      "69104bdccf8fe679617535f9040eec466e097a4c8479f9bb975f4d4cb9421a6f"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_chest_mail_raidhunterworldsoul_d_01.jpg": [
       "site-images/v1/c8fb27d6bcd2b8526ba1088f46d07f01c5a1e5c74fb552c655698cde669dfdfe.jpg",
@@ -21112,6 +21420,14 @@
       "site-images/v1/7cf24a552c0282db75fc430a9b33a47a946dc2d3a3336ba9aff8e1b1fb1e70d9.jpg",
       "7cf24a552c0282db75fc430a9b33a47a946dc2d3a3336ba9aff8e1b1fb1e70d9"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_glove_mail_raidhunterworldsoul_d_01.jpg": [
+      "site-images/v1/74bb47156a6ca5e33392340518a9841c2cb0cece982c90fc24f4259831db608e.jpg",
+      "74bb47156a6ca5e33392340518a9841c2cb0cece982c90fc24f4259831db608e"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_glove_plate_raidpaladinworldsoul_d_01.jpg": [
+      "site-images/v1/7310d18e14529a3a175fa15d18a0e8f85cb0612d827ce5c4b0bc644ef45030d1.jpg",
+      "7310d18e14529a3a175fa15d18a0e8f85cb0612d827ce5c4b0bc644ef45030d1"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_hand_1h_outdoorazerite_c_01.jpg": [
       "site-images/v1/be49f92bcec72ff7f6ecc94ab99da000eb0f6e4c8ea0fa7f0995c066d44985d6.jpg",
       "be49f92bcec72ff7f6ecc94ab99da000eb0f6e4c8ea0fa7f0995c066d44985d6"
@@ -21119,6 +21435,10 @@
     "https://wow.zamimg.com/images/wow/icons/medium/inv_helm_mail_raidhunterworldsoul_d_01.jpg": [
       "site-images/v1/8665fbebf01bbddc71629672c145af4b1c7165550182ac9d64f5b77216c4c27f.jpg",
       "8665fbebf01bbddc71629672c145af4b1c7165550182ac9d64f5b77216c4c27f"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_helm_plate_raidpaladinworldsoul_d_01.jpg": [
+      "site-images/v1/fa83fcc34de8903d0004633769f8f0e2d2a8d21b1b2ede200a9af0a071047b46.jpg",
+      "fa83fcc34de8903d0004633769f8f0e2d2a8d21b1b2ede200a9af0a071047b46"
     ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_knife_1h_outdoorazerite_c_01_yellow.jpg": [
       "site-images/v1/d9fee542a4a4916ed38a525d943ef19fac45b3ba58083e76b5aaa946b41ce8dd.jpg",
@@ -21136,6 +21456,14 @@
       "site-images/v1/f31dca988965120ae4550da3da0f465d78556e0662302b420383a816d42be266.jpg",
       "f31dca988965120ae4550da3da0f465d78556e0662302b420383a816d42be266"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_pant_mail_raidhunterworldsoul_d_01.jpg": [
+      "site-images/v1/42a34d415f977c5d01bfa81df7daa625991e76780536f18e7af81e7ad41ebffb.jpg",
+      "42a34d415f977c5d01bfa81df7daa625991e76780536f18e7af81e7ad41ebffb"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_pant_plate_raidpaladinworldsoul_d_01.jpg": [
+      "site-images/v1/df4017e0eba4dcbd30818b16e32a5483fd71e7dbecbec56faeeb9e2d71ffbe63.jpg",
+      "df4017e0eba4dcbd30818b16e32a5483fd71e7dbecbec56faeeb9e2d71ffbe63"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_radientazeritematrix.jpg": [
       "site-images/v1/8348d3b47cc7d77a08613c6102bd1fda77d36a4c6cdb7ec29a90481bd7bdbda0.jpg",
       "8348d3b47cc7d77a08613c6102bd1fda77d36a4c6cdb7ec29a90481bd7bdbda0"
@@ -21148,6 +21476,10 @@
       "site-images/v1/157054a68b28a063b48dbdc7e61da2dec8c73e345283c5a7b700b12b2ab31e91.jpg",
       "157054a68b28a063b48dbdc7e61da2dec8c73e345283c5a7b700b12b2ab31e91"
     ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_shoulder_plate_raidpaladinworldsoul_d_01.jpg": [
+      "site-images/v1/8905e6c16ee6416c65133794390cb88d906d55bf4151e7594cc61debe27e110d.jpg",
+      "8905e6c16ee6416c65133794390cb88d906d55bf4151e7594cc61debe27e110d"
+    ],
     "https://wow.zamimg.com/images/wow/icons/medium/inv_staff_2h_outdoorazerite_c_01.jpg": [
       "site-images/v1/6c2e2c5604a7064f454f38a0fe8180ee413d5a495a6b0842bfa44e2796a04589.jpg",
       "6c2e2c5604a7064f454f38a0fe8180ee413d5a495a6b0842bfa44e2796a04589"
@@ -21155,6 +21487,18 @@
     "https://wow.zamimg.com/images/wow/icons/medium/inv_trinket_80_titan01b.jpg": [
       "site-images/v1/46b1a866c040b66d4a6c16d7ee64aa7112acce30338713b73cd87fb454c37a20.jpg",
       "46b1a866c040b66d4a6c16d7ee64aa7112acce30338713b73cd87fb454c37a20"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_ventureco_necklace02_color2.jpg": [
+      "site-images/v1/00ff6fd4963a14eafaf404a606e22618bff195ad579632329069fb7743ab68ad.jpg",
+      "00ff6fd4963a14eafaf404a606e22618bff195ad579632329069fb7743ab68ad"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/inv_ventureco_ring02_color2.jpg": [
+      "site-images/v1/26b82dcd4c1bd091f181d35a68403874694b8dcc0fe43c2cc7a7b5bb61a3f580.jpg",
+      "26b82dcd4c1bd091f181d35a68403874694b8dcc0fe43c2cc7a7b5bb61a3f580"
+    ],
+    "https://wow.zamimg.com/images/wow/icons/medium/misc_drogbartotem01.jpg": [
+      "site-images/v1/4a02c2d724e2bb92924401437a11981e27da811c2d1a0ea4843151bc6aa7b9a2.jpg",
+      "4a02c2d724e2bb92924401437a11981e27da811c2d1a0ea4843151bc6aa7b9a2"
     ],
     "https://wow.zamimg.com/images/wow/icons/tiny/ability_evoker_echo.gif": [
       "site-images/v1/d67b79283e4a317f5ad1317915f9b0d7aac73b2caf4dea54e43e4dab3f5c3e3b.gif",
