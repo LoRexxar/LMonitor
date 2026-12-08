@@ -2866,7 +2866,8 @@ def _compute_enchant_popularity(enchant_records, top_n=20, *, data_branch=''):
         from botend.services.wow_item_display import load_enchantment_catalog
         catalog = load_enchantment_catalog(
             (enchant.get('enchantment_id') for row in enchant_records for item in row.get('gear_json') or []
-             if isinstance(item, dict) for enchant in item.get('enchants_detail') or []), data_branch=data_branch,
+             if isinstance(item, dict) for enchant in item.get('enchants_detail') or []
+             if isinstance(enchant, dict) and enchant.get('kind') != 'temporary'), data_branch=data_branch,
         )
     slot_enchant_players = {}
     enchant_info = {}
@@ -2880,7 +2881,7 @@ def _compute_enchant_popularity(enchant_records, top_n=20, *, data_branch=''):
                 continue
             slot_label = _normalize_enchant_aggregation_slot(g.get('slot'))
             for e in g.get('enchants_detail') or []:
-                if not isinstance(e, dict):
+                if not isinstance(e, dict) or (data_branch == 'ptr' and e.get('kind') == 'temporary'):
                     continue
                 eid = _coerce_item_id(e.get('enchantment_id') if data_branch == 'ptr' else e.get('id'))
                 if not eid:
@@ -2897,7 +2898,9 @@ def _compute_enchant_popularity(enchant_records, top_n=20, *, data_branch=''):
                         snapshots=snapshots,
                     )
                     if data_branch == 'ptr':
-                        payload.update(enchantment_id=eid, item_id=metadata.get('item_id'))
+                        item_id = metadata.get('item_id')
+                        payload.update(enchantment_id=eid, item_id=item_id, name_zh=metadata.get('name_zh', ''),
+                                       wowhead_url=f'https://www.wowhead.com/ptr-2/item={item_id}' if item_id else '')
                     display_name = payload.get('display_name') or payload.get('name_zh') or payload.get('name') or f'#{eid}'
                     enchant_info[key] = {
                         **payload,

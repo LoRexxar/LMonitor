@@ -222,6 +222,79 @@ class PtrSnapshotTests(TestCase):
         self.assertNotIn('talent_popularity_tree', stats)
         self.assertEqual(stats['gear_popularity']['头盔'][0]['display_name'], '测试服头盔')
 
+    def test_ptr_reference_stats_wago_set_and_temporary_enchants_in_snapshot(self):
+        self.sample('ptr-reference', class_name='Druid', spec_name='Balance')
+        build = '12.2.0.71269'
+        season = SeasonMeta.objects.create(
+            season_key=PTR_SEASON, season_name='PTR', is_active=False, game_build=build, gear_sync_status='ready',
+            gear_batch_key=f'ptr-12.2:{build}:reference', gear_sync_report={'preview_digest': 'fixture'},
+            mplus_zone_id=64, raid_zone_id=0,
+        )
+        trinket = WowItemSnapshot.objects.create(item_id=282514, name_zh='正式服饰品', description_zh='正式服特效')
+        effects = [{'description': 'Equip: Gain 100 Haste.'}]
+        for key, level, stats, effect_rows in (
+            ('incomplete-nearest', 325, {}, []),
+            ('second-reference', 390, {'haste': 1000}, effects),
+            ('ptr2-tooltip:389', 389, {'haste': 123, 'intellect': 251}, effects),
+        ):
+            WowItemVariantSnapshot.objects.create(
+                item=trinket, season=season, batch_key=season.gear_batch_key, variant_key=key,
+                data_branch='ptr', game_build=build, variant_type='drop_equipment', item_level=level, bonus_ids=[41],
+                stats_json=stats, effects_json=effect_rows,
+                metadata={'ptr_item': {'name': 'Reference Trinket', 'name_zh': '先驱的星蚀玛瑙'},
+                          'variant_scope': 'ptr-2-default'},
+            )
+        WowItemSnapshot.objects.create(item_id=281847, name_zh='正式服头盔', metadata={'branch_display': {'ptr': {
+            'name_zh': '测试服套装头盔', 'source': 'wago_item_sparse_xptr', 'icon': '8063298',
+            'stat_types': [
+                {'key': 'stamina', 'weight': 100}, {'key': 'stragiint', 'weight': 75},
+                {'key': 'haste', 'weight': 50}, {'key': 'crit', 'weight': 20},
+            ],
+            'set_name': '测试服套装', 'set_bonuses': [
+                {'threshold': 2, 'spec_id': 0, 'text': '提高急速。'},
+                {'threshold': 4, 'spec_id': 102, 'text': '星火术伤害提高。'},
+                {'threshold': 4, 'spec_id': 105, 'text': '其他专精效果。'},
+            ], 'flavor_zh': '铭文记载着星辰的传说。',
+        }}})
+        WowItemSnapshot.objects.create(item_id=999, enchantment_id=8014, name_zh='正式服附魔',
+                                       metadata={'branch_display': {'ptr': {
+                                           'enchantment_id': 8014, 'name_zh': '测试服护甲片',
+                                       }}})
+        event = dict(fight=1, sourceID=1, source={'id': 1, 'name': '样本玩家', 'server': '测试服'},
+                     specID=102, gear=[
+                         {'id': 282514, 'slot': 12, 'itemLevel': 324, 'bonusIDs': [99]},
+                         {'id': 281847, 'slot': 0, 'itemLevel': 324, 'permanentEnchant': 8014},
+                         {'id': 218, 'slot': 15, 'temporaryEnchant': 8052},
+                     ])
+        persist_events('ptr-reference', {1: [event]}, fetched_at=NOW)
+        WclConsumableObservation.objects.create(report_code='ptr-reference', fight_id=1, actor_id=1,
+                                                payload={'weapon': [8052]})
+        source = 'https://wow.zamimg.com/images/wow/icons/medium/8063298.jpg'
+        asset = 'https://oss.wowdaily.cn/site-images/v1/example.jpg'
+        with patch('botend.services.ptr_item_reference.matched_effect',
+                   return_value={'zh': '装备：提高100点急速。', 'source': 'official'}), patch(
+            'botend.services.site_image_assets.exact_receipt_url',
+            side_effect=lambda url: asset if url == source else '',
+        ):
+            publish_ptr_spec_stats(self.config, as_of=NOW)
+        stats = load_ptr_spec_summary('Druid', 'Balance')
+        reference = stats['trinket_popularity']['singles'][0]
+        self.assertTrue(reference['reference_variant'])
+        self.assertEqual(reference['reference_item_level'], 389)
+        self.assertEqual(reference['tooltip'].splitlines()[0], 'PTR 参考属性（装等 389 · 日志装等 324）')
+        for text in ('+251 智力', '+123 急速', '装备：提高100点急速。'):
+            self.assertIn(text, reference['tooltip'])
+        helm = stats['gear_popularity']['头盔'][0]
+        self.assertEqual(helm['icon_url'], asset)
+        for text in ('物品等级 324', '属性组成：耐力 · 智力 · 急速（高） / 暴击（低）',
+                     '套装：测试服套装', '2 件套：提高急速。', '4 件套：星火术伤害提高。', '铭文记载着星辰的传说。'):
+            self.assertIn(text, helm['tooltip'])
+        self.assertNotIn('其他专精效果', helm['tooltip'])
+        self.assertEqual([row['enchantment_id'] for slot in stats['enchant_popularity'] for row in slot['enchants']], [8014])
+        weapon = next(row for row in stats['consumables'] if row['key'] == 'weapon')
+        self.assertEqual(weapon['rows'][0]['name'], '萨拉斯凤凰之油')
+        self.assertNotIn('正式服', json.dumps(stats, ensure_ascii=False))
+
     def test_atomic_file_replacement_and_invalid_json(self):
         self.assertIsNone(load_ptr_dps_rankings())
         publish_ptr_mplus_snapshots(self.config, as_of=NOW)

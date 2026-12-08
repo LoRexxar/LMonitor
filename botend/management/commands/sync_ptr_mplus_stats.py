@@ -9,7 +9,7 @@ from botend.constants.wow import CLASS_SPEC_MAP
 from botend.models import MonitorTask, MonitorTaskLeaseLost, PtrMplusFight, PtrMplusSample
 from botend.services.monitor_task_execution import MonitorTaskAdmissionBusy, monitor_task_execution
 from botend.services.ptr_mplus_collector import DISCOVERY_MAX_PAGES, sync_ptr_mplus
-from botend.services.ptr_mplus_items import sync_ptr_mplus_items
+from botend.services.ptr_mplus_items import list_pending_ptr_item_icons, sync_ptr_mplus_items
 from botend.services.ptr_mplus_selection import get_ptr_mplus_config, select_all_spec_samples_from_db
 from botend.services.ptr_mplus_spec_stats import publish_ptr_mplus_snapshots
 
@@ -48,6 +48,7 @@ class Command(BaseCommand):
                             help='仅补全 PTR 装备，和 --recompute-only 一起使用可立即发布快照。')
         parser.add_argument('--max-items', type=int, default=None,
                             help='本批装备补全上限。常规同步默认 60，显式补全默认 0（不限）。')
+        parser.add_argument('--list-pending-icons', action='store_true', help='只读列出 PTR 样本物品待发布的图标原图地址。')
 
     def handle(self, *args, **options):
         lookback = options['lookback_days']
@@ -62,6 +63,12 @@ class Command(BaseCommand):
         recompute = options['recompute_only']
         dry_run = options['dry_run']
         skip_publish = options['skip_publish']
+        if options['list_pending_icons']:
+            if sync_items or recompute or options['summary_only'] or dry_run or skip_publish:
+                raise CommandError('--list-pending-icons 仅能单独运行。')
+            for url in list_pending_ptr_item_icons():
+                self.stdout.write(url)
+            return
         if recompute and (options['summary_only'] or dry_run or skip_publish):
             raise CommandError('--recompute-only 与 --summary-only、--dry-run、--skip-publish 互斥。')
         if sync_items and (options['summary_only'] or dry_run):

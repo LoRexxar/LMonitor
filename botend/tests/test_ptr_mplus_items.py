@@ -1,3 +1,4 @@
+import csv
 import json
 from contextlib import nullcontext
 from datetime import datetime, timezone
@@ -13,13 +14,15 @@ from django.test import SimpleTestCase, TestCase
 from botend.models import MonitorTask, PtrMplusFight, PtrMplusSample, WowItemSnapshot
 from botend.services.ptr_mplus_collector import sync_ptr_mplus
 from botend.services.ptr_mplus_items import (
-    WAGO_SOURCE, WOWHEAD_SOURCE, collect_ptr_mplus_item_ids, fetch_wago_ptr_item_sparse,
-    fetch_wowhead_ptr2_tooltip, find_missing_ptr_item_ids, sync_ptr_mplus_items, upsert_ptr_item_display,
+    WAGO_SOURCE, WOWHEAD_SOURCE, collect_ptr_mplus_enchant_ids, collect_ptr_mplus_item_ids,
+    fetch_wago_ptr_item_icons, fetch_wago_ptr_item_sparse, fetch_wowhead_ptr2_tooltip,
+    find_missing_ptr_item_ids, sync_ptr_mplus_enchants, sync_ptr_mplus_items, upsert_ptr_item_display,
 )
+from botend.services.ptr_mplus_dps_rankings import ptr_mplus_snapshot_dir
 from botend.services.ptr_mplus_selection import get_ptr_mplus_config
 from botend.services.ptr_mplus_spec_stats import load_ptr_spec_summary
 from botend.services.wcl_combatant_store import persist_events
-from botend.services.wow_item_display import item_display_metadata, refresh_localized_equipment
+from botend.services.wow_item_display import item_display_metadata, load_enchantment_catalog, refresh_localized_equipment
 
 
 NOW = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
@@ -29,9 +32,10 @@ HEADER = 'ID,Display_lang,Description_lang,OverallQualityID'
 
 
 class Response:
-    def __init__(self, *, lines=(), payload=None):
+    def __init__(self, *, lines=(), payload=None, status=200):
         self.lines = lines
         self.payload = payload
+        self.status_code = status
         self.closed = False
 
     def __enter__(self):
@@ -41,7 +45,8 @@ class Response:
         self.closed = True
 
     def raise_for_status(self):
-        return None
+        if self.status_code >= 400:
+            raise requests.HTTPError(response=self)
 
     def iter_lines(self):
         for line in self.lines:
@@ -55,12 +60,15 @@ class PtrSources:
     def __init__(self, *, unavailable=()):
         self.unavailable = unavailable
         self.calls = []
+        self.headers = {}
 
     def get(self, url, *, timeout, params=None, stream=False):
         self.calls.append((url, params))
         if params:
             if not stream:
                 raise AssertionError('Wago CSV 请求必须流式读取')
+            if '/ItemSparse/' not in url:
+                return Response()
             item_id = params['filter[ID]']
             if item_id in self.unavailable:
                 raise requests.Timeout()
@@ -103,11 +111,41 @@ class PtrItemTransportTests(SimpleTestCase):
         with patch('botend.services.ptr_mplus_items.requests.get', return_value=response) as get:
             result = fetch_wago_ptr_item_sparse(range(1, 17))
         self.assertEqual(list(result), list(range(1, 17)))
-        self.assertEqual(result[1], {'name_zh': '硬化护甲', 'description_zh': '说明，含逗号\n另起一行', 'quality': 4})
+        self.assertEqual(result[1], {'name_zh': '硬化护甲', 'flavor_zh': '说明，含逗号\n另起一行', 'quality': 4})
         self.assertEqual(result[16]['name'], 'PTR Item 16')
         get.assert_called_once_with('https://wago.tools/db2/ItemSparse/csv',
                                     params={'product': 'wowxptr', 'locale': 'zhCN'}, stream=True, timeout=20)
         self.assertTrue(response.closed)
+
+    def test_wago_sparse_stats_inventory_set_and_description_kinds(self):
+        header = HEADER + ',ItemLevel,InventoryType,ItemSet,StatModifier_bonusStat_0,StatPercentEditor_0,StatModifier_bonusStat_1,StatPercentEditor_1'
+        session = WagoSources({'ItemSparse': (
+            header, f'{HELM},样本头盔,旧风味说明,4,219,1,2127,36,65,32,35',
+            f'{GEM},样本宝石,使用：提高急速。,4,1,0,0,32,40,-1,0',
+        )})
+        results = fetch_wago_ptr_item_sparse([HELM, GEM], session=session)
+        gear, gem = results[HELM], results[GEM]
+        self.assertEqual(gear['stat_types'], [{'key': 'haste', 'weight': 65}, {'key': 'crit', 'weight': 35}])
+        self.assertEqual((gear['item_set_id'], gear['inventory_type'], gear['db2_item_level']), (2127, 1, 219))
+        self.assertEqual(gear['flavor_zh'], '旧风味说明')
+        self.assertNotIn('description_zh', gear)
+        self.assertEqual(gem['description_zh'], '使用：提高急速。')
+        self.assertNotIn('flavor_zh', gem)
+
+    def test_wago_icon_chain_uses_direct_then_appearance_and_manifest(self):
+        session = WagoSources({
+            'Item': ('ID,IconFileDataID', '10,132759', '11,0', '12,0'),
+            'ItemModifiedAppearance': ('ID,ItemID,ItemAppearanceID,OrderIndex', '5,11,0,0', '6,11,140226,1',
+                                       '7,11,140246,2', '8,12,0,0'),
+            'ItemAppearance': ('ID,DefaultIconFileDataID', '140226,8063298', '140246,999'),
+            'ManifestInterfaceData': ('ID,FileName', '132759,INV_Chest_Samurai.blp'),
+        })
+        self.assertEqual(fetch_wago_ptr_item_icons([10, 11, 12], session=session),
+                         {10: 'inv_chest_samurai', 11: '8063298'})
+        self.assertIn(('ItemModifiedAppearance', {'product': 'wowxptr', 'locale': 'zhCN', 'filter[ItemID]': 11}),
+                      session.calls)
+        self.assertNotIn(('ItemAppearance', {'product': 'wowxptr', 'locale': 'zhCN', 'filter[ID]': 140246}),
+                         session.calls)
 
     def test_wowhead_reads_ptr2_cleaned_tooltip_and_drops_placeholder_icon(self):
         response = Response(payload={
@@ -120,6 +158,32 @@ class PtrItemTransportTests(SimpleTestCase):
             })
         get.assert_called_once_with(f'https://nether.wowhead.com/ptr-2/tooltip/item/{HELM}?locale=enus', timeout=15)
         self.assertTrue(response.closed)
+
+
+class WagoSources:
+    def __init__(self, tables, *, blocked=False):
+        self.tables = tables
+        self.blocked = blocked
+        self.calls = []
+        self.wowhead_calls = []
+
+    def get(self, url, *, timeout, params=None, stream=False):
+        if not params:
+            self.wowhead_calls.append(url)
+            return Response(status=403 if self.blocked else 404)
+        table = url.rsplit('/', 2)[1]
+        self.calls.append((table, params))
+        lines = self.tables.get(table)
+        if lines is None:
+            return Response(status=404)
+        columns, *rows = list(csv.reader(lines))
+        for key, ident in params.items():
+            if key.startswith('filter['):
+                index = columns.index(key.removeprefix('filter[').removesuffix(']'))
+                rows = [row for row in rows if row[index] == str(ident)]
+        output = StringIO()
+        csv.writer(output).writerows([columns, *rows])
+        return Response(lines=output.getvalue().splitlines())
 
 
 class PtrItemSyncTests(TestCase):
@@ -155,7 +219,7 @@ class PtrItemSyncTests(TestCase):
         )
         complete = WowItemSnapshot.objects.create(
             item_id=700, metadata={'branch_display': {'ptr': {
-                'name': 'PTR only', 'source': WOWHEAD_SOURCE,
+                'name': 'PTR only', 'icon': 'valid_ptr_icon', 'source': WOWHEAD_SOURCE, 'wago_enriched': True,
             }}},
         )
         before = WowItemSnapshot.objects.values().get(pk=existing.pk)
@@ -233,7 +297,7 @@ class PtrItemSyncTests(TestCase):
                 self.assertEqual(item['wowhead_url'], f'https://www.wowhead.com/ptr-2/item={item_id}')
                 self.assertEqual(item['icon_url'], published_icon)
                 self.assertEqual(item['quality'], 4)
-                self.assertEqual(item['description_zh'], '不同难度的说明')
+                self.assertIn('不同难度的说明', item['tooltip'])
             self.assertEqual(lease.call_count, 2)
             wcl.assert_not_called()
             with self.assertRaises(CommandError):
@@ -243,3 +307,96 @@ class PtrItemSyncTests(TestCase):
             row = refresh_localized_equipment([{'id': HELM}], data_branch='ptr')[0]
         self.assertFalse(row.get('icon_url'))
         self.assertEqual(row['icon'], '8063298')
+
+    def test_wago_403_fallback_enriches_all_items_and_preserves_named_icon(self):
+        self.fact('ptr', [{'id': iid} for iid in range(101, 106)])
+        def old_ptr(iid, **facts):
+            WowItemSnapshot.objects.create(item_id=iid, metadata={'branch_display': {'ptr': facts}})
+
+        old_ptr(101, name_zh='样本 101', description_zh='旧风味说明', icon='old_named_icon', source=WAGO_SOURCE)
+        header = HEADER + ',InventoryType,ItemSet,StatModifier_bonusStat_0,StatPercentEditor_0'
+        placeholder = ','.join(f'Field_12_2_0_71269_{ix:03}_lang' for ix in range(4))
+        sources = WagoSources({
+            'ItemSparse': (header, *(f'{iid},样本 {iid},旧风味说明,4,1,2127,36,60' for iid in range(101, 106))),
+            'Item': ('ID,IconFileDataID', *(f'{iid},{8063298 + iid - 101}' for iid in range(101, 106))),
+            'ItemSet': ('ID,Name_lang', '2127,测试套装'),
+            'ItemSetSpell': ('ID,ItemSetID,SpellID,ChrSpecID,Threshold', '1,2127,901,0,2', '2,2127,902,63,4',
+                             '3,2127,903,0,3', '4,2127,904,63,4'),
+            'Spell': ('ID,' + placeholder, '901,二件,,急速提高。,', '902,四件,,火焰伤害提高。,'),
+        }, blocked=True)
+        summary = sync_ptr_mplus_items(self.config, session=sources, sleep_seconds=0)
+        self.assertEqual((summary['created'], summary['updated'], summary['failed']), (4, 1, 0))
+        self.assertEqual(len(sources.wowhead_calls), 3)
+        self.assertEqual(find_missing_ptr_item_ids(range(101, 106)), [])
+        facts = {item.item_id: item.metadata['branch_display']['ptr'] for item in WowItemSnapshot.objects.all()
+                 if 101 <= item.item_id <= 105}
+        self.assertEqual(facts[101]['icon'], 'old_named_icon')
+        self.assertEqual(facts[105]['icon'], '8063302')
+        self.assertEqual(facts[105]['stat_types'], [{'key': 'haste', 'weight': 60}])
+        self.assertNotIn('description_zh', facts[101])
+        self.assertEqual(facts[101]['flavor_zh'], '旧风味说明')
+        self.assertEqual(facts[105]['set_name'], '测试套装')
+        self.assertEqual(facts[105]['set_bonuses'], [
+            {'threshold': 2, 'spec_id': 0, 'text': '急速提高。'},
+            {'threshold': 4, 'spec_id': 63, 'text': '火焰伤害提高。'},
+        ])
+
+    def test_enchant_sync_localizes_scrolls_and_unlinked_runes_only_in_ptr(self):
+        scrolls = {eid: 244000 + eid - 8000 for eid in range(8100, 8140)}
+        runes = {3368: '堕落十字军符文', 3370: '冰锋符文', 3847: '岩肤石像鬼符文', 6241: '鲜红符文', 6245: '天启符文'}
+        permanent = sorted(scrolls.keys() | runes.keys())
+        self.fact('enchants', [{'id': HELM, 'permanentEnchant': eid, 'temporaryEnchant': 8052} for eid in permanent])
+        self.assertEqual(collect_ptr_mplus_enchant_ids(self.config), permanent)
+        WowItemSnapshot.objects.bulk_create([
+            WowItemSnapshot(item_id=iid, enchantment_id=eid, name_zh='正式服卷轴', icon='retail_icon', quality=3,
+                            metadata={'branch_display': {'ptr': {'name': 'Old'}, 'retail': {'name': 'Live'}}}
+                            if eid != 8100 else {})
+            for eid, iid in scrolls.items()
+        ])
+        before = list(WowItemSnapshot.objects.filter(enchantment_id__in=scrolls).order_by('pk').values(
+            'pk', 'enchantment_id', 'name', 'name_zh', 'icon', 'quality', 'description_zh', 'source'))
+        sources = WagoSources({
+            'ItemSparse': (HEADER, *(f'{iid},测试服附魔 {eid},,4' for eid, iid in scrolls.items())),
+            'Item': ('ID,IconFileDataID', *(f'{iid},132759' for iid in scrolls.values())),
+            'ManifestInterfaceData': ('ID,FileName', '132759,INV_Chest_Samurai.blp'),
+            'SpellItemEnchantment': ('ID,Name_lang', *(f'{eid},|A:Icon:14:14|a{zh}|TIcon:14:14|t' for eid, zh in runes.items())),
+        })
+        with TemporaryDirectory() as media, self.settings(MEDIA_ROOT=media):
+            sync = sync_ptr_mplus_items(self.config, session=sources, sleep_seconds=0)
+            self.assertEqual(sync['enchants'], dict(scanned=45, scrolls=40, runes=5, unresolved=0))
+            path = ptr_mplus_snapshot_dir() / 'enchantments.json'
+            data = json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(data['enchantments']['3368'], dict(enchantment_id=3368, name_zh=runes[3368]))
+            localized = load_enchantment_catalog(permanent, data_branch='ptr')
+            self.assertEqual(len(localized), 45)
+            self.assertEqual(localized[8100]['icon'], 'inv_chest_samurai')
+            self.assertEqual(localized[8100]['name_zh'], '测试服附魔 8100')
+            self.assertEqual(localized[3370]['name_zh'], '冰锋符文')
+            self.assertEqual(load_enchantment_catalog([8100])[8100]['name_zh'], '正式服卷轴')
+            self.assertNotIn(3368, load_enchantment_catalog([3368]))
+            requests_before = len(sources.calls)
+            self.assertEqual(sync_ptr_mplus_enchants(self.config, session=sources),
+                             dict(scanned=45, scrolls=0, runes=0, unresolved=0))
+            self.assertEqual(len(sources.calls), requests_before)
+        after = list(WowItemSnapshot.objects.filter(enchantment_id__in=scrolls).order_by('pk').values(
+            'pk', 'enchantment_id', 'name', 'name_zh', 'icon', 'quality', 'description_zh', 'source'))
+        self.assertEqual(after, before)
+
+    def test_pending_icon_cli_only_prints_unpublished_ptr_urls(self):
+        self.fact('ptr', [{'id': HELM, 'gems': [{'id': GEM}]}])
+        for item_id, icon in ((HELM, '8989901'), (GEM, '8063298'), (17, '8989902')):
+            upsert_ptr_item_display(item_id, {'icon': icon, 'source': WAGO_SOURCE})
+        stdout = StringIO()
+        base = 'https://wow.zamimg.com/images/wow/icons/medium/'
+        with patch('botend.services.site_image_assets.exact_receipt_url',
+                   side_effect=lambda url: 'https://example.test/icon.jpg' if url == base + '8063298.jpg' else ''), patch(
+            'botend.services.published_wow_icons.indexed_icon_url', return_value='',
+        ), patch('botend.management.commands.sync_ptr_mplus_stats.monitor_task_execution') as lease, patch(
+            'botend.services.ptr_mplus_items.requests.get',
+        ) as network:
+            call_command('sync_ptr_mplus_stats', '--list-pending-icons', stdout=stdout)
+            self.assertEqual(stdout.getvalue().splitlines(), [base + '8989901.jpg'])
+            lease.assert_not_called()
+            network.assert_not_called()
+            with self.assertRaises(CommandError):
+                call_command('sync_ptr_mplus_stats', '--list-pending-icons', '--sync-items')

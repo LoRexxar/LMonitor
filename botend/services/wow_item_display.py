@@ -828,45 +828,116 @@ def _strict_item_variant(candidates, context):
     return min(matching, key=lambda row: row.pk), ''
 
 
+def _ptr_reference_tooltip(display, level, observed):
+    label = f'PTR 参考属性（装等 {level} · 日志装等 {observed}）' if observed and observed != level else f'PTR 参考属性（装等 {level}）'
+    lines = display['tooltip'].splitlines()
+    if lines and lines[0] == f'物品等级 {level}':
+        lines[0] = label
+    else:
+        lines.insert(0, label)
+    tooltip = '\n'.join(lines)
+    display.update(tooltip=tooltip, display_description=tooltip, reference_variant=True, reference_item_level=level)
+
+
+def _ptr_wago_item_lines(facts, primary_stat, context, *, show_stats):
+    lines = []
+    if show_stats:
+        stats = {}
+        for row in facts.get('stat_types') or ():
+            key = row['key']
+            if primary_stat and key in PRIMARY_STAT_GROUPS:
+                key = primary_stat if primary_stat in PRIMARY_STAT_GROUPS[key] else ''
+            if key in STAT_LABELS and (not primary_stat or key not in PRIMARY_STAT_KEYS or key == primary_stat):
+                stats[key] = row['weight']
+        secondary = ['crit', 'haste', 'mastery', 'versatility', 'speed', 'leech', 'avoidance']
+        ratings = sorted((key for key in secondary if key in stats), key=stats.__getitem__, reverse=True)
+        labels = [STAT_LABELS[key] for key in stats if key not in secondary]
+        if ratings:
+            high = stats[ratings[0]]
+            low = stats[ratings[-1]]
+            parts = []
+            for key in ratings:
+                word = '' if len(ratings) == 1 else (
+                    '（均分）' if high == low else '（高）' if stats[key] == high else '（低）' if stats[key] == low else '（中）')
+                parts.append(STAT_LABELS[key] + word)
+            labels.append(' / '.join(parts))
+        if labels:
+            lines.append('属性组成：' + ' · '.join(labels))
+    if name := facts.get('set_name'):
+        lines.append(f'套装：{name}')
+    from botend.constants.wow import SPEC_IDENTITY_MAP
+    spec = context.get('class_name'), context.get('spec_name')
+    spec_id = next((sid for sid, identity in SPEC_IDENTITY_MAP.items() if identity == spec), None)
+    for bonus in facts.get('set_bonuses') or ():
+        if not spec_id or bonus['spec_id'] in (0, spec_id):
+            text = bonus['text']
+            if '$' in text:
+                text += '（官方原文参数未展开）'
+            lines.append(f"{bonus['threshold']} 件套：{text}")
+    if flavor := facts.get('flavor_zh'):
+        lines.append(flavor)
+    return lines
+
+
+def _ptr_display_item_icon(display, ptr_facts):
+    if display['icon_url'] or ptr_facts.get('source') not in ('wowhead_ptr_2', 'wago_item_sparse_xptr'):
+        return
+    from botend.services.site_image_assets import published_image_url
+    from botend.services.wow_item_icon_asset import ptr2_tooltip_icon_source
+    icon = ptr_facts.get('icon') or ptr_facts.get('tooltip_icon')
+    if url := published_image_url(ptr2_tooltip_icon_source(icon)):
+        display.update(icon=icon, icon_url=url)
+
+
 def _ptr_aggregate_item_display(item_id, snapshot, candidates, item_level, bonus_ids, primary_stat, context):
     from botend.services.wow_data_branch import branch_item
     from botend.services.gear_builder import (
         _builder_item_display, _mark_ptr_translation, _ptr_variant_text, _variant_item, stats_for_identity,
     )
 
-    candidates = [row for row in candidates if row.metadata.get('data_branch', 'ptr') == 'ptr'
+    candidates = [row for row in candidates if row.data_branch == 'ptr' and row.metadata.get('data_branch', 'ptr') == 'ptr'
                   and 'difficulty_drop' not in row.metadata]
     matching = [row for row in candidates if (not item_level or row.item_level == item_level)
                 and (not bonus_ids or set(row.bonus_ids) == set(bonus_ids))]
     variant, _ = _select_ordinary_item_variant(
         matching, item_level=item_level, bonus_ids=bonus_ids, default_order='lowest',
-        allow_default_variant=context['allow_default_variant'], context=context,
+        allow_default_variant=context.get('allow_default_variant', False), context=context,
     )
+    reference = variant is None and bool(candidates) and context.get('allow_default_variant', False)
+    if reference:
+        variant = min(candidates, key=lambda row: (
+            not (row.stats_json or row.effects_data),
+            abs(row.item_level - item_level) if item_level else row.item_level,
+            row.metadata.get('variant_scope') != 'ptr-2-default', row.pk,
+        ))
 
     # 仅投影明确属于 PTR 的共享目录字段，空分支资料保留为物品 ID。
     base = WowItemSnapshot(item_id=item_id)
-    tooltip_icon = ''
+    ptr_display = {}
     if snapshot is not None:
         branches = (snapshot.metadata or {}).get('branch_display')
         branches = branches if isinstance(branches, dict) else {}
         base.metadata = {'branch_display': branches}
         base = branch_item(base, 'ptr')
-        ptr_display = branches.get('ptr')
-        if isinstance(ptr_display, dict) and ptr_display.get('source') == 'wowhead_ptr_2':
-            tooltip_icon = ptr_display.get('tooltip_icon')
+        payload = branches.get('ptr')
+        ptr_display = payload if isinstance(payload, dict) else {}
         base.metadata = {}
         base.effects = snapshot.effects
+    display_level = variant.item_level if reference else item_level
     if variant is not None and variant.metadata.get('ptr_item'):
         localized = _ptr_variant_text(variant)
-        stats = stats_for_identity(variant.stats_json, variant.metadata, context['class_name'], context['spec_name'])
+        stats = stats_for_identity(variant.stats_json, variant.metadata, context.get('class_name', ''), context.get('spec_name', ''))
         ptr_variant = copy(variant)
         base.pk = variant.item_id
         ptr_variant.item = base
         display = _builder_item_display(
-            _variant_item(ptr_variant), ptr_variant, item_level=item_level, primary_stat=primary_stat,
+            _variant_item(ptr_variant), ptr_variant, item_level=display_level, primary_stat=primary_stat,
             stats=stats, effects=localized.get('effects'), legacy_identity=True, data_branch='ptr',
         )
         _mark_ptr_translation(display, localized)
+        if reference:
+            _ptr_reference_tooltip(display, display_level, item_level)
+        _ptr_display_item_icon(display, ptr_display)
         return display
 
     if variant is None:
@@ -886,14 +957,32 @@ def _ptr_aggregate_item_display(item_id, snapshot, candidates, item_level, bonus
     for field in ('name_zh', 'description_zh'):
         if localized.get(field):
             setattr(base, field, localized[field])
+    ref_stats, ref_effects = None, None
+    if variant is None:
+        ref_stats = _normalize_stats(ptr_display.get('ref_stats'))
+        if primary_stat:
+            ref_stats = {key: val for key, val in ref_stats.items()
+                         if key not in PRIMARY_STAT_KEYS or key == primary_stat}
+        ref_effects = ptr_display.get('ref_effects') or None
+        ref_level = _positive_int(ptr_display.get('ref_item_level'))
+        if ref_level and (ref_stats or ref_effects):
+            display_level = ref_level
+            reference = display_level != item_level
+        # 已同步过的风味即使来自历史记录，也不参与装备原文属性提取。
+        if base.description_zh and base.description_zh == ptr_display.get('flavor_zh'):
+            base.description_zh = ''
     display = item_display_metadata(
-        item_id, base, variant=variant, item_level=item_level, primary_stat=primary_stat,
-        is_ptr=True, legacy_identity=True, data_branch='ptr', effects=localized.get('effects'),
+        item_id, base, variant=variant, item_level=display_level, primary_stat=primary_stat, stats=ref_stats or None,
+        is_ptr=True, legacy_identity=True, data_branch='ptr', effects=localized.get('effects') or ref_effects,
     )
-    if tooltip_icon and tooltip_icon == base.icon and not display['icon_url']:
-        from botend.services.site_image_assets import published_image_url
-        from botend.services.wow_item_icon_asset import ptr2_tooltip_icon_source
-        display['icon_url'] = published_image_url(ptr2_tooltip_icon_source(tooltip_icon))
+    if reference:
+        _ptr_reference_tooltip(display, display_level, item_level)
+    if variant is None:
+        lines = _ptr_wago_item_lines(ptr_display, primary_stat, context, show_stats=not display['stats'])
+        if lines:
+            tooltip = '\n'.join(dict.fromkeys([*display['tooltip'].splitlines(), *lines]))
+            display.update(tooltip=tooltip, display_description=tooltip)
+    _ptr_display_item_icon(display, ptr_display)
     return display
 
 
@@ -1095,6 +1184,15 @@ def load_enchantment_catalog(enchantment_ids, *, data_branch=''):
         if sid in names:
             result[eid] = {**{key: value for key, value in names[sid].items() if key != 'branch'},
                            'enchantment_id': eid, 'item_id': None}
+    missing_chinese = {eid for eid in missing if not result.get(eid, {}).get('name_zh')} if data_branch == 'ptr' else set()
+    if missing_chinese:
+        from botend.services.ptr_mplus_items import load_ptr_enchantment_names
+        fallback = load_ptr_enchantment_names()
+        for eid in missing_chinese:
+            row = fallback.get(str(eid))
+            if isinstance(row, dict) and row.get('enchantment_id') == eid and row.get('name_zh'):
+                result.setdefault(eid, dict(enchantment_id=eid, item_id=None, name='', icon=''))
+                result[eid]['name_zh'] = row['name_zh']
     return result
 
 
@@ -1145,6 +1243,8 @@ def refresh_localized_equipment(value, *, class_name='', spec_name='', data_bran
             for field in ('name', 'description', 'icon', 'icon_url', 'quality', 'wowhead_url'):
                 if display[field]:
                     row[field] = display[field]
+            if display.get('reference_variant'):
+                row.update(reference_variant=True, reference_item_level=display['reference_item_level'])
         row['tooltip'] = display['tooltip']
     return value
 
