@@ -5,6 +5,7 @@ import unicodedata
 from urllib.parse import urlsplit
 
 from botend.services.blizzard_official_article import official_news_id
+from botend.services.home_news_version import home_news_version
 
 
 PTR_LIMIT = 6
@@ -13,6 +14,38 @@ OFFICIAL = {'blizzard_cn', 'blizzard_tracker'}
 _CJK_SPACE = re.compile(r'(?<=[\u3400-\u9fff]) +| +(?=[\u3400-\u9fff])')
 _FORUM = re.compile(r'(/[^/]+/wow)/t/(?:(?![0-9]+/)[^/]+/)?([1-9][0-9]*)(?:/([1-9][0-9]*))?/?')
 _BLUE_MIRROR = re.compile(r'https://(?:www\.)?exwind\.net/(?:zhCN/)?post/blue/[\w-]+/?')
+_DEV_NOTES = re.compile(r'\bdevelopment\s+notes\b|开发笔记|开发说明', re.I)
+_OTHER_TEST = re.compile(r'\b(?:forever|classic)\b|无限服|怀旧服|[\[【](?:无限|怀旧)[\]】]|'
+                         r'魔兽世界[》]?[：:]?\s*[“「]?(?:无限|永恒)', re.I)
+
+
+def is_ptr_official_bluepost(row):
+    titles = '\n'.join(row.get(key) or '' for key in ('title', 'title_cn'))
+    board = (row.get('forum_category') or {}).get('name') or row.get('blizzard_topic__category__name') or ''
+    return ((row.get('source') == 'blizzard_tracker' or row.get('category') == 'bluepost')
+            and not _is_blue_mirror(row)
+            and home_news_version(row) == 'test' and not _OTHER_TEST.search(titles + '\n' + board))
+
+
+def is_ptr_dev_notes_bluepost(row):
+    titles = '\n'.join(row.get(key) or '' for key in ('title', 'title_cn'))
+    return (is_ptr_official_bluepost(row) and 'feedback' not in titles.casefold() and '反馈' not in titles
+            and bool(_DEV_NOTES.search(titles)))
+
+
+def is_ptr_dev_notes_mirror(row):
+    return (row.get('source') == 'exwind' and _is_blue_mirror(row)
+            and any(_DEV_NOTES.search(row.get(key) or '') for key in ('title', 'title_cn')))
+
+
+def _is_blue_mirror(row):
+    url = re.split(r'[?#]', row.get('url') or '', maxsplit=1)[0]
+    return bool(_BLUE_MIRROR.fullmatch(url))
+
+
+def forum_post_identity(row):
+    origin = _origin({**row, 'url': re.split(r'[?#]', row.get('url') or '', maxsplit=1)[0]}, {})
+    return origin if origin and origin[0] == 'forum' else ('row', row['id'])
 
 
 def _titles(row):

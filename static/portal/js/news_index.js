@@ -1,6 +1,7 @@
 const NEWS_STATE = {
   q: "",
   source: "",
+  version: "",
   excludeSource: "nga",
   page: 1,
   pageSize: 30,
@@ -52,6 +53,7 @@ function buildApiUrl() {
   params.set("page_size", String(NEWS_STATE.pageSize));
 
   if (NEWS_STATE.activeTab === "news") {
+    if (NEWS_STATE.version) params.set("version", NEWS_STATE.version);
     if (NEWS_STATE.q) params.set("q", NEWS_STATE.q);
     if (NEWS_STATE.source) {
       params.set("source", NEWS_STATE.source);
@@ -70,6 +72,7 @@ function syncUrl() {
   const params = new URLSearchParams();
   if (NEWS_STATE.activeTab !== "news") params.set("tab", NEWS_STATE.activeTab);
   if (NEWS_STATE.activeTab === "news") {
+    if (NEWS_STATE.version) params.set("version", NEWS_STATE.version);
     if (NEWS_STATE.q) params.set("q", NEWS_STATE.q);
     if (NEWS_STATE.source) {
       params.set("source", NEWS_STATE.source);
@@ -88,6 +91,7 @@ function readUrlState() {
   if (!["news", "build", "hotfix"].includes(NEWS_STATE.activeTab)) NEWS_STATE.activeTab = "news";
   NEWS_STATE.q = String(params.get("q") || "").trim();
   NEWS_STATE.source = String(params.get("source") || "").trim();
+  NEWS_STATE.version = params.get("version") === "test" ? "test" : "";
   const excl = String(params.get("exclude_source") || "").trim();
   if (excl) NEWS_STATE.excludeSource = excl;
   else if (!NEWS_STATE.source) NEWS_STATE.excludeSource = "nga";
@@ -229,6 +233,7 @@ function renderMeta(meta) {
   if (label) {
     if (NEWS_STATE.activeTab === "news") {
       const filters = [];
+      if (NEWS_STATE.version) filters.push("版本：测试服");
       if (NEWS_STATE.q) filters.push(`关键词：${NEWS_STATE.q}`);
       if (NEWS_STATE.source) {
         filters.push(`来源：${NEWS_STATE.source}`);
@@ -301,9 +306,11 @@ function bindEvents() {
     clear.addEventListener("click", () => {
       NEWS_STATE.q = "";
       NEWS_STATE.source = "";
+      NEWS_STATE.version = "";
       NEWS_STATE.excludeSource = "nga";
       NEWS_STATE.page = 1;
       if (input) input.value = "";
+      updateTabVisibility();
       loadNews();
     });
   }
@@ -335,7 +342,7 @@ function updateTabVisibility() {
     if (searchForm) searchForm.hidden = false;
     if (clearButton) clearButton.hidden = false;
     if (layout) layout.classList.remove("is-report-view");
-    if (resultTitle) resultTitle.textContent = "全部资讯";
+    if (resultTitle) resultTitle.textContent = NEWS_STATE.version ? "测试服新闻" : "全部资讯";
   } else {
     if (sidebar) sidebar.hidden = true;
     if (searchForm) searchForm.hidden = true;

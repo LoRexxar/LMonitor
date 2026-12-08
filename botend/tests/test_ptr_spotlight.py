@@ -109,6 +109,15 @@ class SpotlightCompositionTests(TestCase):
         with patch.object(news_snapshot, 'lightweight_rows', return_value=rows), patch.object(news_snapshot, '_ptr_originals', return_value={}):
             self.assertTrue(news_snapshot.refresh_news_snapshot())
 
+    def test_disabled_autofill_and_explicit_source_still_use_two_queries(self):
+        self.publish()
+        PtrSpotlightSettings.objects.update(auto_news=False)
+        PtrSpotlightItem.objects.create(kind='news', title='编辑置顶', url='/portal/article/5/', source_article_id=5)
+        with self.assertNumQueries(2):
+            payload = spotlight.news_payload()
+        self.assertEqual(set(payload), {'status', 'data', 'snapshot'})
+        self.assertEqual([(row['id'], row['title']) for row in payload['data']], [(5, '编辑置顶')])
+
     def news(self, title, url, **fields):
         return PtrSpotlightItem.objects.create(kind='news', title=title, url=url, **fields)
 

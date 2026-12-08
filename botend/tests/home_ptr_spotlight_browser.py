@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from django.test import TestCase
 from playwright.sync_api import expect, sync_playwright
@@ -20,7 +20,8 @@ class HomePtrSpotlightTests(TestCase):
         settings = PtrSpotlightSettings.objects.get(pk=1)
         settings.title, settings.news_heading, settings.tools_heading = '编辑推荐', '编辑快讯', '实用入口'
         settings.save()
-        primary, hidden, secondary = PtrSpotlightItem.objects.filter(kind='tool').order_by('position')
+        primary, hidden, secondary, *other = PtrSpotlightItem.objects.filter(kind='tool').order_by('position')
+        PtrSpotlightItem.objects.filter(pk__in=[tool.pk for tool in other]).update(enabled=False)
         primary.title, primary.description, primary.url, primary.icon = '新入口', '编辑说明', target, 'link'
         primary.save()
         secondary.title, secondary.description = '另一个入口', ''
@@ -204,3 +205,108 @@ class HomePtrSpotlightTests(TestCase):
             fallback = no_js.locator('#home-ptr-countdown time')
             expect(fallback).to_have_attribute('datetime', '2027-01-21T07:00:00+08:00')
             expect(fallback).to_have_text('2027-01-21 07:00（北京时间）')
+
+    def test_development_notes_and_schedule_in_both_themes_and_viewports(self):
+        html = self.client.get('/').content.decode()
+        archive = self.client.get('/portal/news/').content.decode()
+        static = Path(__file__).resolve().parents[2] / 'static'
+        notes = [
+            dict(id=1, title='官方开发说明', is_today=True, kind='bluepost', source_label='暴雪蓝贴',
+                 tag='开发笔记', href='/portal/article/1/', publish_time='2026-12-09 10:00:00'),
+            dict(id=2, title='首领技能变更', is_today=False, kind='skill_diff', tag='改动挖掘',
+                 build_label='PTR 12.2.0.71269', href='/portal/wow-skill-diff/2/', publish_time='2026-12-08 17:00:00'),
+        ]
+        notes += [dict(notes[1], id=i, title=f'历史改动 {i}') for i in range(3, 9)]
+        events = [dict(title='艾泽巨兽' if i == 0 else f'首领测试 {i}', difficulty_label='史诗',
+                       date_label='12-11 周五' if i < 5 else '12-12 周六',
+                       time_label=f'{i+3:02}:00', start_at=f'2026-12-11T{i+3:02}:00:00+08:00',
+                       status='live' if i == 0 else 'upcoming', status_label='进行中' if i == 0 else '即将开始',
+                       source_url='/portal/article/53081/') for i in range(11)]
+        payload = {'status': 'success', 'data': [], 'snapshot': {'state': 'ready'},
+                   'dev_notes': notes, 'schedule': events}
+        versions = []
+
+        def handle(route):
+            url = urlsplit(route.request.url)
+            if url.hostname != 'home.test':
+                return route.abort()
+            if url.path == '/':
+                return route.fulfill(content_type='text/html', body=html)
+            if url.path.startswith('/static/') and url.path.endswith(('.js', '.css', '.svg')):
+                return route.fulfill(path=static / url.path.removeprefix('/static/'))
+            if url.path == '/portal/api/home/ptr-news/':
+                return route.fulfill(json=payload)
+            if url.path == '/portal/news/':
+                return route.fulfill(content_type='text/html', body=archive)
+            if url.path == '/portal/api/news/':
+                versions.append(parse_qs(url.query).get('version', []))
+                return route.fulfill(json={'status': 'success', 'data': [], 'sources': [], 'meta': {'total': 0}})
+            if url.path.startswith('/portal/api/'):
+                return route.fulfill(json={'status': 'success', 'data': []})
+            return route.abort()
+
+        with sync_playwright() as pw, pw.chromium.launch(channel='msedge') as browser:
+            for width, height in ((1280, 800), (320, 700)):
+                for theme in ('light', 'dark'):
+                    with self.subTest(width=width, theme=theme):
+                        page = browser.new_page(viewport={'width': width, 'height': height}, color_scheme=theme)
+                        errors = []
+                        page.on('pageerror', lambda error: errors.append(str(error)))
+                        page.route('**/*', handle)
+                        page.goto('http://home.test/')
+                        panel = page.locator('#home-ptr-spotlight')
+                        section = panel.locator('#home-ptr-schedule')
+                        preview = section.locator('#home-ptr-schedule-preview > li')
+                        more = section.locator('#home-ptr-schedule-more')
+                        dev = panel.locator('#home-ptr-devnotes > li')
+                        expect(dev).to_have_count(6)
+                        expect(dev.nth(0).get_by_role('link')).to_have_attribute('href', '/portal/article/1/')
+                        expect(dev.nth(1).get_by_role('link')).to_have_attribute('href', '/portal/wow-skill-diff/2/')
+                        expect(dev.nth(0).locator('.home-ptr-new-badge')).to_have_text('新！')
+                        expect(panel.locator('.home-ptr-new-badge')).to_have_count(1)
+                        expect(preview).to_have_count(3)
+                        expect(more).to_be_hidden()
+                        expect(section).to_contain_text('UTC+8')
+                        expect(section).to_contain_text('进行中 1 · 近期共 11 场')
+                        expect(section.get_by_role('link', name='时间表原文')).to_have_attribute('href', '/portal/article/53081/')
+                        expect(preview.first.locator('time')).to_have_attribute('datetime', '2026-12-11T03:00:00+08:00')
+                        panels = panel.locator('.home-ptr-grid > .home-ptr-panel')
+                        boxes = [p.bounding_box() for p in panels.all()]
+                        self.assertEqual(len(boxes), 3)
+                        if width == 1280:
+                            self.assertTrue(boxes[0]['x'] < boxes[1]['x'] < boxes[2]['x'])
+                            self.assertAlmostEqual(boxes[0]['height'], boxes[2]['height'], delta=1)
+                            self.assertLessEqual(section.bounding_box()['height'], 84)
+                        else:
+                            self.assertTrue(boxes[0]['y'] < boxes[1]['y'] < boxes[2]['y'])
+                        toggle = section.get_by_role('button', name='展开全部 (11)')
+                        toggle.click()
+                        expect(more.locator('li')).to_have_count(8)
+                        expect(more).to_be_visible()
+                        self.assertLessEqual(more.bounding_box()['height'], 204)
+                        section.get_by_role('button', name='收起').click()
+                        expect(more).to_be_hidden()
+                        self.assertTrue(panel.evaluate('el => el.scrollWidth <= el.clientWidth'))
+                        self.assertEqual(page.evaluate('document.documentElement.scrollWidth'), width)
+                        if width == 1280 and theme == 'light':
+                            link = panel.get_by_role('link', name='查看所有测试服新闻')
+                            expect(link).to_have_attribute('href', '/portal/news/?version=test')
+                            link.click()
+                            expect(page.locator('.portal-news-result-title')).to_have_text('测试服新闻')
+                            expect(page.locator('#news-result-meta')).to_contain_text('版本：测试服')
+                            self.assertEqual(versions[-1], ['test'])
+                            page.locator('#news-clear-btn').click()
+                            expect(page.locator('.portal-news-result-title')).to_have_text('全部资讯')
+                            expect(page.locator('#news-result-meta')).not_to_contain_text('版本：测试服')
+                            self.assertEqual(versions[-1], [])
+                            page.goto('http://home.test/')
+                        payload['schedule'] = []
+                        try:
+                            page.reload()
+                            expect(panel.locator('#home-ptr-devnotes > li')).to_have_count(6)
+                            expect(section).to_be_hidden()
+                            self.assertIsNone(section.bounding_box())
+                        finally:
+                            payload['schedule'] = events
+                        self.assertEqual(errors, [])
+                        page.close()

@@ -20,7 +20,6 @@ from django.db import close_old_connections, transaction
 from django.db.models import BooleanField, Case, CharField, Func, Value, When
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Substr
-from django.db.models.signals import post_delete, post_save
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from django.utils.http import parse_etags
@@ -189,25 +188,23 @@ def _save_content(body):
 
 def request_news_refresh():
     """合并保存通知；事务提交失败不会留下对应的刷新请求。"""
+    from botend.services.ptr_spotlight_extras import write_ptr_spotlight_revision
+
     def enqueue():
         try:
             _write(snapshot_root() / 'revision.json', {'revision': uuid.uuid4().hex})
         except Exception:
             logger.exception('新闻索引更新通知失败，等待周期补偿')
+        write_ptr_spotlight_revision()
     transaction.on_commit(enqueue)
 
 
 def register_news_signals():
+    from botend.services.ptr_spotlight_extras import register_ptr_spotlight_extras_signals
+
     def changed(sender, **kwargs):
         request_news_refresh()
-    post_save.connect(changed, sender=WowArticle, weak=False, dispatch_uid='news-snapshot-save')
-    post_delete.connect(changed, sender=WowArticle, weak=False, dispatch_uid='news-snapshot-delete')
-    # A topic can move boards without changing any article. Publish that fact too.
-    for model in ('BlizzardForumCategory', 'BlizzardForumTopic'):
-        post_save.connect(changed, sender='botend.' + model, weak=False,
-                          dispatch_uid='news-snapshot-save-' + model)
-        post_delete.connect(changed, sender='botend.' + model, weak=False,
-                            dispatch_uid='news-snapshot-delete-' + model)
+    register_ptr_spotlight_extras_signals(news_receiver=changed)
 
 
 def refresh_news_snapshot(*, poll=False):
@@ -369,12 +366,15 @@ def read_news_page(params):
     q = (params.get('q') or '').strip()
     source = (params.get('source') or '').strip()
     exclude = (params.get('exclude_source') or '').strip()
+    test_version = params.get('version') == 'test'
     page = max(1, _integer(params.get('page'), 1))
     size = max(10, min(60, _integer(params.get('page_size'), 30)))
     keyword = q.casefold()
     base = {'status': 'success', 'data': [], 'sources': [],
             'meta': {'q': q, 'source': source, 'page': 1, 'page_size': size, 'total': 0,
                      'total_pages': 1, 'has_next': False, 'has_previous': False}}
+    if test_version:
+        base['meta']['version'] = 'test'
     if index is None:
         return {**base, 'snapshot': {'state': 'pending', 'message': '新闻数据正在准备，请稍后重试。'}}
     def count(shard):
@@ -388,13 +388,19 @@ def read_news_page(params):
         return not keyword or any(keyword in str(row[key]).casefold()
                             for key in ('title', 'title_cn', '_author', 'source', 'category'))
     # 无关键词时用分片计数跳过无关历史，仅读取当前页；关键词只搜索轻量字段。
-    if q:
+    scanning = q or test_version
+    source_counts = Counter() if test_version else index['sources']
+    if scanning:
         rows, total, tail = [], 0, deque(maxlen=size)
         requested_offset = (page - 1) * size
         for shard in index['shards']:
-            if not count(shard):
+            if not test_version and not count(shard):
                 continue
             for row in _content(shard['file'])['items']:
+                if test_version:
+                    if home_news_version(row) != 'test':
+                        continue
+                    source_counts[row['source']] += 1
                 if not matches(row):
                     continue
                 if requested_offset <= total < requested_offset + size:
@@ -407,7 +413,7 @@ def read_news_page(params):
     requested_page = page
     page = min(page, pages)
     offset = (page - 1) * size
-    if q:
+    if scanning:
         if requested_page > pages:
             rows = list(tail)[-(total - offset):] if total else []
     else:
@@ -423,7 +429,7 @@ def read_news_page(params):
             if len(rows) == size:
                 break
     sources = []
-    for key, amount in sorted(index['sources'].items()):
+    for key, amount in sorted(source_counts.items()):
         normalized = (key or 'unknown').strip() or 'unknown'
         sources.append({'key': key or 'unknown', 'label': SOURCE_LABELS.get(normalized, normalized), 'count': amount})
     return {**base, 'data': [_public(row) for row in rows], 'sources': sources,
@@ -517,6 +523,8 @@ def start_news_snapshot_worker(*, lifecycle=None):
         if _thread is not None and _thread.is_alive():
             return _thread
         from botend.backend_lifecycle import worker_cycles
+        from botend.services.ptr_spotlight_extras import refresh_ptr_spotlight_extras
+
         def run():
             for _ in worker_cycles(lifecycle, interval=15, label='news-snapshot'):
                 close_old_connections()
@@ -524,6 +532,10 @@ def start_news_snapshot_worker(*, lifecycle=None):
                     refresh_news_snapshot(poll=True)
                 except Exception:
                     logger.exception('新闻轻量索引维护失败')
+                try:
+                    refresh_ptr_spotlight_extras(poll=True, allow_ai=True)
+                except Exception:  # 后台循环的故障边界，记录完整异常后继续下一轮。
+                    logger.exception('测试服专区快照维护失败')
                 finally:
                     close_old_connections()
         _thread = threading.Thread(target=run, name='news-snapshot', daemon=True)

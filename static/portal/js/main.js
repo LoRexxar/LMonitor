@@ -1232,14 +1232,70 @@ function initHomePtrCountdown() {
   });
 }
 
+function renderHomePtrExtras(payload) {
+  const notes = Array.isArray(payload.dev_notes) ? payload.dev_notes.slice(0, 6) : [];
+  document.getElementById("home-ptr-devnotes-empty").hidden = notes.length > 0;
+  document.getElementById("home-ptr-devnotes").innerHTML = notes.map(item => {
+    const href = sanitizeHref(item.href);
+    const title = escapeHtml(item.title || "未提供标题");
+    const badge = item.is_today ? '<span class="home-ptr-new-badge" aria-label="今日新发布">新！</span>' : "";
+    const text = badge + title;
+    const link = href ? `<a class="home-ptr-news-title" href="${escapeHtml(href)}">${text}</a>`
+      : `<span class="home-ptr-news-title">${text}</span>`;
+    const published = String(item.publish_time || "");
+    const label = [item.source_label, item.tag, item.build_label].filter(Boolean).join(" · ");
+    return `<li>${link}<div class="home-ptr-meta"><time datetime="${escapeHtml(published.replace(" ", "T"))}+08:00">${escapeHtml(published.slice(5, 16))}</time><span class="home-ptr-source">${escapeHtml(label)}</span></div></li>`;
+  }).join("");
+
+  const schedule = document.getElementById("home-ptr-schedule");
+  const events = Array.isArray(payload.schedule) ? payload.schedule : [];
+  schedule.hidden = !events.length;
+  if (!events.length) return;
+  const live = events.filter(item => item.status === "live").length;
+  document.getElementById("home-ptr-schedule-summary").textContent = live
+    ? `进行中 ${live} · 近期共 ${events.length} 场` : `近期共 ${events.length} 场`;
+  const source = document.getElementById("home-ptr-schedule-source");
+  const sourceHref = sanitizeHref(events[0].source_url);
+  source.hidden = !sourceHref;
+  if (sourceHref) source.href = sourceHref;
+  const eventRow = (item, date) => {
+    const clock = date && item.time_label?.length <= 5 ? `${item.date_label} ${item.time_label}` : item.time_label;
+    const title = [item.difficulty_label, item.title].filter(Boolean).join(" · ");
+    const label = [item.date_label, item.time_label, title, item.status_label].filter(Boolean).join(" · ");
+    const href = sanitizeHref(item.source_url);
+    const content = `<span class="home-ptr-schedule-dot" data-status="${item.status === "live" ? "live" : "upcoming"}" aria-hidden="true"></span><time datetime="${escapeHtml(item.start_at)}">${escapeHtml(clock)}</time><span class="home-ptr-schedule-title">${escapeHtml(title)}</span>`;
+    return `<li title="${escapeHtml(label)}">${href ? `<a href="${escapeHtml(href)}" aria-label="${escapeHtml(label)}">${content}</a>` : `<span aria-label="${escapeHtml(label)}">${content}</span>`}</li>`;
+  };
+  document.getElementById("home-ptr-schedule-preview").innerHTML = events.slice(0, 3).map(item => eventRow(item, true)).join("");
+  const more = document.getElementById("home-ptr-schedule-more");
+  const toggle = document.getElementById("home-ptr-schedule-toggle");
+  const days = new Map();
+  for (const item of events.slice(3)) {
+    if (!days.has(item.date_label)) days.set(item.date_label, []);
+    days.get(item.date_label).push(item);
+  }
+  more.innerHTML = [...days].map(([day, rows]) =>
+    `<h4>${escapeHtml(day)}</h4><ul>${rows.map(item => eventRow(item, false)).join("")}</ul>`).join("");
+  toggle.hidden = !days.size;
+  const setExpanded = open => {
+    more.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.textContent = open ? "收起" : `展开全部 (${events.length})`;
+  };
+  setExpanded(false);
+  toggle.onclick = () => setExpanded(more.hidden);
+}
+
 async function loadHomePtrNews() {
   const list = document.getElementById("home-ptr-news");
   const status = document.getElementById("home-ptr-status");
   if (!list || !status) return;
   try {
-    const payload = await fetchJson("/portal/api/home/ptr-news/");
+    const response = await fetch("/portal/api/home/ptr-news/", { credentials: "same-origin" });
+    const payload = await response.json();
+    renderHomePtrExtras(payload);
     const state = payload?.snapshot?.state;
-    if (payload?.status !== "success" || state === "error" || !Array.isArray(payload.data)) {
+    if (!response.ok || payload?.status !== "success" || state === "error" || !Array.isArray(payload.data)) {
       throw new Error("新闻暂时无法读取");
     }
     const rows = payload.data.slice(0, 6);

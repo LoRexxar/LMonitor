@@ -20,15 +20,38 @@
         </div>
         {% endif %}
     </header>
+    <section id="home-ptr-schedule" class="home-ptr-schedule" aria-labelledby="home-ptr-schedule-title" hidden>
+        <header class="home-ptr-schedule-header">
+            <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-calendar"></use></svg>
+            <h3 id="home-ptr-schedule-title">测试日程</h3>
+            <span class="home-ptr-schedule-zone">UTC+8</span>
+            <span id="home-ptr-schedule-summary"></span>
+            <a id="home-ptr-schedule-source">时间表原文</a>
+            <button type="button" id="home-ptr-schedule-toggle" aria-expanded="false" aria-controls="home-ptr-schedule-more" hidden></button>
+        </header>
+        <ul id="home-ptr-schedule-preview" class="home-ptr-schedule-preview"></ul>
+        <div id="home-ptr-schedule-more" class="home-ptr-schedule-more" hidden></div>
+    </section>
     <div class="home-ptr-grid">
         <div class="home-ptr-panel home-ptr-panel--news">
             <div class="home-ptr-panel-heading">
                 <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-newspaper"></use></svg>
                 <h3>{{ spotlight.settings.news_heading }}</h3>
+                <a class="home-ptr-all-news" href="/portal/news/?version=test">查看所有测试服新闻 <span aria-hidden="true">→</span></a>
             </div>
             <div class="home-ptr-panel-body">
                 <p id="home-ptr-status" role="status">正在读取新闻…</p>
                 <ul id="home-ptr-news"></ul>
+            </div>
+        </div>
+        <div class="home-ptr-panel home-ptr-panel--devnotes">
+            <div class="home-ptr-panel-heading">
+                <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-newspaper"></use></svg>
+                <h3>开发笔记</h3>
+            </div>
+            <div class="home-ptr-panel-body">
+                <p id="home-ptr-devnotes-empty">暂无开发笔记。</p>
+                <ul id="home-ptr-devnotes"></ul>
             </div>
         </div>
         {% if spotlight.tools %}

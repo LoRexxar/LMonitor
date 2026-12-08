@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+from bs4 import BeautifulSoup
 from django.db import connection
 from django.test import RequestFactory, TestCase
 from django.test.utils import CaptureQueriesContext
@@ -44,15 +45,11 @@ class HomePtrNewsTests(TestCase):
             self.assertNotIn(WowArticle._meta.db_table, query['sql'])
         return response.status_code, json.loads(response.content)
 
-    def test_spotlight_template_has_no_seeded_editorial_literals(self):
-        template = Path(__file__).resolve().parents[2] / 'templates/portal/_home_ptr_spotlight.html'
-        source = template.read_text(encoding='utf-8')
-        settings = PtrSpotlightSettings.objects.get(pk=1)
-        literals = [settings.title, settings.news_heading, settings.tools_heading]
-        for tool in PtrSpotlightItem.objects.filter(kind='tool'):
-            literals.extend([tool.title, tool.description, tool.url])
-        for literal in filter(None, literals):
-            self.assertNotIn(literal, source)
+    def test_spotlight_headings_keep_editorial_configuration(self):
+        PtrSpotlightSettings.objects.update(title='编辑专区', news_heading='编辑资讯', tools_heading='编辑工具')
+        panel = BeautifulSoup(self.client.get('/').content, 'html.parser').select_one('#home-ptr-spotlight')
+        self.assertEqual([heading.get_text(strip=True) for heading in panel.select('h2, .home-ptr-panel h3')],
+                         ['编辑专区', '编辑资讯', '开发笔记', '编辑工具'])
 
     def test_editorial_response_revalidates_edits_even_without_a_new_snapshot(self):
         def get(tag=''):
@@ -130,6 +127,21 @@ class HomePtrNewsTests(TestCase):
         for result in (self.get()[1], home, archive):
             self.assertEqual([row['id'] for row in result['data']], expected)
         self.assertEqual(archive['meta']['total'], len(expected))
+
+    def test_development_notes_and_mirrors_do_not_consume_ordinary_news_slots(self):
+        board = dict(blizzard_topic__category__game_version='test', blizzard_topic__category__external_id=353,
+                     blizzard_topic__category__name='Midnight: Eclipse PTR', category='bluepost')
+        rows = [self.row(i, f'[PTR] 12.2 update {i}', source='wowhead') for i in range(1, 7)]
+        rows += [self.row(7, 'Midnight: Eclipse PTR Development Notes Summary', 'wowhead'),
+                 self.row(8, 'Midnight: Eclipse PTR Development Notes', 'blizzard_tracker', **board),
+                 self.row(9, '[PTR] 12.2 changes', title_cn='测试服开发说明', url='https://exwind.net/post/blue/54278'),
+                 self.row(10, 'WoW Forever Beta Development Notes', 'blizzard_tracker', **board),
+                 self.row(11, 'Classic PTR Development Notes', 'blizzard_tracker', **board)]
+        self.publish(rows)
+        self.assertEqual([r['id'] for r in self.get()[1]['data']], [7, 6, 5, 4, 3, 2])
+        PtrSpotlightItem.objects.create(kind='news', source_article_id=8, title='编辑精选开发笔记',
+                                        url='/portal/article/8/')
+        self.assertEqual([r['id'] for r in self.get()[1]['data']], [8, 7, 6, 5, 4, 3])
 
     def test_manual_news_respects_normalized_same_site_destination(self):
         PtrSpotlightSettings.objects.update(auto_news=False)
@@ -217,9 +229,11 @@ class HomePtrNewsTests(TestCase):
                 update(7, 5, 'wowhead', '[PTR] 12.2 第三赛季套装', 'https://www.wowhead.com/ptr/news/story'),
                 update(8, 6, 'exwind', '[PTR] 12.2 第三赛季套装', blue + '8/')]
         self.publish(rows)
-        self.assertEqual([r['id'] for r in self.get()[1]['data']], [7, 6, 4, 3, 2, 1])
+        self.assertEqual([r['id'] for r in ns.read_home_ptr_news()['data']], [7, 6, 4, 3, 2, 1, 5])
+        self.assertEqual([r['id'] for r in self.get()[1]['data']], [7, 6])
         self.publish([rows[0], rows[4]])
-        self.assertEqual([r['id'] for r in self.get()[1]['data']], [1, 5])
+        self.assertEqual([r['id'] for r in ns.read_home_ptr_news()['data']], [1, 5])
+        self.assertEqual(self.get()[1]['data'], [])
 
     def test_cn_original_identity_uses_both_collector_urls(self):
         for suffix in ('', '/index.html'):

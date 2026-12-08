@@ -4,11 +4,10 @@ import posixpath
 from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
-from django.db.models import Q
 from django.utils import timezone
 
 from botend.models import PtrSpotlightItem, PtrSpotlightSettings
-from botend.services.home_ptr_news import PTR_LIMIT
+from botend.services.home_ptr_news import PTR_LIMIT, is_ptr_dev_notes_bluepost, is_ptr_dev_notes_mirror
 from botend.services.news_snapshot import read_home_ptr_news
 
 logger = logging.getLogger(__name__)
@@ -16,12 +15,12 @@ _NGA_DOMAINS = ('nga.cn', 'ngabbs.com', 'nga.178.com')
 SPOTLIGHT_TIMEZONE = ZoneInfo('Asia/Shanghai')
 
 
-def _settings():
+def spotlight_settings():
     return PtrSpotlightSettings.objects.filter(pk=1, enabled=True).first()
 
 
 def page_context():
-    settings = _settings()
+    settings = spotlight_settings()
     if settings is None:
         return {'settings': None, 'tools': [], 'countdown': None}
 
@@ -80,18 +79,18 @@ def _edited_card(item, original):
             'publish_time': original.get('publish_time', ''), 'source': original.get('source', '编辑推荐')}
 
 
-def news_payload():
-    settings = _settings()
+def news_payload(*, settings=...):
+    if settings is ...:
+        settings = spotlight_settings()
     empty = {'status': 'success', 'data': [], 'snapshot': {'state': 'ready'}}
     if not settings:
         return empty
 
-    news = PtrSpotlightItem.objects.filter(kind='news')
+    news = list(PtrSpotlightItem.objects.filter(kind='news'))
     # An explicit source pin still needs its approved original when autofill is off.
-    need_source = settings.auto_news or news.filter(enabled=True, source_article_id__isnull=False).exists()
+    need_source = settings.auto_news or any(item.enabled and item.source_article_id is not None for item in news)
     payload = _automatic_payload() if need_source else empty
     originals = {row['id']: row for row in payload['data']}
-    candidates = news.filter(Q(source_article_id__in=originals) | Q(enabled=True, source_article_id__isnull=True))
     rows, suppressed, ids, hrefs = [], set(), set(), set()
 
     def add(row):
@@ -102,8 +101,10 @@ def news_payload():
         ids.add(pk)
         hrefs.add(href)
 
-    for item in candidates.iterator(chunk_size=64):
+    for item in news:
         if item.source_article_id is not None:
+            if item.source_article_id not in originals:
+                continue
             suppressed.add(item.source_article_id)
         if item.enabled:
             card = _edited_card(item, originals.get(item.source_article_id, {}))
@@ -115,7 +116,8 @@ def news_payload():
         for row in payload['data']:
             if len(rows) == PTR_LIMIT:
                 break
-            if row['id'] not in suppressed:
+            if (row['id'] not in suppressed and not is_ptr_dev_notes_bluepost(row)
+                    and not is_ptr_dev_notes_mirror(row)):
                 add(row)
 
 

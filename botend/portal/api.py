@@ -18,7 +18,8 @@ from botend.models import PortalEvent, PortalMplusSeasonCutoff, PortalNavigation
 from botend.services.article_content_service import loads_blocks
 from botend.services.content_image_display import display_article_blocks, display_image_html, display_image_url
 from botend.services.news_snapshot import news_response
-from botend.services.ptr_spotlight import news_payload
+from botend.services.ptr_spotlight import news_payload, spotlight_settings
+from botend.services.ptr_spotlight_extras import read_ptr_spotlight_extras, skilldiff_title
 from botend.services.wow_hotfix_entries import continuous_entries, public_hotfix_entry
 from botend.services.wow_today_service import (
     apply_wow_today_section_settings,
@@ -247,27 +248,9 @@ def _skilldiff_to_dict(r):
     branch = (getattr(r, 'branch', '') or '').strip()
     to_build = (getattr(r, 'to_build', '') or '').strip()
     from_build = (getattr(r, 'from_build', '') or '').strip()
-    md = (getattr(r, 'content_md', '') or '').strip()
-    summary = ''
-    if md:
-        for line in md.splitlines():
-            line = (line or '').strip()
-            if not line:
-                continue
-            if line.startswith('#'):
-                summary = line.lstrip('#').strip()
-                break
-    if summary and ('职业技能变更报告' in summary):
-        summary = ''
-    if not summary:
-        cc = int(getattr(r, 'class_count', 0) or 0)
-        sc = int(getattr(r, 'spell_count', 0) or 0)
-        if cc and sc:
-            summary = f"职业技能更新（{cc}职业{sc}项）"
-        elif sc:
-            summary = f"职业技能更新（{sc}项）"
-        else:
-            summary = "职业技能更新"
+    summary = skilldiff_title(getattr(r, 'content_md', ''),
+                              int(getattr(r, 'class_count', 0) or 0),
+                              int(getattr(r, 'spell_count', 0) or 0))
     label = f"{summary}（{branch} {from_build} → {to_build}）".strip()
     return {
         'id': r.id,
@@ -689,7 +672,10 @@ class PortalIcyVeinsLatestAPIView(View):
 
 class PortalHomePtrNewsAPIView(View):
     def get(self, request):
-        payload = news_payload()
+        settings = spotlight_settings()
+        payload = news_payload(settings=settings)
+        if settings is not None:
+            payload.update(read_ptr_spotlight_extras())
         state = payload['snapshot']['state']
         if state == 'error':
             return JsonResponse(payload, status=503, headers={'Cache-Control': 'no-store'})
