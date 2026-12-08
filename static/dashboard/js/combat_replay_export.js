@@ -2,15 +2,19 @@
 window.createReplayExport = function (adapter) {
     const $ = id => document.getElementById(id);
     const dialog = $('export-dialog'), range = $('export-range'), speed = $('export-speed');
+    const camera = $('export-camera'), quality = $('export-quality');
     const start = $('export-start'), end = $('export-end'), startButton = $('export-start-btn');
     const cancelButton = $('export-cancel-btn'), download = $('export-download');
     const progress = $('export-progress'), status = $('export-status'), summary = $('export-summary');
-    const rangeControls = [range,speed,start,end];
+    const controls = [range,speed,camera,quality,start,end];
     const {data} = adapter;
     const speeds = [0.5,1,2,4], maxDuration = 180000;
-    const w = 1280, h = 720, hud = 44, fps = 30, frameStep = 1000/fps;
+    const profiles = {
+        compact:{w:960,h:540,hud:38,fps:20,bps:450000},
+        hd:{w:1280,h:720,hud:44,fps:24,bps:900000}
+    };
     const candidates = [
-        ['video/mp4;codecs=avc1.42E01E','mp4','MP4'], ['video/mp4','mp4','MP4'],
+        ['video/mp4','mp4','MP4'],
         ['video/webm;codecs=vp9','webm','WebM'], ['video/webm;codecs=vp8','webm','WebM'],
         ['video/webm','webm','WebM']
     ];
@@ -42,12 +46,16 @@ window.createReplayExport = function (adapter) {
     function updateSummary() {
         $('export-custom').hidden = range.value !== 'custom';
         const [from,to] = interval(), rate = Number(speed.value), duration = (to-from)/rate;
+        const profile = profiles[quality.value];
         let hint = '';
         if (!formats.length) hint = '当前浏览器不支持回放视频录制。';
         else if (!Number.isFinite(duration) || from < 0 || to > data.duration || from >= to) {
             hint = '请输入有效区间，结束时间须晚于开始时间且位于本场战斗内。';
         } else {
-            hint = [timestamp(from)+' – '+timestamp(to),rate+'×','预计录制 '+seconds(duration),formats[0][2]].join(' · ');
+            const megabytes = duration/1000*profile.bps/8/1_000_000;
+            const size = (Math.ceil(megabytes*10)/10).toFixed(1);
+            hint = [timestamp(from)+' – '+timestamp(to),rate+'×','预计录制 '+seconds(duration),formats[0][2],
+                '预计体积 ≤ '+size+' MB'].join(' · ');
             if (duration > maxDuration) hint += '。视频最多 180 秒，请提高倍速或缩短导出区间。';
         }
         const invalid = !formats.length || !Number.isFinite(duration) || from < 0 || to > data.duration ||
@@ -55,7 +63,7 @@ window.createReplayExport = function (adapter) {
         startButton.disabled = Boolean(job) || invalid;
         summary.textContent = hint;
         summary.classList.toggle('is-invalid',invalid);
-        return {from,to,rate,duration};
+        return {from,to,rate,duration,profile};
     }
     function clearResult() {
         if (objectUrl) URL.revokeObjectURL(objectUrl);
@@ -68,43 +76,45 @@ window.createReplayExport = function (adapter) {
         progress.value = percent;
     }
     function setBusy(busy) {
-        for (const control of rangeControls) control.disabled = busy;
+        for (const control of controls) control.disabled = busy;
         $('export-close').setAttribute('aria-label',busy ? '取消并关闭' : '关闭导出');
         cancelButton.textContent = busy ? '取消导出' : '关闭';
         updateSummary();
     }
 
-    function paintHud(ctx,t,{fightTitle,floorName},activeMechanics,rate,from,to,deaths) {
+    function paintHud(ctx,t,{fightTitle,floorName},activeMechanics,{rate,from,to,profile},deaths) {
+        const {w,h,hud} = profile;
+        const ratio = w/1280, compact = w === 960;
         ctx.fillStyle = 'rgba(12,19,30,.94)';
         ctx.fillRect(0,0,w,hud);
         ctx.textBaseline = 'middle';
         ctx.fillStyle = '#f3f7ff';
-        ctx.font = '600 18px "Segoe UI",sans-serif';
-        ctx.fillText([fightTitle,floorName].filter(Boolean).join(' · '),18,hud/2,385);
-        ctx.font = '15px "Segoe UI",sans-serif';
-        let left = 427;
+        ctx.font = '600 '+(compact ? 15 : 18)+'px "Segoe UI",sans-serif';
+        ctx.fillText([fightTitle,floorName].filter(Boolean).join(' · '),18*ratio,hud/2,385*ratio);
+        ctx.font = (compact ? 13 : 15)+'px "Segoe UI",sans-serif';
+        let left = 427*ratio;
         const titles = new Set();
         for (const event of activeMechanics) {
             if (titles.has(event.title)) continue;
             titles.add(event.title);
-            const text = event.title, width = Math.min(ctx.measureText(text).width,158);
+            const text = event.title, width = Math.min(ctx.measureText(text).width,(compact ? 142 : 158)*ratio);
             ctx.fillStyle = ({fail:'#fb7185',warn:'#fbbf24',pass:'#5eead4'})[event.status] || '#91b7eb';
             ctx.beginPath();ctx.arc(left,hud/2,4,0,Math.PI*2);ctx.fill();
             ctx.fillStyle = '#f3f7ff';ctx.fillText(text,left+10,hud/2,width);
-            left += width+30;
+            left += width+30*ratio;
             if (titles.size >= 3) break;
         }
         if (!titles.size) {
             const death = deaths.findLast(d => d.t <= t && d.t >= t-3000);
             if (death) {
                 ctx.fillStyle = '#ff9ea6';
-                ctx.fillText('× '+clock(death.t)+' '+death.name+' 阵亡',left,hud/2,525);
+                ctx.fillText('× '+clock(death.t)+' '+death.name+' 阵亡',left,hud/2,525*ratio);
             }
         }
         ctx.textAlign = 'right';
         ctx.fillStyle = '#f3f7ff';
-        ctx.font = '16px ui-monospace,monospace';
-        ctx.fillText(timestamp(t)+' / '+clock(data.duration)+' · '+rate+'×',w-18,hud/2);
+        ctx.font = (compact ? 14 : 16)+'px ui-monospace,monospace';
+        ctx.fillText(timestamp(t)+' / '+clock(data.duration)+' · '+rate+'×',w-18*ratio,hud/2);
         ctx.fillStyle = '#c2cfe1';
         ctx.font = '13px "Segoe UI",sans-serif';
         ctx.fillText('wowdaily.cn',w-16,h-19);
@@ -120,7 +130,9 @@ window.createReplayExport = function (adapter) {
     function stopTracks(stream) {
         stream.getTracks().forEach(track => track.stop());
     }
-    function recordFormat(chunks, scene, {from,to,rate,duration}, format, signal) {
+    function recordFormat(chunks, scene, clip, format, signal) {
+        const {from,to,rate,duration,profile} = clip;
+        const {w,h,hud,fps,bps} = profile, frameStep = 1000/fps;
         const canvas = document.createElement('canvas');
         canvas.width = w; canvas.height = h;
         const ctx = canvas.getContext('2d',{alpha:false});
@@ -132,7 +144,7 @@ window.createReplayExport = function (adapter) {
             ctx.restore();
             ctx.save();
             paintHud(ctx,t,{...state,floorName:result.floorName || state.floorName},
-                result.activeMechanics,rate,from,to,deaths);
+                result.activeMechanics,clip,deaths);
             ctx.restore();
         }
         render(from);
@@ -158,8 +170,8 @@ window.createReplayExport = function (adapter) {
                 finish(signal.reason);
             }
             try {
-                recorder = new MediaRecorder(stream,{mimeType:format[0],videoBitsPerSecond:2800000});
-                recorder.start(1000);
+                recorder = new MediaRecorder(stream,{mimeType:format[0],videoBitsPerSecond:bps});
+                recorder.start();
             } catch (error) {
                 finish(error);
                 return;
@@ -248,7 +260,8 @@ window.createReplayExport = function (adapter) {
         $('export-progress-wrap').hidden = false;
         cancelButton.focus({preventScroll:true});
         try {
-            const scene = adapter.createScene(signal), chunks = new Map(), assets = [...scene.iconRequests];
+            const scene = adapter.createScene(signal,{cameraMode:camera.value});
+            const chunks = new Map(), assets = [...scene.iconRequests];
             const first = Math.floor(clip.from/data.chunk), last = Math.floor(clip.to/data.chunk);
             for (let n = first; n <= last; n++) {
                 say('正在预加载回放分段（'+(n-first+1)+' / '+(last-first+1)+'）…',0);
@@ -289,6 +302,8 @@ window.createReplayExport = function (adapter) {
             '当前循环区间（未开启）';
         range.value = state.loop ? 'loop' : 'around30';
         speed.value = speeds.includes(state.speed) ? state.speed : 0.5;
+        camera.value = 'auto';
+        quality.value = 'compact';
         start.max = end.max = data.duration/1000;
         const [from,to] = interval();
         start.value = Math.round(from)/1000; end.value = Math.round(to)/1000;
@@ -302,7 +317,7 @@ window.createReplayExport = function (adapter) {
         }
         updateSummary();
     };
-    speed.onchange = start.oninput = end.oninput = updateSummary;
+    speed.onchange = quality.onchange = start.oninput = end.oninput = updateSummary;
     startButton.onclick = run;
     cancelButton.onclick = () => job ? job.abort() : dialog.close();
     $('export-close').onclick = () => {

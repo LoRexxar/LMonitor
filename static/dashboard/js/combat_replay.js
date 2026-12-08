@@ -104,7 +104,7 @@
     let current = null, currentChunk = -1, wanted = -1, pan = null;
     let prefetch = -1, loop = null;
     let scrubPointer = null, scrubTarget = null, scrubFrame = 0, lastScrub = 0;
-    let hits = [], camera = null, eventKey = '', drag = null;
+    let hits = [], camera = null, smoothCamera = null, eventKey = '', drag = null;
     let pointer = null, hoveredId = null;
     const stage = canvas.closest('.replay-stage');
     const tooltip = $('arena-tooltip'), tooltipName = $('arena-tooltip-name');
@@ -230,6 +230,7 @@
     }
     function stop() {
         playing = false;
+        smoothCamera = null;
         cancelAnimationFrame(frame);
         $('play').textContent = time >= data.duration ? '重播' : '播放';
     }
@@ -284,6 +285,7 @@
     }
     function seek(value, follow = true) {
         if (follow) activity.follow();
+        if (follow || value < time) smoothCamera = null;
         if (loop && (value < loop.start || value > loop.end)) setLoop(null);
         time = clamp(value);
         const n = Math.floor(time / data.chunk);
@@ -866,10 +868,11 @@
             canvas.width = Math.round(w*dpr); canvas.height = Math.round(h*dpr);
         }
         ctx.setTransform(dpr,0,0,dpr,0,0);
-        const view = sceneView();
+        const view = {...sceneView(), smooth:smoothCamera, continuous:playing && !!current};
         const {map, terrain, entry, selected, partner, sameFloor, estimated, measured, distance,
             viewCamera, sceneHits, candidates, points} = renderScene(ctx,w,h,time,current,selectedId,compareId,activeMechanics,view);
         camera = viewCamera;
+        if (current || !playing) smoothCamera = viewCamera.automatic && view.continuous ? viewCamera : null;
         hits = sceneHits;
         updateRoster(points,selectedId);
         updateLegend(candidates);
@@ -917,6 +920,24 @@
             floorImage:imageFor, unitImage:specImage
         };
     }
+    function followBattle(target, previous, bounds) {
+        const {map,w,h,time,stamp} = target;
+        if (!previous || previous.map !== map || previous.w !== w || previous.h !== h || previous.time > time) return target;
+        const [x0,y0,x1,y1] = bounds;
+        const safeX = h*.42, safeY = w*.42;
+        const outside = Math.max(previous.cx-x0,x1-previous.cx)*previous.scale > safeX ||
+            Math.max(previous.cy-y0,y1-previous.cy)*previous.scale > safeY;
+        const frames = Math.min(100,Math.max(0,stamp-previous.stamp))/(1000/60);
+        const ease = 1 - Math.pow(outside ? .55 : .86,frames);
+        const blend = (a,b) => a+(b-a)*ease;
+        // 先限制两轴的最大倍数，再将中心夹在能容纳所有参战单位的区间内。
+        const scale = Math.min(blend(previous.scale,target.scale),
+            2*safeX/Math.max(1e-6,x1-x0),2*safeY/Math.max(1e-6,y1-y0));
+        const fitAxis = (position,min,max,half) => Math.max(max-half,Math.min(min+half,position));
+        return {...target,scale,
+            cx:fitAxis(blend(previous.cx,target.cx),x0,x1,safeX/scale),
+            cy:fitAxis(blend(previous.cy,target.cy),y0,y1,safeY/scale)};
+    }
     function renderScene(ctx,w,h,time,chunk,selectedId,compareId,activeMechanics,view) {
         const {zoomPreset,customZoom,pan,layers,visible,showNpcs,effects} = view;
         ctx.fillStyle = '#16202c'; ctx.fillRect(0,0,w,h);
@@ -931,7 +952,7 @@
         const estimated = [selected,partner].filter(p => p && (p.quality === '初始位置' || p.quality === '上次采样'));
         const measured = sameFloor && !estimated.length;
         const distance = measured ? Math.hypot(selected.x-partner.x,selected.y-partner.y) : null;
-        const map = mapFor(points,selected || partner,view,time);
+        const map = mapFor(points,view.autoExport ? null : selected || partner,view,time);
         const terrain = chooseTerrain(map,points,view);
         const entry = terrain ? view.floorImage(terrain) : null;
         const fullBounds = terrain ? terrain.bounds : [map.x0,map.y0,map.x1,map.y1];
@@ -940,18 +961,24 @@
         const base = customZoom?.base || ({battle:'battle',1:'full'}[zoomPreset] ?? 'region');
         const battle = base === 'battle';
         const zoom = customZoom?.ratio ?? (battle ? 1 : Number(zoomPreset));
-        const pull = activity.currentPull(time);
-        const activeUnits = battle ? points.filter(p => p.map === map.id && !p.dead &&
-            (primaryBossIds.has(p.id) || (actors.get(p.id).family === 'Player' &&
-             (!pull || p.t >= pull.t && pull.actors.includes(p.id))))) : [];
+        const candidates = points.filter(p => p.map === map.id && (showNpcs || primaryBossIds.has(p.id) ||
+            actors.get(p.id).side === 'friendly' || actors.get(p.id).family === 'Player' || p.id === selectedId));
+        const shown = candidates.filter(p => visible(actors.get(p.id)));
+        const pull = battle ? activity.currentPull(time) : null;
+        const activeUnits = battle ? shown.filter(p => {
+            if (p.dead) return false;
+            const actor = actors.get(p.id);
+            return primaryBossIds.has(p.id) || actor.is_boss_add || (showNpcs && actor.side === 'enemy') ||
+                (actor.family === 'Player' && (!pull || p.t >= pull.t && pull.actors.includes(p.id)));
+        }) : [];
         let bounds = terrain && base === 'full' ? terrain.bounds : [map.x0,map.y0,map.x1,map.y1];
         if (activeUnits.length) {
             const xs = activeUnits.map(p => p.x), ys = activeUnits.map(p => p.y);
             bounds = [Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)];
         }
         const [x0,y0,x1,y1] = bounds;
-        const margin = activeUnits.length ? 1.23 : terrain && base !== 'full' ? 1.45 : 1;
-        const minSpan = terrain && base !== 'full' && !activeUnits.length ? 90 : 20;
+        const margin = activeUnits.length ? 1.26 : terrain && base !== 'full' ? 1.45 : 1;
+        const minSpan = activeUnits.length ? 28 : terrain && base !== 'full' && !activeUnits.length ? 90 : 20;
         let scale = Math.min(Math.max(1,w-52)/Math.max(minSpan,(y1-y0)*margin),
                              Math.max(1,h-56)/Math.max(minSpan,(x1-x0)*margin))*zoom;
         const onFloor = selected?.map === map.id ? selected : partner?.map === map.id ? partner : null;
@@ -964,10 +991,13 @@
         if (fit) scale = fullScale;
         const [left, bottom, right, top] = fit ? fullBounds : bounds;
         const center = pan?.map === map.id ? pan : !fit && follow ? focus : {x:(left+right)/2,y:(bottom+top)/2};
-        const {x:cx,y:cy} = center;
         if (center === pan && pan.scale) scale = pan.scale;
-        const viewCamera = {cx,cy,scale,map:map.id,zoom,base,fullScale,hasTerrain:!!terrain};
-        const px = y => w/2 - (y-cy)*scale, py = x => h/2 - (x-cx)*scale;
+        const automatic = battle && !pan && !customZoom && activeUnits.length > 0;
+        const target = {cx:center.x,cy:center.y,scale,map:map.id,zoom,base,fullScale,hasTerrain:!!terrain,
+            automatic,w,h,time,stamp:view.continuous ? performance.now() : 0};
+        const viewCamera = automatic && view.continuous ? followBattle(target,view.smooth,bounds) : target;
+        scale = viewCamera.scale;
+        const px = y => w/2 - (y-viewCamera.cy)*scale, py = x => h/2 - (x-viewCamera.cx)*scale;
         const unit = Math.pow(10,Math.floor(Math.log10(75/scale)));
         const grid = [unit,unit*2,unit*5,unit*10].find(n => n*scale >= 42) || unit*10;
         const spacing = grid*scale;
@@ -989,9 +1019,6 @@
         ctx.fillRect(14,h-11,spacing,2);
         const sceneHits = [];
         const labels = [];
-        const candidates = points.filter(p => p.map === map.id && (showNpcs || primaryBossIds.has(p.id) ||
-            actors.get(p.id).side === 'friendly' || actors.get(p.id).family === 'Player' || p.id === selectedId));
-        const shown = candidates.filter(p => visible(actors.get(p.id)));
         if (effects && chunk) {
             const positions = new Map(shown.map(p => [p.id,p]));
             for (const event of chunk.events) {
@@ -1143,9 +1170,10 @@
         });
         return entry;
     }
-    function createExportScene(signal) {
+    function createExportScene(signal, {cameraMode = 'auto'} = {}) {
         const view = sceneView(), onlyBoss = bossOnly, overrides = new Map(unitOverrides);
-        const {clientWidth,clientHeight} = canvas;
+        const auto = cameraMode === 'auto';
+        let lockedCamera = auto ? null : camera, exportSmoothCamera = null;
         const selectedId = Number(actorSelect.value), compareId = Number(compareSelect.value);
         const exportFloors = new Map(), exportSpecImages = new Map(), prepared = new Set();
         function exportImageFor(terrain) {
@@ -1161,10 +1189,13 @@
         const iconRequests = data.actors.filter(actor => actor.family === 'Player' && actor.spec_icon)
             .map(exportSpecImage);
         Object.assign(view,{
-            exportMode:true, layers:{...layers}, visible:actor => unitVisible(actor,onlyBoss,overrides),
+            exportMode:true, autoExport:auto, continuous:auto,
+            layers:{...layers}, visible:actor => unitVisible(actor,onlyBoss,overrides),
             terrainFailed:url => exportImageFor({url}).status !== 'ready',
             floorImage:exportImageFor, unitImage:actor => exportSpecImages.get(actor.spec_icon)?.image
         });
+        if (auto) Object.assign(view,{floor:0,zoomPreset:'battle',customZoom:null,pan:null});
+        else if (lockedCamera) view.floor = lockedCamera.map;
         return {
             loadChunk:async n => {
                 const withAuras = view.layers.buffs || view.layers.debuffs;
@@ -1194,10 +1225,13 @@
             iconRequests,
             renderFrame(targetCtx,w,h,frameTime,chunkData) {
                 const activeMechanics = view.layers.mechanics ? mechanics.activeAt(frameTime) : [];
-                const scaledPan = view.pan && {...view.pan,
-                    scale:view.pan.scale*Math.min(w/(clientWidth || w),h/(clientHeight || h))};
-                const {map} = renderScene(targetCtx,w,h,frameTime,chunkData,selectedId,compareId,
-                    activeMechanics,{...view,pan:scaledPan});
+                const lockedPan = lockedCamera && {map:lockedCamera.map,x:lockedCamera.cx,y:lockedCamera.cy,
+                    scale:lockedCamera.scale*Math.min(w/lockedCamera.w,h/lockedCamera.h)};
+                const {map,viewCamera} = renderScene(targetCtx,w,h,frameTime,chunkData,selectedId,compareId,
+                    activeMechanics,{...view, floor:lockedCamera?.map || view.floor,
+                        pan:lockedPan || view.pan, smooth:exportSmoothCamera});
+                if (auto) exportSmoothCamera = viewCamera.automatic ? viewCamera : null;
+                else lockedCamera ||= viewCamera;
                 return {floorName:map.terrain?.name || '地图 '+map.id,activeMechanics};
             }
         };
@@ -1330,17 +1364,20 @@
     };
     document.querySelectorAll('[data-skip]').forEach(b => b.onclick=() => {stop();seek(time+Number(b.dataset.skip));});
     for (const control of [actorSelect,compareSelect,floorSelect,$('map-mode')]) control.onchange=() => {
+        smoothCamera = null;
         pan = null;
         draw();
     };
     for (const control of [$('npcs'),$('effects')]) control.onchange = draw;
     function setCustomZoom(view) {
+        smoothCamera = null;
         customZoom = view;
         customZoomOption.textContent = '自定义 '+Number(view.ratio.toFixed(2))+'×';
         customZoomOption.hidden = false;
         zoomSelect.value = 'custom';
     }
     function setZoomPreset(value) {
+        smoothCamera = null;
         customZoom = pan = null;
         customZoomOption.hidden = true;
         zoomSelect.value = value;
@@ -1412,6 +1449,7 @@
         if (!drag.moved && Math.hypot(dx,dy)<5) return;
         drag.moved=true;
         const {map,cx,cy,scale} = drag.camera;
+        smoothCamera = null;
         pan={map,x:cx+dy/scale,y:cy+dx/scale,scale};draw();
     };
     canvas.onpointerup=e => {

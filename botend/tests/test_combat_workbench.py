@@ -3845,12 +3845,13 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                             const capture = HTMLCanvasElement.prototype.captureStream;
                             HTMLCanvasElement.prototype.captureStream = function(...args) {
                                 const stream = capture.apply(this,args);
-                                replayCapture.tracks.push({id:this.id,size:[this.width,this.height],track:stream.getVideoTracks()[0]});
+                                replayCapture.tracks.push({id:this.id,size:[this.width,this.height],fps:args[0],
+                                    track:stream.getVideoTracks()[0]});
                                 return stream;
                             };
                             const drawImage = CanvasRenderingContext2D.prototype.drawImage;
                             CanvasRenderingContext2D.prototype.drawImage = function(image,...args) {
-                                if (!this.canvas.id && this.canvas.width === 1280) {
+                                if (!this.canvas.id && [960,1280].includes(this.canvas.width)) {
                                     const images = replayCapture.images;
                                     if (!images.includes(image.src)) images.push(image.src);
                                 }
@@ -3858,7 +3859,7 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                             };
                             const fill = CanvasRenderingContext2D.prototype.fillText;
                             CanvasRenderingContext2D.prototype.fillText = function(value,...args) {
-                                if (!this.canvas.id && this.canvas.width === 1280 && /^\d+$/.test(value)) {
+                                if (!this.canvas.id && [960,1280].includes(this.canvas.width) && /^\d+$/.test(value)) {
                                     replayCapture.fallback = true;
                                 }
                                 return fill.call(this,value,...args);
@@ -3895,6 +3896,15 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                         page.locator("#export-end").fill("10")
                         speed.select_option("2")
                         expect(summary).to_contain_text("预计录制 2 秒")
+                        expect(page.locator("#export-camera")).to_have_value("auto")
+                        quality = page.locator("#export-quality")
+                        expect(quality).to_have_value("compact")
+                        expect(summary).to_contain_text("≤ 0.2 MB")
+                        size, fps = [960,540], 20
+                        if width == 390:
+                            quality.select_option("hd")
+                            expect(summary).to_contain_text("≤ 0.3 MB")
+                            size, fps = [1280,720], 24
                         status = page.locator("#export-status")
                         start_button.click()
                         expect(status).to_contain_text("正在录制", timeout=12000)
@@ -3924,23 +3934,28 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                         self.assertTrue({bad_atlas,bad_icon} <= set(rejected),rejected)
                         self.assertEqual(page.evaluate("replayCapture.images"),[self.live_server_url+art])
                         self.assertTrue(page.evaluate("replayCapture.fallback"))
-                        tracks = page.evaluate("replayCapture.tracks.map(({id,size,track}) => [id,size,track.readyState])")
+                        tracks = page.evaluate("replayCapture.tracks.map(({id,size,fps,track}) => [id,size,fps,track.readyState])")
                         self.assertGreaterEqual(len(tracks),2)
-                        self.assertTrue(all(track == ["",[1280,720],"ended"] for track in tracks),tracks)
+                        self.assertTrue(all(track == ["",size,fps,"ended"] for track in tracks),tracks)
                         playable = page.locator("#export-download").evaluate("""link => new Promise((resolve,reject) => {
                             const video = document.createElement('video');
-                            const timer = setTimeout(() => reject(Error('读取下载的视频超时')),5000);
-                            video.onloadeddata = () => {
+                            video.muted = true;
+                            const timer = setTimeout(() => reject(Error('播放下载的视频超时')),8000);
+                            video.onended = () => {
                                 clearTimeout(timer);
-                                resolve([video.videoWidth,video.videoHeight]);
+                                resolve({size:[video.videoWidth,video.videoHeight],duration:video.currentTime});
                             };
                             video.onerror = () => {
                                 clearTimeout(timer);
                                 reject(Error(video.error.message));
                             };
                             video.src = link.href;
+                            video.play().catch(reject);
                         })""")
-                        self.assertEqual(playable,[1280,720])
+                        self.assertEqual(playable["size"],size)
+                        self.assertGreater(playable["duration"],1.5)
+                        if width == 1440:
+                            self.assertLess(len(content)*8/playable["duration"],1_400_000)
                         blob_url = page.locator("#export-download").get_attribute("href")
                         page.locator("#export-close").click()
                         expect(dialog).not_to_be_visible()
@@ -3949,6 +3964,157 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                         self.assertFalse(page.evaluate("url => fetch(url).then(() => true, () => false)",blob_url))
                     finally:
                         page.close()
+
+    def test_replay_camera_keeps_moving_units_in_view(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(self.settings(COMBAT_LOG_ROOT=root/"hot", COMBAT_LOG_COLD_ROOT=root/"cold"))
+        user = get_user_model().objects.create_user(username="战斗回放自动跟焦")
+        register_replay_unit_encounter()
+        player = 'Player-1,"甲",0,0'
+        boss = 'Creature-0-1-1-1-999111-A,"团本首领",0,0'
+        add = 'Creature-0-1-1-1-999333-A,"卫士",0,0'
+        events = [
+            (0,"COMBAT_LOG_VERSION,22,ADVANCED_LOG_ENABLED,1,BUILD_VERSION,12.1.0,PROJECT_ID,1"),
+            (1000,'ENCOUNTER_START,42,"团本首领",16,20'),
+            (1005,f'SPELL_SUMMON,{boss},{add},87,"召唤",4'),
+            (1050,f'SPELL_CAST_SUCCESS,{add},{player},88,"震击",4'),
+        ]
+        near = ((101,55),(103,58),(106,56))
+        spread = ((255,152),(285,-65),(74,250))
+        gathered = ((281,245),(283,248),(286,246))
+        for t, positions in ((1100,near),(2200,spread),(3200,spread),(3900,gathered),(5500,gathered)):
+            for offset,(target,(x,y)) in enumerate(zip((player,boss,add),positions)):
+                source = boss if target == player else player
+                guid = target.split(",",1)[0]
+                coord = f"{guid},0,700,1000,0,0,0,0,0,0,3,60,100,0,{x},{y},2201,1.25,80"
+                events.append((t+offset,
+                    f'SPELL_DAMAGE,{source},{target},11,"位置采样",4,{coord},20,30,-1,4,0,0,0,nil,nil,nil,ST'))
+        events.append((6500,'ENCOUNTER_END,42,"团本首领",16,20,1'))
+        raw = "".join(f"9/1/2026 18:00:{t//1000:02}.{t%1000:03}+8  {event}\r\n"
+                      for t,event in events).encode()
+        report = archive.create(user,"自动跟焦.txt",len(raw))
+        archive.put_part(user,report.pk,0,raw)
+        with patch.object(archive,"launch",side_effect=archive.collect):
+            archive.enqueue(user,report.pk)
+        self.client.force_login(user)
+        path = reverse("combat_replay",args=[report.pk,1])
+        replay = self.client.get(path).context["replay"]
+        self.assertEqual({a["name"] for a in replay["actors"] if a.get("is_boss")},{"团本首领"})
+        self.assertEqual({a["name"] for a in replay["actors"] if a.get("is_boss_add")},{"卫士"})
+
+        with sync_playwright() as pw, pw.chromium.launch(channel="msedge") as browser:
+            page = browser.new_page(viewport={"width":1440,"height":1000})
+            page.context.add_cookies([{"url":self.live_server_url,"name":"sessionid",
+                                       "value":self.client.cookies["sessionid"].value}])
+            page.route("**/*",lambda route: route.continue_()
+                       if route.request.url.startswith(self.live_server_url) else route.abort())
+            page.add_init_script("""{
+                window.cameraAudit = {live:[],exported:[]};
+                const proto = CanvasRenderingContext2D.prototype;
+                const rect = proto.fillRect, arc = proto.arc, move = proto.moveTo;
+                const begin = proto.beginPath, fill = proto.fill;
+                proto.fillRect = function(x,y,w,h) {
+                    if (x === 0 && y === 0 && this.fillStyle === '#16202c' &&
+                        (this.canvas.id === 'arena' || this.canvas.width === 960)) {
+                        this.markers = {w,h,units:{}};
+                        (this.canvas.id === 'arena' ? cameraAudit.live : cameraAudit.exported).push(this.markers);
+                    }
+                    return rect.call(this,x,y,w,h);
+                };
+                proto.beginPath = function() {
+                    this.markerPath = null;
+                    return begin.call(this);
+                };
+                proto.arc = function(x,y,r,...rest) {
+                    this.markerPath ||= {x,y,r};
+                    return arc.call(this,x,y,r,...rest);
+                };
+                proto.moveTo = function(x,y) {
+                    this.markerPath ||= {x,y};
+                    return move.call(this,x,y);
+                };
+                proto.fill = function(...args) {
+                    if (this.markers && this.markerPath) {
+                        const {x,y,r} = this.markerPath;
+                        const kind = {'#ef7b83':['boss',13],'#e8a75d':['add',8]}[this.fillStyle];
+                        if (kind && r === undefined) this.markers.units[kind[0]] = [x,y+kind[1]];
+                        if (r === 10) this.markers.units.player = [x,y];
+                    }
+                    return fill.apply(this,args);
+                };
+            }""")
+
+            def assert_in_view(frames):
+                names = {"player","boss","add"}
+                self.assertGreater(len(frames),10)
+                self.assertTrue(all(set(frame["units"]) == names for frame in frames),frames[:4])
+                for frame in frames:
+                    for x,y in frame["units"].values():
+                        self.assertTrue(frame["w"]*.08-1 <= x <= frame["w"]*.92+1,frame)
+                        self.assertTrue(frame["h"]*.08-1 <= y <= frame["h"]*.92+1,frame)
+                add_positions = [frame["units"]["add"][0] for frame in frames]
+                self.assertGreater(max(add_positions)-min(add_positions),70)
+
+            page.goto(self.live_server_url+path+"?t=500&background=grid")
+            expect(page.locator("#load-state")).to_have_text("")
+            expect(page.locator("#zoom")).to_have_value("battle")
+            expect(page.locator("#clock")).to_have_value("500")
+            page.wait_for_function("Object.keys(cameraAudit.live.at(-1)?.units || {}).length === 3")
+            page.evaluate("cameraAudit.live.length = 0")
+            page.locator("#play").click()
+            page.wait_for_function("Number(document.getElementById('clock').value) >= 3400")
+            page.locator("#play").click()
+            assert_in_view(page.evaluate("cameraAudit.live"))
+
+            clock = page.locator("#clock")
+            clock.fill("1500")
+            broad = page.evaluate("cameraAudit.live.at(-1).units")
+            boss_only = page.locator("#unit-legend-boss-only")
+            boss_only.click()
+            narrow = page.evaluate("cameraAudit.live.at(-1).units")
+            self.assertEqual(set(narrow),{"player","boss"})
+            self.assertGreater(abs(narrow["player"][0]-narrow["boss"][0]),
+                               abs(broad["player"][0]-broad["boss"][0]))
+            boss_only.click()
+            clock.fill("500")
+            canvas = page.locator("#arena")
+            canvas.scroll_into_view_if_needed()
+            page.locator("#zoom-in").click()
+            page.locator("#zoom-in").click()
+            bounds = canvas.bounding_box()
+            x,y = bounds["x"]+bounds["width"]/2,bounds["y"]+bounds["height"]/2
+            page.mouse.move(x,y)
+            page.mouse.down()
+            page.mouse.move(x+130,y+35,steps=5)
+            page.mouse.up()
+            expect(page.locator("#zoom")).to_have_value("custom")
+            original = page.evaluate("cameraAudit.live.at(-1)")
+            self.assertGreater(original["units"]["player"][0],original["w"]/2+80)
+
+            def export(mode):
+                page.locator("#export-video").click()
+                camera = page.locator("#export-camera")
+                expect(camera).to_have_value("auto")
+                camera.select_option(mode)
+                page.locator("#export-range").select_option("custom")
+                page.locator("#export-start").fill("0.5")
+                page.locator("#export-end").fill("4.5")
+                page.locator("#export-speed").select_option("2")
+                page.evaluate("cameraAudit.exported.length = 0")
+                with page.expect_download(timeout=20000):
+                    page.locator("#export-start-btn").click()
+                    expect(page.locator("#export-status")).to_contain_text("已生成",timeout=16000)
+                page.locator("#export-close").click()
+                clock.dispatch_event("input")
+                self.assertEqual(page.evaluate("cameraAudit.live.at(-1)"),original)
+                return page.evaluate("cameraAudit.exported")
+
+            assert_in_view(export("auto"))
+            locked = export("current")
+            self.assertEqual(set(locked[0]["units"]),{"player","boss","add"})
+            self.assertLess(len(locked[-1]["units"]),3)
 
     def test_replay_map_unit_legend_hover_and_trash_lanes(self):
         from playwright.sync_api import expect, sync_playwright
