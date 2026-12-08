@@ -47,6 +47,7 @@
     const clock = $('clock'), actorSelect = $('actor'), floorSelect = $('floor');
     const compareSelect = $('compare');
     const zoomSelect = $('zoom'), customZoomOption = $('zoom-custom');
+    const speedSelect = $('speed'), slowToggle = $('slow-toggle');
     const tabs = Array.from(document.querySelectorAll('.replay-tabs [role=tab]'));
     const replayQuery = new URLSearchParams(location.search);
     function selectTab(active) {
@@ -289,7 +290,7 @@
     }
     function tick(now) {
         if (!playing || !current) return;
-        const delta = Math.max(0, now - previous) * Number($('speed').value);
+        const delta = Math.max(0, now - previous) * Number(speedSelect.value);
         previous = Math.max(previous, now);
         let next = time + delta;
         if (loop && next >= loop.end) next = loop.start + (next-loop.start) % (loop.end-loop.start);
@@ -893,6 +894,9 @@
         }
         const terrain = chooseTerrain(map,points);
         const entry = terrain ? imageFor(terrain) : null;
+        const fullBounds = terrain ? terrain.bounds : [map.x0,map.y0,map.x1,map.y1];
+        const fullScale = Math.min(Math.max(1,w-52)/Math.max(20,fullBounds[3]-fullBounds[1]),
+                                   Math.max(1,h-56)/Math.max(20,fullBounds[2]-fullBounds[0]));
         const base = customZoom?.base || ({battle:'battle',1:'full'}[zoomSelect.value] ?? 'region');
         const battle = base === 'battle';
         const zoom = customZoom?.ratio ?? (battle ? 1 : Number(zoomSelect.value));
@@ -916,10 +920,13 @@
         if (pairFollow) scale = Math.min(scale, Math.max(1,w-96)/Math.max(1,Math.abs(selected.y-partner.y)),
             Math.max(1,h-80)/Math.max(1,Math.abs(selected.x-partner.x)));
         const focus = pairFollow ? {x:(selected.x+partner.x)/2, y:(selected.y+partner.y)/2} : onFloor;
-        const cx = pan?.map === map.id ? pan.x : follow ? focus.x : (x0+x1)/2;
-        const cy = pan?.map === map.id ? pan.y : follow ? focus.y : (y0+y1)/2;
-        if (pan?.map === map.id && pan.scale) scale = pan.scale;
-        camera = {cx,cy,scale,map:map.id,zoom,base};
+        const fit = terrain && customZoom?.fit;
+        if (fit) scale = fullScale;
+        const [left, bottom, right, top] = fit ? fullBounds : bounds;
+        const center = pan?.map === map.id ? pan : !fit && follow ? focus : {x:(left+right)/2,y:(bottom+top)/2};
+        const {x:cx,y:cy} = center;
+        if (center === pan && pan.scale) scale = pan.scale;
+        camera = {cx,cy,scale,map:map.id,zoom,base,fullScale,hasTerrain:!!terrain};
         const px = y => w/2 - (y-cy)*scale, py = x => h/2 - (x-cx)*scale;
         const unit = Math.pow(10,Math.floor(Math.log10(75/scale)));
         const grid = [unit,unit*2,unit*5,unit*10].find(n => n*scale >= 42) || unit*10;
@@ -1084,6 +1091,7 @@
     function updateMoment() {
         const url = new URL(location.href);
         url.search = new URLSearchParams({t:Math.floor(time)});
+        if (speedSelect.value !== '1') url.searchParams.set('speed',speedSelect.value);
         const tab = tabs.find(item => item.getAttribute('aria-selected') === 'true');
         mechanics.share(url.searchParams);
         if (tab !== tabs[0] || url.searchParams.has('mech')) url.searchParams.set('tab', tab.id.slice(4));
@@ -1102,6 +1110,7 @@
         if (customZoom) {
             url.searchParams.set('zoom',customZoom.ratio.toFixed(4));
             url.searchParams.set('zoomBase',customZoom.base);
+            if (customZoom.fit) url.searchParams.set('zoomFit','1');
         } else if (zoomSelect.value !== 'battle') url.searchParams.set('zoom',zoomSelect.value);
         if ($('map-mode').value !== 'terrain') url.searchParams.set('background',$('map-mode').value);
         $('moment').href = url;
@@ -1112,6 +1121,15 @@
         if (active) { artCache.delete(active.url); artCache.delete(active.nativeUrl); draw(); }
     };
     $('play').onclick=toggle;
+    function syncSpeed() {
+        slowToggle?.setAttribute('aria-pressed',String(Number(speedSelect.value) === 0.5));
+    }
+    speedSelect.onchange = () => { syncSpeed(); updateMoment(); };
+    slowToggle?.addEventListener('click', () => {
+        speedSelect.value = Number(speedSelect.value) === 0.5 ? '1' : '0.5';
+        syncSpeed();
+        updateMoment();
+    });
     $('loop-toggle').disabled = !data.duration;
     $('loop-toggle').onclick = () => {
         if (loop) { setLoop(null); draw(); return; }
@@ -1219,13 +1237,16 @@
     };
     function zoomAt(factor, px, py) {
         if (!camera || drag) return;
-        const {cx,cy,scale,map,zoom,base} = camera;
-        const ratio = Math.max(0.5,Math.min(16,zoom*factor));
-        if (ratio === zoom) return;
+        const {cx,cy,scale,map,zoom,base,fullScale,hasTerrain} = camera;
+        const baseScale = scale / zoom;
+        const minRatio = hasTerrain ? Math.max(0.02,Math.min(0.5,fullScale / baseScale)) : 0.5;
+        const ratio = Math.max(minRatio,Math.min(16,zoom*factor));
+        const fit = minRatio < 0.5 && ratio === minRatio;
+        if (ratio === zoom && (!fit || customZoom?.fit && !pan)) return;
         const nextScale = scale * ratio / zoom;
         const delta = 1 / nextScale - 1 / scale;
-        pan = {map,x:cx + (py - canvas.clientHeight/2)*delta,y:cy + (px - canvas.clientWidth/2)*delta,scale:nextScale};
-        setCustomZoom({ratio,base});
+        pan = fit ? null : {map,x:cx + (py - canvas.clientHeight/2)*delta,y:cy + (px - canvas.clientWidth/2)*delta,scale:nextScale};
+        setCustomZoom({ratio,base,fit});
         draw();
     }
     $('zoom-in').onclick = () => zoomAt(1.3,canvas.clientWidth/2,canvas.clientHeight/2);
@@ -1422,6 +1443,9 @@
     document.addEventListener('visibilitychange',() => {if (document.hidden) stop();});
     new ResizeObserver(draw).observe(canvas);
     const params = new URLSearchParams(location.search);
+    const speed = params.get('speed') === '.5' ? '0.5' : params.get('speed');
+    if (['0.25','0.5','1','2','4'].includes(speed)) speedSelect.value = speed;
+    syncSpeed();
     const unit = data.actors.find(a => a.guid === params.get('unit'));
     if (unit) {
         actorSelect.value = unit.id;
@@ -1440,7 +1464,9 @@
     if (maps.has(Number(params.get('map')))) floorSelect.value = params.get('map');
     if (['native','grid'].includes(params.get('background'))) $('map-mode').value = params.get('background');
     const ratio = Number(params.get('zoom')), base = params.get('zoomBase');
-    if (['battle','full','region'].includes(base) && ratio >= 0.5 && ratio <= 16) setCustomZoom({ratio,base});
+    if (['battle','full','region'].includes(base) && ratio >= 0.02 && ratio <= 16) {
+        setCustomZoom({ratio,base,fit:ratio < 0.5 && params.get('zoomFit') === '1'});
+    }
     else if (['1','2','4','8'].includes(params.get('zoom'))) setZoomPreset(params.get('zoom'));
     const shell = canvas.closest('.player-shell');
     function setMapVisible(visible) {

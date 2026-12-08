@@ -3605,6 +3605,125 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
             finally:
                 browser.close()
 
+    def test_replay_fits_floor_and_shares_slow_speed(self):
+        from io import BytesIO
+        from urllib.parse import parse_qs, urlsplit
+
+        from PIL import Image
+        from playwright.sync_api import expect, sync_playwright
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(self.settings(COMBAT_LOG_ROOT=root/"hot", COMBAT_LOG_COLD_ROOT=root/"cold"))
+        user = get_user_model().objects.create_user(username="整层地图与慢放")
+        raw = replay_wave_fixture().replace(
+            '"地城",55,'.encode(), '"地城",3086,'.encode(),
+        ).replace(b"CHALLENGE_MODE_END,55,", b"CHALLENGE_MODE_END,3086,").replace(
+            b",101.0,55.0,2201,", b",860.0,-1440.0,2698,",
+        )
+        report = archive.create(user, "齿轮堡回放.txt", len(raw))
+        archive.put_part(user, report.pk, 0, raw)
+        with patch.object(archive, "launch", side_effect=archive.collect):
+            archive.enqueue(user, report.pk)
+        self.client.force_login(user)
+        path = reverse("combat_replay", args=[report.pk, 1])
+        replay = self.client.get(path).context["replay"]
+        floor, = replay["maps"]
+        self.assertEqual((floor["id"], floor["terrain"]["name"]), (2698, "齿轮堡"))
+        art = floor["terrain"]["url"]
+        tile = BytesIO()
+        Image.new("RGB", (16, 16), "#396177").save(tile, "WEBP")
+
+        with sync_playwright() as pw, pw.chromium.launch(channel="msedge") as browser:
+            for width, scheme in ((1440, "light"), (390, "dark")):
+                with self.subTest(width=width):
+                    page = browser.new_page(viewport={"width": width, "height": 900}, color_scheme=scheme)
+                    try:
+                        errors = []
+                        page.on("pageerror", lambda error: errors.append(str(error)))
+                        page.context.add_cookies([{"url": self.live_server_url, "name": "sessionid",
+                                                   "value": self.client.cookies["sessionid"].value}])
+                        page.route("**/*", lambda route: route.continue_()
+                                   if route.request.url.startswith(self.live_server_url) else route.abort())
+                        page.route(self.live_server_url + art, lambda route: route.fulfill(
+                            content_type="image/webp", body=tile.getvalue(),
+                        ))
+                        page.add_init_script("""{
+                            const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+                            CanvasRenderingContext2D.prototype.drawImage = function(image, ...args) {
+                                if (this.canvas.id === 'arena' && image.src?.endsWith('/2225/')) {
+                                    const {a, d, e, f} = this.getTransform();
+                                    this.canvas.floorRect = [e, f, a, d];
+                                }
+                                return drawImage.call(this, image, ...args);
+                            };
+                        }""")
+                        page.clock.install()
+                        page.goto(self.live_server_url + path + "?t=8000")
+                        canvas = page.locator("#arena")
+                        moment = page.locator("#moment")
+                        expect(page.locator("#zoom")).to_have_value("battle")
+                        expect(page.locator("#map-reading")).to_contain_text("客户端 底图")
+                        for _ in range(24):
+                            page.locator("#zoom-out").click()
+                            if "zoomFit=1" in moment.get_attribute("href"):
+                                break
+
+                        def assert_full_floor():
+                            x, y, w, h = canvas.evaluate("canvas => canvas.floorRect")
+                            self.assertGreater(w, 0)
+                            self.assertGreater(h, 0)
+                            self.assertGreaterEqual(x, 0)
+                            self.assertGreaterEqual(y, 0)
+                            self.assertAlmostEqual(2*x+w, canvas.evaluate("canvas => canvas.width"), delta=1)
+                            self.assertAlmostEqual(2*y+h, canvas.evaluate("canvas => canvas.height"), delta=1)
+
+                        initial_link = parse_qs(urlsplit(moment.get_attribute("href")).query)
+                        self.assertLess(float(initial_link["zoom"][0]), .5)
+                        self.assertEqual(initial_link["zoomFit"], ["1"])
+                        assert_full_floor()
+                        page.locator("#focus-players").click()
+                        canvas.dispatch_event("wheel", {"deltaY": 10000, "clientX": 40, "clientY": 30})
+                        assert_full_floor()
+
+                        quick = page.locator("#slow-toggle")
+                        speed = page.locator("#speed")
+                        quick.click()
+                        expect(speed).to_have_value("0.5")
+                        expect(quick).to_have_attribute("aria-pressed", "true")
+                        quick.click()
+                        expect(speed).to_have_value("1")
+                        expect(quick).to_have_attribute("aria-pressed", "false")
+                        speed.select_option("0.25")
+                        clock = page.locator("#clock")
+                        clock.fill("0")
+                        expect(page.locator("#load-state")).to_have_text("")
+                        start = int(clock.input_value())
+                        page.locator("#play").click()
+                        page.clock.run_for(2000)
+                        elapsed = int(clock.input_value()) - start
+                        self.assertTrue(470 <= elapsed <= 550, elapsed)
+                        page.locator("#play").click()
+
+                        link = moment.get_attribute("href")
+                        zoom_label = page.locator("#zoom-custom").text_content()
+                        self.assertEqual(parse_qs(urlsplit(link).query)["speed"], ["0.25"])
+                        page.goto(link)
+                        expect(speed).to_have_value("0.25")
+                        expect(page.locator("#zoom")).to_have_value("custom")
+                        expect(page.locator("#zoom-custom")).to_have_text(zoom_label)
+                        expect(page.locator("#map-reading")).to_contain_text("客户端 底图")
+                        assert_full_floor()
+                        self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), width+1)
+                        page.goto(self.live_server_url + path + "?speed=.5")
+                        expect(speed).to_have_value("0.5")
+                        expect(quick).to_have_attribute("aria-pressed", "true")
+                        speed.select_option("4")
+                        expect(speed).to_have_value("4")
+                        self.assertEqual(parse_qs(urlsplit(moment.get_attribute("href")).query)["speed"], ["4"])
+                        self.assertFalse(errors)
+                    finally:
+                        page.close()
+
     def test_replay_map_unit_legend_hover_and_trash_lanes(self):
         from playwright.sync_api import expect, sync_playwright
 

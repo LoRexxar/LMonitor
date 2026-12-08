@@ -96,7 +96,8 @@
 #floor-roster button[aria-pressed="true"] { color: var(--action-ink); background: var(--action-tint); border-color: var(--action-fill); }
 
 #pair-reading { border-inline-start: 3px solid var(--plot); padding-inline-start: 10px; }
-#loop-toggle[aria-pressed="true"] { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-border); }
+#slow-toggle { white-space: nowrap; }
+:is(#loop-toggle, #slow-toggle)[aria-pressed="true"] { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-border); }
 #loop-window { margin: 6px 0 0; }
 #event-finder { margin-top: 12px; }
 #event-finder summary { cursor: pointer; font-weight: 620; }
