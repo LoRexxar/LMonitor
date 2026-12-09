@@ -12,9 +12,10 @@ from pathlib import Path
 
 from django.conf import settings
 
-from botend.constants.wow import CLASS_CN, SPEC_CN, canonical_class_spec
+from botend.constants.wow import CLASS_CN, SPEC_CN, SPEC_ICON, canonical_class_spec
 from botend.services.simc_benchmark_result_snapshot import _load, _lock, _write
 from botend.services.wow_skill_report_metadata import wowhead_spell_url
+from botend.templatetags.wow_tags import wow_icon_oss_url
 
 
 CLASS_KEYS = ('', 'Warrior', 'Paladin', 'Hunter', 'Rogue', 'Priest', 'DeathKnight',
@@ -120,6 +121,8 @@ def changes_for(spell_id, entry):
                 ):
                     continue
                 a, b = number(old), number(new)
+                if table == 'spelleffect' and key == 'PvpMultiplier' and (not old and b == 1 or not new and a == 1):
+                    continue
                 if old == new or (key in NUMERIC and a is not None and b is not None
                                   and (a == b or a and b and abs(b - a) < abs(a) * 0.002)):
                     continue
@@ -321,8 +324,30 @@ def _spell_groups(spells, mapped):
             for sid, spell in spells.items() if sid not in removed]
 
 
+def _class_key(class_id):
+    return CLASS_KEYS[class_id] if 0 < class_id < len(CLASS_KEYS) else ''
+
+
 def _class_label(class_id):
-    return CLASS_CN[CLASS_KEYS[class_id]] if 0 < class_id < len(CLASS_KEYS) else '通用'
+    return CLASS_CN.get(_class_key(class_id), '通用')
+
+
+def _icon(url, css_class, size):
+    if not url:
+        return ''
+    return (f'<img class="{css_class}" src="{html.escape(url)}" alt="" width="{size}" height="{size}" '
+            'loading="lazy" onerror="this.remove()">')
+
+
+def _spec_heading(class_id, spec):
+    classes = _class_key(class_id)
+    pills = []
+    for label in spec.split('、') if spec else ('通用',):
+        url = next((url for (key, name), url in SPEC_ICON.items() if key == classes and SPEC_CN.get(name) == label), '')
+        icon = _icon(wow_icon_oss_url(url), 'spec-icon', 18) if url else ''
+        kind = ' spec-general' if not spec else ''
+        pills.append(f'<span class="spec-pill{kind}">{icon}{html.escape(label)}</span>')
+    return f'<h4 class="spec-group-head">{"".join(pills)}</h4>'
 
 
 def _placements(spell, spell_to_specs, spec_to_class, spec_meta):
@@ -426,7 +451,7 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
         ident = f'spell-{spell.id}' if shown[spell.id] == 1 else f'spell-{spell.id}-view-{shown[spell.id]}'
         tone = _change_tone(core)
         tag = f'<span class="pieces">{spell.tier[3]}件</span>' if spell.tier else ''
-        icon = f'<img class="spell-icon" src="{html.escape(spell.icon)}" alt="" loading="lazy" width="28" height="28">' if spell.icon else ''
+        icon = _icon(spell.icon, 'spell-icon', 32)
         related = {change.spell_id for change in facts} - {spell.id}
         search = f'{spell.name} {spell.english} {spell.id} ' + ' '.join(
             f'{spells[sid].name} {sid}' for sid in sorted(related))
@@ -443,35 +468,55 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
         summary = f'<ul class="comparison">{summary}</ul>' if summary else ''
         tip = ''
         if primary and spell.id in descriptions:
+            paragraphs = []
             for side, source, fragments in descriptions[spell.id]:
-                label = _value(side, '旧说明' if side == 'old' else '新说明') + ' ' if side else ''
-                tip += f'<p class="tooltip-text">{label}{_render_description(source, fragments, translated.get(source))}</p>'
+                label = f'<b class="tooltip-label">{"旧版" if side == "old" else "新版"}</b>' if side else ''
+                value = _render_description(source, fragments, translated.get(source))
+                paragraphs.append(f'<p class="tooltip-text" data-side="{side}">{label}<span>{value}</span></p>')
+            tip = f'<div class="tooltip-stack">{"".join(paragraphs)}</div>'
         details = []
         for change in facts:
-            origin = f'副法术 #{change.spell_id} · ' if change.spell_id != spell.id else ''
-            key = html.escape(f'{origin}{change.table}.{change.key}')
-            details.append(f'<li><code>{key}</code> {_value("old", change.old)} → {_value("new", change.new)}</li>')
+            origin = f'<small>副法术 #{change.spell_id}</small>' if change.spell_id != spell.id else ''
+            key = html.escape(f'{change.table}.{change.key}')
+            details.append(f'<tr><th scope="row">{origin}<code>{key}</code></th>'
+                           f'<td>{_value("old", change.old)}</td><td>{_value("new", change.new)}</td></tr>')
+        direction = f'<span class="direction">{TONES[tone]}</span>' if core else ''
         return (
-            f'<article class="spell" id="{ident}" data-tone="{tone}" data-search="{html.escape(search.lower())}">'
-            f'<header class="spell-head">{icon}<div class="spell-title-row">{title}{tag}'
+            f'<article class="spell" id="{ident}" data-spell-id="{spell.id}" data-tone="{tone}" '
+            f'data-search="{html.escape(search.lower())}">'
+            f'<header class="spell-head">{icon}<span class="spell-initial" aria-hidden="true">{html.escape(spell.name[:1])}</span>'
+            f'<div class="spell-title-row">{title}{tag}{direction}'
             f'<span class="spell-id">#{spell.id}</span><a href="{wowhead_spell_url(branch, spell.id)}" '
-            f'target="_blank" rel="noopener noreferrer">Wowhead</a></div>'
-            f'{f"<span class=direction>{TONES[tone]}</span>" if core else ""}</header>{summary}{tip}'
-            f'<details class="tech-details"><summary>DB2 明细</summary><ul>{"".join(details)}</ul></details></article>'
+            f'target="_blank" rel="noopener noreferrer">Wowhead</a></div></header>{summary}{tip}'
+            f'<details class="tech-details"><summary>查看 DB2 原始字段 <span>({len(facts)})</span></summary>'
+            f'<div class="tech-table"><table><thead><tr><th scope="col">字段</th><th scope="col">旧值</th>'
+            f'<th scope="col">新值</th></tr></thead><tbody>{"".join(details)}</tbody></table></div></details></article>'
         )
 
     body = []
     class_links = {}
+    section_counts = {}
+    direction_ids = defaultdict(set)
     for section, classes in sections.items():
-        body.append(f'<section class="diff-section" id="diff-{section}" data-section="{section}"><h2>{SECTIONS[section]}</h2>')
+        section_count = len({spell.id for specs in classes.values() for cards in specs.values() for spell, *_ in cards})
+        section_counts[section] = section_count
+        body.append(f'<section class="diff-section" id="diff-{section}" data-section="{section}">'
+                    f'<header class="diff-section-head"><h2>{SECTIONS[section]}</h2>'
+                    f'<span class="section-count"><b data-section-count>{section_count}</b> 项</span></header>')
         for class_id, specs in sorted(classes.items()):
             anchor = f'diff-{section}-{class_id}'
+            key = _class_key(class_id).lower()
             if class_id:
-                class_links.setdefault(class_id, anchor)
-            body.append(f'<div class="class-group" id="{anchor}"><h3>{_class_label(class_id)}</h3>')
+                class_links.setdefault(class_id, (key, anchor))
+            icon = _icon(wow_icon_oss_url(f'classicon_{key}'), 'class-icon', 24) if key else ''
+            class_count = sum(len(cards) for cards in specs.values())
+            body.append(f'<div class="class-group" id="{anchor}" data-class-key="{key}">'
+                        f'<header class="class-group-head">{icon}<h3>{_class_label(class_id)}</h3>'
+                        f'<span class="class-count"><b data-class-count>{class_count}</b> 项改动</span></header>')
             for spec, cards in sorted(specs.items()):
-                heading = f'<h4>{html.escape(spec)}</h4>' if spec else ''
-                body.append(f'<div class="spec-group">{heading}')
+                body.append(f'<div class="spec-group">{_spec_heading(class_id, spec)}')
+                for spell, core, _, _ in cards:
+                    direction_ids[_change_tone(core)].add(spell.id)
                 body.extend(card(*args) for args in cards)
                 body.append('</div>')
             body.append('</div>')
@@ -483,22 +528,25 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
         body.extend(card(spell, [], facts, False) for spell, facts in minor)
         body.append('</details>')
 
-    stats = ''.join(f'<span><b>{counts[key]}</b> {label}</span>' for key, label in (
-        ('spell_count', '核心改动'), ('class_count', '涉及职业'), *TONES.items(),
-    ))
-    buttons = ''.join(f'<button type="button" data-filter-tone="{key}" aria-pressed="{str(key == "all").lower()}">{label}</button>'
+    direction_ids['all'] = set().union(*direction_ids.values())
+    buttons = ''.join(f'<button type="button" data-filter-tone="{key}" aria-pressed="{str(key == "all").lower()}">'
+                      f'{label} <b data-direction-count>{len(direction_ids[key])}</b></button>'
                       for key, label in (('all', '全部'), *TONES.items()))
-    links = ''.join(f'<a href="#diff-{key}">{value}</a>' for key, value in SECTIONS.items())
-    links += ''.join(f'<a href="#{anchor}">{_class_label(cid)}</a>' for cid, anchor in sorted(class_links.items()))
+    section_links = ''.join(f'<a href="#diff-{key}">{"玩家对玩家" if key == "pvp" else value} '
+                            f'<b data-anchor-count>{section_counts[key]}</b></a>' for key, value in SECTIONS.items())
+    class_nav = ''.join(f'<a href="#{anchor}" data-class-key="{key}">{_class_label(cid)}</a>'
+                        for cid, (key, anchor) in sorted(class_links.items()))
+    if class_nav:
+        class_nav = f'<nav class="class-nav" aria-label="职业跳转" tabindex="0">{class_nav}</nav>'
     versions = html.escape(f'{version_from} → {version_to}')
     document = (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1"><title>职业技能改动</title>'
-        f'<style>{STYLE}</style></head><body><div class="skill-report skill-report--v2">'
-        f'<div class="diff-overview"><span class="diff-versions">{versions}</span>{stats}</div>'
-        f'<div class="controls"><div class="diff-filters">{buttons}'
+        f'<style>{STYLE}</style></head><body class="skill-report-standalone"><div class="skill-report skill-report--v2">'
+        f'<div class="controls"><div class="diff-versions">{versions}</div><div class="diff-controls">'
+        f'<div class="diff-filters" role="group" aria-label="改动方向">{buttons}</div>'
         '<input id="spellFilter" type="search" aria-label="搜索技能" placeholder="搜索技能名称或 ID"></div>'
-        f'<nav class="diff-nav" aria-label="报告分区及职业">{links}</nav></div>'
+        f'<div class="diff-nav"><nav class="section-nav" aria-label="报告分区">{section_links}</nav>{class_nav}</div></div>'
         f'{"".join(body)}<p class="diff-empty" hidden role="status">没有符合条件的变动。</p>'
         '<footer>数值来自对应构建的 Wago DB2，百分比为相对前一构建的变化。</footer></div>'
         f'<script>{FILTER_SCRIPT}</script></body></html>'
@@ -508,74 +556,409 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
 
 
 STYLE = '''
+body.skill-report-standalone {
+  color-scheme: light dark;
+  min-height: 100vh;
+  margin: 0;
+  padding: 24px 16px 40px;
+  background: light-dark(#eef1f4, #171a20);
+}
 .skill-report--v2 {
-  --surface: #fff; --subtle: #f4f6fb; --text: #172036; --muted: #4d5a72; --line: #d8dfec;
-  --accent: #344e9e; --active: #e5edff; --old: #941e35; --old-bg: #fdebf0;
-  --new: #116140; --new-bg: #dff5e9; --stick: 0px;
-  max-width: 80rem; margin-inline: auto; color: var(--text); background: var(--surface);
-  font: 0.91rem/1.55 system-ui, sans-serif; overflow-wrap: anywhere;
+  color-scheme: light;
+  --surface: var(--portal-surface-raised, light-dark(#fff, #242932));
+  --subtle: var(--portal-surface-muted, light-dark(#f4f6fb, #1c2129));
+  --line: var(--portal-border, light-dark(#d8dfec, #49515e));
+  --line-subtle: var(--portal-border-subtle, light-dark(#e6ebf4, #3b4350));
+  --text: var(--portal-text, light-dark(#172036, #eef1f5));
+  --secondary: var(--portal-text-secondary, light-dark(#475569, #c4cbd5));
+  --muted: var(--portal-text-muted, light-dark(#64748b, #a3adbb));
+  --accent: var(--portal-accent-primary, light-dark(#5949a8, #b6aaff));
+  --active: light-dark(#504094, #c3b7ff);
+  --active-text: light-dark(#fff, #221a3b);
+  --shadow: var(--portal-shadow, light-dark(rgba(15, 23, 42, .06), rgba(0, 0, 0, .28)));
+  --old: light-dark(#962b43, #fdb1c0); --old-bg: light-dark(#faeaf0, #442936);
+  --new: light-dark(#1b6548, #9ce5c4); --new-bg: light-dark(#e6f4ed, #193c33);
+  --mechanism: light-dark(#805d27, #e7c587); --mechanism-bg: light-dark(#f7efdf, #433725);
+  --palette-base: light-dark(#fff, #242932);
+  --stick: 0px; --anchor-offset: 11rem; --spell-title-indent: 42px;
+  max-width: 76rem;
+  min-width: 0;
+  margin-inline: auto;
+  background: transparent;
+  color: var(--text);
+  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: .91rem;
+  line-height: 1.62;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
-.portal-theme-dark .skill-report--v2 {
-  --surface: #151b28; --subtle: #1f293b; --text: #ecf0f8; --muted: #b1bed3; --line: #37445a;
-  --accent: #b3c7ff; --active: #263b66; --old: #ffb6c6; --old-bg: #4b2636;
-  --new: #a0efd0; --new-bg: #153e33;
-}
-@media (prefers-color-scheme: dark) {
-  html:not(.portal-theme-light) > body > .skill-report--v2 {
-    --surface: #151b28; --subtle: #1f293b; --text: #ecf0f8; --muted: #b1bed3; --line: #37445a;
-    --accent: #b3c7ff; --active: #263b66; --old: #ffb6c6; --old-bg: #4b2636;
-    --new: #a0efd0; --new-bg: #153e33;
-  }
-}
+.portal-theme-dark .skill-report--v2 { color-scheme: dark; }
+body.skill-report-standalone > .skill-report--v2 { color-scheme: light dark; }
+.wow-skill-diff-embedded-html .skill-report--v2 { background: transparent; padding: 0; }
+.wow-skill-diff-embedded-html .skill-report--v2 .diff-versions { display: none; }
 .skill-report--v2 *, .skill-report--v2 { box-sizing: border-box; }
 .skill-report--v2 [hidden] { display: none !important; }
 .skill-report--v2 a { color: var(--accent); }
 .skill-report--v2 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.skill-report--v2 .diff-overview { display: flex; flex-wrap: wrap; gap: .3rem 1rem; align-items: baseline;
-  padding: .85rem; border: 1px solid var(--line); border-radius: .75rem; background: var(--subtle); }
-.skill-report--v2 .diff-versions { flex: 1 1 15rem; font-weight: 650; }
-.skill-report--v2 .diff-overview b, .skill-report--v2 .delta { font-variant-numeric: tabular-nums; }
-.skill-report--v2 .controls { position: sticky; top: var(--stick); z-index: 3; margin-block: .7rem;
-  padding: .5rem; border: 1px solid var(--line); border-radius: .65rem; background: var(--surface); }
-.skill-report--v2 .diff-filters, .skill-report--v2 .diff-nav { display: flex; flex-wrap: wrap; gap: .35rem; }
-.skill-report--v2 .diff-nav { margin-top: .35rem; }
-.skill-report--v2 .diff-nav a, .skill-report--v2 .diff-filters button { padding: .18rem .54rem; border: 1px solid var(--line);
-  border-radius: 9rem; color: var(--accent); background: var(--subtle); font: inherit; text-decoration: none; }
-.skill-report--v2 .diff-filters button { cursor: pointer; }
-.skill-report--v2 .diff-filters [aria-pressed=true] { background: var(--active); border-color: var(--accent); }
-.skill-report--v2 #spellFilter { flex: 1 1 12rem; min-width: 0; padding: .21rem .55rem; border: 1px solid var(--line);
-  border-radius: .45rem; background: var(--surface); color: var(--text); font: inherit; }
+.skill-report--v2 .class-group, .skill-report--v2 .class-nav a, .skill-report--v2 .minor-section {
+  --cls-accent: var(--class-color, var(--muted));
+  --cls-soft: color-mix(in srgb, var(--cls-accent) 11%, var(--palette-base));
+  --cls-border: color-mix(in srgb, var(--cls-accent) 34%, var(--palette-base));
+  --cls-text: color-mix(in srgb, var(--cls-accent) 57%, light-dark(#1e1a1b, #f6f3f2));
+}
+.skill-report--v2 [data-class-key="warrior"] { --class-color: light-dark(#a67442, #d4a878); }
+.skill-report--v2 [data-class-key="paladin"] { --class-color: light-dark(#c84b83, #f58cba); }
+.skill-report--v2 [data-class-key="hunter"] { --class-color: light-dark(#528725, #abd473); }
+.skill-report--v2 [data-class-key="rogue"] { --class-color: light-dark(#a37b00, #f5e050); }
+.skill-report--v2 [data-class-key="priest"] { --class-color: light-dark(#526580, #d8e2f0); }
+.skill-report--v2 [data-class-key="deathknight"] { --class-color: light-dark(#b81d38, #ef5a6f); }
+.skill-report--v2 [data-class-key="shaman"] { --class-color: light-dark(#0066cc, #4da3ff); }
+.skill-report--v2 [data-class-key="mage"] { --class-color: light-dark(#0284c7, #69ccf0); }
+.skill-report--v2 [data-class-key="warlock"] { --class-color: light-dark(#6d5ce7, #a5a3ff); }
+.skill-report--v2 [data-class-key="monk"] { --class-color: light-dark(#048a5b, #34e89e); }
+.skill-report--v2 [data-class-key="druid"] { --class-color: light-dark(#d95b00, #ff9447); }
+.skill-report--v2 [data-class-key="demonhunter"] { --class-color: light-dark(#8e24aa, #d06ef0); }
+.skill-report--v2 [data-class-key="evoker"] { --class-color: light-dark(#1f7a68, #4dd2b8); }
+.skill-report--v2 .controls {
+  position: sticky;
+  top: var(--stick);
+  z-index: 3;
+  margin: 0;
+  padding: .9rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 4px 16px var(--shadow);
+}
+.skill-report--v2 .diff-versions {
+  padding: 0 0 .6rem;
+  color: var(--secondary);
+  font-size: .88rem;
+  font-weight: 750;
+}
+.skill-report--v2 .diff-controls, .skill-report--v2 .diff-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .55rem .95rem;
+  min-width: 0;
+}
+.skill-report--v2 .diff-nav { margin-top: .65rem; }
+.skill-report--v2 .diff-filters, .skill-report--v2 .section-nav, .skill-report--v2 .class-nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .32rem;
+  min-width: 0;
+}
+.skill-report--v2 .diff-filters button {
+  --dot: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  gap: .34rem;
+  min-height: 34px;
+  padding: .16rem .56rem;
+  border: 1px solid var(--line-subtle);
+  border-radius: 8px;
+  background: var(--subtle);
+  color: var(--secondary);
+  font: inherit;
+  font-size: .84rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.skill-report--v2 .diff-filters [data-filter-tone="buff"] { --dot: var(--new); }
+.skill-report--v2 .diff-filters [data-filter-tone="nerf"] { --dot: var(--old); }
+.skill-report--v2 .diff-filters [data-filter-tone="mechanism"] { --dot: var(--mechanism); }
+.skill-report--v2 .diff-filters button:not([data-filter-tone="all"])::before,
+.skill-report--v2 .class-nav a::before {
+  content: "";
+  flex: 0 0 .5rem;
+  width: .5rem;
+  height: .5rem;
+  border-radius: 50%;
+  background: var(--dot, var(--cls-accent));
+}
+.skill-report--v2 .diff-filters button:hover { border-color: var(--accent); }
+.skill-report--v2 .diff-filters button[aria-pressed="true"] {
+  border-color: var(--active); background: var(--active); color: var(--active-text);
+}
+.skill-report--v2 .diff-filters button[aria-pressed="true"]::before { background: currentColor; }
+.skill-report--v2 #spellFilter {
+  flex: 1 1 12rem;
+  width: 100%;
+  max-width: 21rem;
+  min-width: 0;
+  min-height: 36px;
+  padding: .25rem .68rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
 .skill-report--v2 #spellFilter::placeholder { color: var(--muted); }
-.skill-report--v2 .diff-section, .skill-report--v2 .class-group { scroll-margin-top: calc(var(--stick) + 10rem); }
-.skill-report--v2 .diff-section { margin-block: 1.3rem; }
-.skill-report--v2 h2, .skill-report--v2 h3, .skill-report--v2 h4 { color: var(--text); margin: 0; }
-.skill-report--v2 h2 { font-size: 1.23rem; padding-block: .3rem; border-bottom: 1px solid var(--line); }
-.skill-report--v2 .class-group { margin-top: .55rem; padding: .58rem; border: 1px solid var(--line); border-radius: .6rem; }
-.skill-report--v2 h3 { font-size: 1rem; padding: .15rem .3rem; }
-.skill-report--v2 h4 { font-size: .83rem; color: var(--muted); padding: .25rem .3rem; }
-.skill-report--v2 .spell { padding: .48rem .35rem; border-top: 1px solid var(--line); }
-.skill-report--v2 .spell-head, .skill-report--v2 .spell-title-row { display: flex; align-items: center; gap: .35rem .55rem; }
-.skill-report--v2 .spell-title-row { flex: 1; min-width: 0; flex-wrap: wrap; }
-.skill-report--v2 .spell-icon { display: inline-block; flex: 0 0 28px; width: 28px; height: 28px; border-radius: .28rem; }
-.skill-report--v2 .spell-id, .skill-report--v2 footer, .skill-report--v2 .tech-details, .skill-report--v2 .empty-section { color: var(--muted); }
+.skill-report--v2 #spellFilter:focus-visible { outline-offset: 1px; }
+.skill-report--v2 .section-nav { flex: 0 0 auto; gap: .26rem; }
+.skill-report--v2 .section-nav a, .skill-report--v2 .class-nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: .33rem;
+  min-height: 30px;
+  padding: .12rem .46rem;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  font-size: .79rem;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.skill-report--v2 .section-nav a {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--palette-base));
+}
+.skill-report--v2 .section-nav a:hover { border-color: var(--accent); }
+.skill-report--v2 .section-nav a[aria-disabled="true"] {
+  color: var(--muted); background: transparent; cursor: default;
+}
+.skill-report--v2 .class-nav {
+  flex: 1 1 22rem;
+  padding-inline-start: .85rem;
+  border-inline-start: 1px solid var(--line-subtle);
+}
+.skill-report--v2 .class-nav a {
+  min-height: 28px;
+  border-color: var(--line-subtle);
+  border-radius: 999px;
+  color: var(--cls-text);
+}
+.skill-report--v2 .class-nav a:hover { border-color: var(--cls-accent); background: var(--cls-soft); }
+.skill-report--v2 .diff-section, .skill-report--v2 .class-group { scroll-margin-top: var(--anchor-offset); }
+.skill-report--v2 .diff-section { margin: 1.85rem 0 0; }
+.skill-report--v2 .diff-section-head {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  margin-bottom: .85rem;
+  padding-bottom: .55rem;
+  border-bottom: 2px solid var(--line-subtle);
+}
+.skill-report--v2 .diff-section-head::before {
+  content: "";
+  width: 4px;
+  height: 20px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  background: var(--accent);
+}
+.skill-report--v2 h2, .skill-report--v2 h3, .skill-report--v2 h4 { margin: 0; }
+.skill-report--v2 h2 { font-size: 1.22rem; font-weight: 850; line-height: 1.3; }
+.skill-report--v2 .section-count, .skill-report--v2 .class-count {
+  flex-shrink: 0;
+  padding: .13rem .54rem;
+  border-radius: 999px;
+  color: var(--secondary);
+  background: var(--subtle);
+  font-size: .74rem;
+}
+.skill-report--v2 .class-group {
+  margin-top: 1.25rem;
+  border: 1px solid var(--cls-border);
+  border-left: 4px solid var(--cls-accent);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 2px 10px var(--shadow);
+  overflow: hidden;
+}
+.skill-report--v2 .diff-section-head + .class-group { margin-top: 0; }
+.skill-report--v2 .class-group-head {
+  display: flex;
+  align-items: center;
+  gap: .58rem;
+  padding: .78rem 1.15rem;
+  border-bottom: 1px solid var(--cls-border);
+  background: var(--cls-soft);
+  color: var(--cls-text);
+}
+.skill-report--v2 .class-group-head h3 { font-size: 1.08rem; font-weight: 800; line-height: 1.2; }
+.skill-report--v2 .class-group-head:not(:has(.class-icon))::before {
+  content: "";
+  width: .65rem;
+  height: .65rem;
+  margin-inline: .4rem;
+  border-radius: 50%;
+  background: var(--cls-accent);
+}
+.skill-report--v2 .class-icon, .skill-report--v2 .spec-icon { flex: none; display: block; border-radius: 4px; }
+.skill-report--v2 .class-count {
+  margin-inline-start: auto;
+  color: var(--cls-text);
+  background: color-mix(in srgb, var(--palette-base) 82%, transparent);
+}
+.skill-report--v2 .spec-group { padding-block: .35rem .1rem; }
+.skill-report--v2 .spec-group + .spec-group { border-top: 1px solid var(--line-subtle); }
+.skill-report--v2 .spec-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .45rem;
+  padding: .58rem 1.15rem .25rem;
+  font-size: .8rem;
+  font-weight: 750;
+}
+.skill-report--v2 .spec-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  padding: .15rem .48rem;
+  border: 1px solid var(--cls-border);
+  border-radius: 999px;
+  color: var(--cls-text);
+  background: var(--cls-soft);
+}
+.skill-report--v2 .spec-general { color: var(--secondary); background: var(--subtle); border-color: var(--line-subtle); }
+.skill-report--v2 .spell { padding: .9rem 1.15rem; }
+.skill-report--v2 .spell + .spell { border-top: 1px solid var(--line-subtle); }
+.skill-report--v2 .spell-head {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  align-items: center;
+  gap: .32rem 10px;
+  min-height: 32px;
+}
+.skill-report--v2 .spell-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .54rem; }
+.skill-report--v2 .spell-head > .spell-adjustment-source,
+.skill-report--v2 .spell-head > .spell-affected-skills { grid-column: 2; }
+.skill-report--v2 .spell-title-row strong { font-size: .98rem; font-weight: 780; line-height: 1.4; }
+.skill-report--v2 .spell-icon, .skill-report--v2 .spell-initial {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--cls-soft);
+  color: var(--cls-text);
+  font-weight: 800;
+}
+.skill-report--v2 .spell-head:has(> .spell-icon) > .spell-initial { display: none; }
+.skill-report--v2 .spell-id, .skill-report--v2 .spell-title-row a { font-size: .76rem; }
+.skill-report--v2 .spell-id, .skill-report--v2 footer, .skill-report--v2 .empty-section { color: var(--muted); }
+.skill-report--v2 .spell-title-row a { text-underline-offset: .14rem; }
 .skill-report--v2 .direction, .skill-report--v2 .pieces, .skill-report--v2 .delta {
-  display: inline-block; flex-shrink: 0; padding: .05rem .43rem; border-radius: .4rem; font-size: .76rem; background: var(--subtle); }
-.skill-report--v2 .spell[data-tone=buff] .direction { background: var(--new-bg); color: var(--new); }
-.skill-report--v2 .spell[data-tone=nerf] .direction { background: var(--old-bg); color: var(--old); }
-.skill-report--v2 .diff-old, .skill-report--v2 .diff-new { padding-inline: .16rem; border-radius: .2rem; box-decoration-break: clone; }
+  display: inline-block;
+  padding: .12rem .54rem;
+  border-radius: 999px;
+  font-size: .75rem;
+  font-weight: 750;
+  line-height: 1.45;
+}
+.skill-report--v2 .pieces { color: var(--cls-text); background: var(--cls-soft); }
+.skill-report--v2 .direction { color: var(--mechanism); background: var(--mechanism-bg); }
+.skill-report--v2 .spell[data-tone="buff"] .direction { color: var(--new); background: var(--new-bg); }
+.skill-report--v2 .spell[data-tone="nerf"] .direction { color: var(--old); background: var(--old-bg); }
+.skill-report--v2 .delta { margin-inline-start: .22rem; color: var(--active-text); background: var(--active); white-space: nowrap; }
+.skill-report--v2 .diff-old, .skill-report--v2 .diff-new {
+  padding: .07rem .36rem;
+  border-radius: 5px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
 .skill-report--v2 .diff-old { background: var(--old-bg); color: var(--old); text-decoration: line-through; }
-.skill-report--v2 .diff-new { background: var(--new-bg); color: var(--new); font-weight: 650; }
-.skill-report--v2 .comparison, .skill-report--v2 .tech-details ul { padding: 0; list-style: none; margin: .28rem 0; }
-.skill-report--v2 .comparison li + li { margin-top: .2rem; }
-.skill-report--v2 .tooltip-text { background: var(--subtle); border-radius: .35rem; padding: .38rem .55rem; margin: .35rem 0; }
+.skill-report--v2 .diff-new { background: var(--new-bg); color: var(--new); font-weight: 700; }
+.skill-report--v2 .comparison, .skill-report--v2 .tooltip-stack, .skill-report--v2 .tech-details {
+  margin-inline-start: var(--spell-title-indent);
+}
+.skill-report--v2 .comparison {
+  margin-block: .5rem 0;
+  padding: 0;
+  list-style: none;
+  line-height: 1.68;
+}
+.skill-report--v2 .comparison li + li { margin-top: .25rem; }
+.skill-report--v2 .comparison .diff-old, .skill-report--v2 .comparison .diff-new { display: inline-block; max-width: 100%; }
+.skill-report--v2 .tooltip-stack { display: grid; gap: .34rem; margin-top: .56rem; }
+.skill-report--v2 .tooltip-text {
+  display: flex;
+  align-items: baseline;
+  gap: .65rem;
+  margin: 0;
+  padding: .68rem .9rem;
+  border: 1px solid var(--line-subtle);
+  border-left: 3px solid var(--cls-accent);
+  border-radius: 9px;
+  background: var(--subtle);
+  font-size: .865rem;
+  line-height: 1.74;
+}
+.skill-report--v2 .tooltip-text[data-side="old"] { border-left-color: var(--old); background: var(--old-bg); }
+.skill-report--v2 .tooltip-text[data-side="new"] { border-left-color: var(--new); background: var(--new-bg); }
+.skill-report--v2 .tooltip-label { font-size: .75rem; white-space: nowrap; }
+.skill-report--v2 .tooltip-text > span { min-width: 0; }
+.skill-report--v2 [data-side="old"] .tooltip-label { color: var(--old); }
+.skill-report--v2 [data-side="new"] .tooltip-label { color: var(--new); }
 .skill-report--v2 summary { cursor: pointer; }
-.skill-report--v2 .tech-details { font-size: .8rem; }
-.skill-report--v2 .minor-section { margin-block: .85rem; padding: .6rem; border: 1px solid var(--line); border-radius: .6rem; }
-.skill-report--v2 .minor-section .spell:first-of-type { margin-top: .5rem; }
-.skill-report--v2 footer { font-size: .79rem; padding: .25rem 0; }
-@media (max-width: 480px) {
-  .skill-report--v2 .diff-nav { flex-wrap: nowrap; overflow-x: auto; }
-  .skill-report--v2 .diff-nav a { flex-shrink: 0; }
+.skill-report--v2 .tech-details { margin-top: .55rem; color: var(--secondary); font-size: .78rem; }
+.skill-report--v2 .tech-details summary {
+  width: fit-content;
+  max-width: 100%;
+  padding: .19rem .52rem;
+  border: 1px solid var(--line-subtle);
+  border-radius: 6px;
+  background: var(--subtle);
+  font-weight: 650;
+}
+.skill-report--v2 .tech-details summary:hover { color: var(--accent); border-color: var(--accent); }
+.skill-report--v2 .tech-details summary span { color: var(--muted); }
+.skill-report--v2 .tech-table { margin-top: .5rem; border: 1px solid var(--line-subtle); border-radius: 8px; overflow: hidden; }
+.skill-report--v2 .tech-table table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: left; }
+.skill-report--v2 .tech-table thead { background: var(--subtle); }
+.skill-report--v2 .tech-table th, .skill-report--v2 .tech-table td {
+  padding: .45rem .58rem;
+  vertical-align: top;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.skill-report--v2 .tech-table thead th:first-child { width: 40%; }
+.skill-report--v2 .tech-table tbody tr { border-top: 1px solid var(--line-subtle); }
+.skill-report--v2 .tech-table td + td { border-inline-start: 1px solid var(--line-subtle); }
+.skill-report--v2 .tech-table small { display: block; color: var(--secondary); }
+.skill-report--v2 .tech-table code, .skill-report--v2 .tech-table td {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
+  font-size: .77rem;
+}
+.skill-report--v2 .minor-section { margin-block: 1.4rem .7rem; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.skill-report--v2 .minor-section > summary { padding: .85rem 1.15rem; color: var(--secondary); font-weight: 700; }
+.skill-report--v2 .minor-section .spell:first-of-type { border-top: 1px solid var(--line-subtle); }
+.skill-report--v2 footer { padding: .45rem 0; font-size: .78rem; }
+@media (max-width: 960px) {
+  .skill-report--v2 .class-nav {
+    flex-basis: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: .16rem .12rem .24rem;
+    border-inline-start: 0;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line) transparent;
+  }
+  .skill-report--v2 .class-nav a { flex: none; }
+}
+@media (max-width: 640px) {
+  .skill-report--v2 { --spell-title-indent: 0px; }
+  .skill-report--v2 .controls { padding: .68rem .7rem; }
+  .skill-report--v2 .diff-controls { gap: .48rem; }
+  .skill-report--v2 .diff-nav { margin-top: .5rem; gap: .4rem; }
+  .skill-report--v2 .diff-filters { gap: .24rem; }
+  .skill-report--v2 .diff-filters button { padding-inline: .4rem; font-size: .78rem; }
+  .skill-report--v2 #spellFilter { max-width: none; }
+  .skill-report--v2 .section-nav { flex-shrink: 1; }
+  .skill-report--v2 .class-nav { flex-wrap: wrap; overflow: visible; padding: 0; }
+  .skill-report--v2 .class-group-head, .skill-report--v2 .spell { padding-inline: .78rem; }
+  .skill-report--v2 .spec-group-head { padding-inline: .78rem; }
+  .skill-report--v2 .tooltip-text { padding: .52rem .58rem; gap: .46rem; }
+  .skill-report--v2 .tech-table th, .skill-report--v2 .tech-table td { padding-inline: .38rem; }
 }
 '''
 
@@ -585,34 +968,74 @@ FILTER_SCRIPT = '''
   const root = document.querySelector('.skill-report--v2');
   if (!root) return;
   const header = document.querySelector('.portal-header');
-  if (header) {
-    const syncTop = () => root.style.setProperty('--stick', `${header.offsetHeight}px`);
-    syncTop();
-    new ResizeObserver(syncTop).observe(header);
-  }
+  const controls = root.querySelector('.controls');
+  const syncTop = () => {
+    const top = header?.offsetHeight || 0;
+    root.style.setProperty('--stick', `${top}px`);
+    root.style.setProperty('--anchor-offset', `${top + controls.offsetHeight + 14}px`);
+  };
+  const sizes = new ResizeObserver(syncTop);
+  if (header) sizes.observe(header);
+  sizes.observe(controls);
+  syncTop();
   const input = root.querySelector('#spellFilter');
   const buttons = [...root.querySelectorAll('[data-filter-tone]')];
   const cards = [...root.querySelectorAll('.spell')];
   const minor = root.querySelector('.minor-section');
+  const classNav = root.querySelector('.class-nav');
+  const classLinks = [...root.querySelectorAll('.class-nav a')];
+  const groups = [...root.querySelectorAll('.class-group')];
+  const sections = [...root.querySelectorAll('.diff-section')];
+  const sectionLinks = [...root.querySelectorAll('.section-nav a')];
+  const uniqueSpells = list => new Set(list.map(card => card.dataset.spellId)).size;
   let tone = 'all';
   function apply() {
     const term = input.value.trim().toLowerCase();
-    cards.forEach(card => {
-      const included = tone === 'all' || (card.dataset.tone === tone && !card.closest('.minor-section'));
+    const matches = cards.filter(card => {
       const title = card.querySelector('.spell-title')?.textContent.toLowerCase();
-      card.hidden = !included || !(card.dataset.search.includes(term) || title?.includes(term));
+      return card.dataset.search.includes(term) || title?.includes(term);
     });
-    root.querySelectorAll('.class-group, .spec-group').forEach(group => {
+    const matchedCore = matches.filter(card => !card.closest('.minor-section'));
+    buttons.forEach(button => {
+      const direction = button.dataset.filterTone;
+      const list = direction === 'all' ? matchedCore : matchedCore.filter(card => card.dataset.tone === direction);
+      button.querySelector('[data-direction-count]').textContent = uniqueSpells(list);
+    });
+    const matchedSet = new Set(tone === 'all' ? matches : matchedCore.filter(card => card.dataset.tone === tone));
+    cards.forEach(card => { card.hidden = !matchedSet.has(card); });
+    root.querySelectorAll('.spec-group').forEach(group => {
       group.hidden = !group.querySelector('.spell:not([hidden])');
+    });
+    groups.forEach(group => {
+      const visible = group.querySelectorAll('.spell:not([hidden])').length;
+      group.hidden = !visible;
+      group.querySelector('[data-class-count]').textContent = visible;
     });
     if (minor) {
       minor.hidden = !minor.querySelector('.spell:not([hidden])');
       if (term && !minor.hidden) minor.open = true;
     }
     const active = term || tone !== 'all';
-    root.querySelectorAll('.diff-section').forEach(section => {
-      section.hidden = Boolean(active && !section.querySelector('.spell:not([hidden])'));
+    sections.forEach((section, index) => {
+      const count = uniqueSpells([...section.querySelectorAll('.spell:not([hidden])')]);
+      section.hidden = Boolean(active && !count);
+      section.querySelector('[data-section-count]').textContent = count;
+      const link = sectionLinks[index];
+      link.querySelector('[data-anchor-count]').textContent = count;
+      if (section.hidden) {
+        link.setAttribute('aria-disabled', 'true');
+        link.removeAttribute('href');
+      } else {
+        link.removeAttribute('aria-disabled');
+        link.setAttribute('href', `#${section.id}`);
+      }
     });
+    classLinks.forEach(link => {
+      const group = groups.find(group => !group.hidden && group.dataset.classKey === link.dataset.classKey);
+      link.hidden = !group;
+      if (group) link.setAttribute('href', `#${group.id}`);
+    });
+    if (classNav) classNav.hidden = classLinks.every(link => link.hidden);
     root.querySelector('.diff-empty').hidden = cards.some(card => !card.hidden) || !active;
   }
   input.addEventListener('input', apply);

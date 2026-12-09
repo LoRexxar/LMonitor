@@ -7170,7 +7170,7 @@ class WagoSkillDiffMonitor(BaseScan):
                 rep = (self._build_spell_text_row(build, sid, 'enUS').get(field) or '').strip()
             if not rep:
                 return match[0]
-            rep = re.sub(r'\$([swtmaox]\d+|[duh]\b)', lambda token: f'${sid}{token[1]}', rep, flags=re.I)
+            rep = re.sub(r'\$([swtmaox]\d+|[duhr](?![A-Za-z0-9_]))', lambda token: f'${sid}{token[1]}', rep, flags=re.I)
             return self._expand_build_spell_refs(build, rep, locale, (*visited, sid))
 
         return re.sub(r'\$@(spelldesc|spellaura|spellname)(\d+)', substitute, text)
@@ -7218,6 +7218,14 @@ class WagoSkillDiffMonitor(BaseScan):
             if duration is not None and duration >= 0:
                 return f'{clean(duration / 1000)}' + ('秒' if chinese else ' sec')
             return None
+        if code == 'r':
+            index = number(self._fetch_spellmisc_by_spellid(build, spell_id).get('RangeIndex'))
+            if not index or index < 0 or not index.is_integer():
+                return None
+            row = self._fetch_db2_row_by_id('SpellRange', build, int(index))
+            first, second = (number(row.get(field)) for field in ('RangeMax_0', 'RangeMax_1'))
+            distance = first or (second if second is not None else first)
+            return clean(distance) if distance is not None else None
         row = self._get_spelleffect_row_by_index(build, spell_id, n - 1)
         if not row:
             return None
@@ -7373,7 +7381,9 @@ class WagoSkillDiffMonitor(BaseScan):
                     result += match[6]
                 return result
 
-            s = re.sub(r'\$(\d+)?(?:([swtmaox])(\d+)|([duh])(?![A-Za-z0-9_]))(%)?(点)?', replace_readable, s, flags=re.I)
+            s = re.sub(r'\$(\d+)?(?:([swtmaox])(\d+)|([duhr])(?![A-Za-z0-9_]))(%)?(点)?', replace_readable, s, flags=re.I)
+            s = re.sub(r'\$@auracaster(?![A-Za-z0-9_])', '施法者' if chinese else 'caster', s, flags=re.I)
+            s = re.sub(r'(?<!\$)\?c(?=\d+\[)', '$?c', s, flags=re.I)
         else:
             s = re.sub(r'\$(\d+)?([swtmda])(\d+)', repl, s, flags=re.I)
 
@@ -7413,6 +7423,10 @@ class WagoSkillDiffMonitor(BaseScan):
         s = re.sub(r'\$l:([^;\]\s]+);?', repl_l, s)
         s = self._replace_numeric_expressions(s)
         s, removed = self._strip_conditionals_with_removed(s)
+        if readable:
+            residue = re.compile(r'\$\?c\d+\[', re.I)
+            s = residue.sub('', s)
+            removed = [residue.sub('', text) for text in removed]
         s = self._cleanup_unresolved_tooltip_tokens(s)
         removed = [self._cleanup_unresolved_tooltip_tokens(x) for x in (removed or []) if str(x or '').strip()]
         s = re.sub(r'\s+', ' ', s).strip()

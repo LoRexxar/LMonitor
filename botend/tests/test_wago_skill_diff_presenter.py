@@ -112,6 +112,43 @@ class WagoSkillDiffPresentationTests(SimpleTestCase):
         self.assertNotIn('副法术 #1325806', soup.select_one('#spell-1322276').text)
         self.assertEqual(len({item['id'] for item in soup.select('.spell')}), len(soup.select('.spell')))
 
+    def test_pvp_default_is_omitted_but_an_actual_multiplier_remains(self):
+        changes, sources = report_sample()
+        for sid, action, pair in ((1322277, 'added', ('', '1.0')), (1322264, 'removed', ('1.0', '')),
+                                  (27243, 'added', ('', '0.8'))):
+            row = diff('spelleffect', PvpMultiplier=pair)['spelleffect'][0]
+            row['action'] = action
+            changes[sid]['diffs']['spelleffect'].append(row)
+        document, stats = render_sample(changes, sources)
+        soup = BeautifulSoup(document, 'html.parser')
+        pvp = soup.select_one('[data-section=pvp]')
+        self.assertEqual(stats['pvp_count'], 3)
+        self.assertIsNone(pvp.select_one('[id^=spell-1322277]'))
+        self.assertIsNone(pvp.select_one('[id^=spell-1322264]'))
+        self.assertIn('80%', pvp.select_one('[id^=spell-27243]').get_text())
+
+    def test_readable_range_caster_and_incomplete_conditionals(self):
+        monitor = WagoSkillDiffMonitor(None, None)
+        with patch.object(monitor, '_fetch_spellmisc_by_spellid', side_effect=lambda build, sid: {
+                'RangeIndex': {114089: 5, 114051: 4}[sid],
+        }), patch.object(monitor, '_fetch_db2_row_by_id', side_effect=lambda table, build, index: {
+            5: {'RangeMax_0': '0', 'RangeMax_1': '20'}, 4: {'RangeMax_0': '35'},
+        }[index]) as lookup:
+            chinese, _ = monitor._render_spell_text_plain(
+                NEW, 114051, '$@auracaster使$r码内的目标承受伤害，范围为$114089r码。?c3[额外伤害。',
+                readable=True, chinese=True,
+            )
+            english, _ = monitor._render_spell_text_plain(
+                NEW, 114051, 'The $@auracaster affects targets within $r yards. $?c3[Bonus damage.', readable=True,
+            )
+            complete, _ = monitor._render_spell_text_plain(
+                NEW, 114051, '基础效果。?c3[额外伤害。][替代伤害。]', readable=True, chinese=True,
+            )
+        lookup.assert_any_call('SpellRange', NEW, 5)
+        self.assertEqual(chinese, '施法者使35码内的目标承受伤害，范围为20码。额外伤害。')
+        self.assertEqual(english, 'The caster affects targets within 35 yards. Bonus damage.')
+        self.assertEqual(complete, '基础效果。额外伤害。')
+
     def test_tooltip_localization_and_nested_formula_context(self):
         monitor = WagoSkillDiffMonitor(None, None)
 
@@ -168,26 +205,42 @@ class WagoSkillDiffPresentationTests(SimpleTestCase):
 
         document, _ = render_sample()
         embedded = _extract_portal_report_embedded_html(document)
+        portal_css = (Path(__file__).resolve().parents[2] / 'static' / 'portal' / 'css' / 'portal.css').read_text(encoding='utf-8')
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel='msedge')
             page = browser.new_page()
             errors = []
             page.on('pageerror', lambda error: errors.append(error))
-            for width in (1280, 320):
+            page.route('https://**/*', lambda route: route.abort())
+            for width in (1360, 390, 320):
                 for theme in ('light', 'dark'):
                     with self.subTest(theme=theme, width=width):
                         page.set_viewport_size({'width': width, 'height': 800})
                         page.emulate_media(color_scheme=theme)
-                        contents = document if width == 1280 else (
-                            f'<!doctype html><html class="portal-theme-{theme}"><head><meta charset="utf-8"></head>'
-                            f'<body><main class="wow-skill-diff-embedded-html"><h1>报告</h1>{embedded}</main></body></html>'
+                        contents = (
+                            f'<!doctype html><html class="portal-theme-{theme}"><head><meta charset="utf-8">'
+                            f'<style>{portal_css}</style></head><body class="portal-bg">'
+                            f'<main class="wow-skill-diff-embedded-html"><h1>报告</h1>{embedded}</main></body></html>'
                         )
                         page.set_content(contents)
                         self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
-                        self.assertLessEqual(page.locator('h1').count(), 1)
+                        self.assertEqual(page.locator('h1').count(), 1)
                         self.assertEqual(page.locator('.minor-section').get_attribute('open'), None)
                         shade = page.locator('.skill-report--v2').evaluate('(node) => getComputedStyle(node).backgroundColor')
-                        self.assertEqual(shade, 'rgb(255, 255, 255)' if theme == 'light' else 'rgb(21, 27, 40)')
+                        self.assertEqual(shade, 'rgba(0, 0, 0, 0)')
+                        self.assertFalse(page.locator('.diff-versions').is_visible())
+                        warrior = page.locator('.class-group[data-class-key=warrior]')
+                        shaman = page.locator('.class-group[data-class-key=shaman]')
+                        self.assertEqual(warrior.evaluate('(node) => getComputedStyle(node).borderLeftWidth'), '4px')
+                        self.assertEqual(shaman.evaluate('(node) => getComputedStyle(node).marginTop'), '20px')
+                        warrior_color = warrior.evaluate('(node) => getComputedStyle(node).borderLeftColor')
+                        self.assertEqual(warrior_color, 'rgb(166, 116, 66)' if theme == 'light' else 'rgb(212, 168, 120)')
+                        self.assertNotEqual(shaman.evaluate('(node) => getComputedStyle(node).borderLeftColor'), warrior_color)
+                        self.assertTrue(warrior.get_by_role('heading', name='武器').is_visible())
+                        jump = page.get_by_role('navigation', name='职业跳转').get_by_role('link', name='萨满祭司')
+                        jump.click()
+                        self.assertEqual(page.evaluate('location.hash'), '#diff-tier-set-7')
+                        self.assertGreater(shaman.bounding_box()['y'], page.locator('.controls').bounding_box()['height'])
                         page.get_by_role('button', name='削弱').click()
                         self.assertTrue(page.locator('#spell-1322276').is_visible())
                         self.assertFalse(page.locator('#spell-1322277').is_visible())
@@ -198,9 +251,16 @@ class WagoSkillDiffPresentationTests(SimpleTestCase):
                         page.get_by_role('searchbox', name='搜索技能').fill('1325806')
                         self.assertTrue(page.locator('#spell-1322276').is_visible())
                         self.assertFalse(page.locator('#spell-1322277').is_visible())
+                        self.assertEqual(page.locator('[data-filter-tone=all] b').text_content(), '1')
+                        self.assertEqual(page.locator('.section-nav a').first.locator('b').text_content(), '1')
+                        self.assertEqual(page.get_by_role('navigation', name='职业跳转').get_by_role('link').count(), 1)
                         details = page.locator('#spell-1322276 .tech-details')
                         details.locator('summary').click()
-                        self.assertTrue(details.get_by_text('副法术 #1325806', exact=False).is_visible())
+                        self.assertTrue(details.get_by_role('columnheader', name='旧值').is_visible())
+                        self.assertTrue(details.get_by_text('副法术 #1325806', exact=True).is_visible())
+                        self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
+            page.set_content(document)
+            self.assertTrue(page.locator('.diff-versions').is_visible())
             browser.close()
         self.assertEqual(errors, [])
 
