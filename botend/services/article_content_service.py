@@ -326,8 +326,6 @@ _UNIT = re.compile(
 _INTERVAL = re.compile(r"(?:\b(?:every|per)\s+|(?:每(?:隔)?|间隔)\s*)$", re.I)
 _DURATION = re.compile(
     r"(?:\b(?:for|lasts?|lasting|duration of|over|within)\s+"
-    r"|\b(?:duration|cooldown)\s+(?:is\s+)?(?:reduced|increased|extended|shortened|decreased)\s+by\s+"
-    r"|(?:持续时间|冷却时间)\s*(?:缩短|减少|降低|延长|增加|提高)(?:了)?\s*"
     r"|(?:持续(?:时间[为是])?|维持|长达|为期|历时)\s*"
     r"|(?:昏迷|眩晕|击晕|沉默|定身|缠绕|恐惧|惊恐|魅惑|迷惑|困惑|瘫痪|冰冻|冻结|减速|"
     r"禁锢|囚禁|睡眠|沉睡|致盲|缴械|封印|放逐|压制|打断|免疫|无敌|隐身|潜行|变形|迷失方向)"
@@ -356,14 +354,14 @@ def _translatable_html_text_nodes(soup):
 
 
 def _number_facts(text):
-    text = unicodedata.normalize("NFKC", INLINE_MARK.sub(lambda match: " " if match[1] == "ATOM" else "", text))
+    text = unicodedata.normalize("NFKC", INLINE_MARK.sub(" ", text))
     facts = Counter()
     for number in _NUMBER.finditer(text):
         left, right = text[:number.start()], text[number.end():]
         unit_match = _UNIT.match(right)
         unit = unit_match.lastgroup if unit_match else ""
         after_unit = right[unit_match.end():] if unit_match else right
-        if left.endswith("百分之"):
+        if left.rstrip().endswith("百分之"):
             unit = "percent"
         role = ""
         if unit in {"ms", "seconds", "minutes", "hours", "days"}:
@@ -395,13 +393,13 @@ def has_matching_numbers(source, translated):
 
 
 def _damage_percentages(text):
-    text = unicodedata.normalize("NFKC", INLINE_MARK.sub(lambda match: " " if match[1] == "ATOM" else "", text))
+    text = unicodedata.normalize("NFKC", INLINE_MARK.sub(" ", text))
     roles = list(_DAMAGE_ROLE.finditer(text))
     facts = Counter()
     for index, role in enumerate(roles):
         end = roles[index + 1].start() if index + 1 < len(roles) else len(text)
         match = _NUMBER.search(text, role.end(), end)
-        if match and (text[match.end():end].lstrip().startswith("%") or text[role.end():match.start()].endswith("百分之")):
+        if match and (text[match.end():end].lstrip().startswith("%") or text[role.end():match.start()].rstrip().endswith("百分之")):
             facts[role.lastgroup, _normalized_number(match[0])] += 1
     return facts
 

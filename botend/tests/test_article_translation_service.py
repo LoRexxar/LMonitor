@@ -14,6 +14,7 @@ from botend.services.article_content_service import (
     dumps_blocks,
     extract_structured_article,
     has_matching_numbers,
+    html_block_translation_segments,
     loads_blocks,
     normalize_blizzard_tracker_html_fragment,
     normalize_wowhead_html_fragment,
@@ -1015,12 +1016,68 @@ class ArticleContentServiceTests(SimpleTestCase):
         self.assertTrue(has_matching_numbers('4.0 sec', '4秒'))
         self.assertTrue(has_matching_numbers('duration is reduced by 4.0 sec', '持续时间缩短4秒'))
         self.assertTrue(has_matching_numbers('cooldown reduced by 30.0 sec', '冷却时间减少30秒'))
+        self.assertTrue(has_matching_numbers("Avenging Wrath's cooldown is reduced by 15 sec", '复仇之怒的冷却缩短15秒'))
         self.assertTrue(has_matching_numbers('damage taken 15.0% and damage dealt 5.0%', '承受的伤害15%，造成的伤害5%。'))
         self.assertFalse(has_matching_numbers('damage taken 15.0% and damage dealt 5.0%', '承受的伤害5%，造成的伤害15%。'))
         self.assertFalse(has_matching_numbers('damage taken reduced by 15.0%', '造成的伤害降低15%。'))
-        for translated in ('持续时间缩短5秒', '持续时间缩短4分钟', '每4秒触发一次'):
+        for translated in ('持续时间缩短5秒', '持续时间缩短4分钟', '每4秒触发一次', '持续4秒。'):
             self.assertFalse(has_matching_numbers('duration is reduced by 4.0 sec', translated))
         self.assertFalse(has_matching_numbers('deals 839.552% damage for 1.5 sec', '造成839.553%伤害，持续1.6秒。'))
+
+    def test_datamining_diff_boundaries_preserve_individual_number_facts(self):
+        samples = [
+            (
+                f'{percent}% of {school} Splinter damage is also dealt to '
+                '<del>nearby enemies. Damage reduced beyond 5 targets.</del><ins>5 nearby enemies.</ins>',
+                f'{school_cn}碎片伤害的{percent}%也会作用于'
+                '⟦TAG_1⟧附近的敌人。超过5个目标时伤害降低。⟦/TAG_1⟧⟦TAG_2⟧附近的5个敌人。⟦/TAG_2⟧',
+            )
+            for school, school_cn, percent in (('Arcane', '奥术', 40), ('Frost', '冰霜', 60))
+        ]
+        samples += [
+            (
+                f"{spell}'s cooldown is reduced by {cooldown} sec, but its duration is reduced by "
+                f'<del>{old} sec.</del><ins>{new} sec.</ins>',
+                f'{spell_cn}的冷却缩短{cooldown}秒，但持续时间缩短'
+                f'⟦TAG_1⟧{float(old):g}秒。⟦/TAG_1⟧⟦TAG_2⟧{float(new):g}秒。⟦/TAG_2⟧',
+            )
+            for spell, spell_cn, cooldown, old, new in (
+                ('Avenging Wrath', '复仇之怒', 15, '4.0', '2.5'),
+                ('Avenging Wrath', '复仇之怒', 30, '8.0', '5.0'),
+                ('Avenging Crusader', '复仇十字军', 15, '5.0', '3.0'),
+            )
+        ]
+        samples.extend([
+            (
+                'Spenders have <del>a 0.5% chance</del><ins>chance per stack consumed</ins> to unleash Doom Winds '
+                '<del>per Maelstrom Weapon spent</del><ins>for 4.0 sec</ins> while Ascendance is not active.',
+                '升腾未激活时，消耗层数⟦TAG_1⟧有0.5%几率⟦/TAG_1⟧⟦TAG_2⟧按消耗层数获得几率⟦/TAG_2⟧触发毁灭之风，'
+                '⟦TAG_3⟧每消耗一层漩涡武器⟦/TAG_3⟧⟦TAG_4⟧持续4秒⟦/TAG_4⟧。',
+            ),
+            (
+                '<strong>Cull the Weak</strong> reduces the cooldown of Dark Harvest by 1.5 sec.',
+                '⟦TAG_1⟧淘汰弱者⟦/TAG_1⟧使暗影收割的冷却时间缩短1.5秒。',
+            ),
+        ])
+        for source, translated in samples:
+            with self.subTest(source=source):
+                _, (segment,) = html_block_translation_segments(f'<p>{source}</p>')
+                self.assertTrue(has_matching_numbers(segment.source, translated))
+                self.assertTrue(segment.accepts(translated))
+
+        source, translated = samples[2]
+        _, (segment,) = html_block_translation_segments(f'<p>{source}</p>')
+        swapped = (translated.replace('⟦TAG_1⟧4秒', '⟦TAG_1⟧2.5秒')
+                   .replace('⟦TAG_2⟧2.5秒', '⟦TAG_2⟧4秒'))
+        self.assertTrue(has_matching_numbers(segment.source, swapped))
+        self.assertFalse(segment.accepts(swapped))
+
+    def test_chinese_percent_prefix_survives_inline_tag_boundaries(self):
+        _, (segment,) = html_block_translation_segments('<p>Damage taken <b>15</b>% and damage dealt <b>5</b>%.</p>')
+        translated = '承受的伤害百分之⟦TAG_1⟧15⟦/TAG_1⟧，造成的伤害百分之⟦TAG_2⟧5⟦/TAG_2⟧。'
+        swapped = '承受的伤害百分之⟦TAG_1⟧5⟦/TAG_1⟧，造成的伤害百分之⟦TAG_2⟧15⟦/TAG_2⟧。'
+        self.assertTrue(segment.accepts(translated))
+        self.assertFalse(has_matching_numbers(segment.source, swapped))
     def setUp(self):
         self.glossary_loaders = [
             patch.object(WowNewsGlossary, method, return_value=WowNewsGlossary.empty())
