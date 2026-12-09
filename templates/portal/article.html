@@ -14,10 +14,31 @@
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
     <style>
-        .article-content { line-height: 1.8; overflow-x: auto; }
+        .portal-header .portal-login-icon svg { width: 1rem; height: 1rem; }
+        .article-layout { box-sizing: border-box; width: 100%; max-width: 1200px; margin-inline: auto; padding: 1.5rem 1rem; }
+        #article-container { padding: clamp(1rem, 2.4vw, 1.5rem); }
+        .article-header h1 {
+            margin: 0; color: var(--portal-text, #0f172a); font-size: clamp(1.35rem, 2.6vw, 1.75rem);
+            font-weight: 750; line-height: 1.35; overflow-wrap: anywhere;
+        }
+        .article-header h2 { margin: 0.35rem 0 0; color: var(--portal-accent-primary, #4338ca); font-size: 1.05rem; }
+        .article-header-meta {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.75rem;
+            margin-top: 0.8rem; color: var(--portal-text-muted, #64748b); font-size: 0.85rem;
+        }
+        .article-header-meta a { color: var(--portal-accent-primary, #4f46e5); text-decoration: underline; }
+        .article-source {
+            padding: 0.15rem 0.42rem; border-radius: 0.35rem; background: var(--portal-surface-muted, #f8fafc);
+        }
+        .article-divider { margin: 1.1rem 0 1.25rem; border: 0; border-top: 1px solid var(--portal-border-subtle, #e2e8f0); }
+        .article-content { font-size: 0.95rem; line-height: 1.8; color: var(--portal-text, #0f172a); overflow-x: auto; }
         .article-content p { margin-bottom: 1rem; }
-        .article-content h2 { margin: 1.6rem 0 0.75rem; font-size: 1.15rem; font-weight: 700; color: #0f172a; }
-        .article-content h5 { margin: 1rem 0 0.45rem; font-size: 0.95rem; font-weight: 700; }
+        .article-content :is(h2, h3, h4, h5, h6) { color: var(--portal-text, #0f172a); font-weight: 700; line-height: 1.4; }
+        .article-content h2 { margin: 1.85rem 0 0.75rem; font-size: 1.35rem; }
+        .article-content h3 { margin: 1.5rem 0 0.6rem; font-size: 1.16rem; }
+        .article-content h4 { margin: 1.25rem 0 0.5rem; font-size: 1.05rem; }
+        .article-content h5 { margin: 1rem 0 0.45rem; font-size: 0.95rem; }
+        .article-content h6 { margin: 0.9rem 0 0.4rem; font-size: 0.875rem; }
         .article-content h2.wh-class-heading {
             color-scheme: light;
             margin: 2rem 0 0.55rem;
@@ -49,7 +70,11 @@
             line-height: 1.5rem;
         }
         .article-content[data-source="wowhead"] h2 + .article-subheading { margin-top: 0.75rem; }
-        .article-content blockquote { margin: 1rem 0; padding: 0.75rem 1rem; border-left: 3px solid #818cf8; background: #f8fafc; color: #334155; }
+        .article-content blockquote {
+            margin: 1rem 0; padding: 0.75rem 1rem; border-inline-start: 3px solid var(--portal-accent-primary, #818cf8);
+            background: var(--portal-surface-muted, #f8fafc); color: var(--portal-text-secondary, #334155);
+        }
+        .article-content blockquote > :last-child { margin-bottom: 0; }
         .article-content ul, .article-content ol { margin: 0 0 1rem 1.25rem; padding-left: 0.5rem; }
         .article-content ul { list-style: disc; }
         .article-content ol { list-style: decimal; }
@@ -68,7 +93,7 @@
         .article-content .d-image-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.75rem; margin: 1.25rem 0; }
         .article-content .d-image-grid img { width: 100%; margin: 0; }
         .article-content .article-image-link { display: block; color: inherit; text-decoration: none; }
-        .article-content a { color: #4f46e5; text-decoration: underline; }
+        .article-content a { color: var(--portal-accent-primary, #4f46e5); text-decoration: underline; }
         .article-content del, .article-content ins { border-radius: 4px; padding: 0.04rem 0.24rem; box-decoration-break: clone; }
         .article-content del { color: #b91c1c; text-decoration: line-through; text-decoration-thickness: 2px; background: #fef2f2; }
         .article-content ins { color: #047857; text-decoration: none; background: #ecfdf5; }
@@ -79,15 +104,22 @@
         .portal-theme-dark .article-content del { color: #fecaca; background: #450a0a; }
         .portal-theme-dark .article-content ins { color: #a7f3d0; background: #022c22; }
         .portal-theme-dark .article-content del + ins::before { color: #94a3b8; }
-        .article-content a:hover { color: #4338ca; }
-        .article-content code { background: #f1f5f9; padding: 0.15rem 0.4rem; border-radius: 0.25rem; font-family: 'Courier New', monospace; font-size: 0.9em; }
+        .article-content a:hover { text-decoration-thickness: 2px; }
+        .article-content code { background: var(--portal-surface-muted, #f1f5f9); color: var(--portal-text, #0f172a); padding: 0.15rem 0.4rem; border-radius: 0.25rem; font-family: 'Courier New', monospace; font-size: 0.9em; overflow-wrap: anywhere; }
         .article-content pre { background: #1e293b; color: #e2e8f0; padding: 1rem; border-radius: 0.5rem; overflow-x: auto; margin: 1rem 0; }
-        .article-content pre code { background: transparent; padding: 0; color: inherit; }
-        .article-content table { width: auto; min-width: 100%; border-collapse: collapse; margin: 1rem 0; max-width: none; }
-        .article-content thead { background: #f8fafc; }
-        .article-content th, .article-content td { border: 1px solid #e2e8f0; padding: 0.6rem 0.8rem; text-align: left; }
-        .article-content th { font-weight: 600; color: #0f172a; }
-        .article-content td { color: #334155; }
+        .article-content pre code { background: transparent; padding: 0; color: inherit; overflow-wrap: normal; }
+        .article-content table {
+            width: auto; min-width: 100%; border-collapse: collapse; margin: 1rem 0; max-width: none;
+            background: var(--portal-surface-raised, #fff);
+        }
+        .article-content .wh-center table { margin-inline: auto; text-align: left; }
+        .article-content :is(thead, th) { background: var(--portal-surface-muted, #f8fafc); }
+        .article-content :is(th, td) {
+            border: 1px solid var(--portal-border-subtle, #e2e8f0);
+            padding: 0.65rem 0.8rem; text-align: left; vertical-align: top; overflow-wrap: anywhere;
+        }
+        .article-content th { font-weight: 700; color: var(--portal-text, #0f172a); }
+        .article-content td { color: var(--portal-text-secondary, #334155); }
         .article-content table.wh-class-tools, .article-content table.wh-inline-entity-table {
             width: auto;
             min-width: 0;
@@ -104,19 +136,52 @@
             overflow-wrap: anywhere;
         }
         .article-content .wh-class-tools :is(thead, th) { background: var(--portal-surface-muted, #f8fafc); }
+        .article-content .wh-inline-tooltip-card {
+            display: block; box-sizing: border-box; max-width: 100%; margin-block: 0.5rem;
+            padding: 0.7rem 0.85rem; border: 1px solid var(--portal-border-subtle, #e2e8f0);
+            border-radius: 0.55rem; background: var(--portal-surface-muted, #f8fafc); text-align: left;
+        }
+        .article-content td .wh-inline-tooltip-card { margin-block: 0 0.35rem; }
+        .article-content td .wh-inline-tooltip-card:last-child { margin-bottom: 0; }
+        .article-content .wh-inline-tooltip-head { display: flex; align-items: center; gap: 0.4rem; font-weight: 700; }
+        .article-content .wh-inline-tooltip-head > img.wh-inline-icon {
+            flex: none; width: 1.125rem; height: 1.125rem; margin: 0;
+        }
+        .article-content .wh-inline-tooltip-head > img:not([src]),
+        .article-content .wh-inline-tooltip-head > img[hidden],
+        .article-content .wh-inline-tooltip-head:has(.guide-ref img[src]:not([hidden])) > img { display: none; }
+        .article-content .wh-inline-tooltip-body {
+            display: block; margin-top: 0.3rem; color: var(--portal-text, #0f172a); line-height: 1.65;
+        }
+        .article-content .wh-money { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; font-weight: 650; }
+        .article-content .wh-gold { color: #805300; }
+        .article-content .wh-silver { color: #485770; }
+        .article-content .wh-copper { color: #984925; }
+        .portal-theme-dark .article-content .wh-gold { color: #ffd574; }
+        .portal-theme-dark .article-content .wh-silver { color: #c5d1e2; }
+        .portal-theme-dark .article-content .wh-copper { color: #ffb193; }
+        .article-content .wh-external-embed {
+            margin-block: 1rem; padding: 0.65rem 0.85rem; border: 1px solid var(--portal-border-subtle, #e2e8f0);
+            border-radius: 0.55rem; background: var(--portal-surface-muted, #f8fafc);
+        }
+        @media (max-width: 600px) {
+            .article-content :is(th, td) { padding: 0.45rem 0.5rem; }
+            .article-content table:has(.wh-inline-tooltip-card) th:first-child { min-width: 4.25rem; }
+            .article-content .wh-inline-tooltip-card { padding: 0.5rem 0.6rem; }
+        }
         .article-content br + br { display: block; content: ""; margin-top: 0.5rem; }
         .translation-pair { margin-bottom: 1.5rem; }
-        .translated-text { color: #0f172a; font-size: 0.95rem; }
-        .original-text { margin-top: 0.35rem; color: #64748b; font-size: 0.8125rem; }
+        .translated-text { color: var(--portal-text, #0f172a); font-size: 0.95rem; }
+        .original-text { margin-top: 0.35rem; color: var(--portal-text-muted, #64748b); font-size: 0.8125rem; }
     </style>
 </head>
 <body class="portal-bg font-sans">
     {% include 'portal/_header.html' %}
-    <div class="max-w-[1200px] mx-auto px-4 py-6">
-        <div id="article-container" class="portal-card shadow-sm border border-slate-200/70 p-6">
+    <main class="article-layout">
+        <div id="article-container" class="portal-card">
             <div class="text-center text-slate-500">加载中...</div>
         </div>
-    </div>
+    </main>
 
     <script>
         const ARTICLE_ID = {{ article_id|default:"null" }};
@@ -227,7 +292,10 @@
         function markArticleSubheadings(root, sourceKey) {
             if (sourceKey !== 'wowhead') return;
             root.querySelectorAll('.article-content strong, .article-content b').forEach(label => {
-                const list = label.nextElementSibling;
+                const parent = label.parentElement;
+                const labelBlock = parent.tagName === 'P' && parent.textContent.trim() === label.textContent.trim()
+                    ? parent : label;
+                const list = labelBlock.nextElementSibling;
                 if (!list || !['UL', 'OL'].includes(list.tagName) || label.closest('li')) return;
                 label.classList.add('article-subheading');
             });
@@ -301,23 +369,23 @@
                 }
 
                 container.innerHTML = `
-                    <div class="mb-6">
-                        <h1 class="text-2xl font-bold text-slate-900 mb-2">${escapeHtml(article.title)}</h1>
-                        ${article.title_cn ? `<h2 class="text-lg text-indigo-700 mb-3">${escapeHtml(article.title_cn)}</h2>` : ''}
-                        <div class="flex flex-wrap items-center gap-3 text-sm text-slate-500">
-                            <span class="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-600">${escapeHtml(sourceName)}</span>${versionBadge}
+                    <div class="article-header">
+                        <h1>${escapeHtml(article.title)}</h1>
+                        ${article.title_cn ? `<h2>${escapeHtml(article.title_cn)}</h2>` : ''}
+                        <div class="article-header-meta">
+                            <span class="article-source">${escapeHtml(sourceName)}</span>${versionBadge}
                             ${article.author ? `<span>作者：${escapeHtml(article.author)}</span>` : ''}
                             <span>${escapeHtml(article.publish_time)}</span>
-                            ${href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer" class="text-indigo-600 hover:text-indigo-800">查看原文</a>` : ''}
+                            ${href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">查看原文</a>` : ''}
                         </div>
                     </div>
-                    <hr class="border-slate-200 mb-6">
-                    <div class="article-content text-sm" data-source="${sourceKey}">
+                    <hr class="article-divider">
+                    <div class="article-content" data-source="${sourceKey}">
                         ${contentHtml}
                     </div>
                 `;
                 markArticleSubheadings(container, sourceKey);
-                container.querySelectorAll('.article-content .guide-ref img').forEach(img => {
+                container.querySelectorAll('.article-content .guide-ref img, .article-content .wh-inline-tooltip-head img').forEach(img => {
                     img.addEventListener('error', () => { img.hidden = true; }, {once: true});
                     if (img.complete && !img.naturalWidth) img.hidden = true;
                 });

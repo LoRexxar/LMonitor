@@ -30,10 +30,20 @@ _CONTAINER_TAGS = {
     "size", "table", "thead", "tbody", "tfoot", "tr", "td", "th",
     "ul", "ol", "list", "li", "html", "span", "h1", "h2", "h3", "h4", "h5", "h6",
 }
-ENTITY_TAGS = {"item", "item-set", "spell", "npc", "object", "quest", "achievement", "currency", "faction"}
-_VOID_TAGS = ENTITY_TAGS | {"screenshot", "img", "br", "db", "icon", "model", "video", "youtube"}
+_WRAPPER_ONLY_TAGS = {
+    "div", "p", "toggler", "tab", "tabs", "pad", "spoiler", "pin", "item-list",
+    "markup", "box", "section", "aside", "card", "grid", "row", "col", "tooltip",
+}
+ENTITY_TAGS = {
+    "item", "item-set", "spell", "npc", "object", "quest", "achievement", "currency", "faction",
+    "zone", "decor", "title", "pet", "mount", "outfit", "transmog-set", "enchant",
+}
+_VOID_TAGS = ENTITY_TAGS | {"screenshot", "img", "br", "db", "icon", "model", "video", "youtube", "money", "bluetweet"}
+_KNOWN_TAGS = _VOID_TAGS | _CONTAINER_TAGS | _WRAPPER_ONLY_TAGS
+WOWHEAD_CLOSING_TAG = re.compile(r"\[/\s*(?:" + "|".join(sorted(_KNOWN_TAGS)) + r")\s*\]", re.I)
 INLINE_BBCODE = re.compile(
-    r"\[/?(?:del|ins|strike|s|span|icon|model|video|item-set|youtube)(?=[\s=\]])", re.I,
+    r"\[/?(?:del|ins|strike|s|span|icon|model|video|youtube|money|bluetweet|"
+    + "|".join(sorted(ENTITY_TAGS)) + r")(?=[\s=\]])", re.I,
 )
 _STRUCTURAL_CONTEXTS = {"center", "table", "thead", "tbody", "tfoot", "tr", "ul", "ol", "list"}
 _LINE_END_ESCAPE = re.compile(r"(?<!\S)\\(?:[ \t]+\\)*[ \t]*(?=\r?$)", re.M)
@@ -163,7 +173,7 @@ def parse_wowhead_bbcode(markup: str) -> BBNode:
                     del stack[index:]
                     closed = True
                     break
-            if not closed and name not in _VOID_TAGS:
+            if not closed and name not in _KNOWN_TAGS:
                 stack[-1].children.append(BBNode(kind="text", text=raw))
             continue
         node = _parse_open_tag(body, raw)
@@ -300,8 +310,19 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
         return _render_screenshot(node, context)
     if name == "youtube":
         return _render_youtube(node)
+    if name == "money":
+        return _render_money(node)
+    if name == "bluetweet":
+        ident = node.attrs.get("id") or node.value
+        if re.fullmatch(r"[0-9]{1,20}", ident):
+            return ('<div class="wh-external-embed">'
+                    f'<a href="https://x.com/i/status/{ident}" target="_blank" rel="noreferrer">'
+                    '查看暴雪官方推文 (X)</a></div>')
+        return html.escape(node.raw, quote=False)
     if name in ENTITY_TAGS:
-        return _render_entity(node, context, ancestors)
+        return _render_entity(node, context)
+    if name in _WRAPPER_ONLY_TAGS:
+        return f"<{name}>{children}</{name}>" if children and name in {"div", "p"} else children
     if name == "span":
         classes = set(node.attrs.get("class", "").lower().split())
         if not children.strip() and classes & {"fa-check", "fa-times"}:
@@ -339,7 +360,19 @@ def _render_table_cell(node: BBNode, children: str) -> str:
     return "<{0}{1}>{2}</{0}>".format(node.name, suffix, children)
 
 
-def _render_entity(node: BBNode, context: dict, ancestors: List[str]) -> str:
+def _render_money(node):
+    if not re.fullmatch(r"[0-9]{1,20}", node.value):
+        return html.escape(node.raw, quote=False)
+    total = int(node.value)
+    gold, remainder = divmod(total, 10000)
+    silver, copper = divmod(remainder, 100)
+    amounts = ((gold, "gold", "金"), (silver, "silver", "银"), (copper, "copper", "铜"))
+    text = " ".join(f'<span class="wh-{key}">{amount}{unit}</span>'
+                    for amount, key, unit in amounts if amount or (not total and key == "copper"))
+    return f'<span class="wh-money" data-copper="{total}">{text}</span>'
+
+
+def _render_entity(node: BBNode, context: dict) -> str:
     entity_id = node.value.strip()
     if not entity_id.isdigit():
         return html.escape(node.raw, quote=False)
@@ -348,7 +381,9 @@ def _render_entity(node: BBNode, context: dict, ancestors: List[str]) -> str:
     name = metadata.get("name") or node.attrs.get("tempname") or "{} {}".format(kind.title(), entity_id)
     default_path = "/{}={}".format(kind, entity_id)
     href = _safe_url(metadata.get("url") or default_path, context["base_url"])
-    is_card = "tooltip" in node.flags and "td" in ancestors
+    is_card = kind in {"spell", "item"} and (
+        bool({"tooltip", "card"} & node.flags) or node.attrs.get("tooltip", "").lower() in {"true", "1", "yes"}
+    )
     classes = "wowhead-{}-card".format(kind) if is_card else "wowhead-entity-link"
     parts = []
     icon = metadata.get("icon") or ""
@@ -359,8 +394,9 @@ def _render_entity(node: BBNode, context: dict, ancestors: List[str]) -> str:
         if safe_icon:
             parts.append('<img alt="{}" src="{}"/>'.format(html.escape(name, quote=True), html.escape(safe_icon, quote=True)))
     parts.append("<span>{}</span>".format(html.escape(name, quote=False)))
-    return '<a class="{cls}" data-wh-entity="{kind}" data-wh-id="{id}" href="{href}">{body}</a>'.format(
-        cls=classes, kind=kind, id=entity_id, href=html.escape(href, quote=True), body="".join(parts)
+    flag = ' data-wh-inline-tooltip="true"' if is_card else ""
+    return '<a class="{cls}" data-wh-entity="{kind}" data-wh-id="{id}" href="{href}"{flag}>{body}</a>'.format(
+        cls=classes, kind=kind, id=entity_id, href=html.escape(href, quote=True), flag=flag, body="".join(parts)
     )
 
 

@@ -10,7 +10,7 @@ from botend.services.article_content_service import (
     blocks_to_plain_text, dumps_blocks, loads_blocks, normalize_wowhead_html_fragment,
 )
 from botend.services.article_translation_service import ArticleTranslationService
-from botend.services.wow_news_glossary_service import resolve_article_game_version
+from botend.services.wow_news_glossary_service import article_tooltip_branch, resolve_article_game_version
 
 
 _CONTENT_FIELDS = ("content", "content_blocks", "content_cn", "content_blocks_cn")
@@ -38,6 +38,7 @@ class Command(BaseCommand):
         parser.add_argument("--ids", required=True, help="逗号分隔的文章 ID。")
         parser.add_argument("--normalize-only", action="store_true", help="仅保存 Wowhead 原文的规范化结果，跳过翻译。")
         parser.add_argument("--dry-run", action="store_true", help="打印预览，跳过文章写入。")
+        parser.add_argument("--no-tooltip-fetch", action="store_true", help="仅用本地缓存和快照填充内嵌提示卡。")
 
     def handle(self, *args, **options):
         try:
@@ -53,17 +54,20 @@ class Command(BaseCommand):
         if service is not None and not service.available():
             raise CommandError("当前没有可用的文章翻译引擎。")
         for ident in ids:
-            self._process(articles[ident], service=service, dry_run=options["dry_run"])
+            self._process(articles[ident], service=service, dry_run=options["dry_run"],
+                          tooltip_fetcher=False if options["no_tooltip_fetch"] else None)
 
-    def _process(self, article, *, service, dry_run):
+    def _process(self, article, *, service, dry_run, tooltip_fetcher=None):
         old = {field: getattr(article, field) for field in _CONTENT_FIELDS}
         values = {}
         stats = Counter()
         blocks = loads_blocks(article.content_blocks)
         if article.source == "wowhead" and blocks:
+            branch = article_tooltip_branch(article)
             blocks = [
                 {**block, "html": normalize_wowhead_html_fragment(
                     block["html"], base_url=article.url or "", stats=stats,
+                    materialize_tooltips=True, branch=branch, fetcher=tooltip_fetcher,
                 )} if block.get("type") == "html" and block.get("html") else block
                 for block in blocks
             ]
@@ -97,5 +101,6 @@ class Command(BaseCommand):
         self.stdout.write(
             f"文章 #{article.pk} {status}。职业标题 {stats['class_headings']} 处，"
             f"列表游离节点 {stats['list_nodes']} 处，反斜杠 {stats['backslashes']} 个，"
-            f"Diff 公共边界 {stats['diff_pairs']} 组，译文残留长英文词 {old_english} → {new_english}。"
+            f"Diff 公共边界 {stats['diff_pairs']} 组，内嵌提示卡 {stats['inline_tooltips']} 处，"
+            f"译文残留长英文词 {old_english} → {new_english}。"
         )

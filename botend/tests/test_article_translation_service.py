@@ -1,5 +1,8 @@
 import io
 import json
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -974,7 +977,113 @@ class WowNewsGlossaryDatabaseTests(TestCase):
 
 
 
+_FABLED_EFFECT_TABLE = (
+    '<table><tr><td>Fabled Stat</td><td>Effect</td></tr>'
+    '<tr><td><a href="/spell=1328807/chronosurge">Chronosurge</a></td>'
+    '<td><a href="/spell=1328807/chronosurge">Chronosurge</a><br>'
+    '<em>*Stat provided scales with Item level.</em></td></tr></table>'
+)
+
+
 class RetranslatePortalArticleTests(TestCase):
+    def test_inline_tooltip_command_previews_saves_translates_and_serves_without_fetching(self):
+        block = dumps_blocks([{"type": "html", "html": _FABLED_EFFECT_TABLE}])
+        article = WowArticle.objects.create(source="wowhead", title="[PTR] Fabled Stats", title_cn="异闻属性",
+                                            url="https://www.wowhead.com/news/fabled", content_blocks=block)
+        remote = SimpleNamespace(status_code=200, json=lambda: {
+            "name": "Chronosurge", "icon": "inv_belt_armor_waistoftime_d_01",
+            "tooltip": "<b>Chronosurge</b><br>Level 90<br>Increases Haste by <!--pts1:0:0:1328807-->154<!-- --> for 6 sec.",
+        })
+        command = "retranslate_portal_article"
+        args = [command, "--ids", str(article.pk)]
+        output = io.StringIO()
+
+        class TooltipEngine(FakeEngine):
+            def send_message(self, prompt, *, max_tokens):
+                items = json.loads(prompt.split("输入JSON：\n")[1])
+                translations = {
+                    "Fabled Stat": "异闻属性", "Effect": "效果", "Chronosurge": "时序涌动",
+                    "Increases Haste by 154 for 6 sec.": "急速提高154，持续6秒。",
+                    "*Stat provided scales with Item level.": "*属性随物品等级提升。",
+                }
+                return json.dumps([self.translate_item(item, translations) for item in items], ensure_ascii=False)
+
+            @staticmethod
+            def translate_item(item, translations):
+                for source, translation in translations.items():
+                    item = item.replace(source, translation)
+                return item
+
+        engine = ArticleTranslationService(engine=TooltipEngine(), glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+        with TemporaryDirectory() as folder, override_settings(WOWHEAD_INLINE_TOOLTIP_CACHE_PATH=Path(folder) / "cache.json"):
+            with patch("requests.get", return_value=remote) as get:
+                call_command(*args, "--normalize-only", "--dry-run", stdout=output)
+                get.assert_called_once_with("https://nether.wowhead.com/ptr-2/tooltip/spell/1328807?locale=enus",
+                                            timeout=(4, 10), allow_redirects=False)
+            self.assertIn("内嵌提示卡 1 处", output.getvalue())
+            article.refresh_from_db()
+            self.assertEqual(article.content_blocks, block)
+            with patch("requests.get") as get, patch(
+                    "botend.management.commands.retranslate_portal_article.ArticleTranslationService", return_value=engine,
+            ), patch.object(engine, "_glossary_for_article", return_value=WowNewsGlossary.empty()):
+                call_command(*args, "--no-tooltip-fetch", stdout=output)
+                response = self.client.get(f"/portal/api/article/{article.pk}/")
+                get.assert_not_called()
+            self.assertEqual(response.status_code, 200)
+        article.refresh_from_db()
+        source = BeautifulSoup(loads_blocks(article.content_blocks)[0]["html"], "html.parser")
+        translated = BeautifulSoup(loads_blocks(article.content_blocks_cn)[0]["html"], "html.parser")
+        self.assertEqual(source.select_one("thead th").text, "Fabled Stat")
+        self.assertEqual(source.select_one(".wh-inline-tooltip-body").text, "Increases Haste by 154 for 6 sec.")
+        self.assertEqual(source.select_one(".wh-inline-tooltip-head img")["src"],
+                         "https://wow.zamimg.com/images/wow/icons/medium/inv_belt_armor_waistoftime_d_01.jpg")
+        self.assertEqual(source.select_one(".wh-inline-tooltip-card + em").text,
+                         "*Stat provided scales with Item level.")
+        self.assertEqual(translated.select_one(".wh-inline-tooltip-body").text, "急速提高154，持续6秒。")
+        self.assertEqual(translated.em.text, "*属性随物品等级提升。")
+        self.assertIn("急速提高154，持续6秒", response.json()["data"]["content_blocks_cn"][0]["html"])
+
+    def test_new_wowhead_extraction_uses_local_data_and_leaves_failed_cards_retryable(self):
+        WowSpellSnapshot.objects.create(branch="wowxptr", locale="enUS", spell_id=1328807,
+                                       name="Chronosurge", description="Gain 154 Haste for 6 sec.")
+        WowSpellSnapshot.objects.create(branch="wow", locale="enUS", spell_id=1328807,
+                                       name="Chronosurge", description="Gain 999 Haste for 6 sec.")
+        WowItemSnapshot.objects.create(item_id=42, name="Retail Item", description="Unrelated Live effect.",
+                                      metadata={"branch_display": {"ptr": {"name": "PTR Item", "description": "PTR effect."}}})
+        html = ('<meta property="og:title" content="[PTR] Fabled Stats"><div class="news-post-content">'
+                '<p>[spell=1328807 tooltip=true] [item=42 card]</p>'
+                + _FABLED_EFFECT_TABLE + '<p>[spell=32 tooltip=1]</p></div>')
+        url = "https://www.wowhead.com/news/fabled"
+        missing = SimpleNamespace(status_code=404)
+        with TemporaryDirectory() as folder, override_settings(WOWHEAD_INLINE_TOOLTIP_CACHE_PATH=Path(folder) / "cache.json"):
+            path = Path(folder) / "cache.json"
+            with patch("requests.get", return_value=missing) as get:
+                source, = extract_structured_article(html, source="wowhead", base_url=url)
+                self.assertEqual(get.call_count, 2)
+            soup = BeautifulSoup(source["html"], "html.parser")
+            self.assertEqual([node.text for node in soup.select(".wh-inline-tooltip-body")],
+                             ["Gain 154 Haste for 6 sec.", "PTR effect.", "Gain 154 Haste for 6 sec."])
+            self.assertIsNotNone(soup.select_one('a[data-wh-id="32"][data-wh-inline-tooltip="true"]'))
+            self.assertEqual(set(json.loads(path.read_text(encoding="utf-8"))), {"ptr:spell:1328807", "ptr:item:42"})
+
+            recovered = SimpleNamespace(status_code=200, json=lambda: {
+                "name": "Recovery", "icon": "javascript:bad", "tooltip": "<b>Recovery</b><br>Safe effects.",
+            })
+            with patch("requests.get", side_effect=[missing, recovered]) as get:
+                result, = extract_structured_article(html, source="wowhead", base_url=url)
+                self.assertEqual(get.call_count, 2)
+            doc = BeautifulSoup(result["html"], "html.parser")
+            card = doc.select_one('.wh-inline-tooltip-card[data-wh-id="32"]')
+            self.assertEqual(card.select_one(".wh-inline-tooltip-body").text, "Safe effects.")
+            self.assertIsNone(card.img)
+            stats = Counter()
+            with patch("requests.get") as get, self.assertNumQueries(0):
+                repeated = normalize_wowhead_html_fragment(result["html"], materialize_tooltips=True,
+                                                           branch="ptr", stats=stats)
+                get.assert_not_called()
+            self.assertEqual(repeated, result["html"])
+            self.assertEqual(stats["inline_tooltips"], 0)
+
     def test_normalization_preview_and_atomic_retranslation(self):
         source = '<table><tr><th>Class Tools</th><td><a href="/ptr-2/talent-calc/mage/arcane">Arcane Talents</a></td></tr></table>'
         source += '<p>Its duration is reduced by 4.0 sec. ' + '\\ \\' + '</p>'
@@ -1012,6 +1121,34 @@ class RetranslatePortalArticleTests(TestCase):
 
 
 class ArticleContentServiceTests(SimpleTestCase):
+    def test_compound_units_magnitudes_and_calendar_months_preserve_number_facts(self):
+        valid = (
+            ("Turns a 2-minute ability into a 1-minute 54-second ability.", "将2分钟技能缩短为1分54秒。"),
+            ("Hits every 1-minute 54-second cycle for 3 days.", "每1分54秒触发一次，持续3天。"),
+            ("A 10-yard range for 5-sec.", "10码范围，持续5秒。"),
+            ("68.9 million, 3 billion and 472 million", "6890万、30亿和4.72亿"),
+            ("15k and 12 thousand", "1.5万和1.2万"),
+            ("December 9th and January 5th.", "12月9日和1月5日。"),
+            ("Save the date: Dec. 9, Jan 5, and May 10.", "日期为12月9日、1月5日和5月10日。"),
+            ("MAY 10", "5月10日"),
+            ("This may last for 3 months.", "这可能会持续3个月。"),
+        )
+        invalid = (
+            ("Turns a 2-minute ability into a 1-minute 54-second ability.", "将2分钟技能缩短为1分45秒。"),
+            ("Hits every 1-minute 54-second cycle for 3 days.", "每1分钟触发一次，持续54秒和3天。"),
+            ("A 10-yard range for 5-sec.", "10米范围，持续5秒。"),
+            ("68.9 million", "6900万"),
+            ("15 kg", "15000"),
+            ("December 9", "11月9日"),
+            ("December 9", "12月10日"),
+            ("3 months", "3月"),
+            ("You may use it 5 times.", "你可以在5月使用。"),
+        )
+        for expected, pairs in ((True, valid), (False, invalid)):
+            for source, translated in pairs:
+                with self.subTest(source=source, translated=translated):
+                    self.assertEqual(has_matching_numbers(source, translated), expected)
+
     def test_decimal_spelling_and_time_change_language_have_the_same_facts(self):
         self.assertTrue(has_matching_numbers('4.0 sec', '4秒'))
         self.assertTrue(has_matching_numbers('duration is reduced by 4.0 sec', '持续时间缩短4秒'))
@@ -1173,9 +1310,10 @@ class ArticleContentServiceTests(SimpleTestCase):
         """
 
         blocks = extract_structured_article(html, base_url="https://www.wowhead.com/news/1", source="wowhead")
-        html_result = blocks[0]["html"]
-
-        self.assertEqual(html_result.count("<br"), 3)
+        soup = BeautifulSoup(blocks[0]["html"], "html.parser")
+        self.assertEqual([p.get_text(" ", strip=True) for p in soup.select("p")],
+                         ["First paragraph.", "Second paragraph. Continuation."])
+        self.assertEqual(len(soup.select("p > br")), 1)
 
     def test_extract_wowhead_article_preserves_breaks_around_source_blocks(self):
         html = """
@@ -1185,9 +1323,9 @@ class ArticleContentServiceTests(SimpleTestCase):
         """
 
         blocks = extract_structured_article(html, base_url="https://www.wowhead.com/news/1", source="wowhead")
-        html_result = blocks[0]["html"]
-
-        self.assertGreaterEqual(html_result.count("<br"), 4)
+        soup = BeautifulSoup(blocks[0]["html"], "html.parser")
+        self.assertEqual([node.name for node in soup.find_all(recursive=False)], ["p", "table", "p"])
+        self.assertEqual([node.text.strip() for node in soup.find_all("p")], ["Intro line.", "After table."])
 
     def test_extract_wowhead_article_removes_layout_only_breaks(self):
         html = """
@@ -1205,10 +1343,11 @@ class ArticleContentServiceTests(SimpleTestCase):
         html_result = blocks[0]["html"]
         soup = BeautifulSoup(html_result, "html.parser")
 
-        self.assertEqual(html_result.count("<br"), 4)
+        self.assertEqual(html_result.count("<br"), 2)
         self.assertIsNone(soup.select_one(".wh-center"))
         self.assertIsNone(soup.select_one("li > br"))
-        self.assertIn("First paragraph.<br/><br/>Second paragraph.", html_result)
+        self.assertEqual([node.text.strip() for node in soup.find_all("p", recursive=False)],
+                         ["First paragraph.", "Second paragraph."])
         self.assertIn("Follow-up paragraph.<br/><br/>Thank you.", html_result)
 
         translated_html = html_result.replace("First paragraph.", "第一段。")
@@ -1326,7 +1465,8 @@ class ArticleContentServiceTests(SimpleTestCase):
         </div></div>
         '''
 
-        blocks = extract_structured_article(html, base_url="https://www.wowhead.com/news/382192", source="wowhead")
+        blocks = extract_structured_article(html, base_url="https://www.wowhead.com/news/382192",
+                                            source="wowhead", materialize_tooltips=False)
         html_result = blocks[0]["html"]
 
         self.assertIn('href="https://www.wowhead.com/item=271884"', html_result)

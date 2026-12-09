@@ -10,6 +10,54 @@ from botend.services.wowhead_bbcode_renderer import extract_wowhead_print_html_c
 
 
 class WowheadBBCodeRendererTests(SimpleTestCase):
+    def test_renders_currency_entities_and_tweet_without_wrapper_noise(self):
+        markup = ('[/div][/toggler][/li][div][p]Cost: [money=400000], [money=123456], [money=0].[/p]'
+                  '[zone=1377] [decor=16036 card] [bluetweet id=2124387242693349501]'
+                  '[spell=1328807 tooltip=true] [item=42 tooltip] [spell=16 card]'
+                  '[item=43 tooltip=no] [money=-1][/div]')
+        soup = BeautifulSoup(render_wowhead_bbcode(markup), "html.parser")
+        money = soup.select(".wh-money")
+        self.assertEqual([(node["data-copper"], node.get_text(" ", strip=True)) for node in money],
+                         [("400000", "40金"), ("123456", "12金 34银 56铜"), ("0", "0铜")])
+        self.assertEqual(soup.select_one(".wh-gold").text, "40金")
+        self.assertEqual(soup.select_one(".wh-silver").text, "34银")
+        self.assertEqual(soup.select_one(".wh-copper").text, "56铜")
+        self.assertEqual(soup.select_one('a[data-wh-entity="zone"]')["href"], "https://www.wowhead.com/zone=1377")
+        self.assertEqual(soup.select_one('a[data-wh-entity="decor"]')["href"], "https://www.wowhead.com/decor=16036")
+        tweet = soup.select_one(".wh-external-embed a")
+        self.assertEqual(tweet["href"], "https://x.com/i/status/2124387242693349501")
+        self.assertEqual(tweet["rel"], ["noreferrer"])
+        self.assertEqual([link["data-wh-id"] for link in soup.select('[data-wh-inline-tooltip="true"]')],
+                         ["1328807", "42", "16"])
+        self.assertEqual(soup.select_one("div > p").text, "Cost: 40金, 12金 34银 56铜, 0铜.")
+        self.assertIn("[money=-1]", soup.text)
+        self.assertNotIn("[/", soup.text)
+
+    def test_normalizes_stored_ad_wrappers_paragraphs_and_table_headers(self):
+        raw = ('<div id="news-post-54496" data-insert-ads="1"><br>Intro <strong>lead</strong><br>continuation.'
+               '<br> <br>Next line [/toggler].<br><h3 data-zaf-slot="slot">Effect</h3>'
+               '<span class="wh-unsupported-token">[money=123456]</span>'
+               '<span class="wh-unsupported-token">[decor=16036 card]</span>'
+               '<span class="wh-unsupported-token">[/li]</span>'
+               '<table data-units-dynamic="1"><tr><td>Fabled Stat</td><td>Effect</td></tr>'
+               '<tr><td>Chronosurge</td><td>Increase Haste</td></tr></table>'
+               '<table id="linked"><tr><td><a href="/spell=1328807">Chronosurge</a></td></tr>'
+               '<tr><td>Haste</td></tr></table><pre>[/div]</pre></div>')
+        normalized = normalize_wowhead_html_fragment(raw)
+        soup = BeautifulSoup(normalized, "html.parser")
+        self.assertEqual(normalize_wowhead_html_fragment(normalized), normalized)
+        self.assertFalse(soup.select("[data-insert-ads], [data-zaf-slot], [data-units-dynamic], .wh-unsupported-token"))
+        first, second, metadata = soup.select("div > p")
+        self.assertEqual(first.get_text(" ", strip=True), "Intro lead continuation.")
+        self.assertEqual(len(first.select("br")), 1)
+        self.assertEqual(second.text.strip(), "Next line .")
+        self.assertIsNotNone(metadata.select_one(".wh-money"))
+        self.assertIsNotNone(metadata.select_one('a[data-wh-entity="decor"]'))
+        self.assertEqual([header.text for header in soup.select("thead th")], ["Fabled Stat", "Effect"])
+        self.assertEqual(soup.select_one("tbody td").text, "Chronosurge")
+        self.assertIsNone(soup.select_one("#linked thead"))
+        self.assertEqual(soup.pre.text, "[/div]")
+
     def test_decodes_display_escapes_without_touching_code_or_urls(self):
         continuation = "\\ \\"
         code = r"\[x\] " + continuation + " "
@@ -263,7 +311,8 @@ class WowheadBBCodeRendererTests(SimpleTestCase):
         </div>
         '''
 
-        blocks = extract_structured_article(source, base_url="https://www.wowhead.com/news/382192", source="wowhead")
+        blocks = extract_structured_article(source, base_url="https://www.wowhead.com/news/382192",
+                                            source="wowhead", materialize_tooltips=False)
         html_result = blocks[0]["html"]
 
         self.assertEqual(html_result.count("Intro."), 1)
