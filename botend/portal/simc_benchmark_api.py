@@ -9,7 +9,7 @@ from botend.models import (
     SimcBenchmarkPanel, SimcBenchmarkProfile, SimcBenchmarkScenario,
     SimcBenchmarkSpec,
 )
-from botend.services.simc_benchmark_config import benchmark_profile_key
+from botend.services.simc_benchmark_config import benchmark_profile_key, with_benchmark_ptr_flag
 from botend.services.simc_benchmark_result_snapshot import read_panel_result_snapshot
 from botend.services.simc_benchmark_execution import (
     serialize_incremental_panel_results, serialize_panel_apl_ranking_results,
@@ -275,6 +275,7 @@ def _public_result_payload(panel, *, coordinate_filter=None, scenario_filter=Non
             'name': panel.name,
             'description': panel.description,
             'benchmark_type': panel.benchmark_type,
+            'is_ptr': panel.is_ptr,
             'comparison_option': panel.comparison_option,
             'comparison_config': panel.comparison_config or {},
         },
@@ -307,9 +308,9 @@ class PortalSimcBenchmarkPanelListAPIView(View):
 
     def get(self, request):
         panels = []
-        queryset = SimcBenchmarkPanel.objects.filter(
+        queryset = with_benchmark_ptr_flag(SimcBenchmarkPanel.objects.filter(
             is_active=True, is_public=True,
-        ).only(
+        )).only(
             'id', 'name', 'description',
         ).annotate(
             result_updated_at=Max('executions__results_finalized_at'),
@@ -318,6 +319,7 @@ class PortalSimcBenchmarkPanelListAPIView(View):
             panels.append({
                 'id': panel.id,
                 'name': panel.name,
+                'is_ptr': panel.is_ptr,
                 'description': panel.description,
                 'result_updated_at': (
                     panel.result_updated_at.isoformat()
@@ -336,7 +338,7 @@ class PortalSimcBenchmarkPanelDetailAPIView(View):
         lookup = {'id': panel_id} if panel_id is not None else {'slug': slug}
         # is_public controls Portal discovery only. Existing direct-link reads
         # remain available for active panels by product contract.
-        panel = SimcBenchmarkPanel.objects.filter(is_active=True, **lookup).first()
+        panel = with_benchmark_ptr_flag(SimcBenchmarkPanel.objects.filter(is_active=True, **lookup)).first()
         if panel is None:
             return JsonResponse(_NOT_READY)
         coordinate_filter = None

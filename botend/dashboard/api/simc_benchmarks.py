@@ -134,6 +134,7 @@ from botend.services.simc_benchmark_config import (
     MAX_PROFILES_PER_SPEC, MAX_SCENARIOS, MAX_SPECS, SIMC_FIGHT_STYLES,
     SIMC_RAID_BUFFS, benchmark_resource_querysets,
     build_execution_plan, duplicate_panel_config, replace_panel_config, serialize_panel_config,
+    with_benchmark_ptr_flag,
 )
 from botend.services.simc_benchmark_execution import (
     BenchmarkExecutionConflict, cancel_execution, create_execution, reconcile_execution,
@@ -277,6 +278,7 @@ class _SimcOptionsAPIView(View):
 def _benchmark_panel_summary(panel, execution=None, panel_coverage=None):
     data = {
         'id': panel.pk, 'slug': panel.slug, 'name': panel.name,
+        'is_ptr': panel.is_ptr,
         'is_active': panel.is_active, 'is_public': panel.is_public,
         'schedule_enabled': panel.schedule_enabled,
         'interval_seconds': panel.interval_seconds,
@@ -769,7 +771,7 @@ class SimcBenchmarkPanelListAPIView(_BenchmarkAdminAPIView):
         latest_execution = SimcBenchmarkExecution.objects.filter(
             panel_id=models.OuterRef('pk'),
         ).order_by('-created_at', '-id').values('pk')[:1]
-        rows = list(SimcBenchmarkPanel.objects.annotate(
+        rows = list(with_benchmark_ptr_flag(SimcBenchmarkPanel.objects.all()).annotate(
             spec_count=models.Count('specs', distinct=True),
             scenario_count=models.Count('scenarios', distinct=True),
             profile_count=models.Count('specs__profiles', distinct=True),
@@ -917,6 +919,7 @@ def _benchmark_create_defaults(resources, specs):
         spec_key, class_name = spec['value'], spec['class_name']
         apls = [row for row in resources['apls'] if (
             row.is_system and row.owner_user_id is None
+            and row.source != SimcApl.SOURCE_SIMC_UPSTREAM_PTR
             and _benchmark_resource_spec_key(row) == spec_key
             and (not row.class_name or row.class_name == class_name)
         )]
@@ -931,6 +934,7 @@ def _benchmark_create_defaults(resources, specs):
         templates = exact_templates if exact_templates else generic_templates
         profiles = [row for row in resources['profiles'] if (
             row.user_id is None and row.source == SimcProfile.SOURCE_SIMC_UPSTREAM
+            and not row.use_ptr
             and bool(row.system_key) and _benchmark_resource_spec_key(row) == spec_key
         )]
         problems = []
@@ -1160,6 +1164,14 @@ class SimcBenchmarkPanelDetailAPIView(_BenchmarkAdminAPIView):
             return error
         if panel_has_active_purge(panel_id):
             return _benchmark_error('panel_purge_in_progress', 409)
+        # 普通面板编辑器发送空 comparison_config，保留命令显式设置的回退策略。
+        if (
+            panel.benchmark_type == SimcBenchmarkPanel.BENCHMARK_TYPE_STANDARD
+            and (panel.comparison_config or {}).get('allow_live_apl_fallback') is True
+            and payload.get('benchmark_type', panel.benchmark_type) == panel.benchmark_type
+            and not payload.get('comparison_config')
+        ):
+            payload['comparison_config'] = {'allow_live_apl_fallback': True}
         # The creator is immutable and remains the task owner even when another
         # administrator maintains the globally sourced resource configuration.
         panel, _plan = replace_panel_config(payload, panel.created_by_id, panel=panel)

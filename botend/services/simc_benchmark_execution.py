@@ -1394,6 +1394,7 @@ def create_execution(panel, trigger='manual', scheduled_slot=None, requested_by=
                 backend_id=coordinate['backend_id'],
                 talent_string_id=coordinate.get('talent_string_id'),
                 is_admin=True,
+                **({'allow_live_apl_fallback': True} if coordinate.get('allow_live_apl_fallback') else {}),
             )
         except TaskPreparedResourceChanged as exc:
             raise BenchmarkExecutionConflict(
@@ -1791,6 +1792,7 @@ def rerun_failed_cases(execution, requested_by=None, case_id=None):
                     backend_id=coordinate['backend_id'],
                     talent_string_id=coordinate.get('talent_string_id'),
                     is_admin=True,
+                    **({'allow_live_apl_fallback': True} if coordinate.get('allow_live_apl_fallback') else {}),
                 )
             except (TaskPreparedResourceChanged, TaskValidationUnavailable,
                     TaskCreationError) as exc:

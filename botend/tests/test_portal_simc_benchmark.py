@@ -47,6 +47,7 @@ class PortalSimcBenchmarkAPITests(TestCase):
             'panels': [{
                 'id': self.public.id, 'name': 'Public panel',
                 'description': 'Public description', 'result_updated_at': None,
+                'is_ptr': False,
             }],
         })
         serializer.assert_not_called()
@@ -104,6 +105,7 @@ class PortalSimcBenchmarkAPITests(TestCase):
                 'id': self.public.id, 'slug': 'public-panel', 'name': 'Public panel',
                 'description': 'Public description', 'benchmark_type': 'standard',
                 'comparison_option': '', 'comparison_config': {},
+                'is_ptr': False,
             },
             'results': {
                 'coordinates': projection['coordinates'],
@@ -217,6 +219,7 @@ class PortalSimcBenchmarkAPITests(TestCase):
             'panel': {
                 'id': self.private.id, 'slug': 'secret-panel', 'name': 'Secret panel', 'description': 'Secret config',
                 'benchmark_type': 'standard', 'comparison_option': '', 'comparison_config': {},
+                'is_ptr': False,
             },
             'results': {'coordinates': [{'spec_key': 'private'}],
                         'comparison_option_label': '', 'comparison_label': '', 'option_gain_rows': []},

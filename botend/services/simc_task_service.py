@@ -134,6 +134,7 @@ class PreparedTaskCreation:
     resource_token: str
     validation_identity: tuple
     is_admin: bool
+    allow_live_apl_fallback: bool
     seal: object = field(repr=False, compare=False)
 
 
@@ -690,7 +691,7 @@ def _resource_token(user_id, backend, profile, apl, template, talent, identity):
     })
 
 
-def _check_resource_specs(profile, apl, template, talent=None):
+def _check_resource_specs(profile, apl, template, talent=None, *, allow_live_apl_fallback=False):
     from botend.services.simc_player_config import canonical_simc_profile_identity, canonical_simc_spec_identity
     profile_class, profile_spec = canonical_simc_profile_identity(profile.spec, profile.class_name)
     canonical_spec = f'{profile_class}_{profile_spec}' if profile_class and profile_spec else ''
@@ -706,7 +707,10 @@ def _check_resource_specs(profile, apl, template, talent=None):
             or (profile_class and apl_class and apl_class != profile_class)):
         raise TaskCreationError('APL 专精与玩家配置专精不一致')
     if apl.is_system and apl.source in (SimcApl.SOURCE_SIMC_UPSTREAM, SimcApl.SOURCE_SIMC_UPSTREAM_PTR):
-        if (apl.source == SimcApl.SOURCE_SIMC_UPSTREAM_PTR) != profile.use_ptr:
+        apl_uses_ptr = apl.source == SimcApl.SOURCE_SIMC_UPSTREAM_PTR
+        fallback = (allow_live_apl_fallback and profile.use_ptr and not apl_uses_ptr
+                    and apl.owner_user_id is None)
+        if apl_uses_ptr != profile.use_ptr and not fallback:
             raise TaskCreationError('默认 APL 与玩家配置的正式服/PTR 分支不一致')
     if talent:
         talent_class, talent_spec = canonical_simc_spec_identity(talent.spec)
@@ -719,7 +723,7 @@ def _check_resource_specs(profile, apl, template, talent=None):
 
 
 def _load_resources(user_id, profile_id, template_id, apl_id, backend_id, *,
-                    talent_string_id=None, lock=False, is_admin=False):
+                    talent_string_id=None, lock=False, is_admin=False, allow_live_apl_fallback=False):
     if not profile_id or not template_id or not apl_id:
         raise TaskCreationError(
             'Complete references required: profile_id, template_id, and apl_id must all be provided'
@@ -771,7 +775,10 @@ def _load_resources(user_id, profile_id, template_id, apl_id, backend_id, *,
     _validate_executable_resource_state(apl, 'apl')
     _validate_executable_resource_state(template, 'template')
     _validate_executable_resource_state(talent, 'talent')
-    _check_resource_specs(profile, apl, template, talent)
+    _check_resource_specs(
+        profile, apl, template, talent,
+        allow_live_apl_fallback=allow_live_apl_fallback and is_admin and backend.identifier == 'production',
+    )
     return backend, profile, apl, template, talent
 
 
@@ -807,7 +814,7 @@ def _validate_executable_resource_state(resource, resource_type: str) -> None:
 def prepare_task_creation(user_id: int, profile_id: int, template_id: int,
                           apl_id: int, backend_id: Optional[int] = None,
                           talent_string_id: Optional[int] = None,
-                          is_admin: bool = False):
+                          is_admin: bool = False, *, allow_live_apl_fallback=False):
     """Prepare a structurally valid simulation without a publication gate.
 
     APL validation is performed when the editor saves the resource.  Running a
@@ -816,9 +823,11 @@ def prepare_task_creation(user_id: int, profile_id: int, template_id: int,
     workflow.
     """
     is_admin = bool(is_admin)
+    allow_live_apl_fallback = allow_live_apl_fallback is True and is_admin
     backend, profile, apl, template, talent = _load_resources(
         user_id, profile_id, template_id, apl_id, backend_id,
         talent_string_id=talent_string_id, lock=False, is_admin=is_admin,
+        allow_live_apl_fallback=allow_live_apl_fallback,
     )
     identity = current_validation_identity(backend=backend)
     before = _resource_token(user_id, backend, profile, apl, template, talent, identity)
@@ -828,6 +837,7 @@ def prepare_task_creation(user_id: int, profile_id: int, template_id: int,
     current = _load_resources(
         user_id, profile_id, template_id, apl_id, backend.pk,
         talent_string_id=talent_string_id, lock=False, is_admin=is_admin,
+        allow_live_apl_fallback=allow_live_apl_fallback,
     )
     final_identity = current_validation_identity(backend=current[0])
     if not final_identity:
@@ -849,7 +859,7 @@ def prepare_task_creation(user_id: int, profile_id: int, template_id: int,
         template_payload_json=_canonical_json(_build_template_payload(template)),
         talent_payload_json=_canonical_json(_build_talent_payload(talent)) if talent else None,
         resource_token=after, validation_identity=tuple(identity),
-        is_admin=is_admin, seal=_PREPARED_SEAL,
+        is_admin=is_admin, allow_live_apl_fallback=allow_live_apl_fallback, seal=_PREPARED_SEAL,
     )
 
 
@@ -877,6 +887,8 @@ def create_task_from_prepared(*, prepared, user_id: int, name: str,
         raise TaskCreationError('Prepared task creation token does not match request')
     if bool(is_admin) != prepared.is_admin:
         raise TaskCreationError('Prepared task creation token does not match request')
+    if prepared.allow_live_apl_fallback and not is_benchmark_task:
+        raise TaskCreationError('正式服 APL 回退仅适用于 PTR 基准任务')
     allowed_modes = {'normal', 'comparison', 'attribute_sweep'}
     if mode not in allowed_modes:
         raise TaskCreationError(f"Invalid mode '{mode}'. Allowed: {allowed_modes}")
@@ -904,6 +916,7 @@ def create_task_from_prepared(*, prepared, user_id: int, name: str,
             backend, profile, apl, template, talent = _load_resources(
                 user_id, profile_id, template_id, apl_id, prepared.backend_id,
                 talent_string_id=talent_string_id, lock=True, is_admin=is_admin,
+                allow_live_apl_fallback=prepared.allow_live_apl_fallback,
             )
         except TaskCreationError as exc:
             # The opaque token proves these resources were valid at preflight time.

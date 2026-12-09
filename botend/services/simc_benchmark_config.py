@@ -16,7 +16,7 @@ from typing import NoReturn
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
 from django.db import IntegrityError, transaction
-from django.db.models import Prefetch, Q
+from django.db.models import Case, Exists, OuterRef, Prefetch, Q, Value, When
 from django.utils.text import slugify
 
 from botend.constants.wow import SPEC_CN
@@ -143,7 +143,18 @@ def benchmark_resource_querysets(user_id=None):
     }
 
 
-def resolve_default_benchmark_resources(spec_keys, user_id):
+def with_benchmark_ptr_flag(queryset):
+    """在面板查询中批量标记 PTR，包含使用自定义 slug 的面板。"""
+    ptr_profiles = SimcBenchmarkProfile.objects.filter(
+        panel_spec__panel_id=OuterRef('pk'), is_enabled=True, profile__use_ptr=True,
+    )
+    return queryset.annotate(is_ptr=Case(
+        When(slug__startswith='ptr-', then=Value(True)), default=Exists(ptr_profiles),
+    ))
+
+
+def resolve_default_benchmark_resources(spec_keys, user_id, *, use_ptr=False,
+                                        include_wcl_talents=False, allow_live_apl_fallback=False):
     """Resolve exactly one composer-compatible default resource set per spec."""
     querysets = benchmark_resource_querysets(user_id)
 
@@ -162,22 +173,51 @@ def resolve_default_benchmark_resources(spec_keys, user_id):
         if not is_supported_simc_spec_identity(spec_key):
             _error(f'{spec_key}: unsupported specialization', 'resources')
         expected_class, expected_spec = canonical_simc_spec_identity(spec_key)
-        apl = exactly_one(querysets['apls'].filter(
-            spec=spec_key, source=SimcApl.SOURCE_SIMC_UPSTREAM,
+        apls = querysets['apls'].filter(
+            spec=spec_key,
             is_system=True, owner_user_id__isnull=True,
-        ), f'{spec_key} APL')
+        )
+        selected_apls = apls.filter(source=SimcApl.SOURCE_SIMC_UPSTREAM)
+        if use_ptr:
+            selected_apls = apls.filter(source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR)
+            if allow_live_apl_fallback and not selected_apls.exists():
+                selected_apls = apls.filter(source=SimcApl.SOURCE_SIMC_UPSTREAM)
+        apl = exactly_one(selected_apls, f'{spec_key} {"PTR " if use_ptr else ""}APL')
         template = exactly_one(
             querysets['templates'].filter(Q(spec=spec_key) | Q(spec__in=('default', 'all', '*'))),
             f'{spec_key} Template',
         )
-        profile = exactly_one(querysets['profiles'].filter(
-            user_id__isnull=True, source=SimcProfile.SOURCE_SIMC_UPSTREAM,
-            system_key=f'simc_upstream:{spec_key}', spec=spec_key,
-        ), f'{spec_key} system Profile')
-        talent = exactly_one(querysets['talent_strings'].filter(
-            owner_user_id__isnull=True, is_system=True,
-            system_key=f'simc_upstream:{spec_key}', spec=spec_key,
-        ), f'{spec_key} system TalentString')
+        system_prefix = 'simc_upstream:ptr:' if use_ptr else 'simc_upstream:'
+        profiles = querysets['profiles'].filter(user_id__isnull=True, spec=spec_key)
+        selected_profiles = profiles.filter(
+            source=SimcProfile.SOURCE_SIMC_UPSTREAM, system_key=f'{system_prefix}{spec_key}',
+        )
+        if use_ptr:
+            selected_profiles = selected_profiles.filter(use_ptr=True)
+            if not selected_profiles.exists():
+                selected_profiles = profiles.filter(
+                    source=SimcProfile.SOURCE_WCL, system_key=f'wcl_ptr:{spec_key}', use_ptr=True,
+                )
+        profile = exactly_one(selected_profiles, f'{spec_key} system Profile')
+        system_talents = querysets['talent_strings'].filter(
+            owner_user_id__isnull=True, is_system=True, spec=spec_key,
+        )
+        upstream_talents = system_talents.filter(system_key=f'{system_prefix}{spec_key}')
+        if use_ptr and include_wcl_talents:
+            talents_by_code = {}
+            wcl_talents = system_talents.filter(system_key__startswith=f'wcl_ptr:{spec_key}:')
+            # 排名按恢复命令的数字后缀排列，优先保留上游同码构筑。
+            ranked = sorted(wcl_talents, key=lambda row: (
+                len(row.system_key.rpartition(':')[-1]), row.system_key, row.pk,
+            ))
+            for row in [*upstream_talents, *ranked]:
+                talents_by_code.setdefault(row.talent, row)
+            talents = list(talents_by_code.values())
+            if not talents:
+                _error(f'{spec_key}: missing PTR TalentString', 'resources')
+            talent = talents[0]
+        else:
+            talent = exactly_one(upstream_talents, f'{spec_key} system TalentString')
         if not _same_spec(apl.spec, expected_class, expected_spec):
             _error(f'{spec_key}: APL specialization mismatch', 'resources')
         if not _same_spec(template.spec, expected_class, expected_spec, allow_generic=True):
@@ -191,6 +231,8 @@ def resolve_default_benchmark_resources(spec_keys, user_id):
             'apl': apl, 'template': template, 'backend': backend, 'profile': profile,
             'talent': talent,
         }
+        if use_ptr and include_wcl_talents:
+            resolved[spec_key]['talents'] = talents
     return resolved
 
 
@@ -334,6 +376,8 @@ def _normalize_simulation_params(value):
 def _normalize_comparison_config(value, benchmark_type):
     """Validate comparison overrides with the canonical Composer option schema."""
     if benchmark_type != SimcBenchmarkPanel.BENCHMARK_TYPE_OPTION_GAIN:
+        if isinstance(value, dict) and value.get('allow_live_apl_fallback') is True:
+            return {'allow_live_apl_fallback': True}
         return {}
     value = _require_dict(value or {}, 'comparison_config')
     unknown = sorted(set(value) - {'label', 'simulation_params'})
@@ -434,7 +478,7 @@ def _conditional_candidate_contract(params):
     return frozen
 
 
-def _normalize_candidate_params(candidate_type, params):
+def _normalize_candidate_params(candidate_type, params, *, ptr_panel=False):
     if candidate_type != 'gear_swap':
         _error('candidate_type 只支持 gear_swap；baseline 由系统注入', 'candidate_type')
 
@@ -566,7 +610,10 @@ def _normalize_candidate_params(candidate_type, params):
             gear_swap['is_ptr'] = ref['is_ptr']
         else:
             gear_swap['is_ptr'] = branch
-    elif branch != _item_requires_ptr(item_id):
+    elif branch != _item_requires_ptr(item_id) and not (
+        branch and ptr_panel and canonical_slot == 'trinket1' and isinstance(params, dict)
+        and params.get('benchmark_profile')
+    ):
         _error('装备分支与中央来源冲突', 'params')
     elif branch:
         gear_swap['is_ptr'] = True
@@ -645,7 +692,7 @@ def _derived_candidate_key(params, item_id, item_level, options):
 def _default_profile(spec_key):
     matches = list(SimcProfile.objects.filter(
         user_id__isnull=True, source=SimcProfile.SOURCE_SIMC_UPSTREAM,
-        spec=spec_key, is_active=True, system_key__isnull=False,
+        spec=spec_key, is_active=True, use_ptr=False, system_key__isnull=False,
     ).order_by('id')[:2])
     if len(matches) != 1:
         if len(matches) > 1:
@@ -755,7 +802,7 @@ def normalize_panel_payload(payload, user_id, panel=None):
     if normalized['queue_priority'] not in BENCHMARK_QUEUE_PRIORITIES:
         _error('queue_priority 必须是 10（低）、20（普通）或 30（高）', 'queue_priority')
 
-    seen_specs = set()
+    seen_specs, ptr_specs = set(), set()
     for index, raw in enumerate(specs):
         raw = _require_dict(raw, f'specs[{index}]')
         unknown = set(raw) - {
@@ -794,6 +841,7 @@ def normalize_panel_payload(payload, user_id, panel=None):
             _error(f'每个 spec 最多 {MAX_PROFILES_PER_SPEC} 个 profiles', 'profiles')
         normalized_profiles, seen_talent_variants = [], set()
         selected_profile_id = None
+        selected_profile_uses_ptr = False
         for profile_index, profile_raw in enumerate(profile_payload):
             if type(profile_raw) is int:
                 profile_raw = {'profile_id': profile_raw}
@@ -805,6 +853,7 @@ def normalize_panel_payload(payload, user_id, panel=None):
             profile = _resource(SimcProfile, profile_raw.get('profile_id'), 'profile', user_id)
             if selected_profile_id is None:
                 selected_profile_id = profile.pk
+                selected_profile_uses_ptr = profile.use_ptr
             elif profile.pk != selected_profile_id:
                 _error('每个专精只能选择一个 Profile', 'profiles')
             profile_class = _profile_class_name(profile)
@@ -845,6 +894,8 @@ def normalize_panel_payload(payload, user_id, panel=None):
             })
         if spec_enabled and not any(profile['is_enabled'] for profile in normalized_profiles):
             _error(f'启用专精 {spec_key} 至少需要一个启用 Profile', 'profiles')
+        if spec_enabled and selected_profile_uses_ptr:
+            ptr_specs.add(spec_key)
         normalized['specs'].append({
             'class_name': class_name, 'spec_key': spec_key,
             'label': SPEC_CN.get(
@@ -859,6 +910,11 @@ def normalize_panel_payload(payload, user_id, panel=None):
             'is_enabled': spec_enabled,
             'display_order': _order(raw.get('display_order'), 'spec.display_order', index),
         })
+
+    enabled_specs = {row['spec_key'] for row in normalized['specs'] if row['is_enabled']}
+    ptr_panel = bool(enabled_specs) and ptr_specs == enabled_specs
+    if comparison_config.get('allow_live_apl_fallback') and not ptr_panel:
+        _error('正式服 APL 回退只适用于全 PTR 基准面板', 'comparison_config')
 
     seen_scenarios = set()
     for index, raw in enumerate(scenarios):
@@ -888,7 +944,7 @@ def normalize_panel_payload(payload, user_id, panel=None):
         }
         if unknown: _error('candidate 包含未知字段', 'candidates')
         candidate_type = _text(raw.get('candidate_type'), 'candidate_type')
-        params = _normalize_candidate_params(candidate_type, raw.get('params', {}))
+        params = _normalize_candidate_params(candidate_type, raw.get('params', {}), ptr_panel=ptr_panel)
         item_id, item_level, item_options = _benchmark_item_identity(params)
         key = _candidate_key(
             raw.get('key') or _derived_candidate_key(
@@ -977,6 +1033,9 @@ def normalize_panel_payload(payload, user_id, panel=None):
             if 'benchmark_profile' in candidate['params']
         ]
         if marked and any(profile != marked[0] for profile in marked[1:]):
+            trinkets = [candidate['params'] for candidate in applicable if _is_trinket(candidate['params'])]
+            if spec_key in ptr_specs and _has_ptr_trinket_references(trinkets):
+                continue
             _error(f'专精 {spec_key} 的候选 Benchmark Profile 不一致')
         if not marked:
             continue
@@ -1136,19 +1195,29 @@ def _freeze_equipment_rules():
     return rules
 
 
-def _freeze_case_candidates(spec_key, applicable, rules=None, *, eligibility=None, class_name='', copy_shared=True):
+def _is_trinket(params):
+    return params.get('gear_swap', {}).get('slot') in ('trinket1', 'trinket2')
+
+
+def _has_ptr_trinket_references(trinkets):
+    return all(params.get('benchmark_profile') and params['gear_swap'].get('is_ptr') is True
+               for params in trinkets)
+
+
+def _freeze_case_candidates(spec_key, applicable, rules=None, *, eligibility=None, class_name='',
+                            copy_shared=True, use_ptr=False):
     from simc_equipment_control import SLOTS, ALIASES, candidate_swaps, control_key
     from botend.services.wow_item_effect_activation_store import (
         item_activation_facts, freeze_equipment_activation,
     )
 
-    trinkets = [item for item in applicable
-                if item.params.get('gear_swap', {}).get('slot') in ('trinket1', 'trinket2')]
-    profiles = [item.params.get('benchmark_profile') for item in trinkets]
+    trinkets = [item.params for item in applicable if _is_trinket(item.params)]
+    profiles = [params.get('benchmark_profile') for params in trinkets]
     marked = [profile for profile in profiles if profile is not None]
     if marked and len(marked) != len(trinkets):
         _error(f'专精 {spec_key} 的候选混用了不同 Benchmark Profile 语义')
-    if marked and any(profile != marked[0] for profile in marked[1:]):
+    ptr_references = use_ptr and _has_ptr_trinket_references(trinkets)
+    if marked and not ptr_references and any(profile != marked[0] for profile in marked[1:]):
         _error(f'专精 {spec_key} 的候选 Benchmark Profile 不一致')
 
     baseline = {
@@ -1180,7 +1249,11 @@ def _freeze_case_candidates(spec_key, applicable, rules=None, *, eligibility=Non
         for swap in candidate_swaps(candidate['candidate_params'])
         if swap.get('item_id')
     ], loaded_items=eligibility.items)
-    preset = _freeze_trinket_benchmark_preset(spec_key, marked[0]) if marked else None
+    presets = {
+        level: _freeze_trinket_benchmark_preset(spec_key, {'item_level': level})
+        for level in {profile['item_level'] for profile in marked}
+    }
+    preset = presets[min(presets)] if presets else None
     if preset:
         baseline['candidate_params']['equipment_preset'] = deepcopy(preset)
     controls = []
@@ -1193,8 +1266,8 @@ def _freeze_case_candidates(spec_key, applicable, rules=None, *, eligibility=Non
         slot = slots[0] if len(slots) == 1 else None
         if slot in ('trinket1', 'trinket2'):
             if preset:
-                params.pop('benchmark_profile', None)
-                params['equipment_preset'] = deepcopy(preset)
+                profile = params.pop('benchmark_profile', None)
+                params['equipment_preset'] = deepcopy(presets[profile['item_level']])
             continue
         if not slots or any(slot not in SLOTS for slot in slots) or len(set(slots)) != len(slots):
             _error('装备组合槽位不支持同属性特效对照')
@@ -1291,6 +1364,7 @@ def _resource_display_snapshot(spec, selected, apl):
             'source': selected.profile.source, 'system_key': selected.profile.system_key,
             'sync_version': selected.profile.sync_version,
             'class_name': selected.profile.class_name, 'spec': selected.profile.spec,
+            **({'use_ptr': True} if selected.profile.use_ptr else {}),
         },
         'talent_string': ({
             'id': selected.talent_string_id, 'name': selected.talent_string.name,
@@ -1413,6 +1487,9 @@ def build_execution_plan(panel, validate_for_execution=True, *, lock=True, copy_
     if not scenarios: _error('没有 enabled 场景，无法执行')
     is_option_gain = panel.benchmark_type == SimcBenchmarkPanel.BENCHMARK_TYPE_OPTION_GAIN
     comparison_config = deepcopy(panel.comparison_config or {}) if is_option_gain else {}
+    allow_live_apl_fallback = (
+        not is_option_gain and (panel.comparison_config or {}).get('allow_live_apl_fallback') is True
+    )
     if is_option_gain:
         case_candidates = (
             _freeze_comparison_candidates(comparison_config)
@@ -1449,6 +1526,7 @@ def build_execution_plan(panel, validate_for_execution=True, *, lock=True, copy_
             case_candidates = _freeze_case_candidates(
                 spec.spec_key, applicable, equipment_policy_rules,
                 eligibility=eligibility, class_name=spec.class_name, copy_shared=copy_candidates,
+                use_ptr=all(selected.profile.use_ptr for selected in profiles),
             )
         for scenario in scenarios:
             for selected in profiles:
@@ -1493,6 +1571,10 @@ def build_execution_plan(panel, validate_for_execution=True, *, lock=True, copy_
                     'simulation_params': simulation_params,
                     'candidates': deepcopy(case_candidates) if copy_candidates else case_candidates,
                     'resources': _resource_display_snapshot(spec, selected, effective_apl),
+                    **({'allow_live_apl_fallback': True} if (
+                        allow_live_apl_fallback and selected.profile.use_ptr
+                        and effective_apl.source == SimcApl.SOURCE_SIMC_UPSTREAM
+                    ) else {}),
                 })
     case_count = len(cases)
     run_count = sum(len(item['candidates']) for item in cases)
@@ -1525,7 +1607,7 @@ def build_execution_plan(panel, validate_for_execution=True, *, lock=True, copy_
 def serialize_panel_config(panel):
     """Return public configuration metadata, never resource bodies, paths or user ids."""
     try:
-        panel = _panel_snapshot_queryset(enabled_only=False).get(pk=panel.pk)
+        panel = with_benchmark_ptr_flag(_panel_snapshot_queryset(enabled_only=False)).get(pk=panel.pk)
     except SimcBenchmarkPanel.DoesNotExist:
         _error('Panel 不存在', 'panel')
     # This read-only projection is deliberately outside the execution snapshot.
@@ -1540,6 +1622,7 @@ def serialize_panel_config(panel):
         'comparison_option': panel.comparison_option,
         'comparison_config': deepcopy(panel.comparison_config or {}),
         'is_active': panel.is_active,
+        'is_ptr': panel.is_ptr,
         'is_public': panel.is_public, 'schedule_enabled': panel.schedule_enabled,
         'interval_seconds': panel.interval_seconds, 'queue_priority': panel.queue_priority,
         'next_run_at': panel.next_run_at,
@@ -1616,6 +1699,7 @@ def duplicate_panel_config(panel, user_id):
     payload = serialize_panel_config(source)
     payload.pop('id', None)
     payload.pop('slug', None)
+    payload.pop('is_ptr', None)
     payload['name'] = f'{source.name[:196]}（副本）'
     payload['is_public'] = False
     payload['schedule_enabled'] = False
