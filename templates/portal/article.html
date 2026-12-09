@@ -17,6 +17,31 @@
         .article-content { line-height: 1.8; overflow-x: auto; }
         .article-content p { margin-bottom: 1rem; }
         .article-content h2 { margin: 1.6rem 0 0.75rem; font-size: 1.15rem; font-weight: 700; color: #0f172a; }
+        .article-content h5 { margin: 1rem 0 0.45rem; font-size: 0.95rem; font-weight: 700; }
+        .article-content h2.wh-class-heading {
+            color-scheme: light;
+            margin: 2rem 0 0.55rem;
+            padding-inline-start: 0.68rem;
+            border-inline-start: 4px solid var(--wh-class-color, var(--portal-accent-primary, #4f46e5));
+            color: var(--portal-text, #0f172a);
+            font-size: 1.28rem;
+            font-weight: 800;
+            line-height: 1.36;
+        }
+        .portal-theme-dark .article-content h2.wh-class-heading { color-scheme: dark; }
+        .article-content .wh-class-heading[data-class-key="warrior"] { --wh-class-color: light-dark(#a67442, #d4a878); }
+        .article-content .wh-class-heading[data-class-key="paladin"] { --wh-class-color: light-dark(#c84b83, #f58cba); }
+        .article-content .wh-class-heading[data-class-key="hunter"] { --wh-class-color: light-dark(#528725, #abd473); }
+        .article-content .wh-class-heading[data-class-key="rogue"] { --wh-class-color: light-dark(#a37b00, #f5e050); }
+        .article-content .wh-class-heading[data-class-key="priest"] { --wh-class-color: light-dark(#526580, #d8e2f0); }
+        .article-content .wh-class-heading[data-class-key="deathknight"] { --wh-class-color: light-dark(#b81d38, #ef5a6f); }
+        .article-content .wh-class-heading[data-class-key="shaman"] { --wh-class-color: light-dark(#0066cc, #4da3ff); }
+        .article-content .wh-class-heading[data-class-key="mage"] { --wh-class-color: light-dark(#0284c7, #69ccf0); }
+        .article-content .wh-class-heading[data-class-key="warlock"] { --wh-class-color: light-dark(#6d5ce7, #a5a3ff); }
+        .article-content .wh-class-heading[data-class-key="monk"] { --wh-class-color: light-dark(#048a5b, #34e89e); }
+        .article-content .wh-class-heading[data-class-key="druid"] { --wh-class-color: light-dark(#d95b00, #ff9447); }
+        .article-content .wh-class-heading[data-class-key="demonhunter"] { --wh-class-color: light-dark(#8e24aa, #d06ef0); }
+        .article-content .wh-class-heading[data-class-key="evoker"] { --wh-class-color: light-dark(#1f7a68, #4dd2b8); }
         .article-content[data-source="wowhead"] .article-subheading {
             display: block;
             margin: 1.25rem 0 0.4rem;
@@ -44,13 +69,16 @@
         .article-content .d-image-grid img { width: 100%; margin: 0; }
         .article-content .article-image-link { display: block; color: inherit; text-decoration: none; }
         .article-content a { color: #4f46e5; text-decoration: underline; }
-        .article-content del { color: #b91c1c; text-decoration: line-through; text-decoration-thickness: 2px; background: #fef2f2; padding: 0 0.12rem; }
-        .article-content ins { color: #047857; text-decoration: none; background: #ecfdf5; padding: 0 0.12rem; }
+        .article-content del, .article-content ins { border-radius: 4px; padding: 0.04rem 0.24rem; box-decoration-break: clone; }
+        .article-content del { color: #b91c1c; text-decoration: line-through; text-decoration-thickness: 2px; background: #fef2f2; }
+        .article-content ins { color: #047857; text-decoration: none; background: #ecfdf5; }
+        .article-content del + ins::before { content: " → "; color: #64748b; font-weight: 700; }
         .article-content .wh-highlight { color: #4338ca; font-weight: 700; }
         .article-content img.wh-inline-icon { display: inline-block; width: 16px; height: 16px; margin: 0 0.2em 0 0; border-radius: 3px; vertical-align: -2px; }
         .portal-theme-dark .article-content .wh-highlight { color: #c7d2fe; }
         .portal-theme-dark .article-content del { color: #fecaca; background: #450a0a; }
         .portal-theme-dark .article-content ins { color: #a7f3d0; background: #022c22; }
+        .portal-theme-dark .article-content del + ins::before { color: #94a3b8; }
         .article-content a:hover { color: #4338ca; }
         .article-content code { background: #f1f5f9; padding: 0.15rem 0.4rem; border-radius: 0.25rem; font-family: 'Courier New', monospace; font-size: 0.9em; }
         .article-content pre { background: #1e293b; color: #e2e8f0; padding: 1rem; border-radius: 0.5rem; overflow-x: auto; margin: 1rem 0; }
@@ -60,6 +88,22 @@
         .article-content th, .article-content td { border: 1px solid #e2e8f0; padding: 0.6rem 0.8rem; text-align: left; }
         .article-content th { font-weight: 600; color: #0f172a; }
         .article-content td { color: #334155; }
+        .article-content table.wh-class-tools, .article-content table.wh-inline-entity-table {
+            width: auto;
+            min-width: 0;
+            max-width: 100%;
+            font-size: 0.85rem;
+            background: var(--portal-surface-raised, #fff);
+        }
+        .article-content table.wh-class-tools { margin: 0.35rem 0 0.95rem; }
+        .article-content table.wh-inline-entity-table { display: inline-table; margin: 0.25rem 0; }
+        .article-content .wh-class-tools :is(th, td), .article-content .wh-inline-entity-table :is(th, td) {
+            padding: 0.35rem 0.75rem;
+            border-color: var(--portal-border-subtle, #e2e8f0);
+            color: var(--portal-text-secondary, #334155);
+            overflow-wrap: anywhere;
+        }
+        .article-content .wh-class-tools :is(thead, th) { background: var(--portal-surface-muted, #f8fafc); }
         .article-content br + br { display: block; content: ""; margin-top: 0.5rem; }
         .translation-pair { margin-bottom: 1.5rem; }
         .translated-text { color: #0f172a; font-size: 0.95rem; }

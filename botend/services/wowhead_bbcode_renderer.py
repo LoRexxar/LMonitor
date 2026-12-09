@@ -36,6 +36,13 @@ INLINE_BBCODE = re.compile(
     r"\[/?(?:del|ins|strike|s|span|icon|model|video|item-set|youtube)(?=[\s=\]])", re.I,
 )
 _STRUCTURAL_CONTEXTS = {"center", "table", "thead", "tbody", "tfoot", "tr", "ul", "ol", "list"}
+_LINE_END_ESCAPE = re.compile(r"(?<!\S)\\(?:[ \t]+\\)*[ \t]*(?=\r?$)", re.M)
+
+
+def clean_wowhead_text_escapes(text: str, *, block_end: bool = True) -> str:
+    """清理 Wowhead 显示用转义符，保留行内反斜杠。"""
+    text = re.sub(r"\\+([\[\]])", r"\1", text)
+    return _LINE_END_ESCAPE.sub(lambda match: "" if block_end or match.end() != len(text) else match[0], text)
 
 
 @dataclass
@@ -132,7 +139,7 @@ def parse_wowhead_bbcode(markup: str) -> BBNode:
     cursor = 0
     pending_image = None
     source = (markup or "")[:_MAX_MARKUP_LENGTH]
-    for match in re.finditer(r"\[([^\[\]\r\n]{1,2048})\]", source):
+    for match in re.finditer(r"(?<!\\)\[([^\[\]\r\n]{1,2048})\]", source):
         if token_count >= _MAX_TOKENS:
             break
         raw = match.group(0)
@@ -219,10 +226,21 @@ def render_wowhead_bbcode(
         "entities": entities or {},
         "screenshot_extensions": screenshot_extensions or {},
     }
-    return "".join(_render_node(child, context, []) for child in root.children)
+    return _render_children(root, context, [], block_end=True)
 
 
-def _render_node(node: BBNode, context: dict, ancestors: List[str]) -> str:
+def _render_children(node, context, ancestors, *, block_end):
+    children = node.children
+    return "".join(
+        _render_node(child, context, ancestors, block_end=(
+            children[index + 1].name in _STRUCTURAL_CONTEXTS | {"br", "li", "td", "th"}
+            if index + 1 < len(children) else block_end
+        ))
+        for index, child in enumerate(children)
+    )
+
+
+def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end: bool) -> str:
     if node.kind == "text":
         if ancestors and ancestors[-1] in _STRUCTURAL_CONTEXTS and not node.text.strip():
             return ""
@@ -230,11 +248,15 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str]) -> str:
         # inside an otherwise HTML-rendered body. Decode entities first, then
         # render only safe Markdown destinations.
         decoded = html.unescape(html.unescape(node.text))
-        escaped = _render_inline_markdown_links(decoded, context["base_url"])
+        escaped = _render_inline_markdown_links(
+            decoded, context["base_url"], block_end=None if {"code", "pre"}.intersection(ancestors) else block_end,
+        )
         return re.sub(r"\r\n|\r|\n", "<br/>", escaped)
 
     name = node.name
-    children = "".join(_render_node(child, context, ancestors + [name]) for child in node.children)
+    children = _render_children(node, context, ancestors + [name], block_end=(
+        block_end or name in _STRUCTURAL_CONTEXTS | {"li", "td", "th", "quote", "h1", "h2", "h3", "h4", "h5", "h6"}
+    ))
     simple = {
         "b": "strong", "bold": "strong", "i": "em", "italic": "em", "u": "u",
         "s": "s", "strike": "s", "del": "del", "ins": "ins", "code": "code",
@@ -382,7 +404,7 @@ def _plain_children(node: BBNode) -> str:
     return "".join(result).strip()
 
 
-_MARKDOWN_LINK_RE = re.compile(r"\[([^\]\r\n]{1,2048})\]\(([^)\r\n]{1,4096})\)")
+_MARKDOWN_LINK_RE = re.compile(r"(?<!\\)\[([^\]\r\n]{1,2048})\]\(([^)\r\n]{1,4096})\)")
 
 
 def _normalize_markdown_links(value: str, base_url: str) -> str:
@@ -396,12 +418,15 @@ def _normalize_markdown_links(value: str, base_url: str) -> str:
     return _MARKDOWN_LINK_RE.sub(replace, value or "")
 
 
-def _render_inline_markdown_links(value: str, base_url: str) -> str:
+def _render_inline_markdown_links(value: str, base_url: str, *, block_end: Optional[bool] = True) -> str:
     """Render the small Markdown subset found in imported Wowhead fragments."""
     output = []
     cursor = 0
     for match in _MARKDOWN_LINK_RE.finditer(value or ""):
-        output.append(html.escape(value[cursor:match.start()], quote=False))
+        before = value[cursor:match.start()]
+        if block_end is not None:
+            before = clean_wowhead_text_escapes(before, block_end=False)
+        output.append(html.escape(before, quote=False))
         label = html.escape(match.group(1), quote=False)
         safe_url = _safe_url(match.group(2).strip(), base_url)
         if safe_url:
@@ -409,7 +434,10 @@ def _render_inline_markdown_links(value: str, base_url: str) -> str:
         else:
             output.append(label)
         cursor = match.end()
-    output.append(html.escape(value[cursor:], quote=False))
+    tail = value[cursor:]
+    if block_end is not None:
+        tail = clean_wowhead_text_escapes(tail, block_end=block_end)
+    output.append(html.escape(tail, quote=False))
     return "".join(output)
 
 

@@ -5,12 +5,15 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import unquote, urljoin, urlsplit
 
+from botend.constants.wow import CLASS_SPEC_MAP
 from botend.services.wowhead_bbcode_renderer import (
     ENTITY_TAGS,
     INLINE_BBCODE,
+    clean_wowhead_text_escapes,
     extract_wowhead_print_html_calls,
     render_wowhead_bbcode,
 )
@@ -309,7 +312,12 @@ _OPAQUE_TAGS = {"script", "style", "iframe", "form", "noscript", "svg", "path", 
 _OPAQUE_CLASSES = {"wh-unsupported-token", "wh-inline-symbol", "wh-media-placeholder"}
 INLINE_MARK = re.compile(r"⟦(/?TAG|ATOM)_(\d+)⟧")
 _BRACKET_MARK = re.compile(r"⟦[^⟦⟧]*⟧")
-_NUMBER = re.compile(r"(?:(?<![0-9])[+−-])?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|(?<![0-9])\.[0-9]+")
+_ENGLISH_WORD = re.compile(r"[A-Za-z]+(?:[-'’][A-Za-z]+)*")
+_NON_PROSE_ENGLISH = {"ap", "aoe", "dps", "hps", "ms", "npc", "ptr", "pve", "pvp", "sp", "wow"}
+_SHORT_ENGLISH_WORDS = {"an", "as", "at", "be", "by", "do", "in", "is", "of", "on", "or", "to", "up"}
+_NUMBER = re.compile(
+    r"(?:(?<![0-9])[+−-])?(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|(?<![0-9])\.[0-9]+)"
+)
 _UNIT = re.compile(
     r"\s*(?:(?P<percent>%)|(?P<ms>milliseconds?\b|ms\b|毫秒)|(?P<seconds>seconds?\b|secs?\b|秒(?:钟)?)"
     r"|(?P<minutes>minutes?\b|mins?\b|分钟)|(?P<hours>hours?\b|hrs?\b|小时)|(?P<days>days?\b|天)"
@@ -318,6 +326,8 @@ _UNIT = re.compile(
 _INTERVAL = re.compile(r"(?:\b(?:every|per)\s+|(?:每(?:隔)?|间隔)\s*)$", re.I)
 _DURATION = re.compile(
     r"(?:\b(?:for|lasts?|lasting|duration of|over|within)\s+"
+    r"|\b(?:duration|cooldown)\s+(?:is\s+)?(?:reduced|increased|extended|shortened|decreased)\s+by\s+"
+    r"|(?:持续时间|冷却时间)\s*(?:缩短|减少|降低|延长|增加|提高)(?:了)?\s*"
     r"|(?:持续(?:时间[为是])?|维持|长达|为期|历时)\s*"
     r"|(?:昏迷|眩晕|击晕|沉默|定身|缠绕|恐惧|惊恐|魅惑|迷惑|困惑|瘫痪|冰冻|冻结|减速|"
     r"禁锢|囚禁|睡眠|沉睡|致盲|缴械|封印|放逐|压制|打断|免疫|无敌|隐身|潜行|变形|迷失方向)"
@@ -346,7 +356,7 @@ def _translatable_html_text_nodes(soup):
 
 
 def _number_facts(text):
-    text = unicodedata.normalize("NFKC", INLINE_MARK.sub("", text))
+    text = unicodedata.normalize("NFKC", INLINE_MARK.sub(lambda match: " " if match[1] == "ATOM" else "", text))
     facts = Counter()
     for number in _NUMBER.finditer(text):
         left, right = text[:number.start()], text[number.end():]
@@ -363,31 +373,36 @@ def _number_facts(text):
                 role = "duration"
             if re.match(r"\s*半", after_unit):
                 role += "half"
-        value = number[0].replace(",", "").replace("−", "-")
-        if value.startswith("."):
-            value = "0" + value
-        facts[value, unit, role] += 1
+        facts[_normalized_number(number[0]), unit, role] += 1
     return facts
+
+
+def _normalized_number(value):
+    # format 保留所有有效位，不受 Decimal 当前精度上下文的舍入影响。
+    fixed = format(Decimal(value.replace(",", "").replace("−", "-")), "f")
+    return fixed.rstrip("0").rstrip(".") if "." in fixed else fixed
 
 
 def has_matching_numbers(source, translated):
     if _number_facts(source) != _number_facts(translated):
         return False
     expected = _damage_percentages(source)
-    if {role for role, _ in expected} == {"received", "dealt"}:
-        return expected == _damage_percentages(translated)
+    if expected:
+        actual = _damage_percentages(translated)
+        if actual or {role for role, _ in expected} == {"received", "dealt"}:
+            return expected == actual
     return True
 
 
 def _damage_percentages(text):
-    text = unicodedata.normalize("NFKC", INLINE_MARK.sub("", text))
+    text = unicodedata.normalize("NFKC", INLINE_MARK.sub(lambda match: " " if match[1] == "ATOM" else "", text))
     roles = list(_DAMAGE_ROLE.finditer(text))
     facts = Counter()
     for index, role in enumerate(roles):
         end = roles[index + 1].start() if index + 1 < len(roles) else len(text)
         match = _NUMBER.search(text, role.end(), end)
         if match and (text[match.end():end].lstrip().startswith("%") or text[role.end():match.start()].endswith("百分之")):
-            facts[role.lastgroup, match[0].replace(",", "")] += 1
+            facts[role.lastgroup, _normalized_number(match[0])] += 1
     return facts
 
 
@@ -443,9 +458,17 @@ class HtmlTranslationSegment:
         from bs4 import NavigableString
 
         return [(index, _clean_inline_text(part)) for index, part in enumerate(self.parts)
-                if isinstance(part, NavigableString) and re.search(r"[^\W\d_]", part)]
+                if isinstance(part, NavigableString) and _has_english_prose(part)]
+
+    @staticmethod
+    def accepts_fallback_part(source, translated):
+        return (bool(re.search(r"[\u3400-\u9fff]", translated)) and not _has_english_prose(translated)
+                and has_matching_numbers(source, translated))
 
     def join_fallback(self, translations):
+        if any(index not in translations or not self.accepts_fallback_part(source, translations[index])
+               for index, source in self.fallback_parts()):
+            return ""
         parts = list(self.parts)
         for index, value in translations.items():
             raw = parts[index]
@@ -479,6 +502,11 @@ class HtmlTranslationSegment:
             node.extract()
 
 
+def _has_english_prose(text):
+    return any(word not in _NON_PROSE_ENGLISH and (len(word) >= 3 or word in _SHORT_ENGLISH_WORDS)
+               for word in _ENGLISH_WORD.findall(text.lower()))
+
+
 def _html_inline_runs(parent):
     from bs4 import NavigableString
 
@@ -489,7 +517,9 @@ def _html_inline_runs(parent):
         elif getattr(node, "name", None):
             if node.name not in _BLOCK_BOUNDARIES and (
                 _skip_html_translation(node) or node.name == "img"
-                or (node.name in _INLINE_TAGS and not node.find(_BLOCK_BOUNDARIES))
+                or (node.name in _INLINE_TAGS and not node.find(
+                    _BLOCK_BOUNDARIES - {"br"} if node.name in {"del", "ins"} else _BLOCK_BOUNDARIES
+                ))
             ):
                 current.append(node)
             else:
@@ -1138,11 +1168,11 @@ def _clean_html_fragment(html_text: str) -> str:
     return html_text.strip()
 
 
-def normalize_wowhead_html_fragment(html_text: str, *, base_url: str = "", entities=None) -> str:
+def normalize_wowhead_html_fragment(html_text: str, *, base_url: str = "", entities=None, stats=None) -> str:
     if not html_text or not BeautifulSoup:
         return _clean_html_fragment(html_text)
     soup = BeautifulSoup(html_text, "html.parser")
-    _normalize_wowhead_tree(soup, base_url=base_url, entities=entities)
+    _normalize_wowhead_tree(soup, base_url=base_url, entities=entities, stats=stats)
     return _clean_html_fragment(soup.decode_contents())
 
 
@@ -1154,6 +1184,11 @@ _ENTITY_PATH = re.compile(
 _DIFFICULTY_OPEN = re.compile(r"difficulty:\s*\d+(?:\s*,\s*\d+)*", re.I)
 _WHITE_COLOR = re.compile(r"#([\da-f]{3}|[\da-f]{6})|rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,[^)]+)?\s*\)", re.I)
 _SLUG_LOWER = {"a", "an", "and", "at", "by", "for", "in", "of", "on", "or", "the", "to", "with"}
+_CLASS_TOOL_PATH = re.compile(r"/(?:[\w-]+/)?talent-calc/([a-z-]+)(?:/|$)", re.I)
+_CLASS_TOOL_NAMES = {
+    key.lower(): re.sub(r"(?<=[a-z])(?=[A-Z])", " ", key) for key in CLASS_SPEC_MAP
+}
+_EFFECT_LABEL = r"(?:REMOVED\s+)?Effect\s*#\s*\d+"
 
 
 def _wowhead_link_entity(href):
@@ -1253,9 +1288,124 @@ def _remove_white_color(tag):
         tag["class"] = list(dict.fromkeys([*tag.get("class", ()), "wh-highlight"]))
 
 
-def _normalize_wowhead_tree(soup, *, base_url="", entities=None):
+def _wowhead_text_block_end(node):
+    for current in (node, *node.parents):
+        if getattr(current, "name", None) in _BLOCK_BOUNDARIES:
+            return True
+        following = current.next_sibling
+        if following is not None:
+            return getattr(following, "name", None) in _BLOCK_BOUNDARIES
+    return True
+
+
+def _lift_wowhead_diff_edges(root, stats):
+    for deleted in root.find_all("del"):
+        inserted = _significant_sibling(deleted, previous=False)
+        if getattr(inserted, "name", None) != "ins" or any(_skip_html_translation(tag) for tag in deleted.parents):
+            continue
+        prefix, suffix = [], []
+        while deleted.contents and inserted.contents and deleted.contents[0] == inserted.contents[0]:
+            prefix.append(deleted.contents[0].extract())
+            inserted.contents[0].extract()
+        while deleted.contents and inserted.contents and deleted.contents[-1] == inserted.contents[-1]:
+            suffix.append(inserted.contents[-1].extract())
+            deleted.contents[-1].extract()
+        if not prefix and not suffix:
+            continue
+        deleted.insert_before(*prefix)
+        inserted.insert_after(*reversed(suffix))
+        for side in (deleted, inserted):
+            if not _significant_child(side, first=True):
+                side.decompose()
+        stats["diff_pairs"] += 1
+
+
+def _normalize_wowhead_lists(root, stats):
+    from bs4 import NavigableString, Tag
+
+    for tag in root.find_all(["ul", "ol"]):
+        if any(_skip_html_translation(parent) for parent in (tag, *tag.parents)):
+            continue
+        item = None
+        for child in list(tag.contents):
+            if getattr(child, "name", None) == "li":
+                item = None
+                continue
+            if type(child) is NavigableString:
+                if not child.strip():
+                    if item is not None:
+                        item.append(child.extract())
+                    continue
+                adjacent = (_significant_sibling(child, previous=direction) for direction in (False, True))
+                if re.fullmatch(r"[\s'\"‘’“”.,;:!?]+", child) or (
+                    re.fullmatch(_EFFECT_LABEL, child.strip(), re.I) and any(
+                        getattr(node, "name", None) == "li" and re.match(_EFFECT_LABEL, node.get_text(" ", strip=True), re.I)
+                        for node in adjacent
+                    )
+                ):
+                    child.extract()
+                    stats["list_nodes"] += 1
+                    continue
+            if item is None:
+                item = Tag(name="li")
+                child.insert_before(item)
+            item.append(child.extract())
+            stats["list_nodes"] += 1
+
+
+def _normalize_wowhead_tables(root, base_url, stats):
+    from bs4 import Tag
+
+    for table in root.find_all("table"):
+        if any(_skip_html_translation(parent) for parent in (table, *table.parents)):
+            continue
+        rows = table.find_all("tr")
+        if not rows:
+            continue
+        cells = rows[0].find_all(["th", "td"], recursive=False)
+        links = table.find_all("a", href=True)
+        if any(cell.get_text(" ", strip=True).casefold() in {"class tools", "职业工具"} for cell in cells):
+            keys = set()
+            for link in links:
+                try:
+                    url = urlsplit(urljoin(base_url, link["href"]))
+                except ValueError:
+                    continue
+                match = _CLASS_TOOL_PATH.match(url.path)
+                if match and url.hostname in {"www.wowhead.com", "wowhead.com"}:
+                    key = match[1].replace("-", "").lower()
+                    if key in _CLASS_TOOL_NAMES:
+                        keys.add(key)
+            if len(keys) == 1:
+                key = keys.pop()
+                _add_wowhead_class(table, "wh-class-tools")
+                previous = _significant_sibling(table, previous=True)
+                while getattr(previous, "name", None) == "br":
+                    previous = _significant_sibling(previous, previous=True)
+                if getattr(previous, "name", None) in {"h1", "h2", "h3", "h4"}:
+                    continue
+                heading = Tag(name="h2", attrs={"class": ["wh-class-heading"], "data-class-key": key})
+                heading.string = _CLASS_TOOL_NAMES[key]
+                table.insert_before(heading)
+                stats["class_headings"] += 1
+        elif len(rows) == len(cells) == len(links) == 1:
+            link = links[0]
+            entity = _wowhead_link_entity(urljoin(base_url, link["href"]))
+            if (entity and entity[0] in {"spell", "item"}
+                    and cells[0].get_text(" ", strip=True) == link.get_text(" ", strip=True)
+                    and not any(link not in node.parents for node in cells[0].find_all(["img", "video", "iframe"]))):
+                _add_wowhead_class(table, "wh-inline-entity-table")
+
+
+def _add_wowhead_class(tag, css_class):
+    tag["class"] = list(dict.fromkeys([*tag.get("class", ()), css_class]))
+
+
+def _normalize_wowhead_tree(soup, *, base_url="", entities=None, stats=None):
     from bs4 import NavigableString
 
+    stats = Counter() if stats is None else stats
+    base_url = base_url or _WOWHEAD_ORIGIN
     _normalize_difficulty_comments(soup)
     soup.smooth()
     for token in soup.select(".wh-unsupported-token"):
@@ -1267,14 +1417,20 @@ def _normalize_wowhead_tree(soup, *, base_url="", entities=None):
                 token.string = raw
             continue
         rendered = BeautifulSoup(
-            render_wowhead_bbcode(raw, base_url=base_url or _WOWHEAD_ORIGIN, entities=entities),
+            render_wowhead_bbcode(raw, base_url=base_url, entities=entities),
             "html.parser",
         )
         if not rendered.select_one(".wh-unsupported-token"):
             token.replace_with(*list(rendered.contents))
         elif token.select_one(".wh-unsupported-token"):
             token.string = raw
-    _normalize_html_inline_markup(soup, base_url=base_url or _WOWHEAD_ORIGIN, entities=entities)
+    for node in list(soup.find_all(string=True)):
+        if type(node) is NavigableString and "\\" in node and not any(_skip_html_translation(tag) for tag in node.parents):
+            clean = clean_wowhead_text_escapes(node, block_end=_wowhead_text_block_end(node))
+            if clean != node:
+                stats["backslashes"] += node.count("\\") - clean.count("\\")
+                node.replace_with(clean)
+    _normalize_html_inline_markup(soup, base_url=base_url, entities=entities)
     for link in soup.select("a[href]"):
         if link.get_text(strip=True) or link.find("img") or any(_skip_html_translation(tag) for tag in link.parents):
             continue
@@ -1285,10 +1441,9 @@ def _normalize_wowhead_tree(soup, *, base_url="", entities=None):
             link.append(metadata.get("name") or _slug_name(slug) or f"{kind.replace('-', ' ').title()} {ident}")
     for tag in soup.select("span[style]"):
         _remove_white_color(tag)
-    for tag in soup.find_all(["ul", "ol"]):
-        for child in list(tag.contents):
-            if type(child) is NavigableString and re.fullmatch(r"""[\s'"‘’“”.,;:!?]+""", child):
-                child.extract()
+    _lift_wowhead_diff_edges(soup, stats)
+    _normalize_wowhead_lists(soup, stats)
+    _normalize_wowhead_tables(soup, base_url, stats)
     _normalize_wowhead_inline_breaks(soup)
     soup.smooth()
 
@@ -1347,6 +1502,13 @@ def _normalize_wowhead_inline_breaks(root):
                 br.decompose()
                 changed = True
                 continue
+            if getattr(prev_sig, "name", None) == "br" and (
+                (getattr(next_sig, "name", None) == "table"
+                 and {"wh-class-tools", "wh-inline-entity-table"}.intersection(next_sig.get("class", ())))
+                or getattr(_significant_sibling(prev_sig, previous=True), "name", None) == "br"
+            ):
+                br.decompose()
+                changed = True
 
 
 def _trim_edge_breaks(tag):

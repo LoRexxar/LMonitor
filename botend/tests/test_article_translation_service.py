@@ -1,7 +1,10 @@
+import io
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import SimpleTestCase, TestCase, override_settings
 from bs4 import BeautifulSoup
 
@@ -32,6 +35,7 @@ from botend.models import (
     MythicDungeonDataVersion,
     MythicDungeonEnemy,
     MythicDungeonFloor,
+    WowArticle,
     WowItemSnapshot,
     WowSpellSnapshot,
     WowSpellSnapshotState,
@@ -430,16 +434,39 @@ class ArticleTranslationServiceTests(SimpleTestCase):
             json.dumps(['造成528921点火焰伤害，每2秒一次，持续20秒。']),
             json.dumps(['造成528921点火焰伤害，每2秒一次，持续20秒。']),
             json.dumps(['造成528921点火焰伤害，每2秒一次，持续20秒。']),
+            json.dumps(['造成528921点火焰伤害，每2秒一次，持续20秒。']),
             json.dumps(['奥术射击', '造成5289点火焰伤害，每2秒一次，持续20秒。']),
             json.dumps(['造成528921点火焰伤害，每2秒一次，持续20秒。']),
         ])
         service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
         block, = service.translate_content_blocks([{'type': 'html', 'html': source}])
-        self.assertEqual(len(engine.prompts), 5)
+        self.assertEqual(len(engine.prompts), 6)
+        self.assertTrue(engine.prompts[3][0].startswith('重译整个句子'))
         self.assertEqual(block['original_html'], source)
         document = BeautifulSoup(block['html'], 'html.parser')
         self.assertEqual(document.select_one('span b a')['href'], '/spell=1')
         self.assertEqual(document.p.get_text(), '奥术射击 造成528921点火焰伤害，每2秒一次，持续20秒。')
+
+    def test_wowhead_failed_diff_fragment_keeps_the_entire_sentence_until_recovered(self):
+        source = '<p>Damage changes. <del>Deals 10% damage.</del><ins>Deals 15% damage.</ins></p>'
+        for last, expected in (('Deals 15% damage.', ('Damage changes. ', 'Deals 10% damage.', 'Deals 15% damage.')),
+                               ('造成15%伤害。', ('伤害有变动。 ', '造成10%伤害。', '造成15%伤害。'))):
+            with self.subTest(last=last):
+                engine = FakeEngine([json.dumps(['伤害改变。'])] * 4 + [
+                    json.dumps(['伤害有变动。', '造成10%伤害。', '造成15% damage.']),
+                    json.dumps(['Deals 15% damage.']), json.dumps(['造成16%伤害。']), json.dumps([last]),
+                ])
+                service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+                block, = service.translate_content_blocks([{'type': 'html', 'html': source}])
+                soup = BeautifulSoup(block['html'], 'html.parser')
+                self.assertEqual((str(soup.p.contents[0]), soup.find('del').text, soup.ins.text), expected)
+                self.assertTrue(engine.prompts[-1][0].startswith('完整翻译这段文字'))
+
+    def test_html_translation_requeues_significant_english_residue(self):
+        service = ArticleTranslationService(engine=FakeEngine(), glossary=WowNewsGlossary.empty())
+        source = [{'type': 'html', 'html': '<p>' + 'The effect is changed. ' * 35 + '</p>'}]
+        mixed = [{'type': 'html', 'html': '<p>' + '技能效果' * 70 + 'increased ' * 22 + '</p>'}]
+        self.assertTrue(service._needs_content_blocks_translation(source, mixed))
 
     def test_wowhead_normalizes_gatherer_names_highlights_and_bbcode(self):
         source = (
@@ -946,7 +973,54 @@ class WowNewsGlossaryDatabaseTests(TestCase):
 
 
 
+class RetranslatePortalArticleTests(TestCase):
+    def test_normalization_preview_and_atomic_retranslation(self):
+        source = '<table><tr><th>Class Tools</th><td><a href="/ptr-2/talent-calc/mage/arcane">Arcane Talents</a></td></tr></table>'
+        source += '<p>Its duration is reduced by 4.0 sec. ' + '\\ \\' + '</p>'
+        article = WowArticle.objects.create(source='wowhead', title='[PTR] Mage changes', title_cn='法师改动',
+                                            url='https://www.wowhead.com/news/test', content='Previous source',
+                                            content_blocks=dumps_blocks([{'type': 'html', 'html': source}]),
+                                            content_blocks_cn=dumps_blocks([{'type': 'html', 'html': '<p>Some old words</p>'}]))
+        old = article.content_blocks
+        command = 'retranslate_portal_article'
+        output = io.StringIO()
+        with patch('botend.management.commands.retranslate_portal_article.ArticleTranslationService') as engine:
+            call_command(command, '--ids', str(article.pk), '--normalize-only', '--dry-run', stdout=output)
+            engine.assert_not_called()
+        article.refresh_from_db()
+        self.assertEqual(article.content_blocks, old)
+        self.assertIn('职业标题 1 处', output.getvalue())
+        self.assertIn('反斜杠 2 个', output.getvalue())
+
+        fake = FakeEngine([json.dumps(['法师', '职业工具', '⟦TAG_1⟧奥术天赋⟦/TAG_1⟧', '持续时间缩短4秒。'])])
+        service = ArticleTranslationService(engine=fake, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+        with patch('botend.management.commands.retranslate_portal_article.ArticleTranslationService', return_value=service):
+            with patch.object(service, '_glossary_for_article', return_value=WowNewsGlossary.empty()):
+                call_command(command, '--ids', str(article.pk), stdout=output)
+                with self.assertRaisesMessage(CommandError, '未生成可用译文'):
+                    call_command(command, '--ids', str(article.pk), stdout=output)
+        article.refresh_from_db()
+        zh = BeautifulSoup(loads_blocks(article.content_blocks_cn)[0]['html'], 'html.parser')
+        self.assertEqual(zh.select_one('h2.wh-class-heading').text, '法师')
+        self.assertEqual(zh.p.text.strip(), '持续时间缩短4秒。')
+        self.assertIn('持续时间缩短4秒', json.loads(article.content_cn)[0]['translated'])
+        self.assertIn('4.0 sec', article.content)
+        self.assertNotIn('\\', article.content)
+        self.assertIn('已保存', output.getvalue())
+        self.assertIn('长英文词 2 → 0', output.getvalue())
+
+
 class ArticleContentServiceTests(SimpleTestCase):
+    def test_decimal_spelling_and_time_change_language_have_the_same_facts(self):
+        self.assertTrue(has_matching_numbers('4.0 sec', '4秒'))
+        self.assertTrue(has_matching_numbers('duration is reduced by 4.0 sec', '持续时间缩短4秒'))
+        self.assertTrue(has_matching_numbers('cooldown reduced by 30.0 sec', '冷却时间减少30秒'))
+        self.assertTrue(has_matching_numbers('damage taken 15.0% and damage dealt 5.0%', '承受的伤害15%，造成的伤害5%。'))
+        self.assertFalse(has_matching_numbers('damage taken 15.0% and damage dealt 5.0%', '承受的伤害5%，造成的伤害15%。'))
+        self.assertFalse(has_matching_numbers('damage taken reduced by 15.0%', '造成的伤害降低15%。'))
+        for translated in ('持续时间缩短5秒', '持续时间缩短4分钟', '每4秒触发一次'):
+            self.assertFalse(has_matching_numbers('duration is reduced by 4.0 sec', translated))
+        self.assertFalse(has_matching_numbers('deals 839.552% damage for 1.5 sec', '造成839.553%伤害，持续1.6秒。'))
     def setUp(self):
         self.glossary_loaders = [
             patch.object(WowNewsGlossary, method, return_value=WowNewsGlossary.empty())

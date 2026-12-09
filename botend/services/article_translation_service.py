@@ -194,6 +194,8 @@ class ArticleTranslationService:
             "数组中形如 ⟦WOWTERM_001⟧ 的术语占位符必须原样保留，不得翻译、改写、拆分或删除。"
             "原样保留所有成对的 ⟦TAG_1⟧…⟦/TAG_1⟧ 和独立的 ⟦ATOM_1⟧，保持配对与嵌套，标签内文字仍需翻译。"
             "完整保留数值、小数、百分比、时间与距离单位及其含义。勿互换持续时间、触发间隔、删除值与新增值。"
+            "数据挖掘中的 Apply Aura: Dummy 统一译为「施加光环：虚拟效果」。数值后的 of Spell Power 和 of Attack Power "
+            "分别完整译为「法术强度」和「攻击强度」，不要残留英文 of。"
             "仅输出 JSON 数组（不要输出其它文字/解释/Markdown）。\n\n"
             f"输入JSON：\n{json.dumps(batch, ensure_ascii=False)}"
         )
@@ -311,26 +313,40 @@ class ArticleTranslationService:
             for index, source in enumerate(texts)
         ]
         translations, rejected = self._translate_block_units(texts, scopes, validators, glossary, branch)
+        markup_retries = [index for index in sorted(rejected) if not translations[index] and index in segment_by_item
+                          and segment_by_item[index].has_markup]
+        retry_values, _ = self._translate_block_units(
+            [texts[index] for index in markup_retries], [scopes[index] for index in markup_retries],
+            [validators[index] for index in markup_retries], glossary, branch, attempts=1,
+            prompt_prefix="重译整个句子。逐一保留 ⟦TAG_i⟧ 与 ⟦/TAG_i⟧ 的配对和嵌套，以及每个标签内外的数值及单位。\n",
+        )
+        for index, value in zip(markup_retries, retry_values):
+            translations[index] = value
         fallback = []
-        for index in sorted(rejected):
-            segment = segment_by_item.get(index)
-            if not translations[index] and segment and segment.has_markup:
-                fallback.extend((index, part, text) for part, text in segment.fallback_parts())
+        for index in markup_retries:
+            if not translations[index]:
+                fallback.extend((index, part, text) for part, text in segment_by_item[index].fallback_parts())
         if fallback:
+            part_validators = [lambda value, segment=segment_by_item[index], source=text:
+                               segment.accepts_fallback_part(source, value) for index, _, text in fallback]
             retry_values, _ = self._translate_block_units(
                 [text for _, _, text in fallback],
                 [scopes[index] for index, _, _ in fallback],
-                [lambda value, source=text: has_matching_numbers(source, value) for _, _, text in fallback],
-                glossary, branch,
+                part_validators, glossary, branch,
             )
             parts_by_item = {}
-            for (index, part, _), value in zip(fallback, retry_values):
+            for (index, part, text), value, validator in zip(fallback, retry_values, part_validators):
+                if not value:
+                    (value,), _ = self._translate_block_units(
+                        [text], [scopes[index]], [validator], glossary, branch, attempts=1,
+                        prompt_prefix="完整翻译这段文字，保留每个数值和单位，勿省略片段或留下英文说明。\n",
+                    )
                 if value:
                     parts_by_item.setdefault(index, {})[part] = value
             for index, parts in parts_by_item.items():
                 segment = segment_by_item[index]
                 candidate = segment.join_fallback(parts)
-                if segment.accepts(candidate):
+                if candidate and segment.accepts(candidate):
                     translations[index] = candidate
 
         result_blocks = []
@@ -344,7 +360,7 @@ class ArticleTranslationService:
             result_blocks.append(block)
         return result_blocks
 
-    def _translate_block_units(self, texts, scopes, validators, glossary, branch):
+    def _translate_block_units(self, texts, scopes, validators, glossary, branch, *, attempts=3, prompt_prefix=""):
         if not texts:
             return [], set()
         protected_units = protect_units(glossary, texts, scopes, branch=branch)
@@ -362,6 +378,7 @@ class ArticleTranslationService:
             rejected_batch = set()
             translations.extend(self._translate_protected_batch(
                 protected_units[start:i], glossary=glossary, validators=validators[start:i], rejected=rejected_batch,
+                attempts=attempts, prompt_prefix=prompt_prefix,
             ))
             rejected.update(start + index for index in rejected_batch)
             self.sleep_func(0.6)
@@ -377,6 +394,7 @@ class ArticleTranslationService:
         prompt_prefix: str = "",
         validators=None,
         rejected=None,
+        attempts=3,
     ) -> List[Optional[str]]:
         """Translate a batch while preserving indexes and bounding retries."""
         if not protected_batch:
@@ -388,7 +406,7 @@ class ArticleTranslationService:
         received_result = False
         received_aligned_result = False
 
-        for attempt in range(3):
+        for attempt in range(attempts):
             if not pending_indexes or request_budget[0] <= 0:
                 break
             pending_batch = [protected_batch[index] for index in pending_indexes]
@@ -426,11 +444,12 @@ class ArticleTranslationService:
                 if not pending_indexes:
                     return translated
 
-            if attempt < 2 and request_budget[0] > 0:
+            if attempt + 1 < attempts and request_budget[0] > 0:
                 self.sleep_func(1)
 
         if (
             not pending_indexes
+            or attempts == 1
             or received_aligned_result
             or not received_result
             or len(pending_indexes) == 1
@@ -448,6 +467,7 @@ class ArticleTranslationService:
                 prompt_prefix=prompt_prefix,
                 validators=[validators[index] for index in indexes] if validators is not None else None,
                 rejected=split_rejected,
+                attempts=attempts,
             )
             if rejected is not None:
                 rejected.update(indexes[index] for index in split_rejected)
@@ -484,7 +504,7 @@ class ArticleTranslationService:
             if translated_text_len < source_text_len * 0.18:
                 return True
             letters = [char for char in translated_plain if char.isalpha()]
-            return sum(char.isascii() for char in letters) > len(letters) * 0.6
+            return sum(char.isascii() for char in letters) > len(letters) * 0.35
         # 部分翻译检测：翻译文本长度应接近原文（至少 60%）
         if source_text_len >= 500 and translated_text_len < max(300, int(source_text_len * 0.6)):
             return True

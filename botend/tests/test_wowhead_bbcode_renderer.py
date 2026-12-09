@@ -10,6 +10,60 @@ from botend.services.wowhead_bbcode_renderer import extract_wowhead_print_html_c
 
 
 class WowheadBBCodeRendererTests(SimpleTestCase):
+    def test_decodes_display_escapes_without_touching_code_or_urls(self):
+        continuation = "\\ \\"
+        code = r"\[x\] " + continuation + " "
+        source = (
+            r"\[(839.552% of Spell Power) * 4\]" + "\n"
+            + f"Flametongue Weapon. {continuation}\n"
+            + rf"Keep a \ fragment in prose. [code]{code}[/code]"
+            + r"[url=https://www.wowhead.com/path?q=%5Bx%5D]Spell[/url]"
+        )
+        soup = BeautifulSoup(render_wowhead_bbcode(source), "html.parser")
+        self.assertIn("[(839.552% of Spell Power) * 4]", soup.get_text())
+        self.assertNotIn("Flametongue Weapon. \\", soup.get_text())
+        self.assertIn(r"Keep a \ fragment", soup.get_text())
+        self.assertEqual(soup.code.get_text(), code)
+        self.assertEqual(soup.a["href"], "https://www.wowhead.com/path?q=%5Bx%5D")
+
+    def test_normalizes_stored_datamining_tools_diff_and_list_like_new_articles(self):
+        classes = {"mage": "Mage", "paladin": "Paladin", "rogue": "Rogue", "shaman": "Shaman", "warlock": "Warlock"}
+        tool_tables = "".join(
+            f'<table><tr><th>Class Tools</th><td><a href="/ptr-2/talent-calc/{key}/spec">Talents</a></td></tr></table>'
+            for key in classes
+        )
+        body = (
+            tool_tables
+            + '<p id="controlled">Deals damage to <del><br/>nearby enemies. Damage reduced beyond 5 targets.<br/>Frost:<br/></del> '
+            '<ins><br/>5 nearby enemies.<br/>Frost:<br/></ins>60% of the direct damage.</p>'
+            '<ul id="effects">Effect #1 <li>Effect #2 Apply Aura: Dummy</li></ul>'
+            '<ol id="loose">Valid prose <b>must remain.</b><li>Normal item</li></ol>'
+            '<h5>Affected Spells</h5><table><tr><td><a href="/spell=445736">Blackened Soul</a></td></tr></table>'
+            '<p id="formula">' + r'\[(839.552% of Spell Power) * 4\]' + '</p>'
+            '<p id="continuation">' + 'Flametongue Weapon. \\ \\' + '</p>'
+            '<p id="breaks">One<br/> <br/><br/>Two</p><pre>' + r'\[code\]' + '</pre>'
+        )
+        normalized = normalize_wowhead_html_fragment(body)
+        newly_extracted, = extract_structured_article(f'<div class="news-post-content">{body}</div>',
+                                                    source='wowhead', base_url='https://www.wowhead.com/')
+        for result in (normalized, newly_extracted['html']):
+            soup = BeautifulSoup(result, 'html.parser')
+            self.assertEqual({tag['data-class-key']: tag.text for tag in soup.select('h2.wh-class-heading')}, classes)
+            self.assertEqual(len(soup.select('h2.wh-class-heading + table.wh-class-tools')), 5)
+            run = soup.select_one('#controlled')
+            self.assertEqual(len(run.find_all('br', recursive=False)), 3)
+            self.assertEqual(run.get_text().count('Frost:'), 1)
+            self.assertEqual(run.find('del').text, 'nearby enemies. Damage reduced beyond 5 targets.')
+            self.assertEqual(run.ins.text, '5 nearby enemies.')
+            self.assertNotIn('Effect #1', soup.select_one('#effects').text)
+            self.assertEqual([item.text for item in soup.select('#loose > li')], ['Valid prose must remain.', 'Normal item'])
+            self.assertEqual(soup.select_one('.wh-inline-entity-table').text, 'Blackened Soul')
+            self.assertEqual(soup.select_one('#formula').text, '[(839.552% of Spell Power) * 4]')
+            self.assertEqual(soup.select_one('#continuation').text.strip(), 'Flametongue Weapon.')
+            self.assertEqual(len(soup.select('#breaks br')), 2)
+            self.assertEqual(soup.pre.text, r'\[code\]')
+        self.assertEqual(normalize_wowhead_html_fragment(normalized), normalized)
+
     def test_malformed_url_does_not_break_other_source_rendering(self):
         rendered = render_wowhead_bbcode('[url=/news/1]visible[/url][img]https://[invalid[/img][url=/news/2]safe[/url]', base_url='https://www.wowhead.com/')
         self.assertIn('visible', rendered)
@@ -101,7 +155,8 @@ class WowheadBBCodeRendererTests(SimpleTestCase):
 
         self.assertIn("<del>241.5%</del><ins>220%</ins>", rendered)
         self.assertNotIn("[del copy=true]", rendered)
-        self.assertIn(r"\\[(percentOfAttackPower_format, ", rendered)
+        self.assertIn("[(percentOfAttackPower_format, ", rendered)
+        self.assertNotIn("\\[", rendered)
 
     def test_renders_safe_html_wrapper_as_html_instead_of_escaped_text(self):
         rendered = render_wowhead_bbcode(
