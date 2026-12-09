@@ -62,6 +62,37 @@ def render_sample(changes=None, sources=None, **overrides):
     return presenter.present_report(**{**options, **overrides})
 
 
+def describe(changes, sources, sid, name, cls, english, tooltip):
+    changes[sid] = {'diffs': diff('spell', Description_lang=('old', 'new'))}
+    sources[sid] = {'name': name, 'english': name, 'classes': {cls}, 'icon': '',
+                    'descriptions': (*english, '', ''), 'tooltip': tooltip}
+
+
+def inline_report_sample():
+    changes, sources = report_sample()
+    word_change = ('Increases the damage of Flametongue Weapon by 20% while Lava Lash is active.',
+                   'Increases the damage of Shadowflame Weapon by 30% while Lava Lash is active.')
+    describe(changes, sources, 60103, '熔岩猛击', 7, word_change,
+             ('熔岩猛击激活时，火舌武器的伤害提高20%。', word_change[1], True, False))
+    ascendance = ('进入升腾形态，施放熔岩爆裂，自动攻击敌人，每秒恢复法力，持续15秒。',
+                  '进入升腾形态，释放闪电箭，自动打击目标，每秒回复生命，持续15秒。')
+    describe(changes, sources, 114051, '升腾', 7, ('', ''), (*ascendance, True, True))
+    rewrite = ('Haste increased by 15%. Strength increased by 15%.',
+               'Obliterate and Frostscythe consume all Killing Machine stacks to grant 25% critical strike damage '
+               'and 1.5% haste per stack consumed for 8 seconds. Multiple applications can overlap.')
+    describe(changes, sources, 1230916, '血性大发', 6, rewrite, ('急速提高15%。力量提高15%。', rewrite[1], True, False))
+    return changes, sources
+
+
+def translate_inline_sample(source):
+    if 'Flametongue' in source:
+        return (source.replace('Increases the damage of ', '使')
+                .replace('Flametongue', '火舌武器').replace('Shadowflame', '暗影烈焰武器')
+                .replace(' Weapon by ', '的伤害提高').replace(' while Lava Lash is active.', '，熔岩猛击激活时生效。'))
+    return ('湮灭和冰霜镰刀消耗所有杀戮机器，使爆击伤害提高[[DIFF_0]]，并每消耗一层获得[[DIFF_1]]急速，'
+            '持续[[DIFF_2]]秒。多个效果可以叠加。')
+
+
 class WagoSkillDiffPresentationTests(SimpleTestCase):
     def test_clean_player_sections_with_real_build_sample(self):
         document, stats = render_sample()
@@ -92,7 +123,7 @@ class WagoSkillDiffPresentationTests(SimpleTestCase):
         self.assertIn('痛苦', soup.select_one('#spell-27243').parent.h4.text)
         mechanism = soup.select_one('#spell-5100')
         self.assertIn('火焰、自然、冰霜、暗影、奥术', mechanism.get_text())
-        self.assertIn('法术系别改为 暗影', mechanism.get_text())
+        self.assertEqual(mechanism.select_one('.comparison ins.diff-new').text, '暗影')
         self.assertIn('0.5 秒', mechanism.get_text())
         self.assertEqual(stats['class_spell_counts'], {1: 2, 7: 1, 2: 1, 12: 1, 9: 1, 5: 1})
         self.assertEqual([stats[key] for key in ('spell_count', 'tier_count', 'pvp_count', 'minor_count', 'class_count')],
@@ -200,10 +231,171 @@ class WagoSkillDiffPresentationTests(SimpleTestCase):
         self.assertIn('Strikes twice.', soup.select_one('#spell-1322277 .tooltip-text').text)
         self.assertNotIn('[[DIFF_', document)
 
+    def test_official_numeric_alignment_and_unchanged_english(self):
+        changes, sources = report_sample()
+        same = 'The plague lasts 12 sec.'
+        describe(changes, sources, 1327001, 'Death Knight Unholy 12.2 Class Set 4pc', 6,
+                 (same, same), ('疫病持续12秒。', same, True, False))
+        describe(changes, sources, 1327002, '疫病', 6, (same, same), (same, '疫病持续12秒。', False, True))
+        en_before, en_after = 'Deal 1280 plus 280% of Attack Power.', 'Deal 1280 plus 200% of Attack Power.'
+        describe(changes, sources, 1327003, '逆向回填', 1, (en_before, en_after),
+                 (en_before, '造成1280及200%攻击强度的伤害。', False, True))
+        describe(changes, sources, 1327004, '数值重复', 1, (en_before, en_after),
+                 ('造成280% 攻击强度的伤害，再造成280% 攻击强度的伤害。', en_after, True, False))
+
+        with patch.object(presenter, 'translate_descriptions') as translate:
+            document, _ = render_sample(changes, sources)
+        translate.assert_not_called()
+        soup = BeautifulSoup(document, 'html.parser')
+        unchanged = soup.select('#spell-1327001 .tooltip-text')
+        self.assertEqual([tip.text for tip in unchanged], ['疫病持续12秒。'])
+        self.assertFalse(unchanged[0].select('del, ins'))
+        self.assertFalse(soup.select('#spell-1327002 .tooltip-text'))
+        reversed_tip = soup.select_one('#spell-1327003 .tooltip-text')
+        self.assertEqual(reversed_tip.text, '造成1280及280%攻击强度 → 200%攻击强度的伤害。')
+        self.assertEqual(reversed_tip.select_one('del.diff-old').text, '280%攻击强度')
+        self.assertEqual(soup.select_one('#spell-1327004 .diff-old-block').text.count('280%'), 2)
+
+    def test_coefficient_fragments_follow_the_language_of_the_rendered_tooltip(self):
+        changes, sources = {}, {}
+        nova = ('Each hit deals 300% Attack Power and echoes for 25% of Attack Power.',
+                'Each hit deals 200% Attack Power and echoes for 25% of Attack Power.')
+        cocoon = ('The cocoon absorbs 7000% of Spell Power before expiring.',
+                  'The cocoon absorbs 4000% Spell Power before expiring.')
+        describe(changes, sources, 1327001, '虚空新星', 12, nova, (*nova, False, False))
+        describe(changes, sources, 1327002, 'Void Cocoon', 12, cocoon, (*cocoon, False, False))
+
+        with patch.object(presenter, 'translate_descriptions', side_effect=lambda batch: {
+            source: ('茧在消失前吸收[[DIFF_0]]伤害。' if 'cocoon' in source
+                     else '每次命中造成[[DIFF_0]]伤害，回响造成[[DIFF_1]]伤害。')
+            for source in batch
+        }):
+            document, _ = render_sample(changes, sources, allow_ai_translate=True)
+        soup = BeautifulSoup(document, 'html.parser')
+        self.assertEqual(soup.select_one('#spell-1327001 .tooltip-text').text,
+                         '每次命中造成300% 攻击强度 → 200% 攻击强度伤害，回响造成25% 攻击强度伤害。')
+        self.assertEqual(soup.select_one('#spell-1327002 .tooltip-text').text,
+                         '茧在消失前吸收7000% 法术强度 → 4000% 法术强度伤害。')
+
+        original, _ = render_sample(changes, sources)
+        soup = BeautifulSoup(original, 'html.parser')
+        self.assertEqual(soup.select_one('#spell-1327001 .tooltip-text').text,
+                         'Each hit deals 300% Attack Power → 200% Attack Power and echoes for 25% of Attack Power.')
+        self.assertEqual(soup.select_one('#spell-1327002 .tooltip-text').text,
+                         'The cocoon absorbs 7000% of Spell Power → 4000% Spell Power before expiring.')
+
+    def test_ambiguous_official_values_try_inline_translation_before_fallback(self):
+        changes, sources = {}, {}
+        english = ('Deals 300% Attack Power to the target and another 300% Attack Power nearby.',
+                   'Deals 200% Attack Power to the target and another 300% Attack Power nearby.')
+        official = '对目标造成300% 攻击强度的伤害，并对附近敌人造成300% 攻击强度的伤害。'
+        describe(changes, sources, 1327001, '虚空新星', 12, english, (official, english[1], True, False))
+        valid = '对目标造成[[DIFF_0]]伤害，对附近敌人造成[[DIFF_1]]伤害。'
+        source = 'Deals [[DIFF_0]] to the target and another [[DIFF_1]] nearby.'
+        self.assertIsNone(presenter._localized_numbers(
+            presenter._description_diff(*english)[0], official, chinese_before=True,
+        ))
+        with patch.object(presenter, 'translate_descriptions', return_value={source: valid}) as translate:
+            document, _ = render_sample(changes, sources, allow_ai_translate=True)
+        translate.assert_called_once_with([source])
+        soup = BeautifulSoup(document, 'html.parser')
+        tip, = soup.select('.tooltip-text')
+        self.assertEqual(tip.select_one('del.diff-old').text, '300% 攻击强度')
+        self.assertEqual(tip.select_one('ins.diff-new').text, '200% 攻击强度')
+        self.assertIn('对附近敌人造成300% 攻击强度伤害', tip.text)
+
+        with patch.object(presenter, 'translate_descriptions', return_value={
+            source: '对目标造成[[DIFF_0]]伤害。',
+        }) as translate:
+            document, _ = render_sample(changes, sources, allow_ai_translate=True)
+        translate.assert_called_once_with([source])
+        soup = BeautifulSoup(document, 'html.parser')
+        self.assertEqual(soup.select_one('del.diff-old-block').text, official)
+        self.assertEqual(soup.select_one('ins.diff-new-block').text, english[1])
+
+    def test_marked_translation_rejects_invalid_numbers_and_topology(self):
+        source = ('Deals [[DIFF_0]] damage to [[DEL_0]]all nearby enemies up to [[DIFF_1]] targets[[/DEL_0]]'
+                  '[[INS_0]][[DIFF_2]] nearby enemies[[/INS_0]].')
+        valid = ('对[[DEL_0]]附近所有敌人，最多[[DIFF_1]]个目标[[/DEL_0]]'
+                 '[[INS_0]]附近[[DIFF_2]]个敌人[[/INS_0]]造成[[DIFF_0]]点伤害。')
+        self.assertTrue(presenter._valid_translation(source, valid))
+        variants = (
+            valid.replace('[[/DEL_0]]', ''),
+            valid.replace('[[DIFF_1]]', ''),
+            valid.replace('[[DIFF_1]]', '[[DIFF_2]]').replace('附近[[DIFF_2]]', '附近[[DIFF_1]]'),
+            valid.replace('[[DIFF_0]]', '[[DIFF_0]]3'),
+            valid.replace('[[DIFF_0]]', '<b>[[DIFF_0]]</b>'),
+            valid.replace('附近所有敌人，最多', 'all nearby enemies'),
+            valid.replace('附近所有敌人，最多', '附近monastery'),
+            valid.replace('[[/DEL_0]][[INS_0]]', '[[INS_0]][[/DEL_0]]'),
+            valid.replace('[[/DEL_0]][[INS_0]]', '[[/DEL_0]]然后[[INS_0]]'),
+            valid.replace('[[DIFF_0]]', '[[DIFF_0]][[EXTRA_0]]'),
+        )
+        for invalid in variants:
+            with self.subTest(value=invalid):
+                self.assertFalse(presenter._valid_translation(source, invalid))
+        pieces = [('附近每秒造成 ', '附近每秒造成 '), ('one wave with 25%', 'two blasts with 30%'),
+                  (' 伤害。', ' 伤害。')]
+        template, fragments = presenter._protected(pieces, translate_words=True)
+        self.assertRegex(template, r'\[\[DEL_\d+\]\]one wave with \[\[DIFF_0\]\]')
+        self.assertRegex(template, r'\[\[INS_\d+\]\]two blasts with \[\[DIFF_1\]\]')
+        self.assertEqual(fragments, ['25%', '30%'])
+
+    def test_invalid_marked_translation_retries_once_then_reuses_official_old_text(self):
+        changes, sources = inline_report_sample()
+        responses = []
+
+        def translate(prompt, **kwargs):
+            batch = json.loads(prompt.split('\n', 1)[1])
+            responses.append(batch)
+            return json.dumps([
+                translate_inline_sample(source).replace('[[/DEL_', '[[INS_') if '[[DEL_' in source
+                else '暗影烈焰武器的伤害提高[[DIFF_0]]。' if 'Shadowflame' in source
+                else translate_inline_sample(source) for source in batch
+            ])
+
+        with tempfile.TemporaryDirectory() as temp, override_settings(WAGO_TOOLTIP_ZH_CACHE_PATH=Path(temp) / 'ai.json'), \
+                patch('core.glm.GLMClient') as factory:
+            factory.return_value.send_message.side_effect = translate
+            document, _ = render_sample(changes, sources, allow_ai_translate=True)
+        marked = [source for batch in responses for source in batch if '[[DEL_' in source]
+        self.assertEqual(len(marked), 2)
+        self.assertEqual(responses[1], [marked[0]])
+        self.assertEqual(len([source for batch in responses for source in batch
+                              if 'Shadowflame' in source and '[[DEL_' not in source]), 1)
+        soup = BeautifulSoup(document, 'html.parser')
+        spell = soup.select_one('#spell-60103')
+        self.assertEqual(spell.select_one('del.diff-old-block').text, '熔岩猛击激活时，火舌武器的伤害提高20%。')
+        self.assertEqual(spell.select_one('ins.diff-new-block').text, '暗影烈焰武器的伤害提高30%。')
+        self.assertNotRegex(spell.text, r'\[\[(?:/?DEL|/?INS|DIFF)_')
+
+    def test_diff_joins_short_islands_but_preserves_numbers_and_sentence_boundaries(self):
+        first = '进入升腾形态，挥击自动点燃目标，每秒恢复法力，持续15秒。'
+        second = '进入升腾形态，雷击自动冰冻敌人，每秒回复生命，持续15秒。'
+        pieces, rewrite = presenter._description_diff(first, second)
+        self.assertFalse(rewrite)
+        self.assertFalse(any(old == new and old in ('自动', '每', '秒') for old, new in pieces))
+        self.assertEqual(''.join(old for old, _ in pieces), first)
+        self.assertEqual(''.join(new for _, new in pieces), second)
+        pieces, _ = presenter._description_diff('基础伤害：26%，5%。烈焰之击。', '基础伤害：30%，8%。暗影之触。')
+        self.assertIn(('26%', '30%'), pieces)
+        self.assertIn(('5%', '8%'), pieces)
+        self.assertTrue(any(old == new and '。' in old for old, new in pieces))
+        for pieces, labels in (([('额外伤害', '')], ['del']), ([('', '额外伤害')], ['ins'])):
+            source, fragments = presenter._protected(pieces)
+            soup = BeautifulSoup(presenter._render_description(source, fragments, None), 'html.parser')
+            self.assertEqual([tag.name for tag in soup.find_all()], labels)
+
     def test_edge_dashboard_embedding_and_standalone_layout(self):
         from playwright.sync_api import sync_playwright
 
-        document, _ = render_sample()
+        changes, sources = inline_report_sample()
+        with tempfile.TemporaryDirectory() as temp, override_settings(WAGO_TOOLTIP_ZH_CACHE_PATH=Path(temp) / 'ai.json'), \
+                patch('core.glm.GLMClient') as factory:
+            factory.return_value.send_message.side_effect = lambda prompt, **_: json.dumps([
+                translate_inline_sample(source) for source in json.loads(prompt.split('\n', 1)[1])
+            ])
+            document, _ = render_sample(changes, sources, allow_ai_translate=True)
         embedded = _extract_portal_report_embedded_html(document)
         portal_css = (Path(__file__).resolve().parents[2] / 'static' / 'portal' / 'css' / 'portal.css').read_text(encoding='utf-8')
         with sync_playwright() as playwright:
@@ -229,8 +421,25 @@ class WagoSkillDiffPresentationTests(SimpleTestCase):
                         shade = page.locator('.skill-report--v2').evaluate('(node) => getComputedStyle(node).backgroundColor')
                         self.assertEqual(shade, 'rgba(0, 0, 0, 0)')
                         self.assertFalse(page.locator('.diff-versions').is_visible())
-                        warrior = page.locator('.class-group[data-class-key=warrior]')
-                        shaman = page.locator('.class-group[data-class-key=shaman]')
+                        for selector, decoration in (
+                            ('#spell-1322276 .tooltip-text del.diff-old', 'line-through'),
+                            ('#spell-1322276 .tooltip-text ins.diff-new', 'none'),
+                            ('#spell-60103 .tooltip-text del.diff-old', 'line-through'),
+                            ('#spell-1230916 del.diff-old-block', 'line-through'),
+                            ('#spell-1230916 ins.diff-new-block', 'none'),
+                        ):
+                            self.assertEqual(page.locator(selector).first.evaluate(
+                                '(node) => getComputedStyle(node).textDecorationLine'), decoration)
+                        word_change = page.locator('#spell-60103 .tooltip-text')
+                        self.assertEqual(word_change.count(), 1)
+                        self.assertEqual(word_change.locator('del.diff-old').all_text_contents(), ['火舌武器', '20%'])
+                        self.assertEqual(word_change.locator('ins.diff-new').all_text_contents(), ['暗影烈焰武器', '30%'])
+                        self.assertEqual(word_change.locator('.diff-arrow').count(), 2)
+                        self.assertNotRegex(word_change.text_content(), r'\[\[(?:/?DEL|/?INS|DIFF)_')
+                        self.assertIn('每消耗一层获得1.5%急速，持续8秒',
+                                      page.locator('#spell-1230916 ins.diff-new-block').text_content())
+                        warrior = page.locator('#diff-tier-set-1')
+                        shaman = page.locator('#diff-tier-set-7')
                         self.assertEqual(warrior.evaluate('(node) => getComputedStyle(node).borderLeftWidth'), '4px')
                         self.assertEqual(shaman.evaluate('(node) => getComputedStyle(node).marginTop'), '20px')
                         warrior_color = warrior.evaluate('(node) => getComputedStyle(node).borderLeftColor')
@@ -290,9 +499,10 @@ class RebuildWowSkillDiffReportTests(TestCase):
             result = monitor._generate_report('wowxptr', OLD, NEW, allow_ai_translate=False, update_snapshots=False)
             markup = (Path(temp) / 'static' / result['content_html_path']).read_text(encoding='utf-8')
         soup = BeautifulSoup(markup, 'html.parser')
-        old_tip, new_tip = soup.select('.tooltip-text')
-        self.assertIn('虚空灼烧造成 280% 攻击强度', old_tip.text)
-        self.assertIn('Void Burn deals 200% 攻击强度', new_tip.text)
+        tip, = soup.select('.tooltip-text')
+        self.assertEqual(tip.text, '虚空灼烧造成 280% 攻击强度 → 200% 攻击强度 点伤害。')
+        self.assertEqual(tip.select_one('del.diff-old').text, '280% 攻击强度')
+        self.assertEqual(tip.select_one('ins.diff-new').text, '200% 攻击强度')
         self.assertEqual(result['class_count'], 1)
         self.assertIn('战士', result['summary_title'])
 

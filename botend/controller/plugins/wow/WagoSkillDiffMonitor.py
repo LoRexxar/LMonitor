@@ -7245,7 +7245,9 @@ class WagoSkillDiffMonitor(BaseScan):
                 base = number(row.get('EffectBasePoints'))
             if base:
                 return clean(abs(base) * ticks)
-            for key, unit in (('BonusCoefficientFromAP', '攻击强度'), ('EffectBonusCoefficient', '法术强度'), ('Coefficient', '法术强度')):
+            attack = '攻击强度' if chinese else 'Attack Power'
+            spell = '法术强度' if chinese else 'Spell Power'
+            for key, unit in (('BonusCoefficientFromAP', attack), ('EffectBonusCoefficient', spell), ('Coefficient', spell)):
                 ratio = number(row.get(key))
                 if ratio:
                     return f'{build_diff.coefficient(abs(ratio) * ticks)} {unit}'
@@ -7682,14 +7684,18 @@ body{{font-family:ui-sans-serif,system-ui,Segoe UI,Arial;margin:0;padding:16px;l
             zh_row = self._build_spell_text_row(to_build, sid, 'zhCN')
             rows = [self._build_spell_text_row(build, sid, 'enUS') for build in (from_build, to_build)]
             localized = [self._build_spell_text_row(build, sid, 'zhCN') for build in (from_build, to_build)]
-            descriptions = [(row.get('Description_lang') or row.get('AuraDescription_lang')
-                             or zh.get('Description_lang') or zh.get('AuraDescription_lang') or '')
-                            for row, zh in zip(rows, localized)]
+            descriptions = [(row.get('Description_lang') or row.get('AuraDescription_lang') or '') for row in rows]
             fields = {diff['field']: diff for table in ('spell', 'spelldescription')
                       for item in spell_changes[sid]['diffs'].get(table, ()) for diff in item['fields']}
             raw = fields.get('Description_lang') or fields.get('AuraDescription_lang') or {}
-            en_before, en_after = (value or raw.get(side) or ''
-                                   for value, side in zip(descriptions, ('before', 'after')))
+            if self.locale == 'enUS':
+                descriptions = [value or raw.get(side) or '' for value, side in zip(descriptions, ('before', 'after'))]
+            en_before, en_after = ('' if build_diff.CJK.search(value) else value for value in descriptions)
+            before, after = (
+                official or english or row.get('Description_lang') or row.get('AuraDescription_lang') or raw.get(side) or ''
+                for official, english, row, side in zip((zh_before, zh_after), (en_before, en_after),
+                                                        localized, ('before', 'after'))
+            )
             english = (rows[1].get('Name_lang') or rows[0].get('Name_lang') or names.get(sid) or '')
             if not english:
                 english = self._fetch_db2_row_by_id_requests('SpellName', to_build, sid, locale_override='enUS').get('Name_lang') or ''
@@ -7704,7 +7710,7 @@ body{{font-family:ui-sans-serif,system-ui,Segoe UI,Arial;margin:0;padding:16px;l
                 'icon': self._report_spell_icon_url(metadata[sid].get('icon') or ''),
                 'classes': self._spell_class_ids(sid, spell_to_specs, spec_to_class, to_build),
                 'descriptions': (en_before, en_after, zh_before, zh_after),
-                'tooltip': (zh_before or en_before, zh_after or en_after, bool(zh_before), bool(zh_after)),
+                'tooltip': (before, after, bool(zh_before), bool(zh_after)),
             }
 
         with ThreadPoolExecutor(max_workers=8) as executor:

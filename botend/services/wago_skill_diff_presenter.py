@@ -24,9 +24,13 @@ SET_NAME = re.compile(r'(.+?)\s+(\d+\.\d+(?:\.\d+)?)\s+Class Set\s+([24])\s*pc\b
 TEST_NAME = re.compile(r'^(?:\[(?:DNT|PH|NYI)\]|\(DNT\)|(?:QA|TEST)\s)', re.I)
 SPELL_REF = re.compile(r'\$(?:@spell(?:desc|aura|name)(\d+)|(\d+)[a-z])', re.I)
 CJK = re.compile(r'[\u3400-\u9fff]')
-NUM = r'[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:%\s*(?:攻击强度|法术强度)|%)?'
-INLINE = re.compile(fr'(?P<number>{NUM})|(?P<word>[A-Za-z]+(?:[\'’-][A-Za-z]+)*)|\s+|.', re.S)
-TOKEN = re.compile(r'\[\[DIFF_\d+\]\]')
+NUM = r'[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:%(?:\s*(?:攻击强度|法术强度|(?:of\s+)?(?:Attack|Spell)\s+Power\b))?)?'
+INLINE = re.compile(fr'(?P<number>{NUM})|(?P<word>[A-Za-z]+(?:[\'’-][A-Za-z]+)*)|\s+|.', re.S | re.I)
+NUMBER = re.compile(NUM, re.I)
+ENGLISH_COEFFICIENT_UNIT = re.compile(r'(?<=%)(\s*)(?:of\s+)?(Attack|Spell)\s+Power\b', re.I)
+TOKEN = re.compile(r'\[\[(?:(?:DIFF_(?P<index>\d+))|(?P<close>/)?(?P<side>DEL|INS)_(?P<pair>\d+))\]\]')
+REPLACEMENT = re.compile(r'(\[\[/DEL_(\d+)\]\])\s*(?=\[\[INS_\2\]\])')
+DIFF_ARROW = '<span class="diff-arrow" aria-hidden="true"> → </span>'
 ROW_ID_KEYS = {'ID', 'SpellID', 'DifficultyID', 'ContentTuningID', 'EffectIndex'}
 ADDED_REMOVED_KEYS = ROW_ID_KEYS | {'Effect', 'EffectAura'}
 COEFFICIENTS = {'BonusCoefficientFromAP', 'EffectBonusCoefficient', 'Coefficient'}
@@ -179,46 +183,105 @@ def _tone(change):
 def _semantic(change):
     label, display, direction = _field_display(change)
     if change.key == 'SchoolMask':
-        return ('法术系别改为 ' + _value('new', _school_mask(change.new))
-                + '（原为 ' + _value('old', _school_mask(change.old)) + '）')
+        pair = _value_pair(_school_mask(change.old) if change.old else '',
+                           _school_mask(change.new) if change.new else '')
+        return f'法术系别（{pair}）'
     if not label:
         return ''
     old, new = number(change.old), number(change.new)
-    before = _value('old', display(old) if old is not None else change.old)
-    after = _value('new', display(new) if new is not None else change.new)
+    pair = _value_pair(display(old) if old is not None else change.old,
+                       display(new) if new is not None else change.new)
     delta = format_delta_pct(old, new)
     if direction and delta and new != old:
         verb = ('延长' if new > old else '缩短') if change.key in TIMES else ('提高' if new > old else '降低')
-        return f'{label}{verb} {delta[1:]}（{before} → {after}） <span class="delta">{delta}</span>'
+        return f'{label}{verb} {delta[1:]}（{pair}） <span class="delta">{delta}</span>'
     if old in (None, 0) and new and change.key == 'ProcCategoryRecovery':
-        return f'新增触发间隔（{before} → {after}）'
-    return f'{label}（{before} → {after}）'
+        return f'新增触发间隔（{pair}）'
+    return f'{label}（{pair}）'
 
 
 def _value(kind, value):
-    return f'<span class="diff-{kind}">{html.escape(str(value or "—"))}</span>'
+    tag = 'del' if kind == 'old' else 'ins'
+    text = str(value)
+    numeric = ' data-diff-number' if NUMBER.fullmatch(text) else ''
+    return f'<{tag} class="diff-{kind}"{numeric}>{html.escape(text)}</{tag}>'
+
+
+def _value_pair(old, new):
+    return DIFF_ARROW.join(_value(kind, value) for kind, value in (('old', old), ('new', new))
+                           if value is not None and value != '')
+
+
+def _number_pair(old, new):
+    return NUMBER.fullmatch(old.strip()) and NUMBER.fullmatch(new.strip())
+
+
+def _small_island(text):
+    if re.search(r'[.!?。！？\r\n\d]', text):
+        return False
+    letters = re.findall(r'[A-Za-z]+(?:[\'’-][A-Za-z]+)*|[\u3400-\u9fff]', text)
+    return len(letters) <= (2 if CJK.search(text) and all(CJK.fullmatch(word) for word in letters) else 1)
 
 
 def _description_diff(before, after):
-    """按可见字词比较，数额、百分号与攻强/法强单位作为整体。"""
+    """返回逐段旧值、新值，以及是否为整段重做。"""
     a = [match[0] for match in INLINE.finditer(before)]
     b = [match[0] for match in INLINE.finditer(after)]
+    matcher = SequenceMatcher(None, a, b, autojunk=False)
+    if before and after and max(len(before), len(after)) >= 24 and matcher.ratio() < .30:
+        return [(before, after)], True
+
     pieces = []
-    for action, i, j, k, l in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+    for action, i, j, k, l in matcher.get_opcodes():
         old, new = ''.join(a[i:j]), ''.join(b[k:l])
-        if action == 'equal':
-            pieces.append((new, ''))
-            continue
-        fragment = []
-        if old:
-            fragment.append(_value('old', old))
-        if new:
-            fragment.append(_value('new', new))
-        pieces.append(('', ' → '.join(fragment)))
-    return pieces
+        if action != 'equal' and len(pieces) >= 2:
+            left_old, left_new = pieces[-2]
+            island_old, island_new = pieces[-1]
+            if (left_old != left_new and island_old == island_new and _small_island(island_old)
+                    and not (_number_pair(left_old, left_new) and _number_pair(old, new))):
+                pieces[-2:] = [(left_old + island_old + old, left_new + island_new + new)]
+                continue
+        pieces.append((old, new))
+    return pieces, False
 
 
-def _protected(pieces):
+def _localize_coefficient_units(text):
+    return ENGLISH_COEFFICIENT_UNIT.sub(
+        lambda match: match[1] + ('攻击强度' if match[2].lower() == 'attack' else '法术强度'), text,
+    )
+
+
+def _localized_numbers(pieces, chinese, *, chinese_before):
+    changes = [(old, new) for old, new in pieces if old != new]
+    if not changes or not all(_number_pair(old, new) for old, new in changes):
+        return None
+
+    found = list(NUMBER.finditer(chinese))
+    replacements = {}
+    for old, new in changes:
+        old, new = _localize_coefficient_units(old.strip()), _localize_coefficient_units(new.strip())
+        expected = old if chinese_before else new
+        matches = [match for match in found if re.sub(r'\s+', '', match[0]) == re.sub(r'\s+', '', expected)]
+        if len(matches) != 1 or matches[0].start() in replacements:
+            return None
+        match = matches[0]
+        value = new if chinese_before else old
+        if '%' in value and '%' in match[0]:
+            spacing = re.match(r'\s*', match[0].split('%', 1)[1])[0]
+            value = re.sub(r'%\s*', '%' + spacing, value)
+        replacements[match.start()] = (match.end(), (match[0], value) if chinese_before else (value, match[0]))
+
+    localized = []
+    cursor = 0
+    for start, (end, pair) in sorted(replacements.items()):
+        prose = chinese[cursor:start]
+        localized.extend(((prose, prose), pair))
+        cursor = end
+    localized.append((chinese[cursor:], chinese[cursor:]))
+    return localized
+
+
+def _protected(pieces, *, translate_words=False):
     fragments = []
 
     def replace(fragment):
@@ -226,18 +289,68 @@ def _protected(pieces):
         fragments.append(fragment)
         return token
 
-    source = ''.join(replace(markup) if markup else re.sub(
-        rf'{TOKEN.pattern}|{NUM}', lambda match: replace(html.escape(match[0])), plain,
-    ) for plain, markup in pieces)
-    return source, fragments
+    def protect_text(value):
+        return re.sub(rf'\[\[|\]\]|{NUM}', lambda match: replace(html.escape(match[0])), value, flags=re.I)
+
+    source = []
+    for index, (old, new) in enumerate(pieces):
+        if old == new:
+            source.append(protect_text(new))
+        elif translate_words and re.search(r'[A-Za-z]', NUMBER.sub('', old + ' ' + new)):
+            source.extend(f'[[{side}_{index}]]{protect_text(value)}[[/{side}_{index}]]'
+                          for side, value in (('DEL', old), ('INS', new)) if value.strip())
+        else:
+            source.append(replace(_value_pair(old, new)))
+    return ''.join(source), fragments
+
+
+def _translation_topology(value):
+    order = []
+    numbers = {}
+    bodies = {}
+    active = None
+    for mark in TOKEN.finditer(value):
+        if not mark['side']:
+            if mark['index'] in numbers:
+                return None
+            numbers[mark['index']] = active
+            continue
+        key = (mark['side'], mark['pair'])
+        order.append(mark[0])
+        if mark['close']:
+            if active != key or not (body := value[start:mark.start()].strip()):
+                return None
+            bodies[key] = TOKEN.sub('', body)
+            active = None
+        else:
+            if active or key in bodies:
+                return None
+            active, start = key, mark.end()
+    return None if active else (order, numbers, bodies)
 
 
 def _valid_translation(source, value):
     if not isinstance(value, str) or not CJK.search(value):
         return False
-    tokens = TOKEN.findall(value)
     plain = TOKEN.sub('', value)
-    return Counter(tokens) == Counter(TOKEN.findall(source)) and not re.search(r'\d|\[\[|\]\]', plain)
+    if re.search(r'\d|\[\[|\]\]|<\s*[/!?]?\s*[A-Za-z]', plain):
+        return False
+    expected = _translation_topology(source)
+    actual = _translation_topology(value)
+    if (expected is None or actual is None or actual[:2] != expected[:2]
+            or REPLACEMENT.findall(value) != REPLACEMENT.findall(source)):
+        return False
+    for key, body in expected[2].items():
+        if re.search(r'[A-Za-z]{2,}', body):
+            translated = actual[2][key]
+            words = set(re.findall(r'[A-Za-z]{3,}', translated.lower()))
+            if not CJK.search(translated) or words - {'pvp', 'pve', 'dps', 'ptr', 'aoe', 'dot', 'hot', 'npc'}:
+                return False
+    return True
+
+
+def _has_inline_changes(source):
+    return any(mark['side'] for mark in TOKEN.finditer(source))
 
 
 def translate_descriptions(sources):
@@ -251,30 +364,41 @@ def translate_descriptions(sources):
             translations = _load(path, {}) or {}
             normalized = {source: ' '.join(source.split()) for source in sources}
             keys = {source: hashlib.sha256(source.encode()).hexdigest() for source in set(normalized.values())}
-            missing = sorted(source for source, key in keys.items() if key not in translations)
-            cached_count = len(translations)
+            missing = sorted(source for source, key in keys.items() if key not in translations
+                             or (_has_inline_changes(source) and not _valid_translation(source, translations[key])))
+            changed = False
             for offset in range(0, len(missing), 12):
                 batch = missing[offset:offset + 12]
                 output = _translate_batch(batch)
                 if len(output) != len(batch):
                     continue
                 for source, value in zip(batch, output):
-                    translations[keys[source]] = value.strip() if _valid_translation(source, value) else ''
-            if len(translations) != cached_count:
+                    valid = _valid_translation(source, value)
+                    if not valid and _has_inline_changes(source):
+                        retry = _translate_batch([source], retry=True)
+                        if not retry or not _valid_translation(source, retry[0]):
+                            continue
+                        value, valid = retry[0], True
+                    translations[keys[source]] = value.strip() if valid else ''
+                    changed = True
+            if changed:
                 _write(path, translations)
             return {source: translations.get(keys[normalized[source]]) for source in sources}
     except (OSError, ValueError, TypeError):
         return {}
 
 
-def _translate_batch(sources):
+def _translate_batch(sources, *, retry=False):
     from core.glm import GLMClient
 
     try:
         client = GLMClient(scope='translation')
         response = client.send_message(
             '将 JSON 数组逐项译为《魔兽世界》国服术语的简体中文。每个 [[DIFF_序号]] 是已核实的数值或改动片段，'
-            '原样保留每个占位符，不添加数值，不添加 HTML。只输出同长度的 JSON 字符串数组。\n'
+            '原样保留每个占位符及 [[DEL_序号]]/[[/DEL_序号]]、[[INS_序号]]/[[/INS_序号]] 标签对，'
+            '保持标签顺序，每个数值占位符仍在原来的标签内或外。翻译标签内外的英文，不残留英文词，不添加数值或 HTML。'
+            + ('上次未通过校验，请核对所有占位符、标签配对、位置和片段是否完整翻译。' if retry else '')
+            + '只输出同长度的 JSON 字符串数组。\n'
             + json.dumps(sources, ensure_ascii=False), thinking_type='disabled',
         )
         value = json.loads((response or '').strip().removeprefix('```json').removesuffix('```').strip())
@@ -285,7 +409,76 @@ def _translate_batch(sources):
 
 def _render_description(source, fragments, translated):
     visible = translated if _valid_translation(source, translated) else source
-    return TOKEN.sub(lambda match: fragments[int(match[0][7:-2])], html.escape(visible))
+    if CJK.search(visible):
+        fragments = [_localize_coefficient_units(fragment) for fragment in fragments]
+    escaped = html.escape(visible)
+    escaped = REPLACEMENT.sub(r'\1' + DIFF_ARROW, escaped)
+
+    def markup(match):
+        if match['index'] is not None:
+            return fragments[int(match['index'])]
+        tag, kind = ('del', 'old') if match['side'] == 'DEL' else ('ins', 'new')
+        return f'</{tag}>' if match['close'] else f'<{tag} class="diff-{kind}">'
+
+    return TOKEN.sub(markup, escaped)
+
+
+@dataclass(frozen=True)
+class TooltipLine:
+    source: str
+    fragments: list
+    chinese: bool
+    side: str = ''
+
+    def needs_translation(self):
+        return not self.chinese and bool(re.search(r'[A-Za-z]{2,}', TOKEN.sub('', self.source)))
+
+
+def _tooltip_line(pieces, chinese, *, side='', translate_words=False):
+    source, fragments = _protected(pieces, translate_words=translate_words)
+    return TooltipLine(source, fragments, chinese, side)
+
+
+def _tooltip_lines(spell, source, render_text, allow_ai_translate):
+    before, after, old_zh, new_zh = source['tooltip']
+    if not (before or after):
+        return None, ()
+    old, new = render_text(spell.id, before, after, old_zh, new_zh)
+    if not (old and new):
+        text = old or new
+        return (_tooltip_line([(text, text)], old_zh if old else new_zh) if text else None), ()
+
+    fallback = (_tooltip_line([(old, old)], old_zh, side='old'),
+                _tooltip_line([(new, new)], new_zh, side='new'))
+    mixed = old_zh != new_zh
+    comparable = (old, new)
+    if mixed:
+        english = source['descriptions'][:2]
+        if len(english) != 2 or not all(text and not CJK.search(text) for text in english):
+            return None, fallback
+        comparable = render_text(spell.id, *english, False, False)
+        if not all(comparable):
+            return None, fallback
+    if comparable[0] == comparable[1]:
+        text = old if old_zh else new
+        return (_tooltip_line([(text, text)], old_zh or new_zh) if spell.tier else None), ()
+
+    pieces, rewrite = _description_diff(*comparable)
+    if rewrite:
+        return None, fallback
+    if mixed:
+        localized = _localized_numbers(pieces, old if old_zh else new, chinese_before=old_zh)
+        if localized:
+            return _tooltip_line(localized, True), ()
+        if not allow_ai_translate:
+            return None, fallback
+    inline = _tooltip_line(pieces, old_zh and new_zh,
+                           translate_words=allow_ai_translate and not (old_zh and new_zh))
+    if _has_inline_changes(inline.source) or (mixed and inline.needs_translation()):
+        return inline, fallback
+    if mixed:
+        return None, fallback
+    return inline, ()
 
 
 @dataclass(frozen=True)
@@ -396,6 +589,7 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
     counts = Counter()
     class_counts = Counter()
     descriptions = {}
+    inline_fallbacks = {}
     minor = []
     ai_sources = set()
     for spell, changes in groups:
@@ -422,26 +616,25 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
                 sections['pvp'][class_id].setdefault(spec, []).append((spell, pvp, facts, not pve))
         # PvP 系数常不出现在描述中，只有包含 PvE 变更的卡片显示技能说明。
         if pve:
-            before, after, old_zh, new_zh = spell_sources[spell.id]['tooltip']
-            if before or after:
-                old, new = render_text(spell.id, before, after, old_zh, new_zh)
-                if old == new and not spell.tier:
-                    continue
-                parts = [('', _description_diff(old, new), old_zh and new_zh)] if old and new else [('', [(old or new, '')], old_zh or new_zh)]
-                if old and new and old_zh != new_zh:
-                    parts = [('old', [(old, '')], old_zh), ('new', [(new, '')], new_zh)]
-                elif not (old_zh or new_zh) and old and new and any(
-                    re.search(r'[A-Za-z]{2,}', re.sub(r'<[^>]*>', '', fragment)) for _, fragment in parts[0][1]
-                ):
-                    parts = [('old', [(old, '')], False), ('new', [(new, '')], False)]
-                descriptions[spell.id] = []
-                for side, pieces, chinese in parts:
-                    source, fragments = _protected(pieces)
-                    descriptions[spell.id].append((side, source, fragments))
-                    if allow_ai_translate and not chinese and re.search(r'[A-Za-z]{2,}', TOKEN.sub('', source)):
-                        ai_sources.add(source)
+            inline, fallback = _tooltip_lines(spell, spell_sources[spell.id], render_text, allow_ai_translate)
+            if inline or fallback:
+                lines = (inline,) if inline else fallback
+                descriptions[spell.id] = lines
+                if inline and fallback:
+                    inline_fallbacks[spell.id] = fallback
+                if allow_ai_translate:
+                    ai_sources.update(line.source for line in lines if line.needs_translation())
 
     translated = translate_descriptions(sorted(ai_sources)) if ai_sources else {}
+    fallback_sources = set()
+    for sid, fallback in inline_fallbacks.items():
+        source = descriptions[sid][0].source
+        if not _valid_translation(source, translated.get(source)):
+            descriptions[sid] = fallback
+            fallback_sources.update(line.source for line in fallback if line.needs_translation())
+    fallback_sources.difference_update(ai_sources)
+    if fallback_sources:
+        translated.update(translate_descriptions(sorted(fallback_sources)))
     counts['minor_count'] = len(minor)
     counts['class_count'] = len(class_counts)
     shown = Counter()
@@ -469,9 +662,14 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
         tip = ''
         if primary and spell.id in descriptions:
             paragraphs = []
-            for side, source, fragments in descriptions[spell.id]:
+            for line in descriptions[spell.id]:
+                side, source = line.side, line.source
                 label = f'<b class="tooltip-label">{"旧版" if side == "old" else "新版"}</b>' if side else ''
-                value = _render_description(source, fragments, translated.get(source))
+                value = _render_description(source, line.fragments, translated.get(source))
+                if side == 'old':
+                    value = f'<del class="diff-old-block">{value}</del>'
+                elif side == 'new':
+                    value = f'<ins class="diff-new-block">{value}</ins>'
                 paragraphs.append(f'<p class="tooltip-text" data-side="{side}">{label}<span>{value}</span></p>')
             tip = f'<div class="tooltip-stack">{"".join(paragraphs)}</div>'
         details = []
@@ -479,7 +677,8 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
             origin = f'<small>副法术 #{change.spell_id}</small>' if change.spell_id != spell.id else ''
             key = html.escape(f'{change.table}.{change.key}')
             details.append(f'<tr><th scope="row">{origin}<code>{key}</code></th>'
-                           f'<td>{_value("old", change.old)}</td><td>{_value("new", change.new)}</td></tr>')
+                           f'<td>{_value("old", change.old) if change.old != "" else "—"}</td>'
+                           f'<td>{_value("new", change.new) if change.new != "" else "—"}</td></tr>')
         direction = f'<span class="direction">{TONES[tone]}</span>' if core else ''
         return (
             f'<article class="spell" id="{ident}" data-spell-id="{spell.id}" data-tone="{tone}" '
@@ -866,8 +1065,15 @@ body.skill-report-standalone > .skill-report--v2 { color-scheme: light dark; }
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
-.skill-report--v2 .diff-old { background: var(--old-bg); color: var(--old); text-decoration: line-through; }
-.skill-report--v2 .diff-new { background: var(--new-bg); color: var(--new); font-weight: 700; }
+.skill-report--v2 del.diff-old {
+  background: var(--old-bg);
+  color: var(--old);
+  text-decoration: line-through;
+  text-decoration-thickness: 1.6px;
+}
+.skill-report--v2 ins.diff-new { background: var(--new-bg); color: var(--new); text-decoration: none; font-weight: 700; }
+.skill-report--v2 [data-diff-number] { display: inline-block; max-width: 100%; }
+.skill-report--v2 .diff-arrow { color: var(--muted); font-weight: 700; white-space: nowrap; }
 .skill-report--v2 .comparison, .skill-report--v2 .tooltip-stack, .skill-report--v2 .tech-details {
   margin-inline-start: var(--spell-title-indent);
 }
@@ -896,7 +1102,14 @@ body.skill-report-standalone > .skill-report--v2 { color-scheme: light dark; }
 .skill-report--v2 .tooltip-text[data-side="old"] { border-left-color: var(--old); background: var(--old-bg); }
 .skill-report--v2 .tooltip-text[data-side="new"] { border-left-color: var(--new); background: var(--new-bg); }
 .skill-report--v2 .tooltip-label { font-size: .75rem; white-space: nowrap; }
-.skill-report--v2 .tooltip-text > span { min-width: 0; }
+.skill-report--v2 .tooltip-text > span { min-width: 0; overflow-wrap: anywhere; }
+.skill-report--v2 del.diff-old-block {
+  color: var(--old);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--old) 65%, transparent);
+  text-decoration-thickness: 1.6px;
+}
+.skill-report--v2 ins.diff-new-block { color: var(--new); text-decoration: none; }
 .skill-report--v2 [data-side="old"] .tooltip-label { color: var(--old); }
 .skill-report--v2 [data-side="new"] .tooltip-label { color: var(--new); }
 .skill-report--v2 summary { cursor: pointer; }
