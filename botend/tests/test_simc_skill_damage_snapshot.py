@@ -494,7 +494,7 @@ class SimcSkillDamageSnapshotServiceTests(TestCase):
              mock.patch.object(service, 'prune_obsolete_snapshots') as prune:
             service.generate(materialize_result=False)
 
-        prune.assert_called_once_with()
+        prune.assert_called_once_with(data_branch='retail')
 
     def test_generation_materializes_before_retention_can_delete_its_snapshot(self):
         snapshot = SimcSkillDamageSnapshot.objects.create(
@@ -504,7 +504,7 @@ class SimcSkillDamageSnapshotServiceTests(TestCase):
         )
         service = SimcSkillDamageSnapshotService(snapshot)
 
-        def delete_snapshot():
+        def delete_snapshot(*, data_branch):
             SimcSkillDamageSnapshot.objects.filter(pk=snapshot.pk).delete()
 
         with mock.patch.object(service, '_profiles', return_value=[]), \
@@ -5372,6 +5372,7 @@ class SimcSkillDamageSnapshotAPITests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(body['data']['job']['id'], current.pk)
         self.assertEqual(body['data']['job']['identity'], {
+            'data_branch': 'retail',
             'simc_revision': current_revision,
             'game_build': current_build,
             'schema_revision': SimcSkillDamageSnapshotService.DATASET_SCHEMA_REVISION,

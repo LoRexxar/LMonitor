@@ -6063,7 +6063,7 @@ function renderSimcSkillDamageSnapshot(snapshot) {
     const conditionFilters = document.getElementById('simc-skill-damage-condition-filters');
     const talentFilterList = document.getElementById('simc-skill-damage-filter-talents');
     const buffFilterList = document.getElementById('simc-skill-damage-filter-buffs');
-    const targetTabs = Array.from(document.querySelectorAll('.simc-skill-damage-target-tab'));
+    const targetTabs = Array.from(document.querySelectorAll('.simc-skill-damage-target-tab[data-target-count]'));
     if (!body || !identityEl || !unresolvedEl || !specSelect || !heroTreeSelect || !searchInput
         || !nameSortButton || !finalSortButton || !nameSortHeader || !finalSortHeader
         || !globalModifiersEl || !conditionFilters || !talentFilterList || !buffFilterList
@@ -6072,8 +6072,9 @@ function renderSimcSkillDamageSnapshot(snapshot) {
     const targetCount = String(activeTargetTab ? activeTargetTab.dataset.targetCount : '1');
 
     const identity = snapshot && snapshot.identity ? snapshot.identity : {};
+    const branch = identity.data_branch || 'retail';
     identityEl.textContent = snapshot
-        ? `SimC ${identity.simc_revision || '-'} · DBC ${identity.game_build || '-'} · schema r${identity.schema_revision || '-'}`
+        ? `${branch === 'ptr' ? '[PTR] ' : ''}SimC ${identity.simc_revision || '-'} · DBC ${identity.game_build || '-'} · schema r${identity.schema_revision || '-'}`
         : '尚无成功快照';
     const unresolved = snapshot && Array.isArray(snapshot.unresolved)
         ? snapshot.unresolved.filter(item => item && typeof item === 'object')
@@ -6100,7 +6101,7 @@ function renderSimcSkillDamageSnapshot(snapshot) {
     if (!unresolved.length && snapshot && (snapshot.unresolved_reference || (snapshot.actor_page && snapshot.actor_page.unresolved))) {
         const reference = snapshot.unresolved_reference || snapshot.actor_page.unresolved;
         const count = reference.count == null ? '数量单独统计' : `${reference.count}项`;
-        const href = `/api/simc-skill-damage/?${new URLSearchParams({view: 'unresolved_fragment', stream: '1',
+        const href = `/api/simc-skill-damage/?${new URLSearchParams({view: 'unresolved_fragment', stream: '1', branch,
             snapshot_id: String(reference.snapshot_id || snapshot.id), actor_id: String(reference.actor_id || ''), offset: '0', fragment_limit: '16384'})}`;
         unresolvedEl.innerHTML = `未解析明细独立存储（${escapeHtml(count)}），不计入下方已解析伤害列表。<a class="ml-2 underline" target="_blank" rel="noopener" href="${escapeHtml(href)}">查看有界原始片段</a>`;
         unresolvedEl.classList.remove('hidden');
@@ -6523,25 +6524,36 @@ function initSimcSkillDamagePanel() {
     const finalSortButton = document.getElementById('simc-skill-damage-sort-final');
     const conditionFilters = document.getElementById('simc-skill-damage-condition-filters');
     const filterTabs = Array.from(panel.querySelectorAll('.simc-skill-damage-filter-tab'));
-    const targetTabs = Array.from(panel.querySelectorAll('.simc-skill-damage-target-tab'));
+    const targetTabs = Array.from(panel.querySelectorAll('.simc-skill-damage-target-tab[data-target-count]'));
+    const branchTabs = Array.from(panel.querySelectorAll('#simc-skill-damage-branch-tabs [data-branch]'));
     const excludedConditionKeysByScope = new Map();
     panel.__simcSkillDamageFilterState = {excludedConditionKeysByScope};
     let currentSnapshot = null;
+    let simcSkillDamageBranch = 'retail';
+    let branchGeneration = 0;
+    const renderSnapshot = () => {
+        renderSimcSkillDamageSnapshot(currentSnapshot);
+        if (!currentSnapshot && simcSkillDamageBranch === 'ptr') {
+            document.getElementById('simc-skill-damage-identity').textContent = 'PTR 暂无已发布的技能伤害快照';
+        }
+    };
     const aplForm = document.getElementById('simc-skill-damage-apl-form');
     const aplButton = aplForm.querySelector('button[type="submit"]');
     const aplTitle = document.getElementById('simc-skill-damage-apl-title');
     const aplResult = document.getElementById('simc-skill-damage-apl-result');
     const openApls = document.getElementById('simc-skill-damage-open-apls');
     openApls.addEventListener('click', () => switchSimcWorkbenchL1Tab('workflow', 'apl'));
-    let savingApl = false;
+    const savingApl = new Set();
     const selectedActor = () => currentSnapshot?.actor_index?.find(
         item => `${item.class_name || item.class}:${item.specialization || item.spec}` === specSelect.value);
-    const updateAplButton = () => { aplButton.disabled = savingApl || !selectedActor(); };
+    const updateAplButton = () => { aplButton.disabled = savingApl.has(simcSkillDamageBranch) || !selectedActor(); };
     aplForm.addEventListener('submit', async event => {
         event.preventDefault();
         const actor = selectedActor();
-        if (savingApl || !actor) return;
-        savingApl = true;
+        const branch = simcSkillDamageBranch;
+        const generation = branchGeneration;
+        if (savingApl.has(branch) || !actor) return;
+        savingApl.add(branch);
         openApls.classList.add('hidden');
         updateAplButton();
         aplResult.textContent = '正在按英雄天赋树和目标数量生成…';
@@ -6552,20 +6564,23 @@ function initSimcSkillDamagePanel() {
                 body: JSON.stringify({snapshot_id: currentSnapshot.id, actor_id: actor.id, title: aplTitle.value.trim()})
             });
             const payload = await response.json();
+            if (generation !== branchGeneration) return;
             if (!response.ok || !payload.success) throw new Error(payload.error || '生成 APL 失败');
             const {id, title, spec} = payload.data;
             aplResult.textContent = `已保存到个人 APL 表：${title}（${spec}，#${id}，草稿）`;
             openApls.classList.remove('hidden');
         } catch (error) {
-            aplResult.textContent = error.message;
+            if (generation === branchGeneration) aplResult.textContent = error.message;
         } finally {
-            savingApl = false;
+            savingApl.delete(branch);
             updateAplButton();
         }
     });
     let listController = null;
     let listGeneration = 0;
     let indexGeneration = 0;
+    let indexController = null;
+    let summaryController = null;
     let searchTimer = null;
     const listStatus = document.getElementById('simc-skill-damage-list-status');
     const listProgress = document.getElementById('simc-skill-damage-list-progress');
@@ -6603,7 +6618,7 @@ function initSimcSkillDamagePanel() {
         const actor = actorIndex.find(item => `${item.class_name || item.class || ''}:${item.specialization || item.spec || ''}` === specSelect.value);
         if (!actor || !heroTreeSelect.value || !currentSnapshot.id) {
             listProgress.classList.add('hidden');
-            renderSimcSkillDamageSnapshot(currentSnapshot);
+            renderSnapshot();
             return;
         }
         const scopeKey = `${specSelect.value}:${heroTreeSelect.value}`;
@@ -6611,6 +6626,7 @@ function initSimcSkillDamagePanel() {
         const sortButton = sort === 'name' ? nameSortButton : finalSortButton;
         const targetTab = targetTabs.find(tab => tab.getAttribute('aria-selected') === 'true');
         const params = new URLSearchParams({view: 'actor_page', stream: '1', snapshot_id: String(currentSnapshot.id),
+            branch: simcSkillDamageBranch,
             actor_id: String(actor.id), hero_tree_id: heroTreeSelect.value,
             target_count: targetTab ? targetTab.dataset.targetCount : '1', sort,
             direction: sortButton.dataset.direction === 'asc' ? 'asc' : 'desc',
@@ -6643,6 +6659,7 @@ function initSimcSkillDamagePanel() {
                     if (payload.worker_error && Number.isSafeInteger(payload.worker_error.source_ordinal)) {
                         error.sourceOrdinal = payload.worker_error.source_ordinal;
                         const fragment = new URLSearchParams({view: 'actor_fragment', stream: '1', snapshot_id: params.get('snapshot_id'),
+                            branch: params.get('branch'),
                             actor_id: params.get('actor_id'), source_ordinal: String(error.sourceOrdinal), offset: '0', fragment_limit: '16384'});
                         error.fragmentHref = `/api/simc-skill-damage/?${fragment}`;
                     }
@@ -6668,7 +6685,7 @@ function initSimcSkillDamagePanel() {
                     actor_page: {...loaded.actor_page, source_ordinals: sourceOrdinals,
                         page: {...page, returned: actions.length}}};
                 if (!page.has_more || offset === 0 || Date.now() - lastRender >= 250) {
-                    renderSimcSkillDamageSnapshot(currentSnapshot);
+                    renderSnapshot();
                     lastRender = Date.now();
                 }
                 listStatus.textContent = page.has_more
@@ -6689,7 +6706,7 @@ function initSimcSkillDamagePanel() {
     };
     const requestList = () => loadSelectedList();
     let pollTimer = null;
-    let pollInFlight = false;
+    const pendingGeneration = new Set();
 
     const stopPolling = () => {
         if (pollTimer) clearTimeout(pollTimer);
@@ -6700,7 +6717,7 @@ function initSimcSkillDamagePanel() {
         generateBtn.classList.toggle('hidden', !data.can_generate);
         const job = data.job;
         const running = job && ['pending', 'running'].includes(job.status);
-        generateBtn.disabled = Boolean(running);
+        generateBtn.disabled = Boolean(running) || pendingGeneration.has(simcSkillDamageBranch);
         const progressTotal = Number(job && job.total_spec_count) || 0;
         const completedSpecCount = Number(job && job.spec_count) || 0;
         const progressText = progressTotal
@@ -6713,74 +6730,138 @@ function initSimcSkillDamagePanel() {
             ? `正在生成：${job.identity.game_build} · 已完成 ${progressText}${currentSpecText}`
             : currentSnapshot
                 ? `最近成功：${currentSnapshot.spec_count || 0} 个专精、${currentSnapshot.action_count || 0} 个技能 · ${currentSnapshot.completed_at || ''}`
-                : (job && job.has_error ? '最近一次生成失败；旧成功快照不会被覆盖。' : '当前还没有成功快照。');
+                : (job && job.has_error ? '最近一次生成失败，旧成功快照仍可查看。'
+                    : (simcSkillDamageBranch === 'ptr' ? '暂无 PTR 快照，生成成功后会在这里显示。' : '当前还没有成功快照。'));
         return running;
     };
 
     let loadSummary;
     const schedulePoll = () => {
         stopPolling();
+        const generation = branchGeneration;
         pollTimer = setTimeout(async () => {
             pollTimer = null;
-            if (pollInFlight) {
-                schedulePoll();
-                return;
-            }
-            pollInFlight = true;
             try {
                 await loadSummary();
             } catch (_error) {
-                schedulePoll();
-            } finally {
-                pollInFlight = false;
+                if (generation === branchGeneration) schedulePoll();
             }
         }, 3000);
     };
 
-    const loadFullSnapshot = async ({managePolling = true} = {}) => {
+    const loadFullSnapshot = async ({managePolling = true, defaultBranch = false} = {}) => {
+        if (indexController) indexController.abort();
+        const controller = new AbortController();
+        indexController = controller;
+        const generation = ++indexGeneration;
         panel.setAttribute('aria-busy', 'true');
         statusEl.setAttribute('role', 'status');
         statusEl.textContent = '正在加载技能伤害快照…';
-        try {
         invalidateList();
-        const generation = ++indexGeneration;
-        const response = await fetch('/api/simc-skill-damage/?index=1', { method: 'GET' });
-        const payload = await response.json();
-        if (generation !== indexGeneration) return;
-        if (!response.ok || !payload.success) throw new Error(payload.error || '加载技能伤害快照失败');
-        const data = payload.data || {};
-        if (!currentSnapshot || !data.snapshot || currentSnapshot.id !== data.snapshot.id) excludedConditionKeysByScope.clear();
-        currentSnapshot = data.snapshot || null;
-        renderSimcSkillDamageSnapshot(currentSnapshot);
-        updateAplButton();
-        const running = renderStatus(data);
-        await requestList();
-        if (managePolling) {
-            if (running) schedulePoll();
-            else stopPolling();
-        }
+        try {
+            const params = new URLSearchParams({index: '1'});
+            if (!defaultBranch) params.set('branch', simcSkillDamageBranch);
+            const response = await fetch(`/api/simc-skill-damage/?${params}`, {signal: controller.signal});
+            const payload = await response.json();
+            if (generation !== indexGeneration) return;
+            if (!response.ok || !payload.success) throw new Error(payload.error || '加载技能伤害快照失败');
+            const data = payload.data || {};
+            if (!currentSnapshot || !data.snapshot || currentSnapshot.id !== data.snapshot.id) excludedConditionKeysByScope.clear();
+            currentSnapshot = data.snapshot || null;
+            renderSnapshot();
+            updateAplButton();
+            const running = renderStatus(data);
+            await requestList();
+            if (generation === indexGeneration && managePolling) {
+                if (running) schedulePoll();
+                else stopPolling();
+            }
         } catch (error) {
+            if (generation !== indexGeneration || controller.signal.aborted) return;
             statusEl.textContent = String(error.message || error) + '，请点击刷新重试';
             throw error;
         } finally {
-            panel.setAttribute('aria-busy', 'false');
+            if (generation === indexGeneration) {
+                indexController = null;
+                panel.setAttribute('aria-busy', 'false');
+            }
         }
     };
 
-    loadSummary = async () => {
-        const response = await fetch('/api/simc-skill-damage/?summary=1', { method: 'GET' });
-        const payload = await response.json();
-        if (!response.ok || !payload.success) throw new Error(payload.error || '加载技能伤害生成进度失败');
-        const data = payload.data || {};
-        const job = data.job;
-        const running = renderStatus(data);
-        if (job && !running) {
-            await loadFullSnapshot({managePolling: false});
+    loadSummary = async ({refreshOnFinish = true} = {}) => {
+        if (summaryController) summaryController.abort();
+        const controller = new AbortController();
+        summaryController = controller;
+        try {
+            const response = await fetch(`/api/simc-skill-damage/?summary=1&branch=${simcSkillDamageBranch}`, {signal: controller.signal});
+            const payload = await response.json();
+            if (controller.signal.aborted) return;
+            if (!response.ok || !payload.success) throw new Error(payload.error || '加载技能伤害生成进度失败');
+            const data = payload.data || {};
+            const job = data.job;
+            const running = renderStatus(data);
+            if (job && !running) {
+                if (refreshOnFinish) await loadFullSnapshot({managePolling: false});
+            }
+            if (controller.signal.aborted) return;
+            if (running) schedulePoll();
+            else stopPolling();
+        } catch (error) {
+            if (!controller.signal.aborted) throw error;
+        } finally {
+            if (summaryController === controller) summaryController = null;
         }
-        if (running) schedulePoll();
-        else stopPolling();
     };
 
+    const selectBranch = async tab => {
+        if (tab.dataset.branch === simcSkillDamageBranch) return;
+        simcSkillDamageBranch = tab.dataset.branch;
+        const generation = ++branchGeneration;
+        stopPolling();
+        if (summaryController) summaryController.abort();
+        branchTabs.forEach(candidate => {
+            const active = candidate === tab;
+            candidate.setAttribute('aria-selected', String(active));
+            candidate.tabIndex = active ? 0 : -1;
+            for (const style of ['bg-blue-700', 'text-white']) candidate.classList.toggle(style, active);
+            for (const style of ['border', 'border-stone-300', 'bg-white', 'text-stone-700', 'hover:bg-stone-100']) {
+                candidate.classList.toggle(style, !active);
+            }
+        });
+        currentSnapshot = null;
+        excludedConditionKeysByScope.clear();
+        specSelect.value = '';
+        heroTreeSelect.value = '';
+        searchInput.value = '';
+        aplResult.textContent = '';
+        openApls.classList.add('hidden');
+        listProgress.classList.add('hidden');
+        renderSnapshot();
+        updateAplButton();
+        generateBtn.disabled = true;
+        try {
+            await loadFullSnapshot();
+            if (generation === branchGeneration) await loadSummary({refreshOnFinish: false});
+        } catch (error) {
+            if (generation === branchGeneration) showMessage(error.message, 'error');
+        }
+    };
+    branchTabs.forEach((tab, index) => {
+        tab.addEventListener('click', () => selectBranch(tab));
+        tab.addEventListener('keydown', event => {
+            const offsets = {ArrowLeft: -1, ArrowRight: 1};
+            let nextIndex;
+            if (event.key === 'Home') nextIndex = 0;
+            else if (event.key === 'End') nextIndex = branchTabs.length - 1;
+            else if (Object.hasOwn(offsets, event.key)) {
+                nextIndex = (index + offsets[event.key] + branchTabs.length) % branchTabs.length;
+            } else return;
+            event.preventDefault();
+            const next = branchTabs[nextIndex];
+            next.focus();
+            selectBranch(next);
+        });
+    });
     refreshBtn.addEventListener('click', () => loadFullSnapshot().catch(error => showMessage(error.message, 'error')));
     filterTabs.forEach(tab => tab.addEventListener('click', () => {
         const selectedScope = String(tab.dataset.filterScope || 'talents');
@@ -6828,12 +6909,12 @@ function initSimcSkillDamagePanel() {
         heroTreeSelect.value = '';
         if (currentSnapshot) currentSnapshot = {...currentSnapshot, actors: [], actor_page: null};
         listProgress.classList.add('hidden');
-        renderSimcSkillDamageSnapshot(currentSnapshot);
+        renderSnapshot();
         updateAplButton();
     });
     heroTreeSelect.addEventListener('change', () => {
         if (currentSnapshot) currentSnapshot = {...currentSnapshot, actors: [], actor_page: null};
-        renderSimcSkillDamageSnapshot(currentSnapshot);
+        renderSnapshot();
         requestList();
     });
     searchInput.addEventListener('input', () => {
@@ -6861,23 +6942,37 @@ function initSimcSkillDamagePanel() {
         requestList();
     });
     generateBtn.addEventListener('click', async () => {
+        const branch = simcSkillDamageBranch;
+        const generation = branchGeneration;
+        pendingGeneration.add(branch);
         generateBtn.disabled = true;
+        let message;
         try {
             const response = await fetch('/api/simc-skill-damage/', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json', 'X-CSRFToken': getCSRFToken()},
-                body: '{}'
+                body: JSON.stringify({branch})
             });
             const payload = await response.json();
             if (!response.ok || !payload.success) throw new Error(payload.error || '触发生成失败');
-            showMessage(payload.message, 'success');
-            await loadFullSnapshot();
+            message = payload.message;
         } catch (error) {
-            generateBtn.disabled = false;
-            showMessage(error.message, 'error');
+            if (generation === branchGeneration) {
+                generateBtn.disabled = false;
+                showMessage(error.message, 'error');
+            }
+        } finally {
+            pendingGeneration.delete(branch);
+            if (generation !== branchGeneration && branch === simcSkillDamageBranch) {
+                loadSummary({refreshOnFinish: false}).catch(error => showMessage(error.message, 'error'));
+            }
+        }
+        if (message && generation === branchGeneration) {
+            showMessage(message, 'success');
+            loadFullSnapshot().catch(error => showMessage(error.message, 'error'));
         }
     });
-    loadFullSnapshot().catch(error => { statusEl.textContent = error.message; });
+    loadFullSnapshot({defaultBranch: true}).catch(error => { statusEl.textContent = error.message; });
 }
 
 function initSimcBackendUploadTool() {

@@ -146,7 +146,33 @@ def _single_top_name(rows, rank):
     return next(iter(names)) if len(names) == 1 else ''
 
 
-def localize_skill_damage_payload(payload, *, take_ownership=False):
+def normalize_skill_damage_branch(value):
+    if value not in (SimcSkillDamageSnapshot.DATA_BRANCH_RETAIL, SimcSkillDamageSnapshot.DATA_BRANCH_PTR):
+        raise ValueError('技能伤害快照分支必须是 retail 或 ptr。')
+    return value
+
+
+def _ptr_options(data_branch):
+    return ['ptr=1'] if data_branch == 'ptr' else []
+
+
+def _probe_ptr_game_build(path):
+    try:
+        result = subprocess.run(
+            [path, 'ptr=1', 'display_build=2'], capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError('无法读取 SimC 二进制的 PTR DBC 版本。') from exc
+    build = re.search(
+        r'World of Warcraft\s+(\d+\.\d+\.\d+\.\d+)\s+PTR\b',
+        (result.stdout or '') + '\n' + (result.stderr or ''), re.IGNORECASE,
+    )
+    if result.returncode != 0 or not build:
+        raise ValueError('当前 SimC 二进制未确认载入 PTR DBC，无法生成 PTR 快照。')
+    return build.group(1)
+
+
+def localize_skill_damage_payload(payload, *, take_ownership=False, data_branch=None):
     """Localize a borrowed copy, or mutate an explicitly transferred payload."""
     result = (payload if payload is not None else {}) if take_ownership else copy.deepcopy(payload or {})
     actors = [row for row in (result.get('actors') or []) if isinstance(row, dict)]
@@ -202,11 +228,14 @@ def localize_skill_damage_payload(payload, *, take_ownership=False):
             base_token, _hand = _action_hand_component_identity(action)
             if base_token:
                 tokens.add(base_token)
-    snapshot_build = str((payload.get('identity') or {}).get('game_build') or '').strip()
+    identity = result.get('identity') or {}
+    snapshot_build = str(identity.get('game_build') or '').strip()
     from botend.services.wow_spell_display import SpellDisplayReader
     from botend.wow.talents.versioning import TalentVersionResolver
-    identity = payload.get('identity') or {}
-    branch = identity.get('data_branch') or ('ptr' if identity.get('use_ptr') is True else 'retail')
+    branch = normalize_skill_damage_branch(
+        data_branch if data_branch is not None else
+        identity.get('data_branch', 'ptr' if identity.get('use_ptr') is True else 'retail')
+    )
     reader = SpellDisplayReader(branch)
     reader.preload(spell_ids)
     spell_names = {sid: reader.get(sid).get('name_zh', '') for sid in spell_ids}
@@ -233,7 +262,7 @@ def localize_skill_damage_payload(payload, *, take_ownership=False):
         ).values(
             'symbol__token', 'symbol__symbol_kind', 'spell_id', 'class_name', 'spec', 'hero_tree', 'name_zh',
         )
-    ) if tokens or spell_ids else []
+    ) if branch == 'retail' and (tokens or spell_ids) else []
     apl_rows = [row for row in all_apl_rows if row['symbol__symbol_kind'] == 'action']
 
     for actor in actors:
@@ -4816,9 +4845,19 @@ class SimcSkillDamageSnapshotService:
         'versatility_percent': 0.0,
     }
 
-    def __init__(self, snapshot, *, backend=None):
+    def __init__(self, snapshot, *, backend=None, data_branch=None):
         self.snapshot = snapshot
         self.backend = backend or SimcBackendBinary.objects.filter(identifier='production').first()
+        snapshot_branch = getattr(snapshot, 'data_branch', None)
+        if not isinstance(snapshot_branch, str):
+            snapshot_branch = None
+        self.data_branch = normalize_skill_damage_branch(
+            data_branch if data_branch is not None else snapshot_branch or (
+                'ptr' if getattr(self.backend, 'identifier', '') == 'ptr' else 'retail'
+            )
+        )
+        if snapshot_branch and getattr(snapshot, 'pk', None) and snapshot_branch != self.data_branch:
+            raise ValueError('指定分支与快照记录不一致。')
 
     @classmethod
     def _has_complete_actor_storage(cls, candidate, total_spec_count):
@@ -4860,9 +4899,10 @@ class SimcSkillDamageSnapshotService:
         )
 
     @classmethod
-    def latest_display_snapshot(cls, *, lock=False):
+    def latest_display_snapshot(cls, *, lock=False, data_branch=SimcSkillDamageSnapshot.DATA_BRANCH_RETAIL):
         """Return the newest immutable success that the current Dashboard can decode."""
         candidates = SimcSkillDamageSnapshot.objects.filter(
+            data_branch=normalize_skill_damage_branch(data_branch),
             status=SimcSkillDamageSnapshot.STATUS_SUCCEEDED,
             schema_revision__gte=cls.MIN_DISPLAY_SCHEMA_REVISION,
             schema_revision__lte=cls.DATASET_SCHEMA_REVISION,
@@ -4887,10 +4927,21 @@ class SimcSkillDamageSnapshotService:
         return None
 
     @classmethod
-    def prune_obsolete_snapshots(cls):
-        """Keep two published successes plus in-flight rows; cascade-delete everything else."""
+    def prune_obsolete_snapshots(cls, *, keep=SUCCESSFUL_SNAPSHOT_RETENTION, data_branch=None):
+        """保留每个分支各自的已发布快照与执行中记录。"""
+        if type(keep) is not int or keep < 0:
+            raise ValueError('快照保留数量必须是非负整数。')
+        branches = (
+            [value for value, _ in SimcSkillDamageSnapshot.DATA_BRANCH_CHOICES]
+            if data_branch is None else [normalize_skill_damage_branch(data_branch)]
+        )
+        for branch in branches:
+            cls._prune_snapshot_branch(branch, keep)
+
+    @classmethod
+    def _prune_snapshot_branch(cls, branch, keep):
         with transaction.atomic():
-            locked = SimcSkillDamageSnapshot.objects.select_for_update()
+            locked = SimcSkillDamageSnapshot.objects.select_for_update().filter(data_branch=branch)
             active_ids = list(locked.filter(status__in=(
                 SimcSkillDamageSnapshot.STATUS_PENDING,
                 SimcSkillDamageSnapshot.STATUS_RUNNING,
@@ -4904,16 +4955,17 @@ class SimcSkillDamageSnapshotService:
                 payload__storage_format=cls.STORAGE_FORMAT,
             ).order_by('-completed_at', '-id')
             for candidate in publishable_successes:
+                if len(success_ids) >= keep:
+                    break
                 if cls._is_complete_wire_snapshot(candidate):
                     success_ids.append(candidate.pk)
-                    if len(success_ids) >= cls.SUCCESSFUL_SNAPSHOT_RETENTION:
-                        break
             keep_ids = set(active_ids + success_ids)
             stale_ids = list(locked.exclude(pk__in=keep_ids).values_list('pk', flat=True))
             if stale_ids:
                 # Re-check mutable status in the DELETE itself. A snapshot
                 # inserted or reclaimed after active_ids was read must survive.
                 SimcSkillDamageSnapshot.objects.filter(
+                    data_branch=branch,
                     pk__in=stale_ids,
                     status__in=(
                         SimcSkillDamageSnapshot.STATUS_FAILED,
@@ -4922,14 +4974,16 @@ class SimcSkillDamageSnapshotService:
                 ).delete()
 
     @classmethod
-    def refresh_after_dbc_update(cls):
+    def refresh_after_dbc_update(cls, *, data_branch=SimcSkillDamageSnapshot.DATA_BRANCH_RETAIL):
         """Generate the latest runtime dataset once when the backend DBC build changes."""
+        data_branch = normalize_skill_damage_branch(data_branch)
         backend = SimcBackendBinary.objects.filter(identifier='production', is_active=True).first()
         if not backend:
             raise ValueError('未配置正式服 SimC 后端。')
-        game_build = str(backend.game_build or '').strip()
+        game_build = cls._backend_game_build(backend, data_branch)
         revision = str(backend.current_version or '').strip().lower()
         current = SimcSkillDamageSnapshot.objects.filter(
+            data_branch=data_branch,
             simc_revision=revision,
             game_build=game_build,
             schema_revision=cls.DATASET_SCHEMA_REVISION,
@@ -4937,7 +4991,9 @@ class SimcSkillDamageSnapshotService:
         ).order_by('-completed_at', '-id').first()
         if current and cls._is_complete_wire_snapshot(current):
             return None
-        service = cls.create_for_current_backend(claim=True)
+        service = cls.create_for_current_backend(
+            claim=True, data_branch=data_branch, game_build=game_build,
+        )
         # Backend maintenance can run inside lmweb's daemon thread. Keep every
         # specialization in a short-lived process so its large temporary object
         # graph is returned to the OS instead of accumulating in the web process.
@@ -4945,23 +5001,30 @@ class SimcSkillDamageSnapshotService:
         return service.snapshot
 
     @classmethod
-    def create_for_current_backend(cls, requested_by_id=None, *, claim=False):
+    def create_for_current_backend(cls, requested_by_id=None, *, claim=False,
+                                   data_branch=SimcSkillDamageSnapshot.DATA_BRANCH_RETAIL, game_build=None):
+        data_branch = normalize_skill_damage_branch(data_branch)
         backend = SimcBackendBinary.objects.filter(identifier='production', is_active=True).first()
         if not backend:
             raise ValueError('未配置正式服 SimC 后端。')
         revision = str(backend.current_version or '').strip().lower()
-        game_build = str(backend.game_build or '').strip()
         if len(revision) != 40 or any(ch not in '0123456789abcdef' for ch in revision):
             raise ValueError('SimC 后端缺少完整 40 位 revision。')
+        game_build = cls._backend_game_build(backend, data_branch, game_build)
         if not game_build:
             raise ValueError('SimC 后端缺少 WoW/DBC game build。')
+        identity = {
+            'simc_revision': revision, 'game_build': game_build, 'data_branch': data_branch,
+            'schema_revision': cls.DATASET_SCHEMA_REVISION,
+        }
         with transaction.atomic():
             deferred_snapshots = SimcSkillDamageSnapshot.objects.defer('payload')
             snapshot, created = deferred_snapshots.get_or_create(
                 simc_revision=revision,
                 game_build=game_build,
                 schema_revision=cls.DATASET_SCHEMA_REVISION,
-                defaults={'requested_by_id': requested_by_id},
+                data_branch=data_branch,
+                defaults={'requested_by_id': requested_by_id, 'payload': {'identity': identity}},
             )
             snapshot = deferred_snapshots.select_for_update().get(pk=snapshot.pk)
             has_complete_actor_data = (
@@ -4990,11 +5053,11 @@ class SimcSkillDamageSnapshotService:
             snapshot.save(update_fields=update_fields)
         return cls(snapshot, backend=backend)
 
-    @staticmethod
-    def augmentation_probe():
+    def augmentation_probe(self):
         """归一化只需要施法角色，天赋由同版本原生目录逐项装配。"""
         return SimcProfile(
             class_name='evoker', spec='evoker_augmentation', player_config_mode='manual_equipment',
+            use_ptr=self.data_branch == 'ptr',
             player_equipment='evoker="skill_damage_base"\nspec=augmentation\nrole=attack',
         )
 
@@ -5002,8 +5065,19 @@ class SimcSkillDamageSnapshotService:
         rows = SimcProfile.objects.filter(
             is_active=True,
             user_id__isnull=True,
-            source=SimcProfile.SOURCE_SIMC_UPSTREAM,
+            use_ptr=self.data_branch == 'ptr',
+            source__in=SimcProfile.SYSTEM_PRESET_SOURCES if self.data_branch == 'ptr'
+            else [SimcProfile.SOURCE_SIMC_UPSTREAM],
         ).order_by('class_name', 'spec', '-id')
+        if self.data_branch == 'ptr':
+            upstream = list(rows.filter(
+                source=SimcProfile.SOURCE_SIMC_UPSTREAM, system_key__startswith='simc_upstream:ptr:',
+            ))
+            upstream_specs = {canonical_simc_profile_identity(row.spec, row.class_name) for row in upstream}
+            rows = upstream + [
+                row for row in rows.filter(source=SimcProfile.SOURCE_WCL, system_key__startswith='wcl_ptr:')
+                if canonical_simc_profile_identity(row.spec, row.class_name) not in upstream_specs
+            ]
         profiles_with_identities = [
             (profile, canonical_simc_profile_identity(
                 getattr(profile, 'spec', ''), getattr(profile, 'class_name', ''),
@@ -5031,8 +5105,7 @@ class SimcSkillDamageSnapshotService:
 
     def _talent_version(self):
         from botend.wow.talents.versioning import TalentVersionResolver
-        branch = 'ptr' if getattr(self.backend, 'identifier', '') == 'ptr' else 'retail'
-        return TalentVersionResolver.resolve(version_key=branch)
+        return TalentVersionResolver.resolve(version_key=self.data_branch)
 
     def _talent_entries(self, profile):
         class_name, spec_name = canonical_simc_profile_identity(
@@ -5274,12 +5347,28 @@ class SimcSkillDamageSnapshotService:
         return result
 
     def _binary_path(self):
+        return self._resolve_binary_path(self.backend)
+
+    @staticmethod
+    def _resolve_binary_path(backend):
         config = getattr(settings, 'SIMC_CONFIG', {}) or {}
         configured = str(config.get('simc_path') or '')
-        path = str(configured or getattr(self.backend, 'simc_path', '') or '')
+        backend_path = str(getattr(backend, 'simc_path', '') or '')
+        if getattr(backend, 'identifier', 'production') != 'production' and os.path.isfile(backend_path):
+            path = backend_path
+        else:
+            path = configured or backend_path
         if not path or not os.path.isfile(path) or not os.access(path, os.X_OK):
             raise ValueError('SimC exporter 二进制不可执行。')
         return path
+
+    @classmethod
+    def _backend_game_build(cls, backend, data_branch, game_build=None):
+        if game_build is not None:
+            return str(game_build).strip()
+        if data_branch == 'ptr':
+            return _probe_ptr_game_build(cls._resolve_binary_path(backend))
+        return str(backend.game_build or '').strip()
 
     def _global_damage_talent_catalog(self):
         """一次读取当前二进制的纯 DBC 目录，不创建伤害 actor。"""
@@ -5289,6 +5378,7 @@ class SimcSkillDamageSnapshotService:
             output = Path(tmp) / 'scope.json'
             command = [
                 self._binary_path(), f'skill_damage_scope_export={output}',
+                *_ptr_options(self.data_branch),
                 f'skill_damage_revision={self.snapshot.simc_revision}',
                 f'skill_damage_game_build={self.snapshot.game_build}',
             ]
@@ -5457,6 +5547,7 @@ class SimcSkillDamageSnapshotService:
         close_old_connections()
         baseline_profile = copy.copy(profile)
         baseline_profile.talent = ''
+        baseline_profile.use_ptr = self.data_branch == 'ptr'
         reference_input = SimcComposer(None).compose_validation_input(baseline_profile, '')
         class_name, specialization = canonical_simc_profile_identity(
             getattr(profile, 'spec', ''), getattr(profile, 'class_name', ''),
@@ -5480,6 +5571,7 @@ class SimcSkillDamageSnapshotService:
             input_path.write_text(simc_input, encoding='utf-8')
             command = [
                 self._binary_path(), str(input_path),
+                *_ptr_options(self.data_branch),
                 f'skill_damage_target_health_percentage={target_health}',
                 f'skill_damage_export={output_path}',
                 f'skill_damage_revision={self.snapshot.simc_revision}',
@@ -6329,7 +6421,7 @@ class SimcSkillDamageSnapshotService:
                 'identity': {
                     'simc_revision': self.snapshot.simc_revision,
                     'game_build': self.snapshot.game_build,
-                    'data_branch': 'ptr' if getattr(self.backend, 'identifier', '') == 'ptr' else 'retail',
+                    'data_branch': self.data_branch,
                     'schema_revision': self.snapshot.schema_revision,
                 },
                 'preset': dict(self.FIXED_PRESET),
@@ -6363,6 +6455,7 @@ class SimcSkillDamageSnapshotService:
                 str(Path(settings.BASE_DIR) / 'manage.py'),
                 'generate_simc_skill_damage_snapshot',
                 '--snapshot-id', str(self.snapshot.pk),
+                '--branch', self.data_branch,
                 *(['--augmentation-probe'] if profile.pk is None else ['--profile-id', str(profile.pk)]),
                 '--output', output_path,
                 '--scope-catalog', str(catalog_path),
@@ -6437,7 +6530,7 @@ class SimcSkillDamageSnapshotService:
             'identity': {
                 'simc_revision': self.snapshot.simc_revision,
                 'game_build': self.snapshot.game_build,
-                'data_branch': 'ptr' if getattr(self.backend, 'identifier', '') == 'ptr' else 'retail',
+                'data_branch': self.data_branch,
                 'schema_revision': self.snapshot.schema_revision,
             },
             'preset': dict(self.FIXED_PRESET),
@@ -6660,6 +6753,8 @@ class SimcSkillDamageSnapshotService:
             error_text='',
         )
         try:
+            if self.data_branch == 'ptr' and _probe_ptr_game_build(self._binary_path()) != self.snapshot.game_build:
+                raise ValueError('当前 SimC PTR DBC 构建与快照不一致，请重新创建快照。')
             profiles = self._profiles()
             total_is_known = hasattr(profiles, '__len__')
             total_spec_count = len(profiles) if total_is_known else 0
@@ -6786,7 +6881,7 @@ class SimcSkillDamageSnapshotService:
                 result = self.materialize_snapshot_payload(persisted_snapshot)
             if self._is_complete_wire_snapshot(persisted_snapshot):
                 try:
-                    self.prune_obsolete_snapshots()
+                    self.prune_obsolete_snapshots(data_branch=self.data_branch)
                 except Exception:
                     # Publishing is already complete. Retention maintenance must not
                     # downgrade a valid immutable snapshot to failed.
@@ -6810,12 +6905,14 @@ _apl_catalog_lock = Lock()
 
 
 @lru_cache(maxsize=2)
-def _read_apl_guards(path, fingerprint):
+def _read_apl_guards(path, fingerprint, data_branch='retail'):
     from .simc_apl.from_skill_damage import native_talent_guards
 
     with tempfile.TemporaryDirectory(prefix='simc-apl-talents-') as tmp:
         output = Path(tmp) / 'scope.json'
-        subprocess.run([path, f'skill_damage_raw_scope_export={output}'], capture_output=True,
+        if data_branch == 'ptr':
+            _probe_ptr_game_build(path)
+        subprocess.run([path, f'skill_damage_raw_scope_export={output}', *_ptr_options(data_branch)], capture_output=True,
                        check=True, timeout=60)
         with output.open(encoding='utf-8') as stream:
             catalog = json.load(stream)['talent_catalog']
@@ -6828,7 +6925,8 @@ def _read_apl_guards(path, fingerprint):
     return tables
 
 
-def current_apl_guards(class_name, specialization):
+def current_apl_guards(class_name, specialization, *, data_branch='retail'):
+    data_branch = normalize_skill_damage_branch(data_branch)
     path = SimcBackendBinary.objects.filter(identifier='production', is_active=True).values_list(
         'simc_path', flat=True).first()
     if path:
@@ -6836,13 +6934,16 @@ def current_apl_guards(class_name, specialization):
             stat = os.stat(path)
             fingerprint = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
             with _apl_catalog_lock:
-                tables = _read_apl_guards(path, fingerprint)
+                tables = _read_apl_guards(path, fingerprint, data_branch)
             guards = tables.get(canonical_class_spec(class_name, specialization))
             if guards:
                 return guards
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
             logger.warning('生成 APL 时无法读取原生天赋目录：%s', exc)
 
+    if data_branch == 'ptr':
+        # 公用 APL 符号表由正式服 DBC 发布，不能用来推断 PTR 条件。
+        return {}
     scopes = SimcAplSymbolScope.objects.filter(
         class_key=class_name, spec_key__in=('', specialization),
         symbol__symbol_kind=SimcAplSymbol.KIND_TALENT, symbol__is_active=True, is_active=True,

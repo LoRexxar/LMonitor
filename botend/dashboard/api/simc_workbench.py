@@ -75,7 +75,9 @@ from botend.services.simc_player_config import (
     SUPPORTED_SIMC_SPEC_IDENTITIES,
 )
 from botend.services.simc_composer import SimcComposer, validate_simulation_options
-from botend.services.simc_skill_damage import SimcSkillDamageSnapshotService, reviewed_global_display_effects
+from botend.services.simc_skill_damage import (
+    SimcSkillDamageSnapshotService, normalize_skill_damage_branch, reviewed_global_display_effects,
+)
 from botend.services.simc_skill_source_context import attach_skill_damage_source_context
 from botend.services.simc_skill_descriptions import attach_skill_damage_descriptions
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage
@@ -2071,7 +2073,10 @@ class SimcSkillDamageAplAPIView(DashboardPermissionRequiredMixin, View):
         except (ValueError, AttributeError, TypeError):
             return JsonResponse({'success': False, 'error': '请选择快照专精，并填写 1 到 200 字的标题'}, status=400)
 
-        snapshot = SimcSkillDamageSnapshotService.latest_display_snapshot()
+        branch = SimcSkillDamageSnapshot.objects.filter(pk=snapshot_id).values_list('data_branch', flat=True).first()
+        if branch is None or ('branch' in data and data['branch'] != branch):
+            return JsonResponse({'success': False, 'error': '快照已更新或不可用，请刷新页面'}, status=409)
+        snapshot = SimcSkillDamageSnapshotService.latest_display_snapshot(data_branch=branch)
         if not snapshot or snapshot.pk != snapshot_id:
             return JsonResponse({'success': False, 'error': '快照已更新或不可用，请刷新页面'}, status=409)
         row = snapshot.actor_rows.filter(pk=actor_id).values(
@@ -2080,10 +2085,15 @@ class SimcSkillDamageAplAPIView(DashboardPermissionRequiredMixin, View):
         if not row:
             return JsonResponse({'success': False, 'error': '该快照中没有选定的专精'}, status=404)
         spec = f"{row['class_name']}_{row['specialization']}"
-        template = SimcApl.objects.filter(
-            spec=spec, source=SimcApl.SOURCE_SIMC_UPSTREAM, is_active=True,
+        templates = SimcApl.objects.filter(
+            spec=spec, is_active=True,
             is_system=True, owner_user_id__isnull=True,
-        ).only('content', 'sync_version').first()
+        ).only('content', 'sync_version')
+        template = None
+        if branch == 'ptr':
+            template = templates.filter(source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR).first()
+        if template is None:
+            template = templates.filter(source=SimcApl.SOURCE_SIMC_UPSTREAM).first()
         if not template:
             return JsonResponse({'success': False, 'error': '该专精缺少可用的默认 APL'}, status=409)
 
@@ -2100,7 +2110,7 @@ class SimcSkillDamageAplAPIView(DashboardPermissionRequiredMixin, View):
             needs_current_catalog = not talent_guards
             if needs_current_catalog:
                 from botend.services.simc_skill_damage import current_apl_guards
-                talent_guards = current_apl_guards(row['class_name'], row['specialization'])
+                talent_guards = current_apl_guards(row['class_name'], row['specialization'], data_branch=branch)
             parser = ActorDocumentParser(SkillSnapshotActorStorage.iterate_json_document(row, 'actor_payload'))
             apl.content = build_apl(template.content, parser.actions(),
                                     row['actor_payload'].get('hero_talent_trees') or [], spec,
@@ -2141,6 +2151,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
         return {
             'id': row.pk,
             'identity': {
+                'data_branch': row.data_branch,
                 'simc_revision': row.simc_revision,
                 'game_build': row.game_build,
                 'schema_revision': row.schema_revision,
@@ -2166,6 +2177,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
         return {
             'id': row['id'],
             'identity': {
+                'data_branch': row['data_branch'],
                 'simc_revision': row['simc_revision'],
                 'game_build': row['game_build'],
                 'schema_revision': row['schema_revision'],
@@ -2180,9 +2192,9 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
             'completed_at': _fmt_dt(row['completed_at']),
         }
 
-    def _summary_job(self):
+    def _summary_job(self, data_branch):
         fields = (
-            'id', 'simc_revision', 'game_build', 'schema_revision', 'status',
+            'id', 'data_branch', 'simc_revision', 'game_build', 'schema_revision', 'status',
             'generated_spec_count', 'generated_action_count', 'error_text',
             'created_at', 'completed_at', 'total_spec_count_value',
             'current_specialization_value',
@@ -2191,6 +2203,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
             total_spec_count_value=KeyTextTransform('total_spec_count', 'payload'),
             current_specialization_value=KeyTextTransform('current_specialization', 'payload'),
         ).filter(
+            data_branch=data_branch,
             schema_revision=SimcSkillDamageSnapshotService.DATASET_SCHEMA_REVISION,
         )
         backend = SimcBackendBinary.objects.filter(
@@ -2201,12 +2214,11 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
         if (
             len(backend_revision) == 40
             and all(ch in '0123456789abcdef' for ch in backend_revision)
-            and backend_game_build
+            and (data_branch == 'ptr' or backend_game_build)
         ):
-            jobs = jobs.filter(
-                simc_revision=backend_revision,
-                game_build=backend_game_build,
-            )
+            jobs = jobs.filter(simc_revision=backend_revision)
+            if data_branch == 'retail':
+                jobs = jobs.filter(game_build=backend_game_build)
         active = jobs.filter(status__in=(
             SimcSkillDamageSnapshot.STATUS_PENDING,
             SimcSkillDamageSnapshot.STATUS_RUNNING,
@@ -2274,6 +2286,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
             ]),
         })
         identity = {
+            'data_branch': display_snapshot.data_branch,
             'simc_revision': display_snapshot.simc_revision,
             'game_build': display_snapshot.game_build,
             'schema_revision': display_snapshot.schema_revision,
@@ -2359,7 +2372,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
                         actor['global_skill_effects'] = reviewed_global_display_effects(actor)
                     attach_skill_damage_source_context(actor)
                     attach_skill_damage_descriptions(actor, game_build=display_snapshot.game_build,
-                        branch=(display_snapshot.payload.get('identity') or {}).get('data_branch', 'retail'))
+                        branch=display_snapshot.data_branch)
                     for actor_token in encoder.iterencode(actor):
                         write_chunk(actor_token.encode('utf-8'))
                     del actor
@@ -2382,7 +2395,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
                 'message': '技能伤害快照暂时不可用，请稍后重试',
             }, status=503)
 
-    def _actor_page_response(self, request, *, allow_stream=True, can_generate=None):
+    def _actor_page_response(self, request, *, data_branch, allow_stream=True, can_generate=None):
         """Pinned immutable membership, with no lock spanning the central scan."""
         if can_generate is None:
             # Resolve lazy auth on the request thread, not a worker DB connection.
@@ -2390,7 +2403,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
         if allow_stream and request.GET.get('stream') == '1':
             from botend.services.simc_skill_actor_stream import actor_json_stream
             return actor_json_stream(lambda: self._actor_page_response(
-                request, allow_stream=False, can_generate=can_generate))
+                request, data_branch=data_branch, allow_stream=False, can_generate=can_generate))
         try:
             try:
                 snapshot_id = int(request.GET['snapshot_id'])
@@ -2400,6 +2413,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
             except (KeyError, TypeError, ValueError):
                 raise ActorPageError('分页需要有效 snapshot_id 和 actor_id', code='invalid_query', status=400)
             snapshot = SimcSkillDamageSnapshot.objects.filter(pk=snapshot_id,
+                data_branch=data_branch,
                 status=SimcSkillDamageSnapshot.STATUS_SUCCEEDED,
                 schema_revision__gte=SimcSkillDamageSnapshotService.MIN_DISPLAY_SCHEMA_REVISION,
                 schema_revision__lte=SimcSkillDamageSnapshotService.DATASET_SCHEMA_REVISION,
@@ -2416,6 +2430,11 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
             row = snapshot.actor_rows.filter(pk=actor_id).values(*fields).first()
             if row is None:
                 raise ActorPageError('技能专精不存在', code='actor_not_found', status=404)
+            # 分页的条件搜索也按快照记录的分支读取法术释义。
+            snapshot.payload = {
+                **snapshot.payload,
+                'identity': {**(snapshot.payload.get('identity') or {}), 'data_branch': snapshot.data_branch},
+            }
             service = ActorPageService(row, snapshot)
             view = request.GET.get('view')
             if view in {'actor_fragment', 'actor_header_fragment', 'unresolved_fragment'}:
@@ -2439,18 +2458,18 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
             if isinstance(actor.get('reviewed_global_effects'), list):
                 actor['global_skill_effects'] = reviewed_global_display_effects(actor)
             attach_skill_damage_descriptions(actor, game_build=snapshot.game_build,
-                branch=(snapshot.payload.get('identity') or {}).get('data_branch', 'retail'))
+                branch=snapshot.data_branch)
             payload = dict(snapshot.payload or {})
             payload.pop('storage_format', None)
             payload.pop('wire_schema_revision', None)
             payload.update({'actors': [actor], 'actor_page': metadata, 'unresolved': [],
                 'identity': {'simc_revision': snapshot.simc_revision, 'game_build': snapshot.game_build,
-                             'schema_revision': snapshot.schema_revision},
+                             'schema_revision': snapshot.schema_revision, 'data_branch': snapshot.data_branch},
                 'id': snapshot.pk, 'status': snapshot.status, 'completed_at': _fmt_dt(snapshot.completed_at),
                 'spec_count': snapshot.generated_spec_count, 'action_count': snapshot.generated_action_count,
                 'display_action_count': row['display_action_count'], 'raw_action_count': row['raw_action_count']})
             envelope = {'success': True, 'data': {'snapshot': payload,
-                'snapshot_unavailable_reason': None, 'job': self._summary_job_data(self._summary_job()),
+                'snapshot_unavailable_reason': None, 'job': self._summary_job_data(self._summary_job(data_branch)),
                 'can_generate': can_generate}}
             # Never build an unbounded dumps string, including post-query labels.
             output = bytearray()
@@ -2470,20 +2489,25 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
             return JsonResponse({'success': False, 'error': '技能快照数据暂时不可用'}, status=503)
 
     def get(self, request):
+        try:
+            data_branch = normalize_skill_damage_branch(request.GET.get('branch', 'retail'))
+        except ValueError as exc:
+            return JsonResponse({'success': False, 'error': str(exc)}, status=400)
         if request.GET.get('view') in {'actor_page', 'actor_fragment', 'actor_header_fragment', 'unresolved_fragment'}:
-            return self._actor_page_response(request)
+            return self._actor_page_response(request, data_branch=data_branch)
         if request.GET.get('summary') == '1':
             return JsonResponse({
                 'success': True,
                 'data': {
-                    'job': self._summary_job_data(self._summary_job()),
+                    'job': self._summary_job_data(self._summary_job(data_branch)),
                     'can_generate': bool(request.user.is_staff),
                 },
             })
-        latest = SimcSkillDamageSnapshotService.latest_display_snapshot(lock=False)
+        latest = SimcSkillDamageSnapshotService.latest_display_snapshot(lock=False, data_branch=data_branch)
         legacy_latest_exists = (
             latest is None
             and SimcSkillDamageSnapshot.objects.filter(
+                data_branch=data_branch,
                 status=SimcSkillDamageSnapshot.STATUS_SUCCEEDED,
             ).exists()
         )
@@ -2503,7 +2527,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
                     return JsonResponse({'success': False, 'error': '技能专精不存在'}, status=404)
                 return self._sharded_snapshot_response(
                     display_snapshot,
-                    job=self._summary_job_data(self._summary_job()),
+                    job=self._summary_job_data(self._summary_job(data_branch)),
                     can_generate=bool(request.user.is_staff),
                     actor_ids=[selected_actor_id],
                     total_actor_count=display_snapshot.actor_rows.count(),
@@ -2541,6 +2565,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
                 payload.update({
                     'actors': [], 'actor_index': actor_index, 'unresolved': [],
                     'identity': {
+                        'data_branch': display_snapshot.data_branch,
                         'simc_revision': display_snapshot.simc_revision,
                         'game_build': display_snapshot.game_build,
                         'schema_revision': display_snapshot.schema_revision,
@@ -2552,12 +2577,12 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
                 })
                 return JsonResponse({'success': True, 'data': {
                     'snapshot': payload, 'snapshot_unavailable_reason': None,
-                    'job': self._summary_job_data(self._summary_job()),
+                    'job': self._summary_job_data(self._summary_job(data_branch)),
                     'can_generate': bool(request.user.is_staff),
                 }})
             return self._sharded_snapshot_response(
                 display_snapshot,
-                job=self._summary_job_data(self._summary_job()),
+                job=self._summary_job_data(self._summary_job(data_branch)),
                 can_generate=bool(request.user.is_staff),
             )
         return JsonResponse({
@@ -2569,7 +2594,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
                     '英雄树划分的前置成对单项天赋运行时数据，请生成新快照。'
                     if legacy_latest_exists else None
                 ),
-                'job': self._summary_job_data(self._summary_job()),
+                'job': self._summary_job_data(self._summary_job(data_branch)),
                 'can_generate': bool(request.user.is_staff),
             },
         })
@@ -2578,8 +2603,15 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
         if not request.user.is_staff:
             return JsonResponse({'success': False, 'error': '仅管理员可生成技能伤害快照'}, status=403)
         try:
+            data = json.loads(request.body or b'{}')
+            if not isinstance(data, dict):
+                raise ValueError('生成参数必须是 JSON 对象')
+            data_branch = normalize_skill_damage_branch(data.get('branch', 'retail'))
+        except ValueError as exc:
+            return JsonResponse({'success': False, 'error': str(exc)}, status=400)
+        try:
             service = SimcSkillDamageSnapshotService.create_for_current_backend(
-                request.user.id, claim=True,
+                request.user.id, claim=True, data_branch=data_branch,
             )
         except ValueError as exc:
             return JsonResponse({'success': False, 'error': str(exc)}, status=409)
@@ -2592,6 +2624,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
             str(Path(settings.BASE_DIR) / 'manage.py'),
             'generate_simc_skill_damage_snapshot',
             '--snapshot-id', str(snapshot_id),
+            '--branch', data_branch,
             '--ready-file', str(ready_path),
         ]
         if service.backend and service.backend.pk:
@@ -2644,7 +2677,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
         return JsonResponse({
             'success': True,
             'message': '已开始生成当前 SimC/DBC 版本的技能伤害快照',
-            'data': {'job': self._summary_job_data(self._summary_job())},
+            'data': {'job': self._summary_job_data(self._summary_job(data_branch))},
         }, status=202)
 
 

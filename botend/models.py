@@ -2135,6 +2135,10 @@ class SimcContentTemplate(models.Model):
 class SimcSkillDamageSnapshot(models.Model):
     """One immutable skill-damage dataset per SimC/DBC/exporter identity."""
 
+    DATA_BRANCH_RETAIL = 'retail'
+    DATA_BRANCH_PTR = 'ptr'
+    DATA_BRANCH_CHOICES = ((DATA_BRANCH_RETAIL, '正式服'), (DATA_BRANCH_PTR, 'PTR'))
+
     STATUS_PENDING = 'pending'
     STATUS_RUNNING = 'running'
     STATUS_SUCCEEDED = 'succeeded'
@@ -2148,6 +2152,7 @@ class SimcSkillDamageSnapshot(models.Model):
 
     simc_revision = models.CharField(max_length=40)
     game_build = models.CharField(max_length=64)
+    data_branch = models.CharField(max_length=16, choices=DATA_BRANCH_CHOICES, default=DATA_BRANCH_RETAIL)
     schema_revision = models.PositiveIntegerField(default=1)
     status = models.CharField(max_length=16, choices=STATUS_CHOICES, default=STATUS_PENDING)
     payload = models.JSONField(default=dict, blank=True)
@@ -2164,7 +2169,7 @@ class SimcSkillDamageSnapshot(models.Model):
         ordering = ['-created_at', '-id']
         constraints = [
             models.UniqueConstraint(
-                fields=['simc_revision', 'game_build', 'schema_revision'],
+                fields=['data_branch', 'simc_revision', 'game_build', 'schema_revision'],
                 name='simc_skill_damage_dataset_identity_uniq',
             ),
         ]
@@ -2173,11 +2178,18 @@ class SimcSkillDamageSnapshot(models.Model):
                 fields=['status', 'completed_at'],
                 name='simc_skill_status_9a7808_idx',
             ),
+            models.Index(
+                fields=['data_branch', 'status', 'completed_at'],
+                name='simc_skill_branch_status_idx',
+            ),
         ]
 
     @classmethod
-    def latest_success(cls):
-        return cls.objects.filter(status=cls.STATUS_SUCCEEDED).order_by('-completed_at', '-id').first()
+    def latest_success(cls, data_branch=None):
+        snapshots = cls.objects.filter(status=cls.STATUS_SUCCEEDED)
+        if data_branch is not None:
+            snapshots = snapshots.filter(data_branch=data_branch)
+        return snapshots.order_by('-completed_at', '-id').first()
 
 
 class SimcSkillDamageSnapshotActor(models.Model):

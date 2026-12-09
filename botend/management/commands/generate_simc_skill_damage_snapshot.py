@@ -22,6 +22,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--snapshot-id', type=int, required=True)
+        parser.add_argument('--branch', choices=('retail', 'ptr'), help='默认使用快照记录的分支')
         parser.add_argument('--backend-id', type=int)
         profile = parser.add_mutually_exclusive_group()
         profile.add_argument('--profile-id', type=int)
@@ -39,12 +40,16 @@ class Command(BaseCommand):
             ).first()
             if snapshot is None:
                 raise CommandError('snapshot 不存在')
+            branch = options.get('branch') or snapshot.data_branch
+            if branch != snapshot.data_branch:
+                skip_failure_update = True
+                raise CommandError('--branch 与快照记录不一致')
             backend = None
             if options.get('backend_id'):
                 backend = SimcBackendBinary.objects.filter(pk=options['backend_id']).first()
                 if backend is None:
                     raise CommandError('backend 不存在')
-            service = SimcSkillDamageSnapshotService(snapshot, backend=backend)
+            service = SimcSkillDamageSnapshotService(snapshot, backend=backend, data_branch=branch)
             if options.get('scope_catalog'):
                 service._load_global_damage_talent_catalog(json.loads(
                     Path(options['scope_catalog']).read_text(encoding='utf-8'),
@@ -59,6 +64,9 @@ class Command(BaseCommand):
                            else service.augmentation_probe())
                 if profile is None:
                     raise CommandError('profile 不存在')
+                if (profile.use_ptr is True) != (branch == 'ptr'):
+                    skip_failure_update = True
+                    raise CommandError('profile 与快照分支不一致')
                 result = service._generate_profile_product_actor(profile)
                 write_profile_product(output, result)
                 return
