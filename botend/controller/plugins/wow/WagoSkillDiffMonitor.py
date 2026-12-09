@@ -41,6 +41,7 @@ from botend.services.wago_hotfix_source import (
 )
 from botend.services.wago_hotfix_facts import build_hotfix_facts, previous_hotfix_row, project_class_spell_changes, hotfix_record_identity
 from botend.services.wago_hotfix_reader_fields import FIELDS as HOTFIX_READER_FIELDS, display_hotfix_value, project_hotfix_columns, spell_misc_permission_brief
+from botend.services import wago_skill_diff_presenter as build_diff
 
 try:
     from core.glm import GLMClient
@@ -114,6 +115,9 @@ class WagoSkillDiffMonitor(BaseScan):
         self._spellclassset_to_class_cache = {}
         self._spelleffect_by_spell_cache = {}
         self._spellmisc_by_spell_cache = {}
+        self._spell_aura_options_cache = {}
+        self._build_spell_text_cache = {}
+        self._build_duration_cache = {}
         self._spellradius_cache = {}
         self._spellpower_by_spell_cache = {}
         self._http_session = requests.Session()
@@ -2562,7 +2566,8 @@ class WagoSkillDiffMonitor(BaseScan):
             return version.strip()
         return ''
 
-    def _generate_report(self, branch, from_build, to_build, display_from_build='', display_to_build='', wowhead_url=''):
+    def _generate_report(self, branch, from_build, to_build, display_from_build='', display_to_build='', wowhead_url='',
+                         *, allow_ai_translate=True, update_snapshots=True):
         wowhead_spell_ids = set()
         if wowhead_url:
             wowhead_spell_ids = self._fetch_wowhead_spell_ids(wowhead_url)
@@ -2736,20 +2741,11 @@ class WagoSkillDiffMonitor(BaseScan):
                         else:
                             snap_map_add.add((spec_id, spell_id))
 
-        filtered_spell_changes = {}
-        for spell_id, entry in spell_changes.items():
-            diffs_by_table = entry.get('diffs') or {}
-            visible = False
-            for tkey, items in diffs_by_table.items():
-                for it in items or []:
-                    if self._filter_diff_fields(tkey, it.get('fields') or []):
-                        visible = True
-                        break
-                if visible:
-                    break
-            if visible:
-                filtered_spell_changes[spell_id] = entry
-        spell_changes = filtered_spell_changes
+        spell_changes = {sid: entry for sid, entry in spell_changes.items()
+                         if any(build_diff.changes_for(sid, entry))}
+
+        if not spell_changes:
+            return None
 
         for spell_id in spell_changes.keys():
             specs = current_spell_to_specs.get(spell_id) or set()
@@ -2774,9 +2770,48 @@ class WagoSkillDiffMonitor(BaseScan):
                 snap_spells.setdefault(sid, {})
                 snap_spells[sid]['name'] = name
 
-        if not spell_changes:
-            return None
+        if update_snapshots:
+            self._store_build_report_snapshots(branch, to_build, now, snap_map_del, snap_map_add, snap_spells, snap_effects)
+            self._ensure_spell_names_zh(branch, to_build, list(spell_changes))
 
+        server_title = self._branch_title(branch)
+        html_meta = self._run_stage('build_render', lambda: self._write_html_report(
+            branch=branch,
+            server_title=server_title,
+            from_build=from_build,
+            to_build=to_build,
+            display_from_build=display_from_build,
+            display_to_build=display_to_build,
+            class_names=class_names,
+            spec_meta=spec_meta,
+            spell_to_specs=spell_to_specs,
+            spec_to_class=spec_to_class,
+            spell_changes=spell_changes,
+            wowhead_url=wowhead_url,
+            effect_record_ids=False,
+            report_mode='build_diff',
+            allow_ai_translate=allow_ai_translate,
+            source_names_override={sid: values.get('name', '') for sid, values in snap_spells.items()},
+        )) or {}
+        spell_count = html_meta.get('spell_count', len(spell_changes))
+        class_count = html_meta.get('class_count', 0)
+        summary_title = self._heuristic_summary_title(html_meta.get('class_spell_counts', {}), spell_count, changed_tables)
+        content_md = f'# {summary_title}\n\n- 版本：{from_build} → {to_build}\n- 核心改动：{spell_count} 项\n- 涉及职业：{class_count} 个\n'
+        return {
+            'summary_title': summary_title,
+            'content_md': content_md,
+            'content_html_path': html_meta.get('path', ''),
+            'display_from_build': display_from_build or '',
+            'display_to_build': display_to_build or '',
+            'changed_tables_json': json.dumps(sorted(changed_tables), ensure_ascii=False),
+            'spell_count': spell_count,
+            'class_count': class_count,
+            'tier_count': html_meta.get('tier_count', 0),
+            'pvp_count': html_meta.get('pvp_count', 0),
+            'minor_count': html_meta.get('minor_count', 0),
+        }
+
+    def _store_build_report_snapshots(self, branch, to_build, now, snap_map_del, snap_map_add, snap_spells, snap_effects):
         if snap_map_del:
             q = Q()
             for spec_id, spell_id in snap_map_del:
@@ -2864,53 +2899,6 @@ class WagoSkillDiffMonitor(BaseScan):
             locale=self.locale,
             defaults={'snapshot_build': to_build},
         )
-
-        server_title = self._branch_title(branch)
-        class_spell_counts = {}
-        for sid in spell_changes.keys():
-            specs = spell_to_specs.get(sid) or []
-            cids = set()
-            for spid in specs:
-                cid = spec_to_class.get(spid)
-                if cid:
-                    cids.add(cid)
-            for cid in cids:
-                class_spell_counts[cid] = int(class_spell_counts.get(cid) or 0) + 1
-
-        summary_title = ''
-        if len(spell_changes) > 0:
-            zh_name_lookup = self._ensure_spell_names_zh(branch, to_build, list(spell_changes.keys()))
-            samples = self._extract_summary_samples(spell_changes, snap_spells, max_samples=10, name_lookup=zh_name_lookup)
-            summary_title = self._run_stage('build_summary', lambda: self._glm_summary_title(
-                class_spell_counts, len(spell_changes), changed_tables, samples=samples)) or self._heuristic_summary_title(class_spell_counts, len(spell_changes), changed_tables, samples=samples)
-        content_md = f"# {summary_title or (server_title + ' 职业技能变更报告')}\n\n- 版本：{from_build} → {to_build}\n- 技能数：{len(spell_changes)}\n"
-        html_meta = self._run_stage('build_render', lambda: self._write_html_report(
-            branch=branch,
-            server_title=server_title,
-            from_build=from_build,
-            to_build=to_build,
-            display_from_build=display_from_build,
-            display_to_build=display_to_build,
-            class_names=class_names,
-            spec_meta=spec_meta,
-            spell_to_specs=spell_to_specs,
-            spec_to_class=spec_to_class,
-            spell_changes=spell_changes,
-            wowhead_url=wowhead_url,
-            effect_record_ids=True,
-        ))
-        content_html_path = (html_meta or {}).get('path') or ''
-        class_count = int((html_meta or {}).get('class_count') or 0)
-        return {
-            'summary_title': summary_title or '',
-            'content_md': content_md,
-            'content_html_path': content_html_path or '',
-            'display_from_build': display_from_build or '',
-            'display_to_build': display_to_build or '',
-            'changed_tables_json': json.dumps(sorted(changed_tables), ensure_ascii=False),
-            'spell_count': len(spell_changes),
-            'class_count': class_count,
-        }
 
     def _generate_hotfix_class_report(self, branch, current_build, from_push, to_push, *, region_id, facts, locale='', stage_for_publication=False):
         unresolved_spell_sources = [
@@ -5695,7 +5683,8 @@ class WagoSkillDiffMonitor(BaseScan):
         visited = set()
         seen_ids = set()
         legacy_limit = _positive_setting('WAGO_SKILL_DIFF_MAX_DIFF_ROWS', None)
-        max_rows = legacy_limit or 10000
+        # 上游每页 25 行。大表优先逐行核实完整 CSV，避免重建时串行读取数百页。
+        max_rows = legacy_limit or 1000
         csv_max_rows = _positive_setting('WAGO_SKILL_DIFF_MAX_CSV_DIFF_ROWS', legacy_limit or 50000)
         is_spell = table.lower() == 'spell'
         expected_total = None
@@ -7157,6 +7146,104 @@ class WagoSkillDiffMonitor(BaseScan):
         s = re.sub(r'\$\?([^\[\]]+)\[([^\]]*)\]', repl1, s)
         return s, removed
 
+    def _build_spell_text_row(self, build, spell_id, locale):
+        key = (build, spell_id, locale)
+        if key not in self._build_spell_text_cache:
+            self._build_spell_text_cache[key] = self._fetch_db2_row_by_id_requests(
+                'Spell', build, spell_id, locale_override=locale,
+            )
+        return self._build_spell_text_cache[key]
+
+    def _fetch_spell_description_zh(self, build, spell_id):
+        row = self._build_spell_text_row(build, spell_id, 'zhCN')
+        return next((row[field] for field in ('Description_lang', 'AuraDescription_lang')
+                     if build_diff.CJK.search(str(row.get(field) or ''))), '')
+
+    def _expand_build_spell_refs(self, build, text, locale, visited=()):
+        def substitute(match):
+            kind, sid = match[1], int(match[2])
+            if sid in visited or len(visited) >= 4:
+                return match[0]
+            field = {'spelldesc': 'Description_lang', 'spellaura': 'AuraDescription_lang', 'spellname': 'Name_lang'}[kind]
+            rep = (self._build_spell_text_row(build, sid, locale).get(field) or '').strip()
+            if not rep and locale != 'enUS':
+                rep = (self._build_spell_text_row(build, sid, 'enUS').get(field) or '').strip()
+            if not rep:
+                return match[0]
+            rep = re.sub(r'\$([swtmaox]\d+|[duh]\b)', lambda token: f'${sid}{token[1]}', rep, flags=re.I)
+            return self._expand_build_spell_refs(build, rep, locale, (*visited, sid))
+
+        return re.sub(r'\$@(spelldesc|spellaura|spellname)(\d+)', substitute, text)
+
+    def _fetch_spellauraoptions_by_spellid(self, build, spell_id):
+        key = (build, spell_id)
+        if key not in self._spell_aura_options_cache:
+            query = urlencode({'build': build, 'locale': self.locale, 'filter[SpellID]': f'exact:{spell_id}'})
+            try:
+                response = requests.get(f'https://wago.tools/db2/SpellAuraOptions?{query}',
+                                        timeout=max(30, self.http_timeout), headers={'User-Agent': 'Mozilla/5.0'})
+                response.raise_for_status()
+                props = self._extract_inertia_props(response.text)
+            except requests.RequestException:
+                props = {}
+            payload = props.get('entries', props.get('data'))
+            rows = payload.get('data') if isinstance(payload, dict) else payload
+            matches = [row for row in (rows or []) if isinstance(row, dict) and (
+                str(row.get('SpellID')) == str(spell_id) and str(row.get('DifficultyID') or 0) == '0'
+            )] if props.get('currentVersion', build) == build else []
+            self._spell_aura_options_cache[key] = matches[0] if len(matches) == 1 else {}
+        return self._spell_aura_options_cache[key]
+
+    def _build_spell_duration_ms(self, build, spell_id):
+        didx = self._fetch_spellmisc_by_spellid(build, spell_id).get('DurationIndex')
+        index = build_diff.number(didx)
+        if index is None or index <= 0 or not index.is_integer():
+            return None
+        key = (build, int(index))
+        if key not in self._build_duration_cache:
+            row = self._fetch_db2_row_by_id('spellduration', build, key[1])
+            duration = build_diff.number(row.get('Duration'))
+            self._build_duration_cache[key] = duration if duration is not None else build_diff.number(row.get('MaxDuration'))
+        return self._build_duration_cache[key]
+
+    def _resolve_build_tooltip_token(self, build, spell_id, code, n, *, chinese):
+        number = build_diff.number
+        clean = build_diff.format_clean_number
+        if code in ('u', 'h'):
+            key = 'CumulativeAura' if code == 'u' else 'ProcChance'
+            result = number(self._fetch_spellauraoptions_by_spellid(build, spell_id).get(key))
+            return clean(result) if result is not None else None
+        if code == 'd':
+            duration = self._build_spell_duration_ms(build, spell_id)
+            if duration is not None and duration >= 0:
+                return f'{clean(duration / 1000)}' + ('秒' if chinese else ' sec')
+            return None
+        row = self._get_spelleffect_row_by_index(build, spell_id, n - 1)
+        if not row:
+            return None
+        period = number(row.get('EffectAuraPeriod')) or number(row.get('EffectAmplitude'))
+        if code in ('x', 't'):
+            result = number(row.get('EffectChainTargets')) if code == 'x' else period / 1000 if period else None
+            return clean(result) if result is not None else None
+        if code in ('o', 's', 'w', 'm'):
+            ticks = 1
+            if code == 'o':
+                duration = self._build_spell_duration_ms(build, spell_id)
+                if not duration or duration < 0 or not period or period < 0:
+                    return None
+                ticks = duration / period
+            base = number(row.get('EffectBasePointsF'))
+            if base is None:
+                base = number(row.get('EffectBasePoints'))
+            if base:
+                return clean(abs(base) * ticks)
+            for key, unit in (('BonusCoefficientFromAP', '攻击强度'), ('EffectBonusCoefficient', '法术强度'), ('Coefficient', '法术强度')):
+                ratio = number(row.get(key))
+                if ratio:
+                    return f'{build_diff.coefficient(abs(ratio) * ticks)} {unit}'
+            return '0' if base == 0 else None
+        return self._resolve_tooltip_token(build, spell_id, spell_id, code, n)
+
     def _resolve_tooltip_token(self, build, base_spell_id, ref_spell_id, code, n):
         try:
             base_spell_id = int(base_spell_id)
@@ -7246,8 +7333,9 @@ class WagoSkillDiffMonitor(BaseScan):
             return out or None
         return None
 
-    def _render_spell_text_plain(self, build, spell_id, text):
-        s = self._expand_spell_refs(build, text or '')
+    def _render_spell_text_plain(self, build, spell_id, text, *, readable=False, chinese=False):
+        s = (self._expand_build_spell_refs(build, text or '', 'zhCN' if chinese else 'enUS', (spell_id,))
+             if readable else self._expand_spell_refs(build, text or ''))
         s = self._cleanup_tooltip_text(s)
 
         def repl_c(m):
@@ -7272,7 +7360,22 @@ class WagoSkillDiffMonitor(BaseScan):
             rep = self._resolve_tooltip_token(build, spell_id, rsid, code, n)
             return rep if rep is not None else m.group(0)
 
-        s = re.sub(r'\$(\d+)?([swtmda])(\d+)', repl, s, flags=re.I)
+        if readable:
+            def replace_readable(match):
+                ref = int(match[1]) if match[1] else spell_id
+                token = match[2] or match[4]
+                result = self._resolve_build_tooltip_token(build, ref, token.lower(), int(match[3] or 1), chinese=chinese)
+                if result is None:
+                    return '数值未核实' if chinese else 'unverified value'
+                if match[5] and '%' not in result:
+                    result += '%'
+                if match[6] and not result.endswith(('攻击强度', '法术强度')):
+                    result += match[6]
+                return result
+
+            s = re.sub(r'\$(\d+)?(?:([swtmaox])(\d+)|([duh])(?![A-Za-z0-9_]))(%)?(点)?', replace_readable, s, flags=re.I)
+        else:
+            s = re.sub(r'\$(\d+)?([swtmda])(\d+)', repl, s, flags=re.I)
 
         def repl_d(m):
             ref_sid = m.group(1)
@@ -7554,7 +7657,81 @@ body{{font-family:ui-sans-serif,system-ui,Segoe UI,Arial;margin:0;padding:16px;l
             return {}
         return {'path': rel_path, 'class_count': 0}
 
-    def _write_html_report(self, branch, server_title, from_build, to_build, display_from_build, display_to_build, class_names, spec_meta, spell_to_specs, spec_to_class, spell_changes, wowhead_url='', data_build='', effect_record_ids=False, report_key='', assess_tone=True, source_uncertainty_note='', source_build_label='', stage_for_publication=False, source_names_override=None):
+    def _write_build_diff_html(self, full_path, branch, from_build, to_build, display_from_build, display_to_build,
+                               spec_meta, spell_to_specs, spec_to_class, spell_changes, names, allow_ai_translate):
+        ids = sorted(spell_changes)
+        metadata = database_spell_metadata(ids, branch, to_build)
+
+        def spell_source(sid):
+            zh_before = self._fetch_spell_description_zh(from_build, sid)
+            zh_after = self._fetch_spell_description_zh(to_build, sid)
+            zh_row = self._build_spell_text_row(to_build, sid, 'zhCN')
+            rows = [self._build_spell_text_row(build, sid, 'enUS') for build in (from_build, to_build)]
+            localized = [self._build_spell_text_row(build, sid, 'zhCN') for build in (from_build, to_build)]
+            descriptions = [(row.get('Description_lang') or row.get('AuraDescription_lang')
+                             or zh.get('Description_lang') or zh.get('AuraDescription_lang') or '')
+                            for row, zh in zip(rows, localized)]
+            fields = {diff['field']: diff for table in ('spell', 'spelldescription')
+                      for item in spell_changes[sid]['diffs'].get(table, ()) for diff in item['fields']}
+            raw = fields.get('Description_lang') or fields.get('AuraDescription_lang') or {}
+            en_before, en_after = (value or raw.get(side) or ''
+                                   for value, side in zip(descriptions, ('before', 'after')))
+            english = (rows[1].get('Name_lang') or rows[0].get('Name_lang') or names.get(sid) or '')
+            if not english:
+                english = self._fetch_db2_row_by_id_requests('SpellName', to_build, sid, locale_override='enUS').get('Name_lang') or ''
+            name = zh_row.get('Name_lang') or localized[0].get('Name_lang') or ''
+            if not build_diff.CJK.search(name) and not build_diff.tier_set(english):
+                candidate = metadata[sid].get('name') or ''
+                if not build_diff.CJK.search(candidate) and 'Name_lang' not in zh_row:
+                    candidate = self._fetch_db2_row_by_id_requests('SpellName', to_build, sid, locale_override='zhCN').get('Name_lang') or candidate
+                name = candidate if build_diff.CJK.search(candidate) else name
+            return {
+                'name': name or english, 'english': english,
+                'icon': self._report_spell_icon_url(metadata[sid].get('icon') or ''),
+                'classes': self._spell_class_ids(sid, spell_to_specs, spec_to_class, to_build),
+                'descriptions': (en_before, en_after, zh_before, zh_after),
+                'tooltip': (zh_before or en_before, zh_after or en_after, bool(zh_before), bool(zh_after)),
+            }
+
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            sources = dict(zip(ids, executor.map(spell_source, ids)))
+
+        for entry in spell_changes.values():
+            for row in entry['diffs'].get('spellmisc', ()):
+                for field in list(row['fields']):
+                    if field['field'] != 'CastingTimeIndex':
+                        continue
+                    cast = []
+                    for build, side in ((from_build, 'before'), (to_build, 'after')):
+                        index = build_diff.number(field[side])
+                        row_data = self._fetch_db2_row_by_id('SpellCastTimes', build, int(index)) if index else {}
+                        cast.append(build_diff.number(row_data.get('Base')) if index else 0)
+                    if None not in cast and cast[0] != cast[1]:
+                        row['fields'].append({'field': 'CastingTime', 'before': str(cast[0]), 'after': str(cast[1])})
+
+        def render_text(sid, before, after, old_zh, new_zh):
+            return tuple(self._render_spell_text_plain(build, sid, desc, readable=True, chinese=chinese)[0]
+                         for build, desc, chinese in ((from_build, before, old_zh), (to_build, after, new_zh)))
+
+        document, counts = build_diff.present_report(
+            spell_changes=spell_changes, spell_sources=sources, spell_to_specs=spell_to_specs,
+            spec_to_class=spec_to_class, spec_meta=spec_meta, branch=branch,
+            version_from=display_from_build or from_build, version_to=display_to_build or to_build,
+            render_text=render_text, allow_ai_translate=allow_ai_translate,
+        )
+        fd, temporary = tempfile.mkstemp(dir=os.path.dirname(full_path), prefix='.build-report-')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                stream.write(document)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(temporary, 0o644)
+            os.replace(temporary, full_path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        return counts
+
+    def _write_html_report(self, branch, server_title, from_build, to_build, display_from_build, display_to_build, class_names, spec_meta, spell_to_specs, spec_to_class, spell_changes, wowhead_url='', data_build='', effect_record_ids=False, report_key='', assess_tone=True, source_uncertainty_note='', source_build_label='', stage_for_publication=False, source_names_override=None, report_mode='', allow_ai_translate=True):
         data_build = (data_build or '').strip() or to_build
         slug = re.sub(r'[^A-Za-z0-9_-]', '_', report_key) if report_key else to_build.replace('.', '_')
         rel_path = f"portal/reports/wow_skill_diff_{branch}_{self.locale}_{slug}.html"
@@ -7563,6 +7740,14 @@ body{{font-family:ui-sans-serif,system-ui,Segoe UI,Arial;margin:0;padding:16px;l
         full_path = (self._hotfix_report_private_path() if stage_for_publication
                      else os.path.join(static_dir, rel_path))
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
+
+        if report_mode == 'build_diff':
+            counts = self._write_build_diff_html(
+                full_path, branch, from_build, to_build, display_from_build, display_to_build,
+                spec_meta, spell_to_specs, spec_to_class, self._repair_utf8_mojibake_obj(spell_changes),
+                source_names_override or {}, allow_ai_translate,
+            )
+            return {'path': rel_path, **counts}
 
         name_cache = {}
         spell_changes = self._repair_utf8_mojibake_obj(spell_changes or {})
