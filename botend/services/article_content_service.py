@@ -5,9 +5,12 @@ import re
 import unicodedata
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
+from threading import Lock
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import unquote, urljoin, urlsplit
@@ -1342,7 +1345,7 @@ def _local_inline_tooltips(branch, keys):
     return result
 
 
-def _fetch_inline_tooltip(branch, kind, ident):
+def _fetch_inline_tooltip(branch, kind, ident, *, wago_fetcher=None):
     import requests
 
     for prefix in ("ptr-2/", "") if branch == "ptr" else ("",):
@@ -1355,7 +1358,192 @@ def _fetch_inline_tooltip(branch, kind, ident):
         if isinstance(payload, dict):
             if data := _inline_tooltip_data(payload.get("name"), payload.get("icon"), payload.get("tooltip")):
                 return data
+    if kind == "spell":
+        return wago_fetcher(ident) if wago_fetcher is not None else _fetch_wago_inline_spell_tooltip(branch, ident)
     return None
+
+
+_WAGO_BUILD = re.compile(r"[0-9]+(?:\.[0-9]+){3}")
+_WAGO_VALUE = re.compile(r"\$([0-9]+)?(?:([swtmox])([0-9]+)|([duhr])(?![A-Za-z0-9_]))(%)?", re.I)
+_WAGO_STATE_BRANCH = r"\$\?!?[as]\d+(?:[|&]!?[as]\d+)*\[([^\[\]]*)\]\[([^\[\]]*)\]"
+_WAGO_STATE_CHAIN = re.compile(rf"(?:{_WAGO_STATE_BRANCH})+", re.I)
+_ITEM_LEVEL_AMOUNT = "an amount scaling with item level"
+
+
+def _local_wago_inline_build(product):
+    from botend.models import WowSpellSnapshotState, WowWagoMonitorState
+    from botend.wow.branches import spell_branch_aliases
+
+    builds = list(WowWagoMonitorState.objects.filter(
+        branch=product, is_active=True,
+    ).values_list("build", flat=True))
+    builds.extend(WowSpellSnapshotState.objects.filter(
+        branch__in=spell_branch_aliases(product),
+    ).values_list("snapshot_build", flat=True))
+    return max((build for build in builds if _WAGO_BUILD.fullmatch(build)),
+               key=lambda build: tuple(map(int, build.split("."))), default="")
+
+
+def _new_wago_inline_spell_reader():
+    import requests
+    from botend.controller.plugins.wow.WagoSkillDiffMonitor import WagoSkillDiffMonitor
+
+    class InlineSpellReader(WagoSkillDiffMonitor):
+        """以精确构建只读 DB2，复用监控器的行解析和基础数值求值。"""
+
+        def __init__(self):
+            super().__init__(None, None)
+            self.locale = "enUS"
+            self._http_session.trust_env = False
+            self._inline_related_cache = {}
+
+        def read(self, path, params=None):
+            try:
+                response = self._http_session.get(
+                    "https://wago.tools/" + path, params=params, timeout=(4, 10), allow_redirects=False,
+                )
+            except requests.RequestException:
+                return None
+            return response if response.status_code == 200 else None
+
+        def latest_build(self, product):
+            response = self.read(f"api/builds/{product}/latest")
+            try:
+                payload = response.json() if response is not None else None
+            except ValueError:
+                return ""
+            if not isinstance(payload, dict) or payload.get("product") != product:
+                return ""
+            build = payload.get("version")
+            return build if isinstance(build, str) and _WAGO_BUILD.fullmatch(build) else ""
+
+        def _fetch_db2_row_by_id_requests(self, table, build, record_id, locale_override=None):
+            locale = locale_override or self.locale
+            response = self.read(f"db2/{table}", {"build": build, "locale": locale, "filter[ID]": f"exact:{record_id}"})
+            return self._db2_exact_page_row(response.text, table, build, locale, record_id) if response is not None else {}
+
+        def _fetch_db2_row_by_id(self, table, build, record_id):
+            return self._fetch_db2_row_by_id_requests(table, build, record_id)
+
+        def _inline_spell_rows(self, table, build, spell_id):
+            key = table, build, spell_id
+            if key not in self._inline_related_cache:
+                response = self.read(f"db2/{table}", {
+                    "build": build, "locale": self.locale, "filter[SpellID]": f"exact:{spell_id}",
+                })
+                props = self._extract_inertia_props(response.text) if response is not None else {}
+                data = props.get("entries", props.get("data"))
+                rows = data.get("data") if isinstance(data, dict) else data
+                self._inline_related_cache[key] = [
+                    row for row in rows if isinstance(row, dict) and str(row.get("SpellID")) == str(spell_id)
+                    and str(row.get("DifficultyID") or 0) == "0"
+                ] if props.get("currentVersion") == build and isinstance(rows, list) else []
+            return self._inline_related_cache[key]
+
+        def _fetch_spelleffect_rows_by_spell(self, build, spell_id):
+            return self._inline_spell_rows("SpellEffect", build, spell_id)
+
+        def _fetch_spellmisc_by_spellid(self, build, spell_id):
+            rows = self._inline_spell_rows("SpellMisc", build, spell_id)
+            return rows[0] if len(rows) == 1 else {}
+
+        def _fetch_spellauraoptions_by_spellid(self, build, spell_id):
+            rows = self._inline_spell_rows("SpellAuraOptions", build, spell_id)
+            return rows[0] if len(rows) == 1 else {}
+
+    return InlineSpellReader()
+
+
+def _wago_inline_effect_amount(reader, build, spell_id, code, index):
+    from botend.services.wago_skill_diff_presenter import number
+
+    row = reader._get_spelleffect_row_by_index(build, spell_id, index - 1)
+    ticks = 1
+    if code == "o":
+        duration = reader._build_spell_duration_ms(build, spell_id)
+        period = number(row.get("EffectAuraPeriod")) or number(row.get("EffectAmplitude"))
+        if not duration or duration < 0 or not period or period < 0:
+            return None
+        ticks = duration / period
+    base = number(row.get("EffectBasePointsF")) or number(row.get("EffectBasePoints"))
+    if base:
+        return reader._fmt_num(abs(base) * ticks)
+    for field, unit in (("BonusCoefficientFromAP", "Attack Power"), ("EffectBonusCoefficient", "Spell Power")):
+        if ratio := number(row.get(field)):
+            percent = float(f"{abs(ratio) * ticks * 100:.7g}")
+            return f"{reader._fmt_num(percent)}% {unit}"
+    return _ITEM_LEVEL_AMOUNT if number(row.get("Coefficient")) else None
+
+
+def _render_wago_inline_spell(reader, build, spell_id, template):
+    def general_state(match):
+        choices = re.findall(_WAGO_STATE_BRANCH, match[0], re.I)
+        defaults = [off for on, off in choices if not on and off]
+        return defaults[0] if len(defaults) == 1 and all(not (on and off) for on, off in choices) else match[0]
+
+    # 新闻没有角色状态。优先使用客户端明确提供的通用分支，避免拼接各职业的技能名。
+    template = _WAGO_STATE_CHAIN.sub(general_state, template)
+    text = reader._cleanup_tooltip_text(reader._expand_build_spell_refs(build, template, "enUS", (spell_id,)))
+    text = _WAGO_STATE_CHAIN.sub(general_state, text)
+
+    def replace(match):
+        referenced_id = int(match[1]) if match[1] else spell_id
+        code = (match[2] or match[4]).lower()
+        index = int(match[3] or 1)
+        if index < 1:
+            return match[0]
+        if code in {"s", "m", "o", "w"}:
+            value = _wago_inline_effect_amount(reader, build, referenced_id, code, index)
+        else:
+            value = reader._resolve_build_tooltip_token(build, referenced_id, code, index, chinese=False)
+        if value is None:
+            return match[0]
+        if value == _ITEM_LEVEL_AMOUNT and match[5]:
+            return "a percentage scaling with item level"
+        return value + ("%" if match[5] and "%" not in value else "")
+
+    text = _WAGO_VALUE.sub(replace, text)
+    return re.sub(r"an amount scaling with item level (health|mana|damage|healing)\b",
+                  r"an amount of \1 scaling with item level", text)
+
+
+@contextmanager
+def _wago_inline_spell_batch(branch):
+    from botend.wow.branches import spell_branch
+
+    product = spell_branch(branch)
+    lock = Lock()
+    reader = None
+    build = ""
+
+    def fetch(ident):
+        nonlocal reader, build
+        with lock:
+            if reader is None:
+                reader = _new_wago_inline_spell_reader()
+                build = _local_wago_inline_build(product) or reader.latest_build(product)
+            if not build:
+                return None
+            spell_id = int(ident)
+            row = reader._build_spell_text_row(build, spell_id, "enUS")
+            name = row.get("Name_lang")
+            template = row.get("Description_lang") or row.get("AuraDescription_lang")
+            if not template:
+                return None
+            rendered = _render_wago_inline_spell(reader, build, spell_id, template)
+            data = _inline_tooltip_data(name, "", rendered)
+            return data if data and all("$" not in line for line in data["lines"]) else None
+
+    try:
+        yield fetch
+    finally:
+        if reader is not None:
+            reader._http_session.close()
+
+
+def _fetch_wago_inline_spell_tooltip(branch, ident):
+    with _wago_inline_spell_batch(branch) as fetch:
+        return fetch(ident)
 
 
 def materialize_wowhead_inline_tooltips(soup, *, base_url="", branch="retail", stats=None, fetcher=None):
@@ -1380,8 +1568,8 @@ def materialize_wowhead_inline_tooltips(soup, *, base_url="", branch="retail", s
     found = _local_inline_tooltips(branch, missing) if missing else {}
     missing = [key for key in missing if key not in found]
     if missing and fetcher is not False:
-        get = fetcher or _fetch_inline_tooltip
-        with ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
+        with _wago_inline_spell_batch(branch) as wago_fetcher, ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
+            get = fetcher or partial(_fetch_inline_tooltip, wago_fetcher=wago_fetcher)
             payloads = pool.map(lambda key: get(branch, *key), missing)
             found.update((key, value) for key, value in zip(missing, payloads) if value)
     if found:

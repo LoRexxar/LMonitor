@@ -1,14 +1,17 @@
 import io
 import json
 from collections import Counter
+from contextlib import nullcontext
+from html import escape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import requests
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from bs4 import BeautifulSoup
 
 from botend.services.article_content_service import (
@@ -43,6 +46,7 @@ from botend.models import (
     WowItemSnapshot,
     WowSpellSnapshot,
     WowSpellSnapshotState,
+    WowWagoMonitorState,
 )
 
 
@@ -1057,7 +1061,9 @@ class RetranslatePortalArticleTests(TestCase):
         missing = SimpleNamespace(status_code=404)
         with TemporaryDirectory() as folder, override_settings(WOWHEAD_INLINE_TOOLTIP_CACHE_PATH=Path(folder) / "cache.json"):
             path = Path(folder) / "cache.json"
-            with patch("requests.get", return_value=missing) as get:
+            with patch("requests.get", return_value=missing) as get, patch(
+                "botend.services.article_content_service._wago_inline_spell_batch", return_value=nullcontext(lambda _: None),
+            ):
                 source, = extract_structured_article(html, source="wowhead", base_url=url)
                 self.assertEqual(get.call_count, 2)
             soup = BeautifulSoup(source["html"], "html.parser")
@@ -1118,6 +1124,151 @@ class RetranslatePortalArticleTests(TestCase):
         self.assertNotIn('\\', article.content)
         self.assertIn('已保存', output.getvalue())
         self.assertIn('长英文词 2 → 0', output.getvalue())
+
+
+class WagoInlineTooltipTests(TransactionTestCase):
+    build = "12.2.0.71330"
+
+    def test_forbidden_wowhead_uses_wago_and_caches_cards_without_external_reads(self):
+        WowWagoMonitorState.objects.create(branch="wowxptr", locale="enUS", build=self.build)
+        WowSpellSnapshotState.objects.create(branch="wowxptr", locale="enUS", snapshot_build="12.2.0.71269")
+        WowWagoMonitorState.objects.create(branch="wow", locale="enUS", build="12.3.0.73000")
+        raw = _FABLED_EFFECT_TABLE.replace(
+            "</table>", '<tr><td><a href="/spell=1329517">Critical Overpower</a></td>'
+            '<td><a href="/spell=1329517">Critical Overpower</a></td></tr></table>',
+        )
+        rows = {
+            ("Spell", 1328807): [{"ID": 1328807, "Name_lang": "Chronosurge", "Description_lang": (
+                "Your spells and abilities have a chance to slow the flow of time around you, "
+                "increasing your Haste by $1328806s1 for $d."
+            )}],
+            ("Spell", 1329517): [{"ID": 1329517, "Name_lang": "Critical Overpower", "Description_lang": (
+                "Critical damage and healing has a $1328805h% chance to echo for an additional $1328805s1% "
+                "of the damage or healing dealt as Fire."
+            )}],
+            ("SpellEffect", 1328806): [
+                {"SpellID": 1328806, "DifficultyID": 15, "EffectIndex": 0, "EffectBasePointsF": 99},
+                {"SpellID": 1328806, "DifficultyID": 0, "EffectIndex": 0, "EffectBasePointsF": 0,
+                 "EffectBonusCoefficient": 0, "Coefficient": 1.0},
+            ],
+            ("SpellMisc", 1328807): [{"SpellID": 1328807, "DifficultyID": 0, "DurationIndex": 32}],
+            ("spellduration", 32): [{"ID": 32, "Duration": 6000}],
+            ("SpellEffect", 1328805): [{"SpellID": 1328805, "EffectIndex": 0, "EffectBasePointsF": 50}],
+            ("SpellAuraOptions", 1328805): [{"SpellID": 1328805, "ProcChance": 10}],
+        }
+        sessions = set()
+
+        def wago(session, url, **kwargs):
+            sessions.add(session)
+            self.assertFalse(session.trust_env)
+            return self.db2_response(url, rows, **kwargs)
+
+        with TemporaryDirectory() as folder, override_settings(WOWHEAD_INLINE_TOOLTIP_CACHE_PATH=Path(folder) / "cache.json"):
+            with patch("requests.get", return_value=SimpleNamespace(status_code=403)) as wowhead, patch(
+                "requests.sessions.Session.get", autospec=True, side_effect=wago,
+            ) as transport:
+                result = normalize_wowhead_html_fragment(raw, materialize_tooltips=True, branch="ptr")
+                self.assertEqual(wowhead.call_count, 4)
+                self.assertEqual(transport.call_count, len(rows))
+                self.assertEqual(len(sessions), 1)
+            body = BeautifulSoup(result, "html.parser")
+            chronosurge = body.select_one('[data-wh-id="1328807"] .wh-inline-tooltip-body').text
+            self.assertIn("an amount scaling with item level for 6 sec.", chronosurge)
+            self.assertNotIn("Spell Power", chronosurge)
+            critical = body.select_one('[data-wh-id="1329517"] .wh-inline-tooltip-body').text
+            self.assertIn("10% chance to echo for an additional 50%", critical)
+            self.assertNotIn("$", body.get_text())
+            self.assertEqual(body.em.text, "*Stat provided scales with Item level.")
+            self.assertEqual(set(json.loads((Path(folder) / "cache.json").read_text(encoding="utf-8"))),
+                             {"ptr:spell:1328807", "ptr:spell:1329517"})
+
+            article = WowArticle.objects.create(
+                source="wowhead", title="[PTR] Fabled Stats", title_cn="异闻属性", url="https://www.wowhead.com/news/fabled-wago",
+                content_blocks=dumps_blocks([{"type": "html", "html": raw}]),
+                content_blocks_cn=dumps_blocks([{"type": "html", "html": result}]),
+            )
+            with patch("requests.get") as wowhead, patch("requests.sessions.Session.get") as transport:
+                with self.assertNumQueries(0):
+                    self.assertEqual(normalize_wowhead_html_fragment(raw, materialize_tooltips=True, branch="ptr"), result)
+                response = self.client.get(f"/portal/api/article/{article.pk}/")
+                wowhead.assert_not_called()
+                transport.assert_not_called()
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("an amount scaling with item level", response.json()["data"]["content_blocks_cn"][0]["html"])
+
+    def test_wago_latest_is_shared_and_only_explicit_power_coefficients_are_used(self):
+        rows = {
+            ("Spell", 41): [{"ID": 41, "Name_lang": "Blaze", "Description_lang": "Deal $s1 damage and $m2 damage."}],
+            ("SpellEffect", 41): [
+                {"SpellID": 41, "EffectIndex": 0, "EffectBonusCoefficient": 2, "Coefficient": 1},
+                {"SpellID": 41, "EffectIndex": 1, "BonusCoefficientFromAP": 2.79999995232,
+                 "EffectBonusCoefficient": 2, "Coefficient": 1},
+            ],
+            ("Spell", 42): [{"ID": 42, "Name_lang": "Vigilance", "AuraDescription_lang": (
+                "The cooldown of $?a137005[$@spellname48792][]$?a212612|a1213636[$@spellname198589][]"
+                "$?a137005|a212612|a1213636[][your major defensive ability] recovers $w1% faster."
+            )}],
+            ("SpellEffect", 42): [{"SpellID": 42, "EffectIndex": 0, "EffectBasePointsF": 0, "EffectBasePoints": 10}],
+            ("Spell", 43): [{"ID": 43, "Name_lang": "Spirit", "Description_lang": (
+                "Spirit restores $43s1 health and 0.$43s2% mana every $t1 sec."
+            )}],
+            ("SpellEffect", 43): [
+                {"SpellID": 43, "EffectIndex": 0, "Coefficient": 1.92701256275, "EffectAuraPeriod": 5000},
+                {"SpellID": 43, "EffectIndex": 1, "EffectBasePointsF": 25},
+            ],
+        }
+
+        def wago(url, **kwargs):
+            if url == "https://wago.tools/api/builds/wowxptr/latest":
+                return SimpleNamespace(status_code=200, json=lambda: {"product": "wowxptr", "version": self.build})
+            return self.db2_response(url, rows, **kwargs)
+
+        raw = "".join(f'<a href="/spell={ident}" data-wh-inline-tooltip="true">Spell</a>' for ident in (41, 42, 43))
+        with TemporaryDirectory() as folder, override_settings(WOWHEAD_INLINE_TOOLTIP_CACHE_PATH=Path(folder) / "cache.json"):
+            with patch("requests.get", side_effect=requests.Timeout), patch(
+                "requests.sessions.Session.get", side_effect=wago,
+            ) as transport:
+                result = normalize_wowhead_html_fragment(raw, materialize_tooltips=True, branch="ptr")
+                self.assertEqual(transport.call_count, len(rows) + 1)
+                self.assertEqual(sum(call.args[0].endswith("/latest") for call in transport.call_args_list), 1)
+        body = BeautifulSoup(result, "html.parser")
+        self.assertEqual([card.text for card in body.select(".wh-inline-tooltip-body")], [
+            "Deal 200% Spell Power damage and 280% Attack Power damage.",
+            "The cooldown of your major defensive ability recovers 10% faster.",
+            "Spirit restores an amount of health scaling with item level and 0.25% mana every 5 sec.",
+        ])
+
+    def test_unverified_effects_and_items_stay_links_without_negative_cache(self):
+        WowSpellSnapshotState.objects.create(branch="wowxptr", locale="enUS", snapshot_build=self.build)
+        rows = {
+            ("Spell", 51): [{"ID": 51, "Name_lang": "Zero", "Description_lang": "Inflicts $s1 damage."}],
+            ("SpellEffect", 51): [{"SpellID": 51, "EffectIndex": 0, "EffectBasePointsF": 0, "Coefficient": 0}],
+            ("Spell", 52): [{"ID": 52, "Name_lang": "Unknown", "Description_lang": "Deals $@unverified damage."}],
+        }
+        raw = ('<a href="/spell=51" data-wh-inline-tooltip="true">Zero</a>'
+               '<a href="/spell=52" data-wh-inline-tooltip="true">Unknown</a>'
+               '<a href="/item=51" data-wh-inline-tooltip="true">Item</a>')
+        with TemporaryDirectory() as folder, override_settings(WOWHEAD_INLINE_TOOLTIP_CACHE_PATH=Path(folder) / "cache.json"):
+            with patch("requests.get", return_value=SimpleNamespace(status_code=403)), patch(
+                "requests.sessions.Session.get", side_effect=lambda url, **kw: self.db2_response(url, rows, **kw),
+            ) as transport:
+                result = normalize_wowhead_html_fragment(raw, materialize_tooltips=True, branch="ptr")
+                self.assertEqual(transport.call_count, len(rows))
+            self.assertFalse((Path(folder) / "cache.json").exists())
+        body = BeautifulSoup(result, "html.parser")
+        self.assertFalse(body.select(".wh-inline-tooltip-card"))
+        self.assertEqual([link.text for link in body.select("a")], ["Zero", "Unknown", "Item"])
+
+    def db2_response(self, url, rows, *, params, timeout, allow_redirects):
+        self.assertEqual(timeout, (4, 10))
+        self.assertFalse(allow_redirects)
+        self.assertEqual(params["build"], self.build)
+        self.assertEqual(params["locale"], "enUS")
+        self.assertTrue(url.startswith("https://wago.tools/db2/"))
+        table = url.rsplit("/", 1)[1]
+        ident = int((params.get("filter[SpellID]") or params["filter[ID]"]).split(":")[-1])
+        payload = {"props": {"currentVersion": self.build, "filters": params, "data": {"data": rows[table, ident]}}}
+        return SimpleNamespace(status_code=200, text=f'<div data-page="{escape(json.dumps(payload), quote=True)}"></div>')
 
 
 class ArticleContentServiceTests(SimpleTestCase):
