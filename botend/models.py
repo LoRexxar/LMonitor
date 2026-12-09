@@ -1625,6 +1625,7 @@ class SimcApl(models.Model):
     """
     id = models.BigAutoField(primary_key=True)
     SOURCE_SIMC_UPSTREAM = 'simc_upstream'
+    SOURCE_SIMC_UPSTREAM_PTR = 'simc_upstream_ptr'
     SOURCE_SIMC_BUILTIN = 'simc_builtin'
     SOURCE_USER = 'user'
     SOURCE_CHOICES = (
@@ -1720,7 +1721,9 @@ class SimcApl(models.Model):
             return 'revision_unavailable'
         if self.validation_revision != identity[0]:
             return 'revision_changed'
-        if self.validation_game_build != identity[1]:
+        # 二进制 revision 同时固定两个 DBC；全局 game_build 只记录正式服。
+        if (self.source != self.SOURCE_SIMC_UPSTREAM_PTR
+                and self.validation_game_build != identity[1]):
             return 'game_build_changed'
         return ''
 
@@ -1960,6 +1963,7 @@ class SimcProfile(models.Model):
     SOURCE_USER = 'user'
     SOURCE_SIMC_UPSTREAM = 'simc_upstream'
     SOURCE_WCL = 'wcl'
+    SYSTEM_PRESET_SOURCES = (SOURCE_SIMC_UPSTREAM, SOURCE_WCL)
     SOURCE_CHOICES = (
         (SOURCE_USER, '用户维护'),
         (SOURCE_SIMC_UPSTREAM, 'SimC源码同步'),
@@ -1994,11 +1998,16 @@ class SimcProfile(models.Model):
         verbose_name = 'SimC配置'
         verbose_name_plural = 'SimC配置'
 
+    @property
+    def is_system_preset(self):
+        return self.user_id is None and self.source in self.SYSTEM_PRESET_SOURCES
+
     def save(self, *args, **kwargs):
         # The canonical key is derived rather than caller-controlled, so SQLite
-        # and MySQL both enforce one active upstream baseline per specialization.
+        # and MySQL both enforce one active upstream baseline per spec and branch.
         if self.user_id is None and self.source == self.SOURCE_SIMC_UPSTREAM and self.is_active:
-            self.system_key = f'simc_upstream:{self.spec}'
+            prefix = 'simc_upstream:ptr:' if self.use_ptr else 'simc_upstream:'
+            self.system_key = f'{prefix}{self.spec}'
             if kwargs.get('update_fields') is not None:
                 kwargs['update_fields'] = set(kwargs['update_fields']) | {'system_key'}
         super().save(*args, **kwargs)

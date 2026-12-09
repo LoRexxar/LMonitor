@@ -144,8 +144,20 @@ from botend.services.simc_benchmark_execution import (
 from botend.services.simc_task_service import TaskValidationUnavailable
 
 
-from ._shared import SIMC_SPEC_VALUES, _accessible_simc_profile_q, _fmt_dt, _is_simc_admin, _simc_spec_label
-from .simc_resources import SimcProfileAPIView, _get_simc_content_by_id, _get_unique_default_apl_for_spec
+from ._shared import SIMC_SPEC_VALUES, _fmt_dt, _is_simc_admin, _simc_spec_label
+from .simc_resources import (
+    SimcProfileAPIView, _accessible_simc_profile_q, _get_simc_content_by_id, _get_unique_default_apl_for_spec,
+)
+
+
+def _new_task_uses_ptr(data, selected_apl_id):
+    if 'use_ptr' in data:
+        return data['use_ptr']
+    # 现有工作台在选用默认玩家时只提交所选资源 ID。
+    return SimcApl.objects.filter(
+        pk=selected_apl_id, source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR, owner_user_id__isnull=True,
+        is_system=True, is_active=True, is_selectable=True,
+    ).exists()
 
 
 @method_decorator(login_required, name='dispatch')
@@ -174,7 +186,7 @@ class SimcTaskAPIView(DashboardPermissionRequiredMixin, View):
                 'id', 'name', 'simc_profile_id', 'task_type', 'ext', 'current_status', 'mode',
                 'profile_id', 'template_id', 'apl_id', 'profile_version_id', 'template_version_id',
                 'apl_version_id', 'simulation_params', 'mode_params', 'create_time', 'modified_time',
-            ).prefetch_related(models.Prefetch(
+            ).annotate(frozen_use_ptr=models.F('profile_version__payload__use_ptr')).prefetch_related(models.Prefetch(
                 'simulation_runs', queryset=runs, to_attr='dashboard_runs',
             )).order_by('-modified_time')
             profile_ids = [t.simc_profile_id for t in tasks if t.simc_profile_id]
@@ -206,6 +218,7 @@ class SimcTaskAPIView(DashboardPermissionRequiredMixin, View):
                     'simc_profile_spec': ext_detail.get('spec') or profile_info.get('spec', ''),
                     'current_status': task.current_status,
                     'mode': task.mode,
+                    'use_ptr': task.frozen_use_ptr is True,
                     # 任务列表只需安全的结构化摘要；原始 SimC 文本只能留在执行快照中，
                     # 不得通过列表或前端内嵌 JSON 回显给浏览器。
                     'reference': reference_detail,
@@ -361,6 +374,8 @@ class SimcTaskAPIView(DashboardPermissionRequiredMixin, View):
             source_type = str(player_source.get('type') or ('saved_profile' if simc_profile_id else '')).strip()
             if not source_type:
                 return JsonResponse({'success': False, 'error': '必须提供 simc_profile_id 或 player_source'}, status=400)
+            if source_type != 'saved_profile':
+                use_ptr = _new_task_uses_ptr(data, selected_apl_id)
             target_class, target_spec = canonical_simc_spec_identity(spec)
             if source_type == 'saved_profile' and simc_profile_id and not target_class:
                 existing_profile = SimcProfile.objects.filter(
@@ -388,7 +403,7 @@ class SimcTaskAPIView(DashboardPermissionRequiredMixin, View):
                 default_rows = SimcProfile.objects.filter(
                     user_id__isnull=True,
                     source=SimcProfile.SOURCE_SIMC_UPSTREAM,
-                    spec=default_key, is_active=True,
+                    spec=default_key, is_active=True, use_ptr=use_ptr,
                 )
                 count = default_rows.count()
                 if count != 1:
@@ -545,6 +560,7 @@ class SimcTaskAPIView(DashboardPermissionRequiredMixin, View):
                     'simc_profile_id': task.simc_profile_id,
                     'current_status': task.current_status,
                     'mode': task.mode,
+                    'use_ptr': task.profile_version.payload.get('use_ptr') is True if task.profile_version else False,
                     'create_time': _fmt_dt(task.create_time),
                     'modified_time': _fmt_dt(task.modified_time),
                 }
@@ -714,6 +730,7 @@ class SimcTaskAPIView(DashboardPermissionRequiredMixin, View):
                 return JsonResponse({'success': True, 'message': '已创建新的引用型任务', 'data': {
                     'id': rerun_task.id, 'source_task_id': task.id, 'current_status': rerun_task.current_status,
                     'mode': rerun_task.mode,
+                    'use_ptr': rerun_task.profile_version.payload.get('use_ptr') is True,
                     'profile_version_id': rerun_task.profile_version_id,
                     'template_version_id': rerun_task.template_version_id,
                     'apl_version_id': rerun_task.apl_version_id,
@@ -1141,6 +1158,9 @@ class SimcComparisonTaskAPIView(DashboardPermissionRequiredMixin, View):
     def post(self, request):
         try:
             data = json.loads(request.body or '{}')
+            use_ptr = data.get('use_ptr', False)
+            if type(use_ptr) is not bool:
+                raise ValueError('use_ptr 必须是布尔值')
             if 'task_type' in data:
                 return JsonResponse({'success': False, 'error': '不再支持 task_type 参数；请使用 SimC 工作台的任务模式入口。'}, status=400)
             continue_task_id = str(data.get('continue_task_id') or data.get('task_id') or '').strip()
@@ -1181,6 +1201,7 @@ class SimcComparisonTaskAPIView(DashboardPermissionRequiredMixin, View):
                 if target_spec and (profile_spec != target_spec or (target_class and profile_class and profile_class != target_class)):
                     raise ValueError('已保存玩家配置专精与目标专精不一致')
             else:
+                use_ptr = _new_task_uses_ptr(data, selected_apl_id)
                 if not target_class or f'{target_class}_{target_spec}' not in SIMC_SPEC_VALUES:
                     raise ValueError('必须选择有效的目标专精')
                 if source_type == 'default':
@@ -1188,7 +1209,7 @@ class SimcComparisonTaskAPIView(DashboardPermissionRequiredMixin, View):
                     default_rows = SimcProfile.objects.filter(
                         user_id__isnull=True,
                         source=SimcProfile.SOURCE_SIMC_UPSTREAM,
-                        spec=default_key, is_active=True,
+                        spec=default_key, is_active=True, use_ptr=use_ptr,
                     )
                     count = default_rows.count()
                     if count != 1:
@@ -1253,7 +1274,7 @@ class SimcComparisonTaskAPIView(DashboardPermissionRequiredMixin, View):
                         default_rows = SimcProfile.objects.filter(
                             user_id__isnull=True,
                             source=SimcProfile.SOURCE_SIMC_UPSTREAM,
-                            spec=default_key, is_active=True,
+                            spec=default_key, is_active=True, use_ptr=use_ptr,
                         )
                         if default_rows.count() != 1:
                             raise ValueError(f'专精 {default_key} 默认玩家配置需要且只能解析到一个')
@@ -1281,6 +1302,7 @@ class SimcComparisonTaskAPIView(DashboardPermissionRequiredMixin, View):
                         }
                 else:
                     raise ValueError('请选择玩家配置来源')
+                profile_fields['use_ptr'] = use_ptr
                 profile = SimcProfile(user_id=request.user.id, is_active=True, **profile_fields)
                 transient_profile = True
 
@@ -1495,6 +1517,7 @@ class SimcComparisonTaskAPIView(DashboardPermissionRequiredMixin, View):
             profile_fields = {
                 **({} if transient_profile else {'simc_profile_id': profile.id}),
                 'name': profile.name, 'spec': profile.spec,
+                'use_ptr': profile.use_ptr,
                 'player_config_mode': profile.player_config_mode,
                 'battlenet_region': profile.battlenet_region or '',
                 'battlenet_realm': profile.battlenet_realm or '',
@@ -1551,6 +1574,7 @@ class SimcComparisonTaskAPIView(DashboardPermissionRequiredMixin, View):
             return JsonResponse({'success': True, 'data': {
                 'task_id': task.id, 'run_ids': [],
                 'mode': task.mode,
+                'use_ptr': task.profile_version.payload.get('use_ptr') is True,
                 'accepted': len((task.mode_params or {}).get('initial_candidates') or []),
                 'excluded_candidates': (task.mode_params or {}).get('excluded_candidates') or [],
             }})
@@ -1603,7 +1627,7 @@ class SimcPlayerConfigDetailAPIView(DashboardPermissionRequiredMixin, View):
             'use_ptr': bool(profile.use_ptr),
             'version': profile.version,
             'is_active': profile.is_active,
-            'is_system': profile.user_id is None and profile.source == SimcProfile.SOURCE_SIMC_UPSTREAM,
+            'is_system': profile.is_system_preset,
             'can_edit': (
                 _is_simc_admin(request.user)
                 or (profile.user_id == request.user.id and profile.is_active)
@@ -1652,7 +1676,9 @@ class SimcPlayerConfigDetailAPIView(DashboardPermissionRequiredMixin, View):
                 return JsonResponse({'success': False, 'error': 'Battle.net 导入需要提供 region、realm 和 character'})
             if mode == 'attribute_only' and not player_equipment:
                 try:
-                    player_equipment = resolve_attribute_player_baseline(spec, player_equipment)
+                    player_equipment = resolve_attribute_player_baseline(
+                        spec, player_equipment, use_ptr=data.get('use_ptr') is True,
+                    )
                 except ValueError:
                     # Detail remains backward-compatible for legacy profiles; creation paths
                     # still require a valid explicit or default frozen baseline.

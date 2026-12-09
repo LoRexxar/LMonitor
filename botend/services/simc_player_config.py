@@ -381,7 +381,7 @@ def validate_default_player_baseline(spec, player_equipment):
     return baseline
 
 
-def resolve_attribute_player_baseline(spec, player_equipment=''):
+def resolve_attribute_player_baseline(spec, player_equipment='', *, use_ptr=False):
     """Validate an explicit baseline or freeze the active upstream default for ``spec``."""
     explicit = str(player_equipment or '').strip()
     if explicit:
@@ -395,6 +395,7 @@ def resolve_attribute_player_baseline(spec, player_equipment=''):
         user_id__isnull=True,
         source=SimcProfile.SOURCE_SIMC_UPSTREAM,
         is_active=True,
+        use_ptr=use_ptr,
     )
     matches = list(queryset.filter(spec=template_key).order_by('id')[:2])
     if len(matches) > 1:

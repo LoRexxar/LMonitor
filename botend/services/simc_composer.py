@@ -677,7 +677,7 @@ class SimcComposer:
                     status='resolved',
                 )
             spec = request_data.get('spec', 'fury')
-            default_equipment = self._load_default_equipment(spec)
+            default_equipment = self._load_default_equipment(spec, use_ptr=request_data.get('use_ptr') is True)
             if default_equipment:
                 content_hash = hashlib.sha256(default_equipment.player_equipment.encode('utf-8')).hexdigest()
                 return SlotResolution(
@@ -702,7 +702,7 @@ class SimcComposer:
         # Default mode uses default equipment
         if player_import_mode == 'default':
             spec = request_data.get('spec', 'fury')
-            default_equipment = self._load_default_equipment(spec)
+            default_equipment = self._load_default_equipment(spec, use_ptr=request_data.get('use_ptr') is True)
             if default_equipment:
                 content_hash = hashlib.sha256(default_equipment.player_equipment.encode('utf-8')).hexdigest()
                 return SlotResolution(
@@ -1291,11 +1291,10 @@ class SimcComposer:
 
         return count
 
-    def _load_default_equipment(self, spec: str) -> Optional[SimcProfile]:
+    def _load_default_equipment(self, spec: str, *, use_ptr=False) -> Optional[SimcProfile]:
         """Load default equipment template by spec with proper isolation."""
-        spec = spec.lower()
-        class_name = SPEC_CLASS.get(spec, 'warrior')
-        spec_key = f'{class_name}_{spec}'
+        class_name, short_spec = canonical_simc_spec_identity(spec)
+        spec_key = f'{class_name}_{short_spec}' if class_name else f'warrior_{spec.lower()}'
 
         # Only load global defaults (SOURCE_SIMC_UPSTREAM), user-private equipment not supported yet
         templates = SimcProfile.objects.filter(
@@ -1303,6 +1302,7 @@ class SimcComposer:
             spec=spec_key,
             is_active=True,
             source=SimcProfile.SOURCE_SIMC_UPSTREAM,
+            use_ptr=use_ptr,
         )
 
         count = templates.count()

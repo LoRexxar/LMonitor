@@ -12,7 +12,7 @@ from django.core.management.base import CommandError
 from django.db import IntegrityError, transaction
 from django.test import Client, TestCase, override_settings
 
-from botend.models import SimcApl, SimcContentTemplate, SimcProfile, SimcTalentString, SimcTask
+from botend.models import DashboardUserGroup, SimcApl, SimcContentTemplate, SimcProfile, SimcTalentString, SimcTask
 
 
 DEFAULT_GEAR = '''head=,id=212048,ilevel=639
@@ -100,7 +100,7 @@ class ImportSimcPlayerTemplatesTests(TestCase):
         SimcProfile.objects.create(
             user_id=None,
             source=SimcProfile.SOURCE_SIMC_UPSTREAM,
-            system_key='simc_upstream:warrior_fury',
+            use_ptr=True,
             name='Stale upstream Fury',
             spec='warrior_fury',
             player_config_mode='manual_equipment',
@@ -121,8 +121,8 @@ class ImportSimcPlayerTemplatesTests(TestCase):
             Path(tmp, 'MID1_Warrior_Fury.simc').write_text(upstream, encoding='utf-8')
             call_command('import_simc_player_templates', source_dir=tmp, use_ptr=True)
 
-        profile = SimcProfile.objects.get(system_key='simc_upstream:warrior_fury')
-        talent = SimcTalentString.objects.get(system_key='simc_upstream:warrior_fury')
+        profile = SimcProfile.objects.get(system_key='simc_upstream:ptr:warrior_fury')
+        talent = SimcTalentString.objects.get(system_key='simc_upstream:ptr:warrior_fury')
         self.assertIn('head=,id=212048,ilevel=639', profile.player_equipment)
         self.assertIn('main_hand=,id=222222,ilevel=639', profile.player_equipment)
         self.assertNotIn('\nptr=', f'\n{profile.player_equipment}')
@@ -138,7 +138,7 @@ class ImportSimcPlayerTemplatesTests(TestCase):
             Path(tmp, 'MID1_Warrior_Fury.simc').write_text(upstream, encoding='utf-8')
             call_command('import_simc_player_templates', source_dir=tmp, use_ptr=True)
         self.assertEqual(
-            SimcTalentString.objects.get(system_key='simc_upstream:warrior_fury').id,
+            SimcTalentString.objects.get(system_key='simc_upstream:ptr:warrior_fury').id,
             stable_talent_id,
         )
         for field in ('gear_strength', 'gear_crit', 'gear_haste', 'gear_mastery', 'gear_versatility'):
@@ -261,7 +261,7 @@ class ImportSimcPlayerTemplatesTests(TestCase):
                 use_ptr=True,
             )
 
-        profile = SimcProfile.objects.get(system_key='simc_upstream:warrior_fury')
+        profile = SimcProfile.objects.get(system_key='simc_upstream:ptr:warrior_fury')
         self.assertEqual(profile.version, '12.0')
         self.assertIs(profile.use_ptr, True)
 
@@ -318,6 +318,7 @@ class DefaultPlayerReferenceContractTests(TestCase):
 
     def setUp(self):
         self.user = User.objects.create_user(username='default_player_user', password='pwd')
+        DashboardUserGroup.objects.create(name='模拟工作流', permission_codes=['simc.workflow']).users.add(self.user)
         self.client = Client()
         self.client.force_login(self.user)
         self.default_player = self.add_default_player()

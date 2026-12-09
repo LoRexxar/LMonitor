@@ -199,6 +199,7 @@ def _list_selectable_apl_for_spec(spec_key='', class_name='', spec='', owner_use
             'id': item.id,
             'name': item.name or item.spec,
             'source': item.source,
+            'use_ptr': item.source == SimcApl.SOURCE_SIMC_UPSTREAM_PTR,
             'spec': item.spec,
             'class_name': item.class_name,
             'content_length': item.display_content_length,
@@ -207,12 +208,27 @@ def _list_selectable_apl_for_spec(spec_key='', class_name='', spec='', owner_use
     return rows
 
 
-def _resolve_home_creation_defaults(spec_key, class_name='', owner_user_id=None):
+def _system_apls_for_branch(queryset, use_ptr):
+    if use_ptr:
+        return queryset.filter(source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR)
+    return queryset.exclude(source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR)
+
+
+def _accessible_simc_profile_q(user):
+    if _is_simc_admin(user):
+        return models.Q()
+    return models.Q(user_id=user.id) | models.Q(
+        user_id__isnull=True, source__in=SimcProfile.SYSTEM_PRESET_SOURCES,
+    )
+
+
+def _resolve_home_creation_defaults(spec_key, class_name='', owner_user_id=None, *, use_ptr=False):
     """Resolve the one explicit system APL and base template for the home flow."""
     default_apls = SimcApl.objects.filter(
         is_active=True, is_selectable=True, is_system=True,
         owner_user_id__isnull=True, spec=spec_key,
     )
+    default_apls = _system_apls_for_branch(default_apls, use_ptr)
     if class_name:
         default_apls = default_apls.filter(models.Q(class_name='') | models.Q(class_name=class_name))
     apl_count = default_apls.count()
@@ -245,7 +261,7 @@ def _get_simc_content_by_id(content_id, owner_user_id=None):
     return qs.first()
 
 
-def _get_unique_default_apl_for_spec(spec, owner_user_id=None):
+def _get_unique_default_apl_for_spec(spec, owner_user_id=None, *, use_ptr=False):
     """返回当前用户可见的默认 APL；用户模板优先于全局上游模板。"""
     spec_value = str(spec or '').strip().lower()
     spec_key = f'warrior_{spec_value}' if spec_value in ('fury', 'arms', 'protection') else spec_value
@@ -256,7 +272,11 @@ def _get_unique_default_apl_for_spec(spec, owner_user_id=None):
             raise Exception(f'专精 {spec_key} 存在多个可用的个人 APL，请明确选择一个')
         if owned.count() == 1:
             return owned.first()
-    global_defaults = candidates.filter(owner_user_id__isnull=True, is_system=True)
+    global_defaults = _system_apls_for_branch(
+        candidates.filter(owner_user_id__isnull=True, is_system=True), use_ptr,
+    )
+    if use_ptr:
+        global_defaults = global_defaults.filter(is_selectable=True)
     if global_defaults.count() > 1:
         raise Exception(f'专精 {spec_key} 存在多个系统默认 APL，请明确选择一个')
     return global_defaults.first()
@@ -912,7 +932,7 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
                         models.Q(user_id=request.user.id)
                         | models.Q(
                             user_id__isnull=True,
-                            source=SimcProfile.SOURCE_SIMC_UPSTREAM,
+                            source__in=SimcProfile.SYSTEM_PRESET_SOURCES,
                         ),
                         is_active=True,
                     ).order_by('user_id', 'class_name', 'spec', '-id')
@@ -941,10 +961,7 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
 
                 profile_list = []
                 for profile in profiles:
-                    is_system = (
-                        profile.user_id is None
-                        and profile.source == SimcProfile.SOURCE_SIMC_UPSTREAM
-                    )
+                    is_system = profile.is_system_preset
                     has_equipment = bool(profile.equipment_length) if summary else bool(profile.player_equipment)
                     row = {
                         'id': profile.id,
@@ -1060,7 +1077,9 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
             values['battlenet_region'] = values['battlenet_realm'] = values['battlenet_character'] = ''
             if not values['talent']:
                 raise ValueError('attribute_only 模式下 talent 不能为空')
-            values['player_equipment'] = resolve_attribute_player_baseline(values['spec'], values['player_equipment'])
+            values['player_equipment'] = resolve_attribute_player_baseline(
+                values['spec'], values['player_equipment'], use_ptr=values['use_ptr'],
+            )
         return values
 
     @staticmethod
@@ -1154,7 +1173,7 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
                         models.Q(user_id=request.user.id)
                         | models.Q(
                             user_id__isnull=True,
-                            source=SimcProfile.SOURCE_SIMC_UPSTREAM,
+                            source__in=SimcProfile.SYSTEM_PRESET_SOURCES,
                             is_active=True,
                         )
                     )
@@ -1243,7 +1262,7 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
                             models.Q(user_id=request.user.id)
                             | models.Q(
                                 user_id__isnull=True,
-                                source=SimcProfile.SOURCE_SIMC_UPSTREAM,
+                                source__in=SimcProfile.SYSTEM_PRESET_SOURCES,
                                 is_active=True,
                             )
                         )
@@ -1730,6 +1749,7 @@ class SimcAplCandidatesAPIView(DashboardPermissionRequiredMixin, View):
             )
             default_apl, default_template = _resolve_home_creation_defaults(
                 spec_key, class_name=class_token, owner_user_id=request.user.id,
+                use_ptr=request.GET.get('use_ptr') in ('1', 'true'),
             )
             for row in data:
                 row['is_default'] = row['id'] == default_apl.id

@@ -92,6 +92,7 @@ class Command(BaseCommand):
         parser.add_argument('--no-pull', action='store_true', help='不执行 git pull，仅编译当前代码')
         parser.add_argument('--check', action='store_true', help='仅检查当前版本，不执行编译')
         parser.add_argument('--sync-inputs-only', action='store_true', help='仅同步默认模板和默认 APL，不执行拉取/编译')
+        parser.add_argument('--sync-ptr', action='store_true', help='同时同步并校验 PTR 默认玩家和 APL')
         parser.add_argument('--apply-patches', action='store_true', help='应用仓库补丁，仅在源码变化时编译')
         parser.add_argument('--threads', type=int, default=1, help='兼容旧参数；共享生产主机固定单任务并强制限制资源')
         parser.add_argument('--wow-build', default='', help='本次 APL/symbol 发布对应的明确 WoW build')
@@ -107,6 +108,7 @@ class Command(BaseCommand):
         self.platform = 'linux64'
         self.simc_source_dir, self.simc_build_dir, self.simc_binary_path = self._resolve_paths()
         self.wow_build_override = str(options.get('wow_build') or '').strip()
+        self.sync_ptr = options.get('sync_ptr', False)
         self.row = self._get_row()
 
         if options['check']:
@@ -526,12 +528,13 @@ class Command(BaseCommand):
         )
 
     def _validate_system_apl(self, apl, baseline, git_hash, binary_path, binary_revision):
-        """Run one staged upstream APL against its same-revision MID1 baseline."""
+        """Run one staged upstream APL against its same-revision player baseline."""
         class_name, short_spec = canonical_simc_spec_identity(apl.spec)
         profile = type('SystemAplProfile', (), {
             'id': 0, 'user_id': 0, 'spec': short_spec, 'class_name': class_name,
             'player_config_mode': 'manual_equipment',
             'player_equipment': baseline.content, 'talent': '',
+            'use_ptr': baseline.use_ptr,
             'battlenet_region': '', 'battlenet_realm': '', 'battlenet_character': '',
             'gear_crit': 0, 'gear_haste': 0, 'gear_mastery': 0,
             'gear_versatility': 0,
@@ -557,7 +560,7 @@ class Command(BaseCommand):
         if exact is not None:
             return type('ValidationBaseline', (), {
                 'content': exact.player_equipment, 'spec': exact.spec,
-                'class_name': exact.class_name,
+                'class_name': exact.class_name, 'use_ptr': exact.use_ptr,
             })()
         class_name, short_spec = canonical_simc_spec_identity(spec)
         source = next((row for row in baselines.values()
@@ -567,12 +570,13 @@ class Command(BaseCommand):
         content = re.sub(r'(?m)^spec\s*=.*$', f'spec={short_spec}', source.player_equipment, count=1)
         content = re.sub(r'(?m)^talents\s*=.*\n?', '', content)
         return type('ValidationBaseline', (), {
-            'content': content, 'spec': spec, 'class_name': class_name,
+            'content': content, 'spec': spec, 'class_name': class_name, 'use_ptr': source.use_ptr,
         })()
 
-    def _publish_system_apl_corpus(self, git_hash, wow_build, binary_path, binary_revision):
+    def _publish_system_apl_corpus(self, git_hash, wow_build, binary_path, binary_revision, *, use_ptr=False):
+        source = SimcApl.SOURCE_SIMC_UPSTREAM_PTR if use_ptr else SimcApl.SOURCE_SIMC_UPSTREAM
         apls = list(SimcApl.objects.filter(
-            source=SimcApl.SOURCE_SIMC_UPSTREAM, is_system=True,
+            source=source, is_system=True,
             owner_user_id=None, is_active=True, sync_version=git_hash,
         ).order_by('spec'))
         if not apls:
@@ -581,13 +585,15 @@ class Command(BaseCommand):
             row.spec: row for row in SimcProfile.objects.filter(
                 user_id__isnull=True,
                 source=SimcProfile.SOURCE_SIMC_UPSTREAM,
-                is_active=True, sync_version=git_hash,
+                is_active=True, sync_version=git_hash, use_ptr=use_ptr,
             )
         }
         failures = []
         results = []
         for apl in apls:
-            baseline = self._validation_baseline_for_spec(apl.spec, baselines)
+            baseline = None
+            if not use_ptr or apl.spec in baselines:
+                baseline = self._validation_baseline_for_spec(apl.spec, baselines)
             if baseline is None:
                 failures.append(f'{apl.spec}: 缺少同 revision 默认玩家基线')
                 continue
@@ -600,9 +606,13 @@ class Command(BaseCommand):
             if not (result.get('structural_valid') and result.get('authoritative_valid')):
                 detail = result.get('authoritative_error', {}).get('code') or 'SimC rejected APL'
                 failures.append(f'{apl.spec}: {detail}')
+                continue
             results.append((apl, result))
         if failures:
-            raise CommandError('系统 APL corpus 权威校验失败: ' + '; '.join(failures[:10]))
+            if not use_ptr:
+                raise CommandError('系统 APL corpus 权威校验失败: ' + '; '.join(failures[:10]))
+            for failure in failures:
+                self.stderr.write(self.style.WARNING(f'PTR APL 未发布：{failure}'))
 
         validated_at = timezone.now()
         for apl, result in results:
@@ -663,6 +673,32 @@ class Command(BaseCommand):
                 except FileNotFoundError:
                     pass
 
+        if getattr(self, 'sync_ptr', False):
+            try:
+                result = subprocess.run(
+                    [binary_path, 'ptr=1', 'display_build=2'], capture_output=True, text=True, timeout=10,
+                )
+                match = re.search(
+                    r'World of Warcraft\s+(12\.2\.\d+\.\d+)\s+PTR\b',
+                    result.stdout + result.stderr, re.IGNORECASE,
+                )
+                if result.returncode != 0 or not match:
+                    raise CommandError('无法从当前 SimC 二进制确认 12.2 PTR 数据版本')
+                self._sync_ptr_generated_inputs(git_hash, match.group(1), binary_path, binary_revision)
+            except (CommandError, OSError, subprocess.SubprocessError) as exc:
+                self.stderr.write(self.style.WARNING(f'PTR 资源同步失败：{exc}'))
+
+    def _sync_ptr_generated_inputs(self, git_hash, wow_build, binary_path, binary_revision):
+        player_root = os.path.join(self.simc_source_dir, 'profiles')
+        apl_source = os.path.join(self.simc_source_dir, 'ActionPriorityLists', 'default')
+        with transaction.atomic():
+            call_command('import_simc_player_templates', source_dir=os.path.join(player_root, 'MID3'),
+                         profile_set='MID3', profile_version='12.2',
+                         fallback_source_dir=os.path.join(player_root, 'MID2'), fallback_profile_set='MID2',
+                         use_ptr=True, sync_version=git_hash)
+            call_command('import_simc_apl', source_dir=apl_source, sync_version=git_hash,
+                         strict=True, use_ptr=True)
+            self._publish_system_apl_corpus(git_hash, wow_build, binary_path, binary_revision, use_ptr=True)
 
     def _export_runtime_manifest(self, git_hash, wow_build, binary_path=None):
         handle = tempfile.NamedTemporaryFile(prefix='lmonitor-simc-apl-', suffix='.json', delete=False)
@@ -706,7 +742,7 @@ class Command(BaseCommand):
             baseline_rows = list(SimcProfile.objects.filter(
                 user_id__isnull=True,
                 source=SimcProfile.SOURCE_SIMC_UPSTREAM,
-                is_active=True, sync_version=git_hash,
+                is_active=True, sync_version=git_hash, use_ptr=False,
             ))
             baselines = {row.spec: row for row in baseline_rows}
             required_specs = set(SimcApl.objects.filter(

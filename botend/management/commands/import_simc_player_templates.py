@@ -16,6 +16,7 @@ from botend.services.simc_hero_talents import resolve_hero_talent_names
 
 
 DEFAULT_SOURCE_DIR = '/home/lighthouse/simc/profiles/MID1'
+PROFILE_VERSIONS = {'MID1': '12.0', 'MID2': '12.1', 'MID3': '12.2'}
 CLASS_NAMES = sorted(KNOWN_SPECS, key=len, reverse=True)
 ALLOWED_SCALARS = {
     'level', 'race', 'region', 'server', 'realm', 'role', 'position', 'professions',
@@ -32,15 +33,15 @@ EQUIPMENT = {
 
 
 class Command(BaseCommand):
-    help = '从 SimC profiles/MID1 导入每个专精的默认玩家装备模板'
+    help = '从 SimC profiles 导入每个专精的默认玩家装备模板'
 
     def add_arguments(self, parser):
         parser.add_argument('--source-dir', default=DEFAULT_SOURCE_DIR)
         parser.add_argument('--sync-version', default='')
-        parser.add_argument('--profile-set', default='', help='上游 Profile 集合，如 MID1/MID2')
+        parser.add_argument('--profile-set', default='', help='上游 Profile 集合，如 MID1/MID2/MID3')
         parser.add_argument('--fallback-source-dir', default='', help='主 Profile 集合缺失专精时的回退目录')
         parser.add_argument('--fallback-profile-set', default='', help='回退目录的 Profile 集合名称')
-        parser.add_argument('--profile-version', default='', help='Profile 游戏版本，如 12.0/12.1')
+        parser.add_argument('--profile-version', default='', help='Profile 游戏版本，如 12.0/12.1/12.2')
         parser.add_argument('--use-ptr', action='store_true', help='将本次导入的 Profile 显式标记为 PTR')
         parser.add_argument('--dry-run', action='store_true')
 
@@ -111,16 +112,32 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         source_dir = options['source_dir']
         profile_set = str(options.get('profile_set') or 'MID1').upper()
-        if profile_set not in {'MID1', 'MID2'}:
+        if profile_set not in PROFILE_VERSIONS:
             raise CommandError(f'不支持的 Profile 集合: {profile_set}')
         fallback_source_dir = str(options.get('fallback_source_dir') or '').strip()
         fallback_profile_set = str(options.get('fallback_profile_set') or 'MID1').upper()
-        if fallback_source_dir and not os.path.isdir(fallback_source_dir):
-            raise CommandError(f'回退 Profile 目录不存在: {fallback_source_dir}')
-        profile_version = str(options.get('profile_version') or ('12.1' if profile_set == 'MID2' else '12.0'))
-        profile_sources = [(source_dir, profile_set, profile_version)]
+        use_ptr = bool(options.get('use_ptr', False))
+        primary_available = os.path.isdir(source_dir)
         if fallback_source_dir:
-            profile_sources.append((fallback_source_dir, fallback_profile_set, '12.0'))
+            if fallback_profile_set not in PROFILE_VERSIONS:
+                raise CommandError(f'不支持的回退 Profile 集合: {fallback_profile_set}')
+            if not os.path.isdir(fallback_source_dir):
+                if not (use_ptr and primary_available):
+                    raise CommandError(f'回退 Profile 目录不存在: {fallback_source_dir}')
+                self.stderr.write(self.style.WARNING(f'回退目录不存在，仅使用 {profile_set}：{fallback_source_dir}'))
+                fallback_source_dir = ''
+        profile_version = str(options.get('profile_version') or PROFILE_VERSIONS[profile_set])
+        profile_sources = []
+        if primary_available:
+            profile_sources.append((source_dir, profile_set, profile_version))
+        elif fallback_source_dir:
+            self.stderr.write(self.style.WARNING(f'{profile_set} 的 Profile 目录不存在，使用 {fallback_profile_set}'))
+        else:
+            raise CommandError(f'Profile 目录不存在: {source_dir}')
+        if fallback_source_dir:
+            profile_sources.append((fallback_source_dir, fallback_profile_set, PROFILE_VERSIONS[fallback_profile_set]))
+        key_prefix = 'simc_upstream:ptr:' if use_ptr else 'simc_upstream:'
+        name_prefix = '[PTR] ' if use_ptr else ''
         imported = skipped = errors = 0
         validated = []
         seen = set()
@@ -147,7 +164,7 @@ class Command(BaseCommand):
                 hero_talent_names = self._resolve_hero_talent_names(
                     talent_string,
                     f'{class_name}_{spec}',
-                    use_ptr=bool(options.get('use_ptr', False)),
+                    use_ptr=use_ptr,
                     filename=filename,
                 )
                 seen.add(parsed)
@@ -167,19 +184,23 @@ class Command(BaseCommand):
         if not options['dry_run'] and errors == 0:
             with transaction.atomic():
                 active_system_keys = {
-                    f'simc_upstream:{spec_key}' for spec_key, *_rest in validated
+                    f'{key_prefix}{spec_key}' for spec_key, *_rest in validated
                 }
                 retired_profiles = SimcProfile.objects.filter(
                     user_id__isnull=True,
                     source=SimcProfile.SOURCE_SIMC_UPSTREAM,
-                    system_key__startswith='simc_upstream:',
+                    system_key__startswith=key_prefix,
                     is_active=True,
+                    use_ptr=use_ptr,
                 ).exclude(system_key__in=active_system_keys)
                 retired_talents = SimcTalentString.objects.filter(
                     owner_user_id__isnull=True,
                     is_system=True,
-                    system_key__startswith='simc_upstream:',
+                    system_key__startswith=key_prefix,
                 ).exclude(system_key__in=active_system_keys).filter(Q(is_active=True) | Q(is_selectable=True))
+                if not use_ptr:
+                    retired_profiles = retired_profiles.exclude(system_key__startswith='simc_upstream:ptr:')
+                    retired_talents = retired_talents.exclude(system_key__startswith='simc_upstream:ptr:')
                 # Freeze affected references before these bulk updates change the filters.
                 ranking_config_ids = list(SimcReferenceSimulationConfig.objects.filter(
                     Q(simulations__profile_id__in=retired_profiles.values('pk')) |
@@ -194,7 +215,7 @@ class Command(BaseCommand):
                     spec_key, class_name, profile_baseline, talent_string,
                     current_profile_set, current_profile_version, hero_talent_names,
                 ) in validated:
-                    talent_system_key = f'simc_upstream:{spec_key}'
+                    talent_system_key = f'{key_prefix}{spec_key}'
                     existing_talent = SimcTalentString.objects.select_for_update().filter(
                         system_key=talent_system_key,
                     ).first()
@@ -211,22 +232,23 @@ class Command(BaseCommand):
                     if existing_profile and (
                         existing_profile.user_id is not None
                         or existing_profile.source != SimcProfile.SOURCE_SIMC_UPSTREAM
+                        or existing_profile.use_ptr != use_ptr
                     ):
                         raise CommandError(
-                            f'系统 Profile 键已被非上游资源占用: {talent_system_key}'
+                            f'系统 Profile 键已被不同分支或非上游资源占用: {talent_system_key}'
                         )
                     SimcProfile.objects.update_or_create(
                         system_key=talent_system_key,
                         defaults={
                             'user_id': None,
                             'source': SimcProfile.SOURCE_SIMC_UPSTREAM,
-                            'name': f'{current_profile_set} 默认玩家 {spec_key}',
+                            'name': f'{name_prefix}{current_profile_set} 默认玩家 {spec_key}',
                             'class_name': class_name,
                             'version': current_profile_version,
                             'profile_set': current_profile_set,
                             'spec': spec_key,
                             'player_config_mode': 'manual_equipment',
-                            'use_ptr': bool(options.get('use_ptr', False)),
+                            'use_ptr': use_ptr,
                             'player_equipment': profile_baseline,
                             'talent': '',
                             'gear_strength': None,
@@ -243,7 +265,7 @@ class Command(BaseCommand):
                         defaults={
                             'owner_user_id': None,
                             'is_system': True,
-                            'name': f'{current_profile_set} 默认天赋 {spec_key}',
+                            'name': f'{name_prefix}{current_profile_set} 默认天赋 {spec_key}',
                             'spec': spec_key,
                             'talent': talent_string,
                             'hero_talent_names': hero_talent_names,

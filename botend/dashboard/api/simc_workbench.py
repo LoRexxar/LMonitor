@@ -735,6 +735,7 @@ class SimcWorkbenchAPIView(View):
             'status_label': SimcWorkbenchAPIView._task_status_label(task.current_status),
             'progress': SimcWorkbenchAPIView._task_progress(task),
             'mode': task.mode,
+            'use_ptr': getattr(task, 'frozen_use_ptr', None) is True,
             'task_error_summary': (
                 SimcWorkbenchAPIView._safe_run_error_summary(task.error_detail)
                 if task.current_status == 3 else ''
@@ -1090,6 +1091,7 @@ class SimcWorkbenchAPIView(View):
                 profile_payload = task.profile_version.payload if task.profile_version and isinstance(task.profile_version.payload, dict) else {}
                 row.update({
                     'profile_id': task.profile_id, 'template_id': task.template_id, 'apl_id': task.apl_id,
+                    'use_ptr': profile_payload.get('use_ptr') is True,
                     'profile_version_id': task.profile_version_id,
                     'template_version_id': task.template_version_id,
                     'apl_version_id': task.apl_version_id,
@@ -1287,7 +1289,7 @@ class SimcWorkbenchAPIView(View):
             tasks = qs.only(
                 'id', 'name', 'current_status', 'ext', 'mode', 'error_detail', 'candidate_label',
                 'result_summary', 'is_active', 'create_time', 'modified_time',
-            ).prefetch_related(
+            ).annotate(frozen_use_ptr=models.F('profile_version__payload__use_ptr')).prefetch_related(
                 models.Prefetch('simulation_runs', queryset=run_summaries[:100], to_attr='dashboard_runs'),
                 models.Prefetch('simulation_runs', queryset=latest_success, to_attr='dashboard_latest_success'),
                 models.Prefetch('artifacts', queryset=report_links, to_attr='dashboard_report'),
@@ -1351,10 +1353,18 @@ class SimcWorkbenchAPIView(View):
             }})
 
         if resource == 'profiles':
-            qs = SimcProfile.objects.filter(user_id=request.user.id).order_by('-id')
+            qs = SimcProfile.objects.filter(
+                models.Q(user_id=request.user.id)
+                | models.Q(user_id__isnull=True, source__in=SimcProfile.SYSTEM_PRESET_SOURCES, is_active=True)
+            ).order_by('-id')
             if object_id:
                 qs = qs.filter(id=object_id)
-            rows = list(qs.values('id', 'name', 'spec', 'player_config_mode', 'battlenet_region', 'battlenet_realm', 'battlenet_character', 'talent', 'gear_strength', 'gear_crit', 'gear_haste', 'gear_mastery', 'gear_versatility', 'is_active'))
+            rows = list(qs.values('id', 'name', 'spec', 'player_config_mode', 'battlenet_region', 'battlenet_realm', 'battlenet_character', 'talent', 'gear_strength', 'gear_crit', 'gear_haste', 'gear_mastery', 'gear_versatility', 'is_active', 'source', 'use_ptr').annotate(
+                is_system=models.Case(
+                    models.When(user_id__isnull=True, then=models.Value(True)),
+                    default=models.Value(False),
+                ),
+            ))
             if object_id:
                 return JsonResponse({'success': True, 'data': rows[0]} if rows else {'success': False, 'error': '配置不存在'}, status=200 if rows else 404)
             return JsonResponse({'success': True, 'data': rows})
@@ -1377,6 +1387,7 @@ class SimcWorkbenchAPIView(View):
                     'spec_label': _simc_spec_label(apl.spec, apl.class_name),
                     'class_label': _simc_class_label(apl.spec, apl.class_name),
                     'class_name': apl.class_name, 'source': apl.source,
+                    'use_ptr': apl.source == SimcApl.SOURCE_SIMC_UPSTREAM_PTR,
                     'is_system': apl.is_system, 'is_active': apl.is_active,
                     'is_selectable': apl.is_selectable, 'content': apl.content,
                     'read_only': apl.is_system and not _is_simc_admin(request.user),
@@ -1402,6 +1413,7 @@ class SimcWorkbenchAPIView(View):
                     'spec_label': _simc_spec_label(apl.spec, apl.class_name),
                 'class_label': _simc_class_label(apl.spec, apl.class_name),
                 'class_name': apl.class_name, 'source': apl.source,
+                'use_ptr': apl.source == SimcApl.SOURCE_SIMC_UPSTREAM_PTR,
                 'is_system': apl.is_system, 'is_active': apl.is_active,
                 'is_selectable': apl.is_selectable,
                 'validation_status': apl.validation_status,

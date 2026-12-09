@@ -195,11 +195,7 @@ def validate_resource_ownership(
     if resource_type == 'profile':
         if not isinstance(resource, SimcProfile):
             raise TaskCreationError(f"Invalid profile resource")
-        is_system_default = (
-            resource.user_id is None
-            and resource.source == SimcProfile.SOURCE_SIMC_UPSTREAM
-        )
-        if not is_system_default and resource.user_id != user_id and not is_admin:
+        if not resource.is_system_preset and resource.user_id != user_id and not is_admin:
             raise TaskCreationError(
                 f"Profile {resource.id} belongs to user {resource.user_id}, not {user_id}"
             )
@@ -570,14 +566,8 @@ def create_task_from_request(
                     f"Profile {simc_profile_id} does not exist or does not belong to user {user_id}"
                 )
 
-            # Upstream defaults are shared immutable snapshots. They may be used
-            # as a task input, but never rewritten by the requesting user.
-            is_system_default = (
-                profile.user_id is None
-                and profile.source == SimcProfile.SOURCE_SIMC_UPSTREAM
-            )
             can_update_profile = is_admin or profile.user_id in (None, user_id)
-            if not is_system_default and can_update_profile:
+            if not profile.is_system_preset and can_update_profile:
                 # Only update name if explicitly provided in profile_fields
                 if 'name' in profile_fields:
                     profile.name = profile_fields['name']
@@ -715,10 +705,17 @@ def _check_resource_specs(profile, apl, template, talent=None):
             apl_spec != profile_spec
             or (profile_class and apl_class and apl_class != profile_class)):
         raise TaskCreationError('APL 专精与玩家配置专精不一致')
+    if apl.is_system and apl.source in (SimcApl.SOURCE_SIMC_UPSTREAM, SimcApl.SOURCE_SIMC_UPSTREAM_PTR):
+        if (apl.source == SimcApl.SOURCE_SIMC_UPSTREAM_PTR) != profile.use_ptr:
+            raise TaskCreationError('默认 APL 与玩家配置的正式服/PTR 分支不一致')
     if talent:
         talent_class, talent_spec = canonical_simc_spec_identity(talent.spec)
         if canonical_spec and (talent_spec != profile_spec or (profile_class and talent_class and talent_class != profile_class)):
             raise TaskCreationError('天赋字符串专精与玩家配置专精不一致')
+        system_key = talent.system_key or ''
+        if talent.is_system and system_key.startswith(('simc_upstream:', 'wcl_ptr:')):
+            if system_key.startswith(('simc_upstream:ptr:', 'wcl_ptr:')) != profile.use_ptr:
+                raise TaskCreationError('默认天赋与玩家配置的正式服/PTR 分支不一致')
 
 
 def _load_resources(user_id, profile_id, template_id, apl_id, backend_id, *,

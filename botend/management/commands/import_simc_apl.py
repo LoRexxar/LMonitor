@@ -75,6 +75,7 @@ class Command(BaseCommand):
             '--strict', action='store_true',
             help='任一目录、文件名、读取或空内容错误均失败并回滚整个导入'
         )
+        parser.add_argument('--use-ptr', action='store_true', help='导入测试服系统 APL')
 
     @transaction.atomic
     def handle(self, *args, **options):
@@ -83,6 +84,8 @@ class Command(BaseCommand):
         self.sync_version = str(options.get('sync_version') or '').strip()
         strict = bool(options.get('strict'))
         self.strict = strict
+        self.use_ptr = bool(options.get('use_ptr'))
+        self.target_source = SimcApl.SOURCE_SIMC_UPSTREAM_PTR if self.use_ptr else SimcApl.SOURCE_SIMC_UPSTREAM
         if not os.path.isdir(source_dir):
             message = f'APL 目录不存在: {source_dir}'
             self.stdout.write(self.style.ERROR(message))
@@ -134,7 +137,7 @@ class Command(BaseCommand):
             # Scope owned by this importer: active, global system rows sourced
             # from upstream SimC. User/manual APLs are deliberately excluded.
             missing = SimcApl.objects.filter(
-                source=SimcApl.SOURCE_SIMC_UPSTREAM, is_system=True,
+                source=self.target_source, is_system=True,
                 owner_user_id=None, is_active=True,
             ).exclude(spec__in=self.imported_specs)
             for apl in missing:
@@ -257,13 +260,14 @@ class Command(BaseCommand):
             self.stdout.write(f'  [DRY] {prepared.spec_key}: {lines} 行')
             return
 
+        name_prefix = '[PTR] ' if self.use_ptr else ''
         _, created = SimcApl.objects.update_or_create(
-            source='simc_upstream',
+            source=self.target_source,
             spec=prepared.spec_key,
             is_system=True,
             owner_user_id=None,
             defaults={
-                'name': f'默认APL {prepared.spec_key}',
+                'name': f'{name_prefix}默认APL {prepared.spec_key}',
                 'class_name': prepared.class_name,
                 'content': prepared.content,
                 'is_active': True,
