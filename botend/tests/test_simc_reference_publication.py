@@ -2,11 +2,13 @@
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
+from django.db import connection
 from django.test import TestCase
 from django.urls import reverse
 
 from botend.models import DashboardUserGroup, SimcApl, SimcProfile, SimcTalentString, SimcReferencePublication, SimcReferenceSimulation, SimcReferenceSimulationConfig, SimcReferenceSimulationSettings, SimcTaskArtifact, SimcTask
-from botend.services.simc_reference import reference_catalog
+from botend.services.simc_db_timing import StageTimings
+from botend.services.simc_reference import ReferenceTimings, reference_catalog
 from botend.tests import test_simc_reference_simulations as fixtures
 from botend.tests.simc_reference_test_fixtures import scenario_settings_payload
 
@@ -408,6 +410,139 @@ class ReferencePublicationTests(TestCase):
     def test_moved_resource_does_not_gain_publication_in_another_spec(self):
         SimcProfile.objects.filter(pk=self.profile.pk).update(spec='mage_fire', class_name='mage')
         self.assertEqual(reference_catalog()[1]['mage_fire']['profiles'], [])
+
+    def test_light_catalog_uses_three_queries_with_per_spec_publication(self):
+        fire = SimcReferencePublication.objects.create(spec_key='mage_fire', is_published=True)
+        unpublished = SimcReferencePublication.objects.create(spec_key='warrior_arms', is_published=False)
+        models = {'profiles': SimcProfile, 'talents': SimcTalentString, 'apls': SimcApl}
+        existing = {'profiles': self.profile, 'talents': self.talent, 'apls': self.apl}
+        for kind, model in models.items():
+            public_options = (
+                {'class_name': 'mage'} if kind == 'profiles'
+                else {'is_system': True, 'is_selectable': True}
+            )
+            if kind == 'talents':
+                public_options['talent'] = 'fixture-talent-code'
+            valid = model.objects.create(spec='mage_fire', name='Published', **public_options)
+            crossed_options = {**public_options, 'source': SimcApl.SOURCE_SIMC_BUILTIN} if kind == 'apls' else public_options
+            unbound = model.objects.create(spec='mage_fire', name='Crossed', **crossed_options)
+            inactive = model.objects.create(spec='mage_fire', name='Inactive', is_active=False, **public_options)
+            disabled_options = {**public_options, 'class_name': 'warrior'} if kind == 'profiles' else public_options
+            disabled = model.objects.create(spec='warrior_arms', name='Unpublished', **disabled_options)
+            getattr(self.publication, kind).add(valid, unbound, disabled)
+            getattr(fire, kind).add(valid, inactive, existing[kind])
+            getattr(unpublished, kind).add(disabled)
+
+        private = SimcProfile.objects.create(name='Private', spec='mage_fire', user_id=self.user.pk)
+        earlier = SimcProfile.objects.create(name='Earlier', spec='fire', class_name='mage', use_ptr=True)
+        later_same_name = SimcProfile.objects.create(name='Earlier', spec='mage_fire', class_name='mage')
+        excluded_talent = SimcTalentString.objects.create(
+            name='Hidden', spec='mage_fire', is_system=True, is_selectable=False)
+        excluded_apl = SimcApl.objects.create(
+            name='Personal', spec='mage_fire', is_system=True, is_selectable=True, owner_user_id=self.user.pk)
+        fire.profiles.add(private, earlier, later_same_name)
+        fire.talents.add(excluded_talent)
+        fire.apls.add(excluded_apl)
+
+        for spec in (None, 'mage_fire', 'warrior_arms'):
+            with self.subTest(spec=spec):
+                options = {'include_talent_codes': False, 'published_spec_key': spec}
+                with self.assertNumQueries(6), patch('botend.services.simc_reference.apply_talent_display_names'):
+                    expected = reference_catalog(**options)
+                with self.assertNumQueries(3), patch(
+                        'botend.services.simc_reference.apply_talent_display_names') as project:
+                    actual = reference_catalog(project_talent_titles=False, **options)
+                self.assertEqual(actual, expected)
+                project.assert_not_called()
+
+        fire_data = reference_catalog(project_talent_titles=False, include_talent_codes=False)[1]['mage_fire']
+        self.assertEqual([row['id'] for row in fire_data['profiles'][:2]], [earlier.pk, later_same_name.pk])
+        self.assertTrue(fire_data['profiles'][0]['use_ptr'])
+        self.assertEqual([row['name'] for row in fire_data['talents']], ['Published'])
+        self.assertEqual([row['name'] for row in fire_data['apls']], ['Published'])
+        self.assertNotIn('talent', fire_data['talents'][0])
+        self.assertNotIn('display_name', fire_data['talents'][0])
+        self.assertNotIn('publication_spec_key', fire_data['talents'][0])
+        full_codes = reference_catalog(project_talent_titles=False)[1]['mage_fire']['talents']
+        self.assertEqual(full_codes[0]['talent'], 'fixture-talent-code')
+
+        fire.profiles.remove(earlier)
+        fresh = reference_catalog(project_talent_titles=False)[1]['mage_fire']['profiles']
+        self.assertNotIn(earlier.pk, [row['id'] for row in fresh])
+        management = reference_catalog(public_only=False, project_talent_titles=False)[1]['mage_fire']
+        self.assertIn('Crossed', [row['name'] for row in management['profiles']])
+        self.assertIn('Crossed', [row['name'] for row in management['talents']])
+        self.assertIn('Crossed', [row['name'] for row in management['apls']])
+
+    def test_catalog_logs_only_slow_stages_and_separates_execute_from_fetch(self):
+        with self.assertLogs('LSpider', level='INFO') as started:
+            timings = ReferenceTimings({'spec': 'warrior_fury', 'talent': self.talent.talent})
+        self.assertNotIn(self.talent.talent, started.output[0])
+        with self.assertNoLogs('LSpider', level='WARNING'), patch(
+                'botend.services.simc_db_timing.perf_counter', return_value=0):
+            with timings.catalog_measurement() as measurement:
+                reference_catalog(project_talent_titles=False, timings=measurement)
+
+        clock = 0
+        with connection.cursor() as cursor:
+            cursor_class = type(cursor.cursor)
+        execute = cursor_class.execute
+        fetchmany = cursor_class.fetchmany
+
+        def slow_execute(cursor, *args, **kwargs):
+            nonlocal clock
+            clock += 0.25
+            return execute(cursor, *args, **kwargs)
+
+        def slow_fetchmany(cursor, *args, **kwargs):
+            nonlocal clock
+            clock += 0.25
+            return fetchmany(cursor, *args, **kwargs)
+
+        with (
+            self.assertLogs('LSpider', level='WARNING') as captured,
+            patch('botend.services.simc_db_timing.perf_counter', side_effect=lambda: clock),
+            patch.object(cursor_class, 'execute', slow_execute),
+            patch.object(cursor_class, 'fetchmany', slow_fetchmany),
+        ):
+            with self.assertNumQueries(3), timings.catalog_measurement() as measurement:
+                reference_catalog(project_talent_titles=False, timings=measurement)
+        self.assertEqual(len(captured.records), 1)
+        request_id, surface, elapsed, parts = captured.records[0].args
+        self.assertEqual((request_id, surface), (timings.request_id, 'portal'))
+        self.assertGreaterEqual(elapsed, 1)
+        self.assertNotIn('initial_connection', parts)
+        for kind in ('profiles', 'talents', 'apls'):
+            step = parts[f'{kind}_read']
+            self.assertEqual(step['execute_calls'], 1)
+            self.assertEqual(step['execute_s'], 0.25)
+            self.assertGreater(step['outside_execute_s'], 0)
+            self.assertIn(f'{kind}_project', parts)
+        output = captured.output[0]
+        self.assertIn('stage=catalog_detail', output)
+        for sensitive in ('SELECT', 'warrior_fury', self.talent.talent, self.user.username):
+            self.assertNotIn(sensitive, output)
+
+    def test_initial_connection_uses_django_connection_once_and_reuses_it(self):
+        fresh_connection = connection.copy()
+        self.addCleanup(fresh_connection.close)
+        self.assertIsNone(fresh_connection.connection)
+        timings = StageTimings()
+        with (
+            patch('botend.services.simc_db_timing.connection', fresh_connection),
+            patch('botend.services.simc_db_timing.perf_counter', side_effect=[0, 2]),
+            patch.object(fresh_connection, 'connect', wraps=fresh_connection.connect) as connect,
+        ):
+            timings.ensure_initial_connection()
+            opened = fresh_connection.connection
+            timings.ensure_initial_connection()
+            connect.assert_called_once_with()
+        self.assertIsNotNone(opened)
+        self.assertIs(fresh_connection.connection, opened)
+        self.assertEqual(timings.details(), {'initial_connection': {'wall_s': 2, 'calls': 1}})
+        with fresh_connection.cursor() as cursor:
+            cursor.execute('SELECT 1')
+            self.assertEqual(cursor.fetchone(), (1,))
 
     def test_results_group_scenarios_and_reruns_by_scheme(self):
         self.enqueue()

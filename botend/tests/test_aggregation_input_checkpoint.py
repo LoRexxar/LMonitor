@@ -12,6 +12,7 @@ from botend.models import (SeasonMeta, SpecRaidRanking, SpecDungeonRanking, WowI
                            WowItemVariantSnapshot, WclCombatantSnapshot)
 from botend.services import raid_aggregation as raid, dungeon_aggregation as dungeon
 from botend.services import wcl_combatant_snapshot as combatants, wcl_combatant_store as store
+from botend.services import aggregation_input_checkpoint as checkpoint
 from botend.services.aggregation_input_checkpoint import dependency_references, reference_records
 from botend.services.spec_aggregation_cache import work_path
 from botend.services.spec_stats_snapshot import content_digest, read_projection
@@ -76,6 +77,51 @@ class EarlyInputReuseTests(TestCase):
         self.assertEqual(current[1:], first[1:])
         self.assertEqual(stages['raid_input_reused'], 3)
         self.assert_matches_full(current)
+
+    def test_slow_reuse_reports_batch_parts_without_logging_normal_scopes(self):
+        self.persist()
+        scopes = self.scopes * 5
+        expected = raid.raid_fingerprints(scopes)
+        clock = 0
+        delay = 0
+        load_work = checkpoint.load_work
+
+        def delayed_checkpoint(*args, **kwargs):
+            nonlocal clock
+            clock += delay
+            return load_work(*args, **kwargs)
+
+        with (
+            patch('botend.services.simc_db_timing.perf_counter', side_effect=lambda: clock),
+            patch.object(combatants, 'load_matched_facts', side_effect=AssertionError('命中仍应跳过正文')),
+            patch.object(checkpoint, 'load_work', side_effect=delayed_checkpoint),
+        ):
+            with self.assertNoLogs('LSpider', level='WARNING'):
+                for delay in (0.75, 1.25):  # 20 个范围累计 15 或 25 秒。
+                    self.assertEqual(raid.raid_fingerprints(scopes), expected)
+            phases = defaultdict(float)
+            delay = 7.75
+            with self.assertLogs('LSpider', level='WARNING') as captured:
+                self.assertEqual(raid.raid_fingerprints(scopes, phase_timings=phases), expected)
+            delay = 6
+            with self.assertLogs('LSpider', level='WARNING') as short:
+                self.assertEqual(raid.raid_fingerprints(scopes[:1]), expected[:1])
+
+        self.assertEqual(phases['raid_input_reused'], len(scopes))
+        self.assertEqual(len(captured.records), 1)
+        spec, count, elapsed, threshold, parts = captured.records[0].args
+        self.assertEqual((spec, count, elapsed, threshold), ('Mage/Fire', 20, 155, 30))
+        self.assertEqual(short.records[0].args[:4], ('Mage/Fire', 1, 6, 5))
+        self.assertEqual(parts['select_raid_records']['execute_calls'], len(scopes))
+        self.assertEqual(parts['checkpoint_load_work'],
+                         {'wall_s': 155, 'calls': 20, 'execute_s': 0, 'execute_calls': 0, 'outside_execute_s': 155})
+        self.assertEqual(parts['checkpoint_reuse']['wall_s'], 155)
+        for stage in ('checkpoint_identities', 'checkpoint_input_digest',
+                      'checkpoint_dependency_read', 'checkpoint_dependency_digest'):
+            self.assertIn(stage, parts)
+        self.assertIn('phase=raid_input_check_detail', captured.output[0])
+        for sensitive in ('SELECT', 'Player', 'Report', 'Realm'):
+            self.assertNotIn(sensitive, captured.output[0])
 
     def test_item_and_variant_updates_without_timestamp_reload_only_dependent_scope(self):
         self.persist()

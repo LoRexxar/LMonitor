@@ -1,5 +1,6 @@
 """正文读取前校验范围输入；私有检查点只保存摘要和去重的依赖引用。"""
 from . import wcl_combatant_snapshot as combatants
+from .simc_db_timing import measure_stage
 from .spec_aggregation_cache import load_work, save_work
 from .spec_stats_snapshot import content_digest
 
@@ -75,21 +76,28 @@ class ScopeInputCheckpoint:
         self.contract = content_digest([SCHEMA, contract, class_name, spec_name])
         self.empty_metadata = empty_metadata
 
-    def reuse(self, rows, identities, *, context=None):
+    def reuse(self, rows, identities, *, context=None, timings=None):
         """只返回核对过依赖的旧指纹；发布正文仍走原有完整性验证。"""
         from .dungeon_aggregation import _metadata_dependencies
-        previous = load_work(self.season_id, self.scope, self.contract)
+        with measure_stage(timings, 'checkpoint_load_work'):
+            previous = load_work(self.season_id, self.scope, self.contract)
         if not isinstance(previous, dict):
             return None
-        signature = input_digest(rows, identities() if callable(identities) else identities,
-                                 self.class_name, self.spec_name)
+        if callable(identities):
+            with measure_stage(timings, 'checkpoint_identities'):
+                identities = identities()
+        with measure_stage(timings, 'checkpoint_input_digest', database=False):
+            signature = input_digest(rows, identities, self.class_name, self.spec_name)
         if signature is None or previous.get('input') != signature:
             return None
         try:
             refs = previous['references']
-            metadata = (_metadata_dependencies(reference_records(refs), {}, self.class_name,
-                        self.spec_name, context=context) if rows or not self.empty_metadata else {})
-            if content_digest(metadata) != previous['metadata']:
+            with measure_stage(timings, 'checkpoint_dependency_read'):
+                metadata = (_metadata_dependencies(reference_records(refs), {}, self.class_name,
+                            self.spec_name, context=context) if rows or not self.empty_metadata else {})
+            with measure_stage(timings, 'checkpoint_dependency_digest', database=False):
+                metadata_digest = content_digest(metadata)
+            if metadata_digest != previous['metadata']:
                 return None
             if not isinstance(previous['fingerprint'], str):
                 return None

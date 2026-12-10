@@ -1,21 +1,30 @@
 """面向内测用户的现行 SimC 资料投影；只读取全局资源和本地展示元数据。"""
 
-from django.http import Http404
+from contextlib import contextmanager, nullcontext
 from time import perf_counter
 from uuid import uuid4
+
+from django.db.models import F
+from django.http import Http404
+
 from utils.log import logger
-from botend.services.simc_talent_titles import apply_talent_display_names
 
 from botend.constants.wow import CLASS_CN, CLASS_SPEC_MAP, SPEC_CN, SPEC_ICON
 from botend.models import SimcApl, SimcProfile, SimcTalentString, WowTalentVersion, SimcReferencePublication, SimcReferenceRankingEntry
+from botend.services.simc_db_timing import StageTimings, measure_stage
 from botend.services.simc_player_config import (
-    build_player_config_detail, canonical_simc_profile_key,
+    SUPPORTED_SIMC_SPEC_IDENTITIES, build_player_config_detail, canonical_simc_profile_key,
 )
 from botend.services.simc_reference_display import equipment_display, reference_trees
 from botend.services.simc_apl.readable import display_symbols, readable_apl
 from botend.services.simc_reference_heroes import (
     hero_selection, filter_talent_rows, filter_tree_panels, tree_hero_ids,
 )
+from botend.services.simc_talent_titles import apply_talent_display_names
+
+
+_REFERENCE_SPEC_KEYS = frozenset(f'{class_key}_{spec_key}' for class_key, spec_key in SUPPORTED_SIMC_SPEC_IDENTITIES)
+SLOW_PAGE_STAGE_SECONDS = 1
 
 
 class ReferenceTimings:
@@ -24,7 +33,11 @@ class ReferenceTimings:
     def __init__(self, params, *, surface='portal'):
         self.request_id = uuid4().hex[:12]
         self.surface = surface
-        self.identity = {key: str(params.get(key, ''))[:80] for key in ('spec', 'profile', 'talent', 'apl')}
+        spec = str(params.get('spec', ''))
+        self.identity = {'spec': spec if spec in _REFERENCE_SPEC_KEYS else ''}
+        for key in ('profile', 'talent', 'apl'):
+            value = str(params.get(key, ''))
+            self.identity[key] = value if len(value) <= 20 and value.isascii() and value.isdigit() else ''
         self.started = self.previous = perf_counter()
         self.stages = {}
         logger.info('[SimcReference] request=%s surface=%s event=start selection=%r',
@@ -41,9 +54,21 @@ class ReferenceTimings:
         elapsed = now - self.previous
         self.stages[stage] = round(elapsed, 3)
         self.previous = now
-        if elapsed >= 1:
+        if elapsed >= SLOW_PAGE_STAGE_SECONDS:
             logger.warning('[SimcReference] request=%s surface=%s stage=%s seconds=%.3f',
                            self.request_id, self.surface, stage, elapsed)
+
+    @contextmanager
+    def catalog_measurement(self):
+        timings = StageTimings()
+        try:
+            with timings.measure('catalog', database=False):
+                yield timings
+        finally:
+            elapsed = timings.seconds('catalog')
+            if elapsed >= SLOW_PAGE_STAGE_SECONDS:
+                logger.warning('[SimcReference] request=%s surface=%s stage=catalog_detail seconds=%.3f parts=%s',
+                               self.request_id, self.surface, elapsed, timings.details())
 
     def finish(self, error=None):
         logger.info('[SimcReference] request=%s surface=%s event=finish seconds=%.3f stages=%r error=%s',
@@ -74,9 +99,10 @@ def reference_spec_catalog():
 
 
 def reference_catalog(*, public_only=True, project_talent_titles=True, include_talent_codes=True,
-                      published_spec_key=None):
+                      published_spec_key=None, timings=None):
     """读取目录；页面可延后标题投影，或只读取一个已公开专精。"""
-    groups, by_key = reference_spec_catalog()
+    with measure_stage(timings, 'catalog_setup', database=False):
+        groups, by_key = reference_spec_catalog()
     querysets = {
         'profiles': SimcProfile.objects.filter(is_active=True, user_id__isnull=True).values(
             'id', 'name', 'spec', 'class_name', 'system_key', 'source', 'version', 'profile_set', 'use_ptr',
@@ -90,7 +116,14 @@ def reference_catalog(*, public_only=True, project_talent_titles=True, include_t
         ).values('id', 'name', 'spec', 'class_name', 'source'),
     }
     allowed = {}
-    if public_only:
+    if timings is not None:
+        timings.ensure_initial_connection()
+    join_publications = public_only and not project_talent_titles
+    if join_publications:
+        filters = {'simcreferencepublication__is_published': True}
+        if published_spec_key is not None:
+            filters['simcreferencepublication__spec_key'] = published_spec_key
+    elif public_only:
         published = SimcReferencePublication.objects.filter(is_published=True)
         if published_spec_key is not None:
             published = published.filter(spec_key=published_spec_key)
@@ -100,13 +133,25 @@ def reference_catalog(*, public_only=True, project_talent_titles=True, include_t
                 allowed[kind].setdefault(spec_key, set()).add(resource_id)
             querysets[kind] = querysets[kind].filter(pk__in=published.values_list(f'{kind}__pk', flat=True))
     for kind, queryset in querysets.items():
-        resources = list(queryset.order_by('name', 'id'))
-        if kind == 'talents' and project_talent_titles:
-            apply_talent_display_names(resources)
-        for resource in resources:
-            key = canonical_simc_profile_key(resource['spec'], resource.get('class_name', ''))
-            if key in by_key and (not public_only or resource['id'] in allowed[kind].get(key, set())):
-                by_key[key][kind].append(resource)
+        with measure_stage(timings, f'{kind}_read'):
+            if join_publications:
+                queryset = queryset.filter(**filters).annotate(
+                    publication_spec_key=F('simcreferencepublication__spec_key'),
+                )
+            resources = list(queryset.order_by('name', 'id'))
+        with measure_stage(timings, f'{kind}_project', database=kind == 'talents' and project_talent_titles):
+            if kind == 'talents' and project_talent_titles:
+                apply_talent_display_names(resources)
+            for resource in resources:
+                key = canonical_simc_profile_key(resource['spec'], resource.get('class_name', ''))
+                if join_publications:
+                    # 专精发布键唯一，中间表也约束了同一绑定。只认资源自身专精的发布。
+                    if resource.pop('publication_spec_key') != key:
+                        continue
+                elif public_only and resource['id'] not in allowed[kind].get(key, ()):
+                    continue
+                if key in by_key:
+                    by_key[key][kind].append(resource)
     for row in by_key.values():
         row['has_data'] = any(row[kind] for kind in querysets)
     return groups, by_key
@@ -132,7 +177,8 @@ def reference_context(params, *, timings=None):
     section = params.get('view') or 'reference-talents'
     if section not in ('reference-talents', 'reference-equipment', 'reference-apl'):
         raise Http404('资料章节不存在')
-    groups, specs = reference_catalog(project_talent_titles=False, include_talent_codes=False)
+    with (timings.catalog_measurement() if timings is not None else nullcontext()) as catalog_timings:
+        groups, specs = reference_catalog(project_talent_titles=False, include_talent_codes=False, timings=catalog_timings)
     mark('catalog')
     key = params.get('spec') or next(
         (key for key, row in specs.items() if row['has_data']), next(iter(specs)),

@@ -6,9 +6,13 @@ from botend.models import SpecRaidRanking
 from botend.services import spec_stats_service as stats
 from botend.services import wcl_combatant_snapshot as combatants
 from botend.services.dungeon_aggregation import _metadata_dependencies
+from botend.services.simc_db_timing import StageTimings, measure_stage
 from botend.services.spec_aggregation_cache import load_work, save_work, work_fingerprint_hint
+from utils.log import logger
 
 ALGORITHM_VERSION = 'raid-scope-v10-trinket-pairs'
+SLOW_RAID_INPUT_MIN_SECONDS = 5
+SLOW_RAID_INPUT_SECONDS_PER_SCOPE = 1.5
 
 
 class RaidInputBuffer:
@@ -106,21 +110,41 @@ def raid_fingerprints(scopes, *, selected_ids=None, source_cutoff=None, prepared
                       phase_timings=None):
     """同一次发布共享中央展示元数据查询，不读取人物资料。"""
     context = {}
-    return [raid_fingerprint(*scope, _context=context,
-        selected_ids=selected_ids[f'{scope[-1]}:{scope[1]}'] if selected_ids is not None else None,
-        source_cutoff=source_cutoff, _prepared_inputs=prepared_inputs,
-        phase_timings=phase_timings) for scope in scopes]
+    input_timings = StageTimings()
+    specs = set()
+    fingerprints = []
+    try:
+        for scope in scopes:
+            specs.add((scope[3], scope[4]))
+            fingerprints.append(raid_fingerprint(*scope, _context=context,
+                selected_ids=selected_ids[f'{scope[-1]}:{scope[1]}'] if selected_ids is not None else None,
+                source_cutoff=source_cutoff, _prepared_inputs=prepared_inputs,
+                phase_timings=phase_timings, _input_timings=input_timings))
+        return fingerprints
+    finally:
+        elapsed = input_timings.seconds('raid_input_check')
+        checked_scopes = input_timings.calls('raid_input_check')
+        slow_after = max(SLOW_RAID_INPUT_MIN_SECONDS, checked_scopes * SLOW_RAID_INPUT_SECONDS_PER_SCOPE)
+        if elapsed >= slow_after:
+            spec = '/'.join(next(iter(specs))) if len(specs) == 1 else 'mixed'
+            logger.warning('[SpecDetailAggregation] phase=raid_input_check_detail spec=%s scopes=%s '
+                           'seconds=%.3f threshold_s=%.3f parts=%s',
+                           spec, checked_scopes, elapsed, slow_after, input_timings.details())
 
 
 def raid_fingerprint(season_id, boss_id, boss_name, class_name, spec_name, difficulty,
                      *, _context=None, selected_ids=None, source_cutoff=None, _prepared_inputs=None,
-                     phase_timings=None):
+                     phase_timings=None, _input_timings=None):
     started = time.monotonic()
-    rows = select_raid_records(season_id, boss_id, class_name, spec_name, difficulty,
-                               selected_ids=selected_ids)
-    checkpoint = _input_checkpoint(season_id, boss_id, boss_name, class_name, spec_name, difficulty)
-    previous = checkpoint.reuse(rows, lambda: combatants._load_facts(
-        rows, fetched_before=source_cutoff, identities_only=True), context=_context)
+    with measure_stage(_input_timings, 'raid_input_check', database=False):
+        with measure_stage(_input_timings, 'select_raid_records'):
+            rows = select_raid_records(season_id, boss_id, class_name, spec_name, difficulty,
+                                       selected_ids=selected_ids)
+        with measure_stage(_input_timings, 'checkpoint_setup', database=False):
+            checkpoint = _input_checkpoint(season_id, boss_id, boss_name, class_name, spec_name, difficulty)
+        with measure_stage(_input_timings, 'checkpoint_reuse', database=False):
+            previous = checkpoint.reuse(rows, lambda: combatants._load_facts(
+                rows, fetched_before=source_cutoff, identities_only=True), context=_context, timings=_input_timings)
     if phase_timings is not None:
         phase_timings['raid_input_check'] += time.monotonic() - started
         phase_timings['raid_input_reused'] += int(previous is not None)
