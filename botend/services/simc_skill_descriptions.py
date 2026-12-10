@@ -6,6 +6,7 @@ from functools import lru_cache
 from django.db.models import Q
 
 from botend.models import WowTalentNodeMetadata
+from botend.services.simc_ptr_spell_tooltips import PTR_71269_SPELL_SOURCE, open_ptr_spell_tooltips, tooltip_is_chinese
 from botend.services.wow_spell_display import SpellDisplayReader
 from botend.wow.talents.versioning import TalentVersionResolver
 
@@ -18,9 +19,130 @@ def _positive_id(value):
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
+def _action_spells(action):
+    ids = action.get('spell_id'), action.get('reporting_root_spell_id')
+    if action.get('reporting_root_component') and action.get('reporting_root_token') != action.get('token'):
+        return ids[::-1]
+    return ids
+
+
+def _effect_uses_aura(effect):
+    return effect.get('source_kind') in {'buff', 'debuff'} or effect.get('source_type') == 'runtime_state'
+
+
+def _restore_feral_talent_name(action):
+    variant = action.get('variant') or {}
+    # 野性专精树上的 Entry 103164 → Definition 108169 → Spell 48484。
+    if action.get('spell_id') not in (1822, 155722) or variant.get('trait_entry_id') != 103164:
+        return
+    variant['talent_name_zh'] = '感染伤口'
+    label = str(variant.get('runtime_condition_display') or variant.get('runtime_condition') or '')
+    if label:
+        original = str(variant.get('talent_name') or '')
+        if original:
+            variant['runtime_condition_display'] = label.replace(original, '感染伤口', 1)
+
+
+_PUBLIC_NAMES_71269 = {
+    ('shaman', 'enhancement'): (114051, 'Ascendance', '升腾', 'wago_zhCN'),
+    ('rogue', 'assassination'): (1250036, 'Inspiring Strike', '鼓舞打击', 'wago_zhCN'),
+    ('monk', 'brewmaster'): (346104, 'Windwalker Monk Two-Hand Adjustment', '踏风武僧双手武器调整', 'project_translation'),
+    ('monk', 'windwalker'): (346104, 'Windwalker Monk Two-Hand Adjustment', '踏风武僧双手武器调整', 'project_translation'),
+}
+
+
+def _restore_reviewed_card_name(actor, row):
+    reviewed = _PUBLIC_NAMES_71269.get((_key(actor.get('class')), _key(actor.get('specialization') or actor.get('spec'))))
+    if reviewed is None:
+        return
+    sid, original, zh, source = reviewed
+    current_name = _key(row.get('display_name')).removeprefix('buff.')
+    if current_name != _key(original):
+        return
+    direct = sid in (row.get('source_spell_ids') or ()) or row.get('owner_spell_id') == sid
+    # 奇袭的这张卡由天赋探针归因，状态法术记录在真实的自有状态条件里。
+    inspiring_strike = sid == 1250036 and row.get('source_type') == 'talent' and any(
+        state.get('spell_id') == sid and state.get('token') == 'buff.inspiring_strike' and state.get('scope') == 'self'
+        for state in row.get('runtime_conditions') or ())
+    if not direct and not inspiring_strike:
+        return
+    row['display_name'] = zh
+    if _key(row.get('talent_name')) == _key(original) and not tooltip_is_chinese(row.get('talent_name_zh') or ''):
+        row['talent_name_zh'] = zh
+    row['display_name_evidence'] = {'spell_id': sid, 'source': source, 'original': original,
+                                    'game_build': PTR_71269_SPELL_SOURCE['game_build']}
+
+
+class FrozenPtrTooltipProjection:
+    def __init__(self, reader, proof, class_name, spec_name):
+        self.reader = reader
+        self.reviewed_build = proof == PTR_71269_SPELL_SOURCE
+        self.feral = self.reviewed_build and (_key(class_name), _key(spec_name)) == ('druid', 'feral')
+
+    @staticmethod
+    def _put(row, field, candidates):
+        if any(tooltip_is_chinese(row.get(key) or '') for key in (field + '_zh', field)):
+            return
+        english = ''
+        for text in candidates:
+            if tooltip_is_chinese(text):
+                row[field + '_zh'] = text
+                break
+            english = english or text
+        if english and not row.get(field):
+            row[field] = english
+
+    def _spells(self, ids, *, aura=False):
+        for sid in ids:
+            if _positive_id(sid):
+                description, aura_text, status, aura_status = self.reader.spell(sid)
+                prefer_body = aura_status == 'partial' and (status == 'rendered' or (
+                    re.search(r'\d', description) and not re.search(r'\d', aura_text)))
+                if aura and not prefer_body:
+                    yield aura_text
+                yield description
+                if aura and prefer_body:
+                    yield aura_text
+
+    def _context(self, row, *, talent=True):
+        # talent_id 是站内标识，只有明确存为 TraitEntry 的编号才能关联 DB2。
+        entry = row.get('trait_entry_id')
+        if talent and _positive_id(entry) and not tooltip_is_chinese(row.get('talent_description_zh') or ''):
+            self._put(row, 'talent_description', (self.reader.trait(entry),))
+        for state in row.get('runtime_conditions') or ():
+            self._put(state, 'description', self._spells((state.get('spell_id'),), aura=True))
+
+    def action(self, row):
+        if self.feral:
+            _restore_feral_talent_name(row)
+        if self.reader is not None:
+            self._put(row, 'description', self._spells(_action_spells(row)))
+            if row.get('variant'):
+                self._context(row['variant'])
+
+    def cards(self, actor):
+        for row in actor.get('global_skill_effects') or ():
+            if self.reviewed_build:
+                _restore_reviewed_card_name(actor, row)
+            if self.reader is not None:
+                aura = _effect_uses_aura(row)
+                self._context(row, talent=not aura)
+                for detail in row.get('effect_details') or ():
+                    self._context(detail, talent=not aura)
+                if aura or not tooltip_is_chinese(row.get('talent_description_zh') or ''):
+                    self._put(row, 'description', self._spells(row.get('source_spell_ids') or (), aura=aura))
+
+
 def attach_skill_damage_descriptions(actor, *, game_build='', branch='retail', reader=None, version=None):
     """按单个专精批量补齐说明，兼容旧快照的流式读取。原地修改展示副本。"""
-    if reader is None and branch == 'ptr' and (actor.get('ptr_skill_localization') or {}).get('game_build') == game_build:
+    proof = actor.get('ptr_skill_localization') or {}
+    if reader is None and branch == 'ptr' and proof.get('game_build') == game_build:
+        with open_ptr_spell_tooltips(proof) as tip_reader:
+            projection = FrozenPtrTooltipProjection(tip_reader, proof, actor.get('class'),
+                                                    actor.get('specialization') or actor.get('spec'))
+            for action in actor.get('actions', []):
+                projection.action(action)
+            projection.cards(actor)
         return actor
     actions = [row for row in actor.get('actions', []) if isinstance(row, dict)]
     effects = [row for row in actor.get('global_skill_effects', []) if isinstance(row, dict)]
@@ -89,10 +211,7 @@ def attach_skill_damage_descriptions(actor, *, game_build='', branch='retail', r
             # 已冻结的说明保留；没有资料时不生成无意义的提示文字。
 
     for action in actions:
-        ids = [action.get('spell_id'), action.get('reporting_root_spell_id')]
-        if action.get('reporting_root_component') and action.get('reporting_root_token') != action.get('token'):
-            ids.reverse()
-        attach(action, ids)
+        attach(action, _action_spells(action))
         variant = action.get('variant') or {}
         if variant.get('talent_id') or variant.get('trait_entry_id'):
             attach(variant, prefix='talent_', talent=True)
@@ -111,7 +230,7 @@ def attach_skill_damage_descriptions(actor, *, game_build='', branch='retail', r
             condition['display_name'] = condition['name_zh']
         attach(condition, [condition.get('spell_id')], aura=True)
     for effect in effects:
-        aura = effect.get('source_kind') in {'buff', 'debuff'} or effect.get('source_type') == 'runtime_state'
+        aura = _effect_uses_aura(effect)
         attach(effect, effect.get('source_spell_ids', []), aura=aura, talent=not aura)
         if not effect.get('description_zh') and effect.get('talent_description_zh'):
             effect['description_zh'] = effect['talent_description_zh']

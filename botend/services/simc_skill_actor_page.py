@@ -19,7 +19,10 @@ from django.core import signing
 from botend.models import SimcSkillDamageSnapshotActor
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage as Store
 from botend.services.simc_skill_source_context import _fact, attach_skill_damage_source_context
-from botend.services.simc_skill_descriptions import attach_skill_damage_descriptions
+from botend.services.simc_skill_descriptions import (
+    FrozenPtrTooltipProjection, attach_skill_damage_descriptions,
+)
+from botend.services.simc_ptr_spell_tooltips import open_ptr_spell_tooltips
 
 PRESENTATION_VERSION = 'skill-page-1'
 PAGE_BYTES = 256 * 1024
@@ -573,6 +576,7 @@ class ActorPageService:
         for path in (root / 'static/dashboard/js/simc_skill_query.js',
                      root / 'scripts/simc_skill_page_query.cjs', Path(__file__),
                      Path(__file__).with_name('simc_skill_source_context.py'),
+                     Path(__file__).with_name('simc_ptr_spell_tooltips.py'),
                      Path(__file__).with_name('simc_skill_descriptions.py')):
             with path.open('rb') as stream:
                 digest.update(hashlib.file_digest(stream, 'sha256').digest())
@@ -611,19 +615,30 @@ class ActorPageService:
             parser = ActorDocumentParser(Store.iterate_json_document(self.row, 'actor_payload'))
             frozen = (self.snapshot.payload or {}).get('ptr_skill_localization')
             presentation = None if frozen else _QueryPresentation(self.row, self.snapshot)
+            proof = frozen if (self.snapshot.data_branch == 'ptr' and
+                               (frozen or {}).get('game_build') == self.snapshot.game_build) else None
             runner = self.runner_factory({**query, 'after': after})
-            def feed():
-                for ordinal, action in enumerate(parser.actions()):
-                    _check_cancel()
-                    if presentation:
-                        presentation.apply(action)
-                    runner.send({'type': 'action', 'ordinal': ordinal, 'action': action})
-                    yield action
-            if frozen:
-                for _ in feed():
-                    pass
-            else:
-                facts = compact_source_facts(feed())
+            with open_ptr_spell_tooltips(proof) as tip_reader:
+                projector = FrozenPtrTooltipProjection(tip_reader, proof, self.row.get('class_name'),
+                                                       self.row.get('specialization')) if proof else None
+
+                def feed():
+                    for ordinal, action in enumerate(parser.actions()):
+                        _check_cancel()
+                        if presentation:
+                            presentation.apply(action)
+                        if projector:
+                            projector.action(action)
+                        runner.send({'type': 'action', 'ordinal': ordinal, 'action': action})
+                        yield action
+
+                if frozen:
+                    for _ in feed():
+                        pass
+                else:
+                    facts = compact_source_facts(feed())
+                if projector:
+                    projector.cards(parser.header)
             result = runner.finish()
             if parser.document_sha256 != document_sha256:
                 raise ValueError('Actor digest changed')

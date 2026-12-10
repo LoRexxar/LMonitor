@@ -1,5 +1,6 @@
-import json
+import csv
 import hashlib
+import json
 import subprocess
 import tempfile
 from io import StringIO
@@ -26,6 +27,7 @@ from botend.services.simc_skill_damage import (
     _read_apl_guards,
     localize_skill_damage_payload,
 )
+from botend.services.simc_ptr_spell_tooltips import PTR_71269_SPELL_SOURCE, _SCALING
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage as Storage
 from botend.services.wow_spell_display import SpellDisplayReader, ptr_spell_name_source
 
@@ -34,6 +36,21 @@ REVISION = 'a' * 40
 LIVE_BUILD = '12.1.7.71263'
 PTR_BUILD = '12.2.0.71269'
 SKILL_SERVICE = 'botend.services.simc_skill_damage'
+
+
+def cache_wago_table(directory, table, locale, headers, rows):
+    suffix = '' if locale == 'zhCN' else f'.{locale}'
+    path = directory / f'{table}{suffix}.csv'
+    with path.open('w', encoding='utf-8', newline='') as handle:
+        writer = csv.writer(handle)
+        writer.writerow(headers)
+        writer.writerows(rows)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    manifest = {'identity': {'branch': 'ptr', 'build': PTR_BUILD, 'table': table, 'locale': locale},
+                'sha256': digest, 'url': f'https://wago.tools/db2/{table}/csv?build={PTR_BUILD}&locale={locale}',
+                'rows': len(rows), 'headers': headers}
+    path.with_suffix('.csv.manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    return digest
 
 
 def published_snapshot(branch, *, revision=REVISION, build=PTR_BUILD):
@@ -269,6 +286,204 @@ class PtrSkillSnapshotAPITests(TestCase):
         self.assertEqual([(tab['data-branch'], tab.get_text(strip=True), tab['aria-selected']) for tab in tabs],
                          [('retail', '正式服', 'true'), ('ptr', 'PTR', 'false')])
         self.assertEqual(self.url, '/api/simc-skill-damage/')
+
+    def test_frozen_ptr_tooltips_restore_only_verified_display_text(self):
+        from botend.services.wow_spell_display import _ptr_spell_name_index
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cached = root / PTR_BUILD / 'zhCN'
+            cached.mkdir(parents=True)
+            digest = cache_wago_table(cached, 'Spell', 'zhCN',
+                ('ID', 'Name_lang', 'Description_lang', 'AuraDescription_lang'), [
+                    (49998, '灵界打击', '$?s137006[两把武器造成$s1点物理伤害][武器造成$s1点物理伤害]，'
+                     '并为你恢复之前$s4秒内所受伤害的${$s2}.2%。', ''),
+                    (1268917, '邪恶光环', '$spelldesc377440', '急速提高${$W1}.1%。'),
+                    (377440, '亡者魔导师', '亡者魔导师使你获得${$s1}.1%急速，持续$1268917d。', ''),
+                    (912001, '英文技能', 'A real English tooltip.', ''),
+                    (912002, '缺资料技能', '$spelldesc912003', ''),
+                    (53600, '正义盾击', '盾击目标，造成$s1点神圣伤害。', ''),
+                    (386652, '正义之怒壁垒', '$@spelldesc386653', '你的下一个正义盾击的伤害提高$w1%，且范围扩大$s3~码。'),
+                    (386653, '正义之怒壁垒', '每击中一个目标，正义盾击的伤害就会提高$386652s1%，'
+                     '最多可叠加$386652u次，范围扩大$386652s3码。', ''),
+                ])
+            scale = (0,) * len(_SCALING) + (1,)
+            cache_wago_table(cached, 'SpellEffect', 'enUS',
+                ('ID', 'SpellID', 'DifficultyID', 'EffectIndex', 'EffectBasePointsF', 'EffectAuraPeriod',
+                 *_SCALING, 'GroupSizeBasePointsCoefficient'), [
+                    (1, 49998, 0, 0, 999, 0, 1.761, *scale[1:]), (2, 49998, 0, 1, 20, 0, *scale),
+                    (3, 49998, 0, 3, 5, 0, *scale), (4, 377440, 0, 0, 1, 0, *scale),
+                    (5, 49998, 16, 0, 5000, 0, *scale),
+                    (6, 386652, 0, 0, 10, 0, *scale), (7, 386652, 0, 2, 6, 0, *scale),
+                ])
+            cache_wago_table(cached, 'SpellDuration', 'enUS',
+                ('ID', 'Duration', 'DurationPerLevel', 'DurationPerResource'), [(8, 8000, 0, 0)])
+            cache_wago_table(cached, 'SpellMisc', 'enUS', ('ID', 'SpellID', 'DifficultyID', 'DurationIndex'),
+                             [(1, 1268917, 0, 8)])
+            cache_wago_table(cached, 'SpellAuraOptions', 'enUS', ('ID', 'SpellID', 'DifficultyID', 'CumulativeAura'),
+                             [(1, 386652, 0, 5)])
+            cache_wago_table(cached, 'TraitDefinition', 'zhCN', ('ID', 'SpellID'), [(1, 386653)])
+            cache_wago_table(cached, 'TraitNodeEntry', 'enUS', ('ID', 'TraitDefinitionID'), [(103164, 1)])
+            target = root / _ptr_spell_name_index(PTR_BUILD).name
+            options = {'branch': 'ptr', 'ptr_tooltip_build': PTR_BUILD, 'wago_cache_root': root, 'stdout': StringIO()}
+            with patch('botend.services.wow_spell_display._ptr_spell_name_index', return_value=target), \
+                    patch('botend.services.journal_source.http_session', side_effect=AssertionError('verified cache only')):
+                with self.assertNumQueries(0):
+                    call_command('sync_central_spell_display', **options)
+                    self.assertFalse(target.with_suffix('.tooltips.sqlite3').exists())
+                    call_command('sync_central_spell_display', apply=True, **options)
+
+                snapshot, _ = published_snapshot('ptr')
+
+                def create_actor(ordinal, spec, sha):
+                    return Storage.create_actor(snapshot=snapshot, ordinal=ordinal, class_name='death_knight',
+                        specialization=spec, raw_action_count=4, display_action_count=4,
+                        actor_payload={'class': 'death_knight', 'specialization': spec,
+                            'ptr_skill_localization': {'game_build': PTR_BUILD, 'source_sha256': sha},
+                            'actions': [
+                                {'token': token, 'spell_id': sid, 'player_skill': True, **fields,
+                                 'product': {'supported': True, 'final_normalized_damage': damage}}
+                                for token, sid, damage, fields in [
+                                    ('death_strike', 49998, 10, {}), ('english', 912001, 9, {}),
+                                    ('missing', 912002, 8, {}),
+                                    ('preserved', 49998, 7, {'description_zh': '已有同构建说明。'}),
+                                ]],
+                            'global_skill_effects': [{'source_spell_ids': [1268917], 'source_kind': 'talent',
+                                                     'description_zh': '2pelldesc377440'}]},
+                        unresolved_payload=[{'reason': '原始诊断'}])
+
+                actor = create_actor(1, 'blood', digest)
+                other_proof = create_actor(2, 'frost', 'b' * 64)
+                snapshot.payload['total_spec_count'] = snapshot.generated_spec_count = 3
+                snapshot.save(update_fields=['payload', 'generated_spec_count'])
+                frozen = Storage.read_document(actor, 'actor_payload')
+                args = {'branch': 'ptr', 'view': 'actor_page', 'snapshot_id': snapshot.pk, 'actor_id': actor.pk}
+
+                def get_page(**extra):
+                    response = self.client.get(self.url, {**args, **extra})
+                    self.assertEqual(response.status_code, 200, response.content)
+                    return response.json()['data']['snapshot']['actors'][0]
+
+                page = get_page()
+                action, english, missing, preserved = page['actions']
+                self.assertIn('武器造成物理伤害', action['description_zh'])
+                self.assertIn('5秒内所受伤害的20%', action['description_zh'])
+                for invalid in ('两把', '999', '5000', '1.761', '$'):
+                    self.assertNotIn(invalid, action['description_zh'])
+                self.assertEqual(action['product'], frozen['actions'][0]['product'])
+                self.assertEqual(english['description'], 'A real English tooltip.')
+                self.assertNotIn('description_zh', missing)
+                self.assertEqual(preserved['description_zh'], '已有同构建说明。')
+                self.assertIn('获得1%急速，持续8秒', page['global_skill_effects'][0]['description_zh'])
+                self.assertNotIn('description_zh', get_page(actor_id=other_proof.pk)['actions'][0])
+                self.assertEqual(Storage.read_document(actor, 'actor_payload'), frozen)
+
+                candidate, _ = published_snapshot('ptr', revision='b' * 40)
+                correct_proof = {'game_build': PTR_BUILD, 'source_sha256': digest}
+                candidate.schema_revision = Snapshots.PTR_DATASET_SCHEMA_REVISION
+                candidate.payload.update(ptr_skill_localization=correct_proof, total_spec_count=2)
+                candidate.generated_spec_count = 2
+                candidate.save(update_fields=['payload', 'schema_revision', 'generated_spec_count'])
+                state = {'spell_id': 386652, 'token': 'buff.bulwark_of_righteous_fury', 'name_zh': '正义之怒壁垒'}
+                variant = {'runtime_conditions': [state], 'talent_id': 27, 'trait_entry_id': 103164}
+                action = {'token': 'shield_of_the_righteous', 'spell_id': 53600, 'player_skill': True,
+                          'variant': variant, 'product': {'supported': True, 'final_normalized_damage': 50}}
+                size = 1491
+                paladin = Storage.create_actor(snapshot=candidate, ordinal=1, class_name='paladin',
+                    specialization='retribution', raw_action_count=size, display_action_count=size,
+                    actor_payload={'class': 'paladin', 'specialization': 'retribution',
+                        'ptr_skill_localization': correct_proof, 'actions': [action] * size,
+                        'global_skill_effects': [{'source_spell_ids': [386652], 'runtime_conditions': [state]}]},
+                    unresolved_payload=[])
+                params = {**args, 'snapshot_id': candidate.pk, 'actor_id': paladin.pk, 'limit': 100}
+                response = self.client.get(self.url, params)
+                self.assertEqual(response.status_code, 200, response.content)
+                result = response.json()['data']['snapshot']
+                self.assertEqual(result['actor_page']['counts']['matched'], size)
+                returned = result['actors'][0]
+                expected = '最多可叠加5次，范围扩大6码。'
+                self.assertIn(expected, returned['actions'][0]['variant']['runtime_conditions'][0]['description_zh'])
+                self.assertIn(expected, returned['global_skill_effects'][0]['runtime_conditions'][0]['description_zh'])
+                self.assertIn(expected, result['actor_page']['facets']['buffs'][0]['description'])
+                self.assertIn(expected, result['actor_page']['facets']['talents'][0]['description'])
+                self.assertEqual(Storage.read_document(paladin, 'actor_payload')['actions'][0], action)
+                follow = self.client.get(self.url, {**params, 'cursor': result['actor_page']['page']['next_cursor']})
+                self.assertEqual(follow.status_code, 200, follow.content)
+                self.assertLess(len(response.content), 512 * 1024)
+
+    def test_reviewed_ptr_titles_match_card_and_trait_identities(self):
+        snapshot, _ = published_snapshot('ptr')
+        snapshot.schema_revision = Snapshots.PTR_DATASET_SCHEMA_REVISION
+        snapshot.payload['ptr_skill_localization'] = PTR_71269_SPELL_SOURCE
+        cases = [
+            ('shaman', 'enhancement', 114051, 'Ascendance', '升腾', 'wago_zhCN'),
+            ('rogue', 'assassination', 1250036, 'Inspiring Strike', '鼓舞打击', 'wago_zhCN'),
+            ('monk', 'brewmaster', 346104, 'Windwalker Monk Two-Hand Adjustment', '踏风武僧双手武器调整', 'project_translation'),
+            ('monk', 'windwalker', 346104, 'Windwalker Monk Two-Hand Adjustment', '踏风武僧双手武器调整', 'project_translation'),
+        ]
+        snapshot.payload['total_spec_count'] = snapshot.generated_spec_count = len(cases) + 2
+        snapshot.save(update_fields=['payload', 'generated_spec_count', 'schema_revision'])
+
+        def create_actor(ordinal, klass, spec, actions, effects):
+            return Storage.create_actor(snapshot=snapshot, ordinal=ordinal, class_name=klass, specialization=spec,
+                raw_action_count=len(actions), display_action_count=len(actions), actor_payload={
+                    'class': klass, 'specialization': spec, 'actions': actions, 'global_skill_effects': effects,
+                    'ptr_skill_localization': PTR_71269_SPELL_SOURCE,
+                }, unresolved_payload=[])
+
+        def page(actor, **extra):
+            response = self.client.get(self.url, {'branch': 'ptr', 'view': 'actor_page', 'snapshot_id': snapshot.pk,
+                                                'actor_id': actor.pk, **extra})
+            self.assertEqual(response.status_code, 200, response.content)
+            return response.json()['data']['snapshot']
+
+        # 标题本身的核证无需重生成。此处不读取开发工作树外部的真实缓存。
+        from botend.services.wow_spell_display import _ptr_spell_name_index
+
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                'botend.services.wow_spell_display._ptr_spell_name_index',
+                return_value=Path(tmp) / _ptr_spell_name_index(PTR_BUILD).name):
+            action = {'token': 'rake', 'spell_id': 1822, 'player_skill': True,
+                      'product': {'supported': True, 'final_normalized_damage': 12},
+                      'variant': {'talent_name': 'Infected Wound', 'trait_entry_id': 103164, 'talent_id': 901,
+                                  'runtime_condition': '点出Infected Wound天赋',
+                                  'runtime_conditions': [{'spell_id': 103164, 'name_zh': '醉鬼'}]}}
+            periodic = {**action, 'token': 'rake_bleed', 'spell_id': 155722}
+            actor = create_actor(5, 'druid', 'feral', [action, periodic], [])
+            cards = []
+            for ordinal, (klass, spec, sid, original, title, source) in enumerate(cases, start=1):
+                effects = [{'display_name': original, 'source_spell_ids': [sid], 'source_name': original,
+                            'effect_details': [{'base_value': 2.5}]},
+                           {'display_name': original, 'source_spell_ids': [92131]}]
+                if sid == 1250036:
+                    del effects[0]['source_spell_ids']
+                    state = {'spell_id': sid, 'token': 'buff.inspiring_strike', 'scope': 'self'}
+                    effects[0].update(source_type='talent', talent_id=92131, talent_name=original,
+                                      runtime_conditions=[state])
+                    effects[1].update(source_type='talent', talent_id=92131, talent_name=original,
+                                      runtime_conditions=[{**state, 'scope': 'target'}])
+                cards.append((create_actor(ordinal, klass, spec, [], effects), effects, original, title, source))
+            for card_actor, effects, original, title, source in cards:
+                with self.subTest(specialization=card_actor.specialization):
+                    card, unrelated = page(card_actor)['actors'][0]['global_skill_effects']
+                    self.assertEqual(card['display_name'], title)
+                    self.assertEqual(card['display_name_evidence']['source'], source)
+                    self.assertEqual(card['source_name'], original)
+                    self.assertEqual(card['effect_details'], effects[0]['effect_details'])
+                    self.assertEqual(unrelated['display_name'], original)
+                    if card_actor.specialization == 'assassination':
+                        self.assertEqual(card['talent_name_zh'], '鼓舞打击')
+            result = page(actor, q='感染伤口')
+            matched = result['actors'][0]['actions']
+            self.assertEqual({row['spell_id'] for row in matched}, {1822, 155722})
+            facet, = result['actor_page']['facets']['talents']
+            self.assertEqual(facet['label'], '感染伤口')
+            for row in matched:
+                self.assertEqual(row['variant']['runtime_condition_display'], '点出感染伤口天赋')
+                self.assertEqual(row['variant']['runtime_conditions'][0]['name_zh'], '醉鬼')
+                self.assertEqual(row['product']['final_normalized_damage'], 12)
+            self.assertEqual(page(actor, q='感染伤口', exclude=json.dumps([facet['key']]))['actors'][0]['actions'], [])
+            self.assertEqual(Storage.read_document(actor, 'actor_payload')['actions'][0], action)
 
     def test_blood_reference_build_names_are_frozen_through_generation_and_paging(self):
         previous, _ = published_snapshot('ptr')

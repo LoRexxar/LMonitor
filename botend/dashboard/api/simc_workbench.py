@@ -2463,8 +2463,9 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
             actor, metadata = service.page(normalize_query(request.GET), request.GET.get('cursor', ''))
             if isinstance(actor.get('reviewed_global_effects'), list):
                 actor['global_skill_effects'] = reviewed_global_display_effects(actor)
-            attach_skill_damage_descriptions(actor, game_build=snapshot.game_build,
-                branch=snapshot.data_branch)
+            if snapshot.data_branch != 'ptr' or not (snapshot.payload or {}).get('ptr_skill_localization'):
+                attach_skill_damage_descriptions(actor, game_build=snapshot.game_build,
+                    branch=snapshot.data_branch)
             payload = dict(snapshot.payload or {})
             payload.pop('storage_format', None)
             payload.pop('wire_schema_revision', None)
