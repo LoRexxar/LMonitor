@@ -1,0 +1,579 @@
+diff --git a/engine/class_modules/priest/sc_priest_pets.cpp b/engine/class_modules/priest/sc_priest_pets.cpp
+index 39943f6d0084b880972b7289d5019011894f84b6..ebba55ee05fc2c982e0efebec219d980f9675b54 100644
+--- a/engine/class_modules/priest/sc_priest_pets.cpp
++++ b/engine/class_modules/priest/sc_priest_pets.cpp
+@@ -107,15 +107,16 @@ struct priest_pet_t : public pet_t
+     return m;
+   }
+ 
+-  double composite_player_target_multiplier( player_t* target, school_e school ) const override
++  damage_multiplier_t composite_player_target_multiplier( player_t* target, school_e school ) const override
+   {
+-    double multiplier = pet_t::composite_player_target_multiplier( target, school );
++    auto multiplier = pet_t::composite_player_target_multiplier( target, school );
+     // Void Tear currently does not affect pet damage in game.
+     if ( !o().bugs && o().dot_spells.void_tear->ok() )
+     {
+       const auto* td = o().find_target_data( target );
+       if ( td && td->dots.void_tear->is_ticking() )
+-        multiplier *= 1.0 + o().dot_spells.void_tear->effectN( 2 ).percent();
++        multiplier *= damage_effect_factor( 1.0 + o().dot_spells.void_tear->effectN( 2 ).percent(),
++                                            o().dot_spells.void_tear->effectN( 2 ) );
+     }
+     return multiplier;
+   }
+diff --git a/engine/class_modules/sc_death_knight.cpp b/engine/class_modules/sc_death_knight.cpp
+index 0583a0a32429cefb5be4e2af0b174637079f6a9f..33598d484612ebddd6a8a8656b5d251a38f89829 100644
+--- a/engine/class_modules/sc_death_knight.cpp
++++ b/engine/class_modules/sc_death_knight.cpp
+@@ -12822,20 +12822,20 @@ struct soul_reaper_pulse_t final : public death_knight_spell_t
+     background = true;
+   }
+ 
+-  double composite_da_multiplier( const action_state_t* state ) const override
++  damage_multiplier_t composite_da_multiplier( const action_state_t* state ) const override
+   {
+-    double m = death_knight_spell_t::composite_da_multiplier( state );
++    auto m = death_knight_spell_t::composite_da_multiplier( state );
+ 
+     if ( state->chain_target != 0 )
+-      m *= data().effectN( 2 ).percent();
++      m *= damage_effect_factor( data().effectN( 2 ).percent(), data().effectN( 2 ) );
+ 
+     auto td = get_td( state->action->target );
+     if ( td )
+     {
+       buffs::death_knight_buff_t* sr_buff = debug_cast<buffs::death_knight_buff_t*>( td->debuff.soul_reaper );
+ 
+-      m *= 1.0 + ( sr_buff->time_since_application().total_seconds() *
+-                   p()->sets->set( DEATH_KNIGHT_UNHOLY, MID3, B4 )->effectN( 1 ).percent() );
++      const auto& effect = p()->sets->set( DEATH_KNIGHT_UNHOLY, MID3, B4 )->effectN( 1 );
++      m *= damage_effect_factor( 1.0 + sr_buff->time_since_application().total_seconds() * effect.percent(), effect );
+     }
+ 
+     return m;
+diff --git a/engine/class_modules/sc_hunter.cpp b/engine/class_modules/sc_hunter.cpp
+index 05ab1e0fea93fea916d0c8c8fccd31d0cc6432d3..775538f19ba7e54be2cee035e10c735d59ac21a2 100644
+--- a/engine/class_modules/sc_hunter.cpp
++++ b/engine/class_modules/sc_hunter.cpp
+@@ -5644,10 +5644,10 @@ struct aimed_shot_t : public aimed_shot_base_t
+     return aimed_shot_base_t::cost();
+   }
+ 
+-  double composite_da_multiplier( const action_state_t* s ) const override
++  damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
+   {
+     if ( lock_and_loaded && p()->tier_set.mid_s3_mm_2pc.ok() )
+-      return 0;
++      return native_damage_factor( 0.0 );
+ 
+     return aimed_shot_base_t::composite_da_multiplier( s );
+   }
+diff --git a/engine/class_modules/sc_mage_live.inc b/engine/class_modules/sc_mage_live.inc
+index 8fc29b95411b60b9c537624a6d5c7e050f426651..8675067e29c3b7f8b78d398687b7edd44396d5fc 100644
+--- a/engine/class_modules/sc_mage_live.inc
++++ b/engine/class_modules/sc_mage_live.inc
+@@ -846,11 +846,11 @@ public:
+   stat_e convert_hybrid_stat( stat_e ) const override;
+   double resource_regen_per_second( resource_e ) const override;
+   double composite_player_critical_damage_multiplier( const action_state_t*, school_e school ) const override;
+-  double composite_player_multiplier( school_e ) const override;
+-  double composite_player_target_multiplier( player_t*, school_e ) const override;
+-  double composite_versus_multiplier( player_t* ) const override;
++  damage_multiplier_t composite_player_multiplier( school_e ) const override;
++  damage_multiplier_t composite_player_target_multiplier( player_t*, school_e ) const override;
++  damage_multiplier_t composite_versus_multiplier( player_t* ) const override;
+   double composite_spell_crit_chance() const override;
+-  double composite_player_pet_damage_multiplier( const action_state_t*, bool ) const override;
++  damage_multiplier_t composite_player_pet_damage_multiplier( const action_state_t*, bool ) const override;
+   double composite_attribute_multiplier( attribute_e ) const override;
+   void arise() override;
+   void combat_begin() override;
+@@ -1110,14 +1110,14 @@ struct arcane_phoenix_spell_t : public mage_pet_spell_t
+     }
+   }
+ 
+-  double action_multiplier() const override
++  damage_multiplier_t action_multiplier() const override
+   {
+-    double m = mage_pet_spell_t::action_multiplier();
++    damage_multiplier_t m = mage_pet_spell_t::action_multiplier();
+ 
+     if ( is_mage_spell )
+     {
+-      m *= 1.0 + o()->buffs.arcane_surge->check_value();
+-      m *= 1.0 + o()->buffs.spellfire_sphere->check_stack_value();
++      m *= native_damage_factor( 1.0 + o()->buffs.arcane_surge->check_value() );
++      m *= native_damage_factor( 1.0 + o()->buffs.spellfire_sphere->check_stack_value() );
+     }
+ 
+     return m;
+@@ -1671,37 +1671,37 @@ public:
+       clearcasting_source = p()->get_proc( fmt::format( "Clearcasting applied ({})", data().name_cstr() ) );
+   }
+ 
+-  double action_multiplier() const override
++  damage_multiplier_t action_multiplier() const override
+   {
+-    double m = spell_t::action_multiplier();
++    damage_multiplier_t m = spell_t::action_multiplier();
+ 
+     if ( affected_by.arcane_surge )
+-      m *= 1.0 + p()->buffs.arcane_surge->check_value();
++      m *= native_damage_factor( 1.0 + p()->buffs.arcane_surge->check_value() );
+ 
+     if ( affected_by.combustion )
+-      m *= 1.0 + p()->buffs.combustion->check_value();
++      m *= native_damage_factor( 1.0 + p()->buffs.combustion->check_value() );
+ 
+     if ( affected_by.hand_of_frost )
+-      m *= 1.0 + p()->buffs.hand_of_frost->check_stack_value();
++      m *= native_damage_factor( 1.0 + p()->buffs.hand_of_frost->check_stack_value() );
+ 
+     if ( affected_by.spellfire_sphere )
+-      m *= 1.0 + p()->buffs.spellfire_sphere->check_stack_value();
++      m *= native_damage_factor( 1.0 + p()->buffs.spellfire_sphere->check_stack_value() );
+ 
+     if ( affected_by.freeze_and_shatter_1 )
+-      m *= 1.0 + p()->cache.mastery() * p()->spec.freeze_and_shatter->effectN( 1 ).mastery_value();
++      m *= damage_effect_factor( 1.0 + p()->cache.mastery() * p()->spec.freeze_and_shatter->effectN( 1 ).mastery_value(), p()->spec.freeze_and_shatter->effectN( 1 ) );
+ 
+     if ( affected_by.freeze_and_shatter_2 )
+-      m *= 1.0 + p()->cache.mastery() * p()->spec.freeze_and_shatter->effectN( 2 ).mastery_value();
++      m *= damage_effect_factor( 1.0 + p()->cache.mastery() * p()->spec.freeze_and_shatter->effectN( 2 ).mastery_value(), p()->spec.freeze_and_shatter->effectN( 2 ) );
+ 
+     return m;
+   }
+ 
+-  double composite_da_multiplier( const action_state_t* s ) const override
++  damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
+   {
+-    double m = spell_t::composite_da_multiplier( s );
++    damage_multiplier_t m = spell_t::composite_da_multiplier( s );
+ 
+     if ( affected_by.savant )
+-      m *= 1.0 + p()->cache.mastery() * p()->spec.savant->effectN( 5 ).mastery_value();
++      m *= damage_effect_factor( 1.0 + p()->cache.mastery() * p()->spec.savant->effectN( 5 ).mastery_value(), p()->spec.savant->effectN( 5 ) );
+ 
+     return m;
+   }
+@@ -2359,14 +2359,14 @@ struct hot_streak_spell_t : public custom_state_spell_t<fire_mage_spell_t, hot_s
+     return c;
+   }
+ 
+-  double composite_da_multiplier( const action_state_t* s ) const override
++  damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
+   {
+-    double m = custom_state_spell_t::composite_da_multiplier( s );
++    damage_multiplier_t m = custom_state_spell_t::composite_da_multiplier( s );
+ 
+-    m *= 1.0 + p()->buffs.hyperthermia_damage->check_stack_value();
++    m *= native_damage_factor( 1.0 + p()->buffs.hyperthermia_damage->check_stack_value() );
+ 
+     if ( pyroclasm_active() )
+-      m *= 1.0 + p()->buffs.pyroclasm->check_value();
++      m *= native_damage_factor( 1.0 + p()->buffs.pyroclasm->check_value() );
+ 
+     return m;
+   }
+@@ -2773,23 +2773,23 @@ struct arcane_barrage_t final : public arcane_mage_spell_t
+     snapshot_charges = -1;
+   }
+ 
+-  double composite_da_multiplier( const action_state_t* s ) const override
++  damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
+   {
+-    double m = arcane_mage_spell_t::composite_da_multiplier( s );
++    damage_multiplier_t m = arcane_mage_spell_t::composite_da_multiplier( s );
+ 
+     if ( s->n_targets > 1 )
+-      m *= 1.0 + ( s->n_targets - 1 ) * p()->talents.resonance->effectN( 1 ).percent();
++      m *= damage_effect_factor( 1.0 + ( s->n_targets - 1 ) * p()->talents.resonance->effectN( 1 ).percent(), p()->talents.resonance->effectN( 1 ) );
+ 
+     return m;
+   }
+ 
+-  double action_multiplier() const override
++  damage_multiplier_t action_multiplier() const override
+   {
+-    double am = arcane_mage_spell_t::action_multiplier();
++    auto am = arcane_mage_spell_t::action_multiplier();
+ 
+-    am *= arcane_charge_multiplier( true );
+-    am *= 1.0 + p()->buffs.arcane_salvo->check_stack_value();
+-    am *= 1.0 + p()->buffs.intuition->check_value();
++    am *= native_damage_factor( arcane_charge_multiplier( true ) );
++    am *= native_damage_factor( 1.0 + p()->buffs.arcane_salvo->check_stack_value() );
++    am *= native_damage_factor( 1.0 + p()->buffs.intuition->check_value() );
+ 
+     return am;
+   }
+@@ -2805,14 +2805,14 @@ struct arcane_barrage_t final : public arcane_mage_spell_t
+     }
+   }
+ 
+-  double composite_target_multiplier( player_t* target ) const override
++  damage_multiplier_t composite_target_multiplier( player_t* target ) const override
+   {
+-    double m = arcane_mage_spell_t::composite_target_multiplier( target );
++    damage_multiplier_t m = arcane_mage_spell_t::composite_target_multiplier( target );
+ 
+     if ( auto td = find_td( target ) )
+     {
+       if ( td->debuffs.touch_of_the_magi->check() )
+-        m *= 1.0 + p()->talents.sunfury_execution->effectN( 2 ).percent();
++        m *= damage_effect_factor( 1.0 + p()->talents.sunfury_execution->effectN( 2 ).percent(), p()->talents.sunfury_execution->effectN( 2 ) );
+     }
+ 
+     return m;
+@@ -2853,12 +2853,12 @@ struct arcane_blast_t final : public arcane_mage_spell_t
+     p()->buffs.cumulative_power->expire();
+   }
+ 
+-  double action_multiplier() const override
++  damage_multiplier_t action_multiplier() const override
+   {
+-    double am = arcane_mage_spell_t::action_multiplier();
++    damage_multiplier_t am = arcane_mage_spell_t::action_multiplier();
+ 
+-    am *= arcane_charge_multiplier();
+-    am *= 1.0 + p()->buffs.cumulative_power->check_stack_value();
++    am *= native_damage_factor( arcane_charge_multiplier() );
++    am *= native_damage_factor( 1.0 + p()->buffs.cumulative_power->check_stack_value() );
+ 
+     return am;
+   }
+@@ -2937,11 +2937,11 @@ struct prismatic_bolt_t final : public arcane_mage_spell_t
+       p()->trigger_clearcasting( clearcasting_source, p()->talents.prismatic_bolt_2->effectN( 1 ).percent() );
+   }
+ 
+-  double action_multiplier() const override
++  damage_multiplier_t action_multiplier() const override
+   {
+-    double am = arcane_mage_spell_t::action_multiplier();
++    damage_multiplier_t am = arcane_mage_spell_t::action_multiplier();
+ 
+-    am *= 1.0 + p()->buffs.cumulative_power->check_stack_value();
++    am *= native_damage_factor( 1.0 + p()->buffs.cumulative_power->check_stack_value() );
+ 
+     return am;
+   }
+@@ -3022,11 +3022,11 @@ struct arcane_pulse_t final : public arcane_mage_spell_t
+       make_event( *sim, 500_ms, [ this, t = effect_target ] { arcane_pulse_echo->execute_on_target( t ); } );
+   }
+ 
+-  double action_multiplier() const override
++  damage_multiplier_t action_multiplier() const override
+   {
+-    double am = arcane_mage_spell_t::action_multiplier();
++    damage_multiplier_t am = arcane_mage_spell_t::action_multiplier();
+ 
+-    am *= 1.0 + p()->buffs.cumulative_power->check_stack_value();
++    am *= native_damage_factor( 1.0 + p()->buffs.cumulative_power->check_stack_value() );
+ 
+     return am;
+   }
+@@ -3165,13 +3165,13 @@ struct arcane_missiles_tick_t final : public custom_state_spell_t<arcane_mage_sp
+       trigger_meteorite( target );
+   }
+ 
+-  double action_multiplier() const override
++  damage_multiplier_t action_multiplier() const override
+   {
+-    double am = custom_state_spell_t::action_multiplier();
++    damage_multiplier_t am = custom_state_spell_t::action_multiplier();
+ 
+-    am *= 1.0 + p()->buffs.overpowered_missiles->check_value();
++    am *= native_damage_factor( 1.0 + p()->buffs.overpowered_missiles->check_value() );
+     if ( p()->buffs.arcane_charge->check() )
+-      am *= 1.0 + p()->talents.charged_missiles->effectN( 1 ).percent();
++      am *= damage_effect_factor( 1.0 + p()->talents.charged_missiles->effectN( 1 ).percent(), p()->talents.charged_missiles->effectN( 1 ) );
+ 
+     return am;
+   }
+@@ -3319,13 +3319,13 @@ struct arcane_surge_t final : public arcane_mage_spell_t
+     clearcasting_source = p()->get_proc( "Clearcasting applied (Arcane Surge)" );
+   }
+ 
+-  double action_multiplier() const override
++  damage_multiplier_t action_multiplier() const override
+   {
+-    double am = arcane_mage_spell_t::action_multiplier();
++    damage_multiplier_t am = arcane_mage_spell_t::action_multiplier();
+ 
+     double max_mana_mult = data().effectN( 2 ).base_value();
+     max_mana_mult *= 1.0 + p()->talents.mana_bomb->effectN( 1 ).percent();
+-    am *= 1.0 + p()->resources.pct( RESOURCE_MANA ) * ( max_mana_mult - 1.0 );
++    am *= native_damage_factor( 1.0 + p()->resources.pct( RESOURCE_MANA ) * ( max_mana_mult - 1.0 ) );
+ 
+     return am;
+   }
+@@ -3778,12 +3778,12 @@ struct filler_spell_t : custom_state_spell_t<Base, frostfire_data_t>
+     }
+   }
+ 
+-  double composite_da_multiplier( const action_state_t* s ) const override
++  damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
+   {
+-    double m = super_t::composite_da_multiplier( s );
++    damage_multiplier_t m = super_t::composite_da_multiplier( s );
+ 
+     if ( apply_frostfire_empowerment( s ) )
+-      m *= 1.0 + this->p()->buffs.frostfire_empowerment->data().effectN( 3 ).percent();
++      m *= damage_effect_factor( 1.0 + this->p()->buffs.frostfire_empowerment->data().effectN( 3 ).percent(), this->p()->buffs.frostfire_empowerment->data().effectN( 3 ) );
+ 
+     return m;
+   }
+@@ -3844,15 +3844,15 @@ struct fireball_t final : public filler_spell_t<fire_mage_spell_t>
+     return c;
+   }
+ 
+-  double composite_da_multiplier( const action_state_t* s ) const override
++  damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
+   {
+-    double m = filler_spell_t::composite_da_multiplier( s );
++    damage_multiplier_t m = filler_spell_t::composite_da_multiplier( s );
+ 
+     if ( !p()->buffs.combustion->check() )
+-      m *= master_of_flame_mult;
++      m *= native_damage_factor( master_of_flame_mult );
+ 
+     if ( fireball_execute_active( s->target ) )
+-      m *= 1.0 + p()->talents.scald->effectN( 1 ).percent();
++      m *= damage_effect_factor( 1.0 + p()->talents.scald->effectN( 1 ).percent(), p()->talents.scald->effectN( 1 ) );
+ 
+     return m;
+   }
+@@ -3888,12 +3888,12 @@ struct flamestrike_t final : public hot_streak_spell_t
+       pyromaniac_action = get_action<flamestrike_pyromaniac_t>( "flamestrike_pyromaniac", p );
+   }
+ 
+-  double composite_da_multiplier( const action_state_t* s ) const override
++  damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
+   {
+-    double m = hot_streak_spell_t::composite_da_multiplier( s );
++    damage_multiplier_t m = hot_streak_spell_t::composite_da_multiplier( s );
+ 
+     unsigned scaling_targets = std::min( s->n_targets, as<unsigned>( p()->talents.fuel_the_fire->effectN( 3 ).base_value() ) );
+-    m *= 1.0 + p()->talents.fuel_the_fire->effectN( 2 ).percent() * scaling_targets;
++    m *= damage_effect_factor( 1.0 + p()->talents.fuel_the_fire->effectN( 2 ).percent() * scaling_targets, p()->talents.fuel_the_fire->effectN( 2 ) );
+ 
+     return m;
+   }
+@@ -3945,12 +3945,12 @@ struct flurry_bolt_t final : public custom_state_spell_t<frost_mage_spell_t, flu
+       make_event( *sim, 1.0_s, [ this, t = s->target ] { p()->action.glacial_assault->execute_on_target( t ); } );
+   }
+ 
+-  double composite_da_multiplier( const action_state_t* s ) const override
++  damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
+   {
+-    double m = custom_state_spell_t::composite_da_multiplier( s );
++    damage_multiplier_t m = custom_state_spell_t::composite_da_multiplier( s );
+ 
+     if ( cast_state( s )->data.brain_freeze )
+-      m *= 1.0 + p()->buffs.brain_freeze->data().effectN( 2 ).percent();
++      m *= damage_effect_factor( 1.0 + p()->buffs.brain_freeze->data().effectN( 2 ).percent(), p()->buffs.brain_freeze->data().effectN( 2 ) );
+ 
+     return m;
+   }
+@@ -4339,13 +4339,13 @@ struct shatter_t final : public mage_spell_t
+     base_aoe_multiplier = old_mult;
+   }
+ 
+-  double action_multiplier() const override
++  damage_multiplier_t action_multiplier() const override
+   {
+-    double am = mage_spell_t::action_multiplier();
++    damage_multiplier_t am = mage_spell_t::action_multiplier();
+ 
+-    am *= 1.0 + p()->buffs.permafrost_lances->check_value();
++    am *= native_damage_factor( 1.0 + p()->buffs.permafrost_lances->check_value() );
+     if ( this == p()->action.shatter.ice_lance && p()->state.fingers_of_frost_active )
+-      am *= 1.0 + p()->sets->set( MAGE_FROST, MID1, B4 )->effectN( 1 ).percent();
++      am *= damage_effect_factor( 1.0 + p()->sets->set( MAGE_FROST, MID1, B4 )->effectN( 1 ).percent(), p()->sets->set( MAGE_FROST, MID1, B4 )->effectN( 1 ) );
+ 
+     return am;
+   }
+@@ -4374,11 +4374,11 @@ struct winters_end_t final : public mage_spell_t
+       reduced_aoe_targets = p->spec.winters_end->effectN( 1 ).base_value();
+   }
+ 
+-  double action_multiplier() const override
++  damage_multiplier_t action_multiplier() const override
+   {
+-    double am = mage_spell_t::action_multiplier();
++    damage_multiplier_t am = mage_spell_t::action_multiplier();
+ 
+-    am *= 1.0 + p()->buffs.permafrost_lances->check_value();
++    am *= native_damage_factor( 1.0 + p()->buffs.permafrost_lances->check_value() );
+ 
+     return am;
+   }
+@@ -4851,11 +4851,11 @@ struct pyroblast_pyromaniac_t final : public fire_mage_spell_t
+       duality_gs = get_action<duality_glacial_spike_t>( "duality_glacial_spike", p );
+   }
+ 
+-  double composite_da_multiplier( const action_state_t* s ) const override
++  damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
+   {
+-    double m = fire_mage_spell_t::composite_da_multiplier( s );
++    damage_multiplier_t m = fire_mage_spell_t::composite_da_multiplier( s );
+ 
+-    m *= 1.0 + p()->buffs.hyperthermia_damage->check_stack_value();
++    m *= native_damage_factor( 1.0 + p()->buffs.hyperthermia_damage->check_stack_value() );
+ 
+     return m;
+   }
+@@ -4945,10 +4945,10 @@ struct splintering_ray_t final : public spell_t
+     snapshot_flags |= STATE_TGT_MUL_DA;
+   }
+ 
+-  double composite_target_multiplier( player_t* target ) const override
++  damage_multiplier_t composite_target_multiplier( player_t* target ) const override
+   {
+     // Ignore Positive Damage Taken Modifiers (321)
+-    return std::min( spell_t::composite_target_multiplier( target ), 1.0 );
++    return std::min<damage_multiplier_t>( spell_t::composite_target_multiplier( target ), 1.0 );
+   }
+ };
+ 
+@@ -5046,14 +5046,14 @@ struct scorch_t final : public fire_mage_spell_t
+     return fire_mage_spell_t::execute_time();
+   }
+ 
+-  double composite_da_multiplier( const action_state_t* s ) const override
++  damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
+   {
+-    double m = fire_mage_spell_t::composite_da_multiplier( s );
++    damage_multiplier_t m = fire_mage_spell_t::composite_da_multiplier( s );
+ 
+     if ( scorch_execute_active( s->target ) )
+-      m *= 1.0 + p()->talents.scald->effectN( 2 ).percent();
++      m *= damage_effect_factor( 1.0 + p()->talents.scald->effectN( 2 ).percent(), p()->talents.scald->effectN( 2 ) );
+ 
+-    m *= 1.0 + p()->buffs.heat_shimmer->check_value();
++    m *= native_damage_factor( 1.0 + p()->buffs.heat_shimmer->check_value() );
+ 
+     return m;
+   }
+@@ -5211,14 +5211,14 @@ struct touch_of_the_magi_explosion_t final : public spell_t
+     snapshot_flags |= STATE_TGT_MUL_DA;
+   }
+ 
+-  double composite_target_da_multiplier( player_t* target ) const override
++  damage_multiplier_t composite_target_da_multiplier( player_t* target ) const override
+   {
+     // Touch of the Magi explosion ignores debuffs with effect subtype 270 (Modify
+     // Damage Taken% from Caster) or 271 (Modify Damage Taken% from Caster's Spells).
+-    double m = composite_target_damage_vulnerability( target );
++    damage_multiplier_t m = composite_target_damage_vulnerability( target );
+ 
+     // For some reason, Touch of the Magi triple dips damage reductions.
+-    return m * std::min( m, 1.0 );
++    return m * std::min<damage_multiplier_t>( m, 1.0 );
+   }
+ };
+ 
+@@ -5287,9 +5287,9 @@ struct frostfire_empowerment_t final : public spell_t
+       p->trigger_freezing( s->target, as<int>( p->talents.frostfire_empowerment->effectN( 4 ).base_value() ), freezing_source );
+   }
+ 
+-  double composite_aoe_multiplier( const action_state_t* s ) const override
++  damage_multiplier_t composite_aoe_multiplier( const action_state_t* s ) const override
+   {
+-    double m = spell_t::composite_aoe_multiplier( s );
++    damage_multiplier_t m = spell_t::composite_aoe_multiplier( s );
+     if ( !player->bugs )
+       return m;
+ 
+@@ -5303,7 +5303,7 @@ struct frostfire_empowerment_t final : public spell_t
+ 
+     int targets = s->n_targets + 1;
+     if ( as<double>( targets ) > reduced_aoe_targets_2 )
+-      m *= std::sqrt( reduced_aoe_targets_2 / std::min( sim->max_aoe_enemies, targets ) );
++      m *= native_damage_factor( std::sqrt( reduced_aoe_targets_2 / std::min( sim->max_aoe_enemies, targets ) ) );
+ 
+     if ( s->n_targets > static_cast<size_t>( sim->max_aoe_enemies ) )
+       m /= sim->max_aoe_enemies / static_cast<double>( s->n_targets );
+@@ -5368,11 +5368,11 @@ struct splinter_t final : public mage_spell_t
+     freezing_stacks = as<int>( p->talents.infused_splinters->effectN( 4 ).base_value() );
+   }
+ 
+-  double action_multiplier() const override
++  damage_multiplier_t action_multiplier() const override
+   {
+-    double am = mage_spell_t::action_multiplier();
++    damage_multiplier_t am = mage_spell_t::action_multiplier();
+ 
+-    am *= 1.0 + p()->cache.mastery() * p()->spec.savant->effectN( 6 ).mastery_value();
++    am *= damage_effect_factor( 1.0 + p()->cache.mastery() * p()->spec.savant->effectN( 6 ).mastery_value(), p()->spec.savant->effectN( 6 ) );
+ 
+     return am;
+   }
+@@ -6777,41 +6777,41 @@ double mage_t::composite_player_critical_damage_multiplier( const action_state_t
+   return m;
+ }
+ 
+-double mage_t::composite_player_multiplier( school_e school ) const
++damage_multiplier_t mage_t::composite_player_multiplier( school_e school ) const
+ {
+-  double m = player_t::composite_player_multiplier( school );
++  damage_multiplier_t m = player_t::composite_player_multiplier( school );
+ 
+   if ( buffs.enlightened->check() && buffs.enlightened->has_common_school( school ) )
+-    m *= 1.0 + buffs.enlightened->check_value() * buffs.enlightened->data().effectN( 2 ).percent();
++    m *= damage_effect_factor( 1.0 + buffs.enlightened->check_value() * buffs.enlightened->data().effectN( 2 ).percent(), buffs.enlightened->data().effectN( 2 ) );
+ 
+   if ( buffs.fired_up->has_common_school( school ) )
+-    m *= 1.0 + buffs.fired_up->check_stack_value();
++    m *= native_damage_factor( 1.0 + buffs.fired_up->check_stack_value() );
+ 
+   return m;
+ }
+ 
+-double mage_t::composite_player_target_multiplier( player_t* target, school_e school ) const
++damage_multiplier_t mage_t::composite_player_target_multiplier( player_t* target, school_e school ) const
+ {
+-  double m = player_t::composite_player_target_multiplier( target, school );
++  damage_multiplier_t m = player_t::composite_player_target_multiplier( target, school );
+ 
+   // TODO: Remove this? With old apex gone, this is always 0%
+   if ( auto td = find_target_data( target ) )
+   {
+     auto totm = td->debuffs.touch_of_the_magi;
+     if ( totm->check() && totm->has_common_school( school ) )
+-      m *= 1.0 + totm->data().effectN( 2 ).percent();
++      m *= damage_effect_factor( 1.0 + totm->data().effectN( 2 ).percent(), totm->data().effectN( 2 ) );
+   }
+ 
+   return m;
+ }
+ 
+-double mage_t::composite_versus_multiplier( player_t* target ) const
++damage_multiplier_t mage_t::composite_versus_multiplier( player_t* target ) const
+ {
+-  double m = player_t::composite_versus_multiplier( target );
++  damage_multiplier_t m = player_t::composite_versus_multiplier( target );
+ 
+   // TODO: this still technically points to 458910's value (but the debuff is likely no longer used)
+   if ( talents.molten_fury.ok() && target->health_percentage() <= talents.molten_fury->effectN( 1 ).base_value() )
+-    m *= 1.0 + talents.molten_fury->effectN( 2 ).percent();
++    m *= damage_effect_factor( 1.0 + talents.molten_fury->effectN( 2 ).percent(), talents.molten_fury->effectN( 2 ) );
+ 
+   return m;
+ }
+@@ -6852,11 +6852,11 @@ double mage_t::composite_spell_crit_chance() const
+   return c;
+ }
+ 
+-double mage_t::composite_player_pet_damage_multiplier( const action_state_t* s, bool guardian ) const
++damage_multiplier_t mage_t::composite_player_pet_damage_multiplier( const action_state_t* s, bool guardian ) const
+ {
+-  double m = player_t::composite_player_pet_damage_multiplier( s, guardian );
++  damage_multiplier_t m = player_t::composite_player_pet_damage_multiplier( s, guardian );
+ 
+-  m *= 1.0 + buffs.hand_of_frost->check_stack_value();
++  m *= native_damage_factor( 1.0 + buffs.hand_of_frost->check_stack_value() );
+ 
+   return m;
+ }
