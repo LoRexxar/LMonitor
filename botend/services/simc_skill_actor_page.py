@@ -609,15 +609,21 @@ class ActorPageService:
                     raise ActorPageError('分页游标与当前快照或筛选不匹配', code='invalid_cursor', status=400)
             _admit_read()
             parser = ActorDocumentParser(Store.iterate_json_document(self.row, 'actor_payload'))
-            presentation = _QueryPresentation(self.row, self.snapshot)
+            frozen = (self.snapshot.payload or {}).get('ptr_skill_localization')
+            presentation = None if frozen else _QueryPresentation(self.row, self.snapshot)
             runner = self.runner_factory({**query, 'after': after})
             def feed():
                 for ordinal, action in enumerate(parser.actions()):
                     _check_cancel()
-                    presentation.apply(action)
+                    if presentation:
+                        presentation.apply(action)
                     runner.send({'type': 'action', 'ordinal': ordinal, 'action': action})
                     yield action
-            facts = compact_source_facts(feed())
+            if frozen:
+                for _ in feed():
+                    pass
+            else:
+                facts = compact_source_facts(feed())
             result = runner.finish()
             if parser.document_sha256 != document_sha256:
                 raise ValueError('Actor digest changed')
@@ -628,7 +634,11 @@ class ActorPageService:
                     or len(actions) != len(ordinals)):
                 raise ValueError('Invalid worker page')
             actor = {**parser.header, 'actions': actions}
-            attach_page_source_context(actor, facts)
+            if frozen:
+                if actor.get('ptr_skill_localization') != frozen:
+                    raise ValueError('PTR 技能分页的中文来源与快照不一致')
+            else:
+                attach_page_source_context(actor, facts)
             page = result['page']
             next_cursor = signing.dumps({'binding': binding, 'after': page['after']},
                 salt=PRESENTATION_VERSION, compress=True) if page['has_more'] else None

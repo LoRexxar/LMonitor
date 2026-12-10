@@ -6208,7 +6208,7 @@ function renderSimcSkillDamageSnapshot(snapshot) {
             const effectDescription = effect.description_zh || effect.talent_description_zh
                 || effect.description || effect.talent_description || '';
             const effectTooltipAttrs = renderSimcTooltipAttrs(displayName, effectDescription);
-            const displayCondition = String(effect.runtime_condition || '').split('；')
+            const displayCondition = String(effect.runtime_condition_display || effect.runtime_condition || '').split('；')
                 .filter(part => !['全局增伤分量在职业初始化前排除', '生效条件不改变作用域分类', '倍率随天赋等级变化'].includes(part.trim()))
                 .join('；');
             const conditionLabel = renderSimcTalentProbeCondition(displayCondition,
@@ -6227,7 +6227,8 @@ function renderSimcSkillDamageSnapshot(snapshot) {
                     else if (detail.value_kind === 'percentage_points') value = `${detail.base_value > 0 ? '+' : ''}${formatSimcSkillDamageFactor(detail.base_value)}（百分点）`;
                     else if (detail.unit) value = `${formatSimcSkillDamageFactor(detail.base_value)} ${detail.unit}`;
                 }
-                const detailCondition = detail.runtime_condition || (detail.conditional ? '条件性效果' : '');
+                const detailCondition = detail.runtime_condition_display || detail.runtime_condition
+                    || (detail.conditional ? '条件性效果' : '');
                 return `${escapeHtml(detail.label || '未标注效果类别')} ${escapeHtml(value)}${detailCondition ? `（${escapeHtml(detailCondition)}）` : ''}`;
             }).join('；');
             // Fixed details carry category/units; measured conditional ranges
@@ -6327,7 +6328,7 @@ function renderSimcSkillDamageSnapshot(snapshot) {
         const variant = action.variant && typeof action.variant === 'object' ? action.variant : {};
         const talentName = variant.talent_name_zh || variant.talent_name || '基础技能';
         const conditionLabel = renderSimcTalentProbeCondition(
-            variant.runtime_condition,
+            variant.runtime_condition_display || variant.runtime_condition,
             variant.scenario_tokens,
             talentName,
             Array.isArray(variant.runtime_conditions) ? variant.runtime_conditions : [],

@@ -1,11 +1,18 @@
 """中央技能展示资料：后台一次合成，页面批量只读，不按构建号匹配。"""
 from collections import defaultdict
+from contextlib import closing
 from copy import copy
 from datetime import timedelta
+from pathlib import Path
 from botend.services.talent_source_retention import protect_sources
 import csv
+import json
+import os
 import re
+import sqlite3
+import tempfile
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
@@ -39,46 +46,181 @@ def plain_text(value):
     return '' if '$' in text or re.search(r'\?[!()asc\d].*\[', text) else text
 
 
+def _ptr_spell_name_index(build):
+    if not re.fullmatch(r'\d+\.\d+\.\d+\.\d+', build):
+        raise ValueError('PTR 技能名称索引必须使用完整构建号')
+    return Path(settings.BASE_DIR) / '.cache' / 'simc-ptr-spell-names' / f'{build}.sqlite3'
+
+
+def _spell_name_index_proof(db, build):
+    row = db.execute('SELECT branch, build, locale, sha256, rows FROM source').fetchone()
+    if (not row or row[:3] != ('ptr', build, 'zhCN') or not re.fullmatch(r'[0-9a-f]{64}', row[3])
+            or type(row[4]) is not int or row[4] <= 0):
+        raise ValueError('PTR 技能名称索引缺少同构建来源凭据')
+    return {'game_build': build, 'source_sha256': row[3]}
+
+
+def ptr_spell_name_source(build):
+    path = _ptr_spell_name_index(build)
+    if not path.is_file():
+        raise ValueError(f'尚未准备 PTR {build} 中文名称索引，请先运行 sync_central_spell_display')
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+        return _spell_name_index_proof(db, build)
+
+
+def ptr_talent_display_version(build):
+    """现役标记不能替代绑定源的构建身份。"""
+    try:
+        version = TalentVersionResolver.resolve(version_key='ptr')
+    except ValueError:
+        return None
+    if version.current_build != build:
+        return None
+    if version.source_dir:
+        try:
+            manifest = json.loads((Path(version.source_dir) / 'manifest.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return None
+        identities = [row.get('identity') or {} for row in manifest.values()
+                      if isinstance(row, dict)] if isinstance(manifest, dict) else []
+        if not identities or any(row.get('build') != build or row.get('branch') != 'ptr' for row in identities):
+            return None
+    return version
+
+
+def prepare_ptr_spell_names(build, cache_root, *, apply=False):
+    """从经过构建、条数和哈希验证的 Wago 全表准备只读 ID 索引。"""
+    from botend.services.journal_source import WagoJournalSource
+
+    target = _ptr_spell_name_index(build)
+    if apply:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    source = WagoJournalSource(build, cache_root, branch='ptr', segmented=False)
+    with tempfile.TemporaryDirectory(dir=target.parent if apply else None) as tmp:
+        candidate = Path(tmp) / target.name
+        with closing(sqlite3.connect(candidate if apply else ':memory:')) as db, db:
+            db.execute('CREATE TABLE name (id INTEGER PRIMARY KEY, zh TEXT NOT NULL, description TEXT, aura TEXT)')
+            rows = []
+
+            def collect(row):
+                spell_id = int(row['ID'])
+                if spell_id <= 0:
+                    raise ValueError('Wago Spell 含无效 ID')
+                zh = row['Name_lang'].strip()
+                fields = (zh, plain_text(row.get('Description_lang')), plain_text(row.get('AuraDescription_lang')))
+                chinese = tuple(text if re.search(r'[\u3400-\u9fff]', text) else '' for text in fields)
+                if any(chinese):
+                    rows.append((spell_id, *chinese))
+                    if len(rows) == 2000:
+                        db.executemany('INSERT INTO name VALUES (?, ?, ?, ?)', rows)
+                        rows.clear()
+                return False
+
+            source.table('Spell', 'zhCN', row_filter=collect, required_fields=('Name_lang',))
+            db.executemany('INSERT INTO name VALUES (?, ?, ?, ?)', rows)
+            count = db.execute("SELECT count(*) FROM name WHERE zh <> ''").fetchone()[0]
+            if not count:
+                raise ValueError('Wago Spell 未提供有效中文名称')
+            proof = source.manifest['Spell']
+            db.execute('CREATE TABLE source (branch TEXT, build TEXT, locale TEXT, sha256 TEXT, rows INTEGER)')
+            db.execute('INSERT INTO source VALUES (?, ?, ?, ?, ?)',
+                       ('ptr', build, 'zhCN', proof['sha256'], proof['rows']))
+        if apply:
+            os.replace(candidate, target)
+    return {'branch': 'ptr', 'game_build': build, 'rows': proof['rows'],
+            'chinese_names': count, 'sha256': proof['sha256'], 'index': str(target)}
+
+
 class SpellDisplayReader:
     """一个请求内按缺失 ID 批量取中央资料，没有写库和联网操作。"""
-    def __init__(self, branch='retail'):
+    def __init__(self, branch='retail', *, game_build=''):
         self.branch = data_branch(branch)
+        self.game_build = game_build
         self.rows = {}
         self.english = {}
+        self.official_display = {}
+        self.name_source = None
 
     def preload(self, spell_ids):
-        ids = {int(sid) for sid in spell_ids if sid and str(sid).isdigit()} - self.rows.keys()
+        ids = {int(sid) for sid in spell_ids if sid and str(sid).isdigit() and int(sid) not in self.rows}
         if not ids:
             return
         self.rows.update(dict.fromkeys(ids))
-        for row in WowSpellSnapshot.objects.filter(
-                branch=spell_branch(self.branch), locale__in=('zhCN', 'enUS'), spell_id__in=ids):
+        query = WowSpellSnapshot.objects.filter(
+            branch=spell_branch(self.branch), locale__in=('zhCN', 'enUS'), spell_id__in=ids)
+        if self.game_build:
+            query = query.filter(snapshot_build=self.game_build)
+        for row in query:
             if row.locale == 'enUS':
                 self.english[row.spell_id] = row
             if row.locale == 'zhCN' or self.rows[row.spell_id] is None:
                 self.rows[row.spell_id] = row
+        if self.branch == 'ptr' and self.game_build:
+            path = _ptr_spell_name_index(self.game_build)
+            if path.is_file():
+                with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+                    proof = _spell_name_index_proof(db, self.game_build)
+                    if self.name_source is not None and self.name_source != proof:
+                        raise ValueError('同一次 PTR 技能名称读取期间来源已变化')
+                    self.name_source = proof
+                    values = sorted(ids)
+                    for start in range(0, len(values), 500):
+                        batch = values[start:start + 500]
+                        placeholders = ','.join('?' for _ in batch)
+                        self.official_display.update(
+                            (sid, (zh, description, aura)) for sid, zh, description, aura in db.execute(
+                                f'SELECT id, zh, description, aura FROM name WHERE id IN ({placeholders})', batch))
 
     def get(self, spell_id, *, class_name='', spec_name='', node_id=None):
         if not spell_id:
             return {}
         self.preload([spell_id])
-        row = self.rows.get(int(spell_id))
+        spell_id = int(spell_id)
+        result = self._get_row(spell_id, class_name=class_name, spec_name=spec_name, node_id=node_id)
+        official = self.official_display.get(spell_id)
+        if official:
+            zh, description, aura = official
+            if zh:
+                result.update(name=zh, name_zh=zh)
+            if description:
+                result['description_zh'] = description
+            if aura:
+                result['aura_description_zh'] = aura
+        if self.game_build:
+            for key in ('name_zh', 'description_zh', 'aura_description_zh'):
+                text = result.get(key) or ''
+                if text and not re.search(r'[\u3400-\u9fff]', text):
+                    result[key] = ''
+        return result
+
+    def _get_row(self, spell_id, *, class_name, spec_name, node_id):
+        row = self.rows.get(spell_id)
         if not row:
             return {}
         data = row.display_data or {}
         contexts = data.get('contexts') or {}
-        if data.get('default'):
+        if data.get('default') and (not self.game_build or data.get('game_build') == self.game_build):
             result = dict(data['default'])
             for key in (context_key(class_name, spec_name), context_key(class_name, spec_name, node_id)):
                 result.update(contexts.get(key) or {})
             return result
-        en = self.english.get(int(spell_id))
-        return {'name': row.name_zh or row.name, 'name_zh': row.name_zh,
+        en = self.english.get(spell_id)
+        zh = row.name_zh
+        if self.game_build and not zh and row.locale == 'zhCN' and re.search(r'[\u3400-\u9fff]', row.name):
+            zh = row.name
+        description, aura = plain_text(row.description), plain_text(row.aura_description)
+        description_en = plain_text(en.description) if en else ''
+        aura_en = plain_text(en.aura_description) if en else ''
+        if self.game_build and row.locale == 'zhCN':
+            if not description_en and not re.search(r'[\u3400-\u9fff]', description):
+                description_en = description
+            if not aura_en and not re.search(r'[\u3400-\u9fff]', aura):
+                aura_en = aura
+        return {'name': zh or row.name, 'name_zh': zh,
                 'name_en': en.name if en else (row.name if not re.search(r'[\u3400-\u9fff]', row.name) else ''),
-                'description_zh': plain_text(row.description) if row.locale == 'zhCN' else '',
-                'description': plain_text(en.description) if en else '',
-                'aura_description_zh': plain_text(row.aura_description) if row.locale == 'zhCN' else '',
-                'aura_description': plain_text(en.aura_description) if en else '', 'icon': row.icon}
+                'description_zh': description if row.locale == 'zhCN' else '', 'description': description_en,
+                'aura_description_zh': aura if row.locale == 'zhCN' else '', 'aura_description': aura_en,
+                'icon': row.icon}
 
 
 class CentralTextResolver(SpellTextResolver):

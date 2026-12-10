@@ -214,6 +214,19 @@ assert.match(renderText(), /自身存在 鲁莽 效果时/);
 assert.match(element('simc-skill-damage-filter-buffs').innerHTML, /自身：鲁莽/);
 console.log('替换技能的施法前提在无额外增伤场景时仍正确显示。');
 
+payload.actors[0].actions = [{spell_id: 49998, display_name: '灵界打击', variant: {
+    talent_id: 273947, talent_name: 'Hemostasis', talent_name_zh: '鲜血禁闭',
+    runtime_condition: '点出Hemostasis天赋，且血量低于35%',
+    runtime_condition_display: '点出鲜血禁闭天赋，且血量低于35%',
+    runtime_conditions: [{token: 'buff.hemostasis', spell_id: 273947, scope: 'self', name_zh: '鲜血禁闭', stacks: 2}],
+}, product: {final_normalized_damage: 122, formula_components: [{base_damage: 100, runtime_factors: [1.22],
+    runtime_factor_sources: [{source_spell_id: 273947, source_name: 'Hemostasis', display_name: '鲜血禁闭'}],
+    final_damage: 122, armor_multiplier: 1}]}}];
+assert.match(renderText(), /点出鲜血禁闭天赋，且血量低于35%/);
+assert.match(renderText(), /自身存在 鲜血禁闭（2层） 效果时/);
+assert.match(renderText(), /100 × 1\.22（鲜血禁闭） ≈ 122/);
+assert.doesNotMatch(renderText(), /Hemostasis|buff\.hemostasis/);
+
 // 索引首屏没有 actor payload 时，英雄天赋仍必须可选。
 const loadedActors = payload.actors;
 payload.actors = [];

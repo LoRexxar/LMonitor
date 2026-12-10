@@ -2199,12 +2199,13 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
             'created_at', 'completed_at', 'total_spec_count_value',
             'current_specialization_value',
         )
+        revision = SimcSkillDamageSnapshotService.dataset_schema_revision(data_branch)
         jobs = SimcSkillDamageSnapshot.objects.annotate(
             total_spec_count_value=KeyTextTransform('total_spec_count', 'payload'),
             current_specialization_value=KeyTextTransform('current_specialization', 'payload'),
         ).filter(
             data_branch=data_branch,
-            schema_revision=SimcSkillDamageSnapshotService.DATASET_SCHEMA_REVISION,
+            schema_revision__lte=revision,
         )
         backend = SimcBackendBinary.objects.filter(
             identifier='production', is_active=True,
@@ -2219,11 +2220,16 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
             jobs = jobs.filter(simc_revision=backend_revision)
             if data_branch == 'retail':
                 jobs = jobs.filter(game_build=backend_game_build)
-        active = jobs.filter(status__in=(
+        current = jobs.filter(schema_revision=revision)
+        active = current.filter(status__in=(
             SimcSkillDamageSnapshot.STATUS_PENDING,
             SimcSkillDamageSnapshot.STATUS_RUNNING,
         )).order_by('-created_at', '-id').values(*fields).first()
-        return active or jobs.order_by('-created_at', '-id').values(*fields).first()
+        job = active or current.order_by('-created_at', '-id').values(*fields).first()
+        if job is None and data_branch == 'ptr':
+            job = jobs.filter(status=SimcSkillDamageSnapshot.STATUS_SUCCEEDED).order_by(
+                '-schema_revision', '-completed_at', '-id').values(*fields).first()
+        return job
 
     @classmethod
     def _sharded_snapshot_response(
@@ -2416,7 +2422,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
                 data_branch=data_branch,
                 status=SimcSkillDamageSnapshot.STATUS_SUCCEEDED,
                 schema_revision__gte=SimcSkillDamageSnapshotService.MIN_DISPLAY_SCHEMA_REVISION,
-                schema_revision__lte=SimcSkillDamageSnapshotService.DATASET_SCHEMA_REVISION,
+                schema_revision__lte=SimcSkillDamageSnapshotService.dataset_schema_revision(data_branch),
                 payload__payload_format=SimcSkillDamageSnapshotService.PAYLOAD_FORMAT,
                 payload__storage_format=SimcSkillDamageSnapshotService.STORAGE_FORMAT).first()
             if snapshot is None:
@@ -2590,7 +2596,7 @@ class SimcSkillDamageSnapshotAPIView(DashboardPermissionRequiredMixin, View):
             'data': {
                 'snapshot': snapshot,
                 'snapshot_unavailable_reason': (
-                    f'最新成功快照不是 schema {SimcSkillDamageSnapshotService.DATASET_SCHEMA_REVISION} '
+                    f'最新成功快照不是 schema {SimcSkillDamageSnapshotService.dataset_schema_revision(data_branch)} '
                     '英雄树划分的前置成对单项天赋运行时数据，请生成新快照。'
                     if legacy_latest_exists else None
                 ),

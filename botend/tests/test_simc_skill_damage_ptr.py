@@ -1,5 +1,7 @@
 import json
+import hashlib
 import subprocess
+import tempfile
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +27,7 @@ from botend.services.simc_skill_damage import (
     localize_skill_damage_payload,
 )
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage as Storage
+from botend.services.wow_spell_display import SpellDisplayReader, ptr_spell_name_source
 
 
 REVISION = 'a' * 40
@@ -222,7 +225,8 @@ class PtrSkillSnapshotAPITests(TestCase):
     def test_post_passes_branch_to_child_and_returns_ptr_progress(self):
         ptr, _ = published_snapshot('ptr')
         ptr.status = SimcSkillDamageSnapshot.STATUS_RUNNING
-        ptr.save(update_fields=['status'])
+        ptr.schema_revision = Snapshots.PTR_DATASET_SCHEMA_REVISION
+        ptr.save(update_fields=['status', 'schema_revision'])
 
         def start(command, **kwargs):
             self.assertEqual(command[command.index('--branch') + 1], 'ptr')
@@ -265,3 +269,142 @@ class PtrSkillSnapshotAPITests(TestCase):
         self.assertEqual([(tab['data-branch'], tab.get_text(strip=True), tab['aria-selected']) for tab in tabs],
                          [('retail', '正式服', 'true'), ('ptr', 'PTR', 'false')])
         self.assertEqual(self.url, '/api/simc-skill-damage/')
+
+    def test_blood_reference_build_names_are_frozen_through_generation_and_paging(self):
+        previous, _ = published_snapshot('ptr')
+        retail, _ = published_snapshot('retail', build=LIVE_BUILD)
+        SimcBackendBinary.objects.update_or_create(identifier='production', defaults={
+            'current_version': REVISION, 'game_build': LIVE_BUILD, 'is_active': True, 'simc_path': __file__,
+        })
+        for branch, build, name in [('wow', LIVE_BUILD, '正式服专用名'),
+                                    ('wowxptr', '12.2.0.71330', '另一构建名称'),
+                                    ('wowxptr', PTR_BUILD, '旧中央昵称')]:
+            WowSpellSnapshot.objects.create(branch=branch, snapshot_build=build, locale='zhCN',
+                spell_id=195292 if build != '12.2.0.71330' else 991, name_zh=name)
+        WowSpellSnapshot.objects.create(branch='wowxptr', snapshot_build=PTR_BUILD, locale='zhCN',
+            spell_id=999, name='Exporter Internal', description='Raw technical description.')
+        names = {195292: '死神的抚摩', 55078: '血之疫病', 49998: '灵界打击', 206930: '心脏打击',
+                 273947: '鲜血禁闭', 1264568: '午夜舞步', 391481: '凝血', 115175: '抚慰之雾',
+                 999: 'Exporter Internal'}
+        blood = {'class': 'death_knight', 'specialization': 'blood',
+                 'hero_talent_trees': [{'id': 31, 'name_zh': '萨莱因'}], 'actions': [],
+                 'reviewed_global_effects': [],
+                 'specialization_passive_diagnostics': {'evidence': '证' * Storage.PART_CHARACTERS},
+                 'global_skill_effects': [{'source_spell_ids': [391481], 'source_token': 'buff.coagulopathy'}]}
+
+        def action(token, sid, damage, **fields):
+            return {'token': token, 'spell_id': sid, 'name': token, 'player_skill': True,
+                    'product': {'supported': True, 'final_normalized_damage': damage}, **fields}
+
+        blood['actions'] = [
+            action('deaths_caress', 195292, 6),
+            action('blood_plague', 55078, 5, parent_token='deaths_caress', reporting_root_token='deaths_caress',
+                   reporting_root_spell_id=195292, reporting_root_component=True),
+            action('death_strike', 49998, 4, variant={'talent_name': 'Hemostasis', 'trait_entry_id': 10,
+                   'talent_id': 77, 'talent_name_zh': 'Hemostasis天赋', 'runtime_condition': '点出Hemostasis天赋，且血量低于35%',
+                   'runtime_conditions': [{'token': 'buff.hemostasis', 'spell_id': 273947, 'scope': 'self', 'stacks': 2}]}),
+            action('heart_strike', 206930, 3, variant={'runtime_conditions': [
+                {'token': 'buff.dance_of_midnight_1', 'spell_id': 1264568, 'scope': 'self', 'stacks': 1}]}),
+            action('exporter_internal', 999, 2, display_name='exporter_internal效果'),
+            action('other_build_only', 991, 1),
+            action('verified_existing', 992, 0.5, display_name='已审显示名'),
+        ]
+        blood['actions'][2]['product']['formula_components'] = [{'runtime_factor_sources': [
+            {'source_spell_id': 273947, 'source_name': 'Hemostasis', 'factor': 1.22}]}]
+        native = {10: {'spell_id': 273947, 'class_id': 6, 'spec_ids': [250], 'subtree_id': 0}}
+        from botend.services.wow_spell_display import _ptr_spell_name_index
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cached = root / PTR_BUILD / 'zhCN'
+            cached.mkdir(parents=True)
+            csv = cached / 'Spell.csv'
+            text = 'ID,Name_lang\n' + ''.join(f'{i},{name}\n' for i, name in names.items())
+            csv.write_bytes(text.encode())
+            digest = hashlib.sha256(csv.read_bytes()).hexdigest()
+            manifest = {'identity': {'branch': 'ptr', 'build': PTR_BUILD, 'table': 'Spell', 'locale': 'zhCN'},
+                        'sha256': digest, 'url': f'https://wago.tools/db2/Spell/csv?build={PTR_BUILD}&locale=zhCN',
+                        'rows': len(names), 'headers': ['ID', 'Name_lang']}
+            csv.with_suffix('.csv.manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+            stale = root / 'stale-talent-source'
+            stale.mkdir()
+            (stale / 'manifest.json').write_text(json.dumps({'Spell': {'identity': {
+                'build': '12.1.5.70077', 'branch': 'ptr'}}}), encoding='utf-8')
+            WowTalentVersion.objects.update_or_create(key='ptr', defaults={
+                'branch': 'ptr', 'current_build': PTR_BUILD, 'is_active': True, 'source_dir': str(stale),
+            })
+            target = root / _ptr_spell_name_index(PTR_BUILD).name
+            with patch('botend.services.wow_spell_display._ptr_spell_name_index', return_value=target), \
+                    patch('botend.services.journal_source.http_session', side_effect=AssertionError('verified cache only')), \
+                    patch.object(Snapshots, '_resolve_binary_path', return_value=__file__), \
+                    patch(f'{SKILL_SERVICE}._probe_ptr_game_build', return_value=PTR_BUILD):
+                options = {'branch': 'ptr', 'ptr_name_build': PTR_BUILD, 'wago_cache_root': root, 'stdout': StringIO()}
+                call_command('sync_central_spell_display', **options)
+                self.assertFalse(target.exists())
+                with self.assertRaisesMessage(ValueError, '尚未准备 PTR'):
+                    ptr_spell_name_source(PTR_BUILD)
+                with self.assertNumQueries(0):
+                    call_command('sync_central_spell_display', apply=True, **options)
+                proof = ptr_spell_name_source(PTR_BUILD)
+                self.assertEqual(proof['source_sha256'], digest)
+                with self.assertRaisesMessage(ValueError, '缺少同构建来源凭据'):
+                    ptr_spell_name_source('12.2.0.71330')
+                self.assertEqual(SpellDisplayReader('retail').get(195292)['name_zh'], '正式服专用名')
+                self.assertEqual(SpellDisplayReader('ptr', game_build=PTR_BUILD).get(115175)['name_zh'], '抚慰之雾')
+                service = Snapshots.create_for_current_backend(data_branch='ptr')
+                self.assertEqual(service.snapshot.schema_revision, Snapshots.PTR_DATASET_SCHEMA_REVISION)
+                self.assertEqual(Snapshots.latest_display_snapshot(data_branch='ptr'), previous)
+
+                identity = service.snapshot.payload['identity']
+
+                def generate_actor(profile):
+                    localized = localize_skill_damage_payload({'identity': identity,
+                        'actors': [blood]}, native_talents=native)['actors'][0]
+                    return localized, [], len(localized['actions'])
+
+                profile = SimcProfile(class_name='death_knight', spec='death_knight_blood', use_ptr=True)
+                with patch.object(service, '_profiles', return_value=[profile]), \
+                        patch.object(service, '_generate_profile_product_actor', return_value=({}, [], 0)):
+                    with self.assertRaisesMessage(ValueError, '不同的 PTR 中文名称来源'):
+                        service.generate(materialize_result=False)
+                self.assertEqual(Snapshots.latest_display_snapshot(data_branch='ptr'), previous)
+                service = Snapshots.create_for_current_backend(data_branch='ptr')
+                with patch.object(service, '_profiles', return_value=[profile]), \
+                        patch.object(service, '_generate_profile_product_actor', side_effect=generate_actor):
+                    service.generate(materialize_result=False)
+
+        published = Snapshots.latest_display_snapshot(data_branch='ptr')
+        self.assertEqual(published.pk, service.snapshot.pk)
+        self.assertEqual(Snapshots.latest_display_snapshot(data_branch='retail'), retail)
+        self.assertEqual(published.payload['ptr_skill_localization'], proof)
+        row = published.actor_rows.get()
+        self.assertIn('actor_payload', row.payload_storage['documents'])
+        args = {'branch': 'ptr', 'view': 'actor_page', 'snapshot_id': published.pk, 'actor_id': row.pk, 'limit': 2}
+        with patch('botend.services.simc_skill_actor_page._QueryPresentation', side_effect=AssertionError('stored text')):
+            def page(**extra):
+                response = self.client.get(self.url, {**args, **extra})
+                self.assertEqual(response.status_code, 200, response.content)
+                return response.json()['data']['snapshot']
+
+            first = page()
+            self.assertEqual([a['display_name'] for a in first['actors'][0]['actions']], ['死神的抚摩', '血之疫病'])
+            self.assertIn('死神的抚摩', first['actors'][0]['actions'][1]['source_context']['display_label'])
+            second = page(cursor=first['actor_page']['page']['next_cursor'])
+            self.assertEqual([a['display_name'] for a in second['actors'][0]['actions']], ['灵界打击', '心脏打击'])
+            self.assertEqual(second['actors'][0]['global_skill_effects'][0]['display_name'], '凝血')
+            query = page(q='鲜血禁闭')
+            strike, = query['actors'][0]['actions']
+            self.assertEqual(strike['variant']['runtime_condition'], '点出Hemostasis天赋，且血量低于35%')
+            self.assertEqual(strike['variant']['runtime_condition_display'], '点出鲜血禁闭天赋，且血量低于35%')
+            self.assertEqual(strike['variant']['runtime_conditions'][0]['name_zh'], '鲜血禁闭')
+            factor, = strike['product']['formula_components'][0]['runtime_factor_sources']
+            self.assertEqual((factor['display_name'], factor['source_name'], factor['factor']), ('鲜血禁闭', 'Hemostasis', 1.22))
+            buff = next(item for item in query['actor_page']['facets']['buffs'] if '鲜血禁闭' in item['label'])
+            excluded = page(q='鲜血禁闭', exclude=json.dumps([buff['key']]))
+            self.assertEqual(excluded['actors'][0]['actions'], [])
+            self.assertEqual(page(q='午夜舞步')['actors'][0]['actions'][0]['token'], 'heart_strike')
+            tail = page(cursor=second['actor_page']['page']['next_cursor'], limit=2)
+            self.assertEqual([a['display_name'] for a in tail['actors'][0]['actions']], ['exporter_internal', 'other_build_only'])
+            self.assertEqual(tail['actors'][0]['actions'][0]['description'], 'Raw technical description.')
+            self.assertFalse(tail['actors'][0]['actions'][0].get('description_zh'))
+            self.assertEqual(page(q='已审显示名')['actors'][0]['actions'][0]['name'], 'verified_existing')

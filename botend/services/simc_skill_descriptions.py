@@ -18,8 +18,10 @@ def _positive_id(value):
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-def attach_skill_damage_descriptions(actor, *, game_build='', branch='retail'):
+def attach_skill_damage_descriptions(actor, *, game_build='', branch='retail', reader=None, version=None):
     """按单个专精批量补齐说明，兼容旧快照的流式读取。原地修改展示副本。"""
+    if reader is None and branch == 'ptr' and (actor.get('ptr_skill_localization') or {}).get('game_build') == game_build:
+        return actor
     actions = [row for row in actor.get('actions', []) if isinstance(row, dict)]
     effects = [row for row in actor.get('global_skill_effects', []) if isinstance(row, dict)]
     variants = [row.get('variant') or {} for row in actions]
@@ -37,10 +39,11 @@ def attach_skill_damage_descriptions(actor, *, game_build='', branch='retail'):
     class_key = _key(actor.get('class'))
     spec_key = _key(actor.get('specialization') or actor.get('spec'))
     # 只查询当前专精引用的说明；不能把线上全量技能和历代天赋缓存到每个进程。
-    try:
-        version = TalentVersionResolver.resolve(version_key=branch)
-    except ValueError:
-        version = None
+    if reader is None:
+        try:
+            version = TalentVersionResolver.resolve(version_key=branch)
+        except ValueError:
+            version = None
     talents = list(WowTalentNodeMetadata.objects.filter(talent_version=version).filter(
         Q(id__in=talent_ids) | Q(node_id__in=entries)
         | Q(spell_id__in=spell_ids) | Q(display_spell_id__in=spell_ids)
@@ -49,7 +52,7 @@ def attach_skill_damage_descriptions(actor, *, game_build='', branch='retail'):
                (not row['class_name'] or _key(row['class_name']) == class_key) and
                (not row['spec_name'] or _key(row['spec_name']) == spec_key)]
     spell_ids.update(sid for row in talents for sid in (row['spell_id'], row['display_spell_id']) if _positive_id(sid))
-    reader = SpellDisplayReader(branch)
+    reader = reader or SpellDisplayReader(branch)
     reader.preload(spell_ids)
     def display(sid, node_id=None):
         return reader.get(sid, class_name=class_key, spec_name=spec_key, node_id=node_id)

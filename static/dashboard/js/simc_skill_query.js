@@ -122,7 +122,7 @@ function matchCandidate(candidate, options, ordinal) {
  const query=String(options.q || '').trim().toLowerCase(), targetCount=String(options.target_count);
  const excludedFilterKeys=options.exclude instanceof Set ? options.exclude : new Set(options.exclude || []);
         const variant = action.variant && typeof action.variant === 'object' ? action.variant : {};
-        const conditionLabel = renderSimcTalentProbeCondition(variant.runtime_condition, variant.scenario_tokens,
+        const conditionLabel = renderSimcTalentProbeCondition(variant.runtime_condition_display || variant.runtime_condition, variant.scenario_tokens,
             variant.talent_name_zh || variant.talent_name, Array.isArray(variant.runtime_conditions) ? variant.runtime_conditions : []);
         const haystack = `${action.display_name || ''} ${action.name || ''} ${action.spell_id || ''} ${variant.talent_name || ''} ${variant.talent_name_zh || ''} ${conditionLabel}`.toLowerCase();
         if (query && !haystack.includes(query)) return null;

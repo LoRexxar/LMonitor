@@ -85,6 +85,9 @@ class Command(BaseCommand):
                     raise CommandError('该快照已有生成进程') from exc
                 try:
                     with acquire_simc_heavy_job_lock():
+                        snapshot.refresh_from_db(fields=['status'])
+                        if branch == 'ptr' and snapshot.status == SimcSkillDamageSnapshot.STATUS_SUCCEEDED:
+                            raise CommandError('PTR 成功快照为只读，请按当前数据集修订申请新快照')
                         ready_file = options.get('ready_file')
                         if ready_file:
                             Path(ready_file).write_text(str(snapshot.pk), encoding='utf-8')

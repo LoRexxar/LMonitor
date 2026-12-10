@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import zlib
+from collections import defaultdict
 from collections.abc import Sequence
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -172,10 +173,148 @@ def _probe_ptr_game_build(path):
     return build.group(1)
 
 
-def localize_skill_damage_payload(payload, *, take_ownership=False, data_branch=None):
+def _localize_ptr_skill_actor(actor, reader, version, native_talents, *, frozen=False):
+    """只写玩家可见字段。技能、报告来源和天赋分别使用各自的编号。"""
+    actions = actor.get('actions') or []
+    effects = actor.get('global_skill_effects') or []
+    variants = [action.get('variant') or {} for action in actions]
+    traits = [trait for variant in variants for trait in (
+        *(variant.get('related_talents') or []),
+        *((variant.get('activation_context') or {}).get('traits') or []),
+        *((variant.get('reference_context') or {}).get('traits') or []),
+    )]
+    detail_rows = [detail for effect in effects for detail in effect.get('effect_details') or []]
+    contexts = variants + effects + detail_rows
+    conditions = [condition for row in contexts for condition in row.get('runtime_conditions') or []]
+    factors = [source for action in actions for part in (action.get('product') or {}).get('formula_components') or []
+               for source in part.get('runtime_factor_sources') or []]
+    class_name, spec_name = actor.get('class'), actor.get('specialization') or actor.get('spec')
+    actor_spec = canonical_class_spec(class_name, spec_name)
+    spec_id = next((key for key, pair in SPEC_IDENTITY_MAP.items() if pair == actor_spec), None)
+    native_class = next((row['class_id'] for row in native_talents.values()
+                         if spec_id in (row.get('spec_ids') or [])), None)
+    talent_keys = [*contexts, *traits]
+    entry_ids = {row.get('trait_entry_id') for row in talent_keys if row.get('trait_entry_id')}
+    talent_ids = {row.get('talent_id') for row in talent_keys if row.get('talent_id')}
+    nodes = list(WowTalentNodeMetadata.objects.filter(talent_version=version).filter(
+        models.Q(pk__in=talent_ids) | models.Q(node_id__in=entry_ids)
+    )) if version and (entry_ids or talent_ids) else []
+    nodes_by_entry, nodes_by_id = defaultdict(list), defaultdict(list)
+    for node in nodes:
+        if (_scope_name_key(node.class_name) == _scope_name_key(class_name)
+                and _scope_name_key(node.spec_name) == _scope_name_key(spec_name)):
+            nodes_by_id[node.pk].append(node)
+            nodes_by_entry[node.node_id].append(node)
+
+    def native_spell(entry, hero):
+        fact = native_talents.get(entry) or {}
+        owners = fact.get('spec_ids') or []
+        if spec_id in owners or (native_class and fact.get('class_id') == native_class and not owners):
+            if not hero or hero == fact.get('subtree_id'):
+                return fact.get('spell_id')
+        return None
+
+    ids = {sid for action in actions for sid in (action.get('spell_id'), action.get('reporting_root_spell_id'))}
+    ids.update(sid for effect in effects for sid in effect.get('source_spell_ids') or [])
+    ids.update(row.get('spell_id') for row in conditions)
+    ids.update(row.get('source_spell_id') for row in factors)
+    ids.update(sid for node in nodes for sid in (node.spell_id, node.display_spell_id))
+    ids.update(native_spell(entry, None) for entry in entry_ids)
+    reader.preload(ids)
+
+    @lru_cache(maxsize=None)
+    def spell_name(spell_id):
+        return reader.get(spell_id, class_name=class_name, spec_name=spec_name).get('name_zh', '')
+
+    def localized(value):
+        value = str(value or '').strip()
+        # 动态中文后缀和诊断词不能让原始英文名称变成已本地化名称。
+        stem = re.sub(r'(?:\s*(?:天赋|效果|伤害|（[^（）]*）))+$', '', value).strip()
+        return value if _contains_cjk(stem) or (_contains_cjk(value) and not stem) else ''
+
+    def talent_name(row):
+        entry, pk, hero = row.get('trait_entry_id'), row.get('talent_id'), row.get('hero_subtree_id')
+        matches = [node for node in (nodes_by_id[pk] if pk else nodes_by_entry[entry])
+                   if (not entry or node.node_id == entry) and (not hero or node.db2_subtree_id == hero)]
+        if len(matches) == 1:
+            node = matches[0]
+            return (localized(node.name_zh) or localized(spell_name(node.display_spell_id or node.spell_id))
+                    or localized(spell_name(native_spell(entry, hero))))
+        return localized(spell_name(native_spell(entry, hero)))
+
+    for row in traits:
+        zh = talent_name(row) or (localized(row.get('name_zh')) if not frozen else '')
+        row['name_zh'] = zh
+
+    for row in contexts:
+        raw = row.get('talent_name') or ''
+        old = row.get('talent_name_zh') or ''
+        if raw or old or row.get('talent_id') or row.get('trait_entry_id'):
+            zh = talent_name(row) or (localized(old) if not frozen else '')
+            row['talent_name_zh'] = zh
+            condition = row.get('runtime_condition') or ''
+            for name in (old, raw):
+                label = name if name.endswith('天赋') else f'{name}天赋'
+                if name and zh and condition.startswith(f'点出{label}'):
+                    suffix = zh if zh.endswith('天赋') else f'{zh}天赋'
+                    row['runtime_condition_display'] = f'点出{suffix}' + condition[len(f'点出{label}'):]
+                    break
+            if frozen and not version:
+                row.pop('talent_description_zh', None)
+
+    for row in conditions:
+        zh = localized(spell_name(row.get('spell_id'))) or localized(row.get('name_zh')) or localized(row.get('display_name'))
+        if zh:
+            row.update(name_zh=zh, display_name=zh)
+        elif row.get('name_zh'):
+            row['name_zh'] = ''
+            row['display_name'] = row.get('name') or row.get('token') or ''
+    for row in factors:
+        zh = localized(spell_name(row.get('source_spell_id'))) or localized(row.get('display_name'))
+        if zh:
+            row['display_name'] = zh
+    for row in effects:
+        names = {localized(spell_name(sid)) for sid in row.get('source_spell_ids') or []}
+        state_name = next(iter(names)) if len(names) == 1 else ''
+        row['display_name'] = (row.get('talent_name_zh') or state_name or localized(row.get('display_name'))
+                               or row.get('source_name') or row.get('source_token') or row.get('talent_name')
+                               or '未命名全局效果')
+    for action in actions:
+        raw = action.get('name') or action.get('token') or ''
+        action['display_name'] = (localized(spell_name(action.get('spell_id'))) or localized(action.get('display_name'))
+                                  or localized(raw) or raw or action.get('display_name') or '未命名技能')
+        root = localized(spell_name(action.get('reporting_root_spell_id')))
+        if root and action.get('reporting_root_component') is True and action.get('reporting_root_token'):
+            action['reporting_root_display_name'] = root
+    from .simc_skill_source_context import attach_skill_damage_source_context
+
+    attach_skill_damage_source_context(actor)
+    attach_skill_damage_descriptions(actor, game_build=reader.game_build, branch='ptr', reader=reader, version=version)
+    if frozen:
+        actor['ptr_skill_localization'] = reader.name_source
+
+
+def localize_skill_damage_payload(payload, *, take_ownership=False, data_branch=None, native_talents=None):
     """Localize a borrowed copy, or mutate an explicitly transferred payload."""
     result = (payload if payload is not None else {}) if take_ownership else copy.deepcopy(payload or {})
     actors = [row for row in (result.get('actors') or []) if isinstance(row, dict)]
+    identity = result.get('identity') or {}
+    snapshot_build = str(identity.get('game_build') or '').strip()
+    from botend.services.wow_spell_display import SpellDisplayReader, ptr_talent_display_version
+    from botend.wow.talents.versioning import TalentVersionResolver
+    branch = normalize_skill_damage_branch(
+        data_branch if data_branch is not None else
+        identity.get('data_branch', 'ptr' if identity.get('use_ptr') is True else 'retail')
+    )
+    if branch == 'ptr' and snapshot_build:
+        reader = SpellDisplayReader(branch, game_build=snapshot_build)
+        version = ptr_talent_display_version(snapshot_build)
+        frozen = identity.get('schema_revision', 0) >= SimcSkillDamageSnapshotService.PTR_DATASET_SCHEMA_REVISION
+        for actor in actors:
+            _localize_ptr_skill_actor(actor, reader, version, native_talents or {}, frozen=frozen)
+        if frozen and not reader.name_source:
+            raise ValueError('PTR 技能名称索引未准备或没有可核对的技能 ID')
+        return result
     spell_ids = {
         spell_id
         for actor in actors for action in (actor.get('actions') or [])
@@ -228,14 +367,6 @@ def localize_skill_damage_payload(payload, *, take_ownership=False, data_branch=
             base_token, _hand = _action_hand_component_identity(action)
             if base_token:
                 tokens.add(base_token)
-    identity = result.get('identity') or {}
-    snapshot_build = str(identity.get('game_build') or '').strip()
-    from botend.services.wow_spell_display import SpellDisplayReader
-    from botend.wow.talents.versioning import TalentVersionResolver
-    branch = normalize_skill_damage_branch(
-        data_branch if data_branch is not None else
-        identity.get('data_branch', 'ptr' if identity.get('use_ptr') is True else 'retail')
-    )
     reader = SpellDisplayReader(branch)
     reader.preload(spell_ids)
     spell_names = {sid: reader.get(sid).get('name_zh', '') for sid in spell_ids}
@@ -4798,6 +4929,8 @@ def project_skill_damage_product_payload(payload, *, take_ownership=False):
 
 def reviewed_global_display_effects(actor):
     """Frozen-catalog ownership and physical/state identity display projection."""
+    if actor.get('ptr_skill_localization'):
+        return actor.get('global_skill_effects') or []
     from .simc_global_display import normalize_reviewed_global_effects
 
     return normalize_reviewed_global_effects(actor, class_name=_scope_name_key(actor.get('class')))
@@ -4825,6 +4958,7 @@ class SimcSkillDamageSnapshotService:
 
     EXPORTER_SCHEMA_REVISION = 27
     DATASET_SCHEMA_REVISION = 60
+    PTR_DATASET_SCHEMA_REVISION = 61
     MIN_DISPLAY_SCHEMA_REVISION = 51
     # Dataset revisions describe generator semantics. The wire revision only
     # changes when the Dashboard response shape becomes incompatible.
@@ -4860,6 +4994,10 @@ class SimcSkillDamageSnapshotService:
             raise ValueError('指定分支与快照记录不一致。')
 
     @classmethod
+    def dataset_schema_revision(cls, branch):
+        return cls.PTR_DATASET_SCHEMA_REVISION if branch == 'ptr' else cls.DATASET_SCHEMA_REVISION
+
+    @classmethod
     def _has_complete_actor_storage(cls, candidate, total_spec_count):
         return (
             type(total_spec_count) is int and total_spec_count > 0
@@ -4885,27 +5023,33 @@ class SimcSkillDamageSnapshotService:
             and wire_revision == cls.WIRE_SCHEMA_REVISION
         )
         total_spec_count = payload.get('total_spec_count')
+        name_source = payload.get('ptr_skill_localization')
         return (
             cls.LEGACY_WIRE_V1_MIN_DATASET_REVISION
             <= candidate.schema_revision
-            <= cls.DATASET_SCHEMA_REVISION
+            <= cls.dataset_schema_revision(candidate.data_branch)
             and payload.get('payload_format') == cls.PAYLOAD_FORMAT
             and payload.get('storage_format') == cls.STORAGE_FORMAT
             and (legacy_wire_v1 or explicit_wire_v1)
             and isinstance(total_spec_count, int)
             and not isinstance(total_spec_count, bool)
             and total_spec_count > 0
+            and (candidate.schema_revision != cls.PTR_DATASET_SCHEMA_REVISION or (
+                isinstance(name_source, dict) and name_source.get('game_build') == candidate.game_build
+                and re.fullmatch(r'[0-9a-f]{64}', str(name_source.get('source_sha256') or ''))
+            ))
             and cls._has_complete_actor_storage(candidate, total_spec_count)
         )
 
     @classmethod
     def latest_display_snapshot(cls, *, lock=False, data_branch=SimcSkillDamageSnapshot.DATA_BRANCH_RETAIL):
         """Return the newest immutable success that the current Dashboard can decode."""
+        revision = cls.dataset_schema_revision(data_branch)
         candidates = SimcSkillDamageSnapshot.objects.filter(
             data_branch=normalize_skill_damage_branch(data_branch),
             status=SimcSkillDamageSnapshot.STATUS_SUCCEEDED,
             schema_revision__gte=cls.MIN_DISPLAY_SCHEMA_REVISION,
-            schema_revision__lte=cls.DATASET_SCHEMA_REVISION,
+            schema_revision__lte=revision,
             payload__payload_format=cls.PAYLOAD_FORMAT,
         ).order_by('-completed_at', '-id')
         if lock:
@@ -4917,8 +5061,8 @@ class SimcSkillDamageSnapshotService:
         # memory amplification.
         candidates = candidates.filter(payload__storage_format=cls.STORAGE_FORMAT)
         scopes = (
-            candidates.filter(schema_revision=cls.DATASET_SCHEMA_REVISION),
-            candidates.filter(schema_revision__lt=cls.DATASET_SCHEMA_REVISION),
+            candidates.filter(schema_revision=revision),
+            candidates.filter(schema_revision__lt=revision),
         )
         for scope in scopes:
             for candidate in scope:
@@ -4950,7 +5094,7 @@ class SimcSkillDamageSnapshotService:
             publishable_successes = locked.filter(
                 status=SimcSkillDamageSnapshot.STATUS_SUCCEEDED,
                 schema_revision__gte=cls.LEGACY_WIRE_V1_MIN_DATASET_REVISION,
-                schema_revision__lte=cls.DATASET_SCHEMA_REVISION,
+                schema_revision__lte=cls.dataset_schema_revision(branch),
                 payload__payload_format=cls.PAYLOAD_FORMAT,
                 payload__storage_format=cls.STORAGE_FORMAT,
             ).order_by('-completed_at', '-id')
@@ -4986,7 +5130,7 @@ class SimcSkillDamageSnapshotService:
             data_branch=data_branch,
             simc_revision=revision,
             game_build=game_build,
-            schema_revision=cls.DATASET_SCHEMA_REVISION,
+            schema_revision=cls.dataset_schema_revision(data_branch),
             status=SimcSkillDamageSnapshot.STATUS_SUCCEEDED,
         ).order_by('-completed_at', '-id').first()
         if current and cls._is_complete_wire_snapshot(current):
@@ -5015,14 +5159,14 @@ class SimcSkillDamageSnapshotService:
             raise ValueError('SimC 后端缺少 WoW/DBC game build。')
         identity = {
             'simc_revision': revision, 'game_build': game_build, 'data_branch': data_branch,
-            'schema_revision': cls.DATASET_SCHEMA_REVISION,
+            'schema_revision': cls.dataset_schema_revision(data_branch),
         }
         with transaction.atomic():
             deferred_snapshots = SimcSkillDamageSnapshot.objects.defer('payload')
             snapshot, created = deferred_snapshots.get_or_create(
                 simc_revision=revision,
                 game_build=game_build,
-                schema_revision=cls.DATASET_SCHEMA_REVISION,
+                schema_revision=identity['schema_revision'],
                 data_branch=data_branch,
                 defaults={'requested_by_id': requested_by_id, 'payload': {'identity': identity}},
             )
@@ -6430,7 +6574,8 @@ class SimcSkillDamageSnapshotService:
                 'unresolved': [],
             }, take_ownership=True)
             profile_payload['payload_format'] = 'skill_damage_product_v1'
-            profile_payload = localize_skill_damage_payload(profile_payload, take_ownership=True)
+            ptr_context = {'native_talents': getattr(self, '_native_talent_by_entry', None)} if self.data_branch == 'ptr' else {}
+            profile_payload = localize_skill_damage_payload(profile_payload, take_ownership=True, **ptr_context)
             product_actor = profile_payload['actors'][0]
         return (
             product_actor,
@@ -6555,6 +6700,8 @@ class SimcSkillDamageSnapshotService:
         payload.pop('unresolved')
         payload.pop('display_action_count')
         payload['storage_format'] = self.STORAGE_FORMAT
+        if getattr(self, '_ptr_name_source', None):
+            payload['ptr_skill_localization'] = self._ptr_name_source
         return payload
 
     def _legacy_payload_metadata(self):
@@ -6756,6 +6903,13 @@ class SimcSkillDamageSnapshotService:
         try:
             if self.data_branch == 'ptr' and _probe_ptr_game_build(self._binary_path()) != self.snapshot.game_build:
                 raise ValueError('当前 SimC PTR DBC 构建与快照不一致，请重新创建快照。')
+            if self.data_branch == 'ptr' and self.snapshot.schema_revision >= self.PTR_DATASET_SCHEMA_REVISION:
+                from botend.services.wow_spell_display import ptr_spell_name_source
+
+                self._ptr_name_source = ptr_spell_name_source(self.snapshot.game_build)
+                previous = (self.snapshot.payload or {}).get('ptr_skill_localization')
+                if previous and previous != self._ptr_name_source:
+                    raise ValueError('断点对应的 PTR 中文名称来源已变化，拒绝混合发布')
             profiles = self._profiles()
             total_is_known = hasattr(profiles, '__len__')
             total_spec_count = len(profiles) if total_is_known else 0
@@ -6847,6 +7001,9 @@ class SimcSkillDamageSnapshotService:
                     actor, profile_unresolved, profile_raw_action_count = (
                         self._generate_profile_product_actor(profile)
                     )
+                if (getattr(self, '_ptr_name_source', None)
+                        and actor.get('ptr_skill_localization') != self._ptr_name_source):
+                    raise ValueError('专精分片使用了不同的 PTR 中文名称来源')
                 completed_identities.add(profile_identity)
                 raw_action_count += profile_raw_action_count
                 self._publish_profile_product_actor(

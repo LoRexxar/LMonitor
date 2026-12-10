@@ -55,6 +55,19 @@ def attach_skill_damage_source_context(actor):
         token = _text(row.get('token'))
         if token:
             facts[token].add(_fact(row))
+    # 产品可能只保留扁平化子行。只接受导出器明确绑定到该父 token 的根 ID。
+    native_roots = defaultdict(set)
+    for row in rows:
+        parent = _text(row.get('parent_token'))
+        root = _text(row.get('reporting_root_token'))
+        root_id = row.get('reporting_root_spell_id')
+        name = _text(row.get('reporting_root_display_name'))
+        if (row.get('reporting_root_component') is True and parent and parent == root
+                and root != row.get('token') and type(root_id) is int and root_id > 0 and name):
+            native_roots[root].add((root_id, '', name))
+    for root, candidates in native_roots.items():
+        if root not in facts:
+            facts[root] = candidates
 
     by_label = defaultdict(list)
     for row in rows:
