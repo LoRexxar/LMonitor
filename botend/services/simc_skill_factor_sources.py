@@ -46,7 +46,7 @@ def validate_factor_sources(component, component_name, *, require_complete=False
                 raise ValueError('exporter 原生乘数来源身份类型无效。')
             if not row['source_spell_id'] and (
                     not isinstance(row.get('source_file'), str)
-                    or not re.fullmatch(r'engine/(?:[A-Za-z_0-9-]+/)*[A-Za-z_0-9-]+\.(?:hpp|cpp)', row['source_file'])
+                    or not re.fullmatch(r'engine/(?:[A-Za-z_0-9-]+/)*[A-Za-z_0-9-]+\.(?:hpp|cpp|inc)', row['source_file'])
                     or type(row.get('source_line')) is not int or row['source_line'] <= 0):
                 raise ValueError('exporter 手写乘数缺少可核对的原生源码位置。')
     for layer in layers:

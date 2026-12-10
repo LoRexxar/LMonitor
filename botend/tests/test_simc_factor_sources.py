@@ -73,6 +73,19 @@ class FactorSourcesTests(unittest.TestCase):
             broken=copy.deepcopy(component);broken['runtime_factor_sources'][0][field]=value
             with self.assertRaises(ValueError):validate_factor_sources(broken,'direct',require_complete=True)
 
+    def test_included_native_implementation_requires_canonical_path(self):
+        component = self.all_layers()
+        source = component['runtime_factor_sources'][0]
+        source.update(source_spell_id=0, effect_index=0, source_name='', source_kind='native_operation',
+                      source_file='engine/class_modules/sc_mage_live.inc', source_line=2791)
+        validate_factor_sources(component, 'direct', require_complete=True)
+        for path in ('engine/./class_modules/sc_mage_live.inc',
+                     'engine/../sc_mage_live.inc', '/tmp/engine/sc_mage_live.inc',
+                     'engine/class_modules/sc_mage_live.json'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, '原生源码位置'):
+                source['source_file'] = path
+                validate_factor_sources(component, 'direct', require_complete=True)
+
     def test_raid_versatility_cannot_return_even_with_matching_sources(self):
         component=self.all_layers()
         component['runtime_layers']['versatility']=1.03

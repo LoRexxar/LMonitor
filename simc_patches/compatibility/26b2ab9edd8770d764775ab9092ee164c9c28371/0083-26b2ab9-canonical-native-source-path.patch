@@ -1,0 +1,17 @@
+--- a/engine/sc_main.cpp
++++ b/engine/sc_main.cpp
+@@ -2419,7 +2419,13 @@
+       out << ",\"source_spell_id\":" << f.spell_id << ",\"effect_index\":" << f.effect_index;
+       out << ",\"source_name\":"; apl_metadata_json_string(out, f.name);
+       out << ",\"source_kind\":"; apl_metadata_json_string(out, f.spell_id ? "spell_effect" : "native_operation");
+-      out << ",\"source_file\":"; apl_metadata_json_string(out, f.file);
++      // The compiler can retain ./ components from its include search paths.
++      // Keep the actual source filename and line, including included implementations.
++      auto source_file = f.file;
++      for ( auto pos = source_file.find( "/./" ); pos != std::string::npos;
++            pos = source_file.find( "/./", pos ) )
++        source_file.erase( pos, 2 );
++      out << ",\"source_file\":"; apl_metadata_json_string(out, source_file);
+       out << ",\"source_line\":" << f.line;
+       out << ",\"evidence\":\"native_multiplier_dataflow_v1\"}";
+     }

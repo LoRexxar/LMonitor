@@ -88,6 +88,11 @@
       "name": "0082-26b2ab9-dual-dbc-scope-contract.patch",
       "path": "0082-26b2ab9-dual-dbc-scope-contract.patch",
       "sha256": "4eee67a6c4bf5d7bf9d27cf0affb5111d13b2d84e6469b17cc860b28abdfed55"
+    },
+    {
+      "name": "0083-26b2ab9-canonical-native-source-path.patch",
+      "path": "0083-26b2ab9-canonical-native-source-path.patch",
+      "sha256": "03dae6d58d21c8709890a52cae6e6125438e55e4edd8c0d667c899c98c6882aa"
     }
   ]
 }
