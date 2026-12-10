@@ -654,7 +654,7 @@ class SpecStatsService:
                 )
                 stats['enchant_popularity'] = _compute_enchant_popularity(records, top_n=20, data_branch=data_branch)
             else:
-                stats.update(_compute_equipment_statistics(records, top_n=gear_limit))
+                stats.update(_compute_equipment_statistics(records, top_n=gear_limit, data_branch='retail'))
                 stats['gem_popularity'] = _compute_gem_popularity(records, top_n=20)
                 stats['enchant_popularity'] = _compute_enchant_popularity(records, top_n=20)
             stats['secondary_stats'] = _compute_secondary_stats_distribution(records)
@@ -3048,4 +3048,5 @@ def _compute_equipment_statistics(records, top_n=5, *, data_branch='', class_nam
         }
 
     from botend.services.wow_item_display import refresh_localized_equipment
-    return refresh_localized_equipment(result, class_name=class_name, spec_name=spec_name, data_branch=data_branch)
+    return refresh_localized_equipment(
+        result, class_name=class_name, spec_name=spec_name, data_branch=data_branch, observed_equipment=True)

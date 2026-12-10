@@ -25,6 +25,10 @@ KNOWN_STAT_MODIFIERS = frozenset((-1, 0, 1, *range(3, 8), *range(12, 58),
                                 *range(59, 67), *range(71, 75)))
 
 
+class ItemIdentityUnavailable(ValidationError):
+    """身份仓存在，但缺少所请求分支的身份事实。"""
+
+
 def build_key(build):
     if not isinstance(build, str) or not BUILD_RE.fullmatch(build):
         raise ValidationError('装备 game_build 必须是精确四段数字版本')
@@ -180,13 +184,16 @@ def resolve_item_identity(item, *, game_build='', is_ptr=None):
     entries = item.metadata[META_KEY]
     if not isinstance(entries, dict):
         _invalid()
-    current = entries.get('current_by_branch', {}).get('ptr' if is_ptr else 'retail')
-    if current:
-        ref = identity_reference(current, is_ptr=is_ptr)
+    current = entries.get('current_by_branch', {})
+    if not isinstance(current, dict):
+        _invalid()
+    branch = 'ptr' if is_ptr else 'retail'
+    if branch in current:
+        ref = identity_reference(current[branch], is_ptr=is_ptr)
         if ref['item_id'] != item.item_id:
             _invalid()
         return ref
-    refs = []
+    refs, other_entries = [], []
     for build, entry in entries.items():
         if build == 'current_by_branch':
             continue
@@ -194,13 +201,24 @@ def resolve_item_identity(item, *, game_build='', is_ptr=None):
         if not isinstance(entry, dict) or type(entry.get('is_ptr')) is not bool:
             _invalid()
         if entry['is_ptr'] != is_ptr:
+            other_entries.append((build, entry))
             continue
         ref = identity_reference(entry.get('fact'), is_ptr=is_ptr)
         if ref['item_id'] != item.item_id or ref['game_build'] != build:
             _invalid()
         refs.append(ref)
     if not refs:
-        raise ValidationError('缺少同分支精确构建装备身份')
+        # 只有另一分支的有效资料能说明这里是缺项，错误记录应继续按无效事实报告。
+        for stored_branch, fact in current.items():
+            if stored_branch not in ('retail', 'ptr'):
+                _invalid()
+            if identity_reference(fact, is_ptr=not is_ptr)['item_id'] != item.item_id:
+                _invalid()
+        for build, entry in other_entries:
+            ref = identity_reference(entry.get('fact'), is_ptr=not is_ptr)
+            if ref['item_id'] != item.item_id or ref['game_build'] != build:
+                _invalid()
+        raise ItemIdentityUnavailable('缺少同分支精确构建装备身份')
     return max(refs, key=lambda ref: build_key(ref['game_build']))
 
 

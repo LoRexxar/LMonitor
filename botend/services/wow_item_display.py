@@ -455,23 +455,34 @@ def item_display_metadata(
     sources=None, icon_size='small', primary_stat='',
     game_build='', is_ptr=None, frozen_identity=None, legacy_identity=False,
     strict_difficulty=False, data_branch='', strict_variant=False, rank_effects_verified=False,
+    observed_equipment=False,
 ):
     """返回三个装备入口共同消费的稳定展示契约。"""
     from botend.services.wow_item_identity import (
-        has_identity_store, resolve_display_identity, variant_identity, project_item_identity,
+        ItemIdentityUnavailable, has_identity_store, resolve_display_identity,
+        variant_identity, project_item_identity,
     )
     identity = frozen_identity or getattr(snapshot, '_resolved_identity', None)
     from botend.services.wow_data_branch import branch_item, item_display_icon_url, variant_branch
     central_snapshot = snapshot
     effect_branch = data_branch or (variant_branch(variant) if variant is not None else 'ptr' if is_ptr else 'retail')
+    observed_variant_without_identity = False
     if snapshot and variant is not None and not identity:
         projected = branch_item(snapshot, variant_branch(variant))
         if projected is not snapshot:
+            if observed_equipment and type(is_ptr) is bool and has_identity_store(snapshot):
+                try:
+                    resolve_display_identity(snapshot, is_ptr=is_ptr)
+                except ItemIdentityUnavailable:
+                    # 分支变体已核实，只展示该变体的数值与明确属于本分支的名称、图标。
+                    fields = snapshot.metadata['branch_display'][effect_branch]
+                    projected = _observed_item_label(snapshot, fields)
+                    strict_variant = observed_variant_without_identity = True
             snapshot, legacy_identity = projected, True
     if snapshot and not identity and not legacy_identity and has_identity_store(snapshot):
-        if variant is not None:
+        if variant is not None and (not observed_equipment or type(is_ptr) is not bool):
             identity = variant_identity(snapshot, variant)
-        elif game_build or type(is_ptr) is bool:
+        elif variant is not None or game_build or type(is_ptr) is bool:
             identity = resolve_display_identity(snapshot, game_build=game_build, is_ptr=is_ptr)
     if identity:
         snapshot = project_item_identity(snapshot, identity)
@@ -648,7 +659,44 @@ def item_display_metadata(
             f"https://www.wowhead.com/{'ptr-2' if effect_branch == 'ptr' else 'cn'}/item={normalized_id}"
             if normalized_id else ""
         ),
+        **({'variant_status': 'exact', 'quality': None, 'inventory_type': None,
+            'item_class_id': None, 'item_subclass_id': None} if observed_variant_without_identity else {}),
     }
+
+
+def _observed_item_label(snapshot, fields):
+    from botend.services.wow_item_icon_asset import verified_item_icon_asset
+    icon_asset = verified_item_icon_asset(snapshot)
+    return WowItemSnapshot(item_id=snapshot.item_id, name=fields.get('name', ''),
+                           name_zh=fields.get('name_zh', ''), icon=fields.get('icon', ''),
+                           metadata={'display_facts': {'icon': icon_asset}} if icon_asset else {})
+
+
+def _unresolved_observed_equipment(item_id, item_level, data_branch, snapshot):
+    from botend.services.wow_item_identity import ItemIdentityUnavailable, resolve_display_identity
+
+    reason = 'no_exact_variant'
+    identity = None
+    if snapshot is not None and data_branch in ('retail', 'ptr'):
+        try:
+            identity = resolve_display_identity(snapshot, is_ptr=data_branch == 'ptr')
+        except ItemIdentityUnavailable:
+            reason = 'missing_item_identity'
+    label = None
+    if snapshot is not None:
+        # 名称和图标只采用分支事实、同分支身份或无分支冲突的旧资料。
+        branches = (snapshot.metadata or {}).get('branch_display', {})
+        names = identity or {}
+        if not branches and reason == 'no_exact_variant' and not identity:
+            names = {'name': snapshot.name, 'name_zh': snapshot.name_zh, 'icon': snapshot.icon}
+        label = _observed_item_label(snapshot, {**names, **branches.get(data_branch, {})})
+    display = item_display_metadata(item_id, label, item_level=item_level, data_branch=data_branch,
+                                    strict_variant=True)
+    tooltip = f"{display['tooltip']}\n装备资料未解析"
+    display.update(data_branch=data_branch, variant_status='unresolved', variant_reason=reason,
+                   tooltip=tooltip, display_description=tooltip, quality=None, inventory_type=None,
+                   item_class_id=None, item_subclass_id=None)
+    return display
 
 
 def _request_values(request):
@@ -986,7 +1034,7 @@ def _ptr_aggregate_item_display(item_id, snapshot, candidates, item_level, bonus
     return display
 
 
-def load_item_tooltip_metadata(requests, *, aggregate_branch=''):
+def load_item_tooltip_metadata(requests, *, aggregate_branch='', observed_equipment=False):
     """按输入顺序批量匹配活动目录的具体装备变体。"""
     requests = list(requests or [])
     normalized = [_request_values(request) for request in requests]
@@ -1032,7 +1080,7 @@ def load_item_tooltip_metadata(requests, *, aggregate_branch=''):
         # 兼容尚未回填的目录，只在本次已批量加载的资料中解析，不写库。
         if not ptr_requested and _needs_effects_compilation(snapshot):
             snapshot.effects = compile_effects(variants_by_item.get(item_id, []))[0]
-    from botend.services.wow_item_identity import has_identity_store, resolve_display_identity
+    from botend.services.wow_item_identity import ItemIdentityUnavailable, has_identity_store, resolve_display_identity
     for request, (
         item_id, item_level, bonus_ids, primary_stat,
         allow_default_variant, game_build, default_order, require_complete,
@@ -1100,19 +1148,33 @@ def load_item_tooltip_metadata(requests, *, aggregate_branch=''):
                 item_id, snapshot, variants_by_item.get(item_id, []), item_level, bonus_ids, primary_stat, context,
             ))
             continue
+        is_observation = bool(observed_equipment and item_level)
+        observation_branch = context.get('data_branch') if is_observation else ''
+        candidates = variants_by_item.get(item_id, [])
+        if observation_branch:
+            candidates = [row for row in candidates if row.data_branch == observation_branch]
         variant, data_branch = _select_ordinary_item_variant(
-            variants_by_item.get(item_id, []), item_level=item_level, bonus_ids=bonus_ids,
+            candidates, item_level=item_level, bonus_ids=bonus_ids,
             allow_default_variant=allow_default_variant, default_order=default_order,
             require_complete=require_complete, context=context, infer_branch=snapshot is not None,
         )
+        if is_observation and variant is None:
+            result.append(_unresolved_observed_equipment(item_id, item_level, observation_branch or 'retail', snapshot))
+            continue
         snapshot = snapshots.get(item_id) or getattr(variant, 'item', None)
         game_build = str(getattr(variant, 'game_build', '') or '')
-        result.append(item_display_metadata(
-            item_id, snapshot, item_level=item_level, variant=variant, primary_stat=primary_stat,
-            game_build=game_build, is_ptr=(data_branch == 'ptr') if data_branch != 'beta' else None, frozen_identity=identity,
-            legacy_identity=context.get('legacy_identity', False),
-            data_branch=data_branch,
-        ))
+        try:
+            display = item_display_metadata(
+                item_id, snapshot, item_level=item_level, variant=variant, primary_stat=primary_stat,
+                game_build=game_build, is_ptr=(data_branch == 'ptr') if data_branch != 'beta' else None,
+                frozen_identity=identity, legacy_identity=context.get('legacy_identity', False),
+                data_branch=data_branch, observed_equipment=bool(observation_branch),
+            )
+        except ItemIdentityUnavailable:
+            if not is_observation:
+                raise
+            display = _unresolved_observed_equipment(item_id, item_level, data_branch, snapshot)
+        result.append(display)
     return result
 
 
@@ -1196,7 +1258,7 @@ def load_enchantment_catalog(enchantment_ids, *, data_branch=''):
     return result
 
 
-def refresh_localized_equipment(value, *, class_name='', spec_name='', data_branch=''):
+def refresh_localized_equipment(value, *, class_name='', spec_name='', data_branch='', observed_equipment=False):
     """批量刷新已修复物品的旧聚合展示，保留样本数、占比和装等。"""
     rows = []
 
@@ -1204,7 +1266,11 @@ def refresh_localized_equipment(value, *, class_name='', spec_name='', data_bran
         if isinstance(node, dict):
             item_id = _positive_int(node.get('itemID') or node.get('item_id') or node.get('id'))
             if item_id:
-                rows.append((node, item_id))
+                observed = (observed_equipment and data_branch != 'ptr'
+                            and _positive_int(node.get('itemLevel') or node.get('item_level')))
+                rows.append((node, item_id, observed))
+                if observed:
+                    return  # 观察行的派生身份、特效或来源不是独立装备。
             for child in node.values():
                 if isinstance(child, (list, dict)):
                     visit(child)
@@ -1220,21 +1286,30 @@ def refresh_localized_equipment(value, *, class_name='', spec_name='', data_bran
     else:
         localized = {
             item_id for item_id, name_zh in WowItemSnapshot.objects.filter(
-                item_id__in={iid for _, iid in rows},
+                item_id__in={iid for _, iid, _ in rows},
             ).values_list('item_id', 'name_zh')
             if name_zh
         }
-        selected = [(row, iid) for row, iid in rows if iid in localized]
+        selected = [(row, iid, observed) for row, iid, observed in rows if observed or iid in localized]
     requests = [{
         'item_id': iid, 'item_level': row.get('itemLevel') or row.get('item_level'),
         'bonus_ids': row.get('bonusIDs') or row.get('bonus_ids'),
         'allow_default_variant': True, 'default_variant_order': 'lowest',
         'class_name': class_name, 'spec_name': spec_name,
-        **({'data_branch': data_branch} if data_branch else {}),
-    } for row, iid in selected]
-    displays = (load_item_tooltip_metadata(requests, aggregate_branch=data_branch) if data_branch
-                else load_item_tooltip_metadata(requests))
-    for (row, _iid), display in zip(selected, displays):
+        **({'data_branch': data_branch or row.get('data_branch')} if observed
+           else {'data_branch': data_branch} if data_branch else {}),
+    } for row, iid, observed in selected]
+    displays = load_item_tooltip_metadata(
+        requests, aggregate_branch=data_branch, observed_equipment=observed_equipment)
+    for (row, _iid, observed), display in zip(selected, displays):
+        if observed and (display.get('variant_status') or row.get('variant_status') == 'unresolved'):
+            row.update(display)
+            for field in ('reference_variant', 'reference_item_level'):
+                row.pop(field, None)
+            if display.get('variant_status') != 'unresolved':
+                row['variant_status'] = 'exact'
+                row.pop('variant_reason', None)
+            continue
         for field in ('name_zh', 'display_name', 'description_zh', 'display_description'):
             if data_branch == 'ptr' and field == 'display_name' and not (display['name_zh'] or display['name']):
                 continue
@@ -1265,5 +1340,6 @@ def refresh_aggregate_equipment(payload, *, class_name='', spec_name=''):
                 collect(value)
 
     collect(payload)
-    refresh_localized_equipment(groups, class_name=class_name, spec_name=spec_name)
+    refresh_localized_equipment(groups, class_name=class_name, spec_name=spec_name,
+                                data_branch=payload.get('data_branch', ''), observed_equipment=True)
     return payload
