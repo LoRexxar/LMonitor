@@ -183,7 +183,7 @@ def _resolved_talent_dependencies(nodes, version, supplements, *, display_reader
     }
 
 
-def _metadata_dependencies(records, facts, class_name, spec_name, *, context=None):
+def _metadata_dependencies(records, facts, class_name, spec_name, *, context=None, checkpoint_parts=None):
     """Bound reads to the cohort's items and this class's talent universe.
 
     Reuse the statistics item discovery (gear/gems/enchants) and central enchant
@@ -277,6 +277,10 @@ def _metadata_dependencies(records, facts, class_name, spec_name, *, context=Non
     grants_key = ('talent-grants', getattr(version, 'pk', None), class_name)
     if grants_key not in context:
         context[grants_key] = effective_grants(version, class_name)
+    if checkpoint_parts is not None:
+        # 仅标记由本批上下文持有且只读的完整投影，不按物品或原始引用 ID 猜测内容相等。
+        checkpoint_parts.update(talent_nodes=base_key, resolved_talents=resolved_key,
+                                spells=(reader_key, spell_key))
     return {
         # Earlier dependency contracts omitted some actually consumed variants.
         # A matching legacy digest cannot certify those historical results.

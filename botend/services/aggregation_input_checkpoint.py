@@ -1,11 +1,65 @@
 """正文读取前校验范围输入；私有检查点只保存摘要和去重的依赖引用。"""
+import hashlib
+
 from . import wcl_combatant_snapshot as combatants
 from .simc_db_timing import measure_stage
 from .spec_aggregation_cache import load_work, save_work
-from .spec_stats_snapshot import content_digest
+from .spec_stats_snapshot import _bounded_canonical_chunks, _canonical_encoder, content_digest
 
 
 SCHEMA = 'scope-input-v1'
+
+
+def _canonical_json_bytes(value, encoder):
+    for fragment in _bounded_canonical_chunks(value, encoder):
+        yield fragment.encode('utf-8')
+
+
+class _MetadataDigestCache:
+    """仅复用本批次已经捕获的依赖原始字节，范围摘要仍覆盖完整 JSON。"""
+
+    def __init__(self, max_bytes=4 * 1024**2, max_parts=24):
+        self.max_bytes = max_bytes
+        self.max_parts = max_parts
+        self.used_bytes = 0
+        self._parts = {}
+
+    def digest(self, metadata, shared_parts):
+        if not shared_parts:
+            return content_digest(metadata)
+        encoder = _canonical_encoder()
+        digest = hashlib.sha256(b'{')
+        for index, (field, value) in enumerate(sorted(metadata.items())):
+            if index:
+                digest.update(b',')
+            digest.update((encoder.encode(field) + ':').encode('utf-8'))
+            if field in shared_parts:
+                self._update(digest, (field, shared_parts[field]), value, encoder)
+            else:
+                for fragment in _canonical_json_bytes(value, encoder):
+                    digest.update(fragment)
+        digest.update(b'}')
+        return digest.hexdigest()
+
+    def _update(self, digest, key, value, encoder):
+        previous = self._parts.get(key)
+        if previous is not None and previous[0] is value:
+            digest.update(previous[1])
+            return
+
+        remaining = self.max_bytes - self.used_bytes
+        # 语义键来自依赖构造器。若调用方替换了该键对应的值，仍按新值流式计算。
+        save = bytearray() if previous is None and remaining > 0 and len(self._parts) < self.max_parts else None
+        for fragment in _canonical_json_bytes(value, encoder):
+            digest.update(fragment)
+            if save is not None:
+                if len(fragment) > remaining - len(save):
+                    save = None
+                else:
+                    save.extend(fragment)
+        if save is not None:
+            self._parts[key] = (value, save)
+            self.used_bytes += len(save)
 
 
 def input_digest(rows, facts, class_name, spec_name):
@@ -92,11 +146,19 @@ class ScopeInputCheckpoint:
             return None
         try:
             refs = previous['references']
+            shared_parts = {}
             with measure_stage(timings, 'checkpoint_dependency_read'):
                 metadata = (_metadata_dependencies(reference_records(refs), {}, self.class_name,
-                            self.spec_name, context=context) if rows or not self.empty_metadata else {})
+                            self.spec_name, context=context,
+                            checkpoint_parts=shared_parts if context is not None else None)
+                            if rows or not self.empty_metadata else {})
             with measure_stage(timings, 'checkpoint_dependency_digest', database=False):
-                metadata_digest = content_digest(metadata)
+                if shared_parts:
+                    if 'checkpoint-metadata-digest' not in context:
+                        context['checkpoint-metadata-digest'] = _MetadataDigestCache()
+                    metadata_digest = context['checkpoint-metadata-digest'].digest(metadata, shared_parts)
+                else:
+                    metadata_digest = content_digest(metadata)
             if metadata_digest != previous['metadata']:
                 return None
             if not isinstance(previous['fingerprint'], str):

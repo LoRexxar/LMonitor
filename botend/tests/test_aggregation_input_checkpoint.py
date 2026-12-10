@@ -1,6 +1,7 @@
 """提前复用真实范围，覆盖补采、元数据变化、歧义、旧表和损坏恢复。"""
 from collections import defaultdict
-from datetime import timedelta
+from datetime import date, timedelta
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.db import connection
@@ -9,7 +10,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from botend.models import (SeasonMeta, SpecRaidRanking, SpecDungeonRanking, WowItemSnapshot,
-                           WowItemVariantSnapshot, WclCombatantSnapshot)
+                           WowItemVariantSnapshot, WowSpellSnapshot, WclCombatantSnapshot)
 from botend.services import raid_aggregation as raid, dungeon_aggregation as dungeon
 from botend.services import wcl_combatant_snapshot as combatants, wcl_combatant_store as store
 from botend.services import aggregation_input_checkpoint as checkpoint
@@ -138,6 +139,57 @@ class EarlyInputReuseTests(TestCase):
             self.assertEqual(current[1:], previous[1:])
             self.assert_matches_full(current)
             previous = current
+
+    def test_legacy_checkpoints_keep_scope_specific_spell_dependencies(self):
+        ids = (111001, 111002)
+        events = {}
+        for boss, spell_id in enumerate(ids, 1):
+            WowSpellSnapshot.objects.create(spell_id=spell_id, branch='wow', locale='zhCN',
+                                            name_zh=f'独有技能{boss}')
+            event = self.event(boss)
+            event['talentTree'] = [{'spellID': spell_id}]
+            events[boss] = [event]
+        store.persist_events('Report', events)
+        scopes = self.scopes[:2]
+        before = raid.raid_fingerprints(scopes)
+        # 旧写入器按完整元数据计算的摘要应当可以直接命中。
+        with patch.object(raid, '_inputs', side_effect=AssertionError('已有检查点应直接复用')):
+            self.assertEqual(raid.raid_fingerprints(scopes), before)
+        WowSpellSnapshot.objects.filter(spell_id=ids[1]).update(name_zh='第二个范围的技能已变化')
+        with patch.object(raid, '_inputs', wraps=raid._inputs) as inputs:
+            after = raid.raid_fingerprints(scopes)
+        self.assertEqual([call.args[1] for call in inputs.call_args_list], [2])
+        self.assertEqual(after[0], before[0])
+        self.assertNotEqual(after[1], before[1])
+        with patch.object(checkpoint.ScopeInputCheckpoint, 'reuse', return_value=None):
+            self.assertEqual(raid.raid_fingerprints(scopes), after)
+
+    def test_checkpoint_digest_keeps_canonical_bytes_and_respects_budget(self):
+        shared = [{'name': '天赋\n"甲"', 'description': '共用' * 8000,
+                   'amount': Decimal('1.125'), 'start': date(2026, 12, 10), 'parents': (2, 1)}]
+        spells = [(42, {'description': '共享'}), (43, {'description': '另一项'})]
+        inputs = [
+            ({'talent_nodes': shared, 'spells': spells, 'items': [{'id': 7}]},
+             {'talent_nodes': ('Death Knight', 'Frost'), 'spells': (42, 43)}),
+            ({'items': [{'id': 8}], 'spells': spells, 'talent_nodes': shared},
+             {'talent_nodes': ('Death Knight', 'Frost'), 'spells': (42, 43)}),
+            ({'spells': spells[::-1], 'talent_nodes': shared, 'items': [{'id': 7}]},
+             {'talent_nodes': ('Death Knight', 'Frost'), 'spells': (43, 42)}),
+            ({'talent_nodes': [{'name': '新专精'}], 'items': [], 'spells': spells},
+             {'talent_nodes': ('Death Knight', 'Unholy'), 'spells': (42, 43)}),
+        ]
+        expected = [content_digest(metadata) for metadata, _ in inputs]
+        self.assertEqual(len(set(expected)), len(inputs))
+        cache = checkpoint._MetadataDigestCache()
+        with patch.object(checkpoint, '_canonical_json_bytes', wraps=checkpoint._canonical_json_bytes) as encode:
+            self.assertEqual([cache.digest(metadata, keys) for metadata, keys in inputs], expected)
+        self.assertEqual(sum(call.args[0] is shared for call in encode.call_args_list), 1)
+        self.assertEqual(sum(call.args[0] is spells for call in encode.call_args_list), 1)
+        for small in (checkpoint._MetadataDigestCache(max_bytes=10),
+                      checkpoint._MetadataDigestCache(max_parts=1)):
+            self.assertEqual([small.digest(metadata, keys) for metadata, keys in inputs], expected)
+            self.assertLessEqual(small.used_bytes, small.max_bytes)
+            self.assertLessEqual(len(small._parts), small.max_parts)
 
     def test_new_same_name_actor_invalidates_unique_match_but_teammate_does_not(self):
         self.persist()

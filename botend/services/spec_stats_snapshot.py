@@ -88,18 +88,21 @@ def _bounded_canonical_chunks(value, encoder, *, byte_budget=256 * 1024, node_bu
     yield from chunks(value)
 
 
-def content_digest(value):
-    """Canonical content hash using the publisher's JSON scalar encoding."""
+def _canonical_encoder():
     def encode(obj):
         if isinstance(obj, Decimal):
             return float(obj)
         if isinstance(obj, (date, datetime)):
             return obj.isoformat()
         raise TypeError(f'Unsupported snapshot scalar: {type(obj).__name__}')
+    return json.JSONEncoder(sort_keys=True, ensure_ascii=False,
+                            separators=(',', ':'), allow_nan=False, default=encode)
+
+
+def content_digest(value):
+    """Canonical content hash using the publisher's JSON scalar encoding."""
     digest = hashlib.sha256()
-    encoder = json.JSONEncoder(sort_keys=True, ensure_ascii=False,
-                               separators=(',', ':'), allow_nan=False, default=encode)
-    for fragment in _bounded_canonical_chunks(value, encoder):
+    for fragment in _bounded_canonical_chunks(value, _canonical_encoder()):
         digest.update(fragment.encode('utf-8'))
     return digest.hexdigest()
 
