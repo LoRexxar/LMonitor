@@ -5991,8 +5991,7 @@ function initSystemAlerts() {
 function renderSimcSkillIdentity(action) {
     const name = action.display_name || action.name || '未命名技能';
     const spellId = action.spell_id || '-';
-    const description = action.description_zh || action.description || '';
-    const tooltipAttrs = renderSimcTooltipAttrs(name, description);
+    const tooltipAttrs = renderSimcTooltipAttrs(name, action.description_zh, action.description);
     const sourceLabel = action.source_context && action.source_context.display_label
         || '';
     const sourceHtml = sourceLabel
@@ -6000,8 +5999,17 @@ function renderSimcSkillIdentity(action) {
     return `<div class="font-semibold text-gray-900"><span${tooltipAttrs}>${escapeHtml(name)}</span> <span class="font-mono text-xs font-normal text-stone-600">技能 ID：${escapeHtml(spellId)}</span></div>${sourceHtml}`;
 }
 
-function renderSimcTooltipAttrs(name, description) {
-    const text = String(description || '').trim();
+function simcSkillTooltipText(...descriptions) {
+    for (const description of descriptions) {
+        const text = String(description || '').trim();
+        // 快照可能保存了未展开的法术说明引用或已经损坏的占位符。
+        if (text && !/^(?:\$@?spelldesc|2pelldesc)\d+$/i.test(text)) return text;
+    }
+    return '';
+}
+
+function renderSimcTooltipAttrs(name, ...descriptions) {
+    const text = simcSkillTooltipText(...descriptions);
     if (!text) return '';
     return ` data-wow-item-tooltip="${escapeHtml(text)}" data-wow-item-tooltip-name="${escapeHtml(name)}" title="${escapeHtml(text)}" tabindex="0"`;
 }
@@ -6012,10 +6020,10 @@ function renderSimcConditionDescription(label, variant) {
         if (name && description) descriptions.set(String(name), String(description));
     };
     add(variant.talent_name_zh || variant.talent_name,
-        variant.talent_description_zh || variant.talent_description);
+        simcSkillTooltipText(variant.talent_description_zh, variant.talent_description));
     (Array.isArray(variant.runtime_conditions) ? variant.runtime_conditions : []).forEach(condition => {
         if (!condition) return;
-        const description = condition.description_zh || condition.description;
+        const description = simcSkillTooltipText(condition.description_zh, condition.description);
         add(condition.display_name || condition.name_zh || condition.name, description);
         add(String(condition.token || '').replace(/^(buff|debuff)\./, ''), description);
     });
@@ -6205,9 +6213,8 @@ function renderSimcSkillDamageSnapshot(snapshot) {
                 .filter(stacks => Number.isInteger(stacks) && stacks > 1)
                 .map(stacks => `${stacks}层`);
             const displayName = stackLabels.length ? `${name}（${stackLabels.join('，')}）` : name;
-            const effectDescription = effect.description_zh || effect.talent_description_zh
-                || effect.description || effect.talent_description || '';
-            const effectTooltipAttrs = renderSimcTooltipAttrs(displayName, effectDescription);
+            const effectTooltipAttrs = renderSimcTooltipAttrs(displayName,
+                effect.description_zh, effect.talent_description_zh, effect.description, effect.talent_description);
             const displayCondition = String(effect.runtime_condition_display || effect.runtime_condition || '').split('；')
                 .filter(part => !['全局增伤分量在职业初始化前排除', '生效条件不改变作用域分类', '倍率随天赋等级变化'].includes(part.trim()))
                 .join('；');
@@ -6297,7 +6304,7 @@ function renderSimcSkillDamageSnapshot(snapshot) {
     talentFilterList.innerHTML = renderConditionFilterOptions(talentConditions, talentConditionDescriptions)
         || '<span class="text-xs text-stone-500">当前列表没有单项天赋条件</span>';
     buffFilterList.innerHTML = renderConditionFilterOptions(buffConditions, buffConditionDescriptions)
-        || '<span class="text-xs text-stone-500">当前列表没有 Buff 条件</span>';
+        || '<span class="text-xs text-stone-500">当前列表没有状态效果条件</span>';
     if (talentConditions.size || buffConditions.size) conditionFilters.classList.remove('hidden');
 
     // Paged rows are already globally filtered and ordered by the same JS

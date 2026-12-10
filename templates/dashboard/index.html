@@ -559,7 +559,7 @@
     <script src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover" defer></script>
     <script src="{% static 'portal/js/talent_tree_thumbnail.js' %}?v=20260817_thumbnail_compact" defer></script>
 <script src="{% static 'dashboard/js/simc_skill_query.js' %}?v=20261210_ptr_names" defer></script>
-<script src="{% static 'dashboard/js/main.js' %}?v=20261210_ptr_names" defer></script>
+<script src="{% static 'dashboard/js/main.js' %}?v=20261210_ptr_tooltips" defer></script>
     {% if 'content.class-guides' in dashboard_permissions or 'tools.wow-localization' in dashboard_permissions %}
     <link rel="stylesheet" href="{% static 'dashboard/css/class_guides.css' %}?v=20260908_shared_localization">
     <script src="{% static 'dashboard/js/guide_management.js' %}?v=20260909_tag_disclaimers" defer></script>
@@ -2108,7 +2108,7 @@
                             <section id="simc-skill-damage-panel" class="rounded-2xl border border-stone-200 bg-white p-6 shadow-lg">
                                 <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                                     <div>
-                                        <div class="text-xs font-bold uppercase tracking-wider text-stone-500">DBC VERSION SNAPSHOT</div>
+                                        <div class="text-xs font-bold tracking-wider text-stone-500">客户端数据版本快照</div>
                                         <h3 class="mt-1 text-xl font-semibold text-gray-900">技能归一化伤害</h3>
                                         <p class="mt-1 text-sm text-gray-600">基础伤害按 AP/SP 100 归一化，基础暴击率为 20%，精通 50%、全能 0%。基础伤害列依次显示技能基础归一化伤害、计入实际暴击率与暴击伤害后的基础期望。右侧公式从基础期望开始，依次乘以天赋等独立倍率，得到最终归一化伤害；加成不同的分段分别计算后求和，护甲倍率单独显示。技能与天赋的局部暴击修正继续生效。公共伤害分量与团队增益在生成前排除，并在上方单独列出。</p>
                                         <div class="mt-2 inline-flex rounded-full bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800">统一基础暴击率：20%（最终显示含暴击的伤害期望）</div>

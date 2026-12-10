@@ -384,3 +384,39 @@ assert.match(renderText(), /基础期望（含暴击） 100 × 0 ≈ 0/);
 assert.match(renderText(), /含暴击、暴伤的基础期望：未解析/);
 assert.doesNotMatch(renderText(), /NaN|Infinity|公式未完整解析|证据不完整/);
 console.log('多段暴击基础期望、独立天赋倍率、不同来源分组及零伤害边界通过。');
+
+// PTR 71269 的名称可用时，缺失或损坏的说明不影响行、条件及伤害数值。
+payload.actors[0].actions = [{
+    token: 'lava_lash', spell_id: 60103, display_name: '熔岩猛击',
+    variant: {runtime_conditions: [
+        {token: 'buff.drunk', scope: 'self', spell_id: 103164, name_zh: '醉鬼', description_zh: '醉饮抢来的蜜风果酒。'},
+        {token: 'buff.wind_shear', scope: 'self', spell_id: 115356, name_zh: '风切'},
+    ]},
+    product: {final_normalized_damage: 61},
+}, {
+    token: 'unholy_aura', spell_id: 1268917, display_name: '邪恶光环',
+    description_zh: '2pelldesc377440',
+    product: {final_normalized_damage: 126},
+}];
+payload.actors[0].global_skill_effects = [{display_name: '升腾', source_spell_ids: [114051],
+    projections: [{kind: 'damage_multiplier', value: 1.2}]}];
+const originalActions = structuredClone(payload.actors[0].actions);
+const ptrTooltips = render();
+assert.match(ptrTooltips, /<span>熔岩猛击<\/span>.*技能 ID：60103/);
+assert.match(ptrTooltips, /<span>邪恶光环<\/span>.*技能 ID：1268917/);
+assert.match(ptrTooltips, /data-wow-item-tooltip="醉饮抢来的蜜风果酒。"[^>]*>醉鬼/);
+assert.match(ptrTooltips, /自身存在 风切 效果时/);
+assert.doesNotMatch(ptrTooltips, /2pelldesc377440|data-wow-item-tooltip-name="风切"/);
+assert.match(element('simc-skill-damage-filter-buffs').innerHTML, /data-wow-item-tooltip="醉饮抢来的蜜风果酒。"/);
+assert.doesNotMatch(element('simc-skill-damage-filter-buffs').innerHTML, /data-wow-item-tooltip-name="自身：风切"/);
+const ascendance = element('simc-skill-damage-global-modifiers').innerHTML;
+assert.match(ascendance, /升腾/);
+assert.match(ascendance, /1\.2×/);
+assert.doesNotMatch(ascendance, /data-wow-item-tooltip/);
+assert.match(renderText(), /126/);
+assert.deepEqual(payload.actors[0].actions, originalActions);
+assert.equal(context.renderSimcTooltipAttrs('邪恶光环', '$spelldesc377440'), '');
+assert.match(context.renderSimcTooltipAttrs('邪恶光环', '2pelldesc377440', '有效说明'), /data-wow-item-tooltip="有效说明"/);
+payload.actors[0].actions[0].variant.runtime_conditions = [];
+render();
+assert.match(element('simc-skill-damage-filter-buffs').innerHTML, /当前列表没有状态效果条件/);
