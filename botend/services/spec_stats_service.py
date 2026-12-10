@@ -2652,22 +2652,17 @@ def _resolve_player_gear(player):
     if (player.realm or '').strip().casefold() == 'anonymous':
         return {'items': [], 'source': '匿名角色未公开装备资料'}
 
-    ranking = SpecDungeonRanking.objects.filter(
-        character_name=player.character_name,
-        class_name=player.class_name,
-        spec_name=player.spec_name,
-    ).exclude(gear_json='[]').first()
-    if not ranking:
-        ranking = SpecRaidRanking.objects.filter(
+    for model in (SpecDungeonRanking, SpecRaidRanking):
+        ranking = model.objects.filter(
             character_name=player.character_name,
             class_name=player.class_name,
             spec_name=player.spec_name,
-        ).exclude(gear_json='[]').first()
-    if ranking:
-        return {
-            'items': _normalize_gear_items(getattr(ranking, 'gear_json', []) or []),
-            'source': '本地 WCL 榜单回填',
-        }
+        ).exclude(gear_json='[]').only('gear_json').order_by('pk').first()
+        if ranking:
+            return {
+                'items': _normalize_gear_items(ranking.gear_json or []),
+                'source': '本地 WCL 榜单回填',
+            }
     return {
         'items': [],
         'source': '暂无稳定装备来源',

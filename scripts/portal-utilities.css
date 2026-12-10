@@ -1,0 +1,6 @@
+/* 在项目根目录重新生成首页与天赋页使用的静态样式：
+   npx --yes tailwindcss@3.4.17 -i scripts/portal-utilities.css --content "templates/portal/index.html,templates/portal/talent_simulator.html,templates/portal/_*.html,templates/shared/_*.html,static/portal/js/*.js,static/shared/js/*.js" --minify -o static/portal/css/portal_utilities.css
+*/
+@tailwind base;
+@tailwind components;
+@tailwind utilities;

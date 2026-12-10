@@ -13,7 +13,7 @@
         .talent-thumbnail-page { display: flex; width: max-content; max-width: 100%; }
     </style>
     {% else %}
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="{% static 'portal/css/portal_utilities.css' %}?v=1">
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
     <link rel="stylesheet" href="{% static 'portal/css/talent-tree-theme.css' %}?v=talent-ui-20261207c">

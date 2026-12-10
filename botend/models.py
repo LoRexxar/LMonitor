@@ -3420,6 +3420,7 @@ class SpecDungeonRanking(models.Model):
             models.Index(fields=['season_id', 'dungeon_id', 'last_updated'], name='idx_dungeon_freshness'),
             models.Index(fields=['season_id', 'region', 'character_name', 'realm', '-fight_started_at'],
                          name='idx_dungeon_character_fights'),
+            models.Index(fields=['character_name', 'class_name', 'spec_name'], name='idx_dungeon_player_gear'),
         ]
 
     def __str__(self):
@@ -3469,6 +3470,7 @@ class SpecRaidRanking(models.Model):
             models.Index(fields=['season_id', 'boss_id', 'difficulty', 'class_name', 'spec_name'], name='idx_boss_diff_spec'),
             models.Index(fields=['class_name', 'spec_name', 'season_id', 'dps'], name='idx_raid_spec_dps'),
             models.Index(fields=['season_id', 'last_updated'], name='idx_raid_freshness'),
+            models.Index(fields=['character_name', 'class_name', 'spec_name'], name='idx_raid_player_gear'),
         ]
 
     def __str__(self):

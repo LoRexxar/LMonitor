@@ -15,7 +15,9 @@ from collections import defaultdict
 
 from django.http import Http404, JsonResponse
 from django.shortcuts import render
+from django.utils.decorators import method_decorator
 from django.views import View
+from django.views.decorators.gzip import gzip_page
 
 from botend.constants.wow import CLASS_CN, CLASS_SPEC_MAP, SPEC_CN, SPEC_ICON, SPEC_IDENTITY_MAP, SPEC_ROLE
 from botend.constants.hero_talents import (
@@ -465,6 +467,7 @@ class PortalTalentSimulatorView(View):
 
 
 class PortalTalentSimulatorAPIView(View):
+    @method_decorator(gzip_page)
     def get(self, request):
         build_code = request.GET.get('code') or ''
         hero_subtree = request.GET.get('hero_subtree') or request.GET.get('hero') or ''

@@ -8,7 +8,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     {% include 'shared/_site_favicon.html' %}
     <title>魔兽世界每日节奏 WowDaily.cn</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    {% if not request.GET.home_retry %}
+    <link rel="preload" as="fetch" crossorigin href="{% url 'portal_wow_today_latest' %}">
+    <link rel="preload" as="fetch" crossorigin href="{% url 'portal_daily_report_latest' %}">
+    {% endif %}
+    <link rel="stylesheet" href="{% static 'portal/css/portal_utilities.css' %}?v=1">
     <link rel="stylesheet" href="{% static 'shared/css/bluepost-channel.css' %}?v=20261108_channel_colors_1">
     <script src="{% static 'portal/js/portal-theme.js' %}?v=shared-header2"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261201_activity_calendar">
