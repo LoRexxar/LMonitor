@@ -115,6 +115,7 @@ class PtrSkillSnapshotServiceTests(TestCase):
         upstream = profile('warrior_arms', 'simc_upstream:ptr:warrior_arms')
         profile('warrior_arms', 'wcl_ptr:warrior_arms', source=SimcProfile.SOURCE_WCL)
         wcl = profile('mage_fire', 'wcl_ptr:mage_fire', source=SimcProfile.SOURCE_WCL)
+        profile('druid_restoration', 'wcl_ptr:druid_restoration', source=SimcProfile.SOURCE_WCL)
         profile('mage_frost', 'simc_upstream:live:mage_frost', ptr=False)
         version, _ = WowTalentVersion.objects.update_or_create(
             key='ptr', defaults={'branch': 'ptr', 'is_active': True, 'status': 'active',

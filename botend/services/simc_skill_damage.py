@@ -5076,7 +5076,8 @@ class SimcSkillDamageSnapshotService:
             upstream_specs = {canonical_simc_profile_identity(row.spec, row.class_name) for row in upstream}
             rows = upstream + [
                 row for row in rows.filter(source=SimcProfile.SOURCE_WCL, system_key__startswith='wcl_ptr:')
-                if canonical_simc_profile_identity(row.spec, row.class_name) not in upstream_specs
+                if canonical_simc_profile_identity(row.spec, row.class_name) in SIMC_REQUIRED_PROFILE_SPECS
+                and canonical_simc_profile_identity(row.spec, row.class_name) not in upstream_specs
             ]
         profiles_with_identities = [
             (profile, canonical_simc_profile_identity(
