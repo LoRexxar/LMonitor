@@ -760,14 +760,50 @@ class Command(BaseCommand):
                     generated.write(baseline.content)
                 generated_profiles.append(generated.name)
             profiles.extend(generated_profiles)
-            self._run(
-                [binary_path or self.simc_binary_path, *profiles,
-                 f'apl_metadata_export={path}',
-                 f'apl_metadata_revision={git_hash}',
-                 f'apl_metadata_game_build={wow_build}'],
-                cwd=self.simc_source_dir, timeout=120,
-                status='导出 SimC runtime APL manifest', progress=92,
-            )
+            primary_prefix = f'{os.path.basename(profile_dir)}_'
+            fallback_prefix = f'{os.path.basename(fallback_dir)}_'
+            substituted = set()
+            while True:
+                try:
+                    self._run(
+                        [binary_path or self.simc_binary_path, *profiles,
+                         f'apl_metadata_export={path}',
+                         f'apl_metadata_revision={git_hash}',
+                         f'apl_metadata_game_build={wow_build}'],
+                        cwd=self.simc_source_dir, timeout=120,
+                        status='导出 SimC runtime APL manifest', progress=92,
+                    )
+                    break
+                except CommandError as exc:
+                    if profile_dir == fallback_dir or not os.path.isdir(fallback_dir):
+                        raise
+                    match = re.search(r"Player '([^']+)'", str(exc))
+                    if not match:
+                        raise
+                    failed_name = match.group(1)
+                    if not failed_name.startswith(primary_prefix):
+                        raise
+                    failed_file = os.path.join(profile_dir, f'{failed_name}.simc')
+                    if failed_file not in profiles or failed_file in substituted:
+                        raise
+                    fallback_file = os.path.join(
+                        fallback_dir,
+                        f'{fallback_prefix}{failed_name[len(primary_prefix):]}.simc',
+                    )
+                    if not os.path.isfile(fallback_file):
+                        raise
+                    substituted.add(failed_file)
+                    profiles = [
+                        fallback_file if item == failed_file else item
+                        for item in profiles
+                    ]
+                    if hasattr(self, 'row'):
+                        self._set_status(
+                            progress=92,
+                            status='导出 SimC runtime APL manifest',
+                            error='',
+                            updating=True,
+                        )
             if not os.path.isfile(path):
                 self._fail('SimC runtime manifest 缺失', 'SimC 导出未生成 manifest', progress=92)
             with open(path, encoding='utf-8') as manifest:

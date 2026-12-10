@@ -166,3 +166,39 @@ class RuntimeManifestProfileCoverageTests(TestCase):
                 self.assertFalse(self.captured['manifest'].exists())
                 self.assertEqual(len(self.captured['generated']), 1)
                 self.assertTrue(all(not path.exists() for path in self.captured['generated']))
+
+    def test_mid2_failed_variant_falls_back_to_exact_same_hero_mid1(self):
+        base = self.profile('MID2', 'Feral')
+        hero_mid2 = self.profile('MID2', 'Feral', '_DruidOfTheClaw')
+        hero_mid1 = self.profile('MID1', 'Feral', '_DruidOfTheClaw')
+        attempts = []
+
+        def flaky_export(argv, **kwargs):
+            inputs = [Path(value) for value in argv[1:] if '=' not in value]
+            attempts.append(inputs)
+            if hero_mid2 in inputs:
+                raise CommandError(
+                    "Player 'MID2_Druid_Feral_DruidOfTheClaw': Unable to find expansion talent '136814'."
+                )
+            self.export_process_double(argv, **kwargs)
+
+        with patch.object(self.command, '_run', side_effect=flaky_export):
+            result = self.command._export_runtime_manifest(REVISION, BUILD)
+        self.addCleanup(lambda: Path(result).unlink(missing_ok=True))
+
+        self.assertEqual(attempts, [[base, hero_mid2], [base, hero_mid1]])
+        self.assertEqual(self.captured['inputs'], [base, hero_mid1])
+
+    def test_mid2_failed_variant_without_same_hero_mid1_fails_closed(self):
+        self.profile('MID2', 'Feral')
+        self.profile('MID2', 'Feral', '_DruidOfTheClaw')
+
+        def failed_export(argv, **kwargs):
+            raise CommandError(
+                "Player 'MID2_Druid_Feral_DruidOfTheClaw': Unable to find expansion talent '136814'."
+            )
+
+        with patch.object(self.command, '_run', side_effect=failed_export) as run:
+            with self.assertRaises(CommandError):
+                self.command._export_runtime_manifest(REVISION, BUILD)
+        run.assert_called_once()
