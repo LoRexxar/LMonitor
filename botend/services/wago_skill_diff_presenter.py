@@ -101,6 +101,8 @@ class Change:
     evidence: str = ''
     source: str = ''
     effect_index: int | None = None
+    source_build: str = ''
+    source_push: int | None = None
 
     @property
     def minor(self):
@@ -191,7 +193,8 @@ def changes_for(spell_id, entry, *, hotfix=False):
                 for field in row['fields']:
                     old, new = (str(field[side]) if field.get(side) is not None else '' for side in ('before', 'after'))
                     yield Change(spell_id, table, field['field'], '' if action == 'observed' else old,
-                                 new, effect, action, source, meta.get('EffectIndex'))
+                                 new, effect, action, source, meta.get('EffectIndex'),
+                                 meta.get('SourceBuild') or '', meta['PushID'])
                 continue
             for field in row.get('fields') or ():
                 key = field['field']
@@ -773,17 +776,23 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
         details = []
         for change in facts:
             origin = f'<small>副法术 #{change.spell_id}</small>' if change.spell_id != spell.id else ''
+            evidence = ''
             if hotfix:
                 index = f' · 效果(#{change.effect_index})' if change.effect_index is not None else ''
                 origin = (f'<small class="impact-evidence">{html.escape(change.source)}{index} · '
                           f'{HOTFIX_EVIDENCE[change.evidence]}</small>')
+                if change.effect_index is not None:
+                    evidence = (f' data-effect-index="{change.effect_index}" '
+                                f'data-source-build="{html.escape(change.source_build)}" '
+                                f'data-source-push="{change.source_push}"')
             key = html.escape(f'{change.table}.{change.key}')
-            details.append(f'<tr><th scope="row">{origin}<code>{key}</code></th>'
+            details.append(f'<tr{evidence}><th scope="row">{origin}<code>{key}</code></th>'
                            f'<td>{_value("old", change.old) if change.old != "" else "—"}</td>'
                            f'<td>{_value("new", change.new) if change.new != "" else "—"}</td></tr>')
         direction_badge = f'<span class="direction">{TONES[tone]}</span>' if core and not hotfix else ''
+        evidence_mode = ' data-hotfix-effect-fields' if hotfix else ''
         return (
-            f'<article class="spell" id="{ident}" data-spell-id="{spell.id}" data-tone="{tone}" '
+            f'<article class="spell" id="{ident}" data-spell-id="{spell.id}" data-tone="{tone}"{evidence_mode} '
             f'data-search="{html.escape(search.lower())}">'
             f'<header class="spell-head">{icon}<span class="spell-initial" aria-hidden="true">{html.escape(spell.name[:1])}</span>'
             f'<div class="spell-title-row">{title}{tag}{direction_badge}'

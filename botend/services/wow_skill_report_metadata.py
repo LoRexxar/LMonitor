@@ -125,7 +125,7 @@ def report_spell_entries(html_text):
     soup = BeautifulSoup(html_text, 'html.parser')
     entries = {}
     for node in soup.select('.spell[id^="spell-"]')[:300]:
-        raw_id = node.get('id', '').removeprefix('spell-')
+        raw_id = node.get('data-spell-id') or node.get('id', '').removeprefix('spell-')
         if not raw_id.isdigit():
             continue
         title = node.select_one('.spell-title')
@@ -133,7 +133,8 @@ def report_spell_entries(html_text):
         indices = set()
         for detail in node.select('.impact-evidence, .line'):
             indices.update(int(x) for x in re.findall(r'\(#(\d+)\)', detail.get_text()))
-        entries[int(raw_id)] = {'name': title.get_text(strip=True) if title else '', 'indices': indices}
+        entry = entries.setdefault(int(raw_id), {'name': title.get_text(strip=True) if title else '', 'indices': set()})
+        entry['indices'].update(indices)
     return entries
 
 

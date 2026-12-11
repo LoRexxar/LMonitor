@@ -474,3 +474,26 @@ class HotfixPublicationPresentationTests(TestCase):
         self.assertEqual(len(self.read(row.content_html_path).select('article.record')), 1)
         self.rerender(row, sources)
         self.assertEqual((self.root / 'static' / row.content_html_path).read_bytes(), original)
+
+    def test_frozen_baseline_wins_and_legacy_same_key_value_drift_is_refused(self):
+        after = dict(ID='1364133', SpellID='1322191', EffectIndex='0', EffectBasePointsF='50')
+        fact = self.fact(101, 'SpellEffect', 1364133, after, baseline={**after, 'EffectBasePointsF': '100'})
+        with self.settings(WAGO_HOTFIX_FIELD_BASELINE_LOOKUPS=32), patch.object(
+            WagoSkillDiffMonitor, '_fetch_hotfix_db2_baseline_row',
+            return_value={**after, 'EffectBasePointsF': '75'},
+        ) as lookup:
+            row, sources = self.publish([fact])
+            path = self.root / 'static' / row.content_html_path
+            before = path.read_bytes()
+            self.assertIn('100 → 50', self.read(row.content_html_path).select_one('[data-baseline-key]').get_text())
+            self.rerender(row, sources)
+            self.assertEqual(path.read_bytes(), before)
+            lookup.assert_not_called()
+
+            fact.pop('client_baseline')
+            row.source_facts_json = json.dumps([fact])
+            row.save(update_fields=['source_facts_json'])
+            with self.assertRaisesMessage(CommandError, 'changed field values for 1 verified client DB2'):
+                self.rerender(row, sources)
+            lookup.assert_called_once_with('SpellEffect', self.build, 1364133, 'enUS')
+            self.assertEqual(path.read_bytes(), before)

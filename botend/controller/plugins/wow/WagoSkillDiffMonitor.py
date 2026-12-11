@@ -4721,11 +4721,12 @@ class WagoSkillDiffMonitor(BaseScan):
             pid = self._to_int(source.get('push_id'))
             version = source_version(fact)
             after = fact.get('after') or {}
-            baseline = None
             baseline_eligible = tkey(table) != 'spellinterrupts'
-            if baseline_eligible and baseline_position < baseline_limit and version and rid > 0:
+            frozen_baseline = fact.get('client_baseline')
+            baseline = frozen_baseline if baseline_eligible and isinstance(frozen_baseline, dict) else None
+            if baseline is None and baseline_eligible and baseline_position < baseline_limit and version and rid > 0:
                 baseline = self._fetch_hotfix_db2_baseline_row(table, version, rid, locale)
-            elif (tkey(table) == 'spellmisc' and sibling_lookups < sibling_limit
+            elif (baseline is None and tkey(table) == 'spellmisc' and sibling_lookups < sibling_limit
                   and (pid, version, self._to_int(after.get('SpellID'))) in verified_range_siblings
                   and 'RangeIndex' in after and version and rid > 0):
                 sibling_lookups += 1

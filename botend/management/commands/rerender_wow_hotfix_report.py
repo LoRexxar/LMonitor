@@ -18,6 +18,14 @@ from botend.models import WowHotfixReport
 from botend.services.wago_hotfix_source import source_ids_sha256
 
 
+def _baseline_fields(document):
+    comparisons = {}
+    for card in document.select('[data-baseline-key]'):
+        fields = tuple(row.get_text(' ', strip=True) for row in card.select(':scope > ul > li'))
+        comparisons.setdefault(card['data-baseline-key'], []).append(fields)
+    return comparisons
+
+
 class Command(BaseCommand):
     help = '重绘已核实热修报告；可显式补充旧值，保持原始来源与采集游标不变'
 
@@ -166,10 +174,9 @@ class Command(BaseCommand):
                 max_enrich = 0 if explicit_full_only else (50 if max_enrich_setting is None else int(max_enrich_setting))
                 previous_full = targets[0].read_text(encoding='utf-8')
                 class_fragment = (cls or {}).get('fragment') or ''
+                published_full = BeautifulSoup(previous_full, 'html.parser')
                 if keep_paired_title:
-                    published_class = BeautifulSoup(previous_full, 'html.parser').select_one(
-                        'main > .skill-report--v2',
-                    )
+                    published_class = published_full.select_one('main > .skill-report--v2')
                     if published_class:
                         class_fragment = str(published_class) + str(published_class.find_next_sibling('script') or '')
                 summary_title = (row.summary_title if keep_paired_title else
@@ -213,9 +220,11 @@ class Command(BaseCommand):
                 if (full_text.count("<article class='record'") != expected_count
                         or (not full_only and len(spell_ids) != cls['spell_count'])):
                     raise CommandError('Re-rendered HTML omitted frozen source records or class spells')
-                old_comparisons = set(re.findall(r"data-baseline-key='([^']+)'", previous_full))
-                new_comparisons = set(re.findall(r"data-baseline-key='([^']+)'", full_text))
-                lost = old_comparisons - new_comparisons
+                old_comparisons = _baseline_fields(published_full)
+                new_comparisons = _baseline_fields(BeautifulSoup(full_text, 'html.parser'))
+                lost = old_comparisons.keys() - new_comparisons.keys()
+                changed = sum(old_comparisons[key] != new_comparisons[key]
+                              for key in old_comparisons.keys() & new_comparisons.keys())
                 old_names = previous_full.count("class='reader-db2-name-card'")
                 new_names = full_text.count("class='reader-db2-name-card'")
                 old_range_refs = set(re.findall(r"data-range-context='([^']+)'", previous_full))
@@ -228,6 +237,9 @@ class Command(BaseCommand):
                         f'{old_names - min(old_names, new_names)} names, '
                         f'{len(lost_range_refs)} range references; original kept'
                     )
+                if changed:
+                    raise CommandError(f'Re-rendered HTML changed field values for {changed} verified client DB2 '
+                                       'baseline comparisons; original kept')
                 expected_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
                 files_changed = any(hashlib.sha256(target.read_bytes()).hexdigest() != digest
                                     for target, digest in zip(targets, expected_hashes))

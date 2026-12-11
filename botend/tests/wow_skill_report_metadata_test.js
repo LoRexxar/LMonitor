@@ -63,3 +63,36 @@ test('relation rendering preserves frozen changes without repeated empty placeho
     });
   }
 });
+
+test('duplicated spell cards show only the matching DB2 build and push fields', async t => {
+  function card(suffix, build, push, before) {
+    return `<article class="spell" id="spell-42${suffix}" data-spell-id="42" data-hotfix-effect-fields>
+      <header class="spell-head"><div class="spell-title-row"><strong class="spell-title">Adjust</strong>
+        <a href="https://example.test/">Source</a></div></header>
+      <details class="tech-details"><table><thead><tr><th>字段</th><th>比较值</th><th>新值</th></tr></thead>
+        <tbody><tr data-effect-index="0" data-source-build="${build}" data-source-push="${push}">
+          <th><small class="impact-evidence">效果(#0)</small>EffectBasePointsF</th>
+          <td><del>${before}</del></td><td><ins>50</ins></td>
+        </tr></tbody></table></details></article>`;
+  }
+  const dom = new JSDOM(`<main data-report-branch="wowxptr" data-skill-report-metadata="/metadata/">
+    ${card('', '12.2.0.71371', 114948, 100)}
+    ${card('-view-2', '12.2.0.71330', 114951, 75)}
+    <input id="spellFilter"></main>`, {url: 'https://example.test/', runScripts: 'outside-only'});
+  t.after(() => dom.window.close());
+  const {window: w} = dom;
+  const effects = [['12.2.0.71371', 114948, 'First'], ['12.2.0.71330', 114951, 'Second']]
+    .map(([source_build, push_id, name]) => ({
+      index: 0, source_build, push_id, targets: [{id: push_id, name, url: 'https://example.test/spell'}]
+    }));
+  w.fetch = async () => ({ok: true, json: async () => ({spells: {'42': {effects, url: 'https://example.test/42'}}})});
+  const ready = new Promise(resolve => w.document.getElementById('spellFilter').addEventListener('input', resolve, {once: true}));
+  w.eval(script);
+  await ready;
+  const cards = [...w.document.querySelectorAll('article.spell')];
+  assert.deepEqual(cards.map(card => card.querySelector('.spell-title').textContent), ['First', 'Second']);
+  assert.deepEqual(cards.map(card => card.querySelector('.spell-effect-change tbody del').textContent), ['100', '75']);
+  assert.deepEqual(cards.map(card => card.querySelector('.spell-effect-change tbody tr').dataset.sourcePush),
+    ['114948', '114951']);
+  assert.doesNotMatch(w.document.body.textContent, /未保存本效果/);
+});

@@ -5,6 +5,11 @@
   if (!host) return;
   const articles = [...document.querySelectorAll('.spell[id^="spell-"]')];
   if (!articles.length) return;
+  const spellId = article => article.dataset.spellId || article.id.slice('spell-'.length);
+  const matchesEffect = (row, effect) =>
+    row.dataset.effectIndex === String(effect.index) &&
+    (!effect.source_build || row.dataset.sourceBuild === effect.source_build) &&
+    (!effect.push_id || row.dataset.sourcePush === String(effect.push_id));
   const summary = document.querySelector('.skill-report .summary');
   const legacyMetric = [...(summary?.querySelectorAll('.metric') || [])].find(metric =>
     metric.querySelector('span')?.textContent.trim() === '变更技能');
@@ -27,7 +32,7 @@
   articles.forEach(article => {
     article.querySelector('.spell-icon-fallback')?.remove();
     const link = article.querySelector('.spell-title-row a');
-    const id = article.id.slice('spell-'.length);
+    const id = spellId(article);
     if (link && /^\d+$/.test(id)) link.href = `https://www.wowhead.com/${branchPrefix}spell=${id}`;
   });
 
@@ -62,7 +67,7 @@
       const affectedIds = new Set();
       let complete = !(Number(payload.unresolved_count) > 0);
       articles.forEach(article => {
-        const id = article.id.slice('spell-'.length);
+        const id = spellId(article);
         const item = payload.spells?.[id];
         if (!item) { complete = false; return; }
         const title = article.querySelector('.spell-title');
@@ -71,7 +76,10 @@
         if (!title || !titleRow || !head) { complete = false; return; }
         const link = titleRow.querySelector('a');
         if (link) link.href = item.url;
-        const effects = item.effects || [];
+        const hotfixFields = article.hasAttribute('data-hotfix-effect-fields');
+        const fieldRows = Array.from(article.querySelectorAll('.tech-details tr[data-effect-index]'));
+        const effects = (item.effects || []).filter(effect =>
+          !hotfixFields || fieldRows.some(row => matchesEffect(row, effect)));
         const directIndices = new Set(item.direct_indices || []);
         if (directIndices.size) affectedIds.add(id);
         const expectedIndices = new Set();
@@ -137,17 +145,26 @@
             targetLink.append(document.createTextNode(target.name));
             group.append(targetLink);
           });
-          const factRows = Array.from(article.querySelectorAll('.impact-block .impact-row[data-effect-index]')).filter(row =>
-            row.dataset.effectIndex === String(effect.index) &&
-            (!effect.source_build || row.dataset.sourceBuild === effect.source_build) &&
-            (!effect.push_id || row.dataset.sourcePush === String(effect.push_id)));
+          const factRows = (hotfixFields ? fieldRows :
+            Array.from(article.querySelectorAll('.impact-block .impact-row[data-effect-index]')))
+            .filter(row => matchesEffect(row, effect));
           const detailRows = Array.from(article.querySelectorAll('.tech-details .line')).filter(row =>
             row.textContent.includes(`(#${effect.index})`));
           const evidenceRows = factRows.length ? factRows : (effect.source_build ? [] : detailRows);
           if (evidenceRows.length && canCollapseSourceFacts) {
             const facts = document.createElement('div');
             facts.className = 'spell-effect-change';
-            evidenceRows.forEach(row => facts.append(row.cloneNode(true)));
+            if (hotfixFields) {
+              const table = document.createElement('table');
+              const heading = article.querySelector('.tech-details thead');
+              if (heading) table.append(heading.cloneNode(true));
+              const body = table.createTBody();
+              evidenceRows.forEach(row => body.append(row.cloneNode(true)));
+              facts.classList.add('tech-table');
+              facts.append(table);
+            } else {
+              evidenceRows.forEach(row => facts.append(row.cloneNode(true)));
+            }
             group.append(facts);
             copiedFacts++;
           } else if (!evidenceRows.length) {
