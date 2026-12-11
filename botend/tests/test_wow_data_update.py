@@ -84,6 +84,48 @@ class UpdateSchedulingTests(TestCase):
         db2 = WagoJournalSource(NEW, '.cache/unused-fixture', max_workers=2)
         self.assertEqual(db2.max_workers, 2)
 
+    def test_latest_xptr_product_uses_the_same_raidbots_directory_for_discovery_and_download(self):
+        ptr, xptr = '12.1.7.71238', '12.2.0.71371'
+        api = 'https://wago.tools/api/builds/latest'
+        root = 'https://www.raidbots.com/static/data/xptr'
+        responses = {api: {'wowt': {'product': 'wowt', 'version': ptr},
+                           'wowxptr': {'product': 'wowxptr', 'version': xptr}},
+                     f'{root}/metadata.json': {'environment': 'xptr', 'game': 'modern', 'wowBuild': xptr},
+                     f'{root}/seasons.json': [{'active': True, 'shortName': 'mid3'}]}
+        requested = []
+
+        def get_json(_source, url):
+            requested.append(url)
+            return responses[url]
+
+        with patch.object(update.CurrentGearCatalogSource, '_get_json', autospec=True, side_effect=get_json):
+            observation = update.UpdateSource().discover('ptr')
+            source = update.BranchCatalogSource('ptr', observation['build'], Mock(), '.cache/unused-fixture',
+                                                product=observation['product'])
+            source._get_json(f'{update.RAIDBOTS_LIVE_ROOT}/metadata.json')
+            source._get_json(f'{update.RAIDBOTS_LIVE_ROOT}/seasons.json')
+        self.assertEqual(observation['catalog_build'], xptr)
+        self.assertEqual(requested, [api, f'{root}/metadata.json', f'{root}/metadata.json', f'{root}/seasons.json'])
+
+    def test_daily_restart_waits_for_expiry_and_does_not_consume_another_daily_slot(self):
+        from botend.models import MonitorTaskLease
+        from botend.plugin_sync import claim_next_monitor_task, complete_monitor_task_lease
+
+        begin = self.task.last_scan_time + timedelta(days=1)
+        initial = claim_next_monitor_task(now=begin, lease_owner='old', lease_seconds=600)
+        run = WowDataUpdateRun.objects.create(branch='retail', build=NEW, started_at=begin + timedelta(seconds=1))
+        self.assertIsNone(claim_next_monitor_task(now=begin + timedelta(minutes=9), lease_owner='waiting'))
+        replacement = claim_next_monitor_task(now=begin + timedelta(minutes=10), lease_owner='new')
+        self.assertEqual(replacement.pk, initial.pk)
+        self.assertEqual(replacement._wow_data_resume_since, begin)
+        self.assertEqual(replacement.last_scan_time, begin)
+        self.assertEqual(MonitorTaskLease.objects.get(task=initial).owner, 'new')
+        self.assertFalse(complete_monitor_task_lease(initial.pk, 'old', now=begin + timedelta(minutes=11)))
+        run.status = 'published'
+        run.save(update_fields=['status'])
+        self.assertTrue(complete_monitor_task_lease(initial.pk, 'new', now=begin + timedelta(minutes=11)))
+        self.assertIsNone(claim_next_monitor_task(now=begin + timedelta(hours=1)))
+
     def test_update_waits_for_shared_capacity_without_a_dedicated_worker(self):
         from botend.models import MonitorTask, MonitorTaskLease
         from botend.plugin_sync import claim_next_monitor_task, claim_monitor_task, release_monitor_task_lease
@@ -174,7 +216,7 @@ class IncrementalUpdateTests(TestCase):
         source = update.UpdateSource()
         with TemporaryDirectory() as root, ExitStack() as stack:
             stack.enter_context(self.settings(BASE_DIR=root))
-            stack.enter_context(patch.object(update.BranchCatalogSource, 'build',
+            build_source = stack.enter_context(patch.object(update.BranchCatalogSource, 'build',
                 side_effect=lambda **kwargs: deepcopy(self.bundle('retail', NEW, None, None)['catalog'])))
             enrich = stack.enter_context(patch.object(update.BranchCatalogSource, '_enrich_wowhead'))
             stack.enter_context(patch.object(source, 'facts', return_value=([], [])))
@@ -201,6 +243,7 @@ class IncrementalUpdateTests(TestCase):
                     bundle = source.prepare('retail', NEW, run, lambda: None)
                     with self.assertRaisesMessage(ValueError, '不属于勇士、英雄或神话轨道'):
                         update.validate_catalog(bundle, 'retail', NEW)
+            build_source.assert_called_once_with(season_key=self.season.season_key)
 
     def test_restart_reconciles_running_only_after_exclusive_claim(self):
         from botend.models import MonitorTaskLease, MonitorTaskLeaseLost
@@ -487,10 +530,53 @@ class IncrementalUpdateTests(TestCase):
         self.assertNotEqual(before, after)
         self.assertEqual(before[0], after[0])
 
-    def test_sources_do_not_need_matching_build_numbers(self):
-        actual, status = update.BranchCatalogSource._resolve_catalog_build(NEW, OLD)
-        self.assertEqual(actual, OLD)
-        self.assertEqual(status, 'branch_current')
+    def test_candidate_requires_matching_catalog_build(self):
+        with self.assertRaisesMessage(ValueError, '与目标构建'):
+            update.BranchCatalogSource._resolve_catalog_build(NEW, OLD)
+        self.assertEqual(update.BranchCatalogSource._resolve_catalog_build(NEW, NEW), (NEW, 'aligned'))
+
+    def test_catalog_lag_keeps_retail_publication_and_reaches_ptr(self):
+        old, retail_build, ptr_build = '12.1.7.71319', '12.1.7.71401', '12.2.0.71371'
+        state = WowDataUpdateState.objects.create(branch='retail', published_build=old, status='ready',
+                                                  revision=6, report={'current': True})
+        self.source.discover.side_effect = [{'build': retail_build, 'catalog_build': old, 'product': 'wow'},
+                                            {'build': ptr_build, 'catalog_build': ptr_build, 'product': 'wowxptr'}]
+        result = self.run_update(('retail', 'ptr'))
+        self.assertEqual(result['retail']['status'], 'catalog_pending')
+        self.assertEqual(result['ptr']['status'], 'published')
+        self.source.prepare.assert_called_once()
+        self.assertEqual(self.source.prepare.call_args.args[:2], ('ptr', ptr_build))
+        self.assertEqual(self.source.prepare.call_args.args[2]._source_product, 'wowxptr')
+        self.assertFalse(WowDataUpdateRun.objects.filter(branch='retail').exists())
+        state.refresh_from_db()
+        self.assertEqual((state.published_build, state.revision, state.report), (old, 6, {'current': True}))
+
+    def test_resume_processes_unfinished_branch_without_repeating_terminal_runs(self):
+        from botend.models import MonitorTask
+        from botend.plugin_sync import claim_next_monitor_task, complete_monitor_task_lease
+        from zoneinfo import ZoneInfo
+
+        MonitorTask.objects.update(is_active=False)
+        task = update.get_monitor_task()
+        begin = timezone.now().astimezone(ZoneInfo('Asia/Shanghai')).replace(hour=1, minute=13, second=0, microsecond=0)
+        task.is_active = True
+        task.last_scan_time = begin - timedelta(days=1)
+        task.save(update_fields=['last_scan_time', 'is_active'])
+        claim_next_monitor_task(now=begin, lease_owner='old', lease_seconds=600)
+        row = WowDataUpdateRun.objects.create(branch='ptr', build=NEW, started_at=begin + timedelta(minutes=1))
+        for branch, status in (('retail', 'published'), ('beta', 'failed')):
+            WowDataUpdateRun.objects.create(branch=branch, build=NEW, status=status,
+                                            started_at=begin + timedelta(seconds=5))
+        resume_at = begin + timedelta(minutes=11)
+        with patch.object(update.timezone, 'now', return_value=resume_at):
+            recovered = claim_next_monitor_task(now=resume_at, lease_owner='new')
+            result = update.sync_game_data(monitor_task=recovered, branches=('retail', 'ptr', 'beta'),
+                                         source=self.source)
+            self.assertTrue(complete_monitor_task_lease(task.pk, 'new'))
+        row.refresh_from_db()
+        self.assertEqual(row.status, 'interrupted')
+        self.assertEqual(set(result), {'ptr'})
+        self.source.discover.assert_called_once_with('ptr')
 
     def test_missing_fields_preserve_current_values_and_retry(self):
         def partial(*args):

@@ -146,6 +146,9 @@ def portal_data_task_due_at(task, now=None):
         from botend.services.player_daily_checkpoint import resume_due_at
         from types import SimpleNamespace
         return resume_due_at(SimpleNamespace(last_scan_time=last_scan_time, flag=getattr(task, 'flag', '')), local_now)
+    if task.name == 'WowDataVersionMonitor' and last_scan_time >= latest_slot:
+        from botend.services.wow_data_update import daily_resume_due_at
+        return daily_resume_due_at(task.pk, last_scan_time, local_now)
     return latest_slot if last_scan_time < latest_slot else None
 
 
@@ -341,7 +344,11 @@ def _claim_monitor_task(now=None, *, task_id=None, lease_owner=None,
                       'expires_at': claim_time + timedelta(seconds=ttl_seconds)},
         )
         fields = []
-        if advance_schedule:
+        if not manual and task.name == 'WowDataVersionMonitor' and task.last_scan_time:
+            slot = claim_time.astimezone(PORTAL_DATA_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
+            if _normalized_now(task.last_scan_time) >= slot:
+                task._wow_data_resume_since = task.last_scan_time
+        if advance_schedule and not getattr(task, '_wow_data_resume_since', None):
             task.last_scan_time = claim_time
             fields.append('last_scan_time')
         if not manual and task.name == 'SpecDetailPlayerMonitor':

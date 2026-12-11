@@ -40,6 +40,9 @@ TASK_TYPE = 37
 # 显式绑定产品，禁止把测试服最新号当成正式服号。
 BRANCHES = {'retail': ('wow', 'live', 'live'), 'ptr': ('wowxptr', 'ptr', 'ptr-2'),
             'beta': ('wow_beta', 'beta', 'beta')}
+CATALOG_ENVIRONMENTS = {'wow': 'live', 'wowt': 'ptr', 'wowxptr': 'xptr', 'wow_beta': 'beta'}
+BRANCH_PRODUCTS = {'retail': ('wow',), 'ptr': ('wowt', 'wowxptr'), 'beta': ('wow_beta',)}
+DAILY_TERMINAL_STATES = ('ready', 'partial', 'failed', 'projection_pending', 'catalog_pending')
 DEFAULT_FLAGS = ('is_default_simulator', 'is_default_player_tree', 'is_default_stats')
 TALENT_TABLES = tuple(dict.fromkeys((
     'TraitNode', 'TraitNodeXTraitNodeEntry', 'TraitNodeEntry', 'TraitDefinition', 'TraitEdge',
@@ -61,6 +64,42 @@ def get_monitor_task():
         'wait_time': monitor_default_wait_time(TASK_NAME), 'last_scan_time': timezone.now(),
         'notes': '每日北京时间 00:00 起随低频队列串行检测已启用分支；下载并发 2，按 ID 原位更新，失败保留数据并在下一周期重试。',
     })[0]
+
+
+def _active_branches():
+    from botend.journal_models import JournalState
+
+    journal = JournalState.objects.select_related('active_release').filter(pk='wow-zhCN').first()
+    journal_branches = ('ptr',) if journal and journal.active_release and (
+        journal.active_release.manifest or {}).get('ptr_overlays') else ()
+    return tuple(dict.fromkeys(('retail', *WowTalentVersion.objects.filter(is_active=True)
+                               .values_list('branch', flat=True),
+                               *WowItemVariantSnapshot.objects.filter(season__is_active=True)
+                               .values_list('data_branch', flat=True).distinct(), *journal_branches)))
+
+
+def _daily_branch_progress(since):
+    progress = {}
+    for branch, status in WowDataUpdateRun.objects.filter(started_at__gte=since).order_by('-id').values_list('branch', 'status'):
+        progress.setdefault(branch, status in ('published', 'failed'))
+    # 未建候选时也可能已经完成发现，例如目录尚未同步或已是当前版本。
+    for branch in WowDataUpdateState.objects.filter(
+        checked_at__gte=since, status__in=DAILY_TERMINAL_STATES,
+    ).values_list('branch', flat=True):
+        progress.setdefault(branch, True)
+    return progress
+
+
+def daily_resume_due_at(task_id, started_at, now):
+    expiry = MonitorTaskLease.objects.filter(
+        task_id=task_id, is_manual=False, claimed_at__gte=started_at, expires_at__lte=now,
+    ).values_list('expires_at', flat=True).first()
+    if expiry is None:
+        return None
+    progress = _daily_branch_progress(started_at)
+    if progress and any(not progress.get(branch) for branch in _active_branches()):
+        return expiry
+    return None
 
 
 @contextmanager
@@ -109,10 +148,13 @@ def reconcile_interrupted_runs(task):
 
 class BranchCatalogSource(CurrentGearCatalogSource):
     """固定来源分支；各来源构建号仅记录，不要求同步升级。"""
-    def __init__(self, branch, build, heartbeat, directory):
+    def __init__(self, branch, build, heartbeat, directory, *, product=None):
         super().__init__(cache_dir=directory, progress=heartbeat, workers=2,
                          wowhead_cache_ttl_hours=24)
+        if product and product not in BRANCH_PRODUCTS[branch]:
+            raise ValueError(f'装备目录产品 {product} 不属于 {branch}')
         self.branch, self.target_build, self.heartbeat = branch, build, heartbeat
+        self.catalog_environment = CATALOG_ENVIRONMENTS[product] if product else BRANCHES[branch][1]
 
     def _get(self, url, **kwargs):
         if current_thread() is main_thread():
@@ -120,8 +162,11 @@ class BranchCatalogSource(CurrentGearCatalogSource):
         return super()._get(url, **kwargs)
 
     def _get_json(self, url):
-        root = f'https://www.raidbots.com/static/data/{BRANCHES[self.branch][1]}'
-        return super()._get_json(url.replace(RAIDBOTS_LIVE_ROOT, root))
+        root = f'https://www.raidbots.com/static/data/{self.catalog_environment}'
+        response = super()._get_json(url.replace(RAIDBOTS_LIVE_ROOT, root))
+        if url == f'{RAIDBOTS_LIVE_ROOT}/metadata.json':
+            _validate_catalog_environment(response, self.catalog_environment)
+        return response
 
     def _wago_current_build(self):
         return self.target_build
@@ -141,7 +186,14 @@ class BranchCatalogSource(CurrentGearCatalogSource):
 
     @staticmethod
     def _resolve_catalog_build(wago_build, raidbots_build):
-        return raidbots_build or wago_build, 'branch_current'
+        if raidbots_build != wago_build:
+            raise ValueError(f'装备目录构建 {raidbots_build or "未知"} 与目标构建 {wago_build} 不一致')
+        return raidbots_build, 'aligned'
+
+
+def _validate_catalog_environment(metadata, expected):
+    if metadata.get('environment') != expected or metadata.get('game') != 'modern':
+        raise ValueError(f'Raidbots 装备目录环境未经核验：{expected}')
 
 
 def variant_payload(row):
@@ -166,7 +218,7 @@ def item_payload(item):
 class UpdateSource:
     def discover(self, branch):
         source = CurrentGearCatalogSource()
-        products = ('wowt', 'wowxptr') if branch == 'ptr' else (BRANCHES[branch][0],)
+        products = BRANCH_PRODUCTS[branch]
         # The builds page ignores ?product= and only returns 25 mixed rows.
         # This authoritative index supplies the latest build for every product.
         latest = source._get_json('https://wago.tools/api/builds/latest')
@@ -183,7 +235,9 @@ class UpdateSource:
             raise ValueError(f'{branch} 没有可用构建')
         selected = max(rows, key=lambda row: build_number(row['version'])[-1])
         build = selected['version']
-        catalog = source._get_json(f'https://www.raidbots.com/static/data/{BRANCHES[branch][1]}/metadata.json')
+        environment = CATALOG_ENVIRONMENTS[selected['product']]
+        catalog = source._get_json(f'https://www.raidbots.com/static/data/{environment}/metadata.json')
+        _validate_catalog_environment(catalog, environment)
         # 新增采集字段时，即使上游构建未变，也在下一正常周期补齐一次。
         return {'build': build, 'product': selected['product'],
                 'catalog_build': str(catalog.get('wowBuild') or catalog.get('wow_build') or ''),
@@ -196,7 +250,7 @@ class UpdateSource:
         slot = 'b' if f'/{branch}/a/' in old_dir else 'a'
         # 两个暂存槽交替使用，准备时不覆盖正在读取的文件，也不按构建累积副本。
         directory = Path(settings.BASE_DIR) / '.cache' / 'wow_data_updates' / branch / slot
-        source = BranchCatalogSource(branch, build, heartbeat, directory)
+        source = BranchCatalogSource(branch, build, heartbeat, directory, product=getattr(run, '_source_product', None))
         season = active_season()
         if not season:
             raise ValueError('需先初始化赛季目录；自动更新不会猜测赛季')
@@ -207,7 +261,8 @@ class UpdateSource:
         stage_fingerprint = content_digest(['catalog-source-v1', season.season_key, build,
             getattr(run, '_source_fingerprint', None), TRACKS, CRAFTED_LEVELS])
         staged = load_work(season.pk, stage_scope, stage_fingerprint)
-        if staged and 0 <= time.time() - staged['checked_at'] < 86400:
+        if (staged and staged['catalog'].get('game_build') == build
+                and 0 <= time.time() - staged['checked_at'] < 86400):
             payload = staged['catalog']
             logger.info('[WowDataUpdate] %s/%s 复用已完成装备来源阶段', branch, build)
         else:
@@ -445,6 +500,8 @@ class UpdateSource:
 
 def validate_catalog(bundle, branch, build):
     payload = bundle['catalog']
+    if payload.get('game_build') != build:
+        raise ValueError('装备候选构建与本次发布构建不一致')
     if not payload.get('items'):
         raise ValueError('装备候选为空')
     report = CatalogImporter()._audit_payload(payload)
@@ -757,14 +814,7 @@ def refresh_projections(state):
 
 def sync_game_data(*, monitor_task=None, branches=None, source=None):
     if branches is None:
-        from botend.journal_models import JournalState
-        journal = JournalState.objects.select_related('active_release').filter(pk='wow-zhCN').first()
-        journal_branches = ('ptr',) if journal and journal.active_release and (
-            journal.active_release.manifest or {}).get('ptr_overlays') else ()
-        branches = tuple(dict.fromkeys(('retail', *WowTalentVersion.objects.filter(is_active=True)
-                                       .values_list('branch', flat=True),
-                                       *WowItemVariantSnapshot.objects.filter(season__is_active=True)
-                                       .values_list('data_branch', flat=True).distinct(), *journal_branches)))
+        branches = _active_branches()
     if not branches or set(branches) - BRANCHES.keys():
         raise ValueError('只支持明确的正式服/PTR/Beta 分支')
     source = source or UpdateSource()
@@ -773,6 +823,9 @@ def sync_game_data(*, monitor_task=None, branches=None, source=None):
         source_root().mkdir(parents=True, exist_ok=True)
     results, failures = {}, []
     with update_lease(monitor_task) as (task, heartbeat):
+        if since := getattr(task, '_wow_data_resume_since', None):
+            progress = _daily_branch_progress(since)
+            branches = tuple(branch for branch in branches if not progress.get(branch))
         for branch in branches:
             with transaction.atomic():
                 assert_lease(task)
@@ -794,6 +847,14 @@ def sync_game_data(*, monitor_task=None, branches=None, source=None):
                     assert_lease(task)
                     state.observed_build, state.checked_at = build, timezone.now()
                     state.save(update_fields=['observed_build', 'checked_at'])
+                    if isinstance(observation, dict) and 'catalog_build' in observation and observation['catalog_build'] != build:
+                        catalog_build = observation['catalog_build']
+                        state.status = 'catalog_pending'
+                        state.error = f'等待 Raidbots 装备目录更新至 {build}，当前为 {catalog_build or "未知"}'
+                        state.save(update_fields=['status', 'error'])
+                        results[branch] = {'status': state.status, 'build': state.published_build,
+                                           'observed_build': build, 'catalog_build': catalog_build}
+                        continue
                     if (state.published_build == build and not state.report.get('missing_fields')
                             and state.report.get('source_fingerprint', state.published_build) == fingerprint):
                         state.status, state.error = 'ready', ''
@@ -802,6 +863,8 @@ def sync_game_data(*, monitor_task=None, branches=None, source=None):
                         continue
                     run = WowDataUpdateRun.objects.create(branch=branch, build=build)
                     run._source_fingerprint = fingerprint
+                    if isinstance(observation, dict):
+                        run._source_product = observation.get('product')
                     state.status, state.error = 'preparing', ''
                     state.save(update_fields=['status', 'error'])
                 with source_access():
