@@ -363,7 +363,7 @@ _ENGLISH_MONTH = re.compile(
 _MONTH_BEFORE_DATE = re.compile(r"\.?\s+(?:the\s+)?[0-9]", re.I)
 _MONTH_AFTER_DAY = re.compile(r"\b[0-9]{1,2}(?:st|nd|rd|th)?\s+$", re.I)
 _MONTH_PREPOSITION = r"\b(?i:in|by|during|from|since|until|before|after|through)\s+"
-_MONTH_PHRASE_END = r"(?=\s*(?:[,;.!?)]|$|(?i:(?:this|next|last)\s+year|of\s+[0-9]{4})\b))"
+_MONTH_PHRASE_END = r"(?=\s*(?:[,;.!?)]|$|(?i:(?:this|next|last)\s+year|(?:of\s+)?[0-9]{4})\b))"
 _MONTH_LIST = re.compile(
     _MONTH_PREPOSITION + r"(?P<months>(?:" + _ENGLISH_MONTH.pattern + r")"
     r"(?:(?:\s*,\s*(?:(?i:and|or)\s+)?|\s+(?i:and|or|to|through)\s+|\s*[-–—]\s*)"
@@ -402,7 +402,15 @@ _DAMAGE_ROLE = re.compile(
 _DAMAGE_CLAUSE_BREAK = re.compile(r"(?<![0-9]),|,(?![0-9])|[;；。!！?？()]")
 _DAMAGE_SHARE = re.compile(r"\s*%\s*(?:of\s+(?:(?:the|all|your|their)\s+)?|的\s*)$", re.I)
 _DAMAGE_QUALIFIER = re.compile(r"\s*\(([^()]*)\)")
-_DAMAGE_PREVIOUS_VALUE = re.compile(r"\b(?:was|previously|formerly)\b|(?:原为|原本|此前|之前|原先)", re.I)
+_DAMAGE_PREVIOUS_VALUE = re.compile(
+    r"\b(?:previously|formerly)\b|\bwas(?=\s+(?:(?:about|approximately|a|an)\s+)?[0-9.+−-])"
+    r"|(?:原为|原本|此前|之前|原先|旧值|原(?=\s*(?:[0-9]|百分之)))", re.I,
+)
+_DAMAGE_CURRENT_VALUE = re.compile(
+    r"\b(?:now|currently)\b|(?:现为|现在|目前|当前|现降低|现提高|降至|提高至|变为|改为)", re.I,
+)
+_DAMAGE_CONTINUATION = re.compile(r"^\s*(?:(?:and|but)\s+|[并而]\s*)?(?:(?:it\s+)?(?:is|are)\s+)?", re.I)
+_DAMAGE_SENTENCE_END = re.compile(r"[;；。!！?？]|\.(?![0-9])")
 _SET_PIECES = re.compile(r"\s*(?:(?:-\s*)?piece\s+(?:set|bonus)\b|-\s*set\s+bonus\b|件套)", re.I)
 _WRITTEN_SET_PIECES = re.compile(r"([两二四])(?=\s*件套)")
 
@@ -488,7 +496,7 @@ def has_matching_numbers(source, translated):
     expected = _damage_percentages(source)
     if expected:
         actual = _damage_percentages(translated)
-        if actual or {role for role, _ in expected} == {"received", "dealt"}:
+        if actual or len({(role, age) for role, age, _ in expected}) > 1:
             return expected == actual
     return True
 
@@ -502,29 +510,52 @@ def _damage_percentages(text):
         start = roles[index - 1].end() if index else 0
         share = next((match for match in _NUMBER.finditer(text, start, role.start())
                       if _DAMAGE_SHARE.fullmatch(text[match.end():role.start()])), None)
+        if boundary := _DAMAGE_SENTENCE_END.search(text, role.end(), end):
+            end = boundary.start()
+        rates = _damage_role_rates(text[role.end():end])
         if share:
-            facts[role.lastgroup, _normalized_number(share[0])] += 1
-            continue
-        match = _damage_percentage_after(text, role.end(), end)
-        if match:
-            facts[role.lastgroup, _normalized_number(match[0])] += 1
+            rates["current"] = _normalized_number(share[0])
+        for age, value in rates.items():
+            facts[role.lastgroup, age, value] += 1
     return facts
 
 
-def _damage_percentage_after(text, start, end):
-    # 紧贴伤害角色的括号可给出当前倍率。括号中的历史值独立于当前倍率。
-    qualifier = _DAMAGE_QUALIFIER.match(text, start, end)
-    spans = (qualifier.span(1), (qualifier.end(), end)) if qualifier else ((start, end),)
-    for left, right in spans:
-        if boundary := _DAMAGE_CLAUSE_BREAK.search(text, left, right):
-            right = boundary.start()
-        if qualifier and left == qualifier.start(1) and _DAMAGE_PREVIOUS_VALUE.search(text, left, right):
+def _damage_clause_rates(text):
+    rates = {}
+    for index, clause in enumerate(_DAMAGE_CLAUSE_BREAK.split(text)):
+        match = _NUMBER.search(clause)
+        if not match or not (clause[match.end():].lstrip().startswith("%")
+                             or clause[:match.start()].rstrip().endswith("百分之")):
             continue
-        match = _NUMBER.search(text, left, right)
-        if match and (text[match.end():right].lstrip().startswith("%")
-                      or text[left:match.start()].rstrip().endswith("百分之")):
-            return match
-    return None
+        value_start = _DAMAGE_CONTINUATION.match(clause).end()
+        previous = _DAMAGE_PREVIOUS_VALUE.match(clause, value_start) or (
+            not clause[value_start:match.start()].strip() and _DAMAGE_PREVIOUS_VALUE.search(clause, match.end())
+        )
+        if previous:
+            age = "previous"
+        elif index == 0 or _DAMAGE_CURRENT_VALUE.match(clause, value_start):
+            age = "current"
+        else:
+            continue
+        rates.setdefault(age, _normalized_number(match[0]))
+    return rates
+
+
+def _damage_role_rates(text):
+    qualifier = _DAMAGE_QUALIFIER.search(text)
+    if not qualifier:
+        return _damage_clause_rates(text)
+    prefix = text[:qualifier.start()]
+    if not prefix.strip():
+        # 紧贴角色的括号同时可承载本次值和原值，前后顺序无关。
+        return _damage_clause_rates(text[qualifier.end():]) | _damage_clause_rates(qualifier[1])
+    rates = _damage_clause_rates(prefix)
+    # 句中后置括号只归入明确标作历史的比较值。
+    if not _DAMAGE_CLAUSE_BREAK.search(prefix):
+        previous = _damage_clause_rates(qualifier[1]).get("previous")
+        if previous is not None:
+            rates.setdefault("previous", previous)
+    return rates
 
 
 def _inline_structure(text, diff_tags):

@@ -1180,6 +1180,27 @@ class RetranslatePortalArticleTests(TestCase):
         translated = BeautifulSoup(loads_blocks(article.content_blocks_cn)[0]['html'], 'html.parser')
         self.assertEqual([p.get_text() for p in translated.find_all('p')], [correct, months])
 
+    def test_bluepost_command_preserves_old_and_current_rates_and_grouped_month_year(self):
+        source = ('<p>Damage taken (was 5%, now reduced by 10%), and damage dealt is increased by 20%.</p>'
+                  '<p>Testing continues in August and September 2026.</p>')
+        article = WowArticle.objects.create(source='blizzard_tracker', title='Development Notes',
+                                             content_blocks=dumps_blocks([{'type': 'html', 'html': source}]))
+        months = '测试将在2026年8月和9月继续。'
+        swapped = '受到的伤害（原为10%，现降低5%），造成的伤害提高20%。'
+        correct = '受到的伤害（降低10%，原为5%），造成的伤害提高20%。'
+        engine = FakeEngine(responses=[json.dumps([swapped, months]), json.dumps([swapped]), json.dumps([swapped])])
+        service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+        with patch('botend.management.commands.retranslate_portal_article.ArticleTranslationService', return_value=service):
+            with self.assertRaisesMessage(CommandError, '第 1 块第 1 段数值或单位校验失败'):
+                call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+            article.refresh_from_db()
+            self.assertFalse(article.content_blocks_cn)
+            engine.responses = [json.dumps([correct, months])]
+            call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+        article.refresh_from_db()
+        translated = BeautifulSoup(loads_blocks(article.content_blocks_cn)[0]['html'], 'html.parser')
+        self.assertEqual([p.get_text() for p in translated.find_all('p')], [correct, months])
+
     def test_inline_tooltip_command_previews_saves_translates_and_serves_without_fetching(self):
         block = dumps_blocks([{"type": "html", "html": _FABLED_EFFECT_TABLE}])
         article = WowArticle.objects.create(source="wowhead", title="[PTR] Fabled Stats", title_cn="异闻属性",
@@ -1478,6 +1499,36 @@ class ArticleContentServiceTests(SimpleTestCase):
         self.assertTrue(has_matching_numbers(
             'August Celestials assist you for 2 seconds in August and September.',
             '至尊天神将在8月和9月协助你，持续2秒。'))
+
+    def test_damage_old_and_current_rates_and_year_qualified_month_lists(self):
+        historical_first = 'Damage taken (was 5%, now reduced by 10%), and damage dealt is increased by 20%.'
+        current_first = 'Damage taken (reduced by 10%, was 5%), and damage dealt is increased by 20%.'
+        for source in (historical_first, current_first):
+            with self.subTest(source=source):
+                self.assertTrue(has_matching_numbers(source, '受到的伤害（原为5%，现降低10%），造成的伤害提高20%。'))
+                self.assertTrue(has_matching_numbers(source, '造成的伤害提高20%，受到的伤害降低10%（原为5%）。'))
+                self.assertFalse(has_matching_numbers(source, '受到的伤害（原为10%，现降低5%），造成的伤害提高20%。'))
+        self.assertTrue(has_matching_numbers(
+            'Damage taken decreased by 10%, cooldown was reduced (was 20%).',
+            '受到的伤害降低10%，冷却时间缩短（原为20%）。'))
+        self.assertTrue(has_matching_numbers(
+            'Damage taken decreased by 10%, cooldown was reduced by 20%.',
+            '受到的伤害降低10%，冷却时间缩短20%。'))
+        self.assertTrue(has_matching_numbers(
+            'Damage taken was decreased by 10%.', '受到的伤害降低10%。'))
+        self.assertTrue(has_matching_numbers(
+            'Brutal Vitality adds 12% of damage dealt to Ignore Pain (was 10%).',
+            '野蛮活力将造成伤害的12%计入无视苦痛（原为10%）。'))
+        self.assertFalse(has_matching_numbers(
+            'Brutal Vitality adds 12% of damage dealt to Ignore Pain (was 10%).',
+            '野蛮活力将造成伤害的10%计入无视苦痛（原为12%）。'))
+        months = 'Testing continues in August and September 2026.'
+        self.assertTrue(has_matching_numbers(months, '测试将在2026年8月和9月继续。'))
+        self.assertFalse(has_matching_numbers(months, '测试将在2026年9月继续。'))
+        self.assertFalse(has_matching_numbers(months, '测试将在2027年8月和9月继续。'))
+        self.assertTrue(has_matching_numbers(
+            'The August Celestials assist during August and September 2026.',
+            '至尊天神将在2026年8月和9月提供协助。'))
 
     def test_word_counts_month_names_and_damage_shares_preserve_the_actual_quantity(self):
         examples = (
