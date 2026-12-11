@@ -99,7 +99,7 @@ class XptrHotfixCoverageTests(TestCase):
         observed = {'id': 500, 'region_id': 57, 'locale': 'enUS', 'push_id': 114869, 'build': 71371,
                     'table_name': 'SpellEffect', 'record_id': 91}
         facts = [{'source': observed, 'after_verified': True}]
-        full = {'entry_count': 1, 'content_html_path': 'portal/reports/full.html',
+        full = {'entry_count': 1, 'build_str': scope.build, 'content_html_path': 'portal/reports/full.html',
                 'source_facts_json': json.dumps(facts), 'report_url': '/portal/wow-hotfix-report/1/'}
         cls = {'spell_count': 1, 'class_count': 1, 'unresolved_count': 0,
                'content_html_path': 'portal/reports/class.html'}
@@ -135,3 +135,66 @@ class XptrHotfixCoverageTests(TestCase):
         self.assertTrue(WowWagoHotfixEvent.objects.filter(report=report, ext='xptr_verified_start').exists())
         self.assertEqual(_state_to_dict(scope)['hotfix_push_id'], 114869)
         self.assertIn('未核验', _state_to_dict(scope)['hotfix_history_label'])
+
+    def test_xptr_single_build_backfill_checks_both_sources_and_preserves_live_endpoint(self):
+        build = '12.2.0.71371'
+        scope = WowWagoMonitorState.objects.create(
+            branch='wowxptr', locale='enUS', build=build, hotfix_region_id=57,
+            hotfix_push_id=114869, hotfix_report_url='/live-report/',
+        )
+        latest = WowHotfixReport.objects.create(
+            branch='wowxptr', locale='enUS', region_id=57,
+            from_push=114868, to_push=114869, collection_complete=True,
+        )
+        observed = {'id': 500, 'region_id': 57, 'locale': 'enUS', 'push_id': 114666, 'build': 71371,
+                    'table_name': 'SpellEffect', 'record_id': 91, 'status': 1, 'data': [91]}
+        other_build = {**observed, 'build': 71330}
+        facts = [{'source': observed, 'after_verified': True}]
+        args = dict(branch='wowxptr', region_id=57, build=build, from_push=114665, to_push=114666,
+                    expected_count=1, expected_id_sha256=source_ids_sha256([observed]))
+        cls = {'spell_count': 0, 'class_count': 0, 'unresolved_count': 0, 'content_html_path': ''}
+        with tempfile.TemporaryDirectory() as root, override_settings(BASE_DIR=root), \
+                patch.object(WagoSkillDiffMonitor, '_collect_hotfix_interval_rows', return_value=[other_build]) as collect, \
+                patch.object(WagoSkillDiffMonitor, '_resolve_hotfix_facts', return_value=facts) as resolve, \
+                patch.object(WagoSkillDiffMonitor, '_generate_hotfix_class_report', return_value=cls):
+            source_path = Path(root) / 'wago.json'
+            source_path.write_text(json.dumps([other_build]), encoding='utf-8')
+            with self.assertRaisesMessage(CommandError, 'source identity'):
+                call_command('backfill_wow_hotfix_interval', **args, verified_source_json=str(source_path),
+                             verified_file_sha256=hashlib.sha256(source_path.read_bytes()).hexdigest())
+            collect.assert_not_called()
+            with self.assertRaisesMessage(CommandError, 'did not complete'):
+                call_command('backfill_wow_hotfix_interval', **args)
+            collect.assert_called_once_with(114665, 114666, region_id=57, locale='enUS', build_number='71371')
+            resolve.assert_not_called()
+            self.assertFalse(WowHotfixReport.objects.filter(to_push=114666).exists())
+
+            collect.return_value = [observed]
+            call_command('backfill_wow_hotfix_interval', **args)
+            collect_count = collect.call_count
+            report = WowHotfixReport.objects.get(branch='wowxptr', region_id=57, to_push=114666)
+            report_html = (Path(root) / 'static' / report.content_html_path).read_text(encoding='utf-8')
+            label = f'Hotfix 单构建更新（仅 {build}）'
+            self.assertIn(label, report.summary_title)
+            self.assertIn(label, report_html)
+            with self.assertRaisesMessage(CommandError, 'complete report'):
+                call_command('backfill_wow_hotfix_interval', **args)
+
+            frozen = {**observed, 'id': 501, 'push_id': 114805}
+            source_path.write_text(json.dumps([frozen]), encoding='utf-8')
+            resolve.return_value = [{'source': frozen, 'after_verified': True}]
+            call_command(
+                'backfill_wow_hotfix_interval',
+                **{**args, 'from_push': 114804, 'to_push': 114805,
+                   'expected_id_sha256': source_ids_sha256([frozen])},
+                verified_source_json=str(source_path),
+                verified_file_sha256=hashlib.sha256(source_path.read_bytes()).hexdigest(),
+            )
+            self.assertEqual(collect.call_count, collect_count)
+        scope.refresh_from_db()
+        latest.refresh_from_db()
+        self.assertTrue(latest.collection_complete)
+        self.assertEqual((scope.hotfix_push_id, scope.hotfix_report_url), (114869, '/live-report/'))
+        self.assertTrue(report.collection_complete)
+        self.assertEqual(json.loads(report.source_facts_json), facts)
+        self.assertTrue(WowWagoHotfixEvent.objects.filter(report=report, ext='xptr_single_build').exists())

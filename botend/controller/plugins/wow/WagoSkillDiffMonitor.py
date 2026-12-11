@@ -483,7 +483,7 @@ class WagoSkillDiffMonitor(BaseScan):
 
     def _scan_hotfix_if_needed(self, st, branch, current_build, *, backfill_interval=None,
                                expected_source_count=None, expected_source_sha256=None,
-                               xptr_bootstrap_cursor=None):
+                               xptr_bootstrap_cursor=None, xptr_build_only=False):
         branch = (branch or '').strip().lower()
         if branch not in ('wow', 'wowxptr'):
             return True
@@ -491,9 +491,12 @@ class WagoSkillDiffMonitor(BaseScan):
         # region across worker processes, including file publication and DB
         # completion. A second run must not demote the first published row.
         bootstrap = branch == 'wowxptr' and xptr_bootstrap_cursor is not None
-        if bootstrap and (not isinstance(st, WowWagoMonitorState) or st.branch != branch or st.locale != 'enUS'
-                          or not backfill_interval or backfill_interval[1] != backfill_interval[0] + 1
-                          or not expected_source_count or not expected_source_sha256):
+        build_only = bootstrap or xptr_build_only
+        if build_only and (branch != 'wowxptr' or not self._extract_build_number(current_build)
+                           or not backfill_interval or backfill_interval[1] != backfill_interval[0] + 1
+                           or not expected_source_count or not expected_source_sha256):
+            raise ValueError('XPTR 单构建回填必须指定单个已核验推送')
+        if bootstrap and (not isinstance(st, WowWagoMonitorState) or st.branch != branch or st.locale != 'enUS'):
             raise ValueError('XPTR 初始覆盖必须使用同分支状态和单个已核验推送')
         region_id = XPTR_REGION_ID if bootstrap else self._to_int(getattr(st, 'hotfix_region_id', 0) or 0)
         if branch == 'wowxptr' and region_id != XPTR_REGION_ID:
@@ -527,6 +530,7 @@ class WagoSkillDiffMonitor(BaseScan):
                     expected_source_count=expected_source_count,
                     expected_source_sha256=expected_source_sha256,
                     xptr_bootstrap=bootstrap,
+                    xptr_build_only=build_only,
                 )
             finally:
                 fcntl.flock(lock_file, fcntl.LOCK_UN)
@@ -564,7 +568,8 @@ class WagoSkillDiffMonitor(BaseScan):
         return observed
 
     def _scan_hotfix_locked(self, st, branch, current_build, *, backfill_interval=None,
-                            expected_source_count=None, expected_source_sha256=None, xptr_bootstrap=False):
+                            expected_source_count=None, expected_source_sha256=None, xptr_bootstrap=False,
+                            xptr_build_only=False):
         now = timezone.now()
         hotfix_locale = 'enUS'
         region_id = XPTR_REGION_ID if xptr_bootstrap else self._to_int(getattr(st, 'hotfix_region_id', 0) or 0)
@@ -674,6 +679,8 @@ class WagoSkillDiffMonitor(BaseScan):
         hotfix_wago_url = self._hotfix_url(push_id=latest_push, locale=hotfix_locale)
         if xptr_bootstrap:
             attempt_kind = 'xptr_verified_start'
+        elif xptr_build_only:
+            attempt_kind = 'xptr_single_build'
         # The DB/report filenames are unique by endpoint, not interval. Never
         # repurpose a complete report (even after a prior cursor-write crash).
         if backfill_interval is None and WowHotfixReport.objects.filter(
@@ -703,10 +710,19 @@ class WagoSkillDiffMonitor(BaseScan):
         fallback_error = ''
         verified_empty = False
         try:
-            exact_build = {'build_number': self._extract_build_number(current_build)} if is_init and branch == 'wowxptr' else {}
+            exact_build = (
+                {'build_number': self._extract_build_number(current_build)}
+                if xptr_build_only or (is_init and branch == 'wowxptr') else {}
+            )
             hotfix_rows = self._run_stage('hotfix_collect', lambda: self._collect_hotfix_interval_rows(
                 from_push, latest_push, region_id=region_id, locale=hotfix_locale, **exact_build,
             ), event=hotfix_event)
+            if xptr_build_only and any(
+                str(row.get('build')) != exact_build['build_number'] or int(row.get('push_id') or 0) != latest_push
+                or int(row.get('region_id') or 0) != XPTR_REGION_ID or row.get('locale') != hotfix_locale
+                for row in hotfix_rows
+            ):
+                raise WagoDiffUnavailable('XPTR 来源包含请求构建、推送或地区以外记录')
             if attempt_kind == self.HOTFIX_AUTO_OBSERVED_TIP and not any(
                 self._to_int(row.get('push_id')) == observed_push for row in hotfix_rows
             ):
@@ -723,6 +739,7 @@ class WagoSkillDiffMonitor(BaseScan):
             if not hotfix_rows:
                 verified_empty = True
             else:
+                report_scope = {'build_only': True} if xptr_build_only else {}
                 facts = self._run_stage('hotfix_resolve', lambda: self._resolve_hotfix_facts(
                     hotfix_rows, db2_build=current_build,
                     interval_only=backfill_interval is not None,
@@ -731,12 +748,12 @@ class WagoSkillDiffMonitor(BaseScan):
                 class_report = self._run_stage('hotfix_class_report', lambda: self._generate_hotfix_class_report(
                     branch, current_build, from_push, latest_push,
                     region_id=region_id, facts=facts, locale=hotfix_locale,
-                    stage_for_publication=True,
+                    stage_for_publication=True, **report_scope,
                 ), event=hotfix_event)
                 report = self._run_stage('hotfix_full_report', lambda: self._generate_hotfix_full_report(
                     branch, current_build, from_push, latest_push, locale=hotfix_locale,
                     region_id=region_id, hotfix_rows=hotfix_rows, facts=facts,
-                    stage_for_publication=True,
+                    stage_for_publication=True, **report_scope,
                 ), event=hotfix_event)
                 if (not report or not report.get('content_html_path')
                         or int(report.get('entry_count') or 0) != len(hotfix_rows)):
@@ -2925,7 +2942,8 @@ class WagoSkillDiffMonitor(BaseScan):
             defaults={'snapshot_build': to_build},
         )
 
-    def _generate_hotfix_class_report(self, branch, current_build, from_push, to_push, *, region_id, facts, locale='', stage_for_publication=False):
+    def _generate_hotfix_class_report(self, branch, current_build, from_push, to_push, *, region_id, facts, locale='',
+                                      stage_for_publication=False, build_only=False):
         unresolved_spell_sources = [
             fact.get('source') or {} for fact in facts
             if str((fact.get('source') or {}).get('table_name') or '').lower().startswith('spell')
@@ -3038,9 +3056,10 @@ class WagoSkillDiffMonitor(BaseScan):
                                 for table_items in spell['diffs'].values() for item in table_items},
                                key=lambda version: tuple(int(part) for part in version.split('.')))
         name = wago_region_name(region_id) or f'region {int(region_id)}'
+        scope_label = f'（仅 {current_build}）' if build_only else ''
         html_meta = self._write_html_report(
             branch=branch,
-            server_title=f'{self._branch_title(branch)} {name} Hotfix',
+            server_title=f'{self._branch_title(branch)} {name} Hotfix{scope_label}',
             from_build=current_build,
             to_build=current_build,
             display_from_build=f'push {int(from_push)}',
@@ -3073,7 +3092,8 @@ class WagoSkillDiffMonitor(BaseScan):
             'unresolved_count': len(invalidations),
         }
 
-    def _generate_hotfix_full_report(self, branch, current_build, from_push, to_push, *, locale='', region_id=0, hotfix_rows=None, facts=None, stage_for_publication=False):
+    def _generate_hotfix_full_report(self, branch, current_build, from_push, to_push, *, locale='', region_id=0,
+                                     hotfix_rows=None, facts=None, stage_for_publication=False, build_only=False):
         """
         Hotfix 全量更新报告：覆盖所有表的变更（不仅职业/技能）。
 
@@ -3145,7 +3165,8 @@ class WagoSkillDiffMonitor(BaseScan):
         table_count = len(table_stats)
         wago_url = self._hotfix_url(push_id=int(to_push or 0), locale=locale)
         region_title = f"{wago_region_name(region_id)} · " if region_id else ''
-        summary_title = f"{region_title}Hotfix 全量更新：{table_count} 张表 / {entry_count} 项（push {from_push}→{to_push}）"
+        source_label = f'Hotfix 单构建更新（仅 {current_build}）' if build_only else 'Hotfix 全量更新'
+        summary_title = f"{region_title}{source_label}：{table_count} 张表 / {entry_count} 项（push {from_push}→{to_push}）"
 
         # 生成 markdown（用于存档）
         md_lines = [
