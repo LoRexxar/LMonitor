@@ -359,8 +359,25 @@ _MONTH_NUMBERS = {key: str(index) for index, name in enumerate(_MONTH_NAMES, 1) 
 _ENGLISH_MONTH = re.compile(
     r"\b(?:M(?i:ay)|(?i:" + "|".join(name for name in _MONTH_NAMES if name != "may") + r"))\b"
     r"|\b(?i:" + "|".join(name[:3] for name in _MONTH_NAMES if name != "may") + r")\b"
-    r"(?=\.|\s+(?:the\s+)?[0-9])",
 )
+_MONTH_BEFORE_DATE = re.compile(r"\.?\s+(?:the\s+)?[0-9]", re.I)
+_MONTH_AFTER_DAY = re.compile(r"\b[0-9]{1,2}(?:st|nd|rd|th)?\s+$", re.I)
+_MONTH_PREPOSITION = re.compile(r"\b(?:in|by|during|from|since|until|before|after|through)\s+$", re.I)
+_CARDINAL_WORDS = dict(zip("one two three four five six seven eight nine ten".split(), map(str, range(1, 11))))
+_ORDINAL_WORDS = dict(zip("first second third fourth fifth sixth seventh eighth ninth tenth".split(),
+                          map(str, range(1, 11))))
+_CARDINAL_HAN = dict(zip("一二三四五六七八九十", map(str, range(1, 11))))
+_CARDINAL_HAN["两"] = "2"
+_ENGLISH_COUNT_COMPONENT = re.compile(
+    r"\b[0-9]+\s+from\s+[^,;()]+[,;]\s*(" + "|".join(_CARDINAL_WORDS) + r")\s+from\b", re.I,
+)
+_HAN_COUNT_COMPONENT = re.compile(
+    r"[0-9]+\s*(?P<unit>[个点层])[^,，;；()]*[,，;；][^,，;；()0-9]*?"
+    r"(?<![一二两三四五六七八九十百千万零〇])"
+    r"(?P<count>[一二两三四五六七八九十])(?P=unit)",
+)
+_HAN_SEASON = re.compile(r"第\s*([一二两三四五六七八九十])\s*赛季")
+_ENGLISH_SEASON = re.compile(r"\b(" + "|".join(_ORDINAL_WORDS) + r")\s+season\b", re.I)
 _INTERVAL = re.compile(r"(?:\b(?:every|per)\s+|(?:每(?:隔)?|间隔)\s*)$", re.I)
 _DURATION = re.compile(
     r"(?:\b(?:for|lasts?|lasting|duration of|over|within)\s+"
@@ -374,6 +391,8 @@ _DAMAGE_ROLE = re.compile(
     r"(?P<received>\bdamage taken\b|(?:承受|受到|所受)的?伤害)|"
     r"(?P<dealt>\bdamage dealt\b|(?:造成|所造成)的?伤害)", re.I,
 )
+_DAMAGE_CLAUSE_BREAK = re.compile(r"(?<![0-9]),|,(?![0-9])|[;；。!！?？()]")
+_DAMAGE_SHARE = re.compile(r"\s*%\s*(?:of\s+(?:(?:the|all|your|their)\s+)?|的\s*)$", re.I)
 _SET_PIECES = re.compile(r"\s*(?:(?:-\s*)?piece\s+(?:set|bonus)\b|-\s*set\s+bonus\b|件套)", re.I)
 _WRITTEN_SET_PIECES = re.compile(r"([两二四])(?=\s*件套)")
 
@@ -395,7 +414,19 @@ def _translatable_html_text_nodes(soup):
 
 def _number_facts(text):
     text = unicodedata.normalize("NFKC", INLINE_MARK.sub(" ", text))
-    facts = Counter((_MONTH_NUMBERS[month[0].lower()], "month", "") for month in _ENGLISH_MONTH.finditer(text))
+    facts = Counter()
+    for month in _ENGLISH_MONTH.finditer(text):
+        left, right = text[:month.start()], text[month.end():]
+        standalone = not left.strip() and not right.strip() and month[0].lower() in _MONTH_NAMES
+        if standalone or _MONTH_BEFORE_DATE.match(right) or (
+            (not right.strip() or re.match(r"\s*[,;.!?]", right))
+            and (_MONTH_AFTER_DAY.search(left) or _MONTH_PREPOSITION.search(left))
+        ):
+            facts[_MONTH_NUMBERS[month[0].lower()], "month", ""] += 1
+    facts.update((_CARDINAL_WORDS[match[1].lower()], "", "") for match in _ENGLISH_COUNT_COMPONENT.finditer(text))
+    facts.update((_CARDINAL_HAN[match["count"]], "", "") for match in _HAN_COUNT_COMPONENT.finditer(text))
+    facts.update((_CARDINAL_HAN[count], "", "") for count in _HAN_SEASON.findall(text))
+    facts.update((_ORDINAL_WORDS[match[1].lower()], "", "") for match in _ENGLISH_SEASON.finditer(text))
     facts.update(("4" if count == "四" else "2", "set_pieces", "") for count in _WRITTEN_SET_PIECES.findall(text))
     compound = None
     for number in _NUMBER.finditer(text):
@@ -457,6 +488,14 @@ def _damage_percentages(text):
     facts = Counter()
     for index, role in enumerate(roles):
         end = roles[index + 1].start() if index + 1 < len(roles) else len(text)
+        if boundary := _DAMAGE_CLAUSE_BREAK.search(text, role.end(), end):
+            end = boundary.start()
+        start = roles[index - 1].end() if index else 0
+        share = next((match for match in _NUMBER.finditer(text, start, role.start())
+                      if _DAMAGE_SHARE.fullmatch(text[match.end():role.start()])), None)
+        if share:
+            facts[role.lastgroup, _normalized_number(share[0])] += 1
+            continue
         match = _NUMBER.search(text, role.end(), end)
         if match and (text[match.end():end].lstrip().startswith("%") or text[role.end():match.start()].rstrip().endswith("百分之")):
             facts[role.lastgroup, _normalized_number(match[0])] += 1

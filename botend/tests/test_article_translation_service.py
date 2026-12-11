@@ -90,6 +90,19 @@ class FakeArticle:
 
 
 class WowNewsGlossaryBuiltinTests(SimpleTestCase):
+    def test_hero_name_does_not_replace_part_of_skill_name(self):
+        glossary = WowNewsGlossary.from_builtin_terms()
+        source = 'Colossus Hero Talents and Colossus Smash'
+        protected = glossary.protect(source)
+        self.assertEqual(glossary.restore(protected.text, protected.replacements),
+                         '巨神兵 Hero Talents and Colossus Smash')
+        glossary = WowNewsGlossary.prioritized(
+            glossary, WowNewsGlossary.from_trusted_pairs([('Colossus Smash', '巨人打击')]),
+        )
+        protected = glossary.protect(source)
+        self.assertEqual(glossary.restore(protected.text, protected.replacements),
+                         '巨神兵 Hero Talents and 巨人打击')
+
     def test_builtin_terms_cover_class_spec_hero_tree_and_dungeon_names(self):
         glossary = WowNewsGlossary.from_builtin_terms()
 
@@ -1069,6 +1082,83 @@ class RetranslatePortalArticleTests(TestCase):
         self.assertEqual((doc.a.string, doc.a['href'], doc.a['data-original']), ('阅读指南', '/details', 'fixture'))
         self.assertIn('两件套使伤害提高4%', json.loads(article.content_cn)[0]['translated'])
 
+    def test_bluepost_command_reuses_verified_counts_and_rechecks_bad_terms_and_missing_ratio(self):
+        sections = [
+            ("Unity Within now causes the August Celestials to assist you at 100% effectiveness (was 200%).",
+             "众神聚心现在会让八月诸天神以100%的效果协助你（原为200%）。"),
+            ("You gain 5 combo points (4 from the talent, one from Ruthlessness).",
+             "你获得5个连击点（天赋提供4个，无情提供1个）。"),
+            ("Brutal Vitality adds 12% of damage dealt to Ignore Pain (was 10%).",
+             "野蛮活力使造成的伤害的12%加入无视苦痛（原为10%）。"),
+            ('Please submit feedback: <a href="/thread/9">Feedback: Midnight Season 3 Dungeon Testing December 3rd</a>',
+             '请提交反噬：<a href="/thread/9">反噬：至暗之夜第三赛季地下城测试，12月3日</a>'),
+            ("4-Set Bonus: 100% of the healing is accumulated. Nature’s Swiftness releases it to up to 5 allies.",
+             "4件套加成：治疗量会累积，自然迅捷会将其释放给最多5个盟友。"),
+        ]
+        source, prior = ("".join(f'<p>{row[index]}</p>' for row in sections) for index in (0, 1))
+        blocks = dumps_blocks([{'type': 'html', 'html': source}])
+        old_translation = dumps_blocks([{'type': 'html', 'html': prior, 'original_html': source}])
+        article = WowArticle.objects.create(source='blizzard_tracker', title='PTR Development Notes',
+                                             content_blocks=blocks, content_blocks_cn=old_translation)
+        feedback = ('请提交⟦WOWTERM_001⟧：⟦TAG_1⟧⟦WOWTERM_001⟧：'
+                    '至暗之夜第三赛季地下城测试，12月3日⟦/TAG_1⟧')
+        monk = '众神聚心现在会让⟦WOWTERM_001⟧以100%的效果协助你（原为200%）。'
+        restoration = '4件套加成：100%的治疗量会累积，⟦WOWTERM_001⟧会将其释放给最多5个盟友。'
+
+        class ReplyEngine(FakeEngine):
+            invalid = 'term'
+
+            def send_message(self, prompt, *, max_tokens):
+                items = json.loads(prompt.rsplit('输入JSON：\n', 1)[1])
+                self.prompts.append(items)
+                values = []
+                for item in items:
+                    if item.startswith('Unity Within'):
+                        values.append(monk)
+                    elif item.startswith('Please submit'):
+                        values.append(feedback)
+                    elif item.startswith('4-Set Bonus'):
+                        if self.invalid == 'term':
+                            values.append(restoration.replace('⟦WOWTERM_001⟧', '自然迅捷'))
+                        elif self.invalid == 'number':
+                            values.append(restoration.replace('100%', ''))
+                        else:
+                            values.append(restoration)
+                return json.dumps(values)
+
+        engine = ReplyEngine()
+        glossary = WowNewsGlossary.prioritized(
+            WowNewsGlossary.from_builtin_terms(),
+            WowNewsGlossary.from_trusted_pairs([('Nature’s Swiftness', '自然迅捷')]),
+        )
+        service = ArticleTranslationService(engine=engine, glossary=glossary, sleep_func=lambda _: None)
+        with patch('botend.management.commands.retranslate_portal_article.ArticleTranslationService', return_value=service):
+            with self.assertRaisesMessage(CommandError, '第 1 块第 5 段术语占位符校验失败'):
+                call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+            engine.invalid = 'number'
+            with self.assertRaisesMessage(CommandError, '第 1 块第 5 段数值或单位校验失败'):
+                call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+            article.refresh_from_db()
+            self.assertEqual(article.content_blocks_cn, old_translation)
+            engine.invalid = False
+            preview = io.StringIO()
+            call_command('retranslate_portal_article', ids=str(article.pk), dry_run=True, stdout=preview)
+            self.assertIn('保留旧译 2 段，新增 3 段', preview.getvalue())
+            article.refresh_from_db()
+            self.assertEqual(article.content_blocks_cn, old_translation)
+            call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+        article.refresh_from_db()
+        translated = BeautifulSoup(loads_blocks(article.content_blocks_cn)[0]['html'], 'html.parser')
+        self.assertEqual(translated.a['href'], '/thread/9')
+        self.assertEqual(translated.a.string, '反馈：至暗之夜第三赛季地下城测试，12月3日')
+        self.assertEqual([p.string for p in translated.find_all('p')[1:3]], [row[1] for row in sections[1:3]])
+        rendered_plain = json.loads(article.content_cn)[0]['translated']
+        self.assertIn('至尊天神以100%', rendered_plain)
+        self.assertIn('100%的治疗量', rendered_plain)
+        self.assertNotIn('反噬', rendered_plain)
+        self.assertFalse(any('You gain' in item or 'Brutal Vitality' in item
+                             for batch in engine.prompts for item in batch))
+
     def test_inline_tooltip_command_previews_saves_translates_and_serves_without_fetching(self):
         block = dumps_blocks([{"type": "html", "html": _FABLED_EFFECT_TABLE}])
         article = WowArticle.objects.create(source="wowhead", title="[PTR] Fabled Stats", title_cn="异闻属性",
@@ -1351,6 +1441,29 @@ class WagoInlineTooltipTests(TransactionTestCase):
 
 
 class ArticleContentServiceTests(SimpleTestCase):
+    def test_word_counts_month_names_and_damage_shares_preserve_the_actual_quantity(self):
+        examples = (
+            ('The August Celestials assist at 100% (was 200%).',
+             '至尊天神以100%的效果协助你（原为200%）。', '至尊天神以200%的效果协助你。'),
+            ('Gain 5 combo points (4 from the talent, one from Ruthlessness).',
+             '获得5个连击点（天赋提供4个，无情提供一个）。', '获得5个连击点（天赋提供4个，无情提供2个）。'),
+            ('Feedback: Midnight Season 3 Dungeon Testing December 3rd',
+             '反馈：至暗之夜第三赛季地下城测试，12月3日', '反馈：至暗之夜第四赛季地下城测试，12月3日'),
+            ('Add 12% of damage dealt to Ignore Pain (was 10%).',
+             '将造成的伤害的12%加入无视苦痛（原为10%）。', '将承受的伤害的12%加入无视苦痛（原为10%）。'),
+        )
+        for source, valid, invalid in examples:
+            with self.subTest(source=source):
+                self.assertTrue(has_matching_numbers(source, valid))
+                self.assertFalse(has_matching_numbers(source, invalid))
+        self.assertTrue(has_matching_numbers('The new date is in August.', '新日期在8月。'))
+        self.assertFalse(has_matching_numbers('August 5', '9月5日'))
+        self.assertTrue(has_matching_numbers('The third season begins.', '第三赛季即将开始。'))
+        self.assertFalse(has_matching_numbers('Gain 5 points (4 from the talent, one from the effect).',
+                                             '获得5点（天赋提供4点，效果提供十一点）。'))
+        self.assertFalse(has_matching_numbers('Damage taken by 1,200% and damage dealt by 105%.',
+                                             '受到的伤害提高105%，造成的伤害提高1,200%。'))
+
     def test_set_piece_count_accepts_written_chinese_and_keeps_its_role(self):
         original = 'Season 3 2-piece set bonus increases damage by 4%.'
         self.assertTrue(has_matching_numbers(original, '第3赛季两件套使伤害提高4%。'))
