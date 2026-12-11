@@ -990,6 +990,49 @@ _FABLED_EFFECT_TABLE = (
 
 
 class RetranslatePortalArticleTests(TestCase):
+    def test_bluepost_rechecks_unverified_old_spell_label_through_command(self):
+        build = '12.2.0.71371'
+        WowWagoMonitorState.objects.create(branch='wowxptr', locale='enUS', build=build)
+        WowSpellSnapshotState.objects.create(branch='wowxptr', locale='zhCN', snapshot_build=build)
+        WowSpellSnapshot.objects.create(branch='wowxptr', locale='zhCN', snapshot_build='12.2.0.71330',
+            spell_id=44425, name='Arcane Barrage', name_zh='旧奥术译名')
+        WowSpellSnapshot.objects.create(branch='wowxptr', locale='zhCN', snapshot_build=build,
+            spell_id=5143, name='Arcane Missiles', name_zh='奥术飞弹')
+        barrage = 'https://www.wowhead.com/ptr-2/spell=44425/arcane-barrage'
+        missiles = 'https://www.wowhead.com/ptr-2/spell=5143/arcane-missiles'
+        original = (f'<p><a href="{barrage}" target="_blank">Arcane Barrage</a> damage increased by 10%.</p>'
+                    f'<p><a href="{missiles}">Arcane Missiles</a> damage increased by 20%.</p>')
+        verified = f'<p><a href="{missiles}">奥术飞弹</a>的伤害提高了20%。</p>'
+        prior = f'<p><a href="{barrage}" target="_blank">奥术飞弹</a>伤害提高了10%。</p>' + verified
+        article = WowArticle.objects.create(source='blizzard_tracker', title='PTR Development Notes',
+            content_blocks=dumps_blocks([{'type': 'html', 'html': original}]),
+            content_blocks_cn=dumps_blocks([{'type': 'html', 'html': prior, 'original_html': original}]))
+        good = json.dumps(['⟦TAG_1⟧奥术弹幕⟦/TAG_1⟧伤害提高了10%。'])
+        engine = FakeEngine(responses=[json.dumps(['奥术弹幕伤害提高了10%。']),
+            good.replace('10%', '11%'), good])
+        service = ArticleTranslationService(engine=engine, sleep_func=lambda _: None)
+        with patch('botend.management.commands.retranslate_portal_article.ArticleTranslationService',
+                   return_value=service), patch('botend.services.news_talent_scope.current_ptr_news_names', return_value=()):
+            out = io.StringIO()
+            call_command('retranslate_portal_article', '--ids', str(article.pk), '--dry-run', stdout=out)
+            self.assertIn('保留旧译 1 段，新增 1 段', out.getvalue())
+            self.assertEqual(len(engine.prompts), 3)
+            for prompt, _ in engine.prompts:
+                self.assertEqual(json.loads(prompt.rsplit('输入JSON：\n', 1)[1]),
+                                 ['⟦TAG_1⟧Arcane Barrage⟦/TAG_1⟧ damage increased by 10%.'])
+            saved = article.content_blocks_cn
+            article.refresh_from_db()
+            self.assertEqual(article.content_blocks_cn, saved)
+            engine.responses = [good]
+            call_command('retranslate_portal_article', '--ids', str(article.pk), stdout=io.StringIO())
+        article.refresh_from_db()
+        doc = BeautifulSoup(loads_blocks(article.content_blocks_cn)[0]['html'], 'html.parser')
+        self.assertEqual((doc.a['href'], doc.a['target'], doc.a.string), (barrage, '_blank', '奥术弹幕'))
+        self.assertEqual(str(doc.find_all('p')[1]), verified)
+        text = json.loads(article.content_cn)[0]['translated'].replace('\n', '')
+        self.assertIn('奥术弹幕伤害提高了10%。', text)
+        self.assertIn('奥术飞弹的伤害提高了20%。', text)
+
     def test_bluepost_retranslation_keeps_valid_linked_segment_and_diagnoses_rejected_number(self):
         first = '<p><a href="/details" data-original="fixture">Read the guide</a> for Season 3 set bonuses.</p>'
         missing = '<p>The 2-piece set bonus increases damage by 4%.</p>'

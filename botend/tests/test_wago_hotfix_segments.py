@@ -496,19 +496,26 @@ class WagoHotfixSegmentTests(TransactionTestCase):
         state = WowWagoMonitorState.objects.create(branch='wowxptr', locale='enUS', build=build,
             hotfix_region_id=57, hotfix_push_id=114960)
         original = WowHotfixReport.objects.create(branch='wowxptr', locale='enUS', region_id=57,
-            from_push=114959, to_push=114960, collection_complete=True)
+            from_push=114959, to_push=114960, collection_complete=True, content_html_path='portal/reports/previous.html')
+        published = self.root / 'static' / original.content_html_path
+        published.parent.mkdir(parents=True, exist_ok=True)
+        published.write_bytes(b'<main>Previously verified Hotfix</main>')
+        existing_html = published.read_bytes()
         searches = []
+        broad_invalid = False
 
         def fetch(url, **kwargs):
             search = parse_qs(urlsplit(url).query)['search'][0]
             searches.append(search)
+            if search == '179695 71371 spelleffect' or (search == '179695' and broad_invalid):
+                return '<div data-page="[]"></div>'
             rows = [unrelated, target] if search == 'enUS 114961' else []
-            return {'filters': {'search': search}, 'hotfixes': {'data': rows, 'total': len(rows),
+            props = {'filters': {'search': search}, 'hotfixes': {'data': rows, 'total': len(rows),
                 'current_page': 1, 'last_page': 1, 'per_page': 25}}
+            return '<div data-page="' + html.escape(json.dumps({'props': props}), quote=True) + '"></div>'
 
         with patch.object(monitor, '_hotfix_discovery_target', return_value=114961), \
                 patch.object(monitor, '_http_get_text', side_effect=fetch), \
-                patch.object(monitor, '_extract_inertia_props', side_effect=lambda value: value), \
                 patch.object(monitor, '_fetch_db2_row_by_id', side_effect=lambda table, *_: schema[table]):
             self.assertFalse(monitor._scan_hotfix_if_needed(state, 'wowxptr', build))
             saved, = (self.root / 'var' / 'wago-hotfix-checkpoints').glob('*.json')
@@ -518,13 +525,17 @@ class WagoHotfixSegmentTests(TransactionTestCase):
             self.assertEqual((event.status, event.report_id), ('generate_failed', None))
             self.assertIn('29095236075', event.error_message)
             self.expire_retry(114961, region_id=57)
+            broad_invalid = True
             self.assertFalse(monitor._scan_hotfix_if_needed(state, 'wowxptr', build))
         self.assertEqual(searches, ['enUS 114961', '179695 71371 spelleffect', '179695'] * 2)
         self.assertEqual(saved.read_bytes(), archive)
         state.refresh_from_db()
         self.assertEqual(state.hotfix_push_id, 114960)
         self.assertEqual(list(WowHotfixReport.objects.values_list('pk', flat=True)), [original.pk])
-        self.assertEqual(WowWagoHotfixEvent.objects.get(to_push=114961).pk, event.pk)
+        self.assertEqual(published.read_bytes(), existing_html)
+        event.refresh_from_db()
+        self.assertEqual((event.status, event.report_id), ('generate_failed', None))
+        self.assertIn('query=179695 page=1: no payload', event.error_message)
 
     @override_settings(WAGO_HOTFIX_AUTO_PUSH_SPAN=2)
     def test_empty_commit_with_failed_readback_does_not_create_fallback(self):

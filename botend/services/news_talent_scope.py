@@ -8,7 +8,8 @@ from django.db import DatabaseError
 from botend.constants.hero_talents import SPEC_HERO_SUBTREE_NAMES
 from botend.constants.wow import CLASS_SPEC_MAP, SPEC_IDENTITY_MAP
 from botend.services.article_content_service import (
-    BeautifulSoup, INLINE_MARK, TEXT_BLOCK_TYPES, _wowhead_link_entity, html_block_translation_segments,
+    BeautifulSoup, INLINE_MARK, TEXT_BLOCK_TYPES, _has_english_prose, _wowhead_link_entity,
+    html_block_translation_segments,
 )
 from botend.services.ptr_news_spell_names import current_ptr_news_build, current_ptr_news_names
 from botend.services.wow_news_glossary_service import (
@@ -259,9 +260,11 @@ def linked_spell_terms(segments, branch, *, verify=True):
             entity = _wowhead_link_entity(href)
             if not entity or entity[0] != 'spell' or len(entity[1]) > 18:
                 continue
+            parts = _link_parts(segment.source, f'⟦TAG_{ident}⟧', f'⟦/TAG_{ident}⟧')
+            if not any(_has_english_prose(part[0]) for part in parts):
+                continue
             result[index][ident] = ''  # Nonempty only with source evidence for this anchor.
-            label = _link_label(segment.source, f'⟦TAG_{ident}⟧', f'⟦/TAG_{ident}⟧')
-            if not label or not verify:
+            if len(parts) != 1 or not verify:
                 continue
             url = urlsplit(href)
             prefix = url.path.split('/')[1].lower()
@@ -269,7 +272,8 @@ def linked_spell_terms(segments, branch, *, verify=True):
                 continue
             scope = _WOWHEAD_SCOPE.get(prefix, branch or 'retail')
             builds = parse_qs(url.query, keep_blank_values=True).get('build', [])
-            candidates[scope].append((index, ident, int(entity[1]), label[0].strip(), builds))
+            label = parts[0].group().strip()
+            candidates[scope].append((index, ident, int(entity[1]), label, builds))
     for scope, entries in candidates.items():
         try:
             ptr_build = None

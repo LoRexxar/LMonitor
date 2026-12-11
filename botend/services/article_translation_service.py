@@ -427,7 +427,9 @@ class ArticleTranslationService:
             if candidates:
                 protected = protect_units(glossary, texts, scopes, branch=branch, link_terms=link_terms)
                 for index, candidate in candidates.items():
-                    if (validators[index](candidate) and _bluepost_translation_accepted(texts[index], candidate)
+                    # A preserved href does not verify the old reading of an unproven spell label.
+                    if (all(link_terms[index].values()) and validators[index](candidate)
+                            and _bluepost_translation_accepted(texts[index], candidate)
                             and _keeps_protected_terms(protected[index], candidate)):
                         translations[index] = candidate
         pending = [index for index, value in enumerate(translations) if value is None]

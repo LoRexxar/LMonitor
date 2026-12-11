@@ -1,5 +1,7 @@
 """History HTTP reuse must not weaken exact identity or pagination proof."""
 import copy
+import json
+from html import escape
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -112,6 +114,8 @@ class HotfixHistoryReuseTests(SimpleTestCase):
         schema = {'ID': 179695, 'EffectBasePointsF': '-8', 'SpellID': 137012}
         for narrow_rows, queries, expected in (
             ([], ['179695 71371 spelleffect', '179695'], '-8'),
+            ('[]', ['179695 71371 spelleffect', '179695'], '-8'),
+            ('{"props": [1]}', ['179695 71371 spelleffect', '179695'], '-8'),
             ([before, other_region], ['179695 71371 spelleffect', '179695'], '-8'),
             ([{**target, 'id': 29095236077}], ['179695 71371 spelleffect', '179695'], '-8'),
             ([target], ['179695 71371 spelleffect'], None),
@@ -122,11 +126,16 @@ class HotfixHistoryReuseTests(SimpleTestCase):
                 search = parse_qs(urlsplit(url).query)['search'][0]
                 observed.append(search)
                 rows = [before, target] if search == '179695' else narrow_rows
-                return {'filters': {'search': search}, 'hotfixes': {'data': rows, 'total': len(rows),
-                    'current_page': 1, 'last_page': 1, 'per_page': 25}}
+                data = rows if isinstance(rows, str) else json.dumps({'props': {
+                    'filters': {'search': search}, 'hotfixes': {'data': rows, 'total': len(rows),
+                        'current_page': 1, 'last_page': 1, 'per_page': 25},
+                }})
+                return f'<div data-page="{escape(data, quote=True)}"></div>'
 
             with self.subTest(narrow=narrow_rows), patch.object(self.monitor, '_http_get_text', side_effect=fetch), \
-                    patch.object(self.monitor, '_fetch_db2_row_by_id', return_value=schema):
+                    patch.object(self.monitor, '_fetch_db2_row_by_id', return_value=schema), \
+                    patch.object(self.monitor, '_extract_inertia_props',
+                                 WagoSkillDiffMonitor._extract_inertia_props.__get__(self.monitor)):
                 fact, = self.monitor._resolve_hotfix_facts([target], db2_build='12.2.0.71371',
                     interval_only=True, recover_spell_history=True, prefer_narrow_history=True)
                 self.assertEqual(fact['after']['EffectBasePointsF'], '-12')

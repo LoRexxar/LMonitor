@@ -6415,10 +6415,10 @@ class WagoSkillDiffMonitor(BaseScan):
         try:
             raw = m.group(1) or m.group(2) or ''
             obj = json.loads(html.unescape(raw))
-        except Exception:
+        except (ValueError, RecursionError):
             return {}
-        props = obj.get('props') or {}
-        return props
+        props = obj.get('props') if isinstance(obj, dict) else None
+        return props if isinstance(props, dict) else {}
 
     def _field_whitelist(self):
         return {
