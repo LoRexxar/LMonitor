@@ -31,7 +31,7 @@ _PTR_MENTION = re.compile(r"\bPTR\b|\bPublic Test Realm\b", re.I)
 _FROST_MAGE_CONTEXT = re.compile(r"\b(?:Frost\s+Mage|Mage\s*(?:[/:\s]\s*)Frost)\b", re.I)
 _SKILL_BEFORE = re.compile(
     r"\b(?:cast(?:s|ing)?|channel(?:s|ing)?|us(?:e|es|ing)|during|damage (?:dealt )?by|"
-    r"reset (?:the )?cooldown of)\s+$", re.I,
+    r"reset (?:the )?cooldown of|(?:stacks?|charges?) of)\s+$", re.I,
 )
 _SKILL_AFTER = re.compile(
     r"^(?:['’]s?\s+|\s+|\s*\()(?:(?:initial|impact|periodic|over time)\s+)?"
@@ -39,6 +39,8 @@ _SKILL_AFTER = re.compile(
     r"cast(?:s|ing)?|targets?|(?:(?:now|will)\s+(?:always\s+)?)?triggers?|has a \d+% chance)\b", re.I,
 )
 _SKILL_HIT = re.compile(r"^\s+hits?\s+(?:(?:one|multiple|all|nearby|additional|\d+)\s+)*targets?\b", re.I)
+_SKILL_SUMMON = re.compile(r"^\s+summoned by\s+(?:the |your )?\d[- ]set bonus\b", re.I)
+_SCOPED_SKILL_STATE = re.compile(r"^\s+(?:(?:is|was)\s+(?:not\s+)?active|secondary effect)\b", re.I)
 _ARTICLE_CHANNEL_PREFIXES = {
     branch: re.compile(r"^\s*[\[【]\s*(?:" + names + r")\s*[\]】]", re.I)
     for branch, names in {
@@ -95,8 +97,30 @@ def _active_talent_version(branch):
     ).first()
 
 
+def active_spell_name_rows(branch, *, require_state=False):
+    """Select one scoped Chinese version, preserving the existing PTR alias priority."""
+    from botend.models import WowSpellSnapshot, WowSpellSnapshotState
+
+    branches = spell_branch_aliases(branch) if branch == 'ptr' else ('wow_beta' if branch == 'beta' else 'wow',)
+    for upstream in branches:
+        if require_state and branch == 'ptr' and upstream != 'wowxptr':
+            continue
+        query = WowSpellSnapshot.objects.filter(branch=upstream, locale='zhCN').exclude(name='').exclude(name_zh='')
+        state = WowSpellSnapshotState.objects.filter(branch=upstream, locale='zhCN').only('snapshot_build').first()
+        if state:
+            if not state.snapshot_build:
+                continue
+            query = query.filter(snapshot_build=state.snapshot_build)
+        elif branch != 'ptr' or require_state:
+            continue
+        if branch != 'ptr' or query.exists():
+            return query
+    return None
+
+
 def _skill_context(before, after, *, scoped=False):
-    return bool(_SKILL_BEFORE.search(before) or _SKILL_AFTER.match(after) or (scoped and _SKILL_HIT.match(after)))
+    return bool(_SKILL_BEFORE.search(before) or _SKILL_AFTER.match(after) or _SKILL_SUMMON.match(after)
+                or (scoped and (_SKILL_HIT.match(after) or _SCOPED_SKILL_STATE.match(after))))
 
 # 数据库不可用时仍可保护少量稳定地下城名；正式数据优先来自激活的 MDT 版本。
 _FALLBACK_DUNGEON_TERMS = (
@@ -207,7 +231,7 @@ def _extract_name_candidates(text: str) -> Set[str]:
     """提取全文的唯一英文专名候选；查询分批不能截断文章后部。"""
     candidates: Set[str] = set()
     for line in re.split(r"[\r\n.!?;:]+", text or ""):
-        words = re.findall(r"[A-Za-z][A-Za-z'’.-]*", line)
+        words = re.findall(r"[A-Za-z][A-Za-z'’-]*", line)
         for start, first in enumerate(words):
             if not first[:1].isupper():
                 continue
@@ -215,10 +239,18 @@ def _extract_name_candidates(text: str) -> Set[str]:
             for index in range(start, min(len(words), start + 6)):
                 word = words[index]
                 if index > start and not (word[:1].isupper() or word.lower() in _NAME_CONNECTORS):
+                    if word in {'weapon', 'totem', 'stance', 'form'}:
+                        candidates.add(" ".join([*phrase, word.capitalize()]))
                     break
                 phrase.append(word)
                 if word[:1].isupper():
-                    candidates.add(" ".join(phrase))
+                    name = " ".join(phrase)
+                    candidates.add(name)
+                    candidates.add(re.sub(r"['’]s?$", "", name, flags=re.I))
+                    if len(phrase) > 1 and name.endswith("s"):
+                        candidates.add(name[:-1])
+    candidates |= {name.replace("’", "'") for name in candidates if "’" in name}
+    candidates |= {name.replace("'", "’") for name in candidates if "'" in name}
     return candidates
 
 
@@ -443,39 +475,24 @@ class WowNewsGlossary:
                 branch = 'ptr'
             else:
                 branch = 'beta' if re.search(r"\bbeta\b", source_text, re.I) else 'retail'
-        branches = spell_branch_aliases(branch) if branch == 'ptr' else (
-            'wow_beta' if branch == 'beta' else 'wow',
-        )
-
         try:
-            from botend.models import WowSpellSnapshot, WowSpellSnapshotState
-
-            for upstream in branches:
-                query = WowSpellSnapshot.objects.filter(branch=upstream, locale='zhCN').exclude(name='').exclude(name_zh='')
-                state = WowSpellSnapshotState.objects.filter(branch=upstream, locale='zhCN').only('snapshot_build').first()
-                if state:
-                    if not state.snapshot_build:
-                        continue
-                    query = query.filter(snapshot_build=state.snapshot_build)
-                elif branch != 'ptr':
-                    continue
-                if branch == 'ptr' and not query.exists():
-                    continue
-
-                query = query.values_list('name', 'name_zh')
-                pairs = [pair for batch in _name_candidate_queries(query, candidates) for pair in batch]
-                has_combat_context = any(
-                    _contains_english_term(source_text, _split_pascal_name(name))
-                    or _contains_english_term(source_text, name) for name in (*CLASS_CN, *SPEC_CN)
-                )
-                # Blizzard 可指公司。仅在明确的冰法语境中允许其作为技能候选。
-                scoped_blizzard = _FROST_MAGE_CONTEXT.search(source_text)
-                controlled = [
-                    name for name, _ in pairs if has_combat_context and len(name.split()) == 1
-                    and (name.casefold() not in _COMMON_ENGLISH_NON_SKILL_WORDS
-                         or (name.casefold() == 'blizzard' and scoped_blizzard))
-                ]
-                return cls(pairs, controlled_terms=controlled)
+            query = active_spell_name_rows(branch)
+            if query is None:
+                return cls.empty()
+            pairs = [pair for batch in _name_candidate_queries(query.values_list('name', 'name_zh'), candidates)
+                     for pair in batch]
+            has_combat_context = any(
+                _contains_english_term(source_text, _split_pascal_name(name))
+                or _contains_english_term(source_text, name) for name in (*CLASS_CN, *SPEC_CN)
+            )
+            # Blizzard 可指公司。仅在明确的冰法语境中允许其作为技能候选。
+            scoped_blizzard = _FROST_MAGE_CONTEXT.search(source_text)
+            controlled = [
+                name for name, _ in pairs if has_combat_context and len(name.split()) == 1
+                and (name.casefold() not in _COMMON_ENGLISH_NON_SKILL_WORDS
+                     or (name.casefold() == 'blizzard' and scoped_blizzard))
+            ]
+            return cls(_pairs_with_source_aliases(pairs, source_text), controlled_terms=controlled)
         except DatabaseError as exc:
             logger.warning("[WowNewsGlossary] cannot load current spell metadata: %s", str(exc)[:300])
         return cls.empty()
@@ -631,15 +648,20 @@ class WowNewsGlossary:
     def term_count(self) -> int:
         return len(self._terms)
 
+    @property
+    def allows_current_spell_links(self):
+        return not self._suppress_fallback
+
     def allows_local_name(self, name: str, *, scoped=False) -> bool:
         key = name.casefold()
         return key not in self._blocked_terms and (scoped or key not in self._controlled_terms)
 
-    def protect(self, text: str, *, local_matches=()) -> ProtectedText:
+    def protect(self, text: str, *, local_matches=(), exact_matches=()) -> ProtectedText:
         text = text or ""
         if self._suppress_fallback:
             local_matches = ()
-        if not text or not (self._pattern or local_matches):
+            exact_matches = ()
+        if not text or not (self._pattern or local_matches or exact_matches):
             return ProtectedText(text=text, replacements={})
 
         replacements: Dict[str, str] = {}
@@ -656,7 +678,7 @@ class WowNewsGlossary:
                     (len(english.split()) == 1 and not english[:1].isupper()) or not _skill_context(before, after)
                 ):
                     return english
-                if english_key in self._spec_terms and not _specialization_context(english, before, after):
+                if localized is None and english_key in self._spec_terms and not _specialization_context(english, before, after):
                     return english
             chinese = localized or self._terms_by_key[english_key]
             identity = (english_key, chinese)
@@ -667,12 +689,13 @@ class WowNewsGlossary:
                 replacements[token] = chinese
             return token
 
-        if not local_matches:
+        if not local_matches and not exact_matches:
             return ProtectedText(text=self._pattern.sub(replace, text), replacements=replacements)
 
         # A scoped reading wins only its exact occurrence. Keep the normal
         # leftmost/longest match (e.g. a longer shared name containing it).
-        matches = [(m, zh) for m, zh in local_matches if self.allows_local_name(m.group(), scoped=True)]
+        matches = list(exact_matches)
+        matches.extend((m, zh) for m, zh in local_matches if self.allows_local_name(m.group(), scoped=True))
         if self._pattern:
             matches.extend((m, None) for m in self._pattern.finditer(text))
         parts, pos = [], 0

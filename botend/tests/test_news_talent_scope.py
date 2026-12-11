@@ -1,14 +1,18 @@
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from bs4 import BeautifulSoup
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 
-from botend.models import WowTalentNodeMetadata, WowTalentVersion
+from botend.models import (WowSpecSpellMapSnapshot, WowSpellSnapshot, WowSpellSnapshotState, WowTalentNodeMetadata,
+                           WowTalentVersion, WowWagoMonitorState)
 from botend.services.article_content_service import blocks_to_plain_text, dumps_blocks, html_block_text_nodes, loads_blocks
 from botend.services.article_translation_service import ArticleTranslationService
 from botend.services.news_talent_scope import plain_scopes, protect_units
+from botend.services.ptr_news_spell_names import prepare_ptr_news_spell_names
 from botend.services.wow_news_glossary_service import TRUSTED_NEWS_TERM_EVIDENCE_PREFIX, WowNewsGlossary
 
 
@@ -57,7 +61,8 @@ class PlainHeroSubtreeTests(SimpleTestCase):
 
 
 class CoordinatedTalentTests(SimpleTestCase):
-    def test_only_observed_skill_phrases_restore_central_names(self):
+    @patch('botend.services.news_talent_scope._scoped_spell_terms', return_value={})
+    def test_only_observed_skill_phrases_restore_central_names(self, _scoped_spells):
         guardian, disc = ('Druid', 'Guardian'), ('Priest', 'Discipline')
         names = [(*guardian, 'Maul', '重殴'), (*guardian, 'Raze', '摧折'), (*guardian, 'Ravage', '毁灭'),
                  (*disc, 'Atonement', '救赎')]
@@ -104,6 +109,133 @@ class NewsTalentScopeTests(TestCase):
     def setUp(self):
         self.engine = EchoInputs()
         self.service = ArticleTranslationService(engine=self.engine, sleep_func=lambda _: None)
+
+    def test_tuning_effects_use_stacks_summons_and_observed_punctuation(self):
+        build = '12.2.0.71371'
+        version = WowTalentVersion.objects.create(key='verified-ptr-tuning', branch='ptr', is_active=True)
+        WowTalentNodeMetadata.all_objects.create(talent_version=version, class_name='Warlock',
+            spec_name='Affliction', spell_id=980, node_id=96572, name='Agony', name_zh='痛楚')
+        WowTalentNodeMetadata.all_objects.create(talent_version=version, class_name='Shaman',
+            spec_name='Enhancement', spell_id=114051, node_id=96573, name='Ascendance', name_zh='升腾')
+        WowSpellSnapshotState.objects.create(branch='wowxptr', locale='zhCN', snapshot_build=build)
+        for sid, name, chinese in (
+            (384444, "Thorim's Invocation", '托里姆的祈咒'), (110001, 'Comet', '彗星'),
+            (110002, 'Shadowflame Weapon', '暗影烈焰武器'), (110003, 'Shadow Conduit Totem', '暗影传导图腾'),
+        ):
+            WowSpellSnapshot.objects.create(spell_id=sid, branch='wowxptr', locale='zhCN', snapshot_build=build,
+                                            name=name, name_zh=chinese)
+        leaves = [
+            ('Warlock', 'Affliction', 'Fixed an issue for each stack of Agony.', '痛楚'),
+            ('Mage', 'Frost', 'Damage of Comet summoned by the 4-set bonus.', '彗星'),
+            ('Shaman', 'Enhancement', 'Interface with Thorim’s Invocation or Shadowflame weapon imbued.', '托里姆的祈咒'),
+            ('Shaman', 'Restoration', 'Shadow Conduit Totems no longer occupy a slot.', '暗影传导图腾'),
+            ('Shaman', 'Enhancement', 'Ascendance secondary effect changed while Ascendance is not active.', '升腾'),
+        ]
+        plain = '\n'.join(value for cls, spec, source, _ in leaves for value in (cls.upper(), spec, source))
+        article = SimpleNamespace(title='PTR Class Adjustments', content=plain)
+        glossary = self.service._glossary_for_article(article, branch='ptr')
+        rendered = json.loads(self.service.translate_content(plain, glossary=glossary, branch='ptr'))
+        for (_, _, _, expected), result in zip(leaves, rendered[2::3]):
+            self.assertIn(expected, result['translated'])
+        self.assertIn('暗影烈焰武器', rendered[8]['translated'])
+        self.assertEqual(rendered[-1]['translated'].count('升腾'), 2)
+        untouched = self.service.translate_content('A comet crossed the sky.\nVisit Agony in town.',
+                                                   glossary=glossary, branch='ptr')
+        self.assertEqual([row['translated'] for row in json.loads(untouched)],
+                         ['A comet crossed the sky.', 'Visit Agony in town.'])
+
+    def test_linked_spell_uses_exact_current_branch_id_and_preserves_anchor(self):
+        for branch, build, chinese in (('wowxptr', '12.2.0.71371', '升腾'),
+                                       ('wow', '12.1.7.71401', '正式译名')):
+            WowSpellSnapshotState.objects.create(branch=branch, locale='zhCN', snapshot_build=build)
+            WowSpellSnapshot.objects.create(branch=branch, locale='zhCN', snapshot_build=build, spell_id=114051,
+                                            name='Ascendance', name_zh=chinese)
+        WowSpellSnapshot.objects.create(branch='wowxptr', locale='zhCN', snapshot_build='12.2.0.71330',
+                                        spell_id=114052, name='Ascendance', name_zh='过期译名')
+        html = ('<p><a href="https://www.wowhead.com/spell=114051">Ascendance</a> plus '
+                '<a href="https://www.wowhead.com/spell=114052">Ascendance</a> and '
+                '<a href="https://www.wowhead.com/spell=114051">Review</a>.</p>')
+        for branch, expected in (('ptr', '升腾'), ('retail', '正式译名')):
+            blocks, = self.service.translate_content_blocks([{'type': 'html', 'html': html}],
+                                                           glossary=WowNewsGlossary.empty(), branch=branch)
+            links = BeautifulSoup(blocks['html'], 'html.parser').select('a')
+            self.assertEqual([a.get_text() for a in links], [expected, 'Ascendance', 'Review'])
+            self.assertEqual([a['href'] for a in links], [
+                'https://www.wowhead.com/spell=114051', 'https://www.wowhead.com/spell=114052',
+                'https://www.wowhead.com/spell=114051',
+            ])
+
+    def test_retranslation_replaces_only_unsupported_old_spell_and_feedback_readings(self):
+        build = '12.2.0.71371'
+        WowSpellSnapshotState.objects.create(branch='wowxptr', locale='zhCN', snapshot_build=build)
+        for sid, name, zh in ((44425, 'Arcane Barrage', '奥术弹幕'), (5143, 'Arcane Missiles', '奥术飞弹'),
+                              (1250934, 'Arcane Barrage', '构造体弹幕')):
+            WowSpellSnapshot.objects.create(branch='wowxptr', locale='zhCN', spell_id=sid, snapshot_build=build,
+                                            name=name, name_zh=zh)
+        for branch, snapshot_build, sid in (('wowxptr', build, 44425), ('wowxptr', '12.2.0.71330', 1250934),
+                                            ('wow', build, 1250934)):
+            WowSpecSpellMapSnapshot.objects.create(branch=branch, locale='enUS', spell_id=sid, spec_id=62,
+                                                   snapshot_build=snapshot_build)
+        html = ('<ul><li><strong>MAGE</strong><ul><li><strong>Arcane</strong><ul>'
+                '<li>Arcane Barrage damage increased by 10%.</li>'
+                '<li>Arcane Missiles still has the same name.</li></ul></li></ul></li></ul>'
+                '<p>Please submit feedback here: <a href="/topic/17">Tier Set Design</a>。</p>')
+        old = (html.replace('MAGE', '法师').replace('Arcane</strong>', '奥术</strong>')
+               .replace('Arcane Barrage damage increased by 10%.', '奥术飞弹伤害提高了10%。')
+               .replace('Arcane Missiles still has the same name.', '奥术飞弹仍使用相同名称。')
+               .replace('Please submit feedback here:', '请在这里提交反噬：').replace('Tier Set Design', '套装设计'))
+        source = [{'type': 'html', 'html': html}]
+        glossary = self.service._glossary_for_article(SimpleNamespace(title='PTR Notes', content=blocks_to_plain_text(source)),
+                                                       branch='ptr')
+        submitted = []
+
+        def translate(prompt, **kwargs):
+            inputs = json.loads(prompt.rsplit('输入JSON：\n', 1)[-1])
+            submitted.extend(inputs)
+            return json.dumps([value.replace(' damage increased by 10%.', '伤害提高了10%。')
+                               .replace('Please submit ', '请提交').replace(' here:', '：')
+                               .replace('Tier Set Design', '套装设计') for value in inputs])
+
+        self.engine.send_message = translate
+        stats = {}
+        translated, = self.service.translate_content_blocks(source, glossary=glossary, branch='ptr', bluepost=True,
+            previous_blocks=[{'type': 'html', 'html': old, 'original_html': html}], diagnostics=stats)
+        output = BeautifulSoup(translated['html'], 'html.parser')
+        self.assertEqual(len(submitted), 2, (submitted, stats, output.get_text()))
+        self.assertEqual(stats['unresolved'], {})
+        self.assertIn('奥术弹幕伤害提高了10%。', output.get_text())
+        self.assertIn('奥术飞弹仍使用相同名称。', output.get_text())
+        self.assertIn('请提交反馈：', output.get_text())
+        self.assertEqual((output.a['href'], output.a.get_text()), ('/topic/17', '套装设计'))
+
+    def test_ptr_index_supplies_names_without_current_locale_rows_and_rejects_other_builds(self):
+        build = '12.2.0.71371'
+        monitor = WowWagoMonitorState.objects.create(branch='wowxptr', locale='enUS', build=build)
+        inputs = {('SpecializationSpells', 'enUS'): [{'ID': '6911', 'SpecID': '62', 'SpellID': '44425'}],
+                  ('Spell', 'enUS'): [{'ID': '44425', 'Name_lang': 'Arcane Barrage'}],
+                  ('Spell', 'zhCN'): [{'ID': '44425', 'Name_lang': '奥术弹幕'}]}
+        source = SimpleNamespace(table=lambda table, locale, **kwargs: inputs[table, locale], manifest={
+            key: {'sha256': str(index) * 64} for index, key in enumerate(('SpecializationSpells.enUS', 'Spell.enUS', 'Spell'))
+        })
+        text = 'Arcane Barrage damage increased by 10%.'
+        glossary = WowNewsGlossary.empty()
+
+        def read(branch, spec):
+            result, = protect_units(glossary, [text], [('Mage', spec)], branch=branch)
+            return glossary.restore(result.text, result.replacements)
+
+        with TemporaryDirectory() as folder, override_settings(BASE_DIR=Path(folder)), patch(
+            'botend.services.ptr_news_spell_names.WagoJournalSource', return_value=source,
+        ):
+            self.assertEqual(read('ptr', 'Arcane'), text)
+            report = prepare_ptr_news_spell_names(build, folder, apply=True)
+            self.assertEqual(report['terms'], 1)
+            self.assertEqual(read('ptr', 'Arcane'), '奥术弹幕 damage increased by 10%.')
+            self.assertEqual(read('ptr', 'Fire'), text)
+            self.assertEqual(read('retail', 'Arcane'), text)
+            monitor.build = '12.2.0.71330'
+            monitor.save(update_fields=['build'])
+            self.assertEqual(read('ptr', 'Arcane'), text)
 
     def test_bluepost_fury_set_bonus_repairs_a_retained_source_row(self):
         version = WowTalentVersion.objects.create(key='bluepost-ptr', branch='ptr', is_active=True)

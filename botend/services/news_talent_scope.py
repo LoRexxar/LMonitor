@@ -1,15 +1,21 @@
 """Resolve one-word talent mentions only inside an identified class section."""
 from collections import defaultdict
 import re
+from urllib.parse import urlsplit
+
+from django.db import DatabaseError
 
 from botend.constants.hero_talents import SPEC_HERO_SUBTREE_NAMES
-from botend.constants.wow import CLASS_SPEC_MAP
+from botend.constants.wow import CLASS_SPEC_MAP, SPEC_IDENTITY_MAP
 from botend.services.article_content_service import (
-    BeautifulSoup, INLINE_MARK, TEXT_BLOCK_TYPES, html_block_translation_segments,
+    BeautifulSoup, INLINE_MARK, TEXT_BLOCK_TYPES, _wowhead_link_entity, html_block_translation_segments,
 )
+from botend.services.ptr_news_spell_names import current_ptr_news_names
 from botend.services.wow_news_glossary_service import (
-    ProtectedText, _COMMON_ENGLISH_NON_SKILL_WORDS, _name_candidate_queries, _skill_context,
+    ProtectedText, _COMMON_ENGLISH_NON_SKILL_WORDS, _extract_name_candidates, _name_candidate_queries,
+    _skill_context, _source_term_aliases, active_spell_name_rows,
 )
+from utils.log import logger
 
 
 _EMPTY = ('', '')
@@ -19,6 +25,12 @@ _SPECS = {spec.lower(): spec for specs in CLASS_SPEC_MAP.values() for spec in sp
 # not its grammatical suffix, and never promote a lowercase common noun.
 _WORD = re.compile(r"(?<![\w'’/-])[A-Z][a-zA-Z]+(?![\w/-])")
 _SECTION = re.compile(r'(?:[A-Z][\w’\'-]*(?:\s+|$)|(?:and|of|the|for)\s+){1,8}$')
+_FEEDBACK = re.compile(r'\bfeedback\b', re.I)
+_FEEDBACK_BEFORE = re.compile(
+    r'\b(?:(?:submit(?:ted|ting)?|provid(?:e|ed|ing)|giv(?:e|ing)|collect(?:ed|ing)?'
+    r'|shar(?:e|ed|ing)|welcom(?:e|ed|ing))(?:\s+(?:us|your))?|player|community|your)\s+$', re.I,
+)
+_FEEDBACK_AFTER = re.compile(r'^\s+(?:threads?|forums?|surveys?)\b', re.I)
 
 
 def _heading_scope(text, parent):
@@ -209,6 +221,69 @@ def _skill_mentions(text, cls, spec):
 
 
 _MASKED_MARK = re.compile(r'\u2002[\u2000\u2001]+\u2003')
+_LINK_LABEL_PART = re.compile(
+    rf'(?:{INLINE_MARK.pattern}|{_MASKED_MARK.pattern})|(?P<visible>[^⟦\u2002]+)'
+)
+
+
+def _link_label(text, opening, closing):
+    start = text.find(opening)
+    if start < 0:
+        return None
+    start += len(opening)
+    end = text.find(closing, start)
+    if end < 0:
+        return None
+    parts = [m for m in _LINK_LABEL_PART.finditer(text, start, end) if m.lastgroup == 'visible' and m[0].strip()]
+    return parts[0] if len(parts) == 1 else None
+
+
+def linked_spell_terms(segments, branch):
+    """Identify plain labels on verified Wowhead spell links by ID and branch."""
+    result = [{} for _ in segments]
+    if branch in ('forever', 'classic'):
+        return result
+    candidates = defaultdict(list)
+    for index, segment in enumerate(segments):
+        if segment is None:
+            continue
+        for ident, tag in segment.tags.items():
+            if tag.name != 'a':
+                continue
+            href = tag.get('href') or ''
+            entity = _wowhead_link_entity(href)
+            if not entity or entity[0] != 'spell' or len(entity[1]) > 18:
+                continue
+            label = _link_label(segment.source, f'⟦TAG_{ident}⟧', f'⟦/TAG_{ident}⟧')
+            if not label:
+                continue
+            prefix = urlsplit(href).path.split('/')[1]
+            if prefix in ('classic', 'tbc', 'cata', 'mop-classic', 'forever'):
+                continue
+            scope = 'ptr' if prefix in ('ptr', 'ptr-2') else 'beta' if prefix == 'beta' else branch or 'retail'
+            candidates[scope].append((index, ident, int(entity[1]), label[0].strip()))
+    for scope, entries in candidates.items():
+        try:
+            query = active_spell_name_rows(scope, require_state=True)
+            names = {sid: (en, zh) for sid, en, zh in query.filter(
+                spell_id__in={entry[2] for entry in entries},
+            ).values_list('spell_id', 'name', 'name_zh')} if query is not None else {}
+        except DatabaseError as exc:
+            logger.warning('[WowNewsGlossary] cannot load spell link names: %s', str(exc)[:300])
+            continue
+        for index, ident, sid, label in entries:
+            en, zh = names.get(sid, ('', ''))
+            if re.search(r'[\u3400-\u9fff]', zh) and label.casefold().replace('’', "'") == en.casefold().replace('’', "'"):
+                result[index][ident] = zh
+    return result
+
+
+def keeps_spell_link_terms(text, terms):
+    for ident, chinese in terms.items():
+        label = _link_label(text, f'⟦TAG_{ident}⟧', f'⟦/TAG_{ident}⟧')
+        if not label or label[0].strip() != chinese:
+            return False
+    return True
 
 
 def _mask_inline_marks(text):
@@ -230,7 +305,47 @@ def _restore_inline_marks(protected, marks):
     return ProtectedText(_MASKED_MARK.sub(lambda match: marks[match[0]], protected.text), protected.replacements)
 
 
-def protect_units(glossary, texts, scopes, *, branch: str = 'retail'):
+def _scoped_spell_terms(text, scopes, branch):
+    from botend.models import WowSpecSpellMapSnapshot
+
+    identities = {sid: scope for sid, scope in SPEC_IDENTITY_MAP.items() if scope in scopes}
+    candidates = {name for name in _extract_name_candidates(text) if len(name.split()) > 1}
+    result = defaultdict(lambda: defaultdict(set))
+    if not identities or not candidates:
+        return result
+    try:
+        if branch == 'ptr':
+            for spec_id, _spell_id, name, chinese in current_ptr_news_names():
+                if spec_id in identities and name in candidates:
+                    for alias in _source_term_aliases(name, text):
+                        result[identities[spec_id]][alias].add(chinese)
+        names = active_spell_name_rows(branch, require_state=True)
+        if names is None:
+            return result
+        # Both ends of a printed title must agree on build and product.
+        indexed = {(scope, alias) for scope, aliases in result.items() for alias in aliases}
+        for batch in _name_candidate_queries(names, candidates):
+            verified = {(game_branch, build, sid): (name, chinese) for sid, game_branch, build, name, chinese
+                        in batch.values_list('spell_id', 'branch', 'snapshot_build', 'name', 'name_zh')}
+            if not verified:
+                continue
+            relations = WowSpecSpellMapSnapshot.objects.filter(
+                branch__in={key[0] for key in verified}, snapshot_build__in={key[1] for key in verified},
+                locale='enUS', spec_id__in=identities, spell_id__in={key[2] for key in verified},
+            )
+            for game_branch, build, sid, spec_id in relations.values_list('branch', 'snapshot_build', 'spell_id', 'spec_id'):
+                name, chinese = verified.get((game_branch, build, sid), ('', ''))
+                if re.search(r'[\u3400-\u9fff]', chinese):
+                    for alias in _source_term_aliases(name, text):
+                        scope = identities[spec_id]
+                        if (scope, alias) not in indexed:
+                            result[scope][alias].add(chinese)
+    except DatabaseError as exc:
+        logger.warning('[WowNewsGlossary] cannot load scoped spell names: %s', str(exc)[:300])
+    return result
+
+
+def protect_units(glossary, texts, scopes, *, branch: str = 'retail', link_terms=None):
     """按文章版本和段落职责找到可保护的单词天赋。"""
     masked = [_mask_inline_marks(text) for text in texts]
     if branch in ('forever', 'classic'):
@@ -269,8 +384,10 @@ def protect_units(glossary, texts, scopes, *, branch: str = 'retail'):
                 translations[cls, spec, name].add(zh)
                 translations[cls, None, name].add(zh)
 
+    scoped_spells = (_scoped_spell_terms('\n'.join(t for (t, _), (_, spec) in zip(masked, scopes) if spec),
+                                       set(scopes), branch) if glossary.allows_current_spell_links else {})
     result = []
-    for (text, marks), (cls, spec), matches in zip(masked, scopes, mentions):
+    for index, ((text, marks), (cls, spec), matches) in enumerate(zip(masked, scopes, mentions)):
         local = []
         for m, key in matches:
             if key != m.group() and not glossary.allows_local_name(key):
@@ -280,6 +397,20 @@ def protect_units(glossary, texts, scopes, *, branch: str = 'retail'):
                 # Conflicting ranks/readings are not evidence for either a
                 # talent name or a lower-priority world/NPC homonym.
                 local.append((m, next(iter(values)) if len(values) == 1 else ''))
-        protected = glossary.protect(text, local_matches=local) if local else glossary.protect(text)
+        linked = []
+        if link_terms and link_terms[index]:
+            masked_by_marker = {marker: mask for mask, marker in marks.items()}
+            for ident, chinese in link_terms[index].items():
+                label = _link_label(text, masked_by_marker[f'⟦TAG_{ident}⟧'],
+                                    masked_by_marker[f'⟦/TAG_{ident}⟧'])
+                if label:
+                    linked.append((label, chinese))
+        for name, values in scoped_spells.get((cls, spec), {}).items():
+            for match in re.finditer(r'(?<![\w])' + re.escape(name) + r'(?![\w])', text, re.I):
+                linked.append((match, next(iter(values)) if len(values) == 1 else ''))
+        for match in _FEEDBACK.finditer(text):
+            if _FEEDBACK_BEFORE.search(text[:match.start()]) or _FEEDBACK_AFTER.match(text[match.end():]):
+                linked.append((match, '反馈'))
+        protected = glossary.protect(text, local_matches=local, exact_matches=linked)
         result.append(_restore_inline_marks(protected, marks))
     return result

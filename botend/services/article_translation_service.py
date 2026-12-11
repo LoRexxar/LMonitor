@@ -16,7 +16,9 @@ from botend.services.article_content_service import (
     has_matching_numbers, html_block_translation_segments, loads_blocks, translate_blocks,
 )
 from botend.services.wow_news_glossary_service import WowNewsGlossary, resolve_article_game_version
-from botend.services.news_talent_scope import block_text_items, plain_scopes, protect_units, title_scope
+from botend.services.news_talent_scope import (
+    block_text_items, keeps_spell_link_terms, linked_spell_terms, plain_scopes, protect_units, title_scope,
+)
 from utils.log import logger
 
 
@@ -400,8 +402,11 @@ class ArticleTranslationService:
         }
         glossary = glossary or self._default_glossary(branch)
         texts = [text for _, _, text in text_items]
+        link_terms = (linked_spell_terms([segment_by_item.get(index) for index in range(len(texts))], branch)
+                      if self._use_active_talents and glossary.allows_current_spell_links else [{} for _ in texts])
         validators = [
-            segment_by_item[index].accepts if index in segment_by_item else
+            (lambda translated, segment=segment_by_item[index], terms=link_terms[index]:
+             segment.accepts(translated) and keeps_spell_link_terms(translated, terms)) if index in segment_by_item else
             (lambda translated, source=source: has_matching_numbers(source, translated))
             for index, source in enumerate(texts)
         ]
@@ -418,7 +423,7 @@ class ArticleTranslationService:
                 elif ids and previous.get("type") == original["type"] and previous.get("original") == original.get("text"):
                     candidates[ids[0]] = previous.get("text") or ""
             if candidates:
-                protected = protect_units(glossary, texts, scopes, branch=branch)
+                protected = protect_units(glossary, texts, scopes, branch=branch, link_terms=link_terms)
                 for index, candidate in candidates.items():
                     if (validators[index](candidate) and _bluepost_translation_accepted(texts[index], candidate)
                             and _keeps_protected_terms(protected[index], candidate)):
@@ -427,6 +432,7 @@ class ArticleTranslationService:
         values, failures = self._translate_block_units(
             [texts[index] for index in pending], [scopes[index] for index in pending],
             [validators[index] for index in pending], glossary, branch, bluepost=bluepost, diagnostics=diagnostics,
+            link_terms=[link_terms[index] for index in pending],
         )
         for index, value in zip(pending, values):
             translations[index] = value
@@ -436,7 +442,7 @@ class ArticleTranslationService:
         retry_values, retry_failures = self._translate_block_units(
             [texts[index] for index in markup_retries], [scopes[index] for index in markup_retries],
             [validators[index] for index in markup_retries], glossary, branch, attempts=1, bluepost=bluepost,
-            diagnostics=diagnostics,
+            diagnostics=diagnostics, link_terms=[link_terms[index] for index in markup_retries],
             prompt_prefix="重译整个句子。逐一保留 ⟦TAG_i⟧ 与 ⟦/TAG_i⟧ 的配对和嵌套，以及每个标签内外的数值及单位。\n",
         )
         for index, value in zip(markup_retries, retry_values):
@@ -464,10 +470,15 @@ class ArticleTranslationService:
                     )
                 if value:
                     parts_by_item.setdefault(index, {})[part] = value
-            for index, parts in parts_by_item.items():
+            whole_terms = protect_units(
+                glossary, [texts[index] for index in parts_by_item], [scopes[index] for index in parts_by_item],
+                branch=branch, link_terms=[link_terms[index] for index in parts_by_item],
+            )
+            for (index, parts), protected in zip(parts_by_item.items(), whole_terms):
                 segment = segment_by_item[index]
                 candidate = segment.join_fallback(parts)
-                if (candidate and segment.accepts(candidate)
+                if (candidate and validators[index](candidate)
+                        and _keeps_protected_terms(protected, candidate)
                         and (not bluepost or _bluepost_translation_accepted(segment.source, candidate))):
                     translations[index] = candidate
 
@@ -492,10 +503,10 @@ class ArticleTranslationService:
         return result_blocks
 
     def _translate_block_units(self, texts, scopes, validators, glossary, branch, *, attempts=3, prompt_prefix="",
-                               bluepost=False, diagnostics=None):
+                               bluepost=False, diagnostics=None, link_terms=None):
         if not texts:
             return [], {}
-        protected_units = protect_units(glossary, texts, scopes, branch=branch)
+        protected_units = protect_units(glossary, texts, scopes, branch=branch, link_terms=link_terms)
         translations = [None] * len(texts)
         indexes = []
         for index, source in enumerate(texts):
