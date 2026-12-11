@@ -439,11 +439,17 @@ class PortalWowSkillDiffListAPIView(View):
         except ValueError:
             page_size = 20
         page_size = max(1, min(100, page_size))
+        branch = (request.GET.get('branch') or '').strip()
+        if branch and branch not in ('wow', 'wowt', 'wowxptr', 'wow_beta'):
+            return JsonResponse({'error': '无效分支'}, status=400)
         since = timezone.now() - timedelta(days=60)
         builds = WowSkillDiffReport.objects.filter(created_at__gte=since)
         hotfixes = (WowHotfixReport.objects.filter(
             created_at__gte=since, collection_complete=True, class_spell_count__gt=0,
         ).exclude(class_content_html_path=''))
+        if branch:
+            builds = builds.filter(branch=branch)
+            hotfixes = hotfixes.filter(branch=branch)
         total = builds.count() + hotfixes.count()
         total_pages = max(1, ceil(total / page_size))
         page = min(page, total_pages)
@@ -481,10 +487,15 @@ class PortalWowSkillDiffListAPIView(View):
                     'unresolved_count': unresolved,
                 }
             data.append(payload)
-        return JsonResponse({'status': 'success', 'data': data, 'meta': {
+        result = {'status': 'success', 'data': data, 'meta': {
             'page': page, 'page_size': page_size, 'total': total, 'total_pages': total_pages,
             'has_next': page < total_pages, 'has_previous': page > 1,
-        }})
+        }}
+        if branch == 'wowxptr':
+            from botend.services.ptr_class_announcements import ptr_class_announcements
+
+            result['announcements'] = ptr_class_announcements(since)
+        return JsonResponse(result)
 
 
 class PortalWowSkillDiffStatesAPIView(View):

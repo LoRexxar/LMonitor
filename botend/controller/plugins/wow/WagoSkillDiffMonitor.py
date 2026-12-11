@@ -742,8 +742,12 @@ class WagoSkillDiffMonitor(BaseScan):
                 report_scope = {'build_only': True} if xptr_build_only else {}
                 facts = self._run_stage('hotfix_resolve', lambda: self._resolve_hotfix_facts(
                     hotfix_rows, db2_build=current_build,
-                    interval_only=backfill_interval is not None,
-                    recover_spell_history=backfill_interval is not None,
+                    # The scheduled XPTR backlog may contain many unrelated
+                    # rows. Keep their payloads and any interval predecessor,
+                    # and reserve external history lookups for spell evidence.
+                    interval_only=branch == 'wowxptr' or backfill_interval is not None,
+                    recover_spell_history=branch == 'wowxptr' or backfill_interval is not None,
+                    prefer_narrow_history=branch == 'wowxptr' and backfill_interval is None,
                 ), event=hotfix_event, source_rows=len(hotfix_rows))
                 class_report = self._run_stage('hotfix_class_report', lambda: self._generate_hotfix_class_report(
                     branch, current_build, from_push, latest_push,
@@ -1487,7 +1491,8 @@ class WagoSkillDiffMonitor(BaseScan):
         matches = {str(version) for version in versions if self._extract_build_number(version) == short}
         return next(iter(matches)) if len(matches) == 1 else ''
 
-    def _resolve_hotfix_facts(self, rows, *, db2_build, interval_only=False, recover_spell_history=False):
+    def _resolve_hotfix_facts(self, rows, *, db2_build, interval_only=False, recover_spell_history=False,
+                              prefer_narrow_history=False):
         schema_cache = {}
         # Share complete raw searches (and exhausted failures) only in this
         # resolution; the next resolution may retry a transient failure.
@@ -1539,6 +1544,7 @@ class WagoSkillDiffMonitor(BaseScan):
                         max_pages=int(getattr(settings, 'WAGO_HOTFIX_HISTORY_MAX_PAGES', 40) or 40),
                         timeout=max(60, self.http_timeout),
                         search_cache=history_search_cache,
+                        prefer_narrow=prefer_narrow_history,
                     )
                 except (HotfixSourceIncomplete, OSError, requests.RequestException) as exc:
                     logger.warning('[WagoSkillDiffMonitor] Hotfix predecessor unresolved: %s', exc)
@@ -1555,6 +1561,16 @@ class WagoSkillDiffMonitor(BaseScan):
                 if fact.get('before_source'):
                     fact['before_source_build'] = self._full_hotfix_source_build(fact['before_source'], db2_build)
         return facts
+
+    def _load_hotfix_set_specs(self, build):
+        result = {}
+        for row in self._iter_db2_csv_rows('ItemSetSpell', build):
+            spell_id, spec_id, set_id, threshold = (
+                self._to_int(row.get(field)) for field in ('SpellID', 'ChrSpecID', 'ItemSetID', 'Threshold')
+            )
+            if spell_id > 0 and spec_id > 0 and set_id > 0 and threshold > 0:
+                result.setdefault(spell_id, set()).add(spec_id)
+        return result
 
     @staticmethod
     def _hotfix_max_push_span():
@@ -2971,6 +2987,7 @@ class WagoSkillDiffMonitor(BaseScan):
         source_spec_variants = {}
         source_class_variants = {}
         by_build = {}
+        set_specs_by_build = {}
 
         def source_class_ids(sid, source):
             version = self._full_hotfix_source_build(source, current_build)
@@ -2987,9 +3004,17 @@ class WagoSkillDiffMonitor(BaseScan):
                 class_names.update({cid: value for cid, value in names.items() if cid not in class_names})
             _names, metas, mappings, classes = by_build[version]
             class_ids = self._spell_class_ids(sid, mappings, classes, version)
+            explicit_specs = mappings.get(sid, set())
+            if branch == 'wowxptr' and not explicit_specs:
+                if version not in set_specs_by_build:
+                    set_specs_by_build[version] = self._load_hotfix_set_specs(version)
+                set_specs = {spec for spec in set_specs_by_build[version].get(sid, ()) if spec in classes}
+                set_classes = {classes[spec] for spec in set_specs}
+                if set_classes and (not class_ids or set_classes == class_ids):
+                    class_ids, explicit_specs = set_classes, set_specs
             source_specs = set()
             for cid in class_ids:
-                matching = {spec for spec in mappings.get(sid, set()) if classes.get(spec) == cid}
+                matching = {spec for spec in explicit_specs if classes.get(spec) == cid}
                 if not matching:
                     # A class-owned spell need not have a SpecializationSpells
                     # row (e.g. Hammer of Light); keep it in its class section.

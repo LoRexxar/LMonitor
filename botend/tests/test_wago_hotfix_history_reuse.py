@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 from django.test import SimpleTestCase
 
 from botend.controller.plugins.wow.WagoSkillDiffMonitor import WagoSkillDiffMonitor
+from botend.services.wago_hotfix_source import collect_hotfix_record_history
 
 
 class HotfixHistoryReuseTests(SimpleTestCase):
@@ -85,3 +86,20 @@ class HotfixHistoryReuseTests(SimpleTestCase):
         self.assertFalse(facts[0]['before_verified'])
         self.assertEqual(facts[1]['before_source'], self.rows[2])
         self.assertEqual(len(self.calls), 2)
+
+    def test_xptr_history_starts_with_verified_build_and_table_coordinates(self):
+        row, target = self.rows[0], self.targets[0]
+        current_rows = [row, target, {**row, 'id': 301, 'region_id': 57}]
+        queries = []
+
+        def fetch(url, **kwargs):
+            search = parse_qs(urlsplit(url).query)['search'][0]
+            queries.append(search)
+            return {'filters': {'search': search}, 'hotfixes': {
+                'data': current_rows, 'total': len(current_rows), 'current_page': 1,
+                'last_page': 1, 'per_page': 10,
+            }}
+
+        self.assertEqual(collect_hotfix_record_history(fetch, lambda props: props, 7, table_name='Spell',
+            region_id=3, locale='enUS', build_number=70575, prefer_narrow=True), [row, target])
+        self.assertEqual(queries, ['7 70575 spell'])

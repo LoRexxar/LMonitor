@@ -138,11 +138,12 @@ def build_hotfix_facts(rows, *, schema_for, previous_for):
     facts = []
     for source in rows:
         record_id = int(source['record_id'])
+        payload = source.get('data')
         try:
-            schema = schema_for(source)
+            schema = schema_for(source) if isinstance(payload, list) else None
         except Exception:
             schema = None
-        after = decode_hotfix_row(source.get('data'), schema, record_id=record_id)
+        after = decode_hotfix_row(payload, schema, record_id=record_id)
         before = None
         predecessor = None
         if after is not None:

@@ -351,7 +351,7 @@ def collect_hotfix_push_rows(fetch_text, extract_props, push_id, *, region_id, l
     return selected
 
 
-def collect_hotfix_record_history(fetch_text, extract_props, record_id, *, table_name, region_id, locale, build_number=None, max_pages=40, timeout=60, search_cache=None):
+def collect_hotfix_record_history(fetch_text, extract_props, record_id, *, table_name, region_id, locale, build_number=None, max_pages=40, timeout=60, search_cache=None, prefer_narrow=False):
     # Caller owns a single resolution's cache, never a persistent page cache.
     # Preserve the reusable broad search fast path. Only a failed completeness
     # proof may fall back to the live-verified record/build/table search.
@@ -408,14 +408,17 @@ def collect_hotfix_record_history(fetch_text, extract_props, record_id, *, table
             search_cache[key] = ('complete', rows)
         return rows
 
-    try:
-        rows = search(str(int(record_id)))
-    except HotfixSourceIncomplete:
-        if build_number is None:
-            raise
+    broad = str(int(record_id))
+    if build_number is None:
+        rows = search(broad)
+    else:
         _exact_rows([], region_id=region_id, locale=locale, build_number=build_number)
-        query = f'{int(record_id)} {int(build_number)} {table_name.lower()}'
-        rows = search(query, narrow=True)
+        exact = f'{broad} {int(build_number)} {table_name.lower()}'
+        searches = ((exact, True), (broad, False)) if prefer_narrow else ((broad, False), (exact, True))
+        try:
+            rows = search(searches[0][0], narrow=searches[0][1])
+        except HotfixSourceIncomplete:
+            rows = search(searches[1][0], narrow=searches[1][1])
     # Scope conflicts do not poison the complete search for other coordinates.
     return _exact_rows(rows, region_id=region_id, locale=locale, table_name=table_name, record_id=record_id, build_number=build_number)
 

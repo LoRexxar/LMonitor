@@ -35,6 +35,10 @@
             <button type="button" id="wow-updates-tab-hotfix" role="tab" data-updates-tab="hotfix" aria-selected="false" aria-controls="wow-updates-panel-hotfix" tabindex="-1">Hotfix 记录</button>
         </div>
         <section class="wow-updates-tab-panel" id="wow-updates-panel-build" role="tabpanel" aria-labelledby="wow-updates-tab-build">
+            <nav class="wow-updates-actions" aria-label="职业报告分支">
+                <a href="{% url 'portal_wow_updates' %}">全部分支</a>
+                <a href="{% url 'portal_wow_updates' %}?branch=wowxptr">PTR X</a>
+            </nav>
             <div class="wow-updates-search">
                 <label for="wow-updates-search">搜索职业更新</label>
                 <input id="wow-updates-search" type="search" placeholder="搜索版本、状态或职业报告" autocomplete="off" aria-controls="wow-skill-diff-states wow-skill-diff-list">
@@ -45,6 +49,11 @@
                 <div id="wow-skill-diff-list" aria-live="polite" aria-busy="true">
                     <p class="wow-updates-message">正在加载职业更新报告…</p>
                 </div>
+            </section>
+            <section class="wow-updates-section" id="wow-ptr-announcements" aria-labelledby="wow-ptr-announcements-title" hidden>
+                <div class="wow-updates-section-heading"><h2 id="wow-ptr-announcements-title">暴雪 PTR 职业公告</h2></div>
+                <p>公告证据。以下为官方说明摘录，未逐项与客户端差分或热修记录对账。</p>
+                <div id="wow-ptr-announcements-list"></div>
             </section>
         </section>
         <section class="wow-updates-tab-panel" id="wow-updates-panel-hotfix" role="tabpanel" aria-labelledby="wow-updates-tab-hotfix" hidden>
@@ -94,6 +103,6 @@
             </section>
         </section>
     </main>
-    <script src="{% static 'portal/js/wow-updates.js' %}?v=20261211_xptr_hotfix_coverage"></script>
+    <script src="{% static 'portal/js/wow-updates.js' %}?v=20261211_ptr_class_sources"></script>
 </body>
 </html>

@@ -4,7 +4,7 @@ from datetime import timedelta
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from django.test import RequestFactory
-from botend.models import WowHotfixReport, WowSkillDiffReport
+from botend.models import WowArticle, WowHotfixReport, WowSkillDiffReport
 from botend.portal.api import PortalWowSkillDiffListAPIView
 from pathlib import Path
 from botend.portal.api import PortalHotfixReportsAPIView
@@ -19,6 +19,36 @@ class ReportRequestFixture:
 
 @override_settings(ALLOWED_HOSTS=['testserver'])
 class PortalWowSkillDiffListAPIViewTests(ReportRequestFixture, TestCase):
+    def test_ptr_branch_filters_both_reports_and_keeps_official_announcements_separate(self):
+        build = WowSkillDiffReport.objects.create(branch='wowxptr', from_build='12.2.0.71269',
+                                                 to_build='12.2.0.71330', spell_count=1, class_count=1)
+        WowSkillDiffReport.objects.create(branch='wow', from_build='12.1.7.71240', to_build='12.1.7.71401')
+        common = dict(collection_complete=True, class_spell_count=1, class_class_count=1,
+                      class_content_html_path='portal/reports/hotfix.html')
+        hotfix = WowHotfixReport.objects.create(branch='wowxptr', region_id=57, to_push=114805, **common)
+        WowHotfixReport.objects.create(branch='wow', region_id=1, to_push=114805, **common)
+        source = 'https://us.forums.blizzard.com/en/wow/t/development-notes/2437748'
+        html = '<h2>CLASSES</h2><ul><li>WARRIOR<ul><li>Fury<ul><li>Rampage hit multiple targets.</li></ul></li></ul></li></ul>'
+        def announcement(post_number, body):
+            return WowArticle.objects.create(
+                source='blizzard_tracker', category='bluepost', url=f'{source}/{post_number}',
+                title='Midnight: Eclipse PTR Development Notes',
+                content_blocks=json.dumps([{'type': 'html', 'html': body}]),
+            )
+
+        official = announcement(9, html)
+        announcement(7, '<h2>DELVES</h2><ul><li>Delve testing.</li></ul>')
+        response = self.client.get('/portal/api/wow-skill-diffs/?branch=wowxptr')
+        payload = response.json()
+        self.assertEqual(payload['meta']['total'], 2)
+        self.assertEqual({row['url'] for row in payload['data']}, {
+            f'/portal/wow-skill-diff/{build.pk}/', f'/portal/wow-hotfix-class/{hotfix.pk}/',
+        })
+        item, = payload['announcements']
+        self.assertEqual((item['evidence'], item['article_id'], item['source_url']),
+                         ('official_announcement', official.pk, f'{source}/9'))
+        self.assertEqual(item['classes'], [{'name': '战士', 'statements': ['狂怒 · Rampage hit multiple targets.']}])
+
 
     def test_build_and_verified_hotfix_class_reports_keep_distinct_typed_urls(self):
         build = WowSkillDiffReport.objects.create(

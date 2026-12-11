@@ -16,6 +16,9 @@
     const hotfixPagination = document.getElementById('wow-hotfix-pagination');
     const statesSection = document.getElementById('wow-updates-states-section');
     const tabs = Array.from(document.querySelectorAll('[data-updates-tab]'));
+    const announced = document.getElementById('wow-ptr-announcements');
+    const announcementList = document.getElementById('wow-ptr-announcements-list');
+    const queryBranch = new URLSearchParams(window.location.search).get('branch');
     let hotfixPage = 1;
     let hotfixLoaded = false;
     let hotfixRequest = null;
@@ -28,6 +31,9 @@
         states: {url: '/portal/api/wow-skill-diff/states/', node: document.getElementById('wow-skill-diff-states'), items: null},
         reports: {url: '/portal/api/wow-skill-diffs/', node: document.getElementById('wow-skill-diff-list'), items: null},
     };
+    if (['wow', 'wowt', 'wowxptr', 'wow_beta'].includes(queryBranch)) {
+        sections.reports.url += `?branch=${queryBranch}`;
+    }
 
     function element(tag, className, text) {
         const node = document.createElement(tag);
@@ -137,6 +143,27 @@
         });
     }
 
+    function renderAnnouncements(items) {
+        announcementList.replaceChildren();
+        announced.hidden = !Array.isArray(items) || !items.length;
+        if (announced.hidden) return;
+        for (const item of items) {
+            const entry = element('details', 'wow-updates-report');
+            entry.append(element('summary', '', `${item.date} · ${item.title}`));
+            const links = element('div', 'wow-updates-actions');
+            addLink(links, '站内全文', item.url, false);
+            addLink(links, '暴雪原文', item.source_url, true);
+            entry.append(links);
+            for (const group of item.classes) {
+                entry.append(element('h3', '', group.name));
+                const list = element('ul', '');
+                for (const statement of group.statements) list.append(element('li', '', statement));
+                entry.append(list);
+            }
+            announcementList.append(entry);
+        }
+    }
+
     async function load(key) {
         const section = sections[key];
         section.items = null;
@@ -149,7 +176,10 @@
             if (!Array.isArray(payload.data)) throw new Error('数据格式无效');
             section.items = payload.data;
             if (key === 'states') renderStates();
-            else renderReports();
+            else {
+                renderReports();
+                renderAnnouncements(payload.announcements);
+            }
         } catch (_) {
             message(section.node, key === 'states' ? '服务器状态暂时无法加载。' : '更新报告暂时无法加载。');
             const retry = element('button', '', '重试');
