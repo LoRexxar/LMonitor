@@ -90,6 +90,24 @@ def tracker_feed_items(xml, forum_url):
         yield (item.findtext('guid') or '').strip(), identity, metadata, published
 
 
+def upsert_tracker_article(identity, metadata, publish_time):
+    forum_url, topic, post = identity
+    canonical = f'{forum_url}/t/{topic}/{post}'
+    canonical_hash = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+    original_hash = hashlib.sha256(metadata['url'].encode('utf-8')).hexdigest()
+    rows = WowArticle.objects.select_for_update()
+    exact = rows.filter(url_hash__in={original_hash, canonical_hash}).order_by('pk').first()
+    if exact:
+        return exact, False
+    # Reuse legacy slug URLs so edits to a topic title do not fork the site article.
+    legacy = rows.filter(source='blizzard_tracker',
+                         url__regex=rf'^{re.escape(forum_url)}/t/([^/]+/)?{topic}/{post}/?$').order_by('pk').first()
+    if legacy:
+        return legacy, False
+    return rows.get_or_create(url_hash=canonical_hash,
+                              defaults={**metadata, 'publish_time': publish_time or timezone.now()})
+
+
 def channel_payload(game_version, category_id=None, name='', url=''):
     labels = BlizzardForumCategory.GameVersion
     version = str(game_version or '')

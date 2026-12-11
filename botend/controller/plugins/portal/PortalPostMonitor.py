@@ -19,9 +19,10 @@ from utils.log import logger
 from botend.services.article_content_service import blocks_to_plain_text, dumps_blocks, extract_structured_article, loads_blocks, plain_text_to_blocks
 from botend.services.article_translation_service import build_translation_service
 from botend.services.blizzard_forum import (FORUM_URLS, ForumMetadataCollector, forum_post_identity,
-                                           tracker_feed_items, validate_metadata_lease)
+                                           tracker_feed_items, upsert_tracker_article, validate_metadata_lease)
 from botend.services.blizzard_official_article import official_news_id, official_news_link
 from botend.services.blizzard_official_transport import fetch_official_blocks
+from botend.services.blizzard_tracker_archive import consume_archive
 
 
 def _hash_url(url):
@@ -48,6 +49,10 @@ class PortalPostMonitor(BaseScan):
 
     def scan(self, url):
         if getattr(self.task, 'name', '') == BLIZZARD_BLUEPOST_TASK:
+            try:
+                consume_archive(self.task)
+            except (OSError, ValueError) as exc:
+                logger.warning('[PortalPostMonitor] 留档待办保留，处理失败：%s', type(exc).__name__)
             return self.update_blueposts()
         self.update_exwind_latest()
         self.update_blizzard_cn_news()
@@ -173,25 +178,33 @@ class PortalPostMonitor(BaseScan):
         # The shared scheduler still runs for the other region during this hold.
         if getattr(self.task, 'name', None) != BLIZZARD_BLUEPOST_TASK:
             return
-        header = getattr(response, 'headers', {}).get('Retry-After', '').strip()
+        header = getattr(response, 'headers', {}).get('Retry-After')
         now = timezone.now()
-        try:
-            if header.isascii() and header.isdecimal():
-                retry_at = now + datetime.timedelta(seconds=int(header))
+        retry_at = now
+        header_state = 'missing'
+        if header is not None:
+            header = header.strip()
+            try:
+                if header.isascii() and header.isdecimal():
+                    retry_at = now + datetime.timedelta(seconds=int(header))
+                else:
+                    retry_at = email.utils.parsedate_to_datetime(header)
+                    if not retry_at.tzinfo:
+                        retry_at = retry_at.replace(tzinfo=datetime.timezone.utc)
+            except (TypeError, ValueError, OverflowError):
+                header_state = 'invalid'
             else:
-                retry_at = email.utils.parsedate_to_datetime(header)
-                if not retry_at.tzinfo:
-                    retry_at = retry_at.replace(tzinfo=datetime.timezone.utc)
-        except (TypeError, ValueError, OverflowError):
-            return  # Follow the ordinary scheduler in the absence of a usable hint.
-        if retry_at <= now:
-            return
-        state = self._bluepost_state()
-        state['retry_after'][forum_url] = retry_at.timestamp()
-        self.task.flag = json.dumps(state, separators=(',', ':'))
-        if getattr(self.task, '_monitor_task_lease_owner', None):
-            self.task.save(update_fields=['flag'])
-        logger.info('[PortalPostMonitor] 蓝贴分区 {} 延后至 {}', forum_url, retry_at.isoformat())
+                header_state = 'valid'
+        if retry_at > now:
+            state = self._bluepost_state()
+            state['retry_after'][forum_url] = retry_at.timestamp()
+            self.task.flag = json.dumps(state, separators=(',', ':'))
+            if getattr(self.task, '_monitor_task_lease_owner', None):
+                self.task.save(update_fields=['flag'])
+        scheduled_at = self.task.last_scan_time + datetime.timedelta(seconds=self.task.wait_time)
+        next_request_not_before = max(scheduled_at, retry_at, now)
+        logger.info('[PortalPostMonitor] 蓝贴 429 region=%s retry_after=%s next_request_not_before=%s',
+                    urlparse(forum_url).hostname, header_state, next_request_not_before.isoformat())
 
     def _update_bluepost_feed(self, forum_url):
         retry_at = self._bluepost_state()['retry_after'].get(forum_url)
@@ -218,7 +231,7 @@ class PortalPostMonitor(BaseScan):
                 # RSS owns metadata, not the last verified body's description.
                 with transaction.atomic():
                     self._forum_metadata_collector().check_lease()
-                    obj, created = self._upsert_bluepost(identity, metadata, dt)
+                    obj, created = upsert_tracker_article(identity, metadata, dt)
                     if not created:
                         metadata.pop('url')
                         if dt and obj.publish_time is None:
@@ -253,22 +266,6 @@ class PortalPostMonitor(BaseScan):
             logger.error(f"[PortalPostMonitor] blueposts error: {str(e)}")
             self.last_error_detail = str(e)
             return False
-
-    @staticmethod
-    def _upsert_bluepost(identity, metadata, publish_time):
-        forum_url, topic, post = identity
-        canonical = f'{forum_url}/t/{topic}/{post}'
-        rows = WowArticle.objects.select_for_update()
-        exact = rows.filter(url_hash__in={_hash_url(metadata['url']), _hash_url(canonical)}).order_by('pk').first()
-        if exact:
-            return exact, False
-        # Reuse legacy slug URLs so edits to a topic title do not fork the site article.
-        legacy = rows.filter(source='blizzard_tracker',
-                             url__regex=rf'^{re.escape(forum_url)}/t/([^/]+/)?{topic}/{post}/?$').order_by('pk').first()
-        if legacy:
-            return legacy, False
-        return rows.get_or_create(url_hash=_hash_url(canonical),
-                                  defaults={**metadata, 'publish_time': publish_time or timezone.now()})
 
     def _ensure_article_filled_and_translated(self, article: WowArticle, source: str, *,
                                                allow_translate: bool = True, fill_body: bool = False) -> bool:

@@ -1,20 +1,17 @@
 import json
-import re
 from pathlib import Path
-from urllib.parse import urlsplit
-from xml.etree.ElementTree import ParseError
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
-from django.utils.dateparse import parse_datetime
 
 from botend.controller.plugins.portal.PortalPostMonitor import PortalPostMonitor
 from botend.models import MonitorTask, WowArticle
 from botend.plugin_sync import BLIZZARD_BLUEPOST_TASK
-from botend.services.article_content_service import blocks_to_plain_text, dumps_blocks, loads_blocks
-from botend.services.blizzard_forum import forum_post_identity, tracker_feed_items, validate_metadata_lease
+from botend.services.article_content_service import loads_blocks
+from botend.services.blizzard_forum import forum_post_identity
 from botend.services.blizzard_official_article import official_news_link
-from botend.services.blizzard_post_body import extract_archived_post
+from botend.services.blizzard_tracker_archive import (
+    archive_fingerprint, controlled_archive, enqueue_archive, publish_archive, validate_archive,
+)
 from botend.services.monitor_task_execution import MonitorTaskAdmissionBusy, monitor_task_execution
 from utils.LReq import LReq
 
@@ -39,9 +36,18 @@ class Command(BaseCommand):
         parser.add_argument('--forum-post-file', type=Path, help='保留的官方 Discourse 主题 JSON。')
         parser.add_argument('--forum-url', help='补建蓝贴的官方精确楼层 URL。')
         parser.add_argument('--forum-guid', help='补建蓝贴的官方 RSS GUID。')
+        parser.add_argument('--queue-forum-archive', action='store_true', help='在固定留档目录预览或登记单条蓝贴。')
+        parser.add_argument('--forum-archive-sha256', help='登记时提供固定目录预览返回的留档指纹。')
 
     def handle(self, *args, **options):
         archive = (options['forum_rss_file'], options['forum_post_file'], options['forum_url'], options['forum_guid'])
+        if options['queue_forum_archive']:
+            if (any(archive[:2]) or not all(archive[2:]) or options['ids'] is not None or options['forum_body']):
+                raise CommandError('待办仅接受精确楼层 URL 和 GUID，原件必须来自固定留档目录。')
+            self._queue_forum_archive(*archive[2:], options=options)
+            return
+        if options['forum_archive_sha256']:
+            raise CommandError('--forum-archive-sha256 仅用于留档待办。')
         if any(archive):
             if not all(archive) or options['ids'] is not None or options['forum_body']:
                 raise CommandError('留档导入须同时指定 RSS、楼层文件、楼层 URL 和 GUID，并单独运行。')
@@ -99,53 +105,32 @@ class Command(BaseCommand):
 
     def _import_forum_archive(self, rss_file, post_file, url, guid, *, dry_run):
         try:
-            identity = forum_post_identity(url)
-            forum_url, _, number = identity
-            host = urlsplit(forum_url).hostname
-            prefix = f'{host}-post-'
-            if not number or not re.fullmatch(re.escape(prefix) + r'[1-9][0-9]*', guid):
-                raise ValueError('论坛地区、楼层或 GUID 不匹配')
-            post_id = int(guid[len(prefix):])
-            rows = [entry for entry in tracker_feed_items(rss_file.read_text(encoding='utf-8-sig'), forum_url)
-                    if entry[0] == guid]
-            if len(rows) != 1 or rows[0][1] != identity:
-                raise ValueError('RSS 中未找到唯一匹配的 GUID 与楼层')
-            _, _, metadata, published = rows[0]
-            if not published or not metadata['author']:
-                raise ValueError('RSS 缺少原始发布时间或作者')
-            post, blocks = extract_archived_post(post_file.read_text(encoding='utf-8-sig'), metadata['url'], post_id)
-            created_at = parse_datetime(post.get('created_at') or '')
-            username, name = post.get('username'), post.get('name')
-            if (not username or metadata['author'] not in {username, name, f'@{username}', f'@{username} {name}'}
-                    or not created_at or created_at.replace(microsecond=0) != published):
-                raise ValueError('RSS 与楼层的作者或发布时间不一致')
-        except (OSError, TypeError, ValueError, ParseError) as exc:
+            identity, values, published, report = validate_archive(
+                rss_file.read_text(encoding='utf-8-sig'), post_file.read_text(encoding='utf-8-sig'), url, guid,
+            )
+        except (OSError, ValueError) as exc:
             raise CommandError(f'官方蓝贴留档校验失败：{exc}') from exc
-        body = blocks_to_plain_text(blocks)
-        if not blocks or not body:
-            raise CommandError('官方楼层留档未提供可确认的正文')
-        report = {'mode': 'dry-run' if dry_run else 'apply', 'guid': guid, 'forum_url': metadata['url'],
-                  'author': metadata['author'], 'publish_time': published.isoformat(),
-                  'title': metadata['title'], 'blocks': len(blocks), 'body_chars': len(body)}
         if not dry_run:
-            fields = dict(content=body, description=body[:1200], content_blocks=dumps_blocks(blocks))
             try:
                 with monitor_task_execution('PortalPostMonitor', preferred_name=BLIZZARD_BLUEPOST_TASK) as task:
-                    with transaction.atomic():
-                        validate_metadata_lease(task.pk, task._monitor_task_lease_owner)
-                        article, created = PortalPostMonitor._upsert_bluepost(identity, {**metadata, **fields}, published)
-                        if article.source != metadata['source'] or not article.is_active:
-                            raise CommandError('同一楼层已有其他来源或停用的文章')
-                        status = 'created' if created else 'exists'
-                        if not created and not article.content and not loads_blocks(article.content_blocks):
-                            for key, value in fields.items():
-                                setattr(article, key, value)
-                            article.content_fetch_retry_at = None
-                            article.save(update_fields=[*fields, 'content_fetch_retry_at'])
-                            status = 'filled'
-                        report.update(article_id=article.pk, status=status)
-            except MonitorTaskAdmissionBusy as exc:
+                    report.update(publish_archive(task, identity, values, published))
+            except (ValueError, MonitorTaskAdmissionBusy) as exc:
                 raise CommandError(str(exc)) from exc
+        report['mode'] = 'dry-run' if dry_run else 'apply'
+        self.stdout.write(json.dumps(report, ensure_ascii=False))
+
+    def _queue_forum_archive(self, url, guid, *, options):
+        try:
+            bundle = controlled_archive(url, guid)
+            _, _, _, report = validate_archive(**bundle)
+            fingerprint = archive_fingerprint(bundle)
+            report.update(archive_sha256=fingerprint, mode='dry-run' if options['dry_run'] else 'queue')
+            if not options['dry_run']:
+                if options['forum_archive_sha256'] != fingerprint:
+                    raise ValueError('先预览固定目录留档，再提交匹配的 --forum-archive-sha256。')
+                report['status'] = enqueue_archive(bundle, fingerprint)
+        except (OSError, ValueError) as exc:
+            raise CommandError(str(exc)) from exc
         self.stdout.write(json.dumps(report, ensure_ascii=False))
 
     def _backfill_forum_body(self, queryset, limit, options):

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlsplit
 
+from requests import Response
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import transaction
@@ -19,7 +20,7 @@ from django.utils import timezone
 from botend.tests import test_blizzard_forum as replay
 from botend.models import (BlizzardForumCategory, BlizzardForumTopic, MonitorTask,
                            MonitorTaskLease, MonitorTaskLeaseLost, WowArticle)
-from botend.plugin_sync import claim_monitor_task
+from botend.plugin_sync import claim_monitor_task, claim_next_monitor_task, complete_monitor_task_lease
 from botend.controller.plugins.portal.PortalPostMonitor import PortalPostMonitor
 from botend.plugin_sync import BLIZZARD_BLUEPOST_FEED, BLIZZARD_BLUEPOST_TASK
 from botend.services.blizzard_forum import (EU_FORUM_URL, FORUM_URL, ForumMetadataCollector,
@@ -110,6 +111,72 @@ class BlizzardForumLeaseTests(TestCase):
         self.assertEqual(task.last_scan_time, original_scan_time)
         self.assertFalse(MonitorTaskLease.objects.exists())
 
+    def test_archive_queue_waits_for_periodic_lease_and_recovers_before_ack(self):
+        task = self.configured_task(bluepost=True)
+        now = timezone.now().replace(microsecond=0)
+        task.wait_time = 600
+        task.last_scan_time = now - timedelta(seconds=600)
+        task.save(update_fields=['wait_time', 'last_scan_time'])
+        url = EU_FORUM_URL + '/t/example/10023/7'
+        guid = 'eu.forums.blizzard.com-post-81126'
+        rss = (f'<item><title>Official</title><link>{url}</link><guid>{guid}</guid>'
+               '<creator>Official</creator><pubDate>Fri, 11 Dec 2026 01:37:28 +0000</pubDate></item>')
+        post = {'id': 81126, 'topic_id': 10023, 'post_number': 7, 'username': 'Official',
+                'created_at': '2026-12-11T01:37:28Z', 'cooked': '<p>Saved official post.</p>'}
+        args = {'queue_forum_archive': True, 'forum_url': url, 'forum_guid': guid}
+        with TemporaryDirectory() as root, override_settings(BASE_DIR=Path(root)), \
+                patch('botend.services.news_snapshot.request_news_refresh', side_effect=lambda: None):
+            root = Path(root)
+            archive = root / '.cache' / 'bluepost-eu-10023-7'
+            archive.mkdir(parents=True)
+            (archive / 'official-eu.xml').write_text(rss, encoding='utf-8')
+            (archive / 'official-eu-post.json').write_text(
+                json.dumps({'id': 10023, 'post_stream': {'posts': [post]}}), encoding='utf-8',
+            )
+            pending = root / 'var' / 'blizzard-tracker' / 'archive-replay.json'
+            with self.assertRaisesMessage(CommandError, '原件必须来自固定留档目录'):
+                call_command('backfill_blizzard_official_articles', **args, forum_rss_file=Path('other.xml'))
+            output = StringIO()
+            call_command('backfill_blizzard_official_articles', dry_run=True, stdout=output, **args)
+            self.assertFalse(pending.exists())
+            with self.assertRaisesMessage(CommandError, '先预览固定目录留档'):
+                call_command('backfill_blizzard_official_articles', **args, forum_archive_sha256='0' * 64)
+            fingerprint = json.loads(output.getvalue())['archive_sha256']
+            with monitor_task_execution('PortalPostMonitor', preferred_name=BLIZZARD_BLUEPOST_TASK):
+                call_command('backfill_blizzard_official_articles', **args, forum_archive_sha256=fingerprint,
+                             stdout=StringIO())
+                self.assertFalse(WowArticle.objects.exists())
+            self.assertEqual(json.loads(pending.read_text(encoding='utf-8'))['state'], 'pending')
+
+            feed_path = '/g/blizzard-tracker/posts.rss'
+            feed = {FORUM_URL + feed_path: SimpleNamespace(status_code=200, text='<rss><channel/></rss>'),
+                    EU_FORUM_URL + feed_path: SimpleNamespace(status_code=429)}
+            transport = MagicMock()
+
+            def fetch(url, *unused_args, **unused_kwargs):
+                self.assertTrue(WowArticle.objects.filter(content='Saved official post.').exists())
+                return feed[url]
+
+            transport.get.side_effect = fetch
+            for first in (True, False):
+                with patch('django.utils.timezone.now', return_value=now):
+                    claimed = claim_next_monitor_task(task_names={BLIZZARD_BLUEPOST_TASK})
+                    self.assertIsNotNone(claimed)
+                    if first:
+                        with self.captureOnCommitCallbacks(execute=False):
+                            self.assertFalse(PortalPostMonitor(transport, claimed).scan(claimed.target))
+                        self.assertEqual(json.loads(pending.read_text(encoding='utf-8'))['state'], 'pending')
+                    else:
+                        with self.captureOnCommitCallbacks(execute=True):
+                            self.assertFalse(PortalPostMonitor(transport, claimed).scan(claimed.target))
+                    self.assertTrue(complete_monitor_task_lease(claimed.pk, claimed._monitor_task_lease_owner))
+                now += timedelta(seconds=600)
+            self.assertEqual(WowArticle.objects.count(), 1)
+            saved = WowArticle.objects.get()
+            done = json.loads(pending.read_text(encoding='utf-8'))
+            self.assertEqual((done['state'], done['status'], done['article_id']), ('processed', 'exists', saved.pk))
+            self.assertEqual([call.args[0] for call in transport.get.call_args_list], list(feed) * 2)
+
     def test_tracker_retry_after_survives_another_scan_and_leaves_us_running(self):
         task = self.configured_task(bluepost=True)
         task.flag = '[]'
@@ -159,6 +226,36 @@ class BlizzardForumLeaseTests(TestCase):
         task.refresh_from_db()
         self.assertEqual(json.loads(task.flag)['retry_after'], {EU_FORUM_URL: resume.timestamp()})
         self.assertFalse(WowArticle.objects.filter(url=url[:-1] + '8').exists())
+
+    def test_periodic_tracker_logs_retry_after_and_next_eligible_time(self):
+        task = self.configured_task(bluepost=True)
+        now = timezone.now().replace(microsecond=0)
+        task.wait_time = 600
+        task.last_scan_time = now - timedelta(seconds=600)
+        task.save(update_fields=['wait_time', 'last_scan_time'])
+        feed_path = '/g/blizzard-tracker/posts.rss'
+        for header, status, wait in ((None, 'missing', 600), ('bad value', 'invalid', 600),
+                                     ('30', 'valid', 600), ('1200', 'valid', 1200)):
+            with self.subTest(status=status, wait=wait), patch('django.utils.timezone.now', return_value=now), \
+                    self.assertLogs('LSpider', level='INFO') as log:
+                rejected = Response()
+                rejected.status_code = 429
+                if header is not None:
+                    rejected.headers['Retry-After'] = header
+                transport = MagicMock()
+                transport.get.side_effect = [SimpleNamespace(status_code=200, text='<rss><channel/></rss>'),
+                                             rejected]
+                claimed = claim_next_monitor_task(task_names={BLIZZARD_BLUEPOST_TASK})
+                self.assertIsNotNone(claimed)
+                self.assertFalse(PortalPostMonitor(transport, claimed).scan(claimed.target))
+                self.assertEqual([call.args[0] for call in transport.get.call_args_list],
+                                 [FORUM_URL + feed_path, EU_FORUM_URL + feed_path])
+                self.assertTrue(complete_monitor_task_lease(claimed.pk, claimed._monitor_task_lease_owner))
+            resume = (now + timedelta(seconds=wait)).isoformat()
+            self.assertEqual([record.getMessage() for record in log.records if '蓝贴 429' in record.getMessage()],
+                             [f'[PortalPostMonitor] 蓝贴 429 region=eu.forums.blizzard.com '
+                              f'retry_after={status} next_request_not_before={resume}'])
+            now += timedelta(seconds=600)
 
     def test_loss_during_http_blocks_success_failure_and_new_topic_writes(self):
         task = self.claimed()
