@@ -11,6 +11,7 @@ from django.db import DatabaseError
 
 from botend.constants.hero_talents import HERO_SUBTREE_NAME_ZH
 from botend.constants.wow import CLASS_CN, CLASS_SPEC_MAP, SPEC_CN
+from botend.services.ptr_news_spell_names import current_ptr_news_build
 from botend.wow.branches import spell_branch_aliases
 from utils.log import logger
 
@@ -97,21 +98,27 @@ def _active_talent_version(branch):
     ).first()
 
 
-def active_spell_name_rows(branch, *, require_state=False):
+def active_spell_name_rows(branch, *, require_state=False, ptr_build=None):
     """Select one scoped Chinese version, preserving the existing PTR alias priority."""
     from botend.models import WowSpellSnapshot, WowSpellSnapshotState
 
-    branches = spell_branch_aliases(branch) if branch == 'ptr' else ('wow_beta' if branch == 'beta' else 'wow',)
+    if branch in ('ptr', 'wowt'):
+        upstream = 'wowxptr' if branch == 'ptr' else 'wowt'
+        ptr_build = current_ptr_news_build(upstream) if ptr_build is None else ptr_build
+        if require_state and not ptr_build:
+            return None
+    branches = (spell_branch_aliases(branch) if branch == 'ptr'
+                else ({'beta': 'wow_beta', 'wowt': 'wowt'}.get(branch, 'wow'),))
     for upstream in branches:
-        if require_state and branch == 'ptr' and upstream != 'wowxptr':
+        if branch == 'ptr' and (require_state or ptr_build) and upstream != 'wowxptr':
             continue
         query = WowSpellSnapshot.objects.filter(branch=upstream, locale='zhCN').exclude(name='').exclude(name_zh='')
         state = WowSpellSnapshotState.objects.filter(branch=upstream, locale='zhCN').only('snapshot_build').first()
         if state:
-            if not state.snapshot_build:
+            if not state.snapshot_build or (ptr_build and state.snapshot_build != ptr_build):
                 continue
             query = query.filter(snapshot_build=state.snapshot_build)
-        elif branch != 'ptr' or require_state:
+        elif branch != 'ptr' or require_state or ptr_build:
             continue
         if branch != 'ptr' or query.exists():
             return query
@@ -656,12 +663,12 @@ class WowNewsGlossary:
         key = name.casefold()
         return key not in self._blocked_terms and (scoped or key not in self._controlled_terms)
 
-    def protect(self, text: str, *, local_matches=(), exact_matches=()) -> ProtectedText:
+    def protect(self, text: str, *, local_matches=(), exact_matches=(), guarded_matches=()) -> ProtectedText:
         text = text or ""
         if self._suppress_fallback:
             local_matches = ()
             exact_matches = ()
-        if not text or not (self._pattern or local_matches or exact_matches):
+        if not text or not (self._pattern or local_matches or exact_matches or guarded_matches):
             return ProtectedText(text=text, replacements={})
 
         replacements: Dict[str, str] = {}
@@ -689,7 +696,7 @@ class WowNewsGlossary:
                 replacements[token] = chinese
             return token
 
-        if not local_matches and not exact_matches:
+        if not local_matches and not exact_matches and not guarded_matches:
             return ProtectedText(text=self._pattern.sub(replace, text), replacements=replacements)
 
         # A scoped reading wins only its exact occurrence. Keep the normal
@@ -698,6 +705,11 @@ class WowNewsGlossary:
         matches.extend((m, zh) for m, zh in local_matches if self.allows_local_name(m.group(), scoped=True))
         if self._pattern:
             matches.extend((m, None) for m in self._pattern.finditer(text))
+        if guarded_matches:
+            matches = [pair for pair in matches if not any(
+                pair[0].start() < guard.end() and guard.start() < pair[0].end() for guard, _ in guarded_matches
+            )]
+            matches.extend(guarded_matches)
         parts, pos = [], 0
         for match, localized in sorted(matches, key=lambda pair: (pair[0].start(), -pair[0].end())):
             if match.start() >= pos:

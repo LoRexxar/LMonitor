@@ -47,10 +47,13 @@ def prepare_ptr_news_spell_names(build, cache_root, *, apply=False):
             'sha256': digest, 'index': str(path)}
 
 
-def current_ptr_news_names():
+def current_ptr_news_build(upstream='wowxptr'):
     from botend.models import WowWagoMonitorState
 
-    build = WowWagoMonitorState.objects.filter(branch='wowxptr', locale='enUS').values_list('build', flat=True).first()
+    return WowWagoMonitorState.objects.filter(branch=upstream, locale='enUS').values_list('build', flat=True).first()
+
+
+def current_ptr_news_names(build):
     if not build:
         return ()
     try:

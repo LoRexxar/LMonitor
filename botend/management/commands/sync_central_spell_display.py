@@ -26,6 +26,9 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if options['batch_size'] < 1:
             raise CommandError('批次大小必须大于零')
+        news_build = options['ptr_news_build']
+        if news_build is not None and not news_build.strip():
+            raise CommandError('--ptr-news-build 必须指定完整 PTR 构建号')
         preparations = (
             ('ptr_name_build', prepare_ptr_spell_names),
             ('ptr_tooltip_build', prepare_ptr_spell_tooltips),

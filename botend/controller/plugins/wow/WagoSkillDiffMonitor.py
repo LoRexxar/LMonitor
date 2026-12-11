@@ -36,7 +36,7 @@ from botend.services.download_checkpoint import atomic_bytes
 from botend.services.download_retention import download_lock, safe_path
 from botend.services.wow_skill_report_metadata import database_spell_metadata, wowhead_spell_url as report_spell_url
 from botend.services.wago_hotfix_source import (
-    DEFAULT_PUSH_MAX_QUERIES, HotfixSourceIncomplete, collect_hotfix_build_rows,
+    DEFAULT_PUSH_MAX_QUERIES, HotfixHistoryTargetUnverified, HotfixSourceIncomplete, collect_hotfix_build_rows,
     collect_hotfix_push_rows, collect_hotfix_record_history, source_ids_sha256,
 )
 from botend.services.wago_hotfix_facts import build_hotfix_facts, previous_hotfix_row, project_class_spell_changes, hotfix_record_identity
@@ -772,8 +772,8 @@ class WagoSkillDiffMonitor(BaseScan):
             self._discard_hotfix_staging(report, class_report)
             st.hotfix_last_run_status = 'failed'
             st.save(update_fields=['hotfix_last_run_status'])
-            if isinstance(e, WagoHotfixRateLimited) or backfill_interval is not None:
-                # Rate limits and manual replays must not publish a placeholder.
+            if isinstance(e, (WagoHotfixRateLimited, HotfixHistoryTargetUnverified)) or backfill_interval is not None:
+                # Retry the verified collection without publishing a placeholder.
                 self._mark_event(hotfix_event, status='generate_failed', error_message=e)
                 return False
             fallback_status = 'generate_failed_fallback_report'
@@ -1535,9 +1535,9 @@ class WagoSkillDiffMonitor(BaseScan):
                 previous = previous_hotfix_row(interval_history.get(key, []), source)
                 if previous is not None or not (recover_spell_history and key[2].startswith('spell')):
                     return previous
-            if key not in self._hotfix_history_cache:
+            if prefer_narrow_history or key not in self._hotfix_history_cache:
                 try:
-                    self._hotfix_history_cache[key] = collect_hotfix_record_history(
+                    history = collect_hotfix_record_history(
                         self._http_get_text, self._extract_inertia_props, key[3],
                         table_name=key[2], region_id=key[0], locale=key[1],
                         build_number=int(key[4]),
@@ -1545,10 +1545,16 @@ class WagoSkillDiffMonitor(BaseScan):
                         timeout=max(60, self.http_timeout),
                         search_cache=history_search_cache,
                         prefer_narrow=prefer_narrow_history,
+                        target=source if prefer_narrow_history else None,
                     )
-                except (HotfixSourceIncomplete, OSError, requests.RequestException) as exc:
+                except (HotfixSourceIncomplete, WagoHotfixRateLimited, OSError, requests.RequestException) as exc:
+                    if prefer_narrow_history:
+                        raise HotfixHistoryTargetUnverified(str(exc)) from exc
                     logger.warning('[WagoSkillDiffMonitor] Hotfix predecessor unresolved: %s', exc)
                     return None
+                if prefer_narrow_history:
+                    return previous_hotfix_row(history, source)
+                self._hotfix_history_cache[key] = history
             return previous_hotfix_row(self._hotfix_history_cache[key], source)
 
         facts = build_hotfix_facts(rows, schema_for=schema_for, previous_for=previous_for)

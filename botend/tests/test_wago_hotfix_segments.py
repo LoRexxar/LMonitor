@@ -146,8 +146,8 @@ class WagoHotfixSegmentTests(TransactionTestCase):
         state.refresh_from_db()
         return tuple(getattr(state, field) for field in self.POINTERS)
 
-    def expire_retry(self, end):
-        event = WowWagoHotfixEvent.objects.get(region_id=3, to_push=end)
+    def expire_retry(self, end, *, region_id=3):
+        event = WowWagoHotfixEvent.objects.get(region_id=region_id, to_push=end)
         WowWagoHotfixEvent.objects.filter(pk=event.pk).update(
             updated_at=timezone.now() - WagoSkillDiffMonitor.FAILURE_RETRY_DELAY - timedelta(seconds=1),
         )
@@ -483,6 +483,48 @@ class WagoHotfixSegmentTests(TransactionTestCase):
     @override_settings(WAGO_HOTFIX_AUTO_PUSH_SPAN=2)
     def test_empty_commit_proven_committed_does_not_create_fallback(self):
         self.assert_empty_commit_error(committed=True)
+
+    def test_xptr_missing_history_target_preserves_cursor_checkpoints_and_retries(self):
+        build = '12.2.0.71371'
+        monitor = WagoSkillDiffMonitor(None, None)
+        target = dict(id=29095236075, push_id=114961, region_id=57, locale='enUS', build=71371,
+                      table_name='SpellEffect', record_id=179695, status=1, data=[179695, '-12', 137012])
+        unrelated = dict(id=29095236080, push_id=114961, region_id=57, locale='enUS', build=71371,
+                         table_name='WorldState', record_id=123, status=1, data=[123, '1'])
+        schema = {'SpellEffect': {'ID': 179695, 'EffectBasePointsF': '-8', 'SpellID': 137012},
+                  'WorldState': {'ID': 123, 'Value': '1'}}
+        state = WowWagoMonitorState.objects.create(branch='wowxptr', locale='enUS', build=build,
+            hotfix_region_id=57, hotfix_push_id=114960)
+        original = WowHotfixReport.objects.create(branch='wowxptr', locale='enUS', region_id=57,
+            from_push=114959, to_push=114960, collection_complete=True)
+        searches = []
+
+        def fetch(url, **kwargs):
+            search = parse_qs(urlsplit(url).query)['search'][0]
+            searches.append(search)
+            rows = [unrelated, target] if search == 'enUS 114961' else []
+            return {'filters': {'search': search}, 'hotfixes': {'data': rows, 'total': len(rows),
+                'current_page': 1, 'last_page': 1, 'per_page': 25}}
+
+        with patch.object(monitor, '_hotfix_discovery_target', return_value=114961), \
+                patch.object(monitor, '_http_get_text', side_effect=fetch), \
+                patch.object(monitor, '_extract_inertia_props', side_effect=lambda value: value), \
+                patch.object(monitor, '_fetch_db2_row_by_id', side_effect=lambda table, *_: schema[table]):
+            self.assertFalse(monitor._scan_hotfix_if_needed(state, 'wowxptr', build))
+            saved, = (self.root / 'var' / 'wago-hotfix-checkpoints').glob('*.json')
+            self.assertEqual(json.loads(saved.read_bytes())['body']['proof']['total'], 2)
+            archive = saved.read_bytes()
+            event = WowWagoHotfixEvent.objects.get(to_push=114961)
+            self.assertEqual((event.status, event.report_id), ('generate_failed', None))
+            self.assertIn('29095236075', event.error_message)
+            self.expire_retry(114961, region_id=57)
+            self.assertFalse(monitor._scan_hotfix_if_needed(state, 'wowxptr', build))
+        self.assertEqual(searches, ['enUS 114961', '179695 71371 spelleffect', '179695'] * 2)
+        self.assertEqual(saved.read_bytes(), archive)
+        state.refresh_from_db()
+        self.assertEqual(state.hotfix_push_id, 114960)
+        self.assertEqual(list(WowHotfixReport.objects.values_list('pk', flat=True)), [original.pk])
+        self.assertEqual(WowWagoHotfixEvent.objects.get(to_push=114961).pk, event.pk)
 
     @override_settings(WAGO_HOTFIX_AUTO_PUSH_SPAN=2)
     def test_empty_commit_with_failed_readback_does_not_create_fallback(self):

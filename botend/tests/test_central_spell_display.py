@@ -48,6 +48,16 @@ class CentralSpellDisplayTests(TestCase):
         self.assertEqual(row.updated_at, before)
         self.assertEqual(WowSpellSnapshot.objects.count(), 1)
 
+    def test_explicit_empty_ptr_news_build_rejects_apply_before_any_writes(self):
+        for value in ('', '  \t '):
+            with self.subTest(value=value), self.assertNumQueries(0), self.assertRaisesMessage(
+                CommandError, '--ptr-news-build 必须指定完整 PTR 构建号',
+            ):
+                call_command('sync_central_spell_display', '--apply', '--ptr-news-build', value, stdout=StringIO())
+        self.assertFalse(WowSpellSnapshot.objects.exists())
+        call_command('sync_central_spell_display', '--branch', 'retail', '--apply', stdout=StringIO())
+        self.assertTrue(WowSpellSnapshot.objects.filter(spell_id=990003, branch='wow').exists())
+
     def test_tree_aggregate_and_simc_share_compiled_chinese_without_parsing(self):
         sync_spell_display(branch='retail', apply=True)
         with patch('botend.wow.spell_text.SpellTextResolver.resolve', side_effect=AssertionError('页面不得解析')):

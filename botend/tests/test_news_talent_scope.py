@@ -145,7 +145,10 @@ class NewsTalentScopeTests(TestCase):
                          ['A comet crossed the sky.', 'Visit Agony in town.'])
 
     def test_linked_spell_uses_exact_current_branch_id_and_preserves_anchor(self):
+        WowWagoMonitorState.objects.create(branch='wowxptr', locale='enUS', build='12.2.0.71371')
+        WowWagoMonitorState.objects.create(branch='wowt', locale='enUS', build='12.1.7.71238')
         for branch, build, chinese in (('wowxptr', '12.2.0.71371', '升腾'),
+                                       ('wowt', '12.1.7.71238', '另一测试服译名'),
                                        ('wow', '12.1.7.71401', '正式译名')):
             WowSpellSnapshotState.objects.create(branch=branch, locale='zhCN', snapshot_build=build)
             WowSpellSnapshot.objects.create(branch=branch, locale='zhCN', snapshot_build=build, spell_id=114051,
@@ -154,19 +157,80 @@ class NewsTalentScopeTests(TestCase):
                                         spell_id=114052, name='Ascendance', name_zh='过期译名')
         html = ('<p><a href="https://www.wowhead.com/spell=114051">Ascendance</a> plus '
                 '<a href="https://www.wowhead.com/spell=114052">Ascendance</a> and '
-                '<a href="https://www.wowhead.com/spell=114051">Review</a>.</p>')
+                '<a href="https://www.wowhead.com/spell=114051">Review</a> and '
+                '<a href="https://www.wowhead.com/ptr/spell=114051">Ascendance</a>.</p>')
         for branch, expected in (('ptr', '升腾'), ('retail', '正式译名')):
             blocks, = self.service.translate_content_blocks([{'type': 'html', 'html': html}],
                                                            glossary=WowNewsGlossary.empty(), branch=branch)
             links = BeautifulSoup(blocks['html'], 'html.parser').select('a')
-            self.assertEqual([a.get_text() for a in links], [expected, 'Ascendance', 'Review'])
+            self.assertEqual([a.get_text() for a in links], [expected, 'Ascendance', 'Review', '另一测试服译名'])
             self.assertEqual([a['href'] for a in links], [
                 'https://www.wowhead.com/spell=114051', 'https://www.wowhead.com/spell=114052',
-                'https://www.wowhead.com/spell=114051',
+                'https://www.wowhead.com/spell=114051', 'https://www.wowhead.com/ptr/spell=114051',
             ])
+
+    def test_ptr_link_current_name_wins_and_missing_evidence_leaves_the_label_to_translation(self):
+        current, previous = '12.2.0.71371', '12.2.0.71330'
+        WowWagoMonitorState.objects.create(branch='wowxptr', locale='enUS', build=current)
+        WowSpellSnapshotState.objects.create(branch='wowxptr', locale='zhCN', snapshot_build=previous)
+        WowSpellSnapshot.objects.create(branch='wowxptr', locale='zhCN', snapshot_build=previous, spell_id=44425,
+                                        name='Arcane Barrage', name_zh='旧奥术译名')
+        glossary = WowNewsGlossary.from_trusted_pairs([('Arcane Barrage', '旧奥术译名')])
+        href = 'https://www.wowhead.com/ptr-2/spell=44425/arcane-barrage'
+        for evidence, explicit, pinned in (([], '', False), ([(62, 44425, 'Arcane Barrage', '奥术弹幕')], '', True),
+                ([(62, 44425, 'Arcane Barrage', '奥术弹幕')], f'?build={previous}', False)):
+            received = []
+
+            def provider(prompt, **kwargs):
+                inputs = json.loads(prompt.rsplit('输入JSON：\n', 1)[-1])
+                received.extend(inputs)
+                number = '11' if len(received) == 1 else '10'
+                return json.dumps([text.replace('Arcane Barrage', '奥术弹幕').replace(
+                    ' damage increased by 10%.', f'伤害提高了{number}%。') for text in inputs])
+
+            self.engine.send_message = provider
+            url = href + explicit
+            html = f'<p><a href="{url}" target="_blank"><strong>Arcane Barrage</strong></a> damage increased by 10%.</p>'
+            with self.subTest(evidence=evidence, explicit=explicit), patch(
+                'botend.services.news_talent_scope.current_ptr_news_names', return_value=evidence,
+            ) as index:
+                block, = self.service.translate_content_blocks([{'type': 'html', 'html': html}],
+                                                                glossary=glossary, branch='ptr', bluepost=True)
+                index.assert_any_call(current)
+                anchor = BeautifulSoup(block['html'], 'html.parser').a
+                self.assertEqual((anchor['href'], anchor['target'], anchor.strong.get_text()), (url, '_blank', '奥术弹幕'))
+                self.assertEqual(anchor.parent.get_text(), '奥术弹幕伤害提高了10%。')
+                self.assertEqual(len(received), 2)
+                self.assertEqual('WOWTERM_' in received[-1], pinned)
+
+    def test_ptr_link_node_fallback_keeps_unverified_label_unpinned(self):
+        current = '12.2.0.71371'
+        WowWagoMonitorState.objects.create(branch='wowxptr', locale='enUS', build=current)
+        href = 'https://www.wowhead.com/ptr-2/spell=44425/arcane-barrage'
+        html = f'<p><a href="{href}">Arcane Barrage</a> damage increased by 10%.</p>'
+        glossary = WowNewsGlossary.from_trusted_pairs([('Arcane Barrage', '旧奥术译名')])
+        nodes = []
+
+        def provider(prompt, **kwargs):
+            texts = json.loads(prompt.rsplit('输入JSON：\n', 1)[-1])
+            if any('TAG_' in text for text in texts):
+                return json.dumps(['完整标签被省略。'] * len(texts))
+            nodes.extend(texts)
+            return json.dumps([text.replace('Arcane Barrage', '奥术弹幕').replace(
+                'damage increased by 10%.', '伤害提高了10%。') for text in texts])
+
+        self.engine.send_message = provider
+        with patch('botend.services.news_talent_scope.current_ptr_news_names', return_value=[]):
+            block, = self.service.translate_content_blocks([{'type': 'html', 'html': html}],
+                                                            glossary=glossary, branch='ptr', bluepost=True)
+        anchor = BeautifulSoup(block['html'], 'html.parser').a
+        self.assertIn('Arcane Barrage', nodes)
+        self.assertEqual((anchor['href'], anchor.get_text()), (href, '奥术弹幕'))
+        self.assertIn('伤害提高了10%。', anchor.parent.get_text())
 
     def test_retranslation_replaces_only_unsupported_old_spell_and_feedback_readings(self):
         build = '12.2.0.71371'
+        WowWagoMonitorState.objects.create(branch='wowxptr', locale='enUS', build=build)
         WowSpellSnapshotState.objects.create(branch='wowxptr', locale='zhCN', snapshot_build=build)
         for sid, name, zh in ((44425, 'Arcane Barrage', '奥术弹幕'), (5143, 'Arcane Missiles', '奥术飞弹'),
                               (1250934, 'Arcane Barrage', '构造体弹幕')):

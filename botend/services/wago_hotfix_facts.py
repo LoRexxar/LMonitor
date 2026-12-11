@@ -11,6 +11,7 @@ import re
 from decimal import Decimal, InvalidOperation
 from collections.abc import Mapping
 
+from .wago_hotfix_source import HotfixHistoryTargetUnverified
 
 _ARRAY_ZERO = re.compile(r'^(.*)_0$')
 
@@ -149,6 +150,8 @@ def build_hotfix_facts(rows, *, schema_for, previous_for):
         if after is not None:
             try:
                 predecessor = previous_for(source)
+            except HotfixHistoryTargetUnverified:
+                raise
             except Exception:
                 predecessor = None
             if isinstance(predecessor, Mapping) and 'data' in predecessor:

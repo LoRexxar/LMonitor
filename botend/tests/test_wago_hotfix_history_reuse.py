@@ -103,3 +103,32 @@ class HotfixHistoryReuseTests(SimpleTestCase):
         self.assertEqual(collect_hotfix_record_history(fetch, lambda props: props, 7, table_name='Spell',
             region_id=3, locale='enUS', build_number=70575, prefer_narrow=True), [row, target])
         self.assertEqual(queries, ['7 70575 spell'])
+
+    def test_xptr_history_checks_collected_spell_effect_before_accepting_narrow_result(self):
+        target = dict(id=29095236075, push_id=114961, region_id=57, locale='enUS', build=71371,
+                      table_name='SpellEffect', record_id=179695, status=1, data=[179695, '-12', 137012])
+        before = {**target, 'id': 29095236064, 'push_id': 114948, 'data': [179695, '-8', 137012]}
+        other_region = {**target, 'id': 29095236076, 'region_id': 1}
+        schema = {'ID': 179695, 'EffectBasePointsF': '-8', 'SpellID': 137012}
+        for narrow_rows, queries, expected in (
+            ([], ['179695 71371 spelleffect', '179695'], '-8'),
+            ([before, other_region], ['179695 71371 spelleffect', '179695'], '-8'),
+            ([{**target, 'id': 29095236077}], ['179695 71371 spelleffect', '179695'], '-8'),
+            ([target], ['179695 71371 spelleffect'], None),
+        ):
+            observed = []
+
+            def fetch(url, **kwargs):
+                search = parse_qs(urlsplit(url).query)['search'][0]
+                observed.append(search)
+                rows = [before, target] if search == '179695' else narrow_rows
+                return {'filters': {'search': search}, 'hotfixes': {'data': rows, 'total': len(rows),
+                    'current_page': 1, 'last_page': 1, 'per_page': 25}}
+
+            with self.subTest(narrow=narrow_rows), patch.object(self.monitor, '_http_get_text', side_effect=fetch), \
+                    patch.object(self.monitor, '_fetch_db2_row_by_id', return_value=schema):
+                fact, = self.monitor._resolve_hotfix_facts([target], db2_build='12.2.0.71371',
+                    interval_only=True, recover_spell_history=True, prefer_narrow_history=True)
+                self.assertEqual(fact['after']['EffectBasePointsF'], '-12')
+                self.assertEqual((fact['before'] or {}).get('EffectBasePointsF'), expected)
+                self.assertEqual(observed, queries)

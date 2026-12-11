@@ -19,6 +19,10 @@ class HotfixSourceIncomplete(RuntimeError):
     pass
 
 
+class HotfixHistoryTargetUnverified(HotfixSourceIncomplete):
+    pass
+
+
 class _HotfixQueryBudgetExceeded(HotfixSourceIncomplete):
     pass
 
@@ -351,10 +355,12 @@ def collect_hotfix_push_rows(fetch_text, extract_props, push_id, *, region_id, l
     return selected
 
 
-def collect_hotfix_record_history(fetch_text, extract_props, record_id, *, table_name, region_id, locale, build_number=None, max_pages=40, timeout=60, search_cache=None, prefer_narrow=False):
+def collect_hotfix_record_history(fetch_text, extract_props, record_id, *, table_name, region_id, locale,
+                                  build_number=None, max_pages=40, timeout=60, search_cache=None,
+                                  prefer_narrow=False, target=None):
     # Caller owns a single resolution's cache, never a persistent page cache.
-    # Preserve the reusable broad search fast path. Only a failed completeness
-    # proof may fall back to the live-verified record/build/table search.
+    # Reuse complete raw results across scopes; check the collected target in
+    # each scope before a narrow result can establish usable history.
     def search(query, *, narrow=False):
         key = ('https://wago.tools/hotfixes', query, max_pages, timeout)
         cached = search_cache.get(key) if search_cache is not None else None
@@ -408,19 +414,41 @@ def collect_hotfix_record_history(fetch_text, extract_props, record_id, *, table
             search_cache[key] = ('complete', rows)
         return rows
 
+    def scoped(raw):
+        rows = _exact_rows(raw, region_id=region_id, locale=locale, table_name=table_name,
+                           record_id=record_id, build_number=build_number)
+        if target is not None and not any(
+            int(row['id']) == int(target['id']) and int(row['push_id']) == int(target['push_id'])
+            and row.get('data') == target.get('data') and row.get('status') == target.get('status')
+            for row in rows
+        ):
+            raise HotfixHistoryTargetUnverified(
+                f"Hotfix history missing collected target ID={target['id']} push={target['push_id']} "
+                f"region={region_id} locale={locale} build={build_number} table={table_name} record={record_id}"
+            )
+        return rows
+
     broad = str(int(record_id))
     if build_number is None:
-        rows = search(broad)
-    else:
-        _exact_rows([], region_id=region_id, locale=locale, build_number=build_number)
-        exact = f'{broad} {int(build_number)} {table_name.lower()}'
-        searches = ((exact, True), (broad, False)) if prefer_narrow else ((broad, False), (exact, True))
-        try:
-            rows = search(searches[0][0], narrow=searches[0][1])
-        except HotfixSourceIncomplete:
-            rows = search(searches[1][0], narrow=searches[1][1])
+        return scoped(search(broad))
+    _exact_rows([], region_id=region_id, locale=locale, build_number=build_number)
+    exact = f'{broad} {int(build_number)} {table_name.lower()}'
+    if target is not None:
+        # A complete page can still omit a row proven by the push collector.
+        # Check presence after exact-scope filtering, before trusting history.
+        if prefer_narrow:
+            try:
+                return scoped(search(exact, narrow=True))
+            except HotfixSourceIncomplete:
+                return scoped(search(broad))
+        return scoped(search(broad))
+    searches = ((exact, True), (broad, False)) if prefer_narrow else ((broad, False), (exact, True))
+    try:
+        rows = search(searches[0][0], narrow=searches[0][1])
+    except HotfixSourceIncomplete:
+        rows = search(searches[1][0], narrow=searches[1][1])
     # Scope conflicts do not poison the complete search for other coordinates.
-    return _exact_rows(rows, region_id=region_id, locale=locale, table_name=table_name, record_id=record_id, build_number=build_number)
+    return scoped(rows)
 
 
 def collect_hotfix_build_rows(fetch_text, extract_props, build_number, *, region_id, locale, max_pages=200, timeout=60):

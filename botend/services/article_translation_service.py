@@ -402,8 +402,10 @@ class ArticleTranslationService:
         }
         glossary = glossary or self._default_glossary(branch)
         texts = [text for _, _, text in text_items]
-        link_terms = (linked_spell_terms([segment_by_item.get(index) for index in range(len(texts))], branch)
-                      if self._use_active_talents and glossary.allows_current_spell_links else [{} for _ in texts])
+        link_terms = linked_spell_terms(
+            [segment_by_item.get(index) for index in range(len(texts))], branch,
+            verify=self._use_active_talents and glossary.allows_current_spell_links,
+        )
         validators = [
             (lambda translated, segment=segment_by_item[index], terms=link_terms[index]:
              segment.accepts(translated) and keeps_spell_link_terms(translated, terms)) if index in segment_by_item else
@@ -455,17 +457,22 @@ class ArticleTranslationService:
         if fallback:
             part_validators = [lambda value, segment=segment_by_item[index], source=text:
                                segment.accepts_fallback_part(source, value) for index, _, text in fallback]
+            guarded_labels = [next((chinese for ident, chinese in link_terms[index].items()
+                                    if any(parent is segment_by_item[index].tags[ident]
+                                           for parent in segment_by_item[index].parts[part].parents)), None)
+                              for index, part, _ in fallback]
             retry_values, _ = self._translate_block_units(
                 [text for _, _, text in fallback],
                 [scopes[index] for index, _, _ in fallback],
                 part_validators, glossary, branch, bluepost=bluepost, diagnostics=diagnostics,
+                guarded_labels=guarded_labels,
             )
             parts_by_item = {}
-            for (index, part, text), value, validator in zip(fallback, retry_values, part_validators):
+            for (index, part, text), value, validator, label in zip(fallback, retry_values, part_validators, guarded_labels):
                 if not value:
                     (value,), _ = self._translate_block_units(
                         [text], [scopes[index]], [validator], glossary, branch, attempts=1, bluepost=bluepost,
-                        diagnostics=diagnostics,
+                        diagnostics=diagnostics, guarded_labels=[label],
                         prompt_prefix="完整翻译这段文字，保留每个数值和单位，勿省略片段或留下英文说明。\n",
                     )
                 if value:
@@ -503,10 +510,14 @@ class ArticleTranslationService:
         return result_blocks
 
     def _translate_block_units(self, texts, scopes, validators, glossary, branch, *, attempts=3, prompt_prefix="",
-                               bluepost=False, diagnostics=None, link_terms=None):
+                               bluepost=False, diagnostics=None, link_terms=None, guarded_labels=None):
         if not texts:
             return [], {}
         protected_units = protect_units(glossary, texts, scopes, branch=branch, link_terms=link_terms)
+        if guarded_labels:
+            for index, (source, label) in enumerate(zip(texts, guarded_labels)):
+                if label is not None and (match := re.fullmatch(r'.+', source, re.S)):
+                    protected_units[index] = glossary.protect(source, guarded_matches=[(match, label)])
         translations = [None] * len(texts)
         indexes = []
         for index, source in enumerate(texts):
