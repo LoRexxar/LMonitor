@@ -268,6 +268,9 @@ def _semantic(change):
                            _school_mask(change.new) if change.new else '')
         return f'法术系别（{pair}）'
     if not label:
+        if change.evidence and change.effect_index is not None and change.old and change.new:
+            # 未核实参数指向时仍显示有证据的原始字段和值。
+            return f'<code>{html.escape(change.key)}</code>（{_value_pair(change.old, change.new)}）'
         return ''
     old, new = number(change.old), number(change.new)
     pair = _value_pair(display(old) if old is not None else change.old,

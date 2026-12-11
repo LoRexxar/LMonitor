@@ -362,7 +362,15 @@ _ENGLISH_MONTH = re.compile(
 )
 _MONTH_BEFORE_DATE = re.compile(r"\.?\s+(?:the\s+)?[0-9]", re.I)
 _MONTH_AFTER_DAY = re.compile(r"\b[0-9]{1,2}(?:st|nd|rd|th)?\s+$", re.I)
-_MONTH_PREPOSITION = re.compile(r"\b(?:in|by|during|from|since|until|before|after|through)\s+$", re.I)
+_MONTH_PREPOSITION = r"\b(?i:in|by|during|from|since|until|before|after|through)\s+"
+_MONTH_PHRASE_END = r"(?=\s*(?:[,;.!?)]|$|(?i:(?:this|next|last)\s+year|of\s+[0-9]{4})\b))"
+_MONTH_LIST = re.compile(
+    _MONTH_PREPOSITION + r"(?P<months>(?:" + _ENGLISH_MONTH.pattern + r")"
+    r"(?:(?:\s*,\s*(?:(?i:and|or)\s+)?|\s+(?i:and|or|to|through)\s+|\s*[-–—]\s*)"
+    r"(?:" + _ENGLISH_MONTH.pattern + r"))+)" + _MONTH_PHRASE_END,
+)
+_MONTH_SINGLE = re.compile(_MONTH_PREPOSITION + "$")
+_MONTH_END = re.compile(_MONTH_PHRASE_END)
 _CARDINAL_WORDS = dict(zip("one two three four five six seven eight nine ten".split(), map(str, range(1, 11))))
 _ORDINAL_WORDS = dict(zip("first second third fourth fifth sixth seventh eighth ninth tenth".split(),
                           map(str, range(1, 11))))
@@ -393,6 +401,8 @@ _DAMAGE_ROLE = re.compile(
 )
 _DAMAGE_CLAUSE_BREAK = re.compile(r"(?<![0-9]),|,(?![0-9])|[;；。!！?？()]")
 _DAMAGE_SHARE = re.compile(r"\s*%\s*(?:of\s+(?:(?:the|all|your|their)\s+)?|的\s*)$", re.I)
+_DAMAGE_QUALIFIER = re.compile(r"\s*\(([^()]*)\)")
+_DAMAGE_PREVIOUS_VALUE = re.compile(r"\b(?:was|previously|formerly)\b|(?:原为|原本|此前|之前|原先)", re.I)
 _SET_PIECES = re.compile(r"\s*(?:(?:-\s*)?piece\s+(?:set|bonus)\b|-\s*set\s+bonus\b|件套)", re.I)
 _WRITTEN_SET_PIECES = re.compile(r"([两二四])(?=\s*件套)")
 
@@ -415,12 +425,13 @@ def _translatable_html_text_nodes(soup):
 def _number_facts(text):
     text = unicodedata.normalize("NFKC", INLINE_MARK.sub(" ", text))
     facts = Counter()
+    listed_months = {month.start() for phrase in _MONTH_LIST.finditer(text)
+                     for month in _ENGLISH_MONTH.finditer(text, *phrase.span("months"))}
     for month in _ENGLISH_MONTH.finditer(text):
         left, right = text[:month.start()], text[month.end():]
         standalone = not left.strip() and not right.strip() and month[0].lower() in _MONTH_NAMES
-        if standalone or _MONTH_BEFORE_DATE.match(right) or (
-            (not right.strip() or re.match(r"\s*[,;.!?]", right))
-            and (_MONTH_AFTER_DAY.search(left) or _MONTH_PREPOSITION.search(left))
+        if standalone or month.start() in listed_months or _MONTH_BEFORE_DATE.match(right) or (
+            _MONTH_END.match(right) and (_MONTH_AFTER_DAY.search(left) or _MONTH_SINGLE.search(left))
         ):
             facts[_MONTH_NUMBERS[month[0].lower()], "month", ""] += 1
     facts.update((_CARDINAL_WORDS[match[1].lower()], "", "") for match in _ENGLISH_COUNT_COMPONENT.finditer(text))
@@ -488,18 +499,32 @@ def _damage_percentages(text):
     facts = Counter()
     for index, role in enumerate(roles):
         end = roles[index + 1].start() if index + 1 < len(roles) else len(text)
-        if boundary := _DAMAGE_CLAUSE_BREAK.search(text, role.end(), end):
-            end = boundary.start()
         start = roles[index - 1].end() if index else 0
         share = next((match for match in _NUMBER.finditer(text, start, role.start())
                       if _DAMAGE_SHARE.fullmatch(text[match.end():role.start()])), None)
         if share:
             facts[role.lastgroup, _normalized_number(share[0])] += 1
             continue
-        match = _NUMBER.search(text, role.end(), end)
-        if match and (text[match.end():end].lstrip().startswith("%") or text[role.end():match.start()].rstrip().endswith("百分之")):
+        match = _damage_percentage_after(text, role.end(), end)
+        if match:
             facts[role.lastgroup, _normalized_number(match[0])] += 1
     return facts
+
+
+def _damage_percentage_after(text, start, end):
+    # 紧贴伤害角色的括号可给出当前倍率。括号中的历史值独立于当前倍率。
+    qualifier = _DAMAGE_QUALIFIER.match(text, start, end)
+    spans = (qualifier.span(1), (qualifier.end(), end)) if qualifier else ((start, end),)
+    for left, right in spans:
+        if boundary := _DAMAGE_CLAUSE_BREAK.search(text, left, right):
+            right = boundary.start()
+        if qualifier and left == qualifier.start(1) and _DAMAGE_PREVIOUS_VALUE.search(text, left, right):
+            continue
+        match = _NUMBER.search(text, left, right)
+        if match and (text[match.end():right].lstrip().startswith("%")
+                      or text[left:match.start()].rstrip().endswith("百分之")):
+            return match
+    return None
 
 
 def _inline_structure(text, diff_tags):

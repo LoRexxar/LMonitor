@@ -475,6 +475,27 @@ class HotfixPublicationPresentationTests(TestCase):
         self.rerender(row, sources)
         self.assertEqual((self.root / 'static' / row.content_html_path).read_bytes(), original)
 
+    def test_verified_effect_fields_are_visible_when_metadata_has_no_targets(self):
+        after = dict(ID='1364133', SpellID='1322191', EffectIndex='0', EffectAura='648', EffectMiscValue_1='456')
+        row, sources = self.publish([
+            self.fact(101, 'SpellEffect', 1364133, after, before={**after, 'EffectMiscValue_1': '123'}),
+        ])
+        self.rerender(row, sources)
+        response = self.client.get(f'/portal/wow-hotfix-class/{row.pk}/')
+        self.assertEqual(response.status_code, 200)
+        doc = BeautifulSoup(response.content, 'html.parser')
+        metadata_url = doc.select_one('[data-skill-report-metadata]')['data-skill-report-metadata']
+        response = self.client.get(metadata_url)
+        self.assertEqual(response.status_code, 200)
+        effect, = response.json()['spells']['1322191']['effects']
+        self.assertEqual((effect['index'], effect['source_build'], effect['push_id']), (0, self.build, 114948))
+        self.assertEqual(effect['targets'], [])
+        self.assertFalse(effect['resolved'])
+        summary = doc.select_one('#spell-1322191 .comparison')
+        self.assertIsNone(summary.find_parent('details'))
+        self.assertIn('EffectMiscValue_1', summary.get_text())
+        self.assertEqual((summary.select_one('del').get_text(), summary.select_one('ins').get_text()), ('123', '456'))
+
     def test_frozen_baseline_wins_and_legacy_same_key_value_drift_is_refused(self):
         after = dict(ID='1364133', SpellID='1322191', EffectIndex='0', EffectBasePointsF='50')
         fact = self.fact(101, 'SpellEffect', 1364133, after, baseline={**after, 'EffectBasePointsF': '100'})

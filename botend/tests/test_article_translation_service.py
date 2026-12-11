@@ -1159,6 +1159,27 @@ class RetranslatePortalArticleTests(TestCase):
         self.assertFalse(any('You gain' in item or 'Brutal Vitality' in item
                              for batch in engine.prompts for item in batch))
 
+    def test_bluepost_command_keeps_damage_roles_and_accepts_joined_months(self):
+        source = ('<p>Damage taken (10% reduction) and damage dealt (20% increase).</p>'
+                  '<p>Testing continues in August and September.</p>')
+        article = WowArticle.objects.create(source='blizzard_tracker', title='Development Notes',
+                                             content_blocks=dumps_blocks([{'type': 'html', 'html': source}]))
+        months = '测试将在8月和9月继续。'
+        swapped = '受到的伤害降低20%，造成的伤害提高10%。'
+        correct = '受到的伤害（降低10%），造成的伤害（提高20%）。'
+        engine = FakeEngine(responses=[json.dumps([swapped, months]), json.dumps([swapped]), json.dumps([swapped])])
+        service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+        with patch('botend.management.commands.retranslate_portal_article.ArticleTranslationService', return_value=service):
+            with self.assertRaisesMessage(CommandError, '第 1 块第 1 段数值或单位校验失败'):
+                call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+            article.refresh_from_db()
+            self.assertFalse(article.content_blocks_cn)
+            engine.responses = [json.dumps([correct, months])]
+            call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+        article.refresh_from_db()
+        translated = BeautifulSoup(loads_blocks(article.content_blocks_cn)[0]['html'], 'html.parser')
+        self.assertEqual([p.get_text() for p in translated.find_all('p')], [correct, months])
+
     def test_inline_tooltip_command_previews_saves_translates_and_serves_without_fetching(self):
         block = dumps_blocks([{"type": "html", "html": _FABLED_EFFECT_TABLE}])
         article = WowArticle.objects.create(source="wowhead", title="[PTR] Fabled Stats", title_cn="异闻属性",
@@ -1441,6 +1462,23 @@ class WagoInlineTooltipTests(TransactionTestCase):
 
 
 class ArticleContentServiceTests(SimpleTestCase):
+    def test_damage_roles_in_qualifiers_and_month_groups_keep_scope(self):
+        damage = 'Damage taken (10% reduction) and damage dealt (20% increase).'
+        self.assertTrue(has_matching_numbers(damage, '造成的伤害提高20%，受到的伤害降低10%。'))
+        self.assertFalse(has_matching_numbers(damage, '受到的伤害（降低20%），造成的伤害（提高10%）。'))
+        self.assertFalse(has_matching_numbers(damage, '降低10%，提高20%。'))
+        self.assertTrue(has_matching_numbers(
+            'Damage taken (reduced by 10%, previously 5%) and damage dealt (20% increase).',
+            '受到的伤害降低10%（原为5%），造成的伤害提高20%。'))
+        self.assertTrue(has_matching_numbers(
+            'Testing continues in August, September, and October.',
+            '测试将在8月、9月和10月继续。'))
+        self.assertTrue(has_matching_numbers('Testing runs from August through September.', '测试从8月到9月。'))
+        self.assertFalse(has_matching_numbers('Testing continues in August and September.', '测试将在8月和10月继续。'))
+        self.assertTrue(has_matching_numbers(
+            'August Celestials assist you for 2 seconds in August and September.',
+            '至尊天神将在8月和9月协助你，持续2秒。'))
+
     def test_word_counts_month_names_and_damage_shares_preserve_the_actual_quantity(self):
         examples = (
             ('The August Celestials assist at 100% (was 200%).',
