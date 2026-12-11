@@ -5,6 +5,7 @@ from functools import lru_cache
 
 from django.db.models import Q
 
+from botend.constants.wow import SPEC_IDENTITY_MAP
 from botend.models import WowTalentNodeMetadata
 from botend.services.simc_ptr_spell_tooltips import PTR_71269_SPELL_SOURCE, open_ptr_spell_tooltips, tooltip_is_chinese
 from botend.services.wow_spell_display import SpellDisplayReader
@@ -43,30 +44,7 @@ def _restore_feral_talent_name(action):
             variant['runtime_condition_display'] = label.replace(original, '感染伤口', 1)
 
 
-# 71269 的 Entry 96202 → Definition 101204 → Spell 316916。按各自的专精光环
-# 解开客户端分支后，用该法术 EffectIndex 0–3 求值，前后两段鲜血文本才是一句。
-_CLEAVING_STRIKES_SPEC_AURAS = {'frost': 137006, 'unholy': 137007, 'blood': 137008}
-_CLEAVING_STRIKES_TEXTS = {
-    137006: '冷酷严冬期间，冰霜之镰额外造成20%的伤害。',
-    137007: '天灾打击和脓疮打击的伤害提高10%。',
-    137008: '当你在枯萎凋零中时，心脏打击可击中最多3名额外的敌人。 离开枯萎凋零后，其增益效果可持续4秒。',
-}
-_CLEAVING_STRIKES_CORRUPTION = '最多3天灾打击和脓疮打击的伤害提高10%。名额外的敌人'
-
-
-def _restore_cleaving_strikes(variant, spec_aura):
-    if variant.get('trait_entry_id') != 96202:
-        return
-    preferred = ('talent_description_zh', 'talent_description')
-    current = next((variant[field] for field in preferred if variant.get(field)), '')
-    corrupt = _CLEAVING_STRIKES_CORRUPTION in ''.join(current.split())
-    if corrupt or not tooltip_is_chinese(current):
-        if text := _CLEAVING_STRIKES_TEXTS.get(spec_aura):
-            variant['talent_description_zh'] = text
-        elif corrupt:
-            for field in preferred:
-                if _CLEAVING_STRIKES_CORRUPTION in ''.join((variant.get(field) or '').split()):
-                    variant.pop(field)
+_SPEC_IDS = {tuple(map(_key, identity)): spec_id for spec_id, identity in SPEC_IDENTITY_MAP.items()}
 
 
 _PUBLIC_NAMES_71269 = {
@@ -77,46 +55,40 @@ _PUBLIC_NAMES_71269 = {
 }
 
 
-_MASTERY_CONDITIONS_71269 = {
-    ('evoker', 'devastation', 'mastery_aura:362980:1467'): (
-        362980,
-        '受动作精通标记限制；主路径全额需 Tyranny 与 Dragonrage，部分派生动作仅需 Tyranny。'
-        '非全额按目标血量，常规路径最低30%，light_of_creation 无此下限；残余伤害按原生路径避免重复乘算',
+# 这些条件来自 SimC 人工审定的作用域说明，它们不是客户端 Spell 模板。
+_REVIEWED_MASTERY_COPY = {
+    ('受动作精通标记限制；主路径全额需 Tyranny 与 Dragonrage，部分派生动作仅需 Tyranny。'
+     '非全额按目标血量，常规路径最低30%，light_of_creation 无此下限；残余伤害按原生路径避免重复乘算'): (
         '仅适用于受精通加成的动作。常规动作在点出残暴且狂龙之怒生效时获得全额精通加成，部分派生动作只需点出残暴。'
         '未满足全额条件时按目标当前生命值计算，常规动作至少计入全额加成的30%，装备技能「造物之光」不受此下限约束；'
-        '残余伤害沿用技能本身的计算，避免重复计入精通。',
+        '残余伤害沿用技能本身的计算，避免重复计入精通。'
     ),
-    ('monk', 'windwalker', 'mastery_aura:115636:269'): (
-        115636,
-        '须精通效果有效、动作启用 ww_mastery 且 combo_strikes 增益有效；首次或更换可连击动作触发，重复可连击动作结束连击',
+    '须精通效果有效、动作启用 ww_mastery 且 combo_strikes 增益有效；首次或更换可连击动作触发，重复可连击动作结束连击': (
         '精通效果和「连击」增益均须生效，且当前动作须受组合拳精通加成。'
-        '首次使用可连击动作，或更换为另一个可连击动作时触发；连续重复同一可连击动作会结束连击。',
+        '首次使用可连击动作，或更换为另一个可连击动作时触发；连续重复同一可连击动作会结束连击。'
     ),
-    ('priest', 'shadow', 'mastery_aura:343690:258'): (
-        343690,
-        '受动作精通标记限制；Voidform 自动按3层并叠加 Madness Weaving 权重，否则按已生效或当前施放的相关持续伤害及原生权重计算',
+    '受动作精通标记限制；Voidform 自动按3层并叠加 Madness Weaving 权重，否则按已生效或当前施放的相关持续伤害及原生权重计算': (
         '仅适用于受精通加成的动作。在虚空形态下自动按3层计算，并叠加「疯狂编织」的权重；'
-        '其他情况下，按目标身上已生效或当前正在施放的相关持续伤害及其原有权重计算。',
+        '其他情况下，按目标身上已生效或当前正在施放的相关持续伤害及其原有权重计算。'
     ),
-    ('warlock', 'destruction', 'mastery_aura:77220:267'): (
-        77220,
-        '仅受影响的毁灭动作；常规随机取精通加成的50%至100%，特定动作可由 Chaos Incarnate 提高下限；normalize 分支取对应区间均值',
+    '仅受影响的毁灭动作；常规随机取精通加成的50%至100%，特定动作可由 Chaos Incarnate 提高下限；normalize 分支取对应区间均值': (
         '仅适用于受精通加成的毁灭动作。一般在精通加成的50%至100%之间随机取值；'
-        '「混乱具象」可提高特定动作的下限。归一化计算使用相应区间的平均值。',
+        '「混乱具象」可提高特定动作的下限。归一化计算使用相应区间的平均值。'
     ),
 }
 
 
 def _restore_mastery_condition(identity, row):
-    rule = _MASTERY_CONDITIONS_71269.get((*identity, row.get('effect_id')))
-    if rule is None:
+    if (row.get('scope_evidence') != 'reviewed_dbc_native_effect_scope'
+            or _key(row.get('source_class')) != identity[0]
+            or identity[1] not in map(_key, row.get('specializations') or ())):
         return
-    sid, original, chinese = rule
     for detail in row.get('effect_details') or ():
-        if (detail.get('source_spell_id') == sid and detail.get('effect_index') == 1
-                and detail.get('value_kind') == 'mastery'
-                and (detail.get('runtime_condition_display') or detail.get('runtime_condition')) == original):
-            detail['runtime_condition_display'] = chinese
+        if (detail.get('value_kind') == 'mastery' and detail.get('evidence') == 'dbc_native'
+                and not detail.get('runtime_condition_display')):
+            if chinese := _REVIEWED_MASTERY_COPY.get(detail.get('runtime_condition')):
+                detail['runtime_condition_display'] = chinese
+                detail['runtime_condition_display_source'] = 'simc_reviewed_condition'
 
 
 def _restore_reviewed_card_name(actor, row):
@@ -147,8 +119,7 @@ class FrozenPtrTooltipProjection:
         self.reviewed_build = proof == PTR_71269_SPELL_SOURCE
         self.identity = _key(class_name), _key(spec_name)
         self.feral = self.reviewed_build and self.identity == ('druid', 'feral')
-        self.death_knight = self.reviewed_build and self.identity[0] == 'deathknight'
-        self.death_knight_spec_aura = _CLEAVING_STRIKES_SPEC_AURAS.get(self.identity[1]) if self.death_knight else None
+        self.spec_id = _SPEC_IDS.get(self.identity)
 
     @staticmethod
     def _put(row, field, candidates):
@@ -175,8 +146,16 @@ class FrozenPtrTooltipProjection:
     def _context(self, row, *, talent=True):
         # talent_id 是站内标识，只有明确存为 TraitEntry 的编号才能关联 DB2。
         entry = row.get('trait_entry_id')
-        if talent and _positive_id(entry) and not tooltip_is_chinese(row.get('talent_description_zh') or ''):
-            self._put(row, 'talent_description', (self.reader.trait(entry),))
+        if talent and _positive_id(entry) and (sid := self.reader.trait_spell(entry)):
+            if scoped := self.reader.specialization_text(sid, self.spec_id):
+                row['talent_description_zh'] = scoped
+            else:
+                description = self.reader.spell(sid)[0]
+                if not self.spec_id and not description and self.reader.has_specialization_text(sid):
+                    row.pop('talent_description_zh', None)
+                    row.pop('talent_description', None)
+                else:
+                    self._put(row, 'talent_description', (description,))
         for state in row.get('runtime_conditions') or ():
             self._put(state, 'description', self._spells((state.get('spell_id'),), aura=True))
 
@@ -184,8 +163,6 @@ class FrozenPtrTooltipProjection:
         if self.feral:
             _restore_feral_talent_name(row)
         variant = row.get('variant')
-        if variant and self.death_knight:
-            _restore_cleaving_strikes(variant, self.death_knight_spec_aura)
         if self.reader is not None:
             self._put(row, 'description', self._spells(_action_spells(row)))
             if variant:

@@ -477,7 +477,10 @@ class PtrSkillSnapshotAPITests(TestCase):
                                       runtime_conditions=[{**state, 'scope': 'target'}])
                 if spec in ('windwalker', 'brewmaster'):
                     effects.append({'effect_id': 'mastery_aura:115636:269', 'source_spell_ids': [115636],
+                        'source_class': 'monk', 'specializations': ['windwalker'],
+                        'scope_evidence': 'reviewed_dbc_native_effect_scope',
                         'effect_details': [{'source_spell_id': 115636, 'effect_index': 1, 'value_kind': 'mastery',
+                            'evidence': 'dbc_native',
                             'coefficient': 0.0232875, 'normalized_mastery_percent': 50,
                             'runtime_condition': '须精通效果有效、动作启用 ww_mastery 且 combo_strikes 增益有效；'
                             '首次或更换可连击动作触发，重复可连击动作结束连击'}]})
@@ -496,6 +499,7 @@ class PtrSkillSnapshotAPITests(TestCase):
                         detail, = remaining[0]['effect_details']
                         if card_actor.specialization == 'windwalker':
                             self.assertIn('「连击」增益', detail.pop('runtime_condition_display'))
+                            self.assertEqual(detail.pop('runtime_condition_display_source'), 'simc_reviewed_condition')
                         self.assertEqual(detail, effects[2]['effect_details'][0])
             result = page(actor, q='感染伤口')
             matched = result['actors'][0]['actions']
@@ -509,11 +513,55 @@ class PtrSkillSnapshotAPITests(TestCase):
             self.assertEqual(page(actor, q='感染伤口', exclude=json.dumps([facet['key']]))['actors'][0]['actions'], [])
             self.assertEqual(Storage.read_document(actor, 'actor_payload')['actions'][0], action)
 
-    def test_cleaving_strikes_uses_one_native_specialization_in_rows_and_facets(self):
+    def test_same_build_trait_templates_use_native_specialization_in_rows_and_facets(self):
+        from botend.services.wow_spell_display import _ptr_spell_name_index
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        cached = root / PTR_BUILD / 'zhCN'
+        cached.mkdir(parents=True)
+        spells = [
+            (316916, '顺劈打击', '$?a137006[冷酷严冬期间，冰霜之镰额外造成$s3%的伤害。][]'
+             '$?a137008[当你在枯萎凋零中时，心脏打击可击中最多$s1][]'
+             '$?a137007[天灾打击和脓疮打击的伤害提高$s4%。][]'
+             '$?a137008[名额外的敌人。\n\n离开枯萎凋零后，其增益效果可持续${$s2/1000}秒。][]', ''),
+            (441829, '加深伤口', '你每次施放$?a137010[重殴、摧折、裂伤、痛击或横扫]$?a137011[消耗能量的攻击]'
+             '都会使你的恐惧创痕的持续时间延长$?a137010[${$s1/1000}.1][${$s2/1000}.1]秒，至多$s3秒。', ''),
+            (900001, '带未确认状态的天赋', '$?(a137008&!a900002)[只在状态未激活时成立][]', ''),
+            *[(sid, '专精光环', '', '') for sid in (137006, 137007, 137008, 137010, 137011, 137013)],
+        ]
+        digest = cache_wago_table(cached, 'Spell', 'zhCN', ('ID', 'Name_lang', 'Description_lang', 'AuraDescription_lang'), spells)
+        scale = (0,) * len(_SCALING) + (1,)
+        cache_wago_table(cached, 'SpellEffect', 'enUS',
+                         ('ID', 'SpellID', 'DifficultyID', 'EffectIndex', 'EffectBasePointsF', 'EffectAuraPeriod',
+                          *_SCALING, 'GroupSizeBasePointsCoefficient'),
+                         [(sid * 10 + idx, sid, 0, idx, value, 0, *scale)
+                          for sid, values in ((316916, (3, 4000, 20, 10)), (441829, (600, 600, 8)))
+                          for idx, value in enumerate(values)])
+        cache_wago_table(cached, 'SpellDuration', 'enUS',
+                         ('ID', 'Duration', 'DurationPerLevel', 'DurationPerResource'), [(1, 1000, 0, 0)])
+        cache_wago_table(cached, 'SpellMisc', 'enUS', ('ID', 'SpellID', 'DifficultyID', 'DurationIndex'), [(1, 1, 0, 1)])
+        cache_wago_table(cached, 'SpellAuraOptions', 'enUS', ('ID', 'SpellID', 'DifficultyID', 'CumulativeAura'), [(1, 1, 0, 1)])
+        cache_wago_table(cached, 'TraitDefinition', 'zhCN', ('ID', 'SpellID'), [(101204, 316916), (122228, 441829), (1, 900001)])
+        cache_wago_table(cached, 'TraitNodeEntry', 'enUS', ('ID', 'TraitDefinitionID'), [(96202, 101204), (117216, 122228), (12345, 1)])
+        target = root / _ptr_spell_name_index(PTR_BUILD).name
+        index_path = patch('botend.services.wow_spell_display._ptr_spell_name_index', return_value=target)
+        index_path.start()
+        self.addCleanup(index_path.stop)
+        with patch('botend.services.journal_source.http_session', side_effect=AssertionError('verified cache only')):
+            call_command('sync_central_spell_display', branch='ptr', ptr_tooltip_build=PTR_BUILD, wago_cache_root=root,
+                         apply=True, stdout=StringIO())
+
+        proof = {'game_build': PTR_BUILD, 'source_sha256': digest}
+        from botend.services.simc_ptr_spell_tooltips import open_ptr_spell_tooltips
+
+        with open_ptr_spell_tooltips(proof) as reader:
+            self.assertEqual(reader.specialization_text(441829, 102), '')
         snapshot, _ = published_snapshot('ptr')
         snapshot.schema_revision = Snapshots.PTR_DATASET_SCHEMA_REVISION
-        snapshot.payload.update(ptr_skill_localization=PTR_71269_SPELL_SOURCE, total_spec_count=5)
-        snapshot.generated_spec_count = 5
+        snapshot.payload.update(ptr_skill_localization=proof, total_spec_count=7)
+        snapshot.generated_spec_count = 7
         snapshot.save(update_fields=['payload', 'generated_spec_count', 'schema_revision'])
         broken = ('冷酷严冬期间，冰霜之镰额外造成20%的伤害。'
                   '当你在枯萎凋零中时，心脏打击可击中最多3天灾打击和脓疮打击的伤害提高10%。名额外的敌人。')
@@ -526,15 +574,22 @@ class PtrSkillSnapshotAPITests(TestCase):
             'frost': '冷酷严冬期间，冰霜之镰额外造成20%的伤害。',
             'unholy': '天灾打击和脓疮打击的伤害提高10%。',
             'unknown': '',
+            'guardian': '你每次施放重殴、摧折、裂伤、痛击或横扫都会使你的恐惧创痕的持续时间延长0.6秒，至多8秒。',
+            'feral': '你每次施放消耗能量的攻击都会使你的恐惧创痕的持续时间延长0.6秒，至多8秒。',
         }
-        preserved = {**action, 'variant': {**variant, 'talent_id': 92345, 'trait_entry_id': 12345}}
+        druid_action = {**action, 'spell_id': 155722, 'token': 'rake_bleed',
+                        'variant': {**variant, 'trait_entry_id': 117216, 'talent_name_zh': '加深伤口'}}
+        preserved = {**action, 'variant': {**variant, 'talent_id': 92345, 'trait_entry_id': 12345,
+                                           'talent_description_zh': '已有正确的上下文说明。'}}
         rows = {}
         for ordinal, spec in enumerate(cases, start=1):
-            actions = [action, preserved] if spec == 'blood' else [action]
-            rows[spec] = Storage.create_actor(snapshot=snapshot, ordinal=ordinal, class_name='death_knight',
+            druid = spec in ('feral', 'guardian')
+            klass = 'druid' if druid else 'death_knight'
+            actions = [action, preserved] if spec == 'blood' else [druid_action if druid else action]
+            rows[spec] = Storage.create_actor(snapshot=snapshot, ordinal=ordinal, class_name=klass,
                 specialization=spec, raw_action_count=len(actions), display_action_count=len(actions),
-                actor_payload={'class': 'death_knight', 'specialization': spec, 'actions': actions,
-                               'ptr_skill_localization': PTR_71269_SPELL_SOURCE}, unresolved_payload=[])
+                actor_payload={'class': klass, 'specialization': spec, 'actions': actions,
+                               'ptr_skill_localization': proof}, unresolved_payload=[])
 
         for spec, expected in cases.items():
             with self.subTest(spec=spec):
@@ -547,9 +602,10 @@ class PtrSkillSnapshotAPITests(TestCase):
                 self.assertEqual(rows_by_talent[87348]['variant'].get('talent_description_zh', ''), expected)
                 self.assertEqual(facet['description'], expected)
                 self.assertEqual(rows_by_talent[87348]['product'], action['product'])
-                self.assertEqual(Storage.read_document(rows[spec], 'actor_payload')['actions'][0], action)
+                frozen = druid_action if spec in ('guardian', 'feral') else action
+                self.assertEqual(Storage.read_document(rows[spec], 'actor_payload')['actions'][0], frozen)
                 if spec == 'blood':
-                    self.assertEqual(rows_by_talent[92345]['variant']['talent_description_zh'], broken)
+                    self.assertEqual(rows_by_talent[92345]['variant']['talent_description_zh'], '已有正确的上下文说明。')
 
     def test_blood_reference_build_names_are_frozen_through_generation_and_paging(self):
         previous, _ = published_snapshot('ptr')

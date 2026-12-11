@@ -1,4 +1,5 @@
 """按验证过的同构建 DB2 离线物化说明，在线只按 ID 读索引。"""
+from collections import defaultdict, deque
 from contextlib import closing, contextmanager
 import json
 import logging
@@ -10,6 +11,7 @@ import sqlite3
 import tempfile
 from functools import lru_cache
 
+from botend.constants.wow import SPEC_ACTIVE_AURA_IDS, SPEC_CONDITION_INDEX, SPEC_IDENTITY_MAP
 from botend.services.journal_source import WagoJournalSource
 from botend.services.talent_source_retention import protect_sources
 from botend.wow.spell_text import SpellTextResolver
@@ -20,6 +22,9 @@ _REFERENCE = re.compile(r'\$(spell(?:name|desc|tooltip|aura|icon)\d+)(?!\d)', re
 _RESIDUE = re.compile(r'\$|\b(?:2pelldesc|spell(?:desc|tooltip|aura|name|icon))\d+\b'
                       r'|\?[!()acs\d][^[]*\[|[ascr]\d+\[', re.I)
 _CONDITION = re.compile(r'\$\?|\?(?=[!()acs\d][^[]*\[)')
+_CONDITION_EXPR = re.compile(r'(?:\$\?|(?<!\$)\?(?=[!()acs\d]))([^\[\r\n]+)\[', re.I)
+_AURA_ATOM = re.compile(r'\ba(\d+)', re.I)
+_TEXT_REFERENCE = re.compile(r'\$@spell(desc|tooltip|aura)(\d+)', re.I)
 _DURATION_TOKEN = re.compile(
     r'\$\{[^{}]+\}(?:\.\d+)?|(?P<token>\$(?:\d+)?d\d*)(?![A-Za-z\d])'
     r'(?:\s*(?:秒|分钟|小时|sec\b|seconds?\b|minutes?\b|hours?\b))?', re.I,
@@ -27,6 +32,7 @@ _DURATION_TOKEN = re.compile(
 _SCALING = ('BonusCoefficientFromAP', 'EffectBonusCoefficient', 'Coefficient', 'ScalingClass',
             'EffectRealPointsPerLevel', 'Variance', 'ResourceCoefficient')
 _PROOF_VERSION = 2
+_SPEC_AURAS = frozenset().union(*SPEC_ACTIVE_AURA_IDS.values())
 PTR_71269_SPELL_SOURCE = {
     'game_build': '12.2.0.71269',
     'source_sha256': 'd3d4595e811e0efb55f8c32677f1a3dc4e42370dd3d6d71c023eae304b84d9d3',
@@ -62,12 +68,24 @@ class _VerifiedTooltipResolver(SpellTextResolver):
         self.stacks = stacks
         self.incomplete = False
         self.conditional = False
+        self.spec_index = None
+        self.spec_auras = None
+
+    def _has_unknown_condition(self, text):
+        if not _CONDITION.search(text):
+            return False
+        if self.spec_index is None:
+            return True
+        expressions = _CONDITION_EXPR.findall(text)
+        return not expressions or any(SpellTextResolver._condition_value(
+            expression, self.spec_index, None, self.spec_auras, known_aura_ids=_SPEC_AURAS,
+        ) is None for expression in expressions)
 
     def _description(self, spell_id, index):
         entry = self.spells.get(spell_id)
         text = entry[index] if entry else ''
         self.incomplete |= not bool(text)
-        self.conditional |= bool(_CONDITION.search(text))
+        self.conditional |= self._has_unknown_condition(text)
         return text
 
     def _spell_name(self, spell_id):
@@ -80,9 +98,12 @@ class _VerifiedTooltipResolver(SpellTextResolver):
         return self._description(spell_id, 2)
 
     @staticmethod
-    def _condition_value(*args):
+    def _condition_value(condition, spec_index, known_spell_ids, active_aura_ids):
         # 通用说明无玩家配点，使用客户端的基础分支并标注条件变体。
-        return False
+        if spec_index is None:
+            return False
+        return SpellTextResolver._condition_value(condition, spec_index, known_spell_ids, active_aura_ids,
+                                                  known_aura_ids=_SPEC_AURAS) is True
 
     def _effect_value(self, spell_id, idx, kind, *, preserve_sign=False):
         entry = self.effects.get((spell_id, idx - 1))
@@ -125,14 +146,15 @@ class _VerifiedTooltipResolver(SpellTextResolver):
         text = re.sub(r'(恢复|吸取)点(?=生命值)|(?<=护甲值提高)点', r'\1', text)
         return text.replace('一段时间秒', '一段时间').replace('a duration seconds', 'a duration')
 
-    def render(self, raw, spell_id):
+    def render(self, raw, spell_id, *, spec_index=None, active_aura_ids=None):
         self.incomplete = False
-        self.conditional = bool(_CONDITION.search(raw))
+        self.spec_index, self.spec_auras = spec_index, active_aura_ids
+        self.conditional = self._has_unknown_condition(raw)
         if not raw or _RESIDUE.fullmatch(raw.strip().removeprefix('$')):
             return '', 'missing'
         self.locale = 'zhCN' if _CJK.search(raw) or raw.strip().startswith('$@spell') else 'enUS'
         raw = re.sub(r'\$@versadmg(?![A-Za-z0-9_])', '$<versatility>', raw, flags=re.I)
-        text = self.resolve(raw, spell_id)
+        text = self.resolve(raw, spell_id, spec_index=spec_index, active_aura_ids=active_aura_ids)
         if not text or not any(char.isalpha() for char in text) or _RESIDUE.search(text):
             return '', 'missing'
         if _CJK.search(text):
@@ -155,6 +177,48 @@ def _store_effect(row, needed, effects):
     value = base, int(row['EffectAuraPeriod'])
     effects[key] = value if key not in effects or effects[key] == value else (None, 0)
     return False
+
+
+def _specialization_templates(spells):
+    """沿说明引用找专精依赖。保留正文和光环的独立身份。"""
+    indexed_auras = _SPEC_AURAS.intersection(spells)
+    scopes = {}
+    users = defaultdict(set)
+    for sid, (_, description, aura) in spells.items():
+        for field, text in enumerate((description, aura), start=1):
+            if '?' not in text and '$@spell' not in text.lower():
+                continue
+            key = sid, field
+            referenced_auras = {int(token) for expr in _CONDITION_EXPR.findall(text) for token in _AURA_ATOM.findall(expr)}
+            if known := indexed_auras.intersection(referenced_auras):
+                scopes[key] = set(known)
+            for kind, ref in _TEXT_REFERENCE.findall(text):
+                users[int(ref), 2 if kind.lower() == 'aura' else 1].add(key)
+
+    pending = deque(scopes)
+    while pending:
+        key = pending.popleft()
+        for user in users.get(key, ()):
+            known = scopes.setdefault(user, set())
+            if not scopes[key] <= known:
+                known.update(scopes[key])
+                pending.append(user)
+    return scopes
+
+
+def _specialized_rows(spells, resolver, trait_spells):
+    scopes = _specialization_templates(spells)
+    for spec_id, identity in SPEC_IDENTITY_MAP.items():
+        auras = SPEC_ACTIVE_AURA_IDS.get(identity, set()).intersection(spells)
+        spec_index = SPEC_CONDITION_INDEX.get(identity)
+        if not auras or spec_index is None:
+            continue
+        for (sid, field), referenced_auras in scopes.items():
+            if field != 1 or sid not in trait_spells or auras.isdisjoint(referenced_auras):
+                continue
+            text, status = resolver.render(spells[sid][field], sid, spec_index=spec_index, active_aura_ids=auras)
+            if status == 'rendered' and tooltip_is_chinese(text):
+                yield sid, spec_id, text
 
 
 def prepare_ptr_spell_tooltips(build, cache_root, *, apply=False):
@@ -219,6 +283,8 @@ def prepare_ptr_spell_tooltips(build, cache_root, *, apply=False):
                        'description_status TEXT, aura_status TEXT)')
             db.execute('CREATE TABLE trait (id INTEGER PRIMARY KEY, spell_id INTEGER NOT NULL)')
             db.executemany('INSERT INTO trait VALUES (?, ?)', entries)
+            db.execute('CREATE TABLE specialization_tooltip (id INTEGER, spec_id INTEGER, description TEXT NOT NULL, '
+                       'PRIMARY KEY (id, spec_id))')
 
             def rows():
                 for sid, (_, raw, aura) in spells.items():
@@ -233,12 +299,15 @@ def prepare_ptr_spell_tooltips(build, cache_root, *, apply=False):
                         yield sid, description, aura_text, status, aura_status
 
             protect_sources(db.executemany)('INSERT INTO tooltip VALUES (?, ?, ?, ?, ?)', rows())
+            protect_sources(db.executemany)('INSERT INTO specialization_tooltip VALUES (?, ?, ?)',
+                                            _specialized_rows(spells, resolver, {sid for _, sid in entries}))
+            scoped_count = db.execute('SELECT count(*) FROM specialization_tooltip').fetchone()[0]
             report = {field: dict(db.execute(f'SELECT {field}_status, count(*) FROM tooltip GROUP BY {field}_status'))
                       for field in ('description', 'aura')}
         if apply:
             os.replace(candidate, target)
     return {'branch': 'ptr', 'game_build': build, 'source_hashes': evidence, 'rows': report,
-            'trait_entries': len(entries), 'index': str(target)}
+            'trait_entries': len(entries), 'specialization_tooltips': scoped_count, 'index': str(target)}
 
 
 @contextmanager
@@ -252,11 +321,14 @@ def open_ptr_spell_tooltips(proof):
             path = _path(build)
             if path.is_file():
                 db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)
-                source = db.execute('SELECT version, branch, build, locale, hashes FROM source').fetchone()
+                source = db.execute(
+                    "SELECT version, branch, build, locale, hashes, EXISTS(SELECT 1 FROM sqlite_master "
+                    "WHERE type = 'table' AND name = 'specialization_tooltip') FROM source"
+                ).fetchone()
                 if source and source[:4] == (_PROOF_VERSION, 'ptr', build, 'zhCN'):
                     hashes = json.loads(source[4])
                     if isinstance(hashes, dict) and hashes.get('Spell') == source_sha256:
-                        reader = _TooltipReader(db)
+                        reader = _TooltipReader(db, specialization_tooltips=source[5])
     except (OSError, ValueError, sqlite3.Error):
         logger.warning('PTR %s 技能说明索引无法读取，使用冻结说明', build, exc_info=True)
     try:
@@ -267,15 +339,18 @@ def open_ptr_spell_tooltips(proof):
 
 
 class _TooltipReader:
-    def __init__(self, db):
+    def __init__(self, db, *, specialization_tooltips):
         self.db = db
+        self.specialization_tooltips = specialization_tooltips
         self.spell = lru_cache(maxsize=2048)(self._spell)
-        self.trait = lru_cache(maxsize=1024)(self._trait)
+        self.trait_spell = lru_cache(maxsize=1024)(self._trait_spell)
+        self.specialization_text = lru_cache(maxsize=1024)(self._specialization_text)
+        self.has_specialization_text = lru_cache(maxsize=1024)(self._has_specialization_text)
 
-    def _query(self, sql, key):
+    def _query(self, sql, *keys):
         if self.db is not None:
             try:
-                return self.db.execute(sql, (key,)).fetchone()
+                return self.db.execute(sql, keys).fetchone()
             except sqlite3.Error:
                 self.db = None
                 logger.warning('PTR 技能说明查询失败，使用冻结说明', exc_info=True)
@@ -285,9 +360,21 @@ class _TooltipReader:
         return self._query('SELECT description, aura, description_status, aura_status FROM tooltip WHERE id = ?',
                            sid) or ('', '', 'missing', 'missing')
 
-    def _trait(self, entry):
+    def _trait_spell(self, entry):
         fact = self._query('SELECT spell_id FROM trait WHERE id = ?', entry)
-        return self.spell(fact[0])[0] if fact else ''
+        return fact[0] if fact else None
+
+    def _specialization_text(self, sid, spec_id):
+        if self.specialization_tooltips and sid and spec_id:
+            row = self._query('SELECT description FROM specialization_tooltip WHERE id = ? AND spec_id = ?', sid, spec_id)
+            if row:
+                return row[0]
+        return ''
+
+    def _has_specialization_text(self, sid):
+        return self.specialization_tooltips and bool(self._query(
+            'SELECT 1 FROM specialization_tooltip WHERE id = ? LIMIT 1', sid,
+        ))
 
 
 def tooltip_is_chinese(text):

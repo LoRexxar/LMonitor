@@ -329,6 +329,8 @@ class SpellTextResolver:
         spec_index: int | None,
         known_spell_ids: set[int] | None,
         active_aura_ids: set[int] | None,
+        *,
+        known_aura_ids: frozenset[int] | None = None,
     ) -> bool | None:
         """Evaluate Blizzard's small boolean condition language.
 
@@ -368,7 +370,13 @@ class SpellTextResolver:
             if kind == 's':
                 return None if known_spell_ids is None else value in known_spell_ids
             if kind == 'a':
+                if known_aura_ids is not None and value not in known_aura_ids:
+                    return None
                 return None if active_aura_ids is None else value in active_aura_ids
+            if known_aura_ids is not None:
+                aura = value in active_aura_ids if active_aura_ids is not None and value in known_aura_ids else None
+                spell = None if known_spell_ids is None else value in known_spell_ids
+                return tri_or(aura, spell)
             if active_aura_ids is None and known_spell_ids is None:
                 return None
             return value in (active_aura_ids or set()) or value in (known_spell_ids or set())
