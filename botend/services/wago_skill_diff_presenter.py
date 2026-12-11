@@ -98,6 +98,9 @@ class Change:
     old: str
     new: str
     effect: str
+    evidence: str = ''
+    source: str = ''
+    effect_index: int | None = None
 
     @property
     def minor(self):
@@ -111,12 +114,85 @@ class Change:
         return 'pvp' in self.key.lower()
 
 
-def changes_for(spell_id, entry):
+HOTFIX_EVIDENCE = {
+    'changed': '已核实热修前值 → 本次值',
+    'legacy': '留档旧值 → 本次值 · 前次推送未核实',
+    'baseline': '同版本客户端基表 → 本次热修（非前次热修值）',
+    'observed': '仅本次值 · 热修前值未核实',
+}
+
+
+def hotfix_report_title(branch_label, current_build, from_push, to_push, sources, facts=(), *, spells=None,
+                        spell_classes=None, build_only=False):
+    from botend.services.wago_db2.schema import WagoDB2Schema
+
+    schema = WagoDB2Schema()
+    facts = facts or ()
+    by_number = {str(current_build).rsplit('.', 1)[-1]: current_build}
+    for fact in facts:
+        build = fact.get('source_build')
+        if build:
+            by_number[str(build).rsplit('.', 1)[-1]] = build
+    builds = sorted({str(row['build']) for row in sources if row.get('build')},
+                    key=lambda value: (not value.isdecimal(), int(value) if value.isdecimal() else value))
+    version = ' / '.join(by_number.get(value, f'构建 {value}') for value in builds) or current_build
+    scope = f'Hotfix 单构建更新（仅 {current_build}）' if build_only else f'{version} · 热修'
+    if spells:
+        for evidence, label in (('changed', '技能调整'), ('baseline', '技能基表对照'),
+                                ('legacy', '技能留档对照'), ('observed', '技能配置')):
+            relevant = [sid for sid, entry in spells.items()
+                        if any(change.evidence == evidence for change in changes_for(sid, entry, hotfix=True))]
+            if relevant:
+                break
+        classes = Counter(cid for sid in relevant for cid in spell_classes[sid])
+        class_names = '、'.join(_class_label(cid) for cid, _ in classes.most_common(2))
+        if len(classes) > 2:
+            class_names += f'等 {len(classes)} 职业'
+        fields = Counter(_field_display(change)[0] for sid in relevant
+                         for change in changes_for(sid, spells[sid], hotfix=True) if change.evidence == evidence)
+        fields.pop('', None)
+        topic = f'{class_names} {label}'
+        if fields:
+            topic += '（' + '、'.join(name for name, _ in fields.most_common(2)) + '）'
+    else:
+        measured = [fact['source'] for fact in facts if fact.get('after_verified') and (
+            fact.get('before_verified') and fact.get('before_source') and fact.get('changes')
+            or fact.get('client_baseline'))]
+        inputs = measured or sources
+        table_labels = {'spell': '法术文本', **schema.TABLE_LABELS}
+        topics = Counter(table_labels.get(schema.table_key(row['table_name']), row['table_name']) for row in inputs)
+        topic = '、'.join(name for name, _ in topics.most_common(2)) or '来源记录'
+        statuses = {str(row.get('status')) for row in inputs}
+        if statuses and statuses <= {'2', '3', '4'} and all(row.get('data') is None for row in inputs):
+            topic += '失效记录'
+        elif measured:
+            topic += '字段对照'
+        else:
+            topic += '更新记录'
+    interval = f'（push {from_push}→{to_push}）'
+    return f'{branch_label} · {scope}：{topic}'[:255 - len(interval)] + interval
+
+
+def changes_for(spell_id, entry, *, hotfix=False):
     for table, rows in entry.get('diffs', {}).items():
         for row in rows:
             meta = row.get('meta') or {}
             effect = str(meta.get('Effect') or '')
             effect = {'3': '2', '8': '10', '69': 'absorb'}.get(str(meta.get('EffectAura')), effect)
+            if hotfix:
+                action = row['action']
+                if action == 'changed' and not (meta.get('BeforePushID') and meta.get('BeforeSourceBuild')):
+                    action = 'legacy'
+                source = f"{table} #{row['id']} · push {meta['PushID']} · {meta.get('SourceBuild') or '构建未核实'}"
+                if meta.get('BeforePushID'):
+                    source += f" · 前次 push {meta['BeforePushID']} / {meta.get('BeforeSourceBuild') or '构建未核实'}"
+                if meta.get('BaselineMissing'):
+                    source += ' · 同版本客户端基表无此记录'
+                for field in row['fields']:
+                    old, new = (str(field[side]) if field.get(side) is not None else '' for side in ('before', 'after'))
+                    yield Change(spell_id, table, field['field'], '' if action == 'observed' else old,
+                                 new, effect, action, source, meta.get('EffectIndex'))
+                continue
             for field in row.get('fields') or ():
                 key = field['field']
                 old, new = (str(field[side]) if field.get(side) is not None else '' for side in ('before', 'after'))
@@ -147,6 +223,8 @@ def _school_mask(value):
 
 def _field_display(change):
     key = change.key
+    if change.evidence and change.table == 'spelleffect' and key == 'Coefficient':
+        return '装等缩放系数', format_clean_number, 0
     if key in COEFFICIENTS:
         effect = {'2': '伤害', '9': '伤害', '10': '治疗量', '30': '治疗量', '67': '治疗量',
                   '136': '治疗量', 'absorb': '吸收量'}.get(change.effect, '效果强度')
@@ -191,6 +269,8 @@ def _semantic(change):
     old, new = number(change.old), number(change.new)
     pair = _value_pair(display(old) if old is not None else change.old,
                        display(new) if new is not None else change.new)
+    if change.evidence:
+        return f'{label}（{pair}）'
     delta = format_delta_pct(old, new)
     if direction and delta and new != old:
         verb = ('延长' if new > old else '缩短') if change.key in TIMES else ('提高' if new > old else '降低')
@@ -563,18 +643,22 @@ def _change_tone(changes):
 
 
 def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_class, spec_meta,
-                   branch, version_from, version_to, render_text, allow_ai_translate):
+                   branch, version_from, version_to, render_text=None, allow_ai_translate=False,
+                   hotfix_title='', source_note=''):
+    hotfix = bool(hotfix_title)
     spells = {}
     for sid, entry in sorted(spell_changes.items()):
         source = spell_sources[sid]
         name = source['name'] or source['english'] or f'技能 {sid}'
         english = source['english']
-        if TEST_NAME.match(name.strip()) or TEST_NAME.match(english.strip()):
+        if not hotfix and (TEST_NAME.match(name.strip()) or TEST_NAME.match(english.strip())):
             continue
-        changes = tuple(changes_for(sid, entry))
+        changes = tuple(changes_for(sid, entry, hotfix=hotfix))
         if not changes:
             continue
         tier = tier_set(english) or tier_set(name)
+        if tier and hotfix and tier[0] not in source['classes']:
+            tier = None
         if tier:
             cid, spec, patch, pieces = tier
             name = f'{spec}{_class_label(cid)} {patch} 职业套装 {pieces}件'
@@ -584,7 +668,7 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
         spells[sid] = Spell(sid, name, english, tuple(sorted(source['classes'])), tier,
                             source['icon'], changes, frozenset(refs))
 
-    groups = _spell_groups(spells, spell_to_specs)
+    groups = ((spell, spell.changes) for spell in spells.values()) if hotfix else _spell_groups(spells, spell_to_specs)
     sections = {key: defaultdict(dict) for key in SECTIONS}
     counts = Counter()
     class_counts = Counter()
@@ -592,13 +676,17 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
     inline_fallbacks = {}
     minor = []
     ai_sources = set()
+
+    def direction(changes):
+        return 'mechanism' if hotfix else _change_tone(changes)
+
     for spell, changes in groups:
-        core = [change for change in changes if not change.minor]
+        core = [change for change in changes if not change.minor] or (changes if hotfix else ())
         if not core:
             minor.append((spell, changes))
             continue
         counts['spell_count'] += 1
-        counts[_change_tone(core)] += 1
+        counts[direction(core)] += 1
         primary = 'tier-set' if spell.tier else 'class'
         pve = [change for change in core if not change.pvp]
         pvp = [change for change in core if change.pvp]
@@ -615,7 +703,7 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
                 facts = tuple(change for change in changes if change.pvp or (not pve and change.minor))
                 sections['pvp'][class_id].setdefault(spec, []).append((spell, pvp, facts, not pve))
         # PvP 系数常不出现在描述中，只有包含 PvE 变更的卡片显示技能说明。
-        if pve:
+        if pve and not hotfix:
             inline, fallback = _tooltip_lines(spell, spell_sources[spell.id], render_text, allow_ai_translate)
             if inline or fallback:
                 lines = (inline,) if inline else fallback
@@ -642,7 +730,7 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
     def card(spell, core, facts, primary):
         shown[spell.id] += 1
         ident = f'spell-{spell.id}' if shown[spell.id] == 1 else f'spell-{spell.id}-view-{shown[spell.id]}'
-        tone = _change_tone(core)
+        tone = direction(core)
         tag = f'<span class="pieces">{spell.tier[3]}件</span>' if spell.tier else ''
         icon = _icon(spell.icon, 'spell-icon', 32)
         related = {change.spell_id for change in facts} - {spell.id}
@@ -654,8 +742,18 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
             title = f'<span class="spell-title" hidden>{title}</span><strong>{title}</strong>'
         else:
             title = f'<strong class="spell-title">{title}</strong>'
-        summary = ''.join(f'<li>{rendered}</li>' for rendered in dict.fromkeys(
-            _semantic(change) for change in core) if rendered)
+        lines = []
+        for change in core:
+            value = _semantic(change)
+            if not value:
+                continue
+            if hotfix:
+                value = f'<span class="hotfix-evidence">{HOTFIX_EVIDENCE[change.evidence]}</span> {value}'
+            lines.append(value)
+        summary = ''.join(f'<li>{line}</li>' for line in dict.fromkeys(lines))
+        if hotfix and not summary:
+            summary = ''.join(f'<li><span class="hotfix-evidence">{label}</span></li>'
+                              for label in dict.fromkeys(HOTFIX_EVIDENCE[change.evidence] for change in core))
         if core and not summary:
             summary = '<li>技能说明或作用机制有变动</li>'
         summary = f'<ul class="comparison">{summary}</ul>' if summary else ''
@@ -675,20 +773,25 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
         details = []
         for change in facts:
             origin = f'<small>副法术 #{change.spell_id}</small>' if change.spell_id != spell.id else ''
+            if hotfix:
+                index = f' · 效果(#{change.effect_index})' if change.effect_index is not None else ''
+                origin = (f'<small class="impact-evidence">{html.escape(change.source)}{index} · '
+                          f'{HOTFIX_EVIDENCE[change.evidence]}</small>')
             key = html.escape(f'{change.table}.{change.key}')
             details.append(f'<tr><th scope="row">{origin}<code>{key}</code></th>'
                            f'<td>{_value("old", change.old) if change.old != "" else "—"}</td>'
                            f'<td>{_value("new", change.new) if change.new != "" else "—"}</td></tr>')
-        direction = f'<span class="direction">{TONES[tone]}</span>' if core else ''
+        direction_badge = f'<span class="direction">{TONES[tone]}</span>' if core and not hotfix else ''
         return (
             f'<article class="spell" id="{ident}" data-spell-id="{spell.id}" data-tone="{tone}" '
             f'data-search="{html.escape(search.lower())}">'
             f'<header class="spell-head">{icon}<span class="spell-initial" aria-hidden="true">{html.escape(spell.name[:1])}</span>'
-            f'<div class="spell-title-row">{title}{tag}{direction}'
+            f'<div class="spell-title-row">{title}{tag}{direction_badge}'
             f'<span class="spell-id">#{spell.id}</span><a href="{wowhead_spell_url(branch, spell.id)}" '
             f'target="_blank" rel="noopener noreferrer">Wowhead</a></div></header>{summary}{tip}'
             f'<details class="tech-details"><summary>查看 DB2 原始字段 <span>({len(facts)})</span></summary>'
-            f'<div class="tech-table"><table><thead><tr><th scope="col">字段</th><th scope="col">旧值</th>'
+            f'<div class="tech-table"><table><thead><tr><th scope="col">字段</th>'
+            f'<th scope="col">{"比较值（见证据）" if hotfix else "旧值"}</th>'
             f'<th scope="col">新值</th></tr></thead><tbody>{"".join(details)}</tbody></table></div></details></article>'
         )
 
@@ -697,6 +800,8 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
     section_counts = {}
     direction_ids = defaultdict(set)
     for section, classes in sections.items():
+        if hotfix and not classes:
+            continue
         section_count = len({spell.id for specs in classes.values() for cards in specs.values() for spell, *_ in cards})
         section_counts[section] = section_count
         body.append(f'<section class="diff-section" id="diff-{section}" data-section="{section}">'
@@ -715,7 +820,7 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
             for spec, cards in sorted(specs.items()):
                 body.append(f'<div class="spec-group">{_spec_heading(class_id, spec)}')
                 for spell, core, _, _ in cards:
-                    direction_ids[_change_tone(core)].add(spell.id)
+                    direction_ids[direction(core)].add(spell.id)
                 body.extend(card(*args) for args in cards)
                 body.append('</div>')
             body.append('</div>')
@@ -731,30 +836,48 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
     buttons = ''.join(f'<button type="button" data-filter-tone="{key}" aria-pressed="{str(key == "all").lower()}">'
                       f'{label} <b data-direction-count>{len(direction_ids[key])}</b></button>'
                       for key, label in (('all', '全部'), *TONES.items()))
-    section_links = ''.join(f'<a href="#diff-{key}">{"玩家对玩家" if key == "pvp" else value} '
-                            f'<b data-anchor-count>{section_counts[key]}</b></a>' for key, value in SECTIONS.items())
+    section_links = ''.join(f'<a href="#diff-{key}">{"玩家对玩家" if key == "pvp" else SECTIONS[key]} '
+                            f'<b data-anchor-count>{count}</b></a>' for key, count in section_counts.items())
     class_nav = ''.join(f'<a href="#{anchor}" data-class-key="{key}">{_class_label(cid)}</a>'
                         for cid, (key, anchor) in sorted(class_links.items()))
     if class_nav:
         class_nav = f'<nav class="class-nav" aria-label="职业跳转" tabindex="0">{class_nav}</nav>'
     versions = html.escape(f'{version_from} → {version_to}')
-    document = (
-        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width, initial-scale=1"><title>职业技能改动</title>'
-        f'<style>{STYLE}</style></head><body class="skill-report-standalone"><div class="skill-report skill-report--v2">'
-        f'<div class="controls"><div class="diff-versions">{versions}</div><div class="diff-controls">'
-        f'<div class="diff-filters" role="group" aria-label="改动方向">{buttons}</div>'
-        '<input id="spellFilter" type="search" aria-label="搜索技能" placeholder="搜索技能名称或 ID"></div>'
+    filters = '' if hotfix else f'<div class="diff-filters" role="group" aria-label="改动方向">{buttons}</div>'
+    notice = f'<p class="hotfix-source-note">{html.escape(source_note)}</p>' if source_note else ''
+    footer = ('来源为对应构建的 Wago 热修记录与 DB2 基表，比较依据逐条标明。' if hotfix else
+              '数值来自对应构建的 Wago DB2，百分比为相对前一构建的变化。')
+    fragment = (
+        '<div class="skill-report skill-report--v2">'
+        f'{notice}<div class="controls"><div class="diff-versions">{versions}</div><div class="diff-controls">'
+        f'{filters}<input id="spellFilter" type="search" aria-label="搜索技能" placeholder="搜索技能名称或 ID"></div>'
         f'<div class="diff-nav"><nav class="section-nav" aria-label="报告分区">{section_links}</nav>{class_nav}</div></div>'
         f'{"".join(body)}<p class="diff-empty" hidden role="status">没有符合条件的变动。</p>'
-        '<footer>数值来自对应构建的 Wago DB2，百分比为相对前一构建的变化。</footer></div>'
-        f'<script>{FILTER_SCRIPT}</script></body></html>'
+        f'<footer>{footer}</footer></div><script>{FILTER_SCRIPT}</script>'
+    )
+    title = html.escape(hotfix_title or '职业技能改动')
+    heading = f'<h1 class="hotfix-class-title">{title}</h1>' if hotfix else ''
+    document = (
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>'
+        f'<style>{STYLE}</style></head><body class="skill-report-standalone">{heading}{fragment}</body></html>'
     )
     stats = {key: counts[key] for key in ('spell_count', 'class_count', 'tier_count', 'pvp_count', 'minor_count', *TONES)}
+    if hotfix:
+        stats['fragment'] = fragment
     return document, {**stats, 'class_spell_counts': dict(class_counts)}
 
 
 STYLE = '''
+.hotfix-class-title { display: none; }
+body.skill-report-standalone > .hotfix-class-title {
+  display: block; max-width: 76rem; margin: 0 auto 1rem; font: 750 clamp(1.25rem, 3vw, 1.85rem)/1.35 system-ui;
+}
+.skill-report--v2 .hotfix-source-note { color: var(--secondary); overflow-wrap: anywhere; }
+.skill-report--v2 .hotfix-evidence {
+  display: inline-block; padding: .12rem .45rem; border-radius: .35rem; background: var(--subtle);
+  color: var(--secondary); font-size: .76rem; font-weight: 650;
+}
 body.skill-report-standalone {
   color-scheme: light dark;
   min-height: 100vh;
@@ -792,7 +915,7 @@ body.skill-report-standalone {
   overflow-wrap: anywhere;
 }
 .portal-theme-dark .skill-report--v2 { color-scheme: dark; }
-body.skill-report-standalone > .skill-report--v2 { color-scheme: light dark; }
+body.skill-report-standalone .skill-report--v2 { color-scheme: light dark; }
 .wow-skill-diff-embedded-html .skill-report--v2 { background: transparent; padding: 0; }
 .wow-skill-diff-embedded-html .skill-report--v2 .diff-versions { display: none; }
 .skill-report--v2 *, .skill-report--v2 { box-sizing: border-box; }
@@ -1178,7 +1301,7 @@ body.skill-report-standalone > .skill-report--v2 { color-scheme: light dark; }
 
 FILTER_SCRIPT = '''
 (() => {
-  const root = document.querySelector('.skill-report--v2');
+  const root = document.querySelector('#spellFilter')?.closest('.skill-report--v2');
   if (!root) return;
   const header = document.querySelector('.portal-header');
   const controls = root.querySelector('.controls');

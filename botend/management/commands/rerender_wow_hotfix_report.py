@@ -6,9 +6,9 @@ import os
 import re
 import shutil
 import tempfile
-from contextlib import nullcontext
 from pathlib import Path
 
+from bs4 import BeautifulSoup
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
@@ -34,9 +34,9 @@ class Command(BaseCommand):
         report_id, expected_count = options['report_id'], options['expected_count']
         digest = options['expected_id_sha256']
         facts_digest = options['expected_facts_sha256']
-        full_only = bool(options['full_only'])
+        explicit_full_only = bool(options['full_only'])
         refresh_predecessors = bool(options['refresh_predecessors'])
-        if full_only and refresh_predecessors:
+        if explicit_full_only and refresh_predecessors:
             raise CommandError('补充旧值必须同时更新职业报告，不能与 --full-only 合用')
         if (report_id <= 0 or expected_count <= 0
                 or not re.fullmatch(r'[0-9a-f]{64}', digest)
@@ -46,11 +46,16 @@ class Command(BaseCommand):
             row = WowHotfixReport.objects.get(pk=report_id)
         except WowHotfixReport.DoesNotExist as exc:
             raise CommandError('Hotfix report not found') from exc
-        if (not row.collection_complete or row.branch != 'wow' or row.locale != 'enUS'
+        if (not row.collection_complete or row.branch not in ('wow', 'wowt', 'wowxptr', 'wow_beta')
+                or not re.fullmatch(r'[a-z]{2}[A-Z]{2}', row.locale)
                 or row.region_id <= 0 or row.from_push <= 0 or row.to_push <= row.from_push
-                or row.entry_count != expected_count or (not full_only and not row.class_spell_count) or not row.build_str
-                or not row.build_num or not row.summary_title or not row.wago_url):
+                or row.entry_count != expected_count or not row.build_str or not row.build_num or not row.wago_url):
             raise CommandError('Complete region-scoped Hotfix report required')
+        if bool(row.class_spell_count) != bool(row.class_content_html_path):
+            raise CommandError('Incomplete published class projection')
+        full_only = explicit_full_only or not row.class_spell_count
+        if full_only and refresh_predecessors:
+            raise CommandError('补充旧值需要已发布的职业投影')
         if hashlib.sha256(row.source_facts_json.encode('utf-8')).hexdigest() != facts_digest:
             raise CommandError('Saved Hotfix fact payload SHA-256 mismatch')
         try:
@@ -68,6 +73,12 @@ class Command(BaseCommand):
         if not valid:
             raise CommandError('Saved Hotfix sources do not match the verified report interval and fingerprint')
 
+        # 旧发布件和新标题都保存了显式单构建标识，且留档必须与之相符。
+        build_only = row.branch == 'wowxptr' and f'单构建更新（仅 {row.build_str}）' in row.summary_title
+        if build_only and any(str(source.get('build')) != row.build_str.rsplit('.', 1)[-1]
+                              or int(source['push_id']) != row.to_push for source in sources):
+            raise CommandError('单构建报告的留档与发布范围不一致')
+        keep_paired_title = explicit_full_only and bool(row.class_spell_count)
         root = Path(settings.BASE_DIR).resolve()
         public = (root / 'static' / 'portal' / 'reports').resolve()
         private = root / 'tmp' / 'wago-hotfix-staging'
@@ -96,6 +107,7 @@ class Command(BaseCommand):
                 raise CommandError('Hotfix region is currently scanning; no report files were replaced') from exc
             try:
                 monitor = WagoSkillDiffMonitor(None, None)
+                monitor.locale = row.locale
                 monitor._hotfix_report_only = True
                 if refresh_predecessors:
                     original_baselines = {int(fact['source']['id']): fact.get('client_baseline') for fact in facts}
@@ -131,6 +143,7 @@ class Command(BaseCommand):
                     cls = monitor._generate_hotfix_class_report(
                         row.branch, row.build_str, row.from_push, row.to_push, region_id=row.region_id,
                         facts=facts, locale=row.locale, stage_for_publication=True,
+                        build_only=build_only, frozen_only=not refresh_predecessors,
                     )
                     staged.append(cls)
                 if refresh_predecessors:
@@ -141,9 +154,7 @@ class Command(BaseCommand):
                     )
                     if not replacements and not baseline_count:
                         raise CommandError('未找到可核实的新增旧值或基表对照，保留原报告')
-                # content_md is already stored and is not being changed here.
-                # Re-render the same HTML generator directly, avoiding its
-                # separate, unused Markdown DB2 enrichment round-trip.
+                # 正文保留冻结的 Markdown 摘录，只用正常生成器更新投影与标题。
                 by_table = {}
                 for source in sources:
                     by_table.setdefault(source['table_name'], []).append(source)
@@ -152,15 +163,29 @@ class Command(BaseCommand):
                     key=lambda item: (-item[1], item[0].lower()),
                 )
                 max_enrich_setting = getattr(settings, 'WAGO_HOTFIX_REPORT_ENRICH_MAX', 50)
-                max_enrich = 0 if full_only else (50 if max_enrich_setting is None else int(max_enrich_setting))
+                max_enrich = 0 if explicit_full_only else (50 if max_enrich_setting is None else int(max_enrich_setting))
+                previous_full = targets[0].read_text(encoding='utf-8')
+                class_fragment = (cls or {}).get('fragment') or ''
+                if keep_paired_title:
+                    published_class = BeautifulSoup(previous_full, 'html.parser').select_one(
+                        'main > .skill-report--v2',
+                    )
+                    if published_class:
+                        class_fragment = str(published_class) + str(published_class.find_next_sibling('script') or '')
+                summary_title = (row.summary_title if keep_paired_title else
+                                 (cls or {}).get('summary_title') or monitor._hotfix_report_title(
+                                     row.branch, row.build_str, row.from_push, row.to_push, facts,
+                                     build_only=build_only, sources=sources,
+                                 ))
                 full_path, full_relative = monitor._write_hotfix_full_html(
                     branch=row.branch, locale=row.locale, to_push=row.to_push,
-                    summary_title=row.summary_title, wago_url=row.wago_url,
+                    summary_title=summary_title, wago_url=row.wago_url,
                     build_num=row.build_num, from_push=row.from_push,
                     table_stats=table_stats, by_table=by_table,
                     sample_per_table=int(getattr(settings, 'WAGO_HOTFIX_REPORT_SAMPLE_PER_TABLE', 20) or 20),
                     enrich_max=max_enrich, db2_build=row.build_str, region_id=row.region_id,
                     facts=facts, stage_for_publication=True,
+                    class_fragment=class_fragment,
                 )
                 full = {'content_html_path': full_relative, 'staging_path': full_path,
                         'entry_count': len(sources), 'table_count': len(table_stats)}
@@ -183,10 +208,11 @@ class Command(BaseCommand):
                     paths.append(source)
                 full_text = paths[0].read_text(encoding='utf-8')
                 class_text = paths[1].read_text(encoding='utf-8') if not full_only else ''
+                spell_ids = {item['data-spell-id'] for item in BeautifulSoup(class_text, 'html.parser')
+                             .select('article.spell[data-spell-id]')}
                 if (full_text.count("<article class='record'") != expected_count
-                        or (not full_only and class_text.count("<article class='spell'") != cls['spell_count'])):
+                        or (not full_only and len(spell_ids) != cls['spell_count'])):
                     raise CommandError('Re-rendered HTML omitted frozen source records or class spells')
-                previous_full = targets[0].read_text(encoding='utf-8')
                 old_comparisons = set(re.findall(r"data-baseline-key='([^']+)'", previous_full))
                 new_comparisons = set(re.findall(r"data-baseline-key='([^']+)'", full_text))
                 lost = old_comparisons - new_comparisons
@@ -203,29 +229,42 @@ class Command(BaseCommand):
                         f'{len(lost_range_refs)} range references; original kept'
                     )
                 expected_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
+                files_changed = any(hashlib.sha256(target.read_bytes()).hexdigest() != digest
+                                    for target, digest in zip(targets, expected_hashes))
                 for target in targets:
                     fd, backup = tempfile.mkstemp(prefix='hotfix-backup-', suffix='.html', dir=private)
                     os.close(fd)
                     shutil.copy2(target, backup)
                     backups.append((target, Path(backup)))
                 try:
-                    with transaction.atomic() if refresh_predecessors else nullcontext():
-                        if refresh_predecessors:
+                    with transaction.atomic():
+                        if not keep_paired_title:
                             locked = WowHotfixReport.objects.select_for_update().get(pk=row.pk)
-                            if locked.source_facts_json != row.source_facts_json:
-                                raise CommandError('报告事实已被其他进程更新，取消本次替换')
+                            fields = ('source_facts_json', 'summary_title', 'content_md', 'updated_at')
+                            if any(getattr(locked, field) != getattr(row, field) for field in fields):
+                                raise CommandError('报告已被其他进程更新，取消本次替换')
                         for source, target in zip(paths, targets):
                             os.replace(source, target)
                         for target, digest_after in zip(targets, expected_hashes):
                             if hashlib.sha256(target.read_bytes()).hexdigest() != digest_after:
                                 raise OSError('Published report file hash mismatch')
+                        if not keep_paired_title:
+                            heading = f'# {summary_title}'
+                            content_md, count = re.subn(r'(?m)^# [^\n]*', lambda _: heading, row.content_md, count=1)
+                            content_md = content_md if count else f'{heading}\n\n{row.content_md}'
+                            summary_changed = (summary_title, content_md) != (locked.summary_title, locked.content_md)
+                            locked.summary_title = summary_title
+                            locked.content_md = content_md
+                            update_fields = ['summary_title', 'content_md', 'updated_at']
                         if refresh_predecessors:
                             locked.source_facts_json = json.dumps(facts, ensure_ascii=False, separators=(',', ':'))
                             locked.class_spell_count = cls['spell_count']
                             locked.class_class_count = cls['class_count']
                             locked.class_unresolved_count = cls['unresolved_count']
-                            locked.save(update_fields=['source_facts_json', 'class_spell_count', 'class_class_count',
-                                                       'class_unresolved_count', 'updated_at'])
+                            update_fields.extend(['source_facts_json', 'class_spell_count', 'class_class_count',
+                                                  'class_unresolved_count'])
+                        if not keep_paired_title and (files_changed or refresh_predecessors or summary_changed):
+                            locked.save(update_fields=update_fields)
                 except Exception as exc:
                     failures = []
                     for target, backup in backups:

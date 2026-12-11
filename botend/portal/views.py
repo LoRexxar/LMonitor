@@ -242,7 +242,7 @@ class PortalWowHotfixClassReportView(View):
         except OSError:
             return HttpResponse('Not Found', status=404)
         server_title = wago_region_name(row.region_id) or f'region {row.region_id}'
-        title = f'{server_title} Hotfix 职业更新：push {row.from_push} → {row.to_push}'
+        title = getattr(row, 'summary_title', '') or f'{server_title} Hotfix 职业更新：push {row.from_push} → {row.to_push}'
         return render(request, 'portal/wow_skill_diff_report.html', {
             'report': row, 'is_hotfix': True, 'page_title': title,
             'server_title': server_title, 'html_exists': True,

@@ -8,7 +8,7 @@ from django.http import JsonResponse
 from django.urls import reverse
 from django.views import View
 from django.core.cache import cache
-from django.db.models import Count, Q
+from django.db.models import Count, OuterRef, Q, Subquery
 from django.db.models.functions import Substr
 from django.utils.cache import get_conditional_response, set_response_etag
 from django.utils import timezone
@@ -335,7 +335,8 @@ def _state_to_dict(s):
     hotfix_wago_url = (getattr(s, 'hotfix_wago_url', '') or '').strip()
     if hotfix_wago_url in ('-', '#'):
         hotfix_wago_url = ''
-    hotfix_summary_title = (getattr(s, 'hotfix_summary_title', '') or '').strip()
+    hotfix_summary_title = (getattr(s, 'published_hotfix_title', '') or
+                            getattr(s, 'hotfix_summary_title', '') or '').strip()
     branch = (getattr(s, 'branch', '') or '').strip()
     hotfix_push_id = int(getattr(s, 'hotfix_push_id', 0) or 0)
     hotfix_spell_count = int(getattr(s, 'hotfix_spell_count', 0) or 0)
@@ -450,6 +451,10 @@ class PortalWowSkillDiffListAPIView(View):
         if branch:
             builds = builds.filter(branch=branch)
             hotfixes = hotfixes.filter(branch=branch)
+        query = (request.GET.get('q') or '').strip()[:80]
+        if query:
+            builds = builds.filter(Q(content_md__icontains=query) | Q(to_build__icontains=query))
+            hotfixes = hotfixes.filter(Q(summary_title__icontains=query) | Q(build_str__icontains=query))
         total = builds.count() + hotfixes.count()
         total_pages = max(1, ceil(total / page_size))
         page = min(page, total_pages)
@@ -461,7 +466,7 @@ class PortalWowSkillDiffListAPIView(View):
                           )[:end])
         hotfix_rows = list(hotfixes.order_by('-created_at', '-id').values(
             'id', 'branch', 'region_id', 'from_push', 'to_push', 'build_str',
-            'class_spell_count', 'class_class_count', 'class_unresolved_count', 'created_at',
+            'summary_title', 'class_spell_count', 'class_class_count', 'class_unresolved_count', 'created_at',
         )[:end])
         ordered = sorted(
             [('build', row) for row in build_rows] + [('hotfix', row) for row in hotfix_rows],
@@ -479,8 +484,10 @@ class PortalWowSkillDiffListAPIView(View):
                          if unresolved else f"{row['class_spell_count']} 改动来源")
                 payload = {
                     'id': row['id'], 'type': 'hotfix', 'source': 'Wago Hotfix',
-                    'title': f"Hotfix 职业更新（{row['class_class_count']} 职业 / {scope}）"
-                             f"（{row['branch']} {region} · {row['build_str']} · push {row['from_push']}→{row['to_push']}）",
+                    'title': row['summary_title'] or (
+                        f"Hotfix 职业更新（{row['class_class_count']} 职业 / {scope}）"
+                        f"（{row['branch']} {region} · {row['build_str']} · push {row['from_push']}→{row['to_push']}）"
+                    ),
                     'url': f"/portal/wow-hotfix-class/{row['id']}/",
                     'branch': row['branch'], 'time': _fmt_dt(row['created_at']),
                     'from_push': row['from_push'], 'to_push': row['to_push'],
@@ -500,7 +507,13 @@ class PortalWowSkillDiffListAPIView(View):
 
 class PortalWowSkillDiffStatesAPIView(View):
     def get(self, request):
-        rows = list(WowWagoMonitorState.objects.filter(is_active=True).order_by('branch', 'locale', 'id'))
+        published = WowHotfixReport.objects.filter(
+            branch=OuterRef('branch'), locale=OuterRef('locale'), region_id=OuterRef('hotfix_region_id'),
+            report_url=OuterRef('hotfix_report_url'), collection_complete=True,
+        ).exclude(report_url='').order_by('-to_push')
+        rows = list(WowWagoMonitorState.objects.filter(is_active=True).annotate(
+            published_hotfix_title=Subquery(published.values('summary_title')[:1]),
+        ).order_by('branch', 'locale', 'id'))
         return JsonResponse({'status': 'success', 'data': [_state_to_dict(x) for x in rows]})
 
 

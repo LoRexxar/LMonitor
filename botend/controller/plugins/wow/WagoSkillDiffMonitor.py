@@ -757,7 +757,7 @@ class WagoSkillDiffMonitor(BaseScan):
                 report = self._run_stage('hotfix_full_report', lambda: self._generate_hotfix_full_report(
                     branch, current_build, from_push, latest_push, locale=hotfix_locale,
                     region_id=region_id, hotfix_rows=hotfix_rows, facts=facts,
-                    stage_for_publication=True, **report_scope,
+                    stage_for_publication=True, class_report=class_report, **report_scope,
                 ), event=hotfix_event)
                 if (not report or not report.get('content_html_path')
                         or int(report.get('entry_count') or 0) != len(hotfix_rows)):
@@ -2965,7 +2965,7 @@ class WagoSkillDiffMonitor(BaseScan):
         )
 
     def _generate_hotfix_class_report(self, branch, current_build, from_push, to_push, *, region_id, facts, locale='',
-                                      stage_for_publication=False, build_only=False):
+                                      stage_for_publication=False, build_only=False, frozen_only=False):
         unresolved_spell_sources = [
             fact.get('source') or {} for fact in facts
             if str((fact.get('source') or {}).get('table_name') or '').lower().startswith('spell')
@@ -3041,7 +3041,8 @@ class WagoSkillDiffMonitor(BaseScan):
 
         # 仅为职业效果中仍缺少前次热修的记录补充同版本基表对照。
         # 对照单独保存，不能改写 before_verified 或伪装成热修前态。
-        baseline_left = max(0, min(32, int(getattr(settings, 'WAGO_HOTFIX_FIELD_BASELINE_LOOKUPS', 32) or 0)))
+        baseline_left = (0 if frozen_only else
+                         max(0, min(32, int(getattr(settings, 'WAGO_HOTFIX_FIELD_BASELINE_LOOKUPS', 32) or 0))))
         for fact in facts:
             source, after = fact.get('source') or {}, fact.get('after') or {}
             if (not baseline_left or fact.get('before_verified') or 'client_baseline' in fact
@@ -3086,11 +3087,12 @@ class WagoSkillDiffMonitor(BaseScan):
         source_builds = sorted({item['meta']['SourceBuild'] for spell in changes.values()
                                 for table_items in spell['diffs'].values() for item in table_items},
                                key=lambda version: tuple(int(part) for part in version.split('.')))
-        name = wago_region_name(region_id) or f'region {int(region_id)}'
-        scope_label = f'（仅 {current_build}）' if build_only else ''
+        spell_classes = {sid: {spec_to_class[spec] for spec in spell_to_specs[sid]} for sid in changes}
+        title = self._hotfix_report_title(branch, current_build, from_push, to_push, facts, build_only=build_only,
+                                          spells=changes, spell_classes=spell_classes)
         html_meta = self._write_html_report(
             branch=branch,
-            server_title=f'{self._branch_title(branch)} {name} Hotfix{scope_label}',
+            server_title=title,
             from_build=current_build,
             to_build=current_build,
             display_from_build=f'push {int(from_push)}',
@@ -3107,10 +3109,11 @@ class WagoSkillDiffMonitor(BaseScan):
             assess_tone=False,
             stage_for_publication=stage_for_publication,
             source_names_override=source_name_labels,
+            report_mode='hotfix',
             source_uncertainty_note=(
-                f'{len(invalidations)} 条 Spell* 删除/失效/未公开来源无新 payload，职业归属未核实；'
-                '以下技能数仅为已解析部分。'
-                if invalidations else ''
+                f'{wago_region_name(region_id) or region_id} · {locale or self.locale} · 来源构建 {" / ".join(source_builds)}。'
+                + (f'{len(invalidations)} 条失效或未公开的法术来源归属未核实，职业部分展示已解析技能。'
+                   if invalidations else '')
             ),
         )
         if not html_meta or not html_meta.get('path') or not html_meta.get('class_count'):
@@ -3121,10 +3124,21 @@ class WagoSkillDiffMonitor(BaseScan):
             'content_html_path': html_meta['path'],
             'staging_path': html_meta.get('staging_path') or '',
             'unresolved_count': len(invalidations),
+            'summary_title': title,
+            'fragment': html_meta.get('fragment') or '',
         }
 
+    def _hotfix_report_title(self, branch, current_build, from_push, to_push, facts, *, build_only=False, sources=None,
+                            spells=None, spell_classes=None):
+        return build_diff.hotfix_report_title(
+            self._branch_title(branch), current_build, from_push, to_push,
+            sources if sources is not None else [fact['source'] for fact in facts],
+            facts, build_only=build_only, spells=spells, spell_classes=spell_classes,
+        )
+
     def _generate_hotfix_full_report(self, branch, current_build, from_push, to_push, *, locale='', region_id=0,
-                                     hotfix_rows=None, facts=None, stage_for_publication=False, build_only=False):
+                                     hotfix_rows=None, facts=None, stage_for_publication=False, build_only=False,
+                                     class_report=None):
         """
         Hotfix 全量更新报告：覆盖所有表的变更（不仅职业/技能）。
 
@@ -3195,9 +3209,10 @@ class WagoSkillDiffMonitor(BaseScan):
         entry_count = sum(c for _, c in table_stats)
         table_count = len(table_stats)
         wago_url = self._hotfix_url(push_id=int(to_push or 0), locale=locale)
-        region_title = f"{wago_region_name(region_id)} · " if region_id else ''
-        source_label = f'Hotfix 单构建更新（仅 {current_build}）' if build_only else 'Hotfix 全量更新'
-        summary_title = f"{region_title}{source_label}：{table_count} 张表 / {entry_count} 项（push {from_push}→{to_push}）"
+        class_report = class_report or {}
+        summary_title = class_report.get('summary_title') or self._hotfix_report_title(
+            branch, current_build, from_push, to_push, facts, build_only=build_only, sources=hotfix_rows,
+        )
 
         # 生成 markdown（用于存档）
         md_lines = [
@@ -3298,6 +3313,7 @@ class WagoSkillDiffMonitor(BaseScan):
             region_id=region_id,
             facts=facts,
             stage_for_publication=stage_for_publication,
+            class_fragment=class_report.get('fragment') or '',
         )
         report_url = f"/portal/reports/{html_rel_path[len('portal/reports/'):] if html_rel_path.startswith('portal/reports/') else html_rel_path}" if html_rel_path else ""
 
@@ -3393,6 +3409,7 @@ class WagoSkillDiffMonitor(BaseScan):
         region_id: int = 0,
         facts: list | None = None,
         stage_for_publication: bool = False,
+        class_fragment: str = '',
     ):
         """
         生成 Hotfix 全量静态 HTML 报告（不依赖前端/Portal）。
@@ -5005,8 +5022,8 @@ class WagoSkillDiffMonitor(BaseScan):
                 verdict += f'同批技能冷却记录：{"、".join(cooldowns[:3])}（关联、旧值未核实）。'
             verdict += '具体改动未知。'
         reader_digest_section = (
-            "<section class='reader-digest' aria-labelledby='readerDigestTitle'>"
-            f"<div class='reader-digest-head'><h2 id='readerDigestTitle'>{'Hotfix 来源状态' if pure_invalidations else 'Hotfix 改动'}</h2>"
+            "<section class='reader-digest diff-section' aria-labelledby='readerDigestTitle'>"
+            f"<div class='reader-digest-head diff-section-head'><h2 id='readerDigestTitle'>{'Hotfix 来源状态' if pure_invalidations else 'Hotfix 改动'}</h2>"
             f"<span id='readerCount' class='hidden'>仅新值 {len(readable_cards)} · 底层 {len(raw_cards)} 个对象</span></div>"
             + ("<p class='reader-verdict'>旧报告仅有 DB2 基表参考，不能作为热修生效值或变化幅度。</p>"
                if facts is None else '')
@@ -5017,7 +5034,7 @@ class WagoSkillDiffMonitor(BaseScan):
             + (f"<p class='reader-verdict'>{esc(verdict)}</p>" if verdict and not impact_cards else '')
             + db2_context_section
             + (world_status_section if not readable_cards and not confirmed_cards else '')
-            + "<div class='controls'><input id='hotfixFilter' type='search' placeholder='搜索对象、ID、字段…' autocomplete='off' aria-label='搜索热修对象和新值'>"
+            + "<div class='hotfix-controls'><input id='hotfixFilter' type='search' placeholder='搜索对象、ID、字段…' autocomplete='off' aria-label='搜索热修对象和新值'>"
             "<span class='count' id='filterCount'>技术明细</span></div>"
             + f"<details class='reader-filter-drawer' id='readerFilterDrawer'><summary>按内容分类 <small>{len(category_counts)} 类</small></summary>"
             + f"<div class='impact-filters' role='group' aria-label='按影响范围筛选'><button type='button' class='impact-filter' data-hotfix-category='all' aria-pressed='true'><span>全部</span><strong>{entry_count}</strong></button>{''.join(category_cards)}</div>"
@@ -5053,10 +5070,9 @@ class WagoSkillDiffMonitor(BaseScan):
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>{esc(summary_title)}</title>
-  <style>
-    .hotfix-report-page {{ margin:0; padding:16px; font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif; color:#172033; background:#f1f3f7; line-height:1.6; }}
-    .hotfix-report {{ --ink:#172033; --muted:#667085; --line:#dfe3ea; --surface:#fff; --soft:#f7f8fa; --accent:#5b4fc4; --accent-soft:#efedff; max-width:1180px; margin:0 auto; background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:24px; color:var(--ink); }}
-    .hotfix-report * {{ box-sizing:border-box; }} .hotfix-report a {{ color:#5145b7; text-decoration:none; }} .hotfix-report a:hover {{ text-decoration:underline; }}
+  <style>{build_diff.STYLE}
+    .hotfix-report {{ --ink:var(--text); --soft:var(--subtle); --accent-soft:light-dark(#efedff,#332d49); }}
+    .hotfix-report * {{ box-sizing:border-box; }} .hotfix-report a {{ color:var(--accent); text-decoration:none; }} .hotfix-report a:hover {{ text-decoration:underline; }}
     .hotfix-report a:focus-visible,.hotfix-report button:focus-visible,.hotfix-report input:focus-visible,.hotfix-report summary:focus-visible {{ outline:3px solid rgba(91,79,196,.28); outline-offset:2px; }}
     .report-hero {{ display:flex; justify-content:space-between; gap:18px; align-items:flex-start; padding-bottom:16px; border-bottom:1px solid var(--line); }}
     .report-kicker,.section-kicker {{ display:block; color:var(--accent); font-size:12px; font-weight:800; }}
@@ -5080,7 +5096,7 @@ class WagoSkillDiffMonitor(BaseScan):
     .reader-sources {{ margin-top:7px; }} .reader-sources>summary {{ min-height:38px; display:inline-flex; align-items:center; color:var(--accent); font-size:12px; font-weight:750; cursor:pointer; }} .reader-raw-only {{ margin-top:20px; padding:0 13px 13px; border:1px solid var(--line); border-radius:12px; background:var(--soft); }} .reader-raw-only>summary {{ min-height:52px; display:flex; align-items:center; cursor:pointer; font-weight:750; }}
     .reader-empty {{ padding:14px; border:1px solid var(--line); border-radius:10px; background:var(--soft); color:var(--muted); font-size:13px; }}
     .technical-report {{ margin-top:18px; border:1px solid var(--line); border-radius:12px; background:var(--soft); }} .technical-report>summary {{ min-height:52px; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 12px; cursor:pointer; font-weight:850; }} .technical-report>summary small {{ color:var(--muted); font-size:11px; font-weight:650; }} .technical-body {{ padding:0 12px 12px; }}
-    .controls {{ position:sticky; top:8px; z-index:5; margin:12px 0; padding:8px; background:rgba(255,255,255,.95); backdrop-filter:blur(8px); border:1px solid var(--line); border-radius:12px; display:flex; gap:10px; align-items:center; }} .controls input {{ width:100%; min-height:42px; border:1px solid #cbd1dc; border-radius:9px; padding:8px 11px; font:inherit; font-size:13px; color:var(--ink); background:var(--surface); }} .controls .count {{ white-space:nowrap; color:var(--muted); font-size:12px; }}
+    .hotfix-controls {{ position:sticky; top:8px; z-index:5; margin:12px 0; padding:8px; background:var(--surface); border:1px solid var(--line); border-radius:12px; display:flex; gap:10px; align-items:center; }} .hotfix-controls input {{ width:100%; min-width:0; min-height:42px; border:1px solid var(--line); border-radius:9px; padding:8px 11px; font:inherit; font-size:13px; color:var(--ink); background:var(--surface); }} .hotfix-controls .count {{ white-space:nowrap; color:var(--muted); font-size:12px; }}
     .toc {{ margin:12px 0; padding:0 12px; background:var(--soft); border:1px solid var(--line); border-radius:12px; }} .toc-title {{ min-height:44px; display:flex; align-items:center; justify-content:space-between; gap:10px; cursor:pointer; font-weight:850; }} .toc-title small {{ color:var(--muted); font-size:11px; font-weight:650; }} .toc-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:7px; padding:0 0 12px; }} .toc-cat {{ grid-column:1/-1; margin-top:6px; color:var(--muted); font-size:11px; font-weight:850; }} .toc a {{ min-height:40px; display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--ink); background:var(--surface); border:1px solid var(--line); border-radius:9px; padding:7px 9px; }} .toc span {{ color:var(--muted); font-size:11px; }}
     .layout {{ display:grid; grid-template-columns:minmax(250px,340px) minmax(0,1fr); gap:14px; align-items:start; }} .stats {{ position:sticky; top:72px; max-height:calc(100vh - 94px); overflow:auto; border:1px solid var(--line); border-radius:12px; background:var(--surface); }}
     .hotfix-report table {{ border-collapse:collapse; width:100%; font-size:12px; }} .hotfix-report th,.hotfix-report td {{ border-bottom:1px solid var(--line); padding:8px 10px; vertical-align:top; }} .hotfix-report th {{ background:var(--soft); text-align:left; position:sticky; top:0; }} .hotfix-report td.num {{ text-align:right; width:72px; font-weight:850; }} .hotfix-report td.tbl {{ overflow-wrap:anywhere; }} .hotfix-report td.tbl small {{ display:block; color:var(--muted); font-size:10px; margin-top:2px; }}
@@ -5092,23 +5108,25 @@ class WagoSkillDiffMonitor(BaseScan):
     .semantic-fallback {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:8px; margin-top:9px; }} .semantic-line {{ border:1px solid var(--line); background:var(--soft); border-radius:9px; padding:7px 9px; }} .semantic-line.impact-semantic {{ border-color:#d8d3ff; background:var(--accent-soft); }} .semantic-line span {{ display:block; color:var(--muted); font-size:10px; font-weight:850; }} .semantic-line strong {{ display:block; color:var(--ink); font-size:12px; overflow-wrap:anywhere; white-space:pre-wrap; }} .semantic-line small {{ display:block; margin-top:3px; color:#4c438e; font-size:10px; }}
     .fields {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:8px; margin-top:9px; }} .important-fields {{ grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); }} .field {{ border:1px solid var(--line); background:var(--soft); border-radius:9px; padding:7px 9px; min-width:0; }} .field.primary {{ border-color:#d8d3ff; background:#f7f5ff; }} .field.important {{ border-color:#e6c85e; background:#fff9df; }} .field span {{ display:block; color:var(--muted); font-size:10px; font-weight:800; }} .field strong {{ display:block; color:var(--ink); font-size:12px; overflow-wrap:anywhere; white-space:pre-wrap; }} .raw-fields {{ margin-top:9px; border:1px dashed #cbd1dc; border-radius:9px; background:var(--soft); padding:7px 9px; }} .raw-fields summary {{ min-height:40px; display:flex; align-items:center; cursor:pointer; color:var(--muted); font-size:11px; font-weight:850; }} .raw-grid {{ grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); }} .raw-grid .field {{ background:var(--surface); opacity:.86; }}
     .hotfix-report code {{ background:var(--soft); padding:1px 6px; border-radius:4px; }} .muted {{ color:var(--muted); font-size:12px; }} .more {{ margin-top:10px; }} .hidden {{ display:none!important; }}
-    @media(max-width:920px) {{ .hotfix-report-page{{padding:8px}} .hotfix-report{{padding:14px;border-radius:12px}} .report-hero{{display:block}} .source-link{{margin-top:10px}} .layout{{display:block}} .stats{{position:static;max-height:none;margin-bottom:14px}} .controls{{top:4px}} }}
-    @media(max-width:560px) {{ .hotfix-report h1{{font-size:23px}} .impact-filter{{min-height:44px}} .reader-impact-card,.reader-status-card{{grid-template-columns:1fr}} .reader-impact-source,.reader-status-card span{{grid-column:1}} .reader-status-card a{{grid-column:1;grid-row:auto;min-height:40px}} .reader-digest-head,.reader-card>header,.reader-evidence,.table-head,.record-head{{display:block}} .reader-digest-head>span,.reader-card>header small{{display:block;margin-top:5px}} .reader-evidence>a,.table-head>a,.record-head>a{{margin-top:6px;min-height:44px}} .impact-callout{{grid-template-columns:1fr}} .impact-callout p{{grid-column:1}} .controls .count{{display:none}} }}
-    @media(prefers-color-scheme:dark) {{ .hotfix-report-page{{background:#211e1b}} .hotfix-report{{--ink:#f4f1ed;--muted:#b8afa6;--line:rgba(154,141,128,.42);--surface:#302b26;--soft:#27231f;--accent:#b6adff;--accent-soft:rgba(91,79,196,.24);box-shadow:none}} .controls{{background:rgba(48,43,38,.95)}} .note,.impact-callout p,.semantic-line small{{color:#d8d3ff}} .impact-filter span,.object-tags span,.system-card span{{color:#d8d3ff}} .object-section{{background:#2b2730}} .field.primary{{background:#2d2938;border-color:#5d557a}} .field.important{{background:#39311f;border-color:#73643b}} }}
+    @media(max-width:920px) {{ .report-hero{{display:block}} .source-link{{margin-top:10px}} .layout{{display:block}} .stats{{position:static;max-height:none;margin-bottom:14px}} .hotfix-controls{{top:4px}} }}
+    @media(max-width:560px) {{ .hotfix-report h1{{font-size:23px}} .impact-filter{{min-height:44px}} .reader-impact-card,.reader-status-card{{grid-template-columns:1fr}} .reader-impact-source,.reader-status-card span{{grid-column:1}} .reader-status-card a{{grid-column:1;grid-row:auto;min-height:40px}} .reader-digest-head,.reader-card>header,.reader-evidence,.table-head,.record-head{{display:block}} .reader-digest-head>span,.reader-card>header small{{display:block;margin-top:5px}} .reader-evidence>a,.table-head>a,.record-head>a{{margin-top:6px;min-height:44px}} .impact-callout{{grid-template-columns:1fr}} .impact-callout p{{grid-column:1}} .hotfix-controls .count{{display:none}} }}
+    .reader-evidence ul,.impact-filter span,.semantic-line small,.impact-callout p {{ color:var(--secondary); }}
+    .object-section,.field.primary,.field.important {{ background:var(--soft); border-color:var(--line); }}
     @media(prefers-reduced-motion:reduce) {{ .hotfix-report *{{scroll-behavior:auto!important;transition:none!important}} }}
   </style>
 </head>
-<body class="hotfix-report-page">
-  <main class="hotfix-report">
+<body class="skill-report-standalone hotfix-report-page">
+  <main class="hotfix-report skill-report--v2">
     <header class="report-hero">
       <div>
         <span class="report-kicker">Wago 数据源</span>
-        <h1>Hotfix 更新报告</h1>
-        <div class="meta"><span>分支：{esc(branch)}</span><span>区域/语言：{esc(locale)}</span><span>Build：{esc(build_num)}</span><span>Push：{int(from_push or 0)} → {int(to_push or 0)}</span></div>
+        <h1>{esc(summary_title)}</h1>
+        <div class="meta"><span>分支：{esc(branch)}</span><span>区域/语言：{esc(wago_region_name(region_id) or region_id)} / {esc(locale)}</span><span>构建：{esc(build_num)}</span><span>推送：{int(from_push or 0)} → {int(to_push or 0)}</span></div>
       </div>
       <a class="source-link" href="{esc(wago_url)}" target="_blank" rel="noreferrer">核对 Wago 原始列表</a>
     </header>
     <div class="quick-facts" aria-label="报告摘要"><span><strong>{entry_count}</strong> 条来源</span>{quick_counts}</div>
+    {class_fragment}
     {reader_digest_section}
     <details class="technical-report">
       <summary><span>查看技术明细与 DB2 基表参考字段</span><small>{table_count} 张表 · {entry_count} 条记录</small></summary>
@@ -7912,6 +7930,27 @@ body{{font-family:ui-sans-serif,system-ui,Segoe UI,Arial;margin:0;padding:16px;l
             elif m.get('name'):
                 m['name'] = self._clean_external_text(m.get('name'))
             display_spec_meta[sid] = m
+
+        if report_mode == 'hotfix':
+            sources = {
+                sid: {
+                    'name': zh_name_cache.get(sid) or name_cache.get(sid) or '',
+                    'english': source_names_override.get(sid) or name_cache.get(sid) or '',
+                    'classes': {spec_to_class[spec] for spec in spell_to_specs[sid]},
+                    'icon': self._report_spell_icon_url(spell_context.get(sid, {}).get('icon') or ''),
+                    'descriptions': (),
+                }
+                for sid in spell_ids
+            }
+            document, counts = build_diff.present_report(
+                spell_changes=spell_changes, spell_sources=sources, spell_to_specs=spell_to_specs,
+                spec_to_class=spec_to_class, spec_meta=display_spec_meta, branch=branch,
+                version_from=display_from_build, version_to=display_to_build,
+                hotfix_title=server_title, source_note=source_uncertainty_note,
+            )
+            with open(full_path, 'w', encoding='utf-8') as report_file:
+                report_file.write(document)
+            return {'path': rel_path, 'staging_path': full_path if stage_for_publication else '', **counts}
 
         class_to_spec_to_spells = {}
         for spell_id in spell_changes.keys():
