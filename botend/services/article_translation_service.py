@@ -6,6 +6,7 @@ from typing import Any, Callable, Dict, List, Optional, Type
 from urllib.parse import urljoin
 
 import requests
+from bs4 import BeautifulSoup
 from django.conf import settings
 
 from core.glm import GLMClient
@@ -63,6 +64,40 @@ def _bluepost_has_untranslated_blocks(source, translated):
             if text == localized.get("text") and _bluepost_prose(text):
                 return True
     return False
+
+
+def _previous_bluepost_segments(original, localized):
+    if localized.get("original_html") != original["html"]:
+        return ()
+    soup = BeautifulSoup(localized.get("html") or "", "html.parser")
+    # 公开 API 会在返回时装饰术语。校验旧译文时只还原这种展示包装。
+    for node in soup.select(".guide-ref[data-reference-id][data-reference-kind][data-reference-branch]"):
+        for icon in node.select(':scope > img[loading="lazy"][alt=""]'):
+            icon.decompose()
+        for attr in ("data-reference-id", "data-reference-kind", "data-reference-branch", "data-guide-tooltip",
+                     "data-tooltip-title", "data-tooltip-body", "data-wow-item-tooltip", "data-wow-item-tooltip-name"):
+            node.attrs.pop(attr, None)
+        classes = [name for name in node.get("class", []) if name != "guide-ref"]
+        if classes:
+            node["class"] = classes
+        else:
+            node.attrs.pop("class", None)
+        if node.name == "span" and node.attrs == {"tabindex": "0", "role": "button"}:
+            node.unwrap()
+    return html_block_translation_segments(str(soup))[1]
+
+
+def _same_inline_identity(source, previous):
+    return [(tag.name, tag.attrs) for tag in source.tags.values()] == [
+        (tag.name, tag.attrs) for tag in previous.tags.values()
+    ]
+
+
+def _keeps_protected_terms(protected, candidate):
+    required = Counter()
+    for token, term in protected.replacements.items():
+        required[term] += protected.text.count(token)
+    return all(candidate.count(term) >= count for term, count in required.items())
 
 
 def normalize_translated_title(source_title: str, translated_title: str) -> str:
@@ -341,7 +376,8 @@ class ArticleTranslationService:
         return json.dumps(translated_pairs, ensure_ascii=False)
 
     def translate_content_blocks(self, blocks: List[Dict[str, Any]], *, glossary: Optional[WowNewsGlossary] = None,
-                                 branch: str = 'retail', bluepost: bool = False) -> List[Dict[str, Any]]:
+                                 branch: str = 'retail', bluepost: bool = False,
+                                 previous_blocks=None, diagnostics=None) -> List[Dict[str, Any]]:
         source_blocks = [dict(b) for b in (blocks or []) if isinstance(b, dict)]
         if not source_blocks or not self.available():
             return []
@@ -369,16 +405,43 @@ class ArticleTranslationService:
             (lambda translated, source=source: has_matching_numbers(source, translated))
             for index, source in enumerate(texts)
         ]
-        translations, rejected = self._translate_block_units(texts, scopes, validators, glossary, branch, bluepost=bluepost)
+        translations = [None] * len(texts)
+        if bluepost and previous_blocks and len(previous_blocks) == len(source_blocks):
+            candidates = {}
+            for block_index, (original, previous) in enumerate(zip(source_blocks, previous_blocks)):
+                ids = items_by_block.get(block_index, ())
+                if block_index in fragments:
+                    old_segments = _previous_bluepost_segments(original, previous)
+                    if len(old_segments) == len(ids):
+                        candidates.update((index, segment.source) for index, segment in zip(ids, old_segments)
+                                          if _same_inline_identity(segment_by_item[index], segment))
+                elif ids and previous.get("type") == original["type"] and previous.get("original") == original.get("text"):
+                    candidates[ids[0]] = previous.get("text") or ""
+            if candidates:
+                protected = protect_units(glossary, texts, scopes, branch=branch)
+                for index, candidate in candidates.items():
+                    if (validators[index](candidate) and _bluepost_translation_accepted(texts[index], candidate)
+                            and _keeps_protected_terms(protected[index], candidate)):
+                        translations[index] = candidate
+        pending = [index for index, value in enumerate(translations) if value is None]
+        values, failures = self._translate_block_units(
+            [texts[index] for index in pending], [scopes[index] for index in pending],
+            [validators[index] for index in pending], glossary, branch, bluepost=bluepost, diagnostics=diagnostics,
+        )
+        for index, value in zip(pending, values):
+            translations[index] = value
+        rejected = {pending[index]: reason for index, reason in failures.items()}
         markup_retries = [index for index in sorted(rejected) if not translations[index] and index in segment_by_item
                           and segment_by_item[index].has_markup]
-        retry_values, _ = self._translate_block_units(
+        retry_values, retry_failures = self._translate_block_units(
             [texts[index] for index in markup_retries], [scopes[index] for index in markup_retries],
             [validators[index] for index in markup_retries], glossary, branch, attempts=1, bluepost=bluepost,
+            diagnostics=diagnostics,
             prompt_prefix="重译整个句子。逐一保留 ⟦TAG_i⟧ 与 ⟦/TAG_i⟧ 的配对和嵌套，以及每个标签内外的数值及单位。\n",
         )
         for index, value in zip(markup_retries, retry_values):
             translations[index] = value
+        rejected.update((markup_retries[index], reason) for index, reason in retry_failures.items())
         fallback = []
         for index in markup_retries:
             if not translations[index]:
@@ -389,13 +452,14 @@ class ArticleTranslationService:
             retry_values, _ = self._translate_block_units(
                 [text for _, _, text in fallback],
                 [scopes[index] for index, _, _ in fallback],
-                part_validators, glossary, branch, bluepost=bluepost,
+                part_validators, glossary, branch, bluepost=bluepost, diagnostics=diagnostics,
             )
             parts_by_item = {}
             for (index, part, text), value, validator in zip(fallback, retry_values, part_validators):
                 if not value:
                     (value,), _ = self._translate_block_units(
                         [text], [scopes[index]], [validator], glossary, branch, attempts=1, bluepost=bluepost,
+                        diagnostics=diagnostics,
                         prompt_prefix="完整翻译这段文字，保留每个数值和单位，勿省略片段或留下英文说明。\n",
                     )
                 if value:
@@ -406,6 +470,15 @@ class ArticleTranslationService:
                 if (candidate and segment.accepts(candidate)
                         and (not bluepost or _bluepost_translation_accepted(segment.source, candidate))):
                     translations[index] = candidate
+
+        if diagnostics is not None:
+            diagnostics["reused"] = len(texts) - len(pending)
+            diagnostics["translated"] = sum(bool(translations[index]) and _bluepost_prose(texts[index]) for index in pending)
+            diagnostics["unresolved"] = {
+                (block + 1, position): rejected.get(index, "翻译服务未返回可对齐文本")
+                for block, items in items_by_block.items() for position, index in enumerate(items, start=1)
+                if not translations[index] and _bluepost_prose(texts[index])
+            }
 
         result_blocks = []
         for index, block in enumerate(source_blocks):
@@ -419,9 +492,9 @@ class ArticleTranslationService:
         return result_blocks
 
     def _translate_block_units(self, texts, scopes, validators, glossary, branch, *, attempts=3, prompt_prefix="",
-                               bluepost=False):
+                               bluepost=False, diagnostics=None):
         if not texts:
-            return [], set()
+            return [], {}
         protected_units = protect_units(glossary, texts, scopes, branch=branch)
         translations = [None] * len(texts)
         indexes = []
@@ -436,7 +509,7 @@ class ArticleTranslationService:
                     validate(value) and _bluepost_translation_accepted(source, value)
                 for source, validate in zip(texts, validators)
             ]
-        rejected, cursor = set(), 0
+        rejected, cursor = {}, 0
         while cursor < len(indexes):
             batch, length = [], 0
             while cursor < len(indexes) and len(batch) < 10:
@@ -447,15 +520,16 @@ class ArticleTranslationService:
                 cursor += 1
                 batch.append(index)
                 length += size
-            failed = set()
+            failed = {}
             values = self._translate_protected_batch(
                 [protected_units[index] for index in batch], glossary=glossary,
                 validators=[validators[index] for index in batch],
                 rejected=failed, attempts=attempts, prompt_prefix=prompt_prefix,
+                diagnostics=diagnostics, sources=[texts[index] for index in batch] if diagnostics is not None else None,
             )
             for index, value in zip(batch, values):
                 translations[index] = value
-            rejected.update(batch[index] for index in failed)
+            rejected.update((batch[index], reason) for index, reason in failed.items())
             self.sleep_func(0.6)
         return translations, rejected
 
@@ -469,6 +543,8 @@ class ArticleTranslationService:
         validators=None,
         rejected=None,
         attempts=3,
+        diagnostics=None,
+        sources=None,
     ) -> List[Optional[str]]:
         """Translate a batch while preserving indexes and bounding retries."""
         if not protected_batch:
@@ -485,6 +561,7 @@ class ArticleTranslationService:
                 break
             pending_batch = [protected_batch[index] for index in pending_indexes]
             request_budget[0] -= 1
+            accepted = 0
             try:
                 result = self.engine.send_message(
                     prompt_prefix + self._translation_prompt([protected.text for protected in pending_batch]),
@@ -506,17 +583,25 @@ class ArticleTranslationService:
                         value = value.strip()
                     else:
                         value = ""
+                    reason = "术语占位符校验失败"
                     if value and protected.is_intact(value):
                         restored = glossary.restore(value, protected.replacements).strip()
                         if restored and (validators is None or validators[original_index](restored)):
                             translated[original_index] = restored
+                            accepted += 1
                             continue
+                        reason = "结构或译文质量校验失败"
+                        if sources is not None and not has_matching_numbers(sources[original_index], restored):
+                            reason = "数值或单位校验失败"
                     if value and rejected is not None:
-                        rejected.add(original_index)
+                        rejected[original_index] = reason
                     unresolved_indexes.append(original_index)
                 pending_indexes = unresolved_indexes
-                if not pending_indexes:
-                    return translated
+            if diagnostics is not None:
+                key = "successful_calls" if accepted else "failed_calls"
+                diagnostics[key] = diagnostics.get(key, 0) + 1
+            if not pending_indexes:
+                return translated
 
             if attempt + 1 < attempts and request_budget[0] > 0:
                 self.sleep_func(1)
@@ -533,7 +618,7 @@ class ArticleTranslationService:
 
         split_at = max(1, len(pending_indexes) // 2)
         for indexes in (pending_indexes[:split_at], pending_indexes[split_at:]):
-            split_rejected = set()
+            split_rejected = {}
             batch_result = self._translate_protected_batch(
                 [protected_batch[index] for index in indexes],
                 glossary=glossary,
@@ -542,9 +627,11 @@ class ArticleTranslationService:
                 validators=[validators[index] for index in indexes] if validators is not None else None,
                 rejected=split_rejected,
                 attempts=attempts,
+                diagnostics=diagnostics,
+                sources=[sources[index] for index in indexes] if sources is not None else None,
             )
             if rejected is not None:
-                rejected.update(indexes[index] for index in split_rejected)
+                rejected.update((indexes[index], reason) for index, reason in split_rejected.items())
             for original_index, value in zip(indexes, batch_result):
                 translated[original_index] = value
         return translated
@@ -667,7 +754,11 @@ class ArticleTranslationService:
                         )
 
                 if needs_blocks_cn:
-                    new_blocks = self.translate_content_blocks(blocks, **options)
+                    previous_blocks = loads_blocks(getattr(article, "content_blocks_cn", "") or "") if bluepost else None
+                    if bluepost:
+                        new_blocks = self.translate_content_blocks(blocks, previous_blocks=previous_blocks, **options)
+                    else:
+                        new_blocks = self.translate_content_blocks(blocks, **options)
                     if not new_blocks and content_cn:
                         new_blocks = translate_blocks(blocks, content_cn)
                     if new_blocks and self._blocks_look_polluted(blocks, new_blocks):

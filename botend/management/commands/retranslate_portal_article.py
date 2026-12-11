@@ -74,6 +74,7 @@ class Command(BaseCommand):
             values.update(content_blocks=dumps_blocks(blocks), content=blocks_to_plain_text(blocks))
         old_english = _english_count(loads_blocks(article.content_blocks_cn), article.content_cn)
         new_english = old_english
+        translation_notes = ""
         if service is not None:
             if not blocks:
                 raise CommandError(f"文章 #{article.pk} 没有可重译的结构化正文。")
@@ -82,11 +83,34 @@ class Command(BaseCommand):
             branch = resolve_article_game_version(article)
             glossary = service._glossary_for_article(article, branch=branch)
             bluepost = article.source == "blizzard_tracker"
-            translated = service.translate_content_blocks(blocks, glossary=glossary, branch=branch, bluepost=bluepost)
-            if (len(translated) != len(blocks) or blocks_to_plain_text(translated) == blocks_to_plain_text(blocks)
-                    or (bluepost and _bluepost_has_untranslated_blocks(blocks, translated))
-                    or service._blocks_look_polluted(blocks, translated)):
-                raise CommandError(f"文章 #{article.pk} 未生成可用译文，原文和原译文已保留。")
+            options = {}
+            diagnostics = {}
+            if bluepost:
+                options = {"previous_blocks": loads_blocks(old["content_blocks_cn"]), "diagnostics": diagnostics}
+            translated = service.translate_content_blocks(blocks, glossary=glossary, branch=branch, bluepost=bluepost,
+                                                          **options)
+            if bluepost:
+                unresolved = diagnostics.get("unresolved") or {}
+                success = diagnostics.get('successful_calls', 0)
+                failed = diagnostics.get('failed_calls', 0)
+                translation_notes = (f" 调用 {success + failed} 次，其中 {success} 次返回有效译段、{failed} 次无有效译段。"
+                                     f"保留旧译 {diagnostics.get('reused', 0)} 段，新增 {diagnostics.get('translated', 0)} 段。")
+                if unresolved:
+                    details = "、".join(f"第 {block} 块第 {position} 段{reason}"
+                                       for (block, position), reason in list(unresolved.items())[:10])
+                    raise CommandError(f"文章 #{article.pk} 有 {len(unresolved)} 段未通过重译。{details}。"
+                                       f"{translation_notes.strip()} 原文和原译文已保留。")
+            if len(translated) != len(blocks):
+                reason = "翻译服务未返回可对齐的正文块"
+            elif blocks_to_plain_text(translated) == blocks_to_plain_text(blocks):
+                reason = "候选正文没有译文变化"
+            elif ((bluepost and _bluepost_has_untranslated_blocks(blocks, translated))
+                  or service._blocks_look_polluted(blocks, translated)):
+                reason = "候选正文未通过质量检查"
+            else:
+                reason = ""
+            if reason:
+                raise CommandError(f"文章 #{article.pk} 未生成可用译文。{reason}。{translation_notes.strip()} 原文和原译文已保留。")
             values.update(content_blocks_cn=dumps_blocks(translated), content_cn=_legacy_pairs(blocks, translated))
             new_english = _english_count(translated, "")
 
@@ -104,5 +128,5 @@ class Command(BaseCommand):
             f"文章 #{article.pk} {status}。职业标题 {stats['class_headings']} 处，"
             f"列表游离节点 {stats['list_nodes']} 处，反斜杠 {stats['backslashes']} 个，"
             f"Diff 公共边界 {stats['diff_pairs']} 组，内嵌提示卡 {stats['inline_tooltips']} 处，"
-            f"译文残留长英文词 {old_english} → {new_english}。"
+            f"译文残留长英文词 {old_english} → {new_english}。{translation_notes}"
         )

@@ -990,6 +990,42 @@ _FABLED_EFFECT_TABLE = (
 
 
 class RetranslatePortalArticleTests(TestCase):
+    def test_bluepost_retranslation_keeps_valid_linked_segment_and_diagnoses_rejected_number(self):
+        first = '<p><a href="/details" data-original="fixture">Read the guide</a> for Season 3 set bonuses.</p>'
+        missing = '<p>The 2-piece set bonus increases damage by 4%.</p>'
+        prior = ('<p><a href="/details" data-original="fixture">阅读指南</a>，查看第3赛季套装加成。</p>'
+                 + missing)
+        article = WowArticle.objects.create(
+            source='blizzard_tracker', title='PTR Development Notes', title_cn='测试服开发笔记',
+            content_blocks=dumps_blocks([{'type': 'html', 'html': first + missing}]),
+            content_blocks_cn=dumps_blocks([{'type': 'html', 'html': prior, 'original_html': first + missing}]),
+        )
+        original = article.content_blocks_cn
+        bad_value = json.dumps(['四件套使伤害提高4%。'])
+        engine = FakeEngine(responses=[bad_value] * 3)
+        service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+        options = {'ids': str(article.pk), 'dry_run': True}
+        with patch('botend.management.commands.retranslate_portal_article.ArticleTranslationService',
+                   return_value=service):
+            with self.assertRaisesMessage(CommandError, '第 1 块第 2 段数值或单位校验失败'):
+                call_command('retranslate_portal_article', **options)
+            self.assertEqual(len(engine.prompts), 3)
+            for prompt, _ in engine.prompts:
+                self.assertEqual(json.loads(prompt.rsplit('输入JSON：\n', 1)[1]),
+                                 ['The 2-piece set bonus increases damage by 4%.'])
+            engine.responses = [json.dumps(['两件套使伤害提高4%。'])]
+            stdout = io.StringIO()
+            call_command('retranslate_portal_article', stdout=stdout, **options)
+            self.assertIn('保留旧译 1 段，新增 1 段', stdout.getvalue())
+            article.refresh_from_db()
+            self.assertEqual(article.content_blocks_cn, original)
+            engine.responses = [json.dumps(['两件套使伤害提高4%。'])]
+            call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+        article.refresh_from_db()
+        doc = BeautifulSoup(loads_blocks(article.content_blocks_cn)[0]['html'], 'html.parser')
+        self.assertEqual((doc.a.string, doc.a['href'], doc.a['data-original']), ('阅读指南', '/details', 'fixture'))
+        self.assertIn('两件套使伤害提高4%', json.loads(article.content_cn)[0]['translated'])
+
     def test_inline_tooltip_command_previews_saves_translates_and_serves_without_fetching(self):
         block = dumps_blocks([{"type": "html", "html": _FABLED_EFFECT_TABLE}])
         article = WowArticle.objects.create(source="wowhead", title="[PTR] Fabled Stats", title_cn="异闻属性",
@@ -1279,6 +1315,7 @@ class ArticleContentServiceTests(SimpleTestCase):
         self.assertFalse(has_matching_numbers(original, '第2赛季4件套使伤害提高3%。'))
         self.assertFalse(has_matching_numbers(original, '第3赛季四件套使伤害提高4%。'))
         self.assertFalse(has_matching_numbers(original, '第3赛季套装使伤害提高4%。'))
+        self.assertTrue(has_matching_numbers('Season 3 set bonuses increase damage.', '第3赛季套装提高伤害。'))
 
     def test_compound_units_magnitudes_and_calendar_months_preserve_number_facts(self):
         valid = (
