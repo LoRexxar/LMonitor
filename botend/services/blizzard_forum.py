@@ -2,6 +2,8 @@
 import hashlib
 import json
 import re
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
@@ -57,6 +59,35 @@ def forum_post_identity(url):
 
 def topic_id_from_url(url):
     return forum_post_identity(url)[1]
+
+
+def tracker_feed_items(xml, forum_url):
+    """Return official Tracker metadata, restricted to explicit posts on this forum."""
+    root = ET.fromstring(xml)
+    channel = root.find('channel')
+    if channel is None and root.tag != 'item':
+        raise ValueError('missing_tracker_channel')
+    items = channel.findall('item') if channel is not None else [root]
+    for item in items:
+        title = (item.findtext('title') or '').strip()
+        url = (item.findtext('link') or '').strip()
+        try:
+            identity = forum_post_identity(url)
+        except ValueError:
+            continue
+        if not title or identity[0] != forum_url or not identity[2]:
+            continue
+        creator = next(((child.text or '').strip() for child in item if child.tag.endswith('creator')), '')
+        pub_date = (item.findtext('pubDate') or '').strip()
+        try:
+            published = parsedate_to_datetime(pub_date)
+        except (TypeError, ValueError, OverflowError):
+            published = None
+        if published and not published.tzinfo:
+            published = None
+        metadata = dict(title=title, url=url, author=creator or None, source='blizzard_tracker',
+                        category='bluepost', is_active=True)
+        yield (item.findtext('guid') or '').strip(), identity, metadata, published
 
 
 def channel_payload(game_version, category_id=None, name='', url=''):
@@ -281,9 +312,11 @@ def record_metadata_failure(topic_id, attempted_at, write_guard=None, *, forum_u
 class ForumMetadataCollector:
     """One scan's exact-URL responses, shared by metadata and body consumers."""
 
-    def __init__(self, req, write_guard=None):
+    def __init__(self, req, write_guard=None, on_rate_limit=None):
         self.req = req
         self.write_guard = write_guard
+        self.on_rate_limit = on_rate_limit
+        self.rate_limited_forums = set()
         self.successful_topics = {}
         self.responses = {}
         self.blocked_urls = set()
@@ -297,6 +330,8 @@ class ForumMetadataCollector:
     def html_for_url(self, url):
         self.check_lease()
         forum_url, topic_id, number = forum_post_identity(url)
+        if forum_url in self.rate_limited_forums:
+            return ''
         if url in self.blocked_urls:
             raise TopicIdentityMismatch('response_topic_mismatch')
         if url in self.responses:
@@ -313,6 +348,10 @@ class ForumMetadataCollector:
         })
         # The request can outlive its owner, including a fresh-category body fetch.
         self.check_lease()
+        if self.on_rate_limit and getattr(response, 'status_code', 0) == 429:
+            self.rate_limited_forums.add(forum_url)
+            self.on_rate_limit(forum_url, response)
+            return ''
         if response is None or getattr(response, 'status_code', 0) != 200:
             raise ValueError('http_status')
         final_url = getattr(response, 'url', '')
@@ -359,6 +398,9 @@ class ForumMetadataCollector:
         try:
             html_text = self.html_for_url(article.url)
             if not html_text:
+                if forum_url in self.rate_limited_forums:
+                    self.last_error = 'forum_rate_limited'
+                    return False
                 raise ValueError('empty_response')
             topic = persist_topic_metadata(article, html_text, article.url,
                                            observed_at=attempted_at, write_guard=self.write_guard)

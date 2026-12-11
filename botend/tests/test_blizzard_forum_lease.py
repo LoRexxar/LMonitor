@@ -1,15 +1,19 @@
 """SQLite lease logic + real loopback HTTP; not an InnoDB contention proof."""
 from datetime import timedelta
+from email.utils import format_datetime
 from io import StringIO
 import json
+from pathlib import Path
 import socket
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlsplit
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import transaction
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from botend.tests import test_blizzard_forum as replay
@@ -18,8 +22,9 @@ from botend.models import (BlizzardForumCategory, BlizzardForumTopic, MonitorTas
 from botend.plugin_sync import claim_monitor_task
 from botend.controller.plugins.portal.PortalPostMonitor import PortalPostMonitor
 from botend.plugin_sync import BLIZZARD_BLUEPOST_FEED, BLIZZARD_BLUEPOST_TASK
-from botend.services.blizzard_forum import (FORUM_URL, ForumMetadataCollector,
+from botend.services.blizzard_forum import (EU_FORUM_URL, FORUM_URL, ForumMetadataCollector,
     persist_topic_metadata, validate_metadata_lease)
+from botend.services.monitor_task_execution import monitor_task_execution
 
 
 class BlizzardForumLeaseTests(TestCase):
@@ -53,6 +58,107 @@ class BlizzardForumLeaseTests(TestCase):
 
     def guard(self, task):
         return lambda: validate_metadata_lease(task.pk, 'exact-owner')
+
+    def test_archive_creates_only_verified_floor_and_queues_news_snapshot_once(self):
+        task = self.configured_task(bluepost=True)
+        url = EU_FORUM_URL + '/t/example/10023/7'
+        guid = 'eu.forums.blizzard.com-post-81126'
+        rss = (
+            '<rss xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>'
+            f'<item><title>Original title</title><link>{url}</link><guid>{guid}</guid>'
+            '<dc:creator>@Official-ex Official</dc:creator><pubDate>Fri, 11 Dec 2026 01:37:28 +0000</pubDate></item>'
+            f'<item><title>Another floor</title><link>{url[:-1]}8</link></item></channel></rss>'
+        )
+        floor = {'id': 81126, 'topic_id': 10023, 'post_number': 7, 'username': 'Official-ex', 'name': 'Official',
+                 'created_at': '2026-12-11T01:37:28.504Z', 'cooked': '<p>Exact original <strong>text</strong>.</p>'}
+        with TemporaryDirectory() as root:
+            rss_file, post_file = Path(root, 'tracker.xml'), Path(root, 'topic.json')
+            rss_file.write_text(rss, encoding='utf-8')
+            archive = {'forum_rss_file': rss_file, 'forum_post_file': post_file,
+                       'forum_url': url, 'forum_guid': guid}
+
+            def write_floor(post_id):
+                post_file.write_text(json.dumps({'id': 10023, 'post_stream': {'posts': [
+                    {**floor, 'id': post_id}, {**floor, 'id': 81127, 'post_number': 8, 'cooked': '<p>Other floor</p>'},
+                ]}}), encoding='utf-8')
+
+            write_floor(81127)
+            with self.assertRaisesMessage(CommandError, '唯一匹配的指定楼层'):
+                call_command('backfill_blizzard_official_articles', **archive)
+            write_floor(81126)
+            output = StringIO()
+            call_command('backfill_blizzard_official_articles', dry_run=True, stdout=output, **archive)
+            self.assertEqual(json.loads(output.getvalue())['publish_time'], '2026-12-11T01:37:28+00:00')
+            self.assertFalse(WowArticle.objects.exists())
+            with override_settings(NEWS_SNAPSHOT_ROOT=Path(root, 'news')), \
+                    patch('botend.services.ptr_spotlight_extras.write_ptr_spotlight_revision'), \
+                    self.captureOnCommitCallbacks(execute=True) as notifications:
+                call_command('backfill_blizzard_official_articles', stdout=StringIO(), **archive)
+            self.assertEqual(len(notifications), 1)
+            self.assertTrue(Path(root, 'news', 'revision.json').exists())
+            saved = WowArticle.objects.get()
+            self.assertEqual((saved.url, saved.author), (url, '@Official-ex Official'))
+            self.assertEqual(saved.content.splitlines(), ['Exact original', 'text', '.'])
+            self.assertEqual(saved.publish_time.isoformat(), '2026-12-11T01:37:28+00:00')
+            self.assertIn('<strong>text</strong>', saved.content_blocks)
+            with self.captureOnCommitCallbacks(execute=True) as repeats:
+                call_command('backfill_blizzard_official_articles', stdout=StringIO(), **archive)
+            self.assertEqual(repeats, [])
+            self.assertEqual(WowArticle.objects.count(), 1)
+        original_scan_time = task.last_scan_time
+        task.refresh_from_db()
+        self.assertEqual(task.last_scan_time, original_scan_time)
+        self.assertFalse(MonitorTaskLease.objects.exists())
+
+    def test_tracker_retry_after_survives_another_scan_and_leaves_us_running(self):
+        task = self.configured_task(bluepost=True)
+        task.flag = '[]'
+        task.save(update_fields=['flag'])
+        feed_path = '/g/blizzard-tracker/posts.rss'
+        feed = '<rss><channel/></rss>'
+        routes = {
+            FORUM_URL + feed_path: SimpleNamespace(status_code=200, text=feed),
+            EU_FORUM_URL + feed_path: SimpleNamespace(status_code=429, headers={'Retry-After': '1200'}),
+        }
+        transport = MagicMock()
+        transport.get.side_effect = lambda url, *args, **kwargs: routes[url]
+        before = timezone.now()
+        with monitor_task_execution('PortalPostMonitor', preferred_name=BLIZZARD_BLUEPOST_TASK) as claimed:
+            self.assertFalse(PortalPostMonitor(transport, claimed).update_blueposts())
+        task.refresh_from_db()
+        deadline = json.loads(task.flag)['retry_after'][EU_FORUM_URL]
+        self.assertGreaterEqual(deadline, (before + timedelta(seconds=1200)).timestamp())
+        transport.reset_mock()
+        with monitor_task_execution('PortalPostMonitor', preferred_name=BLIZZARD_BLUEPOST_TASK) as claimed:
+            self.assertTrue(PortalPostMonitor(transport, claimed).update_blueposts())
+        self.assertEqual([call.args[0] for call in transport.get.call_args_list], [FORUM_URL + feed_path])
+        routes[EU_FORUM_URL + feed_path] = SimpleNamespace(status_code=200, text=feed)
+        transport.reset_mock()
+        with patch('django.utils.timezone.now', return_value=before + timedelta(seconds=1205)), \
+                monitor_task_execution('PortalPostMonitor', preferred_name=BLIZZARD_BLUEPOST_TASK) as claimed:
+            self.assertTrue(PortalPostMonitor(transport, claimed).update_blueposts())
+        self.assertEqual([call.args[0] for call in transport.get.call_args_list],
+                         [FORUM_URL + feed_path, EU_FORUM_URL + feed_path])
+
+    def test_tracker_floor_rate_limit_stops_remaining_region_requests(self):
+        task = self.configured_task(bluepost=True)
+        url = EU_FORUM_URL + '/t/example/10023/7'
+        feed_path = '/g/blizzard-tracker/posts.rss'
+        items = ''.join(f'<item><title>Post</title><link>{link}</link></item>' for link in (url, url[:-1] + '8'))
+        resume = (timezone.now() + timedelta(hours=1)).replace(microsecond=0)
+        routes = {
+            FORUM_URL + feed_path: SimpleNamespace(status_code=200, text='<rss><channel/></rss>'),
+            EU_FORUM_URL + feed_path: SimpleNamespace(status_code=200, text=f'<rss><channel>{items}</channel></rss>'),
+            url: SimpleNamespace(status_code=429, headers={'Retry-After': format_datetime(resume, usegmt=True)}),
+        }
+        transport = MagicMock()
+        transport.get.side_effect = lambda url, *args, **kwargs: routes[url]
+        with monitor_task_execution('PortalPostMonitor', preferred_name=BLIZZARD_BLUEPOST_TASK) as claimed:
+            self.assertFalse(PortalPostMonitor(transport, claimed).update_blueposts())
+        self.assertEqual([call.args[0] for call in transport.get.call_args_list], list(routes))
+        task.refresh_from_db()
+        self.assertEqual(json.loads(task.flag)['retry_after'], {EU_FORUM_URL: resume.timestamp()})
+        self.assertFalse(WowArticle.objects.filter(url=url[:-1] + '8').exists())
 
     def test_loss_during_http_blocks_success_failure_and_new_topic_writes(self):
         task = self.claimed()

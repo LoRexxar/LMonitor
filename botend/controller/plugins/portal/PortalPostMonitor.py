@@ -1,8 +1,8 @@
 import hashlib
 import html
+import json
 import re
 import time
-import xml.etree.ElementTree as ET
 import email.utils
 import datetime
 from copy import copy
@@ -18,7 +18,8 @@ from django.db import transaction
 from utils.log import logger
 from botend.services.article_content_service import blocks_to_plain_text, dumps_blocks, extract_structured_article, loads_blocks, plain_text_to_blocks
 from botend.services.article_translation_service import build_translation_service
-from botend.services.blizzard_forum import FORUM_URLS, ForumMetadataCollector, forum_post_identity, validate_metadata_lease
+from botend.services.blizzard_forum import (FORUM_URLS, ForumMetadataCollector, forum_post_identity,
+                                           tracker_feed_items, validate_metadata_lease)
 from botend.services.blizzard_official_article import official_news_id, official_news_link
 from botend.services.blizzard_official_transport import fetch_official_blocks
 
@@ -140,7 +141,8 @@ class PortalPostMonitor(BaseScan):
             task = self.task
             owner = getattr(task, '_monitor_task_lease_owner', None) if isinstance(task, MonitorTask) else None
             guard = (lambda: validate_metadata_lease(task.pk, owner)) if isinstance(owner, str) and owner else None
-            self._forum_collector = ForumMetadataCollector(self.req, write_guard=guard)
+            on_rate_limit = self._defer_bluepost_forum if getattr(task, 'name', None) == BLIZZARD_BLUEPOST_TASK else None
+            self._forum_collector = ForumMetadataCollector(self.req, write_guard=guard, on_rate_limit=on_rate_limit)
         return self._forum_collector
 
     def ensure_article_channel(self, article, force=False):
@@ -156,7 +158,45 @@ class PortalPostMonitor(BaseScan):
             self.last_error_detail = '暴雪蓝贴抓取失败：' + '、'.join(urlparse(forum).hostname for forum in failed)
         return not failed
 
+    def _bluepost_state(self):
+        try:
+            state = json.loads(getattr(self.task, 'flag', None) or '{}')
+        except (TypeError, ValueError):
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
+        if not isinstance(state.get('retry_after'), dict):
+            state['retry_after'] = {}
+        return state
+
+    def _defer_bluepost_forum(self, forum_url, response):
+        # The shared scheduler still runs for the other region during this hold.
+        if getattr(self.task, 'name', None) != BLIZZARD_BLUEPOST_TASK:
+            return
+        header = getattr(response, 'headers', {}).get('Retry-After', '').strip()
+        now = timezone.now()
+        try:
+            if header.isascii() and header.isdecimal():
+                retry_at = now + datetime.timedelta(seconds=int(header))
+            else:
+                retry_at = email.utils.parsedate_to_datetime(header)
+                if not retry_at.tzinfo:
+                    retry_at = retry_at.replace(tzinfo=datetime.timezone.utc)
+        except (TypeError, ValueError, OverflowError):
+            return  # Follow the ordinary scheduler in the absence of a usable hint.
+        if retry_at <= now:
+            return
+        state = self._bluepost_state()
+        state['retry_after'][forum_url] = retry_at.timestamp()
+        self.task.flag = json.dumps(state, separators=(',', ':'))
+        if getattr(self.task, '_monitor_task_lease_owner', None):
+            self.task.save(update_fields=['flag'])
+        logger.info('[PortalPostMonitor] 蓝贴分区 {} 延后至 {}', forum_url, retry_at.isoformat())
+
     def _update_bluepost_feed(self, forum_url):
+        retry_at = self._bluepost_state()['retry_after'].get(forum_url)
+        if isinstance(retry_at, (int, float)) and retry_at > timezone.now().timestamp():
+            return True
         self._translate_budget = 3
         self._official_budget = 3  # attempts, not successes; do not exhaust the feed on failures
         if hasattr(self, '_forum_collector'):
@@ -165,44 +205,17 @@ class PortalPostMonitor(BaseScan):
         try:
             feed_url = forum_url + '/g/blizzard-tracker/posts.rss'
             resp = self.req.get(feed_url, 'Response', 0, '', headers={'User-Agent': 'Mozilla/5.0'})
+            if getattr(resp, 'status_code', 0) == 429:
+                self._defer_bluepost_forum(forum_url, resp)
             if not resp or resp.status_code != 200:
                 self.last_error_detail = '暴雪蓝贴 RSS 未返回有效响应'
                 return False
-            root = ET.fromstring(resp.text)
-            channel = root.find('channel')
-            if channel is None:
-                self.last_error_detail = '暴雪蓝贴 RSS 缺少频道'
-                return False
             seen = set()
-            for it in channel.findall('item'):
-                title = (it.findtext('title') or '').strip()
-                link = (it.findtext('link') or '').strip()
-                pub_date = (it.findtext('pubDate') or '').strip()
-                dt = None
-                if pub_date:
-                    try:
-                        dt = email.utils.parsedate_to_datetime(pub_date)
-                        if dt and dt.tzinfo:
-                            dt = dt.astimezone(timezone.get_current_timezone())
-                    except Exception:
-                        dt = None
-                creator = ''
-                for child in list(it):
-                    if child.tag.endswith('creator'):
-                        creator = (child.text or '').strip()
-                        break
-                if not title or not link:
-                    continue
-                try:
-                    identity = forum_post_identity(link)
-                except ValueError:
-                    continue
-                if identity[0] != forum_url or not identity[2] or identity in seen:
+            for _, identity, metadata, dt in tracker_feed_items(resp.text, forum_url):
+                if identity in seen:
                     continue
                 seen.add(identity)
                 # RSS owns metadata, not the last verified body's description.
-                metadata = dict(title=title, url=link, source='blizzard_tracker',
-                                category='bluepost', author=creator or None, is_active=True)
                 with transaction.atomic():
                     self._forum_metadata_collector().check_lease()
                     obj, created = self._upsert_bluepost(identity, metadata, dt)
@@ -218,6 +231,8 @@ class PortalPostMonitor(BaseScan):
                 # Board classification has no translation quota and also repairs complete articles.
                 if obj:
                     self.ensure_article_channel(obj)
+                if forum_url in self._forum_metadata_collector().rate_limited_forums:
+                    return False
                 # 1) 仅采集链接指定的楼层（不一定是主楼）
                 # 2) 标题/内容分段走 GLM 翻译（title_cn/content_cn）
                 if obj:
@@ -227,6 +242,8 @@ class PortalPostMonitor(BaseScan):
                     )
                     if did and allow_translate and (obj.content or '').strip():
                         self._translate_budget -= 1
+                if forum_url in self._forum_metadata_collector().rate_limited_forums:
+                    return False
                 if len(seen) >= 20:
                     break
             return True

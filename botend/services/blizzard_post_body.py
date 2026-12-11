@@ -25,6 +25,22 @@ def _replace_video_cards(fragment):
     return str(soup)
 
 
+def _topic_post(topic, topic_id, number):
+    if type(topic['id']) is not int or topic['id'] != topic_id:
+        raise ValueError('topic_identity')
+    posts = topic['post_stream']['posts']
+    if not isinstance(posts, list):
+        raise ValueError('post_stream')
+    matches = [post for post in posts if post['post_number'] == number]
+    if len(matches) != 1:
+        raise ValueError('post_number')
+    post = matches[0]
+    if (type(post['post_number']) is not int or type(post['topic_id']) is not int
+            or post['topic_id'] != topic_id):
+        raise ValueError('post_identity')
+    return post
+
+
 def extract_post_blocks(html, url):
     try:
         forum_url, topic_id, number = forum_post_identity(url)
@@ -37,19 +53,7 @@ def extract_post_blocks(html, url):
                 return []
             data = json.loads(scripts[0].string or '')
             topic = json.loads(data[f'topic_{topic_id}'])
-            if type(topic['id']) is not int or topic['id'] != topic_id:
-                return []
-            posts = topic['post_stream']['posts']
-            if not isinstance(posts, list):
-                return []
-            matches = [p for p in posts if p['post_number'] == number]
-            if len(matches) != 1:
-                return []
-            post = matches[0]
-            if (type(post['post_number']) is not int or type(post['topic_id']) is not int
-                    or post['topic_id'] != topic_id):
-                return []
-            fragment = post['cooked']
+            fragment = _topic_post(topic, topic_id, number)['cooked']
         else:
             canonical = soup.select('link[rel~=canonical][href]')
             if len(canonical) != 1 or forum_post_identity(canonical[0]['href'])[:2] != (forum_url, topic_id):
@@ -64,9 +68,24 @@ def extract_post_blocks(html, url):
     except (KeyError, TypeError, ValueError):
         return []
 
+    return _fragment_blocks(fragment, url)
+
+
+def extract_archived_post(document, url, post_id):
+    _, topic_id, number = forum_post_identity(url)
+    try:
+        post = _topic_post(json.loads(document), topic_id, number)
+        if type(post['id']) is not int or post['id'] != post_id:
+            raise ValueError('post_id')
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError('主题 JSON 未提供唯一匹配的指定楼层') from exc
+    return post, _fragment_blocks(post.get('cooked'), url)
+
+
+def _fragment_blocks(fragment, url):
     if not isinstance(fragment, str) or not fragment.strip():
         return []
-    # Reuse the normal HTML/lightbox cleanup only *after* isolating the post.
+    # Use the usual HTML/lightbox cleanup after isolating the post.
     fragment = _replace_video_cards(fragment)
     return extract_structured_article(f'<div class="article-content">{fragment}</div>',
                                       base_url=url, source='blizzard_tracker')
