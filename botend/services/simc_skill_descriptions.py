@@ -47,6 +47,30 @@ def _restore_feral_talent_name(action):
 _SPEC_IDS = {tuple(map(_key, identity)): spec_id for spec_id, identity in SPEC_IDENTITY_MAP.items()}
 
 
+# 兼容未附带专精说明的 71269 索引，沿用 e266d591 已核实的顺劈打击译文。
+_LEGACY_CLEAVING_STRIKES_TEXT = {
+    'blood': '当你在枯萎凋零中时，心脏打击可击中最多3名额外的敌人。 离开枯萎凋零后，其增益效果可持续4秒。',
+    'frost': '冷酷严冬期间，冰霜之镰额外造成20%的伤害。',
+    'unholy': '天灾打击和脓疮打击的伤害提高10%。',
+}
+_LEGACY_CLEAVING_STRIKES_CORRUPTION = '最多3天灾打击和脓疮打击的伤害提高10%。名额外的敌人'
+
+
+def _restore_legacy_cleaving_strikes(variant, specialization):
+    if variant.get('trait_entry_id') != 96202:
+        return
+    preferred = ('talent_description_zh', 'talent_description')
+    current = next((variant[field] for field in preferred if variant.get(field)), '')
+    corrupt = _LEGACY_CLEAVING_STRIKES_CORRUPTION in ''.join(current.split())
+    if corrupt or not tooltip_is_chinese(current):
+        if text := _LEGACY_CLEAVING_STRIKES_TEXT.get(specialization):
+            variant['talent_description_zh'] = text
+        elif corrupt:
+            for field in preferred:
+                if _LEGACY_CLEAVING_STRIKES_CORRUPTION in ''.join((variant.get(field) or '').split()):
+                    variant.pop(field)
+
+
 _PUBLIC_NAMES_71269 = {
     ('shaman', 'enhancement'): (114051, 'Ascendance', '升腾', 'wago_zhCN'),
     ('rogue', 'assassination'): (1250036, 'Inspiring Strike', '鼓舞打击', 'wago_zhCN'),
@@ -120,6 +144,8 @@ class FrozenPtrTooltipProjection:
         self.identity = _key(class_name), _key(spec_name)
         self.feral = self.reviewed_build and self.identity == ('druid', 'feral')
         self.spec_id = _SPEC_IDS.get(self.identity)
+        self.legacy_cleaving_strikes = (self.reviewed_build and self.identity[0] == 'deathknight'
+                                       and (reader is None or not reader.specialization_tooltips))
 
     @staticmethod
     def _put(row, field, candidates):
@@ -163,6 +189,8 @@ class FrozenPtrTooltipProjection:
         if self.feral:
             _restore_feral_talent_name(row)
         variant = row.get('variant')
+        if variant and self.legacy_cleaving_strikes:
+            _restore_legacy_cleaving_strikes(variant, self.identity[1])
         if self.reader is not None:
             self._put(row, 'description', self._spells(_action_spells(row)))
             if variant:

@@ -1,8 +1,10 @@
 import csv
 import hashlib
 import json
+import sqlite3
 import subprocess
 import tempfile
+from contextlib import closing
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -557,6 +559,7 @@ class PtrSkillSnapshotAPITests(TestCase):
         from botend.services.simc_ptr_spell_tooltips import open_ptr_spell_tooltips
 
         with open_ptr_spell_tooltips(proof) as reader:
+            self.assertTrue(reader.specialization_tooltips)
             self.assertEqual(reader.specialization_text(441829, 102), '')
         snapshot, _ = published_snapshot('ptr')
         snapshot.schema_revision = Snapshots.PTR_DATASET_SCHEMA_REVISION
@@ -591,21 +594,41 @@ class PtrSkillSnapshotAPITests(TestCase):
                 actor_payload={'class': klass, 'specialization': spec, 'actions': actions,
                                'ptr_skill_localization': proof}, unresolved_payload=[])
 
-        for spec, expected in cases.items():
-            with self.subTest(spec=spec):
-                response = self.client.get(self.url, {'branch': 'ptr', 'view': 'actor_page',
-                                                     'snapshot_id': snapshot.pk, 'actor_id': rows[spec].pk})
-                self.assertEqual(response.status_code, 200, response.content)
-                page = response.json()['data']['snapshot']
-                rows_by_talent = {item['variant']['talent_id']: item for item in page['actors'][0]['actions']}
-                facet = next(item for item in page['actor_page']['facets']['talents'] if item['key'] == 'talent:87348')
-                self.assertEqual(rows_by_talent[87348]['variant'].get('talent_description_zh', ''), expected)
-                self.assertEqual(facet['description'], expected)
-                self.assertEqual(rows_by_talent[87348]['product'], action['product'])
-                frozen = druid_action if spec in ('guardian', 'feral') else action
-                self.assertEqual(Storage.read_document(rows[spec], 'actor_payload')['actions'][0], frozen)
-                if spec == 'blood':
-                    self.assertEqual(rows_by_talent[92345]['variant']['talent_description_zh'], '已有正确的上下文说明。')
+        def check_page(spec, expected):
+            response = self.client.get(self.url, {'branch': 'ptr', 'view': 'actor_page',
+                                                 'snapshot_id': snapshot.pk, 'actor_id': rows[spec].pk})
+            self.assertEqual(response.status_code, 200, response.content)
+            page = response.json()['data']['snapshot']
+            rows_by_talent = {item['variant']['talent_id']: item for item in page['actors'][0]['actions']}
+            facet = next(item for item in page['actor_page']['facets']['talents'] if item['key'] == 'talent:87348')
+            self.assertEqual(rows_by_talent[87348]['variant'].get('talent_description_zh', ''), expected)
+            self.assertEqual(facet['description'], expected)
+            self.assertEqual(rows_by_talent[87348]['product'], action['product'])
+            frozen = druid_action if spec in ('guardian', 'feral') else action
+            self.assertEqual(Storage.read_document(rows[spec], 'actor_payload')['actions'][0], frozen)
+            if spec == 'blood':
+                self.assertEqual(rows_by_talent[92345]['variant']['talent_description_zh'], '已有正确的上下文说明。')
+
+        legacy = root / 'legacy.sqlite3'
+        with closing(sqlite3.connect(target.with_suffix('.tooltips.sqlite3'))) as prepared, \
+                closing(sqlite3.connect(legacy.with_suffix('.tooltips.sqlite3'))) as legacy_db:
+            prepared.backup(legacy_db)
+            legacy_db.execute('DROP TABLE specialization_tooltip')
+            legacy_db.commit()
+
+        with patch.dict(PTR_71269_SPELL_SOURCE, proof):
+            with patch('botend.services.simc_skill_descriptions._restore_legacy_cleaving_strikes',
+                       side_effect=AssertionError('带附表时须走共用解析')):
+                for spec, expected in cases.items():
+                    with self.subTest(spec=spec, scoped=True):
+                        check_page(spec, expected)
+            with patch('botend.services.wow_spell_display._ptr_spell_name_index', return_value=legacy):
+                with open_ptr_spell_tooltips(proof) as reader:
+                    self.assertFalse(reader.specialization_tooltips)
+                    self.assertEqual(reader.spell(316916)[2], 'missing')
+                for spec in ('blood', 'unholy'):
+                    with self.subTest(spec=spec, scoped=False):
+                        check_page(spec, cases[spec])
 
     def test_blood_reference_build_names_are_frozen_through_generation_and_paging(self):
         previous, _ = published_snapshot('ptr')
