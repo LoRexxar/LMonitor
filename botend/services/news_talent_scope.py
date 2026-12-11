@@ -197,7 +197,7 @@ def _skill_mentions(text, cls, spec):
         name = m.group()
         key = name.casefold()
         if key not in _CLASSES and key not in _SPECS and key not in _COMMON_ENGLISH_NON_SKILL_WORDS and (
-                _skill_context(text[:m.start()], text[m.end():]) or name == text.strip()):
+                _skill_context(text[:m.start()], text[m.end():], scoped=bool(spec)) or name == text.strip()):
             yield m, name
     if (cls, spec) == ('Druid', 'Guardian') and text.startswith(('2-Set Bonus:', '4-Set Bonus:')):
         for group in _GUARDIAN_GROUP.finditer(text):

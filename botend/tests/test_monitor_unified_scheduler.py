@@ -75,6 +75,37 @@ class SchedulerFixtures:
 
 
 class UnifiedSchedulerAdmissionTests(SchedulerFixtures, TestCase):
+    def test_blizzard_bluepost_feed_has_its_own_ten_minute_lease(self):
+        from LMonitor.config import Monitor_Type_BaseObject_List
+        from botend.controller.plugins.portal.PortalPostMonitor import PortalPostMonitor
+
+        idx = Monitor_Type_BaseObject_List.index(PortalPostMonitor)
+        regular = self.task('PortalPostMonitor', type=idx, last_scan_time=self.now, proxy_enabled=True)
+        skips = set(range(len(Monitor_Type_BaseObject_List))) - {idx}
+        self.assertEqual(scheduler.sync_monitortasks_from_plugin_list(Monitor_Type_BaseObject_List,
+                                                                      skip_indexes=skips), 1)
+        self.assertEqual(scheduler.sync_monitortasks_from_plugin_list(Monitor_Type_BaseObject_List,
+                                                                      skip_indexes=skips), 0)
+        bluepost = MonitorTask.objects.get(name=scheduler.BLIZZARD_BLUEPOST_TASK)
+        bluepost.last_scan_time = self.now
+        bluepost.save(update_fields=['last_scan_time'])
+        regular.refresh_from_db()
+        self.assertEqual((regular.wait_time, bluepost.wait_time), (3600, 600))
+        self.assertTrue(bluepost.proxy_enabled)
+        self.assertNotEqual(scheduler.monitor_scope_key(regular), scheduler.monitor_scope_key(bluepost))
+        self.assertIsNone(self.claim(now=self.now + timedelta(minutes=9, seconds=59)))
+        self.assert_claim(bluepost, now=self.now + timedelta(minutes=10))
+        monitor = PortalPostMonitor(Mock(), bluepost)
+        with patch.object(monitor, 'update_blueposts', return_value=True) as collect, \
+                patch.object(monitor, 'update_exwind_latest') as exwind, \
+                patch.object(monitor, 'update_blizzard_cn_news') as china, \
+                patch.object(monitor, 'update_nga_hot') as nga, \
+                patch('botend.services.icy_veins_news.update_news') as icy:
+            self.assertTrue(monitor.scan(bluepost.target))
+        collect.assert_called_once_with()
+        for other in (exwind, china, nga, icy):
+            other.assert_not_called()
+
     def test_three_shorts_fill_shared_pool_without_separate_two_short_cap(self):
         tasks = [self.task(name) for name in ('ngaMonitor', 'PortalPostMonitor', 'wowheadMonitor')]
         claimed = [self.claim(owner='worker-{}'.format(i)) for i in range(3)]

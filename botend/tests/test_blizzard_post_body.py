@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 from django.test import TestCase
 
 from botend.controller.plugins.portal.PortalPostMonitor import PortalPostMonitor
+from botend.services.blizzard_forum import FORUM_URL as US_FORUM_URL
 from botend.models import WowArticle
 from botend.services.article_content_service import blocks_to_plain_text
 
@@ -35,6 +36,25 @@ class BlizzardPostBodyTests(TestCase):
     def blocks(self, html, url):
         with patch.object(self.monitor, '_blizzard_detail_html', return_value=html):
             return self.monitor._fetch_blizzard_tracker_blocks(url)
+
+    def test_us_podcast_saves_title_link_and_no_fabricated_text(self):
+        topic = 2446059
+        url = BASE + f'{topic}/1'
+        video_title = 'Design Philosophy | Episode 10 - The WoW: Forever Podcast'
+        href = 'https://www.youtube.com/watch?v=7ZpIqLlEYKw'
+        card = (f'<div class="youtube-onebox lazy-video-container" data-video-title="{video_title}">'
+                f'<a href="{href}"><img src="https://img.youtube.com/thumbnail.jpg"></a></div>')
+        article = WowArticle.objects.create(url=url, source='blizzard_tracker', content='')
+        with patch.object(self.monitor, '_blizzard_detail_html', return_value=page([(1, card), (2, REPLY)], topic=topic)):
+            self.assertTrue(self.monitor._ensure_article_filled_and_translated(article, 'blizzard_tracker'))
+            self.assertFalse(self.monitor._ensure_article_filled_and_translated(article, 'blizzard_tracker'))
+        article.refresh_from_db()
+        self.assertEqual((article.content, article.content_cn, article.content_blocks_cn), ('', '', ''))
+        self.assertIn(video_title, article.content_blocks)
+        self.assertIn(href, article.content_blocks)
+        self.assertNotIn('thumbnail.jpg', article.content_blocks)
+        self.assertNotIn('Herbalism', article.content_blocks)
+        self.monitor.translation_service.translate_article_fields.assert_not_called()
 
     def test_preloaded_selects_requested_floor_not_longest_or_array_index(self):
         html = page([(10, REPLY), (1, FIRST)], dom=f'<main>{REPLY}</main>')
@@ -139,7 +159,7 @@ class BlizzardPostBodyTests(TestCase):
         detail = page([(10, REPLY)], dom=f'<main>{REPLY}</main>')
         self.monitor.req.get.side_effect = [SimpleNamespace(status_code=200, text=rss),
                                             SimpleNamespace(status_code=200, text=detail, url=url)]
-        self.monitor.update_blueposts()
+        self.monitor._update_bluepost_feed(US_FORUM_URL)
         article.refresh_from_db()
         self.assertEqual(article.title, 'News')
         self.assertEqual({k: getattr(article, k) for k in old}, old)

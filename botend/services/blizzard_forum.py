@@ -12,6 +12,8 @@ from botend.models import (BlizzardForumCategory, BlizzardForumTopic, WowArticle
                            MonitorTask, MonitorTaskLease, MonitorTaskLeaseLost)
 
 FORUM_URL = 'https://us.forums.blizzard.com/en/wow'
+EU_FORUM_URL = 'https://eu.forums.blizzard.com/en/wow'
+FORUM_URLS = (FORUM_URL, EU_FORUM_URL)
 METADATA_TTL_SECONDS = 6 * 60 * 60
 METADATA_RETRY_SECONDS = 15 * 60
 
@@ -26,30 +28,35 @@ def _positive_id(value):
     return value
 
 
-def _source_path(url):
+def forum_url_from_url(url):
     try:
         if (not isinstance(url, str) or len(url) > 2000 or '\\' in url
                 or any(char.isspace() or ord(char) < 32 for char in url)):
             raise ValueError('invalid_forum_url')
         p = urlsplit(url)
-        if (p.scheme != 'https' or p.netloc != 'us.forums.blizzard.com'
+        base = f'{p.scheme}://{p.netloc}/en/wow'
+        if (base not in FORUM_URLS
                 or p.query or p.fragment or not p.path.startswith('/en/wow/')):
             raise ValueError('invalid_forum_url')
-        return p.path
+        return base
     except (TypeError, AttributeError):
         raise ValueError('invalid_forum_url') from None
 
 
-def topic_id_from_url(url):
-    path = _source_path(url)
-    # A trailing post number is never the topic identity. No coercion/normalisation.
-    short = re.fullmatch(r'/en/wow/t/([1-9][0-9]*)(?:/[1-9][0-9]*)?/?', path)
+def forum_post_identity(url):
+    base = forum_url_from_url(url)
+    path = urlsplit(url).path
+    match = re.fullmatch(r'/en/wow/t/(?:([^/]+)/)?([1-9][0-9]*)(?:/([1-9][0-9]*))?/?', path)
+    short = re.fullmatch(r'/en/wow/t/([1-9][0-9]*)(?:/([1-9][0-9]*))?/?', path)
     if short:
-        return int(short[1])
-    match = re.fullmatch(r'/en/wow/t/([^/]+)/([1-9][0-9]*)(?:/[1-9][0-9]*)?/?', path)
-    if not match or match[1].isdigit():
+        return base, int(short[1]), int(short[2]) if short[2] else None
+    if not match or not match[1] or match[1].isdigit():
         raise ValueError('invalid_topic_url')
-    return int(match[2])
+    return base, int(match[2]), int(match[3]) if match[3] else None
+
+
+def topic_id_from_url(url):
+    return forum_post_identity(url)[1]
 
 
 def channel_payload(game_version, category_id=None, name='', url=''):
@@ -75,7 +82,9 @@ def article_channel(article):
     return channel_payload(category.game_version, category.external_id, category.name, category.url)
 
 
-def _version(chain):
+def _version(chain, forum_url):
+    if forum_url != FORUM_URL:
+        return ''  # US numbers are not EU category identities.
     ids = [c['external_id'] for c in chain]
     # Product channel wins for the explicitly classified Forever Beta board.
     if 349 in ids:
@@ -91,7 +100,7 @@ def _version(chain):
 
 
 def parse_topic_metadata(html_text, url):
-    expected_id = topic_id_from_url(url)
+    forum_url, expected_id, _ = forum_post_identity(url)
     soup = BeautifulSoup(html_text, 'html.parser')
     scripts = soup.select('script#data-preloaded')
     if len(scripts) != 1:
@@ -144,7 +153,7 @@ def parse_topic_metadata(html_text, url):
         items = breadcrumbs[0].select('[itemprop="itemListElement"]')
         if len(items) != len(chain):
             raise ValueError('breadcrumb_chain_mismatch')
-        path = FORUM_URL + '/c'
+        path = forum_url + '/c'
         for pos, (item, category) in enumerate(zip(items, chain), 1):
             path += '/' + category['slug']
             category_url = path + '/' + str(category['external_id'])
@@ -153,31 +162,35 @@ def parse_topic_metadata(html_text, url):
             positions = item.select('[itemprop="position"]')
             if len(anchors) != 1 or len(names) != 1 or len(positions) != 1:
                 raise ValueError('invalid_breadcrumb')
-            actual_url = urljoin(FORUM_URL + '/', anchors[0].get('href', ''))
-            _source_path(actual_url)
+            actual_url = urljoin(forum_url + '/', anchors[0].get('href', ''))
             if (actual_url != category_url or names[0].get_text(strip=True) != category['name']
                     or positions[0].get('content') != str(pos)):
                 raise ValueError('breadcrumb_category_mismatch')
             category['url'] = actual_url
-            category['game_version'] = _version(chain[:pos])
-        return {'forum_url': FORUM_URL, 'topic_id': expected_id, 'categories': chain,
+            category['game_version'] = _version(chain[:pos], forum_url)
+        return {'forum_url': forum_url, 'topic_id': expected_id, 'categories': chain,
                 'source_url': url, 'response_sha256': hashlib.sha256(html_text.encode('utf-8')).hexdigest()}
     except (KeyError, TypeError, json.JSONDecodeError) as exc:
         raise ValueError('invalid_preloaded_metadata') from exc
 
 
-def _article_identity(article, topic_id):
-    if article.source != 'blizzard_tracker' or topic_id_from_url(article.url) != topic_id:
+def _article_identity(article, forum_url, topic_id):
+    if article.source != 'blizzard_tracker' or forum_post_identity(article.url)[:2] != (forum_url, topic_id):
         raise TopicIdentityMismatch('article_topic_mismatch')
 
 
 def validate_metadata_lease(task_id, owner):
     """Inside atomic(): scheduler-compatible all-parent → exact-lease fencing."""
-    from botend.plugin_sync import monitor_scope_key
+    from botend.plugin_sync import BLIZZARD_BLUEPOST_TASK, monitor_scope_key
     tasks = list(MonitorTask.objects.select_for_update().order_by('id'))
-    task = next((row for row in tasks if row.pk == task_id and row.name == 'PortalPostMonitor'), None)
+    task = next((row for row in tasks if row.pk == task_id
+                 and row.name in ('PortalPostMonitor', BLIZZARD_BLUEPOST_TASK)), None)
     if task is None:
         raise MonitorTaskLeaseLost('metadata task is missing')
+    if task.name != BLIZZARD_BLUEPOST_TASK and any(
+        row.type == task.type and row.name == BLIZZARD_BLUEPOST_TASK for row in tasks
+    ):
+        raise MonitorTaskLeaseLost('暴雪蓝贴已经独立调度，刷新论坛元数据须使用该任务租约')
     now = timezone.now()
     scope_ids = [row.pk for row in tasks if monitor_scope_key(row) == monitor_scope_key(task)]
     leases = list(MonitorTaskLease.objects.select_for_update().filter(task_id__in=scope_ids).order_by('task_id'))
@@ -194,9 +207,7 @@ def attach_topic(article, topic, write_guard=None):
         if write_guard:
             write_guard()
         locked = WowArticle.objects.select_for_update().get(pk=article.pk)
-        _article_identity(locked, topic.external_id)
-        if topic.forum_url != FORUM_URL:
-            raise TopicIdentityMismatch('topic_forum_mismatch')
+        _article_identity(locked, topic.forum_url, topic.external_id)
         if locked.blizzard_topic_id != topic.pk:
             locked.blizzard_topic = topic
             locked.save(update_fields=['blizzard_topic'])
@@ -206,7 +217,8 @@ def attach_topic(article, topic, write_guard=None):
 
 def persist_topic_metadata(article, html_text, url, observed_at=None, write_guard=None):
     metadata = parse_topic_metadata(html_text, url)
-    _article_identity(article, metadata['topic_id'])
+    forum_url = metadata['forum_url']
+    _article_identity(article, forum_url, metadata['topic_id'])
     observed_at = observed_at or timezone.now()
     if timezone.is_naive(observed_at):
         raise ValueError('naive_observation_time')
@@ -214,15 +226,15 @@ def persist_topic_metadata(article, html_text, url, observed_at=None, write_guar
         if write_guard:
             write_guard()
         locked_article = WowArticle.objects.select_for_update().get(pk=article.pk)
-        _article_identity(locked_article, metadata['topic_id'])
+        _article_identity(locked_article, forum_url, metadata['topic_id'])
         topic, _ = BlizzardForumTopic.objects.get_or_create(
-            forum_url=FORUM_URL, external_id=metadata['topic_id'])
+            forum_url=forum_url, external_id=metadata['topic_id'])
         topic = BlizzardForumTopic.objects.select_for_update().get(pk=topic.pk)
         if topic.last_observed_at is None or topic.last_observed_at < observed_at:
             parent = None
             for facts in metadata['categories']:
                 category, _ = BlizzardForumCategory.objects.get_or_create(
-                    forum_url=FORUM_URL, external_id=facts['external_id'],
+                    forum_url=forum_url, external_id=facts['external_id'],
                     defaults={k: facts[k] for k in ('name', 'slug', 'url', 'game_version')})
                 category = BlizzardForumCategory.objects.select_for_update().get(pk=category.pk)
                 if category.last_observed_at is None or category.last_observed_at < observed_at:
@@ -250,13 +262,13 @@ def persist_topic_metadata(article, html_text, url, observed_at=None, write_guar
     return topic
 
 
-def record_metadata_failure(topic_id, attempted_at, write_guard=None):
+def record_metadata_failure(topic_id, attempted_at, write_guard=None, *, forum_url=FORUM_URL):
     """Shared bounded cooldown; don't slide an existing future deadline on each read."""
     from datetime import timedelta
     with transaction.atomic():
         if write_guard:
             write_guard()
-        topic, _ = BlizzardForumTopic.objects.get_or_create(forum_url=FORUM_URL, external_id=topic_id)
+        topic, _ = BlizzardForumTopic.objects.get_or_create(forum_url=forum_url, external_id=topic_id)
         topic = BlizzardForumTopic.objects.select_for_update().get(pk=topic.pk)
         # A successful concurrent response newer than this attempt wins.
         if topic.last_observed_at and topic.last_observed_at >= attempted_at:
@@ -284,12 +296,12 @@ class ForumMetadataCollector:
 
     def html_for_url(self, url):
         self.check_lease()
-        topic_id = topic_id_from_url(url)
+        forum_url, topic_id, number = forum_post_identity(url)
         if url in self.blocked_urls:
             raise TopicIdentityMismatch('response_topic_mismatch')
         if url in self.responses:
             return self.responses[url]
-        topic = BlizzardForumTopic.objects.filter(forum_url=FORUM_URL, external_id=topic_id).first()
+        topic = BlizzardForumTopic.objects.filter(forum_url=forum_url, external_id=topic_id).first()
         now = timezone.now()
         if topic and topic.metadata_retry_at and topic.metadata_retry_at > now:
             return ''
@@ -297,14 +309,14 @@ class ForumMetadataCollector:
         self.responses[url] = ''
         response = self.req.get(url, 'Response', 0, '', headers={
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0',
-            'Referer': 'https://us.forums.blizzard.com/',
+            'Referer': forum_url + '/',
         })
         # The request can outlive its owner, including a fresh-category body fetch.
         self.check_lease()
         if response is None or getattr(response, 'status_code', 0) != 200:
             raise ValueError('http_status')
         final_url = getattr(response, 'url', '')
-        if final_url and topic_id_from_url(final_url) != topic_id:
+        if final_url and forum_post_identity(final_url) not in ((forum_url, topic_id, number), (forum_url, topic_id, None)):
             self.blocked_urls.add(url)
             raise TopicIdentityMismatch('redirect_topic_mismatch')
         text = response.text or ''
@@ -326,22 +338,23 @@ class ForumMetadataCollector:
         try:
             if article.source != 'blizzard_tracker':
                 return False
-            topic_id = topic_id_from_url(article.url)
+            forum_url, topic_id, _ = forum_post_identity(article.url)
         except ValueError as exc:
             self.last_error = type(exc).__name__
             return False
         topic = BlizzardForumTopic.objects.select_related('category').filter(
-            forum_url=FORUM_URL, external_id=topic_id).first()
+            forum_url=forum_url, external_id=topic_id).first()
+        identity = (forum_url, topic_id)
         if topic and topic.metadata_retry_at and topic.metadata_retry_at > attempted_at:
             self.last_error = 'metadata_cooldown'
             return False
-        if topic_id in self.successful_topics:
-            attach_topic(article, self.successful_topics[topic_id], write_guard=self.write_guard)
+        if identity in self.successful_topics:
+            attach_topic(article, self.successful_topics[identity], write_guard=self.write_guard)
             return True
         if (not force and topic and topic.category_id and topic.last_observed_at
                 and (attempted_at - topic.last_observed_at).total_seconds() < METADATA_TTL_SECONDS):
             attach_topic(article, topic, write_guard=self.write_guard)
-            self.successful_topics[topic_id] = topic
+            self.successful_topics[identity] = topic
             return True
         try:
             html_text = self.html_for_url(article.url)
@@ -349,11 +362,11 @@ class ForumMetadataCollector:
                 raise ValueError('empty_response')
             topic = persist_topic_metadata(article, html_text, article.url,
                                            observed_at=attempted_at, write_guard=self.write_guard)
-            self.successful_topics[topic_id] = topic
+            self.successful_topics[identity] = topic
             return True
         except MonitorTaskLeaseLost:
             raise
         except Exception as exc:
             self.last_error = type(exc).__name__
-            record_metadata_failure(topic_id, attempted_at, write_guard=self.write_guard)
+            record_metadata_failure(topic_id, attempted_at, write_guard=self.write_guard, forum_url=forum_url)
             return False

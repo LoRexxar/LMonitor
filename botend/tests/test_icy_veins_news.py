@@ -138,12 +138,13 @@ class IcyVeinsParserTests(SimpleTestCase):
         self.assertEqual(req.get.call_count, 1)
 
     def test_portal_runs_other_sources_before_reporting_icy_failure(self):
-        monitor = PortalPostMonitor.__new__(PortalPostMonitor)
+        monitor = PortalPostMonitor(Mock(), None)
         for method in ('update_blueposts', 'update_exwind_latest', 'update_blizzard_cn_news', 'update_nga_hot'):
             setattr(monitor, method, Mock())
         with patch.object(icy, 'update_news', side_effect=ValueError('站点验证失败')):
             self.assertFalse(monitor.scan(''))
         monitor.update_nga_hot.assert_called_once()
+        monitor.update_blueposts.assert_not_called()
         self.assertEqual(monitor.last_error_detail, '站点验证失败')
 
     def test_translation_fetch_does_not_fall_back_to_whole_page(self):

@@ -90,9 +90,11 @@ def lightweight_rows():
               'blizzard_topic__category__name', 'blizzard_topic__category__url')
     return (WowArticle.objects.filter(is_active=True)
             .annotate(content_flag=Substr('content', 1, 1), translation_flag=Substr('content_cn', 1, 1),
+                      blocks_prefix=Case(When(source='blizzard_tracker', then=Substr('content_blocks', 1, 2)),
+                                         default=Value(''), output_field=CharField()),
                       preview=Case(When(source='nga', reply_count__gt=20, then=Substr('content', 1, 600)),
                                    default=Value(''), output_field=CharField()))
-            .values(*fields, 'content_flag', 'translation_flag', 'preview')
+            .values(*fields, 'content_flag', 'blocks_prefix', 'translation_flag', 'preview')
             .order_by('-publish_time', '-id').iterator(chunk_size=1000))
 
 
@@ -127,7 +129,9 @@ def _project(row):
         'source': row['source'] or '', 'category': row['category'] or '',
         'publish_time': published.astimezone(NEWS_TIMEZONE).strftime('%Y-%m-%d %H:%M:%S') if published else '',
         'reply_count': int(row['reply_count'] or 0),
-        'has_content': bool(row['content_flag']), 'has_translation': bool(row['translation_flag']),
+        'has_content': bool(row['content_flag'] or
+                            (row['source'] == 'blizzard_tracker' and row.get('blocks_prefix') == '[{')),
+        'has_translation': bool(row['translation_flag']),
         '_published': published.timestamp() if published else None,
         '_author': row['author'] or '', '_board': row['nga_board_id'],
         '_preview': '',
@@ -239,12 +243,12 @@ def refresh_news_snapshot(*, poll=False):
                                     'count': len(home_chunk),
                                     'sources': dict(Counter(row['source'] for row in home_chunk))})
             for raw in lightweight_rows():
-                # Exclude feedback threads from all news lists, not from the article store.
-                if any('feedback' in (raw[key] or '').casefold() for key in ('title', 'title_cn')):
+                feedback = any('feedback' in (raw[key] or '').casefold() for key in ('title', 'title_cn'))
+                if feedback and raw['source'] != 'blizzard_tracker':
                     continue
                 row = _project(raw)
                 flags = {
-                    'blueposts': row['category'] == 'bluepost',
+                    'blueposts': row['category'] == 'bluepost' and not feedback,
                     'exwind': row['source'] in ('exwind', 'blizzard_cn'),
                     'wowhead': row['source'] == 'wowhead' and row['category'] == 'news',
                     'icy_veins': row['source'] == 'icy_veins' and row['category'] == 'news',
@@ -275,7 +279,7 @@ def refresh_news_snapshot(*, poll=False):
                 if not row['title']:
                     continue
                 # The central archive stream is already ordered by -publish_time, -id.
-                if _ptr_eligible(row):
+                if not feedback and _ptr_eligible(row):
                     ptr_candidates.append(row)
                 source_counts[row['source']] += 1
                 row_month = timezone.localtime(raw['publish_time']).strftime('%Y-%m') if raw['publish_time'] else 'undated'

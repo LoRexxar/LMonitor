@@ -1,6 +1,7 @@
 import json
 import re
 import time
+from collections import Counter
 from typing import Any, Callable, Dict, List, Optional, Type
 from urllib.parse import urljoin
 
@@ -9,6 +10,7 @@ from django.conf import settings
 
 from core.glm import GLMClient
 from botend.services.article_content_service import (
+    INLINE_MARK, _has_english_prose,
     apply_html_block_translations, article_blocks_match_reference, blocks_to_plain_text, dumps_blocks,
     has_matching_numbers, html_block_translation_segments, loads_blocks, translate_blocks,
 )
@@ -23,6 +25,44 @@ _LIVE_TITLE_PREFIX_RE = re.compile(r"^\s*\[\s*live\s*\]\s*", re.IGNORECASE)
 _TRANSLATED_LIVE_TITLE_PREFIX_RE = re.compile(r"^\s*\[(?:直播|实时|正式服)\]\s*")
 _FOREVER_TITLE_PREFIX_RE = re.compile(r"^\s*\[无限\]\s*")
 _NEWS_TITLE_PREFIX_RE = re.compile(r"^\s*\[(?:正式服|怀旧服|无限|魔兽世界)(?:/(?:正式服|怀旧服|无限))*\]\s*")
+_HAN_TEXT = re.compile(r"[\u3400-\u9fff]+")
+_PROSE_URL = re.compile(r"https?://\S+")
+_ENGLISH_PHRASE = re.compile(r"(?=\b([A-Za-z]+\s+[A-Za-z]+\s+[A-Za-z]+)\b)")
+
+
+def _visible_translation_text(text):
+    return _PROSE_URL.sub("", INLINE_MARK.sub("", text)).strip()
+
+
+def _bluepost_prose(text):
+    return _has_english_prose(_visible_translation_text(text))
+
+
+def _bluepost_translation_accepted(source, translated):
+    if Counter(_PROSE_URL.findall(source)) != Counter(_PROSE_URL.findall(translated)):
+        return False
+    source, translated = map(_visible_translation_text, (source, translated))
+    translated_lower = translated.casefold()
+    return (translated != source and bool(_HAN_TEXT.search(translated))
+            and all(translated.count(part) >= count for part, count in Counter(_HAN_TEXT.findall(source)).items())
+            and not any(_has_english_prose(part) and part.casefold() in translated_lower
+                        for part in _ENGLISH_PHRASE.findall(source)))
+
+
+def _bluepost_has_untranslated_blocks(source, translated):
+    for original, localized in zip(source, translated):
+        if original.get("type") == localized.get("type") == "html":
+            _, originals = html_block_translation_segments(original.get("html") or "")
+            _, translations = html_block_translation_segments(localized.get("html") or "")
+            previous = {_visible_translation_text(segment.visible_text) for segment in translations}
+            if any(_bluepost_prose(segment.visible_text) and _visible_translation_text(segment.visible_text) in previous
+                   for segment in originals):
+                return True
+        elif original.get("type") in ("paragraph", "heading", "quote", "list_item"):
+            text = original.get("text") or ""
+            if text == localized.get("text") and _bluepost_prose(text):
+                return True
+    return False
 
 
 def normalize_translated_title(source_title: str, translated_title: str) -> str:
@@ -191,6 +231,7 @@ class ArticleTranslationService:
             "请把下面 JSON 数组中的每个英文字符串翻译成自然、完整的中文，保持数组长度与顺序一致。"
             "除形如 ⟦WOWTERM_001⟧ 的术语占位符外，不得保留英文普通词、英文说明词或英文技能名；"
             "术语没有本地中文映射时，也应译成中文而不是保留英文。"
+            "原文若混有已经存在的中文，请原样保留这些中文，只翻译其中的英文。"
             "数组中形如 ⟦WOWTERM_001⟧ 的术语占位符必须原样保留，不得翻译、改写、拆分或删除。"
             "原样保留所有成对的 ⟦TAG_1⟧…⟦/TAG_1⟧ 和独立的 ⟦ATOM_1⟧，保持配对与嵌套，标签内文字仍需翻译。"
             "完整保留数值、小数、百分比、时间与距离单位及其含义。勿互换持续时间、触发间隔、删除值与新增值。"
@@ -211,10 +252,13 @@ class ArticleTranslationService:
     def last_error(self) -> str:
         return getattr(self.engine, "last_error", "") or ""
 
-    def translate_title(self, title: str, *, glossary: Optional[WowNewsGlossary] = None, branch: str = 'retail') -> str:
+    def translate_title(self, title: str, *, glossary: Optional[WowNewsGlossary] = None, branch: str = 'retail',
+                        bluepost: bool = False) -> str:
         title = (title or "").strip()
         if not title or not self.available():
             return ""
+        if bluepost and not _bluepost_prose(title):
+            return title
         glossary = glossary or self._default_glossary(branch)
         title_for_translation = _PTR_TITLE_PREFIX_RE.sub("", title, count=1)
         title_for_translation = _NEWS_TITLE_PREFIX_RE.sub("", _LIVE_TITLE_PREFIX_RE.sub("", title_for_translation, count=1), count=1)
@@ -230,13 +274,16 @@ class ArticleTranslationService:
         for _attempt in range(3):
             candidate = (self.engine.send_message(prompt, max_tokens=200) or "").strip().strip('"').strip("'")
             if protected.is_intact(candidate):
-                result = candidate
-                break
+                restored = glossary.restore(candidate, protected.replacements)
+                if not bluepost or _bluepost_translation_accepted(title_for_translation, restored):
+                    result = candidate
+                    break
             logger.warning("[ArticleTranslationService] title translation changed protected WoW terminology; retrying")
         translated = glossary.restore(result, protected.replacements) if result else ""
         return normalize_translated_title(title, translated)
 
-    def translate_content(self, content: str, *, glossary: Optional[WowNewsGlossary] = None, branch: str = 'retail') -> str:
+    def translate_content(self, content: str, *, glossary: Optional[WowNewsGlossary] = None, branch: str = 'retail',
+                          bluepost: bool = False) -> str:
         content = (content or "").strip()
         if not content or not self.available():
             return ""
@@ -246,6 +293,14 @@ class ArticleTranslationService:
 
         translated_pairs = []
         glossary = glossary or self._default_glossary(branch)
+        if bluepost:
+            validators = [lambda translated, source=source: has_matching_numbers(source, translated)
+                          for source in paragraphs]
+            translated, _ = self._translate_block_units(
+                paragraphs, list(plain_scopes(paragraphs)), validators, glossary, branch, bluepost=True,
+            )
+            return json.dumps([{"original": source, "translated": value or ""}
+                               for source, value in zip(paragraphs, translated)], ensure_ascii=False)
         protected_units = protect_units(glossary, paragraphs, list(plain_scopes(paragraphs)), branch=branch)
         i = 0
         while i < len(paragraphs):
@@ -285,7 +340,8 @@ class ArticleTranslationService:
 
         return json.dumps(translated_pairs, ensure_ascii=False)
 
-    def translate_content_blocks(self, blocks: List[Dict[str, Any]], *, glossary: Optional[WowNewsGlossary] = None, branch: str = 'retail') -> List[Dict[str, Any]]:
+    def translate_content_blocks(self, blocks: List[Dict[str, Any]], *, glossary: Optional[WowNewsGlossary] = None,
+                                 branch: str = 'retail', bluepost: bool = False) -> List[Dict[str, Any]]:
         source_blocks = [dict(b) for b in (blocks or []) if isinstance(b, dict)]
         if not source_blocks or not self.available():
             return []
@@ -313,12 +369,12 @@ class ArticleTranslationService:
             (lambda translated, source=source: has_matching_numbers(source, translated))
             for index, source in enumerate(texts)
         ]
-        translations, rejected = self._translate_block_units(texts, scopes, validators, glossary, branch)
+        translations, rejected = self._translate_block_units(texts, scopes, validators, glossary, branch, bluepost=bluepost)
         markup_retries = [index for index in sorted(rejected) if not translations[index] and index in segment_by_item
                           and segment_by_item[index].has_markup]
         retry_values, _ = self._translate_block_units(
             [texts[index] for index in markup_retries], [scopes[index] for index in markup_retries],
-            [validators[index] for index in markup_retries], glossary, branch, attempts=1,
+            [validators[index] for index in markup_retries], glossary, branch, attempts=1, bluepost=bluepost,
             prompt_prefix="重译整个句子。逐一保留 ⟦TAG_i⟧ 与 ⟦/TAG_i⟧ 的配对和嵌套，以及每个标签内外的数值及单位。\n",
         )
         for index, value in zip(markup_retries, retry_values):
@@ -333,13 +389,13 @@ class ArticleTranslationService:
             retry_values, _ = self._translate_block_units(
                 [text for _, _, text in fallback],
                 [scopes[index] for index, _, _ in fallback],
-                part_validators, glossary, branch,
+                part_validators, glossary, branch, bluepost=bluepost,
             )
             parts_by_item = {}
             for (index, part, text), value, validator in zip(fallback, retry_values, part_validators):
                 if not value:
                     (value,), _ = self._translate_block_units(
-                        [text], [scopes[index]], [validator], glossary, branch, attempts=1,
+                        [text], [scopes[index]], [validator], glossary, branch, attempts=1, bluepost=bluepost,
                         prompt_prefix="完整翻译这段文字，保留每个数值和单位，勿省略片段或留下英文说明。\n",
                     )
                 if value:
@@ -347,7 +403,8 @@ class ArticleTranslationService:
             for index, parts in parts_by_item.items():
                 segment = segment_by_item[index]
                 candidate = segment.join_fallback(parts)
-                if candidate and segment.accepts(candidate):
+                if (candidate and segment.accepts(candidate)
+                        and (not bluepost or _bluepost_translation_accepted(segment.source, candidate))):
                     translations[index] = candidate
 
         result_blocks = []
@@ -361,29 +418,45 @@ class ArticleTranslationService:
             result_blocks.append(block)
         return result_blocks
 
-    def _translate_block_units(self, texts, scopes, validators, glossary, branch, *, attempts=3, prompt_prefix=""):
+    def _translate_block_units(self, texts, scopes, validators, glossary, branch, *, attempts=3, prompt_prefix="",
+                               bluepost=False):
         if not texts:
             return [], set()
         protected_units = protect_units(glossary, texts, scopes, branch=branch)
-        translations, rejected = [], set()
-        i = 0
-        while i < len(texts):
-            start = i
-            total = 0
-            while i < len(texts) and i - start < 10:
-                length = len(protected_units[i].text)
-                if i > start and total + length > 4000:
+        translations = [None] * len(texts)
+        indexes = []
+        for index, source in enumerate(texts):
+            if bluepost and not _bluepost_prose(source):
+                translations[index] = source
+            else:
+                indexes.append(index)
+        if bluepost:
+            validators = [
+                lambda value, source=source, validate=validate:
+                    validate(value) and _bluepost_translation_accepted(source, value)
+                for source, validate in zip(texts, validators)
+            ]
+        rejected, cursor = set(), 0
+        while cursor < len(indexes):
+            batch, length = [], 0
+            while cursor < len(indexes) and len(batch) < 10:
+                index = indexes[cursor]
+                size = len(protected_units[index].text)
+                if batch and length + size > 4000:
                     break
-                total += length
-                i += 1
-            rejected_batch = set()
-            translations.extend(self._translate_protected_batch(
-                protected_units[start:i], glossary=glossary, validators=validators[start:i], rejected=rejected_batch,
-                attempts=attempts, prompt_prefix=prompt_prefix,
-            ))
-            rejected.update(start + index for index in rejected_batch)
+                cursor += 1
+                batch.append(index)
+                length += size
+            failed = set()
+            values = self._translate_protected_batch(
+                [protected_units[index] for index in batch], glossary=glossary,
+                validators=[validators[index] for index in batch],
+                rejected=failed, attempts=attempts, prompt_prefix=prompt_prefix,
+            )
+            for index, value in zip(batch, values):
+                translations[index] = value
+            rejected.update(batch[index] for index in failed)
             self.sleep_func(0.6)
-
         return translations, rejected
 
     def _translate_protected_batch(
@@ -533,7 +606,11 @@ class ArticleTranslationService:
             )
         )
         needs_content_cn = bool(content and not (getattr(article, "content_cn", "") or "").strip())
-        needs_blocks_cn = bool(blocks_are_valid and self._needs_content_blocks_translation(blocks, translated_blocks))
+        bluepost = getattr(article, "source", "") == "blizzard_tracker"
+        needs_blocks_cn = bool(blocks_are_valid and (
+            self._needs_content_blocks_translation(blocks, translated_blocks)
+            or (bluepost and _bluepost_has_untranslated_blocks(blocks, translated_blocks))
+        ))
         return needs_title, needs_content_cn, needs_blocks_cn, blocks
 
     def needs_translation(self, article) -> bool:
@@ -554,10 +631,14 @@ class ArticleTranslationService:
         url = getattr(article, "url", "")
         branch = resolve_article_game_version(article)
         glossary = self._glossary_for_article(article, branch=branch)
+        bluepost = getattr(article, "source", "") == "blizzard_tracker"
+        options = {"glossary": glossary, "branch": branch}
+        if bluepost:
+            options["bluepost"] = True
 
         if needs_title:
             try:
-                title_cn = self.translate_title(article.title, glossary=glossary, branch=branch)
+                title_cn = self.translate_title(article.title, **options)
                 if title_cn:
                     article.title_cn = title_cn
                     article.save(update_fields=["title_cn"])
@@ -576,7 +657,7 @@ class ArticleTranslationService:
                 update_fields = []
                 content_cn = getattr(article, "content_cn", "") or ""
                 if needs_content_cn:
-                    content_cn = self.translate_content(article.content, glossary=glossary, branch=branch)
+                    content_cn = self.translate_content(article.content, **options)
                     if content_cn:
                         article.content_cn = content_cn
                         update_fields.append("content_cn")
@@ -586,7 +667,7 @@ class ArticleTranslationService:
                         )
 
                 if needs_blocks_cn:
-                    new_blocks = self.translate_content_blocks(blocks, glossary=glossary, branch=branch)
+                    new_blocks = self.translate_content_blocks(blocks, **options)
                     if not new_blocks and content_cn:
                         new_blocks = translate_blocks(blocks, content_cn)
                     if new_blocks and self._blocks_look_polluted(blocks, new_blocks):
@@ -595,8 +676,22 @@ class ArticleTranslationService:
                         )
                         new_blocks = []
                     if new_blocks:
-                        article.content_blocks_cn = dumps_blocks(new_blocks)
-                        update_fields.append("content_blocks_cn")
+                        previous = getattr(article, "content_blocks_cn", "") or ""
+                        complete = bluepost and not _bluepost_has_untranslated_blocks(blocks, new_blocks)
+                        if (not bluepost or complete or not previous) and dumps_blocks(new_blocks) != previous:
+                            article.content_blocks_cn = dumps_blocks(new_blocks)
+                            update_fields.append("content_blocks_cn")
+                        if complete and loads_blocks(content_cn):
+                            pairs = []
+                            for original, localized in zip(blocks, new_blocks):
+                                text = blocks_to_plain_text([original])
+                                if text:
+                                    pairs.append({"original": text, "translated": blocks_to_plain_text([localized])})
+                            legacy = json.dumps(pairs, ensure_ascii=False)
+                            if legacy != content_cn:
+                                article.content_cn = legacy
+                                if "content_cn" not in update_fields:
+                                    update_fields.append("content_cn")
                     else:
                         logger.warning(
                             f"[{logger_prefix}] content blocks translate returned empty for article_id={article_id} url={url}; engine_error={self.last_error}"

@@ -49,6 +49,19 @@ class NewsSnapshotTests(TestCase):
     def response(self, view, query=None, headers=None):
         return view.as_view()(self.factory.get('/', query or {}, headers=headers))
 
+    def test_blizzard_feedback_is_in_archive_and_media_has_content(self):
+        feedback = WowArticle.objects.create(title='Feedback: Vixilath (Mythic)', source='blizzard_tracker',
+                                             category='bluepost', publish_time=self.now)
+        video = WowArticle.objects.create(title='Podcast', source='blizzard_tracker', category='bluepost',
+                                          publish_time=self.now, content='',
+                                          content_blocks='[{"type":"html","html":"<a>Video</a>"}]')
+        ns.refresh_news_snapshot()
+        archived = ns.read_news_page({'source': 'blizzard_tracker', 'q': 'Feedback'})['data']
+        self.assertEqual([(row['id'], row['category']) for row in archived], [(feedback.pk, 'bluepost')])
+        latest = ns.read_home_news('blueposts', {'days': '7'})['data']
+        self.assertNotIn(feedback.pk, [row['id'] for row in latest])
+        self.assertTrue(next(row for row in latest if row['id'] == video.pk)['has_content'])
+
     def test_icy_veins_latest_and_source_filter_use_snapshot_without_database(self):
         from django.urls import resolve
         article = WowArticle.objects.create(title='[正式服]Icy Veins 新闻', source='icy_veins', category='news',
@@ -188,7 +201,8 @@ class NewsSnapshotTests(TestCase):
             ns.refresh_news_snapshot()
         self.assertEqual(len(queries), 1)
         sql = queries[0]['sql']
-        self.assertNotIn('"content_blocks"', sql)
+        self.assertIn('SUBSTR("botend_wowarticle"."content_blocks", 1, 2)', sql)
+        self.assertNotIn('"content_blocks" AS "content_blocks"', sql)
         self.assertNotIn('"description"', sql)
         self.assertIn('SUBSTR(', sql)
         index = ns._index()

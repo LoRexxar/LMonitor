@@ -8,6 +8,7 @@ from django.db import transaction
 
 from botend.models import MonitorTask, MonitorTaskLeaseLost, WowArticle
 from botend.monitor_env import env_limit_hint, is_task_runnable
+from botend.plugin_sync import BLIZZARD_BLUEPOST_TASK
 from botend.services.blizzard_forum import ForumMetadataCollector, article_channel, validate_metadata_lease
 from botend.services.monitor_task_execution import MonitorTaskAdmissionBusy, monitor_task_execution
 
@@ -39,7 +40,7 @@ def validate_execution_lease(task_id, owner):
 @contextmanager
 def metadata_execution(task_id, owner):
     if owner is None:
-        with monitor_task_execution('PortalPostMonitor') as task:
+        with monitor_task_execution('PortalPostMonitor', preferred_name=BLIZZARD_BLUEPOST_TASK) as task:
             yield task
     else:
         # The caller retains ownership/heartbeat/completion; never claim twice.

@@ -14,6 +14,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from botend.controller.plugins.portal.PortalPostMonitor import PortalPostMonitor
+from botend.services.blizzard_forum import FORUM_URL as US_FORUM_URL
 from botend.models import MonitorTask, MonitorTaskLeaseLost, WowArticle
 from botend.services import blizzard_official_transport as transport
 from botend.tests.test_blizzard_forum import alter_html, synthetic_metadata
@@ -109,7 +110,7 @@ class FullArticleMonitorTests(TestCase):
         self.routes[news[3]] = reply(news[3], HTML.replace(FINAL, news[3]).replace(f'<a href="{IMG}"><img src="{IMG}"></a>', ''))
         self.detail.return_value = floors
         with patch.object(PortalPostMonitor, 'ensure_article_channel'):
-            self.monitor.update_blueposts()
+            self.monitor._update_bluepost_feed(US_FORUM_URL)
             self.assertEqual(self.calls, news[:3])
             rows = WowArticle.objects.order_by('url')
             self.assertFalse(any(rows.values_list('content_blocks', flat=True)))
@@ -117,7 +118,7 @@ class FullArticleMonitorTests(TestCase):
             restarted = PortalPostMonitor(self.monitor.req, None)
             restarted.translation_service = self.monitor.translation_service
             with patch.object(restarted, '_blizzard_detail_html', return_value=floors) as detail:
-                restarted.update_blueposts()
+                restarted._update_bluepost_feed(US_FORUM_URL)
                 detail.assert_called_once_with(forums[3])
             self.assertEqual(self.calls, news)
         self.assertEqual(list(rows.values_list('content_fetch_retry_at', flat=True)), deadlines)
@@ -156,7 +157,7 @@ class FullArticleMonitorTests(TestCase):
         })
         self.monitor._translate_budget = self.monitor._official_budget = 0
 
-        self.monitor.update_blueposts()
+        self.monitor._update_bluepost_feed(US_FORUM_URL)
 
         rows = {article.url: article for article in WowArticle.objects.all()}
         self.assertEqual((self.monitor._translate_budget, self.monitor._official_budget), (0, 1))
@@ -174,7 +175,7 @@ class FullArticleMonitorTests(TestCase):
                 doc = BeautifulSoup(block['html'], 'html.parser')
                 self.assertTrue(doc.img['src'].startswith('https://oss.wowdaily.cn/portal/articles/'))
                 self.assertEqual(doc.a['href'], doc.img['src'])
-        self.assertFalse(rows[forums[5]].content)
+        self.assertEqual(rows[forums[5]].content, 'Other reply.')
         self.assertEqual([call.args[0] for call in self.monitor.req.get.call_args_list], [rss, *forums])
         self.assertEqual(self.calls, [NEWS, FINAL, IMG, fresh_news, fresh_final, fresh_img])
         self.assertEqual(self.oss.call_count, 2)
@@ -361,12 +362,47 @@ class FullArticleMonitorTests(TestCase):
         self.monitor.req.get = Mock(return_value=SimpleNamespace(status_code=200, text=feed))
         self.valid()
         with patch.object(self.monitor, 'ensure_article_channel'):
-            self.monitor.update_blueposts()
+            self.monitor._update_bluepost_feed(US_FORUM_URL)
+            with patch.object(WowArticle, 'save', autospec=True) as save:
+                self.assertTrue(self.monitor._update_bluepost_feed(US_FORUM_URL))
+                save.assert_not_called()
         new = WowArticle.objects.get(url=FORUM)
         self.assertEqual((new.source, new.category), ('blizzard_tracker', 'bluepost'))
         self.assertTrue(new.content.endswith('Final item.'))
         historical.refresh_from_db(); self.assertEqual(historical.content, 'Keep')
         self.detail.assert_called_once_with(FORUM)
+
+    def test_forum_body_backfill_uses_exact_video_and_is_idempotent(self):
+        from contextlib import nullcontext
+
+        self.article.url = 'https://us.forums.blizzard.com/en/wow/t/2446059/1'
+        self.article.save(update_fields=['url'])
+        href = 'https://www.youtube.com/watch?v=7ZpIqLlEYKw'
+        title = 'Design Philosophy | Episode 10 - The WoW: Forever Podcast'
+        self.detail.return_value = page([(1, f'<div class="youtube-onebox lazy-video-container" '
+                                             f'data-video-title="{title}"><a href="{href}"></a></div>')],
+                                        topic=2446059)
+        kwargs = {'ids': [self.article.pk], 'forum_body': True, 'no_translate': True}
+        output = StringIO()
+        with patch('botend.management.commands.backfill_blizzard_official_articles.monitor_task_execution',
+                   return_value=nullcontext(None)), \
+                patch('botend.management.commands.backfill_blizzard_official_articles.LReq',
+                      return_value=Mock(s=self.monitor.req.s)), \
+                patch('botend.management.commands.backfill_blizzard_official_articles.PortalPostMonitor',
+                      return_value=self.monitor), patch.object(self.monitor, 'ensure_article_channel'):
+            call_command('backfill_blizzard_official_articles', dry_run=True, stdout=output, **kwargs)
+            self.assertEqual(json.loads(output.getvalue())['target_ids'], [self.article.pk])
+            self.detail.assert_not_called()
+            output = StringIO()
+            call_command('backfill_blizzard_official_articles', stdout=output, **kwargs)
+            self.assertEqual(json.loads(output.getvalue())['filled_ids'], [self.article.pk])
+            output = StringIO()
+            call_command('backfill_blizzard_official_articles', stdout=output, **kwargs)
+            self.assertEqual(json.loads(output.getvalue())['target_ids'], [])
+        self.article.refresh_from_db()
+        self.assertIn(href, self.article.content_blocks)
+        self.assertIn(title, self.article.content_blocks)
+        self.assertFalse(self.article.content or self.article.content_cn or self.article.content_blocks_cn)
 
     def test_loss_during_first_hop_stops_before_next_request(self):
         self.valid(); before = self.snapshot()

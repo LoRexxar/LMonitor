@@ -1272,6 +1272,14 @@ class WagoInlineTooltipTests(TransactionTestCase):
 
 
 class ArticleContentServiceTests(SimpleTestCase):
+    def test_set_piece_count_accepts_written_chinese_and_keeps_its_role(self):
+        original = 'Season 3 2-piece set bonus increases damage by 4%.'
+        self.assertTrue(has_matching_numbers(original, '第3赛季两件套使伤害提高4%。'))
+        self.assertTrue(has_matching_numbers(original, '第3赛季2件套使伤害提高4%。'))
+        self.assertFalse(has_matching_numbers(original, '第2赛季4件套使伤害提高3%。'))
+        self.assertFalse(has_matching_numbers(original, '第3赛季四件套使伤害提高4%。'))
+        self.assertFalse(has_matching_numbers(original, '第3赛季套装使伤害提高4%。'))
+
     def test_compound_units_magnitudes_and_calendar_months_preserve_number_facts(self):
         valid = (
             ("Turns a 2-minute ability into a 1-minute 54-second ability.", "将2分钟技能缩短为1分54秒。"),

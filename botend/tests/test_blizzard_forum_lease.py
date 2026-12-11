@@ -17,6 +17,7 @@ from botend.models import (BlizzardForumCategory, BlizzardForumTopic, MonitorTas
                            MonitorTaskLease, MonitorTaskLeaseLost, WowArticle)
 from botend.plugin_sync import claim_monitor_task
 from botend.controller.plugins.portal.PortalPostMonitor import PortalPostMonitor
+from botend.plugin_sync import BLIZZARD_BLUEPOST_FEED, BLIZZARD_BLUEPOST_TASK
 from botend.services.blizzard_forum import (FORUM_URL, ForumMetadataCollector,
     persist_topic_metadata, validate_metadata_lease)
 
@@ -39,14 +40,15 @@ class BlizzardForumLeaseTests(TestCase):
             source='blizzard_tracker', category='bluepost',
             url=FORUM_URL + f'/t/class-tuning/2404092/{post}')
 
-    def configured_task(self):
+    def configured_task(self, *, bluepost=False):
         from LMonitor.config import Monitor_Type_BaseObject_List
         task_type = next(i for i, cls in enumerate(Monitor_Type_BaseObject_List)
                          if cls.__name__ == 'PortalPostMonitor')
-        return MonitorTask.objects.create(name='PortalPostMonitor', type=task_type, target=FORUM_URL)
+        name, target = (BLIZZARD_BLUEPOST_TASK, BLIZZARD_BLUEPOST_FEED) if bluepost else ('PortalPostMonitor', FORUM_URL)
+        return MonitorTask.objects.create(name=name, type=task_type, target=target)
 
-    def claimed(self):
-        task = self.configured_task()
+    def claimed(self, *, bluepost=False):
+        task = self.configured_task(bluepost=bluepost)
         return claim_monitor_task(task.pk, lease_owner='exact-owner')
 
     def guard(self, task):
@@ -110,8 +112,16 @@ class BlizzardForumLeaseTests(TestCase):
             self.assertIn('SECOND', collector.html_for_url(b.url))
             self.assertEqual(received, [urlsplit(a.url).path, urlsplit(b.url).path])
             self.configured_task()
+            bluepost = self.configured_task(bluepost=True)
             received.clear()
             with patch('utils.LReq.LReq', Req):
+                lease = MonitorTaskLease.objects.create(
+                    task=bluepost, owner='rss-running', expires_at=timezone.now() + timedelta(minutes=5),
+                )
+                with self.assertRaises(CommandError):
+                    call_command('refresh_blizzard_forum_metadata', '--apply', stdout=StringIO())
+                self.assertEqual(received, [])
+                lease.delete()
                 out = StringIO()
                 call_command('refresh_blizzard_forum_metadata', '--apply', stdout=out)
             self.assertEqual(json.loads(out.getvalue())['count'], 2)
@@ -159,7 +169,7 @@ class BlizzardForumLeaseTests(TestCase):
             self.assertEqual(BlizzardForumTopic.objects.get(external_id=2404092).metadata_retry_at, retry)
 
     def test_monitor_owner_propagates_and_loss_stops_scan_other_sources(self):
-        task = self.claimed()
+        task = self.claimed(bluepost=True)
         a = self.article()
         with replay.replay_server() as (routes, received, Req):
             rss = '/en/wow/g/blizzard-tracker/posts.rss'
@@ -182,7 +192,7 @@ class BlizzardForumLeaseTests(TestCase):
             with patch.object(monitor, 'update_exwind_latest') as other, \
                     patch.object(monitor, 'update_blizzard_cn_news'), patch.object(monitor, 'update_nga_hot'):
                 with self.assertRaises(MonitorTaskLeaseLost):
-                    monitor.scan(FORUM_URL)
+                    monitor.scan(task.target)
                 other.assert_not_called()
             self.assertEqual(received, [urlsplit(a.url).path, rss])
             self.assertEqual(MonitorTask.objects.get(pk=task.pk).last_scan_time, clock)
@@ -198,7 +208,7 @@ class BlizzardForumLeaseTests(TestCase):
 
 
     def test_fresh_category_ttl_does_not_allow_body_write_after_detail_http_loses_owner(self):
-        task = self.claimed()
+        task = self.claimed(bluepost=True)
         a = self.article()
         persist_topic_metadata(a, replay.sample_html(), a.url)
         before = WowArticle.objects.values().get(pk=a.pk)
@@ -220,7 +230,7 @@ class BlizzardForumLeaseTests(TestCase):
             with patch.object(monitor, 'update_exwind_latest') as other, \
                     patch.object(monitor, 'update_blizzard_cn_news') as china, patch.object(monitor, 'update_nga_hot') as nga:
                 with self.assertRaises(MonitorTaskLeaseLost):
-                    monitor.scan(FORUM_URL)
+                    monitor.scan(task.target)
                 other.assert_not_called();china.assert_not_called();nga.assert_not_called()
             self.assertEqual(WowArticle.objects.values().get(pk=a.pk), before)
             self.assertEqual(received, [rss, urlsplit(a.url).path])

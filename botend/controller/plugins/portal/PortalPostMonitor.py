@@ -10,6 +10,7 @@ from urllib.parse import urljoin, urlparse
 
 from botend.controller.BaseScan import BaseScan
 from botend.models import TargetAuth, WowArticle, MonitorTask, MonitorTaskLeaseLost
+from botend.plugin_sync import BLIZZARD_BLUEPOST_TASK
 from botend.alerting import upsert_system_alert
 from botend.services.article_image_service import upload_article_images_in_blocks
 from django.utils import timezone
@@ -17,7 +18,7 @@ from django.db import transaction
 from utils.log import logger
 from botend.services.article_content_service import blocks_to_plain_text, dumps_blocks, extract_structured_article, loads_blocks, plain_text_to_blocks
 from botend.services.article_translation_service import build_translation_service
-from botend.services.blizzard_forum import ForumMetadataCollector, validate_metadata_lease
+from botend.services.blizzard_forum import FORUM_URLS, ForumMetadataCollector, forum_post_identity, validate_metadata_lease
 from botend.services.blizzard_official_article import official_news_id, official_news_link
 from botend.services.blizzard_official_transport import fetch_official_blocks
 
@@ -45,7 +46,8 @@ class PortalPostMonitor(BaseScan):
         return urljoin('https://bbs.nga.cn/', url)
 
     def scan(self, url):
-        self.update_blueposts()
+        if getattr(self.task, 'name', '') == BLIZZARD_BLUEPOST_TASK:
+            return self.update_blueposts()
         self.update_exwind_latest()
         self.update_blizzard_cn_news()
         self.update_nga_hot()
@@ -149,21 +151,29 @@ class PortalPostMonitor(BaseScan):
         return self._forum_metadata_collector().html_for_url(url)
 
     def update_blueposts(self):
+        failed = [forum for forum in FORUM_URLS if not self._update_bluepost_feed(forum)]
+        if failed:
+            self.last_error_detail = '暴雪蓝贴抓取失败：' + '、'.join(urlparse(forum).hostname for forum in failed)
+        return not failed
+
+    def _update_bluepost_feed(self, forum_url):
         self._translate_budget = 3
         self._official_budget = 3  # attempts, not successes; do not exhaust the feed on failures
         if hasattr(self, '_forum_collector'):
             del self._forum_collector
         self._forum_metadata_collector().check_lease()
-        rss_url = 'https://us.forums.blizzard.com/en/wow/g/blizzard-tracker/posts.rss'
         try:
-            resp = self.req.get(rss_url, 'Response', 0, '', headers={'User-Agent': 'Mozilla/5.0'})
+            feed_url = forum_url + '/g/blizzard-tracker/posts.rss'
+            resp = self.req.get(feed_url, 'Response', 0, '', headers={'User-Agent': 'Mozilla/5.0'})
             if not resp or resp.status_code != 200:
-                return
+                self.last_error_detail = '暴雪蓝贴 RSS 未返回有效响应'
+                return False
             root = ET.fromstring(resp.text)
             channel = root.find('channel')
             if channel is None:
-                return
-            i = 0
+                self.last_error_detail = '暴雪蓝贴 RSS 缺少频道'
+                return False
+            seen = set()
             for it in channel.findall('item'):
                 title = (it.findtext('title') or '').strip()
                 link = (it.findtext('link') or '').strip()
@@ -183,37 +193,68 @@ class PortalPostMonitor(BaseScan):
                         break
                 if not title or not link:
                     continue
-                self._forum_metadata_collector().check_lease()
+                try:
+                    identity = forum_post_identity(link)
+                except ValueError:
+                    continue
+                if identity[0] != forum_url or not identity[2] or identity in seen:
+                    continue
+                seen.add(identity)
                 # RSS owns metadata, not the last verified body's description.
                 metadata = dict(title=title, url=link, source='blizzard_tracker',
                                 category='bluepost', author=creator or None, is_active=True)
-                obj, _ = WowArticle.objects.update_or_create(
-                    url_hash=_hash_url(link), defaults=metadata,
-                    create_defaults={**metadata, 'publish_time': dt or timezone.now()},
-                )
-                if dt and obj.publish_time is None:
-                    WowArticle.objects.filter(pk=obj.pk, publish_time__isnull=True).update(publish_time=dt)
+                with transaction.atomic():
+                    self._forum_metadata_collector().check_lease()
+                    obj, created = self._upsert_bluepost(identity, metadata, dt)
+                    if not created:
+                        metadata.pop('url')
+                        if dt and obj.publish_time is None:
+                            metadata['publish_time'] = dt
+                        changed = [field for field, value in metadata.items() if getattr(obj, field) != value]
+                        if changed:
+                            for field in changed:
+                                setattr(obj, field, metadata[field])
+                            obj.save(update_fields=changed)
                 # Board classification has no translation quota and also repairs complete articles.
                 if obj:
                     self.ensure_article_channel(obj)
                 # 1) 仅采集链接指定的楼层（不一定是主楼）
                 # 2) 标题/内容分段走 GLM 翻译（title_cn/content_cn）
-                if obj and (self._translate_budget > 0 or self._official_budget > 0):
+                if obj:
                     allow_translate = self._translate_budget > 0
                     did = self._ensure_article_filled_and_translated(
-                        obj, source='blizzard_tracker', allow_translate=allow_translate,
+                        obj, source='blizzard_tracker', allow_translate=allow_translate, fill_body=True,
                     )
-                    if did and allow_translate:
+                    if did and allow_translate and (obj.content or '').strip():
                         self._translate_budget -= 1
-                i += 1
-                if i >= 20:
+                if len(seen) >= 20:
                     break
+            return True
         except MonitorTaskLeaseLost:
             raise
         except Exception as e:
             logger.error(f"[PortalPostMonitor] blueposts error: {str(e)}")
+            self.last_error_detail = str(e)
+            return False
 
-    def _ensure_article_filled_and_translated(self, article: WowArticle, source: str, *, allow_translate: bool = True) -> bool:
+    @staticmethod
+    def _upsert_bluepost(identity, metadata, publish_time):
+        forum_url, topic, post = identity
+        canonical = f'{forum_url}/t/{topic}/{post}'
+        rows = WowArticle.objects.select_for_update()
+        exact = rows.filter(url_hash__in={_hash_url(metadata['url']), _hash_url(canonical)}).order_by('pk').first()
+        if exact:
+            return exact, False
+        # Reuse legacy slug URLs so edits to a topic title do not fork the site article.
+        legacy = rows.filter(source='blizzard_tracker',
+                             url__regex=rf'^{re.escape(forum_url)}/t/([^/]+/)?{topic}/{post}/?$').order_by('pk').first()
+        if legacy:
+            return legacy, False
+        return rows.get_or_create(url_hash=_hash_url(canonical),
+                                  defaults={**metadata, 'publish_time': publish_time or timezone.now()})
+
+    def _ensure_article_filled_and_translated(self, article: WowArticle, source: str, *,
+                                               allow_translate: bool = True, fill_body: bool = False) -> bool:
         """Stage body and translations outside locks; publish only to the unchanged post."""
         if source != 'blizzard_tracker':
             return allow_translate and self.translation_service.translate_article_fields(
@@ -236,8 +277,10 @@ class PortalPostMonitor(BaseScan):
             if stored_link is None:  # conflicting/unsafe stored evidence is not an ordinary post
                 return False
             content = (article.content or '').strip()
-            needs_body = not full and (stored_link or (len(content) < 200 if allow_translate else not content))
-            if not allow_translate and (not needs_body or self._official_budget <= 0):
+            needs_body = not full and (stored_link or (not old_blocks and (
+                len(content) < 200 if allow_translate else not content
+            )) or (allow_translate and 0 < len(content) < 200))
+            if not allow_translate and (not needs_body or (not fill_body and self._official_budget <= 0)):
                 return False
             if needs_body:
                 retry_at = article.content_fetch_retry_at
@@ -247,7 +290,7 @@ class PortalPostMonitor(BaseScan):
                     return False
                 forum = self._exact_blizzard_post_blocks(article.url)
                 link = official_news_link(forum)
-                if link is None or (not allow_translate and not link):
+                if link is None or (not allow_translate and not fill_body and not link):
                     return False
                 if stored_link and official_news_id(link) != official_news_id(stored_link):
                     return False  # cached blocks are only a hint, never an outbound URL
@@ -268,15 +311,16 @@ class PortalPostMonitor(BaseScan):
                 else:
                     blocks = self._upload_forum_blocks(forum, article.url)
                 body = blocks_to_plain_text(blocks)
-                if not body:
+                if not blocks or (not body and not any('blizzard-video-link' in block.get('html', '') for block in blocks)):
                     return False
+                draft.content_fetch_retry_at = None
                 draft.description = body[:1200]
                 if (article.content, old_blocks) != (body, blocks):
                     draft.content, draft.content_blocks = body, dumps_blocks(blocks)
                     draft.content_cn = draft.content_blocks_cn = ''
 
             collector.check_lease()
-            if allow_translate:
+            if allow_translate and (draft.content or '').strip():
                 self.translation_service.translate_article_fields(draft, logger_prefix='PortalPostMonitor')
             changes = {f: getattr(draft, f) for f in fields if before[f] != getattr(draft, f)}
             return self._publish_tracker_changes(article, collector, before, changes)

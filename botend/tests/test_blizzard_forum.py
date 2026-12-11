@@ -7,7 +7,8 @@ from io import StringIO
 import json
 from pathlib import Path
 from threading import Thread
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 
@@ -21,6 +22,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from botend.controller.plugins.portal.PortalPostMonitor import PortalPostMonitor
+from botend.services.blizzard_forum import FORUM_URL as US_FORUM_URL
 from botend.models import BlizzardForumCategory, BlizzardForumTopic, MonitorTask, WowArticle
 from botend.services.article_translation_service import ArticleTranslationService
 from botend.services.blizzard_forum import (
@@ -323,7 +325,7 @@ class BlizzardForumTests(TestCase):
             self.addCleanup(req.s.close)
             monitor = PortalPostMonitor(req, None)
             monitor.translation_service = ArticleTranslationService(engine=UnavailableEngine())
-            monitor.update_blueposts()
+            monitor._update_bluepost_feed(US_FORUM_URL)
             self.assertEqual(monitor._translate_budget, 0)
             self.assertEqual(WowArticle.objects.filter(blizzard_topic__isnull=False).count(), 20)
             self.assertEqual(BlizzardForumTopic.objects.count(), 20)
@@ -333,6 +335,51 @@ class BlizzardForumTests(TestCase):
             for i in range(3):
                 self.assertIn('Controlled loopback article body', WowArticle.objects.get(url=FORUM_URL + f'/t/unrelated-title/{900000+i}/1').content)
             self.assertTrue(WowArticle.objects.get(url=FORUM_URL + '/t/unrelated-title/900019/1').content.startswith('Original full'))
+
+    def test_regional_feed_preserves_exact_post_and_legacy_slug_when_us_fails(self):
+        from botend.services.blizzard_forum import EU_FORUM_URL
+
+        legacy = EU_FORUM_URL + '/t/old-slug/649398/57'
+        eu = EU_FORUM_URL + '/t/new-slug/649398/57'
+        us = FORUM_URL + '/t/new-slug/649398/57'
+        article = WowArticle.objects.create(url=legacy, source='blizzard_tracker', content='')
+        feed_path = '/g/blizzard-tracker/posts.rss'
+        entries = ''.join(f'<item><title>Development notes</title><link>{url}</link></item>'
+                          for url in (eu, EU_FORUM_URL + '/t/649398/57', us))
+        exact = '<div id="post_57" class="topic-body crawler-post"><div class="post" itemprop="text">EU floor 57</div></div>'
+        other = exact.replace('post_57', 'post_1').replace('EU floor 57', 'Wrong floor')
+        cases = {
+            FORUM_URL + feed_path: (429, ''),
+            EU_FORUM_URL + feed_path: (200, f'<rss><channel>{entries}</channel></rss>'),
+            legacy: (200, f'<link rel="canonical" href="{eu}">{other}{exact}'),
+        }
+
+        def fetch(url, *args, **kwargs):
+            status, body = cases[url]
+            return SimpleNamespace(status_code=status, text=body, url=url)
+
+        monitor = PortalPostMonitor(Mock(), None)
+        monitor.req.get.side_effect = fetch
+        monitor.translation_service = ArticleTranslationService(engine=UnavailableEngine())
+        self.assertFalse(monitor.update_blueposts())
+        self.assertIn('us.forums', monitor.last_error_detail)
+        article.refresh_from_db()
+        self.assertEqual((article.url, article.content), (legacy, 'EU floor 57'))
+        self.assertEqual(WowArticle.objects.filter(source='blizzard_tracker').count(), 1)
+        self.assertEqual([call.args[0] for call in monitor.req.get.call_args_list], list(cases))
+
+    def test_forum_metadata_keeps_same_numeric_topic_in_separate_regions(self):
+        from botend.services.blizzard_forum import EU_FORUM_URL, persist_topic_metadata
+
+        topic = 649398
+        original = cloned_html(topic)
+        us = self.article(url=f'{FORUM_URL}/t/{topic}/57')
+        eu = self.article(url=f'{EU_FORUM_URL}/t/{topic}/57')
+        us_topic = persist_topic_metadata(us, original, us.url)
+        eu_topic = persist_topic_metadata(eu, original.replace(FORUM_URL, EU_FORUM_URL), eu.url)
+        self.assertNotEqual(us_topic.pk, eu_topic.pk)
+        self.assertNotEqual(us_topic.category_id, eu_topic.category_id)
+        self.assertEqual(eu_topic.category.game_version, '')
 
     def test_metadata_failure_body_survives_shared_backoff_and_expiry(self):
         from django.utils import timezone

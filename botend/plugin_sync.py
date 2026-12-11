@@ -28,6 +28,8 @@ def _monitor_task_lease_ttl(lease_seconds=None):
 # Resource class, execution cadence and source dependencies are independent.
 # News/full-text translation and fast ranking slices intentionally remain short.
 MONITOR_WORKER_COUNT = 3
+BLIZZARD_BLUEPOST_TASK = 'PortalBlizzardBluepostMonitor'
+BLIZZARD_BLUEPOST_FEED = 'https://us.forums.blizzard.com/en/wow/g/blizzard-tracker/posts.rss'
 LONG_MONITOR_TASKS = (
     'WowDataVersionMonitor', 'MythicDungeonToolsMonitor', 'RioStatisticsMonitor',
     'MaxrollClassGuideMonitor', 'SpecDetailPlayerMonitor',
@@ -71,6 +73,8 @@ def monitor_default_wait_time(name):
     if name == 'AdventureJournalMonitor':
         return 604800  # 保留历史 type=35 的间隔；任务默认关闭且只允许手动刷新。
 
+    if name == BLIZZARD_BLUEPOST_TASK:
+        return 600
     if name in {"PortalPeakSpecRankMonitor", "PlayerRaiderIOActivityMonitor"}:
         return 600  # 10m；榜单与角色活动独立领取，不在短榜单链路同步补采。
     if name == "PortalMplusCutoffMonitor":
@@ -469,7 +473,7 @@ def sync_monitortasks_from_plugin_list(
         for idx, plugin_cls in enumerate(plugin_list or []):
             if idx in skip:
                 continue
-            existing = MonitorTask.objects.filter(type=idx).first()
+            existing = MonitorTask.objects.filter(type=idx).exclude(name=BLIZZARD_BLUEPOST_TASK).first()
             if existing:
                 name = getattr(plugin_cls, "__name__", None) or f"PluginType{idx}"
                 if (existing.name or "").strip() != name:
@@ -498,6 +502,25 @@ def sync_monitortasks_from_plugin_list(
                 **create_values,
             )
             created += 1
+
+        # A distinct target gives the bluepost feed its own lease and clock while
+        # retaining the existing PortalPostMonitor dispatch type.
+        if 'PortalPostMonitor' in name_to_idx:
+            portal = MonitorTask.objects.filter(
+                type=name_to_idx['PortalPostMonitor'], name='PortalPostMonitor',
+            ).first()
+            if portal:
+                wait_time = monitor_default_wait_time(BLIZZARD_BLUEPOST_TASK)
+                settings = {'type': portal.type, 'target': BLIZZARD_BLUEPOST_FEED, 'wait_time': wait_time}
+                _, was_created = MonitorTask.objects.update_or_create(
+                    name=BLIZZARD_BLUEPOST_TASK,
+                    defaults=settings,
+                    create_defaults={**settings,
+                                     'env_limit': portal.env_limit, 'is_active': portal.is_active,
+                                     'proxy_enabled': portal.proxy_enabled,
+                                     'last_scan_time': timezone.now() - timedelta(seconds=wait_time)},
+                )
+                created += was_created
 
     logger.info(f"[MonitorTask Sync] Done. created={created}, total_plugins={total}, skipped={len(skip)}")
 

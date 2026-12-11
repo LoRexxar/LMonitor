@@ -13,6 +13,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PortalWowUpdatesPageTests(SimpleTestCase):
+    def test_official_announcements_link_to_the_filtered_news_archive(self):
+        html = BeautifulSoup(self.client.get(reverse('portal_wow_updates')).content, 'html.parser')
+        link = html.find('a', string='查看暴雪蓝贴与官方改动公告')
+        self.assertEqual(link['href'], reverse('portal_news') + '?source=blizzard_tracker')
+        self.assertIsNotNone(html.select_one('#wow-updates-panel-build'))
+        self.assertIsNotNone(html.select_one('#wow-updates-panel-hotfix'))
+
     def test_hotfix_table_uses_three_columns_and_inline_wrapping_fields(self):
         html = BeautifulSoup(self.client.get(reverse('portal_wow_updates')).content, 'html.parser')
         self.assertEqual(len(html.select('.wow-hotfix-table thead th')), 3)

@@ -9,7 +9,7 @@ from botend.models import WowArticle
 from botend.services.article_content_service import (
     blocks_to_plain_text, dumps_blocks, loads_blocks, normalize_wowhead_html_fragment,
 )
-from botend.services.article_translation_service import ArticleTranslationService
+from botend.services.article_translation_service import ArticleTranslationService, _bluepost_has_untranslated_blocks
 from botend.services.wow_news_glossary_service import article_tooltip_branch, resolve_article_game_version
 
 
@@ -81,8 +81,10 @@ class Command(BaseCommand):
                 setattr(article, field, value)
             branch = resolve_article_game_version(article)
             glossary = service._glossary_for_article(article, branch=branch)
-            translated = service.translate_content_blocks(blocks, glossary=glossary, branch=branch)
+            bluepost = article.source == "blizzard_tracker"
+            translated = service.translate_content_blocks(blocks, glossary=glossary, branch=branch, bluepost=bluepost)
             if (len(translated) != len(blocks) or blocks_to_plain_text(translated) == blocks_to_plain_text(blocks)
+                    or (bluepost and _bluepost_has_untranslated_blocks(blocks, translated))
                     or service._blocks_look_polluted(blocks, translated)):
                 raise CommandError(f"文章 #{article.pk} 未生成可用译文，原文和原译文已保留。")
             values.update(content_blocks_cn=dumps_blocks(translated), content_cn=_legacy_pairs(blocks, translated))

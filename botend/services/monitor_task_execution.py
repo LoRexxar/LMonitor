@@ -28,10 +28,11 @@ def _check_environment(task):
 
 
 @contextmanager
-def monitor_task_execution(task_name):
+def monitor_task_execution(task_name, *, preferred_name=None):
     """Yield the fenced task admitted through the scheduler's shared three slots.
 
-    Resolve plugin identity from the registry, not a mutable task label. Manual
+    Resolve plugin identity from the registry. A preferred label selects among
+    configured tasks for the same plugin type. Manual
     slices neither advance last_scan_time/daily cycles nor save a returned flag;
     only the executor's own fenced MonitorTask.save() may persist its flag.
     """
@@ -42,8 +43,11 @@ def monitor_task_execution(task_name):
     task_type = next((index for index, plugin in enumerate(Monitor_Type_BaseObject_List)
                       if plugin.__name__ == task_name), None)
     configured = MonitorTask.objects.filter(type=task_type).order_by('id') if task_type is not None else None
-    task = ((configured.filter(name=task_name).first() or configured.first())
-            if configured is not None else None)
+    task = None
+    if configured is not None:
+        if preferred_name:
+            task = configured.filter(name=preferred_name).first()
+        task = task or configured.filter(name=task_name).first() or configured.first()
     if task is None:
         raise MonitorTaskAdmissionBusy(
             '未配置 {} 任务，请先执行 SyncMonitorTasksFromPlugins；未执行'.format(task_name),

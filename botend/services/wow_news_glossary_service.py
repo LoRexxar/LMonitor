@@ -38,6 +38,7 @@ _SKILL_AFTER = re.compile(
     r"(?:ranks?|movement speed|cone of damage|damage|cooldown|duration|healing|"
     r"cast(?:s|ing)?|targets?|(?:(?:now|will)\s+(?:always\s+)?)?triggers?|has a \d+% chance)\b", re.I,
 )
+_SKILL_HIT = re.compile(r"^\s+hits?\s+(?:(?:one|multiple|all|nearby|additional|\d+)\s+)*targets?\b", re.I)
 _ARTICLE_CHANNEL_PREFIXES = {
     branch: re.compile(r"^\s*[\[【]\s*(?:" + names + r")\s*[\]】]", re.I)
     for branch, names in {
@@ -94,8 +95,8 @@ def _active_talent_version(branch):
     ).first()
 
 
-def _skill_context(before, after):
-    return bool(_SKILL_BEFORE.search(before) or _SKILL_AFTER.match(after))
+def _skill_context(before, after, *, scoped=False):
+    return bool(_SKILL_BEFORE.search(before) or _SKILL_AFTER.match(after) or (scoped and _SKILL_HIT.match(after)))
 
 # 数据库不可用时仍可保护少量稳定地下城名；正式数据优先来自激活的 MDT 版本。
 _FALLBACK_DUNGEON_TERMS = (
@@ -630,9 +631,9 @@ class WowNewsGlossary:
     def term_count(self) -> int:
         return len(self._terms)
 
-    def allows_local_name(self, name: str) -> bool:
+    def allows_local_name(self, name: str, *, scoped=False) -> bool:
         key = name.casefold()
-        return key not in self._blocked_terms and key not in self._controlled_terms
+        return key not in self._blocked_terms and (scoped or key not in self._controlled_terms)
 
     def protect(self, text: str, *, local_matches=()) -> ProtectedText:
         text = text or ""
@@ -651,7 +652,7 @@ class WowNewsGlossary:
             english_key = english.casefold()
             if english_key in self._controlled_terms or english_key in self._spec_terms:
                 before, after = text[:match.start()], text[match.end():]
-                if english_key in self._controlled_terms and (
+                if localized is None and english_key in self._controlled_terms and (
                     (len(english.split()) == 1 and not english[:1].isupper()) or not _skill_context(before, after)
                 ):
                     return english
@@ -671,7 +672,7 @@ class WowNewsGlossary:
 
         # A scoped reading wins only its exact occurrence. Keep the normal
         # leftmost/longest match (e.g. a longer shared name containing it).
-        matches = [(m, zh) for m, zh in local_matches if self.allows_local_name(m.group())]
+        matches = [(m, zh) for m, zh in local_matches if self.allows_local_name(m.group(), scoped=True)]
         if self._pattern:
             matches.extend((m, None) for m in self._pattern.finditer(text))
         parts, pos = [], 0

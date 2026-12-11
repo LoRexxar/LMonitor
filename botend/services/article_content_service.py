@@ -74,7 +74,7 @@ def html_block_to_plain_text(block: Dict[str, Any]) -> str:
     if not html_text or not BeautifulSoup:
         return ""
     soup = BeautifulSoup(html_text, "html.parser")
-    for token in soup.select(".wh-unsupported-token, .wh-inline-symbol, .wh-media-placeholder"):
+    for token in soup.select(".wh-unsupported-token, .wh-inline-symbol, .wh-media-placeholder, .blizzard-video-link"):
         token.extract()
     return _clean_plain_text(soup.get_text("\n", strip=True))
 
@@ -374,6 +374,8 @@ _DAMAGE_ROLE = re.compile(
     r"(?P<received>\bdamage taken\b|(?:承受|受到|所受)的?伤害)|"
     r"(?P<dealt>\bdamage dealt\b|(?:造成|所造成)的?伤害)", re.I,
 )
+_SET_PIECES = re.compile(r"\s*(?:-\s*)?(?:piece\s+(?:set|bonus)\b|set\s+bonus\b|件套)", re.I)
+_WRITTEN_SET_PIECES = re.compile(r"([两二四])(?=\s*件套)")
 
 
 def _skip_html_translation(tag):
@@ -394,6 +396,7 @@ def _translatable_html_text_nodes(soup):
 def _number_facts(text):
     text = unicodedata.normalize("NFKC", INLINE_MARK.sub(" ", text))
     facts = Counter((_MONTH_NUMBERS[month[0].lower()], "month", "") for month in _ENGLISH_MONTH.finditer(text))
+    facts.update(("4" if count == "四" else "2", "set_pieces", "") for count in _WRITTEN_SET_PIECES.findall(text))
     compound = None
     for number in _NUMBER.finditer(text):
         left, right = text[:number.start()], text[number.end():]
@@ -405,6 +408,8 @@ def _number_facts(text):
             unit = "percent"
         elif not unit and value in _MONTH_NUMBERS.values() and re.match(r"\s*月", right):
             unit = "month"
+        elif not unit and _SET_PIECES.match(right):
+            unit = "set_pieces"
         elif not unit and (magnitude := _MAGNITUDE.match(right)):
             value = _normalized_number(number[0], _MAGNITUDE_POWERS[magnitude[0].strip().lower()])
         role = ""

@@ -4,8 +4,11 @@ from django.core.management.base import BaseCommand, CommandError
 
 from botend.controller.plugins.portal.PortalPostMonitor import PortalPostMonitor
 from botend.models import MonitorTask, WowArticle
+from botend.plugin_sync import BLIZZARD_BLUEPOST_TASK
 from botend.services.article_content_service import loads_blocks
+from botend.services.blizzard_forum import forum_post_identity
 from botend.services.blizzard_official_article import official_news_link
+from botend.services.monitor_task_execution import MonitorTaskAdmissionBusy, monitor_task_execution
 from utils.LReq import LReq
 
 
@@ -24,6 +27,7 @@ class Command(BaseCommand):
         parser.add_argument('--limit', type=int, default=10, help='自动筛选的文章数，范围 1 到 50。')
         parser.add_argument('--no-translate', action='store_true', help='发布官网全文后交给后台翻译。')
         parser.add_argument('--dry-run', action='store_true', help='只列出候选文章与已保存的官网链接。')
+        parser.add_argument('--forum-body', action='store_true', help='补采空正文的论坛指定楼层，包含纯视频蓝贴。')
 
     def handle(self, *args, **options):
         limit = options['limit']
@@ -34,6 +38,9 @@ class Command(BaseCommand):
         queryset = WowArticle.objects.filter(source='blizzard_tracker', is_active=True)
         if ids is not None:
             queryset = queryset.filter(pk__in=ids)
+        if options['forum_body']:
+            self._backfill_forum_body(queryset, limit, options)
+            return
 
         targets = []
         candidates = queryset.order_by('-publish_time', '-pk').only('pk', 'title', 'url', 'content_blocks')
@@ -71,4 +78,40 @@ class Command(BaseCommand):
                     report[status] += 1
             finally:
                 req.s.close()
+        self.stdout.write(json.dumps(report, ensure_ascii=False))
+
+    def _backfill_forum_body(self, queryset, limit, options):
+        from django.db.models import Q
+
+        missing = queryset.filter(Q(content__isnull=True) | Q(content='')).order_by('-publish_time', '-pk')
+        targets = []
+        for article in missing.only('pk', 'url', 'content_blocks').iterator(chunk_size=100):
+            try:
+                identity = forum_post_identity(article.url)
+            except ValueError:
+                continue
+            if identity[2] and not loads_blocks(article.content_blocks):
+                targets.append(article.pk)
+            if len(targets) == limit:
+                break
+
+        report = {'mode': 'dry-run' if options['dry_run'] else 'apply', 'target_ids': targets, 'filled_ids': []}
+        if targets and not options['dry_run']:
+            try:
+                with monitor_task_execution('PortalPostMonitor', preferred_name=BLIZZARD_BLUEPOST_TASK) as task:
+                    req = LReq(is_chrome=False)
+                    with req.s:
+                        req.set_current_task(task)
+                        monitor = PortalPostMonitor(req, task)
+                        monitor._official_budget = len(targets)
+                        for article in missing.in_bulk(targets).values():
+                            if not loads_blocks(article.content_blocks):
+                                monitor.ensure_article_channel(article)
+                                if monitor._ensure_article_filled_and_translated(
+                                    article, 'blizzard_tracker', allow_translate=not options['no_translate'],
+                                    fill_body=True,
+                                ):
+                                    report['filled_ids'].append(article.pk)
+            except MonitorTaskAdmissionBusy as exc:
+                raise CommandError(str(exc)) from exc
         self.stdout.write(json.dumps(report, ensure_ascii=False))

@@ -1,21 +1,35 @@
 """Extract a Blizzard tracker *post*, never an arbitrary body from its topic."""
 import json
-from urllib.parse import urlsplit
+import re
 
 from bs4 import BeautifulSoup
 
 from botend.services.article_content_service import extract_structured_article
-from botend.services.blizzard_forum import topic_id_from_url
+from botend.services.blizzard_forum import forum_post_identity
+
+
+_YOUTUBE_VIDEO = re.compile(r'https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}')
+
+
+def _replace_video_cards(fragment):
+    soup = BeautifulSoup(fragment, 'html.parser')
+    for card in soup.select('div.youtube-onebox.lazy-video-container'):
+        urls = {link['href'] for link in card.select('a[href]') if _YOUTUBE_VIDEO.fullmatch(link['href'])}
+        if len(urls) != 1:
+            card.decompose()
+            continue
+        link = soup.new_tag('a', href=urls.pop(), attrs={'class': 'wh-external-embed blizzard-video-link',
+                            'rel': 'noopener noreferrer', 'target': '_blank'})
+        link.string = (card.get('data-video-title') or '').strip() or '在 YouTube 观看视频'
+        card.replace_with(link)
+    return str(soup)
 
 
 def extract_post_blocks(html, url):
     try:
-        topic_id = topic_id_from_url(url)  # validates host and both Discourse URL forms
-        path = urlsplit(url).path.rstrip('/').split('/t/', 1)[1].split('/')
-        coords = path if path[0].isdigit() else path[1:]
-        if len(coords) != 2:  # tracker links identify a post explicitly
+        forum_url, topic_id, number = forum_post_identity(url)
+        if number is None:
             return []
-        number = int(coords[1])
         soup = BeautifulSoup(html, 'html.parser')
         scripts = soup.select('script#data-preloaded')
         if scripts:
@@ -38,7 +52,7 @@ def extract_post_blocks(html, url):
             fragment = post['cooked']
         else:
             canonical = soup.select('link[rel~=canonical][href]')
-            if len(canonical) != 1 or topic_id_from_url(canonical[0]['href']) != topic_id:
+            if len(canonical) != 1 or forum_post_identity(canonical[0]['href'])[:2] != (forum_url, topic_id):
                 return []
             roots = soup.select(f'.topic-body.crawler-post#post_{number}')
             if len(roots) != 1:
@@ -53,5 +67,6 @@ def extract_post_blocks(html, url):
     if not isinstance(fragment, str) or not fragment.strip():
         return []
     # Reuse the normal HTML/lightbox cleanup only *after* isolating the post.
+    fragment = _replace_video_cards(fragment)
     return extract_structured_article(f'<div class="article-content">{fragment}</div>',
                                       base_url=url, source='blizzard_tracker')

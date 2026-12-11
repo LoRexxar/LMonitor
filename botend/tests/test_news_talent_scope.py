@@ -6,7 +6,7 @@ from bs4 import BeautifulSoup
 from django.test import SimpleTestCase, TestCase
 
 from botend.models import WowTalentNodeMetadata, WowTalentVersion
-from botend.services.article_content_service import html_block_text_nodes
+from botend.services.article_content_service import blocks_to_plain_text, dumps_blocks, html_block_text_nodes, loads_blocks
 from botend.services.article_translation_service import ArticleTranslationService
 from botend.services.news_talent_scope import plain_scopes, protect_units
 from botend.services.wow_news_glossary_service import TRUSTED_NEWS_TERM_EVIDENCE_PREFIX, WowNewsGlossary
@@ -104,6 +104,56 @@ class NewsTalentScopeTests(TestCase):
     def setUp(self):
         self.engine = EchoInputs()
         self.service = ArticleTranslationService(engine=self.engine, sleep_func=lambda _: None)
+
+    def test_bluepost_fury_set_bonus_repairs_a_retained_source_row(self):
+        version = WowTalentVersion.objects.create(key='bluepost-ptr', branch='ptr', is_active=True)
+        WowTalentNodeMetadata.all_objects.create(
+            talent_version=version, class_name='Warrior', spec_name='Fury',
+            node_id=9620, spell_id=184367, name='Rampage', name_zh='暴怒',
+        )
+        line = 'Midnight Season 3 2-piece set bonus: Fixed the trigger when Rampage hit multiple targets.'
+        original = [{'type': 'html', 'html':
+            '<ul><li><strong>WARRIOR</strong><ul><li><strong>Fury</strong>'
+            f'<ul><li>{line}</li></ul></li></ul></li></ul>'
+            '<p>官方说明：<a href="/updates" data-id="9">Read patch notes</a>。</p>'
+            '<p>官方中文原文保持原样。</p><p>The festival crowd went on a rampage.</p>'}]
+        partial = [{'type': 'html', 'html': original[0]['html'].replace('WARRIOR', '战士').replace('Fury', '狂怒')}]
+        article = SimpleNamespace(
+            source='blizzard_tracker', title='PTR Development Notes', title_cn='测试服开发笔记',
+            content=blocks_to_plain_text(original),
+            content_cn=json.dumps([{'original': line, 'translated': '已有旧译文'}]),
+            content_blocks=dumps_blocks(original), content_blocks_cn=dumps_blocks(partial), save=lambda **_: None,
+        )
+        glossary = WowNewsGlossary([('Rampage', '另一个读法')], controlled_terms=['Rampage'])
+        service = ArticleTranslationService(engine=self.engine, sleep_func=lambda _: None, glossary=glossary)
+        attempts = []
+
+        def translate_unit(value):
+            self.assertNotIn('官方中文原文保持原样。', value)
+            if 'set bonus' in value:
+                self.assertNotIn('Rampage', value)
+                attempts.append(value)
+                term = value.split('when ')[1].split(' ')[0]
+                return value if len(attempts) == 1 else f'第3赛季两件套：修正{term}命中多个目标时的触发。'
+            if 'went on a rampage' in value:
+                self.assertNotIn('WOWTERM_', value)
+                return '节日期间，人群到处闹事。'
+            return value.replace('Read patch notes', '阅读更新说明').replace('WARRIOR', '战士').replace('Fury', '狂怒')
+
+        def translate(prompt, **kwargs):
+            return json.dumps([translate_unit(value) for value in json.loads(prompt.rsplit('输入JSON：\n', 1)[-1])])
+
+        self.engine.send_message = translate
+        with patch.object(service, '_glossary_for_article', return_value=glossary):
+            self.assertTrue(service.translate_article_fields(article))
+        result = BeautifulSoup(loads_blocks(article.content_blocks_cn)[0]['html'], 'html.parser')
+        self.assertEqual(len(attempts), 2)
+        self.assertIn('第3赛季两件套：修正暴怒命中多个目标时的触发。', result.get_text())
+        self.assertIn('暴怒', json.loads(article.content_cn)[0]['translated'])
+        self.assertIn('官方中文原文保持原样。', result.get_text())
+        self.assertIn('官方说明：阅读更新说明。', result.get_text())
+        self.assertEqual((result.a['href'], result.a['data-id']), ('/updates', '9'))
+        self.assertFalse(service.needs_translation(article))
 
     def test_article_routes_title_plain_and_html_to_ptr_and_isolates_forever(self):
         retail = WowTalentVersion.objects.get(key='scope-retail')
