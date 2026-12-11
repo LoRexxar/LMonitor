@@ -90,6 +90,30 @@ class FakeArticle:
 
 
 class WowNewsGlossaryBuiltinTests(SimpleTestCase):
+    def test_hero_name_does_not_replace_part_of_skill_name(self):
+        glossary = WowNewsGlossary.from_builtin_terms()
+        source = 'Colossus Hero Talents and Colossus Smash'
+        protected = glossary.protect(source)
+        self.assertEqual(glossary.restore(protected.text, protected.replacements),
+                         '巨神兵 Hero Talents and Colossus Smash')
+        glossary = WowNewsGlossary.prioritized(
+            glossary, WowNewsGlossary.from_trusted_pairs([('Colossus Smash', '巨人打击')]),
+        )
+        protected = glossary.protect(source)
+        self.assertEqual(glossary.restore(protected.text, protected.replacements),
+                         '巨神兵 Hero Talents and 巨人打击')
+
+    def test_hero_name_can_precede_set_labels_but_cannot_split_a_longer_name(self):
+        glossary = WowNewsGlossary.from_builtin_terms()
+        for source, expected in (
+            ('Colossus Tier Set', '巨神兵 Tier Set'),
+            ('Colossus of the Arena', 'Colossus of the Arena'),
+            ('Colossus’s Resolve', 'Colossus’s Resolve'),
+        ):
+            with self.subTest(source=source):
+                protected = glossary.protect(source)
+                self.assertEqual(glossary.restore(protected.text, protected.replacements), expected)
+
     def test_builtin_terms_cover_class_spec_hero_tree_and_dungeon_names(self):
         glossary = WowNewsGlossary.from_builtin_terms()
 
@@ -1129,6 +1153,140 @@ class RetranslatePortalArticleTests(TestCase):
         self.assertEqual((doc.a.string, doc.a['href'], doc.a['data-original']), ('阅读指南', '/details', 'fixture'))
         self.assertIn('两件套使伤害提高4%', json.loads(article.content_cn)[0]['translated'])
 
+    def test_bluepost_command_reuses_verified_counts_and_rechecks_bad_terms_and_missing_ratio(self):
+        sections = [
+            ("Unity Within now causes the August Celestials to assist you at 100% effectiveness (was 200%).",
+             "众神聚心现在会让八月诸天神以100%的效果协助你（原为200%）。"),
+            ("You gain 5 combo points (4 from the talent, one from Ruthlessness).",
+             "你获得5个连击点（天赋提供4个，无情提供1个）。"),
+            ("Brutal Vitality adds 12% of damage dealt to Ignore Pain (was 10%).",
+             "野蛮活力使造成的伤害的12%加入无视苦痛（原为10%）。"),
+            ('Please submit feedback: <a href="/thread/9">Feedback: Midnight Season 3 Dungeon Testing December 3rd</a>',
+             '请提交反噬：<a href="/thread/9">反噬：至暗之夜第三赛季地下城测试，12月3日</a>'),
+            ("4-Set Bonus: 100% of the healing is accumulated. Nature’s Swiftness releases it to up to 5 allies.",
+             "4件套加成：治疗量会累积，自然迅捷会将其释放给最多5个盟友。"),
+        ]
+        source, prior = ("".join(f'<p>{row[index]}</p>' for row in sections) for index in (0, 1))
+        blocks = dumps_blocks([{'type': 'html', 'html': source}])
+        old_translation = dumps_blocks([{'type': 'html', 'html': prior, 'original_html': source}])
+        article = WowArticle.objects.create(source='blizzard_tracker', title='PTR Development Notes',
+                                             content_blocks=blocks, content_blocks_cn=old_translation)
+        feedback = ('请提交⟦WOWTERM_001⟧：⟦TAG_1⟧⟦WOWTERM_001⟧：'
+                    '至暗之夜第三赛季地下城测试，12月3日⟦/TAG_1⟧')
+        monk = '众神聚心现在会让⟦WOWTERM_001⟧以100%的效果协助你（原为200%）。'
+        restoration = '4件套加成：100%的治疗量会累积，⟦WOWTERM_001⟧会将其释放给最多5个盟友。'
+
+        class ReplyEngine(FakeEngine):
+            invalid = 'term'
+
+            def send_message(self, prompt, *, max_tokens):
+                items = json.loads(prompt.rsplit('输入JSON：\n', 1)[1])
+                self.prompts.append(items)
+                values = []
+                for item in items:
+                    if item.startswith('Unity Within'):
+                        values.append(monk)
+                    elif item.startswith('Please submit'):
+                        values.append(feedback)
+                    elif item.startswith('4-Set Bonus'):
+                        if self.invalid == 'term':
+                            values.append(restoration.replace('⟦WOWTERM_001⟧', '自然迅捷'))
+                        elif self.invalid == 'number':
+                            values.append(restoration.replace('100%', ''))
+                        else:
+                            values.append(restoration)
+                return json.dumps(values)
+
+        engine = ReplyEngine()
+        glossary = WowNewsGlossary.prioritized(
+            WowNewsGlossary.from_builtin_terms(),
+            WowNewsGlossary.from_trusted_pairs([('Nature’s Swiftness', '自然迅捷')]),
+        )
+        service = ArticleTranslationService(engine=engine, glossary=glossary, sleep_func=lambda _: None)
+        with patch('botend.management.commands.retranslate_portal_article.ArticleTranslationService', return_value=service):
+            with self.assertRaisesMessage(CommandError, '第 1 块第 5 段术语占位符校验失败'):
+                call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+            engine.invalid = 'number'
+            with self.assertRaisesMessage(CommandError, '第 1 块第 5 段数值或单位校验失败'):
+                call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+            article.refresh_from_db()
+            self.assertEqual(article.content_blocks_cn, old_translation)
+            engine.invalid = False
+            preview = io.StringIO()
+            call_command('retranslate_portal_article', ids=str(article.pk), dry_run=True, stdout=preview)
+            self.assertIn('保留旧译 2 段，新增 3 段', preview.getvalue())
+            article.refresh_from_db()
+            self.assertEqual(article.content_blocks_cn, old_translation)
+            call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+        article.refresh_from_db()
+        translated = BeautifulSoup(loads_blocks(article.content_blocks_cn)[0]['html'], 'html.parser')
+        self.assertEqual(translated.a['href'], '/thread/9')
+        self.assertEqual(translated.a.string, '反馈：至暗之夜第三赛季地下城测试，12月3日')
+        self.assertEqual([p.string for p in translated.find_all('p')[1:3]], [row[1] for row in sections[1:3]])
+        rendered_plain = json.loads(article.content_cn)[0]['translated']
+        self.assertIn('至尊天神以100%', rendered_plain)
+        self.assertIn('100%的治疗量', rendered_plain)
+        self.assertNotIn('反噬', rendered_plain)
+        self.assertFalse(any('You gain' in item or 'Brutal Vitality' in item
+                             for batch in engine.prompts for item in batch))
+
+    def test_bluepost_command_keeps_damage_roles_and_accepts_joined_months(self):
+        source = ('<p>Damage taken (10% reduction) and damage dealt (20% increase).</p>'
+                  '<p>Testing continues in August and September.</p>')
+        article = WowArticle.objects.create(source='blizzard_tracker', title='Development Notes',
+                                             content_blocks=dumps_blocks([{'type': 'html', 'html': source}]))
+        months = '测试将在8月和9月继续。'
+        swapped = '受到的伤害降低20%，造成的伤害提高10%。'
+        correct = '受到的伤害（降低10%），造成的伤害（提高20%）。'
+        engine = FakeEngine(responses=[json.dumps([swapped, months]), json.dumps([swapped]), json.dumps([swapped])])
+        service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+        with patch('botend.management.commands.retranslate_portal_article.ArticleTranslationService', return_value=service):
+            with self.assertRaisesMessage(CommandError, '第 1 块第 1 段数值或单位校验失败'):
+                call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+            article.refresh_from_db()
+            self.assertFalse(article.content_blocks_cn)
+            engine.responses = [json.dumps([correct, months])]
+            call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+        article.refresh_from_db()
+        translated = BeautifulSoup(loads_blocks(article.content_blocks_cn)[0]['html'], 'html.parser')
+        self.assertEqual([p.get_text() for p in translated.find_all('p')], [correct, months])
+
+    def test_bluepost_command_preserves_old_and_current_rates_and_grouped_month_year(self):
+        source = ('<p>Damage taken (was 5%, now reduced by 10%), and damage dealt is increased by 20%.</p>'
+                  '<p>Testing continues in August and September 2026.</p>')
+        article = WowArticle.objects.create(source='blizzard_tracker', title='Development Notes',
+                                             content_blocks=dumps_blocks([{'type': 'html', 'html': source}]))
+        months = '测试将在2026年8月和9月继续。'
+        swapped = '受到的伤害（原为10%，现降低5%），造成的伤害提高20%。'
+        correct = '受到的伤害（降低10%，原为5%），造成的伤害提高20%。'
+        engine = FakeEngine(responses=[json.dumps([swapped, months]), json.dumps([swapped]), json.dumps([swapped])])
+        service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+        with patch('botend.management.commands.retranslate_portal_article.ArticleTranslationService', return_value=service):
+            with self.assertRaisesMessage(CommandError, '第 1 块第 1 段数值或单位校验失败'):
+                call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+            article.refresh_from_db()
+            self.assertFalse(article.content_blocks_cn)
+            engine.responses = [json.dumps([correct, months])]
+            call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+        article.refresh_from_db()
+        translated = BeautifulSoup(loads_blocks(article.content_blocks_cn)[0]['html'], 'html.parser')
+        self.assertEqual([p.get_text() for p in translated.find_all('p')], [correct, months])
+
+    def test_bluepost_command_accepts_directional_predecessor_and_bare_calendar_month(self):
+        source = ('<p>Damage taken is reduced to 10% (down from 15%).</p>'
+                  '<p>The event returns August.</p>')
+        article = WowArticle.objects.create(source='blizzard_tracker', title='Development Notes',
+                                             content_blocks=dumps_blocks([{'type': 'html', 'html': source}]))
+        damage = '受到的伤害降至10%（原为15%）。'
+        month = '该活动将于8月回归。'
+        engine = FakeEngine(responses=[json.dumps([damage, month])])
+        service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+        with patch('botend.management.commands.retranslate_portal_article.ArticleTranslationService', return_value=service):
+            call_command('retranslate_portal_article', ids=str(article.pk), stdout=io.StringIO())
+        article.refresh_from_db()
+        translated = BeautifulSoup(loads_blocks(article.content_blocks_cn)[0]['html'], 'html.parser')
+        self.assertEqual([p.get_text() for p in translated.find_all('p')], [damage, month])
+
     def test_inline_tooltip_command_previews_saves_translates_and_serves_without_fetching(self):
         block = dumps_blocks([{"type": "html", "html": _FABLED_EFFECT_TABLE}])
         article = WowArticle.objects.create(source="wowhead", title="[PTR] Fabled Stats", title_cn="异闻属性",
@@ -1411,6 +1569,140 @@ class WagoInlineTooltipTests(TransactionTestCase):
 
 
 class ArticleContentServiceTests(SimpleTestCase):
+    def test_bare_months_in_calendar_phrases_and_abbreviated_ranges(self):
+        for source, valid, invalid in (
+            ('The event returns August with new rewards.', '活动将于8月回归并带来新奖励。', '活动将于9月回归并带来新奖励。'),
+            ('The event ends 30th of Sept. at noon.', '活动于9月30日中午结束。', '活动于8月30日中午结束。'),
+            ('Testing runs from Aug. to Sept.', '测试从8月持续到9月。', '测试持续到9月。'),
+            ('Registration opens in late August (date subject to change).', '报名于8月下旬开放。', '报名于9月下旬开放。'),
+            ('Testing continues in August and September with new rewards.', '测试于8月和9月继续。', '测试于8月继续。'),
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(has_matching_numbers(source, valid))
+                self.assertFalse(has_matching_numbers(source, invalid))
+        self.assertTrue(has_matching_numbers('You may test it with friends.', '你可以和朋友测试。'))
+        self.assertTrue(has_matching_numbers('The event returns August Celestials with new allies.',
+                                             '活动让至尊天神与新盟友一同回归。'))
+
+    def test_written_count_components_in_either_position(self):
+        for source in (
+            'Gain 5 combo points (4 from the talent, one from Ruthlessness).',
+            'Gain 5 combo points (four from the talent, 1 from Ruthlessness).',
+            'Gain 5 combo points (four from the talent, and one from Ruthlessness).',
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(has_matching_numbers(source, '获得5个连击点（天赋提供四个，无情提供1个）。'))
+                self.assertTrue(has_matching_numbers(source, '获得5个连击点（天赋提供四个，无情提供一个）。'))
+                self.assertFalse(has_matching_numbers(source, '获得5个连击点（天赋提供四个，无情提供两个）。'))
+        self.assertTrue(has_matching_numbers(
+            'Gain 6 combo points (three from the talent, two from the effect, one from Ruthlessness).',
+            '获得6个连击点（天赋提供三个，效果提供两个，无情提供一个）。'))
+
+    def test_damage_comparisons_in_one_clause_and_after_non_numeric_qualifiers(self):
+        for source in (
+            'Damage taken is reduced to 10% down from 15%.',
+            'Damage taken is reduced from 15% to 10%.',
+            'Damage taken (PvP) is reduced to 10% (down from 15%).',
+            'Damage taken is reduced to 10% (PvP) (down from 15%).',
+            'Damage taken (PvP) (reduced to 10%) (down from 15%).',
+            'Damage taken (was 15%; now 10%).',
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(has_matching_numbers(source, '受到的伤害从百分之15降至百分之10。'))
+                self.assertTrue(has_matching_numbers(source, '受到的伤害（PvP）降至10%（原为15%）。'))
+                self.assertFalse(has_matching_numbers(source, '受到的伤害降至15%（原为10%）。'))
+        self.assertTrue(has_matching_numbers(
+            'Damage taken (PvP) reduced by 10%, cooldown (previously 15%).',
+            '受到的伤害（PvP）降低10%，冷却时间（原为15%）。'))
+
+    def test_damage_roles_in_qualifiers_and_month_groups_keep_scope(self):
+        damage = 'Damage taken (10% reduction) and damage dealt (20% increase).'
+        self.assertTrue(has_matching_numbers(damage, '造成的伤害提高20%，受到的伤害降低10%。'))
+        self.assertFalse(has_matching_numbers(damage, '受到的伤害（降低20%），造成的伤害（提高10%）。'))
+        self.assertFalse(has_matching_numbers(damage, '降低10%，提高20%。'))
+        self.assertTrue(has_matching_numbers(
+            'Damage taken (reduced by 10%, previously 5%) and damage dealt (20% increase).',
+            '受到的伤害降低10%（原为5%），造成的伤害提高20%。'))
+        self.assertTrue(has_matching_numbers(
+            'Testing continues in August, September, and October.',
+            '测试将在8月、9月和10月继续。'))
+        self.assertTrue(has_matching_numbers('Testing runs from August through September.', '测试从8月到9月。'))
+        self.assertFalse(has_matching_numbers('Testing continues in August and September.', '测试将在8月和10月继续。'))
+        self.assertTrue(has_matching_numbers(
+            'August Celestials assist you for 2 seconds in August and September.',
+            '至尊天神将在8月和9月协助你，持续2秒。'))
+
+    def test_damage_old_and_current_rates_and_year_qualified_month_lists(self):
+        historical_first = 'Damage taken (was 5%, now reduced by 10%), and damage dealt is increased by 20%.'
+        current_first = 'Damage taken (reduced by 10%, was 5%), and damage dealt is increased by 20%.'
+        for source in (historical_first, current_first):
+            with self.subTest(source=source):
+                self.assertTrue(has_matching_numbers(source, '受到的伤害（原为5%，现降低10%），造成的伤害提高20%。'))
+                self.assertTrue(has_matching_numbers(source, '造成的伤害提高20%，受到的伤害降低10%（原为5%）。'))
+                self.assertFalse(has_matching_numbers(source, '受到的伤害（原为10%，现降低5%），造成的伤害提高20%。'))
+        self.assertTrue(has_matching_numbers(
+            'Damage taken decreased by 10%, cooldown was reduced (was 20%).',
+            '受到的伤害降低10%，冷却时间缩短（原为20%）。'))
+        self.assertTrue(has_matching_numbers(
+            'Damage taken decreased by 10%, cooldown was reduced by 20%.',
+            '受到的伤害降低10%，冷却时间缩短20%。'))
+        self.assertTrue(has_matching_numbers(
+            'Damage taken was decreased by 10%.', '受到的伤害降低10%。'))
+        self.assertTrue(has_matching_numbers(
+            'Brutal Vitality adds 12% of damage dealt to Ignore Pain (was 10%).',
+            '野蛮活力将造成伤害的12%计入无视苦痛（原为10%）。'))
+        self.assertFalse(has_matching_numbers(
+            'Brutal Vitality adds 12% of damage dealt to Ignore Pain (was 10%).',
+            '野蛮活力将造成伤害的10%计入无视苦痛（原为12%）。'))
+        months = 'Testing continues in August and September 2026.'
+        self.assertTrue(has_matching_numbers(months, '测试将在2026年8月和9月继续。'))
+        self.assertFalse(has_matching_numbers(months, '测试将在2026年9月继续。'))
+        self.assertFalse(has_matching_numbers(months, '测试将在2027年8月和9月继续。'))
+        self.assertTrue(has_matching_numbers(
+            'The August Celestials assist during August and September 2026.',
+            '至尊天神将在2026年8月和9月提供协助。'))
+
+    def test_relative_predecessors_and_bare_months_preserve_existing_translations(self):
+        for source, faithful, swapped in (
+            ('Damage taken is reduced to 10% (down from 15%).',
+             '受到的伤害降至10%（原为15%）。', '受到的伤害降至15%（原为10%）。'),
+            ('Damage dealt increases to 20% (up from 10%).',
+             '造成的伤害提高至20%（原为10%）。', '造成的伤害提高至10%（原为20%）。'),
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(has_matching_numbers(source, faithful))
+                self.assertFalse(has_matching_numbers(source, swapped))
+        self.assertTrue(has_matching_numbers('The event returns August.', '该活动将于8月回归。'))
+        self.assertFalse(has_matching_numbers('The event returns August.', '该活动将于9月回归。'))
+        self.assertTrue(has_matching_numbers('The season starts September 2026.', '该赛季于2026年9月开启。'))
+        self.assertTrue(has_matching_numbers('The event returns August Celestials to the plaza.',
+                                             '该活动让至尊天神重返广场。'))
+        self.assertFalse(has_matching_numbers('The event returns August Celestials to the plaza.',
+                                              '该活动让8月的天神返回广场。'))
+
+    def test_word_counts_month_names_and_damage_shares_preserve_the_actual_quantity(self):
+        examples = (
+            ('The August Celestials assist at 100% (was 200%).',
+             '至尊天神以100%的效果协助你（原为200%）。', '至尊天神以200%的效果协助你。'),
+            ('Gain 5 combo points (4 from the talent, one from Ruthlessness).',
+             '获得5个连击点（天赋提供4个，无情提供一个）。', '获得5个连击点（天赋提供4个，无情提供2个）。'),
+            ('Feedback: Midnight Season 3 Dungeon Testing December 3rd',
+             '反馈：至暗之夜第三赛季地下城测试，12月3日', '反馈：至暗之夜第四赛季地下城测试，12月3日'),
+            ('Add 12% of damage dealt to Ignore Pain (was 10%).',
+             '将造成的伤害的12%加入无视苦痛（原为10%）。', '将承受的伤害的12%加入无视苦痛（原为10%）。'),
+        )
+        for source, valid, invalid in examples:
+            with self.subTest(source=source):
+                self.assertTrue(has_matching_numbers(source, valid))
+                self.assertFalse(has_matching_numbers(source, invalid))
+        self.assertTrue(has_matching_numbers('The new date is in August.', '新日期在8月。'))
+        self.assertFalse(has_matching_numbers('August 5', '9月5日'))
+        self.assertTrue(has_matching_numbers('The third season begins.', '第三赛季即将开始。'))
+        self.assertFalse(has_matching_numbers('Gain 5 points (4 from the talent, one from the effect).',
+                                             '获得5点（天赋提供4点，效果提供十一点）。'))
+        self.assertFalse(has_matching_numbers('Damage taken by 1,200% and damage dealt by 105%.',
+                                             '受到的伤害提高105%，造成的伤害提高1,200%。'))
+
     def test_set_piece_count_accepts_written_chinese_and_keeps_its_role(self):
         original = 'Season 3 2-piece set bonus increases damage by 4%.'
         self.assertTrue(has_matching_numbers(original, '第3赛季两件套使伤害提高4%。'))

@@ -61,6 +61,20 @@ class PlainHeroSubtreeTests(SimpleTestCase):
 
 
 class CoordinatedTalentTests(SimpleTestCase):
+    def test_feedback_in_testing_lists_preserves_the_spell_reading_elsewhere(self):
+        glossary = WowNewsGlossary.from_trusted_pairs([('Feedback', '反噬')])
+        for source, expected in (
+            ('Testing, bug reports, and feedback.', 'Testing, bug reports, and 反馈.'),
+            ('We welcome bug reports and feedback.', 'We welcome bug reports and 反馈.'),
+            ('Testing, feedback, and bug reports.', 'Testing, 反馈, and bug reports.'),
+            ('Feedback: Dungeon Testing', '反馈: Dungeon Testing'),
+            ('Feedback: Developers’ notes: further testing is planned.', '反噬: Developers’ notes: further testing is planned.'),
+            ('Feedback deals damage.', '反噬 deals damage.'),
+        ):
+            with self.subTest(source=source):
+                protected, = protect_units(glossary, [source], [('', '')])
+                self.assertEqual(glossary.restore(protected.text, protected.replacements), expected)
+
     @patch('botend.services.news_talent_scope._scoped_spell_terms', return_value={})
     def test_only_observed_skill_phrases_restore_central_names(self, _scoped_spells):
         guardian, disc = ('Druid', 'Guardian'), ('Priest', 'Discipline')
