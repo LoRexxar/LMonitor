@@ -73,13 +73,15 @@
         const row = element('article', 'wow-updates-state');
         const identity = element('div', 'wow-updates-identity');
         identity.append(
-            element('h3', '', hotfix ? 'Hotfix' : item.branch || ''),
-            element('span', 'wow-updates-build', hotfix ? `#${item.hotfix_push_id}` : item.build || '-')
+            element('h3', '', hotfix ? (item.branch === 'wowxptr' ? 'PTR Hotfix' : '正式服 Hotfix') : item.branch || ''),
+            element('span', 'wow-updates-build', hotfix && Number(item.hotfix_push_id) > 0
+                ? `#${item.hotfix_push_id}` : item.build || '-')
         );
         const detail = element('div', 'wow-updates-detail');
         const badges = element('div', 'wow-updates-badges');
         const runFailed = item[`${prefix}last_run_status`] === '异常';
-        badges.appendChild(element('span', `wow-updates-badge ${runFailed ? 'is-error' : 'is-normal'}`, runFailed ? '异常' : '正常'));
+        const runStatus = item[`${prefix}last_run_status`];
+        if (runStatus) badges.appendChild(element('span', `wow-updates-badge ${runFailed ? 'is-error' : 'is-normal'}`, runStatus));
         const event = String(item[`${prefix}last_event_status`] || '');
         if (event) {
             const hasUpdate = event.includes('有职业更新');
@@ -88,6 +90,9 @@
         detail.appendChild(badges);
         const summary = item[`${prefix}summary_title`];
         if (summary) detail.appendChild(element('p', 'wow-updates-summary', summary));
+        if (hotfix && item.hotfix_history_label) {
+            detail.appendChild(element('p', 'wow-updates-summary', item.hotfix_history_label));
+        }
         const times = element('div', 'wow-updates-times');
         for (const [key, label] of [['last_run_at', '心跳'], ['last_event_at', '事件时间']]) {
             const value = item[`${prefix}${key}`];
@@ -108,8 +113,8 @@
         const rows = filtered(items);
         if (!rows.length) return message(node, '无匹配结果');
         node.replaceChildren();
-        const hotfix = rows.reduce((latest, item) => Number(item.hotfix_push_id || 0) > Number(latest.hotfix_push_id || 0) ? item : latest);
-        if (Number(hotfix.hotfix_push_id || 0) > 0) node.appendChild(stateRow(hotfix, true));
+        rows.filter(item => (item.branch === 'wow' && Number(item.hotfix_push_id || 0) > 0)
+            || item.branch === 'wowxptr').forEach(item => node.appendChild(stateRow(item, true)));
         rows.slice(0, 12).forEach(item => node.appendChild(stateRow(item, false)));
     }
 

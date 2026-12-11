@@ -6,6 +6,19 @@ def _norm(s):
     return s
 
 
+XPTR_REGION_ID = 57
+
+
+def verified_xptr_hotfix_cursor(state):
+    if getattr(state, 'hotfix_region_id', 0) != XPTR_REGION_ID or state.hotfix_push_id <= 0:
+        return False
+    from botend.models import WowHotfixReport, WowWagoHotfixEvent
+
+    scope = {'branch': 'wowxptr', 'locale': state.locale, 'region_id': XPTR_REGION_ID,
+             'to_push': state.hotfix_push_id}
+    return (WowHotfixReport.objects.filter(**scope, collection_complete=True).exists()
+            or WowWagoHotfixEvent.objects.filter(**scope, status='verified_empty').exists())
+
 WAGO_REGION_ID_TO_NAME = {
     1: 'Retail US',
     2: 'Retail KR',
@@ -13,7 +26,7 @@ WAGO_REGION_ID_TO_NAME = {
     4: 'Retail TW',
     5: 'Retail CN',
     50: 'Retail PTR',
-    57: 'Retail XPTR',
+    XPTR_REGION_ID: 'Retail XPTR',
     21: 'Arena US',
     22: 'Arena KR',
     23: 'Arena EU',

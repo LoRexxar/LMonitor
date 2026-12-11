@@ -29,7 +29,7 @@ from django.utils import timezone
 from botend.controller.BaseScan import BaseScan
 from botend.models import WowSkillDiffReport, WowHotfixReport, WowSpellEffectSnapshot, WowSpellSnapshot, WowSpellSnapshotState, WowSpecSpellMapSnapshot, WowWagoBuildEvent, WowWagoHotfixEvent, WowWagoMonitorState
 from utils.log import logger
-from botend.controller.plugins.wow.wago_regions import wago_region_id, wago_region_name
+from botend.controller.plugins.wow.wago_regions import XPTR_REGION_ID, verified_xptr_hotfix_cursor, wago_region_id, wago_region_name
 from botend.services.wago_db2.client import WagoDB2Client
 from botend.services.wago_db2.graph import WagoDB2GraphService
 from botend.services.download_checkpoint import atomic_bytes
@@ -482,13 +482,22 @@ class WagoSkillDiffMonitor(BaseScan):
         return ok if count else True
 
     def _scan_hotfix_if_needed(self, st, branch, current_build, *, backfill_interval=None,
-                               expected_source_count=None, expected_source_sha256=None):
-        if (branch or '').strip().lower() != 'wow':
+                               expected_source_count=None, expected_source_sha256=None,
+                               xptr_bootstrap_cursor=None):
+        branch = (branch or '').strip().lower()
+        if branch not in ('wow', 'wowxptr'):
             return True
         # Serialize both scheduled scans and explicit backfills for the same
         # region across worker processes, including file publication and DB
         # completion. A second run must not demote the first published row.
-        region_id = self._to_int(getattr(st, 'hotfix_region_id', 0) or 0)
+        bootstrap = branch == 'wowxptr' and xptr_bootstrap_cursor is not None
+        if bootstrap and (not isinstance(st, WowWagoMonitorState) or st.branch != branch or st.locale != 'enUS'
+                          or not backfill_interval or backfill_interval[1] != backfill_interval[0] + 1
+                          or not expected_source_count or not expected_source_sha256):
+            raise ValueError('XPTR 初始覆盖必须使用同分支状态和单个已核验推送')
+        region_id = XPTR_REGION_ID if bootstrap else self._to_int(getattr(st, 'hotfix_region_id', 0) or 0)
+        if branch == 'wowxptr' and region_id != XPTR_REGION_ID:
+            return True
         lock_dir = os.path.join(str(settings.BASE_DIR), 'tmp')
         os.makedirs(lock_dir, exist_ok=True)
         lock_path = os.path.join(lock_dir, f'wago-hotfix-scan-r{region_id}.lock')
@@ -499,15 +508,25 @@ class WagoSkillDiffMonitor(BaseScan):
                 logger.warning('[WagoSkillDiffMonitor] region %s Hotfix scan already running', region_id)
                 return False
             try:
-                if backfill_interval is None and isinstance(st, WowWagoMonitorState) and st.pk:
+                if (backfill_interval is None or bootstrap) and isinstance(st, WowWagoMonitorState) and st.pk:
                     # The scheduler read its state before acquiring the region lock.
                     st.refresh_from_db(fields=['build', 'hotfix_push_id', 'hotfix_region_id'])
-                    if st.hotfix_region_id != region_id or st.build != current_build:
+                    if st.build != current_build or (not bootstrap and st.hotfix_region_id != region_id):
                         return False
+                    if bootstrap:
+                        if st.hotfix_push_id != xptr_bootstrap_cursor or verified_xptr_hotfix_cursor(st):
+                            return False
+                    elif branch == 'wowxptr' and not verified_xptr_hotfix_cursor(st):
+                        st.hotfix_last_run_status = 'no_data'
+                        st.hotfix_last_event_status = 'hotfix_cursor_unverified'
+                        st.hotfix_last_run_at = timezone.now()
+                        st.save(update_fields=['hotfix_last_run_status', 'hotfix_last_event_status', 'hotfix_last_run_at'])
+                        return True
                 return self._scan_hotfix_locked(
                     st, branch, current_build, backfill_interval=backfill_interval,
                     expected_source_count=expected_source_count,
                     expected_source_sha256=expected_source_sha256,
+                    xptr_bootstrap=bootstrap,
                 )
             finally:
                 fcntl.flock(lock_file, fcntl.LOCK_UN)
@@ -545,11 +564,12 @@ class WagoSkillDiffMonitor(BaseScan):
         return observed
 
     def _scan_hotfix_locked(self, st, branch, current_build, *, backfill_interval=None,
-                            expected_source_count=None, expected_source_sha256=None):
+                            expected_source_count=None, expected_source_sha256=None, xptr_bootstrap=False):
         now = timezone.now()
         hotfix_locale = 'enUS'
-        region_id = self._to_int(getattr(st, 'hotfix_region_id', 0) or 0)
-        last_push = self._to_int(getattr(st, 'hotfix_push_id', 0) or 0)
+        region_id = XPTR_REGION_ID if xptr_bootstrap else self._to_int(getattr(st, 'hotfix_region_id', 0) or 0)
+        previous_cursor = self._to_int(getattr(st, 'hotfix_push_id', 0) or 0)
+        last_push = backfill_interval[0] if xptr_bootstrap else previous_cursor
         if region_id <= 0:
             logger.warning(
                 '[WagoSkillDiffMonitor] Hotfix region is unverified; preserve legacy cursor %s',
@@ -586,7 +606,7 @@ class WagoSkillDiffMonitor(BaseScan):
                 st.save(update_fields=['hotfix_last_run_at', 'hotfix_last_run_status', 'hotfix_last_event_status'])
                 return False
         observed_push = latest_push
-        is_init = last_push <= 0
+        is_init = last_push <= 0 or xptr_bootstrap
         event_scope = {'branch': branch, 'locale': hotfix_locale, 'region_id': region_id}
         attempt_kind = ''
         if backfill_interval is None and latest_push > last_push:
@@ -646,10 +666,14 @@ class WagoSkillDiffMonitor(BaseScan):
         class_report = None
         from_push = last_push
         if is_init:
-            prev_push = self._fetch_prev_hotfix_push_id(latest_push, locale=hotfix_locale, region_id=region_id)
+            # XPTR 首次发布只覆盖已观察并可单独核验的 push。
+            prev_push = (self._fetch_prev_hotfix_push_id(latest_push, locale=hotfix_locale, region_id=region_id)
+                         if branch == 'wow' else 0)
             from_push = prev_push if prev_push > 0 else max(0, latest_push - 1)
 
         hotfix_wago_url = self._hotfix_url(push_id=latest_push, locale=hotfix_locale)
+        if xptr_bootstrap:
+            attempt_kind = 'xptr_verified_start'
         # The DB/report filenames are unique by endpoint, not interval. Never
         # repurpose a complete report (even after a prior cursor-write crash).
         if backfill_interval is None and WowHotfixReport.objects.filter(
@@ -679,8 +703,9 @@ class WagoSkillDiffMonitor(BaseScan):
         fallback_error = ''
         verified_empty = False
         try:
+            exact_build = {'build_number': self._extract_build_number(current_build)} if is_init and branch == 'wowxptr' else {}
             hotfix_rows = self._run_stage('hotfix_collect', lambda: self._collect_hotfix_interval_rows(
-                from_push, latest_push, region_id=region_id, locale=hotfix_locale,
+                from_push, latest_push, region_id=region_id, locale=hotfix_locale, **exact_build,
             ), event=hotfix_event)
             if attempt_kind == self.HOTFIX_AUTO_OBSERVED_TIP and not any(
                 self._to_int(row.get('push_id')) == observed_push for row in hotfix_rows
@@ -847,7 +872,7 @@ class WagoSkillDiffMonitor(BaseScan):
                 row.collection_complete = True
                 row.save(update_fields=['collection_complete'])
                 self._finalize_hotfix_event(st, hotfix_event, row, report, now, is_init,
-                                            advance_cursor=backfill_interval is None)
+                                            advance_cursor=backfill_interval is None or xptr_bootstrap)
                 body_finished = True
         except Exception as e:
             # A body error cannot commit. An exit/commit error can, so only
@@ -867,7 +892,7 @@ class WagoSkillDiffMonitor(BaseScan):
                 except OSError:
                     logger.exception('[WagoSkillDiffMonitor] failed to remove unpublished Hotfix file %s', path)
             self._discard_hotfix_staging(report, class_report)
-            return self._record_hotfix_publish_failure(st, hotfix_event, last_push, e)
+            return self._record_hotfix_publish_failure(st, hotfix_event, previous_cursor, e)
         return True
 
     def _record_hotfix_publish_failure(self, st, event, last_push, error):

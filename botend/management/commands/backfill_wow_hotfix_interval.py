@@ -10,6 +10,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from botend.controller.plugins.wow.WagoSkillDiffMonitor import WagoSkillDiffMonitor
+from botend.controller.plugins.wow.wago_regions import XPTR_REGION_ID, verified_xptr_hotfix_cursor
 from botend.models import WowHotfixReport, WowWagoMonitorState
 from botend.services.wago_hotfix_source import source_ids_sha256
 
@@ -21,6 +22,11 @@ class Command(BaseCommand):
         parser.add_argument('--from-push', type=int, required=True)
         parser.add_argument('--to-push', type=int, required=True)
         parser.add_argument('--region-id', type=int, required=True)
+        parser.add_argument('--branch', choices=('wow', 'wowxptr'), default='wow')
+        parser.add_argument('--start-xptr-coverage', action='store_true',
+                            help='从一个经核验的 XPTR push 建立覆盖水位，仅在完整报告提交后切换。')
+        parser.add_argument('--build', help='启动 XPTR 覆盖时核对当前四段构建号。')
+        parser.add_argument('--expected-old-push', type=int, help='启动 XPTR 覆盖时核对现有游标。')
         parser.add_argument('--expected-count', type=int, required=True)
         parser.add_argument('--expected-id-sha256', required=True)
         parser.add_argument('--verified-source-json', help='Previously verified Wago rows for only this interval')
@@ -30,6 +36,18 @@ class Command(BaseCommand):
         from_push, to_push, region_id = (options[key] for key in ('from_push', 'to_push', 'region_id'))
         expected_count = options['expected_count']
         expected_digest = options['expected_id_sha256']
+        branch = options['branch']
+        bootstrap = options['start_xptr_coverage']
+        build = options.get('build')
+        legacy_cursor = options.get('expected_old_push')
+        if branch == 'wowxptr' and region_id != XPTR_REGION_ID:
+            raise CommandError('XPTR 热修必须使用已核验地区 57')
+        if bootstrap:
+            if (branch != 'wowxptr' or to_push != from_push + 1 or legacy_cursor is None or legacy_cursor < 0
+                    or not re.fullmatch(r'\d+\.\d+\.\d+\.\d+', build or '')):
+                raise CommandError('启动 XPTR 覆盖需要单个 push、当前构建号及预期旧游标')
+        elif build is not None or legacy_cursor is not None:
+            raise CommandError('--build 与 --expected-old-push 用于启动 XPTR 覆盖')
         if from_push <= 0 or to_push <= from_push or region_id <= 0:
             raise CommandError('Specify a positive region and increasing exact push interval')
         if expected_count <= 0 or not re.fullmatch(r'[0-9a-f]{64}', expected_digest):
@@ -59,11 +77,12 @@ class Command(BaseCommand):
                     raise CommandError('Verified source identity contains a non-object row')
                 try:
                     sid, push, row_region, record_id = (int(row[key]) for key in ('id', 'push_id', 'region_id', 'record_id'))
-                    build, status = int(row['build']), int(row['status'])
+                    row_build, status = int(row['build']), int(row['status'])
                     table = row['table_name']
-                    identity = (push, table.lower(), record_id, build)
+                    identity = (push, table.lower(), record_id, row_build)
                     valid = (sid > 0 and from_push < push <= to_push and row_region == region_id
-                             and record_id > 0 and build > 0 and isinstance(table, str)
+                             and record_id > 0 and row_build > 0 and isinstance(table, str)
+                             and (not bootstrap or row_build == int(build.rsplit('.', 1)[1]))
                              and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', table)
                              and row['locale'] == 'enUS' and (row['data'] is None or isinstance(row['data'], list)))
                 except (KeyError, TypeError, ValueError, AttributeError):
@@ -75,21 +94,25 @@ class Command(BaseCommand):
             if source_ids_sha256(frozen_rows) != expected_digest:
                 raise CommandError('Verified source identity SHA-256 mismatch')
         try:
-            live = WowWagoMonitorState.objects.get(branch='wow', locale='enUS')
+            live = WowWagoMonitorState.objects.get(branch=branch, locale='enUS')
         except WowWagoMonitorState.DoesNotExist as exc:
             raise CommandError('WoW enUS Hotfix state does not exist') from exc
         original_cursor = live.hotfix_push_id
-        if live.hotfix_region_id != region_id or original_cursor < to_push or not live.build:
+        if bootstrap:
+            if live.build != build or original_cursor != legacy_cursor or verified_xptr_hotfix_cursor(live):
+                raise CommandError('XPTR 构建或旧游标已变化，或已建立验证覆盖')
+        elif (live.hotfix_region_id != region_id or original_cursor < to_push or not live.build
+              or (branch == 'wowxptr' and not verified_xptr_hotfix_cursor(live))):
             raise CommandError('Region/build are unverified or the requested interval is ahead of the live cursor')
-        key = {'branch': 'wow', 'locale': 'enUS', 'region_id': region_id, 'to_push': to_push}
+        key = {'branch': branch, 'locale': 'enUS', 'region_id': region_id, 'to_push': to_push}
         if WowHotfixReport.objects.filter(**key, collection_complete=True).first():
             raise CommandError('A complete report for this region and target push already exists')
 
         # _scan_hotfix_if_needed owns the real report/event pipeline. This
         # transient state has no database save method, so a historical replay
         # cannot roll the committed monitor cursor or its latest summary back.
-        replay = SimpleNamespace(hotfix_region_id=region_id, hotfix_push_id=from_push,
-                                 save=lambda **kwargs: None)
+        replay = live if bootstrap else SimpleNamespace(hotfix_region_id=region_id, hotfix_push_id=from_push,
+                                                        save=lambda **kwargs: None)
         monitor = WagoSkillDiffMonitor(None, None)
         monitor._hotfix_report_only = True
         if frozen_rows is not None:
@@ -97,8 +120,9 @@ class Command(BaseCommand):
             # decoder/renderer and publication chain still validate them.
             monitor._collect_hotfix_interval_rows = lambda *_args, **_kwargs: frozen_rows
         if not monitor._scan_hotfix_if_needed(
-                replay, 'wow', live.build, backfill_interval=(from_push, to_push),
-                expected_source_count=expected_count, expected_source_sha256=expected_digest):
+                replay, branch, live.build, backfill_interval=(from_push, to_push),
+                expected_source_count=expected_count, expected_source_sha256=expected_digest,
+                **({'xptr_bootstrap_cursor': legacy_cursor} if bootstrap else {})):
             raise CommandError('Hotfix interval generation did not complete; live cursor is unchanged')
         report = WowHotfixReport.objects.filter(**key).first()
         try:
@@ -117,7 +141,8 @@ class Command(BaseCommand):
         if any(not path or not (report_root / path).is_file() for path in paths):
             raise CommandError('Hotfix report publication files are missing')
         live.refresh_from_db()
-        if live.hotfix_region_id != region_id or live.hotfix_push_id < original_cursor:
+        minimum = to_push if bootstrap else original_cursor
+        if live.hotfix_region_id != region_id or live.hotfix_push_id < minimum:
             raise CommandError('Live Hotfix cursor regressed during manual backfill')
         self.stdout.write(self.style.SUCCESS(
             f'Hotfix report #{report.pk}: region={region_id} push={from_push}→{to_push} '

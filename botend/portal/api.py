@@ -25,7 +25,7 @@ from botend.services.wow_today_service import (
     apply_wow_today_section_settings,
     wow_today_sections_for_snapshot,
 )
-from botend.controller.plugins.wow.wago_regions import wago_region_name
+from botend.controller.plugins.wow.wago_regions import verified_xptr_hotfix_cursor, wago_region_name
 from botend.services.rio_rankings_snapshot import _mplus_member_to_dict, _mplus_to_dict, _peak_row_to_dict
 from botend.services.mplus_dps_rankings_service import get_current_mplus_dps_rankings_payload
 
@@ -336,6 +336,21 @@ def _state_to_dict(s):
     if hotfix_wago_url in ('-', '#'):
         hotfix_wago_url = ''
     hotfix_summary_title = (getattr(s, 'hotfix_summary_title', '') or '').strip()
+    branch = (getattr(s, 'branch', '') or '').strip()
+    hotfix_push_id = int(getattr(s, 'hotfix_push_id', 0) or 0)
+    hotfix_spell_count = int(getattr(s, 'hotfix_spell_count', 0) or 0)
+    hotfix_class_count = int(getattr(s, 'hotfix_class_count', 0) or 0)
+    hotfix_run_at = _fmt_dt(getattr(s, 'hotfix_last_run_at', None))
+    hotfix_event_at = _fmt_dt(getattr(s, 'hotfix_last_event_at', None))
+    history = ''
+    if branch == 'wowxptr':
+        history = '首个已核验推送之前的历史范围未核验'
+        if not verified_xptr_hotfix_cursor(s):
+            hotfix_status = 'PTR 热修尚未建立核验覆盖'
+            hotfix_run_status = 'no_data'
+            hotfix_push_id = hotfix_spell_count = hotfix_class_count = 0
+            hotfix_report_url = hotfix_wago_url = hotfix_summary_title = ''
+            hotfix_run_at = hotfix_event_at = ''
     if not hotfix_summary_title and hotfix_report_url:
         m = re.search(r'/portal/wow-skill-diff/(\d+)/', hotfix_report_url)
         if m:
@@ -353,7 +368,7 @@ def _state_to_dict(s):
         if hotfix_summary_title and ('职业技能变更报告' in hotfix_summary_title):
             hotfix_summary_title = ''
     return {
-        'branch': (getattr(s, 'branch', '') or '').strip(),
+        'branch': branch,
         'locale': (getattr(s, 'locale', '') or '').strip(),
         'is_active': bool(getattr(s, 'is_active', False)),
         'build': (getattr(s, 'build', '') or '').strip(),
@@ -365,15 +380,16 @@ def _state_to_dict(s):
         'wago_diff_url': wago_url,
         'summary_title': summary_title,
         'ext': (getattr(s, 'ext', '') or '').strip(),
-        'hotfix_push_id': int(getattr(s, 'hotfix_push_id', 0) or 0),
-        'hotfix_last_run_at': _fmt_dt(getattr(s, 'hotfix_last_run_at', None)),
+        'hotfix_push_id': hotfix_push_id,
+        'hotfix_history_label': history,
+        'hotfix_last_run_at': hotfix_run_at,
         'hotfix_last_run_status': run_map.get(hotfix_run_status, hotfix_run_status),
-        'hotfix_last_event_at': _fmt_dt(getattr(s, 'hotfix_last_event_at', None)),
+        'hotfix_last_event_at': hotfix_event_at,
         'hotfix_last_event_status': status_map.get(hotfix_status, hotfix_status),
         'hotfix_report_url': hotfix_report_url,
         'hotfix_wago_url': hotfix_wago_url,
-        'hotfix_spell_count': int(getattr(s, 'hotfix_spell_count', 0) or 0),
-        'hotfix_class_count': int(getattr(s, 'hotfix_class_count', 0) or 0),
+        'hotfix_spell_count': hotfix_spell_count,
+        'hotfix_class_count': hotfix_class_count,
         'hotfix_summary_title': hotfix_summary_title,
     }
 

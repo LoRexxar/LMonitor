@@ -6,7 +6,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core.management import call_command
-from django.test import SimpleTestCase, override_settings
+from django.core.management.base import CommandError
+from django.test import SimpleTestCase, TestCase, override_settings
+from botend.controller.plugins.wow.WagoSkillDiffMonitor import WagoSkillDiffMonitor
+from botend.models import WowHotfixReport, WowWagoHotfixEvent, WowWagoMonitorState
+from botend.portal.api import _state_to_dict
 from botend.services.wago_hotfix_source import source_ids_sha256
 
 
@@ -80,3 +84,54 @@ class HotfixManualBackfillTests(SimpleTestCase):
                 self.assertEqual(replay.args[0].hotfix_push_id, 111863)
                 self.assertTrue(monitor_class.return_value._hotfix_report_only)
                 self.assertEqual(live.hotfix_push_id, 112236)
+
+
+class XptrHotfixCoverageTests(TestCase):
+    def test_verified_seed_replaces_legacy_cursor_only_after_independent_artifacts_commit(self):
+        old = 105603
+        scope = WowWagoMonitorState.objects.create(
+            branch='wowxptr', locale='enUS', build='12.2.0.71371', hotfix_region_id=1, hotfix_push_id=old,
+            hotfix_report_url='/old-report/',
+        )
+        retail = WowWagoMonitorState.objects.create(
+            branch='wow', locale='enUS', build='12.1.7.71401', hotfix_region_id=1, hotfix_push_id=114881,
+        )
+        observed = {'id': 500, 'region_id': 57, 'locale': 'enUS', 'push_id': 114869, 'build': 71371,
+                    'table_name': 'SpellEffect', 'record_id': 91}
+        facts = [{'source': observed, 'after_verified': True}]
+        full = {'entry_count': 1, 'content_html_path': 'portal/reports/full.html',
+                'source_facts_json': json.dumps(facts), 'report_url': '/portal/wow-hotfix-report/1/'}
+        cls = {'spell_count': 1, 'class_count': 1, 'unresolved_count': 0,
+               'content_html_path': 'portal/reports/class.html'}
+        args = dict(branch='wowxptr', region_id=57, build=scope.build, start_xptr_coverage=True,
+                    expected_old_push=old, from_push=114868, to_push=114869, expected_count=1)
+        self.assertEqual(_state_to_dict(scope)['hotfix_push_id'], 0)
+        self.assertEqual(_state_to_dict(scope)['hotfix_report_url'], '')
+        with tempfile.TemporaryDirectory() as root, override_settings(BASE_DIR=root), \
+                patch.object(WagoSkillDiffMonitor, '_collect_hotfix_interval_rows', return_value=[observed]) as collect, \
+                patch.object(WagoSkillDiffMonitor, '_resolve_hotfix_facts', return_value=facts), \
+                patch.object(WagoSkillDiffMonitor, '_generate_hotfix_full_report', return_value=full), \
+                patch.object(WagoSkillDiffMonitor, '_generate_hotfix_class_report', return_value=cls), \
+                patch.object(WagoSkillDiffMonitor, '_publish_staged_hotfix_reports') as publish:
+            folder = Path(root) / 'static' / 'portal' / 'reports'
+            folder.mkdir(parents=True)
+            for name in ('full.html', 'class.html'):
+                (folder / name).write_text('独立报告', encoding='utf-8')
+            with self.assertRaises(CommandError):
+                call_command('backfill_wow_hotfix_interval', expected_id_sha256='0' * 64, **args)
+            scope.refresh_from_db()
+            self.assertEqual((scope.hotfix_region_id, scope.hotfix_push_id), (1, old))
+            self.assertFalse(WowHotfixReport.objects.exists())
+            publish.assert_not_called()
+            call_command('backfill_wow_hotfix_interval', expected_id_sha256=source_ids_sha256([observed]), **args)
+            publish.assert_called_once()
+            collect.assert_called_with(114868, 114869, region_id=57, locale='enUS', build_number='71371')
+        scope.refresh_from_db()
+        retail.refresh_from_db()
+        self.assertEqual((scope.hotfix_region_id, scope.hotfix_push_id, retail.hotfix_push_id), (57, 114869, 114881))
+        report = WowHotfixReport.objects.get(branch='wowxptr', region_id=57, collection_complete=True)
+        self.assertEqual((report.from_push, report.to_push), (114868, 114869))
+        self.assertNotEqual(report.class_content_html_path, report.content_html_path)
+        self.assertTrue(WowWagoHotfixEvent.objects.filter(report=report, ext='xptr_verified_start').exists())
+        self.assertEqual(_state_to_dict(scope)['hotfix_push_id'], 114869)
+        self.assertIn('未核验', _state_to_dict(scope)['hotfix_history_label'])
