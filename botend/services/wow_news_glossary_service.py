@@ -155,8 +155,6 @@ def _split_pascal_name(value: str) -> str:
 
 
 _SPEC_CONTEXT_TERMS = {name.casefold() for name in SPEC_CN if " " not in _split_pascal_name(name)}
-_HERO_TERM_KEYS = {name.casefold() for name in HERO_SUBTREE_NAME_ZH}
-_HERO_NAME_CONTINUATION = re.compile(r"^\s+(?!(?i:hero|talents?|tree|build)\b)[A-Z][a-z]+\b")
 _CLASS_NAMES = "|".join(re.escape(_split_pascal_name(name)) for name in CLASS_SPEC_MAP)
 _SPEC_NAMES = "|".join(re.escape(_split_pascal_name(name)) for name in SPEC_CN)
 _SPEC_CLASS_BEFORE = re.compile(r"\b(?:" + _CLASS_NAMES + r")\s+$", re.I)
@@ -381,8 +379,6 @@ class WowNewsGlossary:
             ("World of Warcraft: Forever", "《魔兽世界》：“无限”"),
             ("WoW: Forever", "《魔兽世界》：“无限”"),
             ("WoW Forever", "《魔兽世界》：“无限”"),
-            # Spell 135716、234505 的双语名称及 443589 的双语说明。
-            ("August Celestials", "至尊天神"),
         ))
         pairs.extend(HERO_SUBTREE_NAME_ZH.items())
         pairs.extend(_FALLBACK_DUNGEON_TERMS)
@@ -683,10 +679,6 @@ class WowNewsGlossary:
             if localized == '':  # ambiguous only at this source occurrence
                 return english
             english_key = english.casefold()
-            if (localized is None and english_key in _HERO_TERM_KEYS
-                    and _HERO_NAME_CONTINUATION.match(text[match.end():])):
-                # 同名的英雄专精短语不能遮住一个更长的技能专名。
-                return english
             if english_key in self._controlled_terms or english_key in self._spec_terms:
                 before, after = text[:match.start()], text[match.end():]
                 if localized is None and english_key in self._controlled_terms and (

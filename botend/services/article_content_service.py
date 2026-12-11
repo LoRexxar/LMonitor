@@ -359,33 +359,8 @@ _MONTH_NUMBERS = {key: str(index) for index, name in enumerate(_MONTH_NAMES, 1) 
 _ENGLISH_MONTH = re.compile(
     r"\b(?:M(?i:ay)|(?i:" + "|".join(name for name in _MONTH_NAMES if name != "may") + r"))\b"
     r"|\b(?i:" + "|".join(name[:3] for name in _MONTH_NAMES if name != "may") + r")\b"
+    r"(?=\.|\s+(?:the\s+)?[0-9])",
 )
-_MONTH_BEFORE_DATE = re.compile(r"\.?\s+(?:the\s+)?[0-9]", re.I)
-_MONTH_AFTER_DAY = re.compile(r"\b[0-9]{1,2}(?:st|nd|rd|th)?\s+$", re.I)
-_MONTH_PREPOSITION = r"\b(?i:in|by|during|from|since|until|before|after|through)\s+"
-_MONTH_PHRASE_END = r"(?=\s*(?:[,;.!?)]|$|(?i:(?:this|next|last)\s+year|(?:of\s+)?[0-9]{4})\b))"
-_MONTH_LIST = re.compile(
-    _MONTH_PREPOSITION + r"(?P<months>(?:" + _ENGLISH_MONTH.pattern + r")"
-    r"(?:(?:\s*,\s*(?:(?i:and|or)\s+)?|\s+(?i:and|or|to|through)\s+|\s*[-–—]\s*)"
-    r"(?:" + _ENGLISH_MONTH.pattern + r"))+)" + _MONTH_PHRASE_END,
-)
-_MONTH_SINGLE = re.compile(_MONTH_PREPOSITION + "$")
-_MONTH_END = re.compile(_MONTH_PHRASE_END)
-_CARDINAL_WORDS = dict(zip("one two three four five six seven eight nine ten".split(), map(str, range(1, 11))))
-_ORDINAL_WORDS = dict(zip("first second third fourth fifth sixth seventh eighth ninth tenth".split(),
-                          map(str, range(1, 11))))
-_CARDINAL_HAN = dict(zip("一二三四五六七八九十", map(str, range(1, 11))))
-_CARDINAL_HAN["两"] = "2"
-_ENGLISH_COUNT_COMPONENT = re.compile(
-    r"\b[0-9]+\s+from\s+[^,;()]+[,;]\s*(" + "|".join(_CARDINAL_WORDS) + r")\s+from\b", re.I,
-)
-_HAN_COUNT_COMPONENT = re.compile(
-    r"[0-9]+\s*(?P<unit>[个点层])[^,，;；()]*[,，;；][^,，;；()0-9]*?"
-    r"(?<![一二两三四五六七八九十百千万零〇])"
-    r"(?P<count>[一二两三四五六七八九十])(?P=unit)",
-)
-_HAN_SEASON = re.compile(r"第\s*([一二两三四五六七八九十])\s*赛季")
-_ENGLISH_SEASON = re.compile(r"\b(" + "|".join(_ORDINAL_WORDS) + r")\s+season\b", re.I)
 _INTERVAL = re.compile(r"(?:\b(?:every|per)\s+|(?:每(?:隔)?|间隔)\s*)$", re.I)
 _DURATION = re.compile(
     r"(?:\b(?:for|lasts?|lasting|duration of|over|within)\s+"
@@ -399,18 +374,6 @@ _DAMAGE_ROLE = re.compile(
     r"(?P<received>\bdamage taken\b|(?:承受|受到|所受)的?伤害)|"
     r"(?P<dealt>\bdamage dealt\b|(?:造成|所造成)的?伤害)", re.I,
 )
-_DAMAGE_CLAUSE_BREAK = re.compile(r"(?<![0-9]),|,(?![0-9])|[;；。!！?？()]")
-_DAMAGE_SHARE = re.compile(r"\s*%\s*(?:of\s+(?:(?:the|all|your|their)\s+)?|的\s*)$", re.I)
-_DAMAGE_QUALIFIER = re.compile(r"\s*\(([^()]*)\)")
-_DAMAGE_PREVIOUS_VALUE = re.compile(
-    r"\b(?:previously|formerly)\b|\bwas(?=\s+(?:(?:about|approximately|a|an)\s+)?[0-9.+−-])"
-    r"|(?:原为|原本|此前|之前|原先|旧值|原(?=\s*(?:[0-9]|百分之)))", re.I,
-)
-_DAMAGE_CURRENT_VALUE = re.compile(
-    r"\b(?:now|currently)\b|(?:现为|现在|目前|当前|现降低|现提高|降至|提高至|变为|改为)", re.I,
-)
-_DAMAGE_CONTINUATION = re.compile(r"^\s*(?:(?:and|but)\s+|[并而]\s*)?(?:(?:it\s+)?(?:is|are)\s+)?", re.I)
-_DAMAGE_SENTENCE_END = re.compile(r"[;；。!！?？]|\.(?![0-9])")
 _SET_PIECES = re.compile(r"\s*(?:(?:-\s*)?piece\s+(?:set|bonus)\b|-\s*set\s+bonus\b|件套)", re.I)
 _WRITTEN_SET_PIECES = re.compile(r"([两二四])(?=\s*件套)")
 
@@ -432,20 +395,7 @@ def _translatable_html_text_nodes(soup):
 
 def _number_facts(text):
     text = unicodedata.normalize("NFKC", INLINE_MARK.sub(" ", text))
-    facts = Counter()
-    listed_months = {month.start() for phrase in _MONTH_LIST.finditer(text)
-                     for month in _ENGLISH_MONTH.finditer(text, *phrase.span("months"))}
-    for month in _ENGLISH_MONTH.finditer(text):
-        left, right = text[:month.start()], text[month.end():]
-        standalone = not left.strip() and not right.strip() and month[0].lower() in _MONTH_NAMES
-        if standalone or month.start() in listed_months or _MONTH_BEFORE_DATE.match(right) or (
-            _MONTH_END.match(right) and (_MONTH_AFTER_DAY.search(left) or _MONTH_SINGLE.search(left))
-        ):
-            facts[_MONTH_NUMBERS[month[0].lower()], "month", ""] += 1
-    facts.update((_CARDINAL_WORDS[match[1].lower()], "", "") for match in _ENGLISH_COUNT_COMPONENT.finditer(text))
-    facts.update((_CARDINAL_HAN[match["count"]], "", "") for match in _HAN_COUNT_COMPONENT.finditer(text))
-    facts.update((_CARDINAL_HAN[count], "", "") for count in _HAN_SEASON.findall(text))
-    facts.update((_ORDINAL_WORDS[match[1].lower()], "", "") for match in _ENGLISH_SEASON.finditer(text))
+    facts = Counter((_MONTH_NUMBERS[month[0].lower()], "month", "") for month in _ENGLISH_MONTH.finditer(text))
     facts.update(("4" if count == "四" else "2", "set_pieces", "") for count in _WRITTEN_SET_PIECES.findall(text))
     compound = None
     for number in _NUMBER.finditer(text):
@@ -496,7 +446,7 @@ def has_matching_numbers(source, translated):
     expected = _damage_percentages(source)
     if expected:
         actual = _damage_percentages(translated)
-        if actual or len({(role, age) for role, age, _ in expected}) > 1:
+        if actual or {role for role, _ in expected} == {"received", "dealt"}:
             return expected == actual
     return True
 
@@ -507,55 +457,10 @@ def _damage_percentages(text):
     facts = Counter()
     for index, role in enumerate(roles):
         end = roles[index + 1].start() if index + 1 < len(roles) else len(text)
-        start = roles[index - 1].end() if index else 0
-        share = next((match for match in _NUMBER.finditer(text, start, role.start())
-                      if _DAMAGE_SHARE.fullmatch(text[match.end():role.start()])), None)
-        if boundary := _DAMAGE_SENTENCE_END.search(text, role.end(), end):
-            end = boundary.start()
-        rates = _damage_role_rates(text[role.end():end])
-        if share:
-            rates["current"] = _normalized_number(share[0])
-        for age, value in rates.items():
-            facts[role.lastgroup, age, value] += 1
+        match = _NUMBER.search(text, role.end(), end)
+        if match and (text[match.end():end].lstrip().startswith("%") or text[role.end():match.start()].rstrip().endswith("百分之")):
+            facts[role.lastgroup, _normalized_number(match[0])] += 1
     return facts
-
-
-def _damage_clause_rates(text):
-    rates = {}
-    for index, clause in enumerate(_DAMAGE_CLAUSE_BREAK.split(text)):
-        match = _NUMBER.search(clause)
-        if not match or not (clause[match.end():].lstrip().startswith("%")
-                             or clause[:match.start()].rstrip().endswith("百分之")):
-            continue
-        value_start = _DAMAGE_CONTINUATION.match(clause).end()
-        previous = _DAMAGE_PREVIOUS_VALUE.match(clause, value_start) or (
-            not clause[value_start:match.start()].strip() and _DAMAGE_PREVIOUS_VALUE.search(clause, match.end())
-        )
-        if previous:
-            age = "previous"
-        elif index == 0 or _DAMAGE_CURRENT_VALUE.match(clause, value_start):
-            age = "current"
-        else:
-            continue
-        rates.setdefault(age, _normalized_number(match[0]))
-    return rates
-
-
-def _damage_role_rates(text):
-    qualifier = _DAMAGE_QUALIFIER.search(text)
-    if not qualifier:
-        return _damage_clause_rates(text)
-    prefix = text[:qualifier.start()]
-    if not prefix.strip():
-        # 紧贴角色的括号同时可承载本次值和原值，前后顺序无关。
-        return _damage_clause_rates(text[qualifier.end():]) | _damage_clause_rates(qualifier[1])
-    rates = _damage_clause_rates(prefix)
-    # 句中后置括号只归入明确标作历史的比较值。
-    if not _DAMAGE_CLAUSE_BREAK.search(prefix):
-        previous = _damage_clause_rates(qualifier[1]).get("previous")
-        if previous is not None:
-            rates.setdefault("previous", previous)
-    return rates
 
 
 def _inline_structure(text, diff_tags):

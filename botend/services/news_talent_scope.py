@@ -31,11 +31,7 @@ _FEEDBACK_BEFORE = re.compile(
     r'\b(?:(?:submit(?:ted|ting)?|provid(?:e|ed|ing)|giv(?:e|ing)|collect(?:ed|ing)?'
     r'|shar(?:e|ed|ing)|welcom(?:e|ed|ing))(?:\s+(?:us|your))?|player|community|your)\s+$', re.I,
 )
-_FEEDBACK_AFTER = re.compile(
-    r'^\s+(?:threads?|forums?|surveys?)\b'
-    r'|^\s*:\s*[^.?!]{0,100}\b(?:testing|set design|discussion)\b', re.I,
-)
-_FEEDBACK_LIST_BEFORE = re.compile(r'\b(?:testing|bug reports?)\s*,\s*$', re.I)
+_FEEDBACK_AFTER = re.compile(r'^\s+(?:threads?|forums?|surveys?)\b', re.I)
 
 
 def _heading_scope(text, parent):
@@ -438,9 +434,7 @@ def protect_units(glossary, texts, scopes, *, branch: str = 'retail', link_terms
             for match in re.finditer(r'(?<![\w])' + re.escape(name) + r'(?![\w])', text, re.I):
                 exact.append((match, next(iter(values)) if len(values) == 1 else ''))
         for match in _FEEDBACK.finditer(text):
-            before, after = text[:match.start()], text[match.end():]
-            if (_FEEDBACK_BEFORE.search(before) or _FEEDBACK_AFTER.match(after)
-                    or (_FEEDBACK_LIST_BEFORE.search(before) and after.lstrip().startswith(','))):
+            if _FEEDBACK_BEFORE.search(text[:match.start()]) or _FEEDBACK_AFTER.match(text[match.end():]):
                 exact.append((match, '反馈'))
         protected = glossary.protect(text, local_matches=local, exact_matches=exact, guarded_matches=guarded)
         result.append(_restore_inline_marks(protected, marks))
