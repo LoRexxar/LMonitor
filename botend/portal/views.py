@@ -113,7 +113,8 @@ class PortalMplusDpsRankingsView(View):
 
 class PortalWowUpdatesView(View):
     def get(self, request):
-        return render(request, 'portal/wow_updates.html')
+        from .wow_instance_changes import instance_reports
+        return render(request, 'portal/wow_updates.html', instance_reports(request))
 
 
 class PortalArticleView(View):

@@ -22,7 +22,7 @@ from urllib.parse import urlencode, urlsplit
 
 import requests
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -271,6 +271,12 @@ class WagoSkillDiffMonitor(BaseScan):
         ok = True
         for st in states:
             ok = self._scan_state(st) and ok
+        from botend.services.wow_instance_publication import process_recent
+        for branch in dict.fromkeys((st.branch or '').strip() or self.default_branch for st in states):
+            try:
+                process_recent(self, branch, self.locale, hotfix_locale='enUS')
+            except (DatabaseError, OSError, ValueError, WagoDiffUnavailable):
+                logger.exception('[WagoSkillDiffMonitor] 副本报告调度失败 branch=%s', branch)
         return ok
 
     def _scan_legacy(self, url):

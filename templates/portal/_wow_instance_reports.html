@@ -1,0 +1,44 @@
+<section class="wow-updates-section wow-instance-section" id="wow-instance-reports" aria-labelledby="wow-instance-title">
+    <div class="wow-updates-section-heading"><h2 id="wow-instance-title">地下城与团本变动</h2></div>
+    <form class="wow-updates-search wow-instance-filters" method="get" action="{% url 'portal_wow_updates' %}#wow-instance-reports">
+        <input type="hidden" name="instances" value="1">
+        <div class="wow-hotfix-filter">
+            <label for="instance-q">搜索副本、首领或技能</label>
+            <input id="instance-q" type="search" name="instance_q" value="{{ instance_q }}" placeholder="名称或记录 ID">
+        </div>
+        <div class="wow-hotfix-filter">
+            <label for="instance-kind">副本类别</label>
+            <select id="instance-kind" name="instance_kind">
+                <option value="">全部类别</option>
+                {% for value, label in instance_kinds.items %}
+                <option value="{{ value }}"{% if value == instance_kind %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="wow-hotfix-filter">
+            <label for="instance-branch">服务器分支</label>
+            <select id="instance-branch" name="instance_branch">
+                <option value="">全部分支</option>
+                {% for value, label in instance_branches.items %}
+                <option value="{{ value }}"{% if value == instance_branch %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <button type="submit">筛选报告</button>
+    </form>
+    {% for report in instance_page %}
+    <div class="wow-instance-list-row">
+        <a href="{% url 'portal_wow_instance_change' report.id %}{% if instance_q %}?q={{ instance_q|urlencode }}{% endif %}">{{ report.title }}</a>
+        <time datetime="{{ report.published_at|date:'c' }}">{{ report.published_at|date:'Y-m-d H:i' }}</time>
+    </div>
+    {% empty %}
+    <p class="wow-updates-message">当前筛选下暂无已发布的副本变动报告。</p>
+    {% endfor %}
+    {% if instance_page.has_other_pages %}
+    <nav class="wow-updates-pagination" aria-label="副本报告分页">
+        {% if instance_page.has_previous %}<a href="?{{ instance_query_params }}&amp;instance_page={{ instance_page.previous_page_number }}#wow-instance-reports">上一页</a>{% endif %}
+        <span>第 {{ instance_page.number }} 页 / 共 {{ instance_page.paginator.num_pages }} 页</span>
+        {% if instance_page.has_next %}<a href="?{{ instance_query_params }}&amp;instance_page={{ instance_page.next_page_number }}#wow-instance-reports">下一页</a>{% endif %}
+    </nav>
+    {% endif %}
+</section>

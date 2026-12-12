@@ -69,6 +69,7 @@ from botend.portal.views import PortalHomeView, PortalSimcBenchmarkResultsView
 from botend.portal.views import PortalArticleView, PortalMplusDpsRankingsView, PortalNewsView, PortalSpecsView
 from botend.portal.views import PortalReportFileView, PortalWowHotfixReportView, PortalWowHotfixClassReportView, PortalWowHotfixClassMetadataAPIView, PortalWowSkillDiffReportView, PortalWowSkillDiffMetadataAPIView
 from botend.portal.views import PortalWowUpdatesView, PortalCurrentDailyReportView
+from botend.portal.wow_instance_changes import PortalWowInstanceChangeView
 from botend.portal.nga_views import PortalNgaView, PortalNgaDetailView
 from botend.portal.raid_burst import PortalRaidBurstView
 from botend.portal.character_navigation import character_redirect
@@ -237,6 +238,8 @@ urlpatterns = [
     path('portal/mplus/runs/<slug:season>/<int:run_id>/data/', MplusRunDataView.as_view(), name='portal_mplus_run_data'),
     path('portal/mplus/runs/<slug:season>/<int:run_id>/combat-log/', mplus_run_combat_log_view, name='portal_mplus_run_combat_log'),
     path('portal/wow-updates/', PortalWowUpdatesView.as_view(), name='portal_wow_updates'),
+    path('portal/wow-instance-change/<int:report_id>/', PortalWowInstanceChangeView.as_view(),
+         name='portal_wow_instance_change'),
     path('portal/article/<int:article_id>/', PortalArticleView.as_view(), name='portal_article'),
     path('portal/talents/', PortalTalentSimulatorView.as_view(), name='portal_talent_simulator'),
     path('portal/gear-builder/', PortalGearBuilderView.as_view(), name='portal_gear_builder'),

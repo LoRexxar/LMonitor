@@ -664,6 +664,35 @@ class WowHotfixReport(models.Model):
         ]
 
 
+class WowInstanceChangeReport(models.Model):
+    """由一个版本事件或一份冻结热修报告派生的副本制品。"""
+
+    channel = models.CharField(max_length=8)
+    source_id = models.PositiveBigIntegerField()
+    branch = models.CharField(max_length=32)
+    status = models.CharField(max_length=16, default='pending')
+    title = models.CharField(max_length=255, default='')
+    has_dungeon = models.BooleanField(default=False)
+    has_mplus = models.BooleanField(default=False)
+    has_raid = models.BooleanField(default=False)
+    document = models.JSONField(default=dict)
+    search_text = models.TextField(default='')
+    error = models.TextField(default='')
+    queued_at = models.DateTimeField(auto_now_add=True)
+    next_attempt_at = models.DateTimeField(null=True)
+    published_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['channel', 'source_id'], name='wow_instance_source_unique'),
+        ]
+        indexes = [
+            models.Index(fields=['branch', 'channel', 'status', 'next_attempt_at'],
+                         name='wow_instance_work_idx'),
+            models.Index(fields=['-published_at'], name='wow_instance_public_idx'),
+        ]
+
+
 class WowDailyReport(models.Model):
     report_date = models.DateField(unique=True)
     md_path = models.CharField(max_length=500, default="")

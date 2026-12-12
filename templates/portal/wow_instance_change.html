@@ -1,0 +1,91 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    {% include 'shared/_site_favicon.html' %}
+    <title>{{ report.title }} - 魔兽世界每日节奏</title>
+    <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
+    <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
+    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=20261212_instances">
+</head>
+<body class="portal-bg">
+{% include 'portal/_header.html' %}
+<main class="wow-updates-shell wow-instance-document">
+    <a class="wow-updates-home" href="{% url 'portal_wow_updates' %}?instance_branch={{ report.branch }}#wow-instance-reports">返回副本变动列表</a>
+    <header class="wow-updates-heading">
+        <div>
+            <h1>{{ report.title }}</h1>
+            {% if report.channel == 'build' %}
+            <p>{{ branch_name }} · 构建 {{ document.coordinate.from_build }} → {{ document.coordinate.to_build }}</p>
+            {% else %}
+            <p>{{ branch_name }} · 推送 {{ document.coordinate.from_push }} → {{ document.coordinate.to_push }} · 地区 {{ document.coordinate.region_id }} · {{ document.coordinate.locale }}</p>
+            {% endif %}
+            <p>覆盖 {{ document.instance_count }} 座副本和 {{ document.boss_count }} 位首领，关联 {{ document.skill_count }} 个技能，收录 {{ document.record_count }} 条来源记录。</p>
+            {% if document.source_url %}<p><a class="wow-updates-home" href="{{ document.source_url }}">查看 Wago 来源</a></p>{% endif %}
+        </div>
+    </header>
+    <form class="wow-updates-search" method="get">
+        <label for="instance-search">查找技能或记录</label>
+        <input id="instance-search" type="search" name="q" value="{{ query }}" placeholder="名称或 ID">
+        <button type="submit">搜索</button>
+    </form>
+    {% regroup instances by kind_name as instance_kinds %}
+    {% for kind in instance_kinds %}
+    <h2 class="wow-instance-kind">{{ kind.grouper }}</h2>
+    {% for instance in kind.list %}
+    <section class="wow-updates-section">
+        <header class="wow-updates-section-heading">
+            <h3>{{ instance.name }}{% if instance.mplus %} <span class="wow-updates-badge">大秘境</span>{% endif %}</h3>
+            <span class="wow-updates-build">冒险手册 #{{ instance.id }} · 地图 #{{ instance.map_id }}</span>
+        </header>
+        {% for unit in instance.units %}
+        <section class="wow-instance-unit">
+            <h4>{{ unit.name }}{% if unit.kind == 'boss' %} <small>首领 #{{ unit.id }}</small>{% elif unit.kind == 'trash' %} <small>小怪 #{{ unit.id }}</small>{% endif %}</h4>
+            {% for spell in unit.spells %}
+            <div class="wow-instance-spell">
+                <h5>{{ spell.name }}{% if spell.id %} <small>法术 #{{ spell.id }}</small>{% endif %}</h5>
+                {% for record in spell.records %}
+                <article class="wow-instance-record">
+                    {% if record.player_fields or record.action == '新增' or record.action == '移除' %}
+                    <p class="wow-instance-meta">
+                        <strong>{{ record.action }}</strong>
+                        {% if record.proof == 'previous' %}前次热修 → 本次{% elif record.proof == 'baseline' %}同构建客户端基表 → 本次热修{% elif record.proof == 'current' %}本次热修值 · 前值未核实{% else %}前后客户端构建{% endif %}
+                        <span>{{ record.build }}{% if record.push %} · 推送 {{ record.push }}{% endif %} · {{ record.table }} #{{ record.id }}</span>
+                    </p>
+                    {% if record.spell_id and record.spell_id != spell.id %}<p class="wow-instance-meta">关联法术：{{ record.spell_name }} #{{ record.spell_id }}</p>{% endif %}
+                    {% if record.difficulties %}<p class="wow-instance-meta">难度：{{ record.difficulties|join:'、' }}</p>{% endif %}
+                    <ul class="wow-instance-fields">
+                        {% for field in record.player_fields %}
+                        <li><b>{{ field.label }}</b>
+                            {% if field.before != None %}<del>{{ field.before }}</del> → {% endif %}
+                            {% if field.after != None %}<ins>{{ field.after }}</ins>{% else %}<span>已移除</span>{% endif %}
+                        </li>
+                        {% endfor %}
+                    </ul>
+                    {% endif %}
+                    <details>
+                        <summary>{% if not record.player_fields %}{{ record.table }} #{{ record.id }} · {% endif %}原始字段和归属证据</summary>
+                        <p class="wow-instance-meta">{{ record.build }}{% if record.push %} · 推送 {% if record.previous_push %}{{ record.previous_push }} → {% endif %}{{ record.push }}{% endif %}{% if record.difficulties %} · {{ record.difficulties|join:'、' }}{% endif %}
+                            {% if record.proof == 'previous' %} · 前次热修对照{% elif record.proof == 'baseline' %} · 同构建客户端基表对照{% elif record.proof == 'current' %} · 本次热修值{% else %} · 前后客户端构建{% endif %}
+                        </p>
+                        <pre>{{ record.raw }}</pre>
+                    </details>
+                </article>
+                {% endfor %}
+            </div>
+            {% endfor %}
+        </section>
+        {% endfor %}
+    </section>
+    {% endfor %}
+    {% empty %}
+    <p class="wow-updates-message">未找到符合搜索条件的技能或记录。</p>
+    {% endfor %}
+    {% if document.diagnostics %}
+    <p class="wow-instance-meta">本批另有 {{ document.diagnostics.unattributed|default:0 }} 条记录缺少可核副本关联、{{ document.diagnostics.status_only|default:0 }} 条只提供来源状态、{{ document.diagnostics.unsupported_table|default:0 }} 条来自未纳入本报告的 DB2 表。</p>
+    {% endif %}
+</main>
+</body>
+</html>

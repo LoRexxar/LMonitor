@@ -137,3 +137,27 @@ html.portal-theme-dark .wow-hotfix-field-text { color: #6ee7b7; }
     .wow-updates-actions { grid-column: 1; }
     .wow-updates-report { padding: 16px; }
 }
+
+.wow-instance-section { scroll-margin-top: 24px; }
+.wow-instance-filters { padding: 16px 24px; margin-bottom: 0; align-items: end; }
+.wow-instance-list-row { display: flex; justify-content: space-between; gap: 12px; padding: 12px 24px; border-top: 1px solid var(--portal-border-subtle); }
+.wow-instance-list-row a, .wow-instance-record summary { color: var(--portal-accent-primary); }
+.wow-instance-list-row time, .wow-instance-meta, .wow-instance-document small { color: var(--portal-text-muted); font-size: 13px; }
+.wow-instance-document :is(h3, h4, h5) { margin: 0 0 6px; line-height: 1.45; }
+.wow-instance-kind { font-size: 22px; margin: 24px 0 12px; }
+.wow-instance-unit { padding: 16px 24px; border-bottom: 1px solid var(--portal-border-subtle); }
+.wow-instance-spell { padding: 12px 0; overflow-wrap: anywhere; }
+.wow-instance-record { margin-top: 8px; border: 1px solid var(--portal-border-subtle); padding: 10px 14px; border-radius: 8px; }
+.wow-instance-fields { display: grid; gap: 5px; padding-left: 18px; }
+.wow-instance-fields b { margin-right: 8px; }
+.wow-instance-fields del, .wow-instance-fields ins { padding: 2px 4px; border-radius: 4px; }
+.wow-instance-fields del { color: #9f2531; background: #fbedef; }
+.wow-instance-fields ins { color: #176b45; background: #e9f7ee; text-decoration: none; }
+.wow-instance-record summary { cursor: pointer; }
+.wow-instance-record pre { max-height: 260px; overflow: auto; background: var(--portal-surface-muted); padding: 12px; white-space: pre-wrap; }
+html.portal-theme-dark .wow-instance-fields del { color: #fac2c8; background: #562b35; }
+html.portal-theme-dark .wow-instance-fields ins { color: #b5efcf; background: #1b4031; }
+@media (max-width: 600px) {
+    .wow-instance-list-row { flex-direction: column; gap: 4px; }
+    .wow-instance-filters, .wow-instance-list-row, .wow-instance-unit { padding-inline: 14px; }
+}

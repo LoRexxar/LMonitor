@@ -1,0 +1,309 @@
+from copy import deepcopy
+from datetime import timedelta
+from io import StringIO
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from django.core.management import call_command
+from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from botend.models import (MythicDungeon, MythicDungeonAbility, MythicDungeonDataVersion, MythicDungeonEnemy,
+                           WowHotfixReport, WowInstanceChangeReport, WowWagoBuildEvent)
+from botend.services.wow_instance_changes import InstanceGraph, build_projection, hotfix_projection, mdt_relations
+from botend.services.wow_instance_publication import process_recent, publish
+
+
+OLD = '12.2.0.71269'
+NEW = '12.2.0.71330'
+PTR = 'wowxptr'
+
+
+class Source:
+    def __init__(self, tables, effects=(), baseline=()):
+        self.tables = tables
+        self.trigger_rows = effects
+        self.baseline = baseline
+        self.source = SimpleNamespace(manifest={})
+
+    def journal(self):
+        return deepcopy(self.tables)
+
+    def effects(self, record_ids=()):
+        return deepcopy(self.trigger_rows)
+
+    def names(self, ids):
+        return {101: '泰坦弹幕', 102: '奥能余波', 104: '烈焰撕咬'}
+
+    def spell_references(self):
+        return {}
+
+    def rows(self, table, locale, fields=(), row_filter=None):
+        return [row for row in self.baseline if row_filter(row)]
+
+
+def row(ident, **fields):
+    return {'ID': ident, **fields}
+
+
+def journal():
+    return {
+        'Map': {51: row(51, InstanceType=1), 52: row(52, InstanceType=2)},
+        'JournalInstance': {1: row(1, Name_lang='时光地窟', MapID=51),
+                            2: row(2, Name_lang='齿轮堡', MapID=52)},
+        'JournalEncounter': {20: row(20, Name_lang='齿轮卫士', JournalInstanceID=2),
+                             21: row(21, Name_lang='齿轮卫士', JournalInstanceID=1)},
+        'JournalEncounterSection': {
+            30: row(30, JournalEncounterID=20, SpellID=101, Title_lang='泰坦弹幕', Flags=2, DifficultyMask=0),
+            31: row(31, JournalEncounterID=20, SpellID=101, Title_lang='泰坦弹幕', Flags=2, DifficultyMask=0),
+            32: row(32, JournalEncounterID=21, SpellID=104, Title_lang='野火'),
+        },
+        'JournalEncounterCreature': {},
+        'JournalEncounterXDifficulty': {},
+        'JournalSectionXDifficulty': {
+            40: row(40, JournalEncounterSectionID=30, DifficultyID=16),
+            41: row(41, JournalEncounterSectionID=31, DifficultyID=16),
+        },
+        'Difficulty': {8: row(8, Name_lang='大秘境'), 14: row(14, Name_lang='普通'),
+                       16: row(16, Name_lang='史诗')},
+        'MapDifficulty': {50: row(50, MapID=51, DifficultyID=8), 51: row(51, MapID=52, DifficultyID=14),
+                          52: row(52, MapID=52, DifficultyID=16)},
+    }
+
+
+def fact(ident, table, record_id, after, *, before=None, status=1):
+    source = {'id': ident, 'table_name': table, 'record_id': record_id, 'status': status, 'locale': 'enUS',
+              'region_id': 57, 'build': 71330, 'push_id': 11}
+    return {
+        'source': source, 'before_source': {**source, 'id': ident - 1, 'push_id': 10} if before else None,
+        'source_build': NEW, 'before_source_build': NEW if before else '',
+        'after_verified': after is not None, 'before_verified': before is not None, 'after': after, 'before': before,
+    }
+
+
+def records(document):
+    return [(instance, unit, spell, record) for instance in document['instances'] for unit in instance['units']
+            for spell in unit['spells'] for record in spell['records']]
+
+
+class InstanceChangeTests(TestCase):
+    def make_hotfix(self, facts):
+        return WowHotfixReport.objects.create(
+            branch=PTR, locale='enUS', region_id=57, from_push=10, to_push=11, build_str=NEW,
+            collection_complete=True, entry_count=len(facts), source_facts_json=json.dumps(facts),
+            class_spell_count=2, class_content_html_path='portal/reports/class.html',
+            content_html_path='portal/reports/full.html',
+        )
+
+    def build_event(self):
+        return WowWagoBuildEvent.objects.create(
+            branch=PTR, locale='enUS', from_build=OLD, to_build=NEW, status='no_class_change',
+            changed_tables_json='["SpellEffect", "JournalEncounterSection"]',
+        )
+
+    def test_build_trigger_difficulty_shared_nodes_and_ownership(self):
+        old_tables = journal()
+        new_tables = journal()
+        new_tables['JournalEncounterSection'][32]['BodyText_lang'] = '席卷整个房间。'
+        new_tables['JournalEncounterSection'][33] = row(33, JournalEncounterID=21, SpellID=105, Title_lang='裂地')
+        old_tables['JournalEncounterSection'][34] = row(34, JournalEncounterID=21, SpellID=106, Title_lang='旧技能')
+        edges = [row(71, SpellID=101, EffectTriggerSpell=102, DifficultyID=16),
+                 row(72, SpellID=102, EffectTriggerSpell=101, DifficultyID=0)]
+        sources = {OLD: Source(old_tables, edges), NEW: Source(new_tables, edges)}
+        diffs = [
+            row(76, Action='changed', SpellID=102, DifficultyID=16, EffectBasePointsF=8,
+                oldData=row(76, SpellID=102, DifficultyID=16, EffectBasePointsF=12)),
+            row(77, Action='changed', SpellID=102, DifficultyID=14, EffectBasePointsF=22,
+                oldData=row(77, SpellID=102, DifficultyID=14, EffectBasePointsF=12)),
+            row(78, Action='added', SpellID=999, DifficultyID=16, Name_lang='泰坦弹幕'),
+        ]
+        document = build_projection(self.build_event(), lambda _, build: sources[build],
+                                    ['SpellEffect', 'JournalEncounterSection'], lambda *args: diffs)
+        written = {record['id']: (instance, unit, spell, record) for instance, unit, spell, record in records(document)}
+        self.assertEqual(set(written), {32, 33, 34, 76})
+        instance, unit, spell, record = written[76]
+        self.assertEqual((instance['kind'], unit['id'], spell['id'], record['spell_id'], record['difficulties']),
+                         ('raid', 20, 101, 102, ['史诗']))
+        self.assertEqual([r['record_id'] for r in record['evidence']['after_relations']], [30, 31])
+        self.assertEqual(record['evidence']['after_relations'][0]['trigger_records'], (71,))
+        self.assertEqual(written[33][3]['action'], '新增')
+        self.assertEqual(written[34][3]['action'], '移除')
+        self.assertTrue(written[32][0]['mplus'])
+
+    def test_hotfix_proof_and_removed_record_remain_independent(self):
+        facts = [
+            fact(501, 'SpellTargetRestrictions', 357163, row(357163, SpellID=101, MaxTargets=3)),
+            fact(502, 'SpellMisc', 60, row(60, SpellID=101, Speed=5), before=row(60, SpellID=101, Speed=2)),
+            fact(503, 'JournalEncounterSection', 31, None, status=2),
+            fact(504, 'SpellEffect', 199, row(199, SpellID=999, Effect=1)),
+        ]
+        original = self.make_hotfix(facts)
+        source = Source(journal(), baseline=[row(357163, SpellID=101, MaxTargets=2)])
+        document = hotfix_projection(original, lambda *_: source)
+        written = {record['id']: record for _, _, _, record in records(document)}
+        self.assertEqual(set(written), {31, 60, 357163})
+        self.assertEqual(written[60]['proof'], 'previous')
+        self.assertEqual(written[31]['action'], '移除记录')
+        self.assertEqual(written[357163]['proof'], 'baseline')
+        self.assertEqual(written[357163]['fields'][0]['before'], 2)
+        self.assertEqual(len(written[357163]['evidence']['after_relations']), 1)
+        original.refresh_from_db()
+        self.assertEqual(original.class_spell_count, 2)
+        self.assertEqual(json.loads(original.source_facts_json), facts)
+
+    def test_typed_tooltip_reference_keeps_difficulty_and_does_not_follow_condition_id(self):
+        tables = journal()
+        tables['JournalEncounterSection'][30]['Flags'] = 0
+        tables['JournalEncounterSection'][31]['Flags'] = 0
+        graph = InstanceGraph(tables, [], texts={101: row(
+            101, Description_lang='$?a999[$?DIFF16[造成$1322677s1点伤害。][造成$1322678s1点伤害。]][]',
+        )})
+        heroic = row(1358563, SpellID=1322677, DifficultyID=14)
+        mythic = row(1358563, SpellID=1322677, DifficultyID=16)
+        self.assertFalse(graph.relations('SpellEffect', heroic))
+        self.assertFalse(graph.relations('SpellEffect', row(1, SpellID=999)))
+        self.assertEqual({r.text_references for r in graph.relations('SpellEffect', mythic)},
+                         {((101, 'Description_lang', '$1322677s1'),)})
+
+    def test_mdt_requires_same_version_and_explicit_npc_and_spell(self):
+        version = MythicDungeonDataVersion.objects.create(
+            key='test', label='已验证路线', game_version=NEW, source_name='MythicDungeonTools',
+            metadata={'source_digest': 'a' * 64, 'spell_snapshot': {'client_tooltips': {
+                'client_version': '12.2.0', 'client_build': '71330', 'client_locale': 'zhCN',
+                'manifest_hash': 'b' * 64,
+            }}},
+        )
+        zone = MythicDungeon.objects.create(data_version=version, key='zone', name='测试副本', map_id=51)
+        enemy = MythicDungeonEnemy.objects.create(dungeon=zone, key='npc', npc_id=9901, name='守卫', name_zh='石像守卫')
+        spell = MythicDungeonAbility.objects.create(enemy=enemy, spell_id=112233, name='喷火',
+                                                   metadata={'source': 'MythicDungeonTools'})
+        MythicDungeonAbility.objects.create(enemy=enemy, spell_id=112234, name='喷火',
+                                           metadata={'source': 'LMonitorAbilitySupplement'})
+        graph = InstanceGraph(journal(), [], mdt_relations('wow', NEW))
+        [relation] = graph.relations('SpellEffect', row(1, SpellID=112233, DifficultyID=8))
+        self.assertEqual((relation.owner.unit_id, relation.record_id, relation.source_digest),
+                         (9901, spell.pk, 'a' * 64))
+        self.assertFalse(graph.relations('SpellEffect', row(1, SpellID=112234)))
+        self.assertFalse(mdt_relations('wow', OLD))
+        self.assertFalse(mdt_relations(PTR, NEW))
+
+    def test_parent_difficulty_scopes_merge_without_promoting_common_record_to_mythic_only(self):
+        tables = journal()
+        sections = tables['JournalEncounterSection']
+        sections[130] = row(130, JournalEncounterID=20, SpellID=0, Flags=2)
+        sections[131] = row(131, JournalEncounterID=20, SpellID=0, Flags=2)
+        sections[30].update(Flags=0, ParentSectionID=130)
+        sections[31].update(Flags=0, ParentSectionID=131)
+        tables['JournalSectionXDifficulty'] = {
+            150: row(150, JournalEncounterSectionID=130, DifficultyID=16),
+            151: row(151, JournalEncounterSectionID=131, DifficultyID=14),
+        }
+        graph = InstanceGraph(tables, [])
+        regular = graph.relations('SpellMisc', row(123, SpellID=101, DifficultyID=0))
+        self.assertEqual({r.difficulties for r in regular}, {(14,), (16,)})
+        [mythic] = graph.relations('SpellEffect', row(125, SpellID=101, DifficultyID=16))
+        self.assertEqual((mythic.section_path, mythic.difficulty_records), ((130, 30), (150,)))
+
+    def test_journal_keystone_link_can_precede_map_difficulty(self):
+        tables = journal()
+        tables['MapDifficulty'][50]['DifficultyID'] = 23
+        tables['Difficulty'][23] = row(23, Name_lang='史诗')
+        tables['JournalEncounterSection'][32]['Flags'] = 2
+        tables['JournalSectionXDifficulty'].update({
+            601: row(601, JournalEncounterSectionID=32, DifficultyID=8),
+            602: row(602, JournalEncounterSectionID=32, DifficultyID=23),
+        })
+        graph = InstanceGraph(tables, [])
+        [scope] = graph.relations('SpellEffect', row(1, SpellID=104))
+        self.assertEqual(scope.difficulties, (8, 23))
+        self.assertTrue(graph.instances[1]['mplus'])
+
+    def test_scheduler_retry_empty_and_public_access(self):
+        event = self.build_event()
+        report = self.make_hotfix([fact(1, 'Spell', 999, row(999, Description_lang='非副本'))])
+        source = Source(journal())
+        result = hotfix_projection(report, lambda *_: source)
+        build_source = Source(journal())
+        build_source.tables['JournalEncounterSection'][30]['BodyText_lang'] = '大量伤害'
+        build = build_projection(event, lambda _, version: build_source if version == NEW else source,
+                                 ['JournalEncounterSection'], lambda *args: [])
+
+        with patch('botend.services.wow_instance_publication.make_document',
+                   side_effect=[ValueError('SpellEffect 来源暂不可用'), result, build]) as generate:
+            process_recent(None, PTR, 'enUS', hotfix_locale='enUS')
+            queued = WowInstanceChangeReport.objects.get(channel='build')
+            self.assertEqual(queued.status, 'retry')
+            self.assertIn('SpellEffect', queued.error)
+            self.assertEqual(WowInstanceChangeReport.objects.get(channel='hotfix').status, 'empty')
+            process_recent(None, PTR, 'enUS', hotfix_locale='enUS')
+            self.assertEqual(generate.call_count, 2)
+            WowInstanceChangeReport.objects.filter(pk=queued.pk).update(next_attempt_at=timezone.now())
+            process_recent(None, PTR, 'enUS', hotfix_locale='enUS')
+            self.assertEqual(publish('build', event, None).pk, queued.pk)
+            self.assertEqual(generate.call_count, 3)
+        detail = reverse('portal_wow_instance_change', args=[queued.pk])
+        listing = reverse('portal_wow_updates')
+        response = self.client.get(listing, {'instance_kind': 'raid', 'instance_branch': PTR, 'instance_q': '101'})
+        self.assertContains(response, detail)
+        self.assertNotContains(self.client.get(listing, {'instance_kind': 'mplus'}), detail)
+        self.assertNotContains(self.client.get(listing, {'instance_branch': 'wow'}), detail)
+        self.assertContains(self.client.get(detail, {'q': '101'}), '大量伤害')
+        self.assertNotContains(self.client.get(detail, {'q': '10'}), '大量伤害')
+        self.assertContains(self.client.get(detail), '原始字段和归属证据')
+        self.assertEqual(self.client.get(reverse('portal_wow_instance_change', args=[
+            WowInstanceChangeReport.objects.get(channel='hotfix').pk])).status_code, 404)
+
+    def test_management_command_checks_frozen_digest_before_write(self):
+        report = self.make_hotfix([fact(1, 'Spell', 999, row(999, Description_lang='未归属'))])
+        from django.core.management.base import CommandError
+        with self.assertRaisesMessage(CommandError, '摘要不符'):
+            call_command('replay_wow_instance_changes', '--hotfix-report', str(report.pk),
+                         '--expected-facts-sha256', '0' * 64, '--apply', stdout=StringIO())
+        self.assertFalse(WowInstanceChangeReport.objects.exists())
+
+    def test_status_lease_and_missing_decoding_do_not_publish(self):
+        original = self.make_hotfix([fact(1, 'SpellEffect', 9, None)])
+        row = WowInstanceChangeReport.objects.create(
+            channel='hotfix', branch=PTR, source_id=original.pk,
+            status='processing', next_attempt_at=timezone.now() + timedelta(minutes=5),
+        )
+        with patch('botend.services.wow_instance_publication.make_document') as generate:
+            self.assertEqual(publish('hotfix', original, None, replay=True).status, 'processing')
+            generate.assert_not_called()
+        WowInstanceChangeReport.objects.filter(pk=row.pk).update(next_attempt_at=timezone.now())
+        source = Source(journal())
+        with patch('botend.services.wow_instance_publication.InstanceSource', return_value=source):
+            row = publish('hotfix', original, None)
+        self.assertEqual(row.status, 'retry')
+        self.assertIn('SpellEffect #9', row.error)
+        self.assertFalse(row.document)
+
+    def test_due_retry_and_new_events_each_progress_after_discovery_window(self):
+        original = self.build_event()
+        jobs = WowInstanceChangeReport.objects
+        failed = jobs.create(channel='build', branch=PTR, source_id=original.pk, status='retry',
+                             next_attempt_at=timezone.now() - timedelta(minutes=1))
+        jobs.filter(pk=failed.pk).update(queued_at=timezone.now() - timedelta(days=20))
+        success = build_projection(original, None, [], None)
+
+        def generate(channel, source, monitor, **options):
+            if source.pk == original.pk:
+                raise ValueError('长期缺少同构建来源')
+            return success
+
+        with patch('botend.services.wow_instance_publication.make_document', side_effect=generate) as build:
+            for index in range(1, 4):
+                event = WowWagoBuildEvent.objects.create(
+                    branch=PTR, locale='enUS', from_build=NEW, to_build=f'12.2.0.7133{index}',
+                    status='no_class_change', changed_tables_json='[]',
+                )
+                if index == 1:
+                    WowWagoBuildEvent.objects.filter(pk=event.pk).update(
+                        created_at=timezone.now() - timedelta(days=15))
+                jobs.filter(pk=failed.pk).update(next_attempt_at=timezone.now() - timedelta(minutes=1))
+                process_recent(None, PTR, 'enUS', hotfix_locale='enUS')
+                self.assertEqual(jobs.get(source_id=event.pk).status, 'empty')
+                self.assertEqual(jobs.get(pk=failed.pk).status, 'retry')
+        self.assertEqual(build.call_count, 6)
