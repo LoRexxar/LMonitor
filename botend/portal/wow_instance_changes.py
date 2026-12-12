@@ -11,7 +11,9 @@ from django.views import View
 
 from botend.models import WowInstanceChangeReport
 from botend.services.wow_instance_changes import BRANCHES, KINDS
-from botend.services.wow_instance_spell_names import catalogue, frozen_root_names, frozen_record_names
+from botend.services.wow_instance_spell_names import (
+    accepted_source_name, catalogue, frozen_root_names, frozen_record_names,
+)
 
 
 def _has_localized_spell(report, query):
@@ -61,7 +63,9 @@ def instance_reports(request):
             reports = reports.filter(search_text__contains=f' {query} ')
         else:
             reports = _search_reports(reports, query)
-    reports = reports.only('title', 'published_at').order_by('-published_at', '-pk')
+    reports = reports.only('title', 'published_at', 'branch', 'channel').annotate(
+        instance_count=F('document__instance_count'), skill_count=F('document__skill_count'),
+    ).order_by('-published_at', '-pk')
     page = Paginator(reports, 15).get_page(request.GET.get('instance_page'))
     params = request.GET.copy()
     params.pop('instance_page', None)
@@ -216,15 +220,23 @@ class _PageRows(Func):
 
     def as_mysql(self, compiler, connection, **extra_context):
         document, params = compiler.compile(self.source_expressions[0])
-        row = f"JSON_REMOVE(JSON_EXTRACT({document}, %s), '$.evidence', '$.fields')"
+        extract = f'JSON_EXTRACT({document}, %s)'
+        row = (f"JSON_SET(JSON_REMOVE({extract}, '$.evidence', '$.fields'), '$.effect_index', "
+               f'COALESCE({extract}, {extract}, {extract}))')
         return (f"JSON_ARRAY({', '.join([row] * len(self.paths))})",
-                tuple(value for path in self.paths for value in (*params, path)))
+                tuple(value for path in self.paths for suffix in ('', '.evidence.after.EffectIndex',
+                                                                   '.evidence.before.EffectIndex',
+                                                                   '.evidence.client_baseline.EffectIndex')
+                      for value in (*params, path + suffix)))
 
     def as_sqlite(self, compiler, connection, **extra_context):
         document, params = compiler.compile(self.source_expressions[0])
         # 多路径一次解析整列；附加第一个路径保证单条命中时也返回数组。
         paths = ', '.join(['%s'] * (len(self.paths) + 1))
-        return ("(SELECT JSON_GROUP_ARRAY(JSON_REMOVE(value, '$.evidence', '$.fields')) "
+        return ("(SELECT JSON_GROUP_ARRAY(JSON_SET(JSON_REMOVE(value, '$.evidence', '$.fields'), '$.effect_index', "
+                "COALESCE(JSON_EXTRACT(value, '$.evidence.after.EffectIndex'), "
+                "JSON_EXTRACT(value, '$.evidence.before.EffectIndex'), "
+                "JSON_EXTRACT(value, '$.evidence.client_baseline.EffectIndex')))) "
                 f"FROM (SELECT value FROM JSON_EACH(JSON_EXTRACT({document}, {paths})) WHERE key < %s ORDER BY key))",
                 (*params, *self.paths, self.paths[0], len(self.paths)))
 
@@ -250,7 +262,7 @@ class _InstanceColumn(Func):
 
 def _report_summary(reports):
     fields = {f'detail_{key}': F(f'document__{key}') for key in _SUMMARY_FIELDS}
-    return reports.only('branch', 'channel', 'title').annotate(**fields)
+    return reports.only('branch', 'channel', 'title', 'published_at').annotate(**fields)
 
 
 def _detail_summary(report):
@@ -268,14 +280,22 @@ def _instance_page(branch, choices, instances, selected, query, params, reports=
     params_query = params.urlencode()
     if page.number > 1:
         params['page'] = page.number
+    verify = params.get('verify') == '1'
+    mode_params = params.copy()
+    if verify:
+        mode_params.pop('verify')
+    else:
+        mode_params['verify'] = '1'
     page_groups = list(_page_record_groups(groups, page))
     page_rows = {}
     if reports is not None and page_groups:
         positions = [(i, u, s, r) for i, u, s, _, rows in page_groups for r in rows]
         rows = get_object_or_404(reports.annotate(page_rows=_PageRows(positions)).values_list('page_rows', flat=True))
         page_rows = dict(zip(positions, rows, strict=True))
+    sections, technical_count = _visible_instance_records(branch, instances, page_groups, page_rows, verify)
     return {
-        'instances': _visible_instance_records(branch, instances, page_groups, page_rows),
+        'instances': sections, 'technical_count': technical_count, 'verify': verify,
+        'mode_query': mode_params.urlencode(), 'selected_instance': choices[selected] if choices else None,
         'instance_choices': choices, 'selected': selected,
         'query': query, 'record_page': page, 'page_query': params_query, 'evidence_query': params.urlencode(),
     }
@@ -317,30 +337,104 @@ def _page_record_groups(groups, page):
         yield i, u, s, spell, shown
 
 
-def _visible_instance_records(branch, instances, groups, page_rows):
+_PROOF_LABELS = {
+    'build': '构建前后', 'baseline': '同构建基表 → 本次', 'previous': '前次热修 → 本次',
+    'current': '仅本次值',
+}
+_READER_EVENTS = {
+    'Spell': ('新增法术记录', '移除法术记录'),
+    'SpellEffect': ('新增效果记录', '移除效果记录'),
+    'JournalEncounterSection': ('新增冒险手册条目', '移除冒险手册条目'),
+    'JournalSectionXDifficulty': ('添加手册条目适用难度', '移除手册条目适用难度'),
+    'JournalEncounterXDifficulty': ('添加首领适用难度', '移除首领适用难度'),
+}
+_KEY_FIELDS = {'MaxTargets': 0, 'EffectBasePointsF': 1}
+_EMPTY_EFFECT_FIELDS = {
+    'EffectTriggerSpell': '0', 'EffectBonusCoefficient': '0', 'BonusCoefficientFromAP': '0', 'PvpMultiplier': '1',
+}
+
+
+def _player_field(field, table):
+    key, before, after = field['field'], field['before'], field['after']
+    if before == after:
+        return False
+    if table == 'Spell' and key == 'Name_lang' and before is None:
+        return False
+    if key == 'Title_lang':
+        return accepted_source_name(before) != accepted_source_name(after)
+    if key == 'BodyText_lang' and not (before or after):
+        return False
+    if table == 'SpellEffect' and key in _EMPTY_EFFECT_FIELDS and (before is None or after is None):
+        return str(after if before is None else before) != _EMPTY_EFFECT_FIELDS[key]
+    return True
+
+
+def _reader_record(display):
+    fields = sorted((field for field in display['player_fields'] if _player_field(field, display['table'])),
+                    key=lambda field: _KEY_FIELDS.get(field['field'], 2))
+    event = ''
+    labels = _READER_EVENTS.get(display['table'])
+    if labels and display['action'] in ('新增', '移除', '移除记录'):
+        event = labels[0 if display['action'] == '新增' else 1]
+    if not fields and not event:
+        return None
+    effect_index = display.get('effect_index')
+    if display['table'] == 'SpellEffect' and 'evidence' in display:
+        evidence = display['evidence']
+        for side in ('after', 'before', 'client_baseline'):
+            effect_index = (evidence.get(side) or {}).get('EffectIndex')
+            if effect_index is not None:
+                break
+    proof = display['proof']
+    if proof == 'current' and event:
+        proof_label = '本次热修'
+    else:
+        proof_label = _PROOF_LABELS[proof]
+    return {
+        'fields': fields, 'event': event, 'proof_label': proof_label,
+        'new_value_label': '仅新构建值' if proof == 'build' else '仅本次值',
+        'effect': int(effect_index) + 1 if str(effect_index).isdecimal() else None,
+        'priority': _KEY_FIELDS.get(fields[0]['field'], 2) if fields else 3,
+    }
+
+
+def _visible_instance_records(branch, instances, groups, page_rows, verify):
     visible = {}
+    technical_count = 0
     for i, u, s, spell, shown in groups:
         instance = instances[i]
         unit = instance['units'][u]
-        instance_view = visible.setdefault(i, {**instance, 'units': {}, 'kind_name': KINDS[instance['kind']]})
-        unit_view = instance_view['units'].setdefault(u, {**unit, 'spells': []})
+        root_name, root_original = frozen_root_names(branch, spell)
         records = []
         for r in shown:
             row = spell['records'][r]
             display = page_rows.get((i, u, s, r), row)
-            # 不把可能很大的冻结快照交给正文模板。
+            reader = _reader_record(display)
+            if not reader:
+                technical_count += 1
+                if not verify:
+                    continue
+            name, source = frozen_record_names(branch, row)
             records.append({
                 'id': row['id'], 'table': display['table'], 'build': row['build'], 'push': display.get('push'),
-                'proof': display['proof'], 'action': display['action'], 'spell_id': row['spell_id'],
-                'spell_name': frozen_record_names(branch, row)[0],
-                'difficulties': display['difficulties'], 'player_fields': display['player_fields'],
-                'evidence_key': f'{i}.{u}.{s}.{r}',
+                'spell_id': row['spell_id'], 'spell_name': name if name != root_name and source != root_original else '',
+                'difficulties': display['difficulties'], 'evidence_key': f'{i}.{u}.{s}.{r}',
+                **(reader or {}),
             })
-        unit_view['spells'].append({'id': spell['id'], 'name': frozen_root_names(branch, spell)[0],
-                                    'records': records})
+        if not records:
+            continue
+        if not verify:
+            records.sort(key=lambda record: record['priority'])
+        # 标题中已包含回退法术 ID 时，页面不再重复显示一遍。
+        instance_view = visible.setdefault(i, {**instance, 'units': {}, 'kind_name': KINDS[instance['kind']]})
+        unit_view = instance_view['units'].setdefault(u, {**unit, 'spells': []})
+        unit_view['spells'].append({
+            'id': spell['id'], 'name': root_name, 'show_id': spell['id'] and root_name != f'法术 #{spell["id"]}',
+            'records': records,
+        })
     for instance in visible.values():
         instance['units'] = list(instance['units'].values())
-    return list(visible.values())
+    return list(visible.values()), technical_count
 
 
 def _instance_evidence(reports, key):

@@ -28,10 +28,17 @@
         <button type="submit">筛选报告</button>
     </form>
     {% for report in instance_page %}
-    <div class="wow-instance-list-row">
-        <a href="{% url 'portal_wow_instance_change' report.id %}{% if instance_q %}?q={{ instance_q|urlencode }}{% endif %}">{{ report.title }}</a>
+    <article class="wow-updates-report wow-instance-list-row">
+        <div class="wow-updates-report-content">
+            <a href="{% url 'portal_wow_instance_change' report.id %}{% if instance_q %}?q={{ instance_q|urlencode }}{% endif %}">{{ report.title }}</a>
+            <div class="wow-instance-list-meta">
+                <span class="wow-updates-badge">{% if report.channel == 'build' %}版本挖掘{% else %}热修{% endif %}</span>
+                {% if report.instance_count %}<span>{{ report.instance_count }} 座副本</span>{% endif %}
+                {% if report.skill_count %}<span>关联 {{ report.skill_count }} 个技能</span>{% endif %}
+            </div>
+        </div>
         <time datetime="{{ report.published_at|date:'c' }}">{{ report.published_at|date:'Y-m-d H:i' }}</time>
-    </div>
+    </article>
     {% empty %}
     <p class="wow-updates-message">当前筛选下暂无已发布的副本变动报告。</p>
     {% endfor %}

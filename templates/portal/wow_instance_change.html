@@ -8,109 +8,152 @@
     <title>{{ report.title }} - 魔兽世界每日节奏</title>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=20261212_instance_pages">
+    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=instance-reader1">
 </head>
-<body class="portal-bg">
+<body class="portal-bg wow-instance-reader">
 {% include 'portal/_header.html' %}
 <main class="wow-updates-shell wow-instance-document">
-    <a class="wow-updates-home" href="{% url 'portal_wow_updates' %}?instance_branch={{ report.branch }}#wow-instance-reports">返回副本变动列表</a>
-    <header class="wow-updates-heading">
-        <div>
-            <h1>{{ report.title }}</h1>
+    <header class="wow-instance-hero">
+        <div class="wow-instance-hero-bar">
+            <p class="wow-instance-kicker">{{ branch_name }} · {% if report.channel == 'build' %}版本挖掘{% else %}热修{% endif %} · 副本改动报告</p>
+            <a href="{% url 'portal_wow_updates' %}?tab=instances&amp;instance_branch={{ report.branch }}#wow-instance-reports">返回副本报告列表</a>
+        </div>
+        <h1>{{ report.title }}</h1>
+        <p class="wow-instance-summary">
+            <span><strong>{{ document.instance_count }}</strong> 座副本</span>
+            <span><strong>{{ document.boss_count }}</strong> 位首领</span>
+            <span>关联 <strong>{{ document.skill_count }}</strong> 个技能</span>
+            <span>{{ document.record_count }} 条来源记录</span>
+        </p>
+        <div class="wow-instance-coordinate">
             {% if report.channel == 'build' %}
-            <p>{{ branch_name }} · 构建 {{ document.coordinate.from_build }} → {{ document.coordinate.to_build }}</p>
+            <span>构建 {{ document.coordinate.from_build }} → {{ document.coordinate.to_build }}</span>
             {% else %}
-            <p>{{ branch_name }} · 推送 {{ document.coordinate.from_push }} → {{ document.coordinate.to_push }} · 地区 {{ document.coordinate.region_id }} · {{ document.coordinate.locale }}</p>
+            <span>热修推送 {{ document.coordinate.from_push }} → {{ document.coordinate.to_push }}</span>
+            {% if evidence or verify %}<span>地区 {{ document.coordinate.region_id }} · {{ document.coordinate.locale }}</span>{% endif %}
             {% endif %}
-            <p>覆盖 {{ document.instance_count }} 座副本和 {{ document.boss_count }} 位首领，关联 {{ document.skill_count }} 个技能，收录 {{ document.record_count }} 条来源记录。</p>
-            {% if document.source_url %}<p><a class="wow-updates-home" href="{{ document.source_url }}">查看 Wago 来源</a></p>{% endif %}
+            <time datetime="{{ report.published_at|date:'c' }}">{{ report.published_at|date:'Y-m-d H:i' }}</time>
+            {% if document.source_url %}<a href="{{ document.source_url }}">Wago 来源</a>{% endif %}
         </div>
     </header>
     {% if evidence %}
-    <a class="wow-updates-home" href="?{{ back_query }}">返回技能列表</a>
-    <section class="wow-updates-section wow-instance-record">
-        <h2>原始字段和归属证据</h2>
-        <p>{{ evidence.instance }} · {{ evidence.unit }} · {{ evidence.spell }}</p>
-        <p class="wow-instance-meta">{{ evidence.record.build }} · {{ evidence.record.table }} #{{ evidence.record.id }}
-            {% if evidence.spell_id %} · 法术 #{{ evidence.spell_id }}{% endif %}
-            {% if evidence.record.push %} · 推送 {% if evidence.record.previous_push %}{{ evidence.record.previous_push }} → {% endif %}{{ evidence.record.push }}{% endif %}
-            {% if evidence.record.difficulties %} · {{ evidence.record.difficulties|join:'、' }}{% endif %}
-            {% if evidence.record.proof == 'previous' %} · 前次热修对照{% elif evidence.record.proof == 'baseline' %} · 同构建客户端基表对照{% elif evidence.record.proof == 'current' %} · 本次热修值{% else %} · 前后客户端构建{% endif %}
-        </p>
+    <section class="wow-updates-section wow-instance-evidence" aria-labelledby="instance-evidence-title">
+        <div class="wow-updates-section-heading">
+            <a class="wow-updates-home" href="?{{ back_query }}">返回技能列表</a>
+            <h2 id="instance-evidence-title">原始字段和归属证据</h2>
+            <p>{{ evidence.instance }} · {{ evidence.unit }} · {{ evidence.spell }}</p>
+            <p class="wow-instance-meta">{{ evidence.record.build }} · {{ evidence.record.table }} #{{ evidence.record.id }}
+                {% if evidence.spell_id %} · 法术 #{{ evidence.spell_id }}{% endif %}
+                {% if evidence.record.push %} · 推送 {% if evidence.record.previous_push %}{{ evidence.record.previous_push }} → {% endif %}{{ evidence.record.push }}{% endif %}
+                {% if evidence.record.difficulties %} · {{ evidence.record.difficulties|join:'、' }}{% endif %}
+                {% if evidence.record.proof == 'previous' %} · 前次热修对照{% elif evidence.record.proof == 'baseline' %} · 同构建客户端基表对照{% elif evidence.record.proof == 'current' %} · 本次热修值{% else %} · 前后客户端构建{% endif %}
+            </p>
+        </div>
         <pre>{{ evidence.raw }}</pre>
     </section>
     {% else %}
-    {% if instance_choices %}
-    <form class="wow-updates-search" method="get">
-        <label for="instance-choice">选择副本</label>
-        <select id="instance-choice" name="instance">
-            {% for option in instance_choices %}<option value="{{ option.id }}"{% if forloop.counter0 == selected %} selected{% endif %}>{{ option.name }}</option>{% endfor %}
-        </select>
-        <button type="submit">查看副本</button>
-    </form>
+    <div class="wow-instance-toolbar">
+        {% if instance_choices|length > 1 %}
+        <form class="wow-instance-control" method="get">
+            {% if verify %}<input type="hidden" name="verify" value="1">{% endif %}
+            <label for="instance-choice">选择副本</label>
+            <div>
+                <select id="instance-choice" name="instance" autocomplete="off">
+                    {% for option in instance_choices %}<option value="{{ option.id }}"{% if forloop.counter0 == selected %} selected{% endif %}>{{ option.name }}</option>{% endfor %}
+                </select>
+                <button type="submit">查看</button>
+            </div>
+        </form>
+        {% endif %}
+        <form class="wow-instance-control" method="get">
+            {% if selected_instance %}<input type="hidden" name="instance" value="{{ selected_instance.id }}">{% endif %}
+            {% if verify %}<input type="hidden" name="verify" value="1">{% endif %}
+            <label for="instance-search">在整份报告中查找技能或记录</label>
+            <div>
+                <input id="instance-search" type="search" name="q" value="{{ query }}" placeholder="副本、首领、技能名称或 ID">
+                <button type="submit">搜索</button>
+            </div>
+        </form>
+        <a class="wow-instance-mode" href="?{{ mode_query }}">{% if verify %}返回变动正文{% else %}核查来源记录{% endif %}</a>
+    </div>
+    {% if query or verify %}
+    <div class="wow-instance-results">
+        {% if query %}<p>全报告搜索「{{ query }}」 · {{ record_page.paginator.count }} 条匹配记录</p>{% endif %}
+        {% if verify %}<p>核查模式 · 打开单条记录查看原始字段和归属证据。</p>{% endif %}
+    </div>
     {% endif %}
-    <form class="wow-updates-search" method="get">
-        <label for="instance-search">在整份报告中查找技能或记录</label>
-        <input id="instance-search" type="search" name="q" value="{{ query }}" placeholder="名称或 ID">
-        <button type="submit">搜索</button>
-    </form>
     {% regroup instances by kind_name as instance_kinds %}
     {% for kind in instance_kinds %}
     <h2 class="wow-instance-kind">{{ kind.grouper }}</h2>
     {% for instance in kind.list %}
-    <section class="wow-updates-section">
-        <header class="wow-updates-section-heading">
-            <h3>{{ instance.name }}{% if instance.mplus %} <span class="wow-updates-badge">大秘境</span>{% endif %}</h3>
-            <span class="wow-updates-build">冒险手册 #{{ instance.id }} · 地图 #{{ instance.map_id }}</span>
+    <section class="wow-updates-section wow-instance-card">
+        <header class="wow-instance-card-title">
+            <h3>{{ instance.name }}</h3>
+            {% if instance.mplus and instance.kind != 'mplus' %}<span class="wow-updates-badge">大秘境</span>{% endif %}
+            {% if verify %}<span class="wow-instance-meta">冒险手册 #{{ instance.id }} · 地图 #{{ instance.map_id }}</span>{% endif %}
         </header>
         {% for unit in instance.units %}
         <section class="wow-instance-unit">
-            <h4>{{ unit.name }}{% if unit.kind == 'boss' %} <small>首领 #{{ unit.id }}</small>{% elif unit.kind == 'trash' %} <small>小怪 #{{ unit.id }}</small>{% endif %}</h4>
+            <h4>{{ unit.name }}</h4>
             {% for spell in unit.spells %}
-            <div class="wow-instance-spell">
-                <h5>{{ spell.name }}{% if spell.id %} <small>法术 #{{ spell.id }}</small>{% endif %}</h5>
+            <section class="wow-instance-spell">
+                <h5>{{ spell.name }}{% if spell.show_id %} <small>法术 #{{ spell.id }}</small>{% endif %}</h5>
+                {% if verify %}<ul class="wow-instance-verification">{% endif %}
                 {% for record in spell.records %}
+                {% if verify %}
+                <li>
+                    <a href="?{% if evidence_query %}{{ evidence_query }}&amp;{% endif %}evidence={{ record.evidence_key }}">{{ record.table }} #{{ record.id }}</a>
+                    <span>{{ record.build }}{% if record.push %} · 推送 {{ record.push }}{% endif %}{% if record.difficulties %} · {{ record.difficulties|join:'、' }}{% endif %}</span>
+                </li>
+                {% else %}
                 <article class="wow-instance-record">
-                    {% if record.player_fields or record.action == '新增' or record.action == '移除' %}
-                    <p class="wow-instance-meta">
-                        <strong>{{ record.action }}</strong>
-                        {% if record.proof == 'previous' %}前次热修 → 本次{% elif record.proof == 'baseline' %}同构建客户端基表 → 本次热修{% elif record.proof == 'current' %}本次热修值 · 前值未核实{% else %}前后客户端构建{% endif %}
-                        <span>{{ record.build }}{% if record.push %} · 推送 {{ record.push }}{% endif %} · {{ record.table }} #{{ record.id }}</span>
+                    <p class="wow-instance-record-scope">
+                        {% if record.event %}<strong>{{ record.event }}</strong>{% endif %}
+                        <span class="wow-instance-proof">{{ record.proof_label }}</span>
+                        {% if record.difficulties %}<span>{{ record.difficulties|join:'、' }}</span>{% endif %}
+                        {% if record.effect %}<span>效果 {{ record.effect }}</span>{% endif %}
+                        {% if record.spell_id and record.spell_id != spell.id %}<span>关联法术{% if record.spell_name %} {{ record.spell_name }}{% endif %} #{{ record.spell_id }}</span>{% endif %}
                     </p>
-                    {% if record.spell_id and record.spell_id != spell.id %}<p class="wow-instance-meta">关联法术：{{ record.spell_name }} #{{ record.spell_id }}</p>{% endif %}
-                    {% if record.difficulties %}<p class="wow-instance-meta">难度：{{ record.difficulties|join:'、' }}</p>{% endif %}
-                    <ul class="wow-instance-fields">
-                        {% for field in record.player_fields %}
-                        <li><b>{{ field.label }}</b>
-                            {% if field.before != None %}<del>{{ field.before }}</del> → {% endif %}
-                            {% if field.after != None %}<ins>{{ field.after }}</ins>{% else %}<span>已移除</span>{% endif %}
-                        </li>
+                    {% if record.fields %}
+                    <dl class="wow-instance-fields">
+                        {% for field in record.fields %}
+                        <div{% if field.field == 'Description_lang' or field.field == 'BodyText_lang' %} class="wow-instance-long-field"{% endif %}>
+                            <dt>{{ field.label }}</dt>
+                            <dd>{% if field.before != None and field.after != None %}<del>{% if field.before == '' %}空{% else %}{{ field.before }}{% endif %}</del><span class="wow-instance-arrow" aria-label="变为">→</span><ins>{% if field.after == '' %}空{% else %}{{ field.after }}{% endif %}</ins>
+                                {% elif field.after != None %}<span class="wow-instance-current">{% if field.after == '' %}空{% else %}{{ field.after }}{% endif %}</span>{% if record.proof_label != record.new_value_label and not record.event %}<small>{{ record.new_value_label }}</small>{% endif %}
+                                {% else %}<del>{% if field.before == '' %}空{% else %}{{ field.before }}{% endif %}</del><small>已移除</small>{% endif %}</dd>
+                        </div>
                         {% endfor %}
-                    </ul>
+                    </dl>
                     {% endif %}
-                    <a class="wow-updates-home" href="?{% if evidence_query %}{{ evidence_query }}&amp;{% endif %}evidence={{ record.evidence_key }}">{% if not record.player_fields %}{{ record.table }} #{{ record.id }} · {% endif %}原始字段和归属证据</a>
                 </article>
+                {% endif %}
                 {% endfor %}
-            </div>
+                {% if verify %}</ul>{% endif %}
+            </section>
             {% endfor %}
         </section>
         {% endfor %}
     </section>
     {% endfor %}
     {% empty %}
-    <p class="wow-updates-message">未找到符合搜索条件的技能或记录。</p>
+        {% if not technical_count or verify %}<p class="wow-updates-message">{% if query %}未找到符合搜索条件的技能或记录。{% else %}没有可展示的副本变动。{% endif %}</p>{% endif %}
     {% endfor %}
+    {% if technical_count and not verify %}<p class="wow-instance-secondary">本页另有 {{ technical_count }} 条来源记录未列入变动正文。<a href="?{{ mode_query }}">在核查模式查看</a></p>{% endif %}
     {% if record_page.has_other_pages %}
-    <nav class="wow-updates-pagination" aria-label="副本记录分页">
+    <nav class="wow-updates-pagination wow-instance-pagination" aria-label="副本记录分页">
         {% if record_page.has_previous %}<a href="?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ record_page.previous_page_number }}">上一页</a>{% endif %}
         <span>第 {{ record_page.number }} 页 / 共 {{ record_page.paginator.num_pages }} 页 · {{ record_page.paginator.count }} 条记录</span>
         {% if record_page.has_next %}<a href="?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ record_page.next_page_number }}">下一页</a>{% endif %}
     </nav>
     {% endif %}
-    {% if document.diagnostics %}
+    {% if verify and document.diagnostics %}
     <p class="wow-instance-meta">本批另有 {{ document.diagnostics.unattributed|default:0 }} 条记录缺少可核副本关联、{{ document.diagnostics.status_only|default:0 }} 条只提供来源状态、{{ document.diagnostics.unsupported_table|default:0 }} 条来自未纳入本报告的 DB2 表。</p>
     {% endif %}
     {% endif %}
 </main>
+<script>
+    document.getElementById('instance-choice')?.addEventListener('change', event => event.currentTarget.form.requestSubmit());
+</script>
 </body>
 </html>
