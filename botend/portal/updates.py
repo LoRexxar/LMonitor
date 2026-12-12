@@ -17,6 +17,7 @@ from botend.models import (
 )
 from botend.services.gear_builder import active_season as gear_active_season
 from botend.services.mplus_dps_rankings_service import active_season
+from botend.services.wow_report_titles import class_report_title
 from botend.wow.talents.versioning import TalentVersionResolver
 
 
@@ -69,8 +70,11 @@ def build_site_updates(now=None):
                 headline += f'（另 {latest.class_unresolved_count} 条来源归属待核实）'
         if stats['today'] > 1 and latest:
             headline = f'新增 {stats["today"]} 份 · 最新：{headline}'
+        is_hotfix = key == 'hotfixes'
+        title = class_report_title(latest.branch, latest.summary_title if is_hotfix else latest.content_md,
+                                   hotfix=is_hotfix) if latest else ''
         add(key, label, f'/portal/{detail_route}/{latest.pk}/' if latest else '/portal/wow-updates/',
-            stats['latest'], count=stats['today'], detail=getattr(latest, 'summary_title', '') or getattr(latest, 'to_build', ''),
+            stats['latest'], count=stats['today'], detail=title,
             headline=headline)
 
     journal = JournalState.objects.filter(key='wow-zhCN', active_release__status='completed').select_related('active_release').first()

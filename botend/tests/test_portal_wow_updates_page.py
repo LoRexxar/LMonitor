@@ -3,21 +3,22 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup
 from django.apps import apps
-from django.test import SimpleTestCase, TestCase
+from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
-from botend.models import PortalNavigationGroup, PortalNavigationItem
+from botend.models import PortalNavigationGroup, PortalNavigationItem, WowInstanceChangeReport, WowSkillDiffReport
 
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-class PortalWowUpdatesPageTests(SimpleTestCase):
+class PortalWowUpdatesPageTests(TestCase):
     def test_official_announcements_link_to_the_filtered_news_archive(self):
         html = BeautifulSoup(self.client.get(reverse('portal_wow_updates')).content, 'html.parser')
         link = html.find('a', string='查看暴雪蓝贴与官方改动公告')
         self.assertEqual(link['href'], reverse('portal_news') + '?source=blizzard_tracker')
-        self.assertIsNotNone(html.select_one('#wow-updates-panel-build'))
+        self.assertIsNotNone(html.select_one('#wow-updates-panel-all'))
         self.assertIsNotNone(html.select_one('#wow-updates-panel-hotfix'))
 
     def test_hotfix_table_uses_three_columns_and_inline_wrapping_fields(self):
@@ -72,7 +73,7 @@ class PortalWowUpdatesPageTests(SimpleTestCase):
         self.assertTemplateUsed(response, 'portal/wow_updates.html')
         for text in ('魔兽世界更新数据挖掘', 'wow-skill-diff-states', 'wow-skill-diff-list', 'wow-updates-search'):
             self.assertContains(response, text)
-        for text in ('data-updates-tab="build"', 'data-updates-tab="hotfix"', 'data-updates-tab="instances"',
+        for text in ('data-updates-tab="all"', 'data-updates-tab="hotfix"',
                      'id="wow-hotfix-list"', 'id="wow-hotfix-search"', 'id="wow-hotfix-branch"',
                      'id="wow-hotfix-build"', 'id="wow-hotfix-table"', 'id="wow-hotfix-mode"',
                      'id="wow-hotfix-pagination"', 'id="wow-updates-states-section"',
@@ -106,22 +107,38 @@ class PortalWowUpdatesPageTests(SimpleTestCase):
 class PortalWowUpdatesNavigationTests(TestCase):
     def test_tab_links_preserve_filters_and_legacy_instance_urls(self):
         url = reverse('portal_wow_updates')
-        for params, selected in (({}, 'build'), ({'tab': 'hotfix'}, 'hotfix'),
-                                 ({'tab': 'instances'}, 'instances'), ({'instances': '1'}, 'instances'),
-                                 ({'instance_q': '1318610', 'instance_branch': 'wowxptr'}, 'instances'),
-                                 ({'tab': 'build', 'instances': '1'}, 'build')):
+        for params, selected in (({}, 'all'), ({'tab': 'hotfix'}, 'hotfix'),
+                                 ({'tab': 'instances'}, 'all'), ({'instances': '1'}, 'all'),
+                                 ({'instance_q': '1318610', 'instance_branch': 'wowxptr'}, 'all'),
+                                 ({'tab': 'build', 'instances': '1'}, 'all')):
             with self.subTest(params=params):
                 response = self.client.get(url, params)
                 page = BeautifulSoup(response.content, 'html.parser')
-                self.assertEqual(len(page.select('[role=tab]')), 3)
+                self.assertEqual(len(page.select('[role=tab]')), 2)
                 self.assertEqual(page.select_one('[role=tab][aria-selected=true]')['data-updates-tab'], selected)
                 self.assertEqual(page.select_one('[role=tabpanel]:not([hidden])')['id'],
                                  f'wow-updates-panel-{selected}')
-                self.assertEqual(page.select_one('#instance-q') is not None, selected == 'instances')
+                self.assertEqual(page.select_one('#wow-updates-search') is not None, selected == 'all')
                 if 'instance_q' in params:
-                    self.assertEqual(page.select_one('#instance-q')['value'], params['instance_q'])
+                    self.assertEqual(page.select_one('#wow-updates-search')['value'], params['instance_q'])
+                    self.assertEqual(page.select_one('#report-kind option[selected]')['value'], 'instances')
                     self.assertIn('instance_branch=wowxptr', page.select_one('#wow-updates-tab-hotfix')['href'])
                     self.assertIn('tab=hotfix', page.select_one('#wow-updates-tab-hotfix')['href'])
+
+    def test_newest_reports_are_mixed_and_coordinate_search_matches_both_types(self):
+        build = WowSkillDiffReport.objects.create(branch='wowxptr', from_build='12.2.0.71269',
+                                                  to_build='12.2.0.71330', content_md='# 法师更新（4项）')
+        instance = WowInstanceChangeReport.objects.create(
+            source_id=1, channel='hotfix', branch='wowxptr', status='published', published_at=timezone.now(),
+            title='PTR 12.2.0.71330 · 热修 · 世界之核（关联 5 个技能）', has_raid=True,
+            document={'coordinate': {'to_build': '12.2.0.71330', 'from_push': 1, 'to_push': 2}},
+        )
+        response = self.client.get(reverse('portal_wow_updates'), {'q': '12.2.0.71330'})
+        rows = list(response.context['report_page'])
+        self.assertEqual([row['title'] for row in rows], ['PTR X · 世界之核热修', 'PTR X · 法师更新'])
+        self.assertEqual(rows[0]['labels'], [('raid', '团队副本')])
+        self.assertContains(response, reverse('portal_wow_skill_diff_report', args=[build.pk]))
+        self.assertEqual(rows[0]['url'], reverse('portal_wow_instance_change', args=[instance.pk]))
 
     def test_migration_is_reversible_and_preserves_custom_navigation(self):
         migration = import_module('botend.migrations.0205_move_wow_updates_navigation')

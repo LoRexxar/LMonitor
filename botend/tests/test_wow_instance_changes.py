@@ -2,6 +2,7 @@ from copy import deepcopy
 from datetime import timedelta
 from io import StringIO
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -104,8 +105,10 @@ class InstanceChangeTests(TestCase):
         with CaptureQueriesContext(connection) as queries:
             response = self.client.get(listing, {'tab': 'instances', 'instance_page': '2'})
         self.assertEqual(response.status_code, 200)
-        page = response.context['instance_page']
-        self.assertEqual([listed.pk for listed in page], [reports[0].pk])
+        page = response.context['report_page']
+        self.assertEqual([listed['url'] for listed in page], [
+            reverse('portal_wow_instance_change', args=[reports[0].pk]),
+        ])
         self.assertContains(response, '1 座副本')
         self.assertContains(response, '关联 10 个技能')
         sql = [query['sql'] for query in queries if WowInstanceChangeReport._meta.db_table in query['sql']]
@@ -116,7 +119,7 @@ class InstanceChangeTests(TestCase):
         self.assertNotIn('ORDER BY', summary)
         self.assertIn(f'IN ({reports[0].pk})', summary)
 
-    def test_report_pages_records_searches_all_instances_and_loads_one_evidence(self):
+    def test_report_streams_records_searches_all_instances_and_loads_one_evidence(self):
         tables = journal()
         tables['JournalEncounterSection'][30]['SpellID'] = 1318610
         source = Source(tables)
@@ -139,14 +142,23 @@ class InstanceChangeTests(TestCase):
         first = self.client.get(detail)
         self.assertIn('document', first.context['report'].get_deferred_fields())
         self.assertContains(first, 'class="wow-instance-record"', count=40)
-        self.assertContains(first, '第 1 页 / 共 3 页')
-        self.assertContains(first, '选择副本')
+        self.assertNotContains(first, '下一页')
+        self.assertContains(first, '跳转副本')
         self.assertNotContains(first, '法术 #1318610')
         self.assertNotContains(first, '只在证据视图载入')
         self.assertNotContains(first, 'evidence=')
-        third = self.client.get(detail, {'page': 3})
-        self.assertContains(third, 'class="wow-instance-record"', count=1)
-        self.assertContains(self.client.get(detail, {'page': 3, 'verify': 1}), 'SpellEffect #1080')
+        seen = []
+        for offset in (0, 40, 80):
+            with CaptureQueriesContext(connection) as queries:
+                chunk = self.client.get(detail, {'fragment': 0, 'offset': offset, 'verify': 1})
+            self.assertEqual(chunk.status_code, 200)
+            seen.extend(re.findall(r'evidence=([\d.]+)', chunk.content.decode()))
+            if offset:
+                sql = [query['sql'] for query in queries if WowInstanceChangeReport._meta.db_table in query['sql']]
+                self.assertEqual(len(sql), 1)
+                self.assertNotIn('document', sql[0])
+        self.assertEqual(seen, [f'0.0.0.{r}' for r in range(81)])
+        self.assertNotContains(chunk, 'data-reader-load')
 
         for params in ({'instance': 2}, {'q': '天界静电'}, {'q': 'Celestial Static'}, {'q': '432100'}):
             with self.subTest(params=params):
@@ -160,13 +172,13 @@ class InstanceChangeTests(TestCase):
                     self.assertIn('document', result.context['report'].get_deferred_fields())
                     report_queries = [query for query in queries
                                       if WowInstanceChangeReport._meta.db_table in query['sql']]
-                    self.assertEqual(len(report_queries), 2)
+                    self.assertEqual(len(report_queries), 1)
 
-        filtered = self.client.get(detail, {'q': '烈焰撕咬', 'page': 3, 'verify': 1})
-        self.assertContains(filtered, 'q=%E7%83%88%E7%84%B0%E6%92%95%E5%92%AC&amp;verify=1&amp;page=3&amp;evidence=0.0.0.80')
+        filtered = self.client.get(detail, {'q': '烈焰撕咬', 'fragment': 0, 'offset': 80, 'verify': 1})
+        self.assertContains(filtered, 'q=%E7%83%88%E7%84%B0%E6%92%95%E5%92%AC&amp;verify=1&amp;instance=1&amp;evidence=0.0.0.80')
         technical = self.client.get(detail, {'q': '432101'})
         self.assertNotContains(technical, 'class="wow-instance-record"')
-        self.assertContains(technical, '本页另有 1 条来源记录')
+        self.assertContains(technical, '条来源记录未列入正文')
         checked = self.client.get(detail, {'q': '432101', 'verify': 1})
         self.assertContains(checked, 'SpellMisc #432101')
         self.assertContains(checked, 'evidence=1.0.0.1')
@@ -179,7 +191,7 @@ class InstanceChangeTests(TestCase):
         evidence = self.client.get(detail, {'q': '432100', 'evidence': '1.0.0.0'})
         self.assertIn('document', evidence.context['report'].get_deferred_fields())
         self.assertContains(evidence, '只在证据视图载入')
-        self.assertContains(evidence, 'href="?q=432100"')
+        self.assertContains(evidence, 'href="?q=432100#instance-1"')
         self.assertEqual(self.client.get(detail, {'evidence': '1.0.0.2'}).status_code, 404)
         report.refresh_from_db()
         self.assertEqual(report.document, json.loads(json.dumps(document)))

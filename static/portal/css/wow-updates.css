@@ -128,7 +128,7 @@ html.portal-theme-dark .wow-hotfix-field-text { color: #6ee7b7; }
 }
 @media (max-width: 480px) {
     .wow-updates-heading { flex-direction: column; gap: 4px; }
-    .wow-updates-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+    .wow-updates-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
     .wow-updates-tabs a { padding-inline: 2px; font-size: 14px; }
     .wow-updates-search input { flex: 1 1 100%; }
     .wow-updates-search select { flex: 1 1 auto; }
@@ -144,6 +144,15 @@ html.portal-theme-dark .wow-hotfix-field-text { color: #6ee7b7; }
 .wow-instance-filters { padding: 16px 24px; margin-bottom: 0; align-items: end; }
 .wow-instance-list-row:first-of-type { border-top: 1px solid var(--portal-border-subtle); }
 .wow-instance-list-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 6px; color: var(--portal-text-muted); font-size: 13px; }
+.wow-report-list-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 9px; }
+.wow-report-label { color: var(--portal-accent-primary); font-size: 12px; font-weight: 750; white-space: nowrap; }
+.wow-report-label.is-dungeon { color: #176b45; }
+.wow-report-label.is-raid { color: #9f2531; }
+.wow-report-label.is-mplus { color: #885919; }
+html.portal-theme-dark .wow-report-label.is-dungeon { color: #b5efcf; }
+html.portal-theme-dark .wow-report-label.is-raid { color: #fac2c8; }
+html.portal-theme-dark .wow-report-label.is-mplus { color: #fcd397; }
+.wow-updates-monitor > summary { cursor: pointer; padding: 12px 16px; }
 
 .wow-instance-reader .portal-login-icon { display: inline-grid; place-items: center; box-sizing: border-box; width: 2.35rem; height: 2.35rem; padding: 0; }
 .wow-instance-reader .portal-login-icon > svg { width: 1rem; height: 1rem; }
@@ -179,9 +188,11 @@ html.portal-theme-dark .wow-hotfix-field-text { color: #6ee7b7; }
 .wow-instance-mode, .wow-instance-pagination a { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; font-weight: 650; }
 .wow-instance-results { color: var(--portal-text-muted); font-size: 13px; line-height: 1.65; margin-bottom: 12px; }
 .wow-instance-document .wow-instance-kind { margin: 22px 0 10px; border-inline-start: 3px solid var(--portal-accent-primary); padding-inline-start: 10px; font-size: 19px; line-height: 1.2; }
-.wow-instance-card { border-inline-start: 3px solid var(--portal-accent-primary); }
+.wow-instance-card { border-inline-start: 3px solid var(--portal-accent-primary); scroll-margin-top: 7rem; }
 .wow-instance-card-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 12px 18px; background: var(--portal-accent-primary-soft); border-bottom: 1px solid var(--portal-border-subtle); }
-.wow-instance-card-title h3 { font-size: 18px; line-height: 1.35; }
+.wow-instance-card-title h2 { font-size: 18px; line-height: 1.35; }
+.wow-instance-load { display: inline-block; padding: 10px 18px; font-size: 13px; }
+.wow-instance-card [data-reader-technical] { margin-inline: 16px; }
 .wow-instance-unit { padding: 12px 18px; }
 .wow-instance-unit + .wow-instance-unit { border-top: 1px solid var(--portal-border-subtle); }
 .wow-instance-unit h4 { display: inline-block; padding: 3px 8px; border-radius: 5px; color: var(--portal-text-secondary); background: var(--portal-surface-muted); font-size: 13px; line-height: 1.5; }

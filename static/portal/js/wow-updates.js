@@ -1,8 +1,6 @@
 (function () {
     'use strict';
 
-    const search = document.getElementById('wow-updates-search');
-    const clear = document.getElementById('wow-updates-clear');
     const hotfixSearch = document.getElementById('wow-hotfix-search');
     const hotfixBranch = document.getElementById('wow-hotfix-branch');
     const hotfixBuild = document.getElementById('wow-hotfix-build');
@@ -25,14 +23,6 @@
     function syncAdvancedFilters() { hotfixAdvanced.open = !mobileHotfixFilters.matches; }
     syncAdvancedFilters();
     mobileHotfixFilters.addEventListener('change', syncAdvancedFilters);
-    const sections = {
-        states: {url: '/portal/api/wow-skill-diff/states/', node: document.getElementById('wow-skill-diff-states'), items: null},
-        reports: {url: '/portal/api/wow-skill-diffs/', node: document.getElementById('wow-skill-diff-list'), items: null},
-    };
-    if (['wow', 'wowt', 'wowxptr', 'wow_beta'].includes(queryBranch)) {
-        sections.reports.url += `?branch=${queryBranch}`;
-    }
-
     function element(tag, className, text) {
         const node = document.createElement(tag);
         if (className) node.className = className;
@@ -49,11 +39,6 @@
         } catch (_) {
             return '';
         }
-    }
-
-    function filtered(items) {
-        const query = search.value.trim().toLowerCase();
-        return query ? items.filter(item => Object.values(item).join(' ').toLowerCase().includes(query)) : items;
     }
 
     function message(container, text) {
@@ -110,37 +95,26 @@
         return row;
     }
 
-    function renderStates() {
-        const {node, items} = sections.states;
-        if (items === null) return;
-        if (!items.length) return message(node, '暂无服务器监控配置');
-        const rows = filtered(items);
-        if (!rows.length) return message(node, '无匹配结果');
-        node.replaceChildren();
-        rows.filter(item => (item.branch === 'wow' && Number(item.hotfix_push_id || 0) > 0)
-            || item.branch === 'wowxptr').forEach(item => node.appendChild(stateRow(item, true)));
-        rows.slice(0, 12).forEach(item => node.appendChild(stateRow(item, false)));
+    const statesNode = document.getElementById('wow-skill-diff-states');
+    async function loadStates() {
+        message(statesNode, '正在加载服务器状态…');
+        try {
+            const response = await fetch('/portal/api/wow-skill-diff/states/');
+            if (!response.ok) throw new Error('加载失败');
+            const {data: rows} = await response.json();
+            if (!rows.length) return message(statesNode, '暂无服务器监控配置');
+            statesNode.replaceChildren();
+            rows.filter(item => (item.branch === 'wow' && Number(item.hotfix_push_id || 0) > 0)
+                || item.branch === 'wowxptr').forEach(item => statesNode.appendChild(stateRow(item, true)));
+            rows.slice(0, 12).forEach(item => statesNode.appendChild(stateRow(item, false)));
+        } catch (_) {
+            message(statesNode, '服务器状态暂时无法加载。');
+            const retry = element('button', '', '重试');
+            retry.type = 'button';
+            retry.addEventListener('click', loadStates);
+            statesNode.firstElementChild.appendChild(retry);
+        }
     }
-
-    function renderReports() {
-        const {node, items} = sections.reports;
-        if (items === null) return;
-        if (!items.length) return message(node, '暂无数据');
-        const rows = filtered(items);
-        if (!rows.length) return message(node, '无匹配结果');
-        node.replaceChildren();
-        rows.slice(0, 20).forEach(item => {
-            const row = element('article', 'wow-updates-report');
-            const url = safeUrl(item.url);
-            const title = element(url ? 'a' : 'span', '', item.title || '');
-            if (url) title.href = url;
-            row.appendChild(title);
-            const time = String(item.time || '').replaceAll('\n', ' ').trim();
-            if (time) row.appendChild(element('time', '', time));
-            node.appendChild(row);
-        });
-    }
-
     function renderAnnouncements(items) {
         announcementList.replaceChildren();
         announced.hidden = !Array.isArray(items) || !items.length;
@@ -162,44 +136,6 @@
         }
     }
 
-    async function load(key) {
-        const section = sections[key];
-        section.items = null;
-        section.node.setAttribute('aria-busy', 'true');
-        message(section.node, key === 'states' ? '正在加载服务器状态…' : '正在加载更新报告…');
-        try {
-            const response = await fetch(section.url, {headers: {'Accept': 'application/json'}});
-            if (!response.ok) throw new Error('加载失败');
-            const payload = await response.json();
-            if (!Array.isArray(payload.data)) throw new Error('数据格式无效');
-            section.items = payload.data;
-            if (key === 'states') renderStates();
-            else {
-                renderReports();
-                renderAnnouncements(payload.announcements);
-            }
-        } catch (_) {
-            message(section.node, key === 'states' ? '服务器状态暂时无法加载。' : '更新报告暂时无法加载。');
-            const retry = element('button', '', '重试');
-            retry.type = 'button';
-            retry.addEventListener('click', () => load(key));
-            section.node.firstElementChild.appendChild(retry);
-        } finally {
-            section.node.setAttribute('aria-busy', 'false');
-        }
-    }
-
-    function searchChanged() {
-        clear.hidden = !search.value;
-        renderStates();
-        renderReports();
-    }
-    search.addEventListener('input', searchChanged);
-    clear.addEventListener('click', () => {
-        search.value = '';
-        searchChanged();
-        search.focus();
-    });
     function hotfixMessage(text) {
         const row = element('tr');
         const cell = element('td', 'wow-updates-message', text);
@@ -371,9 +307,12 @@
         });
     });
     function followLegacyInstanceAnchor() {
-        if (activeTab === 'instances' || window.location.hash !== '#wow-instance-reports') return false;
+        if (window.location.hash !== '#wow-instance-reports') return false;
         const url = new URL(window.location.href);
-        url.searchParams.set('tab', 'instances');
+        if (activeTab === 'all' && (url.searchParams.has('kind') || url.searchParams.has('instance_kind') ||
+            url.searchParams.get('tab') === 'instances' || url.searchParams.get('instances') === '1')) return false;
+        url.searchParams.set('tab', 'all');
+        url.searchParams.set('kind', 'instances');
         window.location.replace(url);
         return true;
     }
@@ -392,16 +331,20 @@
         loadHotfixEntries(1);
     }));
     if (followLegacyInstanceAnchor()) return;
-    if (activeTab === 'build') {
-        load('states');
-        load('reports');
-    } else if (activeTab === 'hotfix') {
+    if (activeTab === 'hotfix') {
+        if (Array.from(hotfixBranch.options).some(option => option.value === queryBranch)) hotfixBranch.value = queryBranch;
         loadHotfixEntries(1);
-    } else if (activeTab === 'instances') {
-        const filters = document.querySelector('.wow-instance-filters');
-        // 还原与服务端列表对应的筛选值，避免缓存保留提交前的编辑。
-        window.addEventListener('pageshow', event => {
-            if (event.persisted) filters.reset();
-        });
+        const monitor = document.getElementById('wow-updates-states-section');
+        function showStates() {
+            if (!monitor.open) return;
+            monitor.removeEventListener('toggle', showStates);
+            loadStates();
+        }
+        monitor.addEventListener('toggle', showStates);
+    } else if (queryBranch === 'wowxptr') {
+        fetch('/portal/api/wow-skill-diffs/?branch=wowxptr&limit=1')
+            .then(response => response.ok ? response.json() : null)
+            .then(payload => renderAnnouncements(payload?.announcements))
+            .catch(() => {});
     }
 }());

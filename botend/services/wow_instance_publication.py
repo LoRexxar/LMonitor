@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 
 from django.conf import settings
-from django.db import DatabaseError
+from django.db import DatabaseError, transaction
 from django.db.models import Exists, F, OuterRef, Q
 from django.utils import timezone
 
@@ -16,6 +16,7 @@ from botend.services.wow_instance_changes import (
     BRANCHES, InstanceSource, InstanceSourceUnavailable, build_projection, by_id, hotfix_projection,
     number, rows_by_change,
 )
+from botend.services.wow_report_titles import PTR_BRANCHES
 
 
 logger = logging.getLogger(__name__)
@@ -115,13 +116,17 @@ def publish(channel, source, monitor, *, offline_root=None, replay=False):
                        channel, source.branch, source.pk, exc, exc_info=True)
     else:
         instances = document['instances']
-        owner.update(
+        published = owner.update(
             status='published' if instances else 'empty',
             next_attempt_at=None, error='', document=document, title=report_title(document),
             search_text=document['search_text'], published_at=timezone.now() if instances else None,
             has_dungeon=any(i['kind'] == 'dungeon' for i in instances),
             has_mplus=any(i['mplus'] for i in instances), has_raid=any(i['kind'] == 'raid' for i in instances),
         )
+        if published and instances and row.branch in PTR_BRANCHES:
+            from botend.services.ptr_spotlight_extras import write_ptr_spotlight_revision
+
+            transaction.on_commit(write_ptr_spotlight_revision)
     row.refresh_from_db()
     return row
 

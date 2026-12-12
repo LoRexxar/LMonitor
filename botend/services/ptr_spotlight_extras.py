@@ -8,17 +8,20 @@ import uuid
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.db.models.functions import Substr
 from django.db.models.signals import post_delete, post_save
 from django.utils import timezone
 
-from botend.models import WowArticle, WowHotfixReport, WowSkillDiffReport
+from botend.models import WowArticle, WowHotfixReport, WowInstanceChangeReport, WowSkillDiffReport
 from botend.services.home_ptr_news import forum_post_identity, is_ptr_dev_notes_bluepost, is_ptr_official_bluepost
 from botend.services.ptr_testing_schedule import (
     CST, SCHEDULE_TITLE, article_text, extract_with_ai, has_schedule_cues, parse_schedule, project_schedule,
 )
 from botend.services.simc_benchmark_result_snapshot import _load, _lock, _write
+from botend.services.wow_report_titles import (
+    CLASS_TITLE_SOURCE_LENGTH, PTR_BRANCHES, class_report_title, instance_report_title,
+)
 from core.glm import GLMClient
 
 logger = logging.getLogger(__name__)
@@ -41,19 +44,6 @@ def _rows(document, key):
 
 def _published(stamp):
     return stamp.astimezone(CST).strftime('%Y-%m-%d %H:%M:%S')
-
-
-def skilldiff_title(markdown, classes, spells):
-    for line in (markdown or '').splitlines():
-        line = line.strip()
-        if line.startswith('#'):
-            title = line.lstrip('#').strip()
-            if title and '职业技能变更报告' not in title:
-                return title
-            break
-    if classes and spells:
-        return f'职业技能更新（{classes}职业{spells}项）'
-    return f'职业技能更新（{spells}项）' if spells else '职业技能更新'
 
 
 def _build_label(branch, build):
@@ -93,13 +83,13 @@ def _blueposts(now):
 def _reports():
     diffs = (WowSkillDiffReport.objects.exclude(branch__in=('', 'wow'))
              .filter(class_count__gt=0, spell_count__gt=0).exclude(content_md='', content_html_path='')
-             .annotate(heading=Substr('content_md', 1, 300)).order_by('-created_at', '-id')
+             .annotate(heading=Substr('content_md', 1, CLASS_TITLE_SOURCE_LENGTH)).order_by('-created_at', '-id')
              .values('id', 'branch', 'to_build', 'display_to_build', 'class_count', 'spell_count',
                      'heading', 'created_at')[:DEV_NOTES_LIMIT])
     for row in diffs:
         yield {'id': row['id'], 'kind': 'skill_diff', 'tag': '改动挖掘', 'branch': row['branch'],
                'build_label': _build_label(row['branch'], row['display_to_build'] or row['to_build']),
-               'title': skilldiff_title(row['heading'], row['class_count'], row['spell_count']),
+               'title': class_report_title(row['branch'], row['heading']),
                'href': f'/portal/wow-skill-diff/{row["id"]}/', 'publish_time': _published(row['created_at'])}
     hotfixes = (WowHotfixReport.objects.exclude(branch__in=('', 'wow'))
                 .filter(collection_complete=True, class_class_count__gt=0, class_spell_count__gt=0)
@@ -109,9 +99,24 @@ def _reports():
     for row in hotfixes:
         yield {'id': row['id'], 'kind': 'hotfix', 'tag': '热修挖掘', 'branch': row['branch'],
                'build_label': _build_label(row['branch'], row['build_str'] or row['build_num']),
-               'title': row['summary_title'].strip() or
-                        f'职业热修（{row["class_class_count"]}职业{row["class_spell_count"]}项）',
+               'title': class_report_title(row['branch'], row['summary_title'], hotfix=True),
                'href': f'/portal/wow-hotfix-class/{row["id"]}/', 'publish_time': _published(row['created_at'])}
+
+
+def _instance_reports():
+    eligible = WowInstanceChangeReport.objects.filter(status='published', branch__in=PTR_BRANCHES)
+    selected = [ident for channel in ('build', 'hotfix') for ident in
+                eligible.filter(channel=channel).order_by('-published_at', '-pk').values_list('pk', flat=True)[:2]]
+    rows = eligible.filter(pk__in=selected).order_by().annotate(build=F('document__coordinate__to_build')).values(
+        'id', 'branch', 'channel', 'title', 'build', 'published_at',
+    )
+    return [
+        {'id': row['id'], 'title': instance_report_title(row['branch'], row['channel'], row['title']),
+         'tag': '版本挖掘' if row['channel'] == 'build' else '热修',
+         'build_label': row['build'], 'href': f'/portal/wow-instance-change/{row["id"]}/',
+         'publish_time': _published(row['published_at'])}
+        for row in sorted(rows, key=lambda row: (row['published_at'], row['id']), reverse=True)
+    ]
 
 
 def _source_url(row):
@@ -156,9 +161,14 @@ def read_ptr_spotlight_extras(now=None):
     now = (now if now is not None else timezone.now()).astimezone(CST)
     document = _document(snapshot_root() / 'extras.json')
     today = now.date().isoformat()
-    notes = [{**row, 'is_today': (row.get('publish_time') or '')[:10] == today}
-             for row in _rows(document, 'dev_notes')][:DEV_NOTES_LIMIT]
-    return {'dev_notes': notes, 'schedule': project_schedule(_rows(document, 'schedule'), now)}
+    notes = []
+    for row in list(_rows(document, 'dev_notes'))[:DEV_NOTES_LIMIT]:
+        title = row['title']
+        if row.get('kind') in ('skill_diff', 'hotfix'):
+            title = class_report_title(row.get('branch', ''), title, hotfix=row['kind'] == 'hotfix')
+        notes.append({**row, 'title': title, 'is_today': (row.get('publish_time') or '')[:10] == today})
+    return {'dev_notes': notes, 'instance_reports': list(_rows(document, 'instance_reports')),
+            'schedule': project_schedule(_rows(document, 'schedule'), now)}
 
 
 def refresh_ptr_spotlight_extras(*, poll=False, allow_ai=True):
@@ -181,9 +191,11 @@ def refresh_ptr_spotlight_extras(*, poll=False, allow_ai=True):
         notes.extend(_reports())
         notes.sort(key=lambda row: (row['publish_time'], row['id']), reverse=True)
         schedule = _build_schedule(articles, allow_ai=allow_ai, root=root)
+        instances = _instance_reports()
         if revision != _document(root / 'revision.json'):
             return False
-        _write(root / 'extras.json', {'dev_notes': notes[:DEV_NOTES_LIMIT], 'schedule': schedule})
+        _write(root / 'extras.json', {'dev_notes': notes[:DEV_NOTES_LIMIT], 'schedule': schedule,
+                                     'instance_reports': instances})
         _write(root / 'checked.json', {'revision': revision, 'at': at, 'allow_ai': allow_ai})
         return True
 

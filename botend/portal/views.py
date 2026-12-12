@@ -15,6 +15,7 @@ from botend.services.content_image_display import display_image_html, display_im
 from botend.models import WowSkillDiffReport, WowHotfixReport
 from botend.controller.plugins.wow.wago_regions import wago_region_name
 from botend.services.wago_report_html import build_wow_skill_diff_fallback_html
+from botend.services.wow_report_titles import SERVERS, class_report_title
 from botend.services.wow_skill_report_metadata import build_report_spell_metadata, build_hotfix_report_spell_metadata
 
 
@@ -113,14 +114,10 @@ class PortalMplusDpsRankingsView(View):
 
 class PortalWowUpdatesView(View):
     def get(self, request):
-        from .wow_instance_changes import instance_reports
+        from .wow_report_index import report_index
 
-        labels = {'build': '职业更新', 'hotfix': 'Hotfix 记录', 'instances': '地下城与团本'}
-        active_tab = request.GET.get('tab')
-        if active_tab not in labels:
-            legacy_instance_link = (request.GET.get('instances') == '1'
-                                    or any(key.startswith('instance_') for key in request.GET))
-            active_tab = 'instances' if legacy_instance_link else 'build'
+        labels = {'all': '所有报告', 'hotfix': 'Hotfix 监控'}
+        active_tab = 'hotfix' if request.GET.get('tab') == 'hotfix' else 'all'
 
         params = request.GET.copy()
         tabs = []
@@ -128,8 +125,8 @@ class PortalWowUpdatesView(View):
             params['tab'] = key
             tabs.append({'key': key, 'label': label, 'query': params.urlencode()})
         context = {'active_tab': active_tab, 'update_tabs': tabs}
-        if active_tab == 'instances':
-            context.update(instance_reports(request))
+        if active_tab == 'all':
+            context.update(report_index(request))
         return render(request, 'portal/wow_updates.html', context)
 
 
@@ -196,6 +193,9 @@ class PortalReportFileView(View):
                 if is_hotfix and (not report or not report.collection_complete or not report.class_spell_count):
                     return HttpResponse('Not Found', status=404)
                 if report:
+                    content = _replace_standalone_title(content, class_report_title(
+                        report.branch, getattr(report, 'summary_title' if is_hotfix else 'content_md', ''), hotfix=is_hotfix,
+                    ))
                     branch = report.branch if report.branch in ('wow', 'wowt', 'wowxptr', 'wow_beta') else 'wow'
                     metadata_url = (
                         f'/portal/api/wow-hotfix-class/{report.id}/metadata/' if is_hotfix else
@@ -259,7 +259,7 @@ class PortalWowHotfixClassReportView(View):
         except OSError:
             return HttpResponse('Not Found', status=404)
         server_title = wago_region_name(row.region_id) or f'region {row.region_id}'
-        title = getattr(row, 'summary_title', '') or f'{server_title} Hotfix 职业更新：push {row.from_push} → {row.to_push}'
+        title = class_report_title(row.branch, getattr(row, 'summary_title', ''), hotfix=True)
         return render(request, 'portal/wow_skill_diff_report.html', {
             'report': row, 'is_hotfix': True, 'page_title': title,
             'server_title': server_title, 'html_exists': True,
@@ -298,12 +298,23 @@ class PortalWowHotfixClassMetadataAPIView(View):
                              )})
 
 
+def _replace_standalone_title(content, title):
+    from django.utils.html import escape
+
+    escaped = escape(title)
+    for tag in ('title', 'h1'):
+        content = re.sub(rf'(<{tag}\b[^>]*>).*?(</{tag}>)', lambda m: f'{m[1]}{escaped}{m[2]}',
+                         content, count=1, flags=re.I | re.S)
+    return content
+
+
 def _extract_portal_report_embedded_html(html_text):
     """Extract style/body content from a generated standalone report for safe inline display."""
     text = str(html_text or '')
     styles = '\n'.join(re.findall(r'<style\b[^>]*>.*?</style>', text, flags=re.I | re.S))
     body_match = re.search(r'<body\b[^>]*>(.*?)</body>', text, flags=re.I | re.S)
     body = body_match.group(1) if body_match else text
+    body = re.sub(r'<h1\b[^>]*>.*?</h1>', '', body, count=1, flags=re.I | re.S)
     return display_image_html(f"{styles}\n{body}".strip())
 
 
@@ -317,33 +328,12 @@ class PortalWowSkillDiffReportView(View):
         if not row:
             return HttpResponse('Not Found', status=404)
         branch = (row.branch or '').strip()
-        server_title_map = {
-            'wow': 'Retail(正式服)',
-            'wow_beta': 'Beta(测试服)',
-            'wowt': 'PTR(测试服)',
-            'wowxptr': 'PTR X(测试服)',
-        }
-        server_title = server_title_map.get(branch, branch)
-        from_build = (row.display_from_build or row.from_build or '').strip()
-        to_build = (row.display_to_build or row.to_build or '').strip()
-        md = (row.content_md or '').strip()
+        server_title = SERVERS.get(branch, branch)
         html_exists = False
         html_path = (row.content_html_path or '').strip()
         if html_path:
             html_exists = bool(_resolve_portal_report_html_path(html_path))
-        summary = ''
-        if md:
-            for line in md.splitlines():
-                line = (line or '').strip()
-                if not line:
-                    continue
-                if line.startswith('#'):
-                    summary = line.lstrip('#').strip()
-                    break
-        if summary and ('职业技能变更报告' not in summary):
-            title = f"{server_title}：{summary}（{from_build} → {to_build}）".strip()
-        else:
-            title = f"{server_title} 职业技能变更报告：{from_build} → {to_build}".strip()
+        title = class_report_title(branch, row.content_md)
         embedded_html = ''
         if html_exists:
             try:
@@ -355,6 +345,7 @@ class PortalWowSkillDiffReportView(View):
         fallback_html = ''
         if not html_exists:
             fallback_html = build_wow_skill_diff_fallback_html(row, page_title=title, server_title=server_title)
+            fallback_html = re.sub(r'<h1\b[^>]*>.*?</h1>', '', fallback_html, count=1, flags=re.I | re.S)
         return render(request, 'portal/wow_skill_diff_report.html', {
             'report': row,
             'page_title': title,

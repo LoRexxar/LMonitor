@@ -9,7 +9,7 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=instance-reader1">
+    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=unified-reports1">
 </head>
 <body class="portal-bg font-sans">
     {% include 'portal/_header.html' %}
@@ -29,30 +29,8 @@
                aria-controls="wow-updates-panel-{{ tab.key }}"{% if active_tab != tab.key %} tabindex="-1"{% endif %}>{{ tab.label }}</a>
             {% endfor %}
         </nav>
-        <section class="wow-updates-section" id="wow-updates-states-section" aria-labelledby="wow-updates-states-title"{% if active_tab != 'build' %} hidden{% endif %}>
-            <div class="wow-updates-section-heading">
-                <h2 id="wow-updates-states-title">服务器与 Hotfix</h2>
-            </div>
-            <div id="wow-skill-diff-states" aria-live="polite" aria-busy="true">
-                <p class="wow-updates-message">正在加载服务器状态…</p>
-            </div>
-        </section>
-        <section class="wow-updates-tab-panel" id="wow-updates-panel-build" role="tabpanel" aria-labelledby="wow-updates-tab-build"{% if active_tab != 'build' %} hidden{% endif %}>
-            <nav class="wow-updates-actions" aria-label="职业报告分支">
-                <a href="{% url 'portal_wow_updates' %}">全部分支</a>
-                <a href="{% url 'portal_wow_updates' %}?branch=wowxptr">PTR X</a>
-            </nav>
-            <div class="wow-updates-search">
-                <label for="wow-updates-search">搜索职业更新</label>
-                <input id="wow-updates-search" type="search" placeholder="搜索版本、状态或职业报告" autocomplete="off" aria-controls="wow-skill-diff-states wow-skill-diff-list">
-                <button id="wow-updates-clear" type="button" hidden>清除搜索</button>
-            </div>
-            <section class="wow-updates-section" aria-labelledby="wow-updates-reports-title">
-                <div class="wow-updates-section-heading"><h2 id="wow-updates-reports-title">职业更新报告</h2></div>
-                <div id="wow-skill-diff-list" aria-live="polite" aria-busy="true">
-                    <p class="wow-updates-message">正在加载职业更新报告…</p>
-                </div>
-            </section>
+        <section class="wow-updates-tab-panel" id="wow-updates-panel-all" role="tabpanel" aria-labelledby="wow-updates-tab-all"{% if active_tab != 'all' %} hidden{% endif %}>
+            {% if active_tab == 'all' %}{% include 'portal/_wow_instance_reports.html' %}{% endif %}
             <section class="wow-updates-section" id="wow-ptr-announcements" aria-labelledby="wow-ptr-announcements-title" hidden>
                 <div class="wow-updates-section-heading"><h2 id="wow-ptr-announcements-title">暴雪 PTR 职业公告</h2></div>
                 <p>公告证据。以下为官方说明摘录，未逐项与客户端差分或热修记录对账。</p>
@@ -104,11 +82,12 @@
                 </div>
                 <nav id="wow-hotfix-pagination" class="wow-updates-pagination" aria-label="Hotfix 记录分页" hidden></nav>
             </section>
-        </section>
-        <section class="wow-updates-tab-panel" id="wow-updates-panel-instances" role="tabpanel" aria-labelledby="wow-updates-tab-instances"{% if active_tab != 'instances' %} hidden{% endif %}>
-            {% if active_tab == 'instances' %}{% include 'portal/_wow_instance_reports.html' %}{% endif %}
+            <details class="wow-updates-section wow-updates-monitor" id="wow-updates-states-section">
+                <summary>服务器与监控状态</summary>
+                <div id="wow-skill-diff-states" aria-live="polite"><p class="wow-updates-message">展开后读取状态。</p></div>
+            </details>
         </section>
     </main>
-    <script src="{% static 'portal/js/wow-updates.js' %}?v=20261212_instance_tab"></script>
+    <script src="{% static 'portal/js/wow-updates.js' %}?v=unified-reports1"></script>
 </body>
 </html>

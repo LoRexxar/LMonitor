@@ -1,16 +1,20 @@
 """副本更新的公开列表与阅读页。"""
 
 import json
+from pathlib import Path
 import re
 
-from django.core.paginator import Paginator
+from django.conf import settings
+from django.core.cache.backends.filebased import FileBasedCache
 from django.db.models import F, Func, JSONField, Q, Value
 from django.http import Http404
 from django.shortcuts import get_object_or_404, render
 from django.views import View
 
 from botend.models import WowInstanceChangeReport
-from botend.services.wow_instance_changes import BRANCHES, KINDS
+from botend.services.simc_benchmark_result_snapshot import _lock
+from botend.services.wow_instance_changes import KINDS
+from botend.services.wow_report_titles import SERVERS, instance_report_title
 from botend.services.wow_instance_spell_names import (
     accepted_source_name, catalogue, frozen_root_names, frozen_record_names,
 )
@@ -30,8 +34,9 @@ def _has_localized_spell(report, query):
     return False
 
 
-def _search_reports(reports, query):
-    direct = Q(search_text__icontains=query)
+def _search_reports(reports, query, *, extra=None):
+    text_match = Q(search_text__icontains=query)
+    direct = text_match | (extra or Q())
     branch, _, names = catalogue()
     folded = query.casefold()
     aliases = Q()
@@ -39,48 +44,12 @@ def _search_reports(reports, query):
         if folded in translated.casefold():
             aliases |= Q(search_text__contains=f' {ident} ', search_text__icontains=original)
     if aliases:
-        candidates = reports.filter(aliases, branch=branch).exclude(direct).order_by().only('pk', 'branch').annotate(
+        candidates = reports.filter(aliases, branch=branch).exclude(text_match).order_by().only('pk', 'branch').annotate(
             search_rows=_SearchRows(),
         )
         ids = [report.pk for report in candidates.iterator() if _has_localized_spell(report, folded)]
         direct |= Q(pk__in=ids)
     return reports.filter(direct)
-
-
-def instance_reports(request):
-    kinds = {'dungeon': '地下城', 'mplus': '大秘境', 'raid': '团队副本'}
-    branch = request.GET.get('instance_branch', '')
-    kind = request.GET.get('instance_kind', '')
-    query = request.GET.get('instance_q', '').strip()[:120]
-    reports = WowInstanceChangeReport.objects.filter(status='published')
-    if branch in BRANCHES:
-        reports = reports.filter(branch=branch)
-    if kind in kinds:
-        reports = reports.filter(**{f'has_{kind}': True})
-    if query:
-        if query.isdecimal():
-            # 索引文本中的编号独立成词，避免把 123 命中在 1234 内。
-            reports = reports.filter(search_text__contains=f' {query} ')
-        else:
-            reports = _search_reports(reports, query)
-    reports = reports.only('title', 'published_at', 'branch', 'channel').order_by('-published_at', '-pk')
-    page = Paginator(reports, 15).get_page(request.GET.get('instance_page'))
-    # MySQL 会把 JSON 投影带进列表排序，单个大制品就可能耗尽排序缓冲。
-    page.object_list = list(page.object_list)
-    counts = WowInstanceChangeReport.objects.filter(pk__in=[report.pk for report in page]).order_by().values_list(
-        'pk', 'document__instance_count', 'document__skill_count',
-    )
-    summary = {pk: (instance_count, skill_count) for pk, instance_count, skill_count in counts}
-    for report in page:
-        report.instance_count, report.skill_count = summary.get(report.pk, (None, None))
-    params = request.GET.copy()
-    params.pop('instance_page', None)
-    params['tab'] = 'instances'
-    return {
-        'instance_page': page, 'instance_query_params': params.urlencode(), 'build_branch': request.GET.get('branch', ''),
-        'instance_branches': BRANCHES, 'instance_kinds': kinds,
-        'instance_branch': branch, 'instance_kind': kind, 'instance_q': query,
-    }
 
 
 class PortalWowInstanceChangeView(View):
@@ -89,34 +58,36 @@ class PortalWowInstanceChangeView(View):
         params = request.GET.copy()
         evidence_key = params.pop('evidence', [None])[-1]
         query = params.get('q', '').strip()[:120]
+        params.pop('page', None)
+        fragment = params.pop('fragment', [None])[-1]
+        offset = params.pop('offset', ['0'])[-1]
         if evidence_key is not None:
             report, evidence = _instance_evidence(reports, evidence_key)
-            document = _detail_summary(report)
-            context = {'evidence': evidence, 'back_query': params.urlencode()}
-        elif query:
-            report = get_object_or_404(_report_summary(reports).annotate(search_rows=_SearchRows()))
-            document = _detail_summary(report)
-            choices = _search_instances(report)
-            selected = _selected_instance(choices, params.get('instance'))
-            context = _instance_page(report.branch, choices, dict(enumerate(choices)), selected, query, params, reports)
+            context = {'evidence': evidence, 'back_query': params.urlencode(),
+                       'back_anchor': f'instance-{evidence_key.split(".")[0]}'}
+        elif fragment is not None:
+            if not re.fullmatch(r'[0-9]{1,6}', fragment) or not re.fullmatch(r'[0-9]{1,9}', offset):
+                raise Http404
+            report = get_object_or_404(reports.only('branch', 'published_at'))
+            instances = _reader_instances(reports, report)
+            index = int(fragment)
+            if index >= len(instances):
+                raise Http404
+            return render(request, 'portal/_wow_instance_chunk.html',
+                          _instance_chunk(report.branch, index, instances[index], query, params, int(offset)))
         else:
-            report = get_object_or_404(_report_summary(reports).annotate(
-                instance_ids=_InstanceColumn('id'), instance_names=_InstanceColumn('name'),
-            ))
-            document = _detail_summary(report)
-            choices = [{'id': ident, 'name': name}
-                       for ident, name in zip(report.instance_ids or [], report.instance_names or [])]
-            selected = _selected_instance(choices, params.get('instance'))
-            instances = {}
-            if choices:
-                instance = get_object_or_404(reports.values_list(f'document__instances__{selected}', flat=True))
-                instances = {selected: instance}
-            context = _instance_page(report.branch, choices, instances, selected, query, params)
-        context.update(report=report, document=document, branch_name=BRANCHES[report.branch])
+            summary = _report_summary(reports)
+            if not query:
+                summary = summary.annotate(instance_ids=_InstanceColumn('id'), instance_names=_InstanceColumn('name'),
+                                           instance_kinds=_InstanceColumn('kind'), instance_mplus=_InstanceColumn('mplus'))
+            report = get_object_or_404(summary)
+            context = _reader_page(reports, report, query, params)
+        context.update(report=report, document=_detail_summary(report), branch_name=SERVERS[report.branch],
+                       page_title=instance_report_title(report.branch, report.channel, report.title))
         return render(request, 'portal/wow_instance_change.html', context)
 
 
-_INSTANCE_RECORDS_PER_PAGE = 40
+_CHUNK_SIZE = 40
 _SUMMARY_FIELDS = ('coordinate', 'instance_count', 'boss_count', 'skill_count', 'record_count',
                    'source_url', 'diagnostics')
 
@@ -131,6 +102,13 @@ _SEARCH_LEVELS = (
                  'has_spell_name_original': 'EXISTS spell_name_original',
                  'has_after_relations': 'EXISTS evidence.after_relations[0]'}),
 )
+_READER_LEVELS = (*_SEARCH_LEVELS[:-1], ('records', {
+    **_SEARCH_LEVELS[-1][1], 'table': 'VARCHAR(64)', 'push': 'BIGINT', 'proof': 'VARCHAR(16)', 'action': 'TEXT',
+    'difficulties': 'JSON', 'player_fields': 'JSON', 'effect_after': 'VARCHAR(16)', 'effect_before': 'VARCHAR(16)',
+    'effect_baseline': 'VARCHAR(16)',
+}))
+_PATHS = {f'effect_{name}': f'evidence.{side}.EffectIndex'
+          for name, side in (('after', 'after'), ('before', 'before'), ('baseline', 'client_baseline'))}
 
 
 class _SearchRows(Func):
@@ -138,14 +116,16 @@ class _SearchRows(Func):
 
     output_field = JSONField()
 
-    def __init__(self):
+    def __init__(self, *, reader=False, instance=None):
+        self.levels = _READER_LEVELS if reader else _SEARCH_LEVELS
+        self.instance = instance
         super().__init__('document')
 
     def as_mysql(self, compiler, connection, **extra_context):
         document, params = compiler.compile(self.source_expressions[0])
         nested = ''
         values = []
-        for index, (path, fields) in reversed(tuple(enumerate(_SEARCH_LEVELS))):
+        for index, (path, fields) in reversed(tuple(enumerate(self.levels))):
             position = f'pos_{index}'
             columns = [f'{position} FOR ORDINALITY']
             items = [position]
@@ -154,10 +134,13 @@ class _SearchRows(Func):
                 if data_type.startswith('EXISTS '):
                     columns.append(f"{name} INT EXISTS PATH '$.{data_type.removeprefix('EXISTS ')}'")
                 else:
-                    columns.append(f"{name} {data_type} PATH '$.{key}'")
+                    columns.append(f"{name} {data_type} PATH '$.{_PATHS.get(key, key)}'")
                 items.append(name)
             values.insert(0, f"JSON_ARRAY({', '.join(items)})")
-            nested = f"{'NESTED PATH ' if index else ''}'$.{path}[*]' COLUMNS ({', '.join(columns)}{nested})"
+            json_path = f'$.{path}[*]'
+            if not index and self.instance is not None:
+                json_path = f'$.instances[{self.instance}]'
+            nested = f"{'NESTED PATH ' if index else ''}'{json_path}' COLUMNS ({', '.join(columns)}{nested})"
             if index:
                 nested = ', ' + nested
         return (f"(SELECT JSON_ARRAYAGG(JSON_ARRAY({', '.join(values)})) "
@@ -168,39 +151,42 @@ class _SearchRows(Func):
         levels = []
         parent = f"JSON_EACH({document}, '$.instances') AS part"
         binary = connection.Database.sqlite_version_info >= (3, 45)
-        for index, (_, fields) in enumerate(_SEARCH_LEVELS):
+        for index, (_, fields) in enumerate(self.levels):
             items = ['position']
             for key, data_type in fields.items():
                 if data_type.startswith('EXISTS '):
                     items.append(f"JSON_TYPE(payload, '$.{data_type.removeprefix('EXISTS ')}') IS NOT NULL")
                 else:
-                    items.append(f"JSON_EXTRACT(payload, '$.{key}')")
+                    items.append(f"JSON_EXTRACT(payload, '$.{_PATHS.get(key, key)}')")
             packed = f"JSON_ARRAY({', '.join(items)})"
             previous = [f'level_{i}' for i in range(index)]
             payload = 'JSONB(part.value)' if binary else 'part.value'
-            input_columns = ', '.join([*previous, 'part.key + 1 AS position', f'{payload} AS payload'])
+            scoped = index == 0 and self.instance is not None
+            position = '1' if scoped else 'part.key + 1'
+            where = f' WHERE part.key = {self.instance}' if scoped else ''
+            input_columns = ', '.join([*previous, f'{position} AS position', f'{payload} AS payload'])
             # 每层 JSON 解析一次，避免为每个字段反复展开包含原始证据的大对象。
-            levels.append(f'input_{index} AS MATERIALIZED (SELECT {input_columns} FROM {parent})')
+            levels.append(f'input_{index} AS MATERIALIZED (SELECT {input_columns} FROM {parent}{where})')
             parent = f'input_{index}'
-            if index + 1 == len(_SEARCH_LEVELS):
+            if index + 1 == len(self.levels):
                 packed = ', '.join([*(f'JSON({level})' for level in previous), packed])
                 return f"(WITH {', '.join(levels)} SELECT JSON_GROUP_ARRAY(JSON_ARRAY({packed})) FROM {parent})", params
-            child = _SEARCH_LEVELS[index + 1][0]
+            child = self.levels[index + 1][0]
             extract = 'JSONB_EXTRACT' if binary else 'JSON_EXTRACT'
             fields = ', '.join([*previous, f'{packed} AS level_{index}', f"{extract}(payload, '$.{child}') AS children"])
             levels.append(f'part_{index} AS MATERIALIZED (SELECT {fields} FROM {parent})')
             parent = f'part_{index} LEFT JOIN JSON_EACH(part_{index}.children) AS part'
 
 
-def _search_instances(report):
+def _search_instances(report, projection=_SEARCH_LEVELS):
     instances = []
-    # JSON_ARRAYAGG 在 MySQL 不保证顺序；分页和证据链接都按冻结序号恢复。
+    # JSON_ARRAYAGG 在 MySQL 不保证顺序，正文和证据链接按冻结序号恢复。
     for row in sorted(report.search_rows or (), key=lambda levels: tuple(level[0] or 0 for level in levels)):
         collection = instances
-        for index, ((_, fields), (position, *values)) in enumerate(zip(_SEARCH_LEVELS, row)):
+        for index, ((_, fields), (position, *values)) in enumerate(zip(projection, row)):
             if position is None:
                 break
-            child = _SEARCH_LEVELS[index + 1][0] if index + 1 < len(_SEARCH_LEVELS) else None
+            child = projection[index + 1][0] if index + 1 < len(projection) else None
             if position > len(collection):
                 part = dict(zip(fields, values))
                 # 老制品没有原名字段，继续沿已有的旧名称判定。
@@ -213,38 +199,6 @@ def _search_instances(report):
             if child:
                 collection = collection[position - 1][child]
     return instances
-
-
-class _PageRows(Func):
-    """在一次查询中按页读取展示字段，排除原始证据与重复的字段明细。"""
-
-    output_field = JSONField()
-
-    def __init__(self, positions):
-        self.paths = [f'$.instances[{i}].units[{u}].spells[{s}].records[{r}]' for i, u, s, r in positions]
-        super().__init__('document')
-
-    def as_mysql(self, compiler, connection, **extra_context):
-        document, params = compiler.compile(self.source_expressions[0])
-        extract = f'JSON_EXTRACT({document}, %s)'
-        row = (f"JSON_SET(JSON_REMOVE({extract}, '$.evidence', '$.fields'), '$.effect_index', "
-               f'COALESCE({extract}, {extract}, {extract}))')
-        return (f"JSON_ARRAY({', '.join([row] * len(self.paths))})",
-                tuple(value for path in self.paths for suffix in ('', '.evidence.after.EffectIndex',
-                                                                   '.evidence.before.EffectIndex',
-                                                                   '.evidence.client_baseline.EffectIndex')
-                      for value in (*params, path + suffix)))
-
-    def as_sqlite(self, compiler, connection, **extra_context):
-        document, params = compiler.compile(self.source_expressions[0])
-        # 多路径一次解析整列；附加第一个路径保证单条命中时也返回数组。
-        paths = ', '.join(['%s'] * (len(self.paths) + 1))
-        return ("(SELECT JSON_GROUP_ARRAY(JSON_SET(JSON_REMOVE(value, '$.evidence', '$.fields'), '$.effect_index', "
-                "COALESCE(JSON_EXTRACT(value, '$.evidence.after.EffectIndex'), "
-                "JSON_EXTRACT(value, '$.evidence.before.EffectIndex'), "
-                "JSON_EXTRACT(value, '$.evidence.client_baseline.EffectIndex')))) "
-                f"FROM (SELECT value FROM JSON_EACH(JSON_EXTRACT({document}, {paths})) WHERE key < %s ORDER BY key))",
-                (*params, *self.paths, self.paths[0], len(self.paths)))
 
 
 class _InstanceColumn(Func):
@@ -275,36 +229,89 @@ def _detail_summary(report):
     return {key: getattr(report, f'detail_{key}') for key in _SUMMARY_FIELDS}
 
 
-def _selected_instance(choices, chosen):
-    return next((index for index, instance in enumerate(choices) if str(instance['id']) == chosen), 0)
+def _project_reader(reports, index=None):
+    row = get_object_or_404(reports.only('pk').annotate(search_rows=_SearchRows(reader=True, instance=index)))
+    return _search_instances(row, _READER_LEVELS)
 
 
-def _instance_page(branch, choices, instances, selected, query, params, reports=None):
-    groups = list(_matching_instance_records(branch, instances.items(), query.casefold()))
-    count = sum(len(rows) for _, _, _, _, rows in groups)
-    page = Paginator(range(count), _INSTANCE_RECORDS_PER_PAGE).get_page(params.pop('page', [None])[-1])
-    params_query = params.urlencode()
-    if page.number > 1:
-        params['page'] = page.number
-    verify = params.get('verify') == '1'
-    mode_params = params.copy()
-    if verify:
-        mode_params.pop('verify')
+def _reader_instances(reports, report):
+    root = Path(getattr(settings, 'WOW_INSTANCE_READER_CACHE_ROOT', Path(settings.BASE_DIR) / 'var/instance-reader'))
+    storage = FileBasedCache(str(root), {'TIMEOUT': 1800, 'OPTIONS': {'MAX_ENTRIES': 16}})
+    # 已发布报告不可覆盖；发布时间隔离重新发布，读路径只缓存展示投影。
+    stamp = report.published_at.isoformat() if report.published_at else 'none'
+    key = f'instance-reader:v1:{reports.db}:{report.pk}:{stamp}'
+    instances = storage.get(key)
+    if instances is None:
+        with _lock(root / f'projection-{report.pk % 8}.lock'):
+            instances = storage.get(key)
+            if instances is None:
+                instances = _project_reader(reports)
+                storage.set(key, instances)
+    return instances
+
+
+def _load_links(index, ident, offset, params):
+    next_params = params.copy()
+    next_params.pop('all', None)
+    next_params['fragment'] = index
+    next_params['offset'] = offset
+    fallback = params.copy()
+    fallback['instance'] = ident
+    fallback['all'] = '1'
+    return {'url': '?' + next_params.urlencode(), 'fallback': '?' + fallback.urlencode() + f'#instance-{index}'}
+
+
+def _mode_params(params):
+    toggled = params.copy()
+    if toggled.get('verify') == '1':
+        toggled.pop('verify')
     else:
-        mode_params['verify'] = '1'
-    page_groups = list(_page_record_groups(groups, page))
-    page_rows = {}
-    if reports is not None and page_groups:
-        positions = [(i, u, s, r) for i, u, s, _, rows in page_groups for r in rows]
-        rows = get_object_or_404(reports.annotate(page_rows=_PageRows(positions)).values_list('page_rows', flat=True))
-        page_rows = dict(zip(positions, rows, strict=True))
-    sections, technical_count = _visible_instance_records(branch, instances, page_groups, page_rows, verify)
+        toggled['verify'] = '1'
+    return toggled
+
+
+def _reader_page(reports, report, query, params):
+    if query:
+        instances = _reader_instances(reports, report)
+        counts = {}
+        for i, _, _, _, rows in _matching_instance_records(report.branch, enumerate(instances), query.casefold()):
+            counts[i] = counts.get(i, 0) + len(rows)
+        choices = [{'index': i, **{key: instances[i][key] for key in ('id', 'name', 'kind', 'mplus')}} for i in counts]
+    else:
+        choices = [dict(index=i, id=ident, name=name, kind=kind, mplus=mplus) for i, (ident, name, kind, mplus) in
+                   enumerate(zip(report.instance_ids or (), report.instance_names or (), report.instance_kinds or (),
+                                 report.instance_mplus or ()))]
+    selected = next((choice for choice in choices if str(choice['id']) == params.get('instance')),
+                    choices[0] if choices else None)
+    if selected:
+        index = selected['index']
+        instance = instances[index] if query else _project_reader(reports, index)[0]
+        selected['initial'] = _instance_chunk(report.branch, index, instance, query, params,
+                                               limit=None if params.get('all') == '1' else _CHUNK_SIZE)
+    for choice in choices:
+        choice['kind_name'] = KINDS[choice['kind']]
+        choice['load'] = _load_links(choice['index'], choice['id'], 0, params)
     return {
-        'instances': sections, 'technical_count': technical_count, 'verify': verify,
-        'mode_query': mode_params.urlencode(), 'selected_instance': choices[selected] if choices else None,
-        'instance_choices': choices, 'selected': selected,
-        'query': query, 'record_page': page, 'page_query': params_query, 'evidence_query': params.urlencode(),
+        'choices': choices, 'selected': selected, 'selected_anchor': selected['index'] if selected and params.get('instance') else None,
+        'query': query, 'verify': params.get('verify') == '1', 'mode_query': _mode_params(params).urlencode(),
+        'match_count': sum(counts.values()) if query else None,
     }
+
+
+def _instance_chunk(branch, index, instance, query, params, offset=0, *, limit=_CHUNK_SIZE):
+    groups = list(_matching_instance_records(branch, [(index, instance)], query.casefold()))
+    count = sum(len(rows) for *_, rows in groups)
+    size = min(limit, max(0, count - offset)) if limit is not None else max(0, count - offset)
+    verify = params.get('verify') == '1'
+    sections, technical_count = _visible_instance_records(branch, {index: instance},
+                                                          _record_window(groups, offset, size), verify)
+    next_offset = offset + size
+    params = params.copy()
+    params['instance'] = instance['id']
+    params.pop('all', None)
+    return {'section': sections[0] if sections else None, 'verify': verify, 'technical_count': technical_count,
+            'evidence_query': params.urlencode(), 'mode_query': _mode_params(params).urlencode(), 'index': index,
+            'load': _load_links(index, instance['id'], next_offset, params) if next_offset < count else None}
 
 
 def _matching_instance_records(branch, instances, query):
@@ -328,9 +335,7 @@ def _matching_instance_records(branch, instances, query):
                     yield i, u, s, spell, rows
 
 
-def _page_record_groups(groups, page):
-    offset = (page.number - 1) * _INSTANCE_RECORDS_PER_PAGE
-    remaining = len(page.object_list)
+def _record_window(groups, offset, remaining):
     for i, u, s, spell, rows in groups:
         if not remaining:
             break
@@ -396,13 +401,8 @@ def _reader_record(display, visible_names):
         event = labels[0 if display['action'] == '新增' else 1]
     if not fields and not event and current_name is None:
         return None
-    effect_index = display.get('effect_index')
-    if display['table'] == 'SpellEffect' and 'evidence' in display:
-        evidence = display['evidence']
-        for side in ('after', 'before', 'client_baseline'):
-            effect_index = (evidence.get(side) or {}).get('EffectIndex')
-            if effect_index is not None:
-                break
+    effect_index = next((display[key] for key in ('effect_after', 'effect_before', 'effect_baseline')
+                         if display[key] is not None), None)
     proof = display['proof']
     name_only = not fields and not event
     if name_only:
@@ -422,7 +422,7 @@ def _reader_record(display, visible_names):
     }
 
 
-def _visible_instance_records(branch, instances, groups, page_rows, verify):
+def _visible_instance_records(branch, instances, groups, verify):
     visible = {}
     technical_count = 0
     for i, u, s, spell, shown in groups:
@@ -432,19 +432,18 @@ def _visible_instance_records(branch, instances, groups, page_rows, verify):
         records = []
         for r in shown:
             row = spell['records'][r]
-            display = page_rows.get((i, u, s, r), row)
             name, source = frozen_record_names(branch, row)
             related_name = name if row['spell_id'] != spell['id'] and name != root_name and source != root_original else ''
             visible_names = (root_name, root_original, related_name, source if related_name else '')
-            reader = _reader_record(display, visible_names)
+            reader = _reader_record(row, visible_names)
             if not reader:
                 technical_count += 1
                 if not verify:
                     continue
             records.append({
-                'id': row['id'], 'table': display['table'], 'build': row['build'], 'push': display.get('push'),
+                'id': row['id'], 'table': row['table'], 'build': row['build'], 'push': row.get('push'),
                 'spell_id': row['spell_id'], 'spell_name': related_name,
-                'difficulties': display['difficulties'], 'evidence_key': f'{i}.{u}.{s}.{r}',
+                'difficulties': row['difficulties'], 'evidence_key': f'{i}.{u}.{s}.{r}',
                 **(reader or {}),
             })
         if not records:
@@ -459,10 +458,10 @@ def _visible_instance_records(branch, instances, groups, page_rows, verify):
                 previous_name_difficulties = difficulties if record['name_only'] else None
         # 标题中已包含回退法术 ID 时，页面不再重复显示一遍。
         instance_view = visible.setdefault(i, {**instance, 'units': {}, 'kind_name': KINDS[instance['kind']]})
-        unit_view = instance_view['units'].setdefault(u, {**unit, 'spells': []})
+        unit_view = instance_view['units'].setdefault(u, {**unit, 'position': u, 'spells': []})
         unit_view['spells'].append({
             'id': spell['id'], 'name': root_name, 'show_id': spell['id'] and root_name != f'法术 #{spell["id"]}',
-            'records': records,
+            'records': records, 'position': s,
         })
     for instance in visible.values():
         instance['units'] = list(instance['units'].values())

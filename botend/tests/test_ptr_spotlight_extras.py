@@ -10,7 +10,8 @@ from django.test import RequestFactory, SimpleTestCase, TestCase
 from django.urls import resolve
 
 from botend.models import (
-    BlizzardForumCategory, BlizzardForumTopic, PtrSpotlightSettings, WowArticle, WowHotfixReport, WowSkillDiffReport,
+    BlizzardForumCategory, BlizzardForumTopic, PtrSpotlightSettings, WowArticle, WowHotfixReport,
+    WowInstanceChangeReport, WowSkillDiffReport,
 )
 from botend.services import news_snapshot, ptr_spotlight_extras as extras
 from botend.services.ptr_testing_schedule import CST, article_text, parse_schedule
@@ -113,6 +114,15 @@ class PtrSpotlightExtrasTests(TestCase):
         WowSkillDiffReport.objects.create(branch='wowt', to_build='12.2.0.9', from_build='', class_count=1, spell_count=1)
         WowHotfixReport.objects.create(branch='wowt', to_push=4, class_class_count=1, class_spell_count=2,
                                       class_content_html_path='unverified.html')
+        instance_ids = []
+        for index, (branch, channel) in enumerate((('wowxptr', 'build'), ('wowt', 'hotfix'), ('wow', 'build'))):
+            instance = WowInstanceChangeReport.objects.create(
+                branch=branch, channel=channel, source_id=100+index, status='published', published_at=now,
+                title='PTR 12.2.0.71269 · 版本更新 · 世界之核（关联 7 个技能）',
+                document={'coordinate': {'to_build': '12.2.0.71269'}},
+            )
+            if branch != 'wow':
+                instance_ids.append(instance.pk)
         for i in range(8):
             self.article('PTR 开发笔记 ' + str(i), publish_time=now-timedelta(days=2, hours=i))
         WowSkillDiffReport.objects.filter(pk=ptr.pk).update(created_at=now-timedelta(minutes=3))
@@ -129,8 +139,11 @@ class PtrSpotlightExtrasTests(TestCase):
             first, diff, fix = payload['dev_notes'][:3]
             self.assertEqual((first['id'], first['tag'], first['is_today']), (same.pk, '开发笔记', True))
             self.assertEqual((diff['title'], diff['build_label'], diff['href']),
-                             ('职业变更', 'PTR 12.2.0.71269', f'/portal/wow-skill-diff/{ptr.pk}/'))
+                             ('PTR X · 职业变更', 'PTR 12.2.0.71269', f'/portal/wow-skill-diff/{ptr.pk}/'))
             self.assertEqual((fix['tag'], fix['href']), ('热修挖掘', f'/portal/wow-hotfix-class/{hotfix.pk}/'))
+            self.assertEqual({row['href'] for row in payload['instance_reports']}, {
+                f'/portal/wow-instance-change/{ident}/' for ident in instance_ids
+            })
             self.assertEqual(sum(item['is_today'] for item in payload['dev_notes']), 3)
             self.assertEqual(payload['schedule'], [])
             tag = response['ETag']

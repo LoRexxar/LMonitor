@@ -19,13 +19,14 @@ from botend.services.article_content_service import loads_blocks
 from botend.services.content_image_display import display_article_blocks, display_image_html, display_image_url
 from botend.services.news_snapshot import news_response
 from botend.services.ptr_spotlight import news_payload, spotlight_settings
-from botend.services.ptr_spotlight_extras import read_ptr_spotlight_extras, skilldiff_title
+from botend.services.ptr_spotlight_extras import read_ptr_spotlight_extras
+from botend.services.wow_report_titles import CLASS_TITLE_SOURCE_LENGTH, class_report_title
 from botend.services.wow_hotfix_entries import continuous_entries, public_hotfix_entry
 from botend.services.wow_today_service import (
     apply_wow_today_section_settings,
     wow_today_sections_for_snapshot,
 )
-from botend.controller.plugins.wow.wago_regions import verified_xptr_hotfix_cursor, wago_region_name
+from botend.controller.plugins.wow.wago_regions import verified_xptr_hotfix_cursor
 from botend.services.rio_rankings_snapshot import _mplus_member_to_dict, _mplus_to_dict, _peak_row_to_dict
 from botend.services.mplus_dps_rankings_service import get_current_mplus_dps_rankings_payload
 
@@ -248,10 +249,7 @@ def _skilldiff_to_dict(r):
     branch = (getattr(r, 'branch', '') or '').strip()
     to_build = (getattr(r, 'to_build', '') or '').strip()
     from_build = (getattr(r, 'from_build', '') or '').strip()
-    summary = skilldiff_title(getattr(r, 'content_md', ''),
-                              int(getattr(r, 'class_count', 0) or 0),
-                              int(getattr(r, 'spell_count', 0) or 0))
-    label = f"{summary}（{branch} {from_build} → {to_build}）".strip()
+    label = class_report_title(branch, getattr(r, 'content_md', ''))
     return {
         'id': r.id,
         'title': label,
@@ -459,7 +457,7 @@ class PortalWowSkillDiffListAPIView(View):
         total_pages = max(1, ceil(total / page_size))
         page = min(page, total_pages)
         end = page * page_size
-        build_rows = list(builds.annotate(md_head=Substr('content_md', 1, 300))
+        build_rows = list(builds.annotate(md_head=Substr('content_md', 1, CLASS_TITLE_SOURCE_LENGTH))
                           .order_by('-created_at', '-id').values(
                               'id', 'branch', 'from_build', 'to_build', 'class_count', 'spell_count',
                               'created_at', 'md_head',
@@ -478,16 +476,10 @@ class PortalWowSkillDiffListAPIView(View):
                 payload = _skilldiff_to_dict(SimpleNamespace(**{**row, 'content_md': row['md_head']}))
                 payload['type'] = 'build'
             else:
-                region = wago_region_name(row['region_id']) or '区域未确认'
                 unresolved = int(row['class_unresolved_count'] or 0)
-                scope = (f"已解析 {row['class_spell_count']}+ 技能，{unresolved} 条失效来源归属未核实"
-                         if unresolved else f"{row['class_spell_count']} 改动来源")
                 payload = {
                     'id': row['id'], 'type': 'hotfix', 'source': 'Wago Hotfix',
-                    'title': row['summary_title'] or (
-                        f"Hotfix 职业更新（{row['class_class_count']} 职业 / {scope}）"
-                        f"（{row['branch']} {region} · {row['build_str']} · push {row['from_push']}→{row['to_push']}）"
-                    ),
+                    'title': class_report_title(row['branch'], row['summary_title'], hotfix=True),
                     'url': f"/portal/wow-hotfix-class/{row['id']}/",
                     'branch': row['branch'], 'time': _fmt_dt(row['created_at']),
                     'from_push': row['from_push'], 'to_push': row['to_push'],

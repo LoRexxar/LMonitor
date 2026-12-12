@@ -73,7 +73,8 @@ class PortalWowSkillDiffListAPIViewTests(ReportRequestFixture, TestCase):
         self.assertEqual({entry['type'] for entry in payload['data']}, {'build', 'hotfix'})
         hotfix_entry = next(entry for entry in payload['data'] if entry['type'] == 'hotfix')
         self.assertEqual(hotfix_entry['unresolved_count'], 2)
-        self.assertIn('2 条失效来源归属未核实', hotfix_entry['title'])
+        self.assertEqual(hotfix_entry['title'], '正式服 · 职业热修')
+        self.assertEqual((hotfix_entry['from_push'], hotfix_entry['to_push']), (112181, 112185))
         self.assertNotIn(f'/portal/wow-hotfix-class/{incomplete.id}/', [entry['url'] for entry in payload['data']])
 
     def test_filters_reports_older_than_two_months(self):
@@ -307,10 +308,9 @@ class PortalNewsReportsAPIViewTests(ReportRequestFixture, TestCase):
         script = path.read_text(encoding='utf-8')
         self.assertIn("window.location.assign('/portal/wow-updates/?tab=hotfix')", script)
         self.assertIn("window.location.replace('/portal/wow-updates/?tab=hotfix')", script)
-        updates = (Path(__file__).resolve().parents[2] /
-                   'static/portal/js/wow-updates.js').read_text(encoding='utf-8')
-        self.assertIn("new URLSearchParams(window.location.search).get('tab')", updates)
-        self.assertIn("activateTab('hotfix')", updates)
+        response = self.client.get('/portal/wow-updates/?tab=hotfix')
+        self.assertContains(response, 'aria-labelledby="wow-updates-tab-hotfix">')
+        self.assertContains(response, 'id="wow-hotfix-list"')
 
     def test_archive_distinguishes_verified_source_facts_from_legacy_report(self):
         legacy = WowHotfixReport.objects.create(

@@ -117,17 +117,19 @@
     overflow-wrap: anywhere;
 }
 .home-ptr-panel-body { padding: .45rem .55rem; }
+.home-ptr-instance-panel { margin-top: .65rem; }
+.home-ptr-instance-panel .home-ptr-panel-heading { flex-wrap: wrap; gap: .4rem; }
 #home-ptr-status,
 #home-ptr-devnotes-empty { margin: .4rem .3rem; font-size: .825rem; color: var(--portal-text-muted); }
 #home-ptr-status:empty { display: none; }
-:is(#home-ptr-news, #home-ptr-devnotes) { list-style: none; margin: 0; padding: 0; }
-:is(#home-ptr-news, #home-ptr-devnotes) li {
+:is(#home-ptr-news, #home-ptr-devnotes, #home-ptr-instance-reports) { list-style: none; margin: 0; padding: 0; }
+:is(#home-ptr-news, #home-ptr-devnotes, #home-ptr-instance-reports) li {
     padding: .45rem .4rem;
     border-radius: .5rem;
     line-height: 1.4;
     overflow-wrap: anywhere;
 }
-:is(#home-ptr-news, #home-ptr-devnotes) li:is(:hover, :focus-within) { background: var(--portal-surface-raised); }
+:is(#home-ptr-news, #home-ptr-devnotes, #home-ptr-instance-reports) li:is(:hover, :focus-within) { background: var(--portal-surface-raised); }
 .home-ptr-news-title { color: var(--portal-text); font-size: .92rem; font-weight: 650; text-decoration: none; }
 .home-ptr-meta {
     display: flex;
