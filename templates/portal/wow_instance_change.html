@@ -8,7 +8,7 @@
     <title>{{ report.title }} - 魔兽世界每日节奏</title>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=20261212_instances">
+    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=20261212_instance_pages">
 </head>
 <body class="portal-bg">
 {% include 'portal/_header.html' %}
@@ -26,8 +26,31 @@
             {% if document.source_url %}<p><a class="wow-updates-home" href="{{ document.source_url }}">查看 Wago 来源</a></p>{% endif %}
         </div>
     </header>
+    {% if evidence %}
+    <a class="wow-updates-home" href="?{{ back_query }}">返回技能列表</a>
+    <section class="wow-updates-section wow-instance-record">
+        <h2>原始字段和归属证据</h2>
+        <p>{{ evidence.instance }} · {{ evidence.unit }} · {{ evidence.spell }}</p>
+        <p class="wow-instance-meta">{{ evidence.record.build }} · {{ evidence.record.table }} #{{ evidence.record.id }}
+            {% if evidence.spell_id %} · 法术 #{{ evidence.spell_id }}{% endif %}
+            {% if evidence.record.push %} · 推送 {% if evidence.record.previous_push %}{{ evidence.record.previous_push }} → {% endif %}{{ evidence.record.push }}{% endif %}
+            {% if evidence.record.difficulties %} · {{ evidence.record.difficulties|join:'、' }}{% endif %}
+            {% if evidence.record.proof == 'previous' %} · 前次热修对照{% elif evidence.record.proof == 'baseline' %} · 同构建客户端基表对照{% elif evidence.record.proof == 'current' %} · 本次热修值{% else %} · 前后客户端构建{% endif %}
+        </p>
+        <pre>{{ evidence.raw }}</pre>
+    </section>
+    {% else %}
+    {% if instance_choices %}
     <form class="wow-updates-search" method="get">
-        <label for="instance-search">查找技能或记录</label>
+        <label for="instance-choice">选择副本</label>
+        <select id="instance-choice" name="instance">
+            {% for option in instance_choices %}<option value="{{ option.id }}"{% if forloop.counter0 == selected %} selected{% endif %}>{{ option.name }}</option>{% endfor %}
+        </select>
+        <button type="submit">查看副本</button>
+    </form>
+    {% endif %}
+    <form class="wow-updates-search" method="get">
+        <label for="instance-search">在整份报告中查找技能或记录</label>
         <input id="instance-search" type="search" name="q" value="{{ query }}" placeholder="名称或 ID">
         <button type="submit">搜索</button>
     </form>
@@ -65,13 +88,7 @@
                         {% endfor %}
                     </ul>
                     {% endif %}
-                    <details>
-                        <summary>{% if not record.player_fields %}{{ record.table }} #{{ record.id }} · {% endif %}原始字段和归属证据</summary>
-                        <p class="wow-instance-meta">{{ record.build }}{% if record.push %} · 推送 {% if record.previous_push %}{{ record.previous_push }} → {% endif %}{{ record.push }}{% endif %}{% if record.difficulties %} · {{ record.difficulties|join:'、' }}{% endif %}
-                            {% if record.proof == 'previous' %} · 前次热修对照{% elif record.proof == 'baseline' %} · 同构建客户端基表对照{% elif record.proof == 'current' %} · 本次热修值{% else %} · 前后客户端构建{% endif %}
-                        </p>
-                        <pre>{{ record.raw }}</pre>
-                    </details>
+                    <a class="wow-updates-home" href="?{% if evidence_query %}{{ evidence_query }}&amp;{% endif %}evidence={{ record.evidence_key }}">{% if not record.player_fields %}{{ record.table }} #{{ record.id }} · {% endif %}原始字段和归属证据</a>
                 </article>
                 {% endfor %}
             </div>
@@ -83,8 +100,16 @@
     {% empty %}
     <p class="wow-updates-message">未找到符合搜索条件的技能或记录。</p>
     {% endfor %}
+    {% if record_page.has_other_pages %}
+    <nav class="wow-updates-pagination" aria-label="副本记录分页">
+        {% if record_page.has_previous %}<a href="?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ record_page.previous_page_number }}">上一页</a>{% endif %}
+        <span>第 {{ record_page.number }} 页 / 共 {{ record_page.paginator.num_pages }} 页 · {{ record_page.paginator.count }} 条记录</span>
+        {% if record_page.has_next %}<a href="?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ record_page.next_page_number }}">下一页</a>{% endif %}
+    </nav>
+    {% endif %}
     {% if document.diagnostics %}
     <p class="wow-instance-meta">本批另有 {{ document.diagnostics.unattributed|default:0 }} 条记录缺少可核副本关联、{{ document.diagnostics.status_only|default:0 }} 条只提供来源状态、{{ document.diagnostics.unsupported_table|default:0 }} 条来自未纳入本报告的 DB2 表。</p>
+    {% endif %}
     {% endif %}
 </main>
 </body>

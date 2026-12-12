@@ -146,6 +146,7 @@ html.portal-theme-dark .wow-hotfix-field-text { color: #6ee7b7; }
 .wow-instance-list-row a, .wow-instance-record summary { color: var(--portal-accent-primary); }
 .wow-instance-list-row time, .wow-instance-meta, .wow-instance-document small { color: var(--portal-text-muted); font-size: 13px; }
 .wow-instance-document :is(h3, h4, h5) { margin: 0 0 6px; line-height: 1.45; }
+.wow-instance-document #instance-choice { box-sizing: border-box; min-width: 0; max-width: 100%; }
 .wow-instance-kind { font-size: 22px; margin: 24px 0 12px; }
 .wow-instance-unit { padding: 16px 24px; border-bottom: 1px solid var(--portal-border-subtle); }
 .wow-instance-spell { padding: 12px 0; overflow-wrap: anywhere; }

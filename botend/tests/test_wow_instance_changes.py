@@ -90,6 +90,48 @@ def records(document):
 
 
 class InstanceChangeTests(TestCase):
+    def test_report_pages_records_searches_all_instances_and_loads_one_evidence(self):
+        tables = journal()
+        tables['JournalEncounterSection'][30]['SpellID'] = 1318610
+        source = Source(tables)
+        source.names = lambda ids: {1318610: 'Celestial Static', 104: '烈焰撕咬'}
+        changes = [row(1000 + r, SpellID=104, EffectBasePointsF=r, Action='added') for r in range(81)]
+        changes.append(row(432100, SpellID=1318610, EffectBasePointsF=22.5, Action='added'))
+        document = build_projection(self.build_event(), lambda *_: source,
+                                    ['SpellEffect'], lambda *args: changes)
+        later = document['instances'][1]['units'][0]['spells'][0]['records'][0]
+        later['evidence']['audit_marker'] = '只在证据视图载入'
+        report = WowInstanceChangeReport.objects.create(
+            channel='build', source_id=125, branch=PTR, title='多副本报告', status='published',
+            document=document, published_at=timezone.now(),
+        )
+        detail = reverse('portal_wow_instance_change', args=[report.pk])
+        first = self.client.get(detail)
+        self.assertIn('document', first.context['report'].get_deferred_fields())
+        self.assertContains(first, 'class="wow-instance-record"', count=40)
+        self.assertContains(first, '第 1 页 / 共 3 页')
+        self.assertContains(first, '选择副本')
+        self.assertNotContains(first, '法术 #1318610')
+        self.assertNotContains(first, '只在证据视图载入')
+        third = self.client.get(detail, {'page': 3})
+        self.assertContains(third, 'class="wow-instance-record"', count=1)
+        self.assertContains(third, 'SpellEffect #1080')
+
+        for params in ({'instance': 2}, {'q': '天界静电'}, {'q': '432100'}):
+            with self.subTest(params=params):
+                result = self.client.get(detail, params)
+                self.assertContains(result, '法术 #1318610')
+                self.assertContains(result, 'evidence=1.0.0.0')
+                self.assertNotContains(result, '只在证据视图载入')
+
+        evidence = self.client.get(detail, {'q': '432100', 'evidence': '1.0.0.0'})
+        self.assertIn('document', evidence.context['report'].get_deferred_fields())
+        self.assertContains(evidence, '只在证据视图载入')
+        self.assertContains(evidence, 'href="?q=432100"')
+        self.assertEqual(self.client.get(detail, {'evidence': '1.0.0.1'}).status_code, 404)
+        report.refresh_from_db()
+        self.assertEqual(report.document, json.loads(json.dumps(document)))
+
     def test_old_report_search_uses_verified_spell_labels_without_rewriting_the_document(self):
         tables = journal()
         tables['JournalEncounterSection'][30].update(SpellID=1318610)
