@@ -352,6 +352,7 @@ _KEY_FIELDS = {'MaxTargets': 0, 'EffectBasePointsF': 1}
 _EMPTY_EFFECT_FIELDS = {
     'EffectTriggerSpell': '0', 'EffectBonusCoefficient': '0', 'BonusCoefficientFromAP': '0', 'PvpMultiplier': '1',
 }
+_UNVERIFIED_VALUE = '旧值未核实'
 
 
 def _player_field(field, table):
@@ -369,14 +370,25 @@ def _player_field(field, table):
     return True
 
 
-def _reader_record(display):
-    fields = sorted((field for field in display['player_fields'] if _player_field(field, display['table'])),
-                    key=lambda field: _KEY_FIELDS.get(field['field'], 2))
+def _reader_record(display, visible_names):
+    fields = []
+    current_name = None
+    for field in display['player_fields']:
+        if field['before'] == _UNVERIFIED_VALUE:
+            if field['after'] is None:
+                continue
+            if field['field'] == 'Name_lang':
+                current_name = '' if field['after'] in visible_names else field['after']
+                continue
+            field = {**field, 'before': None, 'before_unverified': True}
+        if _player_field(field, display['table']):
+            fields.append(field)
+    fields.sort(key=lambda field: _KEY_FIELDS.get(field['field'], 2))
     event = ''
     labels = _READER_EVENTS.get(display['table'])
     if labels and display['action'] in ('新增', '移除', '移除记录'):
         event = labels[0 if display['action'] == '新增' else 1]
-    if not fields and not event:
+    if not fields and not event and current_name is None:
         return None
     effect_index = display.get('effect_index')
     if display['table'] == 'SpellEffect' and 'evidence' in display:
@@ -386,12 +398,18 @@ def _reader_record(display):
             if effect_index is not None:
                 break
     proof = display['proof']
-    if proof == 'current' and event:
+    name_only = not fields and not event
+    if name_only:
+        proof_label = ''
+    elif fields and not event and all(field.get('before_unverified') for field in fields):
+        proof_label = '当前值'
+    elif proof == 'current' and event:
         proof_label = '本次热修'
     else:
         proof_label = _PROOF_LABELS[proof]
     return {
         'fields': fields, 'event': event, 'proof_label': proof_label,
+        'current_name': current_name, 'name_only': name_only,
         'new_value_label': '仅新构建值' if proof == 'build' else '仅本次值',
         'effect': int(effect_index) + 1 if str(effect_index).isdecimal() else None,
         'priority': _KEY_FIELDS.get(fields[0]['field'], 2) if fields else 3,
@@ -409,15 +427,17 @@ def _visible_instance_records(branch, instances, groups, page_rows, verify):
         for r in shown:
             row = spell['records'][r]
             display = page_rows.get((i, u, s, r), row)
-            reader = _reader_record(display)
+            name, source = frozen_record_names(branch, row)
+            related_name = name if row['spell_id'] != spell['id'] and name != root_name and source != root_original else ''
+            visible_names = (root_name, root_original, related_name, source if related_name else '')
+            reader = _reader_record(display, visible_names)
             if not reader:
                 technical_count += 1
                 if not verify:
                     continue
-            name, source = frozen_record_names(branch, row)
             records.append({
                 'id': row['id'], 'table': display['table'], 'build': row['build'], 'push': display.get('push'),
-                'spell_id': row['spell_id'], 'spell_name': name if name != root_name and source != root_original else '',
+                'spell_id': row['spell_id'], 'spell_name': related_name,
                 'difficulties': display['difficulties'], 'evidence_key': f'{i}.{u}.{s}.{r}',
                 **(reader or {}),
             })
@@ -425,6 +445,12 @@ def _visible_instance_records(branch, instances, groups, page_rows, verify):
             continue
         if not verify:
             records.sort(key=lambda record: record['priority'])
+            previous_name_difficulties = None
+            for record in records:
+                difficulties = record['difficulties']
+                if record['name_only'] and difficulties == previous_name_difficulties:
+                    record['difficulties'] = ()
+                previous_name_difficulties = difficulties if record['name_only'] else None
         # 标题中已包含回退法术 ID 时，页面不再重复显示一遍。
         instance_view = visible.setdefault(i, {**instance, 'units': {}, 'kind_name': KINDS[instance['kind']]})
         unit_view = instance_view['units'].setdefault(u, {**unit, 'spells': []})

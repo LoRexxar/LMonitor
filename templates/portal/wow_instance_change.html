@@ -8,7 +8,7 @@
     <title>{{ report.title }} - 魔兽世界每日节奏</title>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=instance-reader1">
+    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=instance-reader2">
 </head>
 <body class="portal-bg wow-instance-reader">
 {% include 'portal/_header.html' %}
@@ -105,14 +105,15 @@
                     <a href="?{% if evidence_query %}{{ evidence_query }}&amp;{% endif %}evidence={{ record.evidence_key }}">{{ record.table }} #{{ record.id }}</a>
                     <span>{{ record.build }}{% if record.push %} · 推送 {{ record.push }}{% endif %}{% if record.difficulties %} · {{ record.difficulties|join:'、' }}{% endif %}</span>
                 </li>
-                {% else %}
-                <article class="wow-instance-record">
+                {% elif not record.name_only or record.current_name or record.difficulties or record.spell_id and record.spell_id != spell.id %}
+                <article class="wow-instance-record{% if record.name_only %} wow-instance-name-record{% endif %}">
                     <p class="wow-instance-record-scope">
                         {% if record.event %}<strong>{{ record.event }}</strong>{% endif %}
-                        <span class="wow-instance-proof">{{ record.proof_label }}</span>
+                        {% if record.proof_label %}<span class="wow-instance-proof">{{ record.proof_label }}</span>{% endif %}
                         {% if record.difficulties %}<span>{{ record.difficulties|join:'、' }}</span>{% endif %}
                         {% if record.effect %}<span>效果 {{ record.effect }}</span>{% endif %}
                         {% if record.spell_id and record.spell_id != spell.id %}<span>关联法术{% if record.spell_name %} {{ record.spell_name }}{% endif %} #{{ record.spell_id }}</span>{% endif %}
+                        {% if record.current_name %}<span>当前名称 <strong>{{ record.current_name }}</strong></span>{% endif %}
                     </p>
                     {% if record.fields %}
                     <dl class="wow-instance-fields">
@@ -120,7 +121,7 @@
                         <div{% if field.field == 'Description_lang' or field.field == 'BodyText_lang' %} class="wow-instance-long-field"{% endif %}>
                             <dt>{{ field.label }}</dt>
                             <dd>{% if field.before != None and field.after != None %}<del>{% if field.before == '' %}空{% else %}{{ field.before }}{% endif %}</del><span class="wow-instance-arrow" aria-label="变为">→</span><ins>{% if field.after == '' %}空{% else %}{{ field.after }}{% endif %}</ins>
-                                {% elif field.after != None %}<span class="wow-instance-current">{% if field.after == '' %}空{% else %}{{ field.after }}{% endif %}</span>{% if record.proof_label != record.new_value_label and not record.event %}<small>{{ record.new_value_label }}</small>{% endif %}
+                                {% elif field.after != None %}<span class="wow-instance-current">{% if field.after == '' %}空{% else %}{{ field.after }}{% endif %}</span>{% if record.proof_label != record.new_value_label and not record.event and not field.before_unverified %}<small>{{ record.new_value_label }}</small>{% endif %}
                                 {% else %}<del>{% if field.before == '' %}空{% else %}{{ field.before }}{% endif %}</del><small>已移除</small>{% endif %}</dd>
                         </div>
                         {% endfor %}

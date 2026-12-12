@@ -160,6 +160,38 @@ class InstanceChangeTests(TestCase):
         report.refresh_from_db()
         self.assertEqual(report.document, json.loads(json.dumps(document)))
 
+    def test_unverified_spell_names_use_current_identity_without_faking_a_change(self):
+        source = Source(journal())
+        document = build_projection(self.build_event(), lambda *_: source, ['SpellEffect'],
+                                    lambda *_: [row(2040, SpellID=104, EffectBasePointsF=22.5, Action='added')])
+        _, _, spell, sample = records(document)[0]
+        spell['records'] = [
+            {**sample, 'table': 'Spell', 'id': 104, 'action': '改动', 'player_fields': [
+                {'field': 'Name_lang', 'label': '名称', 'before': '旧值未核实', 'after': '烈焰撕咬'},
+            ]},
+            {**sample, 'table': 'Spell', 'id': 105, 'action': '改动', 'player_fields': [
+                {'field': 'Name_lang', 'label': '名称', 'before': '旧值未核实', 'after': '回响别名'},
+            ]},
+            {**sample, 'table': 'Spell', 'id': 106, 'action': '改动', 'player_fields': [
+                {'field': 'Name_lang', 'label': '名称', 'before': '已核旧名', 'after': '已核新名'},
+            ]},
+        ]
+        report = WowInstanceChangeReport.objects.create(
+            channel='build', source_id=126, branch=PTR, title='法术名称回放', status='published',
+            document=document, published_at=timezone.now(),
+        )
+        detail = reverse('portal_wow_instance_change', args=[report.pk])
+        for params in ({}, {'q': '104'}, {'q': '烈焰撕咬'}):
+            with self.subTest(params=params):
+                result = self.client.get(detail, params)
+                self.assertContains(result, '<h5>烈焰撕咬 <small>法术 #104</small></h5>', count=1, html=True)
+                self.assertNotContains(result, '当前名称 <strong>烈焰撕咬</strong>')
+                self.assertContains(result, '当前名称 <strong>回响别名</strong>')
+                self.assertContains(result, '<del>已核旧名</del>')
+                self.assertContains(result, '<ins>已核新名</ins>')
+                self.assertNotContains(result, '旧值未核实')
+        self.assertContains(self.client.get(detail, {'verify': 1}), 'Spell #104')
+
     def test_old_report_search_uses_verified_spell_labels_without_rewriting_the_document(self):
         tables = journal()
         tables['JournalEncounterSection'][30].update(SpellID=1318610)
