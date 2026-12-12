@@ -1,4 +1,6 @@
 """公开更新报告的统一时间线。"""
+from urllib.parse import urlencode
+
 from django.core.paginator import Paginator
 from django.db.models import F, Q, Value
 from django.db.models.functions import Substr
@@ -62,14 +64,14 @@ def _instance_row(row, query):
     kinds = [label for label in labels if row[f'has_{label[0]}']]
     if row['has_mplus']:
         kinds.append(('mplus', '大秘境'))
-    search_query = None
+    url = reverse('portal_wow_instance_change', args=[row['pk']])
     if query:
         report_terms = (*coordinate.values(), row['title'])
         if not any(query.casefold() in str(value).casefold() for value in report_terms if value is not None):
-            search_query = {'q': query}
+            url += '?' + urlencode({'q': query})
     return {
         'title': instance_report_title(row['branch'], row['channel'], row['title']),
-        'url': reverse('portal_wow_instance_change', args=[row['pk']], query=search_query),
+        'url': url,
         'labels': kinds, 'subtitle': subtitle,
         'count': row['instance_count'], 'skills': row['skill_count'],
     }

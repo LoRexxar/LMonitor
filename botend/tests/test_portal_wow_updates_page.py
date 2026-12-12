@@ -1,5 +1,7 @@
 from importlib import import_module
 from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from bs4 import BeautifulSoup
 from django.apps import apps
@@ -105,6 +107,34 @@ class PortalWowUpdatesPageTests(TestCase):
 
 
 class PortalWowUpdatesNavigationTests(TestCase):
+    def test_instance_list_links_support_django_reverse_without_query_keyword(self):
+        special = '技能+机制 & 50% #1/阶段?=A'
+        report = WowInstanceChangeReport.objects.create(
+            source_id=1, channel='build', branch='wowxptr', status='published', published_at=timezone.now(),
+            title='PTR X 12.2.0.71371 · 版本更新 · 世界之核', has_raid=True,
+            search_text=f' 1319739 泰坦弹幕 {special} ',
+            document={'coordinate': {'to_build': '12.2.0.71371'}},
+        )
+
+        def legacy_reverse(viewname, urlconf=None, args=None, kwargs=None, current_app=None):
+            return reverse(viewname, urlconf, args, kwargs, current_app)
+
+        listing = reverse('portal_wow_updates')
+        detail = reverse('portal_wow_instance_change', args=[report.pk])
+        with patch('botend.portal.wow_report_index.reverse', side_effect=legacy_reverse):
+            for params, query in (
+                ({}, None), ({'q': '12.2.0.71371'}, None),
+                ({'q': '泰坦弹幕'}, '泰坦弹幕'), ({'q': '1319739'}, '1319739'), ({'q': special}, special),
+                ({'instances': '1', 'instance_branch': 'wowxptr', 'instance_q': special}, special),
+            ):
+                with self.subTest(params=params):
+                    response = self.client.get(listing, params)
+                    self.assertEqual(response.status_code, 200)
+                    row, = response.context['report_page']
+                    url = urlsplit(row['url'])
+                    self.assertEqual((url.path, url.fragment), (detail, ''))
+                    self.assertEqual(parse_qs(url.query), {} if query is None else {'q': [query]})
+
     def test_tab_links_preserve_filters_and_legacy_instance_urls(self):
         url = reverse('portal_wow_updates')
         for params, selected in (({}, 'all'), ({'tab': 'hotfix'}, 'hotfix'),
