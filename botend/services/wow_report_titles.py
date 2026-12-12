@@ -11,6 +11,8 @@ _PREFIX = re.compile(r'^(?:Retail|正式服|PTR\s*X?|Beta|wowxptr|wowt|wow_beta|
 _COUNTS = re.compile(
     rf'[（(]\s*(?:关联\s*\d+|\d+\s*(?:项|职业|条|个技能)|push\b|[\w-]+\s+{_COORDINATE}|{_COORDINATE})[^（）()]*[）)]', re.I,
 )
+_HOTFIX_FULL_REPORT = re.compile(r'(?:Hotfix\s+)?全量(?:更新|报告)', re.I)
+_HOTFIX_SKILL_SUMMARY = re.compile(r'(.+?)\s*技能(?:基表对照|留档对照|配置|调整)(?:[（(][^（）()]*[）)])?')
 
 
 def _subject(title):
@@ -24,12 +26,21 @@ def _subject(title):
 
 
 def class_report_title(branch, source_title, *, hotfix=False):
-    if not hotfix:
+    if hotfix:
+        subject = _subject(source_title)
+        if _HOTFIX_FULL_REPORT.search(subject):
+            subject = ''
+        else:
+            subject = re.sub(r'^热修\s*[：:]\s*', '', subject)
+            match = _HOTFIX_SKILL_SUMMARY.fullmatch(subject)
+            if match:
+                subject = f'{match[1]}技能热修'
+    else:
         lines = (source_title or '')[:CLASS_TITLE_SOURCE_LENGTH].splitlines()
         source_title = next((line.strip().lstrip('#').strip() for line in lines if line.strip().startswith('#')),
                             lines[0] if len(lines) == 1 else '')
-    subject = _subject(source_title)
-    if not subject or '职业技能变更报告' in subject:
+        subject = _subject(source_title)
+    if not subject or subject[0].isdecimal() or '职业技能变更报告' in subject:
         subject = '职业热修' if hotfix else '职业技能更新'
     subject = subject.splitlines()[0]
     return f'{SERVERS.get(branch, branch)} · {subject}'

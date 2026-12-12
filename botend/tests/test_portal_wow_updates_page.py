@@ -7,7 +7,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from botend.models import PortalNavigationGroup, PortalNavigationItem, WowInstanceChangeReport, WowSkillDiffReport
+from botend.models import PortalNavigationGroup, PortalNavigationItem, WowHotfixReport, WowInstanceChangeReport, WowSkillDiffReport
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -139,6 +139,30 @@ class PortalWowUpdatesNavigationTests(TestCase):
         self.assertEqual(rows[0]['labels'], [('raid', '团队副本')])
         self.assertContains(response, reverse('portal_wow_skill_diff_report', args=[build.pk]))
         self.assertEqual(rows[0]['url'], reverse('portal_wow_instance_change', args=[instance.pk]))
+
+    def test_history_titles_keep_topics_and_drop_global_counts(self):
+        old_build = WowSkillDiffReport.objects.create(
+            branch='wowt', to_build='12.1.7.70892', content_md='# 15更新（2项）\n\n- 版本：12.1.7.70740 → 12.1.7.70892',
+        )
+        legacy_hotfix = WowHotfixReport.objects.create(
+            branch='wow', to_push=114386, class_spell_count=2, collection_complete=True,
+            class_content_html_path='legacy.html',
+            summary_title='Retail US · Hotfix 全量更新：38 张表 / 1818 项（push 114322→114386）',
+        )
+        xptr_hotfix = WowHotfixReport.objects.create(
+            branch='wowxptr', to_push=114966, class_spell_count=4, collection_complete=True,
+            class_content_html_path='xptr.html',
+            summary_title='PTR X(测试服) · 12.2.0.71371 · 热修：萨满祭司、死亡骑士等 4 职业 技能基表对照（基础数值、伤害）（push 114933→114966）',
+        )
+        response = self.client.get(reverse('portal_wow_updates'))
+        rows = {row['url']: row for row in response.context['report_page']}
+        self.assertEqual(rows[reverse('portal_wow_skill_diff_report', args=[old_build.pk])]['title'],
+                         'PTR · 职业技能更新')
+        for report, title in ((legacy_hotfix, '正式服 · 职业热修'),
+                              (xptr_hotfix, 'PTR X · 萨满祭司、死亡骑士等职业技能热修')):
+            row = rows[reverse('portal_wow_hotfix_class_report', args=[report.pk])]
+            self.assertEqual(row['title'], title)
+            self.assertIn(str(report.to_push), row['subtitle'])
 
     def test_migration_is_reversible_and_preserves_custom_navigation(self):
         migration = import_module('botend.migrations.0205_move_wow_updates_navigation')
