@@ -6,7 +6,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -117,12 +119,27 @@ class InstanceChangeTests(TestCase):
         self.assertContains(third, 'class="wow-instance-record"', count=1)
         self.assertContains(third, 'SpellEffect #1080')
 
-        for params in ({'instance': 2}, {'q': '天界静电'}, {'q': '432100'}):
+        for params in ({'instance': 2}, {'q': '天界静电'}, {'q': 'Celestial Static'}, {'q': '432100'}):
             with self.subTest(params=params):
-                result = self.client.get(detail, params)
+                with CaptureQueriesContext(connection) as queries:
+                    result = self.client.get(detail, params)
                 self.assertContains(result, '法术 #1318610')
                 self.assertContains(result, 'evidence=1.0.0.0')
                 self.assertNotContains(result, '只在证据视图载入')
+                if 'q' in params:
+                    self.assertIn('document', result.context['report'].get_deferred_fields())
+                    report_queries = [query for query in queries
+                                      if WowInstanceChangeReport._meta.db_table in query['sql']]
+                    self.assertEqual(len(report_queries), 2)
+
+        filtered = self.client.get(detail, {'q': '烈焰撕咬', 'page': 3})
+        self.assertContains(filtered, 'class="wow-instance-record"', count=1)
+        self.assertContains(filtered, 'q=%E7%83%88%E7%84%B0%E6%92%95%E5%92%AC&amp;page=3&amp;evidence=0.0.0.80')
+        with CaptureQueriesContext(connection) as queries:
+            missed = self.client.get(detail, {'q': '只在证据视图载入'})
+        self.assertContains(missed, '未找到符合搜索条件的技能或记录')
+        self.assertNotContains(missed, 'class="wow-instance-record"')
+        self.assertEqual(sum(WowInstanceChangeReport._meta.db_table in query['sql'] for query in queries), 1)
 
         evidence = self.client.get(detail, {'q': '432100', 'evidence': '1.0.0.0'})
         self.assertIn('document', evidence.context['report'].get_deferred_fields())

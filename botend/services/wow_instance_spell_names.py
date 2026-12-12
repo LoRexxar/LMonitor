@@ -34,7 +34,9 @@ def spell_display_name(branch, build, spell_id, original):
 
 
 def frozen_name_build(record):
-    return (record['build'] if record['evidence']['after_relations'] else record['previous_build'])
+    has_after = (record['has_after_relations'] if 'has_after_relations' in record
+                 else record['evidence']['after_relations'])
+    return record['build'] if has_after else record['previous_build']
 
 
 def frozen_root_names(branch, spell):

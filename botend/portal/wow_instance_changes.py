@@ -15,7 +15,7 @@ from botend.services.wow_instance_spell_names import catalogue, frozen_root_name
 
 
 def _has_localized_spell(report, query):
-    for instance in report.document['instances']:
+    for instance in _search_instances(report):
         for unit in instance['units']:
             for spell in unit['spells']:
                 name, source = frozen_root_names(report.branch, spell)
@@ -37,7 +37,9 @@ def _search_reports(reports, query):
         if folded in translated.casefold():
             aliases |= Q(search_text__contains=f' {ident} ', search_text__icontains=original)
     if aliases:
-        candidates = reports.filter(aliases, branch=branch).exclude(direct).only('pk', 'branch', 'document')
+        candidates = reports.filter(aliases, branch=branch).exclude(direct).only('pk', 'branch').annotate(
+            search_rows=_SearchRows(),
+        )
         ids = [report.pk for report in candidates.iterator() if _has_localized_spell(report, folded)]
         direct |= Q(pk__in=ids)
     return reports.filter(direct)
@@ -82,11 +84,11 @@ class PortalWowInstanceChangeView(View):
             document = _detail_summary(report)
             context = {'evidence': evidence, 'back_query': params.urlencode()}
         elif query:
-            report = get_object_or_404(reports.only('branch', 'channel', 'title', 'document'))
-            document = report.document
-            choices = document['instances']
+            report = get_object_or_404(_report_summary(reports).annotate(search_rows=_SearchRows()))
+            document = _detail_summary(report)
+            choices = _search_instances(report)
             selected = _selected_instance(choices, params.get('instance'))
-            context = _instance_page(report.branch, choices, dict(enumerate(choices)), selected, query, params)
+            context = _instance_page(report.branch, choices, dict(enumerate(choices)), selected, query, params, reports)
         else:
             report = get_object_or_404(_report_summary(reports).annotate(
                 instance_ids=_InstanceColumn('id'), instance_names=_InstanceColumn('name'),
@@ -107,6 +109,124 @@ class PortalWowInstanceChangeView(View):
 _INSTANCE_RECORDS_PER_PAGE = 40
 _SUMMARY_FIELDS = ('coordinate', 'instance_count', 'boss_count', 'skill_count', 'record_count',
                    'source_url', 'diagnostics')
+
+# 投影保留检索字段和冻结位置；正文只读取当前页的记录。
+_SEARCH_LEVELS = (
+    ('instances', {'id': 'BIGINT', 'name': 'TEXT', 'kind': 'VARCHAR(8)', 'map_id': 'BIGINT', 'mplus': 'INT'}),
+    ('units', {'id': 'BIGINT', 'name': 'TEXT', 'kind': 'VARCHAR(8)'}),
+    ('spells', {'id': 'BIGINT', 'name': 'TEXT', 'name_build': 'VARCHAR(32)', 'name_original': 'TEXT',
+                'has_name_original': 'EXISTS name_original'}),
+    ('records', {'id': 'BIGINT', 'spell_id': 'BIGINT', 'spell_name': 'TEXT', 'spell_name_original': 'TEXT',
+                 'section_name': 'TEXT', 'build': 'VARCHAR(32)', 'previous_build': 'VARCHAR(32)',
+                 'has_spell_name_original': 'EXISTS spell_name_original',
+                 'has_after_relations': 'EXISTS evidence.after_relations[0]'}),
+)
+
+
+class _SearchRows(Func):
+    """按冻结位置投影全报告的检索及正文所需字段。"""
+
+    output_field = JSONField()
+
+    def __init__(self):
+        super().__init__('document')
+
+    def as_mysql(self, compiler, connection, **extra_context):
+        document, params = compiler.compile(self.source_expressions[0])
+        nested = ''
+        values = []
+        for index, (path, fields) in reversed(tuple(enumerate(_SEARCH_LEVELS))):
+            position = f'pos_{index}'
+            columns = [f'{position} FOR ORDINALITY']
+            items = [position]
+            for key, data_type in fields.items():
+                name = f'v{index}_{key}'
+                if data_type.startswith('EXISTS '):
+                    columns.append(f"{name} INT EXISTS PATH '$.{data_type.removeprefix('EXISTS ')}'")
+                else:
+                    columns.append(f"{name} {data_type} PATH '$.{key}'")
+                items.append(name)
+            values.insert(0, f"JSON_ARRAY({', '.join(items)})")
+            nested = f"{'NESTED PATH ' if index else ''}'$.{path}[*]' COLUMNS ({', '.join(columns)}{nested})"
+            if index:
+                nested = ', ' + nested
+        return (f"(SELECT JSON_ARRAYAGG(JSON_ARRAY({', '.join(values)})) "
+                f"FROM JSON_TABLE({document}, {nested}) AS report_rows)", params)
+
+    def as_sqlite(self, compiler, connection, **extra_context):
+        document, params = compiler.compile(self.source_expressions[0])
+        levels = []
+        parent = f"JSON_EACH({document}, '$.instances') AS part"
+        binary = connection.Database.sqlite_version_info >= (3, 45)
+        for index, (_, fields) in enumerate(_SEARCH_LEVELS):
+            items = ['position']
+            for key, data_type in fields.items():
+                if data_type.startswith('EXISTS '):
+                    items.append(f"JSON_TYPE(payload, '$.{data_type.removeprefix('EXISTS ')}') IS NOT NULL")
+                else:
+                    items.append(f"JSON_EXTRACT(payload, '$.{key}')")
+            packed = f"JSON_ARRAY({', '.join(items)})"
+            previous = [f'level_{i}' for i in range(index)]
+            payload = 'JSONB(part.value)' if binary else 'part.value'
+            input_columns = ', '.join([*previous, 'part.key + 1 AS position', f'{payload} AS payload'])
+            # 每层 JSON 解析一次，避免为每个字段反复展开包含原始证据的大对象。
+            levels.append(f'input_{index} AS MATERIALIZED (SELECT {input_columns} FROM {parent})')
+            parent = f'input_{index}'
+            if index + 1 == len(_SEARCH_LEVELS):
+                packed = ', '.join([*(f'JSON({level})' for level in previous), packed])
+                return f"(WITH {', '.join(levels)} SELECT JSON_GROUP_ARRAY(JSON_ARRAY({packed})) FROM {parent})", params
+            child = _SEARCH_LEVELS[index + 1][0]
+            extract = 'JSONB_EXTRACT' if binary else 'JSON_EXTRACT'
+            fields = ', '.join([*previous, f'{packed} AS level_{index}', f"{extract}(payload, '$.{child}') AS children"])
+            levels.append(f'part_{index} AS MATERIALIZED (SELECT {fields} FROM {parent})')
+            parent = f'part_{index} LEFT JOIN JSON_EACH(part_{index}.children) AS part'
+
+
+def _search_instances(report):
+    instances = []
+    # JSON_ARRAYAGG 在 MySQL 不保证顺序；分页和证据链接都按冻结序号恢复。
+    for row in sorted(report.search_rows or (), key=lambda levels: tuple(level[0] or 0 for level in levels)):
+        collection = instances
+        for index, ((_, fields), (position, *values)) in enumerate(zip(_SEARCH_LEVELS, row)):
+            if position is None:
+                break
+            child = _SEARCH_LEVELS[index + 1][0] if index + 1 < len(_SEARCH_LEVELS) else None
+            if position > len(collection):
+                part = dict(zip(fields, values))
+                # 老制品没有原名字段，继续沿已有的旧名称判定。
+                for key in ('name_original', 'spell_name_original'):
+                    if not part.pop(f'has_{key}', True):
+                        del part[key]
+                if child:
+                    part[child] = []
+                collection.append(part)
+            if child:
+                collection = collection[position - 1][child]
+    return instances
+
+
+class _PageRows(Func):
+    """在一次查询中按页读取展示字段，排除原始证据与重复的字段明细。"""
+
+    output_field = JSONField()
+
+    def __init__(self, positions):
+        self.paths = [f'$.instances[{i}].units[{u}].spells[{s}].records[{r}]' for i, u, s, r in positions]
+        super().__init__('document')
+
+    def as_mysql(self, compiler, connection, **extra_context):
+        document, params = compiler.compile(self.source_expressions[0])
+        row = f"JSON_REMOVE(JSON_EXTRACT({document}, %s), '$.evidence', '$.fields')"
+        return (f"JSON_ARRAY({', '.join([row] * len(self.paths))})",
+                tuple(value for path in self.paths for value in (*params, path)))
+
+    def as_sqlite(self, compiler, connection, **extra_context):
+        document, params = compiler.compile(self.source_expressions[0])
+        # 多路径一次解析整列；附加第一个路径保证单条命中时也返回数组。
+        paths = ', '.join(['%s'] * (len(self.paths) + 1))
+        return ("(SELECT JSON_GROUP_ARRAY(JSON_REMOVE(value, '$.evidence', '$.fields')) "
+                f"FROM (SELECT value FROM JSON_EACH(JSON_EXTRACT({document}, {paths})) WHERE key < %s ORDER BY key))",
+                (*params, *self.paths, self.paths[0], len(self.paths)))
 
 
 class _InstanceColumn(Func):
@@ -141,15 +261,21 @@ def _selected_instance(choices, chosen):
     return next((index for index, instance in enumerate(choices) if str(instance['id']) == chosen), 0)
 
 
-def _instance_page(branch, choices, instances, selected, query, params):
+def _instance_page(branch, choices, instances, selected, query, params, reports=None):
     groups = list(_matching_instance_records(branch, instances.items(), query.casefold()))
     count = sum(len(rows) for _, _, _, _, rows in groups)
     page = Paginator(range(count), _INSTANCE_RECORDS_PER_PAGE).get_page(params.pop('page', [None])[-1])
     params_query = params.urlencode()
     if page.number > 1:
         params['page'] = page.number
+    page_groups = list(_page_record_groups(groups, page))
+    page_rows = {}
+    if reports is not None and page_groups:
+        positions = [(i, u, s, r) for i, u, s, _, rows in page_groups for r in rows]
+        rows = get_object_or_404(reports.annotate(page_rows=_PageRows(positions)).values_list('page_rows', flat=True))
+        page_rows = dict(zip(positions, rows, strict=True))
     return {
-        'instances': _visible_instance_records(branch, instances, groups, page),
+        'instances': _visible_instance_records(branch, instances, page_groups, page_rows),
         'instance_choices': choices, 'selected': selected,
         'query': query, 'record_page': page, 'page_query': params_query, 'evidence_query': params.urlencode(),
     }
@@ -176,8 +302,7 @@ def _matching_instance_records(branch, instances, query):
                     yield i, u, s, spell, rows
 
 
-def _visible_instance_records(branch, instances, groups, page):
-    visible = {}
+def _page_record_groups(groups, page):
     offset = (page.number - 1) * _INSTANCE_RECORDS_PER_PAGE
     remaining = len(page.object_list)
     for i, u, s, spell, rows in groups:
@@ -189,6 +314,12 @@ def _visible_instance_records(branch, instances, groups, page):
         shown = rows[offset:offset + remaining]
         offset = 0
         remaining -= len(shown)
+        yield i, u, s, spell, shown
+
+
+def _visible_instance_records(branch, instances, groups, page_rows):
+    visible = {}
+    for i, u, s, spell, shown in groups:
         instance = instances[i]
         unit = instance['units'][u]
         instance_view = visible.setdefault(i, {**instance, 'units': {}, 'kind_name': KINDS[instance['kind']]})
@@ -196,12 +327,13 @@ def _visible_instance_records(branch, instances, groups, page):
         records = []
         for r in shown:
             row = spell['records'][r]
+            display = page_rows.get((i, u, s, r), row)
             # 不把可能很大的冻结快照交给正文模板。
             records.append({
-                'id': row['id'], 'table': row['table'], 'build': row['build'], 'push': row.get('push'),
-                'proof': row['proof'], 'action': row['action'], 'spell_id': row['spell_id'],
+                'id': row['id'], 'table': display['table'], 'build': row['build'], 'push': display.get('push'),
+                'proof': display['proof'], 'action': display['action'], 'spell_id': row['spell_id'],
                 'spell_name': frozen_record_names(branch, row)[0],
-                'difficulties': row['difficulties'], 'player_fields': row['player_fields'],
+                'difficulties': display['difficulties'], 'player_fields': display['player_fields'],
                 'evidence_key': f'{i}.{u}.{s}.{r}',
             })
         unit_view['spells'].append({'id': spell['id'], 'name': frozen_root_names(branch, spell)[0],
