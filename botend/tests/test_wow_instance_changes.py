@@ -14,6 +14,7 @@ from botend.models import (MythicDungeon, MythicDungeonAbility, MythicDungeonDat
                            WowHotfixReport, WowInstanceChangeReport, WowWagoBuildEvent)
 from botend.services.wow_instance_changes import InstanceGraph, build_projection, hotfix_projection, mdt_relations
 from botend.services.wow_instance_publication import process_recent, publish
+from botend.services.wow_instance_spell_names import spell_display_name
 
 
 OLD = '12.2.0.71269'
@@ -89,6 +90,67 @@ def records(document):
 
 
 class InstanceChangeTests(TestCase):
+    def test_old_report_search_uses_verified_spell_labels_without_rewriting_the_document(self):
+        tables = journal()
+        tables['JournalEncounterSection'][30].update(SpellID=1318610)
+        tables['JournalEncounterSection'][32].update(SpellID=101, Title_lang='秩序武器', BodyText_lang='旧说明')
+        edited = deepcopy(tables)
+        edited['JournalEncounterSection'][32]['BodyText_lang'] = '新说明'
+        old = Source(tables)
+        new = Source(edited)
+        old.names = new.names = lambda ids: {1318610: 'Celestial Static'}
+        data = build_projection(
+            self.build_event(), lambda _, build: old if build == OLD else new,
+            ['SpellEffect', 'JournalEncounterSection'],
+            lambda *args: [row(88, SpellID=1318610, DifficultyID=16, EffectBasePointsF=22.5, Action='added')],
+        )
+        spells = {spell['id']: spell for instance in data['instances'] for unit in instance['units']
+                  for spell in unit['spells']}
+        self.assertEqual(spells[1318610]['name'], '天界静电')
+        self.assertEqual(spells[1318610]['name_original'], 'Celestial Static')
+        self.assertEqual(spells[101]['name'], '法术 #101')
+
+        # 回放 924fb094 已发布的结构和只含原名的索引。
+        for spell in spells.values():
+            original = spell.pop('name_original')
+            spell.pop('name_build')
+            spell['name'] = original or '秩序武器'
+            for item in spell['records']:
+                item['spell_name'] = item.pop('spell_name_original')
+        selected = WowInstanceChangeReport.objects.create(
+            channel='build', source_id=123, branch=PTR, title='副本更新', status='published', has_dungeon=True,
+            published_at=timezone.now(), document=data, search_text=' 101 1318610 Celestial Static 秩序武器 ',
+        )
+        collision = deepcopy(data)
+        renamed = next(spell for instance in collision['instances'] for unit in instance['units']
+                       for spell in unit['spells'] if spell['id'] == 1318610)
+        renamed['name'] = 'Different Static'
+        renamed['records'][0]['spell_name'] = 'Different Static'
+        wrong = WowInstanceChangeReport.objects.create(
+            channel='build', source_id=124, branch=PTR, title='另一份报告', status='published',
+            published_at=timezone.now(), document=collision, search_text=selected.search_text,
+        )
+        listing = reverse('portal_wow_updates')
+        detail = reverse('portal_wow_instance_change', args=[selected.pk])
+        for name in ('天界静电', 'Celestial Static', '1318610'):
+            self.assertContains(self.client.get(listing, {'instance_q': name}), detail)
+            self.assertContains(self.client.get(detail, {'q': name}), '天界静电')
+        localized = self.client.get(listing, {'instance_q': '静电'})
+        self.assertContains(localized, detail)
+        self.assertNotContains(localized, reverse('portal_wow_instance_change', args=[wrong.pk]))
+        self.assertNotContains(self.client.get(detail), '秩序武器</')
+        self.assertContains(self.client.get(detail), '法术 #101')
+        selected.refresh_from_db()
+        self.assertEqual(selected.document, json.loads(json.dumps(data)))
+
+    def test_catalogue_requires_product_version_and_original_name(self):
+        self.assertEqual(spell_display_name(PTR, NEW, 1319739, 'Titanic Barrage'), '泰坦之力弹幕射击')
+        self.assertEqual(spell_display_name(PTR, NEW, 1319895, 'Lockdown Network'), '封锁网络')
+        self.assertEqual(spell_display_name(PTR, NEW, 1319895, 'Renamed Network'), 'Renamed Network')
+        self.assertEqual(spell_display_name('wow', NEW, 1319895, 'Lockdown Network'), 'Lockdown Network')
+        self.assertEqual(spell_display_name(PTR, '12.3.0.71330', 1319895, 'Lockdown Network'), 'Lockdown Network')
+        self.assertEqual(spell_display_name(PTR, NEW, 1321578, 'Lockdown Network'), 'Lockdown Network')
+
     def make_hotfix(self, facts):
         return WowHotfixReport.objects.create(
             branch=PTR, locale='enUS', region_id=57, from_push=10, to_push=11, build_str=NEW,

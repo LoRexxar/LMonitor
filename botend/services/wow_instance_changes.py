@@ -16,6 +16,7 @@ from botend.services.journal_service import allowed_difficulties
 from botend.services.journal_source import WagoJournalSource
 from botend.services.journal_text import difficulty_text
 from botend.services.wago_hotfix_facts import client_baseline_changes
+from botend.services.wow_instance_spell_names import accepted_source_name, spell_display_name
 
 
 BRANCHES = {'wow': '正式服', 'wowxptr': 'PTR', 'wowt': 'PTR（wowt）'}
@@ -483,12 +484,17 @@ class ReportProjection:
                 'id': owner.unit_id, 'kind': owner.unit_kind,
                 'name': graph.units.get(owner, '副本机制与难度'), 'spells': {},
             })
+            original = accepted_source_name(names.get(build, {}).get(spell))
+            display = spell_display_name(branch, build, spell, original)
             entry = unit['spells'].setdefault(spell, {
-                'id': spell, 'name': label(names.get(build, {}).get(spell),
-                                          row.get('section_name') or (f'法术 #{spell}' if spell else '机制与关系')),
-                'records': [],
+                'id': spell, 'name': display or (f'法术 #{spell}' if spell else '机制与关系'),
+                'name_original': original, 'name_build': build, 'records': [],
             })
-            entry['records'].append({**row, 'spell_name': names.get(build, {}).get(row['spell_id'], '')})
+            record_name = accepted_source_name(names.get(build, {}).get(row['spell_id']))
+            entry['records'].append({
+                **row, 'spell_name_original': record_name,
+                'spell_name': spell_display_name(branch, build, row['spell_id'], record_name),
+            })
         output = []
         search = set()
         bosses = set()
@@ -504,12 +510,15 @@ class ReportProjection:
                 search.update((str(instance['id']), str(unit['id'])))
                 for spell in unit['spells']:
                     search.add(spell['name'])
+                    if spell['name_original']:
+                        search.add(spell['name_original'])
                     if spell['id']:
                         search.add(str(spell['id']))
                         skills.add(spell['id'])
                     search.update(str(row['id']) for row in spell['records'])
                     search.update(str(row['spell_id']) for row in spell['records'] if row['spell_id'])
                     search.update(row['spell_name'] for row in spell['records'] if row['spell_name'])
+                    search.update(row['spell_name_original'] for row in spell['records'] if row['spell_name_original'])
             output.append(instance)
         pure_records = {key[2:-1] for key in self.entries}
         return {
