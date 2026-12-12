@@ -1,7 +1,8 @@
 <section class="wow-updates-section wow-instance-section" id="wow-instance-reports" aria-labelledby="wow-instance-title">
     <div class="wow-updates-section-heading"><h2 id="wow-instance-title">地下城与团本变动</h2></div>
-    <form class="wow-updates-search wow-instance-filters" method="get" action="{% url 'portal_wow_updates' %}#wow-instance-reports">
-        <input type="hidden" name="instances" value="1">
+    <form class="wow-updates-search wow-instance-filters" method="get" action="{% url 'portal_wow_updates' %}" autocomplete="off">
+        <input type="hidden" name="tab" value="instances">
+        {% if build_branch %}<input type="hidden" name="branch" value="{{ build_branch }}">{% endif %}
         <div class="wow-hotfix-filter">
             <label for="instance-q">搜索副本、首领或技能</label>
             <input id="instance-q" type="search" name="instance_q" value="{{ instance_q }}" placeholder="名称或记录 ID">

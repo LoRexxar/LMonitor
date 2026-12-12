@@ -14,13 +14,11 @@
     const hotfixAdvancedSummary = document.getElementById('wow-hotfix-advanced-summary');
     const hotfixList = document.getElementById('wow-hotfix-list');
     const hotfixPagination = document.getElementById('wow-hotfix-pagination');
-    const statesSection = document.getElementById('wow-updates-states-section');
     const tabs = Array.from(document.querySelectorAll('[data-updates-tab]'));
+    const activeTab = tabs.find(tab => tab.getAttribute('aria-selected') === 'true').dataset.updatesTab;
     const announced = document.getElementById('wow-ptr-announcements');
     const announcementList = document.getElementById('wow-ptr-announcements-list');
     const queryBranch = new URLSearchParams(window.location.search).get('branch');
-    let hotfixPage = 1;
-    let hotfixLoaded = false;
     let hotfixRequest = null;
     let hotfixQueryTimer = null;
     const mobileHotfixFilters = window.matchMedia('(max-width: 760px)');
@@ -340,8 +338,6 @@
             const payload = await response.json();
             if (hotfixRequest !== controller) return;
             if (!Array.isArray(payload.data) || !payload.meta) throw new Error('数据格式无效');
-            hotfixPage = payload.meta.page;
-            hotfixLoaded = true;
             renderHotfixEntries(payload);
         } catch (error) {
             if (error.name === 'AbortError' || hotfixRequest !== controller) return;
@@ -358,27 +354,30 @@
             }
         }
     }
-    function activateTab(name) {
-        if (statesSection) statesSection.hidden = name === 'hotfix';
-        tabs.forEach(tab => {
-            const active = tab.dataset.updatesTab === name;
-            tab.setAttribute('aria-selected', String(active));
-            tab.tabIndex = active ? 0 : -1;
-            document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
-        });
-        if (name === 'hotfix' && !hotfixLoaded && !hotfixRequest) loadHotfixEntries(hotfixPage);
-    }
     tabs.forEach((tab, index) => {
-        tab.addEventListener('click', () => activateTab(tab.dataset.updatesTab));
         tab.addEventListener('keydown', event => {
+            if (event.key === ' ') {
+                event.preventDefault();
+                tab.click();
+                return;
+            }
             const offset = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
             if (!offset && event.key !== 'Home' && event.key !== 'End') return;
             event.preventDefault();
             const target = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs[tabs.length - 1] : tabs[(index + offset + tabs.length) % tabs.length];
-            activateTab(target.dataset.updatesTab);
+            tab.tabIndex = -1;
+            target.tabIndex = 0;
             target.focus();
         });
     });
+    function followLegacyInstanceAnchor() {
+        if (activeTab === 'instances' || window.location.hash !== '#wow-instance-reports') return false;
+        const url = new URL(window.location.href);
+        url.searchParams.set('tab', 'instances');
+        window.location.replace(url);
+        return true;
+    }
+    window.addEventListener('hashchange', followLegacyInstanceAnchor);
     function hotfixFilterChanged() {
         clearTimeout(hotfixQueryTimer);
         if (hotfixRequest) {
@@ -392,7 +391,17 @@
         clearTimeout(hotfixQueryTimer);
         loadHotfixEntries(1);
     }));
-    load('states');
-    load('reports');
-    if (new URLSearchParams(window.location.search).get('tab') === 'hotfix') activateTab('hotfix');
+    if (followLegacyInstanceAnchor()) return;
+    if (activeTab === 'build') {
+        load('states');
+        load('reports');
+    } else if (activeTab === 'hotfix') {
+        loadHotfixEntries(1);
+    } else if (activeTab === 'instances') {
+        const filters = document.querySelector('.wow-instance-filters');
+        // 还原与服务端列表对应的筛选值，避免缓存保留提交前的编辑。
+        window.addEventListener('pageshow', event => {
+            if (event.persisted) filters.reset();
+        });
+    }
 }());

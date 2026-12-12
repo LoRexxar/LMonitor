@@ -72,7 +72,7 @@ class PortalWowUpdatesPageTests(SimpleTestCase):
         self.assertTemplateUsed(response, 'portal/wow_updates.html')
         for text in ('魔兽世界更新数据挖掘', 'wow-skill-diff-states', 'wow-skill-diff-list', 'wow-updates-search'):
             self.assertContains(response, text)
-        for text in ('data-updates-tab="build"', 'data-updates-tab="hotfix"',
+        for text in ('data-updates-tab="build"', 'data-updates-tab="hotfix"', 'data-updates-tab="instances"',
                      'id="wow-hotfix-list"', 'id="wow-hotfix-search"', 'id="wow-hotfix-branch"',
                      'id="wow-hotfix-build"', 'id="wow-hotfix-table"', 'id="wow-hotfix-mode"',
                      'id="wow-hotfix-pagination"', 'id="wow-updates-states-section"',
@@ -87,7 +87,6 @@ class PortalWowUpdatesPageTests(SimpleTestCase):
         self.assertIn('/portal/api/hotfix-entries/?', script)
         self.assertNotIn('/portal/api/hotfix-reports/?', script)
         self.assertIn("mode: hotfixMode.value", script)
-        self.assertIn("statesSection.hidden = name === 'hotfix'", script)
         self.assertIn("params.set('build'", script)
         self.assertIn("params.set('table'", script)
         self.assertIn('AbortController', script)
@@ -105,6 +104,25 @@ class PortalWowUpdatesPageTests(SimpleTestCase):
 
 
 class PortalWowUpdatesNavigationTests(TestCase):
+    def test_tab_links_preserve_filters_and_legacy_instance_urls(self):
+        url = reverse('portal_wow_updates')
+        for params, selected in (({}, 'build'), ({'tab': 'hotfix'}, 'hotfix'),
+                                 ({'tab': 'instances'}, 'instances'), ({'instances': '1'}, 'instances'),
+                                 ({'instance_q': '1318610', 'instance_branch': 'wowxptr'}, 'instances'),
+                                 ({'tab': 'build', 'instances': '1'}, 'build')):
+            with self.subTest(params=params):
+                response = self.client.get(url, params)
+                page = BeautifulSoup(response.content, 'html.parser')
+                self.assertEqual(len(page.select('[role=tab]')), 3)
+                self.assertEqual(page.select_one('[role=tab][aria-selected=true]')['data-updates-tab'], selected)
+                self.assertEqual(page.select_one('[role=tabpanel]:not([hidden])')['id'],
+                                 f'wow-updates-panel-{selected}')
+                self.assertEqual(page.select_one('#instance-q') is not None, selected == 'instances')
+                if 'instance_q' in params:
+                    self.assertEqual(page.select_one('#instance-q')['value'], params['instance_q'])
+                    self.assertIn('instance_branch=wowxptr', page.select_one('#wow-updates-tab-hotfix')['href'])
+                    self.assertIn('tab=hotfix', page.select_one('#wow-updates-tab-hotfix')['href'])
+
     def test_migration_is_reversible_and_preserves_custom_navigation(self):
         migration = import_module('botend.migrations.0205_move_wow_updates_navigation')
         group = PortalNavigationGroup.objects.create(key='updates-test', name='测试')

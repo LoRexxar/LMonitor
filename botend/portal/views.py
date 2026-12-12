@@ -114,7 +114,23 @@ class PortalMplusDpsRankingsView(View):
 class PortalWowUpdatesView(View):
     def get(self, request):
         from .wow_instance_changes import instance_reports
-        return render(request, 'portal/wow_updates.html', instance_reports(request))
+
+        labels = {'build': '职业更新', 'hotfix': 'Hotfix 记录', 'instances': '地下城与团本'}
+        active_tab = request.GET.get('tab')
+        if active_tab not in labels:
+            legacy_instance_link = (request.GET.get('instances') == '1'
+                                    or any(key.startswith('instance_') for key in request.GET))
+            active_tab = 'instances' if legacy_instance_link else 'build'
+
+        params = request.GET.copy()
+        tabs = []
+        for key, label in labels.items():
+            params['tab'] = key
+            tabs.append({'key': key, 'label': label, 'query': params.urlencode()})
+        context = {'active_tab': active_tab, 'update_tabs': tabs}
+        if active_tab == 'instances':
+            context.update(instance_reports(request))
+        return render(request, 'portal/wow_updates.html', context)
 
 
 class PortalArticleView(View):

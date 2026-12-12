@@ -42,8 +42,6 @@ def _search_reports(reports, query):
 
 
 def instance_reports(request):
-    if request.GET.get('instances') != '1' and not any(key.startswith('instance_') for key in request.GET):
-        return {}
     kinds = {'dungeon': '地下城', 'mplus': '大秘境', 'raid': '团队副本'}
     branch = request.GET.get('instance_branch', '')
     kind = request.GET.get('instance_kind', '')
@@ -63,8 +61,9 @@ def instance_reports(request):
     page = Paginator(reports, 15).get_page(request.GET.get('instance_page'))
     params = request.GET.copy()
     params.pop('instance_page', None)
+    params['tab'] = 'instances'
     return {
-        'show_instance_reports': True, 'instance_page': page, 'instance_query_params': params.urlencode(),
+        'instance_page': page, 'instance_query_params': params.urlencode(), 'build_branch': request.GET.get('branch', ''),
         'instance_branches': BRANCHES, 'instance_kinds': kinds,
         'instance_branch': branch, 'instance_kind': kind, 'instance_q': query,
     }

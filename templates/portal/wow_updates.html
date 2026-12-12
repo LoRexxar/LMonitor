@@ -9,7 +9,7 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=20261212_instances">
+    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=20261212_instance_tab">
 </head>
 <body class="portal-bg font-sans">
     {% include 'portal/_header.html' %}
@@ -19,11 +19,17 @@
                 <h1>魔兽世界更新数据挖掘</h1>
                 <p>来自客户端数据的服务器版本、构建差分与 Hotfix 记录。</p>
                 <p><a class="wow-updates-home" href="{% url 'portal_news' %}?source=blizzard_tracker">查看暴雪蓝贴与官方改动公告</a></p>
-                <p><a class="wow-updates-home" href="?instances=1#wow-instance-reports">查看地下城与团本变动</a></p>
             </div>
             <a class="wow-updates-home" href="/">返回首页</a>
         </header>
-        <section class="wow-updates-section" id="wow-updates-states-section" aria-labelledby="wow-updates-states-title">
+        <nav class="wow-updates-tabs" role="tablist" aria-label="更新报告类型">
+            {% for tab in update_tabs %}
+            <a href="?{{ tab.query }}" id="wow-updates-tab-{{ tab.key }}" role="tab" data-updates-tab="{{ tab.key }}"
+               aria-selected="{% if active_tab == tab.key %}true{% else %}false{% endif %}"
+               aria-controls="wow-updates-panel-{{ tab.key }}"{% if active_tab != tab.key %} tabindex="-1"{% endif %}>{{ tab.label }}</a>
+            {% endfor %}
+        </nav>
+        <section class="wow-updates-section" id="wow-updates-states-section" aria-labelledby="wow-updates-states-title"{% if active_tab != 'build' %} hidden{% endif %}>
             <div class="wow-updates-section-heading">
                 <h2 id="wow-updates-states-title">服务器与 Hotfix</h2>
             </div>
@@ -31,11 +37,7 @@
                 <p class="wow-updates-message">正在加载服务器状态…</p>
             </div>
         </section>
-        <div class="wow-updates-tabs" role="tablist" aria-label="更新报告类型">
-            <button type="button" id="wow-updates-tab-build" role="tab" data-updates-tab="build" aria-selected="true" aria-controls="wow-updates-panel-build">职业更新</button>
-            <button type="button" id="wow-updates-tab-hotfix" role="tab" data-updates-tab="hotfix" aria-selected="false" aria-controls="wow-updates-panel-hotfix" tabindex="-1">Hotfix 记录</button>
-        </div>
-        <section class="wow-updates-tab-panel" id="wow-updates-panel-build" role="tabpanel" aria-labelledby="wow-updates-tab-build">
+        <section class="wow-updates-tab-panel" id="wow-updates-panel-build" role="tabpanel" aria-labelledby="wow-updates-tab-build"{% if active_tab != 'build' %} hidden{% endif %}>
             <nav class="wow-updates-actions" aria-label="职业报告分支">
                 <a href="{% url 'portal_wow_updates' %}">全部分支</a>
                 <a href="{% url 'portal_wow_updates' %}?branch=wowxptr">PTR X</a>
@@ -57,7 +59,7 @@
                 <div id="wow-ptr-announcements-list"></div>
             </section>
         </section>
-        <section class="wow-updates-tab-panel" id="wow-updates-panel-hotfix" role="tabpanel" aria-labelledby="wow-updates-tab-hotfix" hidden>
+        <section class="wow-updates-tab-panel" id="wow-updates-panel-hotfix" role="tabpanel" aria-labelledby="wow-updates-tab-hotfix"{% if active_tab != 'hotfix' %} hidden{% endif %}>
             <div class="wow-updates-search">
                 <div class="wow-hotfix-filter"><label for="wow-hotfix-search">查询 Hotfix</label>
                     <input id="wow-hotfix-search" type="search" placeholder="搜索技能、记录 ID 或字段" autocomplete="off" aria-controls="wow-hotfix-list"></div>
@@ -103,8 +105,10 @@
                 <nav id="wow-hotfix-pagination" class="wow-updates-pagination" aria-label="Hotfix 记录分页" hidden></nav>
             </section>
         </section>
-        {% if show_instance_reports %}{% include 'portal/_wow_instance_reports.html' %}{% endif %}
+        <section class="wow-updates-tab-panel" id="wow-updates-panel-instances" role="tabpanel" aria-labelledby="wow-updates-tab-instances"{% if active_tab != 'instances' %} hidden{% endif %}>
+            {% if active_tab == 'instances' %}{% include 'portal/_wow_instance_reports.html' %}{% endif %}
+        </section>
     </main>
-    <script src="{% static 'portal/js/wow-updates.js' %}?v=20261211_ptr_class_sources"></script>
+    <script src="{% static 'portal/js/wow-updates.js' %}?v=20261212_instance_tab"></script>
 </body>
 </html>
