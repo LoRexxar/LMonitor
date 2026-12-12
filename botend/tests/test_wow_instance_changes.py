@@ -92,6 +92,30 @@ def records(document):
 
 
 class InstanceChangeTests(TestCase):
+    def test_report_list_sorts_only_list_fields_and_reads_summary_for_current_page(self):
+        published_at = timezone.now()
+        reports = WowInstanceChangeReport.objects.bulk_create([
+            WowInstanceChangeReport(
+                channel='build', source_id=ident, branch=PTR, status='published', title=f'副本报告 {ident}',
+                published_at=published_at, document={'instance_count': ident, 'skill_count': ident * 10},
+            ) for ident in range(1, 17)
+        ])
+        listing = reverse('portal_wow_updates')
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(listing, {'tab': 'instances', 'instance_page': '2'})
+        self.assertEqual(response.status_code, 200)
+        page = response.context['instance_page']
+        self.assertEqual([listed.pk for listed in page], [reports[0].pk])
+        self.assertContains(response, '1 座副本')
+        self.assertContains(response, '关联 10 个技能')
+        sql = [query['sql'] for query in queries if WowInstanceChangeReport._meta.db_table in query['sql']]
+        self.assertEqual(len(sql), 3)
+        order = next(statement for statement in sql if 'ORDER BY' in statement)
+        summary = next(statement for statement in sql if 'JSON_EXTRACT' in statement)
+        self.assertNotIn('document', order)
+        self.assertNotIn('ORDER BY', summary)
+        self.assertIn(f'IN ({reports[0].pk})', summary)
+
     def test_report_pages_records_searches_all_instances_and_loads_one_evidence(self):
         tables = journal()
         tables['JournalEncounterSection'][30]['SpellID'] = 1318610

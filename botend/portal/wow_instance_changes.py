@@ -39,7 +39,7 @@ def _search_reports(reports, query):
         if folded in translated.casefold():
             aliases |= Q(search_text__contains=f' {ident} ', search_text__icontains=original)
     if aliases:
-        candidates = reports.filter(aliases, branch=branch).exclude(direct).only('pk', 'branch').annotate(
+        candidates = reports.filter(aliases, branch=branch).exclude(direct).order_by().only('pk', 'branch').annotate(
             search_rows=_SearchRows(),
         )
         ids = [report.pk for report in candidates.iterator() if _has_localized_spell(report, folded)]
@@ -63,10 +63,16 @@ def instance_reports(request):
             reports = reports.filter(search_text__contains=f' {query} ')
         else:
             reports = _search_reports(reports, query)
-    reports = reports.only('title', 'published_at', 'branch', 'channel').annotate(
-        instance_count=F('document__instance_count'), skill_count=F('document__skill_count'),
-    ).order_by('-published_at', '-pk')
+    reports = reports.only('title', 'published_at', 'branch', 'channel').order_by('-published_at', '-pk')
     page = Paginator(reports, 15).get_page(request.GET.get('instance_page'))
+    # MySQL 会把 JSON 投影带进列表排序，单个大制品就可能耗尽排序缓冲。
+    page.object_list = list(page.object_list)
+    counts = WowInstanceChangeReport.objects.filter(pk__in=[report.pk for report in page]).order_by().values_list(
+        'pk', 'document__instance_count', 'document__skill_count',
+    )
+    summary = {pk: (instance_count, skill_count) for pk, instance_count, skill_count in counts}
+    for report in page:
+        report.instance_count, report.skill_count = summary.get(report.pk, (None, None))
     params = request.GET.copy()
     params.pop('instance_page', None)
     params['tab'] = 'instances'
