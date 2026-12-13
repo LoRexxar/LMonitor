@@ -10,10 +10,11 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from botend.constants.wow import SPEC_IDENTITY_MAP
+from botend.services.simc_apl.ast import ActionAssignment, ActionEntry, BinaryExpression, CallExpression, IdentifierExpression, Option, UnaryExpression
 from botend.services.simc_apl.parser import parse
 from botend.services.simc_apl.semantic import analyze
 from botend.services.simc_hero_talents import _simc_spec_identity
-from botend.services.simc_player_config import EQUIPMENT_SLOT_ALIASES, EQUIPMENT_SLOTS, _parse_line
+from botend.services.simc_player_config import EQUIPMENT_SLOT_ALIASES, EQUIPMENT_SLOTS, SUPPORTED_ACTORS, _parse_line
 from botend.wow.talents.build_code import TalentBuildCodeDecoder, _build_node_key
 from botend.wow.talents.grants import DB2_GRANT_TABLES, derive_granted_entries, derive_hidden_spec_nodes
 
@@ -27,11 +28,23 @@ BUILD_LINE = re.compile(r'World of Warcraft\s+(12\.2\.\d+\.\d+)\s+PTR\b', re.I)
 SET_LINE = re.compile(r'^# set_bonus=(?:name=([a-z0-9_]+),pc=4,|([a-z0-9_]+)_4pc=1$)', re.M)
 TALENT_EXPRESSION = re.compile(r'talent\.([a-z0-9_]+)(?:\.(enabled|disabled|rank))?\Z', re.I)
 MISSING_TALENT = re.compile(r"\bTalent '([a-z0-9_]+)' not found\.")
+MISSING_BUFF = re.compile(r"\bBuff '([a-z0-9_]+)' not found\.")
+CHOICE_NODE_ERROR = re.compile(r'\bNode (\d+) is not a choice node but has index selection\.')
 
 
 def missing_talent_token(output):
     match = MISSING_TALENT.search(output)
     return match[1] if match else None
+
+
+def missing_buff_token(output):
+    match = MISSING_BUFF.search(output)
+    return match[1] if match else None
+
+
+def incompatible_choice_node(output):
+    match = CHOICE_NODE_ERROR.search(output)
+    return int(match[1]) if match else None
 
 
 def _spec_id(spec):
@@ -63,18 +76,22 @@ def _actual_ranks(ids, output, catalog, node_entries, tiered_nodes=()):
     return ranks, grants
 
 
-def read_native_talent_selection(spec, data, output, catalog, node_entries, tiered_nodes=(), known_grants=()):
-    actors = data.get('actors', ())
-    if len(actors) != 1 or actors[0].get('spec_id') != _spec_id(spec):
+def _activated_hero(spec, data, output):
+    actors = [row for row in data.get('actors', ()) if row.get('spec_id') == _spec_id(spec)]
+    if len(actors) != 1:
         raise ValueError('原生 SimC 载入的专精与目标不符')
     actor = actors[0]
-    ids = set(actor.get('selected_trait_ids') or ())
-    if not ids or ids - catalog.keys():
-        raise ValueError('原生 SimC 未回读完整天赋选择')
     active = set(map(int, ACTIVATION_LINE.findall(output)))
     if len(active) != 1 or not active.issubset(set(actor.get('valid_hero_subtree_ids') or ())):
         raise ValueError('原生日志未证实唯一激活的本专精英雄树')
-    hero = active.pop()
+    return actor, active.pop()
+
+
+def read_native_talent_selection(spec, data, output, catalog, node_entries, tiered_nodes=(), known_grants=()):
+    actor, hero = _activated_hero(spec, data, output)
+    ids = set(actor.get('selected_trait_ids') or ())
+    if not ids or ids - catalog.keys():
+        raise ValueError('原生 SimC 未回读完整天赋选择')
     points = {entry for entry in ids if catalog[entry]['tree_index'] in TREE_OPTIONS}
     ranks, grants = _actual_ranks(points, output, catalog, node_entries, tiered_nodes)
     grants.update(entry for entry in ranks if actor['spec_id'] in catalog[entry].get('starter_spec_ids', ()))
@@ -105,6 +122,28 @@ def _gear_lines(source):
             level = opts.get('ilevel', '')
             gear[slot] = {'id': int(opts['id']), 'ilevel': int(level) if level.isdigit() else None}
     return gear
+
+
+def _equipment_actor(equipment):
+    fields = {key: value for line in equipment.splitlines() for key, value, _ in [_parse_line(line)]}
+    class_name = next((name for name in fields if name in SUPPORTED_ACTORS), '')
+    if not class_name or not fields.get('spec'):
+        raise ValueError('配置缺少唯一玩家及专精身份')
+    return class_name, fields[class_name].strip('"'), fields['spec']
+
+
+def _select_json_gear_actor(equipment, actors):
+    class_name, actor_name, spec = _equipment_actor(equipment)
+
+    def compact(value):
+        return re.sub(r'[^a-z0-9]', '', value.lower())
+
+    labels = {compact(spec + class_name), compact(class_name + spec), compact(spec)}
+    matches = [row for row in actors if row.get('name') == actor_name
+               and compact(row.get('specialization') or '') in labels]
+    if len(matches) != 1:
+        raise ValueError('原生装备回读没有匹配名称及专精的唯一玩家')
+    return matches[0]
 
 
 def observed_selection(spec, code, nodes):
@@ -154,6 +193,22 @@ def selection_matches(actual, hero, expected):
             and ranks.keys() - expected.keys() <= actual['grants'])
 
 
+def _replace_identifiers(content, replacements):
+    edits = defaultdict(list)
+    substitutions = {}
+    for identifier, position, value in replacements:
+        line, column = position.start.line - 1, position.start.column - 1
+        edits[line].append((column, column + len(identifier), str(value)))
+        substitutions[identifier] = value
+    if not edits:
+        return content, {}
+    lines = content.splitlines(keepends=True)
+    for line, ranges in edits.items():
+        for start, end, value in sorted(set(ranges), reverse=True):
+            lines[line] = lines[line][:start] + value + lines[line][end:]
+    return ''.join(lines), substitutions
+
+
 def resolve_absent_talent_conditions(spec, content, catalog, rejected_token):
     """只绑定原生解析已拒绝且执行目录确实缺失的天赋条件。"""
     if not rejected_token:
@@ -167,25 +222,67 @@ def resolve_absent_talent_conditions(spec, content, catalog, rejected_token):
     names = {re.sub(r'[^a-z0-9_+.%]', '', row['name'].lower().replace(' ', '_'))
              for row in catalog.values() if row['class_id'] == class_id and row['tree_index'] in TREE_OPTIONS
              and (row['tree_index'] == 3 or not row['spec_ids'] or ident in row['spec_ids'])}
-    edits = defaultdict(list)
-    substitutions = {}
+    replacements = []
     for identifier, position, _ in analyze(parse(content)).symbols.expression_identifiers:
         match = TALENT_EXPRESSION.fullmatch(identifier)
         if (not match or match[1].lower() != rejected_token
                 or re.sub(r'_\d+\Z', '', rejected_token) in names):
             continue
         # 裸条件和 enabled 为假，disabled 为真，rank 为零。保留原比较、分组及动作顺序。
-        value = '1' if (match[2] or '').lower() == 'disabled' else '0'
-        line, column = position.start.line - 1, position.start.column - 1
-        edits[line].append((column, column + len(identifier), value))
-        substitutions[identifier] = int(value)
-    if not edits:
+        replacements.append((identifier, position, int((match[2] or '').lower() == 'disabled')))
+    return _replace_identifiers(content, replacements)
+
+
+def _positive_guards(expression):
+    if isinstance(expression, IdentifierExpression):
+        return {expression.name}
+    if isinstance(expression, BinaryExpression) and expression.operator == '&':
+        return _positive_guards(expression.left) | _positive_guards(expression.right)
+    return set()
+
+
+def _expression_guards(expression, guards=frozenset()):
+    if isinstance(expression, IdentifierExpression):
+        yield expression, guards
+    elif isinstance(expression, BinaryExpression):
+        left = guards | _positive_guards(expression.right) if expression.operator == '&' else guards
+        right = guards | _positive_guards(expression.left) if expression.operator == '&' else guards
+        yield from _expression_guards(expression.left, left)
+        yield from _expression_guards(expression.right, right)
+    elif isinstance(expression, UnaryExpression):
+        yield from _expression_guards(expression.operand, guards)
+    elif isinstance(expression, CallExpression):
+        yield from _expression_guards(expression.argument, guards)
+
+
+def resolve_inactive_hero_buff(spec, content, catalog, rejected_token, active_heroes):
+    """保持共享循环的动作，仅处理确证不会触发的英雄树内增益读数。"""
+    owner = catalog.get(125043) or {}
+    if (spec != 'monk_brewmaster' or rejected_token != 'balanced_stratagem_physical'
+            or set(active_heroes) != {65} or owner.get('tree_index') != 3
+            or owner.get('subtree_id') != 66 or owner.get('spell_id') != 450889):
         return content, {}
-    lines = content.splitlines(keepends=True)
-    for line, ranges in edits.items():
-        for start, end, value in sorted(set(ranges), reverse=True):
-            lines[line] = lines[line][:start] + value + lines[line][end:]
-    return ''.join(lines), substitutions
+    # 构造器和 proc 回调均受祥和宗师 Balanced Stratagem（450889）控制。
+    document = parse(content)
+    prefix = f'buff.{rejected_token}.'
+    wanted = {(ident, loc) for ident, loc, _ in analyze(document).symbols.expression_identifiers if ident.startswith(prefix)}
+    guarded = set()
+    for line in document.lines:
+        if not isinstance(line, ActionAssignment):
+            continue
+        for action in line.actions:
+            if not isinstance(action, ActionEntry):
+                continue
+            for option in action.options:
+                if not isinstance(option, Option) or option.name != 'if':
+                    continue
+                for ident, guards in _expression_guards(option.expression):
+                    if (ident.name in (prefix + 'up', prefix + 'stack') and 'hero_tree.master_of_harmony' in guards
+                            and guards & {'talent.balanced_stratagem', 'talent.balanced_stratagem.enabled'}):
+                        guarded.add((ident.name, ident.range))
+    if guarded != wanted:
+        return content, {}
+    return _replace_identifiers(content, ((ident, loc, 0) for ident, loc in guarded))
 
 
 def derive_hero_entries(spec, source, target, nodes, catalog, node_entries, constraints, preferred=None):
@@ -350,10 +447,14 @@ class NativePtrInspector:
         output = result.stdout + '\n' + result.stderr
         build = BUILD_LINE.search(output)
         if result.returncode or (build and build[1] != self.build) or (require_banner and not build):
-            if 'No active players in sim!' in output:
+            if result.returncode and (node := incompatible_choice_node(output)):
+                detail = f'Node {node} is not a choice node but has index selection.'
+            elif 'No active players in sim!' in output:
                 detail = 'No active players in sim!'
             elif result.returncode and (token := missing_talent_token(output)):
                 detail = f"Talent '{token}' not found."
+            elif result.returncode and (token := missing_buff_token(output)):
+                detail = f"Buff '{token}' not found."
             else:
                 detail = (result.stderr or result.stdout).strip()[-400:]
             raise ValueError(f'目标 SimC 回读失败（退出 {result.returncode}）：{detail}')
@@ -361,12 +462,14 @@ class NativePtrInspector:
 
     def _input(self, directory, equipment, talent_input, extra):
         path = Path(directory) / 'input.simc'
+        class_name, _, spec = _equipment_actor(equipment)
+        actor_option = 'evoker.make_simplified_if_alone=0\n' if (class_name, spec) == ('evoker', 'augmentation') else ''
         path.write_text('ptr=1\nstrict_parsing=1\nitem_db_source=local\nthreads=1\niterations=1\n'
                         'max_time=1\nfixed_time=1\nvary_combat_length=0\n' + equipment.rstrip() + '\n' +
-                        talent_input + '\n' + extra + '\n', encoding='utf-8')
+                        actor_option + talent_input + '\n' + extra + '\n', encoding='utf-8')
         return [f'input={path}']
 
-    def inspect_talent(self, spec, equipment, code):
+    def _talent_evidence(self, spec, equipment, code):
         if not TalentBuildCodeDecoder.matches_spec(code, *_simc_spec_identity(spec)):
             raise ValueError('原生导入串头部和目标专精不符')
         with TemporaryDirectory(prefix='ptr-native-talent-') as temp:
@@ -376,6 +479,13 @@ class NativePtrInspector:
             args = self._input(temp, equipment, f'talents={code}', extra)
             output = self._run(temp, args, require_banner=False)
             data = self._read_json(destination)
+        return data, output
+
+    def inspect_activated_hero(self, spec, equipment, code):
+        return _activated_hero(spec, *self._talent_evidence(spec, equipment, code))[1]
+
+    def inspect_talent(self, spec, equipment, code):
+        data, output = self._talent_evidence(spec, equipment, code)
         return read_native_talent_selection(spec, data, output, self.catalog, self.node_entries, self.tiered_nodes,
                                             self.native_grants(spec))
 
@@ -443,10 +553,9 @@ class NativePtrInspector:
             args = self._input(temp, equipment, talents, f'{actions}\nlog=1\njson2={path}')
             output = self._run(temp, args)
             actors = self._read_json(path).get('sim', {}).get('players') or []
-        if len(actors) != 1:
-            raise ValueError('原生装备回读没有唯一玩家')
+        actor = _select_json_gear_actor(equipment, actors)
         gear = {}
-        for slot, row in (actors[0].get('gear') or {}).items():
+        for slot, row in (actor.get('gear') or {}).items():
             slot = EQUIPMENT_SLOT_ALIASES.get(slot, slot)
             _, _, options = _parse_line(f'{slot}={row.get("encoded_item", "")}')
             if options.get('id', '').isdigit():

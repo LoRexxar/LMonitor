@@ -23,7 +23,10 @@ from botend.services.simc_ptr_inputs import (
     ALL_SPECS, _equipment_slots, _native_gear_choice, _native_talent_picks, _observed_profiles, _profile_choices, _weapon_layout,
     _verify_native_apl, prepare_ptr_inputs, publish_ptr_inputs, read_raid_observations,
 )
-from botend.services.simc_ptr_native import _actual_ranks, derive_hero_entries, read_native_talent_selection, resolve_absent_talent_conditions
+from botend.services.simc_ptr_native import (
+    NativePtrInspector, _actual_ranks, _select_json_gear_actor, derive_hero_entries,
+    incompatible_choice_node, read_native_talent_selection, resolve_absent_talent_conditions, resolve_inactive_hero_buff,
+)
 from botend.services.simc_skill_damage import SimcSkillDamageSnapshotService
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage
 from botend.services.simc_task_service import TaskCreationError, _check_resource_specs, _validate_executable_resource_state
@@ -39,6 +42,34 @@ EQUIPMENT = DEFAULT_PLAYER.replace('spec=fury', 'spec=arms')
 
 
 class PtrNativeInputEvidenceTests(SimpleTestCase):
+    def test_augmentation_disables_simulated_teammates_and_selects_exact_actor(self):
+        equipment = 'evoker="PTR_evoker_augmentation"\nspec=augmentation\nlevel=90'
+        inspector = object.__new__(NativePtrInspector)
+        with patch('pathlib.Path.write_text') as write:
+            inspector._input('scratch', equipment, '', 'actions=wait')
+        self.assertIn('spec=augmentation\nlevel=90\nevoker.make_simplified_if_alone=0\n', write.call_args.args[0])
+        target = {'name': 'PTR_evoker_augmentation', 'specialization': 'Augmentation Evoker', 'gear': {'head': {}}}
+        wrong_spec = {**target, 'specialization': 'Preservation Evoker'}
+        other_actor = {**target, 'name': 'Bob Shadow1'}
+        self.assertEqual(_select_json_gear_actor(equipment, [wrong_spec, other_actor, target]), target)
+        with self.assertRaisesMessage(ValueError, '唯一玩家'):
+            _select_json_gear_actor(equipment, [target, target])
+
+    def test_brewmaster_buff_only_binds_guarded_unreachable_harmony_conditions(self):
+        owner = {125043: {'tree_index': 3, 'subtree_id': 66, 'spell_id': 450889}}
+        content = ('actions=call_action_list,name=shado_pan\n'
+                   'actions.shado_pan+=/keg_smash,if=(hero_tree.master_of_harmony&active_enemies<2&'
+                   'buff.balanced_stratagem_physical.stack>=2&talent.balanced_stratagem|'
+                   'hero_tree.shadopan&active_enemies>=5&talent.efficient_training)')
+        token = 'balanced_stratagem_physical'
+        repaired, changes = resolve_inactive_hero_buff('monk_brewmaster', content, owner, token, [65])
+        self.assertEqual(repaired, content.replace('buff.balanced_stratagem_physical.stack', '0'))
+        self.assertEqual(changes, {'buff.balanced_stratagem_physical.stack': 0})
+        self.assertEqual(resolve_inactive_hero_buff('monk_brewmaster', content, owner, token, [65, 66]), (content, {}))
+        unsafe = content + '\nactions+=/tiger_palm,if=buff.balanced_stratagem_physical.up'
+        self.assertEqual(resolve_inactive_hero_buff('monk_brewmaster', unsafe, owner, token, [65]), (unsafe, {}))
+        self.assertEqual(incompatible_choice_node('Node 101093 is not a choice node but has index selection.'), 101093)
+
     def test_absent_talents_keep_boolean_rank_and_action_semantics(self):
         catalog = {
             1: {'class_id': 1, 'tree_index': 2, 'spec_ids': [71], 'name': 'Massacre'},
@@ -226,7 +257,7 @@ class PtrInputPreparationTests(TestCase):
         def refuse_healing(*args, **kwargs):
             raise ValueError('No active players in sim!')
 
-        inspector = SimpleNamespace(inspect_gear=refuse_healing)
+        inspector = SimpleNamespace(inspect_gear=refuse_healing, replay_initialization=refuse_healing)
         report = prepare_ptr_inputs(self.snapshot, specs=(spec,), inspector=inspector, observation_build='12.2.0.71330',
                                     frozen={spec: {'heroes': {19: name}, 'rows': [
                                         {'equipment': equipment, 'exact_build': False, 'frozen_slots': slots},

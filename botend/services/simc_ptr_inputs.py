@@ -29,7 +29,8 @@ from botend.services.simc_player_config import (
     canonical_simc_profile_key, validate_default_player_baseline,
 )
 from botend.services.simc_ptr_native import (
-    derive_hero_entries, missing_talent_token, observed_selection, resolve_absent_talent_conditions, selection_matches,
+    derive_hero_entries, incompatible_choice_node, missing_buff_token, missing_talent_token, observed_selection,
+    resolve_absent_talent_conditions, resolve_inactive_hero_buff, selection_matches,
 )
 from botend.services.simc_skill_actor_page import ActorDocumentParser, ActorPageError
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage
@@ -252,7 +253,20 @@ def replay_native_apls(specs, apl, samples, baseline, inspector):
                     if substitutions:
                         changes.update(substitutions)
                         continue
+                    buff = missing_buff_token(str(error))
+                    if buff and spec == 'monk_brewmaster':
+                        try:
+                            actual_hero = inspector.inspect_activated_hero(spec, gear, code)
+                        except ValueError as activation_error:
+                            result['hero_activation_reason'] = str(activation_error)
+                        else:
+                            content, scoped = resolve_inactive_hero_buff(spec, content, inspector.catalog, buff, [actual_hero])
+                            if scoped:
+                                result['inactive_hero_buff_conditions'] = scoped
+                                continue
                     result.update(status='init_rejected', reason=str(error))
+                    if node := incompatible_choice_node(str(error)):
+                        result['incompatible_choice_node'] = node
                     break
                 if actual['slots'] != {slot: {'id': item, 'ilevel': level} for slot, (item, level) in wanted.items()}:
                     result.update(status='init_rejected', reason='原生保存的物品或装等不符')
@@ -768,20 +782,30 @@ def _verify_apl(content, profile, talents, validate):
 
 def _verify_native_apl(spec, content, profile, talents, validate, catalog):
     substitutions = {}
+    scoped_buffs = {}
     while True:
         result = _verify_apl(content, profile, talents, validate)
         checked = [row for row in result.get('hero_checks', ()) if row.get('errors') or row['verified_targets']]
         if not checked or any(row['verified_targets'] for row in checked):
             break
         rejected = {missing_talent_token(error) for row in checked for error in row.get('errors', ())}
-        if len(rejected) != 1:
+        if len(rejected) == 1:
+            content, changes = resolve_absent_talent_conditions(spec, content, catalog, rejected.pop())
+            if changes:
+                substitutions.update(changes)
+                continue
+        rejected_buffs = {missing_buff_token(error) for row in checked for error in row.get('errors', ())}
+        if len(rejected_buffs) != 1:
             break
-        content, changes = resolve_absent_talent_conditions(spec, content, catalog, rejected.pop())
-        if not changes:
+        content, scoped = resolve_inactive_hero_buff(spec, content, catalog, rejected_buffs.pop(),
+                                                     [row['hero_id'] for row in checked])
+        if not scoped:
             break
-        substitutions.update(changes)
+        scoped_buffs.update(scoped)
     if substitutions:
         result['unavailable_talent_conditions'] = substitutions
+    if scoped_buffs:
+        result['inactive_hero_buff_conditions'] = scoped_buffs
     return result
 
 
@@ -890,6 +914,14 @@ def prepare_ptr_inputs(snapshot, *, raid=None, native_source=None, include_mplus
                     if observed_pick:
                         pick = {**pick, **observed_pick, 'validation': 'reference',
                                 'reason': profile.get('reason') or pick['reason']}
+                        if profile.get('content'):
+                            try:
+                                inspector.replay_initialization(profile['content'], pick['code'], 'actions=/wait,sec=1')
+                            except ValueError as error:
+                                if node := incompatible_choice_node(str(error)):
+                                    pick.update(incompatible_choice_node=node,
+                                                reason=f'执行构建节点 {node} 不接受观测构建的选择索引，仅保留原串查阅')
+                                pick['reference_initialization_error'] = str(error)
             elif retained_pick and not choices.get(hero):
                 pick = {**retained_pick, 'validation': 'pending'}
             elif not talent_version:
@@ -980,6 +1012,8 @@ def publish_ptr_inputs(report):
                      'verified_talent_hashes': [check['talent_hash'] for check in apl['hero_checks'] if check.get('talent_hash')]}
             if apl.get('unavailable_talent_conditions'):
                 scope['unavailable_talent_conditions'] = apl['unavailable_talent_conditions']
+            if apl.get('inactive_hero_buff_conditions'):
+                scope['inactive_hero_buff_conditions'] = apl['inactive_hero_buff_conditions']
             verified_names = '、'.join(check['hero_name'] for check in apl['hero_checks'] if check.get('talent_hash'))
             label = f'（已验 {verified_names}）' if partial else ''
             saved_apl, updated = _write(SimcApl, lookup, {'source': SOURCE, 'owner_user_id': None, 'is_system': True}, {
