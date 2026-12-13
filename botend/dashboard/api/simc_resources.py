@@ -922,6 +922,7 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
                     'gear_mastery': profile.gear_mastery,
                     'gear_versatility': profile.gear_versatility,
                     'is_active': profile.is_active,
+                    'is_ptr_reference': profile.is_ptr_reference,
                 })
             else:
                 # 用户配置与迁移后的 SimC 上游默认玩家属于同一 Profile 资源库。
@@ -959,7 +960,7 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
                     profiles = profiles.only(
                         'user_id', 'name', 'spec', 'class_name', 'version', 'use_ptr',
                         'player_config_mode', 'battlenet_region', 'battlenet_realm',
-                        'battlenet_character', 'is_active', 'source', 'sync_version',
+                        'battlenet_character', 'is_active', 'source', 'sync_version', 'system_key',
                     ).annotate(equipment_length=Length('player_equipment'))
 
                 profile_list = []
@@ -982,7 +983,8 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
                         'battlenet_character': getattr(profile, 'battlenet_character', '') or '',
                         'is_active': profile.is_active,
                         'is_system': is_system,
-                        'can_edit': is_admin or not is_system,
+                        'is_ptr_reference': profile.is_ptr_reference,
+                        'can_edit': not profile.is_ptr_reference and (is_admin or not is_system),
                         'can_delete': not is_system,
                         'source': profile.source,
                         'sync_version': getattr(profile, 'sync_version', '') or '',
@@ -1270,6 +1272,8 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
                             )
                         )
                     source_profile = source_profiles.get(id=copy_from_id)
+                    if source_profile.is_ptr_reference:
+                        return JsonResponse({'success': False, 'error': '此 PTR 配置仅供查阅'}, status=400)
                     if self._profile_mode(source_profile) == 'attribute_only':
                         validate_player_baseline(source_profile.player_equipment)
                     
@@ -1508,6 +1512,8 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
             if not _is_simc_admin(request.user):
                 profile_query &= models.Q(user_id=request.user.id, is_active=True)
             profile = SimcProfile.objects.get(profile_query)
+            if profile.is_ptr_reference:
+                return JsonResponse({'success': False, 'error': '此 PTR 配置仅供查阅'}, status=400)
 
             # Detail view uses a narrow equipment editor: only item IDs and item
             # levels are client supplied; the rest of the exported player block
@@ -2115,7 +2121,8 @@ class SimcTalentStringAPIView(DashboardPermissionRequiredMixin, View):
             'is_selectable': bool(row.is_selectable), 'owner_user_id': row.owner_user_id,
             'created_at': row.created_at.isoformat() if row.created_at else '',
             'modified_at': row.modified_at.isoformat() if row.modified_at else '',
-            'can_edit': _is_simc_admin(request.user) or (not is_system and row.owner_user_id == request.user.id),
+            'is_ptr_reference': row.is_ptr_reference,
+            'can_edit': not row.is_ptr_reference and (_is_simc_admin(request.user) or (not is_system and row.owner_user_id == request.user.id)),
             'can_delete': not is_system and row.owner_user_id == request.user.id,
         }
 
@@ -2209,6 +2216,8 @@ class SimcTalentStringAPIView(DashboardPermissionRequiredMixin, View):
             row = SimcTalentString.objects.filter(id=data.get('id')).first()
             if row is None or not (_is_simc_admin(request.user) or (not row.is_system and row.owner_user_id == request.user.id)):
                 return JsonResponse({'success': False, 'error': '天赋字符串不存在或无权编辑'}, status=404)
+            if row.is_ptr_reference:
+                return JsonResponse({'success': False, 'error': '此 PTR 天赋仅供查阅'}, status=400)
             name = str(data.get('name', row.name) or '').strip()
             spec = str(data.get('spec', row.spec) or '').strip().lower()
             talent = str(data.get('talent', row.talent) or '').strip()

@@ -5,13 +5,15 @@ from hashlib import file_digest
 import json
 from pathlib import Path
 import re
+from types import SimpleNamespace
 
 from django.core.management.base import BaseCommand, CommandError
 
 from botend.models import SimcBackendBinary, SimcSkillDamageSnapshot
 from botend.services.simc_heavy_job_lock import SimcHeavyJobLockBusy, acquire_simc_heavy_job_lock
 from botend.services.simc_ptr_inputs import (
-    ALL_SPECS, prepare_ptr_inputs, publish_ptr_inputs, read_frozen_observations, read_raid_observations,
+    ALL_SPECS, prepare_ptr_inputs, publish_ptr_inputs, read_frozen_observations, read_native_replay_bundle,
+    read_raid_observations, replay_native_apls,
 )
 from botend.services.simc_ptr_native import NativePtrInspector
 from botend.services.simc_skill_damage import _probe_ptr_game_build
@@ -25,6 +27,7 @@ class Command(BaseCommand):
         parser.add_argument('--snapshot-id', type=int, required=True, help='已验明身份的 PTR 技能归一化快照 ID')
         parser.add_argument('--raid-observations', type=Path, help='同构建脱敏 PTR 单体团本 JSON，可省略')
         parser.add_argument('--frozen-inputs', type=Path, help='只读留档中的 replay-inputs.json，须匹配目标快照')
+        parser.add_argument('--replay-coverage', type=Path, help='隔离环境回放已校验的覆盖留档，仅原生初始化')
         parser.add_argument('--talent-observation-build', help='用于解码观察码的 PTR 天赋资料构建，默认目标或留档构建')
         parser.add_argument('--dbc-dir', type=Path, help='执行构建 TraitNodeXTraitNodeEntry.csv 所在已核验目录，用于推导缺树')
         parser.add_argument('--include-mplus', action='store_true', help='读取既有 12.2 PTR 大秘境观察作补充，不发起采集')
@@ -56,6 +59,8 @@ class Command(BaseCommand):
         return path, digest
 
     def handle(self, *args, **options):
+        if options['replay_coverage']:
+            return self._replay(options)
         if options['apply'] and not options['validate']:
             raise CommandError('--apply 需要 --validate')
         snapshot = SimcSkillDamageSnapshot.objects.filter(
@@ -113,7 +118,8 @@ class Command(BaseCommand):
             raise CommandError(str(error)) from error
 
         self.stdout.write(f'{snapshot.game_build} · {snapshot.simc_revision} · 快照 {snapshot.pk}')
-        statuses = {'passed': '校验通过', 'pending': '待原生校验', 'missing': '资料缺失', 'failed': '未通过'}
+        statuses = {'passed': '校验通过', 'pending': '待原生校验', 'missing': '资料缺失', 'failed': '未通过',
+                    'reference': '仅资料，不可用于模拟'}
         sources = {'raid_single_target': '团本单体观察', 'simc_ptr_mid3': 'PTR MID3 原生', 'mplus_support': 'PTR 大秘境补充',
                    'inferred_hero_swap': '同专精已验代表推导'}
         for entry in report['specializations']:
@@ -135,3 +141,28 @@ class Command(BaseCommand):
                               f'装备 {sources.get(profile.get("source"), "")} {statuses[profile["validation"]]}{gear_evidence} '
                               f'{profile.get("reason") or profile.get("decision", "")}｜天赋 {talents}｜'
                               f'APL {statuses[apl["validation"]]}{apl_scope} {apl.get("reason", "")}')
+
+    def _replay(self, options):
+        if options['apply'] or not options['validate'] or not options['simc_binary'] or not options['output']:
+            raise CommandError('留档回放需要 --validate、隔离二进制和 --output，且禁止 --apply')
+        if any(options[name] for name in ('frozen_inputs', 'raid_observations', 'include_mplus', 'simc_source',
+                                          'talent_observation_build')):
+            raise CommandError('留档回放使用包内快照和观察来源')
+        if options['output'].exists():
+            raise CommandError('报告路径已存在，请指定新文件')
+        try:
+            snapshot, apl, samples, baseline = read_native_replay_bundle(options['replay_coverage'], options['snapshot_id'])
+            if baseline['environment']['binary_sha256'] != options['binary_sha256']:
+                raise ValueError('回放二进制与冻结原生证据不符')
+            with acquire_simc_heavy_job_lock():
+                identity = SimpleNamespace(**snapshot)
+                path, digest = self._binary(options, identity)
+                inspector = NativePtrInspector(path, identity, dbc_dir=options['dbc_dir'])
+                results = replay_native_apls(set(options['spec'] or ()), apl, samples, baseline, inspector)
+            with options['output'].open('x', encoding='utf-8') as handle:
+                json.dump({'snapshot': snapshot, 'binary_sha256': digest, 'results': results}, handle, ensure_ascii=False, indent=2)
+                handle.write('\n')
+        except (OSError, ValueError, KeyError, TypeError, SimcHeavyJobLockBusy) as error:
+            raise CommandError(str(error)) from error
+        passed = sum(row['status'] == 'init_pass' for row in results)
+        self.stdout.write(f'{passed}/{len(results)} 项通过原生初始化，详见 {options["output"]}')

@@ -798,6 +798,8 @@ def _validate_executable_resource_state(resource, resource_type: str) -> None:
     to the resource-list APIs; task creation must also support administrators
     and explicit cross-owner simulation requests.
     """
+    if resource_type in ('profile', 'talent') and resource.is_ptr_reference:
+        raise TaskCreationError('此 PTR 资源仅供查阅，不能用于创建模拟任务')
     if resource_type == 'profile':
         if not resource.is_active:
             raise TaskCreationError(f"Profile {resource.id} is not active")

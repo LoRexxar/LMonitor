@@ -2051,6 +2051,7 @@ class SimcProfile(models.Model):
     SOURCE_SIMC_UPSTREAM = 'simc_upstream'
     SOURCE_WCL = 'wcl'
     SOURCE_PTR_PREPARED = 'ptr_prepared'
+    PTR_REFERENCE_PREFIX = 'ptr_prepared:reference:'
     SYSTEM_PRESET_SOURCES = (SOURCE_SIMC_UPSTREAM, SOURCE_WCL)
     VISIBLE_SYSTEM_PRESET_SOURCES = (*SYSTEM_PRESET_SOURCES, SOURCE_PTR_PREPARED)
     SOURCE_CHOICES = (
@@ -2091,6 +2092,11 @@ class SimcProfile(models.Model):
     def is_system_preset(self):
         return self.user_id is None and self.source in self.VISIBLE_SYSTEM_PRESET_SOURCES
 
+    @property
+    def is_ptr_reference(self):
+        return (self.user_id is None and self.source == self.SOURCE_PTR_PREPARED
+                and (self.system_key or '').startswith(self.PTR_REFERENCE_PREFIX))
+
     def save(self, *args, **kwargs):
         # The canonical key is derived rather than caller-controlled, so SQLite
         # and MySQL both enforce one active upstream baseline per spec and branch.
@@ -2105,6 +2111,7 @@ class SimcProfile(models.Model):
 class SimcTalentString(models.Model):
     """可独立选择、按专精归属的 SimC 天赋字符串资源。"""
     PTR_PREPARED_PREFIX = 'ptr_prepared:'
+    PTR_REFERENCE_PREFIX = SimcProfile.PTR_REFERENCE_PREFIX
     name = models.CharField(max_length=200)
     spec = models.CharField(max_length=100, default='fury')
     talent = models.CharField(max_length=2000)
@@ -2127,6 +2134,10 @@ class SimcTalentString(models.Model):
         db_table = 'simc_talent_string'
         ordering = ['name', 'id']
         indexes = [models.Index(fields=['spec', 'is_active', 'is_selectable'])]
+
+    @property
+    def is_ptr_reference(self):
+        return self.is_system and self.owner_user_id is None and (self.system_key or '').startswith(self.PTR_REFERENCE_PREFIX)
 
 
 class SimcSecondaryStatRule(models.Model):

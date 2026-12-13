@@ -1628,7 +1628,8 @@ class SimcPlayerConfigDetailAPIView(DashboardPermissionRequiredMixin, View):
             'version': profile.version,
             'is_active': profile.is_active,
             'is_system': profile.is_system_preset,
-            'can_edit': (
+            'is_ptr_reference': profile.is_ptr_reference,
+            'can_edit': not profile.is_ptr_reference and (
                 _is_simc_admin(request.user)
                 or (profile.user_id == request.user.id and profile.is_active)
             ),

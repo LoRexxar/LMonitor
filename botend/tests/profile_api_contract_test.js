@@ -146,8 +146,8 @@ test('list filters before pagination; changing catalog selection resets the page
     const h = await harness(t);
     const profiles = Array.from({ length: 21 }, (_, i) => ({
         id: i + 1, canonical_spec: 'mage_frost', spec: i % 2 ? 'mage_frost' : 'frost',
-        name: `Profile ${i + 1}`, is_system: i === 0, is_active: true,
-        can_edit: i !== 0, can_delete: i !== 0,
+        name: `Profile ${i + 1}`, is_system: i === 0 || i === 20, is_active: i !== 20,
+        is_ptr_reference: i === 20, can_edit: i !== 0 && i !== 20, can_delete: i !== 0 && i !== 20,
         player_config_mode: i === 1 ? 'manual_equipment' : 'attribute_only',
         has_player_equipment: i === 1,
     }));
@@ -177,6 +177,9 @@ test('list filters before pagination; changing catalog selection resets the page
     h.select('#simc-wb-profile-pagination [data-page="2"]').click();
     await tick();
     assert.deepEqual(h.rows(), [21]);
+    const reference = h.select('[data-profile-row-action="view"][data-profile-id="21"]').closest('tr');
+    assert.match(reference.textContent, /仅资料 · 不可模拟/);
+    assert.equal(reference.querySelector('[data-profile-row-action="simulate"], [data-profile-row-action="copy"]'), null);
     filter.value = 'catalog_new_spec';
     filter.dispatchEvent(new h.window.Event('change'));
     await tick();

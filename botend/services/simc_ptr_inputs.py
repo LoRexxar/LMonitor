@@ -2,11 +2,13 @@
 
 from collections import Counter, defaultdict
 from hashlib import sha256
+import json
 from math import isfinite
 from pathlib import PurePosixPath
 import re
 from statistics import median
 import subprocess
+import tarfile
 
 from django.db import transaction
 from django.core.exceptions import ValidationError
@@ -26,7 +28,9 @@ from botend.services.simc_player_config import (
     EQUIPMENT_SLOT_ALIASES, EQUIPMENT_SLOTS, SLOT_LABELS, _parse_line,
     canonical_simc_profile_key, validate_default_player_baseline,
 )
-from botend.services.simc_ptr_native import derive_hero_entries, observed_selection, selection_matches
+from botend.services.simc_ptr_native import (
+    derive_hero_entries, observed_selection, resolve_absent_talent_conditions, selection_matches,
+)
 from botend.services.simc_skill_actor_page import ActorDocumentParser, ActorPageError
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage
 from botend.services.simc_wcl_profile_recovery import serialize_wcl_actor
@@ -185,6 +189,67 @@ def read_frozen_observations(document, snapshot):
         groups[spec] = {'rows': rows, 'heroes': {tree['id']: tree['zh'] or tree['en']
                                                  for tree in record['hero_trees'].values()}}
     return groups
+
+
+def read_native_replay_bundle(path, snapshot_id):
+    try:
+        with tarfile.open(path, 'r:gz') as archive:
+            manifest = json.load(archive.extractfile('SHA256.json'))
+
+            def read(name):
+                raw = archive.extractfile(name).read()
+                if sha256(raw).hexdigest() != manifest[name]:
+                    raise ValueError(f'原生回放成员哈希不符：{name}')
+                return json.loads(raw)
+
+            apl = read('normalization-apls.json')
+            samples = read('mplus-replay.json')
+            baseline = read('native-proof.json')
+    except tarfile.TarError as error:
+        raise ValueError('原生回放留档无法读取') from error
+    if apl['display'] != snapshot_id:
+        raise ValueError('回放包对应的快照 ID 不一致')
+    snapshot = next((row for row in apl['snapshots'] if row['id'] == snapshot_id and row['status'] == 'succeeded'), None)
+    if not snapshot or not re.fullmatch(r'12\.2\.\d+\.\d+', snapshot['game_build']):
+        raise ValueError('回放包缺少目标 PTR 快照身份')
+    return snapshot, apl, samples, baseline
+
+
+def replay_native_apls(specs, apl, samples, baseline, inspector):
+    receipts = {(row['spec'], row['hero'], row['mode']): row for row in baseline['results']}
+    results = []
+    for row in samples['inputs']:
+        spec, hero, code = row['spec'], row['hero'], row['talents']
+        if specs and spec not in specs:
+            continue
+        if spec not in ALL_SPECS or not TalentBuildCodeDecoder.matches_spec(code, *_simc_spec_identity(spec)):
+            raise ValueError('回放样本的专精和天赋串不符')
+        gear, wanted = _equipment(spec, row['profile'])
+        items = {EQUIPMENT_SLOT_ALIASES.get(slot, slot): (item['id'], item['itemLevel'])
+                 for slot, item in row['items'].items()}
+        if wanted != items:
+            raise ValueError(f'{spec} 回放观察的逐槽物品或装等不符')
+        for mode, bucket in (('actor_noop', None), ('default_apl', 'defaults'), ('derived_apl', 'derived')):
+            previous = receipts.get((spec, hero, mode))
+            if not previous:
+                continue
+            actions = apl[bucket][spec]['actions'] if bucket else ['actions=/wait,sec=1']
+            if any(not APL_LINE.match(line) or '\n' in line or '\r' in line for line in actions):
+                raise ValueError(f'{spec} 回放包含不支持的 APL 指令')
+            content, changes = resolve_absent_talent_conditions(spec, '\n'.join(actions), inspector.catalog)
+            result = {'spec': spec, 'hero_id': hero, 'mode': mode, 'before': previous['status'],
+                      'unavailable_talent_conditions': changes}
+            try:
+                actual = inspector.replay_initialization(gear, code, content)
+                if actual['slots'] != {slot: {'id': item, 'ilevel': level} for slot, (item, level) in wanted.items()}:
+                    raise ValueError('原生保存的物品或装等不符')
+                if not actual['talent_text_equal']:
+                    raise ValueError('原生保存的导入文本不符')
+                result.update(status='init_pass', native_readback=actual)
+            except ValueError as error:
+                result.update(status='init_rejected', reason=str(error))
+            results.append(result)
+    return results
 
 
 def _positive_number(value, *, string=False):
@@ -426,7 +491,7 @@ def _talent_choices(spec, talent_version, raid, native, mplus, hero_ids):
 
 
 def _native_gear_choice(choices, role, inspector):
-    fallback, failures = None, Counter()
+    fallback, reference, failures = None, None, Counter()
     checked = set()
     for choice in choices:
         variants = tuple(dict.fromkeys(filter(None, (choice['content'], choice.get('frozen_content')))))
@@ -456,8 +521,13 @@ def _native_gear_choice(choices, role, inspector):
                 raise ValueError('原生装备装等与已取证观察不符')
             except ValueError as error:
                 failures[str(error)] += 1
+                if role == 'healer' and choice.get('frozen_content') and 'No active players in sim!' in str(error):
+                    reference = reference or {**choice, 'content': choice['frozen_content'], 'validation': 'reference',
+                                              'reason': '目标 SimC 未启用该治疗专精，保留实测装备供查阅'}
     if fallback:
         return fallback
+    if reference:
+        return {**reference, 'native_rejections': dict(failures)}
     return {'validation': 'failed' if failures else 'missing', 'native_rejections': dict(failures),
             'reason': next(iter(failures), '缺少同修订原生装备及可用的完整观察套装')}
 
@@ -663,7 +733,7 @@ def prepare_ptr_inputs(snapshot, *, raid=None, native_source=None, include_mplus
         if rejected:
             profile['rejected_loadouts'] = dict(rejected)
         stored_talents = [{'talent': native_talents.get(key)}, *native_rows]
-        if inspector and profile.get('content'):
+        if inspector and profile['validation'] == 'passed':
             # 单体团本来源按执行构建解析，目录来自不同构建时不套用位序。
             raid_talents = samples if observation_build in (None, snapshot.game_build) else ()
             picks, failures = _native_talent_picks(spec, profile['content'], provider, (
@@ -676,11 +746,16 @@ def prepare_ptr_inputs(snapshot, *, raid=None, native_source=None, include_mplus
         talents = []
         for hero in sorted(hero_ids):
             label = (retained.get('heroes', {}).get(hero) or hero_subtree_name_zh(hero_subtree_name_by_id(hero)) or str(hero))
+            observed = next((row for row in frozen_talents if row['observed_hero_id'] == hero), None)
             if inspector:
                 reasons = failures.get(hero, failures.get(None, {}))
                 pick = picks.get(hero) or {'validation': 'failed' if reasons else 'missing',
                                           'reason': next(iter(reasons), '缺少可在目标二进制回读的本树候选'),
                                           'native_rejections': dict(reasons)}
+                if role == 'healer' and not actor and observed and pick['validation'] != 'passed':
+                    pick = {**pick, 'validation': 'reference', 'code': observed['talent'], 'source': 'mplus_support',
+                            'samples': observed['talent_count'], 'observation_talent_build': observation_build,
+                            'reason': profile.get('reason') or pick['reason']}
             elif frozen_talents and not choices.get(hero):
                 pick = next(({'code': row['talent'], 'source': 'mplus_support', 'samples': row['talent_count'],
                               'hero_sample_total': row.get('hero_sample_total'), 'validation': 'pending',
@@ -696,11 +771,21 @@ def prepare_ptr_inputs(snapshot, *, raid=None, native_source=None, include_mplus
             talents.append({'hero_id': hero, 'hero_name': label, **pick})
 
         if role == 'healer' and not actor:
+            if inspector and profile['validation'] == 'passed':
+                profile.update(validation='reference', reason='原生可初始化装备，缺少验证通过的治疗循环')
+            for talent in talents:
+                if talent['validation'] == 'passed':
+                    talent.update(validation='reference', reason='原生选点已核，缺少验证通过的治疗循环')
             apl = {'validation': 'missing', 'reason': '无目标 PTR 治疗归一化及已验证的纯治疗循环，装备与天赋独立取证'}
         else:
             try:
                 content = _apl_content(snapshot, actor, templates.get(spec), spec)
+                substitutions = {}
+                if inspector:
+                    content, substitutions = resolve_absent_talent_conditions(spec, content, inspector.catalog)
                 apl = _verify_apl(content, profile, talents, validate)
+                if substitutions:
+                    apl['unavailable_talent_conditions'] = substitutions
             except (ValueError, TypeError, KeyError, ActorPageError) as error:
                 apl = {'validation': 'failed', 'reason': str(error)}
         report['specializations'].append({
@@ -732,14 +817,18 @@ def publish_ptr_inputs(report):
         class_name = spec.split('_', 1)[0]
         title = f'[PTR 12.2 单体] {spec}'
         profile, apl = entry['profile'], entry['apl']
-        if profile['validation'] == 'passed':
+        if profile['validation'] in ('passed', 'reference'):
+            reference = profile['validation'] == 'reference'
             evidence = {'raid_single_target': '团本观察', 'simc_ptr_mid3': 'MID3 基线',
                         'mplus_support': '大秘境观察'}[profile['source']]
             confidence = '，低样本' if profile.get('low_sample') else ''
-            _write(SimcProfile, {'system_key': PREFIX + spec}, {'source': SOURCE, 'user_id': None, 'use_ptr': True}, {
-                'name': f'{title} 配装（{evidence}{confidence}）', 'class_name': class_name, 'spec': spec, 'version': '12.2',
-                'profile_set': 'PTR_RAID', 'player_equipment': profile['content'], 'sync_version': revision,
-                'player_config_mode': 'manual_equipment', 'is_active': True,
+            system_key = f'{SimcProfile.PTR_REFERENCE_PREFIX}{revision}:{spec}' if reference else PREFIX + spec
+            profile_title = (f'[PTR 12.2 仅资料] {spec} 配装（{evidence}）' if reference
+                             else f'{title} 配装（{evidence}{confidence}）')
+            _write(SimcProfile, {'system_key': system_key}, {'source': SOURCE, 'user_id': None, 'use_ptr': True}, {
+                'name': profile_title, 'class_name': class_name, 'spec': spec, 'version': '12.2',
+                'profile_set': 'PTR_REFERENCE' if reference else 'PTR_RAID', 'player_equipment': profile['content'],
+                'sync_version': revision, 'player_config_mode': 'manual_equipment', 'is_active': not reference,
             })
         saved_apl = None
         if apl['validation'] == 'passed':
@@ -751,6 +840,8 @@ def publish_ptr_inputs(report):
                      'message': '记录已通过 1 目标和 5 目标验证的英雄树及天赋串',
                      'coverage': apl['coverage'], 'verified_hero_ids': apl['verified_hero_ids'],
                      'verified_talent_hashes': [check['talent_hash'] for check in apl['hero_checks'] if check.get('talent_hash')]}
+            if apl.get('unavailable_talent_conditions'):
+                scope['unavailable_talent_conditions'] = apl['unavailable_talent_conditions']
             verified_names = '、'.join(check['hero_name'] for check in apl['hero_checks'] if check.get('talent_hash'))
             label = f'（已验 {verified_names}）' if partial else ''
             saved_apl, updated = _write(SimcApl, lookup, {'source': SOURCE, 'owner_user_id': None, 'is_system': True}, {
@@ -765,15 +856,22 @@ def publish_ptr_inputs(report):
             saved_apl = SimcApl.objects.filter(spec=spec, source=SOURCE, is_system=True, owner_user_id__isnull=True,
                                                sync_version=revision, is_active=True, is_selectable=True).first()
         for talent in entry['hero_talents']:
-            if talent['validation'] != 'passed':
+            if talent['validation'] not in ('passed', 'reference'):
                 continue
-            lookup = {'system_key': f'{PREFIX}{revision}:{spec}:{talent["hero_id"]}'}
+            reference = talent['validation'] == 'reference'
+            prefix = SimcTalentString.PTR_REFERENCE_PREFIX if reference else PREFIX
+            name = f'[PTR 12.2 仅资料] {spec}' if reference else title
+            lookup = {'system_key': f'{prefix}{revision}:{spec}:{talent["hero_id"]}'}
             _write(SimcTalentString, lookup, {'owner_user_id': None, 'is_system': True}, {
-                'name': f'{title} {talent["hero_name"]}', 'spec': spec, 'talent': talent['code'],
-                'hero_talent_names': [talent['hero_name']], 'is_active': True, 'is_selectable': True,
-                'default_apl_id': saved_apl.pk if saved_apl and saved_apl.ptr_prepared_allows_talent(talent['code']) else None,
+                'name': f'{name} {talent["hero_name"]}', 'spec': spec, 'talent': talent['code'],
+                'hero_talent_names': [talent['hero_name']], 'is_active': not reference, 'is_selectable': not reference,
+                'default_apl_id': saved_apl.pk if not reference and saved_apl and saved_apl.ptr_prepared_allows_talent(talent['code']) else None,
             })
+            if reference:
+                continue
             SimcTalentString.objects.filter(
                 system_key__startswith=PREFIX, system_key__endswith=f':{spec}:{talent["hero_id"]}',
                 owner_user_id__isnull=True, is_system=True, is_active=True,
-            ).exclude(**lookup).update(is_active=False, is_selectable=False)
+            ).exclude(system_key__startswith=SimcTalentString.PTR_REFERENCE_PREFIX).exclude(**lookup).update(
+                is_active=False, is_selectable=False,
+            )

@@ -12,9 +12,10 @@ from django.test import RequestFactory, SimpleTestCase, TestCase
 from django.utils import timezone
 
 from botend.dashboard.api.simc_resources import (
-    SimcTalentStringAPIView, SimcTalentStringCandidatesAPIView, _list_selectable_apl_for_spec,
+    SimcProfileAPIView, SimcTalentStringAPIView, SimcTalentStringCandidatesAPIView, _list_selectable_apl_for_spec,
     _resolve_home_creation_defaults,
 )
+from botend.dashboard.api.simc_tasks import SimcPlayerConfigDetailAPIView
 from botend.models import (PtrMplusConfig, PtrMplusFight, PtrMplusSample, SimcApl, SimcContentTemplate,
                            SimcProfile, SimcSkillDamageSnapshot, SimcTalentString, WowTalentVersion)
 from botend.services.simc_benchmark_config import benchmark_resource_querysets
@@ -22,10 +23,10 @@ from botend.services.simc_ptr_inputs import (
     ALL_SPECS, _equipment_slots, _native_gear_choice, _native_talent_picks, _observed_profiles, _profile_choices, _weapon_layout,
     prepare_ptr_inputs, publish_ptr_inputs, read_raid_observations,
 )
-from botend.services.simc_ptr_native import _actual_ranks
+from botend.services.simc_ptr_native import _actual_ranks, resolve_absent_talent_conditions
 from botend.services.simc_skill_damage import SimcSkillDamageSnapshotService
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage
-from botend.services.simc_task_service import TaskCreationError, _check_resource_specs
+from botend.services.simc_task_service import TaskCreationError, _check_resource_specs, _validate_executable_resource_state
 from botend.tests.test_simc_default_player_templates import BASE_TEMPLATE, DEFAULT_PLAYER
 from botend.tests.test_simc_skill_apl import DEFAULT, TREES, sample
 from botend.wow.talents.build_code import TalentBuildCodeEncoder
@@ -38,6 +39,23 @@ EQUIPMENT = DEFAULT_PLAYER.replace('spec=fury', 'spec=arms')
 
 
 class PtrNativeInputEvidenceTests(SimpleTestCase):
+    def test_absent_talents_keep_boolean_rank_and_action_semantics(self):
+        catalog = {
+            1: {'class_id': 1, 'tree_index': 2, 'spec_ids': [71], 'name': 'Massacre'},
+            2: {'class_id': 1, 'tree_index': 2, 'spec_ids': [73], 'name': 'Unstoppable Force'},
+            3: {'class_id': 1, 'tree_index': 3, 'spec_ids': [72], 'name': 'Immovable Object'},
+        }
+        content = ('# talent.massacre\n'
+                   'actions.variables=variable,name=execute_phase,value=(talent.massacre.enabled&target.health.pct<35)|target.health.pct<20\n'
+                   'actions+=/execute,if=talent.massacre.disabled&!talent.massacre&talent.massacre.rank=0\n'
+                   'actions+=/shield_slam,if=talent.unstoppable_force|talent.immovable_object')
+        output, substitutions = resolve_absent_talent_conditions('warrior_protection', content, catalog)
+        self.assertEqual(substitutions, {'talent.massacre.enabled': 0, 'talent.massacre.disabled': 1,
+                                         'talent.massacre': 0, 'talent.massacre.rank': 0})
+        self.assertEqual(output, content.replace('talent.massacre.enabled', '0').replace('talent.massacre.disabled', '1')
+                         .replace('!talent.massacre', '!0').replace('talent.massacre.rank', '0'))
+        self.assertEqual(resolve_absent_talent_conditions(SPEC, 'actions=execute,if=talent.massacre', catalog)[1], {})
+
     def test_cross_build_remaps_entries_preserves_rank_and_derives_other_tree(self):
         class_node = dict(talent_id=100, node_id=101, max_points=2, tree_type='class')
         left = dict(talent_id=200, node_id=201, max_points=1, tree_type='hero', db2_subtree_id=60)
@@ -134,6 +152,49 @@ class PtrInputPreparationTests(TestCase):
         self.snapshot.save(update_fields=['data_branch'])
         with self.assertRaisesMessage(CommandError, '12.2 PTR 快照'):
             call_command('prepare_ptr_simc_inputs', snapshot_id=self.snapshot.pk)
+
+    def test_unavailable_healer_is_visible_as_reference_and_never_selectable(self):
+        spec = 'priest_holy'
+        name = '神圣牧师'
+        equipment = EQUIPMENT.replace('warrior=', 'priest=').replace('spec=arms', 'spec=holy').replace('role=attack', 'role=heal')
+        slots = _equipment_slots(equipment)
+        code = TalentBuildCodeEncoder.encode_for_spec(257, [{'talent_id': 10, 'node_id': 11}], [{'node_id': 11, 'points': 1}])
+        personal = SimcProfile.objects.create(name='既有私人配置', spec=spec, user_id=42, is_active=True)
+        def refuse_healing(*args, **kwargs):
+            raise ValueError('No active players in sim!')
+
+        inspector = SimpleNamespace(inspect_gear=refuse_healing)
+        report = prepare_ptr_inputs(self.snapshot, specs=(spec,), inspector=inspector, observation_build='12.2.0.71330',
+                                    frozen={spec: {'heroes': {19: name}, 'rows': [
+                                        {'equipment': equipment, 'exact_build': False, 'frozen_slots': slots},
+                                        {'talent': code, 'talent_count': 2, 'observed_hero_id': 19},
+                                    ]}})
+        entry = report['specializations'][0]
+        self.assertEqual([entry['profile']['validation'], entry['hero_talents'][0]['validation'], entry['apl']['validation']],
+                         ['reference', 'reference', 'missing'])
+        publish_ptr_inputs(report)
+        publish_ptr_inputs(report)
+        profile = SimcProfile.objects.get(system_key__startswith=SimcProfile.PTR_REFERENCE_PREFIX)
+        talent = SimcTalentString.objects.get(system_key__startswith=SimcTalentString.PTR_REFERENCE_PREFIX)
+        personal.refresh_from_db()
+        self.assertTrue(personal.is_active)
+        self.assertFalse(profile.is_active or talent.is_selectable or SimcApl.objects.filter(source='ptr_prepared').exists())
+        admin = RequestFactory().get('/?view=summary')
+        admin.user = SimpleNamespace(id=42, is_staff=True, is_superuser=True)
+        rows = json.loads(SimcProfileAPIView().get(admin).content)['data']
+        self.assertTrue(next(row for row in rows if row['id'] == profile.id)['is_ptr_reference'])
+        admin.GET = {'profile_id': str(profile.id)}
+        data = json.loads(SimcPlayerConfigDetailAPIView().get(admin).content)['data']['profile']
+        self.assertTrue(data['is_ptr_reference'])
+        self.assertEqual(data['raw_player_equipment'], profile.player_equipment)
+        self.assertTrue(SimcTalentStringAPIView._row(talent, admin)['is_ptr_reference'])
+        for resource, kind in ((profile, 'profile'), (talent, 'talent')):
+            resource.is_active = True
+            with self.assertRaisesMessage(TaskCreationError, '仅供查阅'):
+                _validate_executable_resource_state(resource, kind)
+        request = RequestFactory().get('/', {'spec': spec, 'use_ptr': '1'})
+        request.user = admin.user
+        self.assertEqual(json.loads(SimcTalentStringCandidatesAPIView().get(request).content)['data'], [])
 
     def test_season_observation_uses_roles_and_never_copies_unknown_build_item_level(self):
         tank_equipment = EQUIPMENT.replace('spec=arms', 'spec=protection')

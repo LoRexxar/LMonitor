@@ -10,6 +10,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from botend.constants.wow import SPEC_IDENTITY_MAP
+from botend.services.simc_apl.parser import parse
+from botend.services.simc_apl.semantic import analyze
 from botend.services.simc_hero_talents import _simc_spec_identity
 from botend.services.simc_player_config import EQUIPMENT_SLOT_ALIASES, EQUIPMENT_SLOTS, _parse_line
 from botend.wow.talents.build_code import TalentBuildCodeDecoder, _build_node_key
@@ -21,6 +23,7 @@ EFFECT_RANK_LINE = re.compile(r'\btrait_node_entry_id=(\d+)\) rank (\d+)\b')
 GRANT_LINE = re.compile(r'granted free .*? talent .*?\(node=\d+ entry=(\d+)\)')
 BUILD_LINE = re.compile(r'World of Warcraft\s+(12\.2\.\d+\.\d+)\s+PTR\b', re.I)
 SET_LINE = re.compile(r'^# set_bonus=(?:name=([a-z0-9_]+),pc=4,|([a-z0-9_]+)_4pc=1$)', re.M)
+TALENT_EXPRESSION = re.compile(r'talent\.([a-z0-9_]+)(?:\.(enabled|disabled|rank))?\Z', re.I)
 
 
 def _spec_id(spec):
@@ -112,6 +115,37 @@ def selection_matches(actual, hero, expected):
             and ranks.keys() - expected.keys() <= actual['grants'])
 
 
+def resolve_absent_talent_conditions(spec, content, catalog):
+    """为已知执行构建的生成 APL 绑定实际不存在的天赋条件。"""
+    ident = _spec_id(spec)
+    classes = {row['class_id'] for row in catalog.values() if ident in row['spec_ids']}
+    if len(classes) != 1:
+        return content, {}
+    class_id = classes.pop()
+    # 引擎 name 查找覆盖该职业全部英雄树；普通树检查专精归属。
+    names = {re.sub(r'[^a-z0-9_+.%]', '', row['name'].lower().replace(' ', '_'))
+             for row in catalog.values() if row['class_id'] == class_id and row['tree_index'] in TREE_OPTIONS
+             and (row['tree_index'] == 3 or not row['spec_ids'] or ident in row['spec_ids'])}
+    edits = defaultdict(list)
+    substitutions = {}
+    for identifier, position, _ in analyze(parse(content)).symbols.expression_identifiers:
+        match = TALENT_EXPRESSION.fullmatch(identifier)
+        if not match or re.sub(r'_\d+\Z', '', match[1].lower()) in names:
+            continue
+        # 裸条件和 enabled 为假，disabled 为真，rank 为零。保留原比较、分组及动作顺序。
+        value = '1' if (match[2] or '').lower() == 'disabled' else '0'
+        line, column = position.start.line - 1, position.start.column - 1
+        edits[line].append((column, column + len(identifier), value))
+        substitutions[identifier] = int(value)
+    if not edits:
+        return content, {}
+    lines = content.splitlines(keepends=True)
+    for line, ranges in edits.items():
+        for start, end, value in sorted(set(ranges), reverse=True):
+            lines[line] = lines[line][:start] + value + lines[line][end:]
+    return ''.join(lines), substitutions
+
+
 def derive_hero_entries(spec, source, target, nodes, catalog, node_entries):
     if target not in source['valid_hero_ids'] or target == source['hero_id'] or not node_entries:
         raise ValueError('缺少目标英雄树或执行构建的节点选项关系')
@@ -181,7 +215,10 @@ class NativePtrInspector:
         output = result.stdout + '\n' + result.stderr
         build = BUILD_LINE.search(output)
         if result.returncode or (build and build[1] != self.build) or (require_banner and not build):
-            detail = (result.stderr or result.stdout).strip()[-400:]
+            if 'No active players in sim!' in output:
+                detail = 'No active players in sim!'
+            else:
+                detail = (result.stderr or result.stdout).strip()[-400:]
             raise ValueError(f'目标 SimC 回读失败（退出 {result.returncode}）：{detail}')
         return output
 
@@ -237,6 +274,17 @@ class NativePtrInspector:
         if len(code) != 1:
             raise ValueError('原生 SimC 未导出唯一的推导天赋字符串')
         return code[0]
+
+    def replay_initialization(self, equipment, code, apl):
+        with TemporaryDirectory(prefix='ptr-native-replay-') as temp:
+            path = Path(temp) / 'replay.simc'
+            args = self._input(temp, equipment, f'talents={code}', f'{apl}\nsave_gear_comments=1\nsave={path}')
+            self._run(temp, args)
+            try:
+                text = path.read_text(encoding='utf-8')
+            except OSError as error:
+                raise ValueError('原生 SimC 未输出回放配置') from error
+        return {'slots': _gear_lines(text), 'talent_text_equal': f'talents={code}' in text.splitlines()}
 
     def inspect_gear(self, equipment, code='', *, role=''):
         talents = f'talents={code}' if code else ''
