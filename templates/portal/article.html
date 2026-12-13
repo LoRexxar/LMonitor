@@ -2,12 +2,18 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    {% include 'shared/_site_images.html' %}
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {% if article_id %}{% url 'portal_article_detail' article_id=article_id as article_api_url %}{% endif %}
+    <script>
+        const articleRequest = {% if article_api_url %}fetch('{{ article_api_url|escapejs }}'){% else %}null{% endif %};
+        // 正文区尚未解析时也可能已收到网络错误，稍后由 loadArticle 显示。
+        articleRequest?.catch(() => {});
+    </script>
+    {% include 'shared/_site_images.html' %}
     {% include 'shared/_site_favicon.html' %}
     <title id="page-title">文章详情 - 魔兽世界每日节奏</title>
     {% load static %}
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="{% static 'portal/css/portal_utilities.css' %}?v=1">
     <link rel="stylesheet" href="{% static 'shared/css/bluepost-channel.css' %}?v=20261108_channel_colors_1">
     <link rel="stylesheet" href="{% static 'shared/css/class-guide-tooltip.css' %}?v=20260910_local">
     <link rel="stylesheet" href="{% static 'shared/css/wow-item-tooltip.css' %}?v=20261115_guide_variants">
@@ -169,6 +175,10 @@
             .article-content table:has(.wh-inline-tooltip-card) th:first-child { min-width: 4.25rem; }
             .article-content .wh-inline-tooltip-card { padding: 0.5rem 0.6rem; }
         }
+        @media (max-width: 360px) {
+            .portal-header .portal-external-menu-label { display: none; }
+            .portal-header .portal-external-menu-trigger { width: 2.35rem; padding: 0; justify-content: center; }
+        }
         .article-content br + br { display: block; content: ""; margin-top: 0.5rem; }
         .translation-pair { margin-bottom: 1.5rem; }
         .translated-text { color: var(--portal-text, #0f172a); font-size: 0.95rem; }
@@ -184,8 +194,6 @@
     </main>
 
     <script>
-        const ARTICLE_ID = {{ article_id|default:"null" }};
-
         function escapeHtml(s) {
             if (!s) return "";
             return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -317,13 +325,13 @@
 
         async function loadArticle() {
             const container = document.getElementById('article-container');
-            if (!ARTICLE_ID) {
+            if (!articleRequest) {
                 container.innerHTML = '<div class="text-center text-red-500">文章ID无效</div>';
                 return;
             }
 
             try {
-                const resp = await fetch(`/portal/api/article/${ARTICLE_ID}/`);
+                const resp = await articleRequest;
                 if (!resp.ok) {
                     container.innerHTML = '<div class="text-center text-red-500">文章不存在</div>';
                     return;
