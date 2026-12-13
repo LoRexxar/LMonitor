@@ -1,4 +1,5 @@
 """Ownership and publication through the alternate worker's real scan and field saves."""
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from unittest.mock import Mock, patch
@@ -90,7 +91,7 @@ class AlternateBlizzardTranslationTests(TransactionTestCase):
                 self.assertEqual(query.values().get(), expected)
                 row.delete()
 
-    def test_completed_fields_enter_bounded_partial_sweep_once(self):
+    def test_partial_sweep_retries_once_without_delaying_new_articles(self):
         english = 'The 4pc bonus increases damage dealt by 20%.'
         html = f'<p>{english}</p>'
         self.monitor.task = MonitorTask.objects.create(name='PortalArticleTranslateMonitor', target='')
@@ -101,17 +102,51 @@ class AlternateBlizzardTranslationTests(TransactionTestCase):
                            content_blocks_cn=dumps_blocks([{'type': 'html', 'html': html, 'original_html': html}]),
                            publish_time=timezone.now() - timedelta(days=11))
         articles = [self.article(i, title_cn='已有标题', content=old.content,
-                                 content_cn=old.content_cn if i == 3 else '[{"original":"ambiguous","translated":"有旧译"}]',
+                                 content_cn=old.content_cn if i != 2 else '[{"original":"ambiguous","translated":"有旧译"}]',
                                  content_blocks=old.content_blocks, content_blocks_cn=old.content_blocks_cn)
                     for i in (2, 3, 4)]
+        source = f'{html}<p>Another effect triggers after the main attack lands.</p>'
+        articles[1].content_blocks = dumps_blocks([{'type': 'html', 'html': source}])
+        articles[1].content_blocks_cn = dumps_blocks([{'type': 'html', 'original_html': source, 'html': source}])
+        articles[1].save(update_fields=['content_blocks', 'content_blocks_cn'])
         with patch.object(self.monitor.translation_service, 'repair_missing_blocks', wraps=
                           self.monitor.translation_service.repair_missing_blocks) as repair:
             self.monitor.scan('')
             self.assertEqual([call.args[0].pk for call in repair.call_args_list], [obj.pk for obj in articles[:2]])
             articles[1].refresh_from_db()
             self.assertIn('4件套使造成的伤害提高20%', articles[1].content_blocks_cn)
+            self.monitor.task.refresh_from_db()
+            engine = self.monitor.translation_service.engine
+            engine.available.return_value = True
+            engine.send_message.side_effect = lambda prompt, **_: (
+                json.dumps(['另一项效果在主要攻击命中后触发。']) if 'Another effect' in prompt else ''
+            )
             self.monitor.scan('')
             self.monitor.scan('')
-            self.assertEqual([call.args[0].pk for call in repair.call_args_list], [obj.pk for obj in articles])
-        self.monitor.translation_service.engine.send_message.assert_not_called()
+            self.assertEqual([call.args[0].pk for call in repair.call_args_list],
+                             [obj.pk for obj in articles] + [obj.pk for obj in articles[:2]])
+            self.assertIn('4件套使造成的伤害提高20%', repair.call_args_list[-1].args[0].content_blocks_cn)
+            articles[1].refresh_from_db()
+            self.assertIn('另一项效果在主要攻击命中后触发。', articles[1].content_blocks_cn)
+        self.assertEqual(engine.send_message.call_count, 2)
         self.fetch.assert_not_called()
+
+    def test_late_old_body_reuses_first_pass_translation_below_sweep_cursor(self):
+        english = 'The 4pc bonus increases damage dealt by 20%.'
+        chinese = '4件套使造成的伤害提高20%。'
+        html = f'<p>{english}</p>'
+        blocks = [{'type': 'html', 'html': html}]
+        old = self.article(1, source='wowhead', category='news', content='', title_cn='已有标题')
+        self.monitor.task = MonitorTask.objects.create(name='PortalArticleTranslateMonitor', target='',
+                                                       flag=f'article-rich-gap:{old.pk + 1}')
+        self.monitor._fetch_content_blocks = Mock(return_value=blocks)
+        self.translate_content.return_value = dumps_blocks([{'original': english, 'translated': chinese}])
+        service = self.monitor.translation_service
+        service.translate_content_blocks.return_value = [{**blocks[0], 'original_html': html}]
+        self.monitor.scan('')
+        old.refresh_from_db()
+        self.assertIn(chinese, old.content_blocks_cn)
+        self.assertEqual(old.content_blocks, dumps_blocks(blocks))
+        self.monitor.scan('')
+        self.assertEqual(service.translate_content_blocks.call_count, 1)
+        service.engine.send_message.assert_not_called()

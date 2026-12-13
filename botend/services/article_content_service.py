@@ -375,7 +375,8 @@ _DAMAGE_ROLE = re.compile(
     r"(?P<dealt>\bdamage dealt\b|(?:造成|所造成)的?伤害)", re.I,
 )
 _SET_PIECES = re.compile(
-    r"(?:p\b(?!\.\s*m\b)|\s*(?:pcs?\b|-\s*pieces?\b|pieces?\s+(?:set|bonus)\b|-\s*set\s+bonus\b|件套))", re.I,
+    r"(?:(?-i:pcs?)\b|p\b(?!\.\s*m\b)|\s*(?:pcs?\s+set\b|-\s*pieces?\b|"
+    r"pieces?\s+(?:set|bonus)\b|-\s*set\s+bonus\b|件套))", re.I,
 )
 _WRITTEN_SET_PIECES = re.compile(r"([两二四])(?=\s*件套)")
 

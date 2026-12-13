@@ -211,7 +211,7 @@ class ArticleTranslationServiceTests(SimpleTestCase):
         self.assertTrue(svc.needs_translation(article))
 
     def test_set_piece_abbreviations_keep_count_and_unit_strict(self):
-        for suffix in ('4pc', '4pcs', '4p', '4-piece', '4-piece bonus', '4 piece set'):
+        for suffix in ('4pc', '4pcs', '4p', '4-piece', '4-piece bonus', '4 piece set', '4 PC set'):
             with self.subTest(suffix=suffix):
                 source = f'The {suffix} bonus increases damage by 20%.'
                 self.assertTrue(has_matching_numbers(source, '4件套使伤害提高20%。'))
@@ -219,6 +219,9 @@ class ArticleTranslationServiceTests(SimpleTestCase):
                 self.assertFalse(has_matching_numbers(source, '效果4使伤害提高20%。'))
         self.assertTrue(has_matching_numbers('The 2p/2p configuration has a 20% bonus.', '2件套/2件套配置提供20%加成。'))
         self.assertFalse(has_matching_numbers('Select 2 effects with a 20% bonus.', '选择两个具有20%加成的效果。'))
+        for platforms in ('4 PC games', '4 pc games', '4PC games', '4 PC bonus games'):
+            self.assertTrue(has_matching_numbers(platforms, '4款PC游戏'))
+            self.assertFalse(has_matching_numbers(platforms, '4件套游戏'))
 
     def test_partial_rich_recovery_reuses_exact_pair_without_retranslating_other_paragraphs(self):
         plain = 'The 4pc bonus increases damage dealt by 20%.'

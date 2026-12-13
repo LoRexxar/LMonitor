@@ -20,6 +20,7 @@ from utils.log import logger
 
 
 _GAP_CURSOR = 'article-rich-gap:'
+_GAP_ARTICLES_PER_PASS = 2
 
 
 class PortalArticleTranslateMonitor(BaseScan):
@@ -106,30 +107,49 @@ class PortalArticleTranslateMonitor(BaseScan):
             return 0
         flag = task.flag or ''
         suffix = flag.removeprefix(_GAP_CURSOR)
-        if flag and (flag == suffix or not suffix.isdecimal()):
+        cursor_text, _, retry_text = suffix.partition(':')
+        retry_ids = retry_text.split(',') if retry_text else []
+        if flag and (flag == suffix or not cursor_text.isdecimal()
+                     or any(not value.isdecimal() for value in retry_ids)):
             return 0
-        cursor = int(suffix or '0')
+        cursor = int(cursor_text or '0')
         initial = cursor
-        inspected = WowArticle.objects.filter(query, publish_time__gte=timezone.now() - timedelta(days=10),
-                                              pk__gt=cursor).exclude(content_blocks_cn__isnull=True).exclude(
-                                                  content_blocks_cn='',
-                                              ).order_by('pk')[:24]
+        recent = WowArticle.objects.filter(query, publish_time__gte=timezone.now() - timedelta(days=10)).exclude(
+            content_blocks_cn__isnull=True,
+        ).exclude(content_blocks_cn='')
+        inspected = recent.filter(pk__gt=cursor).order_by('pk')[:24]
         attempted = repaired = 0
+        retry_next = []
         for article in inspected:
-            diagnostics = {}
-            try:
-                repaired += self._translate(article, repair_diagnostics=diagnostics)
-            except Exception as exc:
-                logger.warning('[PortalArticleTranslateMonitor] rich repair interrupted for article_id=%s: %s',
-                               article.pk, type(exc).__name__)
+            changed, pending = self._attempt_rich_repair(article)
+            repaired += changed
             cursor = article.pk
-            attempted += bool(diagnostics.get('gaps'))
-            if attempted >= 2:
+            attempted += bool(changed or pending)
+            if pending:
+                retry_next.append(str(article.pk))
+            if attempted >= _GAP_ARTICLES_PER_PASS:
                 break
-        if cursor > initial:
-            task.flag = f'{_GAP_CURSOR}{cursor}'
+        # 每轮先保留新文名额。旧文只按上轮的明确 ID 回读一次，已补齐段不会重新入模。
+        if retry_ids:
+            for article in recent.filter(pk__in=retry_ids[:_GAP_ARTICLES_PER_PASS]).order_by('pk'):
+                changed, _ = self._attempt_rich_repair(article)
+                repaired += changed
+        if cursor > initial or retry_ids:
+            task.flag = f'{_GAP_CURSOR}{cursor}:{",".join(retry_next)}'
             task.save(update_fields=['flag'])
         return repaired
+
+    def _attempt_rich_repair(self, article):
+        diagnostics = {}
+        try:
+            changed = self._translate(article, repair_diagnostics=diagnostics)
+        except Exception as exc:
+            logger.warning('[PortalArticleTranslateMonitor] rich repair interrupted for article_id=%s: %s',
+                           article.pk, type(exc).__name__)
+            return False, True
+        gaps = diagnostics.get('gaps', 0)
+        fixed = diagnostics.get('reused', 0) + diagnostics.get('translated', 0) if changed else 0
+        return changed, gaps > fixed
 
     def _translate(self, article, *, repair_diagnostics=None):
         translate = self.translation_service.translate_article_fields

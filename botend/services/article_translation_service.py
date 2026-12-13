@@ -716,10 +716,10 @@ class ArticleTranslationService:
                 return True
         return False
 
-    def repair_missing_blocks(self, article, *, reuse_only=False, diagnostics=None):
+    def repair_missing_blocks(self, article, *, reuse_only=False, diagnostics=None, previous_blocks=None, glossary=None):
         """只替换同源富文本中的漏译段，保留已有中文段和原始正文。"""
         source = loads_blocks(getattr(article, 'content_blocks', '') or '')
-        previous = loads_blocks(getattr(article, 'content_blocks_cn', '') or '')
+        previous = previous_blocks if previous_blocks is not None else loads_blocks(article.content_blocks_cn or '')
         gaps = list(_rich_translation_gaps(source, previous))
         if diagnostics is not None:
             diagnostics.update(gaps=sum(len(group[-1]) for group in gaps), reused=0, translated=0)
@@ -735,7 +735,7 @@ class ArticleTranslationService:
                 pairs.setdefault(key, set()).add(value)
 
         branch = resolve_article_game_version(article)
-        glossary = self._glossary_for_article(article, branch=branch)
+        glossary = glossary or self._glossary_for_article(article, branch=branch)
         items, scopes = block_text_items(source)
         scope_by_position = {}
         for (_, block, _), scope in zip(items, scopes):
@@ -902,6 +902,13 @@ class ArticleTranslationService:
                         new_blocks = self.translate_content_blocks(blocks, **options)
                     if not new_blocks and content_cn and not targeted:
                         new_blocks = translate_blocks(blocks, content_cn)
+                    if new_blocks and not previous_blocks and content_cn:
+                        # 老 ID 可能晚于巡检水位才拿到正文。当场复用本次简版中的合格段，
+                        # 富文引擎已经走过原有重试，补齐步骤本身不再调用模型。
+                        recovered = self.repair_missing_blocks(article, reuse_only=True, previous_blocks=new_blocks,
+                                                               glossary=glossary)
+                        if recovered:
+                            new_blocks = recovered
                     if new_blocks and self._blocks_look_polluted(blocks, new_blocks):
                         logger.warning(
                             f"[{logger_prefix}] skip polluted content blocks translation for article_id={article_id} url={url}; engine_error={self.last_error}"
