@@ -19,6 +19,9 @@ from botend.services.article_translation_service import build_translation_servic
 from utils.log import logger
 
 
+_GAP_CURSOR = 'article-rich-gap:'
+
+
 class PortalArticleTranslateMonitor(BaseScan):
     def __init__(self, req, task):
         super().__init__(req, task)
@@ -26,12 +29,13 @@ class PortalArticleTranslateMonitor(BaseScan):
         self.translation_service = build_translation_service()
 
     def scan(self, url):
-        query = Q(
+        source_query = Q(
             source__in=['blizzard_tracker', 'wowhead', 'icy_veins'],
             category__in=['bluepost', 'news'],
             is_active=True,
             url__isnull=False,
-        ) & ~Q(url='') & (
+        ) & ~Q(url='')
+        missing = (
             Q(content__isnull=True) | Q(content='') |
             Q(title_cn__isnull=True) | Q(title_cn='') |
             Q(content_cn__isnull=True) | Q(content_cn='')
@@ -48,7 +52,7 @@ class PortalArticleTranslateMonitor(BaseScan):
             Q(url__iregex=r'^https?://([a-z0-9-]+\.)*forums\.blizzard\.com([:/]|$)')
         )
         eligible &= ~forum | Q(content__regex=r'\S')
-        articles = WowArticle.objects.filter(query & eligible).order_by('-publish_time', '-pk')[:10]
+        articles = WowArticle.objects.filter(source_query & missing & eligible).order_by('-publish_time', '-pk')[:10]
 
         fetched_count = 0
         translated_count = 0
@@ -92,12 +96,44 @@ class PortalArticleTranslateMonitor(BaseScan):
                 logger.error(f"[PortalArticleTranslateMonitor] error processing {article.url}: {str(e)}")
                 continue
 
-        logger.info(f"[PortalArticleTranslateMonitor] fetched {fetched_count}, translated {translated_count}")
+        repaired_count = self._repair_recent(source_query & ~missing)
+        logger.info(f"[PortalArticleTranslateMonitor] fetched {fetched_count}, translated {translated_count}, repaired {repaired_count}")
         return True
 
-    def _translate(self, article):
+    def _repair_recent(self, query):
+        task = getattr(self, 'task', None)
+        if not task or not task.pk:
+            return 0
+        flag = task.flag or ''
+        suffix = flag.removeprefix(_GAP_CURSOR)
+        if flag and (flag == suffix or not suffix.isdecimal()):
+            return 0
+        cursor = int(suffix or '0')
+        initial = cursor
+        inspected = WowArticle.objects.filter(query, publish_time__gte=timezone.now() - timedelta(days=10),
+                                              pk__gt=cursor).exclude(content_blocks_cn__isnull=True).exclude(
+                                                  content_blocks_cn='',
+                                              ).order_by('pk')[:24]
+        attempted = repaired = 0
+        for article in inspected:
+            diagnostics = {}
+            try:
+                repaired += self._translate(article, repair_diagnostics=diagnostics)
+            except Exception as exc:
+                logger.warning('[PortalArticleTranslateMonitor] rich repair interrupted for article_id=%s: %s',
+                               article.pk, type(exc).__name__)
+            cursor = article.pk
+            attempted += bool(diagnostics.get('gaps'))
+            if attempted >= 2:
+                break
+        if cursor > initial:
+            task.flag = f'{_GAP_CURSOR}{cursor}'
+            task.save(update_fields=['flag'])
+        return repaired
+
+    def _translate(self, article, *, repair_diagnostics=None):
         translate = self.translation_service.translate_article_fields
-        if article.source != 'blizzard_tracker':
+        if repair_diagnostics is None and article.source != 'blizzard_tracker':
             return translate(article, logger_prefix='PortalArticleTranslateMonitor')
 
         translated = ('title_cn', 'content_cn', 'content_blocks_cn')
@@ -108,7 +144,12 @@ class PortalArticleTranslateMonitor(BaseScan):
         # engine runs, retaining the model's forum context for the glossary.
         draft = copy(article)
         draft.save = lambda **kwargs: None
-        if not translate(draft, logger_prefix='PortalArticleTranslateMonitor'):
+        if repair_diagnostics is not None:
+            blocks = self.translation_service.repair_missing_blocks(draft, diagnostics=repair_diagnostics)
+            if not blocks:
+                return False
+            draft.content_blocks_cn = dumps_blocks(blocks)
+        elif not translate(draft, logger_prefix='PortalArticleTranslateMonitor'):
             return False
         changes = {f: getattr(draft, f) for f in translated if getattr(draft, f) != before[f]}
         if not changes:

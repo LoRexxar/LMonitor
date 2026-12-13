@@ -210,6 +210,63 @@ class ArticleTranslationServiceTests(SimpleTestCase):
         article.content_blocks_cn = article.content_blocks
         self.assertTrue(svc.needs_translation(article))
 
+    def test_set_piece_abbreviations_keep_count_and_unit_strict(self):
+        for suffix in ('4pc', '4pcs', '4p', '4-piece', '4-piece bonus', '4 piece set'):
+            with self.subTest(suffix=suffix):
+                source = f'The {suffix} bonus increases damage by 20%.'
+                self.assertTrue(has_matching_numbers(source, '4件套使伤害提高20%。'))
+                self.assertFalse(has_matching_numbers(source, '2件套使伤害提高20%。'))
+                self.assertFalse(has_matching_numbers(source, '效果4使伤害提高20%。'))
+        self.assertTrue(has_matching_numbers('The 2p/2p configuration has a 20% bonus.', '2件套/2件套配置提供20%加成。'))
+        self.assertFalse(has_matching_numbers('Select 2 effects with a 20% bonus.', '选择两个具有20%加成的效果。'))
+
+    def test_partial_rich_recovery_reuses_exact_pair_without_retranslating_other_paragraphs(self):
+        plain = 'The 4pc bonus increases damage dealt by 20%.'
+        linked = 'The next attack increases damage dealt by 20% after the ability hits.'
+        linked_html = linked.replace('attack', '<a href="/spell=2">attack</a>')
+        source_html = f'<p>Previous section has already been translated.</p><p>{plain}</p><p>{linked_html}</p>'
+        source = [{'type': 'html', 'html': source_html}]
+        previous = [{'type': 'html', 'original_html': source_html,
+                     'html': source_html.replace('Previous section has already been translated.', '已核实的段落。')}]
+        legacy = [dict(original=plain, translated='4件套使造成的伤害提高20%。'),
+                  dict(original=linked, translated='下一次攻击在技能命中后使造成的伤害提高20%。')]
+        article = FakeArticle()
+        article.source, article.title_cn = 'wowhead', '已有标题'
+        article.content = blocks_to_plain_text(source)
+        article.content_cn = dumps_blocks(legacy)
+        article.content_blocks = dumps_blocks(source)
+        article.content_blocks_cn = dumps_blocks(previous)
+        engine = FakeEngine(available=False)
+        service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty())
+        diagnostics = {}
+        with patch.object(service, '_glossary_for_article', return_value=WowNewsGlossary.empty()):
+            repaired = service.repair_missing_blocks(article, reuse_only=True, diagnostics=diagnostics)
+        self.assertEqual(diagnostics, {'gaps': 2, 'reused': 1, 'translated': 0})
+        self.assertEqual(engine.prompts, [])
+        self.assertIn('<p>已核实的段落。</p><p>4件套使造成的伤害提高20%。</p>', repaired[0]['html'])
+        self.assertIn('<a href="/spell=2">attack</a>', repaired[0]['html'])
+        self.assertEqual(repaired[0]['original_html'], source_html)
+        self.assertEqual(article.content_blocks_cn, dumps_blocks(previous))
+
+    def test_missing_linked_segment_rejects_wrong_number_and_retains_exact_link(self):
+        html = '<p>The next <a href="https://www.wowhead.com/spell=444633">spell</a> increases damage dealt by 20%.</p>'
+        article = FakeArticle()
+        article.source = 'wowhead'
+        article.content = blocks_to_plain_text([{'type': 'html', 'html': html}])
+        article.content_cn = '已有简版'
+        article.content_blocks = dumps_blocks([{'type': 'html', 'html': html}])
+        article.content_blocks_cn = dumps_blocks([{'type': 'html', 'original_html': html, 'html': html}])
+        candidate = '下一个⟦TAG_1⟧法术⟦/TAG_1⟧使造成的伤害提高20%。'
+        engine = FakeEngine([json.dumps([candidate.replace('20%', '30%')]), json.dumps([candidate])])
+        service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+        with patch.object(service, '_glossary_for_article', return_value=WowNewsGlossary.empty()):
+            self.assertEqual(service.repair_missing_blocks(article), [])
+            fixed, = service.repair_missing_blocks(article)
+        self.assertEqual(len(engine.prompts), 2)
+        self.assertEqual(BeautifulSoup(fixed['html'], 'html.parser').a['href'],
+                         'https://www.wowhead.com/spell=444633')
+        self.assertIn('伤害提高20%', fixed['html'])
+
     def test_translate_title_strips_quotes(self):
         svc = ArticleTranslationService(engine=FakeEngine(['"中文标题"']), sleep_func=lambda _: None)
 

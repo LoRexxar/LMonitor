@@ -9,7 +9,9 @@ from botend.models import WowArticle
 from botend.services.article_content_service import (
     blocks_to_plain_text, dumps_blocks, loads_blocks, normalize_wowhead_html_fragment,
 )
-from botend.services.article_translation_service import ArticleTranslationService, _bluepost_has_untranslated_blocks
+from botend.services.article_translation_service import (
+    ArticleTranslationService, FallbackTranslationEngine, _bluepost_has_untranslated_blocks,
+)
 from botend.services.wow_news_glossary_service import article_tooltip_branch, resolve_article_game_version
 
 
@@ -36,7 +38,10 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--ids", required=True, help="逗号分隔的文章 ID。")
-        parser.add_argument("--normalize-only", action="store_true", help="仅保存 Wowhead 原文的规范化结果，跳过翻译。")
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument("--normalize-only", action="store_true", help="仅保存 Wowhead 原文的规范化结果，跳过翻译。")
+        mode.add_argument("--recover-saved-translations", action="store_true", help="仅用已验证的简版旧译补齐同源富文段，不调用模型。")
+        mode.add_argument("--repair-missing", action="store_true", help="只补同源富文中仍残留原文的段落。")
         parser.add_argument("--dry-run", action="store_true", help="打印预览，跳过文章写入。")
         parser.add_argument("--no-tooltip-fetch", action="store_true", help="仅用本地缓存和快照填充内嵌提示卡。")
 
@@ -50,12 +55,36 @@ class Command(BaseCommand):
         if missing:
             raise CommandError(f"找不到文章 {'、'.join(missing)}。")
 
-        service = None if options["normalize_only"] else ArticleTranslationService()
-        if service is not None and not service.available():
+        recover = options['recover_saved_translations']
+        if recover:
+            service = ArticleTranslationService(engine=FallbackTranslationEngine(engines=[]))
+        else:
+            service = None if options["normalize_only"] else ArticleTranslationService()
+        if service is not None and not recover and not service.available():
             raise CommandError("当前没有可用的文章翻译引擎。")
         for ident in ids:
+            if recover or options['repair_missing']:
+                self._repair_missing(articles[ident], service=service, dry_run=options['dry_run'], reuse_only=recover)
+                continue
             self._process(articles[ident], service=service, dry_run=options["dry_run"],
                           tooltip_fetcher=False if options["no_tooltip_fetch"] else None)
+
+    def _repair_missing(self, article, *, service, dry_run, reuse_only):
+        fields = (*_CONTENT_FIELDS, 'source', 'title', 'url', 'blizzard_topic_id')
+        previous = {field: getattr(article, field) for field in fields}
+        diagnostics = {}
+        repaired = service.repair_missing_blocks(article, reuse_only=reuse_only, diagnostics=diagnostics)
+        if repaired and not dry_run:
+            with transaction.atomic():
+                current = WowArticle.objects.select_for_update().filter(pk=article.pk).values(*fields).get()
+                if current != previous:
+                    raise CommandError(f'文章 #{article.pk} 在补译期间已有正文更新，请重试。')
+                article.content_blocks_cn = dumps_blocks(repaired)
+                article.save(update_fields=['content_blocks_cn'])
+        reused = diagnostics['reused']
+        translated = diagnostics['translated']
+        self.stdout.write(f"文章 #{article.pk} {'预览' if dry_run else '执行'}，漏译候选 {diagnostics['gaps']} 段，"
+                          f"可验证复用 {reused} 段，新增译文 {translated} 段，尚待补译 {diagnostics['gaps'] - reused - translated} 段。")
 
     def _process(self, article, *, service, dry_run, tooltip_fetcher=None):
         old = {field: getattr(article, field) for field in _CONTENT_FIELDS}

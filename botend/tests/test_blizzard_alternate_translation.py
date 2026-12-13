@@ -1,12 +1,14 @@
 """Ownership and publication through the alternate worker's real scan and field saves."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from unittest.mock import Mock, patch
 
 from django.db import connections
 from django.test import TransactionTestCase
+from django.utils import timezone
 
 from botend.controller.plugins.portal.PortalArticleTranslateMonitor import PortalArticleTranslateMonitor
-from botend.models import WowArticle
+from botend.models import MonitorTask, WowArticle
 from botend.services.article_content_service import dumps_blocks
 from botend.services.article_translation_service import ArticleTranslationService
 from botend.services.wow_news_glossary_service import WowNewsGlossary
@@ -87,3 +89,29 @@ class AlternateBlizzardTranslationTests(TransactionTestCase):
                 self.assertEqual(seen, [None], 'the title draft leaked before publication')
                 self.assertEqual(query.values().get(), expected)
                 row.delete()
+
+    def test_completed_fields_enter_bounded_partial_sweep_once(self):
+        english = 'The 4pc bonus increases damage dealt by 20%.'
+        html = f'<p>{english}</p>'
+        self.monitor.task = MonitorTask.objects.create(name='PortalArticleTranslateMonitor', target='')
+        self.monitor.translation_service.engine.available.return_value = False
+        old = self.article(1, title_cn='旧标题', content=english,
+                           content_cn=dumps_blocks([{'original': english, 'translated': '4件套使造成的伤害提高20%。'}]),
+                           content_blocks=dumps_blocks([{'type': 'html', 'html': html}]),
+                           content_blocks_cn=dumps_blocks([{'type': 'html', 'html': html, 'original_html': html}]),
+                           publish_time=timezone.now() - timedelta(days=11))
+        articles = [self.article(i, title_cn='已有标题', content=old.content,
+                                 content_cn=old.content_cn if i == 3 else '[{"original":"ambiguous","translated":"有旧译"}]',
+                                 content_blocks=old.content_blocks, content_blocks_cn=old.content_blocks_cn)
+                    for i in (2, 3, 4)]
+        with patch.object(self.monitor.translation_service, 'repair_missing_blocks', wraps=
+                          self.monitor.translation_service.repair_missing_blocks) as repair:
+            self.monitor.scan('')
+            self.assertEqual([call.args[0].pk for call in repair.call_args_list], [obj.pk for obj in articles[:2]])
+            articles[1].refresh_from_db()
+            self.assertIn('4件套使造成的伤害提高20%', articles[1].content_blocks_cn)
+            self.monitor.scan('')
+            self.monitor.scan('')
+            self.assertEqual([call.args[0].pk for call in repair.call_args_list], [obj.pk for obj in articles])
+        self.monitor.translation_service.engine.send_message.assert_not_called()
+        self.fetch.assert_not_called()

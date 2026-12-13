@@ -31,6 +31,10 @@ _NEWS_TITLE_PREFIX_RE = re.compile(r"^\s*\[(?:正式服|怀旧服|无限|魔兽�
 _HAN_TEXT = re.compile(r"[\u3400-\u9fff]+")
 _PROSE_URL = re.compile(r"https?://\S+")
 _ENGLISH_PHRASE = re.compile(r"(?=\b([A-Za-z]+\s+[A-Za-z]+\s+[A-Za-z]+)\b)")
+_ENGLISH_SENTENCE = re.compile(r"[^.!?;。！？；\n]+")
+_GUIDE_REFERENCE_ATTRS = ('data-reference-id', 'data-reference-kind', 'data-reference-branch')
+_GUIDE_DISPLAY_ATTRS = (*_GUIDE_REFERENCE_ATTRS, 'data-guide-tooltip', 'data-tooltip-title', 'data-tooltip-body',
+                        'data-wow-item-tooltip', 'data-wow-item-tooltip-name')
 
 
 def _visible_translation_text(text):
@@ -76,8 +80,7 @@ def _previous_bluepost_segments(original, localized):
     for node in soup.select(".guide-ref[data-reference-id][data-reference-kind][data-reference-branch]"):
         for icon in node.select(':scope > img[loading="lazy"][alt=""]'):
             icon.decompose()
-        for attr in ("data-reference-id", "data-reference-kind", "data-reference-branch", "data-guide-tooltip",
-                     "data-tooltip-title", "data-tooltip-body", "data-wow-item-tooltip", "data-wow-item-tooltip-name"):
+        for attr in _GUIDE_DISPLAY_ATTRS:
             node.attrs.pop(attr, None)
         classes = [name for name in node.get("class", []) if name != "guide-ref"]
         if classes:
@@ -90,9 +93,50 @@ def _previous_bluepost_segments(original, localized):
 
 
 def _same_inline_identity(source, previous):
-    return [(tag.name, tag.attrs) for tag in source.tags.values()] == [
-        (tag.name, tag.attrs) for tag in previous.tags.values()
-    ]
+    def identity(tag):
+        attrs = tag.attrs
+        classes = attrs.get('class', ())
+        if 'guide-ref' in classes and all(key in attrs for key in _GUIDE_REFERENCE_ATTRS):
+            attrs = {key: value for key, value in attrs.items() if key not in _GUIDE_DISPLAY_ATTRS and key != 'class'}
+            remaining = [name for name in classes if name != 'guide-ref']
+            if remaining:
+                attrs['class'] = remaining
+        return tag.name, attrs
+
+    return [identity(tag) for tag in source.tags.values()] == [identity(tag) for tag in previous.tags.values()]
+
+
+def _retains_source_prose(source, localized):
+    original = ' '.join(source.split()).casefold()
+    current = ' '.join(localized.split()).casefold()
+    if not _bluepost_prose(original):
+        return False
+
+    # 英文专名、缩写及提示中的短标签不足以证明段落漏译。
+    for match in _ENGLISH_SENTENCE.finditer(original):
+        clause = match.group().strip()
+        if len(clause) >= 32 and len(re.findall(r'[a-z]+', clause)) >= 6 and clause in current:
+            return True
+    return original == current and len(re.findall(r'[a-z]+', original)) >= 6
+
+
+def _rich_translation_gaps(source, previous):
+    if len(source) != len(previous):
+        return
+    for index, (original, localized) in enumerate(zip(source, previous)):
+        if original.get('type') != 'html' or localized.get('type') != 'html':
+            continue
+        source_html = original.get('html') or ''
+        if not source_html or localized.get('original_html') != source_html:
+            continue
+        _, originals = html_block_translation_segments(source_html)
+        soup, translations = html_block_translation_segments(localized.get('html') or '')
+        if len(originals) != len(translations):
+            continue
+        positions = [position for position, (src, dst) in enumerate(zip(originals, translations))
+                     if _same_inline_identity(src, dst) and _retains_source_prose(src.visible_text, dst.visible_text)]
+        if positions:
+            yield index, originals, soup, translations, positions
 
 
 def _keeps_protected_terms(protected, candidate):
@@ -672,6 +716,75 @@ class ArticleTranslationService:
                 return True
         return False
 
+    def repair_missing_blocks(self, article, *, reuse_only=False, diagnostics=None):
+        """只替换同源富文本中的漏译段，保留已有中文段和原始正文。"""
+        source = loads_blocks(getattr(article, 'content_blocks', '') or '')
+        previous = loads_blocks(getattr(article, 'content_blocks_cn', '') or '')
+        gaps = list(_rich_translation_gaps(source, previous))
+        if diagnostics is not None:
+            diagnostics.update(gaps=sum(len(group[-1]) for group in gaps), reused=0, translated=0)
+        if not gaps or not article_blocks_match_reference(source, reference_text=article.content or '',
+                                                          reference_title=article.title or ''):
+            return []
+
+        pairs = {}
+        for pair in loads_blocks(article.content_cn or ''):
+            key = ' '.join((pair.get('original') or '').split())
+            value = (pair.get('translated') or '').strip()
+            if key and value:
+                pairs.setdefault(key, set()).add(value)
+
+        branch = resolve_article_game_version(article)
+        glossary = self._glossary_for_article(article, branch=branch)
+        items, scopes = block_text_items(source)
+        scope_by_position = {}
+        for (_, block, _), scope in zip(items, scopes):
+            scope_by_position.setdefault(block, []).append(scope)
+        result = list(previous)
+        model_slots = 4
+        for index, originals, soup, translations, positions in gaps:
+            segments = [originals[pos] for pos in positions]
+            texts = [segment.source for segment in segments]
+            active_scopes = [scope_by_position[index][pos] for pos in positions]
+            link_terms = linked_spell_terms(segments, branch,
+                                            verify=self._use_active_talents and glossary.allows_current_spell_links)
+            protected = protect_units(glossary, texts, active_scopes, branch=branch, link_terms=link_terms)
+            validators = [lambda value, segment=segment, terms=terms, old=translations[pos].visible_text:
+                          segment.accepts(value) and keeps_spell_link_terms(value, terms)
+                          and _bluepost_translation_accepted(segment.source, value)
+                          and not _retains_source_prose(segment.visible_text, value)
+                          and all(value.count(part) >= count for part, count in Counter(_HAN_TEXT.findall(old)).items())
+                          for pos, segment, terms in zip(positions, segments, link_terms)]
+            approved, pending = {}, []
+            for offset, segment in enumerate(segments):
+                options = pairs.get(' '.join(segment.visible_text.split()), ()) if not segment.has_markup else ()
+                if len(options) == 1:
+                    candidate = next(iter(options))
+                    if validators[offset](candidate) and _keeps_protected_terms(protected[offset], candidate):
+                        approved[offset] = candidate
+                        continue
+                pending.append(offset)
+            if diagnostics is not None:
+                diagnostics['reused'] += len(approved)
+            if pending and model_slots and not reuse_only and self.available():
+                selected = pending[:model_slots]
+                values, _ = self._translate_block_units(
+                    [texts[i] for i in selected], [active_scopes[i] for i in selected],
+                    [validators[i] for i in selected], glossary, branch, attempts=1, diagnostics=diagnostics,
+                    link_terms=[link_terms[i] for i in selected],
+                    prompt_prefix='完整补译整段。原文的阿拉伯数字仍用阿拉伯数字，保留每个数值、单位和内联标签。\n',
+                )
+                translated = {i: value for i, value in zip(selected, values) if value}
+                approved.update(translated)
+                model_slots -= len(selected)
+                if diagnostics is not None:
+                    diagnostics['translated'] += len(translated)
+            if approved:
+                for offset, candidate in approved.items():
+                    translations[positions[offset]].apply(candidate, soup)
+                result[index] = {**previous[index], 'html': str(soup)}
+        return result if result != previous else []
+
     def _needs_content_blocks_translation(self, source_blocks: List[Dict[str, Any]], translated_blocks: List[Dict[str, Any]]) -> bool:
         if not source_blocks:
             return False
@@ -719,7 +832,8 @@ class ArticleTranslationService:
         needs_content_cn = bool(content and not (getattr(article, "content_cn", "") or "").strip())
         bluepost = getattr(article, "source", "") == "blizzard_tracker"
         needs_blocks_cn = bool(blocks_are_valid and (
-            self._needs_content_blocks_translation(blocks, translated_blocks)
+            any(_rich_translation_gaps(blocks, translated_blocks))
+            or self._needs_content_blocks_translation(blocks, translated_blocks)
             or (bluepost and _bluepost_has_untranslated_blocks(blocks, translated_blocks))
         ))
         return needs_title, needs_content_cn, needs_blocks_cn, blocks
@@ -778,12 +892,15 @@ class ArticleTranslationService:
                         )
 
                 if needs_blocks_cn:
-                    previous_blocks = loads_blocks(getattr(article, "content_blocks_cn", "") or "") if bluepost else None
-                    if bluepost:
+                    previous_blocks = loads_blocks(getattr(article, "content_blocks_cn", "") or "")
+                    targeted = any(_rich_translation_gaps(blocks, previous_blocks))
+                    if targeted:
+                        new_blocks = self.repair_missing_blocks(article)
+                    elif bluepost:
                         new_blocks = self.translate_content_blocks(blocks, previous_blocks=previous_blocks, **options)
                     else:
                         new_blocks = self.translate_content_blocks(blocks, **options)
-                    if not new_blocks and content_cn:
+                    if not new_blocks and content_cn and not targeted:
                         new_blocks = translate_blocks(blocks, content_cn)
                     if new_blocks and self._blocks_look_polluted(blocks, new_blocks):
                         logger.warning(
@@ -793,10 +910,10 @@ class ArticleTranslationService:
                     if new_blocks:
                         previous = getattr(article, "content_blocks_cn", "") or ""
                         complete = bluepost and not _bluepost_has_untranslated_blocks(blocks, new_blocks)
-                        if (not bluepost or complete or not previous) and dumps_blocks(new_blocks) != previous:
+                        if (targeted or not bluepost or complete or not previous) and dumps_blocks(new_blocks) != previous:
                             article.content_blocks_cn = dumps_blocks(new_blocks)
                             update_fields.append("content_blocks_cn")
-                        if complete and loads_blocks(content_cn):
+                        if complete and not targeted and loads_blocks(content_cn):
                             pairs = []
                             for original, localized in zip(blocks, new_blocks):
                                 text = blocks_to_plain_text([original])
