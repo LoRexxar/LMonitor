@@ -1704,6 +1704,7 @@ class SimcApl(models.Model):
     SOURCE_SIMC_UPSTREAM_PTR = 'simc_upstream_ptr'
     SOURCE_PTR_PREPARED = 'ptr_prepared'
     PTR_SOURCES = (SOURCE_SIMC_UPSTREAM_PTR, SOURCE_PTR_PREPARED)
+    PTR_HERO_COVERAGE = 'ptr_hero_coverage'
     SOURCE_SIMC_BUILTIN = 'simc_builtin'
     SOURCE_USER = 'user'
     SOURCE_CHOICES = (
@@ -1807,6 +1808,14 @@ class SimcApl(models.Model):
 
     def has_current_validation(self, identity):
         return not self.validation_staleness(identity)
+
+    def ptr_prepared_allows_talent(self, code):
+        for diagnostic in self.validation_diagnostics:
+            if diagnostic.get('code') == self.PTR_HERO_COVERAGE:
+                return diagnostic.get('coverage') == 'full' or hashlib.sha256(code.strip().encode()).hexdigest() in (
+                    diagnostic.get('verified_talent_hashes') or ()
+                )
+        return False
 
     def __str__(self):
         return f'{self.name} ({self.spec})'

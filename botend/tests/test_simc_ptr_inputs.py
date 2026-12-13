@@ -1,5 +1,6 @@
 """覆盖 PTR 输入预览、真实快照生成及独立资源边界。"""
 
+from collections import Counter
 from io import StringIO
 import json
 from types import SimpleNamespace
@@ -17,7 +18,10 @@ from botend.dashboard.api.simc_resources import (
 from botend.models import (PtrMplusConfig, PtrMplusFight, PtrMplusSample, SimcApl, SimcContentTemplate,
                            SimcProfile, SimcSkillDamageSnapshot, SimcTalentString, WowTalentVersion)
 from botend.services.simc_benchmark_config import benchmark_resource_querysets
-from botend.services.simc_ptr_inputs import ALL_SPECS, prepare_ptr_inputs, publish_ptr_inputs, read_raid_observations
+from botend.services.simc_ptr_inputs import (
+    ALL_SPECS, _equipment_slots, _observed_profiles, _profile_choices, _weapon_layout,
+    prepare_ptr_inputs, publish_ptr_inputs, read_raid_observations,
+)
 from botend.services.simc_skill_damage import SimcSkillDamageSnapshotService
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage
 from botend.services.simc_task_service import TaskCreationError, _check_resource_specs
@@ -74,7 +78,7 @@ class PtrInputPreparationTests(TestCase):
         report = prepare_ptr_inputs(self.snapshot, raid=parsed, specs=('warrior_protection',))
         profile = report['specializations'][0]['profile']
         self.assertEqual((profile['validation'], profile['samples'], profile['exact_build_samples']), ('pending', 3, 0))
-        self.assertIn('装备支持度', profile['decision'])
+        self.assertIn('槽位共识', profile['decision'])
         self.assertNotIn('ilevel=', profile['content'])
         with self.assertRaisesMessage(ValueError, '构建不匹配'):
             read_raid_observations({**observations, 'game_build': '12.2.0.99999'}, BUILD)
@@ -90,6 +94,91 @@ class PtrInputPreparationTests(TestCase):
         self.assertEqual(entry['mplus_samples'], 1)
         self.assertEqual(entry['raid_samples'], 0)
         self.assertEqual(entry['profile']['validation'], 'missing')
+
+    def test_unique_observed_sets_use_slot_consensus_then_item_level_and_key(self):
+        first = EQUIPMENT.replace('212055', '290555')
+        second = EQUIPMENT.replace('id=212054,ilevel=639', 'id=290554,ilevel=639,enchant_id=1234')
+        outlier = (EQUIPMENT.replace('race=orc', 'race=blood_elf').replace('212049', '290549')
+                   .replace('212054', '290551').replace('212055', '290550').replace('212056', '290556'))
+        rows = [dict(equipment=gear, sample_key=key, exact_build=False, role_percentile=None,
+                     item_level=level, keystone_level=keystone) for gear, key, level, keystone in (
+                         (outlier, 'outlier', 340, 22), (first, 'first', 330, 16), (second, 'second', 330, 18),
+                     )]
+        choices = list(_observed_profiles(SPEC, rows, 'mplus_support', BUILD, Counter()))
+        self.assertEqual([row['samples'] for row in choices], [1, 1, 1])
+        self.assertEqual(choices[0]['comparison']['sample_key'], 'second')
+        self.assertGreater(choices[0]['comparison']['slot_consensus'], choices[2]['comparison']['slot_consensus'])
+        self.assertIn('enchant_id=1234', choices[0]['content'])
+        self.assertNotIn('ilevel=', choices[0]['content'])
+        rows[1]['item_level'] = 331
+        self.assertEqual(next(_observed_profiles(SPEC, rows, 'mplus_support', BUILD, Counter()))['comparison']['sample_key'], 'first')
+
+    def test_unordered_jewelry_and_small_cohort_keep_one_complete_observation(self):
+        swapped = (EQUIPMENT.replace('finger1=,id=212058', 'finger2=,id=212058')
+                   .replace('finger2=,id=212059', 'finger1=,id=212059')
+                   .replace('trinket1=,id=212060', 'trinket2=,id=212060')
+                   .replace('trinket2=,id=212061', 'trinket1=,id=212061')
+                   .replace('race=orc', 'race=human'))
+        rows = [dict(equipment=gear, sample_key=key, exact_build=True, role_percentile=90, item_level=level,
+                     encounter_id=2904, difficulty_id=16) for gear, key, level in (
+                         (EQUIPMENT, 'first', 330), (swapped, 'second', 331),
+                     )]
+        incomplete = EQUIPMENT.replace('chest=,id=212052,ilevel=639', 'off_hand=,id=212052,ilevel=639')
+        rows.append({**rows[0], 'equipment': incomplete, 'sample_key': 'missing-chest', 'item_level': 350})
+        rejected = Counter()
+        chosen = next(_profile_choices(SPEC, BUILD, rows, None, (), (), rejected))
+        self.assertTrue(chosen['low_sample'])
+        self.assertEqual((chosen['samples'], chosen['comparable_samples']), (2, 2))
+        self.assertEqual(chosen['comparison']['sample_key'], 'second')
+        self.assertIn('finger2=,id=212058', chosen['content'])
+        self.assertIn('trinket2=,id=212060', chosen['content'])
+        self.assertEqual(rejected['缺少必要装备槽位：胸甲'], 1)
+        other_boss = {**rows[0], 'encounter_id': 2908, 'sample_key': 'other-boss', 'role_percentile': 99}
+        chosen = next(_profile_choices(SPEC, BUILD, [other_boss, *rows], None, (), (), Counter()))
+        self.assertEqual((chosen['comparison']['encounter_id'], chosen['comparable_samples']), (2904, 2))
+        chosen = next(_profile_choices(SPEC, BUILD, rows, self.native, (), (), Counter()))
+        self.assertEqual(chosen['source'], 'simc_ptr_mid3')
+
+    def test_weapon_pair_rejects_known_illegal_layout_without_swapping_slots(self):
+        slots = _equipment_slots(EQUIPMENT + 'off_hand=,id=333333\n')
+        with self.assertRaisesMessage(ValueError, '不允许此主副手组合'):
+            _weapon_layout(SPEC, slots, {222222: 17, 333333: 17})
+        fury = _weapon_layout('warrior_fury', slots, {222222: 17, 333333: 17})
+        self.assertEqual((fury['main_hand'], fury['off_hand']), (222222, 333333))
+        with self.assertRaisesMessage(ValueError, '观察缺少副手'):
+            _weapon_layout(SPEC, _equipment_slots(EQUIPMENT), {222222: 13})
+        with self.assertRaisesMessage(ValueError, '无法双持'):
+            _weapon_layout('mage_arcane', slots, {222222: 13, 333333: 22})
+
+    def test_partial_apl_publishes_only_verified_talent_scope(self):
+        WowTalentVersion.objects.create(key='ptr-test', branch='ptr', current_build=BUILD, is_active=True)
+        codes = ('A' * 32, 'B' * 32)
+
+        def validate(equipment, talent='', *, apl='', targets=1):
+            if apl and talent == codes[1] and targets == 5:
+                raise ValueError('第二棵英雄树 5 目标校验失败')
+
+        for observed, heroes in ((codes[:1], [60]), (codes, [60, 61])):
+            with self.subTest(heroes=heroes), patch('botend.services.simc_ptr_inputs._hero_details', side_effect=heroes):
+                report = prepare_ptr_inputs(self.snapshot, raid={SPEC: [{'talent': code} for code in observed]},
+                                            specs=(SPEC,), validate=validate)
+                apl = report['specializations'][0]['apl']
+                self.assertEqual((apl['validation'], apl['coverage'], apl['verified_hero_ids']), ('passed', 'partial', [60]))
+                self.assertEqual(apl['hero_checks'][0]['verified_targets'], [1, 5])
+                self.assertEqual(apl['hero_checks'][1]['verified_targets'], [1] if len(heroes) == 2 else [])
+
+        publish_ptr_inputs(report)
+        profile = SimcProfile.objects.get(source='ptr_prepared')
+        apl = SimcApl.objects.get(source='ptr_prepared')
+        verified = SimcTalentString.objects.get(talent=codes[0])
+        unverified = SimcTalentString.objects.get(talent=codes[1])
+        template = SimcContentTemplate(spec=SPEC)
+        self.assertIn(f'已验 {report["specializations"][0]["apl"]["hero_checks"][0]["hero_name"]}', apl.name)
+        self.assertEqual(verified.default_apl_id, apl.pk)
+        self.assertIsNone(unverified.default_apl_id)
+        _check_resource_specs(profile, apl, template, verified)
+        with self.assertRaisesMessage(TaskCreationError, '尚未验证所选天赋'):
+            _check_resource_specs(profile, apl, template, unverified)
 
     def test_normalized_apl_and_hero_resources_validate_and_remain_separate(self):
         version = WowTalentVersion.objects.create(key='ptr-test', branch='ptr', current_build=BUILD, is_active=True)

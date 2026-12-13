@@ -95,7 +95,16 @@ class Command(BaseCommand):
                                f'{talent.get("reason") or sources.get(talent.get("source"), "")} '
                                f'样本 {talent.get("samples", 0)}'.strip()
                                for talent in entry['hero_talents']) or entry['hero_catalog_reason']
+            comparison = profile.get('comparison', {})
+            gear_evidence = ''
+            if profile.get('comparable_samples') is not None:
+                confidence = '，低置信' if profile['low_sample'] else ''
+                gear_evidence = (f'（整套 {profile["samples"]}/{profile["comparable_samples"]}，'
+                                 f'槽位共识 {comparison["slot_consensus"]}{confidence}）')
+            apl_scope = '、'.join(check['hero_name'] for check in apl.get('hero_checks', ()) if check.get('talent_hash'))
+            if apl_scope:
+                apl_scope = f'（已验 {apl_scope} 的 1/5 目标）'
             self.stdout.write(f'{entry["spec"]}｜{entry["label"]}｜团本 {entry["raid_samples"]} 条，大秘境 {entry["mplus_samples"]} 条｜'
-                              f'装备 {sources.get(profile.get("source"), "")} {statuses[profile["validation"]]} '
+                              f'装备 {sources.get(profile.get("source"), "")} {statuses[profile["validation"]]}{gear_evidence} '
                               f'{profile.get("reason") or profile.get("decision", "")}｜天赋 {talents}｜'
-                              f'APL {statuses[apl["validation"]]} {apl.get("reason", "")}')
+                              f'APL {statuses[apl["validation"]]}{apl_scope} {apl.get("reason", "")}')
