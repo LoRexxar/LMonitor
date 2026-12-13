@@ -768,10 +768,14 @@ def _verify_apl(content, profile, talents, validate):
         if check['verified_targets'] == [1, 5]:
             check['talent_hash'] = sha256(talent['code'].encode()).hexdigest()
 
+    return _summarize_apl_checks(content, checks)
+
+
+def _summarize_apl_checks(content, checks):
+    result = {'content': content, 'validation': 'pending', 'hero_checks': checks}
     verified = [check for check in checks if check.get('talent_hash')]
-    result['hero_checks'] = checks
     if verified:
-        result.update(validation='passed', coverage='full' if len(verified) == len(talents) == 2 else 'partial',
+        result.update(validation='passed', coverage='full' if len(verified) == len(checks) == 2 else 'partial',
                       verified_hero_ids=[check['hero_id'] for check in verified])
     elif any('failed_targets' in check for check in checks):
         result.update(validation='failed', reason='没有英雄树同时通过 1 目标和 5 目标小测')
@@ -782,7 +786,6 @@ def _verify_apl(content, profile, talents, validate):
 
 def _verify_native_apl(spec, content, profile, talents, validate, catalog):
     substitutions = {}
-    scoped_buffs = {}
     while True:
         result = _verify_apl(content, profile, talents, validate)
         checked = [row for row in result.get('hero_checks', ()) if row.get('errors') or row['verified_targets']]
@@ -794,18 +797,33 @@ def _verify_native_apl(spec, content, profile, talents, validate, catalog):
             if changes:
                 substitutions.update(changes)
                 continue
-        rejected_buffs = {missing_buff_token(error) for row in checked for error in row.get('errors', ())}
-        if len(rejected_buffs) != 1:
-            break
-        content, scoped = resolve_inactive_hero_buff(spec, content, catalog, rejected_buffs.pop(),
-                                                     [row['hero_id'] for row in checked])
-        if not scoped:
-            break
-        scoped_buffs.update(scoped)
+        break
+    if spec == 'monk_brewmaster':
+        result = _retry_brewmaster_hero(result, profile, talents, validate, catalog)
     if substitutions:
         result['unavailable_talent_conditions'] = substitutions
-    if scoped_buffs:
-        result['inactive_hero_buff_conditions'] = scoped_buffs
+    return result
+
+
+def _retry_brewmaster_hero(result, profile, talents, validate, catalog):
+    checks = result.get('hero_checks', ())
+    shado_pan = next((row for row in checks if row['hero_id'] == 65), None)
+    if not shado_pan or 'talent_hash' in shado_pan:
+        return result
+    tokens = {missing_buff_token(error) for error in shado_pan.get('errors', ())}
+    if len(tokens) != 1:
+        return result
+    content = result['content']
+    variant, substitutions = resolve_inactive_hero_buff('monk_brewmaster', content, catalog, tokens.pop(), [65])
+    if not substitutions:
+        return result
+    talent = next(row for row in talents if row['hero_id'] == 65)
+    retry = _verify_apl(variant, profile, [talent], validate)['hero_checks'][0]
+    if 'talent_hash' not in retry:
+        return result
+    result = _summarize_apl_checks(content, [retry if row is shado_pan else row for row in checks])
+    result['talent_content_variants'] = {retry['talent_hash']: variant}
+    result['inactive_hero_buff_conditions'] = substitutions
     return result
 
 
@@ -1014,6 +1032,8 @@ def publish_ptr_inputs(report):
                 scope['unavailable_talent_conditions'] = apl['unavailable_talent_conditions']
             if apl.get('inactive_hero_buff_conditions'):
                 scope['inactive_hero_buff_conditions'] = apl['inactive_hero_buff_conditions']
+            if apl.get('talent_content_variants'):
+                scope['talent_content_variants'] = apl['talent_content_variants']
             verified_names = '、'.join(check['hero_name'] for check in apl['hero_checks'] if check.get('talent_hash'))
             label = f'（已验 {verified_names}）' if partial else ''
             saved_apl, updated = _write(SimcApl, lookup, {'source': SOURCE, 'owner_user_id': None, 'is_system': True}, {

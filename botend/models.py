@@ -1809,13 +1809,21 @@ class SimcApl(models.Model):
     def has_current_validation(self, identity):
         return not self.validation_staleness(identity)
 
+    def _ptr_hero_coverage(self):
+        return next((row for row in self.validation_diagnostics if row.get('code') == self.PTR_HERO_COVERAGE), {})
+
     def ptr_prepared_allows_talent(self, code):
-        for diagnostic in self.validation_diagnostics:
-            if diagnostic.get('code') == self.PTR_HERO_COVERAGE:
-                return diagnostic.get('coverage') == 'full' or hashlib.sha256(code.strip().encode()).hexdigest() in (
-                    diagnostic.get('verified_talent_hashes') or ()
-                )
-        return False
+        scope = self._ptr_hero_coverage()
+        return (scope.get('coverage') == 'full' and not scope.get('talent_content_variants')) or (
+            hashlib.sha256(code.strip().encode()).hexdigest() in (scope.get('verified_talent_hashes') or ())
+        )
+
+    def content_for_talent(self, code):
+        if self.source == self.SOURCE_PTR_PREPARED and code:
+            variants = self._ptr_hero_coverage().get('talent_content_variants') or {}
+            if variants:
+                return variants.get(hashlib.sha256(code.strip().encode()).hexdigest(), self.content)
+        return self.content
 
     def __str__(self):
         return f'{self.name} ({self.spec})'

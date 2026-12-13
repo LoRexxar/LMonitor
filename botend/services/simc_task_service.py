@@ -331,12 +331,12 @@ def _build_template_payload(template: SimcContentTemplate) -> dict:
     }
 
 
-def _build_apl_payload(apl: SimcApl) -> dict:
+def _build_apl_payload(apl: SimcApl, talent: SimcTalentString) -> dict:
     """Build immutable payload from SimcApl."""
     return {
         'name': apl.name,
         'spec': apl.spec,
-        'content': apl.content,
+        'content': apl.content_for_talent(talent.talent if talent else ''),
         'is_system': apl.is_system,
     }
 
@@ -671,7 +671,7 @@ def _resource_token(user_id, backend, profile, apl, template, talent, identity):
         'apl': {
             'id': apl.pk, 'owner': apl.owner_user_id, 'system': apl.is_system,
             'active': apl.is_active, 'selectable': apl.is_selectable,
-            'payload': _build_apl_payload(apl),
+            'payload': _build_apl_payload(apl, talent),
             'validation_status': apl.validation_status,
             'validated_content_hash': apl.validated_content_hash,
             'validation_revision': apl.validation_revision,
@@ -866,7 +866,7 @@ def prepare_task_creation(user_id: int, profile_id: int, template_id: int,
         apl_id=apl.pk, template_id=template.pk,
         talent_string_id=talent.pk if talent else None,
         profile_payload_json=_canonical_json(_build_profile_payload(profile)),
-        apl_payload_json=_canonical_json(_build_apl_payload(apl)),
+        apl_payload_json=_canonical_json(_build_apl_payload(apl, talent)),
         template_payload_json=_canonical_json(_build_template_payload(template)),
         talent_payload_json=_canonical_json(_build_talent_payload(talent)) if talent else None,
         resource_token=after, validation_identity=tuple(identity),
@@ -939,7 +939,7 @@ def create_task_from_prepared(*, prepared, user_id: int, name: str,
         token = _resource_token(user_id, backend, profile, apl, template, talent, identity)
         payloads = (
             _canonical_json(_build_profile_payload(profile)),
-            _canonical_json(_build_apl_payload(apl)),
+            _canonical_json(_build_apl_payload(apl, talent)),
             _canonical_json(_build_template_payload(template)),
             _canonical_json(_build_talent_payload(talent)) if talent else None,
         )

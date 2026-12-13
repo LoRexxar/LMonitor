@@ -16,7 +16,7 @@ from botend.dashboard.api.simc_resources import (
     _resolve_home_creation_defaults,
 )
 from botend.dashboard.api.simc_tasks import SimcPlayerConfigDetailAPIView
-from botend.models import (PtrMplusConfig, PtrMplusFight, PtrMplusSample, SimcApl, SimcContentTemplate,
+from botend.models import (PtrMplusConfig, PtrMplusFight, PtrMplusSample, SimcApl, SimcBackendBinary, SimcContentTemplate,
                            SimcProfile, SimcSkillDamageSnapshot, SimcTalentString, WowTalentVersion)
 from botend.services.simc_benchmark_config import benchmark_resource_querysets
 from botend.services.simc_ptr_inputs import (
@@ -29,7 +29,8 @@ from botend.services.simc_ptr_native import (
 )
 from botend.services.simc_skill_damage import SimcSkillDamageSnapshotService
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage
-from botend.services.simc_task_service import TaskCreationError, _check_resource_specs, _validate_executable_resource_state
+from botend.services.simc_task_service import TaskCreationError, _check_resource_specs, _validate_executable_resource_state, create_task
+from botend.tests.simc_apl_symbol_test_utils import get_or_create_symbol_scope
 from botend.tests.test_simc_default_player_templates import BASE_TEMPLATE, DEFAULT_PLAYER
 from botend.tests.test_simc_skill_apl import DEFAULT, TREES, sample
 from botend.wow.talents.build_code import TalentBuildCodeEncoder
@@ -443,6 +444,50 @@ class PtrInputPreparationTests(TestCase):
         _check_resource_specs(profile, apl, template, verified)
         with self.assertRaisesMessage(TaskCreationError, '尚未验证所选天赋'):
             _check_resource_specs(profile, apl, template, unverified)
+
+    def test_brewmaster_retries_shado_pan_and_freezes_the_apl_matched_to_each_talent(self):
+        spec = 'monk_brewmaster'
+        original = ('actions=keg_smash,if=(hero_tree.master_of_harmony&'
+                    '(talent.stormstouts_last_keg|buff.balanced_stratagem_physical.up&talent.balanced_stratagem)|'
+                    'hero_tree.shadopan&talent.efficient_training)')
+        variant = original.replace('buff.balanced_stratagem_physical.up', '0')
+        profile = {'validation': 'passed', 'source': 'mplus_support', 'content':
+                   EQUIPMENT.replace('warrior=', 'monk=').replace('spec=arms', 'spec=brewmaster')}
+        talents = [{'validation': 'passed', 'hero_id': hero, 'hero_name': name, 'code': code}
+                   for hero, name, code in ((65, '影踪派', 'A' * 32), (66, '祥和宗师', 'B' * 32))]
+        calls = []
+
+        def validate(_equipment, code, *, apl, targets):
+            calls.append((code, apl, targets))
+            if code == talents[0]['code'] and apl == original:
+                raise ValueError("Buff 'balanced_stratagem_physical' not found.")
+
+        owner = {125043: {'tree_index': 3, 'subtree_id': 66, 'spell_id': 450889}}
+        result = _verify_native_apl(spec, original, profile, talents, validate, owner)
+        self.assertEqual((result['coverage'], result['verified_hero_ids'], result['content']), ('full', [65, 66], original))
+        self.assertEqual(calls, [(row['code'], content, count) for row, content in
+                                 ((talents[0], original), (talents[1], original), (talents[0], variant)) for count in (1, 5)])
+
+        publish_ptr_inputs({'game_build': BUILD, 'simc_revision': REVISION, 'specializations': [
+            {'spec': spec, 'profile': profile, 'hero_talents': talents, 'apl': result},
+        ]})
+        apl = SimcApl.objects.get(source='ptr_prepared')
+        saved_profile = SimcProfile.objects.get(source='ptr_prepared')
+        template = SimcContentTemplate.objects.create(spec=spec, content=BASE_TEMPLATE)
+        backend = SimcBackendBinary.objects.create(identifier='ptr-test', name='测试后端', platform='linux64',
+                                                  current_version=REVISION, game_build=BUILD)
+        get_or_create_symbol_scope(simc_revision=REVISION, wow_build=BUILD, symbol_kind='action',
+                                   token='keg_smash', defaults={'is_active': True})
+        foreign = SimcTalentString.objects.create(spec=spec, name='未验证', talent='C' * 32, is_selectable=True)
+        for row, content in zip(talents, (variant, original)):
+            with self.subTest(hero=row['hero_id']):
+                talent = SimcTalentString.objects.get(talent=row['code'])
+                self.assertEqual(talent.default_apl_id, apl.pk)
+                task = create_task(user_id=1, name='酒仙测试', profile_id=saved_profile.pk, template_id=template.pk,
+                                   apl_id=apl.pk, talent_string_id=talent.pk, backend_id=backend.pk)
+                self.assertEqual(task.apl_version.payload['content'], content)
+        with self.assertRaisesMessage(TaskCreationError, '尚未验证所选天赋'):
+            _check_resource_specs(saved_profile, apl, template, foreign)
 
     def test_normalized_apl_and_hero_resources_validate_and_remain_separate(self):
         version = WowTalentVersion.objects.create(key='ptr-test', branch='ptr', current_build=BUILD, is_active=True)

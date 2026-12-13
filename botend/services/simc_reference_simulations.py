@@ -184,7 +184,7 @@ def snapshot(config, profile, talent, apl, scenario, *, published_resources=None
         'resources': {
             'profile': [profile.pk, tasks._compute_content_hash(tasks._build_profile_payload(profile))],
             'talent': [talent.pk, tasks._compute_content_hash(tasks._build_talent_payload(talent))],
-            'apl': [apl.pk, tasks._compute_content_hash(tasks._build_apl_payload(apl))],
+            'apl': [apl.pk, tasks._compute_content_hash(tasks._build_apl_payload(apl, talent))],
             'template': [config.template_id, tasks._compute_content_hash(tasks._build_template_payload(config.template))],
         },
         'backend': [config.backend_id],
