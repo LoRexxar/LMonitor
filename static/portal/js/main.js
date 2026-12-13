@@ -1235,23 +1235,25 @@ function initHomePtrCountdown() {
 function renderHomePtrExtras(payload) {
   const notes = Array.isArray(payload.dev_notes) ? payload.dev_notes.slice(0, 6) : [];
   document.getElementById("home-ptr-devnotes-empty").hidden = notes.length > 0;
-  const reportRows = rows => rows.map(item => {
+  const reportRows = (rows, mining = false) => rows.map(item => {
     const href = sanitizeHref(item.href);
     const title = escapeHtml(item.title || "未提供标题");
     const badge = item.is_today ? '<span class="home-ptr-new-badge" aria-label="今日新发布">新！</span>' : "";
     const text = badge + title;
-    const link = href ? `<a class="home-ptr-news-title" href="${escapeHtml(href)}">${text}</a>`
+    const progress = mining ? " data-report-loading" : "";
+    const link = href ? `<a class="home-ptr-news-title" href="${escapeHtml(href)}"${progress}>${text}</a>`
       : `<span class="home-ptr-news-title">${text}</span>`;
+    const labels = (item.labels || []).map(([key, value]) => `<span class="wow-report-label is-${escapeHtml(key)}">${escapeHtml(value)}</span>`).join("");
     const published = String(item.publish_time || "");
     const label = [item.source_label, item.tag, item.build_label].filter(Boolean).join(" · ");
-    return `<li>${link}<div class="home-ptr-meta"><time datetime="${escapeHtml(published.replace(" ", "T"))}+08:00">${escapeHtml(published.slice(5, 16))}</time><span class="home-ptr-source">${escapeHtml(label)}</span></div></li>`;
+    return `<li><div class="home-ptr-report-heading">${labels}${link}</div><div class="home-ptr-meta"><time datetime="${escapeHtml(published.replace(" ", "T"))}+08:00">${escapeHtml(published.slice(5, 16))}</time><span class="home-ptr-source">${escapeHtml(label)}</span></div></li>`;
   }).join("");
   document.getElementById("home-ptr-devnotes").innerHTML = reportRows(notes);
-  const instances = Array.isArray(payload.instance_reports) ? payload.instance_reports.slice(0, 4) : [];
-  const instancePanel = document.getElementById("home-ptr-instance-panel");
-  if (instancePanel) {
-    instancePanel.hidden = !instances.length;
-    document.getElementById("home-ptr-instance-reports").innerHTML = reportRows(instances);
+  if (Array.isArray(payload.reports)) {
+    const reportStatus = document.getElementById("home-ptr-reports-status");
+    reportStatus.hidden = payload.reports.length > 0;
+    reportStatus.textContent = "暂无 PTR 挖掘报告。";
+    document.getElementById("home-ptr-reports").innerHTML = reportRows(payload.reports, true);
   }
 
   const schedule = document.getElementById("home-ptr-schedule");
@@ -1297,6 +1299,7 @@ async function loadHomePtrNews() {
   const list = document.getElementById("home-ptr-news");
   const status = document.getElementById("home-ptr-status");
   if (!list || !status) return;
+  const reportStatus = document.getElementById("home-ptr-reports-status");
   try {
     const response = await fetch("/portal/api/home/ptr-news/", { credentials: "same-origin" });
     const payload = await response.json();
@@ -1324,6 +1327,17 @@ async function loadHomePtrNews() {
       : rows.length ? "" : "暂无新闻。";
   } catch (_) {
     status.textContent = "暂时无法读取新闻，请稍后刷新。";
+    if (reportStatus.textContent === "正在加载挖掘报告…") {
+      reportStatus.textContent = "暂时无法读取挖掘报告。";
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "重试";
+      retry.onclick = () => {
+        reportStatus.textContent = "正在加载挖掘报告…";
+        loadHomePtrNews();
+      };
+      reportStatus.append(retry);
+    }
   }
 }
 

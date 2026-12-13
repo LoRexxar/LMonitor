@@ -9,7 +9,8 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=unified-reports1">
+    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=report-loading1">
+    {% include 'portal/_report_interaction_assets.html' %}
 </head>
 <body class="portal-bg font-sans">
     {% include 'portal/_header.html' %}
@@ -24,7 +25,7 @@
         </header>
         <nav class="wow-updates-tabs" role="tablist" aria-label="更新报告类型">
             {% for tab in update_tabs %}
-            <a href="?{{ tab.query }}" id="wow-updates-tab-{{ tab.key }}" role="tab" data-updates-tab="{{ tab.key }}"
+            <a href="?{{ tab.query }}" id="wow-updates-tab-{{ tab.key }}" role="tab" data-updates-tab="{{ tab.key }}" data-report-loading="正在加载列表"
                aria-selected="{% if active_tab == tab.key %}true{% else %}false{% endif %}"
                aria-controls="wow-updates-panel-{{ tab.key }}"{% if active_tab != tab.key %} tabindex="-1"{% endif %}>{{ tab.label }}</a>
             {% endfor %}
@@ -73,7 +74,8 @@
             </div>
             <section class="wow-updates-section" aria-labelledby="wow-hotfix-reports-title">
                 <div class="wow-updates-section-heading"><h2 id="wow-hotfix-reports-title">Hotfix 来源记录</h2></div>
-                <p id="wow-hotfix-breakdown" class="wow-hotfix-breakdown" aria-live="polite">正在统计来源事实…</p>
+                <p id="wow-hotfix-progress" class="wow-hotfix-breakdown wow-report-progress" role="status"></p>
+                <p id="wow-hotfix-breakdown" class="wow-hotfix-breakdown" aria-live="polite"></p>
                 <div class="wow-hotfix-table-scroll" role="region" aria-label="Hotfix 来源记录表" tabindex="0">
                     <table class="wow-hotfix-table">
                         <thead><tr><th scope="col">对象 / DB2 物理记录 ID</th><th scope="col">原始字段 / 含义</th><th scope="col">推送 / 状态</th></tr></thead>
@@ -88,6 +90,6 @@
             </details>
         </section>
     </main>
-    <script src="{% static 'portal/js/wow-updates.js' %}?v=unified-reports1"></script>
+    <script src="{% static 'portal/js/wow-updates.js' %}?v=report-loading1"></script>
 </body>
 </html>

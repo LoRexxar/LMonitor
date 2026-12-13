@@ -1,6 +1,6 @@
 <section class="wow-updates-section wow-instance-section" id="wow-instance-reports" aria-labelledby="wow-report-index-title">
     <div class="wow-updates-section-heading"><h2 id="wow-report-index-title">更新报告</h2></div>
-    <form class="wow-updates-search wow-instance-filters" method="get" action="{% url 'portal_wow_updates' %}" autocomplete="off">
+    <form class="wow-updates-search wow-instance-filters" method="get" action="{% url 'portal_wow_updates' %}" autocomplete="off" data-report-loading="正在筛选报告">
         <input type="hidden" name="tab" value="all">
         <div class="wow-hotfix-filter">
             <label for="wow-updates-search">搜索报告</label>
@@ -32,7 +32,7 @@
         <div class="wow-updates-report-content">
             <div class="wow-report-list-title">
                 {% for key, label in report.labels %}<span class="wow-report-label is-{{ key }}">{{ label }}</span>{% endfor %}
-                <a href="{{ report.url }}">{{ report.title }}</a>
+                <a href="{{ report.url }}" data-report-loading>{{ report.title }}</a>
             </div>
             <div class="wow-instance-list-meta">
                 {% if report.subtitle %}<span>{{ report.subtitle }}</span>{% endif %}
@@ -48,9 +48,9 @@
     </div>
     {% if report_page.has_other_pages %}
     <nav class="wow-updates-pagination" aria-label="报告列表分页">
-        {% if report_page.has_previous %}<a href="?{{ report_query }}&amp;page={{ report_page.previous_page_number }}#wow-instance-reports">上一页</a>{% endif %}
+        {% if report_page.has_previous %}<a href="?{{ report_query }}&amp;page={{ report_page.previous_page_number }}#wow-instance-reports" data-report-loading="正在加载列表">上一页</a>{% endif %}
         <span>第 {{ report_page.number }} 页 / 共 {{ report_page.paginator.num_pages }} 页</span>
-        {% if report_page.has_next %}<a href="?{{ report_query }}&amp;page={{ report_page.next_page_number }}#wow-instance-reports">下一页</a>{% endif %}
+        {% if report_page.has_next %}<a href="?{{ report_query }}&amp;page={{ report_page.next_page_number }}#wow-instance-reports" data-report-loading="正在加载列表">下一页</a>{% endif %}
     </nav>
     {% endif %}
 </section>

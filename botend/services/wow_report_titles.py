@@ -4,6 +4,7 @@ import re
 
 SERVERS = {'wow': '正式服', 'wowt': 'PTR', 'wowxptr': 'PTR X', 'wow_ptr': 'PTR', 'wow_beta': 'Beta'}
 PTR_BRANCHES = ('wowt', 'wowxptr', 'wow_ptr')
+CLASS_REPORT_LABEL = ('class', '职业')
 CLASS_TITLE_SOURCE_LENGTH = 300
 _COORDINATE = r'\d+(?:\.\d+){2,3}'
 _BUILD_SCOPE = rf'(?:{_COORDINATE}|构建\s+\d+)'
@@ -50,3 +51,8 @@ def instance_report_title(branch, channel, source_title):
     subject = re.sub(r'^(?:版本更新|热修)\s*·\s*', '', _subject(source_title))
     mode = '热修' if channel == 'hotfix' else '改动'
     return f'{SERVERS.get(branch, branch)} · {(subject or "副本与团本")}{mode}'
+
+
+def instance_report_labels(row):
+    labels = (('dungeon', '地下城'), ('raid', '团队副本'), ('mplus', '大秘境'))
+    return [label for label in labels if row[f'has_{label[0]}']]

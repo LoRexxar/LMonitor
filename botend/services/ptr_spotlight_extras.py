@@ -20,12 +20,14 @@ from botend.services.ptr_testing_schedule import (
 )
 from botend.services.simc_benchmark_result_snapshot import _load, _lock, _write
 from botend.services.wow_report_titles import (
-    CLASS_TITLE_SOURCE_LENGTH, PTR_BRANCHES, class_report_title, instance_report_title,
+    CLASS_REPORT_LABEL, CLASS_TITLE_SOURCE_LENGTH, PTR_BRANCHES, class_report_title, instance_report_labels,
+    instance_report_title,
 )
 from core.glm import GLMClient
 
 logger = logging.getLogger(__name__)
 DEV_NOTES_LIMIT = 6
+REPORTS_PER_TYPE = 2
 
 
 def snapshot_root():
@@ -81,23 +83,23 @@ def _blueposts(now):
 
 
 def _reports():
-    diffs = (WowSkillDiffReport.objects.exclude(branch__in=('', 'wow'))
+    diffs = (WowSkillDiffReport.objects.filter(branch__in=PTR_BRANCHES)
              .filter(class_count__gt=0, spell_count__gt=0).exclude(content_md='', content_html_path='')
              .annotate(heading=Substr('content_md', 1, CLASS_TITLE_SOURCE_LENGTH)).order_by('-created_at', '-id')
              .values('id', 'branch', 'to_build', 'display_to_build', 'class_count', 'spell_count',
-                     'heading', 'created_at')[:DEV_NOTES_LIMIT])
+                     'heading', 'created_at')[:REPORTS_PER_TYPE])
     for row in diffs:
-        yield {'id': row['id'], 'kind': 'skill_diff', 'tag': '改动挖掘', 'branch': row['branch'],
+        yield {'id': row['id'], 'kind': 'skill_diff', 'tag': '版本挖掘', 'branch': row['branch'],
                'build_label': _build_label(row['branch'], row['display_to_build'] or row['to_build']),
                'title': class_report_title(row['branch'], row['heading']),
                'href': f'/portal/wow-skill-diff/{row["id"]}/', 'publish_time': _published(row['created_at'])}
-    hotfixes = (WowHotfixReport.objects.exclude(branch__in=('', 'wow'))
+    hotfixes = (WowHotfixReport.objects.filter(branch__in=PTR_BRANCHES)
                 .filter(collection_complete=True, class_class_count__gt=0, class_spell_count__gt=0)
                 .exclude(class_content_html_path='').order_by('-created_at', '-id')
                 .values('id', 'branch', 'build_str', 'build_num', 'class_class_count', 'class_spell_count',
-                        'summary_title', 'created_at')[:DEV_NOTES_LIMIT])
+                        'summary_title', 'created_at')[:REPORTS_PER_TYPE])
     for row in hotfixes:
-        yield {'id': row['id'], 'kind': 'hotfix', 'tag': '热修挖掘', 'branch': row['branch'],
+        yield {'id': row['id'], 'kind': 'hotfix', 'tag': '热修', 'branch': row['branch'],
                'build_label': _build_label(row['branch'], row['build_str'] or row['build_num']),
                'title': class_report_title(row['branch'], row['summary_title'], hotfix=True),
                'href': f'/portal/wow-hotfix-class/{row["id"]}/', 'publish_time': _published(row['created_at'])}
@@ -106,12 +108,13 @@ def _reports():
 def _instance_reports():
     eligible = WowInstanceChangeReport.objects.filter(status='published', branch__in=PTR_BRANCHES)
     selected = [ident for channel in ('build', 'hotfix') for ident in
-                eligible.filter(channel=channel).order_by('-published_at', '-pk').values_list('pk', flat=True)[:2]]
+                eligible.filter(channel=channel).order_by('-published_at', '-pk').values_list('pk', flat=True)[:REPORTS_PER_TYPE]]
     rows = eligible.filter(pk__in=selected).order_by().annotate(build=F('document__coordinate__to_build')).values(
-        'id', 'branch', 'channel', 'title', 'build', 'published_at',
+        'id', 'branch', 'channel', 'title', 'build', 'published_at', 'has_dungeon', 'has_raid', 'has_mplus',
     )
     return [
-        {'id': row['id'], 'title': instance_report_title(row['branch'], row['channel'], row['title']),
+        {'id': row['id'], 'kind': 'instance', 'branch': row['branch'], 'labels': instance_report_labels(row),
+         'title': instance_report_title(row['branch'], row['channel'], row['title']),
          'tag': '版本挖掘' if row['channel'] == 'build' else '热修',
          'build_label': row['build'], 'href': f'/portal/wow-instance-change/{row["id"]}/',
          'publish_time': _published(row['published_at'])}
@@ -161,13 +164,24 @@ def read_ptr_spotlight_extras(now=None):
     now = (now if now is not None else timezone.now()).astimezone(CST)
     document = _document(snapshot_root() / 'extras.json')
     today = now.date().isoformat()
-    notes = []
-    for row in list(_rows(document, 'dev_notes'))[:DEV_NOTES_LIMIT]:
-        title = row['title']
-        if row.get('kind') in ('skill_diff', 'hotfix'):
-            title = class_report_title(row.get('branch', ''), title, hotfix=row['kind'] == 'hotfix')
-        notes.append({**row, 'title': title, 'is_today': (row.get('publish_time') or '')[:10] == today})
-    return {'dev_notes': notes, 'instance_reports': list(_rows(document, 'instance_reports')),
+    notes, reports = [], []
+    saved_notes = list(_rows(document, 'dev_notes'))
+    saved_reports = list(_rows(document, 'reports')) if 'reports' in document else [
+        *saved_notes, *({'kind': 'instance', **row} for row in _rows(document, 'instance_reports')),
+    ]
+    for row in saved_notes:
+        if row.get('kind') == 'bluepost':
+            notes.append({**row, 'is_today': (row.get('publish_time') or '')[:10] == today})
+    for row in saved_reports:
+        kind = row.get('kind')
+        branch = row.get('branch')
+        if kind in ('skill_diff', 'hotfix') and branch in PTR_BRANCHES:
+            reports.append({**row, 'title': class_report_title(branch, row['title'], hotfix=kind == 'hotfix'),
+                            'tag': '热修' if kind == 'hotfix' else '版本挖掘', 'labels': [CLASS_REPORT_LABEL]})
+        elif kind == 'instance' and (not branch or branch in PTR_BRANCHES):
+            reports.append({**row, 'labels': row.get('labels') or [('instance', '副本')]})
+    reports.sort(key=lambda row: (row['publish_time'], row['id']), reverse=True)
+    return {'dev_notes': notes[:DEV_NOTES_LIMIT], 'reports': reports,
             'schedule': project_schedule(_rows(document, 'schedule'), now)}
 
 
@@ -184,19 +198,18 @@ def refresh_ptr_spotlight_extras(*, poll=False, allow_ai=True):
             if at - _document(root / 'attempt.json').get('at', 0) < 15:
                 return False
             if ((root / 'extras.json').is_file() and checked.get('revision') == revision
-                    and (checked.get('allow_ai') or not allow_ai) and at - checked.get('at', 0) < 300):
+                    and checked.get('reports') and (checked.get('allow_ai') or not allow_ai)
+                    and at - checked.get('at', 0) < 300):
                 return False
         _write(root / 'attempt.json', {'at': at})
         notes, articles = _blueposts(timezone.now())
-        notes.extend(_reports())
-        notes.sort(key=lambda row: (row['publish_time'], row['id']), reverse=True)
         schedule = _build_schedule(articles, allow_ai=allow_ai, root=root)
-        instances = _instance_reports()
+        reports = [*_reports(), *_instance_reports()]
         if revision != _document(root / 'revision.json'):
             return False
         _write(root / 'extras.json', {'dev_notes': notes[:DEV_NOTES_LIMIT], 'schedule': schedule,
-                                     'instance_reports': instances})
-        _write(root / 'checked.json', {'revision': revision, 'at': at, 'allow_ai': allow_ai})
+                                     'reports': reports})
+        _write(root / 'checked.json', {'revision': revision, 'at': at, 'allow_ai': allow_ai, 'reports': True})
         return True
 
 

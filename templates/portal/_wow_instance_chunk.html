@@ -9,7 +9,7 @@
                 {% for record in spell.records %}
                 {% if verify %}
                 <li>
-                    <a href="?{% if evidence_query %}{{ evidence_query }}&amp;{% endif %}evidence={{ record.evidence_key }}">{{ record.table }} #{{ record.id }}</a>
+                    <a href="?{% if evidence_query %}{{ evidence_query }}&amp;{% endif %}evidence={{ record.evidence_key }}" data-report-loading="正在读取来源记录">{{ record.table }} #{{ record.id }}</a>
                     <span>{{ record.build }}{% if record.push %} · 推送 {{ record.push }}{% endif %}{% if record.difficulties %} · {{ record.difficulties|join:'、' }}{% endif %}</span>
                 </li>
                 {% elif not record.name_only or record.current_name or record.difficulties or record.spell_id and record.spell_id != spell.id %}

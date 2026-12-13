@@ -145,13 +145,7 @@ html.portal-theme-dark .wow-hotfix-field-text { color: #6ee7b7; }
 .wow-instance-list-row:first-of-type { border-top: 1px solid var(--portal-border-subtle); }
 .wow-instance-list-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 6px; color: var(--portal-text-muted); font-size: 13px; }
 .wow-report-list-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 9px; }
-.wow-report-label { color: var(--portal-accent-primary); font-size: 12px; font-weight: 750; white-space: nowrap; }
-.wow-report-label.is-dungeon { color: #176b45; }
-.wow-report-label.is-raid { color: #9f2531; }
-.wow-report-label.is-mplus { color: #885919; }
-html.portal-theme-dark .wow-report-label.is-dungeon { color: #b5efcf; }
-html.portal-theme-dark .wow-report-label.is-raid { color: #fac2c8; }
-html.portal-theme-dark .wow-report-label.is-mplus { color: #fcd397; }
+.wow-instance-filters + .wow-report-progress, .wow-instance-control + .wow-report-progress { padding: .3rem .8rem; }
 .wow-updates-monitor > summary { cursor: pointer; padding: 12px 16px; }
 
 .wow-instance-reader .portal-login-icon { display: inline-grid; place-items: center; box-sizing: border-box; width: 2.35rem; height: 2.35rem; padding: 0; }

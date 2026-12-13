@@ -125,13 +125,13 @@ class HomePtrSpotlightTests(TestCase):
                 with self.subTest(state=state, http_status=http_status):
                     payload.update(data=data, snapshot={'state': state})
                     page.reload()
-                    expect(panel.get_by_role('status')).to_contain_text(note)
+                    expect(panel.locator('#home-ptr-status')).to_contain_text(note)
                     expect(items).to_have_count(min(len(data), 6))
                     expect(nav.get_by_role('link')).to_have_count(2)
             http_status, payload = pending_auto.status_code, pending_auto.json()
             page.reload()
             expect(items).to_have_count(1)
-            expect(panel.get_by_role('status')).to_contain_text('准备')
+            expect(panel.locator('#home-ptr-status')).to_contain_text('准备')
             expect(items.first.locator('.home-ptr-news-desc')).to_have_text('版本 <提示>')
             items.get_by_role('link', name=manual.title).click()
             expect(page).to_have_url('http://home.test' + manual.url)
@@ -213,17 +213,18 @@ class HomePtrSpotlightTests(TestCase):
         notes = [
             dict(id=1, title='官方开发说明', is_today=True, kind='bluepost', source_label='暴雪蓝贴',
                  tag='开发笔记', href='/portal/article/1/', publish_time='2026-12-09 10:00:00'),
-            dict(id=2, title='首领技能变更', is_today=False, kind='skill_diff', tag='改动挖掘',
-                 build_label='PTR 12.2.0.71269', href='/portal/wow-skill-diff/2/', publish_time='2026-12-08 17:00:00'),
         ]
-        notes += [dict(notes[1], id=i, title=f'历史改动 {i}') for i in range(3, 9)]
+        notes += [dict(notes[0], id=i, title=f'历史笔记 {i}', is_today=False) for i in range(2, 9)]
+        reports = [dict(id=2, title='职业技能变更', kind='skill_diff', tag='版本挖掘', labels=[['class', '职业']],
+                        build_label='PTR 12.2.0.71269', href='/portal/wow-skill-diff/2/',
+                        publish_time='2026-12-08 17:00:00')]
         events = [dict(title='艾泽巨兽' if i == 0 else f'首领测试 {i}', difficulty_label='史诗',
                        date_label='12-11 周五' if i < 5 else '12-12 周六',
                        time_label=f'{i+3:02}:00', start_at=f'2026-12-11T{i+3:02}:00:00+08:00',
                        status='live' if i == 0 else 'upcoming', status_label='进行中' if i == 0 else '即将开始',
                        source_url='/portal/article/53081/') for i in range(11)]
         payload = {'status': 'success', 'data': [], 'snapshot': {'state': 'ready'},
-                   'dev_notes': notes, 'schedule': events}
+                   'dev_notes': notes, 'reports': reports, 'schedule': events}
         versions = []
 
         def handle(route):
@@ -261,7 +262,8 @@ class HomePtrSpotlightTests(TestCase):
                         dev = panel.locator('#home-ptr-devnotes > li')
                         expect(dev).to_have_count(6)
                         expect(dev.nth(0).get_by_role('link')).to_have_attribute('href', '/portal/article/1/')
-                        expect(dev.nth(1).get_by_role('link')).to_have_attribute('href', '/portal/wow-skill-diff/2/')
+                        expect(panel.locator('#home-ptr-reports .wow-report-label')).to_have_text('职业')
+                        expect(panel.locator('#home-ptr-reports a')).to_have_attribute('href', '/portal/wow-skill-diff/2/')
                         expect(dev.nth(0).locator('.home-ptr-new-badge')).to_have_text('新！')
                         expect(panel.locator('.home-ptr-new-badge')).to_have_count(1)
                         expect(preview).to_have_count(3)
@@ -270,13 +272,13 @@ class HomePtrSpotlightTests(TestCase):
                         expect(section).to_contain_text('进行中 1 · 近期共 11 场')
                         expect(section.get_by_role('link', name='时间表原文')).to_have_attribute('href', '/portal/article/53081/')
                         expect(preview.first.locator('time')).to_have_attribute('datetime', '2026-12-11T03:00:00+08:00')
-                        panels = panel.locator('.home-ptr-grid > .home-ptr-panel')
+                        panels = panel.locator('.home-ptr-grid > .home-ptr-panel:not(.home-ptr-panel--wide)')
                         boxes = [p.bounding_box() for p in panels.all()]
                         self.assertEqual(len(boxes), 3)
                         if width == 1280:
                             self.assertTrue(boxes[0]['x'] < boxes[1]['x'] < boxes[2]['x'])
                             self.assertAlmostEqual(boxes[0]['height'], boxes[2]['height'], delta=1)
-                            self.assertLessEqual(section.bounding_box()['height'], 84)
+                            self.assertLessEqual(section.bounding_box()['height'], 96)
                         else:
                             self.assertTrue(boxes[0]['y'] < boxes[1]['y'] < boxes[2]['y'])
                         toggle = section.get_by_role('button', name='展开全部 (11)')

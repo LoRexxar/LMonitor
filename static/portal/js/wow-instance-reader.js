@@ -6,6 +6,10 @@
     if (!cards.length) return;
     const pending = new Set();
     const end = reader.querySelector('[data-reader-end]');
+    const status = document.createElement('span');
+    status.className = 'wow-report-announcer';
+    status.setAttribute('role', 'status');
+    reader.prepend(status);
     let loading = false;
     let requested;
 
@@ -54,9 +58,13 @@
         observer?.unobserve(link);
         loading = true;
         link.setAttribute('aria-busy', 'true');
-        link.textContent = '正在读取记录…';
+        link.textContent = '正在加载副本记录…';
+        status.textContent = '正在加载副本记录…';
+        const request = new AbortController();
+        const slow = window.setTimeout(() => { link.textContent = '仍在加载副本记录…'; }, 3500);
+        const timeout = window.setTimeout(() => request.abort(), 30000);
         try {
-            const response = await fetch(link.dataset.readerLoad);
+            const response = await fetch(link.dataset.readerLoad, {signal: request.signal});
             if (!response.ok) throw new Error(String(response.status));
             const fragment = new DOMParser().parseFromString(await response.text(), 'text/html')
                 .querySelector('[data-reader-chunk]');
@@ -65,11 +73,15 @@
             link.remove();
             append(container, fragment);
             updateEnd();
+            status.textContent = '已加载副本记录。';
         } catch (_) {
             pending.delete(link);
             link.removeAttribute('aria-busy');
             link.textContent = '读取失败，重试';
+            status.textContent = '副本记录加载失败，可重试。';
         } finally {
+            window.clearTimeout(slow);
+            window.clearTimeout(timeout);
             loading = false;
             advance();
         }

@@ -61,7 +61,18 @@
     return [...grouped.values()];
   }
 
-  fetch(host.dataset.skillReportMetadata)
+  const progress = document.createElement('div');
+  progress.className = 'wow-report-progress';
+  progress.setAttribute('role', 'status');
+  (host.querySelector('.wow-skill-diff-page-head') || host.firstElementChild)?.after(progress);
+
+  function loadMetadata() {
+    progress.setAttribute('data-active', '');
+    progress.textContent = '正在加载技能补充信息…';
+    const request = new AbortController();
+    const slow = setTimeout(() => { progress.textContent = '仍在加载技能补充信息…'; }, 3500);
+    const deadline = setTimeout(() => request.abort(), 30000);
+    fetch(host.dataset.skillReportMetadata, {signal: request.signal})
     .then(response => { if (!response.ok) throw new Error('报告补全失败'); return response.json(); })
     .then(payload => {
       const affectedIds = new Set();
@@ -191,8 +202,21 @@
       const count = document.querySelector('.affected-metric strong');
       if (count) count.textContent = complete ? String(affectedIds.size) : (affectedIds.size ? `已解析 ${affectedIds.size}+` : '待解析');
       document.getElementById('spellFilter')?.dispatchEvent(new Event('input', {bubbles: true}));
+      progress.textContent = '';
     })
     .catch(() => {
-      // 原报告仍可阅读；网络恢复后重新打开页面即可重试。
+      progress.textContent = '技能补充信息暂时无法加载。';
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.textContent = '重试';
+      retry.addEventListener('click', loadMetadata, {once: true});
+      progress.append(retry);
+    })
+    .finally(() => {
+      clearTimeout(slow);
+      clearTimeout(deadline);
+      progress.removeAttribute('data-active');
     });
+  }
+  loadMetadata();
 })();

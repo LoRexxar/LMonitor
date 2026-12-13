@@ -20,8 +20,9 @@
         </div>
         {% endif %}
     </header>
-    <section id="home-ptr-schedule" class="home-ptr-schedule" aria-labelledby="home-ptr-schedule-title" hidden>
-        <header class="home-ptr-schedule-header">
+    <div class="home-ptr-grid">
+    <section id="home-ptr-schedule" class="home-ptr-panel home-ptr-panel--wide home-ptr-schedule" aria-labelledby="home-ptr-schedule-title" hidden>
+        <header class="home-ptr-panel-heading home-ptr-schedule-header">
             <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-calendar"></use></svg>
             <h3 id="home-ptr-schedule-title">测试日程</h3>
             <span class="home-ptr-schedule-zone">UTC+8</span>
@@ -29,10 +30,11 @@
             <a id="home-ptr-schedule-source">时间表原文</a>
             <button type="button" id="home-ptr-schedule-toggle" aria-expanded="false" aria-controls="home-ptr-schedule-more" hidden></button>
         </header>
-        <ul id="home-ptr-schedule-preview" class="home-ptr-schedule-preview"></ul>
-        <div id="home-ptr-schedule-more" class="home-ptr-schedule-more" hidden></div>
+        <div class="home-ptr-panel-body">
+            <ul id="home-ptr-schedule-preview" class="home-ptr-schedule-preview"></ul>
+            <div id="home-ptr-schedule-more" class="home-ptr-schedule-more" hidden></div>
+        </div>
     </section>
-    <div class="home-ptr-grid">
         <div class="home-ptr-panel home-ptr-panel--news">
             <div class="home-ptr-panel-heading">
                 <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-newspaper"></use></svg>
@@ -71,13 +73,17 @@
             </div>
         </nav>
         {% endif %}
-    </div>
-    <section id="home-ptr-instance-panel" class="home-ptr-panel home-ptr-instance-panel" hidden aria-labelledby="home-ptr-instance-title">
+    <section class="home-ptr-panel home-ptr-panel--wide" aria-labelledby="home-ptr-reports-title">
         <div class="home-ptr-panel-heading">
-            <h3 id="home-ptr-instance-title">地下城与团本报告</h3>
-            <a class="home-ptr-all-news" href="/portal/wow-updates/?branch=ptr&amp;kind=instances">查看 PTR 副本报告 <span aria-hidden="true">→</span></a>
+            <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-chart"></use></svg>
+            <h3 id="home-ptr-reports-title">PTR 改动挖掘</h3>
+            <a class="home-ptr-all-news" href="/portal/wow-updates/?branch=ptr" data-report-loading="正在打开 PTR 报告列表">查看全部 PTR 报告 <span aria-hidden="true">→</span></a>
         </div>
-        <div class="home-ptr-panel-body"><ul id="home-ptr-instance-reports"></ul></div>
+        <div class="home-ptr-panel-body">
+            <p id="home-ptr-reports-status" role="status">正在加载挖掘报告…</p>
+            <ul id="home-ptr-reports"></ul>
+        </div>
     </section>
+    </div>
 </section>
 {% endif %}

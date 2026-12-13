@@ -107,8 +107,10 @@ class PtrSpotlightExtrasTests(TestCase):
         self.article('PTR Development Notes', source='exwind', url='https://exwind.net/post/blue/54321/')
         ptr = WowSkillDiffReport.objects.create(branch='wowxptr', to_build='12.2.0.71269', from_build='12.2.0.71260',
                                                class_count=2, spell_count=8, content_md='# 职业变更')
-        hotfix = WowHotfixReport.objects.create(branch='wow_beta', to_push=3, collection_complete=True,
+        hotfix = WowHotfixReport.objects.create(branch='wowt', to_push=3, collection_complete=True,
                                                class_class_count=1, class_spell_count=4, class_content_html_path='class.html')
+        beta = WowHotfixReport.objects.create(branch='wow_beta', to_push=5, collection_complete=True,
+                                             class_class_count=1, class_spell_count=4, class_content_html_path='class.html')
         WowSkillDiffReport.objects.create(branch='wow', to_build='12.1.7', from_build='12.1.6', class_count=5,
                                           spell_count=20, content_md='# 正式服')
         WowSkillDiffReport.objects.create(branch='wowt', to_build='12.2.0.9', from_build='', class_count=1, spell_count=1)
@@ -119,7 +121,8 @@ class PtrSpotlightExtrasTests(TestCase):
             instance = WowInstanceChangeReport.objects.create(
                 branch=branch, channel=channel, source_id=100+index, status='published', published_at=now,
                 title='PTR 12.2.0.71269 · 版本更新 · 世界之核（关联 7 个技能）',
-                document={'coordinate': {'to_build': '12.2.0.71269'}},
+                document={'coordinate': {'to_build': '12.2.0.71269'}}, has_raid=channel == 'hotfix',
+                has_dungeon=channel == 'build', has_mplus=channel == 'build',
             )
             if branch != 'wow':
                 instance_ids.append(instance.pk)
@@ -136,15 +139,22 @@ class PtrSpotlightExtrasTests(TestCase):
             ai.assert_not_called()
             payload = json.loads(response.content)
             self.assertEqual(len(payload['dev_notes']), 6)
-            first, diff, fix = payload['dev_notes'][:3]
+            first = payload['dev_notes'][0]
             self.assertEqual((first['id'], first['tag'], first['is_today']), (same.pk, '开发笔记', True))
+            self.assertTrue(all(row['kind'] == 'bluepost' for row in payload['dev_notes']))
+            instances = [row for row in payload['reports'] if row['kind'] == 'instance']
+            diff, fix = payload['reports'][2:]
             self.assertEqual((diff['title'], diff['build_label'], diff['href']),
                              ('PTR X · 职业变更', 'PTR 12.2.0.71269', f'/portal/wow-skill-diff/{ptr.pk}/'))
-            self.assertEqual((fix['tag'], fix['href']), ('热修挖掘', f'/portal/wow-hotfix-class/{hotfix.pk}/'))
-            self.assertEqual({row['href'] for row in payload['instance_reports']}, {
+            self.assertEqual((fix['tag'], fix['href']), ('热修', f'/portal/wow-hotfix-class/{hotfix.pk}/'))
+            self.assertNotIn(f'/portal/wow-hotfix-class/{beta.pk}/', {row['href'] for row in payload['reports']})
+            self.assertEqual(fix['labels'], [['class', '职业']])
+            self.assertEqual([row['labels'] for row in instances], [[['raid', '团队副本']],
+                                                                   [['dungeon', '地下城'], ['mplus', '大秘境']]])
+            self.assertEqual({row['href'] for row in instances}, {
                 f'/portal/wow-instance-change/{ident}/' for ident in instance_ids
             })
-            self.assertEqual(sum(item['is_today'] for item in payload['dev_notes']), 3)
+            self.assertEqual(sum(item['is_today'] for item in payload['dev_notes']), 1)
             self.assertEqual(payload['schedule'], [])
             tag = response['ETag']
             self.assertEqual(read(self.factory.get(self.path, HTTP_IF_NONE_MATCH=tag)).status_code, 304)
@@ -156,6 +166,18 @@ class PtrSpotlightExtrasTests(TestCase):
         with self.assertNumQueries(1):
             response = read(self.factory.get(self.path))
         self.assertNotIn('dev_notes', json.loads(response.content))
+
+    def test_old_snapshot_separates_mixed_notes_without_database_reads(self):
+        root = self.root / 'ptr'
+        base = {'id': 1, 'title': '原始标题', 'publish_time': '2026-12-10 23:59:00'}
+        extras._write(root/'extras.json', {'dev_notes': [dict(base, kind='bluepost'),
+            dict(base, kind='hotfix', branch='wow_beta'), dict(base, kind='skill_diff', branch='wowxptr')],
+            'instance_reports': [dict(base, id=2)]})
+        with self.assertNumQueries(0):
+            payload = extras.read_ptr_spotlight_extras()
+        self.assertEqual([row['kind'] for row in payload['dev_notes']], ['bluepost'])
+        self.assertEqual([row['labels'] for row in payload['reports']],
+                         [[('instance', '副本')], [('class', '职业')]])
 
     def test_refresh_main_topic_and_ignore_empty_and_other_products(self):
         main = self.article('Midnight: Eclipse Testing Schedule', url=SCHEDULE, content_blocks=BLOCKS)

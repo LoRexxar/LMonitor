@@ -1,0 +1,25 @@
+.wow-report-label { color: var(--portal-accent-primary); font-size: 12px; font-weight: 750; white-space: nowrap; }
+.wow-report-label.is-dungeon { color: #176b45; }
+.wow-report-label.is-raid { color: #9f2531; }
+.wow-report-label.is-mplus { color: #885919; }
+html.portal-theme-dark .wow-report-label.is-dungeon { color: #b5efcf; }
+html.portal-theme-dark .wow-report-label.is-raid { color: #fac2c8; }
+html.portal-theme-dark .wow-report-label.is-mplus { color: #fcd397; }
+.wow-report-progress {
+    display: inline-flex; align-items: center; gap: .42rem; max-width: 100%;
+    color: var(--portal-text-secondary); font-size: .82rem; line-height: 1.5;
+}
+.wow-report-progress[data-active], .wow-instance-load[aria-busy="true"] { color: var(--portal-accent-primary); }
+.wow-report-progress[data-active]::before, .wow-instance-load[aria-busy="true"]::before {
+    content: ''; display: inline-block; flex: none; vertical-align: -.1em; margin-inline-end: .35rem;
+    width: .72em; height: .72em; border: 1.5px solid currentColor; border-inline-end-color: transparent; border-radius: 50%;
+}
+.wow-report-progress button { color: var(--portal-accent-primary); text-decoration: underline; cursor: pointer; }
+.wow-report-progress:empty { display: none; }
+.wow-report-announcer { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (prefers-reduced-motion: no-preference) {
+    .wow-report-progress[data-active]::before, .wow-instance-load[aria-busy="true"]::before {
+        animation: wow-report-spin .8s linear infinite;
+    }
+}
+@keyframes wow-report-spin { to { transform: rotate(1turn); } }

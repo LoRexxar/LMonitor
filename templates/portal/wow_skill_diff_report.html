@@ -11,6 +11,7 @@
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
     <link rel="stylesheet" href="{% static 'portal/css/wow-skill-report-metadata.css' %}?v=20260924_hotfix_source">
+    {% include 'portal/_report_interaction_assets.html' %}
 </head>
 <body class="portal-bg font-sans">
     {% include 'portal/_header.html' %}
@@ -66,6 +67,6 @@
         </main>
     </div>
     <script src="{% static 'portal/js/wow-skill-diff-report.js' %}?v=20260831_impact_v1"></script>
-    <script src="{% static 'portal/js/wow-skill-report-metadata.js' %}?v=hotfix-fields3"></script>
+    <script src="{% static 'portal/js/wow-skill-report-metadata.js' %}?v=metadata-loading1"></script>
 </body>
 </html>

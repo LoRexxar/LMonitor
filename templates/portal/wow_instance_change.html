@@ -8,7 +8,8 @@
     <title>{{ page_title }} - 魔兽世界每日节奏</title>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=unified-reports1">
+    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=report-loading1">
+    {% include 'portal/_report_interaction_assets.html' %}
 </head>
 <body class="portal-bg wow-instance-reader">
 {% include 'portal/_header.html' %}
@@ -16,7 +17,7 @@
     <header class="wow-instance-hero">
         <div class="wow-instance-hero-bar">
             <p class="wow-instance-kicker">{{ branch_name }} · {% if report.channel == 'build' %}版本挖掘{% else %}热修{% endif %} · 副本改动报告</p>
-            <a href="{% url 'portal_wow_updates' %}?tab=instances&amp;instance_branch={{ report.branch }}#wow-instance-reports">返回副本报告列表</a>
+            <a href="{% url 'portal_wow_updates' %}?tab=instances&amp;instance_branch={{ report.branch }}#wow-instance-reports" data-report-loading="正在返回报告列表">返回副本报告列表</a>
         </div>
         <h1>{{ page_title }}</h1>
         <p class="wow-instance-summary">
@@ -40,7 +41,7 @@
     {% if evidence %}
     <section class="wow-updates-section wow-instance-evidence" aria-labelledby="instance-evidence-title">
         <div class="wow-updates-section-heading">
-            <a class="wow-updates-home" href="?{{ back_query }}#{{ back_anchor }}">返回技能列表</a>
+            <a class="wow-updates-home" href="?{{ back_query }}#{{ back_anchor }}" data-report-loading="正在返回技能列表">返回技能列表</a>
             <h2 id="instance-evidence-title">原始字段和归属证据</h2>
             <p>{{ evidence.instance }} · {{ evidence.unit }} · {{ evidence.spell }}</p>
             <p class="wow-instance-meta">{{ evidence.record.build }} · {{ evidence.record.table }} #{{ evidence.record.id }}
@@ -55,7 +56,7 @@
     {% else %}
     <div class="wow-instance-toolbar">
         {% if choices|length > 1 %}
-        <form class="wow-instance-control" method="get" data-reader-navigation>
+        <form class="wow-instance-control" method="get" data-reader-navigation data-report-loading="正在打开副本">
             {% if verify %}<input type="hidden" name="verify" value="1">{% endif %}
             {% if query %}<input type="hidden" name="q" value="{{ query }}">{% endif %}
             <label for="instance-choice">跳转副本</label>
@@ -67,7 +68,7 @@
             </div>
         </form>
         {% endif %}
-        <form class="wow-instance-control" method="get">
+        <form class="wow-instance-control" method="get" data-report-loading="正在搜索整份报告">
             {% if verify %}<input type="hidden" name="verify" value="1">{% endif %}
             <label for="instance-search">在整份报告中查找技能或记录</label>
             <div>
@@ -75,7 +76,7 @@
                 <button type="submit">搜索</button>
             </div>
         </form>
-        <a class="wow-instance-mode" href="?{{ mode_query }}">{% if verify %}返回变动正文{% else %}核查来源记录{% endif %}</a>
+        <a class="wow-instance-mode" href="?{{ mode_query }}" data-report-loading>{% if verify %}返回变动正文{% else %}核查来源记录{% endif %}</a>
     </div>
     {% if query or verify %}
     <div class="wow-instance-results">
@@ -108,6 +109,6 @@
     {% endif %}
     {% endif %}
 </main>
-<script src="{% static 'portal/js/wow-instance-reader.js' %}?v=1"></script>
+<script src="{% static 'portal/js/wow-instance-reader.js' %}?v=2"></script>
 </body>
 </html>

@@ -8,7 +8,8 @@ from django.urls import reverse
 
 from botend.models import WowHotfixReport, WowInstanceChangeReport, WowSkillDiffReport
 from botend.services.wow_report_titles import (
-    CLASS_TITLE_SOURCE_LENGTH, PTR_BRANCHES, SERVERS, class_report_title, instance_report_title,
+    CLASS_REPORT_LABEL, CLASS_TITLE_SOURCE_LENGTH, PTR_BRANCHES, SERVERS, class_report_title,
+    instance_report_labels, instance_report_title,
 )
 from .wow_instance_changes import _search_reports
 
@@ -60,10 +61,6 @@ def _instance_row(row, query):
         subtitle = f'{coordinate.get("to_build", "")} · 推送 {coordinate.get("from_push", "")} → {coordinate.get("to_push", "")}'
     else:
         subtitle = f'{coordinate.get("from_build", "")} → {coordinate.get("to_build", "")}'.strip(' →')
-    labels = [('dungeon', '地下城'), ('raid', '团队副本')]
-    kinds = [label for label in labels if row[f'has_{label[0]}']]
-    if row['has_mplus']:
-        kinds.append(('mplus', '大秘境'))
     url = reverse('portal_wow_instance_change', args=[row['pk']])
     if query:
         report_terms = (*coordinate.values(), row['title'])
@@ -72,7 +69,7 @@ def _instance_row(row, query):
     return {
         'title': instance_report_title(row['branch'], row['channel'], row['title']),
         'url': url,
-        'labels': kinds, 'subtitle': subtitle,
+        'labels': instance_report_labels(row), 'subtitle': subtitle,
         'count': row['instance_count'], 'skills': row['skill_count'],
     }
 
@@ -123,7 +120,7 @@ def report_index(request):
             'title': class_report_title(row['branch'], row['md_head']),
             'subtitle': f'{from_build} → {to_build}',
             'url': reverse('portal_wow_skill_diff_report', args=[row['pk']]),
-            'labels': [('class', '职业')],
+            'labels': [CLASS_REPORT_LABEL],
         }
     for row in hotfixes.filter(pk__in=ids.get('hotfix', ())).order_by().values(
         'pk', 'branch', 'summary_title', 'build_str', 'build_num', 'from_push', 'to_push',
@@ -132,7 +129,7 @@ def report_index(request):
             'title': class_report_title(row['branch'], row['summary_title'], hotfix=True),
             'subtitle': f'{row["build_str"] or row["build_num"]} · 推送 {row["from_push"]} → {row["to_push"]}',
             'url': reverse('portal_wow_hotfix_class_report', args=[row['pk']]),
-            'labels': [('class', '职业')],
+            'labels': [CLASS_REPORT_LABEL],
         }
     for row in instance_report_rows(instances.filter(pk__in=ids.get('instance', ()))):
         data['instance', row['pk']] = _instance_row(row, query)

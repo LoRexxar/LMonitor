@@ -8,6 +8,7 @@
     const hotfixMode = document.getElementById('wow-hotfix-mode');
     const hotfixSort = document.getElementById('wow-hotfix-sort');
     const hotfixBreakdown = document.getElementById('wow-hotfix-breakdown');
+    const hotfixProgress = document.getElementById('wow-hotfix-progress');
     const hotfixAdvanced = document.getElementById('wow-hotfix-advanced');
     const hotfixAdvancedSummary = document.getElementById('wow-hotfix-advanced-summary');
     const hotfixList = document.getElementById('wow-hotfix-list');
@@ -50,6 +51,7 @@
         if (!href) return;
         const link = element('a', '', label);
         link.href = href;
+        if (label === '报告') link.dataset.reportLoading = '';
         if (external) {
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
@@ -263,9 +265,10 @@
         if (hotfixBuild.value) params.set('build', hotfixBuild.value);
         if (hotfixTable.value) params.set('table', hotfixTable.value);
         hotfixList.setAttribute('aria-busy', 'true');
-        hotfixBreakdown.textContent = '正在统计来源事实…';
-        hotfixPagination.hidden = true;
-        hotfixMessage('正在查询 Hotfix 来源记录…');
+        hotfixProgress.setAttribute('data-active', '');
+        hotfixProgress.textContent = '正在加载 Hotfix 来源记录…';
+        const slow = setTimeout(() => { hotfixProgress.textContent = '仍在加载 Hotfix 来源记录…'; }, 3500);
+        const deadline = setTimeout(() => controller.abort(), 30000);
         try {
             const response = await fetch(`/portal/api/hotfix-entries/?${params}`, {
                 headers: {'Accept': 'application/json'}, signal: controller.signal,
@@ -275,17 +278,20 @@
             if (hotfixRequest !== controller) return;
             if (!Array.isArray(payload.data) || !payload.meta) throw new Error('数据格式无效');
             renderHotfixEntries(payload);
-        } catch (error) {
-            if (error.name === 'AbortError' || hotfixRequest !== controller) return;
-            hotfixBreakdown.textContent = '来源事实暂时不可用';
-            hotfixMessage('Hotfix 来源记录暂时无法加载。');
+            hotfixProgress.textContent = '';
+        } catch (_) {
+            if (hotfixRequest !== controller) return;
+            hotfixProgress.textContent = hotfixList.childElementCount ? '加载失败，仍显示上次结果。' : 'Hotfix 来源记录暂时无法加载。';
             const retry = element('button', '', '重试');
             retry.type = 'button';
             retry.addEventListener('click', () => loadHotfixEntries(page));
-            hotfixList.firstElementChild.firstElementChild.append(retry);
+            hotfixProgress.append(retry);
         } finally {
+            clearTimeout(slow);
+            clearTimeout(deadline);
             if (hotfixRequest === controller) {
                 hotfixRequest = null;
+                hotfixProgress.removeAttribute('data-active');
                 hotfixList.setAttribute('aria-busy', 'false');
             }
         }
