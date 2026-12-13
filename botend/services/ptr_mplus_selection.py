@@ -124,7 +124,7 @@ def _sample_entry(sample):
 
 
 def select_spec_samples(samples, *, as_of=None, sample_cap=20, min_keystone_level=15,
-                        decay_factor=0.8, decay_cap_days=7, cutoff_at=None, encounter_id=None):
+                        decay_factor=0.8, decay_cap_days=7, cutoff_at=None, encounter_id=None, rank_by_damage=True):
     reference = _utc(as_of if as_of is not None else timezone.now())
     cutoff = _utc(cutoff_at)
     if reference is None or (cutoff_at is not None and cutoff is None):
@@ -139,7 +139,7 @@ def select_spec_samples(samples, *, as_of=None, sample_cap=20, min_keystone_leve
         started = _utc(entry.get('fight_started_at'))
         spec = entry.get('class_name'), entry.get('spec_name')
         if (entry.get('is_timed') is not True or level is None or level < min_keystone_level
-                or dps is None or dps <= 0 or name in ('', 'anonymous') or not all(spec)
+                or (rank_by_damage and (dps is None or dps <= 0)) or name in ('', 'anonymous') or not all(spec)
                 or started is None or (cutoff is not None and started < cutoff)
                 or encounter is None or encounter <= 0
                 or (encounter_id is not None and encounter != encounter_filter)):
@@ -149,7 +149,7 @@ def select_spec_samples(samples, *, as_of=None, sample_cap=20, min_keystone_leve
         if score is None:
             continue
         identity = (encounter, normalize_combatant_realm(entry.get('realm')), name)
-        order = (-score['effective_level'], -level, reference - started, -dps,
+        order = (-score['effective_level'], -level, reference - started, -dps if rank_by_damage else 0,
                  str(entry.get('report_code') or ''), integer(entry.get('fight_id')) or 0,
                  integer(entry.get('actor_id')) or 0)
         previous = by_spec[spec].get(identity)

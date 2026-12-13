@@ -2,7 +2,7 @@
 
 import csv
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from hashlib import file_digest
 from pathlib import Path
 import re
@@ -15,37 +15,76 @@ from botend.services.simc_apl.semantic import analyze
 from botend.services.simc_hero_talents import _simc_spec_identity
 from botend.services.simc_player_config import EQUIPMENT_SLOT_ALIASES, EQUIPMENT_SLOTS, _parse_line
 from botend.wow.talents.build_code import TalentBuildCodeDecoder, _build_node_key
+from botend.wow.talents.grants import DB2_GRANT_TABLES, derive_granted_entries, derive_hidden_spec_nodes
 
 
 TREE_OPTIONS = {1: 'class_talents', 2: 'spec_talents', 3: 'hero_talents'}
 RANK_LINE = re.compile(r'adding .*? talent .*?\(node=(\d+) entry=(\d+) rank=(\d+)/(\d+)\)')
 EFFECT_RANK_LINE = re.compile(r'\btrait_node_entry_id=(\d+)\) rank (\d+)\b')
 GRANT_LINE = re.compile(r'granted free .*? talent .*?\(node=\d+ entry=(\d+)\)')
+ACTIVATION_LINE = re.compile(r'activating sub tree .*?\(id=(\d+)\)')
 BUILD_LINE = re.compile(r'World of Warcraft\s+(12\.2\.\d+\.\d+)\s+PTR\b', re.I)
 SET_LINE = re.compile(r'^# set_bonus=(?:name=([a-z0-9_]+),pc=4,|([a-z0-9_]+)_4pc=1$)', re.M)
 TALENT_EXPRESSION = re.compile(r'talent\.([a-z0-9_]+)(?:\.(enabled|disabled|rank))?\Z', re.I)
+MISSING_TALENT = re.compile(r"\bTalent '([a-z0-9_]+)' not found\.")
+
+
+def missing_talent_token(output):
+    match = MISSING_TALENT.search(output)
+    return match[1] if match else None
 
 
 def _spec_id(spec):
     return next((ident for ident, pair in SPEC_IDENTITY_MAP.items() if pair == _simc_spec_identity(spec)), None)
 
 
-def _actual_ranks(ids, output, catalog, node_entries):
-    known = {int(entry): (int(node), int(rank)) for node, entry, rank, _ in RANK_LINE.findall(output) if int(rank) > 0}
+def _actual_ranks(ids, output, catalog, node_entries, tiered_nodes=()):
+    known = {int(entry): (int(node), int(rank)) for node, entry, rank, _ in RANK_LINE.findall(output)}
     effect_ranks = {int(entry): int(rank) for entry, rank in EFFECT_RANK_LINE.findall(output)}
     grants = {int(entry) for entry in GRANT_LINE.findall(output)}
+    selected_per_node = Counter(node_entries.get(entry) for entry in ids)
     ranks = {}
     for entry in ids:
         cap = catalog[entry]['max_ranks']
-        node, rank = known.get(entry, (None, 1 if entry in grants or cap == 1 else 0))
+        node, rank = known.get(entry, (None, 1 if entry in grants else None))
         if node is not None and entry in node_entries and node != node_entries[entry]:
             raise ValueError(f'原生选点与执行构建 TraitNode 不符：Entry {entry}')
-        # Apex 导入日志打印分配后的剩余点数，效果初始化日志才给出该条目的实阶。
-        rank = effect_ranks.get(entry, rank)
-        if not 0 < rank <= cap:
+        # 顶峰节点分配后才打印剩余点数。导出已选条目及确切上限为 1 时可确定其实际阶数。
+        tiered_node = node or node_entries.get(entry)
+        if tiered_node in tiered_nodes:
+            rank = effect_ranks.get(entry, 1 if cap == 1 and selected_per_node[tiered_node] > 1 else None)
+        else:
+            rank = effect_ranks.get(entry, rank)
+        if rank == 0:
+            continue
+        if rank is None or not 0 < rank <= cap:
             raise ValueError(f'原生输出缺少可核选点阶数：Entry {entry}')
         ranks[entry] = rank
     return ranks, grants
+
+
+def read_native_talent_selection(spec, data, output, catalog, node_entries, tiered_nodes=(), known_grants=()):
+    actors = data.get('actors', ())
+    if len(actors) != 1 or actors[0].get('spec_id') != _spec_id(spec):
+        raise ValueError('原生 SimC 载入的专精与目标不符')
+    actor = actors[0]
+    ids = set(actor.get('selected_trait_ids') or ())
+    if not ids or ids - catalog.keys():
+        raise ValueError('原生 SimC 未回读完整天赋选择')
+    active = set(map(int, ACTIVATION_LINE.findall(output)))
+    if len(active) != 1 or not active.issubset(set(actor.get('valid_hero_subtree_ids') or ())):
+        raise ValueError('原生日志未证实唯一激活的本专精英雄树')
+    hero = active.pop()
+    points = {entry for entry in ids if catalog[entry]['tree_index'] in TREE_OPTIONS}
+    ranks, grants = _actual_ranks(points, output, catalog, node_entries, tiered_nodes)
+    grants.update(entry for entry in ranks if actor['spec_id'] in catalog[entry].get('starter_spec_ids', ()))
+    grants.update(ranks.keys() & set(known_grants))
+    outside = {entry for entry in ranks if catalog[entry]['tree_index'] == 3 and catalog[entry]['subtree_id'] != hero}
+    if outside - grants or not any(catalog[entry]['tree_index'] == 3 for entry in ranks.keys() - outside):
+        raise ValueError('原生选点与激活英雄树不一致')
+    return {'hero_id': hero, 'ranks': {entry: rank for entry, rank in ranks.items() if entry not in outside},
+            'grants': grants - outside, 'inactive_hero_grants': sorted(outside),
+            'valid_hero_ids': actor['valid_hero_subtree_ids']}
 
 
 def _gear_lines(source):
@@ -115,8 +154,10 @@ def selection_matches(actual, hero, expected):
             and ranks.keys() - expected.keys() <= actual['grants'])
 
 
-def resolve_absent_talent_conditions(spec, content, catalog):
-    """为已知执行构建的生成 APL 绑定实际不存在的天赋条件。"""
+def resolve_absent_talent_conditions(spec, content, catalog, rejected_token):
+    """只绑定原生解析已拒绝且执行目录确实缺失的天赋条件。"""
+    if not rejected_token:
+        return content, {}
     ident = _spec_id(spec)
     classes = {row['class_id'] for row in catalog.values() if ident in row['spec_ids']}
     if len(classes) != 1:
@@ -130,7 +171,8 @@ def resolve_absent_talent_conditions(spec, content, catalog):
     substitutions = {}
     for identifier, position, _ in analyze(parse(content)).symbols.expression_identifiers:
         match = TALENT_EXPRESSION.fullmatch(identifier)
-        if not match or re.sub(r'_\d+\Z', '', match[1].lower()) in names:
+        if (not match or match[1].lower() != rejected_token
+                or re.sub(r'_\d+\Z', '', rejected_token) in names):
             continue
         # 裸条件和 enabled 为假，disabled 为真，rank 为零。保留原比较、分组及动作顺序。
         value = '1' if (match[2] or '').lower() == 'disabled' else '0'
@@ -146,28 +188,62 @@ def resolve_absent_talent_conditions(spec, content, catalog):
     return ''.join(lines), substitutions
 
 
-def derive_hero_entries(spec, source, target, nodes, catalog, node_entries):
+def derive_hero_entries(spec, source, target, nodes, catalog, node_entries, constraints, preferred=None):
     if target not in source['valid_hero_ids'] or target == source['hero_id'] or not node_entries:
         raise ValueError('缺少目标英雄树或执行构建的节点选项关系')
     ranks = {entry: rank for entry, rank in source['ranks'].items() if catalog[entry]['tree_index'] != 3}
-    budget = sum(rank for entry, rank in source['ranks'].items() if catalog[entry]['tree_index'] == 3)
+    grants = constraints['grants']
+    budget = sum(rank for entry, rank in source['ranks'].items() if catalog[entry]['tree_index'] == 3 and entry not in grants)
+    if not budget:
+        raise ValueError('已验模板缺少可核的英雄树实花点数')
+    preferred = preferred or {}
     options = defaultdict(list)
+    parents = constraints['parents']
+    board = {}
     for node in nodes:
-        if node.get('tree_type') != 'hero' or node.get('db2_subtree_id') != target:
+        node_id = node.get('talent_id')
+        if (node.get('tree_type') != 'hero' or node.get('db2_subtree_id') != target
+                or node_id in constraints['hidden']):
             continue
+        board[node_id] = (node.get('row') or 0, node.get('column') or 0, node_id)
         for option in node.get('choice_options') or (node,):
             entry = option.get('node_id')
             row = catalog.get(entry)
             if (row and row['tree_index'] == 3 and row['subtree_id'] == target
                     and (not row['spec_ids'] or _spec_id(spec) in row['spec_ids'])
-                    and node_entries.get(entry) == node.get('talent_id') and row['max_ranks'] > 0):
-                options[node['talent_id']].append((entry, row['max_ranks']))
-    # 两棵英雄树使用完整同等点数；需要在普通节点之间取舍时不推测。
-    selected = [choices[0] for choices in options.values()]
-    if not selected or sum(rank for _, rank in selected) != budget:
-        raise ValueError('目标英雄树无法由当前构建节点、选项和原生点数唯一补齐')
-    ranks.update(selected)
-    return ranks
+                    and node_entries.get(entry) == node_id and row['max_ranks'] > 0):
+                options[node_id].append((entry, row['max_ranks']))
+    selected = {}
+    for node_id, choices in options.items():
+        free = [entry for entry, _ in choices if entry in grants]
+        if len(free) > 1:
+            raise ValueError('目标英雄树赠点对应多个互斥选项')
+        if free:
+            selected[node_id] = (free[0], 1)
+    preferred_nodes = {node for entry in preferred if (node := node_entries.get(entry)) in options}
+    ancestors, pending = set(), list(preferred_nodes)
+    while pending:
+        node = pending.pop()
+        for parent in (parents.get(node, set()) & options.keys()) - ancestors:
+            ancestors.add(parent)
+            pending.append(parent)
+    ordering = sorted(options, key=lambda node: (node not in preferred_nodes, node not in ancestors, board[node]))
+    spent = 0
+    while spent < budget:
+        available = next((node for node in ordering if node not in selected and (
+            not parents.get(node) or parents[node] & selected.keys()
+        )), None)
+        if available is None:
+            raise ValueError('按目标英雄树前置关系无法分配同等实花点数')
+        entry, cap = max(options[available], key=lambda option: preferred.get(option[0], 0))
+        purchased = min(cap, budget - spent)
+        selected[available] = (entry, purchased)
+        spent += purchased
+    hero_ranks = dict(selected.values())
+    ranks.update(hero_ranks)
+    return ranks, {'hero_points_spent': spent, 'hero_granted_entries': sorted(hero_ranks.keys() & grants),
+                   'hero_peer_matches': sum(entry in preferred for entry in hero_ranks),
+                   'hero_prerequisite_build': constraints['edge_build']}
 
 
 class NativePtrInspector:
@@ -177,6 +253,10 @@ class NativePtrInspector:
         self.revision = snapshot.simc_revision
         self.node_entries = {}
         self.node_entries_sha256 = None
+        self.tiered_nodes = set()
+        self.grant_tables = {}
+        self.grant_cache = {}
+        self.edges = None
         if dbc_dir:
             if Path(dbc_dir).name != self.build:
                 raise ValueError('执行构建 TraitNode 缓存目录名不符')
@@ -188,6 +268,14 @@ class NativePtrInspector:
                 for row in csv.DictReader(stream):
                     nodes_by_entry[int(row['TraitNodeEntryID'])].add(int(row['TraitNodeID']))
             self.node_entries = {entry: next(iter(nodes)) for entry, nodes in nodes_by_entry.items() if len(nodes) == 1}
+            if (Path(dbc_dir) / 'TraitNode.csv').is_file():
+                self.tiered_nodes = {int(row['ID']) for row in self._csv(dbc_dir, 'TraitNode') if int(row['Type']) == 1}
+            if all((Path(dbc_dir) / f'{name}.csv').is_file() for name in DB2_GRANT_TABLES):
+                self.grant_tables = {name: self._csv(dbc_dir, name) for name in DB2_GRANT_TABLES}
+            if (Path(dbc_dir) / 'TraitEdge.csv').is_file():
+                self.edges = defaultdict(set)
+                for row in self._csv(dbc_dir, 'TraitEdge'):
+                    self.edges[int(row['RightTraitNodeID'])].add(int(row['LeftTraitNodeID']))
         with TemporaryDirectory(prefix='ptr-native-catalog-') as temp:
             path = Path(temp) / 'catalog.json'
             self._run(temp, ['ptr=1', f'skill_damage_raw_scope_export={path}'], require_banner=False)
@@ -197,6 +285,53 @@ class NativePtrInspector:
                 or not re.fullmatch(r'[0-9a-f]{7,40}', revision) or not self.revision.startswith(revision)):
             raise ValueError('原生天赋目录与执行构建或 SimC 修订不符')
         self.catalog = {row['trait_entry_id']: row for row in payload['talent_catalog']}
+
+    @staticmethod
+    def _csv(directory, name):
+        with (Path(directory) / f'{name}.csv').open(encoding='utf-8-sig', newline='') as stream:
+            return list(csv.DictReader(stream))
+
+    def hero_constraints(self, spec, nodes, observed_build):
+        if not self.grant_tables:
+            raise ValueError('缺少执行构建的 TraitCond 赠点与可见性资料')
+        cls, name = _simc_spec_identity(spec)
+        metadata, observed_parents = [], defaultdict(set)
+        for node in nodes:
+            if node.get('tree_type') != 'hero':
+                continue
+            ident = node['talent_id']
+            for option in node.get('choice_options') or (node,):
+                entry = option['node_id']
+                if self.node_entries.get(entry) == ident:
+                    metadata.append({'class_name': cls, 'spec_name': name, 'talent_id': ident, 'node_id': entry})
+            for entry in node.get('parents') or ():
+                if entry not in self.node_entries and self.edges is None:
+                    raise ValueError('观测连线的前置条目在执行构建缺少明确的节点关系')
+                if entry in self.node_entries:
+                    observed_parents[ident].add(self.node_entries[entry])
+        if not metadata or (self.edges is None and (not observed_build or not observed_parents)):
+            raise ValueError('缺少可核的目标专精英雄树连线')
+        hidden = derive_hidden_spec_nodes(self.grant_tables, metadata)
+        grants = derive_granted_entries(self.grant_tables, metadata, hidden_by_spec=hidden)
+        spec_id = str(_spec_id(spec))
+        return {'grants': set(grants.get(spec_id, ())), 'hidden': set(hidden.get(spec_id, ())),
+                'parents': self.edges if self.edges is not None else observed_parents,
+                'edge_build': self.build if self.edges is not None else observed_build}
+
+    def native_grants(self, spec):
+        if not self.grant_tables:
+            return set()
+        if spec not in self.grant_cache:
+            cls, name = _simc_spec_identity(spec)
+            ident = _spec_id(spec)
+            class_ids = {row['class_id'] for row in self.catalog.values() if ident in row['spec_ids']}
+            metadata = [{'class_name': cls, 'spec_name': name, 'talent_id': self.node_entries[entry], 'node_id': entry}
+                        for entry, row in self.catalog.items() if row['class_id'] in class_ids and entry in self.node_entries
+                        and row['tree_index'] in TREE_OPTIONS]
+            hidden = derive_hidden_spec_nodes(self.grant_tables, metadata)
+            snapshot = derive_granted_entries(self.grant_tables, metadata, hidden_by_spec=hidden)
+            self.grant_cache[spec] = set(snapshot.get(str(ident), ()))
+        return self.grant_cache[spec]
 
     @staticmethod
     def _read_json(path):
@@ -217,6 +352,8 @@ class NativePtrInspector:
         if result.returncode or (build and build[1] != self.build) or (require_banner and not build):
             if 'No active players in sim!' in output:
                 detail = 'No active players in sim!'
+            elif result.returncode and (token := missing_talent_token(output)):
+                detail = f"Talent '{token}' not found."
             else:
                 detail = (result.stderr or result.stdout).strip()[-400:]
             raise ValueError(f'目标 SimC 回读失败（退出 {result.returncode}）：{detail}')
@@ -234,25 +371,13 @@ class NativePtrInspector:
             raise ValueError('原生导入串头部和目标专精不符')
         with TemporaryDirectory(prefix='ptr-native-talent-') as temp:
             destination = Path(temp) / 'actor.json'
-            args = self._input(temp, equipment, f'talents={code}',
-                               f'debug=1\nactions=wait\nskill_damage_evidence_export={destination}')
+            extra = f'debug=1\nactions=wait\nskill_damage_evidence_export={destination}\n'
+            extra += f'skill_damage_game_build={self.build}\nskill_damage_revision={self.revision}'
+            args = self._input(temp, equipment, f'talents={code}', extra)
             output = self._run(temp, args, require_banner=False)
             data = self._read_json(destination)
-        actors = data.get('actors', ())
-        if len(actors) != 1 or actors[0].get('spec_id') != _spec_id(spec):
-            raise ValueError('原生 SimC 载入的专精与目标不符')
-        actor = actors[0]
-        ids = set(actor.get('selected_trait_ids') or ())
-        if not ids or ids - self.catalog.keys():
-            raise ValueError('原生 SimC 未回读完整天赋选择')
-        points = {entry for entry in ids if self.catalog[entry]['tree_index'] in TREE_OPTIONS}
-        trees = {self.catalog[entry]['subtree_id'] for entry in points if self.catalog[entry]['tree_index'] == 3}
-        if len(trees) != 1 or not trees.issubset(set(actor.get('valid_hero_subtree_ids') or ())):
-            raise ValueError('原生 SimC 未载入唯一的本专精英雄树')
-        ranks, free = _actual_ranks(points, output, self.catalog, self.node_entries)
-        grants = {entry for entry in points if actor['spec_id'] in self.catalog[entry].get('starter_spec_ids', ())}
-        return {'hero_id': next(iter(trees)), 'ranks': ranks, 'grants': free | grants,
-                'valid_hero_ids': actor['valid_hero_subtree_ids']}
+        return read_native_talent_selection(spec, data, output, self.catalog, self.node_entries, self.tiered_nodes,
+                                            self.native_grants(spec))
 
     def encode(self, equipment, entries):
         trees = {tree: [] for tree in TREE_OPTIONS.values()}
@@ -285,6 +410,11 @@ class NativePtrInspector:
             except OSError as error:
                 raise ValueError('原生 SimC 未输出回放配置') from error
         return {'slots': _gear_lines(text), 'talent_text_equal': f'talents={code}' in text.splitlines()}
+
+    def validate_apl(self, equipment, code, *, apl, targets):
+        with TemporaryDirectory(prefix='ptr-native-apl-') as temp:
+            args = self._input(temp, equipment, f'talents={code}', f'desired_targets={targets}\n{apl}')
+            self._run(temp, args)
 
     def inspect_gear(self, equipment, code='', *, role=''):
         talents = f'talents={code}' if code else ''

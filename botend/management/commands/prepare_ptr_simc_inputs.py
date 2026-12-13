@@ -1,6 +1,5 @@
 """预览、验证或导入 12.2 PTR 模拟输入，不创建模拟任务。"""
 
-from functools import partial
 from hashlib import file_digest
 import json
 from pathlib import Path
@@ -17,7 +16,6 @@ from botend.services.simc_ptr_inputs import (
 )
 from botend.services.simc_ptr_native import NativePtrInspector
 from botend.services.simc_skill_damage import _probe_ptr_game_build
-from botend.services.simc_wcl_profile_recovery import validate_with_simc
 
 
 class Command(BaseCommand):
@@ -28,7 +26,7 @@ class Command(BaseCommand):
         parser.add_argument('--raid-observations', type=Path, help='同构建脱敏 PTR 单体团本 JSON，可省略')
         parser.add_argument('--frozen-inputs', type=Path, help='只读留档中的 replay-inputs.json，须匹配目标快照')
         parser.add_argument('--replay-coverage', type=Path, help='隔离环境回放已校验的覆盖留档，仅原生初始化')
-        parser.add_argument('--talent-observation-build', help='用于解码观察码的 PTR 天赋资料构建，默认目标或留档构建')
+        parser.add_argument('--talent-observation-build', help='解码观察的 PTR 天赋构建，默认留档、执行构建或大秘境同赛季目录')
         parser.add_argument('--dbc-dir', type=Path, help='执行构建 TraitNodeXTraitNodeEntry.csv 所在已核验目录，用于推导缺树')
         parser.add_argument('--include-mplus', action='store_true', help='读取既有 12.2 PTR 大秘境观察作补充，不发起采集')
         parser.add_argument('--simc-source', type=Path, help='读取与快照同修订的 SimC Git MID3 玩家及变体')
@@ -98,9 +96,8 @@ class Command(BaseCommand):
                 with acquire_simc_heavy_job_lock():
                     path, digest = self._binary(options, snapshot)
                     inspector = NativePtrInspector(path, snapshot, dbc_dir=options['dbc_dir'])
-                    report = prepare_ptr_inputs(snapshot, **prepare_options, inspector=inspector, validate=partial(
-                        validate_with_simc, path, game_build=snapshot.game_build,
-                    ))
+                    report = prepare_ptr_inputs(snapshot, **prepare_options, inspector=inspector,
+                                                validate=inspector.validate_apl)
                     report['native_validation'] = {'backend': options['backend'], 'binary_sha256': digest,
                                                    'iterations': 1, 'threads': 1, 'apl_targets': [1, 5],
                                                    'trait_node_entries_sha256': inspector.node_entries_sha256}
@@ -137,7 +134,9 @@ class Command(BaseCommand):
             apl_scope = '、'.join(check['hero_name'] for check in apl.get('hero_checks', ()) if check.get('talent_hash'))
             if apl_scope:
                 apl_scope = f'（已验 {apl_scope} 的 1/5 目标）'
-            self.stdout.write(f'{entry["spec"]}｜{entry["label"]}｜团本 {entry["raid_samples"]} 条，大秘境 {entry["mplus_samples"]} 条｜'
+            self.stdout.write(f'{entry["spec"]}｜{entry["label"]}｜团本 {entry["raid_samples"]} 条，'
+                              f'大秘境选样 {entry["mplus_selected_samples"]}，有效事实 {entry["mplus_samples"]}，'
+                              f'完整装备 {entry["mplus_gear_samples"]}，留档 {entry["frozen_mplus_loadouts"]} 套｜'
                               f'装备 {sources.get(profile.get("source"), "")} {statuses[profile["validation"]]}{gear_evidence} '
                               f'{profile.get("reason") or profile.get("decision", "")}｜天赋 {talents}｜'
                               f'APL {statuses[apl["validation"]]}{apl_scope} {apl.get("reason", "")}')

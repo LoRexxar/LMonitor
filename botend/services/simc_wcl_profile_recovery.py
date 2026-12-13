@@ -88,18 +88,21 @@ def _observed_consumables(observed, gear, baseline):
     return values
 
 
+def observed_wcl_race_token(value):
+    race_name = str(value or '').strip()
+    race_name = next((name for name, label in RACE_CN.items() if label == race_name), race_name)
+    return _RACES.get(re.sub(r'[^a-z0-9_]', '', race_name.casefold().replace(' ', '_')))
+
+
 def serialize_wcl_actor(record, class_name, spec_name, baseline_equipment=''):
     """保留日志装备的上下文 ID，同时使用同专精 PTR 基线补齐缺项。"""
     actor = normalize_battlenet_class_name(class_name)
     spec = simc_spec_slug(spec_name)
     baseline = {key.strip(): value.strip() for key, _, value in
                 (line.partition('=') for line in baseline_equipment.splitlines())}
-    race_name = str(record.get('race') or '').strip()
-    race_name = next((name for name, label in RACE_CN.items() if label == race_name), race_name)
-    race_token = re.sub(r'[^a-z0-9_]', '', race_name.casefold().replace(' ', '_'))
     default_race = {'demonhunter': 'blood_elf', 'druid': 'night_elf', 'evoker': 'dracthyr_alliance',
                     'shaman': 'orc'}.get(actor, 'human')
-    race = _RACES.get(race_token) or _RACES.get(baseline.get('race')) or default_race
+    race = observed_wcl_race_token(record.get('race')) or _RACES.get(baseline.get('race')) or default_race
     role = {'tank': 'tank', 'healer': 'heal'}.get(SPEC_ROLE.get((class_name, spec_name)))
     if not role:
         melee = actor in ('warrior', 'deathknight', 'rogue') or spec in _MELEE_SPECS

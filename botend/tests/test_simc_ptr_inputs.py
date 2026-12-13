@@ -21,9 +21,9 @@ from botend.models import (PtrMplusConfig, PtrMplusFight, PtrMplusSample, SimcAp
 from botend.services.simc_benchmark_config import benchmark_resource_querysets
 from botend.services.simc_ptr_inputs import (
     ALL_SPECS, _equipment_slots, _native_gear_choice, _native_talent_picks, _observed_profiles, _profile_choices, _weapon_layout,
-    prepare_ptr_inputs, publish_ptr_inputs, read_raid_observations,
+    _verify_native_apl, prepare_ptr_inputs, publish_ptr_inputs, read_raid_observations,
 )
-from botend.services.simc_ptr_native import _actual_ranks, resolve_absent_talent_conditions
+from botend.services.simc_ptr_native import _actual_ranks, derive_hero_entries, read_native_talent_selection, resolve_absent_talent_conditions
 from botend.services.simc_skill_damage import SimcSkillDamageSnapshotService
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage
 from botend.services.simc_task_service import TaskCreationError, _check_resource_specs, _validate_executable_resource_state
@@ -49,12 +49,34 @@ class PtrNativeInputEvidenceTests(SimpleTestCase):
                    'actions.variables=variable,name=execute_phase,value=(talent.massacre.enabled&target.health.pct<35)|target.health.pct<20\n'
                    'actions+=/execute,if=talent.massacre.disabled&!talent.massacre&talent.massacre.rank=0\n'
                    'actions+=/shield_slam,if=talent.unstoppable_force|talent.immovable_object')
-        output, substitutions = resolve_absent_talent_conditions('warrior_protection', content, catalog)
+        output, substitutions = resolve_absent_talent_conditions('warrior_protection', content, catalog, 'massacre')
         self.assertEqual(substitutions, {'talent.massacre.enabled': 0, 'talent.massacre.disabled': 1,
                                          'talent.massacre': 0, 'talent.massacre.rank': 0})
         self.assertEqual(output, content.replace('talent.massacre.enabled', '0').replace('talent.massacre.disabled', '1')
                          .replace('!talent.massacre', '!0').replace('talent.massacre.rank', '0'))
-        self.assertEqual(resolve_absent_talent_conditions(SPEC, 'actions=execute,if=talent.massacre', catalog)[1], {})
+        self.assertEqual(resolve_absent_talent_conditions(SPEC, 'actions=execute,if=talent.massacre', catalog, 'massacre')[1], {})
+
+    def test_apl_keeps_same_build_alias_if_native_accepts_any_hero(self):
+        contents = 'actions=execute,if=talent.engine_alias|!talent.removed.enabled'
+        profile = {'validation': 'passed', 'content': EQUIPMENT}
+        talents = [{'validation': 'passed', 'hero_id': hero, 'hero_name': str(hero), 'code': str(hero)} for hero in (60, 61)]
+        catalog = {1: {'class_id': 1, 'tree_index': 2, 'spec_ids': [71], 'name': 'Current Name'}}
+
+        def parse_hero_alias(_gear, code, *, apl, targets):
+            if code == '61':
+                raise ValueError("Talent 'engine_alias' not found.")
+
+        kept = _verify_native_apl(SPEC, contents, profile, talents, parse_hero_alias, catalog)
+        self.assertEqual((kept['coverage'], kept['content'], kept['verified_hero_ids']), ('partial', contents, [60]))
+        self.assertNotIn('unavailable_talent_conditions', kept)
+
+        def parse_other_alias(_gear, code, *, apl, targets):
+            if 'talent.removed.enabled' in apl:
+                raise ValueError("Talent 'removed' not found.")
+
+        repaired = _verify_native_apl(SPEC, contents, profile, talents, parse_other_alias, catalog)
+        self.assertEqual(repaired['content'], 'actions=execute,if=talent.engine_alias|!0')
+        self.assertEqual(repaired['unavailable_talent_conditions'], {'talent.removed.enabled': 0})
 
     def test_cross_build_remaps_entries_preserves_rank_and_derives_other_tree(self):
         class_node = dict(talent_id=100, node_id=101, max_points=2, tree_type='class')
@@ -65,11 +87,13 @@ class PtrNativeInputEvidenceTests(SimpleTestCase):
         catalog = {101: dict(tree_index=1), **{entry: dict(tree_index=3, subtree_id=61, spec_ids=[71], max_ranks=1)
                                               for entry in (301, 302)}, 201: dict(tree_index=3)}
         observed = TalentBuildCodeEncoder.encode_for_spec(71, nodes, [dict(class_node, points=1), dict(left, points=1)])
+        peer_code = TalentBuildCodeEncoder.encode_for_spec(73, nodes, [dict(class_node, points=2),
+                                                                      dict(right, points=1, choice_selection=1)])
         provider = SimpleNamespace(get_decoder_node_list=lambda _: nodes, get_full_tree_nodes=lambda *_: nodes,
                                    resolved_version=SimpleNamespace(current_build='12.2.0.71330'))
         direct = {'hero_id': 60, 'ranks': {101: 2, 201: 1}, 'grants': set(), 'valid_hero_ids': [60, 61]}
         correct = dict(direct, ranks={101: 1, 201: 1})
-        other = dict(correct, hero_id=61, ranks={101: 1, 301: 1})
+        other = dict(correct, hero_id=61, ranks={101: 1, 302: 1})
         checks = {observed: direct, 'remapped': correct, 'derived': other}
         encoded = []
 
@@ -78,14 +102,18 @@ class PtrNativeInputEvidenceTests(SimpleTestCase):
             return 'remapped' if 201 in ranks else 'derived'
 
         inspector = SimpleNamespace(inspect_talent=lambda _spec, _equipment, code: checks[code], encode=encode,
-                                    catalog=catalog, node_entries={301: 300, 302: 300})
+                                    catalog=catalog, node_entries={301: 300, 302: 300},
+                                    hero_constraints=lambda *_: {'grants': set(), 'hidden': set(), 'parents': {},
+                                                                 'edge_build': '12.2.0.71330'})
         picks, rejected = _native_talent_picks(SPEC, EQUIPMENT, provider, (
             ('mplus_support', [{'talent': observed, 'talent_count': 4, 'observed_hero_id': 60}]),
-        ), {60, 61}, inspector)
+        ), {60, 61}, inspector, peer_rows=[('warrior_protection', {'talent': peer_code, 'observed_hero_id': 61})])
         self.assertFalse(rejected)
-        self.assertEqual(encoded, [{101: 1, 201: 1}, {101: 1, 301: 1}])
+        self.assertEqual(encoded, [{101: 1, 201: 1}, {101: 1, 302: 1}])
         self.assertEqual((picks[60]['method'], picks[60]['samples']), ('entry_rank_remap', 4))
         self.assertEqual((picks[61]['source'], picks[61]['samples']), ('inferred_hero_swap', 0))
+        self.assertEqual((picks[61]['peer_spec'], picks[61]['hero_points_spent'], picks[61]['hero_prerequisite_build']),
+                         ('warrior_protection', 1, '12.2.0.71330'))
         checks['remapped'] = direct
         picks, rejected = _native_talent_picks(SPEC, EQUIPMENT, provider, (
             ('mplus_support', [{'talent': observed, 'observed_hero_id': 60}]),
@@ -97,9 +125,39 @@ class PtrNativeInputEvidenceTests(SimpleTestCase):
         catalog = {101: {'max_ranks': 1}, 102: {'max_ranks': 2}}
         log = ('actor adding specialization talent Apex (node=17 entry=101 rank=0/1)\n'
                'actor setting talent Apex (spell_id=45, trait_node_entry_id=102) rank 2 effect id 99')
-        self.assertEqual(_actual_ranks({101, 102}, log, catalog, {101: 17, 102: 17})[0], {101: 1, 102: 2})
+        self.assertEqual(_actual_ranks({101, 102}, log, catalog, {101: 17, 102: 17}, {17})[0], {101: 1, 102: 2})
         with self.assertRaisesMessage(ValueError, 'Entry 102'):
-            _actual_ranks({101, 102}, log.splitlines()[0], catalog, {101: 17, 102: 17})
+            _actual_ranks({101, 102}, log.splitlines()[0], catalog, {101: 17, 102: 17}, {17})
+
+    def test_native_active_hero_ignores_inactive_free_rank_and_tiered_remainder(self):
+        catalog = {entry: {'tree_index': tree, 'subtree_id': hero, 'max_ranks': rank}
+                   for entry, tree, hero, rank in ((117648, 3, 31, 1), (117659, 3, 33, 1), (136915, 2, 0, 1),
+                                                  (136916, 2, 0, 2), (136917, 2, 0, 1), (123325, 4, 31, 1))}
+        output = ("Player 'actor' activating sub tree San'layn (id=31)\n"
+                  "Player 'actor' adding hero talent Vampiric Strike (node=95051 entry=117648 rank=1/1)\n"
+                  "Player 'actor' adding spec talent Dance of Midnight (node=110353 entry=136917 rank=0/1)\n"
+                  "Player 'actor' granted free hero talent Reaper's Mark (node=95062 entry=117659)\n"
+                  'actor setting talent Dance of Midnight (spell_id=1264405, trait_node_entry_id=136916) rank 2 effect id 1275733')
+        actor = {'actors': [{'spec_id': 250, 'selected_trait_ids': list(catalog), 'valid_hero_subtree_ids': [33, 31]}]}
+        result = read_native_talent_selection('deathknight_blood', actor, output, catalog,
+                                             {entry: 110353 for entry in (136915, 136916, 136917)}, {110353})
+        self.assertEqual(result['hero_id'], 31)
+        self.assertEqual(result['inactive_hero_grants'], [117659])
+        self.assertEqual(result['ranks'], {117648: 1, 136915: 1, 136916: 2, 136917: 1})
+
+    def test_hero_plan_requires_links_and_counts_only_paid_points(self):
+        catalog = {100: {'tree_index': 1}}
+        for entry, hero in ((201, 60), (202, 60), (301, 61), (302, 61), (303, 61), (304, 61)):
+            catalog[entry] = {'tree_index': 3, 'subtree_id': hero, 'max_ranks': 1, 'spec_ids': [71]}
+        nodes = [{'talent_id': entry + 1000, 'node_id': entry, 'tree_type': 'hero', 'db2_subtree_id': 61}
+                 for entry in (301, 302, 303, 304)]
+        entries = {node['node_id']: node['talent_id'] for node in nodes}
+        source = {'hero_id': 60, 'ranks': {100: 1, 201: 1, 202: 1}, 'valid_hero_ids': [60, 61]}
+        constraints = {'grants': {201, 301}, 'parents': {1302: {1301}, 1303: {1302}, 1304: {1301}},
+                       'hidden': {1302}, 'edge_build': BUILD}
+        plan, evidence = derive_hero_entries(SPEC, source, 61, nodes, catalog, entries, constraints, {303: 1})
+        self.assertEqual(plan, {100: 1, 301: 1, 304: 1})
+        self.assertEqual((evidence['hero_points_spent'], evidence['hero_granted_entries']), (1, [301]))
 
     def test_native_gear_keeps_observed_level_and_prefers_active_four_piece(self):
         weaker = EQUIPMENT.replace('212055', '290555')
@@ -111,12 +169,17 @@ class PtrNativeInputEvidenceTests(SimpleTestCase):
             return {'slots': slots, 'active_4pc_tokens': ['midnight_season_3'] if content == EQUIPMENT else []}
 
         inspector = SimpleNamespace(inspect_gear=readback)
-        result = _native_gear_choice([{'content': weaker}, {'content': stripped, 'frozen_content': EQUIPMENT,
-                                                            'frozen_slots': observed}], 'dps', inspector)
+        candidate = {'content': stripped, 'observed_content': EQUIPMENT, 'observed_slots': observed,
+                     'allow_observed_ilevel': True}
+        result = _native_gear_choice([{'content': weaker}, candidate], 'dps', inspector)
         self.assertEqual(result['content'], EQUIPMENT)
         self.assertTrue(result['observed_ilevel_override'])
         self.assertTrue(result['s3_4pc_active'])
         self.assertEqual(result['native_readback']['slots']['head']['ilevel'], 639)
+        self.assertEqual([row['native_readback']['slots']['head']['ilevel'] for row in candidate['native_attempts']], [300, 639])
+        frozen = {**candidate, 'observation_origin': 'frozen_mplus'}
+        retained = _native_gear_choice([{'content': weaker}, frozen], 'dps', inspector)
+        self.assertEqual(retained['content'], weaker)
 
 
 class PtrInputPreparationTests(TestCase):
@@ -216,11 +279,52 @@ class PtrInputPreparationTests(TestCase):
                                              keystone_level=17, fight_started_at=timezone.now(), fetch_status='fetched')
         PtrMplusSample.objects.create(fight=fight, actor_id=1, character_name='甲', role='healer',
                                       class_name='Priest', spec_name='Holy', dps=0, has_combatant_info=True)
-        with patch('botend.services.simc_ptr_inputs._enrich_ptr_logs', side_effect=lambda rows, *_: rows):
+        def consumables_only(rows, *_):
+            return [{**row, 'consumables': {'flask': [1235057]}} for row in rows]
+
+        with patch('botend.services.simc_ptr_inputs._enrich_ptr_logs', side_effect=consumables_only):
             entry = prepare_ptr_inputs(self.snapshot, specs=('priest_holy',), include_mplus=True)['specializations'][0]
-        self.assertEqual(entry['mplus_samples'], 1)
+        self.assertEqual((entry['mplus_selected_samples'], entry['mplus_samples']), (1, 0))
         self.assertEqual(entry['raid_samples'], 0)
         self.assertEqual(entry['profile']['validation'], 'missing')
+
+    def test_live_pool_without_race_keeps_gear_and_talents_ahead_of_frozen_candidates(self):
+        PtrMplusConfig.objects.create()
+        WowTalentVersion.objects.create(key='ptr-test', branch='ptr', current_build='12.2.0.71330', is_active=True,
+                                        is_default_simulator=True)
+        for index in range(4):
+            fight = PtrMplusFight.objects.create(report_code=f'PTR{index}', fight_id=1, encounter_id=1252,
+                                                 keystone_level=15 + index, fight_started_at=timezone.now(), fetch_status='fetched')
+            PtrMplusSample.objects.create(fight=fight, actor_id=1, character_name=f'角色{index}', role='dps',
+                                          class_name='Warrior', spec_name='Arms', dps=10)
+        node = [{'talent_id': 10, 'node_id': 11, 'max_points': 2}]
+        live_code = TalentBuildCodeEncoder.encode_for_spec(71, node, [dict(node[0], points=1)])
+        frozen_code = TalentBuildCodeEncoder.encode_for_spec(71, node, [dict(node[0], points=2)])
+
+        def facts(rows, *_):
+            for row in rows:
+                index = int(row['report_code'][-1])
+                gear = [{'slot': slot, 'id': item, 'itemLevel': 324 + index}
+                        for slot, (item, _level) in _equipment_slots(EQUIPMENT).items()]
+                yield {**row, 'item_level': 380 if index == 1 else 300, 'gear_json': gear if index else [],
+                       'talent_build_code': live_code if index else '', 'consumables': {'flask': [1235057]}}
+
+        retained = {SPEC: {'heroes': {60: '英雄甲', 61: '英雄乙'}, 'rows': [
+            {'equipment': EQUIPMENT, 'exact_build': False, 'frozen_slots': _equipment_slots(EQUIPMENT)},
+            {'talent': frozen_code, 'talent_count': 12, 'observed_hero_id': 61},
+        ]}}
+        with (patch('botend.services.simc_ptr_inputs._enrich_ptr_logs', side_effect=lambda *args: list(facts(*args))),
+              patch('botend.services.simc_ptr_inputs.prepare_log_talents', side_effect=lambda rows, *_args, **_kwargs: rows),
+              patch('botend.services.simc_ptr_inputs._hero_details', return_value=60)):
+            report = prepare_ptr_inputs(self.snapshot, specs=(SPEC,), include_mplus=True, frozen=retained)
+        entry = report['specializations'][0]
+        self.assertEqual(report['talent_metadata_build'], '12.2.0.71330')
+        self.assertEqual((entry['mplus_selected_samples'], entry['mplus_samples'], entry['mplus_gear_and_talent_samples']), (4, 3, 3))
+        self.assertEqual((entry['profile']['observation_origin'], entry['profile']['race_origin']), ('live_mplus', 'same_spec_ptr_baseline'))
+        self.assertEqual(entry['profile']['comparison']['equipped_slot_mean'], 327)
+        self.assertEqual([candidate['observation_origin'] for candidate in entry['observed_loadouts']],
+                         ['live_mplus'] * 3 + ['frozen_mplus'])
+        self.assertEqual([talent['code'] for talent in entry['hero_talents']], [live_code, frozen_code])
 
     def test_unique_observed_sets_use_slot_consensus_then_item_level_and_key(self):
         first = EQUIPMENT.replace('212055', '290555')
@@ -237,7 +341,9 @@ class PtrInputPreparationTests(TestCase):
         self.assertGreater(choices[0]['comparison']['slot_consensus'], choices[2]['comparison']['slot_consensus'])
         self.assertIn('enchant_id=1234', choices[0]['content'])
         self.assertNotIn('ilevel=', choices[0]['content'])
-        rows[1]['item_level'] = 331
+        rows[1]['item_level'] = 380
+        self.assertEqual(next(_observed_profiles(SPEC, rows, 'mplus_support', BUILD, Counter()))['comparison']['sample_key'], 'second')
+        rows[1]['equipment'] = rows[1]['equipment'].replace('ilevel=639', 'ilevel=640')
         self.assertEqual(next(_observed_profiles(SPEC, rows, 'mplus_support', BUILD, Counter()))['comparison']['sample_key'], 'first')
 
     def test_unordered_jewelry_and_small_cohort_keep_one_complete_observation(self):
@@ -245,7 +351,7 @@ class PtrInputPreparationTests(TestCase):
                    .replace('finger2=,id=212059', 'finger1=,id=212059')
                    .replace('trinket1=,id=212060', 'trinket2=,id=212060')
                    .replace('trinket2=,id=212061', 'trinket1=,id=212061')
-                   .replace('race=orc', 'race=human'))
+                   .replace('race=orc', 'race=human').replace('ilevel=639', 'ilevel=640'))
         rows = [dict(equipment=gear, sample_key=key, exact_build=True, role_percentile=90, item_level=level,
                      encounter_id=2904, difficulty_id=16) for gear, key, level in (
                          (EQUIPMENT, 'first', 330), (swapped, 'second', 331),
