@@ -26,7 +26,7 @@ async function harness(t) {
     return {w,requests,messages,el,spec};
 }
 
-test('指定酒仙配置在 PTR 和正式服之间切换时按完整专精重新请求 APL 和天赋', async t => {
+test('酒仙从 PTR 切到正式服遇到 APL 409 时清空旧状态，天赋独立加载并可切回', async t => {
     const h = await harness(t);
     h.spec('monk_brewmaster');
     const loading = h.w.loadSimcSimProfileSelect();
@@ -39,10 +39,16 @@ test('指定酒仙配置在 PTR 和正式服之间切换时按完整专精重新
     await loading;
     const profile = h.el('simc-sim-profile-select');
     const talents = h.el('simc-sim-talent-string');
+    const aplSelect = h.el('simc-sim-apl-list');
+    const submit = h.el('simc-sim-submit-btn');
     for (const [id, ptr, label] of [['10', '1', '影踪派'], ['11', null, '正式服天赋'], ['10', '1', '祥和宗师']]) {
         const offset = h.requests.length;
         profile.value = id;
         const switching = h.w.onSimcProfileSelect();
+        assert.equal(talents.value, '');
+        assert.equal(talents.disabled, true);
+        assert.equal(aplSelect.disabled, true);
+        assert.equal(submit.disabled, true);
         const detail = h.requests[offset];
         const apl = h.requests[offset + 1];
         assert.equal(detail.url, `/api/simc-player-config-detail/?profile_id=${id}`);
@@ -52,10 +58,8 @@ test('指定酒仙配置在 PTR 和正式服之间切换时按完整专精重新
         assert.equal(aplQuery.get('use_ptr'), ptr);
         assert.equal(aplQuery.get('prepared'), ptr);
         detail.resolve(response({}));
-        apl.resolve({ok: true, json: async () => ({success: true, default_template_id: 3, data: [{id: 5, is_default: true}]})});
-        await switching;
         const candidate = h.requests[offset + 2];
-        assert.ok(candidate, 'APL 返回后必须发起天赋请求');
+        assert.ok(candidate, '天赋请求不能等待 APL 响应');
         const query = new URL(candidate.url, 'https://example.test').searchParams;
         assert.equal(query.get('spec'), 'monk_brewmaster');
         assert.equal(query.get('use_ptr'), ptr);
@@ -64,6 +68,23 @@ test('指定酒仙配置在 PTR 和正式服之间切换时按完整专精重新
         await tick();
         assert.equal(talents.disabled, false);
         assert.match(talents.textContent, new RegExp(label));
+        assert.equal(submit.disabled, true, '只加载完天赋时仍不能提交');
+        apl.resolve(ptr
+            ? {ok: true, json: async () => ({success: true, default_template_id: 3, data: [{id: 5, is_default: true}]})}
+            : {ok: false, status: 409, json: async () => ({success: false, error: '当前为 2 个系统默认 APL'})});
+        await switching;
+        talents.value = '27';
+        if (!ptr) {
+            assert.match(aplSelect.textContent, /2 个系统默认 APL/);
+            assert.doesNotMatch(talents.textContent, /影踪派/);
+            assert.equal(submit.disabled, true);
+            await h.w.submitSimcHomeCreation();
+            assert.ok(h.messages.some(message => message.message === '请选择基础模板'));
+            assert.ok(h.requests.every(request => request.options.method !== 'POST'));
+            assert.equal(submit.disabled, true);
+        } else {
+            assert.equal(submit.disabled, false);
+        }
     }
 });
 
@@ -105,6 +126,36 @@ test('仅资料与停用配置不会进入模拟选项，同名专精按职业�
     assert.match(row.textContent, /织雾 PTR.*仅资料 · 不可模拟/s);
     assert.ok(row.querySelector('[data-profile-row-action="view"]'));
     assert.equal(row.querySelector('[data-profile-row-action="simulate"]'), null);
+});
+
+test('酒仙切回 PTR 后，迟到的正式服 APL 409 和天赋响应不能覆盖当前选项', async t => {
+    const h = await harness(t);
+    h.spec('monk_brewmaster');
+    const profile = h.el('simc-sim-profile-select');
+    profile.innerHTML = '<option value="11" data-spec="monk_brewmaster">正式服</option>'
+        + '<option value="10" data-spec="monk_brewmaster" data-prepared="1">PTR</option>';
+    const live = h.w.onSimcProfileSelect();
+    const [liveDetail, liveApl, liveTalent] = h.requests;
+    profile.value = '10';
+    const ptr = h.w.onSimcProfileSelect();
+    const [ptrDetail, ptrApl, ptrTalent] = h.requests.slice(3);
+    assert.equal(liveApl.options.signal.aborted, true);
+    assert.equal(liveTalent.options.signal.aborted, true);
+    ptrDetail.resolve(response({}));
+    ptrApl.resolve({ok: true, json: async () => ({success: true, default_template_id: 3, data: [{id: 5, name: 'PTR APL', is_default: true}]})});
+    ptrTalent.resolve(response([{id: 27, name: '影踪派'}]));
+    await ptr;
+    const talent = h.el('simc-sim-talent-string');
+    talent.value = '27';
+    liveDetail.resolve(response({}));
+    liveApl.resolve({ok: false, status: 409, json: async () => ({success: false, error: '正式服旧响应'})});
+    liveTalent.resolve(response([{id: 28, name: '正式服旧天赋'}]));
+    await live;
+    await tick();
+    assert.match(h.el('simc-sim-apl-list').textContent, /PTR APL/);
+    assert.equal(talent.value, '27');
+    assert.doesNotMatch(talent.textContent, /正式服旧天赋/);
+    assert.equal(h.el('simc-sim-submit-btn').disabled, false);
 });
 
 for (const kind of ['management','candidate']) {

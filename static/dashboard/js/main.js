@@ -3376,6 +3376,7 @@ let simcResolvedBaseTemplateId = 0;
 let simcResolvedCanonicalSpec = '';
 let simcPendingAplId = '';
 let simcSourceResolutionAbortController = null;
+let simcAplCandidateGeneration = 0;
 let simcTalentCandidateGeneration = 0;
 let simcTalentCandidateRequest = null;
 
@@ -3406,6 +3407,7 @@ function renderSimcBattlenetLoadState(state, message = '') {
 }
 
 function clearSimcResolvedResources() {
+    simcAplCandidateGeneration += 1;
     simcTalentCandidateRequest?.controller.abort();
     simcTalentCandidateRequest = null;
     simcTalentCandidateGeneration += 1;
@@ -3425,6 +3427,7 @@ function clearSimcResolvedResources() {
         talent.disabled = true;
         talent.innerHTML = '<option value="">请选择天赋字符串</option>';
     }
+    syncSimcHomeSubmitState();
     const detail = document.getElementById('simc-sim-player-detail');
     if (detail) detail.innerHTML = '';
     simcComparisonDefaultTalent = null;
@@ -3477,6 +3480,15 @@ function simcSelectedPreparedProfile() {
     return option?.dataset.prepared === '1' && option.dataset.spec === simcResolvedCanonicalSpec;
 }
 
+function syncSimcHomeSubmitState() {
+    const submit = document.getElementById('simc-sim-submit-btn');
+    if (!submit) return;
+    const apl = document.getElementById('simc-sim-apl-list');
+    const talent = document.getElementById('simc-sim-talent-string');
+    submit.disabled = simcHomeSubmissionPending || Boolean(simcRerunSubmitLock)
+        || !simcResolvedBaseTemplateId || apl?.disabled !== false || talent?.disabled !== false;
+}
+
 async function loadSimcTalentStringCandidates(spec, { force = false } = {}) {
     const select = document.getElementById('simc-sim-talent-string');
     if (!select || !spec || spec !== simcResolvedCanonicalSpec) return false;
@@ -3495,6 +3507,7 @@ async function loadSimcTalentStringCandidates(spec, { force = false } = {}) {
         && !controller.signal.aborted && spec === simcResolvedCanonicalSpec && prepared === simcSelectedPreparedProfile();
     select.disabled = true;
     select.innerHTML = '<option value="">加载天赋字符串中…</option>';
+    syncSimcHomeSubmitState();
     request.promise = (async () => {
         try {
             const query = new URLSearchParams({ spec });
@@ -3511,6 +3524,7 @@ async function loadSimcTalentStringCandidates(spec, { force = false } = {}) {
                 return `<option value="${escapeHtml(item.id)}">${escapeHtml(label)}</option>`;
             }).join('');
             select.disabled = false;
+            syncSimcHomeSubmitState();
             return true;
         } catch (error) {
             if (!isCurrent()) return false;
@@ -3569,8 +3583,7 @@ let simcHomeSubmissionPending = false;
 function releaseSimcRerunSubmitLock(lock, owner) {
     if (!lock || simcRerunSubmitLock !== lock || lock.owner !== owner) return;
     simcRerunSubmitLock = null;
-    const submit = document.getElementById('simc-sim-submit-btn');
-    if (submit) submit.disabled = simcHomeSubmissionPending;
+    syncSimcHomeSubmitState();
 }
 let simcPlayerDetailRequestSerial = 0;
 let simcPlayerDetailAbortController = null;
@@ -3622,17 +3635,21 @@ function beginSimcProfileSwitch(profileId) {
 async function loadSimcAplCandidates(spec, control = null) {
     const container = document.getElementById('simc-sim-apl-list');
     if (!container) return;
-    if (!isCurrentSimcResourceControl(control)) return;
+    if (!isCurrentSimcResourceControl(control) || spec !== simcResolvedCanonicalSpec) return;
+    const generation = ++simcAplCandidateGeneration;
+    simcResolvedBaseTemplateId = 0;
+    container.disabled = true;
+    syncSimcHomeSubmitState();
     if (!spec) {
-        container.disabled = true;
         container.innerHTML = '<option value="">请选择 Profile 以加载 APL</option>';
         return;
     }
-    container.disabled = true;
     container.innerHTML = '<option value="">加载 APL 列表中…</option>';
+    const prepared = simcSelectedPreparedProfile();
+    const isCurrent = () => generation === simcAplCandidateGeneration && isCurrentSimcResourceControl(control)
+        && spec === simcResolvedCanonicalSpec && prepared === simcSelectedPreparedProfile();
     try {
         const query = new URLSearchParams({ spec });
-        const prepared = simcSelectedPreparedProfile();
         container.dataset.prepared = prepared ? '1' : '0';
         if (prepared) {
             query.set('use_ptr', '1');
@@ -3644,10 +3661,9 @@ async function loadSimcAplCandidates(spec, control = null) {
         const response = await fetch('/api/simc-apl-candidates/?' + query.toString(), options);
         const payload = await response.json();
         if (!response.ok || !payload.success) throw new Error(payload.error || '加载 APL 失败');
-        if (!isCurrentSimcResourceControl(control)) return;
+        if (!isCurrent()) return;
         const rows = Array.isArray(payload.data) ? payload.data : [];
         simcResolvedBaseTemplateId = Number(payload.default_template_id) || 0;
-        void loadSimcTalentStringCandidates(spec);
         const defaults = rows.filter(row => row.is_default === true);
         if (defaults.length !== 1 || !simcResolvedBaseTemplateId) throw new Error('后端未返回唯一默认 APL 和基础模板');
         const selectedAplId = rows.some(row => String(row.id) === simcPendingAplId)
@@ -3662,12 +3678,19 @@ async function loadSimcAplCandidates(spec, control = null) {
             return `<option value="${Number(row.id) || ''}" ${String(row.id) === selectedAplId ? 'selected' : ''}>${escapeHtml(label)}</option>`;
         }).join('') : '<option value="">当前 Profile 专精没有可选 APL</option>';
         container.disabled = rows.length === 0;
+        syncSimcHomeSubmitState();
     } catch (error) {
-        if (error.name === 'AbortError' || !isCurrentSimcResourceControl(control)) return;
+        if (error.name === 'AbortError' || !isCurrent()) return;
         simcResolvedBaseTemplateId = 0;
         container.disabled = true;
         container.innerHTML = `<option value="">${escapeHtml(String(error.message || error))}</option>`;
     }
+}
+
+function loadSimcRunCandidates(spec, control, { refreshTalents = false } = {}) {
+    const apl = loadSimcAplCandidates(spec, control);
+    void loadSimcTalentStringCandidates(spec, { force: refreshTalents });
+    return apl;
 }
 
 async function simcWbFetchProfilesForWorkbench(signal = undefined, spec = '') {
@@ -3709,7 +3732,7 @@ async function loadSimcSimProfileSelect(preferredId = 0, control = null) {
             select.value = String(defaultSystemProfile.id);
         }
         select.disabled = matchingProfiles.length === 0;
-        if (select.value && select.value !== 'default') await onSimcProfileSelect();
+        if (select.value) await onSimcProfileSelect({ refreshCandidates: false });
     } catch (error) {
         if (error.name === 'AbortError' || !isCurrentSimcResourceControl(control)) return;
         select.innerHTML = '<option value="">加载失败</option>';
@@ -3768,7 +3791,7 @@ async function resolveSimcPlayerSource(preferredProfileId = 0, rerunLock = null)
         simcResolvedCanonicalSpec = canonicalSpec;
         applyImplicitSimcRaidBuffDefaults();
         const control = beginSimcTargetSpecLoad(canonicalSpec);
-        await loadSimcAplCandidates(canonicalSpec, control);
+        await loadSimcRunCandidates(canonicalSpec, control);
         if (!isCurrentSimcResourceControl(control)) return;
         if (type === 'specified_spec') {
             await loadSimcSimProfileSelect(preferredProfileId, control);
@@ -3830,31 +3853,34 @@ function refreshSimcSavedProfiles() {
     return Promise.all([loadSimcSimProfileSelect(), loadSimcSimSavedProfiles()]);
 }
 
-async function onSimcProfileSelect() {
+async function onSimcProfileSelect({ refreshCandidates = true } = {}) {
     const select = document.getElementById('simc-sim-profile-select');
     const option = select?.selectedOptions?.[0];
     const profileId = selectedSimcReferenceValue('#simc-sim-profile-select');
     const spec = simcResolvedCanonicalSpec;
+    if (!select?.value || (profileId && option?.dataset.spec !== spec)) {
+        if (profileId) {
+            select.value = 'default';
+            showMessage('所选 Profile 专精与目标专精不匹配', 'error');
+        }
+        clearSimcResolvedResources();
+        return;
+    }
     const prepared = simcSelectedPreparedProfile();
     const apl = document.getElementById('simc-sim-apl-list');
     const current = apl?.dataset.prepared === '1';
-    if (select?.value === 'default') {
+    const reload = refreshCandidates || prepared !== current;
+    if (select.value === 'default') {
         const control = beginSimcProfileSwitch(0);
-        if (current) await loadSimcAplCandidates(spec, control);
         renderSimcInstantPlayerDetail();
+        if (reload) await loadSimcRunCandidates(spec, control, { refreshTalents: refreshCandidates });
         return;
     }
     const control = beginSimcProfileSwitch(profileId);
-    if (profileId && option?.dataset.spec !== spec) {
-        select.value = 'default';
-        showMessage('所选 Profile 专精与目标专精不匹配', 'error');
-        renderSimcInstantPlayerDetail();
-        return;
-    }
     if (!profileId) return;
     await Promise.all([
         refreshSavedSimcPlayerDetail(control),
-        prepared !== current || apl?.disabled ? loadSimcAplCandidates(spec, control) : null,
+        reload ? loadSimcRunCandidates(spec, control, { refreshTalents: refreshCandidates }) : null,
     ]);
 }
 
@@ -4282,7 +4308,7 @@ async function submitSimcHomeCreation() {
         showMessage(String(error.message || error), 'warning');
     } finally {
         simcHomeSubmissionPending = false;
-        if (button) button.disabled = Boolean(simcRerunSubmitLock);
+        syncSimcHomeSubmitState();
     }
 }
 
@@ -4500,6 +4526,7 @@ async function hydrateSimcRerunDependencies(form, taskId, specReady) {
     ]);
     if (generation !== simcTargetSpecGeneration || simcRerunSubmitLock !== lock || lock.owner !== owner) return;
     if (!talentsReady) throw new Error('历史天赋字符串加载失败，请重新加载来源后重试');
+    if (!simcResolvedBaseTemplateId) throw new Error('历史 APL 加载失败，请重新加载来源后重试');
     const params = form.simulation_params || {};
     setSimcRerunValue('simc-sim-apl-list', form.apl_id);
     setSimcRerunValue('simc-sim-talent-string', form.talent_string_id);
