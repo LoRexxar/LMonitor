@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import RequestFactory, TestCase
+from django.test import RequestFactory, SimpleTestCase, TestCase
 from django.utils import timezone
 
 from botend.dashboard.api.simc_resources import (
@@ -19,20 +19,86 @@ from botend.models import (PtrMplusConfig, PtrMplusFight, PtrMplusSample, SimcAp
                            SimcProfile, SimcSkillDamageSnapshot, SimcTalentString, WowTalentVersion)
 from botend.services.simc_benchmark_config import benchmark_resource_querysets
 from botend.services.simc_ptr_inputs import (
-    ALL_SPECS, _equipment_slots, _observed_profiles, _profile_choices, _weapon_layout,
+    ALL_SPECS, _equipment_slots, _native_gear_choice, _native_talent_picks, _observed_profiles, _profile_choices, _weapon_layout,
     prepare_ptr_inputs, publish_ptr_inputs, read_raid_observations,
 )
+from botend.services.simc_ptr_native import _actual_ranks
 from botend.services.simc_skill_damage import SimcSkillDamageSnapshotService
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage
 from botend.services.simc_task_service import TaskCreationError, _check_resource_specs
 from botend.tests.test_simc_default_player_templates import BASE_TEMPLATE, DEFAULT_PLAYER
 from botend.tests.test_simc_skill_apl import DEFAULT, TREES, sample
+from botend.wow.talents.build_code import TalentBuildCodeEncoder
 
 
 SPEC = 'warrior_arms'
 BUILD = '12.2.0.71269'
 REVISION = 'a' * 40
 EQUIPMENT = DEFAULT_PLAYER.replace('spec=fury', 'spec=arms')
+
+
+class PtrNativeInputEvidenceTests(SimpleTestCase):
+    def test_cross_build_remaps_entries_preserves_rank_and_derives_other_tree(self):
+        class_node = dict(talent_id=100, node_id=101, max_points=2, tree_type='class')
+        left = dict(talent_id=200, node_id=201, max_points=1, tree_type='hero', db2_subtree_id=60)
+        right = dict(talent_id=300, node_id=301, max_points=1, tree_type='hero', db2_subtree_id=61,
+                     choice_options=[{'node_id': 301}, {'node_id': 302}])
+        nodes = [class_node, left, right]
+        catalog = {101: dict(tree_index=1), **{entry: dict(tree_index=3, subtree_id=61, spec_ids=[71], max_ranks=1)
+                                              for entry in (301, 302)}, 201: dict(tree_index=3)}
+        observed = TalentBuildCodeEncoder.encode_for_spec(71, nodes, [dict(class_node, points=1), dict(left, points=1)])
+        provider = SimpleNamespace(get_decoder_node_list=lambda _: nodes, get_full_tree_nodes=lambda *_: nodes,
+                                   resolved_version=SimpleNamespace(current_build='12.2.0.71330'))
+        direct = {'hero_id': 60, 'ranks': {101: 2, 201: 1}, 'grants': set(), 'valid_hero_ids': [60, 61]}
+        correct = dict(direct, ranks={101: 1, 201: 1})
+        other = dict(correct, hero_id=61, ranks={101: 1, 301: 1})
+        checks = {observed: direct, 'remapped': correct, 'derived': other}
+        encoded = []
+
+        def encode(_equipment, ranks):
+            encoded.append(ranks)
+            return 'remapped' if 201 in ranks else 'derived'
+
+        inspector = SimpleNamespace(inspect_talent=lambda _spec, _equipment, code: checks[code], encode=encode,
+                                    catalog=catalog, node_entries={301: 300, 302: 300})
+        picks, rejected = _native_talent_picks(SPEC, EQUIPMENT, provider, (
+            ('mplus_support', [{'talent': observed, 'talent_count': 4, 'observed_hero_id': 60}]),
+        ), {60, 61}, inspector)
+        self.assertFalse(rejected)
+        self.assertEqual(encoded, [{101: 1, 201: 1}, {101: 1, 301: 1}])
+        self.assertEqual((picks[60]['method'], picks[60]['samples']), ('entry_rank_remap', 4))
+        self.assertEqual((picks[61]['source'], picks[61]['samples']), ('inferred_hero_swap', 0))
+        checks['remapped'] = direct
+        picks, rejected = _native_talent_picks(SPEC, EQUIPMENT, provider, (
+            ('mplus_support', [{'talent': observed, 'observed_hero_id': 60}]),
+        ), {60, 61}, inspector)
+        self.assertFalse(picks)
+        self.assertIn('目标二进制实际选点与观察的条目或阶数不符', rejected[60])
+
+    def test_rank_evidence_uses_apex_effect_rank_and_fails_when_absent(self):
+        catalog = {101: {'max_ranks': 1}, 102: {'max_ranks': 2}}
+        log = ('actor adding specialization talent Apex (node=17 entry=101 rank=0/1)\n'
+               'actor setting talent Apex (spell_id=45, trait_node_entry_id=102) rank 2 effect id 99')
+        self.assertEqual(_actual_ranks({101, 102}, log, catalog, {101: 17, 102: 17})[0], {101: 1, 102: 2})
+        with self.assertRaisesMessage(ValueError, 'Entry 102'):
+            _actual_ranks({101, 102}, log.splitlines()[0], catalog, {101: 17, 102: 17})
+
+    def test_native_gear_keeps_observed_level_and_prefers_active_four_piece(self):
+        weaker = EQUIPMENT.replace('212055', '290555')
+        stripped = EQUIPMENT.replace(',ilevel=639', '')
+        observed = _equipment_slots(EQUIPMENT)
+
+        def readback(content, *, role):
+            slots = {slot: {'id': item, 'ilevel': level or 300} for slot, (item, level) in _equipment_slots(content).items()}
+            return {'slots': slots, 'active_4pc_tokens': ['midnight_season_3'] if content == EQUIPMENT else []}
+
+        inspector = SimpleNamespace(inspect_gear=readback)
+        result = _native_gear_choice([{'content': weaker}, {'content': stripped, 'frozen_content': EQUIPMENT,
+                                                            'frozen_slots': observed}], 'dps', inspector)
+        self.assertEqual(result['content'], EQUIPMENT)
+        self.assertTrue(result['observed_ilevel_override'])
+        self.assertTrue(result['s3_4pc_active'])
+        self.assertEqual(result['native_readback']['slots']['head']['ilevel'], 639)
 
 
 class PtrInputPreparationTests(TestCase):

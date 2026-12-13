@@ -26,6 +26,7 @@ from botend.services.simc_player_config import (
     EQUIPMENT_SLOT_ALIASES, EQUIPMENT_SLOTS, SLOT_LABELS, _parse_line,
     canonical_simc_profile_key, validate_default_player_baseline,
 )
+from botend.services.simc_ptr_native import derive_hero_entries, observed_selection, selection_matches
 from botend.services.simc_skill_actor_page import ActorDocumentParser, ActorPageError
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage
 from botend.services.simc_wcl_profile_recovery import serialize_wcl_actor
@@ -121,8 +122,8 @@ def _equipment(spec, content):
     lines = []
     for line in validate_default_player_baseline(spec, content).splitlines():
         key = line.partition('=')[0].strip().lower()
-        if not line.strip() or line.lstrip().startswith('#') or key in {
-                'server', 'realm', 'region', 'talents', 'talent', 'omnium_talents'}:
+        if not line.strip() or line.lstrip().startswith('#') or key.startswith('gear_') or key in {
+                'server', 'realm', 'region', 'ptr', 'talents', 'talent', 'omnium_talents'}:
             continue
         if key == spec.split('_', 1)[0]:
             line = f'{key}="PTR_{spec}"'
@@ -146,6 +147,44 @@ def _equipment_slots(content):
     if missing:
         raise ValueError('缺少必要装备槽位：' + '、'.join(SLOT_LABELS[slot] for slot in sorted(missing)))
     return slots
+
+
+def read_frozen_observations(document, snapshot):
+    """只导入脱敏观察；冻结文件中的 APL 和未取证回退不参与发布。"""
+    identity = {'id': snapshot.pk, 'build': snapshot.game_build, 'revision': snapshot.simc_revision,
+                'schema': snapshot.schema_revision}
+    if (document.get('scope') != 'offline_diagnostic_only' or document.get('normalization_snapshot') != identity
+            or not re.fullmatch(r'12\.2\.\d+\.\d+', document.get('talent_projection') or '')):
+        raise ValueError('冻结观察来源与目标 PTR 快照身份不一致')
+    groups = {}
+    for spec, record in document['specs'].items():
+        if spec not in ALL_SPECS or record['role'] != SPEC_ROLE[_simc_spec_identity(spec)]:
+            raise ValueError('冻结观察包含不符的专精或职责')
+        gear = record.get('gear_candidate') or {}
+        rows = []
+        if gear:
+            content, slots = _equipment(spec, gear['gear_actor'])
+            observed = {slot: (item['id'], item['itemLevel']) for slot, item in gear['gear'].items()
+                        if slot in REQUIRED_SLOTS or slot == 'off_hand'}
+            if observed != slots or not all(level for _, level in observed.values()):
+                raise ValueError(f'{spec} 冻结逐槽装备身份或装等不一致')
+            rows.append({'equipment': content, 'exact_build': gear.get('log_client_build') == snapshot.game_build,
+                         'frozen_slots': observed, 'observed_set_pieces': gear.get('S3_set_pieces') or [],
+                         'set_catalog_build': (record.get('S3_set') or {}).get('catalog_build'),
+                         'observed_date': gear.get('date'), 'keystone_level': gear.get('level'),
+                         'sample_key': f'frozen-rank-{gear["rank"]}'})
+        for candidate in record.get('log_talent_candidates') or ():
+            if (candidate.get('talent_metadata_build') != document['talent_projection']
+                    or candidate.get('source') != 'retained_ptr_mplus_projection'
+                    or not TALENT_CODE.fullmatch(candidate.get('code') or '')
+                    or not TalentBuildCodeDecoder.matches_spec(candidate['code'], *_simc_spec_identity(spec))
+                    or not _positive_number(candidate.get('count'))):
+                raise ValueError(f'{spec} 冻结天赋缺少一致的观察来源')
+            rows.append({'talent': candidate['code'], 'talent_count': candidate['count'],
+                         'hero_sample_total': candidate.get('group_total'), 'observed_hero_id': candidate['hero_id']})
+        groups[spec] = {'rows': rows, 'heroes': {tree['id']: tree['zh'] or tree['en']
+                                                 for tree in record['hero_trees'].values()}}
+    return groups
 
 
 def _positive_number(value, *, string=False):
@@ -232,6 +271,9 @@ def _normalize_observations(spec, samples, source, build, rejected):
             'percentile': row.get('role_percentile'), 'reported_item_level': _positive_number(row.get('item_level')),
             'equipped_slot_mean': sum(observed) / len(observed) if all(observed) else None,
             'keystone_level': _positive_number(row.get('keystone_level')), 'weapon_layout': layout,
+            'frozen_content': row['equipment'] if row.get('frozen_slots') else None,
+            'frozen_slots': row.get('frozen_slots'), 'observed_set_pieces': row.get('observed_set_pieces'),
+            'set_catalog_build': row.get('set_catalog_build'), 'observed_date': row.get('observed_date'),
         })
     return cohorts
 
@@ -268,6 +310,8 @@ def _observed_profiles(spec, samples, source, build, rejected):
                 'exact_build_samples': exact[ensemble],
                 'comparable_samples': len(rows), 'total_observed_loadouts': total, 'low_sample': len(rows) < MIN_GEAR_SAMPLES,
                 'median_role_percentile': row['set_percentile'], 'selected_observation_exact_build': row['exact_build'],
+                **({key: row[key] for key in ('frozen_content', 'frozen_slots', 'observed_set_pieces',
+                                             'set_catalog_build', 'observed_date')} if row['frozen_slots'] else {}),
                 'comparison': {'sample_key': row['sample_key'], 'encounter_id': encounter_id, 'difficulty_id': difficulty_id,
                                'slot_consensus': row['slot_support'], 'reported_item_level': row['reported_item_level'],
                                'equipped_slot_mean': row['equipped_slot_mean'], 'keystone_level': row['keystone_level'],
@@ -381,6 +425,115 @@ def _talent_choices(spec, talent_version, raid, native, mplus, hero_ids):
     return choices
 
 
+def _native_gear_choice(choices, role, inspector):
+    fallback, failures = None, Counter()
+    checked = set()
+    for choice in choices:
+        variants = tuple(dict.fromkeys(filter(None, (choice['content'], choice.get('frozen_content')))))
+        for index, content in enumerate(variants):
+            wanted = choice.get('frozen_slots') or _equipment_slots(content)
+            identity = (content, tuple(sorted(wanted.items())))
+            if identity in checked:
+                continue
+            checked.add(identity)
+            try:
+                native = inspector.inspect_gear(content, role=role)
+                actual = native['slots']
+                if actual.keys() != wanted.keys() or any(actual[slot]['id'] != ident for slot, (ident, _) in wanted.items()):
+                    raise ValueError('原生装备槽位或物品 ID 与输入不符')
+                if all((ilevel is None or actual[slot]['ilevel'] == ilevel) and actual[slot]['ilevel']
+                       for slot, (_, ilevel) in wanted.items()):
+                    result = {k: v for k, v in choice.items() if k != 'frozen_content'}
+                    result.update(content=content, validation='passed', native_readback=native,
+                                  observed_ilevel_override=bool(index))
+                    tokens = native['active_4pc_tokens']
+                    s3 = tokens is not None and bool({'mid3', 'midnight_season_3'}.intersection(tokens))
+                    result['s3_4pc_active'] = s3 if tokens is not None else None
+                    if s3:
+                        return result
+                    fallback = fallback or result
+                    break
+                raise ValueError('原生装备装等与已取证观察不符')
+            except ValueError as error:
+                failures[str(error)] += 1
+    if fallback:
+        return fallback
+    return {'validation': 'failed' if failures else 'missing', 'native_rejections': dict(failures),
+            'reason': next(iter(failures), '缺少同修订原生装备及可用的完整观察套装')}
+
+
+def _native_talent_picks(spec, equipment, provider, groups, heroes, inspector):
+    cls, name = _simc_spec_identity(spec)
+    nodes = provider.get_decoder_node_list(cls) if provider else []
+    picks, actual_by_hero, seen = {}, {}, set()
+    failures = defaultdict(Counter)
+    for source, rows in groups:
+        counts = Counter()
+        for row in rows:
+            if TALENT_CODE.fullmatch(row.get('talent') or ''):
+                counts[row['talent']] += row.get('talent_count', 1)
+        for code, count in counts.most_common():
+            if len(picks) == len(heroes) or code in seen:
+                continue
+            seen.add(code)
+            row = next(row for row in rows if row.get('talent') == code)
+            hero = row.get('observed_hero_id')
+            try:
+                if source == 'simc_ptr_mid3':
+                    actual = inspector.inspect_talent(spec, equipment, code)
+                    hero, final_code, method = actual['hero_id'], code, 'native_upstream'
+                else:
+                    decoded_hero, expected = observed_selection(spec, code, nodes)
+                    if hero is not None and hero != decoded_hero:
+                        raise ValueError('观察的英雄树与构建解码不符')
+                    hero = decoded_hero
+                    if hero in picks:
+                        continue
+                    final_code, method = code, 'direct_import'
+                    try:
+                        actual = inspector.inspect_talent(spec, equipment, code)
+                    except ValueError:
+                        actual = None
+                    if actual is None or not selection_matches(actual, hero, expected):
+                        final_code = inspector.encode(equipment, expected)
+                        actual = inspector.inspect_talent(spec, equipment, final_code)
+                        method = 'entry_rank_remap'
+                    if not selection_matches(actual, hero, expected):
+                        raise ValueError('目标二进制实际选点与观察的条目或阶数不符')
+                if hero not in heroes:
+                    raise ValueError('原生实际英雄树不在该专精目录中')
+            except ValueError as error:
+                failures[hero][str(error)] += 1
+                continue
+            if hero in picks:
+                continue
+            actual_by_hero[hero] = actual
+            picks[hero] = {'code': final_code, 'source': source, 'method': method,
+                           'samples': count if source != 'simc_ptr_mid3' else 0,
+                           'hero_sample_total': row.get('hero_sample_total'),
+                           'validation': 'passed', 'observed_code': code if source != 'simc_ptr_mid3' else None,
+                           'observation_talent_build': provider.resolved_version.current_build if source != 'simc_ptr_mid3' else None,
+                           'native_ranks': actual['ranks']}
+
+    donor = next(iter(actual_by_hero), None)
+    if donor and provider:
+        for hero in heroes - picks.keys():
+            try:
+                expected = derive_hero_entries(spec, actual_by_hero[donor], hero, provider.get_full_tree_nodes(cls, name),
+                                               inspector.catalog, inspector.node_entries)
+                code = inspector.encode(equipment, expected)
+                actual = inspector.inspect_talent(spec, equipment, code)
+                if not selection_matches(actual, hero, expected):
+                    raise ValueError('目标二进制实际选点与推导不符')
+            except ValueError as error:
+                failures[hero][str(error)] += 1
+                continue
+            picks[hero] = {'code': code, 'source': 'inferred_hero_swap', 'samples': 0, 'validation': 'passed',
+                           'donor_hero_id': donor, 'donor_code_sha256': sha256(picks[donor]['code'].encode()).hexdigest(),
+                           'native_ranks': actual['ranks']}
+    return picks, failures
+
+
 def _select(choices, validate, *, missing):
     failure = ''
     seen = set()
@@ -452,7 +605,8 @@ def _verify_apl(content, profile, talents, validate):
     return result
 
 
-def prepare_ptr_inputs(snapshot, *, raid=None, native_source=None, include_mplus=False, specs=(), validate=None):
+def prepare_ptr_inputs(snapshot, *, raid=None, native_source=None, include_mplus=False, specs=(), validate=None,
+                       frozen=None, observation_build=None, inspector=None):
     revision = snapshot.simc_revision
     native = SimcProfile.objects.filter(
         user_id__isnull=True, source=SimcProfile.SOURCE_SIMC_UPSTREAM, use_ptr=True,
@@ -465,7 +619,7 @@ def prepare_ptr_inputs(snapshot, *, raid=None, native_source=None, include_mplus
         owner_user_id__isnull=True, is_system=True, is_active=True,
         source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR, sync_version=revision,
     )}
-    versions = list(WowTalentVersion.objects.filter(branch='ptr', current_build=snapshot.game_build,
+    versions = list(WowTalentVersion.objects.filter(branch='ptr', current_build=observation_build or snapshot.game_build,
                                                    is_active=True).order_by('-is_default_simulator', 'pk')[:2])
     talent_version = versions[0] if versions and (len(versions) == 1 or versions[0].is_default_simulator
                                                   and not versions[1].is_default_simulator) else None
@@ -476,13 +630,17 @@ def prepare_ptr_inputs(snapshot, *, raid=None, native_source=None, include_mplus
     native_git = read_native_profiles(native_source, revision, specs or ALL_SPECS) if native_source else {}
     report = {'game_build': snapshot.game_build, 'simc_revision': revision, 'snapshot_id': snapshot.pk,
               'snapshot_schema': snapshot.schema_revision, 'talent_version': talent_version.key if talent_version else None,
+              'talent_metadata_build': talent_version.current_build if talent_version else None,
               'specializations': []}
     for spec in specs or ALL_SPECS:
         cls, name = _simc_spec_identity(spec)
         class_key, spec_key = spec.split('_', 1)
         key = f'simc_upstream:ptr:{spec}'
         samples = (raid or {}).get(spec, ())
-        mplus = _mplus_rows(mplus_config, cls, name, provider) if mplus_config else ()
+        retained = (frozen or {}).get(spec, {})
+        observed_mplus = _mplus_rows(mplus_config, cls, name, provider) if mplus_config else ()
+        mplus = [row for row in retained.get('rows', []) if row.get('equipment')] or observed_mplus
+        frozen_talents = [row for row in retained.get('rows', []) if row.get('talent')]
         actor = snapshot.actor_rows.filter(class_name=class_key, specialization=spec_key).values(
             'id', 'class_name', 'specialization', 'actor_payload', 'payload_storage',
         ).first()
@@ -492,19 +650,44 @@ def prepare_ptr_inputs(snapshot, *, raid=None, native_source=None, include_mplus
         if provider:
             hero_ids.update(node['db2_subtree_id'] for node in provider.get_full_tree_nodes(cls, name)
                             if node.get('tree_type') == 'hero' and node.get('db2_subtree_id'))
+        hero_ids.update(retained.get('heroes', {}))
         native_rows = native_git.get(spec, [])
         rejected = Counter()
-        profile = _select(_profile_choices(spec, snapshot.game_build, samples, native.get(key), native_rows, mplus, rejected),
-                          (lambda choice: validate(choice['content'])) if validate else None,
-                          missing='无同修订 MID3 完整装备，也没有可用的团本或大秘境套装观察')
+        role = SPEC_ROLE.get((cls, name))
+        gear_choices = _profile_choices(spec, snapshot.game_build, samples, native.get(key), native_rows, mplus, rejected)
+        if inspector:
+            profile = _native_gear_choice(gear_choices, role, inspector)
+        else:
+            profile = _select(gear_choices, (lambda choice: validate(choice['content'])) if validate else None,
+                              missing='无同修订 MID3 完整装备，也没有可用的团本或大秘境套装观察')
         if rejected:
             profile['rejected_loadouts'] = dict(rejected)
-        choices = _talent_choices(spec, talent_version, samples, [{'talent': native_talents.get(key)}, *native_rows],
-                                  mplus, hero_ids)
+        stored_talents = [{'talent': native_talents.get(key)}, *native_rows]
+        if inspector and profile.get('content'):
+            # 单体团本来源按执行构建解析，目录来自不同构建时不套用位序。
+            raid_talents = samples if observation_build in (None, snapshot.game_build) else ()
+            picks, failures = _native_talent_picks(spec, profile['content'], provider, (
+                ('raid_single_target', raid_talents), ('mplus_support', frozen_talents or observed_mplus),
+                ('simc_ptr_mid3', stored_talents),
+            ), hero_ids, inspector)
+        else:
+            picks, failures = {}, {}
+        choices = _talent_choices(spec, talent_version, samples, stored_talents, mplus, hero_ids) if not inspector else {}
         talents = []
         for hero in sorted(hero_ids):
-            label = hero_subtree_name_zh(hero_subtree_name_by_id(hero)) or str(hero)
-            if not talent_version:
+            label = (retained.get('heroes', {}).get(hero) or hero_subtree_name_zh(hero_subtree_name_by_id(hero)) or str(hero))
+            if inspector:
+                reasons = failures.get(hero, failures.get(None, {}))
+                pick = picks.get(hero) or {'validation': 'failed' if reasons else 'missing',
+                                          'reason': next(iter(reasons), '缺少可在目标二进制回读的本树候选'),
+                                          'native_rejections': dict(reasons)}
+            elif frozen_talents and not choices.get(hero):
+                pick = next(({'code': row['talent'], 'source': 'mplus_support', 'samples': row['talent_count'],
+                              'hero_sample_total': row.get('hero_sample_total'), 'validation': 'pending',
+                              'observation_talent_build': observation_build}
+                             for row in frozen_talents if row['observed_hero_id'] == hero),
+                            {'validation': 'missing', 'reason': '观察包没有本树天赋串，需用执行构建核实推导'})
+            elif not talent_version:
                 pick = {'validation': 'missing', 'reason': '缺少唯一可用于解码的同构建 PTR 天赋目录'}
             else:
                 pick = _select(choices[hero], (lambda choice: validate(profile['content'], choice['code']))
@@ -512,14 +695,17 @@ def prepare_ptr_inputs(snapshot, *, raid=None, native_source=None, include_mplus
                                missing='这棵英雄树暂无可由同构建目录解码的真实天赋串')
             talents.append({'hero_id': hero, 'hero_name': label, **pick})
 
-        try:
-            content = _apl_content(snapshot, actor, templates.get(spec), spec)
-            apl = _verify_apl(content, profile, talents, validate)
-        except (ValueError, TypeError, KeyError, ActorPageError) as error:
-            apl = {'validation': 'failed', 'reason': str(error)}
+        if role == 'healer' and not actor:
+            apl = {'validation': 'missing', 'reason': '无目标 PTR 治疗归一化及已验证的纯治疗循环，装备与天赋独立取证'}
+        else:
+            try:
+                content = _apl_content(snapshot, actor, templates.get(spec), spec)
+                apl = _verify_apl(content, profile, talents, validate)
+            except (ValueError, TypeError, KeyError, ActorPageError) as error:
+                apl = {'validation': 'failed', 'reason': str(error)}
         report['specializations'].append({
             'spec': spec, 'label': f'{CLASS_CN.get(cls, cls)} · {SPEC_CN.get(name, name)}',
-            'role': SPEC_ROLE.get((cls, name)), 'raid_samples': len(samples), 'mplus_samples': len(mplus),
+            'role': role, 'raid_samples': len(samples), 'mplus_samples': len(mplus),
             'profile': profile, 'hero_talents': talents, 'apl': apl,
             'hero_catalog_reason': '' if len(hero_ids) == 2 else f'已确认 {len(hero_ids)} 棵英雄树，需核对同构建目录',
         })

@@ -10,7 +10,10 @@ from django.core.management.base import BaseCommand, CommandError
 
 from botend.models import SimcBackendBinary, SimcSkillDamageSnapshot
 from botend.services.simc_heavy_job_lock import SimcHeavyJobLockBusy, acquire_simc_heavy_job_lock
-from botend.services.simc_ptr_inputs import ALL_SPECS, prepare_ptr_inputs, publish_ptr_inputs, read_raid_observations
+from botend.services.simc_ptr_inputs import (
+    ALL_SPECS, prepare_ptr_inputs, publish_ptr_inputs, read_frozen_observations, read_raid_observations,
+)
+from botend.services.simc_ptr_native import NativePtrInspector
 from botend.services.simc_skill_damage import _probe_ptr_game_build
 from botend.services.simc_wcl_profile_recovery import validate_with_simc
 
@@ -21,6 +24,9 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument('--snapshot-id', type=int, required=True, help='已验明身份的 PTR 技能归一化快照 ID')
         parser.add_argument('--raid-observations', type=Path, help='同构建脱敏 PTR 单体团本 JSON，可省略')
+        parser.add_argument('--frozen-inputs', type=Path, help='只读留档中的 replay-inputs.json，须匹配目标快照')
+        parser.add_argument('--talent-observation-build', help='用于解码观察码的 PTR 天赋资料构建，默认目标或留档构建')
+        parser.add_argument('--dbc-dir', type=Path, help='执行构建 TraitNodeXTraitNodeEntry.csv 所在已核验目录，用于推导缺树')
         parser.add_argument('--include-mplus', action='store_true', help='读取既有 12.2 PTR 大秘境观察作补充，不发起采集')
         parser.add_argument('--simc-source', type=Path, help='读取与快照同修订的 SimC Git MID3 玩家及变体')
         parser.add_argument('--spec', action='append', choices=ALL_SPECS, help='可重复指定专精，默认全部专精')
@@ -32,10 +38,12 @@ class Command(BaseCommand):
         parser.add_argument('--apply', action='store_true', help='明确授权写入独立系统资源，必须先启用原生校验')
 
     def _binary(self, options, snapshot):
-        backend = SimcBackendBinary.objects.filter(identifier=options['backend'], is_active=True).first()
-        if not backend or backend.current_version != snapshot.simc_revision or backend.is_updating:
-            raise ValueError('已登记 SimC 后端与快照修订不一致或正在更新')
-        binary = options['simc_binary'] or Path(backend.simc_path)
+        binary = options['simc_binary']
+        if not binary or options['apply']:
+            backend = SimcBackendBinary.objects.filter(identifier=options['backend'], is_active=True).first()
+            if not backend or backend.current_version != snapshot.simc_revision or backend.is_updating:
+                raise ValueError('已登记 SimC 后端与快照修订不一致或正在更新')
+            binary = binary or Path(backend.simc_path)
         if options['simc_binary'] and not re.fullmatch(r'[0-9a-f]{64}', options['binary_sha256'] or ''):
             raise ValueError('隔离二进制必须提供经核对的 SHA-256')
         with binary.open('rb') as handle:
@@ -64,31 +72,50 @@ class Command(BaseCommand):
             if options['raid_observations']:
                 with options['raid_observations'].open(encoding='utf-8-sig') as handle:
                     raid = read_raid_observations(json.load(handle), snapshot.game_build)
+            frozen, frozen_sha = None, None
+            observation_build = options['talent_observation_build']
+            if observation_build is not None and not re.fullmatch(r'12\.2\.\d+\.\d+', observation_build):
+                raise ValueError('天赋观察构建须为完整的 12.2 PTR 版本号')
+            if options['frozen_inputs']:
+                with options['frozen_inputs'].open('rb') as handle:
+                    frozen_sha = file_digest(handle, 'sha256').hexdigest()
+                    handle.seek(0)
+                    document = json.load(handle)
+                frozen = read_frozen_observations(document, snapshot)
+                if observation_build and observation_build != document['talent_projection']:
+                    raise ValueError('指定的天赋观察构建与留档不符')
+                observation_build = document['talent_projection']
             specs = tuple(sorted(set(options['spec'] or ())))
             prepare_options = {'raid': raid, 'specs': specs, 'native_source': options['simc_source'],
-                               'include_mplus': options['include_mplus']}
+                               'include_mplus': options['include_mplus'], 'frozen': frozen,
+                               'observation_build': observation_build}
             if options['validate']:
                 with acquire_simc_heavy_job_lock():
                     path, digest = self._binary(options, snapshot)
-                    report = prepare_ptr_inputs(snapshot, **prepare_options, validate=partial(
+                    inspector = NativePtrInspector(path, snapshot, dbc_dir=options['dbc_dir'])
+                    report = prepare_ptr_inputs(snapshot, **prepare_options, inspector=inspector, validate=partial(
                         validate_with_simc, path, game_build=snapshot.game_build,
                     ))
                     report['native_validation'] = {'backend': options['backend'], 'binary_sha256': digest,
-                                                   'iterations': 1, 'threads': 1, 'apl_targets': [1, 5]}
+                                                   'iterations': 1, 'threads': 1, 'apl_targets': [1, 5],
+                                                   'trait_node_entries_sha256': inspector.node_entries_sha256}
                     if options['apply']:
                         publish_ptr_inputs(report)
             else:
                 report = prepare_ptr_inputs(snapshot, **prepare_options)
+            if frozen_sha:
+                report.update(observation_sha256=frozen_sha, observation_talent_build=observation_build)
             if report_path:
                 with report_path.open('x', encoding='utf-8') as handle:
                     json.dump(report, handle, ensure_ascii=False, indent=2)
                     handle.write('\n')
-        except (OSError, ValueError, SimcHeavyJobLockBusy) as error:
+        except (OSError, ValueError, KeyError, TypeError, SimcHeavyJobLockBusy) as error:
             raise CommandError(str(error)) from error
 
         self.stdout.write(f'{snapshot.game_build} · {snapshot.simc_revision} · 快照 {snapshot.pk}')
         statuses = {'passed': '校验通过', 'pending': '待原生校验', 'missing': '资料缺失', 'failed': '未通过'}
-        sources = {'raid_single_target': '团本单体观察', 'simc_ptr_mid3': 'PTR MID3 原生', 'mplus_support': 'PTR 大秘境补充'}
+        sources = {'raid_single_target': '团本单体观察', 'simc_ptr_mid3': 'PTR MID3 原生', 'mplus_support': 'PTR 大秘境补充',
+                   'inferred_hero_swap': '同专精已验代表推导'}
         for entry in report['specializations']:
             profile, apl = entry['profile'], entry['apl']
             talents = '，'.join(f'{talent["hero_name"]} {statuses[talent["validation"]]} '
