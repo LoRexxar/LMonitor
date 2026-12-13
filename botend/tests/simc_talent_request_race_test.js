@@ -6,8 +6,10 @@ const {readSource} = require('./vm_harness');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const response = (data, success = true) => ({ok:success, json:async()=>({success,data,error:success ? undefined : 'candidate unavailable'})});
 async function harness(t) {
-    const options = '<option value="mage_fire">Fire</option><option value="rogue_outlaw">Outlaw</option>';
-    const dom = new JSDOM(`<div id="simc-talent-string-list"></div><select id="simc-talent-string-spec-filter">${options}</select><select id="simc-sim-spec">${options}</select><input type="radio" name="simc-sim-player-source" value="specified_spec" checked><select id="simc-sim-talent-string"></select><select id="simc-sim-apl-list"></select><select id="simc-sim-profile-select"><option value="default">Default</option></select><button id="simc-sim-submit-btn" disabled></button>`, {runScripts:'outside-only',url:'https://example.test/'});
+    const options = '<option value="mage_fire">Fire</option><option value="rogue_outlaw">Outlaw</option>'
+        + '<option value="monk_brewmaster">酒仙</option><option value="monk_mistweaver">织雾</option>'
+        + '<option value="priest_holy">神圣牧师</option><option value="paladin_holy">神圣圣骑士</option>';
+    const dom = new JSDOM(`<table><tbody id="simc-wb-profile-list"></tbody></table><div id="simc-talent-string-list"></div><select id="simc-talent-string-spec-filter">${options}</select><select id="simc-sim-spec">${options}</select><input type="radio" name="simc-sim-player-source" value="specified_spec" checked><select id="simc-sim-talent-string"></select><select id="simc-sim-apl-list"></select><select id="simc-sim-profile-select"><option value="default">Default</option></select><button id="simc-sim-submit-btn" disabled></button>`, {runScripts:'outside-only',url:'https://example.test/'});
     t.after(()=>dom.window.close());
     await new Promise(resolve=>dom.window.addEventListener('load',resolve,{once:true}));
     const w = dom.window, requests = [], messages = [];
@@ -23,6 +25,88 @@ async function harness(t) {
     const spec = value => {el('simc-sim-spec').value=value;vm.runInContext(`simcResolvedCanonicalSpec = ${JSON.stringify(value)}`,dom.getInternalVMContext());};
     return {w,requests,messages,el,spec};
 }
+
+test('指定酒仙配置在 PTR 和正式服之间切换时按完整专精重新请求 APL 和天赋', async t => {
+    const h = await harness(t);
+    h.spec('monk_brewmaster');
+    const loading = h.w.loadSimcSimProfileSelect();
+    h.requests[0].resolve(response([
+        {id: 10, name: '酒仙 PTR', spec: 'monk_brewmaster', canonical_spec: 'monk_brewmaster', is_active: true, source: 'ptr_prepared'},
+        {id: 11, name: '酒仙正式服', spec: 'brewmaster', canonical_spec: 'monk_brewmaster', is_active: true, is_system: true},
+    ]));
+    await tick();
+    h.requests[1].resolve(response({}));
+    await loading;
+    const profile = h.el('simc-sim-profile-select');
+    const talents = h.el('simc-sim-talent-string');
+    for (const [id, ptr, label] of [['10', '1', '影踪派'], ['11', null, '正式服天赋'], ['10', '1', '祥和宗师']]) {
+        const offset = h.requests.length;
+        profile.value = id;
+        const switching = h.w.onSimcProfileSelect();
+        const detail = h.requests[offset];
+        const apl = h.requests[offset + 1];
+        assert.equal(detail.url, `/api/simc-player-config-detail/?profile_id=${id}`);
+        const aplQuery = new URL(apl.url, 'https://example.test').searchParams;
+        assert.equal(aplQuery.get('spec'), 'monk_brewmaster');
+        assert.equal(aplQuery.get('class_name'), 'monk');
+        assert.equal(aplQuery.get('use_ptr'), ptr);
+        assert.equal(aplQuery.get('prepared'), ptr);
+        detail.resolve(response({}));
+        apl.resolve({ok: true, json: async () => ({success: true, default_template_id: 3, data: [{id: 5, is_default: true}]})});
+        await switching;
+        const candidate = h.requests[offset + 2];
+        assert.ok(candidate, 'APL 返回后必须发起天赋请求');
+        const query = new URL(candidate.url, 'https://example.test').searchParams;
+        assert.equal(query.get('spec'), 'monk_brewmaster');
+        assert.equal(query.get('use_ptr'), ptr);
+        assert.equal(talents.disabled, true);
+        candidate.resolve(response([{id: 27, name: label}]));
+        await tick();
+        assert.equal(talents.disabled, false);
+        assert.match(talents.textContent, new RegExp(label));
+    }
+});
+
+test('仅资料与停用配置不会进入模拟选项，同名专精按职业精确匹配', async t => {
+    const h = await harness(t);
+    h.spec('paladin_holy');
+    const loading = h.w.loadSimcSimProfileSelect(24);
+    h.requests[0].resolve(response([
+        {id: 21, name: '神圣牧师', spec: 'holy', canonical_spec: 'priest_holy', is_active: true},
+        {id: 22, name: '神圣圣骑士', spec: 'holy', canonical_spec: 'paladin_holy', is_active: true},
+        {id: 23, name: '已停用配置', spec: 'holy', canonical_spec: 'paladin_holy', is_active: false},
+        {id: 24, name: 'PTR 仅资料', spec: 'holy', canonical_spec: 'paladin_holy', is_active: false, is_ptr_reference: true},
+        {id: 25, name: 'PTR 仅资料标记', spec: 'holy', canonical_spec: 'paladin_holy', is_active: true, is_ptr_reference: true},
+    ]));
+    await tick();
+    assert.equal(h.requests.length, 1, '指定上次的仅资料 ID 时回退到默认项');
+    await loading;
+    const profile = h.el('simc-sim-profile-select');
+    assert.deepEqual(Array.from(profile.options, option => option.value), ['default', '22']);
+    assert.equal(profile.options[1].dataset.spec, 'paladin_holy');
+    profile.value = '22';
+    h.el('simc-sim-apl-list').dataset.prepared = '1';
+    const switching = h.w.onSimcProfileSelect();
+    const aplQuery = new URL(h.requests[2].url, 'https://example.test').searchParams;
+    assert.equal(aplQuery.get('spec'), 'paladin_holy');
+    assert.equal(aplQuery.get('class_name'), 'paladin');
+    h.requests[1].resolve(response({}));
+    h.requests[2].resolve({ok: true, json: async () => ({success: true, default_template_id: 3, data: [{id: 5, is_default: true}]})});
+    await switching;
+    assert.equal(new URL(h.requests[3].url, 'https://example.test').searchParams.get('spec'), 'paladin_holy');
+    h.requests[3].resolve(response([]));
+
+    h.w.loadSimcWorkbenchProfiles(1);
+    h.requests[4].resolve(response([
+        {id: 29, name: '织雾 PTR', canonical_spec: 'monk_mistweaver', is_active: false, is_ptr_reference: true},
+    ]));
+    await tick();
+    const row = h.el('simc-wb-profile-list').querySelector('tr');
+    assert.match(row.textContent, /织雾 PTR.*仅资料 · 不可模拟/s);
+    assert.ok(row.querySelector('[data-profile-row-action="view"]'));
+    assert.equal(row.querySelector('[data-profile-row-action="simulate"]'), null);
+});
+
 for (const kind of ['management','candidate']) {
     test(`${kind}: current failure survives late old success`,async t=>{
         const h=await harness(t), candidate=kind==='candidate';

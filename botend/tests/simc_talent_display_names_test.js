@@ -19,7 +19,7 @@ const plain = value => JSON.parse(JSON.stringify(value));
     vm.runInContext(betweenMarkers(source,'let simcTalentStringEditId = null;','function mountTalentThumbnail('), c);
     vm.runInContext(betweenMarkers(source,'let simcResolvedBaseTemplateId = 0;','function renderSimcBattlenetLoadState('), c);
     vm.runInContext(`simcResolvedCanonicalSpec = ${JSON.stringify(row.spec)};`, c);
-    vm.runInContext(betweenMarkers(source,'async function loadSimcTalentStringCandidates(','function currentSimcScenario('), c);
+    vm.runInContext(betweenMarkers(source,'function simcSelectedPreparedProfile(','function currentSimcScenario('), c);
     c.loadSimcTalentStrings();
     await new Promise(resolve=>setImmediate(resolve));
     assert.ok(dom.window.document.querySelector('#simc-talent-string-list td').textContent.includes(row.display_name));

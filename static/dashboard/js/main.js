@@ -3329,7 +3329,7 @@ function selectedSimcReferenceValue(selector) {
 async function startSimcSimulationFromResource({ profileId = 0, aplId = 0, spec = '' } = {}) {
     profileId = Number.parseInt(String(profileId), 10) || 0;
     aplId = Number.parseInt(String(aplId), 10) || 0;
-    const canonicalSpec = normalizeSimcSpecKey(spec);
+    const canonicalSpec = String(spec || '').trim().toLowerCase();
     if (!canonicalSpec || (!profileId && !aplId)) {
         throw new Error('缺少可用于模拟的资源或专精');
     }
@@ -3342,9 +3342,10 @@ async function startSimcSimulationFromResource({ profileId = 0, aplId = 0, spec 
     const specSelect = document.getElementById('simc-sim-spec');
     if (!source || !specSelect) throw new Error('模拟工作流尚未就绪');
     source.checked = true;
-    const matchingSpecOption = Array.from(specSelect.options).find(
-        option => normalizeSimcSpecKey(option.value) === canonicalSpec
-    );
+    const options = Array.from(specSelect.options);
+    const legacyMatches = options.filter(option => normalizeSimcSpecKey(option.value) === canonicalSpec);
+    const matchingSpecOption = options.find(option => option.value === canonicalSpec)
+        || (legacyMatches.length === 1 ? legacyMatches[0] : null);
     if (!matchingSpecOption) throw new Error('该资源的专精不受当前模拟工作流支持');
     specSelect.value = matchingSpecOption.value;
     switchSimcPlayerImportMode({ resolve: false });
@@ -3472,7 +3473,8 @@ function requireSimcRunReferences() {
 }
 
 function simcSelectedPreparedProfile() {
-    return document.getElementById('simc-sim-profile-select')?.selectedOptions?.[0]?.dataset.prepared === '1';
+    const option = document.getElementById('simc-sim-profile-select')?.selectedOptions?.[0];
+    return option?.dataset.prepared === '1' && option.dataset.spec === simcResolvedCanonicalSpec;
 }
 
 async function loadSimcTalentStringCandidates(spec, { force = false } = {}) {
@@ -3636,7 +3638,7 @@ async function loadSimcAplCandidates(spec, control = null) {
             query.set('use_ptr', '1');
             query.set('prepared', '1');
         }
-        const className = getSimcSpecClass(spec);
+        const className = spec.split('_', 1)[0];
         if (className) query.set('class_name', className);
         const options = control ? { signal: control.controller.signal } : {};
         const response = await fetch('/api/simc-apl-candidates/?' + query.toString(), options);
@@ -3676,6 +3678,10 @@ async function simcWbFetchProfilesForWorkbench(signal = undefined, spec = '') {
     return Array.isArray(payload.data) ? payload.data : [];
 }
 
+function simcProfileIsSelectable(profile) {
+    return profile.is_active === true && !profile.is_ptr_reference;
+}
+
 async function loadSimcSimProfileSelect(preferredId = 0, control = null) {
     const select = document.getElementById('simc-sim-profile-select');
     if (!select) return;
@@ -3686,7 +3692,7 @@ async function loadSimcSimProfileSelect(preferredId = 0, control = null) {
         if (!isCurrentSimcResourceControl(control)) return;
         const canonicalSpec = String(control?.spec || simcResolvedCanonicalSpec || '').trim().toLowerCase();
         const matchingProfiles = profiles.filter(profile => (
-            String(profile.canonical_spec || '').trim().toLowerCase() === canonicalSpec
+            canonicalSpec && simcProfileIsSelectable(profile) && simcProfileMatchesSpecFilter(profile, canonicalSpec)
         ));
         const defaultSystemProfile = matchingProfiles.find(profile => profile.is_system === true && profile.source !== 'ptr_prepared') || null;
         const fallbackDefaultOption = defaultSystemProfile ? '' : '<option value="default">系统默认配置</option>';
@@ -3695,7 +3701,7 @@ async function loadSimcSimProfileSelect(preferredId = 0, control = null) {
             const label = profile.is_system === true && !prepared
                 ? `系统默认配置 · ${profile.name || `Profile #${profile.id}`}`
                 : (profile.name || `Profile #${profile.id}`);
-            return `<option value="${Number(profile.id) || ''}" data-spec="${escapeHtml(profile.spec || '')}"${prepared ? ' data-prepared="1"' : ''}>${escapeHtml(label)} (${escapeHtml(profile.spec_label || profile.spec || '-')})</option>`;
+            return `<option value="${Number(profile.id) || ''}" data-spec="${escapeHtml(canonicalSpec)}"${prepared ? ' data-prepared="1"' : ''}>${escapeHtml(label)} (${escapeHtml(profile.spec_label || profile.spec || '-')})</option>`;
         }).join('');
         if (matchingProfiles.some(profile => String(profile.id) === previous)) {
             select.value = previous;
@@ -3804,7 +3810,7 @@ async function loadSimcSimSavedProfiles() {
     const container = document.getElementById('simc-sim-saved-profiles');
     if (!container) return;
     try {
-        const profiles = await simcWbFetchProfilesForWorkbench();
+        const profiles = (await simcWbFetchProfilesForWorkbench()).filter(simcProfileIsSelectable);
         container.innerHTML = profiles.length ? profiles.map(profile => `
             <button type="button" class="simc-sim-load-profile mb-1 flex w-full items-center gap-2 rounded-md border bg-white px-2.5 py-1.5 text-left text-xs" data-profile-id="${Number(profile.id) || ''}">
                 <span class="min-w-0 flex-1 truncate font-medium">${escapeHtml(profile.name || `Profile #${profile.id}`)}</span>
@@ -3828,9 +3834,10 @@ async function onSimcProfileSelect() {
     const select = document.getElementById('simc-sim-profile-select');
     const option = select?.selectedOptions?.[0];
     const profileId = selectedSimcReferenceValue('#simc-sim-profile-select');
-    const spec = normalizeSimcSpecKey(simcResolvedCanonicalSpec);
+    const spec = simcResolvedCanonicalSpec;
     const prepared = simcSelectedPreparedProfile();
-    const current = document.getElementById('simc-sim-apl-list')?.dataset.prepared === '1';
+    const apl = document.getElementById('simc-sim-apl-list');
+    const current = apl?.dataset.prepared === '1';
     if (select?.value === 'default') {
         const control = beginSimcProfileSwitch(0);
         if (current) await loadSimcAplCandidates(spec, control);
@@ -3838,8 +3845,7 @@ async function onSimcProfileSelect() {
         return;
     }
     const control = beginSimcProfileSwitch(profileId);
-    const profileSpec = normalizeSimcSpecKey(option?.dataset.spec || '');
-    if (profileId && profileSpec !== spec) {
+    if (profileId && option?.dataset.spec !== spec) {
         select.value = 'default';
         showMessage('所选 Profile 专精与目标专精不匹配', 'error');
         renderSimcInstantPlayerDetail();
@@ -3848,7 +3854,7 @@ async function onSimcProfileSelect() {
     if (!profileId) return;
     await Promise.all([
         refreshSavedSimcPlayerDetail(control),
-        prepared !== current ? loadSimcAplCandidates(spec, control) : null,
+        prepared !== current || apl?.disabled ? loadSimcAplCandidates(spec, control) : null,
     ]);
 }
 
