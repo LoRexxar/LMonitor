@@ -244,7 +244,13 @@ class NewsEntityTooltipTests(TestCase):
         WowSpellSnapshot.objects.filter(spell_id=701).update(description='下一版本描述')
         article.author = '更新作者'
         article.save(update_fields=['author'])
-        with patch.object(presentation, '_base_body', side_effect=AssertionError('应直读成品')), self.assertNumQueries(1):
+        ready = presentation.article_presentation_rows(WowArticle.objects).get(pk=article.pk)
+        for field in WowArticle.PRESENTATION_FIELDS:
+            self.assertIn(field, ready.get_deferred_fields())
+            self.assertIsNone(getattr(ready, f'fallback_{field}'))
+        with (patch.object(presentation, '_base_body', side_effect=AssertionError('应直读成品')),
+              patch.object(presentation, 'body_digest', side_effect=AssertionError('GET 不应计算正文摘要')),
+              self.assertNumQueries(1)):
             saved = self.client.get(url).json()['data']
         self.assertEqual(saved['author'], '更新作者')
         self.assertEqual(_soup(saved['content_blocks_cn']).select_one('.guide-ref')['data-tooltip-body'], '测试服火花描述')
@@ -287,12 +293,55 @@ class NewsEntityTooltipTests(TestCase):
         self.assertEqual(presentation.process_pending_presentations(), ['published'])
         self.assertIn('第三版', self.client.get(url).json()['data']['content_blocks_cn'][0]['html'])
 
+    def test_queryset_body_updates_invalidate_finalized_reads(self):
+        article = _saved_article('[PTR] Testing')
+        url = reverse('portal_article_detail', args=[article.pk])
+        self.assertEqual(presentation.materialize_presentation(article.pk), 'published')
+        rows = WowArticle.objects.filter(pk=article.pk)
+        rows.update(content_blocks_cn=dumps_blocks(_html('<p>正文批改</p>')))
+        with self.assertNumQueries(1):
+            self.assertIn('正文批改', self.client.get(url).json()['data']['content_blocks_cn'][0]['html'])
+        self.assertEqual(presentation.materialize_presentation(article.pk), 'published')
+        article.content_blocks_cn = dumps_blocks(_html('<p>正文再更新</p>'))
+        WowArticle.objects.bulk_update([article], ['content_blocks_cn'])
+        WowArticlePresentation.objects.filter(pk=article.pk).update(due_at=None, failures=5)
+        with self.assertNumQueries(1):
+            self.assertIn('正文再更新', self.client.get(url).json()['data']['content_blocks_cn'][0]['html'])
+        self.assertEqual(presentation.materialize_presentation(article.pk, historical=True), 'published')
+
 
 class NewsEntityTooltipCacheTests(TransactionTestCase):
     def setUp(self):
         clear_news_tooltip_cache()
         self.addCleanup(clear_news_tooltip_cache)
         _data()
+
+    def test_history_batches_reuse_branch_indexes_and_resume_exact_ids(self):
+        ready = _saved_article('[PTR] Ready')
+        self.assertEqual(presentation.materialize_presentation(ready.pk), 'published')
+        ptr = _saved_article('[PTR] Testing')
+        retail = _saved_article('[Live] Testing')
+        ignored = _saved_article('[PTR] Not selected')
+        unmatched = WowArticle.objects.create(source='wowhead', title='没有术语的文章',
+                                               content_blocks_cn=dumps_blocks(_html('<p>另有安排。</p>')))
+        ids = ','.join(str(row.pk) for row in (ready, ptr, retail, unmatched))
+        output = StringIO()
+        call_command('materialize_portal_articles', ids=ids, limit=1, batches=2, stdout=output)
+        self.assertIn(f'已预览至 ID {ptr.pk}', output.getvalue())
+        self.assertTrue(WowArticlePresentation.objects.filter(pk=ptr.pk, body_digest='').exists())
+        with patch.object(tooltips, '_current_branch_index', wraps=tooltips._current_branch_index) as lookup:
+            call_command('materialize_portal_articles', ids=ids, limit=1, apply=True, stdout=output)
+        self.assertEqual([call.args[0] for call in lookup.call_args_list], ['ptr', 'retail'])
+        self.assertIn('已定稿 3', output.getvalue())
+        docs = WowArticlePresentation.objects.in_bulk([ptr.pk, retail.pk, ignored.pk, unmatched.pk])
+        self.assertEqual(docs[ptr.pk].document['tooltip_branch'], 'ptr')
+        self.assertEqual(docs[retail.pk].document['tooltip_branch'], 'retail')
+        self.assertFalse(docs[ignored.pk].document)
+        self.assertEqual(docs[unmatched.pk].document['content_blocks_cn'], _html('<p>另有安排。</p>'))
+        with patch.object(presentation, 'build_presentation', wraps=presentation.build_presentation) as build:
+            call_command('materialize_portal_articles', ids=f'{ids},{ignored.pk}', after_id=ptr.pk,
+                         limit=1, apply=True, stdout=output)
+        self.assertEqual([call.args[0].pk for call in build.call_args_list], [ignored.pk])
 
     def test_long_ptr_article_uses_bounded_cold_queries_and_zero_hot_queries(self):
         _spell('wowxptr', 720, 'Void-Scarred', '虚痕印记', '虚空强化说明', 'ptr_void')

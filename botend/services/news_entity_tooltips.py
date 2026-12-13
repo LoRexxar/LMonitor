@@ -1,5 +1,7 @@
 """为新闻译文添加有原文证据、且与文章同分支的实体引用。"""
 from collections import OrderedDict, defaultdict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import re
 from threading import RLock
@@ -32,6 +34,7 @@ _WORD_TOKEN = re.compile(r"[\w]+(?:['-][\w]+)*")
 _INDEX_TTL = 300
 _INDEX_LOCKS = {branch: RLock() for branch in ('retail', 'ptr')}
 _INDEX_CACHE = {}
+_MATERIALIZATION_INDEXES = ContextVar('article_materialization_indexes', default=None)
 _DETAIL_LIMIT = 2048
 _WOWHEAD_PATH = re.compile(
     r'/(?:(?:ptr|ptr-2|beta|cn|tbc|classic|cata|mop-classic)/)?(spell|item)=([0-9]{1,19})(?:/[^/]*)?/?$',
@@ -98,7 +101,26 @@ def clear_news_tooltip_cache():
         _INDEX_CACHE.clear()
 
 
+@contextmanager
+def article_tooltip_index_session():
+    """历史补建期间每个分支复用一次索引，退出后释放本批引用。"""
+    token = _MATERIALIZATION_INDEXES.set({})
+    try:
+        yield
+    finally:
+        _MATERIALIZATION_INDEXES.reset(token)
+
+
 def _branch_index(branch):
+    indexes = _MATERIALIZATION_INDEXES.get()
+    if indexes is None:
+        return _current_branch_index(branch)
+    if branch not in indexes:
+        indexes[branch] = _current_branch_index(branch)
+    return indexes[branch]
+
+
+def _current_branch_index(branch):
     if connection.in_atomic_block:
         return _build_tooltip_index(branch)
     with _INDEX_LOCKS[branch]:

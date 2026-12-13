@@ -528,8 +528,27 @@ class BlizzardForumTopic(models.Model):
         constraints = [models.UniqueConstraint(fields=['forum_url', 'external_id'], name='blizz_forum_topic_identity')]
 
 
+class WowArticleQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        if not self.model.PRESENTATION_FIELDS.intersection(kwargs):
+            return super().update(**kwargs)
+
+        from botend.services.article_presentation import enqueue_presentation
+
+        self._for_write = True
+        using = self.db
+        with transaction.atomic(using=using):
+            # bulk_update() 也按此入口写入。先锁定用于更新和失效的同一组文章。
+            ids = list(self.order_by('pk').select_for_update().values_list('pk', flat=True))
+            written = super(WowArticleQuerySet, self.filter(pk__in=ids)).update(**kwargs)
+            for article_id in ids:
+                enqueue_presentation(article_id, using=using)
+        return written
+
+
 class WowArticle(models.Model):
     PRESENTATION_FIELDS = frozenset({'content', 'content_cn', 'content_blocks', 'content_blocks_cn'})
+    objects = WowArticleQuerySet.as_manager()
     blizzard_topic = models.ForeignKey(BlizzardForumTopic, null=True, blank=True, on_delete=models.SET_NULL)
     title = models.CharField(max_length=255, default=None, null=True)
     title_cn = models.CharField(max_length=255, default=None, null=True, blank=True)

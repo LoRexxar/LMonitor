@@ -7,6 +7,7 @@ import threading
 import uuid
 
 from django.db import close_old_connections, transaction
+from django.db.models import Case, F, JSONField, Q, TextField, Value, When
 from django.utils import timezone
 
 from botend.models import WowArticle, WowArticlePresentation
@@ -18,6 +19,8 @@ from botend.services.wow_news_glossary_service import resolve_article_game_versi
 logger = logging.getLogger(__name__)
 _BODY_FIELDS = tuple(sorted(WowArticle.PRESENTATION_FIELDS))
 _RETRY_MINUTES = (1, 5, 20, 60)
+# 成功发布同时保存正文和摘要。终止重试的任务也没有 due_at，须检查 failures。
+PRESENTATION_READY = Q(presentation__due_at__isnull=True, presentation__failures=0) & ~Q(presentation__body_digest='')
 
 
 def body_digest(article):
@@ -75,11 +78,25 @@ def build_presentation(article):
     return body
 
 
+def article_presentation_rows(articles):
+    # 正文与成品失效在同一事务内提交。只传输本次实际使用的一种正文。
+    return articles.select_related('blizzard_topic__category').only(
+        'title', 'title_cn', 'url', 'author', 'source', 'category', 'publish_time',
+        'blizzard_topic__category__game_version', 'blizzard_topic__category__external_id',
+        'blizzard_topic__category__name', 'blizzard_topic__category__url',
+    ).annotate(
+        finalized_document=Case(When(PRESENTATION_READY, then=F('presentation__document')), output_field=JSONField()),
+        **{f'fallback_{field}': Case(When(PRESENTATION_READY, then=Value(None)), default=F(field),
+                                     output_field=TextField()) for field in _BODY_FIELDS},
+    )
+
+
 def read_presentation(article):
-    snapshot = getattr(article, 'presentation', None)
-    if snapshot and snapshot.body_digest and snapshot.body_digest == body_digest(article) and snapshot.document:
-        return snapshot.document
+    if article.finalized_document is not None:
+        return article.finalized_document
     # 历史件和正文刚更新的文章继续可读。这里沿用本地资源安全投影，不进入游戏数据词表。
+    for field in _BODY_FIELDS:
+        setattr(article, field, getattr(article, f'fallback_{field}'))
     return _base_body(article)
 
 
@@ -90,16 +107,13 @@ def materialize_presentation(article_id, *, using='default', historical=False):
     previous = state.filter(pk=article_id).first()
     now = timezone.now()
     if historical and (not previous or previous.due_at is None):
-        candidate = articles.only(*_BODY_FIELDS).filter(pk=article_id).first()
-        if not candidate:
-            return 'missing'
-        if previous and previous.body_digest == body_digest(candidate) and jobs.filter(
-            pk=article_id, generation=previous.generation,
-        ).exclude(document={}).exists():
+        if previous and previous.body_digest and not previous.failures:
             return 'unchanged'
         if previous:
             jobs.filter(pk=article_id, generation=previous.generation, due_at__isnull=True).update(due_at=now, failures=0)
         else:
+            if not articles.filter(pk=article_id).exists():
+                return 'missing'
             jobs.get_or_create(article_id=article_id, defaults={'due_at': now})
         previous = state.get(pk=article_id)
     if not previous or previous.due_at is None or previous.due_at > now:

@@ -11,7 +11,7 @@ from django.utils import timezone
 from botend.controller.plugins.portal.PortalArticleTranslateMonitor import PortalArticleTranslateMonitor
 from botend.models import MonitorTask, WowArticle
 from botend.services.article_content_service import dumps_blocks
-from botend.services.article_presentation import materialize_presentation, read_presentation
+from botend.services.article_presentation import article_presentation_rows, materialize_presentation, read_presentation
 from botend.services.article_translation_service import ArticleTranslationService
 from botend.services.wow_news_glossary_service import WowNewsGlossary
 
@@ -150,7 +150,8 @@ class AlternateBlizzardTranslationTests(TransactionTestCase):
         self.assertEqual(old.content_blocks, dumps_blocks(blocks))
         self.assertEqual(materialize_presentation(old.pk), 'published')
         old.refresh_from_db()
-        self.assertIn(chinese, read_presentation(old)['content_blocks_cn'][0]['html'])
+        published = article_presentation_rows(WowArticle.objects).get(pk=old.pk)
+        self.assertIn(chinese, read_presentation(published)['content_blocks_cn'][0]['html'])
         self.monitor.scan('')
         self.assertEqual(service.translate_content_blocks.call_count, 1)
         service.engine.send_message.assert_not_called()

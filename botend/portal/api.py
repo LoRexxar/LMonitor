@@ -15,7 +15,7 @@ from django.utils import timezone
 from datetime import date, timedelta
 
 from botend.models import PortalEvent, PortalMplusSeasonCutoff, PortalNavigationGroup, PortalToolLink, PortalVideo, SeasonMeta, WowArticle, WowDailyReport, WowTodaySnapshot, WowSkillDiffReport, WowHotfixReport, WowWagoMonitorState
-from botend.services.article_presentation import read_presentation
+from botend.services.article_presentation import article_presentation_rows, read_presentation
 from botend.services.content_image_display import display_image_url
 from botend.services.news_snapshot import news_response
 from botend.services.ptr_spotlight import news_payload, spotlight_settings
@@ -731,7 +731,7 @@ class PortalNewsIndexAPIView(View):
 class PortalArticleDetailAPIView(View):
     def get(self, request, article_id):
         try:
-            article = WowArticle.objects.select_related('blizzard_topic__category', 'presentation').get(
+            article = article_presentation_rows(WowArticle.objects).get(
                 id=article_id, is_active=True,
             )
         except WowArticle.DoesNotExist:
