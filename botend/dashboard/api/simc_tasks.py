@@ -155,7 +155,7 @@ def _new_task_uses_ptr(data, selected_apl_id):
         return data['use_ptr']
     # 现有工作台在选用默认玩家时只提交所选资源 ID。
     return SimcApl.objects.filter(
-        pk=selected_apl_id, source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR, owner_user_id__isnull=True,
+        pk=selected_apl_id, source__in=SimcApl.PTR_SOURCES, owner_user_id__isnull=True,
         is_system=True, is_active=True, is_selectable=True,
     ).exists()
 

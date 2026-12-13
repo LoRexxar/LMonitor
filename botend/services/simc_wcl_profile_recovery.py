@@ -127,12 +127,16 @@ def serialize_wcl_actor(record, class_name, spec_name, baseline_equipment=''):
     return validate_player_baseline('\n'.join(lines))
 
 
-def validate_with_simc(binary_path, actor_text, talent_code=''):
+def validate_with_simc(binary_path, actor_text, talent_code='', *, game_build=None, apl='', targets=1):
     """实跑一次，仅接受二进制确认其使用 12.2 PTR 的结果。"""
     input_text = 'ptr=1\nstrict_parsing=1\niterations=1\nthreads=1\nmax_time=1\nitem_db_source=local\n'
+    if game_build:
+        input_text += f'fixed_time=1\nvary_combat_length=0\ndesired_targets={int(targets)}\n'
     input_text += actor_text + '\n'
     if talent_code:
         input_text += f'talents={talent_code}\n'
+    if apl:
+        input_text += apl.rstrip() + '\n'
     with TemporaryDirectory(prefix='lmonitor-simc-ptr-') as directory:
         profile = Path(directory) / 'profile.simc'
         profile.write_text(input_text, encoding='utf-8')
@@ -146,8 +150,11 @@ def validate_with_simc(binary_path, actor_text, talent_code=''):
     if result.returncode != 0:
         detail = result.stderr.strip() or result.stdout.strip()
         raise ValueError(f'SimC 退出码 {result.returncode}：{detail[-500:]}')
-    if not re.search(r'World of Warcraft\s+12\.2\.\d+\.\d+\s+PTR\b', output):
+    version = re.search(r'World of Warcraft\s+(12\.2\.\d+\.\d+)\s+PTR\b', output)
+    if not version:
         raise ValueError('SimC 未确认使用 12.2 PTR 数据')
+    if game_build and version.group(1) != game_build:
+        raise ValueError(f'SimC PTR 构建 {version.group(1)} 与目标 {game_build} 不符')
 
 
 def _recover_spec(records, class_name, spec_name, spec_key, baseline, provider, max_talents):

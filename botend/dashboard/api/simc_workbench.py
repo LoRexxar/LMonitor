@@ -1357,7 +1357,7 @@ class SimcWorkbenchAPIView(View):
         if resource == 'profiles':
             qs = SimcProfile.objects.filter(
                 models.Q(user_id=request.user.id)
-                | models.Q(user_id__isnull=True, source__in=SimcProfile.SYSTEM_PRESET_SOURCES, is_active=True)
+                | models.Q(user_id__isnull=True, source__in=SimcProfile.VISIBLE_SYSTEM_PRESET_SOURCES, is_active=True)
             ).order_by('-id')
             if object_id:
                 qs = qs.filter(id=object_id)
@@ -1389,7 +1389,7 @@ class SimcWorkbenchAPIView(View):
                     'spec_label': _simc_spec_label(apl.spec, apl.class_name),
                     'class_label': _simc_class_label(apl.spec, apl.class_name),
                     'class_name': apl.class_name, 'source': apl.source,
-                    'use_ptr': apl.source == SimcApl.SOURCE_SIMC_UPSTREAM_PTR,
+                    'use_ptr': apl.source in SimcApl.PTR_SOURCES,
                     'is_system': apl.is_system, 'is_active': apl.is_active,
                     'is_selectable': apl.is_selectable, 'content': apl.content,
                     'read_only': apl.is_system and not _is_simc_admin(request.user),
@@ -1415,7 +1415,7 @@ class SimcWorkbenchAPIView(View):
                     'spec_label': _simc_spec_label(apl.spec, apl.class_name),
                 'class_label': _simc_class_label(apl.spec, apl.class_name),
                 'class_name': apl.class_name, 'source': apl.source,
-                'use_ptr': apl.source == SimcApl.SOURCE_SIMC_UPSTREAM_PTR,
+                'use_ptr': apl.source in SimcApl.PTR_SOURCES,
                 'is_system': apl.is_system, 'is_active': apl.is_active,
                 'is_selectable': apl.is_selectable,
                 'validation_status': apl.validation_status,

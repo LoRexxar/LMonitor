@@ -120,11 +120,11 @@ def benchmark_resource_access_q(kind, user_id=None):
     if kind == 'apl':
         # Personal APLs are executable once active. ``is_selectable`` is the
         # publication gate only for system APLs; Benchmark ignores ownership.
-        return Q(is_active=True) & (Q(is_system=False) | Q(is_selectable=True))
+        return Q(is_active=True) & (Q(is_system=False) | Q(is_selectable=True)) & ~Q(source=SimcApl.SOURCE_PTR_PREPARED)
     if kind == 'profile':
-        return Q(is_active=True)
+        return Q(is_active=True) & ~Q(source=SimcProfile.SOURCE_PTR_PREPARED)
     if kind == 'talent':
-        return Q(is_active=True, is_selectable=True)
+        return Q(is_active=True, is_selectable=True) & ~Q(system_key__startswith=SimcTalentString.PTR_PREPARED_PREFIX)
     raise ValueError(f'unknown benchmark resource kind: {kind}')
 
 

@@ -706,8 +706,8 @@ def _check_resource_specs(profile, apl, template, talent=None, *, allow_live_apl
             apl_spec != profile_spec
             or (profile_class and apl_class and apl_class != profile_class)):
         raise TaskCreationError('APL 专精与玩家配置专精不一致')
-    if apl.is_system and apl.source in (SimcApl.SOURCE_SIMC_UPSTREAM, SimcApl.SOURCE_SIMC_UPSTREAM_PTR):
-        apl_uses_ptr = apl.source == SimcApl.SOURCE_SIMC_UPSTREAM_PTR
+    if apl.is_system and apl.source in (SimcApl.SOURCE_SIMC_UPSTREAM, *SimcApl.PTR_SOURCES):
+        apl_uses_ptr = apl.source in SimcApl.PTR_SOURCES
         fallback = (allow_live_apl_fallback and profile.use_ptr and not apl_uses_ptr
                     and apl.owner_user_id is None)
         if apl_uses_ptr != profile.use_ptr and not fallback:
@@ -717,8 +717,8 @@ def _check_resource_specs(profile, apl, template, talent=None, *, allow_live_apl
         if canonical_spec and (talent_spec != profile_spec or (profile_class and talent_class and talent_class != profile_class)):
             raise TaskCreationError('天赋字符串专精与玩家配置专精不一致')
         system_key = talent.system_key or ''
-        if talent.is_system and system_key.startswith(('simc_upstream:', 'wcl_ptr:')):
-            if system_key.startswith(('simc_upstream:ptr:', 'wcl_ptr:')) != profile.use_ptr:
+        if talent.is_system and system_key.startswith(('simc_upstream:', 'wcl_ptr:', talent.PTR_PREPARED_PREFIX)):
+            if system_key.startswith(('simc_upstream:ptr:', 'wcl_ptr:', talent.PTR_PREPARED_PREFIX)) != profile.use_ptr:
                 raise TaskCreationError('默认天赋与玩家配置的正式服/PTR 分支不一致')
 
 
@@ -779,6 +779,13 @@ def _load_resources(user_id, profile_id, template_id, apl_id, backend_id, *,
         profile, apl, template, talent,
         allow_live_apl_fallback=allow_live_apl_fallback and is_admin and backend.identifier == 'production',
     )
+    for resource, source in ((profile, SimcProfile.SOURCE_PTR_PREPARED), (apl, SimcApl.SOURCE_PTR_PREPARED)):
+        if resource.source == source and resource.sync_version != backend.current_version:
+            raise TaskCreationError('PTR 生成资源与选定 SimC 后端修订不一致')
+    talent_key = talent.system_key or ''
+    if talent_key.startswith(talent.PTR_PREPARED_PREFIX) and not talent_key.startswith(
+            f'{talent.PTR_PREPARED_PREFIX}{backend.current_version}:'):
+        raise TaskCreationError('PTR 生成天赋与选定 SimC 后端修订不一致')
     return backend, profile, apl, template, talent
 
 

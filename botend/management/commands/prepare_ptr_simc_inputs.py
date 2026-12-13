@@ -1,0 +1,101 @@
+"""预览、验证或导入 12.2 PTR 模拟输入，不创建模拟任务。"""
+
+from functools import partial
+from hashlib import file_digest
+import json
+from pathlib import Path
+import re
+
+from django.core.management.base import BaseCommand, CommandError
+
+from botend.models import SimcBackendBinary, SimcSkillDamageSnapshot
+from botend.services.simc_heavy_job_lock import SimcHeavyJobLockBusy, acquire_simc_heavy_job_lock
+from botend.services.simc_ptr_inputs import ALL_SPECS, prepare_ptr_inputs, publish_ptr_inputs, read_raid_observations
+from botend.services.simc_skill_damage import _probe_ptr_game_build
+from botend.services.simc_wcl_profile_recovery import validate_with_simc
+
+
+class Command(BaseCommand):
+    help = '按成功的 12.2 PTR 归一化快照准备模拟输入，默认只读预览'
+
+    def add_arguments(self, parser):
+        parser.add_argument('--snapshot-id', type=int, required=True, help='已验明身份的 PTR 技能归一化快照 ID')
+        parser.add_argument('--raid-observations', type=Path, help='同构建脱敏 PTR 单体团本 JSON，可省略')
+        parser.add_argument('--include-mplus', action='store_true', help='读取既有 12.2 PTR 大秘境观察作补充，不发起采集')
+        parser.add_argument('--simc-source', type=Path, help='读取与快照同修订的 SimC Git MID3 玩家及变体')
+        parser.add_argument('--spec', action='append', choices=ALL_SPECS, help='可重复指定专精，默认全部专精')
+        parser.add_argument('--output', type=Path, help='报告的新 JSON 文件，包含实际输入与各项校验结果')
+        parser.add_argument('--validate', action='store_true', help='做单线程、一迭代的 PTR 输入原生校验')
+        parser.add_argument('--backend', default='production', help='已登记的同修订 SimC 后端')
+        parser.add_argument('--simc-binary', type=Path, help='同修订二进制的隔离副本，需提供其 SHA-256')
+        parser.add_argument('--binary-sha256', help='经来源核对的隔离二进制文件 SHA-256')
+        parser.add_argument('--apply', action='store_true', help='明确授权写入独立系统资源，必须先启用原生校验')
+
+    def _binary(self, options, snapshot):
+        backend = SimcBackendBinary.objects.filter(identifier=options['backend'], is_active=True).first()
+        if not backend or backend.current_version != snapshot.simc_revision or backend.is_updating:
+            raise ValueError('已登记 SimC 后端与快照修订不一致或正在更新')
+        binary = options['simc_binary'] or Path(backend.simc_path)
+        if options['simc_binary'] and not re.fullmatch(r'[0-9a-f]{64}', options['binary_sha256'] or ''):
+            raise ValueError('隔离二进制必须提供经核对的 SHA-256')
+        with binary.open('rb') as handle:
+            digest = file_digest(handle, 'sha256').hexdigest()
+        if options['binary_sha256'] and digest != options['binary_sha256']:
+            raise ValueError('隔离二进制 SHA-256 不符')
+        path = str(binary.resolve(strict=True))
+        if _probe_ptr_game_build(path) != snapshot.game_build:
+            raise ValueError('SimC PTR DBC 构建与快照不符')
+        return path, digest
+
+    def handle(self, *args, **options):
+        if options['apply'] and not options['validate']:
+            raise CommandError('--apply 需要 --validate')
+        snapshot = SimcSkillDamageSnapshot.objects.filter(
+            pk=options['snapshot_id'], data_branch='ptr', status=SimcSkillDamageSnapshot.STATUS_SUCCEEDED,
+        ).defer('payload').first()
+        if (not snapshot or not re.fullmatch(r'12\.2\.\d+\.\d+', snapshot.game_build)
+                or not re.fullmatch(r'[0-9a-f]{40}', snapshot.simc_revision)):
+            raise CommandError('需要身份完整且成功的 12.2 PTR 快照')
+        report_path = options['output']
+        if report_path and report_path.exists():
+            raise CommandError('报告路径已存在，请指定新文件')
+        try:
+            raid = None
+            if options['raid_observations']:
+                with options['raid_observations'].open(encoding='utf-8-sig') as handle:
+                    raid = read_raid_observations(json.load(handle), snapshot.game_build)
+            specs = tuple(sorted(set(options['spec'] or ())))
+            prepare_options = {'raid': raid, 'specs': specs, 'native_source': options['simc_source'],
+                               'include_mplus': options['include_mplus']}
+            if options['validate']:
+                with acquire_simc_heavy_job_lock():
+                    path, digest = self._binary(options, snapshot)
+                    report = prepare_ptr_inputs(snapshot, **prepare_options, validate=partial(
+                        validate_with_simc, path, game_build=snapshot.game_build,
+                    ))
+                    report['native_validation'] = {'backend': options['backend'], 'binary_sha256': digest,
+                                                   'iterations': 1, 'threads': 1, 'apl_targets': [1, 5]}
+                    if options['apply']:
+                        publish_ptr_inputs(report)
+            else:
+                report = prepare_ptr_inputs(snapshot, **prepare_options)
+            if report_path:
+                with report_path.open('x', encoding='utf-8') as handle:
+                    json.dump(report, handle, ensure_ascii=False, indent=2)
+                    handle.write('\n')
+        except (OSError, ValueError, SimcHeavyJobLockBusy) as error:
+            raise CommandError(str(error)) from error
+
+        self.stdout.write(f'{snapshot.game_build} · {snapshot.simc_revision} · 快照 {snapshot.pk}')
+        statuses = {'passed': '校验通过', 'pending': '待原生校验', 'missing': '资料缺失', 'failed': '未通过'}
+        sources = {'raid_single_target': '团本单体观察', 'simc_ptr_mid3': 'PTR MID3 原生', 'mplus_support': 'PTR 大秘境补充'}
+        for entry in report['specializations']:
+            profile, apl = entry['profile'], entry['apl']
+            talents = '，'.join(f'{talent["hero_name"]} {statuses[talent["validation"]]} '
+                               f'{talent.get("reason") or sources.get(talent.get("source"), "")} '
+                               f'样本 {talent.get("samples", 0)}'.strip()
+                               for talent in entry['hero_talents']) or entry['hero_catalog_reason']
+            self.stdout.write(f'{entry["spec"]}｜{entry["label"]}｜团本 {entry["raid_samples"]} 条，大秘境 {entry["mplus_samples"]} 条｜'
+                              f'装备 {sources.get(profile.get("source"), "")} {statuses[profile["validation"]]} '
+                              f'{profile.get("reason") or profile.get("decision", "")}｜天赋 {talents}｜'
+                              f'APL {statuses[apl["validation"]]} {apl.get("reason", "")}')

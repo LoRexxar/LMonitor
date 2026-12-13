@@ -178,11 +178,13 @@ def _get_active_simc_content(spec=None, source=None, class_name=None, selectable
     return qs.order_by('id').first()
 
 
-def _list_selectable_apl_for_spec(spec_key='', class_name='', spec='', owner_user_id=None):
+def _list_selectable_apl_for_spec(spec_key='', class_name='', spec='', owner_user_id=None, *, use_ptr=False):
     qs = SimcApl.objects.filter(is_active=True).filter(
         models.Q(is_system=True, is_selectable=True, owner_user_id__isnull=True)
         | models.Q(is_system=False, owner_user_id=owner_user_id)
     )
+    if not use_ptr:
+        qs = qs.exclude(source=SimcApl.SOURCE_PTR_PREPARED)
     specs = [v for v in [spec_key, spec] if v]
     if specs:
         filters = models.Q(spec__in=specs)
@@ -199,7 +201,7 @@ def _list_selectable_apl_for_spec(spec_key='', class_name='', spec='', owner_use
             'id': item.id,
             'name': item.name or item.spec,
             'source': item.source,
-            'use_ptr': item.source == SimcApl.SOURCE_SIMC_UPSTREAM_PTR,
+            'use_ptr': item.source in SimcApl.PTR_SOURCES,
             'spec': item.spec,
             'class_name': item.class_name,
             'content_length': item.display_content_length,
@@ -211,26 +213,27 @@ def _list_selectable_apl_for_spec(spec_key='', class_name='', spec='', owner_use
 def _system_apls_for_branch(queryset, use_ptr):
     if use_ptr:
         return queryset.filter(source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR)
-    return queryset.exclude(source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR)
+    return queryset.exclude(source__in=SimcApl.PTR_SOURCES)
 
 
 def _accessible_simc_profile_q(user):
     if _is_simc_admin(user):
         return models.Q()
     return models.Q(user_id=user.id) | models.Q(
-        user_id__isnull=True, source__in=SimcProfile.SYSTEM_PRESET_SOURCES,
+        user_id__isnull=True, source__in=SimcProfile.VISIBLE_SYSTEM_PRESET_SOURCES,
     )
 
 
-def _resolve_home_creation_defaults(spec_key, class_name='', owner_user_id=None, *, use_ptr=False):
+def _resolve_home_creation_defaults(spec_key, class_name='', owner_user_id=None, *, use_ptr=False, prepared=False):
     """Resolve the one explicit system APL and base template for the home flow."""
     default_apls = SimcApl.objects.filter(
         is_active=True, is_selectable=True, is_system=True,
         owner_user_id__isnull=True, spec=spec_key,
     )
-    default_apls = _system_apls_for_branch(default_apls, use_ptr)
     if class_name:
         default_apls = default_apls.filter(models.Q(class_name='') | models.Q(class_name=class_name))
+    selected = default_apls.filter(source=SimcApl.SOURCE_PTR_PREPARED)
+    default_apls = selected if prepared and use_ptr and selected.exists() else _system_apls_for_branch(default_apls, use_ptr)
     apl_count = default_apls.count()
     if apl_count != 1:
         raise ValueError(f'专精 {spec_key} 需要且只能有一个系统默认 APL，当前为 {apl_count} 个')
@@ -932,7 +935,7 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
                         models.Q(user_id=request.user.id)
                         | models.Q(
                             user_id__isnull=True,
-                            source__in=SimcProfile.SYSTEM_PRESET_SOURCES,
+                            source__in=SimcProfile.VISIBLE_SYSTEM_PRESET_SOURCES,
                         ),
                         is_active=True,
                     ).order_by('user_id', 'class_name', 'spec', '-id')
@@ -1173,7 +1176,7 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
                         models.Q(user_id=request.user.id)
                         | models.Q(
                             user_id__isnull=True,
-                            source__in=SimcProfile.SYSTEM_PRESET_SOURCES,
+                            source__in=SimcProfile.VISIBLE_SYSTEM_PRESET_SOURCES,
                             is_active=True,
                         )
                     )
@@ -1262,7 +1265,7 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
                             models.Q(user_id=request.user.id)
                             | models.Q(
                                 user_id__isnull=True,
-                                source__in=SimcProfile.SYSTEM_PRESET_SOURCES,
+                                source__in=SimcProfile.VISIBLE_SYSTEM_PRESET_SOURCES,
                                 is_active=True,
                             )
                         )
@@ -1741,15 +1744,17 @@ class SimcAplCandidatesAPIView(DashboardPermissionRequiredMixin, View):
             if class_token and '_' not in spec_token:
                 spec_key = f'{class_token}_{spec_token}'
 
+            use_ptr = request.GET.get('use_ptr') in ('1', 'true')
             data = _list_selectable_apl_for_spec(
                 spec_key=spec_key,
                 class_name=class_token,
                 spec=spec_token,
                 owner_user_id=request.user.id,
+                use_ptr=use_ptr,
             )
             default_apl, default_template = _resolve_home_creation_defaults(
                 spec_key, class_name=class_token, owner_user_id=request.user.id,
-                use_ptr=request.GET.get('use_ptr') in ('1', 'true'),
+                use_ptr=use_ptr, prepared=request.GET.get('prepared') == '1',
             )
             for row in data:
                 row['is_default'] = row['id'] == default_apl.id
@@ -2089,6 +2094,13 @@ class SimcTalentStringAPIView(DashboardPermissionRequiredMixin, View):
     @staticmethod
     def _row(row, request):
         is_system = bool(row.is_system)
+        use_ptr = is_system and (row.system_key or '').startswith((
+            'simc_upstream:ptr:', 'wcl_ptr:', SimcTalentString.PTR_PREPARED_PREFIX,
+        ))
+        cls, spec = SIMC_SPEC_DB_IDENTITIES.get(row.spec, ('', ''))
+        talent_query = {'class': cls, 'spec': spec, 'code': row.talent}
+        if use_ptr:
+            talent_query['version'] = 'ptr'
         return {
             'id': row.id, 'name': row.name,
             'display_name': getattr(row, 'display_name', None) or talent_display_name(row),
@@ -2097,7 +2109,8 @@ class SimcTalentStringAPIView(DashboardPermissionRequiredMixin, View):
             'label': f"{_simc_spec_label(row.spec, '')} · {_simc_class_label(row.spec, '')}", 'talent': row.talent,
             'hero_talent_names': normalize_hero_subtree_names_zh(row.hero_talent_names),
             'default_apl_id': row.default_apl_id,
-            'talent_simulator_url': '/portal/talents/?' + urlencode({'class': SIMC_SPEC_DB_IDENTITIES.get(row.spec, ('', ''))[0], 'spec': SIMC_SPEC_DB_IDENTITIES.get(row.spec, ('', ''))[1], 'code': row.talent}),
+            'talent_simulator_url': '/portal/talents/?' + urlencode(talent_query),
+            'use_ptr': use_ptr,
             'is_system': is_system, 'is_active': bool(row.is_active),
             'is_selectable': bool(row.is_selectable), 'owner_user_id': row.owner_user_id,
             'created_at': row.created_at.isoformat() if row.created_at else '',
@@ -2238,6 +2251,11 @@ class SimcTalentStringCandidatesAPIView(DashboardPermissionRequiredMixin, View):
             models.Q(is_system=True) | models.Q(owner_user_id=request.user.id),
             is_active=True, is_selectable=True,
         )
+        if request.GET.get('use_ptr') in ('1', 'true'):
+            queryset = queryset.exclude(models.Q(system_key__startswith='simc_upstream:') &
+                                         ~models.Q(system_key__startswith='simc_upstream:ptr:'))
+        else:
+            queryset = queryset.exclude(system_key__startswith=SimcTalentString.PTR_PREPARED_PREFIX)
         if spec:
             queryset = queryset.filter(spec=spec)
         rows = apply_talent_display_names(list(queryset))

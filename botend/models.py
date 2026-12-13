@@ -1702,6 +1702,8 @@ class SimcApl(models.Model):
     id = models.BigAutoField(primary_key=True)
     SOURCE_SIMC_UPSTREAM = 'simc_upstream'
     SOURCE_SIMC_UPSTREAM_PTR = 'simc_upstream_ptr'
+    SOURCE_PTR_PREPARED = 'ptr_prepared'
+    PTR_SOURCES = (SOURCE_SIMC_UPSTREAM_PTR, SOURCE_PTR_PREPARED)
     SOURCE_SIMC_BUILTIN = 'simc_builtin'
     SOURCE_USER = 'user'
     SOURCE_CHOICES = (
@@ -1798,7 +1800,7 @@ class SimcApl(models.Model):
         if self.validation_revision != identity[0]:
             return 'revision_changed'
         # 二进制 revision 同时固定两个 DBC；全局 game_build 只记录正式服。
-        if (self.source != self.SOURCE_SIMC_UPSTREAM_PTR
+        if (self.source not in self.PTR_SOURCES
                 and self.validation_game_build != identity[1]):
             return 'game_build_changed'
         return ''
@@ -2039,7 +2041,9 @@ class SimcProfile(models.Model):
     SOURCE_USER = 'user'
     SOURCE_SIMC_UPSTREAM = 'simc_upstream'
     SOURCE_WCL = 'wcl'
+    SOURCE_PTR_PREPARED = 'ptr_prepared'
     SYSTEM_PRESET_SOURCES = (SOURCE_SIMC_UPSTREAM, SOURCE_WCL)
+    VISIBLE_SYSTEM_PRESET_SOURCES = (*SYSTEM_PRESET_SOURCES, SOURCE_PTR_PREPARED)
     SOURCE_CHOICES = (
         (SOURCE_USER, '用户维护'),
         (SOURCE_SIMC_UPSTREAM, 'SimC源码同步'),
@@ -2076,7 +2080,7 @@ class SimcProfile(models.Model):
 
     @property
     def is_system_preset(self):
-        return self.user_id is None and self.source in self.SYSTEM_PRESET_SOURCES
+        return self.user_id is None and self.source in self.VISIBLE_SYSTEM_PRESET_SOURCES
 
     def save(self, *args, **kwargs):
         # The canonical key is derived rather than caller-controlled, so SQLite
@@ -2091,6 +2095,7 @@ class SimcProfile(models.Model):
 
 class SimcTalentString(models.Model):
     """可独立选择、按专精归属的 SimC 天赋字符串资源。"""
+    PTR_PREPARED_PREFIX = 'ptr_prepared:'
     name = models.CharField(max_length=200)
     spec = models.CharField(max_length=100, default='fury')
     talent = models.CharField(max_length=2000)

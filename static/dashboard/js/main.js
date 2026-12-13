@@ -3470,24 +3470,33 @@ function requireSimcRunReferences() {
     return references;
 }
 
+function simcSelectedPreparedProfile() {
+    return document.getElementById('simc-sim-profile-select')?.selectedOptions?.[0]?.dataset.prepared === '1';
+}
+
 async function loadSimcTalentStringCandidates(spec, { force = false } = {}) {
     const select = document.getElementById('simc-sim-talent-string');
     if (!select || !spec || spec !== simcResolvedCanonicalSpec) return false;
     // Keep this source generation's settled promise too: history may join after
     // profiles finish, without a second request resetting its restored selection.
-    if (!force && simcTalentCandidateRequest?.spec === spec) return simcTalentCandidateRequest.promise;
+    const prepared = simcSelectedPreparedProfile();
+    if (!force && simcTalentCandidateRequest?.spec === spec && simcTalentCandidateRequest.prepared === prepared) {
+        return simcTalentCandidateRequest.promise;
+    }
     simcTalentCandidateRequest?.controller.abort();
     const controller = new AbortController();
     const generation = ++simcTalentCandidateGeneration;
-    const request = { spec, controller, promise: null };
+    const request = { spec, prepared, controller, promise: null };
     simcTalentCandidateRequest = request;
     const isCurrent = () => generation === simcTalentCandidateGeneration
-        && !controller.signal.aborted && spec === simcResolvedCanonicalSpec;
+        && !controller.signal.aborted && spec === simcResolvedCanonicalSpec && prepared === simcSelectedPreparedProfile();
     select.disabled = true;
     select.innerHTML = '<option value="">加载天赋字符串中…</option>';
     request.promise = (async () => {
         try {
-            const response = await fetch(`/api/simc-talent-string-candidates/?spec=${encodeURIComponent(spec)}`, { signal: controller.signal });
+            const query = new URLSearchParams({ spec });
+            if (prepared) query.set('use_ptr', '1');
+            const response = await fetch(`/api/simc-talent-string-candidates/?${query}`, { signal: controller.signal });
             const payload = await response.json();
             if (!isCurrent()) return false;
             if (!response.ok || !payload.success) throw new Error(payload.error || '加载天赋字符串失败');
@@ -3620,6 +3629,12 @@ async function loadSimcAplCandidates(spec, control = null) {
     container.innerHTML = '<option value="">加载 APL 列表中…</option>';
     try {
         const query = new URLSearchParams({ spec });
+        const prepared = simcSelectedPreparedProfile();
+        container.dataset.prepared = prepared ? '1' : '0';
+        if (prepared) {
+            query.set('use_ptr', '1');
+            query.set('prepared', '1');
+        }
         const className = getSimcSpecClass(spec);
         if (className) query.set('class_name', className);
         const options = control ? { signal: control.controller.signal } : {};
@@ -3672,13 +3687,14 @@ async function loadSimcSimProfileSelect(preferredId = 0, control = null) {
         const matchingProfiles = profiles.filter(profile => (
             String(profile.canonical_spec || '').trim().toLowerCase() === canonicalSpec
         ));
-        const defaultSystemProfile = matchingProfiles.find(profile => profile.is_system === true) || null;
+        const defaultSystemProfile = matchingProfiles.find(profile => profile.is_system === true && profile.source !== 'ptr_prepared') || null;
         const fallbackDefaultOption = defaultSystemProfile ? '' : '<option value="default">系统默认配置</option>';
         select.innerHTML = fallbackDefaultOption + matchingProfiles.map(profile => {
-            const label = profile.is_system === true
+            const prepared = profile.source === 'ptr_prepared';
+            const label = profile.is_system === true && !prepared
                 ? `系统默认配置 · ${profile.name || `Profile #${profile.id}`}`
                 : (profile.name || `Profile #${profile.id}`);
-            return `<option value="${Number(profile.id) || ''}" data-spec="${escapeHtml(profile.spec || '')}">${escapeHtml(label)} (${escapeHtml(profile.spec_label || profile.spec || '-')})</option>`;
+            return `<option value="${Number(profile.id) || ''}" data-spec="${escapeHtml(profile.spec || '')}"${prepared ? ' data-prepared="1"' : ''}>${escapeHtml(label)} (${escapeHtml(profile.spec_label || profile.spec || '-')})</option>`;
         }).join('');
         if (matchingProfiles.some(profile => String(profile.id) === previous)) {
             select.value = previous;
@@ -3811,13 +3827,16 @@ async function onSimcProfileSelect() {
     const select = document.getElementById('simc-sim-profile-select');
     const option = select?.selectedOptions?.[0];
     const profileId = selectedSimcReferenceValue('#simc-sim-profile-select');
+    const spec = normalizeSimcSpecKey(simcResolvedCanonicalSpec);
+    const prepared = simcSelectedPreparedProfile();
+    const current = document.getElementById('simc-sim-apl-list')?.dataset.prepared === '1';
     if (select?.value === 'default') {
-        beginSimcProfileSwitch(0);
+        const control = beginSimcProfileSwitch(0);
+        if (current) await loadSimcAplCandidates(spec, control);
         renderSimcInstantPlayerDetail();
         return;
     }
     const control = beginSimcProfileSwitch(profileId);
-    const spec = normalizeSimcSpecKey(simcResolvedCanonicalSpec);
     const profileSpec = normalizeSimcSpecKey(option?.dataset.spec || '');
     if (profileId && profileSpec !== spec) {
         select.value = 'default';
@@ -3826,7 +3845,10 @@ async function onSimcProfileSelect() {
         return;
     }
     if (!profileId) return;
-    await refreshSavedSimcPlayerDetail(control);
+    await Promise.all([
+        refreshSavedSimcPlayerDetail(control),
+        prepared !== current ? loadSimcAplCandidates(spec, control) : null,
+    ]);
 }
 
 let simcComparisonCurrentEquipment = [];
