@@ -529,6 +529,7 @@ class BlizzardForumTopic(models.Model):
 
 
 class WowArticle(models.Model):
+    PRESENTATION_FIELDS = frozenset({'content', 'content_cn', 'content_blocks', 'content_blocks_cn'})
     blizzard_topic = models.ForeignKey(BlizzardForumTopic, null=True, blank=True, on_delete=models.SET_NULL)
     title = models.CharField(max_length=255, default=None, null=True)
     title_cn = models.CharField(max_length=255, default=None, null=True, blank=True)
@@ -561,7 +562,34 @@ class WowArticle(models.Model):
     def save(self, *args, **kwargs):
         if not self.url_hash and self.url:
             self.url_hash = hashlib.sha256(str(self.url).encode('utf-8')).hexdigest()
-        super().save(*args, **kwargs)
+        fields = kwargs.get('update_fields')
+        watched = sorted(self.PRESENTATION_FIELDS.intersection(self.__dict__ if fields is None else fields))
+        if not watched:
+            return super().save(*args, **kwargs)
+        if self._state.adding and not any(getattr(self, field) for field in watched):
+            return super().save(*args, **kwargs)
+
+        from django.db import router
+        from botend.services.article_presentation import enqueue_presentation
+
+        using = kwargs.get('using') or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=using):
+            before = {} if self._state.adding else (
+                type(self).objects.using(using).select_for_update().filter(pk=self.pk).values(*watched).first() or {}
+            )
+            super().save(*args, **kwargs)
+            if any((before.get(field) or '') != (getattr(self, field) or '') for field in watched):
+                enqueue_presentation(self.pk, using=using)
+
+
+class WowArticlePresentation(models.Model):
+    article = models.OneToOneField(WowArticle, primary_key=True, on_delete=models.CASCADE, related_name='presentation')
+    generation = models.UUIDField(default=uuid.uuid4)
+    due_at = models.DateTimeField(null=True, db_index=True)
+    failures = models.PositiveSmallIntegerField(default=0)
+    body_digest = models.CharField(max_length=64, default='')
+    document = models.JSONField(default=dict)
+
 
 class PortalEvent(models.Model):
     title = models.CharField(max_length=500)

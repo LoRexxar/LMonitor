@@ -220,6 +220,8 @@ class LMonitorCoreBackend:
         self._workers.append(start_journal_loot_snapshot_worker(lifecycle=self.lifecycle))
         from botend.services.news_snapshot import start_news_snapshot_worker
         self._workers.append(start_news_snapshot_worker(lifecycle=self.lifecycle))
+        from botend.services.article_presentation import start_article_presentation_worker
+        self._workers.append(start_article_presentation_worker(lifecycle=self.lifecycle))
         from botend.services.class_guide_snapshot import start_guide_snapshot_worker
         self._workers.append(start_guide_snapshot_worker(lifecycle=self.lifecycle))
         from botend.services.journal_snapshot import start_journal_snapshot_worker

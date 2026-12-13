@@ -73,6 +73,7 @@ class MonitorWorkerIsolationTests(TestCase):
             ('gear_catalog_snapshot', 'start_catalog_snapshot_worker'),
             ('journal_loot_snapshot', 'start_journal_loot_snapshot_worker'),
             ('news_snapshot', 'start_news_snapshot_worker'),
+            ('article_presentation', 'start_article_presentation_worker'),
             ('class_guide_snapshot', 'start_guide_snapshot_worker'),
             ('journal_snapshot', 'start_journal_snapshot_worker'),
             ('snapshot_cache_maintenance', 'start_snapshot_cache_maintenance_worker'),

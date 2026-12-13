@@ -1,5 +1,6 @@
 from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
+from io import StringIO
 from threading import Event
 from types import SimpleNamespace
 from unittest import skipUnless
@@ -7,16 +8,19 @@ from unittest.mock import patch
 
 from bs4 import BeautifulSoup
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
+from django.core.management import call_command
 from django.db import connection, connections, transaction
 from django.test import TestCase, TransactionTestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 
 from botend.models import (
-    BlizzardForumCategory, BlizzardForumTopic, WowArticle, WowItemSnapshot, WowSpellSnapshot,
+    BlizzardForumCategory, BlizzardForumTopic, WowArticle, WowArticlePresentation, WowItemSnapshot, WowSpellSnapshot,
     WowTalentNodeMetadata, WowTalentVersion,
 )
 from botend.services.article_content_service import dumps_blocks
+from botend.services import article_presentation as presentation
 from botend.services import news_entity_tooltips as tooltips
 from botend.services.news_entity_tooltips import (
     clear_news_tooltip_cache, decorate_article_blocks_with_tooltips, decorate_legacy_pairs_with_tooltips,
@@ -129,6 +133,7 @@ class NewsEntityTooltipTests(TestCase):
                                    f'<a href="{_ITEM_LINK}">海玻璃遗物</a>')
                 original[0]['html'] += '<p>Flaring</p>'
                 article = _saved_article(title, source=source, channel=channel, translated=translated, english=original)
+                self.assertEqual(presentation.materialize_presentation(article.pk), 'published')
                 response = self.client.get(reverse('portal_article_detail', args=[article.pk]))
                 self.assertEqual(response.status_code, 200)
                 data = response.json()['data']
@@ -198,6 +203,7 @@ class NewsEntityTooltipTests(TestCase):
         self.assertEqual(translated_pairs[0]['translated'], pair['translated'])
         self.assertIn('&lt;em&gt;', translated_pairs[0]['translated_html'])
         article = _saved_article('[PTR] Legacy', legacy=True)
+        presentation.materialize_presentation(article.pk)
         data = self.client.get(reverse('portal_article_detail', args=[article.pk])).json()['data']
         self.assertIn('data-reference-branch="ptr"', data['content_cn'][0]['translated_html'])
         no_original = _html(f'<p>火花爆发</p><a href="{_SPELL_LINK}">火花爆发</a>')
@@ -213,12 +219,73 @@ class NewsEntityTooltipTests(TestCase):
         pairs = [{'original': 'Spark Burst', 'translated': '火花爆发'}]
         article.content_cn = dumps_blocks(pairs)
         article.save(update_fields=['content_cn'])
+        self.assertEqual(presentation.materialize_presentation(article.pk), 'published')
         with patch('botend.services.news_entity_tooltips.decorate_legacy_pairs_with_tooltips') as legacy:
             response = self.client.get(reverse('portal_article_detail', args=[article.pk]))
         self.assertEqual(response.status_code, 200)
         legacy.assert_not_called()
         self.assertEqual(response.json()['data']['content_cn'], pairs)
         self.assertEqual(len(_soup(response.json()['data']['content_blocks_cn']).select('.guide-ref')), 1)
+
+    def test_fallback_retry_and_metadata_change_leave_last_good_presentation_reliable(self):
+        article = _saved_article('[PTR] Testing')
+        url = reverse('portal_article_detail', args=[article.pk])
+        with patch.object(tooltips, '_branch_index', side_effect=AssertionError('GET 不读取词表')), self.assertNumQueries(1):
+            initial = self.client.get(url).json()['data']
+        self.assertFalse(_soup(initial['content_blocks_cn']).select('.guide-ref'))
+        with patch.object(presentation, 'build_presentation', side_effect=RuntimeError('temporary')):
+            self.assertEqual(presentation.materialize_presentation(article.pk), 'failed')
+        job = WowArticlePresentation.objects.get(pk=article.pk)
+        self.assertEqual(job.failures, 1)
+        self.assertGreater(job.due_at, timezone.now())
+        WowArticlePresentation.objects.filter(pk=article.pk).update(due_at=timezone.now())
+        self.assertEqual(presentation.process_pending_presentations(), ['published'])
+        published = WowArticlePresentation.objects.get(pk=article.pk)
+        WowSpellSnapshot.objects.filter(spell_id=701).update(description='下一版本描述')
+        article.author = '更新作者'
+        article.save(update_fields=['author'])
+        with patch.object(presentation, '_base_body', side_effect=AssertionError('应直读成品')), self.assertNumQueries(1):
+            saved = self.client.get(url).json()['data']
+        self.assertEqual(saved['author'], '更新作者')
+        self.assertEqual(_soup(saved['content_blocks_cn']).select_one('.guide-ref')['data-tooltip-body'], '测试服火花描述')
+        self.assertEqual(WowArticlePresentation.objects.get(pk=article.pk).generation, published.generation)
+        article.save(update_fields=['content_blocks_cn'])
+        article.author = '更新作者二'
+        article.save()
+        self.assertEqual(WowArticlePresentation.objects.get(pk=article.pk).generation, published.generation)
+        presentation.enqueue_presentation(article.pk)
+        with patch.object(presentation, 'build_presentation', side_effect=AssertionError('同版不得重做')):
+            self.assertEqual(presentation.process_pending_presentations(), ['unchanged'])
+        self.assertEqual(WowArticlePresentation.objects.get(pk=article.pk).document, published.document)
+
+    def test_history_preview_idempotency_and_concurrent_body_change(self):
+        article = _saved_article('[PTR] Testing')
+        WowArticlePresentation.objects.filter(pk=article.pk).delete()
+        output = StringIO()
+        call_command('materialize_portal_articles', through_id=article.pk, stdout=output)
+        self.assertFalse(WowArticlePresentation.objects.filter(pk=article.pk).exists())
+        call_command('materialize_portal_articles', ids=str(article.pk), apply=True, stdout=output)
+        self.assertIn('已定稿 1', output.getvalue())
+        with patch.object(presentation, 'build_presentation') as build:
+            call_command('materialize_portal_articles', ids=str(article.pk), apply=True, stdout=output)
+            build.assert_not_called()
+        previous = WowArticlePresentation.objects.get(pk=article.pk)
+        article.content_blocks_cn = dumps_blocks(_html('<p>第二版火花爆发</p>'))
+        article.save(update_fields=['content_blocks_cn'])
+        build_real = presentation.build_presentation
+
+        def edit_mid_build(snapshot_article):
+            article.content_blocks_cn = dumps_blocks(_html('<p>第三版火花爆发</p>'))
+            article.save(update_fields=['content_blocks_cn'])
+            return build_real(snapshot_article)
+
+        with patch.object(presentation, 'build_presentation', side_effect=edit_mid_build):
+            self.assertEqual(presentation.materialize_presentation(article.pk), 'deferred')
+        self.assertEqual(WowArticlePresentation.objects.get(pk=article.pk).document, previous.document)
+        url = reverse('portal_article_detail', args=[article.pk])
+        self.assertIn('第三版', self.client.get(url).json()['data']['content_blocks_cn'][0]['html'])
+        self.assertEqual(presentation.process_pending_presentations(), ['published'])
+        self.assertIn('第三版', self.client.get(url).json()['data']['content_blocks_cn'][0]['html'])
 
 
 class NewsEntityTooltipCacheTests(TransactionTestCase):
@@ -304,16 +371,19 @@ class NewsEntityTooltipCacheTests(TransactionTestCase):
                                  english=_html(filler + '<p>Spark Burst and Sea Glass Relic.</p>'),
                                  translated=_html('<p>职业改动。</p>' * 300 + '<p>火花爆发和海玻璃遗物。</p>'))
         address = reverse('portal_article_detail', args=[article.pk])
-        with CaptureQueriesContext(connection) as cold_queries, patch.object(
+        with CaptureQueriesContext(connection) as build_queries, patch.object(
             WowSpellSnapshot, 'from_db', wraps=WowSpellSnapshot.from_db,
         ) as spells, patch.object(
             WowItemSnapshot, 'from_db', wraps=WowItemSnapshot.from_db,
         ) as items, patch.object(
             tooltips, '_item_reference', wraps=tooltips._item_reference,
         ) as item_tooltip, patch.object(tooltips.SpellDisplayReader, 'preload') as preload:
+            self.assertEqual(presentation.materialize_presentation(article.pk), 'published')
+        with self.assertNumQueries(1), patch.object(tooltips, '_branch_index', side_effect=AssertionError('已固化')):
+            clear_news_tooltip_cache()
             cold = self.client.get(address)
         self.assertEqual(cold.status_code, 200)
-        self.assertLessEqual(len(cold_queries), 7)
+        self.assertLessEqual(len(build_queries), 16)
         self.assertEqual(spells.call_count, 1)
         self.assertEqual(items.call_count, 1)
         item_tooltip.assert_called_once()
@@ -367,6 +437,7 @@ class NewsEntityTooltipBrowserTests(StaticLiveServerTestCase):
             f'<p>预览：火花爆发与 <a href="{_ITEM_LINK}">海玻璃遗物</a></p>'
             f'<p><a href="{_SPELL_LINK}">火花爆发</a></p>'
         ))
+        self.assertEqual(presentation.materialize_presentation(article.pk), 'published')
         pixel = b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jg2sAAAAASUVORK5CYII=')
         with sync_playwright() as pw:
             try:
@@ -378,7 +449,10 @@ class NewsEntityTooltipBrowserTests(StaticLiveServerTestCase):
             with browser:
                 page = browser.new_page()
                 errors = []
+                reads = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
+                page.on('request', lambda request: reads.append(request.url)
+                        if request.resource_type in ('xhr', 'fetch') else None)
 
                 def route_request(route):
                     if route.request.url.startswith(_ICON_ROOT):
@@ -396,6 +470,7 @@ class NewsEntityTooltipBrowserTests(StaticLiveServerTestCase):
                 expect(icon).to_have_css('display', 'inline-block')
                 expect(icon).to_have_css('width', '18px')
                 expect(icon).to_have_css('height', '18px')
+                reads_before_hover = list(reads)
                 spell.hover()
                 expect(page.locator('#guide-reference-tooltip')).to_contain_text('测试服火花描述')
                 item = page.locator('.article-content a[data-wow-item-tooltip]')
@@ -405,4 +480,5 @@ class NewsEntityTooltipBrowserTests(StaticLiveServerTestCase):
                 page.keyboard.press('Shift+Tab')
                 expect(spell).to_be_focused()
                 expect(page.locator('#guide-reference-tooltip')).to_be_visible()
+                self.assertEqual(reads, reads_before_hover)
                 self.assertEqual(errors, [])

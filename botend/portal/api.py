@@ -15,8 +15,8 @@ from django.utils import timezone
 from datetime import date, timedelta
 
 from botend.models import PortalEvent, PortalMplusSeasonCutoff, PortalNavigationGroup, PortalToolLink, PortalVideo, SeasonMeta, WowArticle, WowDailyReport, WowTodaySnapshot, WowSkillDiffReport, WowHotfixReport, WowWagoMonitorState
-from botend.services.article_content_service import loads_blocks
-from botend.services.content_image_display import display_article_blocks, display_image_html, display_image_url
+from botend.services.article_presentation import read_presentation
+from botend.services.content_image_display import display_image_url
 from botend.services.news_snapshot import news_response
 from botend.services.ptr_spotlight import news_payload, spotlight_settings
 from botend.services.ptr_spotlight_extras import read_ptr_spotlight_extras
@@ -730,39 +730,12 @@ class PortalNewsIndexAPIView(View):
 
 class PortalArticleDetailAPIView(View):
     def get(self, request, article_id):
-        from botend.services.news_entity_tooltips import (
-            decorate_article_blocks_with_tooltips, decorate_legacy_pairs_with_tooltips,
-        )
-        from botend.services.wow_news_glossary_service import article_tooltip_branch, resolve_article_game_version
-
         try:
-            article = WowArticle.objects.select_related('blizzard_topic__category').get(id=article_id, is_active=True)
+            article = WowArticle.objects.select_related('blizzard_topic__category', 'presentation').get(
+                id=article_id, is_active=True,
+            )
         except WowArticle.DoesNotExist:
             return JsonResponse({'status': 'error', 'message': '文章不存在'}, status=404)
-
-        content_cn = None
-        if article.content_cn:
-            try:
-                content_cn = json.loads(article.content_cn)
-            except ValueError:
-                content_cn = None
-        content_blocks = loads_blocks(article.content_blocks)
-        content_blocks_cn = loads_blocks(article.content_blocks_cn)
-        resolved_game_version = resolve_article_game_version(article)
-        tooltip_branch = article_tooltip_branch(article)
-        display_blocks_cn = decorate_article_blocks_with_tooltips(
-            display_article_blocks(content_blocks_cn), article=article,
-            blocks_en=content_blocks, content_en=article.content or '',
-        )
-        if not display_blocks_cn and isinstance(content_cn, list):
-            content_cn = decorate_legacy_pairs_with_tooltips(content_cn, article=article)
-        content = article.content or ''
-        if article.source == 'nga':
-            # Keep the legacy hover/generic-article contract plain text while the
-            # dedicated NGA reader uses the preserved HTML fact directly.
-            from bs4 import BeautifulSoup
-            from botend.services.nga_browse_service import render_main_post
-            content = BeautifulSoup(str(render_main_post(content)), 'html.parser').get_text('\n', strip=True)
 
         return JsonResponse({
             'status': 'success',
@@ -775,12 +748,7 @@ class PortalArticleDetailAPIView(View):
                 'source': article.source or '',
                 'category': article.category or '',
                 'publish_time': _fmt_dt(article.publish_time),
-                'content': display_image_html(content),
-                'content_cn': content_cn,
-                'content_blocks': display_article_blocks(content_blocks),
-                'content_blocks_cn': display_blocks_cn,
-                'resolved_game_version': resolved_game_version,
-                'tooltip_branch': tooltip_branch,
+                **read_presentation(article),
                 **_article_channel(article),
             }
         })
