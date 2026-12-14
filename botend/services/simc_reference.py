@@ -313,9 +313,16 @@ def reference_context(params, *, timings=None):
     tree_display = filter_tree_panels(tree_display, heroes['ids'])
     mark('talent_tree')
     class_key, spec_key = key.split('_', 1)
+    ptr_context = {}
+    if use_ptr and apl and section == 'reference-apl':
+        from botend.models import SimcSkillDamageSnapshot
+        build = apl.validation_game_build or SimcSkillDamageSnapshot.objects.filter(
+            data_branch='ptr', status='succeeded',
+        ).order_by('-completed_at', '-pk').values_list('game_build', flat=True).first()
+        ptr_context = dict(game_build=build or '', simc_revision=apl.validation_revision or apl.sync_version)
     apl_display = readable_apl(apl.content, display_symbols(
         class_key, spec_key, talent_version,
-        branch='ptr' if use_ptr else 'retail',
+        branch='ptr' if use_ptr else 'retail', **ptr_context,
     ), hero_id=heroes['apl_id']) if section == 'reference-apl' and apl and apl.content else {'groups': [], 'unsupported': [], 'count': 0}
     mark('apl')
     overrides = []
@@ -343,7 +350,19 @@ def reference_context(params, *, timings=None):
         selected_params['scenario'] = params.get('scenario')
     section_urls = {name: '?' + urlencode(dict(selected_params, view=name), doseq=True) + '#' + name
                     for name in ('reference-talents', 'reference-equipment', 'reference-apl')}
+    equipment = equipment_display(detail)
+    combat = [row for row in equipment if row['slot'] not in ('shirt', 'tabard')]
+    levels = [row.get('item_level') for row in combat]
+    if use_ptr and profile and profile.source == SimcProfile.SOURCE_PTR_PREPARED and section != 'reference-equipment':
+        # 其余章节仅读已载入的装备串，不触发物品目录和说明查询。
+        from botend.services.simc_ptr_inputs import _equipment_slots
+        try:
+            levels = [level for _, level in _equipment_slots(profile.player_equipment).values()]
+        except ValueError:
+            levels = []
     return {
+        'combat_slots': len(combat),
+        'average_level': round(sum(levels) / len(levels), 1) if levels and all(levels) else None,
         'use_ptr': use_ptr, 'active_section': section, 'section_urls': {key.replace('-', '_'): value for key, value in section_urls.items()},
         'canonical_query': urlencode(dict(selected_params, view=section), doseq=True),
         'spec_groups': groups, 'selected_spec': spec,
@@ -351,7 +370,7 @@ def reference_context(params, *, timings=None):
         'profile': profile, 'talent': talent, 'apl': apl, 'player_detail': detail,
         'equipment_code': equipment_code,
         'talent_code': talent_code, 'talent_version': talent_version.key if talent_version else '',
-        'talent_display': tree_display, 'equipment_rows': equipment_display(detail),
+        'talent_display': tree_display, 'equipment_rows': equipment,
         'apl_display': apl_display,
         'apl_missing': apl_missing, 'apl_is_default': bool(apl and apl.id == default_apl_id),
         'attribute_overrides': overrides,

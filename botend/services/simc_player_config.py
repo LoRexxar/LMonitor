@@ -8,7 +8,7 @@ import re
 
 from django.db.models import Q
 
-from botend.constants.wow import CLASS_SPEC_MAP
+from botend.constants.wow import CLASS_SPEC_MAP, canonical_class_spec
 from botend.models import (
     SimcMasteryCoefficient,
     SimcSecondaryStatRule,
@@ -16,7 +16,7 @@ from botend.models import (
     WowTalentNodeMetadata,
 )
 from botend.services.simc_consumables import simc_consumable_option
-from botend.services.wow_item_display import item_display_metadata, load_item_tooltip_metadata
+from botend.services.wow_item_display import item_display_metadata, load_enchantment_catalog, load_item_tooltip_metadata
 from botend.templatetags.wow_tags import wow_icon_oss_url
 
 
@@ -409,15 +409,40 @@ def resolve_attribute_player_baseline(spec, player_equipment='', *, use_ptr=Fals
         raise ValueError(f'专精 {spec_value or "未知"} 的默认玩家装备模板无效: {exc}') from exc
 
 
-def _item_meta(item_id, snapshots):
+def _ptr_item_name(item, snapshots):
+    snapshot = snapshots.get(item.get('item_id') or item.get('id'))
+    if not snapshot or re.search('[一-鿿]', item.get('display_name') or ''):
+        return
+    journal = (snapshot.metadata or {}).get('journal_item') or {}
+    for name in (snapshot.name_zh, item.get('variant_name_zh'), journal.get('name_zh'), journal.get('name')):
+        if name and re.search('[一-鿿]', name):
+            item.update(display_name=name, name_zh=name)
+            break
+
+
+def _item_meta(item_id, snapshots, ptr_items=None):
     item_id = _number(item_id)
+    if ptr_items and item_id in ptr_items:
+        return dict(ptr_items[item_id])
     snapshot = snapshots.get(item_id) if item_id else None
     return item_display_metadata(item_id, snapshot)
 
 
-def _enchant_meta(enchantment_id, item_snapshots, enchantment_snapshots):
+def _enchant_meta(enchantment_id, item_snapshots, enchantment_snapshots, ptr_items=None, catalog=None):
     """按 SimC Enchantment ID 解析附魔，并兼容旧的物品 ID 输入。"""
     normalized_id = _number(enchantment_id)
+    if catalog is not None:
+        fact = catalog.get(normalized_id, {})
+        linked = enchantment_snapshots.get(normalized_id)
+        item_id = fact.get('item_id') if fact else (linked.item_id if linked else None)
+        result = dict(ptr_items.get(item_id, {}))
+        if fact.get('name_zh') and re.search('[一-鿿]', fact['name_zh']):
+            result.update(display_name=fact['name_zh'], name_zh=fact['name_zh'])
+        if not result.get('icon'):
+            result['icon'] = fact.get('icon', '')
+        result.setdefault('display_name', fact.get('name') or f'附魔 #{normalized_id}')
+        result.update(id=normalized_id, enchantment_id=normalized_id, item_id=item_id)
+        return result
     snapshot = enchantment_snapshots.get(normalized_id) or item_snapshots.get(normalized_id)
     metadata = item_display_metadata(snapshot.item_id if snapshot else normalized_id, snapshot)
     metadata['id'] = normalized_id
@@ -618,7 +643,7 @@ def _enrich_player_detail(detail):
     return _enrich_omnium_talents(detail)
 
 
-def parse_manual_player_config(player_equipment, spec):
+def parse_manual_player_config(player_equipment, spec, *, use_ptr=False):
     """Parse an exported SimC player block without fetching external data.
 
     The exporter puts the authoritative equipped items before ``### Gear from Bags``;
@@ -697,7 +722,7 @@ def parse_manual_player_config(player_equipment, spec):
     for row in snapshot_rows:
         if int(row.enchantment_id or 0) > 0:
             enchantment_snapshots.setdefault(int(row.enchantment_id), row)
-    equipment_metadata = load_item_tooltip_metadata([
+    requests = [
         {
             'item_id': values.get('id'),
             'item_level': hint[1] or values.get('ilevel') or values.get('item_level'),
@@ -706,11 +731,33 @@ def parse_manual_player_config(player_equipment, spec):
             'spec_name': parsed['identity'].get('spec'),
         }
         for _slot, values, _raw_value, hint in equipment_rows
-    ])
+    ]
+    ptr_items = enchant_catalog = None
+    if use_ptr:
+        parsed['is_ptr'] = True
+        actor = parsed['identity']
+        identity = canonical_class_spec(actor.get('class_name'), actor.get('spec'))
+        for request in requests:
+            if identity:
+                request['class_name'], request['spec_name'] = identity
+            # 实穿档没有精确变体时，由配装器标明参考档及其实际装等。
+            request['allow_default_variant'] = True
+        enchant_catalog = load_enchantment_catalog(enchantment_ids, data_branch='ptr')
+        extras = item_ids - {_number(row['item_id']) for row in requests}
+        extras.update(row.item_id for row in enchantment_snapshots.values())
+        extras.update(row['item_id'] for row in enchant_catalog.values() if row.get('item_id'))
+        requests.extend({'item_id': ident} for ident in sorted(extras))
+        metadata = load_item_tooltip_metadata([dict(row, is_ptr=True, include_variant_name=True) for row in requests], aggregate_branch='ptr')
+        for item in metadata:
+            _ptr_item_name(item, snapshots)
+        equipment_metadata = metadata[:len(equipment_rows)]
+        ptr_items = {item['id']: item for item in metadata}
+    else:
+        equipment_metadata = load_item_tooltip_metadata(requests)
     for (slot, values, raw_value, hint), item in zip(equipment_rows, equipment_metadata):
         if hint[0] and item['display_name'].startswith('#'):
             item['display_name'], item['export_name'] = hint[0], hint[0]
-        enchant = _enchant_meta(values.get('enchant_id'), snapshots, enchantment_snapshots) if values.get('enchant_id') else None
+        enchant = _enchant_meta(values.get('enchant_id'), snapshots, enchantment_snapshots, ptr_items, enchant_catalog) if values.get('enchant_id') else None
         gem_ids = [
             gem_id
             for gem_field in ('gem_id', 'gems')
@@ -721,7 +768,7 @@ def parse_manual_player_config(player_equipment, spec):
         item_level = hint[1] or _number(values.get('ilevel') or values.get('item_level'))
         parsed['equipment'].append({
             **item, 'item_id': item['id'], 'slot': slot, 'slot_label': SLOT_LABELS[slot], 'item_level': item_level,
-            'enchant': enchant, 'gems': [_item_meta(gem_id, snapshots) for gem_id in gem_ids],
+            'enchant': enchant, 'gems': [_item_meta(gem_id, snapshots, ptr_items) for gem_id in gem_ids],
             'bonus_ids': [value for value in re.split(r'[/;:]', values.get('bonus_id', '') or values.get('bonus_ids', '')) if value],
             'content_tuning': values.get('content_tuning', ''), 'crafted_stats': crafted,
             'crafting_quality': _number(values.get('crafting_quality')), 'raw_value': raw_value,
@@ -742,7 +789,7 @@ def parse_manual_simc_candidates(player_equipment):
     }
 
 
-def parse_simc_player_profile(player_equipment):
+def parse_simc_player_profile(player_equipment, *, use_ptr=False):
     """Split one SimC export into the current profile and replaceable extras.
 
     The equipped player block is the ordinary-simulation baseline. Everything
@@ -806,7 +853,7 @@ def parse_simc_player_profile(player_equipment):
         baseline_lines.append(raw_line)
 
     baseline = '\n'.join(baseline_lines).strip()
-    current = parse_manual_player_config(baseline, '')
+    current = parse_manual_player_config(baseline, '', use_ptr=use_ptr)
     current['raw_player_block'] = baseline
     return {
         'profile': current,
@@ -821,7 +868,7 @@ def build_player_config_detail(mode, spec, player_equipment='', battlenet_region
     mode = 'manual_equipment' if mode == 'equipment' else mode
     if mode == 'battlenet':
         if player_equipment.strip():
-            detail = parse_manual_player_config(player_equipment, spec)
+            detail = parse_manual_player_config(player_equipment, spec, use_ptr=bool(use_ptr))
             detail['source'] = {'type': 'battlenet', 'label': 'Battle.net 冻结角色快照'}
             detail['identity']['region'] = battlenet_region
             detail['identity']['realm'] = battlenet_realm
@@ -849,7 +896,7 @@ def build_player_config_detail(mode, spec, player_equipment='', battlenet_region
         })
 
     if mode == 'attribute_only':
-        detail = parse_manual_player_config(player_equipment, spec)
+        detail = parse_manual_player_config(player_equipment, spec, use_ptr=bool(use_ptr))
         class_name = detail['identity']['class_name'] or SPEC_CLASS.get(spec, '')
         rule = SimcSecondaryStatRule.objects.filter(
             class_name=secondary_rule_class_key(class_name),
@@ -887,7 +934,7 @@ def build_player_config_detail(mode, spec, player_equipment='', battlenet_region
             detail['missing_fields'].append('冻结玩家基线未解析到装备槽位。')
         return _enrich_player_detail(detail)
 
-    semantic_profile = parse_simc_player_profile(player_equipment)
+    semantic_profile = parse_simc_player_profile(player_equipment, use_ptr=bool(use_ptr))
     detail = semantic_profile['profile']
     if use_ptr is not None:
         detail['is_ptr'] = use_ptr

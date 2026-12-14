@@ -73,3 +73,33 @@
     .simc-leaderboard .simc-rank-dps { grid-column:2; grid-row:1; align-items:center; }
     .simc-current-label { margin:0; }
 }
+
+/* 每个职责独立以本榜第一名为比较基准。 */
+.ranking-filters nav { background:var(--rank-soft); padding:4px; border:1px solid var(--rank-line); border-radius:14px; }
+.ranking-filters :is(a,span) { border-radius:10px; font-size:13px; padding:8px 13px; text-align:center; }
+.ranking-filters a[aria-current="page"] { color:var(--rank-accent); background:var(--rank-surface); border:0; box-shadow:0 1px 4px #101e371c; }
+.ranking-filters a:hover { color:var(--rank-accent); }
+.simc-leaderboard th:last-child { width:20%; }
+.simc-rank-identity .simc-rank-icon { flex-basis:28px; width:28px; height:28px; border-radius:7px; }
+.rank-hero { display:table; margin-top:4px; padding:2px 7px; font-size:11px; border-radius:7px; background:color-mix(in srgb,var(--rank-accent) 10%,var(--rank-surface)); color:var(--rank-accent); }
+.rank-medal { display:inline-grid; place-items:center; width:29px; height:29px; border-radius:9px; background:var(--rank-soft); font-weight:700; }
+.rank-medal-1 { color:#754606; background:linear-gradient(135deg,#fff5c4,#f4c358); box-shadow:inset 0 0 0 1px #dbad51; }
+.rank-medal-2 { color:#36465e; background:linear-gradient(135deg,#f5f8fc,#bdcbda); box-shadow:inset 0 0 0 1px #afc0d5; }
+.rank-medal-3 { color:#713c23; background:linear-gradient(135deg,#ffedda,#e7a77c); box-shadow:inset 0 0 0 1px #e5ac84; }
+.simc-leaderboard tbody tr.is-current { background:color-mix(in srgb,var(--rank-accent) 11%,var(--rank-surface)); box-shadow:inset 3px 0 var(--rank-accent); }
+.simc-leaderboard .simc-ranking-resource { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; font-size:12px; line-height:1.6; }
+.rank-output { display:grid; gap:5px; font-variant-numeric:tabular-nums; min-width:0; }
+.rank-output strong { color:var(--rank-ink); font-size:16px; font-weight:750; }
+.rank-output small { font-size:11px; font-weight:500; color:var(--rank-muted); }
+.rank-meter { display:block; width:100%; height:6px; border-radius:6px; background:var(--rank-line); overflow:hidden; }
+.rank-meter i { display:block; border-radius:inherit; height:100%; background:linear-gradient(90deg,#42b6c8,var(--rank-accent)); }
+@media(max-width:700px) {
+    .ranking-filters nav { width:100%; }
+    .ranking-filters :is(a,span) { flex:1 1 auto; }
+    .simc-ranking-panel .simc-leaderboard { display:block; }
+    .simc-leaderboard tr { border:1px solid var(--rank-line); border-radius:12px; margin-bottom:12px; grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+    .simc-leaderboard .simc-rank-dps::before { display:none; }
+    .rank-output { width:100%; }
+    .rank-output strong::after { content:' DPS'; font-size:10px; }
+    .simc-rank-identity .rank-hero { display:inline-block; margin-left:6px; }
+}

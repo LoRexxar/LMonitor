@@ -43,3 +43,27 @@ test('reference selection immediately reports loading, preserves GET values and 
   assert.equal(previous.options.signal.aborted,true);
   assert.equal(request.url.search,'?branch=ptr');
 });
+
+test('切到 PTR 装备后同时更新环境、属性、悬浮说明与排行链接', async t => {
+  const dom = new JSDOM(`<main class="simc-reference"><div class="simc-module-navigation"><a data-reference-branch href="?branch=ptr&view=reference-equipment">PTR</a></div>
+    <div id="reference-navigation-status" hidden><strong data-reference-loading-label></strong><p data-reference-loading-detail></p><a data-reference-loading-retry hidden></a></div>
+    <div class="reference-workbench"><section data-reference-panel data-loaded="true" id="reference-equipment">正式服</section></div></main>`,
+    {runScripts:'outside-only',url:'https://example.test/portal/simc-reference/?view=reference-equipment'});
+  t.after(() => dom.window.close());
+  const w = dom.window;
+  w.matchMedia = () => ({matches:false,addEventListener(){}});
+  w.publishedImageFragment = html => w.document.createRange().createContextualFragment(html);
+  w.fetch = async url => ({ok:true, headers:new Headers({'Content-Type':'application/json'}), json:async () => ({
+    url:url.href, section:'reference-equipment',
+    navigation:'<div class="simc-module-navigation"><nav class="simc-branch-switcher"><a aria-current="page">PTR</a></nav><nav class="simc-module-tabs"><a href="rankings/?branch=ptr">排行</a></nav></div>',
+    html:'<section data-reference-panel data-loaded="true" id="reference-equipment"><button class="reference-item" data-wow-item-tooltip="完整说明"><span class="reference-stats">急速 +404</span></button></section>'
+  })});
+  w.eval(readSource('static/portal/js/simc-reference.js'));
+  w.document.querySelector('[data-reference-branch]').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(w.document.querySelector('.simc-branch-switcher [aria-current]').textContent,'PTR');
+  assert.match(w.document.querySelector('.simc-module-tabs a').href,/branch=ptr/);
+  assert.equal(w.document.querySelector('.reference-stats').textContent,'急速 +404');
+  assert.equal(w.document.querySelector('.reference-item').dataset.wowItemTooltip,'完整说明');
+  assert.equal(w.location.hash,'#reference-equipment');
+});

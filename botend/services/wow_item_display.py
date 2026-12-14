@@ -1144,9 +1144,18 @@ def load_item_tooltip_metadata(requests, *, aggregate_branch='', observed_equipm
             result.append(projected)
             continue
         if ptr_requested:
-            result.append(_ptr_aggregate_item_display(
-                item_id, snapshot, variants_by_item.get(item_id, []), item_level, bonus_ids, primary_stat, context,
-            ))
+            variants = variants_by_item.get(item_id, [])
+            display = _ptr_aggregate_item_display(
+                item_id, snapshot, variants, item_level, bonus_ids, primary_stat, context,
+            )
+            # 仅复用同物品唯一的译名，属性和特效仍取匹配档位。
+            if context.get('include_variant_name'):
+                names = {name for row in variants
+                         if row.metadata.get('data_branch', 'ptr') == 'ptr'
+                         and (name := (row.metadata.get('ptr_localization') or {}).get('name_zh'))}
+                if len(names) == 1:
+                    display['variant_name_zh'] = names.pop()
+            result.append(display)
             continue
         is_observation = bool(observed_equipment and item_level)
         observation_branch = context.get('data_branch') if is_observation else ''

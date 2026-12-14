@@ -3,6 +3,7 @@ from collections import Counter
 from contextlib import contextmanager
 from copy import deepcopy
 import sys
+from unittest.mock import patch
 
 from django.db import IntegrityError, connection, transaction
 from django.db.models import JSONField
@@ -66,6 +67,24 @@ class ItemDisplayLoadingTests(TestCase):
         )
         values.update(changes)
         return WowItemVariantSnapshot.objects.create(**values)
+
+    def test_ptr_profile_uses_localized_name_without_copying_other_level_stats(self):
+        from botend.services.simc_player_config import build_player_config_detail
+        from botend.services.simc_reference_display import equipment_display
+        self.item.name_zh = ''
+        self.item.metadata = {'branch_display': {'ptr': {'name': 'PTR helm', 'icon': 'inv_helmet_03'}}}
+        self.item.save()
+        for level in (367, 380):
+            self.variant(str(level), level, data_branch='ptr', game_build='12.2.0.71371',
+                         metadata={'ptr_localization': {'name_zh': '测试头盔'}} if level == 367 else {})
+        with patch('botend.services.gear_builder_branch.builder_season', return_value=self.season):
+            detail = build_player_config_detail('manual_equipment', 'mage_fire',
+                'mage="法师"\nspec=fire\nhead=,id=900001,ilevel=380,bonus_id=100', use_ptr=True)
+        row, = equipment_display(detail)
+        self.assertEqual(row['display_name'], '测试头盔')
+        self.assertTrue(row['display_icon'])
+        self.assertIn('智力 +380', row['stat_badges'])
+        self.assertNotIn('367', row['tooltip_text'])
 
     def legacy_projection(self, variant, *, item_id=None, item_level=0, branch='retail',
                           primary_stat='', strict=False):

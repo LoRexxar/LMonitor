@@ -1,9 +1,14 @@
 """将 APL 解析为玩家可阅读的优先级，保留条件、列表重置与未知语法。"""
 
 from collections import OrderedDict, defaultdict
+from functools import lru_cache
+import logging
+import re
+
+from django.db.models import Q
 
 from botend.constants.wow import canonical_class_spec
-from botend.models import SimcAplSymbolScope, WowTalentNodeMetadata
+from botend.models import SimcAplSymbolScope, SimcSkillDamageSnapshotActor, WowSpellSnapshot, WowTalentNodeMetadata
 from botend.services.simc_apl.ast import (
     ActionAssignment, ActionEntry, InvalidLine, Option,
 )
@@ -71,8 +76,85 @@ def _talent_entry(entries, runtime_spell_id, definition_spells=None):
     return entries[0] if len(entries) == 1 else None
 
 
-def display_symbols(class_name, spec_name, talent_version=None, *, branch='retail'):
+@lru_cache(maxsize=64)
+def _actor_spells(snapshot_id, actor_id):
+    # 成功快照不可变。逐条消费当前专精分片，仅缓存无歧义的动作映射。
+    from botend.services.simc_skill_actor_page import ActorDocumentParser
+    from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage
+    actor = SimcSkillDamageSnapshotActor.objects.filter(pk=actor_id, snapshot_id=snapshot_id).values(
+        'id', 'actor_payload', 'payload_storage').first()
+    ids = defaultdict(set)
+    if actor:
+        chunks = SkillSnapshotActorStorage.iterate_json_document(actor, 'actor_payload')
+        for action in ActorDocumentParser(chunks).actions():
+            sid = action.get('spell_id')
+            if type(sid) is int and sid > 0:
+                for field in ('token', 'action_name', 'name'):
+                    if action.get(field):
+                        ids[action[field]].add(sid)
+    return {name: next(iter(values)) for name, values in ids.items() if len(values) == 1}
+
+
+def _ptr_actions(class_name, spec_name, game_build, revision):
+    query = SimcSkillDamageSnapshotActor.objects.filter(
+        snapshot__data_branch='ptr', snapshot__status='succeeded', snapshot__game_build=game_build,
+        class_name=class_name, specialization=spec_name)
+    if revision:
+        query = query.filter(snapshot__simc_revision=revision)
+    key = query.order_by('-snapshot__completed_at', '-snapshot_id').values_list('snapshot_id', 'pk').first()
+    try:
+        return _actor_spells(*key) if key else {}
+    except ValueError:
+        logging.getLogger(__name__).warning('PTR 动作分片不可用 %s', key, exc_info=True)
+        return {}
+
+
+def _ptr_icons(ids, version):
+    icons = {}
+
+    def snapshots(branch):
+        rows = WowSpellSnapshot.objects.filter(branch=branch, spell_id__in=ids - icons.keys()).exclude(
+            icon='').order_by('-updated_at', '-pk').values_list('spell_id', 'icon')
+        for sid, icon in rows:
+            icons.setdefault(sid, icon)
+
+    snapshots('wow_ptr')
+    missing = ids - icons.keys()
+    if version and missing:
+        nodes = WowTalentNodeMetadata.objects.filter(
+            Q(spell_id__in=missing) | Q(display_spell_id__in=missing), talent_version=version, is_current=True,
+        ).exclude(icon='').order_by('-last_updated', '-pk')
+        for sid, display_id, entry, icon in nodes.values_list('spell_id', 'display_spell_id', 'node_id', 'icon'):
+            if display_id in missing:
+                icons.setdefault(display_id, icon)
+            if sid in missing and sid != entry:
+                icons.setdefault(sid, icon)
+    snapshots('wow')
+    return icons
+
+
+def _ptr_talent_fallback(symbols, traits, nodes):
+    by_id, by_token = defaultdict(list), defaultdict(list)
+    for node in nodes:
+        for sid in {_talent_spell_id(node), node.spell_id}:
+            if sid and (sid != node.node_id or sid == node.display_spell_id):
+                by_id[sid].append(node)
+        token = re.sub('[^a-z0-9_]', '', node.name.lower().strip().replace(' ', '_'))
+        if token:
+            by_token[token].append(node)
+    for key, trait in traits.items():
+        if trait is None:
+            row = symbols[key]
+            choices = by_id[row.spell_id] or by_token[row.token]
+            if len(choices) == 1:
+                traits[key] = choices[0]
+
+
+def display_symbols(class_name, spec_name, talent_version=None, *, branch='retail', game_build='', simc_revision=''):
     """仅按已验证的 token 类型和 ID 关联提示，不用名字猜测技能或天赋。"""
+    ptr = branch == 'ptr'
+    if ptr and talent_version and talent_version.branch != 'ptr':
+        talent_version = None
     hero_trees = list(SimcAplSymbolScope.objects.filter(
         class_name=class_name, spec=spec_name, is_active=True, symbol__is_active=True,
     ).exclude(hero_tree__isnull=True).exclude(hero_tree='').values_list('hero_tree', flat=True).distinct())
@@ -90,13 +172,15 @@ def display_symbols(class_name, spec_name, talent_version=None, *, branch='retai
             symbols[key] = next(iter(rows.values()))
     trait_ids = {r.trait_id for r in symbols.values() if r.symbol_kind == 'talent' and r.trait_id}
     entries_by_trait = defaultdict(list)
-    if talent_version and trait_ids:
+    nodes = []
+    if talent_version and (trait_ids or ptr):
         canonical_class, canonical_spec = canonical_class_spec(class_name, spec_name) or (class_name, spec_name)
         rows = WowTalentNodeMetadata.objects.filter(
             talent_version=talent_version, class_name__iexact=canonical_class,
-            spec_name__iexact=canonical_spec, talent_id__in=trait_ids,
+            spec_name__iexact=canonical_spec,
         )
-        for row in rows:
+        nodes = rows.filter(is_current=True) if ptr else rows.filter(talent_id__in=trait_ids)
+        for row in nodes:
             # Runtime trait_id is TraitNode; metadata node_id is TraitNodeEntry.
             entries_by_trait[row.talent_id].append(row)
     traits = {
@@ -112,23 +196,37 @@ def display_symbols(class_name, spec_name, talent_version=None, *, branch='retai
         })
         for key, row in unresolved.items():
             traits[key] = _talent_entry(entries_by_trait[row.trait_id], row.spell_id, source_spells)
-    reader = SpellDisplayReader(talent_version.branch if talent_version else branch)
-    reader.preload({r.spell_id for r in symbols.values() if r.symbol_kind != 'talent' and r.spell_id} | {
-        _talent_spell_id(trait) for trait in traits.values() if trait
-    })
+    if ptr:
+        _ptr_talent_fallback(symbols, traits, nodes)
+    actions = {}
+    if ptr and game_build and any(not row.spell_id and key[0] in ('action', 'cooldown') for key, row in symbols.items()):
+        actions = _ptr_actions(class_name, spec_name, game_build, simc_revision)
+    ids = {}
+    for key, row in symbols.items():
+        if key[0] == 'talent':
+            ids[key] = _talent_spell_id(traits[key]) if traits[key] else None
+        else:
+            ids[key] = row.spell_id or (actions.get(row.token) if key[0] in ('action', 'cooldown') else None)
+    reader = SpellDisplayReader(talent_version.branch if talent_version else branch, game_build=game_build)
+    reader.preload(set(ids.values()) - {None})
+    details = {key: reader.get(sid, class_name=class_name, spec_name=spec_name,
+                               node_id=traits[key].node_id if traits.get(key) else None)
+               for key, sid in ids.items() if sid}
+    icons = _ptr_icons({ids[key] for key, data in details.items() if not data.get('icon')}, talent_version) if ptr else {}
     result = {}
     for key, row in symbols.items():
         trait = traits.get(key)
-        # TraitNodeEntry ID 与技能 ID 不是同一命名空间。
-        sid = _talent_spell_id(trait) if trait else (row.spell_id if row.symbol_kind != 'talent' else None)
-        data = reader.get(sid, class_name=class_name, spec_name=spec_name,
-                          node_id=trait.node_id if trait else None) if sid else {}
+        sid = ids[key]
+        data = details.get(key, {})
         name = data.get('name_zh') or (trait.name_zh if trait else '') or row.name_zh or data.get('name') or row.name_en or row.token
         description = data.get('description_zh') or data.get('description') or (
             plain_text(trait.description_zh) or plain_text(trait.description) if trait else '')
         if row.symbol_kind in ('buff', 'debuff', 'dot'):
             description = data.get('aura_description_zh') or data.get('aura_description') or description
-        icon = data.get('icon') or (trait.icon if trait else '')
+        if ptr and trait:
+            name = trait.name_zh or name
+            description = plain_text(trait.description_zh) or description
+        icon = data.get('icon') or icons.get(sid) or (trait.icon if trait else '')
         result[key] = {
             'name': name, 'token': row.token, 'spell_id': sid, 'kind': row.symbol_kind,
             'icon': wow_icon_oss_url(icon) if icon else '',

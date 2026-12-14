@@ -224,6 +224,8 @@ class PtrPanelTests(TestCase):
             self.assertEqual([a.text for a in nav.select('[aria-current="page"]')], [current])
 
     def test_publication_and_index_branch_routes_and_workspace(self):
+        self.gear.player_equipment = normalize_equipment_ilevel(EQUIPMENT)
+        self.gear.save(update_fields=['player_equipment'])
         self.command('publish_ptr_reference_panel', '--dry-run')
         self.assertFalse(SimcReferencePublication.objects.exists())
         live = SimcReferencePublication.objects.create(spec_key=SPEC, is_published=True)
@@ -266,7 +268,11 @@ class PtrPanelTests(TestCase):
         self.assert_navigation(live_page.content.decode(), '正式服', '专精模拟资料')
         self.assertIsNone(live_page.context['talent'])
         self.assertEqual(live_page.context['apl'], self.live)
-        response = self.client.get(url, {'spec': SPEC, 'branch': 'ptr', 'view': 'reference-apl'})
+        from botend.services.simc_apl.readable import display_symbols
+        with patch('botend.services.simc_reference.display_symbols', wraps=display_symbols) as symbols:
+            response = self.client.get(url, {'spec': SPEC, 'branch': 'ptr', 'view': 'reference-apl'})
+        self.assertEqual(symbols.call_args.kwargs, dict(branch='ptr', game_build=BUILD, simc_revision=REVISION))
+        self.assertEqual(response.context['average_level'], 380)
         self.assertEqual(response.context['apl'], self.apl)
         self.assertEqual(response.context['profile'], self.gear)
         self.assertEqual(len(response.context['simulation_results']), 2)

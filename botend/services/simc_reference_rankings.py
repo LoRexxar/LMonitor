@@ -77,6 +77,9 @@ def apply_ranking_role(board, role, path):
                                 any(entry['is_current'] for entry in entries)),
     )
     board['empty_ranking'] = not board['entries']
+    best = max((row['dps'] for row in board['entries']), default=0)
+    for row in board['entries']:
+        row['relative_dps'] = f"{100 * row['dps'] / best:.1f}" if best > 0 else '0.0'
     for name in ('scope_options', 'scene_options', 'settings_options'):
         board[name] = [dict(option, url=ranking_role_url(option.get('url'), role))
                        for option in board.get(name, [])]

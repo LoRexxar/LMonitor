@@ -1,6 +1,7 @@
 """复用人物详情的天赋模型，为专精资料页准备只读展示。"""
 
 import logging
+import re
 
 from botend.services.content_image_display import display_image_url
 from botend.templatetags.wow_tags import wow_icon_oss_url
@@ -48,6 +49,17 @@ def equipment_display(detail):
         row = dict(item)
         row['tooltip_text'] = item.get('tooltip') or item.get('display_description') or item.get('description_zh') or item.get('description') or '当前资料尚未提供属性说明。'
         row['display_icon'] = display_image_url(item.get('icon_url')) or (wow_icon_oss_url(item['icon']) if item.get('icon') else '')
+        lines = item.get('stat_lines') or []
+        if not lines and item.get('stats'):
+            from botend.services.wow_item_display import STAT_LABELS
+            lines = [f'{STAT_LABELS[key]} +{value}' for key, value in item['stats'].items()
+                     if key in STAT_LABELS and value]
+        if not lines:
+            lines = [line.partition('：')[2] for line in row['tooltip_text'].splitlines()
+                     if line.startswith('属性组成：')]
+        row['stat_badges'] = [re.sub(r'^(\+[\d,.]+)\s+(.+)$', r'\2 \1', line) for line in lines]
+        row['source_label'] = next(iter(item.get('sources') or []), '')
+        row['effect_summary'] = next(iter(item.get('effects') or []), '')
         if item.get('enchant'):
             row['enchant'] = dict(item['enchant'])
         if item.get('gems'):
