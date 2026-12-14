@@ -691,10 +691,12 @@ class Command(BaseCommand):
     def _sync_ptr_generated_inputs(self, git_hash, wow_build, binary_path, binary_revision):
         player_root = os.path.join(self.simc_source_dir, 'profiles')
         apl_source = os.path.join(self.simc_source_dir, 'ActionPriorityLists', 'default')
+        fallback_sets = ('MID2', 'MID1')
         with transaction.atomic():
             call_command('import_simc_player_templates', source_dir=os.path.join(player_root, 'MID3'),
                          profile_set='MID3', profile_version='12.2',
-                         fallback_source_dir=os.path.join(player_root, 'MID2'), fallback_profile_set='MID2',
+                         fallback_source_dir=[os.path.join(player_root, name) for name in fallback_sets],
+                         fallback_profile_set=fallback_sets,
                          use_ptr=True, sync_version=git_hash)
             call_command('import_simc_apl', source_dir=apl_source, sync_version=git_hash,
                          strict=True, use_ptr=True)

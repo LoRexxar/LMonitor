@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from django.contrib.auth.models import User
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import TestCase
 from django.utils import timezone
 
@@ -104,6 +105,76 @@ class PtrImporterTests(TestCase):
         for resource in old[1]:
             resource.refresh_from_db()
             self.assertFalse(resource.is_active)
+
+    @patch('botend.management.commands.import_simc_player_templates.resolve_hero_talent_names', return_value=[])
+    def test_sync_ptr_fills_missing_mid2_baselines_before_publishing_apls(self, _):
+        from botend.constants.simc_specs import SIMC_REQUIRED_PROFILE_SPECS
+
+        missing = {('druid', 'balance'), ('druid', 'guardian'), ('evoker', 'devastation')}
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            apl_dir = root / 'ActionPriorityLists' / 'default'
+            apl_dir.mkdir(parents=True)
+            for tier in ('MID1', 'MID2'):
+                folder = root / 'profiles' / tier
+                folder.mkdir(parents=True)
+                for actor, spec in SIMC_REQUIRED_PROFILE_SPECS:
+                    if tier == 'MID2' and (actor, spec) in missing:
+                        continue
+                    token = {'deathknight': 'death_knight', 'demonhunter': 'demon_hunter'}.get(actor, actor)
+                    content = DEFAULT_PLAYER.replace('warrior=', actor + '=').replace('spec=fury', f'spec={spec}')
+                    (folder / f'{tier}_{token}_{spec}.simc').write_text(
+                        content.replace('UPSTREAM_BUILD', tier + '_BUILD'), encoding='utf-8',
+                    )
+            for actor, spec in SIMC_REQUIRED_PROFILE_SPECS | {('evoker', 'augmentation'), ('druid', 'restoration')}:
+                (apl_dir / f'{actor}_{spec}.simc').write_text(APL_CONTENT, encoding='utf-8')
+
+            command = UpdateBinary(stderr=StringIO())
+            command.simc_source_dir = directory
+            with patch.object(command, '_validate_system_apl', return_value={
+                'structural_valid': True, 'authoritative_valid': True,
+            }) as validate:
+                command._sync_ptr_generated_inputs(REVISION, PTR_BUILD, '/simc', REVISION)
+
+        profiles = SimcProfile.objects.filter(use_ptr=True, sync_version=REVISION)
+        self.assertEqual(profiles.count(), 32)
+        self.assertEqual(profiles.filter(profile_set='MID2', version='12.1').count(), 29)
+        self.assertCountEqual(
+            profiles.filter(profile_set='MID1', version='12.0').values_list('spec', flat=True),
+            [f'{actor}_{spec}' for actor, spec in missing],
+        )
+        talents = SimcTalentString.objects.filter(system_key__startswith='simc_upstream:ptr:')
+        self.assertEqual(talents.filter(talent='MID1_BUILD').count(), 3)
+        self.assertEqual(talents.filter(talent='MID2_BUILD').count(), 29)
+        apls = SimcApl.objects.filter(source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR, sync_version=REVISION, is_active=True)
+        self.assertEqual(apls.count(), 34)
+        self.assertEqual(validate.call_count, 32)
+        self.assertEqual(apls.filter(validation_game_build=PTR_BUILD, is_selectable=True).count(), 32)
+        self.assertCountEqual(apls.filter(is_selectable=False).values_list('spec', flat=True),
+                              ['evoker_augmentation', 'druid_restoration'])
+
+    @patch('botend.management.commands.import_simc_player_templates.REQUIRED_PROFILE_SPECS', {('warrior', 'fury')})
+    @patch('botend.management.commands.import_simc_player_templates.resolve_hero_talent_names', return_value=[])
+    def test_repeated_cli_skips_missing_ptr_tier_but_live_requires_fallback(self, _):
+        with TemporaryDirectory() as directory:
+            mid1, mid2, mid3 = (Path(directory, tier) for tier in ('MID1', 'MID2', 'MID3'))
+            mid1.mkdir()
+            (mid1 / 'MID1_Warrior_Fury.simc').write_text(DEFAULT_PLAYER, encoding='utf-8')
+            args = ['--source-dir', str(mid3), '--profile-set', 'MID3', '--use-ptr',
+                    '--fallback-source-dir', str(mid2), '--fallback-profile-set', 'MID2']
+            with self.assertRaisesRegex(CommandError, '逐一对应'):
+                call_command('import_simc_player_templates', *args, '--fallback-source-dir', str(mid1))
+            call_command('import_simc_player_templates', *args, '--fallback-source-dir', str(mid1),
+                         '--fallback-profile-set', 'MID1')
+            mid2.mkdir()
+            live = dict(source_dir=str(mid2), profile_set='MID2', fallback_source_dir=str(mid1),
+                        fallback_profile_set='MID1')
+            call_command('import_simc_player_templates', **live)
+            (mid2 / 'MID2_Warrior_Fury.simc').write_text(DEFAULT_PLAYER, encoding='utf-8')
+            with self.assertRaisesRegex(CommandError, '回退 Profile 目录不存在'):
+                call_command('import_simc_player_templates', **dict(live, fallback_source_dir=str(mid3)))
+            self.assertEqual(SimcProfile.objects.get(system_key='simc_upstream:warrior_fury').profile_set, 'MID1')
+            self.assertEqual(SimcProfile.objects.get(system_key='simc_upstream:ptr:warrior_fury').profile_set, 'MID1')
 
     def test_publisher_passes_ptr_input_and_does_not_publish_a_rejected_spec(self):
         live = upstream_apl(False, is_selectable=False)

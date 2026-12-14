@@ -39,8 +39,8 @@ class Command(BaseCommand):
         parser.add_argument('--source-dir', default=DEFAULT_SOURCE_DIR)
         parser.add_argument('--sync-version', default='')
         parser.add_argument('--profile-set', default='', help='上游 Profile 集合，如 MID1/MID2/MID3')
-        parser.add_argument('--fallback-source-dir', default='', help='主 Profile 集合缺失专精时的回退目录')
-        parser.add_argument('--fallback-profile-set', default='', help='回退目录的 Profile 集合名称')
+        parser.add_argument('--fallback-source-dir', action='append', help='按优先级重复指定回退目录')
+        parser.add_argument('--fallback-profile-set', action='append', help='按相同顺序指定各回退目录的 Profile 集合')
         parser.add_argument('--profile-version', default='', help='Profile 游戏版本，如 12.0/12.1/12.2')
         parser.add_argument('--use-ptr', action='store_true', help='将本次导入的 Profile 显式标记为 PTR')
         parser.add_argument('--dry-run', action='store_true')
@@ -109,33 +109,47 @@ class Command(BaseCommand):
             raise ValueError('缺少独立天赋字符串')
         return '\n'.join(profile_lines), talent
 
+    @staticmethod
+    def _fallback_values(value):
+        # 命令行可重复传参，既有 call_command 调用仍传单值。
+        values = value if isinstance(value, (list, tuple)) else [value]
+        if len(values) == 1 and not str(values[0] or '').strip():
+            return []
+        return values
+
     def handle(self, *args, **options):
         source_dir = options['source_dir']
         profile_set = str(options.get('profile_set') or 'MID1').upper()
         if profile_set not in PROFILE_VERSIONS:
             raise CommandError(f'不支持的 Profile 集合: {profile_set}')
-        fallback_source_dir = str(options.get('fallback_source_dir') or '').strip()
-        fallback_profile_set = str(options.get('fallback_profile_set') or 'MID1').upper()
         use_ptr = bool(options.get('use_ptr', False))
-        primary_available = os.path.isdir(source_dir)
-        if fallback_source_dir:
-            if fallback_profile_set not in PROFILE_VERSIONS:
-                raise CommandError(f'不支持的回退 Profile 集合: {fallback_profile_set}')
-            if not os.path.isdir(fallback_source_dir):
-                if not (use_ptr and primary_available):
-                    raise CommandError(f'回退 Profile 目录不存在: {fallback_source_dir}')
-                self.stderr.write(self.style.WARNING(f'回退目录不存在，仅使用 {profile_set}：{fallback_source_dir}'))
-                fallback_source_dir = ''
         profile_version = str(options.get('profile_version') or PROFILE_VERSIONS[profile_set])
         profile_sources = []
+        primary_available = os.path.isdir(source_dir)
         if primary_available:
             profile_sources.append((source_dir, profile_set, profile_version))
-        elif fallback_source_dir:
-            self.stderr.write(self.style.WARNING(f'{profile_set} 的 Profile 目录不存在，使用 {fallback_profile_set}'))
-        else:
+
+        directories = self._fallback_values(options.get('fallback_source_dir'))
+        sets = self._fallback_values(options.get('fallback_profile_set'))
+        if len(directories) == 1 and not sets:
+            sets = ['MID1']
+        if directories and len(directories) != len(sets):
+            raise CommandError('回退目录与 Profile 集合必须逐一对应')
+        for directory, name in zip(directories, sets):
+            directory = str(directory).strip()
+            name = str(name or 'MID1').upper()
+            if name not in PROFILE_VERSIONS:
+                raise CommandError(f'不支持的回退 Profile 集合: {name}')
+            if not os.path.isdir(directory):
+                if not use_ptr:
+                    raise CommandError(f'回退 Profile 目录不存在: {directory}')
+                self.stderr.write(self.style.WARNING(f'跳过不存在的 {name} 回退目录：{directory}'))
+                continue
+            profile_sources.append((directory, name, PROFILE_VERSIONS[name]))
+        if not profile_sources:
             raise CommandError(f'Profile 目录不存在: {source_dir}')
-        if fallback_source_dir:
-            profile_sources.append((fallback_source_dir, fallback_profile_set, PROFILE_VERSIONS[fallback_profile_set]))
+        if not primary_available:
+            self.stderr.write(self.style.WARNING(f'{profile_set} 的 Profile 目录不存在，使用 {profile_sources[0][1]}'))
         key_prefix = 'simc_upstream:ptr:' if use_ptr else 'simc_upstream:'
         name_prefix = '[PTR] ' if use_ptr else ''
         imported = skipped = errors = 0
