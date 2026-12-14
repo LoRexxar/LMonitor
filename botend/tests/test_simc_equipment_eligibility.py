@@ -74,6 +74,17 @@ class EquipmentEligibilityTests(TestCase):
         flag.refresh_from_db()
         self.assertEqual(flag.eligible_specs, ['Warrior:Fury', 'Paladin:Retribution', 'Druid:Feral', 'Monk:Windwalker'])
 
+    def test_ptr_devourer_and_augmentation_require_intellect_not_agility(self):
+        equipment(1, primary=('intellect',))
+        equipment(2, primary=('agility',))
+        choices = [params(1), params(2)]
+        for choice in choices:
+            choice['gear_swap']['is_ptr'] = True
+        eligibility = EquipmentEligibility(choices)
+        for key in ('demonhunter_devourer', 'evoker_augmentation'):
+            self.assertIsNone(eligibility.reason(choices[0], key))
+            self.assertEqual(eligibility.reason(choices[1], key)['code'], 'incompatible')
+
     def test_primary_stats_are_specialization_specific_and_neutral_items_remain(self):
         equipment(1, primary=('agility', 'intellect'))
         equipment(2, primary=('strength', 'agility', 'intellect'))

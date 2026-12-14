@@ -11,6 +11,7 @@ import math
 import re
 import uuid
 from copy import deepcopy
+from types import SimpleNamespace
 from typing import NoReturn
 
 from django.core.exceptions import ValidationError
@@ -23,7 +24,7 @@ from botend.constants.wow import SPEC_CN
 from botend.models import (
     SimcApl, SimcBackendBinary, SimcBenchmarkCandidate, SimcBenchmarkPanel,
     SimcBenchmarkProfile, SimcBenchmarkScenario, SimcBenchmarkSpec,
-    SimcContentTemplate, SimcProfile, SimcTalentString, WowItemSnapshot, WowItemVariantSnapshot,
+    SimcContentTemplate, SimcProfile, SimcReferencePublication, SimcTalentString, WowItemSnapshot, WowItemVariantSnapshot,
 )
 from botend.services.simc_player_config import (
     EQUIPMENT_SLOTS, EQUIPMENT_SLOT_ALIASES, canonical_simc_profile_identity,
@@ -335,10 +336,32 @@ def _same_profile_spec(profile, expected_class, expected_spec):
     return actual_spec == expected_spec and actual_class == expected_class
 
 
+def _validate_prepared_combination(spec_key, profile, talent, apl):
+    prepared = (profile.source == SimcProfile.SOURCE_PTR_PREPARED,
+                (talent.system_key or '').startswith(SimcTalentString.PTR_PREPARED_PREFIX),
+                apl.source == SimcApl.SOURCE_PTR_PREPARED)
+    if not any(prepared):
+        return
+    if not all(prepared):
+        _error('PTR 预备资源只能按公开配置组合使用')
+    from botend.services.simc_reference_simulations import _public_resources
+    try:
+        _public_resources(SimpleNamespace(spec_key=spec_key, use_ptr=True), profile, talent, apl)
+    except ValueError as exc:
+        _error(str(exc))
+
+
 def _resource(model, resource_id, kind, user_id):
+    access = benchmark_resource_access_q(kind, user_id)
+    # 不向常规候选目录增加预备资源。显式 ID 仅允许已公开的 PTR 组合，随后复核三者绑定。
+    if kind in ('profile', 'talent', 'apl'):
+        prepared = (Q(system_key__startswith=SimcTalentString.PTR_PREPARED_PREFIX)
+                    if kind == 'talent' else Q(source=SimcProfile.SOURCE_PTR_PREPARED))
+        published = SimcReferencePublication.objects.filter(is_published=True, use_ptr=True)
+        access |= prepared & Q(is_active=True, pk__in=published.values(kind + 's'))
     try:
         resource = model.objects.get(
-            benchmark_resource_access_q(kind, user_id),
+            access,
             pk=_id(resource_id, f'{kind}_id'),
         )
     except model.DoesNotExist:
@@ -879,6 +902,7 @@ def normalize_panel_payload(payload, user_id, panel=None):
                 selected_apl = _resource(SimcApl, talent.default_apl_id, 'apl', user_id)
                 if not _same_spec(selected_apl.spec, expected_class, expected_spec):
                     _error('天赋默认 APL 专精不一致', 'talent_string_id')
+            _validate_prepared_combination(spec_key, profile, talent, selected_apl or apl)
             talent_variant = talent.pk
             if talent_variant in seen_talent_variants:
                 _error('profiles 包含重复天赋配置', 'profiles')
@@ -1148,7 +1172,7 @@ _STRENGTH_TRINKET_SPECS = frozenset({
     'warrior_arms', 'warrior_fury', 'warrior_protection',
 })
 _AGILITY_TRINKET_SPECS = frozenset({
-    'demonhunter_devourer', 'demonhunter_havoc', 'demonhunter_vengeance',
+    'demonhunter_havoc', 'demonhunter_vengeance',
     'druid_feral', 'druid_guardian',
     'hunter_beast_mastery', 'hunter_marksmanship', 'hunter_survival',
     'monk_brewmaster', 'monk_windwalker',
@@ -1156,7 +1180,7 @@ _AGILITY_TRINKET_SPECS = frozenset({
     'shaman_enhancement',
 })
 _INTELLECT_TRINKET_SPECS = frozenset({
-    'druid_balance', 'evoker_devastation',
+    'demonhunter_devourer', 'druid_balance', 'evoker_augmentation', 'evoker_devastation',
     'mage_arcane', 'mage_fire', 'mage_frost',
     'priest_shadow', 'shaman_elemental',
     'warlock_affliction', 'warlock_demonology', 'warlock_destruction',
@@ -1556,6 +1580,8 @@ def build_execution_plan(panel, validate_for_execution=True, *, lock=True, copy_
                     selected.apl if selected.apl_id else
                     (selected.talent_string.default_apl if selected.talent_string.default_apl_id else spec.apl)
                 )
+                if scenario == scenarios[0]:
+                    _validate_prepared_combination(spec.spec_key, selected.profile, selected.talent_string, effective_apl)
                 cases.append({
                     'spec_key': spec.spec_key, 'spec_label': spec.label,
                     'class_name': spec.class_name,

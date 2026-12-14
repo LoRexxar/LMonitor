@@ -2,8 +2,10 @@
 from collections import defaultdict
 import re
 
-from django.db.models import F
 from django.core.exceptions import ValidationError
+from django.db.models import F, Q
+
+from botend.services.gear_builder_branch import PTR_SEASON
 from botend.services.wow_item_identity import resolve_item_identity, project_item_identity
 from botend.services.wow_data_branch import variant_branch
 
@@ -44,8 +46,13 @@ class EquipmentEligibility:
             # select_related would decode the same large metadata JSON once for
             # every level/bonus variant, even for a single-coordinate detail.
             items_by_pk = {item.pk: item for item in self.items.values()}
+            scope = Q(season__is_active=True)
+            if any(swap.get('is_ptr') for params in candidate_params for swap in candidate_swaps(params)):
+                scope |= Q(data_branch='ptr', season__season_key=PTR_SEASON, game_build=F('season__game_build'),
+                           season__gear_sync_status='ready', item__inventory_type=12, item_level__gte=300)
             for row in WowItemVariantSnapshot.objects.filter(
-                item__item_id__in=self.items, season__is_active=True,
+                scope,
+                item__item_id__in=self.items,
                 batch_key=F('season__gear_batch_key'),
                 variant_type__in=(WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT,
                                   WowItemVariantSnapshot.TYPE_CRAFTED_EQUIPMENT),
@@ -125,9 +132,8 @@ class EquipmentEligibility:
             variants = self.variants[item_id]
             if ref:
                 variants = [row for row in variants if row.game_build == ref['game_build']]
-            if ref or 'is_ptr' in swap:
-                branch = 'ptr' if (ref or swap).get('is_ptr', False) else 'retail'
-                variants = [row for row in variants if variant_branch(row) == branch]
+            branch = 'ptr' if (ref or swap).get('is_ptr', False) else 'retail'
+            variants = [row for row in variants if variant_branch(row) == branch]
             # 不混用不同目录批次；主属性身份允许在同批次其他装等的变体中补齐。
             if variants:
                 latest = variants[0]

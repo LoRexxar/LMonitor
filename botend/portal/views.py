@@ -79,7 +79,15 @@ class PortalHomeView(View):
 class PortalSimcBenchmarkResultsView(View):
     """Standalone Portal shell for published SimC benchmark results."""
 
-    def get(self, request, panel_id=None):
+    def get(self, request, panel_id=None, slug=None):
+        if slug is not None:
+            from django.shortcuts import get_object_or_404, redirect
+            from django.urls import reverse
+            from botend.models import SimcBenchmarkPanel
+            panel = get_object_or_404(SimcBenchmarkPanel.objects.only('pk'), slug=slug, is_active=True, is_public=True)
+            path = reverse('portal_simc_benchmark_panel_results', args=[panel.pk])
+            query = request.META.get('QUERY_STRING', '')
+            return redirect(path + ('?' + query if query else ''))
         return render(request, 'portal/simc_benchmark_results.html', {
             'benchmark_panel_id': panel_id,
         })

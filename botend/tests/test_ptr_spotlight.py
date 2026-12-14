@@ -28,14 +28,31 @@ class SpotlightDefaultsTests(TestCase):
             ('天赋模拟器', '编辑与导出测试服天赋', 'chart', '/portal/talents/?version=ptr'),
             ('PTR 大秘境 DPS 榜单', '12.2 测试服 15+ 限时 Top-20 跨副本排名', 'chart', '/portal/ptr/mplus/dps-rankings/'),
             ('PTR 全职业数据', '测试服各专精天赋、属性、装备与日志样本', 'tools', '/portal/ptr/specs/'),
+            ('PTR 专精模拟资料', '12.2 测试服 33 专精天赋、380 装备与择优 APL 配置', 'tools', '/portal/simc-reference/?branch=ptr'),
+            ('PTR 模拟排行榜', '12.2 测试服全专精单体与五目标 SimC 实测 DPS 排名', 'chart', '/portal/simc-reference/rankings/?branch=ptr'),
         ])
         PtrSpotlightItem.objects.all().delete()
         self.assertEqual(spotlight.page_context()['tools'], [])
         PtrSpotlightSettings.objects.all().delete()
         self.assertEqual(spotlight.page_context(), {'settings': None, 'tools': [], 'countdown': None})
 
+    def test_simc_links_idempotent_and_trinkets_initially_hidden(self):
+        from importlib import import_module
+        from types import SimpleNamespace
+        from bs4 import BeautifulSoup
+        from django.apps import apps
+
+        migration = import_module('botend.migrations.0309_ptr_simc_spotlight_tools')
+        migration.add_ptr_simc_tools(apps, SimpleNamespace(connection=connection))
+        self.assertEqual(PtrSpotlightItem.objects.filter(kind='tool').count(), 8)
+        soup = BeautifulSoup(self.client.get('/').content, 'html.parser')
+        urls = [a['href'] for a in soup.select('#home-ptr-spotlight .home-ptr-tool-links a')]
+        for _, _, url, _, enabled in migration.TOOLS:
+            self.assertEqual(url in urls, enabled)
+            self.assertEqual(PtrSpotlightItem.objects.get(url=url).enabled, enabled)
+
     def test_settings_and_tools_reflect_edits(self):
-        first, second, third, rankings, specs = spotlight.page_context()['tools']
+        first, second, third, rankings, specs, *extra = spotlight.page_context()['tools']
         PtrSpotlightItem.objects.filter(pk=first.pk).update(enabled=False)
         PtrSpotlightItem.objects.filter(pk=third.pk).update(position=second.position, url='/edited/')
         PtrSpotlightSettings.objects.update(title='新标题')
@@ -43,6 +60,7 @@ class SpotlightDefaultsTests(TestCase):
         self.assertEqual(context['settings'].title, '新标题')
         self.assertEqual([(x.pk, x.url) for x in context['tools']], [
             (second.pk, second.url), (third.pk, '/edited/'), (rankings.pk, rankings.url), (specs.pk, specs.url),
+            *((x.pk, x.url) for x in extra),
         ])
         PtrSpotlightSettings.objects.update(enabled=False)
         with patch.object(spotlight, 'read_home_ptr_news') as read:

@@ -1,10 +1,11 @@
 """使用当前站内 PTR 资源准备 12.2 基准面板。"""
 
 from collections import defaultdict
+from math import isfinite
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 
 from botend.constants.wow import SPEC_ROLE
 from botend.models import SimcBenchmarkPanel, SimcBenchmarkProfile, WowItemSnapshot, WowItemVariantSnapshot
@@ -147,6 +148,114 @@ def _db_trinkets():
     return [(ident, name, label, levels[ident]) for ident, (name, label) in sorted(items.items())]
 
 
+def _journal_trinkets():
+    from botend.services.gear_builder_branch import PTR_SEASON
+
+    variants = WowItemVariantSnapshot.objects.filter(
+        season__season_key=PTR_SEASON, season__gear_sync_status='ready',
+        batch_key=F('season__gear_batch_key'), game_build=F('season__game_build'),
+        data_branch='ptr', game_build__startswith='12.2.', item__inventory_type=12,
+        variant_type=WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT, item_level__gte=300,
+    ).exclude(batch_key='').select_related('item').order_by('item__item_id', '-item_level', 'pk')
+    items = {}
+    for row in variants:
+        metadata = row.metadata or {}
+        translation = metadata.get('ptr_localization') or {}
+        localized = {s['instance_id']: s['instance_zh'] for s in translation.get('sources', [])
+                     if s.get('instance_id') and s.get('instance_zh')}
+        for source in row.source_json or []:
+            kind = source.get('type')
+            if kind == 'mythic_plus':
+                if row.upgrade_track not in ('hero', 'myth') or not 1 <= row.track_rank <= row.track_max_rank:
+                    continue
+            elif kind != 'raid' or row.item_level not in (380, 389):
+                continue
+            ident = row.item.item_id
+            facts = metadata.get('ptr_item') or {}
+            name = (translation.get('name_zh') or facts.get('name_zh') or row.item.name_zh
+                    or facts.get('name') or row.item.name)
+            levels = (380, 389) if kind == 'raid' and row.item_level == 389 else (367, 380)
+            label = (source.get('instance_zh') or localized.get(source.get('instance_id'))
+                     or source.get('instance') or source.get('label'))
+            if not label:
+                raise ValueError(f'饰品 {ident} 缺少手册来源')
+            # 同一物品从最高掉落档确定代表装等，合并重复的掉落来源。
+            items.setdefault(ident, (name, {}, levels))[1][label] = None
+    return [(ident, name, ' / '.join(labels), levels) for ident, (name, labels, levels) in items.items()]
+
+
+def _reference_payload(specs, snapshot_id, slug, is_public):
+    from botend.models import SimcReferenceSimulationSettings
+    from botend.services.simc_ptr_apl_selection import SELECTION, SOURCES, executable_specs, ptr_resources, ptr_snapshot
+    from botend.services.simc_ptr_inputs import _equipment_slots
+    from botend.services.simc_reference_rankings import _read_queryset
+
+    settings = SimcReferenceSimulationSettings.objects.select_related('backend').filter(
+        use_ptr=True, is_enabled=True, backend__identifier='production', backend__is_active=True,
+        backend__is_updating=False, template__isnull=False,
+    ).first()
+    if not settings:
+        raise ValueError('缺少 PTR 公开模拟的 production 后端或模板')
+    revision = settings.backend.current_version
+    snapshot = ptr_snapshot(snapshot_id) if snapshot_id is not None else None
+    if snapshot and snapshot.simc_revision != revision:
+        raise ValueError('指定快照与公开模拟后端修订不一致')
+    keys = executable_specs(revision, specs)
+    scores = defaultdict(dict)
+    rows = _read_queryset().filter(config__use_ptr=True, config__settings=settings, spec_key__in=keys)
+    for spec, profile_id, apl_id, talent_id, params, dps in rows.values_list(
+        'spec_key', 'profile_id', 'apl_id', 'talent_id', 'scenario__simulation_params', 'result__dps',
+    ):
+        targets = params.get('desired_targets')
+        if targets not in (1, 5):
+            continue
+        pair = scores[spec, profile_id, apl_id, talent_id]
+        if targets in pair or not isfinite(dps):
+            raise ValueError(f'{spec} {targets} 目标成绩重复或无效')
+        pair[targets] = float(dps)
+
+    configured = []
+    for spec in keys:
+        profile, talents, apl = ptr_resources(spec, revision)
+        if any(level != 380 for _, level in _equipment_slots(profile.player_equipment).values()):
+            raise ValueError(f'{spec} 公开装备并非全身 380')
+        if (not apl.validation_game_build.startswith('12.2.') or apl.validation_revision != revision
+                or apl.validation_status != apl.VALIDATION_VALID
+                or (snapshot and snapshot.game_build != apl.validation_game_build)):
+            raise ValueError(f'{spec} APL 未按当前 12.2 PTR 修订验证')
+        if not any(d.get('code') == SELECTION and d.get('winner') in SOURCES
+                   and d.get('revision') == revision and (snapshot_id is None or d.get('snapshot_id') == snapshot_id)
+                   for d in apl.validation_diagnostics):
+            raise ValueError(f'{spec} 缺少对应修订的 APL 择优记录')
+
+        def score(talent):
+            pair = scores[spec, profile.pk, apl.pk, talent.pk]
+            if pair.keys() != {1, 5}:
+                raise ValueError(f'{spec} 天赋 {talent.pk} 缺少当前公开配置的单体或五目标成绩')
+            # 两个坐标的最大值对所有天赋相同，乘积排序与归一化几何平均等价。
+            return pair[1] * pair[5], pair[1], -talent.pk
+
+        winner = max(talents.values(), key=score)
+        configured.append({
+            'class_name': spec.split('_', 1)[0], 'spec_key': spec, 'apl_id': apl.pk,
+            'template_id': settings.template_id, 'backend_id': settings.backend_id,
+            'profiles': [{'profile_id': profile.pk, 'talent_string_id': winner.pk,
+                          'apl_id': apl.pk, 'label': winner.name}],
+        })
+    return {
+        'slug': slug, 'name': '[PTR] 12.2 S3 饰品模拟', 'is_public': is_public,
+        'description': (f'基于 12.2 PTR 模拟资料 {len(keys)} 专精最优配置（全身 380 装等 + 择优 APL），'
+                        '对比 S3 团本与大秘境饰品相对 380 白板基准的 DPS 收益。'),
+        'benchmark_type': SimcBenchmarkPanel.BENCHMARK_TYPE_STANDARD, 'specs': configured,
+        'scenarios': [{
+            'key': key, 'name': f'Patchwerk · {targets} 目标 / {duration} 秒',
+            'simulation_params': dict(fight_style='Patchwerk', desired_targets=targets, max_time=duration,
+                                      iterations=10000, use_class_raid_buff=True),
+        } for key, targets, duration in (('castingpatchwerk', 1, 300), ('castingpatchwerk5', 5, 60),
+                                         ('castingpatchwerk20', 20, 40))],
+    }
+
+
 def _fixture_trinkets(fixture):
     if not isinstance(fixture, dict) or not isinstance(fixture.get('items'), list):
         raise ValueError('饰品夹具需要 items 列表')
@@ -173,20 +282,29 @@ def _fixture_trinkets(fixture):
 
 def build_ptr_trinket_benchmark_payload(user_id, *, specs=(), slug=TRINKET_SLUG, is_public=False,
                                         source='db', fixture=None, item_levels=(), include_wcl_talents=True,
-                                        allow_live_apl_fallback=False):
-    payload, skipped = _build_payload(
-        user_id, specs, name='[PTR] 12.2 S3 饰品基准', slug=slug, is_public=is_public,
-        dps_only=False, include_20t=True, include_wcl_talents=include_wcl_talents,
-        allow_live_apl_fallback=allow_live_apl_fallback,
-    )
+                                        allow_live_apl_fallback=False, from_reference_publication=False,
+                                        snapshot_id=None):
+    if from_reference_publication:
+        payload, skipped = _reference_payload(specs, snapshot_id, slug, is_public), {}
+    else:
+        payload, skipped = _build_payload(
+            user_id, specs, name='[PTR] 12.2 S3 饰品基准', slug=slug, is_public=is_public,
+            dps_only=False, include_20t=True, include_wcl_talents=include_wcl_talents,
+            allow_live_apl_fallback=allow_live_apl_fallback,
+        )
     if any(type(level) is not int or not 1 <= level <= 1000 for level in item_levels):
         raise ValueError('饰品装等必须是 1 至 1000 的整数')
     if source == 'db':
         items = _db_trinkets()
+    elif source == 'journal':
+        items = _journal_trinkets()
+        if from_reference_publication and not item_levels:
+            payload['description'] += '代表档为英雄 367、神话 380、尾王 389。'
     elif source == 'fixture':
         items = _fixture_trinkets(fixture)
     else:
         raise ValueError('未知饰品目录来源')
+    fixed_reference = source == 'journal' or from_reference_publication
     candidates = {}
     for ident, name, label, levels in items:
         for level in sorted(set(item_levels or levels)):
@@ -196,7 +314,9 @@ def build_ptr_trinket_benchmark_payload(user_id, *, specs=(), slug=TRINKET_SLUG,
                 'source_label': label[:200], 'candidate_type': 'gear_swap',
                 'params': {
                     'slot': 'trinket1', 'raw_value': f'id={ident},ilevel={level}', 'is_ptr': True,
-                    'benchmark_profile': {'kind': 'trinket_standard_reference', 'item_level': level},
+                    'benchmark_profile': {
+                        'kind': 'trinket_standard_reference', 'item_level': 380 if fixed_reference else level,
+                    },
                 },
             })
     payload['candidates'] = list(candidates.values())
@@ -229,7 +349,9 @@ def sync_ptr_benchmark_panel(payload, user_id, *, dry_run=False):
         active_profiles = SimcBenchmarkProfile.objects.filter(
             panel_spec__panel=panel, panel_spec__is_enabled=True, is_enabled=True,
         )
-        if (
+        empty_shell = (panel.slug == TRINKET_SLUG and not panel.is_public and not panel.executions.exists()
+                       and not SimcBenchmarkProfile.objects.filter(panel_spec__panel=panel).exists())
+        if not empty_shell and (
             not active_profiles.filter(profile__use_ptr=True).exists()
             or active_profiles.filter(profile__use_ptr=False).exists()
         ):

@@ -228,6 +228,7 @@ urlpatterns = [
     path('dashboard/frontend-simulations/results/<slug:spec_key>/', SimcReferenceResultsView.as_view(), name='simc_reference_spec_results'),
     path('dashboard/frontend-simulations/results/<int:result_id>/report/', SimcReferenceReportView.as_view(), name='simc_reference_report'),
     path('portal/simc-benchmarks/<int:panel_id>/', PortalSimcBenchmarkResultsView.as_view(), name='portal_simc_benchmark_panel_results'),
+    path('portal/simc-benchmarks/<slug:slug>/', PortalSimcBenchmarkResultsView.as_view(), name='portal_simc_benchmark_slug'),
     path('portal/news/', PortalNewsView.as_view(), name='portal_news'),
     path('portal/specs/', PortalSpecsView.as_view(), name='portal_specs'),
     path('portal/ptr/mplus/dps-rankings/', PtrMplusDpsRankingsView.as_view(), name='portal_ptr_mplus_dps_rankings'),
