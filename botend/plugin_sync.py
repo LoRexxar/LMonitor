@@ -79,10 +79,8 @@ def monitor_default_wait_time(name):
         return 600  # 10m；榜单与角色活动独立领取，不在短榜单链路同步补采。
     if name == "PortalMplusCutoffMonitor":
         return 3600
-    if name == "SpecDungeonDpsRankingMonitor":
+    if name in {"SpecDungeonDpsRankingMonitor", "PtrMplusMonitor"}:
         return 3600
-    if name == "PtrMplusMonitor":
-        return 21600
     if name == "WagoSkillDiffMonitor":
         return 3600  # 1h，Wago build/hotfix 变更不需要 10 分钟级轮询
     if name == "SpecDetailSeasonMonitor":

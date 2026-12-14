@@ -13,10 +13,13 @@ from django.utils import timezone as django_timezone
 
 from botend.controller.plugins.portal.PtrMplusMonitor import PtrMplusMonitor
 from botend.models import MonitorTask, PtrMplusConfig, PtrMplusFight, PtrMplusSample, WclCombatantFact, WclConsumableObservation
-from botend.plugin_sync import LONG_MONITOR_TASKS, monitor_default_wait_time, monitor_task_due_at
+from botend.plugin_sync import (
+    LONG_MONITOR_TASKS, monitor_default_wait_time, monitor_task_due_at, sync_monitortasks_from_plugin_list,
+)
 from botend.services.monitor_task_execution import MonitorTaskAdmissionBusy
 from botend.services.ptr_mplus_collector import (
-    PtrWclClient, discover_zone_reports, fetch_fight_detail, fetch_pending_fight_details, sync_ptr_mplus,
+    REPORT_OVERLAP_MS, PtrWclClient, discover_zone_reports, fetch_fight_detail,
+    fetch_pending_fight_details, sync_ptr_mplus,
 )
 from botend.services.ptr_mplus_dps_rankings import build_ptr_dps_rankings_payload
 from botend.services.ptr_mplus_selection import (
@@ -106,7 +109,7 @@ class PtrMplusSelectionTests(SimpleTestCase):
         for encounter, level, time_ms, bonus, expected in (
             (IRON_DOCKS, 15, 1800000, None, True),
             (IRON_DOCKS, 14, 1700000, 1, False),
-            (IRON_DOCKS, 15, 1800001, 0, False),
+            (IRON_DOCKS, 15, 1920001, 0, False),
             (IRON_DOCKS, 15, 0, None, False),
             (IRON_DOCKS, 15, None, None, False),
             (IRON_DOCKS, 15, 1700000.5, 0, False),
@@ -116,6 +119,21 @@ class PtrMplusSelectionTests(SimpleTestCase):
             with self.subTest(encounter=encounter, time_ms=time_ms, bonus=bonus):
                 self.assertEqual(evaluate_fight_timed(encounter, level, time_ms, bonus)[0], expected)
         self.assertEqual(evaluate_fight_timed(IRON_DOCKS, 15, 1000, 0, timers={}), (False, None))
+
+    def test_corrected_default_timer_boundaries(self):
+        expected_timers = {
+            IRON_DOCKS: 1920, 162811: 2040, 162874: 1980, 112284: 1980,
+            60725: 1980, 161841: 1860, 63062: 1800, 162451: 1980,
+        }
+        self.assertEqual({int(key): value['par_time_ms'] // 1000 for key, value in DEFAULT_PTR_DUNGEON_TIMERS.items()},
+                         expected_timers)
+        for encounter in (IRON_DOCKS, 60725, 161841):
+            par = expected_timers[encounter] * 1000
+            with self.subTest(encounter=encounter):
+                self.assertEqual(evaluate_fight_timed(encounter, 15, par, 0), (True, par))
+                self.assertEqual(evaluate_fight_timed(encounter, 15, par + 1, 0), (False, par))
+        self.assertEqual(evaluate_fight_timed(161841, 15, 1853268, 0), (True, 1860000))
+        self.assertEqual(evaluate_fight_timed(161841, 15, 1869865, 0), (False, 1860000))
 
     def test_continuous_age_exact_tie_cap_and_future_bounds(self):
         self.assertEqual(score_sample(18, NOW - timedelta(hours=72), NOW)['effective_level'], 15.0)
@@ -146,7 +164,7 @@ class PtrMplusSelectionTests(SimpleTestCase):
              for i in reversed(range(25))]
         selected = select_spec_samples(rows, as_of=NOW)
         fire = selected[('Mage', 'Fire')]
-        self.assertEqual(len(fire), 21)
+        self.assertEqual(len(fire), 20)
         self.assertEqual([r['character_name'] for r in fire[:8]],
                          ['Old23', 'new16', 'same', 'Old22', ' same ', 'now15', 'No.9', 'No.0'])
         self.assertEqual([r['report_code'] for r in fire[7:11]], ['00', '01', '02', '03'])
@@ -155,7 +173,6 @@ class PtrMplusSelectionTests(SimpleTestCase):
                          [(IRON_DOCKS, 'same'), (63062, ' same ')])
         for encounter, code in ((IRON_DOCKS, 'same'), (63062, ' same ')):
             single = select_spec_samples(rows, as_of=NOW, encounter_id=encounter)
-            self.assertEqual([row for row in fire if row['encounter_id'] == encounter], single[('Mage', 'Fire')])
             self.assertEqual([r['report_code'] for r in single[('Mage', 'Fire')]
                               if r['character_name'].strip().casefold() == 'same'], [code])
         self.assertEqual(selected[('Mage', 'Frost')][0]['character_name'], 'same')
@@ -193,22 +210,37 @@ class PtrMplusCollectionTests(TestCase):
         watermark = int((NOW - timedelta(hours=12)).timestamp() * 1000)
         config.last_report_watermark_ms = watermark
         config.save(update_fields=['last_report_watermark_ms'])
+        live_start = int(timedelta(hours=58).total_seconds() * 1000)
         client = FakeWcl(
-            reports_page(wcl_report('older', 20, wcl_fight(), wcl_fight(2, keystoneTime=1800001)),
+            reports_page(wcl_report('older', 60, wcl_fight(startTime=live_start, endTime=live_start + 1800000),
+                                    wcl_fight(2, keystoneTime=1920001)),
                          wcl_report('retail', 0, wcl_fight(), zone=60), more=True),
             reports_page(wcl_report('known', 4, wcl_fight()), wcl_report('newest', 1, wcl_fight()), page=2),
         )
         result = discover_zone_reports(client, config, now=NOW)
         self.assertEqual([call[1]['page'] for call in client.calls], [1, 2])
         self.assertEqual(client.calls[0][1]['zoneId'], 64)
-        self.assertEqual(client.calls[0][1]['startTime'], watermark - 86400000)
+        self.assertEqual(REPORT_OVERLAP_MS, 72 * 60 * 60 * 1000)
+        self.assertEqual(client.calls[0][1]['startTime'], watermark - REPORT_OVERLAP_MS)
+        self.assertGreaterEqual(int((NOW - timedelta(hours=60)).timestamp() * 1000), client.calls[0][1]['startTime'])
         self.assertEqual((result['complete'], result['eligible'], result['discovered']), (True, 3, 2))
         self.assertEqual(config.last_report_watermark_ms, int((NOW - timedelta(hours=1)).timestamp() * 1000))
         known.refresh_from_db()
-        self.assertEqual((known.fetch_status, known.par_time_ms, known.rating), ('fetched', 1800000, 300))
+        self.assertEqual((known.fetch_status, known.par_time_ms, known.rating), ('fetched', 1920000, 300))
         older = PtrMplusFight.objects.get(report_code='older')
-        self.assertEqual(older.fight_started_at, NOW - timedelta(hours=20) + timedelta(milliseconds=500))
+        self.assertEqual(older.fight_started_at, NOW - timedelta(hours=2))
         self.assertEqual(older.dungeon_name, '钢铁码头')
+
+    def test_report_lookback_days_still_use_fixed_24_hour_days(self):
+        config = get_ptr_mplus_config()
+        start = int((NOW - timedelta(days=7)).timestamp() * 1000)
+        initial = FakeWcl(reports_page())
+        discover_zone_reports(initial, config, now=NOW, dry_run=True)
+        self.assertEqual(initial.calls[0][1]['startTime'], start)
+        config.last_report_watermark_ms = int((NOW - timedelta(hours=1)).timestamp() * 1000)
+        explicit = FakeWcl(reports_page())
+        discover_zone_reports(explicit, config, now=NOW, lookback_days=7, dry_run=True)
+        self.assertEqual(explicit.calls[0][1]['startTime'], start)
 
     def test_iron_docks_missing_settlement_requires_all_four_bosses_and_timely_completion(self):
         config = get_ptr_mplus_config()
@@ -218,7 +250,7 @@ class PtrMplusCollectionTests(TestCase):
             iron_docks_without_settlement(),
             iron_docks_without_settlement(2, dungeonPulls=[*pulls[:3], dict(encounterID=1754, kill=False)]),
             iron_docks_without_settlement(3, dungeonPulls=pulls[-1:]),
-            iron_docks_without_settlement(4, endTime=1800500.1),
+            iron_docks_without_settlement(4, endTime=1920500.1),
             iron_docks_without_settlement(5, keystoneLevel=config.min_keystone_level - 1),
             iron_docks_without_settlement(6, encounterID=60725),
             iron_docks_without_settlement(7, keystoneBonus=1),
@@ -228,15 +260,18 @@ class PtrMplusCollectionTests(TestCase):
             iron_docks_without_settlement(11, dungeonPulls=[*pulls[:3], dict(encounterID=1754, kill=1)]),
             wcl_fight(12, keystoneTime=None, keystoneBonus=1),
             wcl_fight(13, kill=None, keystoneTime=1799000),
+            iron_docks_without_settlement(14, endTime=1860500),
+            iron_docks_without_settlement(15, endTime=1920500),
         )))
         result = discover_zone_reports(client, config, now=NOW)
         query = client.calls[0][0]
         self.assertNotIn('killType', query)
         self.assertIn('dungeonPulls { encounterID kill }', query)
-        self.assertEqual((result['eligible'], result['discovered']), (3, 3))
+        self.assertEqual((result['eligible'], result['discovered']), (5, 5))
         self.assertEqual(list(PtrMplusFight.objects.order_by('fight_id').values_list(
             'fight_id', 'keystone_time_ms', 'keystone_bonus', 'is_timed',
-        )), [(1, 1800000, None, True), (12, None, 1, True), (13, 1799000, 0, True)])
+        )), [(1, 1800000, None, True), (12, None, 1, True), (13, 1799000, 0, True),
+             (14, 1860000, None, True), (15, 1920000, None, True)])
 
     def test_iron_docks_details_enrich_empty_realm_actor(self):
         config = get_ptr_mplus_config()
@@ -398,7 +433,7 @@ class PtrMplusCollectionTests(TestCase):
         pool = json.loads(output.getvalue())['pool']
         self.assertEqual((pool['samples'], len(pool['specs'])), (2, 40))
         fire = next(row for row in pool['specs'] if (row['class_name'], row['spec_name']) == ('Mage', 'Fire'))
-        self.assertEqual((fire['coverage'], fire['avg_keystone_level']), ('1/160', 15))
+        self.assertEqual((fire['coverage'], fire['avg_keystone_level']), ('1/20', 15))
         self.assertEqual(PtrMplusSample.objects.count(), 3)
         with self.assertRaises(CommandError):
             call_command('sync_ptr_mplus_stats', '--max-pages', '0', stdout=StringIO())
@@ -412,16 +447,44 @@ class PtrMplusCollectionTests(TestCase):
             sync.assert_called_once_with(lookback_days=3, max_pages=4, max_fights=6,
                                          skip_discover=True, skip_details=True, dry_run=True)
 
-    def test_monitor_runs_every_six_hours_and_respects_disabled_config(self):
+    def test_default_timer_sync_is_explicit_offline_and_idempotent(self):
+        config = get_ptr_mplus_config()
+        config.dungeon_timers_json = {str(IRON_DOCKS): {'par_time_ms': 1800000}}
+        config.sample_cap_per_spec = 17
+        config.last_report_watermark_ms = 1790000000000
+        config.save()
+        command = 'botend.management.commands.sync_ptr_mplus_stats'
+        with patch(f'{command}.sync_ptr_mplus') as sync:
+            call_command('sync_ptr_mplus_stats', '--summary-only', stdout=StringIO())
+            config.refresh_from_db()
+            self.assertEqual(config.dungeon_timers_json, {str(IRON_DOCKS): {'par_time_ms': 1800000}})
+            for changed in (True, False):
+                output = StringIO()
+                call_command('sync_ptr_mplus_stats', '--sync-default-timers', stdout=output)
+                self.assertIs(json.loads(output.getvalue())['default_timers_changed'], changed)
+                config.refresh_from_db()
+                self.assertEqual(config.dungeon_timers_json, DEFAULT_PTR_DUNGEON_TIMERS)
+                self.assertEqual((config.sample_cap_per_spec, config.last_report_watermark_ms), (17, 1790000000000))
+            output = StringIO()
+            call_command('sync_ptr_mplus_stats', '--sync-default-timers', '--recompute-only', stdout=output)
+            self.assertEqual(json.loads(output.getvalue())['publish']['total_specs'], 40)
+            sync.assert_not_called()
+
+    def test_monitor_runs_hourly_and_respects_disabled_config(self):
         from LMonitor.config import Monitor_Type_BaseObject_List
 
         self.assertIs(Monitor_Type_BaseObject_List[-1], PtrMplusMonitor)
         self.assertIn('PtrMplusMonitor', LONG_MONITOR_TASKS)
         wait = monitor_default_wait_time('PtrMplusMonitor')
-        self.assertEqual(wait, 21600)
-        task = MonitorTask.objects.create(name='PtrMplusMonitor', target='', type=len(Monitor_Type_BaseObject_List) - 1,
-                                          last_scan_time=NOW, wait_time=wait)
-        self.assertEqual(monitor_task_due_at(task, now=NOW + timedelta(hours=6)), NOW + timedelta(hours=6))
+        self.assertEqual(wait, 3600)
+        plugin_index = len(Monitor_Type_BaseObject_List) - 1
+        task = MonitorTask.objects.create(name='PtrMplusMonitor', target='', type=plugin_index,
+                                          last_scan_time=NOW, wait_time=21600)
+        sync_monitortasks_from_plugin_list(Monitor_Type_BaseObject_List, skip_indexes=range(plugin_index))
+        task.refresh_from_db()
+        self.assertEqual(task.wait_time, wait)
+        self.assertIsNone(monitor_task_due_at(task, now=NOW + timedelta(minutes=59)))
+        self.assertEqual(monitor_task_due_at(task, now=NOW + timedelta(hours=1)), NOW + timedelta(hours=1))
         monitor = PtrMplusMonitor(None, task)
         summary = dict(enabled=True, discovery={'discovered': 2}, details={'fetched': 1},
                        spec_count=3, synced_at=NOW.isoformat())

@@ -4,6 +4,7 @@ from collections import defaultdict
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone as dt_timezone
 from math import isfinite
+from operator import itemgetter
 
 from django.utils import timezone
 
@@ -18,12 +19,12 @@ DEFAULT_PTR_DUNGEON_TIMERS = {
     str(encounter): dict(encounter_id=encounter, map_id=map_id, challenge_mode_id=challenge,
                          name_en=name, name_zh=DUNGEON_CN[name], par_time_ms=seconds * 1000)
     for encounter, map_id, challenge, name, seconds in (
-        (IRON_DOCKS_ENCOUNTER_ID, 1195, 169, 'Iron Docks', 1800),
+        (IRON_DOCKS_ENCOUNTER_ID, 1195, 169, 'Iron Docks', 1920),
         (162811, 2811, 558, "Magisters' Terrace", 2040),
         (162874, 2874, 560, 'Maisara Caverns', 1980),
         (112284, 2284, 380, 'Sanguine Depths', 1980),
-        (60725, 725, 541, 'The Stonecore', 1800),
-        (161841, 1841, 251, 'The Underrot', 1800),
+        (60725, 725, 541, 'The Stonecore', 1980),
+        (161841, 1841, 251, 'The Underrot', 1860),
         (63062, 3062, 593, "Thraegar's Stand", 1800),
         (162451, 2451, 403, 'Uldaman: Legacy of Tyr', 1980),
     )
@@ -116,11 +117,6 @@ def iron_docks_fallback_time_ms(raw, *, par_time_ms, min_keystone_level):
     return None
 
 
-def ptr_sample_cap(config, *, encounter_id=None):
-    timers = config.dungeon_timers_json or DEFAULT_PTR_DUNGEON_TIMERS
-    return config.sample_cap_per_spec * (len(timers) if encounter_id is None else 1)
-
-
 def _utc(value):
     if isinstance(value, datetime) and timezone.is_aware(value):
         return value.astimezone(dt_timezone.utc)
@@ -155,13 +151,21 @@ def _sample_entry(sample):
 
 def select_spec_samples(samples, *, as_of=None, sample_cap=20, min_keystone_level=15,
                         decay_factor=0.8, decay_cap_days=7, cutoff_at=None, encounter_id=None, rank_by_damage=True):
-    """每个副本分别去重和限额，综合选样按同一优先级合并。"""
+    """在指定范围内按角色和副本去重，每专精选取最高优先级的日志。"""
+    ranked = _rank_spec_samples(samples, as_of=as_of, min_keystone_level=min_keystone_level,
+                                decay_factor=decay_factor, decay_cap_days=decay_cap_days, cutoff_at=cutoff_at,
+                                encounter_id=encounter_id, rank_by_damage=rank_by_damage)
+    return {spec: rows[:max(0, sample_cap)] for spec, rows in ranked.items()}
+
+
+def _rank_spec_samples(samples, *, as_of, min_keystone_level, decay_factor, decay_cap_days,
+                       cutoff_at, encounter_id, rank_by_damage):
     reference = _utc(as_of if as_of is not None else timezone.now())
     cutoff = _utc(cutoff_at)
     if reference is None or (cutoff_at is not None and cutoff is None):
         raise ValueError('选样基准时间和截止时间必须带时区。')
     encounter_filter = integer(encounter_id)
-    by_spec = defaultdict(lambda: defaultdict(dict))
+    by_spec = defaultdict(dict)
     for sample in samples:
         entry = _sample_entry(sample)
         dps, level = numeric(entry.get('dps')), integer(entry.get('keystone_level'))
@@ -179,32 +183,30 @@ def select_spec_samples(samples, *, as_of=None, sample_cap=20, min_keystone_leve
                              decay_factor=decay_factor, decay_cap_days=decay_cap_days)
         if score is None:
             continue
-        identity = (normalize_combatant_realm(entry.get('realm')), name)
+        identity = (encounter, normalize_combatant_realm(entry.get('realm')), name)
         order = (-score['effective_level'], -level, reference - started, -dps if rank_by_damage else 0,
                  str(entry.get('report_code') or ''), integer(entry.get('fight_id')) or 0,
                  integer(entry.get('actor_id')) or 0)
-        characters = by_spec[spec][encounter]
+        characters = by_spec[spec]
         previous = characters.get(identity)
         if previous is None or order < previous[0]:
             characters[identity] = (order, {
                 **dict.fromkeys(FIGHT_FIELDS), **entry, **score,
                 'fight_started_at': started, 'encounter_id': encounter, 'keystone_level': level, 'dps': dps,
             })
-    def priority(item):
-        return item[0]
-
-    cap = max(0, sample_cap)
-    result = {}
-    for spec, dungeons in sorted(by_spec.items()):
-        selected = [item for characters in dungeons.values()
-                    for item in sorted(characters.values(), key=priority)[:cap]]
-        result[spec] = [entry for _, entry in sorted(selected, key=priority)]
-    return result
+    return {spec: [entry for _, entry in sorted(characters.values(), key=itemgetter(0))]
+            for spec, characters in sorted(by_spec.items())}
 
 
 def select_all_spec_samples_from_db(config=None, *, as_of=None, encounter_id=None):
     if config is None:
         config = get_ptr_mplus_config(persist=False)
+    ranked = rank_ptr_spec_samples_from_db(config, as_of=as_of, encounter_id=encounter_id)
+    return {spec: rows[:max(0, config.sample_cap_per_spec)] for spec, rows in ranked.items()}
+
+
+def rank_ptr_spec_samples_from_db(config, *, as_of=None, encounter_id=None):
+    """一次读取合格样本并去重排序，供综合和单副本分别截取。"""
     rows = PtrMplusSample.objects.select_related('fight').filter(
         fight__zone_id=config.zone_id, fight__is_timed=True, fight__fetch_status='fetched',
         fight__keystone_level__gte=config.min_keystone_level,
@@ -216,7 +218,6 @@ def select_all_spec_samples_from_db(config=None, *, as_of=None, encounter_id=Non
         rows = rows.filter(fight__encounter_id__in=timers)
     if config.cutoff_at is not None:
         rows = rows.filter(fight__fight_started_at__gte=config.cutoff_at)
-    return select_spec_samples(rows.iterator(), as_of=as_of, sample_cap=config.sample_cap_per_spec,
-                               min_keystone_level=config.min_keystone_level, decay_factor=config.decay_factor,
-                               decay_cap_days=config.decay_cap_days, cutoff_at=config.cutoff_at,
-                               encounter_id=encounter_id)
+    return _rank_spec_samples(rows.iterator(), as_of=as_of, min_keystone_level=config.min_keystone_level,
+                              decay_factor=config.decay_factor, decay_cap_days=config.decay_cap_days,
+                              cutoff_at=config.cutoff_at, encounter_id=encounter_id, rank_by_damage=True)

@@ -123,7 +123,7 @@ class PtrMplusPortalTests(TestCase):
         self.assertEqual(self.client.post(API).status_code, 405)
         rankings_page = self.client.get(RANKINGS)
         self.assertContains(rankings_page, '12.2 PTR 大秘境 DPS 榜单')
-        self.assertContains(rankings_page, '每副本每专精最多取 20 份')
+        self.assertContains(rankings_page, '综合榜每专精总计最多 20 份')
         board = BeautifulSoup(self.client.get(RANKINGS).content, 'html.parser')
         self.assertIsNotNone(board.select_one('.mplus-rank-shell .mplus-rank-panel'))
         self.assertFalse(board.select_one('.ptr-rank-method-fold').has_attr('open'))
@@ -143,15 +143,15 @@ class PtrMplusPortalTests(TestCase):
         rankings = self.client.get(API).json()
         self.assertEqual((rankings['status'], rankings['data']['branch'], rankings['data']['zone_id']), ('ok', 'ptr', 64))
         self.assertEqual(len(rankings['data']['scopes']), 9)
-        self.assertEqual(rankings['data']['method']['overall_sample_cap_per_spec'], 160)
-        self.assertContains(self.client.get(SPECS), '汇总各副本入选样本，每副本每专精最多 20 份')
-        self.assertContains(self.client.get(SPECS), '6/160')
+        self.assertEqual(rankings['data']['method']['sample_cap_per_spec'], 20)
+        self.assertContains(self.client.get(SPECS), '全副本综合选样，每专精总计最多 20 份')
+        self.assertContains(self.client.get(SPECS), '6/20')
         with patch('botend.portal.ptr_mplus.reverse', side_effect=lambda viewname: reverse(viewname)):
             page = self.client.get(BALANCE)
         document = BeautifulSoup(page.content, 'html.parser')
         for title in ('热门天赋树', '天赋模板与变化', '日志属性绿字区间', '组合选取率', '装备热门度',
                       '宝石热门度', '附魔热门度', '战斗消耗品', '种族分布', '入选限时日志',
-                      '每个副本去重后最多入选 20 份，共 6/160 份'):
+                      '全副本按角色和副本去重，本专精共入选 6/20 份'):
             self.assertContains(page, title)
         for selector in ('.spec-detail-page .spec-overview-hero', '.stat-strip', '.secondary-stat-grid',
                          '.gear-slot-grid', '.enchant-popularity-matrix', '.popularity-card-grid'):
@@ -264,6 +264,8 @@ class PtrMplusBrowserTests(StaticLiveServerTestCase):
             'enabled': True, 'auto_news': False,
         })
         PtrSpotlightItem.objects.create(kind='news', title='测试服副本开放', url=BALANCE)
+        for title, url in (('PTR 全职业数据', SPECS), ('PTR 大秘境 DPS 榜单', RANKINGS)):
+            PtrSpotlightItem.objects.get_or_create(kind='tool', url=url, defaults={'title': title, 'enabled': True})
         publish_fixture()
         screenshots = environ.get('LMONITOR_PTR_MPLUS_SCREENSHOTS')
         tailwind = environ.get('LMONITOR_PTR_MPLUS_HOME_TAILWIND')
@@ -349,10 +351,10 @@ class PtrMplusBrowserTests(StaticLiveServerTestCase):
                             method.locator('summary').click()
                             self.assertTrue(method.evaluate('el => el.open'))
                             expect(method.locator('[data-rank-dedup]')).to_contain_text('忽略 WCL 上传区服差异')
-                            expect(method.locator('[data-rank-dedup]')).to_contain_text('每专精最多 160 份')
+                            expect(method.locator('[data-rank-dedup]')).to_contain_text('综合榜每专精总计最多 20 份')
                             expect(method.locator('[data-rank-method]')).to_contain_text('0.8^min(天数, 7)')
                             expect(method.locator('[data-method-timers] span')).to_have_count(8)
-                            expect(method.get_by_text('钢铁码头 1,800 秒')).to_be_visible()
+                            expect(method.get_by_text('钢铁码头 1,920 秒')).to_be_visible()
                             capture('rankings-method')
                             method.locator('summary').click()
                             page.get_by_role('tab', name='输出 (DPS)').press('ArrowRight')

@@ -15,7 +15,7 @@ from botend.common.api import BaseJsonAPIView
 from botend.constants.wow import CLASS_CN, CLASS_COLOR, CLASS_SPEC_MAP, SPEC_ICON, canonical_class_spec
 from botend.services.content_image_display import display_image_url
 from botend.services.ptr_mplus_dps_rankings import _scope_definitions, load_ptr_dps_rankings, ptr_spec_identity
-from botend.services.ptr_mplus_selection import get_ptr_mplus_config, ptr_sample_cap
+from botend.services.ptr_mplus_selection import get_ptr_mplus_config
 
 
 ROLE_LABELS = {'dps': '输出', 'tank': '坦克', 'healer': '治疗'}
@@ -53,7 +53,7 @@ class PtrMplusSpecsView(View):
 
         config = get_ptr_mplus_config(persist=False)
         index = load_ptr_spec_index() or {}
-        overall_cap = ptr_sample_cap(config)
+        sample_cap = index.get('sample_cap_per_spec', config.sample_cap_per_spec)
         saved = {(row['class_name'], row['spec_name']): row for row in index.get('specs', [])}
         classes = []
         for class_name, spec_names in CLASS_SPEC_MAP.items():
@@ -62,7 +62,7 @@ class PtrMplusSpecsView(View):
                 row = saved.get((class_name, spec_name), {})
                 spec = ptr_spec_identity(class_name, spec_name)
                 spec.update(role_label=ROLE_LABELS[spec['role']], sample_size=row.get('sample_size', 0),
-                            sample_cap=row.get('sample_cap', overall_cap),
+                            sample_cap=row.get('sample_cap', sample_cap),
                             avg_keystone_level=row.get('avg_keystone_level'),
                             name=spec['spec_name_cn'], icon=display_image_url(SPEC_ICON[class_name, spec_name]))
                 specs.append(spec)
@@ -75,7 +75,7 @@ class PtrMplusSpecsView(View):
             'classes': classes, 'covered': index.get('covered_specs', 0), 'total_fights': index.get('total_fights', 0),
             'total_specs': sum(map(len, CLASS_SPEC_MAP.values())), 'generated': snapshot_timestamp(index.get('generated_at')),
             'season_name': index.get('season_name', config.season_name),
-            'sample_cap_per_dungeon': index.get('sample_cap_per_dungeon') if index else config.sample_cap_per_spec,
+            'sample_cap_per_spec': sample_cap,
         })
 
 

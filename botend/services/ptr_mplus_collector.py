@@ -52,7 +52,8 @@ query PtrMplusCombatants($code:String!, $fightId:Int!, $start:Float!, $end:Float
 }
 """
 DEFERRED_ERRORS = {'budget_wait', 'rate_limit', 'admission_busy'}
-REPORT_OVERLAP_MS = 86400 * 1000
+DAY_MS = 86400 * 1000
+REPORT_OVERLAP_MS = 3 * DAY_MS
 
 
 class PtrWclClient(SpecDetailBase):
@@ -164,7 +165,7 @@ def discover_zone_reports(client, config, *, lookback_days=None, max_pages=DISCO
     if lookback_days is None and config.last_report_watermark_ms is not None:
         start = config.last_report_watermark_ms - REPORT_OVERLAP_MS
     else:
-        start = end - (7 if lookback_days is None else lookback_days) * REPORT_OVERLAP_MS
+        start = end - (7 if lookback_days is None else lookback_days) * DAY_MS
     variables = dict(zoneId=config.zone_id, startTime=max(0, start), endTime=end)
     summary = dict(pages=0, reports=0, eligible=0, discovered=0, complete=False,
                    deferred=False, reason='', watermark_ms=config.last_report_watermark_ms)

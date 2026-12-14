@@ -6,24 +6,26 @@ from contextlib import nullcontext
 from django.core.management.base import BaseCommand, CommandError
 
 from botend.constants.wow import CLASS_SPEC_MAP
-from botend.models import MonitorTask, MonitorTaskLeaseLost, PtrMplusFight, PtrMplusSample
+from botend.models import MonitorTask, MonitorTaskLeaseLost, PtrMplusConfig, PtrMplusFight, PtrMplusSample
 from botend.services.monitor_task_execution import MonitorTaskAdmissionBusy, monitor_task_execution
 from botend.services.ptr_mplus_collector import DISCOVERY_MAX_PAGES, sync_ptr_mplus
 from botend.services.ptr_mplus_items import list_pending_ptr_item_icons, sync_ptr_mplus_items
-from botend.services.ptr_mplus_selection import get_ptr_mplus_config, ptr_sample_cap, select_all_spec_samples_from_db
+from botend.services.ptr_mplus_selection import (
+    DEFAULT_PTR_DUNGEON_TIMERS, get_ptr_mplus_config, select_all_spec_samples_from_db,
+)
 from botend.services.ptr_mplus_spec_stats import publish_ptr_mplus_snapshots
 
 
 def pool_summary(config):
     selected = select_all_spec_samples_from_db(config)
-    overall_cap = ptr_sample_cap(config)
+    cap = config.sample_cap_per_spec
     specs = []
     for class_name, spec_names in CLASS_SPEC_MAP.items():
         for spec_name in spec_names:
             rows = selected.get((class_name, spec_name), ())
             count = len(rows)
             specs.append(dict(class_name=class_name, spec_name=spec_name, selected=count,
-                              cap=overall_cap, coverage=f'{count}/{overall_cap}',
+                              cap=cap, coverage=f'{count}/{cap}',
                               avg_keystone_level=round(sum(row['keystone_level'] for row in rows) / count, 2)
                               if count else None))
     return dict(zone_id=config.zone_id, season_name=config.season_name, enabled=config.enabled,
@@ -45,6 +47,8 @@ class Command(BaseCommand):
         parser.add_argument('--summary-only', action='store_true', help='仅从本地库输出 40 个专精的当前选样统计。')
         parser.add_argument('--recompute-only', action='store_true', help='从本地库重算并发布 PTR 快照。')
         parser.add_argument('--skip-publish', action='store_true', help='同步数据后跳过快照发布。')
+        parser.add_argument('--sync-default-timers', action='store_true',
+                            help='用当前默认值覆盖已保存的副本限时。可与 --recompute-only 或 --lookback-days 同用。')
         parser.add_argument('--sync-items', action='store_true',
                             help='仅补全 PTR 装备，和 --recompute-only 一起使用可立即发布快照。')
         parser.add_argument('--max-items', type=int, default=None,
@@ -61,11 +65,12 @@ class Command(BaseCommand):
         if max_items is not None and max_items < 0:
             raise CommandError('装备补全上限必须为非负整数。')
         sync_items = options['sync_items']
+        sync_default_timers = options['sync_default_timers']
         recompute = options['recompute_only']
         dry_run = options['dry_run']
         skip_publish = options['skip_publish']
         if options['list_pending_icons']:
-            if sync_items or recompute or options['summary_only'] or dry_run or skip_publish:
+            if sync_items or sync_default_timers or recompute or options['summary_only'] or dry_run or skip_publish:
                 raise CommandError('--list-pending-icons 仅能单独运行。')
             for url in list_pending_ptr_item_icons():
                 self.stdout.write(url)
@@ -74,6 +79,8 @@ class Command(BaseCommand):
             raise CommandError('--recompute-only 与 --summary-only、--dry-run、--skip-publish 互斥。')
         if sync_items and (options['summary_only'] or dry_run):
             raise CommandError('--sync-items 与 --summary-only、--dry-run 互斥。')
+        if sync_default_timers and (options['summary_only'] or dry_run):
+            raise CommandError('--sync-default-timers 与 --summary-only、--dry-run 互斥。')
         result = {}
         if not options['summary_only']:
             sync_options = dict(
@@ -85,10 +92,19 @@ class Command(BaseCommand):
             # 离线重算和同步发布都与自动任务共用租约。
             try:
                 with (monitor_task_execution('PtrMplusMonitor') if registered else nullcontext()):
+                    if sync_default_timers:
+                        config, created = PtrMplusConfig.objects.get_or_create(
+                            pk=1, defaults={'dungeon_timers_json': DEFAULT_PTR_DUNGEON_TIMERS},
+                        )
+                        changed = config.dungeon_timers_json != DEFAULT_PTR_DUNGEON_TIMERS
+                        if changed:
+                            config.dungeon_timers_json = DEFAULT_PTR_DUNGEON_TIMERS
+                            config.save(update_fields=['dungeon_timers_json', 'updated_at'])
+                        result['default_timers_changed'] = created or changed
                     if sync_items:
                         config = get_ptr_mplus_config(persist=False)
                         result['items'] = sync_ptr_mplus_items(config, limit=max_items or 0)
-                    elif not recompute:
+                    elif not recompute and (not sync_default_timers or lookback is not None):
                         result['sync'] = sync_ptr_mplus(**sync_options)
                     if recompute or ('sync' in result and not dry_run and not skip_publish and result['sync']['enabled']):
                         result['publish'] = publish_ptr_mplus_snapshots()

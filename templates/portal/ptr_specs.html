@@ -22,7 +22,7 @@
                     <span class="ptr-branch">12.2 PTR</span>
                 </div>
                 <p>已覆盖 {{ covered }}/{{ total_specs }} 专精 · {{ total_fights }} 场限时战斗 · {% if generated %}更新于 <time datetime="{{ generated|date:'c' }}">{{ generated|timezone:'Asia/Shanghai'|date:'m-d H:i' }}</time>（北京时间）{% else %}等待快照{% endif %}</p>
-                {% if sample_cap_per_dungeon %}<p>汇总各副本入选样本，每副本每专精最多 {{ sample_cap_per_dungeon }} 份。</p>{% endif %}
+                <p>全副本综合选样，每专精总计最多 {{ sample_cap_per_spec }} 份。</p>
             </div>
             <a class="ptr-page-link" href="{% url 'portal_ptr_mplus_dps_rankings' %}">PTR 大秘境 DPS 榜单</a>
         </header>

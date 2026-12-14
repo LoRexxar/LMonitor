@@ -402,7 +402,7 @@
 
         <section class="section-block" aria-labelledby="ptr-runs-title">
             <h4 id="ptr-runs-title">入选限时日志</h4>
-            {% if summary.sample_cap_per_dungeon %}<p class="text-muted">每个副本去重后最多入选 {{ summary.sample_cap_per_dungeon }} 份，共 {{ summary.sample_size }}/{{ summary.sample_cap }} 份。</p>{% endif %}
+            <p class="text-muted">全副本按角色和副本去重，本专精共入选 {{ summary.sample_size }}/{{ summary.sample_cap }} 份。</p>
             <div class="ptr-detail-table-scroll" tabindex="0" role="region" aria-label="入选限时日志明细">
                 <table class="data-table ptr-runs-table">
                     <thead>

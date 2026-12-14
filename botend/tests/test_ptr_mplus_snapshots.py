@@ -18,6 +18,7 @@ from botend.models import (
 from botend.services.gear_builder_branch import PTR_SEASON
 from botend.services.ptr_mplus_dps_rankings import (
     build_ptr_dps_rankings_payload, load_ptr_dps_rankings, ptr_mplus_snapshot_dir, publish_ptr_dps_rankings,
+    select_ptr_rankings_samples,
 )
 from botend.services.ptr_mplus_selection import (
     DEFAULT_PTR_DUNGEON_TIMERS, get_ptr_mplus_config, select_all_spec_samples_from_db,
@@ -142,46 +143,47 @@ class PtrSnapshotTests(TestCase):
         publish_ptr_spec_stats(self.config, as_of=NOW)
         self.assertEqual(load_ptr_spec_summary('Mage', 'Fire')['sample_size'], 0)
 
-    def test_overall_contains_every_dungeon_selection_with_matching_spec_counts(self):
-        self.config.sample_cap_per_spec = 2
+    def test_overall_and_dungeon_rankings_apply_independent_spec_caps(self):
         self.config.dungeon_timers_json = {
             str(dungeon): DEFAULT_PTR_DUNGEON_TIMERS[str(dungeon)] for dungeon in (IRON_DOCKS, STONECORE)
         }
         for dungeon, level in ((IRON_DOCKS, 22), (STONECORE, 15)):
-            for i in range(3):
-                self.sample(f'{dungeon}-{i}', dungeon=dungeon, level=level, player=f'角色{i}', dps=200 - i)
+            for i in range(22):
+                self.sample(f'{dungeon}-{i}', dungeon=dungeon, level=level, player=f'角色{i + 1}', dps=200 - i)
             self.sample(f'{dungeon}-repeat', dungeon=dungeon, level=level, player='角色0', dps=100)
+        self.sample('iron-best', dungeon=IRON_DOCKS, level=22, player='角色0', dps=201)
+        self.sample('stone-best', dungeon=STONECORE, level=23, player='角色0', dps=80)
         self.sample('tank', dungeon=STONECORE, class_name='Druid', spec_name='Guardian')
         self.sample('outside-season', dungeon=900, level=25, dps=5000)
 
+        with self.assertNumQueries(1):
+            by_scope = select_ptr_rankings_samples(self.config, as_of=NOW)
         overall = select_all_spec_samples_from_db(self.config, as_of=NOW)
+        self.assertEqual(by_scope['overall'], overall)
         payload = build_ptr_dps_rankings_payload(self.config, as_of=NOW)
-        self.assertEqual(payload['method']['overall_sample_cap_per_spec'], 4)
-        self.assertEqual(payload['summary']['total_samples'], 5)
-        self.assertEqual(payload['rankings']['overall'][0]['sample_cap'], 4)
-        self.assertEqual(payload['rankings']['overall'][0]['average_dps'], 199.5)
+        self.assertEqual(payload['method']['sample_cap_per_spec'], 20)
+        self.assertNotIn('overall_sample_cap_per_spec', payload['method'])
+        self.assertEqual(payload['summary']['total_samples'], 21)
+        fire_rank = payload['rankings']['overall'][0]
+        self.assertEqual((fire_rank['sample_size'], fire_rank['sample_cap']), (20, 20))
+        self.assertEqual([row['count'] for row in fire_rank['dungeon_breakdown']], [19, 1])
         for dungeon in (IRON_DOCKS, STONECORE):
             single = select_all_spec_samples_from_db(self.config, as_of=NOW, encounter_id=dungeon)
-            for role, scopes in payload['role_rankings'].items():
-                board = {(row['class_name'], row['spec_name']): row for row in scopes[f'dungeon:{dungeon}']}
-                for cls, spec in (key for key in SPEC_ROLE if SPEC_ROLE[key] == role):
-                    with self.subTest(dungeon=dungeon, class_name=cls, spec_name=spec):
-                        cell = [row for row in overall.get((cls, spec), []) if row['encounter_id'] == dungeon]
-                        self.assertEqual(cell, single.get((cls, spec), []))
-                        self.assertEqual(len(cell), board.get((cls, spec), {}).get('sample_size', 0))
-                        if cell:
-                            self.assertEqual(board[cls, spec]['sample_cap'], 2)
+            with self.subTest(dungeon=dungeon):
+                self.assertEqual(by_scope[f'dungeon:{dungeon}'], single)
+                board = payload['rankings'][f'dungeon:{dungeon}'][0]
+                self.assertEqual((board['sample_size'], board['sample_cap']), (20, 20))
 
-        self.assertEqual(publish_ptr_mplus_snapshots(self.config, as_of=NOW)['total_samples'], 5)
+        self.assertEqual(publish_ptr_mplus_snapshots(self.config, as_of=NOW)['total_samples'], 21)
         self.assertEqual(load_ptr_dps_rankings(), payload)
-        self.assertEqual(publish_ptr_spec_stats(self.config, as_of=NOW)['total_samples'], 5)
+        self.assertEqual(publish_ptr_spec_stats(self.config, as_of=NOW)['total_samples'], 21)
         fire = load_ptr_spec_summary('Mage', 'Fire')
         runs = [row['report_code'] for row in fire['selected_runs']]
-        self.assertEqual(runs, [f'{dungeon}-{i}' for dungeon in (IRON_DOCKS, STONECORE) for i in range(2)])
-        self.assertEqual((fire['sample_size'], fire['sample_cap'], fire['sample_cap_per_dungeon']), (4, 4, 2))
-        self.assertEqual(fire['dps']['avg'], 199.5)
+        self.assertEqual(runs, ['stone-best', 'iron-best', *(f'{IRON_DOCKS}-{i}' for i in range(18))])
+        self.assertEqual((fire['sample_size'], fire['sample_cap']), (20, 20))
+        self.assertEqual(fire['dps']['avg'], fire_rank['average_dps'])
         index = load_ptr_spec_index()
-        self.assertEqual(next(row['coverage'] for row in index['specs'] if row['spec_name'] == 'Fire'), '4/4')
+        self.assertEqual(next(row['coverage'] for row in index['specs'] if row['spec_name'] == 'Fire'), '20/20')
 
     def test_exact_wcl_facts_ptr_talent_nodes_and_item_display(self):
         spec = dict(class_name='Druid', spec_name='Balance')
@@ -353,6 +355,23 @@ class PtrSnapshotTests(TestCase):
         path.write_bytes(b'{invalid')
         (path.parent / 'index.json').write_bytes(b'{"branch":"retail"}')
         (path.parent / 'Mage' / 'Fire' / 'summary.json').write_bytes(b'[]')
+        self.assertIsNone(load_ptr_dps_rankings())
+        self.assertIsNone(load_ptr_spec_index())
+        self.assertIsNone(load_ptr_spec_summary('Mage', 'Fire'))
+
+    def test_snapshots_generated_with_per_dungeon_caps_wait_for_recompute(self):
+        self.sample('available')
+        publish_ptr_mplus_snapshots(self.config, as_of=NOW)
+        directory = ptr_mplus_snapshot_dir()
+        for relative_path, key, value in (
+            ('dps-rankings.json', 'overall_sample_cap_per_spec', 160),
+            ('index.json', 'sample_cap_per_dungeon', 20),
+            ('Mage/Fire/summary.json', 'sample_cap_per_dungeon', 20),
+        ):
+            path = directory / relative_path
+            payload = json.loads(path.read_text(encoding='utf-8'))
+            (payload['method'] if relative_path == 'dps-rankings.json' else payload)[key] = value
+            path.write_text(json.dumps(payload), encoding='utf-8')
         self.assertIsNone(load_ptr_dps_rankings())
         self.assertIsNone(load_ptr_spec_index())
         self.assertIsNone(load_ptr_spec_summary('Mage', 'Fire'))

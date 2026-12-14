@@ -15,7 +15,7 @@ from botend.services.ptr_mplus_dps_rankings import (
     LOW_SAMPLE_THRESHOLD, _load_snapshot, build_ptr_dps_rankings_payload, dungeon_breakdown,
     ptr_dungeon_name, ptr_mplus_snapshot_dir, ptr_spec_identity, select_ptr_rankings_samples, selected_totals,
 )
-from botend.services.ptr_mplus_selection import get_ptr_mplus_config, ptr_sample_cap, select_all_spec_samples_from_db
+from botend.services.ptr_mplus_selection import get_ptr_mplus_config, select_all_spec_samples_from_db
 from botend.services.spec_stats_service import SpecStatsService, _ms_to_time
 from botend.wow.talents.metadata import TalentMetadataProvider
 from botend.wow.talents.versioning import TalentVersionResolver
@@ -89,7 +89,7 @@ def _build_spec_summary(class_name, spec_name, selected_rows, config, as_of, pro
     stats.update(
         ptr_spec_identity(class_name, spec_name),
         branch='ptr', zone_id=config.zone_id, season_name=config.season_name, generated_at=as_of.isoformat(),
-        sample_size=count, sample_cap=ptr_sample_cap(config), sample_cap_per_dungeon=config.sample_cap_per_spec,
+        sample_size=count, sample_cap=config.sample_cap_per_spec,
         low_sample=count < LOW_SAMPLE_THRESHOLD,
         avg_keystone_level=round(mean(record['keystone_level'] for record in records), 1) if count else None,
         dungeon_breakdown=dungeon_breakdown(selected_rows, config),
@@ -131,7 +131,7 @@ def _build_spec_snapshots(config, selected, as_of):
         specs.extend(class_specs)
     index = dict(selected_totals(selected), branch='ptr', zone_id=config.zone_id,
                  season_name=config.season_name, generated_at=as_of.isoformat(),
-                 sample_cap_per_dungeon=config.sample_cap_per_spec,
+                 sample_cap_per_spec=config.sample_cap_per_spec,
                  talent_version_available=provider is not None,
                  covered_specs=sum(spec['has_data'] for spec in specs), total_specs=len(specs),
                  classes=classes, specs=specs)
@@ -167,7 +167,10 @@ def publish_ptr_mplus_snapshots(config=None, *, as_of=None):
 
 
 def load_ptr_spec_index():
-    return _load_snapshot(ptr_mplus_snapshot_dir() / 'index.json', {'classes': list, 'specs': list})
+    payload = _load_snapshot(ptr_mplus_snapshot_dir() / 'index.json', {'classes': list, 'specs': list})
+    if payload is not None and 'sample_cap_per_dungeon' not in payload:
+        return payload
+    return None
 
 
 def load_ptr_spec_summary(class_name, spec_name):
@@ -179,6 +182,7 @@ def load_ptr_spec_summary(class_name, spec_name):
     class_name, spec_name = identity
     path = ptr_mplus_snapshot_dir() / class_name / spec_name / 'summary.json'
     payload = _load_snapshot(path, {'selected_runs': list, 'sample_size': int})
-    if payload is not None and (payload.get('class_name'), payload.get('spec_name')) == identity:
+    if (payload is not None and 'sample_cap_per_dungeon' not in payload
+            and (payload.get('class_name'), payload.get('spec_name')) == identity):
         return payload
     return None

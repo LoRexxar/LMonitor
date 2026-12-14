@@ -14,8 +14,7 @@ from botend.services.mplus_dps_rankings_service import (
     _identity_payload, _project_local_tiers, _rank, _tier_method, atomic_write_payload,
 )
 from botend.services.ptr_mplus_selection import (
-    DEFAULT_PTR_DUNGEON_TIMERS, dungeon_par_time_ms, get_ptr_mplus_config, ptr_sample_cap,
-    select_all_spec_samples_from_db,
+    DEFAULT_PTR_DUNGEON_TIMERS, dungeon_par_time_ms, get_ptr_mplus_config, rank_ptr_spec_samples_from_db,
 )
 
 LOW_SAMPLE_THRESHOLD = 5
@@ -72,7 +71,7 @@ def selected_totals(selected):
                 total_samples=sum(map(len, selected.values())))
 
 
-def _rank_scope(selected, config, sample_cap):
+def _rank_scope(selected, config):
     by_role = {role: [] for role, _ in ROLES}
     for (class_name, spec_name), rows in selected.items():
         if not rows:
@@ -81,7 +80,7 @@ def _rank_scope(selected, config, sample_cap):
         dps = [row['dps'] for row in rows]
         levels = [row['keystone_level'] for row in rows]
         times = [row['fight_started_at'] for row in rows]
-        item.update(sample_size=len(rows), sample_cap=sample_cap,
+        item.update(sample_size=len(rows), sample_cap=config.sample_cap_per_spec,
                     low_sample=len(rows) < LOW_SAMPLE_THRESHOLD,
                     average_dps=mean(dps), median_dps=median(dps), lower_dps=min(dps), highest_dps=max(dps),
                     avg_keystone_level=round(mean(levels), 1), min_keystone_level=min(levels),
@@ -100,12 +99,17 @@ def _rank_scope(selected, config, sample_cap):
 
 
 def select_ptr_rankings_samples(config, *, as_of):
-    """从同一批入选样本生成综合和单副本范围。"""
-    overall = select_all_spec_samples_from_db(config, as_of=as_of)
-    by_scope = defaultdict(lambda: defaultdict(list), overall=overall)
-    for spec, rows in overall.items():
+    """综合榜和单本榜各自从同一批去重记录取前 N 份。"""
+    ranked = rank_ptr_spec_samples_from_db(config, as_of=as_of)
+    cap = max(0, config.sample_cap_per_spec)
+    by_scope = {'overall': {spec: rows[:cap] for spec, rows in ranked.items()}}
+    per_dungeon = defaultdict(lambda: defaultdict(list))
+    for spec, rows in ranked.items():
         for row in rows:
-            by_scope[f"dungeon:{row['encounter_id']}"][spec].append(row)
+            dungeon_rows = per_dungeon[row['encounter_id']][spec]
+            if len(dungeon_rows) < cap:
+                dungeon_rows.append(row)
+    by_scope.update({f'dungeon:{encounter}': selected for encounter, selected in per_dungeon.items()})
     return by_scope
 
 
@@ -121,10 +125,9 @@ def build_ptr_dps_rankings_payload(config, *, samples_by_scope=None, as_of=None)
     for scope in scopes:
         key = scope['key']
         selected = samples_by_scope.get(key, {})
-        sample_cap = ptr_sample_cap(config, encounter_id=scope['dungeon_id'])
         totals = selected_totals(selected)
         scope.update(has_samples=bool(totals['total_samples']), sample_count=totals['total_samples'])
-        for role, items in _rank_scope(selected, config, sample_cap).items():
+        for role, items in _rank_scope(selected, config).items():
             role_rankings[role][key] = items
         all_scope_times.extend(row['fight_started_at'] for rows in selected.values() for row in rows)
         if key == 'overall':
@@ -139,7 +142,6 @@ def build_ptr_dps_rankings_payload(config, *, samples_by_scope=None, as_of=None)
         scopes=scopes, rankings=role_rankings['dps'], role_rankings=role_rankings, summary=summary,
         method=dict(_tier_method(), zone_id=config.zone_id, min_keystone_level=config.min_keystone_level,
                     sample_cap_per_spec=config.sample_cap_per_spec, decay_factor=config.decay_factor,
-                    overall_sample_cap_per_spec=ptr_sample_cap(config),
                     decay_cap_days=config.decay_cap_days, age_unit='continuous_24h', expiration='none',
                     cutoff_at=config.cutoff_at.isoformat() if config.cutoff_at else None,
                     dedup_scope='per_spec_dungeon_character', dedup_ignores_region=True, aggregation_weight='equal',
@@ -167,6 +169,9 @@ def publish_ptr_dps_rankings(config=None, *, as_of=None):
 
 
 def load_ptr_dps_rankings():
-    return _load_snapshot(ptr_mplus_snapshot_dir() / 'dps-rankings.json',
-                          {'season': dict, 'rankings': dict, 'role_rankings': dict,
-                           'scopes': list, 'summary': dict})
+    payload = _load_snapshot(ptr_mplus_snapshot_dir() / 'dps-rankings.json',
+                             {'season': dict, 'rankings': dict, 'role_rankings': dict,
+                              'scopes': list, 'summary': dict, 'method': dict})
+    if payload is not None and 'overall_sample_cap_per_spec' not in payload['method']:
+        return payload
+    return None
