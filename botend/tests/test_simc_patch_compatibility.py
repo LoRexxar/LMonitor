@@ -28,7 +28,7 @@ class SimcPatchCompatibilityTests(SimpleTestCase):
         self.source = self.root / 'source'
         self.source.mkdir()
         self.target = self.source / 'runtime.cpp'
-        self.target.write_text('new upstream\n')
+        self.target.write_bytes(b'new upstream\n')
         header = self.source / 'engine/dbc/generated/client_data_version.inc'
         header.parent.mkdir(parents=True)
         header.write_text('#define CLIENT_DATA_WOW_VERSION "12.1.5.70575"\n')
@@ -115,3 +115,33 @@ class SimcPatchCompatibilityTests(SimpleTestCase):
         with self.assertRaises(CommandError):
             self.command._apply_local_patches()
         self.assertEqual(self.target.read_text(), 'new upstream\n')
+
+
+class Ptr71371PatchTests(SimpleTestCase):
+    def test_revision_manifest_and_dual_dbc_contract(self):
+        """按 Git 中的 LF 字节核对替换、追加补丁和两份分支契约。"""
+        revision = 'ad4ae62e518c48fa2f7306c58f968a4d9bbb2eec'
+        root = Path(__file__).resolve().parents[2] / 'simc_patches'
+        folder = root / 'compatibility' / revision
+        manifest = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
+        self.assertEqual(manifest['revision'], revision)
+        self.assertEqual(manifest['game_build'], '12.1.7.71423')
+
+        def check(path, digest):
+            data = path.read_bytes().replace(b'\r\n', b'\n')
+            self.assertEqual(sha(data), digest, path.name)
+
+        self.assertEqual([row['original_name'][:4] for row in manifest['patches']], ['0031', '0065', '0067', '0068'])
+        for row in manifest['patches']:
+            check(root / row['original_name'], row['original_sha256'])
+            check(folder / row['replacement'], row['replacement_sha256'])
+        self.assertEqual([int(row['name'][:4]) for row in manifest['append_patches']], list(range(71, 84)))
+        for row in manifest['append_patches']:
+            check(folder / row['path'], row['sha256'])
+
+        delta = (folder / manifest['append_patches'][-2]['path']).read_text(encoding='utf-8')
+        for key in ('scope_revision', 'selector_revision'):
+            self.assertIn(f'+constexpr const char* skill_damage_{key} = "{revision}";', delta)
+        for branch, build in [('live', '12.1.7.71423'), ('ptr', '12.2.0.71371')]:
+            self.assertIn(f'+constexpr const char* skill_damage_scope_build_{branch} = "{build}";', delta)
+        self.assertIn('dbc::client_data_version_str(ptr) != expected_build', delta)

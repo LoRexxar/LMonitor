@@ -183,6 +183,21 @@ class PtrPanelTests(TestCase):
                 self.assertIn(option, code.splitlines())
             self.assertIn(run.candidate_params['apl_override'].strip(), code)
 
+    def test_internal_mid3_is_compared_but_unselectable_mid2_is_not(self):
+        for row in (self.ptr_apl, self.live):
+            row.is_selectable = False
+            row.save()
+        manifest = selection.submit(self.snapshot.pk, self.user.pk, specs=[SPEC], targets=(1,))
+        self.assertIn(selection.MID2, manifest['skipped'][SPEC])
+        for task in SimcTask.objects.all():
+            self.assertEqual(task.apl_id, self.apl.pk)
+            runs = initialize_task_runs(task)
+            self.assertEqual([r.candidate_key for r in runs], [selection.NORMALIZED, selection.MID3])
+            self.assertTrue(runs[1].candidate_params['is_base'])
+            self.assertEqual(runs[1].candidate_params['apl_override'], self.ptr_apl.content)
+        self.ptr_apl.refresh_from_db()
+        self.assertFalse(self.ptr_apl.is_selectable)
+
     def test_no_live_candidate_and_drift(self):
         self.live.is_active = False
         self.live.save()

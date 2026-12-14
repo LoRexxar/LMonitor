@@ -82,14 +82,15 @@ def executable_specs(revision, specs):
 
 def _sources(spec, revision, prepared):
     upstream = SimcApl.objects.filter(
-        spec=spec, owner_user_id=None, is_system=True, is_active=True, is_selectable=True,
+        spec=spec, owner_user_id=None, is_system=True, is_active=True,
     ).exclude(content='')
+    # MID3 是内部生成基线，作为候选内容冻结，不直接用作任务的可选 APL。
     mid3 = _single(upstream.filter(source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR, sync_version=revision),
                    f'{spec} 同修订 PTR 原生 APL')
     result = {NORMALIZED: prepared, MID3: mid3}
     skipped = {}
     try:
-        result[MID2] = _single(upstream.filter(source=SimcApl.SOURCE_SIMC_UPSTREAM), '正式服上游默认 APL')
+        result[MID2] = _single(upstream.filter(source=SimcApl.SOURCE_SIMC_UPSTREAM, is_selectable=True), '正式服上游默认 APL')
     except ValueError as exc:
         skipped[MID2] = str(exc)
     return result, skipped
