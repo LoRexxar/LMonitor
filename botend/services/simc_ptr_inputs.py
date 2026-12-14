@@ -997,13 +997,165 @@ def _write(model, lookup, identity, values):
     return row, created or bool(changes)
 
 
+def _write_apl(spec, apl, revision, build, title):
+    lookup = {'active_unique_key': f'system:global:{SOURCE}:{spec}'}
+    content = apl['content']
+    digest = sha256(content.encode()).hexdigest()
+    partial = apl['coverage'] == 'partial'
+    scope = {'code': SimcApl.PTR_HERO_COVERAGE, 'severity': 'info', 'source': 'ptr_preparation',
+             'message': '记录已通过 1 目标和 5 目标验证的英雄树及天赋串',
+             'coverage': apl['coverage'], 'verified_hero_ids': apl['verified_hero_ids'],
+             'verified_talent_hashes': [check['talent_hash'] for check in apl['hero_checks'] if check.get('talent_hash')]}
+    if apl.get('unavailable_talent_conditions'):
+        scope['unavailable_talent_conditions'] = apl['unavailable_talent_conditions']
+    if apl.get('inactive_hero_buff_conditions'):
+        scope['inactive_hero_buff_conditions'] = apl['inactive_hero_buff_conditions']
+    if apl.get('talent_content_variants'):
+        scope['talent_content_variants'] = apl['talent_content_variants']
+    verified_names = '、'.join(check['hero_name'] for check in apl['hero_checks'] if check.get('talent_hash'))
+    label = f'（已验 {verified_names}）' if partial else ''
+    saved_apl, updated = _write(SimcApl, lookup, {'source': SOURCE, 'owner_user_id': None, 'is_system': True}, {
+        'name': title + ' 归一化 APL' + label, 'class_name': spec.split('_', 1)[0], 'spec': spec, 'content': content,
+        'is_active': True, 'is_selectable': True, 'sync_version': revision,
+        'validated_content_hash': digest, 'validation_revision': revision, 'validation_game_build': build,
+        'validation_status': SimcApl.VALIDATION_VALID, 'validation_diagnostics': [scope], 'validation_stale_reason': '',
+    })
+    if updated or not saved_apl.validated_at:
+        SimcApl.objects.filter(pk=saved_apl.pk).update(validated_at=timezone.now())
+    return saved_apl
+
+
+def prepare_ptr_apl_refresh(snapshot, *, specs=(), inspector=None, validate=None):
+    """保留已发布装备与天赋原样不动，仅基于目标快照重构并校验全部 PTR 归一化 APL。"""
+    revision = snapshot.simc_revision
+    templates = {row.spec: row for row in SimcApl.objects.filter(
+        owner_user_id__isnull=True, is_system=True, is_active=True,
+        source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR, sync_version=revision,
+    )}
+    requested = specs or ALL_SPECS
+    report = {'game_build': snapshot.game_build, 'simc_revision': revision, 'snapshot_id': snapshot.pk,
+              'snapshot_schema': snapshot.schema_revision, 'refresh_apls_only': True, 'specializations': []}
+    for spec in requested:
+        cls, name = _simc_spec_identity(spec)
+        class_key, spec_key = spec.split('_', 1)
+        role = SPEC_ROLE.get((cls, name))
+        actor = snapshot.actor_rows.filter(class_name=class_key, specialization=spec_key).values(
+            'id', 'class_name', 'specialization', 'actor_payload', 'payload_storage',
+        ).first()
+        metadata = (actor['actor_payload'] or {}) if actor else {}
+        hero_ids = {tree['id'] for tree in (metadata.get('hero_talent_trees') or ())
+                    if isinstance(tree, dict) and type(tree.get('id')) is int and tree['id'] > 0}
+        hero_ids = hero_ids or set(spec_hero_subtree_ids(cls, name))
+
+        existing_profile = SimcProfile.objects.filter(
+            user_id__isnull=True, source=SOURCE, use_ptr=True, spec=spec, sync_version=revision,
+        ).order_by('-is_active', 'pk').first()
+        if existing_profile and existing_profile.is_active:
+            profile = {'validation': 'passed', 'source': 'existing', 'content': existing_profile.player_equipment,
+                       'existing_id': existing_profile.pk, 'existing_name': existing_profile.name,
+                       'decision': '保留现有已发布配装'}
+        elif existing_profile:
+            profile = {'validation': 'reference', 'source': 'existing', 'content': existing_profile.player_equipment,
+                       'existing_id': existing_profile.pk, 'existing_name': existing_profile.name,
+                       'reason': '保留现有仅资料配装'}
+        else:
+            profile = {'validation': 'missing', 'reason': '缺少现有已发布 PTR 配装'}
+
+        talents = []
+        for hero in sorted(hero_ids):
+            label = hero_subtree_name_zh(hero_subtree_name_by_id(hero)) or str(hero)
+            row = SimcTalentString.objects.filter(
+                owner_user_id__isnull=True, is_system=True,
+                system_key=f'{PREFIX}{revision}:{spec}:{hero}',
+            ).first()
+            if row and row.is_active and row.is_selectable:
+                talents.append({'hero_id': hero, 'hero_name': label, 'code': row.talent, 'validation': 'passed',
+                                'source': 'existing', 'samples': 0, 'existing_id': row.pk})
+            else:
+                ref_row = SimcTalentString.objects.filter(
+                    owner_user_id__isnull=True, is_system=True,
+                    system_key=f'{SimcTalentString.PTR_REFERENCE_PREFIX}{revision}:{spec}:{hero}',
+                ).first()
+                if ref_row:
+                    talents.append({'hero_id': hero, 'hero_name': label, 'code': ref_row.talent,
+                                    'validation': 'reference', 'source': 'existing', 'samples': 0,
+                                    'existing_id': ref_row.pk, 'reason': '保留现有仅资料天赋'})
+                else:
+                    talents.append({'hero_id': hero, 'hero_name': label, 'validation': 'missing',
+                                    'reason': '缺少现有已发布英雄天赋'})
+
+        if role == 'healer' and not actor:
+            apl = {'validation': 'missing', 'reason': '无目标 PTR 治疗归一化及已验证的纯治疗循环，保留现有装备与天赋'}
+        else:
+            try:
+                content = _apl_content(snapshot, actor, templates.get(spec), spec)
+                if inspector:
+                    apl = _verify_native_apl(spec, content, profile, talents, validate, inspector.catalog)
+                else:
+                    apl = _verify_apl(content, profile, talents, validate)
+            except (ValueError, TypeError, KeyError, ActorPageError) as error:
+                apl = {'validation': 'failed', 'reason': str(error)}
+
+        report['specializations'].append({
+            'spec': spec, 'label': f'{CLASS_CN.get(cls, cls)} · {SPEC_CN.get(name, name)}',
+            'role': role, 'raid_samples': 0, 'mplus_selected_samples': 0, 'mplus_samples': 0,
+            'mplus_gear_samples': 0, 'frozen_mplus_loadouts': 0,
+            'profile': profile, 'hero_talents': talents, 'apl': apl,
+            'hero_catalog_reason': '' if len(hero_ids) == 2 else f'已确认 {len(hero_ids)} 棵英雄树',
+        })
+    return report
+
+
+@transaction.atomic
+def publish_ptr_apl_refresh(report):
+    """原地更新已校验通过的 PTR 归一化 APL，并将现有配装/天赋的「单体」名称修正为全场景命名。"""
+    revision, build = report['simc_revision'], report['game_build']
+    for entry in report['specializations']:
+        spec = entry['spec']
+        title = f'[PTR 12.2] {spec}'
+        apl = entry['apl']
+        saved_apl = None
+        if apl['validation'] == 'passed':
+            saved_apl = _write_apl(spec, apl, revision, build, title)
+        for profile in SimcProfile.objects.select_for_update().filter(
+            user_id__isnull=True, source=SOURCE, use_ptr=True, spec=spec, sync_version=revision,
+        ):
+            new_name = profile.name.replace('[PTR 12.2 单体]', '[PTR 12.2]')
+            new_set = 'PTR_PREPARED' if profile.profile_set == 'PTR_RAID' else profile.profile_set
+            updates = []
+            if new_name != profile.name:
+                profile.name = new_name
+                updates.append('name')
+            if new_set != profile.profile_set:
+                profile.profile_set = new_set
+                updates.append('profile_set')
+            if updates:
+                profile.save(update_fields=updates)
+        for talent in SimcTalentString.objects.select_for_update().filter(
+            owner_user_id__isnull=True, is_system=True, spec=spec,
+            system_key__startswith=f'{PREFIX}{revision}:{spec}:',
+        ):
+            new_name = talent.name.replace('[PTR 12.2 单体]', '[PTR 12.2]')
+            updates = []
+            if new_name != talent.name:
+                talent.name = new_name
+                updates.append('name')
+            if talent.is_active and talent.is_selectable and saved_apl is not None:
+                target_apl_id = saved_apl.pk if saved_apl.ptr_prepared_allows_talent(talent.talent) else None
+                if talent.default_apl_id != target_apl_id:
+                    talent.default_apl_id = target_apl_id
+                    updates.append('default_apl_id')
+            if updates:
+                talent.save(update_fields=updates)
+
+
 @transaction.atomic
 def publish_ptr_inputs(report):
     revision, build = report['simc_revision'], report['game_build']
     for entry in report['specializations']:
         spec = entry['spec']
         class_name = spec.split('_', 1)[0]
-        title = f'[PTR 12.2 单体] {spec}'
+        title = f'[PTR 12.2] {spec}'
         profile, apl = entry['profile'], entry['apl']
         if profile['validation'] in ('passed', 'reference'):
             reference = profile['validation'] == 'reference'
@@ -1015,35 +1167,12 @@ def publish_ptr_inputs(report):
                              else f'{title} 配装（{evidence}{confidence}）')
             _write(SimcProfile, {'system_key': system_key}, {'source': SOURCE, 'user_id': None, 'use_ptr': True}, {
                 'name': profile_title, 'class_name': class_name, 'spec': spec, 'version': '12.2',
-                'profile_set': 'PTR_REFERENCE' if reference else 'PTR_RAID', 'player_equipment': profile['content'],
+                'profile_set': 'PTR_REFERENCE' if reference else 'PTR_PREPARED', 'player_equipment': profile['content'],
                 'sync_version': revision, 'player_config_mode': 'manual_equipment', 'is_active': not reference,
             })
         saved_apl = None
         if apl['validation'] == 'passed':
-            lookup = {'active_unique_key': f'system:global:{SOURCE}:{spec}'}
-            content = apl['content']
-            digest = sha256(content.encode()).hexdigest()
-            partial = apl['coverage'] == 'partial'
-            scope = {'code': SimcApl.PTR_HERO_COVERAGE, 'severity': 'info', 'source': 'ptr_preparation',
-                     'message': '记录已通过 1 目标和 5 目标验证的英雄树及天赋串',
-                     'coverage': apl['coverage'], 'verified_hero_ids': apl['verified_hero_ids'],
-                     'verified_talent_hashes': [check['talent_hash'] for check in apl['hero_checks'] if check.get('talent_hash')]}
-            if apl.get('unavailable_talent_conditions'):
-                scope['unavailable_talent_conditions'] = apl['unavailable_talent_conditions']
-            if apl.get('inactive_hero_buff_conditions'):
-                scope['inactive_hero_buff_conditions'] = apl['inactive_hero_buff_conditions']
-            if apl.get('talent_content_variants'):
-                scope['talent_content_variants'] = apl['talent_content_variants']
-            verified_names = '、'.join(check['hero_name'] for check in apl['hero_checks'] if check.get('talent_hash'))
-            label = f'（已验 {verified_names}）' if partial else ''
-            saved_apl, updated = _write(SimcApl, lookup, {'source': SOURCE, 'owner_user_id': None, 'is_system': True}, {
-                'name': title + ' 归一化 APL' + label, 'class_name': class_name, 'spec': spec, 'content': content,
-                'is_active': True, 'is_selectable': True, 'sync_version': revision,
-                'validated_content_hash': digest, 'validation_revision': revision, 'validation_game_build': build,
-                'validation_status': SimcApl.VALIDATION_VALID, 'validation_diagnostics': [scope], 'validation_stale_reason': '',
-            })
-            if updated or not saved_apl.validated_at:
-                SimcApl.objects.filter(pk=saved_apl.pk).update(validated_at=timezone.now())
+            saved_apl = _write_apl(spec, apl, revision, build, title)
         else:
             saved_apl = SimcApl.objects.filter(spec=spec, source=SOURCE, is_system=True, owner_user_id__isnull=True,
                                                sync_version=revision, is_active=True, is_selectable=True).first()

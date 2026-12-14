@@ -11,8 +11,8 @@ from django.core.management.base import BaseCommand, CommandError
 from botend.models import SimcBackendBinary, SimcSkillDamageSnapshot
 from botend.services.simc_heavy_job_lock import SimcHeavyJobLockBusy, acquire_simc_heavy_job_lock
 from botend.services.simc_ptr_inputs import (
-    ALL_SPECS, prepare_ptr_inputs, publish_ptr_inputs, read_frozen_observations, read_native_replay_bundle,
-    read_raid_observations, replay_native_apls,
+    ALL_SPECS, prepare_ptr_apl_refresh, prepare_ptr_inputs, publish_ptr_apl_refresh, publish_ptr_inputs,
+    read_frozen_observations, read_native_replay_bundle, read_raid_observations, replay_native_apls,
 )
 from botend.services.simc_ptr_native import NativePtrInspector
 from botend.services.simc_skill_damage import _probe_ptr_game_build
@@ -37,6 +37,8 @@ class Command(BaseCommand):
         parser.add_argument('--simc-binary', type=Path, help='同修订二进制的隔离副本，需提供其 SHA-256')
         parser.add_argument('--binary-sha256', help='经来源核对的隔离二进制文件 SHA-256')
         parser.add_argument('--apply', action='store_true', help='明确授权写入独立系统资源，必须先启用原生校验')
+        parser.add_argument('--refresh-apls-only', action='store_true',
+                            help='保留现有已发布配装和天赋，仅重构校验 33 份 PTR 归一化 APL 并修正全场景命名')
 
     def _binary(self, options, snapshot):
         binary = options['simc_binary']
@@ -71,40 +73,59 @@ class Command(BaseCommand):
         if report_path and report_path.exists():
             raise CommandError('报告路径已存在，请指定新文件')
         try:
-            raid = None
-            if options['raid_observations']:
-                with options['raid_observations'].open(encoding='utf-8-sig') as handle:
-                    raid = read_raid_observations(json.load(handle), snapshot.game_build)
-            frozen, frozen_sha = None, None
-            observation_build = options['talent_observation_build']
-            if observation_build is not None and not re.fullmatch(r'12\.2\.\d+\.\d+', observation_build):
-                raise ValueError('天赋观察构建须为完整的 12.2 PTR 版本号')
-            if options['frozen_inputs']:
-                with options['frozen_inputs'].open('rb') as handle:
-                    frozen_sha = file_digest(handle, 'sha256').hexdigest()
-                    handle.seek(0)
-                    document = json.load(handle)
-                frozen = read_frozen_observations(document, snapshot)
-                if observation_build and observation_build != document['talent_projection']:
-                    raise ValueError('指定的天赋观察构建与留档不符')
-                observation_build = document['talent_projection']
             specs = tuple(sorted(set(options['spec'] or ())))
-            prepare_options = {'raid': raid, 'specs': specs, 'native_source': options['simc_source'],
-                               'include_mplus': options['include_mplus'], 'frozen': frozen,
-                               'observation_build': observation_build}
-            if options['validate']:
-                with acquire_simc_heavy_job_lock():
-                    path, digest = self._binary(options, snapshot)
-                    inspector = NativePtrInspector(path, snapshot, dbc_dir=options['dbc_dir'])
-                    report = prepare_ptr_inputs(snapshot, **prepare_options, inspector=inspector,
-                                                validate=inspector.validate_apl)
-                    report['native_validation'] = {'backend': options['backend'], 'binary_sha256': digest,
-                                                   'iterations': 1, 'threads': 1, 'apl_targets': [1, 5],
-                                                   'trait_node_entries_sha256': inspector.node_entries_sha256}
-                    if options['apply']:
-                        publish_ptr_inputs(report)
+            if options['refresh_apls_only']:
+                if any(options[name] for name in ('frozen_inputs', 'raid_observations', 'include_mplus',
+                                                  'simc_source', 'talent_observation_build')):
+                    raise ValueError('--refresh-apls-only 复用既有已发布装备与天赋，不能同时指定外部观察来源')
+                if options['validate']:
+                    with acquire_simc_heavy_job_lock():
+                        path, digest = self._binary(options, snapshot)
+                        inspector = NativePtrInspector(path, snapshot, dbc_dir=options['dbc_dir'])
+                        report = prepare_ptr_apl_refresh(snapshot, specs=specs, inspector=inspector,
+                                                         validate=inspector.validate_apl)
+                        report['native_validation'] = {'backend': options['backend'], 'binary_sha256': digest,
+                                                       'iterations': 1, 'threads': 1, 'apl_targets': [1, 5],
+                                                       'trait_node_entries_sha256': inspector.node_entries_sha256}
+                        if options['apply']:
+                            publish_ptr_apl_refresh(report)
+                else:
+                    report = prepare_ptr_apl_refresh(snapshot, specs=specs)
+                frozen_sha, observation_build = None, None
             else:
-                report = prepare_ptr_inputs(snapshot, **prepare_options)
+                raid = None
+                if options['raid_observations']:
+                    with options['raid_observations'].open(encoding='utf-8-sig') as handle:
+                        raid = read_raid_observations(json.load(handle), snapshot.game_build)
+                frozen, frozen_sha = None, None
+                observation_build = options['talent_observation_build']
+                if observation_build is not None and not re.fullmatch(r'12\.2\.\d+\.\d+', observation_build):
+                    raise ValueError('天赋观察构建须为完整的 12.2 PTR 版本号')
+                if options['frozen_inputs']:
+                    with options['frozen_inputs'].open('rb') as handle:
+                        frozen_sha = file_digest(handle, 'sha256').hexdigest()
+                        handle.seek(0)
+                        document = json.load(handle)
+                    frozen = read_frozen_observations(document, snapshot)
+                    if observation_build and observation_build != document['talent_projection']:
+                        raise ValueError('指定的天赋观察构建与留档不符')
+                    observation_build = document['talent_projection']
+                prepare_options = {'raid': raid, 'specs': specs, 'native_source': options['simc_source'],
+                                   'include_mplus': options['include_mplus'], 'frozen': frozen,
+                                   'observation_build': observation_build}
+                if options['validate']:
+                    with acquire_simc_heavy_job_lock():
+                        path, digest = self._binary(options, snapshot)
+                        inspector = NativePtrInspector(path, snapshot, dbc_dir=options['dbc_dir'])
+                        report = prepare_ptr_inputs(snapshot, **prepare_options, inspector=inspector,
+                                                    validate=inspector.validate_apl)
+                        report['native_validation'] = {'backend': options['backend'], 'binary_sha256': digest,
+                                                       'iterations': 1, 'threads': 1, 'apl_targets': [1, 5],
+                                                       'trait_node_entries_sha256': inspector.node_entries_sha256}
+                        if options['apply']:
+                            publish_ptr_inputs(report)
+                else:
+                    report = prepare_ptr_inputs(snapshot, **prepare_options)
             if frozen_sha:
                 report.update(observation_sha256=frozen_sha, observation_talent_build=observation_build)
             if report_path:
@@ -118,7 +139,7 @@ class Command(BaseCommand):
         statuses = {'passed': '校验通过', 'pending': '待原生校验', 'missing': '资料缺失', 'failed': '未通过',
                     'reference': '仅资料，不可用于模拟'}
         sources = {'raid_single_target': '团本单体观察', 'simc_ptr_mid3': 'PTR MID3 原生', 'mplus_support': 'PTR 大秘境补充',
-                   'inferred_hero_swap': '同专精已验代表推导'}
+                   'inferred_hero_swap': '同专精已验代表推导', 'existing': '沿用既有资源'}
         for entry in report['specializations']:
             profile, apl = entry['profile'], entry['apl']
             talents = '，'.join(f'{talent["hero_name"]} {statuses[talent["validation"]]} '

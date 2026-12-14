@@ -506,7 +506,7 @@ class PtrInputPreparationTests(TestCase):
         entry = report['specializations'][0]
         self.assertEqual(entry['apl']['validation'], 'passed')
         self.assertIn('snapshot_stats', entry['apl']['content'])
-        self.assertIn('hero_tree.', entry['apl']['content'])
+        self.assertLess(entry['apl']['content'].index('/whirlwind'), entry['apl']['content'].index('/execute'))
         self.assertCountEqual([call for call in calls if call[1]], [(code, True, count) for code in codes for count in (1, 5)])
 
         template = SimcContentTemplate.objects.create(spec=SPEC, content=BASE_TEMPLATE)
@@ -517,6 +517,10 @@ class PtrInputPreparationTests(TestCase):
         profile = SimcProfile.objects.get(source='ptr_prepared')
         apl = SimcApl.objects.get(source='ptr_prepared')
         talent = SimcTalentString.objects.get(system_key__endswith=f':{SPEC}:60')
+        self.assertTrue(profile.name.startswith(f'[PTR 12.2] {SPEC}'))
+        self.assertEqual(profile.profile_set, 'PTR_PREPARED')
+        self.assertTrue(apl.name.startswith(f'[PTR 12.2] {SPEC}'))
+        self.assertTrue(talent.name.startswith(f'[PTR 12.2] {SPEC}'))
         publish_ptr_inputs(report)
         self.assertEqual(SimcProfile.objects.get(source='ptr_prepared').pk, profile.pk)
         self.assertEqual(SimcApl.objects.get(source='ptr_prepared').updated_at, apl.updated_at)
@@ -543,3 +547,42 @@ class PtrInputPreparationTests(TestCase):
         with patch('botend.services.simc_skill_damage._validate_required_profile_identities'):
             self.assertIn(self.native, SimcSkillDamageSnapshotService(self.snapshot)._profiles())
             self.assertNotIn(profile, SimcSkillDamageSnapshotService(self.snapshot)._profiles())
+
+    def test_refresh_apls_only_preserves_existing_gear_and_talents_while_renaming(self):
+        from botend.services.simc_ptr_inputs import prepare_ptr_apl_refresh, publish_ptr_apl_refresh
+
+        old_profile = SimcProfile.objects.create(
+            system_key=f'ptr_prepared:{SPEC}', source=SimcProfile.SOURCE_PTR_PREPARED, user_id=None, use_ptr=True,
+            name=f'[PTR 12.2 单体] {SPEC} 配装（大秘境观察）', class_name='warrior', spec=SPEC, version='12.2',
+            profile_set='PTR_RAID', player_equipment=EQUIPMENT, sync_version=REVISION,
+            player_config_mode='manual_equipment', is_active=True,
+        )
+        old_apl = SimcApl.objects.create(
+            active_unique_key=f'system:global:ptr_prepared:{SPEC}', source=SimcApl.SOURCE_PTR_PREPARED,
+            owner_user_id=None, is_system=True, is_active=True, is_selectable=True, sync_version=REVISION,
+            name=f'[PTR 12.2 单体] {SPEC} 归一化 APL', class_name='warrior', spec=SPEC, content=DEFAULT,
+        )
+        t60 = SimcTalentString.objects.create(
+            system_key=f'ptr_prepared:{REVISION}:{SPEC}:60', owner_user_id=None, is_system=True, is_active=True,
+            is_selectable=True, name=f'[PTR 12.2 单体] {SPEC} 屠戮者', spec=SPEC, talent='A' * 32,
+            hero_talent_names=['屠戮者'], default_apl=old_apl,
+        )
+        t61 = SimcTalentString.objects.create(
+            system_key=f'ptr_prepared:{REVISION}:{SPEC}:61', owner_user_id=None, is_system=True, is_active=True,
+            is_selectable=True, name=f'[PTR 12.2 单体] {SPEC} 山丘领主', spec=SPEC, talent='B' * 32,
+            hero_talent_names=['山丘领主'], default_apl=old_apl,
+        )
+        report = prepare_ptr_apl_refresh(self.snapshot, specs=(SPEC,), validate=lambda *args, **kwargs: None)
+        publish_ptr_apl_refresh(report)
+        old_profile.refresh_from_db()
+        old_apl.refresh_from_db()
+        t60.refresh_from_db()
+        t61.refresh_from_db()
+        self.assertEqual(old_profile.player_equipment, EQUIPMENT)
+        self.assertEqual(old_profile.name, f'[PTR 12.2] {SPEC} 配装（大秘境观察）')
+        self.assertEqual(old_profile.profile_set, 'PTR_PREPARED')
+        self.assertEqual(old_apl.name, f'[PTR 12.2] {SPEC} 归一化 APL')
+        self.assertLess(old_apl.content.index('/whirlwind'), old_apl.content.index('/execute'))
+        self.assertEqual((t60.talent, t61.talent), ('A' * 32, 'B' * 32))
+        self.assertEqual((t60.name, t61.name), (f'[PTR 12.2] {SPEC} 屠戮者', f'[PTR 12.2] {SPEC} 山丘领主'))
+        self.assertEqual((t60.default_apl_id, t61.default_apl_id), (old_apl.pk, old_apl.pk))

@@ -2,13 +2,14 @@
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from difflib import SequenceMatcher
 from itertools import groupby
 from math import isfinite
 import re
 
 from botend.constants.hero_talents import hero_subtree_name_by_id
-from .ast import ActionAssignment, ActionEntry, Option
+from .ast import (
+    ActionAssignment, ActionEntry, BinaryExpression, IdentifierExpression, NumberExpression, Option, UnaryExpression,
+)
 from .hero_filter import hero_slug
 from .parser import parse
 from .validation import validate_document
@@ -16,7 +17,28 @@ from .validation import validate_document
 
 TARGETS = (1, 2, 5, 10, 20)
 STATE = re.compile(r'(buff|debuff)\.[a-z0-9_]+')
-COMMON = {'precombat', 'trinkets', 'items', 'variables', 'cooldowns', 'cds'}
+COMMON = {
+    'precombat', 'trinkets', 'trinket', 'items', 'item', 'item_actions',
+    'variables', 'aoe_variables', 'cd_variable',
+    'cooldowns', 'cooldown', 'cds', 'misc_cds', 'ogcd',
+    'racials', 'race', 'race_actions',
+}
+# 上游默认 APL 常用英雄树关键天赋分流子列表；仅当对应英雄树属于当前专精时生效。
+HERO_KEYSTONE_SLUGS = {
+    'mass_disintegrate': 'scalecommander',
+    'black_arrow': 'dark_ranger',
+    'howl_of_the_pack_leader': 'pack_leader',
+    'splintering_sorcery': 'spellslinger',
+    'frostfire_bolt': 'frostfire',
+    'celestial_conduit': 'conduit_of_the_celestials',
+    'surging_totem': 'totemic',
+    'diabolic_ritual': 'diabolist',
+    'demonic_soul': 'soul_harvester',
+    'wither': 'hellcaller',
+    'demolish': 'colossus',
+    'slayers_dominance': 'slayer',
+    'lightning_strikes': 'mountain_thane',
+}
 
 
 class SkillAplGenerationError(ValueError):
@@ -83,7 +105,6 @@ def _combine_states(terms):
         head = _stack_guard(state, levels)
         alternatives.append(head + "&" + guard if guard else head)
     return alternatives[0] if len(alternatives) == 1 else "(" + "|".join(alternatives) + ")"
-
 
 
 def _talent_guard(name):
@@ -184,8 +205,18 @@ def _conditions(variant, catalog, template_talents, check_trait_names):
 
 def _samples(rows, tokens, catalog, template_talents, check_trait_names):
     samples = defaultdict(list)
+    talent_owners = defaultdict(set)
     for row in rows:
         token = row.get('token')
+        owners = set(row.get('hero_subtree_ids') or [])
+        variant = row.get('variant') or {}
+        tree = variant.get('hero_subtree_id')
+        if tree:
+            if owners and tree not in owners:
+                continue
+            owners = {tree}
+        if owners and token:
+            talent_owners[token].update(owners)
         if token not in tokens:
             continue
         # 猫形态横扫等动作由默认 APL 直接施放，但原生以派生行报告。
@@ -194,27 +225,118 @@ def _samples(rows, tokens, catalog, template_talents, check_trait_names):
                 row.get('reporting_root_token') != token or not row.get('spell_id')
                 or row.get('reporting_root_spell_id') != row['spell_id']):
             continue
-        variant = row.get('variant') or {}
         states = _conditions(variant, catalog, template_talents, check_trait_names)
         if states is None:
             continue
-        owners = set(row.get('hero_subtree_ids') or [])
-        tree = variant.get('hero_subtree_id')
-        if tree:
-            if owners and tree not in owners:
-                continue
-            owners = {tree}
+        if owners:
+            for key in states:
+                if key.startswith('talent.'):
+                    talent_owners[key.split('.', 1)[1]].update(owners)
         amounts = (row.get('product') or {}).get('final_normalized_damage_by_target') or {}
         affected = row.get('affected_target_counts', TARGETS)
         damage = {n: amounts[str(n)] for n in TARGETS if n in affected and
                   type(amounts.get(str(n))) in (int, float) and isfinite(amounts[str(n)]) and amounts[str(n)] > 0}
         if damage:
             samples[token].append((owners, damage, states))
-    return samples
+    return samples, {name: next(iter(ids)) for name, ids in talent_owners.items() if len(ids) == 1}
+
+
+def _terms_disjoint(first, second):
+    """两个条件集合在任意游戏状态下都不可能同时成立。"""
+    for state, levels in first.items():
+        other = second.get(state)
+        if levels is not None and other is not None and levels.isdisjoint(other):
+            return True
+    return False
+
+
+def _compact_ranked(ordered):
+    """按互斥条件合并同技能的不同层数/状态分支，保持严格语义等价。"""
+    groups = []
+    for token, term in ordered:
+        merged = False
+        for idx in range(len(groups) - 1, -1, -1):
+            prev_token, prev_terms = groups[idx]
+            if prev_token == token:
+                prev_terms.append(term)
+                merged = True
+                break
+            if not all(_terms_disjoint(term, other) for other in prev_terms):
+                break
+        if not merged:
+            groups.append((token, [term]))
+    return [(token, _combine_states(terms)) for token, terms in groups]
+
+
+def _merged(entries):
+    seen_uncond = set()
+    seen_pairs = set()
+    result = []
+    for token, run in groupby(entries, key=lambda r: r[0]):
+        if token in seen_uncond:
+            continue
+        guards = [g for _, g in run if (token, g) not in seen_pairs]
+        if not guards:
+            continue
+        guard = _alternatives(guards)
+        if (token, guard) in seen_pairs:
+            continue
+        result.append((token, guard))
+        seen_pairs.add((token, guard))
+        for g in guards:
+            seen_pairs.add((token, g))
+        if not guard:
+            seen_uncond.add(token)
+    return result
+
+
+def _rank_block(samples, entries, hero, count):
+    """按给定英雄树和目标数重排块内动作，保留默认条件并防止无条件填充遮蔽前置规则。"""
+    unique_entries = list(dict.fromkeys(entries))
+    last_cond_before = {}
+    last_cond = -1
+    for orig_idx, (token, guard) in enumerate(unique_entries):
+        last_cond_before[orig_idx] = last_cond
+        if guard:
+            last_cond = orig_idx
+
+    candidates = []
+    measured_tokens = set()
+    for orig_idx, (token, guard) in enumerate(unique_entries):
+        for owners, damage, state in samples.get(token.partition(',')[0], ()):
+            if count not in damage or owners and hero not in owners:
+                continue
+            measured_tokens.add(token.partition(',')[0])
+            term = {**state, guard: None} if guard else dict(state)
+            keys = frozenset(term.items())
+            is_uncond = not state and not guard
+            defer = is_uncond and last_cond_before[orig_idx] >= 0
+            sort_key = (-damage[count], len(keys), orig_idx,
+                        tuple(sorted(_stack_guard(k, v) for k, v in keys)))
+            candidates.append((sort_key, token, keys, term, defer))
+
+    candidates.sort(key=lambda item: item[0])
+    seen = defaultdict(list)
+    early = []
+    deferred_uncond = []
+    for _, token, keys, term, defer in candidates:
+        if any(previous <= keys for previous in seen[token]):
+            continue
+        seen[token].append(keys)
+        if defer:
+            deferred_uncond.append((token, ''))
+        else:
+            early.append((token, term))
+
+    compacted_early = _compact_ranked(early)
+    cond_fallbacks = [(token, guard) for token, guard in unique_entries if guard]
+    uncond_fallbacks = [(token, guard) for token, guard in unique_entries if not guard]
+    sequence = _merged([*compacted_early, *cond_fallbacks, *deferred_uncond, *uncond_fallbacks])
+    return sequence, len(measured_tokens) >= 2
 
 
 def _ranked(samples, entries, hero, count):
-    # 每个技能保留默认列表给出的可施放条件。未命中测量状态时由原优先级兜底。
+    """供狂暴战等直接对独立动作列表排序的辅助函数。"""
     eligible = defaultdict(list)
     for token, guard in entries:
         eligible[token].append(guard)
@@ -224,9 +346,10 @@ def _ranked(samples, entries, hero, count):
         for owners, damage, state in samples.get(token.partition(',')[0], ()):
             if count not in damage or owners and hero not in owners:
                 continue
-            term = {**state, guard: None} if guard else state
+            term = {**state, guard: None} if guard else dict(state)
             keys = frozenset(term.items())
-            candidates.append((-damage[count], len(keys), token, tuple(sorted(_stack_guard(k, v) for k, v in keys)), keys, term))
+            candidates.append((-damage[count], len(keys), token,
+                               tuple(sorted(_stack_guard(k, v) for k, v in keys)), keys, term))
     candidates.sort(key=lambda item: item[:4])
     seen = defaultdict(list)
     ordered = []
@@ -235,75 +358,249 @@ def _ranked(samples, entries, hero, count):
             continue
         seen[token].append(keys)
         ordered.append((token, term))
-    return [(token, _combine_states([term for _, term in run])) for token, run in groupby(ordered, key=lambda r: r[0])]
+    return _compact_ranked(ordered)
 
 
-def _merged(entries):
-    seen = set()
-    result = []
-    for token, run in groupby(entries, key=lambda r: r[0]):
-        guard = _alternatives(g for _, g in run)
-        if token not in seen:
-            result.append((token, guard))
-        if not guard:
-            seen.add(token)
-    return result
-
-
-def _tier_guard(first, last):
-    index = TARGETS.index(last)
-    lower = f'active_enemies>={first}' if first > 1 else ''
-    upper = f'active_enemies<{TARGETS[index + 1]}' if index + 1 < len(TARGETS) else ''
+def _tier_guard(first, last, universe=TARGETS):
+    first_idx = universe.index(first)
+    last_idx = universe.index(last)
+    lower = f'active_enemies>={first}' if first_idx > 0 else ''
+    upper = f'active_enemies<{universe[last_idx + 1]}' if last_idx + 1 < len(universe) else ''
     return _and(lower, upper)
 
 
-def _target_guard(counts):
+def _target_guard(counts, universe=TARGETS):
     windows = []
-    for selected, run in groupby(TARGETS, key=lambda n: n in counts):
+    for selected, run in groupby(universe, key=lambda n: n in counts):
         tiers = list(run)
         if selected:
-            windows.append(_tier_guard(tiers[0], tiers[-1]))
+            windows.append(_tier_guard(tiers[0], tiers[-1], universe))
     return _alternatives(windows)
 
 
-def _case_guard(cases, heroes):
-    trees_by_range = defaultdict(list)
-    for hero, slug in heroes:
-        if hero in cases:
-            trees_by_range[_target_guard(cases[hero])].append('hero_tree.' + slug)
-    return _alternatives(_and(_alternatives(trees), window) for window, trees in trees_by_range.items())
+def _conjuncts(node):
+    if isinstance(node, BinaryExpression) and node.operator == '&':
+        return _conjuncts(node.left) + _conjuncts(node.right)
+    return [node]
 
 
-def _generic_block(entries, samples, heroes):
-    # 对齐各分支中相同的施法行。每个分支单独投影后仍保持原先的降序。
+def _int_value(node):
+    if isinstance(node, NumberExpression) and re.fullmatch(r'\d+', node.value):
+        return int(node.value)
+    return None
+
+
+def _match_target_conjunct(node):
+    if not isinstance(node, BinaryExpression) or node.operator not in {'=', '!=', '<', '<=', '>', '>='}:
+        return None
+    left, right, op = node.left, node.right, node.operator
+    flip = {'=': '=', '!=': '!=', '<': '>', '<=': '>=', '>': '<', '>=': '<='}
+    if isinstance(right, IdentifierExpression) and isinstance(left, NumberExpression):
+        left, right, op = right, left, flip[op]
+    if not isinstance(left, IdentifierExpression):
+        return None
+    name = left.name
+    if not (name == 'active_enemies' or name == 'spell_targets' or name.startswith('spell_targets.')):
+        return None
+    value = _int_value(right)
+    if value is None:
+        return None
+    # 按离散档位 (1, 2, 5, 10, 20) 映射精确目标区间；对 3/4 等中间阈值避免空档。
+    if op == '=':
+        return {value} if value in TARGETS else ({5} if 3 <= value <= 4 else None)
+    if op == '<':
+        return {t for t in TARGETS if t < value} or None
+    if op == '<=':
+        return {t for t in TARGETS if t <= value} or None
+    if op == '>':
+        return {t for t in TARGETS if t > value} or {TARGETS[-1]}
+    if op == '>=':
+        return {t for t in TARGETS if t >= value} or {TARGETS[-1]}
+    if op == '!=':
+        return {t for t in TARGETS if t != value} or None
+    return None
+
+
+def _match_hero_conjunct(node, heroes, hero_by_talent):
+    negated = False
+    target = node
+    if isinstance(node, UnaryExpression) and node.operator == '!':
+        negated = True
+        target = node.operand
+    if not isinstance(target, IdentifierExpression):
+        return None
+    parts = target.name.split('.')
+    all_ids = {hero_id for hero_id, _ in heroes}
+    matched = None
+    if len(parts) == 2 and parts[0] == 'hero_tree':
+        wanted = parts[1].replace('_', '')
+        matched = next((hero_id for hero_id, slug in heroes if slug.replace('_', '') == wanted), None)
+    elif parts[0] == 'talent' and len(parts) in (2, 3):
+        if len(parts) == 3 and parts[2] == 'disabled':
+            negated = not negated
+        elif len(parts) == 3 and parts[2] != 'enabled':
+            return None
+        matched = hero_by_talent.get(parts[1])
+    if matched is None:
+        return None
+    return (all_ids - {matched}) if negated else {matched}
+
+
+def _edge_scope(expression, heroes, hero_by_talent):
+    """提取调用条件中的英雄树与目标数约束；同时返回该条件是否完全由二者决定。"""
+    all_heroes = {hero_id for hero_id, _ in heroes}
+    allowed_heroes = set(all_heroes)
+    allowed_targets = set(TARGETS)
+    pure = True
+    if expression is None:
+        return {(h, t) for h in allowed_heroes for t in allowed_targets}, True
+    for part in _conjuncts(expression):
+        h_set = _match_hero_conjunct(part, heroes, hero_by_talent)
+        if h_set is not None:
+            allowed_heroes &= h_set
+            continue
+        t_set = _match_target_conjunct(part)
+        if t_set is not None:
+            allowed_targets &= t_set
+            continue
+        pure = False
+    return {(h, t) for h in allowed_heroes for t in allowed_targets}, pure
+
+
+def _list_scopes(document, heroes, talent_owners):
+    """沿默认 APL 的调用图传播每个子列表可达的 (hero_id, target_count) 范围。"""
+    slug_to_id = {slug: hero_id for hero_id, slug in heroes}
+    hero_by_talent = {name: hero_id for name, hero_id in talent_owners.items()
+                      if hero_id in {h for h, _ in heroes}}
+    for keystone, slug in HERO_KEYSTONE_SLUGS.items():
+        if slug in slug_to_id and keystone not in hero_by_talent:
+            hero_by_talent[keystone] = slug_to_id[slug]
+
+    all_pairs = {(hero_id, count) for hero_id, _ in heroes for count in TARGETS}
+    calls_by_list = defaultdict(list)
+    defined_lists = set()
+    for line in document.lines:
+        if not isinstance(line, ActionAssignment):
+            continue
+        defined_lists.add(line.list_name)
+        if len(line.actions) != 1:
+            continue
+        action = line.actions[0]
+        if not isinstance(action, ActionEntry) or action.name not in {'call_action_list', 'run_action_list'}:
+            continue
+        callee = None
+        condition = None
+        for opt in action.options:
+            if isinstance(opt, Option) and opt.name == 'name':
+                callee = opt.value.strip()
+            elif isinstance(opt, Option) and opt.name == 'if':
+                condition = opt.expression
+        if callee:
+            calls_by_list[line.list_name].append((action.name == 'run_action_list', callee, condition))
+
+    scopes = {None: set(all_pairs)}
+    changed = True
+    while changed:
+        changed = False
+        for caller, edges in calls_by_list.items():
+            incoming = scopes.get(caller)
+            if not incoming:
+                continue
+            remaining = set(incoming)
+            for is_run, callee, expr in edges:
+                edge_pairs, pure = _edge_scope(expr, heroes, hero_by_talent)
+                passed = remaining & edge_pairs
+                if passed:
+                    dest = scopes.setdefault(callee, set())
+                    before = len(dest)
+                    dest.update(passed)
+                    if len(dest) > before:
+                        changed = True
+                if is_run and pure:
+                    remaining -= edge_pairs
+    # 未被调用图到达的孤立列表保守保留全范围。
+    for group in defined_lists:
+        if not scopes.get(group):
+            scopes[group] = set(all_pairs)
+    return scopes
+
+
+def _safe_list_part(name):
+    cleaned = re.sub(r'[^a-z0-9_]+', '_', (name or 'main').lower()).strip('_')
+    return cleaned or 'main'
+
+
+def _branch_block(entries, samples, heroes, scope_pairs, group, index):
+    """先按英雄树分组、再按目标数区间分组生成子列表，合并相同序列，复用默认公共结构。"""
     baseline = _merged(entries)
-    cases_by_sequence = defaultdict(list)
-    compared = False
-    for hero, _ in heroes:
-        for count in TARGETS:
-            ranked = _ranked(samples, entries, hero, count)
-            compared |= len({token.partition(',')[0] for token, _ in ranked}) >= 2
-            if ranked and _merged([*ranked, *baseline]) != baseline:
-                cases_by_sequence[tuple(ranked)].append((hero, count))
+    scoped_heroes = [(hero_id, slug) for hero_id, slug in heroes
+                     if any(ph == hero_id for ph, _ in scope_pairs)]
+    if not scoped_heroes:
+        return baseline, False, []
 
-    aligned = []
-    for sequence, cases in cases_by_sequence.items():
-        previous = [command for command, _ in aligned]
-        updated = []
-        for op, i, j, start, stop in SequenceMatcher(None, previous, sequence, autojunk=False).get_opcodes():
-            if op == 'equal':
-                updated.extend((cmd, owners + cases) for cmd, owners in aligned[i:j])
-            else:
-                updated.extend(aligned[i:j])
-                updated.extend((cmd, cases) for cmd in sequence[start:stop])
-        aligned = updated
+    compared = False
+    hero_maps = {}
+    unique_sequences = set()
+    for hero_id, slug in scoped_heroes:
+        hero_targets = tuple(t for t in TARGETS if (hero_id, t) in scope_pairs)
+        per_target = {}
+        for count in hero_targets:
+            sequence, valid = _rank_block(samples, entries, hero_id, count)
+            compared |= valid
+            seq_key = tuple(sequence)
+            per_target[count] = seq_key
+            unique_sequences.add(seq_key)
+        hero_maps[hero_id] = (slug, hero_targets, per_target)
+
+    # 全部可达的 (英雄树, 目标数) 共享完全相同的序列时直接内联输出，不加多余条件和子列表。
+    if len(unique_sequences) == 1:
+        only = list(next(iter(unique_sequences)))
+        return only, compared, []
+
+    prefix = _safe_list_part(group)
+    appended_lists = []
+    emitted_branches = {}
+
+    def ensure_branch(seq_key, tag):
+        if seq_key in emitted_branches:
+            return emitted_branches[seq_key]
+        branch = f'wd_{prefix}_{tag}_{index}'
+        emitted_branches[seq_key] = branch
+        appended_lists.append('')
+        for j, (token, guard) in enumerate(seq_key):
+            operator = '=' if j == 0 else '+='
+            appended_lists.append(f'actions.{branch}{operator}/' + _command(token, guard))
+        return branch
+
+    # 检查是否所有可达英雄树的目标分档完全一致；一致时按目标档位直接路由，省去重复 hero_tree 判断。
+    first_targets, first_map = hero_maps[scoped_heroes[0][0]][1:]
+    heroes_identical = all(
+        hero_maps[hero_id][1] == first_targets and hero_maps[hero_id][2] == first_map
+        for hero_id, _ in scoped_heroes[1:]
+    )
+
     result = []
-    for (token, guard), cases in aligned:
-        counts_by_tree = defaultdict(set)
-        for hero, count in cases:
-            counts_by_tree[hero].add(count)
-        result.append((token, _and(_case_guard(counts_by_tree, heroes), guard)))
-    return _merged([*result, *baseline]), compared
+    if heroes_identical:
+        by_sequence = defaultdict(list)
+        for count in first_targets:
+            by_sequence[first_map[count]].append(count)
+        for seq_key, tiers in by_sequence.items():
+            branch = ensure_branch(seq_key, f't{tiers[0]}')
+            result.append((f'call_action_list,name={branch}', _target_guard(tiers, first_targets)))
+    else:
+        for hero_id, slug in scoped_heroes:
+            _, hero_targets, per_target = hero_maps[hero_id]
+            hero_guard = '' if len(scoped_heroes) == 1 else f'hero_tree.{slug}'
+            by_sequence = defaultdict(list)
+            for count in hero_targets:
+                by_sequence[per_target[count]].append(count)
+            for seq_key, tiers in by_sequence.items():
+                tag = f'{slug}_t{tiers[0]}' if len(scoped_heroes) > 1 else f't{tiers[0]}'
+                branch = ensure_branch(seq_key, tag)
+                selector = _and(hero_guard, _target_guard(tiers, hero_targets))
+                result.append((f'call_action_list,name={branch}', selector))
+
+    return result, compared, appended_lists
 
 
 def _fury_branch(entries, samples, hero, slug, count):
@@ -387,7 +684,7 @@ def _entry(line):
 
 
 def build_apl(template, rows, trees, spec, *, talent_guards=None, check_trait_names=False):
-    """消费一次技能行迭代器，仅保留与默认循环动作匹配的条件及五档伤害。"""
+    """消费一次技能行迭代器，按英雄树与目标数分组生成保留公共逻辑的动态 APL。"""
     lines = template.splitlines()
     document = parse(template)
     matches = [_entry(line) for line in document.lines]
@@ -405,11 +702,14 @@ def build_apl(template, rows, trees, spec, *, talent_guards=None, check_trait_na
             pool_next.add(line.list_name)
     template_talents = set(re.findall(r'\btalent\.[a-z0-9_]+', '\n'.join(
         line for line in lines if line.lstrip().startswith('actions'))))
-    samples = _samples(rows, {m.token for m in matches if m and m.group not in COMMON},
-                       talent_guards or {}, template_talents, check_trait_names)
+    samples, talent_owners = _samples(
+        rows, {m.token for m in matches if m and m.group not in COMMON},
+        talent_guards or {}, template_talents, check_trait_names,
+    )
     heroes = [(tree['id'], hero_slug(hero_subtree_name_by_id(tree['id']))) for tree in trees]
     if not heroes or any(not slug for _, slug in heroes):
         raise SkillAplGenerationError('快照缺少可识别的英雄天赋树')
+    scopes = _list_scopes(document, heroes, talent_owners)
     filler = FILLER_CHOICES.get(spec)
     output = []
     compared = False
@@ -434,6 +734,7 @@ def build_apl(template, rows, trees, spec, *, talent_guards=None, check_trait_na
                 and filler[2] in samples and all(token != filler[2] for token, _ in entries)):
             entries.append((filler[2], filler[3]))
         lhs = 'actions' + ('.' + group if group else '')
+        extra_lists = []
         if fury:
             slug = 'slayer' if group.startswith('slayer') else 'mountain_thane'
             hero = next((i for i, name in heroes if name == slug), None)
@@ -451,23 +752,25 @@ def build_apl(template, rows, trees, spec, *, talent_guards=None, check_trait_na
             else:
                 for sequence, tiers in by_sequence.items():
                     branch = f'wd_{group}_{tiers[0]}_{index}'
-                    selector = _target_guard(tiers)
+                    selector = _target_guard(tiers, counts)
                     result.append((f'call_action_list,name={branch}', selector))
-                    appended_lists.append('')
+                    extra_lists.append('')
                     for j, (token, guard) in enumerate(sequence):
                         operator = '=' if j == 0 else '+='
-                        appended_lists.append(f'actions.{branch}{operator}/' + _command(token, guard))
+                        extra_lists.append(f'actions.{branch}{operator}/' + _command(token, guard))
         elif len({t for t, _ in entries}) > 1:
-            result, valid = _generic_block(entries, samples, heroes)
+            scope_pairs = scopes.get(group) or {(h, t) for h, _ in heroes for t in TARGETS}
+            result, valid, extra_lists = _branch_block(entries, samples, heroes, scope_pairs, group, index)
             compared |= valid
         else:
             result = _merged(entries)
-        if result == [(m.command, m.guard) for m in matches[index:end]]:
+        if not extra_lists and result == [(m.command, m.guard) for m in matches[index:end]]:
             output.extend(lines[index:end])
         else:
             for j, (token, guard) in enumerate(result):
                 operator = match.operator if j == 0 else '+='
                 output.append(lhs + operator + '/' + _command(token, guard))
+            appended_lists.extend(extra_lists)
         index = end
     if not compared:
         raise SkillAplGenerationError('该专精的快照与默认 APL 缺少可比较的伤害技能')
