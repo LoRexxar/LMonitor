@@ -45,11 +45,76 @@ class SkillAplGenerationError(ValueError):
     """当前专精的快照或模板无法生成有效的优先级。"""
 
 
+def _strip_outer_parens(expr):
+    while expr.startswith('(') and expr.endswith(')'):
+        depth = 0
+        matched = True
+        for idx, ch in enumerate(expr):
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if depth == 0 and idx < len(expr) - 1:
+                    matched = False
+                    break
+        if matched and depth == 0:
+            expr = expr[1:-1]
+        else:
+            break
+    return expr
+
+
+def _split_top_level(expr, sep):
+    parts, start, depth = [], 0, 0
+    for idx, ch in enumerate(expr):
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+        elif ch == sep and depth == 0:
+            parts.append(expr[start:idx])
+            start = idx + 1
+    parts.append(expr[start:])
+    return parts
+
+
+def _top_conjuncts(expr):
+    cleaned = _strip_outer_parens(expr)
+    if len(_split_top_level(cleaned, '|')) > 1:
+        return (cleaned,)
+    return tuple(dict.fromkeys(_strip_outer_parens(p) for p in _split_top_level(cleaned, '&') if p))
+
+
 def _alternatives(guards):
     guards = list(dict.fromkeys(guards))
     if not guards or '' in guards:
         return ''
-    return guards[0] if len(guards) == 1 else '(' + '|'.join(guards) + ')'
+    if len(guards) == 1:
+        return guards[0]
+    conjunct_lists = [_top_conjuncts(g) for g in guards]
+    conjunct_sets = [set(c) for c in conjunct_lists]
+    # 吸收被更宽合取项覆盖的分支，例如 (A&B)|A -> A。
+    minimal = []
+    for idx, (g, parts, pset) in enumerate(zip(guards, conjunct_lists, conjunct_sets)):
+        if any(other_idx != idx and other_set < pset for other_idx, other_set in enumerate(conjunct_sets)):
+            continue
+        minimal.append((g, parts, pset))
+    if len(minimal) == 1:
+        return minimal[0][0]
+    # 提取所有分支共享的顶层合取项，例如 (G&A)|(G&B) -> G&(A|B)。
+    common = [p for p in minimal[0][1] if all(p in pset for _, _, pset in minimal[1:])]
+    if common:
+        common_set = set(common)
+        head = '&'.join('(' + p + ')' if len(_split_top_level(p, '|')) > 1 else p for p in common)
+        rest = []
+        for _, parts, _ in minimal:
+            rem = [p for p in parts if p not in common_set]
+            if not rem:
+                return head
+            rest.append('&'.join('(' + p + ')' if len(_split_top_level(p, '|')) > 1 else p for p in rem))
+        tail = _alternatives(rest)
+        return head + '&' + tail if tail else head
+    return '(' + '|'.join(g for g, _, _ in minimal) + ')'
 
 
 def _and(*guards):
@@ -85,8 +150,17 @@ def _combine_states(terms):
             continue
         minimal.append(term)
 
+    # 先提取所有合取项共同拥有的前置条件（尤其是默认长 guard），避免展开时重复拼接。
+    common_keys = [state for state in sorted(minimal[0], key=lambda k: (-len(k), k))
+                   if all(state in term and term[state] == minimal[0][state] for term in minimal[1:])]
+    if common_keys:
+        head = '&'.join(_stack_guard(state, minimal[0][state]) for state in common_keys)
+        rest_terms = [{k: v for k, v in term.items() if k not in common_keys} for term in minimal]
+        tail = _combine_states(rest_terms)
+        return head + '&' + tail if tail else head
+
     counts = Counter(state for term in minimal for state in term)
-    state = min(counts, key=lambda key: (-counts[key], key))
+    state = min(counts, key=lambda key: (-counts[key], -len(key), key))
     alternatives = []
     independent = [term for term in minimal if state not in term]
     if independent:
@@ -290,6 +364,17 @@ def _merged(entries):
     return result
 
 
+def _term_subsumes(broader, narrower):
+    """broader 成立时必覆盖 narrower 的所有情形（如 up 覆盖特定层数、无条件覆盖一切）。"""
+    for state, b_levels in broader.items():
+        if state not in narrower:
+            return False
+        n_levels = narrower[state]
+        if b_levels is not None and (n_levels is None or not n_levels <= b_levels):
+            return False
+    return True
+
+
 def _rank_block(samples, entries, hero, count):
     """按给定英雄树和目标数重排块内动作，保留默认条件并防止无条件填充遮蔽前置规则。"""
     unique_entries = list(dict.fromkeys(entries))
@@ -313,16 +398,16 @@ def _rank_block(samples, entries, hero, count):
             defer = is_uncond and last_cond_before[orig_idx] >= 0
             sort_key = (-damage[count], len(keys), orig_idx,
                         tuple(sorted(_stack_guard(k, v) for k, v in keys)))
-            candidates.append((sort_key, token, keys, term, defer))
+            candidates.append((sort_key, token, term, defer))
 
     candidates.sort(key=lambda item: item[0])
     seen = defaultdict(list)
     early = []
     deferred_uncond = []
-    for _, token, keys, term, defer in candidates:
-        if any(previous <= keys for previous in seen[token]):
+    for _, token, term, defer in candidates:
+        if any(_term_subsumes(previous, term) for previous in seen[token]):
             continue
-        seen[token].append(keys)
+        seen[token].append(term)
         if defer:
             deferred_uncond.append((token, ''))
         else:
@@ -349,14 +434,14 @@ def _ranked(samples, entries, hero, count):
             term = {**state, guard: None} if guard else dict(state)
             keys = frozenset(term.items())
             candidates.append((-damage[count], len(keys), token,
-                               tuple(sorted(_stack_guard(k, v) for k, v in keys)), keys, term))
+                               tuple(sorted(_stack_guard(k, v) for k, v in keys)), term))
     candidates.sort(key=lambda item: item[:4])
     seen = defaultdict(list)
     ordered = []
-    for _, _, token, _, keys, term in candidates:
-        if any(previous <= keys for previous in seen[token]):
+    for _, _, token, _, term in candidates:
+        if any(_term_subsumes(previous, term) for previous in seen[token]):
             continue
-        seen[token].append(keys)
+        seen[token].append(term)
         ordered.append((token, term))
     return _compact_ranked(ordered)
 
@@ -557,17 +642,35 @@ def _branch_block(entries, samples, heroes, scope_pairs, group, index):
         only = list(next(iter(unique_sequences)))
         return only, compared, []
 
+    # 提取全分支公共前缀与公共后缀，只对真正差异的中间片段做分支路由，避免在子列表中重复复制兜底动作。
+    all_seqs = list(unique_sequences)
+    prefix_len = 0
+    min_len = min(len(seq) for seq in all_seqs)
+    while prefix_len < min_len and all(seq[prefix_len] == all_seqs[0][prefix_len] for seq in all_seqs[1:]):
+        prefix_len += 1
+    suffix_len = 0
+    while (suffix_len < min_len - prefix_len
+           and all(seq[len(seq) - 1 - suffix_len] == all_seqs[0][len(all_seqs[0]) - 1 - suffix_len]
+                   for seq in all_seqs[1:])):
+        suffix_len += 1
+    common_prefix = list(all_seqs[0][:prefix_len])
+    common_suffix = list(all_seqs[0][len(all_seqs[0]) - suffix_len:]) if suffix_len else []
+
+    def middle_slice(seq):
+        end = len(seq) - suffix_len if suffix_len else len(seq)
+        return seq[prefix_len:end]
+
     prefix = _safe_list_part(group)
     appended_lists = []
     emitted_branches = {}
 
-    def ensure_branch(seq_key, tag):
-        if seq_key in emitted_branches:
-            return emitted_branches[seq_key]
+    def ensure_branch(mid_key, tag):
+        if mid_key in emitted_branches:
+            return emitted_branches[mid_key]
         branch = f'wd_{prefix}_{tag}_{index}'
-        emitted_branches[seq_key] = branch
+        emitted_branches[mid_key] = branch
         appended_lists.append('')
-        for j, (token, guard) in enumerate(seq_key):
+        for j, (token, guard) in enumerate(mid_key):
             operator = '=' if j == 0 else '+='
             appended_lists.append(f'actions.{branch}{operator}/' + _command(token, guard))
         return branch
@@ -579,28 +682,39 @@ def _branch_block(entries, samples, heroes, scope_pairs, group, index):
         for hero_id, _ in scoped_heroes[1:]
     )
 
-    result = []
+    routed = []
     if heroes_identical:
-        by_sequence = defaultdict(list)
+        by_middle = defaultdict(list)
         for count in first_targets:
-            by_sequence[first_map[count]].append(count)
-        for seq_key, tiers in by_sequence.items():
-            branch = ensure_branch(seq_key, f't{tiers[0]}')
-            result.append((f'call_action_list,name={branch}', _target_guard(tiers, first_targets)))
+            by_middle[middle_slice(first_map[count])].append(count)
+        for mid_key, tiers in by_middle.items():
+            if not mid_key:
+                continue
+            selector = _target_guard(tiers, first_targets)
+            if len(mid_key) == 1 and len(_and(selector, mid_key[0][1])) <= 220:
+                routed.append((mid_key[0][0], _and(selector, mid_key[0][1])))
+            else:
+                branch = ensure_branch(mid_key, f't{tiers[0]}')
+                routed.append((f'call_action_list,name={branch}', selector))
     else:
         for hero_id, slug in scoped_heroes:
             _, hero_targets, per_target = hero_maps[hero_id]
             hero_guard = '' if len(scoped_heroes) == 1 else f'hero_tree.{slug}'
-            by_sequence = defaultdict(list)
+            by_middle = defaultdict(list)
             for count in hero_targets:
-                by_sequence[per_target[count]].append(count)
-            for seq_key, tiers in by_sequence.items():
-                tag = f'{slug}_t{tiers[0]}' if len(scoped_heroes) > 1 else f't{tiers[0]}'
-                branch = ensure_branch(seq_key, tag)
+                by_middle[middle_slice(per_target[count])].append(count)
+            for mid_key, tiers in by_middle.items():
+                if not mid_key:
+                    continue
                 selector = _and(hero_guard, _target_guard(tiers, hero_targets))
-                result.append((f'call_action_list,name={branch}', selector))
+                if len(mid_key) == 1 and len(_and(selector, mid_key[0][1])) <= 220:
+                    routed.append((mid_key[0][0], _and(selector, mid_key[0][1])))
+                else:
+                    tag = f'{slug}_t{tiers[0]}' if len(scoped_heroes) > 1 else f't{tiers[0]}'
+                    branch = ensure_branch(mid_key, tag)
+                    routed.append((f'call_action_list,name={branch}', selector))
 
-    return result, compared, appended_lists
+    return [*common_prefix, *routed, *common_suffix], compared, appended_lists
 
 
 def _fury_branch(entries, samples, hero, slug, count):

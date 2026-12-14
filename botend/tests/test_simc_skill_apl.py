@@ -10,7 +10,7 @@ from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
 from botend.models import SimcApl, SimcSkillDamageSnapshot
-from botend.services.simc_apl.from_skill_damage import TARGETS, build_apl, native_talent_guards
+from botend.services.simc_apl.from_skill_damage import TARGETS, _alternatives, build_apl, native_talent_guards
 from botend.services.simc_skill_damage import SimcSkillDamageSnapshotService as Snapshots
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage as Storage
 
@@ -72,16 +72,42 @@ class SkillAplRankingTests(SimpleTestCase):
                                    'runtime_conditions': [{'token': 'buff.whirlwind', 'stacks': level}]}))
         result = build_apl(DEFAULT, rows, TREES, 'warrior_arms',
                            talent_guards={100: 'talent.special_2', 200: 'talent.required'})
-        routed = [line for line in result.splitlines() if 'call_action_list,name=wd_' in line]
-        self.assertTrue(any('hero_tree.slayer' in line and 'active_enemies>=2' in line and 'active_enemies<10' in line
-                            for line in routed))
         boosted = [line for line in result.splitlines() if 'stack' in line]
         self.assertEqual(len(boosted), 1)
-        for condition in ('buff.whirlwind.stack>=2', 'buff.whirlwind.stack<=4',
+        for condition in ('hero_tree.slayer', 'active_enemies>=2', 'active_enemies<10',
+                          'buff.whirlwind.stack>=2', 'buff.whirlwind.stack<=4',
                           'talent.special_2', 'talent.required', 'target.health.pct<35'):
             self.assertIn(condition, boosted[0])
         self.assertNotIn('hero_tree.mountain_thane', boosted[0])
         self.assertEqual(result.splitlines()[0], DEFAULT.splitlines()[0])
+
+    def test_common_guard_factors_once_and_up_subsumes_specific_stacks(self):
+        long_guard = 'buff.long_shared_condition_alpha.up&cooldown.shared_beta.remains<5'
+        template = f'actions=whirlwind,if=buff.enrage.up\nactions+=/execute,if={long_guard}\n'
+        rows = [
+            sample('whirlwind', [25] * 5),
+            sample('execute', [5] * 5),
+            sample('execute', [50] * 5, variant={
+                'scenario_tokens': ['buff.proc_a'],
+                'runtime_conditions': [{'token': 'buff.proc_a', 'stacks': 1}],
+            }),
+            sample('execute', [45] * 5, variant={
+                'scenario_tokens': ['buff.proc_a'],
+                'runtime_conditions': [{'token': 'buff.proc_a', 'stack_values': [3]}],
+            }),
+            sample('execute', [40] * 5, variant={
+                'scenario_tokens': ['buff.proc_b'],
+                'runtime_conditions': [{'token': 'buff.proc_b', 'stacks': 1}],
+            }),
+        ]
+        result = build_apl(template, rows, TREES, 'warrior_arms')
+        exec_lines = [l for l in result.splitlines() if 'proc_a' in l or 'proc_b' in l]
+        self.assertEqual(len(exec_lines), 1)
+        # buff.proc_a.up 应吸收低伤害的 buff.proc_a.stack=3，且 long_guard 只出现一次。
+        self.assertNotIn('stack=3', exec_lines[0])
+        self.assertEqual(exec_lines[0].count(long_guard), 1)
+        # 相邻 (G&P)|G 应自动吸收为 G。
+        self.assertEqual(_alternatives([f'{long_guard}&buff.proc_a.up', long_guard]), long_guard)
 
     def test_hero_scoped_lists_never_leak_other_hero_and_keep_conditional_priority(self):
         template = (
@@ -131,12 +157,12 @@ class SkillAplRankingTests(SimpleTestCase):
                 'runtime_conditions': [{'token': 'buff.hyperthermia_damage', 'stack_values': [stack]}],
             }))
         result = build_apl(template, rows, [{'id': 39}, {'id': 41}], 'mage_fire')
-        stack_lines = [l for l in result.splitlines() if 'hyperthermia_damage.stack' in l]
-        self.assertEqual(len(stack_lines), 2)
-        self.assertIn('flamestrike', stack_lines[0])
-        self.assertIn('buff.hyperthermia_damage.stack>=1&buff.hyperthermia_damage.stack<=10', stack_lines[0])
-        self.assertIn('pyroblast', stack_lines[1])
-        self.assertIn('buff.hyperthermia_damage.stack>=1&buff.hyperthermia_damage.stack<=10', stack_lines[1])
+        lines = result.splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertIn('flamestrike', lines[0])
+        self.assertIn('buff.hyperthermia_damage.stack>=1&buff.hyperthermia_damage.stack<=10', lines[0])
+        self.assertEqual(lines[1], 'actions+=/pyroblast,if=buff.pyroclasm.up')
+        self.assertEqual(lines[2], 'actions+=/flamestrike,if=buff.pyroclasm.up')
 
     def test_aoe_target_scoped_list_covers_intermediate_enemy_counts_without_gaps(self):
         template = (

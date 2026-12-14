@@ -69,6 +69,12 @@ class PtrNativeInputEvidenceTests(SimpleTestCase):
         self.assertEqual(resolve_inactive_hero_buff('monk_brewmaster', content, owner, token, [65, 66]), (content, {}))
         unsafe = content + '\nactions+=/tiger_palm,if=buff.balanced_stratagem_physical.up'
         self.assertEqual(resolve_inactive_hero_buff('monk_brewmaster', unsafe, owner, token, [65]), (unsafe, {}))
+        nested = ('actions=run_action_list,name=master_of_harmony,if=hero_tree.master_of_harmony\n'
+                  'actions.master_of_harmony=call_action_list,name=wd_master_of_harmony_t2_10,if=active_enemies>=2\n'
+                  'actions.wd_master_of_harmony_t2_10=/keg_smash,if=buff.balanced_stratagem_physical.stack>=2&talent.balanced_stratagem')
+        repaired_nested, nested_changes = resolve_inactive_hero_buff('monk_brewmaster', nested, owner, token, [65])
+        self.assertEqual(repaired_nested, nested.replace('buff.balanced_stratagem_physical.stack', '0'))
+        self.assertEqual(nested_changes, {'buff.balanced_stratagem_physical.stack': 0})
         self.assertEqual(incompatible_choice_node('Node 101093 is not a choice node but has index selection.'), 101093)
 
     def test_absent_talents_keep_boolean_rank_and_action_semantics(self):

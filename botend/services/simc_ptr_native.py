@@ -255,6 +255,40 @@ def _expression_guards(expression, guards=frozenset()):
         yield from _expression_guards(expression.argument, guards)
 
 
+def _list_inherited_guards(document):
+    """计算每个动作列表经由全部调用方必然满足的公共正条件集合。"""
+    edges = defaultdict(list)
+    for line in document.lines:
+        if not isinstance(line, ActionAssignment):
+            continue
+        for action in line.actions:
+            if not isinstance(action, ActionEntry) or action.name not in {'call_action_list', 'run_action_list'}:
+                continue
+            callee = None
+            guards = set()
+            for option in action.options:
+                if isinstance(option, Option) and option.name == 'name':
+                    callee = option.value.strip()
+                elif isinstance(option, Option) and option.name == 'if' and option.expression is not None:
+                    guards = _positive_guards(option.expression)
+            if callee:
+                edges[callee].append((line.list_name, frozenset(guards)))
+
+    inherited = {None: frozenset()}
+    changed = True
+    while changed:
+        changed = False
+        for callee, callers in edges.items():
+            incoming = [inherited[caller] | edge_guards for caller, edge_guards in callers if caller in inherited]
+            if not incoming:
+                continue
+            common = frozenset.intersection(*incoming)
+            if inherited.get(callee) != common:
+                inherited[callee] = common
+                changed = True
+    return inherited
+
+
 def resolve_inactive_hero_buff(spec, content, catalog, rejected_token, active_heroes):
     """保持共享循环的动作，仅处理确证不会触发的英雄树内增益读数。"""
     owner = catalog.get(125043) or {}
@@ -264,19 +298,21 @@ def resolve_inactive_hero_buff(spec, content, catalog, rejected_token, active_he
         return content, {}
     # 构造器和 proc 回调均受祥和宗师 Balanced Stratagem（450889）控制。
     document = parse(content)
+    inherited = _list_inherited_guards(document)
     prefix = f'buff.{rejected_token}.'
     wanted = {(ident, loc) for ident, loc, _ in analyze(document).symbols.expression_identifiers if ident.startswith(prefix)}
     guarded = set()
     for line in document.lines:
         if not isinstance(line, ActionAssignment):
             continue
+        list_guards = inherited.get(line.list_name, frozenset())
         for action in line.actions:
             if not isinstance(action, ActionEntry):
                 continue
             for option in action.options:
                 if not isinstance(option, Option) or option.name != 'if':
                     continue
-                for ident, guards in _expression_guards(option.expression):
+                for ident, guards in _expression_guards(option.expression, list_guards):
                     if (ident.name in (prefix + 'up', prefix + 'stack') and 'hero_tree.master_of_harmony' in guards
                             and guards & {'talent.balanced_stratagem', 'talent.balanced_stratagem.enabled'}):
                         guarded.add((ident.name, ident.range))
