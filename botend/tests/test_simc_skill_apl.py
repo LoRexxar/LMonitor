@@ -82,7 +82,7 @@ class SkillAplRankingTests(SimpleTestCase):
         self.assertEqual(result.splitlines()[0], DEFAULT.splitlines()[0])
 
     def test_common_guard_factors_once_and_up_subsumes_specific_stacks(self):
-        long_guard = 'buff.long_shared_condition_alpha.up&cooldown.shared_beta.remains<5'
+        long_guard = 'buff.long_shared_condition_alpha.up&buff.shared_beta_empowerment.up'
         template = f'actions=whirlwind,if=buff.enrage.up\nactions+=/execute,if={long_guard}\n'
         rows = [
             sample('whirlwind', [25] * 5),
@@ -108,6 +108,46 @@ class SkillAplRankingTests(SimpleTestCase):
         self.assertEqual(exec_lines[0].count(long_guard), 1)
         # 相邻 (G&P)|G 应自动吸收为 G。
         self.assertEqual(_alternatives([f'{long_guard}&buff.proc_a.up', long_guard]), long_guard)
+
+    def test_structural_barrier_rules_preserve_resource_and_proc_order(self):
+        template = (
+            'actions=arcane_barrage,if=buff.arcane_charge.stack=4|buff.arcane_soul.up\n'
+            'actions+=/arcane_pulse,if=active_enemies>=2\n'
+            'actions+=/arcane_blast\n'
+            'actions+=/prismatic_bolt\n'
+        )
+        rows = [
+            sample('arcane_barrage', [40] * 5),
+            sample('arcane_pulse', [90] * 5),
+            sample('arcane_blast', [20] * 5),
+            sample('prismatic_bolt', [60] * 5),
+        ]
+        result = build_apl(template, rows, [{'id': 39}, {'id': 40}], 'mage_arcane')
+        # 不同资源/目标数门控的 arcane_pulse 不得越过 arcane_barrage；无条件块仍按伤害重排。
+        self.assertLess(result.index('arcane_barrage'), result.index('arcane_pulse'))
+        self.assertLess(result.index('arcane_pulse'), result.index('prismatic_bolt'))
+        self.assertLess(result.index('prismatic_bolt'), result.index('arcane_blast'))
+
+    def test_fury_slayer_keeps_bladestorm_recklessness_guard(self):
+        template = (
+            'actions=run_action_list,name=slayer,if=hero_tree.slayer&active_enemies=1\n'
+            'actions.slayer=recklessness\n'
+            'actions.slayer+=/rampage,if=buff.recklessness.up&cooldown.bladestorm.ready\n'
+            'actions.slayer+=/bladestorm,if=buff.recklessness.up|target.time_to_die<=5\n'
+            'actions.slayer+=/execute\n'
+            'actions.slayer+=/bloodthirst\n'
+        )
+        rows = [
+            sample('bladestorm', [200] * 5),
+            sample('execute', [80] * 5),
+            sample('bloodthirst', [40] * 5),
+            sample('rampage', [60] * 5),
+        ]
+        result = build_apl(template, rows, TREES, 'warrior_fury')
+        bs_lines = [l for l in result.splitlines() if '/bladestorm' in l]
+        self.assertTrue(bs_lines)
+        self.assertTrue(all('buff.recklessness.up' in l for l in bs_lines))
+        self.assertIn('cooldown.bladestorm.ready', result)
 
     def test_hero_scoped_lists_never_leak_other_hero_and_keep_conditional_priority(self):
         template = (
@@ -138,11 +178,11 @@ class SkillAplRankingTests(SimpleTestCase):
         soul_lines = [l for l in result.splitlines() if l.startswith('actions.soulharvest')]
         self.assertFalse(any('soul_harvester' in l or 'wicked_reaping' in l for l in diabolist_lines))
         self.assertFalse(any('diabolist' in l or 'infernal_bolt' in l for l in soul_lines))
-        # 无条件 shadow_bolt 不得排在有条件的 infernal_bolt / demonbolt 之前造成死代码遮蔽。
+        # 资源门控行保持前置，无条件块内强化 infernal_bolt 优先于 shadow_bolt，且 shadow_bolt 不遮蔽前置规则。
         joined = '\n'.join(diabolist_lines)
-        self.assertLess(joined.index('buff.infernal_bolt.up'), joined.index('soul_shard<3'))
-        self.assertLess(joined.index('soul_shard<3'), joined.index('/shadow_bolt'))
-        self.assertLess(joined.index('buff.demonic_core.react'), joined.index('/shadow_bolt'))
+        self.assertLess(joined.index('soul_shard<3'), joined.index('buff.demonic_core.react'))
+        self.assertLess(joined.index('buff.demonic_core.react'), joined.index('buff.infernal_bolt.up'))
+        self.assertLess(joined.index('buff.infernal_bolt.up'), joined.index('/shadow_bolt'))
 
     def test_mutually_exclusive_stack_variants_compact_without_interleaving_bloat(self):
         template = 'actions=pyroblast,if=buff.pyroclasm.up\nactions+=/flamestrike,if=buff.pyroclasm.up\n'

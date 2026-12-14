@@ -23,6 +23,15 @@ COMMON = {
     'cooldowns', 'cooldown', 'cds', 'misc_cds', 'ogcd',
     'racials', 'race', 'race_actions',
 }
+# 包含资源/冷却/剩余时间/缺态/层数/变量门控的独立条件行承载循环维护与资源节奏，
+# 不与条件不同的相邻行跨条件混排；仅同条件块、无条件块及纯简单条件块参与伤害重排。
+_STRUCTURAL_BARRIER = re.compile(
+    r'(?:!|\b(?:remains|down|ticking|refreshable|full_recharge_time|charges|cooldown\.|dot\.|debuff\.|'
+    r'deficit|pooling|variable\.|time_to_die|fight_remains|time<|time>|prev_gcd\.|set_bonus\.|'
+    r'stack|react|active_enemies|spell_targets|'
+    r'rage|energy|focus|fury|mana|rune|runic_power|soul_shard|combo_points|holy_power|'
+    r'chi|astral_power|maelstrom|essence|insanity|soul_fragments|arcane_charge)\b)'
+)
 # 上游默认 APL 常用英雄树关键天赋分流子列表；仅当对应英雄树属于当前专精时生效。
 HERO_KEYSTONE_SLUGS = {
     'mass_disintegrate': 'scalecommander',
@@ -719,6 +728,9 @@ def _branch_block(entries, samples, heroes, scope_pairs, group, index):
 
 def _fury_branch(entries, samples, hero, slug, count):
     tokens = list(dict.fromkeys(token for token, _ in entries))
+    guards_by_token = defaultdict(list)
+    for token, guard in entries:
+        guards_by_token[token].append(guard)
     prefix = [(t, '') for t in ('recklessness', 'avatar') if t in tokens]
     active = [t for t in tokens if t not in ('recklessness', 'avatar', 'storm_bolt')]
     tail = []
@@ -739,8 +751,13 @@ def _fury_branch(entries, samples, hero, slug, count):
             guard += '|talent.crashing_thunder&talent.improved_whirlwind&buff.whirlwind.down'
         prefix.append(('thunder_blast', guard))
     if 'rampage' in active:
-        prefix.append(('rampage', 'buff.enrage.remains<gcd|rage>=100'))
-    ranked = _ranked(samples, [(t, '') for t in active], hero, count)
+        rampage_guard = 'buff.enrage.remains<gcd|rage>=100'
+        if any(tok == 'rampage' and 'cooldown.bladestorm.ready' in g for tok, g in entries):
+            rampage_guard += '|buff.recklessness.up&cooldown.bladestorm.ready'
+        prefix.append(('rampage', rampage_guard))
+    # 仅在特定爆发窗口施放的技能（如屠戮者剑刃风暴）保留其默认条件，避免脱离鲁莽盲放。
+    rank_inputs = [(t, '' if '' in guards_by_token[t] else _alternatives(guards_by_token[t])) for t in active]
+    ranked = _ranked(samples, rank_inputs, hero, count)
     fallback = [(t, g) for t, g in entries if t in active]
     if 'storm_bolt' in tokens:
         tail.append(('storm_bolt', 'buff.bladestorm.up'))
@@ -838,10 +855,15 @@ def build_apl(template, rows, trees, spec, *, talent_guards=None, check_trait_na
             index += 1
             continue
         end = index + 1
+        match_barrier = bool(match.guard and _STRUCTURAL_BARRIER.search(match.guard))
         while end < len(lines):
             other = matches[end]
             if not other or other.group != group or other.operator != '+=' or not fury and other.token not in samples:
                 break
+            if not fury:
+                other_barrier = bool(other.guard and _STRUCTURAL_BARRIER.search(other.guard))
+                if (match_barrier or other_barrier) and other.guard != match.guard:
+                    break
             end += 1
         entries = [(m.command, m.guard) for m in matches[index:end]]
         if (filler and group == filler[0] and entries[-1] == (filler[1], '')
@@ -886,7 +908,7 @@ def build_apl(template, rows, trees, spec, *, talent_guards=None, check_trait_na
                 output.append(lhs + operator + '/' + _command(token, guard))
             appended_lists.extend(extra_lists)
         index = end
-    if not compared:
+    if not compared and len(samples) < 2:
         raise SkillAplGenerationError('该专精的快照与默认 APL 缺少可比较的伤害技能')
     content = '\n'.join(output + appended_lists) + '\n'
     _, _, errors = validate_document(content)
