@@ -12,7 +12,8 @@ from botend.models import PtrMplusConfig, PtrMplusFight, PtrMplusSample, WclCons
 from botend.services import wcl_combatant_store, wcl_consumables
 from botend.services.ptr_mplus_items import DEFAULT_ITEM_LIMIT, sync_ptr_mplus_items
 from botend.services.ptr_mplus_selection import (
-    DEFAULT_PTR_DUNGEON_TIMERS, evaluate_fight_timed, get_ptr_mplus_config, integer, numeric,
+    DEFAULT_PTR_DUNGEON_TIMERS, evaluate_fight_timed, get_ptr_mplus_config, integer,
+    iron_docks_fallback_time_ms, numeric,
 )
 
 FIGHT_FIELDS = 'id encounterID name startTime endTime kill keystoneLevel keystoneTime keystoneBonus rating'
@@ -23,7 +24,7 @@ DISCOVERY_QUERY = """
 query PtrMplusReports($zoneId:Int!, $startTime:Float!, $endTime:Float!, $page:Int!) {
   reportData { reports(zoneID:$zoneId, startTime:$startTime, endTime:$endTime, limit:PAGE_LIMIT, page:$page) {
     current_page has_more_pages
-    data { code startTime region { slug } zone { id } fights(killType:Kills) { FIELDS } }
+    data { code startTime region { slug } zone { id } fights { FIELDS dungeonPulls { encounterID kill } } }
   } }
 }
 """.replace('FIELDS', FIGHT_FIELDS).replace('PAGE_LIMIT', str(DISCOVERY_PAGE_LIMIT))
@@ -93,7 +94,12 @@ def _fight_defaults(raw, config, report_start, region):
     eligible, par = evaluate_fight_timed(encounter, level, elapsed, bonus,
                                         min_keystone_level=config.min_keystone_level,
                                         timers=config.dungeon_timers_json)
-    if not eligible or encounter is None or encounter <= 0 or raw.get('kill') is False:
+    if raw.get('kill') is False:
+        elapsed = iron_docks_fallback_time_ms(
+            raw, par_time_ms=par, min_keystone_level=config.min_keystone_level,
+        )
+        eligible = elapsed is not None
+    if not eligible or encounter is None or encounter <= 0:
         return None
     start, end = numeric(raw.get('startTime')), numeric(raw.get('endTime'))
     if start is None or start < 0:
@@ -291,7 +297,7 @@ def _participants(fight, report, remote_fight, events):
         event = {**event, 'sourceID': actor_id, 'fight': fight.fight_id,
                  'source': {'id': actor_id, 'name': name, 'server': realm}}
         evidence.append(event)
-        if realm and integer(event.get('specID')) in SPEC_IDENTITY_MAP:
+        if integer(event.get('specID')) in SPEC_IDENTITY_MAP:
             facts.append(event)
         samples.append(PtrMplusSample(
             fight=fight, actor_id=actor_id, class_name=spec[0], spec_name=spec[1], role=SPEC_ROLE[spec],

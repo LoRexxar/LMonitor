@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 import json
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -17,10 +18,12 @@ from botend.services.monitor_task_execution import MonitorTaskAdmissionBusy
 from botend.services.ptr_mplus_collector import (
     PtrWclClient, discover_zone_reports, fetch_fight_detail, fetch_pending_fight_details, sync_ptr_mplus,
 )
+from botend.services.ptr_mplus_dps_rankings import build_ptr_dps_rankings_payload
 from botend.services.ptr_mplus_selection import (
     DEFAULT_PTR_DUNGEON_TIMERS, dungeon_par_time_ms, evaluate_fight_timed, get_ptr_mplus_config,
     score_sample, select_all_spec_samples_from_db, select_spec_samples,
 )
+from botend.services.ptr_mplus_spec_stats import _enrich_ptr_logs, _log_record, build_ptr_spec_stats_payload
 from botend.services.wcl_api_budget import WclResult
 
 NOW = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
@@ -40,6 +43,12 @@ def wcl_fight(fight_id=1, **changes):
     return {'id': fight_id, 'encounterID': IRON_DOCKS, 'name': 'Iron Docks', 'kill': True,
             'keystoneLevel': 17, 'keystoneTime': 1800000, 'keystoneBonus': 0, 'startTime': 500,
             'endTime': 1800500, 'rating': 300, 'friendlyPlayers': [1, 2, 3, 4, 5], **changes}
+
+
+def iron_docks_without_settlement(fight_id=1, **changes):
+    fields = dict(kill=False, keystoneTime=None, keystoneBonus=None, endTime=1800499.6,
+                  dungeonPulls=[dict(encounterID=boss, kill=True) for boss in (1749, 1748, 1750, 1754)])
+    return wcl_fight(fight_id, **{**fields, **changes})
 
 
 def wcl_report(code, age_hours, *fights, zone=64):
@@ -137,7 +146,7 @@ class PtrMplusSelectionTests(SimpleTestCase):
              for i in reversed(range(25))]
         selected = select_spec_samples(rows, as_of=NOW)
         fire = selected[('Mage', 'Fire')]
-        self.assertEqual(len(fire), 20)
+        self.assertEqual(len(fire), 21)
         self.assertEqual([r['character_name'] for r in fire[:8]],
                          ['Old23', 'new16', 'same', 'Old22', ' same ', 'now15', 'No.9', 'No.0'])
         self.assertEqual([r['report_code'] for r in fire[7:11]], ['00', '01', '02', '03'])
@@ -146,6 +155,7 @@ class PtrMplusSelectionTests(SimpleTestCase):
                          [(IRON_DOCKS, 'same'), (63062, ' same ')])
         for encounter, code in ((IRON_DOCKS, 'same'), (63062, ' same ')):
             single = select_spec_samples(rows, as_of=NOW, encounter_id=encounter)
+            self.assertEqual([row for row in fire if row['encounter_id'] == encounter], single[('Mage', 'Fire')])
             self.assertEqual([r['report_code'] for r in single[('Mage', 'Fire')]
                               if r['character_name'].strip().casefold() == 'same'], [code])
         self.assertEqual(selected[('Mage', 'Frost')][0]['character_name'], 'same')
@@ -154,6 +164,13 @@ class PtrMplusSelectionTests(SimpleTestCase):
 
 
 class PtrMplusCollectionTests(TestCase):
+    def setUp(self):
+        media = TemporaryDirectory()
+        self.addCleanup(media.cleanup)
+        override = self.settings(MEDIA_ROOT=media.name)
+        override.enable()
+        self.addCleanup(override.disable)
+
     def fight(self, code='public', **changes):
         fields = dict(fight_id=1, encounter_id=IRON_DOCKS, fight_started_at=NOW, keystone_level=17,
                       duration_ms=1800000, keystone_time_ms=1800000, region='us')
@@ -192,6 +209,71 @@ class PtrMplusCollectionTests(TestCase):
         older = PtrMplusFight.objects.get(report_code='older')
         self.assertEqual(older.fight_started_at, NOW - timedelta(hours=20) + timedelta(milliseconds=500))
         self.assertEqual(older.dungeon_name, '钢铁码头')
+
+    def test_iron_docks_missing_settlement_requires_all_four_bosses_and_timely_completion(self):
+        config = get_ptr_mplus_config()
+        pulls = iron_docks_without_settlement()['dungeonPulls']
+        client = FakeWcl(reports_page(wcl_report(
+            'iron', 2,
+            iron_docks_without_settlement(),
+            iron_docks_without_settlement(2, dungeonPulls=[*pulls[:3], dict(encounterID=1754, kill=False)]),
+            iron_docks_without_settlement(3, dungeonPulls=pulls[-1:]),
+            iron_docks_without_settlement(4, endTime=1800500.1),
+            iron_docks_without_settlement(5, keystoneLevel=config.min_keystone_level - 1),
+            iron_docks_without_settlement(6, encounterID=60725),
+            iron_docks_without_settlement(7, keystoneBonus=1),
+            iron_docks_without_settlement(8, keystoneTime=1000000),
+            iron_docks_without_settlement(9, kill=True),
+            iron_docks_without_settlement(10, endTime=500.4),
+            iron_docks_without_settlement(11, dungeonPulls=[*pulls[:3], dict(encounterID=1754, kill=1)]),
+            wcl_fight(12, keystoneTime=None, keystoneBonus=1),
+            wcl_fight(13, kill=None, keystoneTime=1799000),
+        )))
+        result = discover_zone_reports(client, config, now=NOW)
+        query = client.calls[0][0]
+        self.assertNotIn('killType', query)
+        self.assertIn('dungeonPulls { encounterID kill }', query)
+        self.assertEqual((result['eligible'], result['discovered']), (3, 3))
+        self.assertEqual(list(PtrMplusFight.objects.order_by('fight_id').values_list(
+            'fight_id', 'keystone_time_ms', 'keystone_bonus', 'is_timed',
+        )), [(1, 1800000, None, True), (12, None, 1, True), (13, 1799000, 0, True)])
+
+    def test_iron_docks_details_enrich_empty_realm_actor(self):
+        config = get_ptr_mplus_config()
+        remote = iron_docks_without_settlement()
+        discovery = wcl_report('iron-cn', 2, remote)
+        discovery['region']['slug'] = 'cn'
+        response = detail(fights=[{key: value for key, value in remote.items() if key != 'dungeonPulls'}])
+        report = response['reportData']['report']
+        report['masterData']['actors'][0]['server'] = ''
+        report['combatants']['data'][0]['critSpell'] = 200
+        client = FakeWcl(reports_page(discovery), response)
+        self.assertEqual(discover_zone_reports(client, config, now=NOW)['discovered'], 1)
+        result = fetch_pending_fight_details(client, config, now=NOW)
+        self.assertEqual((result['fetched'], result['samples']), (1, 5))
+        self.assertIn('fights(fightIDs:[$fightId])', client.calls[1][0])
+        self.assertNotIn('killType', client.calls[1][0])
+        fact = WclCombatantFact.objects.get(report_code='iron-cn', fight_id=1, actor_id=1)
+        self.assertEqual(fact.identity_json['source'], {'id': 1, 'name': '角色1', 'server': ''})
+        selected = select_all_spec_samples_from_db(config, as_of=NOW, encounter_id=IRON_DOCKS)
+        actor = next(row for row in selected['Mage', 'Fire'] if row['actor_id'] == 1)
+        self.assertEqual((actor['realm'], actor['region'], actor['keystone_time_ms']), ('', 'cn', 1800000))
+        record = _log_record(actor, config)
+        wrong_actor = dict(record, wcl_actor_id=4)
+        enriched, mismatch = _enrich_ptr_logs([record, wrong_actor], 'Mage', 'Fire')
+        self.assertEqual(enriched['wcl_actor_id'], 1)
+        self.assertEqual(enriched['stats_json']['crit']['rating'], 200)
+        self.assertEqual(enriched['gear_json'][0]['id'], 123)
+        self.assertEqual(enriched['consumables']['potion'], [1236994])
+        self.assertEqual(mismatch['stats_json'], {})
+        self.assertNotIn('gear_json', mismatch)
+        rankings = build_ptr_dps_rankings_payload(config, as_of=NOW)
+        iron = rankings['rankings'][f'dungeon:{IRON_DOCKS}']
+        self.assertEqual(sum(row['sample_size'] for row in iron), 3)
+        fire = build_ptr_spec_stats_payload('Mage', 'Fire', selected['Mage', 'Fire'], config, as_of=NOW)
+        self.assertEqual(fire['sample_size'], 2)
+        self.assertEqual({run['clear_time_fmt'] for run in fire['selected_runs']}, {'30:00'})
+        self.assertEqual(next(row for row in fire['secondary_stats'] if row['key'] == 'crit')['sample_size'], 1)
 
     def test_incomplete_discovery_never_advances_watermark(self):
         config = get_ptr_mplus_config()
@@ -316,7 +398,7 @@ class PtrMplusCollectionTests(TestCase):
         pool = json.loads(output.getvalue())['pool']
         self.assertEqual((pool['samples'], len(pool['specs'])), (2, 40))
         fire = next(row for row in pool['specs'] if (row['class_name'], row['spec_name']) == ('Mage', 'Fire'))
-        self.assertEqual((fire['coverage'], fire['avg_keystone_level']), ('1/20', 15))
+        self.assertEqual((fire['coverage'], fire['avg_keystone_level']), ('1/160', 15))
         self.assertEqual(PtrMplusSample.objects.count(), 3)
         with self.assertRaises(CommandError):
             call_command('sync_ptr_mplus_stats', '--max-pages', '0', stdout=StringIO())

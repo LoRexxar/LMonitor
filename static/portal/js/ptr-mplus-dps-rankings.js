@@ -205,7 +205,10 @@
             : '当前快照的去重仍区分 WCL 上传区服。';
         pick('[data-rank-method]').textContent =
             `取 Zone ${method.zone_id} ${method.min_keystone_level} 层及以上限时战斗。连续 24 小时记为一天，分数为 ${method.decay_factor}^min(天数, ${method.decay_cap_days}) × ${gain}^(层数 − ${method.min_keystone_level})。${cutoffNote}`;
-        pick('[data-rank-dedup]').textContent = region + dedup + `取前 ${method.sample_cap_per_spec} 份等权平均。`;
+        const cap = method.overall_sample_cap_per_spec === undefined
+            ? `每个统计范围内，每专精取前 ${method.sample_cap_per_spec} 份等权平均。`
+            : `每副本每专精最多取 ${method.sample_cap_per_spec} 份。综合榜汇总各副本的入选样本，每专精最多 ${method.overall_sample_cap_per_spec} 份，DPS 按样本等权平均。`;
+        pick('[data-rank-dedup]').textContent = region + dedup + cap;
         pick('[data-rank-bands]').textContent =
             `同角色类型、同统计范围内，至少有 ${method.low_sample_threshold || 5} 份样本的专精按平均 DPS 极差等分为 7 档（S–F）。样本不足的专精保留排序，档位显示为 —。`;
     }

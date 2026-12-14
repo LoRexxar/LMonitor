@@ -19,7 +19,9 @@ from botend.services.gear_builder_branch import PTR_SEASON
 from botend.services.ptr_mplus_dps_rankings import (
     build_ptr_dps_rankings_payload, load_ptr_dps_rankings, ptr_mplus_snapshot_dir, publish_ptr_dps_rankings,
 )
-from botend.services.ptr_mplus_selection import DEFAULT_PTR_DUNGEON_TIMERS, get_ptr_mplus_config
+from botend.services.ptr_mplus_selection import (
+    DEFAULT_PTR_DUNGEON_TIMERS, get_ptr_mplus_config, select_all_spec_samples_from_db,
+)
 from botend.services.ptr_mplus_spec_stats import (
     load_ptr_spec_index, load_ptr_spec_summary, publish_ptr_mplus_snapshots, publish_ptr_spec_stats,
 )
@@ -140,9 +142,52 @@ class PtrSnapshotTests(TestCase):
         publish_ptr_spec_stats(self.config, as_of=NOW)
         self.assertEqual(load_ptr_spec_summary('Mage', 'Fire')['sample_size'], 0)
 
+    def test_overall_contains_every_dungeon_selection_with_matching_spec_counts(self):
+        self.config.sample_cap_per_spec = 2
+        self.config.dungeon_timers_json = {
+            str(dungeon): DEFAULT_PTR_DUNGEON_TIMERS[str(dungeon)] for dungeon in (IRON_DOCKS, STONECORE)
+        }
+        for dungeon, level in ((IRON_DOCKS, 22), (STONECORE, 15)):
+            for i in range(3):
+                self.sample(f'{dungeon}-{i}', dungeon=dungeon, level=level, player=f'角色{i}', dps=200 - i)
+            self.sample(f'{dungeon}-repeat', dungeon=dungeon, level=level, player='角色0', dps=100)
+        self.sample('tank', dungeon=STONECORE, class_name='Druid', spec_name='Guardian')
+        self.sample('outside-season', dungeon=900, level=25, dps=5000)
+
+        overall = select_all_spec_samples_from_db(self.config, as_of=NOW)
+        payload = build_ptr_dps_rankings_payload(self.config, as_of=NOW)
+        self.assertEqual(payload['method']['overall_sample_cap_per_spec'], 4)
+        self.assertEqual(payload['summary']['total_samples'], 5)
+        self.assertEqual(payload['rankings']['overall'][0]['sample_cap'], 4)
+        self.assertEqual(payload['rankings']['overall'][0]['average_dps'], 199.5)
+        for dungeon in (IRON_DOCKS, STONECORE):
+            single = select_all_spec_samples_from_db(self.config, as_of=NOW, encounter_id=dungeon)
+            for role, scopes in payload['role_rankings'].items():
+                board = {(row['class_name'], row['spec_name']): row for row in scopes[f'dungeon:{dungeon}']}
+                for cls, spec in (key for key in SPEC_ROLE if SPEC_ROLE[key] == role):
+                    with self.subTest(dungeon=dungeon, class_name=cls, spec_name=spec):
+                        cell = [row for row in overall.get((cls, spec), []) if row['encounter_id'] == dungeon]
+                        self.assertEqual(cell, single.get((cls, spec), []))
+                        self.assertEqual(len(cell), board.get((cls, spec), {}).get('sample_size', 0))
+                        if cell:
+                            self.assertEqual(board[cls, spec]['sample_cap'], 2)
+
+        self.assertEqual(publish_ptr_mplus_snapshots(self.config, as_of=NOW)['total_samples'], 5)
+        self.assertEqual(load_ptr_dps_rankings(), payload)
+        self.assertEqual(publish_ptr_spec_stats(self.config, as_of=NOW)['total_samples'], 5)
+        fire = load_ptr_spec_summary('Mage', 'Fire')
+        runs = [row['report_code'] for row in fire['selected_runs']]
+        self.assertEqual(runs, [f'{dungeon}-{i}' for dungeon in (IRON_DOCKS, STONECORE) for i in range(2)])
+        self.assertEqual((fire['sample_size'], fire['sample_cap'], fire['sample_cap_per_dungeon']), (4, 4, 2))
+        self.assertEqual(fire['dps']['avg'], 199.5)
+        index = load_ptr_spec_index()
+        self.assertEqual(next(row['coverage'] for row in index['specs'] if row['spec_name'] == 'Fire'), '4/4')
+
     def test_exact_wcl_facts_ptr_talent_nodes_and_item_display(self):
         spec = dict(class_name='Druid', spec_name='Balance')
-        self.sample('first', **spec, dps=100, level=23, age=6)
+        first = self.sample('first', **spec, dps=100, level=23, age=6)
+        first.realm, first.region = '', 'cn'
+        first.save(update_fields=['realm', 'region'])
         self.sample('second', **spec, player='第二样本', dps=200)
         build = '12.2.0.71269'
         retail, _ = WowTalentVersion.objects.update_or_create(
@@ -179,7 +224,7 @@ class PtrSnapshotTests(TestCase):
             stats_json={'haste': 14}, metadata={'ptr_item': {'name': 'Helm', 'name_zh': '头盔原名'},
                 'ptr_localization': {'name_zh': '测试服头盔', 'description_zh': '测试服物品说明'}},
         )
-        event = dict(fight=1, sourceID=1, source={'id': 1, 'name': '样本玩家', 'server': '测试服'}, specID=102,
+        event = dict(fight=1, sourceID=1, source={'id': 1, 'name': '样本玩家', 'server': ''}, specID=102,
                      race='NightElf', critSpell=200, hasteSpell=300, gear=[
                 {'id': 500, 'slot': 0, 'itemLevel': 380, 'bonusIDs': [41], 'gems': [{'id': 502}], 'permanentEnchant': 8050},
                 {'id': 501, 'slot': 12, 'itemLevel': 380},

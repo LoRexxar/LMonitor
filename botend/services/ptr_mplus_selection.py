@@ -12,11 +12,13 @@ from botend.models import PtrMplusConfig, PtrMplusSample
 from botend.services.wcl_combatant_store import normalize_combatant_realm
 
 DEFAULT_PTR_ZONE_ID = 64
+IRON_DOCKS_ENCOUNTER_ID = 161195
+IRON_DOCKS_BOSS_IDS = {1749, 1748, 1750, 1754}
 DEFAULT_PTR_DUNGEON_TIMERS = {
     str(encounter): dict(encounter_id=encounter, map_id=map_id, challenge_mode_id=challenge,
                          name_en=name, name_zh=DUNGEON_CN[name], par_time_ms=seconds * 1000)
     for encounter, map_id, challenge, name, seconds in (
-        (161195, 1195, 169, 'Iron Docks', 1800),
+        (IRON_DOCKS_ENCOUNTER_ID, 1195, 169, 'Iron Docks', 1800),
         (162811, 2811, 558, "Magisters' Terrace", 2040),
         (162874, 2874, 560, 'Maisara Caverns', 1980),
         (112284, 2284, 380, 'Sanguine Depths', 1980),
@@ -91,6 +93,34 @@ def evaluate_fight_timed(encounter_id, keystone_level, keystone_time_ms, keyston
     return eligible, par_time
 
 
+def iron_docks_fallback_time_ms(raw, *, par_time_ms, min_keystone_level):
+    """钢铁码头缺少结算事件时，用四个首领的击杀记录和战斗时长确认限时。"""
+    level = integer(raw.get('keystoneLevel'))
+    if (integer(raw.get('encounterID')) != IRON_DOCKS_ENCOUNTER_ID or raw.get('kill') is not False
+            or raw.get('keystoneTime') is not None or raw.get('keystoneBonus') is not None
+            or level is None or level < min_keystone_level or par_time_ms is None):
+        return None
+    pulls = raw.get('dungeonPulls')
+    if not isinstance(pulls, list):
+        return None
+    killed_bosses = {integer(pull.get('encounterID')) for pull in pulls
+                     if isinstance(pull, dict) and pull.get('kill') is True}
+    if not IRON_DOCKS_BOSS_IDS.issubset(killed_bosses):
+        return None
+    start, end = numeric(raw.get('startTime')), numeric(raw.get('endTime'))
+    if start is None or start < 0 or end is None:
+        return None
+    duration = end - start
+    if 0 < duration <= par_time_ms:
+        return round(duration) or None
+    return None
+
+
+def ptr_sample_cap(config, *, encounter_id=None):
+    timers = config.dungeon_timers_json or DEFAULT_PTR_DUNGEON_TIMERS
+    return config.sample_cap_per_spec * (len(timers) if encounter_id is None else 1)
+
+
 def _utc(value):
     if isinstance(value, datetime) and timezone.is_aware(value):
         return value.astimezone(dt_timezone.utc)
@@ -125,12 +155,13 @@ def _sample_entry(sample):
 
 def select_spec_samples(samples, *, as_of=None, sample_cap=20, min_keystone_level=15,
                         decay_factor=0.8, decay_cap_days=7, cutoff_at=None, encounter_id=None, rank_by_damage=True):
+    """每个副本分别去重和限额，综合选样按同一优先级合并。"""
     reference = _utc(as_of if as_of is not None else timezone.now())
     cutoff = _utc(cutoff_at)
     if reference is None or (cutoff_at is not None and cutoff is None):
         raise ValueError('选样基准时间和截止时间必须带时区。')
     encounter_filter = integer(encounter_id)
-    by_spec = defaultdict(dict)
+    by_spec = defaultdict(lambda: defaultdict(dict))
     for sample in samples:
         entry = _sample_entry(sample)
         dps, level = numeric(entry.get('dps')), integer(entry.get('keystone_level'))
@@ -148,18 +179,27 @@ def select_spec_samples(samples, *, as_of=None, sample_cap=20, min_keystone_leve
                              decay_factor=decay_factor, decay_cap_days=decay_cap_days)
         if score is None:
             continue
-        identity = (encounter, normalize_combatant_realm(entry.get('realm')), name)
+        identity = (normalize_combatant_realm(entry.get('realm')), name)
         order = (-score['effective_level'], -level, reference - started, -dps if rank_by_damage else 0,
                  str(entry.get('report_code') or ''), integer(entry.get('fight_id')) or 0,
                  integer(entry.get('actor_id')) or 0)
-        previous = by_spec[spec].get(identity)
+        characters = by_spec[spec][encounter]
+        previous = characters.get(identity)
         if previous is None or order < previous[0]:
-            by_spec[spec][identity] = (order, {
+            characters[identity] = (order, {
                 **dict.fromkeys(FIGHT_FIELDS), **entry, **score,
                 'fight_started_at': started, 'encounter_id': encounter, 'keystone_level': level, 'dps': dps,
             })
-    return {spec: [entry for _, entry in sorted(characters.values(), key=lambda item: item[0])[:max(0, sample_cap)]]
-            for spec, characters in sorted(by_spec.items())}
+    def priority(item):
+        return item[0]
+
+    cap = max(0, sample_cap)
+    result = {}
+    for spec, dungeons in sorted(by_spec.items()):
+        selected = [item for characters in dungeons.values()
+                    for item in sorted(characters.values(), key=priority)[:cap]]
+        result[spec] = [entry for _, entry in sorted(selected, key=priority)]
+    return result
 
 
 def select_all_spec_samples_from_db(config=None, *, as_of=None, encounter_id=None):
@@ -171,6 +211,9 @@ def select_all_spec_samples_from_db(config=None, *, as_of=None, encounter_id=Non
     )
     if encounter_id is not None:
         rows = rows.filter(fight__encounter_id=encounter_id)
+    else:
+        timers = config.dungeon_timers_json or DEFAULT_PTR_DUNGEON_TIMERS
+        rows = rows.filter(fight__encounter_id__in=timers)
     if config.cutoff_at is not None:
         rows = rows.filter(fight__fight_started_at__gte=config.cutoff_at)
     return select_spec_samples(rows.iterator(), as_of=as_of, sample_cap=config.sample_cap_per_spec,

@@ -482,7 +482,7 @@ def _mplus_rows(config, cls, spec, provider, *, as_of, baseline=''):
                                    min_keystone_level=config.min_keystone_level, decay_factor=config.decay_factor,
                                    decay_cap_days=config.decay_cap_days, cutoff_at=config.cutoff_at,
                                    rank_by_damage=role == 'dps')
-    records = [_log_record(row, config) for row in selected.get((cls, spec), ())]
+    records = [_log_record(row, config) for row in selected.get((cls, spec), ())[:cap]]
     enriched = _enrich_ptr_logs(records, cls, spec) if records else ()
     matched = [row for row, source in zip(enriched, records)
                if all(row.get(key) == source[key] for key in ('report_code', 'fight_id', 'wcl_actor_id'))

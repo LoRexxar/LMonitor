@@ -151,7 +151,7 @@ def load_matched_facts(records, class_name, spec_name, *, fetched_before=None, d
                        document_reads=document_reads)
 
 
-def enrich_dungeon_records(records, class_name, spec_name, *, facts=None):
+def enrich_dungeon_records(records, class_name, spec_name, *, facts=None, require_actor_id=False):
     """Return independent dicts; stats/race exclusively from the exact WCL log.
 
     Missing/ambiguous facts keep ranking WCL gear, but never profile stats/race.
@@ -160,7 +160,8 @@ def enrich_dungeon_records(records, class_name, spec_name, *, facts=None):
     records = list(records)
     if facts is None:
         facts = _load_facts(records)
-    matched = [match_combatant(facts.get(_fight_key(row), []), row, class_name, spec_name)
+    matched = [match_combatant(facts.get(_fight_key(row), []), row, class_name, spec_name,
+                               require_actor_id=require_actor_id)
                for row in records]
     catalog = _enchant_catalog([{'gear': (event or {}).get('gear') or row.get('gear_json') or []}
                                 for row, event in zip(records, matched)])

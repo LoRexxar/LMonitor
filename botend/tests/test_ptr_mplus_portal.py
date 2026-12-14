@@ -121,7 +121,9 @@ class PtrMplusPortalTests(TestCase):
         self.assertEqual((response.status_code, response.json()['status'], response.json()['data']), (200, 'empty', None))
         self.assertIn('no-store', response['Cache-Control'])
         self.assertEqual(self.client.post(API).status_code, 405)
-        self.assertContains(self.client.get(RANKINGS), '12.2 PTR 大秘境 DPS 榜单')
+        rankings_page = self.client.get(RANKINGS)
+        self.assertContains(rankings_page, '12.2 PTR 大秘境 DPS 榜单')
+        self.assertContains(rankings_page, '每副本每专精最多取 20 份')
         board = BeautifulSoup(self.client.get(RANKINGS).content, 'html.parser')
         self.assertIsNotNone(board.select_one('.mplus-rank-shell .mplus-rank-panel'))
         self.assertFalse(board.select_one('.ptr-rank-method-fold').has_attr('open'))
@@ -141,11 +143,15 @@ class PtrMplusPortalTests(TestCase):
         rankings = self.client.get(API).json()
         self.assertEqual((rankings['status'], rankings['data']['branch'], rankings['data']['zone_id']), ('ok', 'ptr', 64))
         self.assertEqual(len(rankings['data']['scopes']), 9)
+        self.assertEqual(rankings['data']['method']['overall_sample_cap_per_spec'], 160)
+        self.assertContains(self.client.get(SPECS), '汇总各副本入选样本，每副本每专精最多 20 份')
+        self.assertContains(self.client.get(SPECS), '6/160')
         with patch('botend.portal.ptr_mplus.reverse', side_effect=lambda viewname: reverse(viewname)):
             page = self.client.get(BALANCE)
         document = BeautifulSoup(page.content, 'html.parser')
         for title in ('热门天赋树', '天赋模板与变化', '日志属性绿字区间', '组合选取率', '装备热门度',
-                      '宝石热门度', '附魔热门度', '战斗消耗品', '种族分布', '入选 Top-20 限时日志'):
+                      '宝石热门度', '附魔热门度', '战斗消耗品', '种族分布', '入选限时日志',
+                      '每个副本去重后最多入选 20 份，共 6/160 份'):
             self.assertContains(page, title)
         for selector in ('.spec-detail-page .spec-overview-hero', '.stat-strip', '.secondary-stat-grid',
                          '.gear-slot-grid', '.enchant-popularity-matrix', '.popularity-card-grid'):
@@ -343,6 +349,7 @@ class PtrMplusBrowserTests(StaticLiveServerTestCase):
                             method.locator('summary').click()
                             self.assertTrue(method.evaluate('el => el.open'))
                             expect(method.locator('[data-rank-dedup]')).to_contain_text('忽略 WCL 上传区服差异')
+                            expect(method.locator('[data-rank-dedup]')).to_contain_text('每专精最多 160 份')
                             expect(method.locator('[data-rank-method]')).to_contain_text('0.8^min(天数, 7)')
                             expect(method.locator('[data-method-timers] span')).to_have_count(8)
                             expect(method.get_by_text('钢铁码头 1,800 秒')).to_be_visible()
@@ -355,6 +362,7 @@ class PtrMplusBrowserTests(StaticLiveServerTestCase):
                             expect(page.locator('[data-rank-status]')).to_contain_text('暂无该角色')
                             page.get_by_role('tab', name='治疗').click()
                             expect(page.locator('[data-rank-rows]')).to_contain_text('恩护唤魔师')
+                            expect(page.locator('[data-rank-rows]')).to_contain_text('2/20')
                             page.get_by_role('link', name='查看 PTR 全职业数据').click()
                             expect(page.locator('#spec-class-grid .ptr-class')).to_have_count(13)
                             expect(page.locator('#spec-class-grid .ptr-class a')).to_have_count(40)

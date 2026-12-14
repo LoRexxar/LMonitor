@@ -64,15 +64,16 @@ def normalize_combatant_realm(value):
     return re.sub(r'[\s-]+', '', str(value or '')).casefold()
 
 
-def match_combatant(events, record, class_name, spec_name):
-    """按角色名、非空服务器和专精唯一匹配战斗成员。"""
+def match_combatant(events, record, class_name, spec_name, *, require_actor_id=False):
+    """同场按角色名、服务器和专精核对身份，提供精确角色 ID 的路径可匹配空服务器。"""
     try:
         spec_id = resolve_spec_identity(class_name=class_name, spec_name=spec_name)[0]
     except ValueError:
         return None
     name = str(record.get('character_name') or '').strip().casefold()
     realm = normalize_combatant_realm(record.get('realm'))
-    if not name or name == 'anonymous' or not realm:
+    expected_actor = _positive_int(record.get('wcl_actor_id')) if require_actor_id else None
+    if not name or name == 'anonymous' or (not expected_actor and (require_actor_id or not realm)):
         return None
     matches = []
     for event in events:
@@ -83,6 +84,7 @@ def match_combatant(events, record, class_name, spec_name):
             continue
         actor_id = _positive_int(event.get('sourceID'))
         if (actor_id and _positive_int(source.get('id')) == actor_id
+                and (not require_actor_id or actor_id == expected_actor)
                 and _positive_int(event.get('specID')) == spec_id
                 and str(source.get('name') or '').strip().casefold() == name
                 and normalize_combatant_realm(source.get('server')) == realm):

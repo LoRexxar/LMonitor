@@ -12,7 +12,7 @@
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
     <link rel="stylesheet" href="{% static 'portal/css/mplus-dps-rankings.css' %}?v=20261104_local_equal_range_readable_rail">
     <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus.css' %}?v=20261207_ptr_unified">
-    <script defer src="{% static 'portal/js/ptr-mplus-dps-rankings.js' %}?v=20261207_ptr_unified"></script>
+    <script defer src="{% static 'portal/js/ptr-mplus-dps-rankings.js' %}?v=20261214_ptr_dungeon_cap"></script>
 </head>
 <body class="portal-bg font-sans">
     {% include 'portal/_header.html' %}
@@ -52,7 +52,7 @@
                         <dt>选样口径</dt>
                         <dd data-rank-method>取 Zone {{ config.zone_id }} {{ config.min_keystone_level }} 层及以上限时战斗。连续 24 小时记为一天，分数为 {{ config.decay_factor }}^min(天数, {{ config.decay_cap_days }}) × {{ decay_gain }}^(层数 − {{ config.min_keystone_level }})。{% if config.cutoff_at %}仅统计配置的截止时间之后的战斗。{% else %}无硬性过期。{% endif %}</dd>
                         <dt>去重规则</dt>
-                        <dd data-rank-dedup>测试服为单一服务器集群，去重忽略 WCL 上传区服差异。同专精内每个角色在每个副本最多入选 1 份最高优先级限时日志。取前 {{ config.sample_cap_per_spec }} 份等权平均。</dd>
+                        <dd data-rank-dedup>去重忽略 WCL 上传区服差异。同专精内每个角色在每个副本最多入选 1 份最高优先级限时日志。每副本每专精最多取 {{ config.sample_cap_per_spec }} 份。综合榜汇总各副本的入选样本，DPS 按样本等权平均。</dd>
                         <dt>档位划分</dt>
                         <dd data-rank-bands>同角色类型、同统计范围内，至少有 5 份样本的专精按平均 DPS 极差等分为 7 档（S–F）。样本不足的专精保留排序，档位显示为 —。</dd>
                         <dt>限时基准</dt>

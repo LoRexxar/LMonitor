@@ -12,10 +12,10 @@ from botend.models import WclConsumableObservation
 from botend.services import wcl_combatant_snapshot, wcl_combatant_store
 from botend.services.mplus_dps_rankings_service import atomic_write_payload
 from botend.services.ptr_mplus_dps_rankings import (
-    LOW_SAMPLE_THRESHOLD, _load_snapshot, _scope_definitions, build_ptr_dps_rankings_payload,
-    dungeon_breakdown, ptr_dungeon_name, ptr_mplus_snapshot_dir, ptr_spec_identity, selected_totals,
+    LOW_SAMPLE_THRESHOLD, _load_snapshot, build_ptr_dps_rankings_payload, dungeon_breakdown,
+    ptr_dungeon_name, ptr_mplus_snapshot_dir, ptr_spec_identity, select_ptr_rankings_samples, selected_totals,
 )
-from botend.services.ptr_mplus_selection import get_ptr_mplus_config, select_all_spec_samples_from_db
+from botend.services.ptr_mplus_selection import get_ptr_mplus_config, ptr_sample_cap, select_all_spec_samples_from_db
 from botend.services.spec_stats_service import SpecStatsService, _ms_to_time
 from botend.wow.talents.metadata import TalentMetadataProvider
 from botend.wow.talents.versioning import TalentVersionResolver
@@ -57,21 +57,19 @@ def _enrich_ptr_logs(records, class_name, spec_name):
     for row in records:
         actors_by_fight[row['report_code'], row['fight_id']].add(row['wcl_actor_id'])
     facts = wcl_combatant_store.load_facts(records, actor_ids_by_fight=actors_by_fight)
-    scoped = defaultdict(list)
-    where = Q()
-    for row in records:
-        key = row['report_code'], row['fight_id']
-        actor_id = row['wcl_actor_id']
-        event = wcl_combatant_store.match_combatant(
-            [event for event in facts[key] if event['sourceID'] == actor_id], row, class_name, spec_name,
-        )
-        if event:
-            scoped[key].append(event)
-        where |= Q(report_code=key[0], fight_id=key[1], actor_id=actor_id)
-    enriched = wcl_combatant_snapshot.enrich_dungeon_records(records, class_name, spec_name, facts=scoped)
-    observations = {(code, fight, actor): payload for code, fight, actor, payload in
-                    WclConsumableObservation.objects.filter(where).values_list(
-                        'report_code', 'fight_id', 'actor_id', 'payload')}
+    enriched = wcl_combatant_snapshot.enrich_dungeon_records(
+        records, class_name, spec_name, facts=facts, require_actor_id=True,
+    )
+    observations = {}
+    scopes = list(actors_by_fight.items())
+    batch_size = wcl_combatant_store.BATCH_SIZE
+    for offset in range(0, len(scopes), batch_size):
+        where = Q()
+        for (code, fight), actor_ids in scopes[offset:offset + batch_size]:
+            where |= Q(report_code=code, fight_id=fight, actor_id__in=actor_ids)
+        for code, fight, actor, payload in WclConsumableObservation.objects.filter(where).values_list(
+                'report_code', 'fight_id', 'actor_id', 'payload'):
+            observations[code, fight, actor] = payload
     for row, enriched_row in zip(records, enriched):
         key = row['report_code'], row['fight_id'], row['wcl_actor_id']
         if key in observations:
@@ -91,7 +89,8 @@ def _build_spec_summary(class_name, spec_name, selected_rows, config, as_of, pro
     stats.update(
         ptr_spec_identity(class_name, spec_name),
         branch='ptr', zone_id=config.zone_id, season_name=config.season_name, generated_at=as_of.isoformat(),
-        sample_size=count, sample_cap=config.sample_cap_per_spec, low_sample=count < LOW_SAMPLE_THRESHOLD,
+        sample_size=count, sample_cap=ptr_sample_cap(config), sample_cap_per_dungeon=config.sample_cap_per_spec,
+        low_sample=count < LOW_SAMPLE_THRESHOLD,
         avg_keystone_level=round(mean(record['keystone_level'] for record in records), 1) if count else None,
         dungeon_breakdown=dungeon_breakdown(selected_rows, config),
         talent_version=TalentVersionResolver.serialize(provider.resolved_version if provider else None),
@@ -132,6 +131,7 @@ def _build_spec_snapshots(config, selected, as_of):
         specs.extend(class_specs)
     index = dict(selected_totals(selected), branch='ptr', zone_id=config.zone_id,
                  season_name=config.season_name, generated_at=as_of.isoformat(),
+                 sample_cap_per_dungeon=config.sample_cap_per_spec,
                  talent_version_available=provider is not None,
                  covered_specs=sum(spec['has_data'] for spec in specs), total_specs=len(specs),
                  classes=classes, specs=specs)
@@ -156,8 +156,7 @@ def publish_ptr_spec_stats(config=None, *, as_of=None):
 def publish_ptr_mplus_snapshots(config=None, *, as_of=None):
     config = config if config is not None else get_ptr_mplus_config(persist=False)
     as_of = as_of or timezone.now()
-    by_scope = {scope['key']: select_all_spec_samples_from_db(
-        config, as_of=as_of, encounter_id=scope['dungeon_id']) for scope in _scope_definitions(config)}
+    by_scope = select_ptr_rankings_samples(config, as_of=as_of)
     rankings = build_ptr_dps_rankings_payload(config, samples_by_scope=by_scope, as_of=as_of)
     summaries, index = _build_spec_snapshots(config, by_scope['overall'], as_of)
     directory = ptr_mplus_snapshot_dir()
