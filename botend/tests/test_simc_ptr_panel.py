@@ -6,6 +6,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from bs4 import BeautifulSoup
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -208,6 +209,20 @@ class PtrPanelTests(TestCase):
         with self.assertRaisesMessage(ValueError, '冻结资源'):
             selection.collect([report], apply=True)
 
+    def assert_navigation(self, html, branch, section=None):
+        root = BeautifulSoup(html, 'html.parser').select_one('div.simc-module-navigation')
+        self.assertIsNotNone(root)
+        groups = root.find_all('nav', recursive=False)
+        expected = [('simc-branch-switcher', '游戏版本', ['正式服', 'PTR 12.2'], branch)]
+        if section:
+            expected.append(('simc-module-tabs', '模拟资料页面导航', ['专精模拟资料', '模拟排行榜'], section))
+        self.assertEqual(len(groups), len(expected))
+        for nav, (css, label, links, current) in zip(groups, expected):
+            self.assertIn(css, nav['class'])
+            self.assertEqual(nav['aria-label'], label)
+            self.assertEqual([a.text for a in nav.select('a')], links)
+            self.assertEqual([a.text for a in nav.select('[aria-current="page"]')], [current])
+
     def test_publication_and_index_branch_routes_and_workspace(self):
         self.command('publish_ptr_reference_panel', '--dry-run')
         self.assertFalse(SimcReferencePublication.objects.exists())
@@ -241,12 +256,14 @@ class PtrPanelTests(TestCase):
         board = self.client.get(entry, {'branch': 'ptr'}, follow=True)
         self.assertEqual(board.status_code, 200)
         self.assertTrue(board.context['entries'])
+        self.assert_navigation(board.content.decode(), 'PTR 12.2', '模拟排行榜')
         self.assertIn('branch=ptr', board.context['return_url'])
         self.assertTrue(all('branch=ptr' in row['detail_url'] for row in board.context['entries']))
         self.assertEqual(self.client.get(board.request['PATH_INFO']).status_code, 404)
         url = reverse('portal_simc_reference')
         live_page = self.client.get(url, {'spec': SPEC})
         self.assertIsNone(live_page.context['profile'])
+        self.assert_navigation(live_page.content.decode(), '正式服', '专精模拟资料')
         self.assertIsNone(live_page.context['talent'])
         self.assertEqual(live_page.context['apl'], self.live)
         response = self.client.get(url, {'spec': SPEC, 'branch': 'ptr', 'view': 'reference-apl'})
@@ -254,10 +271,11 @@ class PtrPanelTests(TestCase):
         self.assertEqual(response.context['profile'], self.gear)
         self.assertEqual(len(response.context['simulation_results']), 2)
         self.assertIn('branch=ptr', response.context['module_rankings_url'])
+        self.assert_navigation(response.content.decode(), 'PTR 12.2', '专精模拟资料')
         partial = self.client.get(url, {'branch': 'ptr', 'spec': SPEC, 'hero': '60'},
                                   HTTP_X_SIMC_REFERENCE='workspace').json()
         self.assertIn('branch=ptr', partial['url'])
-        self.assertIn('PTR 12.2', partial['navigation'])
+        self.assert_navigation(partial['navigation'], 'PTR 12.2', '专精模拟资料')
         self.assertIn('name="branch" value="ptr"', partial['html'])
         self.assertEqual(self.client.get(url, {'branch': 'ptr', 'spec': SPEC, 'apl': self.live.pk}).status_code, 404)
         self.client.force_login(self.user)
@@ -265,6 +283,7 @@ class PtrPanelTests(TestCase):
             page = self.client.get(reverse('simc_reference_' + route), {'branch': 'ptr'}, follow=True)
             self.assertContains(page, 'PTR 12.2')
             self.assertTrue(page.context['use_ptr'])
+            self.assert_navigation(page.content.decode(), 'PTR 12.2')
         initialize_configs()
         self.assertEqual(SimcReferencePublication.objects.filter(spec_key=SPEC).count(), 2)
 

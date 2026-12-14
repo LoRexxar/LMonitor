@@ -12,7 +12,16 @@ const markup = (section = sections[0], talent = '1') => `
 ${sections.map(id => `<section data-reference-panel id="${id}" data-loaded="${id === section}">
 ${id === section ? `<form><input name="spec" value="warrior_fury" type="hidden"><select id="reference-talent" name="talent">${['1', '2', '3'].map(value => `<option value="${value}" ${value === talent ? 'selected' : ''}>天赋${value}</option>`).join('')}</select></form>` : ''}
 ${id === section && id === 'reference-apl' ? '<nav data-apl-tabs><a data-apl-tab data-apl-jump href="#apl-list-1">主优先级</a><a data-apl-tab data-apl-jump href="#apl-list-2">爆发</a></nav><div id="apl-list-1" data-apl-panel data-apl-default>主优先级</div><div id="apl-list-2" data-apl-panel>爆发</div>' : ''}</section>`).join('')}`;
-const dom = new JSDOM(`<main class="simc-reference"><nav class="simc-module-navigation"></nav>
+const navigation = (ptr, view = sections[0]) => `<div class="simc-module-navigation">
+<nav class="simc-branch-switcher" aria-label="游戏版本">
+<a data-reference-branch href="?spec=warrior_fury&view=${view}" ${ptr ? '' : 'aria-current="page"'}>正式服</a>
+<a data-reference-branch href="?branch=ptr&spec=warrior_fury&view=${view}" ${ptr ? 'aria-current="page"' : ''}>PTR 12.2</a>
+</nav>
+<nav class="simc-module-tabs" aria-label="模拟资料页面导航">
+<a href="?${ptr ? 'branch=ptr' : ''}" aria-current="page">专精模拟资料</a>
+<a href="rankings/${ptr ? '?branch=ptr' : ''}">模拟排行榜</a>
+</nav></div>`;
+const dom = new JSDOM(`<main class="simc-reference">${navigation(false)}
 <div id="reference-navigation-status" hidden><b data-reference-loading-label></b><p data-reference-loading-detail></p><a data-reference-loading-retry></a></div>
 <div class="reference-workbench">${markup()}</div><p id="reference-copy-status"></p></main>`, {
     url: 'http://localhost/portal/simc-reference/?spec=warrior_fury&talent=1', runScripts: 'outside-only', pretendToBeVisual: true,
@@ -29,9 +38,10 @@ const change = (value) => {
 };
 const reply = (request, talent, section = sections[0]) => request.resolve({
     ok: true, redirected: false, headers: {get: () => 'application/json'},
-    json: async () => ({html: markup(section, talent), navigation: '<nav class="simc-module-navigation">新榜单入口</nav>',
-        url: `/portal/simc-reference/?spec=warrior_fury&talent=${talent}&view=${section}`, section}),
+    json: async () => ({html: markup(section, talent), navigation: navigation(request.url.searchParams.has('branch'), section),
+        url: `/portal/simc-reference/?spec=warrior_fury&talent=${talent}&view=${section}${request.url.searchParams.has('branch') ? '&branch=ptr' : ''}`, section}),
 });
+w.eval(fs.readFileSync(new URL('../../../static/shared/js/site-images.js', import.meta.url), 'utf8'));
 w.eval(script);
 change('2'); await tick();
 change('3'); await tick();
@@ -84,5 +94,22 @@ w.dispatchEvent(new w.HashChangeEvent('hashchange')); await tick();
 assert.equal(w.document.getElementById('apl-list-1').hidden, false, '回到章节入口时恢复主优先级');
 assert.equal(w.document.getElementById('apl-list-2').hidden, true);
 assert.equal(requests.length, beforeAplBack);
+for (const ptr of [true, false]) {
+    const previous = w.document.querySelector('.simc-module-navigation');
+    previous.querySelectorAll('[data-reference-branch]')[Number(ptr)].click();
+    await tick();
+    const request = requests.at(-1);
+    assert.equal(request.options.headers['X-Simc-Reference'], 'workspace');
+    assert.equal(request.url.searchParams.get('branch'), ptr ? 'ptr' : null);
+    assert.equal(request.url.searchParams.get('spec'), 'warrior_fury');
+    assert.equal(request.url.searchParams.get('view'), sections[2]);
+    reply(request, '1', sections[2]); await tick();
+    assert.equal(previous.isConnected, false, '两层导航应同时替换');
+    const groups = w.document.querySelectorAll('.simc-module-navigation > nav');
+    assert.deepEqual(Array.from(groups, nav => nav.className), ['simc-branch-switcher', 'simc-module-tabs']);
+    assert.deepEqual(Array.from(groups, nav => Array.from(nav.querySelectorAll('[aria-current="page"]'), a => a.textContent)),
+        [[ptr ? 'PTR 12.2' : '正式服'], ['专精模拟资料']]);
+    assert.equal(new URL(groups[1].lastElementChild.href).searchParams.has('branch'), ptr);
+}
 dom.window.close();
 console.log('局部切换、竞态隔离、筛选合并、失败恢复和历史导航通过');
