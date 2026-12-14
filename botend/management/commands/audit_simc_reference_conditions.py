@@ -19,7 +19,7 @@ class Command(BaseCommand):
         parser.add_argument('--fail-on-unknown', action='store_true')
 
     def handle(self, *args, **options):
-        published = SimcReferencePublication.objects.filter(is_published=True)
+        published = SimcReferencePublication.objects.filter(is_published=True, use_ptr=options['branch'] == 'ptr')
         if options['spec']:
             published = published.filter(spec_key=options['spec'])
         pairs = published.values_list('spec_key', 'apls__id')

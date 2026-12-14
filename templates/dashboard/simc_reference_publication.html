@@ -2,13 +2,13 @@
 {% block management_heading %}
 <header class="simc-page-heading">
     <div><h1 id="reference-admin-title">公开配置管理</h1><p>从现有 SimC 资料中选择前台可见的装备、天赋与 APL。</p></div>
-    <details class="reference-more"><summary>目录操作</summary><div><form method="post">{% csrf_token %}<button name="action" value="sync">同步可用资料目录</button></form><a href="{{ management_url }}?config={{ selected.pk|default:'' }}">刷新状态</a></div></details>
+    <details class="reference-more"><summary>目录操作</summary><div><form method="post">{% csrf_token %}<button name="action" value="sync">同步可用资料目录</button></form><a href="{{ management_url }}?config={{ selected.pk|default:'' }}{% if use_ptr %}&amp;branch=ptr{% endif %}">刷新状态</a></div></details>
 </header>
 {% endblock %}
 {% block management_selector %}
 <div class="reference-context-bar">
     <div class="result-spec-selector"><label for="publication-spec-select">职业专精</label><select id="publication-spec-select" aria-label="选择专精">{% for class_name, specs in spec_groups %}<optgroup label="{{ class_name }}">{% for spec in specs %}<option value="{{ spec.url }}"{% if selected.spec_key == spec.key %} selected{% endif %}>{{ spec.label }}</option>{% endfor %}</optgroup>{% endfor %}</select></div>
-    {% if selected %}<div class="reference-context-links"><span class="publication-state">{% if selected_publication.is_published %}前台已启用{% else %}前台未启用{% endif %}</span><a href="{{ workflow.results_url }}">查看模拟结果</a><a href="{% url 'portal_simc_reference' %}?spec={{ selected.spec_key }}" target="_blank" rel="noopener">查看前台</a></div>{% endif %}
+    {% if selected %}<div class="reference-context-links"><span class="publication-state">{% if selected_publication.is_published %}前台已启用{% else %}前台未启用{% endif %}</span><a href="{{ workflow.results_url }}">查看模拟结果</a><a href="{% url 'portal_simc_reference' %}?spec={{ selected.spec_key }}{% if use_ptr %}&amp;branch=ptr{% endif %}" target="_blank" rel="noopener">查看前台</a></div>{% endif %}
 </div>
 {% endblock %}
 {% block management_actions %}{% endblock %}

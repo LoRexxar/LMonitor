@@ -6,6 +6,7 @@
         <div><h2>{{ selected_spec.label }}</h2><p>{% if profile %}{{ profile.version }} · {% if profile.use_ptr %}PTR{% else %}正式服{% endif %} · {{ profile.profile_set }}{% else %}当前模拟资料{% endif %}</p></div>
     </div>
     <form method="get" class="reference-spec-picker">
+            {% if use_ptr %}<input type="hidden" name="branch" value="ptr">{% endif %}
         <input type="hidden" name="view" value="{{ active_section }}">
         <div><label for="reference-spec">选择专精</label>
             <select id="reference-spec" name="spec">
@@ -20,6 +21,7 @@
     </div>
     {% if heroes.options %}
     <form method="get" class="reference-hero-filter" data-hero-filter>
+            {% if use_ptr %}<input type="hidden" name="branch" value="ptr">{% endif %}
         <input type="hidden" name="view" value="{{ active_section }}">
         <input type="hidden" name="spec" value="{{ selected_spec.key }}">
         {% if profile %}<input type="hidden" name="profile" value="{{ profile.id }}">{% endif %}
@@ -32,7 +34,7 @@
     {% endif %}
     <section class="reference-results" aria-labelledby="reference-results-title">
         <div class="reference-results-heading"><h3 id="reference-results-title">模拟结果</h3>{% if simulation_results %}<span>{{ simulation_results|length }} 个场景 · 固定时长站桩 · 无团队增益</span>{% endif %}</div>
-        {% if simulation_results %}<dl>{% for result in simulation_results %}<div><dt>{% simc_scenario_label result.scenario_name result.desired_targets result.max_time %}</dt><dd class="reference-dps"><small>DPS</small><strong>{{ result.dps|floatformat:'2g' }}</strong></dd><dd class="reference-ranking">{% if result.ranking %}{% include 'shared/simc_reference_rank_buttons.html' with ranking=result.ranking config_id=result.config_id signature=result.signature targets=result.desired_targets only %}{% else %}<span>暂无排名</span>{% endif %}</dd></div>{% endfor %}</dl>
+        {% if simulation_results %}<dl>{% for result in simulation_results %}<div><dt>{% simc_scenario_label result.scenario_name result.desired_targets result.max_time %}</dt><dd class="reference-dps"><small>DPS</small><strong>{{ result.dps|floatformat:'2g' }}</strong></dd><dd class="reference-ranking">{% if result.ranking %}{% include 'shared/simc_reference_rank_buttons.html' with use_ptr=use_ptr ranking=result.ranking config_id=result.config_id signature=result.signature targets=result.desired_targets only %}{% else %}<span>暂无排名</span>{% endif %}</dd></div>{% endfor %}</dl>
         <p class="reference-ranking-note">按同职责、相同模拟条件下的公开组合排名，输出与坦克分别比较；数字为名次 / 有效组合数，DPS 相同则并列。点击排名前往独立榜单页。</p>
         {% else %}<p>当前组合暂无已完成的模拟结果。</p>{% endif %}
     </section>
@@ -48,6 +50,7 @@
         <div class="reference-talent-toolbar">
         {% if selected_spec.talents %}
         <form method="get" class="reference-resource-picker">
+            {% if use_ptr %}<input type="hidden" name="branch" value="ptr">{% endif %}
         <input type="hidden" name="view" value="{{ active_section }}">
             {% include 'portal/_simc_reference_filters.html' %}
             <input type="hidden" name="spec" value="{{ selected_spec.key }}">
@@ -75,6 +78,7 @@
         <div class="reference-section-heading"><h2 id="equipment-title">装备配置</h2>{% if profile %}<span>{{ profile.get_source_display }}</span>{% endif %}</div>
         {% if selected_spec.profiles %}
         <form method="get" class="reference-resource-picker">
+            {% if use_ptr %}<input type="hidden" name="branch" value="ptr">{% endif %}
         <input type="hidden" name="view" value="{{ active_section }}">
             {% include 'portal/_simc_reference_filters.html' %}
             <input type="hidden" name="spec" value="{{ selected_spec.key }}">
@@ -112,6 +116,7 @@
         <div class="reference-apl-controls">
         {% if selected_spec.apls %}
         <form method="get" class="reference-resource-picker">
+            {% if use_ptr %}<input type="hidden" name="branch" value="ptr">{% endif %}
         <input type="hidden" name="view" value="{{ active_section }}">
             {% include 'portal/_simc_reference_filters.html' %}
             <input type="hidden" name="spec" value="{{ selected_spec.key }}">
@@ -125,6 +130,7 @@
         {% if apl_missing %}<p class="reference-note">此天赋关联的默认 APL 当前不可展示；可选择其他共享 APL 作为参考。</p>{% endif %}
         {% if heroes.options %}
         <form method="get" action="#reference-apl" class="reference-apl-hero-filter" data-hero-filter>
+            {% if use_ptr %}<input type="hidden" name="branch" value="ptr">{% endif %}
         <input type="hidden" name="view" value="{{ active_section }}">
             <input type="hidden" name="spec" value="{{ selected_spec.key }}">
             {% if profile %}<input type="hidden" name="profile" value="{{ profile.id }}">{% endif %}

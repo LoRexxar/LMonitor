@@ -25,7 +25,7 @@ def scheme_resources(groups):
         'system_key', 'talent', 'hero_talent_names',
     ).in_bulk({group['talent_id'] for group in groups if group['talent_id']})
     apls = SimcApl.objects.only(
-        'name', 'spec', 'class_name', 'owner_user_id', 'is_active', 'is_selectable', 'is_system', 'content',
+        'name', 'spec', 'class_name', 'owner_user_id', 'is_active', 'is_selectable', 'is_system', 'content', 'source',
     ).in_bulk({group['apl_id'] for group in groups if group['apl_id']})
     from botend.services.simc_talent_titles import apply_talent_display_names
     apply_talent_display_names(list(talents.values()))
@@ -72,7 +72,7 @@ def scheme_results(config, page_number, *, spec=None, scenarios=None):
     ).order_by('-latest_id')
     key_for = lambda row: (row['profile_id'], row['talent_id'], row['apl_id'])
     recorded = {key_for(row): row for row in historical}
-    spec = public_spec(config.spec_key) if spec is None else spec
+    spec = public_spec(config.spec_key, use_ptr=config.use_ptr) if spec is None else spec
     public_keys = public_combination_keys(config, spec=spec)
     grouped = []
     for profile_id, talent_id, apl_id in public_keys:

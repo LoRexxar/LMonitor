@@ -4,7 +4,7 @@ from contextlib import contextmanager, nullcontext
 from time import perf_counter
 from uuid import uuid4
 
-from django.db.models import F
+from django.db.models import F, Q
 from django.http import Http404
 
 from utils.log import logger
@@ -98,7 +98,24 @@ def reference_spec_catalog():
     return groups, by_key
 
 
-def reference_catalog(*, public_only=True, project_talent_titles=True, include_talent_codes=True,
+PTR_TALENT_PREFIXES = ('simc_upstream:ptr:', 'wcl_ptr:', SimcTalentString.PTR_PREPARED_PREFIX)
+
+
+def ptr_talents(prefix=''):
+    condition = Q()
+    for key in PTR_TALENT_PREFIXES:
+        condition |= Q(**{prefix + 'system_key__startswith': key})
+    return condition
+
+
+def reference_branch(params):
+    branch = params.get('branch', 'live')
+    if branch not in ('live', 'ptr'):
+        raise Http404('游戏分支不存在')
+    return branch == 'ptr'
+
+
+def reference_catalog(*, use_ptr=False, public_only=True, project_talent_titles=True, include_talent_codes=True,
                       published_spec_key=None, timings=None):
     """读取目录；页面可延后标题投影，或只读取一个已公开专精。"""
     with measure_stage(timings, 'catalog_setup', database=False):
@@ -115,16 +132,21 @@ def reference_catalog(*, public_only=True, project_talent_titles=True, include_t
             is_active=True, is_selectable=True, is_system=True, owner_user_id__isnull=True,
         ).values('id', 'name', 'spec', 'class_name', 'source'),
     }
+    talent_filter = ptr_talents()
+    apl_filter = Q(source__in=SimcApl.PTR_SOURCES)
+    querysets['profiles'] = querysets['profiles'].filter(use_ptr=use_ptr)
+    querysets['talents'] = querysets['talents'].filter(talent_filter if use_ptr else ~talent_filter)
+    querysets['apls'] = querysets['apls'].filter(apl_filter if use_ptr else ~apl_filter)
     allowed = {}
     if timings is not None:
         timings.ensure_initial_connection()
     join_publications = public_only and not project_talent_titles
     if join_publications:
-        filters = {'simcreferencepublication__is_published': True}
+        filters = {'simcreferencepublication__is_published': True, 'simcreferencepublication__use_ptr': use_ptr}
         if published_spec_key is not None:
             filters['simcreferencepublication__spec_key'] = published_spec_key
     elif public_only:
-        published = SimcReferencePublication.objects.filter(is_published=True)
+        published = SimcReferencePublication.objects.filter(is_published=True, use_ptr=use_ptr)
         if published_spec_key is not None:
             published = published.filter(spec_key=published_spec_key)
         for kind in querysets:
@@ -174,11 +196,12 @@ def reference_context(params, *, timings=None):
         if timings is not None:
             timings.mark(stage)
 
+    use_ptr = reference_branch(params)
     section = params.get('view') or 'reference-talents'
     if section not in ('reference-talents', 'reference-equipment', 'reference-apl'):
         raise Http404('资料章节不存在')
     with (timings.catalog_measurement() if timings is not None else nullcontext()) as catalog_timings:
-        groups, specs = reference_catalog(project_talent_titles=False, include_talent_codes=False, timings=catalog_timings)
+        groups, specs = reference_catalog(use_ptr=use_ptr, project_talent_titles=False, include_talent_codes=False, timings=catalog_timings)
     mark('catalog')
     key = params.get('spec') or next(
         (key for key, row in specs.items() if row['has_data']), next(iter(specs)),
@@ -189,7 +212,7 @@ def reference_context(params, *, timings=None):
     talent_ids = [row['id'] for row in spec['talents']]
     codes = dict(SimcTalentString.objects.filter(pk__in=talent_ids).values_list('pk', 'talent'))
     titles = {}
-    for row in SimcReferenceRankingEntry.objects.filter(talent_id__in=talent_ids, is_current=True).exclude(
+    for row in SimcReferenceRankingEntry.objects.filter(talent_id__in=talent_ids, is_current=True, config__use_ptr=use_ptr).exclude(
             talent_display_name='').order_by('-updated_at', '-pk').values('talent_id', 'talent_display_name'):
         titles.setdefault(row['talent_id'], row['talent_display_name'])
     for row in spec['talents']:
@@ -202,14 +225,18 @@ def reference_context(params, *, timings=None):
     stable_key = f'simc_upstream:{key}'
     profile_default = next((r['id'] for r in spec['profiles'] if r['system_key'] == stable_key), None)
     talent_default = next((r['id'] for r in spec['talents'] if r['system_key'] == stable_key), None)
+    if use_ptr:
+        profile_default = next((r['id'] for r in spec['profiles'] if r['source'] == SimcProfile.SOURCE_PTR_PREPARED), None)
+        talent_default = next((r['id'] for r in spec['talents'] if r['system_key'].startswith(SimcTalentString.PTR_PREPARED_PREFIX)), None)
     profile_row = _select(spec['profiles'], params.get('profile', ''), profile_default)
     talent_row = _select(spec['talents'], params.get('talent', ''), talent_default)
     profile = SimcProfile.objects.filter(
-        pk=profile_row['id'], is_active=True, user_id__isnull=True,
+        pk=profile_row['id'], is_active=True, use_ptr=use_ptr, user_id__isnull=True,
         simcreferencepublication__spec_key=key, simcreferencepublication__is_published=True,
+        simcreferencepublication__use_ptr=use_ptr,
     ).first() if profile_row else None
     talent_version = WowTalentVersion.objects.filter(
-        is_active=True, branch='ptr' if profile and profile.use_ptr else 'retail',
+        is_active=True, branch='ptr' if use_ptr else 'retail',
     ).order_by('-is_default_simulator', '-updated_at', '-id').first()
     spec['talents'], cached_displays = filter_talent_rows(spec['talents'], heroes['ids'], spec, talent_version)
     if heroes['ids']:
@@ -217,7 +244,8 @@ def reference_context(params, *, timings=None):
         talent_row = _select(spec['talents'], '', preserved_id)
     # 天赋显式绑定的默认 APL 不可用时，不冒充继承了其他 APL。
     linked_apl_id = talent_row['default_apl_id'] if talent_row else None
-    upstream_apls = [r for r in spec['apls'] if r['source'] == SimcApl.SOURCE_SIMC_UPSTREAM]
+    preferred = SimcApl.SOURCE_PTR_PREPARED if use_ptr else SimcApl.SOURCE_SIMC_UPSTREAM
+    upstream_apls = [r for r in spec['apls'] if r['source'] == preferred]
     default_apl_id = linked_apl_id or (upstream_apls[0]['id'] if len(upstream_apls) == 1 else None)
     if default_apl_id is None and len(spec['apls']) == 1:
         default_apl_id = spec['apls'][0]['id']
@@ -232,12 +260,23 @@ def reference_context(params, *, timings=None):
         pk=talent_row['id'], is_active=True, is_selectable=True,
         is_system=True, owner_user_id__isnull=True,
         simcreferencepublication__spec_key=key, simcreferencepublication__is_published=True,
+        simcreferencepublication__use_ptr=use_ptr,
     ).first() if talent_row else None
     apl = SimcApl.objects.filter(
         pk=apl_row['id'], is_active=True, is_selectable=True,
         is_system=True, owner_user_id__isnull=True,
         simcreferencepublication__spec_key=key, simcreferencepublication__is_published=True,
+        simcreferencepublication__use_ptr=use_ptr,
     ).first() if apl_row else None
+    if talent and (talent.system_key or '').startswith(PTR_TALENT_PREFIXES) != use_ptr:
+        raise Http404('天赋分支已变更')
+    if apl and (apl.source in SimcApl.PTR_SOURCES) != use_ptr:
+        raise Http404('APL 分支已变更')
+    if apl and apl.source == SimcApl.SOURCE_PTR_PREPARED:
+        if not talent or not apl.ptr_prepared_allows_talent(talent.talent):
+            apl, apl_missing = None, True
+        else:
+            apl.content = apl.content_for_talent(talent.talent)
     mark('selection')
     detail = {}
     equipment_code = ''
@@ -250,6 +289,7 @@ def reference_context(params, *, timings=None):
         equipment_code = '\n'.join(line for line in profile.player_equipment.splitlines()
                                    if line.partition('=')[0].strip().lower() in allowed_keys)
         detail = build_player_config_detail(
+            use_ptr=use_ptr,
             mode=profile.player_config_mode, spec=profile.spec,
             player_equipment=profile.player_equipment, talent=talent.talent if talent else '',
             battlenet_region=profile.battlenet_region, battlenet_realm=profile.battlenet_realm,
@@ -275,7 +315,7 @@ def reference_context(params, *, timings=None):
     class_key, spec_key = key.split('_', 1)
     apl_display = readable_apl(apl.content, display_symbols(
         class_key, spec_key, talent_version,
-        branch='ptr' if profile and profile.use_ptr else 'retail',
+        branch='ptr' if use_ptr else 'retail',
     ), hero_id=heroes['apl_id']) if section == 'reference-apl' and apl and apl.content else {'groups': [], 'unsupported': [], 'count': 0}
     mark('apl')
     overrides = []
@@ -290,6 +330,8 @@ def reference_context(params, *, timings=None):
     mark('results')
     from urllib.parse import urlencode
     selected_params = {'spec': key}
+    if use_ptr:
+        selected_params['branch'] = 'ptr'
     for name, resource in (('profile', profile), ('talent', talent), ('apl', apl)):
         if resource:
             selected_params[name] = resource.pk
@@ -302,7 +344,7 @@ def reference_context(params, *, timings=None):
     section_urls = {name: '?' + urlencode(dict(selected_params, view=name), doseq=True) + '#' + name
                     for name in ('reference-talents', 'reference-equipment', 'reference-apl')}
     return {
-        'active_section': section, 'section_urls': {key.replace('-', '_'): value for key, value in section_urls.items()},
+        'use_ptr': use_ptr, 'active_section': section, 'section_urls': {key.replace('-', '_'): value for key, value in section_urls.items()},
         'canonical_query': urlencode(dict(selected_params, view=section), doseq=True),
         'spec_groups': groups, 'selected_spec': spec,
         'heroes': heroes,

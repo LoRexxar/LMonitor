@@ -175,7 +175,15 @@ class PortalSimcReferenceTests(TestCase):
         WowTalentVersion.objects.create(key='内测PTR', branch='ptr', is_active=True, is_default_simulator=True)
         self.profile.use_ptr = True
         self.profile.save()
-        response = self.client.get(self.url, {'spec': 'warrior_fury'})
+        live = self.client.get(self.url, {'spec': 'warrior_fury'})
+        self.assertIsNone(live.context['profile'])
+        self.assertEqual(live.context['talent_version'], '内测正式服')
+        self.publication.use_ptr = True
+        self.publication.save()
+        response = self.client.get(self.url, {'spec': 'warrior_fury', 'branch': 'ptr'})
+        self.assertEqual(response.context['profile'], self.profile)
+        self.assertIsNone(response.context['talent'])
+        self.assertIsNone(response.context['apl'])
         self.assertEqual(response.context['talent_version'], '内测PTR')
 
     def test_database_text_is_escaped_and_page_is_read_only(self):

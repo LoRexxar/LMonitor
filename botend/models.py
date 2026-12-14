@@ -1814,9 +1814,8 @@ class SimcApl(models.Model):
 
     def ptr_prepared_allows_talent(self, code):
         scope = self._ptr_hero_coverage()
-        return (scope.get('coverage') == 'full' and not scope.get('talent_content_variants')) or (
-            hashlib.sha256(code.strip().encode()).hexdigest() in (scope.get('verified_talent_hashes') or ())
-        )
+        # 双树均通过只证明这两份冻结配点可用，不能授权同树的任意新串。
+        return hashlib.sha256(code.strip().encode()).hexdigest() in (scope.get('verified_talent_hashes') or ())
 
     def content_for_talent(self, code):
         if self.source == self.SOURCE_PTR_PREPARED and code:
@@ -2529,7 +2528,8 @@ def simc_reference_default_targets():
 class SimcReferencePublication(models.Model):
     """专精资料的显式发布清单；新增共享资源不会自动公开。"""
 
-    spec_key = models.CharField(max_length=100, unique=True)
+    spec_key = models.CharField(max_length=100)
+    use_ptr = models.BooleanField(default=False)
     is_published = models.BooleanField(default=False)
     profiles = models.ManyToManyField(SimcProfile, blank=True)
     talents = models.ManyToManyField(SimcTalentString, blank=True)
@@ -2537,6 +2537,7 @@ class SimcReferencePublication(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
+        constraints = [models.UniqueConstraint(fields=['spec_key', 'use_ptr'], name='simc_ref_pub_spec_branch_uniq')]
         verbose_name = '前台专精公开范围'
         verbose_name_plural = '前台专精公开范围'
 

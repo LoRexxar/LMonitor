@@ -12,7 +12,7 @@ from django.utils import timezone
 from botend.models import (
     SimcApl, SimcBackendBinary, SimcContentTemplate, SimcProfile,
     SimcReferenceSimulation, SimcReferenceSimulationConfig, SimcReferenceSimulationSettings, SimcTalentString, SimcReferencePublication,
-    SimcReferenceSimulationScenario,
+    SimcReferenceSimulationScenario, SimcTask,
 )
 from botend.services import simc_task_service as tasks
 from botend.services.simc_player_config import canonical_simc_profile_key
@@ -21,26 +21,27 @@ logger = logging.getLogger(__name__)
 ACTIVE = ('queued', 'preparing', 'submitted')
 
 
-def catalog(*, public_only=True):
+def catalog(*, public_only=True, use_ptr=False):
     """与资料页使用同一份公开目录，保留缺失默认 APL 的组合供管理员检查。"""
     from botend.services.simc_reference import reference_catalog
-    return reference_catalog(public_only=public_only)[1]
+    return reference_catalog(public_only=public_only, use_ptr=use_ptr)[1]
 
 
-def public_spec(spec_key):
+def public_spec(spec_key, *, use_ptr=False):
     from botend.services.simc_reference import reference_catalog
-    return reference_catalog(published_spec_key=spec_key, project_talent_titles=False,
+    return reference_catalog(use_ptr=use_ptr, published_spec_key=spec_key, project_talent_titles=False,
                              include_talent_codes=False)[1].get(spec_key, {})
 
 
 def initialize_configs():
     """仅在管理员明确同步目录时创建配置，不在前台 GET 写库。"""
-    for key, spec in catalog(public_only=False).items():
-        if not spec['has_data']:
-            continue
-        SimcReferencePublication.objects.get_or_create(spec_key=key)
-        for use_ptr in sorted({row['use_ptr'] for row in spec['profiles']} or {False}):
-            settings = initialize_settings(use_ptr=use_ptr)
+    for use_ptr in (False, True):
+        settings = None
+        for key, spec in catalog(public_only=False, use_ptr=use_ptr).items():
+            if not spec['has_data']:
+                continue
+            SimcReferencePublication.objects.get_or_create(spec_key=key, use_ptr=use_ptr)
+            settings = settings or initialize_settings(use_ptr=use_ptr)
             SimcReferenceSimulationConfig.objects.get_or_create(
                 spec_key=key, use_ptr=use_ptr, defaults={'settings': settings},
             )
@@ -55,10 +56,22 @@ def initialize_settings(*, use_ptr=False):
     backend = SimcBackendBinary.objects.filter(
         is_active=True, identifier='ptr' if use_ptr else 'production',
     ).first()
+    if use_ptr and not backend:
+        backend = SimcBackendBinary.objects.filter(identifier='production', is_active=True).first()
     settings, created = SimcReferenceSimulationSettings.objects.get_or_create(
         use_ptr=use_ptr, defaults={'backend': backend,
                                  'template': templates[0] if len(templates) == 1 else None},
     )
+    if use_ptr and not created:
+        missing = []
+        if backend and (not settings.backend_id or not settings.backend.is_active):
+            settings.backend = backend
+            missing.append('backend')
+        if not settings.template_id and len(templates) == 1:
+            settings.template = templates[0]
+            missing.append('template')
+        if missing:
+            settings.save(update_fields=missing)
     if created:
         for order, target in enumerate((1, 5)):
             SimcReferenceSimulationScenario.objects.create(settings=settings,
@@ -137,7 +150,7 @@ def _resolve_scenario(config, scenario):
 def public_combination_keys(config, *, spec=None):
     """公开装备 × 天赋 × APL；缺 APL 时保留待配置行，不回退天赋默认值。"""
     if spec is None:
-        spec = public_spec(config.spec_key)
+        spec = public_spec(config.spec_key, use_ptr=config.use_ptr)
     apl_ids = [row['id'] for row in spec.get('apls', [])] or [None]
     return [(profile['id'], talent['id'], apl_id)
             for profile in spec.get('profiles', []) if profile['use_ptr'] == config.use_ptr
@@ -145,7 +158,7 @@ def public_combination_keys(config, *, spec=None):
 
 
 def is_public_combination(config, combination):
-    spec = public_spec(config.spec_key)
+    spec = public_spec(config.spec_key, use_ptr=config.use_ptr)
     profile_id, talent_id, apl_id = combination
     return (any(row['id'] == profile_id and row['use_ptr'] == config.use_ptr for row in spec.get('profiles', []))
             and any(row['id'] == talent_id for row in spec.get('talents', []))
@@ -158,7 +171,7 @@ def _public_resources(config, profile, talent, apl, published_resources=None):
     published = (all(resource.pk in published_resources.get(kind, ()) for kind, resource in
                      (('profiles', profile), ('talents', talent), ('apls', apl)))
                  if published_resources is not None else SimcReferencePublication.objects.filter(
-                     spec_key=config.spec_key, is_published=True, profiles=profile, talents=talent, apls=apl,
+                     spec_key=config.spec_key, use_ptr=config.use_ptr, is_published=True, profiles=profile, talents=talent, apls=apl,
                  ).exists())
     if not published:
         raise ValueError('该方案包含未在前台公开范围中指定的资料')
@@ -170,6 +183,12 @@ def _public_resources(config, profile, talent, apl, published_resources=None):
         if not resource.is_active or not resource.is_selectable or not resource.is_system or resource.owner_user_id is not None:
             raise ValueError('天赋或 APL 已停用或不再公开')
 
+    from botend.services.simc_reference import PTR_TALENT_PREFIXES
+    if ((talent.system_key or '').startswith(PTR_TALENT_PREFIXES) != config.use_ptr
+            or (apl.source in SimcApl.PTR_SOURCES) != config.use_ptr):
+        raise ValueError('天赋或 APL 与公开分支不一致')
+    if apl.source == SimcApl.SOURCE_PTR_PREPARED and not apl.ptr_prepared_allows_talent(talent.talent):
+        raise ValueError('PTR APL 尚未验证所选天赋')
     for resource in (profile, talent, apl):
         if canonical_simc_profile_key(resource.spec, getattr(resource, 'class_name', '')) != config.spec_key:
             raise ValueError('装备、天赋和 APL 必须属于同一专精')
@@ -212,12 +231,14 @@ def matching_simulations(config, frozen):
 
 def enqueue_configs(config_ids, user_id, *, force=False, combination=None):
     """在短事务内登记矩阵，实际任务由 Worker 分批派发。重复点击不会重复排队。"""
-    directory = catalog()
+    directories = {}
     result = {'created': 0, 'skipped': 0, 'errors': []}
     for config_id in config_ids:
         with transaction.atomic():
             config = SimcReferenceSimulationConfig.objects.select_related('settings__backend', 'settings__template').select_for_update().get(pk=config_id)
-            spec = directory.get(config.spec_key, {})
+            if config.use_ptr not in directories:
+                directories[config.use_ptr] = catalog(use_ptr=config.use_ptr)
+            spec = directories[config.use_ptr].get(config.spec_key, {})
             try:
                 validate_config(config)
             except ValueError as exc:
@@ -327,6 +348,8 @@ def maintain_simulations(batch_size=5):
                           for kind in ('profile', 'talent', 'apl', 'template')}
                 if actual != row.snapshot['resources']:
                     raise ValueError('任务创建期间资源版本发生变化，请重新生成')
+                if config.use_ptr:
+                    SimcTask.objects.filter(pk=task.pk).update(execution_owner=SimcTask.EXECUTION_OWNER_AGENT)
                 locked.task, locked.status, locked.scenario = task, 'submitted', scene
                 locked.save(update_fields=['task', 'status', 'scenario', 'updated_at'])
         except Exception as exc:

@@ -7,11 +7,11 @@ from functools import lru_cache
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from django.http import Http404
-from django.db.models import Case, Exists, F, IntegerField, OuterRef, Value, When
+from django.db.models import Case, Exists, F, IntegerField, OuterRef, Q, Value, When
 
 from botend.constants.wow import specialization_catalog, SPEC_ROLE
 from botend.constants.hero_talents import HERO_SUBTREE_NAME_ZH, normalize_hero_subtree_names_zh
-from botend.models import SimcReferencePublication, SimcReferenceRankingEntry
+from botend.models import SimcApl, SimcReferencePublication, SimcReferenceRankingEntry
 from botend.services.simc_player_config import canonical_simc_profile_key
 from botend.services.simc_scenario_display import scenario_label
 from botend.services.simc_reference_ranking_index import comparison_key
@@ -91,12 +91,18 @@ def _read_queryset():
     Currentness is maintained by writers. No frozen input, resource payload,
     binary version or player/tooltip resolution belongs on this path.
     """
+    from botend.services.simc_reference import ptr_talents
+    ptr_code = ptr_talents('talent__')
+    ptr_apl = Q(apl__source__in=SimcApl.PTR_SOURCES)
     publication = SimcReferencePublication.objects.filter(
+        use_ptr=OuterRef('config__use_ptr'),
         is_published=True, spec_key=OuterRef('spec_key'),
         profiles=OuterRef('profile_id'), talents=OuterRef('talent_id'), apls=OuterRef('apl_id'),
     )
     return SimcReferenceRankingEntry.objects.filter(
-        Exists(publication), is_current=True,
+        Exists(publication),
+        (Q(config__use_ptr=True) & ptr_code & ptr_apl) | (Q(config__use_ptr=False) & ~ptr_code & ~ptr_apl),
+        is_current=True,
         config__settings__is_enabled=True,
         config__settings__use_ptr=F('config__use_ptr'),
         config__settings__backend__is_active=True,
@@ -255,7 +261,7 @@ def _ranked_entries(rows, anchor_pk=None):
         metadata = ranking_spec_metadata(row.config.spec_key)
         detail_url = reverse('portal_simc_reference') + '?' + urlencode({
             'spec': row.config.spec_key, 'profile': row.profile_id, 'talent': row.talent_id, 'apl': row.apl_id,
-            'scenario': row.current_scenario.pk,
+            'scenario': row.current_scenario.pk, **({'branch': 'ptr'} if row.config.use_ptr else {}),
         })
         entries.append({
             'rank': positions[row.pk], **metadata, 'hero': row.hero,
@@ -308,7 +314,7 @@ def leaderboard(config, signature, scope):
     return None
 
 
-def admin_ranking_page_context(settings_id=None, scenario_id=None):
+def admin_ranking_page_context(settings_id=None, scenario_id=None, *, use_ptr=None):
     """A complete settings/scenario leaderboard, independent of any result/spec."""
     from urllib.parse import urlencode
     from django.urls import reverse
@@ -327,18 +333,26 @@ def admin_ranking_page_context(settings_id=None, scenario_id=None):
             'module_section': 'rankings', 'module_reference_url': reverse('simc_reference_results'),
             'module_rankings_url': root, 'return_url': reverse('simc_reference_results'),
             'return_label': '返回模拟结果管理', 'scope_label': '全部方案'}
+    if use_ptr is None:
+        use_ptr = next((item.use_ptr for item in available if item.pk == settings_id), False)
+    settings_options = available
+    available = [item for item in settings_options if item.use_ptr == use_ptr]
+    base['use_ptr'] = use_ptr
+    if use_ptr:
+        for field in ('module_reference_url', 'module_rankings_url', 'return_url'):
+            base[field] += '?branch=ptr'
     if not available:
         return None if settings_id is not None or scenario_id is not None else base
     selected = next((item for item in available if item.pk == settings_id), None) if settings_id is not None else available[0]
     if selected is None:
         return None
     def url(setting, scene=None):
-        params = {'settings': setting.pk}
+        params = {'settings': setting.pk, **({'branch': 'ptr'} if setting.use_ptr else {})}
         if scene is not None:
             params['scenario'] = scene.pk
         return root + '?' + urlencode(params)
     base['settings_options'] = [dict(label='PTR' if item.use_ptr else '正式服',
-        selected=item.pk == selected.pk, url=url(item)) for item in available]
+        selected=item.pk == selected.pk, url=url(item)) for item in settings_options]
     scenes = list(selected.scenarios.filter(is_enabled=True).order_by('display_order', 'pk'))
     scene = next((item for item in scenes if item.pk == scenario_id), None) if scenario_id is not None else (scenes[0] if scenes else None)
     if scene is None:
@@ -376,35 +390,36 @@ def ranking_page_context(config, signature, scope, *, admin=False):
     if board is None:
         return None
     route = 'simc_reference_rankings' if admin else 'portal_simc_reference_rankings'
+    suffix = '?branch=ptr' if config.use_ptr else ''
     board['scope_options'] = [
-        {'label': label, 'selected': key == scope, 'url': reverse(route, args=[config.pk, signature, key])}
+        {'label': label, 'selected': key == scope, 'url': reverse(route, args=[config.pk, signature, key]) + suffix}
         for key, label in (('overall', '全职业'), ('spec', '当前专精'))
     ]
     board['scene_options'] = [
         {'label': scenario_label(scene.name, scene.simulation_params['desired_targets'], scene.simulation_params['max_time']),
          'scenario_id': scene.pk, 'selected': scene.pk == board['scenario_id'],
-         'url': reverse(route, args=[config.pk, board['scene_signatures'][scene.pk], scope])
+         'url': reverse(route, args=[config.pk, board['scene_signatures'][scene.pk], scope]) + suffix
                 if scene.pk in board['scene_signatures'] else None}
         for scene in active_scenarios(config)
     ]
     board['return_url'] = (reverse('simc_reference_spec_results', args=[config.spec_key]) + '?' + urlencode({'config': config.pk})
                            if admin else reverse('portal_simc_reference') + '?' + urlencode({
-                               'spec': config.spec_key, 'profile': board['profile_id'],
+                               **({'branch': 'ptr'} if config.use_ptr else {}), 'spec': config.spec_key, 'profile': board['profile_id'],
                                'talent': board['talent_id'], 'apl': board['apl_id'],
                            }))
     board.update(return_label='返回模拟结果管理' if admin else '返回当前配置', use_ptr=config.use_ptr,
                  admin_ranking=admin, module_section='rankings', module_reference_url=board['return_url'],
-                 module_rankings_url=reverse(route, args=[config.pk, signature, scope]))
+                 module_rankings_url=reverse(route, args=[config.pk, signature, scope]) + suffix)
     return board
 
 
-def ranking_entry(preferred_config_id=None):
+def ranking_entry(preferred_config_id=None, *, use_ptr=False):
     """Choose a public indexed default directly; never rebuild the leaderboard."""
     try:
         preferred = int(preferred_config_id)
     except (TypeError, ValueError, OverflowError):
         preferred = None
-    entries = _read_queryset().annotate(
+    entries = _read_queryset().filter(config__use_ptr=use_ptr).annotate(
         preferred_order=Case(When(config_id=preferred, then=Value(0)), default=Value(1), output_field=IntegerField()),
         single_order=Case(When(scenario__simulation_params__desired_targets=1, then=Value(0)),
                           default=Value(1), output_field=IntegerField()),

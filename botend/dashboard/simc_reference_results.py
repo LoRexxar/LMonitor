@@ -59,6 +59,11 @@ class SimcReferenceResourcePreviewView(DashboardPermissionRequiredMixin, View):
         if not spec:
             raise Http404('专精不存在')
         timings.mark('selection')
+        if kind == 'apl' and resource.source == SimcApl.SOURCE_PTR_PREPARED:
+            talent = SimcTalentString.objects.filter(pk=ids['talent']).first()
+            if not resource_is_shared(talent, 'talent', config) or not resource.ptr_prepared_allows_talent(talent.talent):
+                raise Http404('天赋未经该 APL 验证')
+            resource.content = resource.content_for_talent(talent.talent)
         response = JsonResponse(resource_preview(kind, resource, spec, config, is_public=is_public))
         timings.mark(kind)
         response['Cache-Control'] = 'private, no-store'
@@ -85,7 +90,9 @@ class SimcReferenceRankingsView(DashboardPermissionRequiredMixin, View):
         # Historical per-result/spec URLs are aliases, never a ranking filter.
         legacy_id = config_id or (_positive_id(request.GET['config']) if request.GET.get('config') else None)
         if legacy_id is not None:
-            config = get_object_or_404(SimcReferenceSimulationConfig.objects.only('id', 'settings_id'), pk=legacy_id)
+            config = get_object_or_404(SimcReferenceSimulationConfig.objects.only('id', 'settings_id', 'use_ptr'), pk=legacy_id)
+            if 'branch' in request.GET and _management_ptr(request) != config.use_ptr:
+                raise Http404('配置与游戏分支不一致')
             if signature is not None:
                 if len(signature) != 64 or any(c not in '0123456789abcdef' for c in signature):
                     raise Http404('排行榜链接无效')
@@ -97,13 +104,16 @@ class SimcReferenceRankingsView(DashboardPermissionRequiredMixin, View):
                         scene_id = legacy_scene.pk if legacy_scene else None
             from urllib.parse import urlencode
             params = {'settings': config.settings_id}
+            if config.use_ptr:
+                params['branch'] = 'ptr'
             if scene_id is not None:
                 params['scenario'] = scene_id
             response = redirect(ranking_role_url(reverse('simc_reference_rankings_entry') + '?' + urlencode(params), role))
             response['Cache-Control'] = 'private, no-store'
             response['X-Robots-Tag'] = 'noindex, nofollow'
             return response
-        board = admin_ranking_page_context(settings_id, scene_id)
+        use_ptr = _management_ptr(request) if 'branch' in request.GET or not settings_id else None
+        board = admin_ranking_page_context(settings_id, scene_id, use_ptr=use_ptr)
         timings.mark('ranking')
         if board is None:
             raise Http404('模拟配置或场景不存在、已停用，或场景不属于该配置')
@@ -232,6 +242,8 @@ class SimcReferenceSettingsView(DashboardPermissionRequiredMixin, View):
 
     def branch(self, request):
         branch = request.POST.get('branch', 'retail') if request.method == 'POST' else request.GET.get('branch', 'retail')
+        if branch == 'live':
+            return 'retail'
         if branch not in ('retail', 'ptr'):
             raise Http404('游戏分支不存在')
         return branch
@@ -247,7 +259,12 @@ class SimcReferenceSettingsView(DashboardPermissionRequiredMixin, View):
                        branch=branch, settings_form=form, scenario_formset=scenarios)
         config_id = request.POST.get('config') or request.GET.get('config')
         config = get_object_or_404(SimcReferenceSimulationConfig, pk=_positive_id(config_id)) if config_id else None
-        context.update(workflow=workflow_context(request, config, page='settings', branch=branch), return_config=config)
+        if config and config.use_ptr != (branch == 'ptr'):
+            config = SimcReferenceSimulationConfig.objects.filter(spec_key=config.spec_key, use_ptr=branch == 'ptr').first()
+        workflow = workflow_context(request, config, page='settings', branch=branch)
+        context.update(workflow=workflow, return_config=config, admin_ranking=True, use_ptr=branch == 'ptr',
+                       module_section='settings', module_reference_url=workflow['results_url'],
+                       module_rankings_url=workflow['rankings_url'])
         response = render(request, 'dashboard/simc_reference_settings.html', context, status=status)
         response['Cache-Control'] = 'private, no-store'
         response['X-Robots-Tag'] = 'noindex, nofollow'
@@ -287,6 +304,19 @@ class SimcReferenceSettingsView(DashboardPermissionRequiredMixin, View):
         return self.render_page(request, branch, form, scenarios, status=400)
 
 
+def _management_ptr(request):
+    branch = request.GET.get('branch')
+    if branch not in (None, 'live', 'retail', 'ptr'):
+        raise Http404('游戏分支不存在')
+    config_id = request.POST.get('config') or request.GET.get('config')
+    if config_id:
+        config = get_object_or_404(SimcReferenceSimulationConfig.objects.only('use_ptr'), pk=_positive_id(config_id))
+        if branch and config.use_ptr != (branch == 'ptr'):
+            raise Http404('配置与游戏分支不一致')
+        return config.use_ptr
+    return branch == 'ptr'
+
+
 class PublicationForm(forms.ModelForm):
     class Meta:
         model = SimcReferencePublication
@@ -296,7 +326,7 @@ class PublicationForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        candidates = reference_catalog(public_only=False, project_talent_titles=False,
+        candidates = reference_catalog(use_ptr=self.instance.use_ptr, public_only=False, project_talent_titles=False,
                                        include_talent_codes=False)[1].get(self.instance.spec_key, {})
         for kind, model in (('profiles', SimcProfile), ('talents', SimcTalentString), ('apls', SimcApl)):
             self.fields[kind].queryset = model.objects.filter(pk__in=[r['id'] for r in candidates.get(kind, [])]).order_by('name', 'pk')
@@ -317,15 +347,16 @@ class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):
             return self.render_management(request, timings, **kwargs)
 
     def render_management(self, request, timings, *, form=None, publication_form=None, result=None, status=200):
+        use_ptr = _management_ptr(request)
         directory = reference_spec_catalog()[1]
-        public_directory = (reference_catalog(project_talent_titles=False, include_talent_codes=False)[1]
+        public_directory = (reference_catalog(use_ptr=use_ptr, project_talent_titles=False, include_talent_codes=False)[1]
                             if self.view_mode == 'publication' else {})
         configs = list(SimcReferenceSimulationConfig.objects.select_related('settings__backend', 'settings__template').only(
             'spec_key', 'use_ptr', 'settings_id', 'settings__use_ptr', 'settings__is_enabled',
             'settings__backend_id', 'settings__backend__is_active', 'settings__template_id',
             'settings__template__spec', 'settings__template__owner_user_id',
             'settings__template__is_active', 'settings__template__is_selectable',
-        ).order_by('spec_key', 'use_ptr'))
+        ).filter(use_ptr=use_ptr).order_by('spec_key', 'use_ptr'))
         spec_key = self.kwargs.get('spec_key')
         spec_groups = {}
         if self.view_mode in ('results', 'publication'):
@@ -341,7 +372,7 @@ class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):
             if not configs:
                 raise Http404('专精不存在')
             if self.view_mode == 'results':
-                public_directory[spec_key] = public_spec(spec_key)
+                public_directory[spec_key] = public_spec(spec_key, use_ptr=use_ptr)
         for config in configs:
             spec = directory.get(config.spec_key, {})
             config.label = spec.get('label', config.spec_key)
@@ -370,12 +401,12 @@ class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):
                 primary_configs[selected.spec_key] = selected
             for specs in spec_groups.values():
                 for spec in specs:
-                    spec['url'] = reverse('simc_reference_publication') + f"?config={primary_configs[spec['key']].pk}"
+                    spec['url'] = reverse('simc_reference_publication') + f"?config={primary_configs[spec['key']].pk}" + ('&branch=ptr' if use_ptr else '')
         publication = None
         if selected and self.view_mode == 'publication':
-            publication = SimcReferencePublication.objects.filter(spec_key=selected.spec_key).first()
+            publication = SimcReferencePublication.objects.filter(spec_key=selected.spec_key, use_ptr=use_ptr).first()
             if publication_form is None:
-                publication_form = PublicationForm(instance=publication or SimcReferencePublication(spec_key=selected.spec_key))
+                publication_form = PublicationForm(instance=publication or SimcReferencePublication(spec_key=selected.spec_key, use_ptr=use_ptr))
         timings.mark('catalog')
         history_scheme, page, scheme_page = None, None, None
         scenarios = active_scenarios(selected) if selected and self.view_mode == 'results' else []
@@ -424,10 +455,10 @@ class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):
             'configs': configs, 'selected': selected, 'active_scenarios': scenarios, 'form': form, 'result': result, 'page': page,
             'publication_form': publication_form, 'scheme_page': scheme_page, 'history_scheme': history_scheme,
             'module_section': 'publication' if self.view_mode == 'publication' else 'reference', 'admin_ranking': True,
-            'module_reference_url': (reverse('simc_reference_results') + (f'?config={selected.pk}' if selected else '')) if self.view_mode == 'publication' else request.get_full_path(),
-            'module_rankings_url': reverse('simc_reference_rankings_entry') + (f'?config={selected.pk}' if selected else ''),
         })
-        workflow = workflow_context(request, selected, page=self.view_mode)
+        workflow = workflow_context(request, selected, page=self.view_mode, branch='ptr' if use_ptr else 'retail')
+        context.update(use_ptr=use_ptr, module_reference_url=workflow['results_url'],
+                       module_rankings_url=workflow['rankings_url'])
         context['workflow'] = workflow
         context['selected_publication'] = publication
         if publication_form is not None and selected:
@@ -450,27 +481,28 @@ class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):
         action = request.POST.get('action')
         if action not in self.allowed_actions:
             return self.render_page(request, result={'errors': ['该操作不属于当前管理页面']}, status=400)
+        use_ptr = _management_ptr(request)
         result_config = None
         if self.view_mode == 'results':
             if not self.kwargs.get('spec_key'):
                 return self.render_page(request, result={'errors': ['请先选择专精，再管理该专精的模拟结果']}, status=400)
-            scoped = SimcReferenceSimulationConfig.objects.filter(spec_key=self.kwargs['spec_key']).order_by('use_ptr')
+            scoped = SimcReferenceSimulationConfig.objects.filter(spec_key=self.kwargs['spec_key'], use_ptr=use_ptr).order_by('use_ptr')
             config_id = request.POST.get('config') or request.GET.get('config')
             result_config = get_object_or_404(scoped, pk=_positive_id(config_id)) if config_id else scoped.first()
             if result_config is None:
                 raise Http404('专精不存在')
         if action == 'sync':
             initialize_configs()
-            return redirect(self.url_name)
+            return redirect(reverse(self.url_name) + ('?branch=ptr' if use_ptr else ''))
         if action == 'publish':
             config = get_object_or_404(SimcReferenceSimulationConfig, pk=_positive_id(request.POST.get('config')))
             with transaction.atomic():
-                publication, _ = SimcReferencePublication.objects.get_or_create(spec_key=config.spec_key)
+                publication, _ = SimcReferencePublication.objects.get_or_create(spec_key=config.spec_key, use_ptr=config.use_ptr)
                 publication = SimcReferencePublication.objects.select_for_update().get(pk=publication.pk)
                 publication_form = PublicationForm(request.POST, instance=publication)
                 if publication_form.is_valid():
                     publication_form.save()
-                    return redirect(f'{request.path}?config={config.pk}&saved=publication')
+                    return redirect(f'{request.path}?config={config.pk}&saved=publication' + ('&branch=ptr' if use_ptr else ''))
             return self.render_page(request, publication_form=publication_form, status=400)
         if action in ('generate', 'rerun', 'rerun_scheme', 'start_scheme'):
             configs = SimcReferenceSimulationConfig.objects.filter(pk=result_config.pk)
@@ -517,7 +549,7 @@ class SimcReferenceResultsView(SimcReferenceManagementView):
             if request.GET.get('config'):
                 config = get_object_or_404(SimcReferenceSimulationConfig, pk=_positive_id(request.GET['config']))
             else:
-                config = SimcReferenceSimulationConfig.objects.order_by('spec_key', 'use_ptr').first()
+                config = SimcReferenceSimulationConfig.objects.filter(use_ptr=_management_ptr(request)).order_by('spec_key').first()
             if config:
                 query = request.GET.urlencode()
                 return redirect(reverse('simc_reference_spec_results', kwargs={'spec_key': config.spec_key}) + (f'?{query}' if query else ''))

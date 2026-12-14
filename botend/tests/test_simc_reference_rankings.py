@@ -240,6 +240,15 @@ class ReferenceRankingTests(TestCase):
         other['profile'].use_ptr = True
         other['profile'].save()
         refresh_configs()
+        with self.assertRaises(ValueError):
+            self.result(600, **other)
+        other['talent'].system_key = 'simc_upstream:ptr:mage_fire'
+        other['talent'].save()
+        other['apl'].source = SimcApl.SOURCE_SIMC_UPSTREAM_PTR
+        other['apl'].save()
+        publication = service.SimcReferencePublication.objects.create(spec_key='mage_fire', use_ptr=True, is_published=True)
+        for key in ('profile', 'talent', 'apl'):
+            getattr(publication, key + 's').add(other[key])
         self.result(600, **other)
         self.assertEqual(self.rank(anchor)['overall_total'], 1)
 

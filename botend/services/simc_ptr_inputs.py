@@ -137,6 +137,22 @@ def _equipment(spec, content):
     return normalized, _equipment_slots(normalized)
 
 
+def normalize_equipment_ilevel(content, ilevel=380):
+    """只覆盖战斗装备的装等选项，保留输入的换行、注释与其他选项。"""
+    if type(ilevel) is not int or ilevel <= 0:
+        raise ValueError('统一装等必须为正整数')
+    output = []
+    for line in content.splitlines(keepends=True):
+        key, sep, _ = line.partition('=')
+        key = key.strip().lower()
+        if sep and EQUIPMENT_SLOT_ALIASES.get(key, key) in REQUIRED_SLOTS | {'off_hand'}:
+            item = line.partition('#')[0].rstrip()
+            updated, count = re.subn(r'(?i)(,\s*ilevel\s*=\s*)[^,\s]*', rf'\g<1>{ilevel}', item)
+            line = updated + ('' if count else f',ilevel={ilevel}') + line[len(item):]
+        output.append(line)
+    return ''.join(output)
+
+
 def _equipment_slots(content):
     slots = {}
     for line in content.splitlines():
@@ -546,9 +562,11 @@ def _native_gear_choice(choices, role, inspector):
         if choice.get('observation_origin') == 'frozen_mplus' and fallback:
             return fallback
         observed_content = choice.get('observed_content') if choice.get('allow_observed_ilevel') else None
+        if choice.get('uniform_ilevel') and observed_content:
+            observed_content = choice['content']
         variants = tuple(dict.fromkeys(filter(None, (choice['content'], observed_content))))
         for content in variants:
-            wanted = choice['observed_slots'] if observed_content else _equipment_slots(content)
+            wanted = choice['observed_slots'] if observed_content and not choice.get('uniform_ilevel') else _equipment_slots(content)
             identity = (content, tuple(sorted(wanted.items())))
             if identity in checked:
                 continue
@@ -828,7 +846,7 @@ def _retry_brewmaster_hero(result, profile, talents, validate, catalog):
 
 
 def prepare_ptr_inputs(snapshot, *, raid=None, native_source=None, include_mplus=False, specs=(), validate=None,
-                       frozen=None, observation_build=None, inspector=None):
+                       frozen=None, observation_build=None, inspector=None, uniform_ilevel=None):
     revision = snapshot.simc_revision
     native = SimcProfile.objects.filter(
         user_id__isnull=True, source=SimcProfile.SOURCE_SIMC_UPSTREAM, use_ptr=True,
@@ -896,6 +914,12 @@ def prepare_ptr_inputs(snapshot, *, raid=None, native_source=None, include_mplus
         role = SPEC_ROLE.get((cls, name))
         gear_choices = list(_profile_choices(spec, snapshot.game_build, samples, native.get(key), native_rows,
                                              observed_mplus, rejected, frozen_mplus=frozen_mplus))
+        if uniform_ilevel is not None:
+            report['uniform_ilevel'] = uniform_ilevel
+            for choice in gear_choices:
+                choice['uniform_ilevel'] = uniform_ilevel
+                choice['content'] = normalize_equipment_ilevel(choice['content'], uniform_ilevel)
+                choice['allow_observed_ilevel'] = True
         if inspector:
             profile = _native_gear_choice(gear_choices, role, inspector)
         else:
@@ -1025,8 +1049,40 @@ def _write_apl(spec, apl, revision, build, title):
     return saved_apl
 
 
-def prepare_ptr_apl_refresh(snapshot, *, specs=(), inspector=None, validate=None):
-    """保留已发布装备与天赋原样不动，仅基于目标快照重构并校验全部 PTR 归一化 APL。"""
+def _check_refresh_inputs(spec, role, profile, talents, inspector):
+    reference = profile['validation'] == 'reference'
+    for item in [profile, *talents]:
+        if item['validation'] == 'missing':
+            continue
+        if not inspector:
+            item['validation'] = 'reference' if reference else 'pending'
+            continue
+        try:
+            if item is profile:
+                expected = _equipment_slots(profile['content'])
+                actual = inspector.inspect_gear(profile['content'], role=role)
+                item['native_readback'] = actual
+                slots = actual['slots']
+                if slots.keys() != expected.keys() or any(
+                    slots[key]['id'] != ident or not slots[key]['ilevel'] or
+                    (level is not None and slots[key]['ilevel'] != level)
+                    for key, (ident, level) in expected.items()
+                ):
+                    raise ValueError('原生装备槽位、物品或装等不符')
+            else:
+                actual = inspector.inspect_talent(spec, profile['content'], item['code'])
+                if actual['hero_id'] != item['hero_id']:
+                    raise ValueError('原生回读的英雄树不符')
+                item['native_ranks'] = actual['ranks']
+            item['native_validation'] = 'passed'
+        except ValueError as exc:
+            item.update(native_validation='failed', reason=str(exc))
+            if not reference:
+                item['validation'] = 'failed'
+
+
+def prepare_ptr_apl_refresh(snapshot, *, specs=(), inspector=None, validate=None, uniform_ilevel=None):
+    """按装备的来源修订取配套天赋，换版或改装等后必须重新核对原生回读。"""
     revision = snapshot.simc_revision
     templates = {row.spec: row for row in SimcApl.objects.filter(
         owner_user_id__isnull=True, is_system=True, is_active=True,
@@ -1047,45 +1103,43 @@ def prepare_ptr_apl_refresh(snapshot, *, specs=(), inspector=None, validate=None
                     if isinstance(tree, dict) and type(tree.get('id')) is int and tree['id'] > 0}
         hero_ids = hero_ids or set(spec_hero_subtree_ids(cls, name))
 
-        existing_profile = SimcProfile.objects.filter(
-            user_id__isnull=True, source=SOURCE, use_ptr=True, spec=spec, sync_version=revision,
-        ).order_by('-is_active', 'pk').first()
-        if existing_profile and existing_profile.is_active:
-            profile = {'validation': 'passed', 'source': 'existing', 'content': existing_profile.player_equipment,
-                       'existing_id': existing_profile.pk, 'existing_name': existing_profile.name,
-                       'decision': '保留现有已发布配装'}
-        elif existing_profile:
-            profile = {'validation': 'reference', 'source': 'existing', 'content': existing_profile.player_equipment,
-                       'existing_id': existing_profile.pk, 'existing_name': existing_profile.name,
-                       'reason': '保留现有仅资料配装'}
+        reference = role == 'healer'
+        pool = SimcProfile.objects.filter(
+            user_id__isnull=True, source=SOURCE, use_ptr=True, spec=spec, is_active=not reference,
+            player_config_mode='manual_equipment',
+        )
+        if reference:
+            pool = pool.filter(system_key__startswith=SimcProfile.PTR_REFERENCE_PREFIX)
+        existing = pool.filter(sync_version=revision).first() or pool.order_by('-pk').first()
+        source_revision = existing.sync_version if existing else revision
+        recheck = source_revision != revision or uniform_ilevel is not None
+        status = 'reference' if reference else 'passed'
+        if existing:
+            content = existing.player_equipment
+            profile = dict(validation=status, source='existing', existing_id=existing.pk,
+                           source_revision=source_revision, source_hash=sha256(content.encode()).hexdigest(),
+                           recheck=recheck, uniform_ilevel=uniform_ilevel, existing_name=existing.name,
+                           content=normalize_equipment_ilevel(content, uniform_ilevel) if uniform_ilevel is not None else content)
         else:
             profile = {'validation': 'missing', 'reason': '缺少现有已发布 PTR 配装'}
-
         talents = []
+        prefix = SimcTalentString.PTR_REFERENCE_PREFIX if reference else PREFIX
         for hero in sorted(hero_ids):
             label = hero_subtree_name_zh(hero_subtree_name_by_id(hero)) or str(hero)
             row = SimcTalentString.objects.filter(
-                owner_user_id__isnull=True, is_system=True,
-                system_key=f'{PREFIX}{revision}:{spec}:{hero}',
+                owner_user_id__isnull=True, is_system=True, spec=spec, is_active=not reference,
+                is_selectable=not reference, system_key=f'{prefix}{source_revision}:{spec}:{hero}',
             ).first()
-            if row and row.is_active and row.is_selectable:
-                talents.append({'hero_id': hero, 'hero_name': label, 'code': row.talent, 'validation': 'passed',
-                                'source': 'existing', 'samples': 0, 'existing_id': row.pk})
+            if row:
+                talents.append(dict(hero_id=hero, hero_name=label, code=row.talent, validation=status,
+                                    source='existing', samples=0, existing_id=row.pk, source_key=row.system_key))
             else:
-                ref_row = SimcTalentString.objects.filter(
-                    owner_user_id__isnull=True, is_system=True,
-                    system_key=f'{SimcTalentString.PTR_REFERENCE_PREFIX}{revision}:{spec}:{hero}',
-                ).first()
-                if ref_row:
-                    talents.append({'hero_id': hero, 'hero_name': label, 'code': ref_row.talent,
-                                    'validation': 'reference', 'source': 'existing', 'samples': 0,
-                                    'existing_id': ref_row.pk, 'reason': '保留现有仅资料天赋'})
-                else:
-                    talents.append({'hero_id': hero, 'hero_name': label, 'validation': 'missing',
-                                    'reason': '缺少现有已发布英雄天赋'})
+                talents.append(dict(hero_id=hero, hero_name=label, validation='missing', reason='缺少现有已发布英雄天赋'))
+        if existing and recheck:
+            _check_refresh_inputs(spec, role, profile, talents, inspector)
 
-        if role == 'healer' and not actor:
-            apl = {'validation': 'missing', 'reason': '无目标 PTR 治疗归一化及已验证的纯治疗循环，保留现有装备与天赋'}
+        if reference:
+            apl = {'validation': 'missing', 'reason': '治疗保留既有仅资料装备及天赋，不自动启用'}
         else:
             try:
                 content = _apl_content(snapshot, actor, templates.get(spec), spec)
@@ -1108,45 +1162,65 @@ def prepare_ptr_apl_refresh(snapshot, *, specs=(), inspector=None, validate=None
 
 @transaction.atomic
 def publish_ptr_apl_refresh(report):
-    """原地更新已校验通过的 PTR 归一化 APL，并将现有配装/天赋的「单体」名称修正为全场景命名。"""
+    """锁定原始资源，保留外键和资料属性，校验通过后原子切换修订。"""
     revision, build = report['simc_revision'], report['game_build']
     for entry in report['specializations']:
         spec = entry['spec']
         title = f'[PTR 12.2] {spec}'
         apl = entry['apl']
-        saved_apl = None
-        if apl['validation'] == 'passed':
-            saved_apl = _write_apl(spec, apl, revision, build, title)
-        for profile in SimcProfile.objects.select_for_update().filter(
-            user_id__isnull=True, source=SOURCE, use_ptr=True, spec=spec, sync_version=revision,
-        ):
-            new_name = profile.name.replace('[PTR 12.2 单体]', '[PTR 12.2]')
-            new_set = 'PTR_PREPARED' if profile.profile_set == 'PTR_RAID' else profile.profile_set
-            updates = []
-            if new_name != profile.name:
-                profile.name = new_name
-                updates.append('name')
-            if new_set != profile.profile_set:
-                profile.profile_set = new_set
-                updates.append('profile_set')
-            if updates:
-                profile.save(update_fields=updates)
-        for talent in SimcTalentString.objects.select_for_update().filter(
-            owner_user_id__isnull=True, is_system=True, spec=spec,
-            system_key__startswith=f'{PREFIX}{revision}:{spec}:',
-        ):
-            new_name = talent.name.replace('[PTR 12.2 单体]', '[PTR 12.2]')
-            updates = []
-            if new_name != talent.name:
-                talent.name = new_name
-                updates.append('name')
-            if talent.is_active and talent.is_selectable and saved_apl is not None:
-                target_apl_id = saved_apl.pk if saved_apl.ptr_prepared_allows_talent(talent.talent) else None
-                if talent.default_apl_id != target_apl_id:
-                    talent.default_apl_id = target_apl_id
-                    updates.append('default_apl_id')
-            if updates:
-                talent.save(update_fields=updates)
+        gear, talents = entry['profile'], entry['hero_talents']
+        if not gear.get('existing_id'):
+            raise ValueError(f'{spec} 缺少现有 PTR 配装，无法刷新')
+        reference = gear['validation'] == 'reference'
+        if gear['recheck']:
+            if len(talents) != 2 or any(not row.get('native_validation') for row in [gear, *talents]):
+                raise ValueError(f'{spec} 需要完整原生校验')
+            if not reference and (apl.get('coverage') != 'full' or
+                                  any(row['native_validation'] != 'passed' for row in [gear, *talents])):
+                raise ValueError(f'{spec} 原生回读或双树校验未通过，保留旧版')
+        profile = SimcProfile.objects.select_for_update().get(
+            pk=gear['existing_id'], user_id__isnull=True, source=SOURCE, use_ptr=True, spec=spec,
+            sync_version=gear['source_revision'], is_active=not reference,
+        )
+        if sha256(profile.player_equipment.encode()).hexdigest() != gear['source_hash']:
+            raise ValueError(f'{spec} 预览后装备已变化')
+        values = dict(name=profile.name.replace('[PTR 12.2 单体]', '[PTR 12.2]'),
+                      sync_version=revision, player_equipment=gear['content'],
+                      profile_set='PTR_REFERENCE' if reference else 'PTR_PREPARED')
+        if reference:
+            values['system_key'] = f'{SimcProfile.PTR_REFERENCE_PREFIX}{revision}:{spec}'
+        _update_fields(profile, values)
+        saved = _write_apl(spec, apl, revision, build, title) if apl['validation'] == 'passed' else None
+        prefix = SimcTalentString.PTR_REFERENCE_PREFIX if reference else PREFIX
+        for choice in talents:
+            if not choice.get('existing_id'):
+                continue
+            talent = SimcTalentString.objects.select_for_update().get(
+                pk=choice['existing_id'], owner_user_id__isnull=True, is_system=True, spec=spec,
+                system_key=choice['source_key'], talent=choice['code'], is_active=not reference,
+                is_selectable=not reference,
+            )
+            suffix = f":{spec}:{choice['hero_id']}"
+            values = dict(name=talent.name.replace('[PTR 12.2 单体]', '[PTR 12.2]'),
+                          system_key=f'{prefix}{revision}{suffix}')
+            if saved:
+                values['default_apl_id'] = saved.pk if saved.ptr_prepared_allows_talent(talent.talent) else None
+            _update_fields(talent, values)
+            if not reference:
+                duplicates = SimcTalentString.objects.select_for_update().filter(
+                    system_key__startswith=PREFIX, system_key__endswith=suffix, spec=spec, is_system=True,
+                    owner_user_id__isnull=True, is_active=True,
+                ).exclude(pk=talent.pk)
+                for old in duplicates:
+                    _update_fields(old, dict(is_active=False, is_selectable=False))
+
+
+def _update_fields(row, values):
+    changed = [key for key, value in values.items() if getattr(row, key) != value]
+    if changed:
+        for key in changed:
+            setattr(row, key, values[key])
+        row.save(update_fields=changed)
 
 
 @transaction.atomic

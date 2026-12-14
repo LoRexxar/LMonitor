@@ -7,7 +7,7 @@ Lock order is config -> central settings -> reference results -> ranking entries
 import math
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.db.models.signals import pre_save, post_save, pre_delete, post_delete, m2m_changed
 from django.utils import timezone
 
@@ -46,7 +46,7 @@ def _scenes(config):
 
 
 def _published(config):
-    publication = SimcReferencePublication.objects.filter(spec_key=config.spec_key, is_published=True).first()
+    publication = SimcReferencePublication.objects.filter(spec_key=config.spec_key, use_ptr=config.use_ptr, is_published=True).first()
     return {kind: set(getattr(publication, kind).values_list('pk', flat=True)) if publication else set()
             for kind in ('profiles', 'talents', 'apls')}
 
@@ -212,14 +212,15 @@ def _affected(instance):
     if isinstance(instance, Scenario):
         return Config.objects.filter(settings_id=instance.settings_id)
     if isinstance(instance, SimcReferencePublication):
-        return Config.objects.filter(spec_key=instance.spec_key)
+        return Config.objects.filter(spec_key=instance.spec_key, use_ptr=instance.use_ptr)
     if isinstance(instance, SimcContentTemplate):
         return Config.objects.filter(settings__template_id=instance.pk)
     if isinstance(instance, SimcBackendBinary):
         return Config.objects.filter(settings__backend_id=instance.pk)
     field = {SimcProfile: 'profile', SimcTalentString: 'talent', SimcApl: 'apl'}[type(instance)]
-    publication_ids = SimcReferencePublication.objects.filter(**{field + 's': instance.pk}).values('spec_key')
-    return Config.objects.filter(Q(spec_key__in=publication_ids) | Q(**{'simulations__' + field + '_id': instance.pk})).distinct()
+    publications = SimcReferencePublication.objects.filter(
+        spec_key=OuterRef('spec_key'), use_ptr=OuterRef('use_ptr'), **{field + 's': instance.pk})
+    return Config.objects.filter(Exists(publications) | Q(**{'simulations__' + field + '_id': instance.pk})).distinct()
 
 
 def _ids(instance):
@@ -280,8 +281,9 @@ def _publication_m2m(sender, instance, action, reverse, model, pk_set, **kwargs)
             ids = _ids(instance)
             # pre_add does not yet appear in the reverse relation.
             if pk_set:
-                specs = SimcReferencePublication.objects.filter(pk__in=pk_set).values('spec_key')
-                ids |= set(Config.objects.filter(spec_key__in=specs).values_list('pk', flat=True))
+                specs = SimcReferencePublication.objects.filter(pk__in=pk_set, spec_key=OuterRef('spec_key'),
+                                                                 use_ptr=OuterRef('use_ptr'))
+                ids |= set(Config.objects.filter(Exists(specs)).values_list('pk', flat=True))
         else:
             ids = _ids(instance)
         instance._ranking_m2m_configs = ids

@@ -75,6 +75,13 @@
             showStatus(url.href, true);
         }
     };
+    document.addEventListener('click', event => {
+        const link = event.target.closest('a[data-reference-branch]');
+        if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
+            event.shiftKey || event.altKey || link.target) return;
+        event.preventDefault();
+        navigate(link.href);
+    });
     window.addEventListener('popstate', () => {
         // 同一配置的 APL 分组历史由 hashchange 还原，无需再次请求后端。
         if (!pendingDestination && location.search === displayedQuery) return;

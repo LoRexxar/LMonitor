@@ -1,5 +1,12 @@
-<nav class="simc-module-navigation" aria-label="模拟资料页面导航">
-    {% if admin_ranking %}<a href="{% url 'simc_reference_publication' %}"{% if view_mode == 'publication' %} aria-current="page"{% endif %}>公开配置管理</a>{% endif %}
-    <a href="{{ module_reference_url }}"{% if module_section == 'reference' %} aria-current="page"{% endif %}>{% if admin_ranking %}模拟结果管理{% else %}专精模拟资料{% endif %}</a>
+<nav class="simc-module-navigation" aria-label="{% if admin_ranking %}游戏分支{% else %}模拟资料页面导航{% endif %}">
+    {% if not admin_ranking %}
+    <a href="{{ module_reference_url }}"{% if module_section == 'reference' %} aria-current="page"{% endif %}>专精模拟资料</a>
     <a href="{{ module_rankings_url }}"{% if module_section == 'rankings' %} aria-current="page"{% endif %}>模拟排行榜</a>
+    {% endif %}
+    {% if admin_ranking %}
+        {% if module_section == 'rankings' %}{% url 'simc_reference_rankings_entry' as branch_url %}{% elif module_section == 'settings' %}{% url 'simc_reference_settings' as branch_url %}{% elif view_mode == 'publication' %}{% url 'simc_reference_publication' as branch_url %}{% else %}{% url 'simc_reference_results' as branch_url %}{% endif %}
+    {% elif module_section == 'rankings' %}{% url 'portal_simc_reference_rankings_entry' as branch_url %}
+    {% else %}{% url 'portal_simc_reference' as branch_url %}{% endif %}
+    <a{% if selected_spec %} data-reference-branch{% endif %} href="{{ branch_url }}{% if selected_spec %}?spec={{ selected_spec.key }}&amp;view={{ active_section }}{% endif %}"{% if not use_ptr %} aria-current="page"{% endif %}>正式服</a>
+    <a{% if selected_spec %} data-reference-branch{% endif %} href="{{ branch_url }}?branch=ptr{% if selected_spec %}&amp;spec={{ selected_spec.key }}&amp;view={{ active_section }}{% endif %}"{% if use_ptr %} aria-current="page"{% endif %}>PTR 12.2</a>
 </nav>

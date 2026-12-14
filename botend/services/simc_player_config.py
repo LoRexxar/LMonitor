@@ -435,7 +435,7 @@ def _enrich_omnium_talents(detail):
     if not entries:
         return detail
 
-    branch = 'ptr' if detail.get('is_ptr') or str((detail.get('raw_fields') or {}).get('ptr', '')) == '1' else 'retail'
+    branch = 'ptr' if detail.get('is_ptr', str((detail.get('raw_fields') or {}).get('ptr', '')) == '1') else 'retail'
     rows = list(WowTalentNodeMetadata.objects.filter(node_id__in=entry_ids).filter(
         Q(talent_version__branch=branch) | Q(talent_version__isnull=True)).select_related('talent_version'))
 
@@ -815,7 +815,8 @@ def parse_simc_player_profile(player_equipment):
 
 
 def build_player_config_detail(mode, spec, player_equipment='', battlenet_region='', battlenet_realm='', battlenet_character='',
-                               talent='', gear_strength=None, gear_crit=None, gear_haste=None, gear_mastery=None, gear_versatility=None):
+                               talent='', gear_strength=None, gear_crit=None, gear_haste=None, gear_mastery=None, gear_versatility=None,
+                               use_ptr=None):
     """Return a serializable player detail object without any external request."""
     mode = 'manual_equipment' if mode == 'equipment' else mode
     if mode == 'battlenet':
@@ -888,6 +889,8 @@ def build_player_config_detail(mode, spec, player_equipment='', battlenet_region
 
     semantic_profile = parse_simc_player_profile(player_equipment)
     detail = semantic_profile['profile']
+    if use_ptr is not None:
+        detail['is_ptr'] = use_ptr
     detail['identity']['spec'] = detail['identity']['spec'] or spec
     detail['talents']['build_code'] = talent or detail['talents']['build_code']
     detail['source'] = {'type': 'manual_equipment', 'label': '手动 SimC 玩家配置'}

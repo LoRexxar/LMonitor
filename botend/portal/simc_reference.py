@@ -9,7 +9,7 @@ from django.views import View
 from django.views.decorators.cache import never_cache
 from django.views.decorators.vary import vary_on_cookie
 
-from botend.services.simc_reference import reference_context, ReferenceTimings
+from botend.services.simc_reference import reference_branch, reference_context, ReferenceTimings
 
 
 @method_decorator(never_cache, name='dispatch')
@@ -34,6 +34,8 @@ class PortalSimcReferenceView(View):
         context.update(module_section='reference', module_reference_url=request.path + '?' + context['canonical_query'],
                        module_rankings_url=reverse('portal_simc_reference_rankings', args=[results[0]['config_id'], results[0]['signature'], 'overall'])
                        if results else reverse('portal_simc_reference_rankings_entry'))
+        if context['use_ptr']:
+            context['module_rankings_url'] += '?branch=ptr'
         if request.headers.get('X-Simc-Reference') == 'workspace':
             response = JsonResponse({
                 'html': render_to_string('portal/_simc_reference_workspace.html', context, request=request),
@@ -59,20 +61,22 @@ class PortalSimcReferenceRankingsView(View):
         from botend.services.simc_reference_rankings import (
             ranking_page_context, ranking_entry, apply_ranking_role, validate_ranking_role, ranking_role_url,
         )
+        use_ptr = reference_branch(request.GET)
+        suffix = '?branch=ptr' if use_ptr else ''
         role = validate_ranking_role(request.GET.get('role'))
         if config_id is None:
-            entry = ranking_entry(request.GET.get('config'))
+            entry = ranking_entry(request.GET.get('config'), use_ptr=use_ptr)
             if entry:
-                return redirect(ranking_role_url(reverse('portal_simc_reference_rankings', args=entry), role))
-            board = {'empty_ranking': True, 'scope_label': '全职业', 'module_section': 'rankings',
-                     'module_reference_url': reverse('portal_simc_reference'),
-                     'module_rankings_url': reverse('portal_simc_reference_rankings_entry')}
+                return redirect(ranking_role_url(reverse('portal_simc_reference_rankings', args=entry) + suffix, role))
+            board = {'use_ptr': use_ptr, 'empty_ranking': True, 'scope_label': '全职业', 'module_section': 'rankings',
+                     'module_reference_url': reverse('portal_simc_reference') + suffix,
+                     'module_rankings_url': reverse('portal_simc_reference_rankings_entry') + suffix}
         else:
             config = get_object_or_404(SimcReferenceSimulationConfig.objects.select_related('settings__template').only(
                 'id', 'spec_key', 'use_ptr', 'settings_id', 'settings__id', 'settings__backend_id',
                 'settings__template_id', 'settings__is_enabled', 'settings__template__id',
                 'settings__template__content',
-            ), pk=config_id)
+            ), pk=config_id, use_ptr=use_ptr)
             board = ranking_page_context(config, signature, scope)
             if board is None:
                 raise Http404('当前配置已更新或不再公开，请刷新页面查看排名')

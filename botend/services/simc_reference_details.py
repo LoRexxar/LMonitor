@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 
 from django.urls import reverse
 
-from botend.models import WowTalentVersion
+from botend.models import SimcApl, WowTalentVersion
 from botend.services.simc_player_config import build_player_config_detail, canonical_simc_profile_key
 from botend.services.simc_reference_display import equipment_display, reference_trees
 from botend.services.simc_apl.readable import display_symbols, readable_apl
@@ -34,7 +34,10 @@ def resource_is_shared(resource, kind, config):
         return False
     if kind == 'profile':
         return resource.user_id is None and resource.use_ptr == config.use_ptr
-    return resource.owner_user_id is None and resource.is_system
+    from botend.services.simc_reference import PTR_TALENT_PREFIXES
+    ptr = ((resource.system_key or '').startswith(PTR_TALENT_PREFIXES) if kind == 'talent'
+           else resource.source in SimcApl.PTR_SOURCES)
+    return resource.owner_user_id is None and resource.is_system and ptr == config.use_ptr
 
 
 def resource_links(config, resources):
@@ -53,6 +56,7 @@ def resource_display(kind, resource, spec, config):
         fields = (('gear_strength', '力量'), ('gear_crit', '暴击'), ('gear_haste', '急速'),
                   ('gear_mastery', '精通'), ('gear_versatility', '全能'))
         detail = build_player_config_detail(
+            use_ptr=config.use_ptr,
             mode=resource.player_config_mode, spec=resource.spec,
             player_equipment=resource.player_equipment, talent='',
             battlenet_region=resource.battlenet_region, battlenet_realm=resource.battlenet_realm,

@@ -37,8 +37,9 @@ class Command(BaseCommand):
         parser.add_argument('--simc-binary', type=Path, help='同修订二进制的隔离副本，需提供其 SHA-256')
         parser.add_argument('--binary-sha256', help='经来源核对的隔离二进制文件 SHA-256')
         parser.add_argument('--apply', action='store_true', help='明确授权写入独立系统资源，必须先启用原生校验')
+        parser.add_argument('--uniform-ilevel', type=int, help='统一战斗装备装等，保留外观槽及其他物品选项')
         parser.add_argument('--refresh-apls-only', action='store_true',
-                            help='保留现有已发布配装和天赋，仅重构校验 33 份 PTR 归一化 APL 并修正全场景命名')
+                            help='复用已发布装备和天赋，换版或统一装等时重新核验，刷新归一化 APL')
 
     def _binary(self, options, snapshot):
         binary = options['simc_binary']
@@ -59,6 +60,9 @@ class Command(BaseCommand):
         return path, digest
 
     def handle(self, *args, **options):
+        level = options['uniform_ilevel']
+        if level is not None and (level <= 0 or options['replay_coverage']):
+            raise CommandError('统一装等必须为正整数，仅适用于准备及刷新模式')
         if options['replay_coverage']:
             return self._replay(options)
         if options['apply'] and not options['validate']:
@@ -82,7 +86,7 @@ class Command(BaseCommand):
                     with acquire_simc_heavy_job_lock():
                         path, digest = self._binary(options, snapshot)
                         inspector = NativePtrInspector(path, snapshot, dbc_dir=options['dbc_dir'])
-                        report = prepare_ptr_apl_refresh(snapshot, specs=specs, inspector=inspector,
+                        report = prepare_ptr_apl_refresh(snapshot, uniform_ilevel=level, specs=specs, inspector=inspector,
                                                          validate=inspector.validate_apl)
                         report['native_validation'] = {'backend': options['backend'], 'binary_sha256': digest,
                                                        'iterations': 1, 'threads': 1, 'apl_targets': [1, 5],
@@ -90,7 +94,7 @@ class Command(BaseCommand):
                         if options['apply']:
                             publish_ptr_apl_refresh(report)
                 else:
-                    report = prepare_ptr_apl_refresh(snapshot, specs=specs)
+                    report = prepare_ptr_apl_refresh(snapshot, uniform_ilevel=level, specs=specs)
                 frozen_sha, observation_build = None, None
             else:
                 raid = None
@@ -110,7 +114,7 @@ class Command(BaseCommand):
                     if observation_build and observation_build != document['talent_projection']:
                         raise ValueError('指定的天赋观察构建与留档不符')
                     observation_build = document['talent_projection']
-                prepare_options = {'raid': raid, 'specs': specs, 'native_source': options['simc_source'],
+                prepare_options = {'uniform_ilevel': level, 'raid': raid, 'specs': specs, 'native_source': options['simc_source'],
                                    'include_mplus': options['include_mplus'], 'frozen': frozen,
                                    'observation_build': observation_build}
                 if options['validate']:

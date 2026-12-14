@@ -217,9 +217,9 @@ class ReferencePublicationTests(TestCase):
         self.assertEqual([node['value'] for node in form.select('input[name=profiles]')], [str(fire_profile.pk)])
         ptr_response = self.client.get(self.publication_url, {'config': ptr.pk})
         ptr_soup = BeautifulSoup(ptr_response.content, 'html.parser')
-        self.assertEqual(len(ptr_soup.select('#publication-spec-select option')), 2)
+        self.assertEqual(len(ptr_soup.select('#publication-spec-select option')), 1)
         self.assertEqual(ptr_soup.select_one('#publication-spec-select option[selected]')['value'],
-                         f'{self.publication_url}?config={ptr.pk}')
+                         f'{self.publication_url}?config={ptr.pk}&branch=ptr')
         saved = self.client.post(self.publication_url, {'action': 'publish', 'config': self.config.pk,
             'is_published': 'on', 'profiles': [self.profile.pk], 'talents': [self.talent.pk], 'apls': [self.apl.pk]}, follow=True)
         saved_soup = BeautifulSoup(saved.content, 'html.parser')
@@ -456,8 +456,9 @@ class ReferencePublicationTests(TestCase):
                 project.assert_not_called()
 
         fire_data = reference_catalog(project_talent_titles=False, include_talent_codes=False)[1]['mage_fire']
-        self.assertEqual([row['id'] for row in fire_data['profiles'][:2]], [earlier.pk, later_same_name.pk])
-        self.assertTrue(fire_data['profiles'][0]['use_ptr'])
+        self.assertEqual(fire_data['profiles'][0]['id'], later_same_name.pk)
+        self.assertNotIn(earlier.pk, [row['id'] for row in fire_data['profiles']])
+        self.assertFalse(any(row['use_ptr'] for row in fire_data['profiles']))
         self.assertEqual([row['name'] for row in fire_data['talents']], ['Published'])
         self.assertEqual([row['name'] for row in fire_data['apls']], ['Published'])
         self.assertNotIn('talent', fire_data['talents'][0])
