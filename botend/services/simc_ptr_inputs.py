@@ -30,7 +30,7 @@ from botend.services.simc_player_config import (
 )
 from botend.services.simc_ptr_native import (
     derive_hero_entries, incompatible_choice_node, missing_buff_token, missing_talent_token, observed_selection,
-    resolve_absent_talent_conditions, resolve_inactive_hero_buff, selection_matches,
+    resolve_absent_buff_conditions, resolve_absent_talent_conditions, resolve_inactive_hero_buff, selection_matches,
 )
 from botend.services.simc_skill_actor_page import ActorDocumentParser, ActorPageError
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage
@@ -237,6 +237,7 @@ def read_native_replay_bundle(path, snapshot_id):
 def replay_native_apls(specs, apl, samples, baseline, inspector):
     receipts = {(row['spec'], row['hero'], row['mode']): row for row in baseline['results']}
     results = []
+    groups = defaultdict(list)
     for row in samples['inputs']:
         spec, hero, code = row['spec'], row['hero'], row['talents']
         if specs and spec not in specs:
@@ -259,40 +260,62 @@ def replay_native_apls(specs, apl, samples, baseline, inspector):
             changes = {}
             result = {'spec': spec, 'hero_id': hero, 'mode': mode, 'before': previous['status'],
                       'unavailable_talent_conditions': changes}
-            while True:
-                try:
-                    actual = inspector.replay_initialization(gear, code, content)
-                except ValueError as error:
-                    content, substitutions = resolve_absent_talent_conditions(
-                        spec, content, inspector.catalog, missing_talent_token(str(error)),
-                    )
-                    if substitutions:
-                        changes.update(substitutions)
-                        continue
-                    buff = missing_buff_token(str(error))
-                    if buff and spec == 'monk_brewmaster':
-                        try:
-                            actual_hero = inspector.inspect_activated_hero(spec, gear, code)
-                        except ValueError as activation_error:
-                            result['hero_activation_reason'] = str(activation_error)
-                        else:
-                            content, scoped = resolve_inactive_hero_buff(spec, content, inspector.catalog, buff, [actual_hero])
-                            if scoped:
-                                result['inactive_hero_buff_conditions'] = scoped
-                                continue
-                    result.update(status='init_rejected', reason=str(error))
-                    if node := incompatible_choice_node(str(error)):
-                        result['incompatible_choice_node'] = node
-                    break
-                if actual['slots'] != {slot: {'id': item, 'ilevel': level} for slot, (item, level) in wanted.items()}:
-                    result.update(status='init_rejected', reason='原生保存的物品或装等不符')
-                elif not actual['talent_text_equal']:
-                    result.update(status='init_rejected', reason='原生保存的导入文本不符')
-                else:
-                    result.update(status='init_pass', native_readback=actual)
-                break
             results.append(result)
+            groups[spec, mode, content].append((gear, code, wanted, result))
+
+    for (spec, mode, content), cases in groups.items():
+        while True:
+            for gear, code, wanted, result in cases:
+                _replay_native_case(inspector, spec, gear, code, content, wanted, result)
+            if (spec != 'monk_windwalker' or {case[3]['hero_id'] for case in cases} != {64, 65}
+                    or any(case[3]['status'] != 'init_rejected' for case in cases)):
+                break
+            content, changes = resolve_absent_buff_conditions(
+                spec, content, (case[3]['reason'] for case in cases),
+                revision=inspector.revision, build=inspector.build,
+            )
+            if not changes:
+                break
+            for _, _, _, result in cases:
+                result.pop('reason')
+                result.setdefault('unavailable_buff_conditions', {}).update(changes)
     return results
+
+
+def _replay_native_case(inspector, spec, gear, code, content, wanted, result):
+    changes = result['unavailable_talent_conditions']
+    while True:
+        try:
+            actual = inspector.replay_initialization(gear, code, content)
+        except ValueError as error:
+            content, substitutions = resolve_absent_talent_conditions(
+                spec, content, inspector.catalog, missing_talent_token(str(error)),
+            )
+            if substitutions:
+                changes.update(substitutions)
+                continue
+            buff = missing_buff_token(str(error))
+            if buff and spec == 'monk_brewmaster':
+                try:
+                    actual_hero = inspector.inspect_activated_hero(spec, gear, code)
+                except ValueError as activation_error:
+                    result['hero_activation_reason'] = str(activation_error)
+                else:
+                    content, scoped = resolve_inactive_hero_buff(spec, content, inspector.catalog, buff, [actual_hero])
+                    if scoped:
+                        result['inactive_hero_buff_conditions'] = scoped
+                        continue
+            result.update(status='init_rejected', reason=str(error))
+            if node := incompatible_choice_node(str(error)):
+                result['incompatible_choice_node'] = node
+            break
+        if actual['slots'] != {slot: {'id': item, 'ilevel': level} for slot, (item, level) in wanted.items()}:
+            result.update(status='init_rejected', reason='原生保存的物品或装等不符')
+        elif not actual['talent_text_equal']:
+            result.update(status='init_rejected', reason='原生保存的导入文本不符')
+        else:
+            result.update(status='init_pass', native_readback=actual)
+        break
 
 
 def _positive_number(value, *, string=False):
@@ -802,8 +825,9 @@ def _summarize_apl_checks(content, checks):
     return result
 
 
-def _verify_native_apl(spec, content, profile, talents, validate, catalog):
+def _verify_native_apl(spec, content, profile, talents, validate, catalog, *, revision=None, build=None):
     substitutions = {}
+    buffs = {}
     while True:
         result = _verify_apl(content, profile, talents, validate)
         checked = [row for row in result.get('hero_checks', ()) if row.get('errors') or row['verified_targets']]
@@ -815,7 +839,16 @@ def _verify_native_apl(spec, content, profile, talents, validate, catalog):
             if changes:
                 substitutions.update(changes)
                 continue
+        if len(checked) == 2 and {row['hero_id'] for row in checked} == {64, 65}:
+            content, changes = resolve_absent_buff_conditions(
+                spec, content, (error for row in checked for error in row['errors']), revision=revision, build=build,
+            )
+            if changes:
+                buffs.update(changes)
+                continue
         break
+    if buffs:
+        result['unavailable_buff_conditions'] = buffs
     if spec == 'monk_brewmaster':
         result = _retry_brewmaster_hero(result, profile, talents, validate, catalog)
     if substitutions:
@@ -985,7 +1018,10 @@ def prepare_ptr_inputs(snapshot, *, raid=None, native_source=None, include_mplus
             try:
                 content = _apl_content(snapshot, actor, templates.get(spec), spec)
                 if inspector:
-                    apl = _verify_native_apl(spec, content, profile, talents, validate, inspector.catalog)
+                    apl = _verify_native_apl(
+                        spec, content, profile, talents, validate, inspector.catalog,
+                        revision=revision, build=snapshot.game_build,
+                    )
                 else:
                     apl = _verify_apl(content, profile, talents, validate)
             except (ValueError, TypeError, KeyError, ActorPageError) as error:
@@ -1032,6 +1068,8 @@ def _write_apl(spec, apl, revision, build, title):
              'verified_talent_hashes': [check['talent_hash'] for check in apl['hero_checks'] if check.get('talent_hash')]}
     if apl.get('unavailable_talent_conditions'):
         scope['unavailable_talent_conditions'] = apl['unavailable_talent_conditions']
+    if apl.get('unavailable_buff_conditions'):
+        scope['unavailable_buff_conditions'] = apl['unavailable_buff_conditions']
     if apl.get('inactive_hero_buff_conditions'):
         scope['inactive_hero_buff_conditions'] = apl['inactive_hero_buff_conditions']
     if apl.get('talent_content_variants'):
@@ -1144,7 +1182,10 @@ def prepare_ptr_apl_refresh(snapshot, *, specs=(), inspector=None, validate=None
             try:
                 content = _apl_content(snapshot, actor, templates.get(spec), spec)
                 if inspector:
-                    apl = _verify_native_apl(spec, content, profile, talents, validate, inspector.catalog)
+                    apl = _verify_native_apl(
+                        spec, content, profile, talents, validate, inspector.catalog,
+                        revision=revision, build=snapshot.game_build,
+                    )
                 else:
                     apl = _verify_apl(content, profile, talents, validate)
             except (ValueError, TypeError, KeyError, ActorPageError) as error:

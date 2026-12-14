@@ -233,6 +233,29 @@ def resolve_absent_talent_conditions(spec, content, catalog, rejected_token):
     return _replace_identifiers(content, replacements)
 
 
+def resolve_absent_buff_conditions(spec, content, errors, *, revision, build):
+    """只处理已核实在该构建不创建、且原生一致报缺的旧增益。"""
+    if (spec != 'monk_windwalker' or build != '12.2.0.71371'
+            or revision != 'ad4ae62e518c48fa2f7306c58f968a4d9bbb2eec'):
+        return content, {}
+    # sc_monk.cpp 的两个旧增益只在 wowv() < 12.2 创建。保留 12.2 实际触发的主增益。
+    tokens = {missing_buff_token(error) for error in errors}
+    if len(tokens) != 1:
+        return content, {}
+    token = tokens.pop()
+    if token not in ('heart_of_the_jade_serpent_yulons_avatar', 'heart_of_the_jade_serpent_unity_within'):
+        return content, {}
+    prefix = f'buff.{token}.'
+    replacements = []
+    for identifier, position, _ in analyze(parse(content)).symbols.expression_identifiers:
+        if identifier.startswith(prefix):
+            field = identifier[len(prefix):]
+            if field not in ('remains', 'up', 'down', 'stack', 'react'):
+                return content, {}
+            replacements.append((identifier, position, int(field == 'down')))
+    return _replace_identifiers(content, replacements)
+
+
 def _positive_guards(expression):
     if isinstance(expression, IdentifierExpression):
         return {expression.name}

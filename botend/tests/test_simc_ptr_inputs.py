@@ -21,7 +21,7 @@ from botend.models import (PtrMplusConfig, PtrMplusFight, PtrMplusSample, SimcAp
 from botend.services.simc_benchmark_config import benchmark_resource_querysets
 from botend.services.simc_ptr_inputs import (
     ALL_SPECS, _equipment_slots, _native_gear_choice, _native_talent_picks, _observed_profiles, _profile_choices, _weapon_layout,
-    _verify_native_apl, prepare_ptr_inputs, publish_ptr_inputs, read_raid_observations,
+    _verify_native_apl, _write_apl, prepare_ptr_inputs, publish_ptr_inputs, read_raid_observations, replay_native_apls,
 )
 from botend.services.simc_ptr_native import (
     NativePtrInspector, _actual_ranks, _select_json_gear_actor, derive_hero_entries,
@@ -450,6 +450,66 @@ class PtrInputPreparationTests(TestCase):
         _check_resource_specs(profile, apl, template, verified)
         with self.assertRaisesMessage(TaskCreationError, '尚未验证所选天赋'):
             _check_resource_specs(profile, apl, template, unverified)
+
+    def test_windwalker_retired_buffs_require_native_consensus_and_keep_main_buff(self):
+        revision = 'ad4ae62e518c48fa2f7306c58f968a4d9bbb2eec'
+        build = '12.2.0.71371'
+        spec = 'monk_windwalker'
+        avatar = 'heart_of_the_jade_serpent_yulons_avatar'
+        unity = 'heart_of_the_jade_serpent_unity_within'
+        content = (f'actions=tiger_palm,if=!buff.{avatar}.remains&(buff.{avatar}.down|buff.{avatar}.stack>1)\n'
+                   f'actions+=/fists_of_fury,if=buff.{avatar}.up|buff.{avatar}.react|buff.{unity}.up|'
+                   'buff.heart_of_the_jade_serpent.up')
+        expected = ('actions=tiger_palm,if=!0&(1|0>1)\n'
+                    'actions+=/fists_of_fury,if=0|0|0|buff.heart_of_the_jade_serpent.up')
+        talents = [dict(hero_id=h, hero_name=str(h), code=str(h), validation='passed') for h in (64, 65)]
+        profile = dict(content=EQUIPMENT, validation='passed')
+        calls = []
+
+        def validate(gear, code, *, apl, targets):
+            calls.append((code, targets, apl))
+            for token in (avatar, unity):
+                if token in apl:
+                    raise ValueError(f"Buff '{token}' not found.")
+
+        def verify(check, rev=revision, rows=talents):
+            return _verify_native_apl(spec, content, profile, rows, check, {}, revision=rev, build=build)
+
+        result = verify(validate)
+        self.assertEqual((result['coverage'], result['content']), ('full', expected))
+        self.assertEqual(len(calls), 12)
+        self.assertEqual(calls[-4:], [(str(h), count, expected) for h in (64, 65) for count in (1, 5)])
+        saved = _write_apl(spec, result, revision, build, '踏风')
+        changes = saved.validation_diagnostics[0]['unavailable_buff_conditions']
+        self.assertEqual(changes, {**{f'buff.{avatar}.{key}': int(key == 'down')
+                                      for key in ('remains', 'up', 'down', 'stack', 'react')},
+                                   f'buff.{unity}.up': 0})
+
+        def disagree(gear, code, *, apl, targets):
+            raise ValueError(f"Buff '{avatar if targets == 1 else unity}' not found.")
+
+        def partial(gear, code, **kwargs):
+            if code == '64':
+                validate(gear, code, **kwargs)
+
+        for kept in (verify(disagree), verify(partial), verify(validate, 'a' * 40), verify(validate, rows=talents[:1])):
+            self.assertEqual(kept['content'], content)
+            self.assertNotIn('unavailable_buff_conditions', kept)
+
+        def replay(gear, code, apl):
+            validate(gear, code, apl=apl, targets=1)
+            return {'slots': {}, 'talent_text_equal': True}
+
+        inspector = SimpleNamespace(catalog={}, revision=revision, build=build, replay_initialization=replay)
+        samples = {'inputs': [dict(spec=spec, hero=h, talents=str(h), items={}, profile='') for h in (64, 65)]}
+        baseline = {'results': [dict(spec=spec, hero=h, mode='derived_apl', status='init_rejected') for h in (64, 65)]}
+        with patch('botend.services.simc_ptr_inputs._equipment', return_value=('', {})), patch(
+            'botend.services.simc_ptr_inputs.TalentBuildCodeDecoder.matches_spec', return_value=True,
+        ):
+            results = replay_native_apls([], {'derived': {spec: {'actions': content.splitlines()}}},
+                                         samples, baseline, inspector)
+        self.assertEqual([r['status'] for r in results], ['init_pass', 'init_pass'])
+        self.assertTrue(all(r['unavailable_buff_conditions'] == changes for r in results))
 
     def test_brewmaster_retries_shado_pan_and_freezes_the_apl_matched_to_each_talent(self):
         spec = 'monk_brewmaster'

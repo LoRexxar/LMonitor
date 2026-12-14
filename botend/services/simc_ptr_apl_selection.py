@@ -205,6 +205,7 @@ def _publish(apl, winner, evidence):
         scope.pop('talent_content_variants', None)
         scope.pop('inactive_hero_buff_conditions', None)
         scope.pop('unavailable_talent_conditions', None)
+        scope.pop('unavailable_buff_conditions', None)
         apl.name = f'[PTR 12.2] {apl.spec} 实测择优 APL'
     apl.content = winner.content
     apl.validated_content_hash = sha256(apl.content.encode()).hexdigest()
