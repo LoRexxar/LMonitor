@@ -23,15 +23,6 @@ COMMON = {
     'cooldowns', 'cooldown', 'cds', 'misc_cds', 'ogcd',
     'racials', 'race', 'race_actions',
 }
-# 包含资源/冷却/剩余时间/缺态/层数/变量门控的独立条件行承载循环维护与资源节奏，
-# 不与条件不同的相邻行跨条件混排；仅同条件块、无条件块及纯简单条件块参与伤害重排。
-_STRUCTURAL_BARRIER = re.compile(
-    r'(?:!|\b(?:remains|down|ticking|refreshable|full_recharge_time|charges|cooldown\.|dot\.|debuff\.|'
-    r'deficit|pooling|variable\.|time_to_die|fight_remains|time<|time>|prev_gcd\.|set_bonus\.|'
-    r'stack|react|active_enemies|spell_targets|'
-    r'rage|energy|focus|fury|mana|rune|runic_power|soul_shard|combo_points|holy_power|'
-    r'chi|astral_power|maelstrom|essence|insanity|soul_fragments|arcane_charge)\b)'
-)
 # 上游默认 APL 常用英雄树关键天赋分流子列表；仅当对应英雄树属于当前专精时生效。
 HERO_KEYSTONE_SLUGS = {
     'mass_disintegrate': 'scalecommander',
@@ -429,32 +420,6 @@ def _rank_block(samples, entries, hero, count):
     return sequence, len(measured_tokens) >= 2
 
 
-def _ranked(samples, entries, hero, count):
-    """供狂暴战等直接对独立动作列表排序的辅助函数。"""
-    eligible = defaultdict(list)
-    for token, guard in entries:
-        eligible[token].append(guard)
-    candidates = []
-    for token, guards in eligible.items():
-        guard = _alternatives(guards)
-        for owners, damage, state in samples.get(token.partition(',')[0], ()):
-            if count not in damage or owners and hero not in owners:
-                continue
-            term = {**state, guard: None} if guard else dict(state)
-            keys = frozenset(term.items())
-            candidates.append((-damage[count], len(keys), token,
-                               tuple(sorted(_stack_guard(k, v) for k, v in keys)), term))
-    candidates.sort(key=lambda item: item[:4])
-    seen = defaultdict(list)
-    ordered = []
-    for _, _, token, _, term in candidates:
-        if any(_term_subsumes(previous, term) for previous in seen[token]):
-            continue
-        seen[token].append(term)
-        ordered.append((token, term))
-    return _compact_ranked(ordered)
-
-
 def _tier_guard(first, last, universe=TARGETS):
     first_idx = universe.index(first)
     last_idx = universe.index(last)
@@ -726,58 +691,6 @@ def _branch_block(entries, samples, heroes, scope_pairs, group, index):
     return [*common_prefix, *routed, *common_suffix], compared, appended_lists
 
 
-def _fury_branch(entries, samples, hero, slug, count):
-    tokens = list(dict.fromkeys(token for token, _ in entries))
-    guards_by_token = defaultdict(list)
-    for token, guard in entries:
-        guards_by_token[token].append(guard)
-    prefix = [(t, '') for t in ('recklessness', 'avatar') if t in tokens]
-    active = [t for t in tokens if t not in ('recklessness', 'avatar', 'storm_bolt')]
-    tail = []
-    if count > 1:
-        maintain = 'talent.improved_whirlwind&buff.whirlwind.down'
-        if slug == 'mountain_thane' and 'thunder_clap' in active:
-            prefix.append(('thunder_clap', _and('talent.crashing_thunder', maintain)))
-            active.remove('thunder_clap')
-            tail.append(('thunder_clap', ''))
-            maintain = _and('!talent.crashing_thunder', maintain)
-        if 'whirlwind' in active:
-            prefix.append(('whirlwind', maintain))
-            active.remove('whirlwind')
-            tail.append(('whirlwind', ''))
-    if 'thunder_blast' in active:
-        guard = 'buff.thunder_blast.stack=2|buff.thunder_blast.remains<gcd|buff.avatar.up'
-        if count > 1:
-            guard += '|talent.crashing_thunder&talent.improved_whirlwind&buff.whirlwind.down'
-        prefix.append(('thunder_blast', guard))
-    if 'rampage' in active:
-        rampage_guard = 'buff.enrage.remains<gcd|rage>=100'
-        if any(tok == 'rampage' and 'cooldown.bladestorm.ready' in g for tok, g in entries):
-            rampage_guard += '|buff.recklessness.up&cooldown.bladestorm.ready'
-        prefix.append(('rampage', rampage_guard))
-    # 仅在特定爆发窗口施放的技能（如屠戮者剑刃风暴）保留其默认条件，避免脱离鲁莽盲放。
-    rank_inputs = [(t, '' if '' in guards_by_token[t] else _alternatives(guards_by_token[t])) for t in active]
-    ranked = _ranked(samples, rank_inputs, hero, count)
-    fallback = [(t, g) for t, g in entries if t in active]
-    if 'storm_bolt' in tokens:
-        tail.append(('storm_bolt', 'buff.bladestorm.up'))
-    measured = {token for token, _ in ranked}
-    if measured == set(active):
-        return _merged(prefix + ranked + fallback + tail), len(measured) >= 2
-
-    # 单项天赋快照可能缺少某个施法技能。保留它在默认循环的位置及前后条件，
-    # 避免把它放在始终可用的填充技能后，导致该技能整场都无法施放。
-    rotation = []
-    compared = False
-    for has_damage, run in groupby(fallback, key=lambda item: item[0] in measured):
-        segment = list(run)
-        if has_damage:
-            rotation.extend(_ranked(samples, segment, hero, count))
-            compared |= len({token for token, _ in segment}) >= 2
-        rotation.extend(segment)
-    return _merged(prefix + rotation + tail), compared
-
-
 # 在默认循环已经处理完攒能、团队增益和爆发之后，仅比较剩余填充选择。
 # 狂徒只消耗已触发的手枪，增辉只在精华已满时额外比较爆发。
 FILLER_CHOICES = {
@@ -849,21 +762,16 @@ def build_apl(template, rows, trees, spec, *, talent_guards=None, check_trait_na
     while index < len(lines):
         match = matches[index]
         group = match.group if match else None
-        fury = spec == 'warrior_fury' and group in {'slayer', 'thane', 'slayer_aoe', 'thane_aoe'}
-        if not match or group in COMMON or not fury and match.token not in samples:
+        if not match or group in COMMON or match.token not in samples:
             output.append(lines[index])
             index += 1
             continue
         end = index + 1
-        match_barrier = bool(match.guard and _STRUCTURAL_BARRIER.search(match.guard))
         while end < len(lines):
             other = matches[end]
-            if not other or other.group != group or other.operator != '+=' or not fury and other.token not in samples:
+            if (not other or other.group != group or other.operator != '+='
+                    or other.token not in samples or other.guard != match.guard):
                 break
-            if not fury:
-                other_barrier = bool(other.guard and _STRUCTURAL_BARRIER.search(other.guard))
-                if (match_barrier or other_barrier) and other.guard != match.guard:
-                    break
             end += 1
         entries = [(m.command, m.guard) for m in matches[index:end]]
         if (filler and group == filler[0] and entries[-1] == (filler[1], '')
@@ -871,30 +779,7 @@ def build_apl(template, rows, trees, spec, *, talent_guards=None, check_trait_na
             entries.append((filler[2], filler[3]))
         lhs = 'actions' + ('.' + group if group else '')
         extra_lists = []
-        if fury:
-            slug = 'slayer' if group.startswith('slayer') else 'mountain_thane'
-            hero = next((i for i, name in heroes if name == slug), None)
-            if hero is None:
-                raise SkillAplGenerationError('狂暴专精默认 APL 与快照英雄树不匹配')
-            counts = TARGETS[1:] if group.endswith('_aoe') else TARGETS[:1]
-            by_sequence = defaultdict(list)
-            for n in counts:
-                sequence, valid = _fury_branch(entries, samples, hero, slug, n)
-                compared |= valid
-                by_sequence[tuple(sequence)].append(n)
-            result = []
-            if len(by_sequence) == 1:
-                result = list(next(iter(by_sequence)))
-            else:
-                for sequence, tiers in by_sequence.items():
-                    branch = f'wd_{group}_{tiers[0]}_{index}'
-                    selector = _target_guard(tiers, counts)
-                    result.append((f'call_action_list,name={branch}', selector))
-                    extra_lists.append('')
-                    for j, (token, guard) in enumerate(sequence):
-                        operator = '=' if j == 0 else '+='
-                        extra_lists.append(f'actions.{branch}{operator}/' + _command(token, guard))
-        elif len({t for t, _ in entries}) > 1:
+        if len({t for t, _ in entries}) > 1:
             scope_pairs = scopes.get(group) or {(h, t) for h, _ in heroes for t in TARGETS}
             result, valid, extra_lists = _branch_block(entries, samples, heroes, scope_pairs, group, index)
             compared |= valid

@@ -39,7 +39,7 @@ class SkillAplRankingTests(SimpleTestCase):
     def test_disintegrate_keeps_distinct_channel_options_and_intervening_control(self):
         channel = 'disintegrate,target_if=max:dot.fire_breath_damage.remains,chain=1,early_chain_if=ticks_remain<=1,interrupt_if=ticks_remain<=1'
         variant = 'disintegrate,early_chain_if=ticks_remain<=1,interrupt_if=active_enemies>=3'
-        template = (f'actions=azure_strike\nactions+=/{channel},if=buff.hover.up\n'
+        template = (f'actions=azure_strike,if=buff.hover.up\nactions+=/{channel},if=buff.hover.up\n'
                     f'actions+=/pool_resource,for_next=1\nactions+=/{variant}\n')
         result = build_apl(template, [sample('azure_strike', [2]*5), sample('disintegrate', [5]*5)],
                            [{'id': 36}, {'id': 37}], 'evoker_devastation')
@@ -83,7 +83,7 @@ class SkillAplRankingTests(SimpleTestCase):
 
     def test_common_guard_factors_once_and_up_subsumes_specific_stacks(self):
         long_guard = 'buff.long_shared_condition_alpha.up&buff.shared_beta_empowerment.up'
-        template = f'actions=whirlwind,if=buff.enrage.up\nactions+=/execute,if={long_guard}\n'
+        template = f'actions=whirlwind,if={long_guard}\nactions+=/execute,if={long_guard}\n'
         rows = [
             sample('whirlwind', [25] * 5),
             sample('execute', [5] * 5),
