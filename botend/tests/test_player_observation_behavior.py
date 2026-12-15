@@ -219,6 +219,12 @@ class BehaviorReviewTests(TestCase):
                 self.assertNotIn('carrying', out['supported'])
                 self.assertFalse(any(q['purpose'] == 'resilience_gap' for q in out['questions']))
                 self.assertEqual(out['resilience']['events'][0]['members'][self.keys[0]]['state'], 'unknown')
+        for origin, state in [('https://raiderio.com', 'confirmed_before_start'),
+                              ('https://www.raiderio.com', 'confirmed_before_start'),
+                              ('http://raiderio.com', 'unknown'), ('https://raiderio.com.evil.com', 'unknown')]:
+            source = dict(hist, source_url=origin + '/api/characters/mythic-plus-runs')
+            out = self.build(histories={self.keys[0]: {8: source}})
+            self.assertEqual(out['resilience']['events'][0]['members'][self.keys[0]]['state'], state)
         out = self.build(histories={self.keys[0]: {8: hist}})
         self.assertNotIn('carrying', out['supported'])
         self.assertEqual(out['resilience']['events'][0]['members'][self.keys[0]]['state'], 'confirmed_before_start')

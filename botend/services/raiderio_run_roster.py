@@ -15,7 +15,7 @@ from django.utils.dateparse import parse_datetime
 
 from botend.models import RaiderIORunRoster, RaiderIOCharacterActivity
 from botend.constants.wow import CLASS_COLOR, SPEC_ICON, canonical_class_spec
-from botend.raiderio_identity import activity_identity_digest, normalized_name
+from botend.raiderio_identity import RAIDERIO_WEB_HOSTS, activity_identity_digest, normalized_name
 from botend.wow_i18n import cn_class_from_slug, cn_spec_from_slug
 from botend.services.character_navigation import character_link
 
@@ -57,7 +57,7 @@ def run_reference(run, rio_season):
         raise ValueError('missing run URL')
     url = urlsplit(run['url'])
     match = re.fullmatch(r'/mythic-plus-runs/' + re.escape(rio_season) + r'/([1-9][0-9]*)(?:-[a-zA-Z0-9-]+)?', url.path)
-    if (url.scheme != 'https' or url.netloc not in ('raider.io', 'www.raider.io')
+    if (url.scheme != 'https' or url.netloc not in RAIDERIO_WEB_HOSTS
             or url.query or url.fragment or not match):
         raise ValueError('wrong run URL')
     run_id = _positive(int(match[1]))

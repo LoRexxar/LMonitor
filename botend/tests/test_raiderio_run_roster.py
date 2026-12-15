@@ -59,6 +59,13 @@ class RunRosterTests(TestCase):
         RaiderIOCharacterActivity.objects.create(season=self.season, **identity,
             payload_json=facts, source_updated_at=updated, fetched_at=timezone.now(), status='ready')
 
+    def test_migrated_run_domains_share_roster(self):
+        collector, transport = self.collect()
+        for host, expected in [('raiderio.com', 'ready'), ('www.raiderio.com', 'fresh'), ('raider.io', 'fresh')]:
+            run = dict(self.run, url=self.run['url'].replace('raider.io', host))
+            self.assertEqual(collector.refresh(run, self.season.rio_season)['status'], expected)
+        self.assertEqual(transport.call_count, 1)
+
     def test_collect_once_shared_fact_and_one_query_readonly_projection(self):
         self.activity([self.run] * 8)
         collector, transport = self.collect()

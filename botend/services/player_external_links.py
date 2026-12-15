@@ -8,6 +8,7 @@ import re
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from django.db.models import Q
+from botend.raiderio_identity import RAIDERIO_WEB_HOSTS
 from botend.models import WowRealmDirectory
 
 REGION_LOCALES = {'us': 'en-us', 'eu': 'en-gb', 'kr': 'ko-kr', 'tw': 'zh-tw', 'cn': 'zh-cn'}
@@ -57,7 +58,7 @@ def raiderio_url_identity(player):
     try:
         url = urlsplit(str(player.profile_url or '').strip())
         parts = url.path.strip('/').split('/')
-        if (url.scheme != 'https' or url.netloc not in ('raider.io', 'www.raider.io')
+        if (url.scheme != 'https' or url.netloc not in RAIDERIO_WEB_HOSTS
                 or len(parts) != 4 or parts[0] != 'characters' or parts[1] != region
                 or unquote(parts[3]).casefold() != name.casefold()):
             return None

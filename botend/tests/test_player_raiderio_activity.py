@@ -65,6 +65,62 @@ class PlayerActivityTests(TestCase):
     def transport(self, data=None, status=200):
         return Mock(return_value=Mock(status_code=status, headers={}, json=Mock(return_value=data or payload())))
 
+    def test_profile_and_run_domains_across_consumers(self):
+        from botend.controller.plugins.portal.PortalMplusRunMonitor import PortalMplusRunMonitor
+        from botend.services.character_navigation import character_link
+        from botend.services.player_observation_badges import _profile_identity
+        from botend.services.player_observation_behavior import _reference
+        from botend.services.player_observation_contract import _fact
+        from botend.services.player_raiderio_activity import player_identity, validate_profile_identity, validate_payload
+        from botend.services.raiderio_run_roster import run_reference
+        from botend.services.mplus_run_detail import parse_run_reference
+        identity = player_identity(self.player)
+        for origin in ('https://raider.io', 'https://www.raider.io', 'https://raiderio.com',
+                       'https://www.raiderio.com', 'https://evil-raiderio.com', 'https://raiderio.com.evil.com',
+                       'http://raiderio.com', 'https://user@raiderio.com'):
+            with self.subTest(origin=origin):
+                valid = origin in ('https://raider.io', 'https://www.raider.io',
+                                   'https://raiderio.com', 'https://www.raiderio.com')
+                data = payload()
+                self.player.profile_url = data['profile_url'] = origin + '/characters/eu/test-realm/Tester'
+                run = data['mythic_plus_best_runs'][0]
+                run['url'] = origin + '/mythic-plus-runs/season-mn-2/123'
+                data['mythic_plus_recent_runs'] = [run.copy()]
+                self.assertEqual(player_identity(self.player), identity if valid else None)
+                self.assertEqual(_profile_identity(self.player), identity if valid else None)
+                self.assertEqual(bool(character_link(url=self.player.profile_url)), valid)
+                self.assertEqual(_reference(run, self.season.rio_season), 123 if valid else None)
+                self.assertEqual(bool(_fact(dict(id=1, text='记录', run_url=run['url']))['run_url']), valid)
+                self.assertEqual(bool(parse_run_reference(run['url'])), valid)
+                char = dict(name='Tester', region={'slug': 'eu'}, realm={'slug': 'test-realm'},
+                            profile_url=self.player.profile_url)
+                with patch('botend.controller.plugins.portal.PortalMplusRunMonitor.PortalMplusRun.objects.update_or_create') as save:
+                    PortalMplusRunMonitor._upsert_row(None, dict(run=dict(run, id=123,
+                        roster=[{'character': char}])), 'raiderio', self.season.rio_season)
+                party = json.loads(save.call_args.kwargs['defaults']['party_json'])
+                self.assertEqual('profile_url' in party[0], valid)
+                if valid:
+                    validate_profile_identity(data, identity)
+                    validate_payload(data, identity, self.season)
+                    self.assertEqual(run_reference(run, self.season.rio_season), 123)
+                else:
+                    with self.assertRaises(ValueError):
+                        validate_profile_identity(data, identity)
+                    with self.assertRaises(ValueError):
+                        validate_payload(dict(data, profile_url=payload()['profile_url']), identity, self.season)
+                    with self.assertRaises(ValueError):
+                        run_reference(run, self.season.rio_season)
+
+    def test_new_domains_best_and_recent_refresh(self):
+        for host in ('raiderio.com', 'www.raiderio.com'):
+            data = payload()
+            data['profile_url'] = data['profile_url'].replace('raider.io', host)
+            run = data['mythic_plus_best_runs'][0]
+            run['url'] = run['url'].replace('raider.io', host)
+            data['mythic_plus_recent_runs'] = [run.copy()]
+            result = ActivityCollector(transport=self.transport(data)).refresh(self.player, self.season, force=True)
+            self.assertEqual(result['status'], 'ready')
+
     def test_single_request_four_modules_shared_identity_and_local_projection(self):
         transport = self.transport()
         original = PlayerSpecTopPlayer.objects.values().get(pk=self.player.pk)

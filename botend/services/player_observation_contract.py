@@ -8,6 +8,7 @@
 from copy import deepcopy
 import re
 
+from botend.raiderio_identity import raiderio_web_path
 from botend.services.player_observation_ai import compact_ai_input
 
 
@@ -184,8 +185,7 @@ def _text(value):
 def _fact(row):
     url = row.get('run_url', '')
     # No reconstruction from IDs, no arbitrary source URLs, no redirects/userinfo.
-    if not isinstance(url, str) or not re.fullmatch(
-            r'https://raider\.io/mythic-plus-runs/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+', url):
+    if not re.fullmatch(r'/mythic-plus-runs/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+', raiderio_web_path(url)):
         url = ''
     return {'id': row['id'], 'text': _text(row['text']), 'run_url': url}
 

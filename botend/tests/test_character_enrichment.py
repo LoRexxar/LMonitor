@@ -27,6 +27,12 @@ class CharacterEnrichmentTests(TestCase):
     def response(self, data=None, status=200):
         return Mock(status_code=status, headers={'Retry-After': '900'}, json=Mock(return_value=data or details()))
 
+    def test_migrated_hosts_share_cooldown(self):
+        transport = Mock(return_value=Mock(status_code=429, headers={'Retry-After': '120'}))
+        for host in ('raiderio.com', 'www.raiderio.com', 'raider.io', 'cdn.raiderio.net'):
+            self.assertEqual(guarded_get(transport, f'https://{host}/').status_code, 429)
+        self.assertEqual(transport.call_count, 1)
+
     def test_profile_is_saved_before_roster_http_and_cache_hit_has_no_http(self):
         data = payload()
         data.update(gear={'items': {}}, talents=[])

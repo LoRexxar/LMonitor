@@ -17,7 +17,7 @@ from botend.services.simc_benchmark_result_snapshot import _load, _lock, _write
 from botend.services.character_navigation import character_link
 from botend.services.mplus_run_detail import repair_raiderio_run_url, run_detail_url
 from botend.services.raiderio_run_roster import _profile_url, run_reference, validate_details
-from botend.raiderio_identity import normalized_name
+from botend.raiderio_identity import RAIDERIO_WEB_HOSTS, normalized_name
 
 
 MODULES = ('mplus', 'peak')
@@ -105,7 +105,7 @@ def _enrich_mplus_parties(rows, season):
             # Older collectors stored a real run ID without a season segment.
             # The DB season is the scope, never a guessed current season.
             legacy = re.fullmatch(r'/mythic-plus-runs/([1-9][0-9]*)', parsed.path)
-            if legacy and parsed.scheme == 'https' and parsed.netloc in ('raider.io', 'www.raider.io') and not parsed.query and not parsed.fragment:
+            if legacy and parsed.scheme == 'https' and parsed.netloc in RAIDERIO_WEB_HOSTS and not parsed.query and not parsed.fragment:
                 url = f'https://raider.io/mythic-plus-runs/{season}/{legacy[1]}'
             run = {'url': url, 'dungeon': row.dungeon, 'mythic_level': row.level}
             references[row.pk] = (run_reference(run, season), run)

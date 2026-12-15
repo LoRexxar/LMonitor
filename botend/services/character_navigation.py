@@ -9,7 +9,7 @@ from django.urls import reverse
 
 from botend.constants.wow import canonical_class_spec
 from botend.models import PlayerSpecTopPlayer, SeasonMeta, WowRealmDirectory
-from botend.raiderio_identity import normalized_name
+from botend.raiderio_identity import RAIDERIO_WEB_HOSTS, normalized_name
 from botend.services.player_external_links import REGION_LOCALES
 
 PLAYER_FIELDS = ('id', 'season_id', 'region', 'realm', 'character_name',
@@ -37,7 +37,7 @@ def _url_identity(value):
     except ValueError:
         return None
     parts = parsed.path.strip('/').split('/')
-    if (parsed.scheme != 'https' or parsed.netloc not in ('raider.io', 'www.raider.io')
+    if (parsed.scheme != 'https' or parsed.netloc not in RAIDERIO_WEB_HOSTS
             or parsed.query or parsed.fragment or len(parts) != 4 or parts[0] != 'characters'):
         return None
     return _identity(*[unquote(part) for part in parts[1:]])

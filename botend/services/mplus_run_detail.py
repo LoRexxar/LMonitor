@@ -12,6 +12,7 @@ from django.core.cache import cache
 from django.urls import reverse
 from django.utils.dateparse import parse_datetime
 
+from botend.raiderio_identity import RAIDERIO_WEB_HOSTS
 from botend.constants.wow import CLASS_CN, CLASS_COLOR, SPEC_CN, SPEC_ICON, canonical_class_spec
 from botend.models import PortalMplusRun, RaiderIORunRoster
 from botend.services import combat_wcl_account as wcl
@@ -73,7 +74,7 @@ def parse_run_reference(run_url, fallback_season=""):
         parsed = urlsplit(run_url.strip())
     except ValueError:
         return None
-    if parsed.scheme not in ("http", "https") or parsed.netloc not in ("raider.io", "www.raider.io", "raiderio.com", "www.raiderio.com"):
+    if parsed.scheme != "https" or parsed.netloc not in RAIDERIO_WEB_HOSTS:
         return None
     match = RUN_URL_RE.fullmatch(parsed.path)
     if match:

@@ -81,6 +81,53 @@ class RaidSourceTests(TestCase):
         self.activity.refresh_from_db()
         return self.activity.payload_json['raid_first_kills']
 
+    def test_migration_direct_absolute_and_redirect_relative(self):
+        for direct in (False, True):
+            with self.subTest(direct=direct):
+                self.activity.payload_json = {}
+                self.activity.save(update_fields=['payload_json'])
+                new = BASE.replace('raider.io', 'raiderio.com')
+                self.player.profile_url = new if direct else BASE
+                self.player.save(update_fields=['profile_url'])
+                html = self.html.replace('https://raider.io', 'https://raiderio.com' if direct else '')
+                responses = [
+                    Mock(status_code=200, text=html),
+                    Mock(status_code=200, json=Mock(return_value=self.meta)),
+                    Mock(status_code=200, json=Mock(return_value=self.details)),
+                ]
+                if not direct:
+                    responses.insert(0, Mock(status_code=301, headers={'Location': new}))
+                transport = Mock(side_effect=responses)
+                result = refresh_raid_sources(self.player, transport=transport, now=NOW)
+                self.assertEqual(result['status'], 'ready')
+                self.assertEqual(result['requests'], len(responses))
+                self.assertEqual([c.args[0] for c in transport.call_args_list],
+                    ([] if direct else [BASE]) + [new, CATALOG, API.replace('raider.io', 'raiderio.com')])
+                self.assertTrue(all(c.kwargs['allow_redirects'] is False for c in transport.call_args_list))
+
+    def test_only_one_https_web_redirect_with_identical_path_and_query(self):
+        from botend.services.player_raid_observation_sources import _Transport, SourceError
+        new = API.replace('raider.io', 'www.raiderio.com')
+        for target in (new.replace('https:', 'http:'), new.replace('www.', 'evil-'),
+                       new.replace('.com/', '.com.evil.com/'), new.replace('/cn/', '/us/'),
+                       new + '&x=1', new + '#x', new.replace('www.', 'user@www.'),
+                       new.replace('.com/', '.com:443/'), new.replace('www.raiderio.com', 'cdn.raiderio.net')):
+            with self.subTest(target=target):
+                transport = Mock(return_value=Mock(status_code=301, headers={'Location': target}))
+                with self.assertRaises(SourceError):
+                    _Transport(transport, NOW).get(API)
+                self.assertEqual(transport.call_count, 1)
+        for status in (301, 302, 307, 308):
+            transport = Mock(side_effect=[Mock(status_code=status, headers={'Location': new}),
+                                          Mock(status_code=301, headers={'Location': API})])
+            with self.assertRaisesRegex(SourceError, 'http_301'):
+                _Transport(transport, NOW).get(API)
+            self.assertEqual(transport.call_count, 2)
+        transport = Mock(return_value=Mock(status_code=301, headers={'Location': CATALOG.replace('cdn.raiderio.net', 'raiderio.com')}))
+        with self.assertRaises(SourceError):
+            _Transport(transport, NOW).get(CATALOG)
+        self.assertEqual(transport.call_count, 1)
+
     def test_three_gets_minimal_facts_and_cross_spec_freshness(self):
         before = RaiderIOCharacterActivity.objects.values().get(pk=self.activity.pk)
         self.assertEqual(self.refresh(), {'status': 'ready', 'activity_id': self.activity.pk, 'requests': 3})
@@ -285,6 +332,7 @@ class RaidSourceTests(TestCase):
             call_command('refresh_player_raid_observation', player_id=self.player.pk, stdout=out)
             self.assertFalse(get.called)
         self.assertEqual(json.loads(out.getvalue())['status'], 'dry_run')
+        self.assertEqual(json.loads(out.getvalue())['max_requests'], 4)
         self.assertEqual(before, RaiderIOCharacterActivity.objects.values().get(pk=self.activity.pk))
         out = io.StringIO()
         with patch('botend.services.player_raid_observation_sources.requests.Session.get', side_effect=self.transport):

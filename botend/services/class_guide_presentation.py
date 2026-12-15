@@ -5,13 +5,14 @@ from urllib.parse import urlparse
 from bs4 import BeautifulSoup, Tag
 from django.utils.html import strip_tags
 
+from botend.raiderio_identity import RAIDERIO_WEB_HOSTS
 from botend.services.class_guide_content import walk_blocks
 from botend.services.class_guide_links import GuideLinkPolicy
 
 
 NUMBER = re.compile(r'^\d+(?:\.\d+)*\.$')
 CONTINUATION = re.compile(r'^[，。、；：！？（(）)\]】]|^(?:以及|或者|并且|从而|和|或|来|使|让|以|的|为|移除|获得)')
-SOURCE_NAV_HOSTS = {'www.icy-veins.com', 'icy-veins.com', 'raider.io', 'www.raider.io'}
+SOURCE_NAV_HOSTS = {'www.icy-veins.com', 'icy-veins.com'} | RAIDERIO_WEB_HOSTS
 
 
 def _remove_source_navigation(soup, links):

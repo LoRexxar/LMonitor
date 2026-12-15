@@ -19,7 +19,7 @@ from django.utils.dateparse import parse_datetime
 
 from botend.constants.wow import CLASS_SPEC_MAP, RAID_ZONE_CN
 from botend.models import PlayerSpecTopPlayer, RaiderIOCharacterActivity, SeasonMeta
-from botend.raiderio_identity import activity_identity_digest, normalized_name
+from botend.raiderio_identity import RAIDERIO_WEB_HOSTS, activity_identity_digest, normalized_name
 from botend.services.player_external_links import build_player_external_links
 from botend.wow_i18n import cn_dungeon_from_slug, cn_spec_from_slug
 
@@ -150,7 +150,7 @@ def _run_url(value, season):
         raise ValueError('missing run URL')
     parsed = urlsplit(value)
     parts = parsed.path.strip('/').split('/')
-    if (parsed.scheme != 'https' or parsed.netloc not in ('raider.io', 'www.raider.io')
+    if (parsed.scheme != 'https' or parsed.netloc not in RAIDERIO_WEB_HOSTS
             or len(parts) != 3 or parts[:2] != ['mythic-plus-runs', season]
             or not re.fullmatch(r'[0-9]+(?:-[a-zA-Z0-9-]+)?', parts[2])
             or parsed.query or parsed.fragment):

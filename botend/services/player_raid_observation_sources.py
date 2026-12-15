@@ -1,6 +1,6 @@
 """Top20及有效绑定角色的团本首杀刷新，与大秘境有效期和状态隔离。
 
-通过三次有界GET读取人物页、发现的siteMeta和完整人物接口；不单独请求团本
+通过三次有界GET（另允许一次同路径站点迁移）读取人物页、发现的siteMeta和完整人物接口；不单独请求团本
 进度，不调用AI、不重试、不按人物保存目录。仅在模块独立的CAS租约下写入
 payload_json.raid_first_kills，网络请求在事务外进行。内部网页接口按已观察到
 的契约验证；契约变化时停止更新并保留最后有效数据，必要时隐藏旧数据。
@@ -21,11 +21,14 @@ from django.utils import timezone
 
 from botend.constants.wow import canonical_class_spec
 from botend.models import PlayerSpecTopPlayer, RaiderIOCharacterActivity, SeasonMeta
-from botend.raiderio_identity import activity_identity_digest, normalized_name
+from botend.raiderio_identity import (
+    RAIDERIO_CDN_HOST, RAIDERIO_GUARDED_HOSTS, RAIDERIO_WEB_HOSTS, activity_identity_digest, normalized_name,
+)
 from botend.services.player_raiderio_activity import _date, player_identity
 from botend.services.raiderio_run_roster import _pace, _positive
 
 MODULE = 'raid_first_kills'
+MAX_REQUESTS = 4  # 人物页、目录、详情，另允许一次站点迁移。
 TTL = timedelta(hours=24)
 BACKOFF = timedelta(minutes=30)
 LEASE = timedelta(minutes=2)
@@ -49,16 +52,21 @@ def _slug(value):
     return value
 
 
-def _profile_url(identity):
-    return 'https://raider.io/characters/' + '/'.join(quote(identity[k], safe='')
+def _profile_url(identity, host='raiderio.com'):
+    return f'https://{host}/characters/' + '/'.join(quote(identity[k], safe='')
         for k in ('region', 'realm_slug', 'character_name'))
 
 
-def _safe_url(url, host):
+def _safe_url(url, host=None, *, hosts=RAIDERIO_WEB_HOSTS):
+    if host is not None:
+        hosts = {host}
     if not isinstance(url, str) or not url or any(c.isspace() or ord(c) < 32 for c in url) or '\\' in url:
         raise SourceError('invalid_discovery')
-    parts = urlsplit(url)
-    if parts.scheme != 'https' or parts.netloc != host or parts.fragment:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        raise SourceError('invalid_discovery') from None
+    if parts.scheme != 'https' or parts.netloc not in hosts or '#' in url:
         raise SourceError('invalid_discovery')
     return parts
 
@@ -89,7 +97,7 @@ class _Preloads(HTMLParser):
                 self.links.append(href)
 
 
-def discover_sources(html, identity, rio_season):
+def discover_sources(html, identity, rio_season, *, host='raiderio.com'):
     """Decode JSON only, never evaluate scripts; validate origin/path/query."""
     if not isinstance(html, str) or len(html) > 2_000_000:
         raise SourceError('invalid_discovery')
@@ -100,7 +108,7 @@ def discover_sources(html, identity, rio_season):
     if isinstance(initial, str):
         initial = json.loads(initial)
     catalog_url = initial['siteConfig']['siteMetaUrl']
-    catalog = _safe_url(catalog_url, 'cdn.raiderio.net')
+    catalog = _safe_url(catalog_url, RAIDERIO_CDN_HOST)
     if catalog.query or not re.fullmatch(r'/assets/data/siteMeta-[A-Za-z0-9_-]+\.json', catalog.path):
         raise SourceError('invalid_discovery')
     parser = _Preloads()
@@ -108,8 +116,9 @@ def discover_sources(html, identity, rio_season):
     if len(parser.links) != 1:
         raise SourceError('invalid_discovery')
     href = parser.links[0]
-    api = _safe_url('https://raider.io' + href if href.startswith('/') and not href.startswith('//') else href,
-                    'raider.io')
+    if host not in RAIDERIO_WEB_HOSTS:
+        raise SourceError('invalid_discovery')
+    api = _safe_url(f'https://{host}' + href if href.startswith('/') and not href.startswith('//') else href)
     expected = urlsplit(_profile_url(identity)).path.replace('/characters/', '/api/characters/', 1)
     if not _same_path(api.path, expected):
         raise SourceError('identity_mismatch', hide=True)
@@ -123,8 +132,10 @@ def discover_sources(html, identity, rio_season):
     if not re.fullmatch(r'[1-9][0-9]{0,8}', tier):
         raise SourceError('wrong_tier')
     # Reconstruct from trusted identity; never persist a page-supplied URL.
-    api_url = 'https://raider.io' + expected + '?' + urlencode({'season': rio_season, 'tier': tier})
-    return {'profile_url': _profile_url(identity), 'api_url': api_url, 'catalog_url': catalog_url, 'tier': tier}
+    # 迁移后的页面可能仍预加载旧域名，不再走第二次重定向。
+    api_host = host if host in ('raiderio.com', 'www.raiderio.com') else api.netloc
+    api_url = f'https://{api_host}' + expected + '?' + urlencode({'season': rio_season, 'tier': tier})
+    return {'profile_url': _profile_url(identity, host), 'api_url': api_url, 'catalog_url': catalog_url, 'tier': tier}
 
 
 def validate_catalog(data, season):
@@ -255,12 +266,30 @@ class _Transport:
         config = getattr(settings, 'REQUEST_CONFIG', {})
         self.proxies = config.get('proxies') if config.get('enable_proxy') else None
 
+        self.redirected = False
+        self.web_host = None
+
     def get(self, url):
-        parts = urlsplit(url)
-        if parts.hostname not in ('raider.io', 'cdn.raiderio.net'):
-            raise SourceError('invalid_discovery')
-        _safe_url(url, parts.hostname)
-        if self.requests >= 3 or self.stop.is_set() or not _pace(self.stop):
+        parts = _safe_url(url, hosts=RAIDERIO_GUARDED_HOSTS)
+        if self.requests >= (MAX_REQUESTS if self.redirected else MAX_REQUESTS - 1):
+            raise SourceError('request_budget')
+        response = self._request(url)
+        if (not self.redirected and parts.netloc in RAIDERIO_WEB_HOSTS
+                and response.status_code in (301, 302, 307, 308) and response.headers.get('Location')):
+            target = _safe_url(response.headers['Location'])
+            if target.netloc == parts.netloc or (target.path, target.query) != (parts.path, parts.query):
+                raise SourceError('invalid_discovery')
+            self.redirected = True
+            parts = target
+            response = self._request(target.geturl())
+        if response.status_code != 200:
+            raise SourceError(f'http_{response.status_code}')
+        if parts.netloc in RAIDERIO_WEB_HOSTS:
+            self.web_host = parts.netloc
+        return response
+
+    def _request(self, url):
+        if self.stop.is_set() or not _pace(self.stop):
             raise SourceError('request_budget')
         self.requests += 1
         response = self.transport(url, timeout=25, allow_redirects=False,
@@ -279,8 +308,6 @@ class _Transport:
             except (ValueError, TypeError, OverflowError):
                 pass
             raise SourceError('rate_limited', retry_after=delay)
-        if response.status_code != 200:
-            raise SourceError(f'http_{response.status_code}')
         return response
 
 
@@ -297,7 +324,8 @@ def _target(player):
     identity = player_identity(primary)
     if identity is None:
         raise SourceError('unresolved')
-    return season, identity
+    host = urlsplit((primary.profile_url or '').strip()).netloc or 'raiderio.com'
+    return season, identity, host
 
 
 def _empty_module(identity, season):
@@ -326,7 +354,7 @@ def refresh_raid_sources(player, transport=None, now=None):
         raise ValueError('now must be aware')
     result = {'status': 'error', 'activity_id': None, 'requests': 0}
     try:
-        season, identity = _target(player)
+        season, identity, host = _target(player)
     except SourceError as exc:
         return {**result, 'status': exc.code}
     digest = activity_identity_digest(**identity)
@@ -369,8 +397,8 @@ def refresh_raid_sources(player, transport=None, now=None):
             if expected_id is not None and expected_id != previous_id:
                 raise SourceError('identity_mismatch', hide=True)
             expected_id = _positive(previous_id)
-        html = batch.get(_profile_url(identity)).text
-        source = discover_sources(html, identity, season.rio_season)
+        html = batch.get(_profile_url(identity, host)).text
+        source = discover_sources(html, identity, season.rio_season, host=batch.web_host)
         catalog, selected = validate_catalog(batch.get(source['catalog_url']).json(), season)
         data = batch.get(source['api_url']).json()
         # A privacy tombstone applies even when another part of that response

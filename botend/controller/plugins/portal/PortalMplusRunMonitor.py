@@ -8,6 +8,7 @@ import urllib3
 from django.conf import settings as django_settings
 from django.db import transaction
 
+from botend.raiderio_identity import RAIDERIO_WEB_HOSTS
 from botend.controller.BaseScan import BaseScan
 from botend.models import PortalMplusRun, SeasonMeta
 from botend.services.rio_rankings_snapshot import publish_rankings, mark_failure, snapshot_root
@@ -201,7 +202,7 @@ class PortalMplusRunMonitor(BaseScan):
                 identity = dict(char)
                 if char.get('profile_url'):
                     parsed = urlsplit(char['profile_url'])
-                    if (parsed.scheme != 'https' or parsed.netloc not in ('raider.io', 'www.raider.io')
+                    if (parsed.scheme != 'https' or parsed.netloc not in RAIDERIO_WEB_HOSTS
                             or parsed.query or parsed.fragment
                             or (char.get('path') and char['path'] != parsed.path)):
                         raise ValueError('invalid source profile URL')

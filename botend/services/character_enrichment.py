@@ -15,6 +15,7 @@ from django.db.models import Q, Min
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from botend.raiderio_identity import RAIDERIO_GUARDED_HOSTS
 from botend.models import (CharacterEnrichmentTask, RaiderIOSourceBackoff,
                            RaiderIORunRoster, RaiderIOCharacterActivity, PlayerSpecTopPlayer)
 
@@ -51,7 +52,7 @@ def _save_backoff(response):
 
 def guarded_get(transport, url, **kwargs):
     """跨工作者遵守429；冷却中的拒绝仍走原采集器的限流处理路径。"""
-    if urlsplit(url).hostname not in ('raider.io', 'www.raider.io', 'cdn.raiderio.net'):
+    if urlsplit(url).hostname not in RAIDERIO_GUARDED_HOSTS:
         return transport(url, **kwargs)
     until = source_backoff()
     if until and until > timezone.now():
@@ -277,8 +278,9 @@ def consume_enrichment(season, budget, *, limit=20, seconds=45, allow_rio=True):
     now = timezone.now()
     CharacterEnrichmentTask.objects.filter(season=season, state__in=ACTIVE_STATES,
         expires_at__lte=now).filter(Q(lease_expires_at__isnull=True) | Q(lease_expires_at__lte=now)).update(state='expired')
+    from botend.services.player_raid_observation_sources import MAX_REQUESTS as raid_budget
     for _ in range(limit):
-        # 单个团本工作最多三次请求，预留完整额度，不在中间截断事务。
+        # 单个团本工作三次请求，另允许一次站点迁移，预留完整额度，不在中间截断事务。
         if not budget.can_start(1, seconds=seconds):
             summary['stop'] = 'budget'
             break
@@ -286,7 +288,7 @@ def consume_enrichment(season, budget, *, limit=20, seconds=45, allow_rio=True):
         rio_ready = allow_rio and not (until and until > timezone.now())
         if not rio_ready:
             summary['stop'] = 'rate_limited'
-        task = _claim(season, allow_raid=budget.can_start(3, seconds=seconds), allow_rio=rio_ready,
+        task = _claim(season, allow_raid=budget.can_start(raid_budget, seconds=seconds), allow_rio=rio_ready,
                       allow_battlenet=budget.can_start(2, seconds=seconds))
         if task is None:
             break

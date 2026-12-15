@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation
 from itertools import combinations
 import re
 
+from botend.raiderio_identity import raiderio_web_path
 from botend.services.player_observation_carrying_policy import WINDOW_DAYS, SAMPLE_LIMIT
 
 
@@ -39,8 +40,8 @@ def _score(value):
 
 
 def _reference(row, season):
-    match = re.fullmatch(r'https://raider\.io/mythic-plus-runs/' + re.escape(season)
-                         + r'/([1-9][0-9]*)(?:-[^/?#]*)?/?', row.get('url', ''))
+    match = re.fullmatch(r'/mythic-plus-runs/' + re.escape(season)
+                         + r'/([1-9][0-9]*)(?:-[^/?#]*)?/?', raiderio_web_path(row.get('url')))
     if not match:
         return None
     rid = int(match[1])
@@ -133,7 +134,7 @@ def build_behavior_review(*, subject, best, recent, runs, rosters, scores,
             if (not isinstance(ui, dict) or ui.get('season') != rio_season
                     or not _positive(ui.get('characterId')) or str(ui.get('dungeonId')) != str(did)
                     or any(ui.get(k) != v for k, v in dict(role='all', mode='scored', affixes='all', date='all').items())
-                    or not isinstance(history.get('source_url'), str) or not history['source_url'].startswith('https://raider.io/')
+                    or not raiderio_web_path(history.get('source_url'), allow_query=True)
                     or history.get('private') is True
                     or history.get('status') not in {None, 'ready', 'fresh'}
                     or (_date(history.get('expires_at')) and _date(history['expires_at']) <= now)

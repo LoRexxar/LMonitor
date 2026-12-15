@@ -10,7 +10,7 @@ from botend.models import PlayerObservationAnalysis, PlayerSpecTopPlayer, Raider
 from botend.services.player_character_labels import (confirmed_character_badges,
     frozen_badge_judgements)
 from botend.services.player_external_links import REGION_LOCALES
-from botend.raiderio_identity import activity_identity_digest, normalized_name
+from botend.raiderio_identity import RAIDERIO_WEB_HOSTS, activity_identity_digest, normalized_name
 
 
 _IDENTITY_FIELDS = ('region', 'realm', 'character_name', 'profile_url')
@@ -91,7 +91,7 @@ def _profile_identity(player):
         url = urlsplit(str(player.profile_url or '').strip())
         parts = url.path.strip('/').split('/')
         if (region not in REGION_LOCALES or not name or url.scheme != 'https'
-                or url.netloc not in ('raider.io', 'www.raider.io') or len(parts) != 4
+                or url.netloc not in RAIDERIO_WEB_HOSTS or len(parts) != 4
                 or parts[0] != 'characters' or parts[1] != region
                 or unquote(parts[3]).casefold() != name.casefold()):
             return None
