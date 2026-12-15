@@ -876,8 +876,11 @@ def _strict_item_variant(candidates, context):
     return min(matching, key=lambda row: row.pk), ''
 
 
-def _ptr_reference_tooltip(display, level, observed):
+def _ptr_reference_tooltip(display, level, observed, *, benchmark=False):
     label = f'PTR 参考属性（装等 {level} · 日志装等 {observed}）' if observed and observed != level else f'PTR 参考属性（装等 {level}）'
+    if benchmark:
+        label = f'PTR 参考属性（装等 {level} · 模拟装等 {observed}）'
+        display['tooltip_complete'] = False
     lines = display['tooltip'].splitlines()
     if lines and lines[0] == f'物品等级 {level}':
         lines[0] = label
@@ -953,11 +956,12 @@ def _ptr_aggregate_item_display(item_id, snapshot, candidates, item_level, bonus
         matching, item_level=item_level, bonus_ids=bonus_ids, default_order='lowest',
         allow_default_variant=context.get('allow_default_variant', False), context=context,
     )
-    old_trinket = (context.get('benchmark_reference') and snapshot and snapshot.inventory_type == 12
-                   and item_level in (367, 380) and all(row.item_level < 300 for row in candidates))
-    reference = variant is None and bool(candidates) and (context.get('allow_default_variant', False) or old_trinket)
+    benchmark = (context.get('benchmark_reference') and snapshot and snapshot.inventory_type == 12
+                 and item_level in (367, 380, 389) and not matching and not bonus_ids)
+    reference = variant is None and bool(candidates) and (context.get('allow_default_variant', False) or benchmark)
     if reference:
         variant = min(candidates, key=lambda row: (
+            bool(benchmark and not row.effects_data),
             not (row.stats_json or row.effects_data),
             abs(row.item_level - item_level) if item_level else row.item_level,
             row.metadata.get('variant_scope') != 'ptr-2-default', row.pk,
@@ -988,7 +992,7 @@ def _ptr_aggregate_item_display(item_id, snapshot, candidates, item_level, bonus
         )
         _mark_ptr_translation(display, localized)
         if reference:
-            _ptr_reference_tooltip(display, display_level, item_level)
+            _ptr_reference_tooltip(display, display_level, item_level, benchmark=context.get('benchmark_reference'))
         _ptr_display_item_icon(display, ptr_display)
         return display
 
@@ -1028,7 +1032,7 @@ def _ptr_aggregate_item_display(item_id, snapshot, candidates, item_level, bonus
         is_ptr=True, legacy_identity=True, data_branch='ptr', effects=localized.get('effects') or ref_effects,
     )
     if reference:
-        _ptr_reference_tooltip(display, display_level, item_level)
+        _ptr_reference_tooltip(display, display_level, item_level, benchmark=context.get('benchmark_reference'))
     if variant is None:
         lines = _ptr_wago_item_lines(ptr_display, primary_stat, context, show_stats=not display['stats'])
         if lines:

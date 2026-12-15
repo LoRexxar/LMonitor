@@ -1,0 +1,175 @@
+"""71371 实采片段离线回放；仅 380 档使用真实数值，其他档验证写入边界。"""
+from copy import deepcopy
+import csv
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+from django.core.management import call_command, CommandError
+from django.test import TestCase
+
+from botend.models import SeasonMeta, WowItemSnapshot, WowItemVariantSnapshot as Variant
+from botend.services import ptr_journal_difficulty as journal
+from botend.services.gear_builder import _ptr_variant_text
+from botend.services.ptr_item_effect_refresh import _parse, original_drop
+from botend.services.simc_benchmark_config import benchmark_item_displays
+
+
+class RefreshTests(TestCase):
+    def setUp(self):
+        self.fixture = json.loads((Path(__file__).parent / 'fixtures/ptr_effects_71371.json').read_bytes())
+        self.build = self.fixture['build']
+        self.ids = list(map(int, self.fixture['blocks']))
+        self.season = SeasonMeta.objects.create(
+            season_key=journal.PTR_SEASON, is_active=False, gear_batch_key=journal.BATCH,
+            game_build=journal.BUILD, gear_sync_report={'preview_digest': journal.OVERLAY},
+            gear_sync_status='ready', mplus_zone_id=1, raid_zone_id=2)
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / self.build
+        self.root.mkdir()
+        for table, rows in self.fixture['db2'].items():
+            if table == 'Spell':
+                for locale, data in rows.items():
+                    self.table(f'Spell.{locale}', data)
+            else:
+                self.table(table, rows)
+        self.table('ItemBonus', [dict(ID=1, ParentItemBonusListID=101, Type=1, Value_0=0)])
+        self.session = Mock()
+        self.session.get.side_effect = self.fetch
+        session = patch('botend.services.ptr_item_effect_refresh.http_session')
+        session.start().return_value.__enter__.return_value = self.session
+        self.addCleanup(session.stop)
+
+    def table(self, key, rows):
+        with (self.root / f'{key}.csv').open('w', newline='', encoding='utf8') as stream:
+            writer = csv.DictWriter(stream, fieldnames=rows[0])
+            writer.writeheader()
+            writer.writerows(rows)
+
+    def variant(self, ident, kind='mythic_plus', level=380):
+        item, _ = WowItemSnapshot.objects.get_or_create(item_id=ident, defaults=dict(
+            inventory_type=12, metadata={'branch_display': {'ptr': {'name_zh': '测试饰品'}}}))
+        legacy = [dict(description='Use: Old', spell_id=165534)]
+        meta = dict(ptr_localization=dict(effects=legacy, sources=['保留来源'], name_zh='原中文名'),
+                    ptr_item={'name_zh': '测试饰品'}, variant_scope=kind)
+        if kind == 'difficulty_drop':
+            meta = dict(difficulty_drop={'item_id': ident}, tooltip_source={'url': 'https://nether.wowhead.com/ptr-2/tooltip/item/110017?bonus=101'})
+        return Variant.objects.create(season=self.season, item=item, data_branch='ptr',
+            game_build='' if kind == 'difficulty_drop' else journal.BUILD, batch_key=journal.BATCH,
+            variant_key=f'{kind}-{level}', variant_type='drop_equipment', item_level=level,
+            effects_json=legacy, metadata=meta, source_json=[{'type': 'raid'}],
+            bonus_ids=[] if kind == 'ptr-2-default' else [101])
+
+    def fetch(self, url, **kwargs):
+        self.assertTrue(url.startswith('https://nether.wowhead.com/ptr-2/tooltip/item/'))
+        self.assertFalse(kwargs['allow_redirects'])
+        ident = url.split('?')[0].split('/')[-1]
+        html = '<!--ilvl-->380' + self.fixture['blocks'][ident]
+        return Mock(status_code=200, content=html.encode(), json=lambda: dict(tooltip=html))
+
+    def command(self, *ids, apply=False):
+        output = StringIO()
+        call_command('refresh_ptr_item_effects', '--build', self.build, '--dbc-dir', str(self.root),
+                     '--item-id', *map(str, ids), *(['--apply'] if apply else []), stdout=output)
+        return json.loads(output.getvalue())
+
+    def test_real_380_three_scopes_and_unchanged_batch(self):
+        variants = [self.variant(110017, k) for k in ('ptr-2-default', 'difficulty_drop', 'mythic_plus')]
+        variants += [self.variant(i) for i in self.ids if i != 110017]
+        before = [journal.variant_fields(v) for v in variants]
+        self.fixture['blocks']['110017'] += '<!--useText:1-->Use: <a href="/ptr-2/spell=165534">Old</a><!--useText:2-->'
+        self.assertEqual(self.command(*self.ids)['changed'], 7)
+        self.assertFalse(Variant.objects.filter(metadata__has_key='ptr_effect_refresh').exists())
+        result = self.command(*self.ids, apply=True)
+        self.assertEqual(result['items'][0]['rejected_count'], 3)
+        self.assertEqual(result['changed'], 7)
+        amounts = {110017: ['急速', '817', '10秒', '1分钟'], 178850: ['269103'],
+                   212756: ['1039908', '17935'], 250223: ['3696 * 12'], 159653: ['16348']}
+        for v, old in zip(variants, before):
+            v.refresh_from_db()
+            ident = v.item.item_id
+            self.assertEqual((v.game_build, v.batch_key), (old['game_build'], journal.BATCH))
+            self.assertEqual(v.source_json, [{'type': 'raid'}])
+            self.assertEqual(v.metadata['ptr_effect_refresh']['build'], self.build)
+            self.assertEqual(v.metadata['ptr_localization']['effects'], v.effects_data)
+            self.assertEqual(len(v.effects_data), 1)
+            if ident == 110017:
+                self.assertEqual(v.effects_data[0]['spell_id'], 1323746)
+            if 'difficulty_drop' in v.metadata:
+                self.assertEqual(original_drop(ident, journal.variant_fields(v)), old)
+                tampered = deepcopy(journal.variant_fields(v))
+                tampered['effects_json'] = []
+                with self.assertRaises(ValueError):
+                    original_drop(ident, tampered)
+            else:
+                self.assertEqual(v.metadata['ptr_localization']['sources'], ['保留来源'])
+                self.assertEqual(v.metadata['ptr_localization']['name_zh'], '原中文名')
+                self.assertEqual(_ptr_variant_text(v)['effects'][0]['description_zh'], v.effects_data[0]['description_zh'])
+            for token in amounts[ident]:
+                self.assertIn(token, v.effects_data[0]['description_zh'])
+        self.assertEqual(self.command(*self.ids, apply=True)['changed'], 0)
+
+    def test_invalid_anchor_wrong_level_or_cooldown_prevents_whole_write(self):
+        self.variant(159653)
+        self.variant(110017)
+        text = self.fixture['blocks']['110017']
+        for corrupted in (text.replace('spell=1323746', 'spell=165534'), text.replace('1 Min', '2 Min'),
+                          text.replace('Haste', 'Versatility')):
+            self.fixture['blocks']['110017'] = corrupted
+            with self.assertRaises(CommandError):
+                self.command(159653, 110017, apply=True)
+            self.assertFalse(Variant.objects.filter(metadata__has_key='ptr_effect_refresh').exists())
+        with self.assertRaises(ValueError):
+            _parse(dict(tooltip='<!--ilvl-->15' + text), 380, {}, {}, {})
+
+    def test_default_preflight_rejects_foreign_spell(self):
+        from botend.services.journal_source import WagoJournalSource
+        from botend.services.ptr_item_effect_refresh import guard_default_effects
+        source = WagoJournalSource(self.build, self.root.parent, branch='ptr')
+        variants = {110017: {'effects_json': [{'spell_id': 1323746}]}}
+        guard_default_effects(source, variants)
+        variants[110017]['effects_json'].append({'spell_id': 165534})
+        with self.assertRaisesMessage(ValueError, '165534'):
+            guard_default_effects(source, variants)
+
+    def test_changed_variant_during_fetch_cancels_write(self):
+        v = self.variant(110017)
+        def concurrent(*args, **kwargs):
+            Variant.objects.filter(pk=v.pk).update(metadata={'concurrent': 1})
+            return self.fetch(*args, **kwargs)
+
+        self.session.get.side_effect = concurrent
+        with self.assertRaisesMessage(CommandError, '刷新期间'):
+            self.command(110017, apply=True)
+        v.refresh_from_db()
+        self.assertEqual(v.metadata, {'concurrent': 1})
+        self.assertEqual(v.effects_data[0]['spell_id'], 165534)
+
+    def test_bonus_only_effect_is_variant_scoped(self):
+        self.variant(110017)
+        self.table('ItemXItemEffect', [dict(ID=1, ItemID=1, ItemEffectID=238917)])
+        self.table('ItemBonus', [dict(ID=1, ParentItemBonusListID=101, Type=23, Value_0=238917)])
+        self.assertEqual(self.command(110017)['changed'], 1)
+        self.variant(110017, 'ptr-2-default')
+        with self.assertRaises(CommandError):
+            self.command(110017, apply=True)
+
+    def test_raid_benchmark_nearest_effect_without_overriding_exact(self):
+        raids = {380: [282505, 282510, 282511, 282512, 282513, 282517, 282518, 282519],
+                 389: [282506, 282509, 282514, 282515, 282516]}
+        for ident, level in [(i, lv) for lv, ids in raids.items() for i in ids]:
+            v = self.variant(ident, 'ptr-2-default', level)
+            v.metadata = {'data_branch': 'ptr'}
+            v.effects_json = [{'description_zh': f'装备：参考伤害{level}。'}]
+            v.save()
+            reference, exact = benchmark_item_displays([
+                dict(item_id=ident, item_level=target, is_ptr=True)
+                for target in (367 if level == 380 else 380, level)])
+            self.assertIn(f'参考伤害{level}', reference['tooltip'])
+            self.assertIn(f'装等 {level} · 模拟装等', reference['tooltip'])
+            self.assertFalse(reference['tooltip_complete'])
+            self.assertNotIn('参考属性', exact['tooltip'])
+            self.assertIn(f'参考伤害{level}', exact['tooltip'])

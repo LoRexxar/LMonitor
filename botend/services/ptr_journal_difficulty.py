@@ -150,7 +150,8 @@ def exact_rows(release, instance, difficulty, context, owners, source):
         batch_key=BATCH, data_branch='ptr', game_build='', variant_type='drop_equipment',
         variant_key__startswith=prefix(instance, difficulty)).select_related('item').order_by('item__item_id')
     facts = [[v.item.item_id, variant_fields(v)] for v in variants]
-    if digest(facts) != seal:
+    from botend.services.ptr_item_effect_refresh import original_drop
+    if digest([[ident, original_drop(ident, fields)] for ident, fields in facts]) != seal:
         raise ValueError('PTR difficulty variant set missing or changed')
     result = {}
     for ident, fields in facts:

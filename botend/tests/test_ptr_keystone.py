@@ -80,6 +80,14 @@ class KeystoneTests(TestCase):
             for variant in (row['variant'], row['item']['variants'][0]):
                 self.assertEqual(variant['stats'], {'stamina': 11, 'intellect': 208})
 
+    def test_refreshed_anchor_cannot_reimport_foreign_spell(self):
+        self.anchor.metadata['ptr_effect_refresh'] = dict(build=BUILD, spell_ids=[1323746])
+        self.anchor.save(update_fields=['metadata'])
+        self.package['items'][0]['ranks'][0]['effects'] = [dict(description='Use: Old', spell_id=165534)]
+        self.pin()
+        with self.assertRaisesMessage(CommandError, '构建或法术不一致'):
+            self.run_command()
+
     def test_unapproved_rows_not_current_choices(self):
         Variant.objects.create(item=self.item, season=self.season, batch_key=BATCH, data_branch='ptr', game_build=BUILD,
             variant_key='ptr-mplus:one:hero:1:201', variant_type='drop_equipment', item_level=201, compatible_slots=['head'],

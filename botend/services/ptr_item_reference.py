@@ -30,6 +30,15 @@ def effect_rows(build, item_id, effects, localized):
     for index, effect in enumerate(effects or []):
         english = effect.get('description') or ''
         row = {'description': english}
+        if effect.get('ptr_spell_template') and effect.get('item_effect_id'):
+            from botend.services.ptr_item_effect_refresh import localized_effect
+            proof = effect['ptr_spell_template']
+            if proof.get('id') == effect.get('spell_id') and proof.get('en') and proof.get('zh'):
+                value = localized_effect(effect)
+                if value and value == effect.get('description_zh'):
+                    row.update(description_zh=value, ptr_text_sources={'description_zh': 'official'})
+            result.append(row)
+            continue
         reviewed = matched_effect(build, item_id, english)
         if reviewed:
             row.update(description_zh=reviewed['zh'], ptr_text_sources={'description_zh': reviewed['source']})

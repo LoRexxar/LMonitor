@@ -125,6 +125,15 @@ def _tooltip(item_id, english, cache_dir=None):
     if detail['name'].casefold().replace('’', "'") != english.casefold().replace('’', "'"):
         raise ValueError('PTR-2 名称与构建内 Wago 英文名不符')
     tooltip = payload['tooltip']
+    from botend.services.ptr_item_effect_refresh import ANCHOR, BLOCK
+    blocks = BLOCK.findall(tooltip)
+    if blocks:
+        if len(blocks) != len(detail['effects']):
+            raise ValueError('提示特效锚点数量不一致')
+        for block, effect in zip(blocks, detail['effects']):
+            ids = ANCHOR.findall(block)
+            if ids:
+                effect['spell_id'] = int(ids[0])
     cosmetic = re.search(r'class="whtt-transmogrified-to">\s*Cosmetic\s*<', tooltip, re.I)
     if not cosmetic and (not detail['item_level'] or not (detail['stats'] or detail['primary_options'] or detail['effects'])):
         raise ValueError('PTR-2 缺少可验证装等和属性或效果')
@@ -285,6 +294,8 @@ def sync_ptr_12_2_preview(build, directory, *, apply=False, candidate=None, conf
     _validate_members(rows, wanted)
     variants, missing, cosmetics = collect_gear(rows, tables, english, build, progress,
                                                 cache_dir=Path(directory) / build / 'wowhead-ptr-2')
+    from botend.services.ptr_item_effect_refresh import guard_default_effects
+    guard_default_effects(source, variants)
     for instance in rows:
         for boss in instance['encounters']:
             for drop in boss['loot']:
@@ -356,6 +367,9 @@ def _publish(state, previous, rows, catalog, source_manifest, build, variants, m
         return {'release': previous.pk, 'batch': batch, 'unchanged': True}
     if previous.pk != base_release:
         raise ValueError('正式服手册发布指针已变化，请重新预检')
+    if WowItemVariantSnapshot.objects.filter(season=season, batch_key=batch, data_branch='ptr',
+            item__item_id__in=variants, metadata__variant_scope='ptr-2-default', metadata__has_key='ptr_effect_refresh').exists():
+        raise ValueError('该批次已单独刷新特效，拒绝使用原默认档覆盖')
     if missing and WowItemVariantSnapshot.objects.filter(
         season=season, batch_key=season.gear_batch_key, item__item_id__in=missing,
     ).exists():

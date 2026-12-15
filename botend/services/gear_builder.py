@@ -656,7 +656,7 @@ def _ptr_variant_text(variant):
     from botend.services.ptr_item_reference import effect_rows
     from botend.services.ptr_keystone import ranked
     raw = variant.effects_data
-    if ranked(variant):
+    if ranked(variant) and not metadata.get('ptr_effect_refresh'):
         from botend.services.ptr_keystone_text import rank_effect_row
         effects = [rank_effect_row(variant.game_build, variant.item.item_id, e) for e in raw]
     else:

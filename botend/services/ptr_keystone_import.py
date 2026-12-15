@@ -130,6 +130,10 @@ def rank_fields(entry, rank, tracks, anchor, sources, data):
             (not anchor.effects_data or effects), 'missing rank attributes/effects')
     require(isinstance(sockets, list) and all(isinstance(s, str) and re.fullmatch('[a-z_]{1,32}', s)
             for s in sockets) and sha(rank['evidence_sha256']), 'invalid sockets or evidence')
+    refresh = anchor.metadata.get('ptr_effect_refresh')
+    if refresh:
+        require(refresh['build'] == BUILD and all(e.get('spell_id') in refresh['spell_ids'] for e in effects),
+                '大秘境包与已刷新特效的构建或法术不一致')
     for effect in effects:
         validate_role_modifiers(effect)
         if 'rank_points' in effect:

@@ -471,7 +471,10 @@ def apply_localization(path, checksum):
                                        order=boss.order, payload=boss.payload) for boss in instance.encounters.all()]
         JournalEncounter.objects.bulk_create(bosses)
     for variant in variants:
-        variant.metadata = {**variant.metadata, 'ptr_localization': plan['items'][str(variant.item.item_id)]}
+        localized = plan['items'][str(variant.item.item_id)]
+        if variant.metadata.get('ptr_effect_refresh'):
+            localized = dict(localized, effects=variant.effects_data)
+        variant.metadata = {**variant.metadata, 'ptr_localization': localized}
     WowItemVariantSnapshot.objects.bulk_update(variants, ['metadata'])
     state.active_release = release
     state.save(update_fields=['active_release'])

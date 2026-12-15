@@ -1,0 +1,204 @@
+{
+  "build": "12.2.0.71371",
+  "db2": {
+    "ItemXItemEffect": [
+      {
+        "ID": 29199,
+        "ItemEffectID": 111397,
+        "ItemID": 159653
+      },
+      {
+        "ID": 72501,
+        "ItemEffectID": 127479,
+        "ItemID": 178850
+      },
+      {
+        "ID": 72502,
+        "ItemEffectID": 127480,
+        "ItemID": 178850
+      },
+      {
+        "ID": 117412,
+        "ItemEffectID": 181952,
+        "ItemID": 212756
+      },
+      {
+        "ID": 145257,
+        "ItemEffectID": 214269,
+        "ItemID": 250223
+      },
+      {
+        "ID": 170986,
+        "ItemEffectID": 238917,
+        "ItemID": 110017
+      }
+    ],
+    "ItemEffect": [
+      {
+        "ID": 238917,
+        "LegacySlotIndex": 1,
+        "TriggerType": 0,
+        "Charges": 0,
+        "CoolDownMSec": -1,
+        "CategoryCoolDownMSec": -1,
+        "SpellCategoryID": 0,
+        "SpellID": 1323746,
+        "ChrSpecializationID": 0,
+        "PlayerConditionID": 0
+      },
+      {
+        "ID": 127479,
+        "LegacySlotIndex": 0,
+        "TriggerType": 0,
+        "Charges": 0,
+        "CoolDownMSec": -1,
+        "CategoryCoolDownMSec": -1,
+        "SpellCategoryID": 0,
+        "SpellID": 342432,
+        "ChrSpecializationID": 0,
+        "PlayerConditionID": 0
+      },
+      {
+        "ID": 127480,
+        "LegacySlotIndex": 1,
+        "TriggerType": 1,
+        "Charges": 0,
+        "CoolDownMSec": -1,
+        "CategoryCoolDownMSec": -1,
+        "SpellCategoryID": 0,
+        "SpellID": 342433,
+        "ChrSpecializationID": 0,
+        "PlayerConditionID": 0
+      },
+      {
+        "ID": 181952,
+        "LegacySlotIndex": 1,
+        "TriggerType": 1,
+        "Charges": 0,
+        "CoolDownMSec": -1,
+        "CategoryCoolDownMSec": -1,
+        "SpellCategoryID": 0,
+        "SpellID": 432995,
+        "ChrSpecializationID": 0,
+        "PlayerConditionID": 0
+      },
+      {
+        "ID": 214269,
+        "LegacySlotIndex": 0,
+        "TriggerType": 1,
+        "Charges": 0,
+        "CoolDownMSec": -1,
+        "CategoryCoolDownMSec": -1,
+        "SpellCategoryID": 0,
+        "SpellID": 1250541,
+        "ChrSpecializationID": 0,
+        "PlayerConditionID": 0
+      },
+      {
+        "ID": 111397,
+        "LegacySlotIndex": 0,
+        "TriggerType": 1,
+        "Charges": 0,
+        "CoolDownMSec": -1,
+        "CategoryCoolDownMSec": -1,
+        "SpellCategoryID": 0,
+        "SpellID": 281720,
+        "ChrSpecializationID": 0,
+        "PlayerConditionID": 0
+      }
+    ],
+    "SpellCooldowns": [
+      {
+        "ID": 69306,
+        "DifficultyID": 0,
+        "CategoryRecoveryTime": 20000,
+        "RecoveryTime": 120000,
+        "StartRecoveryTime": 0,
+        "AuraSpellID": 0,
+        "SpellID": 342432
+      },
+      {
+        "ID": 102017,
+        "DifficultyID": 0,
+        "CategoryRecoveryTime": 20000,
+        "RecoveryTime": 60000,
+        "StartRecoveryTime": 0,
+        "AuraSpellID": 0,
+        "SpellID": 1323746
+      }
+    ],
+    "Spell": {
+      "zhCN": [
+        {
+          "ID": 281720,
+          "Name_lang": "恶毒胆汁",
+          "Description_lang": "你的近战攻击有一定几率使敌人中毒，在$281721d内造成$281721o1点自然伤害，最多可以叠加$281721u次。"
+        },
+        {
+          "ID": 342432,
+          "Name_lang": "残留的太阳之尘",
+          "Description_lang": "在目标位置制造一个光斑，持续$d。光斑持续期间，在其中的盟友每$s1秒会获得${$342433s1*(1+$@versadmg)}点伤害吸收效果，由所有玩家分摊。 \n\n光斑中的盟友越多，吸收效果越高，最高可达$s3名盟友。"
+        },
+        {
+          "ID": 342433,
+          "Name_lang": "残留的太阳之尘",
+          "Description_lang": ""
+        },
+        {
+          "ID": 432995,
+          "Name_lang": "不屈共鸣器",
+          "Description_lang": "当生命值降至$s1%以下时，防御矩阵将会激活，持续$433770d，吸收受到伤害的$433770s2%，总共吸收最多$s3点伤害。防御矩阵存在时，共鸣器每$433770t3秒产生脉冲，对周围的敌人造成$s2点火焰伤害。敌人数量超过8个时造成的伤害降低。\n\n该效果每$433759d只能触发一次。"
+        },
+        {
+          "ID": 1250541,
+          "Name_lang": "永世诅咒的回响",
+          "Description_lang": "你的伤害性法术有一定几率诅咒目标，在$1264613d内造成${$s1*$1264613d}点暗影伤害。\n\n如果目标在受诅咒期间死亡，该效果将转移至附近一名敌人，并在剩余持续时间内造成$s2%的暗影伤害。"
+        },
+        {
+          "ID": 1323746,
+          "Name_lang": "妮莎的起搏器",
+          "Description_lang": "启动起搏器，电缆间顿时火花四溅，涌动的能量使你的急速提高$s1点，持续$d。"
+        }
+      ],
+      "enUS": [
+        {
+          "ID": 281720,
+          "Name_lang": "Vile Bile",
+          "Description_lang": "Your melee attacks have a chance to poison the enemy for $281721o1 Nature damage over $281721d, stacking up to $281721u times."
+        },
+        {
+          "ID": 342432,
+          "Name_lang": "Lingering Sunmote",
+          "Description_lang": "Create a patch of light at the target location for $d. Allies within the light split ${$342433s1*(1+$@versadmg)} absorption every $s1 sec while it persists. \n\nAbsorption is increased for each ally within the patch of light, up to $s3."
+        },
+        {
+          "ID": 342433,
+          "Name_lang": "Lingering Sunmote",
+          "Description_lang": ""
+        },
+        {
+          "ID": 432995,
+          "Name_lang": "Inexorable Resonator",
+          "Description_lang": "Falling below $s1% health activates the defense matrix for up to $433770d, absorbing $433770s2% of damage taken up to a maximum of $s3. While the matrix holds, the resonator pulses every $433770t3 sec to deal $s2 Fire damage to all nearby enemies. Damage is reduced beyond 8 enemies.\n\nThis may only occur once every $433759d."
+        },
+        {
+          "ID": 1250541,
+          "Name_lang": "Echo of the Evercurse",
+          "Description_lang": "Your damaging spells have a chance to haunt the target, dealing ${$s1*$1264613d} Shadow damage over $1264613d.\n\nIf the target dies while haunted, the effect transfers to a nearby enemy, inflicting $s2% of the Shadow damage over the remaining duration."
+        },
+        {
+          "ID": 1323746,
+          "Name_lang": "Neesa's Jumper Cables",
+          "Description_lang": "Crackle the jumper cables, surging with energy that increases your Haste by $s1 for $d."
+        }
+      ]
+    }
+  },
+  "blocks": {
+    "110017": "<!--useText:0:2--><span id=\"useText2\" class=\"q2\">Use: <!--useEffect:0:2--><a href=\"/ptr-2/spell=1323746/neesas-jumper-cables\" class=\"q2\">Crackle the jumper cables, surging with energy that increases your Haste by <!--pts1:0:0:1323746:2.40137-->817<!----> for 10 sec.</a> (1 Min Cooldown)<!--useEffect:2--></span><!--useText:2-->",
+    "178850": "<!--useText:0:1--><span id=\"useText1\" class=\"q2\">Use: <!--useEffect:0:1--><a href=\"/ptr-2/spell=342432/lingering-sunmote\" class=\"q2\">Create a patch of light at the target location for 12 sec. Allies within the light split [<!--pts1:0:0:342433:206.138-->269103<!----> * (1 + Versatility)] absorption every 4 sec while it persists. <br /><br />Absorption is increased for each ally within the patch of light, up to 5.</a> (2 Min Cooldown)<!--useEffect:1--></span><!--useText:1-->",
+    "212756": "<!--useText:0:2--><span id=\"useText2\" class=\"q2\">Equip: <!--useEffect:0:2--><a href=\"/ptr-2/spell=432995/inexorable-resonator\" class=\"q2\">Falling below 75% health activates the defense matrix for up to 15 sec, absorbing 50% of damage taken up to a maximum of <!--pts3:0:0:432995:796.59-->1039908<!---->. While the matrix holds, the resonator pulses every 1 sec to deal <!--pts2:0:0:432995:13.7384-->17935<!----> Fire damage to all nearby enemies. Damage is reduced beyond 8 enemies.<br /><br />This may only occur once every 1.5 min.</a><!--useEffect:2--></span><!--useText:2-->",
+    "250223": "<!--useText:0:1--><span id=\"useText1\" class=\"q2\">Equip: <!--useEffect:0:1--><a href=\"/ptr-2/spell=1250541/echo-of-the-evercurse\" class=\"q2\">Your damaging spells have a chance to haunt the target, dealing (<!--pts1:0:0:1250541:2.83136-->3696<!----> * 12) Shadow damage over 12 sec.<br /><br />If the target dies while haunted, the effect transfers to a nearby enemy, inflicting 150% of the Shadow damage over the remaining duration.</a><!--useEffect:1--></span><!--useText:1-->",
+    "159653": "<!--useText:0:1--><span id=\"useText1\" class=\"q2\">Equip: <!--useEffect:0:1--><a href=\"/ptr-2/spell=281720/vile-bile\" class=\"q2\">Your melee attacks have a chance to poison the enemy for <!--pts1:3:3:281721:12.52314-->16348<!----> Nature damage over 9 sec, stacking up to 3 times.</a><!--useEffect:1--></span><!--useText:1-->"
+  }
+}
