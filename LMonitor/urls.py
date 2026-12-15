@@ -102,6 +102,7 @@ from botend.dashboard.player_analysis_management import (
 from botend.dashboard.portal_navigation_management import DashboardPortalNavigationAPIView
 from botend.dashboard.ptr_spotlight import PtrSpotlightEditor
 from botend.dashboard.ptr_mplus_config import PtrMplusConfigView
+from botend.portal.ptr_mplus_atlas import PtrMplusAtlasView, ptr_mplus_atlas_asset
 from botend.portal.ptr_mplus import (
     PtrMplusDpsRankingsAPIView, PtrMplusDpsRankingsView, PtrMplusSpecDetailView, PtrMplusSpecsView,
 )
@@ -231,6 +232,9 @@ urlpatterns = [
     path('portal/simc-benchmarks/<slug:slug>/', PortalSimcBenchmarkResultsView.as_view(), name='portal_simc_benchmark_slug'),
     path('portal/news/', PortalNewsView.as_view(), name='portal_news'),
     path('portal/specs/', PortalSpecsView.as_view(), name='portal_specs'),
+    path('portal/ptr/mplus/monsters/', PtrMplusAtlasView.as_view(), name='portal_ptr_mplus_atlas'),
+    re_path(r'^portal/ptr/mplus/monsters/assets/(?P<digest>[a-f0-9]{64})\.webp$',
+            ptr_mplus_atlas_asset, name='portal_ptr_mplus_atlas_asset'),
     path('portal/ptr/mplus/dps-rankings/', PtrMplusDpsRankingsView.as_view(), name='portal_ptr_mplus_dps_rankings'),
     path('portal/ptr/specs/', PtrMplusSpecsView.as_view(), name='portal_ptr_specs'),
     path('portal/ptr/spec/<str:class_name>/<str:spec_name>/', PtrMplusSpecDetailView.as_view(), name='portal_ptr_spec_detail'),

@@ -131,6 +131,71 @@ class PtrMplusFight(models.Model):
         ]
 
 
+class PtrAtlasBuild(models.Model):
+    """指定 PTR 客户端构建的本地资料。"""
+
+    version = models.CharField(max_length=32, primary_key=True)
+    zone_id = models.PositiveIntegerField()
+    released_at = models.DateTimeField()
+    sources = models.JSONField(default=dict)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class PtrAtlasDungeon(models.Model):
+    build = models.ForeignKey(PtrAtlasBuild, on_delete=models.CASCADE, related_name='dungeons')
+    map_id = models.PositiveIntegerField()
+    encounter_id = models.PositiveIntegerField()
+    name = models.CharField(max_length=120)
+    client_data = models.JSONField(default=dict)
+    projection = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['build', 'map_id'], name='ptr_atlas_build_map'),
+            models.UniqueConstraint(fields=['build', 'encounter_id'], name='ptr_atlas_build_encounter'),
+        ]
+
+
+class PtrAtlasSample(models.Model):
+    """单场事件的最小归集结果，不保存原始事件或角色名单。"""
+
+    dungeon = models.ForeignKey(PtrAtlasDungeon, on_delete=models.CASCADE, related_name='samples')
+    report_code = models.CharField(max_length=50)
+    fight_id = models.PositiveIntegerField()
+    started_at = models.DateTimeField()
+    evidence = models.JSONField(default=dict)
+    observations = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['dungeon', 'report_code', 'fight_id'], name='ptr_atlas_report_fight'),
+        ]
+        indexes = [models.Index(fields=['dungeon', 'started_at'], name='ptr_atlas_sample_time')]
+
+
+class PtrAtlasAttempt(models.Model):
+    """暂缓不可用的场次，并消除并发重复请求。"""
+
+    build = models.ForeignKey(PtrAtlasBuild, on_delete=models.CASCADE)
+    report_code = models.CharField(max_length=50)
+    fight_id = models.PositiveIntegerField()
+    retry_after = models.DateTimeField(null=True)
+    status = models.CharField(max_length=24)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['build', 'report_code', 'fight_id'], name='ptr_atlas_attempt_fight'),
+        ]
+
+
+class PtrAtlasAsset(models.Model):
+    """按内容摘要存储裁拼后的楼层图片和技能图标。"""
+
+    digest = models.CharField(max_length=64, primary_key=True)
+    media_type = models.CharField(max_length=16)
+    content = models.BinaryField()
+
+
 class PtrMplusSample(models.Model):
     """PTR 单场角色样本，持续保留供跨副本重选。"""
 

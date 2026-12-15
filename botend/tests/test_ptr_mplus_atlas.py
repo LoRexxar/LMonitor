@@ -1,0 +1,300 @@
+"""覆盖真实采集入口会遇到的归属、增量和缺数据行为。"""
+
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from django.test import TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone as django_timezone
+
+from botend.controller.plugins.portal.PtrMplusMonitor import PtrMplusMonitor
+from botend.models import PtrAtlasAsset, PtrAtlasBuild, PtrAtlasDungeon, PtrAtlasSample, PtrMplusFight
+from botend.services.ptr_mplus_atlas.mechanics import reflection_candidates, spell_mechanics
+from botend.services.ptr_mplus_atlas.observations import collect_observations, fight_evidence
+from botend.services.ptr_mplus_atlas.storage import cached_runs, prepare_sample, project_dungeon, refresh_discovered, store_sample
+
+START = datetime(2026, 12, 14, 12, tzinfo=timezone.utc)
+CODE = 'AbCdEfGh12345678'
+
+
+def report(*, encounter=60725, kill=True, pulls=(), events=()):
+    return dict(code=CODE, zone=64, time=START.timestamp() * 1000, actors=[
+        dict(id=10, gameID=43537, original='', name='Stonecore Earthshaper', type='NPC', subType='NPC', petOwner=None),
+        dict(id=11, gameID=9012, name='召唤物', type='NPC', subType='Unknown', petOwner=None),
+        dict(id=12, gameID=742, name='玩家宠物', type='NPC', subType='NPC', petOwner=1),
+        dict(id=1, gameID=0, name='玩家', type='Player', subType='Mage', petOwner=None),
+    ], fight=dict(id=3, encounterID=encounter, keystoneLevel=16, kill=kill, startTime=1000,
+                  endTime=121000, dungeonPulls=list(pulls)), events=list(events))
+
+
+def event(kind, sid, source=10, target=1, **other):
+    return dict(timestamp=2000, type=kind, abilityGameID=sid, sourceID=source, targetID=target, **other)
+
+
+class PtrMplusAtlasTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.version = '12.2.0.71371'
+        cls.build = PtrAtlasBuild.objects.create(version=cls.version, zone_id=64, released_at=START - timedelta(days=1))
+        cls.digest = 'f' * 64
+        PtrAtlasAsset.objects.create(digest=cls.digest, media_type='image/webp', content=b'fixture')
+        cls.dungeon = PtrAtlasDungeon.objects.create(build=cls.build, map_id=725, encounter_id=60725, name='巨石之核',
+            client_data=dict(id=725, name='巨石之核', icon=None, bosses=[], journal=[],
+                             floors=[dict(id=2, image=cls.digest)], bounds={'2': [-1, -1, 1, 1]}, names={},
+                             spells={'1330552': dict(name='群体净化', description='对敌人施放净化。')}))
+        project_dungeon(cls.dungeon)
+        cls.discovered = PtrMplusFight.objects.create(report_code=CODE, fight_id=3, zone_id=64, encounter_id=60725,
+            keystone_level=16, is_timed=True, fight_started_at=START + timedelta(seconds=1))
+
+    def test_enemy_attribution_and_map_points(self):
+        source = report(events=[
+            event('cast', 4, source=1), event('cast', 5, source=12),
+            event('applydebuff', 317898, target=10),
+            event('begincast', 1330552, mapID=2, x=0, y=0, resourceActor=1),
+            event('interrupt', 15, source=1, target=10, extraAbilityGameID=1330552),
+            event('interrupt', 15, source=11, target=10, extraAbilityGameID=1330552),
+            event('dispel', 1330552, extraAbilityGameID=42),
+            event('summon', 45, target=11),
+            event('cast', 46, source=11, mapID=55, x=0, y=0, resourceActor=1),
+            event('applydebuff', 47), event('removedebuff', 47),
+            event('dispel', 48, source=1, target=1, extraAbilityGameID=47),
+        ])
+        source['aura_lifecycle'] = True
+        result = collect_observations(source, self.dungeon.client_data)
+        units = {u['id']: u for u in result['units']}
+        self.assertEqual(set(units), {43537, 9012})
+        self.assertEqual(result['excluded'], {'blinding_sleet_self': 1})
+        self.assertEqual(units[9012]['roles'], ['summon', 'unknown'])
+        self.assertEqual(units[9012]['points'], [])
+        self.assertEqual(units[43537]['points'], [[2, 0.5, 0.5, 1]])
+        self.assertEqual(units[43537]['spells']['1330552']['types'], {
+            'begincast': 1, 'interrupt': 1, 'dispel_cast': 1,
+        })
+        self.assertEqual(units[43537]['spells']['47']['types'], {'applydebuff': 1, 'dispel': 1})
+        self.assertNotIn('317898', units[43537]['spells'])
+        source.pop('aura_lifecycle')
+        old = collect_observations(source, self.dungeon.client_data)
+        self.assertNotIn('dispel', old['units'][0]['spells']['47']['types'])
+
+    def test_iron_docks_completion_is_distinct_from_timing(self):
+        kills = [dict(encounterID=boss, kill=True, endTime=101000)
+                 for boss in (1749, 1748, 1750, 1754)]
+        incomplete = report(encounter=161195, kill=False, pulls=kills[:-1])
+        self.assertIsNone(fight_evidence(incomplete))
+        completed = report(encounter=161195, kill=False, pulls=kills)
+        completed['fight']['endTime'] = 2_300_000
+        evidence = fight_evidence(completed)
+        self.assertEqual(evidence['completion'], 'iron_docks_four')
+        self.assertIsNone(evidence['log_build'])
+
+    def test_incremental_reuses_discovery_budget_and_publishes_only_complete_pages(self):
+        source = report(events=[])
+        client = Mock()
+        client._wcl_quota_exhausted, client._wcl_last_error = True, 'budget_wait'
+        client._wcl_retry_at = django_timezone.now()
+        first = dict(startTime=source['time'], zone=dict(id=64), fights=[source['fight']],
+                     masterData=dict(actors=source['actors']),
+                     events=dict(data=[event('begincast', 1330552)], nextPageTimestamp=2000))
+        client._wcl_graphql.side_effect = [{'reportData': {'report': first}}, None]
+        result = refresh_discovered(client=client, max_fights=1)
+        self.assertEqual((result['deferred'], PtrAtlasSample.objects.count()), (1, 0))
+        client._wcl_graphql.side_effect = [
+            {'reportData': {'report': first}},
+            {'reportData': {'report': {'events': dict(
+                data=[event('interrupt', 15, source=1, target=10, extraAbilityGameID=1330552)],
+                nextPageTimestamp=None)}}},
+        ]
+        result = refresh_discovered(client=client, max_fights=1)
+        self.assertEqual(result['inserted'], 1)
+        self.assertEqual(refresh_discovered(client=client, max_fights=1)['attempted'], 0)
+        self.assertEqual(PtrAtlasSample.objects.count(), 1)
+        self.dungeon.refresh_from_db()
+        self.assertEqual(self.dungeon.projection['units'][0]['spells'][0]['types'], {'begincast': 1, 'interrupt': 1})
+        self.assertIsNone(self.dungeon.projection['runs'][0]['log_build'])
+        page = self.client.get(reverse('portal_ptr_mplus_atlas'))
+        self.assertEqual(page.context['atlas']['spells']['1330552']['name'], '群体净化')
+        asset = self.client.get(reverse('portal_ptr_mplus_atlas_asset', args=[self.digest]))
+        self.assertEqual(asset.headers['Content-Type'], 'image/webp')
+        self.assertIn('immutable', asset.headers['Cache-Control'])
+        self.assertContains(self.client.get(reverse('portal_navigation')), '/portal/ptr/mplus/monsters/')
+
+    def test_incremental_refreshes_client_from_repo_cache_when_media_root_is_empty(self):
+        repo = Path('atlas-repo')
+        staged = repo / '.cache' / 'ptr-mplus-atlas' / 'source' / self.version
+        source = report(events=[event('cast', 1330552)])
+        client = Mock()
+        client._wcl_graphql.return_value = {'reportData': {'report': dict(
+            startTime=source['time'], zone=dict(id=64), fights=[source['fight']],
+            masterData=dict(actors=source['actors']), events=dict(data=source['events'], nextPageTimestamp=None),
+        )}}
+        with (
+            override_settings(MEDIA_ROOT='', BASE_DIR=repo),
+            patch.object(Path, 'is_file', autospec=True,
+                         side_effect=lambda path: path == staged / 'assets' / 'builds.json') as ready,
+            patch('botend.services.ptr_mplus_atlas.storage.import_client') as refresh,
+        ):
+            self.assertEqual(refresh_discovered(client=client, max_fights=1)['inserted'], 1)
+            self.assertEqual(PtrAtlasSample.objects.count(), 1)
+            self.assertEqual(refresh_discovered(client=client, max_fights=1)['attempted'], 0)
+        ready.assert_called_once_with(staged / 'assets' / 'builds.json')
+        refresh.assert_called_once_with(self.version, staged / 'db2', staged / 'assets', ())
+
+    def test_build_isolation_falls_back_to_handbook(self):
+        next_build = PtrAtlasBuild.objects.create(version='12.2.0.71372', zone_id=64,
+                                                  released_at=START - timedelta(hours=1))
+        data = dict(self.dungeon.client_data, id=3062, name='斯雷加坚守之地',
+                    journal=[dict(id=2913, name='深痕工头', description='', spells=[222])])
+        unsupported = PtrAtlasDungeon.objects.create(build=next_build, map_id=3062, encounter_id=63062,
+                                                     name=data['name'], client_data=data)
+        project_dungeon(unsupported)
+        client = Mock()
+        self.assertEqual(refresh_discovered(client=client, version=self.version)['attempted'], 0)
+        client._wcl_graphql.assert_not_called()
+        newest = self.client.get(reverse('portal_ptr_mplus_atlas'))
+        self.assertEqual(newest.context['atlas']['units'][0]['name'], '深痕工头')
+        self.assertEqual(newest.context['atlas']['runs'], [])
+        self.assertNotContains(newest, '巨石之核')
+        self.assertContains(self.client.get(reverse('portal_ptr_mplus_atlas'), {'build': self.version}), '巨石之核')
+
+    def test_monitor_uses_existing_discovery_client_for_atlas(self):
+        monitor = PtrMplusMonitor(None, Mock())
+        prefix = 'botend.controller.plugins.portal.PtrMplusMonitor.'
+        with (patch(prefix + 'sync_ptr_mplus', return_value={'enabled': True, 'zone_id': 64}),
+              patch(prefix + 'publish_ptr_mplus_snapshots', return_value={}),
+              patch(prefix + 'refresh_discovered', return_value={'inserted': 1}) as refresh):
+            self.assertTrue(monitor.scan())
+        refresh.assert_called_once_with(client=monitor)
+        self.assertIn('"atlas": {"inserted": 1}', monitor.task.flag)
+
+    def test_incremental_uses_report_start_at_both_build_boundaries(self):
+        upper = START + timedelta(seconds=5)
+        self.build.released_at = START
+        self.build.save(update_fields=['released_at'])
+        PtrAtlasBuild.objects.create(version='12.2.0.71372', zone_id=64, released_at=upper)
+        ms = timedelta(milliseconds=1)
+        specimens = {
+            11: (START - ms, START - ms),
+            12: (START, START - ms),
+            13: (START, START),
+            14: (upper - ms, upper),
+            15: (upper, upper),
+        }
+        for fight_id, (discovered_at, _) in specimens.items():
+            PtrMplusFight.objects.create(
+                report_code=CODE, fight_id=fight_id, zone_id=64, encounter_id=60725,
+                keystone_level=16, is_timed=True, fight_started_at=discovered_at,
+            )
+        self.discovered.is_timed = False
+        self.discovered.save(update_fields=['is_timed'])
+
+        def wcl_response(query, variables, *, retries):
+            fight_id = variables['id']
+            source = report(events=[event('cast', 1330552)])
+            source['fight']['id'] = fight_id
+            return {'reportData': {'report': dict(
+                startTime=specimens[fight_id][1].timestamp() * 1000 - source['fight']['startTime'],
+                zone=dict(id=64), fights=[source['fight']], masterData=dict(actors=source['actors']),
+                events=dict(data=source['events'], nextPageTimestamp=None),
+            )}}
+
+        client = Mock()
+        client._wcl_graphql.side_effect = wcl_response
+        result = refresh_discovered(client=client, version=self.version)
+        self.assertEqual(result['inserted'], 1)
+        self.assertEqual(result['outside_build_window'], 2)
+        self.assertEqual({call.args[1]['id'] for call in client._wcl_graphql.call_args_list}, {12, 13, 14})
+        self.assertEqual(PtrAtlasSample.objects.get().fight_id, 13)
+        self.assertEqual(refresh_discovered(client=client, version=self.version)['attempted'], 0)
+
+    def test_replay_preserves_history_and_marks_mixed_source_times(self):
+        release = START + timedelta(seconds=1)
+        self.build.released_at = release
+        self.build.save(update_fields=['released_at'])
+        release_ms = int(release.timestamp() * 1000)
+        items = []
+        for fight_id, started_at in ((10, release_ms - 1), (11, release_ms)):
+            source = report(events=[event('cast', 1330552)])
+            source['fight']['id'] = fight_id
+            source['time'] = started_at - source['fight']['startTime']
+            items.append(Mock(read_bytes=Mock(return_value=json.dumps(source).encode())))
+        imported, summary = cached_runs(items, {725: self.dungeon.client_data})
+        self.assertEqual(summary['selected'], 2)
+        for evidence, observations in imported[725]:
+            self.assertTrue(store_sample(self.dungeon, evidence, observations))
+            self.assertFalse(store_sample(self.dungeon, evidence, observations))
+        with patch('botend.services.ptr_mplus_atlas.storage.PUBLIC_SAMPLE_LIMIT', 1):
+            project_dungeon(self.dungeon)
+        payload = self.client.get(reverse('portal_ptr_mplus_atlas')).context['atlas']
+        self.assertEqual([run['before_release'] for run in payload['runs']], [True, False])
+        self.assertEqual([run['log_build'] for run in payload['runs']], [None, None])
+        self.assertEqual(payload['spells']['1330552']['description'], '对敌人施放净化。')
+        self.assertEqual(len(payload['units'][0]['spells'][0]['evidence']), 2)
+
+    def test_wcl_windows_keep_separate_instances_retries_and_trailing_events(self):
+        pulls = [
+            dict(id=10, name='前次首领', encounterID=1056, startTime=1000, endTime=8500, kill=False),
+            dict(id=11, name='再次首领', encounterID=1056, startTime=6500, endTime=14000, kill=True),
+        ]
+        source = report(pulls=pulls, events=[
+            event('cast', 101, sourceInstance=1),
+            dict(event('cast', 101, sourceInstance=1), timestamp=7100),
+            dict(event('damage', 102, sourceInstance=2), timestamp=7200),
+            dict(event('damage', 103, sourceInstance=3), timestamp=7300),
+            dict(event('cast', 101, sourceInstance=2), timestamp=9500),
+            dict(event('damage', 104, sourceInstance=1), timestamp=10000),
+        ])
+        evidence, payload = prepare_sample(source, self.dungeon.client_data)
+        self.assertTrue(store_sample(self.dungeon, evidence, payload))
+        project_dungeon(self.dungeon)
+        url = reverse('portal_ptr_mplus_atlas')
+        result = self.client.get(url, {'map': 725, 'review': f'{CODE}-3'}).json()
+        first, second = result['waves']
+        self.assertEqual([first['attempt'], second['attempt']], [1, 2])
+        self.assertEqual([first['kill'], second['kill']], [False, True])
+        self.assertEqual(first['units'][0]['instances'], 1)
+        self.assertEqual(first['units'][0]['spells'][0]['types'], {'cast': 2})
+        self.assertEqual({s['id'] for s in second['units'][0]['spells']}, {101, 102})
+        self.assertEqual({s['id'] for s in result['unassigned'][0]['spells']}, {103, 104})
+        self.assertEqual(result['counts'], {'assigned': 4, 'unassigned': 2})
+        self.assertEqual(self.client.get(url, {'map': 725, 'review': f'{CODE}-19'}).status_code, 404)
+
+    def test_without_wcl_boundaries_only_a_closed_death_window_is_inferred(self):
+        source = report(events=[
+            dict(event('cast', 1, sourceInstance=9), timestamp=1100),
+            dict(event('applydebuff', 100, sourceInstance=9), timestamp=1200),
+            dict(event('cast', 101, sourceInstance=1), timestamp=2000),
+            dict(event('cast', 102, sourceInstance=2), timestamp=2500),
+            dict(event('death', 1, source=1, target=10, targetInstance=1), timestamp=3000),
+            dict(event('death', 1, source=1, target=10, targetInstance=2), timestamp=4000),
+            dict(event('cast', 103, sourceInstance=3), timestamp=4200),
+        ])
+        replay = collect_observations(source, self.dungeon.client_data)['review']
+        self.assertEqual(len(replay['waves']), 1)
+        wave = replay['waves'][0]
+        self.assertEqual((wave['source'], wave['start'], wave['end']), ('events', 1000, 3001))
+        self.assertEqual(wave['units'][0]['instances'], 2)
+        self.assertEqual({s['id'] for s in replay['unassigned'][0]['spells']}, {100, 103})
+
+    def test_periodic_effects_and_reflection_use_explicit_evidence(self):
+        def effect(kind, aura, target):
+            return {'Effect': kind, 'EffectAura': aura, 'EffectAuraPeriod': 1500, 'ImplicitTarget_0': target}
+
+        cases = [
+            effect(6, 3, 6), effect(27, 3, 16), effect(6, 8, 1), effect(6, 3, 1), effect(6, 12, 6),
+        ]
+        record = spell_mechanics(cases, {'Attributes_1': 128, 'ID': 100}, 9000)
+        self.assertEqual([row['kind'] for row in record['effects']],
+                         ['dot', 'area_periodic', 'hot', 'periodic_unknown', 'aura'])
+        self.assertEqual(record['effects'][0]['duration'], 9000)
+        self.assertTrue(record['no_reflection'])
+        self.assertFalse(spell_mechanics(cases, {}, 0)['no_reflection'])
+        events = [
+            dict(event('cast', 1330552), timestamp=2000),
+            dict(event('removebuff', 23920, source=1, target=1), timestamp=2100),
+            dict(event('damage', 23920, source=1, target=10), timestamp=2180),
+            dict(event('damage', 23920, source=1, target=10), timestamp=2390),
+        ]
+        candidates = reflection_candidates(events, {10: {'gameID': 43537}})
+        self.assertEqual(candidates, [{'npc': 43537, 'spell': 1330552, 'pairs': [[2000, 2100, 2180]]}])

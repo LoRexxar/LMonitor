@@ -66,6 +66,7 @@
                     <div class="portal-nav-panel">
                         <a href="/portal/adventure-journal/" class="portal-quick-nav-link{% if request.path == '/portal/adventure-journal/' %} is-active{% endif %}">冒险手册</a>
                         <a href="/portal/mythic-planner/" class="portal-quick-nav-link{% if request.path == '/portal/mythic-planner/' %} is-active{% endif %}">MDT 路线</a>
+                        <a href="{% url 'portal_ptr_mplus_atlas' %}" class="portal-quick-nav-link{% if request.resolver_match.url_name == 'portal_ptr_mplus_atlas' %} is-active{% endif %}">PTR 大秘境怪物数据库</a>
                         <a href="/#section-mplus-cutoffs" class="portal-quick-nav-link">大秘境分数线</a>
                         <a href="/#section-rank" class="portal-quick-nav-link">大秘境最高限时排行</a>
                     </div>

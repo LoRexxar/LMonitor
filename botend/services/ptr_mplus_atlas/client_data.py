@@ -1,0 +1,328 @@
+"""从指定版本 DB2 与 CASC 本地导出生成底图和可读的客户端资料。"""
+
+import csv
+import hashlib
+import json
+import re
+from collections import defaultdict
+from datetime import timezone
+from io import BytesIO
+
+from django.utils.dateparse import parse_datetime
+from PIL import Image
+
+from botend.services.journal_text import JournalText
+from .labels import ALIASES, TEXT, TITLES
+from .observations import MAPS, ZONE
+from .mechanics import TRIGGER_EFFECTS, effects_for, spell_mechanics
+
+VERIFIED_TABLES = (
+    'JournalEncounter', 'JournalEncounterCreature', 'JournalInstance', 'JournalEncounterSection', 'JournalSectionXDifficulty.enUS',
+    'Spell', 'SpellName', 'SpellEffect.enUS', 'SpellMisc.enUS', 'SpellTargetRestrictions.enUS', 'Difficulty',
+)
+SUPPLEMENTAL_TABLES = (
+    'MapChallengeMode', 'UiMapAssignment', 'UiMapGroupMember', 'UiMapXMapArt', 'UiMapArt',
+    'UiMapArtStyleLayer', 'UiMapArtTile', 'SpellDuration', 'SpellRadius', 'SpellRange', 'SpellCastTimes',
+    'SpellDispelType', 'SpellMechanic', 'SpellAuraOptions', 'SpellCategories',
+)
+REFERENCE_BUILD = '12.2.0.71371'
+SCHOOLS = ('物理', '神圣', '火焰', '自然', '冰霜', '暗影', '奥术')
+
+
+# 该 PTR 轮换内经场次核对的 NPC 与冒险手册生物项，二元组为手册编号和生物顺序。
+JOURNAL_NPC_NAMES = {
+    43438: (110, 0), 43214: (111, 0), 42188: (112, 0), 42333: (113, 0),
+    81305: (1235, 0), 81297: (1235, 1), 80816: (1236, 0), 80805: (1236, 1), 80808: (1236, 2),
+    79852: (1237, 0), 83612: (1238, 0), 83616: (1238, 1), 83613: (1238, 2),
+    131318: (2157, 0), 131817: (2131, 0), 131383: (2130, 0), 133007: (2158, 0),
+    162100: (2388, 0), 162099: (2407, 0), 162133: (2407, 0), 166085: (2407, 0),
+    162103: (2415, 0), 165556: (2415, 1), 162102: (2421, 0),
+    184018: (2487, 0), 184124: (2484, 0), 184422: (2476, 0), 184125: (2479, 0), 191220: (2479, 0),
+    231861: (2659, 0), 231864: (2660, 0), 239636: (2660, 0), 231863: (2661, 0), 231865: (2662, 0),
+    247570: (2810, 0), 247572: (2810, 1), 248595: (2811, 0), 248605: (2812, 0),
+}
+
+
+def rows(path):
+    with path.open(encoding='utf-8-sig', newline='') as stream:
+        yield from csv.DictReader(stream)
+
+
+def index(records, key='ID'):
+    return {int(row[key]): row for row in records}
+
+
+def checksum(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def build_sources(build, db2, assets):
+    casc = next((row for row in json.loads((assets / 'builds.json').read_bytes())['wowxptr']
+                 if row['version'] == build), None)
+    if not casc:
+        raise ValueError('CASC 构建清单未找到请求的 wowxptr 版本')
+    release = parse_datetime(casc['created_at'])
+    if release is None:
+        raise ValueError('CASC 构建清单缺少有效日期')
+    hashes = {}
+    for key in VERIFIED_TABLES:
+        path = db2 / f'{key}.csv'
+        meta = json.loads(path.with_suffix('.csv.manifest.json').read_bytes())
+        identity = meta['identity']
+        digest = checksum(path)
+        locale = 'enUS' if key.endswith('.enUS') else 'zhCN'
+        if (identity['build'] != build or identity['branch'] != 'ptr' or identity['table'] != key.split('.')[0]
+                or identity['locale'] != locale or digest != meta['sha256']):
+            raise ValueError(f'核心 DB2 来源不符 {path.name}')
+        hashes[path.name] = digest
+    supplemental = {}
+    for key in SUPPLEMENTAL_TABLES:
+        path = assets / f'{key}.csv'
+        supplemental[path.name] = checksum(path)
+    for key in ('Creature', 'units'):
+        path = assets / f'{key}.csv'
+        if path.exists():
+            supplemental[path.name] = checksum(path)
+    scope = assets / 'atlas-source.json'
+    if scope.exists():
+        meta = json.loads(scope.read_bytes())
+        if (meta['branch'], meta['product'], meta['build'], meta['build_config'], meta['supplemental_db2']) != (
+                'ptr', 'wowxptr', build, casc['build_config'], supplemental):
+            raise ValueError('补充 DB2 与 CASC 来源清单和实际构建不一致')
+    elif build != REFERENCE_BUILD:
+        raise ValueError('此构建需要补充 DB2 与 CASC 来源清单 atlas-source.json')
+    return dict(branch='ptr', product='wowxptr', build=build, zone=ZONE,
+                released_at=(release if release.tzinfo else release.replace(tzinfo=timezone.utc)).isoformat(),
+                casc={key: casc[key] for key in ('build_config', 'product_config', 'cdn_config')},
+                verified_db2=hashes, supplemental_db2=supplemental)
+
+
+def picture(assets, image, quality=89):
+    out = BytesIO()
+    image.save(out, 'WEBP', quality=quality)
+    data = out.getvalue()
+    key = hashlib.sha256(data).hexdigest()
+    assets[key] = data
+    return key
+
+
+def file_picture(images, path, max_size=None):
+    with Image.open(path) as file:
+        image = file.convert('RGBA')
+        if max_size:
+            image.thumbnail((max_size, max_size))
+    return picture(images, image)
+
+
+def map_data(db2, source, images):
+    challenges = index(rows(source / 'MapChallengeMode.csv'), 'MapID')
+    instances = index(rows(db2 / 'JournalInstance.csv'), 'MapID')
+    floors = index(rows(source / 'UiMapGroupMember.csv'), 'UiMapID')
+    arts = index((r for r in rows(source / 'UiMapXMapArt.csv') if r['PhaseID'] == '0'), 'UiMapID')
+    styles = index(rows(source / 'UiMapArt.csv'))
+    layers = index((r for r in rows(source / 'UiMapArtStyleLayer.csv') if r['LayerIndex'] == '0'), 'UiMapArtStyleID')
+    tiles = defaultdict(dict)
+    for row in rows(source / 'UiMapArtTile.csv'):
+        if row['LayerIndex'] == '0':
+            tiles[int(row['UiMapArtID'])][int(row['ColIndex']), int(row['RowIndex'])] = row['FileDataID']
+    output = {}
+    for encounter, map_id in MAPS.items():
+        instance, challenge = instances[map_id], challenges[map_id]
+        icon = source / (instance['ButtonSmallFileDataID'] + '.blp')
+        output[map_id] = dict(
+            id=map_id, encounter=encounter, challenge=int(challenge['ID']), name=instance['Name_lang'],
+            icon=file_picture(images, icon, 96) if icon.is_file() else None,
+            timer=int(challenge['CriteriaCount_0']), floors=[], bosses=[], bounds={}, journal=[],
+        )
+    for row in rows(source / 'UiMapAssignment.csv'):
+        map_id, ui = int(row['MapID']), int(row['UiMapID'])
+        if map_id not in output:
+            continue
+        dungeon = output[map_id]
+        region = [float(row[f'Region_{n}']) for n in (0, 1, 3, 4)]
+        ui_key = str(ui)
+        if ui_key in dungeon['bounds']:
+            if dungeon['bounds'][ui_key] != region:
+                raise ValueError(f'楼层 {ui} 存在多套边界')
+            continue
+        if region[0] >= region[2] or region[1] >= region[3]:
+            raise ValueError(f'楼层 {ui} 边界无效')
+        dungeon['bounds'][ui_key] = region
+        if ui in arts:
+            art = int(arts[ui]['UiMapArtID'])
+            layer = layers[int(styles[art]['UiMapArtStyleID'])]
+            width, height, tw, th = [int(layer[k]) for k in ('LayerWidth', 'LayerHeight', 'TileWidth', 'TileHeight')]
+            canvas = Image.new('RGBA', (width, height))
+            missing = []
+            for x in range(0, width, tw):
+                for y in range(0, height, th):
+                    file_id = tiles[art].get((x // tw, y // th))
+                    path = source / 'tiles' / f'{file_id}.blp'
+                    if not path.is_file():
+                        missing.append(file_id)
+                        continue
+                    with Image.open(path) as tile:
+                        if tile.size != (tw, th):
+                            raise ValueError(f'切片 {file_id} 尺寸异常')
+                        canvas.paste(tile.convert('RGBA'), (x, y))
+            image = None if missing else picture(images, canvas)
+        else:
+            width, height, image = 0, 0, None
+        floor = floors.get(ui, {})
+        dungeon['floors'].append(dict(id=ui, name=floor.get('Name_lang') or dungeon['name'],
+                                      order=int(floor.get('FloorIndex', 0)), image=image, width=width, height=height))
+    instance_maps = {instances[map_id]['ID']: map_id for map_id in output}
+    journal_difficulties = defaultdict(set)
+    for row in rows(db2 / 'JournalSectionXDifficulty.enUS.csv'):
+        journal_difficulties[row['JournalEncounterSectionID']].add(int(row['DifficultyID']))
+    journal_spells = defaultdict(set)
+    for row in rows(db2 / 'JournalEncounterSection.csv'):
+        sid = int(row['SpellID'])
+        difficulties = journal_difficulties[row['ID']]
+        if sid and (not difficulties or 8 in difficulties):
+            journal_spells[int(row['JournalEncounterID'])].add(sid)
+    for row in rows(db2 / 'JournalEncounter.csv'):
+        map_id = instance_maps.get(row['JournalInstanceID'])
+        if map_id is None:
+            continue
+        dungeon = output[map_id]
+        ui, jid = int(row['UiMapID']), int(row['ID'])
+        boss = dict(id=jid, name=row['Name_lang'], order=int(row['OrderIndex']), description=row['Description_lang'])
+        dungeon['journal'].append(dict(boss, spells=sorted(journal_spells[jid])))
+        x, y = float(row['Map_0']), float(row['Map_1'])
+        if str(ui) in dungeon['bounds'] and 0 < x < 1 and 0 < y < 1:
+            dungeon['bosses'].append(dict(boss, floor=ui, x=x, y=y))
+    for dungeon in output.values():
+        dungeon['floors'].sort(key=lambda floor: (floor['order'], floor['id']))
+        dungeon['journal'].sort(key=lambda boss: boss['order'])
+    return output
+
+
+def creature_data(db2, source, ids, build):
+    official = source / 'Creature.csv'
+    if not official.exists():
+        official = source / 'units.csv'
+    names = {int(row['ID']): dict(name=row['Name_lang'], source='client')
+             for row in rows(official) if int(row['ID']) in ids and row.get('Name_lang')} if official.exists() else {}
+    available = {JOURNAL_NPC_NAMES[npc] for npc in ids & JOURNAL_NPC_NAMES.keys()}
+    if available:
+        journal = {}
+        for row in rows(db2 / 'JournalEncounterCreature.csv'):
+            key = (int(row['JournalEncounterID']), int(row['OrderIndex']))
+            if key in available and row['Name_lang']:
+                journal[key] = row['Name_lang']
+        for npc in ids - names.keys():
+            name = journal.get(JOURNAL_NPC_NAMES.get(npc))
+            if name:
+                names[npc] = dict(name=name, source='client')
+    if build == REFERENCE_BUILD:
+        for npc in ids - names.keys():
+            if npc in ALIASES:
+                names[npc] = dict(name=ALIASES[npc], source='translation')
+    return names
+
+
+def spell_tables(db2, source, ids):
+    texts = index(rows(db2 / 'Spell.csv'))
+    needed = set(ids)
+    pending = list(ids)
+    while pending:
+        row = texts.get(pending.pop(), {})
+        text = row.get('Description_lang', '') + row.get('AuraDescription_lang', '')
+        for value in re.findall(r'\$(?:@spell\w+?)?(\d+)', text, flags=re.I):
+            sid = int(value)
+            if sid not in needed:
+                needed.add(sid)
+                pending.append(sid)
+    effects_path = db2 / 'SpellEffect.enUS.csv'
+    effects = [row for row in rows(effects_path) if int(row['SpellID']) in needed]
+    children = {int(row['EffectTriggerSpell']) for row in effects if int(row['EffectTriggerSpell']) > 0
+                and (int(row['Effect']) in TRIGGER_EFFECTS or int(row['EffectAura']) in {23, 227})}
+    children -= needed
+    if children:
+        effects.extend(row for row in rows(effects_path) if int(row['SpellID']) in children)
+        needed.update(children)
+    tables = dict(Spell=[texts[sid] for sid in needed if sid in texts],
+                  SpellName=[r for r in rows(db2 / 'SpellName.csv') if int(r['ID']) in needed],
+                  SpellEffect=effects, Difficulty=list(rows(db2 / 'Difficulty.csv')))
+    del texts
+    for key in ('SpellDuration', 'SpellRadius', 'SpellRange'):
+        tables[key] = list(rows(source / f'{key}.csv'))
+    for key in ('SpellMisc', 'SpellTargetRestrictions'):
+        tables[key] = [r for r in rows(db2 / f'{key}.enUS.csv') if int(r['SpellID']) in needed]
+    for key in ('SpellAuraOptions', 'SpellCategories'):
+        tables[key] = [r for r in rows(source / f'{key}.csv') if int(r['SpellID']) in needed]
+    return tables
+
+
+def spell_data(db2, source, ids, build, images):
+    tables = spell_tables(db2, source, ids)
+    journal = JournalText(tables)
+    cast_times = index(rows(source / 'SpellCastTimes.csv'))
+    dispel_types = index(rows(source / 'SpellDispelType.csv'))
+    mechanics = index(rows(source / 'SpellMechanic.csv'))
+    categories = defaultdict(list)
+    for row in tables['SpellCategories']:
+        categories[int(row['SpellID'])].append(row)
+    spell_images = {}
+    spells = {}
+    for sid in sorted(ids | set(journal.names)):
+        row = journal.spells.get(sid, {})
+        name = journal.names.get(sid, {}).get('Name_lang') or row.get('Name_lang')
+        if not name:
+            continue
+        misc = next(iter(journal.select(journal.misc.get(sid, []), 8)), {})
+        category = next(iter(journal.select(categories[sid], 8)), {})
+        text = row.get('Description_lang') or row.get('AuraDescription_lang') or ''
+        if build == REFERENCE_BUILD:
+            # 该版本的剑刃风暴漏写 'a'，同一记录的光环正文保留了正确的半径变量。
+            text = text.replace('$13313221码', '$1331322a1码')
+        text = text.replace('$?|diff', '$?DIFF').replace('$q%', '（动态比例）')
+        desc, dynamic = journal.resolve(text, sid, 8)
+        desc = re.sub(r'(?:（动态数值）|\d+(?:\.\d+)?)点(?=[\u4e00-\u9fff]{0,6}伤害)', '', desc)
+        desc = re.sub(r'(?<![\d.])0(?=%|秒|码)', '（动态数值）', desc)
+        mask = int(misc.get('SchoolMask', 0))
+        school = [label for bit, label in enumerate(SCHOOLS) if mask & (1 << bit)]
+        cast = cast_times.get(int(misc.get('CastingTimeIndex', 0)))
+        dispel = int(category.get('DispelType', 0))
+        mechanic = mechanics.get(int(category.get('Mechanic', 0)), {}).get('StateName_lang', '')
+        file_id = int(misc.get('SpellIconFileDataID', 0))
+        if file_id and file_id not in spell_images:
+            raw = source / 'icons' / f'{file_id}.blp'
+            jpg = source / 'icons' / f'{file_id}.jpg'
+            path = raw if raw.is_file() else jpg
+            spell_images[file_id] = file_picture(images, path, 64) if path.is_file() else None
+        effects = journal.effects.get(sid, [])
+        selected = effects_for(journal, effects)
+        duration = journal.duration.get(int(misc.get('DurationIndex', 0)), {})
+        mechanics_data = spell_mechanics(selected, misc, int(duration.get('Duration') or 0))
+        radius_ids = {int(r.get(f'EffectRadiusIndex_{slot}') or 0) for r in selected for slot in (0, 1)}
+        radius = sorted({float(journal.radius[r]['Radius']) for r in radius_ids
+                         if r in journal.radius and float(journal.radius[r]['Radius']) > 0})
+        ranges = journal.ranges.get(int(misc.get('RangeIndex', 0)), {})
+        distance = sorted({float(ranges[k]) for k in ('RangeMax_0', 'RangeMax_1')
+                           if ranges.get(k) and float(ranges[k]) > 0})
+        data = dict(name=name, name_source='client', description=desc, description_source='client' if desc else '',
+                    school=school, cast=int(cast['Base']) if cast else None, dynamic=bool(dynamic),
+                    dispel=dispel_types.get(dispel, {}).get('Name_lang', '') if dispel in {1, 2, 3, 4, 9} else '',
+                    bleed=dispel == 11 or '流血' in mechanic,
+                    icon=spell_images.get(file_id), radius=radius, range=distance, mechanic=mechanic, **mechanics_data)
+        if build == REFERENCE_BUILD and name in TITLES:
+            data.update(original=name, name=TITLES[name], name_source='translation')
+        if build == REFERENCE_BUILD and re.search('[a-zA-Z]{3,}', desc):
+            translated = TEXT.get(sid, desc)
+            for key, value in (TITLES | {'Time Sink': '时间沉降', 'Triggered Explosion': '引爆'}).items():
+                translated = translated.replace(key, value)
+            if translated != desc:
+                data.update(source_text=desc, description=translated, description_source='translation')
+        spells[sid] = data
+    # 原型经核对的 WCL 名称与已下载的图标。增加新构建时，保留日志名，重新导入该构建客户端图标。
+    extras = source / 'extra.json'
+    if build == REFERENCE_BUILD and extras.exists() and 1335550 in ids and 1335550 not in spells:
+        entry = next((r for r in json.loads(extras.read_bytes()) if r['gameID'] == 1335550), None)
+        icon = source / 'icons' / 'extra.jpg'
+        if entry:
+            spells[1335550] = dict(name=entry['name'], name_source='wcl', description='',
+                                   icon=file_picture(images, icon, 64) if icon.is_file() else None)
+    return spells
