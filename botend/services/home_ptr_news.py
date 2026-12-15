@@ -19,6 +19,11 @@ _OTHER_TEST = re.compile(r'\b(?:forever|classic)\b|无限服|怀旧服|[\[【](?
                          r'魔兽世界[》]?[：:]?\s*[“「]?(?:无限|永恒)', re.I)
 
 
+def has_feedback_title(row):
+    titles = '\n'.join(row.get(key) or '' for key in ('title', 'title_cn'))
+    return 'feedback' in titles.casefold() or '反馈' in titles
+
+
 def is_ptr_official_bluepost(row):
     titles = '\n'.join(row.get(key) or '' for key in ('title', 'title_cn'))
     board = (row.get('forum_category') or {}).get('name') or row.get('blizzard_topic__category__name') or ''
@@ -29,7 +34,7 @@ def is_ptr_official_bluepost(row):
 
 def is_ptr_dev_notes_bluepost(row):
     titles = '\n'.join(row.get(key) or '' for key in ('title', 'title_cn'))
-    return (is_ptr_official_bluepost(row) and 'feedback' not in titles.casefold() and '反馈' not in titles
+    return (is_ptr_official_bluepost(row) and not has_feedback_title(row)
             and bool(_DEV_NOTES.search(titles)))
 
 

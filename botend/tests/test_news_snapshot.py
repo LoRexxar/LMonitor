@@ -50,7 +50,7 @@ class NewsSnapshotTests(TestCase):
         return view.as_view()(self.factory.get('/', query or {}, headers=headers))
 
     def test_blizzard_feedback_is_in_archive_and_media_has_content(self):
-        feedback = WowArticle.objects.create(title='Feedback: Vixilath (Mythic)', source='blizzard_tracker',
+        feedback = WowArticle.objects.create(title='[PTR] 12.2 Feedback: Midnight Season 3 Dungeon Testing December 15th', source='blizzard_tracker',
                                              category='bluepost', publish_time=self.now)
         video = WowArticle.objects.create(title='Podcast', source='blizzard_tracker', category='bluepost',
                                           publish_time=self.now, content='',
@@ -59,7 +59,11 @@ class NewsSnapshotTests(TestCase):
         archived = ns.read_news_page({'source': 'blizzard_tracker', 'q': 'Feedback'})['data']
         self.assertEqual([(row['id'], row['category']) for row in archived], [(feedback.pk, 'bluepost')])
         latest = ns.read_home_news('blueposts', {'days': '7'})['data']
-        self.assertNotIn(feedback.pk, [row['id'] for row in latest])
+        self.assertIn(feedback.pk, [row['id'] for row in latest])
+        response = self.client.get('/portal/api/blueposts/', {'days': '7'})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(feedback.pk, [row['id'] for row in response.json()['data']])
+        self.assertNotIn(feedback.pk, [row['id'] for row in ns.read_home_ptr_news()['data']])
         self.assertTrue(next(row for row in latest if row['id'] == video.pk)['has_content'])
 
     def test_icy_veins_latest_and_source_filter_use_snapshot_without_database(self):

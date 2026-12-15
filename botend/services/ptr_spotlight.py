@@ -7,7 +7,9 @@ from zoneinfo import ZoneInfo
 from django.utils import timezone
 
 from botend.models import PtrSpotlightItem, PtrSpotlightSettings
-from botend.services.home_ptr_news import PTR_LIMIT, is_ptr_dev_notes_bluepost, is_ptr_dev_notes_mirror
+from botend.services.home_ptr_news import (
+    PTR_LIMIT, has_feedback_title, is_ptr_dev_notes_bluepost, is_ptr_dev_notes_mirror,
+)
 from botend.services.news_snapshot import read_home_ptr_news
 
 logger = logging.getLogger(__name__)
@@ -52,7 +54,7 @@ def _is_nga_url(url):
 
 def _eligible(row):
     return ((row.get('source') or '').casefold() != 'nga'
-            and not any('feedback' in (row.get(k) or '').casefold() for k in ('title', 'title_cn'))
+            and not has_feedback_title(row)
             and not any(_is_nga_url(row.get(k)) for k in ('url', 'href')))
 
 

@@ -26,7 +26,7 @@ from django.utils.http import parse_etags
 
 from botend.models import WowArticle
 from botend.services.blizzard_official_article import official_news_id
-from botend.services.home_ptr_news import PTR_LIMIT, PTR_SECTION, select_ptr_rows
+from botend.services.home_ptr_news import PTR_LIMIT, PTR_SECTION, has_feedback_title, select_ptr_rows
 from botend.services.home_news_version import home_news_version, is_home_ptr_12_2
 from botend.services.simc_benchmark_result_snapshot import _load, _lock, _write
 
@@ -243,12 +243,9 @@ def refresh_news_snapshot(*, poll=False):
                                     'count': len(home_chunk),
                                     'sources': dict(Counter(row['source'] for row in home_chunk))})
             for raw in lightweight_rows():
-                feedback = any('feedback' in (raw[key] or '').casefold() for key in ('title', 'title_cn'))
-                if feedback and raw['source'] != 'blizzard_tracker':
-                    continue
                 row = _project(raw)
                 flags = {
-                    'blueposts': row['category'] == 'bluepost' and not feedback,
+                    'blueposts': row['category'] == 'bluepost',
                     'exwind': row['source'] in ('exwind', 'blizzard_cn'),
                     'wowhead': row['source'] == 'wowhead' and row['category'] == 'news',
                     'icy_veins': row['source'] == 'icy_veins' and row['category'] == 'news',
@@ -279,7 +276,7 @@ def refresh_news_snapshot(*, poll=False):
                 if not row['title']:
                     continue
                 # The central archive stream is already ordered by -publish_time, -id.
-                if not feedback and _ptr_eligible(row):
+                if not has_feedback_title(row) and _ptr_eligible(row):
                     ptr_candidates.append(row)
                 source_counts[row['source']] += 1
                 row_month = timezone.localtime(raw['publish_time']).strftime('%Y-%m') if raw['publish_time'] else 'undated'

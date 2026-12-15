@@ -49,7 +49,7 @@ class HomePtrNewsTests(TestCase):
         PtrSpotlightSettings.objects.update(title='编辑专区', news_heading='编辑资讯', tools_heading='编辑工具')
         panel = BeautifulSoup(self.client.get('/').content, 'html.parser').select_one('#home-ptr-spotlight')
         self.assertEqual([heading.get_text(strip=True) for heading in panel.select('h2, .home-ptr-panel h3')],
-                         ['编辑专区', '编辑资讯', '开发笔记', '编辑工具'])
+                         ['编辑专区', '测试日程', '编辑资讯', '开发笔记', '编辑工具', 'PTR 改动挖掘'])
 
     def test_editorial_response_revalidates_edits_even_without_a_new_snapshot(self):
         def get(tag=''):
@@ -117,16 +117,20 @@ class HomePtrNewsTests(TestCase):
     def test_feedback_titles_excluded_before_lists_counts_and_ptr_limit(self):
         rows = [self.row(i, f'[PTR] 12.2 update {i}', author='feedback team') for i in range(1, 7)]
         rows.extend([self.row(7, 'Patch 12.2 PTR: Raid FeEdBaCk thread', title_cn='团本测试'),
-                     self.row(8, 'Patch 12.2 PTR: notes', title_cn='玩家FEEDBACK汇总')])
+                     self.row(8, 'Patch 12.2 PTR: notes', title_cn='玩家FEEDBACK汇总'),
+                     self.row(9, '[PTR] 12.2 地下城反馈'),
+                     self.row(10, '[PTR] 12.2 Dungeon Testing', title_cn='反馈：地下城测试')])
         self.publish(rows)
         expected = [6, 5, 4, 3, 2, 1]
         date_str = self.published.date().isoformat()
         with patch.object(ns.timezone, 'now', return_value=self.published):
             home = ns.read_home_news('exwind', {'start_date': date_str, 'end_date': date_str})
         archive = ns.read_news_page({'source': 'exwind'})
-        for result in (self.get()[1], home, archive):
+        self.assertEqual([row['id'] for row in self.get()[1]['data']], expected)
+        expected = list(range(10, 0, -1))
+        for result in (home, archive):
             self.assertEqual([row['id'] for row in result['data']], expected)
-        self.assertEqual(archive['meta']['total'], len(expected))
+            self.assertEqual(result['meta']['total'], len(expected))
 
     def test_development_notes_and_mirrors_do_not_consume_ordinary_news_slots(self):
         board = dict(blizzard_topic__category__game_version='test', blizzard_topic__category__external_id=353,
