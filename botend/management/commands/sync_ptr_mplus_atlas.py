@@ -6,7 +6,7 @@ from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
-from botend.services.ptr_mplus_atlas.storage import DEFAULT_BUILD, import_client, refresh_discovered
+from botend.services.ptr_mplus_atlas.storage import DEFAULT_BUILD, import_client, refresh_discovered, supplement_control
 
 
 class Command(BaseCommand):
@@ -19,12 +19,18 @@ class Command(BaseCommand):
         parser.add_argument('--replay', type=Path, help='Zone 64 公开报告事件缓存目录')
         parser.add_argument('--fetch', type=int, metavar='场次', help='按已发现的报告补采，最多 20 场')
 
+        parser.add_argument('--control', action='append', default=[], metavar='报告-场次',
+                            help='仅为指定已入库公开场次补充玩家控制证据，每次最多 6 场')
+
     def handle(self, **options):
         build, db2, assets, replay, fetch = (options[k] for k in ('build', 'db2', 'assets', 'replay', 'fetch'))
         if build and not re.fullmatch(r'12\.2\.\d{1,3}\.\d{4,8}', build):
             raise CommandError('请输入 12.2 PTR 的完整客户端构建号')
-        if bool(db2) != bool(assets) or (replay and not db2) or (not db2 and fetch is None):
-            raise CommandError('初始化需要 --db2 和 --assets，可搭配 --replay。在线增量使用 --fetch。')
+        controls = [re.fullmatch(r'([A-Za-z0-9]{16})-([1-9][0-9]{0,7})', key) for key in options['control']]
+        if len(controls) > 6 or not all(controls):
+            raise CommandError('--control 接受报告代码-场次编号，每次最多 6 场')
+        if bool(db2) != bool(assets) or (replay and not db2) or (not db2 and fetch is None and not controls):
+            raise CommandError('初始化需要 --db2 和 --assets，可搭配 --replay。在线增量使用 --fetch，指定场次补证使用 --control。')
         if fetch is not None and not 0 <= fetch <= 20:
             raise CommandError('--fetch 的范围为 0 到 20')
         if replay and not replay.is_dir():
@@ -36,6 +42,8 @@ class Command(BaseCommand):
                 result['导入'] = import_client(build, db2, assets, sorted(replay.glob('*.json')) if replay else ())
             if fetch is not None:
                 result['增量'] = refresh_discovered(version=build, max_fights=fetch)
+            if controls:
+                result['怪物控场'] = supplement_control([(match[1], int(match[2])) for match in controls], version=build)
         except (OSError, ValueError, KeyError, TypeError, OverflowError) as error:
             raise CommandError(f'来源读取失败，既有快照保留：{error}') from error
         self.stdout.write(json.dumps(result, ensure_ascii=False, sort_keys=True))

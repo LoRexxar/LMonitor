@@ -250,6 +250,7 @@ class PtrMplusAtlasTests(TestCase):
         project_dungeon(self.dungeon)
         url = reverse('portal_ptr_mplus_atlas')
         result = self.client.get(url, {'map': 725, 'review': f'{CODE}-3'}).json()
+        self.assertAlmostEqual(self.dungeon.projection['units'][0]['first_progress'], 1000 / 120000)
         first, second = result['waves']
         self.assertEqual([first['attempt'], second['attempt']], [1, 2])
         self.assertEqual([first['kill'], second['kill']], [False, True])
@@ -298,3 +299,83 @@ class PtrMplusAtlasTests(TestCase):
         ]
         candidates = reflection_candidates(events, {10: {'gameID': 43537}})
         self.assertEqual(candidates, [{'npc': 43537, 'spell': 1330552, 'pairs': [[2000, 2100, 2180]]}])
+
+    def test_client_verdict_requires_direct_single_target_and_separates_interrupts(self):
+        from botend.services.ptr_mplus_atlas.decisions import classify_spell
+
+        misc = dict(Attributes_0=0, Attributes_1=4, Attributes_7=0)
+        category = dict(DefenseType=1, PreventionType=3)
+        damage = dict(Effect=2, ImplicitTarget_0=6)
+
+        def verdict(*effects, **flags):
+            return classify_spell(self.version, misc | flags, category, {'InterruptFlags': 0}, {}, effects, 0)
+
+        channel = verdict(damage)
+        self.assertEqual((channel['cast_style'], channel['interrupt']['state']), ('channel', 'likely'))
+        self.assertEqual(channel['reflection']['state'], 'likely')
+        self.assertEqual(verdict(damage, Attributes_1=128)['reflection']['state'], 'blocked')
+        self.assertEqual(verdict(damage, Attributes_7=0x20000000)['reflection']['state'], 'defends')
+        for row in (dict(damage, EffectChainTargets=3), dict(damage, ImplicitTarget_0=1),
+                    dict(damage, ImplicitTarget_0=21), dict(damage, Effect=64)):
+            self.assertEqual(verdict(row)['reflection']['state'], 'unknown')
+        self.assertEqual(verdict(dict(Effect=6, EffectMechanic=27, EffectAura=12))['controls'], ['daze'])
+        self.assertEqual(verdict(dict(Effect=6, EffectMechanic=12))['controls'], ['stun'])
+        category['PreventionType'] = 0
+        result = classify_spell(self.version, misc, category, {}, {}, [dict(Effect=68)], 2000)
+        self.assertEqual(result['controls'], ['interrupt'])
+        self.assertEqual(result['interrupt']['state'], 'unknown')
+
+    def test_control_supplement_scopes_instances_preserves_replay_and_skips_existing(self):
+        from botend.services.ptr_mplus_atlas.storage import supplement_control
+
+        source = report(pulls=[dict(id=1, name='首波', encounterID=0, startTime=1000, endTime=8500, kill=True)],
+                        events=[event('cast', 101, sourceInstance=1)])
+        evidence, payload = prepare_sample(source, self.dungeon.client_data, digest='cache')
+        store_sample(self.dungeon, evidence, payload)
+        client = Mock()
+        rows = [event('applydebuff', 30283, 1, 10, targetInstance=1),
+                event('damage', 118905, 12, 10, hitType=10, targetInstance=2),
+                event('damage', 853, 1, 10, hitType=10), event('cast', 49576, 1, 10),
+                event('applydebuff', 30283, 11, 10)]
+        data = dict(zone={'id': 64}, startTime=source['time'], fights=[dict(source['fight'], friendlyPlayers=[1])],
+                    masterData={'actors': source['actors']}, events=dict(data=rows, nextPageTimestamp=None))
+        client._wcl_graphql.return_value = {'reportData': {'report': data}}
+        key = f'{CODE}-3'
+        saved = supplement_control([(CODE, 3)], client=client)[key]
+        self.assertEqual((saved['applied'], saved['immune'], saved['attempted']), (1, 1, 1))
+        self.assertFalse(store_sample(self.dungeon, evidence, payload))
+        self.assertEqual(supplement_control([(CODE, 3)], client=client)[key]['请求'], 0)
+        client._wcl_graphql.assert_called_once()
+        result = self.client.get(reverse('portal_ptr_mplus_atlas'), {'map': 725, 'review': key}).json()
+        self.assertEqual({e['result']: e['wave'] for e in result['controls']},
+                         {'applied': 1, 'immune': 0, 'attempted': 1})
+        self.dungeon.refresh_from_db()
+        self.assertEqual(self.dungeon.projection['units'][0]['spells'][0]['types'], {'cast': 1})
+
+    def test_npc_interrupt_flags_do_not_confuse_damage_with_active_interrupts(self):
+        from botend.services.ptr_mplus_atlas.decisions import static_interrupt
+
+        def state(flags, channel=None):
+            row = dict(InterruptFlags=flags, ChannelInterruptFlags_0=channel)
+            return static_interrupt(0, 4 if channel is not None else 0, 0, 1500, 0, row)[1]
+
+        self.assertEqual(state(0x10 | 0x20), 'unlikely')
+        self.assertEqual(state(0, 0x80000), 'unlikely')
+        self.assertEqual(state(0x400), 'unknown')
+        self.assertEqual(state(0, 0x2), 'unknown')
+        self.assertEqual(state(0, 0x10000000), 'unknown')
+        self.assertEqual(state(None), 'unknown')
+
+    def test_first_progress_weights_each_run_once_and_skips_missing_actors(self):
+        from botend.services.ptr_mplus_atlas.storage import summarize
+
+        samples = []
+        for duration, times in [(10000, [9000, 7000]), (20000, [1000]), (30000, [27000]), (10000, [])]:
+            evidence, observations = prepare_sample(report(events=[event('cast', 101)]), self.dungeon.client_data)
+            evidence['duration_ms'] = duration
+            observations['review'] = dict(waves=[dict(units=[
+                dict(id=43537, actors=[[10, i, t, t] for i, t in enumerate(times)]),
+            ])], unassigned=[dict(id=43537)])
+            samples.append(PtrAtlasSample(evidence=evidence, observations=observations))
+        self.assertEqual(summarize(self.dungeon, samples)['units'][0]['first_progress'], 0.7)
+        self.assertIsNone(summarize(self.dungeon, samples[-1:])['units'][0]['first_progress'])

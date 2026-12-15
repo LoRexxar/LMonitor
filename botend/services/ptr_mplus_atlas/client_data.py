@@ -12,6 +12,7 @@ from django.utils.dateparse import parse_datetime
 from PIL import Image
 
 from botend.services.journal_text import JournalText
+from .decisions import DIFFICULTY, classify_spell
 from .labels import ALIASES, TEXT, TITLES
 from .observations import MAPS, ZONE
 from .mechanics import TRIGGER_EFFECTS, effects_for, spell_mechanics
@@ -80,7 +81,7 @@ def build_sources(build, db2, assets):
     for key in SUPPLEMENTAL_TABLES:
         path = assets / f'{key}.csv'
         supplemental[path.name] = checksum(path)
-    for key in ('Creature', 'units'):
+    for key in ('Creature', 'units', 'SpellInterrupts'):
         path = assets / f'{key}.csv'
         if path.exists():
             supplemental[path.name] = checksum(path)
@@ -253,6 +254,8 @@ def spell_tables(db2, source, ids):
         tables[key] = [r for r in rows(db2 / f'{key}.enUS.csv') if int(r['SpellID']) in needed]
     for key in ('SpellAuraOptions', 'SpellCategories'):
         tables[key] = [r for r in rows(source / f'{key}.csv') if int(r['SpellID']) in needed]
+    path = source / 'SpellInterrupts.csv'
+    tables['SpellInterrupts'] = [r for r in rows(path) if int(r['SpellID']) in needed] if path.is_file() else []
     return tables
 
 
@@ -263,8 +266,10 @@ def spell_data(db2, source, ids, build, images):
     dispel_types = index(rows(source / 'SpellDispelType.csv'))
     mechanics = index(rows(source / 'SpellMechanic.csv'))
     categories = defaultdict(list)
-    for row in tables['SpellCategories']:
-        categories[int(row['SpellID'])].append(row)
+    interrupts = defaultdict(list)
+    for rows_by_spell, table in ((categories, 'SpellCategories'), (interrupts, 'SpellInterrupts')):
+        for row in tables[table]:
+            rows_by_spell[int(row['SpellID'])].append(row)
     spell_images = {}
     spells = {}
     for sid in sorted(ids | set(journal.names)):
@@ -272,8 +277,8 @@ def spell_data(db2, source, ids, build, images):
         name = journal.names.get(sid, {}).get('Name_lang') or row.get('Name_lang')
         if not name:
             continue
-        misc = next(iter(journal.select(journal.misc.get(sid, []), 8)), {})
-        category = next(iter(journal.select(categories[sid], 8)), {})
+        misc = next(iter(journal.select(journal.misc.get(sid, []), DIFFICULTY)), {})
+        category = next(iter(journal.select(categories[sid], DIFFICULTY)), {})
         text = row.get('Description_lang') or row.get('AuraDescription_lang') or ''
         if build == REFERENCE_BUILD:
             # 该版本的剑刃风暴漏写 'a'，同一记录的光环正文保留了正确的半径变量。
@@ -294,7 +299,11 @@ def spell_data(db2, source, ids, build, images):
             path = raw if raw.is_file() else jpg
             spell_images[file_id] = file_picture(images, path, 64) if path.is_file() else None
         effects = journal.effects.get(sid, [])
-        selected = effects_for(journal, effects)
+        selected = effects_for(journal, effects, DIFFICULTY)
+        limits = next(iter(journal.select(journal.targets.get(sid, []), DIFFICULTY)), {})
+        interruption = next(iter(journal.select(interrupts[sid], DIFFICULTY)), {})
+        cast_ms = int(cast['Base']) if cast else None
+        assessment = classify_spell(build, misc, category, interruption, limits, selected, cast_ms)
         duration = journal.duration.get(int(misc.get('DurationIndex', 0)), {})
         mechanics_data = spell_mechanics(selected, misc, int(duration.get('Duration') or 0))
         radius_ids = {int(r.get(f'EffectRadiusIndex_{slot}') or 0) for r in selected for slot in (0, 1)}
@@ -304,7 +313,7 @@ def spell_data(db2, source, ids, build, images):
         distance = sorted({float(ranges[k]) for k in ('RangeMax_0', 'RangeMax_1')
                            if ranges.get(k) and float(ranges[k]) > 0})
         data = dict(name=name, name_source='client', description=desc, description_source='client' if desc else '',
-                    school=school, cast=int(cast['Base']) if cast else None, dynamic=bool(dynamic),
+                    school=school, cast=cast_ms, dynamic=bool(dynamic), assessment=assessment,
                     dispel=dispel_types.get(dispel, {}).get('Name_lang', '') if dispel in {1, 2, 3, 4, 9} else '',
                     bleed=dispel == 11 or '流血' in mechanic,
                     icon=spell_images.get(file_id), radius=radius, range=distance, mechanic=mechanic, **mechanics_data)
@@ -324,5 +333,6 @@ def spell_data(db2, source, ids, build, images):
         icon = source / 'icons' / 'extra.jpg'
         if entry:
             spells[1335550] = dict(name=entry['name'], name_source='wcl', description='',
+                                   assessment=classify_spell(build, {}, {}, {}, {}, [], None),
                                    icon=file_picture(images, icon, 64) if icon.is_file() else None)
     return spells

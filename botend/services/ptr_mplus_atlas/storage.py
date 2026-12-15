@@ -5,6 +5,7 @@ import json
 from collections import Counter, defaultdict
 from datetime import timedelta
 from pathlib import Path
+from statistics import median
 
 from django.conf import settings
 from django.db import transaction
@@ -15,6 +16,7 @@ from django.utils.dateparse import parse_datetime
 from botend.models import PtrAtlasAsset, PtrAtlasAttempt, PtrAtlasBuild, PtrAtlasDungeon, PtrAtlasSample, PtrMplusFight
 from botend.services.ptr_mplus_collector import PtrWclClient
 from .client_data import build_sources, creature_data, map_data, spell_data
+from .npc_control import control_groups, fetch_control
 from .observations import MAPS, ZONE, collect_observations, duplicate_run, fight_evidence
 from .wcl import SampleUnavailable, fetch_report
 
@@ -42,17 +44,36 @@ def lookup_ids(observations):
     return units, spells
 
 
+def first_activity(review):
+    """同一场的所有实例只贡献一个最早活动时间，包含未归波记录。"""
+    first = {}
+    groups = [wave['units'] for wave in review.get('waves', [])] + [review.get('unassigned', [])]
+    for group in groups:
+        for entry in group:
+            npc = entry['id']
+            for actor in entry.get('actors', []):
+                if len(actor) >= 3 and actor[2] is not None:
+                    first[npc] = min(first.get(npc, actor[2]), actor[2])
+    return first
+
+
 def summarize(dungeon, samples):
     client_data = dungeon.client_data
     projection = {key: client_data[key] for key in ('id', 'name', 'icon', 'floors', 'bosses')}
-    units, runs = {}, []
+    units, runs, controls = {}, [], []
+    progress = defaultdict(list)
     used_spells = set()
     for sample in samples:
         run = len(runs)
         evidence = sample.evidence
         runs.append({key: evidence[key] for key in
                      ('code', 'fight', 'level', 'started_at', 'completion', 'log_build', 'duration_ms')})
+        if evidence['duration_ms'] > 0:
+            for npc, offset in first_activity(sample.observations.get('review', {})).items():
+                progress[npc].append(offset / evidence['duration_ms'])
         runs[-1]['wave_count'] = len(sample.observations.get('review', {}).get('waves', []))
+        runs[-1]['control_sampled'] = 'npc_control' in sample.observations
+        controls.extend(dict(entry, run=run) for entry in control_groups(sample.observations))
         for record in sample.observations['units']:
             npc = record['id']
             label = client_data['names'].get(str(npc), {})
@@ -71,6 +92,8 @@ def summarize(dungeon, samples):
                 info['types'].update(source['types'])
                 info['evidence'].append(dict(run=run, types=source['types'], first=source['first']))
     for unit in units.values():
+        times = progress[unit['id']]
+        unit['first_progress'] = median(times) if times else None
         roles = unit.pop('roles')
         unit['role'] = next(role for role in ROLES if role in roles)
         unit['spells'] = sorted(unit['spells'].values(), key=lambda spell: (
@@ -85,7 +108,7 @@ def summarize(dungeon, samples):
             used_spells.update(map(str, boss['spells']))
     used_spells.update(str(effect['trigger']) for sid in list(used_spells)
                        for effect in client_data['spells'].get(sid, {}).get('effects', []) if effect.get('trigger'))
-    return dict(projection, runs=runs, units=unit_list,
+    return dict(projection, runs=runs, units=unit_list, controls=controls,
                 spells={sid: client_data['spells'][sid] for sid in sorted(used_spells)
                         if sid in client_data['spells']})
 
@@ -137,9 +160,12 @@ def store_sample(dungeon, evidence, observations):
     existing = dungeon.samples.filter(report_code=evidence['code'], fight_id=evidence['fight']).first()
     if existing:
         digest = evidence.get('source_sha256')
-        if digest and digest == existing.evidence.get('source_sha256') and observations != existing.observations:
-            existing.observations = observations
-            existing.save(update_fields=['observations'])
+        if digest and digest == existing.evidence.get('source_sha256'):
+            if 'npc_control' in existing.observations:
+                observations = dict(observations, npc_control=existing.observations['npc_control'])
+            if observations != existing.observations:
+                existing.observations = observations
+                existing.save(update_fields=['observations'])
         return False
     start = parse_datetime(evidence['started_at'])
     nearby = dungeon.samples.filter(started_at__range=(start - timedelta(seconds=20), start + timedelta(seconds=20)))
@@ -322,3 +348,44 @@ def refresh_discovered(*, client=None, version=None, max_fights=DAILY_FIGHTS):
             except (OSError, ValueError, KeyError, TypeError):
                 summary['client_refresh_failed'] += 1
     return dict(summary, build=build.version)
+
+
+def supplement_control(report_fights, *, version=None, client=None):
+    build = current_build() if version is None else PtrAtlasBuild.objects.filter(version=version, zone_id=ZONE).first()
+    if not build:
+        return {'未初始化': True}
+    results = {}
+    for code, fight_id in dict.fromkeys(report_fights):
+        key = f'{code}-{fight_id}'
+        sample = PtrAtlasSample.objects.select_related('dungeon').filter(
+            dungeon__build=build, report_code=code, fight_id=fight_id,
+        ).first()
+        if sample is None:
+            results[key] = {'状态': '该构建未收录场次'}
+            continue
+        if 'npc_control' in sample.observations:
+            results[key] = {'状态': '已补证', '请求': 0}
+            continue
+        client = client if client is not None else PtrWclClient()
+        try:
+            proof = fetch_control(client, sample)
+        except SampleUnavailable as error:
+            results[key] = {'状态': '延后' if error.deferred else '未补证', '原因': str(error)}
+            if error.deferred:
+                break
+            continue
+        except (ValueError, KeyError, TypeError, OverflowError):
+            results[key] = {'状态': '未补证', '原因': '报告结构无效'}
+            continue
+        with transaction.atomic():
+            # 与来源重放、增量发布遵循同一构建锁次序，避免物化覆盖。
+            PtrAtlasBuild.objects.select_for_update().get(pk=build.pk)
+            sample = PtrAtlasSample.objects.select_for_update().select_related('dungeon').get(pk=sample.pk)
+            if 'npc_control' not in sample.observations:
+                sample.observations['npc_control'] = proof
+                sample.save(update_fields=['observations'])
+                project_dungeon(sample.dungeon)
+        results[key] = dict({'状态': '已保存', '请求': proof['pages']}, **dict(
+            Counter(event[-1] for event in proof['events']),
+        ))
+    return results

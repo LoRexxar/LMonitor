@@ -13,6 +13,7 @@ from django.views.decorators.http import require_safe
 from botend.models import PtrAtlasAsset, PtrAtlasBuild, PtrAtlasSample
 from botend.services.ptr_mplus_atlas.client_data import REFERENCE_BUILD
 from botend.services.ptr_mplus_atlas.mechanics import REVIEWED_REFLECTION
+from botend.services.ptr_mplus_atlas.npc_control import control_groups
 from botend.services.ptr_mplus_atlas.observations import ZONE
 
 
@@ -61,7 +62,9 @@ class PtrMplusAtlasView(View):
             PtrAtlasSample.objects.only('observations'), dungeon__build=build, dungeon__map_id=map_id,
             report_code=code, fight_id=fight_id,
         )
-        return JsonResponse(sample.observations.get('review', {}))
+        review = sample.observations.get('review', {})
+        return JsonResponse(dict(review, controls=control_groups(sample.observations, by_wave=True),
+                                 control_sampled='npc_control' in sample.observations))
 
 
 @require_safe

@@ -10,11 +10,11 @@ AURA_EFFECTS = {6, 27, 35, 65, 119, 128, 129, 143}
 TRIGGER_EFFECTS = {32, 64, 140, 141, 142, 148, 151, 160}
 
 
-def effects_for(journal, effects):
+def effects_for(journal, effects, difficulty=8):
     grouped = {}
     for row in effects:
         grouped.setdefault(row['EffectIndex'], []).append(row)
-    return [row for key in sorted(grouped, key=int) for row in journal.select(grouped[key], 8)]
+    return [row for key in sorted(grouped, key=int) for row in journal.select(grouped[key], difficulty)]
 
 
 def spell_mechanics(selected, misc, duration):

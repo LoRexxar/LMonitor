@@ -9,8 +9,8 @@
     <title>PTR 大秘境怪物数据库 · 魔兽世界每日节奏</title>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus-atlas.css' %}?v=review2">
-    {% if atlas %}<script defer src="{% static 'portal/js/ptr-mplus-atlas.js' %}?v=review2"></script>{% endif %}
+    <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus-atlas.css' %}?v=encounter5">
+    {% if atlas %}<script defer src="{% static 'portal/js/ptr-mplus-atlas.js' %}?v=encounter5"></script>{% endif %}
 </head>
 <body class="portal-bg">
     {% include 'portal/_header.html' %}
@@ -58,60 +58,76 @@
             </div>
             <div class="atlas-wave-overview" data-wave-overview hidden>
                 <strong data-wave-message></strong>
-                <div class="atlas-composition" data-composition></div>
+                <details class="atlas-wave-picks" data-wave-picks>
+                    <summary>按本波怪物多选</summary>
+                    <div class="atlas-composition" data-composition></div>
+                </details>
             </div>
         </section>
         <div class="atlas-body">
             <section class="atlas-directory atlas-panel" aria-labelledby="atlas-results-title">
                 <div class="atlas-filters">
                     <div class="atlas-search">
-                        <label for="atlas-search">技能、效果或怪物</label>
-                        <input id="atlas-search" type="search" autocomplete="off" placeholder="名称、效果文字或编号" data-search>
+                        <input id="atlas-search" type="search" autocomplete="off" aria-label="技能、效果或怪物" placeholder="搜索怪物、技能、效果或编号" data-search>
                     </div>
-                    <div class="atlas-filter-row">
-                        <label>怪物类别<select data-role aria-label="怪物类别">
-                            <option value="">全部类别</option><option value="boss">首领</option>
-                            <option value="enemy">非首领敌方</option><option value="summon">召唤物</option>
-                            <option value="unknown">角色未知</option>
-                        </select></label>
-                        <label>法术类型<select data-effect aria-label="法术类型">
-                            <option value="">全部类型</option><option value="dot">持续伤害（DoT）</option>
-                            <option value="area_periodic">范围周期伤害</option><option value="bleed">流血机制</option><option value="hot">周期治疗</option>
-                            <option value="heal">治疗</option><option value="direct_damage">直接伤害</option>
-                            <option value="interrupt">有打断实录</option><option value="aura">光环</option>
-                            <option value="summon">召唤</option><option value="cast">施法</option>
-                        </select></label>
-                        <label>驱散类型<select data-dispel aria-label="驱散类型">
-                            <option value="">全部类型</option><option>魔法</option><option>疾病</option>
-                            <option>中毒</option><option>诅咒</option><option>激怒</option>
-                        </select></label>
-                        <label>学派<select data-school aria-label="法术学派">
-                            <option value="">全部学派</option><option>物理</option><option>神圣</option><option>火焰</option>
-                            <option>自然</option><option>冰霜</option><option>暗影</option><option>奥术</option>
-                        </select></label>
-                        <label>战士法反<select data-reflect aria-label="战士法反">
-                            <option value="">全部状态</option><option value="confirmed">实战配对可反</option>
-                            <option value="blocked">客户端禁止反射</option><option value="candidate">反射候选</option>
-                            <option value="unknown">未知</option><option value="conflict">来源冲突</option>
-                        </select></label>
-                    </div>
+                    <details class="atlas-more" data-more>
+                        <summary>筛选条件<span data-active></span></summary>
+                        <div class="atlas-filter-row">
+                            <label>怪物类别<select data-role aria-label="怪物类别">
+                                <option value="">全部类别</option><option value="boss">首领</option>
+                                <option value="enemy">非首领敌方</option><option value="summon">召唤物</option>
+                                <option value="unknown">角色未知</option>
+                            </select></label>
+                            <label>法术类型<select data-effect aria-label="法术类型">
+                                <option value="">全部类型</option><option value="dot">持续伤害（DoT）</option>
+                                <option value="area_periodic">范围周期伤害</option><option value="bleed">流血机制</option><option value="hot">周期治疗</option>
+                                <option value="heal">治疗</option><option value="direct_damage">直接伤害</option>
+                                <option value="interrupt">有打断实录</option><option value="aura">光环</option>
+                                <option value="summon">召唤</option><option value="cast">施法</option>
+                            </select></label>
+                            <label>驱散类型<select data-dispel aria-label="驱散类型">
+                                <option value="">全部类型</option><option>魔法</option><option>疾病</option>
+                                <option>中毒</option><option>诅咒</option><option>激怒</option>
+                            </select></label>
+                            <label>学派<select data-school aria-label="法术学派">
+                                <option value="">全部学派</option><option>物理</option><option>神圣</option><option>火焰</option>
+                                <option>自然</option><option>冰霜</option><option>暗影</option><option>奥术</option>
+                            </select></label>
+                            <label>战士法反<select data-reflect aria-label="战士法反">
+                                <option value="">全部状态</option><option value="confirmed">实战配对可反</option>
+                                <option value="likely">推定可反</option><option value="defends">仅防御</option>
+                                <option value="blocked">客户端禁止反射</option><option value="candidate">反射候选</option>
+                                <option value="unknown">未知</option><option value="conflict">来源冲突</option>
+                            </select></label>
+                        </div>
+                        <div class="atlas-filter-row">
+                            <label>施法方式<select data-style></select></label>
+                            <label>选取目标<select data-target></select></label>
+                            <label>打断判断<select data-kick></select></label>
+                            <label>技能造成<select data-inflict></select></label>
+                            <label>怪物受控<select data-received></select></label>
+                        </div>
+                    </details>
                     <div class="atlas-npc-filters">
                         <details class="atlas-npc-picker">
-                            <summary>选择怪物</summary>
+                            <summary>多选怪物</summary>
                             <div class="atlas-npc-options">
                                 <label for="atlas-npc-search">按怪物名称或编号多选</label>
                                 <input id="atlas-npc-search" type="search" data-npc-search autocomplete="off" placeholder="名称或 NPC 编号">
                                 <div data-npc-options></div>
                             </div>
                         </details>
-                        <div class="atlas-composition" data-selected-npcs></div>
                         <button type="button" class="atlas-clear" data-clear>清除筛选</button>
                     </div>
+                    <div class="atlas-composition" data-selected-npcs></div>
                 </div>
+                <div class="atlas-npc-proof" data-npc-proof></div>
                 <div class="atlas-results-heading">
-                    <h2 id="atlas-results-title">技能清单</h2>
+                    <h2 id="atlas-results-title">怪物列表</h2>
+                    <button class="atlas-inline" type="button" data-view>全部技能</button>
                     <span data-results role="status"></span>
                 </div>
+                <p class="atlas-order" data-order></p>
                 <div class="atlas-list" data-list></div>
             </section>
             <aside class="atlas-sidebar" aria-label="地图与证据">
@@ -145,7 +161,7 @@
         <details class="atlas-sources">
             <summary>版本、波次和证据口径</summary>
             <p>客户端资料为测试服 {{ build.version }} 的 DB2 与 CASC。该构建于北京时间 {{ build.released_at|timezone:"Asia/Shanghai"|date:"Y-m-d H:i:s" }} 发布。WCL 发布前场次标为历史观察，发布当时及之后的记录构建仍未核实。</p>
-            <p>波次基于 WCL 拉怪和首领窗口。只把可由实例活动归入窗口的事件计入该波。较长窗口按怪物的首次活动时间排列。没有 WCL 窗口时，仅根据定向施法与参与实例全部死亡的闭合区间推断。无法归入的事件仍可在未归波次范围核对。怪物数量是有记录的实例数。</p>
+            <p>波次基于 WCL 拉怪和首领窗口。只把可由实例活动归入窗口的事件计入该波。全副本按每场首次活动时间占该场时长的比例取中位数，具体场次和波次按范围内首次活动时间排列，缺记录的排在最后。钢条表示客户端推定不可常规打断，施法条本身不代表可打断。没有 WCL 窗口时，仅根据定向施法与参与实例全部死亡的闭合区间推断。无法归入的事件仍可在未归波次范围核对。怪物数量是有记录的实例数。</p>
             <p>驱散类型来自目标光环的客户端字段。周期治疗、范围周期伤害和目标持续伤害分别显示。法反来自客户端禁止位及指定报告的实战配对。候选或未知技能的实际行为仍待验证。</p>
         </details>
         {{ atlas|json_script:"ptr-atlas-data" }}
