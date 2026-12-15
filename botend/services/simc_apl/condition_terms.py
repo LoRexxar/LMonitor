@@ -70,10 +70,19 @@ def contextual_name(name, symbols):
     return name
 
 
+def related_action(action, kind):
+    return {**action, 'kind': kind, 'spell_id': None, 'related_spell_id': action.get('spell_id'),
+            'description': '关联技能「' + action['name'] + '」：' + (action.get('description') or '当前资料尚未提供说明。')}
+
+
 def reference(kind, token, symbols):
     item = symbols.get((kind, token))
     if item is None and kind in ('cooldown', 'dot'):
-        item = symbols.get(('action', token))
+        action = symbols.get(('action', token))
+        if action and action.get('name'):
+            item = related_action(action, kind)
+    if item is None and (kind, token) == ('debuff', 'casting'):
+        return [text('施法状态')]
     if item is not None:
         return [{'reference': item}]
     # 保留原身份，不把缺少中文或提示数据当成整个属性无法说明。

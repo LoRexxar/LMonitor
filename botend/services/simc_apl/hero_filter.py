@@ -4,13 +4,23 @@ from dataclasses import replace
 from decimal import Decimal
 import re
 
-from botend.constants.hero_talents import HERO_SUBTREE_ID_TO_NAME
+from botend.constants.hero_talents import HERO_SUBTREE_ID_TO_NAME, hero_subtree_name_zh
 from .ast import BinaryExpression, IdentifierExpression, NumberExpression, UnaryExpression
 from .narrative import list_title
+from .condition_rendering import expression_source
+from .hierarchy import label_groups
 
 
 def hero_slug(name):
     return re.sub(r'[^a-z0-9]+', '_', name.lower().replace("'", '').replace('-', '')).strip('_')
+
+
+# 正式服与 PTR trait_data 中位于英雄树首行的分流节点。仅凭树归属不能认定已学习。
+_ROOT_SPELLS = {
+    43: {471876}, 44: {466930, 466932}, 40: {443739}, 41: {431044},
+    54: {455630, 444995}, 36: {436335}, 58: {445465, 445468}, 59: {428514},
+    60: {444767}, 61: {434969}, 62: {436358},
+}
 
 
 def _known_identifier(name, hero_id, symbols):
@@ -22,7 +32,10 @@ def _known_identifier(name, hero_id, symbols):
     if parts[0] == 'talent' and len(parts) in (2, 3):
         if len(parts) == 3 and parts[2] not in ('enabled', 'rank'):
             return None
-        owners = (symbols.get(('talent', parts[1])) or {}).get('hero_tree_ids') or []
+        talent = symbols.get(('talent', parts[1])) or {}
+        owners = talent.get('hero_tree_ids') or []
+        if owners == [hero_id] and talent.get('spell_id') in _ROOT_SPELLS.get(hero_id, ()):
+            return 1
         # 选了某棵树不代表学习了其中所有可选节点；只排除另一棵树。
         if owners and hero_id not in owners:
             return 0
@@ -93,18 +106,104 @@ def filter_options(options, hero_id, symbols):
     return result
 
 
-def scenario_title(name, hero_id):
-    if not hero_id or name is None:
-        return list_title(name)
-    slug = hero_slug(HERO_SUBTREE_ID_TO_NAME.get(hero_id, ''))
-    # 这些缩写来自上游对应英雄树的分流列表；只在选定该树后剥离。
-    aliases = {'mountain_thane': ('thane',), 'sunfury': ('sf',), 'frostfire': ('ff',)}
-    for prefix in (slug, *aliases.get(slug, ())):
-        if prefix and name == prefix:
-            return '常规优先级'
-        if prefix and name.startswith(prefix + '_'):
-            return list_title(name[len(prefix) + 1:])
-    return list_title(name)
+# 仅在调用图已证明唯一归属后解释缩写，短名称不参与裁剪。
+_ALIASES = {
+    'mountain_thane': 'thane', 'sunfury': 'sf', 'frostfire': 'ff', 'spellslinger': 'ss',
+    'dark_ranger': 'dr', 'sentinel': 'sent', 'pack_leader': 'pl', 'elunes_chosen': 'ec',
+    'keeper_of_the_grove': 'kotg', 'annihilator': 'anni', 'aldrachi_reaver': 'ar',
+    'sanlayn': 'san', 'hellcaller': 'hc', 'soul_harvester': 'sh', 'diabolist': 'dia',
+    'stormbringer': 'sb', 'scalecommander': 'sc', 'flameshaper': 'fs',
+}
+
+
+# 已核实的英雄子列表词汇，仅用于归属明确的入口。
+_HERO_PHASES = {
+    'combustion': '燃烧阶段', 'filler': '填充技能', 'fillers': '填充技能', 'execute': '斩杀阶段',
+    'glaive_cycle': '战刃循环', 'quick_consume': '快速消耗', 'generate_fury': '产生恶魔之怒',
+    'pre_meta_spb': '变形前准备幽魂炸弹', 'voidfall_spending': '虚落消耗阶段',
+    'meta_entry': '进入变形', 'hunt_entry': '恶魔追击起手', 'filler_no_spend': '填充技能（保留资源）',
+    'big_coc': '天神御身阶段', 'build': '积攒连击点数', 'fb': '火焰吐息',
+    'gift': '萨莱因之赐', 'opener': '起手', 'single': '单体', 'tarswap': '切换目标',
+}
+
+
+def label_hero_paths(groups, symbols, allowed, selected):
+    """沿原始入口按树求可达集合，多入口合并，未知条件保留。"""
+    targets = {target for group in groups.values() for target, _, _ in group['calls']}
+    roots = {key for key in groups if key in (None, 'precombat') or key not in targets}
+    owners = {key: set() for key in groups}
+    for hero in allowed or HERO_SUBTREE_ID_TO_NAME:
+        pending = list(roots)
+        while pending:
+            key = pending.pop()
+            if key not in groups or hero in owners[key]:
+                continue
+            owners[key].add(hero)
+            blocked = set()
+            for target, options, action in groups[key]['calls']:
+                current = filter_options(options, hero, symbols)
+                if current is None:
+                    continue
+                check = current.get('if')
+                condition = expression_source(check.expression) if check else ''
+                if '' in blocked or condition and condition in blocked:
+                    continue
+                pending.append(target)
+                # 仅在英雄条件化简后证明前置 run 已接管时，排除相同门槛的后续入口。
+                if (action == 'run_action_list' and target in groups and current != options
+                        and not set(current) - {'name', 'if'} and (not check or condition)):
+                    blocked.add(condition)
+    if selected and (not allowed or selected in allowed):
+        excluded = {key for key, heroes in owners.items() if heroes and selected not in heroes}
+        for group in groups.values():
+            group['rows'] = [row for row in group['rows'] if row.get('target') not in excluded]
+    # 单树内已由增益条件确认的阶段拥有更具体的含义，保留阶段及其分流标题。
+    if selected:
+        slug = hero_slug(HERO_SUBTREE_ID_TO_NAME.get(selected, ''))
+        if slug in groups and owners[slug] == {selected}:
+            groups[slug]['label'] = '常规优先级'
+    label_groups(groups, symbols)
+    for key, group in groups.items():
+        if key in roots or len(owners[key]) != 1 or (allowed and len(allowed) == 1):
+            continue
+        if selected and (group['label'] in ('阶段分流', '优先级调度') or group['label'].endswith(('期间', '之外'))):
+            continue
+        hero = HERO_SUBTREE_ID_TO_NAME[next(iter(owners[key]))]
+        slug = hero_slug(hero)
+        alias = _ALIASES.get(slug)
+        # 生成列表保留分流编号，避免同一入口下多个不同范围的列表重名。
+        generated = re.fullmatch(r'wd_(.+)_t(\d+)_\d+', key.lower())
+        name = generated[1] if generated else key.lower()
+        parts = name.split('_')
+        if name in ('thane', 'slayer') and name in (slug, alias):
+            # 狂暴战成对入口还须核实单目标判定。
+            suffix = 'st' if key + '_aoe' in groups and all(
+                'if' in opts and 'active_enemies=1' in opts['if'].value.split('&')
+                for parent in groups.values() for target, opts, _ in parent['calls']
+                if target == key) else ''
+        elif name in (slug, alias) or (slug == 'soul_harvester' and name == 'soulharvest'):
+            suffix = ''
+        elif name.endswith('_' + slug):
+            suffix = name[:-len(slug) - 1]
+        elif name.startswith(slug + '_'):
+            suffix = name[len(slug) + 1:]
+        elif alias and alias in parts:
+            suffix = '_'.join(part for part in parts if part != alias)
+        elif alias and name in {alias + mode for mode in ('st', 'aoe', 'cleave')}:
+            suffix = name[len(alias):]
+        else:
+            suffix = name
+        title = hero_subtree_name_zh(hero)
+        if suffix:
+            detail = _HERO_PHASES.get(suffix) or list_title(suffix)
+            if detail == suffix and group['label'] != key and not generated:
+                detail = group['label']
+            if detail != title:
+                title += ' · ' + detail
+        if generated:
+            title += f' · 分组 {generated[2]}'
+        group['label'] = title
+    return targets
 
 
 def reachable_groups(groups, original_targets):

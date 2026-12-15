@@ -53,10 +53,6 @@ def plain(segments):
 
 def _spell(kind, token, symbols):
     item = symbols.get((kind, token))
-    if item is None and kind == 'cooldown':
-        item = symbols.get(('action', token))
-    if item is None and kind == 'dot':
-        item = symbols.get(('action', token))
     if item is None and hasattr(symbols, 'variables'):
         return condition_terms.reference(kind, token, symbols)
     return [{'reference': item}] if item else None

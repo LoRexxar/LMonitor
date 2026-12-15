@@ -26,19 +26,53 @@ class HeroAplTests(SimpleTestCase):
             with self.subTest(token=token):
                 source = f'actions=call_action_list,name={token}_aoe,if=hero_tree.{token}\nactions.{token}_aoe=spell'
                 groups = readable_apl(source, {}, hero_id=hero_id)['groups']
-                self.assertEqual(groups[1]['label'], '多目标')
+                self.assertTrue(groups[1]['label'].endswith(' · 多目标'))
                 self.assertEqual(groups[0]['rows'][0]['fields'], [])
                 self.assertEqual(len(readable_apl(source, {}, hero_id=60)['groups']), 1)
 
     def test_dispatch_prunes_only_unreachable_groups_and_simplifies_labels(self):
         result = readable_apl(SOURCE, {}, hero_id=60)
         self.assertEqual([g['name'] for g in result['groups']], [None, 'slayer_st', 'common'])
-        self.assertEqual(result['groups'][1]['label'], '单体')
+        self.assertEqual(result['groups'][1]['label'], '屠戮者 · 单体')
         row = result['groups'][0]['rows'][1]
         self.assertIn('有且仅有1个敌人', row['guide_text'])
         self.assertNotIn('屠戮者', row['guide_text'])
         self.assertIn('hero_tree.slayer', row['raw'])
         self.assertEqual(len(result['groups'][2]['entries']), 1)
+
+    def test_hero_paths_include_nested_but_not_shared_or_runtime_routes(self):
+        source = '\n'.join([
+            'actions=call_action_list,name=drst,if=hero_tree.dark_ranger',
+            'actions+=/call_action_list,name=sentst,if=hero_tree.sentinel',
+            'actions+=/call_action_list,name=dr_extra,if=hero_tree.dark_ranger|focus>80',
+            'actions.drst=call_action_list,name=burst',
+            'actions.drst+=/call_action_list,name=common',
+            'actions.sentst=call_action_list,name=common',
+            'actions.common=hit', 'actions.burst=hit', 'actions.dr_extra=hit'])
+        groups = {g['name']: g for g in readable_apl(source, {}, hero_ids=[42, 44])['groups']}
+        self.assertEqual(groups['drst']['label'], '黑暗游侠 · 单体')
+        self.assertEqual(groups[None]['rows'][0]['target_label'], groups['drst']['label'])
+        self.assertEqual(groups['burst']['label'], '黑暗游侠 · 爆发')
+        self.assertEqual(groups['common']['label'], 'common')
+        self.assertEqual(groups['dr_extra']['label'], 'dr_extra')
+
+    def test_exclusive_root_run_and_fallback(self):
+        source = '\n'.join(['actions=run_action_list,name=frostfire,if=talent.frostfire_bolt',
+                            'actions+=/run_action_list,name=spellslinger',
+                            'actions.frostfire=hit', 'actions.spellslinger=hit'])
+        refs = {('talent', 'frostfire_bolt'): {'spell_id': 431044, 'hero_tree_ids': [41], 'name': '霜火之箭'}}
+        for hero, name in [(41, 'frostfire'), (40, 'spellslinger')]:
+            groups = readable_apl(source, refs, hero_ids=[40, 41], hero_id=hero)['groups']
+            self.assertEqual([g['name'] for g in groups], [None, name])
+            self.assertEqual([r['target'] for r in groups[0]['rows']], [name])
+
+    def test_totemic_display_spell_and_inverse_root_do_not_repeat_title(self):
+        source = '\n'.join(['actions=call_action_list,name=single_sb,if=!talent.surging_totem',
+                            'actions+=/call_action_list,name=single_totemic,if=talent.surging_totem',
+                            'actions.single_sb=hit', 'actions.single_totemic=hit'])
+        refs = {('talent', 'surging_totem'): {'spell_id': 444995, 'hero_tree_ids': [54], 'name': '涌动图腾'}}
+        groups = readable_apl(source, refs, hero_id=54, hero_ids=[54, 55])['groups']
+        self.assertEqual([g['label'] for g in groups], ['主优先级', '图腾祭司 · 单体'])
 
     def test_unfiltered_retains_both_heroes(self):
         self.assertEqual(len(readable_apl(SOURCE, {})['groups']), 4)

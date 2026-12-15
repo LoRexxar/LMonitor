@@ -78,7 +78,7 @@ def _symbol_preference(symbol):
 
 
 def query_visible_symbols(class_name, spec, hero_tree=None, *,
-                          simc_revision=None, wow_build=None):
+                          simc_revision=None, wow_build=None, tokens=None):
     """按 global→class→spec→hero 合并无版本字段及其归属绑定。
 
     两个版本参数仅为兼容旧调用签名保留，绝不参与数据库筛选。
@@ -94,6 +94,8 @@ def query_visible_symbols(class_name, spec, hero_tree=None, *,
         Q(class_name=class_name, spec=spec, hero_tree__isnull=True) |
         Q(class_name=class_name, spec=spec, hero_tree=hero_tree)
     )
+    if tokens is not None:
+        candidates = candidates.filter(symbol__token__in=tokens)
     selected = {}
     ranks = {}
     for symbol in candidates:

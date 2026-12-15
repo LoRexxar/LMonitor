@@ -313,17 +313,21 @@ def reference_context(params, *, timings=None):
     tree_display = filter_tree_panels(tree_display, heroes['ids'])
     mark('talent_tree')
     class_key, spec_key = key.split('_', 1)
-    ptr_context = {}
-    if use_ptr and apl and section == 'reference-apl':
+    apl_context = {}
+    if apl and section == 'reference-apl':
         from botend.models import SimcSkillDamageSnapshot
-        build = apl.validation_game_build or SimcSkillDamageSnapshot.objects.filter(
-            data_branch='ptr', status='succeeded',
-        ).order_by('-completed_at', '-pk').values_list('game_build', flat=True).first()
-        ptr_context = dict(game_build=build or '', simc_revision=apl.validation_revision or apl.sync_version)
+        build = apl.validation_game_build
+        if not build:
+            build = SimcSkillDamageSnapshot.objects.filter(
+                data_branch='ptr' if use_ptr else 'retail', status='succeeded',
+            ).order_by('-completed_at', '-pk').values_list('game_build', flat=True).first()
+        apl_context = dict(game_build=build or '', simc_revision=apl.validation_revision or apl.sync_version)
     apl_display = readable_apl(apl.content, display_symbols(
-        class_key, spec_key, talent_version,
-        branch='ptr' if use_ptr else 'retail', **ptr_context,
-    ), hero_id=heroes['apl_id']) if section == 'reference-apl' and apl and apl.content else {'groups': [], 'unsupported': [], 'count': 0}
+        class_key, spec_key, talent_version, source=apl.content,
+        branch='ptr' if use_ptr else 'retail', **apl_context,
+    ), hero_id=heroes['apl_id'], hero_ids=[int(o['id']) for o in heroes['options']]) if (
+        section == 'reference-apl' and apl and apl.content
+    ) else {'groups': [], 'unsupported': [], 'count': 0}
     mark('apl')
     overrides = []
     if profile:

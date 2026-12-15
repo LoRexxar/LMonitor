@@ -10,8 +10,8 @@ class TalentDefinitionDisplayTests(TestCase):
   self.version=WowTalentVersion.objects.create(key='definition-display',branch='retail',current_build='12.1.5.70783',source_dir=str(self.root),is_active=True)
   symbol=SimcAplSymbol.objects.create(token='malevolence',symbol_kind='talent')
   SimcAplSymbolScope.objects.create(symbol=symbol,class_name='warlock',spec='destruction',trait_id=94842,spell_id=430014,source='simc_manifest')
-  WowTalentNodeMetadata.objects.create(talent_version=self.version,class_name='Warlock',spec_name='Destruction',talent_id=94842,node_id=117439,spell_id=442726,display_spell_id=442726,name_zh='恶意',icon='verified_icon',source='db2_backfill')
-  WowSpellSnapshot.objects.create(branch='wow',locale='zhCN',spell_id=442726,name_zh='恶意',description='正确显示法术的机制说明。',icon='verified_icon')
+  WowTalentNodeMetadata.objects.create(talent_version=self.version,class_name='Warlock',spec_name='Destruction',talent_id=94842,node_id=117439,spell_id=442726,display_spell_id=442726,name_zh='恶意',icon='inv_ability_hellcallerwarlock_malevolence',source='db2_backfill')
+  WowSpellSnapshot.objects.create(branch='wow',locale='zhCN',spell_id=442726,name_zh='恶意',description='正确显示法术的机制说明。',icon='inv_ability_hellcallerwarlock_malevolence')
   self.write_source()
  def write_source(self,duplicate=False,build='12.1.5.70783'):
   manifest={};tables=[('TraitNodeEntry','TraitNodeEntry.csv',['ID','TraitDefinitionID'],[[117439,122451]]+([[999001,999002]]if duplicate else[])),('TraitDefinition.enUS','TraitDefinition_enUS.csv',['ID','SpellID'],[[122451,430014]]+([[999002,430014]]if duplicate else[]))]
@@ -20,7 +20,7 @@ class TalentDefinitionDisplayTests(TestCase):
   (self.root/'manifest.json').write_text(json.dumps(manifest))
  def display(self):return display_symbols('warlock','destruction',self.version)[('talent','malevolence')]
  def test_intrinsic_definition_spell_resolves_to_explicit_current_display_spell(self):
-  value=self.display();self.assertEqual(value['spell_id'],442726);self.assertEqual(value['description'],'正确显示法术的机制说明。');self.assertIn('verified_icon',value['icon'])
+  value=self.display();self.assertEqual(value['spell_id'],442726);self.assertEqual(value['description'],'正确显示法术的机制说明。');self.assertIn('inv_ability_hellcallerwarlock_malevolence',value['icon'])
  def test_bad_hash_does_not_fall_back_to_the_only_node(self):
   (self.root/'TraitDefinition_enUS.csv').write_text('ID,SpellID\n122451,430014\nextra,0\n');self.assertIsNone(self.display()['spell_id'])
  def test_other_build_source_does_not_prove_this_entry(self):
