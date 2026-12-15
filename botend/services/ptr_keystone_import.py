@@ -7,6 +7,7 @@ import re
 
 from django.db import transaction
 
+from botend.services.gear_builder_branch import PTR_MAJOR_VERSION
 from botend.models import SeasonMeta, WowDataUpdateState, WowItemVariantSnapshot as Variant, WowTalentVersion
 from botend.services import ptr_keystone as pub
 from botend.services.gear_builder import PRIMARY_STAT_KEYS, STAT_KEYS
@@ -181,9 +182,10 @@ def ingest(path, token=None):
     def rows(model):
         return model.objects.select_for_update() if token is not None else model.objects.all()
     with transaction.atomic():
-        pointer = rows(WowDataUpdateState).filter(branch='ptr', published_build=BUILD).first()
-        talents = list(rows(WowTalentVersion).filter(branch='ptr', is_active=True).values_list('pk','current_build'))
-        require(pointer and talents and all(b == BUILD for _,b in talents), 'active PTR build changed')
+        pointer = rows(WowDataUpdateState).filter(branch='ptr', published_build__startswith=PTR_MAJOR_VERSION + '.').first()
+        talents = list(rows(WowTalentVersion).filter(
+            branch='ptr', is_active=True, current_build__startswith=PTR_MAJOR_VERSION + '.').values_list('pk','current_build'))
+        require(pointer and talents, 'active PTR build changed')
         season = rows(SeasonMeta).filter(season_key=PTR_SEASON, game_build=BUILD, gear_batch_key=BATCH,
             gear_sync_status='ready', is_active=False, gear_sync_report__preview_digest=OVERLAY).first()
         require(season is not None, 'PTR season/batch changed')

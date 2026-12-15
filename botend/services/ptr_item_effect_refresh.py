@@ -6,15 +6,20 @@ from pathlib import Path
 import re
 from urllib.parse import parse_qs, urlsplit
 
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
 from django.core import signing
 from django.db import transaction
 from django.utils import timezone
 
 from botend.models import SeasonMeta, WowItemVariantSnapshot
-from botend.services.gear_builder_branch import PTR_SEASON
+from botend.services.article_image_service import _get_configured_proxies
+from botend.services.gear_builder_branch import PTR_MAJOR_VERSION, PTR_SEASON, major_version
 from botend.services.gear_builder_catalog_source import _plain_text, _tooltip_details
 from botend.services.item_effect_localization import match_item_effect_templates
-from botend.services.journal_source import WagoJournalSource, http_session
+from botend.services.journal_source import WagoJournalSource
 from botend.services.ptr_journal_difficulty import digest
 from botend.services.ptr_keystone_text import CD, NUM, official_text
 
@@ -164,6 +169,20 @@ def _parse(payload, level, allowed, templates, cooldowns):
     return result, rejected
 
 
+def _wowhead_session():
+    session = requests.Session()
+    session.headers.update({
+        'User-Agent': 'Mozilla/5.0 (compatible; LMonitor-GearBuilder/1.0)',
+        'Accept': 'application/json',
+    })
+    session.trust_env = True
+    session.proxies.update(_get_configured_proxies() or {})
+    session.mount('https://', HTTPAdapter(max_retries=Retry(
+        total=3, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504), raise_on_status=False,
+    )))
+    return session
+
+
 def _fetch(session, item_id, level, bonuses):
     url = f'https://nether.wowhead.com/ptr-2/tooltip/item/{item_id}?locale=enus'
     if bonuses:
@@ -172,7 +191,7 @@ def _fetch(session, item_id, level, bonuses):
         url += f'&ilvl={level}'
     response = session.get(url, timeout=(10, 30), allow_redirects=False)
     if response.status_code != 200:
-        raise ValueError(f'{item_id} 提示 HTTP {response.status_code}')
+        raise ValueError(f'{item_id} 提示 HTTP {response.status_code}（{url}）')
     return response.json(), url, sha256(response.content).hexdigest()
 
 
@@ -238,12 +257,14 @@ def refresh(build, item_ids, directory, *, apply=False):
         directory = directory.parent
     source = WagoJournalSource(build, directory, branch='ptr', segmented=False)
     season = SeasonMeta.objects.get(season_key=PTR_SEASON, is_active=False, gear_sync_status='ready')
-    if not season.gear_batch_key or not season.game_build.startswith('12.2.'):
+    if not season.gear_batch_key or major_version(season.game_build) != PTR_MAJOR_VERSION:
         raise ValueError('没有已发布的 12.2 PTR 装备批次')
     query = WowItemVariantSnapshot.objects.filter(
         season=season, data_branch='ptr', batch_key=season.gear_batch_key, item__item_id__in=item_ids,
         variant_type=WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT).select_related('item').order_by('pk')
     rows = list(query)
+    if any(v.game_build and major_version(v.game_build) != PTR_MAJOR_VERSION for v in rows):
+        raise ValueError('当前装备批次混入非 12.2 变体')
     missing = set(item_ids) - {v.item.item_id for v in rows}
     if missing:
         raise ValueError(f'当前 PTR 批次缺少物品 {sorted(missing)}')
@@ -251,8 +272,7 @@ def refresh(build, item_ids, directory, *, apply=False):
     allowed, templates, cooldowns = _catalog(source, rows)
     reports, cache, pending = {}, {}, []
     now = timezone.now()
-    with http_session() as session:
-        session.trust_env = True
+    with _wowhead_session() as session:
         for v in rows:
             ident = v.item.item_id
             report = reports.setdefault(ident, dict(item_id=ident, changed=0, rejected_count=0, variants=[]))
@@ -268,8 +288,6 @@ def refresh(build, item_ids, directory, *, apply=False):
                          filtered_spell_ids=rejected, url=url, response_sha256=checksum)
             previous = v.metadata.get('ptr_effect_refresh') or {}
             old = v.effects_data
-            if previous.get('build') and tuple(map(int, previous['build'].split('.'))) > tuple(map(int, build.split('.'))):
-                raise ValueError(f'{ident}/{v.pk} 不得回退到旧特效构建')
             localized = (v.metadata.get('ptr_localization') or {}).get('effects')
             changed = (effects != old or effects != localized or
                        any(previous.get(k) != value for k, value in audit.items()))

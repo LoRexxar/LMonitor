@@ -3,8 +3,8 @@ from django.db.models import Count, F, Q
 
 from botend.models import WowItemVariantSnapshot as Variant
 from botend.services import ptr_fabled
-from botend.services.gear_builder_branch import PTR_SEASON, active_ptr_build
-from botend.services.ptr_journal_difficulty import BATCH, BUILD, OVERLAY
+from botend.services.gear_builder_branch import PTR_MAJOR_VERSION, PTR_SEASON, active_ptr_build, major_version
+from botend.services.ptr_journal_difficulty import OVERLAY
 
 PREFIX = 'ptr-mplus:'
 SCOPE = 'ptr-keystone'
@@ -17,7 +17,7 @@ def ranked(variant):
         return False
     meta = variant.metadata or {}
     return (meta.get('variant_scope') == SCOPE and 'difficulty_drop' not in meta
-            and variant.data_branch == 'ptr' and variant.game_build == BUILD and variant.batch_key == BATCH
+            and variant.data_branch == 'ptr' and major_version(variant.game_build) == PTR_MAJOR_VERSION
             and variant.variant_key.startswith(PREFIX) and isinstance(meta.get('keystone'), dict))
 
 
@@ -37,7 +37,9 @@ def reserved():
 def approved():
     return Q(variant_key__startswith=PREFIX, metadata__variant_scope=SCOPE,
              metadata__keystone__package=REVIEWED_SHA256, upgrade_track__in=('hero', 'myth'),
-             variant_type='drop_equipment', data_branch='ptr', game_build=BUILD, batch_key=BATCH,
+             variant_type='drop_equipment', data_branch='ptr', game_build__startswith=PTR_MAJOR_VERSION + '.',
+             season__season_key=PTR_SEASON, season__game_build__startswith=PTR_MAJOR_VERSION + '.',
+             batch_key=F('season__gear_batch_key'),
              metadata__has_key='ptr_item', source_json__0__type='mythic_plus',
              track_rank__gte=1, track_rank__lte=F('track_max_rank')) & ~Q(metadata__has_key='difficulty_drop')
 
@@ -45,13 +47,14 @@ def approved():
 def picker_state(season):
     """Request-local decision shared by the generation and the actual SELECT."""
     if not (REVIEWED_SHA256 and REVIEWED_ROWS and season and not season.is_active
-            and season.season_key == PTR_SEASON and season.game_build == BUILD and season.gear_batch_key == BATCH
+            and season.season_key == PTR_SEASON and major_version(season.game_build) == PTR_MAJOR_VERSION
+            and season.gear_batch_key
             and (season.gear_sync_report or {}).get('preview_digest') == OVERLAY):
         return 'defaults'
     if not hasattr(season, '_keystone_state'):
-        counts = Variant.objects.filter(reserved(), season=season, batch_key=BATCH).aggregate(
+        counts = Variant.objects.filter(reserved(), season=season, batch_key=season.gear_batch_key).aggregate(
             total=Count('pk'), selectable=Count('pk', filter=approved()))
-        complete = counts['total'] == counts['selectable'] == REVIEWED_ROWS and active_ptr_build() == BUILD
+        complete = counts['total'] == counts['selectable'] == REVIEWED_ROWS and bool(active_ptr_build())
         season._keystone_state = REVIEWED_SHA256 if complete else 'pending'
     return season._keystone_state
 

@@ -13,7 +13,7 @@ from django.test import TestCase
 from botend.models import SeasonMeta, WowItemSnapshot, WowItemVariantSnapshot as Variant
 from botend.services import ptr_journal_difficulty as journal
 from botend.services.gear_builder import _ptr_variant_text
-from botend.services.ptr_item_effect_refresh import _parse, original_drop
+from botend.services.ptr_item_effect_refresh import _fetch, _parse, _wowhead_session, original_drop
 from botend.services.simc_benchmark_config import benchmark_item_displays
 
 
@@ -39,9 +39,26 @@ class RefreshTests(TestCase):
         self.table('ItemBonus', [dict(ID=1, ParentItemBonusListID=101, Type=1, Value_0=0)])
         self.session = Mock()
         self.session.get.side_effect = self.fetch
-        session = patch('botend.services.ptr_item_effect_refresh.http_session')
+        session = patch('botend.services.ptr_item_effect_refresh._wowhead_session')
         session.start().return_value.__enter__.return_value = self.session
         self.addCleanup(session.stop)
+
+    @patch('botend.services.ptr_item_effect_refresh._get_configured_proxies', return_value={'https': 'http://proxy.test'})
+    def test_wowhead_session_and_http_error_url(self, proxies):
+        with _wowhead_session() as session:
+            self.assertTrue(session.trust_env)
+            self.assertEqual(session.proxies, proxies.return_value)
+            url = 'https://nether.wowhead.com/ptr-2/tooltip/item/110017?locale=enus&ilvl=380'
+            retry = session.get_adapter(url).max_retries
+            self.assertTrue(retry.is_retry('GET', 429))
+            self.assertTrue(retry.is_retry('GET', 503))
+            with patch.object(session, 'send', return_value=Mock(status_code=403)) as send:
+                with self.assertRaisesMessage(ValueError, f'110017 提示 HTTP 403（{url}）'):
+                    _fetch(session, 110017, 380, [])
+                request = send.call_args.args[0]
+                self.assertEqual(request.url, url)
+                self.assertEqual(request.headers['User-Agent'], 'Mozilla/5.0 (compatible; LMonitor-GearBuilder/1.0)')
+                self.assertEqual(request.headers['Accept'], 'application/json')
 
     def table(self, key, rows):
         with (self.root / f'{key}.csv').open('w', newline='', encoding='utf8') as stream:
@@ -75,6 +92,18 @@ class RefreshTests(TestCase):
         call_command('refresh_ptr_item_effects', '--build', self.build, '--dbc-dir', str(self.root),
                      '--item-id', *map(str, ids), *(['--apply'] if apply else []), stdout=output)
         return json.loads(output.getvalue())
+
+    def test_same_major_replaces_higher_build_but_rejects_other_major(self):
+        row = self.variant(110017)
+        row.metadata['ptr_effect_refresh'] = {'build': '12.2.0.99999'}
+        row.save(update_fields=['metadata'])
+        self.assertEqual(self.command(110017, apply=True)['changed'], 1)
+        row.refresh_from_db()
+        self.assertEqual(row.metadata['ptr_effect_refresh']['build'], self.build)
+        row.game_build = '12.1.7.71423'
+        row.save(update_fields=['game_build'])
+        with self.assertRaisesMessage(CommandError, '非 12.2'):
+            self.command(110017, apply=True)
 
     def test_real_380_three_scopes_and_unchanged_batch(self):
         variants = [self.variant(110017, k) for k in ('ptr-2-default', 'difficulty_drop', 'mythic_plus')]

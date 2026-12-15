@@ -11,6 +11,7 @@ from botend.services import ptr_fabled
 from botend.services.gear_builder import import_simc_profile, serialize_item
 from botend.services.gear_builder_branch import builder_scope
 from botend.services.ptr_fabled_import import load
+from botend.services.gear_builder_branch import active_ptr_build
 from botend.services.ptr_journal_difficulty import BATCH, BUILD, OVERLAY, PTR_SEASON
 from botend.services.variant_text import catalog_text
 from botend.services.wow_item_icon_asset import ptr2_variant_icon_source
@@ -46,6 +47,27 @@ class PtrFabledTests(TestCase):
         })
         self.assertEqual(response.status_code, 200, response.content)
         return response.json()
+
+    def test_picker_uses_branch_and_major_version(self):
+        self.apply_package()
+        WowTalentVersion.objects.filter(branch='ptr').update(current_build='12.2.0.71330')
+        for build in (BUILD, '12.2.0.71330', '12.2.0.71371', '12.2.0.71200', '', '12.1.7.71423'):
+            with self.subTest(build=build):
+                WowDataUpdateState.objects.filter(branch='ptr').update(published_build=build)
+                valid = build.startswith('12.2.')
+                self.assertEqual(active_ptr_build(), build if valid else '')
+                season = SeasonMeta.objects.get(pk=self.season.pk)
+                expected = 'pending' if not valid else ptr_fabled.REVIEWED_SHA256
+                self.assertEqual(ptr_fabled.picker_state(season), expected)
+
+        WowDataUpdateState.objects.filter(branch='ptr').update(published_build='12.2.0.71371')
+        self.assertEqual(self.preflight()['insert'], 0)
+        self.assertEqual([v['item_id'] for v in self.catalog(source='fabled')['items']], [284155])
+        Variant.objects.filter(ptr_fabled.reserved()).update(game_build='12.2.1.72000')
+        self.assertEqual([v['item_id'] for v in self.catalog(source='fabled')['items']], [284155])
+        WowTalentVersion.objects.filter(branch='ptr').update(current_build='12.1.7.71423')
+        self.assertEqual(active_ptr_build(), '')
+        self.assertEqual(ptr_fabled.picker_state(SeasonMeta.objects.get(pk=self.season.pk)), 'pending')
 
     def test_seal_preflight_stale_replay_and_shared_facts(self):
         package = load()
@@ -148,7 +170,7 @@ class PtrFabledTests(TestCase):
             self.assertEqual('fabled' in bootstrap, expected)
             self.assertEqual(any(row['key'] == 'fabled' for row in bootstrap['upgrade_tracks']), expected)
 
-        WowDataUpdateState.objects.filter(branch='ptr').update(published_build='12.2.0.99999')
+        WowDataUpdateState.objects.filter(branch='ptr').update(published_build='12.1.7.71423')
         self.assertEqual(self.catalog(source='fabled')['items'], [])
         with builder_scope('ptr'):
             self.assertEqual(import_simc_profile(profile)['equipment'], [])

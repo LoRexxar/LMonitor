@@ -10,6 +10,7 @@ from django.core.management import call_command, CommandError
 from django.test import TestCase
 
 from botend.models import SeasonMeta, WowDataUpdateState, WowItemSnapshot, WowItemVariantSnapshot as Variant, WowTalentVersion
+from botend.services.gear_builder_branch import active_ptr_build
 from botend.services.ptr_journal_difficulty import BATCH, BUILD, OVERLAY, PTR_SEASON
 
 
@@ -55,6 +56,29 @@ class KeystoneTests(TestCase):
 
     def snap(self, **params):
         return self.client.get('/portal/api/gear-builder/catalog/', {'branch':'ptr', 'snapshot':'1', 'slot':'head', **params}).json()
+
+    def test_picker_uses_branch_and_major_version(self):
+        from botend.services import ptr_keystone
+        self.pin()
+        self.run_command(self.run_command()['before'])
+        WowTalentVersion.objects.filter(branch='ptr').update(current_build='12.2.0.71330')
+        for build in (BUILD, '12.2.0.71330', '12.2.0.71371', '12.2.0.71200', '', '12.1.7.71423'):
+            with self.subTest(build=build):
+                WowDataUpdateState.objects.filter(branch='ptr').update(published_build=build)
+                valid = build.startswith('12.2.')
+                self.assertEqual(active_ptr_build(), build if valid else '')
+                season = SeasonMeta.objects.get(pk=self.season.pk)
+                expected = 'pending' if not valid else ptr_keystone.REVIEWED_SHA256
+                self.assertEqual(ptr_keystone.picker_state(season), expected)
+
+        WowDataUpdateState.objects.filter(branch='ptr').update(published_build='12.2.0.71371')
+        self.assertEqual(self.run_command()['insert'], 0)
+        self.assertEqual(len(self.snap()['items'][0]['variants']), 4)
+        Variant.objects.filter(ptr_keystone.reserved()).update(game_build='12.2.1.72000')
+        self.assertEqual(len(self.snap()['items'][0]['variants']), 4)
+        WowTalentVersion.objects.filter(branch='ptr').update(current_build='12.1.7.71423')
+        self.assertEqual(active_ptr_build(), '')
+        self.assertEqual(ptr_keystone.picker_state(SeasonMeta.objects.get(pk=self.season.pk)), 'pending')
 
     def test_simc_skipped_equipped_rank_does_not_promote_bag_and_adaptive_stats_survive(self):
         from botend.services.gear_builder import import_simc_profile
@@ -142,7 +166,7 @@ class KeystoneTests(TestCase):
         release = SimpleNamespace(manifest={'ptr_overlays':{'7':{'artifact_sha256':OVERLAY}}})
         ref = reference_rows(release, 7, {'build':BUILD}, [101])[101]
         self.assertEqual((ref['item_level'], ref['variant_scope']), (38, 'ptr-2-default'))
-        WowDataUpdateState.objects.update(published_build='12.2.0.99999')
+        WowDataUpdateState.objects.update(published_build='12.1.7.71423')
         self.assertEqual([i['item_id'] for i in self.snap()['items']], [102])
         with self.assertRaisesMessage(CommandError, 'build changed'):
             self.run_command()
