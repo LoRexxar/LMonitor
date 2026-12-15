@@ -30,7 +30,7 @@ from botend.services.simc_agent_oss import (
     ReportStorageError, public_legacy_report_url, public_report_url,
 )
 from botend.services.simc_benchmark_config import (
-    MAX_PANEL_CONFIG_BYTES, SIMC_FIGHT_STYLES, SIMC_RAID_BUFFS,
+    MAX_PANEL_CONFIG_BYTES, SIMC_FIGHT_STYLES, SIMC_RAID_BUFFS, benchmark_item_displays, has_chinese_label,
     build_execution_plan,
 )
 from botend.services.simc_composer import (
@@ -47,7 +47,6 @@ from botend.services.simc_task_service import (
     TaskCreationError, TaskPreparedResourceChanged, TaskValidationUnavailable,
     _compute_content_hash, create_task, prepare_task_creation,
 )
-from botend.services.wow_item_display import load_item_tooltip_metadata
 
 
 def _identity_display_context(swap):
@@ -2631,7 +2630,7 @@ def serialize_incremental_panel_results(panel, *, coordinate_filter=None,
             })
     display_by_identity = dict(zip(
         display_candidates,
-        load_item_tooltip_metadata(display_requests) if display_requests else (),
+        benchmark_item_displays(display_requests),
     ))
     for identity, members in group_display_members.items():
         displays = [(display_by_identity[key], level) for key, level in members]
@@ -2765,7 +2764,10 @@ def serialize_incremental_panel_results(panel, *, coordinate_filter=None,
                 )) or {}
                 item_level = _candidate_item_level(candidate)
                 display_name = str(display.get('display_name') or '').strip()
-                if display_name.startswith('#'):
+                swap = (candidate.get('candidate_params') or {}).get('gear_swap') or {}
+                if display_name.startswith('#') or (
+                        _identity_display_context(swap).get('is_ptr') and not has_chinese_label(display_name)
+                        and has_chinese_label(candidate['candidate_label']) and not candidate['candidate_label'].startswith('物品 ')):
                     display_name = ''
                 label = display_name or candidate['candidate_label']
                 if display_name and item_level and not (candidate.get('candidate_params') or {}).get('gear_swaps'):

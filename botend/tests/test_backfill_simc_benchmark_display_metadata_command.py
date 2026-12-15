@@ -151,6 +151,25 @@ class BackfillDisplayMetadataSnapshotTests(BenchmarkExecutionFixtureMixin, Trans
         self.assertFalse(snapshots.rebuild_panel_result_snapshot(self.panel.pk))
         self.assertEqual(self._files(), files_after_refresh)
 
+    def test_ptr_panel_metadata_reaches_candidates_runs_and_snapshot(self):
+        profile = self.panel.specs.get().profiles.get().profile
+        profile.use_ptr = True
+        profile.save(update_fields=['use_ptr'])
+        def load(requests, *, aggregate_branch=''):
+            return [dict(display_name='测试服饰品', icon_url='/static/wow_icons/small/ptr.jpg',
+                         tooltip='装备：测试服特效。') for req in requests] if aggregate_branch == 'ptr' else [
+                             dict(display_name='正式服', icon_url='', tooltip='') for req in requests]
+        with patch('botend.services.simc_benchmark_config.load_item_tooltip_metadata', side_effect=load) as loader:
+            call_command('backfill_simc_benchmark_display_metadata', panel_slug=self.panel.slug, stdout=StringIO())
+        self.assertTrue(any(c.kwargs.get('aggregate_branch') == 'ptr' for c in loader.call_args_list))
+        self.candidate.refresh_from_db()
+        self.execution.refresh_from_db()
+        self.assertIn('测试服饰品', self.candidate.label)
+        self.assertEqual(self.candidate.effect, '装备：测试服特效。')
+        self.assertEqual(self.execution.display_metadata['trinket']['effect'], self.candidate.effect)
+        run = SimulationRun.objects.get(candidate_key='trinket')
+        self.assertEqual(run.display_metadata['icon_url'], self.candidate.icon_url)
+
     def test_dry_run_does_not_write_or_enqueue(self):
         before_files = self._files()
         before = list(SimcBenchmarkCandidate.objects.order_by('pk').values())

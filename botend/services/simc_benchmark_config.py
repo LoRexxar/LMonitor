@@ -737,9 +737,59 @@ def _default_talent_string(spec_key):
     return matches[0]
 
 
+def has_chinese_label(text):
+    return bool(re.search(r'[\u3400-\u9fff]', text or ''))
+
+
+def has_tooltip_detail(row):
+    return any(line.strip() and not line.startswith(('物品等级', '来源：', 'PTR 参考属性'))
+               for line in (row.get('tooltip') or '').splitlines())
+
+
+def benchmark_item_displays(requests):
+    """分支独立读取，按原始顺序返回。跨分支回退不借用异档数值。"""
+    result = [None] * len(requests)
+    for ptr in (False, True):
+        indexes = [i for i, req in enumerate(requests) if (req.get('is_ptr') is True) == ptr]
+        if not indexes:
+            continue
+        batch = [requests[i] for i in indexes]
+        rows = (load_item_tooltip_metadata(batch, aggregate_branch='ptr') if ptr
+                else load_item_tooltip_metadata(batch))
+        for i, row in zip(indexes, rows, strict=True):
+            result[i] = dict(row)
+
+    missing = []
+    for i, row in enumerate(result):
+        if requests[i].get('is_ptr') is not True:
+            continue
+        if not row.get('effects'):
+            # 即使已有属性，也不要因此抹掉旧快照中可用的装备或使用特效。
+            row['tooltip_complete'] = False
+        if not row.get('icon_url') or not has_chinese_label(row.get('display_name')) or not has_tooltip_detail(row):
+            missing.append(i)
+    if missing:
+        fallback = [dict(item_id=requests[i]['item_id'], item_level=requests[i].get('item_level'),
+                         bonus_ids=requests[i].get('bonus_ids', ()), is_ptr=False, legacy_identity=True)
+                    for i in missing]
+        for i, old in zip(missing, load_item_tooltip_metadata(fallback), strict=True):
+            row = result[i]
+            if not row.get('icon_url') and old.get('icon_url'):
+                row['icon_url'] = old['icon_url']
+            if not has_chinese_label(row.get('display_name')) and has_chinese_label(old.get('display_name')):
+                row['display_name'] = old['display_name']
+            if not has_tooltip_detail(row) and has_tooltip_detail(old):
+                level = requests[i].get('item_level')
+                exact = level and old.get('variant_id') and old.get('item_level') == level
+                if exact or not re.search(r'\d', old['tooltip']):
+                    row['tooltip'] = '正式服同物品参考：\n' + old['tooltip']
+                    row['tooltip_complete'] = False
+    return result
+
+
 def _benchmark_item_display_metadata(item_id, item_level=0, bonus_ids=(), swap=None):
     """用统一活动目录生成候选冻结前的展示字段。"""
-    metadata = load_item_tooltip_metadata([{
+    metadata = benchmark_item_displays([{
         'item_id': item_id,
         'item_level': item_level,
         'bonus_ids': bonus_ids,
@@ -1013,6 +1063,9 @@ def normalize_panel_payload(payload, user_id, panel=None):
         level_suffix = f' · {item_level}' if item_level else ''
         if level_suffix and label_without_level.endswith(level_suffix):
             label_without_level = label_without_level[:-len(level_suffix)]
+        if ((params.get('gear_swap') or {}).get('is_ptr') is True and not has_chinese_label(metadata_label)
+                and has_chinese_label(label_without_level) and not label_without_level.startswith('物品 ')):
+            metadata_label = ''
         if metadata_label:
             variant_suffix = ''
             if label_without_level.startswith(f'{metadata_label} · '):

@@ -5,12 +5,14 @@ import re
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 
 from botend.models import (
     SimcBenchmarkCandidate, SimcBenchmarkExecution, SimcBenchmarkPanel, SimulationRun,
-    WowItemSnapshot,
+    SimcBenchmarkProfile, WowItemSnapshot,
 )
+from botend.services.simc_benchmark_config import benchmark_item_displays, has_chinese_label, has_tooltip_detail
+from botend.services.simc_benchmark_execution import _candidate_bonus_ids, _candidate_display_tooltip
 
 
 SPECIAL_BONUS_LABELS = {
@@ -182,7 +184,52 @@ def _display_metadata(items, candidate_params, candidate_tooltips=None):
     return label, effect, icon_url
 
 
-def _execution_candidate_metadata(items, snapshot, candidate_tooltips=None):
+def _ptr_display_resolver(items, candidates, executions, runs, candidate_tooltips):
+    profiles = SimcBenchmarkProfile.objects.filter(panel_spec__is_enabled=True, is_enabled=True)
+    branches = set(profiles.values_list('panel_spec__panel_id', 'profile__use_ptr'))
+
+    def identity(panel_id, params):
+        item_id = _item_id(params)
+        if not item_id:
+            return None
+        swap = params['gear_swap']
+        ptr = (swap.get('item_identity') or {}).get('is_ptr', swap.get('is_ptr'))
+        if ptr is None:
+            ptr = (panel_id, True) in branches and (panel_id, False) not in branches
+        if ptr is True:
+            return item_id, _item_level(params), tuple(_candidate_bonus_ids({'candidate_params': params}))
+
+    keys = {identity(row.panel_id, row.params) for row in candidates}
+    keys.update(identity(row.benchmark_panel_id, row.candidate_params) for row in runs)
+    for execution in executions:
+        if isinstance(execution.config_snapshot, dict):
+            keys.update(identity(execution.panel_id, row.get('params'))
+                        for row in execution.config_snapshot.get('candidates') or [] if isinstance(row, dict))
+    keys.discard(None)
+    requests = [dict(item_id=sid, item_level=level, bonus_ids=bonuses, is_ptr=True)
+                for sid, level, bonuses in keys]
+    displays = dict(zip(keys, benchmark_item_displays(requests), strict=True))
+
+    def resolve(panel_id, params, current):
+        key = identity(panel_id, params)
+        if not key or candidate_tooltips is not None:
+            return _display_metadata(items, params, candidate_tooltips)
+        row = displays[key]
+        name = row.get('display_name') or ''
+        if name.startswith('#') or (not has_chinese_label(name) and has_chinese_label(current.get('label'))):
+            name = ''
+        if name and (variant := _bonus_label(params)):
+            name += f' · {variant}'
+        if name and key[1]:
+            name += f' · {key[1]}'
+        effect = _candidate_display_tooltip(row, current) if has_tooltip_detail(row) else ''
+        return name, effect, row.get('icon_url')
+
+    return resolve
+
+
+def _execution_candidate_metadata(execution, resolve):
+    snapshot = execution.config_snapshot
     if not isinstance(snapshot, dict):
         return {}
     definitions = snapshot.get('candidates')
@@ -196,7 +243,7 @@ def _execution_candidate_metadata(items, snapshot, candidate_tooltips=None):
         params = candidate.get('params')
         if not isinstance(key, str) or not key or not isinstance(params, dict):
             continue
-        label, effect, icon_url = _display_metadata(items, params, candidate_tooltips)
+        label, effect, icon_url = resolve(execution.panel_id, params, execution.display_metadata.get(key) or candidate)
         if label or effect or icon_url:
             metadata[key] = {
                 **({'label': label} if label else {}),
@@ -250,12 +297,13 @@ class Command(BaseCommand):
             'id', 'panel_id', 'key', 'label', 'icon_url', 'effect', 'params',
         ).order_by('id'))
         executions = list(execution_query.only(
-            'id', 'config_snapshot', 'display_metadata',
+            'id', 'panel_id', 'config_snapshot', 'display_metadata',
         ).order_by('id'))
         candidate_keys = {candidate.key for candidate in candidates}
         runs = list(run_query.filter(
             Q(task__benchmark_case__isnull=False) | Q(candidate_key__in=candidate_keys),
-        ).only('id', 'candidate_label', 'candidate_params', 'display_metadata').order_by('id'))
+        ).annotate(benchmark_panel_id=F('task__benchmark_case__execution__panel_id')).only(
+            'id', 'candidate_label', 'candidate_params', 'display_metadata').order_by('id'))
         item_ids = {
             item_id for item_id in (
                 *(_item_id(candidate.params) for candidate in candidates),
@@ -272,11 +320,11 @@ class Command(BaseCommand):
             ).only('item_id', 'name_zh', 'name', 'description_zh', 'description', 'icon')
         }
 
+        resolve = _ptr_display_resolver(items, candidates, executions, runs, candidate_tooltips)
         candidate_updates = []
         for candidate in candidates:
-            label, effect, icon_url = _display_metadata(
-                items, candidate.params, candidate_tooltips,
-            )
+            label, effect, icon_url = resolve(candidate.panel_id, candidate.params,
+                                              {'label': candidate.label, 'effect': candidate.effect})
             if not label and not effect and not icon_url:
                 continue
             changed = False
@@ -294,9 +342,8 @@ class Command(BaseCommand):
 
         run_updates = []
         for run in runs:
-            label, effect, icon_url = _display_metadata(
-                items, run.candidate_params, candidate_tooltips,
-            )
+            label, effect, icon_url = resolve(run.benchmark_panel_id, run.candidate_params,
+                                              dict(run.display_metadata, label=run.candidate_label))
             if not label and not effect and not icon_url:
                 continue
             changed = False
@@ -318,9 +365,7 @@ class Command(BaseCommand):
 
         execution_updates = []
         for execution in executions:
-            desired = _execution_candidate_metadata(
-                items, execution.config_snapshot, candidate_tooltips,
-            )
+            desired = _execution_candidate_metadata(execution, resolve)
             if not desired:
                 continue
             metadata = deepcopy(execution.display_metadata)

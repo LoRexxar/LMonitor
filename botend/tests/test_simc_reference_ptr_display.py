@@ -110,6 +110,62 @@ class PtrReferenceDisplayTests(TestCase):
         self.assertEqual(rows['talent', 'renewal']['hero_tree_ids'], [65])
         self.assertEqual(rows['talent', 'renewal']['name'], '复苏')
 
+    def test_compiled_tooltips_and_identity_free_talent_hint(self):
+        from botend.services.simc_apl.readable import _ptr_icon
+        from botend.services.wow_item_display import _ptr_display_item_icon
+        version = WowTalentVersion.objects.create(key='ptr-71371', branch='ptr', is_active=True)
+        for kind in ('action', 'buff'):
+            for token, sid in [('tiger_palm', 100780), ('zenith_stomp', None), ('ambiguous', None)]:
+                SimcAplSymbolScope.objects.create(class_name='monk', spec='windwalker', spell_id=sid,
+                    symbol=SimcAplSymbol.objects.create(symbol_kind=kind, token=token))
+        for idx, name in enumerate(('Zenith Stomp', 'Ambiguous', 'Ambiguous'), 1):
+            WowTalentNodeMetadata.objects.create(talent_version=version, class_name='Monk', spec_name='Windwalker',
+                talent_id=idx, node_id=idx, spell_id=1272694, name=name, name_zh='乾元镇踏',
+                icon='inv_helmet_03', description_zh='天赋文本')
+        WowSpellSnapshot.objects.create(branch='wow', locale='zhCN', spell_id=100780,
+            display_data={'default': {'icon': '1376743.webp', 'description': '正式服说明'}})
+        icon = 'https://oss.wowdaily.cn/wow_icons_oss/small/inv_helmet_03.jpg'
+        receipts = {'https://assets-ng.maxroll.gg/wow/icons/1376743.webp': icon,
+                    'https://wow.zamimg.com/images/wow/icons/medium/8268563.jpg': icon}
+        with TemporaryDirectory() as temp, patch('botend.services.site_image_assets.exact_receipt_url',
+                side_effect=lambda url: receipts.get(url, '')):
+            self.assertFalse(_ptr_icon('9999999999.webp'))
+            gear = {'icon_url': ''}
+            _ptr_display_item_icon(gear, {'source': 'wago-ptr-db2', 'icon': 8268563})
+            self.assertEqual(gear['icon_url'], icon)
+            self.assertEqual(_ptr_icon('8268563.webp'), icon)
+            unknown = {'icon_url': ''}
+            _ptr_display_item_icon(unknown, {'source': 'other', 'icon': '8268563'})
+            self.assertFalse(unknown['icon_url'])
+            path = Path(temp, 'index.sqlite3')
+            with sqlite3.connect(path) as db:
+                db.execute('create table source(branch,build,locale,sha256,rows)')
+                db.execute("insert into source values('ptr',?,'zhCN',?,1)", (BUILD, 'a' * 64))
+                db.execute('create table name(id,zh,description,aura)')
+                db.execute("insert into name values(100780,'猛虎掌','旧说明','')")
+            db.close()
+            with sqlite3.connect(path.with_suffix('.tooltips.sqlite3')) as db:
+                db.execute('create table source(version,branch,build,locale,hashes)')
+                db.execute("insert into source values(2,'ptr',?,'zhCN',?)", (BUILD, '{"Spell":"' + 'a'*64 + '"}'))
+                db.execute('create table tooltip(id,description,aura)')
+                db.execute("insert into tooltip values(100780,'通用说明','光环说明')")
+                db.execute('create table specialization_tooltip(id,spec_id,description)')
+                db.execute("insert into specialization_tooltip values(100780,269,'踏风说明')")
+            db.close()
+            with patch('botend.services.wow_spell_display._ptr_spell_name_index', return_value=path):
+                rows = display_symbols('monk', 'windwalker', version, branch='ptr', game_build=BUILD)
+        self.assertEqual(rows['action', 'tiger_palm']['description'], '踏风说明')
+        self.assertEqual(rows['buff', 'tiger_palm']['description'], '光环说明')
+        self.assertEqual(rows['action', 'tiger_palm']['icon'], icon)
+        for kind in ('buff', 'action'):
+            row = rows[kind, 'zenith_stomp']
+            self.assertEqual(row['name'], '乾元镇踏')
+            self.assertTrue(row['icon'])
+            self.assertIsNone(row['spell_id'])
+            self.assertIn('关联天赋「乾元镇踏」：天赋文本', row['description'])
+            self.assertNotIn('关联天赋', rows[kind, 'ambiguous']['description'])
+        self.assertNotIn('正式服说明', str(rows))
+
     def test_role_meter_and_medals(self):
         def display(scores):
             board = dict(entries=[dict(role='dps', rank=i, dps=v) for i, v in enumerate(scores, 1)]

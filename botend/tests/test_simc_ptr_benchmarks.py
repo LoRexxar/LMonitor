@@ -29,6 +29,37 @@ SPEC = 'warrior_fury'
 
 
 class PtrBenchmarkTests(TestCase):
+    def test_ptr_incomplete_detail_requires_verified_level_for_numeric_fallback(self):
+        from unittest.mock import patch
+        from botend.services.simc_benchmark_config import benchmark_item_displays
+        from botend.services.simc_benchmark_execution import _candidate_display_tooltip
+        current = dict(display_name='新饰品', icon_url='ptr', tooltip='物品等级 380')
+        old = dict(variant_id=1, item_level=367, tooltip='装备：急速提高 20')
+        with patch('botend.services.simc_benchmark_config.load_item_tooltip_metadata',
+                   side_effect=[[current, current], [old, dict(old, item_level=380)]]):
+            first, second = benchmark_item_displays([dict(item_id=i, is_ptr=True, item_level=380) for i in (1, 2)])
+        self.assertNotIn('急速', first['tooltip'])
+        self.assertIn('正式服同物品参考', second['tooltip'])
+        self.assertIn('急速提高 20', second['tooltip'])
+        self.assertIn('装备：原特效', _candidate_display_tooltip(first, {'effect': '装备：原特效'}))
+
+    def test_mixed_display_and_old_trinket_fallback(self):
+        from unittest.mock import patch
+        from botend.services.simc_benchmark_config import benchmark_item_displays, _benchmark_item_display_metadata
+        def load(requests, *, aggregate_branch=''):
+            for req in requests:
+                self.assertEqual(bool(req.get('is_ptr')), aggregate_branch == 'ptr')
+            if aggregate_branch:
+                return [dict(display_name='Hook', tooltip='装备：测试服特效', icon_url='') if req['item_id'] == 110002
+                        else dict(display_name='新饰品', tooltip='使用：PTR', icon_url='ptr') for req in requests]
+            return [dict(display_name='血肉撕裂者的肉钩', tooltip='装备：旧版 300', icon_url='old') for req in requests]
+        with patch('botend.services.simc_benchmark_config.load_item_tooltip_metadata', side_effect=load):
+            rows = benchmark_item_displays([dict(item_id=1, is_ptr=True), dict(item_id=2),
+                                            dict(item_id=110002, item_level=380, is_ptr=True)])
+            self.assertEqual([row['icon_url'] for row in rows], ['ptr', 'old', 'old'])
+            self.assertEqual(_benchmark_item_display_metadata(110002, 380, swap={'is_ptr': True}),
+                             ('血肉撕裂者的肉钩', '装备：测试服特效', 'old'))
+
     def setUp(self):
         self.owner = get_user_model().objects.create_user(username='ptr-benchmark', is_superuser=True)
         self.backend, _ = SimcBackendBinary.objects.update_or_create(identifier='production', defaults={

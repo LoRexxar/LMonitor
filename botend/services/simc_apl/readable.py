@@ -109,14 +109,27 @@ def _ptr_actions(class_name, spec_name, game_build, revision):
         return {}
 
 
+def _ptr_icon(value):
+    if not isinstance(value, str) or not value:
+        return ''
+    if re.fullmatch(r'[1-9][0-9]{0,9}\.webp', value):
+        from botend.services.site_image_assets import published_image_url
+        from botend.services.wow_item_icon_asset import ptr2_tooltip_icon_source
+        # 同一 FileDataID 可能只有另一来源的已发布映射。两者均须通过清单。
+        return (published_image_url(f'https://assets-ng.maxroll.gg/wow/icons/{value}')
+                or published_image_url(ptr2_tooltip_icon_source(value[:-5])))
+    return wow_icon_oss_url(value)
+
+
 def _ptr_icons(ids, version):
     icons = {}
 
     def snapshots(branch):
-        rows = WowSpellSnapshot.objects.filter(branch=branch, spell_id__in=ids - icons.keys()).exclude(
-            icon='').order_by('-updated_at', '-pk').values_list('spell_id', 'icon')
-        for sid, icon in rows:
-            icons.setdefault(sid, icon)
+        rows = WowSpellSnapshot.objects.filter(branch=branch, spell_id__in=ids - icons.keys()).order_by(
+            '-updated_at', '-pk').values_list('spell_id', 'icon', 'display_data__default__icon')
+        for sid, icon, compiled in rows:
+            if sid not in icons and (url := _ptr_icon(icon) or _ptr_icon(compiled)):
+                icons[sid] = url
 
     snapshots('wow_ptr')
     missing = ids - icons.keys()
@@ -125,6 +138,9 @@ def _ptr_icons(ids, version):
             Q(spell_id__in=missing) | Q(display_spell_id__in=missing), talent_version=version, is_current=True,
         ).exclude(icon='').order_by('-last_updated', '-pk')
         for sid, display_id, entry, icon in nodes.values_list('spell_id', 'display_spell_id', 'node_id', 'icon'):
+            icon = _ptr_icon(icon)
+            if not icon:
+                continue
             if display_id in missing:
                 icons.setdefault(display_id, icon)
             if sid in missing and sid != entry:
@@ -148,6 +164,7 @@ def _ptr_talent_fallback(symbols, traits, nodes):
             choices = by_id[row.spell_id] or by_token[row.token]
             if len(choices) == 1:
                 traits[key] = choices[0]
+    return {token: entries[0] for token, entries in by_token.items() if len(entries) == 1}
 
 
 def display_symbols(class_name, spec_name, talent_version=None, *, branch='retail', game_build='', simc_revision=''):
@@ -196,8 +213,7 @@ def display_symbols(class_name, spec_name, talent_version=None, *, branch='retai
         })
         for key, row in unresolved.items():
             traits[key] = _talent_entry(entries_by_trait[row.trait_id], row.spell_id, source_spells)
-    if ptr:
-        _ptr_talent_fallback(symbols, traits, nodes)
+    related = _ptr_talent_fallback(symbols, traits, nodes) if ptr else {}
     actions = {}
     if ptr and game_build and any(not row.spell_id and key[0] in ('action', 'cooldown') for key, row in symbols.items()):
         actions = _ptr_actions(class_name, spec_name, game_build, simc_revision)
@@ -212,7 +228,20 @@ def display_symbols(class_name, spec_name, talent_version=None, *, branch='retai
     details = {key: reader.get(sid, class_name=class_name, spec_name=spec_name,
                                node_id=traits[key].node_id if traits.get(key) else None)
                for key, sid in ids.items() if sid}
-    icons = _ptr_icons({ids[key] for key, data in details.items() if not data.get('icon')}, talent_version) if ptr else {}
+    tips = {}
+    if ptr:
+        from botend.constants.wow import resolve_spec_identity
+        from botend.services.simc_ptr_spell_tooltips import open_ptr_spell_tooltips, tooltip_is_chinese
+        direct = {key: _ptr_icon(data.get('icon')) for key, data in details.items()}
+        icons = _ptr_icons({ids[key] for key, url in direct.items() if not url}, talent_version)
+        if reader.name_source:
+            try:
+                spec_id = resolve_spec_identity(class_name=class_name, spec_name=spec_name)[0]
+            except ValueError:
+                spec_id = None
+            with open_ptr_spell_tooltips(reader.name_source) as index:
+                if index:
+                    tips = index.display_texts(set(ids.values()) - {None}, spec_id)
     result = {}
     for key, row in symbols.items():
         trait = traits.get(key)
@@ -226,10 +255,22 @@ def display_symbols(class_name, spec_name, talent_version=None, *, branch='retai
         if ptr and trait:
             name = trait.name_zh or name
             description = plain_text(trait.description_zh) or description
-        icon = data.get('icon') or icons.get(sid) or (trait.icon if trait else '')
+        icon = data.get('icon') or (trait.icon if trait else '')
+        if ptr:
+            icon = direct.get(key) or icons.get(sid) or _ptr_icon(trait.icon if trait else '')
+            desc, aura = tips.get(sid, ('', ''))
+            if key[0] in ('buff', 'debuff', 'dot') and tooltip_is_chinese(aura):
+                description = plain_text(aura)
+            elif tooltip_is_chinese(desc):
+                description = plain_text(desc)
+            if not sid and key[0] in ('action', 'buff', 'debuff', 'cooldown') and row.token in related:
+                node = related[row.token]
+                name = node.name_zh or name
+                icon = _ptr_icon(node.icon)
+                description = f'关联天赋「{node.name_zh or node.name}」：{plain_text(node.description_zh) or "暂无中文说明"}'
         result[key] = {
             'name': name, 'token': row.token, 'spell_id': sid, 'kind': row.symbol_kind,
-            'icon': wow_icon_oss_url(icon) if icon else '',
+            'icon': icon if ptr else (wow_icon_oss_url(icon) if icon else ''),
             'description': description or '当前资料尚未提供说明。',
             'hero_tree_ids': [trait.db2_subtree_id] if trait and trait.db2_subtree_id else [],
         }

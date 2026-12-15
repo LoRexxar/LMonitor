@@ -66,7 +66,7 @@
                 {% for tool in spotlight.tools %}
                 <a href="{{ tool.url }}">
                     <svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-{% if tool.icon == 'globe' or tool.icon == 'tools' or tool.icon == 'chart' %}{{ tool.icon }}{% else %}external{% endif %}"></use></svg>
-                    <span><strong>{{ tool.title }}</strong>{% if tool.description %}<small>{{ tool.description }}</small>{% endif %}</span>
+                    <span><strong>{{ tool.title }}</strong>{% if tool.description %}<small title="{{ tool.description }}">{{ tool.description }}</small>{% endif %}</span>
                     <span class="home-ptr-tool-arrow" aria-hidden="true">›</span>
                 </a>
                 {% endfor %}

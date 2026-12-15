@@ -928,11 +928,13 @@ def _ptr_wago_item_lines(facts, primary_stat, context, *, show_stats):
 
 
 def _ptr_display_item_icon(display, ptr_facts):
-    if display['icon_url'] or ptr_facts.get('source') not in ('wowhead_ptr_2', 'wago_item_sparse_xptr'):
+    if display['icon_url'] or ptr_facts.get('source') not in ('wowhead_ptr_2', 'wago_item_sparse_xptr', 'wago-ptr-db2'):
         return
     from botend.services.site_image_assets import published_image_url
     from botend.services.wow_item_icon_asset import ptr2_tooltip_icon_source
     icon = ptr_facts.get('icon') or ptr_facts.get('tooltip_icon')
+    if type(icon) is int and icon > 0:
+        icon = str(icon)
     if url := published_image_url(ptr2_tooltip_icon_source(icon)):
         display.update(icon=icon, icon_url=url)
 

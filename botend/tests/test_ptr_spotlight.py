@@ -50,6 +50,11 @@ class SpotlightDefaultsTests(TestCase):
         for _, _, url, _, enabled in migration.TOOLS:
             self.assertEqual(url in urls, enabled)
             self.assertEqual(PtrSpotlightItem.objects.get(url=url).enabled, enabled)
+        PtrSpotlightItem.objects.filter(kind='tool').update(enabled=True)
+        page = BeautifulSoup(self.client.get('/').content, 'html.parser')
+        subtitles = page.select('#home-ptr-spotlight .home-ptr-tool-links small')
+        self.assertEqual(len(subtitles), 8)
+        self.assertTrue(all(node.get('title') == node.get_text() for node in subtitles))
 
     def test_settings_and_tools_reflect_edits(self):
         first, second, third, rankings, specs, *extra = spotlight.page_context()['tools']

@@ -356,6 +356,28 @@ class _TooltipReader:
                 logger.warning('PTR 技能说明查询失败，使用冻结说明', exc_info=True)
         return None
 
+    def display_texts(self, ids, spec_id):
+        """按页面批量读取通用与专精说明。"""
+        result = {}
+        keys = sorted(ids)
+        try:
+            for start in range(0, len(keys), 500):
+                batch = keys[start:start + 500]
+                marks = ','.join('?' for _ in batch)
+                for sid, desc, aura in self.db.execute(
+                        f'SELECT id, description, aura FROM tooltip WHERE id IN ({marks})', batch):
+                    result[sid] = (desc or '', aura or '')
+                if spec_id and self.specialization_tooltips:
+                    for sid, desc in self.db.execute(
+                            f'SELECT id, description FROM specialization_tooltip WHERE spec_id=? AND id IN ({marks})',
+                            [spec_id, *batch]):
+                        if tooltip_is_chinese(desc or ''):
+                            result[sid] = (desc, result.get(sid, ('', ''))[1])
+        except sqlite3.Error:
+            logger.warning('PTR 技能说明批量读取失败', exc_info=True)
+            return {}
+        return result
+
     def _spell(self, sid):
         return self._query('SELECT description, aura, description_status, aura_status FROM tooltip WHERE id = ?',
                            sid) or ('', '', 'missing', 'missing')
