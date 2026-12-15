@@ -9,7 +9,7 @@ from botend.services.gear_builder_branch import PTR_SEASON
 from botend.services.wow_item_identity import resolve_item_identity, project_item_identity
 from botend.services.wow_data_branch import variant_branch
 
-from botend.constants.wow import canonical_class_spec
+from botend.constants.wow import SPEC_IDENTITY_MAP, canonical_class_spec
 from botend.models import WowItemSnapshot, WowItemVariantSnapshot
 from botend.services.gear_builder import (
     spec_matches, SLOT_FAMILIES, PRIMARY_ARMOR_INVENTORY_TYPES, _item_primary_options,
@@ -49,7 +49,7 @@ class EquipmentEligibility:
             scope = Q(season__is_active=True)
             if any(swap.get('is_ptr') for params in candidate_params for swap in candidate_swaps(params)):
                 scope |= Q(data_branch='ptr', season__season_key=PTR_SEASON, game_build=F('season__game_build'),
-                           season__gear_sync_status='ready', item__inventory_type=12, item_level__gte=300)
+                           season__gear_sync_status='ready', item__inventory_type=12, game_build__startswith='12.2.')
             for row in WowItemVariantSnapshot.objects.filter(
                 scope,
                 item__item_id__in=self.items,
@@ -160,6 +160,12 @@ class EquipmentEligibility:
             known_primary = (_item_primary_options(item, variant)
                              or 'primary_stat_options' in metadata or 'raidbots_stats_alloc' in metadata
                              or bool(variant and variant.stats_json) or inventory in (2, 11))
+            if not known_primary and inventory == 12 and branch == 'ptr' and variant and variant.game_build.startswith('12.2.'):
+                ptr = (self.items[item_id].metadata or {}).get('branch_display', {}).get('ptr') or {}
+                known_primary = (variant.effects_data or (variant.metadata or {}).get('stat_types')
+                                 or ptr.get('stat_types') or ptr.get('ref_effects')
+                                 or ptr.get('effects') or any(SPEC_IDENTITY_MAP.get(sid) == identity
+                                     for sid in ptr.get('loot_spec_ids') or () if type(sid) is int))
             if not known_primary:
                 return {**detail, 'code': 'missing_metadata', 'reason': '装备主属性资料不足'}
             embellishment_reason = self._embellishment_reason(swap, variant, slot, *identity)

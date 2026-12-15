@@ -28,7 +28,9 @@ class Command(BaseCommand):
         parser.add_argument('--trinket-source', choices=('db', 'fixture', 'journal'), default='db')
         parser.add_argument('--from-reference-publication', action='store_true')
         parser.add_argument('--snapshot-id', type=int)
-        parser.add_argument('--enqueue', action='store_true', help='保存后投递全量饰品基准，预览时不投递')
+        parser.add_argument('--enqueue', action='store_true', help='保存后投递饰品基准，预览时不投递')
+        parser.add_argument('--execution-mode', choices=('full', 'supplement'), default='full',
+                            help='默认全量，supplement 仅补齐缺失的有效结果')
         parser.add_argument('--fixture', default='')
         parser.add_argument('--trinket-item-levels', default='')
         parser.add_argument('--include-20t', action='store_true', help='为专精基准增加 20 目标场景')
@@ -102,7 +104,7 @@ class Command(BaseCommand):
                         if options['enqueue'] and not options['dry_run']:
                             execution = create_execution(
                                 SimcBenchmarkPanel.objects.get(pk=summary['panel_id']), trigger='manual',
-                                execution_mode='full', requested_by=owners.get(pk=owner_id),
+                                execution_mode=options['execution_mode'], requested_by=owners.get(pk=owner_id),
                             )
                             failed = execution.cases.filter(task__isnull=True).first()
                             if failed:

@@ -953,7 +953,9 @@ def _ptr_aggregate_item_display(item_id, snapshot, candidates, item_level, bonus
         matching, item_level=item_level, bonus_ids=bonus_ids, default_order='lowest',
         allow_default_variant=context.get('allow_default_variant', False), context=context,
     )
-    reference = variant is None and bool(candidates) and context.get('allow_default_variant', False)
+    old_trinket = (context.get('benchmark_reference') and snapshot and snapshot.inventory_type == 12
+                   and item_level in (367, 380) and all(row.item_level < 300 for row in candidates))
+    reference = variant is None and bool(candidates) and (context.get('allow_default_variant', False) or old_trinket)
     if reference:
         variant = min(candidates, key=lambda row: (
             not (row.stats_json or row.effects_data),

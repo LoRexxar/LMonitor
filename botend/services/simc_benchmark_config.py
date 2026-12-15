@@ -753,11 +753,15 @@ def benchmark_item_displays(requests):
         indexes = [i for i, req in enumerate(requests) if (req.get('is_ptr') is True) == ptr]
         if not indexes:
             continue
-        batch = [requests[i] for i in indexes]
+        batch = [dict(requests[i], benchmark_reference=True) if ptr else requests[i] for i in indexes]
         rows = (load_item_tooltip_metadata(batch, aggregate_branch='ptr') if ptr
                 else load_item_tooltip_metadata(batch))
         for i, row in zip(indexes, rows, strict=True):
             result[i] = dict(row)
+            if ptr and row.get('reference_variant'):
+                level = requests[i].get('item_level')
+                result[i]['tooltip'] = row['tooltip'].replace(f'日志装等 {level}', f'模拟装等 {level}', 1)
+                result[i]['tooltip_complete'] = False
 
     missing = []
     for i, row in enumerate(result):

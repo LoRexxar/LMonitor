@@ -7,7 +7,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import F, Q
 
-from botend.constants.wow import SPEC_ROLE
+from botend.constants.wow import SPEC_IDENTITY_MAP, SPEC_ROLE
 from botend.models import SimcBenchmarkPanel, SimcBenchmarkProfile, WowItemSnapshot, WowItemVariantSnapshot
 from botend.services.midnight_trinket_catalog import PTR_EXCLUDED_SPEC_KEYS, parse_ptr_12_1_catalog
 from botend.services.simc_benchmark_config import (
@@ -148,19 +148,61 @@ def _db_trinkets():
     return [(ident, name, label, levels[ident]) for ident, (name, label) in sorted(items.items())]
 
 
-def _journal_trinkets():
+def _ptr_journal_drops():
+    """只读活跃手册的 12.2 专区，不按副本名推测赛季。"""
+    from botend.journal_models import JournalEncounter, JournalState
+    from botend.services.journal_ptr_season import PTR_TIER
+
+    release = JournalState.objects.filter(pk='wow-zhCN').values_list('active_release_id', flat=True).first()
+    drops = {}
+    if release:
+        rows = JournalEncounter.objects.filter(instance__release_id=release).order_by().values_list(
+            'instance__payload__tier_ids', 'instance__kind', 'instance__name', 'payload__loot')
+        for tiers, kind, instance, loot in rows:
+            if PTR_TIER['id'] not in (tiers or []):
+                continue
+            for entry in loot or []:
+                if entry.get('slot') != 12:
+                    continue
+                ident = entry['item_id']
+                row = drops.setdefault(ident, dict(kind=kind, name=entry.get('name'), label=instance, ids=set()))
+                ids = set(entry.get('loot_spec_ids') or [])
+                if ids and row['ids'] and ids != row['ids']:
+                    raise ValueError(f'饰品 {ident} 手册拾取专精冲突')
+                row['ids'].update(ids)
+    return drops
+
+
+def _journal_trinkets(configured):
     from botend.services.gear_builder_branch import PTR_SEASON
 
+    drops = _ptr_journal_drops()
     variants = WowItemVariantSnapshot.objects.filter(
         season__season_key=PTR_SEASON, season__gear_sync_status='ready',
         batch_key=F('season__gear_batch_key'), game_build=F('season__game_build'),
         data_branch='ptr', game_build__startswith='12.2.', item__inventory_type=12,
-        variant_type=WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT, item_level__gte=300,
+        variant_type=WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT,
     ).exclude(batch_key='').select_related('item').order_by('item__item_id', '-item_level', 'pk')
-    items = {}
+    items, returning = {}, {}
+    names, restrictions = defaultdict(set), {}
     for row in variants:
+        ident = row.item.item_id
+        if drops and ident not in drops:
+            continue
+        drop = drops.get(ident, {})
+        ptr = (row.item.metadata or {}).get('branch_display', {}).get('ptr') or {}
         metadata = row.metadata or {}
         translation = metadata.get('ptr_localization') or {}
+        facts = metadata.get('ptr_item') or {}
+        aliases = (translation.get('name_zh'), facts.get('name_zh'), ptr.get('name_zh'),
+                   drop.get('name'), row.item.name_zh, facts.get('name'), ptr.get('name'), row.item.name)
+        name = next((v for v in aliases if v), '')
+        names[ident].update(v.strip().casefold() for v in aliases if v and v.strip())
+        restrictions[ident] = set(ptr.get('loot_spec_ids') or [])
+        if row.item_level < 300:
+            if drop.get('kind') == 'dungeon':
+                returning.setdefault(ident, (name, {drop['label']: None}, (367, 380)))
+            continue
         localized = {s['instance_id']: s['instance_zh'] for s in translation.get('sources', [])
                      if s.get('instance_id') and s.get('instance_zh')}
         for source in row.source_json or []:
@@ -170,18 +212,34 @@ def _journal_trinkets():
                     continue
             elif kind != 'raid' or row.item_level not in (380, 389):
                 continue
-            ident = row.item.item_id
-            facts = metadata.get('ptr_item') or {}
-            name = (translation.get('name_zh') or facts.get('name_zh') or row.item.name_zh
-                    or facts.get('name') or row.item.name)
             levels = (380, 389) if kind == 'raid' and row.item_level == 389 else (367, 380)
             label = (source.get('instance_zh') or localized.get(source.get('instance_id'))
-                     or source.get('instance') or source.get('label'))
+                     or drop.get('label') or source.get('instance') or source.get('label'))
             if not label:
                 raise ValueError(f'饰品 {ident} 缺少手册来源')
             # 同一物品从最高掉落档确定代表装等，合并重复的掉落来源。
             items.setdefault(ident, (name, {}, levels))[1][label] = None
-    return [(ident, name, ' / '.join(labels), levels) for ident, (name, labels, levels) in items.items()]
+    covered = {alias for ident in items for alias in names[ident]}
+    for ident in sorted(returning, reverse=True):
+        if ident in items or names[ident] & covered:
+            continue
+        if not names[ident]:
+            raise ValueError(f'回归饰品 {ident} 缺少名称，无法去重')
+        items[ident] = returning[ident]
+        covered.update(names[ident])
+
+    for ident, (name, labels, levels) in items.items():
+        journal = drops.get(ident, {}).get('ids')
+        central = restrictions[ident]
+        if journal and central and journal != central:
+            raise ValueError(f'饰品 {ident} 手册与中央拾取专精不一致')
+        ids = journal or central
+        if not ids.intersection(SPEC_IDENTITY_MAP) or any(type(sid) is not int or sid <= 0 for sid in ids):
+            raise ValueError(f'饰品 {ident} 缺少有效的 loot_spec_ids')
+        allowed = {f'{normalize_battlenet_class_name(actor)}_{simc_spec_slug(spec)}'
+                   for actor, spec in (SPEC_IDENTITY_MAP[sid] for sid in ids if sid in SPEC_IDENTITY_MAP)}
+        if keys := sorted(configured & allowed):
+            yield ident, name, ' / '.join(labels), levels, keys
 
 
 def _reference_payload(specs, snapshot_id, slug, is_public):
@@ -245,14 +303,13 @@ def _reference_payload(specs, snapshot_id, slug, is_public):
     return {
         'slug': slug, 'name': '[PTR] 12.2 S3 饰品模拟', 'is_public': is_public,
         'description': (f'基于 12.2 PTR 模拟资料 {len(keys)} 专精最优配置（全身 380 装等 + 择优 APL），'
-                        '对比 S3 团本与大秘境饰品相对 380 白板基准的 DPS 收益。'),
+                        '单体 300 秒 / 五目标 60 秒，对比 S3 团本与大秘境饰品相对 380 白板基准的 DPS 收益。'),
         'benchmark_type': SimcBenchmarkPanel.BENCHMARK_TYPE_STANDARD, 'specs': configured,
         'scenarios': [{
             'key': key, 'name': f'Patchwerk · {targets} 目标 / {duration} 秒',
             'simulation_params': dict(fight_style='Patchwerk', desired_targets=targets, max_time=duration,
                                       iterations=10000, use_class_raid_buff=True),
-        } for key, targets, duration in (('castingpatchwerk', 1, 300), ('castingpatchwerk5', 5, 60),
-                                         ('castingpatchwerk20', 20, 40))],
+        } for key, targets, duration in (('castingpatchwerk', 1, 300), ('castingpatchwerk5', 5, 60))],
     }
 
 
@@ -297,7 +354,8 @@ def build_ptr_trinket_benchmark_payload(user_id, *, specs=(), slug=TRINKET_SLUG,
     if source == 'db':
         items = _db_trinkets()
     elif source == 'journal':
-        items = _journal_trinkets()
+        items = _journal_trinkets({spec['spec_key'] for spec in payload['specs']})
+        payload['description'] = payload.get('description', '') + '严格按 12.2 冒险手册各专精真实掉落筛选。'
         if from_reference_publication and not item_levels:
             payload['description'] += '代表档为英雄 367、神话 380、尾王 389。'
     elif source == 'fixture':
@@ -306,12 +364,13 @@ def build_ptr_trinket_benchmark_payload(user_id, *, specs=(), slug=TRINKET_SLUG,
         raise ValueError('未知饰品目录来源')
     fixed_reference = source == 'journal' or from_reference_publication
     candidates = {}
-    for ident, name, label, levels in items:
+    for ident, name, label, levels, *scope in items:
         for level in sorted(set(item_levels or levels)):
             key = f'trinket-{ident}-{level}'
             candidates.setdefault(key, {
                 'key': key, 'label': f'{(name or f"物品 {ident}")[:185]} · {level}',
                 'source_label': label[:200], 'candidate_type': 'gear_swap',
+                **({'spec_keys': scope[0]} if scope else {}),
                 'params': {
                     'slot': 'trinket1', 'raw_value': f'id={ident},ilevel={level}', 'is_ptr': True,
                     'benchmark_profile': {
@@ -324,17 +383,15 @@ def build_ptr_trinket_benchmark_payload(user_id, *, specs=(), slug=TRINKET_SLUG,
 
 
 def _estimate_plan(snapshot):
-    candidates = [
-        {'key': row['key'], 'label': row['label'], 'params': row['params']}
-        for row in snapshot['candidates'] if row['is_enabled']
-    ]
+    candidates = [row for row in snapshot['candidates'] if row['is_enabled']]
     eligibility = EquipmentEligibility([row['params'] for row in candidates])
     cases = runs = 0
     scenario_count = sum(row['is_enabled'] for row in snapshot['scenarios'])
     for spec in snapshot['specs']:
         if not spec['is_enabled']:
             continue
-        accepted, _ = eligibility.filter(candidates, spec['spec_key'], spec['class_name'])
+        applicable = [row for row in candidates if not row['spec_keys'] or spec['spec_key'] in row['spec_keys']]
+        accepted, _ = eligibility.filter(applicable, spec['spec_key'], spec['class_name'])
         coords = scenario_count * sum(row['is_enabled'] for row in spec['profiles'])
         cases += coords
         runs += coords * (1 + len(accepted))

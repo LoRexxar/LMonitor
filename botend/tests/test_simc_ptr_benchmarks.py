@@ -10,6 +10,7 @@ from django.core.management.base import CommandError
 from django.test import TestCase
 from django.urls import reverse
 
+from botend.constants.wow import SPEC_IDENTITY_MAP
 from botend.models import (
     SeasonMeta, SimcApl, SimcAplSymbol, SimcBackendBinary, SimcBenchmarkPanel,
     SimcContentTemplate, SimcProfile, SimcTalentString, WowItemVariantSnapshot,
@@ -112,7 +113,7 @@ class PtrBenchmarkTests(TestCase):
         panel.save()
         self.assertEqual(self.client.get(url).status_code, 404)
 
-    def seed_reference(self, specs, *, full_pool=False):
+    def seed_reference(self, specs, *, full_pool=False, journal=False):
         from hashlib import sha256
         from botend.models import (SimcReferencePublication, SimcReferenceSimulationSettings,
                                    SimcReferenceRankingEntry, SimcReferenceSimulation)
@@ -151,18 +152,136 @@ class PtrBenchmarkTests(TestCase):
                     SimcReferenceRankingEntry.objects.create(**common, result=result, class_key=actor, spec_key=key)
         season = SeasonMeta.objects.create(
             season_key='midnight-ptr-12-2', season_name='测试服', mplus_zone_id=64, raid_zone_id=1,
-            gear_batch_key='ptr-batch', game_build='12.2.0.71330', gear_sync_status='ready', is_active=False)
+            gear_batch_key='ptr-12.2:12.2.0.71330:test', gear_sync_report={'preview_digest': 'test'},
+            game_build='12.2.0.71330', gear_sync_status='ready', is_active=False)
+        if journal:
+            self.seed_drops(season)
+            return
         pool = ([('mythic_plus', 367)] * 26 + [('raid', 380)] * 10 + [('raid', 389)] * 5
                 if full_pool else [('mythic_plus', 367), ('raid', 380), ('raid', 389)])
         for i, (kind, level) in enumerate(pool + [('mythic_plus', 53), ('dungeon', 367), ('fabled', 389)]):
             WowItemVariantSnapshot.objects.create(
-                item=benchmark_trinket(281660 + i), season=season, batch_key=season.gear_batch_key,
+                item=benchmark_trinket(281660 + i, metadata={
+                    'primary_stat_options': ['strength', 'agility', 'intellect'],
+                    'branch_display': {'ptr': {'loot_spec_ids': list(SPEC_IDENTITY_MAP)}}}),
+                season=season, batch_key=season.gear_batch_key,
                 data_branch='ptr', game_build=season.game_build, variant_key=f'item-{i}',
                 variant_type=WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT, item_level=level,
                 upgrade_track='hero', track_rank=6, track_max_rank=6,
                 source_json=[dict(type=kind, instance='Instance', instance_id=i+1)],
                 metadata={'ptr_localization': {'sources': [
                     dict(instance_id=i+1, instance_zh='团本' if kind == 'raid' else '地下城')]}})
+
+    def seed_drops(self, season):
+        # 手册 #13 的 49 件掉落与 71330 拾取专精记录。变体、说明和角色为隔离测试数据。
+        from botend.journal_models import JournalState, JournalRelease
+        release = JournalRelease.objects.create(build='12.2.0.71269')
+        JournalState.objects.update_or_create(pk='wow-zhCN', defaults={'active_release': release})
+        fixture = Path(__file__).parent / 'fixtures' / 'ptr_122_trinket_drops.json'
+        for ident, name, source, level, ids in json.loads(fixture.read_text('utf8')):
+            raid = source in ('世界之核', '齿轮堡')
+            instance = release.instances.create(journal_id=ident, name=source,
+                kind='raid' if raid else 'dungeon', payload={'tier_ids': [-122]})
+            instance.encounters.create(journal_id=ident, name='首领', payload={'loot': [
+                dict(slot=12, item_id=ident, name=name, loot_spec_ids=ids)]})
+            ptr = dict(name_zh=name, loot_spec_ids=ids, icon='inv_helmet_03')
+            if ident == 282519:
+                del ptr['loot_spec_ids']  # 单独验证手册专精和纯特效变体，不依赖中央拾取名单。
+            if level < 300:
+                ptr['stat_types'] = [{'key': 'haste', 'weight': 10}]
+            item = benchmark_trinket(ident, name=name, name_zh=name, metadata={'branch_display': {'ptr': ptr}})
+            WowItemVariantSnapshot.objects.create(
+                item=item, season=season, batch_key=season.gear_batch_key,
+                data_branch='ptr', game_build=season.game_build, variant_key=f'ptr-{ident}',
+                variant_type=WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT, item_level=level,
+                upgrade_track='myth' if level >= 300 else '', track_rank=6, track_max_rank=6,
+                source_json=[dict(type='raid' if raid else 'dungeon' if level < 300 else 'mythic_plus',
+                                  instance=source, instance_id=ident)],
+                stats_json={} if level < 300 or ident == 282519 else {'haste': 50},
+                effects_json=[{'description_zh': '装备：测试特效。'}] if ident == 282519 or level < 300 else [])
+
+    def test_journal_matrix_and_reference_levels(self):
+        from botend.constants.simc_specs import SIMC_REQUIRED_PROFILE_SPECS
+        from botend.services.simc_benchmark_config import benchmark_item_displays
+        keys = {f'{actor}_{spec}' for actor, spec in SIMC_REQUIRED_PROFILE_SPECS} | {'evoker_augmentation'}
+        self.seed_reference(keys, journal=True)
+        options = dict(from_reference_publication=True, trinket_source='journal', specs='', public=True)
+        preview = self.sync('trinket', dry_run=True, **options)
+        saved = self.sync('trinket', **options)
+        panel = SimcBenchmarkPanel.objects.get(pk=saved['panel_id'])
+        self.assertTrue(panel.is_public)
+        self.assertEqual(preview['run_count'], saved['run_count'])
+        self.assertEqual((saved['candidate_count'], saved['case_count']), (76, 66))
+        self.assertEqual(saved['run_count'], 2246)
+        plan = build_execution_plan(panel)
+        self.assertFalse(plan['excluded_candidates'])
+        scoped = {}
+        for case in plan['cases']:
+            scoped[case['spec_key']] = {int(c['candidate_key'].split('-')[1]) for c in case['candidates'][1:]}
+        pool = set.union(*scoped.values())
+        self.assertFalse(pool & {56328, 56339, 56345, 56347, 56351, 133227, 178850, 250246, 282507, 282508, 287549})
+        self.assertEqual(sum(len(items & {282519, 133222, 133224, 193815}) for items in scoped.values()) * 4, 156)
+        for spec in ('warrior_fury', 'warrior_arms'):
+            self.assertEqual(len(scoped[spec]), 16)
+            self.assertTrue({282519, 133222, 193815} <= scoped[spec])
+            self.assertFalse(scoped[spec] & {193791, 282514, 133206, 282507, 133224})
+        tank = scoped['warrior_protection']
+        self.assertEqual(len(tank), 20)
+        self.assertIn(133224, tank)
+        self.assertNotIn(282506, tank)
+        for spec in ('mage_arcane', 'evoker_augmentation', 'demonhunter_devourer'):
+            self.assertEqual(len(scoped[spec]), 16)
+            self.assertFalse(scoped[spec] & {133222, 133224, 282519, 193815, 133206})
+        for row in benchmark_item_displays([dict(item_id=i, item_level=lv, is_ptr=True)
+                for i in (133222, 133224, 193815) for lv in (367, 380)]):
+            self.assertTrue(row['icon_url'])
+            self.assertIn('参考属性', row['tooltip'])
+            self.assertIn('模拟装等', row['tooltip'])
+            self.assertIn('测试特效', row['tooltip'])
+            self.assertIn(row['display_name'], ('磁力之镜', '沉重绝望', '家园劫掠号角'))
+            self.assertFalse(row['tooltip_complete'])
+
+    def test_supplement_after_narrowing(self):
+        from botend.services.simc_ptr_benchmarks import sync_ptr_benchmark_panel
+        from botend.services.simc_benchmark_execution import reconcile_execution
+        from botend.tests.simc_benchmark_test_fixtures import BenchmarkExecutionFixtureMixin
+        specs = [SPEC, 'warrior_protection']
+        self.seed_reference(specs, journal=True)
+        payload, _ = build_ptr_trinket_benchmark_payload(
+            self.owner.pk, specs=specs, source='journal', from_reference_publication=True, is_public=True)
+        added = {SPEC: {282519, 133222, 193815}, 'warrior_protection': {133224}}
+        payload['candidates'] = [dict(row, spec_keys=[]) for row in payload['candidates']
+                                 if int(row['key'].split('-')[1]) not in set.union(*added.values())]
+        scene = payload['scenarios'][0]
+        payload['scenarios'].append(dict(scene, key='castingpatchwerk20', name='20 目标',
+            simulation_params=dict(scene['simulation_params'], desired_targets=20, max_time=40)))
+        saved = sync_ptr_benchmark_panel(payload, self.owner.pk)
+        panel = SimcBenchmarkPanel.objects.get(pk=saved['panel_id'])
+        old = create_execution(panel, requested_by=self.owner.pk)
+        for case in old.cases.all():
+            task = case.task
+            task.current_status = 2
+            task.save(update_fields=['current_status'])
+            for seq, row in enumerate(task.mode_params['initial_candidates'], 1):
+                BenchmarkExecutionFixtureMixin._run(self, task, seq, 'completed', row['candidate_key'], dps=1300)
+        reconcile_execution(old)
+        result = self.sync('trinket', specs=','.join(specs), public=True, from_reference_publication=True,
+                           trinket_source='journal', enqueue=True, execution_mode='supplement')
+        panel.refresh_from_db()
+        self.assertTrue(panel.is_public)
+        new = panel.executions.get(pk=result['execution_id'])
+        self.assertNotEqual(old.pk, new.pk)
+        self.assertEqual(new.cases.count(), 4)
+        for case in new.cases.all():
+            self.assertCountEqual([row['candidate_key'] for row in case.task.mode_params['initial_candidates']],
+                                  [f'trinket-{i}-{lv}' for i in added[case.spec_key] for lv in (367, 380)])
+
+    def test_missing_journal_spec_ids_fail_closed(self):
+        self.seed_reference([SPEC])
+        from botend.models import WowItemSnapshot
+        WowItemSnapshot.objects.filter(item_id=281660).update(metadata={})
+        with self.assertRaisesMessage(CommandError, '281660 缺少有效的 loot_spec_ids'):
+            self.sync('trinket', dry_run=True, from_reference_publication=True, trinket_source='journal')
 
     def test_reference_journal_preview_replace_and_enqueue_variant(self):
         from botend.constants.simc_specs import SIMC_REQUIRED_PROFILE_SPECS
@@ -180,7 +299,7 @@ class PtrBenchmarkTests(TestCase):
         preview = self.sync('trinket', specs='', dry_run=True, enqueue=True, **options)
         self.assertFalse(panel.specs.exists() or panel.executions.exists())
         self.assertEqual([preview[k] for k in ('spec_count', 'case_count', 'candidate_count', 'run_count')],
-                         [33, 99, 82, 8217])
+                         [33, 66, 82, 5478])
         self.assertEqual(preview, self.sync('trinket', specs='', **options))
         self.assertEqual(panel.specs.count(), 33)
         for spec in panel.specs.all():
@@ -189,10 +308,10 @@ class PtrBenchmarkTests(TestCase):
             self.assertEqual(selected.profile.source, 'ptr_prepared')
             self.assertEqual(spec.apl.source, 'ptr_prepared')
         self.assertEqual(list(panel.scenarios.values_list('key', flat=True)),
-                         ['castingpatchwerk', 'castingpatchwerk5', 'castingpatchwerk20'])
+                         ['castingpatchwerk', 'castingpatchwerk5'])
         self.assertEqual([s.simulation_params for s in panel.scenarios.all()], [
             dict(fight_style='Patchwerk', desired_targets=n, max_time=duration, iterations=10000,
-                 use_class_raid_buff=True) for n, duration in ((1, 300), (5, 60), (20, 40))])
+                 use_class_raid_buff=True) for n, duration in ((1, 300), (5, 60))])
         self.assertCountEqual(panel.candidates.values_list('key', flat=True), [
             f'trinket-{281660+i}-{lv}' for i in range(41) for lv in ((380, 389) if i >= 36 else (367, 380))])
         self.assertEqual(set(panel.candidates.values_list('source_label', flat=True)), {'团本', '地下城'})
@@ -206,7 +325,7 @@ class PtrBenchmarkTests(TestCase):
         result = self.sync('trinket', enqueue=True, trinket_item_levels='380', **options)
         self.assertEqual(result['candidate_count'], 41)
         execution = panel.executions.get(pk=result['execution_id'])
-        self.assertEqual(execution.cases.count(), 3)
+        self.assertEqual(execution.cases.count(), 2)
         for case in execution.cases.all():
             self.assertIsNotNone(case.task_id, str(case.__dict__)[:700])
             self.assertEqual(case.task.apl_version.payload['content'], APL_CONTENT)
