@@ -357,12 +357,14 @@ def supplement_control(report_fights, *, version=None, client=None):
     results = {}
     for code, fight_id in dict.fromkeys(report_fights):
         key = f'{code}-{fight_id}'
-        sample = PtrAtlasSample.objects.select_related('dungeon').filter(
+        # 仅排序主键，避免 MySQL 将场次和副本的大 JSON 放入排序缓冲区。
+        sample_id = PtrAtlasSample.objects.filter(
             dungeon__build=build, report_code=code, fight_id=fight_id,
-        ).first()
-        if sample is None:
+        ).values_list('pk', flat=True).first()
+        if sample_id is None:
             results[key] = {'状态': '该构建未收录场次'}
             continue
+        sample = PtrAtlasSample.objects.select_related('dungeon').get(pk=sample_id)
         if 'npc_control' in sample.observations:
             results[key] = {'状态': '已补证', '请求': 0}
             continue
