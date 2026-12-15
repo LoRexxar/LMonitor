@@ -111,4 +111,8 @@ def render_weekly_rio_items(items):
         cards.append('<nav class="rio-weekly-links" aria-label="数据周报详情">'
                      + _link('参与趋势', item.get('url')) + _link('副本热力图', item.get('heatmap_url'))
                      + '</nav></article>')
-    return ''.join(cards) + '</div>'
+    from bs4 import BeautifulSoup
+    from .reader import weekly_figures
+    dom = BeautifulSoup(''.join(cards) + '</div>', 'html.parser')
+    weekly_figures(dom)
+    return str(dom)

@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
 
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 from django.urls import reverse
 from django.utils.dateparse import parse_datetime
@@ -775,7 +776,7 @@ def _render_site_items(items):
     return '\n'.join(rows + ['</div>'])
 
 
-def render_daily_html(report_date: datetime.date, sections: List[Dict[str, Any]], *, edition=None) -> str:
+def render_daily_html(report_date: datetime.date, sections: List[Dict[str, Any]], *, edition=None, archives=None) -> str:
     from botend.wow_daily_report.presentation import render_daily_document
     if edition is None:
         edition = edition_for_report_date(report_date)
@@ -787,7 +788,8 @@ def render_daily_html(report_date: datetime.date, sections: List[Dict[str, Any]]
         'rio': _render_rio_items,
     }, generated_at=timezone.localtime(timezone.now(), timezone=SHANGHAI).strftime('%Y-%m-%d %H:%M:%S'),
         edition=edition)
-    return display_image_html(document)
+    from .reader import compose
+    return display_image_html(compose(document, edition, archives or {}))
 
 
 def _static_report_path(report_date: datetime.date):
@@ -876,10 +878,20 @@ def generate_wow_daily_report(*, report_date=None, use_llm=True):
                 }
 
     # AI may summarize prose, never delete facts or freely redesign the document.
-    html_content = render_daily_html(report_date, sections, edition=edition)
+    from .archive import weekly_archives
+    html_content = render_daily_html(report_date, sections, edition=edition, archives=weekly_archives(edition))
     design_meta = {"renderer": "daily_editorial_v2", "error": ""}
     rel_path, full_path = _static_report_path(report_date)
     os.makedirs(os.path.dirname(full_path), exist_ok=True)
+    return _publish(report_date, rel_path, full_path, html_content, edition, use_llm, design_meta,
+                    ext_sections, cutoff_snapshot)
+
+
+@transaction.atomic
+def _publish(report_date, rel_path, full_path, html_content, edition, use_llm, design_meta,
+             ext_sections, cutoff_snapshot):
+    # 与定向重排共用已发刊记录锁，避免校验后被并发发布覆盖。
+    WowDailyReport.objects.select_for_update().filter(report_date=report_date).first()
     temporary_path = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
