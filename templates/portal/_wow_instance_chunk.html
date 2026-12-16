@@ -1,10 +1,10 @@
 <div data-reader-chunk>
         {% for unit in section.units %}
         <section class="wow-instance-unit" data-reader-unit="{{ unit.position }}">
-            <h4>{{ unit.name }}</h4>
+            <h4>{% if unit.portrait %}<img class="wow-instance-portrait" src="{{ unit.portrait }}" width="36" height="36" loading="lazy" alt="">{% endif %}{{ unit.name }}</h4>
             {% for spell in unit.spells %}
             <section class="wow-instance-spell" data-reader-spell="{{ spell.position }}">
-                <h5>{{ spell.name }}{% if spell.show_id %} <small>法术 #{{ spell.id }}</small>{% endif %}</h5>
+                <h5>{% if spell.icon %}<img class="wow-instance-icon" src="{{ spell.icon }}" width="26" height="26" loading="lazy" alt="">{% endif %}{{ spell.name }}{% if spell.show_id %} <small>法术 #{{ spell.id }}</small>{% endif %}</h5>
                 {% if verify %}<ul class="wow-instance-verification">{% else %}<div>{% endif %}
                 {% for record in spell.records %}
                 {% if verify %}
@@ -19,7 +19,7 @@
                         {% if record.proof_label %}<span class="wow-instance-proof">{{ record.proof_label }}</span>{% endif %}
                         {% if record.difficulties %}<span>{{ record.difficulties|join:'、' }}</span>{% endif %}
                         {% if record.effect %}<span>效果 {{ record.effect }}</span>{% endif %}
-                        {% if record.spell_id and record.spell_id != spell.id %}<span>关联法术{% if record.spell_name %} {{ record.spell_name }}{% endif %} #{{ record.spell_id }}</span>{% endif %}
+                        {% if record.spell_id and record.spell_id != spell.id %}<span>{% if record.icon %}<img class="wow-instance-icon" src="{{ record.icon }}" width="18" height="18" loading="lazy" alt="">{% endif %}关联法术{% if record.spell_name %} {{ record.spell_name }}{% endif %} #{{ record.spell_id }}</span>{% endif %}
                         {% if record.current_name %}<span>当前名称 <strong>{{ record.current_name }}</strong></span>{% endif %}
                     </p>
                     {% if record.fields %}

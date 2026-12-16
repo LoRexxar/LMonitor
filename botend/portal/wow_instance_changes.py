@@ -230,8 +230,12 @@ def _detail_summary(report):
 
 
 def _project_reader(reports, index=None):
-    row = get_object_or_404(reports.only('pk').annotate(search_rows=_SearchRows(reader=True, instance=index)))
-    return _search_instances(row, _READER_LEVELS)
+    row = get_object_or_404(reports.only('pk').annotate(
+        search_rows=_SearchRows(reader=True, instance=index), target_build=F('document__coordinate__to_build')))
+    instances = _search_instances(row, _READER_LEVELS)
+    for instance in instances:
+        instance['target_build'] = row.target_build
+    return instances
 
 
 def _reader_instances(reports, report):
@@ -239,7 +243,7 @@ def _reader_instances(reports, report):
     storage = FileBasedCache(str(root), {'TIMEOUT': 1800, 'OPTIONS': {'MAX_ENTRIES': 16}})
     # 已发布报告不可覆盖；发布时间隔离重新发布，读路径只缓存展示投影。
     stamp = report.published_at.isoformat() if report.published_at else 'none'
-    key = f'instance-reader:v1:{reports.db}:{report.pk}:{stamp}'
+    key = f'instance-reader:v2:{reports.db}:{report.pk}:{stamp}'
     instances = storage.get(key)
     if instances is None:
         with _lock(root / f'projection-{report.pk % 8}.lock'):
@@ -305,6 +309,9 @@ def _instance_chunk(branch, index, instance, query, params, offset=0, *, limit=_
     verify = params.get('verify') == '1'
     sections, technical_count = _visible_instance_records(branch, {index: instance},
                                                           _record_window(groups, offset, size), verify)
+    if sections:
+        from botend.services.wow_instance_change_icons import decorate
+        decorate(branch, sections[0]['units'], instance.get('target_build'))
     next_offset = offset + size
     params = params.copy()
     params['instance'] = instance['id']

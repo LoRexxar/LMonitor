@@ -193,6 +193,21 @@ html.portal-theme-dark .wow-hotfix-field-text { color: #6ee7b7; }
 .wow-instance-spell { padding: 11px 0; overflow-wrap: anywhere; }
 .wow-instance-spell + .wow-instance-spell { border-top: 1px solid var(--portal-border-subtle); }
 .wow-instance-spell h5 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 15px; font-weight: 750; line-height: 1.5; }
+.wow-instance-unit h4, .wow-instance-spell h5, .wow-instance-record-scope span {
+    max-width: 100%; min-width: 0; overflow-wrap: anywhere;
+}
+.wow-instance-unit h4:has(.wow-instance-portrait) {
+    display: inline-flex; align-items: center; gap: 9px; padding: 4px 12px 4px 4px;
+    border-radius: 24px; color: var(--portal-text); font-size: 15px;
+}
+.wow-instance-spell h5:has(.wow-instance-icon) { align-items: center; }
+.wow-instance-portrait, .wow-instance-icon {
+    display: inline-block; flex: none; object-fit: cover; vertical-align: middle;
+    border: 1px solid var(--portal-border-subtle); border-radius: 6px;
+    background: var(--portal-surface-muted);
+}
+.wow-instance-portrait { border-radius: 50%; }
+.wow-instance-record-scope .wow-instance-icon { margin-right: 5px; border-radius: 4px; }
 .wow-instance-spell h5 small { color: var(--portal-text-muted); font-size: 12px; font-weight: 500; }
 .wow-instance-record { margin-top: 8px; padding: 1px 0 1px 10px; border-inline-start: 2px solid var(--portal-border-subtle); }
 .wow-instance-name-record { margin-top: 3px; padding: 0; border: 0; }

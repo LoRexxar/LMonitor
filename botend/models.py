@@ -196,6 +196,22 @@ class PtrAtlasAsset(models.Model):
     content = models.BinaryField()
 
 
+class WowInstanceIcon(models.Model):
+    """手册单位或技能的文件号证据。图片以内容摘要复用怪物库。"""
+
+    branch = models.CharField(max_length=32)
+    build = models.CharField(max_length=32)
+    kind = models.CharField(max_length=8)
+    entity_id = models.PositiveBigIntegerField()
+    file_id = models.PositiveBigIntegerField()
+    asset = models.ForeignKey(PtrAtlasAsset, null=True, on_delete=models.SET_NULL)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('branch', 'kind', 'entity_id', 'build'), name='instance_icon_identity'),
+        ]
+
+
 class PtrMplusSample(models.Model):
     """PTR 单场角色样本，持续保留供跨副本重选。"""
 

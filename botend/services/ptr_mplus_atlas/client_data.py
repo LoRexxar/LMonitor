@@ -316,7 +316,8 @@ def spell_data(db2, source, ids, build, images):
                     school=school, cast=cast_ms, dynamic=bool(dynamic), assessment=assessment,
                     dispel=dispel_types.get(dispel, {}).get('Name_lang', '') if dispel in {1, 2, 3, 4, 9} else '',
                     bleed=dispel == 11 or '流血' in mechanic,
-                    icon=spell_images.get(file_id), radius=radius, range=distance, mechanic=mechanic, **mechanics_data)
+                    icon=spell_images.get(file_id), icon_file_id=file_id if spell_images.get(file_id) else 0,
+                    radius=radius, range=distance, mechanic=mechanic, **mechanics_data)
         if build == REFERENCE_BUILD and name in TITLES:
             data.update(original=name, name=TITLES[name], name_source='translation')
         if build == REFERENCE_BUILD and re.search('[a-zA-Z]{3,}', desc):
