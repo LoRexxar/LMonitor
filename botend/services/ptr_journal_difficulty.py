@@ -8,9 +8,11 @@ import hashlib
 import json
 from pathlib import Path
 
+from django.db.models import F, Q
+
 from botend.models import WowItemVariantSnapshot
-from botend.services.gear_builder_branch import PTR_BATCH_PREFIX, PTR_SEASON
-from botend.services.journal_ptr_season import TARGETS, preview_id
+from botend.services.gear_builder_branch import PTR_BATCH_PREFIX, PTR_MAJOR_VERSION, PTR_SEASON, major_version
+from botend.services.journal_ptr_season import KEYSTONE_IDS, TARGETS, preview_id
 from botend.services.wow_item_display import STAT_LABELS
 
 BUILD = '12.2.0.71269'
@@ -135,6 +137,39 @@ def render(fields):
                 note=('90级角色的初始掉落；非升级途中装等。' if cap else '此难度的初始掉落。') +
                      (' 特效含非官方译文。' if 'machine' in origins else '') +
                      (' 未核实中文的特效保留原文。' if 'enUS' in origins else ''))
+
+
+def keystone_source(instance, difficulty, source):
+    return (NATIVE_INSTANCES.get(instance) in KEYSTONE_IDS and difficulty in (8, 23)
+            and source.get('key') == source.get('data_branch') == 'ptr'
+            and major_version(source.get('build')) == PTR_MAJOR_VERSION)
+
+
+def season_variants(ids):
+    # 早期难度掉落未填 game_build，由所属赛季的当前批次提供版本身份。
+    return WowItemVariantSnapshot.objects.filter(
+        Q(game_build__startswith=PTR_MAJOR_VERSION + '.') | Q(game_build='', metadata__has_key='difficulty_drop'),
+        season__season_key=PTR_SEASON, season__game_build__startswith=PTR_MAJOR_VERSION + '.',
+        season__gear_sync_status='ready', batch_key=F('season__gear_batch_key'),
+        data_branch='ptr', item__item_id__in=ids, item_level__gt=0, variant_type='drop_equipment',
+    ).exclude(batch_key='').select_related('item').order_by('-updated_at', '-pk')
+
+
+def mythic_rows(instance, owners):
+    result = {}
+    for variant in season_variants(owners).filter(metadata__difficulty_drop__difficulty_id=23):
+        ident = variant.item.item_id
+        drop = variant.metadata['difficulty_drop']
+        if (ident in result or drop.get('item_id') != ident
+                or drop.get('native_instance_id') != NATIVE_INSTANCES[instance]
+                or (drop.get('encounter_id'), drop.get('drop_id')) not in owners[ident]):
+            continue
+        details = render(variant_fields(variant))
+        if details['stats'] or any(details['effects']):
+            details.update(status='reference', variant_scope='ptr-mythic-base',
+                           note='史诗地下城基础掉落，非钥石结算奖励。' + details['note'].partition('。')[2])
+            result[ident] = details
+    return result
 
 
 def exact_rows(release, instance, difficulty, context, owners, source):

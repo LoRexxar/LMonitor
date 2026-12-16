@@ -71,8 +71,13 @@ class ReferenceRankingRoleTests(TestCase):
             'botend.services.simc_reference_simulations.snapshot', side_effect=AssertionError('GET rebuilt snapshot')
         ):
             default = self.client.get(self.ranking_url(tank_rows[0]))
-            self.assertEqual(default.context['selected_role'], 'tank')
-            self.assertTrue(default.context['current_in_ranking'])
+            self.assertEqual(default.context['selected_role'], 'dps')
+            self.assertFalse(default.context['current_in_ranking'])
+            entry = self.client.get(reverse('portal_simc_reference_rankings_entry'), follow=True)
+            self.assertEqual(entry.context['selected_role'], 'dps')
+            self.assertEqual(entry.context['current']['role'], 'dps')
+            healer = self.client.get(self.ranking_url(anchors[0]), {'role': 'healer'})
+            self.assertEqual(healer.context['selected_role'], 'healer')
             response = self.client.get(self.ranking_url(anchors[0]), {'role': 'tank'})
             self.assertEqual([entry['role'] for entry in response.context['entries']], ['tank'])
             self.assertEqual(response.context['current']['role'], 'dps')
@@ -114,6 +119,12 @@ class ReferenceRankingRoleTests(TestCase):
                 self.assertEqual(scene['ranking_role'], 'tank')
                 self.assertEqual(set(scene['ranking']), {'overall_rank', 'overall_total', 'spec_rank', 'spec_total'})
         from bs4 import BeautifulSoup
+        public = self.client.get(reverse('portal_simc_reference'), {'spec': tank['config'].spec_key})
+        buttons = BeautifulSoup(public.content, 'html.parser').select('a.simc-ranking-button')
+        self.assertTrue(buttons)
+        for button in buttons:
+            self.assertEqual(parse_qs(urlsplit(button['href']).query)['role'], ['tank'])
+            self.assertEqual(self.client.get(button['href']).context['selected_role'], 'tank')
         links = BeautifulSoup(result_page.content, 'html.parser').select('a.simc-ranking-button')
         self.assertTrue(links)
         for link in links:

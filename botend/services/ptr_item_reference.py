@@ -73,7 +73,46 @@ def _weapon_stats(variant, ident):
     return _lossless_attributes(json.loads(raw), {'stats': stats, 'primary_options': metadata['primary_stat_values']})[0]
 
 
-def reference_rows(release, instance_id, source, ids):
+def attach_defaults(drops):
+    from botend.models import WowItemSnapshot
+    from botend.services.ptr_journal_difficulty import season_variants
+    from botend.services.wow_instance_spell_text import is_translated_chinese
+
+    ids = {row['item_id'] for row in drops}
+    items = {item.item_id: item for item in WowItemSnapshot.objects.filter(item_id__in=ids)}
+    defaults = {}
+    for variant in season_variants(ids).filter(metadata__variant_scope='ptr-2-default'):
+        defaults.setdefault(variant.item.item_id, variant)
+    for row in drops:
+        ident = row['item_id']
+        item = items.get(ident)
+        facts = (item.metadata or {}).get('branch_display', {}).get('ptr', {}) if item else {}
+        if (row.get('class_id'), row.get('subclass_id')) == (4, 5):
+            row['ptr_cosmetic'] = True
+        if not is_translated_chinese(row['name']):
+            for name in (facts.get('name_zh'), facts.get('display_name'), item and item.name_zh):
+                if is_translated_chinese(name):
+                    row.update(ptr_original_name=row['name'], name=name, name_localized=True)
+                    break
+        variant = defaults.get(ident)
+        meta = (variant.metadata.get('ptr_item') or {}) if variant else {}
+        icons = list(dict.fromkeys(str(v) for v in (meta.get('icon'), facts.get('icon'),
+                     facts.get('tooltip_icon'), row.get('icon'), item and item.icon) if v))
+        if icons or variant:
+            row['ptr_default'] = dict(icon=icons[0] if icons else '', fallback_icons=icons[1:],
+                                      item_level=variant.item_level if variant else None,
+                                      cosmetic=bool(row.get('ptr_cosmetic')))
+
+
+def reference_rows(release, instance_id, source, ids, *, difficulty=None):
+    from botend.services.ptr_journal_difficulty import keystone_source, season_variants
+    if keystone_source(instance_id, difficulty, source):
+        from botend.services.ptr_keystone import approved
+        result = _references(season_variants(ids).filter(variant_key__startswith='ptr2-tooltip:'), source['build'])
+        missing = set(ids) - result.keys()
+        result.update(_references(season_variants(missing).filter(approved()), source['build'], upgraded=True))
+        return result
+
     digest = (release.manifest.get('ptr_overlays', {}).get(str(instance_id)) or {}).get('artifact_sha256', '')
     build = source['build']
     if not re.fullmatch(r'[a-f0-9]{64}', digest) or not re.fullmatch(r'12\.2\.\d+\.\d+', build):
@@ -84,18 +123,26 @@ def reference_rows(release, instance_id, source, ids):
         season__gear_batch_key=batch, season__gear_sync_report__preview_digest=digest,
         season__game_build=build, batch_key=batch, data_branch='ptr', game_build=build,
         variant_type='drop_equipment', variant_key__startswith='ptr2-tooltip:').select_related('item')
+    return _references(variants, build)
+
+
+def _references(variants, build, *, upgraded=False):
     result = {}
     for variant in variants:
         ident, meta = variant.item.item_id, variant.metadata or {}
+        if ident in result:
+            continue
         evidence, facts = meta.get('tooltip_evidence') or {}, meta.get('ptr_item') or {}
-        if (variant.variant_key != f'ptr2-tooltip:{variant.item_level}' or variant.item_level <= 0
+        if not upgraded and (variant.variant_key != f'ptr2-tooltip:{variant.item_level}' or variant.item_level <= 0
                 or facts.get('source') != 'wowhead_ptr_2' or meta.get('variant_scope') != 'ptr-2-default'
                 or evidence.get('url') != f'https://nether.wowhead.com/ptr-2/tooltip/item/{ident}?locale=enus'
                 or not re.fullmatch(r'[a-f0-9]{64}', evidence.get('sha256') or '')):
             continue
         localized = meta.get('ptr_localization') or {}
         effects = effect_rows(build, ident, variant.effects_data, localized.get('effects') or [])
-        stats = [f'+{value:,} {STAT_LABELS[key]}' for key, value in _weapon_stats(variant, ident).items()
+        # 升级档只能使用本档属性，不得借用默认档武器数值。
+        values = variant.stats_json if upgraded else _weapon_stats(variant, ident)
+        stats = [f'+{value:,} {STAT_LABELS[key]}' for key, value in values.items()
                  if key in STAT_LABELS]
         options = meta.get('primary_stat_values') or {}
         if options:
@@ -107,10 +154,11 @@ def reference_rows(release, instance_id, source, ids):
         level = variant.item_level
         if not (stats or any(texts)):
             continue
-        result[ident] = dict(variant_scope='ptr-2-default', status='reference', complete=True,
+        label = '钥石升级参考' if upgraded else 'PTR-2 默认'
+        result[ident] = dict(variant_scope='ptr-keystone' if upgraded else 'ptr-2-default', status='reference', complete=True,
                              item_level=level, stats=stats, effects=texts, effect_text_sources=origins,
-                             quality=facts.get('quality'), lines=[f'PTR-2 默认装等 {level}', *stats, *texts],
-                             note='PTR-2 默认变体，非所选难度的掉落装等。' +
+                             quality=facts.get('quality'), lines=[f'{label}装等 {level}', *stats, *texts],
+                             note=f'{label}变体，非所选难度的掉落装等。' +
                              (' 特效含非官方译文。' if 'machine' in origins else '') +
                              (' 未核实中文的特效保留原文。' if 'enUS' in origins else ''))
     return result

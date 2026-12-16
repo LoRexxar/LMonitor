@@ -59,10 +59,18 @@ class JournalSnapshotTests(TestCase):
         self.assertEqual(json.loads(status.content)['snapshot']['state'], 'ready')
         write.assert_not_called()
 
+    def test_default_tab_and_loot_override(self):
+        warm_journal(complete_profile=True)
+        default = detail_data(self.factory.get('/'), 10, for_html=True)
+        self.assertEqual(default['tab'], 'skills')
+        self.assertEqual(default['boss']['id'], default['bosses'][0]['id'])
+        for query in ({'tab': 'loot'}, {'loot_boss': default['boss']['id']}):
+            self.assertEqual(detail_data(self.factory.get('/', query), 10, for_html=True)['tab'], 'loot')
+
     def test_loot_html_only_reads_menu_and_skill_html_only_reads_selected_boss(self):
         warm_journal(complete_profile=True)
         with patch.object(files, '_content', wraps=files._content) as read, self.assertNumQueries(0):
-            loot = detail_data(self.factory.get('/'), 10, for_html=True)
+            loot = detail_data(self.factory.get('/', {'tab': 'loot'}), 10, for_html=True)
         self.assertEqual(read.call_count, 1)
         self.assertNotIn('skills', loot['boss'])
         with patch.object(files, '_content', wraps=files._content) as read, self.assertNumQueries(0):

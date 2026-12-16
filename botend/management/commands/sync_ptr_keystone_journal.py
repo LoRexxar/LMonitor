@@ -21,6 +21,7 @@ class Command(BaseCommand):
         parser.add_argument('--build', required=True)
         parser.add_argument('--directory', type=Path, required=True)
         parser.add_argument('--offline', action='store_true')
+        parser.add_argument('--translate', action='store_true', help='发布时翻译缺失中文，复用已校验译文')
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument('--apply', action='store_true')
         mode.add_argument('--dry-run', action='store_true')
@@ -37,10 +38,15 @@ class Command(BaseCommand):
         if ({r['id'] for r in rows} != KEYSTONE_IDS or any(r['difficulty_ids'] != [8] or
                 not r['encounters'] for r in rows)):
             raise CommandError('史诗钥石副本不完整')
+        from botend.services.ptr_item_reference import attach_defaults
+        from botend.services.ptr_journal_translation import localize
+        attach_defaults([drop for row in rows for boss in row['encounters'] for drop in boss['loot']])
+        manifest = deepcopy(previous.manifest)
+        summary = localize(rows, build, manifest, translate_missing=options['translate'] and apply and not offline)
+        self.stdout.write(str(summary))
         rows = [published_row(r) for r in rows]
         digest = hashlib.sha256(encoded([build, rows, catalog])).hexdigest()
         self.stdout.write(f"{build} 首领合计 {sum(len(r['encounters']) for r in rows)}，摘要 {digest}")
-        manifest = deepcopy(previous.manifest)
         overlays = manifest.get('ptr_overlays', {})
         if not apply or all(overlays.get(str(r['id']), {}).get('artifact_sha256') == digest for r in rows):
             return

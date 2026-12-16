@@ -57,6 +57,7 @@ def _source():
 def project_difficulty(payload, difficulty):
     """后台保留难度内的平面技能，职责筛选在同一份文件上重建可见树。"""
     flat, roles, overview, tooltips = [], [], None, {}
+    originals = {k: payload[k] for k in ('description_original',) if k in payload}
     for section in payload['sections']:
         if difficulty not in section['difficulty_ids']:
             continue
@@ -75,9 +76,11 @@ def project_difficulty(payload, difficulty):
                 roles.append(row)
             elif overview is None:
                 overview = row['text']
+                if row.get('text_original'):
+                    originals['overview_original'] = row['text_original']
         else:
             flat.append(row)
-    return {'boss': {'id': payload['id'], 'name': payload['name'],
+    return {'boss': {**originals, 'id': payload['id'], 'name': payload['name'],
                      'description': payload.get('description', ''), 'creatures': payload.get('creatures', []),
                      'faction': payload.get('faction', 'both'), 'overview': overview or '', 'available': True,
                      **({'ptr_text_sources': payload['ptr_text_sources']} if 'ptr_text_sources' in payload else {})},

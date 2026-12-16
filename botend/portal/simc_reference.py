@@ -65,7 +65,7 @@ class PortalSimcReferenceRankingsView(View):
         suffix = '?branch=ptr' if use_ptr else ''
         role = validate_ranking_role(request.GET.get('role'))
         if config_id is None:
-            entry = ranking_entry(request.GET.get('config'), use_ptr=use_ptr)
+            entry = ranking_entry(request.GET.get('config'), use_ptr=use_ptr, role=role)
             if entry:
                 return redirect(ranking_role_url(reverse('portal_simc_reference_rankings', args=entry) + suffix, role))
             board = {'use_ptr': use_ptr, 'empty_ranking': True, 'scope_label': '全职业', 'module_section': 'rankings',

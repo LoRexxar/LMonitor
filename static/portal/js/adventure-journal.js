@@ -65,6 +65,7 @@
     const escape = value => String(value || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
     const lines = value => escape(value).replace(/\r\n|\r|\n/g, '<br>');
+    const original = value => value ? ` title="原英文：${escape(value)}" aria-description="原英文：${escape(value)}"` : '';
     const skillIcon = url => {
       return url ? `<img class="journal-skill-icon" src="${escape(url)}" width="28" height="28" loading="lazy" alt="" onerror="this.hidden=true">` : '';
     };
@@ -74,15 +75,15 @@
       return badges.length ? `<span class="journal-skill-tags">${badges.join('')}</span>` : '';
     };
     const renderSkill = row => `<details class="journal-skill" ${row.children.length ? 'open' : ''} id="skill-${Number(row.id)}">
-      <summary>${skillIcon(row.icon_url)}<span class="journal-skill-title">${escape(row.title || '技能说明')}</span>${skillTags(row)}</summary>
-      <div class="journal-skill-body">${row.text ? `<p>${lines(row.text)}</p>` : ''}
+      <summary>${skillIcon(row.icon_url)}<span class="journal-skill-title"${original(row.title_original)}>${escape(row.title || '技能说明')}</span>${skillTags(row)}</summary>
+      <div class="journal-skill-body">${row.text ? `<p${original(row.text_original)}>${lines(row.text)}</p>` : ''}
       ${row.spell_id ? `<a data-tooltip-kind="spell" data-tooltip-id="${Number(row.spell_id)}" class="journal-spell-link" href="https://www.wowhead.com/cn/spell=${Number(row.spell_id)}" target="_blank" rel="noopener">查看技能详情 ↗</a>` : ''}
       ${row.children.map(renderSkill).join('')}</div></details>`;
     const apply = () => {
       const role = form.elements.role.value;
       const boss = JournalSkillSelection(skillData, role);
       document.querySelector('[data-journal-roles]').innerHTML = boss.roles.length ? boss.roles.map(row =>
-        `<section class="journal-role-card"><h3>${escape(row.title)}</h3><p>${lines(row.text)}</p></section>`).join('') :
+        `<section class="journal-role-card"><h3${original(row.title_original)}>${escape(row.title)}</h3><p${original(row.text_original)}>${lines(row.text)}</p></section>`).join('') :
         '<p class="journal-muted">游戏手册未提供当前难度／职责的专属提示，请结合下方技能说明安排应对。</p>';
       document.querySelector('[data-journal-skills]').innerHTML = boss.skills.map(renderSkill).join('') ||
         '<div class="journal-empty"><p>游戏手册暂无此首领在当前筛选条件下的技能说明。</p></div>';

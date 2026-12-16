@@ -3,7 +3,7 @@
 <!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">
     {% include 'shared/_site_images.html' %}<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{{ instance.name }} · 冒险手册 - 魔兽世界每日节奏</title>{% include 'shared/_site_favicon.html' %}
-<script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script><link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2"><link rel="stylesheet" href="{% static 'portal/css/adventure-journal.css' %}?v=journal-ux-20261207"><link rel="stylesheet" href="{% static 'shared/css/wow-item-tooltip.css' %}?v=20261008_merged_snapshot">
+<script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script><link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2"><link rel="stylesheet" href="{% static 'portal/css/adventure-journal.css' %}?v=ptr-journal-20261217"><link rel="stylesheet" href="{% static 'shared/css/wow-item-tooltip.css' %}?v=20261008_merged_snapshot">
 <style>.journal-page .quality-unknown{color:var(--j-muted);border-color:var(--j-line)}</style>
 </head><body class="portal-bg journal-page" data-journal-instance="{{ instance.id }}" data-journal-boss="{{ boss.id }}" data-journal-difficulty="{{ difficulty }}">{% include 'portal/_header.html' %}
 <main class="journal-shell"><nav class="journal-breadcrumb" aria-label="面包屑"><a href="/portal/adventure-journal/">冒险手册</a><span>／</span><span>{{ instance.name }}</span></nav>
@@ -13,7 +13,7 @@
     {% if instance.is_current_season %}<span class="journal-source-badge journal-source-badge--current" title="{{ instance.season_label }}">本赛季</span>{% endif %}
     {% if source.key == "ptr" %}<span class="journal-source-badge journal-source-badge--ptr">{{ source.label }}</span>{% endif %}
     {% if instance.ptr_has_machine_translation %}<span class="journal-source-badge journal-source-badge--translation">含机器译文</span>{% endif %}
-  </div><h1>{{ instance.name }}</h1></div><details class="journal-lore"><summary>副本背景</summary><p>{{ instance.description|default:'游戏手册暂无副本背景说明。' }}</p></details></header>
+  </div><h1>{{ instance.name }}</h1></div><details class="journal-lore"><summary>副本背景</summary><p{% if instance.description_original %} title="原英文：{{ instance.description_original }}" aria-description="原英文：{{ instance.description_original }}"{% endif %}>{{ instance.description|default:'游戏手册暂无副本背景说明。' }}</p></details></header>
 <div class="journal-layout"><aside class="journal-sidebar">
 <a class="journal-loot-nav" href="{{ all_loot_url }}" data-journal-filter-link {% if tab == 'loot' %}data-loot-boss-trigger=""{% if not active_loot_boss %} aria-current="page"{% endif %}{% endif %}>
   <svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 11V8a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v3M4 11h16v8H4zM10 10h4v4h-4z"/></svg>
@@ -38,7 +38,7 @@
 <article class="journal-detail">
 {% if tab == 'loot' %}
 <header class="journal-boss-heading"><h2 data-loot-heading>{% if active_loot_boss %}{{ active_loot_boss.name }} · 首领掉落{% else %}副本掉落{% endif %}</h2></header>
-{% elif boss %}<header class="journal-boss-heading">{% with critical_url=boss.creatures.0.image|journal_art_url %}{% if critical_url %}<img class="journal-boss-portrait" src="{{ critical_url }}" alt="" onerror="this.hidden=true">{% endif %}{% endwith %}<p class="journal-eyebrow">首领档案</p><h2>{{ boss.name }}</h2>{% if boss.faction == "alliance" %}<p class="journal-note">联盟阵营首领</p>{% elif boss.faction == "horde" %}<p class="journal-note">部落阵营首领</p>{% endif %}<p>{{ boss.description|default:'游戏手册暂无首领背景说明。' }}</p></header>{% endif %}
+{% elif boss %}<header class="journal-boss-heading">{% with critical_url=boss.creatures.0.image|journal_art_url %}{% if critical_url %}<img class="journal-boss-portrait" src="{{ critical_url }}" alt="" onerror="this.hidden=true">{% endif %}{% endwith %}<p class="journal-eyebrow">首领档案</p><h2>{{ boss.name }}</h2>{% if boss.faction == "alliance" %}<p class="journal-note">联盟阵营首领</p>{% elif boss.faction == "horde" %}<p class="journal-note">部落阵营首领</p>{% endif %}<p{% if boss.description_original %} title="原英文：{{ boss.description_original }}" aria-description="原英文：{{ boss.description_original }}"{% endif %}>{{ boss.description|default:'游戏手册暂无首领背景说明。' }}</p></header>{% endif %}
 {% if boss %}
 <nav class="journal-tabs" aria-label="切换战斗指南与掉落">
   {% if tab == 'skills' %}
@@ -79,14 +79,14 @@
 <noscript><button class="journal-primary" type="submit">应用筛选</button></noscript></form>
 <p class="journal-muted" data-loot-count>{{ loot|length }} 件匹配物品 · {% if spec_id %}已按拾取专精筛选。{% else %}选择职业和拾取专精，查看对应掉落。{% endif %}</p>
 
-<p class="journal-loot-reference">{% if loot_snapshot.representation == 'legacy_reference' %}{{ loot_snapshot.reference_note }}{% elif loot_snapshot.state == 'ready' %}品质、装等与属性按所选难度核对，中文特效共用中央资料；未确认的数值会单独标注。{% else %}正在核对所选难度的掉落数据。{% endif %}</p>
+<p class="journal-loot-reference">{% if loot_snapshot.representation == 'legacy_reference' %}{{ loot_snapshot.reference_note }}{% elif loot_snapshot.state == 'ready' and source.key == 'ptr' and difficulty == 8 %}仅列出史诗钥石难度可遇到的首领。装备优先展示史诗地下城基础掉落，参考装等不代表钥石结算奖励。{% elif loot_snapshot.state == 'ready' %}品质、装等与属性按所选难度核对，中文特效共用中央资料；未确认的数值会单独标注。{% else %}正在核对所选难度的掉落数据。{% endif %}</p>
 <div class="journal-loot-table" role="table" aria-label="副本掉落装备">
-<div class="journal-loot-head" role="row"><span role="columnheader">装备 / 类型 / 来源</span><span role="columnheader">{% if loot_snapshot.representation == 'legacy_reference' %}参考装等 / 属性{% else %}难度装等 / 属性{% endif %}</span><span role="columnheader">装备特效</span></div>
+<div class="journal-loot-head" role="row"><span role="columnheader">装备 / 类型 / 来源</span><span role="columnheader">{% if loot_snapshot.representation == 'legacy_reference' or source.key == 'ptr' and difficulty == 8 %}参考装等 / 属性{% else %}难度装等 / 属性{% endif %}</span><span role="columnheader">装备特效</span></div>
 {% for item in loot_catalog %}<div {% if not item.visible %}hidden{% endif %} class="journal-loot-row" role="row" data-loot-id="{{ item.item_id }}" data-details-loaded="{% if item.details.complete %}true{% elif item.details.status %}{{ item.details.status }}{% else %}false{% endif %}">
 <div class="journal-loot-name" role="cell">
   <button type="button" class="journal-loot-link" data-tooltip-kind="item" {% if source.label == '12.2 PTR' and item.details.status %}data-ptr-item-ready="true"{% endif %} data-tooltip-id="{{ item.item_id }}" aria-haspopup="dialog" data-wow-item-tooltip-quality="{{ item.quality|default_if_none:'' }}" data-wow-item-tooltip-name="{{ item.name }}" data-wow-item-tooltip="{% for line in item.details.lines %}{{ line }}&#10;{% empty %}{% if not item.details.status %}属性详情暂不可用。&#10;{% endif %}{% endfor %}{% if item.details.note %}{{ item.details.note }}&#10;{% endif %}{% for line in item.details.default_reference.lines %}{{ line }}&#10;{% endfor %}{{ item.details.default_reference.note }}">
     <span class="journal-loot-symbol quality-{{ item.quality|default_if_none:'unknown' }}" aria-hidden="true">{% if item.icon_url %}<img src="{{ item.icon_url|published_image_url }}" loading="lazy" alt="" onerror="this.hidden=true">{% elif item.icon|journal_art_url %}<img src="{{ item.icon|journal_art_url }}" loading="lazy" alt="" onerror="this.hidden=true">{% elif item.details.icon %}<img src="{{ item.details.icon|published_image_url }}" loading="lazy" alt="" onerror="this.hidden=true">{% endif %}◇</span>
-    <strong class="journal-loot-title quality-{{ item.quality|default_if_none:'unknown' }}">{{ item.name }}</strong>
+    <strong class="journal-loot-title quality-{{ item.quality|default_if_none:'unknown' }}"{% if item.name_original %} title="原英文：{{ item.name_original }}" aria-description="原英文：{{ item.name_original }}"{% endif %}>{{ item.name }}</strong>
   </button>
   <small><span class="journal-item-type">{{ item.type_name }}</span>{% if item.type_name != item.slot_name %} · {{ item.slot_name }}{% endif %}{% if item.source == "wago-enUS" and not item.name_localized %} · 暂无中文名称{% endif %}{% if item.rare %} · {{ item.rare }}{% endif %}{% if item.display_season_id or item.condition_id %} · 赛季或世界状态条件{% endif %}</small>
   <small class="journal-drop-sources">
@@ -125,8 +125,8 @@
 {{ loot_filter_data|json_script:"journal-loot-filter-data" }}
 {{ loot_snapshot|json_script:"journal-loot-snapshot" }}
 </section>
-{% elif boss %}<section id="panel-skills" aria-label="战斗指南">{% if boss.overview %}<div class="journal-overview"><h3>战斗概览</h3><p>{{ boss.overview|linebreaksbr }}</p></div>{% endif %}
-<div class="journal-role-grid" data-journal-roles>{% for item in boss.roles %}<section class="journal-role-card"><h3>{{ item.title }}</h3><p>{{ item.text|linebreaksbr }}</p></section>{% empty %}<p class="journal-muted">游戏手册未提供当前难度／职责的专属提示，请结合下方技能说明安排应对。</p>{% endfor %}</div>
+{% elif boss %}<section id="panel-skills" aria-label="战斗指南">{% if boss.overview %}<div class="journal-overview"><h3>战斗概览</h3><p{% if boss.overview_original %} title="原英文：{{ boss.overview_original }}" aria-description="原英文：{{ boss.overview_original }}"{% endif %}>{{ boss.overview|linebreaksbr }}</p></div>{% endif %}
+<div class="journal-role-grid" data-journal-roles>{% for item in boss.roles %}<section class="journal-role-card"><h3{% if item.title_original %} title="原英文：{{ item.title_original }}" aria-description="原英文：{{ item.title_original }}"{% endif %}>{{ item.title }}</h3><p{% if item.text_original %} title="原英文：{{ item.text_original }}" aria-description="原英文：{{ item.text_original }}"{% endif %}>{{ item.text|linebreaksbr }}</p></section>{% empty %}<p class="journal-muted">游戏手册未提供当前难度／职责的专属提示，请结合下方技能说明安排应对。</p>{% endfor %}</div>
 <div class="journal-section-label"><h3>技能与阶段</h3><button type="button" class="journal-text-button" id="journal-expand">展开全部</button></div>
 <p class="journal-note" data-journal-dynamic {% if not boss.has_dynamic %}hidden{% endif %}>部分效果会随等级或战斗条件缩放，已标为动态数值；具体伤害以游戏内当前难度为准。</p>
 <div data-journal-skills>{% for skill in boss.skills %}{% include 'portal/_journal_skill.html' %}{% empty %}<div class="journal-empty"><p>游戏手册暂无此首领在当前筛选条件下的技能说明。</p></div>{% endfor %}</div>{{ skill_filter_data|json_script:"journal-skill-filter-data" }}</section>{% else %}<p class="journal-empty">游戏手册暂无此副本的首领记录。</p>{% endif %}
@@ -135,4 +135,4 @@
 <script src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover"></script>
 <script src="{% static 'portal/js/journal-guide-filter.js' %}?v=20261008"></script>
 <script src="{% static 'portal/js/journal-loot-filter.js' %}?v=20261008"></script>
-<script src="{% static 'portal/js/adventure-journal.js' %}?v=journal-ux-20261207"></script></body></html>
+<script src="{% static 'portal/js/adventure-journal.js' %}?v=ptr-journal-20261217"></script></body></html>

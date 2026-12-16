@@ -89,6 +89,42 @@ class PtrDropCoordinateTests(TestCase):
         args = dict(release=self.release, instance=1329, difficulty=23, context=23, owners={100:{(88,99)}}, source=self.source)
         return central.exact_rows(**{**args, **changes})
 
+    def test_key_pool_requires_same_branch_major_and_owner(self):
+        owners = {100: {(88, 99)}}
+        source = dict(self.source, build='12.2.0.71509')
+        for iid in (1220067, 1220558, 1329):
+            self.assertTrue(central.keystone_source(iid, 8, source))
+        self.assertFalse(central.keystone_source(1327, 8, source))
+        self.assertFalse(central.keystone_source(1329, 8, dict(source, data_branch='retail')))
+        self.assertFalse(central.keystone_source(1329, 8, dict(source, build='12.1.0.71509')))
+        self.assertEqual(central.mythic_rows(1329, owners)[100]['item_level'], 337)
+        self.assertFalse(central.mythic_rows(1329, {100: {(87, 99)}}))
+        self.assertFalse(central.mythic_rows(1220067, owners))
+        for fields in (dict(data_branch='retail'), dict(game_build='12.1.0.71509'), dict(batch_key='old')):
+            with self.subTest(fields=fields):
+                query = WowItemVariantSnapshot.objects.filter(pk=self.variant.pk)
+                query.update(**fields)
+                self.assertFalse(central.mythic_rows(1329, owners))
+                self.variant.save()
+
+    def test_approved_upgrade_is_only_a_reference(self):
+        from botend.services.ptr_item_reference import reference_rows
+        from botend.services.ptr_keystone import REVIEWED_SHA256
+        self.variant.variant_key = 'ptr-mplus:test:hero:1:350'
+        self.variant.game_build = central.BUILD
+        self.variant.item_level = 350
+        self.variant.upgrade_track = 'hero'
+        self.variant.track_rank = 1
+        self.variant.track_max_rank = 6
+        self.variant.source_json = [{'type': 'mythic_plus'}]
+        self.variant.metadata = dict(variant_scope='ptr-keystone', ptr_item={'quality': 4},
+                                     keystone={'package': REVIEWED_SHA256})
+        self.variant.save()
+        source = dict(self.source, build='12.2.0.71509')
+        row = reference_rows(self.release, 1329, source, [100], difficulty=8)[100]
+        self.assertEqual((row['status'], row['item_level'], row['variant_scope']), ('reference', 350, 'ptr-keystone'))
+        self.assertNotIn(100, reference_rows(self.release, 1327, source, [100], difficulty=8))
+
     def test_exact_native_owner_or_no_match(self):
         details = self.read()[100]
         self.assertEqual(details['lines'], ['装等 337', '+145 全能', 'Use: 36667'])

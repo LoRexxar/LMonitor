@@ -204,6 +204,12 @@ def compile_journal(tables, *, item_fallback=None, keystone_ids=()):
                 if unresolved:
                     report['dynamic_sections'].append(sid)
                 source_title = resolver.names.get(spell_id, {}).get('Name_lang') or section.get('Title_lang', '')
+                if iid in keystone_ids:
+                    from botend.services.wow_instance_spell_text import is_section_title, is_translated_chinese
+                    heading = section.get('Title_lang', '')
+                    if is_section_title(source_title) or (not is_translated_chinese(source_title)
+                                                          and is_translated_chinese(heading)):
+                        source_title = '' if is_section_title(heading) else heading
                 title, _ = resolver.resolve(source_title, spell_id, ds[0] if ds else 0)
                 compiled.append({'id': sid, 'parent': parent, 'depth': depth, 'title': title,
                                  'spell_id': spell_id, 'icon': icon,
@@ -215,7 +221,10 @@ def compile_journal(tables, *, item_fallback=None, keystone_ids=()):
             for drop in loot.get(eid, []):
                 if integer(drop['Flags']) & 1:
                     continue
-                if iid in keystone_ids and not allowed_difficulties(drop, item_diff, available, difficulties):
+                # 钥石仅沿用史诗地下城掉落池，首领与技能仍按难度 8。
+                pool = [23] if iid in keystone_ids else available
+                eligible = allowed_difficulties(drop, item_diff, pool, difficulties)
+                if iid in keystone_ids and not eligible:
                     continue
                 item_id = integer(drop['ItemID'])
                 item = items.get(item_id, {})
@@ -239,13 +248,15 @@ def compile_journal(tables, *, item_fallback=None, keystone_ids=()):
                               'bonding': integer(meta.get('Bonding')),
                               'stat_types': sorted({integer(meta.get(f'StatModifier_bonusStat_{n}')) for n in range(10)
                                                     if integer(meta.get(f'StatPercentEditor_{n}')) > 0}),
-                              'difficulty_ids': [d for d in allowed_difficulties(drop, item_diff, available, difficulties) if d in boss_difficulties],
+                              'difficulty_ids': ([8] if iid in keystone_ids else [d for d in eligible if d in boss_difficulties]),
                               'faction': {-2: 'alliance', -3: 'horde'}.get(integer(drop['FactionMask']), 'both'),
                               'rare': '极其稀有' if integer(drop['Flags']) & 16 else '非常稀有' if integer(drop['Flags']) & 8 else '',
                               'display_season_id': integer(drop.get('DisplaySeasonID')),
                               'condition_id': integer(drop.get('WorldStateExpressionID')),
                               'source': 'wago' if meta.get('Display_lang') else fallback.get('source', 'missing'),
                               'url': f'https://www.wowhead.com/cn/item={item_id}'})
+                if iid in keystone_ids and (drops[-1]['class_id'], drops[-1]['subclass_id']) == (4, 5):
+                    drops[-1]['ptr_cosmetic'] = True
                 specialization = loot_spec_rules.resolve(drops[-1])
                 if specialization:
                     drops[-1].update(specialization)

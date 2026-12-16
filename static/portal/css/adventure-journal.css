@@ -150,3 +150,10 @@ html.portal-theme-dark .journal-page{--j-ink:#e0e8ec;--j-muted:#a7b6bf;--j-line:
   .journal-boss-pills button { min-height: 40px; }
   .journal-loot-filters .journal-search, .journal-loot-filters select { min-width: 0; }
 }
+
+[aria-description^="原英文："] {
+  text-decoration: underline dotted;
+  text-decoration-color: color-mix(in srgb, currentColor 48%, transparent);
+  text-underline-offset: .22em;
+  cursor: help;
+}

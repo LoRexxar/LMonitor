@@ -66,8 +66,9 @@ def apply_ranking_role(board, role, path):
     current = board.get('current')
     present = {entry['role'] for entry in entries}
     if role is None:
-        role = (current['role'] if current and not board.get('admin_ranking') else
-                next((key for key in ROLE_LABELS if key in present), 'dps'))
+        role = next((key for key in ROLE_LABELS if key in present), 'dps')
+        if 'dps' not in present and current and not board.get('admin_ranking'):
+            role = current['role']
     board.update(
         entries=[entry for entry in entries if entry['role'] == role],
         selected_role=role, role_label=ROLE_LABELS[role],
@@ -248,6 +249,7 @@ def configuration_results(config, profile_id, talent_id, apl_id):
             params = row.snapshot['simulation_params']
             results.append(dict(params, dps=row.dps, ranking=rankings[(row.config_id, row.signature)],
                 config_id=row.config_id, signature=row.signature, scenario_id=scene.pk,
+                ranking_role=ranking_spec_metadata(config.spec_key)['role'],
                 scenario_name=scene.name, name=scene.name,
                 targets=params['desired_targets'], duration=params['max_time']))
     return results
@@ -416,17 +418,20 @@ def ranking_page_context(config, signature, scope, *, admin=False):
     return board
 
 
-def ranking_entry(preferred_config_id=None, *, use_ptr=False):
+def ranking_entry(preferred_config_id=None, *, use_ptr=False, role=None):
     """Choose a public indexed default directly; never rebuild the leaderboard."""
     try:
         preferred = int(preferred_config_id)
     except (TypeError, ValueError, OverflowError):
         preferred = None
+    preferred_specs = [key for key, spec in _spec_metadata().items() if spec['role'] == (role or 'dps')]
     entries = _read_queryset().filter(config__use_ptr=use_ptr).annotate(
+        role_order=Case(When(config__spec_key__in=preferred_specs, then=Value(0)),
+                        default=Value(1), output_field=IntegerField()),
         preferred_order=Case(When(config_id=preferred, then=Value(0)), default=Value(1), output_field=IntegerField()),
         single_order=Case(When(scenario__simulation_params__desired_targets=1, then=Value(0)),
                           default=Value(1), output_field=IntegerField()),
-    ).order_by('preferred_order', 'config__use_ptr', 'config__spec_key', 'config_id',
+    ).order_by('preferred_order', 'role_order', 'config__use_ptr', 'config__spec_key', 'config_id',
                'single_order', 'profile__name', 'talent__name', 'result_id')
     entry = entries.first()
     if entry is not None and math.isfinite(entry.result.dps):

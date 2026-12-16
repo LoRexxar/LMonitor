@@ -31,7 +31,9 @@ def coordinate(release_id, instance_id, difficulty, source, *, journal_version=N
     if source.get('key') == 'ptr' and source.get('build', '').startswith('12.2.'):
         # Older files omit every reference stat/effect; they must not pass as ready.
         key['ptr_item_reference'] = 1
-        from botend.services.ptr_journal_difficulty import selector, residual_seal
+        from botend.services.ptr_journal_difficulty import selector, residual_seal, keystone_source
+        if keystone_source(instance_id, difficulty, source):
+            key['ptr_mythic_pool'] = 23
         digest = selector(release_id, instance_id, difficulty, source)
         residual = residual_seal(release_id, instance_id, difficulty, source)
         if residual:
@@ -161,7 +163,7 @@ def _validate_coverage(payload, key, expected):
                 if not isinstance(details, dict) or (details.get('variant_scope'), details.get('status')) != ('ptr-2-default', 'reference'):
                     raise ValueError('PTR 已核验默认装备缺少属性快照')
             if ptr_preview and details.get('status') == 'unresolved':
-                if row.get('ptr_default'):
+                if row.get('ptr_default') and not (key.get('ptr_mythic_pool') and not row['ptr_default'].get('item_level')):
                     raise ValueError(f"PTR 已核验默认装备缺少属性快照：{row['item_id']}")
                 if (details.get('complete') is not False or details.get('item_level') is not None
                         or details.get('stats') != [] or details.get('effects') != []):
@@ -176,10 +178,16 @@ def _validate_coverage(payload, key, expected):
                     raise ValueError('公共特效部分展示状态无效')
                 continue
             expected_status = 'reference' if ptr_preview else 'complete'
-            if ptr_preview and details.get('variant_scope') == 'difficulty-drop':
+            if ptr_preview and details.get('variant_scope') == 'ptr-mythic-base':
+                if key.get('ptr_mythic_pool') != 23 or details.get('difficulty_id') != 23:
+                    raise ValueError('钥石参考属性缺少史诗掉落坐标')
+            elif ptr_preview and details.get('variant_scope') == 'difficulty-drop':
                 if not key.get('ptr_difficulty_sha256') or details.get('difficulty_id') != key['difficulty']:
                     raise ValueError('PTR 属性缺少难度变体坐标')
                 expected_status = 'complete'
+            elif ptr_preview and details.get('variant_scope') == 'ptr-keystone':
+                if key.get('ptr_mythic_pool') != 23:
+                    raise ValueError('非钥石手册不可使用升级档参考')
             elif ptr_preview and details.get('variant_scope') != 'ptr-2-default':
                 raise ValueError('PTR 属性缺少默认变体坐标')
             if (details.get('complete') is not True or details.get('status') != expected_status

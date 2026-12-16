@@ -166,7 +166,7 @@ def detail_data(request, instance_id, *, for_html=False):
               'all_loot_url': all_loot_url, 'loot_url': selected_loot['loot_url'] if selected_loot else all_loot_url,
               'active_loot_boss': selected_loot, 'boss_loot_url': selected_guide['loot_url'] if selected_guide else '',
               'skills_url': skills_link['url'] if skills_link else '',
-              'tab': 'skills' if request.GET.get('tab') == 'skills' or ('tab' not in request.GET and selected) else 'loot'}
+              'tab': 'skills' if bosses and request.GET.get('tab') != 'loot' and 'loot_boss' not in request.GET else 'loot'}
     if instance['kind'] == 'world':
         result['difficulties'] = [{'id': difficulty, 'name': '世界首领'}]
     if not boss:
@@ -229,7 +229,12 @@ def _is_ptr_preview(source):
 
 
 def _ptr_drop_icon(row):
-    return display_image_url(ptr2_tooltip_icon_source((row.get('ptr_default') or {}).get('icon')))
+    default = row.get('ptr_default') or {}
+    for icon in (default.get('icon'), *default.get('fallback_icons', []), row.get('icon')):
+        url = display_image_url(ptr2_tooltip_icon_source(str(icon))) if icon else ''
+        if url:
+            return url
+    return ''
 
 
 def _ptr_drop_details(item_id, row, source, reference=None):
@@ -246,7 +251,7 @@ def _ptr_drop_details(item_id, row, source, reference=None):
         note += '暂无已核验的属性。'
     elif cosmetic:
         note += '此物品用于外观收藏。'
-    if default:
+    if default.get('item_level'):
         note += f' PTR-2 默认变体为装等 {default["item_level"]}。'
     text_sources = row.get('ptr_text_sources') or {}
     if 'machine' in text_sources.values():
@@ -285,10 +290,15 @@ def build_loot_projection(release, instance_id, bosses, difficulty, source):
     drops = enrich_loot_specializations(list(by_item.values()), source['key'], fallback_branch=(
         'ptr' if str(instance_id) in (release.manifest or {}).get('ptr_overlays', {}) else 'retail'))
     # 基础身份独立于 tooltip 完整度；只投影副本掉落，不改发布快照。
-    from botend.services.ptr_item_reference import reference_rows
-    ptr_items = reference_rows(release, instance_id, source, by_item) if ptr_preview else {}
+    from botend.services.ptr_item_reference import attach_defaults, reference_rows
+    from botend.services.ptr_journal_difficulty import exact_rows, keystone_source, mythic_rows
+    keystone = keystone_source(instance_id, difficulty, source)
+    if keystone:
+        attach_defaults([row for row in drops if not row.get('ptr_default')])
+    ptr_items = reference_rows(release, instance_id, source, by_item, difficulty=difficulty) if ptr_preview else {}
     if ptr_preview:
-        from botend.services.ptr_journal_difficulty import exact_rows
+        if keystone:
+            ptr_items.update(mythic_rows(instance_id, drop_owners))
         ptr_items = {**ptr_items, **exact_rows(release, instance_id, difficulty, item_context, drop_owners, source)}
     display_metadata = {} if ptr_preview else load_item_display_metadata(by_item)
     filtered = []

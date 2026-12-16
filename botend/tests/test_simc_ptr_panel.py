@@ -271,7 +271,8 @@ class PtrPanelTests(TestCase):
         from botend.services.simc_apl.readable import display_symbols
         with patch('botend.services.simc_reference.display_symbols', wraps=display_symbols) as symbols:
             response = self.client.get(url, {'spec': SPEC, 'branch': 'ptr', 'view': 'reference-apl'})
-        self.assertEqual(symbols.call_args.kwargs, dict(branch='ptr', game_build=BUILD, simc_revision=REVISION))
+        self.assertEqual(symbols.call_args.kwargs, dict(branch='ptr', game_build=BUILD,
+                                                      simc_revision=REVISION, source=self.apl.content))
         self.assertEqual(response.context['average_level'], 380)
         self.assertEqual(response.context['apl'], self.apl)
         self.assertEqual(response.context['profile'], self.gear)
@@ -301,6 +302,9 @@ class PtrPublicationMigrationTests(TransactionTestCase):
         executor.migrate(previous)
         try:
             apps = executor.loader.project_state(previous).apps
+            # 事务测试清空数据后，恢复 0311 导航迁移要求的初始分组。
+            apps.get_model('botend', 'PortalNavigationGroup').objects.get_or_create(
+                key='mythic', defaults={'name': '大秘境'})
             publication = apps.get_model('botend', 'SimcReferencePublication').objects.create(
                 spec_key=SPEC, is_published=True)
             profile = apps.get_model('botend', 'SimcProfile').objects.create(spec=SPEC, name='既有正式服装备')

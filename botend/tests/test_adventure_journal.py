@@ -568,6 +568,8 @@ class JournalPublicationTests(TestCase):
                 'loot_versions': {str(d): f'loot-{d}' for d in difficulties}}
         with patch.object(adventure_journal.journal_files, 'read_index', return_value=index), \
                 patch.object(adventure_journal.journal_files, 'read_instance', return_value=data), \
+                patch.object(adventure_journal.journal_files, 'read_skills', return_value={
+                    'boss': data['bosses'][0], 'sections': [], 'roles': []}), \
                 patch('botend.services.journal_loot_snapshot.read_loot_projection', return_value={
                     'snapshot': {'state': 'ready'}}) as projection:
             for query, expected in (({}, 23), ({'difficulty': '无效'}, 23), ({'difficulty': '0'}, 23),
@@ -621,7 +623,7 @@ class JournalPublicationTests(TestCase):
             self.assertEqual({row['id'] for row in data['specs']}, {71, 72, 73})
 
     def test_loot_page_has_no_data_collection_notes(self):
-        response = self.client.get('/portal/adventure-journal/10/', {'class': 2, 'spec': 65})
+        response = self.client.get('/portal/adventure-journal/10/', {'class': 2, 'spec': 65, 'tab': 'loot'})
         self.assertNotContains(response, '尚缺明确的拾取专精资料')
         self.assertNotContains(response, '拾取专精待确认')
 
@@ -676,7 +678,7 @@ class JournalPublicationTests(TestCase):
         self.publish(tables)
         url = '/portal/api/adventure-journal/10/'
         data = self.client.get(url).json()
-        self.assertEqual(data['tab'], 'loot')
+        self.assertEqual(data['tab'], 'skills')
         self.assertEqual(data['loot_total'], 2)
         self.assertEqual({r['item_id'] for r in data['loot']}, {60, 63})
         shared = next(r for r in data['loot'] if r['item_id'] == 60)

@@ -41,7 +41,13 @@ class SeasonJournalTests(TestCase):
         tables['JournalEncounter'].append(dict(tables['JournalEncounter'][0], ID='2475', Flags='2'))
         tables['JournalEncounterXDifficulty'] = [dict(JournalEncounterID='2475', DifficultyID='1')]
         tables['JournalEncounterSection'][0]['IconFlags'] = '16383'
+        tables['JournalItemXDifficulty'].extend([
+            dict(JournalEncounterItemID='50', DifficultyID='23'),
+            dict(JournalEncounterItemID='51', DifficultyID='8')])
+        tables['JournalEncounterItem'].append(dict(tables['JournalEncounterItem'][0], ID='55', JournalEncounterID='2475'))
+        tables['JournalItemXDifficulty'].append(dict(JournalEncounterItemID='55', DifficultyID='23'))
         rows, _, _ = compile_journal(tables, keystone_ids={10})
+        self.assertEqual([(r['id'], r['difficulty_ids']) for r in rows[0]['encounters'][0]['loot']], [(50, [8])])
         self.assertEqual(rows[0]['difficulty_ids'], [8])
         self.assertEqual([r['id'] for r in rows[0]['encounters']], [30])
         sections = rows[0]['encounters'][0]['sections']
@@ -49,6 +55,101 @@ class SeasonJournalTests(TestCase):
         self.assertTrue({'英雄难度', '史诗难度', '流血', '法术效果'} <= set(sections[0]['tags']))
         tables['JournalEncounter'].pop()
         self.assertEqual(compile_journal(tables)[0][0]['difficulty_ids'], [1, 2])
+
+    def test_keystone_published_reader(self):
+        from unittest.mock import patch
+        from django.test import RequestFactory
+        from botend.models import SeasonMeta, WowItemSnapshot, WowItemVariantSnapshot, WowInstanceSpellText
+        from botend.portal.adventure_journal import detail_data
+        from botend.services.journal_service import compile_journal
+        from botend.services.journal_ptr_season import KEYSTONE_IDS
+        from botend.tests.test_adventure_journal import fixture
+        from botend.tests.journal_snapshot_fixtures import warm_journal
+
+        isolate_journal_snapshots(self)
+        tables = fixture()
+        tables['Difficulty'].extend(dict(ID=str(i), Name_lang=label, OrderIndex=str(i))
+                                    for i, label in [(8, '史诗钥石'), (23, '史诗')])
+        tables['JournalItemXDifficulty'].append(dict(JournalEncounterItemID='50', DifficultyID='23'))
+        rows, catalog, _ = compile_journal(tables, keystone_ids={10})
+        catalog['tiers'].append(PTR_TIER)
+        baseline = JournalRelease.objects.create(build='12.1.0.69587', status='completed', manifest={'catalog': catalog})
+        JournalState.objects.create(active_release=baseline)
+        season = SeasonMeta.objects.create(season_key='midnight-ptr-12-2', game_build='12.2.0.71269',
+            gear_sync_status='ready', gear_batch_key='ptr-preview', mplus_zone_id=1, raid_zone_id=2, is_active=False)
+        version = '12.2.0.71509'
+        WowInstanceSpellText.objects.create(branch='wowxptr', build=version, spell_id=1335986,
+            translations={'name': dict(source='Charged Echo', zh='充能回响')})
+        row = rows[0]
+        row.update(id=1329, name='斯雷加坚守之地', description='What was once a stronghold.')
+        boss = row['encounters'][0]
+        boss.update(id=2913, name='深痕工头', description='The foreman guards the gates.')
+        section = boss['sections'][1]
+        section.update(title='第11部分', spell_id=1335986, descriptions={'8': 'Deals （动态数值） damage every 8秒.'})
+        boss['sections'][0].update(title='Tank alert', descriptions={'8': 'Avoid the impact.'})
+        drop = boss['loot'].pop()
+        for n, ident in enumerate([281643, 281658, *range(100, 119)]):
+            name = ['工头的锃亮水桶', '艾泽里特护符'][n] if n < 2 else f'测试装备 {n}'
+            boss['loot'].append(dict(drop, item_id=ident, name=name, id=1000+n))
+            item = WowItemSnapshot.objects.create(item_id=ident, name_zh=name,
+                metadata={'branch_display': {'ptr': {'icon': 'inv_misc_bucket_01'}}})
+            WowItemVariantSnapshot.objects.create(item=item, season=season, batch_key=season.gear_batch_key,
+                variant_key=f'ptr2-drop:12:1329:23:{n}', variant_type='drop_equipment', data_branch='ptr',
+                game_build='', item_level=337, stats_json={'versatility': 145},
+                effects_json=[{'description': 'Use', 'description_zh': '使用：造成52801点伤害。' if not n else '装备：吸收71636点伤害。'}],
+                metadata={'primary_stat_values': {}, 'difficulty_drop': dict(item_id=ident, difficulty_id=23,
+                    native_instance_id=1329, encounter_id=2913, drop_id=1000+n, quality=4, item_context=23,
+                    reward_scope='initial')})
+        boss['loot'].extend([dict(drop, id=93, item_id=284601, name='苏尔克没收的礼帽', subclass_id=5),
+                             dict(drop, id=94, item_id=286418, name='Large Azerite Shard', class_id=20, slot=0)])
+        others = [dict(row, id=i, encounters=[dict(boss, loot=[])]) for i in KEYSTONE_IDS - {1329}]
+        answers = {'What was once a stronghold.': '这里曾经是一座要塞。', 'The foreman guards the gates.': '工头守卫着大门。',
+                   'Deals [[DIFF_0]] damage every [[DIFF_1]]秒.': '每[[DIFF_1]]秒造成[[DIFF_0]]点伤害。',
+                   'Large Azerite Shard': '硕大艾泽里特碎片', 'Tank alert': '坦克预警', 'Avoid the impact.': '躲开冲击。'}
+        def collect(*args):
+            return deepcopy([row, *others]), catalog, {}, {}, {}
+        with TemporaryDirectory() as directory, patch(
+                'botend.management.commands.sync_ptr_keystone_journal.collect_journal', side_effect=collect), patch(
+                'botend.management.commands.sync_instance_change_descriptions._translate_batch',
+                side_effect=lambda texts: [answers[v] for v in texts]) as ai:
+            args = ['sync_ptr_keystone_journal', '--build', version, '--directory', directory, '--translate']
+            call_command(*args, '--dry-run')
+            ai.assert_not_called()
+            for _ in range(2):
+                call_command(*args, '--apply')
+            ai.assert_called_once()
+        self.assertEqual(JournalRelease.objects.count(), 2)
+        def published(url):
+            return 'https://oss.wowdaily.cn/site-images/v1/inv_misc_bucket_01.webp' if 'inv_misc_bucket_01' in url else ''
+        with patch('botend.portal.adventure_journal.display_image_url', side_effect=published):
+            warm_journal(instance=1329)
+            factory = RequestFactory()
+            with self.assertNumQueries(0):
+                guide = detail_data(factory.get('/'), 1329, for_html=True)
+                loot = detail_data(factory.get('/', {'tab': 'loot'}), 1329, for_html=True)
+        self.assertEqual(guide['tab'], 'skills')
+        html = render_to_string('portal/adventure_journal_detail.html', guide)
+        for source in ('Charged Echo', 'The foreman guards the gates.', 'Tank alert', 'Avoid the impact.',
+                       'Deals （动态数值） damage every 8秒.'):
+            self.assertIn('title="原英文：' + source + '"', html)
+            self.assertIn('aria-description="原英文：' + source + '"', html)
+        self.assertIn('每8秒造成（动态数值）点伤害。', html)
+        self.assertNotIn('第11部分', html)
+        loot_html = render_to_string('portal/adventure_journal_detail.html', loot)
+        self.assertIn('这里曾经是一座要塞。', loot_html)
+        self.assertIn('参考装等不代表钥石结算奖励', loot_html)
+        self.assertIn('原英文：Large Azerite Shard', loot_html)
+        by_id = {r['item_id']: r for r in loot['loot']}
+        self.assertEqual(len(by_id), 23)
+        self.assertTrue(by_id[284601]['ptr_cosmetic'])
+        self.assertEqual(by_id[286418]['name'], '硕大艾泽里特碎片')
+        for ident in (284601, 286418):
+            self.assertEqual(by_id.pop(ident)['details']['status'], 'not_equipment')
+        for gear in by_id.values():
+            self.assertIn('inv_misc_bucket_01', gear['icon_url'])
+            self.assertEqual(gear['details']['item_level'], 337)
+            self.assertEqual(gear['details']['stats'], ['+145 全能'])
+            self.assertIn('52801' if gear['item_id'] == 281643 else '71636', gear['details']['effects'][0])
 
     def test_publish_keystone_only_and_idempotent(self):
         from unittest.mock import patch
