@@ -1,14 +1,15 @@
 """版本报告数值、归属及热修终态核对。"""
 import json
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from bs4 import BeautifulSoup
 from django.test import SimpleTestCase, TestCase
 
-from botend.controller.plugins.wow.WagoSkillDiffMonitor import WagoSkillDiffMonitor
+from botend.controller.plugins.wow.WagoSkillDiffMonitor import WagoDiffUnavailable, WagoSkillDiffMonitor
 from botend.models import WowHotfixReport, WowTalentNodeMetadata, WowTalentVersion
 from botend.services import wago_build_hotfix as history, wago_skill_diff_presenter as view
 from botend.tests.test_wago_skill_diff_presenter import OLD, NEW, diff, render_sample
+from botend.tests.test_wago_xptr_12_2_schema import CsvResponse
 
 
 def render(changes):
@@ -36,6 +37,55 @@ class BuildValuesTests(SimpleTestCase):
             actual = self.monitor._render_spell_text_plain(NEW, 1322210, '$1326642c点', readable=True, chinese=True)
             self.assertEqual(actual[0], '25点')
             power.assert_called_once_with(NEW, 1326642)
+
+    def test_shaman_reverts_use_each_exact_csv_once(self):
+        before, after = '12.2.0.71371', '12.2.0.71509'
+        data = ('ID,SpellID,EffectBonusCoefficient,Effect\n1,10,0,0\n'
+                '1362261,1325170,1.875,2\n1362264,1325173,3.75,10\n')
+        facts, changes = {}, {}
+        for rid, sid, hotfix in ((1362261, 1325170, '2.8125'), (1362264, 1325173, '5.625')):
+            row = dict(ID=str(rid), SpellID=str(sid), EffectBonusCoefficient=hotfix)
+            facts['spelleffect', rid] = dict(source={'table_name': 'SpellEffect'}, after=row,
+                                             field_pushes=dict.fromkeys(row, 114942))
+        responses = [CsvResponse('SpellEffect', b, data) for b in (before, after)]
+        with patch.object(self.monitor._http_session, 'get', side_effect=responses) as scan, \
+                patch('requests.get') as web, self.assertNoLogs(history.logger, level='WARNING'):
+            web.return_value.status_code = 200
+            web.return_value.content = b"""<div data-page='{"props":{"data":{"data":[]}}}'>"""
+            history.annotate(changes, facts, lookup=self.monitor._fetch_db2_rows_by_ids_requests,
+                             allowed=lambda sid: True, builds=(before, after), locale='enUS')
+            web.assert_not_called()
+            self.assertEqual([request.args[0] for request in scan.call_args_list], [
+                f'https://wago.tools/db2/SpellEffect/csv?build={b}&locale=enUS' for b in (before, after)])
+        soup, counts = render(changes)
+        self.assertEqual(counts['hotfix_reverted'], 2)
+        for sid, old, new in ((1325170, '281.25%', '187.5%'), (1325173, '562.5%', '375%')):
+            summary = soup.select_one(f'#spell-{sid} .comparison').text
+            self.assertIn('热修撤回（push 114942', summary)
+            self.assertIn(f'{old} 法术强度 → {new} 法术强度', summary)
+
+    def test_interrupted_csv_limits_exact_fallback_to_missing_ids(self):
+        def partial(*args, **kwargs):
+            yield {'ID': '1'}
+            raise WagoDiffUnavailable('interrupted')
+        with patch.object(self.monitor, '_iter_db2_csv_rows', side_effect=partial), patch.object(
+                self.monitor, '_fetch_db2_row_by_id_requests',
+                side_effect=lambda table, build, rid, **kw: {'ID': rid}) as exact:
+            rows = self.monitor._fetch_db2_rows_by_ids_requests('Spell', NEW, range(1, 20))
+        self.assertEqual(sorted(rows), [1, 2, 3, 4, 5])
+        self.assertEqual(exact.call_args_list, [call('Spell', NEW, rid, locale_override='enUS') for rid in range(2, 6)])
+
+    def test_description_residue_only_in_raw_details(self):
+        raw = 'Deals $s1 damage'
+        for key in ('Description_lang', 'AuraDescription_lang'):
+            for pair in (('', raw), (raw, '')):
+                soup, _ = render({1336210: dict(diffs=diff('spell', **{key: pair}))})
+                self.assertNotIn(raw, soup.select_one('.comparison').text)
+                self.assertIn(raw, soup.select_one('.tech-details').text)
+        text, _ = self.monitor._render_spell_text_plain(NEW, 1334329, '造成$<unknown>点暗影伤害', readable=True)
+        self.assertEqual(text, '造成（数值未核实）暗影伤害')
+        self.assertEqual(view._render_description('Deals x damage', [], '造成x点火焰伤害'), '造成（数值未核实）火焰伤害')
+        self.assertEqual(view._render_description('造成X 点伤害，Max点', [], None), '造成（数值未核实）伤害，Max点')
 
     def test_indices_and_removed(self):
         changes = {

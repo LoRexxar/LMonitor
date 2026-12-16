@@ -244,6 +244,8 @@ def _field_display(change):
         effect = {'2': '伤害', '9': '伤害', '10': '治疗量', '30': '治疗量', '67': '治疗量',
                   '136': '治疗量', 'absorb': '吸收量'}.get(change.effect, '效果强度')
         stat = '攻击强度' if key == 'BonusCoefficientFromAP' else '法术强度'
+        if change.reverted_push:
+            return effect, lambda value: f'{value * 100:.9g}% {stat}', 0
         return effect, lambda value: f'{coefficient(value)} {stat}', 1
     if key == 'PvpMultiplier':
         return '在 PvP 战斗中的效果', coefficient, 1
@@ -281,6 +283,8 @@ def _tone(change):
 
 
 def _semantic(change, *, neutral=False):
+    if not change.evidence and change.key in ('Description_lang', 'AuraDescription_lang'):
+        return ''
     label, display, direction = _field_display(change)
     if change.table in ('spellactivationoverlay', 'spellclassoptions'):
         label = '技能高亮触发' if change.table == 'spellactivationoverlay' else '职业技能覆盖'
@@ -531,6 +535,10 @@ def _translate_batch(sources, *, retry=False, terms=None):
         return []
 
 
+def mark_unknown_points(text):
+    return re.sub(r'(?<![A-Za-z0-9_])[xX]\s*点', '（数值未核实）', text)
+
+
 def _render_description(source, fragments, translated):
     visible = translated if _valid_translation(source, translated) else source
     if CJK.search(visible):
@@ -544,7 +552,8 @@ def _render_description(source, fragments, translated):
         tag, kind = ('del', 'old') if match['side'] == 'DEL' else ('ins', 'new')
         return f'</{tag}>' if match['close'] else f'<{tag} class="diff-{kind}">'
 
-    return TOKEN.sub(markup, escaped)
+    # 翻译或缓存译文可能把英文占位符 x 再次拼成“x点”。
+    return mark_unknown_points(TOKEN.sub(markup, escaped))
 
 
 @dataclass(frozen=True)

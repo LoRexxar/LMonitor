@@ -2637,7 +2637,7 @@ class WagoSkillDiffMonitor(BaseScan):
             return version.strip()
         return ''
 
-    def _build_specializations(self, branch, build, mapping, classes):
+    def _build_specializations(self, branch, build, mapping, classes, *, hotfix_spells=()):
         from botend.constants.wow import SPEC_IDENTITY_MAP, canonical_class_spec
         from botend.models import WowTalentNodeMetadata
         from botend.services.gear_builder_branch import major_version
@@ -2664,8 +2664,10 @@ class WagoSkillDiffMonitor(BaseScan):
             sets = {}
         for sid, specs in sets.items():
             candidates[sid].update(specs)
+        # 套装归属与热修撤回复用新版 Spell 表的同一次扫描。
+        spell_rows = self._fetch_db2_rows_by_ids_requests('Spell', build, sorted(set(sets) | set(hotfix_spells)))
         if sets:
-            for sid, row in self._fetch_db2_rows_by_ids_requests('Spell', build, sorted(sets)).items():
+            for sid, row in spell_rows.items():
                 if sid not in sets:
                     continue
                 for key in ('Description_lang', 'AuraDescription_lang'):
@@ -2677,6 +2679,7 @@ class WagoSkillDiffMonitor(BaseScan):
             cid = classes.get(next(iter(specs)))
             if cid and self._spell_class_ids(sid, mapping, classes, build) in (set(), {cid}):
                 mapping[sid] = specs
+        return spell_rows
 
     def _generate_report(self, branch, from_build, to_build, display_from_build='', display_to_build='', wowhead_url='',
                          *, allow_ai_translate=True, update_snapshots=True):
@@ -2696,9 +2699,7 @@ class WagoSkillDiffMonitor(BaseScan):
                 'class_count': 0,
             }
         relevant_tables = [t for t in sorted(changed_tables) if (t or '').lower() in self.core_tables]
-        history = None
-        if not relevant_tables:
-            history = wago_build_hotfix.terminal_rows(branch, from_build, self.core_tables)
+        history = wago_build_hotfix.terminal_rows(branch, from_build, self.core_tables)
         if not relevant_tables and not history:
             return None
         if any(t.lower() == 'spellname' for t in relevant_tables) and self._spellname_merged_into_spell(to_build):
@@ -2731,7 +2732,9 @@ class WagoSkillDiffMonitor(BaseScan):
         for spell_id, spec_ids in old_spell_to_specs.items():
             spell_to_specs.setdefault(spell_id, set()).update(spec_ids)
 
-        self._build_specializations(branch, to_build, spell_to_specs, spec_to_class)
+        target_spells = self._build_specializations(
+            branch, to_build, spell_to_specs, spec_to_class,
+            hotfix_spells=[rid for table, rid in history if table == 'spell'])
         whitelist = self._field_whitelist()
         spell_changes = {}
         snap_spells = {}
@@ -2857,12 +2860,15 @@ class WagoSkillDiffMonitor(BaseScan):
                         else:
                             snap_map_add.add((spec_id, spell_id))
 
-        if history is None:
-            history = wago_build_hotfix.terminal_rows(branch, from_build, self.core_tables)
         if history:
+            def lookup(table, build, ids):
+                if table.lower() == 'spell' and build == to_build:
+                    return target_spells
+                return self._fetch_db2_rows_by_ids_requests(table, build, ids)
+
             wago_build_hotfix.annotate(
                 spell_changes, history, builds=(from_build, to_build), locale=self.locale,
-                lookup=self._fetch_db2_rows_by_ids_requests,
+                lookup=lookup,
                 allowed=lambda sid: (not wowhead_spell_ids or sid in wowhead_spell_ids)
                 and self._spell_has_class(sid, spell_to_specs, spec_to_class, to_build))
         spell_changes = {sid: entry for sid, entry in spell_changes.items()
@@ -6828,65 +6834,28 @@ class WagoSkillDiffMonitor(BaseScan):
             return merged if 'Name_lang' in merged else {}
         return row
 
-    def _fetch_db2_rows_by_ids_requests(self, table, build, record_ids, locale_override=None, chunk_size=20):
-        """批量拉取 DB2 行，显著减少 HTTP 次数。
-
-        wago.tools 支持 filter[ID]=in:1,2,3 这种写法。
-        """
-        table = (table or '').strip()
-        build = (build or '').strip()
-        if not table or not build:
+    def _fetch_db2_rows_by_ids_requests(self, table, build, record_ids, locale_override=None):
+        """按构建流式筛选。网页的 ID 批量过滤即使返回 200 也可能为空。"""
+        wanted = {rid for value in record_ids or () if (rid := self._to_int(value)) > 0}
+        if not table or not build or not wanted:
             return {}
-        use_locale = (locale_override or self.locale or '').strip() or 'enUS'
-        ids = []
-        for rid in record_ids or []:
-            try:
-                rid_int = int(rid)
-            except Exception:
-                continue
-            if rid_int > 0:
-                ids.append(rid_int)
-        if not ids:
-            return {}
-
-        chunk_size = max(10, min(int(chunk_size or 80), 200))
-        out = {}
-        for start in range(0, len(ids), chunk_size):
-            batch = ids[start:start + chunk_size]
-            joined = ','.join(str(x) for x in batch)
-            url = f"https://wago.tools/db2/{table}?build={build}&locale={use_locale}&filter[ID]=in:{joined}"
-            try:
-                r = requests.get(url, timeout=max(30, self.http_timeout), headers={'User-Agent': 'Mozilla/5.0'})
-            except Exception:
-                continue
-            if r.status_code != 200:
-                continue
-            try:
-                text = r.content.decode('utf-8', 'replace')
-            except Exception:
-                text = r.text or ''
-            props = self._extract_inertia_props(text or '')
-            filters = props.get('filters') or {}
-            if (props.get('currentVersion', build) != build or filters.get('build', build) != build
-                    or filters.get('locale', use_locale) != use_locale):
-                continue
-            data = []
-            if 'entries' in props:
-                entries = props.get('entries') or {}
-                data = entries.get('data') if isinstance(entries, dict) else (entries if isinstance(entries, list) else [])
-            elif 'data' in props:
-                payload = props.get('data')
-                data = payload.get('data') if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
-            for row in data if isinstance(data, list) else []:
-                if not isinstance(row, dict):
-                    continue
-                try:
-                    rid = int(row.get('ID') or 0)
-                except Exception:
-                    continue
-                if rid in batch:
-                    out[rid] = self._normalize_spell_row(row) if table.lower() == 'spell' else row
-        return out
+        locale = locale_override or 'enUS'
+        result = {}
+        try:
+            for row in self._iter_db2_csv_rows(table, build, locale=locale):
+                rid = self._to_int(row['ID'])
+                if rid in wanted:
+                    result[rid] = row
+                    wanted.remove(rid)
+                    if not wanted:
+                        break
+        except WagoDiffUnavailable as exc:
+            logger.warning('读取 %s %s 不完整，余 %d 行，最多逐条补查 4 行：%s', table, build, len(wanted), exc)
+            for rid in sorted(wanted)[:4]:
+                row = self._fetch_db2_row_by_id_requests(table, build, rid, locale_override=locale)
+                if row and self._to_int(row.get('ID')) == rid:
+                    result[rid] = row
+        return result
 
     def _fetch_spell_names_concurrent(self, build, spell_ids, locale_override=None):
         spell_ids = [int(x) for x in (spell_ids or []) if int(x) > 0]
@@ -7603,7 +7572,7 @@ class WagoSkillDiffMonitor(BaseScan):
             removed = [residue.sub('', text) for text in removed]
         s = self._cleanup_unresolved_tooltip_tokens(s)
         if readable:
-            s = re.sub(r'(?<![A-Za-z0-9])x\s*点', '数值未核实', s)
+            s = build_diff.mark_unknown_points(s)
         removed = [self._cleanup_unresolved_tooltip_tokens(x) for x in (removed or []) if str(x or '').strip()]
         s = re.sub(r'\s+', ' ', s).strip()
         removed = [re.sub(r'\s+', ' ', x).strip() for x in (removed or []) if str(x or '').strip()]
