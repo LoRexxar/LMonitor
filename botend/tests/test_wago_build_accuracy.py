@@ -96,9 +96,29 @@ class BuildValuesTests(SimpleTestCase):
 
 
 class BuildHistoryTests(TestCase):
+    def test_talent_attribution_uses_active_branch_and_major(self):
+        monitor = WagoSkillDiffMonitor(None, None)
+        for sid, branch, build, active in (
+            (123, 'ptr', '12.2.0.71330', True),
+            (124, 'ptr', '12.1.7.71423', True),
+            (125, 'retail', '12.2.0.71509', True),
+            (126, 'ptr', '12.2.0.71509', False),
+            (127, 'ptr', '12.20.0.71509', True),
+        ):
+            version = WowTalentVersion.objects.create(key=str(sid), branch=branch, current_build=build,
+                                                      is_active=active)
+            WowTalentNodeMetadata.objects.create(talent_version=version, class_name='Shaman',
+                                                 spec_name='Restoration', node_id=sid, spell_id=sid)
+        with patch.object(monitor, '_load_hotfix_set_specs', return_value={}), patch.object(
+                monitor, '_spell_class_ids', return_value={7}):
+            for target, expected in [('12.2.0.71509', {123: {264}}), ('', {})]:
+                mapping = {}
+                monitor._build_specializations('wowxptr', target, mapping, {264: 7})
+                self.assertEqual(mapping, expected)
+
     def test_set_and_talent_attribution(self):
         monitor = WagoSkillDiffMonitor(None, None)
-        version = WowTalentVersion.objects.create(key='test', branch='ptr', current_build=NEW)
+        version = WowTalentVersion.objects.create(key='test', branch='ptr', current_build=NEW, is_active=True)
         WowTalentNodeMetadata.objects.create(talent_version=version, class_name='Shaman', spec_name='Restoration',
                                             node_id=1, spell_id=123)
         mapping = {}

@@ -2640,13 +2640,16 @@ class WagoSkillDiffMonitor(BaseScan):
     def _build_specializations(self, branch, build, mapping, classes):
         from botend.constants.wow import SPEC_IDENTITY_MAP, canonical_class_spec
         from botend.models import WowTalentNodeMetadata
+        from botend.services.gear_builder_branch import major_version
 
         identities = {pair: spec for spec, pair in SPEC_IDENTITY_MAP.items()}
         version_branch = {'wow': 'retail', 'wowt': 'ptr', 'wowxptr': 'ptr', 'wow_beta': 'beta'}.get(branch)
         candidates = defaultdict(set)
-        if version_branch:
+        major = major_version(build)
+        if version_branch and major:
             nodes = WowTalentNodeMetadata.objects.filter(
-                talent_version__branch=version_branch, talent_version__current_build=build,
+                talent_version__branch=version_branch, talent_version__is_active=True,
+                talent_version__current_build__startswith=major + '.',
                 is_current=True, tree_type='spec').values_list('class_name', 'spec_name', 'spell_id', 'display_spell_id')
             for cls, spec, sid, display in nodes:
                 ident = identities.get(canonical_class_spec(cls, spec))
