@@ -250,32 +250,36 @@ def names_for(game_version, class_name='', spec_name='', registry=apps, using='d
     game_version = version_label(version, game_version)
     query = registry.get_model('botend', 'WowTalentNodeMetadata')._base_manager.using(using)
     # 显式 ID 同样受当前分支约束，测试服独有节点不会补进正式服攻略。
-    query = query.filter(Q(talent_version=version) | Q(localization_only=True, talent_version__branch=version.branch))
+    branch_ids = registry.get_model('botend', 'WowTalentVersion')._base_manager.using(using).filter(
+        branch=version.branch).order_by().values('pk')
+    query = query.order_by().filter(Q(talent_version=version) | Q(localization_only=True, talent_version_id__in=branch_ids))
     if any(field.name == 'is_current' for field in query.model._meta.fields):
         query = query.filter(Q(localization_only=True) | Q(is_current=True))
     query = query.exclude(name_zh='')
     reference_ids = reference_ids or {}
     talent_reference_ids = {int(value) for value in reference_ids.get('talent', set())}
     spell_reference_ids = {int(value) for value in reference_ids.get('spell', set())}
-    talent_alias_pks = []
+    talent_pks = set()
     if talent_reference_ids:
-        direct_rows = query.filter(name_kind='talent').filter(
-            Q(node_id__in=talent_reference_ids) | Q(reference_id__in=talent_reference_ids)
-        ).values_list('node_id', 'reference_id')
-        direct_ids = {int(value) for row in direct_rows for value in row if value}
+        direct_ids = set()
+        for field in ('node_id', 'reference_id'):
+            matches = query.filter(name_kind='talent', **{field + '__in': talent_reference_ids})
+            for pk, node, reference in matches.values_list('pk', 'node_id', 'reference_id'):
+                talent_pks.add(pk)
+                direct_ids.update(int(value) for value in (node, reference) if value)
         unmatched_ids = talent_reference_ids - direct_ids
         if unmatched_ids:
             if connections[using].features.supports_json_field_contains:
                 alias_selection = Q()
                 for value in unmatched_ids:
                     alias_selection |= Q(reference_aliases__contains=[value])
-                talent_alias_pks = query.filter(name_kind='talent').filter(alias_selection).values('pk')
+                talent_pks.update(query.filter(name_kind='talent').filter(alias_selection).values_list('pk', flat=True))
             else:
                 # SQLite 测试后端不支持 JSON contains；仅测试/开发环境做 Python 匹配。
-                talent_alias_pks = [
+                talent_pks.update(
                     pk for pk, aliases in query.filter(name_kind='talent').values_list('pk', 'reference_aliases')
                     if unmatched_ids.intersection(int(value) for value in (aliases or []))
-                ]
+                )
     if class_name:
         context = Q(localization_only=True) | Q(class_name__iexact=class_name, spec_name__iexact=spec_name)
         if spell_reference_ids:
@@ -286,10 +290,7 @@ def names_for(game_version, class_name='', spec_name='', registry=apps, using='d
         if talent_reference_ids:
             # 攻略 talent:ID 是来源 TraitNodeEntry.ID（站内 node_id），不受攻略
             # 职业/专精上下文限制。TraitNode.ID（talent_id）是另一 ID 空间。
-            context |= Q(name_kind='talent') & (
-                Q(node_id__in=talent_reference_ids) | Q(reference_id__in=talent_reference_ids) |
-                Q(pk__in=talent_alias_pks)
-            )
+            context |= Q(pk__in=talent_pks)
         query = query.filter(context)
     if source_text is not None:
         from botend.services.wow_news_glossary_service import _extract_name_candidates, _name_candidate_queries
@@ -300,37 +301,32 @@ def names_for(game_version, class_name='', spec_name='', registry=apps, using='d
             selection |= Q(name_kind=kind, reference_id__in=reference_ids.get(kind, set()))
     elif has_reference_filter:
         # 显式引用只加载与 (kind, ID) 对应的行；不把当前专精的全部天赋扩进候选集。
-        selection = Q(pk__in=[])
-        if talent_reference_ids:
-            selection |= Q(name_kind='talent') & (
-                Q(node_id__in=talent_reference_ids) | Q(reference_id__in=talent_reference_ids) |
-                Q(pk__in=talent_alias_pks)
-            )
+        # 每个分支按单一索引取值，避免跨列 OR 使 MySQL 放弃索引。
+        selections = [Q(pk__in=talent_pks)] if talent_pks else []
         if spell_reference_ids:
-            selection |= Q(name_kind='spell', reference_id__in=spell_reference_ids)
-            selection |= Q(name_kind='talent') & (
-                Q(spell_id__in=spell_reference_ids) | Q(display_spell_id__in=spell_reference_ids)
-            )
-        item_reference_ids = {int(value) for value in reference_ids.get('item', set())}
-        if item_reference_ids:
-            selection |= Q(name_kind='item', reference_id__in=item_reference_ids)
-        query = query.filter(selection)
+            selections.extend((
+                Q(name_kind='spell', reference_id__in=spell_reference_ids),
+                Q(name_kind='talent', spell_id__in=spell_reference_ids),
+                Q(name_kind='talent', display_spell_id__in=spell_reference_ids),
+            ))
+        if reference_ids.get('item'):
+            selections.append(Q(name_kind='item', reference_id__in=reference_ids['item']))
     records = []
     query = query.annotate(_current_source=Case(When(talent_version=version, then=Value(0)), default=Value(1), output_field=IntegerField()))
-    order_fields = ['_current_source', 'localization_only']
-    order_fields.append('id')
     query = query.only('id','name','name_zh','icon','localization_evidence','localization_only','name_kind',
             'reference_id','reference_aliases','talent_id','node_id','spell_id','display_spell_id','tree_type','class_name','spec_name',
-            'description','description_zh').order_by(*order_fields)
+            'description','description_zh').order_by()
     if source_text is not None:
         # Load unconditional kinds/explicit IDs once, then exhaust name batches.
         # Restore global source precedence: batch order must not choose a winner.
         objects = {obj.pk: obj for obj in query.filter(selection)}
         for batch in _name_candidate_queries(query.exclude(selection), candidates):
             objects.update((obj.pk, obj) for obj in batch)
-        objects = sorted(objects.values(), key=lambda obj: (obj._current_source, obj.localization_only, obj.pk))
+    elif has_reference_filter:
+        objects = {obj.pk: obj for clause in selections for obj in query.filter(clause)}
     else:
-        objects = query
+        objects = {obj.pk: obj for obj in query}
+    objects = sorted(objects.values(), key=lambda obj: (obj._current_source, obj.localization_only, obj.pk))
     for obj in objects:
         identity = obj.reference_id if obj.localization_only else obj.node_id or obj.talent_id or obj.spell_id
         if identity:

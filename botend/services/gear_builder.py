@@ -860,11 +860,39 @@ def _catalog_queryset(season, variant_types, query=''):
     return qs.order_by('-item_level', 'item__name_zh', 'item__name', 'variant_key')
 
 
-def _equipment_catalog_variants(season, class_name, spec_name, slot, query=''):
-    variants = _catalog_queryset(season, (
+def _catalog_batch(season, types, query='', batches=None):
+    # 缓存仅限一次刷新，同一批次各坐标共享只读变体和物品。
+    key = season.pk, season.gear_batch_key, builder_branch(), types, query
+    if batches is not None and key in batches:
+        return batches[key]
+    rows = _catalog_queryset(season, types, query).select_related(None).order_by().defer(
+        'created_at', 'updated_at')
+    from django.db import connections
+    if connections[rows.db].vendor == 'mysql':
+        # 使用列本身的排序权重，避免 Python 码点顺序改变中英文混排名次。
+        from django.db.models import BinaryField, Func, Prefetch
+        from botend.models import WowItemSnapshot
+
+        def weight(field):
+            return Func(field, function='WEIGHT_STRING', output_field=BinaryField())
+
+        items = WowItemSnapshot.objects.order_by().annotate(
+            zh_weight=weight('name_zh'), en_weight=weight('name'))
+        rows = rows.annotate(key_weight=weight('variant_key')).prefetch_related(Prefetch('item', queryset=items))
+        result = sorted(rows, key=lambda v: (-v.item_level, v.item.zh_weight, v.item.en_weight, v.key_weight))
+    else:
+        result = sorted(rows.prefetch_related('item'), key=lambda v: (
+            -v.item_level, v.item.name_zh, v.item.name, v.variant_key))
+    if batches is not None:
+        batches[key] = result
+    return result
+
+
+def _equipment_catalog_variants(season, class_name, spec_name, slot, query='', batches=None):
+    variants = _catalog_batch(season, (
         WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT,
         WowItemVariantSnapshot.TYPE_CRAFTED_EQUIPMENT,
-    ), query).select_related(None).prefetch_related('item')
+    ), query, batches)
     return [variant for variant in variants if _source_track_is_valid(variant)
             and slot_matches(variant, slot, class_name, spec_name)
             and spec_matches(variant.item, class_name, spec_name, variant, slot)]
@@ -907,12 +935,12 @@ def catalog_items(
     }
 
 
-def catalog_snapshot_items(*, class_name, spec_name, slot, season):
+def catalog_snapshot_items(*, class_name, spec_name, slot, season, batches=None):
     """后台生成完整槽位，复用适配规则并保留每个变体的筛选与展示语义。"""
     grouped = defaultdict(list)
     positions = {}
     if season and season.gear_batch_key:
-        for position, variant in enumerate(_equipment_catalog_variants(season, class_name, spec_name, slot)):
+        for position, variant in enumerate(_equipment_catalog_variants(season, class_name, spec_name, slot, batches=batches)):
             grouped[variant.item_id].append(variant)
             positions[variant.pk] = position
     rows = []
@@ -950,7 +978,7 @@ def enhancement_items(*, class_name, spec_name, slot, equipment_variant_id=None)
         ).select_related('item').first()
 
     selected = _selected_enhancement_variants(
-        _catalog_queryset(season, ('embellishment', 'gem', 'enchant')),
+        _catalog_batch(season, ('embellishment', 'gem', 'enchant')),
         class_name, spec_name, slot, equipment_variant,
     )
     groups = _serialize_enhancement_groups(selected, class_name, spec_name)
@@ -1009,15 +1037,15 @@ def _serialize_enhancement_groups(selected, class_name, spec_name):
     return groups
 
 
-def enhancement_snapshot_payload(*, class_name, spec_name, slot, season):
+def enhancement_snapshot_payload(*, class_name, spec_name, slot, season, batches=None):
     """后台一次读取公共增强资料；配方关系只保存引用，正文不重复。"""
-    variants = list(_catalog_queryset(season, ('embellishment', 'gem', 'enchant')).select_related(None).prefetch_related('item')) if season and season.gear_batch_key else []
+    variants = _catalog_batch(season, ('embellishment', 'gem', 'enchant'), batches=batches) if season and season.gear_batch_key else []
     common = _selected_enhancement_variants(variants, class_name, spec_name, slot)
     groups = _serialize_enhancement_groups(common, class_name, spec_name)
     options, by_equipment = {}, {}
     if season and season.gear_batch_key:
         materials = [row for row in variants if row.variant_type == 'embellishment']
-        carriers = _catalog_queryset(season, ('crafted_equipment',)).select_related(None).prefetch_related('item')
+        carriers = _catalog_batch(season, ('crafted_equipment',), batches=batches)
         for carrier in carriers:
             selected = _selected_enhancement_variants(materials, class_name, spec_name, slot, carrier)['embellishments']
             keys = []

@@ -1075,7 +1075,7 @@ def load_item_tooltip_metadata(requests, *, aggregate_branch='', observed_equipm
         catalog = WowItemVariantSnapshot.objects.filter(
             season=season, batch_key=season.gear_batch_key,
             item_id__in=snapshots_by_pk,
-        )
+        ).defer('crafting_options', 'compatible_slots', 'created_at', 'updated_at')
         if ptr_requested:
             from botend.services.ptr_keystone import reference_variants
             catalog = reference_variants(catalog.filter(data_branch='ptr', game_build__startswith='12.2.'))

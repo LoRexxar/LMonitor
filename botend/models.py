@@ -641,6 +641,7 @@ class WowArticle(models.Model):
             models.Index(fields=['source']),
             models.Index(fields=['category']),
             models.Index(fields=['publish_time']),
+            models.Index(fields=['is_active', 'publish_time', 'id'], name='article_active_time_id'),
         ]
 
     def save(self, *args, **kwargs):
@@ -3400,6 +3401,7 @@ class PlayerSpecTopPlayer(models.Model):
             models.Index(fields=['season_id', 'class_name', '-score', 'rank', 'id'], name='idx_season_class_top'),
             models.Index(fields=['season_id', 'character_name', 'region'], name='idx_player_binding_lookup'),
             models.Index(fields=['season_id', 'class_name', 'spec_name', 'rank'], name='idx_peak_current_rank'),
+            models.Index(fields=['season_id', 'rank'], name='idx_season_rank'),
             models.Index(fields=['season_id', 'region', 'rank'], name='idx_character_nav'),
         ]
 
@@ -3767,7 +3769,10 @@ class WowTalentNodeMetadata(models.Model):
         indexes = [
             models.Index(fields=['talent_version', 'class_name', 'spec_name', 'tree_type'], name='idx_talent_meta_ver_spec'),
             models.Index(fields=['spell_id'], name='idx_talent_meta_spell'),
+            models.Index(fields=['name_kind', 'node_id'], name='talent_kind_node'),
             models.Index(fields=['talent_version', 'talent_id'], name='idx_talent_meta_ver_talent'),
+            models.Index(fields=['name_kind', 'reference_id'], name='talent_kind_ref'),
+            models.Index(fields=['name_kind', 'display_spell_id'], name='talent_display_spell'),
         ]
 
     def __str__(self):
@@ -3894,6 +3899,7 @@ class WowItemVariantSnapshot(models.Model):
             models.Index(fields=('season', 'batch_key', 'variant_type'), name='gear_var_batch_type_idx'),
             models.Index(fields=('batch_key', 'variant_type', 'item_level'), name='gear_var_type_level_idx'),
             models.Index(fields=('batch_key', 'item'), name='gear_var_batch_item_idx'),
+            models.Index(fields=['season', 'batch_key', 'updated_at'], name='gear_var_batch_updated'),
         ]
 
     def __str__(self):

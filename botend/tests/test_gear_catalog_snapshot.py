@@ -168,6 +168,26 @@ class GearCatalogSnapshotTests(GearBuilderTestDataMixin, TestCase):
         self.key = snapshots.coordinate('Warrior', 'Fury', 'head')
         self.url = '/portal/api/gear-builder/catalog/?snapshot=1&class=Warrior&spec=Fury&slot=head'
 
+    def test_batch_order_matches_database(self):
+        types = (WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT, WowItemVariantSnapshot.TYPE_CRAFTED_EQUIPMENT)
+        expected = list(gb._catalog_queryset(self.season, types).values_list('pk', flat=True))
+        with self.assertNumQueries(2):
+            self.assertEqual([v.pk for v in gb._catalog_batch(self.season, types)], expected)
+
+    def test_pending_coordinates_share_variants_and_source_check(self):
+        for slot in ('head', 'chest', 'legs'):
+            snapshots.request_refresh({**self.key, 'slot': slot})
+        with CaptureQueriesContext(connection) as queries:
+            self.assertEqual(len(snapshots.refresh_catalog_snapshots(poll=True, batch_size=2)), 2)
+        wide = [row['sql'] for row in queries if 'wow_item_variant_snapshot' in row['sql']
+                and 'effects_json' in row['sql']]
+        self.assertEqual(len(wide), 1)
+        self.assertNotIn('wow_item_snapshot', wide[0])
+        self.assertNotIn('ORDER BY', wide[0])
+        with CaptureQueriesContext(connection) as queries:
+            self.assertEqual(len(snapshots.refresh_catalog_snapshots(poll=True)), 1)
+        self.assertFalse(any('MAX(' in row['sql'] and 'wow_item_variant_snapshot' in row['sql'] for row in queries))
+
     def build(self):
         snapshots.request_refresh(self.key)
         self.assertEqual(snapshots.refresh_catalog_snapshots(), [self.key])

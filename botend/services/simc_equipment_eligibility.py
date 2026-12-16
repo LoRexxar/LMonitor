@@ -56,7 +56,8 @@ class EquipmentEligibility:
                 batch_key=F('season__gear_batch_key'),
                 variant_type__in=(WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT,
                                   WowItemVariantSnapshot.TYPE_CRAFTED_EQUIPMENT),
-            ).order_by('-season__gear_synced_at', '-season_id', '-pk').iterator(chunk_size=256):
+            ).defer('effect_values', 'socket_types', 'source_json', 'created_at', 'updated_at').order_by(
+                '-season__gear_synced_at', '-season_id', '-pk').iterator(chunk_size=256):
                 row.item = items_by_pk[row.item_id]
                 self.variants[row.item.item_id].append(row)
         if any(self._declared_embellishments(swap) != (set(), False)

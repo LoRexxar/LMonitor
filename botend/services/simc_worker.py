@@ -1,5 +1,6 @@
 import signal
 import threading
+import random
 import time
 from datetime import timedelta
 from zoneinfo import ZoneInfo
@@ -43,6 +44,7 @@ class SimcWorker:
             else getattr(settings, 'SIMC_WORKER_MAINTENANCE_INTERVAL', 30)
         )
         self._stop = threading.Event()
+        self._consume_failed = False
 
     def request_stop(self, *_args):
         self._stop.set()
@@ -347,7 +349,10 @@ class SimcWorker:
         claimed_at = None
         task = None
         claimed = 0
+        self._consume_failed = False
         try:
+            if SimcBackendBinary.objects.filter(identifier='production', local_worker_enabled=False).exists():
+                return False
             with transaction.atomic():
                 # The Worker process may be running independently of SimcMonitor.scan().
                 # Recheck the persisted admission switch inside the same claim transaction
@@ -404,6 +409,7 @@ class SimcWorker:
                     modified_time=timezone.now(),
                 )
         except Exception as exc:
+            self._consume_failed = True
             logger.exception('[SimC Worker] task %s failed', task.id if task else 'selection')
             if task is not None:
                 self._mark_unexpected_failure(task, exc, claimed_at)
@@ -414,9 +420,10 @@ class SimcWorker:
                 # Reconciliation is projection/metadata maintenance and can never
                 # alter the already committed Task result.
                 logger.exception('[SimC Worker] task %s benchmark reconcile failed', task.id)
-        return True
+        return bool(claimed) and not self._consume_failed
 
     def run(self):
+        failures = 0
         next_maintenance = time.monotonic()
         next_purge = time.monotonic()
         while not self._stop.is_set():
@@ -431,8 +438,16 @@ class SimcWorker:
                     logger.exception('[SimC Worker] benchmark panel purge failed')
                 next_purge = time.monotonic() + max(self.maintenance_interval, 1)
             try:
-                if not self.consume_once():
-                    self._stop.wait(self.poll_interval)
+                consumed = self.consume_once()
             except Exception:
                 logger.exception('[SimC Worker] consume loop error')
-                self._stop.wait(min(max(self.poll_interval, 1), 10))
+                self._consume_failed = True
+                consumed = False
+            if self._consume_failed:
+                delay = max(1, self.poll_interval) * 2 ** failures
+                failures = min(failures + 1, 6)
+                self._stop.wait(min(30, delay * random.uniform(1, 1.2)))
+            else:
+                failures = 0
+                if not consumed:
+                    self._stop.wait(max(0.1, self.poll_interval))

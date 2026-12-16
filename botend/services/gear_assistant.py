@@ -185,7 +185,7 @@ def _current_pool(class_name, spec_name, *, allow_mythic_last_two=True):
             WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT,
             WowItemVariantSnapshot.TYPE_CRAFTED_EQUIPMENT,
         ),
-    ).select_related('item').order_by('-item_level', '-crafting_quality')
+    ).prefetch_related('item').order_by('-item_level', '-crafting_quality')
     from botend.services.gear_assistant_sources import (
         mythic_raid_final_encounters, obtainable_without_mythic_last_two,
     )

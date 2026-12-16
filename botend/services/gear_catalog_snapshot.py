@@ -213,7 +213,14 @@ def refresh_catalog_snapshots(*, batch_size=1, force=False, poll=False, targets=
             return built
         checked = _load(root / 'source-check.json', {})
         revision = _load(root / 'revision.json', {})
-        if poll and not force and checked.get('revision') == revision and time.time() - checked.get('at', 0) < 300:
+
+        def catalog_digest(value):
+            return hashlib.sha256(json.dumps(value, cls=DjangoJSONEncoder, sort_keys=True).encode()).hexdigest()
+
+        reuse = (poll and not force and not strict and checked.get('version')
+                 and checked.get('schema') == SCHEMA_VERSION and checked.get('revision') == revision
+                 and time.time() - checked.get('at', 0) < 300)
+        if reuse:
             # 空闲轮次只检查小索引；事件或新分片立即唤醒，漏通知每五分钟补偿。
             def needs_build(path):
                 index = _load(path.parent / 'index.json', {})
@@ -222,8 +229,27 @@ def refresh_catalog_snapshots(*, batch_size=1, force=False, poll=False, targets=
                         or time.time() - index.get('built_at', 0) > 43200)
             if not any(needs_build(path) for path in requests):
                 return built
-        season, catalog, version = _source()
-        _write(root / 'source-check.json', {'at': time.time(), 'revision': revision, 'version': version})
+            season = gb.active_season()
+            catalog = gb.catalog_context(season)
+            reuse = checked.get('catalog_digest') == catalog_digest(catalog)
+        if reuse:
+            version = checked['version']
+        else:
+            season, catalog, version = _source()
+            _write(root / 'source-check.json', {
+                'at': time.time(), 'revision': revision, 'version': version,
+                'schema': SCHEMA_VERSION, 'catalog_digest': catalog_digest(catalog),
+            })
+
+        def source_changed():
+            if _load(root / 'revision.json', {}) != revision:
+                return True
+            if poll and not force and not strict:
+                # 后台以变更通知和批次为准，未通知的更新由五分钟补偿检查发现。
+                return gb.catalog_context(gb.active_season()) != catalog
+            return _source()[2] != version
+
+        batches = {}
         pending = []
         current = []
         for path in requests:
@@ -255,10 +281,10 @@ def refresh_catalog_snapshots(*, batch_size=1, force=False, poll=False, targets=
             try:
                 if key.get('kind') == 'enhancements':
                     identity = {name: key[name] for name in ('class_name', 'spec_name', 'slot')}
-                    content = {**gb.enhancement_snapshot_payload(**identity, season=season), 'catalog': catalog}
+                    content = {**gb.enhancement_snapshot_payload(**identity, season=season, batches=batches), 'catalog': catalog}
                     total = sum(len(rows) for rows in content['groups'].values()) + len(content['embellishment_options'])
                 else:
-                    rows = gb.catalog_snapshot_items(**key, season=season)
+                    rows = gb.catalog_snapshot_items(**key, season=season, batches=batches)
                     content = {'items': rows, 'catalog': catalog,
                                'source_groups': {k: sorted(v) for k, v in gb.QUICK_SOURCE_FILTERS.items()}}
                     total = len(rows)
@@ -270,7 +296,7 @@ def refresh_catalog_snapshots(*, batch_size=1, force=False, poll=False, targets=
                 previous = _index(key)
                 if (previous and previous['schema_version'] == SCHEMA_VERSION
                         and previous.get('content_hash') == content_hash and _verified_index(key)):
-                    if _source()[2] != version:
+                    if source_changed():
                         break
                     _write(directory / 'index.json', {**previous, 'source_version': version, 'built_at': time.time()})
                     built.append(key)
@@ -282,7 +308,7 @@ def refresh_catalog_snapshots(*, batch_size=1, force=False, poll=False, targets=
                 candidate = storage.prepare(directory, key, content, total, version)
                 try:
                     # Source drift abandons only our candidate, leaving no large orphan.
-                    if _source()[2] != version:
+                    if source_changed():
                         break
                     storage.publish(directory, key, candidate, previous, write_index=_write)
                     built.append(key)

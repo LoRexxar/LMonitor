@@ -71,6 +71,23 @@ class SimcBenchmarkConfigServiceTests(TestCase):
             }],
         }
 
+    def test_candidate_display_uses_one_batch(self):
+        from botend.services import simc_benchmark_config as config
+
+        self.payload['candidates'].append({
+            **self.payload['candidates'][0], 'key': 'second',
+            'params': {'slot': 'trinket1', 'raw_value': 'trinket1=id=456,ilevel=700'},
+        })
+        with CaptureQueriesContext(connection) as queries, patch.object(
+                config, 'load_item_tooltip_metadata', wraps=config.load_item_tooltip_metadata) as load:
+            result = normalize_panel_payload(self.payload, self.user_id)
+        identity_reads = [q['sql'] for q in queries if 'wow_item_snapshot' in q['sql']
+                          and 'metadata' in q['sql'] and 'inventory_type' not in q['sql']]
+        self.assertEqual(len(identity_reads), 1)
+        self.assertEqual(load.call_count, 1)
+        self.assertEqual([row['item_id'] for row in load.call_args.args[0]], [123, 456])
+        self.assertEqual([row['key'] for row in result['candidates']], ['trinket-1', 'second'])
+
     def test_weapon_trinket_set_freezes_paired_control_without_changing_single_trinkets(self):
         from simc_equipment_control import (
             equipment_rules, mark_equipment_input, validate_effect_policy,

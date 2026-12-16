@@ -185,6 +185,25 @@ class SharedNameTests(TestCase):
             '巨石之核 updates 黑暗侍僧.',
         )
 
+    def test_indexed_ids_deduplicate_and_preserve_priority(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        native = WowTalentNodeMetadata.objects.create(
+            talent_version=self.version, class_name='Mage', spec_name='Arcane',
+            node_id=900, talent_id=8, spell_id=30451, display_spell_id=30451,
+            name='Arcane Blast', name_zh='奥术冲击')
+        WowTalentNodeMetadata.all_objects.create(
+            talent_version=self.version, localization_only=True, name_kind='talent',
+            reference_id=901, name='Other', name_zh='其他')
+        with CaptureQueriesContext(connection) as captured:
+            rows = names_for('12.1', reference_ids={'talent': {900, 901}, 'spell': {30451}})
+        self.assertEqual([row['object_id'] for row in rows], [900, 901])
+        self.assertEqual(rows[0]['pk'], native.pk)
+        queries = [q['sql'] for q in captured if 'wow_talent_node_metadata' in q['sql']]
+        self.assertLessEqual(len(queries), 6)
+        self.assertFalse(any('ORDER BY' in sql for sql in queries))
+
     def test_explicit_talent_id_resolves_without_class_or_specialization_scope(self):
         WowTalentNodeMetadata.objects.create(
             talent_version=self.version, class_name='Warrior', spec_name='Arms',

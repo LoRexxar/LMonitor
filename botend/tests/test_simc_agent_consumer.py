@@ -36,6 +36,50 @@ class SimcAgentConsumerTests(SimpleTestCase):
             'request_timeout_seconds': 10,
         }
 
+    def test_empty_claim_skips_json(self):
+        from simc_agent_consumer import HTTPTransport
+
+        transport = HTTPTransport('https://control.example/', 5)
+        transport._opener = MagicMock()
+        response = transport._opener.open.return_value.__enter__.return_value
+        response.status = 204
+        self.assertIsNone(transport.json(path='/claim/', payload={}, authorization='test'))
+        response.read.assert_not_called()
+
+    def test_idle_heartbeat_and_error_backoff(self):
+        from simc_agent_consumer import AgentConfig, APIError, SimcAgentConsumer
+
+        with tempfile.TemporaryDirectory() as root:
+            agent = SimcAgentConsumer(AgentConfig.from_dict(self.config(root)))
+            agent.agent_token = 'test'
+            agent.logger = MagicMock()
+            agent.register_until_available = MagicMock()
+            agent._run_scheduled_maintenance_if_due = MagicMock()
+            agent._should_run_scheduled_maintenance = MagicMock(return_value=False)
+            agent._run_dispatched_maintenance = MagicMock()
+            agent.flush_completion_outbox = MagicMock(return_value=True)
+            agent._report = MagicMock(return_value={})
+            agent.transport.json = MagicMock(return_value={})
+            agent.claim = MagicMock(side_effect=[
+                APIError('client', 400), APIError('server', 500), TimeoutError(), None, None, TimeoutError(),
+            ])
+            delays = []
+
+            def wait(delay):
+                delays.append(delay)
+                if len(delays) == 6:
+                    agent.stop()
+
+            with patch.object(agent.stop_event, 'wait', wait), patch('simc_agent_consumer.random.uniform', return_value=1):
+                agent.run()
+            self.assertEqual(delays, [2, 4, 8, 2, 2, 2])
+            agent._report.assert_called_once_with('online')
+            agent._run_dispatched_maintenance.assert_called_once()
+            agent._last_heartbeat = ('online', time.monotonic() - 31)
+            agent._idle_heartbeat('online')
+            agent._idle_heartbeat('degraded')
+            self.assertEqual(agent._report.call_count, 3)
+
     def test_dispatched_maintenance_runs_forced_then_reports_terminal_status(self):
         from simc_agent_consumer import AgentConfig, SimcAgentConsumer
         with tempfile.TemporaryDirectory() as root:
@@ -528,6 +572,7 @@ class SimcAgentConsumerTests(SimpleTestCase):
             consumer.run(once=True)
 
             self.assertEqual(consumer.claim.call_count, 1)
+            self.assertEqual([call.args[0] for call in consumer.heartbeat.call_args_list], ['online', 'busy', 'online'])
             self.assertEqual(
                 [entry.args[0] for entry in consumer.execute_job.call_args_list], [first],
             )

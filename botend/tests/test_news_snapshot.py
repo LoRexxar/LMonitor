@@ -49,6 +49,12 @@ class NewsSnapshotTests(TestCase):
     def response(self, view, query=None, headers=None):
         return view.as_view()(self.factory.get('/', query or {}, headers=headers))
 
+    def test_active_news_order_including_equal_times(self):
+        WowArticle.objects.filter(is_active=True).update(publish_time=self.now)
+        expected = list(WowArticle.objects.filter(is_active=True).order_by('-pk').values_list('pk', flat=True))
+        with self.assertNumQueries(1):
+            self.assertEqual([row['id'] for row in ns.lightweight_rows()], expected)
+
     def test_blizzard_feedback_is_in_archive_and_media_has_content(self):
         feedback = WowArticle.objects.create(title='[PTR] 12.2 Feedback: Midnight Season 3 Dungeon Testing December 15th', source='blizzard_tracker',
                                              category='bluepost', publish_time=self.now)

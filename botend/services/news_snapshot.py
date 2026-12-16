@@ -88,7 +88,8 @@ def lightweight_rows():
               'publish_time', 'reply_count', 'nga_board_id',
               'blizzard_topic__category__game_version', 'blizzard_topic__category__external_id',
               'blizzard_topic__category__name', 'blizzard_topic__category__url')
-    return (WowArticle.objects.filter(is_active=True)
+    # 显式等值范围使布尔列也能作为发布顺序复合索引的首列。
+    return (WowArticle.objects.filter(is_active__in=[True])
             .annotate(content_flag=Substr('content', 1, 1), translation_flag=Substr('content_cn', 1, 1),
                       blocks_prefix=Case(When(source='blizzard_tracker', then=Substr('content_blocks', 1, 2)),
                                          default=Value(''), output_field=CharField()),

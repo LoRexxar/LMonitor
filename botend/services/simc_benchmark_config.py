@@ -460,16 +460,19 @@ def _preserve_declared_gear_bonus(raw_value, declared):
     return raw_value + (f',bonus_id={encoded}' if values else '')
 
 
-def _item_requires_ptr(item_id):
-    """Read the central item fact used to select SimC's PTR database."""
-    item = WowItemSnapshot.objects.filter(item_id=item_id).values('source', 'metadata').first()
-    if not item:
-        return False
-    metadata = item.get('metadata') if isinstance(item.get('metadata'), dict) else {}
-    return bool(
-        str(item.get('source') or '').casefold().startswith('wago-ptr')
-        or metadata.get('ptr_preview') is True
-    )
+def _candidate_items(candidates):
+    """只预读候选装备身份。实际槽位、ID 和分支仍以规范化校验结果为准。"""
+    ids = set()
+    for raw in candidates:
+        params = raw.get('params') if isinstance(raw, dict) else None
+        rows = params.get('gear_swaps', [params.get('gear_swap', params)]) if isinstance(params, dict) else [params]
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            value = row.get('raw_value') if isinstance(row, dict) else row
+            if isinstance(value, str) and len(value) <= MAX_CANDIDATE_PARAMS_BYTES:
+                ids.update(int(i) for i in re.findall(r'(?i)\bid\s*=\s*([0-9]{1,12})\b', value))
+    return WowItemSnapshot.objects.only('item_id', 'source', 'metadata').in_bulk(ids, field_name='item_id')
 
 
 def _conditional_candidate_contract(params):
@@ -501,7 +504,7 @@ def _conditional_candidate_contract(params):
     return frozen
 
 
-def _normalize_candidate_params(candidate_type, params, *, ptr_panel=False):
+def _normalize_candidate_params(candidate_type, params, *, ptr_panel=False, items=None):
     if candidate_type != 'gear_swap':
         _error('candidate_type 只支持 gear_swap；baseline 由系统注入', 'candidate_type')
 
@@ -523,7 +526,7 @@ def _normalize_candidate_params(candidate_type, params, *, ptr_panel=False):
         for row in rows:
             if isinstance(row, dict) and 'item_id' in row:
                 row = {'candidate_type': 'gear_swap', 'is_base': False, 'gear_swap': row}
-            normalized = _normalize_candidate_params('gear_swap', row)
+            normalized = _normalize_candidate_params('gear_swap', row, items=items)
             if 'gear_swap' not in normalized:
                 _error('装备组合不能嵌套组合', 'params')
             swaps.append(normalized['gear_swap'])
@@ -622,8 +625,12 @@ def _normalize_candidate_params(candidate_type, params, *, ptr_panel=False):
     game_build = declared_context.get('game_build', '')
     if 'game_build' in declared_context:
         build_key(game_build)
-    branch = declared_context.get('is_ptr', _item_requires_ptr(item_id))
-    item = WowItemSnapshot.objects.filter(item_id=item_id).first()
+    item = (items[item_id] if items is not None and item_id in items else
+            WowItemSnapshot.objects.filter(item_id=item_id).only('item_id', 'source', 'metadata').first())
+    metadata = item.metadata if item and isinstance(item.metadata, dict) else {}
+    requires_ptr = bool(item and (str(item.source or '').casefold().startswith('wago-ptr')
+                                  or metadata.get('ptr_preview') is True))
+    branch = declared_context.get('is_ptr', requires_ptr)
     if game_build or has_identity_store(item):
         if item is None:
             _error('缺少精确构建装备身份', 'params')
@@ -633,7 +640,7 @@ def _normalize_candidate_params(candidate_type, params, *, ptr_panel=False):
             gear_swap['is_ptr'] = ref['is_ptr']
         else:
             gear_swap['is_ptr'] = branch
-    elif branch != _item_requires_ptr(item_id) and not (
+    elif branch != requires_ptr and not (
         branch and ptr_panel and canonical_slot == 'trinket1' and isinstance(params, dict)
         and params.get('benchmark_profile')
     ):
@@ -787,14 +794,19 @@ def benchmark_item_displays(requests):
     return result
 
 
+def _display_request(item_id, item_level, bonus_ids, swap):
+    return {
+        'item_id': item_id, 'item_level': item_level, 'bonus_ids': bonus_ids,
+        **{k: v for k, v in (swap or {}).items() if k in ('game_build', 'is_ptr')},
+    }
+
+
 def _benchmark_item_display_metadata(item_id, item_level=0, bonus_ids=(), swap=None):
-    """用统一活动目录生成候选冻结前的展示字段。"""
-    metadata = benchmark_item_displays([{
-        'item_id': item_id,
-        'item_level': item_level,
-        'bonus_ids': bonus_ids,
-        **{key: value for key, value in (swap or {}).items() if key in ('game_build', 'is_ptr')},
-    }])[0]
+    request = _display_request(item_id, item_level, bonus_ids, swap)
+    return _display_fields(benchmark_item_displays([request])[0])
+
+
+def _display_fields(metadata):
     label = metadata['display_name']
     return (
         '' if label.startswith('#') else label,
@@ -1009,6 +1021,9 @@ def normalize_panel_payload(payload, user_id, panel=None):
             'display_order': _order(raw.get('display_order'), 'scenario.display_order', index),
         })
 
+    items = _candidate_items(candidates)
+    pending_candidates = []
+    display_requests = []
     seen_candidates = set()
     for index, raw in enumerate(candidates):
         raw = _require_dict(raw, f'candidates[{index}]')
@@ -1018,7 +1033,7 @@ def normalize_panel_payload(payload, user_id, panel=None):
         }
         if unknown: _error('candidate 包含未知字段', 'candidates')
         candidate_type = _text(raw.get('candidate_type'), 'candidate_type')
-        params = _normalize_candidate_params(candidate_type, raw.get('params', {}), ptr_panel=ptr_panel)
+        params = _normalize_candidate_params(candidate_type, raw.get('params', {}), ptr_panel=ptr_panel, items=items)
         item_id, item_level, item_options = _benchmark_item_identity(params)
         key = _candidate_key(
             raw.get('key') or _derived_candidate_key(
@@ -1036,18 +1051,28 @@ def normalize_panel_payload(payload, user_id, panel=None):
         bonus_ids = [
             value for key, value in item_options if key in {'bonus_id', 'bonus_ids'}
         ]
-        metadata_label, metadata_effect, metadata_icon_url = _benchmark_item_display_metadata(
-            item_id, item_level, bonus_ids, params.get('gear_swap'),
-        )
+        position = len(display_requests)
+        display_requests.append(_display_request(item_id, item_level, bonus_ids, params.get('gear_swap')))
+        for swap in params.get('gear_swaps') or ():
+            other_id, level, options = _benchmark_item_identity({'gear_swap': swap})
+            bonuses = [value for name, value in options if name == 'bonus_id']
+            display_requests.append(_display_request(other_id, level, bonuses, swap))
+        pending_candidates.append((position, index, raw, key, candidate_type, params, spec_keys))
+
+    # 同一面板一次按分支批量取展示数据，多件组合沿用原始顺序。
+    displays = benchmark_item_displays(display_requests)
+    for position, index, raw, key, candidate_type, params, spec_keys in pending_candidates:
+        item_id = display_requests[position]['item_id']
+        item_level = display_requests[position]['item_level']
+        metadata_label, metadata_effect, metadata_icon_url = _display_fields(displays[position])
         if params.get('gear_swaps'):
             descriptions, effects = [], []
-            for swap in params['gear_swaps']:
-                identity = _benchmark_item_identity({'gear_swap': swap})
-                bonuses = [value for name, value in identity[2] if name == 'bonus_id']
-                name, effect, icon = _benchmark_item_display_metadata(identity[0], identity[1], bonuses, swap)
-                descriptions.append(f'{name or "物品 " + str(identity[0])} · {identity[1]}')
+            for offset in range(1, len(params['gear_swaps']) + 1):
+                request = display_requests[position + offset]
+                name, effect, icon = _display_fields(displays[position + offset])
+                descriptions.append(f'{name or "物品 " + str(request["item_id"])} · {request["item_level"]}')
                 if effect:
-                    effects.append(f'{name or identity[0]}\n{effect}')
+                    effects.append(f'{name or request["item_id"]}\n{effect}')
                 metadata_icon_url = metadata_icon_url or icon
             metadata_label, metadata_effect = ' ＋ '.join(descriptions), '\n\n'.join(effects)
             item_level = 0

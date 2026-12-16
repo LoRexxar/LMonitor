@@ -258,12 +258,34 @@ class SimcWorkerTests(TestCase):
         SimcBackendBinary.objects.filter(pk=self.backend.pk).update(local_worker_enabled=False)
         monitor = MagicMock()
 
-        self.assertFalse(SimcWorker(monitor=monitor, poll_interval=0).consume_once())
+        with self.assertNumQueries(1), patch.object(SimcBackendBinary.objects, 'select_for_update') as lock:
+            self.assertFalse(SimcWorker(monitor=monitor, poll_interval=0).consume_once())
 
+        lock.assert_not_called()
         task.refresh_from_db()
         self.assertEqual(task.current_status, 0)
         self.assertEqual(task.execution_owner, SimcTask.EXECUTION_OWNER_UNASSIGNED)
         monitor.process_simc_task.assert_not_called()
+
+    def test_selection_outage_waits_and_recovers(self):
+        from botend.services import simc_worker as module
+
+        worker = module.SimcWorker(monitor=MagicMock(), poll_interval=1)
+        delays = []
+
+        def wait(delay):
+            delays.append(delay)
+            if len(delays) == 9:
+                worker.request_stop()
+
+        disabled = MagicMock()
+        disabled.exists.return_value = True
+        with patch.object(worker, '_perform_maintenance'), patch.object(module, 'process_next_purge'), \
+                patch.object(module.random, 'uniform', return_value=1), patch.object(worker._stop, 'wait', wait), \
+                patch.object(module.logger, 'exception'), patch.object(
+                    SimcBackendBinary.objects, 'filter', side_effect=[RuntimeError()] * 7 + [disabled, RuntimeError()]):
+            worker.run()
+        self.assertEqual(delays, [1, 2, 4, 8, 16, 30, 30, 1, 1])
 
     def test_consume_once_prioritizes_regular_task_over_older_benchmark_backlog(self):
         from botend.services.simc_worker import SimcWorker
@@ -307,7 +329,7 @@ class SimcWorkerTests(TestCase):
         ]
         worker = SimcWorker(monitor=monitor, poll_interval=0)
 
-        self.assertTrue(worker.consume_once())
+        self.assertFalse(worker.consume_once())
         first.refresh_from_db()
         self.assertEqual(first.current_status, 3)
         self.assertEqual(first.error_detail, 'Unexpected worker error.')

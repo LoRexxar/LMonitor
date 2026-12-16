@@ -3,7 +3,7 @@
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.utils.decorators import method_decorator
 from botend.dashboard.permissions import DashboardPermissionRequiredMixin
 from django.views import View
@@ -186,7 +186,7 @@ class SimcAgentJobClaimAPIView(View):
         except AgentAPIError as exc:
             return _error_response(exc)
         if result is None:
-            return _no_store(JsonResponse({}, status=204))
+            return _no_store(HttpResponse(status=204))
         return _no_store(JsonResponse(result))
 
 

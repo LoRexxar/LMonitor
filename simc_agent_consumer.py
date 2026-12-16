@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import random
 import time
 import uuid
 from dataclasses import dataclass
@@ -691,6 +692,7 @@ class SimcAgentConsumer:
         self.instance_id = uuid.uuid4().hex
         self.agent_token = self._read_token()
         self.heartbeat_interval = 30.0
+        self._last_heartbeat = (None, 0.0)
         self.lease_seconds = 90.0
         self.stop_event = threading.Event()
         self.logger = logging.getLogger(LOGGER_NAME)
@@ -1334,8 +1336,13 @@ class SimcAgentConsumer:
                                        authorization=self.authorization)
         if isinstance(response, dict):
             self._set_maintenance_policy(response)
-            return response
-        return {}
+        self._last_heartbeat = (status, time.monotonic())
+        return response if isinstance(response, dict) else {}
+
+    def _idle_heartbeat(self, status):
+        previous, sent = self._last_heartbeat
+        if previous != status or time.monotonic() - sent >= min(30, self.heartbeat_interval):
+            self._run_dispatched_maintenance(self.heartbeat(status))
 
     def claim(self) -> dict[str, Any] | None:
         return self.transport.json(path='/api/simc-agent/v1/jobs/claim/',
@@ -2144,11 +2151,13 @@ class SimcAgentConsumer:
 
     def run(self, once: bool = False) -> None:
         self.register_until_available(once=once)
+        failures = 0
         self.logger.info(
             'Agent %s registered; instance=%s backend=%s',
             VERSION, self.instance_id, self.config.backend_identifier or 'enrollment-bound',
         )
         while not self.stop_event.is_set():
+            outbox_failed = False
             try:
                 if not self.flush_completion_outbox():
                     # Backlog delivery is deliberately non-blocking: a later Run
@@ -2156,6 +2165,7 @@ class SimcAgentConsumer:
                     # an outage must not strand the whole Agent idle forever.
                     self.logger.warning('completion outbox still has pending entries; continuing to claim work')
             except Exception as exc:
+                outbox_failed = True
                 self.logger.exception('completion outbox delivery failed: %s', exc)
                 if once:
                     raise
@@ -2179,8 +2189,8 @@ class SimcAgentConsumer:
                 maintenance_error = exc
                 self.logger.exception('SimC maintenance failed: %s', exc)
             try:
-                response = self.heartbeat('degraded' if maintenance_error else 'online')
-                self._run_dispatched_maintenance(response)
+                self._idle_heartbeat('degraded' if maintenance_error else 'online')
+                claimed = False
                 capacity = 1 if once else self.config.max_concurrent_runs
                 with ThreadPoolExecutor(max_workers=capacity,
                                         thread_name_prefix='simc-agent-run') as executor:
@@ -2198,6 +2208,7 @@ class SimcAgentConsumer:
                             job = self.claim()
                             if not job:
                                 break
+                            claimed = True
                             self.logger.info('claimed Task %s Run %s', job.get('task_id'), job.get('run_id'))
                             self.heartbeat('busy')
                             run_id = job.get('run_id')
@@ -2223,15 +2234,18 @@ class SimcAgentConsumer:
                     self._lease_block_until = 0.0
                 if self._active_jobs:
                     self.heartbeat('busy')
-                else:
-                    self.heartbeat('online')
+                elif claimed:
+                    self._run_dispatched_maintenance(self.heartbeat('online'))
+                failures = min(failures + 1, 8) if maintenance_error or outbox_failed else 0
                 if once:
                     return
             except APIError as exc:
+                failures = min(failures + 1, 8)
                 self.logger.error('control-plane operation failed: %s', exc)
                 if exc.status == 426 and exc.details.get('code') == 'agent_ahead_of_control_plane':
                     raise
                 if exc.status == 426 and exc.details.get('code') == 'agent_update_required':
+                    failures = 0
                     required_revision = exc.details.get('required_revision')
                     if (isinstance(required_revision, str)
                             and agent_revision(Path(self.config.repository_path)) != required_revision.lower()
@@ -2248,12 +2262,16 @@ class SimcAgentConsumer:
                 if once:
                     raise
             except Exception:
+                failures = min(failures + 1, 8)
                 self.logger.exception('unexpected Agent runtime failure')
                 if once:
                     raise
             if once:
                 return
-            self.stop_event.wait(self.config.poll_interval_seconds)
+            delay = self.config.poll_interval_seconds
+            if failures:
+                delay = min(60, max(1, delay) * 2 ** (failures - 1) * random.uniform(1, 1.2))
+            self.stop_event.wait(delay)
 
     def stop(self, *_args: Any) -> None:
         self.stop_event.set()

@@ -102,6 +102,17 @@ class SimcAgentJobAPITests(TestCase):
                         'agent_revision': settings.SIMC_AGENT_REQUIRED_REVISION or ('a' * 40), 'protocol_version': 1,
         }, token)
 
+    def test_empty_claim_before_client_body_stripping(self):
+        from django.test import RequestFactory
+        from botend.simc_agent_api import SimcAgentJobClaimAPIView
+
+        request = RequestFactory().post(CLAIM, data='{}', content_type='application/json')
+        with patch('botend.simc_agent_api.claim_run', return_value=None):
+            response = SimcAgentJobClaimAPIView.as_view()(request)
+        self.assertEqual((response.status_code, response.content), (204, b''))
+        self.assertNotIn('application/json', response.get('Content-Type', ''))
+        self.assertEqual(response['Cache-Control'], 'no-store')
+
     def test_invalid_frozen_candidate_is_terminal_and_does_not_block_next_claim(self):
         task = self.task(mode='comparison', candidates=[
             {'candidate_key': 'missing-off-hand', 'candidate_params': {
