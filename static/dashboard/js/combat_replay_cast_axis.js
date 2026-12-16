@@ -135,7 +135,8 @@ window.createReplayCastAxis = function ({data, players, selected, badge, precise
         // published icon. Its path is constructed here, never taken from data.
         const lookup = '?' + new URLSearchParams({cast_icon:cast.spell_id, revision:data.revision});
         const fallback = () => {
-            if (img.getAttribute('src') !== lookup) { img.src = lookup; return; }
+            // 精选样本已经按本场报告和已发布资源解析图标，缺失时保留文字标记。
+            if (!data.sampled_raid && img.getAttribute('src') !== lookup) { img.src = lookup; return; }
             missingIcons.add(cast.spell_id);
             img.remove();
         };

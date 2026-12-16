@@ -231,6 +231,7 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
         toggle.setAttribute('aria-label',open ? '收起伤害榜' : '展开伤害榜');
         if (open) { lastPaint = -Infinity; redraw(); }
     };
+    if (window.matchMedia('(max-width:600px)').matches) toggle.click();
     const hints = {
         amount:'所选范围内截至当前的有效伤害，含已确认归属的宠物伤害。',
         average:'所选范围内的有效伤害除以该范围开始至当前的秒数，含停手时间。'

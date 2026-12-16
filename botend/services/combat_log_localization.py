@@ -30,6 +30,13 @@ def number(value):
     return int(text) if text.isascii() and text.isdecimal() and len(text) <= 10 else 0
 
 
+# PTR 报告的开怪名称可能与实际首领不同，如 Azerite Elemental。
+PTR_PRIMARY = {
+    53540: 271466, 53541: 266276, 53542: 266404, 53543: 266400,
+    53544: 274608, 53545: 266913, 53546: 272770, 53549: 265255,
+}
+
+
 def canonical_encounter_id(value):
     eid = number(value)
     return eid - 50000 if 50000 < eid < 60000 else eid
@@ -217,6 +224,8 @@ def _fight_names(rows):
             )
         else:
             _add(names, row["id"], encounters.get(mid), encounters.get(canonical_encounter_id(mid)))
+            if mid in PTR_PRIMARY:
+                _add(names, row["id"], _ptr_raid_localization()[1].get(PTR_PRIMARY[mid]))
     return names
 
 

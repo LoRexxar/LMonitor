@@ -24,7 +24,7 @@ _RULES = Path(__file__).resolve().parents[1] / "data" / "combat_mechanics" / "bo
 _AURA = ("SPELL_AURA_APPLIED", "SPELL_AURA_APPLIED_DOSE", "SPELL_AURA_REMOVED", "SPELL_AURA_REFRESH")
 _KINDS = (*sorted(DAMAGE), *_AURA, "SPELL_DISPEL", "SPELL_CAST_SUCCESS", "UNIT_DIED")
 _FALLBACK_DAMAGE = tuple(sorted(DAMAGE - {"SWING_DAMAGE"}))
-_STATUS = {"fail": "失误", "warn": "告警", "pass": "正常", "unseen": "未触发"}
+_STATUS = {"fail": "失误", "warn": "告警", "pass": "正常", "recorded": "已观测", "unseen": "未触发"}
 _ORDER = {status: index for index, status in enumerate(_STATUS)}
 _SEVERITY = {"critical": 0, "important": 1, "info": 2}
 _ROLE_NAMES = {"tank": "坦克", "healer": "治疗", "dps": "输出"}
@@ -174,7 +174,7 @@ def _facts(db, report, bounds, spells, fallback):
     return [dict(r) for r in db.execute(f"""
         {cte}
         SELECT f.line,f.ms,f.src,f.dst,f.kind,f.spell,f.extra_spell,f.amount,f.dst_spec,{aura},
-               s.family source_family,d.family target_family
+               s.family source_family,s.guid source_guid,d.family target_family
         FROM fact f INDEXED BY fact_boss_time
         LEFT JOIN main.actor s ON s.id=f.src LEFT JOIN main.actor d ON d.id=f.dst
         WHERE f.boss=? AND f.line BETWEEN ? AND ? AND f.ms BETWEEN ? AND ?
@@ -609,7 +609,38 @@ def _observed(data, rule, rows, punish, spells):
     return observations, short, short
 
 
+def _raid_wave(data, rule, rows, punish, spells):
+    """仅按同一 NPC 实例、实测触发事件和有限时间窗归并，不推断责任。"""
+    sources = defaultdict(list)
+    for row in rows:
+        if localization.npc_id(row["source_guid"]) == rule["npc"]:
+            sources[row["src"]].append(row)
+    waves = []
+    for events in sources.values():
+        anchors = [r for r in events if r["spell"] == rule["spells"][0] and r["kind"] == rule["anchor"]]
+        starts = [group[0] for group in _clusters(anchors, 6000 if rule["anchor"] == "SPELL_DAMAGE" else 800)]
+        times = [r["ms"] for r in events]
+        for i, start in enumerate(starts):
+            end = start["ms"] + rule["window_ms"]
+            if i + 1 < len(starts):
+                end = min(end, starts[i + 1]["ms"])
+            window = events[bisect_left(times, start["ms"]):bisect_left(times, end)]
+            players = [r for r in window if r["target_family"] == "Player"]
+            marked = tuple(dict.fromkeys(r["dst"] for r in players if r["kind"] == "SPELL_AURA_APPLIED"))
+            hits = tuple(r for r in players if r["kind"] in DAMAGE)
+            damaged = set(r["dst"] for r in hits)
+            targets = tuple(dict.fromkeys((*marked, *(r["dst"] for r in hits))))
+            deaths = {line for hit in hits if (line := data.death_after(hit)) is not None}
+            detail = f"光环 {len(marked)} 人 · 受击 {len(damaged)} 人 / {len(hits)} 次"
+            if deaths:
+                detail += f" · 受击后 3 秒内阵亡 {len(deaths)} 次"
+            waves.append(Observation(start, "warn" if deaths else "recorded", detail, targets, hits))
+    waves.sort(key=lambda wave: _time(wave.row))
+    return waves, f"记录 {len(waves)} 轮，按施法者分组", f"{len(waves)} 轮"
+
+
 _CHECKS = {
+    "raid_wave": _raid_wave,
     "interrupt": _interrupt, "soak_or_split": _soak, "avoidable_damage": _avoidable,
     "dispel": _dispels, "debuff_tracking": _debuff, "observed": _observed,
 }
@@ -642,7 +673,8 @@ def _read_checks(db, report, fight, *, spells=None):
     journal = _journal(encounter, difficulty, raw_encounter=localization.number(fight["game_id"]),
                        strict_difficulty=_wcl_boss(report, fight) and difficulty in _WCL_RAID_DIFFICULTY.values())
     spells = spells if spells is not None else SpellCatalog(db)
-    custom = [dict(rule, source="custom", tags=[]) for rule in _rules().get(str(encounter), ())]
+    custom = [dict(rule, source="custom", tags=[]) for rule in _rules().get(str(encounter), ())
+              if rule["check_type"] != "raid_wave" or rule["spells"][0] in spells.names]
     identities = {sid for rule in custom for sid in (*rule["spells"], *rule.get("punish_spells", ()))}
     names = {name for rule in custom for name in (*rule["spell_names"], *rule.get("punish_names", ()))}
     checks = []
@@ -685,7 +717,7 @@ def _read_checks(db, report, fight, *, spells=None):
         if not observations and rule["source"] == "journal" and not _notable(rule["tags"]):
             continue
         counts = Counter(item.status for item in observations)
-        status = next((state for state in ("fail", "warn", "pass") if counts[state]), "unseen")
+        status = next((state for state in ("fail", "warn", "pass", "recorded") if counts[state]), "unseen")
         hits = {row["line"]: row for item in observations for row in item.hits}
         deaths = {line for item in observations for line in item.death_lines}
         deaths.update(line for row in hits.values() if (line := data.death_after(row)) is not None)
@@ -783,13 +815,18 @@ def evaluate_fight(report, sample, *, wave=None, replay_back=""):
             row = item.row
             offset = max(0, row["ms"] - origin)
             detail = item.detail
+            target_name = actors.get(row["dst"], {}).get("name", "")
+            if fields["check_type"] == "raid_wave":
+                target_name = "、".join(actors[i]["name"] for i in item.targets[:3] if i in actors)
+                if len(item.targets) > 3:
+                    target_name += f" 等 {len(item.targets)} 人"
             if item.nearby:
                 detail += " · 附近队友 " + "、".join(
                     f"{actors[ident]['name']}（{distance:g} 码）" for ident, distance in item.nearby
                 )
             fields["occurrences"].append(dict(
                 t_ms=offset, clock=_clock(offset), line=row["line"], actor_name=actors.get(row["src"], {}).get("name", ""),
-                target_name=actors.get(row["dst"], {}).get("name", ""), status=item.status,
+                target_name=target_name, status=item.status,
                 status_label=_STATUS[item.status], detail=detail, evidence_url=analysis.evidence_url(report, row["line"]),
                 replay_url=replay_url(offset, fields["id"])
             ))
@@ -882,14 +919,21 @@ def _replay_payload(db, report, fight):
         time = row["ms"] - origin
         visual = geometry or _replay_geometry(item, aura=row.get("kind") in _AURA)
         shape = {name: visual.get(name) for name in ("shape", "color", "radius_yards", "cone_angle_deg", "cone_range_yards")}
+        if getattr(report, "wcl_source", {}).get("batch"):
+            # 这批资料只有单位采样点，不能从施法方向推断伤害范围。
+            shape.update(shape="ring", radius_yards=None, cone_angle_deg=None, cone_range_yards=None)
         involved = (row["dst"],) if item["check_type"] == "dispel" else (row["dst"], *observation.targets)
         if item["check_type"] == "avoidable_damage" and observation.status == "pass":
             involved = observation.targets
         targets = [ident for ident in dict.fromkeys(involved)
                    if actors.get(ident, {}).get("family") == "Player"][:8]
+        target_id = row["dst"]
+        if item["check_type"] == "raid_wave":
+            # 触发施法可能没有玩家目标，展示同一轮中有光环、伤害证据的角色。
+            target_id = targets[0] if targets else None
         pending.append(dict(t=time, end_t=time + visual["duration_ms"], rule_id=item["id"], title=item["title"],
                             phase=item["phase"], severity=item["severity"], status=observation.status,
-                            status_label=_STATUS[observation.status], source_id=row["src"], target_id=row["dst"],
+                            status_label=_STATUS[observation.status], source_id=row["src"], target_id=target_id,
                             targets=targets, detail=observation.detail, line=row["line"],
                             evidence_url=analysis.evidence_url(report, row["line"]), **shape))
     mode = "专属精调规则 + 冒险手册" if custom else "冒险手册自动识别" if journal else "日志自动识别"
@@ -901,5 +945,5 @@ def replay_mechanics(db, report, fight):
     """用当前回放的时间轴汇总首领事件，优先保留异常轮次。"""
     if fight["start_ms"] is None or (fight["kind"] != "钥匙" and not _supported(fight)):
         return dict(encounter_id=None, has_custom_rules=False, mode_label="", rules=[], events=[])
-    return localization.cached(report, f"replay-mechanics-v5:{fight['id']}",
+    return localization.cached(report, f"replay-mechanics-v9:{fight['id']}",
                                lambda: _replay_payload(db, report, fight), persistent=True)

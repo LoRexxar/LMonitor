@@ -1,0 +1,22 @@
+.ptr-pair { margin:1.25rem 0; }
+.ptr-pair header { justify-content:space-between; border-bottom:1px solid currentColor; }
+.ptr-pair h2 { margin:0; font-size:1.1rem; }
+.ptr-result { margin-left:.45rem; padding:.1rem .4rem; font-weight:600; font-size:.85rem; border-radius:.3rem; color:#126942; background:#ddf7e8; }
+[data-result="未击杀"] .ptr-result { color:#894108; background:#ffedd1; }
+.ptr-library { max-width: 960px; margin: 2rem auto; padding: 0 16px; }
+.ptr-library :is(form, article, nav, header) { display:flex; align-items:center; gap: 1rem; flex-wrap:wrap; }
+.ptr-library article { padding: .75rem 0; border-bottom: 1px solid currentColor; border-color: color-mix(in srgb, currentColor 16%, transparent); justify-content:space-between; }
+.ptr-library article[hidden] { display:none; }
+.ptr-library small { display:block; margin-top:.35rem; opacity:.8; font-variant-numeric:tabular-nums; }
+.ptr-library select { display:block; padding:.55rem; margin-top:.25rem; max-width:100%; }
+.ptr-library form { padding:1rem 0; align-items:end; }
+.ptr-library a { color:inherit; text-underline-offset:4px; padding:.5rem 0; }
+@media(max-width:600px) {
+    .ptr-library form { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+    .ptr-library select { width:100%; }
+    .ptr-library article { gap:.25rem; }
+    .ptr-pair header { gap:.3rem; }
+    .ptr-pair h2 { font-size:1rem; }
+    .ptr-library article > div { width:100%; }
+    .ptr-library nav { gap:1.5rem; }
+}

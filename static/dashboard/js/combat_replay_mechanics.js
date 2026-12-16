@@ -9,9 +9,9 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
     const rules = data.rules, events = data.events, chips = new Map();
     const disabledRules = new Set(query.getAll('mechOff').filter(id => rules.some(rule => rule.id === id)));
     let linked = layer.checked;
-    const priority = {fail:0,warn:1,pass:2};
+    const priority = {fail:0,warn:1,pass:2,recorded:3};
     const severity = {critical:0,important:1,info:2};
-    const tones = {fail:'#fb7185',warn:'#fbbf24',pass:'#5eead4'};
+    const tones = {fail:'#fb7185',warn:'#fbbf24',pass:'#5eead4',recorded:'#38bdf8'};
     let filtered = [], longest = 0, focused = null, focusedRow = null, releaseFocus = 0, activeKey = '';
     let rows = new Map(), listDirty = true;
 
@@ -41,7 +41,7 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
     }
     function go(event, fromStrip = false) {
         focus(event);
-        jump(event.t,fromStrip);
+        jump(event.t,fromStrip,event.targets[0]);
         if (fromStrip && focusedRow) {
             const row = focusedRow.getBoundingClientRect(), bounds = list.getBoundingClientRect();
             if (row.top < bounds.top) list.scrollTop += row.top-bounds.top;
@@ -108,7 +108,7 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
     function renderFilters() {
         const status = statusControl.value;
         filtered = events.filter(event => ruleEnabled(event.rule_id) &&
-            (!status || (status === 'abnormal' ? event.status !== 'pass' : event.status === status)));
+            (!status || (status === 'abnormal' ? ['fail','warn'].includes(event.status) : event.status === status)));
         for (const [id,chip] of chips) chip.setAttribute('aria-pressed',String(ruleEnabled(id)));
         ruleControl.options[0].textContent = disabledRules.size ? '已启用机制（'+(rules.length-disabledRules.size)+'）' : '全部机制';
         all.setAttribute('aria-pressed',String(!status && !ruleControl.value && !disabledRules.size));
@@ -158,6 +158,9 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
     $('mech-chips').append(...chips.values());
     $('mech-quick-bar').hidden = !rules.length;
     if (rules.some(rule => rule.id === query.get('mech'))) ruleControl.value = query.get('mech');
+    if (rules.some(rule => rule.check_type === 'raid_wave')) {
+        statusControl.add(new Option('已观测','recorded'));
+    }
     if ([...statusControl.options].some(option => option.value === query.get('mechStatus'))) {
         statusControl.value = query.get('mechStatus');
     }
@@ -191,15 +194,30 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
         }
         return lo;
     }
+    let playhead = 0;
+    function travel(direction) {
+        const i = upperTime(playhead);
+        const event = direction > 0 ? filtered[i] : direction < 0 ?
+            filtered[upperTime(playhead-1)-1] : filtered[i-1] || filtered[0];
+        if (!event) return;
+        if (direction) go(event, true);
+        else { focus(event); loop(event.t); }
+    }
+    $('mech-prev').onclick = () => travel(-1);
+    $('mech-next').onclick = () => travel(1);
+    $('mech-repeat').onclick = () => travel(0);
     function activeAt(time) {
         if (!linked) return [];
         const end = upperTime(time);
         const active = filtered.slice(upperTime(time-longest),end).filter(event => time < event.end_t);
-        if (focused && time >= focused.t && time < focused.end_t+2000 &&
-            !active.includes(focused) && filtered.includes(focused)) active.push(focused);
+        // 时间轴拖动后，已过期的焦点不能延长覆盖层的寿命。
         return active;
     }
     function update(time) {
+        playhead = time;
+        $('mech-prev').disabled = !filtered.length || filtered[0].t >= time;
+        $('mech-next').disabled = !filtered.length || filtered.at(-1).t <= time;
+        $('mech-repeat').disabled = !filtered.length;
         renderList();
         const active = activeAt(time);
         const key = active.map(event => event.rule_id+':'+event.line).join(',');
@@ -315,7 +333,7 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
             } else if (foreground && event.shape === 'ring') {
                 const recipients = [...new Set([event.target_id,...event.targets])].map(point).filter(Boolean);
                 for (const p of recipients) ring(p,14);
-                if (event.status !== 'pass' || highlighted) {
+                if (['fail','warn'].includes(event.status) || highlighted) {
                     ctx.globalAlpha = .7-.35*progress;
                     ctx.strokeStyle = tones[event.status];
                     for (const p of recipients) ring(p,17+6*progress);

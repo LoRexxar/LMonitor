@@ -1875,6 +1875,27 @@
         "color": "#c084fc",
         "duration_ms": 6000
       }
+    },
+    {
+      "id": "foretold",
+      "title": "灾厄预言轮次",
+      "phase": "灾厄预言",
+      "check_type": "raid_wave",
+      "severity": "important",
+      "spells": [
+        "1323820",
+        "1322333"
+      ],
+      "spell_names": [],
+      "npc": 274608,
+      "anchor": "SPELL_DAMAGE",
+      "window_ms": 6000,
+      "summary_hint": "以灾厄预言的首条伤害为起点，统计同一来源 6 秒内的光环和伤害，下一轮提前截断。受击后 3 秒内死亡只提示时间关联。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 3500
+      }
     }
   ],
   "3545": [
@@ -2056,6 +2077,26 @@
         "color": "#38bdf8",
         "radius_yards": 12,
         "duration_ms": 2500
+      }
+    },
+    {
+      "id": "proliferate",
+      "title": "增殖轮次",
+      "phase": "分裂",
+      "check_type": "raid_wave",
+      "severity": "important",
+      "spells": [
+        "1318509"
+      ],
+      "spell_names": [],
+      "npc": 266913,
+      "anchor": "SPELL_CAST_SUCCESS",
+      "window_ms": 3000,
+      "summary_hint": "以增殖的首条施法成功为起点，统计同一来源 3 秒内的光环和伤害，下一轮提前截断。受击后 3 秒内死亡只提示时间关联。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 3500
       }
     }
   ],
@@ -2278,6 +2319,26 @@
         "radius_yards": 8,
         "duration_ms": 4000
       }
+    },
+    {
+      "id": "dark_eclipse",
+      "title": "黑暗蚀月轮次",
+      "phase": "全程",
+      "check_type": "raid_wave",
+      "severity": "important",
+      "spells": [
+        "1322483"
+      ],
+      "spell_names": [],
+      "npc": 277002,
+      "anchor": "SPELL_AURA_APPLIED",
+      "window_ms": 6000,
+      "summary_hint": "以黑暗蚀月的首条光环施加为起点，统计同一来源 6 秒内的光环和伤害，下一轮提前截断。受击后 3 秒内死亡只提示时间关联。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 3500
+      }
     }
   ],
   "3549": [
@@ -2438,6 +2499,225 @@
         "color": "#fbbf24",
         "radius_yards": 12,
         "duration_ms": 4000
+      }
+    },
+    {
+      "id": "screech_wave",
+      "title": "共鸣尖啸轮次",
+      "phase": "全程",
+      "check_type": "raid_wave",
+      "severity": "important",
+      "spells": [
+        "1305849",
+        "1294383"
+      ],
+      "spell_names": [],
+      "npc": 265255,
+      "anchor": "SPELL_AURA_APPLIED",
+      "window_ms": 12000,
+      "summary_hint": "以共鸣尖啸的首条光环施加为起点，统计同一来源 12 秒内的光环和伤害，下一轮提前截断。受击后 3 秒内死亡只提示时间关联。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 3500
+      }
+    }
+  ],
+  "3540": [
+    {
+      "id": "rupturing_spikes",
+      "title": "破裂尖刺轮次",
+      "phase": "全程",
+      "check_type": "raid_wave",
+      "severity": "important",
+      "spells": [
+        "1310959",
+        "1310960",
+        "1310964"
+      ],
+      "spell_names": [],
+      "npc": 271466,
+      "anchor": "SPELL_CAST_SUCCESS",
+      "window_ms": 8000,
+      "summary_hint": "以破裂尖刺的首条施法成功为起点，统计同一来源 8 秒内的光环和伤害，下一轮提前截断。受击后 3 秒内死亡只提示时间关联。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 3500
+      }
+    },
+    {
+      "id": "bonecrumble",
+      "title": "碎骨猛击轮次",
+      "phase": "全程",
+      "check_type": "raid_wave",
+      "severity": "important",
+      "spells": [
+        "1313406",
+        "1313412",
+        "1313417"
+      ],
+      "spell_names": [],
+      "npc": 271466,
+      "anchor": "SPELL_CAST_SUCCESS",
+      "window_ms": 3000,
+      "summary_hint": "以碎骨猛击的首条施法成功为起点，统计同一来源 3 秒内的光环和伤害，下一轮提前截断。受击后 3 秒内死亡只提示时间关联。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 3500
+      }
+    },
+    {
+      "id": "descent",
+      "title": "碎裂俯冲轮次",
+      "phase": "腾空落地",
+      "check_type": "raid_wave",
+      "severity": "important",
+      "spells": [
+        "1311557",
+        "1311565"
+      ],
+      "spell_names": [],
+      "npc": 271466,
+      "anchor": "SPELL_CAST_SUCCESS",
+      "window_ms": 12000,
+      "summary_hint": "以碎裂俯冲的首条施法成功为起点，统计同一来源 12 秒内的光环和伤害，下一轮提前截断。受击后 3 秒内死亡只提示时间关联。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 3500
+      }
+    }
+  ],
+  "3541": [
+    {
+      "id": "abyssal_domain",
+      "title": "深渊领域轮次",
+      "phase": "全程",
+      "check_type": "raid_wave",
+      "severity": "important",
+      "spells": [
+        "1306631",
+        "1315919"
+      ],
+      "spell_names": [],
+      "npc": 266276,
+      "anchor": "SPELL_CAST_SUCCESS",
+      "window_ms": 20000,
+      "summary_hint": "以深渊领域的首条施法成功为起点，统计同一来源 20 秒内的光环和伤害，下一轮提前截断。受击后 3 秒内死亡只提示时间关联。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 3500
+      }
+    },
+    {
+      "id": "consuming_horror",
+      "title": "吞噬恐惧轮次",
+      "phase": "全程",
+      "check_type": "raid_wave",
+      "severity": "important",
+      "spells": [
+        "1305304"
+      ],
+      "spell_names": [],
+      "npc": 266276,
+      "anchor": "SPELL_AURA_APPLIED",
+      "window_ms": 10000,
+      "summary_hint": "以吞噬恐惧的首条光环施加为起点，统计同一来源 10 秒内的光环和伤害，下一轮提前截断。受击后 3 秒内死亡只提示时间关联。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 3500
+      }
+    }
+  ],
+  "3542": [
+    {
+      "id": "celestial_static",
+      "title": "星界静电轮次",
+      "phase": "全程",
+      "check_type": "raid_wave",
+      "severity": "important",
+      "spells": [
+        "1318610",
+        "1318609"
+      ],
+      "spell_names": [],
+      "npc": 266404,
+      "anchor": "SPELL_CAST_SUCCESS",
+      "window_ms": 45000,
+      "summary_hint": "以星界静电的首条施法成功为起点，统计同一来源 45 秒内的光环和伤害，下一轮提前截断。受击后 3 秒内死亡只提示时间关联。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 3500
+      }
+    },
+    {
+      "id": "energy_beam",
+      "title": "能量光束轮次",
+      "phase": "全程",
+      "check_type": "raid_wave",
+      "severity": "important",
+      "spells": [
+        "1323845",
+        "1323851"
+      ],
+      "spell_names": [],
+      "npc": 266404,
+      "anchor": "SPELL_AURA_APPLIED",
+      "window_ms": 12000,
+      "summary_hint": "以能量光束的首条光环施加为起点，统计同一来源 12 秒内的光环和伤害，下一轮提前截断。受击后 3 秒内死亡只提示时间关联。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 3500
+      }
+    }
+  ],
+  "3543": [
+    {
+      "id": "cosmic_collision",
+      "title": "宇宙碰撞轮次",
+      "phase": "全程",
+      "check_type": "raid_wave",
+      "severity": "important",
+      "spells": [
+        "1308158",
+        "1308353"
+      ],
+      "spell_names": [],
+      "npc": 266400,
+      "anchor": "SPELL_CAST_SUCCESS",
+      "window_ms": 10000,
+      "summary_hint": "以宇宙碰撞的首条施法成功为起点，统计同一来源 10 秒内的光环和伤害，下一轮提前截断。受击后 3 秒内死亡只提示时间关联。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 3500
+      }
+    },
+    {
+      "id": "omega_beam",
+      "title": "终极光束轮次",
+      "phase": "全程",
+      "check_type": "raid_wave",
+      "severity": "important",
+      "spells": [
+        "1308392",
+        "1308394"
+      ],
+      "spell_names": [],
+      "npc": 266400,
+      "anchor": "SPELL_CAST_SUCCESS",
+      "window_ms": 11000,
+      "summary_hint": "以终极光束的首条施法成功为起点，统计同一来源 11 秒内的光环和伤害，下一轮提前截断。受击后 3 秒内死亡只提示时间关联。",
+      "replay": {
+        "shape": "ring",
+        "color": "#38bdf8",
+        "duration_ms": 3500
       }
     }
   ]

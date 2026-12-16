@@ -68,6 +68,12 @@ def refresh_public_page(request, pk, page):
 
 def library_page(request, lookup=None, *, private_binding=None):
     q = request.GET
+    from botend.services import combat_ptr_samples
+    ptr = combat_ptr_samples.catalog(request.user)
+    if q.get("source") == "ptr":
+        if not ptr:
+            raise Http404
+        return render(request, "dashboard/combat_ptr.html", combat_ptr_samples.listing(ptr))
     selected = fields(q)
     sources = CombatPublicSource.objects.filter(user=request.user).order_by("-pk")
     source_id = q.get("source", "")
@@ -90,7 +96,7 @@ def library_page(request, lookup=None, *, private_binding=None):
     binding = (private_binding or combat_wcl.binding_for(request.user)) if private else None
     private_available = bool(binding) if private else WclUserBinding.objects.filter(
         user=request.user, wcl_id__isnull=False).exists()
-    ctx = dict(sources=sources,source=source,source_id=source_id,private=private,
+    ctx = dict(ptr_count=len(ptr),sources=sources,source=source,source_id=source_id,private=private,
                query=q.get("q","").strip(),need_selection=bool(q.get("analyze")),
                books=combat_workbench.collections(request.user).select_related("owner").only(
                    "title", "owner__username", "created_at").order_by("-created_at"),

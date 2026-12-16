@@ -491,7 +491,7 @@ def render_mechanics_panel(request, ctx, params):
     counts = Counter(item["status"] for item in phase_items)
     counts["deaths"] = sum(bool(item["deaths"]) for item in phase_items)
     counts[""] = len(phase_items)
-    order = {"fail": 0, "warn": 1, "pass": 2, "unseen": 3}
+    order = {"fail": 0, "warn": 1, "pass": 2, "recorded": 3, "unseen": 4}
     grouped = {}
     for item in phase_items:
         if not status or item["status"] == status or (status == "deaths" and item["deaths"]):
@@ -500,9 +500,12 @@ def render_mechanics_panel(request, ctx, params):
     def kpi_link(value):
         return boss_compare.link(scope, mechanic_phase=None, mechanic_status=value)
 
-    statuses = (("", "全部状态"), ("fail", "失误"), ("warn", "告警"), ("pass", "正常"),
-                ("unseen", "未触发"), ("deaths", "含致死"))
-    ctx.update(panel="mechanics", metric_label="机制检查", mechanics=result, active_wave=wave,
+    has_waves = any(item["check_type"] == "raid_wave" for item in items)
+    statuses = [("", "全部状态"), ("fail", "失误"), ("warn", "告警"), ("pass", "正常")]
+    if has_waves:
+        statuses.append(("recorded", "已观测"))
+    statuses.extend([("unseen", "未触发"), ("deaths", "关联死亡" if has_waves else "含致死")])
+    ctx.update(panel="mechanics", has_waves=has_waves, metric_label="机制检查", mechanics=result, active_wave=wave,
                replay_back=scope.urlencode(), active_mechanic_status=status, active_mechanic_phase=phase,
                mechanic_groups=[(name, sorted(rows, key=lambda item: order[item["status"]]))
                                 for name, rows in grouped.items()],

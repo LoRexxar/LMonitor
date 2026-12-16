@@ -44,6 +44,8 @@ def binding_for(user):
 
 def source_directory(report, origin=""):
     source = report.wcl_source
+    if source.get("batch"):
+        return reverse("combat_logs") + "?source=ptr"
     return workspace_url([source["code"]], source["account"] is not None,
                          search_context(QueryDict(origin)), focus=source["focus"])
 

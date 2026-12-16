@@ -10,7 +10,7 @@
       <a href="{{ fail_filter_url }}"{% if mechanics.statuses.fail %} class="is-danger"{% endif %}{% if active_mechanic_status == 'fail' and not active_mechanic_phase %} aria-current="true"{% endif %}><span>失误项</span><strong>{{ mechanics.statuses.fail|default:"0" }}</strong></a>
       <a href="{{ warn_filter_url }}"{% if active_mechanic_status == 'warn' and not active_mechanic_phase %} aria-current="true"{% endif %}><span>告警项</span><strong>{{ mechanics.statuses.warn|default:"0" }}</strong></a>
       <a href="{{ pass_filter_url }}"{% if active_mechanic_status == 'pass' and not active_mechanic_phase %} aria-current="true"{% endif %}><span>正常项</span><strong>{{ mechanics.statuses.pass|default:"0" }}</strong></a>
-      <a href="{{ death_filter_url }}"{% if mechanics.deaths %} class="is-danger"{% endif %}{% if active_mechanic_status == 'deaths' and not active_mechanic_phase %} aria-current="true"{% endif %}><span>机制致死数</span><strong>{{ mechanics.deaths }}</strong></a>
+      <a href="{{ death_filter_url }}"{% if mechanics.deaths %} class="is-danger"{% endif %}{% if active_mechanic_status == 'deaths' and not active_mechanic_phase %} aria-current="true"{% endif %}><span>{% if has_waves %}关联死亡数{% else %}机制致死数{% endif %}</span><strong>{{ mechanics.deaths }}</strong></a>
     </nav>
     {% if mechanics.items %}
     <div class="mechanic-filters">

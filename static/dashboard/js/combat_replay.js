@@ -169,6 +169,19 @@
         actorSelect.value=actors.has(death.actor) ? String(death.actor) : '';
         seek(death.t);
     }
+    function travelDeath(direction) {
+        const death = direction > 0 ? data.deaths.find(d => d.t > time) :
+            direction < 0 ? data.deaths.findLast(d => d.t < time) :
+            data.deaths.findLast(d => d.t <= time) || data.deaths[0];
+        if (!death) return;
+        jumpDeath(death);
+        if (!direction) startLoop(death.t);
+        showReplayMap();
+    }
+    $('death-travel').hidden = !data.deaths.length;
+    $('death-prev').onclick = () => travelDeath(-1);
+    $('death-next').onclick = () => travelDeath(1);
+    $('death-repeat').onclick = () => travelDeath(0);
     // 相邻死亡合并为一个位置标记，列表仍能精确选择组内每一条。
     let lastMark = -Infinity;
     for (const d of data.deaths) {
@@ -351,6 +364,7 @@
         const dead = (observed.t <= time && observed.hp === 0) ||
             (death != null && (observed.t > time || death >= observed.t));
         const hold = boss && !dead ? Math.max(data.gap,12000) : data.gap;
+        if (data.sampled_raid && (age < 0 || age > data.gap)) return null;
         if ((boss || !anchor) && age > hold) return null;
         const interpolate = age >= 0 && !dead && q && q.t > p.t && q.map === p.map &&
             q.t-p.t <= data.gap && !unitDeaths.some(t => t >= p.t && t <= q.t) &&
@@ -667,7 +681,12 @@
     });
     const mechanics = window.CombatReplayMechanics({
         data:data.mechanics, duration:data.duration, actors, query:replayQuery, precise, redraw:draw,
-        jump(t, fromStrip) {
+        jump(t, fromStrip, target) {
+            if (target && actors.has(target)) {
+                actorSelect.value = String(target);
+                pan = null;
+                floorSelect.value = '';
+            }
             if (fromStrip) {
                 selectTab(mechanicsTab);
                 if ($('replay-aside').hidden) setAside(true);
@@ -852,8 +871,13 @@
         const compareId = Number(compareSelect.value);
         activity.update(time, current?.activity, playing);
         states.update(time, selectedId, compareId, current, playing);
-        const activeMechanics = mechanics.update(time);
-        if (data.maps.length && w && h) drawMap(w,h,dpr,selectedId,compareId,activeMechanics);
+        const activeMechanics = mechanics.update(scrubTarget ?? time);
+        if (data.deaths.length) {
+            $('death-prev').disabled = data.deaths[0].t >= time;
+            $('death-next').disabled = data.deaths.at(-1).t <= time;
+        }
+        if (data.maps.length && w && h) drawMap(w,h,dpr,selectedId,compareId,
+            current && (scrubTarget == null || scrubTarget === time) ? activeMechanics : []);
         else { pointer = null; syncHover(); }
         const clockTime = scrubTarget ?? time;
         clock.value=Math.floor(clockTime);

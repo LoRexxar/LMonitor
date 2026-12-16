@@ -12,6 +12,7 @@
     <header class="source-heading"><h1>日志分析</h1><div class="source-actions">
         <a class="log-action" href="{% url 'combat_upload' %}"><svg class="icon" aria-hidden="true"><use href="{% static 'dashboard/combat_symbols.svg' %}#upload"></use></svg>上传战斗日志</a>
         <a class="log-action" href="{% url 'combat_wcl' %}"><svg class="icon" aria-hidden="true"><use href="{% static 'dashboard/combat_symbols.svg' %}#link"></use></svg>关联公开角色</a>
+        {% if ptr_count %}<a class="log-action" href="?source=ptr">12.2 PTR 团本 · {{ ptr_count }} 场</a>{% endif %}
     </div></header>
     <section class="library-list" aria-labelledby="library-title">
         <form id="log-selection" action="{% url 'combat_logs' %}" method="get">

@@ -199,11 +199,21 @@ def _boss_catalog(db, report, fight):
 
     def resolve():
         names = defaultdict(set)
+        ptr_primary = {}
+        ptr_adds = {
+            53540: {271787, 271477, 278925, 273091}, 53543: {270849, 270850, 278712},
+            53544: {274620, 274665, 275204, 277657}, 53545: {275579, 275580, 276021},
+            53546: {275381, 276012, 277002, 279109}, 53549: {265256, 268245},
+        }
+        adds_by_pull = {}
         by_encounter = defaultdict(list)
         lines = {}
         for fid, eid, name, original, start, end in db.execute("""
             SELECT f.id,f.game_id,f.name,r.name,f.start_line,f.end_line FROM fight f JOIN main.fight r ON r.id=f.id
             WHERE f.kind='首领' AND (f.id=? OR f.parent=?)""", (fight["id"],fight["id"])):
+            if localization.number(eid) in localization.PTR_PRIMARY:
+                ptr_primary[-fid] = localization.PTR_PRIMARY[localization.number(eid)]
+                adds_by_pull[-fid] = ptr_adds.get(localization.number(eid), ())
             names[-fid].update(n.casefold() for n in (name,original) if n)
             by_encounter[localization.canonical_encounter_id(eid)].append(-fid)
             lines[-fid] = start, end
@@ -230,8 +240,8 @@ def _boss_catalog(db, report, fight):
                 continue
             npc = localization.npc_id(row["guid"])
             labels = {n.casefold() for n in (row["name"],row["original"]) if n}
-            named = bool(labels & names[pull])
-            listed = npc in known or named or bool(labels & journal_names[pull])
+            named = npc == ptr_primary.get(pull) or bool(labels & names[pull])
+            listed = npc in known or named or npc in adds_by_pull.get(pull, ()) or bool(labels & journal_names[pull])
             if ident in friendly and not listed:
                 continue
             if npc:
@@ -253,6 +263,9 @@ def _boss_catalog(db, report, fight):
                 maximum, spread = health.get(ident, (0, 0))
                 if npc in known or named or (maximum >= largest * 0.25 and spread >= 1):
                     primary.append(ident)
+            confirmed = [row["id"] for row, npc, *_ in rows if npc == ptr_primary.get(pull)]
+            if confirmed:
+                primary = confirmed
             if not primary:
                 fallback = singletons or [(r["id"], named) for r, _, named, _ in rows]
                 primary = [max(fallback, key=lambda item: (health.get(item[0], (0, 0))[0], item[1]))[0]]
@@ -264,7 +277,7 @@ def _boss_catalog(db, report, fight):
                             if r["id"] in primary or r["id"] in adds or (listed and r["id"] not in friendly)]
         return roster, groups
 
-    return localization.cached(report, f"boss-roster-v5:{fight['id']}", resolve, persistent=True)
+    return localization.cached(report, f"boss-roster-v7:{fight['id']}", resolve, persistent=True)
 
 
 def boss_roster(db, report, fight):
@@ -287,11 +300,11 @@ def _cast_spell_query(fight, bosses, joins=""):
     return f"FROM fact f JOIN actor s ON s.id=f.src {joins} WHERE {scope} AND ({actors}) AND {_CAST_KINDS}", params
 
 
-def cast_icons(db, fight, bosses):
+def cast_icons(db, fight, bosses, source_icons=None):
     source, params = _cast_spell_query(fight, bosses)
     ids = {int(s) for s, in db.execute("SELECT DISTINCT f.spell "+source, params)
            if s and len(s) <= 10 and s.isascii() and s.isdecimal() and 0 < int(s) <= 2147483647}
-    return spell_icons(ids)
+    return spell_icons(ids, source_icons)
 
 
 @lru_cache(maxsize=2)

@@ -252,10 +252,12 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
         for window in boss_windows:
             for ident, anchor in anchors(window["primary_actors"], origin+window["t"], origin+window["end"]).items():
                 boss_anchors.setdefault(ident, anchor)
+        from botend.services.combat_log_visuals import report_icons
         return fight, dict(duration=duration, maps=maps, actors=actors, player_anchors=anchors(players),
                            boss_anchors=boss_anchors, deaths=deaths, boss_deaths=boss_deaths,
                            boss_windows=boss_windows, mechanics=combat_boss_mechanics.replay_mechanics(db, report, fight),
                            damage_buckets=activity.checkpoints(db, fight, end, report.summary.get("replay_damage_revision")),
                            pulls=pulls, cast_window=activity.CAST_WINDOW_MS,
-                           cast_icons=activity.cast_icons(db, fight, bosses),
-                           chunk=CHUNK_MS, gap=GAP_MS, revision=str(report.published))
+                           cast_icons=activity.cast_icons(db, fight, bosses, report_icons(db, report)),
+                           chunk=CHUNK_MS, gap=GAP_MS, revision=str(report.published),
+                           sampled_raid=bool(getattr(report, "wcl_source", {}).get("batch")))

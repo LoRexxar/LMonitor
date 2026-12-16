@@ -27,6 +27,10 @@ def evidence_url(report, line):
     return reverse("combat_evidence", args=[report.pk, line])
 
 
+def cohort_key(scope, game_id, level, build, affixes=""):
+    return "/".join((scope, str(game_id), str(level), build, affixes or ""))
+
+
 def catalog(reports):
     samples, skipped, groups = [], [], {}
     digests = set()
@@ -59,15 +63,7 @@ def catalog(reports):
                 if row["kind"] == "钥匙"
                 else ("地下城交战" if row["kind"] == "地下城交战" else "地下城首领" if detail else "首领")
             )
-            cohort = "/".join(
-                [
-                    scope,
-                    row["game_id"],
-                    row["level"],
-                    session["build"],
-                    row["affixes"] or "",
-                ]
-            )
+            cohort = cohort_key(scope, row["game_id"], row["level"], session["build"], row["affixes"])
             key = row if row["kind"] == "钥匙" else parent
             key_label = level_label(key["level"]) if key else ""
             label = key_label if key else ("层数未知" if detail == "大秘境首领" else f"难度 {row['level']}")
