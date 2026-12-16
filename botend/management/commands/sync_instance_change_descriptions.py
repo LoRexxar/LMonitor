@@ -12,7 +12,7 @@ from botend.management.commands.publish_instance_icons import published_reports
 from botend.models import WowInstanceSpellText
 from botend.services import wow_instance_spell_text as text
 from botend.services.ptr_preview_translation import faithful
-from botend.services.wago_skill_diff_presenter import TOKEN, _translate_batch, _valid_translation
+from botend.services.wago_skill_diff_presenter import TOKEN, _translate_batch
 from botend.services.wow_instance_change_icons import source
 from botend.services.wow_instance_spell_names import frozen_root_names
 
@@ -84,10 +84,12 @@ def translate(sources, *, rejected=None):
             continue
         for original, prompt, tokens, answer in zip(batch, packed, numbers, answers):
             answer = ' '.join(answer.split()) if isinstance(answer, str) else ''
-            if TOKEN.findall(prompt) != TOKEN.findall(answer):
-                rejected['占位符缺失或错序'] += 1
+            # 纯技能说明允许按中文语序移动数值，但每个编号必须恰好保留原次数。
+            if Counter(TOKEN.findall(prompt)) != Counter(TOKEN.findall(answer)):
+                rejected['占位符缺失、重复或编号不符'] += 1
                 continue
-            if not _valid_translation(prompt, answer):
+            plain = TOKEN.sub('', answer)
+            if re.search(r'\d|\[\[|\]\]|<\s*[/!?]?\s*[A-Za-z]', plain):
                 rejected['译文结构或额外数字'] += 1
                 continue
             value = TOKEN.sub(lambda m: tokens[int(m['index'])], answer)

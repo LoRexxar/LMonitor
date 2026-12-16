@@ -154,7 +154,7 @@ class InstanceTextTests(TestCase):
             ('Monokk surges Azerite energy into players, inflicting 6 Fire damage every 1.5 sec for 6 seconds. '
              'When removed, the energy erupts, inflicting 20 damage to players. Hitting an existing Azerite Spire '
              'results in a 共振地震 and 共振回响.',
-             '莫诺克向玩家灌注艾泽里特能量，造成[[DIFF_0]]点火焰伤害，每[[DIFF_1]]秒一次，持续[[DIFF_2]]秒。'
+             '莫诺克向玩家灌注艾泽里特能量，持续[[DIFF_2]]秒，每[[DIFF_1]]秒造成[[DIFF_0]]点火焰伤害。'
              '移除时能量爆发，造成[[DIFF_3]]点伤害。击中已有尖塔会引发共振地震和共振回响。'),
             ('The Azerite Spires send out Resonating Echoes, inflicting （动态数值） Fire damage to players they hit.',
              '艾泽里特尖塔发出共振回响，对命中的玩家造成[[DIFF_0]]点火焰伤害。'),
@@ -162,7 +162,7 @@ class InstanceTextTests(TestCase):
              '尖塔爆发，造成[[DIFF_0]]点火焰伤害，影响范围为[[DIFF_1]]码。'),
             ('Stenvarg impales the player against the wall, inflicting （动态数值） Physical damage every 1 sec '
              'and stunning them for 8秒.',
-             '斯滕瓦格将玩家刺穿在墙上，造成[[DIFF_0]]点物理伤害，每[[DIFF_1]]秒一次，并使其昏迷[[DIFF_2]]秒。'),
+             '斯滕瓦格将玩家刺穿在墙上，使其昏迷[[DIFF_2]]秒，每[[DIFF_1]]秒造成[[DIFF_0]]点物理伤害。'),
             ('Stenvarg assails his target, ... grants him the 战斗渴望.',
              '斯滕瓦格攻击目标，获得战斗渴望。'),
             ('Stenvarg revels in battle, increasing his attack speed by 25% and the damage done from杀戮 by 3% '
@@ -178,7 +178,8 @@ class InstanceTextTests(TestCase):
             translated = translate(sources)
         self.assertEqual(len(translated), 6)
         self.assertIn('（动态数值）', translated[sources[1]])
-        self.assertIn('8秒', translated[sources[3]])
+        self.assertIn('持续6秒，每1.5秒造成6点火焰伤害。移除时能量爆发，造成20点伤害。', translated[sources[0]])
+        self.assertIn('使其昏迷8秒，每1秒造成（动态数值）点物理伤害。', translated[sources[3]])
         self.assertIn('25%', translated[sources[5]])
         ids = range(101, 107)
         self.index(BUILD, [(sid, source, 'rendered') for sid, source in zip(ids, sources)])
@@ -221,8 +222,10 @@ class InstanceTextTests(TestCase):
     def test_mixed_invalid_numbers_and_placeholders_are_rejected(self):
         from botend.management.commands.sync_instance_change_descriptions import translate
         original = 'Deals （动态数值） Fire damage every 1.5 sec for 8秒.'
-        for answer in ('造成伤害。', '造成[[DIFF_0]]点伤害，持续[[DIFF_2]]秒，每[[DIFF_1]]秒一次。',
-                       '造成[[DIFF_0]]点伤害，每[[DIFF_1]]秒一次，持续[[DIFF_2]]秒，并附加2点。'):
-            with patch('botend.management.commands.sync_instance_change_descriptions._translate_batch',
+        valid = '持续[[DIFF_2]]秒，每[[DIFF_1]]秒造成[[DIFF_0]]点伤害。'
+        for answer in (valid.replace('[[DIFF_1]]', ''), valid + '[[DIFF_1]]',
+                       valid.replace('[[DIFF_1]]', '[[DIFF_3]]'), valid + '附加2点。',
+                       valid + '[[', valid + ']]', '<b>' + valid + '</b>'):
+            with self.subTest(answer=answer), patch('botend.management.commands.sync_instance_change_descriptions._translate_batch',
                        return_value=[answer]):
                 self.assertFalse(translate([original]))
