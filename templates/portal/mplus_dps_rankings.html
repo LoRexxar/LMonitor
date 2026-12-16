@@ -10,7 +10,7 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/mplus-dps-rankings.css' %}?v=20261104_local_equal_range_readable_rail">
+    <link rel="stylesheet" href="{% static 'portal/css/mplus-dps-rankings.css' %}?v=20261217-hps">
 </head>
 <body class="portal-bg font-sans">
     {% include 'portal/_header.html' %}
@@ -20,7 +20,7 @@
             <div>
                 <div class="mplus-rank-eyebrow">MYTHIC+ · DPS 数据</div>
                 <h1>大秘境 DPS 榜单</h1>
-                <p>查看本站与 Mythicstats 的大秘境 DPS 统计，按数据来源分别比较。</p>
+                <p>查看本站与 Mythicstats 的大秘境表现，按数据来源分别比较。</p>
             </div>
             <div class="mplus-rank-updated">
                 <span>数据更新时间</span>
@@ -34,6 +34,11 @@
                 <button type="button" id="mplus-source-mythicstats" class="mplus-rank-source-tab" role="tab" aria-selected="false" aria-controls="mplus-rank-content" data-source="mythicstats" tabindex="-1">Mythicstats统计数据</button>
             </div>
             <div id="mplus-rank-content" role="tabpanel" aria-labelledby="mplus-source-local">
+            <div class="mplus-rank-tabs" id="local-roles" role="group" aria-label="统计职责">
+                <button type="button" class="mplus-rank-tab active" data-local-role="dps">输出 (DPS)</button>
+                <button type="button" class="mplus-rank-tab" data-local-role="tank">坦克</button>
+                <button type="button" class="mplus-rank-tab" data-local-role="healer">治疗量 (HPS)</button>
+            </div>
             <div id="mplus-mythicstats-controls" class="mplus-rank-filters" hidden></div>
             <div class="mplus-rank-tabs" id="mplus-rank-tabs" role="tablist" aria-label="统计范围"></div>
             <div class="mplus-rank-method" id="mplus-rank-method">
@@ -55,6 +60,6 @@
         </section>
     </main>
 
-    <script src="{% static 'portal/js/mplus-dps-rankings.js' %}?v=oss-images2"></script>
+    <script src="{% static 'portal/js/mplus-dps-rankings.js' %}?v=20261217-hps"></script>
 </body>
 </html>

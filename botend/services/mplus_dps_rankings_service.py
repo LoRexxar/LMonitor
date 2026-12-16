@@ -21,7 +21,7 @@ from botend.constants.wow import (
     CLASS_COLOR,
     SPEC_CN,
     SPEC_ICON,
-    SPEC_ROLE,
+    SPEC_ROLE, ranking_labels, spec_ranking_metric,
     canonical_class_spec,
 )
 from botend.models import SeasonMeta, SpecDungeonRanking
@@ -34,7 +34,7 @@ TIME_WEIGHT_HALF_LIFE_DAYS = 7
 AVERAGE_DPS_TIERS = ('F', 'E', 'D', 'C', 'B', 'A', 'S')
 ROW_FIELDS = (
     'dungeon_id', 'class_name', 'spec_name', 'dps', 'keystone_level',
-    'region', 'realm', 'character_name', 'last_updated', 'fight_started_at',
+    'region', 'realm', 'character_name', 'last_updated', 'metric', 'fight_started_at',
 )
 ROW_FIELD_INDEX = {field: index for index, field in enumerate(ROW_FIELDS)}
 
@@ -228,7 +228,10 @@ def build_rankings_payload_from_rows(season, rows, generated_at=None):
         identity = canonical_class_spec(
             _row_value(row, 'class_name'), _row_value(row, 'spec_name')
         )
-        if not identity or SPEC_ROLE.get(identity) != 'dps':
+        if not isinstance(row, dict) and len(row) == len(ROW_FIELDS) - 1:
+            row = (*row[:-1], 'dps', row[-1])
+        metric = _row_value(row, 'metric')
+        if not identity or identity not in SPEC_ROLE or (metric or 'dps') != spec_ranking_metric(*identity):
             continue
         dps = _row_value(row, 'dps')
         if dps is None:
@@ -295,7 +298,22 @@ def build_rankings_payload_from_rows(season, rows, generated_at=None):
             'required_dungeon_count': len(encounter_ids),
         })
 
-    rankings = {'overall': _rank(overall)}
+    role_rankings = {role: {} for role in ('dps', 'tank', 'healer')}
+
+    def add_scope(key, rows):
+        for role, scopes_for_role in role_rankings.items():
+            scopes_for_role[key] = []
+        for row in rows:
+            identity = row['class_name'], row['spec_name']
+            row.update(ranking_labels(*identity))
+            if row['metric'] == 'hps':
+                for field in ('average', 'lower', 'highest'):
+                    row[field + '_hps'] = row[field + '_dps']
+            role_rankings[SPEC_ROLE[identity]][key].append(row)
+        for scopes_for_role in role_rankings.values():
+            _rank(scopes_for_role[key])
+
+    add_scope('overall', overall)
     scopes = [{'key': 'overall', 'label': '总计', 'dungeon_id': None}]
     for encounter in encounters:
         dungeon_id = int(encounter['id'])
@@ -308,7 +326,7 @@ def build_rankings_payload_from_rows(season, rows, generated_at=None):
             'name': full_name,
             'dungeon_id': dungeon_id,
         })
-        rankings[scope_key] = _rank(per_dungeon[dungeon_id])
+        add_scope(scope_key, per_dungeon[dungeon_id])
 
     season_id = _season_value(season, 'id')
     season_key = _season_value(season, 'season_key', '')
@@ -318,7 +336,8 @@ def build_rankings_payload_from_rows(season, rows, generated_at=None):
         'generated_at': _iso(generated_at),
         'source_updated_at': _iso(source_updated_at),
         'scopes': scopes,
-        'rankings': rankings,
+        'rankings': role_rankings['dps'],
+        'role_rankings': role_rankings,
         'method': {
             'role': 'dps',
             'sample_cap_per_spec_dungeon': SAMPLE_CAP_PER_SPEC_DUNGEON,

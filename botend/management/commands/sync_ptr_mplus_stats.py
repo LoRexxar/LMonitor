@@ -38,6 +38,9 @@ class Command(BaseCommand):
     help = '同步或查看 12.2 PTR 大秘境原始池与专精选样。'
 
     def add_arguments(self, parser):
+        parser.add_argument('--backfill-healing', action='store_true')
+        parser.add_argument('--after-id', type=int, default=0, help='从上一批 last_id 之后继续回填，跳过暂缺日志。')
+        parser.add_argument('--limit', type=int, default=120)
         parser.add_argument('--lookback-days', type=int, help='显式指定报告回溯天数。')
         parser.add_argument('--max-pages', type=int, default=DISCOVERY_MAX_PAGES, help='本批报告列表页数上限。')
         parser.add_argument('--max-fights', type=int, default=120, help='本批待抓详情的战斗数上限。')
@@ -81,6 +84,9 @@ class Command(BaseCommand):
             raise CommandError('--sync-items 与 --summary-only、--dry-run 互斥。')
         if sync_default_timers and (options['summary_only'] or dry_run):
             raise CommandError('--sync-default-timers 与 --summary-only、--dry-run 互斥。')
+        if options['backfill_healing'] and (options['limit'] <= 0 or options['summary_only'] or sync_items
+                                            or recompute or sync_default_timers or skip_publish):
+            raise CommandError('治疗回填需单独执行，limit 必须为正数。')
         result = {}
         if not options['summary_only']:
             sync_options = dict(
@@ -101,7 +107,13 @@ class Command(BaseCommand):
                             config.dungeon_timers_json = DEFAULT_PTR_DUNGEON_TIMERS
                             config.save(update_fields=['dungeon_timers_json', 'updated_at'])
                         result['default_timers_changed'] = created or changed
-                    if sync_items:
+                    if options['backfill_healing']:
+                        from botend.services.ptr_mplus_collector import backfill_healing
+                        result['healing'] = backfill_healing(get_ptr_mplus_config(persist=False),
+                                                             options['limit'], dry_run, after_id=options['after_id'])
+                        if not dry_run:
+                            result['publish'] = publish_ptr_mplus_snapshots()
+                    elif sync_items:
                         config = get_ptr_mplus_config(persist=False)
                         result['items'] = sync_ptr_mplus_items(config, limit=max_items or 0)
                     elif not recompute and (not sync_default_timers or lookback is not None):

@@ -1,4 +1,5 @@
 """按首领和难度复用 WCL 日志统计；个人资料变化不再使缓存失效。"""
+from botend.constants.wow import spec_ranking_metric
 import sys
 import time
 
@@ -10,7 +11,7 @@ from botend.services.simc_db_timing import StageTimings, measure_stage
 from botend.services.spec_aggregation_cache import load_work, save_work, work_fingerprint_hint
 from utils.log import logger
 
-ALGORITHM_VERSION = 'raid-scope-v10-trinket-pairs'
+ALGORITHM_VERSION = 'raid-scope-v11-role-metric'
 SLOW_RAID_INPUT_MIN_SECONDS = 5
 SLOW_RAID_INPUT_SECONDS_PER_SCOPE = 1.5
 
@@ -61,7 +62,7 @@ class RaidInputBuffer:
 def select_raid_records(season_id, boss_id, class_name, spec_name, difficulty, *, selected_ids=None, hydrate_fields=None):
     """每个首领/难度/专精最多100条有日志的记录；冻结后不换样本。"""
     qs = SpecRaidRanking.objects.filter(season_id=season_id, boss_id=boss_id,
-        class_name=class_name, spec_name=spec_name, difficulty=difficulty)
+        class_name=class_name, spec_name=spec_name, metric=spec_ranking_metric(class_name, spec_name), difficulty=difficulty)
     if selected_ids is None:
         return list(qs.exclude(report_code='').filter(fight_id__gt=0).order_by('-dps', 'pk').values(*(hydrate_fields or ()))[:100])
     if (not isinstance(selected_ids, list) or len(selected_ids) > 100

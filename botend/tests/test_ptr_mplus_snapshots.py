@@ -49,7 +49,7 @@ class PtrDpsRankingTests(SimpleTestCase):
         selected.update({
             ('Rogue', 'Subtlety'): samples(500, count=1, dungeon=STONECORE),
             ('Warrior', 'Protection'): samples(80),
-            ('Druid', 'Restoration'): samples(22, count=1),
+            ('Druid', 'Restoration'): [dict(samples(900, count=1)[0], hps=22)],
         })
         result = build_ptr_dps_rankings_payload(PtrMplusConfig(), as_of=NOW, samples_by_scope={
             'overall': selected, f'dungeon:{STONECORE}': {('Rogue', 'Subtlety'): selected['Rogue', 'Subtlety']},
@@ -63,6 +63,7 @@ class PtrDpsRankingTests(SimpleTestCase):
         self.assertIn('/wow_icons_oss/large/', fire['icon_url'])
         self.assertEqual(fire['detail_url'], '/portal/ptr/spec/Mage/Fire/')
         self.assertEqual(result['role_rankings']['tank']['overall'][0]['spec_name'], 'Protection')
+        self.assertEqual(result['role_rankings']['healer']['overall'][0]['average_hps'], 22)
         self.assertEqual(result['role_rankings']['healer']['overall'][0]['tier'], 'S')
         self.assertEqual(result['rankings'][f'dungeon:{STONECORE}'][0]['tier'], 'S')
         self.assertEqual(len(result['scopes']), 1 + len(DEFAULT_PTR_DUNGEON_TIMERS))

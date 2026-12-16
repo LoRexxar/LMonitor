@@ -55,7 +55,8 @@ class SpecOverviewIntegrationTests(TestCase):
             'source': 'Raider.IO', 'updated_at': 'players-time',
             'players': [{'rank': 1}], 'total': 1, 'page': 1, 'pages': 1,
         })
-        self.assertEqual(mythic['source'], 'Raider.IO')
+        self.assertEqual(mythic['source'], 'Warcraft Logs')
+        self.assertEqual(mythic['metric_unit'], 'DPS')
         self.assertEqual(mythic['dungeons'], [{'dungeon_id': 11}])
         self.assertIn('updated_at', mythic)
         self.assertEqual(raid['source'], 'Warcraft Logs')
@@ -141,7 +142,7 @@ class SpecOverviewIntegrationTests(TestCase):
             }), encoding='utf-8')
             cache.clear()
             active_season = SimpleNamespace(
-                id=season_id, season_name='Test season', season_key='test-season',
+                id=season_id, rio_season='test', season_name='Test season', season_key='test-season',
                 mplus_encounters=[{'id': 3, 'name': 'Season two dungeon'}],
                 raid_encounters=[{'id': 4, 'name': 'Season two boss'}],
             )
@@ -163,7 +164,7 @@ class SpecOverviewIntegrationTests(TestCase):
             }), encoding='utf-8')
             cache.clear()
             active_season = SimpleNamespace(
-                id=season_id, season_name='Test season', season_key='test-season',
+                id=season_id, rio_season='test', season_name='Test season', season_key='test-season',
                 raid_encounters=[{'id': 4, 'name': 'Raid boss'}],
             )
             with override_settings(MEDIA_ROOT=media_root), patch(
@@ -182,16 +183,16 @@ class SpecOverviewIntegrationTests(TestCase):
                 'players': [{'id': 7, 'character_name': 'Safe'}], 'total': 1,
             }), encoding='utf-8')
             (base / 'dungeon.json').write_text(json.dumps({
-                'dungeons': [{'dungeon_id': 3}], 'updated_at': 'aggregate-time',
+                '_data_contract': 'wcl-log-v2', 'dungeons': [{'dungeon_id': 3}], 'updated_at': 'aggregate-time',
             }), encoding='utf-8')
             (base / 'raid.json').write_text(json.dumps({
-                'zone_groups': [{'zone_id': 4, 'bosses': []}],
+                '_data_contract': 'wcl-log-v2', 'zone_groups': [{'zone_id': 4, 'bosses': []}],
             }), encoding='utf-8')
             cache.clear()
             with override_settings(MEDIA_ROOT=media_root), patch(
                 'botend.services.spec_overview_service.SpecStatsService.get_active_season',
                 return_value=SimpleNamespace(
-                    id=season_id, season_name='Test season', season_key='test-season',
+                    id=season_id, rio_season='test', season_name='Test season', season_key='test-season',
                 ),
             ), patch(
                 'botend.services.spec_overview_service.SpecStatsService.get_player_list'
@@ -206,7 +207,7 @@ class SpecOverviewIntegrationTests(TestCase):
                 raid = self.client.get(endpoints['raid']).json()
                 replacement = base / 'dungeon.next.json'
                 replacement.write_text(json.dumps({
-                    'dungeons': [{'dungeon_id': 3, 'sample_size': 42}], 'updated_at': 'replacement-time',
+                    '_data_contract': 'wcl-log-v2', 'dungeons': [{'dungeon_id': 3, 'sample_size': 42}], 'updated_at': 'replacement-time',
                 }), encoding='utf-8')
                 current_mtime = (base / 'dungeon.json').stat().st_mtime_ns
                 os.utime(replacement, ns=(current_mtime + 1, current_mtime + 1))

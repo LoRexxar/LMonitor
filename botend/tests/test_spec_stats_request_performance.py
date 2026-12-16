@@ -89,13 +89,17 @@ class StatsRequestPerformanceTests(TestCase):
             self.assertEqual(stats._compute_talent_build_popularity(records, 'Warrior', 'Arms'), result)
             self.assertEqual(normalize.call_count, 2)
 
-    def test_raid_top5_stable_order_bounded_json_and_shared_profile_scan(self):
+    def test_raid_top5_stable_order_bounded_json_and_no_current_profile_scan(self):
         for i, dps in enumerate([0, -1, 100, 100, 80, 70, 60, 50, 40, 30, 20, 10]):
             SpecRaidRanking.objects.create(season_id=987, boss_id=3379, boss_name='Boss',
                 difficulty=5, class_name='Warrior', spec_name='Arms',
+                report_code='RaidLog', fight_id=i + 1,
                 character_name=f'P{i}', realm='Realm', region='EU', dps=dps,
                 talents_json=[], gear_json=[{'id': i}], kill_time=60000)
-        qs = SpecRaidRanking.objects.filter(season_id=987)
+        SpecRaidRanking.objects.create(season_id=987, boss_id=3379, boss_name='Boss', difficulty=5,
+            class_name='Warrior', spec_name='Arms', report_code='Other', fight_id=1,
+            character_name='WrongMetric', metric='hps', dps=999999)
+        qs = SpecRaidRanking.objects.filter(season_id=987, metric='dps').order_by('-dps', 'pk')
         fields = ('talents_json', 'gear_json', 'faction', 'guild_name',
                   'character_name', 'realm', 'region', 'dps', 'kill_time')
         expected = sorted(qs.values(*fields), key=lambda r: r['dps'] or 0, reverse=True)[:5]
@@ -111,12 +115,12 @@ class StatsRequestPerformanceTests(TestCase):
         with patch.object(ValuesIterable, '__iter__', tracked), CaptureQueriesContext(connection) as queries:
             result = stats.SpecStatsService._compute_raid_stats(987, 3379, 'Boss', 'Warrior', 'Arms', full=True)
         self.assertEqual(result['sample_size'], 12)
-        self.assertEqual(result['top5'], expected)
+        self.assertEqual([{k: row[k] for k in (*fields, 'kill_time_fmt')} for row in result['top5']], expected)
         self.assertEqual(sum('guild_name' in cols and 'gear_json' in cols for cols in consumed), 5)
         identity_scans = [q for q in queries if 'wow_spec_top_player' in q['sql'].lower()
                           and 'talent_build_code' not in q['sql'] and 'gear_json' not in q['sql']
                           and 'stats_json' not in q['sql']]
-        self.assertEqual(len(identity_scans), 1)
+        self.assertEqual(len(identity_scans), 0)
         self.assertFalse(any(
             'wow_spec_top_player' in query['sql'].lower() and 'talent_build_code' in query['sql']
             for query in queries

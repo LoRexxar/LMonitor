@@ -17,6 +17,7 @@
 {% if stats_refresh_required %}<p role="status">统计口径或基础资料已更新，统计正在重新生成，请稍后重试。</p>{% else %}
 <div class="spec-detail-page">
     {% include "portal/spec_detail/_overview_identity_and_tabs.html" with active_tab="raid" %}
+    {% if metric == 'hps' %}<p class="text-muted">治疗量 (HPS) · 仅统计治疗日志，缺少样本时等待采集。</p>{% endif %}
 
     <nav class="raid-difficulty-tabs" aria-label="团本难度">
         {% for option in raid_difficulties %}
@@ -47,7 +48,7 @@
         {% if boss_detail.dps %}
         <div class="stat-cards stat-strip">
             <div class="stat-card">
-                <div class="stat-label">平均 DPS</div>
+                <div class="stat-label">平均 {{ metric_unit|default:"DPS" }}</div>
                 <div class="stat-value">{{ boss_detail.dps.avg|floatformat:0 }}</div>
             </div>
             <div class="stat-card">
@@ -55,7 +56,7 @@
                 <div class="stat-value">{{ boss_detail.dps.median|floatformat:0 }}</div>
             </div>
             <div class="stat-card highlight">
-                <div class="stat-label">最高 DPS</div>
+                <div class="stat-label">最高 {{ metric_unit|default:"DPS" }}</div>
                 <div class="stat-value">{{ boss_detail.dps.max|floatformat:0 }}</div>
             </div>
             <div class="stat-card">
@@ -257,7 +258,7 @@
                                         <div class="talent-choice-popup-rate">{{ option.usage_pct }}% · {{ option.count }} 人</div>
                                         {% if option.top_players %}
                                         <div class="talent-tooltip-top-players is-compact">
-                                            <div class="talent-tooltip-top-title">Top DPS</div>
+                                            <div class="talent-tooltip-top-title">Top {{ metric_unit|default:"DPS" }}</div>
                                             {% for player in option.top_players %}
                                             <div class="talent-tooltip-player-row">
                                                 <span class="talent-tooltip-player-name" title="{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %}">{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %}</span>
@@ -290,7 +291,7 @@
                                     {% endif %}
                                     {% if node.top_players %}
                                     <div class="talent-tooltip-top-players">
-                                        <div class="talent-tooltip-top-title">Top 5 DPS</div>
+                                        <div class="talent-tooltip-top-title">Top 5 {{ metric_unit|default:"DPS" }}</div>
                                         {% for player in node.top_players %}
                                         <div class="talent-tooltip-player-row">
                                             <span class="talent-tooltip-player-name" title="{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %}">{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %}</span>
@@ -422,11 +423,12 @@
         {% endif %}
 
         <div class="section-block">
-            <h4>Top 5 DPS</h4>
+            <h4>Top 5 {{ metric_unit|default:"DPS" }}</h4>
             {% if boss_detail.top5 %}
+            <div class="top-players-scroll" tabindex="0" role="region" aria-label="前五名详情">
             <table class="data-table">
                 <thead>
-                    <tr><th>#</th><th>角色</th><th>服务器</th><th>DPS</th><th>击杀时间</th></tr>
+                    <tr><th>#</th><th>角色</th><th>服务器</th><th>{{ metric_unit|default:"DPS" }}</th><th>击杀时间</th></tr>
                 </thead>
                 <tbody>
                 {% for r in boss_detail.top5 %}
@@ -440,6 +442,7 @@
                 {% endfor %}
                 </tbody>
             </table>
+            </div>
             {% else %}
             <div class="aggregation-pending">⏳ 数据等待聚合</div>
             {% endif %}
@@ -463,7 +466,7 @@
                 <div class="dungeon-meta">
                     <span>样本: {{ b.sample_size }}</span>
                     {% if b.dps %}
-                    <span>平均 DPS: <strong>{{ b.dps.avg|floatformat:0 }}</strong></span>
+                    <span>平均 {{ metric_unit|default:"DPS" }}: <strong>{{ b.dps.avg|floatformat:0 }}</strong></span>
                     <span>最高: <strong>{{ b.dps.max|floatformat:0 }}</strong></span>
                     {% endif %}
                     {% if b.kill_time %}
@@ -1227,6 +1230,7 @@
 }
 
 /* ===== Table ===== */
+.top-players-scroll { max-width: 100%; overflow-x: auto; }
 .data-table { width: 100%; border-collapse: collapse; font-size: 0.9em; }
 .data-table th { text-align: left; padding: 8px 12px; border-bottom: 2px solid #e5e7eb; color: #6b7280; font-weight: 600; }
 .data-table td { padding: 8px 12px; border-bottom: 1px solid #f1f5f9; }

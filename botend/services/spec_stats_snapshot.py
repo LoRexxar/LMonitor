@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from datetime import date, datetime
 from decimal import Decimal
+from botend.constants.wow import spec_ranking_metric
 import hashlib
 import json
 import re
@@ -188,7 +189,7 @@ def _publish_projection_locked(path, payload, write_json):
         detail_hashes[key] = content_digest(detail)
         detail_bodies[key] = detail
 
-    index = {'_data_contract': payload.get('_data_contract'),
+    index = {'metric': payload.get('metric', 'dps'), '_data_contract': payload.get('_data_contract'),
              'generated_at': payload.get('generated_at'),
              'updated_at': payload.get('updated_at') or SpecOverviewService._latest_timestamp(
                  payload.get('dungeons') if module == 'dungeon' else payload.get('zone_groups'))
@@ -394,6 +395,9 @@ def read_log_projection(path, detail_key=None):
     """公开统计只接受当前纯日志版本；旧混合数据等待后台重建。"""
     payload = read_projection(path, detail_key)
     if isinstance(payload, dict) and Path(path).stem in ('dungeon', 'raid'):
+        if (len(Path(path).parts) >= 3 and spec_ranking_metric(*Path(path).parts[-3:-1]) == 'hps'
+                and payload.get('metric') != 'hps'):
+            return {}
         if payload.get('_data_contract') != 'wcl-log-v2':
             return {'_stats_refresh_required': True}
     return payload

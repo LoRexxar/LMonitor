@@ -4,6 +4,7 @@
 从数据库计算各专精的副本/团本/人物榜统计，输出 JSON 文件供 Portal 直接读取。
 """
 
+from botend.constants.wow import ranking_labels
 import json
 import os
 import tempfile
@@ -92,6 +93,7 @@ def publish_stats(path, payload, class_name, spec_name, *, cycle=None, legacy_se
     from botend.services.wow_talent_display import refresh_aggregate_talents
     payload = refresh_aggregate_equipment(payload, class_name=class_name, spec_name=spec_name)
     payload = refresh_aggregate_talents(payload, class_name=class_name, spec_name=spec_name)
+    payload.update(ranking_labels(class_name, spec_name))
     payload['generated_at'] = timezone.now().isoformat()
     from botend.services.spec_stats_snapshot import publish_projection
     # Enrichment may read external metadata; only final local publication holds

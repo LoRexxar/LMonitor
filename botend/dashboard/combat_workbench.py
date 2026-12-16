@@ -1169,13 +1169,16 @@ def compare_battle(request, reports, scope, pairing):
     if left and left not in actors or pairing == "same" and right and right not in actors:
         raise ValueError("所选角色未参加这场战斗。")
     if left and pairing == "public":
-        player = combat_log_benchmark.performance(sample, actors[left], metric)
         reference, reason = combat_log_benchmark.public_reference(sample, actors[left])
+        if reference and reference.get("metric") == "hps":
+            metric = "heal"
+            ctx.update(metric=metric, metric_label=combat_log_duel.DETAILS[metric])
+        player = combat_log_benchmark.performance(sample, actors[left], metric)
         ctx.update(local=player, reference=reference, reason=reason)
         if reference:
             ctx["rate_contrast"] = combat_log_duel.contrast(player["rate"], reference["dps"])
             ctx["duration_contrast"] = combat_log_duel.contrast(player["seconds"], reference["seconds"])
-            detail = params.get("detail", "damage")
+            detail = params.get("detail", metric)
             scale = params.get("scale") or ("total" if player["seconds"] or detail in combat_log_duel.COUNT_METRICS else "share")
             scales = {"share": "技能占比", "total": "记录总量", "rate": "每分钟次数" if detail in combat_log_duel.COUNT_METRICS else "每秒数值"}
             if detail not in combat_log_duel.DETAILS or scale not in scales:

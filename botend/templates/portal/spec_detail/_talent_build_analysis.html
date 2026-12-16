@@ -30,7 +30,7 @@
         {% include "portal/spec_detail/_talent_log_diagram.html" with render_model=group.template_render_model hero_name=group.hero_talent_name only %}
         {% include "portal/spec_detail/_talent_log_code.html" with primary=True %}
         <details class="log-talent-players"><summary>查看使用此模板的日志样本</summary>
-            {% for player in build.top_players %}<div>{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %} {% if player.dps_fmt %}· {{ player.dps_fmt }} DPS{% endif %}</div>{% endfor %}
+            {% for player in build.top_players %}<div>{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %} {% if player.dps_fmt %}· {{ player.dps_fmt }} {{ metric_unit|default:"DPS" }}{% endif %}</div>{% endfor %}
         </details>
     </article>
     {% endwith %}

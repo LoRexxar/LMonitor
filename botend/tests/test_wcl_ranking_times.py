@@ -59,6 +59,19 @@ class RankingTimePersistenceTests(TestCase):
             {'rankings': rows if rows is not None else [self.raw], 'hasMorePages': more})
         return cache.work_path(self.season.pk, scope)
 
+    def test_healer_dates_only_use_healing_pages(self):
+        target = self.row(class_name='Priest', spec_name='Holy', metric='hps')
+        old = self.row(class_name='Priest', spec_name='Holy')
+        for metric, timestamp in [('hps', MS), ('dps', MS - 5000)]:
+            cache.save_work(self.season.pk, f'ranking-page:101:Priest:Holy:{metric}:None:1', 'cycle',
+                            {'rankings': [dict(self.raw, startTime=timestamp)], 'hasMorePages': False})
+        call_command('backfill_mplus_ranking_times', season=str(self.season.pk), role='healer',
+                     apply=True, stdout=io.StringIO())
+        target.refresh_from_db()
+        old.refresh_from_db()
+        self.assertEqual(target.fight_started_at.timestamp(), MS / 1000)
+        self.assertIsNone(old.fight_started_at)
+
     def command(self, apply=False):
         output = io.StringIO()
         call_command('backfill_mplus_ranking_times', season=str(self.season.pk),

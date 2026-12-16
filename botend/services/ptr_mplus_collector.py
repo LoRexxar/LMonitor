@@ -34,6 +34,7 @@ query PtrMplusDetail($code:String!, $fightId:Int!, $filter:String!) {
     code region { slug } zone { id }
     fights(fightIDs:[$fightId]) { FIELDS friendlyPlayers }
     masterData { actors(type:"Player") { id name server type subType } }
+    healing: table(fightIDs:[$fightId], dataType:Healing)
     damage: table(fightIDs:[$fightId], dataType:DamageDone)
     combatants: events(fightIDs:[$fightId], dataType:CombatantInfo, limit:100) { data nextPageTimestamp }
     consumableEvents: events(fightIDs:[$fightId], dataType:All, filterExpression:$filter, limit:10000) {
@@ -251,6 +252,70 @@ def _spec(actor, damage, event):
     return canonical_class_spec(actor.get('subType'), suffix or icon)
 
 
+HEALING_QUERY = """
+query PtrHealing($code:String!, $fightId:Int!) {
+  reportData { report(code:$code) {
+    fights(fightIDs:[$fightId]) { id encounterID startTime endTime }
+    healing: table(fightIDs:[$fightId], dataType:Healing)
+  } }
+}
+"""
+
+
+def _healing(report, duration):
+    table = _object(_object(report.get('healing')).get('data'))
+    elapsed = numeric(table.get('totalTime', duration))
+    if not elapsed or elapsed <= 0 or not isinstance(table.get('entries'), list):
+        return {}
+    result = {}
+    for row in table['entries']:
+        actor = integer(_object(row).get('id'))
+        total = integer(_object(row).get('total'))
+        if not actor or total is None or total < 0:
+            continue
+        active = numeric(row.get('activeTime')) or elapsed
+        result[actor] = dict(total_healing=total, hps=total * 1000 / elapsed,
+                             active_hps=total * 1000 / (active if active > 0 else elapsed))
+    return result
+
+
+def backfill_healing(config, limit, dry_run, client=None, *, after_id=0):
+    fights = PtrMplusFight.objects.filter(
+        zone_id=config.zone_id, fetch_status='fetched', pk__gt=after_id,
+        samples__role='healer', samples__hps__isnull=True,
+    ).distinct().order_by('pk')
+    result = dict(pending=fights.count(), updated=0, skipped=0, deferred=False, last_id=after_id)
+    if dry_run:
+        return result
+    client = client or PtrWclClient()
+    for fight in fights[:limit]:
+        data = client._wcl_graphql(HEALING_QUERY, dict(code=fight.report_code, fightId=fight.fight_id))
+        if not data:
+            reason, deferred = _request_state(client)
+            if deferred or reason == 'authentication':
+                result.update(deferred=True, reason=reason)
+                break
+        result['last_id'] = fight.pk
+        report = _object(_report_data(data).get('report'))
+        remote = next((r for r in report.get('fights') or []
+                       if isinstance(r, dict) and integer(r.get('id')) == fight.fight_id
+                       and integer(r.get('encounterID')) == fight.encounter_id), {})
+        start, end = numeric(remote.get('startTime')), numeric(remote.get('endTime'))
+        valid = start is not None and end is not None and end > start
+        values = _healing(report, end - start) if valid else {}
+        with transaction.atomic():
+            rows = list(fight.samples.select_for_update().filter(hps__isnull=True, actor_id__in=values))
+            if not any(row.role == 'healer' for row in rows):
+                result['skipped'] += 1
+                continue
+            for row in rows:
+                for field, amount in values[row.actor_id].items():
+                    setattr(row, field, amount)
+            PtrMplusSample.objects.bulk_update(rows, ['total_healing', 'hps', 'active_hps'])
+            result['updated'] += 1
+    return result
+
+
 def _participants(fight, report, remote_fight, events):
     actors = _object(report.get('masterData')).get('actors')
     friendlies = remote_fight.get('friendlyPlayers')
@@ -261,6 +326,7 @@ def _participants(fight, report, remote_fight, events):
     roster = {actor_id for value in friendlies if (actor_id := integer(value)) is not None and actor_id > 0}
     start, end = numeric(remote_fight.get('startTime')), numeric(remote_fight.get('endTime'))
     duration = end - start if start is not None and end is not None and end > start else fight.duration_ms
+    healing = _healing(report, duration)
     total_time = numeric(damage.get('totalTime')) or duration
     if not total_time or total_time <= 0:
         raise ValueError('invalid_damage_duration')
@@ -303,6 +369,7 @@ def _participants(fight, report, remote_fight, events):
         samples.append(PtrMplusSample(
             fight=fight, actor_id=actor_id, class_name=spec[0], spec_name=spec[1], role=SPEC_ROLE[spec],
             character_name=name[:80], realm=realm[:80], region=fight.region or _region(report),
+            **healing.get(actor_id, {}),
             total_damage=total, dps=dps, active_dps=total * 1000 / active_time if active_time > 0 else dps,
             item_level=item_level if item_level and item_level > 0 else None,
             has_combatant_info=actor_id in combatants,
@@ -332,6 +399,7 @@ def _finish_fight(fight, status, now, *, reason='', samples=(), facts=(), eviden
             PtrMplusSample.objects.bulk_create(
                 samples, update_conflicts=True, unique_fields=unique_fields,
                 update_fields=['class_name', 'spec_name', 'role', 'character_name', 'realm', 'region',
+                               'total_healing', 'hps', 'active_hps',
                                'total_damage', 'dps', 'active_dps', 'item_level', 'has_combatant_info', 'updated_at'],
             )
             current.detail_fetched_at = now
@@ -424,8 +492,10 @@ def sync_ptr_mplus(*, client=None, lookback_days=None, max_pages=DISCOVERY_MAX_P
             client, config, max_fights=max_fights, dry_run=dry_run, now=now)
     summary['deferred'] = bool(summary['discovery'].get('deferred') or summary['details'].get('deferred'))
     samples = PtrMplusSample.objects.filter(fight__zone_id=config.zone_id, fight__is_timed=True,
-                                          fight__fetch_status='fetched', dps__gt=0,
+                                          fight__fetch_status='fetched',
                                           fight__keystone_level__gte=config.min_keystone_level)
+    from django.db.models import Q
+    samples = samples.filter(Q(role='healer', hps__isnull=False) | (~Q(role='healer') & Q(dps__gt=0)))
     if config.cutoff_at is not None:
         samples = samples.filter(fight__fight_started_at__gte=config.cutoff_at)
     summary['spec_count'] = samples.values('class_name', 'spec_name').distinct().count()

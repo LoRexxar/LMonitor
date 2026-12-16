@@ -132,7 +132,10 @@ def fetch(ref, client):
         if not cursor < following <= end:
             raise Unavailable("公开事件分页边界异常，请稍后重试。")
         cursor = following
-    if not metrics["damage"]:
+    if ref.get("metric") == "hps":
+        if not metrics["heal"]:
+            raise Unavailable("公开战斗未返回该排行角色的治疗事件。")
+    elif not metrics["damage"]:
         raise Unavailable("公开战斗未返回该排行角色的伤害事件。")
     ids = set().union(*metrics.values(), *responses.values())
     names = {str(a["gameID"]): a["name"] for a in report["masterData"]["abilities"]
@@ -144,7 +147,7 @@ def fetch(ref, client):
 def snapshot(sample, ref, *, load):
     identity = {k: ref[k] for k in ("report_code", "fight_id", "encounter_id", "level_field",
                                      "level", "name", "realm", "class_name", "spec")}
-    key = digest([3, identity])
+    key = digest([3, identity, 'hps'] if ref.get('metric') == 'hps' else [3, identity])
     root = combat_log_archive.directory(sample["report"], create=False).parent
     path = root / "public-benchmarks" / (key + ".json")
     saved = read_json(path)

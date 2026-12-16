@@ -61,7 +61,7 @@ class PtrMplusSpecsView(View):
             for spec_name in spec_names:
                 row = saved.get((class_name, spec_name), {})
                 spec = ptr_spec_identity(class_name, spec_name)
-                spec.update(role_label=ROLE_LABELS[spec['role']], sample_size=row.get('sample_size', 0),
+                spec.update(average=row.get('average_' + spec['metric']), role_label=ROLE_LABELS[spec['role']], sample_size=row.get('sample_size', 0),
                             sample_cap=row.get('sample_cap', sample_cap),
                             avg_keystone_level=row.get('avg_keystone_level'),
                             name=spec['spec_name_cn'], icon=display_image_url(SPEC_ICON[class_name, spec_name]))
@@ -102,7 +102,7 @@ class PtrMplusSpecDetailView(View):
         summary = load_ptr_spec_summary(*identity) or {}
         simulator_query = urlencode({'class': class_name, 'spec': spec_name, 'version': 'ptr'})
         return render(request, 'portal/ptr_spec_detail.html', {
-            'spec': spec, 'role_label': ROLE_LABELS[spec['role']], 'summary': summary,
+            'metric_unit': spec['metric_unit'], 'spec': spec, 'role_label': ROLE_LABELS[spec['role']], 'summary': summary,
             'season_name': summary.get('season_name') or get_ptr_mplus_config(persist=False).season_name,
             'runs': [_run_for_display(row) for row in summary.get('selected_runs', [])],
             'simulator_url': f"{reverse('portal_talent_simulator')}?{simulator_query}",

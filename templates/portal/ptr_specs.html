@@ -41,7 +41,7 @@
                                 {% if spec.icon %}<img src="{{ spec.icon }}" width="36" height="36" loading="lazy" alt="">{% endif %}
                                 <span class="ptr-coverage{% if not spec.sample_size %} is-empty{% endif %}">{% if spec.sample_size %}{{ spec.sample_size }}/{{ spec.sample_cap }}{% else %}待采集{% endif %}</span>
                             </span>
-                            <span>{{ spec.name }}</span>
+                            <span>{{ spec.name }}<br><small>{{ spec.metric_unit }} {% if spec.sample_size %}{{ spec.average|floatformat:'0g' }}{% else %}待采集{% endif %}</small></span>
                         </a>
                     </li>
                     {% endfor %}

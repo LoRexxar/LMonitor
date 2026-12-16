@@ -5,6 +5,7 @@
 """
 
 from collections import Counter, defaultdict
+from botend.constants.wow import spec_ranking_metric, ranking_labels
 import time
 from botend.services.player_external_links import build_player_external_links
 from botend.services.player_raiderio_activity import project_player_activity
@@ -416,7 +417,7 @@ class SpecStatsService:
 
         qs = SpecDungeonRanking.objects.filter(
             season_id=season_id, dungeon_id=dungeon_id,
-            class_name=class_name, spec_name=spec_name
+            class_name=class_name, spec_name=spec_name, metric=spec_ranking_metric(class_name, spec_name)
         )
         if not qs.exists():
             return None
@@ -432,7 +433,7 @@ class SpecStatsService:
         """从原始数据计算副本统计"""
         qs = SpecDungeonRanking.objects.filter(
             season_id=season_id, dungeon_id=dungeon_id,
-            class_name=class_name, spec_name=spec_name
+            class_name=class_name, spec_name=spec_name, metric=spec_ranking_metric(class_name, spec_name)
         )
 
         selected_records = _select_dungeon_sample_records(qs, max_samples=100)
@@ -452,7 +453,7 @@ class SpecStatsService:
         for dungeon_id, enc in encounters.items():
             qs = SpecDungeonRanking.objects.filter(
                 season_id=season.id, dungeon_id=dungeon_id,
-                class_name=class_name, spec_name=spec_name,
+                class_name=class_name, spec_name=spec_name, metric=spec_ranking_metric(class_name, spec_name),
             )
             selected = _select_dungeon_sample_records(qs, max_samples=100)
             contributed = 0
@@ -482,6 +483,7 @@ class SpecStatsService:
                                  talent_provider=None, cached_log_statistics=None, data_branch=''):
         """Shared single/combined detail statistics over actual selected records."""
         stats = {
+            **ranking_labels(class_name, spec_name),
             'dungeon_id': dungeon_id,
             'dungeon_name': dungeon_name,
             'sample_size': 0,
@@ -516,7 +518,7 @@ class SpecStatsService:
         dps_max = max(dps_list)
         dps_avg = sum(dps_list) / n if n else 0
         dps_stddev = _stddev(dps_list)
-        dps_range = dps_max - dps_min if dps_max and dps_min else 1
+        dps_range = dps_max - dps_min
 
         stats['dps'] = {
             'avg': dps_avg,
@@ -528,9 +530,12 @@ class SpecStatsService:
             'stddev': dps_stddev,
             # 百分比字段（给前端 DPS 分布条用）
             'p25_pct': round((p25 - dps_min) / dps_range * 100, 1) if p25 and dps_range else 0,
-            'iqr_pct': round((p75 - p25) / dps_range * 100, 1) if p75 and p25 and dps_range else 0,
-            'median_pct': round((median - dps_min) / dps_range * 100, 1) if median and dps_range else 50,
+            'iqr_pct': round((p75 - p25) / dps_range * 100, 1) if dps_range else 0,
+            'median_pct': round((median - dps_min) / dps_range * 100, 1) if dps_range else 50,
         }
+
+        if stats['metric'] == 'hps':
+            stats['hps'] = stats['dps']
 
         # 钥石等级
         ks_list = sorted([r.get('keystone_level') for r in selected_records if r.get('keystone_level')])
@@ -730,7 +735,7 @@ class SpecStatsService:
 
         qs = SpecRaidRanking.objects.filter(
             season_id=season_id, boss_id=boss_id,
-            class_name=class_name, spec_name=spec_name, difficulty=difficulty
+            class_name=class_name, spec_name=spec_name, metric=spec_ranking_metric(class_name, spec_name), difficulty=difficulty
         )
         if not qs.exists():
             return None
@@ -752,7 +757,16 @@ class SpecStatsService:
     def _compute_raid_stats(season_id, boss_id, boss_name, class_name, spec_name, full=False, difficulty=5):
         """只聚合对应 WCL 日志；不读取人物当前资料。"""
         from botend.services.raid_aggregation import select_raid_records
-        rows = select_raid_records(season_id, boss_id, class_name, spec_name, difficulty)
+        rows = select_raid_records(
+            season_id, boss_id, class_name, spec_name, difficulty,
+            hydrate_fields=('id', 'report_code', 'fight_id', 'character_name', 'region', 'realm',
+                            'dps', 'metric', 'kill_time', 'faction', 'last_updated'))
+        # 全样本属性由日志提供，只有榜首五条需要保留原始排名详情。
+        if full and rows:
+            top = {row['id']: row for row in SpecRaidRanking.objects.filter(
+                pk__in=[r['id'] for r in rows[:5]], metric=spec_ranking_metric(class_name, spec_name)
+            ).values()}
+            rows[:5] = [top.get(row['id'], row) for row in rows[:5]]
         return SpecStatsService._compute_raid_records(
             rows, season_id, boss_id, boss_name, class_name, spec_name, full=full)
 

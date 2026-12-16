@@ -8,6 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 
+from botend.constants.wow import spec_ranking_metric
 from django.db.models import Q
 from django.db.models.functions import Lower
 
@@ -20,7 +21,7 @@ from botend.wow.talents.versioning import TalentVersionResolver
 
 
 # Bump when selection, aggregation, source interpretation or display code changes.
-ALGORITHM_VERSION = 'dungeon-shared-cohort-wcl-v10-trinket-pairs'
+ALGORITHM_VERSION = 'dungeon-shared-cohort-wcl-v11-role-metric'
 _NON_CONTENT_FIELDS = {'created_at', 'updated_at', 'last_updated', 'fetched_at', 'variant_text_templates'}
 
 
@@ -328,7 +329,7 @@ def aggregate_dungeon(season, class_name, spec_name, path, publish, *,
     for dungeon_id in encounters:
         queryset = SpecDungeonRanking.objects.filter(
             season_id=season.id, dungeon_id=dungeon_id,
-            class_name=class_name, spec_name=spec_name)
+            class_name=class_name, spec_name=spec_name, metric=spec_ranking_metric(class_name, spec_name))
         if selected_ids is None:
             selected = stats._select_dungeon_sample_records(queryset, max_samples=100)
         else:

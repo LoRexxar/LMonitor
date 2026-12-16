@@ -4,6 +4,7 @@ M+ 副本 + 团本排名采集器
 从 WCL v2 GraphQL 获取每个副本/Boss 每个专精的 Top 100 排名原始数据
 """
 
+from botend.constants.wow import spec_ranking_metric
 import math
 import time
 
@@ -30,7 +31,7 @@ class SpecDetailRankingMonitor(SpecDetailBase):
         'report_code', 'fight_id',
     )
     DUNGEON_UPDATE_FIELDS = (
-        'dungeon_name', 'dps', 'keystone_level', 'clear_time', 'score', 'medal',
+        'dungeon_name', 'metric', 'dps', 'keystone_level', 'clear_time', 'score', 'medal',
         'affixes', 'talents_json', 'talent_build_code', 'gear_json', 'faction',
         'guild_name',
         'fight_started_at',
@@ -40,7 +41,7 @@ class SpecDetailRankingMonitor(SpecDetailBase):
         'report_code', 'fight_id',
     )
     RAID_UPDATE_FIELDS = (
-        'boss_name', 'raid_zone_id', 'raid_zone_name', 'dps', 'kill_time',
+        'boss_name', 'raid_zone_id', 'raid_zone_name', 'metric', 'dps', 'kill_time',
         'talents_json', 'talent_build_code', 'gear_json', 'faction', 'guild_name',
     )
 
@@ -233,11 +234,12 @@ class SpecDetailRankingMonitor(SpecDetailBase):
         """按来源顺序跳过无日志、身份缺失和重复人物，满100条立即停止。"""
         from botend.services.wcl_combatant_snapshot import _fight_key, _realm
         from botend.services.spec_stats_snapshot import content_digest
+        metric = spec_ranking_metric(class_name, spec_name)
         selected, seen_players, seen_pages = [], set(), set()
         page = 1
         while len(selected) < 100:
             payload = self._fetch_rankings_with_retry(
-                enc_id, class_name, spec_name, 'dps', difficulty=difficulty, page=page)
+                enc_id, class_name, spec_name, metric, difficulty=difficulty, page=page)
             if not self._valid_ranking_page(payload):
                 return None
             page_digest = content_digest(self._ranking_headers(payload)['rankings'])
@@ -245,7 +247,7 @@ class SpecDetailRankingMonitor(SpecDetailBase):
                 cycle = getattr(self, '_cycle', None)
                 if cycle:
                     from botend.services.spec_aggregation_cache import save_work
-                    scope = f'ranking-page:{enc_id}:{class_name}:{spec_name}:dps:{difficulty}:{page}'
+                    scope = f'ranking-page:{enc_id}:{class_name}:{spec_name}:{metric}:{difficulty}:{page}'
                     # 覆盖异常页检查点，下一轮重取该页，保留此前有效页。
                     with fenced_cycle(cycle, phases=('rankings',)):
                         check_wcl_storage()
@@ -283,6 +285,10 @@ class SpecDetailRankingMonitor(SpecDetailBase):
                     guild_name=guild.get('name', ''), report_code=report.get('code', ''),
                     fight_id=report.get('fightID') or row.get('fightID'))
 
+    def _ranking_scope(self):
+        # 采集范围与同步时允许替换的记录范围必须一致。
+        return CLASS_SPEC_MAP, {}
+
     def _collect_dungeon_rankings(self, season):
         """先采集各专精的100条轻量日志引用，范围失败时保留旧数据。"""
         complete = True
@@ -295,7 +301,8 @@ class SpecDetailRankingMonitor(SpecDetailBase):
                 continue
             records = []
             scope_failed = False
-            for class_name, specs in CLASS_SPEC_MAP.items():
+            identities, filters = self._ranking_scope()
+            for class_name, specs in identities.items():
                 for spec_name in specs:
                     rows = self._select_ranking_headers(enc_id, class_name, spec_name)
                     if rows is None:
@@ -303,6 +310,7 @@ class SpecDetailRankingMonitor(SpecDetailBase):
                         scope_failed = True
                         break
                     records.extend(SpecDungeonRanking(
+                        metric=spec_ranking_metric(class_name, spec_name),
                         season_id=season.id, dungeon_id=enc_id, dungeon_name=enc_name,
                         class_name=class_name, spec_name=spec_name,
                         keystone_level=row.get('hardModeLevel'), clear_time=row.get('duration'),
@@ -320,7 +328,7 @@ class SpecDetailRankingMonitor(SpecDetailBase):
                 continue
             with self._scope_transaction():
                 result = self._sync_ranking_records(
-                    model=SpecDungeonRanking, filters={'season_id': season.id, 'dungeon_id': enc_id},
+                    model=SpecDungeonRanking, filters={**filters, 'season_id': season.id, 'dungeon_id': enc_id},
                     records=records, key_fields=self.DUNGEON_KEY_FIELDS,
                     update_fields=self._header_update_fields(self.DUNGEON_UPDATE_FIELDS))
                 self._checkpoint(scope)
@@ -409,7 +417,8 @@ class SpecDetailRankingMonitor(SpecDetailBase):
             zone = zones.get(enc_id, {})
             records = []
             scope_failed = False
-            for class_name, specs in CLASS_SPEC_MAP.items():
+            identities, filters = self._ranking_scope()
+            for class_name, specs in identities.items():
                 for spec_name in specs:
                     rows = self._select_ranking_headers(enc_id, class_name, spec_name, difficulty=difficulty)
                     if rows is None:
@@ -418,6 +427,7 @@ class SpecDetailRankingMonitor(SpecDetailBase):
                         scope_failed = True
                         break
                     records.extend(SpecRaidRanking(
+                        metric=spec_ranking_metric(class_name, spec_name),
                         season_id=season.id, boss_id=enc_id, boss_name=enc_name, difficulty=difficulty,
                         raid_zone_id=zone.get('id'), raid_zone_name=zone.get('name', ''),
                         class_name=class_name, spec_name=spec_name, kill_time=row.get('duration'),
@@ -434,7 +444,7 @@ class SpecDetailRankingMonitor(SpecDetailBase):
             with self._scope_transaction():
                 result = self._sync_ranking_records(
                     model=SpecRaidRanking,
-                    filters={'season_id': season.id, 'boss_id': enc_id, 'difficulty': difficulty},
+                    filters={**filters, 'season_id': season.id, 'boss_id': enc_id, 'difficulty': difficulty},
                     records=records, key_fields=self.RAID_KEY_FIELDS,
                     update_fields=self._header_update_fields(self.RAID_UPDATE_FIELDS))
                 self._checkpoint(scope)

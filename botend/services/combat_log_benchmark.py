@@ -1,5 +1,6 @@
 """从参战事实和站内已采集的 WCL 公开排行中选取对照数据。"""
 
+from botend.constants.wow import spec_ranking_metric
 import re
 from collections import Counter
 from urllib.parse import quote
@@ -187,7 +188,7 @@ def public_reference(sample, actor):
     if len(actor["specs"]) != 1:
         return None, "日志没有确认该角色在本场的唯一专精，无法匹配同专精标杆。"
     cls, spec = SPEC_IDENTITY_MAP[next(iter(actor["specs"]))]
-    filters = dict(season_id=season.pk, class_name=cls, spec_name=spec, dps__gt=0,
+    filters = dict(metric=spec_ranking_metric(cls, spec), season_id=season.pk, class_name=cls, spec_name=spec, dps__gt=0,
                    fight_id__gt=0, report_code__isnull=False)
     if dungeon:
         records = SpecDungeonRanking.objects.filter(**filters, dungeon_id=eid, keystone_level=level,
@@ -199,7 +200,7 @@ def public_reference(sample, actor):
     if not best:
         return None, "已采集的公开榜单中暂无同专精、同层数或难度的记录。"
     duration = best.clear_time if dungeon else best.kill_time
-    return dict(name=best.character_name, realm=best.realm, spec=spec, dps=best.dps,
+    return dict(name=best.character_name, realm=best.realm, spec=spec, metric=best.metric, dps=best.dps,
                 report_code=best.report_code, fight_id=best.fight_id, encounter_id=eid, class_name=cls,
                 level_field="keystoneLevel" if dungeon else "difficulty", level=int(level) if dungeon else difficulty,
                 score=best.score if dungeon else None, seconds=duration / 1000 if duration else None,

@@ -117,7 +117,7 @@
         positiveNumber(dungeon?.keystone?.avg) ? `平均 +${metric(dungeon.keystone.avg)}` : "",
         value(dungeon?.clear_time, ["median_fmt"], ""),
       ]),
-      metric: `中位 DPS ${metric(value(dungeon?.dps, ["median", "avg"], "—"))}`,
+      metric: `${payload.metric_unit === "HPS" ? "中位 HPS" : "中位 DPS"} ${metric(value(dungeon?.dps, ["median", "avg"], "—"))}`,
       detail_url: overviewDetailUrl("dungeons", dungeon.dungeon_id),
     }), { ranked: false });
   }
@@ -127,7 +127,7 @@
     if (difficulties.length) {
       const entries = difficulties.map((difficulty) => ({
         label: value(difficulty, ["label"], "团本表现"),
-        block: renderRaid({ zone_groups: difficulty?.zone_groups }, difficulty?.difficulty),
+        block: renderRaid({ metric_unit: payload.metric_unit, zone_groups: difficulty?.zone_groups }, difficulty?.difficulty),
       }));
       const container = node("div", "spec-module-raid-tabs");
       const tabList = node("div", "spec-module-raid-tablist");
@@ -182,7 +182,7 @@
       group.append(rankingList(zoneBosses, (boss) => ({
         title: value(boss, ["boss_name", "name"]),
         detail: sampleDetail(boss, [value(boss?.kill_time, ["median_fmt"], "")]),
-        metric: `中位 DPS ${metric(value(boss?.dps, ["median", "avg"], "—"))}`,
+        metric: `${payload.metric_unit === "HPS" ? "中位 HPS" : "中位 DPS"} ${metric(value(boss?.dps, ["median", "avg"], "—"))}`,
         detail_url: overviewDetailUrl("raid", boss.boss_id, difficulty),
       }), { ranked: false }));
       container.append(group);

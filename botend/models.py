@@ -240,6 +240,9 @@ class PtrMplusSample(models.Model):
     character_name = models.CharField(max_length=80)
     realm = models.CharField(max_length=80, blank=True, default='')
     region = models.CharField(max_length=16, blank=True, default='')
+    total_healing = models.BigIntegerField(null=True, blank=True)
+    hps = models.FloatField(null=True, blank=True)
+    active_hps = models.FloatField(null=True, blank=True)
     total_damage = models.BigIntegerField(default=0)
     dps = models.FloatField(default=0.0)
     active_dps = models.FloatField(default=0.0)
@@ -3597,6 +3600,8 @@ class SpecDungeonRanking(models.Model):
     region = models.CharField("区域", max_length=10, null=True, blank=True, help_text="区域")
 
     # 实战数据
+    # WCL amount 沿用既有 dps 物理列，必须结合 metric 解读。
+    metric = models.CharField(max_length=16, default='dps', db_index=True)
     dps = models.FloatField("DPS", help_text="原始 DPS")
     keystone_level = models.IntegerField("钥石等级", null=True, blank=True, help_text="钥石等级")
     clear_time = models.IntegerField("通关时间(ms)", null=True, blank=True, help_text="通关时间(ms)")
@@ -3654,6 +3659,8 @@ class SpecRaidRanking(models.Model):
     region = models.CharField("区域", max_length=10, null=True, blank=True, help_text="区域")
 
     # 实战数据
+    # WCL amount 沿用既有 dps 物理列，必须结合 metric 解读。
+    metric = models.CharField(max_length=16, default='dps', db_index=True)
     dps = models.FloatField("DPS", help_text="原始 DPS")
     kill_time = models.IntegerField("击杀时间(ms)", null=True, blank=True, help_text="击杀时间(ms)")
 

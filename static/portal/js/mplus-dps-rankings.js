@@ -3,10 +3,18 @@
 const publishedImageUrl = window.publishedImageUrl || (() => '');
 
     const state = {
-        payload: null, activeScope: 'overall', source: 'local', localScope: 'overall',
+        localRole: 'dps', payload: null, activeScope: 'overall', source: 'local', localScope: 'overall',
         mythicRole: 'damage', localPayload: null, mythicPayload: null,
         filters: {season: '', dungeon: '0', period: ''}, cache: new Map(), requestId: 0,
     };
+    const roleGroup = document.getElementById('local-roles');
+    const unit = () => state.source === 'local' && state.localRole === 'healer' ? 'HPS' : 'DPS';
+    roleGroup?.addEventListener('click', event => {
+        const role = event.target.closest('[data-local-role]')?.dataset.localRole;
+        if (!role || !state.localPayload) return;
+        state.localRole = role;
+        render(state.localPayload);
+    });
     const tabs = document.getElementById('mplus-rank-tabs');
     const list = document.getElementById('mplus-rank-list');
     const status = document.getElementById('mplus-rank-status');
@@ -141,15 +149,15 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
         const bands = names.map((tier, index) => {
             const step = 6 - index;
             const range = !valid.length ? '—' : minimum === maximum
-                ? (index === 0 ? `约 ${compact.format(maximum)} DPS · 并列 S` : '—')
-                : offset ? `约 ${compact.format(minimum)} + (${bounds[step]}～${bounds[step + 1]}) DPS`
-                    : `约 ${bounds[step]}～${bounds[step + 1]} DPS`;
-            const title = !valid.length ? '当前范围暂无有效平均 DPS，未知不评级'
-                : minimum === maximum ? `当前范围全部有效平均 DPS = ${minimum}，并列 S（含明确 0）`
-                    : `精确区间：[${minimum} + (${maximum} - ${minimum}) × ${step}/7, ${minimum} + (${maximum} - ${minimum}) × ${step + 1}/7${index === 0 ? ']' : ')'} DPS；边界归高档；左侧为约值${offset ? '，加号前为最低值的约数，括号为相对精确最低值的增量约数' : ''}`;
+                ? (index === 0 ? `约 ${compact.format(maximum)} ${unit()} · 并列 S` : '—')
+                : offset ? `约 ${compact.format(minimum)} + (${bounds[step]}～${bounds[step + 1]}) ${unit()}`
+                    : `约 ${bounds[step]}～${bounds[step + 1]} ${unit()}`;
+            const title = !valid.length ? `当前范围暂无有效平均 ${unit()}，未知不评级`
+                : minimum === maximum ? `当前范围全部有效平均 ${unit()} = ${minimum}，并列 S（含明确 0）`
+                    : `精确区间：[${minimum} + (${maximum} - ${minimum}) × ${step}/7, ${minimum} + (${maximum} - ${minimum}) × ${step + 1}/7${index === 0 ? ']' : ')'} ${unit()}；边界归高档；左侧为约值${offset ? '，加号前为最低值的约数，括号为相对精确最低值的增量约数' : ''}`;
             return [0, tier, range, title];
         });
-        if (values.some(value => value === null)) bands.push([0, '—', '暂无有效平均 DPS', '未知不补零、不评级']);
+        if (values.some(value => value === null)) bands.push([0, '—', `暂无有效平均 ${unit()}`, '未知不补零、不评级']);
         return {tiers, bands};
     }
 
@@ -235,7 +243,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
                 card.style.setProperty('--class-color', classColor);
                 card.setAttribute(
                     'aria-label',
-                    `${row.class_name_cn} ${row.spec_name_cn}，${tier} 评级，平均 DPS ${averageText}`
+                    `${row.class_name_cn} ${row.spec_name_cn}，${tier} 评级，平均 ${unit()} ${averageText}`
                 );
 
                 const icon = element('img');
@@ -283,18 +291,18 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
         if (!rows.length) {
             list.hidden = true;
             status.hidden = false;
-            status.textContent = state.source === 'mythicstats' ? (state.mythicPayload?.snapshot?.state === 'pending'
+            status.textContent = unit() === 'HPS' ? '当前范围暂无治疗量样本' : state.source === 'mythicstats' ? (state.mythicPayload?.snapshot?.state === 'pending'
                 ? state.mythicPayload.snapshot.message : '当前筛选范围暂无该职责的 DPS 数据') : state.activeScope === 'overall'
                 ? '暂无覆盖全部赛季副本的专精数据'
-                : '该副本暂无可用 DPS 样本';
+                : `该副本暂无可用 ${unit()} 样本`;
             return;
         }
 
         const dpsScale = Math.max(leaderAverage, ...rows.map((row) => Number(row.highest_dps || 0)), 1);
         const heading = element('div', 'mplus-rank-list-heading');
         heading.append(
-            element('h2', '', '平均 DPS 排名'),
-            element('span', '', '实色：平均 DPS · 虚色 / 虚线：最高 DPS')
+            element('h2', '', `平均 ${unit()} 排名`),
+            element('span', '', `实色：平均 ${unit()} · 虚色 / 虚线：最高 ${unit()}`)
         );
         list.appendChild(heading);
         const header = element('div', 'mplus-rank-header');
@@ -314,7 +322,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
                 element('span', 'mplus-rank-extra-header', '排名变化')
             );
         }
-        header.appendChild(element('span', '', '专精 / DPS 对比'));
+        header.appendChild(element('span', '', `专精 / ${unit()} 对比`));
         list.appendChild(header);
 
         let previousTier = null;
@@ -360,7 +368,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
             const peak = Math.max(0, Math.min(100, Number(row.highest_dps || 0) / dpsScale * 100));
             const plot = element('a', 'mplus-rank-plot');
             setDetailLink(plot, row);
-            plot.setAttribute('aria-label', `${row.spec_name_cn}，平均 DPS ${averageText}，最高 DPS ${formatDps(row.highest_dps)}`);
+            plot.setAttribute('aria-label', `${row.spec_name_cn}，平均 ${unit()} ${averageText}，最高 ${unit()} ${formatDps(row.highest_dps)}`);
             const icon = element('img');
             icon.src = specIconUrl(row);
             icon.alt = '';
@@ -384,7 +392,14 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
     }
 
     function render(payload) {
-        state.payload = payload;
+        const rankings = payload.role_rankings?.[state.localRole] || (state.localRole === 'dps' ? payload.rankings : {});
+        state.payload = {...payload, rankings};
+        Array.from(roleGroup.children).forEach(button => {
+            const active = button.dataset.localRole === state.localRole;
+            button.classList.toggle('active', active);
+            button.setAttribute('aria-pressed', String(active));
+        });
+        updateHeadings();
         const generated = payload.generated_at;
         const source = payload.source_updated_at;
         updated.textContent = `生成 ${formatTimestamp(generated)}${source ? ` · 来源 ${formatTimestamp(source)}` : ''}`;
@@ -396,13 +411,13 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
             : '平均 DPS 为入选样本的算术平均';
         const explanation = element('dl', 'mplus-rank-explanation');
         const notes = [
-            ['数据来源', '来自本站收录的 Warcraft Logs（WCL）当前赛季大秘境实战日志排名，仅统计输出专精，DPS 使用 WCL 提供的数值。'],
-            ['样本筛选', `每个专精、每个副本最多取 ${sampleCap} 条记录：优先高层钥石，同层按 DPS 从高到低选择，只保留不低于该层中位数的记录；同一地区、服务器、角色仅保留一条。因此，本榜反映筛选后样本的表现。`],
+            ['数据来源', '来自本站收录的 Warcraft Logs（WCL）当前赛季大秘境实战日志排名，按职责单独排名，DPS 使用 WCL 提供的数值。'],
+            ['样本筛选', `每个专精、每个副本最多取 ${sampleCap} 条记录：按 WCL 榜单顺序选取有战斗引用的角色；同一地区、服务器、角色仅保留一条。因此，本榜反映筛选后样本的表现。`],
             ['数值计算', `单副本：${averageExplanation}；最高 DPS 为样本中的原始最大值，不做时间折减。总计：需在全部 ${required} 个副本均有样本；平均与最高分别按各副本的最终样本数加权，公式为 Σ（副本数值 × 样本数）÷ 总样本数。总计的最高值也是加权结果。`],
             ['评级规则', '按平均 DPS 从高到低排名；总计与各副本按自身有效平均 DPS 的最高值与最低值之差等分为 7 档，最高 S、最低 F。令 m 为本范围最低平均 DPS、M 为最高平均 DPS，档位序号 = min(6, floor(7 × (平均 DPS − m) ÷ (M − m)))，0 至 6 对应 F、E、D、C、B、A、S；精确边界归高档，同值同档。单条或全同值（含明确 0）并列 S，未知不补零、不评级。左侧及下列 DPS 区间为约值；极小差值使用「最低值约数 + 相对精确最低值的增量约数」展示，精确区间公式见悬停说明。最高 DPS 仅供参考，不参与排名和评级。'],
         ];
         notes.forEach(([label, text]) => {
-            explanation.append(element('dt', '', label), element('dd', '', text));
+            explanation.append(element('dt', '', label), element('dd', '', text.replaceAll('DPS', unit())));
         });
         const bands = element('div', 'mplus-rank-explanation-bands');
         explanation.lastElementChild.appendChild(bands);
@@ -499,7 +514,16 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
         renderRankings();
     }
 
+    function updateHeadings() {
+        document.querySelectorAll('h1, .mplus-rank-eyebrow, #mplus-rank-tier-title').forEach(node => {
+            node.textContent = node.textContent.replace(/DPS|HPS/g, unit());
+        });
+        if (document.title) document.title = document.title.replace(/DPS|HPS/g, unit());
+    }
+
     async function loadSource() {
+        if (roleGroup) roleGroup.hidden = state.source !== 'local';
+        updateHeadings();
         const requestId = ++state.requestId;
         const source = state.source;
         content.setAttribute('aria-busy', 'true');

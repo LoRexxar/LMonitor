@@ -21,6 +21,7 @@
         day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
     });
     let role = 'dps';
+    const unit = () => role === 'healer' ? 'HPS' : 'DPS';
     let scope = 'overall';
     let payload = null;
     let pending = true;
@@ -121,16 +122,16 @@
         const sample = metric('样本', row.sample_size + '/' + row.sample_cap, 'mplus-rank-extra');
         if (row.low_sample) sample.append(element('small', 'ptr-rank-low', '样本不足'));
         stats.append(element('span', 'mplus-rank-tier tier-' + tierKey, tier),
-            metric('平均', average, 'primary'), metric('最高', peak, 'peak'), sample,
+            metric('平均 ' + unit(), average, 'primary'), metric('最高 ' + unit(), peak, 'peak'), sample,
             metric('均层', '+' + Number(row.avg_keystone_level).toFixed(1), 'mplus-rank-extra'));
         entry.append(stats);
 
         const plot = specLink(row, 'mplus-rank-plot');
         const identity = row.spec_name_cn + row.class_name_cn;
         const dungeons = (row.dungeon_breakdown || []).map(part => part.dungeon_name + ' ' + part.count);
-        plot.title = [identity, '最低 ' + number.format(row.lower_dps), '中位 ' + number.format(row.median_dps),
+        plot.title = [identity, unit(), '最低 ' + number.format(row.lower_dps), '中位 ' + number.format(row.median_dps),
             '最高 ' + number.format(row.highest_dps), ...dungeons].join(' · ');
-        plot.setAttribute('aria-label', identity + '，平均 DPS ' + average + '，最高 DPS ' + peak);
+        plot.setAttribute('aria-label', identity + '，平均 ' + unit() + ' ' + average + '，最高 ' + unit() + ' ' + peak);
         const track = element('span', 'mplus-rank-track');
         const peakBar = element('span', 'mplus-rank-peak-bar');
         const averageBar = element('span', 'mplus-rank-average-bar');
@@ -145,6 +146,15 @@
     }
 
     function render() {
+        document.querySelectorAll('[data-metric-unit]').forEach(node => { node.textContent = unit(); });
+        for (const selector of ['[data-rank-dedup]', '[data-rank-bands]']) {
+            const node = pick(selector);
+            node.textContent = node.textContent.replace(/DPS|HPS/g, unit());
+        }
+        document.querySelectorAll('h1, .mplus-rank-eyebrow').forEach(node => {
+            node.textContent = node.textContent.replace(/DPS|HPS/g, unit());
+        });
+        document.title = document.title.replace(/DPS|HPS/g, unit());
         for (const button of roles) {
             const active = button.dataset.role === role;
             button.classList.toggle('active', active);
@@ -162,7 +172,7 @@
         tierBoard.hidden = list.hidden = !rows.length;
         status.hidden = Boolean(rows.length);
         retry.hidden = !error;
-        status.textContent = pending ? '正在加载 PTR 榜单…' : message || '此范围暂无该角色的限时样本。';
+        status.textContent = pending ? '正在加载 PTR 榜单…' : message || (role === 'healer' ? '暂无治疗量样本' : '此范围暂无该角色的限时样本。');
         if (!rows.length) return;
 
         renderTiers(rows);

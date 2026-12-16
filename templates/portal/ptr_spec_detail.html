@@ -31,14 +31,14 @@
         <a href="{{ spec.detail_url }}" aria-current="page">大秘境统计</a>
         <a href="{{ simulator_url }}">PTR 天赋模拟器</a>
         <a href="{% url 'portal_ptr_specs' %}">PTR 全职业数据</a>
-        <a href="{% url 'portal_ptr_mplus_dps_rankings' %}">PTR 大秘境 DPS 榜单</a>
+        <a href="{% url 'portal_ptr_mplus_dps_rankings' %}">PTR 大秘境排行</a>
     </nav>
     {% if summary.sample_size %}
     <div class="detail-section">
         <h2>{{ summary.dungeon_name|default:'全副本综合' }}</h2>
         <details class="text-muted">
             <summary>PTR 选样口径与副本贡献</summary>
-            <p>按限时钥石层数和战斗时间选样，入选日志等权平均。</p>
+            <p>{{ spec.metric_label }} · 按限时钥石层数和战斗时间选样，入选日志等权平均。</p>
             {% for source in summary.field_sources.values %}<p>{{ source }}</p>{% endfor %}
             <ul class="ptr-detail-dungeons">
                 {% for part in summary.dungeon_breakdown %}<li>{{ part.dungeon_name }} · {{ part.count }} 份</li>{% endfor %}
@@ -46,10 +46,10 @@
         </details>
         {% if summary.dps %}
         <div class="stat-cards stat-strip">
-            <div class="stat-card"><div class="stat-label">平均 DPS</div><div class="stat-value">{{ summary.dps.avg|floatformat:'0g' }}</div></div>
+            <div class="stat-card"><div class="stat-label">平均 {{ metric_unit|default:"DPS" }}</div><div class="stat-value">{{ summary.dps.avg|floatformat:'0g' }}</div></div>
             <div class="stat-card"><div class="stat-label">中位数</div><div class="stat-value">{{ summary.dps.median|floatformat:'0g' }}</div></div>
-            <div class="stat-card highlight"><div class="stat-label">最高 DPS</div><div class="stat-value">{{ summary.dps.max|floatformat:'0g' }}</div></div>
-            <div class="stat-card"><div class="stat-label">最低 DPS</div><div class="stat-value">{{ summary.dps.min|floatformat:'0g' }}</div></div>
+            <div class="stat-card highlight"><div class="stat-label">最高 {{ metric_unit|default:"DPS" }}</div><div class="stat-value">{{ summary.dps.max|floatformat:'0g' }}</div></div>
+            <div class="stat-card"><div class="stat-label">最低 {{ metric_unit|default:"DPS" }}</div><div class="stat-value">{{ summary.dps.min|floatformat:'0g' }}</div></div>
         </div>
         {% endif %}
         <div class="stat-cards stat-strip">
@@ -230,7 +230,7 @@
                                         <div class="talent-choice-popup-rate">{{ option.usage_pct }}% · {{ option.count }} 人</div>
                                         {% if option.top_players %}
                                         <div class="talent-tooltip-top-players is-compact">
-                                            <div class="talent-tooltip-top-title">Top DPS</div>
+                                            <div class="talent-tooltip-top-title">Top {{ metric_unit|default:"DPS" }}</div>
                                             {% for player in option.top_players %}
                                             <div class="talent-tooltip-player-row">
                                                 <span class="talent-tooltip-player-name" title="{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %}">{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %}</span>
@@ -263,7 +263,7 @@
                                     {% endif %}
                                     {% if node.top_players %}
                                     <div class="talent-tooltip-top-players">
-                                        <div class="talent-tooltip-top-title">Top 5 DPS</div>
+                                        <div class="talent-tooltip-top-title">Top 5 {{ metric_unit|default:"DPS" }}</div>
                                         {% for player in node.top_players %}
                                         <div class="talent-tooltip-player-row">
                                             <span class="talent-tooltip-player-name" title="{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %}">{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %}</span>
@@ -406,7 +406,7 @@
             <div class="ptr-detail-table-scroll" tabindex="0" role="region" aria-label="入选限时日志明细">
                 <table class="data-table ptr-runs-table">
                     <thead>
-                        <tr><th scope="col">名次</th><th scope="col">角色 / 服务器</th><th scope="col">副本</th><th scope="col">层数</th><th scope="col">通关</th><th scope="col">整场 DPS</th><th scope="col">装等</th><th scope="col">有效层数</th><th scope="col">战斗时间（北京时间）</th><th scope="col">报告</th></tr>
+                        <tr><th scope="col">名次</th><th scope="col">角色 / 服务器</th><th scope="col">副本</th><th scope="col">层数</th><th scope="col">通关</th><th scope="col">整场 {{ metric_unit|default:"DPS" }}</th><th scope="col">活跃 {{ metric_unit }}</th><th scope="col">装等</th><th scope="col">有效层数</th><th scope="col">战斗时间（北京时间）</th><th scope="col">报告</th></tr>
                     </thead>
                     <tbody>
                     {% for run in runs %}
@@ -414,7 +414,7 @@
                         <td>{{ run.rank }}</td>
                         <th scope="row">{{ run.character_name }}<small>{{ run.realm|default:'未知服务器' }}</small></th>
                         <td>{{ run.dungeon_name }}</td><td>+{{ run.keystone_level }}</td><td>{{ run.clear_time_fmt|default:'—' }}</td>
-                        <td>{{ run.dps|floatformat:'0g' }}</td><td>{{ run.item_level|floatformat:1|default:'—' }}</td>
+                        <td>{{ run.dps|floatformat:'0g' }}</td><td>{{ run.active_dps|floatformat:'0g' }}</td><td>{{ run.item_level|floatformat:1|default:'—' }}</td>
                         <td>{{ run.effective_level|floatformat:2 }}</td>
                         <td>{% if run.started %}<time datetime="{{ run.started|date:'c' }}">{{ run.started|timezone:'Asia/Shanghai'|date:'m-d H:i' }}</time>{% else %}—{% endif %}</td>
                         <td>{% if run.wcl_url %}<a href="{{ run.wcl_url }}" target="_blank" rel="noopener noreferrer">WCL 日志</a>{% else %}—{% endif %}</td>
@@ -426,7 +426,7 @@
         </section>
     </div>
     {% else %}
-    <p class="empty-state">还没有此专精的 PTR 限时样本。榜单会随采集更新。</p>
+    <p class="empty-state">{% if spec.metric == 'hps' %}暂无治疗量 (HPS) 样本。{% else %}还没有此专精的 PTR 限时样本。{% endif %}榜单会随采集更新。</p>
     {% endif %}
 </div>
 {% endblock %}

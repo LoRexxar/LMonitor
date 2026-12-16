@@ -634,3 +634,13 @@ QUALITY_CN = {
     6: "神器",
     7: "传家宝",
 }
+
+
+def spec_ranking_metric(class_name, spec_name):
+    return 'hps' if SPEC_ROLE.get((class_name, spec_name)) == 'healer' else 'dps'
+
+
+def ranking_labels(class_name, spec_name):
+    metric = spec_ranking_metric(class_name, spec_name)
+    return dict(metric=metric, metric_unit=metric.upper(),
+                metric_label='治疗量 (HPS)' if metric == 'hps' else '伤害 (DPS)')

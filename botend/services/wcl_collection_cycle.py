@@ -3,6 +3,7 @@
 控制状态只保存引用。锁顺序为任务、租约、赛季、周期；网络和聚合计算在事务外执行，
 榜单替换与最终文件发布仍验证周期所有权，发布失败时优先恢复发布。
 """
+from botend.constants.wow import spec_ranking_metric
 import json
 import logging
 from contextlib import contextmanager
@@ -161,7 +162,7 @@ def freeze_samples(cycle, season, identities, *, allow_partial=False, retry_at=N
                     scopes[str(enc['id'])] = previous[str(enc['id'])]
                     continue
                 rows = SpecDungeonRanking.objects.filter(season_id=season.pk,
-                    dungeon_id=enc['id'], class_name=class_name, spec_name=spec_name)
+                    dungeon_id=enc['id'], class_name=class_name, spec_name=spec_name, metric=spec_ranking_metric(class_name, spec_name))
                 scopes[str(enc['id'])] = [row['id'] for row in _select_dungeon_sample_records(
                     rows, max_samples=100, hydrate_fields=('id',))]
             selected[f'{class_name}/{spec_name}'] = scopes

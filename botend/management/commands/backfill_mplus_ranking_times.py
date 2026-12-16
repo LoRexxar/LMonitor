@@ -10,7 +10,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from botend.models import SeasonMeta, SpecDungeonRanking
-from botend.constants.wow import CLASS_SPEC_MAP, SPEC_ROLE
+from botend.constants.wow import CLASS_SPEC_MAP, SPEC_ROLE, spec_ranking_metric
 from botend.services import spec_aggregation_cache as cache
 from botend.services.stats_storage_codec import unpack_detail
 from botend.services.wcl_ranking_time import parse_ranking_fight_started_at
@@ -50,7 +50,7 @@ def read_dates(scope):
     fingerprint = None
     complete = False
     for page in range(1, MAX_PAGES + 1):
-        name = ('ranking-page:{dungeon_id}:{class_name}:{spec_name}:dps:None:' + str(page)).format(**scope)
+        name = ('ranking-page:{dungeon_id}:{class_name}:{spec_name}:{metric}:None:' + str(page)).format(**scope)
         path = cache.work_path(scope['season_id'], name)
         data = cache._read_file(path)
         if data is None:
@@ -126,6 +126,7 @@ class Command(BaseCommand):
         parser.add_argument('--dungeon', type=int)
         parser.add_argument('--class', dest='class_name', choices=tuple(CLASS_SPEC_MAP))
         parser.add_argument('--spec')
+        parser.add_argument('--role', choices=('dps', 'healer', 'tank'), default='dps')
         parser.add_argument('--apply', action='store_true', default=False)
 
     def handle(self, *args, **options):
@@ -148,9 +149,10 @@ class Command(BaseCommand):
         partial = False
         scope_count = 0
         for dungeon, cls, spec in scopes.iterator(chunk_size=100):
-            if SPEC_ROLE.get((cls, spec)) != 'dps':
+            if SPEC_ROLE.get((cls, spec)) != options['role']:
                 continue
-            scope = dict(season_id=season_id, dungeon_id=dungeon, class_name=cls, spec_name=spec)
+            scope = dict(season_id=season_id, dungeon_id=dungeon, class_name=cls, spec_name=spec,
+                         metric=spec_ranking_metric(cls, spec))
             counts, complete = backfill_scope(scope, apply=options['apply'])
             incomplete = not complete or bool(counts['unknown'] or counts['conflict'])
             partial |= incomplete

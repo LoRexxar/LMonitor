@@ -311,7 +311,7 @@ def aggregate_raid_burst(season, class_name, spec_name, *, guard, source_cutoff=
                      'key': f'{season.id}/{class_name}/{spec_name}/{difficulty}/{boss_id}',
                      'label': f"{'史诗' if difficulty == 5 else '英雄'} · {RAID_BOSS_CN.get(encounter['name'], encounter['name'])} · {config['label']} · 赛季{season.id}"}
             with guard():
-                rows = SpecRaidRanking.objects.filter(
+                rows = SpecRaidRanking.objects.filter(metric='dps',
                     season_id=season.id, class_name=class_name, spec_name=spec_name,
                     boss_id=boss_id, difficulty=difficulty)
                 if source_cutoff is not None:

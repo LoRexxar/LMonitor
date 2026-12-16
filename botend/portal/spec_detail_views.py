@@ -36,6 +36,7 @@ def _validate_spec(class_name, spec_name):
 def _base_context(class_name, spec_name):
     """所有页面共用的上下文"""
     season = SpecStatsService.get_active_season()
+    from botend.constants.wow import ranking_labels
     nav = SpecStatsService.get_spec_nav(class_name, spec_name)
 
     all_specs = []
@@ -52,6 +53,7 @@ def _base_context(class_name, spec_name):
 
     return {
         'season': season,
+        **ranking_labels(class_name, spec_name),
         'nav': nav,
         'class_name': class_name,
         'spec_name': spec_name,

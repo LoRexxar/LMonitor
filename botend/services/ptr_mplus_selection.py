@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone as dt_timezone
 from math import isfinite
 from operator import itemgetter
 
+from botend.constants.wow import spec_ranking_metric
 from django.utils import timezone
 
 from botend.constants.wow import DUNGEON_CN
@@ -30,7 +31,7 @@ DEFAULT_PTR_DUNGEON_TIMERS = {
     )
 }
 SAMPLE_FIELDS = ('actor_id', 'class_name', 'spec_name', 'role', 'character_name', 'realm', 'region',
-                 'total_damage', 'dps', 'active_dps', 'item_level', 'has_combatant_info', 'created_at', 'updated_at')
+                 'total_healing', 'hps', 'active_hps', 'total_damage', 'dps', 'active_dps', 'item_level', 'has_combatant_info', 'created_at', 'updated_at')
 FIGHT_FIELDS = ('fight_started_at', 'report_code', 'fight_id', 'encounter_id', 'dungeon_name', 'keystone_level',
                 'keystone_time_ms', 'par_time_ms', 'rating', 'is_timed')
 
@@ -168,13 +169,16 @@ def _rank_spec_samples(samples, *, as_of, min_keystone_level, decay_factor, deca
     by_spec = defaultdict(dict)
     for sample in samples:
         entry = _sample_entry(sample)
-        dps, level = numeric(entry.get('dps')), integer(entry.get('keystone_level'))
+        level = integer(entry.get('keystone_level'))
         encounter = integer(entry.get('encounter_id'))
         name = str(entry.get('character_name') or '').strip().casefold()
         started = _utc(entry.get('fight_started_at'))
         spec = entry.get('class_name'), entry.get('spec_name')
+        metric = spec_ranking_metric(*spec)
+        amount = numeric(entry.get(metric))
+        invalid_amount = amount is None or amount < 0 or (metric == 'dps' and amount == 0)
         if (entry.get('is_timed') is not True or level is None or level < min_keystone_level
-                or (rank_by_damage and (dps is None or dps <= 0)) or name in ('', 'anonymous') or not all(spec)
+                or (rank_by_damage and invalid_amount) or name in ('', 'anonymous') or not all(spec)
                 or started is None or (cutoff is not None and started < cutoff)
                 or encounter is None or encounter <= 0
                 or (encounter_id is not None and encounter != encounter_filter)):
@@ -184,7 +188,7 @@ def _rank_spec_samples(samples, *, as_of, min_keystone_level, decay_factor, deca
         if score is None:
             continue
         identity = (encounter, normalize_combatant_realm(entry.get('realm')), name)
-        order = (-score['effective_level'], -level, reference - started, -dps if rank_by_damage else 0,
+        order = (-score['effective_level'], -level, reference - started, -amount if rank_by_damage else 0,
                  str(entry.get('report_code') or ''), integer(entry.get('fight_id')) or 0,
                  integer(entry.get('actor_id')) or 0)
         characters = by_spec[spec]
@@ -192,7 +196,7 @@ def _rank_spec_samples(samples, *, as_of, min_keystone_level, decay_factor, deca
         if previous is None or order < previous[0]:
             characters[identity] = (order, {
                 **dict.fromkeys(FIGHT_FIELDS), **entry, **score,
-                'fight_started_at': started, 'encounter_id': encounter, 'keystone_level': level, 'dps': dps,
+                'fight_started_at': started, 'encounter_id': encounter, 'keystone_level': level, 'metric': metric, metric: amount,
             })
     return {spec: [entry for _, entry in sorted(characters.values(), key=itemgetter(0))]
             for spec, characters in sorted(by_spec.items())}

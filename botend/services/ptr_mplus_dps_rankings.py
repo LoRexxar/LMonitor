@@ -1,5 +1,6 @@
 """构建和读取独立的 PTR 大秘境 DPS 榜单。"""
 
+from botend.constants.wow import ranking_labels, spec_ranking_metric
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -21,7 +22,7 @@ LOW_SAMPLE_THRESHOLD = 5
 ROLES = (
     ('dps', '输出 (DPS)'),
     ('tank', '坦克'),
-    ('healer', '治疗'),
+    ('healer', '治疗量 (HPS)'),
 )
 
 
@@ -32,6 +33,7 @@ def ptr_mplus_snapshot_dir():
 def ptr_spec_identity(class_name, spec_name):
     return dict(
         _identity_payload(class_name, spec_name),
+        **ranking_labels(class_name, spec_name),
         role=SPEC_ROLE[(class_name, spec_name)],
         detail_url=f'/portal/ptr/spec/{quote(class_name, safe="")}/{quote(spec_name, safe="")}/',
     )
@@ -77,7 +79,8 @@ def _rank_scope(selected, config):
         if not rows:
             continue
         item = ptr_spec_identity(class_name, spec_name)
-        dps = [row['dps'] for row in rows]
+        metric = item['metric']
+        dps = [row[metric] for row in rows]
         levels = [row['keystone_level'] for row in rows]
         times = [row['fight_started_at'] for row in rows]
         item.update(sample_size=len(rows), sample_cap=config.sample_cap_per_spec,
@@ -86,6 +89,8 @@ def _rank_scope(selected, config):
                     avg_keystone_level=round(mean(levels), 1), min_keystone_level=min(levels),
                     max_keystone_level=max(levels), oldest_sample_at=min(times).isoformat(),
                     newest_sample_at=max(times).isoformat(), dungeon_breakdown=dungeon_breakdown(rows, config))
+        if metric == 'hps':
+            item.update(average_hps=mean(dps), median_hps=median(dps), lower_hps=min(dps), highest_hps=max(dps))
         by_role[item['role']].append(item)
     for items in by_role.values():
         _rank(items)
@@ -124,7 +129,8 @@ def build_ptr_dps_rankings_payload(config, *, samples_by_scope=None, as_of=None)
     all_scope_times = []
     for scope in scopes:
         key = scope['key']
-        selected = samples_by_scope.get(key, {})
+        selected = {identity: [row for row in rows if row.get(spec_ranking_metric(*identity)) is not None]
+                    for identity, rows in samples_by_scope.get(key, {}).items()}
         totals = selected_totals(selected)
         scope.update(has_samples=bool(totals['total_samples']), sample_count=totals['total_samples'])
         for role, items in _rank_scope(selected, config).items():
@@ -135,7 +141,7 @@ def build_ptr_dps_rankings_payload(config, *, samples_by_scope=None, as_of=None)
                            all_spec_count=sum(len(by_scope[key]) for by_scope in role_rankings.values()))
     updated_at = max(all_scope_times, default=config.last_synced_at)
     return dict(
-        branch='ptr', zone_id=config.zone_id,
+        metric_version=2, branch='ptr', zone_id=config.zone_id,
         season=dict(id=config.zone_id, key=f'ptr-zone-{config.zone_id}', name=config.season_name),
         generated_at=as_of.isoformat(), source_updated_at=updated_at.isoformat() if updated_at else None,
         roles=[dict(key=role, label=label) for role, label in ROLES],
@@ -154,7 +160,7 @@ def _load_snapshot(path, required_fields):
         payload = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None
-    if (isinstance(payload, dict) and payload.get('branch') == 'ptr'
+    if (isinstance(payload, dict) and payload.get('branch') == 'ptr' and payload.get('metric_version') == 2
             and type(payload.get('zone_id')) is int and isinstance(payload.get('generated_at'), str)
             and all(isinstance(payload.get(field), kind) for field, kind in required_fields.items())):
         return payload

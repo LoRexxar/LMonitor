@@ -5,7 +5,7 @@
 {% block title %}{{ nav.class_cn }} {{ nav.spec_cn }} - 专精总览{% endblock %}
 
 {% block extra_head %}
-<link rel="stylesheet" href="{% static 'portal/css/spec-overview.css' %}?v=20261027-player-badges-all">
+<link rel="stylesheet" href="{% static 'portal/css/spec-overview.css' %}?v=20261217-hps">
 {% endblock %}
 
 {% block content %}
@@ -42,7 +42,7 @@
                 <div><p class="spec-module-kicker">M+</p><h2>大秘境表现</h2></div>
                 <span class="spec-module-source" data-module-source>来源：Raider.IO 聚合</span>
             </header>
-            <p class="spec-module-context">按副本展示样本中的中位 DPS、平均钥石等级与通关时间；不是跨副本总排名。</p>
+            <p class="spec-module-context">按副本展示样本中的中位 {{ metric_unit|default:"DPS" }}、平均钥石等级与通关时间；不是跨副本总排名。</p>
             <div class="spec-module-state" data-module-state role="status">加载中…</div>
             <div class="spec-module-content" data-module-content hidden></div>
             <footer>更新时间：<time data-module-updated-at>等待数据</time></footer>
@@ -54,7 +54,7 @@
                 <div><p class="spec-module-kicker">团本</p><h2>团本表现</h2></div>
                 <span class="spec-module-source" data-module-source>来源：Warcraft Logs 聚合</span>
             </header>
-            <p class="spec-module-context">按团本与首领展示中位 DPS、击杀时长和样本量；不与大秘境或模拟数值混合比较。</p>
+            <p class="spec-module-context">按团本与首领展示中位 {{ metric_unit|default:"DPS" }}、击杀时长和样本量；不与大秘境或模拟数值混合比较。</p>
             <div class="spec-module-state" data-module-state role="status">加载中…</div>
             <div class="spec-module-content" data-module-content hidden></div>
             <footer>更新时间：<time data-module-updated-at>等待数据</time></footer>
@@ -67,5 +67,5 @@
 {% endblock %}
 
 {% block extra_script %}{{ block.super }}
-<script src="{% static 'portal/js/spec-overview.js' %}?v=20261027-player-badges-all" defer></script>
+<script src="{% static 'portal/js/spec-overview.js' %}?v=20261217-hps" defer></script>
 {% endblock %}

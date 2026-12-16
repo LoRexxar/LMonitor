@@ -1,4 +1,5 @@
 """Cached aggregate-file read models for the public specialization overview."""
+from botend.constants.wow import ranking_labels
 import json
 import hashlib
 from datetime import datetime, timezone
@@ -87,7 +88,7 @@ class SpecOverviewService:
         except OSError:
             projection_version = 0
         identity = (str(path.resolve()), sorted(expected_ids), projection_version)
-        key = 'spec-overview:summary-v4-log-only:' + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        key = 'spec-overview:summary-v5-metric:' + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         cached = cache.get(key)
         if cached is not None:
             return cached
@@ -177,7 +178,8 @@ class SpecOverviewService:
 
     @classmethod
     def mythic_plus(cls, class_name, spec_name):
-        return cls._mythic_plus_payload(*cls._aggregate('mythic-plus', class_name, spec_name))
+        result = cls._mythic_plus_payload(*cls._aggregate('mythic-plus', class_name, spec_name))
+        return dict(result, **ranking_labels(class_name, spec_name))
 
     @classmethod
     def _mythic_plus_payload(cls, data, mtime):
@@ -191,7 +193,8 @@ class SpecOverviewService:
     def raid(cls, class_name, spec_name):
         from botend.services.raid_instance_projection import project_raid_instances
         # Central journal metadata stays fresh even on a warm statistics cache.
-        return project_raid_instances(cls._raid_payload(*cls._aggregate('raid', class_name, spec_name)))
+        result = project_raid_instances(cls._raid_payload(*cls._aggregate('raid', class_name, spec_name)))
+        return dict(result, **ranking_labels(class_name, spec_name))
 
     @classmethod
     def _raid_payload(cls, data, mtime):

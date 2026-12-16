@@ -4,6 +4,7 @@ from collections import defaultdict
 from statistics import mean
 from urllib.parse import quote
 
+from botend.constants.wow import spec_ranking_metric
 from django.db.models import Q
 from django.utils import timezone
 
@@ -79,7 +80,11 @@ def _enrich_ptr_logs(records, class_name, spec_name):
 
 
 def _build_spec_summary(class_name, spec_name, selected_rows, config, as_of, provider):
-    records = [_log_record(row, config) for row in selected_rows]
+    metric = spec_ranking_metric(class_name, spec_name)
+    selected_rows = [row for row in selected_rows if row.get(metric) is not None]
+    # 共用统计器的 dps 参数代表当前专精每秒量，原始样本的伤害列保持不变。
+    records = [_log_record(dict(row, dps=row[metric], active_dps=row.get('active_' + metric)), config)
+               for row in selected_rows]
     stats = SpecStatsService._compute_dungeon_records(
         records, config.zone_id, None, '全副本综合', class_name, spec_name,
         full=True, include_talent_build_popularity=True, talent_provider=provider, data_branch='ptr',
@@ -88,7 +93,7 @@ def _build_spec_summary(class_name, spec_name, selected_rows, config, as_of, pro
     count = len(records)
     stats.update(
         ptr_spec_identity(class_name, spec_name),
-        branch='ptr', zone_id=config.zone_id, season_name=config.season_name, generated_at=as_of.isoformat(),
+        metric_version=2, branch='ptr', zone_id=config.zone_id, season_name=config.season_name, generated_at=as_of.isoformat(),
         sample_size=count, sample_cap=config.sample_cap_per_spec,
         low_sample=count < LOW_SAMPLE_THRESHOLD,
         avg_keystone_level=round(mean(record['keystone_level'] for record in records), 1) if count else None,
@@ -98,6 +103,9 @@ def _build_spec_summary(class_name, spec_name, selected_rows, config, as_of, pro
         selected_runs=[_selected_run(rank, row, record)
                        for rank, (row, record) in enumerate(zip(selected_rows, records), start=1)],
     )
+    if metric == 'hps':
+        for run in stats['selected_runs']:
+            run.update(hps=run['dps'], active_hps=run['active_dps'])
     stats.setdefault('talent_sample_size', 0)
     return stats
 
@@ -126,10 +134,12 @@ def _build_spec_snapshots(config, selected, as_of):
             spec.update(sample_size=count, sample_cap=cap, coverage=f'{count}/{cap}',
                         low_sample=summary['low_sample'], has_data=count > 0,
                         average_dps=summary.get('dps', {}).get('avg'), avg_keystone_level=summary['avg_keystone_level'])
+            if spec['metric'] == 'hps':
+                spec['average_hps'] = spec['average_dps']
             class_specs.append(spec)
         classes.append(dict(class_name=class_name, class_name_cn=CLASS_CN[class_name], specs=class_specs))
         specs.extend(class_specs)
-    index = dict(selected_totals(selected), branch='ptr', zone_id=config.zone_id,
+    index = dict(selected_totals(selected), metric_version=2, branch='ptr', zone_id=config.zone_id,
                  season_name=config.season_name, generated_at=as_of.isoformat(),
                  sample_cap_per_spec=config.sample_cap_per_spec,
                  talent_version_available=provider is not None,

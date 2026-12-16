@@ -93,6 +93,7 @@ def publish_fixture():
             PtrMplusSample.objects.create(
                 fight=fight, actor_id=1, class_name=class_name, spec_name=spec_name, role=SPEC_ROLE[class_name, spec_name],
                 character_name=name, realm='测试服务器', region='US', dps=dps + i * 4000,
+                hps=88000 + i * 4000 if class_name == "Evoker" else None,
                 active_dps=dps + 30000, item_level=380 + i,
             )
             if class_name == 'Druid':

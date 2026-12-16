@@ -17,6 +17,7 @@
 {% if stats_refresh_required %}<p role="status">统计口径或基础资料已更新，统计正在重新生成，请稍后重试。</p>{% else %}
 <div class="spec-detail-page">
     {% include "portal/spec_detail/_overview_identity_and_tabs.html" with active_tab="dungeons" %}
+    {% if metric == 'hps' %}<p class="text-muted">治疗量 (HPS) · 仅统计治疗日志，缺少样本时等待采集。</p>{% endif %}
 
     <h2>大秘境详细统计</h2>
     <nav class="spec-overview-links" aria-label="副本统计选择">
@@ -41,7 +42,7 @@
         {% if dungeon_detail.dps %}
         <div class="stat-cards stat-strip">
             <div class="stat-card">
-                <div class="stat-label">平均 DPS</div>
+                <div class="stat-label">平均 {{ metric_unit|default:"DPS" }}</div>
                 <div class="stat-value">{{ dungeon_detail.dps.avg|floatformat:0 }}</div>
             </div>
             <div class="stat-card">
@@ -49,7 +50,7 @@
                 <div class="stat-value">{{ dungeon_detail.dps.median|floatformat:0 }}</div>
             </div>
             <div class="stat-card highlight">
-                <div class="stat-label">最高 DPS</div>
+                <div class="stat-label">最高 {{ metric_unit|default:"DPS" }}</div>
                 <div class="stat-value">{{ dungeon_detail.dps.max|floatformat:0 }}</div>
             </div>
             <div class="stat-card">
@@ -293,7 +294,7 @@
                                         <div class="talent-choice-popup-rate">{{ option.usage_pct }}% · {{ option.count }} 人</div>
                                         {% if option.top_players %}
                                         <div class="talent-tooltip-top-players is-compact">
-                                            <div class="talent-tooltip-top-title">Top DPS</div>
+                                            <div class="talent-tooltip-top-title">Top {{ metric_unit|default:"DPS" }}</div>
                                             {% for player in option.top_players %}
                                             <div class="talent-tooltip-player-row">
                                                 <span class="talent-tooltip-player-name" title="{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %}">{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %}</span>
@@ -326,7 +327,7 @@
                                     {% endif %}
                                     {% if node.top_players %}
                                     <div class="talent-tooltip-top-players">
-                                        <div class="talent-tooltip-top-title">Top 5 DPS</div>
+                                        <div class="talent-tooltip-top-title">Top 5 {{ metric_unit|default:"DPS" }}</div>
                                         {% for player in node.top_players %}
                                         <div class="talent-tooltip-player-row">
                                             <span class="talent-tooltip-player-name" title="{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %}">{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %}</span>
@@ -460,11 +461,12 @@
         {% endif %}
 
         <div class="section-block">
-            <h4>Top 5 DPS</h4>
+            <h4>Top 5 {{ metric_unit|default:"DPS" }}</h4>
             {% if dungeon_detail.top5 %}
+            <div class="top-players-scroll" tabindex="0" role="region" aria-label="前五名详情">
             <table class="data-table">
                 <thead>
-                    <tr><th>#</th><th>角色</th><th>服务器</th><th>DPS</th><th>钥石</th><th>时间</th></tr>
+                    <tr><th>#</th><th>角色</th><th>服务器</th><th>{{ metric_unit|default:"DPS" }}</th><th>钥石</th><th>时间</th></tr>
                 </thead>
                 <tbody>
                 {% for r in dungeon_detail.top5 %}
@@ -479,6 +481,7 @@
                 {% endfor %}
                 </tbody>
             </table>
+            </div>
             {% else %}
             <div class="aggregation-pending">⏳ 数据等待聚合</div>
             {% endif %}
@@ -495,7 +498,7 @@
                 <div class="dungeon-meta">
                     <span>样本: {{ d.sample_size }}</span>
                     {% if d.dps %}
-                    <span>平均 DPS: <strong>{{ d.dps.avg|floatformat:0 }}</strong></span>
+                    <span>平均 {{ metric_unit|default:"DPS" }}: <strong>{{ d.dps.avg|floatformat:0 }}</strong></span>
                     <span>最高: <strong>{{ d.dps.max|floatformat:0 }}</strong></span>
                     {% endif %}
                     {% if d.keystone %}
@@ -516,7 +519,7 @@
                     {% endif %}
                 </div>
 
-                <!-- DPS 分布条 -->
+                <!-- {{ metric_unit|default:"DPS" }} 分布条 -->
                 {% if d.dps %}
                 <div class="dps-bar-wrap">
                     <div class="dps-bar">
@@ -583,7 +586,7 @@
 .dungeon-meta { display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.85em; color: #64748b; margin-bottom: 10px; }
 .dungeon-meta strong { color: #1e293b; }
 
-/* ===== DPS Bar Fix ===== */
+/* ===== {{ metric_unit|default:"DPS" }} Bar Fix ===== */
 .dps-bar-wrap { margin: 8px 0; }
 .dps-bar { position: relative; height: 6px; background: #f1f5f9; border-radius: 3px; }
 .dps-range { position: absolute; top: 0; height: 100%; background: #bfdbfe; border-radius: 3px; }
@@ -1277,6 +1280,7 @@
 }
 
 /* ===== Table ===== */
+.top-players-scroll { max-width: 100%; overflow-x: auto; }
 .data-table { width: 100%; border-collapse: collapse; font-size: 0.9em; }
 .data-table th { text-align: left; padding: 8px 12px; border-bottom: 2px solid #e5e7eb; color: #6b7280; font-weight: 600; }
 .data-table td { padding: 8px 12px; border-bottom: 1px solid #f1f5f9; }

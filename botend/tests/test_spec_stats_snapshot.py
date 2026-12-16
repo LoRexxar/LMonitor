@@ -194,8 +194,8 @@ class SpecStatsSnapshotTests(SimpleTestCase):
         # 此处固定当前手册的团本归属，单独验证统计文件读取边界。
         self.enterContext(patch('botend.services.raid_instance_projection.current_raid_encounter_rows',
                                 return_value=[(i, 99, '测试团本', 1) for i in range(1, 9)]))
-        self.publish('dungeon')
-        self.publish('raid')
+        self.publish('dungeon', dict(fixture('dungeon'), _data_contract='wcl-log-v2'))
+        self.publish('raid', dict(fixture('raid'), _data_contract='wcl-log-v2'))
         factory = RequestFactory()
         with patch.object(views, '_base_context', return_value={'season': self.season}), \
                 patch.object(views, 'render', side_effect=lambda req, tpl, ctx: dict(ctx)):

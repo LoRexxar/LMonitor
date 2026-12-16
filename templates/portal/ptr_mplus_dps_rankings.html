@@ -12,7 +12,7 @@
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
     <link rel="stylesheet" href="{% static 'portal/css/mplus-dps-rankings.css' %}?v=20261104_local_equal_range_readable_rail">
     <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus.css' %}?v=20261207_ptr_unified">
-    <script defer src="{% static 'portal/js/ptr-mplus-dps-rankings.js' %}?v=20261214_ptr_cap20_timers"></script>
+    <script defer src="{% static 'portal/js/ptr-mplus-dps-rankings.js' %}?v=20261217-hps"></script>
 </head>
 <body class="portal-bg font-sans">
     {% include 'portal/_header.html' %}
@@ -34,7 +34,7 @@
             <div class="mplus-rank-source-tabs" role="tablist" aria-label="角色">
                 <button type="button" id="ptr-role-dps" class="mplus-rank-source-tab active" role="tab" aria-selected="true" aria-controls="ptr-scope-results" data-role="dps">输出 (DPS)</button>
                 <button type="button" id="ptr-role-tank" class="mplus-rank-source-tab" role="tab" aria-selected="false" aria-controls="ptr-scope-results" tabindex="-1" data-role="tank">坦克</button>
-                <button type="button" id="ptr-role-healer" class="mplus-rank-source-tab" role="tab" aria-selected="false" aria-controls="ptr-scope-results" tabindex="-1" data-role="healer">治疗</button>
+                <button type="button" id="ptr-role-healer" class="mplus-rank-source-tab" role="tab" aria-selected="false" aria-controls="ptr-scope-results" tabindex="-1" data-role="healer">治疗量 (HPS)</button>
             </div>
             <div id="ptr-scope-results" role="tabpanel" aria-labelledby="ptr-role-dps" aria-busy="true">
                 <div class="mplus-rank-tabs" data-scope-tabs role="group" aria-label="统计范围">
@@ -52,9 +52,9 @@
                         <dt>选样口径</dt>
                         <dd data-rank-method>取 Zone {{ config.zone_id }} {{ config.min_keystone_level }} 层及以上限时战斗。连续 24 小时记为一天，分数为 {{ config.decay_factor }}^min(天数, {{ config.decay_cap_days }}) × {{ decay_gain }}^(层数 − {{ config.min_keystone_level }})。{% if config.cutoff_at %}仅统计配置的截止时间之后的战斗。{% else %}无硬性过期。{% endif %}</dd>
                         <dt>去重规则</dt>
-                        <dd data-rank-dedup>去重忽略 WCL 上传区服差异。同专精内每个角色在每个副本最多入选 1 份最高优先级限时日志。综合榜每专精总计最多 {{ config.sample_cap_per_spec }} 份，单副本榜各自最多 {{ config.sample_cap_per_spec }} 份。DPS 按样本等权平均。</dd>
+                        <dd data-rank-dedup>去重忽略 WCL 上传区服差异。同专精内每个角色在每个副本最多入选 1 份最高优先级限时日志。综合榜每专精总计最多 {{ config.sample_cap_per_spec }} 份，单副本榜各自最多 {{ config.sample_cap_per_spec }} 份。<span data-metric-unit>DPS</span> 按样本等权平均。</dd>
                         <dt>档位划分</dt>
-                        <dd data-rank-bands>同角色类型、同统计范围内，至少有 5 份样本的专精按平均 DPS 极差等分为 7 档（S–F）。样本不足的专精保留排序，档位显示为 —。</dd>
+                        <dd data-rank-bands>同角色类型、同统计范围内，至少有 5 份样本的专精按平均 <span data-metric-unit>DPS</span> 极差等分为 7 档（S–F）。样本不足的专精保留排序，档位显示为 —。</dd>
                         <dt>限时基准</dt>
                         <dd class="ptr-method-timers" data-method-timers>
                             {% for timer in timers %}{% if timer.par_time_ms %}<span>{{ timer.label }} {% widthratio timer.par_time_ms 1000 1 %} 秒</span>{% endif %}{% endfor %}
@@ -79,13 +79,13 @@
                         <span data-rank-count></span>
                     </div>
                     <div class="mplus-rank-legend">
-                        <span><i class="legend-average"></i>平均 DPS</span>
-                        <span><i class="ptr-rank-legend-peak"></i>最高 DPS</span>
+                        <span><i class="legend-average"></i>平均 <span data-metric-unit>DPS</span></span>
+                        <span><i class="ptr-rank-legend-peak"></i>最高 <span data-metric-unit>DPS</span></span>
                         <span>S–F 档位</span>
                     </div>
                     <div class="mplus-rank-header" aria-hidden="true">
                         <span>排名</span>
-                        <div class="mplus-rank-metrics-header"><span>档位</span><span>平均 DPS</span><span>最高 DPS</span><span>样本数</span><span>平均层数</span></div>
+                        <div class="mplus-rank-metrics-header"><span>档位</span><span>平均 <span data-metric-unit>DPS</span></span><span>最高 <span data-metric-unit>DPS</span></span><span>样本数</span><span>平均层数</span></div>
                         <span>职业专精</span>
                     </div>
                     <div data-rank-rows></div>
