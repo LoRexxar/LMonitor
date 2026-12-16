@@ -77,9 +77,10 @@ class JournalSnapshotTests(TestCase):
             PortalAdventureJournalArtView.as_view()(self.factory.get('/'), 99999)
         with self.assertNumQueries(0), self.assertRaises(Http404):
             PortalAdventureJournalTooltipView.as_view()(self.factory.get('/'), 10, 'item', 99999)
-        with patch('botend.services.journal_tooltip.tooltip', return_value={'name': '物品详情'}), self.assertNumQueries(0):
+        with patch('botend.services.journal_tooltip.tooltip', side_effect=AssertionError('不应实时读取')) as live, self.assertNumQueries(0):
             result = PortalAdventureJournalTooltipView.as_view()(self.factory.get('/'), 10, 'item', 60)
-        self.assertEqual(json.loads(result.content)['name'], '物品详情')
+        live.assert_not_called()
+        self.assertEqual(json.loads(result.content)['name'], '普通饰品')
 
     def test_role_trees_and_catalog_filters_match_browser_and_do_not_mutate_files(self):
         files.refresh_journal_snapshot()

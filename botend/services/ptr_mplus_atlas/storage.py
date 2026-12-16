@@ -3,31 +3,36 @@
 import hashlib
 import json
 from collections import Counter, defaultdict
+from copy import deepcopy
+from itertools import zip_longest
 from datetime import timedelta
 from pathlib import Path
 from statistics import median
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from botend.models import PtrAtlasAsset, PtrAtlasAttempt, PtrAtlasBuild, PtrAtlasDungeon, PtrAtlasSample, PtrMplusFight
+from botend.models import PtrAtlasAsset, PtrAtlasAttempt, PtrAtlasBuild, PtrAtlasDungeon, PtrAtlasSample, PtrMplusFight, PtrMplusSample
 from botend.services.ptr_mplus_collector import PtrWclClient
-from .client_data import build_sources, creature_data, map_data, spell_data
+from .client_data import ALERT_KEYS, build_sources, creature_data, map_data, spell_data
+from .localization import localize, official_text
 from .npc_control import control_groups, fetch_control
-from .observations import BOSS_NPCS, MAPS, ZONE, collect_observations, duplicate_run, fight_evidence
+from .observations import BOSS_NPCS, MAPS, ZONE, collect_observations, duplicate_run, fight_evidence, roster
 from .wcl import SampleUnavailable, fetch_report
 
-DAILY_FIGHTS = 4
-PUBLIC_SAMPLE_LIMIT = 20
-DEFAULT_BUILD = '12.2.0.71371'
+PUBLIC_SAMPLE_LIMIT = 5
+MIN_KEYSTONE_LEVEL = 15
+DAILY_FIGHTS = 2 * len(MAPS) * PUBLIC_SAMPLE_LIMIT
+DEFAULT_BUILD = '12.2.0.71509'
 ROLES = ('boss', 'summon', 'enemy', 'unknown')
 
 
 def current_build():
-    return PtrAtlasBuild.objects.filter(zone_id=ZONE).order_by('-released_at', '-version').first()
+    return PtrAtlasBuild.objects.filter(zone_id=ZONE, version__startswith='12.2.').defer(
+        'sources', 'translations').order_by('-released_at', '-version').first()
 
 
 def asset_rows(images):
@@ -59,7 +64,8 @@ def first_activity(review):
 
 def summarize(dungeon, samples):
     client_data = dungeon.client_data
-    projection = {key: client_data[key] for key in ('id', 'name', 'icon', 'floors', 'bosses')}
+    projection = {key: client_data[key] for key in ('id', 'name', 'icon', 'floors')}
+    projection['bosses'] = deepcopy(client_data['bosses'])
     units, runs, controls = {}, [], []
     progress = defaultdict(list)
     used_spells = set()
@@ -111,17 +117,69 @@ def summarize(dungeon, samples):
             used_spells.update(map(str, boss['spells']))
     used_spells.update(str(effect['trigger']) for sid in list(used_spells)
                        for effect in client_data['spells'].get(sid, {}).get('effects', []) if effect.get('trigger'))
-    return dict(projection, runs=runs, units=unit_list, controls=controls,
-                spells={sid: client_data['spells'][sid] for sid in sorted(used_spells)
-                        if sid in client_data['spells']})
+    spells = {sid: dict(client_data['spells'].get(sid, {})) for sid in sorted(used_spells)}
+    for unit in unit_list:
+        for spell in unit['spells']:
+            sid = str(spell['id'])
+            if spell.get('original') and not spells[sid].get('name'):
+                spells[sid]['name'] = spell['original']
+    for sid, spell in spells.items():
+        mask = client_data.get('journal_flags', {}).get(sid, 0)
+        spell['alerts'] = [key for i, key in enumerate(ALERT_KEYS) if mask & (1 << i)]
+    return dict(projection, runs=runs, units=unit_list, controls=controls, spells=spells)
+
+
+def known_teams():
+    teams = defaultdict(list)
+    for code, fid, name, realm in PtrMplusSample.objects.filter(
+            fight__zone_id=ZONE, fight__encounter_id__in=MAPS,
+            fight__keystone_level__gte=MIN_KEYSTONE_LEVEL).values_list(
+                'fight__report_code', 'fight__fight_id', 'character_name', 'realm').iterator():
+        teams[code, fid].append((name, realm))
+    return {key: roster(pairs) for key, pairs in teams.items()}
+
+
+def backfill(build, teams):
+    changes = []
+    for sample in PtrAtlasSample.objects.filter(dungeon__build=build).defer('observations'):
+        players = teams.get((sample.report_code, sample.fight_id))
+        if players and not sample.evidence.get('players'):
+            sample.evidence['players'] = players
+            changes.append(sample)
+    PtrAtlasSample.objects.bulk_update(changes, ['evidence'], batch_size=200)
+    # 已采但早期缺名单的场次，在角色池也无法补齐时允许重新读取 WCL。
+    incomplete = PtrAtlasSample.objects.filter(dungeon__build=build, evidence__players__4__isnull=True,
+        report_code=OuterRef('report_code'), fight_id=OuterRef('fight_id'))
+    PtrAtlasAttempt.objects.filter(build=build, status__in=('inserted', 'duplicate')).filter(
+        Exists(incomplete)).update(retry_after=timezone.now())
+    PtrAtlasAttempt.objects.filter(build=build, status='outside_build_window',
+                                   retry_after__isnull=True).update(retry_after=timezone.now())
+    return len(changes)
+
+
+def eligible(players, selected):
+    team = set(players)
+    return len(team) == 5 and all(len(team.intersection(other)) <= 2 for other in selected)
+
+
+def selected_samples(dungeon):
+    # 不让大 JSON 进入排序缓冲区，也不读取未入选场次的事件。
+    rows = dungeon.samples.only('started_at', 'report_code', 'fight_id', 'evidence')
+    chosen = []
+    for row in sorted(rows, key=lambda r: (r.started_at, r.report_code, r.fight_id), reverse=True):
+        players = row.evidence.get('players', [])
+        if row.evidence['level'] >= MIN_KEYSTONE_LEVEL and eligible(players, (s.evidence['players'] for s in chosen)):
+            chosen.append(row)
+            if len(chosen) == PUBLIC_SAMPLE_LIMIT:
+                break
+    return chosen
 
 
 def project_dungeon(dungeon):
-    release = dungeon.build.released_at
-    ordered = dungeon.samples.order_by('-started_at', '-report_code', '-fight_id')
-    recent = list(ordered.filter(started_at__gte=release)[:PUBLIC_SAMPLE_LIMIT])
-    historical = list(ordered.filter(started_at__lt=release)[:PUBLIC_SAMPLE_LIMIT])
-    result = summarize(dungeon, reversed(recent + historical))
+    chosen = selected_samples(dungeon)
+    full = dungeon.samples.in_bulk([s.pk for s in chosen])
+    result = summarize(dungeon, (full[s.pk] for s in reversed(chosen)))
+    localize(result, dungeon.build.translations)
     if dungeon.projection != result:
         dungeon.projection = result
         dungeon.save(update_fields=['projection'])
@@ -162,10 +220,14 @@ def cached_runs(paths, maps):
 def store_sample(dungeon, evidence, observations):
     existing = dungeon.samples.filter(report_code=evidence['code'], fight_id=evidence['fight']).first()
     if existing:
+        if not existing.evidence.get('players') and evidence.get('players'):
+            existing.evidence['players'] = evidence['players']
+            existing.save(update_fields=['evidence'])
         digest = evidence.get('source_sha256')
         if digest and digest == existing.evidence.get('source_sha256'):
-            if 'npc_control' in existing.observations:
-                observations = dict(observations, npc_control=existing.observations['npc_control'])
+            for key in ('npc_control', 'prior_controls'):
+                if key in existing.observations:
+                    observations[key] = existing.observations[key]
             if observations != existing.observations:
                 existing.observations = observations
                 existing.save(update_fields=['observations'])
@@ -189,32 +251,69 @@ def enrich(data, observations, db2, assets, version, images):
     data['spells'] = {str(k): v for k, v in spell_data(db2, assets, spell_ids, version, images).items()}
 
 
+def carry_samples(dungeon, previous):
+    # 只合并同一报告的同一战斗。原先已有控场的记录不能被未补证副本覆盖。
+    retained = {(s.report_code, s.fight_id): s for s in dungeon.samples.all()}
+    for old in previous:
+        for sample in old.samples.iterator(chunk_size=10):
+            key = sample.report_code, sample.fight_id
+            other = retained.get(key)
+            if other is None:
+                retained[key] = sample
+                sample.dungeon = dungeon
+                sample.save(update_fields=['dungeon'])
+                continue
+            if not other.evidence.get('players') and sample.evidence.get('players'):
+                other.evidence['players'] = sample.evidence['players']
+            if 'npc_control' in sample.observations:
+                proof = sample.observations['npc_control']
+                if other.observations.setdefault('npc_control', proof) != proof:
+                    if proof not in other.observations.setdefault('prior_controls', []):
+                        other.observations['prior_controls'].append(proof)
+            other.save(update_fields=['evidence', 'observations'])
+
+
 def import_client(version, db2, assets, paths):
+    if not version.startswith('12.2.'):
+        raise ValueError('只接受 12.2 PTR')
     sources = build_sources(version, db2, assets)
     images = {}
     maps = map_data(db2, assets, images)
     imported, summary = cached_runs(paths, maps)
     # 编译每个构建一次，避免为各副本反复扫描完整客户端法术表。
-    old_dungeons = PtrAtlasDungeon.objects.filter(build_id=version)
+    scope = PtrAtlasBuild.objects.filter(zone_id=ZONE, version__startswith='12.2.')
+    old_dungeons = PtrAtlasDungeon.objects.filter(build__in=scope)
     observations = defaultdict(list)
-    for row in PtrAtlasSample.objects.filter(dungeon__in=old_dungeons).values_list('dungeon__map_id', 'observations'):
+    for row in PtrAtlasSample.objects.filter(dungeon__in=old_dungeons).values_list(
+            'dungeon__map_id', 'observations').iterator(chunk_size=10):
         observations[row[0]].append(row[1])
     for map_id, samples in imported.items():
         observations[map_id].extend(record for _, record in samples)
     combined = {'journal': [boss for data in maps.values() for boss in data['journal']]}
     enrich(combined, (record for collection in observations.values() for record in collection),
            db2, assets, version, images)
+    official_text(version, combined['spells'])
     with transaction.atomic():
+        old_builds = sorted(scope.select_for_update().defer('sources'), key=lambda b: (b.released_at, b.pk))
+        if any(tuple(map(int, b.pk.split('.'))) > tuple(map(int, version.split('.'))) for b in old_builds):
+            raise ValueError('禁止回滚当前怪物库')
         build, _ = PtrAtlasBuild.objects.select_for_update().get_or_create(
             version=version, defaults=dict(zone_id=ZONE, released_at=parse_datetime(sources['released_at'])),
         )
+        if build.zone_id != ZONE:
+            raise ValueError('当前构建不属于 12.2 大秘境')
+        if old_dungeons.exclude(map_id__in=maps).exists():
+            raise ValueError('缺少已有副本，取消迁移')
+        for old_build in old_builds:
+            build.translations.update(old_build.translations)
+        build.save(update_fields=['translations'])
         for map_id, data in maps.items():
             npc_ids, spell_ids = lookup_ids(observations[map_id])
             spell_ids.update(sid for boss in data['journal'] for sid in boss['spells'])
             spell_ids.update(effect['trigger'] for sid in list(spell_ids)
                              for effect in combined['spells'].get(str(sid), {}).get('effects', [])
                              if effect.get('trigger'))
-            old = old_dungeons.filter(map_id=map_id).first()
+            old = old_dungeons.filter(map_id=map_id, build=build).first()
             if old and old.client_data['bounds'] != data['bounds'] and old.samples.exists():
                 raise ValueError(f'构建 {version} 的副本 {map_id} 楼层边界已变化，请使用正确的数据源')
             # 部分图像暂缺时继续提供同构建已发布的图像。
@@ -228,6 +327,12 @@ def import_client(version, db2, assets, paths):
                                                        for i in npc_ids if str(i) in combined['names']}
             data['spells'] = previous.get('spells', {}) | {str(i): combined['spells'][str(i)]
                                                          for i in spell_ids if str(i) in combined['spells']}
+            for key, fields in data.pop('section_text', {}).items():
+                spell = data['spells'].setdefault(key, {})
+                for field, text in fields.items():
+                    if not spell.get(field) or not any('一' <= c <= '鿿' for c in spell[field]):
+                        spell[field] = text
+                        spell[field + '_source'] = 'client'
             for key, spell in data['spells'].items():
                 if not spell.get('icon'):
                     prior_icon = previous.get('spells', {}).get(key, {}).get('icon')
@@ -237,10 +342,14 @@ def import_client(version, db2, assets, paths):
                 build=build, map_id=map_id,
                 defaults=dict(name=data['name'], encounter_id=data['encounter'], client_data=data),
             )
+            carry_samples(dungeon, old_dungeons.filter(map_id=map_id).exclude(build=build))
             for evidence, record in imported[map_id]:
                 if store_sample(dungeon, evidence, record):
                     summary['inserted'] += 1
+        summary['backfilled'] = backfill(build, known_teams())
+        for dungeon in build.dungeons.all():
             project_dungeon(dungeon)
+        scope.filter(pk__in=[b.pk for b in old_builds]).exclude(pk=build.pk).delete()
         PtrAtlasAsset.objects.bulk_create(list(asset_rows(images)), ignore_conflicts=True)
         if build.sources != sources:
             build.sources = sources
@@ -248,29 +357,21 @@ def import_client(version, db2, assets, paths):
     return dict(summary, inserted=summary['inserted'], floors=sum(len(data['floors']) for data in maps.values()))
 
 
-def next_build_release(build):
-    return PtrAtlasBuild.objects.filter(
-        zone_id=build.zone_id, released_at__gt=build.released_at,
-    ).order_by('released_at').values_list('released_at', flat=True).first()
-
-
-def add_report(build, report):
+def add_report(build, report, team=None):
     evidence = fight_evidence(report)
     if not evidence:
         return 'incomplete'
     with transaction.atomic():
         build = PtrAtlasBuild.objects.select_for_update().get(pk=build.pk)
-        started_at = parse_datetime(evidence['started_at'])
-        end = next_build_release(build)
-        # 发现时间与报告正文允许有小幅偏差，发布时按报告的实际开打时间核对边界。
-        if started_at < build.released_at or (end is not None and started_at >= end):
-            return 'outside_build_window'
         dungeon = PtrAtlasDungeon.objects.get(build=build, map_id=evidence['map_id'])
         evidence, result = prepare_sample(report, dungeon.client_data)
-        if not store_sample(dungeon, evidence, result):
-            return 'duplicate'
+        if not evidence['players']:
+            evidence['players'] = team or []
+        if evidence['level'] < MIN_KEYSTONE_LEVEL or not evidence['players']:
+            return 'invalid'
+        inserted = store_sample(dungeon, evidence, result)
         project_dungeon(dungeon)
-    return 'inserted'
+    return 'inserted' if inserted else 'duplicate'
 
 
 def claim_candidate(build, candidate, now):
@@ -287,50 +388,86 @@ def claim_candidate(build, candidate, now):
         return row
 
 
-def refresh_discovered(*, client=None, version=None, max_fights=DAILY_FIGHTS):
-    build = current_build() if version is None else PtrAtlasBuild.objects.filter(version=version, zone_id=ZONE).first()
+def refresh_discovered(*, client=None, version=None, max_fights=DAILY_FIGHTS, daily=False):
+    build = current_build()
+    if not build or (version and not version.startswith('12.2.')):
+        return {'reason': '未初始化', 'attempted': 0, 'inserted': 0}
+    if daily:
+        now = timezone.now()
+        if not PtrAtlasBuild.objects.filter(Q(last_scan_at__isnull=True) | Q(last_scan_at__lte=now-timedelta(days=1)),
+                                            pk=build.pk).update(last_scan_at=now):
+            return {'reason': '今日已更新', 'attempted': 0, 'inserted': 0}
+    teams = known_teams()
+    with transaction.atomic():
+        build = PtrAtlasBuild.objects.select_for_update().get(pk=build.pk)
+        filled = backfill(build, teams)
+        if filled or not max_fights:
+            for dungeon in build.dungeons.all():
+                project_dungeon(dungeon)
+    result = discover(build, teams, client, max_fights)
+    result['backfilled'] = filled
+    if daily and not result.get('deferred'):
+        result['control'] = auto_control(build, client)
+    return result
+
+
+def auto_control(build, client=None):
+    targets = [(r['code'], r['fight']) for projection in build.dungeons.values_list('projection', flat=True)
+               for r in reversed(projection.get('runs', [])) if not r.get('control_sampled')]
+    return supplement_control(targets[:PUBLIC_SAMPLE_LIMIT * len(MAPS)], client=client, version=build.version)
+
+
+def discover(build, teams, client, max_fights):
     summary = Counter(attempted=0, inserted=0)
-    if not build:
-        return dict(summary, reason='未初始化')
+    if not max_fights:
+        return dict(summary, build=build.version)
     now = timezone.now()
     identity = dict(report_code=OuterRef('report_code'), fight_id=OuterRef('fight_id'))
-    known = PtrAtlasSample.objects.filter(dungeon__build=build, **identity)
+    known = PtrAtlasSample.objects.filter(dungeon__build=build, evidence__players__4__isnull=False, **identity)
     waiting = PtrAtlasAttempt.objects.filter(
         Q(retry_after__isnull=True) | Q(retry_after__gt=now), build=build, **identity,
     )
     query = PtrMplusFight.objects.filter(
-        zone_id=build.zone_id, is_timed=True, fight_started_at__gte=build.released_at,
+        zone_id=build.zone_id, keystone_level__gte=MIN_KEYSTONE_LEVEL,
         encounter_id__in=MAPS,
-    ).exclude(Exists(known)).exclude(Exists(waiting)).order_by('-fight_started_at', 'id')
-    end = next_build_release(build)
-    if end is not None:
-        query = query.filter(fight_started_at__lt=end)
-    coverage = {r['encounter_id']: r['coverage'] for r in build.dungeons.annotate(coverage=Count('samples'))
-                .values('encounter_id', 'coverage')}
-    # 保证每个副本都有候选机会，优先安排覆盖较少或无覆盖的副本。
-    windows = [list(query.filter(encounter_id=encounter)[:max_fights])
-               for encounter in sorted(coverage, key=lambda e: (coverage[e], e))]
-    candidates = [rows[index] for index in range(max_fights) for rows in windows if len(rows) > index]
-    if not candidates:
+    ).exclude(Exists(known)).exclude(Exists(waiting)).order_by('-fight_started_at', '-report_code', '-fight_id')
+    selected = {d.encounter_id: selected_samples(d) for d in build.dungeons.all()}
+    windows = defaultdict(list)
+    for candidate in query.only('report_code', 'fight_id', 'fight_started_at', 'encounter_id').iterator():
+        key = candidate.encounter_id
+        if key in selected:
+            windows[key].append(candidate)
+    order = sorted(windows, key=lambda k: (len(selected[k]), k))
+    candidates = (r for group in zip_longest(*(windows[k] for k in order)) for r in group if r)
+    if not windows:
         return dict(summary, build=build.version)
     client = client if client is not None else PtrWclClient()
     for candidate in candidates:
         if summary['attempted'] >= max_fights:
             break
+        encounter = candidate.encounter_id
+        picked = selected[encounter]
+        newer = [r for r in picked if (r.started_at, r.report_code, r.fight_id) >= (
+            candidate.fight_started_at, candidate.report_code, candidate.fight_id)]
+        team = teams.get((candidate.report_code, candidate.fight_id))
+        if len(newer) >= PUBLIC_SAMPLE_LIMIT or (team and not eligible(team, (r.evidence['players'] for r in newer))):
+            continue
         claim = claim_candidate(build, candidate, timezone.now())
         if claim is None:
             continue
         summary['attempted'] += 1
         error_retry = None
         try:
-            status = add_report(build, fetch_report(client, candidate))
+            status = add_report(build, fetch_report(client, candidate), team)
+            if status in ('inserted', 'duplicate'):
+                selected[encounter] = selected_samples(build.dungeons.get(encounter_id=encounter))
         except SampleUnavailable as error:
             status = 'deferred' if error.deferred else 'unavailable'
             error_retry = getattr(client, '_wcl_retry_at', None)
         except (ValueError, KeyError, TypeError, OverflowError):
             status = 'invalid'
         summary[status] += 1
-        if status in {'inserted', 'duplicate', 'outside_build_window'}:
+        if status in {'inserted', 'duplicate'}:
             retry_after = None
         elif status == 'deferred':
             retry_after = error_retry or timezone.now() + timedelta(hours=1)
@@ -354,7 +491,7 @@ def refresh_discovered(*, client=None, version=None, max_fights=DAILY_FIGHTS):
 
 
 def supplement_control(report_fights, *, version=None, client=None):
-    build = current_build() if version is None else PtrAtlasBuild.objects.filter(version=version, zone_id=ZONE).first()
+    build = current_build() if not version or version.startswith('12.2.') else None
     if not build:
         return {'未初始化': True}
     results = {}

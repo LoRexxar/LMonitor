@@ -119,7 +119,8 @@ def _language_inputs(package, directory, progress, *, refresh=False):
     en_spells, _ = load_referenced_spells(source, en_tables['JournalEncounterSection'], select_spell=lambda ids:
         source.select_tail('Spell', ids, locale='enUS', required_fields=('Name_lang',)))
     en_tables['Spell'] = en_tables['SpellName'] = en_spells
-    en_rows, _, _ = compile_journal(en_tables)
+    from botend.services.journal_ptr_season import KEYSTONE_IDS
+    en_rows, _, _ = compile_journal(en_tables, keystone_ids=KEYSTONE_IDS)
     for tables, locale in ((en_tables, 'enUS'), (zh_tables, 'zhCN')):
         if effect_ids:
             missing = effect_ids - index(tables['Spell']).keys()

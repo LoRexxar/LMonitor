@@ -16,6 +16,9 @@ RETURNING = {
 TARGETS = {**RETURNING, 1329: (3062, 'dungeon'), 1327: (3051, 'raid'), 1328: (3086, 'raid')}
 
 
+KEYSTONE_IDS = frozenset(i for i, (_, kind) in TARGETS.items() if kind == 'dungeon')
+
+
 def preview_id(journal_id):
     # Keep previously published PTR-only URLs stable. Never overload a retail URL.
     return 1220000 + journal_id if journal_id in RETURNING else journal_id

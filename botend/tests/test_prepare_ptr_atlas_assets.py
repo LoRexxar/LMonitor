@@ -49,6 +49,7 @@ class AtlasAssetsTests(TestCase):
             path.with_suffix('.csv.manifest.json').write_text(json.dumps(
                 dict(identity=identity, sha256=client.checksum(path))), encoding='utf8')
         self.tables = {
+            'JournalEncounterXDifficulty': 'ID,JournalEncounterID,DifficultyID\n1,2475,1\n',
             'Creature': 'ID,Name_lang\n267110,Foreman Sullk\n',
             'MapChallengeMode': 'ID,MapID,CriteriaCount_0\n' + ''.join(f'{i},{i},60\n' for i in maps),
             'UiMapGroupMember': 'ID,UiMapID\n1,3062\n',
@@ -97,7 +98,7 @@ class AtlasAssetsTests(TestCase):
         self.assertFalse(self.out.exists())
         self.assertFalse(self.calls)
         self.prepare()
-        self.assertEqual(len(client.build_sources(BUILD, self.db2, self.out)['supplemental_db2']), 17)
+        self.assertEqual(len(client.build_sources(BUILD, self.db2, self.out)['supplemental_db2']), 18)
         self.assertFalse((self.out / 'icons/111.blp').exists())
         self.assertTrue((self.out / 'icons/222.blp').exists())
         self.calls.clear()
@@ -123,6 +124,50 @@ class AtlasAssetsTests(TestCase):
         dungeon.refresh_from_db()
         self.assertEqual([unit['role'] for unit in dungeon.projection['units']], ['boss']*3)
         self.assertTrue(dungeon.projection['spells']['123']['icon'])
+
+    def test_upgrade_keeps_samples_proof_and_assets(self):
+        from botend.models import PtrAtlasBuild, PtrAtlasAsset
+        from botend.tests.test_ptr_mplus_atlas import START, fight_evidence
+        old = PtrAtlasBuild.objects.create(version='12.2.0.71269', released_at=START, zone_id=64,
+                                           translations={'Test': '测试'})
+        dungeon = PtrAtlasDungeon.objects.create(build=old, map_id=3062, encounter_id=63062, name='旧')
+        original = PtrAtlasAsset.objects.create(digest='a'*64, content=b'other', media_type='image/webp')
+        evidence = fight_evidence(report(encounter=63062))
+        sample = PtrAtlasSample.objects.create(dungeon=dungeon, report_code=evidence['code'], fight_id=3,
+            started_at=START, evidence=evidence, observations={'units': [], 'npc_control': {'events': []}})
+        self.prepare()
+        import_client(BUILD, self.db2, self.out, ())
+        sample.refresh_from_db()
+        self.assertEqual(sample.dungeon.build_id, BUILD)
+        self.assertEqual(sample.dungeon.build.translations, old.translations)
+        self.assertTrue(sample.dungeon.projection['runs'][0]['control_sampled'])
+        self.assertEqual(PtrAtlasBuild.objects.count(), 1)
+        original.refresh_from_db()
+        self.assertEqual(original.content, b'other')
+
+    def test_uldaman_keystone_and_alerts(self):
+        self.prepare()
+        iid = 1322 + list(client.MAPS.values()).index(2451)
+        bosses = [2475, 2487, 2484, 2476, 2479]
+        (self.db2 / 'JournalEncounter.csv').write_text(
+            'ID,JournalInstanceID,Name_lang,UiMapID,OrderIndex,Description_lang,Map_0,Map_1,Flags\n' +
+            ''.join(f'{boss},{iid},首领,2451,{i},测试,0.1,0.2,{2 if not i else 0}\n'
+                    for i, boss in reversed(list(enumerate(bosses)))), encoding='utf8')
+        (self.db2 / 'JournalEncounterSection.csv').write_text(
+            'ID,JournalEncounterID,SpellID,IconFlags,Flags\n1,2475,999,64,0\n2,2487,1228462,16383,0\n'
+            '3,2487,1325001,8192,0\n4,2487,1327317,8192,0\n5,2487,123,64,2\n', encoding='utf8')
+        (self.db2 / 'JournalSectionXDifficulty.enUS.csv').write_text(
+            'ID,JournalEncounterSectionID,DifficultyID\n1,5,1\n', encoding='utf8')
+        dungeon = client.map_data(self.db2, self.out, {})[2451]
+        self.assertEqual([b['id'] for b in dungeon['journal']], bosses[1:])
+        self.assertEqual([b['id'] for b in dungeon['bosses']], bosses[1:])
+        from botend.services.ptr_mplus_atlas.storage import summarize
+        projection = summarize(PtrAtlasDungeon(client_data=dict(dungeon, spells={})), [])
+        self.assertEqual(set(projection['spells']), {'1228462', '1325001', '1327317'})
+        self.assertEqual(projection['spells']['1228462']['alerts'], list(client.ALERT_KEYS))
+        for spell in projection['spells'].values():
+            self.assertIn('bleed', spell['alerts'])
+            self.assertFalse(spell.get('dispel'))
 
     def test_resume_rejects_redirect_and_repairs_changed_files(self):
         self.bad = 222

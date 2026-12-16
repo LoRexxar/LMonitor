@@ -18,7 +18,7 @@ from botend.services.gear_builder_catalog_source import INVENTORY_SLOTS, _toolti
 from botend.services.journal_service import SPELL_RELATION_TABLES, compile_journal, load_referenced_spells
 from botend.services.journal_source import WagoJournalSource, http_session
 from botend.services.journal_text import index, integer
-from botend.services.journal_ptr_season import PTR_TIER, TARGETS, preview_id, published_row
+from botend.services.journal_ptr_season import PTR_TIER, TARGETS, KEYSTONE_IDS, preview_id, published_row
 from botend.services.ptr_journal_gear_overlay import (
     _active_release_rows, _catalog_references, _merge_catalog_preserving_base, _release_totals, _sync_in_progress,
 )
@@ -75,7 +75,7 @@ def collect_journal(source, wanted):
     tables['SpellName'] = [{'ID': row['ID'], 'Name_lang': row['Name_lang']} for row in tables['Spell']]
     for table in SPELL_RELATION_TABLES:
         tables[table] = source.select_tail(table, spell_ids, field='SpellID', locale='enUS')
-    rows, catalog, report = compile_journal(tables, item_fallback={
+    rows, catalog, report = compile_journal(tables, keystone_ids=KEYSTONE_IDS, item_fallback={
         ident: {'name': row.get('Display_lang'), 'source': 'wago-enUS'}
         for ident, row in english.items()
     })
@@ -375,6 +375,29 @@ def _publish(state, previous, rows, catalog, source_manifest, build, variants, m
     ).exists():
         raise ValueError('候选目录缺少现有已校验变体，保留原发布')
 
+    release = _new_release(previous, rows, catalog, source_manifest, build, digest, text_digest, manifest)
+    for ident, variant in variants.items():
+        item, _ = WowItemSnapshot.objects.get_or_create(item_id=ident)
+        defaults = {key: value for key, value in variant.items() if key != 'variant_key'}
+        if localization:
+            defaults['metadata'] = {**defaults['metadata'], 'ptr_localization': localization['items'][ident]}
+        WowItemVariantSnapshot.objects.update_or_create(
+            season=season, batch_key=batch, item=item, variant_key=variant['variant_key'],
+            defaults={**defaults, 'data_branch': 'ptr', 'game_build': build},
+        )
+    season.gear_batch_key, season.game_build = batch, build
+    season.gear_sync_status, season.gear_synced_at = 'ready', timezone.now()
+    season.gear_sync_report = {'preview_digest': digest, 'items': len(variants),
+                               'missing_variants': missing, 'catalog_rules': {'socket_additions': []}}
+    season.save()
+    locked.active_release = release
+    locked.save(update_fields=['active_release'])
+    return {'release': release.pk, 'batch': batch, 'unchanged': False}
+
+
+def _new_release(previous, rows, catalog, source_manifest, build, digest, text_digest, manifest):
+    targets = {row['id'] for row in rows}
+    overlays = manifest.setdefault('ptr_overlays', {})
     current_rows = [row for row in _active_release_rows(previous) if row['id'] not in targets]
     for row in rows:
         tiers, difficulties, art = _catalog_references(row)
@@ -404,20 +427,4 @@ def _publish(state, previous, rows, catalog, source_manifest, build, variants, m
         JournalEncounter.objects.bulk_create([JournalEncounter(
             instance=instance, journal_id=boss['id'], name=boss['name'], order=boss['order'], payload=boss,
         ) for boss in row['encounters']])
-    for ident, variant in variants.items():
-        item, _ = WowItemSnapshot.objects.get_or_create(item_id=ident)
-        defaults = {key: value for key, value in variant.items() if key != 'variant_key'}
-        if localization:
-            defaults['metadata'] = {**defaults['metadata'], 'ptr_localization': localization['items'][ident]}
-        WowItemVariantSnapshot.objects.update_or_create(
-            season=season, batch_key=batch, item=item, variant_key=variant['variant_key'],
-            defaults={**defaults, 'data_branch': 'ptr', 'game_build': build},
-        )
-    season.gear_batch_key, season.game_build = batch, build
-    season.gear_sync_status, season.gear_synced_at = 'ready', timezone.now()
-    season.gear_sync_report = {'preview_digest': digest, 'items': len(variants),
-                               'missing_variants': missing, 'catalog_rules': {'socket_additions': []}}
-    season.save()
-    locked.active_release = release
-    locked.save(update_fields=['active_release'])
-    return {'release': release.pk, 'batch': batch, 'unchanged': False}
+    return release

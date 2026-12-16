@@ -20,12 +20,13 @@ CODE = 'AbCdEfGh12345678'
 
 
 def report(*, encounter=60725, kill=True, pulls=(), events=()):
-    return dict(code=CODE, zone=64, time=START.timestamp() * 1000, actors=[
+    return dict(players=[dict(id=i, name=f'Player{i}', server='PTR') for i in range(1, 6)],
+                code=CODE, zone=64, time=START.timestamp() * 1000, actors=[
         dict(id=10, gameID=43537, original='', name='Stonecore Earthshaper', type='NPC', subType='NPC', petOwner=None),
         dict(id=11, gameID=9012, name='召唤物', type='NPC', subType='Unknown', petOwner=None),
         dict(id=12, gameID=742, name='玩家宠物', type='NPC', subType='NPC', petOwner=1),
         dict(id=1, gameID=0, name='玩家', type='Player', subType='Mage', petOwner=None),
-    ], fight=dict(id=3, encounterID=encounter, keystoneLevel=16, kill=kill, startTime=1000,
+    ], fight=dict(friendlyPlayers=list(range(1, 6)), id=3, encounterID=encounter, keystoneLevel=16, kill=kill, startTime=1000,
                   endTime=121000, dungeonPulls=list(pulls)), events=list(events))
 
 
@@ -89,13 +90,87 @@ class PtrMplusAtlasTests(TestCase):
         self.assertEqual(evidence['completion'], 'iron_docks_four')
         self.assertIsNone(evidence['log_build'])
 
+    def test_newest_independent_teams(self):
+        for i, team in enumerate(('abcde', 'abcde', 'abcde', 'abcdx', 'abcxy', 'abfgh', 'aijkl',
+                                  'mnopq', 'rstuv', 'wxyzp', 'vwxyz')):
+            source = report(events=[event('cast', 1330552)])
+            source['fight']['id'] = i + 1
+            source['time'] -= i * 30000
+            if i == 0:
+                source['fight']['keystoneLevel'] = 14
+            source['players'] = [dict(id=j, name=name.upper(), server='Realm') for j, name in enumerate(team, 1)]
+            evidence, observations = prepare_sample(source, self.dungeon.client_data)
+            self.assertEqual(evidence['players'], sorted(f'{p}@realm' for p in team))
+            store_sample(self.dungeon, evidence, observations)
+        project_dungeon(self.dungeon)
+        self.assertEqual([r['fight'] for r in self.dungeon.projection['runs']], [9, 8, 7, 6, 2])
+        self.assertNotIn('players', json.dumps(self.dungeon.projection))
+
+    def test_daily_roster_backfill_skip_overlap_and_control(self):
+        from botend.models import PtrMplusSample
+        source = report(events=[event('cast', 1330552)])
+        source['players'] = []
+        store_sample(self.dungeon, *prepare_sample(source, self.dungeon.client_data))
+        old = PtrMplusFight.objects.create(report_code=CODE, fight_id=4, encounter_id=60725,
+                                          keystone_level=15, fight_started_at=START-timedelta(days=2))
+        for fight in (self.discovered, old):
+            for i in range(5):
+                PtrMplusSample.objects.create(fight=fight, actor_id=i, character_name=f'Name{i}', realm='Server')
+        client = Mock()
+        with patch('botend.services.ptr_mplus_atlas.storage.fetch_control',
+                   return_value={'events': [], 'pages': 1}) as proof:
+            result = refresh_discovered(client=client, daily=True)
+            self.assertEqual(result['backfilled'], 1)
+            self.assertEqual(result['attempted'], 0)
+            self.assertEqual(refresh_discovered(client=client, daily=True)['reason'], '今日已更新')
+            proof.assert_called_once()
+        client._wcl_graphql.assert_not_called()
+        self.dungeon.refresh_from_db()
+        self.assertTrue(self.dungeon.projection['runs'][0]['control_sampled'])
+
+    def test_backfill_missing_team_from_wcl_preserves_control(self):
+        from botend.models import PtrAtlasAttempt
+        source = report(events=[event('cast', 1330552)])
+        evidence, observations = prepare_sample(source, self.dungeon.client_data)
+        evidence.pop('players')
+        observations['npc_control'] = {'events': []}
+        store_sample(self.dungeon, evidence, observations)
+        PtrAtlasAttempt.objects.create(build=self.build, report_code=CODE, fight_id=3, status='inserted')
+        with patch('botend.services.ptr_mplus_atlas.storage.fetch_report', return_value=source) as fetch:
+            refresh_discovered(client=Mock())
+            refresh_discovered(client=Mock())
+            fetch.assert_called_once()
+        self.dungeon.refresh_from_db()
+        self.assertTrue(self.dungeon.projection['runs'][0]['control_sampled'])
+
+    def test_translation_cache_and_priority(self):
+        from botend.services.ptr_mplus_atlas.localization import translate_current
+        data = self.dungeon.client_data
+        data['spells']['1330552'].update(name='Echo', description='Deals 25 damage.')
+        data['names'] = {'43537': {'name': 'Creature', 'source': 'client'}}
+        self.dungeon.save()
+        store_sample(self.dungeon, *prepare_sample(report(events=[event('cast', 1330552)]), data))
+        project_dungeon(self.dungeon)
+        with patch('botend.management.commands.sync_instance_change_descriptions._translate_batch',
+                   return_value=['石怪', '造成[[DIFF_0]]点伤害。', '回响']) as ai:
+            self.assertEqual(translate_current()['通过'], 3)
+            translate_current()
+            payload = self.client.get(reverse('portal_ptr_mplus_atlas')).context['atlas']
+            self.assertEqual(payload['units'][0]['name_original'], 'Creature')
+            self.assertEqual(payload['spells']['1330552']['description_original'], 'Deals 25 damage.')
+            ai.assert_called_once()
+        self.dungeon.refresh_from_db()
+        self.dungeon.client_data['spells']['1330552']['name'] = '官方名称'
+        project_dungeon(self.dungeon)
+        self.assertNotIn('name_original', self.dungeon.projection['spells']['1330552'])
+
     def test_incremental_reuses_discovery_budget_and_publishes_only_complete_pages(self):
         source = report(events=[])
         client = Mock()
         client._wcl_quota_exhausted, client._wcl_last_error = True, 'budget_wait'
         client._wcl_retry_at = django_timezone.now()
         first = dict(startTime=source['time'], zone=dict(id=64), fights=[source['fight']],
-                     masterData=dict(actors=source['actors']),
+                     masterData=dict(actors=source['actors'], players=source['players']),
                      events=dict(data=[event('begincast', 1330552)], nextPageTimestamp=2000))
         client._wcl_graphql.side_effect = [{'reportData': {'report': first}}, None]
         result = refresh_discovered(client=client, max_fights=1)
@@ -127,7 +202,7 @@ class PtrMplusAtlasTests(TestCase):
         client = Mock()
         client._wcl_graphql.return_value = {'reportData': {'report': dict(
             startTime=source['time'], zone=dict(id=64), fights=[source['fight']],
-            masterData=dict(actors=source['actors']), events=dict(data=source['events'], nextPageTimestamp=None),
+            masterData=dict(actors=source['actors'], players=source['players']), events=dict(data=source['events'], nextPageTimestamp=None),
         )}}
         with (
             override_settings(MEDIA_ROOT='', BASE_DIR=repo),
@@ -156,7 +231,7 @@ class PtrMplusAtlasTests(TestCase):
         self.assertEqual(newest.context['atlas']['units'][0]['name'], '深痕工头')
         self.assertEqual(newest.context['atlas']['runs'], [])
         self.assertNotContains(newest, '巨石之核')
-        self.assertContains(self.client.get(reverse('portal_ptr_mplus_atlas'), {'build': self.version}), '巨石之核')
+        self.assertContains(self.client.get(reverse('portal_ptr_mplus_atlas'), {'build': self.version}), '斯雷加坚守之地')
 
     def test_monitor_uses_existing_discovery_client_for_atlas(self):
         monitor = PtrMplusMonitor(None, Mock())
@@ -165,14 +240,14 @@ class PtrMplusAtlasTests(TestCase):
               patch(prefix + 'publish_ptr_mplus_snapshots', return_value={}),
               patch(prefix + 'refresh_discovered', return_value={'inserted': 1}) as refresh):
             self.assertTrue(monitor.scan())
-        refresh.assert_called_once_with(client=monitor)
+        refresh.assert_called_once_with(client=monitor, daily=True)
         self.assertIn('"atlas": {"inserted": 1}', monitor.task.flag)
 
-    def test_incremental_uses_report_start_at_both_build_boundaries(self):
+    def test_incremental_accepts_both_sides_of_release(self):
         upper = START + timedelta(seconds=5)
         self.build.released_at = START
         self.build.save(update_fields=['released_at'])
-        PtrAtlasBuild.objects.create(version='12.2.0.71372', zone_id=64, released_at=upper)
+
         ms = timedelta(milliseconds=1)
         specimens = {
             11: (START - ms, START - ms),
@@ -186,8 +261,8 @@ class PtrMplusAtlasTests(TestCase):
                 report_code=CODE, fight_id=fight_id, zone_id=64, encounter_id=60725,
                 keystone_level=16, is_timed=True, fight_started_at=discovered_at,
             )
-        self.discovered.is_timed = False
-        self.discovered.save(update_fields=['is_timed'])
+        self.discovered.keystone_level = 14
+        self.discovered.save(update_fields=['keystone_level'])
 
         def wcl_response(query, variables, *, retries):
             fight_id = variables['id']
@@ -195,18 +270,17 @@ class PtrMplusAtlasTests(TestCase):
             source['fight']['id'] = fight_id
             return {'reportData': {'report': dict(
                 startTime=specimens[fight_id][1].timestamp() * 1000 - source['fight']['startTime'],
-                zone=dict(id=64), fights=[source['fight']], masterData=dict(actors=source['actors']),
+                zone=dict(id=64), fights=[source['fight']], masterData=dict(actors=source['actors'], players=source['players']),
                 events=dict(data=source['events'], nextPageTimestamp=None),
             )}}
 
         client = Mock()
         client._wcl_graphql.side_effect = wcl_response
         result = refresh_discovered(client=client, version=self.version)
-        self.assertEqual(result['inserted'], 1)
-        self.assertEqual(result['outside_build_window'], 2)
-        self.assertEqual({call.args[1]['id'] for call in client._wcl_graphql.call_args_list}, {12, 13, 14})
-        self.assertEqual(PtrAtlasSample.objects.get().fight_id, 13)
-        self.assertEqual(refresh_discovered(client=client, version=self.version)['attempted'], 0)
+        self.assertEqual(result['inserted'], 5)
+        self.assertEqual(set(PtrAtlasSample.objects.values_list('fight_id', flat=True)), set(specimens))
+        self.dungeon.refresh_from_db()
+        self.assertEqual([r['fight'] for r in self.dungeon.projection['runs']], [15])
 
     def test_replay_preserves_history_and_marks_mixed_source_times(self):
         release = START + timedelta(seconds=1)
@@ -227,10 +301,10 @@ class PtrMplusAtlasTests(TestCase):
         with patch('botend.services.ptr_mplus_atlas.storage.PUBLIC_SAMPLE_LIMIT', 1):
             project_dungeon(self.dungeon)
         payload = self.client.get(reverse('portal_ptr_mplus_atlas')).context['atlas']
-        self.assertEqual([run['before_release'] for run in payload['runs']], [True, False])
-        self.assertEqual([run['log_build'] for run in payload['runs']], [None, None])
+        self.assertEqual([run['before_release'] for run in payload['runs']], [False])
+        self.assertEqual([run['log_build'] for run in payload['runs']], [None])
         self.assertEqual(payload['spells']['1330552']['description'], '对敌人施放净化。')
-        self.assertEqual(len(payload['units'][0]['spells'][0]['evidence']), 2)
+        self.assertEqual(len(payload['units'][0]['spells'][0]['evidence']), 1)
 
     def test_wcl_windows_keep_separate_instances_retries_and_trailing_events(self):
         pulls = [

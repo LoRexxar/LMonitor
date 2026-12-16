@@ -11,11 +11,16 @@ from io import BytesIO
 from django.utils.dateparse import parse_datetime
 from PIL import Image
 
-from botend.services.journal_text import JournalText
+from botend.services.journal_service import allowed_difficulties, section_tree
+from botend.services.journal_text import JournalText, grouped
+
 from .decisions import DIFFICULTY, classify_spell
 from .labels import ALIASES, TEXT, TITLES
 from .observations import MAPS, ZONE
 from .mechanics import TRIGGER_EFFECTS, effects_for, spell_mechanics
+
+ALERT_KEYS = ('tank', 'dps', 'healer', 'heroic', 'deadly', 'important', 'interrupt',
+              'magic', 'curse', 'poison', 'disease', 'enrage', 'mythic', 'bleed')
 
 VERIFIED_TABLES = (
     'JournalEncounter', 'JournalEncounterCreature', 'JournalInstance', 'JournalEncounterSection', 'JournalSectionXDifficulty.enUS',
@@ -24,7 +29,7 @@ VERIFIED_TABLES = (
 SUPPLEMENTAL_TABLES = (
     'MapChallengeMode', 'UiMapAssignment', 'UiMapGroupMember', 'UiMapXMapArt', 'UiMapArt',
     'UiMapArtStyleLayer', 'UiMapArtTile', 'SpellDuration', 'SpellRadius', 'SpellRange', 'SpellCastTimes',
-    'SpellDispelType', 'SpellMechanic', 'SpellAuraOptions', 'SpellCategories',
+    'SpellDispelType', 'SpellMechanic', 'SpellAuraOptions', 'SpellCategories', 'JournalEncounterXDifficulty',
 )
 REFERENCE_BUILD = '12.2.0.71371'
 SCHOOLS = ('物理', '神圣', '火焰', '自然', '冰霜', '暗影', '奥术')
@@ -86,6 +91,8 @@ def build_sources(build, db2, assets):
     supplemental = {}
     for key in SUPPLEMENTAL_TABLES:
         path = assets / f'{key}.csv'
+        if key == 'JournalEncounterXDifficulty' and not path.exists() and build == REFERENCE_BUILD:
+            continue
         supplemental[path.name] = checksum(path)
     for key in ('Creature', 'units', 'SpellInterrupts'):
         path = assets / f'{key}.csv'
@@ -194,28 +201,49 @@ def map_data(db2, source, images, *, prepare=None):
         dungeon['floors'].append(dict(id=ui, name=floor.get('Name_lang') or dungeon['name'],
                                       order=int(floor.get('FloorIndex', 0)), image=image, width=width, height=height))
     instance_maps = {instances[map_id]['ID']: map_id for map_id in output}
-    journal_difficulties = defaultdict(set)
-    for row in rows(db2 / 'JournalSectionXDifficulty.enUS.csv'):
-        journal_difficulties[row['JournalEncounterSectionID']].add(int(row['DifficultyID']))
-    journal_spells = defaultdict(set)
-    for row in rows(db2 / 'JournalEncounterSection.csv'):
-        sid = int(row['SpellID'])
-        difficulties = journal_difficulties[row['ID']]
-        if sid and (not difficulties or 8 in difficulties):
-            journal_spells[int(row['JournalEncounterID'])].add(sid)
+    difficulty = index(rows(db2 / 'Difficulty.csv'))
+    if 8 not in difficulty:
+        raise ValueError('缺少史诗钥石难度')
+    links = source / 'JournalEncounterXDifficulty.csv'
+    if not links.is_file() and any(int(r.get('Flags') or 0) & 2 for r in rows(db2 / 'JournalEncounter.csv')
+                                   if r['JournalInstanceID'] in instance_maps):
+        raise ValueError('缺少首领难度关系表，请重新准备素材')
+    encounter_diff = grouped(rows(links), 'JournalEncounterID') if links.is_file() else {}
+    section_diff = grouped(rows(db2 / 'JournalSectionXDifficulty.enUS.csv'), 'JournalEncounterSectionID')
+    sections = grouped(rows(db2 / 'JournalEncounterSection.csv'), 'JournalEncounterID')
     for row in rows(db2 / 'JournalEncounter.csv'):
         map_id = instance_maps.get(row['JournalInstanceID'])
         if map_id is None:
             continue
         dungeon = output[map_id]
         ui, jid = int(row['UiMapID']), int(row['ID'])
+        if int(row.get('Flags') or 0) & 33 or not allowed_difficulties(row, encounter_diff, [8], difficulty):
+            continue
+        visible, spells = set(), set()
+        entries = sections.get(jid, [])
+        tree = (section_tree(entries, int(row['FirstSectionID']))[0] if row.get('FirstSectionID')
+                else [(entry, 0, 0) for entry in entries])
+        flags = dungeon.setdefault('journal_flags', {})
+        for entry, parent, _ in tree:
+            if (parent and parent not in visible) or not allowed_difficulties(entry, section_diff, [8], difficulty):
+                continue
+            visible.add(int(entry['ID']))
+            sid = int(entry['SpellID'])
+            if sid:
+                spells.add(sid)
+                for key, column in (('name', 'Title_lang'), ('description', 'BodyText_lang')):
+                    value = entry.get(column) or ''
+                    if '$' not in value and re.search(r'[\u3400-\u9fff]', value):
+                        dungeon.setdefault('section_text', {}).setdefault(str(sid), {}).setdefault(key, value)
+                flags[str(sid)] = flags.get(str(sid), 0) | int(entry.get('IconFlags') or 0)
         boss = dict(id=jid, name=row['Name_lang'], order=int(row['OrderIndex']), description=row['Description_lang'])
-        dungeon['journal'].append(dict(boss, spells=sorted(journal_spells[jid])))
+        dungeon['journal'].append(dict(boss, spells=sorted(spells)))
         x, y = float(row['Map_0']), float(row['Map_1'])
         if str(ui) in dungeon['bounds'] and 0 < x < 1 and 0 < y < 1:
             dungeon['bosses'].append(dict(boss, floor=ui, x=x, y=y))
     for dungeon in output.values():
         dungeon['floors'].sort(key=lambda floor: (floor['order'], floor['id']))
+        dungeon['bosses'].sort(key=lambda boss: boss['order'])
         dungeon['journal'].sort(key=lambda boss: boss['order'])
     return output
 
@@ -283,7 +311,6 @@ def spell_data(db2, source, ids, build, images, *, prepare=None):
     tables = spell_tables(db2, source, ids)
     journal = JournalText(tables)
     cast_times = index(rows(source / 'SpellCastTimes.csv'))
-    dispel_types = index(rows(source / 'SpellDispelType.csv'))
     mechanics = index(rows(source / 'SpellMechanic.csv'))
     categories = defaultdict(list)
     interrupts = defaultdict(list)
@@ -336,7 +363,7 @@ def spell_data(db2, source, ids, build, images, *, prepare=None):
                            if ranges.get(k) and float(ranges[k]) > 0})
         data = dict(name=name, name_source='client', description=desc, description_source='client' if desc else '',
                     school=school, cast=cast_ms, dynamic=bool(dynamic), assessment=assessment,
-                    dispel=dispel_types.get(dispel, {}).get('Name_lang', '') if dispel in {1, 2, 3, 4, 9} else '',
+                    dispel={1: '魔法', 2: '诅咒', 3: '疾病', 4: '中毒', 9: '激怒', 11: '流血'}.get(dispel, ''),
                     bleed=dispel == 11 or '流血' in mechanic,
                     icon=spell_images.get(file_id), icon_file_id=file_id if spell_images.get(file_id) else 0,
                     radius=radius, range=distance, mechanic=mechanic, **mechanics_data)

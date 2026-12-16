@@ -138,6 +138,8 @@ class PtrAtlasBuild(models.Model):
     zone_id = models.PositiveIntegerField()
     released_at = models.DateTimeField()
     sources = models.JSONField(default=dict)
+    last_scan_at = models.DateTimeField(null=True, blank=True)
+    translations = models.JSONField(default=dict)
     updated_at = models.DateTimeField(auto_now=True)
 
 
@@ -157,7 +159,7 @@ class PtrAtlasDungeon(models.Model):
 
 
 class PtrAtlasSample(models.Model):
-    """单场事件的最小归集结果，不保存原始事件或角色名单。"""
+    """单场事件的最小归集结果，保留去重所需的队伍身份，不保存原始事件。"""
 
     dungeon = models.ForeignKey(PtrAtlasDungeon, on_delete=models.CASCADE, related_name='samples')
     report_code = models.CharField(max_length=50)

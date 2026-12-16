@@ -41,6 +41,8 @@ def validate_csv(name, data):
         required = {'Creature': 'Name_lang', 'SpellInterrupts': 'SpellID'}.get(name, 'ID')
         if not {'ID', required}.issubset(rows.fieldnames or ()):
             raise ValueError(f'{name} 表头不完整')
+        if name == 'JournalEncounterXDifficulty' and not {'JournalEncounterID', 'DifficultyID'} <= set(rows.fieldnames):
+            raise ValueError('首领难度关系表缺列')
         seen = set()
         for row in rows:
             if None in row or None in row.values() or not row['ID'].isdigit() or row['ID'] in seen:

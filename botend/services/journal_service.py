@@ -16,9 +16,9 @@ from botend.services.item_loot_specializations import LootSpecializationRules
 
 
 ROLE_FLAGS = ((1, 'tank', '坦克'), (2, 'dps', '输出'), (4, 'healer', '治疗'))
-ICON_FLAGS = ((8, '高难度机制'), (16, '致命'), (32, '重要'), (64, '可打断'),
-              (128, '可驱散魔法'), (256, '可驱散诅咒'), (512, '可驱散毒药'),
-              (1024, '可驱散疾病'), (2048, '激怒'))
+ICON_FLAGS = ((8, '英雄难度'), (16, '致命'), (32, '重要'), (64, '可打断'),
+              (128, '法术效果'), (256, '可驱散诅咒'), (512, '可驱散毒药'),
+              (1024, '可驱散疾病'), (2048, '激怒'), (4096, '史诗难度'), (8192, '流血'))
 SLOTS = {0: '其他', 1: '头部', 2: '颈部', 3: '肩部', 4: '衬衣', 5: '胸部', 6: '腰部',
          7: '腿部', 8: '脚部', 9: '腕部', 10: '手部', 11: '手指', 12: '饰品', 13: '单手',
          14: '盾牌', 15: '远程', 16: '背部', 17: '双手', 19: '战袍', 20: '胸部',
@@ -95,7 +95,7 @@ def section_tree(rows, first_id):
     return flattened, sorted(set(by_id) - visited)
 
 
-def compile_journal(tables, *, item_fallback=None):
+def compile_journal(tables, *, item_fallback=None, keystone_ids=()):
     instances = index(tables['JournalInstance'])
     encounters = grouped(tables['JournalEncounter'], 'JournalInstanceID')
     sections = grouped(tables['JournalEncounterSection'], 'JournalEncounterID')
@@ -145,6 +145,10 @@ def compile_journal(tables, *, item_fallback=None):
             unrestricted = encounters.get(iid) and not any(integer(b.get('Flags')) & 2 for b in encounters[iid])
             if unrestricted:
                 kind, available = 'world', [14]
+        if iid in keystone_ids:
+            if 8 not in difficulties or kind != 'dungeon':
+                raise ValueError(f'{iid} 缺少史诗钥石难度定义')
+            available = [8]
         if not available:
             report['missing_difficulties'].append(iid)
             available = [0]
@@ -155,6 +159,8 @@ def compile_journal(tables, *, item_fallback=None):
                 report['excluded_internal_encounters'].append(eid)
                 continue
             boss_difficulties = allowed_difficulties(boss, encounter_diff, available, difficulties)
+            if iid in keystone_ids and not boss_difficulties:
+                continue
             tree, unlinked = section_tree(sections.get(eid, []), integer(boss['FirstSectionID']))
             if unlinked:
                 report['unlinked_sections'][str(eid)] = unlinked
@@ -168,6 +174,8 @@ def compile_journal(tables, *, item_fallback=None):
                 if parent:
                     ds = [d for d in ds if d in visible_by_id.get(parent, [])]
                 visible_by_id[sid] = ds
+                if iid in keystone_ids and not ds:
+                    continue
                 flags = integer(section['IconFlags'])
                 roles = [key for flag, key, _ in ROLE_FLAGS if flags & flag] or roles_by_id.get(parent, [])
                 roles_by_id[sid] = roles
@@ -179,7 +187,7 @@ def compile_journal(tables, *, item_fallback=None):
                 icon = integer(section.get('IconFileDataID'))
                 if not icon and spell_id:
                     normal_icons = {integer(row.get('SpellIconFileDataID'))
-                                    for row in resolver.select(resolver.misc.get(spell_id, []), 0)} - {0}
+                                    for row in resolver.select(resolver.misc.get(spell_id, []), 8 if iid in keystone_ids else 0)} - {0}
                     if len(normal_icons) == 1:
                         icon = normal_icons.pop()
                 body = section.get('BodyText_lang') or ''
@@ -206,6 +214,8 @@ def compile_journal(tables, *, item_fallback=None):
             drops = []
             for drop in loot.get(eid, []):
                 if integer(drop['Flags']) & 1:
+                    continue
+                if iid in keystone_ids and not allowed_difficulties(drop, item_diff, available, difficulties):
                     continue
                 item_id = integer(drop['ItemID'])
                 item = items.get(item_id, {})

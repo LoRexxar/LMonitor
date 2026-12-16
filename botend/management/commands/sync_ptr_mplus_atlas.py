@@ -6,7 +6,9 @@ from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
-from botend.services.ptr_mplus_atlas.storage import DEFAULT_BUILD, import_client, refresh_discovered, supplement_control
+from botend.services.ptr_mplus_atlas.storage import (
+    DEFAULT_BUILD, auto_control, current_build, import_client, refresh_discovered, supplement_control,
+)
 
 
 class Command(BaseCommand):
@@ -17,8 +19,12 @@ class Command(BaseCommand):
         parser.add_argument('--db2', type=Path, help='同构建副本挖掘 DB2 导出目录')
         parser.add_argument('--assets', type=Path, help='同构建补充 DB2 与 CASC 导出目录')
         parser.add_argument('--replay', type=Path, help='Zone 64 公开报告事件缓存目录')
-        parser.add_argument('--fetch', type=int, metavar='场次', help='按已发现的报告补采，最多 20 场')
+        actions = parser.add_mutually_exclusive_group()
+        actions.add_argument('--fetch', type=int, metavar='场次', help='按已发现的报告补采，最多 20 场')
 
+        actions.add_argument('--refresh-all', action='store_true', help='刷新八本、补名单并为入选场次补控场')
+        actions.add_argument('--backfill', action='store_true', help='只回填现有角色名单并重新选样')
+        parser.add_argument('--translate', action='store_true', help='调用翻译服务补齐当前投影的英文')
         parser.add_argument('--control', action='append', default=[], metavar='报告-场次',
                             help='仅为指定已入库公开场次补充玩家控制证据，每次最多 6 场')
 
@@ -29,7 +35,8 @@ class Command(BaseCommand):
         controls = [re.fullmatch(r'([A-Za-z0-9]{16})-([1-9][0-9]{0,7})', key) for key in options['control']]
         if len(controls) > 6 or not all(controls):
             raise CommandError('--control 接受报告代码-场次编号，每次最多 6 场')
-        if bool(db2) != bool(assets) or (replay and not db2) or (not db2 and fetch is None and not controls):
+        action = fetch is not None or controls or options['refresh_all'] or options['translate'] or options['backfill']
+        if bool(db2) != bool(assets) or (replay and not db2) or not (db2 or action):
             raise CommandError('初始化需要 --db2 和 --assets，可搭配 --replay。在线增量使用 --fetch，指定场次补证使用 --control。')
         if fetch is not None and not 0 <= fetch <= 20:
             raise CommandError('--fetch 的范围为 0 到 20')
@@ -40,10 +47,24 @@ class Command(BaseCommand):
             if db2:
                 build = build or DEFAULT_BUILD
                 result['导入'] = import_client(build, db2, assets, sorted(replay.glob('*.json')) if replay else ())
-            if fetch is not None:
+            if options['refresh_all']:
+                result['增量'] = refresh_discovered(version=build)
+                active = current_build()
+                if not active:
+                    raise CommandError('请先导入怪物库')
+                if not result['增量'].get('deferred'):
+                    result['控场'] = auto_control(active)
+                result['入选'] = {name: len(data['runs']) for name, data in
+                                  active.dungeons.values_list('name', 'projection')}
+            elif options['backfill']:
+                result['回填'] = refresh_discovered(max_fights=0)
+            elif fetch is not None:
                 result['增量'] = refresh_discovered(version=build, max_fights=fetch)
             if controls:
                 result['怪物控场'] = supplement_control([(match[1], int(match[2])) for match in controls], version=build)
+            if options['translate']:
+                from botend.services.ptr_mplus_atlas.localization import translate_current
+                result['翻译'] = translate_current()
         except (OSError, ValueError, KeyError, TypeError, OverflowError) as error:
-            raise CommandError(f'来源读取失败，既有快照保留：{error}') from error
+            raise CommandError(f'同步失败，请核查已完成步骤：{error}') from error
         self.stdout.write(json.dumps(result, ensure_ascii=False, sort_keys=True))

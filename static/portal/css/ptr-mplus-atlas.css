@@ -237,3 +237,35 @@ body.portal-bg { margin: 0; font-family: system-ui, "Microsoft YaHei", sans-seri
     .atlas-monster-name { font-size: .82rem; }
 }
 .atlas-list, .atlas-skill { scroll-margin-top: 9rem; }
+
+.atlas-group { min-width: 0; align-self: start; }
+.atlas-group > summary {
+    padding: .45rem .52rem; border: 1px solid var(--atlas-line); border-radius: .55rem;
+    background: var(--atlas-soft); font-size: .75rem; font-weight: 600;
+}
+.atlas-group.is-selected > summary, .atlas-group > summary:hover { color: var(--atlas-accent); border-color: currentColor; }
+.atlas-alerts { margin: .35rem 0 .65rem; }
+.atlas-alerts .atlas-group > summary { background: none; border: none; padding: 0; }
+.atlas-choices { display: flex; flex-wrap: wrap; gap: .32rem; padding-top: .32rem; }
+.atlas-choices label { display: inline-flex; position: relative; cursor: pointer; }
+.atlas-choices input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.atlas-choices span {
+    background: var(--atlas-surface); border: 1px solid var(--atlas-line); padding: .28rem .58rem;
+    border-radius: 1rem; line-height: 1.35; font-weight: 550; font-size: .74rem; overflow-wrap: anywhere;
+}
+.atlas-choices input:checked + span, .atlas-choices label:hover span {
+    background: var(--atlas-select); border-color: var(--atlas-accent); color: var(--atlas-accent);
+}
+.atlas-choices input:focus-visible + span { outline: 2px solid var(--atlas-accent); outline-offset: 2px; }
+.atlas-choices input:checked + span::before { content: "✓ "; }
+.atlas-translated { text-decoration: underline dotted; text-underline-offset: .22em; cursor: help; }
+.atlas-journal { background: var(--atlas-select); color: var(--atlas-accent); }
+@media (max-width: 600px) {
+    .atlas-filter-row { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .atlas-choices span { padding-block: .44rem; }
+}
+
+@media (max-width: 600px) {
+    .atlas-filter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .35rem; }
+    .atlas-more[open] .atlas-filter-row { display: contents; }
+}

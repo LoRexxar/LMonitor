@@ -36,7 +36,14 @@
         received: { ...outcomes, stun: '昏迷落地', fear: '恐惧落地', incapacitate: '瘫痪落地', disorient: '迷惑落地',
             polymorph: '变形落地', pull: '拉拽施放', knockback: '击退施放', unknown: '无可用证据' } };
     for (const [key, choices] of Object.entries(extra)) options(at(key), [['', '全部'], ...Object.entries(choices)]);
-    const filters = ['search', 'role', 'effect', 'dispel', 'school', 'reflect', ...Object.keys(extra)];
+    const alerts = {tank:'坦克', dps:'输出', healer:'治疗', heroic:'英雄难度', deadly:'致命', important:'重要',
+        interrupt:'可打断', magic:'法术效果', curse:'诅咒', poison:'中毒', disease:'疾病', enrage:'激怒', mythic:'史诗难度', bleed:'流血'};
+    options(at('alert'), Object.entries(alerts));
+    const selections = {};
+    const has = key => key === 'search' ? Boolean(at(key).value) : selections[key].size > 0;
+    const accepts = (key, test) => !has(key) || [...selections[key]].some(test);
+    const storageKey = 'ptr-atlas:12.2:filters';
+    const filters = ['search', 'alert', 'role', 'effect', 'dispel', 'school', 'reflect', ...Object.keys(extra)];
     const params = new URLSearchParams(location.search);
     const runKey = (run) => run.code + '-' + run.fight;
     const selectedIndex = data.runs.findIndex(run => runKey(run) === params.get('run'));
@@ -114,12 +121,40 @@
         return box;
     }
 
+    function translated(element, original) {
+        element.classList.toggle('atlas-translated', Boolean(original));
+        if (original) {
+            element.title = '原英文：' + original;
+            element.setAttribute('aria-description', element.title);
+        } else {
+            element.removeAttribute('title');
+            element.removeAttribute('aria-description');
+        }
+        return element;
+    }
+
     function updateURL() {
         const url = new URL(location.href);
         const set = (key, value) => value ? url.searchParams.set(key, value) : url.searchParams.delete(key);
         set('run', state.mode === 'review' && scopedRun() ? runKey(scopedRun()) : '');
         set('wave', state.mode === 'review' ? state.wave : '');
-        for (const id of filters) set(id === 'search' ? 'q' : id, at(id).value);
+        url.searchParams.delete('build');
+        const common = {};
+        for (const id of filters) {
+            const key = id === 'search' ? 'q' : id;
+            const value = id === 'search' ? at(id).value : [...selections[id]].join(',');
+            set(key, value);
+            if (value) common[key] = value;
+        }
+        try {
+            if (Object.keys(common).length) sessionStorage.setItem(storageKey, JSON.stringify(common));
+            else sessionStorage.removeItem(storageKey);
+        } catch { /* 禁用会话存储时仍通过链接保留条件。 */ }
+        for (const link of root.querySelectorAll('.atlas-dungeons a')) {
+            const destination = new URL(link.href);
+            destination.search = new URLSearchParams({map: destination.searchParams.get('map'), ...common});
+            link.href = destination;
+        }
         set('open', state.expanded);
         set('view', state.allSkills ? 'skills' : '');
         set('npc', Array.from(state.npcs).join(','));
@@ -189,6 +224,7 @@
     }
 
     function toggleNPC(id) {
+        state.directory = false;
         state.expanded = null;
         if (state.npcs.has(id)) state.npcs.delete(id);
         else state.npcs.add(id);
@@ -274,11 +310,9 @@
     }
 
     function acceptsNPC(id) {
-        const filter = at('received').value;
-        if (!filter) return true;
         const events = received(id);
-        if (filter === 'unknown') return !events.length;
-        return events.some(e => e.result === filter || (e.kind === filter && e.result !== 'immune'));
+        return accepts('received', filter => filter === 'unknown' ? !events.length :
+            events.some(e => e.result === filter || (e.kind === filter && e.result !== 'immune')));
     }
 
     function controlText(e) {
@@ -331,12 +365,11 @@
         return ids.find(id => {
             const info = meta(id);
             const text = [id, unit.id, unit.name, unit.original, info.name, info.original, info.description, info.mechanic,
-                spell.id, spellName(spell), spell.original].some(value => normalized(value).includes(query));
-            if (!text || (at('school').value && !info.school?.includes(at('school').value))) return false;
-            const dispel = at('dispel').value;
-            const effect = at('effect').value;
-            if (dispel && info.dispel !== dispel) return false;
-            if (effect) {
+                spell.id, spellName(spell), spell.original, info.name_original, info.description_original, unit.name_original].some(value => normalized(value).includes(query));
+            if (!text || !accepts('school', v => info.school?.includes(v)) ||
+                !accepts('alert', v => meta(spell.id).alerts?.includes(v)) ||
+                !accepts('dispel', v => info.dispel === v)) return false;
+            if (!accepts('effect', effect => {
                 const client = info.effects?.some(item => item.kind === effect ||
                     (effect === 'aura' && ['dot', 'hot', 'area_periodic', 'periodic_unknown'].includes(item.kind)));
                 const observed = id === spell.id && (
@@ -344,32 +377,26 @@
                     (['interrupt', 'heal', 'summon'].includes(effect) && spell.types[effect])
                 );
                 const bleed = effect === 'bleed' && info.bleed;
-                if (!client && !observed && !bleed) return false;
-            }
+                return client || observed || bleed;
+            })) return false;
             const a = info.assessment;
-            if (Object.keys(extra).some(k => k !== 'received' && at(k).value) && id !== spell.id) return false;
-            if (at('style').value && at('style').value !== (a?.cast_style || 'unknown')) return false;
-            if (at('target').value && at('target').value !== (a?.target || 'unknown')) return false;
-            const interrupt = at('kick').value;
-            if (interrupt) {
-                const scoped = interrupt === 'observed' || interrupt === 'conflict';
-                if (interrupt !== (scoped ? kick(spell) : clientKick(spell))) return false;
-            }
-            if (at('inflict').value && !a?.controls.includes(at('inflict').value)) return false;
-            const reflect = at('reflect').value;
-            if (!reflect) return true;
+            if (Object.keys(extra).some(k => k !== 'received' && has(k)) && id !== spell.id) return false;
+            if (!accepts('style', v => v === (a?.cast_style || 'unknown')) ||
+                !accepts('target', v => v === (a?.target || 'unknown')) ||
+                !accepts('kick', v => v === (['observed', 'conflict'].includes(v) ? kick(spell) : clientKick(spell))) ||
+                !accepts('inflict', v => a?.controls.includes(v))) return false;
+            if (!has('reflect')) return true;
             const verdict = reflection(id, unit);
-            return id === spell.id && (verdict.state === reflect ||
-                (['likely', 'blocked', 'defends'].includes(reflect) && verdict.db.state === reflect));
+            return id === spell.id && accepts('reflect', v => verdict.state === v ||
+                (['likely', 'blocked', 'defends'].includes(v) && verdict.db.state === v));
         });
     }
 
     function availableRows() {
         const candidates = sourceEntries();
-        const role = at('role').value;
         const rows = [];
         for (const unit of candidates) {
-            if (!acceptsNPC(unit.id) || (state.npcs.size && !state.npcs.has(unit.id)) || (role && unit.role !== role)) continue;
+            if (!acceptsNPC(unit.id) || (state.npcs.size && !state.npcs.has(unit.id)) || !accepts('role', v => v === unit.role)) continue;
             for (const spell of unit.spells) {
                 const matched = matches(spell, unit);
                 if (matched) rows.push({ unit, spell, matched });
@@ -423,11 +450,12 @@
             item.dataset.npcId = unit.id;
             item.setAttribute('aria-pressed', String(same));
             const name = node('span', 'atlas-skill-name');
-            name.append(node('strong', '', spellName(spell)));
-            if (destination === at('list')) name.append(node('small', '', unit.name + ' · #' + spell.id));
+            name.append(translated(node('strong', '', spellName(spell)), meta(spell.id).name_original));
+            if (destination === at('list')) name.append(translated(node('small', '', unit.name + ' · #' + spell.id), unit.name_original));
             const copy = node('span', 'atlas-skill-effect');
             copy.append(node('span', 'atlas-summary', (matched !== spell.id ? '触发 ' + (info.name || '#' + matched) + ' · ' : '') +
                 (info.description || meta(spell.id).description || '暂无客户端说明')));
+            translated(copy.firstChild, (info.description ? info : meta(spell.id)).description_original);
             const a = meta(spell.id).assessment;
             const details = [a?.cast_style === 'channel' ? '引导' : '',
                 meta(spell.id).cast > 0 ? meta(spell.id).cast / 1000 + ' 秒' : '',
@@ -447,11 +475,12 @@
             }
             const behavior = reflection(spell.id, unit);
             if (['likely', 'confirmed', 'conflict'].includes(behavior.state) ||
-                (at('reflect').value && behavior.state !== 'unknown')) {
+                (has('reflect') && behavior.state !== 'unknown')) {
                 badges.append(tag(label[behavior.state], behavior.state === 'confirmed' ? 'atlas-good' : ''));
             }
             if (info.effects?.some(effect => effect.kind === 'dot')) badges.append(tag('DoT', 'atlas-dot-tag'));
-            if (info.dispel) badges.append(tag(info.dispel, 'atlas-dispel'));
+            for (const key of meta(spell.id).alerts || []) badges.append(tag('手册 · ' + alerts[key], 'atlas-journal'));
+            if (info.dispel) badges.append(tag('法术 · ' + info.dispel, 'atlas-dispel'));
             if (info.bleed) badges.append(tag('流血'));
             item.append(icon(meta(spell.id)), name, copy, badges);
             result.append(item);
@@ -482,19 +511,21 @@
         const info = meta(matched);
         const title = at('detail').querySelector('h2');
         title.textContent = spellName(spell);
+        translated(title, ability.name_original);
         const head = node('div', 'atlas-detail-icon');
         const skillIcon = icon(ability);
         if (skillIcon.firstElementChild) skillIcon.firstElementChild.loading = 'eager';
-        head.append(skillIcon, node('p', '', unit.name + ' · 技能 #' + spell.id));
+        head.append(skillIcon, translated(node('p', '', unit.name + ' · 技能 #' + spell.id), unit.name_original));
         const body = [head];
-        if (ability.description) body.push(tag(ability.description_source === 'translation' ? '客户端正文暂译' : '客户端正文'));
-        body.push(node('p', 'atlas-description', ability.description || '暂无客户端正文。'));
+        if (ability.description) body.push(tag(ability.description_original ? 'AI 译文' : ability.description_source === 'translation' ? '客户端正文暂译' : '客户端正文'));
+        body.push(translated(node('p', 'atlas-description', ability.description || '暂无客户端正文。'), ability.description_original));
         if (ability.source_text) {
             const original = node('details', 'atlas-original');
             original.append(node('summary', '', '查看正文原文'), node('p', 'atlas-description', ability.source_text));
             body.push(original);
         }
         const attributes = node('dl', 'atlas-attributes');
+        detailsField(attributes, '手册预警', (ability.alerts || []).map(k => alerts[k]).join(' · '));
         detailsField(attributes, '客户端基础字段', measurements(ability).join(' · '));
         detailsField(attributes, '目标光环驱散分类', ability.dispel);
         detailsField(attributes, '机制', ability.bleed && !ability.mechanic ? '流血' : ability.mechanic);
@@ -576,7 +607,7 @@
                 target.querySelector('input[value="' + unit.id + '"]')?.focus({ preventScroll: true });
             });
             const summary = [...new Set(received(unit.id).map(e => cc[e.kind] + outcomes[e.result]))];
-            row.append(input, node('span', '', [unit.name, ...summary].join(' · ')), node('small', '', '#' + unit.id));
+            row.append(input, translated(node('span', '', [unit.name, ...summary].join(' · ')), unit.name_original), node('small', '', '#' + unit.id));
             return row;
         }));
         if (!matching.length) target.append(node('p', 'atlas-empty', '当前范围无匹配怪物。'));
@@ -712,7 +743,15 @@
 
     function renderDirectory() {
         const catalog = state.mode === 'catalog';
-        const entries = [...sourceEntries()];
+        const filtered = state.directory && (state.npcs.size || filters.some(has));
+        const groups = new Map();
+        if (filtered) {
+            for (const row of availableRows()) {
+                if (!groups.has(row.unit.id)) groups.set(row.unit.id, []);
+                groups.get(row.unit.id).push(row);
+            }
+        }
+        const entries = filtered ? sourceEntries().filter(unit => groups.has(unit.id)) : [...sourceEntries()];
         const time = unit => (catalog ? unit.first_progress : unit.first) ?? Infinity;
         if (data.runs.length) entries.sort((a, b) => time(a) - time(b) || a.id - b.id);
         at('results').textContent = entries.length + ' 种怪物';
@@ -740,11 +779,12 @@
             });
             header.dataset.monster = unit.id;
             header.setAttribute('aria-expanded', String(open));
-            const title = node('span', 'atlas-monster-name', unit.name);
+            const title = translated(node('span', 'atlas-monster-name', unit.name), unit.name_original);
             if (duplicateNames.has(unit.name)) title.append(node('small', '', '#' + unit.id));
             if (unit.role === 'boss' && !unit.journal) title.append(node('small', '', '首领'));
             const hint = unit.instances > 1 ? unit.instances + ' 个实例' : '';
-            const count = unit.spells.length ? unit.spells.length + ' 个技能' : '未见技能';
+            const rows = groups.get(unit.id) || unit.spells.map(spell => ({ unit, spell, matched: spell.id }));
+            const count = rows.length ? rows.length + ' 个技能' : '未见技能';
             header.append(node('span', 'atlas-index', String(index + 1).padStart(2, '0')), title,
                 node('small', '', [hint, count].filter(Boolean).join(' · ')), node('span', 'atlas-arrow', '›'));
             result.append(header);
@@ -756,7 +796,7 @@
             panel.append(tools);
             if (unit.spells.length) {
                 const skills = node('div');
-                renderRows(unit.spells.map(spell => ({ unit, spell, matched: spell.id })), skills);
+                renderRows(rows, skills);
                 panel.append(skills);
             } else panel.append(node('p', 'atlas-empty', '当前范围没有记录到该怪物的技能。'));
             result.append(panel);
@@ -765,12 +805,12 @@
     }
 
     function showingSkills() {
-        return state.allSkills || state.npcs.size > 0 || filters.some(k => at(k).value);
+        return !state.directory && (state.allSkills || state.npcs.size > 0 || filters.some(has));
     }
 
     function render() {
-        const active = filters.filter(k => k !== 'search' && at(k).value);
-        at('active').textContent = active.length ? ' · ' + active.map(k => at(k).selectedOptions[0].textContent).join(' / ') : '';
+        const active = Object.values(selections).reduce((sum, group) => sum + group.size, 0);
+        at('active').textContent = active ? ' · 已选 ' + active + ' 项' : ' · 组内任选，组间同时满足';
         renderScope();
         renderNPCs();
         const flat = showingSkills();
@@ -796,23 +836,71 @@
         renderDetail();
     }
 
-    for (const id of filters) {
-        const control = at(id);
-        control.value = params.get(id === 'search' ? 'q' : id) || '';
-        if (id !== 'search' && control.selectedIndex < 0) control.value = '';
-        control.addEventListener(id === 'search' ? 'input' : 'change', () => {
-            state.expanded = null;
-            state.selection = null;
-            updateURL();
-            render();
-        });
+    let stored = {};
+    if (!filters.some(k => params.has(k === 'search' ? 'q' : k))) {
+        try { stored = JSON.parse(sessionStorage.getItem(storageKey)) || {}; } catch { /* 仅用 URL */ }
     }
+    function changed() {
+        state.directory = false;
+        state.expanded = null;
+        state.selection = null;
+        updateURL();
+        render();
+    }
+    at('search').value = params.get('q') ?? stored.q ?? '';
+    at('search').addEventListener('input', changed);
+    for (const key of filters.slice(1)) {
+        const select = at(key);
+        const label = select.parentElement;
+        const group = node('details', 'atlas-group');
+        const title = label.firstChild.textContent.trim();
+        const summary = node('summary', '', title);
+        const choices = node('div', 'atlas-choices');
+        const values = String(params.get(key) ?? stored[key] ?? '').split(',');
+        const picked = selections[key] = new Set();
+        group.dataset.group = key;
+        group.append(summary, choices);
+        const paint = () => {
+            summary.textContent = title + (picked.size ? ' · ' + picked.size : '');
+            group.classList.toggle('is-selected', !!picked.size);
+        };
+        for (const option of select.options) {
+            if (!option.value) continue;
+            const input = node('input');
+            input.type = 'checkbox';
+            input.value = option.value;
+            input.checked = values.includes(input.value);
+            if (input.checked) picked.add(input.value);
+            input.addEventListener('change', () => {
+                if (input.checked) picked.add(input.value);
+                else picked.delete(input.value);
+                paint();
+                changed();
+            });
+            const chip = node('label');
+            chip.append(input, node('span', '', option.textContent));
+            choices.append(chip);
+        }
+        label.replaceWith(group);
+        group.open = key === 'alert';
+        group.addEventListener('reset', () => {
+            picked.clear();
+            choices.querySelectorAll('input').forEach(input => { input.checked = false; });
+            paint();
+        });
+        paint();
+    }
+    updateURL();
     at('npc-search').addEventListener('input', renderNPCs);
     at('view').addEventListener('click', () => {
         if (showingSkills()) {
-            at('clear').click();
+            state.allSkills = false;
+            state.directory = true;
+            updateURL();
+            render();
             return;
         }
+        state.directory = false;
         state.allSkills = true;
         state.expanded = null;
         state.selection = null;
@@ -820,10 +908,12 @@
         render();
     });
     at('clear').addEventListener('click', () => {
+        state.directory = false;
         state.allSkills = false;
-        at('more').open = false;
+        at('more').open = true;
         resetNPCs();
-        for (const id of filters) at(id).value = '';
+        at('search').value = '';
+        root.querySelectorAll('.atlas-group').forEach(group => group.dispatchEvent(new Event('reset')));
         updateURL();
         render();
         at('view').focus({ preventScroll: true });

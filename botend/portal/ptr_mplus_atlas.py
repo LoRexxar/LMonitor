@@ -10,21 +10,17 @@ from django.utils.dateparse import parse_datetime
 from django.views import View
 from django.views.decorators.http import require_safe
 
-from botend.models import PtrAtlasAsset, PtrAtlasBuild, PtrAtlasSample
-from botend.services.ptr_mplus_atlas.client_data import REFERENCE_BUILD
+from botend.models import PtrAtlasAsset, PtrAtlasSample
+from botend.services.ptr_mplus_atlas.storage import current_build
 from botend.services.ptr_mplus_atlas.mechanics import REVIEWED_REFLECTION
 from botend.services.ptr_mplus_atlas.npc_control import control_groups
-from botend.services.ptr_mplus_atlas.observations import ZONE
 
 
 class PtrMplusAtlasView(View):
     def get(self, request):
-        builds = list(PtrAtlasBuild.objects.filter(zone_id=ZONE)
-                      .order_by('-released_at', '-version').values_list('version', flat=True))
-        version = request.GET.get('build') or (builds[0] if builds else '')
-        if not version:
+        build = current_build()
+        if not build:
             return render(request, 'portal/ptr_mplus_atlas.html')
-        build = get_object_or_404(PtrAtlasBuild, version=version, zone_id=ZONE)
         dungeons = list(build.dungeons.order_by('map_id').values('map_id', 'name'))
         selected = request.GET.get('map') or (str(dungeons[0]['map_id']) if dungeons else '')
         dungeon = next((row for row in dungeons if str(row['map_id']) == selected), None)
@@ -38,15 +34,15 @@ class PtrMplusAtlasView(View):
             run['before_release'] = parse_datetime(run['started_at']) < build.released_at
         projection['reflection'] = [
             dict(proof, npc=npc, spell=spell) for (npc, spell), proof in REVIEWED_REFLECTION.items()
-            if build.version == REFERENCE_BUILD and any(
+            if any(
                 run['code'] == proof['code'] and run['fight'] == proof['fight'] for run in runs
             )
         ]
         url = reverse('portal_ptr_mplus_atlas')
         for row in dungeons:
-            row['url'] = f"{url}?{urlencode(dict(build=version, map=row['map_id']))}"
+            row['url'] = f"{url}?{urlencode(dict(map=row['map_id']))}"
         return render(request, 'portal/ptr_mplus_atlas.html', {
-            'build': build, 'builds': builds, 'dungeons': dungeons, 'dungeon': dungeon, 'atlas': projection,
+            'build': build, 'dungeons': dungeons, 'dungeon': dungeon, 'atlas': projection,
             'asset_url': reverse('portal_ptr_mplus_atlas_asset', args=['0' * 64]),
         })
 

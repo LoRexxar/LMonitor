@@ -12,6 +12,7 @@ query PtrAtlasReport($code:String!, $id:Int!, $expr:String!) {
      friendlyPlayers dungeonPulls { id encounterID name startTime endTime kill }
    }
    masterData(translate:true) {
+     players: actors(type:"Player") { id name server }
      actors(type:"NPC") { id gameID name type subType petOwner }
      abilities { gameID name }
    }
@@ -62,6 +63,7 @@ def fetch_report(client, candidate):
     fight = fights[0]
     master = report['masterData']
     result = dict(code=code, zone=ZONE, time=report['startTime'], fight=fight, actors=master['actors'],
+                  players=master.get('players') or [],
                   abilities=master.get('abilities') or [], aura_lifecycle=True, events=[])
     if abs(result['time'] + fight['startTime'] - candidate.fight_started_at.timestamp() * 1000) > 2_000:
         raise SampleUnavailable('报告时间与发现记录不一致')

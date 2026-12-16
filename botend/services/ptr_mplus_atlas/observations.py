@@ -35,6 +35,13 @@ WCL_FILTER = (
 )
 
 
+def roster(pairs):
+    members = sorted({name.strip().casefold() + '@' + realm.strip().casefold()
+                      for name, realm in pairs if name and realm and name.strip() and realm.strip()
+                      and name.strip().casefold() != 'anonymous'})
+    return members if len(members) == 5 else []
+
+
 def fight_evidence(report):
     fight = report['fight']
     map_id = MAPS.get(fight['encounterID'])
@@ -55,7 +62,10 @@ def fight_evidence(report):
     else:
         return None
     absolute = round(report['time'] + start)
-    return dict(map_id=map_id, code=report['code'], fight=fight['id'], level=fight['keystoneLevel'],
+    friendly = set(fight.get('friendlyPlayers') or ())
+    actors = report.get('players') or report.get('actors') or []
+    players = roster((p.get('name'), p.get('server')) for p in actors if p['id'] in friendly)
+    return dict(map_id=map_id, players=players, code=report['code'], fight=fight['id'], level=fight['keystoneLevel'],
                 started_at=datetime.fromtimestamp(absolute / 1000, timezone.utc).isoformat(),
                 start_ms=absolute, duration_ms=round(end - start), kills=kills, completion=completion,
                 # 公开报告没有可信的客户端构建号。即便日期落在构建发布后也保留未知。

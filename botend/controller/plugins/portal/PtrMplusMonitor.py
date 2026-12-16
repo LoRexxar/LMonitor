@@ -22,7 +22,7 @@ class PtrMplusMonitor(SpecDetailBase):
         if result['enabled']:
             result['publish'] = publish_ptr_mplus_snapshots()
             if result.get('zone_id') == ZONE:
-                result['atlas'] = refresh_discovered(client=self)
+                result['atlas'] = refresh_discovered(client=self, daily=True)
             self.task.flag = json.dumps(result, ensure_ascii=False)
             self.task.save(update_fields=['flag'])
         return True

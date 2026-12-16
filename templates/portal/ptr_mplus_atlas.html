@@ -9,8 +9,8 @@
     <title>PTR 大秘境怪物数据库 · 魔兽世界每日节奏</title>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus-atlas.css' %}?v=encounter5">
-    {% if atlas %}<script defer src="{% static 'portal/js/ptr-mplus-atlas.js' %}?v=encounter5"></script>{% endif %}
+    <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus-atlas.css' %}?v=keystone6">
+    {% if atlas %}<script defer src="{% static 'portal/js/ptr-mplus-atlas.js' %}?v=keystone6"></script>{% endif %}
 </head>
 <body class="portal-bg">
     {% include 'portal/_header.html' %}
@@ -18,15 +18,7 @@
         <header class="atlas-heading">
             <div><span class="atlas-kicker">午夜 · 第 3 赛季 PTR</span><h1>大秘境怪物数据库</h1></div>
             {% if build %}
-            <form class="atlas-build" method="get">
-                <label for="atlas-build">客户端构建</label>
-                {% if builds|length > 1 %}
-                <select id="atlas-build" name="build">
-                    {% for version in builds %}<option{% if version == build.version %} selected{% endif %}>{{ version }}</option>{% endfor %}
-                </select>
-                <button type="submit">切换构建</button>
-                {% else %}<strong id="atlas-build">{{ build.version }}</strong>{% endif %}
-            </form>
+            <div class="atlas-build">客户端构建 <strong>{{ build.version }}</strong></div>
             {% endif %}
         </header>
         {% if atlas %}
@@ -70,8 +62,10 @@
                     <div class="atlas-search">
                         <input id="atlas-search" type="search" autocomplete="off" aria-label="技能、效果或怪物" placeholder="搜索怪物、技能、效果或编号" data-search>
                     </div>
-                    <details class="atlas-more" data-more>
+                    <details class="atlas-more" data-more open>
                         <summary>筛选条件<span data-active></span></summary>
+                        <div class="atlas-alerts"><label>手册预警<select data-alert></select></label></div>
+                        <div class="atlas-filter-grid">
                         <div class="atlas-filter-row">
                             <label>怪物类别<select data-role aria-label="怪物类别">
                                 <option value="">全部类别</option><option value="boss">首领</option>
@@ -87,7 +81,7 @@
                             </select></label>
                             <label>驱散类型<select data-dispel aria-label="驱散类型">
                                 <option value="">全部类型</option><option>魔法</option><option>疾病</option>
-                                <option>中毒</option><option>诅咒</option><option>激怒</option>
+                                <option>中毒</option><option>诅咒</option><option>激怒</option><option>流血</option>
                             </select></label>
                             <label>学派<select data-school aria-label="法术学派">
                                 <option value="">全部学派</option><option>物理</option><option>神圣</option><option>火焰</option>
@@ -106,6 +100,7 @@
                             <label>打断判断<select data-kick></select></label>
                             <label>技能造成<select data-inflict></select></label>
                             <label>怪物受控<select data-received></select></label>
+                        </div>
                         </div>
                     </details>
                     <div class="atlas-npc-filters">
@@ -160,7 +155,7 @@
         </div>
         <details class="atlas-sources">
             <summary>版本、波次和证据口径</summary>
-            <p>客户端资料为测试服 {{ build.version }} 的 DB2 与 CASC。该构建于北京时间 {{ build.released_at|timezone:"Asia/Shanghai"|date:"Y-m-d H:i:s" }} 发布。WCL 发布前场次标为历史观察，发布当时及之后的记录构建仍未核实。</p>
+            <p>每本按时间选取最近五场 15 层及以上的完整队伍记录，任意两场最多重合两人。手册预警与客户端驱散类型、打断实录分别显示。客户端资料为测试服 {{ build.version }} 的 DB2 与 CASC。该构建于北京时间 {{ build.released_at|timezone:"Asia/Shanghai"|date:"Y-m-d H:i:s" }} 发布。WCL 发布前场次标为历史观察，发布当时及之后的记录构建仍未核实。</p>
             <p>波次基于 WCL 拉怪和首领窗口。只把可由实例活动归入窗口的事件计入该波。全副本按每场首次活动时间占该场时长的比例取中位数，具体场次和波次按范围内首次活动时间排列，缺记录的排在最后。钢条表示客户端推定不可常规打断，施法条本身不代表可打断。没有 WCL 窗口时，仅根据定向施法与参与实例全部死亡的闭合区间推断。无法归入的事件仍可在未归波次范围核对。怪物数量是有记录的实例数。</p>
             <p>驱散类型来自目标光环的客户端字段。周期治疗、范围周期伤害和目标持续伤害分别显示。法反来自客户端禁止位及指定报告的实战配对。候选或未知技能的实际行为仍待验证。</p>
         </details>
