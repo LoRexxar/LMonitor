@@ -215,7 +215,9 @@ class HomePtrSpotlightTests(TestCase):
                  tag='开发笔记', href='/portal/article/1/', publish_time='2026-12-09 10:00:00'),
         ]
         notes += [dict(notes[0], id=i, title=f'历史笔记 {i}', is_today=False) for i in range(2, 9)]
-        reports = [dict(id=2, title='职业技能变更', kind='skill_diff', tag='版本挖掘', labels=[['class', '职业']],
+        notes[1].update(is_today=True, is_new=False)
+        notes[2].update(is_today=False, is_new=True)
+        reports = [dict(id=2, is_new=True, title='职业技能变更', kind='skill_diff', tag='版本挖掘', labels=[['class', '职业']],
                         build_label='PTR 12.2.0.71269', href='/portal/wow-skill-diff/2/',
                         publish_time='2026-12-08 17:00:00')]
         events = [dict(title='艾泽巨兽' if i == 0 else f'首领测试 {i}', difficulty_label='史诗',
@@ -265,7 +267,11 @@ class HomePtrSpotlightTests(TestCase):
                         expect(panel.locator('#home-ptr-reports .wow-report-label')).to_have_text('职业')
                         expect(panel.locator('#home-ptr-reports a')).to_have_attribute('href', '/portal/wow-skill-diff/2/')
                         expect(dev.nth(0).locator('.home-ptr-new-badge')).to_have_text('新！')
-                        expect(panel.locator('.home-ptr-new-badge')).to_have_count(1)
+                        expect(dev.nth(1).locator('.home-ptr-new-badge')).to_have_count(0)
+                        expect(dev.nth(2).locator('.home-ptr-new-badge')).to_have_text('新！')
+                        expect(panel.locator('#home-ptr-reports .home-ptr-new-badge')).to_have_attribute(
+                            'aria-label', '近3天新发布')
+                        expect(panel.locator('.home-ptr-new-badge')).to_have_count(3)
                         expect(preview).to_have_count(3)
                         expect(more).to_be_hidden()
                         expect(section).to_contain_text('UTC+8')

@@ -95,6 +95,47 @@ class PtrSpotlightExtrasTests(TestCase):
             'publish_time': PUBLISHED, **fields,
         })
 
+    def test_us_eu_mirrors_before_limit_and_translation_preference(self):
+        def note(region, floor, age, **kwargs):
+            topic = 2437748 if region == 'us' else 647938
+            title = 'Eclipse PTR Development Notes' if region == 'us' else 'Eclipse: PTR  DEVELOPMENT Notes'
+            return self.article(title, url=f'https://{region}.forums.blizzard.com/en/wow/t/notes/{topic}/{floor}',
+                                publish_time=PUBLISHED - timedelta(seconds=age), **kwargs)
+
+        note('eu', 10, 0)
+        ten = note('us', 10, 50)
+        nine = note('eu', 9, 3600, content_cn='已翻译')
+        note('us', 9, 3609, content='Original')
+        rest = [note('us', n, 86400 * (10-n)) for n in (8, 7, 6)]
+        note('eu', 5, 86400 * 5)
+        five = note('us', 5, 86400 * 5 + 60, content_blocks='[{"text":"notes"}]')
+        with self.assertNumQueries(2):
+            notes, _ = extras._blueposts(PUBLISHED)
+        self.assertEqual([r['id'] for r in notes], [r.pk for r in (ten, nine, *rest, five)])
+
+    def test_same_floor_outside_window_and_same_region_are_distinct(self):
+        for region, topic, hours in [('us', 123, 0), ('us', 124, 1), ('eu', 125, 50)]:
+            self.article('PTR Development Notes', publish_time=PUBLISHED - timedelta(hours=hours),
+                         url=f'https://{region}.forums.blizzard.com/en/wow/t/notes/{topic}/10')
+        self.assertEqual(len(extras._blueposts(PUBLISHED)[0]), 3)
+
+    def test_read_time_three_day_window_for_notes_and_reports(self):
+        def rows(kind):
+            return [dict(id=i, title='模拟', branch='wowxptr', kind=kind, publish_time=extras._published(
+                PUBLISHED - timedelta(minutes=minutes))) for i, minutes in enumerate((-1, 0, 4319, 4320, 4321))]
+        kinds = ('skill_diff', 'hotfix', 'instance')
+        extras._write(self.root/'ptr'/'extras.json', {
+            'dev_notes': rows('bluepost'), 'reports': [r for kind in kinds for r in rows(kind)]})
+        with self.assertNumQueries(0):
+            payload = extras.read_ptr_spotlight_extras(PUBLISHED)
+            later = extras.read_ptr_spotlight_extras(PUBLISHED + timedelta(minutes=2))
+        for kind in ('bluepost', *kinds):
+            key = 'dev_notes' if kind == 'bluepost' else 'reports'
+            selected = [r for r in payload[key] if r['kind'] == kind]
+            self.assertEqual([r['id'] for r in selected if r['is_new']], [1, 2, 3])
+            self.assertEqual([r['id'] for r in selected if r['is_today']], [0, 1])
+            self.assertEqual([r['id'] for r in later[key] if r['kind'] == kind and r['is_new']], [0, 1])
+
     def test_fusion_identity_limit_and_public_midnight_revalidation(self):
         now = datetime(2026,12,10,23,59,tzinfo=CST)
         template = 'https://us.forums.blizzard.com/en/wow/t/dev-notes/25000/1'

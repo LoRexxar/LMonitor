@@ -1238,7 +1238,7 @@ function renderHomePtrExtras(payload) {
   const reportRows = (rows, mining = false) => rows.map(item => {
     const href = sanitizeHref(item.href);
     const title = escapeHtml(item.title || "未提供标题");
-    const badge = item.is_today ? '<span class="home-ptr-new-badge" aria-label="今日新发布">新！</span>' : "";
+    const badge = (item.is_new ?? item.is_today) ? '<span class="home-ptr-new-badge" aria-label="近3天新发布">新！</span>' : "";
     const text = badge + title;
     const progress = mining ? " data-report-loading" : "";
     const link = href ? `<a class="home-ptr-news-title" href="${escapeHtml(href)}"${progress}>${text}</a>`

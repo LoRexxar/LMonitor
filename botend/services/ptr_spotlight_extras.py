@@ -1,9 +1,11 @@
 """测试服开发笔记与日程的独立只读快照。"""
-from datetime import timedelta
+from datetime import datetime, timedelta
 import hashlib
 import logging
 from pathlib import Path
+import re
 import time
+import unicodedata
 import uuid
 
 from django.conf import settings
@@ -27,6 +29,7 @@ from core.glm import GLMClient
 
 logger = logging.getLogger(__name__)
 DEV_NOTES_LIMIT = 6
+MIRROR_WINDOW = timedelta(hours=48)
 REPORTS_PER_TYPE = 2
 
 
@@ -53,6 +56,46 @@ def _build_label(branch, build):
     return f'{label} {build}'.strip()
 
 
+def _group_note(groups, row, identity):
+    # forum_post_identity 已限定美欧官方论坛。主题号、域名不同，楼层相同。
+    if identity[0] == 'forum':
+        title = ' '.join(re.findall(r'[^\W_]+', unicodedata.normalize('NFKC', row['title'] or '').casefold()))
+        if title:
+            key = title, identity[-1]
+            for group in reversed(groups):
+                if (len(group) == 1 and group[0].get('mirror') == key and group[0]['host'] != identity[1]
+                        and group[0]['publish_time'] - row['publish_time'] <= MIRROR_WINDOW):
+                    group.append(row)
+                    row['host'] = identity[1]
+                    return
+            row.update(mirror=key, host=identity[1])
+    groups.append([row])
+
+
+def _select_notes(groups):
+    # 只查询成对候选的正文存在性，不将正文带入首页排序查询。
+    paired = [row['id'] for group in groups if len(group) > 1 for row in group]
+    articles = WowArticle.objects.filter(pk__in=paired).order_by()
+
+    def populated(field):
+        return ~(Q(**{field + '__isnull': True}) | Q(**{field + '__in': ('', '[]', 'null')}))
+
+    quality = {pk: (translated, body) for pk, translated, body in articles.values_list(
+        'pk', populated('content_cn') | populated('content_blocks_cn'),
+        populated('content') | populated('content_blocks'))}
+
+    def priority(row):
+        return (quality.get(row['id'], (False, False)), bool(row['title_cn']),
+                row.get('host') == 'us.forums.blizzard.com', row['publish_time'], row['id'])
+
+    chosen = [max(group, key=priority) for group in groups]
+    chosen.sort(key=lambda row: (row['publish_time'], row['id']), reverse=True)
+    return [{'id': row['id'], 'kind': 'bluepost', 'tag': '开发笔记',
+             'title': row['title_cn'] or row['title'], 'source': 'blizzard_tracker',
+             'source_label': '暴雪蓝贴', 'href': _source_url(row),
+             'publish_time': _published(row['publish_time'])} for row in chosen[:DEV_NOTES_LIMIT]]
+
+
 def _blueposts(now):
     fields = ('id', 'source', 'category', 'title', 'title_cn', 'url', 'publish_time',
               'blizzard_topic__category__game_version', 'blizzard_topic__category__name')
@@ -60,26 +103,26 @@ def _blueposts(now):
             .filter(Q(source='blizzard_tracker') | Q(category='bluepost'))
             .order_by('-publish_time', '-id').values(*fields))
     cutoff = now-timedelta(days=45)
-    notes, schedules, seen = [], {}, set()
+    groups, schedules, seen = [], {}, set()
+    note_cutoff = None
     for row in rows.iterator(chunk_size=256):
         published = row['publish_time']
-        if published < cutoff and len(notes) >= DEV_NOTES_LIMIT:
+        if published < cutoff and note_cutoff and published < note_cutoff:
             break
         row['game_version'] = row['blizzard_topic__category__game_version']
         if not is_ptr_official_bluepost(row):
             continue
         if published >= cutoff and any(SCHEDULE_TITLE.search(row[key] or '') for key in ('title', 'title_cn')):
             schedules[row['id']] = row
-        if len(notes) < DEV_NOTES_LIMIT and is_ptr_dev_notes_bluepost(row):
+        if (not note_cutoff or published >= note_cutoff) and is_ptr_dev_notes_bluepost(row):
             identity = forum_post_identity(row)
             if identity in seen:
                 continue
             seen.add(identity)
-            notes.append({'id': row['id'], 'kind': 'bluepost', 'tag': '开发笔记',
-                          'title': row['title_cn'] or row['title'], 'source': 'blizzard_tracker',
-                          'source_label': '暴雪蓝贴', 'href': f'/portal/article/{row["id"]}/',
-                          'publish_time': _published(published)})
-    return notes, schedules
+            _group_note(groups, row, identity)
+            if not note_cutoff and len(groups) == DEV_NOTES_LIMIT:
+                note_cutoff = published - MIRROR_WINDOW
+    return _select_notes(groups), schedules
 
 
 def _reports():
@@ -163,7 +206,6 @@ def _build_schedule(articles, *, allow_ai, root):
 def read_ptr_spotlight_extras(now=None):
     now = (now if now is not None else timezone.now()).astimezone(CST)
     document = _document(snapshot_root() / 'extras.json')
-    today = now.date().isoformat()
     notes, reports = [], []
     saved_notes = list(_rows(document, 'dev_notes'))
     saved_reports = list(_rows(document, 'reports')) if 'reports' in document else [
@@ -171,7 +213,7 @@ def read_ptr_spotlight_extras(now=None):
     ]
     for row in saved_notes:
         if row.get('kind') == 'bluepost':
-            notes.append({**row, 'is_today': (row.get('publish_time') or '')[:10] == today})
+            notes.append(row.copy())
     for row in saved_reports:
         kind = row.get('kind')
         branch = row.get('branch')
@@ -180,7 +222,16 @@ def read_ptr_spotlight_extras(now=None):
                             'tag': '热修' if kind == 'hotfix' else '版本挖掘', 'labels': [CLASS_REPORT_LABEL]})
         elif kind == 'instance' and (not branch or branch in PTR_BRANCHES):
             reports.append({**row, 'labels': row.get('labels') or [('instance', '副本')]})
-    reports.sort(key=lambda row: (row['publish_time'], row['id']), reverse=True)
+    for row in notes + reports:
+        try:
+            published = datetime.fromisoformat(row.get('publish_time') or '')
+        except (ValueError, TypeError):
+            row['is_today'] = row['is_new'] = False
+            continue
+        published = published.astimezone(CST) if published.tzinfo else published.replace(tzinfo=CST)
+        row['is_today'] = published.date() == now.date()
+        row['is_new'] = timedelta(0) <= now - published <= timedelta(days=3)
+    reports.sort(key=lambda row: (row.get('publish_time') or '', row['id']), reverse=True)
     return {'dev_notes': notes[:DEV_NOTES_LIMIT], 'reports': reports,
             'schedule': project_schedule(_rows(document, 'schedule'), now)}
 
