@@ -64,6 +64,15 @@ def obtain(fid, directory, session, build):
         return image_bytes(data)
 
 
+def published_reports(ids):
+    # 大 JSON 不参与排序。先物化轻量主键序列，再逐篇读取正文并及时释放。
+    reports = WowInstanceChangeReport.objects.filter(status='published')
+    keys = reports.order_by('-published_at', '-pk').values_list('pk', flat=True)
+    for pk in list(keys.filter(pk__in=ids) if ids else keys[:50]):
+        report = reports.filter(pk=pk).only('branch', 'document').order_by().get()
+        yield report
+
+
 class Command(BaseCommand):
     help = '补发布副本改动报告图标。默认仅读取本地证据；--apply 允许补取 Wago 缺件。'
 
@@ -78,11 +87,8 @@ class Command(BaseCommand):
         parser.add_argument('--asset-dir', type=Path, help='按文件号命名的本地图片目录')
 
     def handle(self, **options):
-        reports = WowInstanceChangeReport.objects.filter(status='published').order_by('-published_at', '-pk')
-        ids = options['report_id']
-        reports = reports.filter(pk__in=ids) if ids else reports[:50]
         groups = defaultdict(set)
-        for report in reports.only('branch', 'document').iterator(chunk_size=1):
+        for report in published_reports(options['report_id']):
             build = report.document['coordinate'].get('to_build')
             if report.branch not in icons.BRANCHES or not icons.BUILD.fullmatch(build or ''):
                 self.stderr.write(f'跳过 #{report.pk}，缺少有效来源')

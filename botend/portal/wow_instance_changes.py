@@ -243,7 +243,7 @@ def _reader_instances(reports, report):
     storage = FileBasedCache(str(root), {'TIMEOUT': 1800, 'OPTIONS': {'MAX_ENTRIES': 16}})
     # 已发布报告不可覆盖；发布时间隔离重新发布，读路径只缓存展示投影。
     stamp = report.published_at.isoformat() if report.published_at else 'none'
-    key = f'instance-reader:v2:{reports.db}:{report.pk}:{stamp}'
+    key = f'instance-reader:v3:{reports.db}:{report.pk}:{stamp}'
     instances = storage.get(key)
     if instances is None:
         with _lock(root / f'projection-{report.pk % 8}.lock'):
@@ -304,6 +304,8 @@ def _reader_page(reports, report, query, params):
 
 def _instance_chunk(branch, index, instance, query, params, offset=0, *, limit=_CHUNK_SIZE):
     groups = list(_matching_instance_records(branch, [(index, instance)], query.casefold()))
+    if params.get('verify') != '1':
+        groups = [(i, u, s, spell, _distinct_rows(spell, rows)) for i, u, s, spell, rows in groups]
     count = sum(len(rows) for *_, rows in groups)
     size = min(limit, max(0, count - offset)) if limit is not None else max(0, count - offset)
     verify = params.get('verify') == '1'
@@ -311,7 +313,12 @@ def _instance_chunk(branch, index, instance, query, params, offset=0, *, limit=_
                                                           _record_window(groups, offset, size), verify)
     if sections:
         from botend.services.wow_instance_change_icons import decorate
-        decorate(branch, sections[0]['units'], instance.get('target_build'))
+        units = sections[0]['units']
+        build = instance.get('target_build')
+        decorate(branch, units, build)
+        if not verify:
+            from botend.services.wow_instance_spell_text import decorate_spells
+            decorate_spells(branch, build, units)
     next_offset = offset + size
     params = params.copy()
     params['instance'] = instance['id']
@@ -340,6 +347,23 @@ def _matching_instance_records(branch, instances, query):
                             or matches(row['spell_id'], () if numeric else frozen_record_names(branch, row))]
                 if rows:
                     yield i, u, s, spell, rows
+
+
+def _distinct_rows(spell, rows):
+    # 在切分懒加载窗口前合并各难度相同的展示变动，保留原行号给核查和搜索。
+    seen = set()
+    result = []
+    for index in rows:
+        row = spell['records'][index]
+        fields = row['player_fields']
+        if fields:
+            key = (row['table'], row['action'], tuple(
+                (field['field'], field['before'], field['after']) for field in fields))
+            if key in seen:
+                continue
+            seen.add(key)
+        result.append(index)
+    return result
 
 
 def _record_window(groups, offset, remaining):
@@ -392,6 +416,10 @@ def _reader_record(display, visible_names):
     fields = []
     current_name = None
     for field in display['player_fields']:
+        if field['field'] in ('Description_lang', 'BodyText_lang') and any(
+                '$' in str(field[key]) for key in ('before', 'after')):
+            # 无法安全比较的原始公式仍保留在核查证据中。
+            continue
         if field['before'] == _UNVERIFIED_VALUE:
             if field['after'] is None:
                 continue
@@ -457,12 +485,15 @@ def _visible_instance_records(branch, instances, groups, verify):
             continue
         if not verify:
             records.sort(key=lambda record: record['priority'])
-            previous_name_difficulties = None
+            seen = set()
+            unique = []
             for record in records:
-                difficulties = record['difficulties']
-                if record['name_only'] and difficulties == previous_name_difficulties:
-                    record['difficulties'] = ()
-                previous_name_difficulties = difficulties if record['name_only'] else None
+                key = (record['event'], record['current_name'],
+                       tuple((f['field'], f['label'], f['before'], f['after']) for f in record['fields']))
+                if key not in seen:
+                    seen.add(key)
+                    unique.append(record)
+            records = unique
         # 标题中已包含回退法术 ID 时，页面不再重复显示一遍。
         instance_view = visible.setdefault(i, {**instance, 'units': {}, 'kind_name': KINDS[instance['kind']]})
         unit_view = instance_view['units'].setdefault(u, {**unit, 'position': u, 'spells': []})

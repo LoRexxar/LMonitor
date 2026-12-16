@@ -76,6 +76,9 @@ class InstanceIconTests(TestCase):
         self.assertIn(asset.pk, units[-1]['spells'][0]['icon'])
         self.assertEqual(self.client.get(units[0]['spells'][0]['icon']).content, image())
         html = render_to_string('portal/_wow_instance_chunk.html', {'section': {'units': units}})
+        self.assertEqual(html.count('loading="lazy"'), 80)
+        self.assertNotIn('关联法术', html)
+        html = render_to_string('portal/_wow_instance_chunk.html', {'section': {'units': units}, 'verify': True})
         self.assertEqual(html.count('loading="lazy"'), 120)
         self.assertIn('src="/ok"', html)
 

@@ -164,8 +164,8 @@ class InstanceChangeTests(TestCase):
             with self.subTest(params=params):
                 with CaptureQueriesContext(connection) as queries:
                     result = self.client.get(detail, params)
-                self.assertContains(result, '法术 #1318610')
-                self.assertContains(result, '效果 1')
+                self.assertNotContains(result, '法术 #1318610')
+                self.assertNotContains(result, '效果 1')
                 self.assertNotContains(result, 'evidence=1.0.0.0')
                 self.assertNotContains(result, '只在证据视图载入')
                 if 'q' in params:
@@ -220,7 +220,7 @@ class InstanceChangeTests(TestCase):
         for params in ({}, {'q': '104'}, {'q': '烈焰撕咬'}):
             with self.subTest(params=params):
                 result = self.client.get(detail, params)
-                self.assertContains(result, '<h5>烈焰撕咬 <small>法术 #104</small></h5>', count=1, html=True)
+                self.assertContains(result, '<h5>烈焰撕咬</h5>', count=1, html=True)
                 self.assertNotContains(result, '当前名称 <strong>烈焰撕咬</strong>')
                 self.assertContains(result, '当前名称 <strong>回响别名</strong>')
                 self.assertContains(result, '<del>已核旧名</del>')

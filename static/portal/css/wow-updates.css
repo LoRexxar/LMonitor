@@ -207,7 +207,9 @@ html.portal-theme-dark .wow-hotfix-field-text { color: #6ee7b7; }
     background: var(--portal-surface-muted);
 }
 .wow-instance-portrait { border-radius: 50%; }
-.wow-instance-record-scope .wow-instance-icon { margin-right: 5px; border-radius: 4px; }
+.wow-instance-description { margin: 5px 0 0; font-size: 14px; line-height: 1.65; color: var(--portal-text-secondary); overflow-wrap: anywhere; }
+.wow-instance-description[title], .wow-instance-translated { cursor: help; text-decoration: underline dotted var(--portal-text-muted); text-underline-offset: 4px; }
+.wow-instance-verification .wow-instance-icon { margin-right: 5px; border-radius: 4px; }
 .wow-instance-spell h5 small { color: var(--portal-text-muted); font-size: 12px; font-weight: 500; }
 .wow-instance-record { margin-top: 8px; padding: 1px 0 1px 10px; border-inline-start: 2px solid var(--portal-border-subtle); }
 .wow-instance-name-record { margin-top: 3px; padding: 0; border: 0; }

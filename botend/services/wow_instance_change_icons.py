@@ -95,14 +95,26 @@ def file_ids(branch, build, keys):
 
 
 @lru_cache(maxsize=3)
-def _atlas(versions):
+def _atlas_data(versions):
     # 每个大版本共用一次投影；入库更新后的时间戳使缓存自然失效。
     versions = dict(versions)
     data = {}
     for build, spells in PtrAtlasDungeon.objects.filter(build_id__in=versions).values_list(
             'build_id', 'client_data__spells'):
         data.setdefault(build, {}).update(spells or {})
+    return data
+
+
+def atlas_versions(build):
+    return tuple(PtrAtlasBuild.objects.filter(
+        version__startswith=major_version(build) + '.').order_by('released_at').values_list('version', 'updated_at'))
+
+
+@lru_cache(maxsize=3)
+def _atlas(versions):
+    data = _atlas_data(versions)
     result, identities_by_build = {}, {}
+    versions = dict(versions)
     for build in versions:
         spells = data.get(build, {})
         legacy = None
@@ -124,9 +136,7 @@ def _atlas(versions):
 def atlas_files(branch, build):
     if branch != 'wowxptr':
         return {}, {}
-    versions = PtrAtlasBuild.objects.filter(version__startswith=major_version(build) + '.').order_by(
-        'released_at').values_list('version', 'updated_at')
-    assets, identities_by_build = _atlas(tuple(versions))
+    assets, identities_by_build = _atlas(atlas_versions(build))
     spells = {}
     for mapping in identities_by_build.values():
         spells.update(mapping)

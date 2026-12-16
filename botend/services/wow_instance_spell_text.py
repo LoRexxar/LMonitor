@@ -1,0 +1,161 @@
+"""副本阅读页的技能文本投影。只批量读取本地索引、已发布资料和同源译文。"""
+from collections import defaultdict
+from contextlib import closing
+import json
+import re
+import sqlite3
+
+from django.utils.html import strip_tags
+
+from botend.models import WowInstanceSpellText, WowSpellSnapshot
+from botend.services.gear_builder_branch import major_version
+from botend.services.simc_ptr_spell_tooltips import _PROOF_VERSION, tooltip_is_chinese
+from botend.services.wow_instance_change_icons import _atlas_data, atlas_versions
+from botend.services.wow_instance_changes import BRANCHES, BUILD, CHINESE
+from botend.services.wow_spell_display import _ptr_spell_name_index, _spell_name_index_proof
+
+
+LINK = re.compile(r'\$@spelldesc(\d+)', re.I)
+FIELDS = ('name', 'description')
+
+
+def clean(value):
+    text = re.sub(r'\|c[0-9a-fA-F]{8}|\|r|\|T[^|]*\|t', '', str(value or ''))
+    text = ' '.join(strip_tags(text.replace('|n', ' ')).split())
+    if not text or len(text) > 4096:
+        return ''
+    text = re.sub(r'\$(?:\d+)?[smo]\d+点(?=[\u3400-\u9fff])', '', text, flags=re.I)
+    text = re.sub(r'(?i)(?<=\s)\$(?:\d+)?[smo]\d+\s+(?=[A-Za-z])', '', text)
+    if '$' in text or re.search(r'\?[!()asc\d].*\[', text):
+        return ''
+    return text if CHINESE.search(text) or re.search('[a-zA-Z]{2,}', text) else ''
+
+
+def expand(sid, descriptions, seen=()):
+    if sid in seen or len(seen) > 4:
+        return ''
+    text = descriptions.get(sid) or ''
+    if len(text) > 4096 or len(LINK.findall(text)) > 8:
+        return ''
+    return clean(LINK.sub(lambda m: expand(int(m[1]), descriptions, seen + (sid,)) or '$', text))
+
+
+def _indexes(build, ids, offer):
+    root = _ptr_spell_name_index(build).parent
+    versions = {p.name.split('.tooltips.')[0] for p in root.glob(major_version(build) + '.*.tooltips.sqlite3')}
+    versions.update(p.stem for p in root.glob(major_version(build) + '.*.sqlite3') if BUILD.fullmatch(p.stem))
+    versions = sorted((v for v in versions if BUILD.fullmatch(v)), key=_version, reverse=True)
+    # 限制一次分片打开的文件数量。目标构建优先，另取最近的同大版本。
+    for version in dict.fromkeys([build, *versions[:2]]):
+        path = _ptr_spell_name_index(version)
+        proof = None
+        try:
+            if path.is_file():
+                with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+                    proof = _spell_name_index_proof(db, version)
+                    for sid, name, desc in db.execute(
+                            'SELECT id, zh, description FROM name WHERE id IN (SELECT value FROM json_each(?))',
+                            [json.dumps(list(ids))]):
+                        offer(sid, 'name', name, 0)
+                        offer(sid, 'description', desc, 2)
+        except (sqlite3.Error, ValueError, OSError, TypeError):
+            pass
+        path = path.with_suffix('.tooltips.sqlite3')
+        if not path.is_file():
+            continue
+        try:
+            with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+                source = db.execute('SELECT version, branch, build, locale, hashes FROM source').fetchone()
+                if not source or source[:4] != (_PROOF_VERSION, 'ptr', version, 'zhCN'):
+                    continue
+                digest = json.loads(source[4])['Spell']
+                if not re.fullmatch('[0-9a-f]{64}', digest) or (proof and digest != proof['source_sha256']):
+                    continue
+                texts, statuses = {}, {}
+                pending = ids
+                for _ in range(5):
+                    if not pending:
+                        break
+                    for sid, desc, status in db.execute(
+                            'SELECT id, description, description_status FROM tooltip '
+                            'WHERE id IN (SELECT value FROM json_each(?))', [json.dumps(list(pending))]):
+                        if status in ('rendered', 'partial'):
+                            texts[sid], statuses[sid] = desc, status
+                    pending = {int(ref) for sid in pending for ref in LINK.findall(texts.get(sid) or '')} - texts.keys()
+                for sid in ids & texts.keys():
+                    offer(sid, 'description', expand(sid, texts), int(statuses[sid] == 'partial'))
+        except (sqlite3.Error, ValueError, KeyError, TypeError, OSError):
+            continue
+
+
+def _version(value):
+    return tuple(map(int, value.split('.')))
+
+
+def resolve(branch, build, names, *, official=None):
+    """返回每个字段的展示文本、可悬停的英文原文，以及当前构建的缓存记录。"""
+    if branch not in BRANCHES or not BUILD.fullmatch(build or '') or not names:
+        return {}, {}
+    ids = set(names)
+    prefix = major_version(build) + '.'
+    best, translations, current = {}, {}, {}
+
+    def offer(sid, field, raw, rank):
+        value = clean(raw)
+        if not value:
+            return
+        key = sid, field
+        priority = (not tooltip_is_chinese(value), rank)
+        if key not in best or priority < best[key][0]:
+            best[key] = priority, value
+
+    if branch == 'wowxptr':
+        _indexes(build, ids, offer)
+        data = _atlas_data(atlas_versions(build))
+        for version in sorted(data, key=lambda v: (v == build, _version(v)), reverse=True):
+            for sid in ids:
+                spell = data[version].get(str(sid), {})
+                for field in FIELDS:
+                    if spell.get(field + '_source') == 'client':
+                        offer(sid, field, spell.get(field), 3)
+    if official:
+        for sid, fields in official.items():
+            for field in FIELDS:
+                offer(sid, field, fields.get(field), 4)
+    cached = WowInstanceSpellText.objects.filter(branch=branch, build__startswith=prefix, spell_id__in=ids)
+    for row in sorted(cached, key=lambda r: (r.build == build, _version(r.build)), reverse=True):
+        if row.build == build:
+            current[row.spell_id] = row
+        for field in FIELDS:
+            if official is None or row.build != build:
+                offer(row.spell_id, field, row.official.get(field), 4)
+            pair = row.translations.get(field)
+            if pair:
+                translations.setdefault((row.spell_id, field, pair['source']), pair['zh'])
+    branches = ('wowxptr', 'wow_ptr') if branch == 'wowxptr' else (branch,)
+    snapshots = WowSpellSnapshot.objects.filter(branch__in=branches, snapshot_build__startswith=prefix,
+        spell_id__in=ids, locale__in=['zhCN', 'enUS']).values_list(
+            'spell_id', 'snapshot_build', 'name_zh', 'name', 'description', 'display_data__default')
+    for sid, version, zh, name, desc, display in sorted(snapshots, key=lambda r: r[1] != build):
+        display = display or {}
+        for value in (zh, display.get('name_zh'), name):
+            offer(sid, 'name', value, 5)
+        for value in (display.get('description_zh'), desc, display.get('description')):
+            offer(sid, 'description', value, 5)
+    for sid, name in names.items():
+        if not name.startswith('法术 #'):
+            offer(sid, 'name', name, 1)
+    result = defaultdict(dict)
+    for (sid, field), ((english, _), text) in best.items():
+        translated = translations.get((sid, field, text)) if english else None
+        result[sid][field] = translated or text
+        if translated:
+            result[sid][field + '_original'] = text
+    return result, current
+
+
+def decorate_spells(branch, build, units):
+    spells = [spell for unit in units for spell in unit['spells'] if spell['id']]
+    result, _ = resolve(branch, build, {spell['id']: spell['name'] for spell in spells})
+    for spell in spells:
+        spell.update(result.get(spell['id'], {}))

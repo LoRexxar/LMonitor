@@ -196,6 +196,21 @@ class PtrAtlasAsset(models.Model):
     content = models.BinaryField()
 
 
+class WowInstanceSpellText(models.Model):
+    """副本报告用的本地 DB2 投影及带原文的翻译缓存，独立于冻结报告。"""
+
+    branch = models.CharField(max_length=32)
+    build = models.CharField(max_length=32)
+    spell_id = models.PositiveBigIntegerField()
+    official = models.JSONField(default=dict)
+    translations = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('branch', 'spell_id', 'build'), name='instance_spell_text_identity'),
+        ]
+
+
 class WowInstanceIcon(models.Model):
     """手册单位或技能的文件号证据。图片以内容摘要复用怪物库。"""
 
