@@ -187,15 +187,16 @@ class CentralItemEffectsTests(TestCase):
                    slot=12, item_type='trinket', class_id=4, filter_classes=[], filter_specs=[],
                    sources=[{'id': 100}], details=self.journal(2))
         expected = [_scope_entry(row, equipment=True)]
+        key = {'source': {'key': 'current', 'build': '12.1.0.69587'}}
         payload = {'loot': [row], 'loot_total': 1}
-        self.assertTrue(_validate_coverage(payload, {}, expected)['complete'])
+        self.assertTrue(_validate_coverage(payload, key, expected)['complete'])
         row['details']['stats'] = ['+100 急速']
         with self.assertRaises(ValueError):
-            _validate_coverage(payload, {}, expected)
+            _validate_coverage(payload, key, expected)
         row['details']['stats'] = []
         row['sources'] = []
         with self.assertRaises(ValueError):
-            _validate_coverage(payload, {}, expected)
+            _validate_coverage(payload, key, expected)
 
     def test_periodic_collection_does_not_recollect_journal_variants(self):
         from botend.services import wow_data_update as update

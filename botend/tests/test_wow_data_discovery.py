@@ -29,7 +29,7 @@ class BuildDiscoveryTests(SimpleTestCase):
             ):
                 with self.subTest(branch=branch):
                     source.reset_mock()
-                    source._get_json.side_effect = [latest, {'wowBuild': 12345}]
+                    source._get_json.side_effect = [latest, dict(wowBuild=12345, environment=catalog_branch, game='modern')]
                     result = update.UpdateSource().discover(branch)
                     self.assertEqual(result['build'], latest[product]['version'])
                     self.assertEqual(result['product'], product)
@@ -43,7 +43,8 @@ class BuildDiscoveryTests(SimpleTestCase):
             for products, expected in ((['wowxptr'], 'wowxptr'), (['wowt'], 'wowt'),
                                        (['wow', 'wow_beta', 'wow_classic_ptr'], None)):
                 with self.subTest(products=products):
-                    source._get_json.side_effect = [{key: latest[key] for key in products}, {}]
+                    metadata = dict(environment='xptr' if expected == 'wowxptr' else 'ptr', game='modern')
+                    source._get_json.side_effect = [{key: latest[key] for key in products}, metadata]
                     if expected:
                         self.assertEqual(update.UpdateSource().discover('ptr')['product'], expected)
                     else:

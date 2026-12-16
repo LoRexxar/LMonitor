@@ -2,6 +2,7 @@
 from collections import defaultdict
 import csv
 from hashlib import sha256
+from html.parser import HTMLParser
 from pathlib import Path
 import re
 from urllib.parse import parse_qs, urlsplit
@@ -24,7 +25,9 @@ from botend.services.ptr_journal_difficulty import digest
 from botend.services.ptr_keystone_text import CD, NUM, official_text
 
 BLOCK = re.compile(r'<!--useText:[^>]*-->(.*?)<!--useText:[^>]*-->', re.I | re.S)
-ANCHOR = re.compile(r"""href=['"](?:https://www\.wowhead\.com)?/ptr-2/spell=(\d+)\b""")
+ANCHOR = re.compile(r'(?:https://www\.wowhead\.com)?/ptr-2/spell=(\d+)(?:[/?#]|$)')
+LINK = re.compile(r'\$@spelldesc(\d+)', re.I)
+MAX_DEPTH = 4
 POINT = re.compile(r'<!--pts(\d+):(\d+):\d+:(\d+):[^>]*-->')
 SALT = 'ptr-item-effect-refresh-v1'
 
@@ -87,6 +90,71 @@ def guard_default_effects(source, variants):
             raise ValueError(f'{ident} 默认提示存在 {source.build} 未绑定法术 {sorted(unknown)}')
 
 
+def _templates(source, spells):
+    # 逐层批量取同一构建的两种语种，链接只提供说明，绝不扩充物品绑定法术。
+    texts = {}
+    pending = spells
+    for _ in range(MAX_DEPTH + 1):
+        if not pending:
+            break
+        for locale in ('enUS', 'zhCN'):
+            for row in _select(source, 'Spell', pending, locale=locale):
+                texts.setdefault(int(row['ID']), {})[locale[:2]] = row['Description_lang']
+        pending = {int(ref) for sid in pending for ref in LINK.findall(texts.get(sid, {}).get('en', ''))} - texts.keys()
+
+    def expand(sid, path):
+        if sid in path or len(path) > MAX_DEPTH:
+            raise ValueError(f'{sid} 特效说明循环引用或层级过深')
+        proof = dict(texts.get(sid, {}), id=sid)
+        refs = LINK.findall(proof.get('en', ''))
+        if refs != LINK.findall(proof.get('zh', '')):
+            raise ValueError(f'{sid} 双语说明引用不一致')
+        if refs:
+            if len(refs) > 16:
+                raise ValueError(f'{sid} 特效说明引用过多')
+            children = {ref: expand(int(ref), path + (sid,)) for ref in refs}
+            proof['refs'] = [int(ref) for ref in refs]
+            for lang in ('en', 'zh'):
+                def linked(match):
+                    child = children[match[1]]
+                    if not child.get(lang):
+                        raise ValueError(f'{sid} 缺少内链说明')
+                    return re.sub(r'\$(?=[sodutax]\d*(?![a-zA-Z0-9]))', '$' + match[1], child[lang], flags=re.I)
+                proof[lang] = LINK.sub(linked, proof[lang])
+                if len(proof[lang]) > 32768:
+                    raise ValueError(f'{sid} 特效说明过长')
+        return proof
+
+    return {sid: expand(sid, ()) for sid in spells}
+
+
+class _Anchors(HTMLParser):
+    def __init__(self, block):
+        super().__init__()
+        self.ids = []
+        self.depth = 0
+        self.feed(block)
+        self.close()
+        if not self.ids or self.depth:
+            raise ValueError('特效法术锚点缺失或有歧义')
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'a':
+            links = [value for key, value in attrs if key == 'href']
+            # 首个链接为物品绑定，之后只允许直接嵌套在它里面的说明链接。
+            expected_depth = 1 if self.ids else 0
+            if self.depth != expected_depth or len(links) != 1 or not (match := ANCHOR.match(links[0] or '')):
+                raise ValueError('特效法术锚点缺失或有歧义')
+            self.ids.append(int(match[1]))
+            self.depth += 1
+
+    def handle_endtag(self, tag):
+        if tag == 'a':
+            if not self.depth:
+                raise ValueError('特效法术锚点未配对')
+            self.depth -= 1
+
+
 def _catalog(source, rows):
     direct = _bindings(source, {v.item.item_id for v in rows})
     bonus = defaultdict(set)
@@ -104,11 +172,7 @@ def _catalog(source, rows):
             raise ValueError(f'{v.item.item_id}/{v.pk} 没有合法物品特效')
         allowed[v.pk] = {int(effects[i]['SpellID']): effects[i] for i in ids}
     spells = {int(r['SpellID']) for r in effects.values()}
-    templates = {}
-    for locale in ('enUS', 'zhCN'):
-        for r in _select(source, 'Spell', spells, locale=locale):
-            sid = int(r['ID'])
-            templates.setdefault(sid, {'id': sid})[locale[:2]] = r['Description_lang']
+    templates = _templates(source, spells)
     uses = {int(r['SpellID']) for r in effects.values() if int(r['TriggerType']) == 0}
     cooldowns = {int(r['SpellID']): int(r['RecoveryTime'])
                  for r in _select(source, 'SpellCooldowns', uses, 'SpellID') if int(r['DifficultyID']) == 0}
@@ -131,10 +195,9 @@ def _parse(payload, level, allowed, templates, cooldowns):
         raise ValueError('提示特效段落不完整')
     result, rejected = [], []
     for block in blocks:
-        anchors = ANCHOR.findall(block)
-        if len(anchors) != 1:
+        sid, *inner = _Anchors(block).ids
+        if inner and (sid not in allowed or inner != templates.get(sid, {}).get('refs')):
             raise ValueError('特效法术锚点缺失或有歧义')
-        sid = int(anchors[0])
         if sid not in allowed:
             rejected.append(sid)
             continue

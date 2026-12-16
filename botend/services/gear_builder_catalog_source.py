@@ -28,8 +28,19 @@ WAGO_DB2_HOME = 'https://wago.tools/db2'
 RAIDBOTS_LIVE_ROOT = 'https://www.raidbots.com/static/data/live'
 WOWHEAD_TOOLTIP = 'https://nether.wowhead.com/tooltip/item/{item_id}'
 
-# 当前正式服赛季的合法装备等级。版本变化时必须显式更新并通过审计，不能静默猜测。
+# 正式服和 PTR 各赛季的合法装备等级。版本变化时必须显式更新并通过审计，不能静默猜测。
 SEASON_LEVEL_PROFILES = {
+    'mid3': {
+        'tracks': {
+            'champion': (337, 341, 344, 347, 350, 354),
+            'hero': (350, 354, 357, 360, 363, 367),
+            'myth': (363, 367, 370, 373, 376, 380),
+        },
+        'crafted': {
+            'hero': (350, 353, 356, 359, 363),
+            'myth': (363, 366, 369, 372, 376),
+        },
+    },
     'mid2': {
         'venomstone': True,
         'delve_myth': {
@@ -507,7 +518,7 @@ class CurrentGearCatalogSource:
                 if source_type == 'crafted':
                     self._add_crafted_variants(item, profile, sources)
                 else:
-                    special_mythic = source_type == 'raid' and any(
+                    special_mythic = short_name == 'mid2' and source_type == 'raid' and any(
                         row.get('very_rare') or (
                             final_sequence and row.get('item_sequence_level') == final_sequence
                             and row.get('encounter_order', 0) >= 7

@@ -46,7 +46,7 @@ class EffectLocalizationRegressionTests(TestCase):
         item['variants'] = [value]
         bundle = {'catalog': {'game_build': self.row.game_build, 'items': [item]},
                   'season_id': self.season.pk, 'previous_batch': self.season.gear_batch_key}
-        version = SimpleNamespace(label='PTR test', major_version='12.1.5',
+        version = SimpleNamespace(branch='ptr', label='PTR test', major_version='12.1.5',
             current_build=self.row.game_build, source_dir='', granted_entries_json={}, _prepared_nodes=[])
         for incoming, expected in (([{'description': 'Equip: identityless daily update'}], original),
                                    ([{**original[0], 'description': 'authoritative native update',

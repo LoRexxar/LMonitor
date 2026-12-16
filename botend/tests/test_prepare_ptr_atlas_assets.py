@@ -1,0 +1,154 @@
+﻿"""用八张最小地图和模拟 Wago 响应重放准备、续传、导入与重投影。"""
+from io import BytesIO, StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import MagicMock, patch
+
+from django.core.management import call_command, CommandError
+from django.test import TestCase
+from PIL import Image
+
+from botend.models import PtrAtlasDungeon, PtrAtlasSample
+from botend.services.ptr_mplus_atlas import client_data as client
+from botend.services.ptr_mplus_atlas.storage import import_client
+from botend.tests.test_ptr_mplus_atlas import event, report
+
+BUILD = '12.2.0.71509'
+NAMES = ['深痕工头', '莫诺克', '斯滕瓦格']
+
+
+class AtlasAssetsTests(TestCase):
+    def setUp(self):
+        root = TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.db2, self.out = Path(root.name) / 'db2', Path(root.name) / 'assets'
+        self.db2.mkdir()
+        maps = list(client.MAPS.values())
+        tables = {
+            'JournalInstance': 'ID,MapID,ButtonSmallFileDataID,Name_lang\n' + ''.join(
+                f'{1322+i},{mid},{100+i},副本{i}\n' for i, mid in enumerate(maps)),
+            'JournalEncounter': 'ID,JournalInstanceID,Name_lang,UiMapID,OrderIndex,Description_lang,Map_0,Map_1\n'
+                                '2913,1329,深痕工头,3062,0,测试,0.3,0.6\n',
+            'JournalEncounterCreature': 'ID,JournalEncounterID,OrderIndex,Name_lang\n' + ''.join(
+                f'{i},{2913+i},0,{name}\n' for i, name in enumerate(NAMES)),
+            'JournalEncounterSection': 'ID,JournalEncounterID,SpellID\n1,2913,123\n',
+            'JournalSectionXDifficulty.enUS': 'ID,JournalEncounterSectionID,DifficultyID\n1,1,8\n',
+            'Spell': 'ID,Description_lang\n123,施放\n',
+            'SpellName': 'ID,Name_lang\n123,技能\n',
+            'SpellMisc.enUS': 'ID,SpellID,DifficultyID,SpellIconFileDataID\n1,123,0,111\n2,123,8,222\n',
+            'SpellEffect.enUS': 'ID,SpellID,EffectTriggerSpell\n',
+            'SpellTargetRestrictions.enUS': 'ID,SpellID\n',
+            'Difficulty': 'ID,FallbackDifficultyID\n8,0\n',
+        }
+        for key in client.VERIFIED_TABLES:
+            path = self.db2 / f'{key}.csv'
+            path.write_bytes(tables[key].encode())
+            identity = dict(branch='ptr', build=BUILD, table=key.split('.')[0],
+                            locale='enUS' if '.' in key else 'zhCN')
+            path.with_suffix('.csv.manifest.json').write_text(json.dumps(
+                dict(identity=identity, sha256=client.checksum(path))), encoding='utf8')
+        self.tables = {
+            'Creature': 'ID,Name_lang\n267110,Foreman Sullk\n',
+            'MapChallengeMode': 'ID,MapID,CriteriaCount_0\n' + ''.join(f'{i},{i},60\n' for i in maps),
+            'UiMapGroupMember': 'ID,UiMapID\n1,3062\n',
+            'UiMapXMapArt': 'ID,UiMapID,PhaseID,UiMapArtID\n' + ''.join(f'{i},{i},0,1\n' for i in maps),
+            'UiMapAssignment': 'ID,MapID,UiMapID,Region_0,Region_1,Region_3,Region_4\n' + ''.join(
+                f'{i},{i},{i},-1,-1,1,1\n' for i in maps),
+            'UiMapArt': 'ID,UiMapArtStyleID\n1,1\n',
+            'UiMapArtStyleLayer': 'ID,UiMapArtStyleID,LayerIndex,LayerWidth,LayerHeight,TileWidth,TileHeight\n'
+                                  '1,1,0,32,32,32,32\n',
+            'UiMapArtTile': 'ID,LayerIndex,UiMapArtID,ColIndex,RowIndex,FileDataID\n1,0,1,0,0,333\n',
+        }
+        stream = BytesIO()
+        Image.new('RGB', (32, 32), 'blue').save(stream, 'PNG')
+        self.image = stream.getvalue()
+        self.calls = []
+        self.bad = None
+        network = patch('requests.Session.get', side_effect=self.get)
+        network.start()
+        self.addCleanup(network.stop)
+
+    def get(self, url, *, params, allow_redirects, **kwargs):
+        self.assertFalse(allow_redirects)
+        self.assertTrue(url.startswith('https://wago.tools/'))
+        self.calls.append(url)
+        if url.endswith('/builds'):
+            data = json.dumps({'wowxptr': [dict(version=BUILD, created_at='2026-12-13T12:00:00Z',
+                build_config='a'*32, product_config='b'*32, cdn_config='c'*32)]}).encode()
+        elif url.endswith('/csv'):
+            self.assertEqual(params, dict(build=BUILD, locale='zhCN'))
+            data = self.tables.get(url.split('/')[-2], 'ID,SpellID\n1,123\n').encode()
+        else:
+            self.assertEqual(params, dict(version=BUILD))
+            data = self.image
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.status_code = 302 if url.endswith('/' + str(self.bad)) else 200
+        response.iter_content.return_value = [data]
+        return response
+
+    def prepare(self, flag='--apply'):
+        return call_command('prepare_ptr_atlas_assets', '--build', BUILD, '--db2', str(self.db2),
+                            '--out', str(self.out), flag, stdout=StringIO())
+
+    def test_import_and_reproject_previous_unknown(self):
+        self.prepare('--dry-run')
+        self.assertFalse(self.out.exists())
+        self.assertFalse(self.calls)
+        self.prepare()
+        self.assertEqual(len(client.build_sources(BUILD, self.db2, self.out)['supplemental_db2']), 17)
+        self.assertFalse((self.out / 'icons/111.blp').exists())
+        self.assertTrue((self.out / 'icons/222.blp').exists())
+        self.calls.clear()
+        self.prepare()
+        self.assertFalse(self.calls)
+        sample = report(encounter=63062, events=[event('cast', 123, source=i) for i in (10, 11, 12)])
+        sample['actors'] = [dict(id=i+10, gameID=267110+i, name='Boss', type='NPC', subType='Unknown')
+                            for i in range(3)]
+        path = self.db2 / 'run.json'
+        path.write_text(json.dumps(sample), encoding='utf8')
+        summary = import_client(BUILD, self.db2, self.out, [path])
+        self.assertEqual((summary['floors'], summary['inserted']), (8, 1))
+        dungeon = PtrAtlasDungeon.objects.get(map_id=3062)
+        self.assertEqual([unit['name'] for unit in dungeon.projection['units']], NAMES)
+        run = PtrAtlasSample.objects.get()
+        for unit in run.observations['units']:
+            self.assertEqual(unit['roles'], ['boss'])
+            unit['roles'] = ['unknown']
+        run.observations['npc_control'] = dict(events=[], sampled=True)
+        run.save()
+        import_client(BUILD, self.db2, self.out, ())
+        self.assertEqual(PtrAtlasSample.objects.get().observations, run.observations)
+        dungeon.refresh_from_db()
+        self.assertEqual([unit['role'] for unit in dungeon.projection['units']], ['boss']*3)
+        self.assertTrue(dungeon.projection['spells']['123']['icon'])
+
+    def test_resume_rejects_redirect_and_repairs_changed_files(self):
+        self.bad = 222
+        with self.assertRaisesRegex(CommandError, '302'):
+            self.prepare()
+        self.assertFalse((self.out / 'atlas-source.json').exists())
+        self.bad = None
+        self.calls.clear()
+        (self.out / 'tiles/333.blp').write_bytes(b'bad')
+        self.prepare()
+        self.assertEqual([u.split('/')[-1] for u in self.calls], ['333', '222'])
+        (self.out / 'icons/222.blp').write_bytes(b'bad')
+        with self.assertRaisesRegex(ValueError, '图像与清单'):
+            client.build_sources(BUILD, self.db2, self.out)
+        (self.out / 'Creature.csv').write_bytes(b'bad')
+        with self.assertRaisesRegex(ValueError, '来源清单'):
+            client.build_sources(BUILD, self.db2, self.out)
+        self.prepare()
+        self.assertTrue(self.calls[-2].endswith('/Creature/csv'))
+
+    def test_reject_unverified_directory_and_wrong_core_build(self):
+        self.out.mkdir()
+        (self.out / '100.blp').write_bytes(self.image)
+        with self.assertRaisesRegex(CommandError, '构建凭据'):
+            self.prepare()
+        (self.db2 / 'Spell.csv').write_bytes(b'bad')
+        with self.assertRaisesRegex(CommandError, '核心 DB2'):
+            self.prepare()
+        self.assertFalse(self.calls)

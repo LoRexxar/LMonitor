@@ -93,6 +93,51 @@ class RefreshTests(TestCase):
                      '--item-id', *map(str, ids), *(['--apply'] if apply else []), stdout=output)
         return json.loads(output.getvalue())
 
+    def test_single_anchor_unchanged(self):
+        templates = {1312105: dict(id=1312105, en='Gain $s1 Haste.', zh='获得$s1点急速。')}
+        html = ('<!--ilvl-->380<!--useText:0-->Equip: <a href="/ptr-2/spell=1312105">'
+                'Gain 123 Haste.</a><!--useText:1-->')
+        result, rejected = _parse(dict(tooltip=html), 380, {1312105: dict(ID=1, TriggerType=1)}, templates, {})
+        self.assertFalse(rejected)
+        self.assertEqual(result[0]['description_zh'], '装备：获得123点急速。')
+
+    def test_bucket_linked_tooltip(self):
+        from botend.services.ptr_item_effect_refresh import _catalog, _templates
+        from botend.services.journal_source import WagoJournalSource
+
+        self.build = '12.2.0.71509'
+        self.root = Path(self.temp.name) / self.build
+        self.root.mkdir()
+        self.table('ItemBonus', [dict(ID=1, ParentItemBonusListID=101, Type=1, Value_0=0)])
+        self.table('SpellCooldowns', [dict(ID=1, SpellID=1319137, DifficultyID=0, RecoveryTime=60000)])
+        source = WagoJournalSource(self.build, self.temp.name, branch='ptr')
+        variant = self.variant(281643)
+        self.table('ItemXItemEffect', [dict(ID=n, ItemID=281643, ItemEffectID=n) for n in (236873, 236874)])
+        self.table('ItemEffect', [dict(ID=236873, SpellID=1312036, TriggerType=1, CoolDownMSec=0),
+                                  dict(ID=236874, SpellID=1319137, TriggerType=0, CoolDownMSec=60000)])
+        for lang, equip, linked in [('enUS', 'Store water.', 'Heal $1312036s1 for $1312036s3 sec.'),
+                                   ('zhCN', '储水。', '恢复$1312036s1点生命，持续$1312036s3秒。')]:
+            self.table('Spell.' + lang, [dict(ID=1312036, Description_lang=equip),
+                dict(ID=1319137, Description_lang='$@spelldesc1312069'), dict(ID=1312069, Description_lang=linked)])
+        allowed, templates, cds = _catalog(source, [variant])
+        for level, amount in ((367, 71476), (380, 81485)):
+            html = (f'<!--ilvl-->{level}<!--useText:0-->Equip: <a href="/ptr-2/spell=1312036">Store water.</a>'
+                    '<!--useText:1--><!--useText:2-->Use: <a href="/ptr-2/spell=1319137">'
+                    '<a target="_blank" href="https://www.wowhead.com/ptr-2/spell=1312069">'
+                    f'Heal <!--pts1:0:0:1312036:1-->{amount} for 5 sec.</a></a> (1 Min Cooldown)<!--useText:3-->')
+            effects, rejected = _parse(dict(tooltip=html), level, allowed[variant.pk], templates, cds)
+            self.assertFalse(rejected)
+            self.assertEqual([e['spell_id'] for e in effects], [1312036, 1319137])
+            self.assertIn(f'恢复{amount}点生命，持续5秒', effects[1]['description_zh'])
+            for bad in (html.replace('1312069', '165534'), html.replace('1312069', '1312036'),
+                        html.replace('><a target', '></a><a target').replace('</a></a>', '</a>')):
+                with self.assertRaisesRegex(ValueError, '锚点'):
+                    _parse(dict(tooltip=bad), level, allowed[variant.pk], templates, cds)
+        for lang in ('enUS', 'zhCN'):
+            self.table('Spell.' + lang, [dict(ID=1319137, Description_lang='$@spelldesc1319137')])
+        with self.assertRaisesRegex(ValueError, '循环'):
+            _templates(source, {1319137})
+
     def test_same_major_replaces_higher_build_but_rejects_other_major(self):
         row = self.variant(110017)
         row.metadata['ptr_effect_refresh'] = {'build': '12.2.0.99999'}

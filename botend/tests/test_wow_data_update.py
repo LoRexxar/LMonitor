@@ -107,6 +107,33 @@ class UpdateSchedulingTests(TestCase):
         self.assertEqual(observation['catalog_build'], xptr)
         self.assertEqual(requested, [api, f'{root}/metadata.json', f'{root}/metadata.json', f'{root}/seasons.json'])
 
+    def test_mid3_catalog_levels(self):
+        source = update.BranchCatalogSource('ptr', '12.2.0.71509', Mock(), '.cache/unused-fixture', product='wowxptr')
+
+        def data(url):
+            return {
+                'metadata.json': {'wowBuild': '12.2.0.71509'},
+                'seasons.json': [dict(active=True, shortName='mid3', id=40, name='Midnight Season 3')],
+                'instances.json': [
+                    dict(id=-1, type='mplus-chest'), dict(id=-2, type='delve-mid3'),
+                    dict(id=-3, type='professionMidnightEpic'),
+                    dict(id=-4, type='raid', name='Season 3 Raids', encounters=[dict(sourceInstanceId=5, id=6)]),
+                ],
+                'encounter-items.json': [
+                    dict(id=237828, inventoryType=1, sources=[dict(instanceId=5, veryRare=True)]),
+                    dict(id=18, inventoryType=1, sources=[dict(instanceId=-3)]),
+                    dict(id=19, inventoryType=1, sources=[dict(instanceId=-2)]),
+                ],
+                'crafting.json': {},
+            }.get(url.rsplit('/', 1)[-1], [])
+
+        with patch.object(source, '_get_json', side_effect=data):
+            crafted, delve, raid = source.build(include_wowhead=False)['items']
+        self.assertEqual([v['item_level'] for v in raid['variants'] + crafted['variants']], [
+            337, 341, 344, 347, 350, 354, 350, 354, 357, 360, 363, 367, 363, 367, 370, 373, 376, 380,
+            350, 353, 356, 359, 363, 363, 366, 369, 372, 376])
+        self.assertEqual(len(delve['variants']), 12)
+
     def test_daily_restart_waits_for_expiry_and_does_not_consume_another_daily_slot(self):
         from botend.models import MonitorTaskLease
         from botend.plugin_sync import claim_next_monitor_task, complete_monitor_task_lease

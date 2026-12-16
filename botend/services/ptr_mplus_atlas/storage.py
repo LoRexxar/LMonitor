@@ -17,7 +17,7 @@ from botend.models import PtrAtlasAsset, PtrAtlasAttempt, PtrAtlasBuild, PtrAtla
 from botend.services.ptr_mplus_collector import PtrWclClient
 from .client_data import build_sources, creature_data, map_data, spell_data
 from .npc_control import control_groups, fetch_control
-from .observations import MAPS, ZONE, collect_observations, duplicate_run, fight_evidence
+from .observations import BOSS_NPCS, MAPS, ZONE, collect_observations, duplicate_run, fight_evidence
 from .wcl import SampleUnavailable, fetch_report
 
 DAILY_FIGHTS = 4
@@ -95,6 +95,9 @@ def summarize(dungeon, samples):
         times = progress[unit['id']]
         unit['first_progress'] = median(times) if times else None
         roles = unit.pop('roles')
+        # 已采场次可能早于首领身份确认，只修正投影，不改写场次及控场证据。
+        if unit['id'] in BOSS_NPCS.get(client_data['id'], ()):
+            roles.add('boss')
         unit['role'] = next(role for role in ROLES if role in roles)
         unit['spells'] = sorted(unit['spells'].values(), key=lambda spell: (
             -spell['types']['interrupt'], -len(spell['evidence']), spell['id'],

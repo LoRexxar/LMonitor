@@ -32,6 +32,7 @@ SCHOOLS = ('物理', '神圣', '火焰', '自然', '冰霜', '暗影', '奥术')
 
 # 该 PTR 轮换内经场次核对的 NPC 与冒险手册生物项，二元组为手册编号和生物顺序。
 JOURNAL_NPC_NAMES = {
+    267110: (2913, 0), 267111: (2914, 0), 267112: (2915, 0),
     43438: (110, 0), 43214: (111, 0), 42188: (112, 0), 42333: (113, 0),
     81305: (1235, 0), 81297: (1235, 1), 80816: (1236, 0), 80805: (1236, 1), 80808: (1236, 2),
     79852: (1237, 0), 83612: (1238, 0), 83616: (1238, 1), 83613: (1238, 2),
@@ -58,14 +59,7 @@ def checksum(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def build_sources(build, db2, assets):
-    casc = next((row for row in json.loads((assets / 'builds.json').read_bytes())['wowxptr']
-                 if row['version'] == build), None)
-    if not casc:
-        raise ValueError('CASC 构建清单未找到请求的 wowxptr 版本')
-    release = parse_datetime(casc['created_at'])
-    if release is None:
-        raise ValueError('CASC 构建清单缺少有效日期')
+def verified_sources(build, db2):
     hashes = {}
     for key in VERIFIED_TABLES:
         path = db2 / f'{key}.csv'
@@ -77,6 +71,18 @@ def build_sources(build, db2, assets):
                 or identity['locale'] != locale or digest != meta['sha256']):
             raise ValueError(f'核心 DB2 来源不符 {path.name}')
         hashes[path.name] = digest
+    return hashes
+
+
+def build_sources(build, db2, assets):
+    casc = next((row for row in json.loads((assets / 'builds.json').read_bytes())['wowxptr']
+                 if row['version'] == build), None)
+    if not casc:
+        raise ValueError('CASC 构建清单未找到请求的 wowxptr 版本')
+    release = parse_datetime(casc['created_at'])
+    if release is None:
+        raise ValueError('CASC 构建清单缺少有效日期')
+    hashes = verified_sources(build, db2)
     supplemental = {}
     for key in SUPPLEMENTAL_TABLES:
         path = assets / f'{key}.csv'
@@ -91,6 +97,11 @@ def build_sources(build, db2, assets):
         if (meta['branch'], meta['product'], meta['build'], meta['build_config'], meta['supplemental_db2']) != (
                 'ptr', 'wowxptr', build, casc['build_config'], supplemental):
             raise ValueError('补充 DB2 与 CASC 来源清单和实际构建不一致')
+        if meta.get('verified_db2', hashes) != hashes:
+            raise ValueError('底图与技能使用的核心表已变化，请重新准备素材')
+        for name, digest in meta.get('images', {}).items():
+            if not re.fullmatch(r'(?:(?:tiles|icons)/)?[1-9]\d*\.blp', name) or checksum(assets / name) != digest:
+                raise ValueError(f'客户端图像与清单不符 {name}')
     elif build != REFERENCE_BUILD:
         raise ValueError('此构建需要补充 DB2 与 CASC 来源清单 atlas-source.json')
     return dict(branch='ptr', product='wowxptr', build=build, zone=ZONE,
@@ -116,7 +127,7 @@ def file_picture(images, path, max_size=None):
     return picture(images, image)
 
 
-def map_data(db2, source, images):
+def map_data(db2, source, images, *, prepare=None):
     challenges = index(rows(source / 'MapChallengeMode.csv'), 'MapID')
     instances = index(rows(db2 / 'JournalInstance.csv'), 'MapID')
     floors = index(rows(source / 'UiMapGroupMember.csv'), 'UiMapID')
@@ -130,7 +141,10 @@ def map_data(db2, source, images):
     output = {}
     for encounter, map_id in MAPS.items():
         instance, challenge = instances[map_id], challenges[map_id]
-        icon = source / (instance['ButtonSmallFileDataID'] + '.blp')
+        fid = int(instance['ButtonSmallFileDataID'])
+        icon = source / f'{fid}.blp'
+        if prepare and fid:
+            prepare(icon, fid)
         output[map_id] = dict(
             id=map_id, encounter=encounter, challenge=int(challenge['ID']), name=instance['Name_lang'],
             icon=file_picture(images, icon, 96) if icon.is_file() else None,
@@ -154,12 +168,18 @@ def map_data(db2, source, images):
             art = int(arts[ui]['UiMapArtID'])
             layer = layers[int(styles[art]['UiMapArtStyleID'])]
             width, height, tw, th = [int(layer[k]) for k in ('LayerWidth', 'LayerHeight', 'TileWidth', 'TileHeight')]
+            if not (0 < width <= 8192 and 0 < height <= 8192 and tw > 0 and th > 0):
+                raise ValueError(f'楼层 {ui} 尺寸异常')
             canvas = Image.new('RGBA', (width, height))
             missing = []
             for x in range(0, width, tw):
                 for y in range(0, height, th):
                     file_id = tiles[art].get((x // tw, y // th))
                     path = source / 'tiles' / f'{file_id}.blp'
+                    if prepare:
+                        if not file_id:
+                            raise ValueError(f'楼层 {ui} 缺少切片 {x}/{y}')
+                        prepare(path, int(file_id), (tw, th))
                     if not path.is_file():
                         missing.append(file_id)
                         continue
@@ -213,9 +233,9 @@ def creature_data(db2, source, ids, build):
             key = (int(row['JournalEncounterID']), int(row['OrderIndex']))
             if key in available and row['Name_lang']:
                 journal[key] = row['Name_lang']
-        for npc in ids - names.keys():
+        for npc in ids & JOURNAL_NPC_NAMES.keys():
             name = journal.get(JOURNAL_NPC_NAMES.get(npc))
-            if name:
+            if name and (npc not in names or not re.search(r'[\u3400-\u9fff]', names[npc]['name'])):
                 names[npc] = dict(name=name, source='client')
     if build == REFERENCE_BUILD:
         for npc in ids - names.keys():
@@ -259,7 +279,7 @@ def spell_tables(db2, source, ids):
     return tables
 
 
-def spell_data(db2, source, ids, build, images):
+def spell_data(db2, source, ids, build, images, *, prepare=None):
     tables = spell_tables(db2, source, ids)
     journal = JournalText(tables)
     cast_times = index(rows(source / 'SpellCastTimes.csv'))
@@ -295,6 +315,8 @@ def spell_data(db2, source, ids, build, images):
         file_id = int(misc.get('SpellIconFileDataID', 0))
         if file_id and file_id not in spell_images:
             raw = source / 'icons' / f'{file_id}.blp'
+            if prepare:
+                prepare(raw, file_id)
             jpg = source / 'icons' / f'{file_id}.jpg'
             path = raw if raw.is_file() else jpg
             spell_images[file_id] = file_picture(images, path, 64) if path.is_file() else None
