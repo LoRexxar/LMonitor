@@ -66,7 +66,7 @@ def format_clean_number(value):
 
 def format_delta_pct(before, after):
     old, new = number(before), number(after)
-    if not old or new is None:
+    if old is None or new is None or min(old, new) <= 0:
         return ''
     percent = 100 * (new - old) / abs(old)
     return f'{percent:+.0f}%' if abs(percent) >= 10 else f'{percent:+.1f}%'
@@ -103,10 +103,21 @@ class Change:
     effect_index: int | None = None
     source_build: str = ''
     source_push: int | None = None
+    merged_push: int = 0
+    reverted_push: int = 0
+    derived: bool = False
+
+    @property
+    def formatting(self):
+        if self.evidence or not self.key.endswith('_lang') or not self.old or not self.new:
+            return False
+        def normalized(text):
+            return re.sub(r'\s+|(?<!\d)[.,，。]|[.,，。](?!\d)|[!！;；、]', '', text)
+        return normalized(self.old) == normalized(self.new)
 
     @property
     def minor(self):
-        return (self.key in ROW_ID_KEYS or self.key in ('CastingTimeIndex', 'EffectAttributes')
+        return (self.formatting or self.key in ROW_ID_KEYS or self.key in ('CastingTimeIndex', 'EffectAttributes')
                 or 'InterruptFlags' in self.key
                 or self.table == 'spellmisc' and self.key.startswith(('Attribute', 'Flags'))
                 or self.key.endswith('ID') or self.key.endswith('Index'))
@@ -199,7 +210,7 @@ def changes_for(spell_id, entry, *, hotfix=False):
             for field in row.get('fields') or ():
                 key = field['field']
                 old, new = (str(field[side]) if field.get(side) is not None else '' for side in ('before', 'after'))
-                if row.get('action') in ('added', 'removed') and (
+                if not field.get('derived') and row.get('action') in ('added', 'removed') and (
                     key in ADDED_REMOVED_KEYS or not old and number(new) == 0 or not new and number(old) == 0
                 ):
                     continue
@@ -207,9 +218,10 @@ def changes_for(spell_id, entry, *, hotfix=False):
                 if table == 'spelleffect' and key == 'PvpMultiplier' and (not old and b == 1 or not new and a == 1):
                     continue
                 if old == new or (key in NUMERIC and a is not None and b is not None
-                                  and (a == b or a and b and abs(b - a) < abs(a) * 0.002)):
+                                  and (a == b or not field.get('reverted_push') and a and b and abs(b - a) < abs(a) * 0.002)):
                     continue
-                yield Change(spell_id, table, key, old, new, effect)
+                yield Change(spell_id, table, key, old, new, effect, merged_push=field.get('merged_push', 0),
+                             reverted_push=field.get('reverted_push', 0), derived=field.get('derived', False))
 
 
 def _school_mask(value):
@@ -236,7 +248,14 @@ def _field_display(change):
     if key == 'PvpMultiplier':
         return '在 PvP 战斗中的效果', coefficient, 1
     if key in BASE_POINTS:
-        return '基础数值', format_clean_number, 1
+        return '基础数值', lambda n: f'{n:.9g}', 1 if change.effect in ('2', '9', '10', '30', '67', '136', 'absorb') else 0
+    if key == 'Range':
+        return '射程', lambda n: f'{n:g} 码', 0
+    if key == 'Duration' and not change.evidence:
+        return '持续时间', lambda n: (f'{n / 60000:g} 分钟' if n >= 60000 and not n % 60000
+                                  else f'{n / 1000:g} 秒'), 0
+    if key == 'ManaCost':
+        return '资源消耗', format_clean_number, 0
     if key in TIMES or (change.pvp and 'duration' in key.lower()):
         return TIMES.get(key, 'PvP 持续时间'), lambda value: f'{format_clean_number(value / 1000)} 秒', -1
     if key in ('ProcChance', 'PowerCostPct'):
@@ -256,19 +275,31 @@ def _tone(change):
     ):
         return ''
     old, new = number(change.old), number(change.new)
-    if direction and old is not None and new is not None and old >= 0 and new >= 0 and new != old:
+    if direction and old is not None and new is not None and old > 0 and new > 0 and new != old:
         return 'buff' if (new - old) * direction > 0 else 'nerf'
     return ''
 
 
-def _semantic(change):
+def _semantic(change, *, neutral=False):
     label, display, direction = _field_display(change)
+    if change.table in ('spellactivationoverlay', 'spellclassoptions'):
+        label = '技能高亮触发' if change.table == 'spellactivationoverlay' else '职业技能覆盖'
+        label += ' · ' + html.escape(change.key)
+    if not change.evidence and not (change.old and change.new):
+        value = change.new or change.old
+        numeric = number(value)
+        text = display(numeric) if numeric is not None else value
+        label = label or html.escape(change.key)
+        return (f'新增{label} {_value("new", text)}' if change.new else
+                f'移除{label}（原值 {_value("old", text)}）')
+    if change.table in ('spellactivationoverlay', 'spellclassoptions'):
+        return f'{label}（{_value_pair(change.old, change.new)}）'
     if change.key == 'SchoolMask':
         pair = _value_pair(_school_mask(change.old) if change.old else '',
                            _school_mask(change.new) if change.new else '')
         return f'法术系别（{pair}）'
     if not label:
-        if change.evidence and change.effect_index is not None and change.old and change.new:
+        if change.reverted_push or change.evidence and change.effect_index is not None and change.old and change.new:
             # 未核实参数指向时仍显示有证据的原始字段和值。
             return f'<code>{html.escape(change.key)}</code>（{_value_pair(change.old, change.new)}）'
         return ''
@@ -278,7 +309,7 @@ def _semantic(change):
     if change.evidence:
         return f'{label}（{pair}）'
     delta = format_delta_pct(old, new)
-    if direction and delta and new != old:
+    if not neutral and direction and delta and new != old:
         verb = ('延长' if new > old else '缩短') if change.key in TIMES else ('提高' if new > old else '降低')
         return f'{label}{verb} {delta[1:]}（{pair}） <span class="delta">{delta}</span>'
     if old in (None, 0) and new and change.key == 'ProcCategoryRecovery':
@@ -439,7 +470,7 @@ def _has_inline_changes(source):
     return any(mark['side'] for mark in TOKEN.finditer(source))
 
 
-def translate_descriptions(sources):
+def translate_descriptions(sources, *, terms=None):
     """仅生成报告时使用。相同占位文本的译文可用于不同构建数值。"""
     if not sources:
         return {}
@@ -449,19 +480,25 @@ def translate_descriptions(sources):
         with _lock(path.with_suffix('.lock')):
             translations = _load(path, {}) or {}
             normalized = {source: ' '.join(source.split()) for source in sources}
-            keys = {source: hashlib.sha256(source.encode()).hexdigest() for source in set(normalized.values())}
+            def glossary(text):
+                return {k: v for k, v in (terms or {}).items() if k in text}
+
+            keys = {source: hashlib.sha256((source + json.dumps(glossary(source), sort_keys=True)).encode()).hexdigest()
+                    if glossary(source) else hashlib.sha256(source.encode()).hexdigest()
+                    for source in set(normalized.values())}
             missing = sorted(source for source, key in keys.items() if key not in translations
                              or (_has_inline_changes(source) and not _valid_translation(source, translations[key])))
             changed = False
             for offset in range(0, len(missing), 12):
                 batch = missing[offset:offset + 12]
-                output = _translate_batch(batch)
+                hints = glossary(' '.join(batch))
+                output = _translate_batch(batch, terms=hints) if hints else _translate_batch(batch)
                 if len(output) != len(batch):
                     continue
                 for source, value in zip(batch, output):
                     valid = _valid_translation(source, value)
                     if not valid and _has_inline_changes(source):
-                        retry = _translate_batch([source], retry=True)
+                        retry = _translate_batch([source], retry=True, **({'terms': hints} if hints else {}))
                         if not retry or not _valid_translation(source, retry[0]):
                             continue
                         value, valid = retry[0], True
@@ -474,7 +511,7 @@ def translate_descriptions(sources):
         return {}
 
 
-def _translate_batch(sources, *, retry=False):
+def _translate_batch(sources, *, retry=False, terms=None):
     from core.glm import GLMClient
 
     try:
@@ -484,6 +521,7 @@ def _translate_batch(sources, *, retry=False):
             '原样保留每个占位符及 [[DEL_序号]]/[[/DEL_序号]]、[[INS_序号]]/[[/INS_序号]] 标签对，'
             '保持标签顺序，每个数值占位符仍在原来的标签内或外。翻译标签内外的英文，不残留英文词，不添加数值或 HTML。'
             + ('上次未通过校验，请核对所有占位符、标签配对、位置和片段是否完整翻译。' if retry else '')
+            + ('优先采用目标构建官方技能名：' + json.dumps(terms, ensure_ascii=False) if terms else '')
             + '只输出同长度的 JSON 字符串数组。\n'
             + json.dumps(sources, ensure_ascii=False), thinking_type='disabled',
         )
@@ -586,7 +624,8 @@ def _spell_groups(spells, mapped):
         if not any(not change.minor for change in spell.changes):
             continue
         for child in spell.references & spells.keys():
-            if root != child and not mapped.get(child) and not spells[child].tier:
+            if (root != child and not mapped.get(child) and not spells[child].tier
+                    and spell.classes and spell.classes == spells[child].classes):
                 owners[child].add(root)
     parent = {child: next(iter(roots)) for child, roots in owners.items() if len(roots) == 1}
     merged = defaultdict(list)
@@ -643,14 +682,37 @@ def _placements(spell, spell_to_specs, spec_to_class, spec_meta):
     return [(class_id, '、'.join(sorted(mapped[class_id]))) for class_id in spell.classes] or [(0, '')]
 
 
-def _change_tone(changes):
+def _neutral(changes, sources):
+    for change in changes:
+        if change.reverted_push or not change.old or not change.new:
+            return True
+        if change.key in BASE_POINTS and (not _tone(change) or any(
+                re.search(r'\b(?:spend|spending|spent|costs?|threshold)\b|消耗|门槛|阈值', text or '', re.I)
+                for text in sources[change.spell_id]['descriptions'])):
+            return True
+        if change.table in ('spellactivationoverlay', 'spellclassoptions') or change.key in (
+                'Effect', 'EffectAura', 'EffectTriggerSpell', 'SchoolMask', 'PowerCostPct', 'ManaCost'):
+            return True
+        if change.key.endswith('Description_lang') and not change.formatting:
+            descriptions = sources[change.spell_id]['descriptions']
+            # 父说明完全相同且只有独立子法术数值改变时，仍可比较子效果。
+            if (not descriptions or not descriptions[0] or descriptions[0] != descriptions[1]
+                    or any(c.spell_id == change.spell_id and c.key in NUMERIC for c in changes)
+                    or any(x in change.old + change.new for x in ('$', '/'))):
+                return True
+    return False
+
+
+def _change_tone(changes, sources):
+    if _neutral(changes, sources):
+        return 'mechanism'
     tones = {_tone(change) for change in changes} - {''}
     return next(iter(tones)) if len(tones) == 1 else 'mechanism'
 
 
 def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_class, spec_meta,
                    branch, version_from, version_to, render_text=None, allow_ai_translate=False,
-                   hotfix_title='', source_note=''):
+                   hotfix_title='', source_note='', term_lookup=None):
     hotfix = bool(hotfix_title)
     spells = {}
     for sid, entry in sorted(spell_changes.items()):
@@ -684,7 +746,7 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
     ai_sources = set()
 
     def direction(changes):
-        return 'mechanism' if hotfix else _change_tone(changes)
+        return 'mechanism' if hotfix else _change_tone(changes, spell_sources)
 
     for spell, changes in groups:
         core = [change for change in changes if not change.minor] or (changes if hotfix else ())
@@ -719,7 +781,10 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
                 if allow_ai_translate:
                     ai_sources.update(line.source for line in lines if line.needs_translation())
 
-    translated = translate_descriptions(sorted(ai_sources)) if ai_sources else {}
+    terms = term_lookup(ai_sources) if term_lookup and ai_sources else {}
+    def translate(lines):
+        return translate_descriptions(sorted(lines), **({'terms': terms} if terms else {}))
+    translated = translate(ai_sources) if ai_sources else {}
     fallback_sources = set()
     for sid, fallback in inline_fallbacks.items():
         source = descriptions[sid][0].source
@@ -728,10 +793,12 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
             fallback_sources.update(line.source for line in fallback if line.needs_translation())
     fallback_sources.difference_update(ai_sources)
     if fallback_sources:
-        translated.update(translate_descriptions(sorted(fallback_sources)))
+        translated.update(translate(fallback_sources))
     counts['minor_count'] = len(minor)
     counts['class_count'] = len(class_counts)
     shown = Counter()
+    origins = {'new': '仅看本周新增', 'hotfix_merged': '包含热修并入', 'hotfix_reverted': '热修撤回'}
+    origin_ids = defaultdict(set)
 
     def card(spell, core, facts, primary):
         shown[spell.id] += 1
@@ -749,8 +816,11 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
         else:
             title = f'<strong class="spell-title">{title}</strong>'
         lines = []
+        neutral = not hotfix and _neutral(core, spell_sources)
         for change in core:
-            value = _semantic(change)
+            value = _semantic(change, neutral=neutral)
+            if change.reverted_push:
+                value = f'热修撤回（push {change.reverted_push} → 新版基线） {value}'
             if not value:
                 continue
             if hotfix:
@@ -780,6 +850,10 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
         for change in facts:
             origin = f'<small>副法术 #{change.spell_id}</small>' if change.spell_id != spell.id else ''
             evidence = ''
+            if change.merged_push:
+                origin += f'<small>并入 push {change.merged_push}</small>'
+            if change.reverted_push:
+                origin += f'<small>热修撤回 · 左列为 push {change.reverted_push} 的值</small>'
             if hotfix:
                 index = f' · 效果(#{change.effect_index})' if change.effect_index is not None else ''
                 origin = (f'<small class="impact-evidence">{html.escape(change.source)}{index} · '
@@ -792,11 +866,34 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
             details.append(f'<tr{evidence}><th scope="row">{origin}<code>{key}</code></th>'
                            f'<td>{_value("old", change.old) if change.old != "" else "—"}</td>'
                            f'<td>{_value("new", change.new) if change.new != "" else "—"}</td></tr>')
+        origin_keys = []
+        if core and not hotfix:
+            raw = [c for c in facts if not c.derived and not c.formatting and c.key not in ROW_ID_KEYS]
+            merged = sorted({c.merged_push for c in raw if c.merged_push})
+            reverted = any(c.reverted_push for c in raw)
+            fresh = any(not c.merged_push and not c.reverted_push for c in raw)
+            labels = []
+            if merged:
+                origin_keys.append('hotfix_merged')
+                label = '含热修并入与新增改动' if fresh else '此前热修已并入'
+                labels.append(label + ' · push ' + '、'.join(map(str, merged)))
+            elif fresh:
+                labels.append('本周新增改动')
+            if fresh:
+                origin_keys.append('new')
+            if reverted:
+                origin_keys.append('hotfix_reverted')
+                labels.append('热修撤回')
+            for key in origin_keys:
+                origin_ids[key].add(spell.id)
+            tag += ''.join(f'<span class="hotfix-evidence">{label}</span>' for label in labels)
+        if not core and all(c.formatting for c in facts):
+            tag += '<span class="pieces">仅标点/格式调整</span>'
         direction_badge = f'<span class="direction">{TONES[tone]}</span>' if core and not hotfix else ''
         evidence_mode = ' data-hotfix-effect-fields' if hotfix else ''
         return (
             f'<article class="spell" id="{ident}" data-spell-id="{spell.id}" data-tone="{tone}"{evidence_mode} '
-            f'data-search="{html.escape(search.lower())}">'
+            f'data-origin="{" ".join(origin_keys)}" data-search="{html.escape(search.lower())}">'
             f'<header class="spell-head">{icon}<span class="spell-initial" aria-hidden="true">{html.escape(spell.name[:1])}</span>'
             f'<div class="spell-title-row">{title}{tag}{direction_badge}'
             f'<span class="spell-id">#{spell.id}</span><a href="{wowhead_spell_url(branch, spell.id)}" '
@@ -856,6 +953,12 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
         class_nav = f'<nav class="class-nav" aria-label="职业跳转" tabindex="0">{class_nav}</nav>'
     versions = html.escape(f'{version_from} → {version_to}')
     filters = '' if hotfix else f'<div class="diff-filters" role="group" aria-label="改动方向">{buttons}</div>'
+    if not hotfix:
+        options = ''.join(f'<option value="{key}">{label}（{len(origin_ids[key])}）</option>'
+                          for key, label in origins.items())
+        filters += (f'<select data-origin-filter aria-label="改动来源"><option value="">全部来源</option>{options}</select>')
+        source_note = ('按已记录热修逐字段核对，混合改动可同时计入多项。' +
+                       ' · '.join(f'{label.removeprefix("仅看")} {len(origin_ids[key])}' for key, label in origins.items()))
     notice = f'<p class="hotfix-source-note">{html.escape(source_note)}</p>' if source_note else ''
     footer = ('来源为对应构建的 Wago 热修记录与 DB2 基表，比较依据逐条标明。' if hotfix else
               '数值来自对应构建的 Wago DB2，百分比为相对前一构建的变化。')
@@ -875,6 +978,8 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
         f'<style>{STYLE}</style></head><body class="skill-report-standalone">{heading}{fragment}</body></html>'
     )
     stats = {key: counts[key] for key in ('spell_count', 'class_count', 'tier_count', 'pvp_count', 'minor_count', *TONES)}
+    if not hotfix:
+        stats.update({key: len(origin_ids[key]) for key in origins})
     if hotfix:
         stats['fragment'] = fragment
     return document, {**stats, 'class_spell_counts': dict(class_counts)}
@@ -977,6 +1082,10 @@ body.skill-report-standalone .skill-report--v2 { color-scheme: light dark; }
   flex-wrap: wrap;
   gap: .55rem .95rem;
   min-width: 0;
+}
+.skill-report--v2 [data-origin-filter] {
+  color: var(--text); background: var(--subtle); border: 1px solid var(--line-subtle);
+  border-radius: 8px; padding: .4rem; font: inherit; max-width: 100%;
 }
 .skill-report--v2 .diff-nav { margin-top: .65rem; }
 .skill-report--v2 .diff-filters, .skill-report--v2 .section-nav, .skill-report--v2 .class-nav {
@@ -1336,10 +1445,12 @@ FILTER_SCRIPT = '''
   const sections = [...root.querySelectorAll('.diff-section')];
   const sectionLinks = [...root.querySelectorAll('.section-nav a')];
   const uniqueSpells = list => new Set(list.map(card => card.dataset.spellId)).size;
+  const origin = root.querySelector('[data-origin-filter]');
   let tone = 'all';
   function apply() {
     const term = input.value.trim().toLowerCase();
     const matches = cards.filter(card => {
+      if (origin?.value && !card.dataset.origin.split(' ').includes(origin.value)) return false;
       const title = card.querySelector('.spell-title')?.textContent.toLowerCase();
       return card.dataset.search.includes(term) || title?.includes(term);
     });
@@ -1363,7 +1474,7 @@ FILTER_SCRIPT = '''
       minor.hidden = !minor.querySelector('.spell:not([hidden])');
       if (term && !minor.hidden) minor.open = true;
     }
-    const active = term || tone !== 'all';
+    const active = term || origin?.value || tone !== 'all';
     sections.forEach((section, index) => {
       const count = uniqueSpells([...section.querySelectorAll('.spell:not([hidden])')]);
       section.hidden = Boolean(active && !count);
@@ -1386,6 +1497,7 @@ FILTER_SCRIPT = '''
     if (classNav) classNav.hidden = classLinks.every(link => link.hidden);
     root.querySelector('.diff-empty').hidden = cards.some(card => !card.hidden) || !active;
   }
+  origin?.addEventListener('change', apply);
   input.addEventListener('input', apply);
   buttons.forEach(button => button.addEventListener('click', () => {
     tone = button.dataset.filterTone;

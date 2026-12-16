@@ -902,7 +902,7 @@ class WagoHotfixFullHtmlReportTests(SimpleTestCase):
         self.assertIn('ItemSparse readable row 19019', html)
         self.assertIn('DB2 表目录（按类别分组，覆盖全部表）', html)
         self.assertIn('搜索对象、ID、字段', html)
-        self.assertIn('class="hotfix-report"', html)
+        self.assertIn('class="hotfix-report skill-report--v2"', html)
         self.assertIn("aria-label='按影响范围筛选'", html)
         self.assertIn("data-hotfix-category='all'", html)
         self.assertIn("data-hotfix-category='技能/法术'", html)
@@ -1831,6 +1831,7 @@ class WagoSkillDiffMonitorCursorTests(SimpleTestCase):
             with self.assertRaisesRegex(WagoDiffUnavailable, 'incomplete'):
                 monitor._fetch_changed_db2_tables('old', 'new')
 
+    @patch('botend.services.wago_build_hotfix.terminal_rows', new=lambda *args: {})
     def test_complete_build_manifest_without_core_tables_skips_table_diff_requests(self):
         monitor = WagoSkillDiffMonitor(None, SimpleNamespace())
         self.assertNotIn('spelldescription', monitor.core_tables)

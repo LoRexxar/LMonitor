@@ -390,6 +390,8 @@ class WagoSkillDiffPresentationTests(SimpleTestCase):
         from playwright.sync_api import sync_playwright
 
         changes, sources = inline_report_sample()
+        changes[1322277]['diffs']['spelleffect'][0]['fields'][0]['merged_push'] = 112200
+        changes[1322264]['diffs']['spelleffect'][0]['fields'][0]['reverted_push'] = 112201
         with tempfile.TemporaryDirectory() as temp, override_settings(WAGO_TOOLTIP_ZH_CACHE_PATH=Path(temp) / 'ai.json'), \
                 patch('core.glm.GLMClient') as factory:
             factory.return_value.send_message.side_effect = lambda prompt, **_: json.dumps([
@@ -438,6 +440,15 @@ class WagoSkillDiffPresentationTests(SimpleTestCase):
                         self.assertNotRegex(word_change.text_content(), r'\[\[(?:/?DEL|/?INS|DIFF)_')
                         self.assertIn('每消耗一层获得1.5%急速，持续8秒',
                                       page.locator('#spell-1230916 ins.diff-new-block').text_content())
+                        origin = page.locator('[data-origin-filter]')
+                        for choice, sid in [('hotfix_merged', 1322277), ('hotfix_reverted', 1322264)]:
+                            origin.select_option(choice)
+                            self.assertEqual(page.locator('.spell:visible').count(), 1)
+                            self.assertTrue(page.locator(f'#spell-{sid}').is_visible())
+                        origin.select_option('new')
+                        self.assertFalse(page.locator('#spell-1322277').is_visible())
+                        self.assertTrue(page.locator('#spell-1322276').is_visible())
+                        origin.select_option('')
                         warrior = page.locator('#diff-tier-set-1')
                         shaman = page.locator('#diff-tier-set-7')
                         self.assertEqual(warrior.evaluate('(node) => getComputedStyle(node).borderLeftWidth'), '4px')
@@ -487,6 +498,7 @@ class RebuildWowSkillDiffReportTests(TestCase):
         change = {'ID': sid, 'Action': 'changed', 'Name_lang': 'Warrior Arms 12.2 Class Set 2pc',
                   'Description_lang': 'new', 'oldData': {'ID': sid, 'Description_lang': 'old'}}
         with tempfile.TemporaryDirectory() as temp, override_settings(BASE_DIR=Path(temp)), \
+                patch.object(monitor, '_load_hotfix_set_specs', return_value={}), \
                 patch.object(monitor, '_fetch_changed_db2_tables', return_value={'Spell'}), \
                 patch.object(monitor, '_load_chr_classes', return_value={1: 'Warrior'}), \
                 patch.object(monitor, '_load_chr_specialization_meta', return_value={71: {'class_id': 1, 'name': 'Arms'}}), \

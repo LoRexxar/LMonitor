@@ -262,6 +262,7 @@ class WagoBuildSchemaReportTests(TestCase):
         self.monitor.locale = 'enUS'
         self.fixture = SchemaFixture(self.monitor)
         overrides = {
+            '_load_hotfix_set_specs': {},
             '_fetch_changed_db2_tables': {'Spell', 'SpellName'},
             '_load_chr_classes': {11: 'Druid'},
             '_load_chr_specialization_meta': {102: {'class_id': 11, 'name': 'Balance'}},
