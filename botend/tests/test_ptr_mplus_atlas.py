@@ -516,7 +516,8 @@ class PtrMplusAtlasTests(TestCase):
     def test_refresh_targeting_preserves_control_and_reuses_samples(self):
         from django.core.management import call_command
         from botend.models import PtrMplusSample
-        src = report(events=[event('damage', 100, target=i) for i in (2, 3)])
+        src = report(events=[dict(event('damage', 100, target=i), timestamp=t)
+                             for t, i in ((2000, 2), (3000, 3), (4000, 2))])
         evidence, obs = prepare_sample(src, self.dungeon.client_data)
         obs['npc_control'] = dict(events=[], start_ms=1000)
         store_sample(self.dungeon, evidence, obs)
@@ -552,7 +553,8 @@ class PtrMplusAtlasTests(TestCase):
         pulls = [dict(id=i, encounterID=0, kill=True, startTime=t, endTime=t + 3000)
                  for i, t in enumerate((1000, 5000), 1)]
         src = report(pulls=pulls, events=[event('cast', 99, target=2),
-            dict(event('cast', 99, target=3), timestamp=3000), dict(event('cast', 99), timestamp=6000)])
+            dict(event('cast', 99, target=3), timestamp=3000),
+            dict(event('cast', 99, target=2), timestamp=3500), dict(event('cast', 99), timestamp=6000)])
         roles = {1: 'tank', 2: 'healer', 3: 'dps', 4: 'dps', 5: 'dps'}
         evidence, obs = prepare_sample(src, self.dungeon.client_data, player_roles=roles)
         waves = review_projection(obs, {})['waves']
@@ -566,3 +568,30 @@ class PtrMplusAtlasTests(TestCase):
         self.assertEqual(refresh_targeting(client)['missing_roster'], 1)
         client._wcl_graphql.assert_not_called()
         self.assertNotIn('targeting', self.dungeon.samples.get().observations)
+
+    def test_targeting_share_thresholds_and_journal_priority(self):
+        from botend.services.ptr_mplus_atlas.targeting import verdict
+
+        tank_hit = ('tank_buster', '实战主要打坦')
+        random_hit = ('random_target', '实战命中多名非坦，疑似点名')
+        unknown = ('', '')
+        for tank, other, actors, expected in (
+            (2614, 8, 4, tank_hit), (418, 3, 2, tank_hit), (389, 3, 2, tank_hit),
+            (470, 2, 2, tank_hit), (462, 1, 1, tank_hit), (9, 1, 1, tank_hit),
+            (19, 3, 3, unknown), (12, 4, 3, unknown), (0, 2, 2, unknown),
+            (0, 3, 1, unknown), (2, 0, 0, unknown), (0, 0, 0, unknown),
+            (9, 35, 2, random_hit), (7, 3, 2, random_hit),
+        ):
+            with self.subTest(tank=tank, other=other, actors=actors):
+                raw = dict(tank=tank, non_tank=other, identities=list(range(actors)), single_events=tank + other)
+                result = verdict(raw, 0, {})
+                self.assertEqual((result['target_role'], result['target_reason']), expected)
+
+        self.assertFalse(verdict(dict(tank=4, single_events=2), 0, {})['target_role'])
+        raw = dict(non_tank=3, identities=['a', 'b'], single_events=3)
+        for key in ('aoe_events', 'area', 'tick'):
+            self.assertFalse(verdict({**raw, key: 1}, 0, {})['target_role'])
+        area = {'assessment': {'target': 'area'}}
+        self.assertFalse(verdict(raw, 0, area)['target_role'])
+        manual = verdict(raw, 1, area)
+        self.assertEqual((manual['target_role'], manual['target_reason']), ('tank_buster', '手册坦克预警'))

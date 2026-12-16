@@ -73,9 +73,12 @@ def verdict(raw, mask, ability):
     reason = role = ''
     if mask & 1:
         role, reason = 'tank_buster', '手册坦克预警'
-    elif not (counts['aoe_events'] or raw.get('area') or (ability.get('assessment') or {}).get('target') == 'area'):
-        if counts['single_events'] >= 3 and not counts['non_tank'] and counts['tank'] >= 3 and not raw.get('tick'):
-            role, reason = 'tank_buster', '实战至少三次仅打坦克'
-        elif counts['non_tank_actors'] >= 2 and counts['non_tank'] >= 2 and not raw.get('tick'):
-            role, reason = 'random_target', '实战命中不同非坦玩家，推定点名'
+    elif not (counts['aoe_events'] or raw.get('area') or raw.get('tick')
+              or (ability.get('assessment') or {}).get('target') == 'area'):
+        tank, non_tank = counts['tank'], counts['non_tank']
+        total = tank + non_tank
+        if total > 0 and counts['single_events'] >= 3 and tank >= 3 and tank * 10 >= total * 9:
+            role, reason = 'tank_buster', '实战主要打坦'
+        elif total > 0 and non_tank >= 3 and counts['non_tank_actors'] >= 2 and non_tank * 10 >= total * 3:
+            role, reason = 'random_target', '实战命中多名非坦，疑似点名'
     return dict(targeting=counts if raw else {}, target_role=role, target_reason=reason)
