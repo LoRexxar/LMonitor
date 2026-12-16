@@ -52,9 +52,16 @@ def report_query(client, query, variables):
     return report
 
 
-def fetch_report(client, candidate):
+# 保留召唤归属、打断锚点和死亡窗口，省去无关光环、治疗及驱散事件。
+TARGET_FILTER = (
+    "(source.disposition = 'enemy' AND type IN ('cast','begincast','damage','applydebuff','refreshdebuff')) "
+    "OR type IN ('summon','interrupt') OR (type = 'death' AND target.disposition = 'enemy')"
+)
+
+
+def fetch_report(client, candidate, *, targeting_only=False):
     code, fight_id = candidate.report_code, candidate.fight_id
-    variables = dict(code=code, id=fight_id, expr=WCL_FILTER)
+    variables = dict(code=code, id=fight_id, expr=TARGET_FILTER if targeting_only else WCL_FILTER)
     report = report_query(client, REPORT_QUERY, variables)
     fights = report.get('fights') or []
     if ((report.get('zone') or {}).get('id') != ZONE or len(fights) != 1 or fights[0]['id'] != fight_id

@@ -14,10 +14,10 @@
         hot: '周期治疗', heal: '治疗', direct_damage: '直接伤害', aura: '光环',
         remove_aura: '驱散效果', trigger: '触发', interrupt_cast: '打断效果', knockback: '击退',
         interrupt: '打断', dispel: '被驱散', dispel_cast: '施放驱散', begincast: '开始施法',
-        cast: '完成施法', damage: '伤害', applybuff: '施加增益', applydebuff: '施加减益', aoe: '范围伤害',
+        cast: '完成施法', damage: '伤害', applybuff: '施加增益', refreshdebuff: '刷新减益', applydebuff: '施加减益', aoe: '范围伤害',
         client: '客户端', translation: '暂译', wcl: 'WCL',
     };
-    const logTypes = ['interrupt', 'dispel', 'dispel_cast', 'begincast', 'cast', 'damage', 'applydebuff', 'applybuff', 'heal', 'summon', 'aoe'];
+    const logTypes = ['interrupt', 'dispel', 'dispel_cast', 'begincast', 'cast', 'damage', 'refreshdebuff', 'applydebuff', 'applybuff', 'heal', 'summon', 'aoe'];
     const date = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
     const runDate = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
     const styles = { cast: '读条', channel: '引导', instant: '瞬发', passive: '被动', unknown: '施法待核' };
@@ -43,7 +43,7 @@
     const has = key => key === 'search' ? Boolean(at(key).value) : selections[key].size > 0;
     const accepts = (key, test) => !has(key) || [...selections[key]].some(test);
     const storageKey = 'ptr-atlas:12.2:filters';
-    const filters = ['search', 'alert', 'role', 'effect', 'dispel', 'school', 'reflect', ...Object.keys(extra)];
+    const filters = ['search', 'alert', 'pattern', 'control', 'role', 'effect', 'dispel', 'school', 'reflect', ...Object.keys(extra)];
     const params = new URLSearchParams(location.search);
     const runKey = (run) => run.code + '-' + run.fight;
     const selectedIndex = data.runs.findIndex(run => runKey(run) === params.get('run'));
@@ -263,7 +263,7 @@
             points: unit.points.filter(point => point[3] === state.run),
             spells: unit.spells.flatMap(spell => {
                 const evidence = spell.evidence.find(item => item.run === state.run);
-                return evidence ? [{ ...spell, evidence: [evidence], types: evidence.types }] : [];
+                return evidence ? [{ ...spell, ...evidence, evidence: [evidence] }] : [];
             }),
         }));
     }
@@ -282,8 +282,8 @@
         }
         const pairs = proof?.pairs.filter(inScope) || [];
         const valid = pairs.length ? { ...proof, pairs } : null;
-        const candidate = state.review?.reflection_candidates?.find(entry => entry.npc === unit.id && entry.spell === id);
-        const candidatePairs = candidate?.pairs.filter(inScope) || [];
+        const candidatePairs = state.review?.reflection_candidates?.filter(entry => entry.npc === unit.id && entry.spell === id)
+            .flatMap(entry => entry.pairs.filter(inScope)) || [];
         const info = meta(id);
         const db = info.assessment?.reflection || (info.no_reflection
             ? { state: 'blocked', reason: 'SpellMisc #' + info.spell_misc_id + ' · 0x80 禁止反射位' }
@@ -309,8 +309,30 @@
             (state.wave === 'all' || (e.wave && String(e.wave) === state.wave)));
     }
 
+    function controlState(unit, events) {
+        const types = [...new Set(events.filter(e => e.result === 'applied').map(e =>
+            ['knockback', 'pull', 'displacement'].includes(e.kind) ? '位移' : e.kind === 'stun' ? '晕' : cc[e.kind] || e.kind))];
+        const immune = unit.role === 'boss' || (events.length && events.every(e => e.result === 'immune'));
+        return {state: types.length ? 'available' : immune ? 'immune' : 'unknown', types};
+    }
+
+    function controlBadges(unit) {
+        const events = received(unit.id);
+        const {state, types} = controlState(unit, events);
+        const group = node('span', 'atlas-control-tags');
+        const names = {available: '可控', immune: '免控', unknown: '控场待测'};
+        group.append(tag(names[state], 'atlas-cc-' + state));
+        for (const type of types.slice(0, 3)) group.append(tag('可' + type));
+        if (types.length > 3) group.append(tag('+' + (types.length - 3)));
+        const notes = [...new Set(events.map(controlText))];
+        if (state === 'immune') notes.unshift(unit.role === 'boss' ? '首领默认免控' : '仅观察到免疫，其他类型待测');
+        group.title = notes.join(' · ') || '尚无成功控场记录';
+        return group;
+    }
+
     function acceptsNPC(id) {
         const events = received(id);
+        if (!accepts('control', value => value === controlState(units.get(id), events).state)) return false;
         return accepts('received', filter => filter === 'unknown' ? !events.length :
             events.some(e => e.result === filter || (e.kind === filter && e.result !== 'immune')));
     }
@@ -359,7 +381,17 @@
         return details;
     }
 
+    function targetingText(spell) {
+        const t = spell.targeting;
+        const counts = t && t.single_events + t.aoe_events > 0 ?
+            '坦克 ' + t.tank + ' 次 · 非坦 ' + t.non_tank + ' 次（' + t.non_tank_actors + ' 人）' +
+            ' · 选择 ' + t.selected + ' / 伤害 ' + t.damage + ' / 减益 ' + t.debuff +
+            ' · 1–2 人 ' + t.single_events + ' 组 / 3 人以上 ' + t.aoe_events + ' 组' : '';
+        return [spell.target_reason, counts].filter(Boolean).join(' · ');
+    }
+
     function matches(spell, unit) {
+        if (!accepts('pattern', v => v === spell.target_role)) return false;
         const query = normalized(at('search').value).replace(/^#/, '');
         const ids = [spell.id, ...new Set((meta(spell.id).effects || []).map(effect => effect.trigger).filter(id => id && id !== spell.id))];
         return ids.find(id => {
@@ -462,6 +494,11 @@
                 a?.target !== 'unknown' && targets[a?.target], ...(a?.controls || []).map(k => cc[k])].filter(Boolean);
             if (details.length) copy.append(node('small', '', details.join(' · ')));
             const badges = node('span', 'atlas-skill-actions');
+            if (spell.target_role) {
+                const badge = tag(spell.target_role === 'tank_buster' ? '打T' : '随机点名', 'atlas-' + spell.target_role);
+                badge.title = targetingText(spell);
+                badges.append(badge);
+            }
             const primary = primaryCast(spell);
             if (primary) {
                 const mark = tag(primary, 'atlas-cast' + (primary === '钢条' ? ' atlas-steel' : ''));
@@ -525,6 +562,7 @@
             body.push(original);
         }
         const attributes = node('dl', 'atlas-attributes');
+        detailsField(attributes, '目标实测', targetingText(spell));
         detailsField(attributes, '手册预警', (ability.alerts || []).map(k => alerts[k]).join(' · '));
         detailsField(attributes, '客户端基础字段', measurements(ability).join(' · '));
         detailsField(attributes, '目标光环驱散分类', ability.dispel);
@@ -611,8 +649,18 @@
             return row;
         }));
         if (!matching.length) target.append(node('p', 'atlas-empty', '当前范围无匹配怪物。'));
-        at('selected-npcs').replaceChildren(...Array.from(state.npcs, id =>
+        at('npc-count').textContent = state.npcs.size || '';
+        const chips = at('selected-npcs');
+        chips.replaceChildren(...Array.from(state.npcs, id =>
             button('atlas-chip atlas-chip-selected', units.get(id).name + ' ×', () => toggleNPC(id))));
+        if (at('search').value) chips.append(button('atlas-chip', at('search').value + ' ×', () => {
+            at('search').value = '';
+            changed();
+        }));
+        for (const input of root.querySelectorAll('.atlas-group input:checked')) {
+            const text = input.closest('.atlas-group').dataset.title + ' · ' + input.nextElementSibling.textContent;
+            chips.append(button('atlas-chip atlas-chip-selected', text + ' ×', () => input.click()));
+        }
     }
 
     function renderScope() {
@@ -753,7 +801,8 @@
         }
         const entries = filtered ? sourceEntries().filter(unit => groups.has(unit.id)) : [...sourceEntries()];
         const time = unit => (catalog ? unit.first_progress : unit.first) ?? Infinity;
-        if (data.runs.length) entries.sort((a, b) => time(a) - time(b) || a.id - b.id);
+        // 进度相同时保留投影的角色与编号顺序，无场次时沿用手册顺序。
+        if (data.runs.length) entries.sort((a, b) => time(a) - time(b) || 0);
         at('results').textContent = entries.length + ' 种怪物';
         at('order').textContent = !data.runs.length ? '按冒险手册顺序查看首领技能' :
             catalog ? (entries.some(u => Number.isFinite(time(u))) ? '按各场首次交战进度的中位数排列，路线可能不同' : '暂无交战顺序记录') :
@@ -781,17 +830,23 @@
             header.setAttribute('aria-expanded', String(open));
             const title = translated(node('span', 'atlas-monster-name', unit.name), unit.name_original);
             if (duplicateNames.has(unit.name)) title.append(node('small', '', '#' + unit.id));
-            if (unit.role === 'boss' && !unit.journal) title.append(node('small', '', '首领'));
+            if (unit.role === 'boss') {
+                header.classList.add('atlas-boss');
+                title.prepend(tag('★ 首领', 'atlas-boss-mark'));
+            }
+            title.append(controlBadges(unit));
+            const progress = !Number.isFinite(time(unit)) ? '' : catalog ?
+                '约 ' + Math.round(time(unit) * 100) + '% 进度' : timestamp(time(unit) / 1000);
             const hint = unit.instances > 1 ? unit.instances + ' 个实例' : '';
             const rows = groups.get(unit.id) || unit.spells.map(spell => ({ unit, spell, matched: spell.id }));
             const count = rows.length ? rows.length + ' 个技能' : '未见技能';
             header.append(node('span', 'atlas-index', String(index + 1).padStart(2, '0')), title,
-                node('small', '', [hint, count].filter(Boolean).join(' · ')), node('span', 'atlas-arrow', '›'));
+                node('small', 'atlas-route', [progress, [hint, count].filter(Boolean).join(' · ')].filter(Boolean).join('\n')), node('span', 'atlas-arrow', '›'));
             result.append(header);
             if (!open) return;
             const panel = node('div', 'atlas-monster-skills');
             const tools = node('div', 'atlas-unit-tools');
-            tools.append(node('span', '', 'NPC #' + unit.id));
+            tools.append(node('span', '', 'NPC #' + [unit.id, ...(unit.alias_ids || [])].join(' / #')));
             if (!unit.journal) tools.append(controlDetails(unit));
             panel.append(tools);
             if (unit.spells.length) {
@@ -813,6 +868,7 @@
         at('active').textContent = active ? ' · 已选 ' + active + ' 项' : ' · 组内任选，组间同时满足';
         renderScope();
         renderNPCs();
+        menus.filter(m => m.open).forEach(placeMenu);
         const flat = showingSkills();
         at('view').textContent = flat ? '返回怪物列表' : '全部技能';
         at('order').hidden = Boolean(flat);
@@ -852,16 +908,21 @@
     for (const key of filters.slice(1)) {
         const select = at(key);
         const label = select.parentElement;
-        const group = node('details', 'atlas-group');
+        const inline = ['alert', 'control', 'pattern', 'role'].includes(key);
+        const group = node(inline ? 'div' : 'details', 'atlas-group' + (inline ? '' : ' atlas-popover'));
         const title = label.firstChild.textContent.trim();
-        const summary = node('summary', '', title);
+        group.dataset.title = title;
+        group.setAttribute('aria-label', title);
+        if (inline) group.setAttribute('role', 'group');
+        const summary = node(inline ? 'strong' : 'summary', '', title);
         const choices = node('div', 'atlas-choices');
         const values = String(params.get(key) ?? stored[key] ?? '').split(',');
         const picked = selections[key] = new Set();
         group.dataset.group = key;
         group.append(summary, choices);
         const paint = () => {
-            summary.textContent = title + (picked.size ? ' · ' + picked.size : '');
+            summary.textContent = title;
+            if (!inline && picked.size) summary.append(node('span', 'atlas-count', picked.size));
             group.classList.toggle('is-selected', !!picked.size);
         };
         for (const option of select.options) {
@@ -882,7 +943,7 @@
             choices.append(chip);
         }
         label.replaceWith(group);
-        group.open = key === 'alert';
+
         group.addEventListener('reset', () => {
             picked.clear();
             choices.querySelectorAll('input').forEach(input => { input.checked = false; });
@@ -890,6 +951,31 @@
         });
         paint();
     }
+    const menus = [...root.querySelectorAll('.atlas-popover, .atlas-npc-picker')];
+    function placeMenu(menu) {
+        const panel = menu.lastElementChild;
+        panel.style.left = '0px';
+        const rect = panel.getBoundingClientRect();
+        panel.style.left = Math.min(0, document.documentElement.clientWidth - rect.right - 12) + 'px';
+        const anchor = menu.getBoundingClientRect();
+        const above = innerHeight - anchor.bottom < 225 && anchor.top > innerHeight - anchor.bottom;
+        menu.classList.toggle('atlas-above', above);
+        panel.style.maxHeight = Math.max(120, Math.min(320, (above ? anchor.top - 85 : innerHeight - anchor.bottom) - 16)) + 'px';
+    }
+    for (const menu of menus) menu.addEventListener('toggle', () => {
+        if (menu.open) placeMenu(menu);
+    });
+    document.addEventListener('click', event => {
+        for (const menu of menus) if (!menu.contains(event.target)) menu.open = false;
+    }, true);
+    document.addEventListener('keydown', event => {
+        if (event.key !== 'Escape') return;
+        for (const menu of menus) if (menu.open) {
+            menu.open = false;
+            menu.firstElementChild.focus();
+        }
+    });
+    window.addEventListener('resize', () => menus.filter(m => m.open).forEach(placeMenu));
     updateURL();
     at('npc-search').addEventListener('input', renderNPCs);
     at('view').addEventListener('click', () => {

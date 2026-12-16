@@ -7,7 +7,7 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 
 from botend.services.ptr_mplus_atlas.storage import (
-    DEFAULT_BUILD, auto_control, current_build, import_client, refresh_discovered, supplement_control,
+    DEFAULT_BUILD, auto_control, current_build, import_client, refresh_discovered, refresh_targeting, supplement_control,
 )
 
 
@@ -24,6 +24,7 @@ class Command(BaseCommand):
 
         actions.add_argument('--refresh-all', action='store_true', help='刷新八本、补名单并为入选场次补控场')
         actions.add_argument('--backfill', action='store_true', help='只回填现有角色名单并重新选样')
+        parser.add_argument('--refresh-targeting', action='store_true', help='回补入选场次的目标职责并重新投影')
         parser.add_argument('--translate', action='store_true', help='调用翻译服务补齐当前投影的英文')
         parser.add_argument('--control', action='append', default=[], metavar='报告-场次',
                             help='仅为指定已入库公开场次补充玩家控制证据，每次最多 6 场')
@@ -35,7 +36,7 @@ class Command(BaseCommand):
         controls = [re.fullmatch(r'([A-Za-z0-9]{16})-([1-9][0-9]{0,7})', key) for key in options['control']]
         if len(controls) > 6 or not all(controls):
             raise CommandError('--control 接受报告代码-场次编号，每次最多 6 场')
-        action = fetch is not None or controls or options['refresh_all'] or options['translate'] or options['backfill']
+        action = options['refresh_targeting'] or fetch is not None or controls or options['refresh_all'] or options['translate'] or options['backfill']
         if bool(db2) != bool(assets) or (replay and not db2) or not (db2 or action):
             raise CommandError('初始化需要 --db2 和 --assets，可搭配 --replay。在线增量使用 --fetch，指定场次补证使用 --control。')
         if fetch is not None and not 0 <= fetch <= 20:
@@ -62,6 +63,8 @@ class Command(BaseCommand):
                 result['增量'] = refresh_discovered(version=build, max_fights=fetch)
             if controls:
                 result['怪物控场'] = supplement_control([(match[1], int(match[2])) for match in controls], version=build)
+            if options['refresh_targeting']:
+                result['目标职责'] = refresh_targeting()
             if options['translate']:
                 from botend.services.ptr_mplus_atlas.localization import translate_current
                 result['翻译'] = translate_current()

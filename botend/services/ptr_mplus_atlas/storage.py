@@ -17,10 +17,11 @@ from django.utils.dateparse import parse_datetime
 
 from botend.models import PtrAtlasAsset, PtrAtlasAttempt, PtrAtlasBuild, PtrAtlasDungeon, PtrAtlasSample, PtrMplusFight, PtrMplusSample
 from botend.services.ptr_mplus_collector import PtrWclClient
-from .client_data import ALERT_KEYS, build_sources, creature_data, map_data, spell_data
+from .client_data import ALERT_KEYS, canonical, build_sources, creature_data, map_data, spell_data
 from .localization import localize, official_text
 from .npc_control import control_groups, fetch_control
 from .observations import BOSS_NPCS, MAPS, ZONE, collect_observations, duplicate_run, fight_evidence, roster
+from .targeting import merge, targets, verdict
 from .wcl import SampleUnavailable, fetch_report
 
 PUBLIC_SAMPLE_LIMIT = 5
@@ -62,6 +63,53 @@ def first_activity(review):
     return first
 
 
+def assess(data, sid, raw):
+    return verdict(raw, data.get('journal_flags', {}).get(str(sid), 0), data['spells'].get(str(sid), {}))
+
+
+def merge_counts(dest, source):
+    dest['types'].update(source['types'])
+    for kind, second in source['first'].items():
+        if kind not in dest['first'] or second < dest['first'][kind]:
+            dest['first'][kind] = second
+            if 'examples' in source:
+                dest['examples'][kind] = source['examples'][kind]
+
+
+def review_projection(observations, abilities):
+    # 先按原始 NPC 与实例确定波次，再归并。
+    review = deepcopy(observations.get('review', {}))
+    review['controls'] = [dict(e, npc=canonical(e['npc'])) for e in control_groups(observations, by_wave=True)]
+    review['control_sampled'] = 'npc_control' in observations
+    stats = targets(observations, canonical)
+    for pair in review.get('reflection_candidates', []):
+        pair['npc'] = canonical(pair['npc'])
+    for wave in [*review.get('waves', []), {'id': 0, 'units': review.setdefault('unassigned', [])}]:
+        group = {}
+        for entry in wave['units']:
+            npc = canonical(entry['id'])
+            item = group.setdefault(npc, dict(id=npc, actors=[], points=[], spells={}))
+            item['actors'].extend(entry.get('actors', []))
+            item['points'].extend(entry['points'])
+            for spell in entry['spells']:
+                sid = spell['id']
+                dest = item['spells'].setdefault(sid, dict(id=sid, types=Counter(), first={}, examples={}, targets=set()))
+                merge_counts(dest, spell)
+                dest['targets'].update(spell.get('targets', []))
+        for item in group.values():
+            item['instances'] = len(item['actors'])
+            item['spells'] = list(item['spells'].values())
+            for spell in item['spells']:
+                sid = spell['id']
+                spell['targets'] = sorted(spell['targets'])
+                ability = abilities.get(str(sid), {})
+                spell.update(verdict(stats.get((item['id'], sid, wave['id']), {}),
+                                     int('tank' in ability.get('alerts', [])), ability))
+        wave['units'][:] = sorted(group.values(), key=lambda u: (
+            min((a[2] for a in u['actors'] if len(a) > 2 and a[2] is not None), default=float('inf')), u['id']))
+    return review
+
+
 def summarize(dungeon, samples):
     client_data = dungeon.client_data
     projection = {key: client_data[key] for key in ('id', 'name', 'icon', 'floors')}
@@ -69,25 +117,33 @@ def summarize(dungeon, samples):
     units, runs, controls = {}, [], []
     progress = defaultdict(list)
     used_spells = set()
+    totals = defaultdict(list)
     for sample in samples:
         run = len(runs)
         evidence = sample.evidence
         runs.append({key: evidence[key] for key in
                      ('code', 'fight', 'level', 'started_at', 'completion', 'log_build', 'duration_ms')})
         if evidence['duration_ms'] > 0:
+            offsets = defaultdict(list)
             for npc, offset in first_activity(sample.observations.get('review', {})).items():
-                progress[npc].append(offset / evidence['duration_ms'])
+                offsets[canonical(npc)].append(offset)
+            for npc, values in offsets.items():
+                progress[npc].append(median(values) / evidence['duration_ms'])
         runs[-1]['wave_count'] = len(sample.observations.get('review', {}).get('waves', []))
         runs[-1]['control_sampled'] = 'npc_control' in sample.observations
-        controls.extend(dict(entry, run=run) for entry in control_groups(sample.observations))
+        per_run = targets(sample.observations, canonical)
+        controls.extend(dict(entry, npc=canonical(entry['npc']), run=run) for entry in control_groups(sample.observations))
         for record in sample.observations['units']:
-            npc = record['id']
-            label = client_data['names'].get(str(npc), {})
+            npc = canonical(record['id'])
+            label = client_data['names'].get(str(npc)) or client_data['names'].get(str(record['id']), {})
             unit = units.setdefault(npc, dict(id=npc, name=label.get('name') or record['original'],
                                               original=record['original'], name_source=label.get('source', 'wcl'),
-                                              roles=set(), points=[], spells={}, runs=[]))
+                                              roles=set(), alias_ids=set(), points=[], spells={}, runs=[]))
             unit['roles'].update(record['roles'])
-            unit['runs'].append(run)
+            if record['id'] != npc:
+                unit['alias_ids'].add(record['id'])
+            if run not in unit['runs']:
+                unit['runs'].append(run)
             unit['points'].extend([[*point[:3], run, point[3]] for point in record['points']])
             for sid, source in record['spells'].items():
                 used_spells.add(sid)
@@ -96,8 +152,14 @@ def summarize(dungeon, samples):
                 if not info['original'] and source.get('original'):
                     info['original'] = source['original']
                 info['types'].update(source['types'])
-                info['evidence'].append(dict(run=run, types=source['types'], first=source['first']))
+                if not info['evidence'] or info['evidence'][-1]['run'] != run:
+                    stats = per_run.get((npc, int(sid), None), {})
+                    totals[npc, sid].append(stats)
+                    info['evidence'].append(dict(run=run, types=Counter(), first={},
+                                                 **assess(client_data, sid, stats)))
+                merge_counts(info['evidence'][-1], source)
     for unit in units.values():
+        unit['alias_ids'] = sorted(unit['alias_ids'])
         times = progress[unit['id']]
         unit['first_progress'] = median(times) if times else None
         roles = unit.pop('roles')
@@ -108,7 +170,8 @@ def summarize(dungeon, samples):
         unit['spells'] = sorted(unit['spells'].values(), key=lambda spell: (
             -spell['types']['interrupt'], -len(spell['evidence']), spell['id'],
         ))
-    unit_list = sorted(units.values(), key=lambda unit: (ROLES.index(unit['role']), unit['id']))
+    unit_list = sorted(units.values(), key=lambda unit: (unit['first_progress'] is None,
+        unit['first_progress'], ROLES.index(unit['role']), unit['id']))
     if not runs:
         for boss in client_data['journal']:
             unit_list.append(dict(id=boss['id'], name=boss['name'], role='boss', journal=True,
@@ -121,6 +184,7 @@ def summarize(dungeon, samples):
     for unit in unit_list:
         for spell in unit['spells']:
             sid = str(spell['id'])
+            spell.update(assess(client_data, sid, merge(totals[unit['id'], sid])))
             if spell.get('original') and not spells[sid].get('name'):
                 spells[sid]['name'] = spell['original']
     for sid, spell in spells.items():
@@ -185,7 +249,7 @@ def project_dungeon(dungeon):
         dungeon.save(update_fields=['projection'])
 
 
-def prepare_sample(report, dungeon_data, *, digest=None):
+def prepare_sample(report, dungeon_data, *, digest=None, player_roles=None):
     evidence = fight_evidence(report)
     if not evidence:
         return None
@@ -194,7 +258,11 @@ def prepare_sample(report, dungeon_data, *, digest=None):
     if digest:
         evidence['source_sha256'] = digest
     evidence['source'] = 'cache' if digest else 'wcl'
-    return evidence, collect_observations(report, dungeon_data)
+    if player_roles is None:
+        player_roles = dict(PtrMplusSample.objects.filter(
+            fight__report_code=evidence['code'], fight__fight_id=evidence['fight'], fight__zone_id=ZONE,
+            fight__encounter_id=report['fight']['encounterID']).values_list('actor_id', 'role'))
+    return evidence, collect_observations(report, dungeon_data, player_roles)
 
 
 def cached_runs(paths, maps):
@@ -223,9 +291,13 @@ def store_sample(dungeon, evidence, observations):
         if not existing.evidence.get('players') and evidence.get('players'):
             existing.evidence['players'] = evidence['players']
             existing.save(update_fields=['evidence'])
+        if ('targeting' in observations and 'targeting' not in existing.observations
+                and wave_windows(existing.observations) == wave_windows(observations)):
+            existing.observations['targeting'] = observations['targeting']
+            existing.save(update_fields=['observations'])
         digest = evidence.get('source_sha256')
         if digest and digest == existing.evidence.get('source_sha256'):
-            for key in ('npc_control', 'prior_controls'):
+            for key in ('npc_control', 'prior_controls', 'targeting'):
                 if key in existing.observations:
                     observations[key] = existing.observations[key]
             if observations != existing.observations:
@@ -531,3 +603,63 @@ def supplement_control(report_fights, *, version=None, client=None):
             Counter(event[-1] for event in proof['events']),
         ))
     return results
+
+
+def wave_windows(obs):
+    return [(w['id'], w['start'], w['end']) for w in obs.get('review', {}).get('waves', [])]
+
+
+def refresh_targeting(client=None):
+    """只补入选场次缺失的目标统计，保留原有控场与名单。"""
+    build = current_build()
+    if not build:
+        raise ValueError('请先导入怪物库')
+    result = Counter(updated=0, skipped=0)
+    for dungeon in build.dungeons.all():
+        chosen = selected_samples(dungeon)
+        completed = set(dungeon.samples.filter(pk__in=[s.pk for s in chosen],
+                        observations__has_key='targeting').values_list('pk', flat=True))
+        for sample in chosen:
+            if result['deferred']:
+                break
+            if sample.pk in completed:
+                result['skipped'] += 1
+                continue
+            candidate = PtrMplusFight.objects.filter(zone_id=ZONE, encounter_id=dungeon.encounter_id,
+                report_code=sample.report_code, fight_id=sample.fight_id).first()
+            roles = dict(candidate.samples.values_list('actor_id', 'role')) if candidate else {}
+            if Counter(roles.values()) != Counter(tank=1, healer=1, dps=3):
+                result['missing_roster'] += 1
+                continue
+            client = client or PtrWclClient()
+            try:
+                report = fetch_report(client, candidate, targeting_only=True)
+                prepared = prepare_sample(report, dungeon.client_data, player_roles=roles)
+                if not prepared or 'targeting' not in prepared[1]:
+                    result['unknown'] += 1
+                    continue
+            except SampleUnavailable as exc:
+                if exc.deferred:
+                    result['deferred'] += 1
+                    break
+                result['unavailable'] += 1
+                continue
+            except (ValueError, KeyError, TypeError, OverflowError):
+                result['invalid'] += 1
+                continue
+            with transaction.atomic():
+                PtrAtlasBuild.objects.select_for_update().get(pk=build.pk)
+                row = dungeon.samples.select_for_update().get(pk=sample.pk)
+                if 'targeting' in row.observations:
+                    continue
+                # 只复用一致的波次窗口，避免错配。
+                if wave_windows(row.observations) != wave_windows(prepared[1]):
+                    result['window_mismatch'] += 1
+                    continue
+                row.observations['targeting'] = prepared[1]['targeting']
+                row.save(update_fields=['observations'])
+                result['updated'] += 1
+        with transaction.atomic():
+            locked = PtrAtlasBuild.objects.select_for_update().get(pk=build.pk)
+            project_dungeon(locked.dungeons.get(pk=dungeon.pk))
+    return dict(result)

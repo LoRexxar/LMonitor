@@ -453,3 +453,116 @@ class PtrMplusAtlasTests(TestCase):
             samples.append(PtrAtlasSample(evidence=evidence, observations=observations))
         self.assertEqual(summarize(self.dungeon, samples)['units'][0]['first_progress'], 0.7)
         self.assertIsNone(summarize(self.dungeon, samples[-1:])['units'][0]['first_progress'])
+
+    def test_same_journal_member_aliases_and_review(self):
+        from botend.services.ptr_mplus_atlas.storage import summarize, review_projection
+        for encounter, ids in [(112284, [162099, 162133, 166085]), (162451, [184125, 191220]),
+                               (162811, [231864, 239636]), (161195, [80816, 80805, 80808])]:
+            src = report(encounter=encounter, pulls=[dict(id=1, encounterID=0, startTime=1000,
+                         endTime=10000, kill=True)], events=[
+                dict(event('cast', 99, source=10+i), timestamp=2000+i*1000) for i in range(len(ids))])
+            src['actors'] = [dict(src['actors'][0], id=i+10, gameID=npc) for i, npc in enumerate(ids)]
+            obs = collect_observations(src, self.dungeon.client_data)
+            obs['npc_control'] = dict(start_ms=1000, events=[[ids[-1], '首领', 9+len(ids), 1, 22, 3500, 'stun', 'immune']])
+            evidence = fight_evidence(report())
+            sample = PtrAtlasSample(evidence=evidence, observations=obs)
+            result = summarize(self.dungeon, [sample, sample])
+            review = review_projection(obs, result['spells'])
+            expected = ids if encounter == 161195 else ids[:1]
+            for units in (result['units'], review['waves'][0]['units']):
+                self.assertEqual([u['id'] for u in units], expected)
+            if encounter == 161195:
+                continue
+            unit = result['units'][0]
+            self.assertEqual(unit['alias_ids'], ids[1:])
+            self.assertEqual(unit['runs'], [0, 1])
+            self.assertAlmostEqual(unit['first_progress'], (len(ids)+1)/240)
+            self.assertEqual([e['types']['cast'] for e in unit['spells'][0]['evidence']], [len(ids)]*2)
+            self.assertEqual(review['waves'][0]['units'][0]['spells'][0]['types']['cast'], len(ids))
+            self.assertEqual(review['controls'][0]['npc'], ids[0])
+            self.assertEqual(result['controls'][0]['npc'], ids[0])
+
+    def test_target_roles_are_scoped_by_spell_and_run(self):
+        from botend.services.ptr_mplus_atlas.storage import summarize, review_projection
+        roles = {1: 'tank', 2: 'healer', 3: 'dps', 4: 'dps', 5: 'dps'}
+        data = self.dungeon.client_data
+        data['journal_flags'] = {'101': 1}
+        data['spells']['106'] = dict(assessment=dict(target='area'))
+        events = [event('cast', 101), event('cast', 102, target=2), event('damage', 102, target=2),
+                  event('refreshdebuff', 102, target=3), event('applydebuff', 105, target=2)]
+        events += [event('damage', 103, target=i) for i in roles]
+        events += [event('damage', 106, target=i) for i in (2, 3)]
+        events += [dict(event('cast', 104), timestamp=t) for t in (3000, 5000, 7000)]
+        src = report(events=events)
+        obs = collect_observations(src, data, roles)
+        self.assertNotIn('targeting', collect_observations(src, data))
+        sample = PtrAtlasSample(evidence=fight_evidence(src), observations=obs)
+        result = summarize(self.dungeon, [sample, sample])
+        spells = {s['id']: s for s in result['units'][0]['spells']}
+        self.assertEqual(spells[101]['target_role'], 'tank_buster')
+        self.assertEqual(spells[104]['target_role'], 'tank_buster')
+        self.assertEqual(spells[104]['targeting']['tank'], 6)
+        self.assertEqual(spells[104]['evidence'][0]['targeting']['tank'], 3)
+        self.assertEqual(spells[102]['target_role'], 'random_target')
+        self.assertEqual(spells[102]['targeting']['non_tank_actors'], 2)
+        self.assertEqual(spells[102]['targeting']['non_tank'], 4)
+        self.assertEqual(spells[103]['targeting']['aoe_events'], 2)
+        for sid in (103, 105, 106):
+            self.assertFalse(spells[sid]['target_role'])
+        self.assertNotIn('identities', json.dumps(result))
+        review = review_projection(obs, result['spells'])
+        self.assertNotIn('identities', json.dumps(review))
+
+    def test_refresh_targeting_preserves_control_and_reuses_samples(self):
+        from django.core.management import call_command
+        from botend.models import PtrMplusSample
+        src = report(events=[event('damage', 100, target=i) for i in (2, 3)])
+        evidence, obs = prepare_sample(src, self.dungeon.client_data)
+        obs['npc_control'] = dict(events=[], start_ms=1000)
+        store_sample(self.dungeon, evidence, obs)
+        for actor, role in enumerate(('tank', 'healer', 'dps', 'dps', 'dps'), 1):
+            PtrMplusSample.objects.create(fight=self.discovered, actor_id=actor, role=role,
+                                         character_name=str(actor), realm='PTR')
+        with patch('botend.services.ptr_mplus_atlas.storage.PtrWclClient'), patch(
+                'botend.services.ptr_mplus_atlas.storage.fetch_report', return_value=src) as fetch:
+            for _ in range(2):
+                call_command('sync_ptr_mplus_atlas', '--refresh-targeting')
+            fetch.assert_called_once()
+            self.assertTrue(fetch.call_args.kwargs['targeting_only'])
+        row = self.dungeon.samples.get()
+        self.assertEqual(row.observations['npc_control'], obs['npc_control'])
+        self.assertEqual(row.evidence['players'], evidence['players'])
+        self.dungeon.refresh_from_db()
+        self.assertEqual(self.dungeon.projection['units'][0]['spells'][0]['target_role'], 'random_target')
+
+    def test_progress_precedes_role_missing_last(self):
+        from botend.services.ptr_mplus_atlas.storage import summarize
+        source = report(events=[event('cast', 101), dict(event('cast', 102, source=11), timestamp=4000)])
+        source['actors'][1]['gameID'] = 43438
+        evidence, obs = prepare_sample(source, self.dungeon.client_data)
+        sample = PtrAtlasSample(evidence=evidence, observations=obs)
+        self.assertEqual([u['id'] for u in summarize(self.dungeon, [sample])['units']], [43537, 43438])
+        for row in obs['review']['unassigned']:
+            if row['id'] == 43537:
+                row['actors'] = []
+        self.assertEqual([u['id'] for u in summarize(self.dungeon, [sample])['units']], [43438, 43537])
+
+    def test_targeting_does_not_borrow_another_wave_or_guess_missing_roles(self):
+        from botend.services.ptr_mplus_atlas.storage import review_projection, refresh_targeting
+        pulls = [dict(id=i, encounterID=0, kill=True, startTime=t, endTime=t + 3000)
+                 for i, t in enumerate((1000, 5000), 1)]
+        src = report(pulls=pulls, events=[event('cast', 99, target=2),
+            dict(event('cast', 99, target=3), timestamp=3000), dict(event('cast', 99), timestamp=6000)])
+        roles = {1: 'tank', 2: 'healer', 3: 'dps', 4: 'dps', 5: 'dps'}
+        evidence, obs = prepare_sample(src, self.dungeon.client_data, player_roles=roles)
+        waves = review_projection(obs, {})['waves']
+        early, late = [w['units'][0]['spells'][0] for w in waves]
+        self.assertEqual(early['target_role'], 'random_target')
+        self.assertEqual(late['target_role'], '')
+        self.assertEqual(late['targeting']['non_tank'], 0)
+        obs.pop('targeting')
+        store_sample(self.dungeon, evidence, obs)
+        client = Mock()
+        self.assertEqual(refresh_targeting(client)['missing_roster'], 1)
+        client._wcl_graphql.assert_not_called()
+        self.assertNotIn('targeting', self.dungeon.samples.get().observations)

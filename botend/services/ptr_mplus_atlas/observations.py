@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from .mechanics import reflection_candidates
 from .waves import WaveReview
+from .targeting import TargetLog
 
 ZONE = 64
 MAPS = {
@@ -24,7 +25,7 @@ BOSS_NPCS = {
     2811: {231861, 231863, 231864, 239636, 231865},
     2874: {247570, 247572, 248595, 248605},
 }
-ACTIVITIES = {'cast', 'begincast', 'damage', 'applydebuff', 'applybuff', 'heal', 'summon'}
+ACTIVITIES = {'cast', 'begincast', 'damage', 'applydebuff', 'refreshdebuff', 'applybuff', 'heal', 'summon'}
 AURA_ADD = {'applybuff', 'applydebuff', 'refreshbuff', 'refreshdebuff'}
 AURA_REMOVE = {'removebuff', 'removedebuff'}
 REPORT_CODE = re.compile(r'[A-Za-z0-9]{16}')
@@ -93,7 +94,8 @@ def point(event, bounds):
         return [ui, round(u, 5), round(v, 5)]
 
 
-def collect_observations(report, client_data):
+def collect_observations(report, client_data, player_roles=None):
+    targeting = TargetLog(report, player_roles)
     fight = report['fight']
     map_id = MAPS[fight['encounterID']]
     actors = {a['id']: a for a in report['actors']
@@ -228,7 +230,8 @@ def collect_observations(report, client_data):
             located.add(src)
             unit['points'].append([*coords, second])
         count(unit, sid, kind, second)
-        review.record(e, src, unit['id'], sid, kind, coords, target_kind(target))
+        wave = review.record(e, src, unit['id'], sid, kind, coords, target_kind(target))
+        targeting.record(unit['id'], wave, e)
         if kind == 'damage' and e.get('isAoE'):
             count(unit, sid, 'aoe', second)
             review.record(e, src, unit['id'], sid, 'aoe', None, target_kind(target))
@@ -237,4 +240,7 @@ def collect_observations(report, client_data):
     replay = review.output()
     replay['start_ms'] = fight['startTime']
     replay['reflection_candidates'] = reflection_candidates(events, actors)
-    return dict(units=list(units.values()), excluded=dict(blocked), review=replay)
+    result = dict(units=list(units.values()), excluded=dict(blocked), review=replay)
+    if targeting.roles:
+        result['targeting'] = targeting.output()
+    return result

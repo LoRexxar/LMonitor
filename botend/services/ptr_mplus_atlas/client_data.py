@@ -50,6 +50,17 @@ JOURNAL_NPC_NAMES = {
 }
 
 
+# 同一遭遇不同 OrderIndex 属于独立成员。
+CANONICAL_BOSS_NPC = {}
+_primary = {}
+for _npc, _member in sorted(JOURNAL_NPC_NAMES.items()):
+    CANONICAL_BOSS_NPC[_npc] = _primary.setdefault(_member, _npc)
+
+
+def canonical(npc):
+    return CANONICAL_BOSS_NPC.get(npc, npc)
+
+
 def rows(path):
     with path.open(encoding='utf-8-sig', newline='') as stream:
         yield from csv.DictReader(stream)

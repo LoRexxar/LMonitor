@@ -13,7 +13,8 @@ from django.views.decorators.http import require_safe
 from botend.models import PtrAtlasAsset, PtrAtlasSample
 from botend.services.ptr_mplus_atlas.storage import current_build
 from botend.services.ptr_mplus_atlas.mechanics import REVIEWED_REFLECTION
-from botend.services.ptr_mplus_atlas.npc_control import control_groups
+from botend.services.ptr_mplus_atlas.storage import review_projection
+from botend.services.ptr_mplus_atlas.client_data import canonical
 
 
 class PtrMplusAtlasView(View):
@@ -29,11 +30,11 @@ class PtrMplusAtlasView(View):
         projection = build.dungeons.values_list('projection', flat=True).get(map_id=dungeon['map_id'])
         runs = projection.get('runs', [])
         if 'review' in request.GET:
-            return self.review(request.GET['review'], build, dungeon['map_id'], runs)
+            return self.review(request.GET['review'], build, dungeon['map_id'], runs, projection['spells'])
         for run in runs:
             run['before_release'] = parse_datetime(run['started_at']) < build.released_at
         projection['reflection'] = [
-            dict(proof, npc=npc, spell=spell) for (npc, spell), proof in REVIEWED_REFLECTION.items()
+            dict(proof, npc=canonical(npc), spell=spell) for (npc, spell), proof in REVIEWED_REFLECTION.items()
             if any(
                 run['code'] == proof['code'] and run['fight'] == proof['fight'] for run in runs
             )
@@ -47,7 +48,7 @@ class PtrMplusAtlasView(View):
         })
 
 
-    def review(self, key, build, map_id, runs):
+    def review(self, key, build, map_id, runs, abilities):
         match = re.fullmatch(r'([A-Za-z0-9]{16})-(\d{1,8})', key)
         if not match:
             return JsonResponse({'error': '报告或场次格式无效'}, status=404)
@@ -58,9 +59,7 @@ class PtrMplusAtlasView(View):
             PtrAtlasSample.objects.only('observations'), dungeon__build=build, dungeon__map_id=map_id,
             report_code=code, fight_id=fight_id,
         )
-        review = sample.observations.get('review', {})
-        return JsonResponse(dict(review, controls=control_groups(sample.observations, by_wave=True),
-                                 control_sampled='npc_control' in sample.observations))
+        return JsonResponse(review_projection(sample.observations, abilities))
 
 
 @require_safe

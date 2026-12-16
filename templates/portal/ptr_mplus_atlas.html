@@ -9,8 +9,8 @@
     <title>PTR 大秘境怪物数据库 · 魔兽世界每日节奏</title>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus-atlas.css' %}?v=keystone6">
-    {% if atlas %}<script defer src="{% static 'portal/js/ptr-mplus-atlas.js' %}?v=keystone6"></script>{% endif %}
+    <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus-atlas.css' %}?v=targeting7">
+    {% if atlas %}<script defer src="{% static 'portal/js/ptr-mplus-atlas.js' %}?v=targeting7"></script>{% endif %}
 </head>
 <body class="portal-bg">
     {% include 'portal/_header.html' %}
@@ -62,16 +62,22 @@
                     <div class="atlas-search">
                         <input id="atlas-search" type="search" autocomplete="off" aria-label="技能、效果或怪物" placeholder="搜索怪物、技能、效果或编号" data-search>
                     </div>
+                    <div class="atlas-composition" data-selected-npcs></div>
                     <details class="atlas-more" data-more open>
                         <summary>筛选条件<span data-active></span></summary>
                         <div class="atlas-alerts"><label>手册预警<select data-alert></select></label></div>
-                        <div class="atlas-filter-grid">
-                        <div class="atlas-filter-row">
+                        <div class="atlas-quick">
+                            <strong>快速筛选</strong>
+                            <label>目标模式<select data-pattern><option value="tank_buster">打T技能</option><option value="random_target">随机点名</option></select></label>
+                            <label>控场状态<select data-control><option value="available">可控</option><option value="immune">免控</option></select></label>
                             <label>怪物类别<select data-role aria-label="怪物类别">
                                 <option value="">全部类别</option><option value="boss">首领</option>
-                                <option value="enemy">非首领敌方</option><option value="summon">召唤物</option>
+                                <option value="enemy">非首领</option><option value="summon">召唤物</option>
                                 <option value="unknown">角色未知</option>
                             </select></label>
+                        </div>
+                        <div class="atlas-filter-grid">
+                        <div class="atlas-filter-row">
                             <label>法术类型<select data-effect aria-label="法术类型">
                                 <option value="">全部类型</option><option value="dot">持续伤害（DoT）</option>
                                 <option value="area_periodic">范围周期伤害</option><option value="bleed">流血机制</option><option value="hot">周期治疗</option>
@@ -83,8 +89,8 @@
                                 <option value="">全部类型</option><option>魔法</option><option>疾病</option>
                                 <option>中毒</option><option>诅咒</option><option>激怒</option><option>流血</option>
                             </select></label>
-                            <label>学派<select data-school aria-label="法术学派">
-                                <option value="">全部学派</option><option>物理</option><option>神圣</option><option>火焰</option>
+                            <label>伤害类型<select data-school aria-label="伤害类型">
+                                <option value="">全部伤害类型</option><option>物理</option><option>神圣</option><option>火焰</option>
                                 <option>自然</option><option>冰霜</option><option>暗影</option><option>奥术</option>
                             </select></label>
                             <label>战士法反<select data-reflect aria-label="战士法反">
@@ -105,7 +111,7 @@
                     </details>
                     <div class="atlas-npc-filters">
                         <details class="atlas-npc-picker">
-                            <summary>多选怪物</summary>
+                            <summary>多选怪物<span data-npc-count></span></summary>
                             <div class="atlas-npc-options">
                                 <label for="atlas-npc-search">按怪物名称或编号多选</label>
                                 <input id="atlas-npc-search" type="search" data-npc-search autocomplete="off" placeholder="名称或 NPC 编号">
@@ -114,7 +120,6 @@
                         </details>
                         <button type="button" class="atlas-clear" data-clear>清除筛选</button>
                     </div>
-                    <div class="atlas-composition" data-selected-npcs></div>
                 </div>
                 <div class="atlas-npc-proof" data-npc-proof></div>
                 <div class="atlas-results-heading">

@@ -99,6 +99,7 @@ class WaveReview:
             spell['examples'].setdefault(kind, [event['timestamp'], second, target, *instance])
             if len(spell['targets']) < TARGET_LIMIT:
                 spell['targets'].add(target)
+        return wave
 
     def output(self):
         def units(wave):
