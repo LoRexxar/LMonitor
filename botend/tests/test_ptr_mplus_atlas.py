@@ -595,3 +595,30 @@ class PtrMplusAtlasTests(TestCase):
         self.assertFalse(verdict(raw, 0, area)['target_role'])
         manual = verdict(raw, 1, area)
         self.assertEqual((manual['target_role'], manual['target_reason']), ('tank_buster', '手册坦克预警'))
+
+    def test_backfill_localizes_obsolete_section_and_mixed_description(self):
+        from django.core.management import call_command
+        from botend.services.ptr_mplus_atlas.storage import summarize
+
+        src = report(events=[event('cast', 1335986)])
+        src['abilities'] = [dict(gameID=1335986, name='Charged Echo')]
+        data = self.dungeon.client_data
+        data['names']['43537'] = dict(name='守卫', source='client')
+        original = 'The spires erupt for 8秒.'
+        data['spells']['1335986'] = dict(name='第11部分', name_source='client', description=original)
+        self.dungeon.save()
+        store_sample(self.dungeon, *prepare_sample(src, data))
+        projection = summarize(self.dungeon, self.dungeon.samples.all())
+        self.assertEqual(projection['spells']['1335986']['name'], 'Charged Echo')
+        with patch('botend.management.commands.sync_instance_change_descriptions._translate_batch',
+                   return_value=['充能回响', '尖塔爆发，持续[[DIFF_0]]秒。']) as ai:
+            for _ in range(2):
+                call_command('sync_ptr_mplus_atlas', '--backfill', '--translate')
+            ai.assert_called_once()
+        self.dungeon.refresh_from_db()
+        spell = self.dungeon.projection['spells']['1335986']
+        self.assertEqual(spell['name'], '充能回响')
+        self.assertEqual(spell['name_original'], 'Charged Echo')
+        self.assertEqual(spell['description'], '尖塔爆发，持续8秒。')
+        self.assertEqual(spell['description_original'], original)
+        self.assertEqual(self.dungeon.client_data['spells']['1335986']['name'], '第11部分')

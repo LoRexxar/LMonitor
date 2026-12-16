@@ -145,6 +145,16 @@ class AtlasAssetsTests(TestCase):
         original.refresh_from_db()
         self.assertEqual(original.content, b'other')
 
+    def test_section_names_reject_placeholder_titles(self):
+        self.prepare()
+        (self.db2 / 'JournalEncounterSection.csv').write_text(
+            'ID,JournalEncounterID,SpellID,Title_lang,BodyText_lang\n1,2913,1335986,第11部分,技能说明\n'
+            '2,2913,123,Section 11,测试说明\n3,2913,456,有效技能名,描述\n', encoding='utf8')
+        sections = client.map_data(self.db2, self.out, {})[3062]['section_text']
+        for key in ('1335986', '123'):
+            self.assertNotIn('name', sections[key])
+        self.assertEqual(sections['456']['name'], '有效技能名')
+
     def test_uldaman_keystone_and_alerts(self):
         self.prepare()
         iid = 1322 + list(client.MAPS.values()).index(2451)

@@ -1,5 +1,5 @@
 """离线投影副本法术文本，仅显式发布时允许翻译缺失项。"""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import csv
 import hashlib
 import json
@@ -61,7 +61,11 @@ def csv_text(branch, build, ids):
     return result if found else None
 
 
-def translate(sources):
+PROTECTED = re.compile(r'（动态数值）|（随战斗条件变化）|[+\-−]?\d+(?:[.,]\d+)*[%％]?')
+
+
+def translate(sources, *, rejected=None):
+    rejected = Counter() if rejected is None else rejected
     # 沿用技能报告的 GLMClient(scope='translation') 和占位符门禁，数字只在校验后回填。
     result = {}
     for start in range(0, len(sources), 12):
@@ -72,15 +76,28 @@ def translate(sources):
             def protect(match):
                 tokens.append(match[0])
                 return f'[[DIFF_{len(tokens)-1}]]'
-            packed.append(re.sub(r'[-+]?\d+(?:[.,]\d+)*%?', protect, value))
+            packed.append(PROTECTED.sub(protect, value))
             numbers.append(tokens)
         answers = _translate_batch(packed)
+        if len(answers) != len(batch):
+            rejected['批次响应缺失或长度不符'] += len(batch)
+            continue
         for original, prompt, tokens, answer in zip(batch, packed, numbers, answers):
-            if not _valid_translation(prompt, answer) or TOKEN.findall(prompt) != TOKEN.findall(answer):
+            answer = ' '.join(answer.split()) if isinstance(answer, str) else ''
+            if TOKEN.findall(prompt) != TOKEN.findall(answer):
+                rejected['占位符缺失或错序'] += 1
+                continue
+            if not _valid_translation(prompt, answer):
+                rejected['译文结构或额外数字'] += 1
                 continue
             value = TOKEN.sub(lambda m: tokens[int(m['index'])], answer)
-            if faithful(original, value) and text.clean(value) == value:
-                result[original] = value
+            if not text.is_translated_chinese(value) or text.clean(value) != value:
+                rejected['非完整中文或残留标记'] += 1
+                continue
+            if not faithful(original, value):
+                rejected['数字或术语校验'] += 1
+                continue
+            result[original] = value
     return result
 
 
@@ -117,9 +134,12 @@ class Command(BaseCommand):
             for sid, fields in display.items():
                 for field in text.FIELDS:
                     value = fields.get(field)
-                    if value and not text.CHINESE.search(value) and '[[' not in value:
+                    if text.needs_translation(value) and '[[' not in value:
                         pending[value].append((sid, field))
-            translated = translate(sorted(pending)) if options['apply'] and not options['offline'] else {}
+            rejected = Counter()
+            translated = translate(sorted(pending), rejected=rejected) if options['apply'] and not options['offline'] else {}
+            if rejected:
+                self.stdout.write('未通过明细：' + '，'.join(f'{k} {v}' for k, v in rejected.items()))
             changes = defaultdict(dict)
             for original, zh in translated.items():
                 for sid, field in pending[original]:

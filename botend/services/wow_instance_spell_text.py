@@ -11,12 +11,37 @@ from botend.models import WowInstanceSpellText, WowSpellSnapshot
 from botend.services.gear_builder_branch import major_version
 from botend.services.simc_ptr_spell_tooltips import _PROOF_VERSION, tooltip_is_chinese
 from botend.services.wow_instance_change_icons import _atlas_data, atlas_versions
+from botend.services.wow_instance_spell_names import SECTION_PLACEHOLDER
 from botend.services.wow_instance_changes import BRANCHES, BUILD, CHINESE
 from botend.services.wow_spell_display import _ptr_spell_name_index, _spell_name_index_proof
 
 
 LINK = re.compile(r'\$@spelldesc(\d+)', re.I)
 FIELDS = ('name', 'description')
+
+
+ABBREVIATIONS = {'dot', 'hot', 'dps', 'gcd', 'pvp', 'pve', 'aoe', 'ptr', 'npc', 'id', 'hp', 'cd', 'ap', 'sp'}
+
+
+def is_section_title(value):
+    return bool(SECTION_PLACEHOLDER.fullmatch((value or '').strip()))
+
+
+def needs_translation(value):
+    value = value or ''
+    words = re.findall(r'[A-Za-z]{2,}', value)
+    if not words or is_section_title(value):
+        return False
+    chinese = len(CHINESE.findall(value))
+    if not chinese:
+        return True
+    # 中文技能名和编译器占位符不能让整段英文被当作官方中文。
+    foreign = [word for word in words if word.lower() not in ABBREVIATIONS]
+    return len(foreign) >= 2 or bool(foreign and len(foreign[0]) > chinese)
+
+
+def is_translated_chinese(value):
+    return bool(value and not is_section_title(value) and tooltip_is_chinese(value) and not needs_translation(value))
 
 
 def clean(value):
@@ -102,10 +127,13 @@ def resolve(branch, build, names, *, official=None):
 
     def offer(sid, field, raw, rank):
         value = clean(raw)
-        if not value:
+        if not value or (field == 'name' and is_section_title(value)):
+            return
+        english = needs_translation(value)
+        if not english and not tooltip_is_chinese(value):
             return
         key = sid, field
-        priority = (not tooltip_is_chinese(value), rank)
+        priority = (english, rank)
         if key not in best or priority < best[key][0]:
             best[key] = priority, value
 
@@ -130,7 +158,7 @@ def resolve(branch, build, names, *, official=None):
             if official is None or row.build != build:
                 offer(row.spell_id, field, row.official.get(field), 4)
             pair = row.translations.get(field)
-            if pair:
+            if pair and is_translated_chinese(pair['zh']):
                 translations.setdefault((row.spell_id, field, pair['source']), pair['zh'])
     branches = ('wowxptr', 'wow_ptr') if branch == 'wowxptr' else (branch,)
     snapshots = WowSpellSnapshot.objects.filter(branch__in=branches, snapshot_build__startswith=prefix,
@@ -145,6 +173,10 @@ def resolve(branch, build, names, *, official=None):
     for sid, name in names.items():
         if not name.startswith('法术 #'):
             offer(sid, 'name', name, 1)
+    # 仅在没有任何有效名称时恢复本构建缓存的源名，绝不覆盖已经变化的真名。
+    for sid, row in current.items():
+        if (sid, 'name') not in best:
+            offer(sid, 'name', row.translations.get('name', {}).get('source'), 6)
     result = defaultdict(dict)
     for (sid, field), ((english, _), text) in best.items():
         translated = translations.get((sid, field, text)) if english else None
@@ -158,4 +190,6 @@ def decorate_spells(branch, build, units):
     spells = [spell for unit in units for spell in unit['spells'] if spell['id']]
     result, _ = resolve(branch, build, {spell['id']: spell['name'] for spell in spells})
     for spell in spells:
+        if is_section_title(spell['name']):
+            spell['name'] = f"法术 #{spell['id']}"
         spell.update(result.get(spell['id'], {}))

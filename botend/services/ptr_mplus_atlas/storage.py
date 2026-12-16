@@ -16,9 +16,10 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from botend.models import PtrAtlasAsset, PtrAtlasAttempt, PtrAtlasBuild, PtrAtlasDungeon, PtrAtlasSample, PtrMplusFight, PtrMplusSample
+from botend.services.wow_instance_spell_text import is_section_title, is_translated_chinese
 from botend.services.ptr_mplus_collector import PtrWclClient
 from .client_data import ALERT_KEYS, canonical, build_sources, creature_data, map_data, spell_data
-from .localization import localize, official_text
+from .localization import localize, official_text, restore_section_names
 from .npc_control import control_groups, fetch_control
 from .observations import BOSS_NPCS, MAPS, ZONE, collect_observations, duplicate_run, fight_evidence, roster
 from .targeting import merge, targets, verdict
@@ -181,12 +182,17 @@ def summarize(dungeon, samples):
     used_spells.update(str(effect['trigger']) for sid in list(used_spells)
                        for effect in client_data['spells'].get(sid, {}).get('effects', []) if effect.get('trigger'))
     spells = {sid: dict(client_data['spells'].get(sid, {})) for sid in sorted(used_spells)}
+    for item in spells.values():
+        if is_section_title(item.get('name')):
+            item['name'] = '' if is_section_title(item.get('original')) else item.get('original', '')
+            item.pop('name_source', None)
     for unit in unit_list:
         for spell in unit['spells']:
             sid = str(spell['id'])
             spell.update(assess(client_data, sid, merge(totals[unit['id'], sid])))
-            if spell.get('original') and not spells[sid].get('name'):
-                spells[sid]['name'] = spell['original']
+            if (spell.get('original') and not is_section_title(spell['original'])
+                    and not spells[sid].get('name')):
+                spells[sid].update(name=spell['original'], name_source='wcl')
     for sid, spell in spells.items():
         mask = client_data.get('journal_flags', {}).get(sid, 0)
         spell['alerts'] = [key for i, key in enumerate(ALERT_KEYS) if mask & (1 << i)]
@@ -243,6 +249,7 @@ def project_dungeon(dungeon):
     chosen = selected_samples(dungeon)
     full = dungeon.samples.in_bulk([s.pk for s in chosen])
     result = summarize(dungeon, (full[s.pk] for s in reversed(chosen)))
+    restore_section_names(dungeon.build_id, result['spells'], dungeon.client_data['spells'])
     localize(result, dungeon.build.translations)
     if dungeon.projection != result:
         dungeon.projection = result
@@ -402,7 +409,7 @@ def import_client(version, db2, assets, paths):
             for key, fields in data.pop('section_text', {}).items():
                 spell = data['spells'].setdefault(key, {})
                 for field, text in fields.items():
-                    if not spell.get(field) or not any('一' <= c <= '鿿' for c in spell[field]):
+                    if not is_translated_chinese(spell.get(field)):
                         spell[field] = text
                         spell[field + '_source'] = 'client'
             for key, spell in data['spells'].items():

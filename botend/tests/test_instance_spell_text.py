@@ -144,3 +144,85 @@ class InstanceTextTests(TestCase):
         with patch('botend.management.commands.sync_instance_change_descriptions._translate_batch',
                    return_value=['造成50点伤害。']):
             self.assertFalse(translate(['Deals 25 damage.']))
+
+    def test_mixed_sentences_round_trip_and_hover(self):
+        from botend.management.commands.sync_instance_change_descriptions import translate
+        from botend.services.ptr_mplus_atlas.localization import localize
+        from django.template.loader import render_to_string
+
+        samples = [
+            ('Monokk surges Azerite energy into players, inflicting 6 Fire damage every 1.5 sec for 6 seconds. '
+             'When removed, the energy erupts, inflicting 20 damage to players. Hitting an existing Azerite Spire '
+             'results in a 共振地震 and 共振回响.',
+             '莫诺克向玩家灌注艾泽里特能量，造成[[DIFF_0]]点火焰伤害，每[[DIFF_1]]秒一次，持续[[DIFF_2]]秒。'
+             '移除时能量爆发，造成[[DIFF_3]]点伤害。击中已有尖塔会引发共振地震和共振回响。'),
+            ('The Azerite Spires send out Resonating Echoes, inflicting （动态数值） Fire damage to players they hit.',
+             '艾泽里特尖塔发出共振回响，对命中的玩家造成[[DIFF_0]]点火焰伤害。'),
+            ('The spires erupt, inflicting （动态数值） Fire damage to players within 10 yards.',
+             '尖塔爆发，造成[[DIFF_0]]点火焰伤害，影响范围为[[DIFF_1]]码。'),
+            ('Stenvarg impales the player against the wall, inflicting （动态数值） Physical damage every 1 sec '
+             'and stunning them for 8秒.',
+             '斯滕瓦格将玩家刺穿在墙上，造成[[DIFF_0]]点物理伤害，每[[DIFF_1]]秒一次，并使其昏迷[[DIFF_2]]秒。'),
+            ('Stenvarg assails his target, ... grants him the 战斗渴望.',
+             '斯滕瓦格攻击目标，获得战斗渴望。'),
+            ('Stenvarg revels in battle, increasing his attack speed by 25% and the damage done from杀戮 by 3% '
+             'for 60 seconds.', '斯滕瓦格沉醉于战斗，攻击速度提高[[DIFF_0]]，杀戮伤害提高[[DIFF_1]]，持续[[DIFF_2]]秒。'),
+        ]
+        sources, answers = zip(*samples)
+        self.assertTrue(all(text.needs_translation(v) for v in sources))
+        for value in ('造成50点DoT伤害', 'DPS提高10%', '触发GCD', '真正的技能名称'):
+            self.assertTrue(text.is_translated_chinese(value))
+            self.assertFalse(text.needs_translation(value))
+        with patch('botend.management.commands.sync_instance_change_descriptions._translate_batch',
+                   return_value=answers):
+            translated = translate(sources)
+        self.assertEqual(len(translated), 6)
+        self.assertIn('（动态数值）', translated[sources[1]])
+        self.assertIn('8秒', translated[sources[3]])
+        self.assertIn('25%', translated[sources[5]])
+        ids = range(101, 107)
+        self.index(BUILD, [(sid, source, 'rendered') for sid, source in zip(ids, sources)])
+        for sid, original in zip(ids, sources):
+            WowInstanceSpellText.objects.create(branch=BRANCH, build=BUILD, spell_id=sid,
+                translations={'description': {'source': original, 'zh': translated[original]}})
+        units = [{'name': '首领', 'spells': [dict(id=sid, name='技能') for sid in ids]}]
+        text.decorate_spells(BRANCH, BUILD, units)
+        atlas = dict(units=[], bosses=[], spells={sid: dict(description=v) for sid, v in zip(ids, sources)})
+        localize(atlas, translated)
+        html = render_to_string('portal/_wow_instance_chunk.html', {'section': {'units': units}})
+        for sid, original in zip(ids, sources):
+            self.assertEqual(atlas['spells'][sid]['description_original'], original)
+            self.assertEqual(atlas['spells'][sid]['description'], translated[original])
+            self.assertIn('title="原英文：' + original + '"', html)
+            self.assertIn(translated[original], html)
+
+    def test_mixed_command_skips_placeholders_and_reuses_translation(self):
+        original = 'The spires erupt, inflicting （动态数值） Fire damage to players within 10 yards.'
+        self.index(BUILD, [(104, original, 'partial')])
+        args = ['sync_instance_change_descriptions', '--report-id', str(self.report.pk), '--apply']
+        with patch.object(text, '_atlas_data', return_value={BUILD: {'104': dict(name='第11部分', name_source='client')}}), patch(
+                'botend.management.commands.sync_instance_change_descriptions._translate_batch',
+                return_value=['充能回响', '  尖塔爆发，造成[[DIFF_0]]点火焰伤害，范围[[DIFF_1]]码。  ']) as ai:
+            call_command(*args, stdout=StringIO())
+            call_command(*args, stdout=StringIO())
+            ai.assert_called_once()
+            page = self.client.get(self.url)
+            self.assertContains(page, '充能回响')
+            self.assertContains(page, 'title="原英文：' + original + '"')
+            self.assertContains(page, '尖塔爆发，造成（动态数值）点火焰伤害，范围10码。')
+            self.assertNotContains(page, '第11部分')
+            result, _ = text.resolve(BRANCH, BUILD, {104: 'Section 11'})
+            self.assertEqual(result[104]['name'], '充能回响')
+            result, _ = text.resolve(BRANCH, BUILD, {104: 'Charged Echo'},
+                                     official={104: {'description': '官方说明。'}})
+            self.assertEqual(result[104]['description'], '官方说明。')
+            self.assertNotIn('description_original', result[104])
+
+    def test_mixed_invalid_numbers_and_placeholders_are_rejected(self):
+        from botend.management.commands.sync_instance_change_descriptions import translate
+        original = 'Deals （动态数值） Fire damage every 1.5 sec for 8秒.'
+        for answer in ('造成伤害。', '造成[[DIFF_0]]点伤害，持续[[DIFF_2]]秒，每[[DIFF_1]]秒一次。',
+                       '造成[[DIFF_0]]点伤害，每[[DIFF_1]]秒一次，持续[[DIFF_2]]秒，并附加2点。'):
+            with patch('botend.management.commands.sync_instance_change_descriptions._translate_batch',
+                       return_value=[answer]):
+                self.assertFalse(translate([original]))

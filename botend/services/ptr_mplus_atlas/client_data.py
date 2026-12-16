@@ -11,6 +11,7 @@ from io import BytesIO
 from django.utils.dateparse import parse_datetime
 from PIL import Image
 
+from botend.services.wow_instance_spell_text import is_translated_chinese
 from botend.services.journal_service import allowed_difficulties, section_tree
 from botend.services.journal_text import JournalText, grouped
 
@@ -244,7 +245,7 @@ def map_data(db2, source, images, *, prepare=None):
                 spells.add(sid)
                 for key, column in (('name', 'Title_lang'), ('description', 'BodyText_lang')):
                     value = entry.get(column) or ''
-                    if '$' not in value and re.search(r'[\u3400-\u9fff]', value):
+                    if is_translated_chinese(value):
                         dungeon.setdefault('section_text', {}).setdefault(str(sid), {}).setdefault(key, value)
                 flags[str(sid)] = flags.get(str(sid), 0) | int(entry.get('IconFlags') or 0)
         boss = dict(id=jid, name=row['Name_lang'], order=int(row['OrderIndex']), description=row['Description_lang'])
