@@ -97,7 +97,8 @@ class WagoSkillDiffPresentationTests(SimpleTestCase):
     def test_clean_player_sections_with_real_build_sample(self):
         document, stats = render_sample()
         soup = BeautifulSoup(document, 'html.parser')
-        sets = soup.select_one('[data-section=tier-set]')
+        self.assertIsNone(soup.select_one('#diff-tier-set'))
+        sets = soup.select_one('#diff-class')
         for sid in (1322276, 1322277, 1322264):
             self.assertIsNotNone(sets.select_one(f'#spell-{sid}'))
         arms = sets.select_one('#spell-1322276')
@@ -129,6 +130,49 @@ class WagoSkillDiffPresentationTests(SimpleTestCase):
         self.assertEqual([stats[key] for key in ('spell_count', 'tier_count', 'pvp_count', 'minor_count', 'class_count')],
                          [7, 3, 2, 1, 6])
         self.assertEqual(presenter.format_clean_number('2.79999995232'), '2.8')
+
+    def test_class_spec_and_set_order_in_build_and_hotfix(self):
+        changes, sources, mapping = {}, {}, {}
+        specs = {71: (1, 'Arms'), 72: (1, 'Fury'), 73: (1, 'Protection'), 257: (5, 'Holy'),
+                 264: (7, 'Restoration')}
+        for sid, cid, spec_ids, tier in (
+            (1, 0, (), ''), (2, 1, (73,), ''), (3, 1, (72,), ''), (4, 1, (72, 71), ''),
+            (5, 1, (71,), ''), (6, 1, (), ''), (7, 1, (71,), ''),
+            (8, 1, (), 'Warrior Arms 12.2 Class Set 4pc'), (9, 1, (), 'Warrior Arms 12.2 Class Set 2pc'),
+            (1322269, 7, (), 'Shaman Restoration 12.2 Class Set 4pc'),
+            (1325170, 7, (264,), ''), (1325173, 7, (264,), ''),
+            (1322252, 5, (), 'Priest Holy 12.2 Class Set 4pc'), (1331622, 5, (257,), ''),
+            (10, 6, (), 'Death Knight Unholy 12.2 Class Set 2pc'),
+            (11, 6, (), 'Death Knight Frost 12.2 Class Set 4pc'),
+            (12, 6, (), 'Death Knight Frost 12.2 Class Set 2pc'),
+        ):
+            mapping[sid] = spec_ids
+            data = diff('spelleffect', EffectBasePointsF=('10', '20'))
+            row = data['spelleffect'][0]
+            row['id'] = sid
+            row['meta'].update(PushID=102, SourceBuild=NEW, BeforePushID=101, BeforeSourceBuild=OLD)
+            changes[sid] = dict(diffs=data)
+            sources[sid] = dict(english=tier, name=str(sid), classes={cid} if cid else set(),
+                                icon='', descriptions=('', ''), tooltip=('', '', False, False))
+        for title in ('', '职业热修'):
+            with self.subTest(title=title):
+                doc, stats = render_sample(changes, sources, hotfix_title=title, spell_to_specs=mapping,
+                    spec_to_class={k: v[0] for k, v in specs.items()}, spec_meta={k: {'name': v[1]} for k, v in specs.items()})
+                soup = BeautifulSoup(doc, 'html.parser')
+                self.assertEqual([s['id'] for s in soup.select('.diff-section')], ['diff-class'])
+                self.assertEqual([g['id'] for g in soup.select('.class-group')],
+                                 [f'diff-class-{cid}' for cid in (1, 5, 6, 7, 0)])
+                self.assertEqual([a['href'] for a in soup.select('.class-nav a')],
+                                 [f'#diff-class-{cid}' for cid in (1, 5, 6, 7)])
+                self.assertEqual(stats['tier_count'], 7)
+                self.assertEqual([b.text for b in soup.select('#diff-class-1 .pieces')], ['2件', '4件'])
+                groups = [('、'.join(pill.text for pill in group.select('.spec-pill')),
+                           [int(card['data-spell-id']) for card in group.select('.spell')])
+                          for group in soup.select('.spec-group')]
+                self.assertEqual(groups, [('通用', [6]), ('武器', [9, 8, 5, 7]), ('武器、狂怒', [4]),
+                                          ('狂怒', [3]), ('防护', [2]), ('神圣', [1322252, 1331622]),
+                                          ('冰霜', [12, 11]), ('邪恶', [10]),
+                                          ('恢复', [1322269, 1325170, 1325173]), ('通用', [1])])
 
     def test_subspell_with_independent_spec_is_preserved_and_mixed_pvp_is_split(self):
         changes, sources = report_sample()
@@ -440,17 +484,22 @@ class WagoSkillDiffPresentationTests(SimpleTestCase):
                         self.assertNotRegex(word_change.text_content(), r'\[\[(?:/?DEL|/?INS|DIFF)_')
                         self.assertIn('每消耗一层获得1.5%急速，持续8秒',
                                       page.locator('#spell-1230916 ins.diff-new-block').text_content())
+                        self.assertEqual(page.locator('#diff-tier-set').count(), 0)
                         origin = page.locator('[data-origin-filter]')
                         for choice, sid in [('hotfix_merged', 1322277), ('hotfix_reverted', 1322264)]:
                             origin.select_option(choice)
                             self.assertEqual(page.locator('.spell:visible').count(), 1)
                             self.assertTrue(page.locator(f'#spell-{sid}').is_visible())
+                            links = page.locator('.class-nav a:visible')
+                            self.assertEqual(links.count(), 1)
+                            self.assertEqual(links.first.get_attribute('href'),
+                                             '#diff-class-1' if sid == 1322277 else '#diff-class-7')
                         origin.select_option('new')
                         self.assertFalse(page.locator('#spell-1322277').is_visible())
                         self.assertTrue(page.locator('#spell-1322276').is_visible())
                         origin.select_option('')
-                        warrior = page.locator('#diff-tier-set-1')
-                        shaman = page.locator('#diff-tier-set-7')
+                        warrior = page.locator('#diff-class-1')
+                        shaman = page.locator('#diff-class-7')
                         self.assertEqual(warrior.evaluate('(node) => getComputedStyle(node).borderLeftWidth'), '4px')
                         self.assertEqual(shaman.evaluate('(node) => getComputedStyle(node).marginTop'), '20px')
                         warrior_color = warrior.evaluate('(node) => getComputedStyle(node).borderLeftColor')
@@ -459,7 +508,7 @@ class WagoSkillDiffPresentationTests(SimpleTestCase):
                         self.assertTrue(warrior.get_by_role('heading', name='武器').is_visible())
                         jump = page.get_by_role('navigation', name='职业跳转').get_by_role('link', name='萨满祭司')
                         jump.click()
-                        self.assertEqual(page.evaluate('location.hash'), '#diff-tier-set-7')
+                        self.assertEqual(page.evaluate('location.hash'), '#diff-class-7')
                         self.assertGreater(shaman.bounding_box()['y'], page.locator('.controls').bounding_box()['height'])
                         page.get_by_role('button', name='削弱').click()
                         self.assertTrue(page.locator('#spell-1322276').is_visible())

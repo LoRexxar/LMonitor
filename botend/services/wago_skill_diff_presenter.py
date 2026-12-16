@@ -12,7 +12,7 @@ from pathlib import Path
 
 from django.conf import settings
 
-from botend.constants.wow import CLASS_CN, SPEC_CN, SPEC_ICON, canonical_class_spec
+from botend.constants.wow import CLASS_CN, CLASS_SPEC_MAP, SPEC_CN, SPEC_ICON, canonical_class_spec
 from botend.services.simc_benchmark_result_snapshot import _load, _lock, _write
 from botend.services.wow_skill_report_metadata import wowhead_spell_url
 from botend.templatetags.wow_tags import wow_icon_oss_url
@@ -42,7 +42,7 @@ TIMES = {
     'Duration': '持续时间', 'MaxDuration': '最长持续时间', 'CastingTime': '施法时间',
 }
 NUMERIC = COEFFICIENTS | BASE_POINTS | {'PowerCostPct', 'PvpMultiplier'} | TIMES.keys()
-SECTIONS = {'tier-set': '职业套装', 'class': '职业改动', 'pvp': '玩家对玩家（PvP）'}
+SECTIONS = {'class': '职业改动', 'pvp': '玩家对玩家（PvP）'}
 TONES = {'buff': '增强', 'nerf': '削弱', 'mechanism': '机制'}
 
 
@@ -677,6 +677,13 @@ def _spec_heading(class_id, spec):
     return f'<h4 class="spec-group-head">{"".join(pills)}</h4>'
 
 
+def _spec_order(class_id, label):
+    # 元组按前缀排序，通用为空元组，单专精先于以它开头的组合。
+    names = CLASS_SPEC_MAP.get(_class_key(class_id), ())
+    ranks = {SPEC_CN[name]: index for index, name in enumerate(names)}
+    return tuple((ranks.get(part, len(names)), part) for part in label.split('、')) if label else ()
+
+
 def _placements(spell, spell_to_specs, spec_to_class, spec_meta):
     if spell.tier:
         return [(spell.tier[0], spell.tier[1])]
@@ -688,7 +695,8 @@ def _placements(spell, spell_to_specs, spec_to_class, spec_meta):
         spec = next((label for spec, label in SPEC_CN.items() if spec.lower() == key), name)
         if class_id and spec:
             mapped[class_id].add(spec)
-    return [(class_id, '、'.join(sorted(mapped[class_id]))) for class_id in spell.classes] or [(0, '')]
+    return [(cid, '、'.join(sorted(mapped[cid], key=lambda label: _spec_order(cid, label))))
+            for cid in spell.classes] or [(0, '')]
 
 
 def _neutral(changes, sources):
@@ -764,7 +772,6 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
             continue
         counts['spell_count'] += 1
         counts[direction(core)] += 1
-        primary = 'tier-set' if spell.tier else 'class'
         pve = [change for change in core if not change.pvp]
         pvp = [change for change in core if change.pvp]
         if spell.tier and pve:
@@ -775,7 +782,7 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
             if class_id:
                 class_counts[class_id] += 1
             if pve:
-                sections[primary][class_id].setdefault(spec, []).append((spell, pve, changes, True))
+                sections['class'][class_id].setdefault(spec, []).append((spell, pve, changes, True))
             if pvp:
                 facts = tuple(change for change in changes if change.pvp or (not pve and change.minor))
                 sections['pvp'][class_id].setdefault(spec, []).append((spell, pvp, facts, not pve))
@@ -918,24 +925,28 @@ def present_report(*, spell_changes, spell_sources, spell_to_specs, spec_to_clas
     section_counts = {}
     direction_ids = defaultdict(set)
     for section, classes in sections.items():
-        if hotfix and not classes:
+        if not classes and (hotfix or section == 'pvp'):
             continue
         section_count = len({spell.id for specs in classes.values() for cards in specs.values() for spell, *_ in cards})
         section_counts[section] = section_count
         body.append(f'<section class="diff-section" id="diff-{section}" data-section="{section}">'
                     f'<header class="diff-section-head"><h2>{SECTIONS[section]}</h2>'
                     f'<span class="section-count"><b data-section-count>{section_count}</b> 项</span></header>')
-        for class_id, specs in sorted(classes.items()):
-            anchor = f'diff-{section}-{class_id}'
+        for class_id in sorted(classes, key=lambda cid: (not _class_key(cid), cid)):
+            specs = classes[class_id]
+            # 仅有 PvP 改动的职业也使用统一入口，第二个区块才需要独立锚点。
+            anchor = f'diff-pvp-{class_id}' if section == 'pvp' and class_id in sections['class'] else f'diff-class-{class_id}'
             key = _class_key(class_id).lower()
-            if class_id:
+            if key:
                 class_links.setdefault(class_id, (key, anchor))
             icon = _icon(wow_icon_oss_url(f'classicon_{key}'), 'class-icon', 24) if key else ''
             class_count = sum(len(cards) for cards in specs.values())
             body.append(f'<div class="class-group" id="{anchor}" data-class-key="{key}">'
                         f'<header class="class-group-head">{icon}<h3>{_class_label(class_id)}</h3>'
                         f'<span class="class-count"><b data-class-count>{class_count}</b> 项改动</span></header>')
-            for spec, cards in sorted(specs.items()):
+            for spec in sorted(specs, key=lambda label: _spec_order(class_id, label)):
+                cards = specs[spec]
+                cards.sort(key=lambda row: (not row[0].tier, row[0].tier[3] if row[0].tier else '', row[0].id))
                 body.append(f'<div class="spec-group">{_spec_heading(class_id, spec)}')
                 for spell, core, _, _ in cards:
                     direction_ids[direction(core)].add(spell.id)
