@@ -42,7 +42,7 @@ def listing(catalog):
         boss, level = item["boss"], item["level"]
         group = groups.setdefault((boss, level), dict(label=names[boss], difficulty=DIFFICULTY[level],
                                                      cohort=cohort_key("首领", boss, level, "WCL"), rows=[]))
-        group["rows"].append(dict(item, pk=key, length=f"{minutes}:{seconds:02d}",
+        group["rows"].append(dict(item, pk=key, side="甲" if not group["rows"] else "乙", length=f"{minutes}:{seconds:02d}",
                                   team=item["fingerprint"][:6], stamp=item["date"][5:16]))
     return dict(groups=groups.values(), count=len(catalog), bosses={b: names[b] for b in sorted(bosses)},
                 teams=sorted({item["fingerprint"][:6] for item in catalog.values()}))

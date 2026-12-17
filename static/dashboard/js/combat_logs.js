@@ -1,6 +1,15 @@
 (() => {
     const main = document.querySelector('main[data-base]');
     const selection = document.getElementById('log-selection');
+    const library = document.querySelector('form[data-library-source]');
+    if (library) {
+        const source = library.elements.source;
+        source.addEventListener('change', () => {
+            // 切换来源从该来源首页开始，不携带原来源选中的日志或角色查询。
+            if (source.value) location.assign(library.action + '?' + new URLSearchParams({source: source.value}));
+        });
+        window.addEventListener('pageshow', () => { source.value = source.querySelector('option[selected]')?.value ?? source.options[0].value; });
+    }
     if (selection) {
         const refresh = () => {
             const count = selection.querySelectorAll('[data-log-choice]:checked, input[type=hidden][data-log-choice]').length;

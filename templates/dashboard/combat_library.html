@@ -3,8 +3,12 @@
 {% block assets %}
 <link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}">
 <link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2">
-<link rel="stylesheet" href="{% static 'dashboard/css/combat_library.css' %}?v=status1">
-<script defer src="{% static 'dashboard/js/combat_logs.js' %}?v=status1"></script>
+<link rel="stylesheet" href="{% static 'dashboard/css/combat_library.css' %}?v=ptr-source1">
+<script defer src="{% static 'dashboard/js/combat_logs.js' %}?v=ptr-source1"></script>
+{% if ptr %}
+<link rel="stylesheet" href="{% static 'dashboard/css/combat_ptr.css' %}?v=library1">
+<script defer src="{% static 'dashboard/js/combat_ptr.js' %}?v=library1"></script>
+{% endif %}
 {% endblock %}
 {% block breadcrumb %}{% endblock %}
 {% block content %}
@@ -12,23 +16,29 @@
     <header class="source-heading"><h1>日志分析</h1><div class="source-actions">
         <a class="log-action" href="{% url 'combat_upload' %}"><svg class="icon" aria-hidden="true"><use href="{% static 'dashboard/combat_symbols.svg' %}#upload"></use></svg>上传战斗日志</a>
         <a class="log-action" href="{% url 'combat_wcl' %}"><svg class="icon" aria-hidden="true"><use href="{% static 'dashboard/combat_symbols.svg' %}#link"></use></svg>关联公开角色</a>
-        {% if ptr_count %}<a class="log-action" href="?source=ptr">12.2 PTR 团本 · {{ ptr_count }} 场</a>{% endif %}
     </div></header>
     <section class="library-list" aria-labelledby="library-title">
-        <form id="log-selection" action="{% url 'combat_logs' %}" method="get">
+        <form id="{% if ptr %}ptr-filter{% else %}log-selection{% endif %}" data-library-source="{{ source_id }}" data-user="{{ request.user.pk }}" action="{% url 'combat_logs' %}" method="get">
             {% for k,v in off_page %}<input type="hidden" name="{{ k }}" value="{{ v }}" data-log-choice>{% endfor %}
             {% for k,v in lookup_fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
-            <div class="library-tools"><h2 id="library-title">选择日志</h2>
+            <div class="library-tools"><div class="library-heading"><h2 id="library-title">选择日志</h2>
+                    {% if ptr %}<output aria-live="polite">{{ ptr.count }} 场</output>
+                    {% elif ptr_count %}<a class="log-action ptr-entry" href="{% url 'combat_logs' %}?source=ptr">12.2 PTR 团本 · {{ ptr_count }} 场 <span aria-hidden="true">→</span></a>{% endif %}
+                </div>
                 <div class="library-search"><label>日志来源
                     <select name="source">
-                        <option value="uploads"{% if source_id == 'uploads' or not source and not private and not subject %} selected{% endif %}>已上传的日志</option>
+                        <option value="uploads"{% if source_id == 'uploads' or not source and not private and not subject and not ptr %} selected{% endif %}>已上传的日志</option>
+                        {% if ptr_count %}<option value="ptr"{% if ptr %} selected{% endif %}>12.2 PTR 团本 · {{ ptr_count }} 场</option>{% endif %}
                         {% if subject and not source and not private %}<option value="" selected>已上传 + {{ subject }}</option>{% endif %}
                         {% for item in sources %}<option value="{{ item.pk }}"{% if source.pk == item.pk %} selected{% endif %}>已上传 + {{ item.name }} · {{ item.realm }}</option>{% endfor %}
                         {% if private_available or private %}<option value="private"{% if private %} selected{% endif %}>已上传 + WCL 授权报告</option>{% endif %}
                     </select></label>
-                    <div class="log-search-field"><svg class="icon" aria-hidden="true"><use href="{% static 'dashboard/combat_symbols.svg' %}#search"></use></svg><input type="search" name="q" value="{{ query }}" aria-label="筛选日志名称或首领" placeholder="日志名称或首领"></div><button class="log-action" name="filter" value="1">筛选</button>
+                    <div class="log-search-field"><svg class="icon" aria-hidden="true"><use href="{% static 'dashboard/combat_symbols.svg' %}#search"></use></svg><input type="search" name="q" value="{{ query }}" aria-label="筛选日志名称或首领" placeholder="{% if ptr %}首领、团队或报告码{% else %}日志名称或首领{% endif %}"></div>{% if ptr %}<button class="log-action" type="reset">重置</button>{% else %}<button class="log-action" name="filter" value="1">筛选</button>{% endif %}
                 </div>
             </div>
+            {% if ptr %}
+                {% include "dashboard/combat_ptr.html" with groups=ptr.groups bosses=ptr.bosses teams=ptr.teams only %}
+            {% else %}
             {% if source %}<div class="public-list-sync"{% if sync_url %} data-sync-url="{{ sync_url }}" data-revision="{{ list_revision }}" data-source="{{ source.pk }}"{% if force_sync %} data-force{% endif %}{% endif %}>
                 <span>{% if list_updated %}已保存的公开列表 · <time datetime="{{ list_updated|date:'c' }}">{{ list_updated|date:'m-d H:i' }}</time>{% else %}公开日志列表{% endif %}</span>
                 <span role="status" data-sync-status></span>
@@ -60,8 +70,9 @@
             {% if remote_more or remote_page > 1 %}<nav class="library-pages" aria-label="WCL 报告分页"><span>WCL 报告 · 第 {{ remote_page }} 页</span>{% if remote_page > 1 %}<button name="wpage" value="{{ remote_page|add:'-1' }}">上一页</button>{% endif %}{% if remote_more %}<button name="wpage" value="{{ remote_page|add:'1' }}">下一页</button>{% endif %}</nav>{% endif %}
             </div><div class="selection-actions"><output aria-live="polite">已选 {{ selected_count }} 份日志</output><a href="{{ clear_url }}" data-clear-selection{% if not selected_count %} hidden{% endif %}>清空选择</a><button class="log-action log-primary" name="analyze" value="battle">分析所选日志<i class="nav-arrow" aria-hidden="true"></i></button></div>
             {% if need_selection %}<p role="status">请先勾选要查看的日志。</p>{% endif %}
+            {% endif %}
         </form>
-        <form id="remove-log-form" method="post" hidden>{% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}"></form>
+        {% if not ptr %}<form id="remove-log-form" method="post" hidden>{% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}"></form>{% endif %}
     </section>
     <details id="saved-collections"><summary>已保存的团队分析册</summary>
         {% for item in books %}<a class="entry" href="{% url 'combat_collection' item.pk %}">{{ item.title }} · {{ item.owner.username }}</a>{% endfor %}

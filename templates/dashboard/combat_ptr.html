@@ -1,40 +1,32 @@
-{% extends 'dashboard/combat_base.html' %}{% load static %}
-{% block title %}12.2 PTR 团本实战{% endblock %}
-{% block assets %}
-<link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}">
-<link rel="stylesheet" href="{% static 'dashboard/css/combat_ptr.css' %}?v=2">
-<script defer src="{% static 'dashboard/js/combat_ptr.js' %}?v=2"></script>
-{% endblock %}
-{% block content %}
-<main class="ptr-library">
-    <a href="{% url 'combat_logs' %}">返回日志库</a>
-    <h1>12.2 PTR 团本实战</h1>
-    <p>世界之核与齿轮堡 · 北京时间 · 团队代号按本场阵容生成，换人后可能变化。</p>
-    <form id="ptr-filter">
-        <label>首领<select name="boss"><option value="">全部首领</option>{% for id,name in bosses.items %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label>
-        <label>难度<select name="level"><option value="">全部难度</option><option value="3">普通</option><option value="4">英雄</option><option value="5">史诗</option></select></label>
-        <label>团队<select name="team"><option value="">全部团队</option>{% for team in teams %}<option>{{ team }}</option>{% endfor %}</select></label>
-        <label>结果<select name="result"><option value="">全部结果</option><option>击杀</option><option>未击杀</option></select></label>
-        <output aria-live="polite">{{ count }} 场</output>
-    </form>
-    {% for group in groups %}
-    <section class="ptr-pair">
-        <header><h2>{{ group.label }} · {{ group.difficulty }}</h2>
-            {% if group.rows|length == 2 %}<a href="{% url 'combat_workspace' %}?log={{ group.rows.0.pk }}&amp;log={{ group.rows.1.pk }}&amp;panel=boss&amp;cohort={{ group.cohort|urlencode }}">两团对比</a>{% endif %}
-        </header>
-        {% for row in group.rows %}
-        <article data-boss="{{ row.boss }}" data-level="{{ row.level }}" data-team="{{ row.team }}" data-result="{{ row.kill|yesno:'击杀,未击杀' }}">
-            <div><strong>队 {{ row.team }}</strong> <span class="ptr-result">{{ row.kill|yesno:'击杀,未击杀' }}</span>
-                <small>{{ row.stamp }} · {{ row.length }} · {{ row.count }} 人 · <a href="https://www.warcraftlogs.com/reports/{{ row.code }}#fight={{ row.id }}" rel="noreferrer">WCL #{{ row.id }}</a></small>
+<div class="ptr-filters">
+    <label>首领<select name="boss"><option value="">全部首领</option>{% for id,name in bosses.items %}<option value="{{ id }}">{{ name }}</option>{% endfor %}</select></label>
+    <label>难度<select name="level"><option value="">全部难度</option><option value="3">普通</option><option value="4">英雄</option><option value="5">史诗</option></select></label>
+    <label>结果<select name="result"><option value="">全部结果</option><option>击杀</option><option>未击杀</option></select></label>
+    <label>阵容<select name="team"><option value="">全部阵容</option>{% for team in teams %}<option>{{ team }}</option>{% endfor %}</select></label>
+</div>
+<div class="library-columns ptr-columns" aria-hidden="true">
+    <span>首领 / 难度</span><span>团队 / 阵容</span><span>结果</span><span>时长</span><span>北京时间</span><span>单场复盘</span><span>同难度</span>
+</div>
+{% for group in groups %}
+<div class="ptr-pair">
+    <div>
+    {% for row in group.rows %}
+        <div class="library-row" data-boss="{{ row.boss }}" data-level="{{ row.level }}" data-team="{{ row.team }}" data-result="{{ row.kill|yesno:'击杀,未击杀' }}" data-code="{{ row.code }}">
+            <div class="log-name"><a class="row-title" aria-label="{{ group.label }} · {{ group.difficulty }} · {{ row.side }}团分析" href="{% url 'combat_analysis' row.pk %}?fight={{ row.id }}">{{ group.label }}<span> · {{ group.difficulty }}</span> <span class="ptr-open">分析 ›</span></a>
+                <small><a href="https://www.warcraftlogs.com/reports/{{ row.code }}#fight={{ row.id }}" rel="noreferrer" target="_blank">WCL #{{ row.id }} ↗</a></small>
             </div>
-            <nav aria-label="队 {{ row.team }} 的复盘">
-                <a href="{% url 'combat_analysis' row.pk %}?fight={{ row.id }}">分析</a>
-                <a href="{% url 'combat_analysis' row.pk %}?fight={{ row.id }}&amp;panel=mechanics">机制复盘</a>
-                <a href="{% url 'combat_replay' row.pk row.id %}">录像</a>
-            </nav>
-        </article>
-        {% endfor %}
-    </section>
+            <div class="library-meta">{{ row.side }}团 · {{ row.count }} 人<small>{{ row.team }}</small></div>
+            <span class="library-status">{{ row.kill|yesno:"击杀,未击杀" }}</span>
+            <span class="ptr-length">{{ row.length }}</span>
+            <time class="library-date">{{ row.stamp }}</time>
+            <div class="library-row-actions">
+                <a class="log-action" href="{% url 'combat_analysis' row.pk %}?fight={{ row.id }}&amp;panel=mechanics">机制复盘</a>
+                <a class="log-action" href="{% url 'combat_replay' row.pk row.id %}">录像</a>
+            </div>
+        </div>
     {% endfor %}
-</main>
-{% endblock %}
+    </div>
+    {% if group.rows|length == 2 %}<a class="ptr-compare" href="{% url 'combat_workspace' %}?log={{ group.rows.0.pk }}&amp;log={{ group.rows.1.pk }}&amp;panel=boss&amp;cohort={{ group.cohort|urlencode }}">两团对比</a>{% endif %}
+</div>
+{% endfor %}
+<p class="ptr-empty" role="status" hidden>没有匹配的场次，请调整条件或重置筛选。</p>

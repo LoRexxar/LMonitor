@@ -160,3 +160,6 @@
     .public-list-sync { justify-content: flex-start; gap: 6px 10px; padding: 9px 14px; }
     .public-list-sync [role=status]:not(:empty) { flex-basis: 100%; order: 1; }
 }
+.library-heading { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+.library-heading output { color:var(--secondary); font-size:13px; }
+.log-library .library-heading .ptr-entry:not([hidden]) { color:var(--action-ink); background:var(--action-tint); box-shadow:none; }

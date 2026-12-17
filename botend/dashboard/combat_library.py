@@ -70,18 +70,17 @@ def library_page(request, lookup=None, *, private_binding=None):
     q = request.GET
     from botend.services import combat_ptr_samples
     ptr = combat_ptr_samples.catalog(request.user)
-    if q.get("source") == "ptr":
-        if not ptr:
-            raise Http404
-        return render(request, "dashboard/combat_ptr.html", combat_ptr_samples.listing(ptr))
-    selected = fields(q)
+    is_ptr = q.get("source") == "ptr"
+    if is_ptr and not ptr:
+        raise Http404
+    selected = [] if is_ptr else fields(q)
     sources = CombatPublicSource.objects.filter(user=request.user).order_by("-pk")
     source_id = q.get("source", "")
     private = source_id == "private" or not source_id and q.get("channel") == "private"
     source = None
     if source_id:
         lookup = None
-    if lookup is None and source_id != "uploads" and not private:
+    if lookup is None and source_id != "uploads" and not private and not is_ptr:
         if source_id and not source_id.isdecimal():
             raise ValueError("日志来源无效。")
         source = get_object_or_404(sources,pk=source_id) if source_id else sources.first()
@@ -101,6 +100,9 @@ def library_page(request, lookup=None, *, private_binding=None):
                books=combat_workbench.collections(request.user).select_related("owner").only(
                    "title", "owner__username", "created_at").order_by("-created_at"),
                private_available=private_available)
+    if is_ptr:
+        ctx["ptr"] = combat_ptr_samples.listing(ptr)
+        return render(request, "dashboard/combat_library.html", ctx)
     reports = combat_workbench.visible(request.user).select_related("owner").only(
         "filename", "source_filename", "created_at", "published", "summary", "state", "message", "updated_at", "owner__username").order_by("-created_at","pk")
     if ctx["query"]:

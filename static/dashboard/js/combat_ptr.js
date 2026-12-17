@@ -1,28 +1,53 @@
 (() => {
-    const form = document.querySelector('#ptr-filter');
-    const rows = document.querySelectorAll('.ptr-library article');
+    const form = document.getElementById('ptr-filter');
+    const rows = [...form.querySelectorAll('.library-row')];
+    const pairs = [...form.querySelectorAll('.ptr-pair')];
+    const controls = ['boss', 'level', 'team', 'result', 'q'];
+    const key = 'combat-ptr-list:' + form.dataset.user;
     const url = new URL(location.href);
-    for (const select of form.querySelectorAll('select')) {
-        const value = url.searchParams.get(select.name);
-        if ([...select.options].some(option => option.value === value)) select.value = value;
+    let scroll;
+    if (url.hash === '#ptr-return') {
+        try {
+            const saved = JSON.parse(sessionStorage.getItem(key));
+            if (saved) {
+                url.search = saved.query;
+                scroll = saved.scroll;
+            }
+        } catch { /* 无存储权限时仍打开全部场次。 */ }
+        url.hash = '';
     }
+    for (const name of controls) form.elements[name].value = url.searchParams.get(name) || '';
     function filter() {
-        const values = [...new FormData(form)];
-        for (const [key, value] of values) {
-            if (value) url.searchParams.set(key, value);
-            else url.searchParams.delete(key);
+        const values = {};
+        url.search = '?source=ptr';
+        for (const name of controls) {
+            const value = form.elements[name].value.trim();
+            if (value) url.searchParams.set(name, value);
+            values[name] = value;
         }
-        history.replaceState(null, '', url);
+        const query = values.q.toLowerCase();
         let count = 0;
         for (const row of rows) {
-            row.hidden = values.some(([key, value]) => value && value !== row.dataset[key]);
+            row.hidden = ['boss','level','team','result'].some(name => values[name] && row.dataset[name] !== values[name])
+                || ![row.textContent, row.dataset.code, row.dataset.boss].join(' ').toLowerCase().includes(query);
             if (!row.hidden) count++;
         }
-        for (const pair of document.querySelectorAll('.ptr-pair')) {
-            pair.hidden = !pair.querySelector('article:not([hidden])');
-        }
-        form.querySelector('output').textContent = count ? count+' 场' : '没有符合条件的场次';
+        for (const pair of pairs) pair.hidden = !pair.querySelector('.library-row:not([hidden])');
+        form.querySelector('output').textContent = count + ' 场';
+        form.querySelector('.ptr-empty').hidden = count > 0;
+        history.replaceState(history.state, '', url);
     }
-    form.addEventListener('change', filter);
+    form.addEventListener('input', event => { if (controls.includes(event.target.name)) filter(); });
+    form.addEventListener('submit', event => { event.preventDefault(); filter(); });
+    form.addEventListener('reset', event => {
+        event.preventDefault();
+        for (const name of controls) form.elements[name].value = '';
+        filter();
+    });
+    form.addEventListener('click', event => {
+        if (!event.target.closest('.ptr-pair a:not([target])')) return;
+        try { sessionStorage.setItem(key, JSON.stringify({query:url.search, scroll:window.scrollY})); } catch {}
+    });
     filter();
+    if (scroll) requestAnimationFrame(() => window.scrollTo(0, scroll));
 })();

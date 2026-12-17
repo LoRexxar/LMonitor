@@ -104,8 +104,12 @@ def source_context(reports):
     fields = [("log", str(r.pk)) for r in reports]
     query = urlencode(fields)
     base = reverse("combat_workspace") + "?" + query
-    return dict(scope_logs=reports, scope_fields=fields, battle_url=base,
-                players_url=base + "&mode=players", change_url=reverse("combat_logs") + "?" + query)
+    ctx = dict(scope_logs=reports, scope_fields=fields, battle_url=base,
+               players_url=base + "&mode=players", change_url=reverse("combat_logs") + "?" + query)
+    if fields and all(getattr(r, "wcl_source", {}).get("batch") for r in reports):
+        library = reverse("combat_logs") + "?source=ptr#ptr-return"
+        ctx.update(listing_url=library, change_url=library, directory_url=library)
+    return ctx
 
 
 def comparison_sources(user):
@@ -1073,7 +1077,7 @@ def workbench(request, pk):
     report = readable_report(request.user,pk)
     fight = analysis.nonnegative(request.GET, "fight")
     scope = source_context([report])
-    if hasattr(report,"wcl_source"):
+    if hasattr(report,"wcl_source") and not report.wcl_source.get("batch"):
         from botend.dashboard.combat_wcl import search_context, source_directory, workspace_url
         origin = search_context(QueryDict(request.GET.get("origin","")))
         source = report.wcl_source
