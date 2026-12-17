@@ -14,6 +14,12 @@ from botend.services.download_checkpoint import atomic_bytes
 from .client_data import JOURNAL_NPC_NAMES, canonical, rows
 
 
+IMAGE_HEADERS = {
+    'User-Agent': 'Mozilla/5.0',
+    'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+}
+
+
 def positive(value):
     value = str(value or '')
     return int(value) if re.fullmatch(r'[1-9]\d{0,9}', value) else 0
@@ -22,8 +28,8 @@ def positive(value):
 def mdt_displays(directory, lua=None):
     paths = sorted(directory.glob('mdt_*.json'), key=lambda p: list(map(int, re.findall(r'\d+', p.stem))))
     displays = {}
-    if paths:
-        data = json.loads(paths[-1].read_bytes())
+    for path in paths:
+        data = json.loads(path.read_bytes())
         for dungeon in data.get('dungeons', []):
             for enemy in dungeon.get('enemies', []):
                 npc = positive(enemy.get('npc_id') or enemy.get('npcId'))
@@ -97,10 +103,12 @@ def thumbnail(session, display, cache):
             continue
     if session is None:
         return
-    for branch in ('ptr2', 'live'):
-        url = f'https://wow.zamimg.com/modelviewer/{branch}/webthumbs/npc/{display % 256}/{display}.webp'
+    suffix = f'webthumbs/npc/{display % 256}/{display}.webp'
+    for url in (f'https://oss.wowdaily.cn/mythic-planner/model-previews/{display}.webp',
+                f'https://wow.zamimg.com/modelviewer/ptr2/{suffix}',
+                f'https://wow.zamimg.com/modelviewer/live/{suffix}'):
         try:
-            with session.get(url, timeout=(5, 12), stream=True, allow_redirects=False) as response:
+            with session.get(url, headers=IMAGE_HEADERS, timeout=(5, 12), stream=True, allow_redirects=False) as response:
                 if response.status_code != 200:
                     continue
                 data = bytearray()

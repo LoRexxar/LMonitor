@@ -32,7 +32,7 @@ SUPPLEMENTAL_TABLES = (
     'UiMapArtStyleLayer', 'UiMapArtTile', 'SpellDuration', 'SpellRadius', 'SpellRange', 'SpellCastTimes',
     'SpellDispelType', 'SpellMechanic', 'SpellAuraOptions', 'SpellCategories', 'JournalEncounterXDifficulty',
 )
-OPTIONAL_TABLES = ('ScenarioStep', 'CriteriaTree', 'Criteria', 'CreatureDisplayInfo', 'SpellName.enUS', 'Spell.enUS')
+OPTIONAL_TABLES = ('ScenarioStep', 'CriteriaTree', 'Criteria', 'CreatureDisplayInfo', 'Spell.enUS')
 REFERENCE_BUILD = '12.2.0.71371'
 SCHOOLS = ('物理', '神圣', '火焰', '自然', '冰霜', '暗影', '奥术')
 
@@ -107,7 +107,7 @@ def build_sources(build, db2, assets):
         if key == 'JournalEncounterXDifficulty' and not path.exists() and build == REFERENCE_BUILD:
             continue
         supplemental[path.name] = checksum(path)
-    for key in ('Creature', 'units', 'SpellInterrupts', *OPTIONAL_TABLES):
+    for key in ('Creature', 'units', 'SpellInterrupts', 'SpellName.enUS', *OPTIONAL_TABLES):
         path = assets / f'{key}.csv'
         if path.exists():
             supplemental[path.name] = checksum(path)
@@ -115,7 +115,7 @@ def build_sources(build, db2, assets):
     if scope.exists():
         meta = json.loads(scope.read_bytes())
         expected = meta['supplemental_db2'].copy()
-        for table in OPTIONAL_TABLES:
+        for table in (*OPTIONAL_TABLES, 'SpellName.enUS'):
             if f'{table}.csv' not in supplemental:
                 expected.pop(f'{table}.csv', None)
         if (meta['branch'], meta['product'], meta['build'], meta['build_config'], expected) != (
@@ -293,7 +293,8 @@ def enemy_forces(source, observed):
     """仅接受场景步骤下的部队计分树；用各本实际单位交叉确认归属。"""
     if not all((source / f'{name}.csv').is_file() for name in ('ScenarioStep', 'CriteriaTree', 'Criteria')):
         return {}
-    steps = {int(r.get('CriteriaTreeID') or 0) for r in rows(source / 'ScenarioStep.csv')} - {0}
+    steps = {int(r.get('CriteriatreeID') or r.get('CriteriaTreeID') or 0)
+             for r in rows(source / 'ScenarioStep.csv')} - {0}
     trees = index(rows(source / 'CriteriaTree.csv'))
     roots = {}
     for key, row in trees.items():
@@ -352,9 +353,16 @@ def related_description(target, candidates):
 def spell_tables(db2, source, ids, relations=None):
     texts = index(rows(db2 / 'Spell.csv'))
     english = source / 'Spell.enUS.csv'
+    # 12.x 的英文名随 Spell 下发；已有独立名称缓存时优先使用。
+    legacy = source / 'SpellName.enUS.csv'
+    english_names = {}
+    if legacy.is_file():
+        english_names = {int(r['ID']): r['Name_lang'] for r in rows(legacy) if r.get('Name_lang')}
     if english.is_file():
         for row in rows(english):
             sid = int(row['ID'])
+            if row.get('Name_lang'):
+                english_names.setdefault(sid, row['Name_lang'])
             if not any((texts.get(sid, {}).get(k) or '').strip() for k in ('Description_lang', 'AuraDescription_lang')):
                 texts[sid] = row
     needed = set(ids)
@@ -375,17 +383,18 @@ def spell_tables(db2, source, ids, relations=None):
             linked.update(*pairs)
         names = defaultdict(set)
         blocked = set()
-        for path in (db2 / 'SpellName.csv', source / 'SpellName.enUS.csv'):
-            if not path.exists():
-                continue
-            for row in rows(path):
-                sid = int(row['ID'])
-                if sid in linked:
-                    name = row.get('Name_lang') or ''
-                    if '[dnt]' in name.casefold():
-                        blocked.add(sid)
-                    if spell_key(name):
-                        names[sid].add(spell_key(name))
+        for row in rows(db2 / 'SpellName.csv'):
+            sid = int(row['ID'])
+            if sid in linked:
+                names[sid].add(spell_key(row.get('Name_lang')))
+                if '[dnt]' in (row.get('Name_lang') or '').casefold():
+                    blocked.add(sid)
+        for sid in linked:
+            name = english_names.get(sid, '')
+            if '[dnt]' in name.casefold():
+                blocked.add(sid)
+            names[sid].add(spell_key(name))
+            names[sid].discard('')
         for sid, pairs in links.items():
             if sid not in blocked:
                 relations[sid] = [{i for i in group - blocked if names[i] & names[sid]} for group in pairs]
@@ -409,11 +418,9 @@ def spell_tables(db2, source, ids, relations=None):
     tables = dict(Spell=[texts[sid] for sid in needed if sid in texts],
                   SpellName=[r for r in rows(db2 / 'SpellName.csv') if int(r['ID']) in needed],
                   SpellEffect=effects, Difficulty=list(rows(db2 / 'Difficulty.csv')))
-    english_names = source / 'SpellName.enUS.csv'
-    if english_names.is_file():
-        named = {int(r['ID']) for r in tables['SpellName'] if r.get('Name_lang')}
-        tables['SpellName'].extend(r for r in rows(english_names)
-                                   if int(r['ID']) in needed and int(r['ID']) not in named and r.get('Name_lang'))
+    named = {int(r['ID']) for r in tables['SpellName'] if r.get('Name_lang')}
+    tables['SpellName'].extend({'ID': str(sid), 'Name_lang': english_names[sid]}
+                               for sid in sorted(needed - named) if sid in english_names)
     del texts
     for key in ('SpellDuration', 'SpellRadius', 'SpellRange'):
         tables[key] = list(rows(source / f'{key}.csv'))

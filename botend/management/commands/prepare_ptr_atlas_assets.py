@@ -44,6 +44,8 @@ def validate_csv(name, data):
         required = {'Creature': 'Name_lang', 'SpellInterrupts': 'SpellID'}.get(name, 'ID')
         if not {'ID', required}.issubset(rows.fieldnames or ()):
             raise ValueError(f'{name} 表头不完整')
+        if name == 'ScenarioStep' and not {'CriteriatreeID', 'CriteriaTreeID'}.intersection(rows.fieldnames):
+            raise ValueError('场景步骤表缺少条件树编号')
         if name == 'JournalEncounterXDifficulty' and not {'JournalEncounterID', 'DifficultyID'} <= set(rows.fieldnames):
             raise ValueError('首领难度关系表缺列')
         seen = set()
@@ -120,6 +122,7 @@ class Assets:
         for name in TABLES:
             self.ensure(self.out / f'{name}.csv', f'db2/{name}/csv', 128 * MB,
                         lambda data: validate_csv(name, data), build=self.build, locale='zhCN')
+        skipped = []
         for name in client.OPTIONAL_TABLES:
             path = self.out / f'{name}.csv'
             table = name.split('.')[0]
@@ -129,7 +132,14 @@ class Assets:
             except (OSError, ValueError, RequestException, csv.Error):
                 if path.exists():
                     raise
+                skipped.append(name)
         supplemental = self.hashes.copy()
+        legacy = self.out / 'SpellName.enUS.csv'
+        if legacy.is_file():
+            previous = read_json(self.out / 'atlas-source.json') or {}
+            if previous.get('supplemental_db2', {}).get(legacy.name) != client.checksum(legacy):
+                raise ValueError('已有英文名称表与构建清单不符')
+            supplemental[legacy.name] = previous['supplemental_db2'][legacy.name]
         maps = client.map_data(db2, self.out, {}, prepare=self.image)
         if not all(any(f['image'] for f in dungeon['floors']) for dungeon in maps.values()):
             raise ValueError('八座副本底图不完整')
@@ -150,7 +160,8 @@ class Assets:
         if read_json(path) != manifest:
             atomic_json(path, manifest)
         client.build_sources(self.build, db2, self.out)
-        return f'副本 {len(maps)}，补充表 {len(supplemental)}，图片 {len(manifest["images"])}，头像 {len(portraits)}，缺图 {len(missing)}，本轮补取表和图片 {self.fetched}'
+        warning = '，跳过可选表：' + '、'.join(skipped) if skipped else ''
+        return f'副本 {len(maps)}，补充表 {len(supplemental)}，图片 {len(manifest["images"])}，头像 {len(portraits)}，缺图 {len(missing)}，本轮补取表和图片 {self.fetched}{warning}'
 
 
 class Command(BaseCommand):

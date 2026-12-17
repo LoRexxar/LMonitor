@@ -49,6 +49,7 @@ class AtlasAssetsTests(TestCase):
             path.with_suffix('.csv.manifest.json').write_text(json.dumps(
                 dict(identity=identity, sha256=client.checksum(path))), encoding='utf8')
         self.tables = {
+            'ScenarioStep': 'ID,CriteriatreeID\n1,10\n',
             'JournalEncounterXDifficulty': 'ID,JournalEncounterID,DifficultyID\n1,2475,1\n',
             'Creature': 'ID,Name_lang\n267110,Foreman Sullk\n',
             'MapChallengeMode': 'ID,MapID,CriteriaCount_0\n' + ''.join(f'{i},{i},60\n' for i in maps),
@@ -78,7 +79,7 @@ class AtlasAssetsTests(TestCase):
             data = json.dumps({'wowxptr': [dict(version=BUILD, created_at='2026-12-13T12:00:00Z',
                 build_config='a'*32, product_config='b'*32, cdn_config='c'*32)]}).encode()
         elif url.endswith('/csv'):
-            locale = 'enUS' if url.split('/')[-2] in ('CriteriaTree', 'SpellName', 'Spell') else 'zhCN'
+            locale = 'enUS' if url.split('/')[-2] in ('CriteriaTree', 'Spell') else 'zhCN'
             self.assertEqual(params, dict(build=BUILD, locale=locale))
             data = self.tables.get(url.split('/')[-2], 'ID,SpellID\n1,123\n').encode()
         else:
@@ -100,6 +101,7 @@ class AtlasAssetsTests(TestCase):
         self.assertFalse(self.calls)
         self.prepare()
         self.assertEqual(len(client.build_sources(BUILD, self.db2, self.out)['supplemental_db2']), 18 + len(client.OPTIONAL_TABLES))
+        self.assertFalse(any('/db2/SpellName/' in url for url in self.calls))
         self.assertFalse((self.out / 'icons/111.blp').exists())
         self.assertTrue((self.out / 'icons/222.blp').exists())
         self.calls.clear()
@@ -215,7 +217,7 @@ class AtlasAssetsTests(TestCase):
         from botend.services.ptr_mplus_atlas.storage import summarize
         from types import SimpleNamespace
         self.out.mkdir()
-        (self.out / 'ScenarioStep.csv').write_text('ID,CriteriaTreeID\n1,10\n')
+        (self.out / 'ScenarioStep.csv').write_text('ID,CriteriatreeID\n1,10\n')
         (self.out / 'CriteriaTree.csv').write_text(
             'ID,Parent,Description_lang,Operator,Amount,CriteriaID\n10,0,,0,0,0\n11,10,Enemy Forces,9,717,0\n'
             '12,11,,0,20,1\n13,11,,0,30,2\n14,12,,0,15,3\n15,0,Enemy Forces,9,99,0\n16,15,,0,50,1\n')
@@ -223,6 +225,8 @@ class AtlasAssetsTests(TestCase):
         self.assertFalse(client.enemy_forces(self.out, {3062: {265557}, 725: {265557}}))
         data = client.enemy_forces(self.out, {3062: {265557}, 725: {1}})[3062]
         self.assertEqual(data, dict(forces_total=717, forces={'265557': 20}))
+        (self.out / 'ScenarioStep.csv').write_text('ID,CriteriaTreeID\n1,10\n')
+        self.assertEqual(client.enemy_forces(self.out, {3062: {265557}})[3062], data)
         dungeon = PtrAtlasDungeon(client_data=dict(data, id=3062, name='测试', icon=None, floors=[],
                                                    bosses=[], names={}, spells={}))
         units = [dict(id=i, original='怪物', roles=['enemy'], points=[], spells={}) for i in (265557, 265558)]
@@ -271,7 +275,9 @@ class AtlasAssetsTests(TestCase):
         from botend.services.ptr_mplus_atlas.portraits import mdt_displays, sources
         root = self.db2
         (root / 'mdt_1.json').write_text(json.dumps(dict(dungeons=[dict(enemies=[
-            dict(npc_id=1, metadata=dict(display_id=777)), dict(npcId=2, displayId=888)])])))
+            dict(npc_id=1, metadata=dict(display_id=777))])])))
+        (root / 'mdt_10.json').write_text(json.dumps(dict(dungeons=[dict(enemies=[dict(npcId=2, displayId=888)])])))
+        (root / 'mdt_2.json').write_text(json.dumps(dict(dungeons=[dict(enemies=[dict(npcId=2, displayId=555)])])))
         (root / 'map.lua').write_text('a = { { ["id"] = 3, ["displayId"] = 999 }, {id=4, clones={{displayId=123}}} }')
         mdt = mdt_displays(root, root)
         self.assertEqual(mdt, {1: 777, 2: 888, 3: 999})
@@ -299,12 +305,68 @@ class AtlasAssetsTests(TestCase):
         session = MagicMock()
         session.get.return_value.__enter__.return_value.status_code = 404
         self.assertIsNone(thumbnail(session, 513, {}))
-        for branch, call in zip(('ptr2', 'live'), session.get.call_args_list, strict=True):
-            self.assertTrue(call.args[0].endswith(f'/{branch}/webthumbs/npc/1/513.webp'))
-            self.assertFalse(call.kwargs['allow_redirects'])
+        self.assertEqual([call.args[0] for call in session.get.call_args_list], [
+            'https://oss.wowdaily.cn/mythic-planner/model-previews/513.webp',
+            'https://wow.zamimg.com/modelviewer/ptr2/webthumbs/npc/1/513.webp',
+            'https://wow.zamimg.com/modelviewer/live/webthumbs/npc/1/513.webp',
+        ])
+        for call in session.get.call_args_list:
+            self.assertEqual(call.kwargs, dict(timeout=(5, 12), stream=True, allow_redirects=False, headers={
+                'User-Agent': 'Mozilla/5.0', 'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'}))
+        session.get.reset_mock()
         session.get.return_value.__enter__.return_value.status_code = 200
         session.get.return_value.__enter__.return_value.iter_content.return_value = [self.image]
         self.assertEqual(Image.open(BytesIO(thumbnail(session, 513, {}))).size, (96, 96))
+
+        session.get.assert_called_once()
+        session.get.reset_mock()
+        cached = self.db2 / 'preview.webp'
+        cached.write_bytes(self.image)
+        self.assertTrue(thumbnail(session, 513, {513: [cached]}))
+        session.get.assert_not_called()
+
+    def test_scenario_header_and_optional_skip(self):
+        from botend.management.commands.prepare_ptr_atlas_assets import validate_csv
+        for column in ('CriteriatreeID', 'CriteriaTreeID'):
+            validate_csv('ScenarioStep', f'ID,{column}\n1,10\n'.encode())
+        self.tables['ScenarioStep'] = 'ID,Other\n1,10\n'
+        self.assertIn('跳过可选表：ScenarioStep', self.prepare())
+        self.assertFalse((self.out / 'ScenarioStep.csv').exists())
+        self.assertFalse(client.enemy_forces(self.out, {3062: {265557}}))
+
+    def test_english_names_from_spell_and_legacy_cache(self):
+        self.tables['Spell'] = ('ID,Name_lang,Description_lang\n1,Pierce,\n2,Pierce,Inflicts damage\n'
+                                '3,Other,\n123,Ability,English text\n')
+        self.prepare()
+        self.assertFalse((self.out / 'SpellName.enUS.csv').exists())
+        original = (self.db2 / 'SpellEffect.enUS.csv').read_bytes()
+        (self.db2 / 'SpellEffect.enUS.csv').write_text(
+            'ID,SpellID,EffectTriggerSpell,DifficultyID,Effect,EffectAura,EffectIndex\n'
+            '1,2,1,23,64,0,0\n2,2,3,23,64,0,1\n')
+        tables = client.spell_tables(self.db2, self.out, {1, 2})
+        # 触发子法术 3 需要名称用于展示，但不同名不能借用父法术正文。
+        self.assertEqual(tables['SpellName'], [
+            {'ID': '1', 'Name_lang': 'Pierce'}, {'ID': '2', 'Name_lang': 'Pierce'},
+            {'ID': '3', 'Name_lang': 'Other'},
+        ])
+        spells = client.spell_data(self.db2, self.out, {1, 3, 123}, BUILD, {})
+        self.assertEqual(spells[1]['name'], 'Pierce')
+        self.assertEqual(spells[1]['description_from_spell_id'], 2)
+        self.assertEqual(spells[1]['description'], 'Inflicts damage')
+        self.assertFalse(spells[3]['description'])
+        self.assertEqual(spells[123]['name'], '技能')
+        (self.db2 / 'SpellEffect.enUS.csv').write_bytes(original)
+        legacy = self.out / 'SpellName.enUS.csv'
+        legacy.write_text('ID,Name_lang\n1,Legacy\n')
+        path = self.out / 'atlas-source.json'
+        manifest = json.loads(path.read_bytes())
+        manifest['supplemental_db2'][legacy.name] = client.checksum(legacy)
+        path.write_text(json.dumps(manifest))
+        client.build_sources(BUILD, self.db2, self.out)
+        self.calls.clear()
+        self.prepare()
+        self.assertFalse(self.calls)
+        self.assertEqual(client.spell_data(self.db2, self.out, {1}, BUILD, {})[1]['name'], 'Legacy')
 
     def test_optional_tables_missing_and_tampering(self):
         self.prepare()
