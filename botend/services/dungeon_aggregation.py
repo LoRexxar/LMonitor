@@ -325,24 +325,27 @@ def aggregate_dungeon(season, class_name, spec_name, path, publish, *,
     encounters = {int(enc['id']): enc for enc in (season.mplus_encounters or [])}
     if selected_ids is not None and set(selected_ids) != {str(key) for key in encounters}:
         raise ValueError('Frozen dungeon scopes do not match the season')
+    target_metric = spec_ranking_metric(class_name, spec_name)
     by_dungeon = {}
     for dungeon_id in encounters:
         queryset = SpecDungeonRanking.objects.filter(
             season_id=season.id, dungeon_id=dungeon_id,
-            class_name=class_name, spec_name=spec_name, metric=spec_ranking_metric(class_name, spec_name))
+            class_name=class_name, spec_name=spec_name)
         if selected_ids is None:
-            selected = stats._select_dungeon_sample_records(queryset, max_samples=100)
+            selected = stats._select_dungeon_sample_records(
+                queryset.filter(metric=target_metric), max_samples=100)
         else:
             ids = selected_ids[str(dungeon_id)]
             if (not isinstance(ids, list) or len(ids) > 100
                     or any(type(pk) is not int or pk <= 0 for pk in ids)
                     or len(set(ids)) != len(ids)):
                 raise ValueError('Invalid frozen dungeon ranking references')
+            # 0317 前冻结的治疗 DPS 引用仍有效，先核对完整性再筛选统计指标。
             selected = stats._hydrate_dungeon_samples(
-                queryset, [{'id': pk} for pk in ids], stats.DUNGEON_SAMPLE_FIELDS)
+                queryset, [{'id': pk} for pk in ids], stats.DUNGEON_SAMPLE_FIELDS + ('metric',))
             if len(selected) != len(ids):
                 raise ValueError('Frozen dungeon ranking references are missing')
-            selected = [row for row in selected if combatants._fight_key(row)]
+            selected = [row for row in selected if row.get('metric') == target_metric]
         by_dungeon[dungeon_id] = [row for row in selected if combatants._fight_key(row)]
     selected = [row for rows in by_dungeon.values() for row in rows]
     phase_timings['dungeon_input'] += time.monotonic() - started

@@ -61,10 +61,12 @@ class RaidInputBuffer:
 
 def select_raid_records(season_id, boss_id, class_name, spec_name, difficulty, *, selected_ids=None, hydrate_fields=None):
     """每个首领/难度/专精最多100条有日志的记录；冻结后不换样本。"""
+    target_metric = spec_ranking_metric(class_name, spec_name)
     qs = SpecRaidRanking.objects.filter(season_id=season_id, boss_id=boss_id,
-        class_name=class_name, spec_name=spec_name, metric=spec_ranking_metric(class_name, spec_name), difficulty=difficulty)
+        class_name=class_name, spec_name=spec_name, difficulty=difficulty)
     if selected_ids is None:
-        return list(qs.exclude(report_code='').filter(fight_id__gt=0).order_by('-dps', 'pk').values(*(hydrate_fields or ()))[:100])
+        return list(qs.filter(metric=target_metric, fight_id__gt=0).exclude(report_code='')
+                    .order_by('-dps', 'pk').values(*(hydrate_fields or ()))[:100])
     if (not isinstance(selected_ids, list) or len(selected_ids) > 100
             or any(type(pk) is not int or pk <= 0 for pk in selected_ids)
             or len(set(selected_ids)) != len(selected_ids)):
@@ -72,7 +74,8 @@ def select_raid_records(season_id, boss_id, class_name, spec_name, difficulty, *
     rows = {row['id']: row for row in qs.filter(pk__in=selected_ids).values()}
     if len(rows) != len(selected_ids):
         raise ValueError('团本冻结样本引用已丢失')
-    return [rows[pk] for pk in selected_ids if combatants._fight_key(rows[pk])]
+    return [rows[pk] for pk in selected_ids
+            if rows[pk].get('metric') == target_metric and combatants._fight_key(rows[pk])]
 
 
 def _inputs(season_id, boss_id, class_name, spec_name, difficulty, selected_ids, source_cutoff,

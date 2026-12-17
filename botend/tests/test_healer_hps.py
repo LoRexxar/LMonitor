@@ -134,3 +134,53 @@ class HealingTests(TestCase):
             self.assertContains(page, '178000')
             self.assertNotContains(page, '999999')
         self.assertContains(self.client.get('/portal/specs/'), 'HPS')
+
+    def test_pre_0317_frozen_cycle_publishes_empty_healing_snapshots(self):
+        from botend.controller.plugins.portal.SpecDetailAggregationMonitor import SpecDetailAggregationMonitor
+        from botend.models import WclCollectionCycle
+        from botend.services.wcl_collection_cycle import active_cycle, frozen_combatant_records
+
+        season = SeasonMeta.objects.create(
+            season_key='legacy', season_name='旧周期', is_active=True, mplus_zone_id=1, raid_zone_id=2,
+            mplus_encounters=[dict(id=1, name='Iron Docks')], raid_encounters=[dict(id=10, name='Boss')])
+        healers = [key for key, role in SPEC_ROLE.items() if role == 'healer']
+        self.assertEqual(len(healers), 7)
+        specs = healers + [('Mage', 'Fire')]
+        frozen, classes = {}, {}
+        for cls, spec in specs:
+            classes.setdefault(cls, []).append(spec)
+            fields = dict(season_id=season.pk, class_name=cls, spec_name=spec, dps=999999,
+                          character_name=spec, realm='Realm', region='us', report_code='Old', fight_id=1)
+            dungeon = SpecDungeonRanking.objects.create(**fields, dungeon_id=1, dungeon_name='Iron Docks')
+            raid = SpecRaidRanking.objects.create(**fields, boss_id=10, boss_name='Boss', difficulty=5)
+            frozen[f'{cls}/{spec}'] = {'1': [dungeon.pk]}
+            frozen[f'raid:{cls}/{spec}'] = {'5:10': [raid.pk], '4:10': []}
+        cycle = WclCollectionCycle.objects.create(
+            season=season, slot=self.now, phase='aggregating', collected_at=self.now, selected_samples=frozen)
+        self.assertEqual(len(frozen_combatant_records(cycle)), 2 * len(specs))
+        with patch(SpecDetailAggregationMonitor.__module__ + '.CLASS_SPEC_MAP', classes):
+            success = SpecDetailAggregationMonitor(None, None).scan('')
+        cycle.refresh_from_db()
+        self.assertTrue(success, cycle.error)
+        self.assertEqual(cycle.phase, 'published')
+        self.assertIsNone(active_cycle(season.pk))
+        for cls, spec in specs:
+            directory = self.media / 'aggregated' / str(season.pk) / cls / spec
+            dungeon = read_log_projection(directory / 'dungeon.json', 'dungeon-all')
+            raid = read_log_projection(directory / 'raid.json')
+            expected = ('hps', 0) if (cls, spec) in healers else ('dps', 1)
+            self.assertEqual((dungeon['metric'], dungeon['dungeons'][0]['sample_size']), expected)
+            self.assertEqual(dungeon['summary']['sample_size'], expected[1])
+            self.assertEqual((raid['metric'], raid['zone_groups'][0]['bosses'][0]['sample_size']), expected)
+
+    def test_missing_frozen_healer_references_still_fail(self):
+        from botend.services.dungeon_aggregation import aggregate_dungeon
+        from botend.services.raid_aggregation import select_raid_records
+
+        season = SeasonMeta.objects.create(season_key='missing', season_name='缺失',
+            mplus_zone_id=1, raid_zone_id=2, mplus_encounters=[dict(id=1, name='Iron Docks')])
+        with self.assertRaisesRegex(ValueError, 'Frozen dungeon ranking references are missing'):
+            aggregate_dungeon(season, 'Priest', 'Holy', self.media / 'dungeon.json', None,
+                              selected_ids={'1': [999]})
+        with self.assertRaisesRegex(ValueError, '团本冻结样本引用已丢失'):
+            select_raid_records(season.pk, 10, 'Priest', 'Holy', 5, selected_ids=[999])
