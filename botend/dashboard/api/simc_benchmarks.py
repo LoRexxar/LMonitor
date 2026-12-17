@@ -960,6 +960,7 @@ def _benchmark_create_defaults(resources, specs):
 def _benchmark_options_payload(owner_id=None, ownership_context=None):
     # Benchmark resource selection is global. Keep the parameters temporarily
     # for call-site/API compatibility, but never use them to scope content.
+    from botend.services.simc_reference import PTR_TALENT_PREFIXES
     querysets = benchmark_resource_querysets()
     querysets['apls'] = querysets['apls'].defer('content', 'validation_diagnostics')
     querysets['templates'] = querysets['templates'].defer('content')
@@ -1050,6 +1051,7 @@ def _benchmark_options_payload(owner_id=None, ownership_context=None):
             'talent_strings': [{
                 'id': row.pk, 'name': row.name, 'display_name': row.display_name,
                 'build_code': row.talent,
+                'use_ptr': (row.system_key or '').startswith(PTR_TALENT_PREFIXES),
                 'spec': row.spec,
                 'spec_key': _benchmark_resource_spec_key(row),
                 'canonical_spec': _benchmark_resource_spec_key(row),

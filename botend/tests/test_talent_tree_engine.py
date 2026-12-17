@@ -2665,6 +2665,71 @@ class TalentSimulatorBuildCodeTests(SimpleTestCase):
             [('class', 1001), ('hero', 3002), ('spec', 5001)],
         )
 
+    def test_structured_entry_preserves_db2_order_and_isolates_same_slot_alias(self):
+        first = dict(node_id=80, talent_id=10, spell_id=123, name='第一项', icon='first')
+        second = dict(node_id=70, talent_id=10, spell_id=456, display_spell_id=456, name='第二项', icon='second')
+        choice = dict(first, tree_type='class', row=3, column=4, parents=[5],
+                      is_choice_node=True, choice_options=[first, second])
+        alias = dict(choice, node_id=60, talent_id=9, parents=[4], choice_options=[],
+                     is_choice_node=False, node_aliases=[60, 70, 80])
+        decoded = [alias, choice]
+        selected = [dict(second, tree_type='class', points=1)]
+        code = TalentBuildCodeEncoder.encode_for_spec(72, decoded, selected)
+        states = TalentBuildCodeDecoder.decode_node_states(code, decoded, strict=True)
+        self.assertEqual(states['class:80']['choice_selection'], 1)
+        self.assertEqual(TalentBuildCodeDecoder.decode_node_states(code + 'A', decoded, strict=True), {})
+        merged = TalentBuildCodeService._merge_full_tree_nodes(
+            [alias, dict(choice, choice_options=[second, first])], [dict(alias, points=1)],
+            decoded_states=states, has_build_code=True, decoder_nodes=decoded,
+        )
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]['node_aliases'], [60, 70, 80])
+        self.assertEqual(merged[0]['parents'], [4, 5])
+        self.assertEqual((merged[0]['name'], merged[0]['icon'], merged[0]['display_spell_id']),
+                         ('第二项', 'second', 456))
+        self.assertEqual(TalentBuildCodeEncoder.encode_node_states(code, decoded, merged), code)
+        self.assertEqual(choice['name'], '第一项')
+
+    def test_multiple_options_use_exact_entry_without_guessing_by_shared_trait_or_name(self):
+        options = [dict(node_id=entry, talent_id=10, spell_id=entry + 100, name='同名')
+                   for entry in (80, 70, 60)]
+        node = dict(tree_type='spec', node_id=80, talent_id=10, is_choice_node=True,
+                    choice_options=options, points=1, name='同名')
+        self.assertIsNone(_resolve_choice_selection(node, {'talent_id': 10}))
+        self.assertIsNone(_merge_nodes_for_simulator([node])[0]['choice_selection'])
+        code = TalentBuildCodeEncoder.encode_for_spec(72, [node], [dict(options[2], tree_type='spec', points=1)])
+        states = TalentBuildCodeDecoder.decode_node_states(code, [node], strict=True)
+        self.assertEqual(states['spec:80']['choice_selection'], 2)
+        self.assertEqual(_merge_nodes_for_simulator([node], states)[0]['spell_id'], 160)
+
+    def test_complete_profile_code_takes_priority_over_different_structured_loadout(self):
+        nodes = [dict(tree_type='class', node_id=i, talent_id=i + 10, spell_id=i + 20)
+                 for i in range(1, 11)]
+        code = TalentBuildCodeEncoder.encode_for_spec(72, nodes, [dict(n, points=1) for n in nodes[:5]])
+        states = TalentBuildCodeDecoder.decode_node_states(code, nodes)
+        old = [dict(n, points=1) for n in nodes[5:]]
+        choose = TalentBuildCodeService._prefer_structured_nodes_when_build_code_looks_stale
+        self.assertEqual(choose(states, old, nodes, 'Warrior', 'Fury', code), states)
+        self.assertIn('class:10', choose(states, old, nodes, 'Warrior', 'Fury', code + 'A'))
+
+    def test_hidden_selector_controls_multi_tree_import_and_switch(self):
+        selector = dict(tree_type='hero_anchor', node_id=10, talent_id=11, is_choice_node=True,
+                        choice_options=[dict(node_id=10, db2_subtree_id=61), dict(node_id=12, db2_subtree_id=60)])
+        left = dict(tree_type='hero', node_id=13, talent_id=14, db2_subtree_id=61, points=1)
+        right = dict(tree_type='hero', node_id=15, talent_id=16, db2_subtree_id=60, points=1)
+        nodes = [selector, left, right]
+        code = TalentBuildCodeEncoder.encode_node_states(self.ARMS_REFERENCE_CODE, nodes, [
+            dict(selector, choice_selection=1, points=1), left, right,
+        ])
+        states = TalentBuildCodeDecoder.decode_node_states(code, nodes)
+        self.assertEqual(TalentBuildCodeEncoder.selected_hero_subtree(nodes, states, [61, 60]), 60)
+        self.assertEqual(TalentBuildCodeEncoder.encode_node_states(
+            code, nodes, [right], active_hero_subtree=60), code)
+        switched = TalentBuildCodeEncoder.encode_node_states(code, nodes, [left], active_hero_subtree=61)
+        states = TalentBuildCodeDecoder.decode_node_states(switched, nodes)
+        self.assertEqual(states['hero_anchor:10']['choice_selection'], 0)
+        self.assertNotIn('hero:15', states)
+
     def test_encoder_maps_entry_and_spell_aliases_to_decoder_nodes(self):
         decoder_nodes = [
             {'tree_type': 'spec', 'node_id': 76042, 'talent_id': 76042, 'spell_id': 108199, 'max_points': 1,

@@ -52,7 +52,7 @@
                         <a
                             class="talent-node-card talent-node-card--tree{% if node.selected %} is-selected{% else %} is-unselected{% endif %}{% if node.is_choice_node %} is-choice-node{% endif %}"
                             style="left: {{ node.x }}px; top: {{ node.y }}px; width: {{ node.width }}px; height: {{ node.height }}px;"
-                            href="{% if node.spell_id %}https://www.wowhead.com/spell={{ node.spell_id }}{% elif node.talent_id %}https://www.wowhead.com/talent={{ node.talent_id }}{% else %}#{% endif %}"
+                            href="{% if node.spell_id %}https://www.wowhead.com/{% if talent_version == "ptr" %}ptr-2/{% endif %}spell={{ node.spell_id }}{% elif node.talent_id %}https://www.wowhead.com/{% if talent_version == "ptr" %}ptr-2/{% endif %}talent={{ node.talent_id }}{% else %}#{% endif %}"
                             target="_blank"
                             data-node-key="{{ node.node_key }}"
                             data-tree-type="{{ node.tree_type }}"
@@ -85,7 +85,7 @@
                                 {% for option in node.choice_options %}
                                 <span
                                     class="talent-choice-popup-option{% if node.selected_choice_index == forloop.counter0 %} is-active{% endif %}"
-                                    onclick="window.open('{% if option.spell_id %}https://www.wowhead.com/spell={{ option.spell_id }}{% elif option.talent_id %}https://www.wowhead.com/talent={{ option.talent_id }}{% else %}#{% endif %}', '_blank')"
+                                    onclick="window.open('{% if option.spell_id %}https://www.wowhead.com/{% if talent_version == "ptr" %}ptr-2/{% endif %}spell={{ option.spell_id }}{% elif option.talent_id %}https://www.wowhead.com/{% if talent_version == "ptr" %}ptr-2/{% endif %}talent={{ option.talent_id }}{% else %}#{% endif %}', '_blank')"
                                     data-option-name="{{ option.name|default:'未命名' }}"
                                     data-option-desc="{{ option.description_zh|default:option.description|default:'' }}"
                                 >
@@ -102,9 +102,11 @@
                             </div>
                             {% endif %}
                             {% with node_desc=node.description_zh|default:node.description|default:'' %}
-                            <div class="talent-node-tooltip" data-tooltip-name="{{ node.name }}" data-tooltip-desc="{{ node_desc }}">
+                            <div class="talent-node-tooltip" data-tooltip-name="{{ node.name }}" data-tooltip-desc="{{ node_desc }}{% if node.shared_grant_text %} {{ node.shared_grant_text }}{% endif %}">
                                 <div class="talent-node-tooltip-name">{{ node.name }}</div>
-                                {% if node.description_zh %}
+                                {% if node.shared_grant_text %}
+                                <div class="talent-node-tooltip-desc">{{ node_desc }} {{ node.shared_grant_text }}</div>
+                                {% elif node.description_zh %}
                                 <div class="talent-node-tooltip-desc">{{ node.description_zh }}</div>
                                 {% elif node.description %}
                                 <div class="talent-node-tooltip-desc">{{ node.description }}</div>

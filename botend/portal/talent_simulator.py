@@ -26,8 +26,8 @@ from botend.constants.hero_talents import (
     spec_hero_subtree_names,
 )
 from botend.templatetags.wow_tags import wow_icon
-from botend.wow.talents.build_code import TalentBuildCodeDecoder, _build_node_key
-from botend.wow.talents.metadata import TalentMetadataProvider
+from botend.wow.talents.build_code import TalentBuildCodeDecoder, TalentBuildCodeEncoder, UnverifiedTalentCode, _build_node_key
+from botend.wow.talents.metadata import TalentMetadataProvider, apply_choice_display, project_selected_slots
 from botend.wow.talents.service import TalentBuildCodeService
 from botend.wow.talents.versioning import TalentVersionResolver
 from botend.wow.talents.view_model import build_talent_view_model
@@ -130,6 +130,8 @@ def _parse_selected_nodes(raw_nodes):
             'display_spell_id': _to_int(item.get('display_spell_id') or item.get('displaySpellID')) or None,
             'points': points,
         }
+        if isinstance(item.get('is_choice_node'), bool):
+            selected_item['is_choice_node'] = item['is_choice_node']
         if item.get('purchased') is False:
             selected_item['purchased'] = False
         if item.get('choice_selection') is not None:
@@ -149,6 +151,8 @@ def _decorate_render_model(render_model):
             node['icon_url'] = wow_icon(node.get('icon'), 'small')
             node['display_name'] = node.get('name_zh') or node.get('name') or '未命名天赋'
             node['display_desc'] = node.get('description_zh') or node.get('description') or ''
+            if node.get('shared_grant_text'):
+                node['display_desc'] = (node['display_desc'] + ' ' + node['shared_grant_text']).strip()
             for option in node.get('choice_options') or []:
                 option['icon_url'] = '' if option.get('is_unresolved') else wow_icon(option.get('icon'), 'small')
                 option['display_name'] = (
@@ -159,30 +163,16 @@ def _decorate_render_model(render_model):
     return render_model
 
 
-def _choice_selection_for_node(node, decoded_state):
-    if not decoded_state:
-        return 0
-    try:
-        return int(decoded_state.get('choice_selection') or 0)
-    except (TypeError, ValueError):
-        return 0
-
-
 def _choice_selection_from_payload(node):
     options = node.get('choice_options') or []
     explicit = node.get('choice_selection')
     if explicit is not None:
-        selected = _to_int(explicit, 0)
-        if 0 <= selected < len(options):
-            return selected
+        return _to_int(explicit, None)
     node_spell_ids = {_to_int(node.get('spell_id'), 0), _to_int(node.get('display_spell_id'), 0)}
-    node_names = {str(node.get('name') or '').strip(), str(node.get('name_zh') or '').strip()}
-    for index, option in enumerate(options):
-        option_spell_ids = {_to_int(option.get('spell_id'), 0), _to_int(option.get('display_spell_id'), 0)}
-        option_names = {str(option.get('name') or '').strip(), str(option.get('name_zh') or '').strip()}
-        if node_spell_ids.intersection(option_spell_ids) or (node_names - {''}).intersection(option_names - {''}):
-            return index
-    return 0
+    node_spell_ids.discard(0)
+    matches = [i for i, o in enumerate(options)
+               if node_spell_ids & {_to_int(o.get('spell_id')), _to_int(o.get('display_spell_id'))}]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _map_decoded_states_to_full_nodes(full_nodes, decoder_nodes, decoded_states):
@@ -207,7 +197,7 @@ def _map_decoded_states_to_full_nodes(full_nodes, decoder_nodes, decoded_states)
     mapped = {}
     for node in full_nodes or []:
         state = decoded_states.get(_build_node_key(node))
-        if state is None:
+        if state is None and (node.get('is_apex_talent') or node.get('row') is None):
             for alias in TalentBuildCodeService._node_alias_keys_for_matching(node):
                 state = decoder_by_alias.get(alias)
                 if state is not None:
@@ -266,25 +256,11 @@ def _merge_nodes_for_simulator(full_nodes, decoded_states=None, active_hero_subt
             payload['points'] = 1
             payload['selected'] = True
             payload['purchased'] = False
-        if payload.get('choice_options'):
-            selected_index = _choice_selection_for_node(payload, state) if state else _choice_selection_from_payload(payload)
+        if payload.get('choice_options') and not payload.get('is_apex_talent'):
+            selected_index = _choice_selection_from_payload(payload)
             payload['choice_selection'] = selected_index
-            options = payload.get('choice_options') or []
-            if 0 <= selected_index < len(options) and payload['selected']:
-                selected_option = options[selected_index]
-                if selected_option.get('display_spell_id'):
-                    payload['display_spell_id'] = selected_option.get('display_spell_id')
-                if selected_option.get('spell_id'):
-                    payload['spell_id'] = selected_option.get('spell_id')
-                if selected_option.get('talent_id'):
-                    payload['talent_id'] = selected_option.get('talent_id')
-                payload['icon'] = selected_option.get('icon') or ''
-                if selected_option.get('name'):
-                    payload['name'] = selected_option.get('name')
-                if selected_option.get('description'):
-                    payload['description'] = selected_option.get('description')
-                if selected_option.get('description_zh'):
-                    payload['description_zh'] = selected_option.get('description_zh')
+            if selected_index is not None and payload['selected'] and payload.get('is_choice_node') is not False:
+                apply_choice_display(payload, selected_index)
         merged.append(payload)
     return merged
 
@@ -352,12 +328,14 @@ def _active_hero_subtree(full_nodes, decoded_states=None, requested=None):
 
 def build_simulator_payload(class_name='', spec_name='', build_code='', hero_subtree=None, version_key='', profile_id=None):
     class_name, spec_name = _resolve_simulator_spec(class_name, spec_name, build_code)
-    profile = _load_profile_for_simulator(profile_id, class_name, spec_name)
+    talent_version = TalentVersionResolver.resolve(version_key=version_key, usage=TalentVersionResolver.USAGE_SIMULATOR)
+    profile = None
+    if getattr(talent_version, 'branch', 'retail') == 'retail':
+        profile = _load_profile_for_simulator(profile_id, class_name, spec_name)
     profile_talents = getattr(profile, 'talents_json', None) if profile else None
     profile_build_code = str(getattr(profile, 'talent_build_code', '') or '').strip() if profile else ''
     build_code = str(build_code or profile_build_code or '').strip()
 
-    talent_version = TalentVersionResolver.resolve(version_key=version_key, usage=TalentVersionResolver.USAGE_SIMULATOR)
     provider = TalentMetadataProvider(talent_version=talent_version, version_key=version_key, usage=TalentVersionResolver.USAGE_SIMULATOR)
     full_nodes = _filter_hero_subtrees_for_spec(
         provider.get_full_tree_nodes(class_name, spec_name),
@@ -365,7 +343,17 @@ def build_simulator_payload(class_name='', spec_name='', build_code='', hero_sub
         spec_name,
     )
     decoder_nodes = provider.get_decoder_node_list(class_name) if build_code else []
-    decoded_states = TalentBuildCodeDecoder.decode_node_states(build_code, decoder_nodes) if build_code and decoder_nodes else {}
+    decoded_states = {}
+    if build_code and not profile_talents:
+        decoded_states = TalentBuildCodeDecoder.decode_for_display(build_code, decoder_nodes, class_name, spec_name)
+    if decoded_states:
+        if not hero_subtree:
+            hero_subtree = TalentBuildCodeEncoder.selected_hero_subtree(
+                decoder_nodes, decoded_states, {n.get('db2_subtree_id') for n in full_nodes if n.get('tree_type') == 'hero'},
+            )
+        full_nodes = project_selected_slots(full_nodes, decoder_nodes, {
+            n['node_id'] for n in decoder_nodes if decoded_states.get(_build_node_key(n), {}).get('selected')
+        })
     decoded_states = _map_decoded_states_to_full_nodes(full_nodes, decoder_nodes, decoded_states)
     if profile_talents:
         merged_nodes = TalentBuildCodeService.build_full_payload(
@@ -375,12 +363,19 @@ def build_simulator_payload(class_name='', spec_name='', build_code='', hero_sub
             talents_json=profile_talents,
             talent_version=talent_version,
             version_key=version_key,
-            usage=TalentVersionResolver.USAGE_SIMULATOR,
+            usage=TalentVersionResolver.USAGE_SIMULATOR, validate_display=True,
         )
+        build_code = TalentBuildCodeService._extract_build_code_from_payload(merged_nodes) or build_code
         merged_nodes = [node for node in merged_nodes if not TalentBuildCodeService._extract_build_code_from_node(node)]
-        full_nodes = _filter_hero_subtrees_for_spec(merged_nodes, class_name, spec_name)
-        active_subtree = _active_hero_subtree(full_nodes, decoded_states=None, requested=hero_subtree)
-        merged_nodes = _merge_nodes_for_simulator(full_nodes, decoded_states=None, active_hero_subtree=active_subtree)
+        visible = _filter_hero_subtrees_for_spec(merged_nodes, class_name, spec_name)
+        selected = {_build_node_key(n): n for n in visible if n.get('selected')}
+        active_subtree = _active_hero_subtree(visible, decoded_states=selected, requested=None)
+        if hero_subtree:
+            active_subtree = _active_hero_subtree(full_nodes, decoded_states=selected, requested=hero_subtree)
+        if active_subtree and not any(n.get('db2_subtree_id') == active_subtree for n in visible):
+            visible.extend(n for n in full_nodes if n.get('tree_type') == 'hero'
+                           and n.get('db2_subtree_id') == active_subtree)
+        merged_nodes = _merge_nodes_for_simulator(visible, active_hero_subtree=active_subtree)
         build_code = TalentBuildCodeService._canonicalize_build_code_from_payload(
             merged_nodes,
             class_name=class_name,
@@ -406,7 +401,7 @@ def build_simulator_payload(class_name='', spec_name='', build_code='', hero_sub
         'active_hero_subtree': active_subtree,
         'render_model': render_model,
         'build_code': build_code or '',
-        'parse_status': 'success' if build_code and decoded_states else ('empty' if full_nodes else 'missing'),
+        'parse_status': 'success' if build_code and (decoded_states or profile_talents) else ('empty' if full_nodes else 'missing'),
     }
 
 
@@ -487,6 +482,9 @@ class PortalTalentSimulatorAPIView(View):
                 version_key=version_key,
                 profile_id=profile_id,
             )
+        except UnverifiedTalentCode as exc:
+            return JsonResponse({'success': False, 'parse_status': 'unverified', 'error': str(exc),
+                                 'build_code': build_code}, status=400)
         except Http404:
             return JsonResponse({'success': False, 'error': '未知职业或专精'}, status=404)
         except ValueError as exc:

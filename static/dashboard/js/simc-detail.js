@@ -90,9 +90,10 @@
     const sequenceRows = sampleSequence.map(item => `<tr><td class="right">${value(item.time)}</td><td class="right">${value(item.marker)}</td><td class="ability-name">${value(item.action)}${item.action_list ? `<small>${value(item.action_list)}</small>` : ''}</td><td>${value(item.target)}</td><td>${value(item.resources)}</td><td class="sequence-buffs">${value(item.buffs)}</td></tr>`).join('');
     const runRows = runs.map(run => `<tr><td>#${value(run.sequence)}</td><td><span class="status-dot ${statusKey(run.status)}"></span>${runStatus(run.status)}</td><td class="right">${number(run.result_summary?.dps)}</td><td>${value(run.started_at)}</td><td>${value(run.completed_at)}</td><td class="right"><button type="button" class="run-input-button" data-run-input data-task-id="${objectId}" data-run-id="${Number(run.id)}">查看 SimC 输入</button></td></tr>`).join('');
     const talentCandidate = row.mode_summary?.talent_candidate || null;
+    const talentVersion = row.use_ptr ? 'ptr' : 'retail';
     const thumbnailCode = row.talent_build_code || talentCandidate?.talent || talents.string || '';
     const talentValue = thumbnailCode ? `<code class="talent-code">${value(thumbnailCode)}</code>` : '报告未解析到天赋字符串';
-    const talentActions = thumbnailCode ? `<div class="talent-actions"><button type="button" class="run-input-button" data-copy-talent-code="${esc(thumbnailCode)}">复制天赋字符串</button><a class="primary-link" href="/portal/talents/?code=${encodeURIComponent(thumbnailCode)}" target="_blank" rel="noopener">打开天赋模拟器 <span aria-hidden="true">↗</span></a></div>` : '';
+    const talentActions = thumbnailCode ? `<div class="talent-actions"><button type="button" class="run-input-button" data-copy-talent-code="${esc(thumbnailCode)}">复制天赋字符串</button><a class="primary-link" href="/portal/talents/?version=${talentVersion}&amp;code=${encodeURIComponent(thumbnailCode)}" target="_blank" rel="noopener">打开天赋模拟器 <span aria-hidden="true">↗</span></a></div>` : '';
     const talentCandidateCard = talentCandidate?.talent
       ? card('候选方案', `<dl><div><dt>方案名称</dt><dd>${value(talentCandidate.name || row.candidate_label)}</dd></div><div><dt>完整天赋树字符串</dt><dd><code class="talent-code">${value(talentCandidate.talent)}</code></dd></div></dl>`, true)
       : '';
@@ -144,7 +145,7 @@
       ${completeReport}`;
     const thumbnail = root.querySelector('[data-simc-detail-talent-thumbnail]');
     if (thumbnail && window.TalentTreeThumbnail) {
-      window.TalentTreeThumbnail.mount(thumbnail, { buildCode: thumbnailCode }, { width: 480, borderRadius: 12 })
+      window.TalentTreeThumbnail.mount(thumbnail, { buildCode: thumbnailCode, versionKey: talentVersion }, { width: 480, borderRadius: 12 })
         .then(instance => { thumbnail.__talentTreeThumbnail = instance; })
         .catch(error => { if (error.name !== 'AbortError') console.error('天赋缩略图加载失败', error); });
     }

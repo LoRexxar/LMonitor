@@ -134,6 +134,23 @@ def _build_render_collections(tree_set, layout, build_state, build_code):
             tree_nodes.append(node_payload)
             render_nodes.append(node_payload)
 
+        # 同位置的非购买节点各有独立编码。保留两者和布局，让上层卡片也能读到同位赠送。
+        grants = {}
+        for item in tree_nodes:
+            if (item.get('selected') and item.get('purchased') is False and not item.get('is_choice_node')
+                    and not item.get('is_apex_talent') and 'x' in item and 'y' in item):
+                key = (item.get('db2_subtree_id'), item['x'], item['y'])
+                grants.setdefault(key, []).append(item)
+        for group in grants.values():
+            if len(group) < 2:
+                continue
+            for item in group:
+                others = [peer for peer in group if peer is not item and peer.get('name')]
+                item['shared_grant_text'] = ' '.join(
+                    f"同位置赠送「{peer['name']}」{peer.get('description_zh') or peer.get('description') or ''}"
+                    for peer in others
+                )
+
         # 英雄天赋树标题保持原样
         title = tree.title
         point_pools = _build_point_pools(tree.tree_type, tree_nodes)

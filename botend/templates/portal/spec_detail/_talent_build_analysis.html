@@ -27,7 +27,7 @@
             <div class="log-talent-primary-stat"><strong>{{ build.count }} <small>份</small></strong><span>本树 {{ group.total }} 份日志中占 {{ build.pct }}%</span></div>
         </div>
         <p>使用相同专精与英雄天赋的日志有 <strong>{{ group.template_family.count }} 份（{{ group.template_family.pct }}%）</strong>{% if group.template_family.variant_count > 1 %}，包含 {{ group.template_family.variant_count }} 种职业天赋搭配{% endif %}。</p>
-        {% include "portal/spec_detail/_talent_log_diagram.html" with render_model=group.template_render_model hero_name=group.hero_talent_name only %}
+        {% include "portal/spec_detail/_talent_log_diagram.html" with render_model=group.template_render_model hero_name=group.hero_talent_name talent_version=talent_version only %}
         {% include "portal/spec_detail/_talent_log_code.html" with primary=True %}
         <details class="log-talent-players"><summary>查看使用此模板的日志样本</summary>
             {% for player in build.top_players %}<div>{{ player.name }}{% if player.realm %}-{{ player.realm }}{% endif %} {% if player.dps_fmt %}· {{ player.dps_fmt }} {{ metric_unit|default:"DPS" }}{% endif %}</div>{% endfor %}

@@ -5,7 +5,7 @@ import re
 
 from botend.services.content_image_display import display_image_url
 from botend.templatetags.wow_tags import wow_icon_oss_url
-from botend.wow.talents.build_code import TalentBuildCodeDecoder
+from botend.wow.talents.build_code import TalentBuildCodeDecoder, UnverifiedTalentCode
 from botend.wow.talents.metadata import TalentMetadataProvider
 from botend.wow.talents.service import TalentBuildCodeService
 from botend.wow.talents.view_model import build_talent_view_model
@@ -23,11 +23,13 @@ def reference_trees(code, spec, version):
         provider = TalentMetadataProvider(talent_version=version)
         payload = TalentBuildCodeService.build_full_payload(
             class_name=identity[0], spec_name=identity[1], talent_build_code=code,
-            talent_version=version,
+            talent_version=version, validate_display=True,
         )
         model = build_talent_view_model(
             payload, class_name=identity[0], spec_name=identity[1], metadata_provider=provider,
         )['render_model']
+    except UnverifiedTalentCode as exc:
+        return {'trees': [], 'message': str(exc)}
     except ValueError:
         logger.warning('专精资料天赋代码解析失败：%s', spec['key'], exc_info=True)
         return {'trees': [], 'message': '当前天赋元数据无法解析此方案，仍可复制导入代码。'}

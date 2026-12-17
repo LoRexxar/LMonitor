@@ -259,7 +259,7 @@
         const params = {
             className: container.dataset.class || '',
             specName: container.dataset.spec || '',
-            versionKey: query.get('version') || container.dataset.version || '',
+            versionKey: query.get('branch') || query.get('version') || query.get('version_key') || container.dataset.version || '',
             buildCode: query.get('code') || '',
             heroSubtree: query.get('hero') || '',
             profileId: query.get('profile_id') || query.get('profile') || '',

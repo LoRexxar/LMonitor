@@ -10,8 +10,10 @@ from pathlib import Path
 from botend.constants.wow import SPEC_IDENTITY_MAP
 from botend.services.talent_source_retention import protect_sources
 
-from botend.wow.talents.build_code import TalentBuildCodeDecoder, TalentBuildCodeEncoder, _build_node_key, _node_alias_keys
-from botend.wow.talents.metadata import TalentMetadataProvider
+from botend.wow.talents.build_code import (
+    TalentBuildCodeDecoder, TalentBuildCodeEncoder, UnverifiedTalentCode, _build_node_key, _node_alias_keys,
+)
+from botend.wow.talents.metadata import TalentMetadataProvider, apply_choice_display, project_selected_slots
 from botend.wow.talents.parser import normalize_talent_payload
 from botend.wow.talents.view_model import build_talent_view_model
 from botend.wow.talents.versioning import TalentVersionResolver
@@ -44,20 +46,25 @@ class TalentBuildCodeService:
         build_code = cls.extract_build_code(talent_build_code, talents_json)
         if not build_code and talents_json:
             build_code = cls.encode_build_code_from_nodes(talents_json, class_name=class_name, spec_name=spec_name, talent_version=talent_version, version_key=version_key, usage=usage)
-        payload = cls.build_full_payload(
-            class_name=class_name,
-            spec_name=spec_name,
-            talent_build_code=build_code,
-            talents_json=talents_json,
-            talent_version=talent_version,
-            version_key=version_key,
-            usage=usage,
-        )
+        try:
+            payload = cls.build_full_payload(
+                class_name=class_name, spec_name=spec_name, talent_build_code=build_code,
+                talents_json=talents_json, talent_version=talent_version, version_key=version_key,
+                usage=usage, validate_display=True,
+            )
+        except UnverifiedTalentCode as exc:
+            return {
+                'talent_build_code': build_code,
+                'has_talent_build_code': True,
+                'talent_parse_status': 'unverified',
+                'talent_view_model': {},
+                'talent_render_model': {'build_code': build_code, 'warning': str(exc)},
+            }
         effective_build_code = cls._canonicalize_build_code_from_payload(
             payload,
             class_name=class_name,
             spec_name=spec_name,
-            reference_build_code=build_code,
+            reference_build_code=cls._extract_build_code_from_payload(payload) or build_code,
             talent_version=talent_version,
             version_key=version_key,
             usage=usage,
@@ -123,7 +130,9 @@ class TalentBuildCodeService:
         if not reference and branch == 'retail':
             reference = cls._find_reference_build_code(class_name, spec_name)
         if TalentBuildCodeDecoder.matches_spec(reference, class_name, spec_name):
-            return TalentBuildCodeEncoder.encode_node_states(reference, decoder_nodes, selected_nodes)
+            return TalentBuildCodeEncoder.encode_node_states(
+                reference, decoder_nodes, selected_nodes, active_hero_subtree=active_hero_subtree,
+            )
 
         spec_id = next((key for key, identity in SPEC_IDENTITY_MAP.items()
                         if identity == (class_name, spec_name)), None)
@@ -197,6 +206,8 @@ class TalentBuildCodeService:
             version_key=version_key,
             usage=usage,
         )
+        if canonical and reference.startswith(canonical) and not reference[len(canonical):].strip('A'):
+            return reference
         return canonical or ''
 
     @staticmethod
@@ -232,7 +243,9 @@ class TalentBuildCodeService:
         return nodes
 
     @classmethod
-    def build_full_payload(cls, class_name='', spec_name='', talent_build_code='', talents_json=None, talent_version=None, version_key='', usage=TalentVersionResolver.USAGE_PLAYER_TREE):
+    def build_full_payload(cls, class_name='', spec_name='', talent_build_code='', talents_json=None,
+                           talent_version=None, version_key='', usage=TalentVersionResolver.USAGE_PLAYER_TREE,
+                           *, validate_display=False):
         build_code = cls.extract_build_code(talent_build_code, talents_json)
         if not build_code and talents_json:
             build_code = cls.encode_build_code_from_nodes(talents_json, class_name=class_name, spec_name=spec_name, talent_version=talent_version, version_key=version_key, usage=usage)
@@ -269,11 +282,21 @@ class TalentBuildCodeService:
                 full_nodes = fallback['full_nodes']
                 decoder_nodes = fallback['decoder_nodes']
                 decoded_states = fallback['decoded_states']
+        if validate_display and build_code:
+            try:
+                decoded_states = TalentBuildCodeDecoder.decode_for_display(
+                    build_code, decoder_nodes, class_name, spec_name,
+                )
+            except UnverifiedTalentCode:
+                build_code, decoded_states = cls._recover_structured_display(
+                    build_code, selected_nodes, full_nodes, decoder_nodes, class_name, spec_name,
+                )
         if build_code and decoded_states and selected_nodes:
             decoded_states = cls._prefer_structured_nodes_when_build_code_looks_stale(
                 decoded_states,
                 selected_nodes,
                 decoder_nodes,
+                build_code=build_code,
                 class_name=class_name,
                 spec_name=spec_name,
             )
@@ -301,7 +324,9 @@ class TalentBuildCodeService:
                             if state and state.get('selected'):
                                 subtree_points[node.get('db2_subtree_id', 0)] += state.get('points', 0)
                     if subtree_points:
-                        active_subtree = max(subtree_points, key=subtree_points.get)
+                        active_subtree = TalentBuildCodeEncoder.selected_hero_subtree(
+                            decoder_nodes, decoded_states, subtree_points,
+                        ) or max(subtree_points, key=subtree_points.get)
                 if active_subtree is None and selected_nodes:
                     # Fallback to selected_nodes from talents_json
                     node_id_to_subtree = {}
@@ -349,6 +374,34 @@ class TalentBuildCodeService:
                 'points': 0,
             })
         return merged_nodes
+
+    @staticmethod
+    def _recover_structured_display(build_code, selected_nodes, full_nodes, decoder_nodes, class_name, spec_name):
+        """旧码错位时仅用同版可核实的结构化条目，不继承旧码的赠送位或隐藏选择器。"""
+        selected = [n for n in selected_nodes if int(n.get('points') or 0) > 0]
+        if not selected:
+            raise UnverifiedTalentCode()
+        if not decoder_nodes:
+            # 旧角色可能仅有单选底图和法术标识，可以画出确切选点但不能重编码。
+            singles = {_build_node_key(n): n for n in full_nodes if not n.get('choice_options')}
+            states = {}
+            for node in selected:
+                key = _build_node_key(node)
+                if key not in singles or not node.get('spell_id') or node['spell_id'] != singles[key].get('spell_id'):
+                    raise UnverifiedTalentCode()
+                states[key] = dict(points=node['points'], selected=True, is_choice_node=False)
+            return build_code, states
+
+        entries = {o['node_id'] for n in decoder_nodes for o in (n, *(n.get('choice_options') or ()))
+                   if o.get('node_id')}
+        spec_id = next((k for k, identity in SPEC_IDENTITY_MAP.items() if identity == (class_name, spec_name)), None)
+        if not spec_id or any(n.get('node_id') not in entries for n in selected):
+            raise UnverifiedTalentCode()
+        code = TalentBuildCodeEncoder.encode_for_spec(spec_id, decoder_nodes, selected)
+        states = TalentBuildCodeDecoder.decode_for_display(code, decoder_nodes, class_name, spec_name)
+        if not states or sum(n['points'] for n in states.values()) < sum(int(n['points']) for n in selected):
+            raise UnverifiedTalentCode()
+        return code, states
 
     @staticmethod
     def _version_cache_key(talent_version=None, version_key='', usage=TalentVersionResolver.USAGE_SIMULATOR):
@@ -456,7 +509,8 @@ class TalentBuildCodeService:
         return False
 
     @staticmethod
-    def _prefer_structured_nodes_when_build_code_looks_stale(decoded_states, selected_nodes, decoder_nodes, class_name='', spec_name=''):
+    def _prefer_structured_nodes_when_build_code_looks_stale(decoded_states, selected_nodes, decoder_nodes,
+                                                            class_name='', spec_name='', build_code=''):
         """Fallback to structured talents when a stored build code is clearly stale.
 
         Some historical PlayerSpecTopPlayer/Ranking rows contain Blizzard import
@@ -533,6 +587,13 @@ class TalentBuildCodeService:
         if not ((selected_hero > 0 and decoded_hero < selected_hero) or (selected_total and decoded_total < selected_total - 5) or missing_multi_point_nodes or has_structured_misalignment):
             return decoded_states
 
+        # 同一角色可能同时保留两套完整配装。当前专精位流完整且没有丢点时，
+        # 不能因为旧结构化配装选择了另一棵英雄树，就覆盖整套导入码。
+        if (decoded_total >= selected_total and decoded_hero >= selected_hero
+                and TalentBuildCodeDecoder.matches_spec(build_code, class_name, spec_name)
+                and TalentBuildCodeDecoder.decode_node_states(build_code, decoder_nodes, strict=True)):
+            return decoded_states
+
         structured_states = {
             key: {
                 'selected': True,
@@ -558,6 +619,9 @@ class TalentBuildCodeService:
             return merged_states
 
         merged_states = dict(structured_states)
+        canonical = TalentBuildCodeEncoder._build_selected_lookup(selected_lookup.values(), decoder_nodes)
+        for key, state in canonical.items():
+            merged_states[key] = dict(state, selected=True, is_choice_node='choice_selection' in state)
         for node in decoder_nodes or []:
             if not node.get('is_apex_talent'):
                 continue
@@ -608,6 +672,11 @@ class TalentBuildCodeService:
             for alias in TalentBuildCodeService._node_alias_keys_for_matching(node):
                 selected_alias_lookup.setdefault(alias, dict(node))
 
+        if decoder_nodes and decoded_states:
+            full_nodes = project_selected_slots(full_nodes, decoder_nodes, {
+                n['node_id'] for n in decoder_nodes
+                if decoded_states.get(_build_node_key(n), {}).get('selected')
+            })
         decoded_alias_lookup = {}
         if decoded_states:
             alias_source_nodes = list(full_nodes or []) + list(decoder_nodes or []) + list(selected_nodes or [])
@@ -625,7 +694,11 @@ class TalentBuildCodeService:
             payload = dict(base_node)
             key = TalentBuildCodeService._build_node_key(payload)
             selected_node = selected_lookup.get(key) or TalentBuildCodeService._find_selected_node_by_alias(payload, selected_alias_lookup)
-            decoded_state = decoded_states.get(key) or TalentBuildCodeService._find_decoded_state_by_alias(payload, decoded_alias_lookup) or {}
+            decoded_state = decoded_states.get(key)
+            if not decoder_nodes or payload.get('is_apex_talent') or payload.get('row') is None:
+                decoded_state = decoded_state or TalentBuildCodeService._find_decoded_state_by_alias(payload, decoded_alias_lookup)
+            elif has_build_code:
+                selected_node = None
 
             # metadata enrichment from raw talents_json (name/icon/max_points/parents)
             if selected_node:
@@ -663,20 +736,7 @@ class TalentBuildCodeService:
                     payload['choice_selection'] = int(decoded_state.get('choice_selection') or 0)
                     if payload.get('choice_options') and decoded_state.get('is_choice_node') and decoded_state.get('choice_selection') is not None:
                         selected_index = int(decoded_state.get('choice_selection') or 0)
-                        options = payload.get('choice_options') or []
-                        if 0 <= selected_index < len(options):
-                            selected_option = options[selected_index]
-                            if selected_option.get('display_spell_id'):
-                                payload['display_spell_id'] = selected_option.get('display_spell_id')
-                            if selected_option.get('spell_id'):
-                                payload['spell_id'] = selected_option.get('spell_id')
-                            if selected_option.get('talent_id'):
-                                payload['talent_id'] = selected_option.get('talent_id')
-                            # The outer node starts with the first option's display
-                            # metadata. Move all display fields together with the ID;
-                            # missing selected-option text must not inherit its peer.
-                            for field in ('name', 'name_zh', 'icon', 'description', 'description_zh'):
-                                payload[field] = selected_option.get(field) or ''
+                        apply_choice_display(payload, selected_index)
                 else:
                     # build code 可用但节点未解码 → 明确标为未选中
                     payload['points'] = 0

@@ -775,3 +775,80 @@ class TalentMetadataProvider:
         if key == 'name' and isinstance(current, str):
             return current == '未命名天赋' or current.startswith('技能ID ')
         return False
+
+
+def project_selected_slots(full_nodes, decoder_nodes, selected_ids):
+    """同一坐标可能含多个专精的节点，仅按实际选中的 Entry 还原对应 DB2 节点。"""
+    def slot(node):
+        return (node.get('tree_type'), node.get('db2_subtree_id') or 0, node.get('row'), node.get('column'))
+
+    def entries(node):
+        return {node.get('node_id'), *(o.get('node_id') for o in node.get('choice_options') or ())}
+
+    # 同法术去重时，底图会折叠坐标略有偏差的单选别名。先按 Entry 反查底图，
+    # 保持底图坐标，不再用近似坐标或同名法术猜测身份。
+    groups = {}
+    slots = {}
+    for node in full_nodes:
+        key = slot(node)
+        if None in key or node.get('is_apex_talent'):
+            continue
+        groups.setdefault(key, []).append(node)
+        for entry in entries(node).union(node.get('node_aliases') or ()) & selected_ids:
+            slots[entry] = key
+
+    selected = {}
+    for node in decoder_nodes:
+        if node.get('is_apex_talent') or node.get('tree_type') == 'hero_anchor':
+            continue
+        for entry in entries(node) & slots.keys():
+            key = slots[entry]
+            if key[:2] == slot(node)[:2]:
+                selected.setdefault(key, []).append(node)
+
+    replacements = {}
+    for key, choices in selected.items():
+        # 同位的赠送节点可以同时存在，不能仅凭坐标去掉真实选点。
+        if len(choices) != 1:
+            continue
+        group = groups[key]
+        chosen = choices[0]
+        if len(group) == 1 and chosen.get('node_id') == group[0].get('node_id'):
+            # 不用职业级资料覆盖专精底图已过滤的隐藏选项、赠送标志和说明。
+            visible = group[0].get('choice_options') or ()
+            if not chosen.get('choice_options') or [o.get('node_id') for o in visible] == [
+                    o.get('node_id') for o in chosen['choice_options']]:
+                continue
+        aliases = set()
+        for node in group:
+            aliases.update(entries(node))
+            aliases.update(node.get('node_aliases') or ())
+        aliases.discard(None)
+        base = next((n for n in group if n.get('talent_id') == chosen.get('talent_id')), group[0])
+        projected = dict(base)
+        if entries(chosen) <= aliases:
+            projected.update(chosen, row=base['row'], column=base['column'])
+        elif chosen.get('node_id') != base.get('node_id'):
+            continue
+        projected['node_aliases'] = sorted(aliases)
+        projected['parents'] = list(dict.fromkeys(parent for n in group for parent in n.get('parents') or ()))
+        replacements[key] = projected
+    result = []
+    for node in full_nodes:
+        key = slot(node)
+        if key not in replacements or node.get('is_apex_talent'):
+            result.append(node)
+        elif node is groups[key][0]:
+            result.append(replacements[key])
+    return result
+
+
+def apply_choice_display(node, index):
+    options = node.get('choice_options') or ()
+    if not 0 <= index < len(options):
+        return
+    option = options[index]
+    node['spell_id'] = option.get('spell_id') or option.get('display_spell_id')
+    node['display_spell_id'] = option.get('display_spell_id')
+    for field in ('name', 'name_zh', 'icon', 'description', 'description_zh'):
+        node[field] = option.get(field) or ''

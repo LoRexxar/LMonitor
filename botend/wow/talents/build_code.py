@@ -8,6 +8,11 @@ BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345678
 BASE64_LOOKUP = {char: index for index, char in enumerate(BASE64_ALPHABET)}
 
 
+class UnverifiedTalentCode(ValueError):
+    def __init__(self):
+        super().__init__('当前版本无法可靠还原这段天赋代码，已保留原码。')
+
+
 class TalentBuildCodeDecoder:
     HEADER_VERSION_BITS = 8
     SPEC_ID_BITS = 16
@@ -40,16 +45,31 @@ class TalentBuildCodeDecoder:
         return cls.resolve_spec_identity(build_code) == (class_name, spec_name)
 
     @classmethod
-    def decode_node_states(cls, build_code, full_nodes):
+    def decode_node_states(cls, build_code, full_nodes, *, strict=False):
+        return cls._decode(build_code, full_nodes, strict=strict) or {}
+
+    @classmethod
+    def decode_for_display(cls, build_code, full_nodes, class_name, spec_name):
+        if not cls.matches_spec(build_code, class_name, spec_name):
+            raise UnverifiedTalentCode()
+        states = cls._decode(build_code, full_nodes, strict=True, allow_zero_tail=True)
+        if states is None:
+            raise UnverifiedTalentCode()
+        return states
+
+    @classmethod
+    def _decode(cls, build_code, full_nodes, *, strict, allow_zero_tail=False):
         build_code = str(build_code or '').strip()
         if not build_code or not full_nodes:
-            return {}
+            return None
 
         stream = _ImportBitStream(build_code)
         if stream.total_bits < (cls.HEADER_VERSION_BITS + cls.SPEC_ID_BITS + cls.TREE_HASH_BITS):
-            return {}
+            return None
 
-        stream.extract(cls.HEADER_VERSION_BITS)
+        version = stream.extract(cls.HEADER_VERSION_BITS)
+        if strict and version != DEFAULT_HEADER_VERSION:
+            return None
         stream.extract(cls.SPEC_ID_BITS)
         for _ in range(16):
             stream.extract(8)
@@ -77,6 +97,8 @@ class TalentBuildCodeDecoder:
                     is_choice_node = stream.extract(1) == 1
                     if is_choice_node:
                         choice_selection = stream.extract(2)
+                        if strict and choice_selection >= len(node.get('choice_options') or ()):
+                            return None
 
             if not is_selected:
                 continue
@@ -99,6 +121,13 @@ class TalentBuildCodeDecoder:
                 'is_choice_node': is_choice_node,
                 'choice_selection': choice_selection,
             }
+        if strict:
+            remaining = stream.total_bits - stream.bits_read
+            if remaining < 0 or (not allow_zero_tail and remaining >= 6):
+                return None
+            # 旧预设可携带末尾未选节点。只接受完整读完当前节点后的全零填充。
+            if allow_zero_tail and (stream.remaining_value or any(stream.values[stream.index + 1:])):
+                return None
         return states
 
     @staticmethod
@@ -153,7 +182,7 @@ class TalentBuildCodeEncoder:
     """使用同版本节点位序生成并校验 Blizzard 导入字符串。"""
 
     @classmethod
-    def encode_node_states(cls, reference_build_code, full_nodes, selected_nodes):
+    def encode_node_states(cls, reference_build_code, full_nodes, selected_nodes, *, active_hero_subtree=None):
         reference_build_code = str(reference_build_code or '').strip()
         if not reference_build_code or not full_nodes:
             return ''
@@ -190,24 +219,32 @@ class TalentBuildCodeEncoder:
         # absent from the active simulator subtree. They are not user-spendable,
         # so preserve their reference bits unless the visible payload supplies
         # that same canonical node.
+        active = _to_int(active_hero_subtree)
+        inactive = {_build_node_key(n) for n in ordered_nodes if active and n.get('tree_type') == 'hero'
+                    and n.get('db2_subtree_id') and n['db2_subtree_id'] != active}
+        # 多树预设只编辑当前可见树，保留未打开树的原始选点。手动切树时则去掉旧树。
+        preserve_hidden = active and cls.selected_hero_subtree(ordered_nodes, reference_states, {
+            n.get('db2_subtree_id') for n in ordered_nodes if n.get('tree_type') == 'hero'
+        }) == active
         for key, state in reference_states.items():
             if (
-                state.get('purchased') is False
+                (preserve_hidden if key in inactive else state.get('purchased') is False)
                 and key not in selected_lookup
                 and key not in explicit_selected_keys
             ):
                 selected_lookup[key] = dict(state)
 
-        hidden_selector_keys = {
-            _build_node_key(node)
-            for node in ordered_nodes
-            if cls._is_hidden_hero_selector(node)
-        }
-        for key in hidden_selector_keys:
+        for node in ordered_nodes:
+            if not cls._is_hidden_hero_selector(node):
+                continue
+            key = _build_node_key(node)
             if key in selected_lookup or key in explicit_selected_keys:
                 continue
             state = reference_states.get(key)
-            if state:
+            index = cls._hero_choice_index(node.get('choice_options') or [], active) if active else None
+            if state and index is not None:
+                selected_lookup[key] = dict(state, choice_selection=index)
+            elif state:
                 selected_lookup[key] = dict(state)
         return cls._encode_states(writer, ordered_nodes, selected_lookup)
 
@@ -256,6 +293,19 @@ class TalentBuildCodeEncoder:
         for value in tree_hash_bytes:
             writer.write(value, 8)
         return cls._encode_states(writer, ordered_nodes, selected_lookup)
+
+    @classmethod
+    def selected_hero_subtree(cls, nodes, states, subtrees):
+        """多树预设优先采用已购买的隐藏选择器，缺失或冲突时由调用方按点数回退。"""
+        choices = set()
+        for node in nodes:
+            if not cls._is_hidden_hero_selector(node):
+                continue
+            state = states.get(_build_node_key(node)) or {}
+            if state.get('is_choice_node') and state.get('choice_selection') is not None:
+                choices.update(h for h in subtrees if h and cls._hero_choice_index(
+                    node.get('choice_options') or [], h) == state['choice_selection'])
+        return next(iter(choices)) if len(choices) == 1 else None
 
     @staticmethod
     def _hero_choice_index(options, subtree):
@@ -316,10 +366,13 @@ class TalentBuildCodeEncoder:
     def _build_selected_lookup(selected_nodes, ordered_nodes, explicit_keys=None):
         ordered_lookup = {_build_node_key(node): node for node in ordered_nodes}
         alias_lookup = {}
+        entry_lookup = {}
         for key, node in ordered_lookup.items():
             for alias in _node_alias_keys(node):
                 alias_lookup.setdefault(alias, key)
             for option in node.get('choice_options') or []:
+                if option.get('node_id'):
+                    entry_lookup[(node.get('tree_type') or 'spec', option['node_id'])] = key
                 for alias in _node_alias_keys(dict(option, tree_type=node.get('tree_type') or 'spec')):
                     alias_lookup.setdefault(alias, key)
         lookup = {}
@@ -328,6 +381,8 @@ class TalentBuildCodeEncoder:
                 continue
             points = int(selected.get('points') or selected.get('rank') or 0)
             key = _build_node_key(selected)
+            if key not in ordered_lookup:
+                key = entry_lookup.get((selected.get('tree_type') or 'spec', selected.get('node_id')))
             if not key or key not in ordered_lookup:
                 for alias in _node_alias_keys(selected):
                     mapped_key = alias_lookup.get(alias)
@@ -381,8 +436,10 @@ class _ImportBitStream:
         self.extracted_bits = 0
         self.remaining_value = self.values[0] if self.values else 0
         self.total_bits = len(self.values) * 6
+        self.bits_read = 0
 
     def extract(self, bit_width):
+        self.bits_read += bit_width
         if self.index >= len(self.values):
             return 0
         value = 0
@@ -454,7 +511,7 @@ def _resolve_choice_selection(base_node, selected_node):
         explicit_selection = selected_node.get('choiceSelection')
     if explicit_shape is False:
         return None
-    if explicit_shape is True:
+    if explicit_shape is True and explicit_selection is not None:
         try:
             index = int(explicit_selection or 0)
         except (TypeError, ValueError):
@@ -472,26 +529,17 @@ def _resolve_choice_selection(base_node, selected_node):
         except (TypeError, ValueError):
             index = 0
         return max(0, min(len(options) - 1, index))
-    selected_ids = {
-        _to_int(selected_node.get('display_spell_id')),
-        _to_int(selected_node.get('spell_id')),
-        _to_int(selected_node.get('talent_id')),
-        _to_int(selected_node.get('talentID')),
-        _to_int(selected_node.get('spellID')),
-    }
-    selected_ids.discard(None)
+    entry = _to_int(selected_node.get('node_id') or selected_node.get('nodeID'))
     for index, option in enumerate(options):
-        option_ids = {
-            _to_int(option.get('display_spell_id')),
-            _to_int(option.get('spell_id')),
-            _to_int(option.get('talent_id')),
-            _to_int(option.get('talentID')),
-            _to_int(option.get('spellID')),
-        }
-        option_ids.discard(None)
-        if selected_ids & option_ids:
+        if entry and entry == _to_int(option.get('node_id')):
             return index
-    return 0
+
+    def spells(node):
+        return {_to_int(node.get(field)) for field in ('spell_id', 'display_spell_id', 'spellID')} - {None, 0}
+
+    selected_spells = spells(selected_node)
+    matches = [i for i, option in enumerate(options) if selected_spells & spells(option)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _to_int(value):

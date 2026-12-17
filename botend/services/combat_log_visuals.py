@@ -24,7 +24,7 @@ from botend.services.content_image_display import display_image_url
 from botend.services.combat_replay_activity import published_spell_icon, spell_icons
 from botend.services.wow_item_display import load_enchantment_catalog, load_item_display_metadata
 from botend.templatetags.wow_tags import wow_icon_oss_url
-from botend.wow.talents.metadata import TalentMetadataProvider
+from botend.wow.talents.metadata import TalentMetadataProvider, apply_choice_display, project_selected_slots
 from botend.wow.talents.render import build_talent_render_model
 from botend.wow.talents.versioning import TalentVersionResolver
 
@@ -263,7 +263,9 @@ def _build_talent_tree(entries, class_name, spec_name, provider):
     ranks = {entry: (rank, trait) for entry, rank, trait, _ in entries}
     nodes = []
     matched = set()
-    for node in provider.get_full_tree_nodes(class_name, spec_name):
+    full = provider.get_full_tree_nodes(class_name, spec_name)
+    decoder = provider.get_decoder_node_list(class_name)
+    for node in project_selected_slots(full, decoder, ranks.keys()):
         options = node.get("choice_options") or []
         candidates = {item.get("node_id"): item for item in [node, *options] if item.get("node_id")}
         selected = [ident for ident in {*candidates, *(node.get("node_aliases") or [])} & ranks.keys()
@@ -273,11 +275,11 @@ def _build_talent_tree(entries, class_name, spec_name, provider):
         points = 0
         if selected:
             ident = min(selected)
-            option = candidates.get(ident) or node
             points = sum(ranks[key][0] for key in selected)
             choice = next((i for i, item in enumerate(options) if item.get("node_id") == ident), None)
-            node = dict(node, **{key: option.get(key) for key in ("name", "name_zh", "icon", "description", "description_zh", "spell_id")},
-                        choice_selection=choice)
+            node = dict(node, choice_selection=choice)
+            if choice is not None and not node.get("is_apex_talent"):
+                apply_choice_display(node, choice)
             matched.update(selected)
         nodes.append(dict(node, points=points, selected=bool(points)))
     unmatched = ranks.keys() - matched

@@ -7,6 +7,7 @@ from django.test import Client, TestCase
 from django.test.utils import CaptureQueriesContext
 
 from botend.models import (
+    DashboardUserGroup, DashboardUserGroupMembership,
     SimcApl, SimcBackendBinary, SimcBenchmarkPanel, SimcContentTemplate,
     SimcProfile, SimcTalentString,
 )
@@ -133,11 +134,17 @@ class SimcBenchmarkOptionsApiTests(TestCase):
         )
 
     def test_options_project_talent_string_without_profile_class_field(self):
+        group = DashboardUserGroup.objects.create(name='基准测试', permission_codes=['simc.benchmarks'])
+        DashboardUserGroupMembership.objects.create(user=self.owner, group=group)
         talent = SimcTalentString.objects.create(
             name='Fury talent', spec='warrior_fury', talent='BUILD',
             owner_user_id=self.owner.id, is_active=True, is_selectable=True,
         )
 
+        ptr = SimcTalentString.objects.create(
+            name='测试服预设', spec='warrior_fury', talent='PTRBUILD', is_system=True,
+            system_key='simc_upstream:ptr:warrior_fury', is_active=True, is_selectable=True,
+        )
         response = self.client.get('/api/simc-benchmarks/options/')
 
         self.assertEqual(response.status_code, 200)
@@ -145,6 +152,8 @@ class SimcBenchmarkOptionsApiTests(TestCase):
         projected = next(row for row in rows if row['id'] == talent.id)
         self.assertEqual(projected['spec_key'], 'warrior_fury')
         self.assertEqual(projected['canonical_spec'], 'warrior_fury')
+        self.assertFalse(projected['use_ptr'])
+        self.assertTrue(next(row for row in rows if row['id'] == ptr.id)['use_ptr'])
 
     def test_options_publish_exact_fight_styles_accepted_by_current_simc_source(self):
         data = self.client.get('/api/simc-benchmarks/options/').json()['data']

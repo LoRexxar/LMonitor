@@ -29,9 +29,9 @@ let editorReturnFocus = null, historyReturnFocus = null, historyPanelId = null, 
 const $ = (selector, scope=document) => scope.querySelector(selector);
 const $$ = (selector, scope=document) => Array.from(scope.querySelectorAll(selector));
 function el(tag, attrs={}, text='') { const node=document.createElement(tag); Object.entries(attrs).forEach(([key,value])=>{ if(key==='class') node.className=value; else if(key==='dataset') Object.assign(node.dataset,value); else if(key==='checked') node.checked=!!value; else if(key==='disabled') node.disabled=!!value; else if(key==='selected') node.selected=!!value; else node.setAttribute(key,String(value)); }); if(text !== '') node.textContent=String(text); return node; }
-function mountBenchmarkTalentThumbnail(container,buildCode,width=300){
+function mountBenchmarkTalentThumbnail(container,buildCode,width,versionKey){
   if(!container||!buildCode||!window.TalentTreeThumbnail||container.__talentTreeThumbnail)return;
-  window.TalentTreeThumbnail.mount(container,{buildCode},{width,borderRadius:10})
+  window.TalentTreeThumbnail.mount(container,{buildCode,versionKey},{width,borderRadius:10})
     .then(instance=>{container.__talentTreeThumbnail=instance;})
     .catch(error=>{if(error.name!=='AbortError')console.error('天赋缩略图加载失败',error);});
 }
@@ -433,7 +433,7 @@ function updateSpecResources(card,selectedProfileId=null,selectedTalentIds=[],or
     const explicitApl=saved?.apl?.inherited?'':(saved?.apl?.id??saved?.apl_id??'');
     const input=el('input',{type:'checkbox',value,checked:selected.has(String(value)),dataset:{talentIncluded:String(value)}}),label=el('label',{class:'talent-select-chip'}),copy=el('span',{});
     copy.append(el('strong',{},name));if(detail)copy.append(el('small',{},detail));label.append(input,copy);
-    if(buildCode){const thumbnail=el('div',{class:'talent-select-thumbnail','data-talent-thumbnail-hover':''});label.append(thumbnail);const mount=()=>mountBenchmarkTalentThumbnail(thumbnail,buildCode,280);label.addEventListener('pointerenter',mount,{once:true});label.addEventListener('focusin',mount,{once:true});}
+    if(buildCode){const thumbnail=el('div',{class:'talent-select-thumbnail','data-talent-thumbnail-hover':''});label.append(thumbnail);const mount=()=>mountBenchmarkTalentThumbnail(thumbnail,buildCode,280,talent.use_ptr?'ptr':'retail');label.addEventListener('pointerenter',mount,{once:true});label.addEventListener('focusin',mount,{once:true});}
     picker.append(label);
     const inheritedApl=(resources?.resources?.apls||[]).find(item=>String(item.id)===String(talent.default_apl_id))?.name||'统一专精 APL（兼容回退）';
     const row=el('label',{class:'benchmark-variant-apl-row',dataset:{variantAplRow:String(value)}});row.hidden=!selected.has(String(value));const aplSelect=el('select',{dataset:{talentApl:String(value)},title:'此天赋变体的 APL；留在继承项时使用天赋默认 APL'});
@@ -775,7 +775,7 @@ function renderOptionGainDetails(profileDetail,simulationDetail,audit,coordinate
   if(additionalSimcInput){const section=el('section',{class:'benchmark-option-detail-section'});section.append(el('h5',{},'附加 SimC 输入'),el('pre',{class:'benchmark-option-detail-additional-input'},additionalSimcInput));body.append(section);}
   const talentName=profileDetail.talents?.display_name||profileDetail.talents?.name||'无法获取',talentCode=profileDetail.talents?.build_code,heroTalent=coordinate?.labels?.hero_talent||'无法获取';
   appendOptionGainDetailSection(body,'天赋',[["当前天赋",talentName],["英雄天赋",heroTalent],["Build Code",talentCode]]);
-  if(talentCode){const thumbnail=el('div',{class:'benchmark-result-talent-thumbnail','data-benchmark-result-talent-thumbnail':''});body.prepend(thumbnail);mountBenchmarkTalentThumbnail(thumbnail,talentCode,420);}
+  if(talentCode){const thumbnail=el('div',{class:'benchmark-result-talent-thumbnail','data-benchmark-result-talent-thumbnail':''});body.prepend(thumbnail);mountBenchmarkTalentThumbnail(thumbnail,talentCode,420,profileDetail.talent_version||(profileDetail.is_ptr?'ptr':'retail'));}
   const equipment=Array.isArray(profileDetail.equipment)?profileDetail.equipment:[];
   if(equipment.length){ const section=el('section',{class:'benchmark-option-detail-section'}), list=el('div',{class:'benchmark-option-detail-equipment'}); equipment.forEach(item=>{ const name=item?.display_name||item?.name_zh||item?.name||`#${item?.item_id||'—'}`, meta=[item?.item_level?`装等 ${item.item_level}`:'',item?.enchant?.display_name?`附魔：${item.enchant.display_name}`:''].filter(Boolean).join(' · '), tooltip=String(item?.tooltip||item?.display_description||'').trim(), attrs={class:'benchmark-option-detail-equipment-row'}; if(tooltip){attrs['data-wow-item-tooltip']=tooltip;attrs['data-wow-item-tooltip-name']=name;attrs.tabindex='0';} const row=el('div',attrs); row.append(el('span',{class:'benchmark-option-detail-slot'},item?.slot_label||item?.slot||'装备'),el('strong',{},name)); if(meta) row.append(el('small',{},meta)); list.append(row); }); section.append(el('h5',{},`装备 (${equipment.length})`),list); body.append(section); }
   if(!body.childElementCount) body.append(el('p',{class:'benchmark-empty'},'该 Profile 没有可展示的配置内容'));

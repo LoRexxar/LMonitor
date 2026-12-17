@@ -41,7 +41,7 @@
     };
 
     const state = {
-        versionKey: new URLSearchParams(location.search).get('version') || page.dataset.defaultVersion || 'retail',
+        versionKey: linkVersion(new URLSearchParams(location.search)) || page.dataset.defaultVersion || 'retail',
         className: page.dataset.initialClass || 'DeathKnight',
         specName: page.dataset.initialSpec || 'Blood',
         buildCode: new URLSearchParams(location.search).get('code') || '',
@@ -137,38 +137,48 @@
         els.specSelect.value = state.specName;
     }
 
-    async function loadTree({revealHero = ''} = {}) {
-        invalidateEncode();
-        state.treeLoading = true;
-        state.payload = null;
-        els.resetBtn.disabled = true;
-        els.copyUrlBtn.disabled = true;
-        state.nodes.clear();
-        state.parentKeysByChild.clear();
-        state.hoverKey = '';
-        state.detailsKey = '';
-        if (els.details.open) els.details.close();
-        page.toggleAttribute('data-touch-tree', touchLayout());
-        if (!revealHero || !touchLayout()) document.querySelector('.talent-hero-switcher')?.remove();
+    async function loadTree({revealHero = '', incoming = null} = {}) {
+        // 手动导入先校验，失败时保留当前编辑内容、版本和分享链接。
+        if (!incoming) {
+            invalidateEncode();
+            state.treeLoading = true;
+            state.payload = null;
+            els.resetBtn.disabled = true;
+            els.copyUrlBtn.disabled = true;
+            state.nodes.clear();
+            state.parentKeysByChild.clear();
+            state.hoverKey = '';
+            state.detailsKey = '';
+            if (els.details.open) els.details.close();
+            page.toggleAttribute('data-touch-tree', touchLayout());
+            if (!revealHero || !touchLayout()) document.querySelector('.talent-hero-switcher')?.remove();
+        }
         const loadRequestSeq = ++state.loadRequestSeq;
         if (state.loadAbortController) state.loadAbortController.abort();
         const controller = new AbortController();
         state.loadAbortController = controller;
-        hideTooltip('', true);
-        els.codeOutput.textContent = '正在加载当前天赋字符串…';
-        els.stageContainer.innerHTML = '<div class="talent-loading">正在加载天赋树...</div>';
-        updateSearch();
         const params = new URLSearchParams({class: state.className, spec: state.specName});
-        if (state.versionKey) params.set('version', state.versionKey);
-        if (state.buildCode) params.set('code', state.buildCode);
-        if (state.heroSubtree) params.set('hero', state.heroSubtree);
-        if (state.profileId) params.set('profile_id', state.profileId);
+        if (incoming) {
+            params.set('version', incoming.version);
+            params.set('code', incoming.code);
+            if (incoming.hero) params.set('hero', incoming.hero);
+        } else {
+            hideTooltip('', true);
+            els.codeOutput.textContent = '正在加载当前天赋字符串…';
+            els.stageContainer.innerHTML = '<div class="talent-loading">正在加载天赋树...</div>';
+            updateSearch();
+            if (state.versionKey) params.set('version', state.versionKey);
+            if (state.buildCode) params.set('code', state.buildCode);
+            if (state.heroSubtree) params.set('hero', state.heroSubtree);
+            if (state.profileId) params.set('profile_id', state.profileId);
+        }
         let data;
         try {
             const res = await fetch(`/portal/api/talents/simulator/?${params.toString()}`, {signal: controller.signal});
             data = await res.json();
         } catch (error) {
             if (error.name === 'AbortError' || loadRequestSeq !== state.loadRequestSeq) return;
+            if (incoming) return toast('天赋树加载失败，请重试');
             invalidateEncode();
             state.treeLoading = false;
             els.resetBtn.disabled = false;
@@ -181,13 +191,23 @@
         }
         if (loadRequestSeq !== state.loadRequestSeq) return;
         if (!data.success) {
+            if (incoming) return toast(data.error || '天赋代码不可用');
             invalidateEncode();
             state.treeLoading = false;
             els.resetBtn.disabled = false;
             els.stageContainer.innerHTML = `<div class="talent-loading">${escapeHtml(data.error || '加载失败')}</div>`;
             updateSearch();
-            els.codeOutput.textContent = '当前导入字符串不可用';
+            els.codeOutput.textContent = state.buildCode || '当前导入字符串不可用';
+            els.copyCodeBtn.disabled = !state.buildCode;
             return;
+        }
+        if (incoming) {
+            state.profileId = '';
+            state.versionKey = incoming.version;
+            hideTooltip('', true);
+            if (els.details.open) els.details.close();
+            state.detailsKey = '';
+            state.hoverKey = '';
         }
         invalidateEncode();
         state.treeLoading = false;
@@ -209,7 +229,7 @@
         if (revealHero === state.heroSubtree && revealHero && touchLayout()) revealHeroTree(data.render_model);
         updateUrl(false);
         els.copyUrlBtn.disabled = false;
-        if (!state.buildCode) {
+        if (!state.buildCode || (revealHero && state.buildCode === params.get('code'))) {
             scheduleEncode();
         } else {
             els.codeOutput.textContent = state.buildCode;
@@ -232,7 +252,7 @@
                 if (node.purchased === undefined) node.purchased = true;
                 node.selected = !!node.selected || node.points > 0;
 
-                if (node.choice_selection == null) node.choice_selection = 0;
+                if (!node.selected && node.choice_selection == null) node.choice_selection = 0;
                 node.is_apex_talent = !!node.is_apex_talent;
                 node.point_pool = node.point_pool || (node.is_apex_talent ? 'apex' : (node.tree_type || 'spec'));
                 state.nodes.set(key, node);
@@ -288,10 +308,15 @@
         });
     }
 
-    function chooseHeroSubtree(subtreeId) {
+    async function chooseHeroSubtree(subtreeId) {
         if (!subtreeId || String(state.heroSubtree) === String(subtreeId)) return;
+        // 切树前先保存仍在防抖计时中的职业树和专精树选择。
+        if ((state.encodeTimer || state.encodeAbortController) && selectedNodesPayload().length) {
+            await encodeCurrent(invalidateEncode());
+            if (els.copyCodeBtn.disabled) return;
+        }
         state.heroSubtree = String(subtreeId);
-        state.buildCode = '';
+        state.profileId = '';
         loadTree({revealHero: state.heroSubtree});
     }
 
@@ -833,7 +858,7 @@
         }
         return `<div class="talent-floating-tooltip-options" role="group" aria-label="二选一天赋选项">
             ${options.map((option, index) => `
-                <button type="button" class="talent-floating-tooltip-option ${Number(node.choice_selection || 0) === index ? 'is-active' : ''}" data-option-index="${index}" ${option.is_unresolved ? 'disabled aria-disabled="true"' : ''}>
+                <button type="button" class="talent-floating-tooltip-option ${node.points > 0 && node.choice_selection === index ? 'is-active' : ''}" data-option-index="${index}" ${option.is_unresolved ? 'disabled aria-disabled="true"' : ''}>
                     ${talentIconMarkup(option)}
                     <span><strong>${escapeHtml(option.display_name || '未命名选项')}</strong><small>${escapeHtml(option.display_desc || '暂无描述')}</small></span>
                 </button>
@@ -1008,7 +1033,7 @@
         const focusedOption = document.activeElement?.dataset.detailsOption;
         els.detailsOptions.innerHTML = (node.choice_options || []).map((option, index) => {
             const name = option.display_name || '未命名选项';
-            const active = points > 0 && Number(node.choice_selection || 0) === index;
+            const active = points > 0 && node.choice_selection === index;
             const action = active ? '已选' : (points ? '切换至' : '选择并加点：') + name;
             const disabled = active || granted || option.is_unresolved || (!points && !selectable);
             return `<section class="talent-details-option">
@@ -1037,11 +1062,11 @@
         const wasSelected = Number(node.points || 0) > 0;
         node.choice_selection = index;
         state.profileId = '';
-        node.display_spell_id = option.display_spell_id || option.spell_id || node.display_spell_id;
-        node.spell_id = option.spell_id || node.spell_id;
+        node.display_spell_id = option.display_spell_id || option.spell_id || null;
+        node.spell_id = option.spell_id || option.display_spell_id || null;
         node.icon_url = option.icon_url || '';
-        node.display_name = option.display_name || node.display_name;
-        node.display_desc = option.display_desc || node.display_desc;
+        node.display_name = option.display_name || option.name_zh || option.name || '';
+        node.display_desc = option.display_desc || option.description_zh || option.description || '';
         if (!wasSelected) {
             selectNode(node, 1);
             return;
@@ -1100,7 +1125,10 @@
             return;
         }
         els.codeOutput.textContent = '正在生成最新导入字符串…';
-        state.encodeTimer = setTimeout(() => encodeCurrent(requestSeq), 250);
+        state.encodeTimer = setTimeout(() => {
+            state.encodeTimer = null;
+            encodeCurrent(requestSeq);
+        }, 250);
     }
 
     async function encodeCurrent(requestSeq) {
@@ -1156,15 +1184,21 @@
         history[push ? 'pushState' : 'replaceState']({}, '', url);
     }
 
-    function extractCode(raw) {
-        const value = String(raw || '').trim();
-        if (!value) return '';
-        try {
-            const url = new URL(value);
-            return url.searchParams.get('code') || value;
-        } catch (_) {
-            return value;
+    function linkVersion(params) {
+        return params.get('branch') || params.get('version') || params.get('version_key');
+    }
+
+    function importCode() {
+        const value = els.importInput.value.trim();
+        if (!value) return toast('请先粘贴天赋代码或分享链接');
+        const incoming = {code: value, version: state.versionKey};
+        if (URL.canParse(value)) {
+            const params = new URL(value).searchParams;
+            incoming.code = params.get('code') || value;
+            incoming.version = linkVersion(params) || incoming.version;
+            incoming.hero = params.get('hero') || '';
         }
+        loadTree({incoming});
     }
 
     async function copyText(text, fallback) {
@@ -1177,11 +1211,7 @@
         toast('已复制');
     }
 
-    els.importBtn.addEventListener('click', () => {
-        state.buildCode = extractCode(els.importInput.value);
-        state.profileId = '';
-        loadTree();
-    });
+    els.importBtn.addEventListener('click', importCode);
     els.searchInput?.addEventListener('input', updateSearch);
     els.searchClear?.addEventListener('click', () => {
         els.searchInput.value = '';
@@ -1189,11 +1219,7 @@
         els.searchInput.focus();
     });
     els.importInput.addEventListener('keydown', event => {
-        if (event.key === 'Enter') {
-            state.buildCode = extractCode(els.importInput.value);
-            state.profileId = '';
-            loadTree();
-        }
+        if (event.key === 'Enter') importCode();
     });
     els.resetBtn.addEventListener('click', () => {
         if (state.treeLoading) return;
@@ -1243,7 +1269,7 @@
         const params = new URLSearchParams(location.search);
         state.className = params.get('class') || state.className;
         state.specName = params.get('spec') || state.specName;
-        state.versionKey = params.get('version') || page.dataset.defaultVersion || state.versionKey;
+        state.versionKey = linkVersion(params) || page.dataset.defaultVersion || state.versionKey;
         state.buildCode = params.get('code') || '';
         state.heroSubtree = params.get('hero') || '';
         state.profileId = params.get('profile_id') || params.get('profile') || '';
