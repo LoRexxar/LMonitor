@@ -17,12 +17,15 @@ from botend.services.download_retention import download_lock
 from botend.services.journal_source import http_session
 from botend.services.ptr_mplus_atlas import client_data as client
 from botend.services.ptr_mplus_atlas.storage import lookup_ids
+from botend.services.ptr_mplus_atlas.portraits import prepare_portraits
 
 TABLES = (*client.SUPPLEMENTAL_TABLES, 'Creature', 'SpellInterrupts')
 MB = 1024 * 1024
 
 
 def download(session, endpoint, limit, **params):
+    if session is None:
+        raise ValueError(f'离线缺少已校验的素材 {endpoint}')
     with session.get('https://wago.tools/' + endpoint, params=params, timeout=(10, 120),
                      allow_redirects=False, stream=True) as response:
         if response.status_code != 200:
@@ -112,11 +115,20 @@ class Assets:
 
         self.ensure(path, f'api/casc/{fid}', 16 * MB, validate, version=self.build)
 
-    def prepare(self, db2, verified):
+    def prepare(self, db2, verified, lua=None):
         self.start()
         for name in TABLES:
             self.ensure(self.out / f'{name}.csv', f'db2/{name}/csv', 128 * MB,
                         lambda data: validate_csv(name, data), build=self.build, locale='zhCN')
+        for name in client.OPTIONAL_TABLES:
+            path = self.out / f'{name}.csv'
+            table = name.split('.')[0]
+            try:
+                self.ensure(path, f'db2/{table}/csv', 128 * MB, lambda data: validate_csv(table, data),
+                            build=self.build, locale='enUS' if name == 'CriteriaTree' or name.endswith('.enUS') else 'zhCN')
+            except (OSError, ValueError, RequestException, csv.Error):
+                if path.exists():
+                    raise
         supplemental = self.hashes.copy()
         maps = client.map_data(db2, self.out, {}, prepare=self.image)
         if not all(any(f['image'] for f in dungeon['floors']) for dungeon in maps.values()):
@@ -125,16 +137,20 @@ class Assets:
         observations = PtrAtlasSample.objects.filter(
             dungeon__build__zone_id=client.ZONE, dungeon__build__version__startswith='12.2.',
             dungeon__map_id__in=maps).values_list('observations', flat=True).iterator(chunk_size=20)
-        _, ids = lookup_ids(observations)
+        npcs, ids = lookup_ids(observations)
         ids.update(sid for dungeon in maps.values() for boss in dungeon['journal'] for sid in boss['spells'])
         client.spell_data(db2, self.out, ids, self.build, {}, prepare=self.image)
+        bosses = {boss['id'] for dungeon in maps.values() for boss in dungeon['journal']}
+        npcs.update(npc for npc, (jid, _) in client.JOURNAL_NPC_NAMES.items() if jid in bosses)
+        portraits, missing = prepare_portraits(self, db2, npcs, lua)
         manifest = dict(self.identity, verified_db2=verified, supplemental_db2=supplemental,
+                        portraits=portraits, missing_portraits=missing,
                         images={k: v for k, v in self.hashes.items() if k not in supplemental})
         path = self.out / 'atlas-source.json'
         if read_json(path) != manifest:
             atomic_json(path, manifest)
         client.build_sources(self.build, db2, self.out)
-        return f'副本 {len(maps)}，补充表 {len(supplemental)}，图片 {len(manifest["images"])}，本轮补取表和图片 {self.fetched}'
+        return f'副本 {len(maps)}，补充表 {len(supplemental)}，图片 {len(manifest["images"])}，头像 {len(portraits)}，缺图 {len(missing)}，本轮补取表和图片 {self.fetched}'
 
 
 class Command(BaseCommand):
@@ -144,6 +160,8 @@ class Command(BaseCommand):
         parser.add_argument('--build', required=True)
         parser.add_argument('--db2', required=True, type=Path)
         parser.add_argument('--out', required=True, type=Path)
+        parser.add_argument('--mdt-lua-dir', type=Path, help='本地 MDT 午夜副本 Lua 文件目录')
+        parser.add_argument('--offline', action='store_true', help='仅使用已校验的本地素材和头像')
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument('--dry-run', action='store_true')
         mode.add_argument('--apply', action='store_true')
@@ -157,8 +175,14 @@ class Command(BaseCommand):
                 if (out / 'atlas-source.json').exists():
                     client.build_sources(build, db2, out)
                 return f'本地预检通过，目标 wowxptr {build}，补充表 {len(TABLES)} 张。--apply 下载并校验图片。'
-            with download_lock(out), http_session() as session:
-                return Assets(build, out, session).prepare(db2, verified)
+            lua = options['mdt_lua_dir']
+            if lua and not lua.is_dir():
+                raise CommandError('MDT Lua 目录不存在')
+            with download_lock(out):
+                if options['offline']:
+                    return Assets(build, out, None).prepare(db2, verified, lua)
+                with http_session() as session:
+                    return Assets(build, out, session).prepare(db2, verified, lua)
         except (RequestException, OSError, ValueError, KeyError, TypeError, csv.Error,
                 Image.DecompressionBombError) as exc:
             raise CommandError(f'素材准备失败，修复后可在相同目录续传：{exc}') from exc

@@ -11,7 +11,7 @@ from io import BytesIO
 from django.utils.dateparse import parse_datetime
 from PIL import Image
 
-from botend.services.wow_instance_spell_text import is_translated_chinese
+from botend.services.wow_instance_spell_text import clean, is_section_title, is_translated_chinese
 from botend.services.journal_service import allowed_difficulties, section_tree
 from botend.services.journal_text import JournalText, grouped
 
@@ -32,6 +32,7 @@ SUPPLEMENTAL_TABLES = (
     'UiMapArtStyleLayer', 'UiMapArtTile', 'SpellDuration', 'SpellRadius', 'SpellRange', 'SpellCastTimes',
     'SpellDispelType', 'SpellMechanic', 'SpellAuraOptions', 'SpellCategories', 'JournalEncounterXDifficulty',
 )
+OPTIONAL_TABLES = ('ScenarioStep', 'CriteriaTree', 'Criteria', 'CreatureDisplayInfo', 'SpellName.enUS', 'Spell.enUS')
 REFERENCE_BUILD = '12.2.0.71371'
 SCHOOLS = ('物理', '神圣', '火焰', '自然', '冰霜', '暗影', '奥术')
 
@@ -106,14 +107,18 @@ def build_sources(build, db2, assets):
         if key == 'JournalEncounterXDifficulty' and not path.exists() and build == REFERENCE_BUILD:
             continue
         supplemental[path.name] = checksum(path)
-    for key in ('Creature', 'units', 'SpellInterrupts'):
+    for key in ('Creature', 'units', 'SpellInterrupts', *OPTIONAL_TABLES):
         path = assets / f'{key}.csv'
         if path.exists():
             supplemental[path.name] = checksum(path)
     scope = assets / 'atlas-source.json'
     if scope.exists():
         meta = json.loads(scope.read_bytes())
-        if (meta['branch'], meta['product'], meta['build'], meta['build_config'], meta['supplemental_db2']) != (
+        expected = meta['supplemental_db2'].copy()
+        for table in OPTIONAL_TABLES:
+            if f'{table}.csv' not in supplemental:
+                expected.pop(f'{table}.csv', None)
+        if (meta['branch'], meta['product'], meta['build'], meta['build_config'], expected) != (
                 'ptr', 'wowxptr', build, casc['build_config'], supplemental):
             raise ValueError('补充 DB2 与 CASC 来源清单和实际构建不一致')
         if meta.get('verified_db2', hashes) != hashes:
@@ -284,19 +289,116 @@ def creature_data(db2, source, ids, build):
     return names
 
 
-def spell_tables(db2, source, ids):
+def enemy_forces(source, observed):
+    """仅接受场景步骤下的部队计分树；用各本实际单位交叉确认归属。"""
+    if not all((source / f'{name}.csv').is_file() for name in ('ScenarioStep', 'CriteriaTree', 'Criteria')):
+        return {}
+    steps = {int(r.get('CriteriaTreeID') or 0) for r in rows(source / 'ScenarioStep.csv')} - {0}
+    trees = index(rows(source / 'CriteriaTree.csv'))
+    roots = {}
+    for key, row in trees.items():
+        if row.get('Description_lang') != 'Enemy Forces' or row.get('Operator') != '9':
+            continue
+        node, seen = key, set()
+        while node in trees and node not in steps and node not in seen:
+            seen.add(node)
+            node = int(trees[node].get('Parent') or trees[node].get('ParentID') or 0)
+        total = int(row.get('Amount') or 0)
+        if node in steps and total > 0:
+            roots[key] = total
+    children = defaultdict(list)
+    for row in trees.values():
+        parent = int(row.get('Parent') or row.get('ParentID') or 0)
+        if parent in roots:
+            children[int(row.get('CriteriaID') or 0)].append((parent, int(row.get('Amount') or 0)))
+    scores = defaultdict(lambda: defaultdict(set))
+    for row in rows(source / 'Criteria.csv'):
+        npc = int(row.get('Asset') or 0)
+        if row.get('Type') == '0' and npc > 0:
+            for parent, count in children.get(int(row['ID']), ()):
+                if 0 < count <= roots[parent]:
+                    scores[parent][canonical(npc)].add(count)
+    matches = defaultdict(list)
+    for parent, values in scores.items():
+        counts = {str(n): next(iter(v)) for n, v in values.items() if len(v) == 1}
+        hits = {mid: len(set(counts).intersection(str(canonical(n)) for n in npcs))
+                for mid, npcs in observed.items()}
+        best = max(hits.values(), default=0)
+        if best and list(hits.values()).count(best) == 1:
+            matches[max(hits, key=hits.get)].append((roots[parent], counts))
+    return {mid: dict(forces_total=group[0][0], forces=group[0][1])
+            for mid, group in matches.items() if all(pair == group[0] for pair in group)}
+
+
+def spell_key(name):
+    name = ' '.join((name or '').casefold().split())
+    return '' if '[dnt]' in name or is_section_title(name) else name
+
+
+def related_description(target, candidates):
+    texts = {}
+    for sid, data in sorted(candidates):
+        text = clean(data.get('description'))
+        if text and not data.get('description_from_spell_id'):
+            texts.setdefault(text, sid)
+    if len(texts) == 1:
+        text, sid = next(iter(texts.items()))
+        target.update(description=text, description_source='related', description_from_spell_id=sid)
+    elif texts:
+        target['description_ambiguous'] = True
+    return bool(texts)
+
+
+def spell_tables(db2, source, ids, relations=None):
     texts = index(rows(db2 / 'Spell.csv'))
+    english = source / 'Spell.enUS.csv'
+    if english.is_file():
+        for row in rows(english):
+            sid = int(row['ID'])
+            if not any((texts.get(sid, {}).get(k) or '').strip() for k in ('Description_lang', 'AuraDescription_lang')):
+                texts[sid] = row
     needed = set(ids)
-    pending = list(ids)
+    empty = {sid for sid in ids if not any((texts.get(sid, {}).get(k) or '').strip()
+             for k in ('Description_lang', 'AuraDescription_lang'))}
+    effects_path = db2 / 'SpellEffect.enUS.csv'
+    if empty and relations is not None:
+        links = defaultdict(lambda: [set(), set()])
+        for effect in rows(effects_path):
+            parent, child = int(effect['SpellID']), int(effect.get('EffectTriggerSpell') or 0)
+            if child and parent != child:
+                if child in empty:
+                    links[child][0].add(parent)
+                if parent in empty:
+                    links[parent][1].add(child)
+        linked = set(links)
+        for pairs in links.values():
+            linked.update(*pairs)
+        names = defaultdict(set)
+        blocked = set()
+        for path in (db2 / 'SpellName.csv', source / 'SpellName.enUS.csv'):
+            if not path.exists():
+                continue
+            for row in rows(path):
+                sid = int(row['ID'])
+                if sid in linked:
+                    name = row.get('Name_lang') or ''
+                    if '[dnt]' in name.casefold():
+                        blocked.add(sid)
+                    if spell_key(name):
+                        names[sid].add(spell_key(name))
+        for sid, pairs in links.items():
+            if sid not in blocked:
+                relations[sid] = [{i for i in group - blocked if names[i] & names[sid]} for group in pairs]
+                needed.update(*relations[sid])
+    pending = list(needed)
     while pending:
         row = texts.get(pending.pop(), {})
-        text = row.get('Description_lang', '') + row.get('AuraDescription_lang', '')
+        text = (row.get('Description_lang') or '') + (row.get('AuraDescription_lang') or '')
         for value in re.findall(r'\$(?:@spell\w+?)?(\d+)', text, flags=re.I):
             sid = int(value)
             if sid not in needed:
                 needed.add(sid)
                 pending.append(sid)
-    effects_path = db2 / 'SpellEffect.enUS.csv'
     effects = [row for row in rows(effects_path) if int(row['SpellID']) in needed]
     children = {int(row['EffectTriggerSpell']) for row in effects if int(row['EffectTriggerSpell']) > 0
                 and (int(row['Effect']) in TRIGGER_EFFECTS or int(row['EffectAura']) in {23, 227})}
@@ -307,6 +409,11 @@ def spell_tables(db2, source, ids):
     tables = dict(Spell=[texts[sid] for sid in needed if sid in texts],
                   SpellName=[r for r in rows(db2 / 'SpellName.csv') if int(r['ID']) in needed],
                   SpellEffect=effects, Difficulty=list(rows(db2 / 'Difficulty.csv')))
+    english_names = source / 'SpellName.enUS.csv'
+    if english_names.is_file():
+        named = {int(r['ID']) for r in tables['SpellName'] if r.get('Name_lang')}
+        tables['SpellName'].extend(r for r in rows(english_names)
+                                   if int(r['ID']) in needed and int(r['ID']) not in named and r.get('Name_lang'))
     del texts
     for key in ('SpellDuration', 'SpellRadius', 'SpellRange'):
         tables[key] = list(rows(source / f'{key}.csv'))
@@ -320,7 +427,8 @@ def spell_tables(db2, source, ids):
 
 
 def spell_data(db2, source, ids, build, images, *, prepare=None):
-    tables = spell_tables(db2, source, ids)
+    relations = {}
+    tables = spell_tables(db2, source, ids, relations)
     journal = JournalText(tables)
     cast_times = index(rows(source / 'SpellCastTimes.csv'))
     mechanics = index(rows(source / 'SpellMechanic.csv'))
@@ -387,6 +495,8 @@ def spell_data(db2, source, ids, build, images, *, prepare=None):
                 translated = translated.replace(key, value)
             if translated != desc:
                 data.update(source_text=desc, description=translated, description_source='translation')
+        if not data.get('description') and (text or '[dnt]' in name.casefold()):
+            data['description_unresolved'] = True
         spells[sid] = data
     # 原型经核对的 WCL 名称与已下载的图标。增加新构建时，保留日志名，重新导入该构建客户端图标。
     extras = source / 'extra.json'
@@ -397,4 +507,9 @@ def spell_data(db2, source, ids, build, images, *, prepare=None):
             spells[1335550] = dict(name=entry['name'], name_source='wcl', description='',
                                    assessment=classify_spell(build, {}, {}, {}, {}, [], None),
                                    icon=file_picture(images, icon, 64) if icon.is_file() else None)
+    for sid, pairs in relations.items():
+        if sid in spells and not spells[sid].get('description'):
+            for group in pairs:
+                if related_description(spells[sid], [(i, spells[i]) for i in group if i in spells]):
+                    break
     return spells

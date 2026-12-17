@@ -10,6 +10,9 @@ from botend.services.wow_instance_spell_text import (
 def fields(projection):
     for unit in projection['units'] + projection['bosses']:
         yield unit, 'name'
+        for spell in unit.get('spells', []):
+            if isinstance(spell, dict) and spell.get('description_from_spell_id'):
+                yield spell, 'description'
         if unit.get('description'):
             yield unit, 'description'
     for spell in projection['spells'].values():
@@ -28,7 +31,8 @@ def localize(projection, translations):
         if needs_translation(value) and is_translated_chinese(translations.get(value)):
             item[key + '_original'] = value
             item[key] = translations[value]
-            item[key + '_source'] = 'ai'
+            if key != 'description' or not item.get('description_from_spell_id'):
+                item[key + '_source'] = 'ai'
 
 
 def restore_section_names(version, spells, client_spells):
@@ -54,7 +58,9 @@ def official_text(version, spells):
         value = clean(value)
         entry = spells[str(sid)]
         if is_translated_chinese(value) and (not is_translated_chinese(entry.get(key))
-                                             or entry.get(key + '_source') == 'translation'):
+                                             or entry.get(key + '_source') in ('translation', 'related')):
+            if key == 'description':
+                entry.pop('description_from_spell_id', None)
             entry[key] = value
             entry[key + '_source'] = 'client'
             entry.pop('source_text' if key == 'description' else 'original', None)

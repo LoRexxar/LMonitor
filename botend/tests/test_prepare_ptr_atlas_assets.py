@@ -9,10 +9,10 @@ from django.core.management import call_command, CommandError
 from django.test import TestCase
 from PIL import Image
 
-from botend.models import PtrAtlasDungeon, PtrAtlasSample, PtrMplusConfig
+from botend.models import PtrAtlasAsset, PtrAtlasDungeon, PtrAtlasSample, PtrMplusConfig
 from botend.services.ptr_mplus_atlas import client_data as client
 from botend.services.ptr_mplus_atlas.storage import import_client
-from botend.tests.test_ptr_mplus_atlas import event, report
+from botend.tests.test_ptr_mplus_atlas import event, fight_evidence, report
 
 BUILD = '12.2.0.71509'
 NAMES = ['深痕工头', '莫诺克', '斯滕瓦格']
@@ -78,7 +78,8 @@ class AtlasAssetsTests(TestCase):
             data = json.dumps({'wowxptr': [dict(version=BUILD, created_at='2026-12-13T12:00:00Z',
                 build_config='a'*32, product_config='b'*32, cdn_config='c'*32)]}).encode()
         elif url.endswith('/csv'):
-            self.assertEqual(params, dict(build=BUILD, locale='zhCN'))
+            locale = 'enUS' if url.split('/')[-2] in ('CriteriaTree', 'SpellName', 'Spell') else 'zhCN'
+            self.assertEqual(params, dict(build=BUILD, locale=locale))
             data = self.tables.get(url.split('/')[-2], 'ID,SpellID\n1,123\n').encode()
         else:
             self.assertEqual(params, dict(version=BUILD))
@@ -98,7 +99,7 @@ class AtlasAssetsTests(TestCase):
         self.assertFalse(self.out.exists())
         self.assertFalse(self.calls)
         self.prepare()
-        self.assertEqual(len(client.build_sources(BUILD, self.db2, self.out)['supplemental_db2']), 18)
+        self.assertEqual(len(client.build_sources(BUILD, self.db2, self.out)['supplemental_db2']), 18 + len(client.OPTIONAL_TABLES))
         self.assertFalse((self.out / 'icons/111.blp').exists())
         self.assertTrue((self.out / 'icons/222.blp').exists())
         self.calls.clear()
@@ -129,7 +130,7 @@ class AtlasAssetsTests(TestCase):
 
     def test_upgrade_keeps_samples_proof_and_assets(self):
         from botend.models import PtrAtlasBuild, PtrAtlasAsset
-        from botend.tests.test_ptr_mplus_atlas import START, fight_evidence
+        from botend.tests.test_ptr_mplus_atlas import START
         old = PtrAtlasBuild.objects.create(version='12.2.0.71269', released_at=START, zone_id=64,
                                            translations={'Test': '测试'})
         dungeon = PtrAtlasDungeon.objects.create(build=old, map_id=3062, encounter_id=63062, name='旧')
@@ -209,3 +210,109 @@ class AtlasAssetsTests(TestCase):
         with self.assertRaisesRegex(CommandError, '核心 DB2'):
             self.prepare()
         self.assertFalse(self.calls)
+
+    def test_forces_only_direct_kills_and_unambiguous_map(self):
+        from botend.services.ptr_mplus_atlas.storage import summarize
+        from types import SimpleNamespace
+        self.out.mkdir()
+        (self.out / 'ScenarioStep.csv').write_text('ID,CriteriaTreeID\n1,10\n')
+        (self.out / 'CriteriaTree.csv').write_text(
+            'ID,Parent,Description_lang,Operator,Amount,CriteriaID\n10,0,,0,0,0\n11,10,Enemy Forces,9,717,0\n'
+            '12,11,,0,20,1\n13,11,,0,30,2\n14,12,,0,15,3\n15,0,Enemy Forces,9,99,0\n16,15,,0,50,1\n')
+        (self.out / 'Criteria.csv').write_text('ID,Type,Asset\n1,0,265557\n2,92,265558\n3,0,265559\n')
+        self.assertFalse(client.enemy_forces(self.out, {3062: {265557}, 725: {265557}}))
+        data = client.enemy_forces(self.out, {3062: {265557}, 725: {1}})[3062]
+        self.assertEqual(data, dict(forces_total=717, forces={'265557': 20}))
+        dungeon = PtrAtlasDungeon(client_data=dict(data, id=3062, name='测试', icon=None, floors=[],
+                                                   bosses=[], names={}, spells={}))
+        units = [dict(id=i, original='怪物', roles=['enemy'], points=[], spells={}) for i in (265557, 265558)]
+        sample = SimpleNamespace(evidence=fight_evidence(report(encounter=63062)), observations=dict(units=units))
+        result = summarize(dungeon, [sample])
+        self.assertEqual(result['forces_total'], 717)
+        self.assertEqual(result['units'][0]['forces_pct'], 2.79)
+        self.assertNotIn('forces_count', result['units'][1])
+
+    def test_related_spell_text(self):
+        from botend.services.ptr_mplus_atlas.localization import localize
+        self.prepare()
+        (self.db2 / 'SpellName.csv').write_text('ID,Name_lang\n' + ''.join(
+            f'{sid},Pierce\n' for sid in (1, 2, 3, 4, 5, 6, 7, 8, 9)) + '10,Other\n11,[DNT] Pierce\n')
+        (self.db2 / 'Spell.csv').write_text('ID,Description_lang\n2,$@spelldesc9\n4,Child text\n'
+            '6,Conflicting text\n9,Inflicts damage\n10,Unrelated\n11,Test text\n')
+        (self.db2 / 'SpellEffect.enUS.csv').write_text(
+            'ID,SpellID,EffectTriggerSpell,DifficultyID,Effect,EffectAura,EffectIndex\n'
+            '1,2,1,23,64,0,0\n2,3,4,8,64,0,0\n3,2,5,8,64,0,1\n4,6,5,8,64,0,0\n'
+            '5,10,7,8,64,0,0\n6,11,8,8,64,0,0\n')
+        spells = client.spell_data(self.db2, self.out, {1, 3, 5, 7, 8}, BUILD, {})
+        self.assertEqual(spells[1]['description_from_spell_id'], 2)
+        self.assertEqual(spells[3]['description'], 'Child text')
+        for sid in (5, 7, 8):
+            self.assertFalse(spells[sid]['description'])
+        localize(dict(units=[], bosses=[], spells=spells), {'Inflicts damage': '造成伤害'})
+        self.assertEqual(spells[1]['description'], '造成伤害')
+        self.assertEqual(spells[1]['description_original'], 'Inflicts damage')
+        self.assertEqual(spells[1]['description_source'], 'related')
+
+    def test_same_unit_description_never_leaks_to_another_unit(self):
+        from botend.services.ptr_mplus_atlas.storage import summarize
+        from botend.services.ptr_mplus_atlas.localization import localize
+        spells = {'1': dict(name='穿刺'), '2': dict(name='穿刺', description='Inflicts damage')}
+        journal = [dict(id=n, name='首领', description='', spells=ids) for n, ids in [(1, [1, 2]), (2, [1])]]
+        result = summarize(PtrAtlasDungeon(client_data=dict(id=3062, name='测试', icon=None, floors=[],
+            bosses=[], journal=journal, spells=spells)), [])
+        localize(result, {'Inflicts damage': '造成伤害'})
+        first, second = result['units']
+        self.assertEqual(first['spells'][0]['description_from_spell_id'], 2)
+        self.assertEqual(first['spells'][0]['description_original'], 'Inflicts damage')
+        self.assertNotIn('description', second['spells'][0])
+        self.assertFalse(result['spells']['1'].get('description'))
+
+    def test_portrait_sources_and_offline_import(self):
+        from botend.services.ptr_mplus_atlas.portraits import mdt_displays, sources
+        root = self.db2
+        (root / 'mdt_1.json').write_text(json.dumps(dict(dungeons=[dict(enemies=[
+            dict(npc_id=1, metadata=dict(display_id=777)), dict(npcId=2, displayId=888)])])))
+        (root / 'map.lua').write_text('a = { { ["id"] = 3, ["displayId"] = 999 }, {id=4, clones={{displayId=123}}} }')
+        mdt = mdt_displays(root, root)
+        self.assertEqual(mdt, {1: 777, 2: 888, 3: 999})
+        self.tables['Creature'] = 'ID,Name_lang,DisplayID_0\n267110,Boss,123\n1,Mob,456\n'
+        self.tables['CreatureDisplayInfo'] = 'ID,PortraitTextureFileDataID\n456,567\n'
+        path = root / 'JournalEncounterCreature.csv'
+        path.write_text('ID,JournalEncounterID,OrderIndex,Name_lang,CreatureDisplayInfoID,IconFileDataID\n'
+                        '1,2913,0,深痕工头,142500,8471844\n', encoding='utf8')
+        receipt = path.with_suffix('.csv.manifest.json')
+        receipt.write_text(json.dumps(dict(json.loads(receipt.read_bytes()), sha256=client.checksum(path))))
+        self.prepare()
+        self.assertEqual(list(sources(root, self.out, {1, 2, 3, 4, 267110}, mdt)),
+                         [(1, 456, 567), (2, 888, None), (3, 999, None), (4, None, None), (267110, 142500, 8471844)])
+        self.calls.clear()
+        call_command('prepare_ptr_atlas_assets', '--build', BUILD, '--db2', str(root), '--out', str(self.out),
+                     '--apply', '--offline', stdout=StringIO())
+        self.assertFalse(self.calls)
+        import_client(BUILD, root, self.out, ())
+        digest = PtrAtlasDungeon.objects.get(map_id=3062).projection['units'][0]['portrait']
+        with Image.open(BytesIO(PtrAtlasAsset.objects.get(pk=digest).content)) as image:
+            self.assertEqual((image.format, image.size), ('WEBP', (96, 96)))
+
+    def test_portrait_webthumb_fallback_and_missing(self):
+        from botend.services.ptr_mplus_atlas.portraits import thumbnail
+        session = MagicMock()
+        session.get.return_value.__enter__.return_value.status_code = 404
+        self.assertIsNone(thumbnail(session, 513, {}))
+        for branch, call in zip(('ptr2', 'live'), session.get.call_args_list, strict=True):
+            self.assertTrue(call.args[0].endswith(f'/{branch}/webthumbs/npc/1/513.webp'))
+            self.assertFalse(call.kwargs['allow_redirects'])
+        session.get.return_value.__enter__.return_value.status_code = 200
+        session.get.return_value.__enter__.return_value.iter_content.return_value = [self.image]
+        self.assertEqual(Image.open(BytesIO(thumbnail(session, 513, {}))).size, (96, 96))
+
+    def test_optional_tables_missing_and_tampering(self):
+        self.prepare()
+        path = self.out / 'CriteriaTree.csv'
+        path.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, '来源清单'):
+            client.build_sources(BUILD, self.db2, self.out)
+        path.rename(self.out / 'absent.csv')
+        self.assertFalse(client.enemy_forces(self.out, {3062: {265557}}))
+        import_client(BUILD, self.db2, self.out, ())
+        self.assertNotIn('forces_total', PtrAtlasDungeon.objects.get(map_id=3062).projection)

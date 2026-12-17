@@ -19,7 +19,9 @@ from botend.models import PtrAtlasAsset, PtrAtlasAttempt, PtrAtlasBuild, PtrAtla
 from botend.services.wow_instance_spell_text import is_section_title, is_translated_chinese
 from botend.services.ptr_mplus_collector import PtrWclClient
 from botend.services.ptr_mplus_selection import sync_timers_from_challenge_mode_csv
-from .client_data import ALERT_KEYS, canonical, build_sources, creature_data, map_data, spell_data
+from .client_data import (ALERT_KEYS, JOURNAL_NPC_NAMES, build_sources, canonical, creature_data,
+                          enemy_forces, map_data, related_description, spell_data, spell_key)
+from .portraits import load_portraits
 from .localization import localize, official_text, restore_section_names
 from .npc_control import control_groups, fetch_control
 from .observations import BOSS_NPCS, MAPS, ZONE, collect_observations, duplicate_run, fight_evidence, roster
@@ -194,6 +196,29 @@ def summarize(dungeon, samples):
             if (spell.get('original') and not is_section_title(spell['original'])
                     and not spells[sid].get('name')):
                 spells[sid].update(name=spell['original'], name_source='wcl')
+        # 同 NPC 兜底正文不能写入跨 NPC 共享的法术表。
+        by_name = defaultdict(list)
+        for item in unit['spells']:
+            data = spells[str(item['id'])]
+            name = spell_key(data.get('name'))
+            if name:
+                by_name[name].append((item['id'], data))
+        for item in unit['spells']:
+            data = spells[str(item['id'])]
+            if not (data.get('description') or data.get('description_ambiguous') or data.get('description_unresolved')):
+                related_description(item, by_name[spell_key(data.get('name'))])
+        npc = unit['id']
+        if unit.get('journal'):
+            npc = next((n for n, member in JOURNAL_NPC_NAMES.items() if member == (npc, 0)), None)
+        portrait = client_data.get('portraits', {}).get(str(canonical(npc)))
+        if portrait:
+            unit['portrait'] = portrait
+        total = client_data.get('forces_total')
+        count = client_data.get('forces', {}).get(str(unit['id']))
+        if count and total and unit['role'] not in ('boss', 'summon'):
+            unit.update(forces_count=count, forces_pct=round(count * 100 / total, 2))
+    if client_data.get('forces_total'):
+        projection['forces_total'] = client_data['forces_total']
     for sid, spell in spells.items():
         mask = client_data.get('journal_flags', {}).get(sid, 0)
         spell['alerts'] = [key for i, key in enumerate(ALERT_KEYS) if mask & (1 << i)]
@@ -369,6 +394,10 @@ def import_client(version, db2, assets, paths):
         observations[row[0]].append(row[1])
     for map_id, samples in imported.items():
         observations[map_id].extend(record for _, record in samples)
+    portraits = load_portraits(assets, images)
+    observed = {mid: lookup_ids(observations[mid])[0] for mid in maps}
+    for mid, values in enemy_forces(assets, observed).items():
+        maps[mid].update(values)
     combined = {'journal': [boss for data in maps.values() for boss in data['journal']]}
     enrich(combined, (record for collection in observations.values() for record in collection),
            db2, assets, version, images)
@@ -403,6 +432,11 @@ def import_client(version, db2, assets, paths):
             previous_floors = {floor['id']: floor for floor in previous.get('floors', [])}
             data['floors'] = [floor if floor['image'] else previous_floors.get(floor['id'], floor)
                               for floor in data['floors']]
+            members = {boss['id'] for boss in data['journal']}
+            local_ids = {canonical(i) for i in npc_ids} | {canonical(n) for n, (jid, _) in JOURNAL_NPC_NAMES.items()
+                                                          if jid in members}
+            data['portraits'] = previous.get('portraits', {}) | {
+                str(i): portraits[str(i)] for i in local_ids if str(i) in portraits}
             data['names'] = previous.get('names', {}) | {str(i): combined['names'][str(i)]
                                                        for i in npc_ids if str(i) in combined['names']}
             data['spells'] = previous.get('spells', {}) | {str(i): combined['spells'][str(i)]
@@ -410,7 +444,9 @@ def import_client(version, db2, assets, paths):
             for key, fields in data.pop('section_text', {}).items():
                 spell = data['spells'].setdefault(key, {})
                 for field, text in fields.items():
-                    if not is_translated_chinese(spell.get(field)):
+                    if not is_translated_chinese(spell.get(field)) or spell.get(field + '_source') == 'related':
+                        if field == 'description':
+                            spell.pop('description_from_spell_id', None)
                         spell[field] = text
                         spell[field + '_source'] = 'client'
             for key, spell in data['spells'].items():

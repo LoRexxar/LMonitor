@@ -61,7 +61,7 @@
         if (from != null && to > from) link += '&start=' + from + '&end=' + to;
         return link;
     };
-    const timestamp = (seconds) => Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
+    const timestamp = (seconds) => String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
     const normalized = (value) => String(value ?? '').trim().toLocaleLowerCase();
     const meta = (id) => data.spells[id] || {};
     const spellName = (spell) => meta(spell.id).name || spell.original || '技能 #' + spell.id;
@@ -103,6 +103,25 @@
 
     function tag(text, cls = '') {
         return node('span', 'atlas-tag ' + cls, text);
+    }
+
+    function portrait(unit) {
+        const image = node('img', 'atlas-portrait');
+        image.alt = '';
+        image.width = image.height = 34;
+        image.loading = 'lazy';
+        image.addEventListener('error', () => image.remove(), { once: true });
+        image.src = imageURL(unit.portrait);
+        return image;
+    }
+
+    function abilityFor(unit, id) {
+        const info = meta(id);
+        if (info.description) return info;
+        const local = units.get(unit.id)?.spells.find(spell => spell.id === id);
+        return local?.description ? { ...info, description: local.description,
+            description_source: local.description_source, description_original: local.description_original,
+            description_from_spell_id: local.description_from_spell_id } : info;
     }
 
     function icon(info) {
@@ -395,7 +414,7 @@
         const query = normalized(at('search').value).replace(/^#/, '');
         const ids = [spell.id, ...new Set((meta(spell.id).effects || []).map(effect => effect.trigger).filter(id => id && id !== spell.id))];
         return ids.find(id => {
-            const info = meta(id);
+            const info = abilityFor(unit, id);
             const text = [id, unit.id, unit.name, unit.original, info.name, info.original, info.description, info.mechanic,
                 spell.id, spellName(spell), spell.original, info.name_original, info.description_original, unit.name_original].some(value => normalized(value).includes(query));
             if (!text || !accepts('school', v => info.school?.includes(v)) ||
@@ -467,7 +486,8 @@
         }
         for (const row of rows) {
             const { unit, spell, matched } = row;
-            const info = meta(matched);
+            const info = abilityFor(unit, matched);
+            const text = info.description ? info : abilityFor(unit, spell.id);
             const same = state.selection?.unit.id === unit.id && state.selection?.spell.id === spell.id;
             const item = button('atlas-skill', '', () => {
                 state.selection = row;
@@ -486,8 +506,8 @@
             if (destination === at('list')) name.append(translated(node('small', '', unit.name + ' · #' + spell.id), unit.name_original));
             const copy = node('span', 'atlas-skill-effect');
             copy.append(node('span', 'atlas-summary', (matched !== spell.id ? '触发 ' + (info.name || '#' + matched) + ' · ' : '') +
-                (info.description || meta(spell.id).description || '暂无客户端说明')));
-            translated(copy.firstChild, (info.description ? info : meta(spell.id)).description_original);
+                (text.description || '客户端暂无该技能说明')));
+            translated(copy.firstChild, text.description_original);
             const a = meta(spell.id).assessment;
             const details = [a?.cast_style === 'channel' ? '引导' : '',
                 meta(spell.id).cast > 0 ? meta(spell.id).cast / 1000 + ' 秒' : '',
@@ -544,7 +564,7 @@
         if (!state.selection) return;
         const { unit, spell, matched } = state.selection;
         const workspace = at('detail-body');
-        const ability = meta(spell.id);
+        const ability = abilityFor(unit, spell.id);
         const info = meta(matched);
         const title = at('detail').querySelector('h2');
         title.textContent = spellName(spell);
@@ -555,7 +575,8 @@
         head.append(skillIcon, translated(node('p', '', unit.name + ' · 技能 #' + spell.id), unit.name_original));
         const body = [head];
         if (ability.description) body.push(tag(ability.description_original ? 'AI 译文' : ability.description_source === 'translation' ? '客户端正文暂译' : '客户端正文'));
-        body.push(translated(node('p', 'atlas-description', ability.description || '暂无客户端正文。'), ability.description_original));
+        if (ability.description_from_spell_id) body.push(tag('关联技能正文（#' + ability.description_from_spell_id + '）'));
+        body.push(translated(node('p', 'atlas-description', ability.description || '客户端暂无该技能说明'), ability.description_original));
         if (ability.source_text) {
             const original = node('details', 'atlas-original');
             original.append(node('summary', '', '查看正文原文'), node('p', 'atlas-description', ability.source_text));
@@ -805,7 +826,7 @@
         if (data.runs.length) entries.sort((a, b) => time(a) - time(b) || 0);
         at('results').textContent = entries.length + ' 种怪物';
         at('order').textContent = !data.runs.length ? '按冒险手册顺序查看首领技能' :
-            catalog ? (entries.some(u => Number.isFinite(time(u))) ? '按各场首次交战进度的中位数排列，路线可能不同' : '暂无交战顺序记录') :
+            catalog ? (entries.some(u => Number.isFinite(time(u))) ? '按各场首次交战时点的中位数排列，路线可能不同' : '暂无交战顺序记录') :
                 '按当前范围首次活动时间排列';
         const list = at('list');
         if (!entries.length) {
@@ -834,18 +855,26 @@
                 header.classList.add('atlas-boss');
                 title.prepend(tag('★ 首领', 'atlas-boss-mark'));
             }
+            if (unit.portrait) title.prepend(portrait(unit));
             title.append(controlBadges(unit));
-            const progress = !Number.isFinite(time(unit)) ? '' : catalog ?
-                '约 ' + Math.round(time(unit) * 100) + '% 进度' : timestamp(time(unit) / 1000);
+            const progress = !catalog && Number.isFinite(time(unit)) ? timestamp(time(unit) / 1000) : '';
             const hint = unit.instances > 1 ? unit.instances + ' 个实例' : '';
             const rows = groups.get(unit.id) || unit.spells.map(spell => ({ unit, spell, matched: spell.id }));
             const count = rows.length ? rows.length + ' 个技能' : '未见技能';
-            header.append(node('span', 'atlas-index', String(index + 1).padStart(2, '0')), title,
-                node('small', 'atlas-route', [progress, [hint, count].filter(Boolean).join(' · ')].filter(Boolean).join('\n')), node('span', 'atlas-arrow', '›'));
+            const route = node('small', 'atlas-route', [progress, [hint, count].filter(Boolean).join(' · ')].filter(Boolean).join('\n'));
+            if (unit.forces_count > 0 && data.forces_total > 0) {
+                const label = '进度 ' + (unit.forces_count * 100 / data.forces_total).toFixed(2) + '%';
+                const score = node('strong', 'atlas-forces', label);
+                score.append(node('span', '', ' (' + unit.forces_count + '/' + data.forces_total + ')'));
+                score.title = '敌方部队' + score.textContent;
+                route.prepend(score);
+            }
+            header.append(node('span', 'atlas-index', String(index + 1).padStart(2, '0')), title, route, node('span', 'atlas-arrow', '›'));
             result.append(header);
             if (!open) return;
             const panel = node('div', 'atlas-monster-skills');
             const tools = node('div', 'atlas-unit-tools');
+            if (unit.portrait) tools.append(portrait(unit));
             tools.append(node('span', '', 'NPC #' + [unit.id, ...(unit.alias_ids || [])].join(' / #')));
             if (!unit.journal) tools.append(controlDetails(unit));
             panel.append(tools);
