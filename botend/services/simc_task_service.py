@@ -879,7 +879,7 @@ def create_task_from_prepared(*, prepared, user_id: int, name: str,
                               talent_string_id: Optional[int] = None,
                               mode='normal', simulation_params=None, mode_params=None,
                               candidates=None, backend_id=None, is_admin=False,
-                              benchmark_queue_priority=None, is_benchmark_task=False):
+                              benchmark_queue_priority=None, is_benchmark_task=False, ptr_reference=False):
     """Persist a preflighted Task in a short transaction, failing closed if stale."""
     if not isinstance(prepared, PreparedTaskCreation) or prepared.seal is not _PREPARED_SEAL:
         raise TaskCreationError('Invalid prepared task creation token')
@@ -914,7 +914,11 @@ def create_task_from_prepared(*, prepared, user_id: int, name: str,
     else:
         raise TaskCreationError('Invalid benchmark queue priority')
     normalized_simulation_params = _normalize_params(simulation_params, SIMULATION_PARAMS_WHITELIST)
-    options_error = validate_simulation_options(normalized_simulation_params or {})
+    options_error = validate_simulation_options(
+        normalized_simulation_params or {},
+        ptr_reference=ptr_reference and is_benchmark_task and is_admin
+        and json.loads(prepared.profile_payload_json).get('use_ptr') is True,
+    )
     if options_error:
         raise TaskCreationError(options_error)
     normalized_mode_params = _normalize_params(mode_params, MODE_PARAMS_WHITELIST) or {}

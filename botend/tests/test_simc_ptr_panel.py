@@ -36,6 +36,137 @@ from botend.tests.test_simc_ptr_inputs import BASE_TEMPLATE, BUILD, EQUIPMENT, R
 
 
 class PtrPanelTests(TestCase):
+    def test_empty_ptr_ranking_same_instant_allows_supplement(self):
+        from botend.services import simc_ptr_reference_refresh as refresh
+
+        index = dict(branch='ptr', zone_id=64, generated_at='2026-12-17T13:17:26+00:00')
+        summary = dict(zone_id=64, generated_at='2026-12-17T21:17:26+08:00', selected_runs=[])
+        provider = SimpleNamespace(resolved_version=SimpleNamespace(branch='ptr', current_build=BUILD))
+        with (patch.object(refresh, 'load_ptr_spec_index', return_value=index),
+              patch.object(refresh, 'load_ptr_spec_summary', return_value=summary),
+              patch.object(refresh, 'resolve_ptr_talent_provider', return_value=provider),
+              patch.object(refresh.selection, 'get_ptr_mplus_config',
+                           return_value=SimpleNamespace(zone_id=64, sample_cap_per_spec=20)),
+              patch.object(refresh.selection, 'rank_ptr_spec_samples_from_db', return_value={})):
+            self.assertEqual(list(refresh.ranked_logs(SPEC, refresh.ranking_batch([SPEC]))), [])
+            summary['generated_at'] = '2026-12-17T21:17:27+08:00'
+            with self.assertRaisesRegex(ValueError, '不同批'):
+                refresh.ranking_batch([SPEC])
+
+    def test_refresh_rejects_wrong_actor_and_selects_first_valid_rank_per_tree(self):
+        from botend.services import simc_ptr_reference_refresh as refresh
+
+        _, talents, apl = selection.ptr_resources(SPEC, REVISION)
+        provider = SimpleNamespace(get_decoder_node_list=lambda cls: [], resolved_version=SimpleNamespace(
+            current_build=BUILD, granted_entries_json={'build': BUILD, 'specs': {'71': [1, 2]}}))
+        rows = [dict(report_code='r', fight_id=i, actor_id=i, role='dps',
+                     keystone_level=17, effective_level=17) for i in range(1, 5)]
+        batch = None, None, provider, {('Warrior', 'Arms'): rows}
+        facts = [dict(r, wcl_actor_id=r['actor_id'], talents_json=[dict(entry_id=1, points=1)]) for r in rows]
+        facts[0]['wcl_actor_id'] = 99
+        parsed = [dict(_log_talent_status='ok', talent_build_code=c * 32) for c in 'ABCD']
+        ranks = dict.fromkeys(range(1, 85), 1)
+        inspector = SimpleNamespace(inspect_talent=lambda s, e, c: dict(
+            hero_id=61 if c.startswith('D') else 60, ranks=ranks, grants=set()))
+        with (patch.object(refresh, '_log_record', side_effect=lambda r, cfg: r),
+              patch.object(refresh, 'enrich_dungeon_records', return_value=facts),
+              patch.object(refresh, 'prepare_log_talents', return_value=parsed),
+              patch.object(refresh, 'observed_selection', side_effect=[ValueError('选项错位'), (60, ranks), (61, ranks)]),
+              patch.object(refresh, 'verify_entries'), patch.object(refresh, 'validate_execution', return_value={})):
+            picks, audit = refresh.choose_talents(SPEC, EQUIPMENT, talents, apl, [], batch, inspector)
+        self.assertEqual([audit[0]['reason'], audit[1]['reason']], ['同场角色或职责不符', '选项错位'])
+        self.assertEqual({h: v['rank'] for h, v in picks.items()}, {60: 3, 61: 4})
+
+    def test_refresh_preserves_per_tree_apl_and_freezes_ptr_scenes(self):
+        from botend.management.commands.refresh_ptr_reference import apply_plan, read_panel, state
+        from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES, render_simc_extra_option_lines
+        from botend.services.simc_ptr_reference_refresh import bind_verified, digest, scene_params
+
+        self.command('publish_ptr_reference_panel')
+        panel = read_panel(self.snapshot, [SPEC])
+        profile, talents, apl = panel[-1][SPEC]
+        variant = 'actions=/execute\n'
+        apl._ptr_hero_coverage()['talent_content_variants'] = {digest(talents[60].talent): variant}
+        apl.save(update_fields=['validation_diagnostics'])
+        plan = dict(before=state(panel), variant_hash=digest('[]'))
+        for scene in panel[2]:
+            scene.simulation_params = scene_params(scene.simulation_params)
+        picks = {h: dict(code=t.talent, apl_sha256=digest(apl.content_for_talent(t.talent)))
+                 for h, t in talents.items()}
+        picks[60]['code'] = 'C' * 32
+        bind_verified(apl, talents, picks)
+        talents[60].talent = picks[60]['code']
+        plan['after'] = state(panel)
+        args = self.snapshot, [SPEC], json.loads(json.dumps(plan)), self.user.pk
+        SimcProfile.objects.filter(pk=profile.pk).update(player_equipment=EQUIPMENT + '\n# 已变化')
+        with self.assertRaisesRegex(ValueError, '漂移'):
+            apply_plan(*args, False)
+        SimcProfile.objects.filter(pk=profile.pk).update(player_equipment=EQUIPMENT)
+        self.assertEqual(apply_plan(*args, False)['created'], 4)
+        self.assertEqual(apply_plan(*args, False)['skipped'], 4)
+        first = SimcReferenceSimulation.objects.first()
+        first.status = 'failed'
+        first.save(update_fields=['status'])
+        self.assertEqual(apply_plan(*args, False)['created'], 1)
+        maintain_simulations(batch_size=4)
+        for row in SimcReferenceSimulation.objects.exclude(pk=first.pk):
+            self.assertEqual(row.status, 'submitted', row.error)
+            code, _ = build_frozen_run_input(row.task, initialize_task_runs(row.task)[0], enrich_hero=False)
+            self.assertIn('set_bonus=midnight_season_3_4pc=1', code.splitlines())
+            self.assertNotIn('midnight_season_2', code)
+            params = row.snapshot['simulation_params']
+            for buff in SIMC_RAID_BUFF_VALUES:
+                self.assertIn(f"override.{buff}={int(params['desired_targets'] == 1)}", code.splitlines())
+            if row.talent_id == talents[60].pk:
+                self.assertEqual(row.task.apl_version.payload['content'], variant)
+        self.assertEqual(render_simc_extra_option_lines('force_current_tier_4pc', {}),
+                         ('set_bonus=midnight_season_2_4pc=1',))
+        apply_plan(*args, True)
+        self.assertEqual(state(read_panel(self.snapshot, [SPEC])), plan['before'])
+        self.assertEqual(SimcReferenceSimulation.objects.count(), 5)
+
+    def test_refresh_variant_and_form_evidence(self):
+        from botend.services.simc_ptr_reference_refresh import item_level, upgrade_bonuses
+
+        def level(item, bonuses, rows=()):
+            return item_level(item, upgrade_bonuses(item, bonuses, rows), rows, 380)[0]
+
+        row = dict(variant_key='ptr-fabled:284155:389', upgrade_track='fabled',
+                   item_level=389, bonus_ids=[13955, 14052, 13964, 13959, 13974])
+        self.assertEqual(level(284155, row['bonus_ids'][::-1], [row]), 389)
+        with self.assertRaises(ValueError):
+            level(284155, [13955], [row])
+        self.assertEqual(level(282502, [13955], [dict(row, variant_key='ptr2-tooltip:389', upgrade_track='')]), 389)
+        self.assertEqual(level(281775, [12902, 13933]), 380)
+        old = [12214, 13667, 13852, 12497, 13751, 14004, 13771, 8960, 8795, 13836]
+        new = [12214, 13667, 12497, 14087, 14096, 13771, 8960, 8795, 14089]
+        self.assertEqual(upgrade_bonuses(237847, old, []), new)
+        self.assertEqual(level(237847, old), 376)
+        self.assertEqual(level(237917, [12497, 14088]), 337)
+        self.assertEqual(level(268265, [13334, 12854]), 344)
+        self.assertEqual(level(281215, [12856]), 341)
+        self.assertEqual(level(286483, [12889]), 380)
+        self.assertEqual(item_level(159388, [12846], [], 380)[::2], (380, False))
+
+    def test_internal_4pc_is_private_and_not_a_counted_set(self):
+        from botend.services.simc_composer import PTR_REFERENCE_4PC, validate_simulation_options
+        from botend.services.simc_ptr_native import NativePtrInspector
+
+        for params in ({}, {'use_ptr': True}, {'use_ptr': False}):
+            self.assertTrue(validate_simulation_options(dict(params, extra_options=[PTR_REFERENCE_4PC])))
+        inspector = object.__new__(NativePtrInspector)
+        with (patch.object(inspector, '_input', return_value=[]) as inputs,
+              patch.object(inspector, '_run', side_effect=['', 'variable=ptr_set_0 value=0']),
+              patch('pathlib.Path.read_text', return_value='# set_bonus=midnight_season_2_4pc=1'),
+              patch.object(inspector, '_read_json', return_value={}),
+              patch('botend.services.simc_ptr_native._select_json_gear_actor', return_value={})):
+            gear = inspector.inspect_gear(EQUIPMENT, force_s3=True)
+        self.assertNotIn('set_bonus=', inputs.call_args_list[0].args[2])
+        self.assertIn('set_bonus=midnight_season_3_4pc=1', inputs.call_args_list[1].args[2])
+        self.assertEqual(gear['counted_4pc_tokens'], ['midnight_season_2'])
+        self.assertEqual(gear['forced_4pc_tokens'], ['midnight_season_3'])
+        self.assertEqual(gear['active_4pc_tokens'], [])
+
     def setUp(self):
         fixtures.PtrInputPreparationTests.setUp(self)
         self.user = get_user_model().objects.create_superuser('模拟管理员', password='test')

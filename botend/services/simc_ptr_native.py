@@ -585,7 +585,7 @@ class NativePtrInspector:
             args = self._input(temp, equipment, f'talents={code}', f'desired_targets={targets}\n{apl}')
             self._run(temp, args)
 
-    def inspect_gear(self, equipment, code='', *, role=''):
+    def inspect_gear(self, equipment, code='', *, role='', force_s3=False):
         talents = f'talents={code}' if code else ''
         with TemporaryDirectory(prefix='ptr-native-gear-') as temp:
             path = Path(temp) / 'gear.simc'
@@ -600,9 +600,14 @@ class NativePtrInspector:
             return {'slots': _gear_lines(saved), 'healing_support': 'init_only', 'active_4pc_tokens': None,
                     'counted_4pc_tokens': set_tokens}
 
+        probes = set_tokens
+        if force_s3:
+            from botend.services.simc_composer import PTR_REFERENCE_4PC, render_simc_extra_option_lines
+            talents += '\n' + render_simc_extra_option_lines(PTR_REFERENCE_4PC, {'use_ptr': True})[0]
+            probes = ['midnight_season_3']
         actions = 'actions=wait'
-        if set_tokens:
-            lines = [line for index, token in enumerate(set_tokens) for line in (
+        if probes:
+            lines = [line for index, token in enumerate(probes) for line in (
                 f'variable,name=ptr_set_{index},value=set_bonus.{token}_4pc',
                 f'variable,name=ptr_set_{index},op=print',
             )]
@@ -620,6 +625,9 @@ class NativePtrInspector:
             if options.get('id', '').isdigit():
                 gear[slot] = {'id': int(options['id']), 'ilevel': row.get('ilevel')}
         values = {int(index): int(value) for index, value in re.findall(r'variable=ptr_set_(\d+) value=([01])(?:\s|$)', output)}
-        active = [token for index, token in enumerate(set_tokens) if values.get(index) == 1]
-        return {'slots': gear, 'active_4pc_tokens': active if len(values) == len(set_tokens) else None,
-                'counted_4pc_tokens': set_tokens}
+        active = [token for index, token in enumerate(probes) if values.get(index) == 1]
+        result = {'slots': gear, 'active_4pc_tokens': active if len(values) == len(probes) else None,
+                  'counted_4pc_tokens': set_tokens}
+        if force_s3:
+            result['forced_4pc_tokens'] = probes
+        return result

@@ -65,6 +65,8 @@ SIMC_EXTRA_OPTIONS = (
     },
 )
 SIMC_EXTRA_OPTION_VALUES = frozenset(option['value'] for option in SIMC_EXTRA_OPTIONS)
+# 仅供公开 PTR 场景冻结，不加入个人或 Benchmark 选项目录。
+PTR_REFERENCE_4PC = 'ptr_122_midnight_season_3_4pc'
 SIMC_EXTRA_OPTION_BY_VALUE = {
     option['value']: option for option in SIMC_EXTRA_OPTIONS
 }
@@ -73,6 +75,10 @@ SIMC_EXTRA_OPTION_BY_VALUE = {
 def render_simc_extra_option_lines(
         value: str, request_data: Dict[str, Any]) -> tuple[str, ...]:
     """Render version-stable SimC input for a validated extra option."""
+    if value == PTR_REFERENCE_4PC:
+        if request_data.get('use_ptr') is not True:
+            raise ValueError('第三赛季四件套仅适用于 PTR')
+        return ('set_bonus=midnight_season_3_4pc=1',)
     option = SIMC_EXTRA_OPTION_BY_VALUE[value]
     if 'simc_lines' in option:
         return tuple(option['simc_lines'])
@@ -111,7 +117,7 @@ def default_raid_buffs_for_actor(request_data: Dict[str, Any]) -> tuple[str, ...
     return SIMC_CLASS_RAID_BUFFS.get(class_name, ())
 
 
-def validate_simulation_options(params: Dict[str, Any]) -> str:
+def validate_simulation_options(params: Dict[str, Any], *, ptr_reference=False) -> str:
     """Validate canonical persisted options, with request-name compatibility."""
     def value(canonical_name, request_name, default):
         return params[canonical_name] if canonical_name in params else params.get(request_name, default)
@@ -169,8 +175,12 @@ def validate_simulation_options(params: Dict[str, Any]) -> str:
             errors.append('extra_options 只能包含字符串')
         elif len(set(extra_options)) != len(extra_options):
             errors.append('extra_options 不允许重复值')
-        elif any(item not in SIMC_EXTRA_OPTION_VALUES for item in extra_options):
+        elif any(item not in SIMC_EXTRA_OPTION_VALUES and not (ptr_reference and item == PTR_REFERENCE_4PC)
+                 for item in extra_options):
             errors.append('extra_options 包含不支持的额外选项')
+        elif PTR_REFERENCE_4PC in extra_options and (
+                params.get('use_ptr') is False or 'force_current_tier_4pc' in extra_options):
+            errors.append('第三赛季四件套需要独立的 PTR 场景')
     if 'profile_overrides' in params:
         overrides = params['profile_overrides']
         allowed = {
@@ -989,7 +999,7 @@ class SimcComposer:
     @staticmethod
     def _validate_simulation_options(request_data: Dict[str, Any]) -> str:
         """Compatibility entry point; policy lives in the public validator."""
-        return validate_simulation_options(request_data)
+        return validate_simulation_options(request_data, ptr_reference=request_data.get('use_ptr') is True)
 
     def _resolve_stat_overrides(self, request_data: Dict[str, Any]) -> SlotResolution:
         """Resolve actor-scoped options for every player source."""

@@ -115,7 +115,7 @@ def scenario_simulation_params(scenario):
     params = dict(fight_style='Patchwerk', vary_combat_length=0,
                   raid_buffs=[], use_class_raid_buff=False, extra_options=[])
     params.update(deepcopy(supplied))
-    error = validate_simulation_options(params)
+    error = validate_simulation_options(params, ptr_reference=scenario.settings.use_ptr)
     if error:
         raise ValueError(error)
     return params
@@ -341,7 +341,7 @@ def maintain_simulations(batch_size=5):
                 task = tasks.create_task_from_prepared(
                     prepared=prepared, **kwargs, name=f'公开配置 · {config.spec_key} · {row.pk}',
                     mode='normal', simulation_params=row.snapshot['simulation_params'],
-                    is_benchmark_task=True, benchmark_queue_priority=20,
+                    is_benchmark_task=True, benchmark_queue_priority=20, ptr_reference=config.use_ptr,
                 )
                 actual = {kind: [getattr(task, f'{kind}_version').resource_id,
                                  getattr(task, f'{kind}_version').content_hash]
