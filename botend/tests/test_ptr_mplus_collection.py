@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 import json
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -123,17 +124,21 @@ class PtrMplusSelectionTests(SimpleTestCase):
     def test_corrected_default_timer_boundaries(self):
         expected_timers = {
             IRON_DOCKS: 1920, 162811: 2040, 162874: 1980, 112284: 1980,
-            60725: 1980, 161841: 1860, 63062: 1800, 162451: 1980,
+            60725: 1980, 161841: 1860, 63062: 1920, 162451: 1980,
         }
         self.assertEqual({int(key): value['par_time_ms'] // 1000 for key, value in DEFAULT_PTR_DUNGEON_TIMERS.items()},
                          expected_timers)
-        for encounter in (IRON_DOCKS, 60725, 161841):
+        for encounter in (IRON_DOCKS, 60725, 161841, 63062):
             par = expected_timers[encounter] * 1000
             with self.subTest(encounter=encounter):
                 self.assertEqual(evaluate_fight_timed(encounter, 15, par, 0), (True, par))
                 self.assertEqual(evaluate_fight_timed(encounter, 15, par + 1, 0), (False, par))
         self.assertEqual(evaluate_fight_timed(161841, 15, 1853268, 0), (True, 1860000))
         self.assertEqual(evaluate_fight_timed(161841, 15, 1869865, 0), (False, 1860000))
+
+    def test_thraegar_zero_bonus(self):
+        for level, elapsed, timed in ((15, 1893166, True), (16, 1868928, True), (15, 1920001, False)):
+            self.assertEqual(evaluate_fight_timed(63062, level, elapsed, 0), (timed, 1920000))
 
     def test_continuous_age_exact_tie_cap_and_future_bounds(self):
         self.assertEqual(score_sample(18, NOW - timedelta(hours=72), NOW)['effective_level'], 15.0)
@@ -446,6 +451,30 @@ class PtrMplusCollectionTests(TestCase):
                          '--skip-discover', '--skip-details', '--dry-run', stdout=StringIO())
             sync.assert_called_once_with(lookback_days=3, max_pages=4, max_fights=6,
                                          skip_discover=True, skip_details=True, dry_run=True)
+
+    def test_csv_timer_sync_preserves_config_and_prefers_challenge_id(self):
+        config = get_ptr_mplus_config()
+        config.dungeon_timers_json['63062'].update(par_time_ms=1800000, custom='保留')
+        config.last_report_watermark_ms = 123456
+        config.save()
+        with TemporaryDirectory() as root, patch('botend.management.commands.sync_ptr_mplus_stats.sync_ptr_mplus') as sync:
+            path = Path(root) / 'MapChallengeMode.csv'
+            path.write_text('ID,MapID,CriteriaCount_0\n593,3062,1950\n999,3062,1800\n'
+                            '888,1195,1921\n541,725,0\n251,1841,1.2\n', encoding='utf-8-sig')
+            for changed in (True, False):
+                output = StringIO()
+                call_command('sync_ptr_mplus_stats', '--timers-csv', str(path), stdout=output)
+                self.assertIs(json.loads(output.getvalue())['timers_changed'], changed)
+            path.write_text('ID,MapID,CriteriaCount_0\n593,3062,-1\n', encoding='utf8')
+            with self.assertRaises(CommandError):
+                call_command('sync_ptr_mplus_stats', '--timers-csv', str(path), stdout=StringIO())
+            sync.assert_not_called()
+        config.refresh_from_db()
+        expected = dict(DEFAULT_PTR_DUNGEON_TIMERS)
+        expected['63062'] = dict(expected['63062'], par_time_ms=1950000, custom='保留')
+        expected[str(IRON_DOCKS)] = dict(expected[str(IRON_DOCKS)], par_time_ms=1921000)
+        self.assertEqual(config.dungeon_timers_json, expected)
+        self.assertEqual(config.last_report_watermark_ms, 123456)
 
     def test_default_timer_sync_is_explicit_offline_and_idempotent(self):
         config = get_ptr_mplus_config()

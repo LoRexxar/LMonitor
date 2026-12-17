@@ -9,7 +9,7 @@ from django.core.management import call_command, CommandError
 from django.test import TestCase
 from PIL import Image
 
-from botend.models import PtrAtlasDungeon, PtrAtlasSample
+from botend.models import PtrAtlasDungeon, PtrAtlasSample, PtrMplusConfig
 from botend.services.ptr_mplus_atlas import client_data as client
 from botend.services.ptr_mplus_atlas.storage import import_client
 from botend.tests.test_ptr_mplus_atlas import event, report
@@ -110,6 +110,8 @@ class AtlasAssetsTests(TestCase):
         path = self.db2 / 'run.json'
         path.write_text(json.dumps(sample), encoding='utf8')
         summary = import_client(BUILD, self.db2, self.out, [path])
+        self.assertTrue(summary['timers_changed'])
+        self.assertEqual(PtrMplusConfig.objects.get().dungeon_timers_json['63062']['par_time_ms'], 60000)
         self.assertEqual((summary['floors'], summary['inserted']), (8, 1))
         dungeon = PtrAtlasDungeon.objects.get(map_id=3062)
         self.assertEqual([unit['name'] for unit in dungeon.projection['units']], NAMES)
@@ -119,7 +121,7 @@ class AtlasAssetsTests(TestCase):
             unit['roles'] = ['unknown']
         run.observations['npc_control'] = dict(events=[], sampled=True)
         run.save()
-        import_client(BUILD, self.db2, self.out, ())
+        self.assertFalse(import_client(BUILD, self.db2, self.out, ())['timers_changed'])
         self.assertEqual(PtrAtlasSample.objects.get().observations, run.observations)
         dungeon.refresh_from_db()
         self.assertEqual([unit['role'] for unit in dungeon.projection['units']], ['boss']*3)

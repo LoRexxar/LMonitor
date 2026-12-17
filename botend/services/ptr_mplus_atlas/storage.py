@@ -18,6 +18,7 @@ from django.utils.dateparse import parse_datetime
 from botend.models import PtrAtlasAsset, PtrAtlasAttempt, PtrAtlasBuild, PtrAtlasDungeon, PtrAtlasSample, PtrMplusFight, PtrMplusSample
 from botend.services.wow_instance_spell_text import is_section_title, is_translated_chinese
 from botend.services.ptr_mplus_collector import PtrWclClient
+from botend.services.ptr_mplus_selection import sync_timers_from_challenge_mode_csv
 from .client_data import ALERT_KEYS, canonical, build_sources, creature_data, map_data, spell_data
 from .localization import localize, official_text, restore_section_names
 from .npc_control import control_groups, fetch_control
@@ -430,6 +431,9 @@ def import_client(version, db2, assets, paths):
             project_dungeon(dungeon)
         scope.filter(pk__in=[b.pk for b in old_builds]).exclude(pk=build.pk).delete()
         PtrAtlasAsset.objects.bulk_create(list(asset_rows(images)), ignore_conflicts=True)
+        timers_csv = assets / 'MapChallengeMode.csv'
+        if timers_csv.is_file():
+            summary['timers_changed'] = sync_timers_from_challenge_mode_csv(timers_csv)
         if build.sources != sources:
             build.sources = sources
             build.save(update_fields=['sources', 'updated_at'])

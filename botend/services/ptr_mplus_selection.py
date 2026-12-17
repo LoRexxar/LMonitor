@@ -1,12 +1,15 @@
 """12.2 PTR 限时判定与按专精选样。"""
 
+import csv
 from collections import defaultdict
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone as dt_timezone
 from math import isfinite
 from operator import itemgetter
+from pathlib import Path
 
 from botend.constants.wow import spec_ranking_metric
+from django.db import transaction
 from django.utils import timezone
 
 from botend.constants.wow import DUNGEON_CN
@@ -26,7 +29,7 @@ DEFAULT_PTR_DUNGEON_TIMERS = {
         (112284, 2284, 380, 'Sanguine Depths', 1980),
         (60725, 725, 541, 'The Stonecore', 1980),
         (161841, 1841, 251, 'The Underrot', 1860),
-        (63062, 3062, 593, "Thraegar's Stand", 1800),
+        (63062, 3062, 593, "Thraegar's Stand", 1920),
         (162451, 2451, 403, 'Uldaman: Legacy of Tyr', 1980),
     )
 }
@@ -61,6 +64,39 @@ def integer(value):
     if isinstance(value, float) and value.is_integer():
         return int(value)
     return None
+
+
+def sync_timers_from_challenge_mode_csv(csv_path):
+    """优先匹配挑战模式 ID，只有地图唯一对应有效限时时才回退。"""
+    by_id, by_map = defaultdict(set), defaultdict(set)
+    with Path(csv_path).open(encoding='utf-8-sig', newline='') as stream:
+        for row in csv.DictReader(stream):
+            seconds = integer(row.get('CriteriaCount_0'))
+            if seconds and 0 < seconds <= 2147483647 // 1000:
+                by_id[integer(row.get('ID'))].add(seconds)
+                by_map[integer(row.get('MapID'))].add(seconds)
+    updates = {}
+    for key, default in DEFAULT_PTR_DUNGEON_TIMERS.items():
+        times = by_id.get(default['challenge_mode_id']) or by_map.get(default['map_id'])
+        if times and len(times) == 1:
+            updates[key] = next(iter(times)) * 1000
+    if not updates:
+        raise ValueError('MapChallengeMode.csv 未匹配到有效的 12.2 PTR 副本限时')
+
+    with transaction.atomic():
+        config, _ = PtrMplusConfig.objects.select_for_update().get_or_create(pk=1)
+        timers = deepcopy(config.dungeon_timers_json or DEFAULT_PTR_DUNGEON_TIMERS)
+        for key, milliseconds in updates.items():
+            timer = timers.setdefault(key, deepcopy(DEFAULT_PTR_DUNGEON_TIMERS[key]))
+            if isinstance(timer, dict):
+                timer['par_time_ms'] = milliseconds
+            else:
+                timers[key] = milliseconds
+        if timers != config.dungeon_timers_json:
+            config.dungeon_timers_json = timers
+            config.save(update_fields=['dungeon_timers_json', 'updated_at'])
+            return True
+        return False
 
 
 def numeric(value):
