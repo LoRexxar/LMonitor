@@ -23,6 +23,7 @@ from botend.constants.hero_talents import (
 from botend.constants.wow import CLASS_CN, SPEC_CN, SPEC_ICON, SPEC_ROLE, DUNGEON_CN, RAID_BOSS_CN, RAID_ZONE_CN, SLOT_CN, RACE_CN, ENCHANT_CN, GEM_STAT_CN, QUALITY_CN
 from botend.wow.talents.parser import normalize_talent_payload
 from botend.wow.talents.build_code import TalentBuildCodeDecoder
+from botend.services.wow_talent_display import project_choice
 from botend.wow.talents.metadata import TalentMetadataProvider, dedupe_talent_option_nodes, normalize_talent_option_spell_id
 from botend.wow.talents.versioning import TalentVersionResolver
 from botend.wow.talents.models import TREE_COLUMNS, TalentBuildStateModel, TalentNodeModel, TalentTreeModel, TalentTreeSetModel
@@ -1095,6 +1096,8 @@ def _add_selected_choice_options_from_build_code(record_nodes, build_code, decod
         })
         option_key = _build_talent_node_key(option_node)
         if option_key:
+            if any(option.get('node_id') == base_node.get('node_id') for option in options):
+                record_nodes.pop(base_key)
             record_nodes[option_key] = option_node
 
 
@@ -1134,12 +1137,11 @@ def _build_talent_usage_snapshot(records, class_name, spec_name, *, provider=Non
             if existing is None or _score_talent_node(node) >= _score_talent_node(existing):
                 record_nodes[node_key] = node
 
-        _add_selected_choice_options_from_build_code(
-            record_nodes,
-            record.get('talent_build_code'),
-            decoder_nodes,
-            decoder_nodes_by_key,
-        )
+        # 日志及其工作缓存已按 Entry 解析，导入码是同一事实的导出结果。
+        if '_log_talent_state' not in record:
+            _add_selected_choice_options_from_build_code(
+                record_nodes, record.get('talent_build_code'), decoder_nodes, decoder_nodes_by_key,
+            )
 
         selected_hero_subtrees = {
             node.db2_subtree_id
@@ -1233,11 +1235,13 @@ def _build_talent_usage_snapshot(records, class_name, spec_name, *, provider=Non
         })
 
     usage_list.sort(key=lambda item: (-item['usage_pct'], item['name']))
+    usage_map = {item['node_key']: item for item in usage_list}
     return {
         'total': total,
         'usage_list': usage_list,
-        'usage_map': {item['node_key']: item for item in usage_list},
+        'usage_map': usage_map,
         'canonical_nodes': canonical_nodes,
+        'observed_slots': _observed_talent_slots(decoder_nodes, usage_map),
         'parent_edges': parent_edges,
         'hero_subtree_counts': dict(hero_subtree_counts),
     }
@@ -1829,6 +1833,39 @@ def _aggregate_talent_build_popularity(records, class_name, spec_name, top_n=20,
     }
 
 
+def _observed_talent_slots(decoder_nodes, usage_map):
+    """按本版本的完整 TraitNode 取选项，必须有本专精实际选中的 Entry 作证。"""
+    slots = defaultdict(list)
+    for node in decoder_nodes:
+        options = node.get('choice_options') or []
+        tree = node.get('tree_type')
+        if (tree not in ('class', 'spec', 'hero') or node.get('is_apex_talent')
+                or node.get('row') is None or node.get('column') is None):
+            continue
+        for option in options or [node]:
+            item = usage_map.get(f"{tree}:{option['node_id']}")
+            if (item and item.get('count') and item.get('talent_id') == node.get('talent_id')
+                    and item.get('spell_id') in (option.get('spell_id'), option.get('display_spell_id'))):
+                key = (tree, node.get('db2_subtree_id') or 0, node['row'], node['column'])
+                slots[key].append(node)
+                break
+    return {key: nodes[0] for key, nodes in slots.items() if len(nodes) == 1}
+
+
+def _visible_slot_entries(observed, raw_nodes):
+    """底图可能把同法术合为别名，或把真实分支藏在同坐标的另一个节点内。"""
+    visible = set()
+    for raw in raw_nodes:
+        visible.add(raw.get('node_id'))
+        visible.update(raw.get('node_aliases') or [])
+        visible.update(option.get('node_id') for option in raw.get('choice_options') or [])
+    # 职业解码表还包含隐藏英雄入口，不能仅凭选择位将它加回可见树。
+    options = observed.get('choice_options') or [observed]
+    if len(visible) > 1 and all(option['node_id'] in visible for option in options):
+        return [dict(option) for option in options]
+    return []
+
+
 def _compute_talent_popularity_tree(records, class_name, spec_name, top_n=20, snapshot=None, *,
                                     provider=None, branch='retail'):
     """把热门天赋聚合成可直接给模板消费的 render_model。"""
@@ -1877,9 +1914,12 @@ def _compute_talent_popularity_tree(records, class_name, spec_name, top_n=20, sn
     # 将全量节点转换为 TalentNodeModel 并按 tree_type 分组
     grouped_nodes = defaultdict(list)
     node_key_map = {}  # node_key -> node，用于快速查找
+    single_aliases = {}
 
     for display_key, raw_nodes in display_groups.items():
-        # 为每个 raw_node 构建 node_key 并查找 usage
+        observed = (snapshot.get('observed_slots') or {}).get(display_key)
+        visible_options = _visible_slot_entries(observed, raw_nodes) if observed else []
+        # 先按原有逻辑确定底图身份及父边，另行投影实际选项。
         raw_nodes = dedupe_talent_option_nodes(raw_nodes)
         candidates = []
         for raw_node in raw_nodes:
@@ -1964,7 +2004,20 @@ def _compute_talent_popularity_tree(records, class_name, spec_name, top_n=20, sn
         choice_options = []
         seen_option_keys = set()
 
-        for candidate in candidates:
+        if visible_options:
+            node.is_choice_node = len(visible_options) > 1
+            node.choice_options = visible_options if node.is_choice_node else []
+            entry_keys = [f"{node.tree_type}:{option['node_id']}" for option in visible_options]
+            selected_usage = _best_talent_usage_item(entry_keys, usage_map)
+            if not node.is_choice_node:
+                # 同一位置在其他专精可以是二选一，本专精只有一个独立 Entry。
+                single_aliases[base_node_key] = observed
+                node_key_map[entry_keys[0]] = node
+            node.selected = True
+            node.points = selected_usage['points']
+            node.max_points = selected_usage['max_points']
+
+        for candidate in ([] if visible_options else candidates):
             option_raw = candidate['raw_node']
             option_spell_id = normalize_talent_option_spell_id(option_raw) or option_raw.get('spell_id')
             option_key = f"{option_raw.get('node_id')}:{option_raw.get('talent_id')}:{option_spell_id}"
@@ -2023,6 +2076,10 @@ def _compute_talent_popularity_tree(records, class_name, spec_name, top_n=20, sn
         node_key_map[base_node_key] = node
         for candidate in candidates:
             node_key_map[candidate['node_key']] = node
+        if node.is_choice_node:
+            for option in node.choice_options:
+                if option.get('node_id'):
+                    node_key_map[f"{tree_type}:{option['node_id']}"] = node
 
     # 聚合页展示两棵英雄天赋树：与个人页不同，不再只保留使用量最高的一棵。
     hero_subtrees = {}
@@ -2132,7 +2189,7 @@ def _compute_talent_popularity_tree(records, class_name, spec_name, top_n=20, sn
         tree.update(hero_tree_meta.pop(0))
 
     # 附加使用率数据
-    _attach_usage_to_render_model(render_model, usage_map, highlighted_keys)
+    _attach_usage_to_render_model(render_model, usage_map, highlighted_keys, single_aliases)
 
     total_nodes = sum(len(tree.nodes) for tree in trees)
     preserved_parent_edges = 0
@@ -2195,6 +2252,9 @@ def _build_talent_node_key(node):
 
 
 def _talent_usage_candidate_keys(tree_type, raw_node):
+    if raw_node.get('is_choice_node') and raw_node.get('choice_options') and not raw_node.get('is_apex_talent'):
+        return [f"{tree_type}:{option['node_id']}" for option in raw_node['choice_options']
+                if option.get('node_id')]
     keys = []
     seen = set()
     for value in (
@@ -2242,11 +2302,17 @@ def _score_talent_node(node):
     return score
 
 
-def _attach_usage_to_render_model(render_model, usage_map, highlighted_keys):
+def _attach_usage_to_render_model(render_model, usage_map, highlighted_keys, single_aliases):
     highlighted_set = set(highlighted_keys or [])
 
     def _merge(node_payload):
-        usage_item = usage_map.get(node_payload.get('node_key'), {})
+        usage_key = node_payload.get('node_key')
+        alias = single_aliases.get(usage_key)
+        if alias:
+            usage_key = _build_decoder_node_key(alias)
+            for field in ('talent_id', 'spell_id', 'display_spell_id', 'name', 'icon', 'description', 'description_zh'):
+                node_payload[field] = alias.get(field)
+        usage_item = usage_map.get(usage_key, {})
         fallback_count = node_payload.get('count') or 0
         fallback_pct = node_payload.get('usage_pct') or node_payload.get('pct') or 0
         node_payload['count'] = usage_item.get('count', fallback_count)
@@ -2255,13 +2321,14 @@ def _attach_usage_to_render_model(render_model, usage_map, highlighted_keys):
         node_payload['selection_pct'] = usage_item.get('selection_pct', node_payload['usage_pct'])
         node_payload['point_distribution'] = usage_item.get('point_distribution', node_payload.get('point_distribution') or [])
         node_payload['top_players'] = usage_item.get('top_players', node_payload.get('top_players') or [])
-        node_payload['is_highlighted'] = node_payload.get('node_key') in highlighted_set or bool(node_payload.get('selected'))
+        node_payload['is_highlighted'] = usage_key in highlighted_set or bool(node_payload.get('selected'))
         choice_options = node_payload.get('choice_options') or []
+        if node_payload.get('is_apex_talent'):
+            return node_payload
         for option in choice_options:
-            option_usage = _best_talent_usage_item(
-                _talent_usage_candidate_keys(node_payload.get('tree_type') or 'spec', option),
-                usage_map,
-            )
+            option_key = f"{node_payload.get('tree_type') or 'spec'}:{option.get('node_id')}"
+            option_usage = usage_map.get(option_key, {})
+            option['points'] = option_usage.get('points', 0)
             option['count'] = option_usage.get('count', 0)
             option['usage_pct'] = option_usage.get('usage_pct', 0)
             option['pct'] = option_usage.get('usage_pct', 0)
@@ -2271,19 +2338,7 @@ def _attach_usage_to_render_model(render_model, usage_map, highlighted_keys):
             option['is_active'] = option['count'] > 0
         if len(choice_options) > 1:
             choice_options.sort(key=lambda option: option.get('count') or 0, reverse=True)
-            preferred_option = choice_options[0]
-            if preferred_option.get('count'):
-                for field_name in (
-                    'talent_id', 'spell_id', 'display_spell_id', 'name', 'icon',
-                    'description', 'description_zh',
-                ):
-                    node_payload[field_name] = preferred_option.get(field_name) or node_payload.get(field_name)
-                # 外层节点与图标已投影为该 option，展示概率和人数也必须使用同一事实。
-                for field_name in (
-                    'count', 'usage_pct', 'pct', 'selection_pct',
-                    'point_distribution', 'top_players',
-                ):
-                    node_payload[field_name] = preferred_option.get(field_name)
+            project_choice(node_payload, popularity=True, highlighted_keys=highlighted_set)
         return node_payload
 
     for node in render_model.get('nodes', []):
@@ -2397,14 +2452,7 @@ def _filter_spec_nodes_by_usage_component(full_tree_nodes, usage_map):
     usage_node_ids = set()
     for raw_node in spec_nodes:
         node_id = _coerce_positive_int(raw_node.get('node_id'))
-        talent_id = _coerce_positive_int(raw_node.get('talent_id'))
-        spell_id = _coerce_positive_int(raw_node.get('spell_id'))
-        display_spell_id = _coerce_positive_int(raw_node.get('display_spell_id'))
-        candidate_keys = [
-            f'spec:{value}'
-            for value in (node_id, talent_id, spell_id, display_spell_id)
-            if value
-        ]
+        candidate_keys = _talent_usage_candidate_keys('spec', raw_node)
         if any((usage_map.get(key) or {}).get('count', 0) > 0 for key in candidate_keys):
             if node_id:
                 usage_node_ids.add(node_id)

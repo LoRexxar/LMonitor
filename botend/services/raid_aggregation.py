@@ -11,7 +11,7 @@ from botend.services.simc_db_timing import StageTimings, measure_stage
 from botend.services.spec_aggregation_cache import load_work, save_work, work_fingerprint_hint
 from utils.log import logger
 
-ALGORITHM_VERSION = 'raid-scope-v11-role-metric'
+ALGORITHM_VERSION = 'raid-scope-v12-choice-entry'
 SLOW_RAID_INPUT_MIN_SECONDS = 5
 SLOW_RAID_INPUT_SECONDS_PER_SCOPE = 1.5
 

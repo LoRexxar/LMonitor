@@ -206,18 +206,32 @@
 
         var rect = anchor.getBoundingClientRect();
         tip.style.position = 'fixed';
-        tip.style.left = (rect.right + 10) + 'px';
-        tip.style.top = rect.top + 'px';
-        tip.style.zIndex = '99999';
-
-        /* Adjust if off-screen */
-        var tipRect = tip.getBoundingClientRect();
-        if (tipRect.right > window.innerWidth - 10) {
-            tip.style.left = (rect.left - tipRect.width - 10) + 'px';
+        const gap = 10;
+        const width = document.documentElement.clientWidth;
+        const height = document.documentElement.clientHeight;
+        tip.style.left = '0';
+        let box = tip.getBoundingClientRect();
+        if (box.width > width - 2 * gap) {
+            tip.style.boxSizing = 'border-box';
+            tip.style.minWidth = '0';
+            tip.style.maxWidth = (width - 2 * gap) + 'px';
+            tip.style.overflowWrap = 'anywhere';
+            box = tip.getBoundingClientRect();
         }
-        if (tipRect.bottom > window.innerHeight - 10) {
-            tip.style.top = (window.innerHeight - tipRect.height - 10) + 'px';
+        let left = rect.right + gap;
+        let top = rect.top;
+        if (left + box.width > width - gap) {
+            left = rect.left - box.width - gap;
+            if (left < gap) {
+                // 两侧都放不下时，在选项列表上方或下方展示，避免挡住图标。
+                const popup = anchor.closest('.talent-choice-popup').getBoundingClientRect();
+                left = (width - box.width) / 2;
+                top = popup.bottom + gap + box.height <= height - gap
+                    ? popup.bottom + gap : popup.top - box.height - gap;
+            }
         }
+        tip.style.left = Math.max(gap, left) + 'px';
+        tip.style.top = Math.max(gap, Math.min(top, height - box.height - gap)) + 'px';
 
         activeTooltip = tip;
     }

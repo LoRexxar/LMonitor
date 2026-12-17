@@ -234,7 +234,7 @@ def _template_render_model(baseline, hero_id, trees):
                 matched.add(selection['node_id'])
                 # 保留底图身份及父边，同时展示日志实际点选的选项。
                 node.update({key: selection.get(key) for key in (
-                    'name', 'icon', 'points', 'max_points', 'spell_id', 'display_spell_id',
+                    'talent_id', 'name', 'icon', 'points', 'max_points', 'spell_id', 'display_spell_id',
                     'description', 'description_zh')})
                 node['is_choice_node'] = bool(selection.get('is_choice_node') and len(options) > 1)
                 if node['is_choice_node']:

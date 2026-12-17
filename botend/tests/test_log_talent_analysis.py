@@ -8,7 +8,7 @@ from django.test import SimpleTestCase
 
 from botend.services.log_talent_analysis import prepare_log_talents
 from botend.services.spec_stats_service import (
-    _build_talent_usage_snapshot, _compute_talent_build_popularity,
+    _build_talent_usage_snapshot, _compute_talent_build_popularity, _compute_talent_popularity_tree,
 )
 from botend.wow.talents.build_code import TalentBuildCodeDecoder
 
@@ -71,6 +71,120 @@ class LogTalentAnalysisTests(SimpleTestCase):
         node = prepared[0]['_log_talent_state']['nodes']['spec:2']
         self.assertEqual(node['choice_key'], 202)
         self.assertEqual(node['name'], '专精右选项')
+
+    def choice_tree(self, rows):
+        self.provider.merge_into_node.side_effect = lambda node, **kwargs: node
+        self.provider.get_full_tree_nodes.return_value = [self.decoder[1]]
+        return _compute_talent_popularity_tree(
+            self.prepare(rows), 'Warrior', 'Arms', provider=self.provider, top_n=0)
+
+    def test_embedded_choice_uses_entry_counts_independently_of_top_ranking(self):
+        rows = [self.row('甲', choice=202), self.row('乙', choice=202)]
+        for extra, counts in [([], [2, 0]), ([self.row('丙')], [2, 1])]:
+            tree = self.choice_tree(rows + extra)
+            node = tree['render_model']['trees'][0]['nodes'][0]
+            self.assertEqual(node['node_key'], 'spec:201')
+            self.assertTrue(node['selected'])
+            self.assertFalse(node['is_highlighted'])
+            self.assertEqual((node['points'], node['selected_choice_index'], node['name'], node['spell_id']),
+                             (1, 0, '专精右选项', 1202))
+            right, left = node['choice_options']
+            self.assertEqual([right['count'], left['count']], counts)
+            self.assertEqual(node['usage_pct'], round(200 / sum(counts), 1))
+            self.assertEqual(node['top_players'], right['top_players'])
+            self.assertEqual({p['name'] for p in right['top_players']}, {'甲', '乙'})
+            self.assertEqual([p['name'] for p in left['top_players']], ['丙'] if extra else [])
+        empty = self.choice_tree([])['render_model']['nodes'][0]
+        self.assertEqual((empty['selected'], empty['points'], empty['selected_choice_index']), (False, 0, None))
+
+    def test_same_slot_alias_keeps_only_observed_trait_and_its_real_entries(self):
+        slot = dict(row=3, column=4)
+        self.decoder[1].update(slot)
+        # 两个专精在同一位置共享一个法术，底图去重后只剩另一专精的选项和别名。
+        base = self.node(901, 90, 'spec', '底图分支', spell_id=1201, **slot)
+        other = self.node(902, 90, 'spec', '其他专精', **slot)
+        base.update(is_choice_node=True, choice_options=[dict(base), other],
+                    node_aliases=[901, 902, 201, 202], parents=[900])
+        self.provider.get_full_tree_nodes.return_value = [base]
+        rows = [self.row('甲', choice=202), self.row('乙', choice=202), self.row('丙')]
+        model = _compute_talent_popularity_tree(
+            self.prepare(rows), 'Warrior', 'Arms', provider=self.provider)['render_model']
+        node = model['nodes'][0]
+        self.assertEqual((node['node_key'], node['parents'], node['talent_id']), ('spec:901', [900], 2))
+        self.assertEqual([(o['node_id'], o['count']) for o in node['choice_options']], [(202, 2), (201, 1)])
+        self.assertEqual([p['name'] for p in node['top_players']], ['甲', '乙'])
+        group = self.aggregate(rows, model['trees'])['hero_groups'][0]
+        template = group['template_render_model']['trees'][2]['nodes'][0]
+        self.assertEqual((template['name'], template['selected_choice_index']), ('专精右选项', 0))
+        self.assertEqual(TalentBuildCodeDecoder.decode_node_states(
+            group['template_code'], self.decoder)['spec:201']['choice_selection'], 1)
+
+        # 同法术在第三个专精只是一项单选，不能展示底图另一项。
+        single = self.node(203, 91, 'spec', '实际单选', spell_id=1201, **slot)
+        self.metadata.append(single)
+        self.decoder.append(single)
+        base['node_aliases'].append(203)
+        model = _compute_talent_popularity_tree(
+            self.prepare([self.row(choice=203)]), 'Warrior', 'Arms', provider=self.provider)['render_model']
+        node = model['nodes'][0]
+        self.assertEqual((node['node_key'], node['name'], node['count']), ('spec:901', '实际单选', 1))
+        self.assertFalse(node['is_choice_node'])
+        self.assertEqual(node['choice_options'], [])
+
+    def test_nested_second_branch_survives_same_position_spell_deduplication(self):
+        self.decoder[1].update(row=2, column=3)
+        base = self.node(901, 90, 'spec', '同法术占位', spell_id=1201, row=2, column=3,
+                         icon='ability_warrior_charge', description='占位')
+        self.provider.get_full_tree_nodes.return_value = [base, self.decoder[1]]
+        model = _compute_talent_popularity_tree(
+            self.prepare([self.row(choice=202)]), 'Warrior', 'Arms', provider=self.provider)['render_model']
+        node, = model['nodes']
+        self.assertEqual((node['name'], node['count'], node['points']), ('专精右选项', 1, 1))
+        self.assertEqual([o['node_id'] for o in node['choice_options']], [202, 201])
+
+    def test_old_choice_delta_replays_before_projecting_minority_template(self):
+        from botend.services.spec_stats_snapshot import read_projection
+        from botend.services.stats_storage_codec import pack_detail
+        from botend.services.wow_talent_display import refresh_aggregate_talents
+        from botend.services import spec_stats_snapshot as snapshot
+
+        rows = [self.row(choice=202, points=i) for i in (1, 2, 3)] + [self.row()] * 2
+        tree = self.choice_tree(rows)
+        model = tree['render_model']
+        result = self.aggregate(rows, model['trees'])
+        group = result['hero_groups'][0]
+        states = TalentBuildCodeDecoder.decode_node_states(group['template_code'], self.decoder)
+        self.assertEqual(states['spec:201']['choice_selection'], 0)
+        template = group['template_render_model']['trees'][2]['nodes'][0]
+        self.assertEqual(template['selected_choice_index'], 1)
+        detail = dict(dungeon_id=1, talent_popularity_tree=tree, talent_build_popularity=result)
+        # 旧差异中保留错误底图展示和激活状态，选项及模板索引仍准确。
+        for node in (model['nodes'][0], model['trees'][0]['nodes'][0]):
+            node.update(selected=False, points=0, name='专精左选项', selected_choice_index=None)
+            node['choice_options'][0].pop('points', None)
+        template.update(name='专精右选项', icon='错误图标', spell_id=1202)
+        tree['metadata_version_id'] = None
+        with patch('botend.services.stats_talent_references._catalog', return_value=(1, [])):
+            packed = pack_detail(detail)
+        self.assertTrue(packed['_stats_storage']['recipe'])
+        meta = dict(schema=snapshot.SCHEMA, module='dungeon', scope=['1', 'Warrior', 'Arms'],
+                    generation='a' * 32, details=['dungeon-1'])
+        index = dict(dungeons=[{'dungeon_id': 1}], _snapshot=meta)
+        envelope = dict(meta, key='dungeon-1', data=packed)
+        with patch.object(snapshot, '_load', side_effect=[index, envelope]):
+            loaded = read_projection('1/Warrior/Arms/dungeon.json', 'dungeon-1')['dungeons'][0]
+        main = loaded['talent_popularity_tree']['render_model']['trees'][0]['nodes'][0]
+        restored = loaded['talent_build_popularity']['hero_groups'][0]['template_render_model']['trees'][2]['nodes'][0]
+        self.assertEqual((main['name'], main['points'], main['selected']), ('专精右选项', 1, True))
+        self.assertEqual((restored['name'], restored['spell_id']), ('专精左选项', 1201))
+        with patch('botend.services.wow_talent_display.TalentVersionResolver.resolve', return_value=None), \
+             patch('botend.services.wow_talent_display.WowTalentNodeMetadata'), \
+             patch('botend.services.wow_talent_display.TalentMetadataProvider') as provider:
+            provider.return_value._prime_display.return_value = [SimpleNamespace(**self.metadata[1])]
+            provider.return_value._as_dict.return_value = dict(self.metadata[1], description='', description_zh='')
+            refresh_aggregate_talents(loaded)
+        self.assertEqual((main['name'], main['icon']), ('专精右选项', 'ability_warrior_bloodbath'))
+        self.assertEqual(restored['name'], '专精左选项')
 
     def test_missing_metadata_disables_copy_without_losing_comparable_nodes(self):
         with patch('botend.services.log_talent_analysis.Path.is_file', return_value=False):

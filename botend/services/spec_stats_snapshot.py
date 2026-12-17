@@ -12,6 +12,7 @@ import uuid
 from utils.log import logger
 
 from botend.services.simc_benchmark_result_snapshot import _load
+from botend.services.wow_talent_display import project_stat_choices
 from botend.services.stats_storage_codec import pack_detail, unpack_detail
 
 
@@ -347,6 +348,15 @@ def read_projection(path, detail_key=None):
     if not isinstance(payload, dict):
         return None
     if '_snapshot' not in payload:
+        if detail_key:
+            for detail in payload.get('dungeons', []):
+                project_stat_choices(detail)
+            if payload.get('summary'):
+                project_stat_choices(payload['summary'])
+            for item in payload.get('difficulties') or [payload]:
+                for zone in item.get('zone_groups', []):
+                    for boss in zone.get('bosses', []):
+                        project_stat_choices(boss)
         return payload
     meta = payload['_snapshot']
     if (not isinstance(meta, dict) or meta.get('schema') != SCHEMA
@@ -371,6 +381,8 @@ def read_projection(path, detail_key=None):
     try:
         _check_talent_structure(meta)
         detail = _decoded_detail(path, meta, detail_key)
+        if detail is not None:
+            project_stat_choices(detail)
     except StaleTalentReferences:
         return {'_stats_refresh_required': True}
     except (ValueError, KeyError, TypeError):
