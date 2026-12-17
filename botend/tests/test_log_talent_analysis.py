@@ -186,6 +186,53 @@ class LogTalentAnalysisTests(SimpleTestCase):
         self.assertEqual((main['name'], main['icon']), ('专精右选项', 'ability_warrior_bloodbath'))
         self.assertEqual(restored['name'], '专精左选项')
 
+    def test_publish_dungeon_keeps_source_text_and_projects_real_choices(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from botend.controller.plugins.portal.SpecDetailAggregationMonitor import publish_stats
+        from botend.services.spec_stats_service import SpecStatsService
+        from botend.services.spec_stats_snapshot import read_projection
+        from botend.services import wow_talent_display as display
+
+        rows = [self.row(choice=202, report_code='测试', fight_id=1)]
+        self.provider.merge_into_node.side_effect = lambda node, **kwargs: node
+        self.provider.get_full_tree_nodes.return_value = [self.decoder[1]]
+        with patch('botend.services.spec_stats_service.TalentMetadataProvider', return_value=self.provider):
+            detail = SpecStatsService._compute_dungeon_records(
+                rows, 1, 12859, '测试副本', 'Warrior', 'Arms', full=True,
+                prepared_log_records=self.prepare(rows), talent_provider=self.provider, cached_log_statistics={})
+        source = detail['field_sources']['talent_build_popularity']
+        self.assertIsInstance(source, str)
+        with TemporaryDirectory() as root, patch.object(display.TalentVersionResolver, 'resolve'), \
+                patch.object(display, 'WowTalentNodeMetadata'), patch.object(display, 'TalentMetadataProvider'), \
+                patch('botend.services.stats_talent_references._catalog', return_value=(1, [])):
+            path = Path(root) / '1/Warrior/Arms/dungeon.json'
+            publish_stats(path, {'dungeons': [detail]}, 'Warrior', 'Arms')
+            loaded = read_projection(path, 'dungeon-12859')['dungeons'][0]
+        self.assertEqual(loaded['field_sources']['talent_build_popularity'], source)
+        main = loaded['talent_popularity_tree']['render_model']['nodes'][0]
+        group = loaded['talent_build_popularity']['hero_groups'][0]
+        template = group['template_render_model']['trees'][2]['nodes'][0]
+        self.assertEqual((main['count'], main['points'], main['spell_id']), (1, 1, 1202))
+        self.assertEqual((template['selected'], template['spell_id']), (True, 1202))
+
+    def test_source_string_does_not_hide_other_projection(self):
+        from botend.services.wow_talent_display import project_stat_choices
+
+        node = dict(is_choice_node=True, selected=True, selected_choice_index=1,
+                    choice_options=[dict(name='热门', count=2), dict(name='模板', count=1)])
+        detail = dict(talent_popularity_tree={'render_model': {'nodes': [node]}},
+                      talent_build_popularity='来源说明')
+        project_stat_choices(detail)
+        self.assertEqual(node['name'], '热门')
+        self.assertEqual(detail['talent_build_popularity'], '来源说明')
+        node['selected_choice_index'] = 1
+        detail = dict(talent_popularity_tree='来源说明', talent_build_popularity={
+            'hero_groups': [{'template_render_model': {'nodes': [node]}}]})
+        project_stat_choices(detail)
+        self.assertEqual(node['name'], '模板')
+        self.assertEqual(detail['talent_popularity_tree'], '来源说明')
+
     def test_missing_metadata_disables_copy_without_losing_comparable_nodes(self):
         with patch('botend.services.log_talent_analysis.Path.is_file', return_value=False):
             row = prepare_log_talents([self.row()], 'Warrior', 'Arms',

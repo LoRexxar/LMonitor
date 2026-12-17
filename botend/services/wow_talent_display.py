@@ -41,19 +41,24 @@ def project_choice(node, *, popularity, highlighted_keys=None):
 
 def project_stat_choices(detail):
     """发布补全或旧快照差异回放后，从已冻结的选项恢复主卡片。"""
-    tree_stats = detail.get('talent_popularity_tree') or {}
-    ranked = {item['node_key'] for item in tree_stats['usage']} if 'usage' in tree_stats else None
-
-    def project(model, popularity):
+    def project(model, popularity, ranked=None):
+        if not isinstance(model, dict):
+            return
         for node in model.get('nodes', []):
             project_choice(node, popularity=popularity, highlighted_keys=ranked)
         for tree in model.get('trees', []):
             for node in tree.get('nodes', []):
                 project_choice(node, popularity=popularity, highlighted_keys=ranked)
 
-    project(tree_stats.get('render_model') or {}, True)
-    for group in (detail.get('talent_build_popularity') or {}).get('hero_groups', []):
-        project(group.get('template_render_model') or {}, False)
+    # field_sources 也有同名说明字符串。主树和模板可独立存在，只投影展开的统计对象。
+    tree_stats = detail.get('talent_popularity_tree')
+    if isinstance(tree_stats, dict):
+        ranked = {item['node_key'] for item in tree_stats['usage']} if 'usage' in tree_stats else None
+        project(tree_stats.get('render_model'), True, ranked)
+    builds = detail.get('talent_build_popularity')
+    if isinstance(builds, dict):
+        for group in builds.get('hero_groups', []):
+            project(group.get('template_render_model'), False)
 
 
 def refresh_aggregate_talents(payload, *, class_name='', spec_name='', branch='retail'):
@@ -62,7 +67,8 @@ def refresh_aggregate_talents(payload, *, class_name='', spec_name='', branch='r
 
     def visit(value, inside=False, tree_type=None):
         if isinstance(value, dict):
-            if 'talent_popularity_tree' in value or 'talent_build_popularity' in value:
+            if (isinstance(value.get('talent_popularity_tree'), dict)
+                    or isinstance(value.get('talent_build_popularity'), dict)):
                 details.append(value)
             if inside and value.get('node_id'):
                 # 已点选项的外层 ID 只标识底图，尤其不能覆盖缺少展示索引的真实日志条目。
