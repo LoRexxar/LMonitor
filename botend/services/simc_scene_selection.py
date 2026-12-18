@@ -9,7 +9,7 @@ from django.db import transaction
 
 from botend.constants.hero_talents import HERO_SUBTREE_ID_TO_NAME, hero_subtree_name_zh
 from botend.models import (SimcAgent, SimcSceneBatch, SimcApl, SimcReferencePublication, SimcReferenceSimulation as Result,
-                           SimcReferenceSimulationConfig as Config, SimcTalentString, WowTalentVersion)
+                           SimcReferenceSimulationConfig as Config, SimcTalentString)
 from botend.services import simc_reference_simulations as sim, simc_scene_validation as validation
 from botend.services.simc_hero_talents import _simc_spec_identity
 from botend.services.simc_ptr_native import observed_selection
@@ -17,11 +17,15 @@ from botend.services.simc_reference_ranking_index import refresh_configs
 from botend.services.simc_scene_sources import sources
 from botend.wow.talents.build_code import TalentBuildCodeDecoder
 from botend.wow.talents.metadata import TalentMetadataProvider
+from botend.wow.talents.versioning import TalentVersionResolver
 
 
 def talent_version(ptr):
-    return WowTalentVersion.objects.filter(branch='ptr' if ptr else 'retail', is_active=True,
-                                           is_default_simulator=True).get()
+    # 全局模拟默认只属于正式服，PTR 必须显式解析已激活的分支槽位。
+    version = TalentVersionResolver.get_active_by_key('ptr' if ptr else 'retail')
+    if not ptr and not version.is_default_simulator:
+        raise ValueError('正式服当前版本不是模拟默认版本')
+    return version
 
 
 def scene_capabilities(agent):

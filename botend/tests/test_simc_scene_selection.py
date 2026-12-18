@@ -15,8 +15,10 @@ class SceneSelectionTests(TestCase):
         fixtures.ReferenceSimulationTests.setUp(self)
         self.backend.game_build = '12.1.7.71423'
         self.backend.save()
-        WowTalentVersion.objects.create(key='scene', current_build=self.backend.game_build,
-                                        is_default_simulator=True, is_active=True)
+        for branch, build in [('retail', self.backend.game_build), ('ptr', '12.2.0.71509')]:
+            WowTalentVersion.objects.update_or_create(key=branch, defaults=dict(
+                branch=branch, current_build=build, is_active=True, status='active',
+                is_default_simulator=branch == 'retail'))
         self.talent.hero_talent_names = ['Slayer']
         self.talent.save()
         self.alt = SimcTalentString.objects.create(name='备选', spec=self.config.spec_key, talent='other',
@@ -50,6 +52,21 @@ class SceneSelectionTests(TestCase):
                 result_summary=dict(scene_sha256=self.version['sha256'],
                 valid=True, dps=150 if row.talent_id == self.alt.pk else 100, simc_identity=scenes.observed_version(self.version)))
         scenes.sim.maintain_simulations()
+
+    def test_active_branch_slots_do_not_fall_back_to_other_builds(self):
+        self.assertEqual(WowTalentVersion.objects.get(is_default_simulator=True).key, 'retail')
+        self.assertEqual(scenes.talent_version(False).current_build, self.backend.game_build)
+        ptr = scenes.talent_version(True)
+        self.assertFalse(ptr.is_default_simulator)
+        self.assertEqual(ptr.current_build, '12.2.0.71509')
+        WowTalentVersion.objects.create(key='ptr-staging', branch='ptr', is_active=True,
+                                        status='active', current_build=ptr.current_build)
+        for change in (dict(branch='retail'), dict(status='draft'), dict(is_active=False)):
+            with self.subTest(change=change):
+                WowTalentVersion.objects.filter(pk=ptr.pk).update(**change)
+                with self.assertRaises(ValueError):
+                    scenes.talent_version(True)
+                ptr.save()
 
     def test_resume_and_publish(self):
         self.assertEqual(len(self.step('preview')['queued']), 2)
@@ -176,8 +193,12 @@ class SceneSelectionTests(TestCase):
         pub.talents.add(self.talent)
         pub.profiles.add(self.profile)
         pub.apls.add(self.apl)
-        WowTalentVersion.objects.create(key='ptr', branch='ptr', current_build='12.2.0.71509',
-                                        is_default_simulator=True, is_active=True)
+        self.agent.capabilities['scene_binary']['ptr_dbc_build'] = self.backend.game_build
+        self.agent.save()
+        with self.assertRaisesRegex(ValueError, '没有可执行'):
+            scenes.identity(self.config)
+        self.agent.capabilities['scene_binary']['ptr_dbc_build'] = '12.2.0.71509'
+        self.agent.save()
         self.version = scenes.identity(self.config)
         code = 'C' * 40
         evidence = dict(branch='ptr', build=self.version['build'], spec='warrior_fury', fights=[
@@ -199,6 +220,14 @@ class SceneSelectionTests(TestCase):
         self.assertEqual(self.step('publish', evidence=evidence)['dps'], 150)
         self.assertTrue(pub.talents.filter(pk=self.alt.pk).exists())
         self.assertEqual(self.config.ranking_entries.get(is_current=True).result.task.apl_version.payload['content'], variant)
+        from botend.services.simc_reference_rankings import _read_queryset
+        visible = _read_queryset().filter(config=self.config, scenario=self.scene)
+        self.assertEqual(visible.get().talent_id, self.alt.pk)
+        WowTalentVersion.objects.filter(key='ptr').update(current_build=self.backend.game_build)
+        self.assertFalse(visible.exists())
+        WowTalentVersion.objects.filter(key='ptr').update(current_build=self.version['build'], status='draft')
+        WowTalentVersion.objects.filter(key='retail').update(current_build=self.version['build'])
+        self.assertFalse(visible.exists())
 
     def test_batch_freezes_four_coordinates_and_top_two_even_if_statistics_change(self):
         from botend.management.commands.select_simc_scene import coordinates

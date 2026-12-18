@@ -7,7 +7,7 @@ from functools import lru_cache
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from django.http import Http404
-from django.db.models import Case, Exists, F, IntegerField, OuterRef, Q, Value, When
+from django.db.models import Case, Exists, F, Func, IntegerField, OuterRef, Q, Value, When
 
 from botend.constants.wow import specialization_catalog, SPEC_ROLE
 from botend.constants.hero_talents import HERO_SUBTREE_ID_TO_NAME, hero_subtree_name_zh, HERO_SUBTREE_NAME_ZH, normalize_hero_subtree_names_zh
@@ -89,6 +89,14 @@ def apply_ranking_role(board, role, path):
     return board
 
 
+class _ExactIdentity(Func):
+    """只对 MySQL 跨表版本标识使用二进制比较，避免混用历史表的排序规则。"""
+    template = '%(expressions)s'
+
+    def as_mysql(self, compiler, connection, **extra_context):
+        return self.as_sql(compiler, connection, template='CAST(%(expressions)s AS BINARY)', **extra_context)
+
+
 def _read_queryset():
     """Read only index identities, names and the result's authoritative facts.
 
@@ -103,17 +111,18 @@ def _read_queryset():
         is_published=True, spec_key=OuterRef('spec_key'),
         profiles=OuterRef('profile_id'), talents=OuterRef('talent_id'), apls=OuterRef('apl_id'),
     )
-    builds = WowTalentVersion.objects.filter(is_active=True, is_default_simulator=True,
-                                              current_build=OuterRef('recommended_build'))
-    current = (Q(config__use_ptr=True) & Exists(builds.filter(branch='ptr'))) | (
+    # 与择优入口使用相同的稳定分支槽位，PTR 不是全局模拟默认。
+    builds = WowTalentVersion.objects.filter(is_active=True, status='active',
+                                             current_build=_ExactIdentity(OuterRef('recommended_build')))
+    current = (Q(config__use_ptr=True) & Exists(builds.filter(key='ptr', branch='ptr'))) | (
         Q(config__use_ptr=False)
-        & Exists(builds.filter(branch='retail')))
+        & Exists(builds.filter(key='retail', branch='retail', is_default_simulator=True)))
     runs = SimulationRun.objects.filter(task_id=OuterRef('result__task_id')).order_by()
     return SimcReferenceRankingEntry.objects.filter(
-        Q(recommended_revision='') | (Q(recommended_backend=F('config__settings__backend__current_version'),
-                                       recommended_revision=F('recommended_agent__current_version'),
+        Q(recommended_revision='') | (Q(recommended_backend=_ExactIdentity(F('config__settings__backend__current_version')),
+                                       recommended_revision=_ExactIdentity(F('recommended_agent__current_version')),
                                        recommended_agent__is_active=True,
-                                       recommended_sha256=F('recommended_agent__scene_digest'),
+                                       recommended_sha256=_ExactIdentity(F('recommended_agent__scene_digest')),
                                        result__task__current_status=2, result__task__is_active=True)
                                       & current & Exists(runs.filter(status='completed')) & ~Exists(runs[1:])),
         Exists(publication),
