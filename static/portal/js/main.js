@@ -640,7 +640,7 @@ const PORTAL_STATE = {
   videoTags: [],
   activeVideoTag: "",
   activeVideoIndex: 0,
-  videoAutoTimer: null,
+  disposeVideoShowcase: null,
   activeDungeon: "",
   mplusRankingsPayload: null,
   sectionRequests: {},
@@ -1995,11 +1995,18 @@ function portalHexToRgba(hex, alpha) {
   return `rgba(${r},${g},${b},${alpha})`;
 }
 
-function stopVideoAutoRotate() {
-  if (PORTAL_STATE.videoAutoTimer) {
-    window.clearInterval(PORTAL_STATE.videoAutoTimer);
-    PORTAL_STATE.videoAutoTimer = null;
-  }
+function prepareVideoCover(url) {
+  if (!url) return Promise.resolve(null);
+  const image = new Image();
+  image.className = "portal-video-hero-img";
+  image.alt = "";
+  image.src = url;
+  // 网络长时间无响应时，允许当前项降级后继续轮播。
+  return new Promise((resolve) => {
+    const timeout = window.setTimeout(() => resolve(null), 15000);
+    image.decode().then(() => resolve(image), () => resolve(null))
+      .finally(() => window.clearTimeout(timeout));
+  });
 }
 
 function getFilteredVideos() {
@@ -2010,25 +2017,18 @@ function getFilteredVideos() {
   return filterItems(filteredByTag, q).slice(0, 24);
 }
 
-function renderVideoHero(container, videos) {
-  if (!container || !videos.length) return;
-  if (PORTAL_STATE.activeVideoIndex >= videos.length) PORTAL_STATE.activeVideoIndex = 0;
-  const it = videos[PORTAL_STATE.activeVideoIndex] || videos[0];
+function renderVideoHero(container, videos, index, image) {
+  const it = videos[index];
   const title = escapeHtml(it.title || "");
   const urlHref = sanitizeHref(it.url || "");
   const url = escapeHtml(urlHref);
-  const coverHref = getBilibiliThumbnailUrl(it.cover_url || it.cover || "");
-  const cover = escapeHtml(coverHref);
   const author = escapeHtml(it.author || "未知 UP");
   const authorHref = sanitizeHref(it.author_url || "");
   const authorUrl = escapeHtml(authorHref);
   const time = escapeHtml((it.published_at || "").replaceAll("\n", " ").trim());
   const tag = escapeHtml(it.tag || "");
   const source = escapeHtml(it.source || "Bilibili");
-  const progress = videos.length > 1 ? `${PORTAL_STATE.activeVideoIndex + 1} / ${videos.length}` : "";
-  const coverHtml = cover
-    ? `<img src="${cover}" alt="" class="portal-video-hero-img" loading="lazy" />`
-    : `<div class="portal-video-hero-img portal-skeleton"></div>`;
+  const progress = videos.length > 1 ? `${index + 1} / ${videos.length}` : "";
   const authorHtml = authorUrl
     ? `<a class="portal-video-hero-author" href="${escapeHtml(authorHref)}" target="_blank" rel="noreferrer">${author}</a>`
     : `<span class="portal-video-hero-author">${author}</span>`;
@@ -2040,7 +2040,6 @@ function renderVideoHero(container, videos) {
     : `<span class="portal-video-play" aria-hidden="true">▶</span>`;
   container.innerHTML = `
     <div class="portal-video-hero-frame">
-      ${coverHtml}
       <div class="portal-video-hero-shade"></div>
       <div class="portal-video-hero-top">
         ${tag ? `<span class="portal-video-chip">${tag}</span>` : ""}
@@ -2057,55 +2056,101 @@ function renderVideoHero(container, videos) {
         </div>
       </div>
     </div>`;
-}
-
-function isElementNearViewport(el, margin = 80) {
-  if (!el) return false;
-  const rect = el.getBoundingClientRect();
-  return rect.bottom >= -margin && rect.top <= window.innerHeight + margin;
+  if (image) container.firstElementChild.prepend(image);
 }
 
 function bindVideoShowcase(root, videos) {
-  const heroEl = root.querySelector("[data-video-hero]");
-  const listEl = root.querySelector("[data-video-list]");
-  if (!heroEl || !listEl) return;
-  const update = () => {
-    renderVideoHero(heroEl, videos);
-    listEl.querySelectorAll("[data-video-index]").forEach((node) => {
-      const on = Number(node.getAttribute("data-video-index")) === PORTAL_STATE.activeVideoIndex;
-      node.classList.toggle("is-active", on);
-    });
-  };
-  listEl.querySelectorAll("[data-video-index]").forEach((node) => {
-    node.addEventListener("click", () => {
-      PORTAL_STATE.activeVideoIndex = Number(node.getAttribute("data-video-index")) || 0;
-      update();
-    });
-  });
-  update();
+  const hero = root.querySelector("[data-video-hero]");
+  const rows = root.querySelectorAll("[data-video-index]");
+  const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let current = -1;
+  let pending = null;
+  let nextCover;
+  let timer;
+  let near = false;
+  let hovered = root.matches(":hover");
 
-  stopVideoAutoRotate();
-  const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (videos.length > 1 && !reduceMotion) {
-    const start = () => {
-      stopVideoAutoRotate();
-      PORTAL_STATE.videoAutoTimer = window.setInterval(() => {
-        if (!isElementNearViewport(root)) return;
-        PORTAL_STATE.activeVideoIndex = (PORTAL_STATE.activeVideoIndex + 1) % videos.length;
-        update();
-      }, 4000);
-    };
-    root.addEventListener("mouseenter", stopVideoAutoRotate);
-    root.addEventListener("mouseleave", start);
-    start();
+  const coverFor = (index) => {
+    const url = rows[index].querySelector("img")?.dataset.src;
+    if (!nextCover || nextCover.url !== url) {
+      nextCover = { url, ready: prepareVideoCover(url) };
+    }
+    return nextCover.ready;
+  };
+  const schedule = () => {
+    window.clearTimeout(timer);
+    if (pending?.auto) pending = null;
+    if (pending || !near || hovered || motion.matches || videos.length < 2) return;
+    const next = (current + 1) % videos.length;
+    coverFor(next);
+    timer = window.setTimeout(() => select(next, true), 4000);
+  };
+  async function select(index, auto = false) {
+    window.clearTimeout(timer);
+    const request = { auto };
+    pending = request;
+    if (index !== current) {
+      const initial = !hero.firstElementChild;
+      if (initial) {
+        renderVideoHero(hero, videos, index, null);
+        rows[index].classList.add("is-active");
+      }
+      const image = await coverFor(index);
+      if (pending !== request) return;
+      current = index;
+      PORTAL_STATE.activeVideoIndex = index;
+      if (initial) {
+        if (image) hero.firstElementChild.prepend(image);
+      } else {
+        renderVideoHero(hero, videos, index, image);
+        rows.forEach((row, i) => row.classList.toggle("is-active", i === index));
+      }
+    }
+    pending = null;
+    schedule();
   }
+
+  // 原生懒加载在队列滚动容器里可能一次请求整列，只显示进入视口的缩略图。
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (entry.target === root) {
+        near = entry.isIntersecting;
+        schedule();
+      } else if (entry.isIntersecting) {
+        const image = entry.target;
+        observer.unobserve(image);
+        image.onerror = () => {
+          image.hidden = true;
+          delete image.dataset.src;
+        };
+        image.src = image.dataset.src;
+      }
+    }
+  }, { rootMargin: "80px 0px" });
+  rows.forEach((row, index) => {
+    row.addEventListener("click", () => select(index));
+    const image = row.querySelector("img");
+    if (image) observer.observe(image);
+  });
+  root.addEventListener("mouseenter", () => { hovered = true; schedule(); });
+  root.addEventListener("mouseleave", () => { hovered = false; schedule(); });
+  motion.addEventListener("change", schedule);
+  observer.observe(root);
+  PORTAL_STATE.disposeVideoShowcase = () => {
+    pending = null;
+    window.clearTimeout(timer);
+    observer.disconnect();
+    motion.removeEventListener("change", schedule);
+  };
+  select(PORTAL_STATE.activeVideoIndex);
 }
 
 function renderVideos(payload) {
   const tagsEl = document.getElementById(SECTION_MAP.videos.tagsId);
   const listEl = document.getElementById(SECTION_MAP.videos.listId);
   if (!listEl) return;
-  stopVideoAutoRotate();
+  PORTAL_STATE.disposeVideoShowcase?.();
+  PORTAL_STATE.disposeVideoShowcase = null;
   const tags = payload?.tags || [];
   const items = payload?.items || [];
   PORTAL_STATE.dataBySection.videos = items;
@@ -2127,11 +2172,11 @@ function renderVideos(payload) {
       .join("");
     tagsEl.innerHTML = allBtn + btns;
     tagsEl.querySelectorAll("[data-video-tag]").forEach((b) => {
-      b.addEventListener("click", async () => {
+      b.addEventListener("click", () => {
         const tag = b.getAttribute("data-video-tag") || "";
         PORTAL_STATE.activeVideoTag = tag;
         PORTAL_STATE.activeVideoIndex = 0;
-        await loadSection("videos");
+        renderVideos(payload);
       });
     });
   }
@@ -2142,6 +2187,7 @@ function renderVideos(payload) {
     listEl.innerHTML = `<div class="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-5 text-sm text-slate-500">无匹配视频</div>`;
     return;
   }
+  const previous = listEl.querySelector(".portal-video-hero-frame");
   listEl.innerHTML = `
     <div class="portal-video-showcase">
       <div class="portal-video-hero" data-video-hero></div>
@@ -2163,7 +2209,7 @@ function renderVideos(payload) {
               const time = escapeHtml((it.published_at || "").replaceAll("\n", " ").trim());
               const tag = escapeHtml(it.tag || "");
               const coverBox = cover
-                ? `<img src="${cover}" alt="" class="h-full w-full object-cover" loading="lazy" />`
+                ? `<img data-src="${cover}" alt="" class="h-full w-full object-cover" />`
                 : `<div class="h-full w-full portal-skeleton"></div>`;
               return `<button type="button" class="portal-video-row" data-video-index="${idx}">
                 <span class="portal-video-row-cover">${coverBox}</span>
@@ -2181,6 +2227,7 @@ function renderVideos(payload) {
         </div>
       </div>
     </div>`;
+  if (previous) listEl.querySelector("[data-video-hero]").append(previous);
   bindVideoShowcase(listEl.querySelector(".portal-video-showcase"), filtered);
 }
 
