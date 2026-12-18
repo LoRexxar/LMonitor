@@ -234,6 +234,43 @@ def configure_logging(log_path: str, *, max_bytes: int = 10 * 1024 * 1024,
     return logger
 
 
+def _scene_file(binary):
+    info = binary.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _scene_hash(binary):
+    digest = hashlib.sha256()
+    with binary.open('rb') as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _scene_probe(binary, ptr):
+    """仅供场景择优。旧版无参探测没有修订号，必须实际运行最小本地角色。"""
+    check = subprocess.run([str(binary), f'ptr={int(ptr)}', 'item_db_source=local', 'iterations=1',
+                            'max_time=1', 'threads=1', 'warrior=Probe', 'spec=fury', 'level=80',
+                            'actions=/auto_attack'], capture_output=True, timeout=15, stdin=subprocess.DEVNULL)
+    banners = re.findall(rb'(?m)^SimulationCraft [^\r\n]*', check.stdout + b'\n' + check.stderr)
+    if check.returncode or len(banners) != 1:
+        return None
+    match = re.search(rb'World of Warcraft (\d+\.\d+\.\d+\.\d+) (Live|PTR)\b'
+                      rb'[^\r\n]*?git build \S+ ([0-9a-fA-F]{7,40})(?=[,)\s]|$)', banners[0])
+    if match and (match[2] == b'PTR') == ptr:
+        return match[1].decode(), match[3].decode().lower()
+
+
+def _completion_output(text, limit):
+    """截尾时保留唯一的引擎横幅。重复横幅不能截成单份可信证据。"""
+    if len(text.encode('utf-8')) <= limit:
+        return text
+    pattern = r'(?m)^(?:Nothing to sim! )?SimulationCraft [^\r\n]*World of Warcraft [^\r\n]*'
+    lines = re.findall(pattern, text)
+    prefix = lines[0] + '\n' if len(lines) == 1 and len(lines[0]) <= 1024 else ''
+    return prefix + _utf8_tail(re.sub(pattern, '', text), limit - len(prefix.encode('utf-8')))
+
+
 def _utf8_tail(value: str, max_bytes: int) -> str:
     encoded = value.encode('utf-8', errors='replace')
     if len(encoded) <= max_bytes:
@@ -934,6 +971,31 @@ class SimcAgentConsumer:
         with self._binary_identity_lock:
             measured = self._probe_binary_identity()
             diagnostics = dict(self._binary_identity_diagnostics)
+            scene = {}
+            if len(marker_revision) == 40 and measured.get('binary_revision', marker_revision) == marker_revision:
+                try:
+                    before = _scene_file(binary)
+                    marker_digest = metadata.get('binary_sha256')
+                    key = (before, marker_revision, marker_digest)
+                    now = time.monotonic()
+                    if key != getattr(self, '_scene_key', None) or now >= self._scene_retry:
+                        self._scene_key, self._scene_caps, self._scene_retry = key, {}, now + 60
+                        digest = _scene_hash(binary)
+                        for ptr in (False, True):
+                            probe = _scene_probe(binary, ptr)
+                            if probe and marker_revision.startswith(probe[1]) and (
+                                    len(probe[1]) == 40 or marker_digest == digest):
+                                self._scene_caps['ptr_dbc_build' if ptr else 'dbc_build'] = probe[0]
+                        if self._scene_caps and _scene_file(binary) == before and _scene_hash(binary) == digest:
+                            self._scene_caps.update(binary_sha256=digest, binary_revision=marker_revision,
+                                                    binary_identity_status='ok')
+                            if 'dbc_build' in self._scene_caps and 'ptr_dbc_build' in self._scene_caps:
+                                self._scene_retry = float('inf')
+                        else:
+                            self._scene_caps = {}
+                    scene = self._scene_caps
+                except (OSError, subprocess.TimeoutExpired):
+                    self._scene_caps = {}
         native_patch = {}
         if isinstance(metadata, dict):
             digest = metadata.get('native_patchset_sha256')
@@ -949,6 +1011,7 @@ class SimcAgentConsumer:
                 'max_concurrent_runs': self.config.max_concurrent_runs,
                 # Transport support is distinct from server-side contract approval.
                 'conditional_evidence_protocol_version': 1,
+                **({'scene_binary': scene} if scene else {}),
                 **measured,
                 **diagnostics,
                 **native_patch,
@@ -1615,7 +1678,7 @@ class SimcAgentConsumer:
         if not isinstance(completion_id, str):
             raise APIError('completion outbox identity is invalid')
         path = self._completion_outbox_file(run_id, completion_id)
-        if set(metadata) - {'conditional_evidence'} != {'lease_token', 'instance_id', 'completion_id', 'status', 'stdout', 'stderr', 'report'}:
+        if set(metadata) - {'conditional_evidence', 'scene_sha256'} != {'lease_token', 'instance_id', 'completion_id', 'status', 'stdout', 'stderr', 'report'}:
             raise APIError('completion outbox payload is invalid')
         if (report_name is None) != (report_bytes is None):
             raise APIError('completion outbox report is invalid')
@@ -1840,7 +1903,7 @@ class SimcAgentConsumer:
 
     def _complete(self, run_id: int, lease_token: str, completion_id: str,
                   status: str, stdout: str, stderr: str,
-                  report_bytes: bytes | None, report_name: str | None) -> None:
+                  report_bytes: bytes | None, report_name: str | None, *, scene_sha256=None) -> None:
         report = None
         upload_pending = False
         if status == 'completed':
@@ -1869,15 +1932,16 @@ class SimcAgentConsumer:
         if stdout.startswith(NATIVE_PROOF_MARKER):
             proof_prefix = native_proof_marker(extract_native_proof(stdout))
             _, _, output_body = stdout.partition('\n')
-            completion_stdout = proof_prefix + _utf8_tail(
+            completion_stdout = proof_prefix + _completion_output(
                 output_body, COMPLETION_TEXT_MAX_BYTES - len(proof_prefix.encode('utf-8')),
             )
         else:
-            completion_stdout = _utf8_tail(stdout, COMPLETION_TEXT_MAX_BYTES)
+            completion_stdout = _completion_output(stdout, COMPLETION_TEXT_MAX_BYTES)
         metadata = {
             'lease_token': lease_token, 'instance_id': self.instance_id,
             'completion_id': completion_id, 'status': status,
             'stdout': completion_stdout,
+            **({'scene_sha256': scene_sha256} if scene_sha256 and status == 'completed' else {}),
             'stderr': _utf8_tail(stderr, COMPLETION_TEXT_MAX_BYTES),
             'report': report if status == 'completed' else None,
         }
@@ -1907,6 +1971,7 @@ class SimcAgentConsumer:
         if type(lease_token) is not str or not lease_token:
             raise APIError('claim returned an invalid lease_token')
         completion_id = uuid.uuid4().hex
+        scene_sha256 = None
         stdout = ''
         stderr = ''
         report_bytes: bytes | None = None
@@ -2037,6 +2102,12 @@ class SimcAgentConsumer:
                     input_path.write_bytes(input_text.encode('utf-8'))
                 else:
                     input_path.write_text(input_text, encoding='utf-8')
+                if job.get('scene_sha256'):
+                    scene_binary = Path(self.config.simc_path)
+                    scene_stat = _scene_file(scene_binary)
+                    scene_sha256 = _scene_hash(scene_binary)
+                    if scene_sha256 != job['scene_sha256']:
+                        raise ValueError('场景二进制已变化，拒绝执行')
                 json_name = f'run-{run_id}.json'
                 process = subprocess.Popen(
                     [self.config.simc_path, input_path.name,
@@ -2059,6 +2130,8 @@ class SimcAgentConsumer:
                     raw_stdout, raw_stderr = process.communicate()
                     raw_stderr = self._text(raw_stderr) + '\nSimC execution timed out'
                 stdout, stderr = native_proof_text + self._text(raw_stdout), self._text(raw_stderr)
+                if scene_sha256 and (_scene_file(scene_binary) != scene_stat or _scene_hash(scene_binary) != scene_sha256):
+                    raise ValueError('场景执行期间二进制发生变化')
                 if 'SimulationCraft has not been built with PTR data' in f'{stdout}\n{stderr}':
                     stderr = (stderr + '\nCurrent SimC binary does not support PTR data; refusing Live fallback').strip()
                     process.returncode = process.returncode or 1
@@ -2094,7 +2167,7 @@ class SimcAgentConsumer:
                     self._save_completion_outbox(run_id, {
                         'lease_token': lease_token, 'instance_id': self.instance_id,
                         'completion_id': completion_id, 'status': 'completed',
-                        'stdout': _utf8_tail(stdout, COMPLETION_TEXT_MAX_BYTES),
+                        'stdout': _completion_output(stdout, COMPLETION_TEXT_MAX_BYTES),
                         'stderr': _utf8_tail(stderr, COMPLETION_TEXT_MAX_BYTES),
                         'report': None, 'conditional_evidence': None,
                     }, output_name, report_bytes, evidence_bytes=evidence)
@@ -2119,7 +2192,7 @@ class SimcAgentConsumer:
                 self.flush_completion_outbox()
             else:
                 self._complete(run_id, lease_token, completion_id, status, stdout, stderr,
-                               report_bytes, output_name)
+                               report_bytes, output_name, **({'scene_sha256': scene_sha256} if scene_sha256 else {}))
         finally:
             if heartbeat_stop is not None:
                 heartbeat_stop.set()

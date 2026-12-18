@@ -107,6 +107,7 @@ def scheme_results(config, page_number, *, spec=None, scenarios=None):
                 group['issue'] = str(exc)
             group['scenes'].append(scene)
     # Group historical status by stable scene identity, never by target count.
+    base = base.filter(Q(selection__isnull=True) | Q(selection__winner=True) | Q(selection__legacy=True))
     latest_by_scene = {}
     status_keys = ('profile_id', 'talent_id', 'apl_id', 'scenario_id')
     status_ids = list(base.filter(wanted, scenario__in=scenarios).values(

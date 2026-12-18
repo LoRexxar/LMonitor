@@ -260,7 +260,8 @@ def enqueue_configs(config_ids, user_id, *, force=False, combination=None):
                 for scene, frozen in snapshots:
                     signature = tasks._compute_content_hash(frozen)
                     states = ACTIVE if force else (*ACTIVE, 'completed')
-                    if matching_simulations(config, frozen).filter(status__in=states).exists():
+                    if matching_simulations(config, frozen).filter(
+                            Q(selection__isnull=True) | Q(selection__legacy=True), status__in=states).exists():
                         result['skipped'] += 1
                         continue
                     SimcReferenceSimulation.objects.create(
@@ -278,6 +279,16 @@ def _fail(row_id, message, *, claim=None):
     query.update(
         status='failed', error=str(message)[:2000], updated_at=timezone.now(),
     )
+
+
+def dispatch_snapshot(config, row, scene):
+    if not row.selection:
+        return snapshot(config, row.profile, row.talent, row.apl, scene)
+    from botend.services.simc_scene_selection import candidate_snapshot, identity
+    if row.selection['identity'] != identity(config, row.selection['identity']['agent']):
+        raise ValueError('模拟器版本已变化')
+    return candidate_snapshot(config, row.profile, row.talent, row.apl, scene,
+                              row.selection['baseline'], row.selection['stage'])
 
 
 def maintain_simulations(batch_size=5):
@@ -322,7 +333,7 @@ def maintain_simulations(batch_size=5):
             config = row.config
             scene = (SimcReferenceSimulationScenario.objects.filter(pk=row.scenario_id).first()
                      if row.scenario_id else scenario_for_snapshot(config, row.snapshot))
-            current = snapshot(config, row.profile, row.talent, row.apl, scene)
+            current = dispatch_snapshot(config, row, scene)
             if current != normalized_snapshot(row.snapshot):
                 raise ValueError('配置已更新，请重新生成当前组合')
             kwargs = dict(user_id=row.requested_by_id, profile_id=row.profile_id, talent_string_id=row.talent_id,
@@ -336,7 +347,7 @@ def maintain_simulations(batch_size=5):
                 config = SimcReferenceSimulationConfig.objects.select_for_update().get(pk=locked.config_id)
                 config.settings = SimcReferenceSimulationSettings.objects.select_for_update().select_related('backend', 'template').get(pk=config.settings_id)
                 scene = SimcReferenceSimulationScenario.objects.select_for_update().filter(pk=scene.pk).first()
-                if snapshot(config, row.profile, row.talent, row.apl, scene) != normalized_snapshot(row.snapshot):
+                if dispatch_snapshot(config, row, scene) != normalized_snapshot(row.snapshot):
                     raise ValueError('全局模拟条件已更新，请重新生成当前组合')
                 task = tasks.create_task_from_prepared(
                     prepared=prepared, **kwargs, name=f'公开配置 · {config.spec_key} · {row.pk}',
@@ -348,7 +359,7 @@ def maintain_simulations(batch_size=5):
                           for kind in ('profile', 'talent', 'apl', 'template')}
                 if actual != row.snapshot['resources']:
                     raise ValueError('任务创建期间资源版本发生变化，请重新生成')
-                if config.use_ptr:
+                if config.use_ptr or row.selection:
                     SimcTask.objects.filter(pk=task.pk).update(execution_owner=SimcTask.EXECUTION_OWNER_AGENT)
                 locked.task, locked.status, locked.scenario = task, 'submitted', scene
                 locked.save(update_fields=['task', 'status', 'scenario', 'updated_at'])

@@ -2142,7 +2142,9 @@ class SimcTalentStringAPIView(DashboardPermissionRequiredMixin, View):
 
     @staticmethod
     def _visible(request, include_inactive=False):
-        rows = SimcTalentString.objects.filter(models.Q(is_system=True) | models.Q(owner_user_id=request.user.id))
+        rows = SimcTalentString.objects.filter(
+            models.Q(is_system=True) | models.Q(owner_user_id=request.user.id)
+        ).exclude(SimcTalentString.scene_candidates())
         if not include_inactive:
             rows = rows.filter(is_active=True)
         return rows
@@ -2259,7 +2261,7 @@ class SimcTalentStringCandidatesAPIView(DashboardPermissionRequiredMixin, View):
         queryset = SimcTalentString.objects.filter(
             models.Q(is_system=True) | models.Q(owner_user_id=request.user.id),
             is_active=True, is_selectable=True,
-        )
+        ).exclude(SimcTalentString.scene_candidates())
         if request.GET.get('use_ptr') in ('1', 'true'):
             queryset = queryset.exclude(models.Q(system_key__startswith='simc_upstream:') &
                                          ~models.Q(system_key__startswith='simc_upstream:ptr:'))

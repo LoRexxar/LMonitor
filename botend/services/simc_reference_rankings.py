@@ -10,8 +10,8 @@ from django.http import Http404
 from django.db.models import Case, Exists, F, IntegerField, OuterRef, Q, Value, When
 
 from botend.constants.wow import specialization_catalog, SPEC_ROLE
-from botend.constants.hero_talents import HERO_SUBTREE_NAME_ZH, normalize_hero_subtree_names_zh
-from botend.models import SimcApl, SimcReferencePublication, SimcReferenceRankingEntry
+from botend.constants.hero_talents import HERO_SUBTREE_ID_TO_NAME, hero_subtree_name_zh, HERO_SUBTREE_NAME_ZH, normalize_hero_subtree_names_zh
+from botend.models import SimulationRun, SimcApl, SimcReferencePublication, SimcReferenceRankingEntry, WowTalentVersion
 from botend.services.simc_player_config import canonical_simc_profile_key
 from botend.services.simc_scenario_display import scenario_label
 from botend.services.simc_reference_ranking_index import comparison_key
@@ -103,7 +103,19 @@ def _read_queryset():
         is_published=True, spec_key=OuterRef('spec_key'),
         profiles=OuterRef('profile_id'), talents=OuterRef('talent_id'), apls=OuterRef('apl_id'),
     )
+    builds = WowTalentVersion.objects.filter(is_active=True, is_default_simulator=True,
+                                              current_build=OuterRef('recommended_build'))
+    current = (Q(config__use_ptr=True) & Exists(builds.filter(branch='ptr'))) | (
+        Q(config__use_ptr=False)
+        & Exists(builds.filter(branch='retail')))
+    runs = SimulationRun.objects.filter(task_id=OuterRef('result__task_id')).order_by()
     return SimcReferenceRankingEntry.objects.filter(
+        Q(recommended_revision='') | (Q(recommended_backend=F('config__settings__backend__current_version'),
+                                       recommended_revision=F('recommended_agent__current_version'),
+                                       recommended_agent__is_active=True,
+                                       recommended_sha256=F('recommended_agent__scene_digest'),
+                                       result__task__current_status=2, result__task__is_active=True)
+                                      & current & Exists(runs.filter(status='completed')) & ~Exists(runs[1:])),
         Exists(publication),
         (Q(config__use_ptr=True) & ptr_code & ptr_apl) | (Q(config__use_ptr=False) & ~ptr_code & ~ptr_apl),
         is_current=True,
@@ -127,7 +139,7 @@ def _read_queryset():
         'config__id', 'config__spec_key', 'config__use_ptr', 'config__settings_id',
         'scenario__id', 'scenario__settings_id', 'scenario__name', 'scenario__simulation_params',
         'profile__id', 'profile__name', 'talent__id', 'talent__name', 'talent__hero_talent_names', 'apl__id', 'apl__name',
-        'result__id', 'result__signature', 'result__dps',
+        'result__id', 'result__signature', 'result__dps', 'recommended_revision', 'recommended_sha256',
     )
 
 
@@ -138,6 +150,7 @@ def _ranking_hero(names):
 
 def _project(entry, params):
     return SimpleNamespace(
+        recommended=bool(entry.recommended_revision), revision=(entry.recommended_revision, entry.recommended_sha256),
         pk=entry.result_id, signature=entry.result.signature, dps=entry.result.dps,
         config_id=entry.config_id, config=entry.config,
         profile_id=entry.profile_id, profile=entry.profile,
@@ -174,23 +187,42 @@ def _current_cohorts(config, *, positions_only=False):
         rows = entries.values_list(
             'comparison_key', 'result_id', 'result__signature', 'result__dps',
             'config_id', 'config__spec_key', 'profile_id', 'talent_id', 'apl_id', 'talent__hero_talent_names',
+            'recommended_revision', 'recommended_sha256',
         )
-        for key, pk, signature, dps, config_id, spec_key, profile_id, talent_id, apl_id, heroes in rows.iterator(chunk_size=1000):
+        for key, pk, signature, dps, config_id, spec_key, profile_id, talent_id, apl_id, heroes, revision, digest in rows.iterator(chunk_size=1000):
             if math.isfinite(dps):
                 cohorts[key].append(SimpleNamespace(
-                    pk=pk, signature=signature, dps=dps, config_id=config_id, config=SimpleNamespace(spec_key=spec_key),
+                    pk=pk, signature=signature, dps=dps, recommended=bool(revision), revision=(revision, digest),
+                    config_id=config_id, config=SimpleNamespace(spec_key=spec_key),
                     profile_id=profile_id, talent_id=talent_id, apl_id=apl_id, hero=_ranking_hero(heroes),
                 ))
     else:
         for entry in entries:
             if math.isfinite(entry.result.dps):
                 cohorts[entry.comparison_key].append(_project(entry, scenes[entry.comparison_key][0]))
-    return [cohorts[key] for key in keys if key in cohorts]
+    return [group for key in keys for group in _comparable_groups(cohorts[key])]
+
+
+def _comparable_groups(rows):
+    # 未择优的公开组合留在同场景榜，已知二进制不同的优胜分别比较。
+    original = []
+    engines = defaultdict(list)
+    for row in rows:
+        if row.recommended:
+            engines[row.revision].append(row)
+        else:
+            original.append(row)
+    if not engines:
+        return [original] if original else []
+    # 兼容旧签名，默认摘要与反向查找均优先最近的可比组。
+    return [original + group for group in sorted(engines.values(), key=lambda g: max(r.pk for r in g))]
 
 
 def _hero_winners(rows):
     """每个专精、每棵英雄树保留一个最高 DPS 组合；同分按稳定的配置标识取舍。"""
     winners = {}
+    replaced = {(r.config_id, r.profile_id, r.apl_id, r.hero) for r in rows if r.recommended}
+    rows = [r for r in rows if r.recommended or (r.config_id, r.profile_id, r.apl_id, r.hero) not in replaced]
     for row in sorted(rows, key=lambda item: (-item.dps, item.config_id, item.profile_id,
                                              item.talent_id, item.apl_id, item.pk)):
         if row.hero:
@@ -255,7 +287,7 @@ def configuration_results(config, profile_id, talent_id, apl_id):
     """配置页仅消费现行索引，不重建输入或扫描历史结果 JSON。"""
     cohorts = _current_cohorts(config)
     rankings = _cohort_rankings(cohorts)
-    results = []
+    results = {}
     for rows in cohorts:
         for row in rows:
             if (row.config_id, row.profile_id, row.talent_id, row.apl_id) != (
@@ -263,12 +295,19 @@ def configuration_results(config, profile_id, talent_id, apl_id):
                 continue
             scene = row.current_scenario
             params = row.snapshot['simulation_params']
-            results.append(dict(params, dps=row.dps, ranking=rankings[(row.config_id, row.signature)],
+            results[row.pk] = dict(params, result_id=row.pk, dps=row.dps, ranking=rankings[(row.config_id, row.signature)],
                 config_id=row.config_id, signature=row.signature, scenario_id=scene.pk,
                 ranking_role=ranking_spec_metadata(config.spec_key)['role'],
                 scenario_name=scene.name, name=scene.name, scenario_conditions=_scenario_conditions(params),
-                targets=params['desired_targets'], duration=params['max_time']))
-    return results
+                targets=params['desired_targets'], duration=params['max_time'])
+    return list(results.values())
+
+
+def _talent_link(row):
+    if not row.recommended:
+        return {'talent': row.talent_id}
+    hero = next(sid for sid, name in HERO_SUBTREE_ID_TO_NAME.items() if hero_subtree_name_zh(name) == row.hero)
+    return {'hero': hero, 'targets': row.snapshot['simulation_params']['desired_targets']}
 
 
 def _ranked_entries(rows, anchor_pk=None):
@@ -281,7 +320,7 @@ def _ranked_entries(rows, anchor_pk=None):
     for row in sorted(rows, key=lambda item: (-item.dps, item.pk)):
         metadata = ranking_spec_metadata(row.config.spec_key)
         detail_url = reverse('portal_simc_reference') + '?' + urlencode({
-            'spec': row.config.spec_key, 'profile': row.profile_id, 'talent': row.talent_id, 'apl': row.apl_id,
+            'spec': row.config.spec_key, 'profile': row.profile_id, **_talent_link(row), 'apl': row.apl_id,
             'scenario': row.current_scenario.pk, **({'branch': 'ptr'} if row.config.use_ptr else {}),
         })
         entries.append({
@@ -308,7 +347,7 @@ def leaderboard(config, signature, scope):
     if scope not in ('overall', 'spec'):
         return None
     cohorts = list(_current_cohorts(config))
-    for candidates in cohorts:
+    for candidates in reversed(cohorts):
         anchor = next((row for row in candidates if row.config_id == config.pk and row.signature == signature), None)
         if anchor is None:
             continue
@@ -321,16 +360,20 @@ def leaderboard(config, signature, scope):
         scene_signatures = {
             row.current_scenario.pk: row.signature
             for cohort in cohorts for row in cohort
-            if (row.config_id, row.profile_id, row.talent_id, row.apl_id) ==
+            if not row.recommended and (row.config_id, row.profile_id, row.talent_id, row.apl_id) ==
                (anchor.config_id, anchor.profile_id, anchor.talent_id, anchor.apl_id)
         }
+        if anchor.recommended:
+            scene_signatures = {row.current_scenario.pk: row.signature for cohort in cohorts for row in cohort
+                                if row.recommended and row.revision == anchor.revision and (row.config_id, row.profile_id, row.apl_id, row.hero) ==
+                                (anchor.config_id, anchor.profile_id, anchor.apl_id, anchor.hero)}
         return {'entries': entries, 'scope_label': '全职业' if scope == 'overall' else '本专精',
                 'hero_winners_only': scope == 'overall',
                 'scenario_conditions': _scenario_conditions(anchor.snapshot['simulation_params']),
                 'targets': anchor.snapshot['simulation_params']['desired_targets'],
                 'duration': anchor.snapshot['simulation_params']['max_time'], 'iterations': anchor.snapshot['simulation_params']['iterations'],
                 'scenario_id': anchor.current_scenario.pk, 'scenario_name': anchor.current_scenario.name,
-                'current': current,
+                'current': current, 'recommended': anchor.recommended, 'talent_link': _talent_link(anchor),
                 'scene_signatures': scene_signatures,
                 'profile_id': anchor.profile_id, 'talent_id': anchor.talent_id, 'apl_id': anchor.apl_id}
     return None
@@ -388,7 +431,7 @@ def admin_ranking_page_context(settings_id=None, scenario_id=None, *, use_ptr=No
     rows = [_project(entry, params) for entry in _read_queryset().filter(
         config__settings_id=selected.pk, scenario_id=scene.pk, comparison_key=key,
     ) if math.isfinite(entry.result.dps)]
-    rows = _hero_winners(rows)
+    rows = _hero_winners(_comparable_groups(rows)[-1]) if rows else []
     base.update(entries=_ranked_entries(rows), empty_ranking=not rows,
                 use_ptr=selected.use_ptr, targets=params['desired_targets'], duration=params['max_time'],
                 scenario_conditions=_scenario_conditions(params),
@@ -428,7 +471,8 @@ def ranking_page_context(config, signature, scope, *, admin=False):
     board['return_url'] = (reverse('simc_reference_spec_results', args=[config.spec_key]) + '?' + urlencode({'config': config.pk})
                            if admin else reverse('portal_simc_reference') + '?' + urlencode({
                                **({'branch': 'ptr'} if config.use_ptr else {}), 'spec': config.spec_key, 'profile': board['profile_id'],
-                               'talent': board['talent_id'], 'apl': board['apl_id'],
+                               **board['talent_link'], 'apl': board['apl_id'],
+                               **({'scenario': board['scenario_id']} if board['recommended'] else {}),
                            }))
     board.update(return_label='返回模拟结果管理' if admin else '返回当前配置', use_ptr=config.use_ptr,
                  admin_ranking=admin, module_section='rankings', module_reference_url=board['return_url'],
@@ -444,12 +488,13 @@ def ranking_entry(preferred_config_id=None, *, use_ptr=False, role=None):
         preferred = None
     preferred_specs = [key for key, spec in _spec_metadata().items() if spec['role'] == (role or 'dps')]
     entries = _read_queryset().filter(config__use_ptr=use_ptr).annotate(
+        recommendation_order=Case(When(recommended_revision='', then=Value(1)), default=Value(0)),
         role_order=Case(When(config__spec_key__in=preferred_specs, then=Value(0)),
                         default=Value(1), output_field=IntegerField()),
         preferred_order=Case(When(config_id=preferred, then=Value(0)), default=Value(1), output_field=IntegerField()),
         single_order=Case(When(scenario__simulation_params__desired_targets=1, then=Value(0)),
                           default=Value(1), output_field=IntegerField()),
-    ).order_by('preferred_order', 'role_order', 'config__use_ptr', 'config__spec_key', 'config_id',
+    ).order_by('preferred_order', 'role_order', 'recommendation_order', 'config__use_ptr', 'config__spec_key', 'config_id',
                'single_order', 'profile__name', 'talent__name', 'result_id')
     entry = entries.first()
     if entry is not None and math.isfinite(entry.result.dps):

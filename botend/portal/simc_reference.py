@@ -29,8 +29,26 @@ class PortalSimcReferenceView(View):
             timings.finish(error)
 
     def render_reference(self, request, timings):
+        from botend.models import SimcTaskArtifact
+        from botend.services.simc_reference_rankings import _read_queryset
+        if 'report' in request.GET:
+            from botend.services.simc_artifacts import preview_report
+            raw = request.GET['report']
+            if not raw.isascii() or not raw.isdigit() or len(raw) > 18:
+                raise Http404
+            entry = get_object_or_404(_read_queryset().exclude(recommended_revision=''),
+                                      result_id=int(raw), config__use_ptr=reference_branch(request.GET))
+            artifact = get_object_or_404(SimcTaskArtifact, task_id=entry.result.task_id,
+                                         run__task_id=entry.result.task_id, run__status='completed',
+                                         artifact_type='html_report')
+            return preview_report(artifact.pk)
         context = reference_context(request.GET, timings=timings)
         results = context['simulation_results']
+        if context['recommendation'] and len(results) == 1:
+            result_id = results[0]['result_id']
+            if SimcTaskArtifact.objects.filter(task__reference_simulation__pk=result_id,
+                                               run__status='completed', artifact_type='html_report').exists():
+                context['report_id'] = result_id
         context.update(module_section='reference', module_reference_url=request.path + '?' + context['canonical_query'],
                        module_rankings_url=reverse('portal_simc_reference_rankings', args=[results[0]['config_id'], results[0]['signature'], 'overall'])
                        if results else reverse('portal_simc_reference_rankings_entry'))

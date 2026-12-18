@@ -1236,7 +1236,17 @@ class SimcMonitor(BaseScan):
         if report_html and extract_gear_ratings:
             from botend.services.simc_result_analysis import parse_simc_html_report
             gear_ratings = parse_simc_html_report(str(report_html)).get('gear_ratings') or {}
+        banners = re.findall(
+            r'(?m)^(?:Nothing to sim! )?SimulationCraft [^\r\n]*?World of Warcraft (\d+\.\d+\.\d+\.\d+) (Live|PTR)\b([^\r\n]*)',
+            text)
+        evidence = {}
+        if len(banners) == 1:
+            build, branch, tail = banners[0]
+            revision = re.search(r'\bgit build \S+ ([a-fA-F0-9]{7,40})(?=[,)\s]|$)', tail)
+            if revision:
+                evidence['simc_identity'] = dict(build=build, ptr=branch == 'PTR', revision=revision[1].lower())
         return {
+            **evidence,
             'valid': valid,
             'dps': float(dps_match.group(1)) if dps_match else 0.0,
             'dps_error': float(dps_error_match.group(1)) if dps_error_match else None,

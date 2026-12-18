@@ -4,8 +4,8 @@
     {% elif module_section == 'rankings' %}{% url 'portal_simc_reference_rankings_entry' as branch_url %}
     {% else %}{% url 'portal_simc_reference' as branch_url %}{% endif %}
     <nav class="simc-branch-switcher" aria-label="游戏版本">
-        <a{% if selected_spec %} data-reference-branch{% endif %} href="{{ branch_url }}{% if selected_spec %}?spec={{ selected_spec.key }}&amp;view={{ active_section }}{% endif %}"{% if not use_ptr %} aria-current="page"{% endif %}>正式服</a>
-        <a{% if selected_spec %} data-reference-branch{% endif %} href="{{ branch_url }}?branch=ptr{% if selected_spec %}&amp;spec={{ selected_spec.key }}&amp;view={{ active_section }}{% endif %}"{% if use_ptr %} aria-current="page"{% endif %}>PTR 12.2</a>
+        <a{% if selected_spec %} data-reference-branch{% endif %} href="{{ branch_url }}{% if selected_spec %}?spec={{ selected_spec.key }}&amp;view={{ active_section }}{% if scene_target %}&amp;targets={{ scene_target }}{% endif %}{% endif %}"{% if not use_ptr %} aria-current="page"{% endif %}>正式服</a>
+        <a{% if selected_spec %} data-reference-branch{% endif %} href="{{ branch_url }}?branch=ptr{% if selected_spec %}&amp;spec={{ selected_spec.key }}&amp;view={{ active_section }}{% if scene_target %}&amp;targets={{ scene_target }}{% endif %}{% endif %}"{% if use_ptr %} aria-current="page"{% endif %}>PTR 12.2</a>
     </nav>
     {% if not admin_ranking %}
     <nav class="simc-module-tabs" aria-label="模拟资料页面导航">

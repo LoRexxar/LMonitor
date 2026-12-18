@@ -466,6 +466,27 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
             raise AgentAPIError('Agent backend changed during claim', 409)
         if task is not None and not _task_scope_allows(agent.task_scope, task.is_benchmark_task):
             return None
+        scene_claim = None
+        selection = None
+        if task is not None and task.is_benchmark_task:
+            ref = SimcReferenceSimulation.objects.filter(task=task).values('selection', 'config__use_ptr').first()
+            if ref:
+                from botend.services.simc_scene_selection import matches_agent, measured_claim
+                selection = ref['selection']
+                scene_claim = measured_claim(agent, ref['config__use_ptr'])
+                if selection and (not scene_claim or not matches_agent(agent, selection['identity'])):
+                    pinned = selection['identity']
+                    assigned = (agent if agent.pk == pinned['agent'] else
+                                SimcAgent.objects.filter(pk=pinned['agent'], backend_id=task.backend_id).first())
+                    if (not assigned or not matches_agent(assigned, pinned)) and not any(
+                            r.status == 'running' for r in locked_runs):
+                        task.error_detail = '场景执行节点已换版或缺少实测证据，请核查后重新调度'
+                        task.current_status, task.completed_at = 3, now
+                        task.save(update_fields=['current_status', 'error_detail', 'completed_at'])
+                        SimulationRun.objects.filter(task=task, status='pending').update(
+                            status='failed', error_detail=task.error_detail, completed_at=now)
+                        return None
+                    raise _ConditionalIncompatible('该场景批次已限定执行节点及二进制版本')
         live_run_count = SimulationRun.objects.filter(
             lease_agent=agent, status='running', lease_expires_at__gt=now,
         ).count()
@@ -541,6 +562,9 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
         run.completed_at = None
         run.error_detail = None
         run.input_hash = digest
+        if scene_claim:
+            manifest['scene_claim'] = scene_claim
+            manifest['scene_required'] = bool(selection)
         run.resource_manifest = manifest
         run.lease_token_hash = _lease_digest(token)
         run.lease_expires_at = expires
@@ -603,6 +627,9 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
             manifest[CONTEXT_KEY] = run.resource_manifest[CONTEXT_KEY]
         else:
             manifest.pop(MANIFEST_KEY, None)
+        if scene_claim:
+            manifest['scene_claim'] = scene_claim
+            manifest['scene_required'] = bool(selection)
         run.resource_manifest = manifest
         run.lease_heartbeat_at = now
         run.lease_expires_at = expires
@@ -616,6 +643,7 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
                         else runtime_threads(task)), 'timeout_seconds': timeout,
             'lease_token': token, 'lease_expires_at': expires.isoformat(),
             'agent_id': agent.pk,
+            **({'scene_sha256': scene_claim['sha256']} if scene_claim else {}),
             **({'conditional_authorization': deepcopy(persisted_conditional['conditional_authorization'])}
                if persisted_conditional is not None else {}),
         }
@@ -809,7 +837,9 @@ def _validate_evidence_identity(payload):
 
 def validate_completion_metadata(payload):
     allowed = {'lease_token', 'instance_id', 'completion_id', 'status', 'stdout', 'stderr', 'report'}
-    if set(payload) not in (allowed, allowed | {'conditional_evidence'}):
+    if 'scene_sha256' in payload and not re.fullmatch('[0-9a-f]{64}', str(payload['scene_sha256'])):
+        raise AgentAPIError('Invalid scene digest')
+    if set(payload) not in (allowed, allowed | {'conditional_evidence'}, allowed | {'scene_sha256'}):
         raise AgentAPIError('Completion metadata fields are invalid')
     for field, limit in (('instance_id', 128), ('completion_id', 64),
                          ('stdout', COMPLETION_TEXT_MAX_BYTES),
@@ -1083,7 +1113,18 @@ def complete_run(run_id, metadata, authorization):
                 raise AgentAPIError('Conditional freeze changed during completion', 409)
         except ValidationError as exc:
             raise AgentAPIError('; '.join(exc.messages), 409) from exc
+        claim = (run.resource_manifest or {}).get('scene_claim')
+        if claim and run.lease_agent_id != agent.pk:
+            if run.resource_manifest.get('scene_required'):
+                raise AgentAPIError('场景租约执行节点不匹配', 409)
+            claim = None
         if status == 'completed':
+            if claim:
+                from botend.services.simc_scene_selection import verified_run
+                summary['scene_sha256'] = metadata.get('scene_sha256')
+                if ((run.resource_manifest or {}).get('scene_required')
+                        and not verified_run(claim, agent.pk, summary, claim)):
+                    summary.update(valid=False, reason='执行文件摘要、分支、构建或修订号与认领实测不符')
             if summary.get('dps') is None or not re.search(r'\bDPS=', metadata['stdout']):
                 raise AgentAPIError('SimC result does not contain DPS')
             SimcTaskArtifact.objects.update_or_create(

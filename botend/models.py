@@ -2221,6 +2221,13 @@ class SimcTalentString(models.Model):
     """可独立选择、按专精归属的 SimC 天赋字符串资源。"""
     PTR_PREPARED_PREFIX = 'ptr_prepared:'
     PTR_REFERENCE_PREFIX = SimcProfile.PTR_REFERENCE_PREFIX
+    SCENE_PREFIXES = ('scene:', 'wcl_ptr:scene:')
+
+    @classmethod
+    def scene_candidates(cls):
+        return (models.Q(system_key__startswith=cls.SCENE_PREFIXES[0]) |
+                models.Q(system_key__startswith=cls.SCENE_PREFIXES[1]))
+
     name = models.CharField(max_length=200)
     spec = models.CharField(max_length=100, default='fury')
     talent = models.CharField(max_length=2000)
@@ -2534,6 +2541,8 @@ class SimcAgent(models.Model):
     )
     protocol_version = models.PositiveIntegerField(default=1)
     capabilities = models.JSONField(default=dict, blank=True)
+    scene_digest = models.CharField(max_length=64, blank=True, default='', editable=False)
+
     instance_id = models.CharField(max_length=128, default='', blank=True)
     current_version = models.CharField(max_length=128, default='', blank=True)
     binary_available = models.BooleanField(default=False)
@@ -2559,6 +2568,17 @@ class SimcAgent(models.Model):
                 ~models.Q(token_hash='') & models.Q(token_id__isnull=False) & ~models.Q(token_id='')
             ), name='simc_agent_token_pair_ck'),
         ]
+
+    def save(self, *args, **kwargs):
+        fields = kwargs.get('update_fields')
+        if fields is None or 'capabilities' in fields:
+            caps = self.capabilities or {}
+            scene = caps.get('scene_binary') if isinstance(caps, dict) else None
+            digest = scene.get('binary_sha256') if isinstance(scene, dict) else None
+            self.scene_digest = digest if isinstance(digest, str) and len(digest) == 64 else ''
+            if fields is not None:
+                kwargs['update_fields'] = set(fields) | {'scene_digest'}
+        return super().save(*args, **kwargs)
 
     def is_online(self, timeout_seconds=90, now=None):
         if self.status not in {self.STATUS_ONLINE, self.STATUS_BUSY, self.STATUS_DEGRADED} or not self.last_seen_at:
@@ -2694,6 +2714,15 @@ class SimcReferenceSimulationConfig(models.Model):
         verbose_name_plural = '公开配置模拟引用'
 
 
+class SimcSceneBatch(models.Model):
+    """单次择优的不可变候选与完整输入，不从实时排名续办。"""
+    key = models.CharField(max_length=64, unique=True)
+    name = models.CharField(max_length=80, db_index=True)
+    coordinate = models.JSONField()
+    plan = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class SimcReferenceSimulation(models.Model):
     """每次专用模拟独立留档，只有匹配当前输入的成功结果可供前台读取。"""
 
@@ -2706,6 +2735,7 @@ class SimcReferenceSimulation(models.Model):
     requested_by_id = models.PositiveBigIntegerField()
     signature = models.CharField(max_length=64, db_index=True)
     snapshot = models.JSONField(default=dict)
+    selection = models.JSONField(null=True, blank=True, help_text='场景择优阶段、运行版本与发布依据')
     status = models.CharField(max_length=16, default='queued', choices=[
         ('queued', '等待派发'), ('preparing', '准备中'), ('submitted', '排队或运行中'),
         ('completed', '已完成'), ('failed', '失败'), ('cancelled', '已取消'),
@@ -2735,6 +2765,11 @@ class SimcReferenceRankingEntry(models.Model):
     comparison_key = models.CharField(max_length=64, db_index=True)
     input_signature = models.CharField(max_length=64)
     talent_display_name = models.TextField(default='', blank=True)
+    recommended_agent = models.ForeignKey(SimcAgent, null=True, on_delete=models.PROTECT)
+    recommended_backend = models.CharField(max_length=128, default='', blank=True)
+    recommended_sha256 = models.CharField(max_length=64, default='', blank=True)
+    recommended_revision = models.CharField(max_length=40, default='', blank=True)
+    recommended_build = models.CharField(max_length=32, default='', blank=True)
     is_current = models.BooleanField(default=True)
     updated_at = models.DateTimeField(auto_now=True)
 

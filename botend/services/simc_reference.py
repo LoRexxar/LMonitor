@@ -190,6 +190,22 @@ def _select(rows, raw_id, preferred_id=None):
     return next((row for row in rows if row['id'] == preferred_id), rows[0] if rows else None)
 
 
+def _recommendation_caption(pick, spec_key):
+    """前台只展示胜者来源，不传递批次诊断和执行环境。"""
+    decision = pick['result__selection']
+    hero = decision['hero']
+    label = decision['source']['label'].replace(hero, '').replace(spec_key, '')
+    title, separator, suffix = label.rpartition(' - ')
+    if separator and suffix and hero.startswith(suffix):
+        label = title
+    parts = [part.strip() for part in label.split('·') if part.strip()]
+    if len(decision.get('finalists', [])) == 1 and pick['talent_id'] == decision['baseline']:
+        if parts and parts[0] == '原方案':
+            parts.pop(0)
+        parts.append('仅原方案可用')
+    return ' · '.join([hero, *parts])
+
+
 def reference_context(params, *, timings=None):
     from botend.services.simc_reference_simulations import public_results
     def mark(stage):
@@ -227,7 +243,7 @@ def reference_context(params, *, timings=None):
     talent_default = next((r['id'] for r in spec['talents'] if r['system_key'] == stable_key), None)
     if use_ptr:
         profile_default = next((r['id'] for r in spec['profiles'] if r['source'] == SimcProfile.SOURCE_PTR_PREPARED), None)
-        talent_default = next((r['id'] for r in spec['talents'] if r['system_key'].startswith(SimcTalentString.PTR_PREPARED_PREFIX)), None)
+        talent_default = next((r['id'] for r in spec['talents'] if (r['system_key'] or '').startswith(SimcTalentString.PTR_PREPARED_PREFIX)), None)
     profile_row = _select(spec['profiles'], params.get('profile', ''), profile_default)
     talent_row = _select(spec['talents'], params.get('talent', ''), talent_default)
     profile = SimcProfile.objects.filter(
@@ -242,6 +258,32 @@ def reference_context(params, *, timings=None):
     if heroes['ids']:
         preserved_id = talent_row['id'] if talent_row and talent_row in spec['talents'] else talent_default
         talent_row = _select(spec['talents'], '', preserved_id)
+    from botend.services.simc_reference_rankings import _read_queryset
+    manual = bool(params.get('talent'))
+    target = params.get('targets', '')
+    if target not in ('', '1', '5'):
+        raise Http404('模拟场景不存在')
+    scenario = params.get('scenario', '')
+    choices = _read_queryset().filter(config__use_ptr=use_ptr, spec_key=key, profile=profile,
+                                      talent_id__in=[r['id'] for r in spec['talents']]).exclude(
+        recommended_revision='').order_by()
+    if params.get('apl'):
+        choices = choices.filter(apl_id=_select(spec['apls'], params['apl'])['id'])
+    if manual and talent_row:
+        choices = choices.filter(talent_id=talent_row['id'])
+    recommendations = list(choices.values('scenario_id', 'scenario__simulation_params', 'talent_id',
+                                           'apl_id', 'result_id', 'result__dps', 'result__selection'))
+    recommendations.sort(key=lambda r: (r['scenario__simulation_params']['desired_targets'], -r['result__dps'], r['result_id']))
+    pick = next((r for r in recommendations
+                 if (not scenario or str(r['scenario_id']) == scenario)
+                 and (not target or str(r['scenario__simulation_params']['desired_targets']) == target)), None)
+    if pick and not manual:
+        talent_row = _select(spec['talents'], str(pick['talent_id']))
+        target = str(pick['scenario__simulation_params']['desired_targets'])
+    elif not manual and recommendations and (target or scenario):
+        # 同树只有另一个场景已发布时，优先回到该批次的原方案。
+        baseline = recommendations[0]['result__selection']['baseline']
+        talent_row = _select(spec['talents'], '', baseline)
     # 天赋显式绑定的默认 APL 不可用时，不冒充继承了其他 APL。
     linked_apl_id = talent_row['default_apl_id'] if talent_row else None
     preferred = SimcApl.SOURCE_PTR_PREPARED if use_ptr else SimcApl.SOURCE_SIMC_UPSTREAM
@@ -250,7 +292,9 @@ def reference_context(params, *, timings=None):
     if default_apl_id is None and len(spec['apls']) == 1:
         default_apl_id = spec['apls'][0]['id']
     apl_missing = bool(linked_apl_id and not any(r['id'] == linked_apl_id for r in spec['apls']))
-    if params.get('apl') or default_apl_id and not apl_missing:
+    if pick and not manual:
+        apl_row = _select(spec['apls'], str(pick['apl_id']))
+    elif params.get('apl') or default_apl_id and not apl_missing:
         apl_row = _select(spec['apls'], params.get('apl', ''), default_apl_id)
     else:
         apl_row = None
@@ -338,6 +382,13 @@ def reference_context(params, *, timings=None):
             if getattr(profile, field) is not None:
                 overrides.append({'label': label, 'value': getattr(profile, field)})
     simulation_results = public_results(key, profile, talent, apl)
+    if target or scenario:
+        simulation_results = [r for r in simulation_results
+                              if (not target or str(r['desired_targets']) == target)
+                              and (not scenario or str(r['scenario_id']) == scenario)
+                              and (manual or not pick or r['result_id'] == pick['result_id'])]
+    if pick and not any(r['result_id'] == pick['result_id'] for r in simulation_results):
+        pick = None
     mark('results')
     from urllib.parse import urlencode
     selected_params = {'spec': key}
@@ -352,6 +403,25 @@ def reference_context(params, *, timings=None):
         selected_params['apl_hero'] = heroes['apl_value']
     if params.get('scenario'):
         selected_params['scenario'] = params.get('scenario')
+    if target:
+        selected_params['targets'] = target
+    if not manual:
+        selected_params.pop('talent', None)
+    scene_params = dict(selected_params, view=section)
+    scene_params.pop('scenario', None)
+    if not params.get('apl') and not manual:
+        scene_params.pop('apl', None)
+        selected_params.pop('apl', None)
+    switches = [dict(label=label, active=str(n) == target or any(
+        r['desired_targets'] == n for r in simulation_results if scenario),
+        url='?' + urlencode(dict(scene_params, targets=n), doseq=True))
+        for n, label in ((1, '单体'), (5, '五目标'))]
+    scene_params.pop('targets', None)
+    restore = '?' + urlencode(scene_params, doseq=True)
+    scene_params.pop('talent', None)
+    scene_params.pop('apl', None)
+    if target:
+        scene_params['targets'] = target
     section_urls = {name: '?' + urlencode(dict(selected_params, view=name), doseq=True) + '#' + name
                     for name in ('reference-talents', 'reference-equipment', 'reference-apl')}
     equipment = equipment_display(detail)
@@ -379,4 +449,8 @@ def reference_context(params, *, timings=None):
         'apl_missing': apl_missing, 'apl_is_default': bool(apl and apl.id == default_apl_id),
         'attribute_overrides': overrides,
         'simulation_results': simulation_results,
+        'scene_switches': switches, 'scene_target': target, 'manual_choice': manual,
+        'scene_restore': restore, 'scene_auto': '?' + urlencode(scene_params, doseq=True),
+        'recommendation': _recommendation_caption(pick, key) if pick else None,
+        'scene_filtered': bool(target or scenario),
     }

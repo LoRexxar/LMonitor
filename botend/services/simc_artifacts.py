@@ -161,3 +161,46 @@ def map_existing_successful_task_artifact(task):
     if task.current_status != 2:
         return None
     return upsert_task_html_artifact(task, task.result_file)
+
+
+def preview_report(object_id):
+    """调用方先授权，再按任务与运行归属校验产物位置。"""
+    from django.http import FileResponse, HttpResponseRedirect, JsonResponse
+
+    artifact = SimcTaskArtifact.objects.filter(
+        id=object_id,
+    ).select_related('task', 'run').first()
+    artifact_path = str(artifact.file_path or '').replace('\\', '/') if artifact else ''
+    allowed_prefixes = ('simc_results/', 'simc_agent_results/')
+    if (not artifact or artifact.artifact_type != 'html_report'
+            or not artifact_path.startswith(allowed_prefixes)):
+        return JsonResponse({'success': False, 'error': '产物不存在'}, status=404)
+    if artifact_path.startswith('simc_agent_results/'):
+        if artifact_path != 'simc_agent_results/' + str(agent_result_filename_for_run(artifact.task, artifact.run)):
+            return JsonResponse({'success': False, 'error': '产物归属不匹配'}, status=404)
+        from botend.services.simc_agent_oss import ReportStorageError, public_report_url
+        try:
+            return HttpResponseRedirect(public_report_url(artifact_path))
+        except ReportStorageError:
+            return JsonResponse({'success': False, 'error': '产物链接不可用'}, status=503)
+    validated = _validated_result(
+        artifact.task, os.path.basename(artifact_path), run=artifact.run,
+    )
+    if not validated:
+        location = _validated_result_location(
+            artifact.task, os.path.basename(artifact_path), run=artifact.run,
+        )
+        if location and location[1] == artifact_path:
+            from botend.services.simc_agent_oss import ReportStorageError, public_legacy_report_url
+            try:
+                return HttpResponseRedirect(public_legacy_report_url(location[1]))
+            except ReportStorageError:
+                pass
+        return JsonResponse({'success': False, 'error': '产物文件不可用'}, status=404)
+    if validated[1] != artifact_path:
+        return JsonResponse({'success': False, 'error': '产物文件不可用'}, status=404)
+    full_path = str(validated[0])
+    content_type = 'text/html; charset=utf-8'
+    response = FileResponse(open(full_path, 'rb'), content_type=content_type)
+    response['Content-Security-Policy'] = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; sandbox allow-scripts; frame-ancestors 'self'"
+    return response

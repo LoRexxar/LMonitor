@@ -49,7 +49,7 @@ class ScenarioUITests(TestCase):
         apl = SimcApl.objects.create(name='APL', spec='warrior_fury', class_name='warrior',
             is_system=True, is_selectable=True, content='actions=/auto_attack')
         talent = SimcTalentString.objects.create(name='Talent', spec='warrior_fury', talent='code',
-            is_system=True, default_apl=apl)
+            is_system=True, default_apl=apl, hero_talent_names=['Slayer'])
         profile = SimcProfile.objects.create(name='Profile', spec='warrior_fury', class_name='warrior',
             player_config_mode='manual_equipment', player_equipment='warrior="test"\nspec=fury')
         publish_resources('warrior_fury', profiles=[profile], talents=[talent], apls=[apl])

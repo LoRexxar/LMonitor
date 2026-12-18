@@ -1,0 +1,441 @@
+"""按当前公开基线独立补缺，初筛与未发布成绩不进入公共索引。"""
+from hashlib import sha256
+import math
+from pathlib import Path
+from types import SimpleNamespace
+import re
+
+from django.db import transaction
+
+from botend.constants.hero_talents import HERO_SUBTREE_ID_TO_NAME, hero_subtree_name_zh
+from botend.models import (SimcAgent, SimcSceneBatch, SimcApl, SimcReferencePublication, SimcReferenceSimulation as Result,
+                           SimcReferenceSimulationConfig as Config, SimcTalentString, WowTalentVersion)
+from botend.services import simc_reference_simulations as sim, simc_scene_validation as validation
+from botend.services.simc_hero_talents import _simc_spec_identity
+from botend.services.simc_ptr_native import observed_selection
+from botend.services.simc_reference_ranking_index import refresh_configs
+from botend.services.simc_scene_sources import sources
+from botend.wow.talents.build_code import TalentBuildCodeDecoder
+from botend.wow.talents.metadata import TalentMetadataProvider
+
+
+def talent_version(ptr):
+    return WowTalentVersion.objects.filter(branch='ptr' if ptr else 'retail', is_active=True,
+                                           is_default_simulator=True).get()
+
+
+def scene_capabilities(agent):
+    caps = agent.capabilities
+    scene = caps.get('scene_binary') if isinstance(caps, dict) else None
+    return scene if isinstance(scene, dict) else {}
+
+
+def matches_agent(agent, version):
+    cap = scene_capabilities(agent)
+    return (agent.pk == version['agent'] and agent.binary_available and agent.is_active
+            and agent.task_scope != SimcAgent.TASK_SCOPE_REGULAR_ONLY
+            and cap.get('binary_identity_status') == 'ok'
+            and cap.get('binary_revision') == agent.current_version == version['revision']
+            and cap.get('binary_sha256') == version['sha256']
+            and cap.get('ptr_dbc_build' if version['ptr'] else 'dbc_build') == version['build'])
+
+
+def measured_claim(agent, ptr):
+    cap = scene_capabilities(agent)
+    revision = cap.get('binary_revision') or ''
+    digest = cap.get('binary_sha256') or ''
+    build = cap.get('ptr_dbc_build' if ptr else 'dbc_build') or ''
+    proof = dict(agent=agent.pk, revision=revision, ptr=ptr, sha256=digest, build=build)
+    if (re.fullmatch('[0-9a-f]{40}', revision) and re.fullmatch('[0-9a-f]{64}', digest)
+            and build and matches_agent(agent, proof)):
+        return proof
+
+
+def verified_run(claim, agent_id, summary, version):
+    # 认领清单来自当时节点的实测，完成摘要来自该租约实际进程，两者必须独立吻合。
+    if not claim or agent_id != claim.get('agent') or summary.get('scene_sha256') != claim.get('sha256'):
+        return False
+    if any(claim.get(k) != version[k] for k in ('agent', 'revision', 'build', 'ptr', 'sha256')):
+        return False
+    observed = summary.get('simc_identity') or {}
+    prefix = observed.get('revision') or ''
+    return (bool(re.fullmatch('[0-9a-f]{7,40}', prefix)) and claim['revision'].startswith(prefix)
+            and observed.get('build') == claim['build'] and observed.get('ptr') is claim['ptr'])
+
+
+def identity(config, agent_id=None):
+    """本地后端与执行节点分开核验，缺少实测信息不调度。"""
+    build = talent_version(config.use_ptr).current_build
+    if not re.fullmatch(r'\d+\.\d+\.\d+\.\d+', build):
+        raise ValueError('分支默认天赋版本缺少完整构建')
+    agents = config.backend.agents.filter(is_active=True, binary_available=True).exclude(
+        task_scope=SimcAgent.TASK_SCOPE_REGULAR_ONLY).order_by('pk')
+    if agent_id:
+        agents = agents.filter(pk=agent_id)
+    eligible = []
+    details = []
+    for agent in agents:
+        cap = scene_capabilities(agent)
+        revision = cap.get('binary_revision') or ''
+        digest = cap.get('binary_sha256') or ''
+        observed = cap.get('ptr_dbc_build' if config.use_ptr else 'dbc_build')
+        version = dict(build=build, revision=revision, ptr=config.use_ptr, agent=agent.pk,
+                       backend=config.backend.current_version, sha256=digest)
+        if (agent.is_online() and re.fullmatch('[0-9a-f]{40}', revision) and
+                re.fullmatch('[0-9a-f]{64}', digest) and matches_agent(agent, version)):
+            eligible.append(version)
+        else:
+            details.append(f'节点 {agent.pk} 在线={agent.is_online()} 实测={revision or "未知"} '
+                           f'标记={agent.current_version} 构建={observed} 状态={cap.get("binary_identity_status")}')
+    if not eligible:
+        raise ValueError(f'没有可执行的已核验节点，目标构建 {build}，后台 {config.backend.current_version}。'
+                         + ('，'.join(details) or '请核对节点、任务范围、心跳和二进制探测'))
+    if len({v['sha256'] for v in eligible}) > 1:
+        raise ValueError('在线执行节点存在不同引擎，请用 --agent 指定已验证节点')
+    return eligible[0]
+
+
+def observed_version(version):
+    return {k: version[k] for k in ('build', 'revision', 'ptr')}
+
+
+def candidate_snapshot(config, profile, talent, apl, scene, baseline, stage):
+    scope = None
+    if (talent.system_key or '').startswith(SimcTalentString.SCENE_PREFIXES):
+        if not SimcReferencePublication.objects.filter(
+                spec_key=config.spec_key, use_ptr=config.use_ptr, is_published=True,
+                profiles=profile, talents=baseline, apls=apl).exists():
+            raise ValueError('原方案已撤回')
+        scope = dict(profiles=[profile.pk], talents=[talent.pk], apls=[apl.pk])
+    frozen = sim.snapshot(config, profile, talent, apl, scene, published_resources=scope)
+    if stage == 'screen':
+        frozen['simulation_params']['iterations'] = 1500
+    return frozen
+
+
+def verify_code(spec, code, nodes):
+    if not re.fullmatch(r'[A-Za-z0-9+/]{26,2000}', code) or not TalentBuildCodeDecoder.decode_node_states(
+            code, nodes, strict=True):
+        raise ValueError('无效天赋串')
+    return observed_selection(spec, code, nodes)
+
+
+def validation_input(config, profile, code, content, scene):
+    from botend.services.simc_run_control import build_frozen_run_input
+    resolved = SimpleNamespace(
+        profile_payload=sim.tasks._build_profile_payload(profile), talent_payload={'talent': code},
+        resource_metadata={'profile': {'spec': config.spec_key}}, template_content=config.template.content,
+        apl_content=content, simulation_params=dict(sim.scenario_simulation_params(scene), iterations=2))
+    body, _ = build_frozen_run_input(SimpleNamespace(user_id=None), SimpleNamespace(candidate_params={}),
+                                     output_filename='validation.html', resolved=resolved, enrich_hero=False)
+    return '\n'.join(line for line in body.splitlines() if not line.startswith(('html=', 'json2=', 'threads='))) + (
+        '\nitem_db_source=local\nstrict_parsing=1\nthreads=1\n')
+
+
+def native_check(binary, config, profile, code, content, scene, version, receipts=None):
+    """使用与派发相同的合成器，保留场景、装备、模板、增益和套装。"""
+    from botend.controller.plugins.simc.SimcMonitor import SimcMonitor
+    body = validation_input(config, profile, code, content, scene)
+    result = (validation.read_receipt(receipts, body, version) if receipts else
+              validation.execute(Path('.cache/scene-validation'), Path(binary), body, version))
+    summary = SimcMonitor.validate_simulation_semantics(result['stdout'])
+    observed = summary.get('simc_identity') or {}
+    if observed and len(observed['revision']) < 40 and version['revision'].startswith(observed['revision']):
+        observed['revision'] = version['revision']
+    if observed != observed_version(version):
+        raise RuntimeError(f'预检引擎不匹配，实测 {observed}，冻结 {observed_version(version)}')
+    if result['returncode'] or not summary['valid']:
+        raise ValueError(f"原生验证失败，实测 {summary.get('simc_identity')}，目标 {observed_version(version)}")
+
+
+def bind(apl, code, content):
+    if apl.source != SimcApl.SOURCE_PTR_PREPARED or apl.ptr_prepared_allows_talent(code):
+        if apl.content_for_talent(code) != content:
+            raise ValueError('分树 APL 不一致')
+        return
+    scope = apl._ptr_hero_coverage()
+    key = sha256(code.encode()).hexdigest()
+    scope['verified_talent_hashes'].append(key)
+    if content != apl.content:
+        scope.setdefault('talent_content_variants', {})[key] = content
+    apl.save(update_fields=['validation_diagnostics'])
+
+
+def candidates(config, pub, profile, base, apl, scene, version, evidence, binary, apply, warnings, export_dir, receipts):
+    targets = scene.simulation_params['desired_targets']
+    spec = config.spec_key
+    provider = TalentMetadataProvider(talent_version=talent_version(config.use_ptr))
+    nodes = provider.get_decoder_node_list(_simc_spec_identity(spec)[0])
+    hero, points = verify_code(spec, base.talent, nodes)
+    label = hero_subtree_name_zh(HERO_SUBTREE_ID_TO_NAME[hero])
+    if [hero_subtree_name_zh(n) for n in base.hero_talent_names] != [label]:
+        raise ValueError('原方案英雄树标签不符')
+    content = apl.content_for_talent(base.talent)
+    public = {t.talent: t for t in pub.talents.filter(is_active=True, is_selectable=True,
+                                                       is_system=True, owner_user_id=None).order_by('-pk')}
+    public[base.talent] = base
+    pool = dict(sources(config, targets, evidence, version, warnings))
+    for code, talent in sorted(public.items(), key=lambda pair: (
+            not (pair[1].system_key or '').startswith('guide:'),
+            not (pair[1].system_key or '').startswith(('simc_upstream:', 'ptr_prepared:')), pair[1].pk)):
+        if not (talent.system_key or '').startswith(SimcTalentString.SCENE_PREFIXES):
+            pool.setdefault(code, dict(label=talent.name))
+    baseline_source = pool.pop(base.talent, {})
+    if not baseline_source or baseline_source.get('statistical'):
+        baseline_source = dict(label='原方案 · ' + base.name)
+    result = [(base, baseline_source)]
+    # 先保护当前同场景同树的正式优胜和攻略席位，再按观测证据补齐。
+    previous = config.ranking_entries.filter(profile=profile, apl=apl, scenario=scene, is_current=True,
+        talent__hero_talent_names=base.hero_talent_names).order_by('-result__dps', 'pk').values_list(
+            'talent__talent', flat=True)
+    protected = []
+    for code in previous:
+        if code != base.talent and code in public:
+            pool.setdefault(code, dict(label=public[code].name))
+            protected.append(code)
+            break
+    guides = [code for code, t in public.items() if code in pool and (t.system_key or '').startswith('guide:')
+              and t.hero_talent_names == base.hero_talent_names]
+    tags = ('单体', '单目标') if targets == 1 else ('大秘境', '多目标', '范围')
+    guides.sort(key=lambda code: not any(tag in public[code].name for tag in tags))
+    protected.extend(guides[:1])
+    attempted = 1
+    for code in dict.fromkeys([*protected, *pool]):
+        source = pool[code]
+        if attempted == 5:
+            break
+        try:
+            other, selected = verify_code(spec, code, nodes)
+            if other != hero or sum(selected.values()) != sum(points.values()):
+                continue
+            talent = public.get(code)
+            if talent and (talent.default_apl_id not in (None, apl.pk) or
+                           [hero_subtree_name_zh(n) for n in talent.hero_talent_names] != [label]):
+                continue
+            if not talent:
+                prefix = SimcTalentString.SCENE_PREFIXES[int(config.use_ptr)]
+                key = prefix + str(apl.pk) + ':' + sha256(code.encode()).hexdigest()
+                talent = SimcTalentString.objects.filter(system_key=key).first()
+                if not talent:
+                    talent = SimcTalentString(name=f'{label} · {source["label"]}', spec=spec, talent=code,
+                                              is_system=True, default_apl=apl, hero_talent_names=[label], system_key=key)
+            if talent.talent != code or not talent.is_active or not talent.is_selectable:
+                continue
+            needs_check = (not talent.pk or source.get('statistical') or
+                           (talent.system_key or '').startswith(SimcTalentString.SCENE_PREFIXES) or
+                           apl.source == SimcApl.SOURCE_PTR_PREPARED and not apl.ptr_prepared_allows_talent(code))
+            attempted += 1
+            if needs_check:
+                if not apply:
+                    warnings.append('待原生验证：' + source['label'])
+                    if export_dir:
+                        validation.export(export_dir, validation_input(config, profile, code, content, scene), version)
+                elif not binary and not receipts:
+                    raise RuntimeError('新增或统计候选需提供 --binary 或 --validation-results 对应版本原生校验')
+                else:
+                    native_check(binary, config, profile, code, content, scene, version, receipts)
+            if apl.ptr_prepared_allows_talent(code) and apl.content_for_talent(code) != content:
+                continue
+            result.append((talent, source))
+        except (ValueError, KeyError) as exc:
+            warnings.append(str(exc))
+    return label, result
+
+
+def score(rows, version, frozen):
+    for row in rows.filter(status='completed', dps__gt=0, task__is_active=True, task__current_status=2):
+        if row.selection and row.selection.get('identity', {}).get('sha256') != version['sha256']:
+            continue
+        if sim.normalized_snapshot(row.snapshot) != frozen:
+            continue
+        runs = list(row.task.simulation_runs.values('status', 'result_summary', 'lease_agent_id', 'resource_manifest')[:2])
+        if len(runs) != 1 or runs[0]['status'] != 'completed':
+            continue
+        summary = runs[0]['result_summary'] or {}
+        claim = (runs[0]['resource_manifest'] or {}).get('scene_claim')
+        if (summary.get('valid') is True and verified_run(claim, runs[0]['lease_agent_id'], summary, version)
+                and math.isfinite(row.dps) and summary.get('dps') == row.dps):
+            error = summary.get('dps_error')
+            row.margin = error if isinstance(error, (float, int)) and math.isfinite(error) and error >= 0 else row.dps * 0.001
+            return row
+
+
+def advance(config_id, scene_id, profile_id, apl_id, baseline, *, action='preview', user_id=None,
+            evidence=None, binary=None, retry=False, batch='default', agent_id=None,
+            export_dir=None, receipts=None):
+    coordinate = [config_id, scene_id, profile_id, apl_id, baseline]
+    key = sim.tasks._compute_content_hash([batch, coordinate])
+    if action == 'rollback':
+        with transaction.atomic():
+            config = Config.objects.select_for_update().get(pk=config_id)
+            ids = []
+            for old in Result.objects.filter(config=config, scenario_id=scene_id, profile_id=profile_id,
+                    apl_id=apl_id, selection__winner=True, selection__batch=key):
+                old.selection['winner'] = False
+                old.save(update_fields=['selection'])
+                ids.append(old.pk)
+            refresh_configs([config.pk])
+            return dict(status='已撤回', results=ids)
+    config = Config.objects.select_related('settings__backend', 'settings__template').get(pk=config_id)
+    scene = config.settings.scenarios.get(pk=scene_id, is_enabled=True)
+    params = sim.scenario_simulation_params(scene)
+    if params['desired_targets'] not in (1, 5) or params['iterations'] != 10000:
+        raise ValueError('场景必须为 10000 次单体或五目标')
+    saved = SimcSceneBatch.objects.filter(key=key).first()
+    if saved:
+        pinned = saved.plan['identity']['agent']
+        if agent_id and agent_id != pinned:
+            raise ValueError('续办不能更换执行节点')
+        agent_id = pinned
+    version = identity(config, agent_id)
+    if saved and saved.plan['identity'] != version:
+        raise ValueError('执行节点、后端或天赋版本已变化，请另起批次')
+    prepared = None
+    if not saved:
+        if action == 'publish':
+            raise ValueError('批次未冻结，须先执行 run')
+        pub = SimcReferencePublication.objects.get(spec_key=config.spec_key, use_ptr=config.use_ptr, is_published=True)
+        profile, apl, base = pub.profiles.get(pk=profile_id), pub.apls.get(pk=apl_id), pub.talents.get(pk=baseline)
+        if base.default_apl_id not in (None, apl.pk):
+            raise ValueError('原方案已绑定其他 APL')
+        original = sim.snapshot(config, profile, base, apl, scene)
+        warnings = []
+        if version['revision'] != version['backend']:
+            warnings.append(f"执行节点 {version['agent']} 使用 {version['revision']}，后台为 {version['backend']}")
+        hero, choices = candidates(config, pub, profile, base, apl, scene, version, evidence, binary,
+                                   action == 'run', warnings, export_dir, receipts)
+        prepared = original, hero, choices, warnings
+    return _advance_locked(coordinate, batch, key, version, prepared, action, user_id, retry)
+
+
+@transaction.atomic
+def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, retry):
+    config_id, scene_id, profile_id, apl_id, baseline = coordinate
+    config = Config.objects.select_for_update().get(pk=config_id)
+    config.settings = sim.SimcReferenceSimulationSettings.objects.select_for_update().get(pk=config.settings_id)
+    if identity(config, version['agent']) != version:
+        raise ValueError('准备期间运行环境已变化')
+    slot = Result.objects.filter(config=config, scenario_id=scene_id, profile_id=profile_id,
+                                 apl_id=apl_id, selection__winner=True)
+    scene = config.settings.scenarios.select_for_update().get(pk=scene_id, is_enabled=True)
+    params = sim.scenario_simulation_params(scene)
+    targets = params['desired_targets']
+    if (targets not in (1, 5) or params['iterations'] != 10000
+            or sim.scenario_for_snapshot(config, {'simulation_params': params}) != scene):
+        raise ValueError('请选择唯一的 10000 次单体或五目标场景')
+    pub = SimcReferencePublication.objects.select_for_update().get(
+        spec_key=config.spec_key, use_ptr=config.use_ptr, is_published=True)
+    profile = pub.profiles.select_for_update().get(pk=profile_id)
+    apl = pub.apls.select_for_update().get(pk=apl_id)
+    base = pub.talents.select_for_update().get(pk=baseline)
+    if base.default_apl_id not in (None, apl.pk):
+        raise ValueError('原方案已绑定其他 APL')
+    current = sim.snapshot(config, profile, base, apl, scene)
+    frozen_batch = SimcSceneBatch.objects.select_for_update().filter(key=key).first()
+    if frozen_batch:
+        plan = frozen_batch.plan
+        if plan['identity'] != version:
+            raise ValueError('批次版本不一致')
+        hero, warnings = plan['hero'], plan['warnings']
+        resources = SimcTalentString.objects.select_for_update().in_bulk(item['id'] for item in plan['candidates'])
+        choices = []
+        for item in plan['candidates']:
+            talent = resources.get(item['id'])
+            if (not talent or talent.default_apl_id not in (None, apl.pk) or
+                    candidate_snapshot(config, profile, talent, apl, scene, baseline, 'final') != item['input']):
+                raise ValueError('本批冻结资源或场景已变化，请另起批次')
+            choices.append((talent, item['source']))
+    else:
+        original, hero, choices, warnings = prepared
+        if current != original:
+            raise ValueError('原生预检期间基线已变化')
+        if len(choices) < 3:
+            warnings.append('同树可验证候选不足三套')
+        if action == 'run':
+            entries = []
+            for talent, source in choices:
+                if talent.pk:
+                    locked = SimcTalentString.objects.select_for_update().get(pk=talent.pk)
+                    if (sim.tasks._build_talent_payload(locked) != sim.tasks._build_talent_payload(talent)
+                            or locked.default_apl_id not in (None, apl.pk)):
+                        raise ValueError('候选在原生预检期间发生变化')
+                    talent = locked
+                else:
+                    talent.save()
+                bind(apl, talent.talent, apl.content_for_talent(base.talent))
+                entries.append(dict(id=talent.pk, source=source, input=candidate_snapshot(
+                    config, profile, talent, apl, scene, baseline, 'final')))
+            SimcSceneBatch.objects.create(key=key, name=batch, coordinate=coordinate,
+                plan=dict(identity=version, hero=hero, candidates=entries, warnings=warnings))
+    apply = action == 'run'
+    out = dict(batch=batch, coordinate=coordinate, config=config_id, scenario=scene_id, targets=targets,
+               warnings=warnings, queued=[], reused=[], identity=version, hero=hero,
+               candidates=[dict(id=t.pk, **s) for t, s in choices])
+    if any(not t.pk or apl.source == SimcApl.SOURCE_PTR_PREPARED and not apl.ptr_prepared_allows_talent(t.talent)
+           for t, _ in choices):
+        return dict(out, status='待校验')
+
+    def lookup(talent, source, stage, enqueue):
+        frozen = candidate_snapshot(config, profile, talent, apl, scene, baseline, stage)
+        rows = sim.matching_simulations(config, frozen).filter(
+            scenario=scene, profile=profile, talent=talent, apl=apl).order_by('-pk')
+        hit = score(rows, version, frozen)
+        if hit:
+            out['reused'].append(hit.pk)
+            return hit
+        if not enqueue:
+            return
+        own = rows.filter(selection__identity__revision=version['revision'],
+                          selection__identity__build=version['build'], selection__identity__agent=version['agent'],
+                          selection__identity__sha256=version['sha256'])
+        if own.filter(status__in=sim.ACTIVE).exists() or rows.filter(selection__isnull=True, status__in=sim.ACTIVE).exists():
+            return
+        if not retry and own.filter(status__in=['failed', 'completed']).exists():
+            warnings.append(f'{talent.pk} 失败或版本证据不足，需显式重试')
+            return
+        out['queued'].append([talent.pk, stage])
+        if apply:
+            Result.objects.create(config=config, scenario=scene, profile=profile, talent=talent, apl=apl,
+                                  requested_by_id=user_id, snapshot=frozen, signature=sim.tasks._compute_content_hash(frozen),
+                                  selection=dict(batch=key, identity=version, baseline=baseline, hero=hero, stage=stage,
+                                                 source=source, winner=False))
+
+    formal = {t.pk: lookup(t, s, 'final', False) for t, s in choices}
+    # 正式跑分的随机波动不能反过来改变已完成初筛的晋级顺序。
+    screened = [lookup(t, s, 'screen', not formal[t.pk]) or formal[t.pk] for t, s in choices]
+    if not all(screened):
+        return dict(out, status='初筛')
+    top = sorted(screened, key=lambda r: (-r.dps, r.talent_id))[:2]
+    finalists = {r.talent_id for r in top}
+    finalists.update(pk for pk, hit in formal.items() if hit)
+    for t, s in choices:
+        if t.pk in finalists and not formal[t.pk]:
+            formal[t.pk] = lookup(t, s, 'final', True)
+    if not all(formal[pk] for pk in finalists):
+        return dict(out, status='正式比较')
+    ranked = sorted((formal[pk] for pk in finalists), key=lambda r: (-r.dps, r.talent_id))
+    best = ranked[0]
+    tied = [r for r in ranked if best.dps - r.dps <= math.hypot(best.margin, r.margin)]
+    winner = min(tied, key=lambda r: (r.talent_id != baseline, r.talent_id))
+    out.update(result=winner.pk, dps=winner.dps, tied=[r.talent_id for r in tied])
+    if len(tied) > 1:
+        warnings.append('差距在合并误差内，优先原方案，再按天赋编号')
+    if action != 'publish':
+        return dict(out, status='待发布')
+    for old in slot.filter(selection__hero=hero).exclude(pk=winner.pk):
+        old.selection['winner'] = False
+        old.save(update_fields=['selection'])
+    if not pub.talents.filter(pk=winner.talent_id).exists():
+        pub.talents.add(winner.talent_id)
+    decision = dict(batch=key, identity=version, baseline=baseline, hero=hero, stage='final', winner=True,
+                    legacy=not winner.selection or winner.selection.get('legacy', False),
+                    source=next(s for t, s in choices if t.pk == winner.talent_id),
+                    finalists=[r.pk for r in ranked], warnings=warnings)
+    if winner.selection == decision and config.ranking_entries.filter(result=winner, is_current=True).exists():
+        return dict(out, status='已发布')
+    winner.selection = decision
+    winner.save(update_fields=['selection'])
+    refresh_configs([config.pk])
+    if not config.ranking_entries.filter(result=winner, is_current=True).exists():
+        raise ValueError('当前索引已有更新成绩，请核查')
+    return dict(out, status='已发布')

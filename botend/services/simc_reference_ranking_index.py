@@ -56,6 +56,8 @@ def _validate(row, config, scenes, published, cache):
             or not math.isfinite(row.dps) or row.dps <= 0 or not isinstance(row.snapshot, dict)
             or not all((row.profile_id, row.talent_id, row.apl_id))):
         return None
+    if row.selection and not (row.selection.get('winner') or row.selection.get('legacy')):
+        return None
     params = row.snapshot.get('simulation_params')
     if not isinstance(params, dict):
         return None
@@ -78,7 +80,11 @@ def _validate(row, config, scenes, published, cache):
     if title_key not in cache:
         from botend.services.simc_talent_titles import talent_display_name
         cache[title_key] = talent_display_name(row.talent)
+    identity = row.selection['identity'] if row.selection and row.selection.get('winner') else {}
     return dict(config_id=config.pk, profile_id=row.profile_id, talent_id=row.talent_id, apl_id=row.apl_id,
+                recommended_agent_id=identity.get('agent'), recommended_backend=identity.get('backend', ''),
+                recommended_sha256=identity.get('sha256', ''),
+                recommended_revision=identity.get('revision', ''), recommended_build=identity.get('build', ''),
                 scenario_id=scene.pk, result_id=row.pk, class_key=class_key, spec_key=config.spec_key,
                 talent_display_name=cache[title_key],
                 input_signature=signature, comparison_key=cohort, is_current=True)
@@ -91,6 +97,11 @@ def _store(values, existing=None, *, protect_latest=False):
     if not existing:
         Entry.objects.create(**values)
         return True
+    # 同一有效输入已发布正式优胜，常规重跑保留在历史中，不能隐式替换发布决策。
+    if (protect_latest and existing.is_current and existing.recommended_revision
+            and not values['recommended_revision'] and existing.result_id != values['result_id']
+            and existing.input_signature == values['input_signature']):
+        return False
     if (protect_latest and existing.result_id > values['result_id']
             and existing.input_signature == values['input_signature']):
         return False
@@ -134,12 +145,14 @@ def refresh_configs(config_ids=None):
             # Serialize references before entries; only successful history is relevant.
             rows = Result.objects.select_for_update().filter(config_id=config_id, status='completed', dps__gt=0).order_by('-pk')
             for row in rows.iterator(chunk_size=200):
-                if (row.profile_id, row.talent_id, row.apl_id, row.scenario_id) in selected:
+                if (not (row.selection and row.selection.get('winner'))
+                        and (row.profile_id, row.talent_id, row.apl_id, row.scenario_id) in selected):
                     continue
                 values = _validate(row, config, scenes, published, cache)
                 if values is not None:
                     slot = tuple(values[k] for k in ('profile_id', 'talent_id', 'apl_id', 'scenario_id'))
-                    selected.setdefault(slot, values)
+                    if slot not in selected or (values['recommended_revision'] and not selected[slot]['recommended_revision']):
+                        selected[slot] = values
             existing = { (e.profile_id, e.talent_id, e.apl_id, e.scenario_id): e
                          for e in Entry.objects.select_for_update().filter(config_id=config_id) }
             for slot, values in selected.items():
