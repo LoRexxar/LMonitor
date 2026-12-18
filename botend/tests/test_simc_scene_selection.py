@@ -259,14 +259,14 @@ class SceneSelectionTests(TestCase):
     def test_monk_choice_roundtrip(self):
         # 保留 71423 两份实码的完整位序，其他节点用同长度占位，完整元数据另行离线回放。
         cases = [
-            ('monk_brewmaster', 66, 155, 101198, 125003, 136150,
+            ('monk_brewmaster', 66, '祥和宗师', 155, 101198, 125003, 136150,
              'CwQAAAAAAAAAAAAAAAAAAAAAAAAAAgZbzYGzwyM2wMjBAAAAAAYZBjYmBmhxmhxMzMDz2wMmZZYZz22sNLmFAAYZWmZZ2mZZAAAAmhNwMDYaMAAgB',
              'CwQAAAAAAAAAAAAAAAAAAAAAAAAAAgZbzYGzwyM2wMjBAAAAAAYZBjYmBmhxmhxMzMDz2wMmZZYZz22sNjZBAAWmlZWmtZWGAAAgZYDMzAmGDAAYA'),
-            ('monk_windwalker', 64, 191, 101235, 125052, 125051,
+            ('monk_windwalker', 64, '天神御师', 191, 101235, 125052, 125051,
              'C0QAAAAAAAAAAAAAAAAAAAAAAMzYM2GGsMzMbzAAAAAAAAAAAAsMMaGzwwAmxMmZmZY2GmBLmAAWMz2MzYMzMAAWMLLzyYGAAgxAYGgxyMAzMzmLA',
              'C0QAAAAAAAAAAAAAAAAAAAAAAMzYM2GGsMzMbzAAAAAAAAAAAAsMMaGzwwAmxMmZmZY2GmBLmAAWMz2MzYMzMAAWMzysMmBAAYMAmBYsMDwMzs5CA'),
         ]
-        for spec, hero, position, trait, entry, hidden, code, fixed in cases:
+        for spec, hero, label, position, trait, entry, hidden, code, fixed in cases:
             nodes = [dict(node_id=i+1, talent_id=trait+i-position, tree_type='spec',
                           choice_options=[dict(node_id=10000+4*i+j) for j in range(4)]) for i in range(253)]
             for i in ((36, 126, 129, 139, 144) if hero == 66 else (0, 126, 129, 139)):
@@ -284,10 +284,13 @@ class SceneSelectionTests(TestCase):
                     item['choice_options'] = []
 
             def correct():
-                return scenes.corrected_choice(spec, nodes, code, trait, hero, [fixed])[0]
+                return scenes.corrected_choice(spec, nodes, code, trait, label, fixed, [fixed])[0]
             self.assertEqual(correct(), fixed)
+            for wrong in (hero, '影踪派'):
+                with self.assertRaisesRegex(ValueError, '英雄树不一致'):
+                    scenes.corrected_choice(spec, nodes, code, trait, wrong, fixed, [fixed])
             with self.assertRaises(ValueError):
-                scenes.corrected_choice(spec, nodes, code, trait, hero, [code])
+                scenes.corrected_choice(spec, nodes, code, trait, label, fixed, [code])
             node['choice_options'].reverse()
             with self.assertRaises(ValueError):
                 correct()
@@ -300,30 +303,61 @@ class SceneSelectionTests(TestCase):
         self.run_ptr_validation()
 
     def test_ptr_frozen_choice_failure_adds_only_replacement(self):
-        with patch.object(scenes, 'corrected_choice', return_value=('E' * 40, {'hero:entry': {'purchased': True}})):
-            self.run_ptr_validation(repair=True)
+        self.run_ptr_validation(repair=True)
 
-    def run_ptr_validation(self, repair=False):
+    def test_ptr_matching_corrected_states_reuse_baseline(self):
+        self.run_ptr_validation(repair=True, duplicate=True)
+
+    def run_ptr_validation(self, repair=False, duplicate=False):
         from hashlib import sha256
         from pathlib import Path
         from botend.services.simc_agent_control import _issue_token
         from botend.services.simc_run_control import claim_run, complete_run
         from botend.services.simc_reference_rankings import _read_queryset
+        step = self.step
+        good, bad = 'C' * 40, 'D' * 40
+        if repair:
+            nodes = [
+                dict(tree_type='hero', node_id=1, talent_id=1, db2_subtree_id=60),
+                dict(tree_type='hero', node_id=2, talent_id=2, db2_subtree_id=61),
+                dict(tree_type='spec', node_id=3, talent_id=3),
+                dict(tree_type='spec', node_id=4, talent_id=4),
+                dict(tree_type='spec', node_id=5, talent_id=101235, is_choice_node=True,
+                     choice_options=[dict(node_id=i, talent_id=101235) for i in (5, 6)]),
+            ]
+
+            def encode(tree=0, purchased=True, choice=False, slot=2):
+                return scenes.TalentBuildCodeEncoder.encode_for_spec(72, nodes, [
+                    dict(nodes[tree], points=1), dict(nodes[slot], points=1, purchased=purchased),
+                    dict(nodes[4], points=1, is_choice_node=choice, choice_selection=0)])
+
+            self.talent.talent = encode(purchased=duplicate)
+            good, bad, fixed = encode(slot=3), encode(choice=True), encode()
+            other = encode(tree=1)
+            with self.assertRaisesRegex(ValueError, '英雄树不一致'):
+                scenes.corrected_choice('warrior_fury', nodes, bad, 101235, '屠戮者', other, [fixed])
+            with self.assertRaisesRegex(ValueError, '缺少同树'):
+                scenes.corrected_choice('warrior_fury', nodes, bad, 101235, '屠戮者', fixed, [other])
+
+            def step(action='run', **kwargs):
+                with patch.object(scenes.TalentMetadataProvider, 'get_decoder_node_list', return_value=nodes):
+                    return scenes.advance(self.config.pk, self.scene.pk, self.profile.pk, self.apl.pk,
+                                          self.talent.pk, user_id=self.user.pk, action=action, **kwargs)
+
         pub, variant = self.prepare_ptr()
         self.template.content = Path('LMonitor/simc_template.txt').read_text(encoding='utf-8')
         self.template.save()
         self.agent.agent_revision = 'a' * 40
         auth = 'Bearer ' + _issue_token(self.agent)
         self.agent.save()
-        good, bad = 'C' * 40, 'D' * 40
         preview = scenes.validation_input(self.config, self.profile, good, variant, self.scene)
         self.assertIn('talents=' + good, preview)
         self.assertIn('iterations=2', preview)
         self.assertEqual(preview.count('strict_parsing=1'), 1)
         with patch.object(scenes, 'sources', return_value=[(code, dict(label='PTR 观测')) for code in (good, bad)]):
             with self.assertRaisesRegex(ValueError, '指定执行节点'):
-                self.step(agent_validation=True)
-            self.assertEqual(len(self.step(agent_id=self.agent.pk, agent_validation=True)['queued']), 3)
+                step(agent_validation=True)
+            self.assertEqual(len(step(agent_id=self.agent.pk, agent_validation=True)['queued']), 3)
         frozen = scenes.SimcSceneBatch.objects.get().plan
         candidate = SimcTalentString.objects.get(talent=good)
 
@@ -363,7 +397,7 @@ class SceneSelectionTests(TestCase):
                                       if code == bad else 'SimC execution timed out')
                     complete_run(run.pk, meta, auth)
                     continue
-                dps = 200 if code == ('E' * 40 if repair else good) else 100
+                dps = 200 if code == (fixed if repair else good) else 100
                 report = f'<html>DPS={dps}</html>'
                 digest = sha256(report.encode()).hexdigest()
                 meta.update(status='completed', scene_sha256=job['scene_sha256'],
@@ -388,18 +422,23 @@ class SceneSelectionTests(TestCase):
                                dict(completion_id='')]:
                     runs = SimulationRun.objects.filter(pk=failed.pk)
                     runs.update(**change)
-                    self.assertFalse(self.step()['rejected'])
+                    self.assertFalse(step()['rejected'])
                     runs.update(**{field: getattr(failed, field) for field in change})
-                with patch.object(scenes.TalentBuildCodeDecoder, 'decode_node_states',
-                                  return_value={'hero:entry': {'purchased': True}}):
-                    duplicate = self.step('preview')
-                    self.assertEqual(duplicate['rejected'][0]['equivalent'], self.talent.pk)
-                    self.assertEqual([stage for _, stage in duplicate['queued']], ['final', 'final'])
-                with patch.object(scenes.TalentBuildCodeDecoder, 'decode_node_states',
-                                  return_value={'hero:entry': {'purchased': False}}):
-                    self.assertEqual(self.step('publish')['status'], '待补选')
-                    result = self.step()
-                good = 'E' * 40
+                self.assertEqual(frozen['hero'], '屠戮者')
+                batch = scenes.SimcSceneBatch.objects.get()
+                scenes.SimcSceneBatch.objects.filter(pk=batch.pk).update(plan=dict(frozen, hero='山丘领主'))
+                with self.assertRaisesRegex(ValueError, '英雄树不一致'):
+                    step('preview')
+                scenes.SimcSceneBatch.objects.filter(pk=batch.pk).update(plan=frozen)
+                preview = step('preview')
+                if duplicate:
+                    self.assertEqual(preview['rejected'][0]['equivalent'], self.talent.pk)
+                    self.assertEqual([stage for _, stage in preview['queued']], ['final', 'final'])
+                    return
+                self.assertEqual(preview['status'], '待补选')
+                self.assertEqual(step('publish')['status'], '待补选')
+                result = step()
+                good = fixed
                 candidate = SimcTalentString.objects.get(talent=good)
                 self.assertEqual(result['rejected'][0]['replacement'], candidate.pk)
                 source = scenes.Result.objects.get(talent=candidate).selection['source']
@@ -409,18 +448,18 @@ class SceneSelectionTests(TestCase):
                 self.assertEqual(scenes.Result.objects.filter(status='failed', talent__talent=bad).count(), 1)
                 private()
             else:
-                self.assertFalse(self.step()['queued'])
-                result = self.step(retry=True)
+                self.assertFalse(step()['queued'])
+                result = step(retry=True)
                 self.assertIn('Wrong specialization', result['rejected'][0]['reason'])
             self.assertEqual(result['queued'], [[candidate.pk, 'screen']])
-            self.assertFalse(self.step(retry=True)['queued'])
+            self.assertFalse(step(retry=True)['queued'])
             execute(1, 1500)
             private()
-            self.assertEqual(len(self.step()['queued']), 2)
+            self.assertEqual(len(step()['queued']), 2)
             execute(2, 10000)
             private()
-            self.assertEqual(self.step('publish')['dps'], 200)
-            self.assertEqual(self.step('publish')['status'], '已发布')
+            self.assertEqual(step('publish')['dps'], 200)
+            self.assertEqual(step('publish')['status'], '已发布')
             self.apl.refresh_from_db()
             self.assertTrue(self.apl.ptr_prepared_allows_talent(good))
             self.assertFalse(self.apl.ptr_prepared_allows_talent(bad))

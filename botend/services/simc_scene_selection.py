@@ -298,7 +298,7 @@ def score(rows, version, frozen, agent_probe=False):
             return row
 
 
-def corrected_choice(spec, nodes, code, trait, hero, references):
+def corrected_choice(spec, nodes, code, trait, hero_label, baseline, references):
     """仅移除已被实跑否定的选择位。同树公开码须证实同位置、同条目为单选。"""
     matches = [n for n in nodes if n.get('talent_id') == trait]
     if len(matches) != 1:
@@ -317,7 +317,10 @@ def corrected_choice(spec, nodes, code, trait, hero, references):
             or options[index].get('node_id') != node.get('node_id')):
         raise ValueError('原方案与冲突选项无法证明同一可见单选条目')
     expected = verify_code(spec, code, nodes)
-    if expected[0] != hero:
+    # 批次冻结中文名称，原码、失败码和佐证码解出的是数字子树 ID。
+    hero, _ = verify_code(spec, baseline, nodes)
+    if (hero != expected[0] or hero not in HERO_SUBTREE_ID_TO_NAME
+            or hero_subtree_name_zh(HERO_SUBTREE_ID_TO_NAME[hero]) != hero_label):
         raise ValueError('纠正候选与原方案英雄树不一致')
     for reference in references:
         other = TalentBuildCodeDecoder.decode_node_states(reference, nodes, strict=True).get(key, {})
@@ -569,7 +572,8 @@ def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, 
                                         owner_user_id=None).values_list('talent', flat=True)
         for rejection in repairs:
             original, source = next(pair for pair in choices if pair[0].pk == rejection['talent'])
-            fixed, selected = corrected_choice(spec, nodes, original.talent, rejection['trait'], hero, references)
+            fixed, selected = corrected_choice(
+                spec, nodes, original.talent, rejection['trait'], hero, base.talent, references)
             same = next((pk for states, pk in equivalents if states == selected), None)
             if same:
                 rejection['equivalent'] = same
