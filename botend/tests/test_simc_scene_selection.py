@@ -90,7 +90,7 @@ class SceneSelectionTests(TestCase):
         self.assertEqual(reference_context(dict(params, talent=str(self.talent.pk)))['talent'], self.talent)
         self.backend.current_version = 'b' * 40
         self.backend.save()
-        self.assertFalse(scenes.sim.public_results(self.config.spec_key, self.profile, self.alt, self.apl))
+        self.assertTrue(scenes.sim.public_results(self.config.spec_key, self.profile, self.alt, self.apl))
         self.step('rollback')
         self.assertFalse(self.config.ranking_entries.filter(is_current=True).exists())
 
@@ -156,6 +156,38 @@ class SceneSelectionTests(TestCase):
         pick = dict(talent_id=2, result__selection=dict(hero='哨兵', source=dict(
             label='站内统计 · 哨兵山 · 构建未知', statistical=True)))
         self.assertEqual(_recommendation_caption(pick, 'hunter_marksmanship'), '哨兵 · 站内统计 · 哨兵山 · 构建未知')
+
+    def test_latest_node_independent_from_metadata_and_previous_publication(self):
+        from botend.services.simc_reference_rankings import _read_queryset
+        for talent, code in ((self.talent, 'A' * 40), (self.alt, 'B' * 40)):
+            talent.talent = code
+            talent.save()
+        self.step()
+        self.finish()
+        self.step()
+        self.finish()
+        result = self.step('publish')['result']
+        # 同一节点在维护窗口内自动升级。旧报告继续按原版本展示，新任务必须实测。
+        self.agent.current_version = 'c' * 40
+        self.agent.capabilities['scene_binary'].update(binary_revision='c' * 40, binary_sha256='d' * 64,
+                                                       dbc_build='12.1.7.71535')
+        self.agent.save()
+        self.version = scenes.identity(self.config)
+        self.assertEqual(self.version['build'], '12.1.7.71535')
+        self.assertEqual(self.version['talent_build'], '12.1.7.71423')
+        q = _read_queryset().filter(result_id=result)
+        self.assertEqual(q.get().recommended_build, '12.1.7.71423')
+        with self.assertRaisesRegex(ValueError, '版本已变化'):
+            self.step()
+        with self.assertRaisesRegex(ValueError, '严格节点'):
+            self.step(batch='新构建')
+        run = self.step(batch='新构建', agent_id=self.agent.pk, agent_validation=True)
+        self.assertEqual(len(run['queued']), 2)
+        self.assertFalse(run['reused'])
+        self.assertTrue(all(item['agent_probe'] for item in run['candidates']))
+        self.assertTrue(q.exists())
+        SimulationRun.objects.filter(task_id=scenes.Result.objects.get(pk=result).task_id).update(lease_agent=None)
+        self.assertFalse(q.exists())
 
     def test_banner(self):
         from botend.controller.plugins.simc.SimcMonitor import SimcMonitor
@@ -275,10 +307,10 @@ class SceneSelectionTests(TestCase):
         visible = _read_queryset().filter(config=self.config, scenario=self.scene)
         self.assertEqual(visible.get().talent_id, self.alt.pk)
         WowTalentVersion.objects.filter(key='ptr').update(current_build=self.backend.game_build)
-        self.assertFalse(visible.exists())
+        self.assertTrue(visible.exists())
         WowTalentVersion.objects.filter(key='ptr').update(current_build=self.version['build'], status='draft')
         WowTalentVersion.objects.filter(key='retail').update(current_build=self.version['build'])
-        self.assertFalse(visible.exists())
+        self.assertTrue(visible.exists())
 
     def test_granted_other_tree_and_single_visible_alias(self):
         from botend.services.simc_ptr_native import TalentBuildCodeDecoder
@@ -691,7 +723,7 @@ class SceneSelectionTests(TestCase):
         latest = scenes.Result.objects.filter(scenario=self.scene, talent=self.alt, selection__isnull=True).latest('pk')
         self.agent.capabilities['scene_binary']['binary_sha256'] = 'c' * 64
         self.agent.save()
-        self.assertFalse(_read_queryset().filter(result_id=result).exists())
+        self.assertTrue(_read_queryset().filter(result_id=result).exists())
         with self.assertRaisesRegex(ValueError, '版本已变化'):
             self.step()
         self.step('rollback')

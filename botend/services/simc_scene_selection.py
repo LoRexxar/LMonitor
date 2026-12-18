@@ -21,11 +21,8 @@ from botend.wow.talents.versioning import TalentVersionResolver
 
 
 def talent_version(ptr):
-    # 全局模拟默认只属于正式服，PTR 必须显式解析已激活的分支槽位。
-    version = TalentVersionResolver.get_active_by_key('ptr' if ptr else 'retail')
-    if not ptr and not version.is_default_simulator:
-        raise ValueError('正式服当前版本不是模拟默认版本')
-    return version
+    # 编解码器只取本分支的活动元数据，不切换全站默认槽位。
+    return TalentVersionResolver.get_active_by_key('ptr' if ptr else 'retail')
 
 
 def scene_capabilities(agent):
@@ -68,35 +65,39 @@ def verified_run(claim, agent_id, summary, version):
 
 
 def identity(config, agent_id=None):
-    """本地后端与执行节点分开核验，缺少实测信息不调度。"""
-    build = talent_version(config.use_ptr).current_build
-    if not re.fullmatch(r'\d+\.\d+\.\d+\.\d+', build):
-        raise ValueError('分支默认天赋版本缺少完整构建')
+    """采用本分支在线节点的最新实测构建。后台版本和天赋库仅记作来源。"""
+    metadata = talent_version(config.use_ptr).current_build
+    pattern = r'\d+\.\d+\.\d+\.\d+'
+    if not re.fullmatch(pattern, metadata or ''):
+        raise ValueError('分支天赋版本缺少完整构建')
     agents = config.backend.agents.filter(is_active=True, binary_available=True).exclude(
         task_scope=SimcAgent.TASK_SCOPE_REGULAR_ONLY).order_by('pk')
-    if agent_id:
-        agents = agents.filter(pk=agent_id)
     eligible = []
-    details = []
     for agent in agents:
-        cap = scene_capabilities(agent)
-        revision = cap.get('binary_revision') or ''
-        digest = cap.get('binary_sha256') or ''
-        observed = cap.get('ptr_dbc_build' if config.use_ptr else 'dbc_build')
-        version = dict(build=build, revision=revision, ptr=config.use_ptr, agent=agent.pk,
-                       backend=config.backend.current_version, sha256=digest)
-        if (agent.is_online() and re.fullmatch('[0-9a-f]{40}', revision) and
-                re.fullmatch('[0-9a-f]{64}', digest) and matches_agent(agent, version)):
-            eligible.append(version)
-        else:
-            details.append(f'节点 {agent.pk} 在线={agent.is_online()} 实测={revision or "未知"} '
-                           f'标记={agent.current_version} 构建={observed} 状态={cap.get("binary_identity_status")}')
+        proof = measured_claim(agent, config.use_ptr)
+        if not proof or not agent.is_online() or not re.fullmatch(pattern, proof['build']):
+            continue
+        # 不把正式服的 DBC 当成 PTR，也不因同一资料片的小版本差异而修改全站天赋库。
+        if proof['build'].split('.')[:2] != metadata.split('.')[:2]:
+            continue
+        eligible.append(proof)
     if not eligible:
-        raise ValueError(f'没有可执行的已核验节点，目标构建 {build}，后台 {config.backend.current_version}。'
-                         + ('，'.join(details) or '请核对节点、任务范围、心跳和二进制探测'))
-    if len({v['sha256'] for v in eligible}) > 1:
+        raise ValueError(f'没有可执行的已核验节点，天赋库 {metadata}，请核对分支、任务范围、心跳和二进制探测')
+    latest = max(eligible, key=lambda v: tuple(map(int, v['build'].split('.'))))['build']
+    current = [v for v in eligible if v['build'] == latest and (not agent_id or v['agent'] == agent_id)]
+    if not current:
+        raise ValueError(f'指定节点没有可执行的已核验构建，当前最新为 {latest}')
+    if len({v['sha256'] for v in current}) > 1:
         raise ValueError('在线执行节点存在不同引擎，请用 --agent 指定已验证节点')
-    return eligible[0]
+    version = dict(current[0], backend=config.backend.current_version)
+    if metadata != latest:
+        version['talent_build'] = metadata
+    return version
+
+
+def same_engine(version, current):
+    # 后端安装标记和解码数据可独立更新。每次计算仍须匹配冻结节点及完整二进制身份。
+    return all(version.get(k) == current[k] for k in ('agent', 'revision', 'build', 'ptr', 'sha256'))
 
 
 def observed_version(version):
@@ -211,9 +212,14 @@ def candidates(config, pub, profile, base, apl, scene, version, evidence, binary
             not (pair[1].system_key or '').startswith(('simc_upstream:', 'ptr_prepared:')), pair[1].pk)):
         if not (talent.system_key or '').startswith(SimcTalentString.SCENE_PREFIXES):
             pool.setdefault(code, dict(label=talent.name))
+    cross_build = 'talent_build' in version
+    if cross_build and not agent_validation:
+        raise ValueError('天赋库与执行构建不同，请指定执行节点并启用严格节点校验')
     baseline_source = pool.pop(base.talent, {})
     if not baseline_source or baseline_source.get('statistical'):
         baseline_source = dict(label='原方案 · ' + base.name)
+    if cross_build:
+        baseline_source = dict(baseline_source, agent_probe=True)
     result = [(base, baseline_source)]
     # 先保护当前同场景同树的正式优胜和攻略席位，再按观测证据补齐。
     previous = config.ranking_entries.filter(profile=profile, apl=apl, scenario=scene, is_current=True,
@@ -254,7 +260,7 @@ def candidates(config, pub, profile, base, apl, scene, version, evidence, binary
                 continue
             if not talent.is_selectable and not (talent.system_key or '').startswith(SimcTalentString.SCENE_PREFIXES):
                 continue
-            needs_check = (not talent.pk or source.get('statistical') or
+            needs_check = (cross_build or not talent.pk or source.get('statistical') or
                            (talent.system_key or '').startswith(SimcTalentString.SCENE_PREFIXES) or
                            apl.source == SimcApl.SOURCE_PTR_PREPARED and not apl.ptr_prepared_allows_talent(code))
             attempted += 1
@@ -422,8 +428,10 @@ def advance(config_id, scene_id, profile_id, apl_id, baseline, *, action='previe
             raise ValueError('续办不能更换执行节点')
         agent_id = pinned
     version = identity(config, agent_id)
-    if saved and saved.plan['identity'] != version:
-        raise ValueError('执行节点、后端或天赋版本已变化，请另起批次')
+    if saved and not same_engine(saved.plan['identity'], version):
+        raise ValueError('执行节点或引擎版本已变化，请另起批次')
+    if saved:
+        version = saved.plan['identity']
     prepared = None
     if not saved:
         if action == 'publish':
@@ -447,7 +455,7 @@ def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, 
     config_id, scene_id, profile_id, apl_id, baseline = coordinate
     config = Config.objects.select_for_update().get(pk=config_id)
     config.settings = sim.SimcReferenceSimulationSettings.objects.select_for_update().get(pk=config.settings_id)
-    if identity(config, version['agent']) != version:
+    if not same_engine(version, identity(config, version['agent'])):
         raise ValueError('准备期间运行环境已变化')
     slot = Result.objects.filter(config=config, scenario_id=scene_id, profile_id=profile_id,
                                  apl_id=apl_id, selection__winner=True)
@@ -481,6 +489,8 @@ def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, 
             choices.append((talent, item['source']))
     else:
         original, hero, choices, warnings = prepared
+        if 'talent_build' in version and not all(src.get('agent_probe') for _, src in choices):
+            raise ValueError('跨构建方案必须逐项严格解析')
         if current != original:
             raise ValueError('原生预检期间基线已变化')
         if len(choices) < 3:
@@ -602,6 +612,11 @@ def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, 
         return dict(out, status='初筛')
     top = sorted(screened, key=lambda r: (-r.dps, r.talent_id))[:2]
     finalists = {r.talent_id for r in top}
+    # 独立更新引擎后，旧版在榜成绩不可复用。用同版复赛重新测量原赢家。
+    if any(t.pk == baseline and source.get('incumbent') for t, source in choices):
+        if not any(r.talent_id == baseline for r in screened):
+            raise ValueError('原赢家未通过新版初筛')
+        finalists.add(baseline)
     finalists.update(pk for pk, hit in formal.items() if hit)
     for t, s in choices:
         if t.pk in finalists and not formal[t.pk]:

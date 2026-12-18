@@ -284,8 +284,9 @@ def _fail(row_id, message, *, claim=None):
 def dispatch_snapshot(config, row, scene):
     if not row.selection:
         return snapshot(config, row.profile, row.talent, row.apl, scene)
-    from botend.services.simc_scene_selection import candidate_snapshot, identity
-    if row.selection['identity'] != identity(config, row.selection['identity']['agent']):
+    from botend.services.simc_scene_selection import candidate_snapshot, identity, same_engine
+    pinned = row.selection['identity']
+    if not same_engine(pinned, identity(config, pinned['agent'])):
         raise ValueError('模拟器版本已变化')
     return candidate_snapshot(config, row.profile, row.talent, row.apl, scene,
                               row.selection['baseline'], row.selection['stage'],

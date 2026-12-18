@@ -17,17 +17,16 @@ class ReferenceRankingReadTests(TestCase):
     result = ranking_tests.ReferenceRankingTests.result
     alternate_talent = ranking_tests.ReferenceRankingTests.alternate_talent
 
-    def test_mysql_cross_table_version_checks_are_binary(self):
+    def test_published_versions_do_not_join_mutable_maintenance_fields(self):
         from botend.services.simc_reference_rankings import _read_queryset
 
-        # 只编译，不需要让 SQLite 执行 MySQL 语法。
+        # 避免强绑运行环境和元数据槽位，也不再跨排序规则比较版本字符串。
         with patch.object(connection, 'vendor', 'mysql'):
             sql, _ = _read_queryset().values('result__selection').query.sql_with_params()
-        for table, field in (
-            ('simc_backend_binary', 'current_version'), ('simc_agent', 'current_version'),
-            ('simc_agent', 'scene_digest'), ('botend_simcreferencerankingentry', 'recommended_build'),
-        ):
-            self.assertIn(f'CAST({table}.{field} AS BINARY)', sql.replace('"', '').replace('`', ''))
+        for field in ('current_version', 'scene_digest', 'wow_talent_version'):
+            self.assertNotIn(field, sql)
+        self.assertIn('lease_agent_id', sql)
+        self.assertIn('recommended_agent_id', sql)
 
     def test_reference_reuses_indexed_talent_title_without_guide_projection(self):
         self.result(200)

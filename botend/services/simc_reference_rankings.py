@@ -7,11 +7,11 @@ from functools import lru_cache
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from django.http import Http404
-from django.db.models import Case, Exists, F, Func, IntegerField, OuterRef, Q, Value, When
+from django.db.models import Case, Exists, F, IntegerField, OuterRef, Q, Value, When
 
 from botend.constants.wow import specialization_catalog, SPEC_ROLE
 from botend.constants.hero_talents import HERO_SUBTREE_ID_TO_NAME, hero_subtree_name_zh, HERO_SUBTREE_NAME_ZH, normalize_hero_subtree_names_zh
-from botend.models import SimulationRun, SimcApl, SimcReferencePublication, SimcReferenceRankingEntry, WowTalentVersion
+from botend.models import SimulationRun, SimcApl, SimcReferencePublication, SimcReferenceRankingEntry
 from botend.services.simc_player_config import canonical_simc_profile_key
 from botend.services.simc_scenario_display import scenario_label
 from botend.services.simc_reference_ranking_index import comparison_key
@@ -89,14 +89,6 @@ def apply_ranking_role(board, role, path):
     return board
 
 
-class _ExactIdentity(Func):
-    """只对 MySQL 跨表版本标识使用二进制比较，避免混用历史表的排序规则。"""
-    template = '%(expressions)s'
-
-    def as_mysql(self, compiler, connection, **extra_context):
-        return self.as_sql(compiler, connection, template='CAST(%(expressions)s AS BINARY)', **extra_context)
-
-
 def _read_queryset():
     """Read only index identities, names and the result's authoritative facts.
 
@@ -111,20 +103,14 @@ def _read_queryset():
         is_published=True, spec_key=OuterRef('spec_key'),
         profiles=OuterRef('profile_id'), talents=OuterRef('talent_id'), apls=OuterRef('apl_id'),
     )
-    # 与择优入口使用相同的稳定分支槽位，PTR 不是全局模拟默认。
-    builds = WowTalentVersion.objects.filter(is_active=True, status='active',
-                                             current_build=_ExactIdentity(OuterRef('recommended_build')))
-    current = (Q(config__use_ptr=True) & Exists(builds.filter(key='ptr', branch='ptr'))) | (
-        Q(config__use_ptr=False)
-        & Exists(builds.filter(key='retail', branch='retail', is_default_simulator=True)))
+    # 已发布的版本取自验收后的索引。节点维护和其他模块的升级不应撤回已发布成绩。
     runs = SimulationRun.objects.filter(task_id=OuterRef('result__task_id')).order_by()
+    verified = runs.filter(status='completed', lease_agent_id=OuterRef('recommended_agent_id'))
     return SimcReferenceRankingEntry.objects.filter(
-        Q(recommended_revision='') | (Q(recommended_backend=_ExactIdentity(F('config__settings__backend__current_version')),
-                                       recommended_revision=_ExactIdentity(F('recommended_agent__current_version')),
-                                       recommended_agent__is_active=True,
-                                       recommended_sha256=_ExactIdentity(F('recommended_agent__scene_digest')),
-                                       result__task__current_status=2, result__task__is_active=True)
-                                      & current & Exists(runs.filter(status='completed')) & ~Exists(runs[1:])),
+        Q(recommended_revision='') | (
+            Q(result__task__current_status=2, result__task__is_active=True)
+            & ~Q(recommended_sha256='') & ~Q(recommended_build='')
+            & Exists(verified) & ~Exists(runs[1:])),
         Exists(publication),
         (Q(config__use_ptr=True) & ptr_code & ptr_apl) | (Q(config__use_ptr=False) & ~ptr_code & ~ptr_apl),
         is_current=True,
@@ -148,7 +134,7 @@ def _read_queryset():
         'config__id', 'config__spec_key', 'config__use_ptr', 'config__settings_id',
         'scenario__id', 'scenario__settings_id', 'scenario__name', 'scenario__simulation_params',
         'profile__id', 'profile__name', 'talent__id', 'talent__name', 'talent__hero_talent_names', 'apl__id', 'apl__name',
-        'result__id', 'result__signature', 'result__dps', 'recommended_revision', 'recommended_sha256',
+        'result__id', 'result__signature', 'result__dps', 'recommended_revision', 'recommended_sha256', 'recommended_build',
     )
 
 
@@ -159,7 +145,7 @@ def _ranking_hero(names):
 
 def _project(entry, params):
     return SimpleNamespace(
-        recommended=bool(entry.recommended_revision), revision=(entry.recommended_revision, entry.recommended_sha256),
+        recommended=bool(entry.recommended_revision), revision=(entry.recommended_revision, entry.recommended_sha256, entry.recommended_build),
         pk=entry.result_id, signature=entry.result.signature, dps=entry.result.dps,
         config_id=entry.config_id, config=entry.config,
         profile_id=entry.profile_id, profile=entry.profile,
@@ -196,12 +182,12 @@ def _current_cohorts(config, *, positions_only=False):
         rows = entries.values_list(
             'comparison_key', 'result_id', 'result__signature', 'result__dps',
             'config_id', 'config__spec_key', 'profile_id', 'talent_id', 'apl_id', 'talent__hero_talent_names',
-            'recommended_revision', 'recommended_sha256',
+            'recommended_revision', 'recommended_sha256', 'recommended_build',
         )
-        for key, pk, signature, dps, config_id, spec_key, profile_id, talent_id, apl_id, heroes, revision, digest in rows.iterator(chunk_size=1000):
+        for key, pk, signature, dps, config_id, spec_key, profile_id, talent_id, apl_id, heroes, revision, digest, build in rows.iterator(chunk_size=1000):
             if math.isfinite(dps):
                 cohorts[key].append(SimpleNamespace(
-                    pk=pk, signature=signature, dps=dps, recommended=bool(revision), revision=(revision, digest),
+                    pk=pk, signature=signature, dps=dps, recommended=bool(revision), revision=(revision, digest, build),
                     config_id=config_id, config=SimpleNamespace(spec_key=spec_key),
                     profile_id=profile_id, talent_id=talent_id, apl_id=apl_id, hero=_ranking_hero(heroes),
                 ))
@@ -276,7 +262,7 @@ def current_rankings(config):
     return _cohort_rankings(_current_cohorts(config, positions_only=True))
 
 
-def _scenario_conditions(params):
+def _scenario_conditions(params, build=''):
     """按已核验的场景展示，职业默认增益随参榜职业变化。"""
     from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES
 
@@ -287,6 +273,8 @@ def _scenario_conditions(params):
         buffs = '部分团队增益及职业默认增益' if selected else '仅职业默认增益'
     else:
         buffs = '部分团队增益' if selected else '无团队增益'
+    if build:
+        buffs += ' · 模拟构建 ' + build
     if params['fight_style'] == 'Patchwerk':
         return ('固定时长站桩' if not params['vary_combat_length'] else '站桩') + ' · ' + buffs
     return buffs
@@ -307,7 +295,7 @@ def configuration_results(config, profile_id, talent_id, apl_id):
             results[row.pk] = dict(params, result_id=row.pk, dps=row.dps, ranking=rankings[(row.config_id, row.signature)],
                 config_id=row.config_id, signature=row.signature, scenario_id=scene.pk,
                 ranking_role=ranking_spec_metadata(config.spec_key)['role'],
-                scenario_name=scene.name, name=scene.name, scenario_conditions=_scenario_conditions(params),
+                scenario_name=scene.name, name=scene.name, scenario_conditions=_scenario_conditions(params, row.revision[2]),
                 targets=params['desired_targets'], duration=params['max_time'])
     return list(results.values())
 
@@ -374,11 +362,11 @@ def leaderboard(config, signature, scope):
         }
         if anchor.recommended:
             scene_signatures = {row.current_scenario.pk: row.signature for cohort in cohorts for row in cohort
-                                if row.recommended and row.revision == anchor.revision and (row.config_id, row.profile_id, row.apl_id, row.hero) ==
+                                if row.recommended and (row.config_id, row.profile_id, row.apl_id, row.hero) ==
                                 (anchor.config_id, anchor.profile_id, anchor.apl_id, anchor.hero)}
         return {'entries': entries, 'scope_label': '全职业' if scope == 'overall' else '本专精',
                 'hero_winners_only': scope == 'overall',
-                'scenario_conditions': _scenario_conditions(anchor.snapshot['simulation_params']),
+                'scenario_conditions': _scenario_conditions(anchor.snapshot['simulation_params'], anchor.revision[2]),
                 'targets': anchor.snapshot['simulation_params']['desired_targets'],
                 'duration': anchor.snapshot['simulation_params']['max_time'], 'iterations': anchor.snapshot['simulation_params']['iterations'],
                 'scenario_id': anchor.current_scenario.pk, 'scenario_name': anchor.current_scenario.name,
@@ -441,9 +429,10 @@ def admin_ranking_page_context(settings_id=None, scenario_id=None, *, use_ptr=No
         config__settings_id=selected.pk, scenario_id=scene.pk, comparison_key=key,
     ) if math.isfinite(entry.result.dps)]
     rows = _hero_winners(_comparable_groups(rows)[-1]) if rows else []
+    build = next((r.revision[2] for r in rows if r.recommended), '')
     base.update(entries=_ranked_entries(rows), empty_ranking=not rows,
                 use_ptr=selected.use_ptr, targets=params['desired_targets'], duration=params['max_time'],
-                scenario_conditions=_scenario_conditions(params),
+                scenario_conditions=_scenario_conditions(params, build),
                 iterations=params['iterations'], scenario_id=scene.pk, scenario_name=scene.name,
                 settings_id=selected.pk, module_rankings_url=url(selected, scene))
     base['scene_options'] = [dict(label=scenario_label(item.name, item.simulation_params.get('desired_targets'), item.simulation_params.get('max_time')), scenario_id=item.pk,
