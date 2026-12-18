@@ -256,7 +256,54 @@ class SceneSelectionTests(TestCase):
                 with self.assertRaisesRegex(ValueError, '缺少选择'):
                     read()
 
+    def test_monk_choice_roundtrip(self):
+        # 保留 71423 两份实码的完整位序，其他节点用同长度占位，完整元数据另行离线回放。
+        cases = [
+            ('monk_brewmaster', 66, 155, 101198, 125003, 136150,
+             'CwQAAAAAAAAAAAAAAAAAAAAAAAAAAgZbzYGzwyM2wMjBAAAAAAYZBjYmBmhxmhxMzMDz2wMmZZYZz22sNLmFAAYZWmZZ2mZZAAAAmhNwMDYaMAAgB',
+             'CwQAAAAAAAAAAAAAAAAAAAAAAAAAAgZbzYGzwyM2wMjBAAAAAAYZBjYmBmhxmhxMzMDz2wMmZZYZz22sNjZBAAWmlZWmtZWGAAAgZYDMzAmGDAAYA'),
+            ('monk_windwalker', 64, 191, 101235, 125052, 125051,
+             'C0QAAAAAAAAAAAAAAAAAAAAAAMzYM2GGsMzMbzAAAAAAAAAAAAsMMaGzwwAmxMmZmZY2GmBLmAAWMz2MzYMzMAAWMLLzyYGAAgxAYGgxyMAzMzmLA',
+             'C0QAAAAAAAAAAAAAAAAAAAAAAMzYM2GGsMzMbzAAAAAAAAAAAAsMMaGzwwAmxMmZmZY2GmBLmAAWMz2MzYMzMAAWMzysMmBAAYMAmBYsMDwMzs5CA'),
+        ]
+        for spec, hero, position, trait, entry, hidden, code, fixed in cases:
+            nodes = [dict(node_id=i+1, talent_id=trait+i-position, tree_type='spec',
+                          choice_options=[dict(node_id=10000+4*i+j) for j in range(4)]) for i in range(253)]
+            for i in ((36, 126, 129, 139, 144) if hero == 66 else (0, 126, 129, 139)):
+                nodes[i]['max_points'] = 2
+            nodes[251 if hero == 66 else 252]['max_points'] = 4
+            for i in (176, 190):
+                nodes[i].update(tree_type='hero', db2_subtree_id=hero)
+            node = nodes[position]
+            node.update(node_id=entry, choice_options=[dict(node_id=e, talent_id=trait) for e in (entry, hidden)])
+            if position == 191:
+                node.update(tree_type='hero', db2_subtree_id=hero)
+            states = scenes.TalentBuildCodeDecoder.decode_node_states(code, nodes, strict=True)
+            for item in nodes:
+                if not states.get(scenes._build_node_key(item), {}).get('is_choice_node'):
+                    item['choice_options'] = []
+
+            def correct():
+                return scenes.corrected_choice(spec, nodes, code, trait, hero, [fixed])[0]
+            self.assertEqual(correct(), fixed)
+            with self.assertRaises(ValueError):
+                scenes.corrected_choice(spec, nodes, code, trait, hero, [code])
+            node['choice_options'].reverse()
+            with self.assertRaises(ValueError):
+                correct()
+            node['choice_options'].reverse()
+            node['choice_options'][1]['talent_id'] += 1
+            with self.assertRaises(ValueError):
+                correct()
+
     def test_agent_validation_is_private_until_strict_ptr_success(self):
+        self.run_ptr_validation()
+
+    def test_ptr_frozen_choice_failure_adds_only_replacement(self):
+        with patch.object(scenes, 'corrected_choice', return_value=('E' * 40, {'hero:entry': {'purchased': True}})):
+            self.run_ptr_validation(repair=True)
+
+    def run_ptr_validation(self, repair=False):
         from hashlib import sha256
         from pathlib import Path
         from botend.services.simc_agent_control import _issue_token
@@ -277,6 +324,7 @@ class SceneSelectionTests(TestCase):
             with self.assertRaisesRegex(ValueError, '指定执行节点'):
                 self.step(agent_validation=True)
             self.assertEqual(len(self.step(agent_id=self.agent.pk, agent_validation=True)['queued']), 3)
+        frozen = scenes.SimcSceneBatch.objects.get().plan
         candidate = SimcTalentString.objects.get(talent=good)
 
         def private():
@@ -309,11 +357,13 @@ class SceneSelectionTests(TestCase):
                 meta = dict(lease_token=job['lease_token'], instance_id='fixture', completion_id='done',
                             report=None, status='failed', stderr='', stdout='')
                 if code == bad or (timeout and code == good):
-                    meta['stderr'] = (f"Error: Initialization error: Hash '{code}': Wrong specialization."
+                    reason = ('Node 101235 is not a choice node but has index selection.' if repair
+                              else 'Wrong specialization.')
+                    meta['stderr'] = (f"Error: Initialization error: Hash '{code}': {reason}"
                                       if code == bad else 'SimC execution timed out')
                     complete_run(run.pk, meta, auth)
                     continue
-                dps = 200 if code == good else 100
+                dps = 200 if code == ('E' * 40 if repair else good) else 100
                 report = f'<html>DPS={dps}</html>'
                 digest = sha256(report.encode()).hexdigest()
                 meta.update(status='completed', scene_sha256=job['scene_sha256'],
@@ -329,10 +379,39 @@ class SceneSelectionTests(TestCase):
         with self.settings(SIMC_AGENT_REQUIRED_REVISION='a' * 40, ALLOWED_HOSTS=['testserver'],
                            OSS_CONFIG={'base_url': 'https://reports.example'}):
             private()
-            execute(3, 1500, timeout=True)
-            self.assertFalse(self.step()['queued'])
-            result = self.step(retry=True)
-            self.assertIn('Wrong specialization', result['rejected'][0]['reason'])
+            execute(3, 1500, timeout=not repair)
+            if repair:
+                failed = SimulationRun.objects.get(status='failed')
+                original_error = failed.error_detail
+                for change in [dict(error_detail=original_error.replace(bad, 'X' * 40)),
+                               dict(error_detail=original_error + '\ntimeout'), dict(input_hash='0' * 64),
+                               dict(completion_id='')]:
+                    runs = SimulationRun.objects.filter(pk=failed.pk)
+                    runs.update(**change)
+                    self.assertFalse(self.step()['rejected'])
+                    runs.update(**{field: getattr(failed, field) for field in change})
+                with patch.object(scenes.TalentBuildCodeDecoder, 'decode_node_states',
+                                  return_value={'hero:entry': {'purchased': True}}):
+                    duplicate = self.step('preview')
+                    self.assertEqual(duplicate['rejected'][0]['equivalent'], self.talent.pk)
+                    self.assertEqual([stage for _, stage in duplicate['queued']], ['final', 'final'])
+                with patch.object(scenes.TalentBuildCodeDecoder, 'decode_node_states',
+                                  return_value={'hero:entry': {'purchased': False}}):
+                    self.assertEqual(self.step('publish')['status'], '待补选')
+                    result = self.step()
+                good = 'E' * 40
+                candidate = SimcTalentString.objects.get(talent=good)
+                self.assertEqual(result['rejected'][0]['replacement'], candidate.pk)
+                source = scenes.Result.objects.get(talent=candidate).selection['source']
+                self.assertEqual(source['label'], 'PTR 观测')
+                self.assertEqual(source['correction_run'], failed.pk)
+                self.assertEqual(scenes.SimcSceneBatch.objects.get().plan, frozen)
+                self.assertEqual(scenes.Result.objects.filter(status='failed', talent__talent=bad).count(), 1)
+                private()
+            else:
+                self.assertFalse(self.step()['queued'])
+                result = self.step(retry=True)
+                self.assertIn('Wrong specialization', result['rejected'][0]['reason'])
             self.assertEqual(result['queued'], [[candidate.pk, 'screen']])
             self.assertFalse(self.step(retry=True)['queued'])
             execute(1, 1500)

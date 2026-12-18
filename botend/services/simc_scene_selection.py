@@ -12,10 +12,10 @@ from botend.models import (SimcAgent, SimcSceneBatch, SimcApl, SimcReferencePubl
                            SimcReferenceSimulationConfig as Config, SimcTalentString)
 from botend.services import simc_reference_simulations as sim, simc_scene_validation as validation
 from botend.services.simc_hero_talents import _simc_spec_identity
-from botend.services.simc_ptr_native import observed_selection
+from botend.services.simc_ptr_native import CHOICE_NODE_ERROR, observed_selection
 from botend.services.simc_reference_ranking_index import refresh_configs
 from botend.services.simc_scene_sources import sources
-from botend.wow.talents.build_code import TalentBuildCodeDecoder
+from botend.wow.talents.build_code import TalentBuildCodeDecoder, TalentBuildCodeEncoder, _build_node_key
 from botend.wow.talents.metadata import TalentMetadataProvider
 from botend.wow.talents.versioning import TalentVersionResolver
 
@@ -298,6 +298,55 @@ def score(rows, version, frozen, agent_probe=False):
             return row
 
 
+def corrected_choice(spec, nodes, code, trait, hero, references):
+    """仅移除已被实跑否定的选择位。同树公开码须证实同位置、同条目为单选。"""
+    matches = [n for n in nodes if n.get('talent_id') == trait]
+    if len(matches) != 1:
+        raise ValueError('无法定位唯一的冲突节点')
+    node = matches[0]
+    key = _build_node_key(node)
+    states = TalentBuildCodeDecoder.decode_node_states(code, nodes, strict=True)
+    state = states.get(key, {})
+    options = node.get('choice_options') or []
+    index = state.get('choice_selection')
+    if (not state.get('purchased') or not state.get('is_choice_node') or node.get('apex_entries')
+            or node.get('tree_type') not in ('class', 'spec', 'hero')
+            or len(options) < 2 or index >= len(options)
+            or any(o.get('talent_id') != trait for o in options)
+            or sum(o.get('node_id') == node.get('node_id') for o in options) != 1
+            or options[index].get('node_id') != node.get('node_id')):
+        raise ValueError('原方案与冲突选项无法证明同一可见单选条目')
+    expected = verify_code(spec, code, nodes)
+    if expected[0] != hero:
+        raise ValueError('纠正候选与原方案英雄树不一致')
+    for reference in references:
+        other = TalentBuildCodeDecoder.decode_node_states(reference, nodes, strict=True).get(key, {})
+        if not other.get('purchased') or other.get('is_choice_node') is not False:
+            continue
+        try:
+            ref_hero, ranks = verify_code(spec, reference, nodes)
+        except ValueError:
+            continue
+        if ref_hero == hero and node['node_id'] in ranks:
+            break
+    else:
+        raise ValueError('缺少同树公开单选码佐证')
+
+    def encode():
+        selected = [dict(node_id=n['node_id'], tree_type=n['tree_type'], **states[_build_node_key(n)])
+                    for n in nodes if _build_node_key(n) in states]
+        return TalentBuildCodeEncoder.encode_node_states(code, nodes, selected)
+
+    if encode() != code:
+        raise ValueError('无法无损回写原始天赋串')
+    state.update(is_choice_node=False, choice_selection=0)
+    fixed = encode()
+    if (not fixed or TalentBuildCodeDecoder.decode_node_states(fixed, nodes, strict=True) != states
+            or verify_code(spec, fixed, nodes) != expected):
+        raise ValueError('纠正后的天赋选点或英雄树发生变化')
+    return fixed, states
+
+
 def native_rejection(rows, talent, version):
     """仅接受本批节点严格执行后回传的明确天赋错误，断连与未知失败仍须续办。"""
     row = rows.filter(status='failed').first()
@@ -315,6 +364,21 @@ def native_rejection(rows, talent, version):
     if re.search(r'timed? out|timeout|cancelled|lease expired', error, re.I):
         return None
     reason = re.search(r"Hash '" + re.escape(talent.talent) + r"': ([^\r\n]+)", error)
+    if CHOICE_NODE_ERROR.search(error):
+        diagnostic = reason and CHOICE_NODE_ERROR.fullmatch(reason[1].strip())
+        if not diagnostic or len(CHOICE_NODE_ERROR.findall(error)) != 1:
+            return None
+        from botend.services.simc_run_control import build_frozen_run_input
+        if (manifest.get('scene_required') is not True or manifest.get('scene_strict') is not True
+                or row.selection.get('stage') != 'screen' or row.selection.get('identity') != version
+                or run.task.talent_string_id != talent.pk or run.task.simulation_runs.count() != 1
+                or run.task.talent_version.payload.get('talent') != talent.talent
+                or not manifest.get('output_filename') or error.count("Hash '") != 1):
+            return None
+        body, _ = build_frozen_run_input(run.task, run, manifest['output_filename'], enrich_hero=False)
+        if sha256(body.encode()).hexdigest() != run.input_hash:
+            return None
+        return dict(talent=talent.pk, run=run.pk, reason=reason[1], trait=int(diagnostic[1]))
     if reason and not re.search(r'wrong specialization|invalid|malformed|unknown (?:node|trait)|'
                                 r'not found|does not match|out of range|too (?:many|few)|insufficient|'
                                 r'unsupported (?:version|serialization)', reason[1], re.I):
@@ -491,6 +555,45 @@ def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, 
         result = lookup(t, source, 'screen', not formal[t.pk]) or formal[t.pk]
         if not any(r['talent'] == t.pk for r in out['rejected']):
             screened.append(result)
+    # 补选由原批失败回执确定，冻结清单和失败记录均不改写。
+    repairs = [r for r in out['rejected'] if r.get('trait')]
+    if repairs:
+        spec = config.spec_key
+        provider = TalentMetadataProvider(talent_version=talent_version(config.use_ptr))
+        nodes = provider.get_decoder_node_list(_simc_spec_identity(spec)[0])
+        failed = {r['talent'] for r in out['rejected']}
+        # 不能只比条目点数，购买位和未激活树赠点也必须完全一致。
+        equivalents = [(TalentBuildCodeDecoder.decode_node_states(t.talent, nodes, strict=True), t.pk)
+                       for t, _ in choices if t.pk not in failed]
+        references = pub.talents.filter(is_active=True, is_selectable=True, is_system=True,
+                                        owner_user_id=None).values_list('talent', flat=True)
+        for rejection in repairs:
+            original, source = next(pair for pair in choices if pair[0].pk == rejection['talent'])
+            fixed, selected = corrected_choice(spec, nodes, original.talent, rejection['trait'], hero, references)
+            same = next((pk for states, pk in equivalents if states == selected), None)
+            if same:
+                rejection['equivalent'] = same
+                continue
+            prefix = SimcTalentString.SCENE_PREFIXES[int(config.use_ptr)]
+            system_key = prefix + str(apl.pk) + ':' + sha256(fixed.encode()).hexdigest()
+            talent = SimcTalentString.objects.select_for_update().filter(system_key=system_key).first()
+            if not talent:
+                if not apply:
+                    return dict(out, status='待补选')
+                talent = SimcTalentString.objects.create(system_key=system_key, talent=fixed,
+                    name=original.name, spec=spec, hero_talent_names=original.hero_talent_names,
+                    is_system=True, is_selectable=False, default_apl=apl)
+            if talent.talent != fixed or talent.pk in failed:
+                raise ValueError('纠正候选与已有资源冲突')
+            rejection['replacement'] = talent.pk
+            equivalents.append((selected, talent.pk))
+            source = dict(source, corrected_from=original.pk, correction_run=rejection['run'])
+            choices.append((talent, source))
+            out['candidates'].append(dict(id=talent.pk, **source))
+            formal[talent.pk] = lookup(talent, source, 'final', False)
+            result = lookup(talent, source, 'screen', not formal[talent.pk]) or formal[talent.pk]
+            if not any(r['talent'] == talent.pk for r in out['rejected']):
+                screened.append(result)
     if not all(screened):
         return dict(out, status='初筛')
     top = sorted(screened, key=lambda r: (-r.dps, r.talent_id))[:2]
