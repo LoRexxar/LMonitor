@@ -110,6 +110,53 @@ class SceneSelectionTests(TestCase):
         decision.update(source=dict(label='[Icy Veins] 艾露恩钦选者 · 单体目标 - 艾露恩'), finalists=[10, 11])
         self.assertEqual(_recommendation_caption(pick, 'druid_balance'), '艾露恩钦选者 · [Icy Veins] · 单体目标')
 
+    def test_caption_projects_frozen_guide_titles_without_queries(self):
+        from copy import deepcopy
+        from botend.services.simc_reference import _recommendation_caption
+
+        cases = [
+            ('deathknight_frost', '天启骑士',
+             '[Icy Veins] 天启骑士 · ![](<https://static.icy-veins.com/images/wow/tools/hero-talents/'
+             'rider-of-the-apocalypse.webp>) Rider of the Apocalypse Mythic+ Build · 27b0c44f',
+             '[Icy Veins] · 大秘境'),
+            ('rogue_outlaw', '命缚者', '[Icy Veins] 命缚者 · Fatebound AoE · 2da30df6', '[Icy Veins] · 范围伤害'),
+            ('monk_windwalker', '天神御师',
+             '[Icy Veins] 天神御师 · Windwalker Mythic+ - Conduit of the Celestials · db1bf95c',
+             '[Icy Veins] · 大秘境'),
+            ('hunter_marksmanship', '哨兵', '[Maxroll] 哨兵 · 团本 · 烈毒之渊 / 陵寝哨兵',
+             '[Maxroll] · 团本 · 烈毒之渊 / 陵寝哨兵'),
+            ('monk_brewmaster', '影踪派', '[Icy Veins] 影踪派 · 影踪派范围天赋 · 快速入门',
+             '[Icy Veins] · 范围天赋 · 快速入门'),
+            ('monk_brewmaster', '祥和宗师', '[Icy Veins] 祥和宗师 · Master of Harmony Single-Target/Raid Talents',
+             '[Icy Veins] · 单体/团本'),
+            ('monk_brewmaster', '影踪派', '[Icy Veins] 影踪派 · Shado-Pan Mythic+/AoE Talents',
+             '[Icy Veins] · 大秘境/范围伤害'),
+            ('demonhunter_devourer', '歼灭者', '[Icy Veins] 歼灭者 · Annihilator Assist · 快速入门',
+             '[Icy Veins] · 战斗助手 · 快速入门'),
+            ('rogue_outlaw', '命缚者', '原方案 · [Maxroll] 命缚者 · Fatebound Beginner Build · ' + 'f' * 64,
+             '[Maxroll] · 入门 · 仅原方案可用'),
+            ('monk_windwalker', '天神御师', '原方案 · [PTR 12.2] monk_windwalker 天神御师',
+             '[PTR 12.2] · 仅原方案可用'),
+            ('monk_windwalker', '天神御师', '站内统计 · 黑鸦堡垒 · 构建未知，限时未逐场核实',
+             '站内统计 · 黑鸦堡垒 · 构建未知，限时未逐场核实'),
+            ('rogue_outlaw', '命缚者', 'PTR 观测 · 难度 5 · 2 场', 'PTR 观测 · 难度 5 · 2 场'),
+            ('rogue_outlaw', '命缚者', '[Icy Veins] 命缚者 · Fatebound Raid Build · 2da30df6 · 构建未知',
+             '[Icy Veins] · 团本 · 构建未知'),
+        ]
+        for spec, hero, label, expected in cases:
+            decision = dict(hero=hero, source=dict(label=label), baseline=1,
+                            finalists=[1] if label.startswith('原方案') else [1, 2])
+            pick = dict(talent_id=1, result__selection=decision)
+            original = deepcopy(pick)
+            with self.subTest(label=label), self.assertNumQueries(0):
+                self.assertEqual(_recommendation_caption(pick, spec), hero + ' · ' + expected)
+                self.assertEqual(pick, original)
+
+        # 地名中的英雄同名词不是构筑标签。
+        pick = dict(talent_id=2, result__selection=dict(hero='哨兵', source=dict(
+            label='站内统计 · 哨兵山 · 构建未知', statistical=True)))
+        self.assertEqual(_recommendation_caption(pick, 'hunter_marksmanship'), '哨兵 · 站内统计 · 哨兵山 · 构建未知')
+
     def test_banner(self):
         from botend.controller.plugins.simc.SimcMonitor import SimcMonitor
         banner = 'SimulationCraft 1210-01 for World of Warcraft 12.1.7.71423 Live (git build midnight ' + 'a' * 40 + ')'

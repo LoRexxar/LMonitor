@@ -1,5 +1,6 @@
 """面向内测用户的现行 SimC 资料投影；只读取全局资源和本地展示元数据。"""
 
+import re
 from contextlib import contextmanager, nullcontext
 from time import perf_counter
 from uuid import uuid4
@@ -20,7 +21,7 @@ from botend.services.simc_apl.readable import display_symbols, readable_apl
 from botend.services.simc_reference_heroes import (
     hero_selection, filter_talent_rows, filter_tree_panels, tree_hero_ids,
 )
-from botend.services.simc_talent_titles import apply_talent_display_names
+from botend.services.simc_talent_titles import _without_heroes, apply_talent_display_names, talent_display_name
 
 
 _REFERENCE_SPEC_KEYS = frozenset(f'{class_key}_{spec_key}' for class_key, spec_key in SUPPORTED_SIMC_SPEC_IDENTITIES)
@@ -190,11 +191,46 @@ def _select(rows, raw_id, preferred_id=None):
     return next((row for row in rows if row['id'] == preferred_id), rows[0] if rows else None)
 
 
+_GUIDE_PURPOSES = (
+    (r'\bsingle[- ]target\b', '单体'),
+    (r'\braid\b', '团本'),
+    (r'\b(?:beginner(?:[- ]friendly)?|starter)\b', '入门'),
+    (r'\bassist\b', '战斗助手'),
+    (r'\bdelves?\b', '地下堡'),
+)
+
+
+def _guide_caption(label, hero, spec_key):
+    # 只清理冻结标题，不用当前攻略覆盖历史来源或重新推断用途。
+    label = talent_display_name({'name': label})
+    spec = spec_key.partition('_')[2].replace('_', ' ')
+    pieces = []
+    for part in label.split('·'):
+        # 冻结来源可能在导入摘要后又附加了构建说明。
+        if re.fullmatch(r'[0-9a-f]{8}(?:[0-9a-f]{56})?', part.strip(), re.I):
+            continue
+        text = _without_heroes(part.strip(), [hero])
+        if '[Icy Veins]' in label:
+            text = text.removeprefix(hero).strip()
+        if spec:
+            text = re.sub(r'^' + re.escape(spec) + r'\s+', '', text, flags=re.I)
+        for pattern, term in _GUIDE_PURPOSES:
+            text = re.sub(pattern, term, text, flags=re.I)
+        text = re.sub(r'\s+(?:build|talents?)$', '', text, flags=re.I)
+        if text:
+            pieces.append(text)
+    return ' · '.join(pieces)
+
+
 def _recommendation_caption(pick, spec_key):
     """前台只展示胜者来源，不传递批次诊断和执行环境。"""
     decision = pick['result__selection']
     hero = decision['hero']
-    label = decision['source']['label'].replace(hero, '').replace(spec_key, '')
+    label = decision['source']['label']
+    if label.removeprefix('原方案 · ').startswith(('[Icy Veins]', '[Maxroll]')):
+        label = _guide_caption(label, hero, spec_key)
+    elif not decision['source'].get('statistical') and not decision['source'].get('report'):
+        label = label.replace(hero, '').replace(spec_key, '')
     title, separator, suffix = label.rpartition(' - ')
     if separator and suffix and hero.startswith(suffix):
         label = title
