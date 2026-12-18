@@ -27,7 +27,7 @@
             margin: 0; color: var(--portal-text, #0f172a); font-size: clamp(1.35rem, 2.6vw, 1.75rem);
             font-weight: 750; line-height: 1.35; overflow-wrap: anywhere;
         }
-        .article-header h2 { margin: 0.35rem 0 0; color: var(--portal-accent-primary, #4338ca); font-size: 1.05rem; }
+        .article-original-title { margin: 0.35rem 0 0; color: var(--portal-text-muted, #64748b); overflow-wrap: anywhere; }
         .article-header-meta {
             display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.75rem;
             margin-top: 0.8rem; color: var(--portal-text-muted, #64748b); font-size: 0.85rem;
@@ -94,6 +94,9 @@
             border-radius: 3px; vertical-align: -3px; max-width: none;
         }
         .article-content .guide-ref img[hidden] { display: none; }
+        .article-content .guide-ref:has(> img:not([hidden])) {
+            margin-inline: 0.12em; display: inline-block; max-width: 100%; overflow-wrap: anywhere;
+        }
         .article-content .wowhead-youtube { width: 100%; max-width: 800px; aspect-ratio: 16 / 9; margin: 1rem auto; }
         .article-content .wowhead-youtube iframe { display: block; width: 100%; height: 100%; border: 0; }
         .article-content .d-image-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.75rem; margin: 1.25rem 0; }
@@ -297,8 +300,14 @@
             return template.innerHTML;
         }
 
-        function markArticleSubheadings(root, sourceKey) {
+        function formatWowheadLists(root, sourceKey) {
             if (sourceKey !== 'wowhead') return;
+            root.querySelectorAll('.article-content li > :is(ul, ol):only-child').forEach(list => {
+                const wrapper = list.parentElement;
+                if ([...wrapper.childNodes].every(node => node === list || !node.textContent.trim())) {
+                    wrapper.style.listStyle = 'none';
+                }
+            });
             root.querySelectorAll('.article-content strong, .article-content b').forEach(label => {
                 const parent = label.parentElement;
                 const labelBlock = parent.tagName === 'P' && parent.textContent.trim() === label.textContent.trim()
@@ -343,7 +352,10 @@
                 }
 
                 const article = data.data;
-                document.getElementById('page-title').textContent = `${article.title_cn || article.title} - 魔兽世界每日节奏`;
+                const formatTitle = title => (title || '').trim().replace(/^(\[(?:PTR|Live)\])(?=\S)/i, '$1 ');
+                const title = formatTitle(article.title_cn || article.title);
+                const originalTitle = formatTitle(article.title);
+                document.getElementById('page-title').textContent = `${title} - 魔兽世界每日节奏`;
 
                 const sourceNames = {
                     'blizzard_tracker': '暴雪蓝贴',
@@ -378,8 +390,8 @@
 
                 container.innerHTML = `
                     <div class="article-header">
-                        <h1>${escapeHtml(article.title)}</h1>
-                        ${article.title_cn ? `<h2>${escapeHtml(article.title_cn)}</h2>` : ''}
+                        <h1>${escapeHtml(title)}</h1>
+                        ${originalTitle && originalTitle !== title ? `<p class="article-original-title">${escapeHtml(originalTitle)}</p>` : ''}
                         <div class="article-header-meta">
                             <span class="article-source">${escapeHtml(sourceName)}</span>${versionBadge}
                             ${article.author ? `<span>作者：${escapeHtml(article.author)}</span>` : ''}
@@ -392,7 +404,14 @@
                         ${contentHtml}
                     </div>
                 `;
-                markArticleSubheadings(container, sourceKey);
+                formatWowheadLists(container, sourceKey);
+                // 触屏首次轻点查看说明，再次轻点仍可跟随原链接。
+                container.addEventListener('click', event => {
+                    const link = event.target.closest('.article-content a.guide-ref[data-guide-tooltip]');
+                    if (link && ['touch', 'pen'].includes(event.pointerType) && !link.hasAttribute('aria-describedby')) {
+                        event.preventDefault();
+                    }
+                });
                 container.querySelectorAll('.article-content .guide-ref img, .article-content .wh-inline-tooltip-head img').forEach(img => {
                     img.addEventListener('error', () => { img.hidden = true; }, {once: true});
                     if (img.complete && !img.naturalWidth) img.hidden = true;

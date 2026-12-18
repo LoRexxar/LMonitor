@@ -275,6 +275,40 @@ class ArticleTranslationServiceTests(SimpleTestCase):
         self.assertEqual(repaired[0]['original_html'], source_html)
         self.assertEqual(article.content_blocks_cn, dumps_blocks(previous))
 
+    def test_rich_translation_retries_only_the_copied_english_sentence(self):
+        copied = 'The next attack increases damage dealt by 20% after the ability hits.'
+        engine = FakeEngine([json.dumps(['已翻译的段落。', copied]), json.dumps(['技能命中后下次攻击伤害提高20%。'])])
+        service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
+        block, = service.translate_content_blocks([{'type': 'html', 'html': f'<p>Previous paragraph.</p><p>{copied}</p>'}])
+        self.assertEqual(len(engine.prompts), 2)
+        self.assertEqual(BeautifulSoup(block['html'], 'html.parser').get_text(), '已翻译的段落。技能命中后下次攻击伤害提高20%。')
+
+    def test_recover_nested_saved_parts_requires_unique_valid_translations(self):
+        parts = [('Alternate Idea', '替代方案'), ('Use the next attack to trigger', '用下次攻击触发'),
+                 ('Spark', '火花'), ('and gain 6% damage per target.', '每命中一个目标提高6%伤害。')]
+        html = '<li><strong>{}</strong> {} <a href="/spell=7"><span>{}</span></a> {}</li>'.format(
+            *(key for key, _ in parts))
+        article = FakeArticle()
+        article.source = 'wowhead'
+        article.content = blocks_to_plain_text([{'type': 'html', 'html': html}])
+        article.content_blocks = dumps_blocks([{'type': 'html', 'html': html}])
+        article.content_blocks_cn = dumps_blocks([{'type': 'html', 'original_html': html, 'html': html}])
+        engine = FakeEngine(available=False)
+        service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty())
+
+        def recover(items):
+            article.content_cn = dumps_blocks([dict(original=k, translated=v) for k, v in items])
+            return service.repair_missing_blocks(article, reuse_only=True, glossary=service.glossary)
+
+        self.assertFalse(recover(parts[:-1]))
+        self.assertFalse(recover(parts + [('Spark', '火星')]))
+        self.assertFalse(recover(parts[:-1] + [(parts[-1][0], '提高7%伤害。')]))
+        fixed, = recover(parts)
+        soup = BeautifulSoup(fixed['html'], 'html.parser')
+        self.assertEqual(soup.select_one('li > a[href="/spell=7"] > span').text, '火花')
+        self.assertEqual(soup.strong.text, '替代方案')
+        self.assertEqual(engine.prompts, [])
+
     def test_missing_linked_segment_rejects_wrong_number_and_retains_exact_link(self):
         html = '<p>The next <a href="https://www.wowhead.com/spell=444633">spell</a> increases damage dealt by 20%.</p>'
         article = FakeArticle()
@@ -1680,8 +1714,20 @@ class ArticleContentServiceTests(SimpleTestCase):
         self.assertFalse(has_matching_numbers('The event returns August Celestials to the plaza.',
                                               '该活动让8月的天神返回广场。'))
 
+    def test_charge_counts_accept_uses_without_counting_unrelated_actions(self):
+        for text in ('2层充能', '两层充能', '两次使用', '可以使用两次', '使用两次充能', '可施放两次'):
+            with self.subTest(text=text):
+                self.assertTrue(has_matching_numbers('Two charges', text))
+                self.assertFalse(has_matching_numbers('Three charges', text))
+        self.assertTrue(has_matching_numbers('Use twice.', '使用两次。'))
+
     def test_word_counts_month_names_and_damage_shares_preserve_the_actual_quantity(self):
         examples = (
+            ('Gain 6% per target up to 5 targets. This is a poor ability beyond 5 targets.',
+             '每命中一个目标提高6%，最多5个目标。这是一个超过5个目标就很弱的技能。',
+             '每命中一个目标提高6%，最多5个目标。这是一个超过6个目标就很弱的技能。'),
+            ('If you have two charges of Spark, consume both charges.',
+             '如果有两层火花的充能，消耗两层充能。', '如果有两层火花的充能，消耗三层充能。'),
             ('The August Celestials assist at 100% (was 200%).',
              '至尊天神以100%的效果协助你（原为200%）。', '至尊天神以200%的效果协助你。'),
             ('Gain 5 combo points (4 from the talent, one from Ruthlessness).',

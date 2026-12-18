@@ -383,6 +383,11 @@ _ORDINAL_WORDS = dict(zip("first second third fourth fifth sixth seventh eighth 
                           map(str, range(1, 11))))
 _CARDINAL_HAN = dict(zip("一二三四五六七八九十", map(str, range(1, 11))))
 _CARDINAL_HAN["两"] = "2"
+_CHARGE_WORDS = {**_CARDINAL_WORDS, "both": "2"}
+_ENGLISH_CHARGES = re.compile(r"\b(" + "|".join(_CHARGE_WORDS) + r")\s+charges?\b", re.I)
+_HAN_CHARGE_COUNT = r"(?<![一二两三四五六七八九十百千万零〇])([一二两三四五六七八九十])"
+_HAN_CHARGES = re.compile(_HAN_CHARGE_COUNT + r"\s*(?:层(?:[\u3400-\u9fff]+的)?|次)?\s*充能")
+_HAN_USES = re.compile(_HAN_CHARGE_COUNT + r"\s*次\s*(?:使用|施放)|(?:使用|施放)\s*" + _HAN_CHARGE_COUNT + r"\s*次(?!\s*充能)")
 _ENGLISH_COMPONENT_VALUE = r"(?:[0-9]+|" + "|".join(_CARDINAL_WORDS) + r")"
 _ENGLISH_COUNT_COMPONENT = re.compile(
     rf"\b(?P<first>{_ENGLISH_COMPONENT_VALUE})\s+from\s+[^,;().!?]+"
@@ -450,7 +455,7 @@ def _translatable_html_text_nodes(soup):
             yield node
 
 
-def _number_facts(text):
+def _number_facts(text, *, components=True, charge_uses=False):
     text = unicodedata.normalize("NFKC", INLINE_MARK.sub(" ", text))
     facts = Counter()
     listed_months = {month.start() for phrase in _MONTH_LIST.finditer(text)
@@ -463,9 +468,15 @@ def _number_facts(text):
         ):
             facts[_MONTH_NUMBERS[month[0].lower()], "month", ""] += 1
     for pattern, words in ((_ENGLISH_COUNT_COMPONENT, _CARDINAL_WORDS), (_HAN_COUNT_COMPONENT, _CARDINAL_HAN)):
+        if not components and pattern is _HAN_COUNT_COMPONENT:
+            continue
         counts = {match.start(group): match[group].lower()
                   for match in pattern.finditer(text) for group in ("first", "second")}
         facts.update((words[count], "", "") for count in counts.values() if count in words)
+    facts.update((_CHARGE_WORDS[word.lower()], "", "") for word in _ENGLISH_CHARGES.findall(text))
+    facts.update((_CARDINAL_HAN[count], "", "") for count in _HAN_CHARGES.findall(text))
+    if charge_uses:
+        facts.update((_CARDINAL_HAN[a or b], "", "") for a, b in _HAN_USES.findall(text))
     facts.update((_CARDINAL_HAN[count], "", "") for count in _HAN_SEASON.findall(text))
     facts.update((_ORDINAL_WORDS[match[1].lower()], "", "") for match in _ENGLISH_SEASON.finditer(text))
     facts.update(("4" if count == "四" else "2", "set_pieces", "") for count in _WRITTEN_SET_PIECES.findall(text))
@@ -513,7 +524,10 @@ def _normalized_number(value, magnitude=0):
 
 
 def has_matching_numbers(source, translated):
-    if _number_facts(source) != _number_facts(translated):
+    # 仅在原文确有分项来源时解析中文分项，避免把普通量词“一个……，一个……”当成两项。
+    components = bool(_ENGLISH_COUNT_COMPONENT.search(INLINE_MARK.sub(" ", source)) or _HAN_COUNT_COMPONENT.search(source))
+    charges = bool(_ENGLISH_CHARGES.search(source) or re.search(r"\d+\s+charges?\b", source, re.I))
+    if _number_facts(source) != _number_facts(translated, components=components, charge_uses=charges):
         return False
     expected = _damage_percentages(source)
     if expected:

@@ -116,6 +116,77 @@ class NewsEntityTooltipTests(TestCase):
     def setUpTestData(cls):
         _data()
 
+    def test_ptr_nested_spell_label_and_published_icon_keep_ptr_description(self):
+        WowSpellSnapshot.objects.filter(branch='wowxptr', spell_id=701).update(icon='', name='', name_zh='',
+            display_data={'default': {'name_en': 'Spark Burst', 'name_zh': '火花爆发', 'description_zh': '测试服火花描述'}})
+        WowSpellSnapshot.objects.create(branch='wowt', spell_id=701, locale='enUS', name='Spark Burst', name_zh='火花爆发')
+        html = f'<a href="{_SPELL_LINK}" data-wh-id="701" data-wh-entity="spell"><span>{{}}</span></a>'
+
+        def render(source):
+            return _soup(decorate_article_blocks_with_tooltips(
+                _html(html.format('旧名称')), article=_article(), blocks_en=_html(html.format(source)))).a
+
+        link = render('Spark Burst')
+        self.assertEqual(link.span.text, link['data-tooltip-title'])
+        self.assertEqual(link['data-tooltip-body'], '测试服火花描述')
+        self.assertEqual(link.img['src'], _ICON_ROOT + 'retail_spark.jpg')
+        self.assertEqual(render('Read full details').span.text, '旧名称')
+        WowSpellSnapshot.objects.filter(branch='wow', spell_id=701).update(name='Different Spell')
+        _spell('wow', 789, 'Spark Burst', '火花爆发', '其他技能', 'other_spark')
+        self.assertIsNone(render('Spark Burst').img)
+
+    def test_ptr_empty_snapshot_icons_use_verified_spell_file_without_importing_retail_text(self):
+        for branch, locale in [('wowt', 'enUS'), ('wow', 'enUS'), ('wow', 'zhCN'),
+                               ('wowxptr', 'enUS'), ('wowxptr', 'zhCN')]:
+            WowSpellSnapshot.objects.create(
+                spell_id=1277016, branch=branch, locale=locale, icon='',
+                name='' if branch == 'wowxptr' else 'Putrefy',
+                name_zh='' if (branch, locale) == ('wowxptr', 'zhCN') else '腐化',
+                description='测试服说明' if branch == 'wowxptr' else '其他说明',
+            )
+        blocks = _html('<a href="https://www.wowhead.com/spell=1277016/putrefy"><span>腐化</span></a>')
+        link = _soup(decorate_article_blocks_with_tooltips(blocks, article=_article())).a
+        self.assertEqual(link['data-tooltip-body'], '测试服说明')
+        self.assertEqual(link.img['src'], tooltips._icon('inv12_ability_deathknight_putrefy'))
+        WowSpellSnapshot.objects.filter(spell_id=1277016, branch='wowt').update(name='Another Spell')
+        self.assertIsNone(_soup(decorate_article_blocks_with_tooltips(blocks, article=_article())).img)
+
+    def test_class_set_label_without_tooltip_retains_link_and_piece_count(self):
+        WowSpellSnapshot.objects.create(branch='wowxptr', locale='enUS', spell_id=810,
+                                        name='Monk Windwalker 12.2 Class Set 4pc', name_zh='Monk Windwalker 12.2 Class Set 4pc')
+        WowSpellSnapshot.objects.create(branch='wowxptr', locale='zhCN', spell_id=810, description='套装说明')
+        html = ('<a data-wh-entity="spell" data-wh-id="810" href="https://www.wowhead.com/spell=810">'
+                '<span>{}</span></a>')
+        result = decorate_article_blocks_with_tooltips(
+            _html(html.format('酒仙踏风武僧 12.2 职业套装 4件套')), article=_article(),
+            blocks_en=_html(html.format('Monk Windwalker 12.2 Class Set 4pc')))
+        link = _soup(result).a
+        self.assertEqual(link.span.text, '踏风武僧 12.2 职业套装 4 件套')
+        self.assertFalse(link.has_attr('data-tooltip-body'))
+
+    def test_plain_spell_icon_needs_original_id_label_and_matching_released_file(self):
+        row = WowSpellSnapshot.objects.create(
+            branch='wow', locale='zhCN', spell_id=101546, name='Spinning Crane Kick', name_zh='神鹤引项踢',
+            display_data={'default': {'icon': 'https://assets-ng.maxroll.gg/wow/icons/606543.webp'}},
+            description='正式服说明不能带到测试服')
+        html = ('<a data-wh-entity="spell" data-wh-id="101546" href="https://www.wowhead.com/spell=101546">'
+                '<span>{}</span></a>')
+
+        def render(original):
+            return _soup(decorate_article_blocks_with_tooltips(
+                _html(html.format('旧译')), article=_article(), blocks_en=_html(original))).a
+
+        source = html.format(row.name)
+        link = render(source)
+        self.assertEqual(link.span.text, row.name_zh)
+        self.assertEqual(link.img['src'], tooltips._icon('ability_monk_cranekick_new'))
+        self.assertFalse(link.has_attr('data-guide-tooltip'))
+        self.assertIsNone(render(html.format('Custom Label')).img)
+        self.assertIsNone(render(source.replace('id="101546"', 'id="123"')).img)
+        row.display_data = {'default': {'icon': 'https://assets-ng.maxroll.gg/wow/icons/123.webp'}}
+        row.save()
+        self.assertIsNone(render(source).img)
+
     def test_article_api_binds_forum_and_wowhead_versions_without_changing_english(self):
         for source, channel, title, version, label in [
             ('wowhead', None, '【PTR】Class Changes', 'ptr', '测试服'),

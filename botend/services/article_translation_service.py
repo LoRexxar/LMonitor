@@ -139,6 +139,18 @@ def _rich_translation_gaps(source, previous):
             yield index, originals, soup, translations, positions
 
 
+def _saved_segment_translation(segment, pairs):
+    def unique(text):
+        options = pairs.get(' '.join(text.split()), ())
+        return next(iter(options)) if len(options) == 1 else ''
+
+    if not segment.has_markup:
+        return unique(segment.visible_text)
+    # 简版按文本节点存储。只允许逐个节点唯一命中，标签及属性始终来自原文。
+    parts = {index: unique(text) for index, text in segment.fallback_parts()}
+    return segment.join_fallback(parts) if parts and all(parts.values()) else ''
+
+
 def _keeps_protected_terms(protected, candidate):
     required = Counter()
     for token, term in protected.replacements.items():
@@ -452,7 +464,9 @@ class ArticleTranslationService:
         )
         validators = [
             (lambda translated, segment=segment_by_item[index], terms=link_terms[index]:
-             segment.accepts(translated) and keeps_spell_link_terms(translated, terms)) if index in segment_by_item else
+             segment.accepts(translated) and keeps_spell_link_terms(translated, terms)
+             and not _retains_source_prose(segment.visible_text, _visible_translation_text(translated)))
+            if index in segment_by_item else
             (lambda translated, source=source: has_matching_numbers(source, translated))
             for index, source in enumerate(texts)
         ]
@@ -757,12 +771,10 @@ class ArticleTranslationService:
                           for pos, segment, terms in zip(positions, segments, link_terms)]
             approved, pending = {}, []
             for offset, segment in enumerate(segments):
-                options = pairs.get(' '.join(segment.visible_text.split()), ()) if not segment.has_markup else ()
-                if len(options) == 1:
-                    candidate = next(iter(options))
-                    if validators[offset](candidate) and _keeps_protected_terms(protected[offset], candidate):
-                        approved[offset] = candidate
-                        continue
+                candidate = _saved_segment_translation(segment, pairs)
+                if candidate and validators[offset](candidate) and _keeps_protected_terms(protected[offset], candidate):
+                    approved[offset] = candidate
+                    continue
                 pending.append(offset)
             if diagnostics is not None:
                 diagnostics['reused'] += len(approved)

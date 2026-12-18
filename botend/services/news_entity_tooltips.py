@@ -2,7 +2,7 @@
 from collections import OrderedDict, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import re
 from threading import RLock
 from time import monotonic
@@ -230,9 +230,12 @@ def _spell_reference(reader, sid):
         return None
     display = reader.get(sid)
     body = _spell_body(display)
-    name = display.get('name_zh') or row.name_zh
-    if body and name:
-        return Reference('spell', sid, row.name, name, body, _icon(display.get('icon')))
+    en = reader.english.get(sid)
+    name = display.get('name_zh') or row.name_zh or (en and en.name_zh)
+    if body and name and _HAN.search(name):
+        icon = _icon(display.get('icon')) or _icon(row.icon) or (en and _icon(en.icon))
+        english = display.get('name_en') or row.name or (en.name if en else '')
+        return Reference('spell', sid, english, name, body, icon or '')
     return None
 
 
@@ -342,18 +345,60 @@ def _details_for(index, branch, keys):
     return found
 
 
+def _fill_ptr_link_icons(by_link, links):
+    # 有 PTR 说明时核对两分支身份。普通链接还须核对原文标签与文件 ID，绝不借用正式服说明。
+    missing = {sid for kind, sid in links if kind == 'spell' and
+               ((kind, sid) not in by_link or not by_link[kind, sid].icon)}
+    if not missing:
+        return
+    from botend.services.combat_replay_activity import _game_icons
+
+    retail = spell_branch_aliases('retail')
+    names = defaultdict(set)
+    icons = defaultdict(set)
+    files = defaultdict(set)
+    rows = WowSpellSnapshot.objects.filter(
+        spell_id__in=missing, branch__in=(*retail, *spell_branch_aliases('ptr')), locale__in=('zhCN', 'enUS'),
+    ).values_list('spell_id', 'branch', 'name', 'name_zh', 'icon', 'display_data__default')
+    for sid, branch, name, zh, icon, display in rows:
+        display = display or {}
+        name = display.get('name_en') or name
+        zh = display.get('name_zh') or zh
+        if name:
+            names[sid, branch in retail].add((_english_key(name), zh))
+        if branch in retail and (published := _icon(icon)):
+            icons[sid].add(published)
+        artwork = display.get('icon')
+        if branch in retail and (match := re.fullmatch(r'https://assets-ng\.maxroll\.gg/wow/icons/(\d+)\.webp', str(artwork))):
+            files[sid].add(int(match[1]))
+    verified = set()
+    for sid in missing:
+        ref = by_link.get(('spell', sid))
+        ptr = names[sid, False]
+        if ref and len(ptr) == 1 and ptr == names[sid, True]:
+            english, zh = next(iter(ptr))
+            if zh == ref.name and (not ref.english or _english_key(ref.english) == english):
+                verified.add(sid)
+    plain = {sid for sid in files if ('spell', sid) not in by_link and not names[sid, False]
+             and len(names[sid, True]) == 1}
+    for sid, file_id, name in _game_icons((verified - icons.keys()) | plain, {}):
+        if published := _icon(name):
+            if sid in plain and files[sid] == {file_id}:
+                english, zh = next(iter(names[sid, True]))
+                if _HAN.search(zh):
+                    by_link['spell', sid] = Reference('spell', sid, english, zh, '', published)
+            elif sid in verified:
+                icons[sid].add(published)
+    for sid in verified:
+        if len(icons[sid]) == 1:
+            by_link['spell', sid] = replace(by_link['spell', sid], icon=icons[sid].pop())
+
+
 def _resolve_references(index, branch, source, links):
     candidates = _text_candidates(index, source)
     talents = {('talent', pk) for kind, sid in links if kind == 'spell'
                for pk in index.talent_links.get(sid, ())}
     details = _details_for(index, branch, candidates | links | talents)
-    by_name = defaultdict(list)
-    for key in sorted(candidates):
-        ref = details[key]
-        if (ref and len(ref.name) >= 2 and _HAN.search(ref.name) and ref.name not in _STOP_NAMES
-                and (ref.kind != 'item' or ref.icon)):
-            by_name[ref.name].append(ref)
-
     by_link = {}
     for kind, ident in links:
         ref = details[kind, ident]
@@ -366,6 +411,14 @@ def _resolve_references(index, branch, source, links):
             ]
             if ref := _unambiguous(alternatives):
                 by_link[kind, ident] = ref
+    if branch == 'ptr':
+        _fill_ptr_link_icons(by_link, links)
+    by_name = defaultdict(list)
+    for key in sorted(candidates):
+        ref = by_link.get(key) or details[key]
+        if (ref and ref.body and len(ref.name) >= 2 and _HAN.search(ref.name) and ref.name not in _STOP_NAMES
+                and (ref.kind != 'item' or ref.icon)):
+            by_name[ref.name].append(ref)
     return by_link, by_name
 
 
@@ -430,9 +483,33 @@ def _enhance(tag, soup, ref, branch):
         tag.string.replace_with(NavigableString(ref.name))
     if ref.icon and not tag.find('img'):
         tag.insert(0, soup.new_tag('img', attrs={'src': ref.icon, 'alt': '', 'loading': 'lazy'}))
+    if tag.name == 'a' and tag.get('data-wh-entity') == 'spell' and _HAN.search(tag.get_text()):
+        # 中文行内引用由样式留间距，保留英文词间空格和换行。
+        before, after = tag.previous_sibling, tag.next_sibling
+        if type(before) is NavigableString and re.search(r'[\u3400-\u9fff。！？] +$', before):
+            before.replace_with(before.rstrip(' '))
+        if type(after) is NavigableString and re.match(r' +[\u3400-\u9fff，。！？]', after):
+            after.replace_with(after.lstrip(' '))
 
 
-def _decorate(blocks, branch, english):
+def _spell_label(anchor, source_labels, ref):
+    if not source_labels or anchor.get('data-wh-entity') != 'spell' or type(anchor.string) is not NavigableString:
+        return ''
+    labels = source_labels.get(anchor.get('href'))
+    if not labels or len(labels) != 1:
+        return ''
+    source = next(iter(labels))
+    if ref and source == _english_key(ref.english):
+        return ref.name
+    # 套装被动效果可能没有可展示的技能说明，按英文标签核对职业和专精。
+    match = re.fullmatch(r'([a-z ]+) (\d+\.\d+) class set ([24])pc', source)
+    if match and (identity := _CLASS_SPEC_HEADINGS.get(_key(match[1]))):
+        cls, spec = identity
+        return f'{SPEC_CN[spec]}{CLASS_CN[cls]} {match[2]} 职业套装 {match[3]} 件套'
+    return ''
+
+
+def _decorate(blocks, branch, english, source_labels=None):
     documents = []
     for block in blocks:
         soup = None
@@ -447,7 +524,7 @@ def _decorate(blocks, branch, english):
         return blocks
     index = _branch_index(branch)
     by_link, by_name = _resolve_references(index, branch, english, links)
-    if not by_link and not by_name:
+    if not by_link and not by_name and not source_labels:
         return blocks
     names = sorted(by_name, key=lambda name: (-len(name), name))
     pattern = re.compile('|'.join(map(re.escape, names))) if names else None
@@ -473,9 +550,18 @@ def _decorate(blocks, branch, english):
             if any(p.name in _SKIP or 'guide-ref' in p.get('class', ()) for p in parents):
                 continue
             if isinstance(node, Tag):
-                if node.name == 'a' and (ref := by_link.get(_link_id(node))):
-                    _enhance(node, soup, ref, branch)
-                    changed = True
+                if node.name == 'a' and (link := _link_id(node)):
+                    ref = by_link.get(link)
+                    if (link[0] == 'spell' and node.get('data-wh-id') == str(link[1])
+                            and (label := _spell_label(node, source_labels, ref))):
+                        node.string.replace_with(NavigableString(label))
+                        if ref and not ref.body and ref.icon and not node.img:
+                            node.insert(0, soup.new_tag('img', attrs={'class': 'wh-inline-icon', 'src': ref.icon,
+                                                                      'alt': '', 'loading': 'lazy'}))
+                        changed = True
+                    if ref and ref.body:
+                        _enhance(node, soup, ref, branch)
+                        changed = True
                 elif node.name in _HEADINGS or _is_label(node):
                     if not any(p.name in _HEADINGS or p is heading for p in parents):
                         heading = node
@@ -503,13 +589,17 @@ def _decorate(blocks, branch, english):
     return output
 
 
-def _english_text(blocks):
+def _english_text(blocks, source_labels=None):
     parts = []
     for block in blocks or ():
         if block.get('type') != 'html':
             parts.append(block.get('text') or '')
             continue
         soup = BeautifulSoup(block.get('html') or '', 'html.parser')
+        if source_labels is not None:
+            for anchor in soup.select('a[data-wh-entity="spell"][href]'):
+                if (link := _link_id(anchor)) and link[0] == 'spell' and anchor.get('data-wh-id') == str(link[1]):
+                    source_labels[anchor['href']].add(_english_key(anchor.get_text(strip=True)))
         for tag in soup.select('script, style, code, pre'):
             tag.decompose()
         # 保留行内强调与链接中的空格，分隔各段以防跨段误拼接。
@@ -523,8 +613,9 @@ def decorate_article_blocks_with_tooltips(blocks_cn, *, article, blocks_en=None,
     branch = article_tooltip_branch(article)
     if not branch or not blocks_cn:
         return blocks_cn
-    english = _english_text(blocks_en) or _english_text([{'type': 'html', 'html': content_en}])
-    return _decorate(blocks_cn, branch, english)
+    source_labels = defaultdict(set)
+    english = _english_text(blocks_en, source_labels) or _english_text([{'type': 'html', 'html': content_en}])
+    return _decorate(blocks_cn, branch, english, source_labels)
 
 
 def decorate_legacy_pairs_with_tooltips(pairs, *, article):
