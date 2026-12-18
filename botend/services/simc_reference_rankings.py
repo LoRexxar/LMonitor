@@ -235,6 +235,22 @@ def current_rankings(config):
     return _cohort_rankings(_current_cohorts(config, positions_only=True))
 
 
+def _scenario_conditions(params):
+    """按已核验的场景展示，职业默认增益随参榜职业变化。"""
+    from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES
+
+    selected = set(params['raid_buffs'])
+    if selected == set(SIMC_RAID_BUFF_VALUES):
+        buffs = '全团队增益'
+    elif params['use_class_raid_buff']:
+        buffs = '部分团队增益及职业默认增益' if selected else '仅职业默认增益'
+    else:
+        buffs = '部分团队增益' if selected else '无团队增益'
+    if params['fight_style'] == 'Patchwerk':
+        return ('固定时长站桩' if not params['vary_combat_length'] else '站桩') + ' · ' + buffs
+    return buffs
+
+
 def configuration_results(config, profile_id, talent_id, apl_id):
     """配置页仅消费现行索引，不重建输入或扫描历史结果 JSON。"""
     cohorts = _current_cohorts(config)
@@ -250,7 +266,7 @@ def configuration_results(config, profile_id, talent_id, apl_id):
             results.append(dict(params, dps=row.dps, ranking=rankings[(row.config_id, row.signature)],
                 config_id=row.config_id, signature=row.signature, scenario_id=scene.pk,
                 ranking_role=ranking_spec_metadata(config.spec_key)['role'],
-                scenario_name=scene.name, name=scene.name,
+                scenario_name=scene.name, name=scene.name, scenario_conditions=_scenario_conditions(params),
                 targets=params['desired_targets'], duration=params['max_time']))
     return results
 
@@ -310,6 +326,7 @@ def leaderboard(config, signature, scope):
         }
         return {'entries': entries, 'scope_label': '全职业' if scope == 'overall' else '本专精',
                 'hero_winners_only': scope == 'overall',
+                'scenario_conditions': _scenario_conditions(anchor.snapshot['simulation_params']),
                 'targets': anchor.snapshot['simulation_params']['desired_targets'],
                 'duration': anchor.snapshot['simulation_params']['max_time'], 'iterations': anchor.snapshot['simulation_params']['iterations'],
                 'scenario_id': anchor.current_scenario.pk, 'scenario_name': anchor.current_scenario.name,
@@ -374,6 +391,7 @@ def admin_ranking_page_context(settings_id=None, scenario_id=None, *, use_ptr=No
     rows = _hero_winners(rows)
     base.update(entries=_ranked_entries(rows), empty_ranking=not rows,
                 use_ptr=selected.use_ptr, targets=params['desired_targets'], duration=params['max_time'],
+                scenario_conditions=_scenario_conditions(params),
                 iterations=params['iterations'], scenario_id=scene.pk, scenario_name=scene.name,
                 settings_id=selected.pk, module_rankings_url=url(selected, scene))
     base['scene_options'] = [dict(label=scenario_label(item.name, item.simulation_params.get('desired_targets'), item.simulation_params.get('max_time')), scenario_id=item.pk,

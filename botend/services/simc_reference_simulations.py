@@ -362,7 +362,7 @@ def public_results(spec_key, profile, talent, apl):
     if not all((profile, talent, apl)):
         return []
     config = SimcReferenceSimulationConfig.objects.select_related('settings__template').only(
-        'id', 'spec_key', 'use_ptr', 'settings_id', 'settings__id', 'settings__backend_id',
+        'id', 'spec_key', 'use_ptr', 'settings_id', 'settings__id', 'settings__use_ptr', 'settings__backend_id',
         'settings__template_id', 'settings__is_enabled', 'settings__template__id', 'settings__template__content',
     ).filter(
         spec_key=spec_key, use_ptr=profile.use_ptr, settings__is_enabled=True,

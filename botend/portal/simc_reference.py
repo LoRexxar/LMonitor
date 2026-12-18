@@ -73,7 +73,7 @@ class PortalSimcReferenceRankingsView(View):
                      'module_rankings_url': reverse('portal_simc_reference_rankings_entry') + suffix}
         else:
             config = get_object_or_404(SimcReferenceSimulationConfig.objects.select_related('settings__template').only(
-                'id', 'spec_key', 'use_ptr', 'settings_id', 'settings__id', 'settings__backend_id',
+                'id', 'spec_key', 'use_ptr', 'settings_id', 'settings__id', 'settings__use_ptr', 'settings__backend_id',
                 'settings__template_id', 'settings__is_enabled', 'settings__template__id',
                 'settings__template__content',
             ), pk=config_id, use_ptr=use_ptr)

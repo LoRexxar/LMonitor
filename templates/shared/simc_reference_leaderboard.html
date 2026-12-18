@@ -1,7 +1,7 @@
 {% load site_images %}
 {% load simc_display %}
 <div class="simc-ranking-heading"><h3 tabindex="-1" data-ranking-title>{% simc_scenario_label scenario_name targets duration %}{% if not admin_ranking %} · {{ scope_label }}榜单{% endif %}</h3><span>{{ entries|length }} 个有效组合</span></div>
-<p class="simc-ranking-description">{% if use_ptr %}PTR{% else %}正式服{% endif %}{% if role_label %} · {{ role_label }}独立排名{% endif %} · {% if hero_winners_only %}每个专精、每棵英雄天赋树仅保留最高 DPS 组合；同树同分保留一个组合。{% else %}当前专精的全部有效组合。{% endif %}榜单中 DPS 相同则并列。</p>
+<p class="simc-ranking-description">{% if use_ptr %}PTR{% else %}正式服{% endif %} · {{ scenario_conditions }}{% if role_label %} · {{ role_label }}独立排名{% endif %} · {% if hero_winners_only %}每个专精、每棵英雄天赋树仅保留最高 DPS 组合；同树同分保留一个组合。{% else %}当前专精的全部有效组合。{% endif %}榜单中 DPS 相同则并列。</p>
 <div class="simc-ranking-scroll" tabindex="0" role="region" aria-label="{% if not admin_ranking %}{{ scope_label }}{% endif %}完整排名表">
 <table class="simc-leaderboard">
     <thead><tr><th scope="col">排名</th><th scope="col">职业专精</th><th scope="col">装备</th><th scope="col">天赋</th><th scope="col">APL</th><th scope="col">DPS</th></tr></thead>

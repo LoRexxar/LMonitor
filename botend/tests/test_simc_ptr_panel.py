@@ -368,6 +368,10 @@ class PtrPanelTests(TestCase):
         if not settings.scenarios.exists():
             for count in (1, 5):
                 settings.scenarios.create(name=str(count), simulation_params=dict(desired_targets=count, max_time=300, iterations=500))
+        from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES
+        single = settings.scenarios.get(simulation_params__desired_targets=1)
+        single.simulation_params['raid_buffs'] = list(SIMC_RAID_BUFF_VALUES)
+        single.save(update_fields=['simulation_params'])
         report = self.command('publish_ptr_reference_panel', '--enqueue', '--user-id', str(self.user.pk))
         self.assertEqual(report['queue']['created'], 4)
         self.assertEqual(self.command('publish_ptr_reference_panel', '--enqueue', '--user-id', str(self.user.pk))['queue']['skipped'], 4)
@@ -408,6 +412,10 @@ class PtrPanelTests(TestCase):
         self.assertEqual(response.context['apl'], self.apl)
         self.assertEqual(response.context['profile'], self.gear)
         self.assertEqual(len(response.context['simulation_results']), 2)
+        cards = BeautifulSoup(response.content, 'html.parser').select('.reference-results dt')
+        self.assertEqual({card.b.text: card.span.text for card in cards},
+                         {'1T': '固定时长站桩 · 全团队增益', '5T': '固定时长站桩 · 无团队增益'})
+        self.assertContains(board, '固定时长站桩 · 全团队增益')
         self.assertIn('branch=ptr', response.context['module_rankings_url'])
         self.assert_navigation(response.content.decode(), 'PTR 12.2', '专精模拟资料')
         partial = self.client.get(url, {'branch': 'ptr', 'spec': SPEC, 'hero': '60'},

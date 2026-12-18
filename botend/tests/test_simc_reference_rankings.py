@@ -35,6 +35,20 @@ class ReferenceRankingTests(TestCase):
         refresh_configs([config.pk])
         return row
 
+    def test_reference_conditions_follow_verified_scene_not_target_count(self):
+        scene = self.config.settings.scenarios.get(simulation_params__desired_targets=5)
+        scene.simulation_params.update(raid_buffs=['battle_shout'], use_class_raid_buff=False)
+        scene.save(update_fields=['simulation_params'])
+        self.result(100)
+        multi = self.result(250, targets=5)
+        response = self.client.get(reverse('portal_simc_reference'), {'spec': self.config.spec_key})
+        self.assertContains(response, '无团队增益', count=1)
+        self.assertContains(response, '部分团队增益', count=1)
+        board = self.client.get(reverse('portal_simc_reference_rankings',
+                                        args=[self.config.pk, multi.signature, 'overall']))
+        self.assertContains(board, '部分团队增益')
+        self.assertNotContains(board, 'battle_shout')
+
     def other_spec(self, spec_key='mage_fire', hero='Sunfury'):
         apl = SimcApl.objects.create(name='法师优先级', spec=spec_key, class_name='mage', is_system=True,
                                      is_selectable=True, content='actions=/fireball', source='user')
