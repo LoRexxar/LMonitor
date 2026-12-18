@@ -137,7 +137,7 @@ def _conditional_runtime_threads(task, run, *, locked_runs=None):
 
 
 def build_frozen_run_input(task, run, output_filename=None, *, enrich_hero=True, resolved=None,
-                           _locked_runs=None):
+                           _locked_runs=None, scene_strict=False):
     """Compose readable input without DB writes; claim supplies its locked Run set."""
     from botend.controller.plugins.simc.SimcMonitor import SimcMonitor, _composer_identity
     from botend.services.simc_composer import SimcComposer
@@ -205,6 +205,17 @@ def build_frozen_run_input(task, run, output_filename=None, *, enrich_hero=True,
     }
     if frozen_threads is not None:
         manifest['runtime_threads'] = frozen_threads
+    if scene_strict or (getattr(run, 'resource_manifest', None) or {}).get('scene_strict'):
+        talent = resolved.talent_payload['talent']
+        if (not re.fullmatch(r'[A-Za-z0-9+/]{26,2000}', talent)
+                or re.findall(r'(?mi)^\s*talents?\s*=\s*(\S+)', code) != [talent]):
+            raise ValueError('冻结天赋与最终模拟输入不一致')
+        strict_lines = re.findall(r'(?mi)^\s*strict_parsing\s*=(.*)$', code)
+        if any(v.strip() != '1' for v in strict_lines):
+            raise ValueError('场景模板禁用了严格解析')
+        if not strict_lines:
+            code = 'strict_parsing=1\n' + code
+        manifest['scene_strict'] = True
     if enrich_hero:
         manifest = _enrich_frozen_manifest(resolved, code, manifest)
     return code, manifest
@@ -539,6 +550,7 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
             code, manifest = build_frozen_run_input(
                 task, run, _output_filename(run), enrich_hero=False, resolved=resolved,
                 _locked_runs=locked_runs,
+                scene_strict=bool(selection and selection.get('source', {}).get('agent_probe')),
             )
             if conditional is not None:
                 manifest[MANIFEST_KEY] = deepcopy(conditional)
@@ -630,6 +642,8 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
         if scene_claim:
             manifest['scene_claim'] = scene_claim
             manifest['scene_required'] = bool(selection)
+            if (run.resource_manifest or {}).get('scene_strict'):
+                manifest['scene_strict'] = True
         run.resource_manifest = manifest
         run.lease_heartbeat_at = now
         run.lease_expires_at = expires

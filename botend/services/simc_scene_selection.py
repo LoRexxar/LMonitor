@@ -103,7 +103,34 @@ def observed_version(version):
     return {k: version[k] for k in ('build', 'revision', 'ptr')}
 
 
-def candidate_snapshot(config, profile, talent, apl, scene, baseline, stage):
+def candidate_snapshot(config, profile, talent, apl, scene, baseline, stage, agent_probe=False):
+    if agent_probe:
+        # 只从公开原方案取得已授权的同树 APL 变体，候选本身不取得选择权限。
+        from botend.services.simc_reference import PTR_TALENT_PREFIXES
+        base = SimcTalentString.objects.get(pk=baseline)
+        frozen = sim.snapshot(config, profile, base, apl, scene)
+        prefix = SimcTalentString.SCENE_PREFIXES[int(config.use_ptr)]
+        key = prefix + str(apl.pk) + ':' + sha256(talent.talent.encode()).hexdigest()
+        if (not talent.is_system or not talent.is_active or talent.owner_user_id is not None
+                or sim.canonical_simc_profile_key(talent.spec, '') != config.spec_key
+                or (talent.system_key or '').startswith(PTR_TALENT_PREFIXES) != config.use_ptr
+                or talent.default_apl_id not in (None, apl.pk)
+                or not re.fullmatch(r'[A-Za-z0-9+/]{26,2000}', talent.talent)
+                or [hero_subtree_name_zh(h) for h in talent.hero_talent_names] !=
+                   [hero_subtree_name_zh(h) for h in base.hero_talent_names]):
+            raise ValueError('节点校验候选与原方案不匹配')
+        if talent.system_key != key:
+            if not talent.is_selectable or not SimcReferencePublication.objects.filter(
+                    spec_key=config.spec_key, use_ptr=config.use_ptr, is_published=True, talents=talent).exists():
+                raise ValueError('候选已撤回')
+        if apl.ptr_prepared_allows_talent(talent.talent) and (
+                apl.content_for_talent(talent.talent) != apl.content_for_talent(base.talent)):
+            raise ValueError('候选 APL 变体已变化')
+        frozen['resources']['talent'] = [talent.pk, sim.tasks._compute_content_hash(
+            sim.tasks._build_talent_payload(talent))]
+        if stage == 'screen':
+            frozen['simulation_params']['iterations'] = 1500
+        return frozen
     scope = None
     if (talent.system_key or '').startswith(SimcTalentString.SCENE_PREFIXES):
         if not SimcReferencePublication.objects.filter(
@@ -165,7 +192,7 @@ def bind(apl, code, content):
     apl.save(update_fields=['validation_diagnostics'])
 
 
-def candidates(config, pub, profile, base, apl, scene, version, evidence, binary, apply, warnings, export_dir, receipts):
+def candidates(config, pub, profile, base, apl, scene, version, evidence, binary, apply, warnings, export_dir, receipts, agent_validation):
     targets = scene.simulation_params['desired_targets']
     spec = config.spec_key
     provider = TalentMetadataProvider(talent_version=talent_version(config.use_ptr))
@@ -223,14 +250,18 @@ def candidates(config, pub, profile, base, apl, scene, version, evidence, binary
                 if not talent:
                     talent = SimcTalentString(name=f'{label} · {source["label"]}', spec=spec, talent=code,
                                               is_system=True, default_apl=apl, hero_talent_names=[label], system_key=key)
-            if talent.talent != code or not talent.is_active or not talent.is_selectable:
+            if talent.talent != code or not talent.is_active:
+                continue
+            if not talent.is_selectable and not (talent.system_key or '').startswith(SimcTalentString.SCENE_PREFIXES):
                 continue
             needs_check = (not talent.pk or source.get('statistical') or
                            (talent.system_key or '').startswith(SimcTalentString.SCENE_PREFIXES) or
                            apl.source == SimcApl.SOURCE_PTR_PREPARED and not apl.ptr_prepared_allows_talent(code))
             attempted += 1
             if needs_check:
-                if not apply:
+                if agent_validation:
+                    source = dict(source, agent_probe=True)
+                elif not apply:
                     warnings.append('待原生验证：' + source['label'])
                     if export_dir:
                         validation.export(export_dir, validation_input(config, profile, code, content, scene), version)
@@ -246,7 +277,7 @@ def candidates(config, pub, profile, base, apl, scene, version, evidence, binary
     return label, result
 
 
-def score(rows, version, frozen):
+def score(rows, version, frozen, agent_probe=False):
     for row in rows.filter(status='completed', dps__gt=0, task__is_active=True, task__current_status=2):
         if row.selection and row.selection.get('identity', {}).get('sha256') != version['sha256']:
             continue
@@ -256,7 +287,10 @@ def score(rows, version, frozen):
         if len(runs) != 1 or runs[0]['status'] != 'completed':
             continue
         summary = runs[0]['result_summary'] or {}
-        claim = (runs[0]['resource_manifest'] or {}).get('scene_claim')
+        manifest = runs[0]['resource_manifest'] or {}
+        if agent_probe and manifest.get('scene_strict') is not True:
+            continue
+        claim = manifest.get('scene_claim')
         if (summary.get('valid') is True and verified_run(claim, runs[0]['lease_agent_id'], summary, version)
                 and math.isfinite(row.dps) and summary.get('dps') == row.dps):
             error = summary.get('dps_error')
@@ -264,9 +298,38 @@ def score(rows, version, frozen):
             return row
 
 
+def native_rejection(rows, talent, version):
+    """仅接受本批节点严格执行后回传的明确天赋错误，断连与未知失败仍须续办。"""
+    row = rows.filter(status='failed').first()
+    if not row or not row.task_id:
+        return None
+    run = row.task.simulation_runs.filter(status='failed', lease_agent_id=version['agent']).first()
+    if not run or not run.completion_id:
+        return None
+    manifest = run.resource_manifest or {}
+    claim = manifest.get('scene_claim') or {}
+    if not manifest.get('scene_strict') or any(claim.get(k) != version[k] for k in (
+            'revision', 'build', 'ptr', 'sha256', 'agent')):
+        return None
+    error = run.error_detail or ''
+    if re.search(r'timed? out|timeout|cancelled|lease expired', error, re.I):
+        return None
+    reason = re.search(r"Hash '" + re.escape(talent.talent) + r"': ([^\r\n]+)", error)
+    if reason and not re.search(r'wrong specialization|invalid|malformed|unknown (?:node|trait)|'
+                                r'not found|does not match|out of range|too (?:many|few)|insufficient|'
+                                r'unsupported (?:version|serialization)', reason[1], re.I):
+        return None
+    if not reason:
+        reason = re.search(r'(invalid talent string|talent node \d+ has invalid choice index)', error, re.I)
+    if reason:
+        return dict(talent=talent.pk, run=run.pk, reason=reason[1][:300])
+
+
 def advance(config_id, scene_id, profile_id, apl_id, baseline, *, action='preview', user_id=None,
             evidence=None, binary=None, retry=False, batch='default', agent_id=None,
-            export_dir=None, receipts=None):
+            export_dir=None, receipts=None, agent_validation=False):
+    if agent_validation and (not agent_id or binary or receipts or export_dir):
+        raise ValueError('节点校验须单独使用并指定执行节点')
     coordinate = [config_id, scene_id, profile_id, apl_id, baseline]
     key = sim.tasks._compute_content_hash([batch, coordinate])
     if action == 'rollback':
@@ -307,7 +370,7 @@ def advance(config_id, scene_id, profile_id, apl_id, baseline, *, action='previe
         if version['revision'] != version['backend']:
             warnings.append(f"执行节点 {version['agent']} 使用 {version['revision']}，后台为 {version['backend']}")
         hero, choices = candidates(config, pub, profile, base, apl, scene, version, evidence, binary,
-                                   action == 'run', warnings, export_dir, receipts)
+                                   action == 'run', warnings, export_dir, receipts, agent_validation)
         prepared = original, hero, choices, warnings
     return _advance_locked(coordinate, batch, key, version, prepared, action, user_id, retry)
 
@@ -346,7 +409,7 @@ def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, 
         for item in plan['candidates']:
             talent = resources.get(item['id'])
             if (not talent or talent.default_apl_id not in (None, apl.pk) or
-                    candidate_snapshot(config, profile, talent, apl, scene, baseline, 'final') != item['input']):
+                    candidate_snapshot(config, profile, talent, apl, scene, baseline, 'final', item['source'].get('agent_probe')) != item['input']):
                 raise ValueError('本批冻结资源或场景已变化，请另起批次')
             choices.append((talent, item['source']))
     else:
@@ -365,34 +428,49 @@ def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, 
                         raise ValueError('候选在原生预检期间发生变化')
                     talent = locked
                 else:
+                    talent.is_selectable = not source.get('agent_probe')
                     talent.save()
-                bind(apl, talent.talent, apl.content_for_talent(base.talent))
+                if not source.get('agent_probe'):
+                    bind(apl, talent.talent, apl.content_for_talent(base.talent))
+                    if not talent.is_selectable:
+                        talent.is_selectable = True
+                        talent.save(update_fields=['is_selectable'])
                 entries.append(dict(id=talent.pk, source=source, input=candidate_snapshot(
-                    config, profile, talent, apl, scene, baseline, 'final')))
+                    config, profile, talent, apl, scene, baseline, 'final', source.get('agent_probe'))))
             SimcSceneBatch.objects.create(key=key, name=batch, coordinate=coordinate,
                 plan=dict(identity=version, hero=hero, candidates=entries, warnings=warnings))
     apply = action == 'run'
     out = dict(batch=batch, coordinate=coordinate, config=config_id, scenario=scene_id, targets=targets,
-               warnings=warnings, queued=[], reused=[], identity=version, hero=hero,
+               warnings=warnings, queued=[], reused=[], rejected=[], identity=version, hero=hero,
                candidates=[dict(id=t.pk, **s) for t, s in choices])
-    if any(not t.pk or apl.source == SimcApl.SOURCE_PTR_PREPARED and not apl.ptr_prepared_allows_talent(t.talent)
-           for t, _ in choices):
+    if any(not t.pk or (not s.get('agent_probe') and apl.source == SimcApl.SOURCE_PTR_PREPARED
+                        and not apl.ptr_prepared_allows_talent(t.talent)) for t, s in choices):
         return dict(out, status='待校验')
 
     def lookup(talent, source, stage, enqueue):
-        frozen = candidate_snapshot(config, profile, talent, apl, scene, baseline, stage)
+        probe = source.get('agent_probe', False)
+        frozen = candidate_snapshot(config, profile, talent, apl, scene, baseline, stage, probe)
         rows = sim.matching_simulations(config, frozen).filter(
             scenario=scene, profile=profile, talent=talent, apl=apl).order_by('-pk')
-        hit = score(rows, version, frozen)
+        hit = score(rows, version, frozen, probe)
         if hit:
             out['reused'].append(hit.pk)
             return hit
-        if not enqueue:
+        if not enqueue and not probe:
             return
         own = rows.filter(selection__identity__revision=version['revision'],
                           selection__identity__build=version['build'], selection__identity__agent=version['agent'],
                           selection__identity__sha256=version['sha256'])
         if own.filter(status__in=sim.ACTIVE).exists() or rows.filter(selection__isnull=True, status__in=sim.ACTIVE).exists():
+            return
+        if probe:
+            own = own.filter(selection__source__agent_probe=True)
+            rejection = native_rejection(own.filter(selection__batch=key), talent, version)
+            if rejection:
+                out['rejected'].append(rejection)
+                warnings.append(f"{talent.pk} 节点拒绝：{rejection['reason']}")
+                return
+        if not enqueue:
             return
         if not retry and own.filter(status__in=['failed', 'completed']).exists():
             warnings.append(f'{talent.pk} 失败或版本证据不足，需显式重试')
@@ -406,7 +484,13 @@ def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, 
 
     formal = {t.pk: lookup(t, s, 'final', False) for t, s in choices}
     # 正式跑分的随机波动不能反过来改变已完成初筛的晋级顺序。
-    screened = [lookup(t, s, 'screen', not formal[t.pk]) or formal[t.pk] for t, s in choices]
+    screened = []
+    for t, source in choices:
+        if any(r['talent'] == t.pk for r in out['rejected']):
+            continue
+        result = lookup(t, source, 'screen', not formal[t.pk]) or formal[t.pk]
+        if not any(r['talent'] == t.pk for r in out['rejected']):
+            screened.append(result)
     if not all(screened):
         return dict(out, status='初筛')
     top = sorted(screened, key=lambda r: (-r.dps, r.talent_id))[:2]
@@ -429,11 +513,17 @@ def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, 
     for old in slot.filter(selection__hero=hero).exclude(pk=winner.pk):
         old.selection['winner'] = False
         old.save(update_fields=['selection'])
+    winning_talent, winning_source = next((t, s) for t, s in choices if t.pk == winner.talent_id)
+    if winning_source.get('agent_probe'):
+        bind(apl, winning_talent.talent, apl.content_for_talent(base.talent))
+        if not winning_talent.is_selectable:
+            winning_talent.is_selectable = True
+            winning_talent.save(update_fields=['is_selectable'])
     if not pub.talents.filter(pk=winner.talent_id).exists():
         pub.talents.add(winner.talent_id)
     decision = dict(batch=key, identity=version, baseline=baseline, hero=hero, stage='final', winner=True,
                     legacy=not winner.selection or winner.selection.get('legacy', False),
-                    source=next(s for t, s in choices if t.pk == winner.talent_id),
+                    source=winning_source,
                     finalists=[r.pk for r in ranked], warnings=warnings)
     if winner.selection == decision and config.ranking_entries.filter(result=winner, is_current=True).exists():
         return dict(out, status='已发布')

@@ -170,7 +170,7 @@ class SceneSelectionTests(TestCase):
         run.save()
         self.assertEqual(self.step('publish')['status'], '正式比较')
 
-    def test_ptr_supplement_binds_only_the_same_verified_variant(self):
+    def prepare_ptr(self):
         from hashlib import sha256
         from botend.models import SimcApl, SimcReferencePublication
         st = scenes.sim.initialize_settings(use_ptr=True)
@@ -200,6 +200,10 @@ class SceneSelectionTests(TestCase):
         self.agent.capabilities['scene_binary']['ptr_dbc_build'] = '12.2.0.71509'
         self.agent.save()
         self.version = scenes.identity(self.config)
+        return pub, variant
+
+    def test_ptr_supplement_binds_only_the_same_verified_variant(self):
+        pub, variant = self.prepare_ptr()
         code = 'C' * 40
         evidence = dict(branch='ptr', build=self.version['build'], spec='warrior_fury', fights=[
             dict(public=True, kill=True, boss=3, difficulty=5, primary_share=1, report='public', fight=1,
@@ -228,6 +232,121 @@ class SceneSelectionTests(TestCase):
         WowTalentVersion.objects.filter(key='ptr').update(current_build=self.version['build'], status='draft')
         WowTalentVersion.objects.filter(key='retail').update(current_build=self.version['build'])
         self.assertFalse(visible.exists())
+
+    def test_granted_other_tree_and_single_visible_alias(self):
+        from botend.services.simc_ptr_native import TalentBuildCodeDecoder
+        purchased = dict(purchased=True, points=1, is_choice_node=False)
+        for active, inactive, gift in [(126, 124, 135667), (32, 33, 117659), (64, 65, 125069), (52, 51, 117737)]:
+            nodes = [dict(tree_type='hero', db2_subtree_id=active, node_id=125052,
+                          choice_options=[dict(node_id=i, talent_id=101235) for i in (125051, 125052)]),
+                     dict(tree_type='hero', db2_subtree_id=inactive, node_id=gift),
+                     dict(tree_type='spec', node_id=125003,
+                          choice_options=[dict(node_id=i, talent_id=101198) for i in (136150, 125003)])]
+            states = {'hero:125052': purchased, 'spec:125003': purchased, f'hero:{gift}': dict(purchased, purchased=False)}
+            with self.subTest(active=active), patch.object(TalentBuildCodeDecoder, 'matches_spec', return_value=True), \
+                    patch.object(TalentBuildCodeDecoder, 'decode_node_states', return_value=states):
+                def read():
+                    return scenes.observed_selection(self.config.spec_key, 'fixture', nodes)
+                self.assertEqual(read(), (active, {125052: 1, 125003: 1}))
+                states[f'hero:{gift}']['purchased'] = True
+                with self.assertRaisesRegex(ValueError, '唯一英雄'):
+                    read()
+                states[f'hero:{gift}']['purchased'] = False
+                nodes[0]['choice_options'][0]['talent_id'] = 999
+                with self.assertRaisesRegex(ValueError, '缺少选择'):
+                    read()
+
+    def test_agent_validation_is_private_until_strict_ptr_success(self):
+        from hashlib import sha256
+        from pathlib import Path
+        from botend.services.simc_agent_control import _issue_token
+        from botend.services.simc_run_control import claim_run, complete_run
+        from botend.services.simc_reference_rankings import _read_queryset
+        pub, variant = self.prepare_ptr()
+        self.template.content = Path('LMonitor/simc_template.txt').read_text(encoding='utf-8')
+        self.template.save()
+        self.agent.agent_revision = 'a' * 40
+        auth = 'Bearer ' + _issue_token(self.agent)
+        self.agent.save()
+        good, bad = 'C' * 40, 'D' * 40
+        preview = scenes.validation_input(self.config, self.profile, good, variant, self.scene)
+        self.assertIn('talents=' + good, preview)
+        self.assertIn('iterations=2', preview)
+        self.assertEqual(preview.count('strict_parsing=1'), 1)
+        with patch.object(scenes, 'sources', return_value=[(code, dict(label='PTR 观测')) for code in (good, bad)]):
+            with self.assertRaisesRegex(ValueError, '指定执行节点'):
+                self.step(agent_validation=True)
+            self.assertEqual(len(self.step(agent_id=self.agent.pk, agent_validation=True)['queued']), 3)
+        candidate = SimcTalentString.objects.get(talent=good)
+
+        def private():
+            self.apl.refresh_from_db()
+            candidate.refresh_from_db()
+            self.assertFalse(candidate.is_selectable)
+            self.assertFalse(pub.talents.filter(pk=candidate.pk).exists())
+            self.assertFalse(self.apl.ptr_prepared_allows_talent(good))
+            self.assertFalse(_read_queryset().filter(config=self.config).exists())
+
+        def execute(count, iterations, timeout=False):
+            self.dispatch()
+            for _ in range(count):
+                job = claim_run(dict(instance_id='fixture', agent_revision='a' * 40), auth)
+                self.assertIsNotNone(job, list(scenes.Result.objects.values_list('error', flat=True)))
+                run = SimulationRun.objects.get(pk=job['run_id'])
+                from botend.services.simc_run_control import build_frozen_run_input
+                replay, _ = build_frozen_run_input(run.task, run, job['output_filename'])
+                self.assertEqual(sha256(replay.encode()).hexdigest(), run.input_hash)
+                self.assertEqual(replay, job['input'])
+                code = run.task.talent_version.payload['talent']
+                self.assertIn('talents=' + code, job['input'])
+                self.assertIn(variant, job['input'])
+                self.assertIn(f'iterations={iterations}', job['input'])
+                self.assertEqual(job['scene_sha256'], self.version['sha256'])
+                if code != self.talent.talent:
+                    self.assertTrue(job['input'].startswith('strict_parsing=1\n'))
+                    self.assertEqual(replay.count('strict_parsing=1'), 1)
+                    self.assertTrue(run.resource_manifest['scene_strict'])
+                meta = dict(lease_token=job['lease_token'], instance_id='fixture', completion_id='done',
+                            report=None, status='failed', stderr='', stdout='')
+                if code == bad or (timeout and code == good):
+                    meta['stderr'] = (f"Error: Initialization error: Hash '{code}': Wrong specialization."
+                                      if code == bad else 'SimC execution timed out')
+                    complete_run(run.pk, meta, auth)
+                    continue
+                dps = 200 if code == good else 100
+                report = f'<html>DPS={dps}</html>'
+                digest = sha256(report.encode()).hexdigest()
+                meta.update(status='completed', scene_sha256=job['scene_sha256'],
+                    stdout='SimulationCraft 1220-01 for World of Warcraft 12.2.0.71509 PTR (git build midnight '
+                           + 'a' * 7 + f')\nPlayer: Agent\nDPS={dps} DPS-Error=1/0.1%\n  bloodthirst Count=10 pDPS= {dps}',
+                    report=dict(object_key=f'simc_agent_results/simc_task_{run.task_id}_run_{run.pk}.html',
+                                size=len(report), sha256=digest))
+                with patch('botend.services.simc_agent_oss.verify_uploaded_report'), patch(
+                        'botend.services.simc_agent_oss.download_report_html', return_value=(report, digest)):
+                    complete_run(run.pk, meta, auth)
+            scenes.sim.maintain_simulations()
+
+        with self.settings(SIMC_AGENT_REQUIRED_REVISION='a' * 40, ALLOWED_HOSTS=['testserver'],
+                           OSS_CONFIG={'base_url': 'https://reports.example'}):
+            private()
+            execute(3, 1500, timeout=True)
+            self.assertFalse(self.step()['queued'])
+            result = self.step(retry=True)
+            self.assertIn('Wrong specialization', result['rejected'][0]['reason'])
+            self.assertEqual(result['queued'], [[candidate.pk, 'screen']])
+            self.assertFalse(self.step(retry=True)['queued'])
+            execute(1, 1500)
+            private()
+            self.assertEqual(len(self.step()['queued']), 2)
+            execute(2, 10000)
+            private()
+            self.assertEqual(self.step('publish')['dps'], 200)
+            self.assertEqual(self.step('publish')['status'], '已发布')
+            self.apl.refresh_from_db()
+            self.assertTrue(self.apl.ptr_prepared_allows_talent(good))
+            self.assertFalse(self.apl.ptr_prepared_allows_talent(bad))
+            self.assertEqual(self.apl.content_for_talent(good), variant)
+            self.assertEqual(_read_queryset().get(config=self.config).talent_id, candidate.pk)
 
     def test_batch_freezes_four_coordinates_and_top_two_even_if_statistics_change(self):
         from botend.management.commands.select_simc_scene import coordinates
@@ -429,11 +548,15 @@ class SceneSelectionTests(TestCase):
             agent.save()
             return 'Bearer ' + key
 
-        self.template.content = '{player_config}\niterations={iterations}'
+        from pathlib import Path
+        self.template.content = Path('LMonitor/simc_template.txt').read_text(encoding='utf-8')
         self.template.save()
         auth, foreign = token(self.agent), token(other)
         payload = dict(instance_id='fixture', agent_revision='a' * 40)
-        self.step(agent_id=self.agent.pk)
+        self.alt.talent = 'A' * 40
+        self.alt.save()
+        with patch.object(scenes, 'sources', return_value=[(self.alt.talent, dict(label='站内统计', statistical=True))]):
+            self.step(agent_id=self.agent.pk, agent_validation=True)
         self.dispatch()
         with self.settings(SIMC_AGENT_REQUIRED_REVISION='a' * 40, ALLOWED_HOSTS=['testserver'],
                            OSS_CONFIG={'base_url': 'https://reports.example'}):
@@ -444,6 +567,9 @@ class SceneSelectionTests(TestCase):
                 self.assertIsNotNone(job, list(SimulationRun.objects.values('status', 'error_detail')))
                 self.assertEqual(job['scene_sha256'], 'b' * 64)
                 run = SimulationRun.objects.get(pk=job['run_id'])
+                if run.task.talent_string_id == self.alt.pk:
+                    self.assertTrue(run.resource_manifest['scene_strict'])
+                    self.assertIn('talents=' + self.alt.talent, job['input'])
                 claim = run.resource_manifest['scene_claim']
                 self.assertEqual(claim, scenes.measured_claim(self.agent, False))
                 report = '<html>DPS=1234</html>'

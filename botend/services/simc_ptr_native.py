@@ -15,7 +15,7 @@ from botend.services.simc_apl.parser import parse
 from botend.services.simc_apl.semantic import analyze
 from botend.services.simc_hero_talents import _simc_spec_identity
 from botend.services.simc_player_config import EQUIPMENT_SLOT_ALIASES, EQUIPMENT_SLOTS, SUPPORTED_ACTORS, _parse_line
-from botend.wow.talents.build_code import TalentBuildCodeDecoder, _build_node_key
+from botend.wow.talents.build_code import TalentBuildCodeDecoder, TalentBuildCodeEncoder, _build_node_key
 from botend.wow.talents.grants import DB2_GRANT_TABLES, derive_granted_entries, derive_hidden_spec_nodes
 
 
@@ -150,10 +150,22 @@ def observed_selection(spec, code, nodes):
     if not TalentBuildCodeDecoder.matches_spec(code, *_simc_spec_identity(spec)):
         raise ValueError('天赋串头部与目标专精不符')
     states = TalentBuildCodeDecoder.decode_node_states(code, nodes)
-    entries, hero_ids = {}, set()
+    subtrees = {n['db2_subtree_id'] for n in nodes if n.get('tree_type') == 'hero' and n.get('db2_subtree_id')}
+    active = TalentBuildCodeEncoder.selected_hero_subtree(nodes, states, subtrees)
+    hero_ids = {n['db2_subtree_id'] for n in nodes if n.get('tree_type') == 'hero'
+                and n.get('db2_subtree_id') and states.get(_build_node_key(n), {}).get('purchased')}
+    if active:
+        hero_ids.add(active)
+    if len(hero_ids) != 1:
+        raise ValueError('观测构建未解析出唯一英雄天赋树')
+    entries = {}
     for node in nodes:
         state = states.get(_build_node_key(node))
         if not state:
+            continue
+        # 未启用的另一树也可能携带赠送位，该位不计入实际选点。
+        if (node.get('tree_type') == 'hero' and node.get('db2_subtree_id')
+                and node['db2_subtree_id'] not in hero_ids and state.get('purchased') is False):
             continue
         options = node.get('choice_options') or ()
         apex = node.get('apex_entries') or ()
@@ -166,9 +178,13 @@ def observed_selection(spec, code, nodes):
                 raise ValueError('观测构建的选择节点无法解析')
             selected = (options[index],)
         else:
-            if options and not apex:
-                raise ValueError('观测构建缺少选择节点选项')
             selected = apex or (node,)
+            if options and not apex:
+                # 跨节点共享同一条目的别名，只有当前节点的唯一记录可用。
+                selected = [o for o in options if o.get('node_id') == node.get('node_id')]
+                ids = {o.get('talent_id') for o in options}
+                if len(selected) != 1 or len(ids) != 1 or not selected[0].get('talent_id'):
+                    raise ValueError('观测构建缺少选择节点选项')
         for option in selected:
             if not remaining:
                 break
@@ -180,9 +196,7 @@ def observed_selection(spec, code, nodes):
             remaining -= rank
         if remaining:
             raise ValueError('观测构建的选点超过条目上限')
-        if node.get('tree_type') == 'hero' and node.get('db2_subtree_id'):
-            hero_ids.add(node['db2_subtree_id'])
-    if not entries or len(hero_ids) != 1:
+    if not entries:
         raise ValueError('观测构建未解析出唯一英雄天赋树')
     return next(iter(hero_ids)), entries
 

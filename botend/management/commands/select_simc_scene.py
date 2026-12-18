@@ -70,10 +70,13 @@ class Command(BaseCommand):
         parser.add_argument('--evidence', type=Path)
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument('--binary', type=Path)
+        mode.add_argument('--agent-validation', action='store_true', help='用指定节点的严格初筛验证新增候选')
         mode.add_argument('--export-validation', type=Path, help='预演时导出目标机校验请求')
         mode.add_argument('--validation-results', type=Path, help='执行时读取受信目标机的原始回执')
 
     def handle(self, **opts):
+        if opts['agent_validation'] and not opts['agent']:
+            raise CommandError('节点校验须明确指定 --agent')
         if opts['export_validation'] and opts['action'] != 'preview':
             raise CommandError('只允许预演时导出预检输入')
         if opts['validation_results'] and opts['action'] != 'run':
@@ -114,7 +117,8 @@ class Command(BaseCommand):
                     proof = evidence.get('ptr' if config.use_ptr else 'live', {}).get(config.spec_key)
                 result = advance(*row, action=opts['action'], user_id=opts['user'], retry=opts['retry'],
                                  evidence=proof, binary=opts['binary'], batch=batch, agent_id=opts['agent'],
-                                 export_dir=opts['export_validation'], receipts=opts['validation_results'])
+                                 export_dir=opts['export_validation'], receipts=opts['validation_results'],
+                                 agent_validation=opts['agent_validation'])
             except (RuntimeError, ValueError, ObjectDoesNotExist, MultipleObjectsReturned, OSError, KeyError) as exc:
                 failures += 1
                 result = dict(coordinate=row, error=f'未推进场景：{exc}')

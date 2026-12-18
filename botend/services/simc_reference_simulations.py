@@ -288,7 +288,8 @@ def dispatch_snapshot(config, row, scene):
     if row.selection['identity'] != identity(config, row.selection['identity']['agent']):
         raise ValueError('模拟器版本已变化')
     return candidate_snapshot(config, row.profile, row.talent, row.apl, scene,
-                              row.selection['baseline'], row.selection['stage'])
+                              row.selection['baseline'], row.selection['stage'],
+                              row.selection.get('source', {}).get('agent_probe'))
 
 
 def maintain_simulations(batch_size=5):
@@ -336,7 +337,10 @@ def maintain_simulations(batch_size=5):
             current = dispatch_snapshot(config, row, scene)
             if current != normalized_snapshot(row.snapshot):
                 raise ValueError('配置已更新，请重新生成当前组合')
-            kwargs = dict(user_id=row.requested_by_id, profile_id=row.profile_id, talent_string_id=row.talent_id,
+            probe = (row.selection or {}).get('source', {}).get('agent_probe')
+            # 保留原有的公开资源权限检查。仅专用任务允许替换冻结的候选天赋。
+            talent_id = row.selection['baseline'] if probe else row.talent_id
+            kwargs = dict(user_id=row.requested_by_id, profile_id=row.profile_id, talent_string_id=talent_id,
                           apl_id=row.apl_id, template_id=config.template_id, backend_id=config.backend_id, is_admin=True)
             prepared = tasks.prepare_task_creation(**kwargs)
             with transaction.atomic():
@@ -354,6 +358,12 @@ def maintain_simulations(batch_size=5):
                     mode='normal', simulation_params=row.snapshot['simulation_params'],
                     is_benchmark_task=True, benchmark_queue_priority=20, ptr_reference=config.use_ptr,
                 )
+                if probe:
+                    talent = SimcTalentString.objects.select_for_update().get(pk=locked.talent_id)
+                    task.talent_string = talent
+                    task.talent_version = tasks._create_or_reuse_version(
+                        'talent', talent.pk, tasks._build_talent_payload(talent))
+                    task.save(update_fields=['talent_string', 'talent_version'])
                 actual = {kind: [getattr(task, f'{kind}_version').resource_id,
                                  getattr(task, f'{kind}_version').content_hash]
                           for kind in ('profile', 'talent', 'apl', 'template')}
