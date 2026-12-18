@@ -748,6 +748,67 @@ class SimcAgentJobAPITests(TestCase):
             attempt(900)
         attempt(300, ptr=False)
 
+    @override_settings(SIMC_AGENT_RUN_TIMEOUT_SECONDS=300)
+    def test_live_timeout_extension_requires_two_matching_scene_finals(self):
+        from botend.models import (SimcReferenceSimulation, SimcReferenceSimulationConfig,
+                                   SimcReferenceSimulationSettings)
+
+        settings_row, _ = SimcReferenceSimulationSettings.objects.get_or_create(use_ptr=False)
+        config = SimcReferenceSimulationConfig.objects.create(
+            settings=settings_row, spec_key='warrior_fury', use_ptr=False)
+        scene = settings_row.scenarios.create(name='五目标')
+        version = dict(agent=self.agent.pk, ptr=False, revision='a' * 40,
+                       build='12.1.7.71423', sha256='b' * 64)
+        self.agent.current_version = version['revision']
+        self.agent.capabilities = dict(scene_binary=dict(
+            binary_identity_status='ok', binary_revision=version['revision'],
+            binary_sha256=version['sha256'], dbc_build=version['build']))
+        self.agent.save()
+
+        talent = SimcTalentString.objects.create(
+            name='复赛天赋', spec='fury', talent='A' * 40, owner_user_id=1)
+        talent_version = SimcResourceVersion.objects.create(
+            resource_type='talent', resource_id=talent.pk, content_hash='t' * 64,
+            payload={'name': talent.name, 'spec': talent.spec, 'talent': talent.talent})
+
+        def attempt(expected, stage='final', batch='one', error='SimC execution timed out'):
+            task = self.task()
+            task.profile_version, _ = SimcResourceVersion.objects.get_or_create(
+                resource_type='profile', resource_id=task.profile_id, content_hash='l' * 64,
+                defaults={'payload': dict(task.profile_version.payload, use_ptr=False)})
+            task.is_benchmark_task = True
+            task.queue_priority = SimcTask.QUEUE_PRIORITY_BENCHMARK_NORMAL
+            task.talent_string, task.talent_version = talent, talent_version
+            task.save(update_fields=['profile_version', 'queue_priority', 'is_benchmark_task',
+                                     'talent_string', 'talent_version'])
+            selection = dict(identity=version, batch=batch, stage=stage,
+                             source=dict(agent_probe=True)) if stage else None
+            ref = SimcReferenceSimulation.objects.create(
+                config=config, task=task, scenario=scene, signature='c' * 64, selection=selection,
+                requested_by_id=1, status='submitted')
+            response = self.claim()
+            self.assertEqual(response.status_code, 200, response.content)
+            job = response.json()
+            self.assertEqual(job['timeout_seconds'], expected)
+            if stage:
+                self.assertIn('strict_parsing=1', job['input'])
+            result = self.complete(job, status='failed', stderr=error)
+            self.assertEqual(result.status_code, 200, result.content)
+            ref.status = 'failed'
+            ref.save(update_fields=['status'])
+            return job['input'].replace(job['output_filename'], 'output.html'), job['threads']
+
+        for stage in (None, 'screen'):
+            for _ in range(3):
+                attempt(300, stage=stage)
+        original = attempt(300)
+        attempt(300)
+        self.assertEqual(attempt(600), original)
+        attempt(300, batch='other')
+        attempt(300, error='Agent 租约过期')
+        attempt(300)
+        attempt(300)
+
     def test_claim_initializes_and_freezes_safe_input(self):
         task = self.task()
         task.result_file = ('a' * 32) + '.html'

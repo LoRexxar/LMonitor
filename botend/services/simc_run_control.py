@@ -413,29 +413,37 @@ def claim_run(payload, authorization):
 
 
 def _claim_timeout(task, resolved, runs):
-    """只延长连续执行超时的 PTR 公开单项，不改变模拟输入或租约。"""
+    """仅为连续执行超时的 PTR 公开单项及正式服同批复赛延长执行时间。"""
     default = max(1, int(getattr(settings, 'SIMC_AGENT_RUN_TIMEOUT_SECONDS', 300)))
-    if (default >= 600 or not task.is_benchmark_task or task.mode != 'normal'
-            or len(runs) != 1 or resolved.profile_payload.get('use_ptr') is not True):
+    if default >= 600 or not task.is_benchmark_task or task.mode != 'normal' or len(runs) != 1:
+        return default
+    ptr = resolved.profile_payload.get('use_ptr')
+    if not isinstance(ptr, bool) or (not ptr and not (runs[0].resource_manifest or {}).get('scene_required')):
         return default
 
     reference = SimcReferenceSimulation.objects.filter(
-        task_id=task.pk, status='submitted', config__use_ptr=True,
-        config__settings__use_ptr=True, scenario__isnull=False,
-    ).values('pk', 'config_id', 'scenario_id', 'signature').first()
+        task_id=task.pk, status='submitted', config__use_ptr=ptr,
+        config__settings__use_ptr=ptr, scenario__isnull=False,
+    ).values('pk', 'config_id', 'scenario_id', 'signature', 'selection').first()
     if not reference or not reference['signature']:
         return default
+    selection = reference['selection'] or {}
+    if not ptr and (selection.get('stage') != 'final' or not selection.get('batch')):
+        return default
 
-    # 先取最近两次，再判定失败原因。任何其他结果都中断连续超时。
+    # 先取相邻两条再核对，避免跳过成功、其他批次或非超时失败。
     previous = list(SimcReferenceSimulation.objects.filter(
         pk__lt=reference['pk'], config_id=reference['config_id'],
         scenario_id=reference['scenario_id'], signature=reference['signature'],
-    ).order_by('-pk').values_list('task_id', 'status')[:2])
-    if len(previous) != 2 or any(not pk or status != 'failed' for pk, status in previous):
+    ).order_by('-pk').values('task_id', 'status', 'selection')[:2])
+    if len(previous) != 2 or any(row['status'] != 'failed' or not row['task_id'] or
+                                 (not ptr and row['selection'] != selection) for row in previous):
         return default
 
     # 公开记录只保存通用错误。按任务索引读取 Agent 完成回报，避免排序快照或错误正文。
-    remaining = {pk for pk, _ in previous}
+    remaining = {row['task_id'] for row in previous}
+    if len(remaining) != 2:
+        return default
     failures = SimulationRun.objects.filter(task_id__in=remaining).order_by().values_list(
         'task_id', 'status', 'completion_id', 'error_detail')[:3]
     for task_id, status, completion_id, error in failures:
