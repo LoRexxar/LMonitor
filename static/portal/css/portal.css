@@ -1043,6 +1043,119 @@ body {
     text-overflow: ellipsis;
 }
 
+/* 首页热议 */
+#section-nga {
+    --nga-ink: #202b40;
+    --nga-muted: #617087;
+    --nga-rule: #e7ebf1;
+    --nga-amber: #a45505;
+    --nga-link: #4f46c5;
+    --nga-hover: #f6f7fc;
+}
+.portal-theme-dark #section-nga {
+    --nga-ink: #edf1fa;
+    --nga-muted: #a0afc5;
+    --nga-rule: #303d53;
+    --nga-amber: #ffbf61;
+    --nga-link: #b8baff;
+    --nga-hover: #202d43;
+}
+#section-nga::after { background: none; }
+#section-nga .nga-heading,
+#section-nga h2,
+#section-nga #nga-more,
+#section-nga .nga-discussion,
+#section-nga .nga-meta,
+#section-nga .nga-replies > * {
+    display: flex;
+    align-items: center;
+}
+#section-nga .nga-heading {
+    justify-content: space-between;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--nga-rule);
+}
+#section-nga h2 {
+    gap: 9px;
+    margin: 0;
+    color: var(--nga-ink);
+    font-size: 17px;
+    font-weight: 700;
+}
+#section-nga h2 svg, #section-nga .nga-popular { color: var(--nga-amber); }
+#section-nga #nga-more {
+    gap: 6px;
+    min-height: 32px;
+    font-size: 13px;
+    color: var(--nga-link);
+}
+#section-nga #nga-more span { font-size: 17px; }
+#section-nga #nga-more:hover { text-decoration: underline; }
+#section-nga :is(a, button):focus-visible {
+    outline: 2px solid var(--nga-link);
+    outline-offset: 2px;
+    border-radius: 4px;
+}
+#nga-list > :not(.nga-grid) { padding: 20px 0; font-size: 14px; }
+#section-nga .nga-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
+#section-nga .nga-discussion {
+    gap: 10px;
+    padding: 10px 0;
+    color: var(--nga-muted);
+}
+#section-nga .nga-discussion + .nga-discussion { border-top: 1px solid var(--nga-rule); }
+#section-nga .nga-copy { flex: 1; min-width: 0; }
+#section-nga .nga-title {
+    color: var(--nga-ink);
+    font-size: 15px;
+    line-height: 1.5;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+#section-nga .nga-meta { margin-top: 3px; font-size: 12px; line-height: 18px; }
+#section-nga .nga-meta span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+#section-nga time { flex: none; font-variant-numeric: tabular-nums; }
+#section-nga .nga-meta span + time::before { content: "·"; margin: 0 7px; }
+#section-nga .nga-replies > * {
+    gap: 5px;
+    min-height: 44px;
+    min-width: 48px;
+    justify-content: flex-end;
+    padding: 0 3px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: 600 13px/1.4 ui-monospace, Consolas, monospace;
+    border-radius: 6px;
+}
+#section-nga .nga-bubble { width: 16px; height: 16px; }
+#section-nga .nga-replies > * > span { min-width: 3ch; text-align: right; }
+#section-nga button { cursor: pointer; }
+#section-nga button:is(:hover, [aria-expanded="true"]) {
+    background: var(--nga-hover);
+    color: var(--nga-link);
+}
+#section-nga a.nga-title:is(:hover, :focus-visible) { color: var(--nga-link); }
+@media (max-width: 767px) {
+    #section-nga { scroll-margin-top: 9.25rem; }
+}
+@media (min-width: 768px) and (max-width: 1260px) {
+    #section-nga { scroll-margin-top: 7.5rem; }
+}
+@media (min-width: 768px) {
+    #section-nga .nga-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        column-gap: 40px;
+        position: relative;
+    }
+    #section-nga .nga-grid::before {
+        content: "";
+        position: absolute;
+        inset: 12px auto 6px 50%;
+        border-left: 1px solid var(--nga-rule);
+    }
+    #section-nga .nga-discussion:nth-child(2) { border-top: 0; }
+}
 /* Homepage-only non-modal NGA preview; keep the NGA page tooltip separate. */
 .portal-nga-preview {
   position: fixed;

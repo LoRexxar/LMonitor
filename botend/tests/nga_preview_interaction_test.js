@@ -27,7 +27,7 @@ function setup({fine = true} = {}) {
   document.createElement = tag => new Element(tag);
   document.getElementById = id => ids.get(id) || null;
   const window = new Element(); window.innerWidth = 800; window.innerHeight = 600; window.matchMedia = () => ({matches: fine});
-  const context = vm.createContext({document, window, URL, console, AbortController,
+  const context = vm.createContext({document, window, URL, URLSearchParams, location: {search: ""}, console, AbortController,
     Date: class extends Date { static now() { return now; } },
     setTimeout(fn, ms) { timers.set(++next, {fn, at: now + ms}); return next; }, clearTimeout(id) { timers.delete(id); },
     fetch(url, opts = {}) { return new Promise((resolve, reject) => requests.push({url, opts, resolve, reject})); }});

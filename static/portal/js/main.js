@@ -349,6 +349,35 @@ function filterItems(items, q) {
   return (items || []).filter((it) => matchItem(it, q));
 }
 
+function renderNgaDiscussion(it) {
+  const title = escapeHtml(it.title || "无标题");
+  const url = escapeHtml(sanitizeHref(it.url || it.source_url || ""));
+  const link = url
+    ? `<a class="nga-title portal-line-clamp-2" href="${url}" target="_blank" rel="noreferrer">${title}</a>`
+    : `<span class="nga-title portal-line-clamp-2">${title}</span>`;
+  const author = escapeHtml(it.author || "");
+  const time = escapeHtml(String(it.time || it.publish_time || it.published_at || "").trim());
+  const shortTime = time.replace(/^\d{4}-(\d{2}-\d{2})[ T](\d{2}:\d{2})(?::\d{2})?$/, "$1 $2");
+  const count = Number(it.reply_count);
+  const known = it.reply_count != null && it.reply_count !== "" && Number.isSafeInteger(count) && count >= 0;
+  const label = known ? `${count} 回复` : "回复数未知";
+  const replies = `${svgIcon("icon-chat", "nga-bubble")}<span>${known ? count : "—"}</span>`;
+  const control = it.id
+    ? `<button type="button" data-nga-preview-toggle aria-haspopup="dialog" aria-controls="nga-hover-tooltip"
+         aria-expanded="false" aria-label="${label}，预览主楼：${title}" title="预览主楼">${replies}</button>`
+    : `<span title="${label}">${replies}</span>`;
+  return `<div class="nga-discussion"${it.id ? ` data-nga-article-id="${escapeHtml(it.id)}"` : ""}>
+    <div class="nga-copy">
+      ${link}
+      <div class="nga-meta">
+        ${author ? `<span title="${author}">${author}</span>` : ""}
+        ${time ? `<time title="${time}" aria-label="${time}">${shortTime}</time>` : ""}
+      </div>
+    </div>
+    <div class="nga-replies${known && count >= 50 ? " nga-popular" : ""}">${control}</div>
+  </div>`;
+}
+
 function renderSimpleList(containerId, items, opts) {
   if (containerId === "nga-list") closeNgaPreview();
   const el = document.getElementById(containerId);
@@ -364,8 +393,12 @@ function renderSimpleList(containerId, items, opts) {
     return;
   }
   const limit = typeof opts?.limit === "number" ? opts.limit : 12;
-  const asGrid = containerId === "nga-list";
-  const showReplyBadge = opts?.showReplyBadge === true || containerId === "nga-list";
+  if (containerId === "nga-list") {
+    el.innerHTML = `<div class="nga-grid">${filtered.slice(0, limit).map(renderNgaDiscussion).join("")}</div>`;
+    bindNgaHoverTooltips(el);
+    return;
+  }
+  const showReplyBadge = opts?.showReplyBadge === true;
   const isArticleList = containerId === "blueposts-list" || containerId === "wowhead-list";
   const html = filtered
     .slice(0, limit)
@@ -399,7 +432,7 @@ function renderSimpleList(containerId, items, opts) {
       if (reply) parts.push(reply);
       const meta = parts.join("");
 
-      const divider = asGrid ? "border-b border-slate-100" : (idx === 0 ? "" : "border-t border-slate-100");
+      const divider = idx === 0 ? "" : "border-t border-slate-100";
 
       const articleId = it.id;
       const articleLink = isArticleList && articleId ? `/portal/article/${articleId}/` : "";
@@ -428,19 +461,14 @@ function renderSimpleList(containerId, items, opts) {
         titleHtml = `<span class="block text-slate-900 font-medium ${titleClampCls}">${title}</span>`;
       }
 
-      const ngaHoverAttrs =
-        containerId === "nga-list" && articleId
-          ? ` data-nga-article-id="${escapeHtml(articleId)}"`
-          : "";
-      return `<div class="py-2 ${divider}"${ngaHoverAttrs}>
+      return `<div class="py-2 ${divider}">
         ${titleHtml}
         ${meta ? `<div class="mt-1 text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1">${meta}</div>` : ""}
       </div>`;
     })
     .join("");
 
-  el.innerHTML = asGrid ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-x-6">${html}</div>` : html;
-  if (containerId === "nga-list") bindNgaHoverTooltips(el);
+  el.innerHTML = html;
 }
 
 function renderSkeleton(containerId, lines = 8) {

@@ -161,22 +161,26 @@ console.log('副本本地筛选、搜索、缺失状态、巅峰逐人物链接�
 
 });
 
-test("NGA list: remove preview button and preserve post metadata", () => {
+test("NGA 热议通过回复数预览并保留原文链接", () => {
   const list = {innerHTML: '', querySelectorAll() { return []; }};
-  const context = vm.createContext({console, URL, clearTimeout,
+  const context = vm.createContext({console, URL, URLSearchParams, location: {search: ""}, clearTimeout,
     document: {addEventListener() {}, getElementById() { return list; }},
     window: {addEventListener() {}},
   });
   vm.runInContext(source, context);
   context.renderSimpleList('nga-list', [{id: 123, title: '讨论帖',
-    url: 'https://bbs.nga.cn/read.php?tid=123', author: '作者', source: '职业讨论', reply_count: 42}]);
-  assert.doesNotMatch(list.innerHTML, /data-nga-preview-toggle|>预览<|<button/);
+    url: 'https://bbs.nga.cn/read.php?tid=123', author: '作者', source: 'nga', publish_time: '2026-12-18 10:15:23', reply_count: 42}]);
+  assert.match(list.innerHTML, /<button type="button" data-nga-preview-toggle/);
   assert.match(list.innerHTML, /href="https:\/\/bbs\.nga\.cn\/read\.php\?tid=123"/);
   assert.match(list.innerHTML, /讨论帖/);
   assert.match(list.innerHTML, /作者/);
-  assert.match(list.innerHTML, /职业讨论/);
+  assert.doesNotMatch(list.innerHTML, />nga</);
+  assert.match(list.innerHTML, /aria-label="2026-12-18 10:15:23">12-18 10:15</);
   assert.match(list.innerHTML, /42 回复/);
   assert.match(list.innerHTML, /data-nga-article-id="123"/);
+  context.renderSimpleList('nga-list', [{id: 1, reply_count: 0}, {id: 2}]);
+  assert.match(list.innerHTML, /0 回复/);
+  assert.match(list.innerHTML, /回复数未知/);
 });
 
 test("today digest: selection, visibility, expansion and escaping", async () => {
