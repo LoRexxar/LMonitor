@@ -23,7 +23,7 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare
 
 from botend.models import (
-    SimcAgent, SimcBenchmarkCase, SimcTask, SimcTaskArtifact, SimulationRun,
+    SimcAgent, SimcBenchmarkCase, SimcReferenceSimulation, SimcTask, SimcTaskArtifact, SimulationRun,
 )
 from botend.services.simc_agent_control import AgentAPIError, TOKEN_HASH_PREFIX, authenticate_bearer
 from botend.services.simc_benchmark_scheduler import reconcile_execution_for_task
@@ -401,6 +401,40 @@ def claim_run(payload, authorization):
     raise AgentAPIError(first_error, 409)
 
 
+def _claim_timeout(task, resolved, runs):
+    """只延长连续执行超时的 PTR 公开单项，不改变模拟输入或租约。"""
+    default = max(1, int(getattr(settings, 'SIMC_AGENT_RUN_TIMEOUT_SECONDS', 300)))
+    if (default >= 600 or not task.is_benchmark_task or task.mode != 'normal'
+            or len(runs) != 1 or resolved.profile_payload.get('use_ptr') is not True):
+        return default
+
+    reference = SimcReferenceSimulation.objects.filter(
+        task_id=task.pk, status='submitted', config__use_ptr=True,
+        config__settings__use_ptr=True, scenario__isnull=False,
+    ).values('pk', 'config_id', 'scenario_id', 'signature').first()
+    if not reference or not reference['signature']:
+        return default
+
+    # 先取最近两次，再判定失败原因。任何其他结果都中断连续超时。
+    previous = list(SimcReferenceSimulation.objects.filter(
+        pk__lt=reference['pk'], config_id=reference['config_id'],
+        scenario_id=reference['scenario_id'], signature=reference['signature'],
+    ).order_by('-pk').values_list('task_id', 'status')[:2])
+    if len(previous) != 2 or any(not pk or status != 'failed' for pk, status in previous):
+        return default
+
+    # 公开记录只保存通用错误。按任务索引读取 Agent 完成回报，避免排序快照或错误正文。
+    remaining = {pk for pk, _ in previous}
+    failures = SimulationRun.objects.filter(task_id__in=remaining).order_by().values_list(
+        'task_id', 'status', 'completion_id', 'error_detail')[:3]
+    for task_id, status, completion_id, error in failures:
+        if (task_id not in remaining or status != 'failed' or not completion_id
+                or (error or '').rstrip().rpartition('\n')[2] != 'SimC execution timed out'):
+            return default
+        remaining.remove(task_id)
+    return default if remaining else 600
+
+
 def _claim_task(task_id, discovered_agent, authorization, instance_id):
     with transaction.atomic():
         task = None
@@ -527,6 +561,7 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
     # Reserve capacity before releasing locks, but never deliver the token until
     # hero facts from this exact input have been frozen under the same live fence.
     manifest = _enrich_frozen_manifest(resolved, code, manifest)
+    timeout = _claim_timeout(task, resolved, locked_runs)
     with transaction.atomic():
         try:
             task = SimcTask.objects.select_for_update().get(pk=task.pk)
@@ -574,7 +609,6 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
         run.save(update_fields=['resource_manifest', 'lease_heartbeat_at', 'lease_expires_at'])
         agent.last_seen_at = now
         agent.save(update_fields=['last_seen_at', 'updated_at'])
-        timeout = max(1, int(getattr(settings, 'SIMC_AGENT_RUN_TIMEOUT_SECONDS', 300)))
         return {
             'run_id': run.pk, 'task_id': task.pk, 'sequence': run.sequence,
             'input': code, 'input_hash': digest, 'output_filename': _output_filename(run),

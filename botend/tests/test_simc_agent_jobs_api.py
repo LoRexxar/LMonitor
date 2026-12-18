@@ -687,6 +687,67 @@ class SimcAgentJobAPITests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()['task_id'], task.pk)
 
+    @override_settings(SIMC_AGENT_RUN_TIMEOUT_SECONDS=300)
+    def test_claim_extends_only_consecutive_ptr_reference_timeouts(self):
+        from botend.models import (SimcReferenceSimulation, SimcReferenceSimulationConfig,
+                                   SimcReferenceSimulationSettings)
+
+        settings_row, _ = SimcReferenceSimulationSettings.objects.get_or_create(use_ptr=True)
+        config = SimcReferenceSimulationConfig.objects.create(
+            settings=settings_row, spec_key='warrior_fury', use_ptr=True)
+        other_config = SimcReferenceSimulationConfig.objects.create(
+            settings=settings_row, spec_key='warrior_arms', use_ptr=True)
+        scene = settings_row.scenarios.create(name='多目标')
+        other = settings_row.scenarios.create(name='另一场景')
+        signature = 'a' * 64
+        timeout = 'SimC execution timed out'
+
+        def attempt(expected, *, scenario=scene, key=signature, error=timeout, ptr=True,
+                    public=True, benchmark=True, owner=config):
+            task = self.task()
+            if ptr:
+                task.profile_version, _ = SimcResourceVersion.objects.get_or_create(
+                    resource_type='profile', resource_id=task.profile_id, content_hash='p' * 64,
+                    defaults={'payload': dict(task.profile_version.payload, use_ptr=True)})
+            if benchmark:
+                task.is_benchmark_task = True
+                task.queue_priority = SimcTask.QUEUE_PRIORITY_BENCHMARK_NORMAL
+            task.save(update_fields=['profile_version', 'queue_priority', 'is_benchmark_task'])
+            if public:
+                ref = SimcReferenceSimulation.objects.create(
+                    config=owner, task=task, scenario=scenario, signature=key,
+                    requested_by_id=1, status='submitted')
+            response = self.claim()
+            self.assertEqual(response.status_code, 200, response.content)
+            job = response.json()
+            self.assertEqual(job['task_id'], task.pk)
+            self.assertEqual(job['timeout_seconds'], expected)
+            self.assertEqual(job['input_hash'], hashlib.sha256(job['input'].encode()).hexdigest())
+            self.assertEqual(task.simulation_runs.count(), 1)
+            result = self.complete(job, status='failed' if error else 'completed', stderr=error)
+            self.assertEqual(result.status_code, 200, result.content)
+            self.assertEqual(task.simulation_runs.get().status, 'failed' if error else 'completed')
+            if public:
+                ref.status = 'failed' if error else 'completed'
+                ref.save(update_fields=['status'])
+            return job['input'].replace(job['output_filename'], 'output.html'), job['threads']
+
+        original = attempt(300)
+        attempt(300, error='warning\n' + timeout)
+        attempt(300, scenario=other)
+        attempt(300, key='b' * 64)
+        attempt(300, owner=other_config)
+        attempt(300, public=False)
+        attempt(300, public=False, benchmark=False)
+        self.assertEqual(attempt(600, error='other failure'), original)
+        attempt(300)
+        attempt(300, error='')
+        attempt(300)
+        attempt(300)
+        with self.settings(SIMC_AGENT_RUN_TIMEOUT_SECONDS=900):
+            attempt(900)
+        attempt(300, ptr=False)
+
     def test_claim_initializes_and_freezes_safe_input(self):
         task = self.task()
         task.result_file = ('a' * 32) + '.html'
@@ -1070,7 +1131,7 @@ class SimcAgentJobAPITests(TestCase):
 
     def complete(self, job, status='completed', completion_id='completion-1',
                  report=b'<html>DPS=1234</html>', token=None, instance='instance-a',
-                 verify_report=True):
+                 verify_report=True, stderr=''):
         report_identity = None
         if status == 'completed' and report is not None:
             report_identity = {
@@ -1084,7 +1145,7 @@ class SimcAgentJobAPITests(TestCase):
             'lease_token': job['lease_token'], 'instance_id': instance,
             'completion_id': completion_id, 'status': status,
             'stdout': 'Player: Agent\nDPS=1234 DPS-Error=1/0.1%\n  bloodthirst Count=10 pDPS= 1234',
-            'stderr': '', 'report': report_identity,
+            'stderr': stderr, 'report': report_identity,
         }
         path = f"/api/simc-agent/v1/jobs/{job['run_id']}/complete/"
         if not verify_report:
