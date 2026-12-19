@@ -10,6 +10,7 @@ from django.db import transaction
 
 from botend.constants.wow import RACE_CN, SPEC_ROLE
 from botend.models import SimcProfile, SimcTalentString
+from botend.services.simc_resource_names import spec_title
 from botend.services.log_talent_analysis import prepare_log_talents
 from botend.services.ptr_mplus_selection import get_ptr_mplus_config, select_all_spec_samples_from_db
 from botend.services.ptr_mplus_spec_stats import _enrich_ptr_logs, _log_record, resolve_ptr_talent_provider
@@ -245,7 +246,7 @@ def _save_recovery(spec_key, class_name, actor, talents):
         SimcProfile.objects.update_or_create(
             system_key=key, user_id=None, source=SimcProfile.SOURCE_WCL,
             defaults={'spec': spec_key, 'class_name': class_name, 'version': '12.2', 'profile_set': 'MID3',
-                      'use_ptr': True, 'name': f'[PTR 日志] {spec_key} 实战配装',
+                      'use_ptr': True, 'name': spec_title(spec_key, True) + ' · 日志',
                       'player_equipment': actor, 'talent': '', 'is_active': True,
                       'player_config_mode': 'manual_equipment'},
         )
@@ -258,7 +259,7 @@ def _save_recovery(spec_key, class_name, actor, talents):
             SimcTalentString.objects.update_or_create(
                 system_key=talent_key, owner_user_id=None, is_system=True,
                 defaults={'spec': spec_key, 'talent': code, 'hero_talent_names': heroes,
-                          'name': f'[PTR 日志] {spec_key} {hero_label} #{rank}',
+                          'name': f'{hero_label} · PTR 日志 {rank}',
                           'is_active': True, 'is_selectable': True},
             )
         SimcTalentString.objects.filter(

@@ -12,6 +12,7 @@ from botend.models import (
     SimcApl, SimcBackendBinary, SimcContentTemplate, SimcProfile, SimcSkillDamageSnapshot,
     SimcTalentString, SimcTask,
 )
+from botend.services.simc_resource_names import spec_title
 from botend.services import simc_task_service as tasks
 from botend.services.simc_ptr_inputs import ALL_SPECS, PREFIX, SOURCE
 
@@ -206,7 +207,7 @@ def _publish(apl, winner, evidence):
         scope.pop('inactive_hero_buff_conditions', None)
         scope.pop('unavailable_talent_conditions', None)
         scope.pop('unavailable_buff_conditions', None)
-        apl.name = f'[PTR 12.2] {apl.spec} 实测择优 APL'
+        apl.name = spec_title(apl.spec, True) + ' · 优选'
     apl.content = winner.content
     apl.validated_content_hash = sha256(apl.content.encode()).hexdigest()
     apl.validation_status = SimcApl.VALIDATION_VALID

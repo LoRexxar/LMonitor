@@ -11,6 +11,7 @@ from botend.constants.simc_specs import (
     SIMC_REQUIRED_PROFILE_SPECS as REQUIRED_PROFILE_SPECS,
 )
 from botend.models import SimcProfile, SimcTalentString, SimcReferenceSimulationConfig
+from botend.services.simc_resource_names import spec_title
 from botend.services.simc_player_config import validate_default_player_baseline, validate_player_baseline
 from botend.services.simc_hero_talents import resolve_hero_talent_names
 
@@ -151,7 +152,6 @@ class Command(BaseCommand):
         if not primary_available:
             self.stderr.write(self.style.WARNING(f'{profile_set} 的 Profile 目录不存在，使用 {profile_sources[0][1]}'))
         key_prefix = 'simc_upstream:ptr:' if use_ptr else 'simc_upstream:'
-        name_prefix = '[PTR] ' if use_ptr else ''
         imported = skipped = errors = 0
         validated = []
         seen = set()
@@ -256,7 +256,7 @@ class Command(BaseCommand):
                         defaults={
                             'user_id': None,
                             'source': SimcProfile.SOURCE_SIMC_UPSTREAM,
-                            'name': f'{name_prefix}{current_profile_set} 默认玩家 {spec_key}',
+                            'name': f'{spec_title(spec_key, use_ptr)} · {current_profile_set}',
                             'class_name': class_name,
                             'version': current_profile_version,
                             'profile_set': current_profile_set,
@@ -279,7 +279,7 @@ class Command(BaseCommand):
                         defaults={
                             'owner_user_id': None,
                             'is_system': True,
-                            'name': f'{name_prefix}{current_profile_set} 默认天赋 {spec_key}',
+                            'name': f'{" / ".join(hero_talent_names) or spec_title(spec_key)} · {"PTR " if use_ptr else ""}{current_profile_set}',
                             'spec': spec_key,
                             'talent': talent_string,
                             'hero_talent_names': hero_talent_names,

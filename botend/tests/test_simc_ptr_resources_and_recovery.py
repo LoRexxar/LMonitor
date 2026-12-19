@@ -93,7 +93,7 @@ class PtrImporterTests(TestCase):
 
         ptr_profile.refresh_from_db()
         self.assertEqual((ptr_profile.profile_set, ptr_profile.version), ('MID3', '12.2'))
-        self.assertTrue(ptr_profile.name.startswith('[PTR]'))
+        self.assertEqual(ptr_profile.name, 'PTR 狂怒战士 · MID3')
         self.assertIn('id=333333', resolve_attribute_player_baseline(SPEC, use_ptr=True))
         self.assertIn('id=222222', resolve_attribute_player_baseline(SPEC))
         self.assertEqual(SimcTalentString.objects.get(system_key=ptr_profile.system_key).talent, 'PTR_BUILD')
@@ -216,7 +216,7 @@ class WclRecoveryTests(TestCase):
     def add_log(self, index, *, choice, gear, keystone_level=18, race=None):
         code = f'ptr{index}'
         fight = PtrMplusFight.objects.create(
-            report_code=code, fight_id=1, encounter_id=1252, keystone_level=keystone_level,
+            report_code=code, fight_id=1, encounter_id=162811, keystone_level=keystone_level,
             fight_started_at=timezone.now(), fetch_status='fetched',
         )
         name = f'战士{index}'
@@ -309,7 +309,7 @@ class WclRecoveryTests(TestCase):
             talent = SimcTalentString.objects.get(system_key=f'wcl_ptr:{SPEC}:{rank}')
             decoded = TalentBuildCodeDecoder.decode_node_states(talent.talent, nodes)
             self.assertEqual(decoded[f'class:{entry}']['points'], 1)
-            self.assertIn('屠戮者', talent.name)
+            self.assertEqual(talent.name, f'屠戮者 · PTR 日志 {rank}')
         self.run_recovery(max_talents_per_spec=1)
         self.assertEqual(SimcProfile.objects.get(system_key=profile.system_key).pk, profile.pk)
         self.assertFalse(SimcTalentString.objects.get(system_key=f'wcl_ptr:{SPEC}:2').is_active)

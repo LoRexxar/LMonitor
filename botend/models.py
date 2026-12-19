@@ -1824,6 +1824,7 @@ class SimcApl(models.Model):
     )
 
     name = models.CharField(max_length=200, help_text="APL名称")
+    snapshot_name = models.CharField(max_length=200, null=True, editable=False, help_text='改名前用于模拟快照的名称')
     spec = models.CharField(max_length=100, help_text="适用专精标识，如 warrior_fury")
     class_name = models.CharField(max_length=50, default='', blank=True, help_text="职业英文名，如 warrior")
     content = models.TextField(help_text="APL代码内容")
@@ -2170,6 +2171,7 @@ class SimcProfile(models.Model):
 
     user_id = models.IntegerField(null=True, blank=True, help_text="用户ID，NULL表示系统玩家配置")
     name = models.CharField(max_length=200, help_text="配置名称")
+    snapshot_name = models.CharField(max_length=200, null=True, editable=False, help_text='改名前用于模拟快照的名称')
     source = models.CharField(max_length=32, choices=SOURCE_CHOICES, default=SOURCE_USER, help_text="配置来源")
     system_key = models.CharField(max_length=200, null=True, blank=True, unique=True, help_text="系统配置稳定标识")
     class_name = models.CharField(max_length=50, default='', blank=True, help_text="职业英文名，如 warrior")
@@ -2229,6 +2231,7 @@ class SimcTalentString(models.Model):
                 models.Q(system_key__startswith=cls.SCENE_PREFIXES[1]))
 
     name = models.CharField(max_length=200)
+    snapshot_name = models.CharField(max_length=200, null=True, editable=False, help_text='改名前用于模拟快照的名称')
     spec = models.CharField(max_length=100, default='fury')
     talent = models.CharField(max_length=2000)
     hero_talent_names = models.JSONField(default=list, blank=True)

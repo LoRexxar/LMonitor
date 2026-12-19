@@ -18,6 +18,7 @@ from django.db import transaction
 
 
 from botend.models import SimcApl
+from botend.services.simc_resource_names import spec_title
 from botend.services.simc_apl.validation import validate_document
 
 
@@ -260,14 +261,13 @@ class Command(BaseCommand):
             self.stdout.write(f'  [DRY] {prepared.spec_key}: {lines} 行')
             return
 
-        name_prefix = '[PTR] ' if self.use_ptr else ''
         _, created = SimcApl.objects.update_or_create(
             source=self.target_source,
             spec=prepared.spec_key,
             is_system=True,
             owner_user_id=None,
             defaults={
-                'name': f'{name_prefix}默认APL {prepared.spec_key}',
+                'name': spec_title(prepared.spec_key, self.use_ptr) + ' · 默认',
                 'class_name': prepared.class_name,
                 'content': prepared.content,
                 'is_active': True,

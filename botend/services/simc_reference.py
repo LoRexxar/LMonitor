@@ -227,6 +227,12 @@ def _recommendation_caption(pick, spec_key):
     decision = pick['result__selection']
     hero = decision['hero']
     label = decision['source']['label']
+    if label.startswith('世界之核 PTR · '):
+        return f'{hero} · 世界之核'
+    if label.startswith('PTR 限时 +'):
+        return f"{hero} · {label.split(' · ')[0]}"
+    if label.startswith('站内统计 · ') and '个场地合计' in label:
+        return f'{hero} · 站内统计'
     if label.removeprefix('原方案 · ').startswith(('[Icy Veins]', '[Maxroll]')):
         label = _guide_caption(label, hero, spec_key)
     elif not decision['source'].get('statistical') and not decision['source'].get('report'):
@@ -488,5 +494,7 @@ def reference_context(params, *, timings=None):
         'scene_switches': switches, 'scene_target': target, 'manual_choice': manual,
         'scene_restore': restore, 'scene_auto': '?' + urlencode(scene_params, doseq=True),
         'recommendation': _recommendation_caption(pick, key) if pick else None,
+        'source_detail': pick['result__selection']['source']['label'] if pick and talent and
+                         (talent.system_key or '').startswith(SimcTalentString.SCENE_PREFIXES) else '',
         'scene_filtered': bool(target or scenario),
     }

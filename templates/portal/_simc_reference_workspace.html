@@ -43,7 +43,7 @@
             {% if report_id %}<a href="?report={{ report_id }}{% if use_ptr %}&amp;branch=ptr{% endif %}" target="_blank" rel="noopener">模拟报告</a>{% endif %}
         </nav>
         {% if recommendation and scene_filtered %}
-            <p class="reference-subtitle">{{ recommendation }}</p>
+            <p class="reference-subtitle"{% if source_detail %} title="{{ source_detail }}"{% endif %}>{{ recommendation }}</p>
         {% elif manual_choice %}<p class="reference-subtitle">手动选择 · 切换场景保留当前天赋</p>
         {% elif scene_filtered %}<p class="reference-subtitle">暂无可验证推荐，显示当前英雄树的原方案。</p>{% endif %}
         <div class="reference-results-heading"><h3 id="reference-results-title">模拟结果</h3>{% if simulation_results %}<span>{{ simulation_results|length }} 个场景</span>{% endif %}</div>

@@ -94,6 +94,25 @@ class SceneSelectionTests(TestCase):
         self.step('rollback')
         self.assertFalse(self.config.ranking_entries.filter(is_current=True).exists())
 
+    def test_short_names_keep_frozen_inputs_but_not_content_changes(self):
+        from botend.services.simc_reference import _recommendation_caption
+        from botend.services.simc_resource_names import scene_title, unique_title
+        args = (self.config, self.profile, self.talent, self.apl, self.scene)
+        original = scenes.sim.snapshot(*args)
+        for resource in (self.profile, self.talent, self.apl):
+            resource.snapshot_name = resource.name
+            resource.name = '新短名'
+        self.assertEqual(original, scenes.sim.snapshot(*args))
+        self.apl.content += '\nactions+=/wait'
+        self.assertNotEqual(original, scenes.sim.snapshot(*args))
+        title = scene_title('天神御师', True, 1)
+        self.assertEqual(unique_title(title, {title}), '天神御师 · PTR 单体 2')
+        for label, short in [('世界之核 PTR · 首领 · 日志构建未知', '世界之核'),
+                             ('站内统计 · 乌拉特克 · 5 个场地合计 18 份样本', '站内统计'),
+                             ('PTR 限时 +16 · 全榜第 1 · 1 场', 'PTR 限时 +16')]:
+            pick = dict(result__selection=dict(hero='天神御师', source=dict(label=label)))
+            self.assertEqual(_recommendation_caption(pick, 'monk_windwalker'), '天神御师 · ' + short)
+
     def test_public_caption_uses_only_winner_source(self):
         from django.template.loader import render_to_string
         from botend.services.simc_reference import _recommendation_caption

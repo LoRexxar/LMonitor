@@ -18,6 +18,7 @@ from botend.constants.hero_talents import hero_subtree_name_by_id, hero_subtree_
 from botend.constants.simc_specs import SIMC_KNOWN_SPECS
 from botend.constants.wow import CLASS_CN, SPEC_CN, SPEC_ROLE
 from botend.models import PtrMplusSample, SimcApl, SimcProfile, SimcTalentString, WowItemSnapshot, WowTalentVersion
+from botend.services.simc_resource_names import spec_title
 from botend.services.gear_builder import DUAL_WIELD_SPECS
 from botend.services.simc_apl.from_skill_damage import build_apl
 from botend.services.simc_hero_talents import _simc_spec_identity
@@ -1077,7 +1078,7 @@ def _write_apl(spec, apl, revision, build, title):
     verified_names = '、'.join(check['hero_name'] for check in apl['hero_checks'] if check.get('talent_hash'))
     label = f'（已验 {verified_names}）' if partial else ''
     saved_apl, updated = _write(SimcApl, lookup, {'source': SOURCE, 'owner_user_id': None, 'is_system': True}, {
-        'name': title + ' 归一化 APL' + label, 'class_name': spec.split('_', 1)[0], 'spec': spec, 'content': content,
+        'name': title + ' · 标准' + label, 'class_name': spec.split('_', 1)[0], 'spec': spec, 'content': content,
         'is_active': True, 'is_selectable': True, 'sync_version': revision,
         'validated_content_hash': digest, 'validation_revision': revision, 'validation_game_build': build,
         'validation_status': SimcApl.VALIDATION_VALID, 'validation_diagnostics': [scope], 'validation_stale_reason': '',
@@ -1207,7 +1208,7 @@ def publish_ptr_apl_refresh(report):
     revision, build = report['simc_revision'], report['game_build']
     for entry in report['specializations']:
         spec = entry['spec']
-        title = f'[PTR 12.2] {spec}'
+        title = spec_title(spec, True)
         apl = entry['apl']
         gear, talents = entry['profile'], entry['hero_talents']
         if not gear.get('existing_id'):
@@ -1225,7 +1226,7 @@ def publish_ptr_apl_refresh(report):
         )
         if sha256(profile.player_equipment.encode()).hexdigest() != gear['source_hash']:
             raise ValueError(f'{spec} 预览后装备已变化')
-        values = dict(name=profile.name.replace('[PTR 12.2 单体]', '[PTR 12.2]'),
+        values = dict(name=title + (' · 资料' if reference else ''),
                       sync_version=revision, player_equipment=gear['content'],
                       profile_set='PTR_REFERENCE' if reference else 'PTR_PREPARED')
         if reference:
@@ -1242,7 +1243,7 @@ def publish_ptr_apl_refresh(report):
                 is_selectable=not reference,
             )
             suffix = f":{spec}:{choice['hero_id']}"
-            values = dict(name=talent.name.replace('[PTR 12.2 单体]', '[PTR 12.2]'),
+            values = dict(name=choice['hero_name'] + (' · PTR 资料' if reference else ' · PTR 基准'),
                           system_key=f'{prefix}{revision}{suffix}')
             if saved:
                 values['default_apl_id'] = saved.pk if saved.ptr_prepared_allows_talent(talent.talent) else None
@@ -1270,16 +1271,12 @@ def publish_ptr_inputs(report):
     for entry in report['specializations']:
         spec = entry['spec']
         class_name = spec.split('_', 1)[0]
-        title = f'[PTR 12.2] {spec}'
+        title = spec_title(spec, True)
         profile, apl = entry['profile'], entry['apl']
         if profile['validation'] in ('passed', 'reference'):
             reference = profile['validation'] == 'reference'
-            evidence = {'raid_single_target': '团本观察', 'simc_ptr_mid3': 'MID3 基线',
-                        'mplus_support': '大秘境观察'}[profile['source']]
-            confidence = '，低样本' if profile.get('low_sample') else ''
             system_key = f'{SimcProfile.PTR_REFERENCE_PREFIX}{revision}:{spec}' if reference else PREFIX + spec
-            profile_title = (f'[PTR 12.2 仅资料] {spec} 配装（{evidence}）' if reference
-                             else f'{title} 配装（{evidence}{confidence}）')
+            profile_title = title + (' · 资料' if reference else '')
             _write(SimcProfile, {'system_key': system_key}, {'source': SOURCE, 'user_id': None, 'use_ptr': True}, {
                 'name': profile_title, 'class_name': class_name, 'spec': spec, 'version': '12.2',
                 'profile_set': 'PTR_REFERENCE' if reference else 'PTR_PREPARED', 'player_equipment': profile['content'],
@@ -1296,10 +1293,10 @@ def publish_ptr_inputs(report):
                 continue
             reference = talent['validation'] == 'reference'
             prefix = SimcTalentString.PTR_REFERENCE_PREFIX if reference else PREFIX
-            name = f'[PTR 12.2 仅资料] {spec}' if reference else title
+            name = talent['hero_name'] + (' · PTR 资料' if reference else ' · PTR 基准')
             lookup = {'system_key': f'{prefix}{revision}:{spec}:{talent["hero_id"]}'}
             _write(SimcTalentString, lookup, {'owner_user_id': None, 'is_system': True}, {
-                'name': f'{name} {talent["hero_name"]}', 'spec': spec, 'talent': talent['code'],
+                'name': name, 'spec': spec, 'talent': talent['code'],
                 'hero_talent_names': [talent['hero_name']], 'is_active': not reference, 'is_selectable': not reference,
                 'default_apl_id': saved_apl.pk if not reference and saved_apl and saved_apl.ptr_prepared_allows_talent(talent['code']) else None,
             })

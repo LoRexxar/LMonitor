@@ -15,6 +15,7 @@ from botend.services.simc_hero_talents import _simc_spec_identity
 from botend.services.simc_ptr_native import CHOICE_NODE_ERROR, observed_selection
 from botend.services.simc_reference_ranking_index import refresh_configs
 from botend.services.simc_scene_sources import sources
+from botend.services.simc_resource_names import scene_title, unique_title
 from botend.wow.talents.build_code import TalentBuildCodeDecoder, TalentBuildCodeEncoder, _build_node_key
 from botend.wow.talents.metadata import TalentMetadataProvider
 from botend.wow.talents.versioning import TalentVersionResolver
@@ -236,6 +237,8 @@ def candidates(config, pub, profile, base, apl, scene, version, evidence, binary
     tags = ('单体', '单目标') if targets == 1 else ('大秘境', '多目标', '范围')
     guides.sort(key=lambda code: not any(tag in public[code].name for tag in tags))
     protected.extend(guides[:1])
+    used_names = set(SimcTalentString.objects.filter(spec=spec, is_system=True, owner_user_id=None)
+                     .values_list('name', flat=True))
     attempted = 1
     for code in dict.fromkeys([*protected, *pool]):
         source = pool[code]
@@ -254,7 +257,9 @@ def candidates(config, pub, profile, base, apl, scene, version, evidence, binary
                 key = prefix + str(apl.pk) + ':' + sha256(code.encode()).hexdigest()
                 talent = SimcTalentString.objects.filter(system_key=key).first()
                 if not talent:
-                    talent = SimcTalentString(name=f'{label} · {source["label"]}', spec=spec, talent=code,
+                    name = unique_title(scene_title(label, config.use_ptr, targets), used_names)
+                    used_names.add(name)
+                    talent = SimcTalentString(name=name, spec=spec, talent=code,
                                               is_system=True, default_apl=apl, hero_talent_names=[label], system_key=key)
             if talent.talent != code or not talent.is_active:
                 continue
@@ -594,8 +599,11 @@ def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, 
             if not talent:
                 if not apply:
                     return dict(out, status='待补选')
+                used_names = set(SimcTalentString.objects.filter(spec=spec, is_system=True, owner_user_id=None)
+                                 .values_list('name', flat=True))
+                name = unique_title(scene_title(hero, config.use_ptr, targets), used_names)
                 talent = SimcTalentString.objects.create(system_key=system_key, talent=fixed,
-                    name=original.name, spec=spec, hero_talent_names=original.hero_talent_names,
+                    name=name, spec=spec, hero_talent_names=original.hero_talent_names,
                     is_system=True, is_selectable=False, default_apl=apl)
             if talent.talent != fixed or talent.pk in failed:
                 raise ValueError('纠正候选与已有资源冲突')

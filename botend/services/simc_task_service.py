@@ -292,6 +292,12 @@ def _strip_embedded_talents(player_equipment: str) -> str:
     return '\n'.join(lines)
 
 
+def _snapshot_name(resource):
+    # 已发布资源改名时保留原名，避免改变历史任务的完整输入摘要。
+    original = getattr(resource, 'snapshot_name', None)
+    return original if original is not None else resource.name
+
+
 def _build_profile_payload(profile: SimcProfile) -> dict:
     """Build immutable executable payload from SimcProfile.
 
@@ -305,7 +311,7 @@ def _build_profile_payload(profile: SimcProfile) -> dict:
         player_equipment = parse_simc_player_profile(player_equipment)['profile']['raw_player_block']
     player_equipment = _strip_embedded_talents(player_equipment)
     return {
-        'name': profile.name,
+        'name': _snapshot_name(profile),
         'spec': profile.spec,
         'use_ptr': bool(getattr(profile, 'use_ptr', False)),
         'player_config_mode': profile.player_config_mode,
@@ -334,7 +340,7 @@ def _build_template_payload(template: SimcContentTemplate) -> dict:
 def _build_apl_payload(apl: SimcApl, talent: SimcTalentString) -> dict:
     """Build immutable payload from SimcApl."""
     return {
-        'name': apl.name,
+        'name': _snapshot_name(apl),
         'spec': apl.spec,
         'content': apl.content_for_talent(talent.talent if talent else ''),
         'is_system': apl.is_system,
@@ -343,7 +349,7 @@ def _build_apl_payload(apl: SimcApl, talent: SimcTalentString) -> dict:
 
 def _build_talent_payload(talent: SimcTalentString) -> dict:
     return {
-        'name': talent.name,
+        'name': _snapshot_name(talent),
         'spec': talent.spec,
         'talent': talent.talent,
         'hero_talent_names': list(talent.hero_talent_names or []),
