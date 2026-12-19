@@ -42,11 +42,11 @@ class AdminRankingTemplateTests(SimpleTestCase):
                     {'label': '输出 DPS', 'url': '?role=dps', 'selected': True},
                     {'label': '坦克 T', 'url': '?role=tank', 'selected': False},
                 ])
-                board['entries'][0]['icon'] = '/static/test-spec.jpg'
+                board['entries'][0]['icon'] = 'https://oss.wowdaily.cn/wow_icons_oss/small/spell_fire_firebolt02.jpg'
                 html = render_to_string('shared/simc_reference_ranking_panel.html', board)
                 self.assertIn('aria-label="排名职责"', html)
                 self.assertIn('href="?role=tank"', html)
-                self.assertIn('src="/static/test-spec.jpg"', html)
+                self.assertIn('src="https://oss.wowdaily.cn/wow_icons_oss/small/spell_fire_firebolt02.jpg"', html)
                 self.assertIn('输出 DPS', html)
                 self.assertNotIn('data-ranking-locate', html)
 

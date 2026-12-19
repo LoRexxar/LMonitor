@@ -166,6 +166,15 @@ class PtrReferenceDisplayTests(TestCase):
             self.assertNotIn('关联天赋', rows[kind, 'ambiguous']['description'])
         self.assertNotIn('正式服说明', str(rows))
 
+    def test_rank_labels_only_shorten_the_table(self):
+        from botend.services.simc_reference_rankings import _row_labels
+        labels = _row_labels('恶魔猎手 · 噬灭', '歼灭者', '噬灭恶魔猎手 · MID2',
+                             '[Icy Veins] 歼灭者 · 噬灭 单体目标', '噬灭恶魔猎手 · 默认')
+        self.assertEqual(labels, dict(profile='MID2', talent='Icy Veins · 单体', apl='默认'))
+        self.assertEqual(_row_labels('武僧 · 踏风', '天神御师', 'PTR 踏风武僧',
+                                     '天神御师 · PTR 单体 2', 'PTR 踏风武僧 · 标准'),
+                         dict(profile='标准', talent='单体 2', apl='标准'))
+
     def test_role_meter_and_medals(self):
         def display(scores):
             board = dict(entries=[dict(role='dps', rank=i, dps=v) for i, v in enumerate(scores, 1)]
@@ -175,6 +184,9 @@ class PtrReferenceDisplayTests(TestCase):
         html = BeautifulSoup(render_to_string('shared/simc_reference_leaderboard.html', board), 'html.parser')
         self.assertEqual([i['style'] for i in html.select('.rank-meter i')],
                          ['width:100.0%', 'width:87.5%', 'width:50.0%'])
+        self.assertNotIn('榜首的', html.get_text())
+        self.assertNotIn('查看配置', html.get_text())
+        self.assertEqual(len(html.select('a.simc-config-link')), 3)
         for rank in range(1, 4):
             self.assertIsNotNone(html.select_one(f'.rank-medal-{rank}'))
         self.assertTrue(display([])['empty_ranking'])

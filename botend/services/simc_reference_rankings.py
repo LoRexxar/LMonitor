@@ -307,6 +307,43 @@ def _talent_link(row):
     return {'hero': hero, 'targets': row.snapshot['simulation_params']['desired_targets']}
 
 
+def _row_labels(spec, hero, profile, talent, apl):
+    """表内已标明专精和英雄树，完整资源名仍用于详情和无障碍说明。"""
+    cls, _, specialization = spec.partition(' · ')
+    prefix = specialization + cls
+    gear, rotation = profile, apl
+    if specialization:
+        for name in (prefix, 'PTR ' + prefix):
+            if profile == name:
+                gear = '标准'
+            else:
+                gear = gear.removeprefix(name + ' · ')
+            rotation = rotation.removeprefix(name + ' · ')
+
+    if gear.startswith('MID2 世界第一实战装备 · '):
+        gear = '世界第一'
+
+    source = ''
+    for guide in ('Icy Veins', 'Maxroll'):
+        if talent.startswith(f'[{guide}] '):
+            source = guide
+            talent = talent[len(guide) + 3:]
+            break
+    option = talent.removeprefix(hero + ' · ') if hero else talent
+    if source:
+        option = option.removeprefix(specialization + ' ').rstrip('（(')
+        option = option.replace('单目标天赋', '单体')
+        option = option.replace('团队副本', '团本').replace('单体目标', '单体').replace('单体天赋', '单体')
+        option = option.replace('快速入门', '入门').replace('团本 · 单体', '单体')
+        option = option.replace(' · 方案', ' #')
+        if option == hero:
+            option = ''
+        option = ' · '.join(filter(None, (source, option)))
+    elif option != talent:
+        option = option.removeprefix('PTR ')
+    return dict(profile=gear, talent=option or talent, apl=rotation)
+
+
 def _ranked_entries(rows, anchor_pk=None):
     """One formatter for public contextual rankings and admin condition groups."""
     from django.urls import reverse
@@ -322,6 +359,8 @@ def _ranked_entries(rows, anchor_pk=None):
         })
         entries.append({
             'rank': positions[row.pk], **metadata, 'hero': row.hero,
+            'class_key': row.config.spec_key.partition('_')[0],
+            'labels': _row_labels(metadata['spec'], row.hero, row.profile.name, row.talent_display_name, row.apl.name),
             'profile': row.profile.name, 'talent': row.talent_display_name, 'apl': row.apl.name,
             'dps': row.dps, 'is_current': row.pk == anchor_pk,
             'detail_url': detail_url,
