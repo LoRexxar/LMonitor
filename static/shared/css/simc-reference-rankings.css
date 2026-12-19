@@ -64,11 +64,13 @@
 }
 .simc-leaderboard :is(th,td) { padding:7px 8px; text-align:left; border-bottom:1px solid var(--rule); vertical-align:middle; }
 .simc-leaderboard th { position:sticky; top:0; z-index:1; color:var(--rank-muted); font-size:12px; font-weight:600; }
-.simc-leaderboard th:first-child { width:54px; }
-.simc-leaderboard th:nth-child(2) { width:19%; }
-.simc-leaderboard th:nth-child(3), .simc-leaderboard th:nth-child(5) { width:78px; }
-.simc-leaderboard th:nth-child(4) { width:18%; }
-.simc-leaderboard :is(th,td):where(:nth-child(n+3):nth-child(-n+5)) { padding-inline:4px; }
+.simc-leaderboard th:first-child { width:46px; }
+.simc-leaderboard th:nth-child(2) { width:152px; }
+/* 三列共用相同的标签边距，剩余宽度全部让给 DPS。 */
+.simc-leaderboard th:nth-child(3) { width:56px; }
+.simc-leaderboard th:nth-child(4) { width:108px; }
+.simc-leaderboard th:nth-child(5) { width:46px; }
+.simc-leaderboard :is(th,td):where(:nth-child(n+3):nth-child(-n+5)) { padding-inline:2px; text-align:center; }
 .simc-leaderboard :is(th,td):first-child { text-align:center; }
 .simc-leaderboard :is(th,td):last-child { padding-right:14px; text-align:right; }
 .simc-leaderboard tbody tr:nth-child(even) { background:var(--stripe); }
@@ -90,12 +92,12 @@
 .rank-build { --tag:#9361d5; }
 .rank-apl { --tag:#099b88; }
 .simc-leaderboard td :is(a.simc-ranking-resource,button.scheme-resource-preview) {
-    display:inline-block; vertical-align:middle; max-width:100%; min-height:0;
-    padding:4px 6px; border:1px solid color-mix(in srgb,var(--tag) 25%,transparent); border-radius:6px;
+    display:grid; place-items:center; box-sizing:border-box; width:100%; min-height:27px; text-align:center;
+    padding:2px; border:1px solid color-mix(in srgb,var(--tag) 25%,transparent); border-radius:6px;
     background:color-mix(in srgb,var(--tag) 10%,var(--rank-surface));
     color:color-mix(in srgb,var(--tag) 36%,var(--rank-ink));
-    text-decoration:none; font:inherit; font-size:12px; line-height:17px; font-weight:550;
-    white-space:normal; overflow-wrap:anywhere;
+    text-decoration:none; font:inherit; font-size:12px; line-height:15px; font-weight:550;
+    white-space:normal; overflow-wrap:anywhere; text-wrap:balance;
 }
 .simc-leaderboard td :is(a.simc-ranking-resource,button.scheme-resource-preview):hover {
     border-color:var(--tag); background:color-mix(in srgb,var(--tag) 18%,var(--rank-surface));
@@ -130,10 +132,10 @@
     .simc-ranking-panel .simc-leaderboard, .simc-leaderboard tbody { display:block; }
     .simc-leaderboard thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
     .simc-leaderboard tbody tr {
-        --meter-width:min(45cqi, 100cqi - 180px);
-        display:grid; grid-template-columns:26px fit-content(56px) fit-content(220px) fit-content(75px) minmax(0,1fr);
+        --meter-width:calc(100cqi - 180px);
+        display:grid; grid-template-columns:26px 34px 124px 58px minmax(0,1fr);
         align-items:center;
-        gap:5px; padding:9px 6px; border-bottom:1px solid var(--rule);
+        gap:4px; padding:9px 6px; border-bottom:1px solid var(--rule);
     }
     .simc-leaderboard tbody tr td, .simc-leaderboard tbody tr td:last-child { padding:0; border:0; min-width:0; }
     .simc-rank-place { grid-column:1; grid-row:1; }
@@ -147,12 +149,12 @@
     .rank-gear { grid-column:1/3; }
     .rank-build { grid-column:3; }
     .rank-apl { grid-column:4; }
-    .simc-leaderboard td :is(a.simc-ranking-resource,button.scheme-resource-preview) { font-size:11px; padding:4px; }
+    .simc-leaderboard td :is(a.simc-ranking-resource,button.scheme-resource-preview) { display:block; font-size:11px; line-height:17px; padding:4px 2px; }
     .simc-leaderboard td[data-label] :is(a,button)::before { content:attr(data-kind); font-size:10px; margin-right:4px; opacity:.8; }
 }
 
 @container (max-width:300px) {
-    .simc-leaderboard tbody tr { grid-template-columns:24px fit-content(56px) minmax(0,1fr) fit-content(62px); gap:5px; }
+    .simc-leaderboard tbody tr { grid-template-columns:26px 34px minmax(0,1fr) 56px; }
     .simc-rank-spec { margin-right:0; }
     .simc-rank-dps { grid-column:1/-1; grid-row:2; width:100%; }
     .rank-output { grid-template-columns:1fr 106px; gap:5px; }
