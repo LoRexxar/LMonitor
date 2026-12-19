@@ -77,7 +77,7 @@ def classify_spell(build, misc, category, interrupts, limits, effects, cast_ms):
         name: {'id': number(row, 'ID'), 'difficulty': number(row, 'DifficultyID'),
                **{field: number(row, field) for field in fields}}
         for name, row, fields in (
-            ('SpellMisc', misc, ('Attributes_0', 'Attributes_1', 'Attributes_7', 'CastingTimeIndex')),
+            ('SpellMisc', misc, ('Attributes_0', 'Attributes_1', 'Attributes_2', 'Attributes_4', 'Attributes_7', 'CastingTimeIndex')),
             ('SpellCategories', category, ('DefenseType', 'PreventionType', 'Mechanic')),
             ('SpellInterrupts', interrupts, ('InterruptFlags', 'ChannelInterruptFlags_0', 'ChannelInterruptFlags_1')),
             ('SpellTargetRestrictions', limits, ('MaxTargets',)),

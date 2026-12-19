@@ -50,11 +50,20 @@
     const alerts = {tank:'坦克', dps:'输出', healer:'治疗', heroic:'英雄难度', deadly:'致命', important:'重要',
         interrupt:'打断', magic:'法术效果', curse:'诅咒', poison:'中毒', disease:'疾病', enrage:'激怒', mythic:'史诗难度', bleed:'流血'};
     options(at('alert'), Object.entries(alerts));
+    const {actions, players, groups, version} = data.remedies;
+    const solutionKeys = ['player', 'spec', 'aid', 'tool'];
+    const specKey = (player, spec) => player + '·' + spec;
+    options(at('debuff'), groups.map(k => [k, k]));
+    options(at('player'), Object.keys(players).map(k => [k, k]));
+    options(at('spec'), Object.entries(players).flatMap(([player, specs]) =>
+        specs.map(spec => [specKey(player, spec), player + ' · ' + spec])));
+    options(at('aid'), [['队友', '可帮队友'], ['自身', '仅限自身'], ['敌方', '敌方增益'], ['免疫', '免疫清除 · 学派对照']]);
+    options(at('tool'), [...new Map(actions.map(a => [String(a.id), a.player + ' · ' + a.name]))]);
     const selections = {};
     const has = key => key === 'search' ? Boolean(at(key).value) : selections[key].size > 0;
     const accepts = (key, test) => !has(key) || [...selections[key]].some(test);
     const storageKey = 'ptr-atlas:12.2:evidence';
-    const filters = ['search', 'alert', 'pattern', 'control', 'role', 'effect', 'dispel', 'school', 'reflect', ...Object.keys(extra)];
+    const filters = ['search', 'alert', 'pattern', 'control', 'role', 'effect', 'dispel', 'school', 'reflect', 'debuff', ...solutionKeys, ...Object.keys(extra)];
     const params = new URLSearchParams(location.search);
     const runKey = (run) => run.code + '-' + run.fight;
     const selectedIndex = data.runs.findIndex(run => runKey(run) === params.get('run'));
@@ -399,6 +408,126 @@
             ' · 1–2 人 ' + t.single_events + ' 组 / 3 人以上 ' + t.aoe_events + ' 组' : '';
     }
 
+    function fitsSpec(action) {
+        return accepts('player', v => v === action.player) &&
+            accepts('spec', v => (action.specs.length ? action.specs : players[action.player])
+                .some(s => specKey(action.player, s) === v));
+    }
+
+    function fitsTarget(action) {
+        if (has('aid')) return selections.aid.has(action.target);
+        // 选职业默认查玩家减益。直接点选敌方技能时也能单独查看增益。
+        if (has('tool')) return true;
+        return action.target === '自身' || action.target === '队友';
+    }
+
+    function enabledAction(action) {
+        return fitsSpec(action) && fitsTarget(action) && accepts('tool', v => v === String(action.id));
+    }
+
+    function syncRemedyOptions() {
+        for (const key of ['spec', 'tool']) {
+            const group = root.querySelector('[data-group="' + key + '"]');
+            const allowed = key === 'tool' ? new Set(actions.filter(a =>
+                fitsSpec(a) && accepts('aid', v => v === a.target)).map(a => String(a.id))) : null;
+            for (const input of group.querySelectorAll('input')) {
+                const valid = allowed ? allowed.has(input.value) : accepts('player', v => input.value.startsWith(v + '·'));
+                input.parentElement.hidden = !valid;
+                if (!valid && input.checked) {
+                    input.checked = false;
+                    selections[key].delete(input.value);
+                }
+            }
+            group.dispatchEvent(new Event('paint'));
+        }
+    }
+
+    function remediesFor(spell, id) {
+        const r = meta(id).remedy;
+        if (!r) return { tags: [], tools: [] };
+        // 不把父法术的实战记录套在触发法术上，也不拿整本记录替代波次记录。
+        const direct = id === spell.id;
+        const buff = direct && spell.types.applybuff > 0;
+        const debuff = r.debuff || (direct && spell.targeting?.debuff > 0);
+        if (Boolean(buff) === Boolean(debuff)) return { tags: [], tools: [] };
+        const tools = r.actions.map(i => actions[i]).filter(a => (a.target === '敌方') === buff);
+        return { tags: debuff ? r.tags : [], tools, buff, debuff };
+    }
+
+    function toolLine(a) {
+        const item = node('div', 'atlas-tool-line');
+        const title = node('strong', '', a.name);
+        title.title = '技能 #' + a.id;
+        const roles = a.specs.length ? a.specs.join(' / ') : '全专精';
+        const target = { 队友: '可帮队友', 敌方: '敌方增益', 自身: '仅自身', 免疫: '免疫对照' }[a.target];
+        let talent = a.talents.length ? '天赋 · ' + a.talents.map(t => t.name).join(' + ') : '';
+        if (a.talents.length === 1 && a.talents[0].id === a.id) talent = '同名天赋';
+        const condition = node('small', '', [a.player, roles, talent, a.note].filter(Boolean).join(' · '));
+        condition.title = a.talents.map(t => t.name + ' #' + t.id).join(' / ');
+        item.append(title, tag(target, 'atlas-aid'), node('span', '', a.kinds.join('、')), condition);
+        return item;
+    }
+
+    function renderHandbook(rows) {
+        const panel = at('handbook');
+        panel.hidden = !solutionKeys.some(has);
+        if (panel.hidden) return;
+        const hits = new Map();
+        for (const {spell, matched} of rows) {
+            for (const action of remediesFor(spell, matched).tools) {
+                if (!hits.has(action)) hits.set(action, new Set());
+                hits.get(action).add(matched);
+            }
+        }
+        const selected = actions.filter(enabledAction).sort((a, b) =>
+            (hits.get(b)?.size || 0) - (hits.get(a)?.size || 0));
+        const count = new Set(selected.map(a => a.id)).size;
+        at('handbook-title').textContent = '职业技能速查 · ' + count + ' 个技能' +
+            (!has('aid') && !has('tool') ? ' · 默认查玩家减益' : '');
+        const tip = selected.some(a => a.target === '免疫') ? '免疫仅按学派对照，不保证能清除副本机制。' :
+            '可选方案含互斥天赋。敌方增益、免疫清除请在「处理目标」单独选择。';
+        const help = node('p', '', tip + ' 职业资料 ' + version);
+        const lines = selected.map(a => {
+            const item = toolLine(a);
+            const total = hits.get(a)?.size || 0;
+            item.insertBefore(node('span', 'atlas-match-count', total ? '匹配 ' + total + ' 种' : '未匹配'), item.lastChild);
+            return item;
+        });
+        at('handbook-body').replaceChildren(help, ...lines);
+    }
+
+    function remedyDetails(spell, id) {
+        const result = remediesFor(spell, id);
+        const panel = node('section', 'atlas-evidence-block atlas-solutions');
+        const selected = solutionKeys.some(has);
+        const tools = result.tools.filter(a => selected ? enabledAction(a) : a.target !== '免疫');
+        const kind = result.buff ? '敌方增益' : '玩家减益';
+        const labels = [...new Set([meta(id).dispel, ...result.tags].filter(Boolean))];
+        if ((!result.buff && !result.debuff) || (!labels.length && !tools.length)) return panel;
+        panel.append(node('h3', '', kind + ' · ' + labels.join(' / ')));
+        const note = result.buff ? '当前范围有施加增益记录' :
+            (id === spell.id && spell.targeting?.debuff > 0 ? '当前范围有玩家减益记录' : '客户端负面光环标记');
+        panel.append(node('p', '', (id === spell.id ? '' : '触发技能 #' + id + ' · ') + note +
+            (result.buff && meta(id).remedy.no_steal ? ' · 不可偷取' : '')));
+        if (result.tags.includes('移动限制')) {
+            panel.append(node('p', '', '移动限制包含诱捕、定身和移动减缓。仅有减缓光环时，不计作诱捕。'));
+        }
+        if (!tools.length) {
+            panel.append(node('p', '', '未匹配到明确的职业解法。'));
+            return panel;
+        }
+        const list = node('details', 'atlas-handbook');
+        list.open = selected;
+        list.append(node('summary', '', '可用技能与天赋 · ' + new Set(tools.map(a => a.id)).size + ' 个技能'));
+        const rows = node('div', '');
+        rows.append(...tools.map(toolLine));
+        list.append(rows);
+        const hint = tools.some(a => a.target === '免疫') ? '免疫只对照学派，不能证明该减益能被清除。' :
+            '按类型和机制匹配，含可选天赋。副本特殊限制及施放时机需以实战为准。';
+        panel.append(list, node('p', '', hint));
+        return panel;
+    }
+
     function matches(spell, unit) {
         if (!accepts('pattern', v => (spell.targeting?.[v] || 0) > 0)) return false;
         const query = normalized(at('search').value).replace(/^#/, '');
@@ -410,6 +539,11 @@
             if (!text || !accepts('school', v => info.school?.includes(v)) ||
                 !accepts('alert', v => meta(spell.id).alerts?.includes(v)) ||
                 !accepts('dispel', v => info.dispel === v)) return false;
+            if (has('debuff') || solutionKeys.some(has)) {
+                const result = remediesFor(spell, id);
+                if (!accepts('debuff', v => result.tags.includes(v)) ||
+                    (solutionKeys.some(has) && !result.tools.some(enabledAction))) return false;
+            }
             if (!accepts('effect', effect => {
                 const client = info.effects?.some(item => item.kind === effect ||
                     (effect === 'aura' && ['dot', 'hot', 'area_periodic'].includes(item.kind)));
@@ -508,6 +642,21 @@
             for (const key of meta(spell.id).alerts || []) badges.append(tag('手册 · ' + alerts[key], 'atlas-journal'));
             if (info.dispel) badges.append(tag('法术 · ' + info.dispel, 'atlas-dispel'));
             if (info.bleed) badges.append(tag('流血'));
+            const solution = remediesFor(spell, matched);
+            for (const kind of solution.tags) {
+                if (!['移动限制', '控制效果', '流血', '持续伤害'].includes(kind)) badges.append(tag(kind, 'atlas-debuff'));
+            }
+            if (solutionKeys.some(has)) {
+                const tools = solution.tools.filter(enabledAction);
+                const skills = new Set(tools.map(a => {
+                    const condition = a.talents.filter(t => t.id !== a.id).map(t => t.name).join(' + ');
+                    const prefix = a.target === '免疫' ? '免疫对照 · ' : a.target === '自身' ? '自解 · ' : '';
+                    return prefix + a.name + (condition ? '（' + condition + '）' : '');
+                }));
+                const answer = node('span', 'atlas-answer', [...skills].slice(0, 3).join('、'));
+                if (skills.size > 3) answer.append(' 等 ' + skills.size + ' 项');
+                copy.append(answer);
+            }
             item.append(icon(meta(spell.id)), name, copy, badges);
             result.append(item);
         }
@@ -565,6 +714,8 @@
             detailsField(attributes, label[effect.kind] || effect.kind, entries.filter(Boolean).join(' · ') || '客户端效果 ' + effect.effect);
         }
         if (attributes.childElementCount) body.push(attributes);
+        const solutions = remedyDetails(spell, matched);
+        if (solutions.childElementCount) body.push(solutions);
         const reflect = node('section', 'atlas-evidence-block');
         const flags = ability.assessment?.reflection || [];
         reflect.append(node('h3', '', '法术反射 · ' + (flags.map(k => label[k]).join(' · ') || '无明确标记')));
@@ -784,12 +935,12 @@
         at('map-count').textContent = count ? count + ' 个交战点' : '暂无可见交战点';
     }
 
-    function renderDirectory() {
+    function renderDirectory(filteredRows) {
         const catalog = state.mode === 'catalog';
         const filtered = state.directory && (state.npcs.size || filters.some(has));
         const groups = new Map();
         if (filtered) {
-            for (const row of availableRows()) {
+            for (const row of filteredRows) {
                 if (!groups.has(row.unit.id)) groups.set(row.unit.id, []);
                 groups.get(row.unit.id).push(row);
             }
@@ -869,15 +1020,16 @@
     function render() {
         const active = Object.values(selections).reduce((sum, group) => sum + group.size, 0);
         at('active').textContent = active ? ' · 已选 ' + active + ' 项' : ' · 组内任选，组间同时满足';
+        const flat = showingSkills();
+        const rows = flat || (state.directory && (state.npcs.size || filters.some(has))) ? availableRows() : [];
+        renderHandbook(rows);
         renderScope();
         renderNPCs();
         menus.filter(m => m.open).forEach(placeMenu);
-        const flat = showingSkills();
         at('view').textContent = flat ? '返回怪物列表' : '全部技能';
         at('order').hidden = Boolean(flat);
         root.querySelector('#atlas-results-title').textContent = flat ? '技能清单' : '怪物列表';
         if (flat) {
-            const rows = availableRows();
             at('results').textContent = rows.length + ' 条技能';
             renderRows(rows, at('list'));
             if (!rows.length && !state.loading && !state.error) {
@@ -890,7 +1042,7 @@
                     }
                 }
             }
-        } else renderDirectory();
+        } else renderDirectory(rows);
         renderMap(sourceEntries());
         renderDetail();
     }
@@ -939,6 +1091,7 @@
                 if (input.checked) picked.add(input.value);
                 else picked.delete(input.value);
                 paint();
+                if (['player', 'spec', 'aid'].includes(key)) syncRemedyOptions();
                 changed();
             });
             const chip = node('label');
@@ -947,6 +1100,7 @@
         }
         label.replaceWith(group);
 
+        group.addEventListener('paint', paint);
         group.addEventListener('reset', () => {
             picked.clear();
             choices.querySelectorAll('input').forEach(input => { input.checked = false; });
@@ -954,6 +1108,7 @@
         });
         paint();
     }
+    syncRemedyOptions();
     const menus = [...root.querySelectorAll('.atlas-popover, .atlas-npc-picker')];
     function placeMenu(menu) {
         const panel = menu.lastElementChild;
@@ -1003,6 +1158,7 @@
         resetNPCs();
         at('search').value = '';
         root.querySelectorAll('.atlas-group').forEach(group => group.dispatchEvent(new Event('reset')));
+        syncRemedyOptions();
         updateURL();
         render();
         at('view').focus({ preventScroll: true });

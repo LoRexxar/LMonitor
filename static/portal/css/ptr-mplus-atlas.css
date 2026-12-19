@@ -338,3 +338,27 @@ body.portal-bg { margin: 0; font-family: system-ui, "Microsoft YaHei", sans-seri
     .atlas-forces span { display:block; }
     .atlas-forces { font-size:.74rem; }
 }
+
+.atlas-remedies { padding:.55rem 0; margin-bottom:.55rem; border-block:1px solid var(--atlas-line); }
+.atlas-remedy-filters { display:grid; grid-template-columns:auto repeat(5,minmax(0,1fr)); gap:.35rem; align-items:center; }
+.atlas-remedy-filters > strong { font-size:.78rem; color:var(--atlas-accent); margin-right:.2rem; }
+.atlas-remedy-filters .atlas-choices label[hidden] { display:none; }
+.atlas-remedy-filters .atlas-choices { display:grid; grid-template-columns:1fr; gap:.08rem; }
+.atlas-remedy-filters [data-group="player"] .atlas-choices { grid-template-columns:1fr 1fr; width:min(18rem,calc(100vw - 2rem)); }
+.atlas-remedy-filters [data-group="tool"] .atlas-choices { width:min(19rem,calc(100vw - 2rem)); }
+.atlas-handbook { margin-top:.5rem; font-size:.77rem; }
+.ptr-atlas .atlas-handbook > summary { cursor:pointer; color:var(--atlas-accent); font-size:.76rem; font-weight:700; }
+.atlas-handbook > div { max-height:15rem; overflow:auto; padding:0 .55rem; background:var(--atlas-soft); border-radius:.5rem; }
+.atlas-handbook p, .atlas-solutions > p { font-size:.73rem; line-height:1.55; color:var(--atlas-muted); margin:.42rem 0; }
+.atlas-tool-line { display:flex; align-items:center; flex-wrap:wrap; gap:.15rem .45rem; line-height:1.45; padding:.42rem 0; }
+.atlas-match-count { margin-left:auto; color:var(--atlas-muted); font-size:.72rem; font-variant-numeric:tabular-nums; }
+.atlas-tool-line + .atlas-tool-line { border-top:1px solid var(--atlas-line); }
+.atlas-tool-line small { color:var(--atlas-muted); flex-basis:100%; font-size:.72rem; }
+.atlas-tool-line .atlas-aid, .atlas-debuff { background:var(--atlas-select); color:var(--atlas-accent); margin:0; }
+.atlas-answer { display:block; font-weight:700; font-size:.77rem; line-height:1.5; color:var(--atlas-accent); }
+@media(max-width:1100px) {
+    .atlas-remedy-filters { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@media(max-width:600px) {
+    .atlas-remedy-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}

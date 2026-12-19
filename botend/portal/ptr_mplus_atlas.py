@@ -11,6 +11,7 @@ from django.views import View
 from django.views.decorators.http import require_safe
 
 from botend.models import PtrAtlasAsset, PtrAtlasSample
+from botend.services.ptr_mplus_atlas.remedies import annotate_atlas
 from botend.services.ptr_mplus_atlas.storage import current_build, public_evidence, review_projection
 
 
@@ -31,6 +32,7 @@ class PtrMplusAtlasView(View):
         for run in runs:
             run['before_release'] = parse_datetime(run['started_at']) < build.released_at
         public_evidence(projection)
+        annotate_atlas(projection)
         url = reverse('portal_ptr_mplus_atlas')
         for row in dungeons:
             row['url'] = f"{url}?{urlencode(dict(map=row['map_id']))}"
