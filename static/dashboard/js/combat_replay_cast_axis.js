@@ -195,15 +195,18 @@ window.createReplayCastAxis = function ({data, players, selected, badge, precise
         if (group.length) finish();
     }
     function paint() {
-        if (!scroll.clientHeight) return;
-        if (following) {
-            const dest = y(time) - (scroll.clientHeight - head.offsetHeight)*0.4;
-            scroll.scrollTop = Math.max(0,dest);
+        const height = scroll.clientHeight;
+        if (!height) return;
+        const top = y(time);
+        if (following) scroll.scrollTop = Math.max(0,top - (height - head.offsetHeight)*0.4);
+        const offset = scroll.scrollTop;
+        const first = Math.max(0,(Math.floor((offset-padding)/pxPerMs/bucketMs)-1)*bucketMs);
+        const last = Math.min(data.duration,(Math.ceil((offset+height)/pxPerMs/bucketMs)+1)*bucketMs);
+        const caption = precise(time);
+        if (cursor.firstElementChild.textContent !== caption) {
+            cursor.style.top = top + 'px';
+            cursor.firstElementChild.textContent = caption;
         }
-        cursor.style.top = y(time) + 'px';
-        cursor.firstElementChild.textContent = precise(time);
-        const first = Math.max(0,(Math.floor((scroll.scrollTop-padding)/pxPerMs/bucketMs)-1)*bucketMs);
-        const last = Math.min(data.duration,(Math.ceil((scroll.scrollTop+scroll.clientHeight)/pxPerMs/bucketMs)+1)*bucketMs);
         const key = [first,last,layoutKey,revision,mode,targets.checked,$('activity-attempts').checked].join('|');
         if (key === windowKey) return;
         windowKey = key;

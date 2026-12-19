@@ -8,7 +8,7 @@ window.createReplayExport = function (adapter) {
     const progress = $('export-progress'), status = $('export-status'), summary = $('export-summary');
     const controls = [range,speed,camera,quality,start,end];
     const {data} = adapter;
-    const speeds = [0.5,1,2,4], maxDuration = 180000;
+    const frameEncoding = typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined';
     const profiles = {
         compact:{w:960,h:540,hud:38,fps:20,bps:450000},
         hd:{w:1280,h:720,hud:44,fps:24,bps:900000}
@@ -18,7 +18,7 @@ window.createReplayExport = function (adapter) {
         ['video/webm;codecs=vp9','webm','WebM'], ['video/webm;codecs=vp8','webm','WebM'],
         ['video/webm','webm','WebM']
     ];
-    let state, job = null, objectUrl = '';
+    let state, job = null, objectUrl = '', lastVideo = null;
     function pickFormat() {
         if (typeof MediaRecorder === 'undefined' || typeof HTMLCanvasElement === 'undefined' ||
             typeof HTMLCanvasElement.prototype.captureStream !== 'function') return [];
@@ -30,6 +30,7 @@ window.createReplayExport = function (adapter) {
         return String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0');
     };
     const timestamp = ms => clock(ms)+'.'+Math.floor(ms%1000/100);
+    const exactTime = ms => clock(ms)+'.'+String(Math.floor(ms%1000)).padStart(3,'0');
     const secondsFormat = new Intl.NumberFormat('zh-CN',{maximumFractionDigits:3});
     const seconds = ms => secondsFormat.format(ms/1000)+' 秒';
     function interval() {
@@ -46,24 +47,28 @@ window.createReplayExport = function (adapter) {
     function updateSummary() {
         $('export-custom').hidden = range.value !== 'custom';
         const [from,to] = interval(), rate = Number(speed.value), duration = (to-from)/rate;
-        const profile = profiles[quality.value];
-        let hint = '';
-        if (!formats.length) hint = '当前浏览器不支持回放视频录制。';
-        else if (!Number.isFinite(duration) || from < 0 || to > data.duration || from >= to) {
-            hint = '请输入有效区间，结束时间须晚于开始时间且位于本场战斗内。';
-        } else {
-            const megabytes = duration/1000*profile.bps/8/1_000_000;
-            const size = (Math.ceil(megabytes*10)/10).toFixed(1);
-            hint = [timestamp(from)+' – '+timestamp(to),rate+'×','预计录制 '+seconds(duration),formats[0][2],
-                '预计体积 ≤ '+size+' MB'].join(' · ');
-            if (duration > maxDuration) hint += '。视频最多 180 秒，请提高倍速或缩短导出区间。';
+        const base = profiles[quality.value];
+        const fps = Math.min(60, base.fps * Math.max(1,rate));
+        const profile = {...base, fps, bps:Math.round(base.bps * fps / base.fps)};
+        const invalid = (!frameEncoding && !formats.length) || !Number.isFinite(duration) ||
+            from < 0 || to > data.duration || duration <= 0;
+        const key = JSON.stringify([from,to,rate,quality.value,adapter.sceneKey(camera.value)]);
+        const reuse = !invalid && lastVideo?.key === key;
+        if (!frameEncoding && !formats.length) summary.textContent = '当前浏览器不支持回放视频录制。';
+        else if (invalid) summary.textContent = '请输入有效区间，结束时间须晚于开始时间且位于本场战斗内。';
+        else {
+            const size = (Math.ceil(duration/1000 * profile.bps/8/1_000_000 * 10)/10).toFixed(1);
+            summary.textContent = [exactTime(from)+' – '+exactTime(to),rate+'×',fps+' fps',
+                '视频时长 '+seconds(duration)].join(' · ') + (reuse ? '' : ' · 约 '+size+' MB');
         }
-        const invalid = !formats.length || !Number.isFinite(duration) || from < 0 || to > data.duration ||
-            duration <= 0 || duration > maxDuration;
         startButton.disabled = Boolean(job) || invalid;
-        summary.textContent = hint;
+        startButton.textContent = reuse ? '再次下载' : '开始导出';
+        if (!job && objectUrl && !reuse) {
+            clearResult();
+            $('export-progress-wrap').hidden = true;
+        }
         summary.classList.toggle('is-invalid',invalid);
-        return {from,to,rate,duration,profile};
+        return {from,to,rate,duration,profile,key};
     }
     function clearResult() {
         if (objectUrl) URL.revokeObjectURL(objectUrl);
@@ -127,42 +132,144 @@ window.createReplayExport = function (adapter) {
         }
     }
 
-    function stopTracks(stream) {
-        stream.getTracks().forEach(track => track.stop());
-    }
-    function recordFormat(chunks, scene, clip, format, signal) {
-        const {from,to,rate,duration,profile} = clip;
-        const {w,h,hud,fps,bps} = profile, frameStep = 1000/fps;
+    // 只保留当前分段和下一分段，完整地图数据走播放端相同的缓存。
+    async function createRenderer(scene,clip,signal) {
+        const {from,to,profile} = clip;
+        const {w,h,hud} = profile;
         const canvas = document.createElement('canvas');
         canvas.width = w; canvas.height = h;
         const ctx = canvas.getContext('2d',{alpha:false});
         const deaths = data.deaths.filter(d => from-3000 <= d.t && d.t <= to);
-        function render(t) {
+        let current, next;
+        function fetchPart(n) {
+            const part = {n};
+            part.ready = scene.loadChunk(n).then(async chunk => {
+                signal.throwIfAborted();
+                const assets = scene.prepareTerrain(Math.max(from,n*data.chunk),chunk);
+                if (assets.length) await waitForAssets(assets,signal);
+                signal.throwIfAborted();
+                part.chunk = chunk;
+            });
+            // 预取错误留到真正使用该段时报告。
+            part.ready.catch(() => {});
+            return part;
+        }
+        async function prepare(t) {
+            const n = Math.floor(t/data.chunk);
+            if (current?.n === n) return;
+            current = next?.n === n ? next : fetchPart(n);
+            await current.ready;
+            next = (n+1)*data.chunk <= to ? fetchPart(n+1) : null;
+        }
+        function render(t,stamp) {
             ctx.save();
             ctx.translate(0,hud);
-            const result = scene.renderFrame(ctx,w,h-hud-4,t,chunks.get(Math.floor(t/data.chunk)));
+            const result = scene.renderFrame(ctx,w,h-hud-4,t,current.chunk,stamp);
             ctx.restore();
             ctx.save();
             paintHud(ctx,t,{...state,floorName:result.floorName || state.floorName},
                 result.activeMechanics,clip,deaths);
             ctx.restore();
         }
-        render(from);
-        const stream = canvas.captureStream(fps);
+        say('正在准备回放、底图与专精图标…',0);
+        await Promise.all([prepare(from),waitForAssets(scene.iconRequests,signal)]);
+        signal.throwIfAborted();
+        return {canvas,render,prepare, inPart:t => Math.floor(t/data.chunk) === current.n};
+    }
+
+    // 封装器会回填文件头和索引。用 Blob 分段替换，避免把整部视频复制进一个连续数组。
+    function videoParts() {
+        let parts = [], length = 0;
+        const stream = new WritableStream({
+            write({data,position}) {
+                if (position < length) {
+                    const saved = new Blob(parts);
+                    parts = [saved.slice(0,position),new Blob([data]),saved.slice(position+data.length)];
+                } else {
+                    if (position > length) parts.push(new Uint8Array(position-length));
+                    parts.push(new Blob([data]));
+                }
+                length = Math.max(length,position+data.length);
+            }
+        });
+        return {stream,blob:type => new Blob(parts,{type})};
+    }
+
+    async function encodeFrames(renderer,clip,signal) {
+        const {profile:{w,h,fps,bps},from,to,duration} = clip;
+        const lib = await import(dialog.dataset.encoder).catch(() => null);
+        if (!lib) return null;
+        const count = Math.ceil(duration*fps/1000);
+        for (const codec of ['avc','vp9','vp8']) {
+            signal.throwIfAborted();
+            const options = {bitrate:bps,latencyMode:'quality'};
+            if (!await lib.canEncodeVideo(codec,{...options,width:w,height:h,frameRate:fps})) continue;
+            const mp4 = codec === 'avc';
+            const format = mp4 ? candidates[0] : candidates.at(-1);
+            const file = videoParts();
+            const output = new lib.Output({
+                format: mp4 ? new lib.Mp4OutputFormat({fastStart:false}) : new lib.WebMOutputFormat(),
+                target:new lib.StreamTarget(file.stream,{chunked:true,chunkSize:2*1024*1024})
+            });
+            const source = new lib.CanvasSource(renderer.canvas,{codec,...options,keyFrameInterval:2});
+            output.addVideoTrack(source);
+            let index = 0;
+            try {
+                await output.start();
+                await renderer.prepare(from);
+                let lastYield = performance.now(), lastReport = -Infinity;
+                for (; index<count; index++) {
+                    signal.throwIfAborted();
+                    // 以输出帧号驱动战斗时刻和镜头平滑。编码变慢时等待编码器，不跳过战斗内容。
+                    const t = count === 1 ? from : from + (to-from)*index/(count-1);
+                    if (!renderer.inPart(t)) await renderer.prepare(t);
+                    const stamp = index/fps;
+                    renderer.render(t,stamp*1000);
+                    await source.add(stamp,Math.min(1/fps,duration/1000-stamp));
+                    const now = performance.now();
+                    if (now-lastReport >= 150) {
+                        say('正在逐帧生成 '+format[2]+' · '+(index+1)+' / '+count+' 帧',99*(index+1)/count);
+                        lastReport = now;
+                    }
+                    if (now-lastYield >= 32) {
+                        if (window.scheduler?.yield) await window.scheduler.yield();
+                        else await new Promise(resolve => setTimeout(resolve,0));
+                        lastYield = performance.now();
+                    }
+                }
+                signal.throwIfAborted();
+                say('正在写入视频索引…',99);
+                await output.finalize();
+                const blob = file.blob(format[0]);
+                if (blob.size) return {blob,format};
+                throw Error('编码器未生成视频。');
+            } catch (error) {
+                await output.cancel().catch(() => {});
+                // 仅在编码器未能启动时换格式。分段或中途编码失败不能悄悄重录或下载残片。
+                if (index || signal.aborted || error.name === 'SecurityError') throw error;
+            }
+        }
+        return null;
+    }
+
+    // 缺少 WebCodecs 的浏览器沿用实时录制，跨段等待数据时同步暂停视频时钟。
+    function recordFormat(renderer, clip, format, signal) {
+        const {from,to,rate,duration,profile:{fps,bps}} = clip;
+        const frameStep = 1000/fps;
+        const stream = renderer.canvas.captureStream(fps);
         return new Promise((resolve,reject) => {
-            let recorder, timer, raf, lastFrame = 0, tail = null, finished = false;
+            let recorder, timer, finished = false, reachedEnd = false;
             const parts = [];
             function finish(error, result) {
                 if (finished) return;
                 finished = true;
-                clearInterval(timer);
-                cancelAnimationFrame(raf);
+                clearTimeout(timer);
                 signal.removeEventListener('abort',abort);
                 if (recorder) {
                     recorder.onstop = recorder.onerror = recorder.ondataavailable = null;
                     if (recorder.state !== 'inactive') recorder.stop();
                 }
-                stopTracks(stream);
+                stream.getTracks().forEach(track => track.stop());
                 if (error) reject(error);
                 else resolve(result);
             }
@@ -171,7 +278,7 @@ window.createReplayExport = function (adapter) {
             }
             try {
                 recorder = new MediaRecorder(stream,{mimeType:format[0],videoBitsPerSecond:bps});
-                recorder.start();
+                recorder.start(1000);
             } catch (error) {
                 finish(error);
                 return;
@@ -182,59 +289,56 @@ window.createReplayExport = function (adapter) {
             recorder.onerror = () => finish(new DOMException('视频编码中断。','EncodingError'));
             recorder.onstop = () => {
                 const blob = new Blob(parts,{type:format[0].split(';')[0]});
-                if (!blob.size) finish(new DOMException('编码器未生成视频。','EncodingError'));
+                if (!reachedEnd || !blob.size) finish(new DOMException('未能录制完整视频。','EncodingError'));
                 else finish(null,{blob,format});
             };
             signal.addEventListener('abort',abort,{once:true});
             const track = stream.getVideoTracks()[0];
-            const begun = performance.now();
-            function tick(now) {
-                if (finished || recorder.state !== 'recording') return;
-                if (tail !== null) {
-                    if (now-tail >= frameStep) recorder.stop();
-                    return;
-                }
-                const elapsed = now-begun;
-                if (elapsed < duration && elapsed-lastFrame < frameStep-.5) return;
-                lastFrame = elapsed;
+            let begun = performance.now(), due = 0;
+            async function tick() {
+                if (finished) return;
                 try {
-                    render(Math.min(to,from+elapsed*rate));
+                    const elapsed = due ? Math.min(duration,performance.now()-begun) : 0;
+                    const t = Math.min(to,from+elapsed*rate);
+                    if (!renderer.inPart(t)) {
+                        const before = performance.now();
+                        recorder.pause();
+                        await renderer.prepare(t);
+                        if (finished) return;
+                        recorder.resume();
+                        begun += performance.now()-before;
+                    }
+                    renderer.render(t,elapsed);
                     track.requestFrame?.();
-                } catch (error) {
-                    finish(error);
-                    return;
-                }
-                if (elapsed >= duration) tail = now;
-                say('正在录制 '+format[2]+' · 还需约 '+Math.max(0,Math.ceil((duration-elapsed)/1000))+' 秒',
-                    Math.min(100,elapsed/duration*100));
+                    say('正在录制 '+format[2]+' · 还需约 '+Math.ceil((duration-elapsed)/1000)+' 秒',elapsed/duration*100);
+                    reachedEnd = elapsed >= duration;
+                    if (reachedEnd) {
+                        timer = setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); },frameStep);
+                    } else {
+                        due = Math.min(duration,Math.max(due+frameStep,elapsed));
+                        timer = setTimeout(tick,Math.max(0,begun+due-performance.now()));
+                    }
+                } catch (error) { finish(error); }
             }
-            function onFrame(now) {
-                tick(now);
-                if (!finished) raf = requestAnimationFrame(onFrame);
-            }
-            try {
-                render(from);
-                track.requestFrame?.();
-            } catch (error) {
-                finish(error);
-                return;
-            }
-            say('正在录制 '+format[2]+' · 还需约 '+Math.ceil(duration/1000)+' 秒',0);
-            timer = setInterval(() => tick(performance.now()),frameStep);
-            raf = requestAnimationFrame(onFrame);
+            tick();
         });
     }
-    async function record(chunks,scene,clip,signal) {
-        for (const [index,format] of formats.entries()) {
+    async function record(renderer,clip,signal) {
+        if (frameEncoding) {
+            const result = await encodeFrames(renderer,clip,signal);
+            if (result) return result;
+        }
+        for (const format of formats) {
             signal.throwIfAborted();
-            if (index) say('正在尝试 '+format[2]+' 编码…',0);
+            await renderer.prepare(clip.from);
+            signal.throwIfAborted();
             try {
-                return await recordFormat(chunks,scene,clip,format,signal);
+                return await recordFormat(renderer,clip,format,signal);
             } catch (error) {
                 if (signal.aborted || !['NotSupportedError','EncodingError'].includes(error.name)) throw error;
             }
         }
-        throw Error('浏览器未能生成视频，请缩短片段或更换浏览器。');
+        throw Error('浏览器未能生成视频，请尝试其他浏览器。');
     }
 
     function waitForAssets(requests,signal) {
@@ -249,42 +353,43 @@ window.createReplayExport = function (adapter) {
             Promise.all(requests).then(done);
         });
     }
+    function save({blob,format},clip) {
+        clearResult();
+        const stem = state.fightTitle.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').trim().slice(0,72) || '战斗回放';
+        const stamp = ms => (ms%1000 ? exactTime(ms) : clock(ms)).replace(':','m')+'s';
+        objectUrl = URL.createObjectURL(blob);
+        download.href = objectUrl;
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = stem+'_'+stamp(clip.from)+'-'+stamp(clip.to)+'_'+clip.rate+'x.'+format[1];
+        $('export-size').textContent = blob.size >= 1048576 ? (blob.size/1048576).toFixed(1)+' MB' :
+            Math.ceil(blob.size/1024)+' KB';
+        $('export-result').hidden = false;
+        say('已生成 '+format[2]+' 视频',100);
+        link.click();
+    }
     async function run() {
         const clip = updateSummary();
         if (startButton.disabled) return;
+        $('export-progress-wrap').hidden = false;
+        if (lastVideo?.key === clip.key) {
+            save(lastVideo,clip);
+            return;
+        }
         adapter.stopPlayback();
+        lastVideo = null;
         clearResult();
         const controller = new AbortController(), {signal} = controller;
         job = controller;
         setBusy(true);
-        $('export-progress-wrap').hidden = false;
         cancelButton.focus({preventScroll:true});
         try {
             const scene = adapter.createScene(signal,{cameraMode:camera.value});
-            const chunks = new Map(), assets = [...scene.iconRequests];
-            const first = Math.floor(clip.from/data.chunk), last = Math.floor(clip.to/data.chunk);
-            for (let n = first; n <= last; n++) {
-                say('正在预加载回放分段（'+(n-first+1)+' / '+(last-first+1)+'）…',0);
-                const chunk = await scene.loadChunk(n);
-                signal.throwIfAborted();
-                chunks.set(n,chunk);
-                assets.push(...scene.prepareTerrain(Math.max(clip.from,n*data.chunk),chunk));
-            }
-            say('正在准备楼层底图与专精图标…');
-            await waitForAssets(assets,signal);
+            const renderer = await createRenderer(scene,clip,signal);
+            const {blob,format} = await record(renderer,clip,signal);
             signal.throwIfAborted();
-            const {blob,format} = await record(chunks,scene,clip,signal);
-            signal.throwIfAborted();
-            const stem = state.fightTitle.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').trim().slice(0,72) || '战斗回放';
-            const stamp = ms => clock(ms).replace(':','m')+'s';
-            objectUrl = URL.createObjectURL(blob);
-            download.href = objectUrl;
-            download.download = stem+'_'+stamp(clip.from)+'-'+stamp(clip.to)+'_'+clip.rate+'x.'+format[1];
-            $('export-size').textContent = blob.size >= 1048576 ? (blob.size/1048576).toFixed(1)+' MB' :
-                Math.ceil(blob.size/1024)+' KB';
-            $('export-result').hidden = false;
-            say('已生成 '+format[2]+' 视频',100);
-            download.click();
+            lastVideo = {key:clip.key,blob,format};
+            save(lastVideo,clip);
         } catch (error) {
             if (dialog.open) say(signal.aborted ? '已取消导出。' : '导出失败：'+error.message,0);
         } finally {
@@ -301,7 +406,7 @@ window.createReplayExport = function (adapter) {
         loopOption.textContent = state.loop ? '当前循环区间（'+timestamp(state.loop.start)+' – '+timestamp(state.loop.end)+'）' :
             '当前循环区间（未开启）';
         range.value = state.loop ? 'loop' : 'around30';
-        speed.value = speeds.includes(state.speed) ? state.speed : 0.5;
+        speed.value = String(state.speed);
         camera.value = 'auto';
         quality.value = 'compact';
         start.max = end.max = data.duration/1000;
@@ -311,12 +416,7 @@ window.createReplayExport = function (adapter) {
         updateSummary();
         dialog.showModal();
     };
-    range.onchange = () => {
-        if (range.value === 'full' && data.duration/Number(speed.value) > 120000) {
-            speed.value = speeds.find(rate => data.duration/rate <= 120000) || speeds.at(-1);
-        }
-        updateSummary();
-    };
+    range.onchange = updateSummary;
     speed.onchange = quality.onchange = start.oninput = end.oninput = updateSummary;
     startButton.onclick = run;
     cancelButton.onclick = () => job ? job.abort() : dialog.close();
@@ -332,6 +432,7 @@ window.createReplayExport = function (adapter) {
     window.addEventListener('pagehide',() => {
         job?.abort();
         if (dialog.open) dialog.close();
+        lastVideo = null;
         clearResult();
     });
 };

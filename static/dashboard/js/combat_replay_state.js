@@ -37,7 +37,7 @@ window.createReplayState = function ({data, actors, precise, select, seek, retry
     }
     const empty = element('p','state-hint','选择玩家，查看此刻的生命、增益、减益和战斗记录。');
     host.append(empty);
-    let lastChunk, teamStamp, otherHealth = new Map();
+    let lastChunk, teamStamp;
 
     function partyMarker(id,time,chunk) {
         if (!chunk?.partyAuras) return null;
@@ -46,19 +46,12 @@ window.createReplayState = function ({data, actors, precise, select, seek, retry
     }
     function showTeam(time, a, b, chunk, playing) {
         const changed = lastChunk !== chunk;
-        if (changed) {
-            lastChunk = chunk;
-            otherHealth = new Map();
-            for (const [id,t,hp,max] of chunk?.vitals || []) {
-                if (!otherHealth.has(id)) otherHealth.set(id,[]);
-                otherHealth.get(id).push({t,hp,max});
-            }
-        }
+        lastChunk = chunk;
         const stamp = [playing?Math.floor(time/100):time,a,b].join(',');
         if (!changed && teamStamp === stamp) return;
         teamStamp = stamp;
         for (const member of roster) {
-            const track = chunk?.tracks.get(member.id) || [], health = otherHealth.get(member.id) || [];
+            const track = chunk?.tracks.get(member.id) || [], health = chunk?.health.get(member.id) || [];
             const p = track[upper(track,time,pointTime)-1], q = health[upper(health,time,pointTime)-1];
             const last = !p || (q && q.t>=p.t) ? q : p;
             const deaths = teamDeaths.get(member.id) || [];

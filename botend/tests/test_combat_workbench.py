@@ -3618,6 +3618,7 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 browser.close()
 
     def test_replay_fits_floor_and_shares_slow_speed(self):
+        from datetime import datetime, timezone
         from io import BytesIO
         from urllib.parse import parse_qs, urlsplit
 
@@ -3630,6 +3631,8 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
         raw = replay_wave_fixture().replace(
             '"地城",55,'.encode(), '"地城",3086,'.encode(),
         ).replace(b"CHALLENGE_MODE_END,55,", b"CHALLENGE_MODE_END,3086,").replace(
+            'ENCOUNTER_START,42,"团本首领",8,5,55'.encode(), 'ENCOUNTER_START,42,"团本首领",8,5,3086'.encode(),
+        ).replace(
             b",101.0,55.0,2201,", b",860.0,-1440.0,2698,",
         )
         report = archive.create(user, "齿轮堡回放.txt", len(raw))
@@ -3639,6 +3642,7 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
         self.client.force_login(user)
         path = reverse("combat_replay", args=[report.pk, 1])
         replay = self.client.get(path).context["replay"]
+        self.assertGreater(replay["duration"], 4000)
         floor, = replay["maps"]
         self.assertEqual((floor["id"], floor["terrain"]["name"]), (2698, "齿轮堡"))
         art = floor["terrain"]["url"]
@@ -3732,6 +3736,17 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                         speed.select_option("4")
                         expect(speed).to_have_value("4")
                         self.assertEqual(parse_qs(urlsplit(moment.get_attribute("href")).query)["speed"], ["4"])
+                        # 模拟一次长帧，4 倍速不能一步跳过 640 毫秒，随后仍须追上播放进度。
+                        clock.fill("0")
+                        expect(page.locator("#load-state")).to_have_text("")
+                        now = page.evaluate("Date.now()") / 1000
+                        page.clock.pause_at(datetime.fromtimestamp(now + 1, timezone.utc))
+                        page.locator("#play").click()
+                        page.clock.fast_forward(160)
+                        self.assertEqual(int(clock.input_value()), 133)
+                        page.clock.run_for(840)
+                        self.assertAlmostEqual(int(clock.input_value()), 4000, delta=65)
+                        page.locator("#play").click()
                         self.assertFalse(errors)
                     finally:
                         page.close()
@@ -3846,6 +3861,8 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                             });
                         }""")
                         page.add_init_script(r"""{
+                            // 保留没有 WebCodecs 时的实时录制、取消和跨域回退覆盖。
+                            delete window.VideoEncoder;
                             window.replayCapture = {tracks:[],images:[],rejected:[],fallback:false};
                             const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');
                             Object.defineProperty(HTMLImageElement.prototype,'src',{...src,set(url) {
@@ -3893,10 +3910,17 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                         expect(range_select).to_have_value("around30")
                         self.assertTrue(range_select.locator("option[value=loop]").evaluate("option => option.disabled"))
                         range_select.select_option("full")
-                        expect(speed).to_have_value("4")
-                        speed.select_option("1")
-                        expect(summary).to_contain_text("最多 180 秒")
+                        expect(speed).to_have_value("1")
+                        expect(summary).to_contain_text("视频时长 269 秒")
+                        expect(start_button).to_be_enabled()
+                        speed.select_option("0.25")
+                        expect(start_button).to_be_enabled()
+                        range_select.select_option("custom")
+                        page.locator("#export-end").fill("270")
                         expect(start_button).to_be_disabled()
+                        range_select.select_option("full")
+                        expect(speed).to_have_value("0.25")
+                        expect(start_button).to_be_enabled()
                         page.keyboard.press("Escape")
                         expect(dialog).not_to_be_visible()
                         page.locator("#loop-toggle").click()
@@ -3907,16 +3931,16 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                         page.locator("#export-start").fill("6")
                         page.locator("#export-end").fill("10")
                         speed.select_option("2")
-                        expect(summary).to_contain_text("预计录制 2 秒")
+                        expect(summary).to_contain_text("视频时长 2 秒")
                         expect(page.locator("#export-camera")).to_have_value("auto")
                         quality = page.locator("#export-quality")
                         expect(quality).to_have_value("compact")
-                        expect(summary).to_contain_text("≤ 0.2 MB")
-                        size, fps = [960,540], 20
+                        expect(summary).to_contain_text("约 0.3 MB")
+                        size, fps = [960,540], 40
                         if width == 390:
                             quality.select_option("hd")
-                            expect(summary).to_contain_text("≤ 0.3 MB")
-                            size, fps = [1280,720], 24
+                            expect(summary).to_contain_text("约 0.5 MB")
+                            size, fps = [1280,720], 48
                         status = page.locator("#export-status")
                         start_button.click()
                         expect(status).to_contain_text("正在录制", timeout=12000)
@@ -3968,6 +3992,10 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                         self.assertGreater(playable["duration"],1.5)
                         if width == 1440:
                             self.assertLess(len(content)*8/playable["duration"],1_400_000)
+                        with page.expect_download() as repeated:
+                            start_button.click()
+                        self.assertEqual(repeated.value.path().read_bytes(),content)
+                        self.assertEqual(page.evaluate("replayCapture.tracks.length"),len(tracks))
                         blob_url = page.locator("#export-download").get_attribute("href")
                         page.locator("#export-close").click()
                         expect(dialog).not_to_be_visible()
@@ -4113,7 +4141,7 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 page.locator("#export-range").select_option("custom")
                 page.locator("#export-start").fill("0.5")
                 page.locator("#export-end").fill("4.5")
-                page.locator("#export-speed").select_option("2")
+                page.locator("#export-speed").select_option("4")
                 page.evaluate("cameraAudit.exported.length = 0")
                 with page.expect_download(timeout=20000):
                     page.locator("#export-start-btn").click()
@@ -4123,7 +4151,10 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
                 self.assertEqual(page.evaluate("cameraAudit.live.at(-1)"),original)
                 return page.evaluate("cameraAudit.exported")
 
-            assert_in_view(export("auto"))
+            automatic = export("auto")
+            # 4 倍速下 4 秒战斗生成 60 帧，渲染负载不能改变帧数。
+            self.assertEqual(len(automatic),60)
+            assert_in_view(automatic)
             locked = export("current")
             self.assertEqual(set(locked[0]["units"]),{"player","boss","add"})
             self.assertLess(len(locked[-1]["units"]),3)

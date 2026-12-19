@@ -100,7 +100,7 @@
     const format = ms => Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2,'0');
     const precise = ms => format(ms) + '.' + String(Math.floor(ms) % 1000).padStart(3,'0');
     const clamp = t => Math.max(0, Math.min(data.duration,t));
-    let time = 0, playing = false, frame = 0, previous = 0;
+    let time = 0, playing = false, frame = 0, previous = 0, deferredMs = 0;
     let current = null, currentChunk = -1, wanted = -1, pan = null;
     let prefetch = -1, loop = null;
     let scrubPointer = null, scrubTarget = null, scrubFrame = 0, lastScrub = 0;
@@ -223,26 +223,52 @@
             if (!partyAuras.has(id)) partyAuras.set(id,[]);
             partyAuras.get(id).push({t,buffs,debuffs});
         }
-        return {tracks,health,events:payload.events,vitals:payload.vitals,partyAuras};
+        return {tracks,health,events:payload.events,partyAuras,rawActivity:payload.activity};
     }
-    function load(n) {
-        if (cache.has(n)) return Promise.resolve(cache.get(n));
-        if (requests.has(n)) return requests.get(n).promise;
+    function cachedChunk(n) {
+        const chunk = n === currentChunk && current ? current : cache.get(n);
+        if (!chunk || ((layers.buffs || layers.debuffs) && !chunk.partyAuras)) return null;
+        return chunk;
+    }
+    function rememberChunk(n, chunk) {
+        cache.delete(n);
+        cache.set(n,chunk);
+        while (cache.size > 4) cache.delete(cache.keys().next().value);
+    }
+    function load(n, exportSignal) {
+        const cached = cachedChunk(n);
+        if (cached) {
+            rememberChunk(n,cached);
+            return Promise.resolve(cached);
+        }
+        const pending = requests.get(n);
+        if (pending && !pending.controller.signal.aborted) return pending.promise;
         const controller = new AbortController();
+        const abort = () => controller.abort();
+        exportSignal?.addEventListener('abort',abort,{once:true});
         const promise = fetchChunk(n, layers.buffs || layers.debuffs, controller.signal).then(payload => {
-            const value = {...parseChunk(payload), activity:activity.prepare(n,payload.activity)};
-            if (controller.signal.aborted) return value;
-            cache.set(n,value);
-            while (cache.size > 4) cache.delete(cache.keys().next().value);
+            controller.signal.throwIfAborted();
+            const value = parseChunk(payload);
+            rememberChunk(n,value);
             return value;
         }).finally(() => {
+            exportSignal?.removeEventListener('abort',abort);
             if (requests.get(n)?.controller === controller) requests.delete(n);
         });
         requests.set(n,{promise,controller});
         return promise;
     }
+    function playbackChunk(n, chunk) {
+        // 导出只需要地图数据，不让后台分段挤掉正在查看的施法时间轴。
+        if (!chunk.activity) {
+            chunk.activity = activity.prepare(n,chunk.rawActivity);
+            chunk.rawActivity = null;
+        }
+        return chunk;
+    }
     function stop() {
         playing = false;
+        deferredMs = 0;
         smoothCamera = null;
         cancelAnimationFrame(frame);
         $('play').textContent = time >= data.duration ? '重播' : '播放';
@@ -250,20 +276,26 @@
     async function switchChunk(n) {
         const generation = ++chunkGeneration;
         wanted = n;
-        current = null;
+        prefetch = -1;
         for (const [key,entry] of requests) {
             if (key !== n) {entry.controller.abort();requests.delete(key);}
         }
-        $('load-state').textContent = '正在读取此时段…';
         $('retry').hidden = true;
-        draw();
         try {
-            const value = await load(n);
-            if (generation !== chunkGeneration) return;
-            current = value;
+            let value = cachedChunk(n);
+            if (value) {
+                rememberChunk(n,value);
+            } else {
+                current = null;
+                $('load-state').textContent = '正在读取此时段…';
+                draw();
+                value = await load(n);
+                if (generation !== chunkGeneration) return;
+                previous = performance.now();
+            }
+            current = playbackChunk(n,value);
             currentChunk = n;
             $('load-state').textContent = '';
-            previous = performance.now();
             draw();
             if (playing) schedule();
         } catch (error) {
@@ -297,13 +329,16 @@
         if (!playing) toggle();
     }
     function seek(value, follow = true) {
-        if (follow) activity.follow();
+        if (follow) {
+            deferredMs = 0;
+            activity.follow();
+        }
         if (follow || value < time) smoothCamera = null;
         if (loop && (value < loop.start || value > loop.end)) setLoop(null);
         time = clamp(value);
         const n = Math.floor(time / data.chunk);
         if (n !== wanted) switchChunk(n);
-        else draw();
+        else draw(!follow);
     }
     function schedule() {
         cancelAnimationFrame(frame);
@@ -311,16 +346,31 @@
     }
     function tick(now) {
         if (!playing || !current) return;
-        const delta = Math.max(0, now - previous) * Number(speedSelect.value);
-        previous = Math.max(previous, now);
-        let next = time + delta;
+        const elapsed = Math.max(0,now - previous), rate = Number(speedSelect.value);
+        previous = Math.max(previous,now);
+        let step = elapsed;
+        if (rate > 1) {
+            // 倍速下分摊偶发长帧，每帧最多多追 25%。持续低帧率时随积压放宽步长，避免越播越慢。
+            const budget = Math.max(1000/30, deferredMs/4);
+            step = Math.min(elapsed + deferredMs, budget, elapsed*1.25);
+            deferredMs += elapsed - step;
+        }
+        let next = time + step*rate;
         if (loop && next >= loop.end) next = loop.start + (next-loop.start) % (loop.end-loop.start);
         seek(next, false);
         if (!loop && time >= data.duration) { stop(); draw(); }
         else if (current) {
-            if (prefetch !== currentChunk + 1 && (currentChunk + 1) * data.chunk - time < 4000 && (currentChunk + 1) * data.chunk <= data.duration) {
-                prefetch = currentChunk + 1;
-                load(currentChunk + 1).catch(() => {});
+            // 按实际播放速度留出四秒下载时间，接近循环终点时预取循环开头。
+            const boundary = (currentChunk + 1) * data.chunk;
+            const wraps = loop && loop.end <= boundary;
+            const target = wraps ? Math.floor(loop.start / data.chunk) : currentChunk + 1;
+            const until = (wraps ? loop.end : boundary) - time;
+            if (prefetch !== target && target !== currentChunk && target * data.chunk <= data.duration &&
+                until < Math.max(4000,4000*rate)) {
+                prefetch = target;
+                load(target).then(value => {
+                    if (prefetch === target) playbackChunk(target,value);
+                }).catch(() => {});
             }
             schedule();
         }
@@ -858,7 +908,11 @@
         if (hoveredId != null) draw();
     }
 
-    function draw() {
+    let lastPanelPaint = -Infinity;
+    function draw(ticking = false) {
+        // 地图与机制覆盖层逐帧绘制。倍速时，名单、详情和事件列表按真实时间刷新。
+        const now = performance.now();
+        const refresh = ticking !== true || now - lastPanelPaint >= 66;
         const w = canvas.clientWidth, h = canvas.clientHeight;
         const dpr = Math.min(window.devicePixelRatio || 1,2);
         const selectedId = Number(actorSelect.value);
@@ -869,25 +923,30 @@
             for (const option of compareSelect.options) option.disabled = !!selectedId && Number(option.value) === selectedId;
         }
         const compareId = Number(compareSelect.value);
+        // 施法轴游标跟随每一帧，伤害榜由 activity 自身限频。
         activity.update(time, current?.activity, playing);
-        states.update(time, selectedId, compareId, current, playing);
-        const activeMechanics = mechanics.update(scrubTarget ?? time);
-        if (data.deaths.length) {
-            $('death-prev').disabled = data.deaths[0].t >= time;
-            $('death-next').disabled = data.deaths.at(-1).t <= time;
+        if (refresh) {
+            lastPanelPaint = now;
+            states.update(time, selectedId, compareId, current, playing);
+            if (data.deaths.length) {
+                $('death-prev').disabled = data.deaths[0].t >= time;
+                $('death-next').disabled = data.deaths.at(-1).t <= time;
+            }
         }
+        const activeMechanics = refresh ? mechanics.update(scrubTarget ?? time) : mechanics.activeAt(time);
         if (data.maps.length && w && h) drawMap(w,h,dpr,selectedId,compareId,
-            current && (scrubTarget == null || scrubTarget === time) ? activeMechanics : []);
+            current && (scrubTarget == null || scrubTarget === time) ? activeMechanics : [], refresh);
         else { pointer = null; syncHover(); }
         const clockTime = scrubTarget ?? time;
         clock.value=Math.floor(clockTime);
+        if (!refresh) return;
         $('time').textContent=(playing ? format(clockTime) : precise(clockTime))+' / '+format(data.duration);
         clock.setAttribute('aria-valuetext',playing ? format(clockTime) : precise(clockTime));
         // 播放时只在使用链接前更新网址，避免逐帧重建查询参数。
         if (!playing) updateMoment();
         eventList();
     }
-    function drawMap(w,h,dpr,selectedId,compareId,activeMechanics) {
+    function drawMap(w,h,dpr,selectedId,compareId,activeMechanics,refresh) {
         if (canvas.width !== Math.round(w*dpr) || canvas.height !== Math.round(h*dpr)) {
             canvas.width = Math.round(w*dpr); canvas.height = Math.round(h*dpr);
         }
@@ -898,6 +957,7 @@
         camera = viewCamera;
         if (current || !playing) smoothCamera = viewCamera.automatic && view.continuous ? viewCamera : null;
         hits = sceneHits;
+        if (!refresh && !pointer) return;
         updateRoster(points,selectedId);
         updateLegend(candidates);
         const floorName = id => maps.get(id)?.terrain?.name || '地图 '+id;
@@ -962,6 +1022,7 @@
             cx:fitAxis(blend(previous.cx,target.cx),x0,x1,safeX/scale),
             cy:fitAxis(blend(previous.cy,target.cy),y0,y1,safeY/scale)};
     }
+    const labelWidths = new Map();
     function renderScene(ctx,w,h,time,chunk,selectedId,compareId,activeMechanics,view) {
         const {zoomPreset,customZoom,pan,layers,visible,showNpcs,effects} = view;
         ctx.fillStyle = '#16202c'; ctx.fillRect(0,0,w,h);
@@ -1018,7 +1079,7 @@
         if (center === pan && pan.scale) scale = pan.scale;
         const automatic = battle && !pan && !customZoom && activeUnits.length > 0;
         const target = {cx:center.x,cy:center.y,scale,map:map.id,zoom,base,fullScale,hasTerrain:!!terrain,
-            automatic,w,h,time,stamp:view.continuous ? performance.now() : 0};
+            automatic,w,h,time,stamp:view.stamp ?? (view.continuous ? performance.now() : 0)};
         const viewCamera = automatic && view.continuous ? followBattle(target,view.smooth,bounds) : target;
         scale = viewCamera.scale;
         const px = y => w/2 - (y-viewCamera.cy)*scale, py = x => h/2 - (x-viewCamera.cx)*scale;
@@ -1045,9 +1106,10 @@
         const labels = [];
         if (effects && chunk) {
             const positions = new Map(shown.map(p => [p.id,p]));
-            for (const event of chunk.events) {
+            for (let i = upperTime(chunk.events,time-1200); i < chunk.events.length; i++) {
+                const event = chunk.events[i];
                 const elapsed = time - event.t;
-                if (elapsed < 0 || elapsed >= 1200) continue;
+                if (elapsed < 0) break;
                 const dead = event.kind === 'UNIT_DIED';
                 const start = positions.get(dead ? event.target_id : event.source_id);
                 if (!start) continue;
@@ -1147,16 +1209,19 @@
                     ctx.fillStyle='#fff1c6';ctx.fillText(text,x+13,y+18);
                 }
             }
+            sceneHits.push({point:p,actor:a,x,y});
+            if (!layers.names) { ctx.globalAlpha=1; continue; }
             const name = (compareId && chosen ? (p.id === compareId ? 'B · ' : 'A · ') : '')+a.name;
-            const width = ctx.measureText(name).width;
+            if (!labelWidths.has(name)) labelWidths.set(name,ctx.measureText(name).width);
+            const width = labelWidths.get(name);
             const labelX = Math.max(3,Math.min(x+11,w-width-4));
             const labelY = Math.max(13,Math.min(h-4,y+(compareId && chosen && p.id === compareId ? -12 : 4)));
             const room = labelX+width;
-            if (layers.names && (chosen || !labels.some(l => Math.abs(l.y-labelY)<14 && l.x<room && l.end>labelX))) {
+            if (chosen || !labels.some(l => Math.abs(l.y-labelY)<14 && l.x<room && l.end>labelX)) {
                 ctx.lineWidth=3;ctx.strokeStyle='#16202c';ctx.strokeText(name,labelX,labelY);
                 ctx.fillStyle=chosen ? accent : '#f4f6f8';ctx.fillText(name,labelX,labelY);labels.push({x:labelX,end:room,y:labelY});
             }
-            ctx.globalAlpha=1;sceneHits.push({point:p, actor:a, x,y});
+            ctx.globalAlpha=1;
         }
         if (overlays) mechanics.draw(ctx,{...overlays,foreground:true});
         if (!sceneHits.length) {
@@ -1166,7 +1231,10 @@
         return {map,terrain,entry,selected,partner,sameFloor,estimated,measured,distance,
             viewCamera,sceneHits,candidates,points};
     }
+    // 导出画布只复用经跨域校验成功的图片，失败或取消的请求可在下一次重试。
+    const safeImages = new Map();
     function exportImage(cache, url, signal) {
+        if (safeImages.has(url)) return safeImages.get(url);
         if (cache.has(url)) return cache.get(url);
         const entry = {status:'error',image:null,ready:Promise.resolve()};
         cache.set(url,entry);
@@ -1179,6 +1247,7 @@
                 image.onload = image.onerror = null;
                 entry.status = loaded ? 'ready' : 'error';
                 entry.image = loaded ? image : null;
+                if (loaded) safeImages.set(url,entry);
                 resolve();
             }
             function abort() {
@@ -1221,12 +1290,7 @@
         if (auto) Object.assign(view,{floor:0,zoomPreset:'battle',customZoom:null,pan:null});
         else if (lockedCamera) view.floor = lockedCamera.map;
         return {
-            loadChunk:async n => {
-                const withAuras = view.layers.buffs || view.layers.debuffs;
-                const cached = cache.get(n);
-                if (cached && (!withAuras || cached.partyAuras)) return cached;
-                return parseChunk(await fetchChunk(n,withAuras,signal));
-            },
+            loadChunk:n => load(n,signal),
             prepareTerrain(frameTime, chunk) {
                 if (view.mapMode === 'grid') return [];
                 const floors = new Set([view.floor ||
@@ -1247,13 +1311,13 @@
                 return requests;
             },
             iconRequests,
-            renderFrame(targetCtx,w,h,frameTime,chunkData) {
+            renderFrame(targetCtx,w,h,frameTime,chunkData,stamp) {
                 const activeMechanics = view.layers.mechanics ? mechanics.activeAt(frameTime) : [];
                 const lockedPan = lockedCamera && {map:lockedCamera.map,x:lockedCamera.cx,y:lockedCamera.cy,
                     scale:lockedCamera.scale*Math.min(w/lockedCamera.w,h/lockedCamera.h)};
                 const {map,viewCamera} = renderScene(targetCtx,w,h,frameTime,chunkData,selectedId,compareId,
                     activeMechanics,{...view, floor:lockedCamera?.map || view.floor,
-                        pan:lockedPan || view.pan, smooth:exportSmoothCamera});
+                        pan:lockedPan || view.pan, smooth:exportSmoothCamera, stamp});
                 if (auto) exportSmoothCamera = viewCamera.automatic ? viewCamera : null;
                 else lockedCamera ||= viewCamera;
                 return {floorName:map.terrain?.name || '地图 '+map.id,activeMechanics};
@@ -1294,6 +1358,7 @@
     };
     $('play').onclick=toggle;
     function syncSpeed() {
+        deferredMs = 0;
         slowToggle?.setAttribute('aria-pressed',String(Number(speedSelect.value) === 0.5));
     }
     speedSelect.onchange = () => { syncSpeed(); updateMoment(); };
@@ -1664,6 +1729,15 @@
             fightTitle:document.querySelector('.replay-head h1').textContent.trim(),
             floorName:(maps.get(camera?.map) || data.maps[0]).terrain?.name || ''
         }),
+        sceneKey(mode) {
+            const filters = new URLSearchParams();
+            mechanics.share(filters);
+            const lock = mode === 'current' && camera ?
+                [camera.map,camera.cx,camera.cy,camera.scale,camera.w,camera.h] : null;
+            return JSON.stringify([mode, lock, layers, bossOnly,
+                [...unitOverrides],actorSelect.value,compareSelect.value,$('map-mode').value,
+                $('npcs').checked,$('effects').checked,filters.toString()]);
+        },
         createScene:createExportScene,
         stopPlayback:stop
     });
