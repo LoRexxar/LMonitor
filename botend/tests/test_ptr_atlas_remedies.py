@@ -18,6 +18,14 @@ def ids(spell, target):
 
 
 class AtlasRemediesTests(TestCase):
+    def test_player_skill_icons(self):
+        data = {}
+        annotate_atlas(data)
+        icons = data['remedies']['icons']
+        self.assertEqual(set(icons), {action['id'] for action in ACTIONS})
+        self.assertTrue(all(url.startswith('https://oss.wowdaily.cn/') for url in icons.values()))
+        self.assertNotEqual(icons[116841], icons[374251])
+
     def test_speed_loss_is_not_a_snare(self):
         slow = aura(aura_id=33)
         self.assertEqual(classify(slow)['tags'], ['移动限制', '移动减缓'])

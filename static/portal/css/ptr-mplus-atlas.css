@@ -355,7 +355,24 @@ body.portal-bg { margin: 0; font-family: system-ui, "Microsoft YaHei", sans-seri
 .atlas-tool-line + .atlas-tool-line { border-top:1px solid var(--atlas-line); }
 .atlas-tool-line small { color:var(--atlas-muted); flex-basis:100%; font-size:.72rem; }
 .atlas-tool-line .atlas-aid, .atlas-debuff { background:var(--atlas-select); color:var(--atlas-accent); margin:0; }
-.atlas-answer { display:block; font-weight:700; font-size:.77rem; line-height:1.5; color:var(--atlas-accent); }
+.atlas-tool-name { display:inline-flex; align-items:center; gap:.32rem; min-width:0; overflow-wrap:anywhere; }
+.atlas-tool-name img { width:18px; height:18px; flex:none; border-radius:4px; }
+.atlas-answer { grid-column:2 / -1; display:flex; flex-wrap:wrap; gap:.3rem; min-width:0; }
+.atlas-counter {
+    display:grid; align-content:center; gap:.1rem; max-width:100%; padding:.2rem .4rem .2rem .22rem;
+    border-radius:.4rem; font-size:.77rem; line-height:1.35; background:var(--atlas-select); color:var(--atlas-accent);
+}
+.atlas-counter small { padding-left:calc(18px + .32rem); color:var(--atlas-muted); font-size:.69rem; overflow-wrap:anywhere; }
+.atlas-skill[aria-pressed="true"] .atlas-counter { background:var(--atlas-surface); }
+@media(min-width:1101px), (min-width:760px) and (max-width:900px) {
+    .ptr-atlas .atlas-skill.atlas-answers-aside {
+        grid-template-columns:1.85rem minmax(6rem,.9fr) minmax(6rem,1.65fr) minmax(5.25rem,.8fr) minmax(9rem,1fr);
+    }
+    .atlas-answers-aside .atlas-answer { grid-column:5; }
+}
+@media(max-width:540px) {
+    .atlas-answer { grid-row:3; margin-top:.12rem; }
+}
 @media(max-width:1100px) {
     .atlas-remedy-filters { grid-template-columns:repeat(3,minmax(0,1fr)); }
 }

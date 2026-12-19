@@ -454,18 +454,66 @@
         return { tags: debuff ? r.tags : [], tools, buff, debuff };
     }
 
-    function toolLine(a) {
-        const item = node('div', 'atlas-tool-line');
-        const title = node('strong', '', a.name);
-        title.title = '技能 #' + a.id;
+    function toolName(action) {
+        const name = node('strong', 'atlas-tool-name');
+        const url = data.remedies.icons?.[action.id];
+        if (url) {
+            const image = node('img');
+            image.alt = '';
+            image.loading = 'lazy';
+            image.addEventListener('error', () => { image.hidden = true; });
+            image.src = url;
+            name.append(image);
+        }
+        name.append(action.name);
+        return name;
+    }
+
+    const targetNames = { 队友: '可帮队友', 敌方: '敌方增益', 自身: '仅自身', 免疫: '免疫对照' };
+
+    function toolCondition(a) {
         const roles = a.specs.length ? a.specs.join(' / ') : '全专精';
-        const target = { 队友: '可帮队友', 敌方: '敌方增益', 自身: '仅自身', 免疫: '免疫对照' }[a.target];
         let talent = a.talents.length ? '天赋 · ' + a.talents.map(t => t.name).join(' + ') : '';
         if (a.talents.length === 1 && a.talents[0].id === a.id) talent = '同名天赋';
-        const condition = node('small', '', [a.player, roles, talent, a.note].filter(Boolean).join(' · '));
+        return [a.player, roles, talent, a.note].filter(Boolean).join(' · ');
+    }
+
+    function toolLine(a) {
+        const item = node('div', 'atlas-tool-line');
+        const title = toolName(a);
+        title.title = '技能 #' + a.id;
+        const condition = node('small', '', toolCondition(a));
         condition.title = a.talents.map(t => t.name + ' #' + t.id).join(' / ');
-        item.append(title, tag(target, 'atlas-aid'), node('span', '', a.kinds.join('、')), condition);
+        item.append(title, tag(targetNames[a.target], 'atlas-aid'), node('span', '', a.kinds.join('、')), condition);
         return item;
+    }
+
+    function appendAnswers(item, tools) {
+        // 同一技能可能有多种专精或天赋条件。行内只列一次，详情仍按条件逐条展示。
+        const bySkill = new Map();
+        for (const action of tools.filter(enabledAction)) {
+            if (!bySkill.has(action.id)) bySkill.set(action.id, []);
+            bySkill.get(action.id).push(action);
+        }
+        if (!bySkill.size) return;
+        const answer = node('span', 'atlas-answer');
+        for (const variants of bySkill.values()) {
+            const first = variants[0];
+            const pill = node('span', 'atlas-counter');
+            pill.dataset.toolId = first.id;
+            pill.title = variants.map(a => [a.name, targetNames[a.target], toolCondition(a)].join(' · ')).join('\n');
+            pill.append(toolName(first));
+            const notes = [];
+            if (variants.every(a => a.target === '自身')) notes.push('自解');
+            if (first.target === '免疫') notes.push('免疫对照');
+            if (first.target === '敌方') notes.push('敌方增益');
+            const talents = variants.map(a => a.talents.filter(t => t.id !== a.id).map(t => t.name).join(' + '));
+            if (talents.every(Boolean)) notes.push('需' + [...new Set(talents)].join('或'));
+            if (notes.length) pill.append(node('small', '', notes.join(' · ')));
+            answer.append(pill);
+        }
+        if (bySkill.size <= 3) item.classList.add('atlas-answers-aside');
+        item.append(answer);
     }
 
     function renderHandbook(rows) {
@@ -646,18 +694,8 @@
             for (const kind of solution.tags) {
                 if (!['移动限制', '控制效果', '流血', '持续伤害'].includes(kind)) badges.append(tag(kind, 'atlas-debuff'));
             }
-            if (solutionKeys.some(has)) {
-                const tools = solution.tools.filter(enabledAction);
-                const skills = new Set(tools.map(a => {
-                    const condition = a.talents.filter(t => t.id !== a.id).map(t => t.name).join(' + ');
-                    const prefix = a.target === '免疫' ? '免疫对照 · ' : a.target === '自身' ? '自解 · ' : '';
-                    return prefix + a.name + (condition ? '（' + condition + '）' : '');
-                }));
-                const answer = node('span', 'atlas-answer', [...skills].slice(0, 3).join('、'));
-                if (skills.size > 3) answer.append(' 等 ' + skills.size + ' 项');
-                copy.append(answer);
-            }
             item.append(icon(meta(spell.id)), name, copy, badges);
+            if (solutionKeys.some(has)) appendAnswers(item, solution.tools);
             result.append(item);
         }
         destination.replaceChildren(result);

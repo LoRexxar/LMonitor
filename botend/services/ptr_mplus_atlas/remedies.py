@@ -1,7 +1,9 @@
 """将怪物光环的驱散类型、机制和效果分别归类。角色技能只按对应字段匹配。"""
 
+from botend.services.journal_skill_art import section_icon_urls
+
 from .mechanics import AURA_EFFECTS, PERIODIC_DAMAGE
-from .player_dispels import SPECS, TOOLS, VERSION
+from .player_dispels import ICON_FILES, SPECS, TOOLS, VERSION
 
 # SpellMechanic 与 SpellAura 是两个独立的编号空间。
 MECHANICS = {
@@ -97,6 +99,7 @@ def classify(spell):
 
 def annotate_atlas(projection):
     # 不改动持久化快照。具体 NPC、场次及波次的光环方向由当前范围的记录决定。
-    projection['remedies'] = CATALOG
+    images = section_icon_urls({'icon': fid} for fid in ICON_FILES.values())
+    projection['remedies'] = dict(CATALOG, icons={sid: images[fid] for sid, fid in ICON_FILES.items() if fid in images})
     for spell in projection.get('spells', {}).values():
         spell['remedy'] = classify(spell)
