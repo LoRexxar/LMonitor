@@ -315,20 +315,6 @@
             (state.wave === 'all' || (state.wave === 'outside' ? e.wave === 0 : e.wave && String(e.wave) === state.wave)));
     }
 
-    function controlBadges(unit) {
-        const events = received(unit.id);
-        const group = node('span', 'atlas-control-tags');
-        if (!events.length) group.append(tag('未见控场记录'));
-        for (const result of ['applied', 'immune', 'attempted']) {
-            const rows = events.filter(e => e.result === result);
-            if (!rows.length) continue;
-            const types = [...new Set(rows.map(e => cc[e.kind] || e.kind))];
-            group.append(tag(outcomes[result] + ' · ' + types.join('、'), 'atlas-cc-' + result));
-        }
-        group.title = [...new Set(events.map(controlText))].join(' · ');
-        return group;
-    }
-
     function acceptsNPC(id) {
         const events = received(id);
         if (!accepts('control', value => events.some(e => e.result === value))) return false;
@@ -627,8 +613,7 @@
                 toggleNPC(unit.id);
                 target.querySelector('input[value="' + unit.id + '"]')?.focus({ preventScroll: true });
             });
-            const summary = [...new Set(received(unit.id).map(e => cc[e.kind] + outcomes[e.result]))];
-            row.append(input, translated(node('span', '', [unit.name, ...summary].join(' · ')), unit.name_original), node('small', '', '#' + unit.id));
+            row.append(input, translated(node('span', '', unit.name), unit.name_original), node('small', '', '#' + unit.id));
             return row;
         }));
         if (!matching.length) target.append(node('p', 'atlas-empty', '当前范围无匹配怪物。'));
@@ -826,7 +811,6 @@
                 title.prepend(tag('★ 首领', 'atlas-boss-mark'));
             }
             if (unit.portrait) title.prepend(portrait(unit));
-            title.append(controlBadges(unit));
             const progress = !catalog && Number.isFinite(time(unit)) ? timestamp(time(unit) / 1000) : '';
             const hint = unit.instances > 1 ? unit.instances + ' 个实例' : '';
             const rows = groups.get(unit.id) || unit.spells.map(spell => ({ unit, spell, matched: spell.id }));
