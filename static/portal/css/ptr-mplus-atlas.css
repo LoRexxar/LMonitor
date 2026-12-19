@@ -221,8 +221,6 @@ body.portal-bg { margin: 0; font-family: system-ui, "Microsoft YaHei", sans-seri
 .atlas-unit-tools > span { white-space: nowrap; }
 .atlas-unit-tools .atlas-evidence-block { border: 0; margin: 0; padding: 0; }
 .atlas-tag.atlas-cast { color: var(--atlas-accent); background: var(--atlas-select); border: 1px solid currentColor; }
-.atlas-tag.atlas-steel { color: var(--atlas-surface); background: var(--atlas-text); }
-.atlas-tag.atlas-steel::after { content: "· 推定"; font-size: .6rem; margin-left: .22rem; opacity: .85; }
 .atlas-list, .atlas-monster-skills { min-width: 0; grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 720px) {
     .atlas-filters { grid-template-columns: minmax(0, 1fr) auto; }
@@ -309,10 +307,9 @@ body.portal-bg { margin: 0; font-family: system-ui, "Microsoft YaHei", sans-seri
 .atlas-boss .atlas-monster-name { font-weight:800; }
 .atlas-boss-mark { background:#ffd87d; color:#553302; margin-right:.45rem; vertical-align:middle; }
 .atlas-control-tags { display:inline-flex; flex-wrap:wrap; gap:.22rem; margin-left:.55rem; vertical-align:middle; }
-.atlas-cc-available { background:#c2f3df; color:#07573d; }
+.atlas-cc-applied { background:#c2f3df; color:#07573d; }
 .atlas-cc-immune { background:#fbe0df; color:#872c31; }
-.atlas-tank_buster { background:#cfe4ff; color:#173c79; }
-.atlas-random_target { background:#e9d9ff; color:#57328b; }
+.atlas-target-counts { background:#cfe4ff; color:#173c79; }
 @media(max-width:600px) {
     .atlas-quick { gap:.35rem; }
     .atlas-quick > strong { width:100%; }

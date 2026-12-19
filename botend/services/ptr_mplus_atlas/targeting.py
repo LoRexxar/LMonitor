@@ -66,19 +66,11 @@ def targets(observations, canonical):
     return {key: merge(rows) for key, rows in result.items()}
 
 
-def verdict(raw, mask, ability):
+def target_counts(raw):
+    """只公开可复核的计数。玩家去重键限内部合并使用。"""
+    if not raw:
+        return {}
     counts = {k: raw.get(k, 0) for k in ('tank', 'non_tank', 'aoe_events', 'single_events',
-                                       'selected', 'damage', 'debuff')}
+                                        'selected', 'damage', 'debuff')}
     counts['non_tank_actors'] = len(raw.get('identities', ()))
-    reason = role = ''
-    if mask & 1:
-        role, reason = 'tank_buster', '手册坦克预警'
-    elif not (counts['aoe_events'] or raw.get('area') or raw.get('tick')
-              or (ability.get('assessment') or {}).get('target') == 'area'):
-        tank, non_tank = counts['tank'], counts['non_tank']
-        total = tank + non_tank
-        if total > 0 and counts['single_events'] >= 3 and tank >= 3 and tank * 10 >= total * 9:
-            role, reason = 'tank_buster', '实战主要打坦'
-        elif total > 0 and non_tank >= 3 and counts['non_tank_actors'] >= 2 and non_tank * 10 >= total * 3:
-            role, reason = 'random_target', '实战命中多名非坦，疑似点名'
-    return dict(targeting=counts if raw else {}, target_role=role, target_reason=reason)
+    return counts

@@ -25,7 +25,8 @@ from .portraits import load_portraits
 from .localization import localize, official_text, restore_section_names
 from .npc_control import control_groups, fetch_control
 from .observations import BOSS_NPCS, MAPS, ZONE, collect_observations, duplicate_run, fight_evidence, roster
-from .targeting import merge, targets, verdict
+from .mechanics import refresh_evidence
+from .targeting import merge, target_counts, targets
 from .wcl import SampleUnavailable, fetch_report
 
 PUBLIC_SAMPLE_LIMIT = 5
@@ -67,8 +68,16 @@ def first_activity(review):
     return first
 
 
-def assess(data, sid, raw):
-    return verdict(raw, data.get('journal_flags', {}).get(str(sid), 0), data['spells'].get(str(sid), {}))
+def public_evidence(projection):
+    """读取已物化的旧目录时只转换请求内的副本，不改写源数据。"""
+    for spell in projection.get('spells', {}).values():
+        refresh_evidence(spell)
+    for unit in projection.get('units', []):
+        for spell in unit['spells']:
+            for row in [spell, *spell.get('evidence', [])]:
+                row.pop('target_role', None)
+                row.pop('target_reason', None)
+    return projection
 
 
 def merge_counts(dest, source):
@@ -80,14 +89,28 @@ def merge_counts(dest, source):
                 dest['examples'][kind] = source['examples'][kind]
 
 
-def review_projection(observations, abilities):
+def review_projection(observations):
     # 先按原始 NPC 与实例确定波次，再归并。
     review = deepcopy(observations.get('review', {}))
     review['controls'] = [dict(e, npc=canonical(e['npc'])) for e in control_groups(observations, by_wave=True)]
     review['control_sampled'] = 'npc_control' in observations
     stats = targets(observations, canonical)
-    for pair in review.get('reflection_candidates', []):
-        pair['npc'] = canonical(pair['npc'])
+    # 老样本的三元组只取实际 23920 伤害时间，丢弃按邻近时间猜测的原技能。
+    pairs = review.pop('reflection_candidates', [])
+    hits = review.get('reflect_hits', [])
+    hits.extend(dict(npc=p['npc'], time=times[2]) for p in pairs for times in p['pairs'])
+    review['reflect_hits'] = [dict(hit, npc=canonical(hit['npc'])) for hit in hits]
+    # 旧版只会在整场无 WCL 窗口时生成死亡闭合区间。还原到未归波次。
+    if any(w.get('source') == 'events' for w in review.get('waves', [])):
+        for window in review['waves']:
+            review.setdefault('unassigned', []).extend(window['units'])
+        review['waves'] = []
+        counts = review.setdefault('counts', {})
+        counts['unassigned'] = counts.get('unassigned', 0) + counts.get('assigned', 0)
+        counts['assigned'] = 0
+        for e in review['controls']:
+            e['wave'] = 0
+        stats = {(npc, sid, 0): row for (npc, sid, wave), row in stats.items() if wave is None}
     for wave in [*review.get('waves', []), {'id': 0, 'units': review.setdefault('unassigned', [])}]:
         group = {}
         for entry in wave['units']:
@@ -106,9 +129,7 @@ def review_projection(observations, abilities):
             for spell in item['spells']:
                 sid = spell['id']
                 spell['targets'] = sorted(spell['targets'])
-                ability = abilities.get(str(sid), {})
-                spell.update(verdict(stats.get((item['id'], sid, wave['id']), {}),
-                                     int('tank' in ability.get('alerts', [])), ability))
+                spell['targeting'] = target_counts(stats.get((item['id'], sid, wave['id']), {}))
         wave['units'][:] = sorted(group.values(), key=lambda u: (
             min((a[2] for a in u['actors'] if len(a) > 2 and a[2] is not None), default=float('inf')), u['id']))
     return review
@@ -133,7 +154,7 @@ def summarize(dungeon, samples):
                 offsets[canonical(npc)].append(offset)
             for npc, values in offsets.items():
                 progress[npc].append(median(values) / evidence['duration_ms'])
-        runs[-1]['wave_count'] = len(sample.observations.get('review', {}).get('waves', []))
+        runs[-1]['wave_count'] = sum(w.get('source') == 'wcl' for w in sample.observations.get('review', {}).get('waves', []))
         runs[-1]['control_sampled'] = 'npc_control' in sample.observations
         per_run = targets(sample.observations, canonical)
         controls.extend(dict(entry, npc=canonical(entry['npc']), run=run) for entry in control_groups(sample.observations))
@@ -160,7 +181,7 @@ def summarize(dungeon, samples):
                     stats = per_run.get((npc, int(sid), None), {})
                     totals[npc, sid].append(stats)
                     info['evidence'].append(dict(run=run, types=Counter(), first={},
-                                                 **assess(client_data, sid, stats)))
+                                                 targeting=target_counts(stats)))
                 merge_counts(info['evidence'][-1], source)
     for unit in units.values():
         unit['alias_ids'] = sorted(unit['alias_ids'])
@@ -184,7 +205,7 @@ def summarize(dungeon, samples):
             used_spells.update(map(str, boss['spells']))
     used_spells.update(str(effect['trigger']) for sid in list(used_spells)
                        for effect in client_data['spells'].get(sid, {}).get('effects', []) if effect.get('trigger'))
-    spells = {sid: dict(client_data['spells'].get(sid, {})) for sid in sorted(used_spells)}
+    spells = {sid: deepcopy(client_data['spells'].get(sid, {})) for sid in sorted(used_spells)}
     for item in spells.values():
         if is_section_title(item.get('name')):
             item['name'] = '' if is_section_title(item.get('original')) else item.get('original', '')
@@ -192,7 +213,7 @@ def summarize(dungeon, samples):
     for unit in unit_list:
         for spell in unit['spells']:
             sid = str(spell['id'])
-            spell.update(assess(client_data, sid, merge(totals[unit['id'], sid])))
+            spell['targeting'] = target_counts(merge(totals[unit['id'], sid]))
             if (spell.get('original') and not is_section_title(spell['original'])
                     and not spells[sid].get('name')):
                 spells[sid].update(name=spell['original'], name_source='wcl')
@@ -222,7 +243,7 @@ def summarize(dungeon, samples):
     for sid, spell in spells.items():
         mask = client_data.get('journal_flags', {}).get(sid, 0)
         spell['alerts'] = [key for i, key in enumerate(ALERT_KEYS) if mask & (1 << i)]
-    return dict(projection, runs=runs, units=unit_list, controls=controls, spells=spells)
+    return public_evidence(dict(projection, runs=runs, units=unit_list, controls=controls, spells=spells))
 
 
 def known_teams():

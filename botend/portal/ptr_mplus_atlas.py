@@ -11,10 +11,7 @@ from django.views import View
 from django.views.decorators.http import require_safe
 
 from botend.models import PtrAtlasAsset, PtrAtlasSample
-from botend.services.ptr_mplus_atlas.storage import current_build
-from botend.services.ptr_mplus_atlas.mechanics import REVIEWED_REFLECTION
-from botend.services.ptr_mplus_atlas.storage import review_projection
-from botend.services.ptr_mplus_atlas.client_data import canonical
+from botend.services.ptr_mplus_atlas.storage import current_build, public_evidence, review_projection
 
 
 class PtrMplusAtlasView(View):
@@ -30,15 +27,10 @@ class PtrMplusAtlasView(View):
         projection = build.dungeons.values_list('projection', flat=True).get(map_id=dungeon['map_id'])
         runs = projection.get('runs', [])
         if 'review' in request.GET:
-            return self.review(request.GET['review'], build, dungeon['map_id'], runs, projection['spells'])
+            return self.review(request.GET['review'], build, dungeon['map_id'], runs)
         for run in runs:
             run['before_release'] = parse_datetime(run['started_at']) < build.released_at
-        projection['reflection'] = [
-            dict(proof, npc=canonical(npc), spell=spell) for (npc, spell), proof in REVIEWED_REFLECTION.items()
-            if any(
-                run['code'] == proof['code'] and run['fight'] == proof['fight'] for run in runs
-            )
-        ]
+        public_evidence(projection)
         url = reverse('portal_ptr_mplus_atlas')
         for row in dungeons:
             row['url'] = f"{url}?{urlencode(dict(map=row['map_id']))}"
@@ -48,7 +40,7 @@ class PtrMplusAtlasView(View):
         })
 
 
-    def review(self, key, build, map_id, runs, abilities):
+    def review(self, key, build, map_id, runs):
         match = re.fullmatch(r'([A-Za-z0-9]{16})-(\d{1,8})', key)
         if not match:
             return JsonResponse({'error': '报告或场次格式无效'}, status=404)
@@ -59,7 +51,7 @@ class PtrMplusAtlasView(View):
             PtrAtlasSample.objects.only('observations'), dungeon__build=build, dungeon__map_id=map_id,
             report_code=code, fight_id=fight_id,
         )
-        return JsonResponse(review_projection(sample.observations, abilities))
+        return JsonResponse(review_projection(sample.observations))
 
 
 @require_safe

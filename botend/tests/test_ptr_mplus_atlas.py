@@ -11,7 +11,7 @@ from django.utils import timezone as django_timezone
 
 from botend.controller.plugins.portal.PtrMplusMonitor import PtrMplusMonitor
 from botend.models import PtrAtlasAsset, PtrAtlasBuild, PtrAtlasDungeon, PtrAtlasSample, PtrMplusFight
-from botend.services.ptr_mplus_atlas.mechanics import reflection_candidates, spell_mechanics
+from botend.services.ptr_mplus_atlas.mechanics import spell_mechanics
 from botend.services.ptr_mplus_atlas.observations import collect_observations, fight_evidence
 from botend.services.ptr_mplus_atlas.storage import cached_runs, prepare_sample, project_dungeon, refresh_discovered, store_sample
 
@@ -335,7 +335,7 @@ class PtrMplusAtlasTests(TestCase):
         self.assertEqual(result['counts'], {'assigned': 4, 'unassigned': 2})
         self.assertEqual(self.client.get(url, {'map': 725, 'review': f'{CODE}-19'}).status_code, 404)
 
-    def test_without_wcl_boundaries_only_a_closed_death_window_is_inferred(self):
+    def test_without_wcl_boundaries_keep_events_unassigned(self):
         source = report(events=[
             dict(event('cast', 1, sourceInstance=9), timestamp=1100),
             dict(event('applydebuff', 100, sourceInstance=9), timestamp=1200),
@@ -346,11 +346,8 @@ class PtrMplusAtlasTests(TestCase):
             dict(event('cast', 103, sourceInstance=3), timestamp=4200),
         ])
         replay = collect_observations(source, self.dungeon.client_data)['review']
-        self.assertEqual(len(replay['waves']), 1)
-        wave = replay['waves'][0]
-        self.assertEqual((wave['source'], wave['start'], wave['end']), ('events', 1000, 3001))
-        self.assertEqual(wave['units'][0]['instances'], 2)
-        self.assertEqual({s['id'] for s in replay['unassigned'][0]['spells']}, {100, 103})
+        self.assertEqual(replay['waves'], [])
+        self.assertEqual({s['id'] for s in replay['unassigned'][0]['spells']}, {100, 101, 102, 103})
 
     def test_periodic_effects_and_reflection_use_explicit_evidence(self):
         def effect(kind, aura, target):
@@ -361,7 +358,7 @@ class PtrMplusAtlasTests(TestCase):
         ]
         record = spell_mechanics(cases, {'Attributes_1': 128, 'ID': 100}, 9000)
         self.assertEqual([row['kind'] for row in record['effects']],
-                         ['dot', 'area_periodic', 'hot', 'periodic_unknown', 'aura'])
+                         ['dot', 'area_periodic', 'hot', 'dot', 'aura'])
         self.assertEqual(record['effects'][0]['duration'], 9000)
         self.assertTrue(record['no_reflection'])
         self.assertFalse(spell_mechanics(cases, {}, 0)['no_reflection'])
@@ -371,33 +368,34 @@ class PtrMplusAtlasTests(TestCase):
             dict(event('damage', 23920, source=1, target=10), timestamp=2180),
             dict(event('damage', 23920, source=1, target=10), timestamp=2390),
         ]
-        candidates = reflection_candidates(events, {10: {'gameID': 43537}})
-        self.assertEqual(candidates, [{'npc': 43537, 'spell': 1330552, 'pairs': [[2000, 2100, 2180]]}])
+        review = collect_observations(report(events=events), self.dungeon.client_data)['review']
+        self.assertEqual(review['reflect_hits'], [dict(npc=43537, time=t) for t in (2180, 2390)])
+        self.assertNotIn('reflection_candidates', review)
 
-    def test_client_verdict_requires_direct_single_target_and_separates_interrupts(self):
+    def test_fields_are_independent_of_damage_and_missing_is_not_zero(self):
         from botend.services.ptr_mplus_atlas.decisions import classify_spell
 
-        misc = dict(Attributes_0=0, Attributes_1=4, Attributes_7=0)
-        category = dict(DefenseType=1, PreventionType=3)
-        damage = dict(Effect=2, ImplicitTarget_0=6)
+        def fields(a1=4, a7=0, prevention=3):
+            misc = dict(Attributes_0=0, Attributes_1=a1, Attributes_7=a7)
+            category = dict(DefenseType=1, PreventionType=prevention)
+            effects = [dict(Effect=2, ImplicitTarget_0=6, EffectChainTargets=3),
+                       dict(Effect=6, ImplicitTarget_0=18, EffectAura=12, EffectMechanic=27)]
+            return classify_spell(self.version, misc, category, {'InterruptFlags': 0}, {}, effects, 0)
 
-        def verdict(*effects, **flags):
-            return classify_spell(self.version, misc | flags, category, {'InterruptFlags': 0}, {}, effects, 0)
-
-        channel = verdict(damage)
-        self.assertEqual((channel['cast_style'], channel['interrupt']['state']), ('channel', 'likely'))
-        self.assertEqual(channel['reflection']['state'], 'likely')
-        self.assertEqual(verdict(damage, Attributes_1=128)['reflection']['state'], 'blocked')
-        self.assertEqual(verdict(damage, Attributes_7=0x20000000)['reflection']['state'], 'defends')
-        for row in (dict(damage, EffectChainTargets=3), dict(damage, ImplicitTarget_0=1),
-                    dict(damage, ImplicitTarget_0=21), dict(damage, Effect=64)):
-            self.assertEqual(verdict(row)['reflection']['state'], 'unknown')
-        self.assertEqual(verdict(dict(Effect=6, EffectMechanic=27, EffectAura=12))['controls'], ['daze'])
-        self.assertEqual(verdict(dict(Effect=6, EffectMechanic=12))['controls'], ['stun'])
-        category['PreventionType'] = 0
-        result = classify_spell(self.version, misc, category, {}, {}, [dict(Effect=68)], 2000)
-        self.assertEqual(result['controls'], ['interrupt'])
-        self.assertEqual(result['interrupt']['state'], 'unknown')
+        channel = fields()
+        self.assertEqual(channel['cast_style'], 'channel')
+        self.assertTrue(channel['silence'])
+        self.assertNotIn('interrupt', channel)
+        self.assertEqual(channel['reflection'], [])
+        self.assertEqual(channel['controls'], ['daze', 'stun'])
+        self.assertEqual(channel['targets'], [6, 18])
+        self.assertEqual(fields(128)['reflection'], ['blocked'])
+        self.assertEqual(fields(a7=0x20000000)['reflection'], ['defends'])
+        self.assertEqual(fields(a7=1)['reflection'], ['allowed'])
+        self.assertIsNone(fields(prevention=None)['silence'])
+        self.assertIs(fields(prevention=0)['silence'], False)
+        self.assertTrue(fields(a7=0x2000)['interrupt_flag'])
+        self.assertEqual(fields(a1=0)['cast_style'], 'instant')
 
     def test_control_supplement_scopes_instances_preserves_replay_and_skips_existing(self):
         from botend.services.ptr_mplus_atlas.storage import supplement_control
@@ -426,19 +424,26 @@ class PtrMplusAtlasTests(TestCase):
         self.dungeon.refresh_from_db()
         self.assertEqual(self.dungeon.projection['units'][0]['spells'][0]['types'], {'cast': 1})
 
-    def test_npc_interrupt_flags_do_not_confuse_damage_with_active_interrupts(self):
-        from botend.services.ptr_mplus_atlas.decisions import static_interrupt
-
-        def state(flags, channel=None):
-            row = dict(InterruptFlags=flags, ChannelInterruptFlags_0=channel)
-            return static_interrupt(0, 4 if channel is not None else 0, 0, 1500, 0, row)[1]
-
-        self.assertEqual(state(0x10 | 0x20), 'unlikely')
-        self.assertEqual(state(0, 0x80000), 'unlikely')
-        self.assertEqual(state(0x400), 'unknown')
-        self.assertEqual(state(0, 0x2), 'unknown')
-        self.assertEqual(state(0, 0x10000000), 'unknown')
-        self.assertEqual(state(None), 'unknown')
+    def test_legacy_public_snapshot_is_read_as_fields_without_writing_back(self):
+        old = dict(target='area', interrupt={'state': 'unlikely'}, reflection={'state': 'likely'},
+                   sources={'SpellMisc': {'Attributes_1': 128, 'Attributes_7': 0},
+                            'SpellCategories': {'PreventionType': 1}}, effects=[])
+        self.dungeon.projection = dict(runs=[], units=[dict(id=1, spells=[
+            dict(id=101, target_role='random_target', evidence=[dict(target_reason='旧标签')])])],
+            spells={'101': dict(assessment=old, cast=1000, effects=[dict(effect=6, aura=3, target='旧标签')])})
+        self.dungeon.save(update_fields=['projection'])
+        resp = self.client.get(reverse('portal_ptr_mplus_atlas'), {'map': 725})
+        self.assertEqual(resp.status_code, 200)
+        data = resp.context['atlas']
+        self.assertNotIn('target_role', json.dumps(data))
+        self.assertNotIn('target_reason', json.dumps(data))
+        self.assertNotIn('旧标签', str(data))
+        spell = data['spells']['101']
+        self.assertTrue(spell['assessment']['silence'])
+        self.assertEqual(spell['assessment']['reflection'], ['blocked'])
+        self.assertNotIn('interrupt', spell['assessment'])
+        self.dungeon.refresh_from_db()
+        self.assertEqual(self.dungeon.projection['spells']['101']['assessment'], old)
 
     def test_first_progress_weights_each_run_once_and_skips_missing_actors(self):
         from botend.services.ptr_mplus_atlas.storage import summarize
@@ -467,7 +472,7 @@ class PtrMplusAtlasTests(TestCase):
             evidence = fight_evidence(report())
             sample = PtrAtlasSample(evidence=evidence, observations=obs)
             result = summarize(self.dungeon, [sample, sample])
-            review = review_projection(obs, result['spells'])
+            review = review_projection(obs)
             expected = ids if encounter == 161195 else ids[:1]
             for units in (result['units'], review['waves'][0]['units']):
                 self.assertEqual([u['id'] for u in units], expected)
@@ -482,7 +487,7 @@ class PtrMplusAtlasTests(TestCase):
             self.assertEqual(review['controls'][0]['npc'], ids[0])
             self.assertEqual(result['controls'][0]['npc'], ids[0])
 
-    def test_target_roles_are_scoped_by_spell_and_run(self):
+    def test_target_counts_are_scoped_by_spell_and_run(self):
         from botend.services.ptr_mplus_atlas.storage import summarize, review_projection
         roles = {1: 'tank', 2: 'healer', 3: 'dps', 4: 'dps', 5: 'dps'}
         data = self.dungeon.client_data
@@ -499,18 +504,17 @@ class PtrMplusAtlasTests(TestCase):
         sample = PtrAtlasSample(evidence=fight_evidence(src), observations=obs)
         result = summarize(self.dungeon, [sample, sample])
         spells = {s['id']: s for s in result['units'][0]['spells']}
-        self.assertEqual(spells[101]['target_role'], 'tank_buster')
-        self.assertEqual(spells[104]['target_role'], 'tank_buster')
+        self.assertIn('tank', result['spells']['101']['alerts'])
+        self.assertNotIn('target_role', json.dumps(result))
         self.assertEqual(spells[104]['targeting']['tank'], 6)
         self.assertEqual(spells[104]['evidence'][0]['targeting']['tank'], 3)
-        self.assertEqual(spells[102]['target_role'], 'random_target')
         self.assertEqual(spells[102]['targeting']['non_tank_actors'], 2)
         self.assertEqual(spells[102]['targeting']['non_tank'], 4)
         self.assertEqual(spells[103]['targeting']['aoe_events'], 2)
         for sid in (103, 105, 106):
-            self.assertFalse(spells[sid]['target_role'])
+            self.assertNotIn('target_reason', spells[sid])
         self.assertNotIn('identities', json.dumps(result))
-        review = review_projection(obs, result['spells'])
+        review = review_projection(obs)
         self.assertNotIn('identities', json.dumps(review))
 
     def test_refresh_targeting_preserves_control_and_reuses_samples(self):
@@ -534,7 +538,7 @@ class PtrMplusAtlasTests(TestCase):
         self.assertEqual(row.observations['npc_control'], obs['npc_control'])
         self.assertEqual(row.evidence['players'], evidence['players'])
         self.dungeon.refresh_from_db()
-        self.assertEqual(self.dungeon.projection['units'][0]['spells'][0]['target_role'], 'random_target')
+        self.assertGreater(self.dungeon.projection['units'][0]['spells'][0]['targeting']['non_tank'], 0)
 
     def test_progress_precedes_role_missing_last(self):
         from botend.services.ptr_mplus_atlas.storage import summarize
@@ -557,10 +561,10 @@ class PtrMplusAtlasTests(TestCase):
             dict(event('cast', 99, target=2), timestamp=3500), dict(event('cast', 99), timestamp=6000)])
         roles = {1: 'tank', 2: 'healer', 3: 'dps', 4: 'dps', 5: 'dps'}
         evidence, obs = prepare_sample(src, self.dungeon.client_data, player_roles=roles)
-        waves = review_projection(obs, {})['waves']
+        waves = review_projection(obs)['waves']
         early, late = [w['units'][0]['spells'][0] for w in waves]
-        self.assertEqual(early['target_role'], 'random_target')
-        self.assertEqual(late['target_role'], '')
+        self.assertEqual(early['targeting']['non_tank'], 3)
+        self.assertEqual(late['targeting']['tank'], 1)
         self.assertEqual(late['targeting']['non_tank'], 0)
         obs.pop('targeting')
         store_sample(self.dungeon, evidence, obs)
@@ -569,32 +573,21 @@ class PtrMplusAtlasTests(TestCase):
         client._wcl_graphql.assert_not_called()
         self.assertNotIn('targeting', self.dungeon.samples.get().observations)
 
-    def test_targeting_share_thresholds_and_journal_priority(self):
-        from botend.services.ptr_mplus_atlas.targeting import verdict
+    def test_legacy_windows_preserve_counts_without_attribution(self):
+        from botend.services.ptr_mplus_atlas.storage import review_projection
 
-        tank_hit = ('tank_buster', '实战主要打坦')
-        random_hit = ('random_target', '实战命中多名非坦，疑似点名')
-        unknown = ('', '')
-        for tank, other, actors, expected in (
-            (2614, 8, 4, tank_hit), (418, 3, 2, tank_hit), (389, 3, 2, tank_hit),
-            (470, 2, 2, tank_hit), (462, 1, 1, tank_hit), (9, 1, 1, tank_hit),
-            (19, 3, 3, unknown), (12, 4, 3, unknown), (0, 2, 2, unknown),
-            (0, 3, 1, unknown), (2, 0, 0, unknown), (0, 0, 0, unknown),
-            (9, 35, 2, random_hit), (7, 3, 2, random_hit),
-        ):
-            with self.subTest(tank=tank, other=other, actors=actors):
-                raw = dict(tank=tank, non_tank=other, identities=list(range(actors)), single_events=tank + other)
-                result = verdict(raw, 0, {})
-                self.assertEqual((result['target_role'], result['target_reason']), expected)
-
-        self.assertFalse(verdict(dict(tank=4, single_events=2), 0, {})['target_role'])
-        raw = dict(non_tank=3, identities=['a', 'b'], single_events=3)
-        for key in ('aoe_events', 'area', 'tick'):
-            self.assertFalse(verdict({**raw, key: 1}, 0, {})['target_role'])
-        area = {'assessment': {'target': 'area'}}
-        self.assertFalse(verdict(raw, 0, area)['target_role'])
-        manual = verdict(raw, 1, area)
-        self.assertEqual((manual['target_role'], manual['target_reason']), ('tank_buster', '手册坦克预警'))
+        src = report(pulls=[dict(id=1, startTime=1000, endTime=6000, encounterID=0, kill=True)],
+                     events=[event('cast', 101)])
+        obs = collect_observations(src, self.dungeon.client_data)
+        raw = obs['review']
+        raw['waves'][0]['source'] = 'events'
+        raw['reflection_candidates'] = [dict(npc=43537, spell=101, pairs=[[2000, 2200, 2310]])]
+        result = review_projection(obs)
+        self.assertEqual(result['waves'], [])
+        self.assertEqual(result['unassigned'][0]['spells'][0]['types'], {'cast': 1})
+        self.assertEqual(result['reflect_hits'], [dict(npc=43537, time=2310)])
+        self.assertNotIn('reflection_candidates', result)
+        self.assertEqual(len(raw['waves']), 1)
 
     def test_backfill_localizes_obsolete_section_and_mixed_description(self):
         from django.core.management import call_command

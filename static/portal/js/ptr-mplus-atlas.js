@@ -8,9 +8,9 @@
         data.units.findIndex(other => other.name === unit.name) !== index).map(unit => unit.name));
     const imageURL = (digest) => digest && root.dataset.assetUrl.replace(/0{64}(?=\.webp$)/, digest);
     const label = {
-        boss: '首领', enemy: '非首领', summon: '召唤物', unknown: '未知', confirmed: '实战配对可反',
-        likely: '推定可反', defends: '仅防御', blocked: '客户端禁止反射', candidate: '反射候选', conflict: '来源冲突',
-        dot: '持续伤害', area_periodic: '范围周期伤害', periodic_unknown: '周期伤害目标待核',
+        boss: '首领', enemy: '非首领', summon: '召唤物', unknown: '未知',
+        defends: '反射仅防御', blocked: '禁止反射', allowed: '允许反射标记',
+        dot: '周期伤害光环', area_periodic: '区域周期光环',
         hot: '周期治疗', heal: '治疗', direct_damage: '直接伤害', aura: '光环',
         remove_aura: '驱散效果', trigger: '触发', interrupt_cast: '打断效果', knockback: '击退',
         interrupt: '打断', dispel: '被驱散', dispel_cast: '施放驱散', begincast: '开始施法',
@@ -20,29 +20,40 @@
     const logTypes = ['interrupt', 'dispel', 'dispel_cast', 'begincast', 'cast', 'damage', 'refreshdebuff', 'applydebuff', 'applybuff', 'heal', 'summon', 'aoe'];
     const date = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
     const runDate = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-    const styles = { cast: '读条', channel: '引导', instant: '瞬发', passive: '被动', unknown: '施法待核' };
-    const targets = { enemy: '敌对单体', unit: '指定单位', area: '范围 / 多目标', self: '自身', friendly: '友方', unknown: '目标待核' };
-    const kicks = { observed: '成功打断', likely: '推定可打断', unlikely: '推定不可打断', inapplicable: '无适用读条',
-        conflict: '打断冲突', unknown: '打断待核' };
+    const styles = { cast: '有施法时间', channel: '引导', instant: '基础瞬发', passive: '被动', unknown: '施法字段缺失' };
+    const selectors = {
+        1: '自身', 2: '附近敌方', 6: '指定敌方', 7: '起点区域单位', 8: '落点区域单位',
+        15: '起点区域敌方', 16: '落点区域敌方', 18: '施法者位置', 21: '指定友方', 22: '施法者起点',
+        24: '锥形敌方', 25: '指定单位', 28: '敌方动态物体位置', 30: '起点区域友方', 31: '落点区域友方',
+        35: '小队目标', 38: '附近单位', 45: '连锁治疗友方', 46: '附近单位位置', 47: '施法者前方',
+        48: '施法者后方', 53: '敌方目标位置', 57: '团队目标', 63: '目标位置', 72: '施法者周围随机位置',
+        73: '施法者半径位置', 76: '引导目标位置', 77: '引导目标', 78: '落点前方', 86: '落点周围随机位置',
+        87: '指定落点', 91: '落点半径位置', 104: '朝落点锥形敌方', 110: '朝落点锥形单位',
+        129: '矩形敌方', 134: '朝落点矩形敌方', 138: '地面落点',
+    };
+    const selectorName = id => selectors[id] || '选择器 #' + id;
+    const targetIds = new Set(Object.values(data.spells).flatMap(s => s.assessment?.targets || []));
+    const targets = Object.fromEntries([...targetIds].map(id => [id, selectorName(id)]));
+    targets.unknown = '无选择器记录';
     const cc = { stun: '昏迷', daze: '眩惑（减速）', fear: '恐惧', incapacitate: '瘫痪', disorient: '迷惑',
-        knockback: '击退', pull: '拉拽', displacement: '位移', silence: '沉默', interrupt: '打断施法',
+        knockback: '击退', pull: '拉拽', grip: '牵引', horror: '惊骇', sap: '闷棍', silence: '沉默', interrupt: '打断施法',
         charm: '魅惑', root: '定身', sleep: '睡眠', freeze: '冻结', polymorph: '变形', confuse: '混乱' };
     const outcomes = { applied: '光环落地', immune: '本次免疫', attempted: '仅见施放' };
     const kickFilters = {
-        observed: '当前范围 · 成功打断', likely: '客户端 · 推定可打断', unlikely: '客户端 · 推定不可打断',
-        inapplicable: '客户端 · 无适用读条', unknown: '客户端 · 待核', conflict: '来源冲突',
+        observed: '当前范围有成功打断', journal: '手册标记打断', silence: '有沉默限制位',
+        special: '特殊打断位', unrecorded: '有读条或引导，未见打断',
     };
     const extra = { style: styles, target: targets, kick: kickFilters, inflict: cc,
         received: { ...outcomes, stun: '昏迷落地', fear: '恐惧落地', incapacitate: '瘫痪落地', disorient: '迷惑落地',
             polymorph: '变形落地', pull: '拉拽施放', knockback: '击退施放', unknown: '无可用证据' } };
     for (const [key, choices] of Object.entries(extra)) options(at(key), [['', '全部'], ...Object.entries(choices)]);
     const alerts = {tank:'坦克', dps:'输出', healer:'治疗', heroic:'英雄难度', deadly:'致命', important:'重要',
-        interrupt:'可打断', magic:'法术效果', curse:'诅咒', poison:'中毒', disease:'疾病', enrage:'激怒', mythic:'史诗难度', bleed:'流血'};
+        interrupt:'打断', magic:'法术效果', curse:'诅咒', poison:'中毒', disease:'疾病', enrage:'激怒', mythic:'史诗难度', bleed:'流血'};
     options(at('alert'), Object.entries(alerts));
     const selections = {};
     const has = key => key === 'search' ? Boolean(at(key).value) : selections[key].size > 0;
     const accepts = (key, test) => !has(key) || [...selections[key]].some(test);
-    const storageKey = 'ptr-atlas:12.2:filters';
+    const storageKey = 'ptr-atlas:12.2:evidence';
     const filters = ['search', 'alert', 'pattern', 'control', 'role', 'effect', 'dispel', 'school', 'reflect', ...Object.keys(extra)];
     const params = new URLSearchParams(location.search);
     const runKey = (run) => run.code + '-' + run.fight;
@@ -287,71 +298,40 @@
         }));
     }
 
-    function reflection(id, unit) {
-        const proof = (data.reflection || []).find(evidence => evidence.npc === unit.id && evidence.spell === id &&
-            (state.mode === 'catalog' || (scopedRun()?.code === evidence.code && scopedRun().fight === evidence.fight)));
-        const wave = selectedWave();
-        function inScope(pair) {
-            if (state.mode === 'catalog' || state.wave === 'all') return true;
-            if (!wave) return false;
-            const offset = pair[0] - state.review.start_ms;
-            const windows = state.review.waves.filter(w => w.start <= offset && offset < w.end &&
-                w.units.some(n => n.id === unit.id && n.spells.some(s => s.id === id)));
-            return windows.length === 1 && windows[0] === wave;
-        }
-        const pairs = proof?.pairs.filter(inScope) || [];
-        const valid = pairs.length ? { ...proof, pairs } : null;
-        const candidatePairs = state.review?.reflection_candidates?.filter(entry => entry.npc === unit.id && entry.spell === id)
-            .flatMap(entry => entry.pairs.filter(inScope)) || [];
-        const info = meta(id);
-        const db = info.assessment?.reflection || (info.no_reflection
-            ? { state: 'blocked', reason: 'SpellMisc #' + info.spell_misc_id + ' · 0x80 禁止反射位' }
-            : { state: 'unknown', reason: '缺少客户端判定' });
-        const log = valid || (state.mode === 'review' && state.wave !== 'outside' && candidatePairs.length
-            ? { state: 'candidate', pairs: candidatePairs, source: '定向施法与 23920 返伤时序相近，待复核',
-                code: scopedRun().code, fight: scopedRun().fight } : null);
-        const conflict = log?.state === 'confirmed' && ['blocked', 'defends'].includes(db.state);
-        return { ...log, db, state: conflict ? 'conflict' : log?.state || db.state };
-    }
-
-    const clientKick = spell => meta(spell.id).assessment?.interrupt?.state || 'unknown';
-
-    function kick(spell) {
-        const db = clientKick(spell);
-        if (!spell.types.interrupt) return db;
-        return ['unlikely', 'inapplicable'].includes(db) ? 'conflict' : 'observed';
+    function kickEvidence(spell, key) {
+        const info = meta(spell.id);
+        const a = info.assessment;
+        if (key === 'observed') return !!spell.types.interrupt;
+        if (key === 'journal') return info.alerts?.includes('interrupt');
+        if (key === 'silence') return a?.silence === true;
+        if (key === 'special') return a?.interrupt_flag === true;
+        return key === 'unrecorded' && !spell.types.interrupt &&
+            (spell.types.begincast || ['cast', 'channel'].includes(a?.cast_style));
     }
 
     function received(id) {
         if (state.mode === 'catalog') return (data.controls || []).filter(e => e.npc === id);
         return (state.review?.controls || []).filter(e => e.npc === id &&
-            (state.wave === 'all' || (e.wave && String(e.wave) === state.wave)));
-    }
-
-    function controlState(unit, events) {
-        const types = [...new Set(events.filter(e => e.result === 'applied').map(e =>
-            ['knockback', 'pull', 'displacement'].includes(e.kind) ? '位移' : e.kind === 'stun' ? '晕' : cc[e.kind] || e.kind))];
-        const immune = unit.role === 'boss' || (events.length && events.every(e => e.result === 'immune'));
-        return {state: types.length ? 'available' : immune ? 'immune' : 'unknown', types};
+            (state.wave === 'all' || (state.wave === 'outside' ? e.wave === 0 : e.wave && String(e.wave) === state.wave)));
     }
 
     function controlBadges(unit) {
         const events = received(unit.id);
-        const {state, types} = controlState(unit, events);
         const group = node('span', 'atlas-control-tags');
-        const names = {available: '可控', immune: '免控', unknown: '控场待测'};
-        group.append(tag(names[state], 'atlas-cc-' + state));
-        for (const type of types.slice(0, 3)) group.append(tag('可' + type));
-        if (types.length > 3) group.append(tag('+' + (types.length - 3)));
-        const notes = [...new Set(events.map(controlText))];
-        if (state === 'immune') notes.unshift(unit.role === 'boss' ? '首领默认免控' : '仅观察到免疫，其他类型待测');
-        group.title = notes.join(' · ') || '尚无成功控场记录';
+        if (!events.length) group.append(tag('未见控场记录'));
+        for (const result of ['applied', 'immune', 'attempted']) {
+            const rows = events.filter(e => e.result === result);
+            if (!rows.length) continue;
+            const types = [...new Set(rows.map(e => cc[e.kind] || e.kind))];
+            group.append(tag(outcomes[result] + ' · ' + types.join('、'), 'atlas-cc-' + result));
+        }
+        group.title = [...new Set(events.map(controlText))].join(' · ');
         return group;
     }
 
     function acceptsNPC(id) {
         const events = received(id);
-        if (!accepts('control', value => value === controlState(units.get(id), events).state)) return false;
+        if (!accepts('control', value => events.some(e => e.result === value))) return false;
         return accepts('received', filter => filter === 'unknown' ? !events.length :
             events.some(e => e.result === filter || (e.kind === filter && e.result !== 'immune')));
     }
@@ -360,16 +340,23 @@
         return cc[e.kind] + ' · ' + outcomes[e.result] + ' × ' + e.count;
     }
 
-    function judgments(spell) {
+    function spellEvidence(spell) {
         const a = meta(spell.id).assessment;
         const box = node('section', 'atlas-evidence-block');
-        box.append(node('h3', '', '打断 · ' + kicks[kick(spell)]),
+        box.append(node('h3', '', '打断记录'),
             node('p', '', '当前范围 · ' + (spell.types.interrupt ? '成功打断 ' + spell.types.interrupt + ' 次' : '未观察到成功打断')));
         if (a) {
-            box.append(node('p', '', [styles[a.cast_style], targets[a.target], ...a.controls.map(k => '造成' + cc[k])].join(' · ')),
-                node('p', '', '客户端 · ' + kicks[a.interrupt.state] + '，' + a.interrupt.reason));
+            const flag = value => value == null ? '缺失' : value ? '有' : '无';
+            const flags = a.sources.SpellInterrupts?.InterruptFlags;
+            const facts = [styles[a.cast_style], ...a.targets.map(selectorName), ...a.controls.map(k => cc[k])];
+            const maxTargets = a.sources.SpellTargetRestrictions?.MaxTargets;
+            if (maxTargets != null) facts.push('目标上限字段 ' + maxTargets);
+            box.append(node('p', '', '客户端 · ' + facts.join(' · ')),
+                node('p', '', '沉默限制位 ' + flag(a.silence) + ' · 特殊打断位 ' + flag(a.interrupt_flag) +
+                    ' · InterruptFlags ' + (flags ?? '缺失')));
+            if (!Object.keys(a.sources).length && !a.effects.length) return box;
             const raw = node('details', 'atlas-original');
-            raw.append(node('summary', '', '查看判定字段 · ' + a.build + ' · 难度 ' + a.difficulty));
+            raw.append(node('summary', '', '查看原始字段 · ' + (a.build || '构建未记录') + ' · 难度 ' + a.difficulty));
             for (const [key, row] of Object.entries(a.sources)) {
                 raw.append(node('p', '', key + ' · ' + Object.entries(row).map(([k, v]) =>
                     k + '=' + (v == null ? '缺失' : k.startsWith('Attributes') ? '0x' + (v >>> 0).toString(16) : v)).join(' · ')));
@@ -377,7 +364,8 @@
             for (const row of a.effects || []) {
                 raw.append(node('p', '', 'SpellEffect #' + row.ID + ' · 难度 ' + row.DifficultyID +
                     ' · 效果 ' + row.Effect + ' · 光环 ' + row.EffectAura + ' · 机制 ' + row.EffectMechanic +
-                    ' · 目标 ' + row.ImplicitTarget_0 + '/' + row.ImplicitTarget_1 + ' · 连锁 ' + row.EffectChainTargets));
+                    ' · 目标 ' + [row.ImplicitTarget_0, row.ImplicitTarget_1].map(id => id ? selectorName(id) + ' (' + id + ')' : (id ?? '缺失')).join(' / ') +
+                    ' · 连锁 ' + (row.EffectChainTargets ?? '缺失')));
             }
             box.append(raw);
         }
@@ -402,15 +390,14 @@
 
     function targetingText(spell) {
         const t = spell.targeting;
-        const counts = t && t.single_events + t.aoe_events > 0 ?
+        return t && t.single_events + t.aoe_events > 0 ?
             '坦克 ' + t.tank + ' 次 · 非坦 ' + t.non_tank + ' 次（' + t.non_tank_actors + ' 人）' +
             ' · 选择 ' + t.selected + ' / 伤害 ' + t.damage + ' / 减益 ' + t.debuff +
             ' · 1–2 人 ' + t.single_events + ' 组 / 3 人以上 ' + t.aoe_events + ' 组' : '';
-        return [spell.target_reason, counts].filter(Boolean).join(' · ');
     }
 
     function matches(spell, unit) {
-        if (!accepts('pattern', v => v === spell.target_role)) return false;
+        if (!accepts('pattern', v => (spell.targeting?.[v] || 0) > 0)) return false;
         const query = normalized(at('search').value).replace(/^#/, '');
         const ids = [spell.id, ...new Set((meta(spell.id).effects || []).map(effect => effect.trigger).filter(id => id && id !== spell.id))];
         return ids.find(id => {
@@ -422,7 +409,7 @@
                 !accepts('dispel', v => info.dispel === v)) return false;
             if (!accepts('effect', effect => {
                 const client = info.effects?.some(item => item.kind === effect ||
-                    (effect === 'aura' && ['dot', 'hot', 'area_periodic', 'periodic_unknown'].includes(item.kind)));
+                    (effect === 'aura' && ['dot', 'hot', 'area_periodic'].includes(item.kind)));
                 const observed = id === spell.id && (
                     (effect === 'cast' && (spell.types.cast || spell.types.begincast)) ||
                     (['interrupt', 'heal', 'summon'].includes(effect) && spell.types[effect])
@@ -433,13 +420,11 @@
             const a = info.assessment;
             if (Object.keys(extra).some(k => k !== 'received' && has(k)) && id !== spell.id) return false;
             if (!accepts('style', v => v === (a?.cast_style || 'unknown')) ||
-                !accepts('target', v => v === (a?.target || 'unknown')) ||
-                !accepts('kick', v => v === (['observed', 'conflict'].includes(v) ? kick(spell) : clientKick(spell))) ||
+                !accepts('target', v => v === 'unknown' ? !a?.targets.length : a?.targets.includes(Number(v))) ||
+                !accepts('kick', v => kickEvidence(spell, v)) ||
                 !accepts('inflict', v => a?.controls.includes(v))) return false;
-            if (!has('reflect')) return true;
-            const verdict = reflection(id, unit);
-            return id === spell.id && accepts('reflect', v => verdict.state === v ||
-                (['likely', 'blocked', 'defends'].includes(v) && verdict.db.state === v));
+            return accepts('reflect', v => id === spell.id &&
+                (v === 'unknown' ? !a?.reflection.length : a?.reflection.includes(v)));
         });
     }
 
@@ -465,15 +450,6 @@
         else if (info.range?.length) values.push(info.range.join(' / ') + ' 码距离');
         if (info.radius?.length) values.push(info.radius.join(' / ') + ' 码半径');
         return values;
-    }
-
-    function primaryCast(spell) {
-        const style = meta(spell.id).assessment?.cast_style;
-        if (style === 'passive') return '';
-        if (spell.types.interrupt || spell.types.begincast || ['cast', 'channel'].includes(style)) {
-            return kick(spell) === 'unlikely' ? '钢条' : '施法条';
-        }
-        return style === 'instant' && spell.types.cast ? '瞬发' : '';
     }
 
     function renderRows(rows, destination) {
@@ -509,32 +485,22 @@
                 (text.description || '客户端暂无该技能说明')));
             translated(copy.firstChild, text.description_original);
             const a = meta(spell.id).assessment;
-            const details = [a?.cast_style === 'channel' ? '引导' : '',
-                meta(spell.id).cast > 0 ? meta(spell.id).cast / 1000 + ' 秒' : '',
-                a?.target !== 'unknown' && targets[a?.target], ...(a?.controls || []).map(k => cc[k])].filter(Boolean);
+            const details = [meta(spell.id).cast > 0 ? meta(spell.id).cast / 1000 + ' 秒' : '',
+                ...(a?.targets || []).map(selectorName), ...(a?.controls || []).map(k => cc[k])].filter(Boolean);
             if (details.length) copy.append(node('small', '', details.join(' · ')));
             const badges = node('span', 'atlas-skill-actions');
-            if (spell.target_role) {
-                const badge = tag(spell.target_role === 'tank_buster' ? '打T' : '随机点名', 'atlas-' + spell.target_role);
+            const t = spell.targeting;
+            if (t?.tank || t?.non_tank) {
+                const badge = tag('坦 ' + t.tank + ' · 非坦 ' + t.non_tank, 'atlas-target-counts');
                 badge.title = targetingText(spell);
                 badges.append(badge);
             }
-            const primary = primaryCast(spell);
-            if (primary) {
-                const mark = tag(primary, 'atlas-cast' + (primary === '钢条' ? ' atlas-steel' : ''));
-                if (primary === '钢条') mark.title = '客户端推定不可常规打断';
-                badges.append(mark);
-            }
-            const verdict = kick(spell);
-            if (['observed', 'likely', 'conflict'].includes(verdict)) {
-                badges.append(tag(kicks[verdict] + (spell.types.interrupt ? ' ' + spell.types.interrupt : ''),
-                    verdict === 'observed' ? 'atlas-good' : ''));
-            }
-            const behavior = reflection(spell.id, unit);
-            if (['likely', 'confirmed', 'conflict'].includes(behavior.state) ||
-                (has('reflect') && behavior.state !== 'unknown')) {
-                badges.append(tag(label[behavior.state], behavior.state === 'confirmed' ? 'atlas-good' : ''));
-            }
+            if (a?.cast_style === 'channel') badges.append(tag('引导', 'atlas-cast'));
+            else if (a?.cast_style === 'cast' || spell.types.begincast) badges.append(tag('读条', 'atlas-cast'));
+            if (spell.types.interrupt) badges.append(tag('成功打断 ' + spell.types.interrupt + ' 次', 'atlas-good'));
+            if (a?.silence && (has('kick') || !spell.types.interrupt)) badges.append(tag('沉默限制位'));
+            if (a?.interrupt_flag) badges.append(tag('特殊打断位'));
+            for (const flag of a?.reflection || []) badges.append(tag(label[flag]));
             if (info.effects?.some(effect => effect.kind === 'dot')) badges.append(tag('DoT', 'atlas-dot-tag'));
             for (const key of meta(spell.id).alerts || []) badges.append(tag('手册 · ' + alerts[key], 'atlas-journal'));
             if (info.dispel) badges.append(tag('法术 · ' + info.dispel, 'atlas-dispel'));
@@ -590,21 +556,17 @@
         detailsField(attributes, '机制', ability.bleed && !ability.mechanic ? '流血' : ability.mechanic);
         if (matched !== spell.id) detailsField(attributes, '筛选命中的触发技能', (info.name || '技能') + ' #' + matched);
         for (const effect of info.effects || []) {
-            const entries = [effect.target, effect.tick > 0 ? (effect.tick / 1000) + ' 秒一跳' : '',
+            const entries = [...(effect.targets || []).map(selectorName), effect.tick > 0 ? (effect.tick / 1000) + ' 秒一跳' : '',
                 effect.duration > 0 ? '持续 ' + (effect.duration / 1000) + ' 秒' : ''];
             if (effect.trigger) entries.push('触发 ' + (meta(effect.trigger).name || '技能') + ' #' + effect.trigger);
             detailsField(attributes, label[effect.kind] || effect.kind, entries.filter(Boolean).join(' · ') || '客户端效果 ' + effect.effect);
         }
         if (attributes.childElementCount) body.push(attributes);
-        const behavior = reflection(spell.id, unit);
         const reflect = node('section', 'atlas-evidence-block');
-        reflect.append(node('h3', '', '战士法反 · ' + label[behavior.state]), node('p', '', '客户端 · ' + label[behavior.db.state] + '，' + behavior.db.reason),
-            node('p', '', behavior.source || '当前范围没有返伤配对'));
-        if (behavior.pairs?.length) {
-            reflect.append(link('看 WCL 配对片段 ↗', runLink(behavior, behavior.pairs[0][0] - 500, behavior.pairs[0][2] + 1000)));
-            reflect.append(node('small', '', behavior.pairs.length + ' 次配对 · 样本客户端构建未核实'));
-        }
-        body.push(reflect, judgments(spell), controlDetails(unit));
+        const flags = ability.assessment?.reflection || [];
+        reflect.append(node('h3', '', '法术反射 · ' + (flags.map(k => label[k]).join(' · ') || '无明确标记')));
+        if (!flags.length) reflect.append(node('p', '', '现有字段无法确认是否会返伤。'));
+        body.push(spellEvidence(spell), reflect, controlDetails(unit));
         const evidence = node('section', 'atlas-evidence-block');
         evidence.append(node('h3', '', 'WCL 日志证据'));
         const periodLabels = ['发布前历史观察', '构建未核实'];
@@ -723,12 +685,20 @@
         const count = selected.reduce((total, unit) => total + unit.instances, 0);
         at('wave-message').textContent = state.error || (state.loading ? '正在读取波次…'
             : current ? '第 ' + current.id + ' 波 · ' + timestamp(current.start / 1000) + '–' + timestamp(current.end / 1000) +
-                ' · ' + (current.source === 'events' ? '事件推断' : current.encounter
+                ' · ' + (current.encounter
                     ? (current.kill ? '首领击杀' : '首领未击杀') + (current.attempt > 1 ? ' · 第 ' + current.attempt + ' 次交战' : '')
                     : 'WCL 拉怪窗口') +
                 ' · ' + count + ' 个实例' + (current.end - current.start >= 150000 ? ' · 较长 WCL 窗口' : '')
             : state.wave === 'outside' ? '未归波次 · ' + count + ' 个有记录实例'
             : '整场 · ' + windows.length + ' 个 WCL 窗口' + (review?.counts?.unassigned ? ' · ' + review.counts.unassigned + ' 条技能计数未归波次' : ''));
+        if (review && state.wave === 'all' && review.reflect_hits?.length) {
+            const hits = review.reflect_hits.filter(hit => !state.npcs.size || state.npcs.has(hit.npc));
+            if (hits.length) {
+                const first = hits[0].time;
+                at('wave-message').append(' · ', link('23920 伤害事件 ' + hits.length + ' 次（未关联技能）↗',
+                    runLink(scopedRun(), Math.max(0, first - 500), first + 1000)));
+            }
+        }
         const isLong = current && current.end - current.start >= 150000;
         const composition = [...selected].sort((a, b) => firstSeen(a) - firstSeen(b) || a.id - b.id);
         const chips = composition.map(entry => {

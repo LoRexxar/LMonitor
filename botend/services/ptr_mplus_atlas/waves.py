@@ -33,37 +33,6 @@ class WaveReview:
                 name=pull.get('name', ''), encounter=encounter, attempt=attempts[encounter], kill=pull.get('kill'),
             ))
 
-    def infer_closed_windows(self, events, enemy_instance):
-        """只在缺少 WCL 窗口时采用定向施法与参与实例全部死亡的闭合区间。"""
-        if self.windows:
-            return
-        active = set()
-        begin = None
-        for event in events:
-            kind = event['type']
-            if kind == 'death':
-                dead = enemy_instance(event, 'target')
-                if dead not in active:
-                    continue
-                active.remove(dead)
-                if not active and begin is not None:
-                    end = event['timestamp']
-                    if end > begin:
-                        self.starts.append(begin)
-                        self.windows.append(dict(
-                            source_id=None, start=begin - self.start, end=end + 1 - self.start,
-                            source='events', name='实例死亡闭合区间', encounter=0, attempt=0, kill=None,
-                        ))
-                    begin = None
-            elif (kind == 'cast' and event.get('abilityGameID', 0) > 1
-                    and (event.get('targetID') or 0) > 0 and enemy_instance(event, 'target') is None):
-                source = enemy_instance(event, 'source')
-                # 无实例编号也无明确首领身份时，无法把死亡和施法配成同一单位。
-                if source is not None and source[1] is not None:
-                    if not active:
-                        begin = event['timestamp']
-                    active.add(source)
-
     def candidates(self, timestamp):
         offset = timestamp - self.start
         return [i + 1 for i in range(bisect_right(self.starts, timestamp) - 1, -1, -1)

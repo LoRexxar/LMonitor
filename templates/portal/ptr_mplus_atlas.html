@@ -9,8 +9,8 @@
     <title>PTR 大秘境怪物数据库 · 魔兽世界每日节奏</title>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus-atlas.css' %}?v=forces8">
-    {% if atlas %}<script defer src="{% static 'portal/js/ptr-mplus-atlas.js' %}?v=forces8"></script>{% endif %}
+    <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus-atlas.css' %}?v=evidence1">
+    {% if atlas %}<script defer src="{% static 'portal/js/ptr-mplus-atlas.js' %}?v=evidence1"></script>{% endif %}
 </head>
 <body class="portal-bg">
     {% include 'portal/_header.html' %}
@@ -68,8 +68,8 @@
                         <div class="atlas-alerts"><label>手册预警<select data-alert></select></label></div>
                         <div class="atlas-quick">
                             <strong>快速筛选</strong>
-                            <label>目标模式<select data-pattern><option value="tank_buster">打T技能</option><option value="random_target">随机点名</option></select></label>
-                            <label>控场状态<select data-control><option value="available">可控</option><option value="immune">免控</option></select></label>
+                            <label>目标记录<select data-pattern><option value="tank">有坦克记录</option><option value="non_tank">有非坦记录</option></select></label>
+                            <label>控场记录<select data-control><option value="applied">光环落地</option><option value="immune">免疫事件</option><option value="attempted">仅见施放</option></select></label>
                             <label>怪物类别<select data-role aria-label="怪物类别">
                                 <option value="">全部类别</option><option value="boss">首领</option>
                                 <option value="enemy">非首领</option><option value="summon">召唤物</option>
@@ -79,8 +79,8 @@
                         <div class="atlas-filter-grid">
                         <div class="atlas-filter-row">
                             <label>法术类型<select data-effect aria-label="法术类型">
-                                <option value="">全部类型</option><option value="dot">持续伤害（DoT）</option>
-                                <option value="area_periodic">范围周期伤害</option><option value="bleed">流血机制</option><option value="hot">周期治疗</option>
+                                <option value="">全部类型</option><option value="dot">周期伤害光环（DoT）</option>
+                                <option value="area_periodic">区域周期光环</option><option value="bleed">流血机制</option><option value="hot">周期治疗</option>
                                 <option value="heal">治疗</option><option value="direct_damage">直接伤害</option>
                                 <option value="interrupt">有打断实录</option><option value="aura">光环</option>
                                 <option value="summon">召唤</option><option value="cast">施法</option>
@@ -94,17 +94,16 @@
                                 <option>自然</option><option>冰霜</option><option>暗影</option><option>奥术</option>
                             </select></label>
                             <label>战士法反<select data-reflect aria-label="战士法反">
-                                <option value="">全部状态</option><option value="confirmed">实战配对可反</option>
-                                <option value="likely">推定可反</option><option value="defends">仅防御</option>
-                                <option value="blocked">客户端禁止反射</option><option value="candidate">反射候选</option>
-                                <option value="unknown">未知</option><option value="conflict">来源冲突</option>
+                                <option value="">全部状态</option><option value="allowed">允许反射标记</option>
+                                <option value="defends">反射仅防御</option><option value="blocked">禁止反射</option>
+                                <option value="unknown">无明确标记</option>
                             </select></label>
                         </div>
                         <div class="atlas-filter-row">
                             <label>施法方式<select data-style></select></label>
-                            <label>选取目标<select data-target></select></label>
-                            <label>打断判断<select data-kick></select></label>
-                            <label>技能造成<select data-inflict></select></label>
+                            <label>目标选择器<select data-target></select></label>
+                            <label>打断证据<select data-kick></select></label>
+                            <label>控制字段<select data-inflict></select></label>
                             <label>怪物受控<select data-received></select></label>
                         </div>
                         </div>
@@ -161,8 +160,8 @@
         <details class="atlas-sources">
             <summary>版本、波次和证据口径</summary>
             <p>每本按时间选取最近五场 15 层及以上的完整队伍记录，任意两场最多重合两人。手册预警与客户端驱散类型、打断实录分别显示。客户端资料为测试服 {{ build.version }} 的 DB2 与 CASC。该构建于北京时间 {{ build.released_at|timezone:"Asia/Shanghai"|date:"Y-m-d H:i:s" }} 发布。WCL 发布前场次标为历史观察，发布当时及之后的记录构建仍未核实。</p>
-            <p>波次基于 WCL 拉怪和首领窗口。只把可由实例活动归入窗口的事件计入该波。全副本按每场首次活动时间占该场时长的比例取中位数，具体场次和波次按范围内首次活动时间排列，缺记录的排在最后。钢条表示客户端推定不可常规打断，施法条本身不代表可打断。没有 WCL 窗口时，仅根据定向施法与参与实例全部死亡的闭合区间推断。无法归入的事件仍可在未归波次范围核对。怪物数量是有记录的实例数。</p>
-            <p>驱散类型来自目标光环的客户端字段。周期治疗、范围周期伤害和目标持续伤害分别显示。法反来自客户端禁止位及指定报告的实战配对。候选或未知技能的实际行为仍待验证。</p>
+            <p>波次基于 WCL 拉怪和首领窗口。只把可由实例活动归入窗口的事件计入该波。全副本按每场首次活动时间占该场时长的比例取中位数，具体场次和波次按范围内首次活动时间排列，缺记录的排在最后。没有 WCL 窗口的事件保留在未归波次。怪物数量是有记录的实例数。</p>
+            <p>打断次数只统计当前范围。沉默限制位和读条不能证明可打断，未见打断也不能证明免疫。法反只展示客户端明确标记。目标记录按同一怪物实例、技能、时间和角色去重，含选取、伤害和减益，不代表固定选人规则。</p>
         </details>
         {{ atlas|json_script:"ptr-atlas-data" }}
         {% else %}

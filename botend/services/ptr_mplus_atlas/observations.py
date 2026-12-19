@@ -4,7 +4,6 @@ import re
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
-from .mechanics import reflection_candidates
 from .waves import WaveReview
 from .targeting import TargetLog
 
@@ -154,15 +153,6 @@ def collect_observations(report, client_data, player_roles=None):
             return 'NPC'
         return '玩家' if target in friendly_players else '友方或归属未知'
 
-    def identifiable_instance(event, side):
-        actor = event.get(side + 'ID')
-        index = event.get(side + 'Instance')
-        if index is None and actors.get(actor, {}).get('gameID') in BOSS_NPCS.get(map_id, ()):
-            index = 1
-        instance = actor, index
-        return instance if is_enemy(event, instance, side) else None
-
-    review.infer_closed_windows(events, identifiable_instance)
     for event in events:
         kind = event['type']
         source = (event.get('sourceID'), event.get('sourceInstance', 1))
@@ -239,7 +229,12 @@ def collect_observations(report, client_data, player_roles=None):
         unit['roles'] = sorted(unit['roles'])
     replay = review.output()
     replay['start_ms'] = fight['startTime']
-    replay['reflection_candidates'] = reflection_candidates(events, actors)
+    # 23920 仅保留伤害事件，不按相邻施法时间分配给某个技能。
+    replay['reflect_hits'] = [
+        dict(npc=actors[e['targetID']]['gameID'], time=e['timestamp'])
+        for e in events if e['type'] == 'damage' and e.get('abilityGameID') == 23920
+        and e.get('sourceID') in friendly_players and e.get('targetID') in actors
+    ]
     result = dict(units=list(units.values()), excluded=dict(blocked), review=replay)
     if targeting.roles:
         result['targeting'] = targeting.output()
