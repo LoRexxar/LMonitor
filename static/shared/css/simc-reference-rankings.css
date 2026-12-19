@@ -53,23 +53,28 @@
 .ranking-filters a[aria-current="page"] { color:var(--rank-accent); background:var(--rank-surface); border:0; box-shadow:0 1px 4px #101e371c; }
 .ranking-filters a:hover { color:var(--rank-accent); }
 
-/* 榜单用固定列对齐数值。较窄的容器改成两行，后台侧栏也计入。 */
+/* 表头和榜单行共用列宽，左侧按内容收缩，长名称到上限后换行。较窄的容器改成两行，后台侧栏也计入。 */
 .simc-reference.ranking-page, .reference-admin:has(.simc-ranking-workspace) { --simc-content-width:1100px; }
 .simc-ranking-panel { container-type:inline-size; }
 .simc-ranking-panel .simc-leaderboard {
-    width:100%; border-spacing:0; border-collapse:separate; table-layout:fixed;
+    width:100%; border-spacing:0; border-collapse:separate;
     font-size:13px; line-height:1.4; font-variant-numeric:tabular-nums;
     --stripe:color-mix(in srgb, var(--rank-ink) 5%, var(--rank-surface));
     --rule:color-mix(in srgb, var(--rank-ink) 14%, var(--rank-surface));
 }
 .simc-leaderboard :is(th,td) { padding:7px 8px; text-align:left; border-bottom:1px solid var(--rule); vertical-align:middle; }
-.simc-leaderboard th { position:sticky; top:0; z-index:1; color:var(--rank-muted); font-size:12px; font-weight:600; }
-.simc-leaderboard th:first-child { width:46px; }
-.simc-leaderboard th:nth-child(2) { width:152px; }
-/* 三列共用相同的标签边距，剩余宽度全部让给 DPS。 */
-.simc-leaderboard th:nth-child(3) { width:56px; }
-.simc-leaderboard th:nth-child(4) { width:108px; }
-.simc-leaderboard th:nth-child(5) { width:46px; }
+.simc-leaderboard th { color:var(--rank-muted); font-size:12px; font-weight:600; }
+@container (width > 820px) {
+    .simc-ranking-panel .simc-leaderboard {
+        display:grid;
+        grid-template-columns:46px fit-content(152px) fit-content(56px) fit-content(min(11cqi, 108px)) fit-content(46px) minmax(0,1fr);
+    }
+    .simc-leaderboard :is(thead,tbody,tr) {
+        display:grid; grid-template-columns:subgrid; grid-column:1/-1;
+    }
+    .simc-leaderboard thead { position:sticky; top:0; z-index:1; }
+    .simc-leaderboard :is(th,td) { display:grid; align-items:center; min-width:0; }
+}
 .simc-leaderboard :is(th,td):where(:nth-child(n+3):nth-child(-n+5)) { padding-inline:2px; text-align:center; }
 .simc-leaderboard :is(th,td):first-child { text-align:center; }
 .simc-leaderboard :is(th,td):last-child { padding-right:14px; text-align:right; }
@@ -93,12 +98,13 @@
 .rank-apl { --tag:#099b88; }
 .simc-leaderboard td :is(a.simc-ranking-resource,button.scheme-resource-preview) {
     display:grid; place-items:center; box-sizing:border-box; width:100%; min-height:27px; text-align:center;
-    padding:2px; border:1px solid color-mix(in srgb,var(--tag) 25%,transparent); border-radius:6px;
+    padding:2px 4px; border:1px solid color-mix(in srgb,var(--tag) 25%,transparent); border-radius:6px;
     background:color-mix(in srgb,var(--tag) 10%,var(--rank-surface));
     color:color-mix(in srgb,var(--tag) 36%,var(--rank-ink));
     text-decoration:none; font:inherit; font-size:12px; line-height:15px; font-weight:550;
     white-space:normal; overflow-wrap:anywhere; text-wrap:balance;
 }
+.simc-leaderboard .rank-build :is(a.simc-ranking-resource,button.scheme-resource-preview) { padding-inline:2px; }
 .simc-leaderboard td :is(a.simc-ranking-resource,button.scheme-resource-preview):hover {
     border-color:var(--tag); background:color-mix(in srgb,var(--tag) 18%,var(--rank-surface));
 }
@@ -129,11 +135,15 @@
     .ranking-filters :is(a,span) { flex:1 1 auto; }
 }
 @container (max-width:820px) {
-    .simc-ranking-panel .simc-leaderboard, .simc-leaderboard tbody { display:block; }
+    .simc-ranking-panel .simc-leaderboard { display:block; }
+    .simc-leaderboard tbody {
+        display:grid; grid-template-columns:32px fit-content(48px) fit-content(min(42cqi, 124px)) fit-content(62px) minmax(0,1fr);
+        column-gap:4px;
+    }
     .simc-leaderboard thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
     .simc-leaderboard tbody tr {
-        --meter-width:calc(100cqi - 180px);
-        display:grid; grid-template-columns:26px 34px 124px 58px minmax(0,1fr);
+        --meter-width:calc(100cqi - 186px);
+        display:grid; grid-template-columns:subgrid; grid-column:1/-1;
         align-items:center;
         gap:4px; padding:9px 6px; border-bottom:1px solid var(--rule);
     }
@@ -154,7 +164,7 @@
 }
 
 @container (max-width:300px) {
-    .simc-leaderboard tbody tr { grid-template-columns:26px 34px minmax(0,1fr) 56px; }
+    .simc-leaderboard tbody { grid-template-columns:32px 34px minmax(0,1fr) 62px; }
     .simc-rank-spec { margin-right:0; }
     .simc-rank-dps { grid-column:1/-1; grid-row:2; width:100%; }
     .rank-output { grid-template-columns:1fr 106px; gap:5px; }
