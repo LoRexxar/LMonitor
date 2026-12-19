@@ -98,7 +98,7 @@
             {% if talent %}<input type="hidden" name="talent" value="{{ talent.id }}">{% endif %}
             {% if apl %}<input type="hidden" name="apl" value="{{ apl.id }}">{% endif %}
             <label for="reference-profile">配置</label>
-            <select id="reference-profile" name="profile">{% for item in selected_spec.profiles %}<option value="{{ item.id }}"{% if profile.id == item.id %} selected{% endif %}>{{ item.name }} · {{ item.version }}{% if item.use_ptr %} · PTR{% endif %}</option>{% endfor %}</select>
+            <select id="reference-profile" name="profile">{% for item in selected_spec.profiles %}<option value="{{ item.id }}"{% if profile.id == item.id %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select>
             <button type="submit">查看装备</button>
         </form>
         {% endif %}
