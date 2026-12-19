@@ -669,11 +669,6 @@ td small { display: block; margin-top: 2px; font-size: 11.5px; }
 }
 }
 
-.mechanic-panel { display: grid; gap: 14px; min-width: 0; padding: clamp(12px, 2vw, 22px); }
-.mechanic-panel .mechanic-phase { padding: 0; margin-top: 4px; }
-.mechanic-heading, .mechanic-card > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
-.mechanic-heading h2, .mechanic-card h4 { margin: 0; }
-.mechanic-heading p, .mechanic-phase h3 { margin: 4px 0 0; color: var(--secondary); }
 .analysis-tabs {
     display: flex; align-items: end; gap: 4px; border-bottom: 1px solid var(--line); margin: 12px 0 16px;
 }
@@ -693,55 +688,173 @@ td small { display: block; margin-top: 2px; font-size: 11.5px; }
 .analysis-tabs .is-fail { background: var(--danger-bg); color: var(--danger); }
 .analysis-tabs + .workspace { margin-top: 0; padding-top: 0; border-top: 0; }
 .workspace.mechanics-view { grid-template-columns: minmax(0, 1fr); }
-.mechanics-view .mechanic-panel { margin-top: 0; }
-.mechanic-totals { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 8px; }
-.mechanic-totals > a, .mechanic-card, .mechanic-empty { padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
-.mechanic-totals a { display: grid; gap: 2px; color: var(--secondary); text-decoration: none; }
-.mechanic-totals strong { font-weight: 720; font-size: 1.3em; font-variant-numeric: tabular-nums; color: var(--ink); }
-.mechanic-totals a.is-danger { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger); }
-.mechanic-totals a.is-danger strong { color: inherit; }
-.mechanic-totals a:hover, .mechanic-totals a[aria-current] { border-color: currentColor; }
-.mechanic-totals a[aria-current] { box-shadow: inset 0 -2px currentColor; }
-.mechanic-clear { justify-self: start; font-size: 12px; }
-.mechanic-filters, .mechanic-phase { display: grid; gap: 8px; min-width: 0; }
-.mechanic-filters .axes { flex-wrap: wrap; margin: 0; }
-.mechanic-card { display: grid; gap: 8px; min-width: 0; }
-.mechanic-card { --card-inset: 16px; }
-.mechanic-card[data-status="fail"] { --mechanic-accent: var(--danger); --mechanic-tint: var(--danger-bg); }
-.mechanic-card[data-status="warn"] { --mechanic-accent: var(--accent); --mechanic-tint: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
-.mechanic-card:is([data-status="fail"], [data-status="warn"]) {
-    border-inline-start: 4px solid var(--mechanic-accent); overflow: hidden;
+.mechanics-view .mechanic-panel {
+    min-width: 0; margin: 0; overflow: visible; background: none; border: 0; box-shadow: none;
+    --mechanic-sticky: calc(var(--combat-header-height, 4rem) + 10px);
 }
-.mechanic-card:is([data-status="fail"], [data-status="warn"]) > header {
-    margin: -12px calc(-1 * var(--card-inset)) 2px; padding: 9px var(--card-inset);
-    background: var(--mechanic-tint);
+.mechanic-panel :is(.mechanic-toolbar, .mechanic-index, .mechanic-card, .mechanic-empty) {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm);
 }
-.mechanic-card:is([data-status="pass"], [data-status="unseen"]) {
-    gap: 4px; padding-block: 7px; border-color: var(--grid); border-radius: var(--radius-sm);
+.mechanic-panel :is(a, summary, select):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.mechanic-panel .icon { width: 16px; height: 16px; }
+.mechanic-art {
+    position: relative; display: grid; place-items: center; overflow: hidden; width: 42px; height: 42px; flex: none;
+    background: var(--action-tint); color: var(--action-ink); border-radius: 20%; box-shadow: 0 0 0 1px var(--line);
 }
-.mechanic-card:is([data-status="pass"], [data-status="unseen"]) :is(h4, .mechanic-metric) { font-size: .875rem; }
-.mechanic-card:is([data-status="pass"], [data-status="unseen"]) :is(.mechanic-hint, .mechanic-evidence) { font-size: .8rem; }
-.mechanic-card h4 { font-size: 1rem; }
-.mechanic-tags, .mechanic-players { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.mechanic-tags span, .mechanic-status { display: inline-block; border-radius: 4px; padding: 2px 6px; font-size: .85em; }
-.mechanic-tags span { background: var(--subtle); color: var(--secondary); }
-.mechanic-status { font-weight: 650; white-space: nowrap; }
-.mechanic-status[data-status="fail"] { background: var(--danger-bg); color: var(--danger); }
-.mechanic-status[data-status="warn"] { background: color-mix(in srgb, #f59e0b 24%, var(--surface)); color: var(--ink); }
-.mechanic-status[data-status="pass"] { background: var(--success-bg); color: var(--success); }
-.mechanic-status[data-status="unseen"] { background: var(--subtle); color: var(--secondary); }
-.mechanic-card p { margin: 0; }
-.mechanic-metric { font-weight: 650; }
-.mechanic-hint, .mechanic-player-label, .mechanic-players small { color: var(--secondary); }
-.mechanic-players { margin: 0; padding: 0; list-style: none; }
-.mechanic-players li { padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; }
-.mechanic-evidence { border-top: 1px solid var(--line); padding-top: 8px; }
-.mechanic-evidence summary { cursor: pointer; }
-.mechanic-evidence .scroll { margin-top: 6px; }
-.mechanic-evidence table { min-width: 500px; }
-.mechanic-evidence td:last-child { white-space: nowrap; }
-.mechanic-evidence td:last-child a + a { margin-inline-start: 8px; }
+.mechanic-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.mechanic-art .icon { width: 66%; height: 66%; }
+.mechanic-index .mechanic-art { width: 26px; height: 26px; }
+.mechanic-panel a { text-decoration: none; }
+.mechanic-toolbar { padding: 14px 18px; display: grid; gap: 10px; }
+.mechanic-panel header { margin: 0; }
+.mechanic-heading { justify-content: flex-start; }
+.mechanic-heading .mechanic-deaths { margin-left: auto; }
+.mechanic-toggle { display: none; }
+#mechanic-options { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; justify-content: space-between; }
+.mechanic-heading, .mechanic-totals, .mechanic-phases, .mechanic-heading h2, .mechanic-deaths {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px;
+}
+.mechanic-heading h2 { margin: 0; font-size: 16px; gap: 8px; }
+.mechanic-heading small, .mechanic-phase h3 small { font: 500 13px var(--num); color: var(--secondary); }
+.mechanic-deaths { color: var(--secondary); font-size: 12.5px; gap: 5px; }
+.mechanic-deaths svg { color: var(--danger); }
+.mechanic-clear { margin-inline-start: auto; font-size: 13px; }
+.mechanic-totals, .mechanic-phases { gap: 5px; font-size: 13px; }
+.mechanic-totals a, .mechanic-phases a {
+    padding: 6px 11px; border-radius: 7px; color: var(--secondary); line-height: 1.45; font-weight: 560;
+}
+.mechanic-totals a { background: var(--subtle); }
+.mechanic-totals b { font-family: var(--num); font-weight: 550; }
 
-@media (max-width: 600px) {
-    .mechanic-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mechanic-phases a { padding-block: 4px; }
+.mechanic-totals .is-danger { color: var(--danger); }
+.mechanic-totals a[data-status="warn"] { color: var(--accent); }
+.mechanic-totals a[data-status="pass"] { color: var(--success); }
+.mechanic-panel :is(.mechanic-totals, .mechanic-phases, .mechanic-index) a:hover { background: var(--subtle-hover); }
+.mechanic-panel .mechanic-totals a[aria-current] { background: var(--action-fill); color: var(--action-on); }
+.mechanic-panel .mechanic-phases a[aria-current] { color: var(--action-ink); background: var(--action-tint); }
+.mechanic-layout {
+    display: grid; grid-template-columns: clamp(245px, 22vw, 315px) minmax(0, 1fr); align-items: start;
+    gap: clamp(14px, 1.45vw, 22px); margin-top: 16px;
+}
+.mechanic-index { position: sticky; top: var(--mechanic-sticky); max-height: calc(100dvh - var(--mechanic-sticky) - 14px); overflow: auto; scrollbar-width: thin; }
+.mechanic-index-list { padding: 4px 8px 10px; }
+.mechanic-index-phase { padding: 12px 10px 6px; color: var(--secondary); font-size: 12px; font-weight: 640; }
+.mechanic-index-phase:not(:first-child) { margin-top: 7px; border-top: 1px solid var(--grid); }
+.mechanic-index a {
+    display: grid; align-items: center; grid-template-columns: 26px 1fr auto; gap: 9px; color: var(--ink);
+    padding: 8px 10px; font-size: 13.5px; line-height: 1.4; font-weight: 580; border-radius: 8px; overflow-wrap: anywhere;
+}
+.mechanic-index a[aria-current] { background: var(--action-tint); color: var(--action-ink); box-shadow: inset 3px 0 var(--action-fill); }
+.mechanic-feed, .mechanic-phase { display: grid; min-width: 0; gap: 14px; }
+.mechanic-phase h3 { display: flex; align-items: baseline; gap: 8px; margin: 1px 0 -4px; font-size: 14px; }
+.mechanic-panel [data-status] { --tone: var(--secondary); --tone-bg: var(--subtle); }
+.mechanic-panel [data-status="fail"] { --tone: var(--danger); --tone-bg: var(--danger-bg); }
+.mechanic-panel [data-status="warn"] { --tone: var(--accent); --tone-bg: color-mix(in srgb, var(--accent-bg) 66%, var(--surface)); }
+.mechanic-panel [data-status="pass"] { --tone: var(--success); --tone-bg: var(--success-bg); }
+.mechanic-panel [data-status="recorded"] { --tone: var(--action-ink); --tone-bg: var(--action-tint); }
+.mechanic-panel .mechanic-index a small { color: var(--tone); font-weight: 550; font-size: 12px; }
+.mechanic-card {
+    --inset: clamp(14px, 1.45vw, 22px);
+    display: grid; gap: 14px; padding: var(--inset); min-width: 0;
+    overflow-wrap: anywhere; font-size: 14px; scroll-margin-top: 12px;
+}
+.mechanic-panel .mechanic-card:is([data-status="fail"], [data-status="warn"]) { border-inline-start: 4px solid var(--tone); }
+.mechanic-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.mechanic-card > header { display: flex; align-items: center; gap: 12px; }
+.mechanic-name { flex: 1; }
+.mechanic-name h4 { margin: 0; font-size: 18px; font-weight: 690; line-height: 1.4; }
+.mechanic-status {
+    display: inline-block; padding: 2px 7px; margin: 0 3px; vertical-align: middle; border-radius: 5px;
+    background: var(--tone-bg); color: var(--tone); font-size: 12px; font-weight: 650; white-space: nowrap;
+}
+.mechanic-tags { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-top: 3px; color: var(--secondary); font-size: 12px; }
+.mechanic-tags span + span::before { content: "·"; padding-right: 8px; }
+.mechanic-metric { max-width: 48%; display: grid; gap: 3px; text-align: right; font-variant-numeric: tabular-nums; }
+.mechanic-metric small { font-weight: 650; color: var(--tone); }
+.mechanic-guide { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.mechanic-guide > div { padding: 10px 0; }
+.mechanic-guide > div:only-child { grid-column: 1 / -1; }
+.mechanic-guide h5 { font-size: 13px; margin: 0 0 5px; color: var(--secondary); }
+.mechanic-guide p { margin: 0; line-height: 1.72; }
+.mechanic-guide .mechanic-advice { background: var(--action-tint); border-radius: 9px; padding-inline: 14px; }
+.mechanic-advice h5 { color: var(--action-ink); }
+.mechanic-method { display: flex; align-items: baseline; gap: 6px 18px; flex-wrap: wrap; color: var(--secondary); font-size: 12.5px; line-height: 1.65; }
+.mechanic-method b { margin-right: 9px; font-weight: 650; }
+.mechanic-method > span { flex: 1 1 24rem; }
+.mechanic-method details[open] { flex-basis: 100%; }
+.mechanic-method p { margin-top: 5px; padding: 10px 12px; border-radius: 7px; background: var(--subtle); }
+.mechanic-card summary { cursor: pointer; }
+.mechanic-method summary, .mechanic-card summary:hover { color: var(--action-ink); }
+.mechanic-focus {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; border-radius: 8px; padding: 9px 12px;
+    background: var(--tone-bg); font-size: 13px; line-height: 1.5;
+}
+.mechanic-focus b, .mechanic-focus a { color: var(--tone); font-weight: 650; }
+.mechanic-focus span { flex: 1 1 14rem; }
+.mechanic-focus a { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+.mechanic-card a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.mechanic-data { display: flex; flex-wrap: wrap; gap: 4px 26px; border-top: 1px solid var(--grid); padding-top: 9px; margin-bottom: -5px; }
+.mechanic-data details { min-width: 0; }
+.mechanic-data details[open] { flex-basis: 100%; }
+.mechanic-data summary { font-weight: 600; font-size: 13px; padding: 5px 0; }
+.mechanic-data summary small { margin-left: 4px; font-weight: 400; }
+.mechanic-players { display: grid; gap: 4px 20px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr)); padding: 0; margin: 4px 0; list-style: none; }
+.mechanic-players li { display: flex; align-items: center; gap: 10px; padding: 7px 0; font-size: 13px; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
+.mechanic-players li span:first-child { flex: 1; font-weight: 580; }
+.mechanic-players li span:last-child { color: var(--secondary); }
+.mechanic-players li small { display: block; color: var(--tone); font-size: 12px; }
+.mechanic-only { display: flex; gap: 6px; align-items: center; font-size: 13px; padding: 6px 0; cursor: pointer; width: fit-content; }
+.mechanic-evidence:has(input:checked) tr:is([data-status="pass"], [data-status="recorded"]) { display: none; }
+.mechanic-evidence .scroll { max-height: 26rem; margin-top: 6px; }
+.mechanic-evidence :is(td, th) { position: static; text-align: left; white-space: normal; font-size: 13px; padding: 9px; overflow-wrap: anywhere; border-right: 0; }
+.mechanic-evidence th { position: sticky; top: 0; }
+.mechanic-evidence :is(td, th):is(:first-child, :last-child) { white-space: nowrap; width: 1%; }
+.mechanic-evidence td:last-child a + a { margin-inline-start: 9px; }
+.mechanic-empty { margin-top: 14px; padding: 32px 16px; text-align: center; color: var(--secondary); }
+@media (max-width: 960px) {
+    .mechanic-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    .mechanic-index { z-index: 3; }
+    .mechanic-card { scroll-margin-top: 76px; }
+    .mechanic-index:has(.mechanic-picker:not([hidden])) .mechanic-index-list { display: none; }
+    .mechanic-index .mechanic-picker:not([hidden]) { display: flex; align-items: center; gap: 12px; padding: 8px 12px; color: var(--secondary); font-size: 13px; }
+    .mechanic-picker select { flex: 1; min-width: 0; width: 0; font-size: 14px; font-weight: 600; }
+    .mechanic-evidence table, .mechanic-evidence tbody { display: block; }
+    .mechanic-evidence thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .mechanic-evidence tr { display: grid; grid-template-columns: auto 1fr; gap: 5px 10px; padding: 10px 4px; border-bottom: 1px solid var(--line); }
+    .mechanic-evidence tr td { padding: 0; border: 0; background: transparent; }
+    .mechanic-evidence tr td:nth-child(n+3) { grid-column: 1 / -1; }
+    .mechanic-evidence td:last-child a { display: inline-block; padding: 5px 0; }
+}
+@media (min-width: 961px) { .mechanic-picker { display: none; } }
+@media (max-width: 680px) {
+    .mechanic-toolbar { gap: 8px; padding: 10px 12px; }
+    .mechanic-heading { gap: 4px 10px; }
+    .mechanic-heading h2 { font-size: 14px; }
+    .mechanic-heading .mechanic-deaths { order: 2; flex-basis: 100%; margin: 0; }
+    .mechanic-panel .mechanic-toggle:not([hidden]) {
+        display: inline-flex; align-items: center; margin-left: auto; gap: 8px; padding: 5px 10px;
+        color: var(--action-ink); background: var(--action-tint); border: 0; border-radius: 6px; font-size: 13px;
+    }
+    .mechanic-toggle::after { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
+    .mechanic-toggle[aria-expanded="true"]::after { transform: translateY(1px) rotate(225deg); }
+    .mechanic-toolbar:has(.mechanic-toggle:not([hidden])[aria-expanded="false"]) #mechanic-options { display: none; }
+    .mechanic-layout { margin-top: 10px; }
+    .mechanic-phases { padding-top: 5px; border-top: 1px solid var(--grid); }
+    .canvas:has(.mechanics-view) { padding-top: 8px; }
+    .canvas:has(.mechanics-view) .analysis-head { margin-bottom: 6px; gap: 6px; }
+    .canvas:has(.mechanics-view) .analysis-tabs { margin-block: 6px 10px; }
+    .mechanic-totals, .mechanic-phases { gap: 4px; }
+    .mechanic-totals a, .mechanic-phases a { font-size: 12px; padding: 6px; }
+    .mechanic-card { gap: 10px; }
+    .mechanic-card > header { flex-wrap: wrap; gap: 8px 10px; }
+    .mechanic-name h4 { font-size: 16px; }
+    .mechanic-metric { flex-basis: 100%; max-width: 100%; text-align: left; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: 13px; }
+    .mechanic-guide { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+    .mechanic-guide > div { padding-block: 0; }
+    .mechanic-guide .mechanic-advice { padding: 10px; }
+    .mechanic-focus { display: grid; grid-template-columns: auto 1fr; gap: 4px; }
+    .mechanic-focus span { grid-column: 1 / -1; grid-row: 2; }
+    .mechanic-focus a { justify-self: end; }
+    .mechanic-method > span { flex-basis: 100%; }
 }

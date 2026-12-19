@@ -45,7 +45,76 @@
         form.querySelector('[data-first]').disabled = count === 0;
         form.querySelector('[data-combine]').textContent = count ? '合并分析所选场次' : '分析整份日志';
     }
+    let disposeMechanics;
+    function setupMechanics() {
+        disposeMechanics?.();
+        const toggle = document.querySelector('.mechanic-toggle');
+        if (toggle) {
+            toggle.hidden = false;
+            toggle.onclick = () => toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
+        }
+        const index = document.querySelector('.mechanic-index');
+        if (!index) return;
+        const picker = index.querySelector('select');
+        const links = [...index.querySelectorAll('a')];
+        const cards = links.map(link => document.getElementById(link.hash.slice(1)));
+        let current, pending;
+        function mark(link) {
+            if (link === current) return;
+            current?.removeAttribute('aria-current');
+            current = link;
+            link.setAttribute('aria-current', 'location');
+            picker.value = link.hash.slice(1);
+            if (link.offsetTop < index.scrollTop || link.offsetTop + link.offsetHeight > index.scrollTop + index.clientHeight) {
+                index.scrollTop = link.offsetTop - index.clientHeight / 2;
+            }
+        }
+        function sync() {
+            pending = null;
+            const last = document.documentElement.scrollHeight - innerHeight - scrollY < 2;
+            const top = parseFloat(getComputedStyle(index).top) + (picker.offsetHeight ? index.offsetHeight : 0);
+            // 末尾可能同时容纳多张卡片。滚动到底时，仍优先指向刚刚选择的可见机制。
+            if (last && scrollY > 0) {
+                const selected = links.findIndex(link => link.hash === location.hash);
+                const visible = selected >= 0 && cards[selected].getBoundingClientRect().top >= top - 2;
+                mark(links[visible ? selected : links.length - 1]);
+                return;
+            }
+            const i = cards.findIndex(card => card.getBoundingClientRect().bottom > top + 24);
+            mark(links[Math.max(0, i)]);
+        }
+        function queue() {
+            if (!pending) pending = requestAnimationFrame(sync);
+        }
+        function jump(id) {
+            const card = document.getElementById(id);
+            card.focus({preventScroll: true});
+            card.scrollIntoView({block:'start'});
+            history.replaceState(history.state, '', '#' + id);
+            mark(links[cards.indexOf(card)]);
+        }
+        index.querySelector('label').hidden = false;
+        picker.onchange = () => jump(picker.value);
+        for (const link of links) {
+            link.onclick = event => {
+                if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                event.preventDefault();
+                jump(link.hash.slice(1));
+            };
+        }
+        window.addEventListener('scroll', queue, {passive:true});
+        window.addEventListener('resize', queue);
+        disposeMechanics = () => {
+            window.removeEventListener('scroll', queue);
+            window.removeEventListener('resize', queue);
+            cancelAnimationFrame(pending);
+            disposeMechanics = null;
+        };
+        queue();
+    }
+
     function enhance() {
+        setupMechanics();
         updateTimeAxis();
         const metricToggle = document.querySelector('.metric-toggle');
         if (metricToggle) {
@@ -128,7 +197,7 @@
         for (const field of ['log', 'sample', 'duel']) query.delete(field);
         try { if (query.size) sessionStorage.setItem(key, '?' + query); } catch { /* 存储不可用时仍可直接分享网址。 */ }
     }
-    const cacheName = 'combat:explorer:v3';
+    const cacheName = 'combat:explorer:v4';
     const capacity = 1250000, countLimit = 12;
     const identity = node => node?.dataset.resumeKey;
     const currentView = () => document.getElementById('explorer');

@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from django.urls import reverse
 
 from botend.journal_models import JournalEncounter, JournalState
-from botend.services import combat_replay_activity
+from botend.services import combat_mechanic_guide, combat_replay_activity
 from botend.services import combat_log_analysis as analysis
 from botend.services import combat_log_localization as localization
 from botend.services.combat_log_facts import DAMAGE
@@ -66,7 +66,7 @@ def _resolve_difficulty(report, fight):
     return _WCL_RAID_DIFFICULTY.get(level, level) if _wcl_boss(report, fight) else level
 
 
-def _journal(encounter, difficulty, *, raw_encounter=None, strict_difficulty=False):
+def _journal(encounter, difficulty, *, raw_encounter=None, strict_difficulty=False, handbook=None):
     release = JournalState.objects.filter(pk="wow-zhCN").values_list("active_release_id", flat=True).first()
     if not release or not encounter:
         return None
@@ -98,6 +98,18 @@ def _journal(encounter, difficulty, *, raw_encounter=None, strict_difficulty=Fal
         chain.reverse()
         return next((title for title in chain if _STAGE.search(title)), chain[0] if chain else "全程")
 
+    def text(section):
+        descriptions = section.get("descriptions") or {}
+        return (descriptions.get(str(difficulty)) or descriptions.get("0") or "").strip()
+
+    tips = defaultdict(list)
+    if handbook is not None:
+        for section in visible:
+            if section.get("type") == 3 and section.get("roles"):
+                for line in text(section).splitlines():
+                    for name in re.findall(r"\[([^\]]+)\]", line):
+                        tips[name].append(line.lstrip("• ").replace("[", "").replace("]", ""))
+
     result = {}
     for section in visible:
         spell = localization.number(section.get("spell_id"))
@@ -110,12 +122,15 @@ def _journal(encounter, difficulty, *, raw_encounter=None, strict_difficulty=Fal
         severity = "critical" if "致命" in tags else "important" if (
             kind != "observed" or any(t in tags for t in ("重要", "高难度机制"))
         ) else "info"
-        hint = descriptions.get(str(difficulty)) or next(iter(descriptions.values()), "")
+        hint = text(section)
         rule = dict(id=f"journal-{spell}", title=title, phase=phase(section), check_type=kind, severity=severity,
                     tags=tags, roles=list(section.get("roles", ())), descriptions=descriptions,
                     spells=[str(spell)], spell_names=[title], source="journal", summary_hint=hint)
         if spell not in result or _SEVERITY[severity] < _SEVERITY[result[spell]["severity"]]:
             result[spell] = rule
+            if handbook is not None:
+                handbook[str(spell)] = dict(title=title, text=hint, icon=section.get("icon"),
+                                             tip=" ".join(dict.fromkeys(tips[title])), roles=rule["roles"])
     return list(result.values())
 
 
@@ -666,11 +681,11 @@ def _fallback(data, covered):
     return rules
 
 
-def _read_checks(db, report, fight, *, spells=None):
+def _read_checks(db, report, fight, *, spells=None, handbook=None):
     encounter = _resolve_encounter(fight["game_id"])
     bounds = (fight["id"], fight["start_line"], fight["end_line"], fight["start_ms"], fight["end_ms"] or _LIMIT)
     difficulty = _resolve_difficulty(report, fight)
-    journal = _journal(encounter, difficulty, raw_encounter=localization.number(fight["game_id"]),
+    journal = _journal(encounter, difficulty, handbook=handbook, raw_encounter=localization.number(fight["game_id"]),
                        strict_difficulty=_wcl_boss(report, fight) and difficulty in _WCL_RAID_DIFFICULTY.values())
     spells = spells if spells is not None else SpellCatalog(db)
     custom = [dict(rule, source="custom", tags=[]) for rule in _rules().get(str(encounter), ())
@@ -730,6 +745,8 @@ def _read_checks(db, report, fight, *, spells=None):
                       short_metric=short if observations else "—", fail_count=counts["fail"],
                       warn_count=counts["warn"], trigger_count=len(observations), deaths=len(deaths),
                       total_damage=sum(row["amount"] or 0 for row in hits.values()))
+        if handbook is not None:
+            fields["guide_spells"] = rule["spells"]
         results.append((fields, rule.get("replay"), observations, deaths))
     return encounter, bool(custom), journal is not None, results
 
@@ -759,8 +776,11 @@ def _player_summary(observations, actors):
                 details[ident] = (rank, item.detail)
     ordered = sorted(counts, key=lambda ident: (-counts[ident]["abnormal"], -counts[ident]["damage"],
                                                 -counts[ident]["count"], actors[ident]["name"], ident))
-    return [dict(name=actors[ident]["name"], guid=actors[ident]["guid"], count=counts[ident]["count"],
-                 damage=counts[ident]["damage"], detail=details[ident][1]) for ident in ordered[:8]]
+    return len(ordered), [
+        dict(name=actors[ident]["name"], guid=actors[ident]["guid"], count=counts[ident]["count"],
+             damage=counts[ident]["damage"], abnormal=counts[ident]["abnormal"], detail=details[ident][1])
+        for ident in ordered[:8]
+    ]
 
 
 def _supported(fight):
@@ -789,7 +809,8 @@ def evaluate_fight(report, sample, *, wave=None, replay_back=""):
             fight = dict(child) if child else None
         if not _supported(fight):
             return empty
-        encounter, custom, journal, results = _read_checks(db, report, fight)
+        handbook = {}
+        encounter, custom, journal, results = _read_checks(db, report, fight, handbook=handbook)
         ids = {ident for _, _, observations, _ in results for item in observations
                for ident in (*item.targets, item.row["src"], item.row["dst"])}
         actors = _actors(db, ids)
@@ -809,7 +830,9 @@ def evaluate_fight(report, sample, *, wave=None, replay_back=""):
     items, deaths = [], set()
     origin = sample["start_ms"]
     for fields, _, observations, died in results:
-        fields["players"] = _player_summary(observations, actors)
+        fields["player_count"], fields["players"] = _player_summary(observations, actors)
+        if fields["check_type"] == "observed" and (fields["source"] == "log" or not fields["summary_hint"]):
+            fields["observed"] = combat_mechanic_guide.observed_summary(observations)
         fields["occurrences"] = []
         for item in _ranked(observations, 40):
             row = item.row
@@ -830,8 +853,11 @@ def evaluate_fight(report, sample, *, wave=None, replay_back=""):
                 status_label=_STATUS[item.status], detail=detail, evidence_url=analysis.evidence_url(report, row["line"]),
                 replay_url=replay_url(offset, fields["id"])
             ))
+        fields["focus"] = next((o for o in fields["occurrences"] if o["status"] == fields["status"]), None)
+        fields["exceptions"] = sum(o["status"] in ("warn", "fail") for o in fields["occurrences"])
         items.append(fields)
         deaths.update(died)
+    combat_mechanic_guide.explain(items, handbook, encounter)
     return dict(is_boss=True, encounter_id=encounter, has_custom_rules=custom, items=_ordered_mechanics(items),
                 mode_label="专属精调规则 + 冒险手册" if custom else "冒险手册自动识别" if journal else "日志自动识别",
                 statuses=Counter(item["status"] for item in items), deaths=len(deaths),

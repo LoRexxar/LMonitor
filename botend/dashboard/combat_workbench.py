@@ -501,24 +501,21 @@ def render_mechanics_panel(request, ctx, params):
         if not status or item["status"] == status or (status == "deaths" and item["deaths"]):
             grouped.setdefault(item["phase"], []).append(item)
 
-    def kpi_link(value):
-        return boss_compare.link(scope, mechanic_phase=None, mechanic_status=value)
-
-    has_waves = any(item["check_type"] == "raid_wave" for item in items)
     statuses = [("", "全部状态"), ("fail", "失误"), ("warn", "告警"), ("pass", "正常")]
-    if has_waves:
+    if any(item["status"] == "recorded" or item["check_type"] == "raid_wave" for item in items):
         statuses.append(("recorded", "已观测"))
-    statuses.extend([("unseen", "未触发"), ("deaths", "关联死亡" if has_waves else "含致死")])
-    ctx.update(panel="mechanics", has_waves=has_waves, metric_label="机制检查", mechanics=result, active_wave=wave,
+    statuses.extend([("unseen", "未触发"), ("deaths", "关联死亡")])
+    ctx.update(panel="mechanics", metric_label="机制检查", mechanics=result, active_wave=wave,
                replay_back=scope.urlencode(), active_mechanic_status=status, active_mechanic_phase=phase,
                mechanic_groups=[(name, sorted(rows, key=lambda item: order[item["status"]]))
                                 for name, rows in grouped.items()],
                wave_fields=boss_compare.fields(scope, "wave", "mechanic_phase", "mechanic_status"),
-               fail_filter_url=kpi_link("fail"), warn_filter_url=kpi_link("warn"), pass_filter_url=kpi_link("pass"),
-               all_filter_url=kpi_link(None), death_filter_url=kpi_link("deaths"),
+               all_filter_url=boss_compare.link(scope, mechanic_phase=None, mechanic_status=None),
+               visible_mechanics=sum(map(len, grouped.values())),
+               linked_mechanics=sum(bool(item["deaths"]) for item in items),
                mechanic_phases=[(title, boss_compare.link(scope, mechanic_phase=value or None), phase == value)
                                 for value, title in [("", "全部阶段"), *((name, name) for name in phases)]],
-               mechanic_statuses=[(f"{title} ({counts[value]})", boss_compare.link(scope, mechanic_status=value or None),
+               mechanic_statuses=[(value, title, counts[value], boss_compare.link(scope, mechanic_status=value or None),
                                    status == value) for value, title in statuses])
     return render(request, "dashboard/combat_explorer.html", ctx)
 

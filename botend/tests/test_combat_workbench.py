@@ -1318,7 +1318,9 @@ class CombatWorkbenchTests(TestCase):
         fight = self.samples[1]
         raw = mechanics.evaluate_fight(self.report, fight)
         self.assertEqual(raw["mode_label"], "日志自动识别")
-        self.assertTrue(any(item["title"] == "读条" and item["source"] == "log" for item in raw["items"]))
+        fallback = next(item for item in raw["items"] if item["title"] == "读条" and item["source"] == "log")
+        self.assertIn("敌方施法或读条", fallback["observed"])
+        self.assertNotIn("advice", fallback)
         _, manifest = combat_log_replay.read(self.report, fight["id"])
         logged = manifest["mechanics"]
         self.assertEqual(logged["mode_label"], "日志自动识别")
@@ -1351,6 +1353,8 @@ class CombatWorkbenchTests(TestCase):
         self.assertEqual(checks["journal-22"]["phase"], "第一阶段")
         self.assertEqual(checks["journal-22"]["fail_count"], 1)
         self.assertEqual(checks["journal-22"]["roles"], ["dps"])
+        self.assertEqual(checks["journal-22"]["effect"], "打断关键技能")
+        self.assertIn("打断顺序", checks["journal-22"]["advice"])
         self.assertEqual(checks["journal-999"]["status"], "unseen")
         event = checks["journal-22"]["occurrences"][0]
         self.assertEqual(event["t_ms"], 4000)
@@ -3164,6 +3168,7 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
         return {}
 
     def test_mechanics_mode_tabs_and_failure_shortcut(self):
+        import re
         from playwright.sync_api import expect, sync_playwright
 
         root = Path(self.enterContext(TemporaryDirectory()))
@@ -3199,11 +3204,18 @@ class BossReviewBrowserTests(StaticLiveServerTestCase):
             expect(failure).to_have_attribute("data-status","fail")
             expect(failure).to_have_css("border-inline-start-width","4px")
             expect(failure.locator(".mechanic-evidence")).to_have_attribute("open","")
+            expect(failure.locator(".mechanic-advice")).to_contain_text("15 码")
+            page.locator('.mechanic-index a[href="#mechanic-shadow_bomb_splash"]').click()
+            expect(failure).to_be_focused()
+            expect(failure.locator(".mechanic-focus a")).to_have_attribute("href", re.compile("t=10000&"))
             page.locator(".mechanic-totals").get_by_role("link", name="失误项", exact=False).click()
             expect(page.locator('.mechanic-card:not([data-status="fail"])')).to_have_count(0)
             expect(failure).to_be_visible()
             page.set_viewport_size({"width":390,"height":820})
             self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"),391)
+            expect(page.locator(".mechanic-picker select")).to_be_visible()
+            page.locator(".mechanic-toggle").click()
+            expect(page.locator(".mechanic-totals")).to_be_visible()
             stats.click()
             expect(stats).to_have_attribute("aria-current","page")
             expect(sidebar.get_by_text("角色剖析")).to_be_attached()

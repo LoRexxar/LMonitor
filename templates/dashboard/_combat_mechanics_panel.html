@@ -1,67 +1,131 @@
+{% load static %}
 <section class="mechanic-panel results" aria-labelledby="mechanics-heading">
-  <header class="mechanic-heading">
-    <div><h2 id="mechanics-heading" tabindex="-1">机制检查</h2>{% if mechanics.is_boss %}<p>{{ mechanics.mode_label }}</p>{% endif %}</div>
-    {% if mechanics.replay_url %}<a class="replay-link" href="{{ mechanics.replay_url }}">前往战斗回放</a>{% endif %}
-  </header>
-  {% if not mechanics.is_boss %}
-    <p class="mechanic-empty">{{ mechanics.message }}</p>
-  {% else %}
-    <nav class="mechanic-totals" aria-label="机制摘要与快捷筛选">
-      <a href="{{ fail_filter_url }}"{% if mechanics.statuses.fail %} class="is-danger"{% endif %}{% if active_mechanic_status == 'fail' and not active_mechanic_phase %} aria-current="true"{% endif %}><span>失误项</span><strong>{{ mechanics.statuses.fail|default:"0" }}</strong></a>
-      <a href="{{ warn_filter_url }}"{% if active_mechanic_status == 'warn' and not active_mechanic_phase %} aria-current="true"{% endif %}><span>告警项</span><strong>{{ mechanics.statuses.warn|default:"0" }}</strong></a>
-      <a href="{{ pass_filter_url }}"{% if active_mechanic_status == 'pass' and not active_mechanic_phase %} aria-current="true"{% endif %}><span>正常项</span><strong>{{ mechanics.statuses.pass|default:"0" }}</strong></a>
-      <a href="{{ death_filter_url }}"{% if mechanics.deaths %} class="is-danger"{% endif %}{% if active_mechanic_status == 'deaths' and not active_mechanic_phase %} aria-current="true"{% endif %}><span>{% if has_waves %}关联死亡数{% else %}机制致死数{% endif %}</span><strong>{{ mechanics.deaths }}</strong></a>
-    </nav>
-    {% if mechanics.items %}
-    <div class="mechanic-filters">
+  <div class="mechanic-toolbar">
+    <header class="mechanic-heading">
+      <h2 id="mechanics-heading" tabindex="-1">机制检查{% if mechanics.is_boss %}<small>{{ visible_mechanics }} / {{ mechanics.items|length }} 项</small>{% endif %}</h2>
+      {% if mechanics.deaths %}<span class="mechanic-deaths"><svg class="icon" aria-hidden="true"><use href="{% static 'dashboard/combat_symbols.svg' %}#deaths"></use></svg>{{ linked_mechanics }} 项机制关联 {{ mechanics.deaths }} 次阵亡</span>{% endif %}
       {% if active_mechanic_status or active_mechanic_phase %}<a class="mechanic-clear" href="{{ all_filter_url }}">清除筛选</a>{% endif %}
-      <nav class="axes" aria-label="机制阶段筛选">{% for label,url,active in mechanic_phases %}<a href="{{ url }}"{% if active %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</nav>
-      <nav class="axes" aria-label="机制状态筛选">{% for label,url,active in mechanic_statuses %}<a href="{{ url }}"{% if active %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</nav>
+      {% if mechanics.items %}<button class="mechanic-toggle" type="button" aria-expanded="false" aria-controls="mechanic-options" hidden>筛选{% if active_mechanic_status or active_mechanic_phase %}中{% endif %}</button>{% endif %}
+    </header>
+    {% if mechanics.items %}
+    <div id="mechanic-options">
+    <nav class="mechanic-totals" aria-label="机制状态筛选">
+      {% for key,label,count,url,active in mechanic_statuses %}
+      <a href="{{ url }}" data-status="{{ key }}" aria-label="{{ label }}{% if key %}项{% endif %} ({{ count }})"{% if count and key == 'deaths' or count and key == 'fail' %} class="is-danger"{% endif %}{% if active %} aria-current="true"{% endif %}>{{ label }} <b>({{ count }})</b></a>
+      {% endfor %}
+    </nav>
+    {% if mechanic_phases|length > 2 %}
+    <nav class="mechanic-phases" aria-label="机制阶段筛选">
+      {% for label,url,active in mechanic_phases %}<a href="{{ url }}"{% if active %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+    </nav>
+    {% endif %}
     </div>
     {% endif %}
-    {% for phase,items in mechanic_groups %}
-    <section class="mechanic-phase">
-      <h3>{{ phase }}</h3>
-      {% for item in items %}
-      <article class="mechanic-card" data-status="{{ item.status }}" id="mechanic-{{ item.id }}">
-        <header>
-          <h4>{{ item.title }}</h4>
-          <span class="mechanic-status" data-status="{{ item.status }}">{{ item.status_label }}</span>
-        </header>
-        <div class="mechanic-tags">
-          <span>{% if item.source == 'custom' %}专属规则{% elif item.source == 'journal' %}冒险手册{% else %}日志识别{% endif %}</span>
-          {% for tag in item.tags %}<span>{{ tag }}</span>{% endfor %}
-          {% for role in item.roles %}<span>{% if role == 'tank' %}坦克{% elif role == 'healer' %}治疗{% elif role == 'dps' %}输出{% else %}{{ role }}{% endif %}</span>{% endfor %}
-        </div>
-        <p class="mechanic-metric">{{ item.headline }}</p>
-        {% if item.summary_hint %}<p class="mechanic-hint">{{ item.summary_hint|linebreaksbr }}</p>{% endif %}
-        {% if item.players %}
-        <p class="mechanic-player-label">涉及玩家</p>
-        <ul class="mechanic-players">
-          {% for player in item.players %}<li title="{{ player.detail }}"><b>{{ player.name }}</b> <small>{{ player.count }} 次{% if player.damage %} · 承伤 {{ player.damage|floatformat:"0g" }}{% endif %}</small></li>{% endfor %}
-        </ul>
-        {% endif %}
-        {% if item.occurrences %}
-        <details class="mechanic-evidence"{% if item.status == 'fail' %} open{% endif %}>
-          <summary>轮次证据 · {{ item.occurrences|length }} 条{% if item.trigger_count > item.occurrences|length %}（共 {{ item.trigger_count }} 条）{% endif %}</summary>
-          <div class="scroll"><table>
-            <thead><tr><th scope="col">时间</th><th scope="col">涉及单位</th><th scope="col">详情</th><th scope="col">证据</th></tr></thead>
-            <tbody>{% for o in item.occurrences %}
-              <tr>
-                <td>{{ o.clock }}</td>
-                <td>{{ o.actor_name|default:"—" }}{% if o.target_name and o.target_name != o.actor_name %} → {{ o.target_name }}{% endif %}</td>
-                <td><span class="mechanic-status" data-status="{{ o.status }}">{{ o.status_label }}</span> {{ o.detail }}</td>
-                <td><a href="{{ o.evidence_url }}">原文 #{{ o.line }}</a> <a href="{{ o.replay_url }}">回放此刻</a></td>
-              </tr>
-            {% endfor %}</tbody>
-          </table></div>
-        </details>
-        {% endif %}
-      </article>
+  </div>
+  {% if not mechanics.is_boss %}
+    <p class="mechanic-empty">{{ mechanics.message }}</p>
+  {% elif not mechanic_groups %}
+    <p class="mechanic-empty">{% if mechanics.items %}当前筛选下没有机制。<a href="{{ all_filter_url }}">查看全部机制</a>{% else %}本场没有可用于机制检查的日志事件。{% endif %}</p>
+  {% else %}
+  <div class="mechanic-layout">
+    <nav class="mechanic-index" aria-label="本场机制目录">
+      <div class="mechanic-index-list">
+        {% for phase,items in mechanic_groups %}
+        <div class="mechanic-index-phase">{{ phase }}</div>
+        {% for item in items %}
+        <a href="#mechanic-{{ item.id }}" data-status="{{ item.status }}">
+          {% include 'dashboard/_combat_mechanic_icon.html' with icon=item.icon only %}
+          <span>{{ item.title }}</span><small>{{ item.status_label }}</small>
+        </a>
+        {% endfor %}
+        {% endfor %}
+      </div>
+      <label class="mechanic-picker" hidden>跳转机制
+        <select>{% for phase,items in mechanic_groups %}<optgroup label="{{ phase }}">
+          {% for item in items %}<option value="mechanic-{{ item.id }}">{{ item.title }} · {{ item.status_label }}</option>{% endfor %}
+        </optgroup>{% endfor %}</select>
+      </label>
+    </nav>
+    <div class="mechanic-feed">
+      {% for phase,items in mechanic_groups %}
+      <div class="mechanic-phase">
+        <h3>{{ phase }}<small>{{ items|length }} 项</small></h3>
+        {% for item in items %}
+        <article class="mechanic-card" data-status="{{ item.status }}" id="mechanic-{{ item.id }}" tabindex="-1">
+          <header>
+            {% include 'dashboard/_combat_mechanic_icon.html' with icon=item.icon only %}
+            <div class="mechanic-name">
+              <h4>{{ item.title }} <span class="mechanic-status" data-status="{{ item.status }}">{{ item.status_label }}</span></h4>
+              <div class="mechanic-tags">
+                <span>{% if item.source == 'custom' %}专属规则{% elif item.source == 'journal' %}冒险手册{% else %}日志识别{% endif %}</span>
+                {% for tag in item.tags %}<span>{{ tag }}</span>{% endfor %}
+                {% for role in item.roles %}<span>{% if role == 'tank' %}坦克{% elif role == 'healer' %}治疗{% elif role == 'dps' %}输出{% else %}{{ role }}{% endif %}</span>{% endfor %}
+              </div>
+            </div>
+            <div class="mechanic-metric">
+              <strong>{{ item.headline }}</strong>
+              {% if item.fail_count or item.warn_count %}<small>{% if item.fail_count %}失误 {{ item.fail_count }} 次{% endif %}{% if item.warn_count %} 告警 {{ item.warn_count }} 次{% endif %}</small>{% endif %}
+            </div>
+          </header>
+          {% if item.effect or item.advice or item.observed %}
+          <div class="mechanic-guide">
+            {% if item.effect %}<div><h5>技能效果</h5><p>{{ item.effect|linebreaksbr }}</p></div>
+            {% elif item.observed %}<div><h5>本场记录</h5><p>{{ item.observed }}</p></div>{% endif %}
+            {% if item.advice %}<div class="mechanic-advice"><h5>处理建议</h5><p>{{ item.advice|linebreaksbr }}</p></div>{% endif %}
+          </div>
+          {% endif %}
+          <div class="mechanic-method">
+            <span><b>检查依据</b>{{ item.criterion }}</span>
+            {% if item.manual %}<details><summary>手册原文</summary>
+              {% for entry in item.manual %}<p><b>{{ entry.title }}</b>{{ entry.text|linebreaksbr }}</p>{% endfor %}
+            </details>{% endif %}
+          </div>
+          {% if item.focus and item.exceptions %}
+          <div class="mechanic-focus">
+            <b>首次{{ item.status_label }}</b>
+            <span>{% if item.focus.target_name %}{{ item.focus.target_name }} · {% endif %}{{ item.focus.detail }}</span>
+            <a href="{{ item.focus.replay_url }}"><svg class="icon" aria-hidden="true"><use href="{% static 'dashboard/combat_symbols.svg' %}#play"></use></svg>回放 {{ item.focus.clock }}</a>
+          </div>
+          {% endif %}
+          {% if item.players or item.occurrences %}
+          <div class="mechanic-data">
+            {% if item.players %}
+            <details class="mechanic-roster">
+              <summary>涉及玩家 <small>{{ item.player_count }} 人{% if item.player_count > item.players|length %} · 显示前 {{ item.players|length }} 人{% endif %}</small></summary>
+              <ul class="mechanic-players">
+                {% for player in item.players %}<li title="{{ player.detail }}">
+                  <span>{{ player.name }}{% if player.abnormal %}<small>关联异常 {{ player.abnormal }} 次</small>{% endif %}</span>
+                  <b>{{ player.count }} 次</b>{% if player.damage %}<span>承伤 {{ player.damage|floatformat:"0g" }}</span>{% endif %}
+                </li>{% endfor %}
+              </ul>
+            </details>
+            {% endif %}
+            {% if item.occurrences %}
+            <details class="mechanic-evidence"{% if item.status == 'fail' %} open{% endif %}>
+              <summary>轮次证据 <small>{{ item.occurrences|length }} 条{% if item.trigger_count > item.occurrences|length %} / 共 {{ item.trigger_count }} 条，优先展示异常{% endif %}</small></summary>
+              {% if item.exceptions and item.exceptions < item.occurrences|length %}
+              <label class="mechanic-only"><input type="checkbox">仅看异常（{{ item.exceptions }} 条）</label>
+              {% endif %}
+              <div class="scroll"><table>
+                <thead><tr><th scope="col">时间</th><th scope="col">涉及单位</th><th scope="col">详情</th><th scope="col">证据</th></tr></thead>
+                <tbody>{% for o in item.occurrences %}
+                  <tr data-status="{{ o.status }}">
+                    <td>{{ o.clock }}</td>
+                    <td>{{ o.actor_name|default:"—" }}{% if o.target_name and o.target_name != o.actor_name %} → {{ o.target_name }}{% endif %}</td>
+                    <td><span class="mechanic-status" data-status="{{ o.status }}">{{ o.status_label }}</span> {{ o.detail }}</td>
+                    <td><a href="{{ o.evidence_url }}">原文 #{{ o.line }}</a> <a href="{{ o.replay_url }}">回放此刻</a></td>
+                  </tr>
+                {% endfor %}</tbody>
+              </table></div>
+            </details>
+            {% endif %}
+          </div>
+          {% endif %}
+        </article>
+        {% endfor %}
+      </div>
       {% endfor %}
-    </section>
-    {% empty %}
-    <p class="mechanic-empty">{% if mechanics.items %}当前筛选下没有机制。{% else %}本场没有可用于机制检查的日志事件。{% endif %}</p>
-    {% endfor %}
+    </div>
+  </div>
   {% endif %}
 </section>

@@ -85,6 +85,44 @@ class PublicRaidSampleTests(TestCase):
             self.command("apply")
         self.assertEqual(first, samples.catalog(self.owner))
 
+    def test_mechanic_reading_uses_the_correct_journal_entry_without_counting_it(self):
+        from botend.journal_models import JournalEncounter, JournalInstance, JournalRelease, JournalState
+        from botend.services.combat_mechanic_guide import GUIDES
+
+        for rules in combat_boss_mechanics._rules().values():
+            for rule in rules:
+                with self.subTest(rule=rule["id"]):
+                    effect, advice = GUIDES[rule["id"]]
+                    self.assertTrue(effect and advice)
+                    self.assertNotEqual(effect, rule["summary_hint"])
+
+        self.command("apply")
+        release = JournalRelease.objects.create(build="12.2.0", status="complete")
+        JournalState.objects.create(active_release=release)
+        instance = JournalInstance.objects.create(release=release, journal_id=1, name="世界之核", kind="raid")
+        JournalEncounter.objects.create(instance=instance, journal_id=2, name="艾泽巨兽", payload={
+            "dungeon_encounter_id": 3540, "sections": [
+                dict(id=1, parent=0, title="撕裂尖刺", spell_id=1310958, icon=1016245,
+                     difficulty_ids=[14, 15], descriptions={"14": "普通专用文本", "15": "英雄难度的尖刺描述"}),
+            ],
+        })
+        report = index.resolve(self.owner, self.key)
+        fight = combat_boss_mechanics.analysis.catalog([report])[0][0]
+        checks = combat_boss_mechanics.evaluate_fight(report, fight)
+        wave = next(i for i in checks["items"] if i["id"] == "rupturing_spikes")
+        self.assertEqual((wave["trigger_count"], wave["total_damage"], wave["deaths"]), (2, 80, 1))
+        self.assertEqual(wave["manual"][0]["text"], "英雄难度的尖刺描述")
+        self.assertEqual(wave["focus"]["status"], "warn")
+        self.assertIn("尖刺", wave["effect"])
+        self.assertIn("8 码", wave["advice"])
+        self.assertTrue(wave["icon"])
+        self.client.force_login(self.owner)
+        page = self.client.get(reverse("combat_analysis", args=[self.key]),
+                               {"fight": 7, "panel": "mechanics"}, HTTP_SEC_FETCH_DEST="empty")
+        for text in ("技能效果", "处理建议", "检查依据", "首次告警", "仅看异常", "英雄难度的尖刺描述"):
+            self.assertContains(page, text)
+        self.assertNotContains(page, "普通专用文本")
+
     def test_scope_and_revocation(self):
         self.command("apply")
         urls = [reverse("combat_analysis", args=[self.key]) + "?fight=7",
