@@ -99,7 +99,10 @@ def upload_article_html_images(html_text, *, req=None, article_url="", source="p
             if uploaded_url:
                 img["src"] = uploaded_url
                 parent_link = img.find_parent("a")
-                if parent_link and _is_external_article_image_url((parent_link.get("href") or "").strip()):
+                parent_href = (parent_link.get("href") or "").strip() if parent_link else ""
+                if (parent_link and _is_external_article_image_url(parent_href)
+                        and (parent_href == image_url
+                             or re.search(r"\.(?:png|jpe?g|webp|gif)$", urlparse(parent_href).path.lower()))):
                     parent_link["href"] = uploaded_url
                 changed = True
             if uploaded_url or _is_managed_article_image_url(image_url):

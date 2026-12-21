@@ -324,3 +324,88 @@ class WowheadBBCodeRendererTests(SimpleTestCase):
         self.assertFalse(soup.find("ul") and soup.find("ul").find_all("br", recursive=False))
         self.assertNotIn("<noscript", html_result)
         self.assertIn("After table.", blocks_to_plain_text(blocks))
+
+    def test_article_extraction_renders_decor_card_grids_tabs_and_cta_buttons(self):
+        from unittest.mock import patch
+        from botend.services.article_content_service import html_block_translation_segments
+        from botend.services.article_image_service import upload_article_html_images
+
+        source = r'''
+        <script>
+        WH.Gatherer.addData(201, 1, {
+          "30748": {"id": 30748, "name_enus": "Fractalite Pentagonal Boulder", "quality": 2, "thumbnailUrl": "https://wow.zamimg.com/images/wow/fileId/ptr2/139/8394635.webp"},
+          "32647": {"id": 32647, "name_enus": "Kirin Tor Arcane Brazier", "quality": 3, "thumbnailUrl": "https://wow.zamimg.com/images/wow/fileId/ptr2/139/8394636.webp"},
+          "32563": {"id": 32563, "name_enus": "Nazjatar Coral Arch", "quality": 2, "thumbnailUrl": "https://wow.zamimg.com/images/wow/fileId/ptr2/139/8394637.webp"}
+        });
+        WH.Gatherer.addData(100, 1, {
+          "30608": {"name": "Neighborhood Endeavors Guide", "url": "/guide/housing/neighborhood-endeavors", "category": 523}
+        });
+        </script>
+        <div class="news-post-content text">
+          <div id="news-post-384231"></div>
+          <script>WH.markup.printHtml("[db=live]Intro.\r\n[center][cta-button guide=30608 icon=achievement_zone_azurespan]Neighborhood Endeavors Guide[\/cta-button][\/center]\r\n[grid type=card]\r\n[decor=30748 card]\r\n[\/grid]\r\n[tabs name=\"Rewards\"]\r\n[tab name=\"Kirin Tor\"]\r\n[grid type=card]\r\n[decor=32647 card]\r\n[\/grid]\r\n[\/tab]\r\n[tab name=\"Naga\"]\r\n[grid type=card]\r\n[decor=32563 card]\r\n[\/grid]\r\n[\/tab]\r\n[\/tabs]", "news-post-384231", {});</script>
+          <noscript>Intro.</noscript>
+        </div>
+        '''
+
+        blocks = extract_structured_article(source, base_url="https://www.wowhead.com/news/384231",
+                                            source="wowhead", materialize_tooltips=False)
+        html_result = blocks[0]["html"]
+        soup = BeautifulSoup(html_result, "html.parser")
+
+        cta = soup.select_one("a.wh-cta-button")
+        self.assertIsNotNone(cta)
+        self.assertEqual(cta["href"], "https://www.wowhead.com/guide/housing/neighborhood-endeavors")
+        self.assertEqual(cta.get_text(" ", strip=True), "Neighborhood Endeavors Guide")
+        self.assertIn("achievement_zone_azurespan.jpg", cta.find("img")["src"])
+
+        self.assertEqual([h.get_text(strip=True) for h in soup.select(".wh-tabs .wh-tab-title")],
+                         ["Kirin Tor", "Naga"])
+        grids = soup.select(".wh-card-grid")
+        self.assertEqual(len(grids), 3)
+        for grid in grids:
+            self.assertFalse(grid.find_all("br", recursive=False))
+        cards = soup.select("a.wowhead-decor-card")
+        self.assertEqual([(c["data-wh-id"], c["href"], c.select_one(".wh-card-name").text) for c in cards], [
+            ("30748", "https://www.wowhead.com/decor=30748", "Fractalite Pentagonal Boulder"),
+            ("32647", "https://www.wowhead.com/decor=32647", "Kirin Tor Arcane Brazier"),
+            ("32563", "https://www.wowhead.com/decor=32563", "Nazjatar Coral Arch"),
+        ])
+        self.assertEqual([c.find("img")["src"] for c in cards], [
+            "https://wow.zamimg.com/images/wow/fileId/ptr2/139/8394635.webp",
+            "https://wow.zamimg.com/images/wow/fileId/ptr2/139/8394636.webp",
+            "https://wow.zamimg.com/images/wow/fileId/ptr2/139/8394637.webp",
+        ])
+
+        _, segments = html_block_translation_segments(html_result)
+        segment_sources = [seg.source for seg in segments]
+        for expected in ("Fractalite Pentagonal Boulder", "Kirin Tor", "Kirin Tor Arcane Brazier",
+                         "Naga", "Nazjatar Coral Arch"):
+            self.assertIn(expected, segment_sources)
+
+        with patch(
+            "botend.services.article_image_service.download_and_upload_article_image",
+            side_effect=lambda url, **kw: "https://oss.wowdaily.cn/portal/articles/wowhead/" + url.rsplit("/", 1)[-1],
+        ):
+            uploaded = upload_article_html_images(
+                html_result + '<a class="article-image-link" href="https://wow.zamimg.com/a.png"><img src="https://wow.zamimg.com/a.png"/></a>',
+                article_url="https://www.wowhead.com/news/384231",
+                source="wowhead",
+            )
+        uploaded_soup = BeautifulSoup(uploaded, "html.parser")
+        self.assertEqual(
+            uploaded_soup.select_one('a.wowhead-decor-card[data-wh-id="30748"]')["href"],
+            "https://www.wowhead.com/decor=30748",
+        )
+        self.assertEqual(
+            uploaded_soup.select_one('a.wowhead-decor-card[data-wh-id="30748"] img')["src"],
+            "https://oss.wowdaily.cn/portal/articles/wowhead/8394635.webp",
+        )
+        self.assertEqual(
+            uploaded_soup.select_one("a.wh-cta-button")["href"],
+            "https://www.wowhead.com/guide/housing/neighborhood-endeavors",
+        )
+        self.assertEqual(
+            uploaded_soup.select_one("a.article-image-link")["href"],
+            "https://oss.wowdaily.cn/portal/articles/wowhead/a.png",
+        )

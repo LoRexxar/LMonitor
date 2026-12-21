@@ -855,10 +855,12 @@ def _wowhead_fallback_entity_metadata(soup, *, base_url="") -> Dict[tuple, Dict[
         if item.get("icon"):
             current["icon"] = item["icon"]
     kinds = {1: "npc", 2: "object", 3: "item", 4: "item-set", 5: "quest", 6: "spell",
-             8: "faction", 10: "achievement", 17: "currency"}
+             8: "faction", 10: "achievement", 17: "currency", 100: "guide", 201: "decor"}
     decoder = json.JSONDecoder()
-    for script in soup.find_all("script", string=True):
-        source = str(script.string)
+    for script in soup.find_all("script"):
+        source = script.string or script.get_text("", strip=False) or ""
+        if "WH.Gatherer.addData" not in source:
+            continue
         for match in re.finditer(r"WH\.Gatherer\.addData\(\s*(\d+)\s*,\s*\d+\s*,\s*(?=\{)", source):
             kind = kinds.get(int(match[1]))
             if not kind:
@@ -868,8 +870,24 @@ def _wowhead_fallback_entity_metadata(soup, *, base_url="") -> Dict[tuple, Dict[
             except json.JSONDecodeError:
                 continue
             for ident, row in data.items():
-                if isinstance(row, dict) and isinstance(row.get("name_enus"), str) and row["name_enus"].strip():
-                    result.setdefault((kind, ident), {})["name"] = row["name_enus"].strip()
+                if not isinstance(row, dict):
+                    continue
+                entry = result.setdefault((kind, str(ident)), {})
+                raw_name = (
+                    row.get("name_enus")
+                    if isinstance(row.get("name_enus"), str) and row["name_enus"].strip()
+                    else row.get("name")
+                )
+                if isinstance(raw_name, str) and raw_name.strip():
+                    entry["name"] = raw_name.strip()
+                if isinstance(row.get("url"), str) and row["url"].strip():
+                    entry["url"] = row["url"].strip()
+                if isinstance(row.get("thumbnailUrl"), str) and row["thumbnailUrl"].strip():
+                    entry["thumbnail"] = row["thumbnailUrl"].strip()
+                if isinstance(row.get("icon"), str) and row["icon"].strip():
+                    entry.setdefault("icon", row["icon"].strip())
+                if type(row.get("quality")) is int:
+                    entry["quality"] = row["quality"]
     return result
 
 
@@ -2115,7 +2133,7 @@ def _normalize_wowhead_inline_breaks(root):
 
     # Wowhead uses breaks around lists and ordinary block wrappers as spacing
     # noise, but breaks around tables can be intentional article layout.
-    for tag in root.find_all(["li", "td", "th", "blockquote", "div"]):
+    for tag in root.find_all(["li", "td", "th", "blockquote", "div", "section"]):
         if tag is root:
             continue
         _trim_edge_breaks(tag)

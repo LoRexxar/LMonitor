@@ -29,6 +29,7 @@ _CONTAINER_TAGS = {
     "center", "left", "right", "quote", "code", "pre", "url", "color",
     "size", "table", "thead", "tbody", "tfoot", "tr", "td", "th",
     "ul", "ol", "list", "li", "html", "span", "h1", "h2", "h3", "h4", "h5", "h6",
+    "cta-button",
 }
 _WRAPPER_ONLY_TAGS = {
     "div", "p", "toggler", "tab", "tabs", "pad", "spoiler", "pin", "item-list",
@@ -45,7 +46,7 @@ INLINE_BBCODE = re.compile(
     r"\[/?(?:del|ins|strike|s|span|icon|model|video|youtube|money|bluetweet|"
     + "|".join(sorted(ENTITY_TAGS)) + r")(?=[\s=\]])", re.I,
 )
-_STRUCTURAL_CONTEXTS = {"center", "table", "thead", "tbody", "tfoot", "tr", "ul", "ol", "list"}
+_STRUCTURAL_CONTEXTS = {"center", "table", "thead", "tbody", "tfoot", "tr", "ul", "ol", "list", "grid", "tabs"}
 _LINE_END_ESCAPE = re.compile(r"(?<!\S)\\(?:[ \t]+\\)*[ \t]*(?=\r?$)", re.M)
 
 
@@ -319,8 +320,22 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
                     f'<a href="https://x.com/i/status/{ident}" target="_blank" rel="noreferrer">'
                     '查看暴雪官方推文 (X)</a></div>')
         return html.escape(node.raw, quote=False)
+    if name == "cta-button":
+        return _render_cta_button(node, children, context)
+    if name == "grid":
+        if node.attrs.get("type", "").lower() == "card":
+            return f'<div class="wh-card-grid">{children}</div>' if children.strip() else ""
+        return children
+    if name == "tabs":
+        return f'<div class="wh-tabs">{children}</div>' if children.strip() else ""
+    if name == "tab":
+        if not children.strip():
+            return ""
+        title = html.unescape(node.attrs.get("name", "")).strip()
+        heading = f'<h3 class="wh-tab-title">{html.escape(title, quote=False)}</h3>' if title else ""
+        return f'<section class="wh-tab-panel">{heading}{children}</section>'
     if name in ENTITY_TAGS:
-        return _render_entity(node, context)
+        return _render_entity(node, context, ancestors)
     if name in _WRAPPER_ONLY_TAGS:
         return f"<{name}>{children}</{name}>" if children and name in {"div", "p"} else children
     if name == "span":
@@ -372,15 +387,56 @@ def _render_money(node):
     return f'<span class="wh-money" data-copper="{total}">{text}</span>'
 
 
-def _render_entity(node: BBNode, context: dict) -> str:
+def _render_cta_button(node: BBNode, children: str, context: dict) -> str:
+    guide_id = node.attrs.get("guide", "").strip()
+    label = children
+    href = ""
+    if guide_id.isdigit():
+        metadata = context["entities"].get(("guide", guide_id), {})
+        href = metadata.get("url") or f"/guide={guide_id}"
+        if not label and metadata.get("name"):
+            label = html.escape(metadata["name"], quote=False)
+    else:
+        href = node.attrs.get("url") or node.value
+    safe = _safe_url(href, context["base_url"])
+    if not safe:
+        return label
+    icon = node.attrs.get("icon", "").strip()
+    icon_html = (
+        f'<img class="wh-inline-icon" src="https://wow.zamimg.com/images/wow/icons/small/{icon}.jpg" alt="" loading="lazy"/>'
+        if re.fullmatch(r"[A-Za-z0-9_-]+", icon) else ""
+    )
+    return '<a class="wh-cta-button" href="{}">{}{}</a>'.format(
+        html.escape(safe, quote=True), icon_html, label or html.escape(safe, quote=False),
+    )
+
+
+def _render_entity(node: BBNode, context: dict, ancestors: Optional[List[str]] = None) -> str:
     entity_id = node.value.strip()
     if not entity_id.isdigit():
         return html.escape(node.raw, quote=False)
     kind = node.name
+    ancestors = ancestors or []
     metadata = context["entities"].get((kind, entity_id), {})
     name = metadata.get("name") or node.attrs.get("tempname") or "{} {}".format(kind.title(), entity_id)
     default_path = "/{}={}".format(kind, entity_id)
     href = _safe_url(metadata.get("url") or default_path, context["base_url"])
+    thumbnail = _safe_url(metadata.get("thumbnail") or "", context["base_url"])
+    in_card_grid = "grid" in ancestors
+    if kind == "decor" and ("card" in node.flags or in_card_grid) and (thumbnail or in_card_grid):
+        parts = []
+        if thumbnail:
+            parts.append(
+                '<div class="wh-card-media"><img alt="{}" src="{}" loading="lazy"/></div>'.format(
+                    html.escape(name, quote=True), html.escape(thumbnail, quote=True),
+                )
+            )
+        parts.append('<div class="wh-card-name">{}</div>'.format(html.escape(name, quote=False)))
+        quality = metadata.get("quality")
+        quality_attr = f' data-wh-quality="{quality}"' if type(quality) is int and 0 <= quality <= 7 else ""
+        return '<a class="wowhead-decor-card" data-wh-entity="decor" data-wh-id="{id}"{quality} href="{href}">{body}</a>'.format(
+            id=entity_id, quality=quality_attr, href=html.escape(href, quote=True), body="".join(parts),
+        )
     is_card = kind in {"spell", "item"} and (
         bool({"tooltip", "card"} & node.flags) or node.attrs.get("tooltip", "").lower() in {"true", "1", "yes"}
     )
