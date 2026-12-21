@@ -6,9 +6,17 @@ import struct
 import zlib
 from functools import cached_property
 
+from django.db.models import Q
 from django.db.models.fields.json import KeyTransform, compile_json_path
 
-from botend.models import MythicDungeon, MythicDungeonFloor, MythicDungeonSpawn
+from botend.models import (
+    MythicDungeon,
+    MythicDungeonFloor,
+    MythicDungeonSelectionGroup,
+    MythicDungeonSpawn,
+)
+
+PTR_OVERLAY_SOURCE_NAME = 'MythicDungeonToolsPTR'
 
 
 MDT2_PREFIX = '!~MDT2~'
@@ -238,32 +246,62 @@ def decode_mdt2_table(code):
     return decode_blizzard_cbor(serialized)
 
 
+def _overlay_allowed_for_dungeon(dungeon):
+    if dungeon.data_version.is_active:
+        return True
+    if dungeon.data_version.source_name != PTR_OVERLAY_SOURCE_NAME:
+        return False
+    metadata = dungeon.data_version.metadata or {}
+    if not metadata.get('overlay_enabled', True):
+        return False
+    overlay_group_key = str(metadata.get('overlay_group_key') or 'midnight-season-3')
+    return not MythicDungeonSelectionGroup.objects.filter(
+        data_version__is_active=True,
+        key=overlay_group_key,
+        is_active=True,
+    ).exists()
+
+
 def _active_dungeon_by_key(key):
-    return (
+    candidates = list(
         MythicDungeon.objects.filter(
+            Q(data_version__is_active=True) | Q(data_version__source_name=PTR_OVERLAY_SOURCE_NAME),
             key=key,
             is_active=True,
-            data_version__is_active=True,
         )
         .select_related('data_version')
-        .only('id', 'key', 'external_index', 'data_version_id', 'data_version__key')
-        .order_by('-data_version__imported_at', '-data_version_id')
-        .first()
+        .only(
+            'id', 'key', 'external_index', 'data_version_id', 'data_version__key',
+            'data_version__is_active', 'data_version__source_name', 'data_version__metadata',
+        )
+        .order_by('-data_version__is_active', '-data_version__imported_at', '-data_version_id')
     )
+    for dungeon in candidates:
+        if _overlay_allowed_for_dungeon(dungeon):
+            return dungeon
+    return None
 
 
-def _active_dungeon_by_external_index(external_index):
-    return (
+def _active_dungeon_by_external_index(external_index, *, preferred_dungeon_key=''):
+    candidates = list(
         MythicDungeon.objects.filter(
+            Q(data_version__is_active=True) | Q(data_version__source_name=PTR_OVERLAY_SOURCE_NAME),
             external_index=external_index,
             is_active=True,
-            data_version__is_active=True,
         )
         .select_related('data_version')
-        .only('id', 'key', 'external_index', 'data_version_id', 'data_version__key')
-        .order_by('-data_version__imported_at', '-data_version_id')
-        .first()
+        .only(
+            'id', 'key', 'external_index', 'data_version_id', 'data_version__key',
+            'data_version__is_active', 'data_version__source_name', 'data_version__metadata',
+        )
+        .order_by('-data_version__is_active', '-data_version__imported_at', '-data_version_id')
     )
+    allowed = [dungeon for dungeon in candidates if _overlay_allowed_for_dungeon(dungeon)]
+    if preferred_dungeon_key:
+        preferred = next((d for d in allowed if d.key == preferred_dungeon_key), None)
+        if preferred is not None:
+            return preferred
+    return allowed[0] if allowed else None
 
 
 class JSONTypePreservingKey(KeyTransform):
@@ -560,7 +598,7 @@ def _object_to_annotation(obj, index, floor_by_index, metadata=None):
     }
 
 
-def preset_to_route_payload(preset):
+def preset_to_route_payload(preset, *, preferred_dungeon_key=''):
     if not isinstance(preset, dict):
         raise ValueError('MDT 路线内容不是 preset 表。')
     value = preset.get('value')
@@ -569,7 +607,10 @@ def preset_to_route_payload(preset):
     dungeon_index = value.get('currentDungeonIdx')
     if not isinstance(dungeon_index, int):
         raise ValueError('MDT 路线缺少地下城索引。')
-    dungeon = _active_dungeon_by_external_index(dungeon_index)
+    dungeon = _active_dungeon_by_external_index(
+        dungeon_index,
+        preferred_dungeon_key=preferred_dungeon_key,
+    )
     if not dungeon:
         raise ValueError(f'当前数据版本不存在 MDT 地下城索引：{dungeon_index}')
     floors, _by_uid, by_source = _dungeon_maps(dungeon)
@@ -651,5 +692,8 @@ def encode_route_payload(payload, *, route_context=None):
     return encode_mdt2_table(route_payload_to_preset(payload, route_context=route_context))
 
 
-def decode_route_payload(code):
-    return preset_to_route_payload(decode_mdt2_table(code))
+def decode_route_payload(code, *, preferred_dungeon_key=''):
+    return preset_to_route_payload(
+        decode_mdt2_table(code),
+        preferred_dungeon_key=preferred_dungeon_key,
+    )

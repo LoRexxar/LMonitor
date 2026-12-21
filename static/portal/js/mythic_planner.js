@@ -614,6 +614,12 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
             state.route.floor_key = state.floorKey;
             state.route.dungeon_key = dungeon.key;
             state.route.data_version_key = dungeon.data_version.key;
+            if (els.datasetLabel && dungeon.data_version) {
+                els.datasetLabel.textContent = [
+                    dungeon.data_version.label,
+                    dungeon.data_version.season,
+                ].filter(Boolean).join(' · ');
+            }
             selectGroupForDungeon(dungeon.key);
             renderCatalogSelectors(dungeon.key);
             syncDungeonUrl(dungeon.key);
@@ -1906,7 +1912,11 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
                         try {
                             const data = await fetchJson('/portal/api/mythic-planner/share-code/', {
                                 method: 'POST',
-                                body: JSON.stringify({action: 'decode', share_code: code}),
+                                body: JSON.stringify({
+                                    action: 'decode',
+                                    share_code: code,
+                                    preferred_dungeon_key: state.dungeon?.key || '',
+                                }),
                             });
                             await applyImportedPayload(data.route_data);
                             closeModal();

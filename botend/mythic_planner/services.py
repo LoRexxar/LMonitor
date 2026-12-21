@@ -2,7 +2,7 @@ import json
 import logging
 from dataclasses import dataclass
 
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q
 
 from botend.models import (
     MythicDungeon,
@@ -30,6 +30,7 @@ from botend.mythic_planner.mdt_route_codec import (
 
 MAX_PULLS = 100
 MAX_ANNOTATIONS = 500
+PTR_OVERLAY_SOURCE_NAME = 'MythicDungeonToolsPTR'
 MODEL_PREVIEW_BASE_URL = (
     'https://oss.wowdaily.cn/mythic-planner/model-previews'
 )
@@ -83,6 +84,40 @@ def selection_groups(metadata, *, include_dungeon_indexes=False):
 
 def active_data_version():
     return MythicDungeonDataVersion.objects.filter(is_active=True).order_by('-imported_at', '-id').first()
+
+
+def _catalog_versions():
+    rows = list(
+        MythicDungeonDataVersion.objects.filter(
+            Q(is_active=True) | Q(source_name=PTR_OVERLAY_SOURCE_NAME),
+        ).order_by('-is_active', '-imported_at', '-id')
+    )
+    live = next((row for row in rows if row.is_active), None)
+    overlay = next(
+        (
+            row for row in rows
+            if not row.is_active
+            and row.source_name == PTR_OVERLAY_SOURCE_NAME
+            and (row.metadata or {}).get('overlay_enabled', True)
+        ),
+        None,
+    )
+    return live, overlay
+
+
+def ptr_overlay_data_version(live_version=None):
+    live, overlay = _catalog_versions()
+    live = live_version if live_version is not None else live
+    if not live or not overlay:
+        return None
+    overlay_group_key = str((overlay.metadata or {}).get('overlay_group_key') or 'midnight-season-3')
+    if MythicDungeonSelectionGroup.objects.filter(
+        data_version=live,
+        key=overlay_group_key,
+        is_active=True,
+    ).exists():
+        return None
+    return overlay
 
 
 def planner_config_dict():
@@ -181,7 +216,7 @@ def serialize_default_route(route, *, route_context=None):
 
 
 def serialize_catalog():
-    version = active_data_version()
+    version, overlay = _catalog_versions()
     config = planner_config_dict()
     if not version:
         return {
@@ -190,8 +225,12 @@ def serialize_catalog():
             'default_routes': [],
             'config': config,
         }
-    dungeons = list(
-        version.dungeons.filter(is_active=True)
+    version_ids = [version.pk, overlay.pk] if overlay else [version.pk]
+    versions_by_id = {version.pk: version}
+    if overlay is not None:
+        versions_by_id[overlay.pk] = overlay
+    all_dungeons = list(
+        MythicDungeon.objects.filter(data_version_id__in=version_ids, is_active=True)
         .prefetch_related(
             Prefetch('floors', queryset=MythicDungeonFloor.objects.filter(is_active=True).only(
                 'id', 'dungeon_id', 'key', 'floor_index', 'name', 'name_zh',
@@ -199,32 +238,19 @@ def serialize_catalog():
         )
         .order_by('order', 'name_zh', 'name')
     )
-    default_routes = list(
+    for dungeon in all_dungeons:
+        dungeon.data_version = versions_by_id[dungeon.data_version_id]
+    all_default_routes = list(
         MythicDungeonDefaultRoute.objects.filter(
-            dungeon__data_version=version,
+            dungeon__data_version_id__in=version_ids,
             dungeon__is_active=True,
             is_active=True,
         )
         .order_by('-is_featured', 'order', 'name', 'id')
     )
-    # Reuse the catalog's known-active dungeon/floor objects. Load spawn facts
-    # lazily only for dungeons whose recommended routes actually need them.
-    dungeons_by_id = {dungeon.pk: dungeon for dungeon in dungeons}
-    route_contexts = {}
-    for route in default_routes:
-        dungeon = dungeons_by_id.get(route.dungeon_id)
-        if dungeon is None:
-            # A concurrent import can add a route after the dungeon query.
-            # Preserve the standalone lookup path instead of failing the catalog.
-            continue
-        route.dungeon = dungeon
-        if route.dungeon_id not in route_contexts:
-            route_contexts[route.dungeon_id] = DungeonRouteContext(
-                route.dungeon, floors=list(route.dungeon.floors.all()),
-            )
-    groups = list(
+    all_groups = list(
         MythicDungeonSelectionGroup.objects.filter(
-            data_version=version,
+            data_version_id__in=version_ids,
             is_active=True,
         )
         .prefetch_related(
@@ -240,11 +266,63 @@ def serialize_catalog():
         )
         .order_by('order', 'name_zh', 'name')
     )
+
+    live_groups = [group for group in all_groups if group.data_version_id == version.pk]
+    live_group_keys = {group.key for group in live_groups}
+    overlay_active = None
+    if overlay is not None:
+        overlay_group_key = str((overlay.metadata or {}).get('overlay_group_key') or 'midnight-season-3')
+        if overlay_group_key not in live_group_keys:
+            overlay_active = overlay
+
+    live_dungeons = [d for d in all_dungeons if d.data_version_id == version.pk]
+    live_dungeon_keys = {d.key for d in live_dungeons}
+    overlay_dungeons = (
+        [
+            d for d in all_dungeons
+            if d.data_version_id == overlay_active.pk and d.key not in live_dungeon_keys
+        ]
+        if overlay_active else []
+    )
+    dungeons = live_dungeons + overlay_dungeons
+    active_dungeon_ids = {d.pk for d in dungeons}
+    default_routes = [route for route in all_default_routes if route.dungeon_id in active_dungeon_ids]
+
+    # Reuse the catalog's known-active dungeon/floor objects. Load spawn facts
+    # lazily only for dungeons whose recommended routes actually need them.
+    dungeons_by_id = {dungeon.pk: dungeon for dungeon in dungeons}
+    route_contexts = {}
+    for route in default_routes:
+        dungeon = dungeons_by_id.get(route.dungeon_id)
+        if dungeon is None:
+            # A concurrent import can add a route after the dungeon query.
+            # Preserve the standalone lookup path instead of failing the catalog.
+            continue
+        route.dungeon = dungeon
+        if route.dungeon_id not in route_contexts:
+            route_contexts[route.dungeon_id] = DungeonRouteContext(
+                route.dungeon, floors=list(route.dungeon.floors.all()),
+            )
+
+    overlay_groups = (
+        [
+            group for group in all_groups
+            if group.data_version_id == overlay_active.pk and group.key not in live_group_keys
+        ]
+        if overlay_active else []
+    )
+    groups = sorted(
+        live_groups + overlay_groups,
+        key=lambda item: (item.order, item.display_name, item.name),
+    )
     dungeon_group_map = {}
     if groups:
         catalog_groups = []
         for group in groups:
-            memberships = list(group.memberships.all())
+            memberships = [
+                membership for membership in group.memberships.all()
+                if membership.dungeon_id in active_dungeon_ids
+            ]
             catalog_groups.append({
                 'key': group.key,
                 'name': group.name or group.key,
@@ -272,7 +350,7 @@ def serialize_catalog():
             version.metadata,
             include_dungeon_indexes=True,
         )
-    return {
+    payload = {
         'version': {
             'key': version.key,
             'label': version.label,
@@ -294,6 +372,11 @@ def serialize_catalog():
                 'short_name': dungeon.short_name,
                 'map_id': dungeon.map_id,
                 'total_enemy_forces': dungeon.total_enemy_forces,
+                **(
+                    {'data_version_key': overlay_active.key, 'is_ptr': True}
+                    if overlay_active and dungeon.data_version_id == overlay_active.pk
+                    else {}
+                ),
                 'selection_groups': (
                     sorted(
                         dungeon_group_map.get(dungeon.id, []),
@@ -326,12 +409,24 @@ def serialize_catalog():
         ],
         'config': config,
     }
+    if overlay_active:
+        payload['ptr_overlay'] = {
+            'key': overlay_active.key,
+            'label': overlay_active.label,
+            'game_version': overlay_active.game_version,
+            'season': overlay_active.season,
+            'source_branch': (overlay_active.metadata or {}).get('overlay_branch', ''),
+            'source_commit': (overlay_active.metadata or {}).get('source_commit', ''),
+            'imported_at': overlay_active.imported_at.isoformat() if overlay_active.imported_at else None,
+        }
+    return payload
 
 
 def get_active_dungeon(dungeon_key):
-    version = active_data_version()
+    version, overlay = _catalog_versions()
     if not version:
         return None
+    version_ids = [version.pk, overlay.pk] if overlay else [version.pk]
     floors = MythicDungeonFloor.objects.filter(is_active=True).prefetch_related(
         Prefetch('pois', queryset=MythicDungeonPoi.objects.filter(is_active=True)),
     )
@@ -360,14 +455,25 @@ def get_active_dungeon(dungeon_key):
         Prefetch('abilities', queryset=abilities),
         Prefetch('spawns', queryset=spawns),
     )
-    return (
-        version.dungeons.filter(key=dungeon_key, is_active=True)
+    dungeon = (
+        MythicDungeon.objects.filter(data_version_id__in=version_ids, key=dungeon_key, is_active=True)
+        .select_related('data_version')
         .prefetch_related(
             Prefetch('floors', queryset=floors),
             Prefetch('enemies', queryset=enemies),
         )
+        .order_by('-data_version__is_active', '-data_version__imported_at', '-data_version_id')
         .first()
     )
+    if dungeon and overlay and dungeon.data_version_id == overlay.pk:
+        overlay_group_key = str((overlay.metadata or {}).get('overlay_group_key') or 'midnight-season-3')
+        if MythicDungeonSelectionGroup.objects.filter(
+            data_version=version,
+            key=overlay_group_key,
+            is_active=True,
+        ).exists():
+            return None
+    return dungeon
 
 
 def _serialize_poi(poi):
@@ -608,8 +714,8 @@ def encode_share_code(payload, *, route_context=None):
     return encode_route_payload(payload, route_context=route_context)
 
 
-def decode_share_code(code):
-    return decode_route_payload(code)
+def decode_share_code(code, *, preferred_dungeon_key=''):
+    return decode_route_payload(code, preferred_dungeon_key=preferred_dungeon_key)
 
 
 def validate_route_payload(payload, dungeon, *, check_spawns=True, route_context=None):

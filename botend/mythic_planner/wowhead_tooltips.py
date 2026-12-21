@@ -43,12 +43,20 @@ def fetch_wowhead_tooltip(
     difficulty_id=8,
     delay=0,
     include_buff=False,
+    branch='live',
 ):
     """抓取单个技能的名称、图标 slug 与说明，失败时返回 None。"""
 
     if delay:
         time.sleep(delay)
-    url = f'https://nether.wowhead.com/tooltip/spell/{int(spell_id)}'
+    prefix = 'ptr-2/' if str(branch or '').strip().lower() == 'ptr' else ''
+    url = f'https://nether.wowhead.com/{prefix}tooltip/spell/{int(spell_id)}'
+    params = {
+        'locale': int(locale),
+        'dd': int(difficulty_id),
+    }
+    if not prefix:
+        params['dataEnv'] = int(data_env)
     configured_proxies = _get_configured_proxies()
     environment_proxies = requests.utils.get_environ_proxies(url)
     if environment_proxies:
@@ -66,11 +74,7 @@ def fetch_wowhead_tooltip(
                 response = requests.get(
                     url,
                     timeout=45,
-                    params={
-                        'dataEnv': int(data_env),
-                        'locale': int(locale),
-                        'dd': int(difficulty_id),
-                    },
+                    params=params,
                     headers={
                         'User-Agent': 'Mozilla/5.0',
                         'Accept-Language': (

@@ -148,7 +148,8 @@ class MythicPlannerShareCodeAPIView(View):
                     'route_data': validated.payload,
                 })
             code = body.get('share_code')
-            payload = decode_share_code(code)
+            preferred_dungeon_key = str(body.get('preferred_dungeon_key') or '').strip()
+            payload = decode_share_code(code, preferred_dungeon_key=preferred_dungeon_key)
             dungeon = get_active_dungeon(str(payload.get('dungeon_key') or ''))
             if not dungeon:
                 return error('分享路线所属地下城不在当前数据版本中。', status=404)

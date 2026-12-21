@@ -15,6 +15,10 @@ MAP_TILE_COLUMNS = 15
 MAP_TILE_ROWS = 10
 MAP_OUTPUT_WIDTH = MAP_TILE_SIZE * MAP_TILE_COLUMNS
 MAP_OUTPUT_HEIGHT = MAP_TILE_SIZE * MAP_TILE_ROWS
+WORLDMAP_TILE_SIZE = 256
+WORLDMAP_TILE_COLUMNS = 4
+WORLDMAP_TILE_ROWS = 3
+WORLDMAP_MDT_TILE_SPAN = MAP_SOURCE_WIDTH / 4 + 5
 MAP_STATIC_PREFIX = f'/static/portal/mythic_planner/vendor/mdt-{SOURCE_TAG}/maps'
 UI_ASSET_FILES = {
     'MDTFull.tga': 'mdt-full.png',
@@ -768,12 +772,41 @@ def build_payload(
     enemy_icon_urls=None,
     source_tag=SOURCE_TAG,
     source_commit=SOURCE_COMMIT,
+    only_selection_group=None,
+    dungeon_key_overrides=None,
+    data_version_overrides=None,
+    selection_group_overrides=None,
+    locale_zh_fallbacks=None,
 ):
     source_root = Path(source_root).resolve()
     midnight_path = source_root / 'Midnight'
     locale_en = _load_locale(source_root / 'Locales' / 'enUS.lua')
-    locale_zh = _load_locale(source_root / 'Locales' / 'zhCN.lua')
+    locale_zh = {
+        **(locale_zh_fallbacks or {}),
+        **_load_locale(source_root / 'Locales' / 'zhCN.lua'),
+    }
     selection_groups = _load_selection_groups(source_root, locale_zh)
+    if only_selection_group:
+        selection_groups = [
+            group for group in selection_groups if group['key'] == only_selection_group
+        ]
+        if not selection_groups:
+            raise LuaParseError(f'Modules/DungeonSelect.lua 中未找到赛季分类：{only_selection_group}。')
+    if selection_group_overrides:
+        for group in selection_groups:
+            override = selection_group_overrides.get(group['key'])
+            if isinstance(override, dict):
+                group.update(override)
+    allowed_dungeon_indexes = (
+        {
+            dungeon_index
+            for group in selection_groups
+            for dungeon_index in group['dungeon_indexes']
+        }
+        if only_selection_group
+        else None
+    )
+    key_overrides = dungeon_key_overrides or {}
     (
         ability_overrides,
         spell_descriptions_zh,
@@ -806,6 +839,8 @@ def build_payload(
         if not index_match:
             raise LuaParseError(f'{filename} 缺少 dungeonIndex。')
         dungeon_index = int(index_match.group(1))
+        if allowed_dungeon_indexes is not None and dungeon_index not in allowed_dungeon_indexes:
+            continue
         map_info = _assignment_value(text, 'mapInfo')
         sublevels = _assignment_value(text, 'dungeonSubLevels')
         total_count = _assignment_value(text, 'dungeonTotalCount')
@@ -822,7 +857,12 @@ def build_payload(
             locale_en,
             fallback=lua_path.stem,
         )
-        dungeon_key = _slug(english_name)
+        canonical_key = _slug(english_name)
+        dungeon_key = str(
+            key_overrides.get(dungeon_index)
+            or key_overrides.get(canonical_key)
+            or canonical_key
+        )
         floors = []
         for floor_index, source_floor_name in sorted(
             (
@@ -843,7 +883,8 @@ def build_payload(
                 'name_zh': name_zh,
                 'background_url': (
                     (floor_background_urls or {}).get((dungeon_key, floor_key))
-                    or f'/static/portal/mythic_planner/vendor/mdt-{source_tag}/maps/{dungeon_key}/{floor_key}.webp'
+                    or (floor_background_urls or {}).get((canonical_key, floor_key))
+                    or f'/static/portal/mythic_planner/vendor/mdt-{source_tag}/maps/{canonical_key}/{floor_key}.webp'
                 ),
                 'background_color': '#171512',
                 'map_width': 1200,
@@ -866,6 +907,18 @@ def build_payload(
 
         short_name_ref = map_info.get('shortName')
         short_name = _resolve_locale(short_name_ref, locale_zh).strip()
+        icon_map = enemy_icon_urls or {}
+        if dungeon_key != canonical_key and icon_map:
+            effective_icon_urls = {
+                **icon_map,
+                **{
+                    (dungeon_key, enemy_key): url
+                    for (source_dungeon_key, enemy_key), url in icon_map.items()
+                    if source_dungeon_key == canonical_key
+                },
+            }
+        else:
+            effective_icon_urls = icon_map
         dungeons.append({
             'key': dungeon_key,
             'external_index': dungeon_index,
@@ -882,6 +935,7 @@ def build_payload(
             'order': order,
             'metadata': {
                 'source_file': f'Midnight/{filename}',
+                'canonical_key': canonical_key,
                 'teleport_id': map_info.get('teleportId'),
                 'source_tag': source_tag,
                 'source_commit': source_commit,
@@ -893,37 +947,48 @@ def build_payload(
                 locale_zh,
                 dungeon_key,
                 spell_snapshots=effective_spell_snapshots,
-                ability_overrides=ability_overrides.get(dungeon_key),
-                enemy_icon_urls=enemy_icon_urls,
+                ability_overrides=ability_overrides.get(dungeon_key) or ability_overrides.get(canonical_key),
+                enemy_icon_urls=effective_icon_urls,
             ),
         })
 
+    data_version = {
+        'key': version_key or f'mdt-{source_tag.replace(".", "-")}',
+        'label': f'MythicDungeonTools {source_tag} 午夜版本数据',
+        'game_version': 'Midnight',
+        'season': f'MythicDungeonTools {source_tag}',
+        'source_name': 'MythicDungeonTools',
+        'source_reference': f'https://github.com/Nnoggie/MythicDungeonTools/tree/{source_tag}',
+        'notes': (
+            '由固定上游快照的 Lua 副本数据离线转换生成；地图由原始 15×10 PNG '
+            '切片无损拼接。三个上游暂缺技能表的旧副本使用版本化补充关系；技能名称'
+            '未匹配到本地法术快照时保留技能 ID。'
+        ),
+        'metadata': {
+            'license': 'GPL-2.0-only',
+            'source_tag': source_tag,
+            'source_commit': source_commit,
+            'source_digest': _source_digest(source_root),
+            'source_url': f'https://github.com/Nnoggie/MythicDungeonTools/tree/{source_tag}',
+            'locale': ['enUS', 'zhCN'],
+            'generated': True,
+            'dungeon_selection_groups': selection_groups,
+            'ability_supplement': ability_override_metadata,
+        },
+    }
+    if data_version_overrides:
+        extra_meta = data_version_overrides.get('metadata')
+        for field, value in data_version_overrides.items():
+            if field == 'metadata' and isinstance(value, dict):
+                data_version['metadata'].update(value)
+            else:
+                data_version[field] = value
+        if isinstance(extra_meta, dict):
+            data_version['metadata'].update(extra_meta)
+
     return {
         'schema_version': 1,
-        'data_version': {
-            'key': version_key or f'mdt-{source_tag.replace(".", "-")}',
-            'label': f'MythicDungeonTools {source_tag} 午夜版本数据',
-            'game_version': 'Midnight',
-            'season': f'MythicDungeonTools {source_tag}',
-            'source_name': 'MythicDungeonTools',
-            'source_reference': f'https://github.com/Nnoggie/MythicDungeonTools/tree/{source_tag}',
-            'notes': (
-                '由固定上游快照的 Lua 副本数据离线转换生成；地图由原始 15×10 PNG '
-                '切片无损拼接。三个上游暂缺技能表的旧副本使用版本化补充关系；技能名称'
-                '未匹配到本地法术快照时保留技能 ID。'
-            ),
-            'metadata': {
-                'license': 'GPL-2.0-only',
-                'source_tag': source_tag,
-                'source_commit': source_commit,
-                'source_digest': _source_digest(source_root),
-                'source_url': f'https://github.com/Nnoggie/MythicDungeonTools/tree/{source_tag}',
-                'locale': ['enUS', 'zhCN'],
-                'generated': True,
-                'dungeon_selection_groups': selection_groups,
-                'ability_supplement': ability_override_metadata,
-            },
-        },
+        'data_version': data_version,
         'dungeons': dungeons,
     }
 
@@ -936,7 +1001,7 @@ def write_payload(payload, output_path):
     return output_path
 
 
-def compose_maps(source_root, static_map_root, *, progress=None):
+def compose_maps(source_root, static_map_root, *, progress=None, only_dungeon_keys=None):
     try:
         from PIL import Image
     except ImportError as exc:
@@ -945,6 +1010,7 @@ def compose_maps(source_root, static_map_root, *, progress=None):
     source_root = Path(source_root).resolve()
     texture_root = source_root / 'Midnight' / 'Textures'
     static_map_root = Path(static_map_root).resolve()
+    allowed_keys = set(only_dungeon_keys) if only_dungeon_keys is not None else None
     manifest = []
     for texture_directory in sorted(path for path in texture_root.iterdir() if path.is_dir()):
         floor_indices = sorted({
@@ -962,6 +1028,8 @@ def compose_maps(source_root, static_map_root, *, progress=None):
             break
         if not dungeon_key:
             raise RuntimeError(f'无法为贴图目录 {texture_directory.name} 找到地下城。')
+        if allowed_keys is not None and dungeon_key not in allowed_keys:
+            continue
 
         output_directory = static_map_root / dungeon_key
         output_directory.mkdir(parents=True, exist_ok=True)
@@ -1005,6 +1073,50 @@ def compose_maps(source_root, static_map_root, *, progress=None):
                 'sha256': hashlib.sha256(output_path.read_bytes()).hexdigest(),
             })
     return manifest
+
+
+def compose_worldmap_tiles(dungeon_key, tiles_by_coord, output_path, *, floor_index=1):
+    """按 MDT 12 切片 WorldMap 几何（tileSpan = 840/4 + 5 = 215）拼接客户端内置底图。"""
+    import io
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise RuntimeError('合成地图需要 Pillow：python -m pip install Pillow') from exc
+
+    canvas = Image.new(
+        'RGBA',
+        (WORLDMAP_TILE_COLUMNS * WORLDMAP_TILE_SIZE, WORLDMAP_TILE_ROWS * WORLDMAP_TILE_SIZE),
+    )
+    for row in range(WORLDMAP_TILE_ROWS):
+        for col in range(WORLDMAP_TILE_COLUMNS):
+            source = tiles_by_coord.get((row, col))
+            if source is None:
+                raise RuntimeError(f'{dungeon_key} 缺少 WorldMap 切片 ({row}, {col})。')
+            opened = Image.open(io.BytesIO(source)) if isinstance(source, (bytes, bytearray)) else Image.open(source)
+            with opened as tile_source:
+                tile = tile_source.convert('RGBA')
+                if tile.size != (WORLDMAP_TILE_SIZE, WORLDMAP_TILE_SIZE):
+                    tile = tile.resize((WORLDMAP_TILE_SIZE, WORLDMAP_TILE_SIZE), Image.Resampling.LANCZOS)
+                canvas.paste(tile, (col * WORLDMAP_TILE_SIZE, row * WORLDMAP_TILE_SIZE))
+    crop_width = round(MAP_SOURCE_WIDTH * WORLDMAP_TILE_SIZE / WORLDMAP_MDT_TILE_SPAN)
+    crop_height = round(MAP_SOURCE_HEIGHT * WORLDMAP_TILE_SIZE / WORLDMAP_MDT_TILE_SPAN)
+    cropped = canvas.crop((0, 0, crop_width, crop_height)).resize(
+        (MAP_OUTPUT_WIDTH, MAP_OUTPUT_HEIGHT),
+        Image.Resampling.LANCZOS,
+    )
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    cropped.save(output_path, 'WEBP', quality=90, method=6)
+    return {
+        'dungeon_key': dungeon_key,
+        'texture_directory': 'WorldMap',
+        'floor_index': floor_index,
+        'source_tiles': WORLDMAP_TILE_COLUMNS * WORLDMAP_TILE_ROWS,
+        'output': output_path.as_posix(),
+        'output_width': MAP_OUTPUT_WIDTH,
+        'output_height': MAP_OUTPUT_HEIGHT,
+        'sha256': hashlib.sha256(output_path.read_bytes()).hexdigest(),
+    }
 
 
 def compose_ui_assets(source_root, static_asset_root):
