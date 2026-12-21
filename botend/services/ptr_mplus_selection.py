@@ -161,15 +161,17 @@ def _utc(value):
 
 
 def score_sample(keystone_level, fight_started_at, as_of, *, min_keystone_level=15,
-                 decay_factor=0.8, decay_cap_days=7):
+                 decay_factor=0.8, decay_cap_days=None):
     started, reference = _utc(fight_started_at), _utc(as_of)
     level = integer(keystone_level)
     if started is None or reference is None or level is None or started - reference > timedelta(days=1):
         return None
-    if not 0 < decay_factor <= 1 or not isfinite(decay_cap_days) or decay_cap_days < 0:
-        raise ValueError('衰减因子需在 (0, 1]，封顶天数需为非负有限值。')
+    if (not 0 < decay_factor <= 1
+            or (decay_cap_days is not None
+                and (isinstance(decay_cap_days, bool) or not isfinite(decay_cap_days) or decay_cap_days < 0))):
+        raise ValueError('衰减因子需在 (0, 1]，封顶天数需为非负有限值或留空。')
     age_days = max(0.0, (reference - started).total_seconds() / 86400.0)
-    effective_age_days = min(age_days, float(decay_cap_days))
+    effective_age_days = age_days if decay_cap_days is None else min(age_days, float(decay_cap_days))
     time_weight = decay_factor ** effective_age_days
     level_weight = (1.0 / decay_factor) ** (level - min_keystone_level)
     return dict(age_days=age_days, effective_age_days=effective_age_days,
@@ -187,7 +189,7 @@ def _sample_entry(sample):
 
 
 def select_spec_samples(samples, *, as_of=None, sample_cap=20, min_keystone_level=15,
-                        decay_factor=0.8, decay_cap_days=7, cutoff_at=None, encounter_id=None, rank_by_damage=True):
+                        decay_factor=0.8, decay_cap_days=None, cutoff_at=None, encounter_id=None, rank_by_damage=True):
     """在指定范围内按角色和副本去重，每专精选取最高优先级的日志。"""
     ranked = _rank_spec_samples(samples, as_of=as_of, min_keystone_level=min_keystone_level,
                                 decay_factor=decay_factor, decay_cap_days=decay_cap_days, cutoff_at=cutoff_at,

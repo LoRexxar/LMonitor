@@ -213,8 +213,11 @@
         const region = method.dedup_ignores_region
             ? '去重忽略 WCL 上传区服差异。'
             : '当前快照的去重仍区分 WCL 上传区服。';
+        const decayTerm = method.decay_cap_days == null
+            ? `${method.decay_factor}^天数`
+            : `${method.decay_factor}^min(天数, ${method.decay_cap_days})`;
         pick('[data-rank-method]').textContent =
-            `取 Zone ${method.zone_id} ${method.min_keystone_level} 层及以上限时战斗。连续 24 小时记为一天，分数为 ${method.decay_factor}^min(天数, ${method.decay_cap_days}) × ${gain}^(层数 − ${method.min_keystone_level})。${cutoffNote}`;
+            `取 Zone ${method.zone_id} ${method.min_keystone_level} 层及以上限时战斗。连续 24 小时记为一天，分数为 ${decayTerm} × ${gain}^(层数 − ${method.min_keystone_level})。${cutoffNote}`;
         const cap = `综合榜每专精总计最多 ${method.sample_cap_per_spec} 份，单副本榜各自最多 ${method.sample_cap_per_spec} 份。DPS 按样本等权平均。`;
         pick('[data-rank-dedup]').textContent = region + dedup + cap;
         pick('[data-rank-bands]').textContent =

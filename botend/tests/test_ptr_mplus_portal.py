@@ -124,6 +124,7 @@ class PtrMplusPortalTests(TestCase):
         self.assertEqual(self.client.post(API).status_code, 405)
         rankings_page = self.client.get(RANKINGS)
         self.assertContains(rankings_page, '12.2 PTR 大秘境 DPS 榜单')
+        self.assertContains(rankings_page, '0.8^天数 × 1.25^(层数 − 15)')
         self.assertContains(rankings_page, '综合榜每专精总计最多 20 份')
         board = BeautifulSoup(self.client.get(RANKINGS).content, 'html.parser')
         self.assertIsNotNone(board.select_one('.mplus-rank-shell .mplus-rank-panel'))
@@ -145,6 +146,7 @@ class PtrMplusPortalTests(TestCase):
         self.assertEqual((rankings['status'], rankings['data']['branch'], rankings['data']['zone_id']), ('ok', 'ptr', 64))
         self.assertEqual(len(rankings['data']['scopes']), 9)
         self.assertEqual(rankings['data']['method']['sample_cap_per_spec'], 20)
+        self.assertIsNone(rankings['data']['method']['decay_cap_days'])
         self.assertContains(self.client.get(SPECS), '全副本综合选样，每专精总计最多 20 份')
         self.assertContains(self.client.get(SPECS), '6/20')
         with patch('botend.portal.ptr_mplus.reverse', side_effect=lambda viewname: reverse(viewname)):
@@ -238,6 +240,9 @@ class PtrMplusPortalTests(TestCase):
         self.assertEqual(config.min_keystone_level, 18)
         self.assertRedirects(self.client.post(CONFIG, dict(fields, clear_cutoff='1')), CONFIG, fetch_redirect_response=False)
         self.assertIsNone(PtrMplusConfig.objects.get(pk=1).cutoff_at)
+        self.assertEqual(PtrMplusConfig.objects.get(pk=1).decay_cap_days, 5)
+        self.assertRedirects(self.client.post(CONFIG, dict(fields, decay_cap_days='')), CONFIG, fetch_redirect_response=False)
+        self.assertIsNone(PtrMplusConfig.objects.get(pk=1).decay_cap_days)
 
     def test_dashboard_offline_recompute_and_csrf(self):
         admin = add_admin()
@@ -353,7 +358,7 @@ class PtrMplusBrowserTests(StaticLiveServerTestCase):
                             self.assertTrue(method.evaluate('el => el.open'))
                             expect(method.locator('[data-rank-dedup]')).to_contain_text('忽略 WCL 上传区服差异')
                             expect(method.locator('[data-rank-dedup]')).to_contain_text('综合榜每专精总计最多 20 份')
-                            expect(method.locator('[data-rank-method]')).to_contain_text('0.8^min(天数, 7)')
+                            expect(method.locator('[data-rank-method]')).to_contain_text('0.8^天数')
                             expect(method.locator('[data-method-timers] span')).to_have_count(8)
                             expect(method.get_by_text('钢铁码头 1,920 秒')).to_be_visible()
                             capture('rankings-method')

@@ -85,7 +85,7 @@ class PtrMplusConfig(models.Model):
     min_keystone_level = models.IntegerField(default=15)
     sample_cap_per_spec = models.IntegerField(default=20)
     decay_factor = models.FloatField(default=0.8)
-    decay_cap_days = models.IntegerField(default=7)
+    decay_cap_days = models.IntegerField(null=True, blank=True, default=None)
     refresh_interval_hours = models.IntegerField(default=6)
     cutoff_at = models.DateTimeField(null=True, blank=True)
     dungeon_timers_json = models.JSONField(default=dict, blank=True)

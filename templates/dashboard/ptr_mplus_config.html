@@ -53,7 +53,7 @@
                 <div class="ptr-fields">
                     {% for field in settings_fields %}
                     <div class="ptr-field">
-                        {{ field.label_tag }} {{ field }} {{ field.errors }}
+                        {{ field.label_tag }} {{ field }}{% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %} {{ field.errors }}
                     </div>
                     {% endfor %}
                 </div>

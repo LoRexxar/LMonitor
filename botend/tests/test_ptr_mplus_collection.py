@@ -144,7 +144,14 @@ class PtrMplusSelectionTests(SimpleTestCase):
         self.assertEqual(score_sample(18, NOW - timedelta(hours=72), NOW)['effective_level'], 15.0)
         self.assertEqual(score_sample(15, NOW - timedelta(hours=12), NOW)['effective_level'], 14.5)
         old = score_sample(22, NOW - timedelta(days=30), NOW)
-        self.assertEqual((old['age_days'], old['effective_age_days'], old['selection_score']), (30, 7, 1))
+        self.assertEqual((old['age_days'], old['effective_age_days'], old['effective_level']), (30, 30, -8.0))
+        self.assertEqual(old['selection_score'], round(0.8 ** 23, 6))
+        self.assertGreater(
+            score_sample(16, NOW - timedelta(days=7), NOW)['effective_level'],
+            score_sample(18, NOW - timedelta(days=11), NOW)['effective_level'],
+        )
+        capped = score_sample(22, NOW - timedelta(days=30), NOW, decay_cap_days=7)
+        self.assertEqual((capped['age_days'], capped['effective_age_days'], capped['selection_score']), (30, 7, 1))
         self.assertEqual(score_sample(16, NOW + timedelta(days=1), NOW)['age_days'], 0)
         self.assertIsNone(score_sample(16, NOW + timedelta(days=1, microseconds=1), NOW))
         self.assertIsNone(score_sample(16, NOW.replace(tzinfo=None), NOW))
@@ -170,9 +177,14 @@ class PtrMplusSelectionTests(SimpleTestCase):
         selected = select_spec_samples(rows, as_of=NOW)
         fire = selected[('Mage', 'Fire')]
         self.assertEqual(len(fire), 20)
-        self.assertEqual([r['character_name'] for r in fire[:8]],
+        self.assertEqual([r['character_name'] for r in fire[:6]],
+                         ['new16', 'same', ' same ', 'now15', 'No.9', 'No.0'])
+        self.assertNotIn('Old23', [r['character_name'] for r in fire])
+        self.assertNotIn('Old22', [r['character_name'] for r in fire])
+        self.assertEqual([r['report_code'] for r in fire[5:9]], ['00', '01', '02', '03'])
+        capped = select_spec_samples(rows, as_of=NOW, decay_cap_days=7)
+        self.assertEqual([r['character_name'] for r in capped[('Mage', 'Fire')][:8]],
                          ['Old23', 'new16', 'same', 'Old22', ' same ', 'now15', 'No.9', 'No.0'])
-        self.assertEqual([r['report_code'] for r in fire[7:11]], ['00', '01', '02', '03'])
         self.assertEqual([(r['encounter_id'], r['report_code']) for r in fire
                           if r['character_name'].strip().casefold() == 'same'],
                          [(IRON_DOCKS, 'same'), (63062, ' same ')])
@@ -422,7 +434,7 @@ class PtrMplusCollectionTests(TestCase):
     def test_database_cutoff_filters_without_deleting_and_cli_covers_all_specs(self):
         config = get_ptr_mplus_config()
         now = django_timezone.now()
-        old = self.fight('old', keystone_level=22, fight_started_at=now - timedelta(days=10), fetch_status='fetched')
+        old = self.fight('old', keystone_level=26, fight_started_at=now - timedelta(days=10), fetch_status='fetched')
         recent = self.fight('recent', keystone_level=15, fight_started_at=now, fetch_status='fetched')
         other = self.fight('other', zone_id=60, fetch_status='fetched')
         for fight in (old, recent, other):
