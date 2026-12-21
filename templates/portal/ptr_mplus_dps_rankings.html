@@ -12,7 +12,7 @@
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
     <link rel="stylesheet" href="{% static 'portal/css/mplus-dps-rankings.css' %}?v=20261104_local_equal_range_readable_rail">
     <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus.css' %}?v=20261207_ptr_unified">
-    <script defer src="{% static 'portal/js/ptr-mplus-dps-rankings.js' %}?v=20261221-weighted-dps"></script>
+    <script defer src="{% static 'portal/js/ptr-mplus-dps-rankings.js' %}?v=20261221-min-ilvl"></script>
 </head>
 <body class="portal-bg font-sans">
     {% include 'portal/_header.html' %}
@@ -21,7 +21,7 @@
             <div>
                 <div class="mplus-rank-eyebrow">12.2 PTR · MYTHIC+ DPS 数据</div>
                 <h1>12.2 PTR 大秘境 DPS 榜单</h1>
-                <p>{{ config.season_name }} · Warcraft Logs Zone {{ config.zone_id }} · {{ config.min_keystone_level }}+ 限时样本</p>
+                <p>{{ config.season_name }} · Warcraft Logs Zone {{ config.zone_id }} · {{ config.min_keystone_level }}+ 限时样本{% if config.min_item_level is not None %} · 装等 {{ config.min_item_level }}+{% endif %}</p>
             </div>
             <div class="mplus-rank-updated">
                 <span>快照更新时间</span>
@@ -50,7 +50,7 @@
                     </summary>
                     <dl class="mplus-rank-explanation">
                         <dt>选样口径</dt>
-                        <dd data-rank-method>取 Zone {{ config.zone_id }} {{ config.min_keystone_level }} 层及以上限时战斗。连续 24 小时记为一天，分数为 {% if config.decay_cap_days is not None %}{{ config.decay_factor }}^min(天数, {{ config.decay_cap_days }}){% else %}{{ config.decay_factor }}^天数{% endif %} × {{ decay_gain }}^(层数 − {{ config.min_keystone_level }})。{% if config.cutoff_at %}仅统计配置的截止时间之后的战斗。{% else %}无硬性过期。{% endif %}</dd>
+                        <dd data-rank-method>取 Zone {{ config.zone_id }} {{ config.min_keystone_level }} 层及以上{% if config.min_item_level is not None %}、装等 {{ config.min_item_level }} 及以上{% endif %}的限时战斗。连续 24 小时记为一天，分数为 {% if config.decay_cap_days is not None %}{{ config.decay_factor }}^min(天数, {{ config.decay_cap_days }}){% else %}{{ config.decay_factor }}^天数{% endif %} × {{ decay_gain }}^(层数 − {{ config.min_keystone_level }})。{% if config.cutoff_at %}仅统计配置的截止时间之后的战斗。{% else %}无硬性过期。{% endif %}</dd>
                         <dt>去重规则</dt>
                         <dd data-rank-dedup>去重忽略 WCL 上传区服差异。同专精内每个角色在每个副本最多入选 1 份最高优先级限时日志。综合榜每专精总计最多 {{ config.sample_cap_per_spec }} 份，单副本榜各自最多 {{ config.sample_cap_per_spec }} 份。<span data-metric-unit>DPS</span> 按选样分数加权平均。</dd>
                         <dt>档位划分</dt>

@@ -83,6 +83,7 @@ class PtrMplusConfig(models.Model):
     zone_id = models.IntegerField(default=64)
     season_name = models.CharField(max_length=120, default='12.2 测试服 · 午夜第 3 赛季 (PTR)')
     min_keystone_level = models.IntegerField(default=15)
+    min_item_level = models.IntegerField(null=True, blank=True, default=380)
     sample_cap_per_spec = models.IntegerField(default=20)
     decay_factor = models.FloatField(default=0.8)
     decay_cap_days = models.IntegerField(null=True, blank=True, default=None)

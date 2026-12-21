@@ -23,6 +23,10 @@ class PtrMplusConfigForm(forms.Form):
     enabled = forms.BooleanField(label='启用定时采集', required=False)
     season_name = forms.CharField(label='赛季名称', max_length=120)
     min_keystone_level = forms.IntegerField(label='最低钥石层数', min_value=2, max_value=30)
+    min_item_level = forms.IntegerField(
+        label='最低装等', required=False, min_value=1, max_value=2000,
+        help_text='仅入选达到该装等的样本，过滤未缩放或异常低装等日志；留空不限制。',
+    )
     sample_cap_per_spec = forms.IntegerField(label='每专精样本上限', min_value=1, max_value=100)
     decay_factor = forms.FloatField(label='日衰减系数', min_value=0.1, max_value=1.0)
     decay_cap_days = forms.IntegerField(

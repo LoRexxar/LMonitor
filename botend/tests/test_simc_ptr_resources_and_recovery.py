@@ -222,7 +222,7 @@ class WclRecoveryTests(TestCase):
         name = f'战士{index}'
         PtrMplusSample.objects.create(
             fight=fight, actor_id=2, class_name='Warrior', spec_name='Fury',
-            role='dps', character_name=name, realm='测试服', dps=1000,
+            role='dps', character_name=name, realm='测试服', dps=1000, item_level=380,
         )
         event = {
             'sourceID': 2, 'source': {'id': 2, 'name': name, 'server': '测试服'},

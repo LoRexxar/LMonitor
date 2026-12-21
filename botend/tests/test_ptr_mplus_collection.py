@@ -71,7 +71,7 @@ def events(*rows, cursor=None):
 def detail(**changes):
     actors = [dict(id=i, type='Player', name=f'角色{i}', server='Quel-Thalas', subType='Mage')
               for i in range(1, 7)]
-    damage = [dict(id=i, total=i * 900000, activeTime=900000, icon='Mage-Frost', itemLevel=280)
+    damage = [dict(id=i, total=i * 900000, activeTime=900000, icon='Mage-Frost', itemLevel=380)
               for i in range(1, 7)]
     combatants = [dict(sourceID=i, specID=spec_id, auras=[{'ability': 1235108}],
                        gear=[{'id': 123, 'slot': 15, 'temporaryEnchant': 8051}], talentTree=[])
@@ -211,6 +211,21 @@ class PtrMplusSelectionTests(SimpleTestCase):
         self.assertEqual(selected[('Mage', 'Frost')][0]['character_name'], 'same')
         timed = select_spec_samples(rows, as_of=NOW, cutoff_at=NOW, encounter_id=63062)
         self.assertEqual([r['character_name'] for r in timed[('Mage', 'Fire')]], [' same '])
+
+    def test_min_item_level_filters_low_and_missing_samples(self):
+        rows = [
+            sample('low267', 18, item_level=267.0),
+            sample('partial357', 17, item_level=357.0),
+            sample('missing', 19, item_level=None),
+            sample('scaled380', 15, item_level=380.0),
+            sample('higher385', 16, item_level=385.0),
+        ]
+        filtered = select_spec_samples(rows, as_of=NOW, min_item_level=380)[('Mage', 'Fire')]
+        self.assertEqual([r['character_name'] for r in filtered], ['higher385', 'scaled380'])
+        unfiltered = select_spec_samples(rows, as_of=NOW, min_item_level=None)[('Mage', 'Fire')]
+        self.assertEqual(len(unfiltered), 5)
+        with self.assertRaises(ValueError):
+            select_spec_samples(rows, as_of=NOW, min_item_level=-1)
 
 
 class PtrMplusCollectionTests(TestCase):
@@ -389,7 +404,7 @@ class PtrMplusCollectionTests(TestCase):
         self.assertEqual(client.calls[1][1]['start'], 1000)
         self.assertEqual(client.calls[2][1]['useStart'], 1400)
         fire = PtrMplusSample.objects.get(actor_id=1)
-        self.assertEqual((fire.spec_name, fire.dps, fire.active_dps, fire.item_level), ('Fire', 500, 1000, 280))
+        self.assertEqual((fire.spec_name, fire.dps, fire.active_dps, fire.item_level), ('Fire', 500, 1000, 380))
         frost = PtrMplusSample.objects.get(actor_id=5)
         self.assertEqual((frost.spec_name, frost.has_combatant_info), ('Frost', False))
         self.assertEqual(list(PtrMplusSample.objects.order_by('actor_id').values_list('role', flat=True)),
@@ -455,8 +470,18 @@ class PtrMplusCollectionTests(TestCase):
         other = self.fight('other', zone_id=60, fetch_status='fetched')
         for fight in (old, recent, other):
             PtrMplusSample.objects.create(fight=fight, actor_id=1, class_name='Mage', spec_name='Fire',
-                                         role='dps', character_name='法师', realm='Quel-Thalas', region='US', dps=120)
+                                         role='dps', character_name='法师', realm='Quel-Thalas', region='US',
+                                         dps=120, item_level=380)
+        low_ilvl = self.fight('low-ilvl', keystone_level=28, fight_started_at=now, fetch_status='fetched')
+        PtrMplusSample.objects.create(fight=low_ilvl, actor_id=2, class_name='Mage', spec_name='Fire',
+                                     role='dps', character_name='低装等', realm='Silvermoon', region='EU',
+                                     dps=50, item_level=267)
+        PtrMplusSample.objects.create(fight=low_ilvl, actor_id=3, class_name='Mage', spec_name='Fire',
+                                     role='dps', character_name='缺装等', realm='Silvermoon', region='EU',
+                                     dps=50, item_level=None)
         self.assertEqual(select_all_spec_samples_from_db(config, as_of=now)[('Mage', 'Fire')][0]['report_code'], 'old')
+        self.assertEqual([r['report_code'] for r in select_all_spec_samples_from_db(config, as_of=now)[('Mage', 'Fire')]],
+                         ['old'])
         config.cutoff_at = now - timedelta(days=1)
         config.save(update_fields=['cutoff_at'])
         output = StringIO()
@@ -464,10 +489,10 @@ class PtrMplusCollectionTests(TestCase):
             call_command('sync_ptr_mplus_stats', '--summary-only', stdout=output)
             sync.assert_not_called()
         pool = json.loads(output.getvalue())['pool']
-        self.assertEqual((pool['samples'], len(pool['specs'])), (2, 40))
+        self.assertEqual((pool['samples'], len(pool['specs'])), (4, 40))
         fire = next(row for row in pool['specs'] if (row['class_name'], row['spec_name']) == ('Mage', 'Fire'))
         self.assertEqual((fire['coverage'], fire['avg_keystone_level']), ('1/20', 15))
-        self.assertEqual(PtrMplusSample.objects.count(), 3)
+        self.assertEqual(PtrMplusSample.objects.count(), 5)
         with self.assertRaises(CommandError):
             call_command('sync_ptr_mplus_stats', '--max-pages', '0', stdout=StringIO())
         with patch('botend.management.commands.sync_ptr_mplus_stats.sync_ptr_mplus', return_value={}) as sync:

@@ -216,8 +216,9 @@
         const decayTerm = method.decay_cap_days == null
             ? `${method.decay_factor}^天数`
             : `${method.decay_factor}^min(天数, ${method.decay_cap_days})`;
+        const ilvlNote = method.min_item_level != null ? `、装等 ${method.min_item_level} 及以上` : '';
         pick('[data-rank-method]').textContent =
-            `取 Zone ${method.zone_id} ${method.min_keystone_level} 层及以上限时战斗。连续 24 小时记为一天，分数为 ${decayTerm} × ${gain}^(层数 − ${method.min_keystone_level})。${cutoffNote}`;
+            `取 Zone ${method.zone_id} ${method.min_keystone_level} 层及以上${ilvlNote}的限时战斗。连续 24 小时记为一天，分数为 ${decayTerm} × ${gain}^(层数 − ${method.min_keystone_level})。${cutoffNote}`;
         const weighted = method.aggregation_weight === 'selection_score';
         const cap = `综合榜每专精总计最多 ${method.sample_cap_per_spec} 份，单副本榜各自最多 ${method.sample_cap_per_spec} 份。DPS ${weighted ? '按选样分数加权平均' : '按样本等权平均'}。`;
         pick('[data-rank-dedup]').textContent = region + dedup + cap;

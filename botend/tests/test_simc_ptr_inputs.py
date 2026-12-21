@@ -316,7 +316,8 @@ class PtrInputPreparationTests(TestCase):
         fight = PtrMplusFight.objects.create(report_code='ptr-test', fight_id=1, encounter_id=1252,
                                              keystone_level=17, fight_started_at=timezone.now(), fetch_status='fetched')
         PtrMplusSample.objects.create(fight=fight, actor_id=1, character_name='甲', role='healer',
-                                      class_name='Priest', spec_name='Holy', dps=0, has_combatant_info=True)
+                                      class_name='Priest', spec_name='Holy', dps=0, item_level=380,
+                                      has_combatant_info=True)
         def consumables_only(rows, *_):
             return [{**row, 'consumables': {'flask': [1235057]}} for row in rows]
 
@@ -334,7 +335,7 @@ class PtrInputPreparationTests(TestCase):
             fight = PtrMplusFight.objects.create(report_code=f'PTR{index}', fight_id=1, encounter_id=1252,
                                                  keystone_level=15 + index, fight_started_at=timezone.now(), fetch_status='fetched')
             PtrMplusSample.objects.create(fight=fight, actor_id=1, character_name=f'角色{index}', role='dps',
-                                          class_name='Warrior', spec_name='Arms', dps=10)
+                                          class_name='Warrior', spec_name='Arms', dps=10, item_level=380)
         node = [{'talent_id': 10, 'node_id': 11, 'max_points': 2}]
         live_code = TalentBuildCodeEncoder.encode_for_spec(71, node, [dict(node[0], points=1)])
         frozen_code = TalentBuildCodeEncoder.encode_for_spec(71, node, [dict(node[0], points=2)])

@@ -211,25 +211,33 @@ def _sample_entry(sample):
 
 
 def select_spec_samples(samples, *, as_of=None, sample_cap=20, min_keystone_level=15,
-                        decay_factor=0.8, decay_cap_days=None, cutoff_at=None, encounter_id=None, rank_by_damage=True):
+                        min_item_level=None, decay_factor=0.8, decay_cap_days=None, cutoff_at=None,
+                        encounter_id=None, rank_by_damage=True):
     """在指定范围内按角色和副本去重，每专精选取最高优先级的日志。"""
     ranked = _rank_spec_samples(samples, as_of=as_of, min_keystone_level=min_keystone_level,
-                                decay_factor=decay_factor, decay_cap_days=decay_cap_days, cutoff_at=cutoff_at,
+                                min_item_level=min_item_level, decay_factor=decay_factor,
+                                decay_cap_days=decay_cap_days, cutoff_at=cutoff_at,
                                 encounter_id=encounter_id, rank_by_damage=rank_by_damage)
     return {spec: rows[:max(0, sample_cap)] for spec, rows in ranked.items()}
 
 
-def _rank_spec_samples(samples, *, as_of, min_keystone_level, decay_factor, decay_cap_days,
+def _rank_spec_samples(samples, *, as_of, min_keystone_level, min_item_level=None, decay_factor, decay_cap_days,
                        cutoff_at, encounter_id, rank_by_damage):
     reference = _utc(as_of if as_of is not None else timezone.now())
     cutoff = _utc(cutoff_at)
     if reference is None or (cutoff_at is not None and cutoff is None):
         raise ValueError('选样基准时间和截止时间必须带时区。')
+    min_ilvl = None
+    if min_item_level is not None:
+        min_ilvl = numeric(min_item_level)
+        if min_ilvl is None or min_ilvl < 0:
+            raise ValueError('最低装等需为非负有限值或留空。')
     encounter_filter = integer(encounter_id)
     by_spec = defaultdict(dict)
     for sample in samples:
         entry = _sample_entry(sample)
         level = integer(entry.get('keystone_level'))
+        item_level = numeric(entry.get('item_level'))
         encounter = integer(entry.get('encounter_id'))
         name = str(entry.get('character_name') or '').strip().casefold()
         started = _utc(entry.get('fight_started_at'))
@@ -238,6 +246,7 @@ def _rank_spec_samples(samples, *, as_of, min_keystone_level, decay_factor, deca
         amount = numeric(entry.get(metric))
         invalid_amount = amount is None or amount < 0 or (metric == 'dps' and amount == 0)
         if (entry.get('is_timed') is not True or level is None or level < min_keystone_level
+                or (min_ilvl is not None and (item_level is None or item_level < min_ilvl))
                 or (rank_by_damage and invalid_amount) or name in ('', 'anonymous') or not all(spec)
                 or started is None or (cutoff is not None and started < cutoff)
                 or encounter is None or encounter <= 0
@@ -282,6 +291,9 @@ def rank_ptr_spec_samples_from_db(config, *, as_of=None, encounter_id=None):
         rows = rows.filter(fight__encounter_id__in=timers)
     if config.cutoff_at is not None:
         rows = rows.filter(fight__fight_started_at__gte=config.cutoff_at)
+    if config.min_item_level is not None:
+        rows = rows.filter(item_level__gte=config.min_item_level)
     return _rank_spec_samples(rows.iterator(), as_of=as_of, min_keystone_level=config.min_keystone_level,
-                              decay_factor=config.decay_factor, decay_cap_days=config.decay_cap_days,
-                              cutoff_at=config.cutoff_at, encounter_id=encounter_id, rank_by_damage=True)
+                              min_item_level=config.min_item_level, decay_factor=config.decay_factor,
+                              decay_cap_days=config.decay_cap_days, cutoff_at=config.cutoff_at,
+                              encounter_id=encounter_id, rank_by_damage=True)

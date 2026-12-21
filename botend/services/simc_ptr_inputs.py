@@ -502,8 +502,11 @@ def _mplus_rows(config, cls, spec, provider, *, as_of, baseline=''):
     )
     if config.cutoff_at:
         rows = rows.filter(fight__fight_started_at__gte=config.cutoff_at)
+    if config.min_item_level is not None:
+        rows = rows.filter(item_level__gte=config.min_item_level)
     selected = select_spec_samples(rows.select_related('fight').iterator(), as_of=as_of, sample_cap=cap,
-                                   min_keystone_level=config.min_keystone_level, decay_factor=config.decay_factor,
+                                   min_keystone_level=config.min_keystone_level,
+                                   min_item_level=config.min_item_level, decay_factor=config.decay_factor,
                                    decay_cap_days=config.decay_cap_days, cutoff_at=config.cutoff_at,
                                    rank_by_damage=role == 'dps')
     records = [_log_record(row, config) for row in selected.get((cls, spec), ())]

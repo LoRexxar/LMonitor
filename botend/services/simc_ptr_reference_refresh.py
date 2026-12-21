@@ -167,11 +167,14 @@ def raw_ranking(cls, name, config, as_of):
         fight__zone_id=config.zone_id, fight__fetch_status='fetched', fight__is_timed=True, created_at__lte=as_of,
         fight__keystone_level__gte=config.min_keystone_level,
         fight__encounter_id__in=config.dungeon_timers_json or selection.DEFAULT_PTR_DUNGEON_TIMERS)
+    if config.min_item_level is not None:
+        pool = pool.filter(item_level__gte=config.min_item_level)
     rows = []
     for sample in pool.iterator():
         group = selection.select_spec_samples(
             [sample], as_of=as_of, min_keystone_level=config.min_keystone_level,
-            decay_factor=config.decay_factor, decay_cap_days=config.decay_cap_days, cutoff_at=config.cutoff_at)
+            min_item_level=config.min_item_level, decay_factor=config.decay_factor,
+            decay_cap_days=config.decay_cap_days, cutoff_at=config.cutoff_at)
         rows.extend(group.get((cls, name), []))
     return sorted(rows, key=lambda r: (-r['effective_level'], -r['keystone_level'],
                                       as_of - r['fight_started_at'], -r[r['metric']],

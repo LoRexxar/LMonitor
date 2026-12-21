@@ -124,6 +124,7 @@ class PtrMplusPortalTests(TestCase):
         self.assertEqual(self.client.post(API).status_code, 405)
         rankings_page = self.client.get(RANKINGS)
         self.assertContains(rankings_page, '12.2 PTR 大秘境 DPS 榜单')
+        self.assertContains(rankings_page, '装等 380 及以上')
         self.assertContains(rankings_page, '0.8^天数 × 1.25^(层数 − 15)')
         self.assertContains(rankings_page, '综合榜每专精总计最多 20 份')
         board = BeautifulSoup(self.client.get(RANKINGS).content, 'html.parser')
@@ -146,6 +147,7 @@ class PtrMplusPortalTests(TestCase):
         self.assertEqual((rankings['status'], rankings['data']['branch'], rankings['data']['zone_id']), ('ok', 'ptr', 64))
         self.assertEqual(len(rankings['data']['scopes']), 9)
         self.assertEqual(rankings['data']['method']['sample_cap_per_spec'], 20)
+        self.assertEqual(rankings['data']['method']['min_item_level'], 380)
         self.assertIsNone(rankings['data']['method']['decay_cap_days'])
         self.assertContains(self.client.get(SPECS), '全副本综合选样，每专精总计最多 20 份')
         self.assertContains(self.client.get(SPECS), '6/20')
@@ -224,16 +226,18 @@ class PtrMplusPortalTests(TestCase):
         config.last_report_watermark_ms = 1765038299000
         config.save(update_fields=['last_report_watermark_ms'])
         fields = dict(action='save', enabled='on', season_name='测试服样例赛季', min_keystone_level=18,
-                      sample_cap_per_spec=24, decay_factor=0.75, decay_cap_days=5, cutoff_at='2027-01-21T07:45')
+                      min_item_level=380, sample_cap_per_spec=24, decay_factor=0.75, decay_cap_days=5,
+                      cutoff_at='2027-01-21T07:45')
         fields.update({f'par_time_seconds_{eid}': 1801 for eid in DEFAULT_PTR_DUNGEON_TIMERS})
         with django_timezone.override('America/Los_Angeles'):
             self.assertRedirects(self.client.post(CONFIG, fields), CONFIG, fetch_redirect_response=False)
             self.assertContains(self.client.get(CONFIG), '2027-01-21T07:45')
         config.refresh_from_db()
+        self.assertEqual(config.min_item_level, 380)
         self.assertEqual(config.cutoff_at, datetime(2027, 1, 20, 23, 45, tzinfo=timezone.utc))
         self.assertEqual(config.dungeon_timers_json['161195']['par_time_ms'], 1801000)
         self.assertEqual(config.last_report_watermark_ms, 1765038299000)
-        invalid = self.client.post(CONFIG, dict(fields, min_keystone_level=1, par_time_seconds_161195=0))
+        invalid = self.client.post(CONFIG, dict(fields, min_keystone_level=1, min_item_level=0, par_time_seconds_161195=0))
         self.assertEqual(invalid.status_code, 400)
         self.assertTrue(invalid.context['form'].errors)
         config.refresh_from_db()
@@ -241,8 +245,10 @@ class PtrMplusPortalTests(TestCase):
         self.assertRedirects(self.client.post(CONFIG, dict(fields, clear_cutoff='1')), CONFIG, fetch_redirect_response=False)
         self.assertIsNone(PtrMplusConfig.objects.get(pk=1).cutoff_at)
         self.assertEqual(PtrMplusConfig.objects.get(pk=1).decay_cap_days, 5)
-        self.assertRedirects(self.client.post(CONFIG, dict(fields, decay_cap_days='')), CONFIG, fetch_redirect_response=False)
+        self.assertRedirects(self.client.post(CONFIG, dict(fields, decay_cap_days='', min_item_level='')),
+                             CONFIG, fetch_redirect_response=False)
         self.assertIsNone(PtrMplusConfig.objects.get(pk=1).decay_cap_days)
+        self.assertIsNone(PtrMplusConfig.objects.get(pk=1).min_item_level)
 
     def test_dashboard_offline_recompute_and_csrf(self):
         admin = add_admin()
