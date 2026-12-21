@@ -406,7 +406,7 @@
             <div class="ptr-detail-table-scroll" tabindex="0" role="region" aria-label="入选限时日志明细">
                 <table class="data-table ptr-runs-table">
                     <thead>
-                        <tr><th scope="col">名次</th><th scope="col">角色 / 服务器</th><th scope="col">副本</th><th scope="col">层数</th><th scope="col">通关</th><th scope="col">整场 {{ metric_unit|default:"DPS" }}</th><th scope="col">活跃 {{ metric_unit }}</th><th scope="col">装等</th><th scope="col">有效层数</th><th scope="col">战斗时间（北京时间）</th><th scope="col">报告</th></tr>
+                        <tr><th scope="col">名次</th><th scope="col">角色 / 服务器</th><th scope="col">副本</th><th scope="col">层数</th><th scope="col">通关</th><th scope="col">整场 {{ metric_unit|default:"DPS" }}</th><th scope="col">活跃 {{ metric_unit }}</th><th scope="col">装等</th><th scope="col">战斗时间（北京时间）</th><th scope="col">报告</th></tr>
                     </thead>
                     <tbody>
                     {% for run in runs %}
@@ -415,7 +415,6 @@
                         <th scope="row">{{ run.character_name }}<small>{{ run.realm|default:'未知服务器' }}</small></th>
                         <td>{{ run.dungeon_name }}</td><td>+{{ run.keystone_level }}</td><td>{{ run.clear_time_fmt|default:'—' }}</td>
                         <td>{{ run.dps|floatformat:'0g' }}</td><td>{{ run.active_dps|floatformat:'0g' }}</td><td>{{ run.item_level|floatformat:1|default:'—' }}</td>
-                        <td>{{ run.effective_level|floatformat:2 }}</td>
                         <td>{% if run.started %}<time datetime="{{ run.started|date:'c' }}">{{ run.started|timezone:'Asia/Shanghai'|date:'m-d H:i' }}</time>{% else %}—{% endif %}</td>
                         <td>{% if run.wcl_url %}<a href="{{ run.wcl_url }}" target="_blank" rel="noopener noreferrer">WCL 日志</a>{% else %}—{% endif %}</td>
                     </tr>

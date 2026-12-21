@@ -177,6 +177,7 @@ class PtrMplusPortalTests(TestCase):
         self.assertEqual((link['target'], link['rel']), ('_blank', ['noopener', 'noreferrer']))
         self.assertEqual(len(document.select('.ptr-runs-table tbody tr')), 6)
         self.assertNotIn(' / US', document.select_one('.ptr-runs-table').get_text())
+        self.assertNotIn('有效层数', document.select_one('.ptr-runs-table').get_text())
 
     def test_shared_talent_import_link_only_adds_version_when_requested(self):
         template = 'portal/spec_detail/_talent_log_code.html'
