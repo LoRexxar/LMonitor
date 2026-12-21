@@ -517,21 +517,30 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
             ].filter(Boolean).join(' · ');
             const params = new URLSearchParams(window.location.search);
             const requested = params.get('dungeon');
+            const requestedSeason = params.get('season');
             const configured = state.catalog.config.default_dungeon_key;
             const shareRequest = sharedRouteRequest();
             const localRoutes = loadStoredRoutes();
             const emptyLibrary = !localRoutes.length && localStorage.getItem(STORAGE_KEY) === '[]';
             const globalDefaultRoute = emptyLibrary ? null : preferredDefaultRoute();
             const requestedDungeon = state.catalog.dungeons.find((dungeon) => dungeon.key === requested);
+            const requestedSeasonDungeons = (
+                !requestedDungeon && requestedSeason
+                    ? dungeonsForSelectionGroup(requestedSeason)
+                    : []
+            );
+            const requestedSeasonDungeon = requestedSeasonDungeons[0] || null;
             const defaultDungeon = (
                 !shareRequest
                 && !localRoutes.length
                 && !requestedDungeon
+                && !requestedSeasonDungeon
                 && globalDefaultRoute
             )
                 ? state.catalog.dungeons.find((dungeon) => dungeon.key === globalDefaultRoute.dungeon_key)
                 : null;
             const initial = requestedDungeon
+                || requestedSeasonDungeon
                 || defaultDungeon
                 || state.catalog.dungeons.find((dungeon) => dungeon.key === configured)
                 || state.catalog.dungeons[0];
@@ -540,6 +549,9 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
                     ? preferredDefaultRoute(initial.key)
                     : null
             );
+            if (requestedSeasonDungeon) {
+                state.selectionGroupKey = requestedSeason;
+            }
             selectGroupForDungeon(initial.key);
             renderCatalogSelectors(initial.key);
             configureLevelSlider();

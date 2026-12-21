@@ -31,6 +31,7 @@ class SpotlightDefaultsTests(TestCase):
             ('PTR 专精模拟资料', '12.2 测试服 33 专精天赋、380 装备与择优 APL 配置', 'tools', '/portal/simc-reference/?branch=ptr'),
             ('PTR 模拟排行榜', '12.2 测试服全专精单体与五目标 SimC 实测 DPS 排名', 'chart', '/portal/simc-reference/rankings/?branch=ptr'),
             ('PTR 大秘境怪物数据库', '查看测试服副本地图、敌方技能和公开战斗记录', 'tools', '/portal/ptr/mplus/monsters/'),
+            ('PTR MDT 路线', '12.2 测试服第三赛季 8 副本路线规划与分享码导入导出', 'globe', '/portal/mythic-planner/?season=midnight-season-3'),
         ])
         PtrSpotlightItem.objects.all().delete()
         self.assertEqual(spotlight.page_context()['tools'], [])
@@ -45,16 +46,17 @@ class SpotlightDefaultsTests(TestCase):
 
         migration = import_module('botend.migrations.0309_ptr_simc_spotlight_tools')
         migration.add_ptr_simc_tools(apps, SimpleNamespace(connection=connection))
-        self.assertEqual(PtrSpotlightItem.objects.filter(kind='tool').count(), 9)
+        self.assertEqual(PtrSpotlightItem.objects.filter(kind='tool').count(), 10)
         soup = BeautifulSoup(self.client.get('/').content, 'html.parser')
         urls = [a['href'] for a in soup.select('#home-ptr-spotlight .home-ptr-tool-links a')]
+        self.assertIn('/portal/mythic-planner/?season=midnight-season-3', urls)
         for _, _, url, _, enabled in migration.TOOLS:
             self.assertEqual(url in urls, enabled)
             self.assertEqual(PtrSpotlightItem.objects.get(url=url).enabled, enabled)
         PtrSpotlightItem.objects.filter(kind='tool').update(enabled=True)
         page = BeautifulSoup(self.client.get('/').content, 'html.parser')
         subtitles = page.select('#home-ptr-spotlight .home-ptr-tool-links small')
-        self.assertEqual(len(subtitles), 9)
+        self.assertEqual(len(subtitles), 10)
         self.assertTrue(all(node.get('title') == node.get_text() for node in subtitles))
 
     def test_settings_and_tools_reflect_edits(self):
