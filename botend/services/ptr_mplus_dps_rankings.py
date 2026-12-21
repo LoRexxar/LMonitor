@@ -16,6 +16,7 @@ from botend.services.mplus_dps_rankings_service import (
 )
 from botend.services.ptr_mplus_selection import (
     DEFAULT_PTR_DUNGEON_TIMERS, dungeon_par_time_ms, get_ptr_mplus_config, rank_ptr_spec_samples_from_db,
+    weighted_metric_average,
 )
 
 LOW_SAMPLE_THRESHOLD = 5
@@ -81,16 +82,17 @@ def _rank_scope(selected, config):
         item = ptr_spec_identity(class_name, spec_name)
         metric = item['metric']
         dps = [row[metric] for row in rows]
+        weighted_avg = weighted_metric_average(rows, metric, decay_factor=config.decay_factor)
         levels = [row['keystone_level'] for row in rows]
         times = [row['fight_started_at'] for row in rows]
         item.update(sample_size=len(rows), sample_cap=config.sample_cap_per_spec,
                     low_sample=len(rows) < LOW_SAMPLE_THRESHOLD,
-                    average_dps=mean(dps), median_dps=median(dps), lower_dps=min(dps), highest_dps=max(dps),
+                    average_dps=weighted_avg, median_dps=median(dps), lower_dps=min(dps), highest_dps=max(dps),
                     avg_keystone_level=round(mean(levels), 1), min_keystone_level=min(levels),
                     max_keystone_level=max(levels), oldest_sample_at=min(times).isoformat(),
                     newest_sample_at=max(times).isoformat(), dungeon_breakdown=dungeon_breakdown(rows, config))
         if metric == 'hps':
-            item.update(average_hps=mean(dps), median_hps=median(dps), lower_hps=min(dps), highest_hps=max(dps))
+            item.update(average_hps=weighted_avg, median_hps=median(dps), lower_hps=min(dps), highest_hps=max(dps))
         by_role[item['role']].append(item)
     for items in by_role.values():
         _rank(items)
@@ -150,7 +152,8 @@ def build_ptr_dps_rankings_payload(config, *, samples_by_scope=None, as_of=None)
                     sample_cap_per_spec=config.sample_cap_per_spec, decay_factor=config.decay_factor,
                     decay_cap_days=config.decay_cap_days, age_unit='continuous_24h', expiration='none',
                     cutoff_at=config.cutoff_at.isoformat() if config.cutoff_at else None,
-                    dedup_scope='per_spec_dungeon_character', dedup_ignores_region=True, aggregation_weight='equal',
+                    dedup_scope='per_spec_dungeon_character', dedup_ignores_region=True,
+                    aggregation_weight='selection_score',
                     low_sample_threshold=LOW_SAMPLE_THRESHOLD),
     )
 

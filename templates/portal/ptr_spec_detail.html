@@ -38,7 +38,7 @@
         <h2>{{ summary.dungeon_name|default:'全副本综合' }}</h2>
         <details class="text-muted">
             <summary>PTR 选样口径与副本贡献</summary>
-            <p>{{ spec.metric_label }} · 按限时钥石层数和战斗时间选样，入选日志等权平均。</p>
+            <p>{{ spec.metric_label }} · 按限时钥石层数和战斗时间选样，入选日志按选样分数加权平均。</p>
             {% for source in summary.field_sources.values %}<p>{{ source }}</p>{% endfor %}
             <ul class="ptr-detail-dungeons">
                 {% for part in summary.dungeon_breakdown %}<li>{{ part.dungeon_name }} · {{ part.count }} 份</li>{% endfor %}
@@ -46,7 +46,7 @@
         </details>
         {% if summary.dps %}
         <div class="stat-cards stat-strip">
-            <div class="stat-card"><div class="stat-label">平均 {{ metric_unit|default:"DPS" }}</div><div class="stat-value">{{ summary.dps.avg|floatformat:'0g' }}</div></div>
+            <div class="stat-card"><div class="stat-label">加权平均 {{ metric_unit|default:"DPS" }}</div><div class="stat-value">{{ summary.dps.avg|floatformat:'0g' }}</div></div>
             <div class="stat-card"><div class="stat-label">中位数</div><div class="stat-value">{{ summary.dps.median|floatformat:'0g' }}</div></div>
             <div class="stat-card highlight"><div class="stat-label">最高 {{ metric_unit|default:"DPS" }}</div><div class="stat-value">{{ summary.dps.max|floatformat:'0g' }}</div></div>
             <div class="stat-card"><div class="stat-label">最低 {{ metric_unit|default:"DPS" }}</div><div class="stat-value">{{ summary.dps.min|floatformat:'0g' }}</div></div>

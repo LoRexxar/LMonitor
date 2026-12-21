@@ -122,7 +122,7 @@
         const sample = metric('样本', row.sample_size + '/' + row.sample_cap, 'mplus-rank-extra');
         if (row.low_sample) sample.append(element('small', 'ptr-rank-low', '样本不足'));
         stats.append(element('span', 'mplus-rank-tier tier-' + tierKey, tier),
-            metric('平均 ' + unit(), average, 'primary'), metric('最高 ' + unit(), peak, 'peak'), sample,
+            metric('加权 ' + unit(), average, 'primary'), metric('最高 ' + unit(), peak, 'peak'), sample,
             metric('均层', '+' + Number(row.avg_keystone_level).toFixed(1), 'mplus-rank-extra'));
         entry.append(stats);
 
@@ -131,7 +131,7 @@
         const dungeons = (row.dungeon_breakdown || []).map(part => part.dungeon_name + ' ' + part.count);
         plot.title = [identity, unit(), '最低 ' + number.format(row.lower_dps), '中位 ' + number.format(row.median_dps),
             '最高 ' + number.format(row.highest_dps), ...dungeons].join(' · ');
-        plot.setAttribute('aria-label', identity + '，平均 ' + unit() + ' ' + average + '，最高 ' + unit() + ' ' + peak);
+        plot.setAttribute('aria-label', identity + '，加权 ' + unit() + ' ' + average + '，最高 ' + unit() + ' ' + peak);
         const track = element('span', 'mplus-rank-track');
         const peakBar = element('span', 'mplus-rank-peak-bar');
         const averageBar = element('span', 'mplus-rank-average-bar');
@@ -218,10 +218,11 @@
             : `${method.decay_factor}^min(天数, ${method.decay_cap_days})`;
         pick('[data-rank-method]').textContent =
             `取 Zone ${method.zone_id} ${method.min_keystone_level} 层及以上限时战斗。连续 24 小时记为一天，分数为 ${decayTerm} × ${gain}^(层数 − ${method.min_keystone_level})。${cutoffNote}`;
-        const cap = `综合榜每专精总计最多 ${method.sample_cap_per_spec} 份，单副本榜各自最多 ${method.sample_cap_per_spec} 份。DPS 按样本等权平均。`;
+        const weighted = method.aggregation_weight === 'selection_score';
+        const cap = `综合榜每专精总计最多 ${method.sample_cap_per_spec} 份，单副本榜各自最多 ${method.sample_cap_per_spec} 份。DPS ${weighted ? '按选样分数加权平均' : '按样本等权平均'}。`;
         pick('[data-rank-dedup]').textContent = region + dedup + cap;
         pick('[data-rank-bands]').textContent =
-            `同角色类型、同统计范围内，至少有 ${method.low_sample_threshold || 5} 份样本的专精按平均 DPS 极差等分为 7 档（S–F）。样本不足的专精保留排序，档位显示为 —。`;
+            `同角色类型、同统计范围内，至少有 ${method.low_sample_threshold || 5} 份样本的专精按${weighted ? '加权平均' : '平均'} DPS 极差等分为 7 档（S–F）。样本不足的专精保留排序，档位显示为 —。`;
     }
 
     async function load() {

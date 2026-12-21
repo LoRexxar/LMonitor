@@ -25,7 +25,7 @@ from botend.services.ptr_mplus_collector import (
 from botend.services.ptr_mplus_dps_rankings import build_ptr_dps_rankings_payload
 from botend.services.ptr_mplus_selection import (
     DEFAULT_PTR_DUNGEON_TIMERS, dungeon_par_time_ms, evaluate_fight_timed, get_ptr_mplus_config,
-    score_sample, select_all_spec_samples_from_db, select_spec_samples,
+    score_sample, select_all_spec_samples_from_db, select_spec_samples, weighted_metric_average,
 )
 from botend.services.ptr_mplus_spec_stats import _enrich_ptr_logs, _log_record, build_ptr_spec_stats_payload
 from botend.services.wcl_api_budget import WclResult
@@ -158,6 +158,22 @@ class PtrMplusSelectionTests(SimpleTestCase):
         dst = ZoneInfo('America/New_York')
         started, as_of = datetime(2026, 3, 7, 12, tzinfo=dst), datetime(2026, 3, 8, 12, tzinfo=dst)
         self.assertAlmostEqual(score_sample(16, started, as_of)['age_days'], 23 / 24)
+
+    def test_weighted_metric_average_matches_selection_score_without_underflow(self):
+        recent = dict(dps=450, **score_sample(16, NOW - timedelta(days=4), NOW))
+        older = dict(dps=900, **score_sample(18, NOW - timedelta(days=10), NOW))
+        w_recent = recent['time_weight'] * recent['level_weight']
+        w_older = older['time_weight'] * older['level_weight']
+        expected = (450 * w_recent + 900 * w_older) / (w_recent + w_older)
+        self.assertAlmostEqual(weighted_metric_average([recent, older], 'dps', decay_factor=0.8), expected, places=9)
+        self.assertEqual(weighted_metric_average([recent, older], 'dps', decay_factor=1.0), 675.0)
+        ancient_a = dict(dps=500, **score_sample(16, NOW - timedelta(days=5000), NOW))
+        ancient_b = dict(dps=1000, **score_sample(15, NOW - timedelta(days=5000), NOW))
+        self.assertAlmostEqual(
+            weighted_metric_average([ancient_a, ancient_b], 'dps', decay_factor=0.8),
+            (500 * 1.0 + 1000 * 0.8) / 1.8,
+            places=9,
+        )
 
     def test_top20_dedupes_within_dungeons_and_preserves_stable_ties(self):
         rows = [

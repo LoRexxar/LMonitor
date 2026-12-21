@@ -16,7 +16,9 @@ from botend.services.ptr_mplus_dps_rankings import (
     LOW_SAMPLE_THRESHOLD, _load_snapshot, build_ptr_dps_rankings_payload, dungeon_breakdown,
     ptr_dungeon_name, ptr_mplus_snapshot_dir, ptr_spec_identity, select_ptr_rankings_samples, selected_totals,
 )
-from botend.services.ptr_mplus_selection import get_ptr_mplus_config, select_all_spec_samples_from_db
+from botend.services.ptr_mplus_selection import (
+    get_ptr_mplus_config, select_all_spec_samples_from_db, weighted_metric_average,
+)
 from botend.services.spec_stats_service import SpecStatsService, _ms_to_time
 from botend.wow.talents.metadata import TalentMetadataProvider
 from botend.wow.talents.versioning import TalentVersionResolver
@@ -91,6 +93,9 @@ def _build_spec_summary(class_name, spec_name, selected_rows, config, as_of, pro
         enriched_records=_enrich_ptr_logs(records, class_name, spec_name) if records else [],
     )
     count = len(records)
+    weighted_avg = weighted_metric_average(selected_rows, metric, decay_factor=config.decay_factor) if count else None
+    if weighted_avg is not None and isinstance(stats.get('dps'), dict):
+        stats['dps']['avg'] = weighted_avg
     stats.update(
         ptr_spec_identity(class_name, spec_name),
         metric_version=2, branch='ptr', zone_id=config.zone_id, season_name=config.season_name, generated_at=as_of.isoformat(),

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone as dt_timezone
 from math import isfinite
 from operator import itemgetter
 from pathlib import Path
+from statistics import mean
 
 from botend.constants.wow import spec_ranking_metric
 from django.db import transaction
@@ -178,6 +179,27 @@ def score_sample(keystone_level, fight_started_at, as_of, *, min_keystone_level=
                 effective_level=round(level - effective_age_days, 9),
                 time_weight=time_weight, level_weight=level_weight,
                 selection_score=round(time_weight * level_weight, 6))
+
+
+def weighted_metric_average(rows, metric, *, decay_factor=0.8):
+    """按与选样排名一致的衰减与层数权重计算指标加权均值。"""
+    pairs = []
+    for row in rows:
+        value = numeric(row.get(metric))
+        if value is None:
+            continue
+        pairs.append((value, numeric(row.get('effective_level')), numeric(row.get('selection_score'))))
+    if not pairs:
+        return None
+    if decay_factor is not None and 0 < decay_factor <= 1 and all(eff is not None for _, eff, _ in pairs):
+        max_eff = max(eff for _, eff, _ in pairs)
+        weights = [decay_factor ** (max_eff - eff) for _, eff, _ in pairs]
+    else:
+        weights = [score if score is not None and score > 0 else 1.0 for _, _, score in pairs]
+    total_weight = sum(weights)
+    if total_weight <= 0 or not isfinite(total_weight):
+        return mean(value for value, _, _ in pairs)
+    return sum(value * weight for (value, _, _), weight in zip(pairs, weights)) / total_weight
 
 
 def _sample_entry(sample):
