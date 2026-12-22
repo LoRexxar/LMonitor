@@ -1,7 +1,7 @@
 import {createCombat} from './combat.js?v=1';
-import {buildAssignments, createGuide} from './assignments.js?v=live11';
-import {createLandings} from './mechanics.js?v=live10';
-import {createHazards} from './hazards.js?v=live10';
+import {buildAssignments, createPractice, linkedTasks} from './assignments.js?v=live12';
+import {createLandings} from './mechanics.js?v=live12';
+import {createHazards} from './hazards.js?v=live12';
 // 实时回放使用与视频相同的章节帧表。音轨是唯一播放时钟，镜头和走位按显示时间更新。
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const width = 1280, height = 720;
@@ -57,7 +57,7 @@ function fullFrame(engine, ctx, time, dt, snap) {
   const id = G.selected;
   bar(0, 0, width, 57, '#07111edd');
   label(id < 0 ? '团队全景' : jobs[kind(id)] + ' · ' + id + ' 号' +
-    (G.mode === 'walk' ? (G.practice ? ' · 机制练习' : ' · 自由走位') : ''), 22, 29, 20, '#87eacf');
+    (G.mode === 'walk' ? (G.practice && !G.practice.free ? ' · 机制练习' : ' · 自由走位') : ''), 22, 29, 20, '#87eacf');
   label(bossLabel(G.time), 640, 23, 22, '#ffdc95', 'center');
   const hp = clamp(v.hp ?? 0, 0, 100);
   bar(488, 42, 304, 6, '#49272d');
@@ -120,6 +120,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     </div>
     <div class="raid3d-health" role="meter" aria-label="练习生命值" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" hidden><i></i><b>生命 100</b></div>
     <span class="raid3d-incoming" hidden></span>
+    <div class="raid3d-parallel" hidden></div>
     <div data-combat hidden></div>
     <button type="button" data-act hidden><span></span> <kbd>E</kbd></button>
     <div class="raid3d-practice" hidden>
@@ -146,6 +147,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   const flash = find('.raid3d-hit'), death = find('.raid3d-death');
   const picker = find('.raid3d-picker'), practice = find('.raid3d-practice');
   const hint = practice.querySelector('span');
+  const parallel = find('.raid3d-parallel');
   const action = find('[data-act]'), combatText = find('[data-combat]');
   let currentTask, guide, closePicker, pickTask, assignments, combat, encounterState, started = false, locating = false, canAdvance = false;
   function settle(status, reason, name = currentTask?.name) {
@@ -191,6 +193,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     hazards?.reset();
     landings?.reset();
     encounterState?.reset();
+    if (!currentTask) guide=null;
+    parallel.hidden=true;
     updateHealth(100);
     incoming.hidden = true;
     lastHit = -Infinity;
@@ -305,7 +309,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       if (media.paused) return;
       if (t < currentTask.start / 1000 - 0.05 || t > currentTask.end / 1000) return settle('failure', '未能定位到练习起点，请重练。');
       started = true;
-      guide = createGuide(currentTask, engine);
+      guide = createPractice(currentTask,assignments,engine);
       if (guide.rate<1) {
         onTraining(true,guide.rate);
         practice.querySelector('b').textContent += ' · 慢练';
@@ -321,7 +325,11 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     }
     if (seek) resetHits();
     engine.advance(beginning || rejoin || media.paused ? 0 : dt);
-    if (mode && G.mode==='walk' && !rejoin && !media.paused && !media.seeking) landings.update(t*1000);
+    if (mode && G.mode==='walk' && !rejoin && !media.paused && !media.seeking) {
+      guide ??= createPractice(null,assignments,engine,t*1000);
+      guide.prepare(t*1000);
+      landings.update(t*1000);
+    }
     function paint() {
       if (mode) {
         poses = fullFrame(engine, ctx, t, dt, seek);
@@ -369,13 +377,16 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       if (combatText.textContent !== status) combatText.textContent = status;
       if (guide && !media.paused) {
         ctx.save();
-        const text = guide.draw(ctx) || currentTask.hint;
+        const text = guide.draw(ctx) || currentTask?.hint;
         ctx.restore();
-        if (hint.textContent !== text) hint.textContent = text;
+        if (text && hint.textContent !== text) hint.textContent = text;
+        if (parallel.textContent!==guide.extra) parallel.textContent=guide.extra;
+        parallel.hidden=!guide.extra;
         updateAction();
-        if (guide.result) settle(guide.result.status, guide.result.reason);
-        else if (guide.finished || G.time > currentTask.end)
-          settle('failure', '练习时间已结束，未完成目标。');
+        if (guide.result) {
+          if (!currentTask) retryTime=guide.result.start/1000;
+          settle(guide.result.status,guide.result.reason,guide.result.name);
+        }
       }
     }
     lastDraw = now;
@@ -473,7 +484,6 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     function choose(value) {
       if (dead) lock(false);
       if (currentTask) onTraining(false);
-      guide?.reset();
       combat.reset();
       locating = started = false;
       combatText.hidden = action.hidden = true;
@@ -561,7 +571,13 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       const item = choices[instances.selectedIndex]?.item;
       onRole(role,groups,item?.id);
       goal.textContent = item?.hint || (role === null ? '先选职责，再练机制或自由走位。' : '勾选分工开始练习，也可指定队员自由走位。');
-      if (item) actors.value = item.actor;
+      if (item) {
+        actors.value = item.actor;
+        const linked=linkedTasks(item,assignments,item.actor,item.start,item.end);
+        const labels=[...new Set(linked.map(r=>r.item.egg?'接蛋搬运':r.item.type==='taunt'?'换嘲接怪':r.item.name))];
+        if (item.coil || linked.some(r=>r.item.coil)) labels.push('幽魂盘卷分摊');
+        if (labels.length) goal.textContent+=' · 同时留意'+labels.join('、');
+      }
     }
     function filterTasks() {
       const selected = new Set(Array.from(filters.querySelectorAll(':checked'), el => el.value));
@@ -778,7 +794,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     const [module, data, encounter] = await Promise.all([
       import('./' + difficulty + '-' + boss.k + (boss.k === 78 ? '.js?v=live9' : '.js?v=live10')),
       loadTracks(trackResponse),
-      boss.k === 78 ? import('./ultrax.js?v=live11') : null,
+      boss.k === 78 ? import('./ultrax.js?v=live12') : null,
     ]);
     if (signal.aborted) return;
     if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== boss.rows.length)
@@ -861,7 +877,6 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     destroy() {
       lifecycle.abort();
       combat?.reset();
-      guide?.reset();
       clearTimeout(hitTimer);
       audio?.close().catch(() => {});
       cancelAnimationFrame(raf);

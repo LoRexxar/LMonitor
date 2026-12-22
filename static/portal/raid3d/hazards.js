@@ -39,6 +39,7 @@ export function createHazards(tracks, engine) {
     G.selected === id && t >= enter && t < exit);
   const buckets = new Map();
   const cooldown = new Map();
+  const departed = new Set();
   let previous, poison, hp = 100, protectedUntil = -Infinity;
 
   function unit(id, time) {
@@ -176,6 +177,8 @@ export function createHazards(tracks, engine) {
       add(a,b,'蛇行烈焰',(p,t) => t < b && id !== G.selected && distance(p,unit(id,t)) <= 1.3,
         {period:1000,hint:'避开带火队员的移动路径。'});
     } else if (q === 1281913) {
+      add(a,b,name,(p,t)=>t<b && id!==G.selected && distance(p,unit(id,t))<=4.5,
+        {period:1000,hint:'离开队友身上的泡沫圈。'});
       add(b, b + 2800, name, (p, time) => {
         if (time >= b+2800) return false;
         const o = landing(), r = (time - b) * 0.016;
@@ -190,6 +193,8 @@ export function createHazards(tracks, engine) {
       // 手册 1295209 是全团伤害。爆炸动画半径不代表安全线。
       add(b,b,name,()=>true,{raid:true,hint:'感染移除造成全团伤害，提前留好减伤。'});
     } else if (q === 1290814) {
+      add(a,b,name,(p,t)=>t<b && id!==G.selected && distance(p,unit(id,t))<=3+6*(b-t)/(b-a),
+        {period:1000,hint:'远离携带脓液的队友，留意不断缩小的圈。'});
       add(b, b+38000, name, (p,t) => t < b+38000 && distance(p, landing()) <= 4.2,
         {period:1000, hint:'离开盘卷脓液留下的红色毒池。'});
     } else if ([1284471,1288297,1288260].includes(q)) {
@@ -229,6 +234,27 @@ export function createHazards(tracks, engine) {
       }
       return false;
     }, {period:1000, hint:frostfire ? '避开同色地面，找异色地面消除印记。' : '移出脚下的'+name+'。'});
+  }
+
+  if (D.key === 69 && D.marks?.length) {
+    // 与两场录像一致，每批粘稠囊肿的爆裂记录只终止最近的一颗。
+    const cysts=D.marks.filter(r=>r[2]===1305963).map(([,start,,id])=>
+      ({start,id,p:unit(id,start),end:D.duration})).filter(v=>v.p);
+    let last=-Infinity;
+    for (const [m,,q,id] of D.marks) {
+      if (q!==1287205 || m-last<=2000) continue;
+      last=m;
+      const p=unit(id,m);
+      if (!p) continue;
+      const nearest=cysts.filter(o=>o.start<m && o.end===D.duration)
+        .sort((a,b)=>distance(a.p,p)-distance(b.p,p))[0];
+      if (nearest) nearest.end=m;
+    }
+    for (const o of cysts) {
+      const key='1305963-'+o.id+'-'+o.start;
+      add(o.start,o.end,'粘稠囊肿',(p,t)=>t<o.end && distance(p,G.landings?.get(key) || o.p)<=4,
+        {cyst:o.id,owner:o.id,hint:'远离囊肿，放置后绕行，避免提前触发。'});
+    }
   }
 
   if (D.key === 71) {
@@ -281,15 +307,18 @@ export function createHazards(tracks, engine) {
       add(orb?.[0] ?? a,b,'诱变毒液',(p,t) => {
         if (id!==G.selected || t>=b) return false;
         const task=orb && G.practice?.orb===orb;
-        if (task ? !G.practice.picked : t<a) return false;
+        if (task ? !G.practice.picked || t<G.practice.pickedAt : t<a) return false;
         return balls.balls.some(ball=>{
           const [s,e,k,x,z]=ball;
           if (ball===orb || !(c || k) || t<s || t>=e) return false;
           return distance(p,G.ballPosition?.(ball) || {x,z})<=1.88;
         }) ||
-          balls.carry.some(([s,e,k,j]) => j !== id && (c || k) && t >= s && t < e &&
-            distance(p,unit(j,t)) <= 1.32);
-      }, {hint:'携带紫球时避开其他球，绿球主动让开紫球。'});
+          balls.carry.some(([s,e,k,j]) => {
+            if (j===id || !(c || k) || t<s || t>=e) return false;
+            const mate=unit(j,t);
+            return mate && !mate.stale && mate.hp!==0 && distance(p,mate)<=1.32;
+          });
+      }, {orb,hint:'携带紫球时避开其他球，绿球主动让开紫球。'});
     }
     for (const [kind,rows] of D.moving || []) {
       const [m,z,x] = rows[0];
@@ -400,12 +429,14 @@ export function createHazards(tracks, engine) {
     let next=Infinity, heading=0, count=0;
     for (const w of waves) {
       if (G.time<(w.start ?? w.m-2400) || G.time>=w.end) continue;
-      const along=(G.hero.x-w.p.x)*Math.sin(w.a)+(G.hero.z-w.p.z)*Math.cos(w.a);
+      const release=w.launch?.();
+      const origin=release || w.p, axis=release ? release.yaw+w.turn : w.a;
+      const along=(G.hero.x-origin.x)*Math.sin(axis)+(G.hero.z-origin.z)*Math.cos(axis);
       const at=w.m+1000*along/w.speed;
       if (at<Math.max(G.time,w.m) || at>w.end || at>G.time+6000 ||
           (w.actor===G.selected && at<w.m+400) || !w.touches(G.hero,at)) continue;
       count++;
-      if (at<next) {next=at;heading=G.yaw-w.a;}
+      if (at<next) {next=at;heading=G.yaw-axis;}
     }
     if (!count) return '';
     const side=['正前方','右前方','右侧','右后方','后方','左后方','左侧','左前方'];
@@ -418,6 +449,7 @@ export function createHazards(tracks, engine) {
     protectedUntil = -Infinity;
     poison = 0;
     cooldown.clear();
+    departed.clear();
   }
   function step(onContact) {
     if (G.mode !== 'walk') {
@@ -450,6 +482,11 @@ export function createHazards(tracks, engine) {
           if (now < (cooldown.get(e) ?? -Infinity)) continue;
           const u = (now-last.time)/delta;
           const at = {x:lerp(last.x,p.x,u),z:lerp(last.z,p.z,u),y:lerp(last.y,p.y || 0,u)};
+          if (e.cyst===G.selected && !departed.has(e)) {
+            // 放置者从中心起步，第一次离圈才开始判定回踩。
+            if (!e.test(at,now)) departed.add(e);
+            continue;
+          }
           if (!e.test(at,now)) continue;
           cooldown.set(e, e.period ? now + e.period : Infinity);
           if (e.cleanse) {

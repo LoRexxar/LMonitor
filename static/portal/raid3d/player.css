@@ -369,6 +369,21 @@
   background: #223b52;
 }
 .raid3d-practice span { display: block; margin-top: 3px; line-height: 1.35; }
+.raid3d-parallel {
+  position: absolute;
+  left: 2.5%;
+  top: 19%;
+  max-width: 44%;
+  padding: .38em .65em;
+  color: #ffe3a3;
+  border-left: 3px solid #ffba53;
+  border-radius: 3px;
+  background: #20170cec;
+  font-size: clamp(11px, 1.4cqw, 15px);
+  line-height: 1.35;
+  pointer-events: none;
+}
+.raid3d-view:has(.raid3d-death:not([hidden])) .raid3d-parallel { display: none; }
 .raid-guide .raid3d-view:has(.raid3d-practice:not([hidden])) .raid3d-tools {
   left: 2.5%;
   transform: none;

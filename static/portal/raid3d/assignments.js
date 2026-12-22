@@ -1,4 +1,4 @@
-import {addEncounters,markRule,encounterStep,suggestedDrop} from './mechanics.js?v=live10';
+import {addEncounters,markRule,encounterStep,suggestedDrop,catchOrb,soakCount} from './mechanics.js?v=live12';
 
 // 该场史诗乌拉特克的实时包只含大蛋标记。补录同场已核对的 39 次剧毒之壳。
 // 背蛋记录.csv → 获得、移除、回放槽位、硬化移除、卵坐标 x/z、首次出现。毫秒均相对开战。
@@ -67,8 +67,8 @@ const marks = {
   1295360: ['egg', '搬蛋', '恶性甲壳', '触碰蛇卵自动背起，躲开浪头'],
   1300312: ['egg', '搬蛋', '厄鳞外壳', '触碰大蛋自动背起，送往大锅'],
   1307612: ['egg', '搬蛋', '剧毒之壳', '破盾后触碰蛇卵，绕开其他携卵者的 3 码红圈，避免提前孵化'],
-  1311611: ['fang', '挣脱毒牙', '攫取毒牙', '按约定分批挣脱'],
-  1312967: ['purge', '引导清除', '易爆清除', '留意箭头方向，避开队友'],
+  1311611: ['fang', '挣脱毒牙', '攫取毒牙', '按实录分批走到毒牙断裂位置'],
+  1312967: ['purge', '引导清除', '易爆清除', '离开人群，排毒时别让绿圈盖到队友'],
 };
 const impacts = {
   1284451: ['drop', '踩水滴', '剧毒水滴', '分区接住水滴'],
@@ -104,6 +104,8 @@ export function buildAssignments(tracks, engine, waves = [], zones = []) {
   }
   for (const [t,i,j] of events?.taunts || []) {
     if (t<5000 || !isTank(i) || !(j===d.boss || (j>=31 && j<30+(d.count||1)))) continue;
+    // 同一次撕咬中的嘲讽必须连站小圈，不能另外提供一个提前通过的普通接怪任务。
+    if (j===d.boss && groups.get('wrath')?.items.some(item=>item.actor===i && item.at<=t && t<=item.end)) continue;
     add(['taunt','换嘲接怪',d.name,'接近实录接怪点，按 E 嘲讽，留在圈内稳住目标。'], i,t,t+1800);
   }
   const casts = events?.casts || [];
@@ -126,7 +128,7 @@ export function buildAssignments(tracks, engine, waves = [], zones = []) {
       for (const i of team) {
         if (crack-first < 3200) continue;
         add(['shield','转火破盾','剧毒之壳','按 E 转火卵盾，在破盾前自动命中两次。近战要贴近。'],
-          i,first,crack,{pickup:{x,z}});
+          i,first,crack,{pickup:{x,z},handoff:i===actor ? 'egg-'+actor+'-'+a : null});
       }
     }
   }
@@ -143,8 +145,16 @@ export function buildAssignments(tracks, engine, waves = [], zones = []) {
     const options=markRule(d,level,q,actor,b);
     if (!options) continue;
     const due=options.due ?? b;
-    const retreat=options.cross?2800 : options.clear?2000 : 0;
-    const hint=options.wind && level==='heroic' ? '迎风走，身后留出退路' : rule[3];
+    if (q===1312967) {
+      const launched=waves.filter(w=>w.actor===actor && w.m===b);
+      if (launched.length) {
+        options.launched=launched;
+        options.hint='带圈离队，朝空地放浪。浪消失前别让它扫到队友';
+      }
+    }
+    const retreat=options.launched ? Math.max(...options.launched.map(w=>w.end))-due
+      : options.cross ? 2800 : options.clear ? 2000 : 0;
+    const hint=options.hint || (options.wind && level==='heroic' ? '迎风走，身后留出退路' : rule[3]);
     if (retreat && due+retreat>d.duration) continue;
     add(rule,actor,a,due+retreat,{q,due,hint,...options});
   }
@@ -160,6 +170,25 @@ export function buildAssignments(tracks, engine, waves = [], zones = []) {
       add(['well','进井','紧攫深渊','轮到本组再靠井，进入井口'],actor,a,enter,{enter,goal:{x:0,z:0}});
   }
   addEncounters(tracks,engine,zones,add);
+  // 幽魂盘卷的冲击点与实绘圈一致。只将同一时刻、同一落点的交蛋与分摊联动。
+  if (d.key===78 && pose) for (const [,b,x,z,q] of d.tele || []) {
+    if (q!==1299010) continue;
+    const goal={x:x*.62,z:z*.62};
+    const inside=p=>dist(goal,p)<=10;
+    const team=ids.filter(i=>{
+      const p=pose(d.tracks[i],b);
+      return p.hp>0 && !p.stale && inside(p);
+    });
+    for (const egg of groups.get('egg')?.items || []) {
+      if (Math.abs(egg.end-b)<=50 && team.includes(egg.actor)) egg.coil={goal,at:b};
+    }
+    // 回放中凑不齐四人时，已在圈内的玩家无法替队友补位，不强加不可完成的目标。
+    for (const actor of team) {
+      if (team.length<4 || groups.get('egg')?.items.some(i=>i.actor===actor && i.at<=b && i.end>=b-50)) continue;
+      add(['coil','盘卷分摊','幽魂盘卷','进入盘卷落点 10 码，至少 4 人分摊'],actor,b,b+500,
+        {goal,impact:true,radius:10,minimum:4});
+    }
+  }
   // 每位输出队员取一段开场集火，供没有点名的队员练习跟随首领保持射程。
   const attacking = new Set();
   for (const [t,i,j] of casts) {
@@ -200,7 +229,7 @@ const verbs = {
   drop:'接水滴', bile:'接胆汁', feast:'分摊', spin:'引导', well:'进井', pair:'对球',
   wrath:'换嘲', taunt:'嘲讽', guard:'锁定坦克', shield:'转火卵盾', burst:'集火',
 };
-export function createGuide(item, engine) {
+export function createGuide(item, engine, linked=false) {
   const {D,G,camera,Vector3,pose}=engine;
   const point = new Vector3();
   const {type, at, end, ticks} = item;
@@ -221,9 +250,11 @@ export function createGuide(item, engine) {
   const open = ticks ? at : type==='taunt' ? at-1200 : combat ? at : due-2500;
   const deadline = type==='taunt' ? at+900 : due;
   const verb = verbs[type] || '就位';
-  let state, result, hits, serial, feedback, until;
+  let state, result, hits, serial, feedback, until, previous;
   function reset() {
-    state = G.practice = {egg:item.egg ? item.id : null,pair:type==='pair',orb:item.ball,flight:item.flight};
+    state = {egg:item.egg ? item.id : null,pair:type==='pair',orb:item.ball,flight:item.flight};
+    if (!linked) G.practice=state;
+    previous=null;
     result = null;
     hits = serial = until = 0;
     feedback = '';
@@ -340,6 +371,13 @@ export function createGuide(item, engine) {
   function draw(ctx) {
     if (result) return result.reason;
     const t=G.time;
+    const last=previous;
+    previous={t,x:G.hero.x,z:G.hero.z};
+    const positionAt=m=>{
+      if (!last || t<=last.t || m>=t) return G.hero;
+      const u=Math.max(0,(m-last.t)/(t-last.t));
+      return {x:last.x+(G.hero.x-last.x)*u,z:last.z+(G.hero.z-last.z)*u};
+    };
     const time = limit => (Math.max(0,limit-t)/1000/rate).toFixed(1)+' 秒';
     const cue = text => t<until ? feedback : text;
     if (combat) {
@@ -347,7 +385,7 @@ export function createGuide(item, engine) {
       if (focus && strike?.key===item.id && strike.serial!==serial && strike.time<=end) {
         serial = strike.serial;
         if (++hits===2) return success(type==='guard' ? '已连续治疗目标坦克两次。'
-          : type==='shield' ? '卵盾击破，队友可以接蛋了。' : '集火完成，两次攻击均已命中。');
+          : type==='shield' ? '已完成破盾。' : '集火完成，两次攻击均已命中。');
       }
       if (t>=end) return miss(!focus ? '未按 E '+verb+'。' : '仅命中 '+hits+' 次，提前锁定并保持射程。');
       const p = item.pickup || pose(D.tracks[item.tank ?? D.boss],t);
@@ -360,7 +398,7 @@ export function createGuide(item, engine) {
       return (t<at ? item.name+' · '+time(at)+' 后发出' : '躲开浪道 · '+time(end));
     }
     const p = target(t);
-    const inside = dist(G.hero,p)<=radius();
+    const inside = dist(positionAt(due),p)<=radius();
     if (tank) {
       ring(ctx,p,3,state.taunted ? '已接怪' : '接怪点');
       if (ticks && state.taunted && D.tracks[D.boss]) {
@@ -378,7 +416,7 @@ export function createGuide(item, engine) {
       if (!state.taunted && t>=deadline) return miss('未及时换嘲。进入小圈，倒计时结束前按 E 接怪。');
       if (ticks) {
         while (hits<ticks.length && t>=ticks[hits]) {
-          if (!inside) return miss('第 '+(hits+1)+' 次撕咬时离开小圈，团队承受了撕咬。');
+          if (dist(positionAt(ticks[hits]),p)>radius()) return miss('第 '+(hits+1)+' 次撕咬时离开小圈，团队承受了撕咬。');
           hits++;
         }
         if (hits && t-ticks[hits-1]<220) {
@@ -407,7 +445,21 @@ export function createGuide(item, engine) {
         if (t<crack) return (item.crack ? '等破盾' : '准备接蛋')+' · '+time(crack);
         return '触碰蛋身自动背起 · '+time(Math.min(at+1600,end));
       }
-      const delivered = dist(G.hero,goal)<=3;
+      if (item.coil) {
+        const {goal:spot,at:impact}=item.coil;
+        const inside=p=>dist(p,spot)<=10;
+        const mine=inside(positionAt(end));
+        const count=soakCount(engine,item,Math.min(impact,t),inside)+Number(mine);
+        if (t>=end) {
+          if (!mine) return miss('交蛋时错过幽魂盘卷。带蛋进入分摊圈，注意和其他携卵者保持间距。');
+          return success('已送达并参与幽魂盘卷分摊，共 '+count+' 人。'+(count<4?'本轮实录队友不足，团队仍有风险。':''));
+        }
+        if (t>=impact-4000) {
+          ring(ctx,spot,10,'盘卷分摊');
+          return '带蛋进圈 · '+count+' 人在内 · '+(item.volatile?'保持 3 码间距 · ':'')+time(end);
+        }
+      }
+      const delivered = dist(positionAt(end),goal)<=3;
       if (t>=end) return delivered ? success('已背蛋到达参考终点。') : miss('背蛋结束时未到达参考终点。');
       marker(ctx,goal,delivered ? mint : gold,'参考终点');
       if (t<end-3000 && !state.nearCarrier) marker(ctx,pose(path,t+900),mint,'路线');
@@ -416,7 +468,8 @@ export function createGuide(item, engine) {
       return '已背蛋 · '+instruction+' · '+time(end);
     }
     const cueText=encounterStep(item,engine,state,{
-      time,marker:(...args)=>marker(ctx,...args),edge:(p,r)=>ring(ctx,p,r,'',true),success,miss,goal,gold,mint,
+      time,marker:(...args)=>marker(ctx,...args),edge:(p,r,danger=true)=>ring(ctx,p,r,'',danger),success,miss,goal,gold,mint,
+      positionAt,last,
     });
     if (cueText!=null) return cueText;
     if (t>=due) return inside ? success('已完成'+verb+'，结算时站位正确。')
@@ -425,11 +478,125 @@ export function createGuide(item, engine) {
     return (inside ? '保持站位' : item.hint)+' · '+time(due);
   }
   function onHit(zone) {
+    if (item.ball && zone?.orb===item.ball) return miss('诱变毒液撞到了其他液滴。紫球要避开所有球，绿球要避开紫球。');
+    if (type==='cyst' && zone?.cyst!=null) return miss('碰到了粘稠囊肿。离开落点后绕开其他囊肿。');
     if (zone && (item.zone===zone || (['spin','spit','foam'].includes(type) && zone?.name===item.name && G.time>=due)))
       miss('被'+zone.name+'击中。'+item.hint+'。');
   }
   reset();
-  return {draw, reset, act, rate, onHit, get ready() { return !!action() && prompt(G.time); },
+  return {draw, reset, act, rate, onHit, get state() { return state; }, get ready() { return !!action() && prompt(G.time); },
     get action() { return action(); }, get result() { return result; },
     get finished() { return !!result; }};
+}
+
+// 一次接管只有一个玩家。职责列表决定从哪里开始，不裁掉同一玩家同时要处理的点名。
+// 转火、治疗和避险是自选教学，不能把回放中的每一次攻击都变成额外按键任务。
+export function linkedTasks(task,groups,actor,start,end) {
+  const pending=[];
+  for (const group of groups) for (const item of group.items) {
+    if (item.actor!==actor || item===task || (task && item.id===task.id)) continue;
+    if (item.at>end && item.id!==task?.handoff) continue;
+    if (['guard','burst','shield','wave','dodge'].includes(item.type)) continue;
+    const swap=item.type==='taunt' || item.type==='wrath';
+    if (swap && (!task || item.at<start || ['taunt','wrath'].includes(task.type))) continue;
+    // 接管之前已落地的技能只保留场地伤害。自由走位可自行选蛋，不强制接原队员的蛋。
+    const due=item.impact ? item.at : item.due ?? item.enter ?? item.end;
+    if (due<=start || (item.egg && !task) || ((item.egg || item.ball) && item.at<start)) continue;
+    if (item.impact && (!task || item.at<task.at || (task.egg && item.type==='coil'))) continue;
+    if (item.flight && item.flight<start) continue;
+    const open=item.impact ? item.at-2000 : item.egg || item.ball || swap ? item.start : item.at-1200;
+    pending.push({item,open,due});
+  }
+  return pending.sort((a,b)=>a.open-b.open);
+}
+
+export function createPractice(task, groups, engine, begin) {
+  const {G}=engine;
+  const main=task && createGuide(task,engine);
+  const primary=main?.state;
+  const free={free:true};
+  const pending=linkedTasks(task,groups,G.selected,task?.start ?? begin,task?.end ?? engine.D.duration);
+  const active=[];
+  let index=0, result, extra='', completed=0, pinned, delivery='';
+  const lead=main && {item:task,guide:main};
+  function prepare(t) {
+    if (result) return;
+    while (index<pending.length && pending[index].open<=t) {
+      const row=pending[index++];
+      row.guide=createGuide(row.item,engine,true);
+      active.push(row);
+    }
+    // 每个判定各有自己的计数和接触历史。只向场景投影当前携带物、配色和位移。
+    const shared=primary || free;
+    const rows=lead && !main.result ? [lead,...active] : active;
+    const egg=rows.find(r=>r.item.egg);
+    const orb=rows.find(r=>r.item.ball);
+    shared.egg=egg?.item.id;
+    shared.pair=rows.some(r=>r.item.type==='pair');
+    shared.flight=rows.find(r=>r.item.flight)?.item.flight;
+    shared.orb=orb?.item.ball;
+    if (orb) {
+      const state=orb.guide.state;
+      catchOrb(orb.item,state,G,t);
+      shared.picked=state.picked;
+      shared.pickedAt=state.pickedAt;
+    }
+    G.practice=primary || (orb || shared.pair || shared.flight ? free : null);
+  }
+  function onHit(zone) {
+    main?.onHit(zone);
+    for (const row of active) row.guide.onHit(zone);
+  }
+  function draw(ctx) {
+    const t=G.time;
+    const text=main?.draw(ctx);
+    if (main?.result && main.result.status!=='success') {
+      result=main.result;
+      return text;
+    }
+    // 主目标完成后收完正在处理的点名和指定交接，不继续串入整场之后的新任务。
+    if (main?.result && !pinned) {
+      pinned=true;
+      primary.focus=null;
+      const handoff=pending.slice(index).find(row=>row.item.id===task.handoff);
+      if (handoff) {
+        handoff.guide=createGuide(handoff.item,engine,true);
+        active.push(handoff);
+      }
+      index=pending.length;
+    }
+    let next;
+    for (let i=0;i<active.length;) {
+      const row=active[i], {item,guide}=row;
+      if (item.egg) Object.assign(guide.state,{carried:primary.carried,nearCarrier:primary.nearCarrier});
+      if (pinned && item.at>t && item.id!==task.handoff && !guide.state.picked && !guide.state.carried && !guide.state.taunted) {
+        active.splice(i,1);
+        continue;
+      }
+      const cue=guide.draw(ctx);
+      if (guide.result || t>item.end) {
+        if (guide.result?.status!=='success') {
+          result={status:guide.result?.status || 'failure',name:item.name,reason:guide.result?.reason || '未及时处理'+item.name+'。',start:item.start};
+          return result.reason;
+        }
+        if (item.id===task?.handoff) delivery=guide.result.reason;
+        completed++;
+        active.splice(i,1);
+        continue;
+      }
+      if (!next || row.due<next.due) next={...row,cue};
+      i++;
+    }
+    if (pinned && !active.length) {
+      const details=delivery || '已同时完成 '+completed+' 项机制。';
+      result=completed ? {...main.result,reason:main.result.reason+' '+details} : main.result;
+      return result.reason;
+    }
+    extra=next ? (next.item.type==='taunt'?'换嘲接怪':next.item.name)+' · '+next.cue : '';
+    return main?.result ? '主目标完成，继续处理同时发生的机制' : text;
+  }
+  const control=()=>main?.action ? main : active.find(row=>row.guide.action)?.guide;
+  return {prepare,draw,onHit,act:()=>control()?.act(),rate:main?.rate ?? 1,
+    get extra(){return extra;}, get result(){return result;},
+    get action(){return control()?.action;},get ready(){return control()?.ready;}};
 }

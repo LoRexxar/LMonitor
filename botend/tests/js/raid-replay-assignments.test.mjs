@@ -10,7 +10,7 @@ const carrier = await readFile(new URL('egg-contact.js',modules));
 const {createEggCarry} = await import('data:text/javascript;base64,'+carrier.toString('base64'));
 const source = Buffer.from((await readFile(new URL('assignments.js',modules),'utf8'))
   .replace(/\.\/mechanics\.js\?v=\w+/,uri));
-const {buildAssignments, createGuide} = await import('data:text/javascript;base64,' + source.toString('base64'));
+const {buildAssignments, createGuide, createPractice} = await import('data:text/javascript;base64,' + source.toString('base64'));
 
 function groups(battle, level='mythic') {
   const d = {duration:60000, tracks:[[],[1],[2],[3]], marks:[], casts:[], ...battle};
@@ -291,7 +291,145 @@ test('斯索拉克的劫掠安排坦克，毁伤按实际扇面分摊',()=>{
   e.kind=id=>id===2?0:1;
   assert.deepEqual(list().map(i=>[i.type,i.actor]),[['ravage',2],['maul',1]]);
   assert.equal(start('maul').frame(9000,10),'failure');
+  assert.equal(start('maul').frame(9000,1),'failure');
+  for (let i=3;i<=6;i++) {
+    e.ids.push(i);
+    e.D.tracks[i]=[{x:2,z:0,hp:100}];
+  }
   assert.equal(start('maul').frame(9000,1),'success');
+  e.D.tracks[6][0].stale=true;
+  assert.equal(start('maul').frame(9000,1),'failure');
+});
+
+test('换嘲与接刀从任一入口都要处理两件事，漏接会失败，重试不沿用上次的嘲讽',()=>{
+  const e=setup();
+  const swap={type:'taunt',name:'首领',actor:1,id:'taunt-1',at:4500,start:500,end:6300};
+  const blade={type:'ravage',name:'劫掠',actor:1,id:'ravage-1',start:1000,at:5000,end:8000,
+    contains:p=>p.x>=4,goal:{x:5,z:0},hint:'接刀'};
+  const tasks=[{items:[swap,blade,{...blade,id:'next',at:10000,end:12500},{...blade,id:'other',actor:2}]}];
+  let session;
+  const at=(t,x)=>{
+    e.G.time=t;
+    e.G.hero.x=x;
+    session.prepare(t);
+    session.draw({});
+    return session.result?.status;
+  };
+  for (const entry of [swap,blade]) {
+    session=createPractice(entry,tasks,e);
+    at(4500,0);
+    assert.equal(session.ready,true);
+    session.act();
+    assert.equal(at(6300,0),undefined);
+    assert.ok(session.extra || entry===blade);
+    assert.equal(at(8000,0),'failure');
+    session=createPractice(entry,tasks,e);
+    at(4500,0);
+    assert.equal(at(5500,0),'failure');
+    session=createPractice(entry,tasks,e);
+    at(4500,0);
+    session.act();
+    at(6300,0);
+    assert.equal(at(8000,5),'success');
+    assert.match(session.result.reason,/同时完成 1 项/);
+  }
+});
+
+test('自由走位只接管本人仍有效的点名，按落点时刻结算并给出重试起点',()=>{
+  const {e,tracks}=training(78,{marks:[[5000,7000,1312967,1],[4000,6000,1312967,2]]});
+  const tasks=buildAssignments(tracks,e);
+  function play(begin) {
+    const guide=createPractice(null,tasks,e,begin);
+    for (const [t,x] of [[begin,12],[6000,3],[7000,3]]) {
+      e.G.hero.x=x;
+      e.G.time=t;
+      guide.prepare(t);
+      guide.draw({});
+      if (t<7000) assert.equal(guide.result,undefined);
+    }
+    return guide.result;
+  }
+  assert.deepEqual([play(3000).name,play(3000).start],['易爆清除',1000]);
+  assert.equal(play(7000),undefined);
+});
+
+test('接球先按帧间轨迹拾取，撞到异色球不能再按正常交球通过',()=>{
+  const {e,tracks,list}=training(77);
+  tracks.双球={balls:[[3500,5000,1,6,0,'拾取']],carry:[[5000,10000,1,1]],cleaves:[]};
+  const item=list().find(it=>it.ball);
+  const guide=createPractice(item,[{items:[item]}],e);
+  for (const [t,x] of [[4800,0],[5200,12]]) {
+    e.G.hero.x=x;
+    e.G.time=t;
+    guide.prepare(t);
+    guide.draw({});
+  }
+  assert.ok(e.G.practice.pickedAt>4800 && e.G.practice.pickedAt<5000);
+  guide.onHit({orb:item.ball});
+  guide.draw({});
+  assert.equal(guide.result.status,'failure');
+  assert.match(guide.result.reason,/紫球/);
+});
+
+test('不稳定的瘴气按存活人数结算，不能用原玩家的旧位置凑人数',()=>{
+  const {e,start}=training(50,{marks:[[5000,9000,1288260,1]]});
+  e.ids.push(3,4);
+  e.D.tracks.push([{x:3,z:0,hp:50}],[{x:2,z:0,hp:0}]);
+  assert.equal(start('share').frame(9000,0),'failure');
+  e.D.tracks[4][0].hp=90;
+  const good=start('share');
+  assert.equal(good.frame(9000,0),undefined);
+  assert.equal(good.frame(11000,9),'success');
+  assert.equal(start('share').frame(9000,12),'failure');
+});
+
+test('易爆清除释放后仍要检查浪道扫过的队友，不能在离队时直接通过',()=>{
+  const {e,tracks}=training(78,{marks:[[5000,9000,1312967,1]]});
+  const wave={actor:1,m:9000,p:{x:15,z:0},a:0,speed:12,end:13000,touches:(p,t)=>p.x===3 && t>=10100 && t<10200};
+  const item=buildAssignments(tracks,e,[wave])[0].items[0];
+  const guide=createGuide(item,e);
+  e.G.hero.x=15;
+  e.G.time=9000;
+  guide.draw({});
+  assert.equal(guide.result,null);
+  e.G.time=13000;
+  guide.draw({});
+  assert.match(guide.result.reason,/扫到 2 号/);
+});
+
+test('破盾者随后负责搬蛋时，破盾不结算，碰蛋交接和盘卷分摊共用同一个玩家',()=>{
+  const {e,tracks}=training(78,{marks:[[8200,14500,1300312,1]],tele:[[10500,14501,0,0,1299010]]});
+  const egg=buildAssignments(tracks,e)[0].items[0];
+  Object.assign(egg,{crack:8100,pickup:{x:12,z:0}});
+  const shield={id:'shield',name:'剧毒之壳',actor:1,type:'shield',pickup:egg.pickup,
+    start:0,at:1000,end:8100,handoff:egg.id};
+  const session=createPractice(shield,[{items:[shield,egg]}],e);
+  const carry=createEggCarry([egg],e);
+  e.G.mode='walk';
+  function frame(t,x) {
+    Object.assign(e.G.hero,{x});
+    e.G.time=t;
+    session.prepare(t);
+    carry.step(t);
+    session.draw({});
+  }
+  frame(1100,12);
+  session.act();
+  for (const t of [1200,2200]) {
+    e.G.strike={key:shield.id,serial:t,time:t};
+    frame(t,12);
+  }
+  assert.equal(session.result,undefined);
+  assert.equal(e.G.practice.focus,null);
+  frame(8080,12);
+  assert.equal(e.G.practice.carried,false);
+  frame(8140,12);
+  assert.equal(e.G.practice.carried,true);
+  frame(13500,5);
+  assert.match(session.extra,/带蛋进圈/);
+  frame(14520,5);
+  assert.equal(session.result.status,'success');
+  assert.match(session.result.reason,/实录队友不足/);
 });
 
 test('双子盛宴检查整组圆心，脓液落地后须撤离',()=>{

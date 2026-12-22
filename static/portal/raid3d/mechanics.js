@@ -84,6 +84,7 @@ export function createLandings(tracks,{G,pose}) {
   function update(t) {
     const {selected,hero}=G;
     const flight=G.practice?.flight;
+    if (last && (last.id!==selected || t<last.t)) reset();
     if (flight && last && t>=flight && last.t<t) {
       const from=pose(d.tracks[selected],Math.max(flight,last.t));
       const to=pose(d.tracks[selected],t);
@@ -93,15 +94,19 @@ export function createLandings(tracks,{G,pose}) {
       }
     }
     const {x,z}=hero;
-    if (last && (last.id!==selected || t<last.t)) reset();
     if (last && last.t<t) {
       for (const [,b,q,id] of drops) {
         if (id!==selected || b<=last.t || t<b) continue;
         const u=(b-last.t)/(t-last.t);
-        map.set(q+'-'+id+'-'+b,{x:last.x+(x-last.x)*u,z:last.z+(z-last.z)*u});
+        const drop={x:last.x+(x-last.x)*u,z:last.z+(z-last.z)*u};
+        if (q===1312967) {
+          const change=(hero.yaw ?? last.yaw)-last.yaw;
+          drop.yaw=last.yaw+Math.atan2(Math.sin(change),Math.cos(change))*u;
+        }
+        map.set(q+'-'+id+'-'+b,drop);
       }
     }
-    last={id:selected,t,x,z};
+    last={id:selected,t,x,z,yaw:hero.yaw ?? 0};
   }
   return {reset,update};
 }
@@ -118,15 +123,106 @@ function green(wave,id,t) {
   return n>=1 && n<=3 ? n : null;
 }
 
+// 每个任务单独记录接管位置；只在双方有效期的交集内求相对运动首次入圈。
+function contacts(state,{hero,time:t},item,open=item.at) {
+  const prev=state.contact;
+  const last=prev && prev.t<t && prev.t>=(item.start ?? 0) ? prev : null;
+  const ignored=prev && prev.t<=t && t>=open ? prev.ignored : new Set();
+  const alive=!hero.stale && !(hero.hp<=0);
+  state.contact={x:hero.x,z:hero.z,t,ignored,alive};
+  const from=last?.alive ? last.t : t;
+  function sweep(start,end,radius,position,ignoreId) {
+    const a=Math.max(from,start,open), until=Math.min(end,item.end), b=Math.min(t,until);
+    if (!alive || a>b || a>=until) return null;
+    // 队友轨迹是曲线，分段拟合；不跨死亡、断轨或瞬移连线。
+    const steps=Math.ceil((b-a)/20);
+    let prior;
+    for (let i=0;i<=steps;i++) {
+      const m=i===steps ? b : a+(b-a)*i/steps;
+      const p=position(m);
+      if (!p) { prior=null; continue; }
+      const f=from<t ? (t-m)/(t-from) : 0;
+      const x=hero.x+(f ? (last.x-hero.x)*f : 0)-p.x;
+      const z=hero.z+(f ? (last.z-hero.z)*f : 0)-p.z;
+      const r=typeof radius==='function' ? radius(m) : radius;
+      const c=x*x+z*z-r*r;
+      // 点名瞬间已有的错误重叠须先分开，之后重新进入才算错撞。
+      if (ignoreId!=null && i===0 && (m===start || !prev) && c<=0) ignored.add(ignoreId);
+      if (ignored.has(ignoreId)) {
+        if (c<=0) continue;
+        ignored.delete(ignoreId);
+      }
+      if (prior && dist(prior.p,p)<=16) {
+        const dx=x-prior.x, dz=z-prior.z, dot=prior.x*dx+prior.z*dz;
+        const disc=dot*dot-(dx*dx+dz*dz)*prior.c;
+        if (dot<0 && disc>=0) {
+          const u=prior.c/(-dot+Math.sqrt(disc));
+          const hit=prior.m+(m-prior.m)*u;
+          if (u<=1 && hit<until) return hit;
+        }
+      }
+      if (c<=0 && m<until) return m;
+      prior={x,z,c,m,p};
+    }
+    return null;
+  }
+  return {from,sweep};
+}
+
+// 按球色变化或消毒圈起止拆分窗口，避免用当前帧的颜色回算整段。
+function contactWindows(item,ids) {
+  const {type,actor,at,end,wave}=item, windows=[];
+  for (const id of ids) {
+    if (id===actor) continue;
+    if (type==='pair') {
+      if (!wave.tags[id] || !wave.tags[actor]) continue;
+      let start=Math.max(at,wave.tags[id][0],wave.tags[actor][0]);
+      const stop=Math.min(end,wave.tags[id][1],wave.tags[actor][1]);
+      const cuts=wave.events.filter(([m,i,j])=>m>start && m<stop &&
+        (i===id || j===id || i===actor || j===actor)).map(r=>r[0]);
+      for (const e of [...cuts,stop]) {
+        const mine=green(wave,actor,start), other=green(wave,id,start);
+        if (start<e && mine && other) windows.push({id,start,e,valid:mine+other===4,total:mine+other,other});
+        start=e;
+      }
+    } else {
+      // 有圈时按双圈相交，无圈时按队员中心进入本人 2.1 码圈（1296962）。
+      let start=at;
+      for (const [a,b] of item.others.filter(r=>r[3]===id).sort((x,y)=>x[0]-y[0])) {
+        if (start<a) windows.push({id,start,e:a,valid:false});
+        if (start<b) windows.push({id,start:Math.max(a,start),e:b,valid:true});
+        start=Math.max(start,b);
+      }
+      if (start<end) windows.push({id,start,e:end,valid:false});
+    }
+  }
+  return windows;
+}
+
 export function addEncounters(tracks,{ids,pose,kind},zones,add) {
   const d=tracks.battle;
   const point=(id,t)=>pose(d.tracks[id],t);
+  // 噬灭烈焰以回响为圆心。英雄的 impact 与史诗的 hits 分别记录了实际参与者。
+  if (d.key===41 && pose) {
+    const hits=d.hits || (d.impact || []).map(([m,,i,q])=>[m,q,i]);
+    for (const [,b,q,,source] of d.casts) {
+      if (q!==1289855) continue;
+      const rows=d.adds?.[source-(d.hits ? 21 : 31)];
+      if (!rows?.length) continue;
+      const goal=pose(rows,b);
+      for (const [m,spell,i] of hits) {
+        if (spell!==q || Math.abs(m-b)>300) continue;
+        add(['cremation','烈焰分摊','噬灭烈焰','进入回响周围 10 码，至少 4 人分摊'],i,b,b+500,
+          {goal,impact:true,radius:10,minimum:4});
+      }
+    }
+  }
   for (const [a,b,q,i] of rifts(tracks)) {
     add(['rend','放圈撤离','精华撕裂','离开人群放圈，随后避开绕井移动的教徒'],i,a,b+1900,
       {q,due:b,spread:5.4,clear:5.4});
   }
   for (const [a,b,i] of tracks.events?.fires || [])
-    add(['fire','带火','蛇行烈焰','引火离队，避开队友'],i,a,b,{spread:2.4});
+    add(['fire','带火','蛇行烈焰','引火离队，沿途避开队友'],i,a,b,{spread:2.4,contact:2.4});
   for (const [a,b,,i,s,end] of gusts(tracks)) {
     if (!s) continue;
     const others=winds.filter(r=>r[3]!==i && r[4] && r[4]<end && r[5]>s);
@@ -144,12 +240,18 @@ export function addEncounters(tracks,{ids,pose,kind},zones,add) {
   }
   for (const wave of d.tox || []) {
     for (const [t,a,b,n] of wave.events) {
-      if (n!==4 || !ids.includes(a) || !ids.includes(b)) continue;
-      const x=green(wave,a,t-1), y=green(wave,b,t-1);
+      if (n!==4 || !ids.includes(a) || !ids.includes(b) || !wave.tags[a] || !wave.tags[b]) continue;
+      // 移除与合并日志可能相差一毫秒。只取本轮已确认球色的共同有效期。
+      const end=Math.min(t,wave.tags[a][1],wave.tags[b][1]);
+      const x=green(wave,a,end-1), y=green(wave,b,end-1);
       if (!x || !y || x+y!==4) continue;
+      let open=Math.max(wave.tags[a][0],wave.tags[b][0]);
+      for (const [m,i,j] of wave.events) {
+        if (m>=end) break;
+        if (i===a || i===b || j===a || j===b) open=Math.max(open,m);
+      }
       for (const [actor,partner] of [[a,b],[b,a]]) {
-        const open=Math.max(wave.tags[actor][0],wave.tags[partner][0]);
-        add(['pair','对球','螺旋毒素','接触互补队友，合计四红四绿'],actor,open,t,{wave,partner});
+        add(['pair','对球','螺旋毒素','接触互补队友，合计四红四绿'],actor,open,end,{wave,partner});
       }
     }
   }
@@ -194,10 +296,10 @@ export function addEncounters(tracks,{ids,pose,kind},zones,add) {
       goal.z+=p.z/team.length;
     }
     for (const i of team) add(['feast','分摊盛宴','贪婪盛宴','轮到本组时进金圈接下这一击'],i,m,m+500,
-      {goal,impact:true,radius:14});
+      {goal,impact:true,radius:14,minimum:4});
   }
   for (const [,b,i] of d.leaps || []) {
-    add(['leap','重击分摊','巨力重击','在落地瞬间接住本组重击'],i,b,b+500,{impact:true,radius:6});
+    add(['leap','重击分摊','巨力重击','在落地瞬间接住本组重击'],i,b,b+500,{impact:true,radius:6,minimum:3});
   }
   for (const [a,b,q,target,source,label] of d.casts) {
     if (!['','阶段'].includes(label) || target<=0 || !pose) continue;
@@ -210,7 +312,7 @@ export function addEncounters(tracks,{ids,pose,kind},zones,add) {
         if (solo ? i!==target || kind(i)!==0 : kind(i)===0) continue;
         add(solo ? ['ravage','坦克接刀','劫掠','坦克单接蓝色扇形，其他人离开正面'] :
           ['maul','正面分摊','毁伤','轮到本组时进入绿色扇形，和坦克一起接刀'],i,a,b,
-          {contains,goal:point(i,b)});
+          {contains,goal:point(i,b),minimum:solo ? 0 : 6});
       }
     }
   }
@@ -296,12 +398,19 @@ export function markRule(d,level,q,i,b) {
   switch(q) {
     case 1287427: case 1296880: case 1310881: return null;
     case 1282419: return null;
-    case 1288260: return {share:7.5,clear:7.5};
-    case 1283485: case 1299266: return {share:9,clear:9};
-    case 1290814: return {spread:4.2,clear:4.2};
+    case 1288260: return {share:7.5,clear:7.5,minimum:4};
+    case 1283485: case 1299266: {
+      // 用本轮真实承伤名单校验分组，不把模拟中的最低人数写成手册数值。
+      const spell=q===1283485 ? 1283594 : 1299296;
+      const group=new Set((d.impact || []).filter(([m,,,id])=>id===spell && Math.abs(m-b)<200).map(r=>r[2]));
+      group.delete(i);
+      return {share:9,clear:9,group,minimum:5};
+    }
+    case 1290814: return {spread:4.2,clear:4.2,contact:9};
     case 1296025: return {spread:6.3};
     case 1305963: return {spread:4,clear:4};
-    case 1281913: return {spread:4.5,clear:4.5,cross:true};
+    case 1281913: return {spread:4.5,clear:4.5,cross:true,contact:4.5};
+    case 1312967: return {spread:5};
     case 1293979: {
       const cast=d.casts.find(r=>r[2]===1291478 && r[3]===i && Math.abs(r[1]-b)<100);
       return cast ? {source:cast[4],due:cast[1],q:1291478,clear:2} : {spread:2};
@@ -309,7 +418,7 @@ export function markRule(d,level,q,i,b) {
     case 1285425: case 1285453: {
       return level==='mythic' ? null : {wind:true,route:true};
     }
-    case 1294933: return {spread:1.3};
+    case 1294933: return {spread:1.3,contact:1.3};
     default: return {};
   }
 }
@@ -339,6 +448,30 @@ export function suggestedDrop(item,engine,original) {
   return original;
 }
 
+// 画球和伤害判定都要在同一帧拿到真实的拾取时刻，不能沿用原队员的领取结果。
+export function catchOrb(item,state,G,t) {
+  if (state.picked || state.contact?.t===t) return;
+  const {sweep}=contacts(state,{hero:G.hero,time:t},item,item.open);
+  const spot=G.ballPosition?.(item.ball) || item.pickup;
+  const picked=sweep(item.open,item.at+301,1.88,()=>spot);
+  if (picked!=null && picked<=item.at+300) {
+    state.picked=true;
+    state.pickedAt=picked;
+  }
+}
+
+// 人数沿用站内日志机制检查的训练标准。接管后移除本人的旧坐标，以免一人占两个名额。
+export function soakCount({D,ids,pose},item,t,inside) {
+  let count=0;
+  for (const i of ids) {
+    if (i===item.actor || (item.group?.size && !item.group.has(i))) continue;
+    if (D.depth?.some(([,enter,exit,id])=>i===id && enter<=t && t<exit)) continue;
+    const p=pose(D.tracks[i],t);
+    if (available(p) && inside(p)) count++;
+  }
+  return count;
+}
+
 export function encounterStep(item,engine,state,ui) {
   const {D,G,pose,ids}=engine;
   const {type,at,end,actor,due=end}=item;
@@ -346,43 +479,67 @@ export function encounterStep(item,engine,state,ui) {
   const {hero,time:t}=G;
   const point=(id,m)=>pose(id>=31 ? D.adds[id-31] : D.tracks[id],m);
   const remaining=time(due);
+  const positionAt=ui.positionAt || (()=>hero);
+  const settled=positionAt(due);
   if (type==='dodge') {
     if (t>=end) return success('已躲开'+item.name+'。');
     return (t<at ? item.name+' · '+time(at)+' 后结算' : '避开'+item.name+' · '+time(end));
   }
   if (type==='well') {
-    if (t>=item.enter) return dist(hero,center)<=5.92 ? success('本组已进井，准备转火回响。') : miss('错过进井时机，轮到本组时靠近井心。');
+    if (t>=item.enter) return dist(positionAt(item.enter),center)<=5.92 ? success('本组已进井，准备转火回响。') : miss('错过进井时机，轮到本组时靠近井心。');
     marker(center,gold,'井心');
     return (t<at?'等本组进井 · '+time(at):'进入井口 · '+time(item.enter));
   }
   if (type==='pair' || type==='neutralize') {
-    const m=Math.min(t,end-1), pair=type==='pair';
-    const mine=pair ? green(item.wave,actor,m) : 0;
-    const contacts=pair ? ids.filter(id=>id!==actor && green(item.wave,id,m)) :
-      item.others.filter(([a,b])=>a<=m && m<b).map(r=>r[3]);
-    const count=j=>green(item.wave,j,m);
-    const close=contacts.map(id=>({id,p:point(id,m)})).filter(x=>available(x.p))
-      .map(x=>({...x,gap:dist(hero,x.p)})).sort((a,b)=>a.gap-b.gap);
-    const color=n=>n+' 绿 '+(4-n)+' 红';
-    const partner=close.find(o=>o.id===item.partner) || close.find(o=>!pair || mine+count(o.id)===4);
-    if (partner) marker(partner.p,gold,partner.id+' 号'+(pair?' · '+color(count(partner.id)):' · 有圈'));
+    const {from,sweep}=contacts(state,G,item), pair=type==='pair';
     if (t<at) return (pair?'准备与 '+item.partner+' 号对球':'等双方点名')+' · '+time(at);
-    if (pair && !mine) return t>=end ? miss('未完成本轮对球。') : '等球色确认 · '+remaining;
-    const radius=pair ? 3.5 : 4.2;
-    if (!state.touching) state.touching=new Set(close.filter(o=>pair && o.gap<=radius && o.id!==item.partner).map(o=>o.id));
-    for (const {gap,id} of close) {
-      if (gap>radius) { state.touching.delete(id); continue; }
-      if (state.touching.has(id) && t<end) continue;
-      if (!pair) return success('已和 '+id+' 号带圈队员接触，完成消毒。');
-      const total=mine+count(id);
-      if (total!==4) return miss('误撞 '+id+' 号，合计 '+total+' 绿 '+(8-total)+' 红。需要四红四绿。');
+    const windows=state.windows ??= contactWindows(item,ids);
+    let first,partner;
+    for (const w of windows) {
+      const {id,start,e,valid}=w;
+      if (e<=from || start>t || !D.tracks[id]?.length) continue;
+      const live=m=>{ const p=point(id,m); return available(p) ? p : null; };
+      const hit=sweep(start,e,pair?3.5:valid?4.2:2.1,live,valid?null:id);
+      if (hit!=null && (!first || hit<first.hit || (hit===first.hit && !valid))) first={...w,hit};
+      if (!valid || t>=e || t>=end) continue;
+      const p=live(t);
+      if (p && (!partner || id===item.partner || (partner.id!==item.partner && dist(hero,p)<dist(hero,partner.p))))
+        partner={...w,p};
+    }
+    if (first) {
+      const {id,total,valid}=first;
+      if (!pair) return valid ? success('已和 '+id+' 号带圈队员接触，完成消毒。')
+        : miss('误撞无圈的 '+id+' 号队员，触发毒液。绕开未被污染的队友。');
+      if (!valid) return miss('误撞 '+id+' 号，合计 '+total+' 绿 '+(8-total)+' 红。需要四红四绿。');
       return success('与 '+id+' 号合计四红四绿，已消除。');
     }
     if (t>=end) return miss(pair?'未及时碰到球色互补的队友。':'圈消失前没有碰到带圈队友。');
-    return (pair ? '你有 '+color(mine)+' · 找 '+color(4-mine) : '接触另一名带圈队友')+' · '+remaining;
+    const color=n=>n+' 绿 '+(4-n)+' 红';
+    if (partner) marker(partner.p,gold,partner.id+' 号'+(pair?' · '+color(partner.other):' · 有圈'));
+    const mine=pair && green(item.wave,actor,t);
+    if (pair && !mine) return '等球色确认 · '+remaining;
+    return (pair ? '你有 '+color(mine)+' · 找 '+color(4-mine) : '绕开无圈队员，接触另一名带圈队友')+' · '+remaining;
+  }
+  if (item.minimum && !state.drop) {
+    const deadline=item.impact ? at : due, m=Math.min(t,deadline);
+    const here=positionAt(deadline);
+    const center=item.share ? (t>=deadline && G.landings?.get(item.q+'-'+actor+'-'+deadline)) || here : goal;
+    const radius=item.share || item.radius;
+    const inside=item.contains || (p=>dist(p,center)<=radius);
+    const mine=inside(here);
+    const count=soakCount(engine,item,m,inside)+Number(mine);
+    const tally=count+' 人在内 · 需要 '+item.minimum+' 人';
+    if (t<deadline) {
+      if (item.contains || item.share) marker(goal,mine && count>=item.minimum?mint:gold,item.share?'集合位置':'接刀方向');
+      if (radius) edge(center,radius,count<item.minimum);
+      return item.hint+' · '+tally+' · '+time(deadline);
+    }
+    if (!mine) return miss('未进入'+item.name+'分摊范围。'+item.hint+'。');
+    if (count<item.minimum) return miss(item.name+'分摊人数不足。'+tally+'。');
+    if (!item.clear) return success('已完成'+item.name+'，共 '+count+' 人分摊。');
   }
   if (item.contains) {
-    const inside=item.contains(hero);
+    const inside=item.contains(settled);
     if (t>=end) return inside ? success('已进入正面，完成'+item.name+'承接。') : miss('未在扇形内接住'+item.name+'。');
     marker(goal,inside?mint:gold,inside?'已就位':'接刀方向');
     return item.hint+' · '+remaining;
@@ -390,67 +547,115 @@ export function encounterStep(item,engine,state,ui) {
   if (item.shield) {
     const shield=pose(item.shield,Math.min(t,due));
     const mate=point(item.mate,Math.min(t,due));
-    const both=dist(hero,shield)<=15 && dist(mate,shield)<=15;
+    const both=available(mate) && !shield.stale && shield.hp!==0 && dist(settled,shield)<=15 && dist(mate,shield)<=15;
     if (t>=due) return both ? success('两枚炸弹都覆盖了同一面盾。') : miss('双弹没有覆盖同一面盾。让小怪进入你的紫圈。');
     marker(shield,both?mint:gold,'双弹目标');
     return (both?'保持双弹覆盖':'让紫圈覆盖目标')+' · '+remaining;
   }
   if (type==='frostfire') {
-    const m=Math.min(t,end-1);
-    const options=item.options.filter(p=>p.s<=m && m<p.e);
-    const target=options.sort((a,b)=>dist(a,hero)-dist(b,hero))[0];
-    if (t>=at && target && dist(target,hero)<=target.radius) return success('接触异色区域，已消除'+item.name+'。');
+    const {sweep}=contacts(state,G,item);
+    let target;
+    for (const p of item.options) {
+      if (sweep(p.s,p.e,p.radius,()=>p)!=null) return success('接触异色区域，已消除'+item.name+'。');
+      if (p.s<=t && t<p.e && (!target || dist(p,hero)<dist(target,hero))) target=p;
+    }
     if (t>=end) return miss('未及时消除。'+item.hint+'。');
     marker(target || goal,gold,item.name==='燃烧烈焰'?'找冰':'找火');
     return item.hint+' · '+remaining;
   }
   if (item.ball && !state.picked) {
-    if (t>=item.open && t<=at+300 && dist(hero,item.pickup)<=1.88) state.picked=true;
-    else {
+    catchOrb(item,state,G,t);
+    if (!state.picked) {
       if (t>=at+300) return miss('未接到'+item.color+'球。球出现后直接触碰。');
       marker(item.pickup,gold,item.color+'球',true);
       return t<item.open?'提前靠近 · '+time(item.open)+' 后出球':'直接触碰'+item.color+'球 · '+time(at+300);
     }
   }
   if (item.flight) {
+    const {sweep}=contacts(state,G,item);
+    const live=(id,m)=>{
+      const p=D.tracks[id]?.length && point(id,m);
+      return available(p) ? p : null;
+    };
     if (t<item.flight) {
       marker(goal,dist(hero,goal)<=3?mint:gold,'起飞参考');
-      marker(point(item.mate,t),gold,item.mate+' 号');
+      const mate=live(item.mate,t);
+      if (mate) marker(mate,gold,item.mate+' 号');
       return '起飞后碰到同样腾空的队友 · '+time(item.flight);
     }
+    let first;
     for (const [,,,id,a,b] of item.others) {
-      if (t<a || t>b || t>end) continue;
-      const p=point(id,t);
-      if (dist(hero,p)<=3.5) return success('与同样腾空的 '+id+' 号相撞，湍流消除。');
-      if (id===item.mate) marker(p,gold,'空中相撞');
+      if (id===actor || !a || b<=a) continue;
+      const hit=sweep(Math.max(item.flight,a),b,3.5,m=>live(id,m));
+      if (hit!=null && (!first || hit<first.hit)) first={hit,id};
+      if (id===item.mate && a<=t && t<b && t<end) {
+        const p=live(id,t);
+        if (p) marker(p,gold,'空中相撞');
+      }
     }
+    if (first) return success('与同样腾空的 '+first.id+' 号相撞，湍流消除。');
     return t>=end ? miss('腾空期间没有碰到另一名湍流队员。') : '接触腾空队员 · '+time(end);
   }
   if (item.wind) {
-    if (t>=due) return dist(hero,goal)<=4 ? success('已在上风侧预留退路。') : miss('起飞前没有到达迎风位置。');
+    if (t>=due) return dist(settled,goal)<=4 ? success('已在上风侧预留退路。') : miss('起飞前没有到达迎风位置。');
     marker(goal,gold,'迎风参考');
     return item.hint+' · '+remaining;
   }
   if (!(item.spread || item.share || item.clear || item.route)) return null;
-  const landing=G.landings?.get(item.q+'-'+actor+'-'+due) ?? hero;
+  const landing=G.landings?.get(item.q+'-'+actor+'-'+due) ?? settled;
+  if (item.contact && !state.drop) {
+    const {sweep}=contacts(state,G,item);
+    const radius=item.type==='pool' ? m=>3+6*(due-m)/(due-at) : item.contact;
+    let clip;
+    for (const id of ids) {
+      if (id===actor) continue;
+      const hit=sweep(at,due,radius,m=>{
+        const p=point(id,m);
+        return available(p) ? p : null;
+      },id);
+      if (hit!=null && (!clip || hit<clip.hit)) clip={hit,id};
+    }
+    // 光环是周期伤害。记录走位风险并提示分开，不把短暂相交当作即时引爆。
+    if (clip) {
+      state.clipped=clip.id;
+      state.warnUntil=t+900;
+    }
+  }
   if (!state.drop && t>=due) {
     const team=ids.filter(i=>i!==actor).map(i=>point(i,due)).filter(available);
-    if (item.share && !team.some(p=>dist(p,landing)<=item.share)) return miss('没有队友在圈内，未能分摊。');
-    if (item.spread && team.some(p=>dist(p,landing)<item.spread)) return miss('落点覆盖了其他队员。'+item.hint+'。');
+    if (item.spread && team.some(p=>dist(p,landing)<=item.spread)) return miss('落点覆盖了其他队员。'+item.hint+'。');
     if (item.lane ? !item.lane(landing) : item.route && dist(landing,goal)>4) return miss('落点偏离了引导方向。');
     if (item.source!=null) {
       if (crossesTeam(point(item.source,due),landing,team)) return miss('喷吐路线穿过了队友。');
     }
-    if (!item.clear) return success('已完成'+item.name+'。');
+    if (!item.clear && !item.launched) return success('已完成'+item.name+'。');
     state.drop={x:landing.x,z:landing.z};
     if (item.ball) state.atDrop=state.drop;
   }
   if (state.drop) {
-    const away=dist(hero,state.drop)>item.clear;
+    if (item.launched) {
+      // 释放后的方向、离场时刻和尾流直接用本轮实绘浪头，不用静态扇形代替。
+      const stop=Math.min(t,end);
+      const from=state.checked ?? due;
+      const samples=Math.max(1,Math.ceil((stop-from)/20));
+      for (let i=1;i<=samples;i++) {
+        const m=from+(stop-from)*i/samples;
+        for (const id of ids) {
+          if (id===actor) continue;
+          const p=point(id,m);
+          if (available(p) && item.launched.some(w=>w.touches(p,m)))
+            return miss('你放出的浪扫到 '+id+' 号队员。离开人群，朝空地放浪。');
+        }
+      }
+      state.checked=stop;
+      return t>=end ? success('清除完成，浪头没有扫到队友。') : '已放浪 · 避开交叉浪 · '+time(end);
+    }
+    const away=dist(positionAt(end),state.drop)>item.clear;
     if (item.share || item.type==='cyst' || item.type==='orb') edge(state.drop,item.clear);
     if (t>=end) return away ? success('已完成'+item.name+'并安全撤离。') : miss('落点正确，但未及时离开危险区。');
     return (away?'留在安全位置':item.cross?'斜向离开十字喷射':'立即撤离落点')+' · '+time(end);
   }
   marker(goal,gold,item.lane?'引刀方向':item.spread?'分散参考':'实录参考');
+  if (state.warnUntil>t) return '远离 '+state.clipped+' 号队员 · '+remaining;
   return (item.ball?'已接到'+item.color+'球 · 前往引刀位置':item.hint)+' · '+remaining;
 }

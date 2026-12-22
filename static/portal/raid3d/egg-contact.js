@@ -76,12 +76,13 @@ export function createEggCarry(eggs, {D,G,pose}) {
     if (G.practice?.egg) G.practice.carried = G.practice.nearCarrier = false;
   }
   function step(t) {
-    const {hero,practice,selected} = G;
-    if (G.mode !== 'walk' || !hero || (practice && !practice.egg)) {
+    const {hero,selected} = G;
+    const practice=G.practice?.egg ? G.practice : null;
+    if (G.mode !== 'walk' || !hero) {
       reset();
       return null;
     }
-    if (!last || last.hero !== hero || last.practice !== practice || t < last.t) reset();
+    if (!last || last.hero !== hero || last.egg !== practice?.egg || t < last.t) reset();
     if (failure) return null;
     if (!carried) {
       for (const item of eggs) {
@@ -107,7 +108,7 @@ export function createEggCarry(eggs, {D,G,pose}) {
         practice.carried = true;
       } else if (t >= carried.end) carried = null;
     }
-    last = {hero,practice,t,x:hero.x,z:hero.z};
+    last = {hero,egg:practice?.egg,t,x:hero.x,z:hero.z};
     return carried;
   }
   return {step,reset,get failure() { return failure; }};

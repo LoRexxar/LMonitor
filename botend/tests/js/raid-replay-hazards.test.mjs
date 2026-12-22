@@ -211,6 +211,52 @@ test('坦克也不能硬吃浪墙，致死只扣剩余血量', () => {
 const table = await readFile(new URL('../../../static/portal/raid3d/ultrax-waves.js', import.meta.url));
 const {filmWaves} = await import('data:text/javascript;base64,' + table.toString('base64'));
 
+test('队员放浪按真实释放点和朝向锁定，拒绝用原路线判伤，重试后复原',()=>{
+  const G={landings:new Map()};
+  const wave=filmWaves(G).find(w=>w.actor && !w.turn);
+  const t=wave.m+1000;
+  const original=wave.sample(t);
+  G.landings.set('1312967-'+wave.actor+'-'+wave.m,{x:0,z:0,yaw:Math.PI/2});
+  const actual=wave.sample(t);
+  assert.equal(actual.x,wave.speed);
+  assert.ok(Math.abs(actual.z)<1e-6);
+  assert.equal(wave.touches(actual,t),true);
+  assert.equal(wave.touches(original,t),false);
+  G.landings.clear();
+  assert.deepEqual(wave.sample(t),original);
+});
+
+test('囊肿允许放置者首次撤离，随后回踩和其他人接触都受击，爆裂后消失',()=>{
+  const {at,G,reset}=fight({casts:[],marks:[[1000,2000,1305963,2],[5000,5100,1287205,1]]});
+  at(1900,0,12);
+  assert.equal(at(2100,0,12),null);
+  assert.equal(at(2500,6,12),null);
+  assert.equal(at(2800,0,12).name,'粘稠囊肿');
+  reset();
+  G.selected=1;
+  at(1900,0,12);
+  assert.equal(at(2200,0,12).name,'粘稠囊肿');
+  reset();
+  at(5100,0,12);
+  assert.equal(at(5400,0,12),null);
+});
+
+test('泡沫和收缩中的脓液在落地前就能碰伤旁人，同一圈不误伤携带者',()=>{
+  for (const [key,q,x] of [[59,1281913,4],[71,1290814,7]]) {
+    const {at,G,reset}=fight({key,casts:[],marks:[[1000,5000,q,1]],book:{[q]:['移动点名']}});
+    at(900,x,12);
+    assert.equal(at(1100,x,12).name,'移动点名');
+    reset();
+    if (key===71) {
+      at(4200,x,12);
+      assert.equal(at(4500,x,12),null);
+    }
+    G.selected=1;
+    at(900,x,12);
+    assert.equal(at(1100,x,12),null);
+  }
+});
+
 test('录像每条浪头的预告安全、实体致死，缺口不连接，浪尾消失后不再命中', () => {
   const waves = filmWaves();
   assert.equal(waves.length,110);
@@ -276,7 +322,7 @@ test('个人落点在创建后动态读取，切回实录、驱散和清场即�
     [59,1281913,500],[64,1296025,0],[71,1290814,1000],[77,1310881,0]]) {
     const {G,hazards}=fight({key,casts:[[2000,3000,1284588,-1,0,'阶段']],
       marks:[[100,1000,q,1]],book:{[q]:['标记']}});
-    const zone=hazards.zones[0], t=1000+dt, z=q===1281913?20:12;
+    const zone=hazards.zones.find(s=>s.start>=1000), t=1000+dt, z=q===1281913?20:12;
     assert.equal(zone.test({x:0,z},t),true,String(q));
     G.landings=new Map([[q+'-1-1000',{x:40,z:12}]]);
     assert.equal(zone.test({x:0,z},t),false);
@@ -461,11 +507,13 @@ test('泡沫按新落点的十字臂扣血，爆炸感染按全团伤害处理',
   G.landings=new Map([['1281913-2-1000',{x:30,z:10}],['1295173-1-2000',{x:30,z:20}]]);
   at(900,30,10);
   assert.equal(at(1001,30,10),null);
-  assert.equal(hazards.zones[0].test({x:38,z:18},1500),false);
-  assert.ok(hazards.zones[0].test({x:38,z:10},1500));
-  assert.equal(at(1500,38,10).zone,hazards.zones[0]);
+  const [carrier,spray,blast]=hazards.zones;
+  assert.equal(carrier.test({x:0,z:12},800),false);
+  assert.equal(spray.test({x:38,z:18},1500),false);
+  assert.ok(spray.test({x:38,z:10},1500));
+  assert.equal(at(1500,38,10).zone,spray);
   assert.equal(at(1600,39.6,10),null);
-  assert.equal(hazards.zones[1].test({x:30,z:26},2000),true);
-  assert.equal(hazards.zones[1].test({x:130,z:126},2000),true);
+  assert.equal(blast.test({x:30,z:26},2000),true);
+  assert.equal(blast.test({x:130,z:126},2000),true);
   assert.equal(at(2000,130,126).damage,5);
 });

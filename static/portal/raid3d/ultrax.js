@@ -1,6 +1,6 @@
 import * as T from './three.module.min.js';
-import {createEggCarry,eggClearance,eggRadius} from './egg-contact.js?v=live11';
-import {filmWaves,section} from './ultrax-waves.js?v=live9';
+import {createEggCarry,eggClearance,eggRadius} from './egg-contact.js?v=live12';
+import {filmWaves,section} from './ultrax-waves.js?v=live12';
 
 // 与教学片相同的蛋壳、护盾和浪头截面。只在乌拉特克场景装入。
 const clamp=n=>Math.min(1,Math.max(0,n)),flat=color=>new T.MeshBasicMaterial({color});
@@ -80,11 +80,11 @@ function drawWave(o,x,z,A,width,life,seed,span){
  })
 }
 
-export function prepareWaves({D,waves},level) {
+export function prepareWaves({D,waves,G},level) {
   // 只绑定同一场击杀。英雄录像的波列由英雄场景自身生成。
   if (level!=='mythic') return;
   if (D.duration!==596358 || !D.casts.some(([,m,q])=>m===37876 && q===1298570)) throw Error('浪潮与录像不匹配');
-  waves.push(...filmWaves());
+  waves.push(...filmWaves(G));
 }
 
 export function attachEncounter(engine,level,assignments) {

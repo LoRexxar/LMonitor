@@ -114,17 +114,20 @@ const rows = [
   ["队员",583638,588659,-36.84,16.279,1.094881,0,5.85,82,0,17,11.8,0.26727],
 ];
 
-export function filmWaves() {
+export function filmWaves(G) {
   return rows.map(([source,start,m,x,z,a,offset,width,range,lead,actor,speed,turn]) => {
-    const dx = Math.sin(a), dz = Math.cos(a);
-    const p = {x:x+dx*lead+dz*offset, z:z+dz*lead-dx*offset};
+    const p = {x:x+Math.sin(a)*lead+Math.cos(a)*offset, z:z+Math.cos(a)*lead-Math.sin(a)*offset};
+    const key = actor && '1312967-'+actor+'-'+m;
+    const launch = () => key && G?.landings?.get(key);
     const seed = offset+60+m*.01+a*4;
     const end = m+(range-lead)*1000/speed;
     // 离开预警后原点与方向锁定。走位和镜头不会重新瞄准浪头。
     function sample(t, poses) {
       if (t < start || t > end) return null;
       const life = (t-m)/1000;
-      let X=p.x+dx*life*speed, Z=p.z+dz*life*speed, angle=a;
+      const release=launch();
+      let angle=release ? release.yaw+turn : a;
+      let X=(release || p).x+Math.sin(angle)*life*speed, Z=(release || p).z+Math.cos(angle)*life*speed;
       if (life<0) {
         const unit = actor && poses?.[actor];
         if (unit) angle = unit.yaw+turn;
@@ -139,6 +142,7 @@ export function filmWaves() {
       if (t<m) return false;
       const f=sample(t);
       if (!f) return false;
+      const dx=Math.sin(f.angle),dz=Math.cos(f.angle);
       const u=(point.x-f.x)*dz-(point.z-f.z)*dx;
       if (Math.abs(u)>width/2) return false;
       const depth=(point.x-f.x)*dx+(point.z-f.z)*dz;
@@ -149,7 +153,7 @@ export function filmWaves() {
       const scale=left.scale+(right.scale-left.scale)*(column-i);
       return depth>=shift-4.8*scale && depth<=shift+1.96*scale;
     }
-    return {source,start,m,end,p,a,width,actor,speed,seed,sample,touches};
+    return {source,start,m,end,p,a,width,actor,speed,seed,sample,touches,launch,turn};
   });
 }
 
