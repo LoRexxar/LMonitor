@@ -1,0 +1,187 @@
+"""团本回放独立入口、片源隔离与离线发布校验。"""
+
+import hashlib
+from io import BytesIO
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
+
+from django.contrib.auth.models import AnonymousUser
+from django.http import Http404
+from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.urls import Resolver404, resolve, reverse
+
+from botend.portal import raid_replays
+from botend.services.raid_replay_catalog import playback
+from tools import publish_raid_replays as publisher
+
+
+CONFIG = {"base_url": "https://cdn.example.org/"}
+VIDEO = b"\x00\x00\x00\x20ftypisom" + bytes(range(256)) * 1024
+DIGEST = hashlib.sha256(VIDEO).hexdigest()
+
+
+def groups():
+    return [
+        {"raid": raid, "difficulty": difficulty, "bosses": [
+            {"k": 78, "films": {v: f"{v}.mp4" for v in variants}}
+        ]}
+        for raid, difficulty, variants in [
+            ("first", "mythic", ("lesson", "quiet", "full")),
+            ("first", "heroic", ("full",)),
+            ("second", "heroic", ("lesson", "quiet", "full")),
+        ]
+    ]
+
+
+@override_settings(OSS_CONFIG=CONFIG)
+class RaidReplaysTests(SimpleTestCase):
+    def setUp(self):
+        self.request = RequestFactory().get(reverse("raid_replays"))
+        self.request.user = SimpleNamespace(is_authenticated=True, is_active=True, is_superuser=True)
+        self.request._character_menu_context = {"authenticated": True, "shortcuts": []}
+
+    def test_independent_route_and_login(self):
+        url = self.request.path
+        self.assertEqual(url, "/portal/raid-replays/")
+        self.assertIs(resolve(url).func, raid_replays.index)
+        self.request.user = AnonymousUser()
+        with patch.object(raid_replays, "catalog") as catalog:
+            self.assertEqual(raid_replays.index(self.request).status_code, 302)
+            catalog.assert_not_called()
+        for suffix in ("roles/", "first/mythic/78/full/"):
+            with self.assertRaises(Resolver404):
+                resolve(url + suffix)
+
+    def test_authenticated_page(self):
+        items = groups()
+        for _, films, variant, prefix in publisher.clips(items):
+            films[variant] = prefix + DIGEST + ".mp4"
+        with patch.object(raid_replays, "CATALOG") as catalog:
+            catalog.read_bytes.return_value = json.dumps(items).encode()
+            response = raid_replays.index(self.request)
+        self.assertIn("noindex", response["X-Robots-Tag"])
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertContains(response, 'name="robots" content="noindex')
+        self.assertContains(response, 'controlslist="nodownload"')
+        self.assertNotContains(response, " download=")
+        self.assertContains(response, f"https://cdn.example.org/raid-replays/first/heroic/78/full-{DIGEST}.mp4")
+        self.assertNotContains(response, "first/heroic/78/lesson-")
+        self.assertContains(response, "second/heroic/78/lesson-")
+
+    def test_invalid_origin_or_key_fails_closed(self):
+        for base in ("", "http://cdn.example.org", "https://a@b", "https://a?x"):
+            with self.assertRaises(ValueError):
+                publisher.public_base({"base_url": base})
+        for bad in ("../lesson.mp4", "https://evil.example.org/film.mp4",
+                    f"raid-replays/first/heroic/78/lesson-{DIGEST}.mp4"):
+            items = groups()
+            items[0]["bosses"][0]["films"]["lesson"] = bad
+            with self.assertRaises(ValueError):
+                playback(items, CONFIG)
+        with patch.object(raid_replays, "CATALOG") as catalog:
+            catalog.read_bytes.side_effect = FileNotFoundError
+            with self.assertRaises(Http404):
+                raid_replays.catalog()
+
+
+class PublishTests(SimpleTestCase):
+    def setUp(self):
+        self.store = publisher.Store.__new__(publisher.Store)
+        self.store.sdk = Mock()
+        self.store.uploader = Mock()
+        self.store.bucket = "example"
+        self.store.base = "https://cdn.example.org"
+        self.head = SimpleNamespace(status_code=200, content_length=len(VIDEO),
+                                    content_type="video/mp4", metadata={"sha256": DIGEST})
+        self.store.head = Mock(return_value=self.head)
+        self.source = Path("目录.json")
+        self.clip = Path("full.mp4")
+
+    def test_checkpoint_and_versioning_guard(self):
+        sdk = Mock()
+        client = sdk.Client.return_value
+        result = client.invoke_operation.return_value
+        result.status_code = 200
+        result.http_response.content = b"<VersioningConfiguration/>"
+        checkpoint = Path("checkpoints")
+        config = dict(CONFIG, bucket_name="bucket", region="cn-beijing", access_key_id="id", access_key_secret="test")
+        with patch.dict("sys.modules", alibabacloud_oss_v2=sdk), patch.object(Path, "mkdir"):
+            publisher.Store(config, checkpoint)
+            cfg = sdk.Client.call_args.args[0]
+            self.assertFalse(cfg.disable_ssl)
+            self.assertTrue(cfg.endpoint.startswith("https://"))
+            options = client.uploader.call_args.kwargs
+            self.assertTrue(options["enable_checkpoint"] and options["leave_parts_on_error"])
+            self.assertEqual(Path(publisher.os.path.dirname(options["checkpoint_dir"])), checkpoint)
+            result.http_response.content = b"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"
+            with self.assertRaises(publisher.PublishError):
+                publisher.Store(config, checkpoint)
+            client.uploader.assert_called_once()
+
+    def test_resume_and_public_playback_ranges(self):
+        def get(url, **kwargs):
+            self.assertEqual(url, "https://cdn.example.org/key")
+            self.assertFalse(kwargs["allow_redirects"])
+            left, right = map(int, kwargs["headers"]["Range"][6:].split("-"))
+            response = MagicMock()
+            response.__enter__.return_value = response
+            response.status_code = 206
+            response.headers = {"Content-Type": "video/mp4", "Content-Range": f"bytes {left}-{right}/{len(VIDEO)}"}
+            response.raw = BytesIO(VIDEO[left:right + 1])
+            return response
+
+        self.store.head.side_effect = [None, self.head, self.head]
+        with patch.object(Path, "open", side_effect=lambda *a: BytesIO(VIDEO)), patch.object(
+            publisher.requests, "get", side_effect=get
+        ) as requests:
+            for _ in range(2):
+                self.store.ensure(self.clip, "key", DIGEST, len(VIDEO))
+        self.assertEqual(requests.call_count, 6)
+        self.store.uploader.upload_file.assert_called_once()
+        self.store.sdk.PutObjectRequest.assert_called_once_with(
+            bucket="example", key="key", content_type="video/mp4", forbid_overwrite=True,
+            metadata={"sha256": DIGEST}, cache_control="public, max-age=31536000, immutable",
+        )
+
+    def test_conflict_and_bad_ranges_block_publication(self):
+        for field, value in (("metadata", {}), ("content_length", 4), ("content_type", "text/html")):
+            with patch.object(self.head, field, value), self.assertRaises(publisher.PublishError):
+                self.store.ensure(self.clip, "key", DIGEST, len(VIDEO))
+        self.store.uploader.upload_file.assert_not_called()
+        with patch.object(Path, "open", return_value=BytesIO(VIDEO)), patch.object(
+            publisher.requests, "get"
+        ) as get, self.assertRaises(publisher.PublishError):
+            result = get.return_value.__enter__.return_value
+            result.status_code = 206
+            result.headers = {"Content-Type": "video/mp4", "Content-Range": f"bytes 0-65535/{len(VIDEO)}"}
+            result.raw = BytesIO(b"wrong")
+            self.store.ensure(self.clip, "key", DIGEST, len(VIDEO))
+
+    def test_partial_then_complete_atomic_catalog(self):
+        store = Mock()
+        raw = json.dumps(groups()).encode()
+        stat = SimpleNamespace(st_size=len(VIDEO), st_mtime_ns=1)
+        with (patch("builtins.print"), patch.object(Path, "resolve", lambda path, **kw: path.absolute()),
+              patch.object(Path, "read_bytes", return_value=raw),
+              patch.object(Path, "is_file", return_value=True),
+              patch.object(Path, "stat", return_value=stat),
+              patch.object(Path, "open", side_effect=lambda *a: BytesIO(VIDEO)),
+              patch.object(publisher.tempfile, "NamedTemporaryFile") as temp,
+              patch.object(publisher.os, "fsync"), patch.object(publisher.os, "replace") as replace):
+            publisher.publish(self.source)
+            publisher.publish(self.source, store, ["heroic"], ["full"])
+            self.assertEqual(store.ensure.call_count, 2)
+            store.ensure.side_effect = publisher.PublishError("回读失败")
+            with self.assertRaises(publisher.PublishError):
+                publisher.publish(self.source, store)
+            temp.assert_not_called()
+            replace.assert_not_called()
+            store.ensure.side_effect = None
+            publisher.publish(self.source, store)
+            tmp = temp.return_value.__enter__.return_value
+            replace.assert_called_once_with(tmp.name, publisher.CATALOG)
+            items = json.loads(tmp.write.call_args.args[0])
+            self.assertEqual(len(set(call.args[1] for call in store.ensure.call_args_list)), 7)
+            playback(items, CONFIG)

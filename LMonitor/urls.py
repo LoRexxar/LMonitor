@@ -144,6 +144,7 @@ from botend.mythic_planner.api import (
 )
 from botend.dashboard.mythic_composition import composition_search
 from botend.dashboard import combat_logs
+from botend.portal import raid_replays
 from botend.dashboard.permissions import dashboard_permission_required
 from botend.mythic_planner.views import (
     DashboardMythicPlannerPositionsView,
@@ -185,6 +186,7 @@ urlpatterns = [
     path('api/dashboard/ai-providers/<str:provider_key>/', AIProviderManagementAPIView.as_view(), name='dashboard_ai_provider_detail'),
     path('api/site-analytics/collect/', CollectView.as_view(), name='site_analytics_collect'),
     path('api/dashboard/site-analytics/', AnalyticsAPIView.as_view(), name='dashboard_site_analytics'),
+    path('portal/raid-replays/', raid_replays.index, name='raid_replays'),
     path('portal/combat-logs/', include('botend.portal.combat_urls')),
     path('portal/characters/', my_characters, name='my_character_bindings'),
     path('auth/characters/', my_characters),

@@ -1,0 +1,58 @@
+"""离线包与网站共用副本结构，正式目录仅保存不可变的 OSS 对象键。"""
+
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
+CATALOG = Path(__file__).resolve().parents[1] / "data" / "raid_replays.json"
+VARIANTS = ("lesson", "quiet", "full")
+
+
+def public_base(config):
+    base = (config.get("base_url") or "").rstrip("/")
+    url = urlsplit(base)
+    if (url.scheme != "https" or not url.hostname or url.username is not None
+            or url.query or url.fragment or re.search(r"[\s\\?#]", base)):
+        raise ValueError("OSS_CONFIG 需要可信的 HTTPS 公开地址")
+    return base
+
+
+def clips(groups):
+    seen = set()
+    if not isinstance(groups, list) or not groups:
+        raise ValueError("回放目录为空")
+    for group in groups:
+        raid, difficulty = group["raid"], group["difficulty"]
+        if not all(re.fullmatch(r"[a-zA-Z0-9_-]+", part) for part in (raid, difficulty)):
+            raise ValueError("无效的副本或难度")
+        identity = raid, difficulty
+        if identity in seen or not group["bosses"]:
+            raise ValueError("重复或空的副本难度")
+        seen.add(identity)
+        bosses = set()
+        for boss in group["bosses"]:
+            key, films = boss["k"], boss["films"]
+            if type(key) is not int or key <= 0 or key in bosses:
+                raise ValueError("重复或无效的首领编号")
+            bosses.add(key)
+            if not films.get("full") or set(films).difference(VARIANTS) or (
+                "quiet" in films and "lesson" not in films
+            ):
+                raise ValueError("片源组合不完整")
+            for field in ("guide", "log"):
+                if boss.get(field) and not boss[field].startswith("https://"):
+                    raise ValueError("参考链接必须使用 HTTPS")
+            for variant, value in films.items():
+                if not isinstance(value, str) or not value:
+                    raise ValueError("空片源")
+                yield difficulty, films, variant, f"raid-replays/{raid}/{difficulty}/{key}/{variant}-"
+
+
+def playback(groups, config):
+    base = public_base(config)
+    for _, films, variant, prefix in clips(groups):
+        key = films[variant]
+        if not re.fullmatch(re.escape(prefix) + r"[0-9a-f]{64}\.mp4", key):
+            raise ValueError("片源与目录不匹配")
+        films[variant] = f"{base}/{key}"
+    return groups
