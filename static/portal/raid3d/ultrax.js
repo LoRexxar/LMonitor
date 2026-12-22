@@ -100,9 +100,10 @@ export function attachEncounter(engine,level,assignments) {
     ...eggModel(arena,!!item.big),
   }));
   const water=[];
-  let warning='';
+  let warning='', heldEgg=null;
   G.encounter=(t,poses)=>{
     const walk=G.mode==='walk', hero=G.hero, carried=carry.step(t);
+    heldEgg=carried;
     let closest=Infinity, neighbour;
     const sec=t/1000;
     for (const {item,spot,root,body,shield,danger} of shells) {
@@ -149,5 +150,6 @@ export function attachEncounter(engine,level,assignments) {
     }
     for (;k<water.length;k++) water[k].shape.visible=false;
   };
-  return {reset:carry.reset, get warning() { return warning; }, get failure() { return carry.failure; }};
+  return {reset(){heldEgg=null;carry.reset();}, get heldEgg(){return heldEgg;},
+    get warning() { return warning; }, get failure() { return carry.failure; }};
 }

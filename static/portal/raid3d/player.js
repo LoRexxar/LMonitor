@@ -1,6 +1,7 @@
 import {createCombat} from './combat.js?v=1';
-import {buildAssignments, createPractice, linkedTasks} from './assignments.js?v=live12';
-import {createLandings} from './mechanics.js?v=live12';
+import {buildAssignments, createPractice, linkedTasks} from './assignments.js?v=live13';
+import {createLandings} from './mechanics.js?v=live13';
+import {createAvoidance} from './avoidance.js?v=live13';
 import {createHazards} from './hazards.js?v=live12';
 // 实时回放使用与视频相同的章节帧表。音轨是唯一播放时钟，镜头和走位按显示时间更新。
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -165,7 +166,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     action.disabled = media.paused || media.seeking || !guide?.ready;
     if (action.firstElementChild.textContent !== label) action.firstElementChild.textContent = label;
   }
-  let hazards, landings, dead = false, rejoin = false, hitTimer;
+  let hazards, landings, avoidance, dead = false, rejoin = false, hitTimer;
   let retryTime = 0, protectedUntil = 0, lastHit = -Infinity, releaseInputs;
   let audio;
   // 由走位手势解锁音频，沿用播放器静音设置。反馈音短于一句旁白。
@@ -190,6 +191,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     health.classList.toggle('critical',hp<=30);
   }
   function resetHits() {
+    avoidance?.reset();
     hazards?.reset();
     landings?.reset();
     encounterState?.reset();
@@ -483,7 +485,10 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     }
     function choose(value) {
       if (dead) lock(false);
-      if (currentTask) onTraining(false);
+      if (currentTask) {
+        onTraining(false);
+        onRole(role,groups,null);
+      }
       combat.reset();
       locating = started = false;
       combatText.hidden = action.hidden = true;
@@ -623,6 +628,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     }
     closePicker = () => {
       picker.hidden = true;
+      // 预选只在选择器内有效。保留职责和完整目录，开练时由 train 标记实际任务。
+      onRole(role,groups,null);
       opener.setAttribute('aria-expanded', 'false');
       stage.inert = tools.inert = actions.inert = practice.inert = false;
       stage.focus({preventScroll:true});
@@ -794,7 +801,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     const [module, data, encounter] = await Promise.all([
       import('./' + difficulty + '-' + boss.k + (boss.k === 78 ? '.js?v=live9' : '.js?v=live10')),
       loadTracks(trackResponse),
-      boss.k === 78 ? import('./ultrax.js?v=live12') : null,
+      boss.k === 78 ? import('./ultrax.js?v=live13') : null,
     ]);
     if (signal.aborted) return;
     if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== boss.rows.length)
@@ -808,11 +815,15 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     listen(stage, 'webglcontextlost', () => fail('图形环境已断开'));
     engine = module.create(stage, hud, tracks);
     encounter?.prepareWaves(engine,difficulty);
+    avoidance = createAvoidance(engine);
+    // 引擎导出只读。练习判定统一从同一个位置读取器采样，原始轨迹仍供回放使用。
+    engine = Object.create(engine,{pose:{value:avoidance.pose}});
     landings = createLandings(tracks,engine);
     hazards = createHazards(tracks, engine);
     assignments = buildAssignments(tracks,engine,hazards.waves,hazards.zones);
     encounterState = encounter?.attachEncounter(engine,difficulty,assignments);
     combat = createCombat(tracks, engine);
+    avoidance.bind(assignments,encounterState);
     engine.G.outputMovie = true;
     engine.G.running = false;
     draw(performance.now(), initialTime());

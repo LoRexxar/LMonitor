@@ -1,4 +1,4 @@
-import {addEncounters,markRule,encounterStep,suggestedDrop,catchOrb,soakCount} from './mechanics.js?v=live12';
+import {addEncounters,markRule,encounterStep,suggestedDrop,catchOrb,soakCount} from './mechanics.js?v=live13';
 
 // 该场史诗乌拉特克的实时包只含大蛋标记。补录同场已核对的 39 次剧毒之壳。
 // 背蛋记录.csv → 获得、移除、回放槽位、硬化移除、卵坐标 x/z、首次出现。毫秒均相对开战。

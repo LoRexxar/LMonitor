@@ -112,7 +112,7 @@ export function createLandings(tracks,{G,pose}) {
 }
 
 // 只在两端都有实录球色时分配。层数为绿球数，记录缺失或已合并的队员不参与碰撞。
-function green(wave,id,t) {
+export function green(wave,id,t) {
   const tag=wave.tags[id];
   if (!tag || t<tag[0] || t>=tag[1]) return null;
   let n=wave.initial?.[id];
