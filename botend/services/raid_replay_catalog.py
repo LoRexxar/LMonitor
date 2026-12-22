@@ -56,3 +56,25 @@ def playback(groups, config):
             raise ValueError("片源与目录不匹配")
         films[variant] = f"{base}/{key}"
     return groups
+
+
+def attach_live(groups, config, manifest):
+    """仅启用与已验证视频坐标一致且四项齐全的实时资源。"""
+    base = public_base(config)
+    for group in groups:
+        for boss in group["bosses"]:
+            boss.pop("live", None)
+            identity = f"{group['raid']}/{group['difficulty']}/{boss['k']}"
+            assets = manifest.get(identity) if isinstance(manifest, dict) else None
+            if not isinstance(assets, dict):
+                continue
+            urls = {}
+            for kind in ("data", *VARIANTS):
+                key = assets.get(kind)
+                prefix = re.escape(f"raid-replays/{identity}/{kind}-")
+                extension = "json.gz" if kind == "data" else "m4a"
+                if not isinstance(key, str) or not re.fullmatch(prefix + r"[0-9a-f]{64}\." + re.escape(extension), key):
+                    break
+                urls[kind] = f"{base}/{key}"
+            else:
+                boss["live"] = urls

@@ -70,6 +70,37 @@ class RaidReplaysTests(SimpleTestCase):
         self.assertNotContains(response, "first/heroic/78/lesson-")
         self.assertContains(response, "second/heroic/78/lesson-")
 
+    def test_live_assets_are_optional_and_scoped(self):
+        items = groups()
+        for _, films, variant, prefix in publisher.clips(items):
+            films[variant] = prefix + DIGEST + ".mp4"
+        items[0]["bosses"][0]["live"] = {"data": "https://invalid.example"}
+        identity = "first/mythic/78"
+        assets = {
+            kind: f"raid-replays/{identity}/{kind}-{DIGEST}.{ext}"
+            for kind, ext in (("data", "json.gz"), ("lesson", "m4a"), ("quiet", "m4a"), ("full", "m4a"))
+        }
+        with patch.object(raid_replays, "CATALOG") as catalog, patch.object(raid_replays, "LIVE_CATALOG") as live:
+            catalog.read_bytes.return_value = json.dumps(items).encode()
+            live.read_bytes.return_value = json.dumps({identity: assets, "first/heroic/78": assets}).encode()
+            first, second, _ = raid_replays.catalog()
+            self.assertEqual(first["bosses"][0]["live"], {k: CONFIG["base_url"] + v for k, v in assets.items()})
+            self.assertNotIn("live", second["bosses"][0])
+            response = raid_replays.index(self.request)
+            self.assertContains(response, "portal/raid3d/player.js?v=")
+            self.assertContains(response, 'id="raidScene"')
+            for bad in (b"null", b"{", b"[]", *(
+                json.dumps({identity: dict(assets, full=value)}).encode()
+                for value in (None, assets["lesson"], assets["full"] + "?x", "https://evil.example/",
+                              assets["full"].replace(DIGEST, DIGEST.upper()))
+            )):
+                live.read_bytes.return_value = bad
+                boss = raid_replays.catalog()[0]["bosses"][0]
+                self.assertNotIn("live", boss)
+                self.assertIn("full", boss["films"])
+            live.read_bytes.side_effect = FileNotFoundError
+            self.assertNotIn("live", raid_replays.catalog()[0]["bosses"][0])
+
     def test_invalid_origin_or_key_fails_closed(self):
         for base in ("", "http://cdn.example.org", "https://a@b", "https://a?x"):
             with self.assertRaises(ValueError):

@@ -330,15 +330,16 @@
   flex-direction: column;
   color: #f4f8ff;
 }
-.raid-guide video {
+.raid-guide .replay-stage {
   display: block;
   width: 100%;
   aspect-ratio: 16/9;
-  object-fit: contain;
-  cursor: pointer;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   min-height: 0;
 }
-.raid-guide .player:is(:fullscreen, .wide) video {
+.raid-guide .player:is(:fullscreen, .wide) .replay-stage {
   flex: 1;
 }
 .raid-guide .player .play {
@@ -960,7 +961,7 @@
   }
 }
 @media (min-width: 801px) {
-  .raid-guide .player:not(.wide):not(:fullscreen) video {
+  .raid-guide .player:not(.wide):not(:fullscreen) .replay-stage {
     max-height: max(320px, calc(100dvh - 186px));
   }
 }
@@ -1049,9 +1050,73 @@ html.replay-wide body {
 .replay-wide .raid-page .portal-header {
   display: none;
 }
-.raid-guide .player:is(:fullscreen, .wide) video {
+.raid-guide .player:is(:fullscreen, .wide) .replay-stage {
   width: 100%;
   height: 0;
   max-height: none;
   min-height: 0;
+}
+
+.raid-guide .replay-stage > video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  cursor: pointer;
+}
+.raid-guide #raidScene {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #0c1320;
+}
+.raid-guide #sceneStatus {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #101924ed;
+  border-radius: 8px;
+  font-size: 13px;
+  padding: 6px 12px;
+  width: max-content;
+  max-width: 94%;
+  pointer-events: none;
+}
+.raid-guide .view-options,
+.raid-guide #renderMode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.raid-guide #renderMode {
+  gap: 2px;
+  border: 1px solid #629ac877;
+  border-radius: 9px;
+  padding: 3px;
+}
+.raid-guide #renderMode button {
+  padding: 5px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.raid-guide #renderMode button[aria-pressed="true"] {
+  background: #12619a;
+  color: white;
+}
+.raid-guide #liveView::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: #24bb93;
+  border-radius: 50%;
+  margin-right: 4px;
+}
+@media (max-width: 800px) {
+  .raid-guide .view-options { width: 100%; flex-wrap: wrap; }
+  .raid-guide .view-options .mode { flex: 1 0 195px; }
+  .raid-guide #renderMode button { padding-inline: 8px; }
 }

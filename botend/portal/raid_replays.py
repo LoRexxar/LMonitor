@@ -9,14 +9,23 @@ from django.shortcuts import render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
 
-from botend.services.raid_replay_catalog import CATALOG, playback
+from botend.services.raid_replay_catalog import CATALOG, attach_live, playback
+
+LIVE_CATALOG = CATALOG.with_name('raid_replay_live.json')
 
 
 def catalog():
+    config = getattr(settings, "OSS_CONFIG", {}) or {}
     try:
-        return playback(json.loads(CATALOG.read_bytes()), getattr(settings, "OSS_CONFIG", {}) or {})
+        groups = playback(json.loads(CATALOG.read_bytes()), config)
     except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError):
         raise Http404 from None
+    try:
+        manifest = json.loads(LIVE_CATALOG.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        manifest = {}
+    attach_live(groups, config, manifest)
+    return groups
 
 
 @never_cache

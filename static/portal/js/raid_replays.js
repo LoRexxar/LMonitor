@@ -146,14 +146,29 @@
     range.setAttribute('aria-valuetext', fmt(t));
     range.style.setProperty('--done', Math.min(100, (t / m) * 100) + '%');
   }
+  function showPlay() {
+    $('#toggle use').setAttribute('href', '#playicon');
+    $('#toggle').setAttribute('aria-label', '播放');
+  }
   function play() {
     if (ended || v.ended) {
       ended = false;
       go(mode ? 0 : allowed[0], false);
       if (mode) v.currentTime = 0;
     }
+    const request = source;
+    request.run = true;
+    if (scene && !scene.ready) {
+      $('#toggle use').setAttribute('href', '#pauseicon');
+      $('#toggle').setAttribute('aria-label', '取消自动播放');
+      return;
+    }
     v.play().catch((e) => {
-      if (e.name !== 'AbortError') $('.play').hidden = false;
+      if (source !== request || e.name === 'AbortError') return;
+      if (scene && e.name === 'NotSupportedError') return fallback(scene, '实时音频不可用');
+      request.run = false;
+      showPlay();
+      $('.play').hidden = false;
     });
   }
   function markChapter() {
@@ -165,6 +180,7 @@
     ended = false;
     markChapter();
     v.currentTime = begin(idx);
+    syncScene();
     desc(true);
     clock();
     if (run) play();
@@ -198,6 +214,7 @@
         return;
       }
       if (!ended) {
+        source.run = false;
         v.pause();
         go(allowed.at(-1), false);
         v.currentTime = row().b - 0.05;
@@ -205,7 +222,10 @@
       }
       return;
     }
-    idx = now;
+    if (idx !== now) {
+      idx = now;
+      syncScene();
+    }
     desc();
     clock();
   }
@@ -216,8 +236,89 @@
       raf = requestAnimationFrame(schedule);
     }
   }
-  function loadFilm(t = 0, run = false) {
+  const host = $('#raidScene');
+  let scene = null, source = null, preferLive = true, statusTimer;
+
+  function notice(message = '') {
+    clearTimeout(statusTimer);
+    $('#sceneStatus').textContent = message;
+    $('#sceneStatus').hidden = !message;
+    if (message && !scene) statusTimer = setTimeout(() => notice(), 5500);
+  }
+
+  function destroyScene() {
+    const old = scene;
+    scene = null;
+    if (!old) return;
+    clearTimeout(old.timer);
+    try { old.engine?.destroy(); } catch { /* 即使引擎清理失败也恢复视频 */ }
+    host.replaceChildren();
+    host.hidden = true;
+    v.style.visibility = '';
+    notice();
+  }
+
+  function switchView(live, reason = '') {
+    const t = v.currentTime, run = playing();
+    if (!live) destroyScene();
+    notice();
+    loadFilm(t, run, live);
+    if (reason) notice(reason + '，已切换到视频');
+  }
+
+  function fallback(owner, reason) {
+    if (owner && owner === scene) switchView(false, reason || '实时画面不可用');
+  }
+
+  function syncScene() {
+    const owner = scene;
+    if (!owner) return;
+    try { owner.engine.sync(mode, idx); }
+    catch { fallback(owner, '场景同步失败'); }
+  }
+
+  function mountScene() {
+    const owner = { ready: false };
+    scene = owner;
+    host.hidden = false;
+    v.style.visibility = 'hidden';
+    notice('正在加载实时场景…');
+    const fail = (reason) => queueMicrotask(() => fallback(owner, reason));
+    try {
+      owner.engine = window.WowRaid3D.mount(host, {
+        boss, difficulty: current.difficulty, media: v, onFailure: fail,
+      });
+      owner.timer = setTimeout(() => fallback(owner, '场景加载超时'), 30000);
+      owner.engine.ready.then(() => {
+        if (scene !== owner) return;
+        clearTimeout(owner.timer);
+        owner.ready = true;
+        notice();
+        syncScene();
+        if (scene !== owner) return;
+        if (source.run) play();
+        else $('.play').hidden = seen;
+      }, () => fail('场景加载失败'));
+    } catch {
+      fail('实时模块未就绪');
+    }
+  }
+
+  // 场景加载期间保留播放意图，切换音轨时只认最新一次请求。
+  function playing() {
+    return !v.paused || !!source?.run;
+  }
+  $('#liveView').onclick = () => {
+    preferLive = true;
+    if (!scene) switchView(true);
+  };
+  $('#filmView').onclick = () => {
+    preferLive = false;
+    if (scene) switchView(false);
+  };
+  function loadFilm(t = 0, run = false, live = !!scene) {
     v.pause();
+    showPlay();
     ended = false;
     $('#err').style.display = 'none';
     setBtn('#teach', !mode);
@@ -227,9 +328,22 @@
     range.max = boss.times[mode];
     $('#length').textContent = ' / ' + fmt(boss.times[mode]);
     voiceState();
-    v.src = mode ? boss.films.full : !narration && boss.films.quiet ? boss.films.quiet : boss.films.lesson;
+    const variant = mode ? 'full' : !narration && boss.films.quiet ? 'quiet' : 'lesson';
+    if (live && !scene && typeof window.WowRaid3D?.mount !== 'function') {
+      live = false;
+      notice('实时模块未就绪，已切换到视频');
+    }
+    const request = { run, live };
+    source = request;
+    setBtn('#liveView', live);
+    setBtn('#filmView', !live);
+    v.src = (live ? boss.live : boss.films)[variant];
     v.currentTime = t;
     v.playbackRate = Number($('#rate').value);
+    if (live && !scene) mountScene();
+    syncScene();
+    if (request !== source) return;
+    if (scene && !scene.ready) $('.play').hidden = true;
     contents();
     desc(true);
     clock();
@@ -240,7 +354,7 @@
     if (to === mode || !boss.films.lesson) return;
     const r = row(),
       t = v.currentTime,
-      run = !v.paused;
+      run = playing();
     let at;
     if (to)
       at = chapter
@@ -376,7 +490,10 @@
   function choose(n, full = 0, step = null, playNow = false) {
     home.hidden = true;
     lesson.hidden = false;
+    if (boss !== bosses[n]) destroyScene();
     boss = bosses[n];
+    $('#renderMode').hidden = !boss.live;
+    if (!scene) notice();
     const teaching = !!boss.films.lesson;
     mode = teaching ? full : 1;
     repeat = false;
@@ -396,13 +513,15 @@
     const options = order(n);
     idx = options.includes(step) ? step : mode ? 0 : options[0];
     list.scrollTop = 0;
-    loadFilm(mode && step === null ? 0 : begin(idx), playNow);
+    loadFilm(mode && step === null ? 0 : begin(idx), playNow, !!boss.live && preferLive);
     window.scrollTo(0, 0);
   }
   function toBoard() {
     wide(false);
     if (document.fullscreenElement === player) document.exitFullscreen();
     v.pause();
+    source = null;
+    destroyScene();
     lesson.hidden = true;
     home.hidden = false;
     if (v.hasAttribute('src')) {
@@ -446,7 +565,7 @@
   $('#voice').onclick = () => {
     if (mode) return;
     const t = v.currentTime,
-      run = !v.paused;
+      run = playing();
     narration = !narration;
     try {
       localStorage.setItem('wowdaily.replays.narration', narration ? 'on' : 'off');
@@ -506,8 +625,14 @@
     desc(true);
   }
   function toggle() {
-    if (v.paused) play();
-    else v.pause();
+    if (playing()) {
+      source.run = false;
+      v.pause();
+      if (scene && !scene.ready) {
+        showPlay();
+        $('.play').hidden = false;
+      }
+    } else play();
   }
   // 网页全屏只改变容器布局，保留当前片源、进度和浏览器工具栏。
   function wide(on) {
@@ -536,7 +661,7 @@
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
       else if (player.requestFullscreen && document.fullscreenEnabled) await player.requestFullscreen();
-      else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+      else if (!scene && v.videoWidth && v.webkitEnterFullscreen) v.webkitEnterFullscreen();
       else wide(true);
     } catch {
       wide(true);
@@ -579,6 +704,9 @@
   };
   v.onclick = $('.play').onclick = $('#toggle').onclick = toggle;
   v.onplay = () => {
+    if (!source || v.paused) return;
+    if (scene && !scene.ready) return v.pause();
+    source.run = true;
     seen = true;
     $('.play').hidden = true;
     $('#toggle use').setAttribute('href', '#pauseicon');
@@ -586,11 +714,14 @@
     schedule();
   };
   v.onpause = () => {
+    if (!v.paused || (scene && !scene.ready && source.run)) return;
+    if (source && !v.error && v.readyState && (!scene || scene.ready)) source.run = false;
     cancelAnimationFrame(raf);
-    $('#toggle use').setAttribute('href', '#playicon');
-    $('#toggle').setAttribute('aria-label', '播放');
+    showPlay();
   };
   v.onended = () => {
+    if (!source || !v.ended) return;
+    source.run = false;
     if (repeat && !mode) {
       v.currentTime = row().a;
       play();
@@ -600,6 +731,8 @@
     }
   };
   v.onerror = () => {
+    if (!source || !v.error) return;
+    if (source.live) return fallback(scene, '实时音频加载失败');
     $('#err').style.display = 'block';
   };
   v.onloadedmetadata = () => (v.playbackRate = +$('#rate').value);
@@ -615,6 +748,8 @@
       wide(false);
       return;
     }
+    if (e.defaultPrevented || host.contains(e.target) ||
+        (scene && ['KeyW', 'KeyF', 'Space', 'ArrowLeft', 'ArrowRight'].includes(e.code))) return;
     if (!e.target.closest('.portal-header') && !['INPUT', 'SELECT'].includes(e.target.tagName)) {
       if (e.code === 'KeyW') return toggleWide();
       if (e.code === 'KeyF') return expand();
@@ -637,5 +772,6 @@
   }
   const raids = new Map(groups.map((g) => [g.raid, g.name]));
   raid.replaceChildren(...Array.from(raids, ([key, name]) => new Option(name, key)));
-  route();
+  if (document.readyState === 'complete') route();
+  else window.addEventListener('DOMContentLoaded', route, { once: true });
 })();

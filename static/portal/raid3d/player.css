@@ -1,0 +1,103 @@
+.raid-guide .raid3d-view {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  aspect-ratio: 16 / 9;
+  background: #0c151e;
+  overflow: hidden;
+  user-select: none;
+  container-type: inline-size;
+}
+.raid3d-stage, .raid3d-hud {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.raid3d-stage {
+  touch-action: none;
+  cursor: grab;
+  outline-offset: -2px;
+}
+.raid3d-stage:active { cursor: grabbing; }
+.raid3d-hud { pointer-events: none; }
+.raid-guide .raid3d-tools, .raid-guide .raid3d-actions {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  left: 50%;
+  transform: translateX(-50%);
+  color: #e7f4ff;
+  white-space: nowrap;
+  gap: 4px;
+  font-size: 13px;
+}
+.raid-guide .raid3d-tools {
+  top: 10%;
+  padding: 3px;
+  background: #0b1522eb;
+  border: 1px solid #b8ddff36;
+  border-radius: 9px;
+  box-shadow: 0 3px 10px #0003;
+  transition: opacity .15s;
+}
+.raid-guide .raid3d-view :is(button,select) {
+  background: transparent;
+  padding: 5px 9px;
+  border: none;
+  border-radius: 6px;
+  min-height: 28px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  line-height: 1.25;
+}
+.raid-guide .raid3d-tools select {
+  background: #1a334b;
+  color: #afe0ff;
+  max-width: 142px;
+}
+.raid-guide .raid3d-tools button:hover { background: #20364b; }
+.raid-guide .raid3d-tools button[aria-pressed=true] {
+  background: #166256;
+  color: #d6fff4;
+}
+.raid-guide .raid3d-actions {
+  bottom: 21%;
+  justify-content: space-between;
+  width: 95%;
+  pointer-events: none;
+}
+.raid-guide .raid3d-actions span {
+  padding: 5px 10px;
+  background: #091321ca;
+  border-radius: 6px;
+}
+.raid-guide .raid3d-actions button, .raid-guide .raid3d-stick {
+  pointer-events: auto;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  width: clamp(44px, 9cqw, 80px);
+  aspect-ratio: 1;
+  border: 1px solid #c4e3ff8a;
+  border-radius: 50%;
+  background: #112942bb;
+}
+.raid3d-stick i {
+  width: 38%;
+  height: 38%;
+  border-radius: 50%;
+  background: #9ad4ff;
+}
+@media (pointer: coarse) {
+  .raid-guide .raid3d-actions span { display: none; }
+}
+@container (max-width: 620px) {
+  .raid-guide .raid3d-tools, .raid-guide .raid3d-actions { font-size: 11px; gap: 2px; }
+  .raid-guide .raid3d-tools { padding: 2px; }
+  .raid-guide .raid3d-view :is(button,select) { min-height: 23px; padding: 3px 6px; }
+  .raid-guide .raid3d-tools select { max-width: 104px; }
+  .raid-guide .raid3d-actions span { display: none; }
+}

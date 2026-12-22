@@ -1,0 +1,419 @@
+// 实时回放使用与视频相同的章节帧表。音轨是唯一播放时钟，镜头和走位按显示时间更新。
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const width = 1280, height = 720;
+const moveKeys = new Set(['KeyW','KeyA','KeyS','KeyD','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
+const compact = () => matchMedia('(pointer: coarse)').matches || innerWidth < 768;
+
+async function loadTracks(url, signal) {
+  const response = await fetch(url, {signal, credentials: 'omit'});
+  if (!response.ok) throw Error('轨迹不可用');
+  const data = await response.blob();
+  const signature = new Uint8Array(await data.slice(0, 2).arrayBuffer());
+  // 兼容由 CDN 解压过的响应。
+  const input = signature[0] === 31 && signature[1] === 139
+    ? data.stream().pipeThrough(new DecompressionStream('gzip')) : data;
+  return new Response(input).json();
+}
+
+function dispose(engine) {
+  if (!engine) return;
+  const resources = new Set();
+  engine.arena.traverse(obj => {
+    if (obj.geometry) resources.add(obj.geometry);
+    for (const mat of [obj.material, obj.userData?.opaque].flat()) {
+      if (!mat || resources.has(mat)) continue;
+      resources.add(mat);
+      for (const value of Object.values(mat)) if (value?.isTexture) resources.add(value);
+    }
+  });
+  for (const resource of resources) resource.dispose();
+  engine.renderer.dispose();
+  engine.renderer.forceContextLoss();
+}
+
+function fullFrame(engine, ctx, time, dt, snap) {
+  const {G, D, camera, render, badges, phase, signal, bossLabel, kind, jobs} = engine;
+  G.time = Math.min(time * 1000, D.duration);
+  G.fall = clamp((time * 1000 - D.duration) / 700, 0, 1);
+  const {poses, v} = render(dt, snap);
+  ctx.clearRect(0, 0, width, height);
+  ctx.save();
+  badges(ctx, width, height, poses, G, camera);
+  ctx.restore();
+  const bar = (x, y, w, h, fill) => {
+    ctx.fillStyle = fill;
+    ctx.fillRect(x, y, w, h);
+  };
+  const label = (s, x, y, size, fill, align = 'left') => {
+    ctx.font = '600 ' + size + 'px "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = fill;
+    ctx.textAlign = align;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(s, x, y);
+  };
+  const id = G.selected;
+  bar(0, 0, width, 57, '#07111edd');
+  label(id < 0 ? '团队全景' : jobs[kind(id)] + ' · ' + id + ' 号' +
+    (G.mode === 'walk' ? ' · 自由走位' : ''), 22, 29, 20, '#87eacf');
+  label(bossLabel(G.time), 640, 23, 22, '#ffdc95', 'center');
+  const hp = clamp(v.hp ?? 0, 0, 100);
+  bar(488, 42, 304, 6, '#49272d');
+  bar(488, 42, 3.04 * hp, 6, '#fc785d');
+  label(hp.toFixed(1) + '%', 805, 30, 18, '#ffe9da');
+  label(phase(G.time), 1256, 29, 20, '#f9dc95', 'right');
+  const cast = signal(G.time, id);
+  if (G.time >= D.duration) {
+    label('击杀完成', 640, 638, 32, '#ffdc95', 'center');
+  } else if (cast && !(G.inset && G.wellView === 2)) {
+    bar(445, 618, 390, 75, '#09131deb');
+    bar(445, 618, 4, 75, cast.color);
+    label(cast.tag, 463, 637, 16, '#b8cbd9');
+    label(cast.name, 463, 670, 22, cast.color);
+    label(cast.left, 818, 670, 18, '#fff', 'right');
+    bar(445, 690, 390 * clamp(cast.pct, 0, 1), 3, cast.color);
+  }
+  return poses;
+}
+
+function mount(host, {boss, difficulty, media, onFailure}) {
+  const lifecycle = new AbortController();
+  const {signal} = lifecycle;
+  const listen = (target, name, listener, opts) =>
+    target.addEventListener(name, listener, {...opts, signal});
+  const mobile = compact();
+  const interval = 1000 / (mobile ? 30 : 60);
+  const scales = mobile ? [0.8, 0.65, 0.5] : [1, 0.8, 0.6];
+  let engine, tracks, poses, resizeObserver, raf = 0, failed = false;
+  let mode = 0, chapter = 0, drawn = -1, lastMode = -1, custom = false, snap = true;
+  let quality = 0, lastDraw = 0, deadline = 0, lastTime = -1, activeUntil = 0;
+  let sampleStart = 0, frames = 0, slow = 0;
+  const root = document.createElement('div');
+  root.className = 'raid3d-view';
+  root.innerHTML = `
+    <canvas class="raid3d-stage" tabindex="0" aria-label="战斗场景，可点选队员、拖动视角、滚轮缩放"></canvas>
+    <canvas class="raid3d-hud" width="1280" height="720" aria-hidden="true"></canvas>
+    <div class="raid3d-tools" role="group" aria-label="镜头与走位" hidden>
+      <select aria-label="跟随视角" title="跟随视角"><option value="auto">自动镜头</option><option value="-1">团队全景</option></select>
+      <button type="button" data-walk aria-pressed="false" title="用 WASD 或方向键移动，空格跳跃">自由走位</button>
+      <button type="button" data-reset title="退出走位，恢复原始镜头">复位</button>
+    </div>
+    <div class="raid3d-actions" hidden>
+      <div class="raid3d-stick" aria-label="拖动移动"><i></i></div>
+      <span>WASD 移动 · 空格跳跃</span>
+      <button type="button" data-jump>跳跃</button>
+    </div>`;
+  const find = selector => root.querySelector(selector);
+  const stage = find('.raid3d-stage'), hud = find('.raid3d-hud');
+  const ctx = hud.getContext('2d'), tools = find('.raid3d-tools');
+  const walk = find('[data-walk]'), views = find('select');
+  const actions = find('.raid3d-actions'), stick = find('.raid3d-stick');
+  const fail = reason => {
+    if (signal.aborted || failed) return;
+    failed = true;
+    onFailure(reason);
+  };
+  const refresh = () => {
+    activeUntil = Math.max(activeUntil, performance.now() + 360);
+    if (engine && !raf && !failed && !signal.aborted) raf = requestAnimationFrame(frame);
+  };
+  function fit() {
+    if (!engine) return;
+    const w = Math.min(host.clientWidth, host.clientHeight * width / height);
+    root.style.width = w + 'px';
+    const top = mode ? 0 : 62, h = mode ? height : 524;
+    stage.style.top = (100 * top / height) + '%';
+    stage.style.height = (100 * h / height) + '%';
+    const scale = scales[quality] * clamp(w * devicePixelRatio / width, 0.625, 1.25);
+    engine.resize(Math.round(width * scale), Math.round(h * scale));
+    // 只精简装饰性战斗粒子，首领施法、轨迹、地板和点名始终保留。
+    engine.G.fx = quality === 0;
+    refresh();
+  }
+  function resetSample() {
+    frames = sampleStart = slow = 0;
+    deadline = 0;
+  }
+  function adapt(now) {
+    if (document.hidden || media.paused || media.seeking || media.readyState < 3) return;
+    if (!sampleStart) { sampleStart = now; return; }
+    frames++;
+    if (now - sampleStart < 2500) return;
+    const fps = frames * 1000 / (now - sampleStart);
+    frames = 0;
+    sampleStart = now;
+    if (quality < scales.length - 1 && fps < (mobile ? 23 : 38)) {
+      quality++;
+      fit();
+    } else if (quality === scales.length - 1 && fps < 16) {
+      if (++slow >= 2) fail('设备持续掉帧');
+    } else slow = 0;
+  }
+  function draw(now) {
+    const t = media.currentTime || 0;
+    const dt = clamp((now - lastDraw) / 1000, 0, 0.1);
+    const {G} = engine;
+    const seek = snap || Math.abs(t - lastTime) > 0.55;
+    if (lastMode !== mode) {
+      lastMode = mode;
+      drawn = -1;
+      G.focus = G.focusId = null;
+      G.wellView = 1;
+      if (!custom) engine.select(-1);
+      fit();
+    }
+    engine.advance(dt);
+    if (mode) {
+      poses = fullFrame(engine, ctx, t, dt, seek);
+    } else {
+      // 用逐帧时间确定讲解段落，避免播放器的章节事件晚一帧。
+      const f = t * 30, rows = tracks.cuts;
+      let i = chapter;
+      while (i > 0 && rows[i].frame > f + 0.002) i--;
+      while (i + 1 < rows.length && rows[i + 1].frame <= f + 0.002) i++;
+      const r = rows[i];
+      poses = engine.picture(i, clamp(f - r.frame, 0, r.n - 1), seek || drawn !== i, custom, dt);
+      drawn = i;
+    }
+    lastTime = t;
+    lastDraw = now;
+    snap = false;
+  }
+  function frame(now) {
+    raf = 0;
+    if (signal.aborted || failed || document.hidden) return;
+    try {
+      if (now >= deadline - 1) {
+        deadline = Math.max(deadline + interval, now + 0.5);
+        if (now - lastDraw > interval * 2) deadline = now + interval;
+        draw(now);
+        adapt(now);
+      }
+      if (!failed && !raf && (!media.paused || now < activeUntil || engine.G.keys.size || engine.G.stick.some(Boolean)))
+        raf = requestAnimationFrame(frame);
+    } catch (err) {
+      console.warn('实时回放无法绘制', err);
+      fail('实时画面异常');
+    }
+  }
+
+  function controls() {
+    const {G, jobs, picks, ids, kind, classes, specs, Vector3} = engine;
+    const point = new Vector3();
+    for (const [index, role] of jobs.entries()) {
+      const members = ids.filter(id => kind(id) === index);
+      const group = document.createElement('optgroup');
+      group.label = role;
+      for (const id of new Set([picks[index], ...members])) {
+        if (!members.includes(id)) continue;
+        const label = role + ' ' + id + ' 号';
+        const option = new Option(label, id);
+        option.title = classes[specs[id]] || label;
+        group.append(option);
+      }
+      if (group.children.length) views.append(group);
+    }
+    const pointers = new Map();
+    let stickId, tap;
+    function release() {
+      stickId = null;
+      stick.firstElementChild.style.transform = '';
+      engine.clearInputs();
+      refresh();
+    }
+    function state(value) {
+      views.value = value;
+      actions.hidden = G.mode !== 'walk';
+      walk.setAttribute('aria-pressed', String(!actions.hidden));
+      walk.textContent = actions.hidden ? '自由走位' : '回到轨迹';
+      stage.focus({preventScroll:true});
+      snap = true;
+      refresh();
+    }
+    function choose(value) {
+      release();
+      custom = value !== 'auto';
+      G.focus = G.focusId = null;
+      G.wellView = 1;
+      engine.select(custom ? Number(value) : -1);
+      G.manual = false;
+      state(value);
+    }
+    function join() {
+      if (G.mode === 'walk') return choose('auto');
+      const id = G.selected < 0 ? (picks[0] || ids[0]) : G.selected;
+      if (!custom || G.selected < 0) choose(id);
+      engine.join();
+      engine.resetCam();
+      state(id);
+    }
+    function jump() {
+      engine.jump();
+      stage.focus({preventScroll:true});
+      activeUntil = performance.now() + 1400;
+      if (!raf) raf = requestAnimationFrame(frame);
+    }
+    function manual() {
+      if (!custom) {
+        custom = true;
+        G.focus = G.focusId = null;
+        views.value = G.selected;
+      }
+      G.manual = true;
+      refresh();
+    }
+    function zoom(factor) {
+      manual();
+      G.dist = G.selected < 0 ? clamp(G.dist * factor, 0.34, 1.74) : clamp(G.dist * factor, 5, 88);
+    }
+    function pick(e) {
+      const bounds = stage.getBoundingClientRect();
+      const cameras = G.panels || [engine.camera];
+      const paneW = bounds.width / cameras.length;
+      let target = -1, distance = clamp(bounds.width / 62, 11, 22);
+      // 把日志中的位置投影到当前相机，分屏时分别命中左右两个视口。
+      cameras.forEach((camera, i) => {
+        for (const id of ids) {
+          const p = poses[id];
+          if (!p || p.stale || p.hp <= 0) continue;
+          point.set(p.x, 1.15 + (p.y || 0), p.z).project(camera);
+          if (Math.max(Math.abs(point.x), Math.abs(point.y), Math.abs(point.z)) > 1) continue;
+          const d = Math.hypot(e.clientX - bounds.left - (i + (point.x + 1) / 2) * paneW,
+            e.clientY - bounds.top - (1 - point.y) * bounds.height / 2);
+          if (d < distance) { distance = d; target = id; }
+        }
+      });
+      if (target >= 0) choose(target);
+      else media.click();
+    }
+    listen(views, 'change', () => choose(views.value));
+    listen(walk, 'click', join);
+    listen(find('[data-reset]'), 'click', () => choose('auto'));
+    listen(find('[data-jump]'), 'click', jump);
+    listen(root, 'click', e => e.stopPropagation());
+    listen(stage, 'keydown', e => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (moveKeys.has(e.code)) {
+        if (G.mode !== 'walk') join();
+        G.keys.add(e.code);
+      } else if (e.code === 'Space') {
+        if (!e.repeat) G.mode === 'walk' ? jump() : media.click();
+      } else return;
+      e.preventDefault();
+      e.stopPropagation();
+      refresh();
+    });
+    listen(stage, 'keyup', e => {
+      if (G.keys.delete(e.code)) refresh();
+    });
+    listen(stage, 'blur', release);
+    listen(window, 'blur', () => { pointers.clear(); tap = null; release(); });
+    listen(stage, 'wheel', e => {
+      e.preventDefault();
+      zoom(Math.exp(e.deltaY * (e.deltaMode ? 0.025 : 0.001)));
+    }, {passive:false});
+    listen(stage, 'pointerdown', e => {
+      if (e.button !== 0) return;
+      stage.focus({preventScroll:true});
+      stage.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, e);
+      tap = pointers.size === 1 ? e : null;
+    });
+    listen(stage, 'pointermove', e => {
+      const prev = pointers.get(e.pointerId);
+      if (!prev) return;
+      const dist = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      if (tap && dist(e, tap) < 4) return;
+      tap = null;
+      pointers.set(e.pointerId, e);
+      if (pointers.size > 1) {
+        const other = [...pointers.values()].find(p => p.pointerId !== e.pointerId);
+        zoom((1 + dist(prev, other)) / (1 + dist(e, other)));
+      } else {
+        manual();
+        G.yaw -= (e.clientX - prev.clientX) * 0.0055;
+        G.pitch = clamp(G.pitch + (e.clientY - prev.clientY) * 0.0045, 0.085, 1.54);
+      }
+    });
+    listen(stage, 'pointerup', e => {
+      if (tap?.pointerId === e.pointerId && poses) pick(e);
+      pointers.delete(e.pointerId);
+      tap = null;
+    });
+    listen(stage, 'lostpointercapture', e => { pointers.delete(e.pointerId); tap = null; });
+    function push(e) {
+      if (stickId !== e.pointerId) return;
+      const r = stick.getBoundingClientRect();
+      const x = e.clientX - r.left - r.width / 2, y = e.clientY - r.top - r.height / 2;
+      const reach = r.width * 0.31, scale = Math.max(reach, Math.hypot(x, y));
+      G.stick = [x / scale, y / scale];
+      stick.firstElementChild.style.transform =
+        'translate(' + (reach * G.stick[0]) + 'px,' + (reach * G.stick[1]) + 'px)';
+      refresh();
+    }
+    listen(stick, 'pointerdown', e => {
+      e.preventDefault();
+      stickId = e.pointerId;
+      stick.setPointerCapture(stickId);
+      push(e);
+    });
+    listen(stick, 'pointermove', push);
+    listen(stick, 'lostpointercapture', release);
+    tools.hidden = false;
+  }
+  async function start() {
+    if (!['heroic', 'mythic'].includes(difficulty) || !Number.isInteger(boss.k) ||
+        !window.WebGL2RenderingContext || !ctx || !ctx.roundRect) {
+      fail('浏览器不支持实时场景');
+      return;
+    }
+    const [module, data] = await Promise.all([
+      import('./' + difficulty + '-' + boss.k + '.js?v=live1'),
+      loadTracks(boss.live.data, signal),
+    ]);
+    if (signal.aborted) return;
+    if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== boss.rows.length)
+      throw Error('场景与章节不匹配');
+    tracks = data;
+    host.append(root);
+    listen(stage, 'webglcontextlost', () => fail('图形环境已断开'));
+    engine = module.create(stage, hud, tracks);
+    engine.G.outputMovie = true;
+    engine.G.running = false;
+    draw(performance.now());
+    controls();
+    resizeObserver = new ResizeObserver(fit);
+    resizeObserver.observe(host);
+    for (const event of ['playing','play','pause','seeking','seeked','loadeddata','ended']) {
+      listen(media, event, () => {
+        if (event === 'seeking') snap = true;
+        resetSample();
+        refresh();
+      });
+    }
+    listen(document, 'visibilitychange', () => {
+      resetSample();
+      if (!document.hidden) refresh();
+      else engine.clearInputs();
+    });
+    refresh();
+  }
+  return {
+    ready: start(),
+    sync(nextMode, index) {
+      if (mode === nextMode && chapter === index) return;
+      snap = true;
+      mode = nextMode;
+      chapter = clamp(index, 0, boss.rows.length - 1);
+      refresh();
+    },
+    destroy() {
+      lifecycle.abort();
+      cancelAnimationFrame(raf);
+      resizeObserver?.disconnect();
+      root.remove();
+      dispose(engine);
+      engine = tracks = poses = null;
+    },
+  };
+}
+window.WowRaid3D = {mount};
