@@ -32,16 +32,27 @@ export function createHazards(tracks, engine) {
   const {battle: D, level} = tracks;
   const {G, pose} = engine;
   const mythic = level === 'mythic';
+  const zones = [];
+  const fx = tracks.extra?.fx || [];
+  const balls = mythic && D.key === 77 ? tracks['双球'] : null;
+  const outside = t => !D.depth?.some(([,enter,exit,id]) =>
+    G.selected === id && t >= enter && t < exit);
   const buckets = new Map();
   const cooldown = new Map();
   let previous, poison, hp = 100, protectedUntil = -Infinity;
 
   function unit(id, time) {
-    const rows = id >= 31 ? D.adds[id - 31] : D.tracks[id];
+    const firstAdd = D.key === 41 && mythic ? 21 : 31;
+    const rows = id >= firstAdd ? D.adds[id - firstAdd] : D.tracks[id];
     return rows?.length ? pose(rows, time) : null;
   }
   function add(start, end, name, test, settings = {}) {
-    const event = {start, end, name, test, ...settings};
+    end = Math.min(end, D.duration);
+    if (start > end) return;
+    // 试算与实战共用同一对象，试算不写入冷却、血量、毒层或落点。
+    const event = {start, end, name, lethal:false, ...settings,
+      test: (p,t) => t >= start && t <= end && (D.key !== 41 || outside(t)) && !!test(p,t)};
+    zones.push(event);
     for (let i = Math.floor(start / 1000); i <= Math.floor(end / 1000); i++) {
       if (!buckets.has(i)) buckets.set(i, []);
       buckets.get(i).push(event);
@@ -67,15 +78,12 @@ export function createHazards(tracks, engine) {
     // 分配给本人的水滴和胆汁是承接目标，不把按要求进圈算作走位失误。
     const soak = spell === 1284451 || spell === 1282602;
     add(t, t, hit[0], p => !(soak && targets.has(G.selected)) && distance(p, center) <= hit[1],
-      {toxin: spell === 1289201});
+      {toxin: spell === 1289201, assignedSoak:soak});
   }
-  for (const [t, spell, id] of D.hits || []) {
-    if (spell === 1294846) impact(t, '苦痛回响', unit(id, t), 2.9);
-  }
-
+  // 史诗 41 的 hits 只画受击粒子，不能像英雄版苦痛回响那样扩成危险圈。
   const safeRings = new Map();
   if (D.key === 78) {
-    for (const [start, , , , style, radius, point, , spell] of tracks.extra?.fx || []) {
+    for (const [start, , , , style, radius, point, , spell] of fx) {
       if (spell === 1310763 && style === '界' && radius > 0 && point?.length === 2 && point.every(Number.isFinite)) {
         safeRings.set(start, {center:{x:point[0], z:point[1]}, radius});
       }
@@ -84,7 +92,7 @@ export function createHazards(tracks, engine) {
   // 训练中按双难度原始伤害与队伍生命值划分高危正面。坦克正常承接不判死。
   const heavy = '正面由坦克承接。读条结束前移到首领侧后方。';
   for (const [a, b, q, target, source, label] of D.casts) {
-    if (source < 0 || ['未完成','点名','中止'].includes(label)) continue;
+    if (source < 0 || ['未完成','点名','中止'].includes(label) || label?.includes('打断')) continue;
     if (q === 1310763 && safeRings.has(a)) {
       // 乌拉特克：界圈特效固定显示四秒，实际读条可能只有两秒。只在读条结束结算。
       const {center, radius} = safeRings.get(a);
@@ -95,95 +103,259 @@ export function createHazards(tracks, engine) {
     const origin = unit(source, b);
     if (!origin) continue;
     const victim = target > 0 && unit(target, b);
+    const facingAtHit = () => angle(origin,G.landings?.get(q+'-'+target+'-'+b) ?? victim);
     const axis = victim ? angle(origin, victim) : 0;
     const name = D.book?.[q]?.[0];
     if (victim && [1277002,1277027,1299684,1307292,1286620].includes(q)) {
       const swing = q === 1277002 || q === 1277027;
-      const half = q === 1277002 ? 0.5 : q === 1277027 ? 0.83 : 0.56;
-      add(b, b, name, p => inCone(p, origin, axis, swing ? 28 : 31, half), {
-        lethal: q === 1277002 || q === 1299684 ? 'nonTank' : null,
-        hint: heavy, tankSoak: true,
+      // 史诗祭坛的刀向按双球记录锁定，与结算时坦克的朝向不一定相同。
+      const long = mythic && D.key === 77 && q !== 1286620;
+      const facing = balls?.cleaves?.find(r => r[1] === b)?.[2] ?? axis;
+      const half = q === 1277002 || long ? 0.5 : q === 1277027 ? 0.83 : 0.56;
+      const split = q === 1277027;
+      add(b, b, name, p => inCone(p, origin, facing, swing ? 28 : long ? 34 : 31, half), {
+        lethal: q === 1277002 || q === 1299684 ? 'nonTank' : false,
+        hint: split ? '毁伤需要分组承接，按分工进入扇形。' : heavy,
+        tankSoak: true, soak:split,
       });
     } else if (victim && q === 1296062) {
       // 三枚龟壳各自有独立轨道，预警线及尚未飞抵的部分不参与命中。
       for (const delta of [-0.39, 0, 0.39]) {
         add(b, b + 2680, name, (p, t) =>
-          p.y < 1.45 && distance(p, radial(origin, axis + delta, 2 + (t - b) * 14 / 800)) <= 2.1,
-          {text: '被击中'});
+          t < b+2680 && (p.y ?? 0) < 1.45 && distance(p, radial(origin, facingAtHit() + delta, 2 + (t - b) * 14 / 800)) <= 2.1,
+          {text: '被击中',owner:target});
       }
     } else if (q === 1287072) {
       add(b, b + 12100, name, (p, t) => {
+        if (t <= b || t >= b+12100) return false;
         const f = (t - b) / 12100;
         for (let i = 0; i < 7; i++)
           if (distance(p, radial(origin, i * Math.PI * 2 / 7 + f * 3.42, 3 + f * 41)) <= 3.19) return true;
       }, {period: 1000});
     } else if (q === 1294293 && label === '阶段') {
-      add(a, b, name, (p, t) => band(p, unit(source, t), -0.48 + 1.94 * (t-a)/(b-a), 0, 83, 4.36),
+      add(a, b, name, (p, t) => t < b &&
+        band(p, unit(source, t), -0.48 + 1.94 * (t-a)/(b-a), 0, 83, 4 + 0.75/2),
         {toxin: true, period: 500});
     } else if (q === 1290956) {
       for (let i = 0; i < 3; i++) {
         const m = a + 2000 * i;
         add(m, Math.min(m + 2450, b), name, (p, t) => {
           const o = unit(source, t), r = (t-m) * 78 / 2450;
-          return band(p, o, angle(o, {x:0,z:0}), r-0.8, r+0.8, 16.3);
+          // 31 个浪块，间距 1.05，宽 1.12、深 1.36；阶段结束第三浪也停止绘制。
+          return t < b && t < m+2450 && band(p, o, angle(o, {x:0,z:0}), r-0.68, r+0.68, 15*1.05+0.56);
         }, {toxin: true});
       }
+    } else if (q === 1289192 && victim) {
+      // 腐蚀洪流跟随承接坦克，只检查目标圈，不把链接线当成扫射。
+      add(b, b+5000, name, (p,t) => target !== G.selected && distance(p,unit(target,t)) <= 2.3,
+        {toxin:true, owner:target, hint:'离开承接洪流的坦克脚下。'});
     } else if (q === 1291478 && victim) {
       add(b, b+1000, name, (p,t) => {
-        const reach = (t-b) * 43 / 1000;
-        return band(p, origin, axis, Math.max(0, reach - 12.04), reach, 0.65);
-      }, {toxin: true});
+        if (t >= b+1000) return false;
+        const f = (t-b)/1000, reach = f*43, tail = Math.max(0,reach-12.04);
+        const axis=facingAtHit();
+        if (band(p,origin,axis,tail,reach,.46/2)) return true;
+        const tip = radial(origin,axis,lerp(tail,reach,(f*3)%1));
+        return Math.abs(p.x-tip.x) <= .42 && Math.abs(p.z-tip.z) <= .42;
+      }, {toxin:true,owner:target});
     } else if (q === 1296301) {
       impact(b, name, origin, 35);
     } else if (victim && [1284458,1284487,1280935].includes(q)) {
       // 单体锁定不会因为靠近坦克就传给其他玩家。
-      add(b, b, name, () => G.selected === target, {tankSoak:true});
+      add(b, b, name, () => G.selected === target, {tankSoak:true, targeted:true});
     }
   }
 
   const purge = D.casts.filter(c => c[2] === 1284588 && c[5] !== '未完成');
-  for (const [, b, q, id] of D.marks || []) {
-    const name = D.book?.[q]?.[0], o = unit(id, b);
-    if (!o || b >= D.duration) continue;
-    if (q === 1281913) {
+  for (const [a, b, q, id] of D.marks || []) {
+    const name = D.book?.[q]?.[0], original = unit(id, b);
+    const first=zones.length;
+    const landing = () => G.landings?.get(q+'-'+id+'-'+b) || original;
+    if (!original || (b >= D.duration && q !== 1294933)) continue;
+    if (q === 1294933 && D.key === 41 && !mythic) {
+      add(a,b,'蛇行烈焰',(p,t) => t < b && id !== G.selected && distance(p,unit(id,t)) <= 1.3,
+        {period:1000,hint:'避开带火队员的移动路径。'});
+    } else if (q === 1281913) {
       add(b, b + 2800, name, (p, time) => {
-        const r = (time - b) * 0.016;
+        if (time >= b+2800) return false;
+        const o = landing(), r = (time - b) * 0.016;
+        if (id === G.selected && r <= 1.45) return false;
         return Math.hypot(Math.abs(p.x - o.x) - r, p.z - o.z) <= 1.45 ||
           Math.hypot(p.x - o.x, Math.abs(p.z - o.z) - r) <= 1.45;
       });
     } else if (q === 1296025) {
-      impact(b, name, o, 6.3);
+      add(b, b, name, p => id !== G.selected && distance(p, landing()) <= 6.3,
+        {hint:'靠近闪现落点会受伤，提前离开冰圈。'});
+    } else if (q === 1295173) {
+      // 手册 1295209 是全团伤害。爆炸动画半径不代表安全线。
+      add(b,b,name,()=>true,{raid:true,hint:'感染移除造成全团伤害，提前留好减伤。'});
     } else if (q === 1290814) {
-      add(b, b+38000, name, p => distance(p, o) <= 4.2, {period:1000});
+      add(b, b+38000, name, (p,t) => t < b+38000 && distance(p, landing()) <= 4.2,
+        {period:1000, hint:'离开盘卷脓液留下的红色毒池。'});
     } else if ([1284471,1288297,1288260].includes(q)) {
       if (q === 1284471 && D.cleanses?.some(([m,j]) => j === id && Math.abs(m-b) < 70)) continue;
       const clear = purge.find(c => c[1] >= b)?.[1] ?? D.duration;
       // 分摊圈收束后再检查留下的地面。读条期间进入分摊圈是正确操作。
       const start = q === 1288260 ? b + 1000 : b; // 分摊结算后给承接者一秒撤离。
-      add(start, clear, name, (p, t) => distance(p, o) <=
+      add(start, clear, name, (p, t) => distance(p, landing()) <=
         (q === 1288260 ? 7.5 : 4.45) * Math.min(1, 0.4 + (t-b)/533), {period:1000});
     } else if (q === 1310881 || q === 1312967) {
       // 原点名者的圈不留在原轨迹上反过来炸自己。其他队员按记录中的位置引爆。
-      add(b, b, name, p => id !== G.selected && distance(p, o) <= (q === 1310881 ? 15 : 5), {
+      add(b, b, name, p => id !== G.selected && distance(p, landing()) <= (q === 1310881 ? 15 : 5), {
         lethal: q === 1312967 && mythic ? 'nonTank' : null,
-        hint: '远离其他队员脚下的绿圈，等易爆清除炸完再归队。',
+        hint: q === 1310881 ? '避开其他队员的幽暗炸弹，等紫圈炸完再归队。'
+          : '远离其他队员脚下的绿圈，等易爆清除炸完再归队。',
       });
     }
+    for (let j=first;j<zones.length;j++) zones[j].owner=id;
   }
+  // 手册附加图层中的实心地面。与 guide.js 一样，相邻同色区只保留本帧先绘制的一块。
+  const floors = fx.filter(r => r[4] === '区' && r[6] &&
+    [1296667, 1298591, 1297648, 1297649].includes(r[8]));
+  for (const [a,b,,color,,radius,[x,z],,q] of floors) {
+    const frostfire = q === 1297648 || q === 1297649;
+    const name = frostfire ? '霜火连射' : q === 1296667 ? '腐蚀残渣' : '亵渎大地';
+    const markers = frostfire ? fx.filter(r => (r[8] === 1295928 || r[8] === 1295954) && r[3] === color) : [];
+    add(a,b,name,(p,t) => {
+      if (t >= b || Math.hypot(p.x-x,p.z-z) > radius) return false;
+      // 异色地面可消除印记，未确认本人颜色时不作惩罚。
+      if (frostfire && !markers.some(([s,e,id]) => id === G.selected && s <= t && t < e)) return false;
+      const drawn = [];
+      for (const [s,e,,c,,r,pt] of floors) {
+        if (s > t) break;
+        if (c !== color || t >= e || drawn.some(v => Math.hypot(v[0]-pt[0],v[1]-pt[1]) < r*.92)) continue;
+        if (pt[0] === x && pt[1] === z) return s === a;
+        drawn.push(pt);
+      }
+      return false;
+    }, {period:1000, hint:frostfire ? '避开同色地面，找异色地面消除印记。' : '移出脚下的'+name+'。'});
+  }
+
+  if (D.key === 71) {
+    // 史诗另一道洪流只在 guide.js 画出了目标圈和连线，不复用腐蚀洪流的叠毒。
+    for (const [a,b,id,,style,radius,,,q] of fx) {
+      if (q !== 1303230 || style !== '线') continue;
+      add(a,b,'鲜血洪流',(p,t) => {
+        if (t >= b || id === G.selected) return false;
+        const target = unit(id,t);
+        return target && !target.stale && target.hp !== 0 && distance(p,target) <= radius;
+      }, {owner:id,hint:'远离鲜血洪流的目标圈。'});
+    }
+    // 与 effects.js 使用同一批分摊时刻和队伍圆心。只检验练习者的位置，不照搬名单。
+    const feasts = [];
+    for (const [t,,id,q] of D.impact || []) {
+      if (q !== 1290662) continue;
+      let row = feasts.at(-1);
+      if (!row || t-row.t > 400) {
+        row = {t,points:[]};
+        feasts.push(row);
+      }
+      row.points.push(unit(id,row.t));
+    }
+    for (const {t,points} of feasts) {
+      if (points.some(p => !p)) continue;
+      const x = points.reduce((n,p) => n+p.x,0)/points.length;
+      const z = points.reduce((n,p) => n+p.z,0)/points.length;
+      add(t,t,'贪婪盛宴',p => Math.hypot(p.x-x,p.z-z) <= 14,{cleanse:true});
+    }
+    const stains = [];
+    for (const [t,q,type,,id] of D.aux || []) {
+      if (type !== 'cast' && type !== 'applydebuff') continue;
+      const p = unit(id,t);
+      if (!p) continue;
+      if (q === 1289092 && type === 'cast') {
+        impact(t,'碎石击',p,3.5,{tankSoak:true,lethal:'nonTank',hint:'让坦克单独承接，避开蓝色落点。'});
+      } else if (q === 1306925 && type === 'applydebuff') {
+        if (stains.some(row => t-row.t < 5500 && distance(p,row.p) < 5)) continue;
+        stains.push({t,p});
+        add(t,t+8000,'血色风暴',(v,m) => m < t+8000 && distance(v,p) <= 4,
+          {period:1000,hint:'避开红色落点，别走回血池。'});
+      }
+    }
+  }
+
+  if (D.key === 77) {
+    // 只检查实际带球窗口。紫球碰其他球有风险，绿绿相遇及空手拾取不算。
+    for (const [a,b,c,id] of balls?.carry || []) {
+      const orb=balls.balls.find(r=>r[1]===a && r[2]===c && r[5]==='拾取');
+      add(orb?.[0] ?? a,b,'诱变毒液',(p,t) => {
+        if (id!==G.selected || t>=b) return false;
+        const task=orb && G.practice?.orb===orb;
+        if (task ? !G.practice.picked : t<a) return false;
+        return balls.balls.some(ball=>{
+          const [s,e,k,x,z]=ball;
+          if (ball===orb || !(c || k) || t<s || t>=e) return false;
+          return distance(p,G.ballPosition?.(ball) || {x,z})<=1.88;
+        }) ||
+          balls.carry.some(([s,e,k,j]) => j !== id && (c || k) && t >= s && t < e &&
+            distance(p,unit(j,t)) <= 1.32);
+      }, {hint:'携带紫球时避开其他球，绿球主动让开紫球。'});
+    }
+    for (const [kind,rows] of D.moving || []) {
+      const [m,z,x] = rows[0];
+      if (kind === 2946) {
+        // 飞斧的柄与斧刃均按实际旋转方块投影。
+        const o = {x:-x,z}, direction = Math.atan2(-x,z);
+        add(m,m+5000,'碎斧',(p,t) => {
+          if (t >= m+5000) return false;
+          const middle = radial(o,direction,(t-m)*.006), yaw = t*.006;
+          return band(p,middle,yaw,-2.1,2.1,.16) ||
+            band(p,middle,yaw,1.72-.585,1.72+.585,.885);
+        }, {hint:'横移避开旋转飞斧。'});
+      } else if (kind === 2951) {
+        add(m,m+16000,'恐惧具象',(p,t) => {
+          const [,pz,px] = rows.findLast(r => r[0] <= t);
+          return t < m+16000 && Math.hypot(p.x+px,p.z-pz) <= 1.5;
+        }, {hint:'离开紫色追兵脚下的圈。'});
+      }
+    }
+  }
+
   if (D.key === 41) {
-    const outside = t => !D.depth?.some(([,a,b,id]) => G.selected === id && t >= a && t <= b);
     add(0, D.duration, '盘魂之井', (p,t) =>
-      outside(t) && Math.hypot(p.x,p.z) < (mythic ? 5.92 : 7.45), {period:1000});
+      Math.hypot(p.x,p.z) < (mythic ? 5.92 : 7.45) &&
+      !D.depth?.some(([down,enter,,id]) => id === G.selected && t >= down && t < enter),
+      {period:1000, hint:'未轮到进井时远离井口。'});
     if (mythic) {
-      tracks.events.rend.forEach(([, , b], i) => add(b, D.duration, '潜藏的教徒', (p,t) =>
-        outside(t) && distance(p, engine.orbit(i,t)) <= tracks.refined.radius * Math.min(1,(t-b)/350),
+      // 史诗每轮五发，飞行终点锁定在目标的实录到达位置。只碰弹头，不判预警线。
+      const barrages = D.casts.filter(r => r[2] === 1284103);
+      for (const [i,t] of (tracks.events?.bolts || []).entries()) {
+        if (!barrages[Math.floor(i/5)]) continue;
+        const [,b,,target] = barrages[Math.floor(i/5)];
+        const start = Math.min(t-380,b+i%5*470);
+        const from = unit(D.boss,start), to = unit(target,t);
+        if (!from || !to) continue;
+        add(start,t,'附身弹幕',(p,m) => {
+          const u = (m-start)/(t-start);
+          return m < t && Math.hypot(p.x-lerp(from.x,to.x,u),p.z-lerp(from.z,to.z,u)) <= .75;
+        }, {owner:target,hint:'幽灵飞出后横移，避开飞行路线。'});
+      }
+      for (const [a,b,id] of tracks.events?.fires || []) {
+        add(a,b,'蛇行烈焰',(p,t) => t < b && G.selected !== id && distance(p,unit(id,t)) <= 2.4,
+          {period:1000,owner:id,hint:'给带火的队员让路。'});
+      }
+      tracks.events?.rend?.forEach(([, , b], i) => add(b, D.duration, '潜藏的教徒', (p,t) =>
+        distance(p, engine.orbit(i,t)) <= tracks.refined.radius * Math.min(1,(t-b)/350),
         {period:1000}));
     } else {
-      const pools = D.aux.filter(r => r[1] === 1287434 && r[2] === 'removedebuff');
+      // 英雄弹幕从读条开始就有四个可见弹体，读条结束后朝向固定。
+      for (const [a,b,q,id,source,label] of D.casts) {
+        if (q !== 1284103 || id <= 0 || label === '点名') continue;
+        for (let i=0;i<4;i++) {
+          const start = a+i*440, duration = b-a+460;
+          add(start,start+duration,'附身弹幕',(p,t) => {
+            const now = Math.min(t,b), from = unit(source,now), to = unit(id,now);
+            const r = 54*(t-start)/duration;
+            return band(p,from,angle(from,to),r-1.94,r+1.94,.31);
+          }, {hint:'横移离开紫色弹道。'});
+        }
+      }
+      const pools = (D.aux || []).filter(r => r[1] === 1287434 && r[2] === 'removedebuff');
       pools.forEach(([b,,,,id], i) => {
-        const o = unit(id,b), path = D.orbit.paths[i];
-        if (!path?.length || !o) return;
+        const original = unit(id,b), path = D.orbit.paths[i];
+        if (!path?.length || !original) return;
         add(b, D.duration, '潜藏的教徒', (p,t) => {
+          const o=G.landings?.get('1287434-'+id+'-'+b) ?? original;
           const u = Math.min((t-b) / D.orbit.dt, path.length-1), j = Math.floor(u);
           const a = path[j], e = path[j+1] || a;
           const r = Math.hypot(o.x,o.z) + lerp(a[1],e[1],u-j);
@@ -247,7 +419,7 @@ export function createHazards(tracks, engine) {
     poison = 0;
     cooldown.clear();
   }
-  function step() {
+  function step(onContact) {
     if (G.mode !== 'walk') {
       if (previous) reset();
       return null;
@@ -280,21 +452,28 @@ export function createHazards(tracks, engine) {
           const at = {x:lerp(last.x,p.x,u),z:lerp(last.z,p.z,u),y:lerp(last.y,p.y || 0,u)};
           if (!e.test(at,now)) continue;
           cooldown.set(e, e.period ? now + e.period : Infinity);
+          if (e.cleanse) {
+            poison = Math.max(0,poison-1);
+            continue;
+          }
+          onContact?.(e);
           const tank = (e.tankSoak || e.lethal === 'nonTank') && engine.kind(G.selected) === 0;
-          const hit = {time:now, name:e.name, text:e.text, hint:e.hint,
+          const hit = {zone:e, time:now, name:e.name, text:e.text, hint:e.hint,
             lethal:e.lethal === true || (e.lethal === 'nonTank' && !tank)};
           if (e.toxin) {
             poison++;
             hit.name += ' · 永恒毒液 ' + poison + '/10 层';
             hit.lethal = poison >= 10;
-            hit.hint = '永恒毒液叠到 10 层。高层时让队友接球，提前离开喷吐和浪潮路径。';
+            hit.poison = poison;
+            hit.hint = hit.lethal ? '永恒毒液叠到 10 层。高层时让队友接球，提前离开喷吐和浪潮路径。'
+              : e.hint || '高层时让队友接球，按分组承接盛宴减层。';
           }
           // 训练血量，不套用实录伤害。普通命中间隔至少 450ms，必死和毒液层数独立结算。
           if (!hit.lethal && now < protectedUntil && !e.toxin) continue;
           if (hit.lethal) hp = 0;
           else if (now >= protectedUntil) {
-            const soak = tank && e.tankSoak;
-            const amount = soak ? 5 : e.toxin ? 8 : e.period ? 12 : 25;
+            const soak = e.soak || (tank && e.tankSoak);
+            const amount = soak || e.raid ? 5 : e.toxin ? 8 : e.period ? 12 : 25;
             hp = Math.max(soak ? 1 : 0, hp - amount);
             protectedUntil = now + 450;
           }
@@ -306,5 +485,6 @@ export function createHazards(tracks, engine) {
     }
     return feedback;
   }
-  return {step, reset, incoming, waves, get hp() { return hp; }};
+  zones.sort((a,b) => a.start-b.start || a.end-b.end);
+  return {step, reset, incoming, waves, zones, get poison() { return poison; }, get hp() { return hp; }};
 }

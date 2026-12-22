@@ -1,3 +1,5 @@
+import {addEncounters,markRule,encounterStep,suggestedDrop} from './mechanics.js?v=live10';
+
 // 该场史诗乌拉特克的实时包只含大蛋标记。补录同场已核对的 39 次剧毒之壳。
 // 背蛋记录.csv → 获得、移除、回放槽位、硬化移除、卵坐标 x/z、首次出现。毫秒均相对开战。
 // 槽位已跳过没有轨迹的队员，不能用原始团员列表的序号。更换录像后不跨场沿用。
@@ -50,10 +52,8 @@ function sameEggFight(d) {
 
 // 只用点名、光环、结算对象和已记录的配对取队员，不按职业或章节镜头猜分工。
 const marks = {
-  1287427: ['rend', '放圈', '精华撕裂', '把圈带离人群，给自己留退路'],
   1294933: ['fire', '带火', '蛇行烈焰', '带火绕开队友'],
   1288260: ['share', '集合分摊', '不稳定的瘴气', '带红圈与分摊组集合'],
-  1296880: ['neutralize', '撞圈消毒', '变幻的原型毒液', '找同样带圈的队友相撞'],
   1281913: ['foam', '引导泡沫', '瘟疫泡沫', '分散，别让喷射穿过人群'],
   1296025: ['nova', '引导新星', '闪现新星', '把落点带出近战区'],
   1305963: ['cyst', '放囊肿', '剧毒涌动', '远离队伍，把囊肿留在外侧'],
@@ -62,7 +62,6 @@ const marks = {
   1290814: ['pool', '放脓液', '盘卷脓液', '带圈离队，留出回场路线'],
   1293979: ['spit', '引导喷吐', '腐蚀唾液', '把喷吐方向带离队友'],
   1282419: ['orb', '放毒球', '烈性毒液', '把球留在下一次劈砍的方向'],
-  1310881: ['bomb', '炸弹破盾', '幽暗炸弹', '靠近需要破盾的队友，避开其他人'],
   1283485: ['axe', '引导处斩', '处斩', '到分摊组，砸下后躲开斧头'],
   1299266: ['axe', '引导处斩', '冷酷处斩', '带到分摊组，避开另一组'],
   1295360: ['egg', '搬蛋', '恶性甲壳', '触碰蛇卵自动背起，躲开浪头'],
@@ -74,10 +73,10 @@ const marks = {
 const impacts = {
   1284451: ['drop', '踩水滴', '剧毒水滴', '分区接住水滴'],
   1282602: ['bile', '接胆汁', '催化胆汁', '分散接住落点'],
-  1290662: ['feast', '分摊盛宴', '贪婪盛宴', '跟本组进场分摊'],
 };
 
-export function buildAssignments({battle: d, level, events}, {ids,kind,pose}, waves = []) {
+export function buildAssignments(tracks, engine, waves = [], zones = []) {
+  const {battle:d,level,events}=tracks, {ids,kind,pose}=engine;
   const groups = new Map(), players = new Set(ids), seen = new Set();
   function add(rule, actor, at, end, extra) {
     if (!rule || !players.has(actor) || !d.tracks[actor]?.length ||
@@ -134,31 +133,33 @@ export function buildAssignments({battle: d, level, events}, {ids,kind,pose}, wa
   for (const [a, b, q, actor] of d.marks || []) {
     const egg = marks[q]?.[0] === 'egg';
     // 未记录蛇卵实体位置的场次，只用携带开始时本人的位置，不补造破盾。
-    add(marks[q], actor, a, b, egg ? {egg, big:q===1300312} : {});
+    const rule=marks[q];
+    // 击杀截断的点名没有结算和撤离阶段，不能让玩家在录像末帧练一个必败任务。
+    if (!rule || (!egg && b>=d.duration)) continue;
+    if (egg) {
+      add(rule,actor,a,b,{egg,big:q===1300312});
+      continue;
+    }
+    const options=markRule(d,level,q,actor,b);
+    if (!options) continue;
+    const due=options.due ?? b;
+    const retreat=options.cross?2800 : options.clear?2000 : 0;
+    const hint=options.wind && level==='heroic' ? '迎风走，身后留出退路' : rule[3];
+    if (retreat && due+retreat>d.duration) continue;
+    add(rule,actor,a,due+retreat,{q,due,hint,...options});
   }
   for (const [a, b, q, actor, , state] of d.casts) {
     if (q === 1296062 && !['未完成','中止','点名'].includes(state))
-      add(['spin','引导旋壳','旋壳','沿外圈引走旋转'], actor, a, b);
+      add(['spin','引导旋壳','旋壳','沿外圈引走旋转'], actor,a,b+2680,{q,due:b,route:true,clear:2,hint:'提前靠外引导，锁定后横移避开三枚旋壳'});
   }
   for (const [t, , actor, q] of d.impact || []) {
-    if (impacts[q]) add(impacts[q], actor, t, t + 1100, {impact:true});
+    if (impacts[q]) add(impacts[q], actor, t, t + 1100, {impact:true,radius:q===1284451?1.88:3.68});
   }
   if (d.key === 41 && level === 'mythic') {
-    for (const [a, b, , actor] of events.rend) add(marks[1287427], actor, a, b);
-    for (const [a, enter, b, actor] of d.depth)
-      add(['well','进井','紧攫深渊','跟小队进井，转火回响'], actor, a, b, {enter});
+    for (const [a, enter, , actor] of d.depth)
+      add(['well','进井','紧攫深渊','轮到本组再靠井，进入井口'],actor,a,enter,{enter,goal:{x:0,z:0}});
   }
-  // 只提供有对应队员且确实消除的配对，未记录的初始球数不作推算。
-  for (const wave of d.tox || []) {
-    for (const [t, a, b, value] of wave.events) {
-      if (value !== 4 || !players.has(a) || !players.has(b)) continue;
-      for (const [actor, partner] of [[a,b], [b,a]]) {
-        const start = wave.tags[actor][0];
-        add(['pair','对球','螺旋毒素','找 ' + partner + ' 号，凑齐四红四绿'],
-          actor, start, t, {partner});
-      }
-    }
-  }
+  addEncounters(tracks,engine,zones,add);
   // 每位输出队员取一段开场集火，供没有点名的队员练习跟随首领保持射程。
   const attacking = new Set();
   for (const [t,i,j] of casts) {
@@ -213,26 +214,30 @@ export function touchesEgg(egg, pickup, last, hero, t) {
   return Math.hypot(last.x+u*dx-pickup.x, last.z+u*dz-pickup.z) <= eggRadius;
 }
 
-export function createGuide(item, {D, G, camera, Vector3, pose}) {
+export function createGuide(item, engine) {
+  const {D,G,camera,Vector3,pose}=engine;
   const point = new Vector3();
   const {type, at, end, ticks} = item;
   const path = D.tracks[item.actor];
   const pickup = item.pickup || pose(path, at);
   const tank = type==='wrath' || type==='taunt';
   const combat = ['guard','shield','burst'].includes(type);
-  const due = ticks?.[0] ?? (item.impact ? at : item.enter ?? end);
-  const goal = tank ? pose(path, ticks ? due : at) : item.impact || type==='well' ? pickup : pose(path, end);
+  const due = ticks?.[0] ?? (item.impact ? at : item.enter ?? item.due ?? end);
+  const original = item.goal ?? (tank ? pose(path, ticks ? due : at) : item.impact ? pickup : pose(path,due));
+  const goal = item.spread || item.source!=null ? suggestedDrop(item,engine,original) : original;
   // 实录中含高速移动和位移技能，步行每秒约 8 码。只在练习中给长距离路线留出反应时间。
   const startPos = pose(path,item.start);
   const pace = (from,to,ms) => Math.max(.25, Math.min(1, ms / (1000 + dist(from,to)*170)));
   const rate = item.egg ? Math.min(pace(startPos,pickup,at+800-item.start),pace(pickup,goal,end-at))
-    : type==='bomb' ? pace(startPos,goal,end-item.start) : 1;
+    : item.ball ? Math.min(pace(startPos,pickup,at-item.start),pace(pickup,goal,due-at))
+    : item.partner || item.route || item.spread || item.share || item.shield || item.impact || item.enter || item.contains
+      ? pace(startPos,goal,due-item.start) : 1;
   const open = ticks ? at : type==='taunt' ? at-1200 : combat ? at : due-2500;
   const deadline = type==='taunt' ? at+900 : due;
   const verb = verbs[type] || '就位';
   let state, result, last, hits, serial, feedback, until;
   function reset() {
-    state = G.practice = {egg:item.egg ? item.id : null};
+    state = G.practice = {egg:item.egg ? item.id : null,pair:type==='pair',orb:item.ball,flight:item.flight};
     result = null;
     last = null;
     hits = serial = until = 0;
@@ -299,8 +304,8 @@ export function createGuide(item, {D, G, camera, Vector3, pose}) {
     ctx.textAlign = 'center';
     ctx.fillText(label, x, y-(egg ? 46 : 14));
   }
-  function ring(ctx, target, radius, label) {
-    const color = dist(G.hero,target)<=radius ? mint : gold;
+  function ring(ctx, target, radius, label, danger=false) {
+    const color = danger ? '#ff8767' : dist(G.hero,target)<=radius ? mint : gold;
     if (project(target)) {
       ctx.beginPath();
       let whole = true;
@@ -318,15 +323,13 @@ export function createGuide(item, {D, G, camera, Vector3, pose}) {
         ctx.stroke();
       }
     }
-    marker(ctx,target,color,label);
+    if (label) marker(ctx,target,color,label);
   }
   function target(t) {
-    if (item.partner) return pose(D.tracks[item.partner],t);
     if (item.egg) return state.carried ? goal : pickup;
-    if (state.entered) return pose(path,end);
     return goal;
   }
-  const radius = () => item.partner ? 4 : 3;
+  const radius = () => item.radius ?? 3;
   function warn(text) {
     feedback = text;
     until = G.time + 800;
@@ -430,25 +433,21 @@ export function createGuide(item, {D, G, camera, Vector3, pose}) {
       if (t<end-3000) marker(ctx,pose(path,t+900),mint,'路线');
       return '已背蛋 · '+(delivered ? '保持位置' : item.big ? '送往大锅' : '躲开浪头，前往终点')+' · '+time(end);
     }
-    // 走位类机制由接触或结算时的位置触发，保留换嘲、选定攻击和治疗目标的主动操作。
-    if (type==='well') {
-      if (!state.entered && t>=open && t<=due && inside) state.entered=true;
-      if (!state.entered && t>=due) return miss('未及时进井。');
-      if (state.entered) {
-        const exit=pose(path,end);
-        if (t>=end) return dist(G.hero,exit)<=3 ? success('已完成进井和回场。') : miss('未及时回场。');
-        ring(ctx,exit,3,'回场');
-        return '已进井 · 回场 · '+time(end);
-      }
-    }
-    if (item.partner && t>=open && t<=end && inside) return success('已和 '+item.partner+' 号完成四红四绿配对。');
+    const cueText=encounterStep(item,engine,state,{
+      time,marker:(...args)=>marker(ctx,...args),edge:(p,r)=>ring(ctx,p,r,'',true),success,miss,goal,gold,mint,
+    });
+    if (cueText!=null) return cueText;
     if (t>=due) return inside ? success('已完成'+verb+'，结算时站位正确。')
       : miss('未及时'+verb+'。'+item.hint+'。');
-    ring(ctx,p,radius(),item.partner ? item.partner+' 号' : '参考点');
+    ring(ctx,p,radius(),item.impact ? item.name : '参考点');
     return (inside ? '保持站位' : item.hint)+' · '+time(due);
   }
+  function onHit(zone) {
+    if (zone && (item.zone===zone || (['spin','spit','foam'].includes(type) && zone?.name===item.name && G.time>=due)))
+      miss('被'+zone.name+'击中。'+item.hint+'。');
+  }
   reset();
-  return {draw, reset, act, rate, get ready() { return !!action() && prompt(G.time); },
+  return {draw, reset, act, rate, onHit, get ready() { return !!action() && prompt(G.time); },
     get action() { return action(); }, get result() { return result; },
     get finished() { return !!result; }};
 }

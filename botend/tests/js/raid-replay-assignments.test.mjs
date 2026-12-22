@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 
-const source = await readFile(new URL('../../../static/portal/raid3d/assignments.js', import.meta.url));
+const modules = new URL('../../../static/portal/raid3d/',import.meta.url);
+const mechanics = await readFile(new URL('mechanics.js',modules));
+const uri = 'data:text/javascript;base64,'+mechanics.toString('base64');
+const {createLandings} = await import(uri);
+const source = Buffer.from((await readFile(new URL('assignments.js',modules),'utf8'))
+  .replace(/\.\/mechanics\.js\?v=\w+/,uri));
 const {buildAssignments, createGuide} = await import('data:text/javascript;base64,' + source.toString('base64'));
 
 function groups(battle, level='mythic') {
@@ -32,9 +37,9 @@ test('排除非玩家和中止施法，重复记录只列一次，分开不同�
 });
 
 test('对球提供成功消除的双方，不以未知层数补造队员', () => {
-  const list = groups({key:50,tox:[{tags:{1:[1000],2:[1001]},
-    events:[[1300,1,3,5],[2000,1,2,4],[2400,3,0,0]]}]});
-  assert.deepEqual(list[0].items.map(it => [it.actor,it.partner,it.at,it.end]),[[1,2,1000,2000],[2,1,1001,2000]]);
+  const list = groups({key:50,tox:[{initial:{1:3,2:1,3:null},tags:{1:[1000,2000],2:[1001,2000],3:[1001,2400]},
+    events:[[2000,1,2,4,3,1],[2400,3,0,0]]}]});
+  assert.deepEqual(list[0].items.map(it => [it.actor,it.partner,it.at,it.end]),[[1,2,1001,2000],[2,1,1001,2000]]);
 });
 
 test('接蛋看练习者的站位与破盾时间，错过可重练，背到参考终点后结束', () => {
@@ -202,4 +207,111 @@ test('躲浪按录像起点选人，排除施法者和缺口内的队员，安�
   e.G.time=6500;
   guide.draw({});
   assert.equal(guide.result.status,'success');
+});
+
+function training(key,opts={},level='mythic') {
+  const e=setup(1);
+  e.D={...e.D,key,duration:60000,casts:[],marks:[],impact:[],adds:[],moving:[],...opts};
+  const tracks={battle:e.D,level};
+  const landings=createLandings(tracks,e);
+  const list=()=>buildAssignments(tracks,e).flatMap(g=>g.items);
+  function start(type) {
+    landings.reset();
+    const guide=createGuide(list().find(i=>i.type===type),e);
+    return {guide,frame(t,x,z=0){
+      Object.assign(e.G.hero,{x,z});
+      e.G.time=t;
+      landings.update(t);
+      guide.draw({});
+      return guide.result?.status;
+    }};
+  }
+  return {e,tracks,start,list,landings};
+}
+
+test('盘魂者仅在入井时检查井心，不把原玩家的出发位置当入口',()=>{
+  const {start}=training(41,{depth:[[5000,8000,18000,1]]});
+  assert.equal(start('well').frame(8000,6),'failure');
+  assert.equal(start('well').frame(8000,5.9),'success');
+});
+
+test('哨兵只接受真实互补的四红四绿，撞错、未知和重练分别处理',()=>{
+  const {e,start,list}=training(50,{tox:[{initial:{1:1,2:3,3:1},
+    tags:{1:[4000,7000],2:[4000,7000],3:[4000,8000]},events:[[7000,1,2,4,1,3]]}]});
+  e.ids.push(3);
+  e.D.tracks.push([{x:-8,z:0,hp:80}]);
+  const {guide,frame}=start('pair');
+  assert.equal(guide.action,'');
+  assert.equal(frame(4000,-2),undefined);
+  assert.equal(frame(5000,-8),'failure');
+  assert.match(guide.result.reason,/误撞/);
+  guide.reset();
+  assert.equal(frame(5200,3),'success');
+  e.D.tox[0].initial[2]=null;
+  assert.equal(list().length,0);
+});
+
+test('瓦什尼克的泡沫在结算帧之间插值，命中十字喷射失败，重练不继承落点',()=>{
+  const {e,start}=training(59,{marks:[[4000,8000,1281913,1]]});
+  const {guide,frame}=start('foam');
+  frame(7900,10);
+  assert.equal(frame(8100,14),undefined);
+  assert.deepEqual(e.G.landings.get('1281913-1-8000'),{x:12,z:0});
+  guide.onHit({name:'瘟疫泡沫'});
+  assert.equal(guide.result.status,'failure');
+  const retry=start('foam');
+  assert.equal(e.G.landings.size,0);
+  retry.frame(8000,12);
+  assert.equal(retry.frame(10800,18,6),'success');
+});
+
+test('旋壳引导后继续躲三条弹道，异色地面须等生成再接触',()=>{
+  const {start,tracks}=training(64,{casts:[[5000,8000,1296062,1,0,'']]});
+  const spin=start('spin');
+  assert.equal(spin.frame(8000,0),undefined);
+  assert.equal(spin.frame(10680,0),'failure');
+  tracks.extra={fx:[[5000,8000,1,1,'菱',1,null,null,1295928],
+    [5300,8000,-1,2,'区',5,[10,0],null,1297648]]};
+  const f=start('frostfire');
+  assert.equal(f.frame(5200,10),undefined);
+  assert.equal(f.frame(5300,10),'success');
+});
+
+test('斯索拉克的劫掠安排坦克，毁伤按实际扇面分摊',()=>{
+  const {e,list,start}=training(69,{casts:[[4000,6000,1277002,2,0,''],[7000,9000,1277027,2,0,'']]});
+  e.kind=id=>id===2?0:1;
+  assert.deepEqual(list().map(i=>[i.type,i.actor]),[['ravage',2],['maul',1]]);
+  assert.equal(start('maul').frame(9000,10),'failure');
+  assert.equal(start('maul').frame(9000,1),'success');
+});
+
+test('双子盛宴检查整组圆心，脓液落地后须撤离',()=>{
+  const {list,start}=training(71,{marks:[[5000,9000,1290814,1]],impact:[[13000,31,1,1290662],[13010,31,2,1290662]]});
+  const feast=list().filter(i=>i.type==='feast');
+  assert.deepEqual(feast.map(i=>[i.goal.x,i.radius,i.at]),[[1.5,14,13000],[1.5,14,13000]]);
+  assert.equal(start('feast').frame(13000,15.6),'failure');
+  const pool=start('pool');
+  assert.equal(pool.frame(9000,12),undefined);
+  assert.equal(pool.frame(11000,18),'success');
+});
+
+test('盘卷祭坛英雄分散，史诗双弹同盾，紫球接触才可带走',()=>{
+  const marks=[[5000,10000,1310881,1],[5000,10000,1310881,2]];
+  const heroic=training(77,{marks},'heroic');
+  assert.equal(heroic.start('bomb').frame(10000,0),'failure');
+  assert.equal(heroic.start('bomb').frame(10000,23),'success');
+  const mythic=training(77,{marks});
+  assert.equal(mythic.list().length,0);
+  mythic.e.D.casts=[[3000,11000,1286399,-1,32,'']];
+  mythic.e.D.adds=[[],[[2000],[12000]]];
+  Object.assign(mythic.e.D.adds[1][0],{x:0,z:0});
+  assert.equal(mythic.start('bomb').frame(10000,0),'success');
+  assert.equal(mythic.start('bomb').frame(10000,23),'failure');
+  mythic.tracks.双球={balls:[[3500,5000,1,8,0,'拾取']],carry:[[5000,10000,1,1]],cleaves:[]};
+  assert.equal(mythic.start('orb').frame(5400,0),'failure');
+  const orb=mythic.start('orb');
+  assert.equal(orb.frame(5000,8),undefined);
+  assert.ok(mythic.e.G.practice.picked);
+  orb.frame(10000,0);
+  assert.equal(orb.frame(11300,4),'success');
 });

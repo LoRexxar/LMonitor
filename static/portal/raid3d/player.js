@@ -1,6 +1,7 @@
 import {createCombat} from './combat.js?v=1';
-import {buildAssignments, createGuide} from './assignments.js?v=live9';
-import {createHazards} from './hazards.js?v=live9';
+import {buildAssignments, createGuide} from './assignments.js?v=live10';
+import {createLandings} from './mechanics.js?v=live10';
+import {createHazards} from './hazards.js?v=live10';
 // 实时回放使用与视频相同的章节帧表。音轨是唯一播放时钟，镜头和走位按显示时间更新。
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const width = 1280, height = 720;
@@ -162,7 +163,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     action.disabled = media.paused || media.seeking || !guide?.ready;
     if (action.firstElementChild.textContent !== label) action.firstElementChild.textContent = label;
   }
-  let hazards, dead = false, rejoin = false, hitTimer;
+  let hazards, landings, dead = false, rejoin = false, hitTimer;
   let retryTime = 0, protectedUntil = 0, lastHit = -Infinity, releaseInputs;
   let audio;
   // 由走位手势解锁音频，沿用播放器静音设置。反馈音短于一句旁白。
@@ -188,6 +189,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   }
   function resetHits() {
     hazards?.reset();
+    landings?.reset();
     updateHealth(100);
     incoming.hidden = true;
     lastHit = -Infinity;
@@ -318,6 +320,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     }
     if (seek) resetHits();
     engine.advance(beginning || rejoin || media.paused ? 0 : dt);
+    if (mode && G.mode==='walk' && !rejoin && !media.paused && !media.seeking) landings.update(t*1000);
     function paint() {
       if (mode) {
         poses = fullFrame(engine, ctx, t, dt, seek);
@@ -345,7 +348,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       paint();
     }
     if (G.mode === 'walk' && !media.seeking && !media.paused && media.readyState >= 2 && t >= protectedUntil) {
-      const hit = hazards.step();
+      const hit = hazards.step(guide?.onHit);
       if (hit) feedback(hit, now);
     }
     if (mode && G.mode === 'walk' && !media.seeking && !dead) {
@@ -766,9 +769,9 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     }
     onProgress('正在加载战斗轨迹…');
     const [module, data, encounter] = await Promise.all([
-      import('./' + difficulty + '-' + boss.k + (boss.k === 78 ? '.js?v=live9' : '.js?v=live4')),
+      import('./' + difficulty + '-' + boss.k + (boss.k === 78 ? '.js?v=live9' : '.js?v=live10')),
       loadTracks(trackResponse),
-      boss.k === 78 ? import('./ultrax.js?v=live9') : null,
+      boss.k === 78 ? import('./ultrax.js?v=live10') : null,
     ]);
     if (signal.aborted) return;
     if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== boss.rows.length)
@@ -782,8 +785,9 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     listen(stage, 'webglcontextlost', () => fail('图形环境已断开'));
     engine = module.create(stage, hud, tracks);
     encounter?.prepareWaves(engine,difficulty);
+    landings = createLandings(tracks,engine);
     hazards = createHazards(tracks, engine);
-    assignments = buildAssignments(tracks,engine,hazards.waves);
+    assignments = buildAssignments(tracks,engine,hazards.waves,hazards.zones);
     encounter?.attachEncounter(engine,difficulty,assignments);
     combat = createCombat(tracks, engine);
     engine.G.outputMovie = true;

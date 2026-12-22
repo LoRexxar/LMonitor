@@ -1,5 +1,5 @@
 import * as T from './three.module.min.js';
-import {eggRadius,touchesEgg} from './assignments.js?v=live9';
+import {eggRadius,touchesEgg} from './assignments.js?v=live10';
 import {filmWaves,section} from './ultrax-waves.js?v=live9';
 
 // 与教学片相同的蛋壳、护盾和浪头截面。只在乌拉特克场景装入。
