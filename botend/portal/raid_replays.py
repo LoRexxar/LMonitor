@@ -1,14 +1,16 @@
-"""仅登录审阅，播放器直接访问本站 OSS。"""
+"""仅登录审阅，默认直连本站 OSS，备用入口仅提供目录内的媒体分段。"""
 
 import json
+import re
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
-from django.http import Http404
+from django.http import Http404, HttpResponse
 from django.shortcuts import render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
 
+from botend.services.raid_replay_media import media_segment
 from botend.services.raid_replay_catalog import CATALOG, attach_light, attach_live, playback
 
 LIVE_CATALOG = CATALOG.with_name('raid_replay_live.json')
@@ -41,3 +43,23 @@ def index(request):
     response = render(request, "portal/raid_replays.html", {"replay_groups": catalog()})
     response["X-Robots-Tag"] = "noindex, nofollow, noarchive"
     return response
+
+
+@never_cache
+@login_required
+@require_safe
+def media(request, digest):
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return HttpResponse(status=404)
+    try:
+        groups = catalog()
+    except Http404:
+        return HttpResponse(status=404)
+    for group in groups:
+        for boss in group["bosses"]:
+            sources = (*boss["films"].values(), *boss.get("light", {}).values(),
+                       boss.get("live", {}).get("full", ""))
+            for url in sources:
+                if url.endswith((f"-{digest}.mp4", f"-{digest}.m4a")):
+                    return media_segment(request, url)
+    return HttpResponse(status=404)

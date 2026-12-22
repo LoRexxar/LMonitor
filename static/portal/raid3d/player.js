@@ -77,7 +77,7 @@ function fullFrame(engine, ctx, time, dt, snap) {
   return poses;
 }
 
-export function mount(host, {boss, difficulty, trackResponse, media, initialTime, onProgress, onFailure, onDeath, onResume, onTraining}) {
+export function mount(host, {boss, difficulty, trackResponse, media, initialTime, onProgress, onFailure, onDeath, onResume, onTraining, reconnectingAt}) {
   const lifecycle = new AbortController();
   const {signal} = lifecycle;
   const listen = (target, name, listener, opts) =>
@@ -779,7 +779,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         if (event === 'seeked' && !media.seeking) locating = false;
         if (event === 'pause') releaseInputs();
         if (event === 'ended' && currentTask) return settle('failure', '战斗结束，未完成目标。');
-        if (event === 'seeking') {
+        // 音轨在同一时间点切换连接，保留当前训练目标和受击状态。
+        if (event === 'seeking' && !reconnectingAt?.(media.currentTime)) {
           if (started && media.seeking) return settle('failure', '训练中改变了战斗时间，请重练。');
           snap = true;
           rejoin = !currentTask && engine.G.mode === 'walk';

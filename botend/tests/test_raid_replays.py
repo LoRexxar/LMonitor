@@ -137,6 +137,94 @@ class RaidReplaysTests(SimpleTestCase):
                 raid_replays.catalog()
 
 
+@override_settings(OSS_CONFIG=CONFIG)
+class ReplayMediaTests(SimpleTestCase):
+    def setUp(self):
+        self.base = CONFIG["base_url"] + "raid-replays/first/mythic/78/"
+        self.items = groups()[:1]
+        boss = self.items[0]["bosses"][0]
+        boss["films"] = {"full": f"raid-replays/first/mythic/78/full-{DIGEST}.mp4"}
+        self.sources = (DIGEST, "a"*64, "b"*64, "c"*64)
+        for name, data in (
+            ("CATALOG", self.items),
+            ("LIGHT_CATALOG", {DIGEST: "a"*64, "b"*64: "c"*64}),
+            ("LIVE_CATALOG", {"first/mythic/78": {
+                key: f"raid-replays/first/mythic/78/{key}-{char*64}.{ext}"
+                for key, char, ext in (("data", "e", "json.gz"), ("lesson", "d", "m4a"),
+                                       ("quiet", "f", "m4a"), ("full", "b", "m4a"))
+            }}),
+        ):
+            self.enterContext(patch.object(raid_replays, name)).read_bytes.return_value = json.dumps(data).encode()
+        self.fetch = self.enterContext(patch("botend.services.raid_replay_media._POOL.request"))
+
+    def call(self, digest=DIGEST, interval=None, method="get", logged=True):
+        url = reverse("raid_replay_media", args=[digest])
+        request = getattr(RequestFactory(), method)(url, **({"HTTP_RANGE": interval} if interval is not None else {}))
+        request.user = SimpleNamespace(is_authenticated=True) if logged else AnonymousUser()
+        return resolve(url).func(request, digest)
+
+    def test_only_login_and_listed_sources(self):
+        self.assertEqual(self.call(logged=False).status_code, 302)
+        self.assertEqual(self.call(method="post").status_code, 405)
+        for invalid in (DIGEST.upper(), "d"*64, "e"*64, "f"*64, "a"*63):
+            self.assertEqual(self.call(invalid).status_code, 404)
+        self.fetch.assert_not_called()
+        self.fetch.return_value = Mock(status=200, headers={"Content-Length": "9000000"})
+        for digest, prefix, ext in zip(self.sources, ("", "light/", "", "light/"), ("mp4", "mp4", "m4a", "m4a")):
+            response = self.call(digest, method="head")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.content, b"")
+            self.assertEqual(response["Content-Length"], "9000000")
+            self.assertEqual(response["Content-Type"], "video/mp4" if ext == "mp4" else "audio/mp4")
+            self.assertEqual(self.fetch.call_args.args, ("HEAD", self.base + f"{prefix}full-{digest}.{ext}"))
+
+    def test_open_seek_and_eof(self):
+        for interval, start, end in ((None, 0, 1048575), ("bytes=0-", 0, 1048575),
+                                     ("bytes=500-503", 500, 503), ("bytes=1999998-", 1999998, 1999999)):
+            size = end - start + 1
+            span = f"bytes {start}-{end}/2000000"
+            origin = self.fetch.return_value = Mock(status=206, headers={
+                "Content-Range": span, "Content-Length": str(size)})
+            origin.read.return_value = b"x"*size
+            response = self.call(interval=interval)
+            self.assertEqual(response.status_code, 206)
+            self.assertEqual(response["Content-Range"], span)
+            self.assertEqual(response["Content-Length"], str(size))
+            self.assertEqual(response["Accept-Ranges"], "bytes")
+            self.assertIn("no-store", response["Cache-Control"])
+            self.assertIn("private", response["Cache-Control"])
+            self.assertEqual(len(response.content), size)
+            options = self.fetch.call_args.kwargs
+            self.assertFalse(options["redirect"] or options["preload_content"])
+            self.assertEqual(options["headers"]["Range"], f"bytes={start}-{end if interval == 'bytes=500-503' else start+1048575}")
+            origin.release_conn.assert_called_once()
+        self.assertEqual(self.fetch.call_count, 4)
+
+    def test_invalid_and_untrusted_responses(self):
+        for value in ("bytes=3-2", "bytes=-0", "bytes=1-2,4-5", "bytes=-", "bytes=1-x"):
+            self.assertEqual(self.call(interval=value).status_code, 416)
+        self.fetch.assert_not_called()
+        self.fetch.return_value = Mock(status=416, headers={"Content-Range": "bytes */100"})
+        self.assertEqual(self.call(interval="bytes=100-")["Content-Range"], "bytes */100")
+        for status, span, length in ((302, "", "0"), (200, "", "100"), (206, "bytes 1-4/100", "4"),
+                                     (206, "bytes 0-3/100", "5"), (206, "bytes 0-3/100", "4")):
+            origin = self.fetch.return_value = Mock(status=status, headers={
+                "Content-Range": span, "Content-Length": length})
+            origin.read.return_value = b"x"
+            self.assertEqual(self.call(interval="bytes=0-3").status_code, 502)
+            if status != 206:
+                origin.read.assert_not_called()
+
+    def test_suffix_audio(self):
+        chunk = Mock(status=206, headers={"Content-Range": "bytes 96-99/100", "Content-Length": "4"})
+        chunk.read.return_value = b"abcd"
+        self.fetch.side_effect = [Mock(status=200, headers={"Content-Length": "100"}), chunk]
+        response = self.call("c"*64, "bytes=-4")
+        self.assertEqual(response.content, b"abcd")
+        self.assertEqual(response["Content-Type"], "audio/mp4")
+        self.assertEqual(self.fetch.call_args.kwargs["headers"]["Range"], "bytes=96-99")
+
+
 class PublishTests(SimpleTestCase):
     def setUp(self):
         self.store = publisher.Store.__new__(publisher.Store)

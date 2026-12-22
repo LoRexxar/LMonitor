@@ -288,46 +288,53 @@
   function buffering() {
     const request = source;
     if (!request || request.error || v.error || v.ended || (scene && !request.run)) return;
-    if (request.slow) return;
-    const label = scene ? '正在同步交互音轨…' : !request.loaded ? '正在加载视频…'
+    const label = request.reconnecting ? (scene ? '正在重连交互音轨…' : '正在重连视频…')
+      : scene ? '正在同步交互音轨…' : !request.loaded ? '正在加载视频…'
       : v.seeking ? '正在定位视频…' : '正在缓冲…';
     if (!request.waiting) {
-      waitTimer = setTimeout(() => recover(request), 8000);
+      const direct = relayPath(v);
+      request.slow = !direct;
+      waitTimer = setTimeout(() => recover(request), direct ? 5000 : 15000);
     }
     request.waiting = label;
     showStatus();
   }
-  // 只在首个响应一直没有元数据时自动重连一次，已有数据的慢连接保留缓冲。
+  // 直连卡住时换到本站的有界分段请求。不能用 load() 重复等待原连接。
+  function relayPath(media) {
+    const match = media.src.match(/-([a-f0-9]{64})\.(?:mp4|m4a)$/);
+    return match && '/portal/raid-replays/media/' + match[1] + '/';
+  }
+  function useRelay(request) {
+    const url = relayPath(v);
+    if (!url) return false;
+    clearTimeout(waitTimer);
+    const at = v.error && !request.loaded ? request.at : v.currentTime;
+    const next = {run:request.run, at, light:request.light, reconnecting:true};
+    source = next;
+    v.src = url;
+    if (at > 0) v.currentTime = at;
+    v.playbackRate = savedRate === null ? +$('#rate').value : practiceRate;
+    if (next.run) play();
+    else if (!scene) buffering();
+    return true;
+  }
   function recover(request) {
     if (request !== source || !request.waiting) return;
-    request.slow = true;
-    if (!v.readyState && request.run && !request.retried && !preparing) {
-      request.retried = true;
-      request.waiting = scene ? '正在重新连接音轨…' : '正在重新连接视频…';
-      const at = v.currentTime;
-      v.load();
-      if (at > 0) v.currentTime = at;
-      v.playbackRate = savedRate === null ? +$('#rate').value : practiceRate;
-      play();
-    } else {
-      request.waiting = scene ? '正在缓冲音轨…' : '视频加载较慢，仍在缓冲…';
-    }
+    if (v.readyState >= 3 && !v.seeking) return buffered();
+    if (useRelay(request)) return;
+    if (scene) return fallback(scene, '音轨加载超时');
+    request.at = v.currentTime;
+    request.loaded = request.run = false;
+    request.error = '视频加载超时';
+    v.pause();
+    showPlay();
+    $('.play').hidden = true;
     showStatus();
-    waitTimer = setTimeout(() => {
-      if (request !== source || !request.waiting) return;
-      if (scene) return fallback(scene, '音轨加载超时');
-      request.at = v.currentTime;
-      request.loaded = request.run = false;
-      request.error = '视频加载超时';
-      v.pause();
-      showPlay();
-      $('.play').hidden = true;
-      showStatus();
-    }, 12000);
   }
   function mediaError() {
     // 超时已交给用户重试，迟到的错误不能再切换片源或隐藏重试按钮。
     if (!source || source.error) return;
+    if (useRelay(source)) return;
     if (scene) return fallback(scene, '交互音轨加载失败');
     if (source.light) {
       const {loaded, at, run} = source;
@@ -460,6 +467,7 @@
           else fallback(owner, reason);
         },
         onTraining: training,
+        reconnectingAt: (time) => source?.reconnecting && Math.abs(source.at - time) < 0.05,
         onDeath() {
           if (owner !== scene) return;
           source.run = false;
@@ -486,7 +494,11 @@
       });
       await owner.engine.ready;
       if (preparing !== owner) return;
-      if (audio.error) return stopPreparation(owner, '交互音轨加载失败');
+      if (audio.error) {
+        const backup = relayPath(audio);
+        if (!backup) return stopPreparation(owner, '交互音轨加载失败');
+        audio.src = backup;
+      }
       const at = battleTime();
       clearTimeout(owner.timer);
       preparing = null;
@@ -973,6 +985,7 @@
   onMedia('seeked loadeddata', () => {
     if (source && !v.seeking && v.readyState >= 2) {
       source.loaded = true;
+      source.reconnecting = false;
       if (v.paused || v.readyState >= 3) buffered();
     }
     if (!lesson.hidden) syncFrame();
