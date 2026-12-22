@@ -56,8 +56,113 @@ test('接蛋看练习者的站位与破盾时间，错过可重练，背到参�
   assert.ok(guide.finished);
   guide.reset();
   assert.equal(guide.finished,false);
-  assert.match(move(4000,0),/已背蛋/);
-  assert.match(move(9900,7),/避开队友/);
+  assert.match(move(4000,0),/按 E 接蛋/);
+  guide.act();
+  assert.match(move(4100,0),/已背蛋/);
+  assert.match(move(7900,7),/避开队友/);
+  assert.match(move(9900,7),/按 E 交蛋/);
+  guide.act();
   assert.match(move(12000,9),/到达参考终点/);
   assert.ok(guide.finished);
+});
+
+
+const mod = await readFile(new URL('../../../static/portal/raid3d/combat.js', import.meta.url));
+const {createCombat} = await import('data:text/javascript;base64,' + mod.toString('base64'));
+
+function setup(role=0) {
+  const hero={x:0,z:0,yaw:0,speed:0,hp:100};
+  const poses=[{x:4,z:0,hp:100},hero,{x:3,z:0,hp:85}];
+  return {D:{tracks:poses.map(p=>[{...p}]),boss:0}, G:{hero,selected:1,time:0},kind:()=>role,
+    ids:[1,2],poses,pose:rows=>rows[0],Vector3:class {
+      set() { return this; }
+      project() { this.z=2; }
+    }};
+}
+
+test('按承伤记录生成换嘲训练，漏嘲、出圈均会团灭，重练后按每次撕咬检查', () => {
+  const e=setup();
+  Object.assign(e.D,{duration:15000,casts:[[4200,9100,1298367,-1,0,'']],impact:[[9300,0,1,1298369],[9700,0,1,1298369]]});
+  const [group]=buildAssignments({battle:e.D},e);
+  const guide=createGuide(group.items[0],e);
+  const frame=t=>{ e.G.time=t; guide.draw({}); };
+  frame(1000);
+  guide.act();
+  frame(9300);
+  assert.equal(guide.result.status,'wipe');
+  frame(10000);
+  assert.match(guide.result.reason,/换嘲/);
+  guide.reset();
+  frame(5000);
+  guide.act();
+  frame(9450);
+  assert.equal(guide.result,null);
+  e.G.hero.x=5;
+  frame(9700);
+  assert.match(guide.result.reason,/第 2 次/);
+  assert.equal(guide.result.status,'wipe');
+  guide.reset();
+  e.G.hero.x=0;
+  frame(5000);
+  guide.act();
+  frame(9800);
+  assert.equal(guide.result.status,'success');
+});
+
+test('转火和治疗只认选定目标的实际命中，出射程与重复渲染不计数', () => {
+  for (const role of [1,2,3]) {
+    const e=setup(role), {G,poses}=e;
+    const combat=createCombat({events:{casts:[]}},e);
+    const item={actor:1,at:1000,end:7000,start:0,id:'practice',hint:'',...(role===3 ?
+      {type:'guard',tank:2} : {type:'shield',pickup:{x:6,z:0}})};
+    const guide=createGuide(item,e);
+    function frame(t) {
+      G.time=t;
+      combat.draw({},poses,true);
+      G.drive(poses);
+      guide.draw({});
+    }
+    frame(0);
+    frame(600);
+    assert.ok(G.hero.attack);
+    assert.equal(G.strike.heal,role===3);
+    frame(1100);
+    guide.act();
+    G.hero.x=50;
+    frame(1500);
+    assert.equal(G.hero.attack,null);
+    G.hero.x=0;
+    frame(2000);
+    frame(2600);
+    frame(2600);
+    assert.equal(G.strike.key,item.id);
+    assert.equal(guide.result,null);
+    frame(3700);
+    frame(4300);
+    assert.equal(guide.result.status,'success');
+    combat.reset();
+    guide.reset();
+    frame(7001);
+    assert.equal(guide.result.status,'failure');
+  }
+});
+
+test('踩点需要在圈内确认并守到落地，不操作不能靠等待通过', () => {
+  const e=setup(), guide=createGuide({type:'drop',actor:1,at:4000,end:5100,start:0,impact:true,hint:'踩水滴'},e);
+  const frame=t=>{ e.G.time=t; guide.draw({}); };
+  frame(4400);
+  assert.equal(guide.result.status,'failure');
+  guide.reset();
+  frame(3000);
+  guide.act();
+  assert.equal(guide.result,null);
+  e.G.hero.z=5;
+  frame(4010);
+  assert.equal(guide.result.status,'failure');
+  guide.reset();
+  e.G.hero.z=0;
+  frame(3100);
+  guide.act();
+  frame(4010);
+  assert.equal(guide.result.status,'success');
 });

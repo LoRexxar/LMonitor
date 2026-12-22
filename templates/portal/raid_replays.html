@@ -10,10 +10,10 @@
     {% include 'shared/_site_favicon.html' %}
     <script src="{% static 'portal/js/portal-theme.js' %}?v=shared-header2"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live3">
-    <link rel="stylesheet" href="{% static 'portal/raid3d/player.css' %}?v=live3">
-    <script type="module" src="{% static 'portal/raid3d/player.js' %}?v=live3"></script>
-    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live3"></script>
+    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live4">
+    <link rel="stylesheet" href="{% static 'portal/raid3d/player.css' %}?v=live4">
+    <script type="module" src="{% static 'portal/raid3d/player.js' %}?v=live4"></script>
+    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live4"></script>
 </head>
 <body class="portal-bg raid-page">
 {% include 'portal/_header.html' %}
@@ -50,7 +50,7 @@
 <header class="top">
 <div class="head"><button id="back"><svg viewBox="0 0 24 24"><path d="m11 5-7 7 7 7M4 12h17"/></svg>首领列表</button><h1 id="bossName"></h1><span id="location"></span></div>
 <div class="view-options">
-<div id="renderMode" role="group" aria-label="画面来源" hidden><button id="liveView">实时</button><button id="filmView">视频</button></div>
+<div id="renderMode" role="group" aria-label="画面来源" hidden><button id="filmView">视频</button><button id="liveView">实时交互</button></div>
 <div class="mode"><button id="teach"><svg viewBox="0 0 24 24"><path d="M3 5q6-2 9 1 4-3 9-1v14q-5-2-9 1-3-3-9-1zM12 6v14"/></svg>机制教学</button><button id="full"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9v6l5-3Z"/></svg>完整录像</button></div></div>
 </header>
 <div class="layout">

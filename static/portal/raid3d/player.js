@@ -1,4 +1,5 @@
-import {buildAssignments, createGuide} from './assignments.js?v=1';
+import {createCombat} from './combat.js?v=1';
+import {buildAssignments, createGuide} from './assignments.js?v=2';
 import {createHazards} from './hazards.js?v=live2';
 // 实时回放使用与视频相同的章节帧表。音轨是唯一播放时钟，镜头和走位按显示时间更新。
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -77,7 +78,7 @@ function fullFrame(engine, ctx, time, dt, snap) {
   return poses;
 }
 
-function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
+function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume, onTraining}) {
   const lifecycle = new AbortController();
   const {signal} = lifecycle;
   const listen = (target, name, listener, opts) =>
@@ -87,7 +88,7 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
   const scales = mobile ? [0.8, 0.65, 0.5] : [1, 0.8, 0.6];
   let engine, tracks, poses, resizeObserver, raf = 0, failed = false;
   let mode = 0, chapter = 0, drawn = -1, lastMode = -1, custom = false, snap = true;
-  let quality = 0, lastDraw = 0, deadline = 0, lastTime = -1, activeUntil = 0;
+  let quality = 0, lastDraw = 0, deadline = 0, activeUntil = 0;
   let sampleStart = 0, frames = 0, slow = 0;
   const root = document.createElement('div');
   root.className = 'raid3d-view';
@@ -107,15 +108,21 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
     </div>
     <div class="raid3d-picker" hidden>
       <section role="dialog" aria-label="分工练习" aria-modal="true">
-        <header><strong>分工练习</strong><span>可多选</span><button type="button" data-close>关闭</button></header>
+        <header><strong>选择职责</strong><button type="button" data-close>返回观战</button></header>
+        <div class="raid3d-roles" role="group" aria-label="职责"></div>
         <div class="raid3d-filters"></div>
+        <p data-goal>先选择职责，再选择分工或自由走位。</p>
         <div class="raid3d-launch"><select data-instance aria-label="队员与出现时刻"></select>
           <button type="button" data-start>开始练习</button></div>
+        <div class="raid3d-launch"><select data-actor aria-label="指定队员"></select>
+          <button type="button" data-free>自由走位</button></div>
       </section>
     </div>
+    <div data-combat hidden></div>
+    <button type="button" data-act hidden><span></span> <kbd>E</kbd></button>
     <div class="raid3d-practice" hidden>
       <div><b></b><button type="button" data-again>重练</button>
-        <button type="button" data-next>下一项</button><button type="button" data-exit>退出</button></div>
+        <button type="button" data-exit>退出</button></div>
       <span></span>
     </div>
     <div class="raid3d-hit" hidden><i></i><span role="status"></span></div>
@@ -124,6 +131,8 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
         <strong id="deathTitle">已死亡</strong>
         <b></b><p id="deathTip"></p>
         <div><button type="button" data-retry>重试 <kbd>R</kbd></button>
+        <button type="button" data-next hidden>下一项</button>
+        <button type="button" data-change hidden>换职责</button>
         <button type="button" data-watch>回到观战</button></div>
       </section>
     </div>`;
@@ -135,7 +144,23 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
   const flash = find('.raid3d-hit'), death = find('.raid3d-death');
   const picker = find('.raid3d-picker'), practice = find('.raid3d-practice');
   const hint = practice.querySelector('span');
-  let currentTask, guide, closePicker, exitPractice;
+  const action = find('[data-act]'), combatText = find('[data-combat]');
+  let currentTask, guide, closePicker, combat, started = false, locating = false, canAdvance = false;
+  function settle(status, reason) {
+    if (dead) return;
+    const titles = {success:'任务完成', failure:'任务失败', wipe:'团灭'};
+    death.dataset.status = status;
+    find('#deathTitle').textContent = titles[status] || titles.failure;
+    death.querySelector('b').textContent = currentTask.name;
+    death.querySelector('p').textContent = reason;
+    lock(true);
+  }
+  function updateAction() {
+    const label = guide?.action ?? currentTask?.action ?? '';
+    action.hidden = !started || !label || dead;
+    action.disabled = media.paused || media.seeking || !guide?.ready;
+    if (action.firstElementChild.textContent !== label) action.firstElementChild.textContent = label;
+  }
   let hazards, dead = false, rejoin = false, hitTimer;
   let retryTime = 0, protectedUntil = 0, lastHit = -Infinity, releaseInputs;
   let audio;
@@ -162,6 +187,10 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
   function lock(value) {
     dead = value;
     death.hidden = !value;
+    find('[data-next]').hidden = !value || !currentTask || !canAdvance || death.dataset.status !== 'success';
+    find('[data-change]').hidden = !value || !currentTask;
+    find('[data-retry]').firstChild.nodeValue = currentTask ? '重练 ' : '重试 ';
+    action.hidden = true;
     stage.inert = tools.inert = actions.inert = practice.inert = value;
     if (value) {
       releaseInputs();
@@ -172,11 +201,12 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
   }
   function navigate() {
     if (!engine) return;
-    if (!picker.hidden) closePicker(false);
+    if (!picker.hidden) closePicker();
+    if (currentTask) return;
     if (dead) lock(false);
     protectedUntil = 0;
     rejoin = engine.G.mode === 'walk';
-    guide?.reset();
+    combat.reset();
     snap = true;
     resetHits();
     refresh();
@@ -184,8 +214,10 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
   function feedback(hit, now) {
     if (hit.lethal) {
       impactSound(true);
-      retryTime = currentTask ? currentTask.start / 1000
-        : mode ? Math.max(0, hit.time / 1000 - 5) : tracks.cuts[drawn].frame / 30;
+      if (currentTask) return settle('failure', '已死亡 · ' + hit.name + '。' + (hit.hint || '提前避开危险区域。'));
+      death.dataset.status = 'death';
+      find('#deathTitle').textContent = '已死亡';
+      retryTime = mode ? Math.max(0, hit.time / 1000 - 5) : tracks.cuts[drawn].frame / 30;
       flash.hidden = true;
       death.querySelector('b').textContent = engine.clock(hit.time) + ' · ' + hit.name;
       death.querySelector('p').textContent = hit.hint || '留意预警，提前离开危险区域。';
@@ -246,14 +278,26 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
       quality++;
       fit();
     } else if (quality === scales.length - 1 && fps < 16) {
-      if (++slow >= 2) fail('设备持续掉帧');
+      if (!currentTask && ++slow >= 2) fail('设备持续掉帧');
     } else slow = 0;
   }
   function draw(now) {
     const t = media.currentTime || 0;
     const dt = clamp((now - lastDraw) / 1000, 0, 0.1);
     const {G} = engine;
-    const seek = snap || Math.abs(t - lastTime) > 0.55;
+    const seek = snap;
+    if (currentTask && (locating || media.seeking || media.readyState < 2)) return;
+    const beginning = currentTask && !started;
+    if (beginning) {
+      if (media.paused) return;
+      if (t < currentTask.start / 1000 - 0.05 || t > currentTask.end / 1000) return settle('failure', '未能定位到练习起点，请重练。');
+      started = true;
+      guide = createGuide(currentTask, engine);
+      if (guide.rate<1) {
+        onTraining(true,guide.rate);
+        practice.querySelector('b').textContent += ' · 慢练';
+      }
+    }
     if (lastMode !== mode) {
       lastMode = mode;
       drawn = -1;
@@ -263,8 +307,7 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
       fit();
     }
     if (seek) resetHits();
-    if (G.mode === 'walk' && Math.abs(t - lastTime) > 0.55) rejoin = true;
-    engine.advance(rejoin ? 0 : dt);
+    engine.advance(beginning || rejoin || media.paused ? 0 : dt);
     function paint() {
       if (mode) {
         poses = fullFrame(engine, ctx, t, dt, seek);
@@ -295,19 +338,23 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
       const hit = hazards.step();
       if (hit) feedback(hit, now);
     }
-    if (guide && mode && G.mode === 'walk' && !media.seeking && !dead) {
-      const done = guide.finished;
+    if (mode && G.mode === 'walk' && !media.seeking && !dead) {
       ctx.save();
-      const text = guide.draw(ctx);
+      const status = combat.draw(ctx, poses, !media.paused) || '';
       ctx.restore();
-      if (hint.textContent !== text) hint.textContent = text;
-      // 在这次分工的结算处停一次，避免未操作时又撞上后续机制。
-      if (!done && guide.finished) {
-        releaseInputs();
-        media.pause();
+      combatText.hidden = !status;
+      if (combatText.textContent !== status) combatText.textContent = status;
+      if (guide && !media.paused) {
+        ctx.save();
+        const text = guide.draw(ctx) || currentTask.hint;
+        ctx.restore();
+        if (hint.textContent !== text) hint.textContent = text;
+        updateAction();
+        if (guide.result) settle(guide.result.status, guide.result.reason);
+        else if (guide.finished || G.time > currentTask.end)
+          settle('failure', '练习时间已结束，未完成目标。');
       }
     }
-    lastTime = t;
     lastDraw = now;
     snap = false;
   }
@@ -360,7 +407,8 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
     };
     function resume(retry) {
       if (!dead) return;
-      const time = retry ? retryTime : lastTime;
+      if (currentTask && retry) return train(position);
+      const time = retry ? retryTime : media.currentTime;
       navigate();
       if (retry) {
         protectedUntil = time + 1.5;
@@ -371,6 +419,12 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
     listen(find('[data-retry]'), 'click', () => resume(true));
     listen(find('[data-watch]'), 'click', () => resume(false));
     listen(document, 'keydown', e => {
+      if (!dead && e.code === 'KeyE' && currentTask && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) act();
+        return;
+      }
       if (!dead || e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.code === 'KeyR') {
         e.preventDefault();
@@ -394,7 +448,12 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
       refresh();
     }
     function choose(value) {
+      if (dead) lock(false);
+      if (currentTask) onTraining(false);
       guide?.reset();
+      combat.reset();
+      locating = started = false;
+      combatText.hidden = action.hidden = true;
       guide = currentTask = null;
       practice.hidden = true;
       release();
@@ -414,14 +473,14 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
           if (audio.state === 'suspended') audio.resume().catch(() => {});
         } catch { /* 不支持音效时仍可走位 */ }
       }
-      const id = G.selected < 0 ? (picks[0] || ids[0]) : G.selected;
-      if (!custom || G.selected < 0) choose(id);
+      if (!custom || !ids.includes(G.selected) || views.value !== String(G.selected)) return openPicker();
+      const id = G.selected;
       engine.join();
       engine.resetCam();
       state(id);
     }
     function jump() {
-      if (dead) return;
+      if (dead || media.paused || media.seeking || (currentTask && !started)) return;
       engine.jump();
       stage.focus({preventScroll:true});
       activeUntil = performance.now() + 1400;
@@ -457,62 +516,105 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
           if (d < distance) { distance = d; target = id; }
         }
       });
-      if (target >= 0) choose(target);
-      else media.click();
+      if (target >= 0 && !currentTask) choose(target);
+      else if (!currentTask) media.click();
     }
     const opener = find('[data-assignments]'), filters = find('.raid3d-filters');
     const instances = find('[data-instance]'), startButton = find('[data-start]');
     const assignments = buildAssignments(tracks, engine).filter(group => group.items.length);
-    let choices = [], queue = [], position = 0, resumeAfterPicker = false;
-    opener.hidden = !assignments.length;
-    for (const group of assignments) {
-      const label = document.createElement('label');
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.value = group.id;
-      label.append(input, group.label + ' · ' + group.items.length);
-      filters.append(label);
+    const actors = find('[data-actor]'), free = find('[data-free]'), goal = find('[data-goal]');
+    let choices = [], queue = [], position = 0, role = null;
+    opener.hidden = false;
+    opener.textContent = '换职责';
+    for (const [index, label] of ['坦克','近战','远程','治疗'].entries()) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.role = index;
+      button.textContent = label;
+      button.setAttribute('aria-pressed', 'false');
+      listen(button, 'click', () => selectRole(index));
+      find('.raid3d-roles').append(button);
+    }
+    function showGoal() {
+      const item = choices[instances.selectedIndex]?.item;
+      goal.textContent = item?.hint || (role === null ? '先选职责，再练机制或自由走位。圈和按键是练习提示。' : '勾选分工开始练习，也可指定队员自由走位。');
+      if (item) actors.value = item.actor;
     }
     function filterTasks() {
       const selected = new Set(Array.from(filters.querySelectorAll(':checked'), el => el.value));
       const previous = choices[instances.selectedIndex]?.item;
       choices = assignments.filter(group => selected.has(group.id))
-        .flatMap(group => group.items.map(item => ({group, item})))
-        .sort((a, b) => a.item.at - b.item.at || a.item.actor - b.item.actor);
+        .flatMap(group => group.items.filter(item => kind(item.actor) === role).map(item => ({group, item})));
       instances.replaceChildren(...choices.map(({group, item}) =>
         new Option(engine.clock(item.at) + ' · ' + item.actor + ' 号 · ' + group.label + ' · ' + item.name, item.id)));
-      if (!choices.length) instances.add(new Option('请先勾选分工'));
+      if (!choices.length) instances.add(new Option('请选择分工'));
       instances.disabled = startButton.disabled = !choices.length;
       instances.selectedIndex = Math.max(0, choices.findIndex(c => c.item === previous));
+      showGoal();
     }
-    closePicker = (resume) => {
+    function selectRole(index) {
+      role = index;
+      for (const button of find('.raid3d-roles').children)
+        button.setAttribute('aria-pressed', String(+button.dataset.role === role));
+      const members = ids.filter(id => kind(id) === role);
+      actors.replaceChildren(...members.map(id => new Option(id + ' 号 · ' + (classes[specs[id]] || jobs[role]), id)));
+      actors.disabled = free.disabled = !members.length;
+      if (!members.length) actors.add(new Option(role === null ? '请选择职责' : '暂无队员'));
+      filters.replaceChildren();
+      choices = [];
+      for (const group of assignments) {
+        const count = group.items.filter(item => kind(item.actor) === role).length;
+        if (!count) continue;
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.value = group.id;
+        label.append(input, group.label + ' · ' + count);
+        filters.append(label);
+      }
+      const inputs = Array.from(filters.querySelectorAll('input'));
+      const preferred = role === 0 && inputs.find(el => /换嘲|换坦|嘲讽/.test(el.parentElement.textContent));
+      if (inputs.length) (preferred || inputs[0]).checked = true;
+      filterTasks();
+    }
+    closePicker = () => {
       picker.hidden = true;
       opener.setAttribute('aria-expanded', 'false');
       stage.inert = tools.inert = actions.inert = practice.inert = false;
       stage.focus({preventScroll:true});
-      if (resume && resumeAfterPicker && media.paused) media.click();
     };
-    listen(opener, 'click', () => {
-      if (dead) return;
-      resumeAfterPicker = !media.paused;
+    function openPicker() {
       media.pause();
       releaseInputs();
+      choose('auto');
       stage.inert = tools.inert = actions.inert = practice.inert = true;
       picker.hidden = false;
       opener.setAttribute('aria-expanded', 'true');
-      filterTasks();
-      const active = choices.findIndex(c => c.item === currentTask);
-      if (active >= 0) instances.selectedIndex = active;
-      filters.querySelector('input').focus({preventScroll:true});
-    });
+      selectRole(null);
+      find('[data-role]').focus({preventScroll:true});
+    }
+    function watch() {
+      closePicker();
+      onResume(media.currentTime);
+    }
+    listen(opener, 'click', openPicker);
+    listen(find('[data-change]'), 'click', openPicker);
     listen(filters, 'change', filterTasks);
-    listen(find('[data-close]'), 'click', () => closePicker(true));
-    listen(picker, 'click', e => { if (e.target === picker) closePicker(true); });
+    listen(instances, 'change', showGoal);
+    listen(find('[data-close]'), 'click', watch);
+    listen(free, 'click', () => {
+      if (role === null || free.disabled) return;
+      closePicker();
+      choose(Number(actors.value));
+      G.time = media.currentTime * 1000;
+      join();
+      onResume(media.currentTime);
+    });
     listen(picker, 'keydown', e => {
       e.stopPropagation();
       if (e.key === 'Escape') {
         e.preventDefault();
-        closePicker(true);
+        watch();
       } else if (e.key === 'Tab') {
         const fields = picker.querySelectorAll('button:enabled,input,select:enabled');
         const first = fields[0], last = fields[fields.length - 1];
@@ -525,42 +627,51 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
     function train(index) {
       const {group, item} = queue[index];
       position = index;
+      canAdvance = index + 1 < queue.length;
       releaseInputs();
       choose(item.actor);
-      const time = item.start / 1000;
-      onResume(time, true);
+      media.pause();
+      onTraining(true);
+      onResume(item.start / 1000, true);
       if (signal.aborted) return;
-      // 换轨时媒体可能仍在定位，先按战斗时间加入，定位结束后由 draw 校准。
       G.time = item.start;
       join();
-      rejoin = true;
       currentTask = item;
-      guide = createGuide(item, engine);
+      locating = media.seeking;
       practice.querySelector('b').textContent = item.actor + ' 号 · ' + group.label;
       hint.textContent = item.hint;
-      find('[data-next]').hidden = queue.length < 2;
       practice.hidden = false;
+      updateAction();
     }
-    exitPractice = () => choose('auto');
+    function act() {
+      if (!guide || dead || media.paused || media.seeking || action.hidden) return;
+      guide.act();
+      stage.focus({preventScroll:true});
+      if (guide.result) settle(guide.result.status, guide.result.reason);
+      else updateAction();
+    }
+    listen(action, 'click', act);
     listen(startButton, 'click', () => {
-      if (!choices.length) return;
-      closePicker(false);
+      if (!choices.length || role === null) return;
+      closePicker();
       queue = choices;
       train(instances.selectedIndex);
     });
     listen(find('[data-again]'), 'click', () => train(position));
-    listen(find('[data-next]'), 'click', () => train((position + 1) % queue.length));
-    listen(find('[data-exit]'), 'click', exitPractice);
-    listen(views, 'change', () => choose(views.value));
-    listen(walk, 'click', join);
-    listen(find('[data-reset]'), 'click', () => choose('auto'));
+    listen(find('[data-next]'), 'click', () => {
+      if (dead && currentTask && canAdvance && guide.result?.status === 'success') train(position + 1);
+    });
+    listen(find('[data-exit]'), 'click', () => choose('auto'));
+    listen(views, 'change', () => { if (!currentTask) choose(views.value); });
+    listen(walk, 'click', () => { if (!currentTask) join(); });
+    listen(find('[data-reset]'), 'click', () => { if (!currentTask) choose('auto'); });
     listen(find('[data-jump]'), 'click', jump);
     listen(root, 'click', e => e.stopPropagation());
     listen(stage, 'keydown', e => {
       if (dead || e.altKey || e.ctrlKey || e.metaKey) return;
       if (moveKeys.has(e.code)) {
         if (G.mode !== 'walk') join();
-        G.keys.add(e.code);
+        if (G.mode === 'walk' && !media.paused) G.keys.add(e.code);
       } else if (e.code === 'Space') {
         if (!e.repeat) G.mode === 'walk' ? jump() : media.click();
       } else return;
@@ -625,6 +736,7 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
     listen(stick, 'pointermove', push);
     listen(stick, 'lostpointercapture', release);
     tools.hidden = false;
+    openPicker();
   }
   async function start() {
     if (!['heroic', 'mythic'].includes(difficulty) || !Number.isInteger(boss.k) ||
@@ -633,7 +745,7 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
       return;
     }
     const [module, data] = await Promise.all([
-      import('./' + difficulty + '-' + boss.k + '.js?v=live2'),
+      import('./' + difficulty + '-' + boss.k + '.js?v=live4'),
       loadTracks(boss.live.data, signal),
     ]);
     if (signal.aborted) return;
@@ -644,6 +756,7 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
     listen(stage, 'webglcontextlost', () => fail('图形环境已断开'));
     engine = module.create(stage, hud, tracks);
     hazards = createHazards(tracks, engine);
+    combat = createCombat(tracks, engine);
     engine.G.outputMovie = true;
     engine.G.running = false;
     draw(performance.now());
@@ -656,15 +769,17 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
           if (event === 'play' || event === 'playing') media.pause();
           return;
         }
+        if (event === 'seeked' && !media.seeking) locating = false;
+        if (event === 'pause') releaseInputs();
+        if (event === 'ended' && currentTask) return settle('failure', '战斗结束，未完成目标。');
         if (event === 'seeking') {
+          if (started && media.seeking) return settle('failure', '训练中改变了战斗时间，请重练。');
           snap = true;
-          rejoin = engine.G.mode === 'walk';
-          guide?.reset();
+          rejoin = !currentTask && engine.G.mode === 'walk';
+          combat.reset();
           resetHits();
         }
-        if (event === 'seeked' && currentTask &&
-            (media.currentTime*1000 < currentTask.start-50 || media.currentTime*1000 > currentTask.end))
-          exitPractice();
+        updateAction();
         resetSample();
         refresh();
       });
@@ -672,7 +787,10 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
     listen(document, 'visibilitychange', () => {
       resetSample();
       if (!document.hidden) refresh();
-      else engine.clearInputs();
+      else {
+        engine.clearInputs();
+        if (currentTask) media.pause();
+      }
     });
     refresh();
   }
@@ -683,8 +801,7 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
     get dead() { return dead; },
     sync(nextMode, index) {
       if (mode === nextMode && chapter === index) return;
-      if (dead) navigate();
-      if (currentTask && mode !== nextMode) exitPractice();
+      if (dead || (currentTask && mode !== nextMode)) return;
       // 完整录像播放越过章节标题时战斗并未跳转，保留已吃到的毒层和技能冷却。
       if (!mode || mode !== nextMode) {
         resetHits();
@@ -696,6 +813,7 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
     },
     destroy() {
       lifecycle.abort();
+      combat?.reset();
       guide?.reset();
       clearTimeout(hitTimer);
       audio?.close().catch(() => {});

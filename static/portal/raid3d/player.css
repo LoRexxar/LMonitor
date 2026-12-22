@@ -205,7 +205,9 @@
 }
 .raid3d-picker section {
   width: min(94%, 460px);
-  max-height: 94%;
+  max-height: 96%;
+  overflow: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 9px;
@@ -220,12 +222,91 @@
   align-items: center;
   gap: 6px;
 }
-.raid3d-picker header span { color: #acc5da; margin-right: auto; }
+.raid3d-picker header { justify-content: space-between; }
+.raid3d-roles { display: flex; gap: 5px; }
+.raid-guide .raid3d-roles button {
+  flex: 1;
+  background: #20364b;
+  border: 1px solid transparent;
+  font-weight: 600;
+}
+.raid-guide .raid3d-roles button[aria-pressed=true] {
+  background: #165649;
+  border-color: #84ead0;
+  color: #baffec;
+}
+.raid-guide .raid3d-picker [data-goal] {
+  color: #c1deed;
+  margin: 0;
+  line-height: 1.35;
+}
+.raid3d-filters:empty { display: none; }
+.raid-guide .raid3d-launch [data-free] { background: #28455f; }
+.raid-guide .raid3d-launch button { min-width: 6em; }
+.raid3d-picker :is(header,.raid3d-launch,.raid3d-roles) { flex: none; }
+.raid3d-death[data-status="success"] strong { color: #84ead0; }
+.raid3d-death[data-status="success"] {
+  background: radial-gradient(ellipse, #052a2eaa, transparent 80%);
+  box-shadow: inset 0 0 5cqw #2fd1ad55;
+}
+.raid3d-death[data-status="success"] section { border-color: #84ead077; }
+.raid3d-death section > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
+.raid-guide .raid3d-death [data-next] { background: #84ead0; color: #092820; }
+.raid-guide .raid3d-view [data-act] {
+  position: absolute;
+  bottom: 23%;
+  right: clamp(60px, 15%, 128px);
+  min-height: clamp(36px, 5cqw, 50px);
+  max-width: 42%;
+  padding: 5px 12px;
+  background: #ffcf83;
+  color: #2c1b08;
+  border: 1px solid #fff0bd;
+  box-shadow: 0 3px 14px #0006;
+  font-size: clamp(13px, 1.8cqw, 18px);
+  font-weight: 700;
+  touch-action: manipulation;
+}
+.raid-guide .raid3d-view [data-act]:disabled {
+  background: #14273cdb;
+  border-color: #d0e7ff77;
+  color: #d4e5f2;
+  cursor: default;
+}
+.raid3d-view [data-act] kbd { border: 1px solid #51320b66; border-radius: 4px; padding: 0 4px; }
+.raid3d-view [data-combat] {
+  position: absolute;
+  left: 2.5%;
+  bottom: 9%;
+  max-width: 30%;
+  pointer-events: none;
+  font-size: clamp(10px, 1.3cqw, 14px);
+  background: #091321db;
+  color: #c7edff;
+  padding: 3px 6px;
+  border-radius: 5px;
+}
+.raid-guide .raid3d-view:has(.raid3d-practice:not([hidden])) .raid3d-tools > :not([data-assignments]),
+.raid3d-view:has(.raid3d-death:not([hidden])) [data-combat] { display: none; }
+.raid-guide .player:has(.raid3d-practice:not([hidden])) .control :disabled,
+.raid-guide .mode :disabled { opacity: .45; cursor: not-allowed; }
+.raid-guide #list[inert] { opacity: .65; }
+@media (pointer: coarse) {
+  .raid3d-view [data-act] kbd { display: none; }
+}
+@container (max-width: 740px) {
+  .raid-guide .raid3d-picker section { padding: 5px 8px; gap: 4px; }
+  .raid-guide .raid3d-picker :is(button,select) { min-height: 26px; }
+  .raid-guide .raid3d-filters { min-height: 28px; }
+  .raid3d-filters label { padding: 4px 6px; }
+  .raid-guide .raid3d-death button { padding-inline: 7px; }
+  .raid3d-view [data-combat] { bottom: 4%; }
+}
 .raid3d-filters {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  min-height: 0;
+  min-height: 34px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -298,11 +379,14 @@
   visibility: hidden;
 }
 @container (max-width: 740px) {
-  .raid-guide .raid3d-view:has(.raid3d-practice:not([hidden])) .raid3d-tools > :not([data-assignments]) {
-    display: none;
-  }
   .raid-guide .raid3d-practice { font-size: 11px; padding: 3px; max-width: calc(95% - 65px); }
   .raid3d-practice > div { gap: 3px; }
   .raid-guide .raid3d-tools button { padding-inline: 5px; }
   .raid-guide .raid3d-tools select { max-width: 88px; }
+}
+
+@media (max-width: 480px) {
+  .raid-guide #renderMode button { padding-inline: 5px; font-size: 12px; }
+  .raid-guide .view-options .mode { flex-basis: 168px; }
+  .raid-guide .view-options .mode button { padding-inline: 4px; }
 }

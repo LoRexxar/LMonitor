@@ -77,7 +77,7 @@ const impacts = {
   1290662: ['feast', '分摊盛宴', '贪婪盛宴', '跟本组进场分摊'],
 };
 
-export function buildAssignments({battle: d, level, events}, {ids}) {
+export function buildAssignments({battle: d, level, events}, {ids,kind}) {
   const groups = new Map(), players = new Set(ids), seen = new Set();
   function add(rule, actor, at, end, extra) {
     if (!rule || !players.has(actor) || !d.tracks[actor]?.length ||
@@ -88,16 +88,53 @@ export function buildAssignments({battle: d, level, events}, {ids}) {
     seen.add(id);
     if (!groups.has(key)) groups.set(key, {id:key, label, items:[]});
     groups.get(key).items.push({
-      id, name, actor, at, start:Math.max(0, at - 4000), end:Math.min(end, d.duration), hint, ...extra,
+      id, type:key, name, actor, at, start:Math.max(0, at - 4000), end:Math.min(end, d.duration), hint, ...extra,
     });
+  }
+  // 读条、实际承伤坦克及每一口撕咬均来自同场记录。小圈和按键是训练判定。
+  const isTank = i => players.has(i) && kind?.(i) === 0;
+  const isDamage = i => players.has(i) && [1,2].includes(kind?.(i));
+  for (const [a,b,q] of d.casts) {
+    if (q !== 1298367) continue;
+    const bites = d.impact.filter(([t,,i,spell]) =>
+      spell === 1298369 && t >= b && t <= b+3400 && isTank(i));
+    if (!bites.length || bites.some(row => row[2] !== bites[0][2])) continue;
+    const ticks = bites.map(row => row[0]);
+    add(['wrath','换嘲站圈','蛇母之怒','读条时进小圈按 E 换嘲，守住 '+ticks.length+' 次撕咬。漏嘲或出圈判团灭。'],
+      bites[0][2], a, ticks.at(-1)+350, {ticks});
+  }
+  for (const [t,i,j] of events?.taunts || []) {
+    if (t<5000 || !isTank(i) || !(j===d.boss || (j>=31 && j<30+(d.count||1)))) continue;
+    add(['taunt','换嘲接怪',d.name,'接近实录接怪点，按 E 嘲讽，留在圈内稳住目标。'], i,t,t+1800);
+  }
+  const casts = events?.casts || [];
+  const healers = new Set();
+  for (const [t,i,j] of casts) {
+    if (t<6000 || t>d.duration-5500 || !isTank(j) || kind(i)!==3 || healers.has(i)) continue;
+    healers.add(i);
+    add(['guard','照看坦克','保护 '+j+' 号','靠近标记的坦克，按 E 锁定，保持治疗距离直至两次治疗命中。'],
+      i,t,t+5500,{tank:j});
   }
   if (d.key === 78 && level === 'mythic' && sameEggFight(d)) {
     for (const [a, b, actor, crack, x, z] of shellRows) {
       add(marks[1307612], actor, a, b, {egg:true, crack, pickup:{x,z}});
+      const slot = d.adds?.findIndex(rows => rows.length && rows[0][0] < crack &&
+        rows.at(-1)[0] >= crack-300 && Math.hypot(-rows[0][2]-x,rows[0][1]-z)<.25);
+      if (!(slot>=0)) continue;
+      const first = d.adds[slot][0][0];
+      const team = new Set(casts.filter(([t,i,j]) => j===31+slot && t>=first && t<=crack && isDamage(i))
+        .map(row => row[1]));
+      for (const i of team) {
+        if (crack-first < 3200) continue;
+        add(['shield','转火破盾','剧毒之壳','按 E 转火卵盾，在破盾前自动命中两次。近战要贴近。'],
+          i,first,crack,{pickup:{x,z}});
+      }
     }
   }
   for (const [a, b, q, actor] of d.marks || []) {
-    add(marks[q], actor, a, b, {egg:marks[q]?.[0] === 'egg'});
+    const egg = marks[q]?.[0] === 'egg';
+    // 极短携带记录额外留出交互时间，终点依然使用原光环移除时刻。
+    add(marks[q], actor, a, egg ? Math.max(a+3000,b) : b, egg ? {egg,dropAt:b} : {});
   }
   for (const [a, b, q, actor, , state] of d.casts) {
     if (q === 1296062 && !['未完成','中止','点名'].includes(state))
@@ -108,8 +145,8 @@ export function buildAssignments({battle: d, level, events}, {ids}) {
   }
   if (d.key === 41 && level === 'mythic') {
     for (const [a, b, , actor] of events.rend) add(marks[1287427], actor, a, b);
-    for (const [a, , b, actor] of d.depth)
-      add(['well','进井','紧攫深渊','跟小队进井，转火回响'], actor, a, b);
+    for (const [a, enter, b, actor] of d.depth)
+      add(['well','进井','紧攫深渊','跟小队进井，转火回响'], actor, a, b, {enter});
   }
   // 只提供有对应队员且确实消除的配对，未记录的初始球数不作推算。
   for (const wave of d.tox || []) {
@@ -122,25 +159,64 @@ export function buildAssignments({battle: d, level, events}, {ids}) {
       }
     }
   }
+  // 每位输出队员取一段开场集火，供没有点名的队员练习跟随首领保持射程。
+  const attacking = new Set();
+  for (const [t,i,j] of casts) {
+    if (j!==d.boss || t<5000 || t>d.duration-5500 || !isDamage(i) || attacking.has(i)) continue;
+    attacking.add(i);
+    add(['burst','集火首领',d.name,'按 E 锁定首领，跟随移动，保持射程完成两次攻击。'],i,t,t+5500);
+  }
   const result = [...groups.values()];
   for (const group of result) group.items.sort((a,b) => a.at - b.at || a.actor - b.actor);
   return result;
 }
 
-// 金色为接蛋点，薄荷色为实录路线。仅比较练习者和参考点的位置，不修改实录或队友行为。
+// 圈的大小、按键窗口和所需命中数只用于练习。实录目标、时间、队友血量不重写。
 const gold = '#ffda82', mint = '#73f8da';
-const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+const dist = (a,b) => Math.hypot(a.x-b.x, a.z-b.z);
+const verbs = {
+  rend:'放圈', fire:'放火', share:'分摊', neutralize:'消毒', foam:'引导',
+  nova:'放新星', cyst:'放囊肿', wind:'引导', pool:'放脓液', spit:'引导',
+  orb:'放毒球', bomb:'破盾', axe:'分摊', fang:'挣脱', purge:'引导',
+  drop:'接水滴', bile:'接胆汁', feast:'分摊', spin:'引导', well:'进井', pair:'对球',
+  wrath:'换嘲', taunt:'嘲讽', guard:'锁定坦克', shield:'转火卵盾', burst:'集火',
+};
 export function createGuide(item, {D, G, camera, Vector3, pose}) {
   const point = new Vector3();
+  const {type, at, end, ticks} = item;
   const path = D.tracks[item.actor];
-  const pickup = item.pickup || pose(path, item.at);
-  // 卵坐标与携带者轨迹是两组采样，原片拾取瞬间最多相差 4.15 码。
-  // 无卵坐标时只参照光环获得时的站位。容差仅用于走位练习。
-  const pickupRadius = item.pickup ? 4.5 : 3;
-  let carried, finish;
+  const pickup = item.pickup || pose(path, at);
+  const tank = type==='wrath' || type==='taunt';
+  const combat = ['guard','shield','burst'].includes(type);
+  const due = ticks?.[0] ?? (item.impact ? at : item.enter ?? end);
+  const goal = tank ? pose(path, ticks ? due : at) : item.impact || type==='well' ? pickup : pose(path, item.dropAt ?? end);
+  // 实录中含高速移动和位移技能，步行每秒约 8 码。只在练习中给长距离路线留出反应时间。
+  const startPos = pose(path,item.start);
+  const pace = (from,to,ms) => Math.max(.25, Math.min(1, ms / (1000 + dist(from,to)*170)));
+  const rate = item.egg ? Math.min(pace(startPos,pickup,at+800-item.start),pace(pickup,goal,end-at))
+    : type==='bomb' ? pace(startPos,goal,end-item.start) : 1;
+  const open = ticks ? at : type==='taunt' ? at-1200 : combat ? at : due-2500;
+  const deadline = ticks ? due : type==='taunt' ? at+900 : item.impact ? at+300 : due;
+  const verb = verbs[type] || '就位';
+  let state, result, done, hits, serial, feedback, until;
   function reset() {
-    carried = false;
-    finish = '';
+    state = G.practice = {};
+    result = null;
+    done = false;
+    hits = serial = until = 0;
+    feedback = '';
+  }
+  function finish(status, reason) {
+    if (!result) result = {status, reason};
+    return result.reason;
+  }
+  function success(reason) { return finish('success', reason); }
+  function miss(reason) { return finish(ticks ? 'wipe' : 'failure', reason); }
+  function action() {
+    if (result || done || state.focus || state.taunted) return '';
+    if (item.egg) return state.carried ? '交蛋' : '接蛋';
+    if (state.entered) return '回场';
+    return verb;
   }
   function project(p, h = 0.22) {
     point.set(p.x, h, p.z).project(camera);
@@ -209,48 +285,148 @@ export function createGuide(item, {D, G, camera, Vector3, pose}) {
     ctx.textAlign = 'center';
     ctx.fillText(label, x, y-14);
   }
+  function ring(ctx, target, radius, label) {
+    const color = dist(G.hero,target)<=radius ? mint : gold;
+    if (project(target)) {
+      ctx.beginPath();
+      let whole = true;
+      for (let i=0;i<=40;i++) {
+        const a = Math.PI*i/20;
+        const p = project({x:target.x+radius*Math.cos(a),z:target.z+radius*Math.sin(a)},.12);
+        if (!p) { whole=false; break; }
+        if (!i) ctx.moveTo(...p); else ctx.lineTo(...p);
+      }
+      if (whole) {
+        ctx.fillStyle = color+'36';
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = color;
+        ctx.stroke();
+      }
+    }
+    marker(ctx,target,color,label);
+  }
+  function target(t) {
+    if (item.partner) return pose(D.tracks[item.partner],t);
+    if (item.egg) return state.carried ? goal : pickup;
+    if (state.entered) return pose(path,end);
+    return goal;
+  }
+  const radius = () => item.egg && !state.carried && item.pickup ? 4.5 : item.partner ? 4 : 3;
+  function warn(text) {
+    feedback = text;
+    until = G.time + 800;
+  }
+  function prompt(t) {
+    if (state.carried || state.entered) return t>=end-3000 && t<=end;
+    if (item.egg) return t>=(item.crack ?? at) && t<=at+1600;
+    return t>=open && t<=deadline;
+  }
+  function act() {
+    const t=G.time;
+    if (!action() || t<item.start || t>end) return;
+    if (!prompt(t)) return warn('还没到时机 · 等待倒计时');
+    if (combat) {
+      state.focus = {key:item.id, actor:item.tank ?? D.boss, spot:item.pickup,
+        heal:type==='guard', boss:type==='burst',
+        name:type==='guard' ? item.tank+' 号坦克' : type==='shield' ? '卵盾' : '首领'};
+      return;
+    }
+    if (dist(G.hero,target(t))>radius()) return warn('距离过远 · 先进入标记圈');
+    until = 0;
+    if (tank) state.taunted = true;
+    else if (state.carried) success('已背蛋到达参考终点，交蛋成功。');
+    else if (state.entered) success('已完成进井和回场。');
+    else if (item.egg) state.carried = true;
+    else if (type==='well') state.entered = true;
+    else if (item.partner) success('已和 '+item.partner+' 号完成四红四绿配对。');
+    else done = true;
+  }
   function draw(ctx) {
-    const t = G.time;
-    if (t < item.start) return '还没到本次分工，可点重练';
-    if (finish) return finish;
-    if (t >= item.end) {
-      if (!item.egg) finish = '本次练习结束';
-      else if (!carried) finish = '未接到蛋，可重练';
-      else {
-        const end = pose(path, item.end);
-        finish = end.stale ? '背蛋阶段结束' : dist(G.hero, end) <= 3
-          ? '已背蛋到达参考终点' : '背蛋结束，偏离参考终点';
+    if (result) return result.reason;
+    const t=G.time;
+    const time = limit => (Math.max(0,limit-t)/1000/rate).toFixed(1)+' 秒';
+    const cue = text => t<until ? feedback : text;
+    if (combat) {
+      const focus = state.focus, strike = G.strike;
+      if (focus && strike?.key===item.id && strike.serial!==serial && strike.time<=end) {
+        serial = strike.serial;
+        if (++hits===2) return success(type==='guard' ? '已连续治疗目标坦克两次。'
+          : type==='shield' ? '卵盾击破，队友可以接蛋了。' : '集火完成，两次攻击均已命中。');
       }
-      return finish;
+      if (t>=end) return miss(!focus ? '未按 E '+verb+'。' : '仅命中 '+hits+' 次，提前锁定并保持射程。');
+      const p = item.pickup || pose(D.tracks[item.tank ?? D.boss],t);
+      marker(ctx,p,focus ? mint : gold,focus?.name || verb);
+      if (t<at) return cue(time(at)+' 后按 E '+verb);
+      return cue((focus ? (focus.heal ? '治疗 ' : '命中 ')+hits+'/2 · 保持射程' : '按 E '+verb)+' · '+time(end));
     }
-    if (item.egg && !carried) {
-      // 破盾前不能拿蛋，延迟少许以容纳移动输入和跨帧结算。
-      const open = item.crack ?? item.at;
-      if (t > item.at + 1600) {
-        finish = '错过接蛋，点重练再试';
-        return finish;
+    const p = target(t);
+    const inside = dist(G.hero,p)<=radius();
+    if (tank) {
+      ring(ctx,p,3,state.taunted ? '已接怪' : '接怪点');
+      if (ticks && state.taunted && D.tracks[D.boss]) {
+        const a = project(pose(D.tracks[D.boss],t),3);
+        const b = project(G.hero,1.8);
+        if (a && b) {
+          ctx.beginPath();
+          ctx.moveTo(...a);
+          ctx.lineTo(...b);
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = inside ? '#ffac5c' : '#ff576c';
+          ctx.stroke();
+        }
       }
-      if (t < open || dist(G.hero, pickup) > pickupRadius) {
-        marker(ctx, pickup, gold, '接蛋');
-        if (t < open) return (item.crack ? '等破盾' : '准备接蛋') + ' · ' +
-          Math.ceil((open - t) / 1000) + ' 秒';
-        return '靠近金圈接蛋';
+      if (!state.taunted && t>=deadline) return miss('未及时换嘲。进入小圈，倒计时结束前按 E 接怪。');
+      if (ticks) {
+        while (hits<ticks.length && t>=ticks[hits]) {
+          if (!inside) return miss('第 '+(hits+1)+' 次撕咬时离开小圈，团队承受了撕咬。');
+          hits++;
+        }
+        if (hits && t-ticks[hits-1]<220) {
+          const pos = project(G.hero,1.25);
+          if (pos) {
+            const f = (t-ticks[hits-1])/220;
+            ctx.beginPath();
+            ctx.arc(...pos,24+f*25,0,2*Math.PI);
+            ctx.lineWidth = 5;
+            ctx.strokeStyle = 'rgba(255,143,76,'+(1-f)+')';
+            ctx.stroke();
+          }
+        }
+        if (hits===ticks.length) return success('换嘲成功，已在圈内接住全部 '+hits+' 次撕咬。');
+        if (hits) return (inside?'稳住站位':'马上回圈')+' · 撕咬 '+hits+'/'+ticks.length;
+      } else if (t>=end) return inside ? success('接怪成功，已稳住站位。') : miss('换嘲后离开了接怪点。');
+      if (t<open) return cue('进小圈 · '+time(open)+' 后开始换嘲');
+      return cue((state.taunted ? '已换嘲 · 留在圈内' : inside ? '按 E '+verb : '进圈按 E '+verb)
+        +' · '+time(state.taunted && !ticks ? end : deadline));
+    }
+    if (item.egg && !state.carried) {
+      const crack = item.crack ?? at;
+      ring(ctx,p,radius(),'接蛋');
+      if (t>at+1600 || t>=end) return miss('错过接蛋。破盾后站在圈内按 E。');
+      if (t<crack) return cue((item.crack ? '等破盾' : '准备接蛋')+' · '+time(crack));
+      return cue('靠近金圈按 E 接蛋 · '+time(at+1600));
+    }
+    if (state.carried || state.entered) {
+      if (state.carried) badge(ctx);
+      if (t>=end) return miss('未及时'+action()+'，到终点后按 E。');
+      ring(ctx,p,3,'终点');
+      if (t<end-3000) {
+        marker(ctx,pose(path,t+900),mint,'路线');
+        return cue((state.carried ? '已背蛋' : '已进井')+' · '+item.hint+' · '+time(end));
       }
-      carried = true;
+      return cue('进圈按 E '+action()+' · '+time(end));
     }
-    // 对球标出同场实录的搭档，其他机制给出稍提前的队员站位。
-    const target = item.partner ? pose(D.tracks[item.partner], t)
-      : item.impact ? pickup : pose(path, Math.min(t + 900, item.end));
-    if (!target.stale) {
-      marker(ctx, target, mint, item.partner ? item.partner + ' 号' : item.impact ? '落点' : '参考');
-    }
-    if (carried) {
-      badge(ctx);
-      return '已背蛋 · ' + item.hint;
-    }
-    if (t < item.at) return Math.ceil((item.at - t) / 1000) + ' 秒后 · ' + item.hint;
-    return item.hint;
+    if (t>=deadline && !done) return miss('未及时'+verb+'。'+item.hint+'，在标记圈内按 E。');
+    if (done && t>=due) return inside ? success('已完成'+verb+'，结算时站位正确。')
+      : miss('结算时离开了标记圈。'+item.hint+'。');
+    ring(ctx,p,radius(),item.partner ? item.partner+' 号' : '参考点');
+    if (done) return '保持站位 · '+time(due);
+    if (t<open) return cue(item.hint+' · '+time(open)+' 后'+verb);
+    return cue((inside?'按 E ':'进圈按 E ')+verb+' · '+time(deadline));
   }
   reset();
-  return {draw, reset, get finished() { return !!finish; }};
+  return {draw, reset, act, rate, get ready() { return prompt(G.time); },
+    get action() { return action(); }, get result() { return result; },
+    get finished() { return !!result; }};
 }

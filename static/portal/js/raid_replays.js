@@ -133,8 +133,8 @@
       $('#duties').append(line);
     });
     $('#sync').textContent = mode ? '看讲解 ' + fmt(r.a) : '看全程 ' + fmt(r.s);
-    $('#prev').disabled = !allowed.some((i) => begin(i) < (between ? v.currentTime : begin(idx)) - 0.01);
-    $('#next').disabled = !allowed.some((i) => begin(i) > (between ? v.currentTime : begin(idx)) + 0.01);
+    $('#prev').disabled = savedRate !== null || !allowed.some((i) => begin(i) < (between ? v.currentTime : begin(idx)) - 0.01);
+    $('#next').disabled = savedRate !== null || !allowed.some((i) => begin(i) > (between ? v.currentTime : begin(idx)) + 0.01);
     $('#loop').disabled = !!mode;
     setBtn('#loop', repeat && !mode);
   }
@@ -151,7 +151,7 @@
     $('#toggle').setAttribute('aria-label', '播放');
   }
   function play() {
-    if (scene?.engine.dead || scene?.engine.picking) return;
+    if (scene?.engine.dead || scene?.engine.picking || (savedRate !== null && v.ended)) return;
     if (ended || v.ended) {
       ended = false;
       go(mode ? 0 : allowed[0], false);
@@ -177,6 +177,7 @@
     if (location.hash !== fragment) history.replaceState(history.state, '', fragment);
   }
   function go(i, run = true) {
+    if (savedRate !== null || scene?.engine.picking) return;
     scene?.engine.navigate();
     idx = i;
     ended = false;
@@ -239,7 +240,7 @@
     }
   }
   const host = $('#raidScene');
-  let scene = null, source = null, preferLive = true, statusTimer;
+  let scene = null, source = null, savedRate = null, statusTimer;
 
   function notice(message = '') {
     clearTimeout(statusTimer);
@@ -248,7 +249,22 @@
     if (message && !scene) statusTimer = setTimeout(() => notice(), 5500);
   }
 
+  let practiceRate = 1;
+  function training(active, speed = 1) {
+    if (active === (savedRate !== null) && speed === practiceRate) return;
+    practiceRate = speed;
+    const rate = $('#rate');
+    if (active && savedRate === null) savedRate = rate.value;
+    rate.value = active ? '1' : savedRate;
+    if (!active) savedRate = null;
+    v.playbackRate = active ? practiceRate : +rate.value;
+    for (const el of [range, rate, $('#prev'), $('#next'), $('#loop')]) el.disabled = active;
+    list.inert = active;
+    $('.roles').inert = active;
+    if (!active) desc(true);
+  }
   function destroyScene() {
+    training(false);
     const old = scene;
     scene = null;
     if (!old) return;
@@ -264,7 +280,7 @@
     const t = v.currentTime, run = playing();
     if (!live) destroyScene();
     notice();
-    loadFilm(t, run, live);
+    loadFilm(t, run && !live, live);
     if (reason) notice(reason + '，已切换到视频');
   }
 
@@ -289,6 +305,7 @@
     try {
       owner.engine = window.WowRaid3D.mount(host, {
         boss, difficulty: current.difficulty, media: v, onFailure: fail,
+        onTraining: training,
         onDeath() {
           if (owner !== scene) return;
           source.run = false;
@@ -302,13 +319,6 @@
           ended = false;
           if (practice) {
             repeat = false;
-            idx = Math.max(0, boss.rows.findLastIndex(r => r.s <= time + 0.001));
-            if (!mode) {
-              mode = 1;
-              markChapter();
-              loadFilm(time, true);
-              return;
-            }
             owner.engine.navigate();
           }
           v.currentTime = time;
@@ -341,11 +351,19 @@
     return !v.paused || !!source?.run;
   }
   $('#liveView').onclick = () => {
-    preferLive = true;
-    if (!scene) switchView(true);
+    if (scene) return;
+    v.pause();
+    if (!mode) {
+      const r = row();
+      const fraction = (v.currentTime - r.a - r.h) / (r.b - r.a - r.h - 1 / 30);
+      const at = r.s + (r.e - r.s) * Math.min(1, Math.max(0, fraction));
+      mode = 1;
+      repeat = false;
+      markChapter();
+      loadFilm(at, false, true);
+    } else switchView(true);
   };
   $('#filmView').onclick = () => {
-    preferLive = false;
     if (scene) switchView(false);
   };
   function loadFilm(t = 0, run = false, live = !!scene) {
@@ -368,6 +386,7 @@
     }
     const request = { run, live };
     source = request;
+    $('#teach').disabled = $('#sync').disabled = live;
     setBtn('#liveView', live);
     setBtn('#filmView', !live);
     v.src = (live ? boss.live : boss.films)[variant];
@@ -384,7 +403,7 @@
   }
   // 教学有起始停帧和慢放，在两种片源之间按当前机制区间映射时间。
   function switchMode(to, chapter = false) {
-    if (to === mode || !boss.films.lesson) return;
+    if (scene || to === mode || !boss.films.lesson) return;
     const r = row(),
       t = v.currentTime,
       run = playing();
@@ -523,7 +542,7 @@
   function choose(n, full = 0, step = null, playNow = false) {
     home.hidden = true;
     lesson.hidden = false;
-    if (boss !== bosses[n]) destroyScene();
+    destroyScene();
     boss = bosses[n];
     $('#renderMode').hidden = !boss.live;
     if (!scene) notice();
@@ -546,7 +565,7 @@
     const options = order(n);
     idx = options.includes(step) ? step : mode ? 0 : options[0];
     list.scrollTop = 0;
-    loadFilm(mode && step === null ? 0 : begin(idx), playNow, !!boss.live && preferLive);
+    loadFilm(mode && step === null ? 0 : begin(idx), playNow, false);
     window.scrollTo(0, 0);
   }
   function toBoard() {
@@ -727,8 +746,15 @@
     $('#volume').setAttribute('aria-label', v.muted ? '取消静音' : '静音');
   };
   $('#expand').onclick = expand;
-  $('#rate').onchange = (e) => (v.playbackRate = +e.target.value);
+  $('#rate').onchange = (e) => {
+    if (savedRate !== null) e.target.value = '1';
+    v.playbackRate = +e.target.value;
+  };
+  v.onratechange = () => {
+    if (savedRate !== null && Math.abs(v.playbackRate - practiceRate) > .0001) v.playbackRate = practiceRate;
+  };
   range.oninput = () => {
+    if (savedRate !== null || scene?.engine.picking) return clock();
     scene?.engine.navigate();
     ended = false;
     repeat = false;
