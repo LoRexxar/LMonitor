@@ -187,3 +187,122 @@
   .raid3d-hit, .raid3d-hit i { animation: none; }
   .raid3d-hit i { transform: translate(-50%, -50%); }
 }
+
+.raid-guide .raid3d-tools [data-assignments],
+.raid-guide .raid3d-practice b {
+  color: #89efd6;
+  background: #16483f;
+}
+.raid-guide .raid3d-picker {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  background: #06101d99;
+  font-size: clamp(12px, 1.6cqw, 15px);
+}
+.raid3d-picker section {
+  width: min(94%, 460px);
+  max-height: 94%;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: clamp(8px, 2cqw, 16px);
+  border: 1px solid #c4e3ff40;
+  border-radius: 12px;
+  background: #0d1d2df7;
+  box-shadow: 0 8px 28px #0006;
+}
+.raid3d-picker header, .raid3d-launch, .raid3d-practice > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.raid3d-picker header span { color: #acc5da; margin-right: auto; }
+.raid3d-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.raid3d-filters label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #6686a566;
+  padding: 6px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.raid3d-filters label:has(:checked) { background: #16483f; border-color: #50c3a8; }
+.raid-guide .raid3d-filters input {
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  accent-color: #1fa985;
+}
+.raid-guide .raid3d-launch select {
+  min-width: 0;
+  flex: 1;
+  color-scheme: dark;
+  background: #20364b;
+  text-overflow: ellipsis;
+  min-height: 34px;
+}
+.raid-guide .raid3d-launch [data-start] {
+  min-height: 34px;
+  background: #84ead0;
+  color: #092820;
+  font-weight: 700;
+}
+.raid3d-launch button:disabled { opacity: .45; }
+.raid-guide .raid3d-practice {
+  position: absolute;
+  top: 10%;
+  right: 2.5%;
+  max-width: 48%;
+  width: max-content;
+  border-radius: 8px;
+  padding: 4px 7px;
+  background: #081624e8;
+  font-size: clamp(12px, 1.5cqw, 15px);
+  text-align: center;
+  pointer-events: none;
+}
+.raid3d-practice > div { justify-content: center; }
+.raid3d-practice b {
+  padding: 3px 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.raid-guide .raid3d-practice button {
+  flex: none;
+  pointer-events: auto;
+  padding: 3px 6px;
+  background: #223b52;
+}
+.raid3d-practice span { display: block; margin-top: 3px; line-height: 1.35; }
+.raid-guide .raid3d-view:has(.raid3d-practice:not([hidden])) .raid3d-tools {
+  left: 2.5%;
+  transform: none;
+}
+.raid3d-view:has(.raid3d-practice:not([hidden])) .raid3d-actions span,
+.raid3d-view:has(.raid3d-death:not([hidden])) .raid3d-practice,
+.raid-guide .player:has(.raid3d-picker:not([hidden])) :is(.play, #action) {
+  visibility: hidden;
+}
+@container (max-width: 740px) {
+  .raid-guide .raid3d-view:has(.raid3d-practice:not([hidden])) .raid3d-tools > :not([data-assignments]) {
+    display: none;
+  }
+  .raid-guide .raid3d-practice { font-size: 11px; padding: 3px; max-width: calc(95% - 65px); }
+  .raid3d-practice > div { gap: 3px; }
+  .raid-guide .raid3d-tools button { padding-inline: 5px; }
+  .raid-guide .raid3d-tools select { max-width: 88px; }
+}

@@ -151,7 +151,7 @@
     $('#toggle').setAttribute('aria-label', '播放');
   }
   function play() {
-    if (scene?.engine.dead) return;
+    if (scene?.engine.dead || scene?.engine.picking) return;
     if (ended || v.ended) {
       ended = false;
       go(mode ? 0 : allowed[0], false);
@@ -297,9 +297,20 @@
           showPlay();
           clock();
         },
-        onResume(time) {
+        onResume(time, practice = false) {
           if (owner !== scene) return;
           ended = false;
+          if (practice) {
+            repeat = false;
+            idx = Math.max(0, boss.rows.findLastIndex(r => r.s <= time + 0.001));
+            if (!mode) {
+              mode = 1;
+              markChapter();
+              loadFilm(time, true);
+              return;
+            }
+            owner.engine.navigate();
+          }
           v.currentTime = time;
           idx = Math.max(0, boss.rows.findLastIndex(r => (mode ? r.s : r.a) <= time + 0.001));
           syncScene();
@@ -728,7 +739,7 @@
   v.onclick = $('.play').onclick = $('#toggle').onclick = toggle;
   v.onplay = () => {
     if (!source || v.paused) return;
-    if (scene && (!scene.ready || scene.engine.dead)) return v.pause();
+    if (scene && (!scene.ready || scene.engine.dead || scene.engine.picking)) return v.pause();
     source.run = true;
     seen = true;
     $('.play').hidden = true;
