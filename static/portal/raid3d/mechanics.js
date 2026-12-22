@@ -1,4 +1,4 @@
-// 录像和练习共享世界坐标及战斗时钟。只有接管者可改变自己的落点，回放数据始终只读。
+// 录像和练习共享世界坐标及战斗时钟。接管者和避让队友按实际轨迹落地，回放数据始终只读。
 const dist = (a,b) => Math.hypot(a.x-b.x, a.z-b.z);
 const angle = (a,b) => Math.atan2(b.x-a.x,b.z-a.z);
 const center = {x:0,z:0};
@@ -79,6 +79,7 @@ export function createLandings(tracks,{G,pose}) {
   let last;
   function reset() {
     map.clear();
+    index=0;
     last=null;
   }
   function update(t) {
@@ -108,7 +109,23 @@ export function createLandings(tracks,{G,pose}) {
     }
     last={id:selected,t,x,z,yaw:hero.yaw ?? 0};
   }
-  return {reset,update};
+  const ordered=drops.slice().sort((a,b)=>a[1]-b[1]);
+  let index=0;
+  function updateTeam(from,t,recorded) {
+    // 过帧时按每个实际落点采样。接管者的落点由 update 记录，录像数据不回写。
+    while (index<ordered.length && ordered[index][1]<=t) {
+      const [,b,q,id]=ordered[index++];
+      if (b<=from || id===G.selected || !d.tracks[id]?.length) continue;
+      const p=pose(d.tracks[id],b);
+      if (!available(p)) continue;
+      const base=recorded(d.tracks[id],b);
+      if (dist(base,p)<.001) continue;
+      const spot={x:p.x,z:p.z};
+      if (q===1312967) spot.yaw=p.yaw;
+      map.set(q+'-'+id+'-'+b,spot);
+    }
+  }
+  return {reset,update,updateTeam};
 }
 
 // 只在两端都有实录球色时分配。层数为绿球数，记录缺失或已合并的队员不参与碰撞。
@@ -493,11 +510,13 @@ export function encounterStep(item,engine,state,ui) {
   if (type==='pair' || type==='neutralize') {
     const {from,sweep}=contacts(state,G,item), pair=type==='pair';
     if (t<at) return (pair?'准备与 '+item.partner+' 号对球':'等双方点名')+' · '+time(at);
+    const mate=G.team?.matched(item,actor,t);
+    if (mate) return success('已和 '+mate+' 号'+(pair?'合计四红四绿，完成对球。':'接触，完成消毒。'));
     const windows=state.windows ??= contactWindows(item,ids);
     let first,partner;
     for (const w of windows) {
       const {id,start,e,valid}=w;
-      if (e<=from || start>t || !D.tracks[id]?.length) continue;
+      if (e<=from || start>t || !D.tracks[id]?.length || G.team?.matched(item,id,t)) continue;
       const live=m=>{ const p=point(id,m); return available(p) ? p : null; };
       const hit=sweep(start,e,pair?3.5:valid?4.2:2.1,live,valid?null:id);
       if (hit!=null && (!first || hit<first.hit || (hit===first.hit && !valid))) first={...w,hit};
@@ -508,6 +527,7 @@ export function encounterStep(item,engine,state,ui) {
     }
     if (first) {
       const {id,total,valid}=first;
+      if (valid) G.team?.match(item,id,first.hit);
       if (!pair) return valid ? success('已和 '+id+' 号带圈队员接触，完成消毒。')
         : miss('误撞无圈的 '+id+' 号队员，触发毒液。绕开未被污染的队友。');
       if (!valid) return miss('误撞 '+id+' 号，合计 '+total+' 绿 '+(8-total)+' 红。需要四红四绿。');
@@ -577,6 +597,8 @@ export function encounterStep(item,engine,state,ui) {
       const p=D.tracks[id]?.length && point(id,m);
       return available(p) ? p : null;
     };
+    const matched=G.team?.matched(item,actor,t);
+    if (matched) return success('与 '+matched+' 号相撞，湍流消除。');
     if (t<item.flight) {
       marker(goal,dist(hero,goal)<=3?mint:gold,'起飞参考');
       const mate=live(item.mate,t);
@@ -585,7 +607,7 @@ export function encounterStep(item,engine,state,ui) {
     }
     let first;
     for (const [,,,id,a,b] of item.others) {
-      if (id===actor || !a || b<=a) continue;
+      if (id===actor || !a || b<=a || G.team?.matched(item,id,t)) continue;
       const hit=sweep(Math.max(item.flight,a),b,3.5,m=>live(id,m));
       if (hit!=null && (!first || hit<first.hit)) first={hit,id};
       if (id===item.mate && a<=t && t<b && t<end) {
@@ -593,6 +615,7 @@ export function encounterStep(item,engine,state,ui) {
         if (p) marker(p,gold,'空中相撞');
       }
     }
+    if (first) G.team?.match(item,first.id,first.hit);
     if (first) return success('与同样腾空的 '+first.id+' 号相撞，湍流消除。');
     return t>=end ? miss('腾空期间没有碰到另一名湍流队员。') : '接触腾空队员 · '+time(end);
   }

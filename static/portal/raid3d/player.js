@@ -1,8 +1,9 @@
-import {createCombat} from './combat.js?v=1';
-import {buildAssignments, createPractice, linkedTasks} from './assignments.js?v=live13';
-import {createLandings} from './mechanics.js?v=live13';
-import {createAvoidance} from './avoidance.js?v=live13';
-import {createHazards} from './hazards.js?v=live12';
+import {createTeam} from './team.js?v=live14';
+import {createCombat} from './combat.js?v=live14';
+import {buildAssignments, createPractice, linkedTasks} from './assignments.js?v=live14';
+import {createLandings} from './mechanics.js?v=live14';
+import {createAvoidance} from './avoidance.js?v=live14';
+import {createHazards} from './hazards.js?v=live14';
 // 实时回放使用与视频相同的章节帧表。音轨是唯一播放时钟，镜头和走位按显示时间更新。
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const width = 1280, height = 720;
@@ -122,6 +123,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     <div class="raid3d-health" role="meter" aria-label="练习生命值" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" hidden><i></i><b>生命 100</b></div>
     <span class="raid3d-incoming" hidden></span>
     <div class="raid3d-parallel" hidden></div>
+    <div class="raid3d-team" hidden></div>
     <div data-combat hidden></div>
     <button type="button" data-act hidden><span></span> <kbd>E</kbd></button>
     <div class="raid3d-practice" hidden>
@@ -166,7 +168,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     action.disabled = media.paused || media.seeking || !guide?.ready;
     if (action.firstElementChild.textContent !== label) action.firstElementChild.textContent = label;
   }
-  let hazards, landings, avoidance, dead = false, rejoin = false, hitTimer;
+  const teamText=find('.raid3d-team');
+  let team,hazards, landings, avoidance, dead = false, rejoin = false, hitTimer;
   let retryTime = 0, protectedUntil = 0, lastHit = -Infinity, releaseInputs;
   let audio;
   // 由走位手势解锁音频，沿用播放器静音设置。反馈音短于一句旁白。
@@ -192,6 +195,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   }
   function resetHits() {
     avoidance?.reset();
+    team?.reset();
+    teamText.hidden=true;
     hazards?.reset();
     landings?.reset();
     encounterState?.reset();
@@ -368,7 +373,15 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       const hit = hazards.step(guide?.onHit);
       if (hit) feedback(hit, now);
     }
+    if (G.mode==='walk' && !media.seeking && !media.paused && !dead && team.failure) {
+      const {start,reason,name}=team.failure;
+      retryTime=mode ? start/1000 : tracks.cuts[drawn].frame/30;
+      settle('wipe',reason,name);
+    }
     if (mode && G.mode === 'walk' && !media.seeking && !dead) {
+      const statusTeam=team.text;
+      if (teamText.textContent!==statusTeam) teamText.textContent=statusTeam;
+      teamText.hidden=!statusTeam;
       ctx.save();
       const warning = hazards.incoming() || encounterState?.warning || '';
       if (incoming.textContent !== warning) incoming.textContent = warning;
@@ -801,7 +814,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     const [module, data, encounter] = await Promise.all([
       import('./' + difficulty + '-' + boss.k + (boss.k === 78 ? '.js?v=live9' : '.js?v=live10')),
       loadTracks(trackResponse),
-      boss.k === 78 ? import('./ultrax.js?v=live13') : null,
+      boss.k === 78 ? import('./ultrax.js?v=live14') : null,
     ]);
     if (signal.aborted) return;
     if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== boss.rows.length)
@@ -815,15 +828,19 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     listen(stage, 'webglcontextlost', () => fail('图形环境已断开'));
     engine = module.create(stage, hud, tracks);
     encounter?.prepareWaves(engine,difficulty);
+    const recorded=engine.pose;
     avoidance = createAvoidance(engine);
     // 引擎导出只读。练习判定统一从同一个位置读取器采样，原始轨迹仍供回放使用。
-    engine = Object.create(engine,{pose:{value:avoidance.pose}});
+    const byTrack=new WeakMap(engine.ids.map(id=>[engine.D.tracks[id],id]));
+    const sample=(rows,t)=>team?.sample(byTrack.get(rows),t) ?? avoidance.pose(rows,t);
+    engine = Object.create(engine,{pose:{value:sample}});
     landings = createLandings(tracks,engine);
     hazards = createHazards(tracks, engine);
     assignments = buildAssignments(tracks,engine,hazards.waves,hazards.zones);
     encounterState = encounter?.attachEncounter(engine,difficulty,assignments);
     combat = createCombat(tracks, engine);
-    avoidance.bind(assignments,encounterState);
+    team=engine.G.team=createTeam(engine,assignments,hazards,landings,recorded);
+    avoidance.bind(assignments,encounterState,team);
     engine.G.outputMovie = true;
     engine.G.running = false;
     draw(performance.now(), initialTime());

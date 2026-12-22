@@ -450,3 +450,19 @@
   padding: .2em .65em;
 }
 .raid3d-view:has(.raid3d-death:not([hidden])) .raid3d-incoming { display: none; }
+.raid3d-team {
+  position: absolute;
+  left: 2.5%;
+  bottom: calc(21% + clamp(44px, 9cqw, 80px) + 8px);
+  max-width: 40%;
+  padding: .3em .55em;
+  font: 600 clamp(11px, 1.3cqw, 15px)/1.35 system-ui;
+  color: #ffd6ab;
+  background: #181821e8;
+  border-radius: 4px;
+  pointer-events: none;
+}
+.raid3d-view:has(.raid3d-death:not([hidden])) .raid3d-team { display: none; }
+@container (max-width: 740px) {
+  .raid3d-team { max-width: 43%; }
+}

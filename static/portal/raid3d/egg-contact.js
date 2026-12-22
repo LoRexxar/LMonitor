@@ -14,7 +14,7 @@ function entry(a, b, radius) {
 }
 
 // 以碰到蛋身的瞬间开始背蛋。同一帧内接蛋前经过队友不触发喷溅。
-function pickupTime(item, last, hero, t, deadline) {
+export function pickupTime(item, last, hero, t, deadline) {
   const start = Math.max(last?.t ?? t, item.crack ?? item.at);
   const stop = Math.min(t, deadline, item.end);
   if (start > stop || start >= item.end) return null;
@@ -30,13 +30,13 @@ function pickupTime(item, last, hero, t, deadline) {
   return u === null ? null : start+(stop-start)*u;
 }
 
-export function eggContact(item, items, tracks, pose, last, hero, t, pickedAt, selected = item.actor) {
+export function eggContact(item, items, tracks, pose, last, hero, t, pickedAt, selected = item.actor, eligible) {
   if (item.volatile !== true || !Number.isFinite(pickedAt)) return null;
   const prev = last && last.t < t ? last : null;
   let first = null;
   for (const other of items) {
     const {actor, at, end} = other;
-    if (other.volatile !== true || other.id === item.id || actor === selected) continue;
+    if (other.volatile !== true || other.id === item.id || actor === selected || (eligible && !eligible(other))) continue;
     const rows = tracks[actor];
     const start = Math.max(prev?.t ?? t, pickedAt, at);
     const until = Math.min(item.end, end);
@@ -97,7 +97,7 @@ export function createEggCarry(eggs, {D,G,pose}) {
       }
     }
     if (carried) {
-      const hit = eggContact(carried,eggs,D.tracks,pose,last,hero,t,pickedAt,selected);
+      const hit = eggContact(carried,eggs,D.tracks,pose,last,hero,t,pickedAt,selected,G.team?.hasEgg);
       if (hit) {
         if (practice) practice.carried = false;
         failure = {item:carried, ...hit,

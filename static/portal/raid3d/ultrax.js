@@ -1,5 +1,5 @@
 import * as T from './three.module.min.js';
-import {createEggCarry,eggClearance,eggRadius} from './egg-contact.js?v=live12';
+import {createEggCarry,eggClearance,eggRadius} from './egg-contact.js?v=live14';
 import {filmWaves,section} from './ultrax-waves.js?v=live12';
 
 // 与教学片相同的蛋壳、护盾和浪头截面。只在乌拉特克场景装入。
@@ -115,6 +115,7 @@ export function attachEncounter(engine,level,assignments) {
       const mine=item===carried;
       const held=mine || (!own && t>=at);
       if (own && !mine && t>at+1600) {root.visible=false;continue;}
+      if (held && !mine && walk && G.team && !G.team.hasEgg(item)) {root.visible=false;continue;}
       const p=mine ? hero : poses[actor];
       if (danger && carried?.volatile && !mine && held && !p.stale && p.hp>0) {
         const distance=Math.hypot(hero.x-p.x,hero.z-p.z);

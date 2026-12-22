@@ -86,6 +86,7 @@ export function createCombat({events}, {D,G,pose,ids,kind,Vector3,camera}) {
     if (age>=0 && !cycle.hit) {
       cycle.hit = true;
       G.strike = {serial:++count, time:t, key:goal.key, heal:!!goal.heal};
+      if (goal.heal) G.team?.heal(G.practice?.focus?.actor ?? goal.key,12);
       projectile = {start:t, from:{x:p.x,z:p.z}, to:{x:q.x,z:q.z}, color, melee, heal:goal.heal};
     }
     const f = ease((age+lead)/(lead*.65)) * (1-ease((age-85)/310));

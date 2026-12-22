@@ -1,4 +1,4 @@
-import {addEncounters,markRule,encounterStep,suggestedDrop,catchOrb,soakCount} from './mechanics.js?v=live13';
+import {addEncounters,markRule,encounterStep,suggestedDrop,catchOrb,soakCount} from './mechanics.js?v=live14';
 
 // 该场史诗乌拉特克的实时包只含大蛋标记。补录同场已核对的 39 次剧毒之壳。
 // 背蛋记录.csv → 获得、移除、回放槽位、硬化移除、卵坐标 x/z、首次出现。毫秒均相对开战。
@@ -180,7 +180,7 @@ export function buildAssignments(tracks, engine, waves = [], zones = []) {
       return p.hp>0 && !p.stale && inside(p);
     });
     for (const egg of groups.get('egg')?.items || []) {
-      if (Math.abs(egg.end-b)<=50 && team.includes(egg.actor)) egg.coil={goal,at:b};
+      if (Math.abs(egg.end-b)<=50 && team.includes(egg.actor)) egg.coil={goal,at:b,minimum:team.length>=4 ? 4 : 0};
     }
     // 回放中凑不齐四人时，已在圈内的玩家无法替队友补位，不强加不可完成的目标。
     for (const actor of team) {
@@ -219,7 +219,7 @@ export function buildAssignments(tracks, engine, waves = [], zones = []) {
   return result;
 }
 
-// 圈的大小、按键窗口和所需命中数只用于练习。实录目标、时间、队友血量不重写。
+// 圈的大小、按键窗口和所需命中数只用于练习。实录目标、时间和原始轨迹不重写。
 const gold = '#ffda82', mint = '#73f8da';
 const dist = (a,b) => Math.hypot(a.x-b.x, a.z-b.z);
 const verbs = {
@@ -231,7 +231,7 @@ const verbs = {
 };
 export function createGuide(item, engine, linked=false) {
   const {D,G,camera,Vector3,pose}=engine;
-  const point = new Vector3();
+  const point = engine.automated ? null : new Vector3();
   const {type, at, end, ticks} = item;
   const path = D.tracks[item.actor];
   const pickup = item.pickup || pose(path, at);
@@ -270,11 +270,13 @@ export function createGuide(item, engine, linked=false) {
     return verb;
   }
   function project(p, h = 0.22) {
+    if (!point) return null;
     point.set(p.x, h, p.z).project(camera);
     if (Math.abs(point.z) > 1) return null;
     return [(1 + point.x) * 640, (1 - point.y) * 360];
   }
   function marker(ctx, target, color, label, egg = false) {
+    if (!point) return;
     const src = project(G.hero);
     if (!src) return;
     // 目标在镜头外时，沿脚下指向目标的方向绘制边缘提示。
@@ -322,6 +324,7 @@ export function createGuide(item, engine, linked=false) {
     ctx.fillText(label, x, y-(egg ? 46 : 14));
   }
   function ring(ctx, target, radius, label, danger=false) {
+    if (!point) return;
     const color = danger ? '#ff8767' : dist(G.hero,target)<=radius ? mint : gold;
     if (project(target)) {
       ctx.beginPath();
@@ -452,6 +455,7 @@ export function createGuide(item, engine, linked=false) {
         const count=soakCount(engine,item,Math.min(impact,t),inside)+Number(mine);
         if (t>=end) {
           if (!mine) return miss('交蛋时错过幽魂盘卷。带蛋进入分摊圈，注意和其他携卵者保持间距。');
+          if (count<4 && item.coil.minimum) return miss('幽魂盘卷分摊人数不足，只有 '+count+' 人存活并在圈内，需要 4 人。');
           return success('已送达并参与幽魂盘卷分摊，共 '+count+' 人。'+(count<4?'本轮实录队友不足，团队仍有风险。':''));
         }
         if (t>=impact-4000) {
