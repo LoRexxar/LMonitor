@@ -1,3 +1,4 @@
+import {createHazards} from './hazards.js?v=live2';
 // 实时回放使用与视频相同的章节帧表。音轨是唯一播放时钟，镜头和走位按显示时间更新。
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const width = 1280, height = 720;
@@ -75,7 +76,7 @@ function fullFrame(engine, ctx, time, dt, snap) {
   return poses;
 }
 
-function mount(host, {boss, difficulty, media, onFailure}) {
+function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume}) {
   const lifecycle = new AbortController();
   const {signal} = lifecycle;
   const listen = (target, name, listener, opts) =>
@@ -101,12 +102,89 @@ function mount(host, {boss, difficulty, media, onFailure}) {
       <div class="raid3d-stick" aria-label="拖动移动"><i></i></div>
       <span>WASD 移动 · 空格跳跃</span>
       <button type="button" data-jump>跳跃</button>
+    </div>
+    <div class="raid3d-hit" hidden><i></i><span role="status"></span></div>
+    <div class="raid3d-death" hidden>
+      <section role="alertdialog" aria-labelledby="deathTitle" aria-describedby="deathTip">
+        <strong id="deathTitle">已死亡</strong>
+        <b></b><p id="deathTip"></p>
+        <div><button type="button" data-retry>重试 <kbd>R</kbd></button>
+        <button type="button" data-watch>回到观战</button></div>
+      </section>
     </div>`;
   const find = selector => root.querySelector(selector);
   const stage = find('.raid3d-stage'), hud = find('.raid3d-hud');
   const ctx = hud.getContext('2d'), tools = find('.raid3d-tools');
   const walk = find('[data-walk]'), views = find('select');
   const actions = find('.raid3d-actions'), stick = find('.raid3d-stick');
+  const flash = find('.raid3d-hit'), death = find('.raid3d-death');
+  let hazards, dead = false, rejoin = false, hitTimer;
+  let retryTime = 0, protectedUntil = 0, lastHit = -Infinity, releaseInputs;
+  let audio;
+  // 由走位手势解锁音频，沿用播放器静音设置。反馈音短于一句旁白。
+  function impactSound(lethal) {
+    if (media.muted || !media.volume || audio?.state !== 'running') return;
+    const tone = audio.createOscillator(), gain = audio.createGain();
+    const start = audio.currentTime, duration = lethal ? 0.43 : 0.14;
+    tone.frequency.setValueAtTime(lethal ? 156 : 225, start);
+    tone.frequency.exponentialRampToValueAtTime(lethal ? 38 : 78, start + duration);
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(media.volume * (lethal ? 0.24 : 0.14), start + 0.009);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    tone.connect(gain).connect(audio.destination);
+    tone.start(start);
+    tone.stop(start + duration);
+  }
+  function resetHits() {
+    hazards?.reset();
+    lastHit = -Infinity;
+    clearTimeout(hitTimer);
+    flash.hidden = true;
+  }
+  function lock(value) {
+    dead = value;
+    death.hidden = !value;
+    stage.inert = tools.inert = actions.inert = value;
+    if (value) {
+      releaseInputs();
+      media.pause();
+      onDeath();
+      find('[data-retry]').focus({preventScroll:true});
+    }
+  }
+  function navigate() {
+    if (!engine) return;
+    if (dead) lock(false);
+    protectedUntil = 0;
+    rejoin = engine.G.mode === 'walk';
+    snap = true;
+    resetHits();
+    refresh();
+  }
+  function feedback(hit, now) {
+    if (hit.lethal) {
+      impactSound(true);
+      retryTime = mode ? Math.max(0, hit.time / 1000 - 5) : tracks.cuts[drawn].frame / 30;
+      flash.hidden = true;
+      death.querySelector('b').textContent = engine.clock(hit.time) + ' · ' + hit.name;
+      death.querySelector('p').textContent = hit.hint || '留意预警，提前离开危险区域。';
+      lock(true);
+      return;
+    }
+    if (now - lastHit < 1100) return;
+    lastHit = now;
+    impactSound(false);
+    flash.querySelector('span').textContent = (hit.text || '受到伤害') + ' · ' + hit.name;
+    const {G, camera, Vector3} = engine;
+    const hero = G.hero;
+    const point = new Vector3(hero.x, (hero.y || 0) + 1.4, hero.z).project(G.panels?.[0] || camera);
+    const marker = flash.querySelector('i');
+    marker.hidden = Math.max(Math.abs(point.x), Math.abs(point.y), Math.abs(point.z)) > 1;
+    marker.style.left = (point.x + 1) * 50 / (G.panels?.length || 1) + '%';
+    marker.style.top = (1 - point.y) * 50 + '%';
+    flash.hidden = false;
+    hitTimer = setTimeout(() => { flash.hidden = true; }, 1000);
+  }
   const fail = reason => {
     if (signal.aborted || failed) return;
     failed = true;
@@ -114,7 +192,7 @@ function mount(host, {boss, difficulty, media, onFailure}) {
   };
   const refresh = () => {
     activeUntil = Math.max(activeUntil, performance.now() + 360);
-    if (engine && !raf && !failed && !signal.aborted) raf = requestAnimationFrame(frame);
+    if (engine && !dead && !raf && !failed && !signal.aborted) raf = requestAnimationFrame(frame);
   };
   function fit() {
     if (!engine) return;
@@ -123,6 +201,8 @@ function mount(host, {boss, difficulty, media, onFailure}) {
     const top = mode ? 0 : 62, h = mode ? height : 524;
     stage.style.top = (100 * top / height) + '%';
     stage.style.height = (100 * h / height) + '%';
+    flash.style.top = stage.style.top;
+    flash.style.height = stage.style.height;
     const scale = scales[quality] * clamp(w * devicePixelRatio / width, 0.625, 1.25);
     engine.resize(Math.round(width * scale), Math.round(h * scale));
     // 只精简装饰性战斗粒子，首领施法、轨迹、地板和点名始终保留。
@@ -161,18 +241,38 @@ function mount(host, {boss, difficulty, media, onFailure}) {
       if (!custom) engine.select(-1);
       fit();
     }
-    engine.advance(dt);
-    if (mode) {
-      poses = fullFrame(engine, ctx, t, dt, seek);
-    } else {
-      // 用逐帧时间确定讲解段落，避免播放器的章节事件晚一帧。
-      const f = t * 30, rows = tracks.cuts;
-      let i = chapter;
-      while (i > 0 && rows[i].frame > f + 0.002) i--;
-      while (i + 1 < rows.length && rows[i + 1].frame <= f + 0.002) i++;
-      const r = rows[i];
-      poses = engine.picture(i, clamp(f - r.frame, 0, r.n - 1), seek || drawn !== i, custom, dt);
-      drawn = i;
+    if (seek) resetHits();
+    if (G.mode === 'walk' && Math.abs(t - lastTime) > 0.55) rejoin = true;
+    engine.advance(rejoin ? 0 : dt);
+    function paint() {
+      if (mode) {
+        poses = fullFrame(engine, ctx, t, dt, seek);
+      } else {
+        // 用逐帧时间确定讲解段落，避免播放器的章节事件晚一帧。
+        const f = t * 30, rows = tracks.cuts;
+        let i = chapter;
+        while (i > 0 && rows[i].frame > f + 0.002) i--;
+        while (i + 1 < rows.length && rows[i + 1].frame <= f + 0.002) i++;
+        const r = rows[i];
+        poses = engine.picture(i, clamp(f - r.frame, 0, r.n - 1), seek || drawn !== i, custom, dt);
+        if (drawn !== i) {
+          resetHits();
+          rejoin = G.mode === 'walk';
+        }
+        drawn = i;
+      }
+    }
+    paint();
+    // picture 将教学时间换算为战斗时间，必须在换算完成后再采样原轨迹。
+    if (rejoin && G.mode === 'walk' && !media.seeking) {
+      engine.join();
+      engine.resetCam();
+      rejoin = false;
+      paint();
+    }
+    if (G.mode === 'walk' && !media.seeking && !media.paused && media.readyState >= 2 && t >= protectedUntil) {
+      const hit = hazards.step();
+      if (hit) feedback(hit, now);
     }
     lastTime = t;
     lastDraw = now;
@@ -180,7 +280,7 @@ function mount(host, {boss, difficulty, media, onFailure}) {
   }
   function frame(now) {
     raf = 0;
-    if (signal.aborted || failed || document.hidden) return;
+    if (signal.aborted || failed || dead || document.hidden) return;
     try {
       if (now >= deadline - 1) {
         deadline = Math.max(deadline + interval, now + 0.5);
@@ -188,7 +288,7 @@ function mount(host, {boss, difficulty, media, onFailure}) {
         draw(now);
         adapt(now);
       }
-      if (!failed && !raf && (!media.paused || now < activeUntil || engine.G.keys.size || engine.G.stick.some(Boolean)))
+      if (!dead && !failed && !raf && (!media.paused || now < activeUntil || engine.G.keys.size || engine.G.stick.some(Boolean)))
         raf = requestAnimationFrame(frame);
     } catch (err) {
       console.warn('实时回放无法绘制', err);
@@ -220,7 +320,38 @@ function mount(host, {boss, difficulty, media, onFailure}) {
       engine.clearInputs();
       refresh();
     }
+    releaseInputs = () => {
+      pointers.clear();
+      tap = null;
+      release();
+    };
+    function resume(retry) {
+      if (!dead) return;
+      const time = retry ? retryTime : lastTime;
+      navigate();
+      if (retry) {
+        protectedUntil = time + 1.5;
+        stage.focus({preventScroll:true});
+      } else choose('auto');
+      onResume(time);
+    }
+    listen(find('[data-retry]'), 'click', () => resume(true));
+    listen(find('[data-watch]'), 'click', () => resume(false));
+    listen(document, 'keydown', e => {
+      if (!dead || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.code === 'KeyR') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) resume(true);
+      } else if (moveKeys.has(e.code) || e.code === 'Space') {
+        if (e.target.tagName !== 'INPUT') e.preventDefault();
+        e.stopPropagation();
+      }
+    }, {capture:true});
     function state(value) {
+      resetHits();
+      protectedUntil = 0;
+      rejoin = false;
       views.value = value;
       actions.hidden = G.mode !== 'walk';
       walk.setAttribute('aria-pressed', String(!actions.hidden));
@@ -239,7 +370,14 @@ function mount(host, {boss, difficulty, media, onFailure}) {
       state(value);
     }
     function join() {
+      if (dead) return;
       if (G.mode === 'walk') return choose('auto');
+      if (window.AudioContext) {
+        try {
+          audio ??= new AudioContext();
+          if (audio.state === 'suspended') audio.resume().catch(() => {});
+        } catch { /* 不支持音效时仍可走位 */ }
+      }
       const id = G.selected < 0 ? (picks[0] || ids[0]) : G.selected;
       if (!custom || G.selected < 0) choose(id);
       engine.join();
@@ -247,6 +385,7 @@ function mount(host, {boss, difficulty, media, onFailure}) {
       state(id);
     }
     function jump() {
+      if (dead) return;
       engine.jump();
       stage.focus({preventScroll:true});
       activeUntil = performance.now() + 1400;
@@ -291,7 +430,7 @@ function mount(host, {boss, difficulty, media, onFailure}) {
     listen(find('[data-jump]'), 'click', jump);
     listen(root, 'click', e => e.stopPropagation());
     listen(stage, 'keydown', e => {
-      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (dead || e.altKey || e.ctrlKey || e.metaKey) return;
       if (moveKeys.has(e.code)) {
         if (G.mode !== 'walk') join();
         G.keys.add(e.code);
@@ -367,7 +506,7 @@ function mount(host, {boss, difficulty, media, onFailure}) {
       return;
     }
     const [module, data] = await Promise.all([
-      import('./' + difficulty + '-' + boss.k + '.js?v=live1'),
+      import('./' + difficulty + '-' + boss.k + '.js?v=live2'),
       loadTracks(boss.live.data, signal),
     ]);
     if (signal.aborted) return;
@@ -377,6 +516,7 @@ function mount(host, {boss, difficulty, media, onFailure}) {
     host.append(root);
     listen(stage, 'webglcontextlost', () => fail('图形环境已断开'));
     engine = module.create(stage, hud, tracks);
+    hazards = createHazards(tracks, engine);
     engine.G.outputMovie = true;
     engine.G.running = false;
     draw(performance.now());
@@ -385,7 +525,15 @@ function mount(host, {boss, difficulty, media, onFailure}) {
     resizeObserver.observe(host);
     for (const event of ['playing','play','pause','seeking','seeked','loadeddata','ended']) {
       listen(media, event, () => {
-        if (event === 'seeking') snap = true;
+        if (dead) {
+          if (event === 'play' || event === 'playing') media.pause();
+          return;
+        }
+        if (event === 'seeking') {
+          snap = true;
+          rejoin = engine.G.mode === 'walk';
+          resetHits();
+        }
         resetSample();
         refresh();
       });
@@ -399,15 +547,24 @@ function mount(host, {boss, difficulty, media, onFailure}) {
   }
   return {
     ready: start(),
+    navigate,
+    get dead() { return dead; },
     sync(nextMode, index) {
       if (mode === nextMode && chapter === index) return;
-      snap = true;
+      if (dead) navigate();
+      // 完整录像播放越过章节标题时战斗并未跳转，保留已吃到的毒层和技能冷却。
+      if (!mode || mode !== nextMode) {
+        resetHits();
+        snap = true;
+      }
       mode = nextMode;
       chapter = clamp(index, 0, boss.rows.length - 1);
       refresh();
     },
     destroy() {
       lifecycle.abort();
+      clearTimeout(hitTimer);
+      audio?.close().catch(() => {});
       cancelAnimationFrame(raf);
       resizeObserver?.disconnect();
       root.remove();

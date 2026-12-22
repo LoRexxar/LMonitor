@@ -101,3 +101,89 @@
   .raid-guide .raid3d-tools select { max-width: 104px; }
   .raid-guide .raid3d-actions span { display: none; }
 }
+
+/* 命中反馈限定在战斗区域内，底部保留教学字幕和播放控制。 */
+.raid3d-hit {
+  position: absolute;
+  inset: 8.6% 0 18.6%;
+  pointer-events: none;
+  animation: raid3d-impact .6s ease-out both;
+}
+.raid3d-hit i {
+  position: absolute;
+  width: clamp(26px, 6cqw, 62px);
+  aspect-ratio: 1;
+  border: 2px solid #ffb090;
+  border-radius: 50%;
+  box-shadow: 0 0 12px #ff553c;
+  animation: raid3d-ring .48s ease-out both;
+}
+.raid3d-hit span {
+  position: absolute;
+  top: 24%;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 90%;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: #38151bef;
+  color: #ffcfbc;
+  font-size: clamp(12px, 1.7cqw, 17px);
+  font-weight: 600;
+}
+@keyframes raid3d-impact {
+  from { box-shadow: inset 0 0 6cqw #fa4939ba; }
+  to { box-shadow: inset 0 0 0 transparent; }
+}
+@keyframes raid3d-ring {
+  from { transform: translate(-50%, -50%) scale(.65); }
+  to { transform: translate(-50%, -50%) scale(1.25); opacity: 0; }
+}
+.raid3d-death {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding-bottom: 5%;
+  background: radial-gradient(ellipse, #130c14aa, #36091066 60%, transparent 79%);
+  box-shadow: inset 0 0 5cqw #e8424555;
+  touch-action: manipulation;
+}
+.raid3d-death section {
+  width: min(90%, 380px);
+  max-height: 80%;
+  overflow: auto;
+  padding: clamp(7px, 2cqw, 20px);
+  text-align: center;
+  border: 1px solid #ff918766;
+  border-radius: 12px;
+  background: #101824f5;
+  box-shadow: 0 8px 25px #03071166;
+  font-size: clamp(12px, 1.7cqw, 16px);
+  line-height: 1.4;
+}
+.raid3d-death strong {
+  display: block;
+  font-size: clamp(18px, 3.5cqw, 32px);
+  color: #ff9487;
+}
+.raid-guide .raid3d-death p { color: #cbd9ea; margin: 3px 0 8px; }
+.raid-guide .raid3d-death button {
+  min-height: 34px;
+  background: #293b51;
+  padding-inline: 14px;
+  font-weight: 600;
+}
+.raid-guide .raid3d-death [data-retry] { background: #ffcd82; color: #301e08; }
+.raid3d-death kbd { margin-left: 4px; font: inherit; opacity: .72; }
+.raid-guide .player:has(.raid3d-death:not([hidden])) :is(.play, #action, .raid3d-tools, .raid3d-actions) {
+  visibility: hidden;
+}
+.raid-guide .player:has(.raid3d-death:not([hidden])) #toggle { opacity: .45; }
+@media (pointer: coarse) {
+  .raid3d-death kbd { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .raid3d-hit, .raid3d-hit i { animation: none; }
+  .raid3d-hit i { transform: translate(-50%, -50%); }
+}

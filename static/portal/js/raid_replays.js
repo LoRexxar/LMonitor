@@ -151,6 +151,7 @@
     $('#toggle').setAttribute('aria-label', '播放');
   }
   function play() {
+    if (scene?.engine.dead) return;
     if (ended || v.ended) {
       ended = false;
       go(mode ? 0 : allowed[0], false);
@@ -176,6 +177,7 @@
     if (location.hash !== fragment) history.replaceState(history.state, '', fragment);
   }
   function go(i, run = true) {
+    scene?.engine.navigate();
     idx = i;
     ended = false;
     markChapter();
@@ -194,7 +196,7 @@
     if (j !== undefined) go(j);
   }
   function syncFrame() {
-    if (v.readyState === 0 || v.seeking) return;
+    if (scene?.engine.dead || v.readyState === 0 || v.seeking) return;
     const t = v.currentTime;
     if (!mode && !v.paused && repeat && t >= row().b - 0.003) {
       go(idx, false);
@@ -287,6 +289,25 @@
     try {
       owner.engine = window.WowRaid3D.mount(host, {
         boss, difficulty: current.difficulty, media: v, onFailure: fail,
+        onDeath() {
+          if (owner !== scene) return;
+          source.run = false;
+          cancelAnimationFrame(raf);
+          $('.play').hidden = true;
+          showPlay();
+          clock();
+        },
+        onResume(time) {
+          if (owner !== scene) return;
+          ended = false;
+          v.currentTime = time;
+          idx = Math.max(0, boss.rows.findLastIndex(r => (mode ? r.s : r.a) <= time + 0.001));
+          syncScene();
+          markChapter();
+          desc(true);
+          clock();
+          play();
+        },
       });
       owner.timer = setTimeout(() => fallback(owner, '场景加载超时'), 30000);
       owner.engine.ready.then(() => {
@@ -317,6 +338,7 @@
     if (scene) switchView(false);
   };
   function loadFilm(t = 0, run = false, live = !!scene) {
+    scene?.engine.navigate();
     v.pause();
     showPlay();
     ended = false;
@@ -684,7 +706,7 @@
   $('#loop').onclick = () => {
     repeat = !repeat;
     desc(true);
-    if (repeat && v.paused) go(idx);
+    if (repeat && v.paused && !scene?.engine.dead) go(idx);
   };
   $('#prev').onclick = () => move(-1);
   $('#next').onclick = () => move(1);
@@ -696,6 +718,7 @@
   $('#expand').onclick = expand;
   $('#rate').onchange = (e) => (v.playbackRate = +e.target.value);
   range.oninput = () => {
+    scene?.engine.navigate();
     ended = false;
     repeat = false;
     v.currentTime = +range.value;
@@ -705,7 +728,7 @@
   v.onclick = $('.play').onclick = $('#toggle').onclick = toggle;
   v.onplay = () => {
     if (!source || v.paused) return;
-    if (scene && !scene.ready) return v.pause();
+    if (scene && (!scene.ready || scene.engine.dead)) return v.pause();
     source.run = true;
     seen = true;
     $('.play').hidden = true;
@@ -720,7 +743,7 @@
     showPlay();
   };
   v.onended = () => {
-    if (!source || !v.ended) return;
+    if (!source || !v.ended || scene?.engine.dead) return;
     source.run = false;
     if (repeat && !mode) {
       v.currentTime = row().a;
