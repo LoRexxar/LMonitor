@@ -21,7 +21,6 @@
     idx = 0,
     allowed = [],
     repeat = false,
-    seen = false,
     raf = 0,
     lastPaint = -1,
     ended = false;
@@ -157,17 +156,16 @@
       go(mode ? 0 : allowed[0], false);
       if (mode) v.currentTime = 0;
     }
+    if (!source) return;
+    if (source.error) return reloadVideo();
     const request = source;
     request.run = true;
-    if (scene && !scene.ready) {
-      $('#toggle use').setAttribute('href', '#pauseicon');
-      $('#toggle').setAttribute('aria-label', '取消自动播放');
-      return;
-    }
+    if (v.readyState < 3 || v.seeking) buffering();
     v.play().catch((e) => {
       if (source !== request || e.name === 'AbortError') return;
-      if (scene && e.name === 'NotSupportedError') return fallback(scene, '实时音频不可用');
+      if (e.name !== 'NotAllowedError') return mediaError();
       request.run = false;
+      buffered();
       showPlay();
       $('.play').hidden = false;
     });
@@ -232,10 +230,15 @@
     desc();
     clock();
   }
-  function schedule() {
+  // 时间轴只更新十次每秒，画面交给浏览器原生解码，交互场景另有绘制循环。
+  let lastClock = 0;
+  function schedule(now = performance.now()) {
     cancelAnimationFrame(raf);
     if (!v.paused) {
-      syncFrame();
+      if (now - lastClock >= 100) {
+        syncFrame();
+        lastClock = now;
+      }
       raf = requestAnimationFrame(schedule);
     }
   }
@@ -248,6 +251,67 @@
     $('#sceneStatus').hidden = !message;
     if (message && !scene) statusTimer = setTimeout(() => notice(), 5500);
   }
+
+  const status = $('#mediaStatus'), message = $('#mediaMessage');
+  const retry = $('#mediaRetry'), cancel = $('#mediaCancel');
+  let preparing = null, waitTimer;
+
+  // 视频首帧、播放中缓冲和交互初始化共用一个提示。只允许当前片源清除自己的等待状态。
+  function showStatus() {
+    const problem = !preparing && source?.error;
+    const text = problem || preparing?.phase || source?.waiting || '';
+    status.hidden = !text;
+    status.toggleAttribute('data-empty', !preparing && !scene && (problem || (!source?.loaded && source?.run)));
+    status.dataset.state = problem ? 'error' : 'loading';
+    if (message.textContent !== text) message.textContent = text;
+    retry.hidden = !problem && !(source?.slow && !preparing && !scene);
+    cancel.hidden = !preparing && !(source?.slow && scene);
+    cancel.textContent = preparing ? '取消' : '返回视频';
+    player.setAttribute('aria-busy', String(!!text && !problem));
+  }
+  function buffered() {
+    if (!source?.waiting) return;
+    clearTimeout(waitTimer);
+    source.waiting = '';
+    source.slow = false;
+    showStatus();
+  }
+  function buffering() {
+    const request = source;
+    if (!request || request.error || v.error || v.ended || (scene && !request.run)) return;
+    if (request.slow) return;
+    const label = scene ? '正在同步交互音轨…' : !request.loaded ? '正在加载视频…'
+      : v.seeking ? '正在定位视频…' : '正在缓冲…';
+    if (!request.waiting) {
+      waitTimer = setTimeout(() => {
+        if (source !== request || !request.waiting) return;
+        request.slow = true;
+        request.waiting = scene ? '音轨加载较慢' : '视频加载较慢，仍在缓冲…';
+        showStatus();
+      }, 9000);
+    }
+    request.waiting = label;
+    showStatus();
+  }
+  function mediaError() {
+    if (!source) return;
+    if (scene) return fallback(scene, '实时音频加载失败');
+    cancelPreparation();
+    clearTimeout(waitTimer);
+    source.run = false;
+    source.error = '视频加载失败';
+    showPlay();
+    $('.play').hidden = true;
+    showStatus();
+  }
+  function reloadVideo() {
+    if (source && !scene) loadFilm(source.loaded ? v.currentTime : source.at, true, false);
+  }
+  retry.onclick = reloadVideo;
+  cancel.onclick = () => {
+    if (preparing) cancelPreparation();
+    else if (scene) returnToVideo();
+  };
 
   let practiceRate = 1;
   function training(active, speed = 1) {
@@ -264,11 +328,12 @@
     if (!active) desc(true);
   }
   function destroyScene() {
+    cancelPreparation();
+    clearTimeout(waitTimer);
     training(false);
     const old = scene;
     scene = null;
     if (!old) return;
-    clearTimeout(old.timer);
     try { old.engine?.destroy(); } catch { /* 即使引擎清理失败也恢复视频 */ }
     host.replaceChildren();
     host.hidden = true;
@@ -276,16 +341,15 @@
     notice();
   }
 
-  function switchView(live, reason = '') {
+  function returnToVideo(reason = '') {
     const t = v.currentTime, run = playing();
-    if (!live) destroyScene();
-    notice();
-    loadFilm(t, run && !live, live);
+    destroyScene();
+    loadFilm(t, run, false);
     if (reason) notice(reason + '，已切换到视频');
   }
 
   function fallback(owner, reason) {
-    if (owner && owner === scene) switchView(false, reason || '实时画面不可用');
+    if (owner && owner === scene) returnToVideo(reason || '实时画面不可用');
   }
 
   function syncScene() {
@@ -295,16 +359,53 @@
     catch { fallback(owner, '场景同步失败'); }
   }
 
-  function mountScene() {
-    const owner = { ready: false };
-    scene = owner;
-    host.hidden = false;
-    v.style.visibility = 'hidden';
-    notice('正在加载实时场景…');
-    const fail = (reason) => queueMicrotask(() => fallback(owner, reason));
+  function cancelPreparation() {
+    const owner = preparing;
+    if (!owner) return;
+    preparing = null;
+    clearTimeout(owner.timer);
+    owner.engine?.destroy();
+    host.hidden = true;
+    host.style.visibility = '';
+    $('#liveView').disabled = false;
+    showStatus();
+  }
+  function stopPreparation(owner, reason) {
+    if (owner !== preparing) return;
+    cancelPreparation();
+    notice(reason + '，已保留视频');
+  }
+  // 初始化时视频仍可播放和拖动。以切换瞬间的实际播放时间定位，不能沿用点击时的章节。
+  function battleTime() {
+    if (mode) return v.currentTime;
+    const r = row();
+    const fraction = (v.currentTime - r.a - r.h) / (r.b - r.a - r.h - 1 / 30);
+    return r.s + (r.e - r.s) * Math.min(1, Math.max(0, fraction));
+  }
+  async function mountScene() {
+    if (scene || preparing || !boss.live) return;
+    const owner = {phase:'正在加载交互模块…'};
+    preparing = owner;
+    $('#liveView').disabled = true;
+    notice();
+    showStatus();
+    owner.timer = setTimeout(() => stopPreparation(owner, '交互初始化超时'), 30000);
     try {
-      owner.engine = window.WowRaid3D.mount(host, {
-        boss, difficulty: current.difficulty, media: v, onFailure: fail,
+      const {mount} = await import(host.dataset.module);
+      if (owner !== preparing) return;
+      host.style.visibility = 'hidden';
+      host.hidden = false;
+      owner.engine = mount(host, {
+        boss, difficulty: current.difficulty, media: v, initialTime: battleTime,
+        onProgress(phase) {
+          if (owner !== preparing) return;
+          owner.phase = phase;
+          showStatus();
+        },
+        onFailure(reason) {
+          if (owner === preparing) stopPreparation(owner, reason);
+          else fallback(owner, reason);
+        },
         onTraining: training,
         onDeath() {
           if (owner !== scene) return;
@@ -330,72 +431,61 @@
           play();
         },
       });
-      owner.timer = setTimeout(() => fallback(owner, '场景加载超时'), 30000);
-      owner.engine.ready.then(() => {
-        if (scene !== owner) return;
-        clearTimeout(owner.timer);
-        owner.ready = true;
-        notice();
-        syncScene();
-        if (scene !== owner) return;
-        if (source.run) play();
-        else $('.play').hidden = seen;
-      }, () => fail('场景加载失败'));
-    } catch {
-      fail('实时模块未就绪');
-    }
-  }
-
-  // 场景加载期间保留播放意图，切换音轨时只认最新一次请求。
-  function playing() {
-    return !v.paused || !!source?.run;
-  }
-  $('#liveView').onclick = () => {
-    if (scene) return;
-    v.pause();
-    if (!mode) {
-      const r = row();
-      const fraction = (v.currentTime - r.a - r.h) / (r.b - r.a - r.h - 1 / 30);
-      const at = r.s + (r.e - r.s) * Math.min(1, Math.max(0, fraction));
+      await owner.engine.ready;
+      if (preparing !== owner) return;
+      const at = battleTime();
+      clearTimeout(owner.timer);
+      preparing = null;
+      scene = owner;
       mode = 1;
       repeat = false;
       markChapter();
+      $('#liveView').disabled = false;
+      host.style.visibility = '';
+      v.style.visibility = 'hidden';
       loadFilm(at, false, true);
-    } else switchView(true);
-  };
+      owner.engine.activate();
+      owner.ready = true;
+    } catch {
+      if (owner === preparing) stopPreparation(owner, '交互场景加载失败');
+      else fallback(owner, '实时画面不可用');
+    }
+  }
+
+  function playing() {
+    return !v.paused || !!source?.run;
+  }
+  $('#liveView').onclick = mountScene;
   $('#filmView').onclick = () => {
-    if (scene) switchView(false);
+    cancelPreparation();
+    if (scene) returnToVideo();
   };
   function loadFilm(t = 0, run = false, live = !!scene) {
-    scene?.engine.navigate();
+    cancelPreparation();
+    clearTimeout(waitTimer);
+    if (scene?.ready) scene.engine.navigate();
     v.pause();
     showPlay();
     ended = false;
-    $('#err').style.display = 'none';
     setBtn('#teach', !mode);
     setBtn('#full', !!mode);
-    seen = t > 0;
-    $('.play').hidden = seen;
+    $('.play').hidden = live || t > 0;
     range.max = boss.times[mode];
     $('#length').textContent = ' / ' + fmt(boss.times[mode]);
     voiceState();
     const variant = mode ? 'full' : !narration && boss.films.quiet ? 'quiet' : 'lesson';
-    if (live && !scene && typeof window.WowRaid3D?.mount !== 'function') {
-      live = false;
-      notice('实时模块未就绪，已切换到视频');
-    }
-    const request = { run, live };
+    const request = { run, at:t };
     source = request;
     $('#teach').disabled = $('#sync').disabled = live;
     setBtn('#liveView', live);
     setBtn('#filmView', !live);
     v.src = (live ? boss.live : boss.films)[variant];
-    v.currentTime = t;
+    if (t > 0) v.currentTime = t;
     v.playbackRate = Number($('#rate').value);
-    if (live && !scene) mountScene();
+    if (live) showStatus();
+    else buffering();
     syncScene();
     if (request !== source) return;
-    if (scene && !scene.ready) $('.play').hidden = true;
     contents();
     desc(true);
     clock();
@@ -574,6 +664,7 @@
     v.pause();
     source = null;
     destroyScene();
+    showStatus();
     lesson.hidden = true;
     home.hidden = false;
     if (v.hasAttribute('src')) {
@@ -680,10 +771,8 @@
     if (playing()) {
       source.run = false;
       v.pause();
-      if (scene && !scene.ready) {
-        showPlay();
-        $('.play').hidden = false;
-      }
+      buffered();
+      showPlay();
     } else play();
   }
   // 网页全屏只改变容器布局，保留当前片源、进度和浏览器工具栏。
@@ -765,17 +854,37 @@
   v.onclick = $('.play').onclick = $('#toggle').onclick = toggle;
   v.onplay = () => {
     if (!source || v.paused) return;
-    if (scene && (!scene.ready || scene.engine.dead || scene.engine.picking)) return v.pause();
+    if (scene && (scene.engine.dead || scene.engine.picking)) return v.pause();
     source.run = true;
-    seen = true;
     $('.play').hidden = true;
     $('#toggle use').setAttribute('href', '#pauseicon');
     $('#toggle').setAttribute('aria-label', '暂停');
+    if (v.readyState < 3) buffering();
+  };
+  v.onplaying = () => {
+    if (v.paused || !source) return;
+    buffered();
     schedule();
   };
+  v.onwaiting = () => {
+    if (!v.paused) {
+      cancelAnimationFrame(raf);
+      buffering();
+    }
+  };
+  v.onstalled = () => {
+    if (v.readyState < 3 && !v.paused) buffering();
+  };
+  v.onseeking = () => { if (v.readyState < 2) buffering(); };
+  v.oncanplay = () => {
+    if (!v.seeking && v.readyState >= 3) buffered();
+  };
   v.onpause = () => {
-    if (!v.paused || (scene && !scene.ready && source.run)) return;
-    if (source && !v.error && v.readyState && (!scene || scene.ready)) source.run = false;
+    if (!v.paused) return;
+    if (source && !v.error && v.readyState) {
+      source.run = false;
+      buffered();
+    }
     cancelAnimationFrame(raf);
     showPlay();
   };
@@ -790,18 +899,16 @@
       $('.play').hidden = false;
     }
   };
-  v.onerror = () => {
-    if (!source || !v.error) return;
-    if (source.live) return fallback(scene, '实时音频加载失败');
-    $('#err').style.display = 'block';
-  };
+  v.onerror = () => { if (v.error) mediaError(); };
   v.onloadedmetadata = () => (v.playbackRate = +$('#rate').value);
-  v.onseeked =
-    v.onloadeddata =
-    v.ontimeupdate =
-      () => {
-        if (!lesson.hidden) syncFrame();
-      };
+  v.onseeked = v.onloadeddata = () => {
+    if (source && !v.seeking && v.readyState >= 2) {
+      source.loaded = true;
+      if (v.paused || v.readyState >= 3) buffered();
+    }
+    if (!lesson.hidden) syncFrame();
+  };
+  v.ontimeupdate = () => { if (!lesson.hidden) syncFrame(); };
   document.addEventListener('keydown', (e) => {
     if (lesson.hidden || e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
     if (e.code === 'Escape' && !document.fullscreenElement && player.classList.contains('wide')) {

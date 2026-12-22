@@ -88,6 +88,10 @@ class RaidReplaysTests(SimpleTestCase):
             self.assertNotIn("live", second["bosses"][0])
             response = raid_replays.index(self.request)
             self.assertContains(response, "portal/raid3d/player.js?v=")
+            self.assertContains(response, 'id="raidScene" data-module=')
+            self.assertNotRegex(response.content, rb'<script\b[^>]*\bsrc="[^"]*portal/raid3d/player\.js')
+            self.assertContains(response, 'id="mediaMessage" role="status"')
+            self.assertContains(response, 'id="mediaRetry"')
             self.assertContains(response, 'id="raidScene"')
             for bad in (b"null", b"{", b"[]", *(
                 json.dumps({identity: dict(assets, full=value)}).encode()

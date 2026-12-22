@@ -5,15 +5,15 @@
     <meta charset="utf-8">
     <meta name="robots" content="noindex,nofollow,noarchive">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="preconnect" href="https://oss.wowdaily.cn">
     <title>团本回放攻略 · WowDaily</title>
     {% include 'shared/_site_images.html' %}
     {% include 'shared/_site_favicon.html' %}
     <script src="{% static 'portal/js/portal-theme.js' %}?v=shared-header2"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live4">
+    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live5">
     <link rel="stylesheet" href="{% static 'portal/raid3d/player.css' %}?v=live4">
-    <script type="module" src="{% static 'portal/raid3d/player.js' %}?v=live4"></script>
-    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live4"></script>
+    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live5"></script>
 </head>
 <body class="portal-bg raid-page">
 {% include 'portal/_header.html' %}
@@ -57,8 +57,13 @@
 <section class="player">
 <div class="replay-stage">
 <video controlslist="nodownload" playsinline preload="auto" aria-label="战斗复盘" controls></video>
-<div id="raidScene" hidden></div>
+<div id="raidScene" data-module="{% static 'portal/raid3d/player.js' %}?v=live5" hidden></div>
 <div id="sceneStatus" role="status" hidden></div>
+<div id="mediaStatus" hidden>
+    <span id="mediaMessage" role="status" aria-live="polite"></span>
+    <button id="mediaRetry" type="button" hidden>重试</button>
+    <button id="mediaCancel" type="button" hidden>取消</button>
+</div>
 </div>
 <button class="play" aria-label="开始播放"><svg><use href="#playicon"/></svg></button>
 <div id="action" hidden><b></b><span></span></div>
@@ -71,7 +76,7 @@
 <select id="rate" aria-label="倍速"><option value=".5">0.5×</option><option value=".75">0.75×</option><option selected value="1">1.0×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2.0×</option></select>
 <button id="wide" title="网页全屏 (W)" aria-label="网页全屏" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M3 8h18"/><path class="exit-wide" d="M16 8v12"/></svg></button>
 <button id="expand" aria-label="全屏" title="全屏 (F)"><svg viewBox="0 0 24 24"><path d="M3 9V4h6m6 0h6v5m0 6v5h-6m-6 0H3v-5"/></svg></button>
-</div><p id="err">视频暂时无法加载，请检查媒体文件是否可用。</p>
+</div>
 </section>
 <aside>
 <div class="asideHead"><div class="between"><h2>分段讲解</h2><span class="counter"></span></div>

@@ -78,7 +78,7 @@ function fullFrame(engine, ctx, time, dt, snap) {
   return poses;
 }
 
-function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume, onTraining}) {
+export function mount(host, {boss, difficulty, media, initialTime, onProgress, onFailure, onDeath, onResume, onTraining}) {
   const lifecycle = new AbortController();
   const {signal} = lifecycle;
   const listen = (target, name, listener, opts) =>
@@ -87,7 +87,7 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume, onT
   const interval = 1000 / (mobile ? 30 : 60);
   const scales = mobile ? [0.8, 0.65, 0.5] : [1, 0.8, 0.6];
   let engine, tracks, poses, resizeObserver, raf = 0, failed = false;
-  let mode = 0, chapter = 0, drawn = -1, lastMode = -1, custom = false, snap = true;
+  let mode = 1, chapter = 0, drawn = -1, lastMode = -1, custom = false, snap = true;
   let quality = 0, lastDraw = 0, deadline = 0, activeUntil = 0;
   let sampleStart = 0, frames = 0, slow = 0;
   const root = document.createElement('div');
@@ -281,8 +281,7 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume, onT
       if (!currentTask && ++slow >= 2) fail('设备持续掉帧');
     } else slow = 0;
   }
-  function draw(now) {
-    const t = media.currentTime || 0;
+  function draw(now, t = media.currentTime || 0) {
     const dt = clamp((now - lastDraw) / 1000, 0, 0.1);
     const {G} = engine;
     const seek = snap;
@@ -744,6 +743,7 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume, onT
       fail('浏览器不支持实时场景');
       return;
     }
+    onProgress('正在加载战斗轨迹…');
     const [module, data] = await Promise.all([
       import('./' + difficulty + '-' + boss.k + '.js?v=live4'),
       loadTracks(boss.live.data, signal),
@@ -752,6 +752,10 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume, onT
     if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== boss.rows.length)
       throw Error('场景与章节不匹配');
     tracks = data;
+    onProgress('正在初始化交互场景…');
+    // 让浏览器先画出提示，再建立 WebGL 资源。此时原视频仍在播放。
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (signal.aborted) return;
     host.append(root);
     listen(stage, 'webglcontextlost', () => fail('图形环境已断开'));
     engine = module.create(stage, hud, tracks);
@@ -759,7 +763,11 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume, onT
     combat = createCombat(tracks, engine);
     engine.G.outputMovie = true;
     engine.G.running = false;
-    draw(performance.now());
+    draw(performance.now(), initialTime());
+  }
+
+  // 首帧绘制完成后，播放器才交出媒体时钟和键盘焦点。
+  function activate() {
     controls();
     resizeObserver = new ResizeObserver(fit);
     resizeObserver.observe(host);
@@ -796,6 +804,7 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume, onT
   }
   return {
     ready: start(),
+    activate,
     navigate,
     get picking() { return !picker.hidden; },
     get dead() { return dead; },
@@ -825,4 +834,3 @@ function mount(host, {boss, difficulty, media, onFailure, onDeath, onResume, onT
     },
   };
 }
-window.WowRaid3D = {mount};

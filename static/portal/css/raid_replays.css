@@ -432,15 +432,6 @@
   padding: 3px 6px;
   border-radius: 4px;
 }
-.raid-guide #err {
-  display: none;
-  position: absolute;
-  top: 28%;
-  left: 5%;
-  width: 90%;
-  text-align: center;
-  background: #0c1320;
-}
 .raid-guide aside {
   grid-area: side;
   display: flex;
@@ -1070,6 +1061,80 @@ html.replay-wide body {
   width: 100%;
   height: 100%;
   background: #0c1320;
+}
+/* 状态条只让按钮接收点击，保留画面和中央播放按钮的操作。 */
+.raid-guide #mediaStatus {
+  position: absolute;
+  z-index: 4;
+  top: clamp(5px, 3%, 16px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: min(94%, 36rem);
+  padding: 5px 8px;
+  border: 1px solid #b4d9ff38;
+  border-radius: 10px;
+  background: #0c182be6;
+  color: #edf6ff;
+  font-size: 13px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+.raid-guide #mediaStatus[data-empty] {
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 9px 14px;
+  font-size: clamp(13px, 1.2vw, 16px);
+}
+.raid-guide #mediaMessage {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.raid-guide #mediaStatus[data-state="loading"]::before {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid #89caf34d;
+  border-top-color: #9cd7ff;
+  border-radius: 50%;
+  animation: replay-buffering .85s linear infinite;
+}
+@keyframes replay-buffering {
+  to { transform: rotate(1turn); }
+}
+.raid-guide #mediaStatus[data-state="error"] {
+  background: #361821f2;
+  border-color: #ff988580;
+  color: #ffded5;
+}
+.raid-guide #mediaStatus button {
+  pointer-events: auto;
+  flex: none;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: #ffffff1a;
+  color: #fff;
+}
+.raid-guide #mediaStatus #mediaRetry {
+  background: #a8dbff;
+  color: #102339;
+  font-weight: 600;
+}
+.raid-guide #mediaStatus button:is(:hover, :focus-visible) {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+@media (max-width: 560px), (max-height: 440px) {
+  .raid-guide #mediaStatus { gap: 4px; padding: 3px 5px; font-size: 12px; }
+  .raid-guide #mediaStatus button { padding-inline: 7px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .raid-guide #mediaStatus[data-state="loading"]::before { animation: none; }
 }
 .raid-guide #sceneStatus {
   position: absolute;
