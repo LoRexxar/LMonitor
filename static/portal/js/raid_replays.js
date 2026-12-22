@@ -246,6 +246,7 @@
     cancelAnimationFrame(raf);
     if (!v.paused) {
       if (now - lastClock >= 100) {
+        checkPlayback(now);
         syncFrame();
         lastClock = now;
       }
@@ -282,6 +283,7 @@
     if (!source?.waiting) return;
     clearTimeout(waitTimer);
     source.waiting = '';
+    source.position = null;
     source.slow = false;
     showStatus();
   }
@@ -293,6 +295,7 @@
       : v.seeking ? '正在定位视频…' : '正在缓冲…';
     if (!request.waiting) {
       const direct = relayPath(v);
+      request.waitAt = v.currentTime;
       request.slow = !direct;
       waitTimer = setTimeout(() => recover(request), direct ? 5000 : 15000);
     }
@@ -318,9 +321,20 @@
     else if (!scene) buffering();
     return true;
   }
+  // 部分浏览器卡在可播放状态但时钟不再走，也不会发出 waiting。
+  function checkPlayback(now) {
+    const request = source;
+    if (!request?.run || request.waiting || request.error || v.ended || document.hidden) return;
+    if (request.position !== v.currentTime) {
+      request.position = v.currentTime;
+      request.advancedAt = now;
+    } else if (now - request.advancedAt > 5000) {
+      if (!useRelay(request)) buffering();
+    }
+  }
   function recover(request) {
     if (request !== source || !request.waiting) return;
-    if (v.readyState >= 3 && !v.seeking) return buffered();
+    if (v.readyState >= 3 && !v.seeking && (v.paused || v.currentTime !== request.waitAt)) return buffered();
     if (useRelay(request)) return;
     if (scene) return fallback(scene, '音轨加载超时');
     request.at = v.currentTime;
@@ -395,8 +409,9 @@
 
   function returnToVideo(reason = '') {
     const t = v.currentTime, run = playing();
+    const reuse = scene?.keepFilm && !movie.error && movie.readyState >= 1;
     destroyScene();
-    loadFilm(t, run, false);
+    loadFilm(t, run, false, reuse);
     if (reason) notice(reason + '，已切换到视频');
   }
 
@@ -503,6 +518,8 @@
       clearTimeout(owner.timer);
       preparing = null;
       scene = owner;
+      // 交互使用全程时间轴。暂停并保留已解码的完整录像，不丢弃分段缓存。
+      owner.keepFilm = mode === 1 && movie.readyState >= 2 && !movie.error;
       mode = 1;
       repeat = false;
       markChapter();
@@ -512,7 +529,10 @@
       audio.muted = movie.muted;
       audio.volume = movie.volume;
       v = audio;
-      releaseMedia(movie);
+      if (owner.keepFilm) {
+        movie.pause();
+        movie.preload = 'metadata';
+      } else releaseMedia(movie);
       loadFilm(at, false, true);
       owner.engine.activate();
       owner.ready = true;
@@ -533,7 +553,7 @@
   quality.onchange = () => {
     if (!scene && source) loadFilm(v.currentTime, playing());
   };
-  function loadFilm(t = 0, run = false, live = !!scene) {
+  function loadFilm(t = 0, run = false, live = !!scene, reuse = false) {
     cancelPreparation();
     clearTimeout(waitTimer);
     if (scene?.ready) scene.engine.navigate();
@@ -554,10 +574,13 @@
     $('#teach').disabled = $('#sync').disabled = live;
     setBtn('#liveView', live);
     setBtn('#filmView', !live);
-    if (!live) v.src = (light ? boss.light : boss.films)[variant];
-    if (t > 0) v.currentTime = t;
+    if (!live) {
+      if (!reuse) v.src = (light ? boss.light : boss.films)[variant];
+      v.preload = 'auto';
+    }
+    if (t > 0 || reuse) v.currentTime = t;
     v.playbackRate = Number($('#rate').value);
-    if (live) showStatus();
+    if (live || (reuse && !v.seeking && v.readyState >= 3)) showStatus();
     else buffering();
     syncScene();
     if (request !== source) return;
@@ -945,7 +968,11 @@
   onMedia('playing', () => {
     if (v.paused || !source) return;
     buffered();
+    source.position = null;
     schedule();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (source) source.position = null;
   });
   onMedia('waiting', () => {
     if (!v.paused) {
