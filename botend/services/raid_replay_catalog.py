@@ -78,3 +78,25 @@ def attach_live(groups, config, manifest):
                 urls[kind] = f"{base}/{key}"
             else:
                 boss["live"] = urls
+
+
+def attach_light(groups, digests):
+    """原片摘要变更后自动停用旧的流畅片源。目录只提供摘要，不能切换域名或跨首领取片。"""
+    if not isinstance(digests, dict):
+        return
+    for group in groups:
+        for boss in group["bosses"]:
+            boss.pop("light", None)
+            sources = dict(boss["films"])
+            if "live" in boss:
+                sources["audio"] = boss["live"]["full"]
+            urls = {}
+            for variant, url in sources.items():
+                folder, filename = url.rsplit("/", 1)
+                name, suffix = filename.split("-", 1)
+                original, extension = suffix.rsplit(".", 1)
+                digest = digests.get(original)
+                if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+                    urls[variant] = f"{folder}/light/{name}-{digest}.{extension}"
+            if urls:
+                boss["light"] = urls

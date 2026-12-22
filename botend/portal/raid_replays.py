@@ -9,9 +9,10 @@ from django.shortcuts import render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
 
-from botend.services.raid_replay_catalog import CATALOG, attach_live, playback
+from botend.services.raid_replay_catalog import CATALOG, attach_light, attach_live, playback
 
 LIVE_CATALOG = CATALOG.with_name('raid_replay_live.json')
+LIGHT_CATALOG = CATALOG.with_name('raid_replay_light.json')
 
 
 def catalog():
@@ -25,6 +26,11 @@ def catalog():
     except (OSError, ValueError, RecursionError):
         manifest = {}
     attach_live(groups, config, manifest)
+    try:
+        light = json.loads(LIGHT_CATALOG.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        light = {}
+    attach_light(groups, light)
     return groups
 
 

@@ -3,7 +3,9 @@
   const catalog = JSON.parse(document.getElementById('raid-guide-data').textContent);
   const root = document.querySelector('.raid-guide');
   const $ = (s) => root.querySelector(s),
-    v = $('video'),
+    movie = $('video'),
+    audio = $('#raidAudio'),
+    quality = $('#quality'),
     list = $('#list'),
     range = $('#seek');
   const raid = $('#raid'),
@@ -32,7 +34,15 @@
       (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch],
     );
   const setBtn = (el, state) => $(el).setAttribute('aria-pressed', state);
-  v.controls = false;
+  // 普通播放与交互音轨独立加载，v 始终指向当前控制的媒体时钟。
+  let v = movie;
+  movie.controls = false;
+  function releaseMedia(media) {
+    if (!media.hasAttribute('src')) return;
+    media.pause();
+    media.removeAttribute('src');
+    media.load();
+  }
   function selectGroup(raidKey, level) {
     const available = groups.filter((g) => g.raid === raidKey);
     const next = available.find((g) => g.difficulty === level) || available[0] || groups[0];
@@ -261,7 +271,6 @@
     const problem = !preparing && source?.error;
     const text = problem || preparing?.phase || source?.waiting || '';
     status.hidden = !text;
-    status.toggleAttribute('data-empty', !preparing && !scene && (problem || (!source?.loaded && source?.run)));
     status.dataset.state = problem ? 'error' : 'loading';
     if (message.textContent !== text) message.textContent = text;
     retry.hidden = !problem && !(source?.slow && !preparing && !scene);
@@ -283,19 +292,50 @@
     const label = scene ? '正在同步交互音轨…' : !request.loaded ? '正在加载视频…'
       : v.seeking ? '正在定位视频…' : '正在缓冲…';
     if (!request.waiting) {
-      waitTimer = setTimeout(() => {
-        if (source !== request || !request.waiting) return;
-        request.slow = true;
-        request.waiting = scene ? '音轨加载较慢' : '视频加载较慢，仍在缓冲…';
-        showStatus();
-      }, 9000);
+      waitTimer = setTimeout(() => recover(request), 8000);
     }
     request.waiting = label;
     showStatus();
   }
+  // 只在首个响应一直没有元数据时自动重连一次，已有数据的慢连接保留缓冲。
+  function recover(request) {
+    if (request !== source || !request.waiting) return;
+    request.slow = true;
+    if (!v.readyState && request.run && !request.retried && !preparing) {
+      request.retried = true;
+      request.waiting = scene ? '正在重新连接音轨…' : '正在重新连接视频…';
+      const at = v.currentTime;
+      v.load();
+      if (at > 0) v.currentTime = at;
+      v.playbackRate = savedRate === null ? +$('#rate').value : practiceRate;
+      play();
+    } else {
+      request.waiting = scene ? '正在缓冲音轨…' : '视频加载较慢，仍在缓冲…';
+    }
+    showStatus();
+    waitTimer = setTimeout(() => {
+      if (request !== source || !request.waiting) return;
+      if (scene) return fallback(scene, '音轨加载超时');
+      request.at = v.currentTime;
+      request.loaded = request.run = false;
+      request.error = '视频加载超时';
+      v.pause();
+      showPlay();
+      $('.play').hidden = true;
+      showStatus();
+    }, 12000);
+  }
   function mediaError() {
-    if (!source) return;
-    if (scene) return fallback(scene, '实时音频加载失败');
+    // 超时已交给用户重试，迟到的错误不能再切换片源或隐藏重试按钮。
+    if (!source || source.error) return;
+    if (scene) return fallback(scene, '交互音轨加载失败');
+    if (source.light) {
+      const {loaded, at, run} = source;
+      quality.value = 'original';
+      loadFilm(loaded ? v.currentTime : at, run);
+      notice('流畅片源暂不可用，已切至原画');
+      return;
+    }
     cancelPreparation();
     clearTimeout(waitTimer);
     source.run = false;
@@ -335,6 +375,11 @@
     scene = null;
     if (!old) return;
     try { old.engine?.destroy(); } catch { /* 即使引擎清理失败也恢复视频 */ }
+    old.controller.abort();
+    movie.muted = audio.muted;
+    movie.volume = audio.volume;
+    v = movie;
+    releaseMedia(audio);
     host.replaceChildren();
     host.hidden = true;
     v.style.visibility = '';
@@ -364,7 +409,9 @@
     if (!owner) return;
     preparing = null;
     clearTimeout(owner.timer);
+    owner.controller.abort();
     owner.engine?.destroy();
+    releaseMedia(audio);
     host.hidden = true;
     host.style.visibility = '';
     $('#liveView').disabled = false;
@@ -384,19 +431,25 @@
   }
   async function mountScene() {
     if (scene || preparing || !boss.live) return;
-    const owner = {phase:'正在加载交互模块…'};
+    const owner = {phase:'正在加载战斗轨迹和音轨…', controller:new AbortController()};
     preparing = owner;
     $('#liveView').disabled = true;
     notice();
     showStatus();
     owner.timer = setTimeout(() => stopPreparation(owner, '交互初始化超时'), 30000);
     try {
-      const {mount} = await import(host.dataset.module);
+      // 三个请求同一轮发出。音轨保持原生分段读取，切换时不再重新赋值 src。
+      audio.preload = 'auto';
+      audio.src = boss.light?.audio || boss.live.full;
+      const [{mount}, tracks] = await Promise.all([
+        import(host.dataset.module),
+        fetch(boss.live.data, {signal:owner.controller.signal, credentials:'omit'}),
+      ]);
       if (owner !== preparing) return;
       host.style.visibility = 'hidden';
       host.hidden = false;
       owner.engine = mount(host, {
-        boss, difficulty: current.difficulty, media: v, initialTime: battleTime,
+        boss, difficulty: current.difficulty, trackResponse:tracks, media:audio, initialTime:battleTime,
         onProgress(phase) {
           if (owner !== preparing) return;
           owner.phase = phase;
@@ -433,6 +486,7 @@
       });
       await owner.engine.ready;
       if (preparing !== owner) return;
+      if (audio.error) return stopPreparation(owner, '交互音轨加载失败');
       const at = battleTime();
       clearTimeout(owner.timer);
       preparing = null;
@@ -442,7 +496,11 @@
       markChapter();
       $('#liveView').disabled = false;
       host.style.visibility = '';
-      v.style.visibility = 'hidden';
+      movie.style.visibility = 'hidden';
+      audio.muted = movie.muted;
+      audio.volume = movie.volume;
+      v = audio;
+      releaseMedia(movie);
       loadFilm(at, false, true);
       owner.engine.activate();
       owner.ready = true;
@@ -460,6 +518,9 @@
     cancelPreparation();
     if (scene) returnToVideo();
   };
+  quality.onchange = () => {
+    if (!scene && source) loadFilm(v.currentTime, playing());
+  };
   function loadFilm(t = 0, run = false, live = !!scene) {
     cancelPreparation();
     clearTimeout(waitTimer);
@@ -474,12 +535,14 @@
     $('#length').textContent = ' / ' + fmt(boss.times[mode]);
     voiceState();
     const variant = mode ? 'full' : !narration && boss.films.quiet ? 'quiet' : 'lesson';
-    const request = { run, at:t };
+    quality.hidden = live || !boss.light?.[variant];
+    const light = !quality.hidden && quality.value === 'light';
+    const request = { run, at:t, light };
     source = request;
     $('#teach').disabled = $('#sync').disabled = live;
     setBtn('#liveView', live);
     setBtn('#filmView', !live);
-    v.src = (live ? boss.live : boss.films)[variant];
+    if (!live) v.src = (light ? boss.light : boss.films)[variant];
     if (t > 0) v.currentTime = t;
     v.playbackRate = Number($('#rate').value);
     if (live) showStatus();
@@ -667,10 +730,7 @@
     showStatus();
     lesson.hidden = true;
     home.hidden = false;
-    if (v.hasAttribute('src')) {
-      v.removeAttribute('src');
-      v.load();
-    }
+    releaseMedia(v);
     document.title = $('#location').textContent + ' · 团本回放攻略 · WowDaily';
     renderBoard();
     window.scrollTo(0, previous);
@@ -839,9 +899,18 @@
     if (savedRate !== null) e.target.value = '1';
     v.playbackRate = +e.target.value;
   };
-  v.onratechange = () => {
+  function onMedia(events, handler) {
+    for (const media of [movie, audio]) {
+      for (const type of events.split(' ')) {
+        media.addEventListener(type, () => {
+          if (v === media && source) handler();
+        });
+      }
+    }
+  }
+  onMedia('ratechange', () => {
     if (savedRate !== null && Math.abs(v.playbackRate - practiceRate) > .0001) v.playbackRate = practiceRate;
-  };
+  });
   range.oninput = () => {
     if (savedRate !== null || scene?.engine.picking) return clock();
     scene?.engine.navigate();
@@ -851,8 +920,8 @@
     desc(true);
     clock();
   };
-  v.onclick = $('.play').onclick = $('#toggle').onclick = toggle;
-  v.onplay = () => {
+  movie.onclick = audio.onclick = $('.play').onclick = $('#toggle').onclick = toggle;
+  onMedia('play', () => {
     if (!source || v.paused) return;
     if (scene && (scene.engine.dead || scene.engine.picking)) return v.pause();
     source.run = true;
@@ -860,26 +929,26 @@
     $('#toggle use').setAttribute('href', '#pauseicon');
     $('#toggle').setAttribute('aria-label', '暂停');
     if (v.readyState < 3) buffering();
-  };
-  v.onplaying = () => {
+  });
+  onMedia('playing', () => {
     if (v.paused || !source) return;
     buffered();
     schedule();
-  };
-  v.onwaiting = () => {
+  });
+  onMedia('waiting', () => {
     if (!v.paused) {
       cancelAnimationFrame(raf);
       buffering();
     }
-  };
-  v.onstalled = () => {
+  });
+  onMedia('stalled', () => {
     if (v.readyState < 3 && !v.paused) buffering();
-  };
-  v.onseeking = () => { if (v.readyState < 2) buffering(); };
-  v.oncanplay = () => {
+  });
+  onMedia('seeking', () => { if (v.readyState < 2) buffering(); });
+  onMedia('canplay', () => {
     if (!v.seeking && v.readyState >= 3) buffered();
-  };
-  v.onpause = () => {
+  });
+  onMedia('pause', () => {
     if (!v.paused) return;
     if (source && !v.error && v.readyState) {
       source.run = false;
@@ -887,8 +956,8 @@
     }
     cancelAnimationFrame(raf);
     showPlay();
-  };
-  v.onended = () => {
+  });
+  onMedia('ended', () => {
     if (!source || !v.ended || scene?.engine.dead) return;
     source.run = false;
     if (repeat && !mode) {
@@ -898,17 +967,17 @@
       ended = true;
       $('.play').hidden = false;
     }
-  };
-  v.onerror = () => { if (v.error) mediaError(); };
-  v.onloadedmetadata = () => (v.playbackRate = +$('#rate').value);
-  v.onseeked = v.onloadeddata = () => {
+  });
+  onMedia('error', () => { if (v.error) mediaError(); });
+  onMedia('loadedmetadata', () => (v.playbackRate = +$('#rate').value));
+  onMedia('seeked loadeddata', () => {
     if (source && !v.seeking && v.readyState >= 2) {
       source.loaded = true;
       if (v.paused || v.readyState >= 3) buffered();
     }
     if (!lesson.hidden) syncFrame();
-  };
-  v.ontimeupdate = () => { if (!lesson.hidden) syncFrame(); };
+  });
+  onMedia('timeupdate', () => { if (!lesson.hidden) syncFrame(); });
   document.addEventListener('keydown', (e) => {
     if (lesson.hidden || e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
     if (e.code === 'Escape' && !document.fullscreenElement && player.classList.contains('wide')) {

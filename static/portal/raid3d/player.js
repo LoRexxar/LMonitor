@@ -7,8 +7,7 @@ const width = 1280, height = 720;
 const moveKeys = new Set(['KeyW','KeyA','KeyS','KeyD','ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
 const compact = () => matchMedia('(pointer: coarse)').matches || innerWidth < 768;
 
-async function loadTracks(url, signal) {
-  const response = await fetch(url, {signal, credentials: 'omit'});
+async function loadTracks(response) {
   if (!response.ok) throw Error('轨迹不可用');
   const data = await response.blob();
   const signature = new Uint8Array(await data.slice(0, 2).arrayBuffer());
@@ -78,7 +77,7 @@ function fullFrame(engine, ctx, time, dt, snap) {
   return poses;
 }
 
-export function mount(host, {boss, difficulty, media, initialTime, onProgress, onFailure, onDeath, onResume, onTraining}) {
+export function mount(host, {boss, difficulty, trackResponse, media, initialTime, onProgress, onFailure, onDeath, onResume, onTraining}) {
   const lifecycle = new AbortController();
   const {signal} = lifecycle;
   const listen = (target, name, listener, opts) =>
@@ -746,7 +745,7 @@ export function mount(host, {boss, difficulty, media, initialTime, onProgress, o
     onProgress('正在加载战斗轨迹…');
     const [module, data] = await Promise.all([
       import('./' + difficulty + '-' + boss.k + '.js?v=live4'),
-      loadTracks(boss.live.data, signal),
+      loadTracks(trackResponse),
     ]);
     if (signal.aborted) return;
     if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== boss.rows.length)

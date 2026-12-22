@@ -13,7 +13,7 @@ from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.urls import Resolver404, resolve, reverse
 
 from botend.portal import raid_replays
-from botend.services.raid_replay_catalog import playback
+from botend.services.raid_replay_catalog import attach_light, playback
 from tools import publish_raid_replays as publisher
 
 
@@ -69,6 +69,22 @@ class RaidReplaysTests(SimpleTestCase):
         self.assertContains(response, f"https://cdn.example.org/raid-replays/first/heroic/78/full-{DIGEST}.mp4")
         self.assertNotContains(response, "first/heroic/78/lesson-")
         self.assertContains(response, "second/heroic/78/lesson-")
+
+    def test_light_sources_follow_the_original_clip_and_audio(self):
+        base = CONFIG["base_url"] + "raid-replays/first/mythic/78/"
+        boss = {
+            "films": {"lesson": base + f"lesson-{DIGEST}.mp4", "full": base + "full-" + "a"*64 + ".mp4"},
+            "live": {"full": base + "full-" + "b"*64 + ".m4a"},
+        }
+        data = [{"bosses": [boss]}]
+        attach_light(data, {DIGEST: "c"*64, "a"*64: "../other", "b"*64: "d"*64})
+        self.assertEqual(boss["light"], {
+            "lesson": base + "light/lesson-" + "c"*64 + ".mp4",
+            "audio": base + "light/full-" + "d"*64 + ".m4a",
+        })
+        self.assertEqual(boss["films"]["lesson"], base + f"lesson-{DIGEST}.mp4")
+        attach_light(data, {})
+        self.assertNotIn("light", boss)
 
     def test_live_assets_are_optional_and_scoped(self):
         items = groups()

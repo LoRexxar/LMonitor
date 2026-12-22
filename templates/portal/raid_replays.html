@@ -6,14 +6,15 @@
     <meta name="robots" content="noindex,nofollow,noarchive">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="preconnect" href="https://oss.wowdaily.cn">
+    <link rel="preconnect" href="https://oss.wowdaily.cn" crossorigin>
     <title>团本回放攻略 · WowDaily</title>
     {% include 'shared/_site_images.html' %}
     {% include 'shared/_site_favicon.html' %}
     <script src="{% static 'portal/js/portal-theme.js' %}?v=shared-header2"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live5">
+    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live6">
     <link rel="stylesheet" href="{% static 'portal/raid3d/player.css' %}?v=live4">
-    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live5"></script>
+    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live6"></script>
 </head>
 <body class="portal-bg raid-page">
 {% include 'portal/_header.html' %}
@@ -51,21 +52,28 @@
 <div class="head"><button id="back"><svg viewBox="0 0 24 24"><path d="m11 5-7 7 7 7M4 12h17"/></svg>首领列表</button><h1 id="bossName"></h1><span id="location"></span></div>
 <div class="view-options">
 <div id="renderMode" role="group" aria-label="画面来源" hidden><button id="filmView">视频</button><button id="liveView">实时交互</button></div>
+<select id="quality" aria-label="视频清晰度" title="视频清晰度" hidden>
+    <option value="light">流畅</option>
+    <option value="original">原画</option>
+</select>
 <div class="mode"><button id="teach"><svg viewBox="0 0 24 24"><path d="M3 5q6-2 9 1 4-3 9-1v14q-5-2-9 1-3-3-9-1zM12 6v14"/></svg>机制教学</button><button id="full"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9v6l5-3Z"/></svg>完整录像</button></div></div>
 </header>
 <div class="layout">
 <section class="player">
 <div class="replay-stage">
 <video controlslist="nodownload" playsinline preload="auto" aria-label="战斗复盘" controls></video>
-<div id="raidScene" data-module="{% static 'portal/raid3d/player.js' %}?v=live5" hidden></div>
+<audio id="raidAudio" preload="none" hidden></audio>
+<div id="raidScene" data-module="{% static 'portal/raid3d/player.js' %}?v=live6" hidden></div>
 <div id="sceneStatus" role="status" hidden></div>
+<div class="replay-center">
+<button class="play" aria-label="开始播放"><svg><use href="#playicon"/></svg></button>
 <div id="mediaStatus" hidden>
     <span id="mediaMessage" role="status" aria-live="polite"></span>
     <button id="mediaRetry" type="button" hidden>重试</button>
     <button id="mediaCancel" type="button" hidden>取消</button>
 </div>
 </div>
-<button class="play" aria-label="开始播放"><svg><use href="#playicon"/></svg></button>
+</div>
 <div id="action" hidden><b></b><span></span></div>
 <div class="control">
 <button id="toggle" aria-label="播放"><svg><use href="#playicon"/></svg></button>

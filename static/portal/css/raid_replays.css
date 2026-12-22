@@ -342,11 +342,20 @@
 .raid-guide .player:is(:fullscreen, .wide) .replay-stage {
   flex: 1;
 }
-.raid-guide .player .play {
+.raid-guide .replay-center {
   position: absolute;
-  left: 50%;
-  top: calc(50% - 23px);
-  transform: translate(-50%, -50%);
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(6px, 1.5vw, 16px);
+  pointer-events: none;
+}
+.raid-guide .player .play {
+  pointer-events: auto;
+  flex: none;
   justify-content: center;
   background: #101924cc;
   border-radius: 50%;
@@ -1062,46 +1071,43 @@ html.replay-wide body {
   height: 100%;
   background: #0c1320;
 }
-/* 状态条只让按钮接收点击，保留画面和中央播放按钮的操作。 */
 .raid-guide #mediaStatus {
-  position: absolute;
-  z-index: 4;
-  top: clamp(5px, 3%, 16px);
-  left: 50%;
-  transform: translateX(-50%);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
   width: max-content;
-  max-width: min(94%, 36rem);
-  padding: 5px 8px;
+  max-width: min(94%, 44rem);
+  padding: clamp(8px, 1.3vw, 18px) clamp(12px, 2vw, 26px);
+  gap: 12px;
   border: 1px solid #b4d9ff38;
-  border-radius: 10px;
-  background: #0c182be6;
-  color: #edf6ff;
-  font-size: 13px;
-  line-height: 1.4;
-  pointer-events: none;
-}
-.raid-guide #mediaStatus[data-empty] {
-  top: 50%;
-  transform: translate(-50%, -50%);
-  padding: 9px 14px;
-  font-size: clamp(13px, 1.2vw, 16px);
+  border-radius: 14px;
+  box-shadow: 0 6px 28px #0004;
+  background: #081425e6;
+  color: #f4faff;
+  text-align: center;
 }
 .raid-guide #mediaMessage {
+  flex: 0 0 100%;
   min-width: 0;
+  font-size: clamp(20px, 2.25vw, 36px);
+  font-weight: 700;
+  line-height: 1.35;
+  text-wrap: balance;
   overflow-wrap: anywhere;
 }
-.raid-guide #mediaStatus[data-state="loading"]::before {
+.raid-guide #mediaStatus[data-state="loading"] #mediaMessage::before {
   content: "";
-  flex: none;
-  width: 12px;
-  height: 12px;
-  border: 2px solid #89caf34d;
-  border-top-color: #9cd7ff;
+  display: inline-block;
+  width: .85em;
+  height: .85em;
+  vertical-align: -.08em;
+  margin-right: .45em;
+  border: .12em solid #8dcaff40;
+  border-top-color: #fff;
+  border-right-color: #79ccff;
   border-radius: 50%;
-  animation: replay-buffering .85s linear infinite;
+  animation: replay-buffering .8s linear infinite;
 }
 @keyframes replay-buffering {
   to { transform: rotate(1turn); }
@@ -1113,28 +1119,32 @@ html.replay-wide body {
 }
 .raid-guide #mediaStatus button {
   pointer-events: auto;
-  flex: none;
-  min-height: 32px;
-  padding: 0 10px;
-  border-radius: 6px;
-  background: #ffffff1a;
+  justify-content: center;
+  min-width: 84px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 9px;
+  background: #ffffff24;
   color: #fff;
+  font-size: 16px;
+  font-weight: 600;
 }
 .raid-guide #mediaStatus #mediaRetry {
   background: #a8dbff;
   color: #102339;
-  font-weight: 600;
 }
 .raid-guide #mediaStatus button:is(:hover, :focus-visible) {
   outline: 2px solid #fff;
   outline-offset: 1px;
 }
 @media (max-width: 560px), (max-height: 440px) {
-  .raid-guide #mediaStatus { gap: 4px; padding: 3px 5px; font-size: 12px; }
-  .raid-guide #mediaStatus button { padding-inline: 7px; }
+  .raid-guide #mediaStatus { gap: 6px; padding: 6px 10px; }
+  .raid-guide #mediaMessage { font-size: 20px; }
+  .raid-guide #mediaStatus button { min-height: 40px; min-width: 76px; }
+  .raid-guide .player .play:has(+ #mediaStatus:not([hidden])) { width: 40px; height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .raid-guide #mediaStatus[data-state="loading"]::before { animation: none; }
+  .raid-guide #mediaStatus[data-state="loading"] #mediaMessage::before { animation: none; }
 }
 .raid-guide #sceneStatus {
   position: absolute;
@@ -1154,6 +1164,21 @@ html.replay-wide body {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.raid-guide .view-options {
+  flex-wrap: wrap;
+}
+.raid-guide #quality {
+  flex: none;
+  min-height: 34px;
+  padding: 4px 8px;
+  border: 1px solid #629ac877;
+  border-radius: 9px;
+  background-color: var(--paper);
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
 }
 .raid-guide #renderMode {
   gap: 2px;
