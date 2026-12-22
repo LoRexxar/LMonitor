@@ -1,5 +1,5 @@
 import {createCombat} from './combat.js?v=1';
-import {buildAssignments, createGuide} from './assignments.js?v=live10';
+import {buildAssignments, createGuide} from './assignments.js?v=live11';
 import {createLandings} from './mechanics.js?v=live10';
 import {createHazards} from './hazards.js?v=live10';
 // 实时回放使用与视频相同的章节帧表。音轨是唯一播放时钟，镜头和走位按显示时间更新。
@@ -147,13 +147,13 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   const picker = find('.raid3d-picker'), practice = find('.raid3d-practice');
   const hint = practice.querySelector('span');
   const action = find('[data-act]'), combatText = find('[data-combat]');
-  let currentTask, guide, closePicker, pickTask, assignments, combat, started = false, locating = false, canAdvance = false;
-  function settle(status, reason) {
+  let currentTask, guide, closePicker, pickTask, assignments, combat, encounterState, started = false, locating = false, canAdvance = false;
+  function settle(status, reason, name = currentTask?.name) {
     if (dead) return;
     const titles = {success:'任务完成', failure:'任务失败', wipe:'团灭'};
     death.dataset.status = status;
     find('#deathTitle').textContent = titles[status] || titles.failure;
-    death.querySelector('b').textContent = currentTask.name;
+    death.querySelector('b').textContent = name;
     death.querySelector('p').textContent = reason;
     lock(true);
   }
@@ -190,6 +190,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   function resetHits() {
     hazards?.reset();
     landings?.reset();
+    encounterState?.reset();
     updateHealth(100);
     incoming.hidden = true;
     lastHit = -Infinity;
@@ -347,13 +348,19 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       rejoin = false;
       paint();
     }
-    if (G.mode === 'walk' && !media.seeking && !media.paused && media.readyState >= 2 && t >= protectedUntil) {
+    if (G.mode === 'walk' && !media.seeking && !media.paused && encounterState?.failure) {
+      const {item,reason} = encounterState.failure;
+      retryTime = mode ? item.start/1000 : tracks.cuts[drawn].frame/30;
+      impactSound(false);
+      settle('failure',reason,item.name);
+    }
+    if (!dead && G.mode === 'walk' && !media.seeking && !media.paused && media.readyState >= 2 && t >= protectedUntil) {
       const hit = hazards.step(guide?.onHit);
       if (hit) feedback(hit, now);
     }
     if (mode && G.mode === 'walk' && !media.seeking && !dead) {
       ctx.save();
-      const warning = hazards.incoming();
+      const warning = hazards.incoming() || encounterState?.warning || '';
       if (incoming.textContent !== warning) incoming.textContent = warning;
       incoming.hidden = !warning;
       const status = combat.draw(ctx, poses, !media.paused) || '';
@@ -771,7 +778,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     const [module, data, encounter] = await Promise.all([
       import('./' + difficulty + '-' + boss.k + (boss.k === 78 ? '.js?v=live9' : '.js?v=live10')),
       loadTracks(trackResponse),
-      boss.k === 78 ? import('./ultrax.js?v=live10') : null,
+      boss.k === 78 ? import('./ultrax.js?v=live11') : null,
     ]);
     if (signal.aborted) return;
     if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== boss.rows.length)
@@ -788,7 +795,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     landings = createLandings(tracks,engine);
     hazards = createHazards(tracks, engine);
     assignments = buildAssignments(tracks,engine,hazards.waves,hazards.zones);
-    encounter?.attachEncounter(engine,difficulty,assignments);
+    encounterState = encounter?.attachEncounter(engine,difficulty,assignments);
     combat = createCombat(tracks, engine);
     engine.G.outputMovie = true;
     engine.G.running = false;

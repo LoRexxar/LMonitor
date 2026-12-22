@@ -1,5 +1,5 @@
 import * as T from './three.module.min.js';
-import {eggRadius,touchesEgg} from './assignments.js?v=live10';
+import {createEggCarry,eggClearance,eggRadius} from './egg-contact.js?v=live11';
 import {filmWaves,section} from './ultrax-waves.js?v=live9';
 
 // 与教学片相同的蛋壳、护盾和浪头截面。只在乌拉特克场景装入。
@@ -89,30 +89,41 @@ export function prepareWaves({D,waves},level) {
 
 export function attachEncounter(engine,level,assignments) {
   const {arena,G,pose,D,waves}=engine;
-  const eggs=assignments.find(g=>g.id==='egg')?.items || [];
+  const eggs=(assignments.find(g=>g.id==='egg')?.items || []).map(item=>
+    item.pickup ? item : {...item,pickup:pose(D.tracks[item.actor],item.at)});
+  const carry=createEggCarry(eggs,engine);
+  const edge=new T.RingGeometry(eggClearance-.17,eggClearance,48);
+  const red=flat(0xff4757);
   const shells=eggs.map(item=>({
-    item, spot:item.pickup || pose(D.tracks[item.actor],item.at),
+    item, spot:item.pickup,
+    danger:item.volatile ? add(arena,edge,red) : null,
     ...eggModel(arena,!!item.big),
   }));
   const water=[];
-  let last=null, carried=null;
+  let warning='';
   G.encounter=(t,poses)=>{
-    const walk=G.mode==='walk', free=walk && !G.practice, hero=G.hero;
-    if (!free || !last || last.hero!==hero || t<last.t) last=carried=null;
-    if (carried && t>=carried.end) carried=null;
+    const walk=G.mode==='walk', hero=G.hero, carried=carry.step(t);
+    let closest=Infinity, neighbour;
     const sec=t/1000;
-    for (const {item,spot,root,body,shield} of shells) {
+    for (const {item,spot,root,body,shield,danger} of shells) {
       const {actor,at,end,big,crack}=item;
-      const assigned=G.practice?.egg===item.id;
       const own=walk && G.selected===actor;
-      root.visible=t>=(item.appeared ?? item.start) && t<end;
+      if (danger) danger.visible=false;
+      root.visible=t>=(item.appeared ?? item.start) && t<end && item!==carry.failure?.item;
       if (!root.visible) continue;
-      // 练习者只以自己的碰撞为准，不能由原队员的光环替他拾取。
-      if (free && !carried && (own || t<=at) && touchesEgg(item,spot,last,hero,t)) carried=item;
-      const mine=assigned ? G.practice.carried : item===carried;
+      const mine=item===carried;
       const held=mine || (!own && t>=at);
-      if (own && !mine && !assigned && t>at+1600) {root.visible=false;continue;}
+      if (own && !mine && t>at+1600) {root.visible=false;continue;}
       const p=mine ? hero : poses[actor];
+      if (danger && carried?.volatile && !mine && held && !p.stale && p.hp>0) {
+        const distance=Math.hypot(hero.x-p.x,hero.z-p.z);
+        if (distance<closest) { closest=distance; neighbour=actor; }
+        if (distance<=15) {
+          danger.visible=true;
+          danger.rotation.x=-Math.PI/2;
+          danger.position.set(p.x,.12,p.z);
+        }
+      }
       const zoom=(mine || (!walk && actor===G.selected) ? 1.18 : 1)*(big ? 1.26 : 1);
       const yaw=held ? (p.attack?.facing ?? p.yaw) : sec*.38;
       const back=.89*zoom;
@@ -127,7 +138,8 @@ export function attachEncounter(engine,level,assignments) {
         shield.rotation.z=.17*Math.sin(sec*4);
       }
     }
-    if (free) last={hero,t,x:hero.x,z:hero.z};
+    warning=closest<=6 ? '避开 '+neighbour+' 号携卵者 · 相距 '+closest.toFixed(1)+' 码' : '';
+    if (G.practice?.egg) G.practice.nearCarrier=warning ? neighbour : null;
     let k=0;
     if (level==='mythic') for (const wave of waves) {
       const f=wave.sample(t,poses);
@@ -137,4 +149,5 @@ export function attachEncounter(engine,level,assignments) {
     }
     for (;k<water.length;k++) water[k].shape.visible=false;
   };
+  return {reset:carry.reset, get warning() { return warning; }, get failure() { return carry.failure; }};
 }

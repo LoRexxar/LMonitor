@@ -66,7 +66,7 @@ const marks = {
   1299266: ['axe', '引导处斩', '冷酷处斩', '带到分摊组，避开另一组'],
   1295360: ['egg', '搬蛋', '恶性甲壳', '触碰蛇卵自动背起，躲开浪头'],
   1300312: ['egg', '搬蛋', '厄鳞外壳', '触碰大蛋自动背起，送往大锅'],
-  1307612: ['egg', '搬蛋', '剧毒之壳', '破盾后触碰蛇卵，背起后间隔 3 码'],
+  1307612: ['egg', '搬蛋', '剧毒之壳', '破盾后触碰蛇卵，绕开其他携卵者的 3 码红圈，避免提前孵化'],
   1311611: ['fang', '挣脱毒牙', '攫取毒牙', '按约定分批挣脱'],
   1312967: ['purge', '引导清除', '易爆清除', '留意箭头方向，避开队友'],
 };
@@ -116,7 +116,7 @@ export function buildAssignments(tracks, engine, waves = [], zones = []) {
   }
   if (d.key === 78 && level === 'mythic' && sameEggFight(d)) {
     for (const [a, b, actor, crack, x, z, appeared] of shellRows) {
-      add(marks[1307612], actor, a, b, {egg:true, crack, appeared, pickup:{x,z}});
+      add(marks[1307612], actor, a, b, {egg:true, volatile:true, crack, appeared, pickup:{x,z}});
       const slot = d.adds?.findIndex(rows => rows.length && rows[0][0] < crack &&
         rows.at(-1)[0] >= crack-300 && Math.hypot(-rows[0][2]-x,rows[0][1]-z)<.25);
       if (!(slot>=0)) continue;
@@ -137,7 +137,7 @@ export function buildAssignments(tracks, engine, waves = [], zones = []) {
     // 击杀截断的点名没有结算和撤离阶段，不能让玩家在录像末帧练一个必败任务。
     if (!rule || (!egg && b>=d.duration)) continue;
     if (egg) {
-      add(rule,actor,a,b,{egg,big:q===1300312});
+      add(rule,actor,a,b,{egg,big:q===1300312,volatile:level==='mythic' && q===1307612});
       continue;
     }
     const options=markRule(d,level,q,actor,b);
@@ -200,20 +200,6 @@ const verbs = {
   drop:'接水滴', bile:'接胆汁', feast:'分摊', spin:'引导', well:'进井', pair:'对球',
   wrath:'换嘲', taunt:'嘲讽', guard:'锁定坦克', shield:'转火卵盾', burst:'集火',
 };
-// 蛋壳横向半径与地面模型一致。把走位线段裁到可拾取窗口，穿过边缘也能命中，破盾前经过无效。
-export const eggRadius = 1.34;
-export function touchesEgg(egg, pickup, last, hero, t) {
-  const start = egg.crack ?? egg.at, end = Math.min(egg.at+1600, egg.end);
-  if (t < start || t >= egg.end) return false;
-  if (!last || t <= last.t) return t <= end && dist(hero,pickup) <= eggRadius;
-  if (last.t > end) return false;
-  const dx = hero.x-last.x, dz = hero.z-last.z;
-  const from = Math.max(0,(start-last.t)/(t-last.t)), to = Math.min(1,(end-last.t)/(t-last.t));
-  const u = Math.min(to, Math.max(from,
-    ((pickup.x-last.x)*dx + (pickup.z-last.z)*dz) / (dx*dx+dz*dz || 1)));
-  return Math.hypot(last.x+u*dx-pickup.x, last.z+u*dz-pickup.z) <= eggRadius;
-}
-
 export function createGuide(item, engine) {
   const {D,G,camera,Vector3,pose}=engine;
   const point = new Vector3();
@@ -235,11 +221,10 @@ export function createGuide(item, engine) {
   const open = ticks ? at : type==='taunt' ? at-1200 : combat ? at : due-2500;
   const deadline = type==='taunt' ? at+900 : due;
   const verb = verbs[type] || '就位';
-  let state, result, last, hits, serial, feedback, until;
+  let state, result, hits, serial, feedback, until;
   function reset() {
     state = G.practice = {egg:item.egg ? item.id : null,pair:type==='pair',orb:item.ball,flight:item.flight};
     result = null;
-    last = null;
     hits = serial = until = 0;
     feedback = '';
   }
@@ -279,7 +264,8 @@ export function createGuide(item, engine) {
     ctx.lineWidth = 3;
     ctx.shadowColor = '#06121c';
     ctx.shadowBlur = 5;
-    if (dist(G.hero, target) > 2) {
+    // 终点直线可能穿过队友的危险圈，背剧毒之卵时只标位置。
+    if (dist(G.hero, target) > 2 && !(item.volatile && state.carried)) {
       ctx.setLineDash([6,7]);
       ctx.beginPath();
       ctx.moveTo(...src);
@@ -416,22 +402,18 @@ export function createGuide(item, engine) {
     if (item.egg) {
       if (!state.carried) {
         const crack = item.crack ?? at;
-        if (touchesEgg(item,pickup,last,G.hero,t)) {
-          state.carried = true;
-          state.pickedAt = t;
-        } else {
-          last = {t,x:G.hero.x,z:G.hero.z};
-          if (t>at+1600 || t>=end) return miss('错过接蛋。等护盾消失后直接碰到蛋身。');
-          marker(ctx,pickup,gold,item.pickup ? '蛇卵' : '蛇卵 · 参考位置',true);
-          if (t<crack) return (item.crack ? '等破盾' : '准备接蛋')+' · '+time(crack);
-          return '触碰蛋身自动背起 · '+time(Math.min(at+1600,end));
-        }
+        if (t>at+1600 || t>=end) return miss('错过接蛋。等护盾消失后直接碰到蛋身。');
+        marker(ctx,pickup,gold,item.pickup ? '蛇卵' : '蛇卵 · 参考位置',true);
+        if (t<crack) return (item.crack ? '等破盾' : '准备接蛋')+' · '+time(crack);
+        return '触碰蛋身自动背起 · '+time(Math.min(at+1600,end));
       }
       const delivered = dist(G.hero,goal)<=3;
       if (t>=end) return delivered ? success('已背蛋到达参考终点。') : miss('背蛋结束时未到达参考终点。');
       marker(ctx,goal,delivered ? mint : gold,'参考终点');
-      if (t<end-3000) marker(ctx,pose(path,t+900),mint,'路线');
-      return '已背蛋 · '+(delivered ? '保持位置' : item.big ? '送往大锅' : '躲开浪头，前往终点')+' · '+time(end);
+      if (t<end-3000 && !state.nearCarrier) marker(ctx,pose(path,t+900),mint,'路线');
+      const instruction = state.nearCarrier ? '远离 '+state.nearCarrier+' 号' : delivered ? '保持位置' : item.big ? '送往大锅'
+        : item.volatile ? '绕开携卵者 3 码红圈' : '躲开浪头，前往终点';
+      return '已背蛋 · '+instruction+' · '+time(end);
     }
     const cueText=encounterStep(item,engine,state,{
       time,marker:(...args)=>marker(ctx,...args),edge:(p,r)=>ring(ctx,p,r,'',true),success,miss,goal,gold,mint,

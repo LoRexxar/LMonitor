@@ -6,6 +6,8 @@ const modules = new URL('../../../static/portal/raid3d/',import.meta.url);
 const mechanics = await readFile(new URL('mechanics.js',modules));
 const uri = 'data:text/javascript;base64,'+mechanics.toString('base64');
 const {createLandings} = await import(uri);
+const carrier = await readFile(new URL('egg-contact.js',modules));
+const {createEggCarry} = await import('data:text/javascript;base64,'+carrier.toString('base64'));
 const source = Buffer.from((await readFile(new URL('assignments.js',modules),'utf8'))
   .replace(/\.\/mechanics\.js\?v=\w+/,uri));
 const {buildAssignments, createGuide} = await import('data:text/javascript;base64,' + source.toString('base64'));
@@ -21,6 +23,9 @@ test('史诗小蛋只绑定同一场轨迹，和实录大蛋一起列出，英�
       [256827,275175,1300312,7],[261703,275983,1300312,13]]};
   const [egg] = groups(battle);
   assert.equal(egg.items.length,43);
+  assert.equal(egg.items.filter(it=>it.volatile).length,39);
+  assert.ok(egg.items.every(it=>it.big !== true || !it.volatile));
+  assert.ok(!groups({key:78,marks:[[104,5072,1295360,2]]},'heroic')[0].items[0].volatile);
   const item = egg.items[0];
   assert.deepEqual([item.actor,item.start,item.crack,item.at,item.end],[5,17468,21432,21468,40298]);
   assert.equal(groups(battle,'heroic')[0].items.length,4);
@@ -48,11 +53,15 @@ test('接蛋看练习者的站位与破盾时间，错过可重练，背到参�
     set() { return this; }
     project() { this.z = 2; }
   };
-  const item = {actor:1,start:0,at:4000,end:12000,crack:3950,pickup:{x:0,z:0},egg:true,hint:'避开队友'};
-  const guide = createGuide(item,{G,Vector3,D:{tracks:[[],[1]]},pose:() => ({x:9,z:0})});
+  const item = {id:'egg-1-4000',actor:1,start:0,at:4000,end:12000,crack:3950,pickup:{x:0,z:0},egg:true,hint:'避开队友'};
+  const engine = {G,Vector3,D:{tracks:[[],[1]]},pose:() => ({x:9,z:0})};
+  G.mode='walk';
+  G.selected=1;
+  const guide = createGuide(item,engine), carry = createEggCarry([item],engine);
   function move(t,x) {
     G.time=t;
     G.hero.x=x;
+    carry.step(t);
     return guide.draw({});
   }
   assert.match(move(3600,0),/等破盾/);
