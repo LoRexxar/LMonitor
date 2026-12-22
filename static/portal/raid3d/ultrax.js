@@ -1,0 +1,140 @@
+import * as T from './three.module.min.js';
+import {eggRadius,touchesEgg} from './assignments.js?v=live9';
+import {filmWaves,section} from './ultrax-waves.js?v=live9';
+
+// 与教学片相同的蛋壳、护盾和浪头截面。只在乌拉特克场景装入。
+const clamp=n=>Math.min(1,Math.max(0,n)),flat=color=>new T.MeshBasicMaterial({color});
+function shellGeometry(){
+ const g=new T.SphereGeometry(1,14,10),a=g.attributes.position;
+ for(let i=0;i<a.count;i++){
+  const y=a.getY(i),f=1-.20*y;
+  a.setXYZ(i,a.getX(i)*f,1.38*y,a.getZ(i)*f)
+ }
+ g.computeVertexNormals();return g
+}
+const eggGeo=shellGeometry(),bead=new T.IcosahedronGeometry(1,0);
+const shellMats=[0xace82a,0xff9a41].map((color,i)=>new T.MeshPhongMaterial({color,flatShading:true,emissive:i?0x7f2409:0x304e05,shininess:44}));
+const spotMats=[flat(0x476c19),flat(0x95270f)],rims=[flat(0xfff89b),flat(0xffde96)];
+function add(parent,geo,mat,x=0,y=0,z=0){
+ const m=new T.Mesh(geo,mat);m.position.set(x,y,z);parent.add(m);return m
+}
+const shells=new T.IcosahedronGeometry(1,1),glass=new T.MeshPhongMaterial({color:0x4392ff,transparent:true,opacity:.30,depthWrite:false,flatShading:true,shininess:68}),border=flat(0x74deff);
+const arc=new T.TorusGeometry(1,.033,5,32),belt=new T.TorusGeometry(1,.066,5,18);
+function eggModel(arena,big){
+ const root=new T.Group(),body=new T.Group(),shield=new T.Group(),k=+big;
+ root.add(body,shield);arena.add(root);
+ add(body,eggGeo,shellMats[k]);
+ for(let j=0;j<9;j++){
+  const a=j*2.4,y=.75*(j%3-1),r=Math.sqrt(1-(y/1.38)**2)*(1-.145*y);
+  const spot=add(body,bead,spotMats[k],Math.sin(a)*r*.96,y,Math.cos(a)*r*.96);spot.scale.setScalar(j%3===1?.22:.138)
+ }
+ const trim=add(body,belt,rims[k],0,-.34);trim.rotation.x=Math.PI/2;
+ add(shield,shells,glass);
+ for(let j=0;j<3;j++){const band=add(shield,arc,border);band.rotation.x=Math.PI/2;band.rotation.y=j*Math.PI/3;band.rotation.z=j}
+ return {root,body,shield}
+}
+const globes=new T.SphereGeometry(.65,8,6),glint=flat(0xe9ff9b),bubble=flat(0x9bcc0d),foam=flat(0xdfff49);
+const C=new T.Color();
+const ct=32, profile=[
+ [-4.8,.05,0x264011],[-2.6,.15,0x375004],[-1.2,.7,0x415d08],[-.63,1.53,0x6d990a],[.09,2.12,0xbdf51c],[.68,2.1,0xeeff84],[1.03,1.66,0xc7f52c],[.87,1.09,0x719c08],[1.55,.38,0x8dc30b],[1.96,.1,0xc5f028]];
+const liquid=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide});
+function crest(arena){
+ const shape=new T.Group();arena.add(shape);
+ const pos=new T.BufferAttribute(new Float32Array((ct+1)*profile.length*3),3);
+ const rgb=new T.BufferAttribute(new Float32Array(pos.array.length),3),g=new T.BufferGeometry(),ndx=[];
+ for(let i=0;i<=ct;i++)for(let k=0;k<profile.length;k++){
+  const n=i*profile.length+k;
+  C.set(profile[k][2]).multiplyScalar(i%4===0?.82:1);rgb.setXYZ(n,C.r,C.g,C.b);
+  if(k&&i){const m=n-profile.length;ndx.push(m-1,m,n,n,m-1,n-1)}
+ }
+ g.setAttribute('position',pos);g.setAttribute('color',rgb);g.setIndex(ndx);pos.setUsage(T.DynamicDrawUsage);
+ const front=add(shape,g,liquid);front.frustumCulled=false;
+ const drops=Array.from({length:12},(_,i)=>add(shape,bead,i%3?foam:glint));
+ const globe=add(shape,globes,bubble);add(globe,bead,glint,0,.32,.16).scale.setScalar(.34);
+ return {shape,pos,front,drops,globe}
+}
+function drawWave(o,x,z,A,width,life,seed,span){
+ const {shape,pos,front,drops,globe}=o;shape.visible=true;shape.position.set(x,.085,z);shape.rotation.y=A;
+ front.visible=life>=0;globe.visible=life<0;
+ if(life<0){
+  const k=clamp(1+life/span);
+  globe.position.y=1+.3*Math.sin(8*life+seed);globe.scale.setScalar(.74+.7*k);
+  for(let j=0;j<drops.length;j++){
+   const d=drops[j];d.visible=true;d.scale.setScalar(.11+.09*k);
+   d.position.set((j-5.5)*width/12,.25+.13*Math.sin(life*5+j),0)
+  }
+  return;
+ }
+ for(let i=0;i<=ct;i++){
+  const {u,peak,shift,scale}=section(i/ct,width,life,seed);
+  const amp=peak*(.94+.16*Math.sin(u*1.97+life*6+seed)+.075*Math.cos(u*3.25-life*3));
+  for(let k=0;k<profile.length;k++){
+   const [depth,height]=profile[k];pos.setXYZ(i*profile.length+k,u,.03+amp*height,shift+depth*scale)
+  }
+ }
+ pos.needsUpdate=true;
+ drops.forEach((spray,j)=>{
+  const f=(life*(1.21+.12*(j%4))+j*.39+seed)%1,side=(j+.5)/12;
+  spray.visible=true;spray.scale.setScalar((.1+.23*(1-f))*(j%2?.73:1));
+  spray.position.set((side-.5)*width+.18*Math.cos(j+f*5),.3+Math.sin(Math.PI*side)*1.96+Math.sin(f*Math.PI)*(.66+(j%3)*.35),1.2+f*1.45)
+ })
+}
+
+export function prepareWaves({D,waves},level) {
+  // 只绑定同一场击杀。英雄录像的波列由英雄场景自身生成。
+  if (level!=='mythic') return;
+  if (D.duration!==596358 || !D.casts.some(([,m,q])=>m===37876 && q===1298570)) throw Error('浪潮与录像不匹配');
+  waves.push(...filmWaves());
+}
+
+export function attachEncounter(engine,level,assignments) {
+  const {arena,G,pose,D,waves}=engine;
+  const eggs=assignments.find(g=>g.id==='egg')?.items || [];
+  const shells=eggs.map(item=>({
+    item, spot:item.pickup || pose(D.tracks[item.actor],item.at),
+    ...eggModel(arena,!!item.big),
+  }));
+  const water=[];
+  let last=null, carried=null;
+  G.encounter=(t,poses)=>{
+    const walk=G.mode==='walk', free=walk && !G.practice, hero=G.hero;
+    if (!free || !last || last.hero!==hero || t<last.t) last=carried=null;
+    if (carried && t>=carried.end) carried=null;
+    const sec=t/1000;
+    for (const {item,spot,root,body,shield} of shells) {
+      const {actor,at,end,big,crack}=item;
+      const assigned=G.practice?.egg===item.id;
+      const own=walk && G.selected===actor;
+      root.visible=t>=(item.appeared ?? item.start) && t<end;
+      if (!root.visible) continue;
+      // 练习者只以自己的碰撞为准，不能由原队员的光环替他拾取。
+      if (free && !carried && (own || t<=at) && touchesEgg(item,spot,last,hero,t)) carried=item;
+      const mine=assigned ? G.practice.carried : item===carried;
+      const held=mine || (!own && t>=at);
+      if (own && !mine && !assigned && t>at+1600) {root.visible=false;continue;}
+      const p=mine ? hero : poses[actor];
+      const zoom=(mine || (!walk && actor===G.selected) ? 1.18 : 1)*(big ? 1.26 : 1);
+      const yaw=held ? (p.attack?.facing ?? p.yaw) : sec*.38;
+      const back=.89*zoom;
+      if (held) root.position.set(p.x-back*Math.sin(yaw),1.73*zoom+(p.y||0)+.11*Math.sin((p.run||0)*3.4),p.z-back*Math.cos(yaw));
+      else root.position.set(spot.x,1.88+.07*Math.sin(sec*3.8),spot.z);
+      body.rotation.set(held ? -.32 : 0,yaw,.07*Math.sin(sec*2),'YXZ');
+      body.scale.setScalar(held ? .88*zoom : eggRadius);
+      shield.visible=t<crack;
+      if (shield.visible) {
+        shield.scale.set(1.93,2.33,1.93);
+        shield.rotation.y=sec*1.6;
+        shield.rotation.z=.17*Math.sin(sec*4);
+      }
+    }
+    if (free) last={hero,t,x:hero.x,z:hero.z};
+    let k=0;
+    if (level==='mythic') for (const wave of waves) {
+      const f=wave.sample(t,poses);
+      if (!f) continue;
+      const obj=water[k++]??=crest(arena);
+      drawWave(obj,f.x,f.z,f.angle,wave.width,f.life,wave.seed,(wave.m-wave.start)/1000);
+    }
+    for (;k<water.length;k++) water[k].shape.visible=false;
+  };
+}

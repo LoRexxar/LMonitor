@@ -1,4 +1,4 @@
-// 自由走位的训练判定。时刻均为战斗毫秒，位置来自场景自身的世界坐标采样。
+// 自由走位与分工共用的训练判定。时刻均为战斗毫秒，位置来自场景自身的世界坐标采样。
 // 只处理能与画面对应的技能，不把原队员的扣血、死亡、敌方血条或普通指示圈当成命中。
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const lerp = (a, b, u) => a + (b - a) * u;
@@ -34,7 +34,7 @@ export function createHazards(tracks, engine) {
   const mythic = level === 'mythic';
   const buckets = new Map();
   const cooldown = new Map();
-  let previous, poison;
+  let previous, poison, hp = 100, protectedUntil = -Infinity;
 
   function unit(id, time) {
     const rows = id >= 31 ? D.adds[id - 31] : D.tracks[id];
@@ -55,19 +55,43 @@ export function createHazards(tracks, engine) {
     const hit = impacts[spell];
     if (!hit) continue;
     const center = unit(target, t);
-    if (!center || seen.some(e => e.spell === spell && e.source === source &&
-      Math.abs(t - e.t) < 80 && distance(e.center, center) < 1)) continue;
-    seen.push({source, spell, t, center});
-    impact(t, hit[0], center, hit[1], {toxin: spell === 1289201});
+    if (!center) continue;
+    const existing = seen.find(e => e.spell === spell && e.source === source &&
+      Math.abs(t - e.t) < 80 && distance(e.center, center) < 1);
+    if (existing) {
+      existing.targets.add(target);
+      continue;
+    }
+    const targets = new Set([target]);
+    seen.push({source, spell, t, center, targets});
+    // 分配给本人的水滴和胆汁是承接目标，不把按要求进圈算作走位失误。
+    const soak = spell === 1284451 || spell === 1282602;
+    add(t, t, hit[0], p => !(soak && targets.has(G.selected)) && distance(p, center) <= hit[1],
+      {toxin: spell === 1289201});
   }
   for (const [t, spell, id] of D.hits || []) {
     if (spell === 1294846) impact(t, '苦痛回响', unit(id, t), 2.9);
   }
 
+  const safeRings = new Map();
+  if (D.key === 78) {
+    for (const [start, , , , style, radius, point, , spell] of tracks.extra?.fx || []) {
+      if (spell === 1310763 && style === '界' && radius > 0 && point?.length === 2 && point.every(Number.isFinite)) {
+        safeRings.set(start, {center:{x:point[0], z:point[1]}, radius});
+      }
+    }
+  }
   // 训练中按双难度原始伤害与队伍生命值划分高危正面。坦克正常承接不判死。
   const heavy = '正面由坦克承接。读条结束前移到首领侧后方。';
   for (const [a, b, q, target, source, label] of D.casts) {
     if (source < 0 || ['未完成','点名','中止'].includes(label)) continue;
+    if (q === 1310763 && safeRings.has(a)) {
+      // 乌拉特克：界圈特效固定显示四秒，实际读条可能只有两秒。只在读条结束结算。
+      const {center, radius} = safeRings.get(a);
+      add(b, b, '溃烂爆发', p => distance(p, center) > radius,
+        {hint:'读条结束前进入畸体脚下的保护圈。'});
+      continue;
+    }
     const origin = unit(source, b);
     if (!origin) continue;
     const victim = target > 0 && unit(target, b);
@@ -78,7 +102,7 @@ export function createHazards(tracks, engine) {
       const half = q === 1277002 ? 0.5 : q === 1277027 ? 0.83 : 0.56;
       add(b, b, name, p => inCone(p, origin, axis, swing ? 28 : 31, half), {
         lethal: q === 1277002 || q === 1299684 ? 'nonTank' : null,
-        hint: heavy,
+        hint: heavy, tankSoak: true,
       });
     } else if (victim && q === 1296062) {
       // 三枚龟壳各自有独立轨道，预警线及尚未飞抵的部分不参与命中。
@@ -113,7 +137,7 @@ export function createHazards(tracks, engine) {
       impact(b, name, origin, 35);
     } else if (victim && [1284458,1284487,1280935].includes(q)) {
       // 单体锁定不会因为靠近坦克就传给其他玩家。
-      add(b, b, name, () => G.selected === target);
+      add(b, b, name, () => G.selected === target, {tankSoak:true});
     }
   }
 
@@ -135,7 +159,8 @@ export function createHazards(tracks, engine) {
       if (q === 1284471 && D.cleanses?.some(([m,j]) => j === id && Math.abs(m-b) < 70)) continue;
       const clear = purge.find(c => c[1] >= b)?.[1] ?? D.duration;
       // 分摊圈收束后再检查留下的地面。读条期间进入分摊圈是正确操作。
-      add(b, clear, name, (p, t) => distance(p, o) <=
+      const start = q === 1288260 ? b + 1000 : b; // 分摊结算后给承接者一秒撤离。
+      add(start, clear, name, (p, t) => distance(p, o) <=
         (q === 1288260 ? 7.5 : 4.45) * Math.min(1, 0.4 + (t-b)/533), {period:1000});
     } else if (q === 1310881 || q === 1312967) {
       // 原点名者的圈不留在原轨迹上反过来炸自己。其他队员按记录中的位置引爆。
@@ -168,35 +193,78 @@ export function createHazards(tracks, engine) {
       });
     }
   }
-  // 乌拉特克复用渲染器根据本场接触记录拟合的波前，只检测绿色浪墙实体，不碰起点预告。
-  for (const {m,p:o,a,speed,width} of engine.waves || []) {
-    if (speed <= 0) continue;
-    add(m, Math.min(D.duration, m + 109000 / speed), '腐蚀浪潮', (p,t) => {
+  // 乌拉特克两场录像使用不同的网格，实体均从渲染器读取，预告不造成伤害。
+  const waves = [];
+  for (const wave of engine.waves || []) {
+    const {m,p:o,a,speed,width} = wave;
+    if (!(speed > 0)) continue;
+    const end = Math.min(D.duration,wave.end ?? m + 109000 / speed);
+    const touches = wave.touches || ((p,t) => {
       const lateral = (p.x-o.x)*Math.cos(a) - (p.z-o.z)*Math.sin(a);
-      const i = Math.round(lateral/1.12);
-      if (Math.abs(i) > width) return false;
-      const r = (t-m) * speed / 1000 + 0.34 * Math.sin(i*0.47 + t*0.005);
-      return band(p,o,a,r-2.6,r+0.96,1.12*width+0.59);
+      const along = (p.x-o.x)*Math.sin(a) + (p.z-o.z)*Math.cos(a);
+      // effects.js 的前墙与尾流方块宽度不同。边缘及接缝处检查实际覆盖的相邻列。
+      const first = Math.max(-width, Math.ceil((lateral-0.62)/1.12));
+      const last = Math.min(width, Math.floor((lateral+0.62)/1.12));
+      for (let i = first; i <= last; i++) {
+        const r = (t-m) * speed / 1000 + 0.34 * Math.sin(i*0.47 + t*0.005);
+        if (r >= 109) continue;
+        const dz = along-r, dx = Math.abs(lateral-i*1.12);
+        if ((dx <= 0.59 && Math.abs(dz) <= 0.96) ||
+            (dx <= 0.62 && Math.abs(dz+1.4) <= 1.265)) return true;
+      }
+      return false;
     });
+    const source = wave.actor ? wave.actor+' 号放浪' : wave.source;
+    // 放浪者在光环消失的位置发出自身浪头。仅避开发射瞬间的自碰，交叉浪仍结算。
+    const test = (p,t) => !(wave.actor===G.selected && t-m<400) && touches(p,t);
+    add(m, end, source ? '腐蚀浪潮 · '+source : '腐蚀浪潮', test,
+      {lethal:true, hint:'看清来向，移出绿色浪头和尾流的路径。'});
+    waves.push({...wave,end,touches});
+  }
+
+  // 预警只看现有站位与已预告的浪道。镜头转动时同步更新来向，命中仍按实际碰撞单独处理。
+  function incoming() {
+    if (!waves.length || G.mode!=='walk') return '';
+    let next=Infinity, heading=0, count=0;
+    for (const w of waves) {
+      if (G.time<(w.start ?? w.m-2400) || G.time>=w.end) continue;
+      const along=(G.hero.x-w.p.x)*Math.sin(w.a)+(G.hero.z-w.p.z)*Math.cos(w.a);
+      const at=w.m+1000*along/w.speed;
+      if (at<Math.max(G.time,w.m) || at>w.end || at>G.time+6000 ||
+          (w.actor===G.selected && at<w.m+400) || !w.touches(G.hero,at)) continue;
+      count++;
+      if (at<next) {next=at;heading=G.yaw-w.a;}
+    }
+    if (!count) return '';
+    const side=['正前方','右前方','右侧','右后方','后方','左后方','左侧','左前方'];
+    return side[(Math.round(heading*4/Math.PI)%8+8)%8]+'来浪'+(count>1 ? ' · 注意多道浪' : '');
   }
 
   function reset() {
     previous = null;
+    hp = 100;
+    protectedUntil = -Infinity;
     poison = 0;
     cooldown.clear();
   }
   function step() {
-    if (G.mode !== 'walk') return null;
+    if (G.mode !== 'walk') {
+      if (previous) reset();
+      return null;
+    }
     const t = G.time, p = G.hero;
     const last = previous;
+    // 播放器在定位和切段时显式 reset。不能把长帧当作跳转，否则会穿浪或回血。
+    const takeover = !last || last.id !== G.selected || t < last.time;
+    if (takeover) reset();
     previous = {x:p.x, z:p.z, y:p.y || 0, time:t, id:G.selected};
-    if (!last || last.id !== G.selected || t < last.time || t-last.time > 1000) {
-      cooldown.clear();
+    if (takeover) {
       // 接管时继承当时实际层数，此后不再套用日志中原玩家的中毒、净化或死亡。
       poison = engine.toxinHistory?.findLast(row => row[0] <= t && row[1] === G.selected)?.[2] || 0;
       return null;
     }
-    if (t === last.time) return null;
+    if (!hp || t === last.time) return null;
+    const initialHp = hp;
     let feedback = null;
     const delta = t - last.time;
     // 取样最大间隔 20 毫秒。落点只在跨过结算时刻时命中，快进与低帧也不会穿过薄浪。
@@ -212,20 +280,31 @@ export function createHazards(tracks, engine) {
           const at = {x:lerp(last.x,p.x,u),z:lerp(last.z,p.z,u),y:lerp(last.y,p.y || 0,u)};
           if (!e.test(at,now)) continue;
           cooldown.set(e, e.period ? now + e.period : Infinity);
+          const tank = (e.tankSoak || e.lethal === 'nonTank') && engine.kind(G.selected) === 0;
           const hit = {time:now, name:e.name, text:e.text, hint:e.hint,
-            lethal:e.lethal === 'nonTank' && engine.kind(G.selected) !== 0};
+            lethal:e.lethal === true || (e.lethal === 'nonTank' && !tank)};
           if (e.toxin) {
             poison++;
             hit.name += ' · 永恒毒液 ' + poison + '/10 层';
             hit.lethal = poison >= 10;
             hit.hint = '永恒毒液叠到 10 层。高层时让队友接球，提前离开喷吐和浪潮路径。';
           }
-          if (hit.lethal) return hit;
-          if (!feedback || e.toxin) feedback = hit;
+          // 训练血量，不套用实录伤害。普通命中间隔至少 450ms，必死和毒液层数独立结算。
+          if (!hit.lethal && now < protectedUntil && !e.toxin) continue;
+          if (hit.lethal) hp = 0;
+          else if (now >= protectedUntil) {
+            const soak = tank && e.tankSoak;
+            const amount = soak ? 5 : e.toxin ? 8 : e.period ? 12 : 25;
+            hp = Math.max(soak ? 1 : 0, hp - amount);
+            protectedUntil = now + 450;
+          }
+          // 单帧跨过多次结算时，返回本帧实际总扣血及最后一次命中。
+          feedback = {...hit, damage:initialHp-hp, hp, lethal:hp === 0};
+          if (!hp) return feedback;
         }
       }
     }
     return feedback;
   }
-  return {step, reset};
+  return {step, reset, incoming, waves, get hp() { return hp; }};
 }

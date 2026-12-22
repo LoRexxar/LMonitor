@@ -51,18 +51,30 @@ test('接蛋看练习者的站位与破盾时间，错过可重练，背到参�
     return guide.draw({});
   }
   assert.match(move(3600,0),/等破盾/);
-  assert.match(move(4200,9),/靠近/);
+  assert.match(move(4200,9),/触碰/);
   assert.match(move(5800,9),/错过/);
   assert.ok(guide.finished);
   guide.reset();
   assert.equal(guide.finished,false);
-  assert.match(move(4000,0),/按 E 接蛋/);
+  assert.equal(guide.action,'');
+  assert.match(move(3900,0),/等破盾/);
   guide.act();
-  assert.match(move(4100,0),/已背蛋/);
-  assert.match(move(7900,7),/避开队友/);
-  assert.match(move(9900,7),/按 E 交蛋/);
+  assert.ok(!G.practice.carried);
+  assert.match(move(3950,0),/已背蛋/);
+  assert.equal(guide.action,'');
+  assert.ok(G.practice.carried);
+  assert.match(move(7900,4),/前往终点/);
+  assert.match(move(9900,7),/保持位置/);
   guide.act();
+  assert.equal(guide.finished,false);
   assert.match(move(12000,9),/到达参考终点/);
+  guide.reset();
+  move(4200,2);
+  guide.act();
+  assert.ok(!G.practice.carried);
+  move(4550,-2);
+  assert.ok(G.practice.carried);
+  assert.match(move(12000,1),/未到达/);
   assert.ok(guide.finished);
 });
 
@@ -147,11 +159,13 @@ test('转火和治疗只认选定目标的实际命中，出射程与重复渲�
   }
 });
 
-test('踩点需要在圈内确认并守到落地，不操作不能靠等待通过', () => {
+test('踩点按结算站位自动判定，提前离开会失败', () => {
   const e=setup(), guide=createGuide({type:'drop',actor:1,at:4000,end:5100,start:0,impact:true,hint:'踩水滴'},e);
   const frame=t=>{ e.G.time=t; guide.draw({}); };
+  e.G.hero.z=6;
   frame(4400);
   assert.equal(guide.result.status,'failure');
+  e.G.hero.z=0;
   guide.reset();
   frame(3000);
   guide.act();
@@ -162,7 +176,30 @@ test('踩点需要在圈内确认并守到落地，不操作不能靠等待通�
   guide.reset();
   e.G.hero.z=0;
   frame(3100);
-  guide.act();
+  assert.equal(guide.action,'');
   frame(4010);
+  assert.equal(guide.result.status,'success');
+});
+
+test('躲浪按录像起点选人，排除施法者和缺口内的队员，安全等到整波结算', () => {
+  const e=setup(1);
+  Object.assign(e.D,{key:78,duration:16000,casts:[],marks:[]});
+  e.D.tracks[1][0]={x:0,z:7,hp:100};
+  e.D.tracks[2][0]={x:9,z:7,hp:100};
+  const w={m:4000,start:1000,p:{x:0,z:0},speed:7,end:11000,a:0,source:'侧浪',
+    touches:(p,t)=>Math.abs(p.x)<1 && Math.abs((t-4000)*.007-p.z)<.5};
+  const select=waves=>buildAssignments({battle:e.D},e,waves);
+  assert.deepEqual(select([{...w,actor:1}]),[]);
+  const [group]=select([w,w]);
+  assert.equal(group.items.length,1);
+  const item=group.items[0];
+  assert.deepEqual([item.actor,item.start,item.at,item.end],[1,1000,4000,6500]);
+  const guide=createGuide(item,e);
+  e.G.time=5000;
+  guide.draw({});
+  assert.equal(guide.action,'');
+  assert.equal(guide.result,null);
+  e.G.time=6500;
+  guide.draw({});
   assert.equal(guide.result.status,'success');
 });

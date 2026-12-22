@@ -1,46 +1,46 @@
 // 该场史诗乌拉特克的实时包只含大蛋标记。补录同场已核对的 39 次剧毒之壳。
-// 背蛋记录.csv → 获得、移除、回放槽位、硬化移除、卵坐标 x/z。毫秒均相对开战。
+// 背蛋记录.csv → 获得、移除、回放槽位、硬化移除、卵坐标 x/z、首次出现。毫秒均相对开战。
 // 槽位已跳过没有轨迹的队员，不能用原始团员列表的序号。更换录像后不跨场沿用。
 const shellRows = [
-  [21468,40298,5,21432,-12.37,5.84],
-  [22726,40299,16,20591,17.25,-0.39],
-  [23509,40299,2,23443,6.98,11.9],
-  [23941,40299,1,20881,1.17,-5.31],
-  [26233,40298,13,23049,-9.08,-1.8],
-  [28447,40299,14,28393,-31.31,-1.2],
-  [30073,43528,4,23379,-16.84,0.37],
-  [32264,40298,11,24228,0.83,16.45],
-  [90285,134272,5,90178,8.84,5.15],
-  [94966,134272,1,93572,7.76,-9.55],
-  [95296,134272,16,93718,-8.08,11.16],
-  [96056,134272,7,95296,0.83,16.45],
-  [109716,134272,4,85841,1.17,-5.31],
-  [109880,137508,14,93532,6.98,11.9],
-  [111659,137508,15,94562,11.97,-3.12],
-  [112876,137508,11,99624,24.98,-1.89],
-  [219521,228653,14,194863,87.56,-61.93],
-  [220848,228290,4,202355,72.36,-69.46],
-  [221591,227776,12,204632,68.14,-69.79],
-  [221792,230319,17,204329,85.24,-65.49],
-  [222189,229678,10,201573,74.17,-73.27],
-  [223583,231219,11,204029,68.52,-75.31],
-  [224953,235798,2,210457,62.94,-79.73],
-  [226594,233204,3,207484,62.35,-75.1],
-  [232146,238611,5,199191,-92.47,-57.06],
-  [232146,242234,7,223323,-65.98,-82.75],
-  [232147,238963,6,204431,-71.76,-73.71],
-  [232147,239822,15,203642,-70.84,-69.57],
-  [232147,240125,8,207376,-66.68,-68.96],
-  [232809,241437,9,209123,-60.58,-74.76],
-  [233143,241944,1,203398,-66.75,-74.45],
-  [331030,344358,16,330954,1.17,-5.31],
-  [334645,350444,15,333008,6.98,2.92],
-  [337489,344358,7,336204,-22.91,0.35],
-  [338940,348423,14,338917,0.54,26.02],
-  [340230,344358,9,338491,3.64,-33.18],
-  [341361,348423,6,339097,17.02,15.51],
-  [342769,350444,10,340334,-13.69,14.78],
-  [344060,348423,2,340874,24.98,-1.89],
+  [21468,40298,5,21432,-12.37,5.84,10710],
+  [22726,40299,16,20591,17.25,-0.39,10924],
+  [23509,40299,2,23443,6.98,11.9,11190],
+  [23941,40299,1,20881,1.17,-5.31,11311],
+  [26233,40298,13,23049,-9.08,-1.8,10505],
+  [28447,40299,14,28393,-31.31,-1.2,10321],
+  [30073,43528,4,23379,-16.84,0.37,11536],
+  [32264,40298,11,24228,0.83,16.45,10111],
+  [90285,134272,5,90178,8.84,5.15,80333],
+  [94966,134272,1,93572,7.76,-9.55,80923],
+  [95296,134272,16,93718,-8.08,11.16,81517],
+  [96056,134272,7,95296,0.83,16.45,80110],
+  [109716,134272,4,85841,1.17,-5.31,81123],
+  [109880,137508,14,93532,6.98,11.9,80506],
+  [111659,137508,15,94562,11.97,-3.12,80713],
+  [112876,137508,11,99624,24.98,-1.89,81339],
+  [219521,228653,14,194863,87.56,-61.93,179576],
+  [220848,228290,4,202355,72.36,-69.46,184377],
+  [221591,227776,12,204632,68.14,-69.79,184377],
+  [221792,230319,17,204329,85.24,-65.49,180817],
+  [222189,229678,10,201573,74.17,-73.27,184377],
+  [223583,231219,11,204029,68.52,-75.31,183180],
+  [224953,235798,2,210457,62.94,-79.73,184377],
+  [226594,233204,3,207484,62.35,-75.1,184377],
+  [232146,238611,5,199191,-92.47,-57.06,182454],
+  [232146,242234,7,223323,-65.98,-82.75,190973],
+  [232147,238963,6,204431,-71.76,-73.71,185389],
+  [232147,239822,15,203642,-70.84,-69.57,185389],
+  [232147,240125,8,207376,-66.68,-68.96,185389],
+  [232809,241437,9,209123,-60.58,-74.76,188903],
+  [233143,241944,1,203398,-66.75,-74.45,188902],
+  [331030,344358,16,330954,1.17,-5.31,324367],
+  [334645,350444,15,333008,6.98,2.92,324743],
+  [337489,344358,7,336204,-22.91,0.35,324578],
+  [338940,348423,14,338917,0.54,26.02,324174],
+  [340230,344358,9,338491,3.64,-33.18,324743],
+  [341361,348423,6,339097,17.02,15.51,324105],
+  [342769,350444,10,340334,-13.69,14.78,324481],
+  [344060,348423,2,340874,24.98,-1.89,324278],
 ];
 
 function sameEggFight(d) {
@@ -65,9 +65,9 @@ const marks = {
   1310881: ['bomb', '炸弹破盾', '幽暗炸弹', '靠近需要破盾的队友，避开其他人'],
   1283485: ['axe', '引导处斩', '处斩', '到分摊组，砸下后躲开斧头'],
   1299266: ['axe', '引导处斩', '冷酷处斩', '带到分摊组，避开另一组'],
-  1295360: ['egg', '搬蛋', '恶性甲壳', '避开浪头，跟随参考路线'],
-  1300312: ['egg', '搬蛋', '厄鳞外壳', '背好大蛋，留意孵化时间'],
-  1307612: ['egg', '搬蛋', '剧毒之壳', '与其他背蛋人拉开 3 码'],
+  1295360: ['egg', '搬蛋', '恶性甲壳', '触碰蛇卵自动背起，躲开浪头'],
+  1300312: ['egg', '搬蛋', '厄鳞外壳', '触碰大蛋自动背起，送往大锅'],
+  1307612: ['egg', '搬蛋', '剧毒之壳', '破盾后触碰蛇卵，背起后间隔 3 码'],
   1311611: ['fang', '挣脱毒牙', '攫取毒牙', '按约定分批挣脱'],
   1312967: ['purge', '引导清除', '易爆清除', '留意箭头方向，避开队友'],
 };
@@ -77,7 +77,7 @@ const impacts = {
   1290662: ['feast', '分摊盛宴', '贪婪盛宴', '跟本组进场分摊'],
 };
 
-export function buildAssignments({battle: d, level, events}, {ids,kind}) {
+export function buildAssignments({battle: d, level, events}, {ids,kind,pose}, waves = []) {
   const groups = new Map(), players = new Set(ids), seen = new Set();
   function add(rule, actor, at, end, extra) {
     if (!rule || !players.has(actor) || !d.tracks[actor]?.length ||
@@ -116,8 +116,8 @@ export function buildAssignments({battle: d, level, events}, {ids,kind}) {
       i,t,t+5500,{tank:j});
   }
   if (d.key === 78 && level === 'mythic' && sameEggFight(d)) {
-    for (const [a, b, actor, crack, x, z] of shellRows) {
-      add(marks[1307612], actor, a, b, {egg:true, crack, pickup:{x,z}});
+    for (const [a, b, actor, crack, x, z, appeared] of shellRows) {
+      add(marks[1307612], actor, a, b, {egg:true, crack, appeared, pickup:{x,z}});
       const slot = d.adds?.findIndex(rows => rows.length && rows[0][0] < crack &&
         rows.at(-1)[0] >= crack-300 && Math.hypot(-rows[0][2]-x,rows[0][1]-z)<.25);
       if (!(slot>=0)) continue;
@@ -133,8 +133,8 @@ export function buildAssignments({battle: d, level, events}, {ids,kind}) {
   }
   for (const [a, b, q, actor] of d.marks || []) {
     const egg = marks[q]?.[0] === 'egg';
-    // 极短携带记录额外留出交互时间，终点依然使用原光环移除时刻。
-    add(marks[q], actor, a, egg ? Math.max(a+3000,b) : b, egg ? {egg,dropAt:b} : {});
+    // 未记录蛇卵实体位置的场次，只用携带开始时本人的位置，不补造破盾。
+    add(marks[q], actor, a, b, egg ? {egg, big:q===1300312} : {});
   }
   for (const [a, b, q, actor, , state] of d.casts) {
     if (q === 1296062 && !['未完成','中止','点名'].includes(state))
@@ -166,6 +166,24 @@ export function buildAssignments({battle: d, level, events}, {ids,kind}) {
     attacking.add(i);
     add(['burst','集火首领',d.name,'按 E 锁定首领，跟随移动，保持射程完成两次攻击。'],i,t,t+5500);
   }
+  // 每种浪只选各职责一个站着会被击中的起点。用同一条浪的网格验证，不拿原队员的扣血代替练习判定。
+  const drills = new Set();
+  for (const wave of waves) {
+    const {source,actor:caster,m,p,a,speed} = wave;
+    const start = Math.max(0,wave.start ?? m-2400);
+    for (const actor of ids) {
+      const key = (source || '浪墙')+'-'+kind(actor);
+      if (drills.has(key) || actor===caster) continue;
+      const spot=pose(d.tracks[actor],start);
+      if (spot.stale || spot.hp<=0) continue;
+      const hit=m+1000*((spot.x-p.x)*Math.sin(a)+(spot.z-p.z)*Math.cos(a))/speed;
+      if (hit<m+600 || hit>wave.end || hit<start+2800 || hit>d.duration-1000 || !wave.touches(spot,hit)) continue;
+      if (waves.some(w=>w.m<=start && start<w.end && w.touches(spot,start))) continue;
+      add(['wave','躲浪',caster ? caster+' 号放浪' : source || '腐蚀浪潮','注意交叉来浪，避开浪头和尾流'],
+        actor,m,Math.min(wave.end,hit+1500),{start});
+      drills.add(key);
+    }
+  }
   const result = [...groups.values()];
   for (const group of result) group.items.sort((a,b) => a.at - b.at || a.actor - b.actor);
   return result;
@@ -181,6 +199,20 @@ const verbs = {
   drop:'接水滴', bile:'接胆汁', feast:'分摊', spin:'引导', well:'进井', pair:'对球',
   wrath:'换嘲', taunt:'嘲讽', guard:'锁定坦克', shield:'转火卵盾', burst:'集火',
 };
+// 蛋壳横向半径与地面模型一致。把走位线段裁到可拾取窗口，穿过边缘也能命中，破盾前经过无效。
+export const eggRadius = 1.34;
+export function touchesEgg(egg, pickup, last, hero, t) {
+  const start = egg.crack ?? egg.at, end = Math.min(egg.at+1600, egg.end);
+  if (t < start || t >= egg.end) return false;
+  if (!last || t <= last.t) return t <= end && dist(hero,pickup) <= eggRadius;
+  if (last.t > end) return false;
+  const dx = hero.x-last.x, dz = hero.z-last.z;
+  const from = Math.max(0,(start-last.t)/(t-last.t)), to = Math.min(1,(end-last.t)/(t-last.t));
+  const u = Math.min(to, Math.max(from,
+    ((pickup.x-last.x)*dx + (pickup.z-last.z)*dz) / (dx*dx+dz*dz || 1)));
+  return Math.hypot(last.x+u*dx-pickup.x, last.z+u*dz-pickup.z) <= eggRadius;
+}
+
 export function createGuide(item, {D, G, camera, Vector3, pose}) {
   const point = new Vector3();
   const {type, at, end, ticks} = item;
@@ -189,20 +221,20 @@ export function createGuide(item, {D, G, camera, Vector3, pose}) {
   const tank = type==='wrath' || type==='taunt';
   const combat = ['guard','shield','burst'].includes(type);
   const due = ticks?.[0] ?? (item.impact ? at : item.enter ?? end);
-  const goal = tank ? pose(path, ticks ? due : at) : item.impact || type==='well' ? pickup : pose(path, item.dropAt ?? end);
+  const goal = tank ? pose(path, ticks ? due : at) : item.impact || type==='well' ? pickup : pose(path, end);
   // 实录中含高速移动和位移技能，步行每秒约 8 码。只在练习中给长距离路线留出反应时间。
   const startPos = pose(path,item.start);
   const pace = (from,to,ms) => Math.max(.25, Math.min(1, ms / (1000 + dist(from,to)*170)));
   const rate = item.egg ? Math.min(pace(startPos,pickup,at+800-item.start),pace(pickup,goal,end-at))
     : type==='bomb' ? pace(startPos,goal,end-item.start) : 1;
   const open = ticks ? at : type==='taunt' ? at-1200 : combat ? at : due-2500;
-  const deadline = ticks ? due : type==='taunt' ? at+900 : item.impact ? at+300 : due;
+  const deadline = type==='taunt' ? at+900 : due;
   const verb = verbs[type] || '就位';
-  let state, result, done, hits, serial, feedback, until;
+  let state, result, last, hits, serial, feedback, until;
   function reset() {
-    state = G.practice = {};
+    state = G.practice = {egg:item.egg ? item.id : null};
     result = null;
-    done = false;
+    last = null;
     hits = serial = until = 0;
     feedback = '';
   }
@@ -213,9 +245,7 @@ export function createGuide(item, {D, G, camera, Vector3, pose}) {
   function success(reason) { return finish('success', reason); }
   function miss(reason) { return finish(ticks ? 'wipe' : 'failure', reason); }
   function action() {
-    if (result || done || state.focus || state.taunted) return '';
-    if (item.egg) return state.carried ? '交蛋' : '接蛋';
-    if (state.entered) return '回场';
+    if (result || state.focus || state.taunted || !(tank || combat)) return '';
     return verb;
   }
   function project(p, h = 0.22) {
@@ -223,25 +253,7 @@ export function createGuide(item, {D, G, camera, Vector3, pose}) {
     if (Math.abs(point.z) > 1) return null;
     return [(1 + point.x) * 640, (1 - point.y) * 360];
   }
-  function badge(ctx) {
-    const pos = project(G.hero, (G.hero.y || 0) + 3.1);
-    if (!pos) return;
-    const [x,y] = pos;
-    ctx.beginPath();
-    ctx.ellipse(x, y, 10, 14, -0.16, 0, Math.PI*2);
-    ctx.fillStyle = gold;
-    ctx.fill();
-    ctx.strokeStyle = '#382910';
-    ctx.lineWidth = 3;
-    ctx.stroke();
-    ctx.fillStyle = '#a76221';
-    for (const [dx,dy] of [[-2,-6], [4,0], [-3,5]]) {
-      ctx.beginPath();
-      ctx.arc(x+dx, y+dy, 2.5, 0, Math.PI*2);
-      ctx.fill();
-    }
-  }
-  function marker(ctx, target, color, label) {
+  function marker(ctx, target, color, label, egg = false) {
     const src = project(G.hero);
     if (!src) return;
     // 目标在镜头外时，沿脚下指向目标的方向绘制边缘提示。
@@ -271,7 +283,9 @@ export function createGuide(item, {D, G, camera, Vector3, pose}) {
       ctx.setLineDash([]);
     }
     ctx.beginPath();
-    if (direct && scale === 1) ctx.ellipse(x, y, 23, 10, 0, 0, 2*Math.PI);
+    if (direct && scale === 1) {
+      if (!egg) ctx.ellipse(x, y, 23, 10, 0, 0, 2*Math.PI);
+    }
     else {
       const heading = Math.atan2(dy, dx);
       ctx.moveTo(x-18*Math.cos(heading-0.6),y-18*Math.sin(heading-0.6));
@@ -283,7 +297,7 @@ export function createGuide(item, {D, G, camera, Vector3, pose}) {
     ctx.font = 'bold 18px "Microsoft YaHei", sans-serif';
     ctx.textBaseline = 'bottom';
     ctx.textAlign = 'center';
-    ctx.fillText(label, x, y-14);
+    ctx.fillText(label, x, y-(egg ? 46 : 14));
   }
   function ring(ctx, target, radius, label) {
     const color = dist(G.hero,target)<=radius ? mint : gold;
@@ -312,14 +326,12 @@ export function createGuide(item, {D, G, camera, Vector3, pose}) {
     if (state.entered) return pose(path,end);
     return goal;
   }
-  const radius = () => item.egg && !state.carried && item.pickup ? 4.5 : item.partner ? 4 : 3;
+  const radius = () => item.partner ? 4 : 3;
   function warn(text) {
     feedback = text;
     until = G.time + 800;
   }
   function prompt(t) {
-    if (state.carried || state.entered) return t>=end-3000 && t<=end;
-    if (item.egg) return t>=(item.crack ?? at) && t<=at+1600;
     return t>=open && t<=deadline;
   }
   function act() {
@@ -334,13 +346,7 @@ export function createGuide(item, {D, G, camera, Vector3, pose}) {
     }
     if (dist(G.hero,target(t))>radius()) return warn('距离过远 · 先进入标记圈');
     until = 0;
-    if (tank) state.taunted = true;
-    else if (state.carried) success('已背蛋到达参考终点，交蛋成功。');
-    else if (state.entered) success('已完成进井和回场。');
-    else if (item.egg) state.carried = true;
-    else if (type==='well') state.entered = true;
-    else if (item.partner) success('已和 '+item.partner+' 号完成四红四绿配对。');
-    else done = true;
+    state.taunted = true;
   }
   function draw(ctx) {
     if (result) return result.reason;
@@ -359,6 +365,10 @@ export function createGuide(item, {D, G, camera, Vector3, pose}) {
       marker(ctx,p,focus ? mint : gold,focus?.name || verb);
       if (t<at) return cue(time(at)+' 后按 E '+verb);
       return cue((focus ? (focus.heal ? '治疗 ' : '命中 ')+hits+'/2 · 保持射程' : '按 E '+verb)+' · '+time(end));
+    }
+    if (type==='wave') {
+      if (t>=end) return success('避开腐蚀浪潮，安全通过。');
+      return (t<at ? item.name+' · '+time(at)+' 后发出' : '躲开浪道 · '+time(end));
     }
     const p = target(t);
     const inside = dist(G.hero,p)<=radius();
@@ -400,33 +410,45 @@ export function createGuide(item, {D, G, camera, Vector3, pose}) {
       return cue((state.taunted ? '已换嘲 · 留在圈内' : inside ? '按 E '+verb : '进圈按 E '+verb)
         +' · '+time(state.taunted && !ticks ? end : deadline));
     }
-    if (item.egg && !state.carried) {
-      const crack = item.crack ?? at;
-      ring(ctx,p,radius(),'接蛋');
-      if (t>at+1600 || t>=end) return miss('错过接蛋。破盾后站在圈内按 E。');
-      if (t<crack) return cue((item.crack ? '等破盾' : '准备接蛋')+' · '+time(crack));
-      return cue('靠近金圈按 E 接蛋 · '+time(at+1600));
-    }
-    if (state.carried || state.entered) {
-      if (state.carried) badge(ctx);
-      if (t>=end) return miss('未及时'+action()+'，到终点后按 E。');
-      ring(ctx,p,3,'终点');
-      if (t<end-3000) {
-        marker(ctx,pose(path,t+900),mint,'路线');
-        return cue((state.carried ? '已背蛋' : '已进井')+' · '+item.hint+' · '+time(end));
+    if (item.egg) {
+      if (!state.carried) {
+        const crack = item.crack ?? at;
+        if (touchesEgg(item,pickup,last,G.hero,t)) {
+          state.carried = true;
+          state.pickedAt = t;
+        } else {
+          last = {t,x:G.hero.x,z:G.hero.z};
+          if (t>at+1600 || t>=end) return miss('错过接蛋。等护盾消失后直接碰到蛋身。');
+          marker(ctx,pickup,gold,item.pickup ? '蛇卵' : '蛇卵 · 参考位置',true);
+          if (t<crack) return (item.crack ? '等破盾' : '准备接蛋')+' · '+time(crack);
+          return '触碰蛋身自动背起 · '+time(Math.min(at+1600,end));
+        }
       }
-      return cue('进圈按 E '+action()+' · '+time(end));
+      const delivered = dist(G.hero,goal)<=3;
+      if (t>=end) return delivered ? success('已背蛋到达参考终点。') : miss('背蛋结束时未到达参考终点。');
+      marker(ctx,goal,delivered ? mint : gold,'参考终点');
+      if (t<end-3000) marker(ctx,pose(path,t+900),mint,'路线');
+      return '已背蛋 · '+(delivered ? '保持位置' : item.big ? '送往大锅' : '躲开浪头，前往终点')+' · '+time(end);
     }
-    if (t>=deadline && !done) return miss('未及时'+verb+'。'+item.hint+'，在标记圈内按 E。');
-    if (done && t>=due) return inside ? success('已完成'+verb+'，结算时站位正确。')
-      : miss('结算时离开了标记圈。'+item.hint+'。');
+    // 走位类机制由接触或结算时的位置触发，保留换嘲、选定攻击和治疗目标的主动操作。
+    if (type==='well') {
+      if (!state.entered && t>=open && t<=due && inside) state.entered=true;
+      if (!state.entered && t>=due) return miss('未及时进井。');
+      if (state.entered) {
+        const exit=pose(path,end);
+        if (t>=end) return dist(G.hero,exit)<=3 ? success('已完成进井和回场。') : miss('未及时回场。');
+        ring(ctx,exit,3,'回场');
+        return '已进井 · 回场 · '+time(end);
+      }
+    }
+    if (item.partner && t>=open && t<=end && inside) return success('已和 '+item.partner+' 号完成四红四绿配对。');
+    if (t>=due) return inside ? success('已完成'+verb+'，结算时站位正确。')
+      : miss('未及时'+verb+'。'+item.hint+'。');
     ring(ctx,p,radius(),item.partner ? item.partner+' 号' : '参考点');
-    if (done) return '保持站位 · '+time(due);
-    if (t<open) return cue(item.hint+' · '+time(open)+' 后'+verb);
-    return cue((inside?'按 E ':'进圈按 E ')+verb+' · '+time(deadline));
+    return (inside ? '保持站位' : item.hint)+' · '+time(due);
   }
   reset();
-  return {draw, reset, act, rate, get ready() { return prompt(G.time); },
+  return {draw, reset, act, rate, get ready() { return !!action() && prompt(G.time); },
     get action() { return action(); }, get result() { return result; },
     get finished() { return !!result; }};
 }

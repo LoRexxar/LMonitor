@@ -1,6 +1,6 @@
 import {createCombat} from './combat.js?v=1';
-import {buildAssignments, createGuide} from './assignments.js?v=2';
-import {createHazards} from './hazards.js?v=live2';
+import {buildAssignments, createGuide} from './assignments.js?v=live9';
+import {createHazards} from './hazards.js?v=live9';
 // 实时回放使用与视频相同的章节帧表。音轨是唯一播放时钟，镜头和走位按显示时间更新。
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const width = 1280, height = 720;
@@ -56,7 +56,7 @@ function fullFrame(engine, ctx, time, dt, snap) {
   const id = G.selected;
   bar(0, 0, width, 57, '#07111edd');
   label(id < 0 ? '团队全景' : jobs[kind(id)] + ' · ' + id + ' 号' +
-    (G.mode === 'walk' ? ' · 自由走位' : ''), 22, 29, 20, '#87eacf');
+    (G.mode === 'walk' ? (G.practice ? ' · 机制练习' : ' · 自由走位') : ''), 22, 29, 20, '#87eacf');
   label(bossLabel(G.time), 640, 23, 22, '#ffdc95', 'center');
   const hp = clamp(v.hp ?? 0, 0, 100);
   bar(488, 42, 304, 6, '#49272d');
@@ -77,7 +77,7 @@ function fullFrame(engine, ctx, time, dt, snap) {
   return poses;
 }
 
-export function mount(host, {boss, difficulty, trackResponse, media, initialTime, onProgress, onFailure, onDeath, onResume, onTraining, reconnectingAt}) {
+export function mount(host, {boss, difficulty, trackResponse, media, initialTime, onProgress, onFailure, onDeath, onResume, onTraining, initialRole, onRole, reconnectingAt}) {
   const lifecycle = new AbortController();
   const {signal} = lifecycle;
   const listen = (target, name, listener, opts) =>
@@ -117,6 +117,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
           <button type="button" data-free>自由走位</button></div>
       </section>
     </div>
+    <div class="raid3d-health" role="meter" aria-label="练习生命值" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" hidden><i></i><b>生命 100</b></div>
+    <span class="raid3d-incoming" hidden></span>
     <div data-combat hidden></div>
     <button type="button" data-act hidden><span></span> <kbd>E</kbd></button>
     <div class="raid3d-practice" hidden>
@@ -144,7 +146,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   const picker = find('.raid3d-picker'), practice = find('.raid3d-practice');
   const hint = practice.querySelector('span');
   const action = find('[data-act]'), combatText = find('[data-combat]');
-  let currentTask, guide, closePicker, combat, started = false, locating = false, canAdvance = false;
+  let currentTask, guide, closePicker, pickTask, assignments, combat, started = false, locating = false, canAdvance = false;
   function settle(status, reason) {
     if (dead) return;
     const titles = {success:'任务完成', failure:'任务失败', wipe:'团灭'};
@@ -177,8 +179,17 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     tone.start(start);
     tone.stop(start + duration);
   }
+  const health = find('.raid3d-health'), incoming = find('.raid3d-incoming');
+  function updateHealth(hp) {
+    health.setAttribute('aria-valuenow', hp);
+    health.querySelector('i').style.width = hp+'%';
+    health.querySelector('b').textContent = '生命 '+hp;
+    health.classList.toggle('critical',hp<=30);
+  }
   function resetHits() {
     hazards?.reset();
+    updateHealth(100);
+    incoming.hidden = true;
     lastHit = -Infinity;
     clearTimeout(hitTimer);
     flash.hidden = true;
@@ -211,9 +222,9 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     refresh();
   }
   function feedback(hit, now) {
+    updateHealth(hit.hp);
     if (hit.lethal) {
       impactSound(true);
-      if (currentTask) return settle('failure', '已死亡 · ' + hit.name + '。' + (hit.hint || '提前避开危险区域。'));
       death.dataset.status = 'death';
       find('#deathTitle').textContent = '已死亡';
       retryTime = mode ? Math.max(0, hit.time / 1000 - 5) : tracks.cuts[drawn].frame / 30;
@@ -223,10 +234,11 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       lock(true);
       return;
     }
-    if (now - lastHit < 1100) return;
+    if (now - lastHit < 400) return;
+    clearTimeout(hitTimer);
     lastHit = now;
     impactSound(false);
-    flash.querySelector('span').textContent = (hit.text || '受到伤害') + ' · ' + hit.name;
+    flash.querySelector('span').textContent = '−' + hit.damage + ' · ' + hit.name;
     const {G, camera, Vector3} = engine;
     const hero = G.hero;
     const point = new Vector3(hero.x, (hero.y || 0) + 1.4, hero.z).project(G.panels?.[0] || camera);
@@ -338,6 +350,9 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     }
     if (mode && G.mode === 'walk' && !media.seeking && !dead) {
       ctx.save();
+      const warning = hazards.incoming();
+      if (incoming.textContent !== warning) incoming.textContent = warning;
+      incoming.hidden = !warning;
       const status = combat.draw(ctx, poses, !media.paused) || '';
       ctx.restore();
       combatText.hidden = !status;
@@ -369,8 +384,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       if (!dead && !failed && !raf && (!media.paused || now < activeUntil || engine.G.keys.size || engine.G.stick.some(Boolean)))
         raf = requestAnimationFrame(frame);
     } catch (err) {
-      console.warn('实时回放无法绘制', err);
-      fail('实时画面异常');
+      console.warn('练习画面无法绘制', err);
+      fail('练习画面异常');
     }
   }
 
@@ -438,7 +453,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       protectedUntil = 0;
       rejoin = false;
       views.value = value;
-      actions.hidden = G.mode !== 'walk';
+      actions.hidden = health.hidden = G.mode !== 'walk';
       walk.setAttribute('aria-pressed', String(!actions.hidden));
       walk.textContent = actions.hidden ? '自由走位' : '回到轨迹';
       stage.focus({preventScroll:true});
@@ -519,9 +534,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     }
     const opener = find('[data-assignments]'), filters = find('.raid3d-filters');
     const instances = find('[data-instance]'), startButton = find('[data-start]');
-    const assignments = buildAssignments(tracks, engine).filter(group => group.items.length);
     const actors = find('[data-actor]'), free = find('[data-free]'), goal = find('[data-goal]');
-    let choices = [], queue = [], position = 0, role = null;
+    let choices = [], queue = [], position = 0, role = initialRole ?? null, groups = [];
     opener.hidden = false;
     opener.textContent = '换职责';
     for (const [index, label] of ['坦克','近战','远程','治疗'].entries()) {
@@ -535,14 +549,15 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     }
     function showGoal() {
       const item = choices[instances.selectedIndex]?.item;
-      goal.textContent = item?.hint || (role === null ? '先选职责，再练机制或自由走位。圈和按键是练习提示。' : '勾选分工开始练习，也可指定队员自由走位。');
+      onRole(role,groups,item?.id);
+      goal.textContent = item?.hint || (role === null ? '先选职责，再练机制或自由走位。' : '勾选分工开始练习，也可指定队员自由走位。');
       if (item) actors.value = item.actor;
     }
     function filterTasks() {
       const selected = new Set(Array.from(filters.querySelectorAll(':checked'), el => el.value));
       const previous = choices[instances.selectedIndex]?.item;
-      choices = assignments.filter(group => selected.has(group.id))
-        .flatMap(group => group.items.filter(item => kind(item.actor) === role).map(item => ({group, item})));
+      choices = groups.filter(group => selected.has(group.id))
+        .flatMap(group => group.items.map(item => ({group, item})));
       instances.replaceChildren(...choices.map(({group, item}) =>
         new Option(engine.clock(item.at) + ' · ' + item.actor + ' 号 · ' + group.label + ' · ' + item.name, item.id)));
       if (!choices.length) instances.add(new Option('请选择分工'));
@@ -550,8 +565,10 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       instances.selectedIndex = Math.max(0, choices.findIndex(c => c.item === previous));
       showGoal();
     }
-    function selectRole(index) {
+    function selectRole(index, itemId) {
       role = index;
+      groups = assignments.map(group => ({...group, items:group.items.filter(item => kind(item.actor) === role)}))
+        .filter(group => group.items.length);
       for (const button of find('.raid3d-roles').children)
         button.setAttribute('aria-pressed', String(+button.dataset.role === role));
       const members = ids.filter(id => kind(id) === role);
@@ -560,9 +577,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       if (!members.length) actors.add(new Option(role === null ? '请选择职责' : '暂无队员'));
       filters.replaceChildren();
       choices = [];
-      for (const group of assignments) {
-        const count = group.items.filter(item => kind(item.actor) === role).length;
-        if (!count) continue;
+      for (const group of groups) {
+        const count = group.items.length;
         const label = document.createElement('label');
         const input = document.createElement('input');
         input.type = 'checkbox';
@@ -571,9 +587,13 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         filters.append(label);
       }
       const inputs = Array.from(filters.querySelectorAll('input'));
-      const preferred = role === 0 && inputs.find(el => /换嘲|换坦|嘲讽/.test(el.parentElement.textContent));
+      const preferred = inputs.find((el,i) => itemId ? groups[i].items.some(it=>it.id===itemId) : role===0 && /^(wrath|taunt)$/.test(el.value));
       if (inputs.length) (preferred || inputs[0]).checked = true;
       filterTasks();
+      if (itemId && choices.some(c => c.item.id === itemId)) {
+        instances.value = itemId;
+        showGoal();
+      }
     }
     closePicker = () => {
       picker.hidden = true;
@@ -581,16 +601,17 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       stage.inert = tools.inert = actions.inert = practice.inert = false;
       stage.focus({preventScroll:true});
     };
-    function openPicker() {
+    function openPicker() { pickTask(role); }
+    pickTask = (index, itemId) => {
       media.pause();
       releaseInputs();
       choose('auto');
       stage.inert = tools.inert = actions.inert = practice.inert = true;
       picker.hidden = false;
       opener.setAttribute('aria-expanded', 'true');
-      selectRole(null);
-      find('[data-role]').focus({preventScroll:true});
-    }
+      selectRole(index,itemId);
+      (itemId ? startButton : find('[data-role][aria-pressed=true]') || find('[data-role]')).focus({preventScroll:true});
+    };
     function watch() {
       closePicker();
       onResume(media.currentTime);
@@ -635,6 +656,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       G.time = item.start;
       join();
       currentTask = item;
+      onRole(role,groups,item.id);
       locating = media.seeking;
       practice.querySelector('b').textContent = item.actor + ' 号 · ' + group.label;
       hint.textContent = item.hint;
@@ -739,26 +761,30 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   async function start() {
     if (!['heroic', 'mythic'].includes(difficulty) || !Number.isInteger(boss.k) ||
         !window.WebGL2RenderingContext || !ctx || !ctx.roundRect) {
-      fail('浏览器不支持实时场景');
+      fail('浏览器不支持机制练习');
       return;
     }
     onProgress('正在加载战斗轨迹…');
-    const [module, data] = await Promise.all([
-      import('./' + difficulty + '-' + boss.k + '.js?v=live4'),
+    const [module, data, encounter] = await Promise.all([
+      import('./' + difficulty + '-' + boss.k + (boss.k === 78 ? '.js?v=live9' : '.js?v=live4')),
       loadTracks(trackResponse),
+      boss.k === 78 ? import('./ultrax.js?v=live9') : null,
     ]);
     if (signal.aborted) return;
     if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== boss.rows.length)
       throw Error('场景与章节不匹配');
     tracks = data;
-    onProgress('正在初始化交互场景…');
+    onProgress('正在初始化机制练习…');
     // 让浏览器先画出提示，再建立 WebGL 资源。此时原视频仍在播放。
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     if (signal.aborted) return;
     host.append(root);
     listen(stage, 'webglcontextlost', () => fail('图形环境已断开'));
     engine = module.create(stage, hud, tracks);
+    encounter?.prepareWaves(engine,difficulty);
     hazards = createHazards(tracks, engine);
+    assignments = buildAssignments(tracks,engine,hazards.waves);
+    encounter?.attachEncounter(engine,difficulty,assignments);
     combat = createCombat(tracks, engine);
     engine.G.outputMovie = true;
     engine.G.running = false;
@@ -806,6 +832,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     ready: start(),
     activate,
     navigate,
+    pick(index, itemId) { if (!currentTask && !dead) pickTask(index, itemId); },
     get picking() { return !picker.hidden; },
     get dead() { return dead; },
     sync(nextMode, index) {

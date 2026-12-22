@@ -34,7 +34,7 @@
       (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch],
     );
   const setBtn = (el, state) => $(el).setAttribute('aria-pressed', state);
-  // 普通播放与交互音轨独立加载，v 始终指向当前控制的媒体时钟。
+  // 普通播放与练习音轨独立加载，v 始终指向当前控制的媒体时钟。
   let v = movie;
   movie.controls = false;
   function releaseMedia(media) {
@@ -85,6 +85,20 @@
   function contents() {
     allowed = boss.rows.map((r, i) => i).filter((i) => !role || boss.rows[i].acts[role - 1]);
     roleChips();
+    if (scene?.groups && role) {
+      const groups = scene.groups;
+      $('#lesson h2').textContent = roles[role]+'分工';
+      $('.counter').textContent = groups.length+' 种 · '+groups.reduce((n,g)=>n+g.items.length,0)+' 次';
+      list.innerHTML = groups.map(group =>
+        '<div class="phase">'+escapeText(group.label)+' · '+group.items.length+'</div>'+
+        group.items.map(item => '<button class="chapter" data-task="'+escapeText(item.id)+'"><time>'+
+          fmt(item.at/1000)+'</time><span class="txt"><strong>'+escapeText(group.label)+' · '+
+          escapeText(item.name)+'</strong><small>'+item.actor+' 号 · '+escapeText(item.hint)+'</small></span></button>'
+        ).join('')).join('') || '<div class="phase">本场没有该职责的分工记录</div>';
+      list.scrollTop = 0;
+      lastPaint = -1;
+      return;
+    }
     let prev = '',
       html = '';
     for (let i of allowed) {
@@ -113,7 +127,7 @@
     const key = idx + ' ' + between;
     if (!force && lastPaint === key) return;
     lastPaint = key;
-    for (let el of list.querySelectorAll('button')) {
+    for (let el of list.querySelectorAll('button[data-i]')) {
       const active = +el.dataset.i === idx && !between;
       el.setAttribute('aria-current', active);
       if (active) {
@@ -240,7 +254,7 @@
     desc();
     clock();
   }
-  // 时间轴只更新十次每秒，画面交给浏览器原生解码，交互场景另有绘制循环。
+  // 时间轴只更新十次每秒，画面交给浏览器原生解码，练习场景另有绘制循环。
   let lastClock = 0;
   function schedule(now = performance.now()) {
     cancelAnimationFrame(raf);
@@ -267,7 +281,7 @@
   const retry = $('#mediaRetry'), cancel = $('#mediaCancel');
   let preparing = null, waitTimer;
 
-  // 视频首帧、播放中缓冲和交互初始化共用一个提示。只允许当前片源清除自己的等待状态。
+  // 视频首帧、播放中缓冲和练习初始化共用一个提示。只允许当前片源清除自己的等待状态。
   function showStatus() {
     const problem = !preparing && source?.error;
     const text = problem || preparing?.phase || source?.waiting || '';
@@ -290,8 +304,8 @@
   function buffering() {
     const request = source;
     if (!request || request.error || v.error || v.ended || (scene && !request.run)) return;
-    const label = request.reconnecting ? (scene ? '正在重连交互音轨…' : '正在重连视频…')
-      : scene ? '正在同步交互音轨…' : !request.loaded ? '正在加载视频…'
+    const label = request.reconnecting ? (scene ? '正在重连练习音轨…' : '正在重连视频…')
+      : scene ? '正在同步练习音轨…' : !request.loaded ? '正在加载视频…'
       : v.seeking ? '正在定位视频…' : '正在缓冲…';
     if (!request.waiting) {
       const direct = relayPath(v);
@@ -349,7 +363,7 @@
     // 超时已交给用户重试，迟到的错误不能再切换片源或隐藏重试按钮。
     if (!source || source.error) return;
     if (useRelay(source)) return;
-    if (scene) return fallback(scene, '交互音轨加载失败');
+    if (scene) return fallback(scene, '练习音轨加载失败');
     if (source.light) {
       const {loaded, at, run} = source;
       quality.value = 'original';
@@ -416,7 +430,7 @@
   }
 
   function fallback(owner, reason) {
-    if (owner && owner === scene) returnToVideo(reason || '实时画面不可用');
+    if (owner && owner === scene) returnToVideo(reason || '练习画面不可用');
   }
 
   function syncScene() {
@@ -458,7 +472,7 @@
     $('#liveView').disabled = true;
     notice();
     showStatus();
-    owner.timer = setTimeout(() => stopPreparation(owner, '交互初始化超时'), 30000);
+    owner.timer = setTimeout(() => stopPreparation(owner, '练习初始化超时'), 30000);
     try {
       // 三个请求同一轮发出。音轨保持原生分段读取，切换时不再重新赋值 src。
       audio.preload = 'auto';
@@ -482,6 +496,21 @@
           else fallback(owner, reason);
         },
         onTraining: training,
+        initialRole: role ? role-1 : null,
+        onRole(index, groups, itemId) {
+          if (owner !== scene) return;
+          // 目录和选择器消费同一次过滤的分工，左右切换保留实际队员和发生时间。
+          if (owner.groups !== groups) {
+            owner.groups = groups;
+            setRole(index === null ? 0 : index+1);
+          }
+          for (const el of list.querySelectorAll('[data-task]')) {
+            const active = el.dataset.task === itemId;
+            el.setAttribute('aria-current',active);
+            if (active && (el.offsetTop<list.scrollTop || el.offsetTop+el.offsetHeight>list.scrollTop+list.clientHeight))
+              list.scrollTop = el.offsetTop-36;
+          }
+        },
         reconnectingAt: (time) => source?.reconnecting && Math.abs(source.at - time) < 0.05,
         onDeath() {
           if (owner !== scene) return;
@@ -511,14 +540,14 @@
       if (preparing !== owner) return;
       if (audio.error) {
         const backup = relayPath(audio);
-        if (!backup) return stopPreparation(owner, '交互音轨加载失败');
+        if (!backup) return stopPreparation(owner, '练习音轨加载失败');
         audio.src = backup;
       }
       const at = battleTime();
       clearTimeout(owner.timer);
       preparing = null;
       scene = owner;
-      // 交互使用全程时间轴。暂停并保留已解码的完整录像，不丢弃分段缓存。
+      // 练习使用全程时间轴。暂停并保留已解码的完整录像，不丢弃分段缓存。
       owner.keepFilm = mode === 1 && movie.readyState >= 2 && !movie.error;
       mode = 1;
       repeat = false;
@@ -537,8 +566,8 @@
       owner.engine.activate();
       owner.ready = true;
     } catch {
-      if (owner === preparing) stopPreparation(owner, '交互场景加载失败');
-      else fallback(owner, '实时画面不可用');
+      if (owner === preparing) stopPreparation(owner, '练习场景加载失败');
+      else fallback(owner, '练习画面不可用');
     }
   }
 
@@ -908,11 +937,15 @@
   syncFullscreen();
   $('.roles').onclick = (e) => {
     const b = e.target.closest('button');
-    if (b) setRole(+b.dataset.id);
+    if (!b) return;
+    const index = +b.dataset.id;
+    if (scene) scene.engine.pick(index ? index-1 : null);
+    else setRole(index);
   };
   list.onclick = (e) => {
     const b = e.target.closest('button');
-    if (b) go(+b.dataset.i);
+    if (b?.dataset.task) scene?.engine.pick(role-1,b.dataset.task);
+    else if (b) go(+b.dataset.i);
   };
   $('#teach').onclick = () => switchMode(0);
   $('#full').onclick = () => switchMode(1);
