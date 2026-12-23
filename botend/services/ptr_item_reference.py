@@ -113,11 +113,16 @@ def reference_rows(release, instance_id, source, ids, *, difficulty=None):
         result.update(_references(season_variants(missing).filter(approved()), source['build'], upgraded=True))
         return result
 
-    digest = (release.manifest.get('ptr_overlays', {}).get(str(instance_id)) or {}).get('artifact_sha256', '')
+    from botend.services.ptr_journal_difficulty import BUILD, OVERLAY, reviewed_raid
+    overlay = release.manifest.get('ptr_overlays', {}).get(str(instance_id)) or {}
+    digest = overlay.get('artifact_sha256', '')
     build = source['build']
     if not re.fullmatch(r'[a-f0-9]{64}', digest) or not re.fullmatch(r'12\.2\.\d+\.\d+', build):
         return {}
-    batch = PTR_BATCH_PREFIX + build + ':' + digest[:12]
+    catalog_build = build
+    if reviewed_raid(overlay, instance_id) and source.get('drop_catalog') == OVERLAY and overlay['source_build'] == build:
+        catalog_build, digest = BUILD, OVERLAY
+    batch = PTR_BATCH_PREFIX + catalog_build + ':' + digest[:12]
     variants = WowItemVariantSnapshot.objects.filter(
         item__item_id__in=ids, season__season_key=PTR_SEASON, season__is_active=False,
         season__gear_batch_key=batch, season__gear_sync_report__preview_digest=digest,

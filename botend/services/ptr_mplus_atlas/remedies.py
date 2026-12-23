@@ -39,7 +39,7 @@ def school_purge(evidence, misc, schools):
     flags2 = misc.get('Attributes_2')
     if not schools or flags is None or flags & NO_IMMUNITIES:
         return set()
-    if flags2 is None and evidence.get('build') != VERSION:
+    if flags2 is None and evidence.get('build') != '12.2.0.71509':
         return set()
     if (flags2 or 0) & 0x04000000:
         return set()
@@ -74,7 +74,7 @@ def classify(spell):
     if dispel:
         keys.add(dispel)
     attr4 = misc.get('Attributes_4')
-    if attr4 is None and evidence.get('build') == VERSION:
+    if attr4 is None and evidence.get('build') in ('12.2.0.71509', VERSION):
         attr4 = LEGACY_ATTR4.get(misc.get('id'))
     schools = school_purge(evidence, misc, spell.get('school')) if rows else set()
     matches = []

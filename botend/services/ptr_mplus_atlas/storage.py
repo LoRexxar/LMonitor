@@ -32,7 +32,7 @@ from .wcl import SampleUnavailable, fetch_report
 PUBLIC_SAMPLE_LIMIT = 5
 MIN_KEYSTONE_LEVEL = 15
 DAILY_FIGHTS = 2 * len(MAPS) * PUBLIC_SAMPLE_LIMIT
-DEFAULT_BUILD = '12.2.0.71509'
+DEFAULT_BUILD = '12.2.0.71601'
 ROLES = ('boss', 'summon', 'enemy', 'unknown')
 
 

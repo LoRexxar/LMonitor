@@ -54,6 +54,9 @@ def instance_source(release, instance_id, *, season=_UNSET):
             base = overlay.get('base_release_id')
             if overlay.get('localization_sha256') and type(base) is int and base > 0:
                 source['base_release_id'] = base
+                from botend.services.ptr_journal_difficulty import OVERLAY, reviewed_raid
+                if reviewed_raid(overlay, instance_id):
+                    source['drop_catalog'] = OVERLAY
             return source
         return {'key': 'ptr', 'label': f'PTR {_version_label(build)}', 'build': build}
     build = str(manifest.get('retail_build') or release.build.split('+ptr-', 1)[0])

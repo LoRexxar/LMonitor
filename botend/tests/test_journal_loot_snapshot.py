@@ -39,6 +39,25 @@ class JournalLootSnapshotTests(TestCase):
         return snapshots.read_loot_projection(self.release.id, 10, difficulty, self.source,
                                              journal_version=data['loot_versions'][str(difficulty)])
 
+    def test_ptr_raid_reuses_only_verified_loot_with_new_journal(self):
+        from botend.services.ptr_journal_difficulty import RAID_CATALOGS, RELEASE, OVERLAY, shard_index
+
+        build = '12.2.0.71601'
+        overlay = dict(source_build=build, artifact_sha256=RAID_CATALOGS[build],
+                       source_journal_id=1327, base_release_id=RELEASE, localization_sha256='b' * 64)
+        release = JournalRelease(pk=RELEASE + 5, build=build, manifest={'ptr_overlays': {'1327': overlay}})
+        source = instance_source(release, 1327)
+        self.assertEqual((source['build'], source['drop_catalog']), (build, OVERLAY))
+        key = snapshots.coordinate(release.pk, 1327, 14, source)
+        self.assertEqual(key['ptr_difficulty_sha256'], shard_index()['1327:14'])
+        for patch in ({'source_build': '12.2.0.71602'}, {'source_journal_id': 1328},
+                      {'base_release_id': RELEASE + 1}, {'artifact_sha256': '0' * 64},
+                      {'localization_sha256': ''}):
+            release.manifest['ptr_overlays']['1327'] = {**overlay, **patch}
+            source = instance_source(release, 1327)
+            self.assertNotIn('drop_catalog', source)
+            self.assertNotIn('ptr_difficulty_sha256', snapshots.coordinate(release.pk, 1327, 14, source))
+
     def test_localized_ptr_snapshot_uses_new_release_and_same_verified_seals(self):
         from botend.services.ptr_journal_difficulty import BUILD, OVERLAY, RELEASE
 

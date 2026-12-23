@@ -24,6 +24,18 @@ FIELDS = ('variant_key', 'variant_type', 'data_branch', 'game_build', 'item_leve
           'track_rank', 'track_max_rank', 'bonus_ids', 'stats_json', 'effects_json', 'metadata',
           'socket_types', 'socket_count')
 NATIVE_INSTANCES = {preview_id(native): native for native in TARGETS}
+# 手册与难度掉落独立发布。仅对已核对旧掉落全部归属的团本允许沿用原分片。
+RAID_CATALOGS = {
+    '12.2.0.71601': 'bcd385c30cef212d0bdf0e9a63ef6849daeaf2d037c67155e0abf92e2fd61200',
+}
+
+
+def reviewed_raid(overlay, instance):
+    build = overlay.get('source_build')
+    return (instance in (1327, 1328) and overlay.get('source_journal_id') == instance
+            and build in RAID_CATALOGS and overlay.get('artifact_sha256') == RAID_CATALOGS[build]
+            and type(overlay.get('base_release_id')) is int and overlay['base_release_id'] == RELEASE
+            and bool(overlay.get('localization_sha256')))
 
 
 def digest(value):
@@ -47,10 +59,14 @@ def _reviewed_source(release_id, difficulty, source):
     base = source.get('base_release_id')
     return ((release_id == RELEASE or (type(base) is int and base == RELEASE))
             and source.get('key') == source.get('data_branch') == 'ptr'
-            and source.get('build') == BUILD and difficulty != 8)
+            and (source.get('build') == BUILD or (
+                source.get('build') in RAID_CATALOGS and source.get('drop_catalog') == OVERLAY))
+            and difficulty != 8)
 
 
 def _reviewed_overlay(release, overlay, native):
+    if reviewed_raid(overlay, native):
+        return True
     source_id = overlay.get('source_journal_id')
     if type(source_id) is not int or (overlay.get('source_build'), overlay.get('artifact_sha256'), source_id) != (BUILD, OVERLAY, native):
         return False
@@ -180,7 +196,7 @@ def exact_rows(release, instance, difficulty, context, owners, source):
     if instance not in NATIVE_INSTANCES or not _reviewed_overlay(release, overlay, NATIVE_INSTANCES[instance]):
         raise ValueError('PTR difficulty overlay selector mismatch')
     variants = WowItemVariantSnapshot.objects.filter(
-        season__season_key=PTR_SEASON, season__is_active=False, season__game_build=BUILD,
+        season__season_key=PTR_SEASON, season__is_active=False, season__game_build=source['build'],
         season__gear_batch_key=BATCH, season__gear_sync_report__preview_digest=OVERLAY, season__gear_sync_status='ready',
         batch_key=BATCH, data_branch='ptr', game_build='', variant_type='drop_equipment',
         variant_key__startswith=prefix(instance, difficulty)).select_related('item').order_by('item__item_id')
