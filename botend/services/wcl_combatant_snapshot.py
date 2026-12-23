@@ -4,14 +4,16 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from copy import deepcopy
 from datetime import datetime, timedelta
 from queue import Empty, SimpleQueue
+import json
 import math
 import re
 import time
 from typing import Any
 
+from django.db import transaction
 from django.db.models import Q
 
-from botend.models import WclCombatantFetchState, WowItemSnapshot
+from botend.models import SpecDungeonRanking, SpecRaidRanking, WclCombatantFetchState, WowItemSnapshot
 from botend.services import wcl_combatant_store
 from botend.services.wcl_combatant_store import match_combatant, normalize_combatant_realm as _realm, weapon_consumables
 from botend.services.wcl_raw_staging import load_staged_events, stage_events, discard_staged_events, record_duration
@@ -195,6 +197,90 @@ def enrich_dungeon_records(records, class_name, spec_name, *, facts=None, requir
                 if weapons is not None:
                     row.setdefault('consumables', {})['weapon'] = weapons
         result.append(row)
+    return result
+
+
+_INLINE_FIELDS = ('gear_json', 'talents_json')
+_RANKING_FIELDS = ('pk', 'report_code', 'fight_id', 'character_name', 'realm', 'region',
+                   'class_name', 'spec_name', *_INLINE_FIELDS)
+
+
+def _covered_inline_fields(records):
+    """先在整场身份中排除歧义，详情仅查已匹配的角色，并再次核对同一角色。"""
+    from botend.controller.plugins.portal.SpecDetailBase import SpecDetailBase
+
+    groups = defaultdict(list)
+    for row in records:
+        if _fight_key(row):
+            groups[row['class_name'], row['spec_name']].append(row)
+    for (cls, spec), group in groups.items():
+        for batch, refs in _fact_read_batches(group):
+            identities = _load_facts(refs, identities_only=True)
+            actors = defaultdict(set)
+            matched = []
+            for row in batch:
+                key = _fight_key(row)
+                identity = match_combatant(identities.get(key, ()), row, cls, spec)
+                if identity:
+                    actor = int(identity['sourceID'])
+                    actors[key].add(actor)
+                    matched.append((row, key, actor))
+            if not matched:
+                continue
+            facts = _load_facts(refs, actor_ids_by_fight=actors)
+            for row, key, actor in matched:
+                event = match_combatant(facts.get(key, ()), row, cls, spec)
+                if not event or int(event['sourceID']) != actor:
+                    continue
+                fields = []
+                if row['gear_json'] and combatant_gear(event.get('gear')):
+                    fields.append('gear_json')
+                if row['talents_json']:
+                    tree = event.get('talentTree') or []
+                    nodes = SpecDetailBase.parse_wcl_talent_tree(tree)
+                    if any(not node.get('invalid') and not raw.get('invalid')
+                           and (node.get('entry_id') or node.get('spell_id') or node.get('db2_trait_node_id'))
+                           for raw, node in zip(tree, nodes)):
+                        fields.append('talents_json')
+                if fields:
+                    yield row['pk'], tuple(fields)
+
+
+def prune_covered_ranking_inline_details(model, *, apply=False, after=0, limit=500):
+    """只清理中央事实可独立还原的字段，字节数为紧凑 JSON 估算。"""
+    if model not in (SpecDungeonRanking, SpecRaidRanking):
+        raise ValueError('仅支持大秘境和团本榜单')
+    if type(after) is not int or after < 0 or type(limit) is not int or not 1 <= limit <= 2000:
+        raise ValueError('起始主键须为非负整数，每批须为 1 至 2000 行')
+    query = model.objects.filter(pk__gt=after).exclude(gear_json=[], talents_json=[]).order_by('pk')
+    rows = list(query.values(*_RANKING_FIELDS)[:limit + 1])
+    more = len(rows) > limit
+    records = {row['pk']: row for row in rows[:limit]}
+    covered = dict(_covered_inline_fields(records.values()))
+    if apply and covered:
+        with transaction.atomic():
+            # 对比全部选样字段，包括两份内联数据，避免覆盖同一日志的并发补写。
+            locked = model.objects.select_for_update().filter(pk__in=covered).order_by('pk')
+            updates = defaultdict(list)
+            for current in locked.values(*_RANKING_FIELDS).iterator(chunk_size=100):
+                pk = current['pk']
+                if current == records[pk]:
+                    updates[covered[pk]].append(pk)
+            covered = {}
+            for fields, ids in updates.items():
+                model.objects.filter(pk__in=ids).update(**{field: [] for field in fields})
+                covered.update(dict.fromkeys(ids, fields))
+
+    result = dict(table='dungeon' if model is SpecDungeonRanking else 'raid', apply=apply,
+                  scanned=len(records), cleared_rows=len(covered), cleared_bytes=0,
+                  has_more=more, next_cursor=next(reversed(records), after))
+    for field in _INLINE_FIELDS:
+        name = field.removesuffix('_json')
+        cleared = [records[pk][field] for pk, fields in covered.items() if field in fields]
+        result['cleared_' + name] = len(cleared)
+        result['preserved_uncovered_' + name] = sum(bool(row[field]) for row in records.values()) - len(cleared)
+        result['cleared_bytes'] += sum(
+            len(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()) - 2 for value in cleared)
     return result
 
 
