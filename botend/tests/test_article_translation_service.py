@@ -24,6 +24,7 @@ from botend.services.article_content_service import (
     loads_blocks,
     normalize_blizzard_tracker_html_fragment,
     normalize_wowhead_html_fragment,
+    number_fact_mismatch,
     translate_blocks,
 )
 from botend.services.article_image_service import _fetch_image_response, upload_article_html_images, upload_article_images_in_blocks
@@ -393,12 +394,19 @@ class ArticleTranslationServiceTests(SimpleTestCase):
         article.content_blocks = dumps_blocks([block])
         article.content_blocks_cn = dumps_blocks([{**block, 'original_html': html}])
         article.content_cn = json.dumps([{'original': '.', 'translated': '```'}])
-        for two, four, interval, amount in [('2件套', '4件套', '每秒', '双倍'),
-                                            ('两件套', '四件套', '每1秒', '2倍')]:
+        for two, four, duration, interval, amount in (
+            ('2件套', '4件套', '持续', '每秒', '双倍'),
+            ('两件套', '四件套', '持续', '每1秒', '2倍'),
+            ('2套装', '4套装', '存在', '每秒', '双倍'),
+            ('2-套装', '4-套装', '存在', '每1秒', '2倍'),
+            ('两套装', '四套装', '存在', '每秒', '双倍'),
+            ('2件', '4件', '存在', '每1秒', '2倍'),
+            ('2件效果', '4件加成', '存在', '每秒', '双倍'),
+        ):
             with self.subTest(two=two):
                 answers = [
                     f'⟦TAG_1⟧{two}⟦/TAG_1⟧ - 使用治疗之泉图腾或风暴之泉图腾时，在附近召唤暗影导管图腾，'
-                    f'持续8秒。该图腾{interval}从生命值最高的盟友身上吸取生命值，并为生命值最低的盟友恢复所吸取数值的{amount}。',
+                    f'{duration}8秒。该图腾{interval}从生命值最高的盟友身上吸取生命值，并为生命值最低的盟友恢复所吸取数值的{amount}。',
                     f'⟦TAG_1⟧{four}⟦/TAG_1⟧ - 储存暗影导管图腾治疗量的400%，上限为你最大生命值的150%。'
                     '先祖迅捷和自然迅捷会释放储存的治疗量，由目标附近最多5名盟友分摊。',
                 ]
@@ -432,7 +440,33 @@ class ArticleTranslationServiceTests(SimpleTestCase):
             '术语占位符校验失败': 1, '数值或单位校验失败': 1,
         })
         self.assertEqual(warning.call_count, 4)
+        expected = [{'missing': [('20', 'percent', '')], 'extra': [('30', 'percent', '')]}]
+        self.assertEqual(diag['number_mismatches'], expected)
+        self.assertEqual(warning.call_args.args[-1], expected)
         self.assertNotIn('private', str(warning.call_args_list))
+        self.assertNotIn('治疗量', str(warning.call_args_list))
+        self.assertNotIn('Healing', str(warning.call_args_list))
+
+    def test_parallel_numeric_failures_preserve_structured_diagnostics(self):
+        class WrongDuration(FakeEngine):
+            def send_message(self, prompt, *, max_tokens):
+                batch = json.loads(prompt.split('输入JSON：\n')[1])
+                return json.dumps(['图腾存在8分钟。' for _ in batch])
+
+        svc = ArticleTranslationService(engine=WrongDuration(), max_concurrency=2, glossary=WowNewsGlossary.empty())
+        diag = {}
+        texts = ['Summon a totem for 8 sec.'] + ['Summon a totem for 8 minutes.'] * 9 + ['Summon a totem for 9 sec.']
+        validators = [lambda value, source=source: has_matching_numbers(source, value) for source in texts]
+        with patch('botend.services.article_translation_service.logger.warning'):
+            svc._translate_block_units(texts, [(None, None)] * len(texts), validators, svc.glossary,
+                                       'retail', attempts=1, diagnostics=diag)
+        self.assertEqual(diag['failure_reasons'], {'数值或单位校验失败': 2})
+        self.assertEqual(diag['successful_calls'], 1)
+        self.assertEqual(diag['failed_calls'], 1)
+        self.assertEqual(diag['number_mismatches'], [
+            {'missing': [(value, 'seconds', 'duration')], 'extra': [('8', 'minutes', 'duration')]}
+            for value in ('8', '9')
+        ])
 
     def test_parallel_failure_reasons_are_merged(self):
         svc = ArticleTranslationService(engine=FakeEngine(), max_concurrency=2, sleep_func=lambda _: None)
@@ -1946,6 +1980,23 @@ class ArticleContentServiceTests(SimpleTestCase):
         self.assertFalse(has_matching_numbers(original, '第3赛季四件套使伤害提高4%。'))
         self.assertFalse(has_matching_numbers(original, '第3赛季套装使伤害提高4%。'))
         self.assertTrue(has_matching_numbers('Season 3 set bonuses increase damage.', '第3赛季套装提高伤害。'))
+
+    def test_set_context_and_duration_roles_remain_strict(self):
+        source = '2-Set: Summon a totem for 8 sec. Every 1 sec it heals.'
+        for label in ('2件：', '2件 — ', '两件效果：', '二 - 套装：', '⟦TAG_1⟧2件⟦/TAG_1⟧'):
+            self.assertTrue(has_matching_numbers(source, label + '召唤图腾存在8秒，每秒治疗。'), label)
+        self.assertTrue(has_matching_numbers('4-Set', '4件'))
+        self.assertTrue(has_matching_numbers('Collect 2.', '收集2件。'))
+        self.assertFalse(has_matching_numbers('2-Set', '2件装备'))
+        self.assertFalse(has_matching_numbers('4-Set', '十四套装'))
+        for invalid in ('4套装：图腾存在8秒，每秒治疗。', '2件：图腾存在8分钟，每秒治疗。',
+                        '2套装：图腾存在1秒，每8秒治疗。', '2-套装：图腾存在9秒，每秒治疗。'):
+            self.assertFalse(has_matching_numbers(source, invalid), invalid)
+        self.assertEqual(number_fact_mismatch('2-Set', '4件'), {
+            'missing': [('2', 'set_pieces', '')], 'extra': [('4', 'set_pieces', '')]})
+        self.assertEqual(number_fact_mismatch('Damage taken by 10%.', '造成的伤害提高10%。'), {
+            'damage_mismatch': {'missing': [('received', 'current', '10')],
+                                'extra': [('dealt', 'current', '10')]}})
 
     def test_compound_units_magnitudes_and_calendar_months_preserve_number_facts(self):
         valid = (

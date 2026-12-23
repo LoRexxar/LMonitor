@@ -14,7 +14,7 @@ from core.glm import GLMClient
 from botend.services.article_content_service import (
     INLINE_MARK, _has_english_prose,
     apply_html_block_translations, article_blocks_match_reference, blocks_to_plain_text, dumps_blocks,
-    has_matching_numbers, html_block_translation_segments, loads_blocks, translate_blocks,
+    has_matching_numbers, html_block_translation_segments, loads_blocks, number_fact_mismatch, translate_blocks,
 )
 from botend.services.wow_news_glossary_service import WowNewsGlossary, resolve_article_game_version
 from botend.services.news_talent_scope import (
@@ -65,10 +65,13 @@ def _parse_json_list(raw: str) -> Optional[list]:
     return value if isinstance(value, list) else None
 
 
-def _merge_failures(diagnostics, reasons):
+def _merge_failures(diagnostics, reasons, mismatches):
     counts = diagnostics.setdefault('failure_reasons', {})
     for reason, count in reasons.items():
         counts[reason] = counts.get(reason, 0) + count
+    if mismatches:
+        samples = diagnostics.setdefault('number_mismatches', [])
+        samples.extend(mismatches[:max(0, 10 - len(samples))])
 
 
 def _visible_translation_text(text):
@@ -791,7 +794,8 @@ class ArticleTranslationService:
                     rejected.update((batch[index], reason) for index, reason in failed.items())
                     if diagnostics is not None and batch_diag:
                         if 'failure_reasons' in batch_diag:
-                            _merge_failures(diagnostics, batch_diag.pop('failure_reasons'))
+                            _merge_failures(diagnostics, batch_diag.pop('failure_reasons'),
+                                            batch_diag.pop('number_mismatches', []))
                         for key, count in batch_diag.items():
                             diagnostics[key] = diagnostics.get(key, 0) + count
         else:
@@ -842,6 +846,7 @@ class ArticleTranslationService:
             request_budget[0] -= 1
             accepted = 0
             failures = Counter()
+            mismatches = []
             try:
                 result = active_engine.send_message(
                     prompt_prefix + self._translation_prompt([protected.text for protected in pending_batch]),
@@ -879,18 +884,19 @@ class ArticleTranslationService:
                             accepted += 1
                             continue
                         reason = "结构或译文质量校验失败"
-                        if sources is not None and not has_matching_numbers(sources[original_index], restored):
+                        if sources is not None and (delta := number_fact_mismatch(sources[original_index], restored)):
                             reason = "数值或单位校验失败"
+                            mismatches.append(delta)
                     if value and rejected is not None:
                         rejected[original_index] = reason
                     failures[reason if value else 'empty_item'] += 1
                     unresolved_indexes.append(original_index)
                 pending_indexes = unresolved_indexes
             if failures:
-                logger.warning("[ArticleTranslationService] batch=%d accepted=%d failure_reasons=%s",
-                               len(pending_batch), accepted, dict(failures))
+                logger.warning("[ArticleTranslationService] batch=%d accepted=%d failure_reasons=%s number_mismatches=%s",
+                               len(pending_batch), accepted, dict(failures), mismatches)
                 if diagnostics is not None:
-                    _merge_failures(diagnostics, failures)
+                    _merge_failures(diagnostics, failures, mismatches)
             if diagnostics is not None:
                 key = "successful_calls" if accepted else "failed_calls"
                 diagnostics[key] = diagnostics.get(key, 0) + 1

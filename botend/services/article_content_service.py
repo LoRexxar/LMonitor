@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import partial
+from itertools import islice
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
@@ -403,7 +404,7 @@ _ENGLISH_SEASON = re.compile(r"\b(" + "|".join(_ORDINAL_WORDS) + r")\s+season\b"
 _INTERVAL = re.compile(r"(?:\b(?:every|per)\s+|(?:每(?:隔)?|间隔)\s*)$", re.I)
 _DURATION = re.compile(
     r"(?:\b(?:for|lasts?|lasting|duration of|over|within)\s+"
-    r"|(?:持续(?:时间[为是])?|维持|长达|为期|历时)\s*"
+    r"|(?:持续(?:时间[为是])?|维持|长达|为期|历时|存在)\s*"
     r"|(?:昏迷|眩晕|击晕|沉默|定身|缠绕|恐惧|惊恐|魅惑|迷惑|困惑|瘫痪|冰冻|冻结|减速|"
     r"禁锢|囚禁|睡眠|沉睡|致盲|缴械|封印|放逐|压制|打断|免疫|无敌|隐身|潜行|变形|迷失方向|"
     r"站立(?:不动)?|原地站立|静止(?:不动)?|停留|等待)"
@@ -434,11 +435,12 @@ _DAMAGE_CHANGE_TO = re.compile(
 )
 _DAMAGE_PERCENT_SUFFIX = re.compile(r"\s*%")
 _DAMAGE_SENTENCE_END = re.compile(r"\([^()]*\)|(?P<boundary>[;；。!！?？]|\.(?![0-9]))")
+_HAN_SET_SUFFIX = r"(?:件套|(?:-\s*)?套装|(?P<short>件)(?=\s*(?:效果|加成|[-—–:;,。.!?、/]|$)))"
 _SET_PIECES = re.compile(
     r"(?:(?-i:pcs?)\b|p\b(?!\.\s*m\b)|\s*(?:pcs?\s+set\b|-\s*pieces?\b|"
-    r"pieces?\s+(?:set|bonus)\b|-\s*set(?:\s+bonus)?\b|件套))", re.I,
+    rf"pieces?\s+(?:set|bonus)\b|-\s*set(?:\s+bonus)?\b|{_HAN_SET_SUFFIX}))", re.I,
 )
-_WRITTEN_SET_PIECES = re.compile(r"([两二四])(?=\s*件套)")
+_WRITTEN_SET_PIECES = re.compile(rf"(?<![一二三四五六七八九十百千])([两二四])(?=\s*{_HAN_SET_SUFFIX})")
 _HAN_IMPLICIT_INTERVAL = re.compile(
     r"每(?:隔)?\s*(?:(?P<seconds>秒(?:钟)?)|(?P<minutes>分钟)|(?P<hours>小时)|(?P<days>天))"
 )
@@ -463,7 +465,10 @@ def _translatable_html_text_nodes(soup):
             yield node
 
 
-def _number_facts(text, *, components=True, charge_uses=False, implicit_interval_units=()):
+def _number_facts(text, *, components=True, charge_uses=False, implicit_interval_units=(), short_sets=True):
+    if short_sets and '件' in text:
+        # 保留“<strong>2件</strong>使……”中标签结束所表示的分隔。
+        text = re.sub(r"件(?=\s*⟦/TAG_)", "件:", text)
     text = unicodedata.normalize("NFKC", INLINE_MARK.sub(" ", text))
     facts = Counter()
     listed_months = {month.start() for phrase in _MONTH_LIST.finditer(text)
@@ -487,7 +492,8 @@ def _number_facts(text, *, components=True, charge_uses=False, implicit_interval
         facts.update((_CARDINAL_HAN[a or b], "", "") for a, b in _HAN_USES.findall(text))
     facts.update((_CARDINAL_HAN[count], "", "") for count in _HAN_SEASON.findall(text))
     facts.update((_ORDINAL_WORDS[match[1].lower()], "", "") for match in _ENGLISH_SEASON.finditer(text))
-    facts.update(("4" if count == "四" else "2", "set_pieces", "") for count in _WRITTEN_SET_PIECES.findall(text))
+    facts.update(("4" if match[1] == "四" else "2", "set_pieces", "")
+                 for match in _WRITTEN_SET_PIECES.finditer(text) if short_sets or not match["short"])
     if implicit_interval_units:
         for match in _HAN_IMPLICIT_INTERVAL.finditer(text):
             if match.lastgroup in implicit_interval_units:
@@ -503,7 +509,7 @@ def _number_facts(text, *, components=True, charge_uses=False, implicit_interval
             unit = "percent"
         elif not unit and value in _MONTH_NUMBERS.values() and re.match(r"\s*月", right):
             unit = "month"
-        elif not unit and _SET_PIECES.match(right):
+        elif not unit and (pieces := _SET_PIECES.match(right)) and (short_sets or not pieces["short"]):
             unit = "set_pieces"
         elif not unit and (magnitude := _MAGNITUDE.match(right)):
             value = _normalized_number(number[0], _MAGNITUDE_POWERS[magnitude[0].strip().lower()])
@@ -536,6 +542,18 @@ def _normalized_number(value, magnitude=0):
 
 
 def has_matching_numbers(source, translated):
+    return number_fact_mismatch(source, translated) is None
+
+
+def _fact_delta(expected, actual):
+    return {
+        "missing": list(islice((expected - actual).elements(), 4)),
+        "extra": list(islice((actual - expected).elements(), 4)),
+    }
+
+
+def number_fact_mismatch(source, translated):
+    """按校验使用的相同口径返回差异，每侧最多保留四个数值事实。"""
     # 仅在原文确有分项来源时解析中文分项，避免把普通量词“一个……，一个……”当成两项。
     plain_source = INLINE_MARK.sub(" ", source)
     components = bool(_ENGLISH_COUNT_COMPONENT.search(plain_source) or _HAN_COUNT_COMPONENT.search(source))
@@ -549,6 +567,8 @@ def has_matching_numbers(source, translated):
         components=components,
         charge_uses=charges,
         implicit_interval_units=implicit_interval_units,
+        # 普通物品数量也用“件”，仅原文有套装件数时接受这种简写。
+        short_sets=any(unit == "set_pieces" for _, unit, _ in source_facts),
     )
     if source_facts != translated_facts:
         # 英文动词 doubles/triples 常译为中文 “2倍”/“3倍”，仅抵消与动词数量匹配的额外倍数字。
@@ -569,13 +589,13 @@ def has_matching_numbers(source, translated):
                         del adjusted[key]
             translated_facts = adjusted
     if source_facts != translated_facts:
-        return False
+        return _fact_delta(source_facts, translated_facts)
     expected = _damage_percentages(source)
     if expected:
         actual = _damage_percentages(translated)
-        if actual or len({(role, age) for role, age, _ in expected}) > 1:
-            return expected == actual
-    return True
+        if expected != actual and (actual or len({(role, age) for role, age, _ in expected}) > 1):
+            return {"damage_mismatch": _fact_delta(expected, actual)}
+    return None
 
 
 def _damage_percentages(text):
