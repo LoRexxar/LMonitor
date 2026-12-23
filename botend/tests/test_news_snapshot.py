@@ -69,7 +69,7 @@ class NewsSnapshotTests(TestCase):
         response = self.client.get('/portal/api/blueposts/', {'days': '7'})
         self.assertEqual(response.status_code, 200)
         self.assertIn(feedback.pk, [row['id'] for row in response.json()['data']])
-        self.assertNotIn(feedback.pk, [row['id'] for row in ns.read_home_ptr_news()['data']])
+        self.assertIn(feedback.pk, [row['id'] for row in ns.read_home_ptr_news()['data']])
         self.assertTrue(next(row for row in latest if row['id'] == video.pk)['has_content'])
 
     def test_icy_veins_latest_and_source_filter_use_snapshot_without_database(self):

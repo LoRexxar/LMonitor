@@ -114,14 +114,14 @@ class HomePtrNewsTests(TestCase):
             self.assertEqual([r['id'] for r in self.get()[1]['data']], expected)
         reads.assert_called_once_with(index['ptr_candidates'])
 
-    def test_feedback_titles_excluded_before_lists_counts_and_ptr_limit(self):
+    def test_feedback_titles_follow_normal_ptr_order_and_limit(self):
         rows = [self.row(i, f'[PTR] 12.2 update {i}', author='feedback team') for i in range(1, 7)]
         rows.extend([self.row(7, 'Patch 12.2 PTR: Raid FeEdBaCk thread', title_cn='团本测试'),
                      self.row(8, 'Patch 12.2 PTR: notes', title_cn='玩家FEEDBACK汇总'),
                      self.row(9, '[PTR] 12.2 地下城反馈'),
                      self.row(10, '[PTR] 12.2 Dungeon Testing', title_cn='反馈：地下城测试')])
         self.publish(rows)
-        expected = [6, 5, 4, 3, 2, 1]
+        expected = [10, 9, 8, 7, 6, 5]
         date_str = self.published.date().isoformat()
         with patch.object(ns.timezone, 'now', return_value=self.published):
             home = ns.read_home_news('exwind', {'start_date': date_str, 'end_date': date_str})
@@ -131,6 +131,16 @@ class HomePtrNewsTests(TestCase):
         for result in (home, archive):
             self.assertEqual([row['id'] for row in result['data']], expected)
             self.assertEqual(result['meta']['total'], len(expected))
+
+    def test_feedback_deduplicates_mirrors_but_keeps_distinct_replies(self):
+        title = '[PTR] 12.2 Raid Feedback'
+        thread = 'https://us.forums.blizzard.com/en/wow/t/raid-feedback/123/'
+        self.publish([
+            self.row(1, title, 'blizzard_tracker', category='bluepost', url=thread + '1'),
+            self.row(2, title, 'blizzard_tracker', category='bluepost', url=thread + '2'),
+            self.row(3, title, 'exwind', url='https://exwind.net/post/blue/123/'),
+        ])
+        self.assertEqual([row['id'] for row in self.get()[1]['data']], [2, 1])
 
     def test_development_notes_and_mirrors_do_not_consume_ordinary_news_slots(self):
         board = dict(blizzard_topic__category__game_version='test', blizzard_topic__category__external_id=353,

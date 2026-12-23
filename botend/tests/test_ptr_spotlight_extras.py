@@ -144,7 +144,7 @@ class PtrSpotlightExtrasTests(TestCase):
                             url=template.replace('dev-notes', 'new-slug'), publish_time=now)
         self.article('WoW Forever Beta Development Notes', publish_time=now)
         self.article('Classic PTR Development Notes', publish_time=now)
-        self.article('Development Notes Feedback', publish_time=now)
+        feedback = self.article('Development Notes Feedback', publish_time=now)
         self.article('PTR Development Notes', source='exwind', url='https://exwind.net/post/blue/54321/')
         ptr = WowSkillDiffReport.objects.create(branch='wowxptr', to_build='12.2.0.71269', from_build='12.2.0.71260',
                                                class_count=2, spell_count=8, content_md='# 职业变更')
@@ -181,7 +181,8 @@ class PtrSpotlightExtrasTests(TestCase):
             payload = json.loads(response.content)
             self.assertEqual(len(payload['dev_notes']), 6)
             first = payload['dev_notes'][0]
-            self.assertEqual((first['id'], first['tag'], first['is_today']), (same.pk, '开发笔记', True))
+            self.assertEqual((first['id'], first['tag'], first['is_today']), (feedback.pk, '开发笔记', True))
+            self.assertEqual(payload['dev_notes'][1]['id'], same.pk)
             self.assertTrue(all(row['kind'] == 'bluepost' for row in payload['dev_notes']))
             instances = [row for row in payload['reports'] if row['kind'] == 'instance']
             diff, fix = payload['reports'][2:]
@@ -195,7 +196,7 @@ class PtrSpotlightExtrasTests(TestCase):
             self.assertEqual({row['href'] for row in instances}, {
                 f'/portal/wow-instance-change/{ident}/' for ident in instance_ids
             })
-            self.assertEqual(sum(item['is_today'] for item in payload['dev_notes']), 1)
+            self.assertEqual(sum(item['is_today'] for item in payload['dev_notes']), 2)
             self.assertEqual(payload['schedule'], [])
             tag = response['ETag']
             self.assertEqual(read(self.factory.get(self.path, HTTP_IF_NONE_MATCH=tag)).status_code, 304)

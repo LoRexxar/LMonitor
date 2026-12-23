@@ -26,7 +26,7 @@ from django.utils.http import parse_etags
 
 from botend.models import WowArticle
 from botend.services.blizzard_official_article import official_news_id
-from botend.services.home_ptr_news import PTR_LIMIT, PTR_SECTION, has_feedback_title, select_ptr_rows
+from botend.services.home_ptr_news import PTR_LIMIT, PTR_SECTION, select_ptr_rows
 from botend.services.home_news_version import home_news_version, is_home_ptr_12_2
 from botend.services.simc_benchmark_result_snapshot import _load, _lock, _write
 
@@ -277,7 +277,7 @@ def refresh_news_snapshot(*, poll=False):
                 if not row['title']:
                     continue
                 # The central archive stream is already ordered by -publish_time, -id.
-                if not has_feedback_title(row) and _ptr_eligible(row):
+                if _ptr_eligible(row):
                     ptr_candidates.append(row)
                 source_counts[row['source']] += 1
                 row_month = timezone.localtime(raw['publish_time']).strftime('%Y-%m') if raw['publish_time'] else 'undated'

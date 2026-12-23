@@ -130,8 +130,8 @@ class SpotlightCompositionTests(TestCase):
             return {**dict(id=pk, title=f'[PTR] 12.2 News {pk}', title_cn='', source='wowhead', category='news',
                            publish_time=at, url=f'https://example.org/{pk}', author='', reply_count=0,
                            nga_board_id='', content_flag='', translation_flag='', preview=''), **extra}
-        rows = [article(8, source='nga'), article(7, title_cn='职业 FeEdBaCk')]
-        rows += [article(pk) for pk in range(6, 0, -1)]
+        rows = [article(8, source='nga'), article(7, title='[正式服] 职业更新'), article(6, title_cn='职业 FeEdBaCk')]
+        rows += [article(pk) for pk in range(5, 0, -1)]
         with patch.object(news_snapshot, 'lightweight_rows', return_value=rows), patch.object(news_snapshot, '_ptr_originals', return_value={}):
             self.assertTrue(news_snapshot.refresh_news_snapshot())
 
@@ -160,19 +160,19 @@ class SpotlightCompositionTests(TestCase):
             self.assertNotIn(' JOIN ', query['sql'].upper())
             self.assertTrue(query['sql'].upper().startswith('SELECT '))
         self.assertEqual([r['source_article_id'] for r in preview], [6, 5, 4, 3, 2, 1])
-        self.assertEqual((preview[0]['display_title'], preview[0]['href']), ('[PTR] 12.2 News 6', '/portal/article/6/'))
+        self.assertEqual((preview[0]['display_title'], preview[0]['href']), ('职业 FeEdBaCk', '/portal/article/6/'))
         self.news('隐藏来源', '/disabled', source_article_id=6, enabled=False)
         self.news('原文已离开候选', '/absent', source_article_id=7)
         self.news('NGA 换标题', '/local', source_article_id=8)
         edited = self.news('改标题', '/new', source_article_id=5, position=1)
-        hand = self.news('手工', '/portal/article/3/', position=0)
+        hand = self.news('测试反馈', '/portal/article/3/', position=0)
         self.news('同链接不重复', hand.url, position=0)
-        self.news('另一手工', '/distinct', position=0)
-        for title, url in [('Filtered FeedBack', '/safe'), ('测试反馈', '/safe-cn'), ('论坛', 'https://bbs.nga.cn/read.php?tid=1'),
+        self.news('Raid Feedback', '/distinct', position=0)
+        for title, url in [('论坛', 'https://bbs.nga.cn/read.php?tid=1'),
                            ('论坛详情', '/portal/nga/8/'), ('同站论坛', 'https://wowdaily.cn/portal/nga/8/')]:
             self.news(title, url)
         rows = spotlight.news_payload()['data']
-        self.assertEqual([r['title'] for r in rows], ['手工', '另一手工', '改标题'] + [f'[PTR] 12.2 News {i}' for i in (4, 2, 1)])
+        self.assertEqual([r['title'] for r in rows], ['测试反馈', 'Raid Feedback', '改标题'] + [f'[PTR] 12.2 News {i}' for i in (4, 2, 1)])
         self.assertEqual([r['id'] for r in rows], [None, None, 5, 4, 2, 1])
         self.assertEqual((rows[2]['href'], rows[2]['source'], rows[2]['publish_time']),
                          ('/new', 'wowhead', preview[1]['publish_time']))
@@ -181,7 +181,7 @@ class SpotlightCompositionTests(TestCase):
         edited.save(update_fields=['enabled'])
         self.assertNotIn(5, [r['id'] for r in spotlight.news_payload()['data']])
         hand.delete()
-        self.assertNotIn('手工', [r['title'] for r in spotlight.news_payload()['data']])
+        self.assertNotIn('测试反馈', [r['title'] for r in spotlight.news_payload()['data']])
         self.assertEqual(news_snapshot.read_home_ptr_news(), before)
 
     def test_manual_unavailable_pending_and_no_auto(self):
