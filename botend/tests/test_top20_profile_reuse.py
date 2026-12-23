@@ -1,22 +1,27 @@
 """Top20资料复用、榜外停止补采与本地回填查询量回归。"""
 from copy import deepcopy
 from datetime import timedelta
+from io import StringIO
+import json
+import tempfile
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from django.core.management import call_command
 from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from botend.controller.plugins.portal.SpecDetailPlayerMonitor import SpecDetailPlayerMonitor
-from botend.models import SeasonMeta, PlayerSpecTopPlayer, SpecDungeonRanking, SpecRaidRanking, SpecAggregationWorkCache
+from botend.models import (SeasonMeta, PlayerSpecTopPlayer, SpecDungeonRanking, SpecRaidRanking,
+                           SpecAggregationWorkCache, WowRealmDirectory)
 from botend.services.player_ranking_reuse import ranking_fallbacks, identity
 from botend.services.raiderio_profile_cache import ranking_signal
 
 
 def nodes():
-    return [dict(talent_id=i + 1, name='天赋', icon='图标') for i in range(5)]
+    return [dict(talent_id=i + 1, points=1, name='天赋', icon='图标') for i in range(5)]
 
 
 class Top20ProfileReuseTests(TestCase):
@@ -136,6 +141,136 @@ class Top20ProfileReuseTests(TestCase):
         result, counts = ranking_fallbacks(self.season, [player])
         self.assertEqual(next(iter(result.values())).gear_json, [{'id': 88}])
         self.assertEqual(counts['queried'], 1)
+
+    def test_cn_realm_bridge_keeps_original_keys_and_rejects_ambiguous_aliases(self):
+        WowRealmDirectory.objects.create(region='cn', slug='red-dragonflight', name='Red Dragonflight',
+                                         localized_name='红龙军团')
+        for slug in ('first', 'second'):
+            WowRealmDirectory.objects.create(region='cn', slug=slug, name='Shared', localized_name=slug)
+        name = '皓月当空'
+        correct = self.ranking(name, realm='红龙军团', region='CN')
+        self.ranking(name, realm='末日祷告祭坛', region='CN', dungeon_id=2)
+        self.ranking(name, realm='first', dungeon_id=3)
+        self.ranking(name, realm='红龙军团', spec_name='Arcane', dungeon_id=4)
+        players = [self.player(name, realm=realm) for realm in ('Red Dragonflight', 'red-dragonflight', 'Shared')]
+        for _ in range(2):
+            with CaptureQueriesContext(connection) as queries:
+                result, _ = ranking_fallbacks(self.season, players)
+            self.assertEqual(sum('wow_realm_directory' in q['sql'] for q in queries), 1)
+            self.assertEqual({key: row.pk for key, row in result.items()}, {
+                (identity('cn', realm, name), 'Mage', 'Fire'): correct.pk
+                for realm in ('Red Dragonflight', 'red-dragonflight')})
+
+    def test_partial_facts_and_inline_fields_survive_cached_lookup(self):
+        from botend.services.wcl_combatant_store import persist_events
+        players = [self.player(name) for name in ('仅装备', '仅天赋', '内联天赋', '无中央事实')]
+        events = []
+        for actor, player in enumerate(players, 1):
+            self.ranking(player['name'], report_code='Partial', fight_id=1,
+                         gear_json=[], talents_json=nodes() if actor >= 3 else [])
+            if actor < 4:
+                events.append({'sourceID': actor, 'specID': 63,
+                               'source': {'id': actor, 'name': player['name'], 'server': player['realm']},
+                               'gear': [] if actor == 2 else [{'id': 888}],
+                               'talentTree': [{'id': 111, 'rank': 1}] if actor == 2 else []})
+        persist_events('Partial', {1: events})
+        for hits in (0, 4):
+            result, counts = ranking_fallbacks(self.season, players)
+            self.assertEqual(counts['cache_hits'], hits)
+            self.assertEqual({r.character_name: (bool(r.gear_json), bool(r.talents_json)) for r in result.values()},
+                             {'仅装备': (True, False), '仅天赋': (False, True),
+                              '内联天赋': (True, True), '无中央事实': (False, True)})
+
+    def test_directory_aliases_do_not_bypass_actor_uniqueness_or_spec(self):
+        from botend.services.wcl_combatant_store import persist_events
+        WowRealmDirectory.objects.create(region='cn', slug='red-dragonflight', name='Red Dragonflight',
+                                         localized_name='红龙军团')
+        players = [self.player(name, realm='Red Dragonflight') for name in ('唯一', '重名', '错专精')]
+        for player in players:
+            self.ranking(player['name'], realm='红龙军团', gear_json=[], talents_json=[], report_code='Mixed', fight_id=3)
+        persist_events('Mixed', {3: [
+            {'sourceID': actor, 'specID': spec, 'source': {'id': actor, 'name': name, 'server': realm},
+             'gear': [{'id': actor}]}
+            for actor, name, realm, spec in [(1, '唯一', 'red-dragonflight', 63), (2, '重名', '红龙军团', 63),
+                                             (3, '重名', 'Red Dragonflight', 63), (4, '错专精', '红龙军团', 62)]
+        ]})
+        result, _ = ranking_fallbacks(self.season, players)
+        self.assertEqual([r.character_name for r in result.values()], ['唯一'])
+
+    def test_backfill_rechecks_rank_identity_and_new_gear_under_lock(self):
+        from django.db.models.query import QuerySet
+        from botend.controller.plugins.portal.SpecDetailAggregationMonitor import SpecDetailAggregationMonitor
+        rows = [self.saved(character_name=name, rank=i, gear_json=[], talents_json=nodes())
+                for i, name in enumerate(('掉榜', '改服', '已补'), 1)]
+        for row in rows:
+            self.ranking(row.character_name)
+        lock = QuerySet.select_for_update
+
+        def race(query, **kwargs):
+            if query.model is PlayerSpecTopPlayer:
+                query.filter(pk=rows[0].pk).update(rank=None)
+                query.filter(pk=rows[1].pk).update(realm='其他服')
+                query.filter(pk=rows[2].pk).update(gear_json=[{'id': 999}], item_level=351)
+            return lock(query, **kwargs)
+
+        with patch.object(QuerySet, 'select_for_update', race), patch.object(
+                SpecDetailAggregationMonitor, 'refresh_leaderboard_projection') as refresh:
+            result = self.monitor.backfill_top20_from_local_rankings(self.season)
+        self.assertEqual((result['matched'], result['updated']), (3, 0))
+        refresh.assert_not_called()
+        self.assertEqual(list(PlayerSpecTopPlayer.objects.order_by('pk').values_list('gear_json', flat=True)),
+                         [[], [], [{'id': 999}]])
+
+    def test_backfill_local_command_reads_packs_and_only_fills_missing_fields(self):
+        from botend.services.wcl_combatant_store import persist_events
+        from botend.controller.plugins.portal.SpecDetailAggregationMonitor import SpecDetailAggregationMonitor
+
+        WowRealmDirectory.objects.create(region='cn', slug='red-dragonflight', name='Red Dragonflight',
+                                         localized_name='红龙军团')
+        target = self.saved(character_name='皓月当空', realm='Red Dragonflight', gear_json=[], talents_json=[],
+                            talent_build_code='', score=3456)
+        existing = self.saved(rank=2, talents_json=[], talent_build_code='', item_level=399)
+        self.saved(rank=3, realm='Anonymous', gear_json=[])
+        self.saved(rank=21, character_name='榜外', gear_json=[])
+        self.saved(spec_name='Arcane', gear_json=[])
+        self.ranking()
+        self.ranking('皓月当空', region='CN', realm='红龙军团', report_code='Fire', fight_id=7,
+                     gear_json=[], talents_json=[])
+
+        def command(*args):
+            output = StringIO()
+            call_command('maintain_top_player_storage', '--backfill-top20-local', '--json',
+                         '--class-name', 'Mage', '--spec-name', 'Fire', *args, stdout=output)
+            return json.loads(output.getvalue())
+
+        with tempfile.TemporaryDirectory() as root, self.settings(
+                WCL_DOCUMENT_STORAGE_DIR=root, WCL_DOCUMENT_EXTERNAL_STORAGE_ENABLED=True), patch(
+                'requests.sessions.Session.request', side_effect=AssertionError('禁止外网')) as http, patch.object(
+                SpecDetailAggregationMonitor, 'refresh_leaderboard_projection') as refresh:
+            persist_events('Fire', {7: [{
+                'sourceID': 7, 'specID': 63, 'source': {'id': 7, 'name': '皓月当空', 'server': '红龙军团'},
+                'talentTree': [{'id': i, 'rank': 1} for i in range(101, 106)],
+                'gear': [{'id': slot + 1, 'slot': slot, 'itemLevel': level}
+                         for slot, level in [(0, 350), (1, 354), (3, 1), (17, 1)]],
+            }]})
+            with CaptureQueriesContext(connection) as queries:
+                preview = command()
+            self.assertTrue(all(q['sql'].startswith('SELECT') for q in queries))
+            self.assertTrue(preview['dry_run'])
+            self.assertEqual((preview['scanned'], preview['matched'], preview['gear_filled']), (2, 2, 1))
+            refresh.assert_not_called()
+            result = command('--apply')
+            self.assertEqual(result['updated'], preview['updated'])
+            self.assertEqual((result['gear_filled'], result['item_level_filled'], result['specs_refreshed']), (1, 1, 1))
+            target.refresh_from_db()
+            existing.refresh_from_db()
+            self.assertEqual((target.rank, target.score, target.item_level), (1, 3456, 352))
+            self.assertEqual([item['id'] for item in target.gear_json], [1, 2, 4, 18])
+            self.assertTrue(self.monitor._has_display_ready_talents(target.talents_json))
+            self.assertEqual((existing.gear_json, existing.item_level), ([{'id': 11}], 399))
+            self.assertEqual(command('--apply')['updated'], 0)
+            refresh.assert_called_once_with(self.season.pk, 'Mage', 'Fire')
+            http.assert_not_called()
 
     def test_lightweight_rankings_reuse_central_details_after_negative_cache(self):
         from botend.models import WclCombatantSnapshot

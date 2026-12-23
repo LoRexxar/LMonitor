@@ -998,17 +998,26 @@ class SpecDetailPlayerMonitor(SpecDetailBase):
                     return True
         return False
 
-    def _enrich_from_local_rankings(self, players):
+    @staticmethod
+    def _derive_item_level_from_gear(gear_list):
+        levels = [item['itemLevel'] for item in gear_list or [] if isinstance(item, dict)
+                  and item.get('slot') not in ('shirt', 'tabard')
+                  and type(item.get('itemLevel')) is int and item['itemLevel'] > 0]
+        return int(round(sum(levels) / len(levels))) if levels else None
+
+    def _enrich_from_local_rankings(self, players, *, season=None, write_cache=True):
         """只对Top20缺项批量回填；未匹配结果不再逐人物反复查询大表。"""
         from botend.services.player_ranking_reuse import ranking_fallbacks, identity
-        season = getattr(self, '_activity_season', None)
-        candidates = [p for p in players[:self.PROFILE_ENRICH_LIMIT]
+        if season is None:
+            season = getattr(self, '_activity_season', None)
+            players = players[:self.PROFILE_ENRICH_LIMIT]
+        candidates = [p for p in players
                       if p.get('_local_recheck') or not (
                           self._has_display_ready_talents(p.get('talents')) and p.get('gear'))]
         if season is None or not candidates:
-            return
+            return 0
         started = time.monotonic()
-        rows, counts = ranking_fallbacks(season, candidates)
+        rows, counts = ranking_fallbacks(season, candidates, write_cache=write_cache)
         logger.info(f'[SpecDetailPlayer] phase=local_ranking_lookup seconds={time.monotonic()-started:.3f} '
                     f'counts={counts}')
         apply_started = time.monotonic()
@@ -1051,7 +1060,79 @@ class SpecDetailPlayerMonitor(SpecDetailBase):
                 if ((not player.get('gear') or player.get('_local_recheck') and player.get('_reused_gear'))
                         and isinstance(ranking.gear_json, list) and ranking.gear_json):
                     player['gear'] = self._normalize_gear_list(ranking.gear_json)
+                    if not player.get('item_level'):
+                        player['item_level'] = self._derive_item_level_from_gear(player['gear'])
         logger.info(f'[SpecDetailPlayer] phase=local_ranking_apply seconds={time.monotonic()-apply_started:.3f}')
+        return len(rows)
+
+    def backfill_top20_from_local_rankings(self, season, *, dry_run=False, class_name=None, spec_name=None):
+        """只读本赛季本地榜单及战斗事实，按专精锁定仍在榜的角色并补空。"""
+        from collections import defaultdict
+        from botend.controller.plugins.portal.SpecDetailAggregationMonitor import SpecDetailAggregationMonitor
+
+        qs = PlayerSpecTopPlayer.objects.filter(season_id=season.pk, rank__range=(1, 20)).exclude(
+            realm__iexact='anonymous').order_by('pk')
+        if class_name:
+            qs = qs.filter(class_name=class_name)
+        if spec_name:
+            qs = qs.filter(spec_name=spec_name)
+        stats = dict(dry_run=dry_run, scanned=0, matched=0, updated=0, gear_filled=0,
+                     talents_filled=0, item_level_filled=0, specs_refreshed=0)
+        players, groups = {}, defaultdict(dict)
+        for row in qs:
+            stats['scanned'] += 1
+            if row.gear_json and self._has_display_ready_talents(row.talents_json):
+                continue
+            groups[row.class_name, row.spec_name][row.pk] = row
+            players[row.pk] = dict(region=row.region, realm=row.realm, name=row.character_name,
+                                   _class_name=row.class_name, _spec_name=row.spec_name,
+                                   gear=row.gear_json, talents=row.talents_json,
+                                   talent_build_code=row.talent_build_code, item_level=row.item_level)
+        stats['matched'] = self._enrich_from_local_rankings(
+            list(players.values()), season=season, write_cache=not dry_run)
+
+        def fill(rows, original):
+            changed = False
+            for row in rows:
+                player = players[row.pk]
+                before = original[row.pk]
+                if (row.region, row.realm, row.character_name) != (player['region'], player['realm'], player['name']):
+                    continue
+                fields = {}
+                if not before.gear_json and not row.gear_json and player['gear']:
+                    fields['gear_json'] = player['gear']
+                    stats['gear_filled'] += 1
+                if not row.item_level:
+                    level = self._derive_item_level_from_gear(row.gear_json or fields.get('gear_json'))
+                    if level:
+                        fields['item_level'] = level
+                        stats['item_level_filled'] += 1
+                code = player['talent_build_code']
+                if (not before.talent_build_code and not row.talent_build_code and code
+                        and row.talents_json == before.talents_json):
+                    fields['talent_build_code'] = code
+                if (not before.talents_json and not row.talents_json and player['talents']
+                        and row.talent_build_code == before.talent_build_code):
+                    fields['talents_json'] = player['talents']
+                    stats['talents_filled'] += 1
+                if fields:
+                    if not dry_run:
+                        PlayerSpecTopPlayer.objects.filter(pk=row.pk).update(**fields)
+                    stats['updated'] += 1
+                    changed = True
+            return changed
+
+        for (cls, spec), original in groups.items():
+            if dry_run:
+                fill(original.values(), original)
+                continue
+            with transaction.atomic():
+                locked = qs.select_for_update().filter(pk__in=original, class_name=cls, spec_name=spec)
+                changed = fill(locked, original)
+            if changed:
+                SpecDetailAggregationMonitor.refresh_leaderboard_projection(season.pk, cls, spec)
+                stats['specs_refreshed'] += 1
+        return stats
 
     def _parse_rio_talents_from_profile(self, char_data):
         """从 Raider.IO 角色 profile 响应中解析结构化天赋数据"""
