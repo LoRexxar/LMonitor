@@ -236,6 +236,25 @@ class ArticleTranslationServiceTests(SimpleTestCase):
         article.content_blocks_cn = article.content_blocks
         self.assertTrue(svc.needs_translation(article))
 
+    def test_english_units_adjacent_to_chinese(self):
+        for source, translated in (
+            ('for 8 sec. Every 1 sec this totem siphons health', '持续8 sec。该图腾每1 sec从生命值最高的盟友身上吸取生命值'),
+            ('After 8 seconds', '8 sec后'), ('within 10 yards', '10 yd内'),
+            ('After 500 milliseconds', '500 ms后'), ('within 500 ms', '500 ms内'),
+            ('4-piece bonus', '4pc效果'), ('4件套', '4pcs加成'),
+            ('15000 damage', '15k伤害'), ('15000 damage', '15 thousand伤害'),
+        ):
+            with self.subTest(translated=translated):
+                self.assertTrue(has_matching_numbers(source, translated))
+        for source, translated in (
+            ('8秒', '8 secondhand'), ('1分钟', '1 minions'), ('10码', '10 yardsale'),
+            ('500毫秒', '500 msg'), ('15000', '15 kg'), ('4件套', '4pc_game'),
+            ('8秒', '8 sec2'), ('10码', '10 meters外'),
+            ('for 8 sec. Every 1 sec', '持续1 sec。每8 sec从目标吸取生命值'),
+        ):
+            with self.subTest(translated=translated):
+                self.assertFalse(has_matching_numbers(source, translated))
+
     def test_set_piece_abbreviations_keep_count_and_unit_strict(self):
         for suffix in ('4pc', '4pcs', '4p', '4-piece', '4-piece bonus', '4 piece set', '4 PC set'):
             with self.subTest(suffix=suffix):

@@ -338,11 +338,16 @@ _SHORT_ENGLISH_WORDS = {"an", "as", "at", "be", "by", "do", "in", "is", "of", "o
 _NUMBER = re.compile(
     r"(?:(?<![0-9])[+−-])?(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|(?<![0-9])\.[0-9]+)"
 )
+# 英文单位可紧贴中文，但不能截取英文单词或标识符的前缀。
+_EN_END = r"(?![A-Za-z0-9_])"
 _UNIT = re.compile(
-    r"\s*(?:-\s*(?=[A-Za-z]))?(?:(?P<percent>%)|(?P<ms>milliseconds?\b|ms\b|毫秒)|(?P<seconds>seconds?\b|secs?\b|秒(?:钟)?)"
-    r"|(?P<minutes>minutes?\b|mins?\b|分钟|分(?=\s*(?:[0-9]|半)))|(?P<hours>hours?\b|hrs?\b|小时)|(?P<days>days?\b|天)"
-    r"|(?P<months>months?\b|个\s*月)"
-    r"|(?P<yards>yards?\b|yds?\b|码)|(?P<meters>met(?:er|re)s?\b|米))", re.I,
+    r"\s*(?:-\s*(?=[A-Za-z]))?(?:(?P<percent>%)"
+    rf"|(?P<ms>(?:milliseconds?|ms){_EN_END}|毫秒)"
+    rf"|(?P<seconds>sec(?:ond)?s?{_EN_END}|秒(?:钟)?)"
+    rf"|(?P<minutes>min(?:ute)?s?{_EN_END}|分钟|分(?=\s*(?:[0-9]|半)))"
+    rf"|(?P<hours>(?:hour|hr)s?{_EN_END}|小时)|(?P<days>days?{_EN_END}|天)"
+    rf"|(?P<months>months?{_EN_END}|个\s*月)"
+    rf"|(?P<yards>(?:yard|yd)s?{_EN_END}|码)|(?P<meters>met(?:er|re)s?{_EN_END}|米))", re.I,
 )
 _TIME_UNITS = ("months", "days", "hours", "minutes", "seconds", "ms")
 _MAGNITUDE = re.compile(
@@ -437,8 +442,8 @@ _DAMAGE_PERCENT_SUFFIX = re.compile(r"\s*%")
 _DAMAGE_SENTENCE_END = re.compile(r"\([^()]*\)|(?P<boundary>[;；。!！?？]|\.(?![0-9]))")
 _HAN_SET_SUFFIX = r"(?:件套|(?:-\s*)?套装|(?P<short>件)(?=\s*(?:效果|加成|[-—–:;,。.!?、/]|$)))"
 _SET_PIECES = re.compile(
-    r"(?:(?-i:pcs?)\b|p\b(?!\.\s*m\b)|\s*(?:pcs?\s+set\b|-\s*pieces?\b|"
-    rf"pieces?\s+(?:set|bonus)\b|-\s*set(?:\s+bonus)?\b|{_HAN_SET_SUFFIX}))", re.I,
+    rf"(?:(?-i:pcs?){_EN_END}|p{_EN_END}(?!\.\s*m{_EN_END})|\s*(?:pcs?\s+set{_EN_END}|-\s*pieces?{_EN_END}|"
+    rf"pieces?\s+(?:set|bonus){_EN_END}|-\s*set(?:\s+bonus)?{_EN_END}|{_HAN_SET_SUFFIX}))", re.I,
 )
 _WRITTEN_SET_PIECES = re.compile(rf"(?<![一二三四五六七八九十百千])([两二四])(?=\s*{_HAN_SET_SUFFIX})")
 _HAN_IMPLICIT_INTERVAL = re.compile(

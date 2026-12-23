@@ -1003,7 +1003,10 @@ class ArticleTranslationService:
                     [texts[i] for i in selected], [active_scopes[i] for i in selected],
                     [validators[i] for i in selected], glossary, branch, attempts=1, diagnostics=diagnostics,
                     link_terms=[link_terms[i] for i in selected],
-                    prompt_prefix='完整补译整段。原文的阿拉伯数字仍用阿拉伯数字，保留每个数值、单位和内联标签。\n',
+                    prompt_prefix=(
+                        '完整补译整段。保留原文的阿拉伯数字、数值和内联标签，英文时间和距离单位译为中文'
+                        '（如 sec→秒、yd→码）。冠词 a/an 需要表达数量时用汉字“一”，不要新增阿拉伯数字 1。\n'
+                    ),
                 )
                 translated = {i: value for i, value in zip(selected, values) if value}
                 approved.update(translated)
