@@ -350,3 +350,24 @@ class PublishTests(SimpleTestCase):
         self.assertEqual(len(manifest), 40)
         self.assertIn("arena_ulatek_mythic.glb", manifest)
         self.assertEqual(len(assets_3d(CONFIG, manifest)), 40)
+        # 验证上传 OSS 元数据仅使用纯字母数字键 sha256（避免下划线触发 OSS V4 签名不匹配）
+        raw_glb = b"glTF" + b"\x00" * 32
+        gz_glb = publisher_3d.compress_glb(raw_glb)
+        raw_sha = hashlib.sha256(raw_glb).hexdigest()
+        gz_sha = hashlib.sha256(gz_glb).hexdigest()
+        st = publisher_3d.Store.__new__(publisher_3d.Store)
+        st.sdk = Mock()
+        st.client = Mock()
+        st.bucket = "example"
+        st.base = "https://cdn.example.org"
+        head_ok = SimpleNamespace(status_code=200, content_length=len(gz_glb),
+                                  content_type="application/gzip", metadata={"sha256": gz_sha})
+        st.head = Mock(side_effect=[None, head_ok])
+        with patch.object(publisher_3d, "verify_public") as verify_pub:
+            st.ensure("raid-replays/assets/test.glb.gz", gz_glb, raw_sha, gz_sha)
+        st.sdk.PutObjectRequest.assert_called_once_with(
+            bucket="example", key="raid-replays/assets/test.glb.gz", body=gz_glb,
+            content_type="application/gzip", cache_control="public, max-age=31536000, immutable",
+            forbid_overwrite=True, metadata={"sha256": gz_sha},
+        )
+        verify_pub.assert_called_once()

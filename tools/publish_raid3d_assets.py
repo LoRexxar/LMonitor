@@ -106,7 +106,7 @@ class Store:
                 content_type="application/gzip",
                 cache_control="public, max-age=31536000, immutable",
                 forbid_overwrite=True,
-                metadata={"sha256": gz_sha, "raw_sha256": raw_sha},
+                metadata={"sha256": gz_sha},
             ))
             head = self.head(key)
         if (head is None or head.status_code != 200 or head.content_length != len(gz_bytes)
