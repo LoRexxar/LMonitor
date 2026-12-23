@@ -37,6 +37,7 @@ from botend.services.simc_hero_talents import enrich_manifest_with_actual_hero_t
 from botend.services.task_resolver import resolve_task, is_reference_task, TaskResolutionError
 from botend.models import SimulationRun
 from botend.services.simc_attribute_search import advance_attribute_search
+from botend.services.simc_task_service import terminalize_runs_for_failed_task
 
 
 def _composer_identity(frozen_spec):
@@ -278,10 +279,13 @@ class SimcMonitor(BaseScan):
             simc_task.current_status = 3
             simc_task.error_detail = detail
             simc_task.completed_at = timezone.now()
-            self._save_task_fields(
-                simc_task,
-                ['current_status', 'error_detail', 'completed_at', 'ext'],
-            )
+            with transaction.atomic():
+                saved = self._save_task_fields(
+                    simc_task, ['current_status', 'error_detail', 'completed_at', 'ext'],
+                )
+                if saved and simc_task.pk is not None:
+                    terminalize_runs_for_failed_task(
+                        simc_task.pk, reason=detail, completed_at=simc_task.completed_at)
         except Exception as save_err:
             logger.error(f"[SimC Monitor] Failed to persist task error for task {getattr(simc_task, 'id', '-')}: {save_err}")
 
@@ -851,8 +855,7 @@ class SimcMonitor(BaseScan):
                     # Ensure task is marked as failed
                     simc_task.refresh_from_db()
                     if simc_task.current_status != 3:
-                        simc_task.current_status = 3
-                        self._save_task_fields(simc_task, ['current_status'])
+                        self.mark_task_failed(simc_task, detail)
                     return False
 
             finally:
@@ -981,16 +984,13 @@ class SimcMonitor(BaseScan):
                         )
                     except ValueError as exc:
                         logger.error('[SimC Monitor] invalid attribute search task %s: %s', simc_task.id, exc)
-                        SimcTask.objects.filter(
-                            pk=simc_task.pk,
-                            current_status=1,
-                            started_at=claimed_at,
-                        ).update(
-                            current_status=3,
-                            error_detail=str(exc),
-                            completed_at=timezone.now(),
-                            modified_time=timezone.now(),
-                        )
+                        with transaction.atomic():
+                            now = timezone.now()
+                            updated = SimcTask.objects.filter(
+                                pk=simc_task.pk, current_status=1, started_at=claimed_at,
+                            ).update(current_status=3, error_detail=str(exc), completed_at=now, modified_time=now)
+                            if updated == 1:
+                                terminalize_runs_for_failed_task(simc_task.pk, reason=str(exc), completed_at=now)
                         return False
                     if advancement.get('appended') or advancement.get('awaiting'):
                         simc_task.refresh_from_db()

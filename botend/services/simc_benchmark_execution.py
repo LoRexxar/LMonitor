@@ -973,7 +973,7 @@ def _reusable_candidate_tasks_by_coordinate(
             case_rows = list(page.order_by('-execution_id', '-id').distinct().values(
                 'id', 'spec_key', 'scenario_key', 'profile_key', 'execution_id',
                 'execution__status', 'task_id', 'task__profile_id', 'task__apl_id',
-                'task__template_id', 'task__backend_id', 'task__simulation_params',
+                'task__template_id', 'task__backend_id',
             )[:100])
             if not case_rows:
                 break
@@ -996,7 +996,7 @@ def _reusable_candidate_tasks_by_coordinate(
                 if not task_batch:
                     break
                 for row in SimcTask.objects.filter(id__in=task_batch).values(
-                        'id', 'mode_params', 'source_task_id',
+                        'id', 'mode_params', 'source_task_id', 'simulation_params',
                 ).iterator(chunk_size=100):
                     task_rows[row['id']] = row
                     if row['source_task_id'] is not None:
@@ -1042,7 +1042,7 @@ def _reusable_candidate_tasks_by_coordinate(
                     'apl_id': row['task__apl_id'],
                     'template_id': row['task__template_id'],
                     'backend_id': row['task__backend_id'],
-                    'simulation_params': row['task__simulation_params'] or {},
+                    'simulation_params': (task_rows.get(task_id) or {}).get('simulation_params') or {},
                 })
                 if wanted_coordinates is not None and coordinate not in wanted_coordinates:
                     continue

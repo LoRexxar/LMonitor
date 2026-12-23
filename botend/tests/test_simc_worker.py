@@ -1,9 +1,13 @@
+import json
 from datetime import datetime, timedelta
 from io import StringIO
 from unittest.mock import MagicMock, patch
 
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
+from django.db import connection
+from django.db.models import QuerySet
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from botend.controller.plugins.simc.SimcMonitor import SimcMonitor
@@ -375,7 +379,12 @@ class SimcWorkerTests(TestCase):
             sequence=1,
             status='running',
             started_at=stale_at,
+            lease_token_hash='old', lease_instance_id='worker', lease_heartbeat_at=stale_at,
         )
+        pending = SimulationRun.objects.create(task=task, sequence=2, error_detail='既有错误')
+        completed = SimulationRun.objects.create(task=task, sequence=3, status='completed',
+                                                 result_summary={'equipment_effect_validation': {'ok': True}})
+        original = SimulationRun.objects.values().get(pk=completed.pk)
         SimcTask.objects.filter(pk=task.pk).update(modified_time=stale_at)
         worker = SimcWorker(monitor=MagicMock(), poll_interval=0)
 
@@ -388,7 +397,13 @@ class SimcWorkerTests(TestCase):
         old_run.refresh_from_db()
         self.assertEqual(task.current_status, 3)
         self.assertIn('Worker', task.error_detail)
-        self.assertEqual(old_run.status, 'running')
+        self.assertEqual((old_run.status, old_run.completed_at, old_run.error_detail),
+                         ('failed', task.completed_at, task.error_detail))
+        self.assertEqual((old_run.lease_token_hash, old_run.lease_instance_id, old_run.lease_heartbeat_at),
+                         ('', '', None))
+        pending.refresh_from_db()
+        self.assertEqual((pending.status, pending.error_detail), ('failed', '既有错误'))
+        self.assertEqual(SimulationRun.objects.values().get(pk=completed.pk), original)
         rerun.assert_called_once_with(task.id, task.user_id)
         self.assertEqual(retry.current_status, 0)
         self.assertEqual(retry.simulation_runs.count(), 0)
@@ -416,7 +431,9 @@ class SimcWorkerTests(TestCase):
         active_run.refresh_from_db()
         self.assertEqual(task.current_status, 3)
         self.assertIn('重试次数上限', task.error_detail)
-        self.assertEqual(active_run.status, 'running')
+        self.assertEqual(active_run.status, 'failed')
+        self.assertEqual(active_run.completed_at, task.completed_at)
+        self.assertEqual(active_run.error_detail, task.error_detail)
         self.assertEqual(task.simulation_runs.count(), 1)
 
     @override_settings(SIMC_WORKER_STALE_SECONDS=60)
@@ -637,6 +654,118 @@ class SimcWorkerTests(TestCase):
         self.assertEqual(list(retry.simulation_runs.values_list(
             'candidate_key', 'status',
         )), [('baseline', 'pending')])
+
+    def test_worker_and_monitor_fail_only_the_current_claim(self):
+        from botend.services.simc_worker import SimcWorker
+
+        now = timezone.now()
+        for worker, stale in ((True, True), (False, True), (True, False), (False, False)):
+            with self.subTest(worker=worker, stale=stale):
+                task = self.make_task(status=1, started_at=now)
+                run = SimulationRun.objects.create(task=task, status='running')
+                claim = now - timedelta(seconds=1) if stale else now
+                if worker:
+                    SimcWorker(monitor=MagicMock())._mark_unexpected_failure(task, RuntimeError(), claim)
+                else:
+                    monitor = SimcMonitor(None, None)
+                    monitor._active_claim_task_id = task.pk
+                    monitor._active_claim_started_at = claim
+                    monitor.mark_task_failed(task, '执行错误')
+                task.refresh_from_db()
+                run.refresh_from_db()
+                self.assertEqual((task.current_status, run.status), (1, 'running') if stale else (3, 'failed'))
+                self.assertEqual(run.completed_at, task.completed_at)
+
+    def test_invalid_sweep_closes_appended_candidate(self):
+        task = self.make_task()
+        task.mode = 'attribute_sweep'
+        task.save(update_fields=['mode'])
+        SimulationRun.objects.create(task=task, status='completed')
+
+        def invalid(*args, **kwargs):
+            SimulationRun.objects.create(task=task, sequence=2)
+            raise ValueError('轮次异常')
+
+        with patch('botend.controller.plugins.simc.SimcMonitor.advance_attribute_search', side_effect=invalid):
+            self.assertFalse(SimcMonitor(None, None).process_reference_task(task))
+        task.refresh_from_db()
+        self.assertEqual(task.current_status, 3)
+        self.assertEqual(list(task.simulation_runs.order_by('sequence').values_list('status', flat=True)),
+                         ['completed', 'failed'])
+
+    def repair(self, *args):
+        output = StringIO()
+        call_command('repair_simc_zombie_runs', '--json', *args, stdout=output)
+        return json.loads(output.getvalue())
+
+    def test_zombie_repair_is_bounded_and_preserves_evidence_and_live_leases(self):
+        now = timezone.now()
+        old = now - timedelta(days=5)
+        failed, cancelled = self.make_task(status=3), self.make_task(status=5)
+        SimcTask.objects.filter(pk=failed.pk).update(completed_at=old, mode_params={'frozen': 42})
+        agents = [SimcAgent.objects.create(backend=self.backend, host_identifier=f'node-{i}', platform='linux64',
+                                          status=SimcAgent.STATUS_BUSY, last_seen_at=now) for i in range(2)]
+        first = SimulationRun.objects.create(
+            task=failed, status='running', lease_agent=agents[0], lease_instance_id='instance',
+            lease_token_hash='old', lease_expires_at=old, lease_heartbeat_at=old, candidate_params={'a': 1},
+            resource_manifest={'b': 2}, result_summary={'equipment_effect_validation': {'value': 3}})
+        second = SimulationRun.objects.create(task=cancelled, lease_agent=agents[1])
+        third = SimulationRun.objects.create(task=failed, sequence=2, error_detail='原错误', completed_at=old)
+        SimulationRun.objects.create(task=failed, sequence=3, status='running', lease_agent=agents[1],
+                                     lease_expires_at=now + timedelta(hours=1))
+        for status in (0, 1, 2, 4):
+            SimulationRun.objects.create(task=self.make_task(status=status), status='running')
+        all_tasks = list(SimcTask.objects.order_by('id').values())
+        protected = SimulationRun.objects.exclude(pk__in=[first.pk, second.pk, third.pk]).order_by('pk')
+        before = list(protected.values())
+        with CaptureQueriesContext(connection) as queries:
+            preview = self.repair('--batch-size', '1', '--max-batches', '2')
+        self.assertTrue(all(q['sql'].startswith('SELECT') for q in queries))
+        self.assertEqual((preview['scanned'], preview['repaired'], preview['has_more'], preview['next_cursor']),
+                         (2, 0, True, second.pk))
+        self.assertEqual(preview['by_task_status'], {'3': 1, '5': 1})
+        self.assertEqual(preview['by_run_status'], {'pending': 1, 'running': 1})
+        done = self.repair('--apply', '--batch-size', '1', '--max-batches', '2')
+        self.assertEqual(done['repaired'], 2)
+        self.assertEqual(self.repair('--apply', '--after', str(done['next_cursor']))['repaired'], 1)
+        self.assertEqual(self.repair('--apply')['repaired'], 0)
+        self.assertEqual(self.repair()['scanned'], 0)
+        for obj in (first, second, third, *agents):
+            obj.refresh_from_db()
+        self.assertEqual((first.status, first.completed_at, first.error_detail),
+                         ('failed', old, '父任务已失败（僵尸 Run 修复）'))
+        self.assertEqual((first.lease_agent_id, first.lease_instance_id, first.lease_token_hash,
+                          first.lease_expires_at, first.lease_heartbeat_at), (None, '', '', None, None))
+        self.assertEqual((first.candidate_params, first.resource_manifest, first.result_summary),
+                         ({'a': 1}, {'b': 2}, {'equipment_effect_validation': {'value': 3}}))
+        self.assertEqual((second.status, second.error_detail), ('cancelled', '父任务已取消（僵尸 Run 修复）'))
+        self.assertEqual((third.completed_at, third.error_detail), (old, '原错误'))
+        self.assertEqual([a.status for a in agents], [SimcAgent.STATUS_ONLINE, SimcAgent.STATUS_BUSY])
+        self.assertEqual(list(protected.values()), before)
+        self.assertEqual(list(SimcTask.objects.order_by('id').values()), all_tasks)
+
+    def test_zombie_repair_rechecks_under_locks_and_rejects_invalid_bounds(self):
+        tasks = [self.make_task(status=3) for _ in range(3)]
+        runs = [SimulationRun.objects.create(task=task) for task in tasks]
+        lock = QuerySet.select_for_update
+        order = []
+
+        def concurrent(query, **kwargs):
+            order.append(query.model)
+            if query.model is SimcTask:
+                SimcTask.objects.filter(pk=tasks[0].pk).update(current_status=1)
+                SimulationRun.objects.filter(pk=runs[1].pk).update(status='completed')
+                SimulationRun.objects.filter(pk=runs[2].pk).update(lease_expires_at=timezone.now() + timedelta(hours=1))
+            return lock(query, **kwargs)
+
+        with patch.object(QuerySet, 'select_for_update', concurrent):
+            result = self.repair('--apply')
+        self.assertEqual(order, [SimcTask, SimulationRun])
+        self.assertEqual((result['skipped'], result['repaired']), (3, 0))
+        for arg, value in (('--after', '-1'), ('--batch-size', '0'), ('--batch-size', '2001'),
+                           ('--max-batches', '0'), ('--max-batches', '5001')):
+            with self.assertRaises(CommandError):
+                self.repair(arg, value)
 
     def test_management_command_runs_worker_once(self):
         worker = MagicMock()

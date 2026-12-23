@@ -12,10 +12,15 @@ import json
 import re
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Optional, Dict, Any
+from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Case, Q, TextField, Value, When
+from django.db.models.functions import Coalesce
+from django.utils import timezone
 from botend.models import (
+    SimcAgent,
     SimcTask,
     SimulationRun,
     SimcProfile,
@@ -32,6 +37,44 @@ from botend.services.simc_apl.publish import (
 )
 from botend.services.simc_composer import validate_simulation_options
 from botend.services.simc_player_config import normalize_gear_candidate_value
+
+
+RUN_LEASE_RESET = dict(lease_token_hash='', lease_expires_at=None, lease_heartbeat_at=None,
+                       lease_instance_id='', lease_agent=None)
+
+
+def release_idle_run_agents(agent_ids):
+    """调用方已锁定任务和运行记录。仅释放没有其他有效执行租约的忙碌节点。"""
+    if not agent_ids:
+        return
+    agents = list(SimcAgent.objects.select_for_update().filter(
+        pk__in=agent_ids, status=SimcAgent.STATUS_BUSY).order_by('pk').only('last_seen_at'))
+    now = timezone.now()
+    cutoff = now - timedelta(seconds=max(1, int(getattr(settings, 'SIMC_AGENT_ONLINE_TIMEOUT_SECONDS', 90))))
+    busy = set(SimulationRun.objects.filter(
+        lease_agent_id__in=agent_ids, status='running', lease_expires_at__gt=now,
+    ).order_by().values_list('lease_agent_id', flat=True))
+    for agent in agents:
+        if agent.pk not in busy:
+            agent.status = (agent.STATUS_ONLINE if agent.last_seen_at and agent.last_seen_at >= cutoff
+                            else agent.STATUS_DEGRADED)
+            agent.save(update_fields=['status', 'updated_at'])
+
+
+@transaction.atomic
+def terminalize_runs_for_failed_task(task_id, *, reason, completed_at=None):
+    """父任务失败写入成功后，在同一事务内收尾未终结的候选。"""
+    runs = SimulationRun.objects.filter(task_id=task_id, status__in=('pending', 'running'))
+    agents = {pk for pk in runs.select_for_update().order_by('pk').values_list(
+        'lease_agent_id', flat=True) if pk is not None}
+    count = runs.update(
+        status='failed', completed_at=Coalesce('completed_at', Value(completed_at or timezone.now())),
+        error_detail=Case(When(Q(error_detail__isnull=True) | Q(error_detail=''), then=Value(reason)),
+                          default='error_detail', output_field=TextField()),
+        **RUN_LEASE_RESET,
+    )
+    release_idle_run_agents(agents)
+    return count
 
 
 class TaskCreationError(Exception):

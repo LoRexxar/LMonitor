@@ -6,7 +6,9 @@ import tempfile
 from unittest.mock import patch
 
 from django.core.management.base import CommandError
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 
 from botend.management.commands.cleanup_simc_benchmark_history import BACKUP_SCHEMA, Command
 from botend.models import (
@@ -97,6 +99,43 @@ class _FakeOssClient:
 
 
 class SimcBenchmarkCleanupCommandTests(TestCase):
+    def test_summary_orders_light_cases_but_distinguishes_simulation_params(self):
+        from botend.services import simc_benchmark_execution as service
+
+        panel = SimcBenchmarkPanel.objects.create(name='清理', slug='summary', created_by_id=1)
+        backend = SimcBackendBinary.objects.create(identifier='summary', name='测试', current_version='e' * 40)
+        keys = dict(spec_key='mage_frost', scenario_key='single', profile_key='default')
+        expected = {}
+        for i, iterations in enumerate((1000, 2000)):
+            execution = SimcBenchmarkExecution.objects.create(
+                panel=panel, config_hash=str(i) * 64, status=SimcBenchmarkExecution.STATUS_SUCCESS,
+            )
+            task = SimcTask.objects.create(
+                user_id=1, name='清理测试', simc_profile_id=1, backend=backend, mode='comparison',
+                current_status=2, simulation_params={'iterations': iterations},
+                mode_params={'request_manifest': {'candidates': [{'candidate_key': 'baseline', 'candidate_params': {}}]}},
+            )
+            case = SimcBenchmarkCase.objects.create(
+                execution=execution, task=task, status=execution.status, **keys,
+                spec_label='冰法', scenario_label='单体', profile_label='默认', coordinate_hash=str(i) * 64,
+            )
+            SimcBenchmarkResult.objects.create(case=case, candidate_key='baseline', dps=100)
+            coordinate = service._coordinate_input_identity(dict(
+                **keys, profile_id=task.profile_id, apl_id=task.apl_id, template_id=task.template_id,
+                backend_id=backend.pk, simulation_params=task.simulation_params,
+            ))
+            expected[coordinate] = task.pk
+
+        with CaptureQueriesContext(connection) as queries:
+            rows = service._reusable_candidate_tasks_by_coordinate(panel, summary_only=True)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({key: next(iter(group.values()))['task_id'] for key, group in rows.items()}, expected)
+        pages = [q['sql'] for q in queries if SimcBenchmarkCase._meta.db_table in q['sql']
+                 and 'SELECT DISTINCT' in q['sql'] and 'ORDER BY' in q['sql']]
+        self.assertTrue(pages)
+        self.assertNotIn('simulation_params', ' '.join(pages))
+        self.assertEqual(sum('simulation_params' in q['sql'] for q in queries), 1)
+
     def _source_state(self):
         return {
             'content_length': 5,

@@ -17,6 +17,7 @@ from botend.models import (
     SimcBenchmarkPanel, SimcBenchmarkResult, SimcTask, SimulationRun,
 )
 from botend.services import simc_benchmark_scheduler
+from botend.services.simc_task_service import terminalize_runs_for_failed_task
 from botend.services.simc_benchmark_execution import (
     _copy_failed_runs_for_retry, _expected_candidate_keys,
 )
@@ -193,6 +194,8 @@ class SimcWorker:
                                                 and agent.last_seen_at >= online_cutoff
                                                 else agent.STATUS_DEGRADED)
                                 agent.save(update_fields=['status', 'updated_at'])
+                    else:
+                        terminalize_runs_for_failed_task(task.pk, reason=task.error_detail, completed_at=now)
 
                     if attempts < self.max_attempts:
                         try:
@@ -236,17 +239,22 @@ class SimcWorker:
                 logger.exception('[SimC Worker] stale task %s recovery failed', task_id)
         return recovered
 
+    @transaction.atomic
     def _mark_unexpected_failure(self, task, exc, claimed_at):
-        SimcTask.objects.filter(
+        now = timezone.now()
+        reason = 'Unexpected worker error.'
+        updated = SimcTask.objects.filter(
             pk=task.pk,
             current_status=1,
             started_at=claimed_at,
         ).update(
             current_status=3,
-            error_detail='Unexpected worker error.',
-            completed_at=timezone.now(),
-            modified_time=timezone.now(),
+            error_detail=reason,
+            completed_at=now,
+            modified_time=now,
         )
+        if updated == 1:
+            terminalize_runs_for_failed_task(task.pk, reason=reason, completed_at=now)
 
     def _perform_maintenance(self):
         """Run isolated queue maintenance from idle and long-running task paths."""
