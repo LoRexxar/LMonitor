@@ -851,6 +851,17 @@ class WowInstanceChangeReport(models.Model):
     next_attempt_at = models.DateTimeField(null=True)
     published_at = models.DateTimeField(null=True)
 
+    @classmethod
+    def published(cls):
+        # 大原件只读。两个分卷在同一个事务中提交后，原链接改作入口。
+        children = cls.objects.filter(
+            channel=models.OuterRef('channel'), source_id=models.OuterRef('source_id'), status='published',
+        )
+        return cls.objects.filter(status='published').exclude(
+            models.Exists(children.filter(scope='dungeon')), models.Exists(children.filter(scope='raid')),
+            scope='', has_dungeon=True, has_raid=True,
+        )
+
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=['channel', 'source_id', 'scope'], name='wow_instance_scope_unique'),

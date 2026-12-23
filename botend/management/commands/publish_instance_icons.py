@@ -11,6 +11,7 @@ from PIL import Image
 from requests import RequestException
 
 from botend.models import PtrAtlasAsset, WowInstanceChangeReport, WowInstanceIcon
+from botend.services.wow_instance_storage import unpack_document
 from botend.services import wow_instance_change_icons as icons
 from botend.services.journal_source import http_session
 
@@ -66,7 +67,7 @@ def obtain(fid, directory, session, build):
 
 def published_reports(ids):
     # 大 JSON 不参与排序。先物化轻量主键序列，再逐篇读取正文并及时释放。
-    reports = WowInstanceChangeReport.objects.filter(status='published')
+    reports = WowInstanceChangeReport.published()
     keys = reports.order_by('-published_at', '-pk').values_list('pk', flat=True)
     for pk in list(keys.filter(pk__in=ids) if ids else keys[:50]):
         report = reports.filter(pk=pk).only('branch', 'document').order_by().get()
@@ -94,7 +95,7 @@ class Command(BaseCommand):
                 self.stderr.write(f'跳过 #{report.pk}，缺少有效来源')
                 continue
             keys = groups[report.branch, build]
-            for instance in report.document['instances']:
+            for instance in unpack_document(report.document)['instances']:
                 keys.update(icons.identities(instance['units']))
         if not groups:
             raise CommandError('没有可处理的已发布报告')

@@ -12,11 +12,14 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--apply', action='store_true')
+        parser.add_argument('--report-id', type=int, action='append', help='仅处理指定原报告，可重复指定')
 
-    def handle(self, *, apply, **options):
-        reports = WowInstanceChangeReport.objects.filter(
-            status='published', scope='', has_dungeon=True, has_raid=True,
+    def handle(self, *, apply, report_id, **options):
+        reports = WowInstanceChangeReport.published().filter(
+            scope='', has_dungeon=True, has_raid=True,
         )
+        if report_id:
+            reports = reports.filter(pk__in=report_id)
         ids = list(reports.order_by('pk').values_list('pk', flat=True))
         for pk in ids:
             self.split(reports, pk, apply)
@@ -39,8 +42,12 @@ class Command(BaseCommand):
             return
         # 每个来源单独提交。任一分片写入失败时，原报告仍在列表且可接续。
         with transaction.atomic():
-            if not reports.filter(pk=pk, published_at=original.published_at).update(status='archived'):
+            current = reports.filter(pk=pk, published_at=original.published_at)
+            if not current.select_for_update().values_list('pk', flat=True).first():
                 raise CommandError(f'报告 {pk} 发布状态有变，请重新预演')
+            # MySQL 的 FULL 行日志会为一次状态更新写入整份原件的前后镜像。
+            if not any('units_z' in values['document'] for values in fields.values()):
+                WowInstanceChangeReport.objects.filter(pk=pk).update(status='archived')
             for scope, values in fields.items():
                 child = WowInstanceChangeReport.objects.create(
                     branch=original.branch, channel=original.channel, source_id=original.source_id,

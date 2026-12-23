@@ -553,6 +553,58 @@ class InstanceChangeTests(TestCase):
         self.assertEqual([r['public_id'] for r in json.loads(replay.getvalue())['reports']], [c.pk for c in children])
         self.assertEqual(jobs.count(), 3)
 
+    @patch('botend.services.wow_instance_storage.PACK_AT', 1)
+    def test_large_archive_is_read_only_and_packed_reports_support_all_readers(self):
+        from botend.services.wow_instance_storage import unpack_document
+        from botend.management.commands.publish_instance_icons import published_reports
+        event = self.build_event()
+        document = self.mixed_document(event)
+        original = WowInstanceChangeReport.objects.create(
+            channel='build', source_id=event.pk, branch=PTR, status='published',
+            has_raid=True, has_dungeon=True, has_mplus=True, published_at=timezone.now(), document=document)
+        with CaptureQueriesContext(connection) as queries:
+            call_command('split_instance_reports', '--apply', '--report-id', str(original.pk), stdout=StringIO())
+        self.assertFalse(any(q['sql'].startswith('UPDATE') and 'wowinstancechangereport' in q['sql'] for q in queries))
+        call_command('split_instance_reports', '--apply', stdout=StringIO())
+        original.refresh_from_db()
+        self.assertEqual(original.status, 'published')
+        self.assertEqual(WowInstanceChangeReport.objects.count(), 3)
+        parts = list(WowInstanceChangeReport.published().order_by('scope'))
+        self.assertEqual([p.scope for p in parts], ['dungeon', 'raid'])
+        self.assertEqual({p.pk for p in published_reports(None)}, {p.pk for p in parts})
+        for i, part in enumerate(parts):
+            self.assertIn('units_z', part.document)
+            self.assertEqual(unpack_document(part.document)['instances'], [original.document['instances'][i]])
+            url = reverse('portal_wow_instance_change', args=[part.pk])
+            for params in ({}, {'verify': 1, 'fragment': 0}, {'q': part.document['instances'][0]['name']}):
+                expected = 'evidence=0.0.0.0' if 'verify' in params else 'wow-instance-record'
+                self.assertContains(self.client.get(url, params), expected)
+        old_url = reverse('portal_wow_instance_change', args=[original.pk])
+        self.assertContains(self.client.get(old_url), '选择副本改动报告')
+        evidence = self.client.get(old_url, {'evidence': '1.0.0.0'}, follow=True)
+        self.assertContains(evidence, 'SpellEffect #505')
+        self.assertEqual(self.client.get(old_url, {'evidence': '1.0.0.1'}, follow=True).status_code, 404)
+        replay = StringIO()
+        call_command('replay_wow_instance_changes', '--build-event', str(event.pk), '--apply', stdout=replay)
+        self.assertEqual([p['public_id'] for p in json.loads(replay.getvalue())['reports']], [p.pk for p in parts])
+
+    @patch('botend.services.wow_instance_storage.PACK_AT', 1)
+    def test_deferred_scopes_keep_the_packed_body_through_publication(self):
+        from botend.services.wow_instance_publication import publish_pending
+        from botend.services.wow_instance_storage import unpack_document
+        event = self.build_event()
+        document = self.mixed_document(event)
+        with patch('botend.services.wow_instance_publication.make_document', return_value=document):
+            publish('build', event, None, defer=True)
+        frozen = {row.scope: row.document['units_z']
+                  for row in WowInstanceChangeReport.objects.filter(status='pending')}
+        for index, scope in enumerate(('dungeon', 'raid')):
+            self.assertTrue(publish_pending(scope))
+            row = WowInstanceChangeReport.published().get(scope=scope)
+            self.assertEqual(row.document['units_z'], frozen[scope])
+            self.assertEqual(unpack_document(row.document)['instances'], json.loads(json.dumps(
+                [document['instances'][index]])))
+
     def test_management_command_checks_frozen_digest_before_write(self):
         report = self.make_hotfix([fact(1, 'Spell', 999, row(999, Description_lang='未归属'))])
         from django.core.management.base import CommandError
