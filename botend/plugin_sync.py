@@ -30,6 +30,10 @@ def _monitor_task_lease_ttl(lease_seconds=None):
 MONITOR_WORKER_COUNT = 3
 BLIZZARD_BLUEPOST_TASK = 'PortalBlizzardBluepostMonitor'
 BLIZZARD_BLUEPOST_FEED = 'https://us.forums.blizzard.com/en/wow/g/blizzard-tracker/posts.rss'
+INSTANCE_REPORT_TASKS = {
+    'WagoDungeonChangeMonitor': ('instance-report:dungeon', '地下城与大秘境改动报告'),
+    'WagoRaidChangeMonitor': ('instance-report:raid', '团队副本改动报告'),
+}
 LONG_MONITOR_TASKS = (
     'WowDataVersionMonitor', 'MythicDungeonToolsMonitor', 'RioStatisticsMonitor',
     'MaxrollClassGuideMonitor', 'SpecDetailPlayerMonitor',
@@ -478,7 +482,9 @@ def sync_monitortasks_from_plugin_list(
         for idx, plugin_cls in enumerate(plugin_list or []):
             if idx in skip:
                 continue
-            existing = MonitorTask.objects.filter(type=idx).exclude(name=BLIZZARD_BLUEPOST_TASK).first()
+            existing = MonitorTask.objects.filter(type=idx).exclude(
+                name__in=(BLIZZARD_BLUEPOST_TASK, *INSTANCE_REPORT_TASKS),
+            ).first()
             if existing:
                 name = getattr(plugin_cls, "__name__", None) or f"PluginType{idx}"
                 if (existing.name or "").strip() != name:
@@ -508,6 +514,9 @@ def sync_monitortasks_from_plugin_list(
             )
             created += 1
 
+        if 'WagoSkillDiffMonitor' in name_to_idx:
+            created += sync_instance_report_tasks(name_to_idx['WagoSkillDiffMonitor'])
+
         # A distinct target gives the bluepost feed its own lease and clock while
         # retaining the existing PortalPostMonitor dispatch type.
         if 'PortalPostMonitor' in name_to_idx:
@@ -529,4 +538,22 @@ def sync_monitortasks_from_plugin_list(
 
     logger.info(f"[MonitorTask Sync] Done. created={created}, total_plugins={total}, skipped={len(skip)}")
 
+    return created
+
+
+def sync_instance_report_tasks(plugin_type):
+    """复用 Wago 执行器，独立目标分别持有租约和时间表。后续同步保留各自开关与周期。"""
+    wago = MonitorTask.objects.filter(type=plugin_type, name='WagoSkillDiffMonitor').first()
+    if not wago:
+        return 0
+    created = 0
+    for name, (target, notes) in INSTANCE_REPORT_TASKS.items():
+        identity = dict(target=target, type=plugin_type)
+        _, added = MonitorTask.objects.update_or_create(
+            name=name, defaults=identity, create_defaults={
+                **identity, 'notes': notes, 'is_active': wago.is_active, 'env_limit': wago.env_limit,
+                'wait_time': wago.wait_time, 'last_scan_time': wago.last_scan_time,
+            },
+        )
+        created += added
     return created

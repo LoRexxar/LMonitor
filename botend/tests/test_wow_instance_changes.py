@@ -13,7 +13,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
-from botend.models import (MythicDungeon, MythicDungeonAbility, MythicDungeonDataVersion, MythicDungeonEnemy,
+from botend.models import (MonitorTask, MythicDungeon, MythicDungeonAbility, MythicDungeonDataVersion, MythicDungeonEnemy,
                            WowHotfixReport, WowInstanceChangeReport, WowWagoBuildEvent)
 from botend.services.wow_instance_changes import InstanceGraph, build_projection, hotfix_projection, mdt_relations
 from botend.services.wow_instance_publication import process_recent, publish
@@ -95,19 +95,21 @@ def records(document):
 class InstanceChangeTests(TestCase):
     def test_report_list_sorts_only_list_fields_and_reads_summary_for_current_page(self):
         published_at = timezone.now()
-        reports = WowInstanceChangeReport.objects.bulk_create([
+        WowInstanceChangeReport.objects.bulk_create([
             WowInstanceChangeReport(
                 channel='build', source_id=ident, branch=PTR, status='published', title=f'副本报告 {ident}',
                 published_at=published_at, document={'instance_count': ident, 'skill_count': ident * 10},
             ) for ident in range(1, 17)
         ])
+        # MySQL 批量插入不回填自增主键。
+        first_pk = WowInstanceChangeReport.objects.values_list('pk', flat=True).get(source_id=1, channel='build')
         listing = reverse('portal_wow_updates')
         with CaptureQueriesContext(connection) as queries:
             response = self.client.get(listing, {'tab': 'instances', 'instance_page': '2'})
         self.assertEqual(response.status_code, 200)
         page = response.context['report_page']
         self.assertEqual([listed['url'] for listed in page], [
-            reverse('portal_wow_instance_change', args=[reports[0].pk]),
+            reverse('portal_wow_instance_change', args=[first_pk]),
         ])
         self.assertContains(response, '1 座副本')
         self.assertContains(response, '关联 10 个技能')
@@ -117,7 +119,7 @@ class InstanceChangeTests(TestCase):
         summary = next(statement for statement in sql if 'JSON_EXTRACT' in statement)
         self.assertNotIn('document', order)
         self.assertNotIn('ORDER BY', summary)
-        self.assertIn(f'IN ({reports[0].pk})', summary)
+        self.assertIn(f'IN ({first_pk})', summary)
 
     def test_report_streams_records_searches_all_instances_and_loads_one_evidence(self):
         tables = journal()
@@ -443,7 +445,9 @@ class InstanceChangeTests(TestCase):
             process_recent(None, PTR, 'enUS', hotfix_locale='enUS')
             self.assertEqual(publish('build', event, None).pk, queued.pk)
             self.assertEqual(generate.call_count, 3)
-        detail = reverse('portal_wow_instance_change', args=[queued.pk])
+        child = WowInstanceChangeReport.objects.get(channel='build', status='published')
+        self.assertEqual(child.scope, 'raid')
+        detail = reverse('portal_wow_instance_change', args=[child.pk])
         listing = reverse('portal_wow_updates')
         response = self.client.get(listing, {'instance_kind': 'raid', 'instance_branch': PTR, 'instance_q': '101'})
         self.assertContains(response, detail)
@@ -454,6 +458,95 @@ class InstanceChangeTests(TestCase):
         self.assertContains(self.client.get(detail), '核查来源记录')
         self.assertEqual(self.client.get(reverse('portal_wow_instance_change', args=[
             WowInstanceChangeReport.objects.get(channel='hotfix').pk])).status_code, 404)
+
+    def mixed_document(self, event):
+        return build_projection(event, lambda *_: Source(journal()), ['SpellEffect'], lambda *args: [
+            row(404, SpellID=104, EffectBasePointsF=18, Action='added'),
+            row(505, SpellID=101, EffectBasePointsF=22, Action='added'),
+        ])
+
+    def test_independent_build_and_hotfix_jobs_with_one_source_read_and_retry(self):
+        from botend.controller.plugins.wow.WagoSkillDiffMonitor import WagoSkillDiffMonitor
+        from botend.plugin_sync import sync_monitortasks_from_plugin_list, monitor_scope_key
+        from botend.services.wow_instance_publication import publish_pending
+
+        build = self.build_event()
+        hotfix = self.make_hotfix([
+            fact(502, 'SpellMisc', 60, row(60, SpellID=101, Speed=5), before=row(60, SpellID=101, Speed=2)),
+            fact(503, 'SpellMisc', 61, row(61, SpellID=104, Speed=6), before=row(61, SpellID=104, Speed=4)),
+        ])
+        documents = [self.mixed_document(build), hotfix_projection(hotfix, lambda *_: Source(journal()))]
+        base = MonitorTask.objects.create(type=0, name='WagoSkillDiffMonitor', target='wow', env_limit=1)
+        sync_monitortasks_from_plugin_list([WagoSkillDiffMonitor])
+        dungeon = MonitorTask.objects.get(name='WagoDungeonChangeMonitor')
+        raid = MonitorTask.objects.get(name='WagoRaidChangeMonitor')
+        self.assertEqual(len({monitor_scope_key(t) for t in (base, dungeon, raid)}), 3)
+        self.assertEqual((dungeon.env_limit, raid.env_limit), (1, 1))
+        MonitorTask.objects.filter(pk=raid.pk).update(is_active=False, wait_time=7200)
+        sync_monitortasks_from_plugin_list([WagoSkillDiffMonitor])
+        raid.refresh_from_db()
+        self.assertEqual((raid.is_active, raid.wait_time), (False, 7200))
+        base._monitor_task_lease_owner = 'test'
+        jobs = WowInstanceChangeReport.objects
+        with patch('botend.services.wow_instance_publication.make_document', side_effect=documents) as generate:
+            for _ in range(2):
+                process_recent(WagoSkillDiffMonitor(None, base), PTR, 'enUS', hotfix_locale='enUS')
+            self.assertEqual(jobs.filter(status='pending').count(), 4)
+            with patch('botend.services.wow_instance_publication.report_title', side_effect=ValueError('模拟错误')):
+                self.assertFalse(WagoSkillDiffMonitor(None, dungeon).scan(dungeon.target))
+            self.assertEqual(jobs.filter(scope='dungeon', status='retry').count(), 2)
+            self.assertTrue(WagoSkillDiffMonitor(None, raid).scan(raid.target))
+            self.assertEqual(jobs.filter(status='published', scope='raid').count(), 2)
+            self.assertEqual(jobs.filter(status='published', scope='dungeon').count(), 0)
+            jobs.filter(scope='dungeon').update(next_attempt_at=timezone.now())
+            self.assertTrue(publish_pending('dungeon'))
+            self.assertTrue(publish_pending('raid'))
+            self.assertEqual(generate.call_count, 2)
+        self.assertEqual(jobs.filter(status='published').count(), 4)
+        for child in jobs.filter(status='published'):
+            d = child.scope == 'dungeon'
+            self.assertEqual((child.has_dungeon, child.has_mplus, child.has_raid), (d, d, not d))
+            self.assertEqual([i['kind'] for i in child.document['instances']], [child.scope])
+            self.assertEqual([child.document[k] for k in ('instance_count','skill_count','boss_count','record_count')],
+                             [1, 1, 1, 1])
+            self.assertNotIn('齿轮堡' if d else '时光地窟', child.search_text + child.title)
+        for kind, q, expected in [('mplus', '时光地窟', 2), ('raid', '齿轮堡', 2),
+                                  ('dungeon', '齿轮堡', 0), ('raid', '104', 0)]:
+            response = self.client.get(reverse('portal_wow_updates'), {'kind': kind, 'q': q})
+            self.assertEqual(len(response.context['report_page']), expected)
+
+    def test_history_split_replay_and_original_evidence_links(self):
+        event = self.build_event()
+        document = self.mixed_document(event)
+        jobs = WowInstanceChangeReport.objects
+        original = jobs.create(channel='build', source_id=event.pk, branch=PTR, status='published',
+                               has_raid=True, has_dungeon=True, has_mplus=True, published_at=timezone.now(),
+                               document=document)
+        original.refresh_from_db()
+        frozen = original.document
+        call_command('split_instance_reports', stdout=StringIO())
+        self.assertEqual(jobs.count(), 1)
+        for _ in range(2):
+            call_command('split_instance_reports', '--apply', stdout=StringIO())
+        original.refresh_from_db()
+        self.assertEqual(original.status, 'archived')
+        self.assertEqual(original.document, frozen)
+        children = jobs.filter(status='published').order_by('scope')
+        self.assertEqual([c.scope for c in children], ['dungeon', 'raid'])
+        self.assertEqual([c.document['instances'][0] for c in children], frozen['instances'])
+        self.assertTrue(all(c.published_at == original.published_at for c in children))
+        old_url = reverse('portal_wow_instance_change', args=[original.pk])
+        page = self.client.get(old_url)
+        for child in children:
+            self.assertContains(page, reverse('portal_wow_instance_change', args=[child.pk]))
+        evidence = self.client.get(old_url, {'verify': '1', 'evidence': '1.0.0.0'}, follow=True)
+        self.assertEqual(evidence.context['report'].pk, children[1].pk)
+        self.assertContains(evidence, 'SpellEffect #505')
+        self.assertNotContains(evidence, '时光地窟')
+        replay = StringIO()
+        call_command('replay_wow_instance_changes', '--build-event', str(event.pk), '--apply', stdout=replay)
+        self.assertEqual([r['public_id'] for r in json.loads(replay.getvalue())['reports']], [c.pk for c in children])
+        self.assertEqual(jobs.count(), 3)
 
     def test_management_command_checks_frozen_digest_before_write(self):
         report = self.make_hotfix([fact(1, 'Spell', 999, row(999, Description_lang='未归属'))])

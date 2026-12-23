@@ -13,8 +13,8 @@ from django.utils import timezone
 from botend.models import WowHotfixReport, WowInstanceChangeReport, WowWagoBuildEvent
 from botend.services.wago_hotfix_facts import client_baseline_changes
 from botend.services.wow_instance_changes import (
-    BRANCHES, InstanceSource, InstanceSourceUnavailable, build_projection, by_id, hotfix_projection,
-    number, rows_by_change,
+    BRANCHES, KINDS, InstanceSource, InstanceSourceUnavailable, build_projection, by_id, hotfix_projection,
+    instance_summary, number, rows_by_change,
 )
 from botend.services.wow_report_titles import PTR_BRANCHES
 
@@ -93,41 +93,102 @@ def report_title(document):
             f'{MODE_LABELS[document["channel"]]} · {subject}（{count}）')[:255]
 
 
-def publish(channel, source, monitor, *, offline_root=None, replay=False):
-    row, _ = WowInstanceChangeReport.objects.get_or_create(
-        channel=channel, source_id=source.pk, defaults={'branch': source.branch})
+def partition(document):
+    """按归属拆分一次采集的冻结事实，原记录和证据的相对顺序不变。"""
+    groups = {kind: [] for kind in KINDS}
+    for instance in document['instances']:
+        groups[instance['kind']].append(instance)
+    common = {key: document[key] for key in ('channel', 'branch', 'coordinate', 'source_url', 'sources', 'diagnostics')}
+    return {kind: {**common, 'instances': items} for kind, items in groups.items() if items}
+
+
+def report_fields(scope, part, published_at):
+    instances = part['instances']
+    if not instances or any(i['kind'] != scope for i in instances):
+        raise ValueError('副本报告缺少内容或归属不一致')
+    document = {**part, **instance_summary(instances)}
+    return dict(
+        status='published', published_at=published_at, document=document, title=report_title(document),
+        search_text=document['search_text'], has_dungeon=scope == 'dungeon', has_raid=scope == 'raid',
+        has_mplus=scope == 'dungeon' and any(i['mplus'] for i in instances),
+        next_attempt_at=None, error='',
+    )
+
+
+def _notify(branch):
+    if branch in PTR_BRANCHES:
+        from botend.services.ptr_spotlight_extras import write_ptr_spotlight_revision
+        transaction.on_commit(write_ptr_spotlight_revision)
+
+
+def _due(now):
+    return Q(status='pending') | Q(status__in=('processing', 'retry'), next_attempt_at__lte=now)
+
+
+def _claim(jobs, replay=False):
     now = timezone.now()
-    # 正常调度和定向回放共享领取条件。过期工作可接续，旧持有者无法覆盖新结果。
     lease = now + timedelta(hours=1)
-    eligible = Q(status='pending') | Q(status__in=('processing', 'retry'), next_attempt_at__lte=now)
+    eligible = _due(now)
     if replay:
         eligible |= Q(status='retry')
-    claimed = (WowInstanceChangeReport.objects.filter(eligible, pk=row.pk)
-               .update(status='processing', next_attempt_at=lease))
-    if not claimed:
-        return row
-    owner = WowInstanceChangeReport.objects.filter(pk=row.pk, status='processing', next_attempt_at=lease)
-    try:
-        document = make_document(channel, source, monitor, offline_root=offline_root)
-    except (DatabaseError, OSError, ValueError, RuntimeError, KeyError) as exc:
-        owner.update(status='retry', error=str(exc)[:3000],
-                     next_attempt_at=timezone.now() + timedelta(minutes=30))
-        logger.warning('副本报告待重试 channel=%s branch=%s source=%s: %s',
-                       channel, source.branch, source.pk, exc, exc_info=True)
-    else:
-        instances = document['instances']
-        published = owner.update(
-            status='published' if instances else 'empty',
-            next_attempt_at=None, error='', document=document, title=report_title(document),
-            search_text=document['search_text'], published_at=timezone.now() if instances else None,
-            has_dungeon=any(i['kind'] == 'dungeon' for i in instances),
-            has_mplus=any(i['mplus'] for i in instances), has_raid=any(i['kind'] == 'raid' for i in instances),
-        )
-        if published and instances and row.branch in PTR_BRANCHES:
-            from botend.services.ptr_spotlight_extras import write_ptr_spotlight_revision
+    if jobs.filter(eligible).update(status='processing', next_attempt_at=lease):
+        return jobs.filter(status='processing', next_attempt_at=lease)
+    return None
 
-            transaction.on_commit(write_ptr_spotlight_revision)
-    row.refresh_from_db()
+
+def _retry(owner, exc):
+    owner.update(status='retry', error=str(exc)[:3000], next_attempt_at=timezone.now() + timedelta(minutes=30))
+
+
+def publish_pending(scope, *, source=None, replay=False):
+    """每个定时任务仅领取自己的报告，不重新请求原始数据。"""
+    if scope not in KINDS:
+        raise ValueError('未知的副本报告类型')
+    jobs = WowInstanceChangeReport.objects.filter(scope=scope)
+    if source is not None:
+        jobs = jobs.filter(channel=source.channel, source_id=source.source_id)
+    due = _due(timezone.now())
+    if replay:
+        due |= Q(status='retry')
+    success = True
+    for pk in list(jobs.filter(due).order_by('queued_at', 'id').values_list('pk', flat=True)):
+        owner = _claim(jobs.filter(pk=pk), replay)
+        if owner is None:
+            continue
+        try:
+            item = owner.only('branch', 'document').first()
+            if item and owner.update(**report_fields(scope, item.document, timezone.now())):
+                _notify(item.branch)
+        except (DatabaseError, OSError, ValueError, RuntimeError, KeyError) as exc:
+            _retry(owner, exc)
+            logger.exception('副本报告待重试 scope=%s id=%s', scope, pk)
+            success = False
+    return success
+
+
+def publish(channel, source, monitor, *, offline_root=None, replay=False, defer=False):
+    """原始事件只解析一次。没有内容的范围不创建报告，也不占用列表。"""
+    row, _ = WowInstanceChangeReport.objects.get_or_create(
+        channel=channel, source_id=source.pk, scope='', defaults={'branch': source.branch})
+    owner = _claim(WowInstanceChangeReport.objects.filter(pk=row.pk), replay)
+    if owner is not None:
+        try:
+            document = make_document(channel, source, monitor, offline_root=offline_root)
+            parts = partition(document)
+            with transaction.atomic():
+                if owner.update(status='split' if parts else 'empty', next_attempt_at=None, error='',
+                                document={} if parts else document):
+                    for scope, part in parts.items():
+                        WowInstanceChangeReport.objects.create(
+                            channel=channel, source_id=source.pk, branch=source.branch, scope=scope, document=part,
+                        )
+        except (DatabaseError, OSError, ValueError, RuntimeError, KeyError) as exc:
+            _retry(owner, exc)
+            logger.exception('副本来源待重试 channel=%s branch=%s source=%s', channel, source.branch, source.pk)
+        row.refresh_from_db()
+    if not defer and row.status == 'split':
+        for scope in KINDS:
+            publish_pending(scope, source=row, replay=replay)
     return row
 
 
@@ -135,23 +196,25 @@ def process_recent(monitor, branch, locale, *, hotfix_locale, channels=('build',
     """每次扫描每通道各给新事件和已到期重试一个名额。"""
     if branch not in BRANCHES:
         return
+    task = getattr(monitor, 'task', None)
+    defer = bool(getattr(task, '_monitor_task_lease_owner', None) and not getattr(task, '_monitor_task_is_manual', False))
     now = timezone.now()
     selected = tuple(ch for ch in ('build', 'hotfix') if ch in channels)
     for channel, source_locale in (('build', locale), ('hotfix', hotfix_locale)):
         if channel not in selected:
             continue
         originals = sources_for(channel, branch).filter(locale=source_locale)
-        jobs = WowInstanceChangeReport.objects.filter(branch=branch, channel=channel)
+        jobs = WowInstanceChangeReport.objects.filter(branch=branch, channel=channel, scope='')
         # 只在首次启动时回看近期。此后起点固定，排队前的积压也不会过期。
         first_seen = jobs.order_by('queued_at').values_list('queued_at', flat=True).first() or now
         processed = jobs.filter(source_id=OuterRef('pk'))
         new_source = (originals.filter(created_at__gte=first_seen - timedelta(days=14), created_at__lte=now)
                       .filter(~Exists(processed)).order_by('created_at', 'pk').first())
-        due = Q(status='pending') | Q(status__in=('processing', 'retry'), next_attempt_at__lte=now)
+        due = _due(now)
         retry = (jobs.filter(due)
                  .filter(Exists(originals.filter(pk=OuterRef('source_id'))))
                  .order_by('next_attempt_at', 'id').first())
         if new_source:
-            publish(channel, new_source, monitor)
+            publish(channel, new_source, monitor, defer=defer)
         if retry:
-            publish(channel, originals.get(pk=retry.source_id), monitor)
+            publish(channel, originals.get(pk=retry.source_id), monitor, defer=defer)

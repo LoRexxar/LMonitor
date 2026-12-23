@@ -171,7 +171,7 @@ class PtrSpotlightExtrasTests(TestCase):
             self.article('PTR 开发笔记 ' + str(i), publish_time=now-timedelta(days=2, hours=i))
         WowSkillDiffReport.objects.filter(pk=ptr.pk).update(created_at=now-timedelta(minutes=3))
         WowHotfixReport.objects.filter(pk=hotfix.pk).update(created_at=now-timedelta(minutes=4))
-        PtrSpotlightSettings.objects.update(auto_news=False)
+        PtrSpotlightSettings.objects.update_or_create(pk=1, defaults={'auto_news': False, 'enabled': True})
         with patch.object(extras.timezone, 'now', return_value=now):
             self.assertTrue(extras.refresh_ptr_spotlight_extras(allow_ai=False))
             read = resolve(self.path).func

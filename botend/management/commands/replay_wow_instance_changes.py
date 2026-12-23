@@ -7,10 +7,10 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 
 from botend.controller.plugins.wow.WagoSkillDiffMonitor import WagoSkillDiffMonitor
-from botend.models import WowHotfixReport, WowWagoBuildEvent
+from botend.models import WowHotfixReport, WowInstanceChangeReport, WowWagoBuildEvent
 from botend.services.wago_hotfix_source import source_ids_sha256
 from botend.services.wow_instance_changes import get_hotfix_facts
-from botend.services.wow_instance_publication import make_document, publish, report_title, sources_for
+from botend.services.wow_instance_publication import make_document, partition, publish, report_fields, report_title, sources_for
 
 
 class Command(BaseCommand):
@@ -42,14 +42,28 @@ class Command(BaseCommand):
                     raise CommandError('热修冻结事实的数量或摘要不符')
             if options['apply']:
                 row = publish(channel, original, monitor, offline_root=options['source_root'], replay=True)
-                if row.status not in ('published', 'empty'):
+                if row.status not in ('published', 'empty', 'split', 'archived'):
                     raise CommandError(row.error or '报告已由另一进程领取或仍在等待重试')
-                document = row.document
+                if row.status == 'published':
+                    reports = [self._summary(row.document, row.pk)]
+                else:
+                    reports = []
+                    for child in WowInstanceChangeReport.objects.filter(
+                        channel=channel, source_id=original.pk,
+                    ).exclude(scope='').order_by('scope'):
+                        if child.status != 'published':
+                            raise CommandError(child.error or '分组报告尚未发布')
+                        reports.append(self._summary(child.document, child.pk))
             else:
-                row = None
                 document = make_document(channel, original, monitor, offline_root=options['source_root'])
+                reports = [self._summary(report_fields(scope, part, None)['document'])
+                           for scope, part in partition(document).items()]
         except (ValueError, OSError, KeyError) as exc:
             raise CommandError(str(exc)) from exc
+        self.stdout.write(json.dumps({'reports': reports}, ensure_ascii=False))
+
+    @staticmethod
+    def _summary(document, public_id=None):
         examples = [
             {'instance': instance['name'], 'unit': unit['name'], 'spell': spell['name'], 'root_spell_id': spell['id'],
              'spell_id': record['spell_id'],
@@ -59,13 +73,14 @@ class Command(BaseCommand):
             for instance in document['instances'] for unit in instance['units']
             for spell in unit['spells'] for record in spell['records']
         ]
-        self.stdout.write(json.dumps({
+        return {
+            'scope': document['instances'][0]['kind'],
             'title': report_title(document), 'coordinate': document['coordinate'],
             'record_count': document['record_count'], 'instance_count': document['instance_count'],
             'skill_count': document['skill_count'],
             'diagnostics': document['diagnostics'], 'rows': examples,
-            'public_id': row.pk if row and row.status == 'published' else None,
-        }, ensure_ascii=False))
+            'public_id': public_id,
+        }
 
     @staticmethod
     def _original(options):

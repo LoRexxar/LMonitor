@@ -272,6 +272,9 @@ class WagoSkillDiffMonitor(BaseScan):
                 logger.exception('[WagoSkillDiffMonitor] 副本报告调度失败 branch=%s channels=%s', branch, channels)
 
     def scan(self, url):
+        if (url or '').startswith('instance-report:'):
+            from botend.services.wow_instance_publication import publish_pending
+            return publish_pending(url.split(':', 1)[1])
         return self._scan_sources(url)
 
     def scan_builds(self, url=''):
@@ -752,7 +755,8 @@ class WagoSkillDiffMonitor(BaseScan):
         finally:
             if getattr(st, 'hotfix_last_run_status', '') == 'running':
                 try:
-                    close_old_connections()
+                    if not connection.in_atomic_block:
+                        close_old_connections()
                     st.hotfix_last_run_status = 'failed'
                     st.save(update_fields=['hotfix_last_run_status'])
                 except Exception:

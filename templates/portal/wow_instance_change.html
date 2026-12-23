@@ -16,10 +16,11 @@
 <main class="wow-updates-shell wow-instance-document" data-reader{% if selected_anchor != None %} data-start-anchor="instance-{{ selected_anchor }}"{% endif %}>
     <header class="wow-instance-hero">
         <div class="wow-instance-hero-bar">
-            <p class="wow-instance-kicker">{{ branch_name }} · {% if report.channel == 'build' %}版本挖掘{% else %}热修{% endif %} · 副本改动报告</p>
+            <p class="wow-instance-kicker">{{ branch_name }} · {% if report.channel == 'build' %}版本挖掘{% else %}热修{% endif %} · {% if split_choices %}副本{% elif report.has_raid %}团队副本{% elif report.has_mplus %}地下城与大秘境{% else %}地下城{% endif %}</p>
             <a href="{% url 'portal_wow_updates' %}?tab=instances&amp;instance_branch={{ report.branch }}#wow-instance-reports" data-report-loading="正在返回报告列表">返回副本报告列表</a>
         </div>
         <h1>{{ page_title }}</h1>
+        {% if not split_choices %}
         <p class="wow-instance-summary">
             <span><strong>{{ document.instance_count }}</strong> 座副本</span>
             <span><strong>{{ document.boss_count }}</strong> 位首领</span>
@@ -37,8 +38,20 @@
             <time datetime="{{ report.published_at|date:'c' }}">{{ report.published_at|date:'Y-m-d H:i' }}</time>
             {% if document.source_url %}<a href="{{ document.source_url }}">Wago 来源</a>{% endif %}
         </div>
+        {% endif %}
     </header>
-    {% if evidence %}
+    {% if split_choices %}
+    <section class="wow-updates-section">
+        {% for label, pk, title in split_choices %}
+        <article class="wow-updates-report wow-instance-list-row">
+            <div class="wow-report-list-title">
+                <span class="wow-report-label">{% if label == '地下城' %}地下城与大秘境{% else %}{{ label }}{% endif %}</span>
+                <a href="{% url 'portal_wow_instance_change' pk %}{% if old_query %}?{{ old_query }}{% endif %}" data-report-loading>{{ title }}</a>
+            </div>
+        </article>
+        {% endfor %}
+    </section>
+    {% elif evidence %}
     <section class="wow-updates-section wow-instance-evidence" aria-labelledby="instance-evidence-title">
         <div class="wow-updates-section-heading">
             <a class="wow-updates-home" href="?{{ back_query }}#{{ back_anchor }}" data-report-loading="正在返回技能列表">返回技能列表</a>
@@ -109,6 +122,6 @@
     {% endif %}
     {% endif %}
 </main>
-<script src="{% static 'portal/js/wow-instance-reader.js' %}?v=2"></script>
+{% if not split_choices %}<script src="{% static 'portal/js/wow-instance-reader.js' %}?v=2"></script>{% endif %}
 </body>
 </html>

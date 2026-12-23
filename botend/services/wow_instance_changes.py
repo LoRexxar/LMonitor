@@ -495,39 +495,44 @@ class ReportProjection:
                 **row, 'spell_name_original': record_name,
                 'spell_name': spell_display_name(branch, build, row['spell_id'], record_name),
             })
-        output = []
-        search = set()
-        bosses = set()
-        skills = set()
-        for instance in instances.values():
+        output = list(instances.values())
+        for instance in output:
             instance['units'] = list(instance['units'].values())
-            search.add(instance['name'])
             for unit in instance['units']:
                 unit['spells'] = list(unit['spells'].values())
-                search.add(unit['name'])
-                if unit['kind'] == 'boss':
-                    bosses.add((instance['id'], unit['id']))
-                search.update((str(instance['id']), str(unit['id'])))
-                for spell in unit['spells']:
-                    search.add(spell['name'])
-                    if spell['name_original']:
-                        search.add(spell['name_original'])
-                    if spell['id']:
-                        search.add(str(spell['id']))
-                        skills.add(spell['id'])
-                    search.update(str(row['id']) for row in spell['records'])
-                    search.update(str(row['spell_id']) for row in spell['records'] if row['spell_id'])
-                    search.update(row['spell_name'] for row in spell['records'] if row['spell_name'])
-                    search.update(row['spell_name_original'] for row in spell['records'] if row['spell_name_original'])
-            output.append(instance)
-        pure_records = {key[2:-1] for key in self.entries}
         return {
             'channel': self.channel, 'branch': branch, 'coordinate': coordinate, 'source_url': source_url,
-            'instances': output, 'instance_count': len(output), 'boss_count': len(bosses),
-            'record_count': len(pure_records), 'skill_count': len(skills), 'diagnostics': dict(self.diagnostics),
-            'search_text': ' ' + ' '.join(sorted(search)) + ' ',
+            'instances': output, **instance_summary(output), 'diagnostics': dict(self.diagnostics),
             'sources': {build: source.source.manifest for build, source in sources.items()},
         }
+
+
+def instance_summary(instances):
+    """按报告内的归属重新去重。一个来源可关联多个首领，热修不同推送不能合并。"""
+    search, bosses, skills, records = set(), set(), set(), set()
+    for instance in instances:
+        search.update((instance['name'], str(instance['id'])))
+        for unit in instance['units']:
+            search.update((unit['name'], str(unit['id'])))
+            if unit['kind'] == 'boss':
+                bosses.add((instance['id'], unit['id']))
+            for spell in unit['spells']:
+                search.update((spell['name'], spell.get('name_original')))
+                if spell['id']:
+                    skills.add(spell['id'])
+                    search.add(str(spell['id']))
+                for row in spell['records']:
+                    search.update((str(row['id']), row.get('spell_name'), row.get('spell_name_original')))
+                    if row.get('spell_id'):
+                        search.add(str(row['spell_id']))
+                    hotfix = row['evidence'].get('hotfix') or {}
+                    source = hotfix.get('source') or {}
+                    records.add((row['table'], row['id'], row['build'], row['push'], number(source.get('id'))))
+    return {
+        'instance_count': len(instances), 'boss_count': len(bosses),
+        'record_count': len(records), 'skill_count': len(skills),
+        'search_text': ' ' + ' '.join(sorted(filter(None, search))) + ' ',
+    }
 
 
 def rows_by_change(old, new):

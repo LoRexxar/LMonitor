@@ -75,6 +75,25 @@ class SchedulerFixtures:
 
 
 class UnifiedSchedulerAdmissionTests(SchedulerFixtures, TestCase):
+    def test_two_instance_publications_have_independent_clocks_and_leases(self):
+        from LMonitor.config import Monitor_Type_BaseObject_List
+        from botend.controller.plugins.wow.WagoSkillDiffMonitor import WagoSkillDiffMonitor
+
+        idx = Monitor_Type_BaseObject_List.index(WagoSkillDiffMonitor)
+        base = self.task('WagoSkillDiffMonitor', type=idx, target='wow', last_scan_time=self.now)
+        skips = set(range(len(Monitor_Type_BaseObject_List))) - {idx}
+        for count in (2, 0):
+            self.assertEqual(scheduler.sync_monitortasks_from_plugin_list(
+                Monitor_Type_BaseObject_List, skip_indexes=skips), count)
+        dungeon = MonitorTask.objects.get(name='WagoDungeonChangeMonitor')
+        raid = MonitorTask.objects.get(name='WagoRaidChangeMonitor')
+        MonitorTask.objects.filter(pk__in=(dungeon.pk, raid.pk)).update(last_scan_time=self.now - timedelta(hours=2))
+        self.assert_claim(dungeon)
+        self.assert_claim(raid, owner='raid-worker')
+        self.assertIsNone(self.claim())
+        base.refresh_from_db()
+        self.assertEqual(base.last_scan_time, self.now)
+
     def test_blizzard_bluepost_feed_has_its_own_ten_minute_lease(self):
         from LMonitor.config import Monitor_Type_BaseObject_List
         from botend.controller.plugins.portal.PortalPostMonitor import PortalPostMonitor

@@ -833,10 +833,11 @@ class WowTrinketChangeReport(models.Model):
 
 
 class WowInstanceChangeReport(models.Model):
-    """由一个版本事件或一份冻结热修报告派生的副本制品。"""
+    """空范围保存来源领取记录和原始存档，两类副本各自领取及发布。"""
 
     channel = models.CharField(max_length=8)
     source_id = models.PositiveBigIntegerField()
+    scope = models.CharField(max_length=8, default='', db_default='', blank=True)
     branch = models.CharField(max_length=32)
     status = models.CharField(max_length=16, default='pending')
     title = models.CharField(max_length=255, default='')
@@ -852,7 +853,7 @@ class WowInstanceChangeReport(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=['channel', 'source_id'], name='wow_instance_source_unique'),
+            models.UniqueConstraint(fields=['channel', 'source_id', 'scope'], name='wow_instance_scope_unique'),
         ]
         indexes = [
             models.Index(fields=['branch', 'channel', 'status', 'next_attempt_at'],

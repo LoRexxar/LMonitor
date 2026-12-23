@@ -8,7 +8,8 @@ from django.conf import settings
 from django.core.cache.backends.filebased import FileBasedCache
 from django.db.models import F, Func, JSONField, Q, Value
 from django.http import Http404
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views import View
 
 from botend.models import WowInstanceChangeReport
@@ -54,6 +55,51 @@ def _search_reports(reports, query, *, extra=None):
 
 class PortalWowInstanceChangeView(View):
     def get(self, request, report_id):
+        try:
+            return self._read(request, report_id)
+        except Http404:
+            return self._archived(request, report_id)
+
+    def _archived(self, request, report_id):
+        # 收藏的旧链接使用原报告的副本序号。拆分后只重排第一层，证据内部序号不变。
+        old = get_object_or_404(WowInstanceChangeReport.objects.filter(
+            pk=report_id, status='archived', scope='',
+        ).only('branch', 'channel', 'source_id').annotate(
+            ids=_InstanceColumn('id'), kinds=_InstanceColumn('kind'),
+        ))
+        children = {row.scope: row for row in WowInstanceChangeReport.objects.filter(
+            channel=old.channel, source_id=old.source_id, status='published', scope__in=KINDS,
+        ).only('scope', 'title')}
+        params = request.GET.copy()
+        key = 'evidence' if 'evidence' in params else 'fragment'
+        index = None
+        if key in params:
+            pattern = r'[0-9]{1,9}(?:\.[0-9]{1,9}){3}' if key == 'evidence' else r'[0-9]{1,6}'
+            if not re.fullmatch(pattern, params[key]):
+                raise Http404
+            position, _, tail = params[key].partition('.')
+            if int(position) >= len(old.kinds):
+                raise Http404
+            index = int(position)
+            local = old.kinds[:index].count(old.kinds[index])
+            params[key] = f'{local}.{tail}' if key == 'evidence' else str(local)
+        elif 'instance' in params:
+            index = next((i for i, ident in enumerate(old.ids) if str(ident) == params['instance']), None)
+        if index is not None:
+            child = children.get(old.kinds[index])
+            if not child:
+                raise Http404
+            return redirect(reverse('portal_wow_instance_change', args=[child.pk]) + '?' + params.urlencode())
+        choices = [
+            (KINDS[kind], child.pk, instance_report_title(old.branch, old.channel, child.title))
+            for kind, child in sorted(children.items())
+        ]
+        return render(request, 'portal/wow_instance_change.html', {
+            'report': old, 'branch_name': SERVERS[old.branch], 'page_title': '选择副本改动报告',
+            'split_choices': choices, 'old_query': params.urlencode(),
+        })
+
+    def _read(self, request, report_id):
         reports = WowInstanceChangeReport.objects.filter(pk=report_id, status='published')
         params = request.GET.copy()
         evidence_key = params.pop('evidence', [None])[-1]
@@ -222,7 +268,7 @@ class _InstanceColumn(Func):
 
 def _report_summary(reports):
     fields = {f'detail_{key}': F(f'document__{key}') for key in _SUMMARY_FIELDS}
-    return reports.only('branch', 'channel', 'title', 'published_at').annotate(**fields)
+    return reports.only('branch', 'channel', 'title', 'published_at', 'has_dungeon', 'has_raid', 'has_mplus').annotate(**fields)
 
 
 def _detail_summary(report):

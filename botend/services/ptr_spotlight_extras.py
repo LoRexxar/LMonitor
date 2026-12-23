@@ -163,8 +163,12 @@ def _reports():
 
 def _instance_reports():
     eligible = WowInstanceChangeReport.objects.filter(status='published', branch__in=PTR_BRANCHES)
-    selected = [ident for channel in ('build', 'hotfix') for ident in
-                eligible.filter(channel=channel).order_by('-published_at', '-pk').values_list('pk', flat=True)[:REPORTS_PER_TYPE]]
+    # 分别取两类的最近报告，连续的地下城热修不会挤掉团本，反之亦然。
+    selected = [
+        ident for channel in ('build', 'hotfix') for category in ('has_dungeon', 'has_raid')
+        for ident in eligible.filter(channel=channel, **{category: True})
+        .order_by('-published_at', '-pk').values_list('pk', flat=True)[:REPORTS_PER_TYPE]
+    ]
     rows = eligible.filter(pk__in=selected).order_by().annotate(build=F('document__coordinate__to_build')).values(
         'id', 'branch', 'channel', 'title', 'build', 'published_at', 'has_dungeon', 'has_raid', 'has_mplus',
     )

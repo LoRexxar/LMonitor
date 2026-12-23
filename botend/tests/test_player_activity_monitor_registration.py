@@ -8,7 +8,7 @@ from django.test import TestCase
 
 from botend.models import MonitorTask, MonitorTaskLease, PlayerSpecTopPlayer, SeasonMeta
 from botend.plugin_sync import (
-    ISOLATED_MONITOR_TASKS, NIGHT_LANE_TASKS, PORTAL_DATA_SCHEDULED_TASKS,
+    NIGHT_LANE_TASKS, PORTAL_DATA_SCHEDULED_TASKS,
     claim_next_monitor_task, monitor_default_wait_time,
     sync_monitortasks_from_plugin_list,
 )
@@ -40,7 +40,12 @@ class PlayerActivityMonitorRegistrationTests(TestCase):
         self.assertEqual(monitor_default_wait_time(NAME), 600)
         self.assertNotIn(NAME, PORTAL_DATA_SCHEDULED_TASKS)
         self.assertNotIn(NAME, NIGHT_LANE_TASKS)
-        self.assertNotIn(NAME, ISOLATED_MONITOR_TASKS)
+        # 直接验证普通调度池能领取该任务，避免依赖已移除的独立任务清单。
+        plugin, plugins = self.plugin()
+        task = self.task(NAME, plugins.index(plugin))
+        claimed = claim_next_monitor_task(now=self.now, task_names={NAME})
+        self.assertEqual(claimed.pk, task.pk)
+        self.assertFalse(claimed._monitor_task_is_long)
 
     def test_sync_creates_enabled_task_and_preserves_operator_disable(self):
         plugin, plugins = self.plugin()
