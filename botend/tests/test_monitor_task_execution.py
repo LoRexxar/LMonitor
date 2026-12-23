@@ -5,12 +5,50 @@ from contextlib import ExitStack
 from threading import Event
 from unittest.mock import MagicMock, patch
 
-from django.test import TransactionTestCase
+from django.db import OperationalError
+from django.test import SimpleTestCase, TransactionTestCase
 from django.utils import timezone
 
 from botend.models import MonitorTask, MonitorTaskLease
 from botend.plugin_sync import claim_next_monitor_task
 from botend.views import LMonitorCore
+
+
+class MonitorWorkerTests(SimpleTestCase):
+    def test_database_backoff_is_capped_and_resets_after_empty_claim(self):
+        from botend.backend_lifecycle import BackendLifecycle
+        lifecycle = BackendLifecycle(retire_after=0)
+        waits = []
+
+        def wait(seconds):
+            waits.append(seconds)
+            if len(waits) == 7:
+                lifecycle.request_retirement()
+
+        claims = [OperationalError] * 5 + [None, OperationalError]
+        with patch('botend.views.claim_next_monitor_task', side_effect=claims), \
+                patch('botend.views.close_old_connections') as close, \
+                patch.object(lifecycle, 'wait', side_effect=wait):
+            LMonitorCore(lifecycle).scan()
+        self.assertEqual(waits, [10, 20, 40, 60, 60, 10, 10])
+        self.assertEqual(close.call_count, 7 + 6)
+
+    def test_browser_policy_including_inherited_and_indirect_fallbacks(self):
+        from importlib import import_module
+        for area, names in {
+            'portal': ('SpecDetailSeasonMonitor', 'SpecDetailPlayerMonitor', 'SpecDetailRankingMonitor',
+                       'SpecDetailAggregationMonitor', 'PortalPeakSpecRankMonitor', 'PortalMplusCutoffMonitor',
+                       'PortalEventMonitor', 'PortalMplusRunMonitor', 'PortalVideoMonitor'),
+            'wow': ('MaxrollClassGuideMonitor', 'WagoSkillDiffMonitor', 'ngaMonitor', 'WowDailyReportMonitor'),
+        }.items():
+            for name in names:
+                with self.subTest(name=name):
+                    module = import_module(f'botend.controller.plugins.{area}.{name}')
+                    self.assertIs(getattr(module, name).requires_browser, False)
+        from botend.controller.plugins.portal.PortalMythicstatsDpsMonitor import PortalMythicstatsDpsMonitor
+        from botend.controller.plugins.wow.WowTodayMonitor import WowTodayMonitor
+        for plugin in (PortalMythicstatsDpsMonitor, WowTodayMonitor):
+            self.assertTrue(getattr(plugin, 'requires_browser', True))
 
 
 class _FakeHeartbeat:

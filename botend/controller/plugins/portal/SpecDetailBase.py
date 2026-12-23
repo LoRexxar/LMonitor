@@ -19,6 +19,7 @@ from utils.log import logger
 
 class SpecDetailBase(BaseScan):
     """SpecDetail 系列采集器的共享基类"""
+    requires_browser = False
 
     def __init__(self, req, task):
         super().__init__(req, task)

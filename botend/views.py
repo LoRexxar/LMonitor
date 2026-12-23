@@ -239,6 +239,10 @@ class LMonitorCoreBackend:
             while not self.lifecycle.retiring and self.threadpool.get_free_num():
 
                 if i > THREAD_LIMIT_NUM:
+                    if not self.threadpool.alive_thread_list:
+                        logger.error("[LMonitor Core] 线程创建次数超限且无存活采集线程，请求轮换")
+                        self.lifecycle.request_retirement()
+                        return
                     logger.warning("[LMonitor Core] More than {} thread init. stop new Thread.".format(THREAD_LIMIT_NUM))
                     self.lifecycle.wait(10)
                     break
@@ -249,7 +253,7 @@ class LMonitorCoreBackend:
                     logger.info("[LMonitor Core] New Thread {} for LMonitor Core.".format(i))
 
                     self.threadpool.new(botcore.scan)
-                    self.lifecycle.wait(30)
+                    self.lifecycle.wait(2)
 
             # self.threadpool.wait_all_thread()
             self.lifecycle.wait(10)
@@ -388,6 +392,7 @@ class LMonitorCore:
 
     def scan(self):
         os.environ.setdefault('DJANGO_ALLOW_ASYNC_UNSAFE', '1')
+        retry_delay = 10
         while self.lifecycle is None or not self.lifecycle.retiring:
             try:
                 admission = (self.lifecycle.monitor_admission()
@@ -409,6 +414,7 @@ class LMonitorCore:
                         # and may have fenced a source cycle. Dropping it here
                         # would silently consume a daily task without doing it.
                         self._execute_claimed_task(now_task, lease_owner)
+                retry_delay = 10
                 self._wait(10)
 
             except KeyboardInterrupt:
@@ -416,8 +422,10 @@ class LMonitorCore:
                 exit(0)
 
             except OperationalError:
-                logger.error("[Scan] mysql link timeout. wait start.")
-                self._wait(600)
+                close_old_connections()
+                logger.error("[Scan] 数据库连接异常，%s 秒后重试", retry_delay, exc_info=True)
+                self._wait(retry_delay)
+                retry_delay = min(60, retry_delay * 2)
                 continue
 
             except:

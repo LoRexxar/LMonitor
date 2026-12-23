@@ -4,15 +4,23 @@ USR1 请求计划轮换，INT/TERM 为显式停止。数据库续租不是运行
 保留独立有限期限（默认48小时）及清理宽限。异常退出后的恢复仍由原租约协议承担。
 """
 from contextlib import contextmanager
+from datetime import datetime
 import math
 import os
 import signal
 import threading
 import time
+from zoneinfo import ZoneInfo
+
+
+BEIJING = ZoneInfo('Asia/Shanghai')
 
 
 class BackendLifecycle:
-    def __init__(self, *, max_runtime=172800, cleanup_seconds=60, retire_after=None):
+    def __init__(self, *, max_runtime=172800, cleanup_seconds=60, retire_after=None,
+                 wall_clock=None):
+        self._wall_clock = wall_clock or (lambda: datetime.now(BEIJING))
+        self._avoid_night_rotation = os.environ.get('LMONITOR_BACKEND_AVOID_NIGHT_ROTATION', '1') != '0'
         retire_after = float(os.environ.get('LMONITOR_BACKEND_RETIRE_AFTER', '0')
                              if retire_after is None else retire_after)
         if not math.isfinite(retire_after) or retire_after < 0:
@@ -31,8 +39,10 @@ class BackendLifecycle:
 
     @property
     def retirement_requested(self):
-        if self._retire_at is not None and time.monotonic() >= self._retire_at:
-            self._retirement_requested = True
+        if not self._retirement_requested and self._retire_at is not None and time.monotonic() >= self._retire_at:
+            # 夜间双长任务窗口只推迟定时轮换，显式请求仍立即关闭长任务准入。
+            if not self._avoid_night_rotation or self._wall_clock().astimezone(BEIJING).hour >= 6:
+                self._retirement_requested = True
         return self._retirement_requested
 
     @property

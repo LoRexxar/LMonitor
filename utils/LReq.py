@@ -53,20 +53,24 @@ class LReq:
         # 否则在部分网络环境下（例如 wowhead）会出现 403/握手失败导致抓不到正文。
         self.s.trust_env = True
         self.is_chrome = bool(is_chrome and ChromeDriver)
+        self.cs = None
         self.csp = False
         self.current_task = None
         self._cfg = self._get_cfg()
         self._apply_session_proxy()
 
-        if self.is_chrome:
+        if is_chrome and not ChromeDriver:
+            logger.warning("[LReq] ChromeDriver not available, fallback to requests mode")
+
+    def _ensure_chrome(self):
+        if self.is_chrome and self.cs is None:
             try:
                 self.cs = ChromeDriver()
             except Exception:
                 self.is_chrome = False
                 self.cs = None
-                logger.warning("[LReq] ChromeDriver init failed, fallback to requests mode")
-        elif is_chrome and not ChromeDriver:
-            logger.warning("[LReq] ChromeDriver not available, fallback to requests mode")
+                logger.warning("[LReq] ChromeDriver init failed, fallback to requests mode", exc_info=True)
+        return self.cs is not None
 
     def _get_cfg(self):
         if django_settings:
@@ -246,20 +250,14 @@ class LReq:
         time.sleep(sleep_s)
 
     def reset_chrome(self):
-        if not self.is_chrome:
+        if self.cs is None:
             return False
         try:
-            if getattr(self, 'cs', None):
-                self.cs.close_driver()
+            self.cs.close_driver()
         except Exception:
-            pass
-        try:
-            self.cs = ChromeDriver()
-            return True
-        except Exception:
-            self.is_chrome = False
-            self.cs = None
-            return False
+            logger.warning("[LReq] ChromeDriver close failed", exc_info=True)
+        self.cs = None
+        return self._ensure_chrome()
 
     def get(self, url, type='Resp', times=0, *args, **kwargs):
         max_retries = int(self._cfg.get('retries', 1))
@@ -275,7 +273,7 @@ class LReq:
 
             except (urllib3.exceptions.NewConnectionError, requests.exceptions.ConnectionError, urllib3.exceptions.MaxRetryError):
                 logger.warning("[LReq] Request {} error...".format(url))
-                if self.is_chrome:
+                if self.is_chrome and self.cs is not None:
                     self.reset_chrome()
 
             except requests.exceptions.ChunkedEncodingError:
@@ -305,7 +303,7 @@ class LReq:
 
             except (urllib3.exceptions.NewConnectionError, requests.exceptions.ConnectionError, urllib3.exceptions.MaxRetryError):
                 logger.warning("[LReq] Request {} error...".format(url))
-                if self.is_chrome:
+                if self.is_chrome and self.cs is not None:
                     self.reset_chrome()
 
             except requests.exceptions.ChunkedEncodingError:
@@ -347,12 +345,9 @@ class LReq:
         logger.info("[LReq] New request {}".format(url))
         cookies = cookies if cookies else ""
 
-        if not self.is_chrome:
-            if is_origin:
-                return False
-            return self.getResp(url, cookies)
-
         use_proxy = bool(is_proxy) if is_proxy is not None else self._is_task_proxy_enabled()
+        if not self.is_chrome or (not use_proxy and not self._ensure_chrome()):
+            return False if is_origin else self.getResp(url, cookies)
 
         if use_proxy:
             self._ensure_proxy_chrome()
@@ -400,10 +395,14 @@ class LReq:
         return r.content
 
     def close_driver(self):
-        if getattr(self, "cs", None):
-            self.cs.close_driver()
-        if getattr(self, "csp", None):
-            self.csp.close_driver()
+        cs, csp = self.cs, self.csp
+        self.cs, self.csp = None, False
+        try:
+            if cs is not None:
+                cs.close_driver()
+        finally:
+            if csp:
+                csp.close_driver()
 
 
 if __name__ == "__main__":

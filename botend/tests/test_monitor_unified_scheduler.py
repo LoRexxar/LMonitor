@@ -341,7 +341,7 @@ class UnifiedSchedulerAdmissionTests(SchedulerFixtures, TestCase):
 
 class UnifiedWorkerStartupTests(TestCase):
     @override_settings(MONITOR_TASK_AUTO_SYNC_PLUGINS=False)
-    def test_backend_starts_exactly_three_unfiltered_ordinary_execution_workers(self):
+    def run_backend(self):
         registry = ModuleType('LMonitor.config')
         registry.Monitor_Type_BaseObject_List = []
         with patch.dict('sys.modules', {'LMonitor.config': registry}):
@@ -386,6 +386,14 @@ class UnifiedWorkerStartupTests(TestCase):
             ):
                 stack.enter_context(patch('botend.services.{}.{}'.format(module, function), return_value=None))
             views.LMonitorCoreBackend(lifecycle=lifecycle)
+        isolated.assert_not_called()
+        lifecycle.drain_threads.assert_called_once()
+        return views, pool, submitted, waits, lifecycle
+
+    def test_backend_starts_exactly_three_unfiltered_ordinary_execution_workers(self):
+        views, pool, submitted, waits, lifecycle = self.run_backend()
+        self.assertEqual(waits[:3], [2, 2, 2])
+        lifecycle.request_retirement.assert_not_called()
         self.assertEqual(pool.max_thread_num, 3)
         self.assertEqual(len(submitted), 3)
         self.assertEqual(len({id(target.__self__) for target, _, _ in submitted}), 3)
@@ -393,8 +401,13 @@ class UnifiedWorkerStartupTests(TestCase):
             self.assertIs(target.__func__, views.LMonitorCore.scan)
             self.assertEqual(args, ())
             self.assertEqual(kwargs, {}, 'ordinary workers must not have per-class filters')
-        isolated.assert_not_called()
-        lifecycle.drain_threads.assert_called_once()
+
+    def test_exhausted_starts_without_live_workers_request_retirement(self):
+        with patch('botend.views.THREAD_LIMIT_NUM', 0):
+            _, _, submitted, waits, lifecycle = self.run_backend()
+        self.assertEqual(len(submitted), 1)
+        self.assertEqual(waits, [2])
+        lifecycle.request_retirement.assert_called_once_with()
 
 
 @skipUnless(connection.vendor == 'mysql', 'Requires real InnoDB row locks; SQLite is not concurrency evidence')

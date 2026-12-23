@@ -73,6 +73,9 @@ def _positive_setting(name, default):
 
 
 class WagoSkillDiffMonitor(BaseScan):
+    # 热修页面按需创建独立浏览器，无需调度器另配。
+    requires_browser = False
+
     FAILURE_RETRY_DELAY = timedelta(minutes=30)
     HOTFIX_AUTO_SEGMENT = 'hotfix_auto_segment'
     HOTFIX_AUTO_OBSERVED_TIP = 'hotfix_auto_observed_tip'

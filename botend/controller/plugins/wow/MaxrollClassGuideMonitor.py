@@ -5,6 +5,8 @@ from utils.log import logger
 
 
 class MaxrollClassGuideMonitor(BaseScan):
+    requires_browser = False
+
     default_is_active = False
     default_target = 'https://maxroll.gg/wow/class-guides'
 

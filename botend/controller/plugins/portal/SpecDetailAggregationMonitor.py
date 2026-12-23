@@ -137,6 +137,7 @@ def _log_aggregation_failure(exc, *, cycle, phase, spec):
 
 
 class SpecDetailAggregationMonitor(BaseScan):
+    requires_browser = False
 
     def __init__(self, req, task):
         super().__init__(req, task)

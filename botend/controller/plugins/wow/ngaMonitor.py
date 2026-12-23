@@ -23,6 +23,8 @@ class ngaMonitor(BaseScan):
     """
     nga监控
     """
+    requires_browser = False
+
     def __init__(self, req, task):
         super().__init__(req, task)
 

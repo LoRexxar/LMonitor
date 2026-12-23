@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[2]
 ORDINARY_LABELS = ('ordinary-0', 'ordinary-1', 'ordinary-2')
@@ -81,7 +82,8 @@ class BackendRetirementAdmissionTests(unittest.TestCase):
         from botend.backend_lifecycle import BackendLifecycle
         clock = [0]
         with patch('botend.backend_lifecycle.time.monotonic', side_effect=lambda: clock[0]):
-            life = BackendLifecycle(retire_after=10, max_runtime=20)
+            life = BackendLifecycle(retire_after=10, max_runtime=20,
+                                    wall_clock=lambda: datetime(2026, 1, 1, 4, tzinfo=timezone.utc))
             with life.monitor_admission() as permit:
                 permit.classify(is_long=True)
                 clock[0] = 10
@@ -91,6 +93,47 @@ class BackendRetirementAdmissionTests(unittest.TestCase):
                 self.assertTrue(life.retiring)
                 with life.monitor_admission() as refused:
                     self.assertIsNone(refused)
+
+    def test_automatic_rotation_waits_until_beijing_six_but_explicit_request_does_not(self):
+        from unittest.mock import patch
+        from botend.backend_lifecycle import BackendLifecycle
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop('LMONITOR_BACKEND_AVOID_NIGHT_ROTATION', None)
+        with patch('botend.backend_lifecycle.time.monotonic', return_value=0) as clock:
+            midnight = datetime(2026, 1, 1, 16, tzinfo=timezone.utc)
+            now = midnight
+            life = BackendLifecycle(retire_after=1, wall_clock=lambda: now)
+            manual = BackendLifecycle(retire_after=1, wall_clock=lambda: now)
+            clock.return_value = 1
+            with life.monitor_admission() as permit:
+                self.assertTrue(permit.allow_long_tasks)
+                permit.classify(is_long=True)
+                # Windows 没有 SIGUSR1，捕获实际注册的处理器，不向测试进程发送信号。
+                handlers = {}
+                with patch.object(signal, 'SIGUSR1', 10, create=True), \
+                        patch.object(signal, 'signal', side_effect=handlers.setdefault):
+                    manual.install_signal_handlers()
+                    handlers[signal.SIGUSR1](signal.SIGUSR1, None)
+                self.assertTrue(manual.retiring)
+                now = midnight.replace(hour=21, minute=59, second=59)
+                self.assertFalse(life.retirement_requested)
+                now = midnight.replace(hour=22)
+                self.assertTrue(life.retirement_requested)
+                with life.monitor_admission() as short:
+                    self.assertFalse(short.allow_long_tasks)
+            self.assertTrue(life.retiring)
+
+    def test_one_second_rotation_can_run_during_beijing_night(self):
+        from unittest.mock import patch
+        from botend.backend_lifecycle import BackendLifecycle
+        night = datetime(2026, 1, 1, 19, tzinfo=timezone.utc)  # 北京时间次日 03:00
+        with patch.dict(os.environ, LMONITOR_BACKEND_AVOID_NIGHT_ROTATION='0',
+                        LMONITOR_BACKEND_RETIRE_AFTER='1'), \
+                patch('botend.backend_lifecycle.time.monotonic', return_value=0) as clock:
+            life = BackendLifecycle(wall_clock=lambda: night)
+            self.assertFalse(life.retiring)
+            clock.return_value = 1
+            self.assertTrue(life.retiring)
 
 
 # No signal mocks: this process imports the production admission/retirement code.
@@ -284,6 +327,7 @@ class BackendRetirementProcessTests(unittest.TestCase):
 
     def launch(self, mode='slow', supervisor=True):
         env = dict(os.environ, PYTHONPATH=str(ROOT), RESTART_INTERVAL='1',
+                   LMONITOR_BACKEND_AVOID_NIGHT_ROTATION='0',
                    LMONITOR_BACKEND_RETIRE_AFTER='0',
                    CHECK_INTERVAL='.05', STOP_GRACE_SECONDS='.2',
                    BACKEND_LOCK_FILE=str(Path(self.tmp.name) / 'supervisor.lock'))
