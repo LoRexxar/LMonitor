@@ -10,6 +10,7 @@ from botend.controller.plugins.wow.WagoSkillDiffMonitor import WagoSkillDiffMoni
 from botend.models import WowHotfixReport, WowInstanceChangeReport, WowWagoBuildEvent
 from botend.services.wago_hotfix_source import source_ids_sha256
 from botend.services.wow_instance_changes import get_hotfix_facts
+from botend.services.wow_instance_storage import unpack_document
 from botend.services.wow_instance_publication import make_document, partition, publish, report_fields, report_title, sources_for
 
 
@@ -44,7 +45,7 @@ class Command(BaseCommand):
                 row = publish(channel, original, monitor, offline_root=options['source_root'], replay=True)
                 if row.status not in ('published', 'empty', 'split', 'archived'):
                     raise CommandError(row.error or '报告已由另一进程领取或仍在等待重试')
-                if row.status == 'published':
+                if row.status == 'published' and WowInstanceChangeReport.published().filter(pk=row.pk).exists():
                     reports = [self._summary(row.document, row.pk)]
                 else:
                     reports = []
@@ -64,6 +65,7 @@ class Command(BaseCommand):
 
     @staticmethod
     def _summary(document, public_id=None):
+        document = unpack_document(document)
         examples = [
             {'instance': instance['name'], 'unit': unit['name'], 'spell': spell['name'], 'root_spell_id': spell['id'],
              'spell_id': record['spell_id'],

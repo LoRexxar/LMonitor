@@ -15,6 +15,7 @@ from django.views import View
 from botend.models import WowInstanceChangeReport
 from botend.services.simc_benchmark_result_snapshot import _lock
 from botend.services.wow_instance_changes import KINDS
+from botend.services.wow_instance_storage import unpack_units
 from botend.services.wow_report_titles import SERVERS, instance_report_title
 from botend.services.wow_instance_spell_names import (
     accepted_source_name, catalogue, frozen_root_names, frozen_record_names,
@@ -46,7 +47,7 @@ def _search_reports(reports, query, *, extra=None):
             aliases |= Q(search_text__contains=f' {ident} ', search_text__icontains=original)
     if aliases:
         candidates = reports.filter(aliases, branch=branch).exclude(text_match).order_by().only('pk', 'branch').annotate(
-            search_rows=_SearchRows(),
+            search_rows=_SearchRows(), packed=F('document__units_z'),
         )
         ids = [report.pk for report in candidates.iterator() if _has_localized_spell(report, folded)]
         direct |= Q(pk__in=ids)
@@ -63,13 +64,15 @@ class PortalWowInstanceChangeView(View):
     def _archived(self, request, report_id):
         # 收藏的旧链接使用原报告的副本序号。拆分后只重排第一层，证据内部序号不变。
         old = get_object_or_404(WowInstanceChangeReport.objects.filter(
-            pk=report_id, status='archived', scope='',
+            pk=report_id, status__in=('published', 'archived'), scope='', has_raid=True, has_dungeon=True,
         ).only('branch', 'channel', 'source_id').annotate(
             ids=_InstanceColumn('id'), kinds=_InstanceColumn('kind'),
         ))
         children = {row.scope: row for row in WowInstanceChangeReport.objects.filter(
             channel=old.channel, source_id=old.source_id, status='published', scope__in=KINDS,
         ).only('scope', 'title')}
+        if children.keys() != KINDS.keys():
+            raise Http404
         params = request.GET.copy()
         key = 'evidence' if 'evidence' in params else 'fragment'
         index = None
@@ -105,7 +108,7 @@ class PortalWowInstanceChangeView(View):
         })
 
     def _read(self, request, report_id):
-        reports = WowInstanceChangeReport.objects.filter(pk=report_id, status='published')
+        reports = WowInstanceChangeReport.published().filter(pk=report_id)
         params = request.GET.copy()
         evidence_key = params.pop('evidence', [None])[-1]
         query = params.get('q', '').strip()[:120]
@@ -249,6 +252,19 @@ def _search_instances(report, projection=_SEARCH_LEVELS):
                 collection.append(part)
             if child:
                 collection = collection[position - 1][child]
+    if report.packed:
+        bodies = report.packed if isinstance(report.packed, list) else [report.packed]
+        for instance, body in zip(instances, bodies, strict=True):
+            instance['units'] = unpack_units(body)
+            for unit in instance['units']:
+                for spell in unit['spells']:
+                    for record in spell['records']:
+                        # 缓存只保留阅读投影，原始证据由单条核查入口按需提取。
+                        evidence = record.pop('evidence')
+                        record['has_after_relations'] = bool(evidence.get('after_relations'))
+                        for field, path in _PATHS.items():
+                            side = path.split('.')[1]
+                            record[field] = (evidence.get(side) or {}).get('EffectIndex')
     return instances
 
 
@@ -281,8 +297,10 @@ def _detail_summary(report):
 
 
 def _project_reader(reports, index=None):
+    packed = 'document__units_z' if index is None else f'document__units_z__{index}'
     row = get_object_or_404(reports.only('pk').annotate(
-        search_rows=_SearchRows(reader=True, instance=index), target_build=F('document__coordinate__to_build')))
+        search_rows=_SearchRows(reader=True, instance=index), packed=F(packed),
+        target_build=F('document__coordinate__to_build')))
     instances = _search_instances(row, _READER_LEVELS)
     for instance in instances:
         instance['target_build'] = row.target_build
@@ -566,8 +584,16 @@ def _instance_evidence(reports, key):
     report = get_object_or_404(_report_summary(reports).annotate(
         evidence_instance=F(f'{instance}__name'), evidence_unit=F(f'{unit}__name'),
         evidence_record=F(f'{unit}__spells__{s}__records__{r}'),
+        packed=F(f'document__units_z__{i}'),
     ))
     row = report.evidence_record
+    if report.packed:
+        try:
+            unit = unpack_units(report.packed)[u]
+            report.evidence_unit = unit['name']
+            row = unit['spells'][s]['records'][r]
+        except IndexError:
+            raise Http404
     if row is None:
         raise Http404
     return report, {

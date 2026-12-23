@@ -87,7 +87,7 @@ def report_index(request):
     builds = WowSkillDiffReport.objects.exclude(content_md='', content_html_path='')
     hotfixes = WowHotfixReport.objects.filter(collection_complete=True, class_spell_count__gt=0).exclude(
         class_content_html_path='')
-    instances = WowInstanceChangeReport.objects.filter(status='published')
+    instances = WowInstanceChangeReport.published()
     trinkets = WowTrinketChangeReport.objects.all()
     if branch:
         selected = PTR_BRANCHES if branch == 'ptr' else (branch,)

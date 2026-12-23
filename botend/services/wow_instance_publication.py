@@ -17,6 +17,7 @@ from botend.services.wow_instance_changes import (
     instance_summary, number, rows_by_change,
 )
 from botend.services.wow_report_titles import PTR_BRANCHES
+from botend.services.wow_instance_storage import pack_document, unpack_document
 
 
 logger = logging.getLogger(__name__)
@@ -103,12 +104,14 @@ def partition(document):
 
 
 def report_fields(scope, part, published_at):
-    instances = part['instances']
+    instances = unpack_document(part)['instances']
     if not instances or any(i['kind'] != scope for i in instances):
         raise ValueError('副本报告缺少内容或归属不一致')
-    document = {**part, **instance_summary(instances)}
+    summary = instance_summary(instances)
+    document = {**pack_document(part), **summary}
     return dict(
-        status='published', published_at=published_at, document=document, title=report_title(document),
+        status='published', published_at=published_at, document=document,
+        title=report_title({**document, 'instances': instances}),
         search_text=document['search_text'], has_dungeon=scope == 'dungeon', has_raid=scope == 'raid',
         has_mplus=scope == 'dungeon' and any(i['mplus'] for i in instances),
         next_attempt_at=None, error='',
@@ -174,7 +177,7 @@ def publish(channel, source, monitor, *, offline_root=None, replay=False, defer=
     if owner is not None:
         try:
             document = make_document(channel, source, monitor, offline_root=offline_root)
-            parts = partition(document)
+            parts = {scope: pack_document(part) for scope, part in partition(document).items()}
             with transaction.atomic():
                 if owner.update(status='split' if parts else 'empty', next_attempt_at=None, error='',
                                 document={} if parts else document):

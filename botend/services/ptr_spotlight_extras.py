@@ -162,7 +162,7 @@ def _reports():
 
 
 def _instance_reports():
-    eligible = WowInstanceChangeReport.objects.filter(status='published', branch__in=PTR_BRANCHES)
+    eligible = WowInstanceChangeReport.published().filter(branch__in=PTR_BRANCHES)
     # 分别取两类的最近报告，连续的地下城热修不会挤掉团本，反之亦然。
     selected = [
         ident for channel in ('build', 'hotfix') for category in ('has_dungeon', 'has_raid')
