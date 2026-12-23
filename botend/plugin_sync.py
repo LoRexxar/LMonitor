@@ -61,9 +61,10 @@ PORTAL_DATA_SCHEDULED_TASKS = frozenset(PORTAL_DATA_SCHEDULE_HOURS_BY_TASK)
 PORTAL_DATA_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 PORTAL_MONITOR_TASK_PRIORITY = {
-    # 同时到期时优先短周期榜单，普通池统一限制并发。
+    # 同时到期时优先短周期榜单与文章翻译，普通池统一限制并发。
     "PortalPeakSpecRankMonitor": 0,
     "SpecDungeonDpsRankingMonitor": 5,
+    "PortalArticleTranslateMonitor": 8,
     "SpecDetailPlayerMonitor": 10,
     "SpecDetailRankingMonitor": 20,
     "SpecDetailAggregationMonitor": 30,
@@ -77,6 +78,8 @@ def monitor_default_wait_time(name):
     if name == 'AdventureJournalMonitor':
         return 604800  # 保留历史 type=35 的间隔；任务默认关闭且只允许手动刷新。
 
+    if name == "PortalArticleTranslateMonitor":
+        return 300  # 5m；及时补齐采集预算外的新闻/蓝贴与富文漏译段。
     if name == BLIZZARD_BLUEPOST_TASK:
         return 600
     if name in {"PortalPeakSpecRankMonitor", "PlayerRaiderIOActivityMonitor"}:
@@ -170,6 +173,10 @@ def monitor_task_due_at(task, now=None):
         last_scan_time = timezone.make_aware(last_scan_time, PORTAL_DATA_TIMEZONE)
     wait_time = int(getattr(task, "wait_time", monitor_default_wait_time(task.name)) or 0)
     progress = {}
+    if task.name == 'PortalArticleTranslateMonitor':
+        flag = str(getattr(task, 'flag', '') or '')
+        if flag.startswith('article-rich-gap:') and flag.partition(':')[2].partition(':')[2].strip():
+            wait_time = min(wait_time, 120)
     if task.name == 'PlayerRaiderIOActivityMonitor':
         try:
             progress = json.loads(getattr(task, 'flag', '') or '{}')

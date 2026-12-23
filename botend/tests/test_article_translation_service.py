@@ -748,11 +748,11 @@ class ArticleTranslationServiceTests(SimpleTestCase):
             {"type": "image", "url": "https://example.com/a.png", "alt": "A"},
             {"type": "list_item", "text": "Warrior changes.", "ordered": False},
         ])
+        engine = FakeEngine([
+            json.dumps(["职业", "恶魔猎手改动。", "战士改动。"], ensure_ascii=False),
+        ])
         svc = ArticleTranslationService(
-            engine=FakeEngine([
-                json.dumps(["旧字段-职业", "旧字段-恶魔猎手", "旧字段-战士"], ensure_ascii=False),
-                json.dumps(["职业", "恶魔猎手改动。", "战士改动。"], ensure_ascii=False),
-            ]),
+            engine=engine,
             sleep_func=lambda _: None,
         )
 
@@ -760,12 +760,120 @@ class ArticleTranslationServiceTests(SimpleTestCase):
         translated_blocks = loads_blocks(article.content_blocks_cn)
 
         self.assertTrue(ok)
+        self.assertEqual(len(engine.prompts), 1)
         self.assertEqual(len(translated_blocks), 4)
         self.assertEqual(translated_blocks[0]["text"], "职业")
         self.assertEqual(translated_blocks[1]["text"], "恶魔猎手改动。")
         self.assertEqual(translated_blocks[2]["type"], "image")
         self.assertEqual(translated_blocks[3]["text"], "战士改动。")
+        self.assertEqual(
+            json.loads(article.content_cn),
+            [
+                {"original": "Classes", "translated": "职业"},
+                {"original": "Demon Hunter changes.", "translated": "恶魔猎手改动。"},
+                {"original": "Warrior changes.", "translated": "战士改动。"},
+            ],
+        )
         self.assertEqual(article.saved_fields, [["content_cn", "content_blocks_cn"]])
+
+    def test_standalone_set_prefix_implicit_interval_and_verbal_multiplier_pass_number_check(self):
+        # 复现线上 #56300 与 #55942 的真实套装描述与倍数句式。
+        two_set = (
+            "⟦TAG_1⟧2-Set⟦/TAG_1⟧ - When you use Healing Stream Totem, summon a Shadow Conduit Totem "
+            "nearby for 8 sec. Every 1 sec this totem siphons health."
+        )
+        four_set = (
+            "⟦TAG_1⟧4-Set⟦/TAG_1⟧ - 400% of the healing done by Shadow Conduit Totem is accumulated, "
+            "up to 150% of your total Health, spread among up to 5 allies."
+        )
+        doubles_sentence = (
+            "Here are all the recent items discovered from the raids, including an item that doubles "
+            "healing power after standing still for 5 seconds!"
+        )
+        self.assertTrue(has_matching_numbers(
+            two_set, "⟦TAG_1⟧2件套⟦/TAG_1⟧ - 使用治疗之泉图腾时召唤暗影导管图腾，持续8秒。每秒吸取生命值。"
+        ))
+        self.assertTrue(has_matching_numbers(
+            two_set, "⟦TAG_1⟧两件套⟦/TAG_1⟧ - 使用治疗之泉图腾时召唤暗影导管图腾，持续8秒。每1秒吸取生命值。"
+        ))
+        self.assertFalse(has_matching_numbers(
+            two_set, "⟦TAG_1⟧2件套⟦/TAG_1⟧ - 持续1秒。每8秒吸取生命值。"
+        ))
+        self.assertTrue(has_matching_numbers(
+            four_set, "⟦TAG_1⟧4件套⟦/TAG_1⟧ - 暗影导管图腾治疗量的400%会被储存，最高达到总生命值的150%，分摊给最多5名盟友。"
+        ))
+        self.assertTrue(has_matching_numbers(
+            four_set, "⟦TAG_1⟧四件套⟦/TAG_1⟧ - 暗影导管图腾治疗量的400%会被储存，最高达到总生命值的150%，分摊给最多5名盟友。"
+        ))
+        self.assertFalse(has_matching_numbers(
+            four_set, "⟦TAG_1⟧2件套⟦/TAG_1⟧ - 暗影导管图腾治疗量的400%会被储存，最高达到总生命值的150%，分摊给最多5名盟友。"
+        ))
+        self.assertTrue(has_matching_numbers(
+            doubles_sentence, "以下是最新发现的团本物品，包括一件站立不动5秒后使治疗效果提升至2倍的物品！"
+        ))
+        self.assertTrue(has_matching_numbers(
+            doubles_sentence, "以下是最新发现的团本物品，包括一件站立不动5秒后使治疗效果翻倍的物品！"
+        ))
+        self.assertFalse(has_matching_numbers(
+            doubles_sentence, "以下是最新发现的团本物品，包括一件站立不动5秒后使治疗效果提升至3倍的物品！"
+        ))
+        # DPS -> 每秒伤害不应误触发隐式 1 秒间隔匹配。
+        self.assertTrue(has_matching_numbers("Increases DPS by 5%.", "每秒伤害提高5%。"))
+
+    def test_non_bluepost_title_rejects_untranslated_echo_and_flags_retranslation(self):
+        glossary = WowNewsGlossary.from_trusted_pairs([
+            ("Mage", "法师"),
+            ("WoW: Forever", "《魔兽世界》：“无限”"),
+        ])
+        engine = FakeEngine([
+            "Another ⟦WOWTERM_001⟧ Gold Farm Removed - Shaper's Terrace Hotfixed in ⟦WOWTERM_002⟧",
+            "又一个⟦WOWTERM_001⟧刷金点被移除 - 塑形者露台在⟦WOWTERM_002⟧中被热修",
+        ])
+        svc = ArticleTranslationService(engine=engine, glossary=glossary, sleep_func=lambda _: None)
+        title = "[无限]Another Mage Gold Farm Removed - Shaper's Terrace Hotfixed in WoW: Forever"
+        translated = svc.translate_title(title)
+        self.assertEqual(translated, "[无限]又一个法师刷金点被移除 - 塑形者露台在《魔兽世界》：“无限”中被热修")
+        self.assertEqual(len(engine.prompts), 2)
+
+        article = FakeArticle()
+        article.source = "wowhead"
+        article.title = title
+        article.title_cn = "[无限]Another 法师 Gold Farm Removed - Shaper's Terrace Hotfixed in 《魔兽世界》：“无限”"
+        article.content = ""
+        self.assertTrue(svc.needs_translation(article))
+        article.title_cn = translated
+        self.assertFalse(svc.needs_translation(article))
+
+    def test_parallel_batch_translation_uses_isolated_workers_and_preserves_order(self):
+        class ForkableEngine:
+            name = "forkable"
+            last_error = ""
+            supports_parallel_workers = True
+
+            def __init__(self, shared_log=None):
+                self.shared_log = shared_log if shared_log is not None else []
+                self.worker_id = id(self)
+
+            def available(self):
+                return True
+
+            def fork_for_worker(self):
+                return ForkableEngine(shared_log=self.shared_log)
+
+            def send_message(self, prompt, *, max_tokens):
+                items = json.loads(prompt.split("输入JSON：\n", 1)[1])
+                self.shared_log.append((self.worker_id, len(items)))
+                return json.dumps([f"译文-{item}" for item in items], ensure_ascii=False)
+
+        log = []
+        engine = ForkableEngine(shared_log=log)
+        svc = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None, max_concurrency=3)
+        blocks = [{"type": "paragraph", "text": f"Paragraph number {i} for batch test."} for i in range(25)]
+        translated = svc.translate_content_blocks(blocks)
+        self.assertEqual(len(translated), 25)
+        self.assertEqual([b["text"] for b in translated], [f"译文-Paragraph number {i} for batch test." for i in range(25)])
+        self.assertEqual(len(log), 3)
+        self.assertTrue(all(worker_id != id(engine) for worker_id, _ in log))
 
     def test_midnight_dungeon_article_restores_active_mdt_names(self):
         article = FakeArticle()

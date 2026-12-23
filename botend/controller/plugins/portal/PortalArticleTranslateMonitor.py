@@ -15,7 +15,7 @@ from django.utils import timezone
 from botend.controller.BaseScan import BaseScan
 from botend.models import WowArticle
 from botend.services.article_content_service import article_blocks_match_reference, blocks_to_plain_text, dumps_blocks, extract_structured_article, plain_text_to_blocks
-from botend.services.article_translation_service import build_translation_service
+from botend.services.article_translation_service import _title_needs_retranslation, build_translation_service
 from utils.log import logger
 
 
@@ -24,6 +24,8 @@ _GAP_ARTICLES_PER_PASS = 2
 
 
 class PortalArticleTranslateMonitor(BaseScan):
+    requires_browser = False
+
     def __init__(self, req, task):
         super().__init__(req, task)
         self.task = task
@@ -53,7 +55,7 @@ class PortalArticleTranslateMonitor(BaseScan):
             Q(url__iregex=r'^https?://([a-z0-9-]+\.)*forums\.blizzard\.com([:/]|$)')
         )
         eligible &= ~forum | Q(content__regex=r'\S')
-        articles = WowArticle.objects.filter(source_query & missing & eligible).order_by('-publish_time', '-pk')[:10]
+        articles = WowArticle.objects.filter(source_query & missing & eligible).order_by('-publish_time', '-pk')[:15]
 
         fetched_count = 0
         translated_count = 0
@@ -92,7 +94,7 @@ class PortalArticleTranslateMonitor(BaseScan):
                     translated_count += 1
                     logger.info(f"[PortalArticleTranslateMonitor] translated: {article.title[:50]}")
 
-                time.sleep(1)
+                time.sleep(0.2)
             except Exception as e:
                 logger.error(f"[PortalArticleTranslateMonitor] error processing {article.url}: {str(e)}")
                 continue
@@ -129,12 +131,19 @@ class PortalArticleTranslateMonitor(BaseScan):
                 retry_next.append(str(article.pk))
             if attempted >= _GAP_ARTICLES_PER_PASS:
                 break
-        # 每轮先保留新文名额。旧文只按上轮的明确 ID 回读一次，已补齐段不会重新入模。
+        # 每轮先保留新文名额；本轮未排到的旧文原样保留，重试中取得进展但仍有缺口的继续下一轮补齐，
+        # 重试无进展的文章不再无限循环。
         if retry_ids:
-            for article in recent.filter(pk__in=retry_ids[:_GAP_ARTICLES_PER_PASS]).order_by('pk'):
-                changed, _ = self._attempt_rich_repair(article)
+            selected_retries = retry_ids[:_GAP_ARTICLES_PER_PASS]
+            deferred_retries = retry_ids[_GAP_ARTICLES_PER_PASS:]
+            for article in recent.filter(pk__in=selected_retries).order_by('pk'):
+                changed, still_pending = self._attempt_rich_repair(article)
                 repaired += changed
-        if cursor > initial or retry_ids:
+                if changed and still_pending:
+                    retry_next.append(str(article.pk))
+            retry_next.extend(deferred_retries)
+        retry_next = list(dict.fromkeys(retry_next))
+        if cursor > initial or retry_ids or retry_next:
             task.flag = f'{_GAP_CURSOR}{cursor}:{",".join(retry_next)}'
             task.save(update_fields=['flag'])
         return repaired
@@ -166,9 +175,20 @@ class PortalArticleTranslateMonitor(BaseScan):
         draft.save = lambda **kwargs: None
         if repair_diagnostics is not None:
             blocks = self.translation_service.repair_missing_blocks(draft, diagnostics=repair_diagnostics)
-            if not blocks:
+            if blocks:
+                draft.content_blocks_cn = dumps_blocks(blocks)
+            bluepost = draft.source == 'blizzard_tracker'
+            if _title_needs_retranslation(draft.title or '', draft.title_cn or '', bluepost=bluepost):
+                if self.translation_service.available():
+                    title_cn = self.translation_service.translate_title(
+                        draft.title,
+                        glossary=self.translation_service._glossary_for_article(draft),
+                        bluepost=bluepost,
+                    )
+                    if title_cn:
+                        draft.title_cn = title_cn
+            if not blocks and draft.title_cn == before['title_cn']:
                 return False
-            draft.content_blocks_cn = dumps_blocks(blocks)
         elif not translate(draft, logger_prefix='PortalArticleTranslateMonitor'):
             return False
         changes = {f: getattr(draft, f) for f in translated if getattr(draft, f) != before[f]}

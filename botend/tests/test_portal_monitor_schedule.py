@@ -13,6 +13,7 @@ from django.utils import timezone
 from botend.models import MonitorTask, MonitorTaskLease, MonitorTaskLeaseLost
 from botend.plugin_sync import (
     monitor_default_wait_time,
+    monitor_task_due_at,
     monitor_task_sort_key,
     portal_data_task_is_due,
     portal_monitor_task_priority,
@@ -107,6 +108,31 @@ class PortalMonitorScheduleTests(SimpleTestCase):
         )
 
         self.assertIsNone(portal_data_task_is_due(task, datetime(2026, 8, 20, 15, 0, tzinfo=shanghai)))
+
+    def test_article_translate_monitor_uses_five_minute_cadence_and_accelerates_on_pending_gaps(self):
+        shanghai = ZoneInfo('Asia/Shanghai')
+        base = datetime(2026, 8, 20, 14, 0, tzinfo=shanghai)
+        self.assertEqual(monitor_default_wait_time('PortalArticleTranslateMonitor'), 300)
+        self.assertLess(
+            portal_monitor_task_priority(self._task('PortalArticleTranslateMonitor', base)),
+            portal_monitor_task_priority(self._task('SpecDetailPlayerMonitor', base)),
+        )
+        idle_task = SimpleNamespace(
+            name='PortalArticleTranslateMonitor',
+            last_scan_time=base,
+            wait_time=300,
+            flag='article-rich-gap:100:',
+        )
+        self.assertIsNone(monitor_task_due_at(idle_task, now=base + timedelta(seconds=120)))
+        self.assertIsNotNone(monitor_task_due_at(idle_task, now=base + timedelta(seconds=300)))
+
+        pending_task = SimpleNamespace(
+            name='PortalArticleTranslateMonitor',
+            last_scan_time=base,
+            wait_time=300,
+            flag='article-rich-gap:100:95,98',
+        )
+        self.assertIsNotNone(monitor_task_due_at(pending_task, now=base + timedelta(seconds=120)))
 
 
 class MonitorTaskClaimTests(TestCase):

@@ -405,7 +405,8 @@ _DURATION = re.compile(
     r"(?:\b(?:for|lasts?|lasting|duration of|over|within)\s+"
     r"|(?:持续(?:时间[为是])?|维持|长达|为期|历时)\s*"
     r"|(?:昏迷|眩晕|击晕|沉默|定身|缠绕|恐惧|惊恐|魅惑|迷惑|困惑|瘫痪|冰冻|冻结|减速|"
-    r"禁锢|囚禁|睡眠|沉睡|致盲|缴械|封印|放逐|压制|打断|免疫|无敌|隐身|潜行|变形|迷失方向)"
+    r"禁锢|囚禁|睡眠|沉睡|致盲|缴械|封印|放逐|压制|打断|免疫|无敌|隐身|潜行|变形|迷失方向|"
+    r"站立(?:不动)?|原地站立|静止(?:不动)?|停留|等待)"
     r"\s*(?:(?:目标|玩家|其)\s*)?(?:(?:在原地|原地)\s*)?)$",
     re.I,
 )
@@ -435,9 +436,16 @@ _DAMAGE_PERCENT_SUFFIX = re.compile(r"\s*%")
 _DAMAGE_SENTENCE_END = re.compile(r"\([^()]*\)|(?P<boundary>[;；。!！?？]|\.(?![0-9]))")
 _SET_PIECES = re.compile(
     r"(?:(?-i:pcs?)\b|p\b(?!\.\s*m\b)|\s*(?:pcs?\s+set\b|-\s*pieces?\b|"
-    r"pieces?\s+(?:set|bonus)\b|-\s*set\s+bonus\b|件套))", re.I,
+    r"pieces?\s+(?:set|bonus)\b|-\s*set(?:\s+bonus)?\b|件套))", re.I,
 )
 _WRITTEN_SET_PIECES = re.compile(r"([两二四])(?=\s*件套)")
+_HAN_IMPLICIT_INTERVAL = re.compile(
+    r"每(?:隔)?\s*(?:(?P<seconds>秒(?:钟)?)|(?P<minutes>分钟)|(?P<hours>小时)|(?P<days>天))"
+)
+_ENGLISH_MULTIPLIER_WORDS = re.compile(
+    r"\b(?:(?P<double>doubles?|doubled|doubling)|(?P<triple>triples?|tripled|tripling))\b", re.I,
+)
+_HAN_EXPLICIT_MULTIPLIER = re.compile(r"(?<![0-9])([23])\s*倍")
 
 
 def _skip_html_translation(tag):
@@ -455,7 +463,7 @@ def _translatable_html_text_nodes(soup):
             yield node
 
 
-def _number_facts(text, *, components=True, charge_uses=False):
+def _number_facts(text, *, components=True, charge_uses=False, implicit_interval_units=()):
     text = unicodedata.normalize("NFKC", INLINE_MARK.sub(" ", text))
     facts = Counter()
     listed_months = {month.start() for phrase in _MONTH_LIST.finditer(text)
@@ -480,6 +488,10 @@ def _number_facts(text, *, components=True, charge_uses=False):
     facts.update((_CARDINAL_HAN[count], "", "") for count in _HAN_SEASON.findall(text))
     facts.update((_ORDINAL_WORDS[match[1].lower()], "", "") for match in _ENGLISH_SEASON.finditer(text))
     facts.update(("4" if count == "四" else "2", "set_pieces", "") for count in _WRITTEN_SET_PIECES.findall(text))
+    if implicit_interval_units:
+        for match in _HAN_IMPLICIT_INTERVAL.finditer(text):
+            if match.lastgroup in implicit_interval_units:
+                facts["1", match.lastgroup, "interval"] += 1
     compound = None
     for number in _NUMBER.finditer(text):
         left, right = text[:number.start()], text[number.end():]
@@ -525,9 +537,38 @@ def _normalized_number(value, magnitude=0):
 
 def has_matching_numbers(source, translated):
     # 仅在原文确有分项来源时解析中文分项，避免把普通量词“一个……，一个……”当成两项。
-    components = bool(_ENGLISH_COUNT_COMPONENT.search(INLINE_MARK.sub(" ", source)) or _HAN_COUNT_COMPONENT.search(source))
+    plain_source = INLINE_MARK.sub(" ", source)
+    components = bool(_ENGLISH_COUNT_COMPONENT.search(plain_source) or _HAN_COUNT_COMPONENT.search(source))
     charges = bool(_ENGLISH_CHARGES.search(source) or re.search(r"\d+\s+charges?\b", source, re.I))
-    if _number_facts(source) != _number_facts(translated, components=components, charge_uses=charges):
+    source_facts = _number_facts(source)
+    implicit_interval_units = frozenset(
+        unit for value, unit, role in source_facts if value == "1" and role == "interval" and unit in _TIME_UNITS
+    )
+    translated_facts = _number_facts(
+        translated,
+        components=components,
+        charge_uses=charges,
+        implicit_interval_units=implicit_interval_units,
+    )
+    if source_facts != translated_facts:
+        # 英文动词 doubles/triples 常译为中文 “2倍”/“3倍”，仅抵消与动词数量匹配的额外倍数字。
+        verbal_counts = Counter(
+            "2" if match.lastgroup == "double" else "3"
+            for match in _ENGLISH_MULTIPLIER_WORDS.finditer(plain_source)
+        )
+        if verbal_counts:
+            han_multipliers = Counter(_HAN_EXPLICIT_MULTIPLIER.findall(INLINE_MARK.sub(" ", translated)))
+            adjusted = Counter(translated_facts)
+            for digit, verbal_total in verbal_counts.items():
+                key = (digit, "", "")
+                excess = adjusted[key] - source_facts[key]
+                cancel = min(verbal_total, han_multipliers[digit], max(0, excess))
+                if cancel > 0:
+                    adjusted[key] -= cancel
+                    if adjusted[key] <= 0:
+                        del adjusted[key]
+            translated_facts = adjusted
+    if source_facts != translated_facts:
         return False
     expected = _damage_percentages(source)
     if expected:

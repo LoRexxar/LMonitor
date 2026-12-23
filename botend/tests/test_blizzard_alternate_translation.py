@@ -54,7 +54,9 @@ class AlternateBlizzardTranslationTests(TransactionTestCase):
         self.assertEqual(list(WowArticle.objects.filter(pk__in=missing).order_by('pk').values()), before)
         for row in (ordinary, full, other):
             row.refresh_from_db()
-            self.assertEqual(row.content_cn, '草稿正文')
+            self.assertIn('草稿正文', row.content_cn)
+        self.assertEqual(ordinary.content_cn, '草稿正文')
+        self.assertEqual(other.content_cn, '草稿正文')
         self.assertEqual(ordinary.title_cn, '草稿标题')
         self.assertEqual(full.title_cn, '已有标题')
         self.assertIn('草稿正文', full.content_blocks_cn)
@@ -155,3 +157,37 @@ class AlternateBlizzardTranslationTests(TransactionTestCase):
         self.monitor.scan('')
         self.assertEqual(service.translate_content_blocks.call_count, 1)
         service.engine.send_message.assert_not_called()
+
+    def test_partial_sweep_requeues_article_making_progress_across_multiple_passes(self):
+        # 超过单次 model_slots(16) 的多段漏译应在取得进展后继续续补，而非一轮重试后永久丢弃。
+        paragraphs = [f'<p>Unique sentence number {i} changes class tuning by 10%.</p>' for i in range(20)]
+        source_html = ''.join(paragraphs)
+        self.monitor.task = MonitorTask.objects.create(name='PortalArticleTranslateMonitor', target='')
+        article = self.article(
+            50, source='wowhead', category='news', title_cn='已有标题',
+            content=' '.join(f'Unique sentence number {i} changes class tuning by 10%.' for i in range(20)),
+            content_cn='[{"original":"x","translated":"y"}]',
+            content_blocks=dumps_blocks([{'type': 'html', 'html': source_html}]),
+            content_blocks_cn=dumps_blocks([{'type': 'html', 'original_html': source_html, 'html': source_html}]),
+        )
+        engine = self.monitor.translation_service.engine
+        engine.available.return_value = True
+        engine.send_message.side_effect = lambda prompt, **_: json.dumps(
+            [f'第{item.split()[3]}句职业调整10%。' for item in json.loads(prompt.split('输入JSON：\n', 1)[1])],
+            ensure_ascii=False,
+        )
+        # 第一轮修复前 16 段并把剩余 4 段加入 retry_next
+        self.monitor.scan('')
+        self.monitor.task.refresh_from_db()
+        self.assertIn(f':{article.pk}', self.monitor.task.flag)
+        # 第二轮重试把剩余 4 段全部修完并清空 retry_next
+        self.monitor.scan('')
+        article.refresh_from_db()
+        repaired_html = json.loads(article.content_blocks_cn)[0]['html']
+        self.assertNotIn('Unique sentence number', repaired_html)
+        self.assertIn('第19句职业调整10%。', repaired_html)
+        self.monitor.task.refresh_from_db()
+        self.assertTrue(self.monitor.task.flag.endswith(':'))
+
+    def test_translate_monitor_does_not_require_browser(self):
+        self.assertFalse(PortalArticleTranslateMonitor.requires_browser)

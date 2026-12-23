@@ -171,7 +171,7 @@ class IcyVeinsIngestionTests(TestCase):
     def translation_service(self):
         engine = Mock()
         engine.available.return_value = True
-        engine.send_message.side_effect = ['猎人获胜', '["猎人在团队副本中获得胜利。"]', '["猎人在团队副本中获得胜利。"]']
+        engine.send_message.side_effect = ['猎人获胜', '["猎人在团队副本中获得胜利。"]']
         service = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty(), sleep_func=lambda _: None)
         service._glossary_for_article = Mock(return_value=WowNewsGlossary.empty())
         return service, engine
@@ -188,10 +188,10 @@ class IcyVeinsIngestionTests(TestCase):
         self.assertEqual(article.title_cn, '[正式服]猎人获胜')
         self.assertEqual(json.loads(article.content_cn)[0]['translated'], '猎人在团队副本中获得胜利。')
         self.assertIn('猎人在团队副本中获得胜利。', blocks_to_plain_text(loads_blocks(article.content_blocks_cn)))
-        self.assertEqual(engine.send_message.call_count, 3)
+        self.assertEqual(engine.send_message.call_count, 2)
         self.assertNotIn('[正式服]', engine.send_message.call_args_list[0].args[0])
         icy.update_news(self.monitor)
-        self.assertEqual(engine.send_message.call_count, 3)
+        self.assertEqual(engine.send_message.call_count, 2)
 
     def test_compensation_uses_shared_translation_service_after_initial_unavailability(self):
         self.rss_patch.stop()
@@ -208,7 +208,7 @@ class IcyVeinsIngestionTests(TestCase):
         self.assertEqual(article.title_cn, '[正式服]猎人获胜')
         self.assertTrue(article.content_cn)
         self.assertTrue(article.content_blocks_cn)
-        self.assertEqual(engine.send_message.call_count, 3)
+        self.assertEqual(engine.send_message.call_count, 2)
 
     def test_existing_article_label_repair_preserves_translation_and_body(self):
         self.rss_patch.stop()
