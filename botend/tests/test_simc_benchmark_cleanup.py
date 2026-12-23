@@ -135,6 +135,11 @@ class SimcBenchmarkCleanupCommandTests(TestCase):
         self.assertTrue(pages)
         self.assertNotIn('simulation_params', ' '.join(pages))
         self.assertEqual(sum('simulation_params' in q['sql'] for q in queries), 1)
+        for model, field in ((SimcTask, 'simulation_params'), (SimcBenchmarkResult, 'candidate_key')):
+            batches = [q['sql'] for q in queries if model._meta.db_table in q['sql'] and field in q['sql']]
+            self.assertTrue(batches, model._meta.db_table)
+            for sql in batches:
+                self.assertNotIn('ORDER BY', sql.upper())
 
     def _source_state(self):
         return {

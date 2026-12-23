@@ -984,7 +984,7 @@ def _reusable_candidate_tasks_by_coordinate(
             result_keys = {}
             for case_id, candidate_key in SimcBenchmarkResult.objects.filter(
                     case_id__in=case_ids,
-            ).values_list('case_id', 'candidate_key').iterator(chunk_size=1000):
+            ).order_by().values_list('case_id', 'candidate_key').iterator(chunk_size=1000):
                 result_keys.setdefault(case_id, set()).add(candidate_key)
 
             task_rows = {}
@@ -995,7 +995,7 @@ def _reusable_candidate_tasks_by_coordinate(
                 task_batch = pending_task_ids - task_rows.keys()
                 if not task_batch:
                     break
-                for row in SimcTask.objects.filter(id__in=task_batch).values(
+                for row in SimcTask.objects.filter(id__in=task_batch).order_by().values(
                         'id', 'mode_params', 'source_task_id', 'simulation_params',
                 ).iterator(chunk_size=100):
                     task_rows[row['id']] = row
