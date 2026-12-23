@@ -38,6 +38,39 @@ _GUIDE_DISPLAY_ATTRS = (*_GUIDE_REFERENCE_ATTRS, 'data-guide-tooltip', 'data-too
                         'data-wow-item-tooltip', 'data-wow-item-tooltip-name')
 
 
+def _parse_json_list(raw: str) -> Optional[list]:
+    """只接收一个完整数组，拒绝对象内嵌数组、多个结果及残缺围栏。"""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        # 提取首尾方括号之间的整体，再交给 JSON 解码器验证，不拼接分段输出。
+        start, end = raw.find('['), raw.rfind(']')
+        if start < 0 or end <= start:
+            return None
+        before, after = raw[:start], raw[end + 1:]
+        if '```' in before or '```' in after:
+            opening = re.search(r'```(?:json)?\s*$', before, re.I)
+            closing = re.match(r'\s*```', after)
+            if not opening or not closing:
+                return None
+            before, after = before[:opening.start()], after[closing.end():]
+        if re.search(r'[][{}"`]', before + after):
+            return None
+        try:
+            value = json.loads(raw[start:end + 1])
+        except ValueError:
+            return None
+    return value if isinstance(value, list) else None
+
+
+def _merge_failures(diagnostics, reasons):
+    counts = diagnostics.setdefault('failure_reasons', {})
+    for reason, count in reasons.items():
+        counts[reason] = counts.get(reason, 0) + count
+
+
 def _visible_translation_text(text):
     return _PROSE_URL.sub("", INLINE_MARK.sub("", text)).strip()
 
@@ -533,14 +566,11 @@ class ArticleTranslationService:
             batch_translations = [""] * len(batch)
             for attempt in range(2):
                 result = self.engine.send_message(prompt, max_tokens=2400)
-                translated_list = None
-                if result:
-                    try:
-                        translated_list = json.loads(result)
-                    except Exception:
-                        translated_list = None
-                if not isinstance(translated_list, list):
-                    translated_list = [t.strip() for t in (result or "").splitlines() if t.strip()]
+                translated_list = _parse_json_list(result)
+                if translated_list is None:
+                    # 保留逐行纯文本回退，避免把未闭合的围栏当成段落译文。
+                    lines = result.splitlines() if isinstance(result, str) and '```' not in result else []
+                    translated_list = [t.strip() for t in lines if t.strip()]
 
                 for j in range(len(batch)):
                     if (
@@ -749,7 +779,7 @@ class ArticleTranslationService:
                     validators=[validators[index] for index in batch],
                     rejected=failed, attempts=attempts, prompt_prefix=prompt_prefix,
                     diagnostics=batch_diag,
-                    sources=[texts[index] for index in batch] if diagnostics is not None else None,
+                    sources=[texts[index] for index in batch],
                     engine=worker_engine,
                 )
                 return batch, values, failed, batch_diag
@@ -760,6 +790,8 @@ class ArticleTranslationService:
                         translations[index] = value
                     rejected.update((batch[index], reason) for index, reason in failed.items())
                     if diagnostics is not None and batch_diag:
+                        if 'failure_reasons' in batch_diag:
+                            _merge_failures(diagnostics, batch_diag.pop('failure_reasons'))
                         for key, count in batch_diag.items():
                             diagnostics[key] = diagnostics.get(key, 0) + count
         else:
@@ -769,7 +801,7 @@ class ArticleTranslationService:
                     [protected_units[index] for index in batch], glossary=glossary,
                     validators=[validators[index] for index in batch],
                     rejected=failed, attempts=attempts, prompt_prefix=prompt_prefix,
-                    diagnostics=diagnostics, sources=[texts[index] for index in batch] if diagnostics is not None else None,
+                    diagnostics=diagnostics, sources=[texts[index] for index in batch],
                 )
                 for index, value in zip(batch, values):
                     translations[index] = value
@@ -809,18 +841,27 @@ class ArticleTranslationService:
             pending_batch = [protected_batch[index] for index in pending_indexes]
             request_budget[0] -= 1
             accepted = 0
+            failures = Counter()
             try:
                 result = active_engine.send_message(
                     prompt_prefix + self._translation_prompt([protected.text for protected in pending_batch]),
                     max_tokens=5000,
                 )
-                if result:
-                    received_result = True
-                parsed = json.loads(result)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, requests.RequestException):
+                failures['request_error'] += 1
                 parsed = None
+            else:
+                parsed = _parse_json_list(result)
+                if not result or (isinstance(result, str) and not result.strip()):
+                    failures['empty_response'] += 1
+                else:
+                    received_result = True
+                    if parsed is None:
+                        failures['invalid_json'] += 1
+                    elif len(parsed) != len(pending_batch):
+                        failures['length_mismatch'] += 1
 
-            if isinstance(parsed, list) and len(parsed) == len(pending_batch):
+            if not failures:
                 received_aligned_result = True
                 unresolved_indexes = []
                 for response_index, original_index in enumerate(pending_indexes):
@@ -842,8 +883,14 @@ class ArticleTranslationService:
                             reason = "数值或单位校验失败"
                     if value and rejected is not None:
                         rejected[original_index] = reason
+                    failures[reason if value else 'empty_item'] += 1
                     unresolved_indexes.append(original_index)
                 pending_indexes = unresolved_indexes
+            if failures:
+                logger.warning("[ArticleTranslationService] batch=%d accepted=%d failure_reasons=%s",
+                               len(pending_batch), accepted, dict(failures))
+                if diagnostics is not None:
+                    _merge_failures(diagnostics, failures)
             if diagnostics is not None:
                 key = "successful_calls" if accepted else "failed_calls"
                 diagnostics[key] = diagnostics.get(key, 0) + 1

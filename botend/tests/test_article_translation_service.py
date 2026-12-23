@@ -28,6 +28,7 @@ from botend.services.article_content_service import (
 )
 from botend.services.article_image_service import _fetch_image_response, upload_article_html_images, upload_article_images_in_blocks
 from botend.services.article_translation_service import (
+    _parse_json_list,
     ArticleTranslationService,
     FallbackTranslationEngine,
     GLMTranslationEngine,
@@ -360,6 +361,86 @@ class ArticleTranslationServiceTests(SimpleTestCase):
         self.assertFalse(svc.translate_article_fields(article))
         self.assertEqual(article.title_cn, '[无限]已有标题')
         self.assertEqual(len(engine.prompts), 1)
+
+    def test_json_array_wrappers_and_plain_text_fallback(self):
+        values = ['第一段含 ] 和 "引号"', '第二段']
+        payload = json.dumps(values, ensure_ascii=False)
+        for raw in (payload, f'```json\n{payload}\n```', f'```\n{payload}\n```',
+                    f'译文如下：\n{payload}\n完毕', '\n'.join(values)):
+            with self.subTest(raw=raw):
+                engine = FakeEngine([raw])
+                svc = ArticleTranslationService(engine=engine, sleep_func=lambda _: None)
+                pairs = json.loads(svc.translate_content('First paragraph.\nSecond paragraph.'))
+                self.assertEqual([p['translated'] for p in pairs], values)
+                self.assertEqual(len(engine.prompts), 1)
+        for raw in ('{"data":["不提取"]}', '说明 {"data":["不提取"]}', '["一"] ["二"]',
+                    '```json\n["一"]', '["一",', '["一",]', '"一"', ''):
+            self.assertIsNone(_parse_json_list(raw), raw)
+
+    def test_repair_56300_fenced_set_descriptions_in_one_call(self):
+        html = (
+            '<ul><li><strong>2-Set</strong> - When you use Healing Stream Totem or Stormstream Totem, '
+            'summon a Shadow Conduit Totem nearby for 8 sec. Every 1 sec this totem siphons health from '
+            'the highest health ally and heals the lowest health ally for double the amount.</li>'
+            '<li><strong>4-Set</strong> - 400% of the healing done by Shadow Conduit Totem is accumulated, '
+            "up to 150% of your total Health. Ancestral Swiftness and Nature's Swiftness releases this "
+            'stored healing, spread among up to 5 allies near your target.</li></ul>'
+        )
+        article = FakeArticle()
+        article.source = 'wowhead'
+        block = {'type': 'html', 'html': html}
+        article.content = blocks_to_plain_text([block])
+        article.content_blocks = dumps_blocks([block])
+        article.content_blocks_cn = dumps_blocks([{**block, 'original_html': html}])
+        article.content_cn = json.dumps([{'original': '.', 'translated': '```'}])
+        for two, four, interval, amount in [('2件套', '4件套', '每秒', '双倍'),
+                                            ('两件套', '四件套', '每1秒', '2倍')]:
+            with self.subTest(two=two):
+                answers = [
+                    f'⟦TAG_1⟧{two}⟦/TAG_1⟧ - 使用治疗之泉图腾或风暴之泉图腾时，在附近召唤暗影导管图腾，'
+                    f'持续8秒。该图腾{interval}从生命值最高的盟友身上吸取生命值，并为生命值最低的盟友恢复所吸取数值的{amount}。',
+                    f'⟦TAG_1⟧{four}⟦/TAG_1⟧ - 储存暗影导管图腾治疗量的400%，上限为你最大生命值的150%。'
+                    '先祖迅捷和自然迅捷会释放储存的治疗量，由目标附近最多5名盟友分摊。',
+                ]
+                engine = FakeEngine(['```json\n' + json.dumps(answers, ensure_ascii=False) + '\n```'])
+                svc = ArticleTranslationService(engine=engine, glossary=WowNewsGlossary.empty())
+                diag = {}
+                fixed = svc.repair_missing_blocks(article, glossary=svc.glossary, diagnostics=diag)
+                self.assertEqual(diag, dict(gaps=2, reused=0, translated=2, successful_calls=1))
+                self.assertEqual(len(engine.prompts), 1)
+                soup = BeautifulSoup(fixed[0]['html'], 'html.parser')
+                self.assertEqual([tag.text for tag in soup.select('li strong')], [two, four])
+                self.assertIn(amount, soup.text)
+                self.assertIn('400%', soup.text)
+
+    def test_batch_failures_are_counted_without_logging_input_or_response(self):
+        glossary = WowNewsGlossary.from_pairs([('Arcane Surge', '奥术涌动')])
+        sources = ['Arcane Surge', 'Healing by 20%.', 'A private source.']
+        engine = FakeEngine(['', '```json\nprivate-response\n```', '[]',
+                             json.dumps(['奥术涌动', '治疗量提高30%。', '有效译文'])])
+        svc = ArticleTranslationService(engine=engine, glossary=glossary, sleep_func=lambda _: None)
+        diag = {}
+        with patch('botend.services.article_translation_service.logger.warning') as warning:
+            values = svc._translate_protected_batch(
+                [glossary.protect(s) for s in sources], glossary=glossary, attempts=4,
+                sources=sources, validators=[bool, lambda _: False, bool], diagnostics=diag)
+        self.assertEqual(values, [None, None, '有效译文'])
+        self.assertEqual(diag['failed_calls'], 3)
+        self.assertEqual(diag['successful_calls'], 1)
+        self.assertEqual(diag['failure_reasons'], {
+            'empty_response': 1, 'invalid_json': 1, 'length_mismatch': 1,
+            '术语占位符校验失败': 1, '数值或单位校验失败': 1,
+        })
+        self.assertEqual(warning.call_count, 4)
+        self.assertNotIn('private', str(warning.call_args_list))
+
+    def test_parallel_failure_reasons_are_merged(self):
+        svc = ArticleTranslationService(engine=FakeEngine(), max_concurrency=2, sleep_func=lambda _: None)
+        diag = {}
+        svc.translate_content_blocks([{'type': 'paragraph', 'text': f'Paragraph {i}.'} for i in range(11)],
+                                     diagnostics=diag)
+        self.assertEqual(diag['failure_reasons'], {'empty_response': 6})
+        self.assertEqual(diag['failed_calls'], 6)
 
     def test_translate_content_returns_json_pairs(self):
         svc = ArticleTranslationService(
