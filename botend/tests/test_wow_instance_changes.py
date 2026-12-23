@@ -539,6 +539,11 @@ class InstanceChangeTests(TestCase):
         page = self.client.get(old_url)
         for child in children:
             self.assertContains(page, reverse('portal_wow_instance_change', args=[child.pk]))
+        ids = [item['id'] for item in frozen['instances']]
+        self.assertContains(page, f'id="original-instances" type="application/json">{json.dumps(ids)}</script>')
+        deep = self.client.get(old_url, {'instance': ids[1], 'verify': '1'})
+        self.assertEqual(deep.url, reverse('portal_wow_instance_change', args=[children[1].pk])
+                         + f'?instance={ids[1]}&verify=1#instance-0')
         evidence = self.client.get(old_url, {'verify': '1', 'evidence': '1.0.0.0'}, follow=True)
         self.assertEqual(evidence.context['report'].pk, children[1].pk)
         self.assertContains(evidence, 'SpellEffect #505')

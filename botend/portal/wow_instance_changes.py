@@ -81,15 +81,20 @@ class PortalWowInstanceChangeView(View):
             if int(position) >= len(old.kinds):
                 raise Http404
             index = int(position)
-            local = old.kinds[:index].count(old.kinds[index])
-            params[key] = f'{local}.{tail}' if key == 'evidence' else str(local)
         elif 'instance' in params:
             index = next((i for i, ident in enumerate(old.ids) if str(ident) == params['instance']), None)
         if index is not None:
             child = children.get(old.kinds[index])
             if not child:
                 raise Http404
-            return redirect(reverse('portal_wow_instance_change', args=[child.pk]) + '?' + params.urlencode())
+            local = old.kinds[:index].count(old.kinds[index])
+            anchor = ''
+            if key in params:
+                params[key] = f'{local}.{tail}' if key == 'evidence' else str(local)
+            else:
+                # 覆盖浏览器随重定向继承的旧锚点，定位拆分后的同一座副本。
+                anchor = f'#instance-{local}'
+            return redirect(reverse('portal_wow_instance_change', args=[child.pk]) + '?' + params.urlencode() + anchor)
         choices = [
             (KINDS[kind], child.pk, instance_report_title(old.branch, old.channel, child.title))
             for kind, child in sorted(children.items())

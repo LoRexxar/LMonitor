@@ -41,6 +41,19 @@
         {% endif %}
     </header>
     {% if split_choices %}
+    {{ report.ids|json_script:"original-instances" }}
+    <script>
+        (() => {
+            const match = /^#instance-(\d+)$/.exec(location.hash);
+            if (!match) return;
+            const id = JSON.parse(document.getElementById('original-instances').textContent)[Number(match[1])];
+            if (id == null) return;
+            const url = new URL(location.href);
+            url.hash = '';
+            url.searchParams.set('instance', id);
+            location.replace(url.href);
+        })();
+    </script>
     <section class="wow-updates-section">
         {% for label, pk, title in split_choices %}
         <article class="wow-updates-report wow-instance-list-row">
