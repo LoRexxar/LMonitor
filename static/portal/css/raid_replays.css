@@ -1197,13 +1197,19 @@ html.replay-wide body {
   background: #12619a;
   color: white;
 }
-.raid-guide #liveView::before {
+.raid-guide #liveView::before,
+.raid-guide #pixelView::before {
   content: "";
   width: 6px;
   height: 6px;
-  background: #24bb93;
   border-radius: 50%;
   margin-right: 4px;
+}
+.raid-guide #liveView::before {
+  background: #24bb93;
+}
+.raid-guide #pixelView::before {
+  background: #6db3ff;
 }
 @media (max-width: 800px) {
   .raid-guide .view-options { width: 100%; flex-wrap: wrap; }

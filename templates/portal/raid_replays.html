@@ -12,9 +12,9 @@
     {% include 'shared/_site_favicon.html' %}
     <script src="{% static 'portal/js/portal-theme.js' %}?v=shared-header2"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live6">
-    <link rel="stylesheet" href="{% static 'portal/raid3d/player.css' %}?v=live14">
-    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live9"></script>
+    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live7">
+    <link rel="stylesheet" href="{% static 'portal/raid3d/player.css' %}?v=live15">
+    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live10"></script>
 </head>
 <body class="portal-bg raid-page">
 {% include 'portal/_header.html' %}
@@ -51,7 +51,7 @@
 <header class="top">
 <div class="head"><button id="back"><svg viewBox="0 0 24 24"><path d="m11 5-7 7 7 7M4 12h17"/></svg>首领列表</button><h1 id="bossName"></h1><span id="location"></span></div>
 <div class="view-options">
-<div id="renderMode" role="group" aria-label="画面来源" hidden><button id="filmView">视频</button><button id="liveView">机制练习</button></div>
+<div id="renderMode" role="group" aria-label="画面来源" hidden><button id="filmView">视频</button><button id="liveView">实景 3D</button><button id="pixelView">像素版</button></div>
 <select id="quality" aria-label="视频清晰度" title="视频清晰度" hidden>
     <option value="light">流畅</option>
     <option value="original">原画</option>
@@ -63,7 +63,7 @@
 <div class="replay-stage">
 <video controlslist="nodownload" playsinline preload="auto" aria-label="战斗复盘" controls></video>
 <audio id="raidAudio" preload="none" hidden></audio>
-<div id="raidScene" data-module="{% static 'portal/raid3d/player.js' %}?v=live14" hidden></div>
+<div id="raidScene" data-module="{% static 'portal/raid3d/player.js' %}?v=live15" data-assets="{% static 'portal/raid3d/assets/' %}" hidden></div>
 <div id="sceneStatus" role="status" hidden></div>
 <div class="replay-center">
 <button class="play" aria-label="开始播放"><svg><use href="#playicon"/></svg></button>

@@ -188,6 +188,17 @@
   .raid3d-hit i { transform: translate(-50%, -50%); }
 }
 
+.raid-guide .raid3d-tools [data-style] {
+  background: #17344d;
+  color: #a6e3ff;
+  border: 1px solid #6bc3ff44;
+  font-weight: 600;
+}
+.raid-guide .raid3d-tools [data-style][aria-pressed=true] {
+  background: #145e4c;
+  color: #d6fff4;
+  border-color: #5ee6be66;
+}
 .raid-guide .raid3d-tools [data-assignments],
 .raid-guide .raid3d-practice b {
   color: #89efd6;
@@ -286,7 +297,7 @@
   padding: 3px 6px;
   border-radius: 5px;
 }
-.raid-guide .raid3d-view:has(.raid3d-practice:not([hidden])) .raid3d-tools > :not([data-assignments]),
+.raid-guide .raid3d-view:has(.raid3d-practice:not([hidden])) .raid3d-tools > :not([data-assignments]):not([data-style]),
 .raid3d-view:has(.raid3d-death:not([hidden])) [data-combat] { display: none; }
 .raid-guide .player:has(.raid3d-practice:not([hidden])) .control :disabled,
 .raid-guide .mode :disabled { opacity: .45; cursor: not-allowed; }

@@ -269,6 +269,15 @@
   }
   const host = $('#raidScene');
   let scene = null, source = null, savedRate = null, statusTimer;
+  let sceneStyle = 'real3d';
+  try {
+    if (localStorage.getItem('wowdaily.replays.sceneStyle') === 'pixel') sceneStyle = 'pixel';
+  } catch {}
+  function syncRenderButtons(live = !!scene) {
+    setBtn('#filmView', !live);
+    setBtn('#liveView', live && sceneStyle === 'real3d');
+    if ($('#pixelView')) setBtn('#pixelView', live && sceneStyle === 'pixel');
+  }
 
   function notice(message = '') {
     clearTimeout(statusTimer);
@@ -451,6 +460,7 @@
     host.hidden = true;
     host.style.visibility = '';
     $('#liveView').disabled = false;
+    if ($('#pixelView')) $('#pixelView').disabled = false;
     showStatus();
   }
   function stopPreparation(owner, reason) {
@@ -465,14 +475,23 @@
     const fraction = (v.currentTime - r.a - r.h) / (r.b - r.a - r.h - 1 / 30);
     return r.s + (r.e - r.s) * Math.min(1, Math.max(0, fraction));
   }
-  async function mountScene() {
-    if (scene || preparing || !boss.live) return;
+  async function mountScene(targetStyle = sceneStyle) {
+    const desiredStyle = targetStyle === 'pixel' ? 'pixel' : 'real3d';
+    sceneStyle = desiredStyle;
+    try { localStorage.setItem('wowdaily.replays.sceneStyle', sceneStyle); } catch {}
+    if (scene) {
+      syncRenderButtons(true);
+      scene.engine.setStyle?.(desiredStyle);
+      return;
+    }
+    if (preparing || !boss.live) return;
     const owner = {phase:'正在加载战斗轨迹和音轨…', controller:new AbortController()};
     preparing = owner;
     $('#liveView').disabled = true;
+    if ($('#pixelView')) $('#pixelView').disabled = true;
     notice();
     showStatus();
-    owner.timer = setTimeout(() => stopPreparation(owner, '练习初始化超时'), 30000);
+    owner.timer = setTimeout(() => stopPreparation(owner, '练习初始化超时'), desiredStyle === 'real3d' ? 60000 : 30000);
     try {
       // 三个请求同一轮发出。音轨保持原生分段读取，切换时不再重新赋值 src。
       audio.preload = 'auto';
@@ -486,6 +505,14 @@
       host.hidden = false;
       owner.engine = mount(host, {
         boss, difficulty: current.difficulty, trackResponse:tracks, media:audio, initialTime:battleTime,
+        initialStyle: desiredStyle,
+        assetBase: host.dataset.assets,
+        onStyle(nextStyle, reason) {
+          sceneStyle = nextStyle === 'pixel' ? 'pixel' : 'real3d';
+          try { localStorage.setItem('wowdaily.replays.sceneStyle', sceneStyle); } catch {}
+          if (scene === owner) syncRenderButtons(true);
+          if (reason) notice(reason);
+        },
         onProgress(phase) {
           if (owner !== preparing) return;
           owner.phase = phase;
@@ -553,6 +580,7 @@
       repeat = false;
       markChapter();
       $('#liveView').disabled = false;
+      if ($('#pixelView')) $('#pixelView').disabled = false;
       host.style.visibility = '';
       movie.style.visibility = 'hidden';
       audio.muted = movie.muted;
@@ -574,7 +602,8 @@
   function playing() {
     return !v.paused || !!source?.run;
   }
-  $('#liveView').onclick = mountScene;
+  $('#liveView').onclick = () => mountScene('real3d');
+  if ($('#pixelView')) $('#pixelView').onclick = () => mountScene('pixel');
   $('#filmView').onclick = () => {
     cancelPreparation();
     if (scene) returnToVideo();
@@ -601,8 +630,7 @@
     const request = { run, at:t, light };
     source = request;
     $('#teach').disabled = $('#sync').disabled = live;
-    setBtn('#liveView', live);
-    setBtn('#filmView', !live);
+    syncRenderButtons(live);
     if (!live) {
       if (!reuse) v.src = (light ? boss.light : boss.films)[variant];
       v.preload = 'auto';

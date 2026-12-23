@@ -1,0 +1,92 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+const root = new URL('../../../static/portal/raid3d/', import.meta.url);
+const skinSrc = (await readFile(new URL('wow3d-skin.js', root), 'utf8'))
+  .replace(/import \* as THREE from '\.\/three\.module\.min\.js';/, 'const THREE = {};')
+  .replace(/import \{ GLTFLoader \} from '\.\/GLTFLoader\.js';/, 'const GLTFLoader = class {};')
+  .replace(/import \* as SkeletonUtils from '\.\/SkeletonUtils\.js';/, 'const SkeletonUtils = {};');
+const { supportsReal3d, scanVoxelScene } = await import(
+  'data:text/javascript;base64,' + Buffer.from(skinSrc).toString('base64')
+);
+
+const shaderMesh = () => ({ isMesh: true, material: { isShaderMaterial: true } });
+const group = (name) => ({ isGroup: true, name, children: [] });
+const shadow = (name) => ({ isMesh: true, name, material: {} });
+const line = (hex) => ({ isLine: true, material: { color: { getHex: () => hex } } });
+
+test('烈毒之渊全部 8 个首领均启用实景 3D 映射，未知首领安全回退', () => {
+  for (const k of [41, 50, 59, 64, 69, 71, 77, 78]) {
+    assert.equal(supportsReal3d(k), true, `boss ${k} should support Real 3D`);
+  }
+  assert.equal(supportsReal3d(999), false);
+});
+
+test('scanVoxelScene 正确识别标准 15 套场景的场地、NPC、团员与幽灵拖影线', () => {
+  const arenaFloor = { isMesh: true, name: 'floor', material: {} };
+  const light = { isLight: true };
+  const npc0 = group('boss'), npc0Sh = shadow('bossSh');
+  const npc1 = group('add1'), npc1Sh = shadow('add1Sh');
+  const r1 = group('p1'), r1Sh = shadow('p1Sh');
+  const r2 = group('p2'), r2Sh = shadow('p2Sh');
+  const ghost = line(6684649);
+  const tether = line(0x4cf0a4);
+  const children = [
+    light, arenaFloor,
+    shaderMesh(), shaderMesh(),
+    npc0, npc0Sh, npc1, npc1Sh,
+    shaderMesh(), shaderMesh(), group('target'),
+    ...Array.from({ length: 200 }, shaderMesh),
+    r1, r1Sh, r2, r2Sh,
+    ghost, tether,
+  ];
+  const engine = {
+    arena: { children },
+    D: { npcs: [0, 1], tracks: [[], [], []] },
+    ids: [1, 2],
+  };
+  const scanned = scanVoxelScene(engine);
+  assert.deepEqual(scanned.voxelArena, [arenaFloor]);
+  assert.equal(scanned.npcEntries.length, 2);
+  assert.equal(scanned.npcEntries[0].group, npc0);
+  assert.equal(scanned.npcEntries[1].group, npc1);
+  assert.equal(scanned.raiderEntries.length, 2);
+  assert.equal(scanned.raiderEntries[0].playerId, 1);
+  assert.equal(scanned.raiderEntries[0].group, r1);
+  assert.equal(scanned.raiderEntries[1].group, r2);
+  assert.deepEqual(scanned.ghostLines, [ghost]);
+  assert.equal(children[2].material.polygonOffset, true);
+});
+
+test('scanVoxelScene 兼容 mythic-41.js 118 贴花池与后置分身/小怪结构', () => {
+  const floor = { isMesh: true, name: 'floor', material: {} };
+  const boss = group('nekzali'), bossSh = shadow('nekSh');
+  const r1 = group('p1'), r1Sh = shadow('p1Sh');
+  const clone1 = group('clone1'), clone2 = group('clone2'), amani1 = group('amani1');
+  const ghost = line(6684649);
+  const children = [
+    floor,
+    shaderMesh(), shaderMesh(),
+    boss, bossSh,
+    shaderMesh(), shaderMesh(), group('target'),
+    ...Array.from({ length: 118 }, shaderMesh),
+    r1, r1Sh,
+    clone1, clone2, amani1,
+    ghost,
+  ];
+  const engine = {
+    arena: { children },
+    D: { tracks: [[], []], adds: [[], [], []] },
+    ids: [1],
+  };
+  const scanned = scanVoxelScene(engine, children.slice());
+  assert.equal(scanned.npcEntries.length, 4);
+  assert.deepEqual(
+    scanned.npcEntries.map((e) => [e.legacyKind, e.group]),
+    [['boss', boss], ['clone', clone1], ['clone', clone2], ['amani', amani1]]
+  );
+  assert.equal(scanned.raiderEntries.length, 1);
+  assert.equal(scanned.raiderEntries[0].group, r1);
+  assert.deepEqual(scanned.ghostLines, [ghost]);
+});

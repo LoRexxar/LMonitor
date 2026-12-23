@@ -80,7 +80,7 @@ function fullFrame(engine, ctx, time, dt, snap) {
   return poses;
 }
 
-export function mount(host, {boss, difficulty, trackResponse, media, initialTime, onProgress, onFailure, onDeath, onResume, onTraining, initialRole, onRole, reconnectingAt}) {
+export function mount(host, {boss, difficulty, trackResponse, media, initialTime, initialStyle = 'real3d', assetBase, onStyle, onProgress, onFailure, onDeath, onResume, onTraining, initialRole, onRole, reconnectingAt}) {
   const lifecycle = new AbortController();
   const {signal} = lifecycle;
   const listen = (target, name, listener, opts) =>
@@ -89,23 +89,27 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   const interval = 1000 / (mobile ? 30 : 60);
   const scales = mobile ? [0.8, 0.65, 0.5] : [1, 0.8, 0.6];
   let engine, tracks, poses, resizeObserver, raf = 0, failed = false;
+  let style = initialStyle === 'pixel' ? 'pixel' : 'real3d';
+  let skin = null, skinMod = null, skinLoading = null, baseSceneChildren = null;
   let mode = 1, chapter = 0, drawn = -1, lastMode = -1, custom = false, snap = true;
   let quality = 0, lastDraw = 0, deadline = 0, activeUntil = 0;
   let sampleStart = 0, frames = 0, slow = 0;
+  let buttonsDown = 0;
   const root = document.createElement('div');
   root.className = 'raid3d-view';
   root.innerHTML = `
-    <canvas class="raid3d-stage" tabindex="0" aria-label="战斗场景，可点选队员、拖动视角、滚轮缩放"></canvas>
+    <canvas class="raid3d-stage" tabindex="0" aria-label="战斗场景，右键拖动旋转视角与转向，左键点选队员或自由环视，滚轮缩放"></canvas>
     <canvas class="raid3d-hud" width="1280" height="720" aria-hidden="true"></canvas>
     <div class="raid3d-tools" role="group" aria-label="镜头与走位" hidden>
       <select aria-label="跟随视角" title="跟随视角"><option value="auto">自动镜头</option><option value="-1">团队全景</option></select>
       <button type="button" data-walk aria-pressed="false" title="用 WASD 或方向键移动，空格跳跃">自由走位</button>
       <button type="button" data-assignments aria-expanded="false" hidden>分工</button>
+      <button type="button" data-style aria-pressed="false" title="切换 12.2 实景 3D 与经典像素版">实景 3D</button>
       <button type="button" data-reset title="退出走位，恢复原始镜头">复位</button>
     </div>
     <div class="raid3d-actions" hidden>
       <div class="raid3d-stick" aria-label="拖动移动"><i></i></div>
-      <span>WASD 移动 · 空格跳跃</span>
+      <span>WASD 移动 · 右键转向 · 左右键齐按前进 · 空格跳跃</span>
       <button type="button" data-jump>跳跃</button>
     </div>
     <div class="raid3d-picker" hidden>
@@ -145,7 +149,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   const find = selector => root.querySelector(selector);
   const stage = find('.raid3d-stage'), hud = find('.raid3d-hud');
   const ctx = hud.getContext('2d'), tools = find('.raid3d-tools');
-  const walk = find('[data-walk]'), views = find('select');
+  const walk = find('[data-walk]'), views = find('select'), styleBtn = find('[data-style]');
   const actions = find('.raid3d-actions'), stick = find('.raid3d-stick');
   const flash = find('.raid3d-hit'), death = find('.raid3d-death');
   const picker = find('.raid3d-picker'), practice = find('.raid3d-practice');
@@ -272,6 +276,70 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     activeUntil = Math.max(activeUntil, performance.now() + 360);
     if (engine && !dead && !raf && !failed && !signal.aborted) raf = requestAnimationFrame(frame);
   };
+  function syncStyleButton(loading = false) {
+    if (!styleBtn) return;
+    styleBtn.disabled = loading;
+    styleBtn.setAttribute('aria-pressed', String(style === 'real3d'));
+    styleBtn.textContent = loading ? '加载实景…' : style === 'real3d' ? '实景 3D' : '像素版';
+  }
+  async function ensureSkin(progressCb) {
+    if (skin) return skin;
+    if (skinLoading) return skinLoading;
+    skinLoading = (async () => {
+      skinMod ??= await import('./wow3d-skin.js?v=live15');
+      if (!skinMod.supportsReal3d(boss.k)) throw new Error('该首领暂未配置实景模型');
+      const scanned = skinMod.scanVoxelScene(engine, baseSceneChildren);
+      const attached = await skinMod.attachReal3dSkin(engine, scanned, {
+        assetBase: assetBase || new URL('./assets/', import.meta.url).href,
+        signal,
+        onProgress: progressCb,
+      });
+      if (signal.aborted) {
+        attached.dispose();
+        return null;
+      }
+      skin = attached;
+      return skin;
+    })();
+    try {
+      return await skinLoading;
+    } finally {
+      skinLoading = null;
+    }
+  }
+  async function setStyle(nextStyle, {silent = false} = {}) {
+    const target = nextStyle === 'pixel' ? 'pixel' : 'real3d';
+    if (!engine) {
+      style = target;
+      syncStyleButton();
+      return;
+    }
+    if (target === 'real3d') {
+      if (!skin) {
+        syncStyleButton(true);
+        try {
+          await ensureSkin(silent ? undefined : onProgress);
+        } catch (err) {
+          if (signal.aborted) return;
+          console.warn('实景 3D 加载失败，已回退像素版', err);
+          style = 'pixel';
+          syncStyleButton(false);
+          onStyle?.('pixel', '实景 3D 模型加载失败，已切回像素版');
+          fit();
+          return;
+        }
+      }
+      if (signal.aborted || !skin) return;
+      style = 'real3d';
+      skin.setEnabled(true);
+    } else {
+      style = 'pixel';
+      skin?.setEnabled(false);
+    }
+    syncStyleButton(false);
+    onStyle?.(style);
+    fit();
+  }
   function fit() {
     if (!engine) return;
     const w = Math.min(host.clientWidth, host.clientHeight * width / height);
@@ -281,7 +349,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     stage.style.height = (100 * h / height) + '%';
     flash.style.top = stage.style.top;
     flash.style.height = stage.style.height;
-    const scale = scales[quality] * clamp(w * devicePixelRatio / width, 0.625, 1.25);
+    const maxDprScale = style === 'real3d' && !mobile ? 1.75 : 1.25;
+    const scale = scales[quality] * clamp(w * devicePixelRatio / width, 0.625, maxDprScale);
     engine.resize(Math.round(width * scale), Math.round(h * scale));
     // 只精简装饰性战斗粒子，首领施法、轨迹、地板和点名始终保留。
     engine.G.fx = quality === 0;
@@ -331,6 +400,11 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       fit();
     }
     if (seek) resetHits();
+    const bothButtons = (buttonsDown & 3) === 3;
+    if (G.mode === 'walk') {
+      if (bothButtons) G.stick[1] = -1;
+      else if (G.stick[1] === -1 && !G._touchStick) G.stick[1] = 0;
+    }
     engine.advance(beginning || rejoin || media.paused ? 0 : dt);
     if (mode && G.mode==='walk' && !rejoin && !media.paused && !media.seeking) {
       guide ??= createPractice(null,assignments,engine,t*1000);
@@ -442,9 +516,14 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       if (group.children.length) views.append(group);
     }
     const pointers = new Map();
-    let stickId, tap;
+    let stickId, tap, mouseBtn = -1, mouseDragStart = null, mouseDragPrev = null, mouseTap = false;
     function release() {
       stickId = null;
+      G._touchStick = false;
+      buttonsDown = 0;
+      mouseBtn = -1;
+      mouseDragStart = mouseDragPrev = null;
+      mouseTap = false;
       stick.firstElementChild.style.transform = '';
       engine.clearInputs();
       refresh();
@@ -730,6 +809,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     listen(find('[data-exit]'), 'click', () => choose('auto'));
     listen(views, 'change', () => { if (!currentTask) choose(views.value); });
     listen(walk, 'click', () => { if (!currentTask) join(); });
+    listen(styleBtn, 'click', () => { setStyle(style === 'real3d' ? 'pixel' : 'real3d'); });
     listen(find('[data-reset]'), 'click', () => { if (!currentTask) choose('auto'); });
     listen(find('[data-jump]'), 'click', jump);
     listen(root, 'click', e => e.stopPropagation());
@@ -750,11 +830,26 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     });
     listen(stage, 'blur', release);
     listen(window, 'blur', () => { pointers.clear(); tap = null; release(); });
+    listen(stage, 'contextmenu', e => e.preventDefault());
     listen(stage, 'wheel', e => {
       e.preventDefault();
       zoom(Math.exp(e.deltaY * (e.deltaMode ? 0.025 : 0.001)));
     }, {passive:false});
+    // 魔兽默认键位：右键拖动旋转镜头并转向；左键单击选人、拖动自由环视；左右键齐按前进。触屏保留单指拖动与双指缩放。
     listen(stage, 'pointerdown', e => {
+      if (e.pointerType === 'mouse') {
+        if (e.button !== 0 && e.button !== 2) return;
+        e.preventDefault();
+        stage.focus({preventScroll:true});
+        stage.setPointerCapture(e.pointerId);
+        buttonsDown = e.buttons;
+        mouseBtn = e.button;
+        mouseDragStart = {x: e.clientX, y: e.clientY};
+        mouseDragPrev = {x: e.clientX, y: e.clientY};
+        mouseTap = e.button === 0;
+        refresh();
+        return;
+      }
       if (e.button !== 0) return;
       stage.focus({preventScroll:true});
       stage.setPointerCapture(e.pointerId);
@@ -762,6 +857,26 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       tap = pointers.size === 1 ? e : null;
     });
     listen(stage, 'pointermove', e => {
+      if (e.pointerType === 'mouse') {
+        buttonsDown = e.buttons;
+        if (!mouseDragPrev) return;
+        const dx = e.clientX - mouseDragPrev.x;
+        const dy = e.clientY - mouseDragPrev.y;
+        if (mouseTap && Math.hypot(e.clientX - mouseDragStart.x, e.clientY - mouseDragStart.y) >= 4)
+          mouseTap = false;
+        mouseDragPrev = {x: e.clientX, y: e.clientY};
+        if ((buttonsDown & 2) || mouseBtn === 2) {
+          manual();
+          G.yaw -= dx * 0.0058;
+          G.pitch = clamp(G.pitch + dy * 0.0046, 0.085, 1.54);
+          if (G.mode === 'walk' && G.hero) G.hero.yaw = G.yaw + Math.PI;
+        } else if (((buttonsDown & 1) || mouseBtn === 0) && !mouseTap) {
+          manual();
+          G.yaw -= dx * 0.0052;
+          G.pitch = clamp(G.pitch + dy * 0.0042, 0.085, 1.54);
+        }
+        return;
+      }
       const prev = pointers.get(e.pointerId);
       if (!prev) return;
       const dist = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
@@ -778,16 +893,35 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       }
     });
     listen(stage, 'pointerup', e => {
+      if (e.pointerType === 'mouse') {
+        buttonsDown = e.buttons;
+        if (mouseTap && e.button === 0 && poses) pick(e);
+        if (buttonsDown === 0) {
+          mouseBtn = -1;
+          mouseDragStart = mouseDragPrev = null;
+          mouseTap = false;
+        }
+        refresh();
+        return;
+      }
       if (tap?.pointerId === e.pointerId && poses) pick(e);
       pointers.delete(e.pointerId);
       tap = null;
     });
-    listen(stage, 'lostpointercapture', e => { pointers.delete(e.pointerId); tap = null; });
+    listen(stage, 'lostpointercapture', e => {
+      pointers.delete(e.pointerId);
+      tap = null;
+      buttonsDown = 0;
+      mouseBtn = -1;
+      mouseDragStart = mouseDragPrev = null;
+      mouseTap = false;
+    });
     function push(e) {
       if (stickId !== e.pointerId) return;
       const r = stick.getBoundingClientRect();
       const x = e.clientX - r.left - r.width / 2, y = e.clientY - r.top - r.height / 2;
       const reach = r.width * 0.31, scale = Math.max(reach, Math.hypot(x, y));
+      G._touchStick = true;
       G.stick = [x / scale, y / scale];
       stick.firstElementChild.style.transform =
         'translate(' + (reach * G.stick[0]) + 'px,' + (reach * G.stick[1]) + 'px)';
@@ -827,6 +961,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     host.append(root);
     listen(stage, 'webglcontextlost', () => fail('图形环境已断开'));
     engine = module.create(stage, hud, tracks);
+    baseSceneChildren = engine.arena.children.slice();
     encounter?.prepareWaves(engine,difficulty);
     const recorded=engine.pose;
     avoidance = createAvoidance(engine);
@@ -843,6 +978,17 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     avoidance.bind(assignments,encounterState,team);
     engine.G.outputMovie = true;
     engine.G.running = false;
+    if (style === 'real3d') {
+      try {
+        await ensureSkin(onProgress);
+      } catch (err) {
+        if (signal.aborted) return;
+        console.warn('实景 3D 初始化失败，已回退像素版', err);
+        style = 'pixel';
+        onStyle?.('pixel', '实景 3D 模型暂不可用，已切回像素版');
+      }
+    }
+    syncStyleButton(false);
     draw(performance.now(), initialTime());
   }
 
@@ -887,6 +1033,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     ready: start(),
     activate,
     navigate,
+    setStyle,
+    get style() { return style; },
     pick(index, itemId) { if (!currentTask && !dead) pickTask(index, itemId); },
     get picking() { return !picker.hidden; },
     get dead() { return dead; },
@@ -910,6 +1058,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       cancelAnimationFrame(raf);
       resizeObserver?.disconnect();
       root.remove();
+      try { skin?.dispose(); } catch {}
+      skin = null;
       dispose(engine);
       engine = tracks = poses = null;
     },
