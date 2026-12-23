@@ -11,6 +11,7 @@ from math import isfinite
 from pathlib import Path
 
 from django.conf import settings
+from django.db import close_old_connections, connection
 
 from botend.constants.wow import CLASS_CN, CLASS_SPEC_MAP, SPEC_CN, SPEC_ICON, canonical_class_spec
 from botend.services.simc_benchmark_result_snapshot import _load, _lock, _write
@@ -519,6 +520,9 @@ def _translate_batch(sources, *, retry=False, terms=None):
     from core.glm import GLMClient
 
     try:
+        # 翻译客户端要读取数据库配置，前面的技能和术语查询可能耗时数分钟。
+        if not connection.in_atomic_block:
+            close_old_connections()
         client = GLMClient(scope='translation')
         response = client.send_message(
             '将 JSON 数组逐项译为《魔兽世界》国服术语的简体中文。每个 [[DIFF_序号]] 是已核实的数值或改动片段，'

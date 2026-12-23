@@ -17,7 +17,9 @@ from botend.models import WowSkillDiffReport, WowHotfixReport, WowTrinketChangeR
 from botend.controller.plugins.wow.wago_regions import wago_region_name
 from botend.services.wago_report_html import build_wow_skill_diff_fallback_html
 from botend.services.wow_report_titles import SERVERS, class_report_title
-from botend.services.wow_skill_report_metadata import build_report_spell_metadata, build_hotfix_report_spell_metadata
+from botend.services.wow_skill_report_metadata import (
+    build_report_spell_metadata, build_hotfix_report_spell_metadata, with_build_icons,
+)
 
 
 def _resolve_portal_report_html_path(report_path):
@@ -211,6 +213,8 @@ class PortalReportFileView(View):
                 if is_hotfix and (not report or not report.collection_complete or not report.class_spell_count):
                     return HttpResponse('Not Found', status=404)
                 if report:
+                    if not is_hotfix:
+                        content = with_build_icons(content, report.branch, report.to_build)
                     content = _replace_standalone_title(content, class_report_title(
                         report.branch, getattr(report, 'summary_title' if is_hotfix else 'content_md', ''), hotfix=is_hotfix,
                     ))
@@ -222,7 +226,7 @@ class PortalReportFileView(View):
                     enhancement = (
                         f'<div data-report-branch="{branch}" data-skill-report-metadata="{metadata_url}"></div>'
                         '<link rel="stylesheet" href="/static/portal/css/wow-skill-report-metadata.css?v=20260924_hotfix_source">'
-                        '<script src="/static/portal/js/wow-skill-report-metadata.js?v=hotfix-fields3"></script>'
+                        '<script src="/static/portal/js/wow-skill-report-metadata.js?v=build-icons1"></script>'
                     )
                     content = content.replace('</body>', enhancement + '</body>', 1) if '</body>' in content else content + enhancement
             return HttpResponse(display_image_html(content), content_type='text/html; charset=utf-8')
@@ -356,7 +360,9 @@ class PortalWowSkillDiffReportView(View):
         if html_exists:
             try:
                 full_html_path = _resolve_portal_report_html_path(html_path)
-                embedded_html = _extract_portal_report_embedded_html(full_html_path.read_text(encoding='utf-8')) if full_html_path else ''
+                if full_html_path:
+                    content = full_html_path.read_text(encoding='utf-8')
+                    embedded_html = _extract_portal_report_embedded_html(with_build_icons(content, branch, row.to_build))
             except Exception:
                 embedded_html = ''
                 html_exists = False

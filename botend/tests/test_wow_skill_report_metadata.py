@@ -1,15 +1,43 @@
 from unittest.mock import patch, Mock
 
+from bs4 import BeautifulSoup
 from django.test import TestCase, SimpleTestCase
 
-from botend.models import WowSpellSnapshot, WowTalentNodeMetadata, WowTalentVersion, WowSkillDiffReport
+from botend.models import WowInstanceIcon, WowSpellSnapshot, WowTalentNodeMetadata, WowTalentVersion, WowSkillDiffReport
 from botend.services.wow_skill_report_metadata import (
     build_report_spell_metadata, build_hotfix_report_spell_metadata,
-    database_spell_metadata, report_spell_entries, wowhead_spell_url,
+    database_spell_metadata, report_spell_entries, snapshot_build_icons, with_build_icons, wowhead_spell_url,
 )
 
 
 class ReportDatabaseMetadataTests(TestCase):
+    def test_ptr_initial_html_and_metadata_share_exact_published_icons(self):
+        build = '12.2.0.71601'
+        cards = ''.join(
+            f'<article class="spell" id="spell-{sid}-{n}" data-spell-id="{sid}">'
+            f'<header class="spell-head"><span class="spell-initial">技</span>'
+            f'<strong class="spell-title">技能{sid}</strong></header></article>'
+            for n, sid in enumerate((1329239, 1329239, 1325908, 1325916)))
+        WowInstanceIcon.objects.create(branch='wow', build=build, kind='spell', entity_id=1325908, file_id=136195)
+        WowInstanceIcon.objects.create(branch='wowxptr', build='12.2.0.71602', kind='spell',
+                                       entity_id=1325916, file_id=136195)
+        with patch('botend.services.wow_skill_report_metadata.file_ids', return_value={('spell', 1329239): 136195}), \
+             patch('botend.services.wow_skill_report_metadata._tooltip_icon', side_effect=AssertionError('外部请求')):
+            before = with_build_icons(cards, 'wowxptr', build)
+            self.assertEqual(snapshot_build_icons('wowxptr', build, [1329239], None), 1)
+        with patch('botend.services.wow_skill_report_metadata.file_ids', return_value={}), \
+             patch('botend.services.wow_skill_report_metadata._tooltip_icon', side_effect=AssertionError('外部请求')):
+            self.assertEqual(snapshot_build_icons('wowxptr', build, [1329239], None), 0)
+            self.assertEqual(with_build_icons(before, 'wowxptr', build), before)
+            result = build_report_spell_metadata(cards, 'wowxptr', build)
+        src = result['1329239']['icon_url']
+        self.assertTrue(src.startswith('https://oss.wowdaily.cn/site-images/v1/'))
+        self.assertEqual(result['1329239']['icon_source'], 'spell_misc')
+        self.assertEqual([img['src'] for img in BeautifulSoup(before, 'html.parser').select('img.spell-icon')], [src, src])
+        self.assertEqual(result['1325908']['icon_url'], '')
+        self.assertEqual(result['1325916']['icon_url'], '')
+        self.assertEqual(report_spell_entries(before), report_spell_entries(cards))
+
     def test_existing_report_metadata_uses_saved_content_and_ignores_client_spell_ids(self):
         report = WowSkillDiffReport.objects.create(branch='wowt', from_build='12.1.0.69497', to_build='12.1.0.69587', content_html_path='portal/reports/test.html')
         path = Mock()

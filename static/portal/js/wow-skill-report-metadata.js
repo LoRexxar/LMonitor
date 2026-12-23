@@ -38,6 +38,8 @@
 
   function icon(item, className) {
     if (!item.icon_url) return null;
+    const src = publishedImageUrl(item.icon_url);
+    if (!src) return null;
     const image = document.createElement('img');
     image.className = className;
     image.alt = '';
@@ -47,7 +49,7 @@
         image.src = publishedImageUrl(item.icon_fallback_url);
       } else image.remove();
     });
-    image.src = publishedImageUrl(item.icon_url);
+    image.src = src;
     return image;
   }
 
@@ -104,8 +106,11 @@
         if (!effects.length) {
           if (!expectedIndices.size) affectedIds.add(id);
           if (item.name) title.textContent = item.name;
-          const image = icon(item, 'spell-icon');
-          if (image) { head.querySelector('.spell-icon')?.remove(); head.prepend(image); }
+          const current = head.querySelector('.spell-icon');
+          if (current?.getAttribute('src') !== item.icon_url) {
+            const image = icon(item, 'spell-icon');
+            if (image) { current?.remove(); head.prepend(image); }
+          }
           return;
         }
         const targets = displayTargets(effects.flatMap(effect => effect.targets));

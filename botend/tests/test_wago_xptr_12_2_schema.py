@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from django.test import SimpleTestCase, TestCase, override_settings
 
 from botend.controller.plugins.wow.WagoSkillDiffMonitor import WagoDiffUnavailable, WagoSkillDiffMonitor
-from botend.models import WowSpellSnapshot, WowSpellSnapshotState, WowWagoMonitorState
+from botend.models import WowInstanceIcon, WowSpellSnapshot, WowSpellSnapshotState, WowWagoMonitorState
 from botend.portal.api import _state_to_dict
 from botend.services.wago_db2.client import WagoDB2Client
 
@@ -276,9 +276,13 @@ class WagoBuildSchemaReportTests(TestCase):
             self.addCleanup(patcher.stop)
 
     def test_report_skips_removed_spellname_and_persists_complete_spell_row(self):
+        self.fixture.exports['spellmisc', NEW] = (
+            'ID,SpellID,DifficultyID,SpellIconFileDataID\n1,2,0,237488\n2,2,8,123\n3,3,0,0\n')
         with self.fixture.mocked(), patch.object(self.monitor, '_fetch_spell_names_concurrent', return_value={}), patch.object(
                 self.monitor, '_write_html_report', return_value={'class_count': 1}) as renderer:
             report = self.monitor._generate_report('wowxptr', OLD, NEW)
+        self.assertEqual(list(WowInstanceIcon.objects.filter(branch='wowxptr', build=NEW, kind='spell')
+                              .values_list('entity_id', 'file_id')), [(2, 237488)])
         self.assertNotIn(('spellname', 'diff'), self.fixture.requests)
         self.assertEqual(report['class_count'], 1)
         fields = renderer.call_args.kwargs['spell_changes'][2]['diffs']['spell'][0]['fields']

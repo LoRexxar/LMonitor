@@ -10,7 +10,9 @@ from bs4 import BeautifulSoup
 from django.core.cache import cache
 from django.db.models import Q
 
-from botend.models import WowSpellSnapshot, WowTalentNodeMetadata
+from botend.models import WowInstanceIcon, WowSpellSnapshot, WowTalentNodeMetadata
+from botend.services.wow_instance_change_icons import available, file_ids, table
+from botend.services.wow_instance_changes import BRANCHES, BUILD
 from botend.templatetags.wow_tags import wow_icon_oss_url
 
 
@@ -26,6 +28,77 @@ def _build_parts(value):
 def _compatible_build(candidate, target):
     old, new = _build_parts(candidate), _build_parts(target)
     return len(old) == 4 and len(new) == 4 and old[:2] == new[:2] and old <= new
+
+
+def snapshot_build_icons(branch, build, spell_ids, fetch_rows=None):
+    """按构建独立留存技能图标编号，不改动语言快照及其校订依据。"""
+    if branch not in BRANCHES or not BUILD.fullmatch(build) or not spell_ids:
+        return 0
+    ids = set(spell_ids)
+    existing = WowInstanceIcon.objects.filter(branch=branch, build=build, kind='spell', entity_id__in=ids)
+    ids.difference_update(existing.values_list('entity_id', flat=True))
+    if not ids:
+        return 0
+    files = file_ids(branch, build, {('spell', sid) for sid in ids})
+    if not files and fetch_rows and table(branch, build, 'SpellMisc', 'enUS') is None:
+        # 版本报告可能先于副本手册生成。只在采集阶段按构建流式读取一次。
+        for row in fetch_rows('SpellMisc', build, locale='enUS'):
+            if row.get('DifficultyID') != '0':
+                continue
+            sid = int(row.get('SpellID') or 0)
+            fid = int(row.get('SpellIconFileDataID') or 0)
+            if sid in ids and fid > 0:
+                files['spell', sid] = fid
+    records = [WowInstanceIcon(branch=branch, build=build, kind='spell', entity_id=sid, file_id=fid)
+               for (_, sid), fid in files.items()]
+    # 已有手册资产及其摘要保持不变。
+    WowInstanceIcon.objects.bulk_create(records, ignore_conflicts=True)
+    return len(records)
+
+
+def _build_icon_urls(ids, branch, build):
+    if not ids or branch not in BRANCHES or not BUILD.fullmatch(build or ''):
+        return {}
+    files = {('spell', sid): fid for sid, fid in WowInstanceIcon.objects.filter(
+        branch=branch, build=build, kind='spell', entity_id__in=ids,
+    ).values_list('entity_id', 'file_id')}
+    # 历史报告只查已核验的本地同版表，不用相邻构建或副本难度的同号技能。
+    missing = {('spell', sid) for sid in ids} - files.keys()
+    if missing:
+        files.update(file_ids(branch, build, missing))
+    if not files:
+        return {}
+    _, urls = available(branch, build, files, {})
+    return {sid: urls.get(fid, '') for (_, sid), fid in files.items()}
+
+
+def with_build_icons(content, branch, build):
+    """旧报告首屏使用同版图标，保留磁盘原件和改动事实。"""
+    if 'spell-initial' not in content:
+        return content
+    soup = BeautifulSoup(content, 'html.parser')
+    headers = []
+    for article in soup.select('article.spell[data-spell-id]'):
+        raw = article['data-spell-id']
+        head = article.find('header', class_='spell-head')
+        if head and raw.isdecimal():
+            headers.append((int(raw), head))
+    urls = _build_icon_urls({sid for sid, _ in headers}, branch, build)
+    changed = False
+    for sid, head in headers:
+        url = urls.get(sid)
+        if not url:
+            continue
+        img = head.find('img', class_='spell-icon')
+        if img and img.get('src') == url:
+            continue
+        if not img:
+            img = soup.new_tag('img', attrs={'class': 'spell-icon', 'alt': '', 'width': 32, 'height': 32,
+                                             'loading': 'lazy', 'onerror': 'this.remove()'})
+            head.insert(0, img)
+        img['src'] = url
+        changed = True
+    return str(soup) if changed else content
 
 
 def database_spell_metadata(spell_ids, branch, build, *, allow_compatible_name=False):
@@ -70,6 +143,9 @@ def database_spell_metadata(spell_ids, branch, build, *, allow_compatible_name=F
     for sid, icons in shared_icons.items():
         if not result[sid]['icon'] and len(icons) == 1:
             result[sid].update(icon=next(iter(icons)), icon_source='database_shared')
+    for sid, url in _build_icon_urls(ids, branch, build).items():
+        if url:
+            result[sid].update(icon=url, icon_source='spell_misc')
     return result
 
 
@@ -210,7 +286,9 @@ def build_report_spell_metadata(html_text, branch, build, *, entries_override=No
     # 调整光环使用受影响技能各自的图标，不借用其上游可能存在的占位图标。
     icon_ids = sorted((set(ids) - set(relations)) | target_ids)
     missing_icons = [sid for sid in icon_ids if not metadata[sid]['icon']]
-    icons = _parallel(missing_icons, lambda sid: _tooltip_icon(branch, sid)) if missing_icons and resolve_remote else {}
+    # PTR X 的在线提示按最新版本返回，既不能证明历史图标，也会阻塞整页。
+    icons = (_parallel(missing_icons, lambda sid: _tooltip_icon(branch, sid))
+             if missing_icons and resolve_remote and branch != 'wowxptr' else {})
     for sid, icon in icons.items():
         if icon:
             metadata[sid].update(icon=icon, icon_source='wowhead')

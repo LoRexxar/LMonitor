@@ -23,7 +23,7 @@ from urllib.parse import urlencode, urlsplit
 
 import requests
 from django.conf import settings
-from django.db import DatabaseError, close_old_connections, transaction
+from django.db import DatabaseError, close_old_connections, connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -35,7 +35,9 @@ from botend.services.wago_db2.client import WagoDB2Client
 from botend.services.wago_db2.graph import WagoDB2GraphService
 from botend.services.download_checkpoint import atomic_bytes
 from botend.services.download_retention import download_lock, safe_path
-from botend.services.wow_skill_report_metadata import database_spell_metadata, wowhead_spell_url as report_spell_url
+from botend.services.wow_skill_report_metadata import (
+    database_spell_metadata, snapshot_build_icons, wowhead_spell_url as report_spell_url,
+)
 from botend.services.wago_hotfix_source import (
     DEFAULT_PUSH_MAX_QUERIES, HotfixHistoryTargetUnverified, HotfixSourceIncomplete, collect_hotfix_build_rows,
     collect_hotfix_push_rows, collect_hotfix_record_history, source_ids_sha256,
@@ -238,7 +240,12 @@ class WagoSkillDiffMonitor(BaseScan):
 
     def _run_stage(self, phase, operation, *, event=None, **scope):
         from botend.services.wago_diagnostics import run_stage
-        return run_stage(self, phase, operation, event=event, **scope)
+        try:
+            return run_stage(self, phase, operation, event=event, **scope)
+        finally:
+            # 单次获取 DB2 或生成正文可能超过数据库空闲时限。
+            if phase.startswith('build_') and not connection.in_atomic_block:
+                close_old_connections()
 
     def _bulk_upsert_snapshots(self, model, objs, unique_fields, update_fields, batch_size=None):
         from botend.services.wow_snapshot_store import upsert_changed_snapshots
@@ -2997,6 +3004,11 @@ class WagoSkillDiffMonitor(BaseScan):
                 snap_spells[sid]['name'] = name
 
         if update_snapshots:
+            try:
+                self._run_stage('build_spell_icons', lambda: snapshot_build_icons(
+                    branch, to_build, spell_changes, self._iter_db2_csv_rows))
+            except (WagoDiffUnavailable, ValueError) as exc:
+                logger.warning('无法补充 %s %s 的技能图标，保留已有资料：%s', branch, to_build, exc)
             self._store_build_report_snapshots(branch, to_build, now, snap_map_del, snap_map_add, snap_spells, snap_effects)
             self._ensure_spell_names_zh(branch, to_build, list(spell_changes))
 
