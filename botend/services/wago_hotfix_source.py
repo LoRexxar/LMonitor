@@ -27,6 +27,10 @@ class _HotfixQueryBudgetExceeded(HotfixSourceIncomplete):
     pass
 
 
+class _HotfixLiveTotalsDrift(HotfixSourceIncomplete):
+    """Wago added/updated rows mid-partition so child totals diverged from parent."""
+
+
 DEFAULT_PUSH_MAX_QUERIES = 2048
 
 
@@ -277,7 +281,7 @@ def _partition_push_rows(fetch_text, extract_props, push_id, locale, *, timeout,
         if prefix and child_total < total:
             child_total += terminal_rows(prefix, total - child_total, (d for d in '0123456789' if d not in terminal_digits))
         if child_total != total:
-            raise HotfixSourceIncomplete(
+            raise _HotfixLiveTotalsDrift(
                 f'Hotfix prefix totals differ query={query}: children={child_total} parent={total}'
             )
         # Evidence at any ancestor can contradict a plausible-looking terminal
@@ -328,7 +332,21 @@ def _partition_push_rows(fetch_text, extract_props, push_id, locale, *, timeout,
             # incomplete sets. Failed revalidation consumes the same budget.
             selected.clear()
             leaves.clear()
-    total = root[0] if reused else visit('', 0, root)
+    if reused:
+        total = root[0]
+    else:
+        for attempt in range(2):
+            try:
+                total = visit('', 0, root)
+                break
+            except _HotfixLiveTotalsDrift:
+                if attempt >= 1:
+                    raise
+                # Wago 正在实时写入该 push；整次丢弃未闭合结果并基于同一查询预算重取干净快照。
+                selected.clear()
+                leaves.clear()
+                terminal_hint_uses = 0
+                root = page_one('')
     if len(selected) != total:
         raise HotfixSourceIncomplete(f'Hotfix prefix unique IDs={len(selected)} total={total} push={push_id}')
     # Ordering can change between requests, but all observed root records

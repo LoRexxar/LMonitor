@@ -23,7 +23,7 @@ from urllib.parse import urlencode, urlsplit
 
 import requests
 from django.conf import settings
-from django.db import DatabaseError, transaction
+from django.db import DatabaseError, close_old_connections, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -124,7 +124,6 @@ class WagoSkillDiffMonitor(BaseScan):
         self._http_session = requests.Session()
         self._http_session.headers.update({
             'User-Agent': 'Mozilla/5.0',
-            'Connection': 'close',
         })
         self._http_metrics_lock = Lock()
         self._http_attempts = 0
@@ -245,40 +244,81 @@ class WagoSkillDiffMonitor(BaseScan):
         from botend.services.wow_snapshot_store import upsert_changed_snapshots
         return upsert_changed_snapshots(model, objs, unique_fields, update_fields, batch_size)
 
-    def scan(self, url):
-        result = self._scan_sources(url)
-        if result:
-            # 采集完成后统一合成；历史报告与原始效果表仍保留独立用途。
-            from botend.services.wow_spell_display import sync_spell_display
-            from botend.wow.branches import data_branch
-            branches = list(WowWagoMonitorState.objects.filter(locale=self.locale, is_active=True)
-                            .values_list('branch', flat=True))
-            if not branches:
-                branches = [(url or '').strip() or self.default_branch]
-            normalized = set()
-            for branch in branches:
-                try:
-                    normalized.add(data_branch(branch))
-                except ValueError:
-                    continue
-            for branch in sorted(normalized & {'retail', 'ptr'}):
-                sync_spell_display(branch=branch, apply=True)
-        return result
+    def _sync_spell_display_for_branches(self, branches):
+        from botend.services.wow_spell_display import sync_spell_display
+        from botend.wow.branches import data_branch
+        normalized = set()
+        for branch in branches or ():
+            try:
+                normalized.add(data_branch(branch))
+            except ValueError:
+                continue
+        for branch in sorted(normalized & {'retail', 'ptr'}):
+            sync_spell_display(branch=branch, apply=True)
 
-    def _scan_sources(self, url):
-        states = list(WowWagoMonitorState.objects.filter(locale=self.locale, is_active=True).order_by('branch', 'id'))
-        if not states:
-            return self._scan_legacy(url)
-        ok = True
-        for st in states:
-            ok = self._scan_state(st) and ok
+    def _publish_instance_changes(self, states, *, channels=('build', 'hotfix')):
         from botend.services.wow_instance_publication import process_recent
         for branch in dict.fromkeys((st.branch or '').strip() or self.default_branch for st in states):
             try:
-                process_recent(self, branch, self.locale, hotfix_locale='enUS')
+                process_recent(self, branch, self.locale, hotfix_locale='enUS', channels=channels)
             except (DatabaseError, OSError, ValueError, WagoDiffUnavailable):
-                logger.exception('[WagoSkillDiffMonitor] 副本报告调度失败 branch=%s', branch)
-        return ok
+                logger.exception('[WagoSkillDiffMonitor] 副本报告调度失败 branch=%s channels=%s', branch, channels)
+
+    def scan(self, url):
+        return self._scan_sources(url)
+
+    def scan_builds(self, url=''):
+        """仅执行全分支 build 检测与差分，不触发任何分支的 hotfix 采集。"""
+        return self._scan_sources(url, include_hotfix=False)
+
+    def _scan_sources(self, url, *, include_hotfix=True):
+        states = list(WowWagoMonitorState.objects.filter(locale=self.locale, is_active=True).order_by('branch', 'id'))
+        if not states:
+            result = self._scan_legacy(url)
+            if result:
+                self._sync_spell_display_for_branches([(url or '').strip() or self.default_branch])
+            return result
+
+        # 第一阶段：全部分支先完成 build 检测、积压分析与新构建分析，避免任意分支热修阻塞新版本挖掘。
+        build_results = []
+        build_ok = True
+        build_updated_branches = []
+        for st in states:
+            before_build = (st.build or '').strip()
+            st_ok, current_build = self._scan_state_builds(st)
+            build_results.append((st, st_ok, current_build))
+            build_ok = st_ok and build_ok
+            after_build = (st.build or '').strip()
+            if st_ok and current_build and after_build != before_build:
+                build_updated_branches.append((st.branch or '').strip() or self.default_branch)
+
+        self._publish_instance_changes(states, channels=('build',))
+        if build_updated_branches or not include_hotfix:
+            sync_branches = (
+                build_updated_branches
+                if build_updated_branches
+                else [(st.branch or '').strip() or self.default_branch for st, st_ok, cb in build_results if st_ok and cb]
+            )
+            self._sync_spell_display_for_branches(sync_branches)
+
+        if not include_hotfix:
+            return build_ok
+
+        # 第二阶段：全部分支再依次执行 hotfix 采集与发布。
+        hotfix_ok = True
+        hotfix_ok_branches = []
+        for st, _st_ok, current_build in build_results:
+            if not current_build:
+                continue
+            st_hf_ok = self._scan_state_hotfix(st, current_build)
+            if st_hf_ok:
+                hotfix_ok_branches.append((st.branch or '').strip() or self.default_branch)
+            hotfix_ok = st_hf_ok and hotfix_ok
+
+        self._publish_instance_changes(states, channels=('hotfix',))
+        if hotfix_ok_branches:
+            self._sync_spell_display_for_branches(hotfix_ok_branches)
+        return build_ok and hotfix_ok
 
     def _scan_legacy(self, url):
         raw_branch = (url or '').strip() or (getattr(self.task, 'target', '') or '').strip()
@@ -381,7 +421,7 @@ class WagoSkillDiffMonitor(BaseScan):
         st.ext = json.dumps(ext, ensure_ascii=False)
         st.save(update_fields=['wago_diff_url', 'ext'])
 
-    def _scan_state(self, st):
+    def _scan_state_builds(self, st):
         now = timezone.now()
         branch = (st.branch or '').strip() or self.default_branch
 
@@ -393,7 +433,7 @@ class WagoSkillDiffMonitor(BaseScan):
             if len(st.ext) > 5000:
                 st.ext = st.ext[:5000]
             st.save(update_fields=['last_run_at', 'last_run_status', 'ext'])
-            return False
+            return False, ''
 
         st.last_run_at = now
         st.last_run_status = 'success'
@@ -406,19 +446,36 @@ class WagoSkillDiffMonitor(BaseScan):
         if not last_build and not discovered_build:
             prev_build = self._fetch_prev_build(branch, current_build)
             from_build = prev_build or current_build
-            self._record_build_event(st, from_build, current_build, is_init=True)
-            return pending_ok
+            event = self._record_build_event(st, from_build, current_build, is_init=True)
+            if pending_ok and event and getattr(event, 'status', '') == 'detected':
+                pending_ok = self._process_build_event(st, event, is_init=True) and pending_ok
+            return pending_ok, current_build
 
         if discovered_build and discovered_build != current_build:
-            self._record_build_event(st, discovered_build, current_build, is_init=not bool(last_build))
-            return pending_ok
+            is_init = not bool(last_build)
+            event = self._record_build_event(st, discovered_build, current_build, is_init=is_init)
+            # 若没有更早的未推进构建挡路，新发现的构建当轮立即分析，不必空等下一小时。
+            if (pending_ok and event and getattr(event, 'status', '') == 'detected'
+                    and (not last_build or discovered_build == last_build)):
+                pending_ok = self._process_build_event(st, event, is_init=is_init) and pending_ok
+            return pending_ok, current_build
 
-        if last_build == current_build:
+        return pending_ok, current_build
+
+    def _scan_state_hotfix(self, st, current_build):
+        branch = (st.branch or '').strip() or self.default_branch
+        last_build = (st.build or '').strip()
+        if current_build and last_build == current_build:
             self._repair_state_if_needed(st, current_build)
-            hotfix_ok = self._scan_hotfix_if_needed(st, branch, current_build)
-            return hotfix_ok and pending_ok
+            return self._scan_hotfix_if_needed(st, branch, current_build)
+        return True
 
-        return pending_ok
+    def _scan_state(self, st):
+        build_ok, current_build = self._scan_state_builds(st)
+        if not current_build:
+            return False
+        hotfix_ok = self._scan_state_hotfix(st, current_build)
+        return hotfix_ok and build_ok
 
     def _latest_discovered_build(self, st):
         branch = (st.branch or '').strip() or self.default_branch
@@ -674,6 +731,34 @@ class WagoSkillDiffMonitor(BaseScan):
         if latest_push <= last_push:
             return True
 
+        try:
+            return self._execute_hotfix_interval(
+                st, branch, current_build, now=now, hotfix_locale=hotfix_locale,
+                region_id=region_id, previous_cursor=previous_cursor, last_push=last_push,
+                latest_push=latest_push, observed_push=observed_push, is_init=is_init,
+                event_scope=event_scope, attempt_kind=attempt_kind,
+                backfill_interval=backfill_interval,
+                expected_source_count=expected_source_count,
+                expected_source_sha256=expected_source_sha256,
+                xptr_bootstrap=xptr_bootstrap, xptr_build_only=xptr_build_only,
+            )
+        finally:
+            if getattr(st, 'hotfix_last_run_status', '') == 'running':
+                try:
+                    close_old_connections()
+                    st.hotfix_last_run_status = 'failed'
+                    st.save(update_fields=['hotfix_last_run_status'])
+                except Exception:
+                    logger.warning('[WagoSkillDiffMonitor] failed to clear stale running status for branch=%s', branch, exc_info=True)
+
+    def _execute_hotfix_interval(
+        self, st, branch, current_build, *, now, hotfix_locale, region_id,
+        previous_cursor, last_push, latest_push, observed_push, is_init,
+        event_scope, attempt_kind, backfill_interval=None,
+        expected_source_count=None, expected_source_sha256=None,
+        xptr_bootstrap=False, xptr_build_only=False,
+    ):
+
         report = None
         class_report = None
         from_push = last_push
@@ -744,18 +829,19 @@ class WagoSkillDiffMonitor(BaseScan):
                         f'Hotfix interval source identity mismatch: count={len(ids)} sha256={digest}'
                     )
             if not hotfix_rows:
+                close_old_connections()
                 verified_empty = True
             else:
                 report_scope = {'build_only': True} if xptr_build_only else {}
                 facts = self._run_stage('hotfix_resolve', lambda: self._resolve_hotfix_facts(
                     hotfix_rows, db2_build=current_build,
-                    # The scheduled XPTR backlog may contain many unrelated
-                    # rows. Keep their payloads and any interval predecessor,
-                    # and reserve external history lookups for spell evidence.
-                    interval_only=branch == 'wowxptr' or backfill_interval is not None,
-                    recover_spell_history=branch == 'wowxptr' or backfill_interval is not None,
-                    prefer_narrow_history=branch == 'wowxptr' and backfill_interval is None,
+                    # 无论正式服还是 XPTR，区间内优先复用同区间前态，仅为真实技能表按窄条件回查历史，
+                    # 避免任务/外观/脚本等大量无关表触发数百次宽历史查询拖死整轮调度。
+                    interval_only=True,
+                    recover_spell_history=True,
+                    prefer_narrow_history=backfill_interval is None,
                 ), event=hotfix_event, source_rows=len(hotfix_rows))
+                close_old_connections()
                 class_report = self._run_stage('hotfix_class_report', lambda: self._generate_hotfix_class_report(
                     branch, current_build, from_push, latest_push,
                     region_id=region_id, facts=facts, locale=hotfix_locale,
@@ -776,6 +862,7 @@ class WagoSkillDiffMonitor(BaseScan):
                     'class_unresolved_count': class_report['unresolved_count'],
                 })
         except Exception as e:
+            close_old_connections()
             self._discard_hotfix_staging(report, class_report)
             st.hotfix_last_run_status = 'failed'
             st.save(update_fields=['hotfix_last_run_status'])
@@ -1498,6 +1585,15 @@ class WagoSkillDiffMonitor(BaseScan):
         matches = {str(version) for version in versions if self._extract_build_number(version) == short}
         return next(iter(matches)) if len(matches) == 1 else ''
 
+    @classmethod
+    def _needs_spell_history_recovery(cls, table_name):
+        name = str(table_name or '').strip().lower()
+        if not name.startswith('spell'):
+            return False
+        if name in ('spellscript', 'spellscripttext') or name.startswith('spellvisual'):
+            return False
+        return True
+
     def _resolve_hotfix_facts(self, rows, *, db2_build, interval_only=False, recover_spell_history=False,
                               prefer_narrow_history=False):
         schema_cache = {}
@@ -1540,7 +1636,7 @@ class WagoSkillDiffMonitor(BaseScan):
                 # 补报告优先使用完整区间内的前态；仅为技能表按需向前查找，
                 # 避免为道具、地图等无关记录启动大量历史请求。
                 previous = previous_hotfix_row(interval_history.get(key, []), source)
-                if previous is not None or not (recover_spell_history and key[2].startswith('spell')):
+                if previous is not None or not (recover_spell_history and self._needs_spell_history_recovery(key[2])):
                     return previous
             if prefer_narrow_history or key not in self._hotfix_history_cache:
                 try:

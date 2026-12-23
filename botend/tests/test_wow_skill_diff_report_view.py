@@ -1586,7 +1586,10 @@ class WagoSkillDiffMonitorCursorTests(SimpleTestCase):
             self.assertTrue(monitor._scan_hotfix_if_needed(state, 'wow', '12.1.0.69933'))
         latest.assert_called_once_with(locale='enUS', region_id=1, current_build='12.1.0.69933', after_push=112181)
         collect.assert_called_once_with(112181, 112185, region_id=1, locale='enUS')
-        resolve.assert_called_once_with([source], db2_build='12.1.0.69933', interval_only=False, recover_spell_history=False)
+        resolve.assert_called_once_with(
+            [source], db2_build='12.1.0.69933',
+            interval_only=True, recover_spell_history=True, prefer_narrow_history=True,
+        )
         self.assertIs(full_writer.call_args.kwargs['facts'], class_writer.call_args.kwargs['facts'])
         self.assertTrue(full_writer.call_args.kwargs['stage_for_publication'])
         self.assertTrue(class_writer.call_args.kwargs['stage_for_publication'])
