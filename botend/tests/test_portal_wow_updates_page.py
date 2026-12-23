@@ -107,6 +107,29 @@ class PortalWowUpdatesPageTests(TestCase):
 
 
 class PortalWowUpdatesNavigationTests(TestCase):
+    def test_trinket_report_is_separate_from_class_and_instance_reports(self):
+        from botend.models import WowTrinketChangeReport
+        from botend.services import ptr_spotlight_extras as extras
+
+        coords = dict(branch='wowxptr', from_build='12.2.0.71569', to_build='12.2.0.71601')
+        WowSkillDiffReport.objects.create(**coords, content_md='# 法师改动')
+        report = WowTrinketChangeReport.objects.create(
+            **coords, item_level=380, title='S3 饰品改动', search_text='湮灭断爪 282517',
+            document={'groups': [{'title': '团本', 'rows': [{'id': 282517, 'name': '湮灭断爪'}]}]},
+        )
+        detail = reverse('portal_wow_trinket_change', args=[report.pk])
+        listing = reverse('portal_wow_updates')
+        for params in ({}, {'branch': 'ptr', 'q': '71601'}, {'kind': 'trinket'}, {'q': '湮灭断爪'}):
+            self.assertContains(self.client.get(listing, params), detail)
+        for params in ({'kind': 'class'}, {'kind': 'instances'}, {'branch': 'wow'}):
+            self.assertNotContains(self.client.get(listing, params), detail)
+        self.assertContains(self.client.get(detail), '湮灭断爪')
+        with patch.object(extras, '_write') as write:
+            extras.publish_trinket_cards()
+        with patch.object(extras, '_document', side_effect=[{}, write.call_args.args[1]]):
+            cards = extras.read_ptr_spotlight_extras()['reports']
+        self.assertIn((detail, [('trinket', '饰品')]), [(r['href'], r['labels']) for r in cards])
+
     def test_instance_list_links_support_django_reverse_without_query_keyword(self):
         special = '技能+机制 & 50% #1/阶段?=A'
         report = WowInstanceChangeReport.objects.create(

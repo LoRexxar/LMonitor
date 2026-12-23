@@ -1,0 +1,107 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    {% include 'shared/_site_favicon.html' %}
+    <title>{{ report.title }} - 魔兽世界每日节奏</title>
+    <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
+    <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
+    <link rel="stylesheet" href="{% static 'portal/css/wow-updates.css' %}?v=instance-reader3">
+    {% include 'portal/_report_interaction_assets.html' %}
+    <style>
+        .trinkets { font-size: 15px; line-height: 1.65; }
+        .trinkets .wow-instance-hero p.intro { margin-top: 10px; }
+        .trinkets article { padding: 14px 18px; display: grid; grid-template-columns: 31% 1fr; gap: 8px 18px; }
+        .trinkets article + article { border-top: 1px solid var(--portal-border-subtle); }
+        .trinkets article[hidden], .trinkets section[hidden] { display: none; }
+        .trinkets h3 { font-size: 16px; }
+        .trinkets small, .trinkets details, .trinkets footer { font-size: 13px; color: var(--portal-text-secondary); }
+        .trinkets summary { cursor: pointer; }
+        .trinkets details { margin-top: 5px; overflow-wrap: anywhere; }
+        .trinkets .effect { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+        .trinkets .numbers { font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .trinkets b { display: inline-block; min-width: 5em; text-align: right; }
+        .trinkets .up { color: #087455; } .trinkets .down { color: #b62e44; }
+        .portal-theme-dark .trinkets .up { color: #72deb8; } .portal-theme-dark .trinkets .down { color: #ff99a8; }
+        .trinkets footer { margin: 20px 0; }
+        @media (max-width: 760px) {
+            .trinkets article { grid-template-columns: 1fr; padding: 12px; }
+            .trinkets .effect { font-size: 14px; }
+        }
+    </style>
+</head>
+<body class="portal-bg wow-instance-reader">
+{% include 'portal/_header.html' %}
+<main class="wow-updates-shell wow-instance-document trinkets">
+    <header class="wow-instance-hero">
+        <div class="wow-instance-hero-bar">
+            <p class="wow-instance-kicker">{{ branch_name }} · 版本挖掘 · 饰品改动</p>
+            <a href="{% url 'portal_wow_updates' %}?kind=trinket">返回饰品报告列表</a>
+        </div>
+        <h1>{{ report.title }}</h1>
+        <div class="wow-instance-summary"><strong>神话满级 {{ report.item_level }} 装等</strong>{{ report.document.summary }}</div>
+        <div class="wow-instance-coordinate">
+            <span>{{ report.from_build }} → {{ report.to_build }}</span>
+            <time datetime="{{ report.published_at|date:'c' }}">{{ report.published_at|date:'Y-m-d H:i' }}</time>
+            <a href="https://wago.tools/builds-diff?from={{ report.from_build }}&amp;to={{ report.to_build }}">Wago 构建对比</a>
+        </div>
+        <p class="intro">{{ report.document.intro }}</p>
+        <small>{{ report.document.method }}</small>
+    </header>
+    <div class="wow-instance-toolbar">
+        <div class="wow-instance-control">
+            <label for="filter">查找饰品、物品编号、副本或首领</label>
+            <div><input id="filter" type="search" placeholder="输入名称或编号"></div>
+        </div>
+        <span role="status" id="matches"></span>
+    </div>
+    {% for group in report.document.groups %}
+    <section class="wow-updates-section wow-instance-card">
+        <div class="wow-instance-card-title"><h2>{{ group.title }}</h2></div>
+        {% for row in group.rows %}
+        <article id="item-{{ row.id }}">
+            <div>
+                <h3><a href="https://www.wowhead.com/ptr-2/item={{ row.id }}?ilvl={{ report.item_level }}">{{ row.name }}</a></h3>
+                <small>{{ row.source }} · #{{ row.id }}</small>
+            </div>
+            <div>
+                {% for effect in row.effects %}
+                <div class="effect">
+                    <span>{{ effect.label }}</span>
+                    <span class="numbers"><strong>{{ effect.before }} → {{ effect.after }}</strong>
+                        <b class="{% if effect.increase %}up{% else %}down{% endif %}">{{ effect.delta }}</b></span>
+                </div>
+                {% endfor %}
+                {% if row.note %}<p>{{ row.note }}</p>{% endif %}
+                <details><summary>查看数据依据</summary>
+                    {% for proof in row.proofs %}<p>{{ proof }}</p>{% endfor %}
+                </details>
+            </div>
+        </article>
+        {% endfor %}
+    </section>
+    {% endfor %}
+    <footer>{{ report.document.notes }}</footer>
+</main>
+<script>
+    const filter = document.getElementById('filter');
+    function filterTrinkets() {
+        const query = filter.value.trim().toLowerCase();
+        let count = 0;
+        document.querySelectorAll('.trinkets section').forEach(section => {
+            const start = count;
+            section.querySelectorAll('article').forEach(row => {
+                row.hidden = !row.textContent.toLowerCase().includes(query);
+                if (!row.hidden) count++;
+            });
+            section.hidden = start === count;
+        });
+        document.getElementById('matches').textContent = count ? '显示 ' + count + ' 件饰品' : '没有匹配的饰品';
+    }
+    filter.addEventListener('input', filterTrinkets);
+    filterTrinkets();
+</script>
+</body>
+</html>

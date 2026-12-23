@@ -15,7 +15,7 @@ from django.db.models.functions import Substr
 from django.db.models.signals import post_delete, post_save
 from django.utils import timezone
 
-from botend.models import WowArticle, WowHotfixReport, WowInstanceChangeReport, WowSkillDiffReport
+from botend.models import WowArticle, WowHotfixReport, WowInstanceChangeReport, WowSkillDiffReport, WowTrinketChangeReport
 from botend.services.home_ptr_news import forum_post_identity, is_ptr_dev_notes_bluepost, is_ptr_official_bluepost
 from botend.services.ptr_testing_schedule import (
     CST, SCHEDULE_TITLE, article_text, extract_with_ai, has_schedule_cues, parse_schedule, project_schedule,
@@ -125,6 +125,19 @@ def _blueposts(now):
     return _select_notes(groups), schedules
 
 
+def publish_trinket_cards():
+    """手工发布后写入独立快照，定时刷新不采集或覆盖饰品报告。"""
+    trinkets = (WowTrinketChangeReport.objects.filter(branch__in=PTR_BRANCHES)
+                .defer('document', 'search_text').order_by('-published_at', '-pk')[:REPORTS_PER_TYPE])
+    cards = [
+        {'id': row.pk, 'kind': 'trinket', 'branch': row.branch, 'title': row.title,
+         'build_label': _build_label(row.branch, row.to_build),
+         'href': f'/portal/wow-trinket-change/{row.pk}/', 'publish_time': _published(row.published_at)}
+        for row in trinkets
+    ]
+    _write(snapshot_root() / 'trinkets.json', {'reports': cards})
+
+
 def _reports():
     diffs = (WowSkillDiffReport.objects.filter(branch__in=PTR_BRANCHES)
              .filter(class_count__gt=0, spell_count__gt=0).exclude(content_md='', content_html_path='')
@@ -214,12 +227,15 @@ def read_ptr_spotlight_extras(now=None):
     for row in saved_notes:
         if row.get('kind') == 'bluepost':
             notes.append(row.copy())
+    saved_reports.extend(_rows(_document(snapshot_root() / 'trinkets.json'), 'reports'))
     for row in saved_reports:
         kind = row.get('kind')
         branch = row.get('branch')
         if kind in ('skill_diff', 'hotfix') and branch in PTR_BRANCHES:
             reports.append({**row, 'title': class_report_title(branch, row['title'], hotfix=kind == 'hotfix'),
                             'tag': '热修' if kind == 'hotfix' else '版本挖掘', 'labels': [CLASS_REPORT_LABEL]})
+        elif kind == 'trinket' and branch in PTR_BRANCHES:
+            reports.append({**row, 'tag': '版本挖掘', 'labels': [('trinket', '饰品')]})
         elif kind == 'instance' and (not branch or branch in PTR_BRANCHES):
             reports.append({**row, 'labels': row.get('labels') or [('instance', '副本')]})
     for row in notes + reports:

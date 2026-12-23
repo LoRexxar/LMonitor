@@ -5,6 +5,7 @@ from pathlib import Path, PurePosixPath
 
 from django.conf import settings
 from django.views import View
+from django.views.generic import DetailView
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from django.shortcuts import render
@@ -12,7 +13,7 @@ from django.http import HttpResponse, JsonResponse
 
 from botend.services.ptr_spotlight import page_context
 from botend.services.content_image_display import display_image_html, display_image_url
-from botend.models import WowSkillDiffReport, WowHotfixReport
+from botend.models import WowSkillDiffReport, WowHotfixReport, WowTrinketChangeReport
 from botend.controller.plugins.wow.wago_regions import wago_region_name
 from botend.services.wago_report_html import build_wow_skill_diff_fallback_html
 from botend.services.wow_report_titles import SERVERS, class_report_title
@@ -136,6 +137,15 @@ class PortalWowUpdatesView(View):
         if active_tab == 'all':
             context.update(report_index(request))
         return render(request, 'portal/wow_updates.html', context)
+
+
+class PortalWowTrinketChangeView(DetailView):
+    model = WowTrinketChangeReport
+    template_name = 'portal/wow_trinket_change.html'
+    context_object_name = 'report'
+
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(branch_name=SERVERS[self.object.branch], **kwargs)
 
 
 class PortalArticleView(View):

@@ -6,7 +6,7 @@ from django.db.models import F, Q, Value
 from django.db.models.functions import Substr
 from django.urls import reverse
 
-from botend.models import WowHotfixReport, WowInstanceChangeReport, WowSkillDiffReport
+from botend.models import WowHotfixReport, WowInstanceChangeReport, WowSkillDiffReport, WowTrinketChangeReport
 from botend.services.wow_report_titles import (
     CLASS_REPORT_LABEL, CLASS_TITLE_SOURCE_LENGTH, PTR_BRANCHES, SERVERS, class_report_title,
     instance_report_labels, instance_report_title,
@@ -15,7 +15,7 @@ from .wow_instance_changes import _search_reports
 
 
 KINDS = {
-    'class': '职业', 'instances': '全部副本', 'dungeon': '地下城', 'mplus': '大秘境', 'raid': '团队副本',
+    'class': '职业', 'trinket': '饰品', 'instances': '全部副本', 'dungeon': '地下城', 'mplus': '大秘境', 'raid': '团队副本',
 }
 BRANCH_FILTERS = {'ptr': '全部 PTR', **SERVERS}
 
@@ -88,9 +88,12 @@ def report_index(request):
     hotfixes = WowHotfixReport.objects.filter(collection_complete=True, class_spell_count__gt=0).exclude(
         class_content_html_path='')
     instances = WowInstanceChangeReport.objects.filter(status='published')
+    trinkets = WowTrinketChangeReport.objects.all()
     if branch:
         selected = PTR_BRANCHES if branch == 'ptr' else (branch,)
-        builds, hotfixes, instances = (rows.filter(branch__in=selected) for rows in (builds, hotfixes, instances))
+        builds, hotfixes, instances, trinkets = (
+            rows.filter(branch__in=selected) for rows in (builds, hotfixes, instances, trinkets)
+        )
     if query:
         builds = builds.filter(Q(content_md__icontains=query) | Q(from_build__icontains=query) |
                                Q(to_build__icontains=query) | Q(display_from_build__icontains=query) |
@@ -99,11 +102,16 @@ def report_index(request):
         if query.isascii() and query.isdecimal() and len(query) < 19:
             hotfix_terms |= Q(from_push=int(query)) | Q(to_push=int(query))
         hotfixes = hotfixes.filter(hotfix_terms)
-        instances = _instance_search(instances, query)
+        if kind not in ('class', 'trinket'):
+            instances = _instance_search(instances, query)
+        trinkets = trinkets.filter(Q(title__icontains=query) | Q(search_text__icontains=query) |
+                                  Q(from_build__icontains=query) | Q(to_build__icontains=query))
     sources = []
     if kind in ('', 'class'):
         sources.extend((('build', builds, 'created_at'), ('hotfix', hotfixes, 'created_at')))
-    if kind != 'class':
+    if kind in ('', 'trinket'):
+        sources.append(('trinket', trinkets, 'published_at'))
+    if kind not in ('class', 'trinket'):
         if kind in ('dungeon', 'mplus', 'raid'):
             instances = instances.filter(**{f'has_{kind}': True})
         sources.append(('instance', instances, 'published_at'))
@@ -111,6 +119,13 @@ def report_index(request):
     positions = list(page)
     ids = {key: [pk for pk, _, kind in positions if kind == key] for key, *_ in sources}
     data = {}
+    for row in trinkets.filter(pk__in=ids.get('trinket', ())).defer('document', 'search_text'):
+        data['trinket', row.pk] = {
+            'title': f'{SERVERS[row.branch]} · {row.title}',
+            'subtitle': f'{row.from_build} → {row.to_build} · {row.item_level} 装等',
+            'url': reverse('portal_wow_trinket_change', args=[row.pk]),
+            'labels': [('trinket', '饰品')],
+        }
     for row in builds.filter(pk__in=ids.get('build', ())).order_by().annotate(
         md_head=Substr('content_md', 1, CLASS_TITLE_SOURCE_LENGTH),
     ).values('pk', 'branch', 'from_build', 'to_build', 'display_from_build', 'display_to_build', 'md_head'):
