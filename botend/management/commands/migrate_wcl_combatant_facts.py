@@ -61,11 +61,7 @@ def _verify(store, Fact, row, expected):
     fact = facts.select_related('gear_document', 'talent_document').first()
     if fact is None or fact.fetched_at != row['fetched_at']:
         raise MigrationRejected('timestamp_or_fact_conflict')
-    projected = {**fact.identity_json, **fact.attributes_json}
-    if fact.gear_document_id is not None:
-        projected['gear'] = fact.gear_document.payload
-    if fact.talent_document_id is not None:
-        projected['talentTree'] = fact.talent_document.payload
+    projected = store._project_fact(fact)
     if projected != expected:
         raise MigrationRejected('projection_conflict')
     if not facts.filter(fetched_at__lte=row['fetched_at']).exists():

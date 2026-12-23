@@ -3536,6 +3536,9 @@ class WclCombatantDocument(models.Model):
     content_hash = models.CharField(max_length=64, unique=True)
     payload = models.JSONField(default=list)
     created_at = models.DateTimeField(default=timezone.now)
+    storage_pack = models.CharField(max_length=64, blank=True, default='', db_default='')
+    storage_offset = models.PositiveBigIntegerField(null=True, blank=True)
+    storage_length = models.PositiveIntegerField(null=True, blank=True)
 
     class Meta:
         db_table = 'wow_wcl_combatant_document'

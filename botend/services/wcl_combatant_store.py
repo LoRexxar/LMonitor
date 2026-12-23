@@ -117,14 +117,25 @@ class StoredCombatant(dict):
     cache_identity: tuple
 
 
+def _resolve_documents(documents):
+    pending = [doc for doc in documents if not hasattr(doc, '_resolved_payload')]
+    if not pending:
+        return
+    from .wcl_document_pack import read_document_payloads
+    payloads = read_document_payloads(pending)
+    for doc in pending:
+        doc._resolved_payload = payloads[doc.content_hash]
+
+
 def _project_fact(row):
+    _resolve_documents(doc for doc in (row.gear_document, row.talent_document) if doc is not None)
     result = StoredCombatant({**deepcopy(row.identity_json), **deepcopy(row.attributes_json)})
     result.cache_identity = (row.report_code, row.fight_id, row.actor_id)
     result.cache_token = (row.report_code, row.fight_id, row.actor_id, row.canonical_hash)
     if row.gear_document_id is not None:
-        result['gear'] = deepcopy(row.gear_document.payload)
+        result['gear'] = deepcopy(row.gear_document._resolved_payload)
     if row.talent_document_id is not None:
-        result['talentTree'] = deepcopy(row.talent_document.payload)
+        result['talentTree'] = deepcopy(row.talent_document._resolved_payload)
     return result
 
 
@@ -149,8 +160,12 @@ def _bind_documents(rows, reads):
     if not ids:
         return rows
     database = rows[0]._state.db
-    documents = reads.many(('wcl-documents', database), ids,
-                           lambda missing: WclCombatantDocument.objects.using(database).in_bulk(missing))
+    def load(missing):
+        documents = WclCombatantDocument.objects.using(database).in_bulk(missing)
+        _resolve_documents(documents.values())
+        return documents
+
+    documents = reads.many(('wcl-documents', database), ids, load)
     for row in rows:
         for field in ('gear_document', 'talent_document'):
             pk = getattr(row, field + '_id')
@@ -269,14 +284,21 @@ def _persist_chunk(code, inputs, fetched_at, fetched_at_by_fight):
         content_hash__in=sorted(documents)).order_by('content_hash')}
     missing = {digest: value for digest, value in documents.items() if digest not in docs}
     if missing:
-        WclCombatantDocument.objects.bulk_create([
-            WclCombatantDocument(kind=kind, content_hash=digest, payload=payload)
-            for digest, (kind, payload) in sorted(missing.items())],
-            ignore_conflicts=True, batch_size=200)
+        from .wcl_document_pack import append_documents, external_storage_enabled
+        index = append_documents(missing) if external_storage_enabled() else {}
+        pending_docs = []
+        for digest, (kind, payload) in sorted(missing.items()):
+            doc = WclCombatantDocument(kind=kind, content_hash=digest, payload=payload)
+            if digest in index:
+                doc.storage_pack, doc.storage_offset, doc.storage_length = index[digest]
+                doc.payload = []
+            pending_docs.append(doc)
+        WclCombatantDocument.objects.bulk_create(pending_docs, ignore_conflicts=True, batch_size=200)
         docs.update({row.content_hash: row for row in WclCombatantDocument.objects.select_for_update().filter(
             content_hash__in=sorted(missing)).order_by('content_hash')})
+    _resolve_documents(docs.values())
     for digest, (kind, payload) in documents.items():
-        if digest not in docs or docs[digest].kind != kind or _json(docs[digest].payload) != _json(payload):
+        if digest not in docs or docs[digest].kind != kind or _json(docs[digest]._resolved_payload) != _json(payload):
             raise ValueError('CombatantInfo document hash collision')
     # A uniqueness race rolls back the entire bulk INSERT savepoint. Locking
     # reads re-match winners; never silently accept a conflicting canonical fact.

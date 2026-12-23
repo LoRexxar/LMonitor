@@ -1,16 +1,25 @@
 from copy import deepcopy
 from datetime import timedelta
 import importlib
+import json
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from django.core.management import call_command, CommandError
 from django.db import connection
+from django.db.models import QuerySet
 from django.db.models.deletion import ProtectedError
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from botend.models import WclCombatantSnapshot
+from botend.models import (PtrAtlasBuild, PtrAtlasDungeon, PtrAtlasSample, PtrMplusFight, SeasonMeta,
+                           SpecDungeonRanking, SpecRaidRanking, WclCollectionCycle, WclCombatantDocument,
+                           WclCombatantFact, WclCombatantSnapshot, WclConsumableObservation)
 from botend.services import wcl_combatant_store as store
+from botend.services import wcl_document_pack as pack
 
 
 def event(actor=1, fight=11):
@@ -334,3 +343,180 @@ class CompactStoreTests(TestCase):
         with self.assertNumQueries(0):
             self.assertFalse(store.load_facts(records, actor_ids_by_fight={}))
             self.assertFalse(store.load_facts(records, actor_ids_by_fight={('Report', 11): [0, True, -1, 'bad']}))
+
+
+class DocumentPackTests(TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())) / 'packs'
+        self.enterContext(override_settings(WCL_DOCUMENT_STORAGE_DIR=self.root,
+                                            WCL_DOCUMENT_EXTERNAL_STORAGE_ENABLED=True))
+        self.records = [dict(report_code='Report', fight_id=11)]
+        self.now = timezone.now()
+        self.old = self.now - timedelta(days=20)
+
+    def command(self, name, *args):
+        output = StringIO()
+        call_command(name, *args, stdout=output)
+        return json.loads(output.getvalue())
+
+    @override_settings(WCL_DOCUMENT_PACK_MAX_BYTES=256)
+    def test_round_trip_rollover_and_replay(self):
+        raw = [dict(event(i), gear=[{'id': i}, {'id': 1}, {'id': 2}],
+                    talentTree=[{'id': 50}, {'id': i, 'name': '天赋'}]) for i in range(1, 9)]
+        self.assertEqual(store.persist_events('Report', {11: raw}), 8)
+        docs = list(WclCombatantDocument.objects.all())
+        self.assertTrue(all(d.payload == [] and d.storage_pack and d.storage_offset >= 0
+                            and d.storage_length > 13 for d in docs))
+        sizes = {p.name: p.stat().st_size for p in self.root.glob('pack-*.bin')}
+        self.assertIn('pack-000001.bin', sizes)
+        self.assertIn('pack-000002.bin', sizes)
+        self.assertLessEqual(max(sizes.values()), 256)
+        self.assertEqual(store.persist_events('Report', {11: raw}), 0)
+        self.assertEqual(sizes, {p.name: p.stat().st_size for p in self.root.glob('pack-*.bin')})
+        with override_settings(WCL_DOCUMENT_EXTERNAL_STORAGE_ENABLED=False):
+            actual = store.load_facts(self.records)['Report', 11]
+        self.assertEqual(sorted(actual, key=lambda e: e['sourceID']), [store.canonical_event(e) for e in raw])
+        with self.assertRaises(ValueError):
+            store.persist_events('Report', {11: [dict(raw[0], mastery=100)]})
+
+    def test_corruption_and_invalid_index_fail_closed(self):
+        store.persist_events('Report', {11: [event()]})
+        doc = WclCombatantDocument.objects.first()
+        for changes in (dict(storage_pack='../x'), dict(content_hash='0' * 64), dict(storage_offset=-1),
+                        dict(storage_length=doc.storage_length - 1), dict(storage_length=99999999)):
+            bad = deepcopy(doc)
+            vars(bad).update(changes)
+            with self.assertRaises(ValueError):
+                pack.read_document_payloads([bad])
+        with (self.root / doc.storage_pack).open('r+b') as stream:
+            pos = doc.storage_offset + 10
+            stream.seek(pos)
+            byte = stream.read(1)[0]
+            stream.seek(pos)
+            stream.write(bytes([byte ^ 1]))
+        with self.assertRaisesRegex(ValueError, 'CRC'):
+            store.load_facts(self.records)
+        with self.assertRaisesRegex(ValueError, 'CRC'):
+            store.persist_events('Report', {11: [event()]})
+
+    def test_missing_pack_and_invalid_inline_digest(self):
+        store.persist_events('Report', {11: [event()]})
+        doc = WclCombatantDocument.objects.first()
+        doc.storage_pack = 'pack-999999.bin'
+        with self.assertRaises(FileNotFoundError):
+            pack.read_document_payloads([doc])
+        WclCombatantDocument.objects.create(kind='gear', content_hash='0' * 64, payload=[{'id': 1}])
+        with self.assertRaisesRegex(ValueError, '摘要'):
+            pack.externalize_wcl_documents(apply=True)
+        self.assertEqual(WclCombatantDocument.objects.get(storage_pack='').payload, [{'id': 1}])
+
+    @override_settings(WCL_DOCUMENT_EXTERNAL_STORAGE_ENABLED=False)
+    def test_externalization_verifies_before_clearing_and_resumes(self):
+        store.persist_events('Report', {11: [event()]})
+        before = store.load_facts(self.records)
+        name = 'externalize_wcl_combatant_documents'
+        with CaptureQueriesContext(connection) as queries:
+            preview = self.command(name, '--limit', '1', '--max-batches', '2')
+        self.assertTrue(all(q['sql'].startswith('SELECT') for q in queries))
+        self.assertEqual((preview['scanned'], preview['externalized'], preview['batches']), (2, 0, 2))
+        self.assertEqual(preview['pack_bytes'], preview['compressed_bytes'] + 26)
+        self.assertFalse(self.root.exists())
+        with patch.object(pack, 'read_document_payloads', side_effect=ValueError('回读失败')):
+            with self.assertRaises(ValueError):
+                pack.externalize_wcl_documents(apply=True)
+        self.assertEqual(WclCombatantDocument.objects.filter(storage_pack='').exclude(payload=[]).count(), 2)
+        first = self.command(name, '--apply', '--limit', '1')
+        self.assertTrue(first['has_more'])
+        self.assertEqual(store.load_facts(self.records), before)
+        last = self.command(name, '--apply', '--after', str(first['next_cursor']))
+        self.assertEqual(last['externalized'], 1)
+        self.assertEqual(WclCombatantDocument.objects.filter(payload=[]).exclude(storage_pack='').count(), 2)
+        self.assertEqual(store.load_facts(self.records), before)
+        self.assertEqual(pack.externalize_wcl_documents(apply=True)['scanned'], 0)
+
+    def test_legacy_copy_verifies_external_documents(self):
+        WclCombatantSnapshot.objects.create(report_code='Report', fight_id=11, actor_id=1,
+                                            payload_json=event(), fetched_at=self.old)
+        self.command('migrate_wcl_combatant_facts', '--apply', '--retire-legacy')
+        self.assertFalse(WclCombatantSnapshot.objects.exists())
+        self.assertEqual(store.load_facts(self.records)['Report', 11], [store.canonical_event(event())])
+
+    def seed(self, fights):
+        store.persist_events('Report', {i: [dict(event(1, i), gear=[{'id': i}])] for i in fights},
+                             fetched_at=self.old)
+        WclCombatantDocument.objects.update(created_at=self.old)
+        WclConsumableObservation.objects.bulk_create([
+            WclConsumableObservation(report_code='Report', fight_id=i, actor_id=1, payload={}, fetched_at=self.old)
+            for i in fights])
+
+    def test_gc_references_shared_documents_and_grace(self):
+        self.seed(range(1, 9))
+        ranking = dict(season_id=1, report_code='Report', dps=1, class_name='Mage', spec_name='Fire')
+        SpecDungeonRanking.objects.create(**ranking, dungeon_id=1, fight_id=1)
+        SpecRaidRanking.objects.create(**ranking, boss_id=2, difficulty=5, fight_id=2)
+        PtrMplusFight.objects.create(report_code='Report', fight_id=3, encounter_id=1,
+                                     keystone_level=15, fight_started_at=self.old)
+        build = PtrAtlasBuild.objects.create(version='test', zone_id=64, released_at=self.old)
+        dungeon = PtrAtlasDungeon.objects.create(build=build, map_id=1, encounter_id=1)
+        PtrAtlasSample.objects.create(dungeon=dungeon, report_code='Report', fight_id=4, started_at=self.old)
+        season = SeasonMeta.objects.create(season_key='回收', mplus_zone_id=1, raid_zone_id=2)
+        WclCollectionCycle.objects.create(season=season, slot=self.old, phase='aggregating')
+        WclCombatantFact.objects.filter(fight_id=6).update(fetched_at=self.now - timedelta(days=14))
+        WclConsumableObservation.objects.filter(fight_id=7).update(fetched_at=self.now)
+        fresh = WclCombatantDocument.objects.create(kind='gear', content_hash=store._hash(['gear', []]))
+        with patch('botend.services.wcl_collection_cycle.frozen_combatant_records',
+                   return_value=[dict(report_code='Report', fight_id=5)]):
+            with CaptureQueriesContext(connection) as queries:
+                preview = pack.gc_wcl_combatant_storage(now=self.now)
+            self.assertTrue(all(q['sql'].startswith('SELECT') for q in queries))
+            self.assertEqual((preview['protected_fights'], preview['deleted_facts'],
+                              preview['deleted_consumables'], preview['deleted_documents']), (7, 1, 1, 0))
+            done = pack.gc_wcl_combatant_storage(apply=True, now=self.now)
+        self.assertEqual((done['deleted_facts'], done['deleted_consumables'], done['deleted_documents']), (1, 1, 1))
+        for model in (WclCombatantFact, WclConsumableObservation):
+            self.assertEqual(set(model.objects.values_list('fight_id', flat=True)), set(range(1, 8)))
+        self.assertTrue(WclCombatantDocument.objects.filter(pk=fresh.pk).exists())
+        self.assertEqual(WclCombatantDocument.objects.filter(kind='talents').count(), 1)
+        self.assertEqual(len(store.load_facts([dict(report_code='Report', fight_id=1)])['Report', 1]), 1)
+
+    def test_gc_rechecks_new_ranking_and_document_references(self):
+        self.seed([1, 2])
+        released = WclCombatantFact.objects.get(fight_id=2).gear_document_id
+        lock = QuerySet.select_for_update
+
+        def concurrent_reference(query, **kwargs):
+            if query.model is WclCombatantFact:
+                SpecRaidRanking.objects.create(season_id=1, boss_id=2, difficulty=5, dps=1,
+                                               report_code='Report', fight_id=1)
+            if query.model is WclCombatantDocument:
+                WclCombatantFact.objects.create(report_code='New', fight_id=3, actor_id=1,
+                                                 gear_document_id=released)
+            return lock(query, **kwargs)
+
+        with patch.object(QuerySet, 'select_for_update', concurrent_reference):
+            result = pack.gc_wcl_combatant_storage(apply=True, now=self.now)
+        self.assertEqual((result['deleted_facts'], result['deleted_consumables'], result['deleted_documents']),
+                         (1, 1, 0))
+        self.assertTrue(WclCombatantDocument.objects.filter(pk=released).exists())
+        self.assertTrue(WclCombatantFact.objects.filter(fight_id=1).exists())
+        self.assertTrue(WclConsumableObservation.objects.filter(fight_id=1).exists())
+
+    @override_settings(WCL_DOCUMENT_EXTERNAL_STORAGE_ENABLED=False)
+    def test_gc_command_batches_and_bounds(self):
+        self.seed([1, 2, 3])
+        name = 'gc_wcl_combatant_storage'
+        args = ('--fact-limit', '1', '--doc-limit', '1', '--max-batches', '10')
+        preview = self.command(name, *args)
+        self.assertEqual(preview['deleted_facts'], 3)
+        self.assertEqual(WclCombatantFact.objects.count(), 3)
+        done = self.command(name, '--apply', *args)
+        self.assertEqual((done['deleted_facts'], done['deleted_consumables'], done['deleted_documents']), (3, 3, 4))
+        self.assertGreater(done['deleted_document_inline_bytes'], 0)
+        self.assertFalse(WclCombatantDocument.objects.exists())
+        for arg, value in (('--fact-limit', '0'), ('--doc-limit', '10001'), ('--grace-days', '6'),
+                           ('--max-batches', '2001')):
+            with self.assertRaises(CommandError):
+                self.command(name, arg, value)
+        for arg, value in (('--limit', '5001'), ('--after', '-1'), ('--max-batches', '0')):
+            with self.assertRaises(CommandError):
+                self.command('externalize_wcl_combatant_documents', arg, value)
