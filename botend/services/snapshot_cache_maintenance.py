@@ -5,16 +5,18 @@ from django.conf import settings
 from utils.log import logger
 from botend.services.snapshot_cache_gc import maintain_snapshot_caches
 from .raiderio_profile_cache import maintain_profile_cache
+from .player_profile_storage import maintain_top_player_storage
 from .spec_work_retention import maintain_work_cache
 
 _guard = threading.Lock()
 _thread = None
 _work_cursor = ''
 _profile_cursor = 0
+_player_cursor = 0
 
 
 def run_maintenance_once():
-    global _work_cursor, _profile_cursor
+    global _work_cursor, _profile_cursor, _player_cursor
     # Opt in after an operator reviews a production dry-run. Publishers retain
     # history even while automatic deletion is disabled.
     try:
@@ -40,6 +42,16 @@ def run_maintenance_once():
             results.append(result)
         except Exception as exc:
             results.append(dict(kind='aggregation_work', apply=False, status='error',
+                                deleted=0, deleted_bytes=0, error=str(exc)))
+    if getattr(settings, 'TOP_PLAYER_STORAGE_GC_ENABLED', True):
+        apply = getattr(settings, 'TOP_PLAYER_STORAGE_GC_AUTO_APPLY', True) is True
+        try:
+            result = maintain_top_player_storage(apply=apply, after=_player_cursor)
+            _player_cursor = result['next_cursor'] if result['has_more'] else 0
+            if result['scanned']:
+                results.append(result)
+        except Exception as exc:
+            results.append(dict(kind='top_player_storage', apply=apply, status='error',
                                 deleted=0, deleted_bytes=0, error=str(exc)))
     if getattr(settings, 'RAIDERIO_PROFILE_CACHE_GC_ENABLED', True):
         apply = getattr(settings, 'RAIDERIO_PROFILE_CACHE_GC_AUTO_APPLY', True) is True

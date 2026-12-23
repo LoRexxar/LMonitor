@@ -19,6 +19,7 @@ from botend.constants.wow import CLASS_SPEC_MAP
 from botend.wow.talents.build_code import TalentBuildCodeDecoder
 from botend.wow.talents.view_model import build_talent_view_model
 from botend.wow.talents.service import TalentBuildCodeService
+from botend.services.player_profile_storage import compact_player_talents
 
 from utils.log import logger
 
@@ -984,18 +985,18 @@ class SpecDetailPlayerMonitor(SpecDetailBase):
         if not talents or not isinstance(talents, list):
             return False
 
-        dict_nodes = [
-            talent for talent in talents
-            if isinstance(talent, dict) and (talent.get('talentID') or talent.get('talent_id'))
-        ]
-        if not dict_nodes:
-            return False
-
-        named_nodes = [
-            talent for talent in dict_nodes
-            if talent.get('name') and talent.get('icon')
-        ]
-        return len(named_nodes) >= max(5, len(dict_nodes) // 3)
+        count = 0
+        for node in talents:
+            if not isinstance(node, dict) or node.get('tree_type') == 'build_code':
+                continue
+            if not any(SpecDetailPlayerMonitor._coerce_positive_int(node.get(key))
+                       for key in ('node_id', 'talent_id', 'talentID')):
+                continue
+            if node.get('selected') or SpecDetailPlayerMonitor._coerce_positive_int(node.get('points')):
+                count += 1
+                if count >= 5:
+                    return True
+        return False
 
     def _enrich_from_local_rankings(self, players):
         """只对Top20缺项批量回填；未匹配结果不再逐人物反复查询大表。"""
@@ -1383,25 +1384,13 @@ class SpecDetailPlayerMonitor(SpecDetailBase):
             return []
         from botend.services.player_normalization_cache import normalized_view
         vm = normalized_view(talents, class_name, spec_name, build_talent_view_model)
-        normalized = []
-        for node in vm.get('nodes') or []:
-            if not isinstance(node, dict):
-                continue
-            if (node.get('tree_type') or '') == 'build_code':
-                continue
-            normalized.append({
-                'tree_type': node.get('tree_type') or 'spec',
-                'node_id': node.get('node_id'),
-                'talent_id': node.get('talent_id'),
-                'spell_id': node.get('spell_id'),
-                'display_spell_id': node.get('display_spell_id'),
-                'name': node.get('name', ''),
-                'icon': node.get('icon', ''),
-                'points': node.get('points', 0),
-                'max_points': node.get('max_points'),
-                'row': node.get('row'),
-                'column': node.get('column'),
-                'selected': node.get('selected', True),
-                'source': node.get('source', 'monitor'),
-            })
-        return normalized
+        nodes = compact_player_talents(vm.get('nodes'))
+        # 展示模型将赠送节点转为非购买状态，不透传显式 granted 标记。
+        grants = {(raw.get('tree_type') or 'spec', raw.get('node_id') or raw.get('nodeID')
+                   or raw.get('talent_id') or raw.get('talentID'))
+                  for raw in talents if isinstance(raw, dict) and raw.get('granted') is True}
+        if grants:
+            for node in nodes:
+                if node.get('node_id') and (node['tree_type'], node['node_id']) in grants:
+                    node['granted'] = True
+        return nodes
