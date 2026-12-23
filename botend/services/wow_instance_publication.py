@@ -131,12 +131,15 @@ def publish(channel, source, monitor, *, offline_root=None, replay=False):
     return row
 
 
-def process_recent(monitor, branch, locale, *, hotfix_locale):
+def process_recent(monitor, branch, locale, *, hotfix_locale, channels=('build', 'hotfix')):
     """每次扫描每通道各给新事件和已到期重试一个名额。"""
     if branch not in BRANCHES:
         return
     now = timezone.now()
+    selected = tuple(ch for ch in ('build', 'hotfix') if ch in channels)
     for channel, source_locale in (('build', locale), ('hotfix', hotfix_locale)):
+        if channel not in selected:
+            continue
         originals = sources_for(channel, branch).filter(locale=source_locale)
         jobs = WowInstanceChangeReport.objects.filter(branch=branch, channel=channel)
         # 只在首次启动时回看近期。此后起点固定，排队前的积压也不会过期。
