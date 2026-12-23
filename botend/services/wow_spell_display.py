@@ -3,9 +3,11 @@ from collections import defaultdict
 from contextlib import closing
 from copy import copy
 from datetime import timedelta
+from functools import lru_cache
 from pathlib import Path
 from botend.services.talent_source_retention import protect_sources
 import csv
+import hashlib
 import json
 import os
 import re
@@ -282,6 +284,31 @@ def _unique_projection(projections):
             if (values := {row.get(key, '') for row in projections if row.get(key, '')})}
 
 
+@lru_cache(maxsize=1)
+def _ptr_text_reviews():
+    path = Path(__file__).resolve().parents[1] / 'data' / 'ptr_spell_text_71601.json'
+    return json.loads(path.read_bytes())
+
+
+def _apply_ptr_review(target, build, default):
+    """按构建、技能和合成前的完整字段复核。上游提供新译文后自动让位。"""
+    if build != '12.2.0.71601' or not target or target.snapshot_build != build:
+        return None
+    entry = _ptr_text_reviews().get(str(target.spell_id))
+    if not entry:
+        return None
+    expected, source, fields = entry
+    raw = json.dumps(default, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        return None
+    changes = dict(fields)
+    if 'name_zh' in changes:
+        changes['name'] = changes['name_zh']
+    original = {key: default[key] for key in changes}
+    default.update(changes)
+    return {'source': source, 'build': build, 'original': original}
+
+
 @protect_sources
 @transaction.atomic
 def sync_spell_display(*, branch='retail', apply=False, batch_size=200, spell_ids=None):
@@ -396,11 +423,6 @@ def sync_spell_display(*, branch='retail', apply=False, batch_size=200, spell_id
             if not re.search(r'[\u3400-\u9fff]', default.get('name_zh') or ''):
                 default['name_zh'] = ''
             default['name'] = default.get('name_zh') or default.get('name') or default.get('name_en', '')
-            incomplete = any('$' in str(value) for item in [default, *contexts.values()] for value in item.values())
-            incomplete = incomplete or not default.get('name_zh') or not any(
-                re.search(r'[\u3400-\u9fff]', row.get('description_zh') or '')
-                for row in [default, *contexts.values()])
-            report['incomplete'] += int(incomplete)
             # 相同字段只存一份。专精保存与公共资料的差值，节点仅保存额外差异。
             compact = {}
             for key, value in contexts.items():
@@ -408,10 +430,20 @@ def sync_spell_display(*, branch='retail', apply=False, batch_size=200, spell_id
                 delta = {field: text for field, text in value.items() if parent.get(field, '') != text}
                 if delta:
                     compact[key] = delta
+            target = targets.get(sid)
+            review = None
+            if branch == 'ptr' and version and not compact:
+                review = _apply_ptr_review(target, version.current_build, default)
+            projections = [default] if review else [default, *contexts.values()]
+            incomplete = any('$' in str(value) for item in projections for value in item.values())
+            incomplete = incomplete or not default.get('name_zh') or not any(
+                re.search(r'[\u3400-\u9fff]', row.get('description_zh') or '') for row in projections)
+            report['incomplete'] += int(incomplete)
             payload = {'default': default, 'contexts': compact,
                        'source': 'wago+talent_supplement', 'branch': branch,
                        'status': 'partial' if incomplete else 'ready'}
-            target = targets.get(sid)
+            if review:
+                payload.update(ptr_text_review=review, game_build=review['build'])
             if target is None:
                 target = WowSpellSnapshot(branch=spell_branch(branch), locale='zhCN', spell_id=sid,
                                           display_data=payload)

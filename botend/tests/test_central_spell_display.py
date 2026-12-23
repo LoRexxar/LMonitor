@@ -48,6 +48,54 @@ class CentralSpellDisplayTests(TestCase):
         self.assertEqual(row.updated_at, before)
         self.assertEqual(WowSpellSnapshot.objects.count(), 1)
 
+    def test_review_is_bound_to_ptr_build_and_source_and_replays_without_writes(self):
+        build = '12.2.0.71601'
+        self.ptr.current_build = build
+        self.ptr.save(update_fields=['current_build'])
+        row = WowSpellSnapshot.objects.create(branch='wowxptr', locale='zhCN', spell_id=1178,
+                                              name='Bear Form Passive', snapshot_build=build)
+        def merge():
+            return sync_spell_display(branch='ptr', spell_ids=[1178], apply=True)
+
+        self.assertEqual(merge()['incomplete'], 1)
+        row.refresh_from_db()
+        self.assertEqual(row.name, 'Bear Form Passive')
+        self.assertEqual(row.display_data['default']['name_zh'], '熊形态（被动）')
+        self.assertEqual(row.display_data['ptr_text_review']['original']['name'], row.name)
+        self.assertEqual(row.display_data['game_build'], build)
+        self.assertEqual(merge()['updated'], 0)
+        row.snapshot_build = '12.2.0.71509'
+        row.save(update_fields=['snapshot_build'])
+        merge()
+        row.refresh_from_db()
+        self.assertNotIn('ptr_text_review', row.display_data)
+        row.snapshot_build = build
+        row.name_zh = '熊形态新译名'
+        row.save(update_fields=['snapshot_build', 'name_zh'])
+        merge()
+        row.refresh_from_db()
+        self.assertNotIn('ptr_text_review', row.display_data)
+        self.assertEqual(row.display_data['default']['name_zh'], '熊形态新译名')
+
+    def test_reviewed_set_text_updates_readiness_and_respects_new_version(self):
+        build = '12.2.0.71601'
+        self.ptr.current_build = build
+        self.ptr.save(update_fields=['current_build'])
+        name = 'Death Knight Frost 12.2 Class Set 2pc'
+        text = ('Consuming Killing Machine reduces the cooldown of Empower Rune Weapon by 1 sec. '
+                'Killing Streak additionally grants 0.75% Strength per stack.')
+        for locale in ('zhCN', 'enUS'):
+            WowSpellSnapshot.objects.create(branch='wowxptr', locale=locale, spell_id=1322188,
+                                            name=name, description=text, snapshot_build=build)
+        self.assertEqual(sync_spell_display(branch='ptr', spell_ids=[1322188], apply=True)['incomplete'], 0)
+        merged = SpellDisplayReader('ptr').get(1322188)
+        self.assertEqual(merged['name_zh'], '冰霜死亡骑士 12.2 套装（2件）')
+        self.assertIn('0.75%', merged['description_zh'])
+        self.assertEqual(merged['description'], text)
+        self.ptr.current_build = '12.2.0.99999'
+        self.ptr.save(update_fields=['current_build'])
+        self.assertEqual(sync_spell_display(branch='ptr', spell_ids=[1322188], apply=True)['incomplete'], 1)
+
     def test_explicit_empty_ptr_news_build_rejects_apply_before_any_writes(self):
         for value in ('', '  \t '):
             with self.subTest(value=value), self.assertNumQueries(0), self.assertRaisesMessage(
