@@ -11,10 +11,19 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
 
 from botend.services.raid_replay_media import media_segment
-from botend.services.raid_replay_catalog import CATALOG, attach_light, attach_live, playback
+from botend.services.raid_replay_catalog import ASSETS_3D_CATALOG, CATALOG, assets_3d, attach_light, attach_live, playback
 
 LIVE_CATALOG = CATALOG.with_name('raid_replay_live.json')
 LIGHT_CATALOG = CATALOG.with_name('raid_replay_light.json')
+
+
+def raid3d_assets():
+    config = getattr(settings, "OSS_CONFIG", {}) or {}
+    try:
+        manifest = json.loads(ASSETS_3D_CATALOG.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        manifest = {}
+    return assets_3d(config, manifest)
 
 
 def catalog():
@@ -40,7 +49,10 @@ def catalog():
 @login_required
 @require_safe
 def index(request):
-    response = render(request, "portal/raid_replays.html", {"replay_groups": catalog()})
+    response = render(request, "portal/raid_replays.html", {
+        "replay_groups": catalog(),
+        "raid3d_assets": raid3d_assets(),
+    })
     response["X-Robots-Tag"] = "noindex, nofollow, noarchive"
     return response
 
@@ -57,8 +69,9 @@ def media(request, digest):
         return HttpResponse(status=404)
     for group in groups:
         for boss in group["bosses"]:
+            live = boss.get("live", {})
             sources = (*boss["films"].values(), *boss.get("light", {}).values(),
-                       boss.get("live", {}).get("full", ""))
+                       live.get("full", ""), live.get("lesson", ""), live.get("quiet", ""))
             for url in sources:
                 if url.endswith((f"-{digest}.mp4", f"-{digest}.m4a")):
                     return media_segment(request, url)

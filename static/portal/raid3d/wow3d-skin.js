@@ -2,12 +2,14 @@ import * as THREE from './three.module.min.js';
 import { GLTFLoader } from './GLTFLoader.js';
 import * as SkeletonUtils from './SkeletonUtils.js';
 
-const ASSET_VER = 'v1';
+const ASSET_VER = 'v2';
+const CACHE_NAME = 'wowdaily-raid3d-glb-v2';
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
-// Keep fetched raw GLB bytes in memory across boss switches so shared 9 hero models load once per session.
+// Keep decompressed GLB ArrayBuffers in memory across boss switches so shared heroes load once per session.
 const glbByteCache = new Map();
+const glbInFlight = new Map();
 
 const HERO_DEFS = {
   turalyon: { file: 'hero_turalyon.glb', h: 2.55 },
@@ -24,6 +26,7 @@ const HERO_DEFS = {
 const BOSS_CONFIGS = {
   41: {
     arena: 'arena_41.glb',
+    primaryFiles: ['boss_nekzali.glb'],
     rimColor: 0x8e6bff,
     abyssColor: 0x0c0f24,
     models: {
@@ -37,6 +40,7 @@ const BOSS_CONFIGS = {
   },
   50: {
     arena: 'arena_50.glb',
+    primaryFiles: ['boss_blood.glb', 'boss_breath.glb'],
     rimColor: 0x62e8a0,
     abyssColor: 0x0b261f,
     models: {
@@ -50,6 +54,7 @@ const BOSS_CONFIGS = {
   },
   59: {
     arena: 'arena_59.glb',
+    primaryFiles: ['boss_vashnik.glb'],
     rimColor: 0x6cf286,
     abyssColor: 0x0a291a,
     models: {
@@ -62,6 +67,7 @@ const BOSS_CONFIGS = {
   },
   64: {
     arena: 'arena_64.glb',
+    primaryFiles: ['boss_explorer.glb'],
     rimColor: 0xf0c26c,
     abyssColor: 0x1c1812,
     models: {
@@ -80,6 +86,7 @@ const BOSS_CONFIGS = {
   },
   69: {
     arena: 'arena_69.glb',
+    primaryFiles: ['boss_sszorak.glb'],
     rimColor: 0x5cf0a8,
     abyssColor: 0x0a261f,
     models: {
@@ -90,6 +97,7 @@ const BOSS_CONFIGS = {
   },
   71: {
     arena: 'arena_71.glb',
+    primaryFiles: ['boss_vexhul.glb', 'boss_ithraz.glb'],
     rimColor: 0x68e8d0,
     abyssColor: 0x092421,
     models: {
@@ -103,6 +111,7 @@ const BOSS_CONFIGS = {
   },
   77: {
     arena: 'arena_77.glb',
+    primaryFiles: ['boss_zuljan.glb', 'boss_malacrass.glb'],
     rimColor: 0xf0c258,
     abyssColor: 0x161412,
     models: {
@@ -115,6 +124,7 @@ const BOSS_CONFIGS = {
   },
   78: {
     arena: 'arena_ulatek_mythic.glb',
+    primaryFiles: ['boss_ulatek.glb'],
     wingCutaway: true,
     rimColor: 0x4cf0a4,
     abyssColor: 0x0b3326,
@@ -139,6 +149,60 @@ const BOSS_CONFIGS = {
 
 export function supportsReal3d(bossKey) {
   return Object.prototype.hasOwnProperty.call(BOSS_CONFIGS, bossKey);
+}
+
+async function decodeMaybeGzip(arrayBuffer) {
+  const head = new Uint8Array(arrayBuffer, 0, Math.min(2, arrayBuffer.byteLength));
+  if (head.length === 2 && head[0] === 31 && head[1] === 139 && typeof DecompressionStream === 'function') {
+    const stream = new Blob([arrayBuffer]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return await new Response(stream).arrayBuffer();
+  }
+  return arrayBuffer;
+}
+
+async function fetchGlbBytes(url, signal) {
+  if (glbByteCache.has(url)) return glbByteCache.get(url);
+  if (glbInFlight.has(url)) return await glbInFlight.get(url);
+
+  const task = (async () => {
+    let cache = null;
+    try {
+      if (typeof caches !== 'undefined') cache = await caches.open(CACHE_NAME);
+    } catch {}
+
+    if (cache) {
+      try {
+        const hit = await cache.match(url);
+        if (hit && hit.ok) {
+          const buf = await decodeMaybeGzip(await hit.arrayBuffer());
+          glbByteCache.set(url, buf);
+          return buf;
+        }
+      } catch {}
+    }
+
+    const crossOrigin = /^https?:\/\//i.test(url) && !url.startsWith(location.origin + '/');
+    const resp = await fetch(url, { signal, credentials: crossOrigin ? 'omit' : 'same-origin' });
+    if (!resp.ok) throw new Error(`模型资源加载失败 (${resp.status})`);
+    const raw = await resp.arrayBuffer();
+    if (cache) {
+      try {
+        await cache.put(url, new Response(raw.slice(0), {
+          headers: { 'Content-Type': resp.headers.get('Content-Type') || 'model/gltf-binary' },
+        }));
+      } catch {}
+    }
+    const buf = await decodeMaybeGzip(raw);
+    glbByteCache.set(url, buf);
+    return buf;
+  })();
+
+  glbInFlight.set(url, task);
+  try {
+    return await task;
+  } finally {
+    glbInFlight.delete(url);
+  }
 }
 
 function createGlowTexture() {
@@ -241,11 +305,10 @@ export function scanVoxelScene(engine, baseChildren = null) {
   }
 
   let cursor = firstShaderIdx + 2;
-  const npcEntries = []; // { group, shadow, modelHint }
+  const npcEntries = [];
   const legacy41 = !(B.npcs && B.npcs.length);
 
   if (legacy41) {
-    // mythic-41.js: single primary boss + shadow before decals
     npcEntries.push({ group: children[cursor], shadow: children[cursor + 1], slotIdx: 0, legacyKind: 'boss' });
     cursor += 2;
   } else {
@@ -268,7 +331,6 @@ export function scanVoxelScene(engine, baseChildren = null) {
     cursor += 2;
   }
 
-  // mythic-41.js appends 2 clone bosses + (B.adds.length - 2) add groups immediately after raiders
   if (legacy41 && Array.isArray(B.adds)) {
     for (let i = 0; i < 2 && cursor < children.length; i++) {
       if (children[cursor]?.isGroup) {
@@ -285,7 +347,6 @@ export function scanVoxelScene(engine, baseChildren = null) {
     }
   }
 
-  // Hide only the hero's cyan ghost trail line (color 0x65ffe9 = 6684649) in Real 3D mode
   const ghostLines = [];
   for (let i = cursor; i < children.length; i++) {
     const ch = children[i];
@@ -294,7 +355,6 @@ export function scanVoxelScene(engine, baseChildren = null) {
     }
   }
 
-  // Prevent Z-fighting of ground mechanic ShaderMaterials on real WMO stone floors
   for (const ch of children) {
     if (ch.isMesh && ch.material?.isShaderMaterial) {
       ch.material.polygonOffset = true;
@@ -316,7 +376,13 @@ function heroKeyForSpec(specId, role, idx) {
   return idx % 2 === 0 ? 'khadgar' : 'alleria';
 }
 
-export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/portal/raid3d/assets/', signal, onProgress } = {}) {
+export async function attachReal3dSkin(engine, scanned, {
+  assetBase = '/static/portal/raid3d/assets/',
+  assetMap = null,
+  signal,
+  onProgress,
+  onAsyncReady,
+} = {}) {
   const B = engine.D;
   const cfg = BOSS_CONFIGS[B.key];
   if (!cfg) throw new Error(`Boss ${B.key} does not have a Real 3D config`);
@@ -328,40 +394,27 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
   const loader = new GLTFLoader();
   const glowTex = createGlowTexture();
 
+  const urlFor = (filename) =>
+    (assetMap && typeof assetMap[filename] === 'string' && assetMap[filename]) || `${base}${filename}?v=${ASSET_VER}`;
+
+  const parsedMap = new Map();
   async function loadGlb(filename) {
-    const url = `${base}${filename}?v=${ASSET_VER}`;
-    let bytes = glbByteCache.get(filename);
-    if (!bytes) {
-      const resp = await fetch(url, { signal, credentials: 'same-origin' });
-      if (!resp.ok) throw new Error(`模型资源加载失败 (${filename}: ${resp.status})`);
-      bytes = await resp.arrayBuffer();
-      glbByteCache.set(filename, bytes);
-    }
+    if (parsedMap.has(filename)) return parsedMap.get(filename);
+    const bytes = await fetchGlbBytes(urlFor(filename), signal);
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    return await new Promise((resolve, reject) => loader.parse(bytes.slice(0), base, resolve, reject));
+    const gltf = await new Promise((resolve, reject) => loader.parse(bytes.slice(0), base, resolve, reject));
+    parsedMap.set(filename, gltf);
+    return gltf;
   }
 
-  // Deduplicate all GLB files needed for this boss + the active raid roster's hero models
-  const heroKeysUsed = new Set();
-  scanned.raiderEntries.forEach((entry, idx) => {
-    const role = engine.kind(entry.playerId);
-    const specId = B.spec?.[entry.playerId];
-    heroKeysUsed.add(heroKeyForSpec(specId, role, idx));
-  });
-
-  const fileSet = new Set([cfg.arena]);
-  for (const mdef of Object.values(cfg.models)) fileSet.add(mdef.file);
-  for (const hkey of heroKeysUsed) fileSet.add(HERO_DEFS[hkey].file);
-
-  const fileList = [...fileSet];
-  let loadedCount = 0;
-  onProgress?.(`正在加载 12.2 实景模型 (0/${fileList.length})…`);
-  const parsedMap = new Map();
-  await Promise.all(fileList.map(async (fname) => {
-    const gltf = await loadGlb(fname);
-    parsedMap.set(fname, gltf);
-    loadedCount++;
-    onProgress?.(`正在加载 12.2 实景模型 (${loadedCount}/${fileList.length})…`);
+  // Stage 1 (blocking, ~1.5-3.5 MB): load ONLY arena + primary boss(es) so scene appears fast!
+  const stage1Files = [...new Set([cfg.arena, ...(cfg.primaryFiles || [])])];
+  let stage1Done = 0;
+  onProgress?.(`正在加载 12.2 实景殿堂与首领 (0/${stage1Files.length})…`);
+  await Promise.all(stage1Files.map(async (fname) => {
+    await loadGlb(fname);
+    stage1Done++;
+    onProgress?.(`正在加载 12.2 实景殿堂与首领 (${stage1Done}/${stage1Files.length})…`);
   }));
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
@@ -378,8 +431,7 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
   // --- 1. Real 12.2 WMO Arena ---
   const wingCutawayPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 5.6);
   const outerMats = [];
-  const arenaGltf = parsedMap.get(cfg.arena);
-  const arenaRoot = arenaGltf.scene;
+  const arenaRoot = parsedMap.get(cfg.arena).scene;
   arenaRoot.traverse(o => {
     if (!o.isMesh) return;
     o.receiveShadow = true;
@@ -524,7 +576,6 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
     return actor;
   }
 
-  // --- 2. Resolve each NPC entry's model key & create lazy-growing pools ---
   function modelKeyForNpc(entry) {
     if (entry.legacyKind) return entry.legacyKind;
     const npcId = B.npcids?.[entry.slotIdx];
@@ -532,8 +583,11 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
     return cfg.defaultAdd;
   }
 
-  const npcPools = new Map(); // modelKey -> Actor[]
+  const npcPools = new Map();
   function acquireNpcActor(mkey) {
+    const mdef = cfg.models[mkey] || Object.values(cfg.models)[0];
+    const gltf = parsedMap.get(mdef.file);
+    if (!gltf) return null; // Still streaming in background -> keep voxel stand-in until ready!
     let pool = npcPools.get(mkey);
     if (!pool) {
       pool = [];
@@ -541,8 +595,6 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
     }
     let actor = pool.find(a => !a._inUse);
     if (!actor) {
-      const mdef = cfg.models[mkey] || Object.values(cfg.models)[0];
-      const gltf = parsedMap.get(mdef.file);
       actor = prepareActor(gltf, mdef.h, mdef.tint ?? null, mdef.sink ?? 0, mdef.tintI ?? 0.04);
       pool.push(actor);
     }
@@ -553,39 +605,48 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
   const heartObj = B.key === 78 ? createVenomHeartMesh(glowTex) : null;
   if (heartObj) skinRoot.add(heartObj.root);
 
-  // Pre-warm primary boss actor(s) so first frame has zero shader-compile stutter
-  const uniqueBossKeys = new Set();
+  // Pre-warm primary boss actors loaded in Stage 1
   for (let i = 0; i < Math.min(4, scanned.npcEntries.length); i++) {
     const mk = modelKeyForNpc(scanned.npcEntries[i]);
-    if (mk !== 'heart') uniqueBossKeys.add(mk);
-  }
-  for (const mk of uniqueBossKeys) {
-    const a = acquireNpcActor(mk);
-    a._inUse = false;
+    if (mk !== 'heart') {
+      const a = acquireNpcActor(mk);
+      if (a) a._inUse = false;
+    }
   }
 
-  // --- 3. Iconic WoW Heroes for every raider ---
+  // --- 3. Raiders: build immediately if already cached, else stream in Stage 2! ---
   const roleColors = [0x4cc9ff, 0xff9f43, 0xc77dff, 0x3ee68a];
   const ringGeo = new THREE.RingGeometry(0.86, 1.08, 28).rotateX(-Math.PI / 2);
-  const raiderActors = [];
-  scanned.raiderEntries.forEach((entry, idx) => {
-    const role = engine.kind(entry.playerId);
-    const specId = B.spec?.[entry.playerId];
-    const hKey = heroKeyForSpec(specId, role, idx);
-    const hDef = HERO_DEFS[hKey];
-    const actor = prepareActor(parsedMap.get(hDef.file), hDef.h, null, 0.02);
+  const raiderSlots = [];
+  const heroKeysUsed = new Set();
+
+  function attachHeroActorToSlot(slot, gltf) {
+    if (slot.actor || disposed) return;
+    const hDef = HERO_DEFS[slot.hKey];
+    const actor = prepareActor(gltf, hDef.h, null, 0.02);
     const footRing = new THREE.Mesh(
       ringGeo,
       new THREE.MeshBasicMaterial({
-        color: roleColors[role] || 0x4cc9ff, transparent: true, opacity: 0.72,
+        color: roleColors[slot.role] || 0x4cc9ff, transparent: true, opacity: 0.72,
         side: THREE.DoubleSide, depthWrite: false,
         polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
       })
     );
     footRing.position.y = 0.05;
     actor.root.add(footRing);
-    actor.mixer.update((idx * 0.37) % 3.0);
-    raiderActors.push({ playerId: entry.playerId, role, actor, voxelGroup: entry.group });
+    actor.mixer.update((slot.idx * 0.37) % 3.0);
+    slot.actor = actor;
+  }
+
+  scanned.raiderEntries.forEach((entry, idx) => {
+    const role = engine.kind(entry.playerId);
+    const specId = B.spec?.[entry.playerId];
+    const hKey = heroKeyForSpec(specId, role, idx);
+    heroKeysUsed.add(hKey);
+    const slot = { idx, playerId: entry.playerId, role, hKey, actor: null, voxelGroup: entry.group, shadow: entry.shadow };
+    const cachedGltf = parsedMap.get(HERO_DEFS[hKey].file);
+    if (cachedGltf) attachHeroActorToSlot(slot, cachedGltf);
+    raiderSlots.push(slot);
   });
 
   function setVoxelChildrenVisible(group, vis) {
@@ -610,12 +671,14 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
     skinRoot.visible = enabled;
     for (const o of scanned.voxelArena) o.visible = !enabled;
     for (const e of scanned.npcEntries) {
-      setVoxelChildrenVisible(e.group, !enabled);
+      const mk = modelKeyForNpc(e);
+      const ready = mk === 'heart' || parsedMap.has((cfg.models[mk] || Object.values(cfg.models)[0]).file);
+      setVoxelChildrenVisible(e.group, !enabled || !ready);
       if (e.shadow) e.shadow.visible = !enabled;
     }
-    for (const e of scanned.raiderEntries) {
-      setVoxelChildrenVisible(e.group, !enabled);
-      if (e.shadow) e.shadow.visible = !enabled;
+    for (const s of raiderSlots) {
+      setVoxelChildrenVisible(s.voxelGroup, !enabled || !s.actor);
+      if (s.shadow) s.shadow.visible = !enabled;
     }
     for (const gl of scanned.ghostLines) if (gl) gl.visible = !enabled;
 
@@ -631,7 +694,39 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
   }
   applyModeState();
 
-  const npcAssignment = new Map(); // npcIndex -> actor
+  // Stage 2 (background non-blocking stream): load adds + 9 hero models progressively without blocking first frame!
+  const bgAddFiles = [...new Set(Object.values(cfg.models).map(m => m.file))].filter(f => !parsedMap.has(f));
+  const bgHeroKeys = [...heroKeysUsed];
+
+  const bgLoads = [
+    ...bgAddFiles.map(async (fname) => {
+      try {
+        await loadGlb(fname);
+        if (!disposed) {
+          applyModeState();
+          onAsyncReady?.();
+        }
+      } catch (err) {
+        if (!signal?.aborted) console.warn('背景小怪模型加载跳过:', fname, err);
+      }
+    }),
+    ...bgHeroKeys.map(async (hKey) => {
+      try {
+        const gltf = await loadGlb(HERO_DEFS[hKey].file);
+        if (disposed) return;
+        for (const slot of raiderSlots) {
+          if (slot.hKey === hKey) attachHeroActorToSlot(slot, gltf);
+        }
+        applyModeState();
+        onAsyncReady?.();
+      } catch (err) {
+        if (!signal?.aborted) console.warn('背景英雄模型加载跳过:', hKey, err);
+      }
+    }),
+  ];
+  const readyAll = Promise.all(bgLoads);
+
+  const npcAssignment = new Map();
 
   function syncBeforeRender(cam) {
     if (!enabled || disposed) return;
@@ -652,9 +747,8 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
     if (lastSyncedToken === frameToken) return;
     lastSyncedToken = frameToken;
 
-    // Keep voxel shadows and hero ghost trail hidden even after engine render() toggles them
     for (const e of scanned.npcEntries) if (e.shadow) e.shadow.visible = false;
-    for (const e of scanned.raiderEntries) if (e.shadow) e.shadow.visible = false;
+    for (const s of raiderSlots) if (s.shadow) s.shadow.visible = false;
     for (const gl of scanned.ghostLines) if (gl) gl.visible = false;
 
     const now = performance.now();
@@ -673,7 +767,6 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
     const activeNpcs = new Set();
     for (let i = 0; i < scanned.npcEntries.length; i++) {
       const vg = scanned.npcEntries[i].group;
-      setVoxelChildrenVisible(vg, false);
       if (vg && vg.visible) activeNpcs.add(i);
     }
     for (const [idx, actor] of npcAssignment.entries()) {
@@ -691,6 +784,7 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
       const vg = entry.group;
       const mkey = modelKeyForNpc(entry);
       if (mkey === 'heart' && heartObj) {
+        setVoxelChildrenVisible(vg, false);
         heartObj.root.visible = true;
         heartObj.root.position.copy(vg.position);
         const pulse = 1 + 0.08 * Math.sin(simTime * 0.009);
@@ -705,8 +799,14 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
       let actor = npcAssignment.get(i);
       if (!actor) {
         actor = acquireNpcActor(mkey);
+        if (!actor) {
+          // Still streaming -> keep voxel stand-in visible seamlessly
+          setVoxelChildrenVisible(vg, true);
+          continue;
+        }
         npcAssignment.set(i, actor);
       }
+      setVoxelChildrenVisible(vg, false);
       actor.root.visible = true;
       actor.root.position.copy(vg.position);
       const tYaw = vg.rotation.y;
@@ -727,9 +827,13 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
       actor.mixer.update(animDt);
     }
 
-    // --- Sync Iconic WoW Heroes ---
-    for (const r of raiderActors) {
+    // --- Sync Iconic WoW Heroes (with seamless progressive swap!) ---
+    for (const r of raiderSlots) {
       const vg = r.voxelGroup;
+      if (!r.actor) {
+        setVoxelChildrenVisible(vg, true);
+        continue;
+      }
       setVoxelChildrenVisible(vg, false);
       if (!vg || !vg.visible) {
         r.actor.root.visible = false;
@@ -775,6 +879,7 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
     }
   }
 
+  // Wrap BOTH engine.render (完整录像/模拟) and engine.picture (机制教学) so frameToken advances in every mode!
   const origEngineRender = engine.render;
   Object.defineProperty(engine, 'render', {
     value: function (...args) {
@@ -784,6 +889,17 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
     configurable: true,
     enumerable: true,
   });
+  const origEnginePicture = engine.picture;
+  if (typeof origEnginePicture === 'function') {
+    Object.defineProperty(engine, 'picture', {
+      value: function (...args) {
+        frameToken++;
+        return origEnginePicture.apply(this, args);
+      },
+      configurable: true,
+      enumerable: true,
+    });
+  }
 
   const origRendererRender = renderer.render.bind(renderer);
   renderer.render = function (sc, cam) {
@@ -817,6 +933,7 @@ export async function attachReal3dSkin(engine, scanned, { assetBase = '/static/p
 
   return {
     get enabled() { return enabled; },
+    readyAll,
     setEnabled(val) {
       enabled = !!val;
       applyModeState();

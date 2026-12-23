@@ -80,7 +80,7 @@ function fullFrame(engine, ctx, time, dt, snap) {
   return poses;
 }
 
-export function mount(host, {boss, difficulty, trackResponse, media, initialTime, initialStyle = 'real3d', assetBase, onStyle, onProgress, onFailure, onDeath, onResume, onTraining, initialRole, onRole, reconnectingAt}) {
+export function mount(host, {boss, difficulty, trackResponse, media, initialTime, initialMode = 1, initialChapter = 0, initialStyle = 'real3d', openPickerOnStart = false, assetBase, assetMap, onStyle, onPracticeState, onRequireFull, onProgress, onFailure, onDeath, onResume, onTraining, initialRole, onRole, reconnectingAt}) {
   const lifecycle = new AbortController();
   const {signal} = lifecycle;
   const listen = (target, name, listener, opts) =>
@@ -91,7 +91,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   let engine, tracks, poses, resizeObserver, raf = 0, failed = false;
   let style = initialStyle === 'pixel' ? 'pixel' : 'real3d';
   let skin = null, skinMod = null, skinLoading = null, baseSceneChildren = null;
-  let mode = 1, chapter = 0, drawn = -1, lastMode = -1, custom = false, snap = true;
+  let mode = initialMode ? 1 : 0, chapter = clamp(initialChapter || 0, 0, Math.max(0, boss.rows.length - 1));
+  let drawn = -1, lastMode = -1, custom = false, snap = true;
   let quality = 0, lastDraw = 0, deadline = 0, activeUntil = 0;
   let sampleStart = 0, frames = 0, slow = 0;
   let buttonsDown = 0;
@@ -156,7 +157,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   const hint = practice.querySelector('span');
   const parallel = find('.raid3d-parallel');
   const action = find('[data-act]'), combatText = find('[data-combat]');
-  let currentTask, guide, closePicker, pickTask, assignments, combat, encounterState, started = false, locating = false, canAdvance = false;
+  let currentTask, guide, closePicker, pickTask, exitPracticeFn, openPickerFn, assignments, combat, encounterState, started = false, locating = false, canAdvance = false;
   function settle(status, reason, name = currentTask?.name) {
     if (dead) return;
     const titles = {success:'任务完成', failure:'任务失败', wipe:'团灭'};
@@ -286,13 +287,15 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     if (skin) return skin;
     if (skinLoading) return skinLoading;
     skinLoading = (async () => {
-      skinMod ??= await import('./wow3d-skin.js?v=live15');
+      skinMod ??= await import('./wow3d-skin.js?v=live16');
       if (!skinMod.supportsReal3d(boss.k)) throw new Error('该首领暂未配置实景模型');
       const scanned = skinMod.scanVoxelScene(engine, baseSceneChildren);
       const attached = await skinMod.attachReal3dSkin(engine, scanned, {
         assetBase: assetBase || new URL('./assets/', import.meta.url).href,
+        assetMap,
         signal,
         onProgress: progressCb,
+        onAsyncReady: () => refresh(),
       });
       if (signal.aborted) {
         attached.dispose();
@@ -571,6 +574,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       actions.hidden = health.hidden = G.mode !== 'walk';
       walk.setAttribute('aria-pressed', String(!actions.hidden));
       walk.textContent = actions.hidden ? '自由走位' : '回到轨迹';
+      onPracticeState?.(G.mode === 'walk' || !picker.hidden);
       stage.focus({preventScroll:true});
       snap = true;
       refresh();
@@ -594,9 +598,14 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       G.manual = false;
       state(value);
     }
+    exitPracticeFn = () => {
+      if (!picker.hidden) closePicker?.();
+      if (G.mode === 'walk' || currentTask || dead) choose('auto');
+    };
     function join() {
       if (dead) return;
       if (G.mode === 'walk') return choose('auto');
+      if (!mode) onRequireFull?.();
       if (window.AudioContext) {
         try {
           audio ??= new AudioContext();
@@ -724,16 +733,20 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       onRole(role,groups,null);
       opener.setAttribute('aria-expanded', 'false');
       stage.inert = tools.inert = actions.inert = practice.inert = false;
+      onPracticeState?.(G.mode === 'walk');
       stage.focus({preventScroll:true});
     };
     function openPicker() { pickTask(role); }
+    openPickerFn = openPicker;
     pickTask = (index, itemId) => {
+      if (!mode) onRequireFull?.();
       media.pause();
       releaseInputs();
       choose('auto');
       stage.inert = tools.inert = actions.inert = practice.inert = true;
       picker.hidden = false;
       opener.setAttribute('aria-expanded', 'true');
+      onPracticeState?.(true);
       selectRole(index,itemId);
       (itemId ? startButton : find('[data-role][aria-pressed=true]') || find('[data-role]')).focus({preventScroll:true});
     };
@@ -936,7 +949,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     listen(stick, 'pointermove', push);
     listen(stick, 'lostpointercapture', release);
     tools.hidden = false;
-    openPicker();
+    if (openPickerOnStart) openPicker();
   }
   async function start() {
     if (!['heroic', 'mythic'].includes(difficulty) || !Number.isInteger(boss.k) ||
@@ -1034,7 +1047,10 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     activate,
     navigate,
     setStyle,
+    openPicker() { if (!dead) openPickerFn?.(); },
+    exitPractice() { exitPracticeFn?.(); },
     get style() { return style; },
+    get practicing() { return Boolean((engine && engine.G.mode === 'walk') || !picker.hidden); },
     pick(index, itemId) { if (!currentTask && !dead) pickTask(index, itemId); },
     get picking() { return !picker.hidden; },
     get dead() { return dead; },

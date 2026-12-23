@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 CATALOG = Path(__file__).resolve().parents[1] / "data" / "raid_replays.json"
+ASSETS_3D_CATALOG = Path(__file__).resolve().parents[1] / "data" / "raid_replay_3d_assets.json"
 VARIANTS = ("lesson", "quiet", "full")
 
 
@@ -100,3 +101,22 @@ def attach_light(groups, digests):
                     urls[variant] = f"{folder}/light/{name}-{digest}.{extension}"
             if urls:
                 boss["light"] = urls
+
+
+def assets_3d(config, manifest):
+    """校验 3D 模型 OSS 对象键并返回 filename -> HTTPS URL 映射。无效项静默忽略，回退本地静态资源。"""
+    if not isinstance(manifest, dict) or not manifest:
+        return {}
+    try:
+        base = public_base(config)
+    except ValueError:
+        return {}
+    urls = {}
+    for name, key in manifest.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_]+\.glb", name):
+            continue
+        stem = name[:-4]
+        pattern = r"raid-replays/assets/" + re.escape(stem) + r"-[0-9a-f]{64}\.glb(?:\.gz)?"
+        if isinstance(key, str) and re.fullmatch(pattern, key):
+            urls[name] = f"{base}/{key}"
+    return urls

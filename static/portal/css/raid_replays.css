@@ -314,6 +314,10 @@
   background: var(--tint);
   font-weight: 600;
 }
+.raid-guide #practiceMode[aria-pressed='true'] {
+  background: #145e4c;
+  color: #d6fff4;
+}
 .raid-guide .layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(310px, 23vw, 420px);

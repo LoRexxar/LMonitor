@@ -1,6 +1,11 @@
 (() => {
   'use strict';
   const catalog = JSON.parse(document.getElementById('raid-guide-data').textContent);
+  let raid3dAssetMap = {};
+  try {
+    const el = document.getElementById('raid3d-assets-data');
+    if (el) raid3dAssetMap = JSON.parse(el.textContent || '{}') || {};
+  } catch {}
   const root = document.querySelector('.raid-guide');
   const $ = (s) => root.querySelector(s),
     movie = $('video'),
@@ -273,10 +278,21 @@
   try {
     if (localStorage.getItem('wowdaily.replays.sceneStyle') === 'pixel') sceneStyle = 'pixel';
   } catch {}
+  function liveAudioUrl(m = mode) {
+    if (!boss?.live) return '';
+    if (!m) return !narration && boss.live.quiet ? boss.live.quiet : boss.live.lesson;
+    return boss.light?.audio || boss.live.full;
+  }
   function syncRenderButtons(live = !!scene) {
     setBtn('#filmView', !live);
     setBtn('#liveView', live && sceneStyle === 'real3d');
     if ($('#pixelView')) setBtn('#pixelView', live && sceneStyle === 'pixel');
+  }
+  function syncModeButtons() {
+    const practicing = !!scene?.engine.practicing;
+    setBtn('#teach', !practicing && !mode);
+    setBtn('#full', !practicing && !!mode);
+    if ($('#practiceMode')) setBtn('#practiceMode', practicing);
   }
 
   function notice(message = '') {
@@ -406,9 +422,12 @@
     rate.value = active ? '1' : savedRate;
     if (!active) savedRate = null;
     v.playbackRate = active ? practiceRate : +rate.value;
-    for (const el of [range, rate, $('#prev'), $('#next'), $('#loop')]) el.disabled = active;
+    for (const el of [range, rate, $('#prev'), $('#next'), $('#loop'), $('#teach'), $('#full'), $('#sync')]) {
+      if (el) el.disabled = active;
+    }
     list.inert = active;
     $('.roles').inert = active;
+    syncModeButtons();
     if (!active) desc(true);
   }
   function destroyScene() {
@@ -461,6 +480,7 @@
     host.style.visibility = '';
     $('#liveView').disabled = false;
     if ($('#pixelView')) $('#pixelView').disabled = false;
+    if ($('#practiceMode')) $('#practiceMode').disabled = false;
     showStatus();
   }
   function stopPreparation(owner, reason) {
@@ -475,27 +495,36 @@
     const fraction = (v.currentTime - r.a - r.h) / (r.b - r.a - r.h - 1 / 30);
     return r.s + (r.e - r.s) * Math.min(1, Math.max(0, fraction));
   }
-  async function mountScene(targetStyle = sceneStyle) {
+  async function mountScene(targetStyle = sceneStyle, { openPicker = false, forceFull = false } = {}) {
     const desiredStyle = targetStyle === 'pixel' ? 'pixel' : 'real3d';
     sceneStyle = desiredStyle;
     try { localStorage.setItem('wowdaily.replays.sceneStyle', sceneStyle); } catch {}
     if (scene) {
       syncRenderButtons(true);
-      scene.engine.setStyle?.(desiredStyle);
+      if (scene.engine.style !== desiredStyle) scene.engine.setStyle?.(desiredStyle);
+      if (openPicker) {
+        if (!mode) switchMode(1, false, { keepPractice: true });
+        scene.engine.openPicker?.();
+        syncModeButtons();
+      }
       return;
     }
     if (preparing || !boss.live) return;
+    const targetMode = forceFull || !boss.films.lesson ? 1 : mode;
+    const wasPlaying = playing();
+    const startChapter = idx;
     const owner = {phase:'正在加载战斗轨迹和音轨…', controller:new AbortController()};
     preparing = owner;
     $('#liveView').disabled = true;
     if ($('#pixelView')) $('#pixelView').disabled = true;
+    if ($('#practiceMode')) $('#practiceMode').disabled = true;
     notice();
     showStatus();
-    owner.timer = setTimeout(() => stopPreparation(owner, '练习初始化超时'), desiredStyle === 'real3d' ? 60000 : 30000);
+    owner.timer = setTimeout(() => stopPreparation(owner, '3D 场景初始化超时'), desiredStyle === 'real3d' ? 60000 : 30000);
     try {
-      // 三个请求同一轮发出。音轨保持原生分段读取，切换时不再重新赋值 src。
+      // 音轨按当前模式选择：机制教学用讲解/无旁白音轨，完整录像/模拟用全程音轨。
       audio.preload = 'auto';
-      audio.src = boss.light?.audio || boss.live.full;
+      audio.src = liveAudioUrl(targetMode);
       const [{mount}, tracks] = await Promise.all([
         import(host.dataset.module),
         fetch(boss.live.data, {signal:owner.controller.signal, credentials:'omit'}),
@@ -504,14 +533,30 @@
       host.style.visibility = 'hidden';
       host.hidden = false;
       owner.engine = mount(host, {
-        boss, difficulty: current.difficulty, trackResponse:tracks, media:audio, initialTime:battleTime,
+        boss, difficulty: current.difficulty, trackResponse:tracks, media:audio,
+        initialTime: () => (targetMode === mode ? v.currentTime : battleTime()),
+        initialMode: targetMode,
+        initialChapter: startChapter,
         initialStyle: desiredStyle,
+        openPickerOnStart: openPicker,
         assetBase: host.dataset.assets,
+        assetMap: raid3dAssetMap,
         onStyle(nextStyle, reason) {
           sceneStyle = nextStyle === 'pixel' ? 'pixel' : 'real3d';
           try { localStorage.setItem('wowdaily.replays.sceneStyle', sceneStyle); } catch {}
           if (scene === owner) syncRenderButtons(true);
           if (reason) notice(reason);
+        },
+        onPracticeState(active) {
+          if (scene !== owner) return;
+          if (!active && owner.groups) {
+            owner.groups = null;
+            contents();
+          }
+          syncModeButtons();
+        },
+        onRequireFull() {
+          if (scene === owner && !mode) switchMode(1, false, { keepPractice: true });
         },
         onProgress(phase) {
           if (owner !== preparing) return;
@@ -570,17 +615,18 @@
         if (!backup) return stopPreparation(owner, '练习音轨加载失败');
         audio.src = backup;
       }
-      const at = battleTime();
+      const at = targetMode === mode ? v.currentTime : battleTime();
       clearTimeout(owner.timer);
       preparing = null;
       scene = owner;
-      // 练习使用全程时间轴。暂停并保留已解码的完整录像，不丢弃分段缓存。
-      owner.keepFilm = mode === 1 && movie.readyState >= 2 && !movie.error;
-      mode = 1;
-      repeat = false;
+      // 暂停并保留已解码的视频缓存；完全保持当前模式（机制教学/完整录像），仅在主动进模拟时切至全程。
+      owner.keepFilm = targetMode === mode && movie.readyState >= 2 && !movie.error;
+      mode = targetMode;
+      if (openPicker) repeat = false;
       markChapter();
       $('#liveView').disabled = false;
       if ($('#pixelView')) $('#pixelView').disabled = false;
+      if ($('#practiceMode')) $('#practiceMode').disabled = false;
       host.style.visibility = '';
       movie.style.visibility = 'hidden';
       audio.muted = movie.muted;
@@ -590,12 +636,13 @@
         movie.pause();
         movie.preload = 'metadata';
       } else releaseMedia(movie);
-      loadFilm(at, false, true);
+      loadFilm(at, !openPicker && wasPlaying, true, true);
       owner.engine.activate();
       owner.ready = true;
+      syncModeButtons();
     } catch {
-      if (owner === preparing) stopPreparation(owner, '练习场景加载失败');
-      else fallback(owner, '练习画面不可用');
+      if (owner === preparing) stopPreparation(owner, '3D 场景加载失败');
+      else fallback(owner, '3D 画面不可用');
     }
   }
 
@@ -604,6 +651,7 @@
   }
   $('#liveView').onclick = () => mountScene('real3d');
   if ($('#pixelView')) $('#pixelView').onclick = () => mountScene('pixel');
+  if ($('#practiceMode')) $('#practiceMode').onclick = () => mountScene(sceneStyle, { openPicker: true, forceFull: true });
   $('#filmView').onclick = () => {
     cancelPreparation();
     if (scene) returnToVideo();
@@ -618,9 +666,8 @@
     v.pause();
     showPlay();
     ended = false;
-    setBtn('#teach', !mode);
-    setBtn('#full', !!mode);
-    $('.play').hidden = live || t > 0;
+    syncModeButtons();
+    $('.play').hidden = (live && scene?.engine.practicing) || t > 0;
     range.max = boss.times[mode];
     $('#length').textContent = ' / ' + fmt(boss.times[mode]);
     voiceState();
@@ -629,11 +676,18 @@
     const light = !quality.hidden && quality.value === 'light';
     const request = { run, at:t, light };
     source = request;
-    $('#teach').disabled = $('#sync').disabled = live;
+    const locked = savedRate !== null;
+    $('#teach').disabled = $('#full').disabled = $('#sync').disabled = locked;
     syncRenderButtons(live);
     if (!live) {
       if (!reuse) v.src = (light ? boss.light : boss.films)[variant];
       v.preload = 'auto';
+    } else {
+      const nextAudio = liveAudioUrl(mode);
+      if (!reuse && nextAudio && v.src !== nextAudio) {
+        v.src = nextAudio;
+        v.preload = 'auto';
+      }
     }
     if (t > 0 || reuse) v.currentTime = t;
     v.playbackRate = Number($('#rate').value);
@@ -646,9 +700,15 @@
     clock();
     if (run) play();
   }
-  // 教学有起始停帧和慢放，在两种片源之间按当前机制区间映射时间。
-  function switchMode(to, chapter = false) {
-    if (scene || to === mode || !boss.films.lesson) return;
+  // 教学有起始停帧和慢放，在两种片源之间按当前机制区间映射时间（视频与 3D 均支持自由切换）。
+  function switchMode(to, chapter = false, { keepPractice = false } = {}) {
+    if (savedRate !== null || !boss.films.lesson) return;
+    const wasPracticing = !!scene?.engine.practicing;
+    if (scene && !keepPractice && wasPracticing) scene.engine.exitPractice?.();
+    if (to === mode) {
+      syncModeButtons();
+      return;
+    }
     const r = row(),
       t = v.currentTime,
       run = playing();
@@ -670,7 +730,7 @@
     mode = to;
     repeat = false;
     markChapter();
-    loadFilm(at, run || chapter);
+    loadFilm(at, !keepPractice && (run || chapter), !!scene);
   }
   // 目录的短标题、默认展示顺序与搜索别名均随章节维护。
   const home = $('#home'),
@@ -790,12 +850,14 @@
     destroyScene();
     boss = bosses[n];
     $('#renderMode').hidden = !boss.live;
+    if ($('#practiceMode')) $('#practiceMode').hidden = !boss.live;
     if (!scene) notice();
     const teaching = !!boss.films.lesson;
     mode = teaching ? full : 1;
     repeat = false;
     if (!teaching) role = 0;
-    $('.mode').hidden = $('#loop').hidden = $('#sync').hidden = $('#narrator').hidden = !teaching;
+    $('.mode').hidden = !teaching && !boss.live;
+    $('#teach').hidden = $('#loop').hidden = $('#sync').hidden = $('#narrator').hidden = !teaching;
     $('.assignments h3').textContent = teaching ? '职责分工' : '观察要点';
     $('#duties').hidden = !teaching;
     $('#note').textContent = boss.note || '';
@@ -967,7 +1029,7 @@
     const b = e.target.closest('button');
     if (!b) return;
     const index = +b.dataset.id;
-    if (scene) scene.engine.pick(index ? index-1 : null);
+    if (scene && scene.engine.practicing) scene.engine.pick(index ? index-1 : null);
     else setRole(index);
   };
   list.onclick = (e) => {

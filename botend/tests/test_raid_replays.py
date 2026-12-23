@@ -13,8 +13,9 @@ from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.urls import Resolver404, resolve, reverse
 
 from botend.portal import raid_replays
-from botend.services.raid_replay_catalog import attach_light, playback
+from botend.services.raid_replay_catalog import assets_3d, attach_light, playback
 from tools import publish_raid_replays as publisher
+from tools import publish_raid3d_assets as publisher_3d
 
 
 CONFIG = {"base_url": "https://cdn.example.org/"}
@@ -108,6 +109,8 @@ class RaidReplaysTests(SimpleTestCase):
             self.assertContains(response, 'data-assets=')
             self.assertContains(response, 'id="liveView"')
             self.assertContains(response, 'id="pixelView"')
+            self.assertContains(response, 'id="practiceMode"')
+            self.assertContains(response, 'id="raid3d-assets-data"')
             self.assertNotRegex(response.content, rb'<script\b[^>]*\bsrc="[^"]*portal/raid3d/player\.js')
             self.assertContains(response, 'id="mediaMessage" role="status"')
             self.assertContains(response, 'id="mediaRetry"')
@@ -169,7 +172,7 @@ class ReplayMediaTests(SimpleTestCase):
     def test_only_login_and_listed_sources(self):
         self.assertEqual(self.call(logged=False).status_code, 302)
         self.assertEqual(self.call(method="post").status_code, 405)
-        for invalid in (DIGEST.upper(), "d"*64, "e"*64, "f"*64, "a"*63):
+        for invalid in (DIGEST.upper(), "e"*64, "a"*63):
             self.assertEqual(self.call(invalid).status_code, 404)
         self.fetch.assert_not_called()
         self.fetch.return_value = Mock(status=200, headers={"Content-Length": "9000000"})
@@ -180,6 +183,11 @@ class ReplayMediaTests(SimpleTestCase):
             self.assertEqual(response["Content-Length"], "9000000")
             self.assertEqual(response["Content-Type"], "video/mp4" if ext == "mp4" else "audio/mp4")
             self.assertEqual(self.fetch.call_args.args, ("HEAD", self.base + f"{prefix}full-{digest}.{ext}"))
+        # 3D 机制教学音轨（lesson/quiet）同样支持同站备用分段读取
+        for digest, variant in (("d"*64, "lesson"), ("f"*64, "quiet")):
+            response = self.call(digest, method="head")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(self.fetch.call_args.args, ("HEAD", self.base + f"{variant}-{digest}.m4a"))
 
     def test_open_seek_and_eof(self):
         for interval, start, end in ((None, 0, 1048575), ("bytes=0-", 0, 1048575),
@@ -327,3 +335,18 @@ class PublishTests(SimpleTestCase):
             items = json.loads(tmp.write.call_args.args[0])
             self.assertEqual(len(set(call.args[1] for call in store.ensure.call_args_list)), 7)
             playback(items, CONFIG)
+
+    def test_3d_asset_manifest_validation_and_dry_run(self):
+        good_key = f"raid-replays/assets/arena_41-{DIGEST}.glb.gz"
+        mapped = assets_3d(CONFIG, {
+            "arena_41.glb": good_key,
+            "bad.glb": f"raid-replays/assets/other-{DIGEST}.glb.gz",
+            "../evil.glb": good_key,
+            "hero_thrall.glb": "https://evil.example/a.glb",
+        })
+        self.assertEqual(mapped, {"arena_41.glb": CONFIG["base_url"] + good_key})
+        self.assertEqual(assets_3d({}, {"arena_41.glb": good_key}), {})
+        manifest = publisher_3d.publish(store=None)
+        self.assertEqual(len(manifest), 40)
+        self.assertIn("arena_ulatek_mythic.glb", manifest)
+        self.assertEqual(len(assets_3d(CONFIG, manifest)), 40)
