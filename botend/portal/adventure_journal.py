@@ -72,10 +72,16 @@ def _present_tooltip(data, source):
     return data
 
 
-def _published_item_details(row, projection, source):
+def _published_item_details(row, projection, source, instance_id):
     details = row['details']
     if _is_ptr_preview(source):
         details = {**details, 'icon': _ptr_drop_icon(row)}
+        if details.get('status') == 'unconfirmed' and not projection['snapshot'].get('representation'):
+            from botend.services.ptr_journal_difficulty import upgrade_reference
+            track = upgrade_reference(instance_id, source, row)
+            if track:
+                details['upgrade_reference'] = track
+                details['note'] = f"{track['track']}升级档位（1–6 阶） " + ' / '.join(map(str, track['levels']))
     if projection['snapshot'].get('representation') == 'legacy_reference' and details.get('complete'):
         details = {**details, 'status': 'reference', 'note': projection['snapshot']['reference_note']}
     return _present_tooltip(details, source)
@@ -183,7 +189,7 @@ def detail_data(request, instance_id, *, for_html=False):
     drops = []
     ptr_preview = _is_ptr_preview(source)
     for row in projection.get('loot', []):
-        details = _published_item_details(row, projection, source)
+        details = _published_item_details(row, projection, source, instance_id)
         if ptr_preview:
             icon_url = _ptr_drop_icon(row)
             row = {**row, 'icon': 0}
@@ -449,7 +455,7 @@ class PortalAdventureJournalTooltipView(View):
             row = next((r for r in projection['loot'] if r['item_id'] == entry_id), None)
             if row is None:
                 raise Http404('当前掉落中没有该物品')
-            return JsonResponse(_published_item_details(row, projection, source), json_dumps_params={'ensure_ascii': False})
+            return JsonResponse(_published_item_details(row, projection, source, instance_id), json_dumps_params={'ensure_ascii': False})
         if _is_ptr_preview(source):
             return JsonResponse({'error': '掉落详情暂不可用，请稍后重试。'}, status=503)
         # Retail can still serve a catalog-only tooltip when no listing exists yet.

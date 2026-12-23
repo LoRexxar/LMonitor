@@ -11,6 +11,31 @@ from botend.services.journal_loot_snapshot import coordinate
 class ResidualProjectionTests(TestCase):
     source = dict(key='ptr', data_branch='ptr', build=central.BUILD, label='12.2 PTR')
 
+    def test_worldcore_track_is_a_reference_only_for_the_reviewed_drops(self):
+        from botend.portal.adventure_journal import _published_item_details
+        source = dict(self.source, build='12.2.0.71601', base_release_id=12, drop_catalog=central.OVERLAY)
+        for diff, levels in [(16, [363, 367, 370, 373, 376, 380]), (17, [324, 328, 331, 334, 337, 341])]:
+            shard = central._residual_index()[f'1327:{diff}'][2]
+            self.assertEqual(len(shard), 26)
+            for boss, _, item in shard:
+                details = dict(status='unconfirmed', complete=False, difficulty_id=diff, item_level=None,
+                               lines=['初始装等未确认'], note='', icon='', stats=[], effects=[])
+                row = dict(item_id=item, sources=[{'id': boss}], details=details)
+                with patch('botend.portal.adventure_journal._ptr_drop_icon', return_value=''):
+                    view = _published_item_details(row, {'snapshot': {'state': 'ready'}}, source, 1327)
+                self.assertEqual(view['upgrade_reference']['levels'], levels)
+                self.assertIsNone(view['item_level'])
+                self.assertFalse(view['complete'])
+                self.assertNotIn('upgrade_reference', details)
+                self.assertEqual(details['note'], '')
+                self.assertIsNone(central.upgrade_reference(1327, source, dict(row, sources=[{'id': 0}])))
+            self.assertIsNone(central.upgrade_reference(1328, source, row))
+            self.assertIsNone(central.upgrade_reference(1327, dict(source, build=central.BUILD), row))
+            self.assertIsNone(central.upgrade_reference(1327, dict(source, key='retail'), row))
+            self.assertIsNone(central.upgrade_reference(1327, dict(source, drop_catalog=''), row))
+            self.assertIsNone(central.upgrade_reference(1327, source, dict(row, item_id=0)))
+            self.assertIsNone(central.upgrade_reference(1327, source, dict(row, details=dict(details, status='complete'))))
+
     def project(self, native, difficulty, drops, **overrides):
         from botend.portal.adventure_journal import build_loot_projection
         instance = 1220000 + native

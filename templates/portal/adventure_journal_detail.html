@@ -99,6 +99,14 @@
     {% for stat in item.details.stats %}<span>{{ stat }}</span>{% empty %}<span>无基础属性</span>{% endfor %}
   {% elif item.details.status == 'scaling' or item.details.status == 'unconfirmed' %}
     <span class="journal-status-pill">{{ item.details.lines.0 }}</span>
+    {% with upgrade=item.details.upgrade_reference %}
+      {% if upgrade %}
+        <div class="journal-ref-stats">
+          <strong>{{ upgrade.track }}升级档位（1–6 阶）</strong>
+          <div>{{ upgrade.levels|join:" / " }}</div>
+        </div>
+      {% endif %}
+    {% endwith %}
     {% with reference=item.details.default_reference %}
       {% if reference %}
         <div class="journal-ref-stats">

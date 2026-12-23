@@ -107,6 +107,34 @@ def residual_seal(release_id, instance, difficulty, source):
     return ''
 
 
+# 71601 的奖励组 630 和 627。逐件核对了两个分片各 26 件物品的 6 个可用档位。
+# 首领奖励的初始档位另由服务端决定，不能把轨道首档写成初始掉落。
+_WORLDCORE_TRACKS = {
+    16: ('5971b324a126ce541da49aa0dd21b8a6f3624bb15c44aa2000a75e7d7b393b78',
+         'late_mythic', '神话', (363, 367, 370, 373, 376, 380)),
+    17: ('2c259020d0f6fdacad9b1c454f55f58e05db202094b83f78a2492cc2e6bc5ab0',
+         'late_lfr', '老兵', (324, 328, 331, 334, 337, 341)),
+}
+
+
+def upgrade_reference(instance, source, row):
+    """只在手册展示层补充已查证的升级档位，保持掉落快照和初始装等不变。"""
+    details = row['details']
+    difficulty = details.get('difficulty_id')
+    if (instance != 1327 or difficulty not in _WORLDCORE_TRACKS
+            or source.get('build') != '12.2.0.71601' or details.get('status') != 'unconfirmed'
+            or details.get('item_level') is not None):
+        return None
+    seal, category, track, levels = _WORLDCORE_TRACKS[difficulty]
+    if residual_seal(None, instance, difficulty, source) != seal:
+        return None
+    selectors = _residual_index()[f'{instance}:{difficulty}'][2]
+    owners = {boss for (boss, _, item), kind in selectors.items() if kind == category and item == row['item_id']}
+    if owners and owners == {s['id'] for s in row['sources']}:
+        return {'track': track, 'levels': list(levels)}
+    return None
+
+
 def residual_selectors(release, instance, difficulty, source, *, bosses=None):
     if not residual_seal(getattr(release, 'pk', None), instance, difficulty, source):
         return {}
