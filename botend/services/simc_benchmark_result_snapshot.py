@@ -26,6 +26,7 @@ else:
     import fcntl
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import close_old_connections, transaction
 from django.db.models.signals import post_save
@@ -33,6 +34,7 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
+VALIDATION_FAILURE_COOLDOWN_SECONDS = 1800
 _COORDINATE_KEYS = ('spec_key', 'profile_key', 'scenario_key')
 _thread = None
 _thread_lock = threading.Lock()
@@ -381,6 +383,7 @@ def rebuild_panel_result_snapshot(panel_id):
             remaining = {key: value for key, value in current.items()
                          if pending.get(key) != value}
             _write(directory / 'pending.json', remaining)
+            (directory / 'failed.json').unlink(missing_ok=True)
         # Keep current and immediately previous files. A grace period protects slow
         # readers of still older indexes, and removes interrupted-build orphans.
         retained = set(files.values()) | set(details_files.values())
@@ -409,15 +412,34 @@ def refresh_pending_result_snapshots(*, batch_size=1):
         pending = sorted(snapshot_root().glob('*/pending.json'), key=lambda p: p.stat().st_mtime)
         attempted = 0
         for path in pending:
-            if not path.parent.name.isdecimal() or not _load(path, {}):
+            if not path.parent.name.isdecimal():
+                continue
+            current_pending = _load(path, {})
+            if not current_pending:
                 continue
             panel_id = int(path.parent.name)
             if not SimcBenchmarkPanel.objects.filter(pk=panel_id, is_active=True).exists():
+                continue
+            # 仅冷却本次尝试前看到的版本，构建期间到达的新事件仍可立即重试。
+            revision = _publication_revision(panel_id)
+            failure_path = path.parent / 'failed.json'
+            failed = _load(failure_path)
+            if (isinstance(failed, dict) and failed.get('publication_revision') == revision
+                    and failed.get('pending') == current_pending
+                    and isinstance(failed.get('at'), (int, float))
+                    and time.time() - failed['at'] < VALIDATION_FAILURE_COOLDOWN_SECONDS):
                 continue
             attempted += 1
             try:
                 if rebuild_panel_result_snapshot(panel_id):
                     built.append(panel_id)
+            except ValidationError as exc:
+                _write(failure_path, {
+                    'publication_revision': revision, 'pending': current_pending,
+                    'at': time.time(), 'error': str(exc),
+                })
+                logger.warning('Benchmark snapshot rebuild skipped for panel %s due to invalid configuration: %s',
+                               panel_id, exc)
             except Exception:
                 logger.exception('Benchmark snapshot rebuild failed for panel %s', panel_id)
                 # A broken legacy configuration must not starve other panels.

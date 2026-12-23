@@ -1,11 +1,13 @@
 """File-backed Benchmark read model: real serializer, IO and database contracts."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase, TestCase, override_settings
 
 from botend.models import SimcBenchmarkPanel
@@ -112,6 +114,75 @@ class BenchmarkResultSnapshotTests(TestCase):
         self.assertEqual(current['snapshot']['generation'], previous['snapshot']['generation'])
         self.assertEqual(current['snapshot']['state'], 'updating')
         self.assertTrue(snapshots.snapshot_refresh_pending(self.panel.pk))
+
+    def test_invalid_panel_does_not_consume_next_batch_or_hide_direct_errors(self):
+        from botend.services import simc_benchmark_result_snapshot as snapshots
+        invalid = SimcBenchmarkPanel.objects.create(name='失效', slug='invalid', created_by_id=1)
+        snapshots.request_snapshot_refresh(invalid.pk)
+        directory = snapshots._panel_dir(invalid.pk)
+        pending = directory / 'pending.json'
+        os.utime(pending, (1000, 1000))
+        with patch('botend.services.simc_benchmark_execution.build_execution_plan',
+                   side_effect=ValidationError('天赋未公开')) as plan:
+            with self.assertLogs(snapshots.logger, 'WARNING') as logs:
+                self.assertEqual(snapshots.refresh_pending_result_snapshots(), [])
+            self.assertEqual(len(logs.records), 1)
+            self.assertEqual(logs.records[0].levelname, 'WARNING')
+            self.assertIsNone(logs.records[0].exc_info)
+            failed = snapshots._load(directory / 'failed.json')
+            self.assertIn('天赋未公开', failed['error'])
+            self.assertEqual(failed['publication_revision'], snapshots._publication_revision(invalid.pk))
+            self.assertEqual(failed['pending'], snapshots._load(pending))
+            self.assertTrue(snapshots.snapshot_refresh_pending(invalid.pk))
+            with self.assertRaises(ValidationError):
+                snapshots.rebuild_panel_result_snapshot(invalid.pk)
+            self.assertEqual(plan.call_count, 2)
+        with patch.object(snapshots, 'rebuild_panel_result_snapshot',
+                          wraps=snapshots.rebuild_panel_result_snapshot) as rebuild:
+            self.assertEqual(snapshots.refresh_pending_result_snapshots(batch_size=1), [self.panel.pk])
+            rebuild.assert_called_once_with(self.panel.pk)
+
+    def test_validation_cooldown_ends_on_new_event_revision_or_expiry(self):
+        from botend.models import SimcBenchmarkExecution
+        from django.utils import timezone
+        from botend.services import simc_benchmark_result_snapshot as snapshots
+        panel_id = self.panel.pk
+        failure = snapshots._panel_dir(panel_id) / 'failed.json'
+        for trigger in ('event', 'revision', 'expiry'):
+            with self.subTest(trigger=trigger):
+                snapshots.request_snapshot_refresh(panel_id)
+                with patch('botend.services.simc_benchmark_execution.build_execution_plan',
+                           side_effect=ValidationError('配置无效')), self.assertLogs(snapshots.logger, 'WARNING'):
+                    self.assertEqual(snapshots.refresh_pending_result_snapshots(), [])
+                self.assertTrue(failure.exists())
+                self.assertEqual(snapshots.refresh_pending_result_snapshots(), [])
+                if trigger == 'event':
+                    snapshots.request_snapshot_refresh(panel_id)
+                elif trigger == 'revision':
+                    execution = SimcBenchmarkExecution.objects.create(panel=self.panel, config_hash='test-only')
+                    SimcBenchmarkExecution.objects.filter(pk=execution.pk).update(
+                        completed_at=timezone.now(), status='success')
+                else:
+                    failed = snapshots._load(failure)
+                    failed['at'] -= snapshots.VALIDATION_FAILURE_COOLDOWN_SECONDS
+                    snapshots._write(failure, failed)
+                self.assertEqual(snapshots.refresh_pending_result_snapshots(), [panel_id])
+                self.assertFalse(failure.exists())
+                self.assertFalse(snapshots.snapshot_refresh_pending(panel_id))
+
+    def test_runtime_error_keeps_traceback_and_retries_without_cooldown(self):
+        from botend.services import simc_benchmark_result_snapshot as snapshots
+        snapshots.request_snapshot_refresh(self.panel.pk)
+        directory = snapshots._panel_dir(self.panel.pk)
+        pending = directory / 'pending.json'
+        os.utime(pending, (1000, 1000))
+        with patch('botend.services.simc_benchmark_execution.build_execution_plan',
+                   side_effect=RuntimeError('临时异常')), self.assertLogs(snapshots.logger, 'ERROR') as logs:
+            self.assertEqual(snapshots.refresh_pending_result_snapshots(), [])
+        self.assertIs(logs.records[0].exc_info[0], RuntimeError)
+        self.assertGreater(pending.stat().st_mtime, 1000)
+        self.assertFalse((directory / 'failed.json').exists())
+        self.assertEqual(snapshots.refresh_pending_result_snapshots(), [self.panel.pk])
 
     def test_new_event_during_build_is_not_lost(self):
         from botend.services import simc_benchmark_result_snapshot as snapshots
