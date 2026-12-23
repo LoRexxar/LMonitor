@@ -54,6 +54,7 @@ class CentralSpellDisplayTests(TestCase):
         self.ptr.save(update_fields=['current_build'])
         row = WowSpellSnapshot.objects.create(branch='wowxptr', locale='zhCN', spell_id=1178,
                                               name='Bear Form Passive', snapshot_build=build)
+
         def merge():
             return sync_spell_display(branch='ptr', spell_ids=[1178], apply=True)
 
@@ -169,8 +170,12 @@ class CentralSpellDisplayTests(TestCase):
         service = SimcSkillDamageSnapshotService(Mock(), backend=SimpleNamespace(identifier='production'))
         profile = SimpleNamespace(spec='fury', class_name='warrior')
         self.assertEqual([n.pk for n in service._talent_entries(profile)], [self.node.pk])
-        service.backend.identifier = 'ptr'
-        self.assertEqual([n.pk for n in service._talent_entries(profile)], [other.pk])
+        # 快照在初始化时确定数据分支，两个分支也可共享同一个生产后端。
+        ptr = SimcSkillDamageSnapshotService(Mock(), backend=service.backend, data_branch='ptr')
+        self.assertEqual([n.pk for n in ptr._talent_entries(profile)], [other.pk])
+        self.assertEqual([n.pk for n in service._talent_entries(profile)], [self.node.pk])
+        legacy = SimcSkillDamageSnapshotService(Mock(), backend=SimpleNamespace(identifier='ptr'))
+        self.assertEqual([n.pk for n in legacy._talent_entries(profile)], [other.pk])
 
     def test_retired_node_is_not_read_but_still_exists(self):
         self.node.is_current = False
