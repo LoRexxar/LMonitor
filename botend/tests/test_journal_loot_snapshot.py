@@ -179,6 +179,65 @@ class JournalLootSnapshotTests(TestCase):
             self.assertFalse(any('wowitemsnapshot' in q['sql'].lower() or 'wowitemvariantsnapshot' in q['sql'].lower() for q in queries))
             print(f'冒险手册：页面 {len(queries)} 次目录/赛季查询，掉落文件读取 0 次查询。')
 
+    def _fail_coverage(self):
+        self.assertEqual(self.read()['snapshot']['state'], 'building')
+
+        def incomplete(*args):
+            payload = build_loot_projection(*args)
+            payload['loot'][0]['details']['complete'] = False
+            return payload
+
+        with self.assertLogs(snapshots.logger, 'WARNING') as logs, patch(
+                'botend.portal.adventure_journal.build_loot_projection', side_effect=incomplete):
+            self.assertEqual(snapshots.refresh_journal_loot_snapshots(poll=True), [])
+        self.assertEqual([record.levelname for record in logs.records], ['WARNING'])
+        self.assertIsNone(logs.records[0].exc_info)
+        attempt = snapshots._load(next(snapshots.snapshot_root().glob('*/attempt.json')))
+        self.assertEqual(attempt['kind'], 'coverage')
+        self.assertEqual(attempt['error'], '装备缺少完整难度事实：60')
+        self.assertEqual(attempt['source_version'], snapshots._load(snapshots.snapshot_root() / 'source-check.json')['version'])
+        return attempt
+
+    def test_coverage_cooldown_expires_after_six_hours(self):
+        attempt = self._fail_coverage()
+        with patch.object(snapshots, 'time') as clock:
+            clock.time.return_value = attempt['at'] + 6 * 3600 - 1
+            with patch('botend.portal.adventure_journal.build_loot_projection') as build:
+                self.assertEqual(snapshots.refresh_journal_loot_snapshots(poll=True), [])
+                build.assert_not_called()
+            clock.time.return_value += 1
+            self.assertEqual(len(snapshots.refresh_journal_loot_snapshots(poll=True)), 1)
+        self.assertEqual(self.read()['snapshot']['state'], 'ready')
+
+    def test_source_change_retries_coverage_immediately(self):
+        attempt = self._fail_coverage()
+        with self.captureOnCommitCallbacks(execute=True):
+            invalidate_catalog_snapshots()
+        self.assertEqual(len(snapshots.refresh_journal_loot_snapshots(poll=True)), 1)
+        self.assertNotEqual(self.read()['source_version'], attempt['source_version'])
+
+    def test_strict_and_force_bypass_coverage_cooldown(self):
+        self._fail_coverage()
+        with patch.object(snapshots, '_expected_scope', side_effect=ValueError('范围无效')), \
+                self.assertLogs(snapshots.logger, 'WARNING'), self.assertRaisesRegex(RuntimeError, '预热未完成'):
+            snapshots.refresh_journal_loot_snapshots(poll=True, strict=True)
+        self.assertEqual(len(snapshots.refresh_journal_loot_snapshots(poll=True, force=True)), 1)
+        self.assertEqual(self.read()['snapshot']['state'], 'ready')
+
+    def test_runtime_error_keeps_traceback_and_short_retry(self):
+        self.read()
+        with self.assertLogs(snapshots.logger, 'ERROR') as logs, patch(
+                'botend.portal.adventure_journal.build_loot_projection', side_effect=RuntimeError('临时失败')):
+            self.assertEqual(snapshots.refresh_journal_loot_snapshots(poll=True), [])
+        self.assertIs(logs.records[0].exc_info[0], RuntimeError)
+        attempt = snapshots._load(next(snapshots.snapshot_root().glob('*/attempt.json')))
+        self.assertEqual(set(attempt), {'at'})
+        with patch.object(snapshots, 'time') as clock:
+            clock.time.return_value = attempt['at'] + 59
+            self.assertEqual(snapshots.refresh_journal_loot_snapshots(poll=True), [])
+            clock.time.return_value += 1
+            self.assertEqual(len(snapshots.refresh_journal_loot_snapshots(poll=True)), 1)
+
     def test_failure_and_source_race_keep_previous_then_update_names_and_spec_rules(self):
         warm_journal()
         before = self.read()

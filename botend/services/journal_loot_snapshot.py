@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 _thread = None
 _thread_lock = threading.Lock()
 SCHEMA = 2
+COVERAGE_RETRY_COOLDOWN_SECONDS = 6 * 3600
 
 
 def snapshot_root():
@@ -328,9 +329,14 @@ def refresh_journal_loot_snapshots(*, batch_size=4, force=False, poll=False, tar
             previous = _read_projection(key) or {}
             if not strict and not force and previous.get('source_version') == version and time.time() - previous.get('built_at', 0) < 3600:
                 continue
-            attempt = _load(path.parent / 'attempt.json', {}).get('at', 0)
-            if poll and not strict and attempt > previous.get('built_at', 0) and time.time() - attempt < 60:
-                continue
+            attempt_info = _load(path.parent / 'attempt.json', {})
+            attempt = attempt_info.get('at', 0)
+            if poll and not strict and not force and targets is None and attempt > previous.get('built_at', 0):
+                cooldown = 60
+                if attempt_info.get('kind') == 'coverage':
+                    cooldown = COVERAGE_RETRY_COOLDOWN_SECONDS if attempt_info.get('source_version') == version else 0
+                if time.time() - attempt < cooldown:
+                    continue
             pending.append((attempt, path, key))
         selected = sorted(pending, key=lambda entry: entry[0])[:max(1, batch_size)]
         for _, path, key in selected:
@@ -345,9 +351,16 @@ def refresh_journal_loot_snapshots(*, batch_size=4, force=False, poll=False, tar
                 bosses = [boss for boss in instance.encounters.all() if key['difficulty'] in boss.payload['difficulty_ids']]
                 if key.get('journal_version') and loot_version(bosses, key['difficulty']) != key['journal_version']:
                     continue
-                expected_scope = _expected_scope(release, instance.journal_id, bosses, key['difficulty'], source)
-                payload = build_loot_projection(release, instance.journal_id, bosses, key['difficulty'], source)
-                coverage = _validate_coverage(payload, key, expected_scope)
+                try:
+                    expected_scope = _expected_scope(release, instance.journal_id, bosses, key['difficulty'], source)
+                    payload = build_loot_projection(release, instance.journal_id, bosses, key['difficulty'], source)
+                    coverage = _validate_coverage(payload, key, expected_scope)
+                except ValueError as exc:
+                    _write(path.parent / 'attempt.json', {
+                        'at': time.time(), 'source_version': version, 'kind': 'coverage', 'error': str(exc),
+                    })
+                    logger.warning('冒险手册掉落快照等待完整难度事实：%s (%s)', key, exc)
+                    continue
                 if _source()[2] != version:
                     break
                 if key != coordinate(release.id, instance.journal_id, key['difficulty'], source,
@@ -376,6 +389,7 @@ def refresh_journal_loot_snapshots(*, batch_size=4, force=False, poll=False, tar
                     if key not in failed:
                         failed.append(key)
             if failed:
+                logger.error('冒险手册掉落预热未完成：%s 个目标分片生成或回读失败', len(failed))
                 raise RuntimeError(f'冒险手册掉落预热未完成：{len(failed)} 个目标分片生成或回读失败')
             active = current_release()
             if expected and (_source()[2] != version or not active or active.id != release.id):
