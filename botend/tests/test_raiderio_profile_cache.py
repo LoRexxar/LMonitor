@@ -1,14 +1,20 @@
 """验证重复运行请求量、变更失效、失败退避及活动刷新独立性。"""
 from datetime import timedelta
+from io import StringIO
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from django.test import TestCase
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.db import connection
+from django.db.models import QuerySet
+from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from botend.models import RaiderIOProfileCache, SeasonMeta, PlayerSpecTopPlayer
-from botend.services.raiderio_profile_cache import ProfileCache, ranking_signal
+from botend.services.raiderio_profile_cache import ProfileCache, maintain_profile_cache, ranking_signal
 from botend.controller.plugins.portal.SpecDetailPlayerMonitor import SpecDetailPlayerMonitor
 
 
@@ -33,6 +39,38 @@ class ProfileCacheTests(TestCase):
         self.player.spec_name = 'Frost'
         self.assertEqual(self.get(), self.payload)
         self.fetch.assert_called_once()
+
+    def test_compact_fetch_and_legacy_hit_keep_monitor_fields(self):
+        expected = dict(self.payload, talentLoadout={'loadout_text': 'code'}, talentLoadoutText='old',
+                        talents=[{'id': 1}], thumbnail_url='avatar', race='Human')
+        full = dict(expected, mythic_plus_best_runs=[1], mythic_plus_new_field=[2],
+                    raid_progression={'raid': 1}, profile_banner='banner', last_crawled_at=1, last_updated_at=2)
+        self.fetch.return_value = full
+        self.assertEqual(self.get(), expected)
+        self.assertIn('raid_progression', full)
+        self.assertEqual(RaiderIOProfileCache.objects.get().payload, expected)
+        RaiderIOProfileCache.objects.update(payload=full)
+        hit = self.get()
+        self.assertEqual(hit, expected)
+        self.fetch.assert_called_once()
+        monitor = SpecDetailPlayerMonitor(None, None)
+        profile = PlayerSpecTopPlayer(class_name='Mage', spec_name='Fire')
+        with patch('botend.controller.plugins.portal.SpecDetailPlayerMonitor.TalentBuildCodeDecoder.matches_spec',
+                   return_value=True):
+            self.assertTrue(monitor._apply_raiderio_profile(profile, hit))
+        self.assertEqual((profile.gear_json[0]['id'], profile.avatar_url, profile.talent_build_code), (1, 'avatar', 'code'))
+        self.age(days=2)
+        self.fetch.return_value = dict(full, profile_banner='changed')
+        self.get()
+        self.assertEqual(RaiderIOProfileCache.objects.get().unchanged_count, 1)
+
+    def test_expired_owner_cannot_republish_after_collection(self):
+        def slow_fetch():
+            maintain_profile_cache(apply=True, now=timezone.now() + timedelta(days=15))
+            return self.payload
+        self.fetch.side_effect = slow_fetch
+        self.assertIsNone(self.get())
+        self.assertFalse(RaiderIOProfileCache.objects.exists())
 
     def test_different_specialization_signals_do_not_invalidate_each_other(self):
         for scope, signal in [('Mage/Fire', '火法装备'), ('Mage/Frost', '冰法装备'),
@@ -246,3 +284,101 @@ class ProfileCacheTests(TestCase):
         self.season.game_build = 'new-build'
         self.get()
         self.assertEqual(self.fetch.call_count, 2)
+
+
+class ProfileMaintenanceTests(TestCase):
+    def setUp(self):
+        self.now = timezone.now()
+        self.old = self.now - timedelta(days=15)
+        self.future = self.now + timedelta(minutes=1)
+        self.season = SeasonMeta.objects.create(season_key='active', mplus_zone_id=1, raid_zone_id=2)
+        self.inactive = SeasonMeta.objects.create(season_key='old', is_active=False, mplus_zone_id=3, raid_zone_id=4)
+        self.full = {'name': '法师', 'mythic_plus_recent_runs': [1]}
+
+    def row(self, key, **fields):
+        fields.setdefault('season', self.season)
+        return RaiderIOProfileCache.objects.create(identity_digest=key, **fields)
+
+    def test_preview_and_locked_collection(self):
+        self.row('stale', fetched_at=self.old, payload=self.full)
+        self.row('inactive', season=self.inactive, fetched_at=self.now)
+        self.row('failed', next_attempt_at=self.old)
+        self.row('abandoned', lease_expires_at=self.old)
+        self.row('empty')
+        for key, fields in (
+            ('leased', dict(lease_expires_at=self.future, fetched_at=self.old)),
+            ('backoff', dict(next_attempt_at=self.future, season=self.inactive)),
+            ('busy', dict(fetched_at=self.now, lease_expires_at=self.future)),
+        ):
+            self.row(key, payload=self.full, **fields)
+        self.row('recent_failure', next_attempt_at=self.now, lease_expires_at=self.old)
+        self.row('unknown', payload={'name': '保留'})
+        kept = self.row('cutoff', fetched_at=self.now - timedelta(days=14), payload=self.full,
+                        ranking_signals={'Mage': 'signal'}, unchanged_count=2)
+        with CaptureQueriesContext(connection) as queries:
+            preview = maintain_profile_cache(now=self.now)
+        self.assertTrue(all(q['sql'].startswith('SELECT') for q in queries))
+        self.assertEqual((preview['deleted'], preview['compacted']), (5, 1))
+        self.assertGreater(preview['deleted_bytes'], 0)
+        self.assertGreater(preview['compacted_bytes_saved'], 0)
+        self.assertEqual(maintain_profile_cache(now=self.now, apply=True), dict(preview, apply=True))
+        self.assertEqual(dict(RaiderIOProfileCache.objects.values_list('identity_digest', 'payload')),
+                         dict(leased=self.full, backoff=self.full, busy=self.full, recent_failure={},
+                              unknown={'name': '保留'}, cutoff={'name': '法师'}))
+        kept.refresh_from_db()
+        self.assertEqual((kept.ranking_signals, kept.unchanged_count), ({'Mage': 'signal'}, 2))
+
+    def test_recheck_changes_between_selection_and_lock(self):
+        for key in ('leased', 'retry', 'refreshed'):
+            self.row(key, fetched_at=self.old, payload=self.full)
+        rows = RaiderIOProfileCache.objects
+        lock = QuerySet.select_for_update
+
+        def before_lock(query, **kwargs):
+            rows.filter(identity_digest='leased').update(lease_expires_at=self.future)
+            rows.filter(identity_digest='retry').update(next_attempt_at=self.future)
+            rows.filter(identity_digest='refreshed').update(fetched_at=self.now, payload={'name': '新'})
+            return lock(query, **kwargs)
+
+        with patch.object(QuerySet, 'select_for_update', before_lock):
+            result = maintain_profile_cache(now=self.now, apply=True)
+        self.assertEqual((result['deleted'], result['compacted'], rows.count()), (0, 0, 3))
+
+    def test_command_batches_and_bounds(self):
+        def run(*args):
+            output = StringIO()
+            call_command('maintain_raiderio_profile_cache', *args, stdout=output)
+            return json.loads(output.getvalue())
+
+        kept = self.row('keep', fetched_at=self.now, payload=self.full)
+        for key in ('a', 'b', 'c'):
+            self.row(key, fetched_at=self.old)
+        self.assertFalse(run()['apply'])
+        first = run('--limit', '1', '--max-batches', '2')
+        self.assertEqual((first['compacted'], first['deleted'], first['has_more']), (1, 1, True))
+        self.assertEqual(RaiderIOProfileCache.objects.count(), 4)
+        done = run('--limit', '1', '--max-batches', '3', '--apply', '--no-compact')
+        self.assertEqual((done['deleted'], done['batches'], done['has_more']), (3, 3, False))
+        self.assertEqual(RaiderIOProfileCache.objects.get(pk=kept.pk).payload, self.full)
+        for option, value in (('--stale-days', '3'), ('--limit', '0'), ('--limit', '5001'),
+                              ('--max-batches', '0'), ('--max-batches', '201')):
+            with self.assertRaises(CommandError):
+                run(option, value)
+
+    @override_settings(SPEC_AGGREGATION_WORK_GC_ENABLED=False, VARIANT_TEXT_MAINTENANCE_ENABLED=False)
+    def test_worker_switches_and_error_isolation(self):
+        from botend.services import snapshot_cache_maintenance as worker
+        self.row('old', fetched_at=self.old)
+        with patch.object(worker, 'maintain_snapshot_caches', side_effect=lambda **kwargs: []), \
+                patch('botend.services.combat_log_archive.maintain_archives', return_value=0), \
+                patch('botend.services.storage_lifecycle_maintenance.run_extended_maintenance', return_value=[]) as other, \
+                patch.object(worker, '_profile_cursor', 0):
+            with self.settings(RAIDERIO_PROFILE_CACHE_GC_ENABLED=False):
+                self.assertEqual(len(worker.run_maintenance_once()), 1)
+            with self.settings(RAIDERIO_PROFILE_CACHE_GC_AUTO_APPLY=False):
+                self.assertFalse(worker.run_maintenance_once()[-1]['apply'])
+            with patch.object(worker, 'maintain_profile_cache', side_effect=RuntimeError('维护失败')):
+                self.assertEqual(worker.run_maintenance_once()[-1]['status'], 'error')
+            self.assertEqual(worker.run_maintenance_once()[-1]['deleted'], 1)
+            self.assertEqual(other.call_count, 4)
+        self.assertFalse(RaiderIOProfileCache.objects.exists())

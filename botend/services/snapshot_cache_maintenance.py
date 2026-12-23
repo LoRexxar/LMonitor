@@ -4,15 +4,17 @@ import threading
 from django.conf import settings
 from utils.log import logger
 from botend.services.snapshot_cache_gc import maintain_snapshot_caches
+from .raiderio_profile_cache import maintain_profile_cache
 from .spec_work_retention import maintain_work_cache
 
 _guard = threading.Lock()
 _thread = None
 _work_cursor = ''
+_profile_cursor = 0
 
 
 def run_maintenance_once():
-    global _work_cursor
+    global _work_cursor, _profile_cursor
     # Opt in after an operator reviews a production dry-run. Publishers retain
     # history even while automatic deletion is disabled.
     try:
@@ -39,6 +41,15 @@ def run_maintenance_once():
         except Exception as exc:
             results.append(dict(kind='aggregation_work', apply=False, status='error',
                                 deleted=0, deleted_bytes=0, error=str(exc)))
+    if getattr(settings, 'RAIDERIO_PROFILE_CACHE_GC_ENABLED', True):
+        apply = getattr(settings, 'RAIDERIO_PROFILE_CACHE_GC_AUTO_APPLY', True) is True
+        try:
+            result = maintain_profile_cache(apply=apply, after=_profile_cursor)
+            _profile_cursor = result['next_cursor']
+            results.append(result)
+        except Exception as exc:
+            results.append(dict(kind='raiderio_profile_cache', apply=apply, status='error',
+                                deleted=0, deleted_bytes=0, error=str(exc)))
     try:
         from .storage_lifecycle_maintenance import run_extended_maintenance
         results.extend(run_extended_maintenance())
@@ -57,6 +68,9 @@ def run_maintenance_once():
         logger.info('[Snapshot Cache Maintenance] kind=%s apply=%s status=%s deleted=%s bytes=%s error=%s',
                     result['kind'], result['apply'], result['status'], result['deleted'],
                     result['deleted_bytes'], result.get('error', ''))
+        if result.get('compacted'):
+            logger.info('角色资料缓存压缩：写入=%s，行数=%s，预计节省字节=%s',
+                        result['apply'], result['compacted'], result['compacted_bytes_saved'])
         if result.get('reasons'):
             logger.info('[Snapshot Cache Maintenance] kind=%s paused=%s read_bytes=%s reasons=%s',
                         result['kind'], result.get('paused_scopes', 0),
