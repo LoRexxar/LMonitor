@@ -440,5 +440,305 @@
         "source": "machine"
       }
     ]
+  },
+  "12.2.0.71601": {
+    "109997": [
+      {
+        "en": "Use: Grants 66 Mastery for 20 sec. (2 Min Cooldown)",
+        "zh": "使用：精通提高66点，持续20秒。（冷却时间：2分钟）",
+        "source": "official"
+      }
+    ],
+    "133206": [
+      {
+        "en": "Equip: Your melee and ranged attacks have a chance to grant 33 Agility for 15 sec.",
+        "zh": "装备：你的近战和远程攻击有一定几率使你获得敏捷提高33点的效果，持续15秒。",
+        "source": "official"
+      }
+    ],
+    "133216": [
+      {
+        "en": "Equip: Your spells have a chance to awaken buried tendrils of darkness, granting 49 Mastery for 15 sec.",
+        "zh": "装备：你的法术有几率唤醒埋藏的黑暗卷须，使你的精通提高49，持续15秒。",
+        "source": "official"
+      }
+    ],
+    "133222": [
+      {
+        "en": "Use: Increases your Strength by 26 for 15 sec. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：力量提高26点，持续15秒。（冷却时间：1分钟30秒）",
+        "source": "machine"
+      }
+    ],
+    "133224": [
+      {
+        "en": "Equip: Melee attacks which reduce you below 35% health cause you to gain 13 armor for 10 sec.   Cannot occur more than once every 30 sec. (30s cooldown)",
+        "zh": "装备：当一次近战攻击使你的生命值降至35%以下时，获得13点护甲，持续10秒。此效果每30秒最多触发一次。（冷却时间：30秒）",
+        "source": "machine"
+      }
+    ],
+    "133227": [
+      {
+        "en": "Equip: Your healing spell critical strikes have a chance to grant 30 Versatility for 15 sec.",
+        "zh": "装备：你的治疗法术造成爆击后有一定几率使你获得30全能，持续15秒。",
+        "source": "official"
+      }
+    ],
+    "159625": [
+      {
+        "en": "Use: Sip from the vial, gaining (3 * 9) Strength, which decays over 18 sec. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：饮下瓶中的液体，获得（3 * 9）点力量，力量加成在18秒内逐渐衰减。（冷却时间：1分钟30秒）",
+        "source": "machine"
+      }
+    ],
+    "178849": [
+      {
+        "en": "Use: Open the cage, creating a pool of anima at the target location for 15 sec. The pool grants 13 Critical Strike to up to 5 allies standing within it. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：打开笼子，在目标位置形成一片心能池，持续15秒。站在池中的最多5名盟友获得13点暴击。（冷却时间：1分钟30秒）",
+        "source": "machine"
+      }
+    ],
+    "193791": [
+      {
+        "en": "Use: Tear through time and steal power from your future self, gaining 57 Intellect for 20 sec, then losing 18 Intellect for 20 sec. (2 Min Cooldown)",
+        "zh": "使用：撕裂时间，窃取自己未来的力量，使智力提高57点，持续20秒。效果结束后智力降低18点，持续20秒。（冷却时间：2分钟）",
+        "source": "official"
+      }
+    ],
+    "193815": [
+      {
+        "en": "Use: Call on the Lost Dwarves to rain down cannon fire at your location dealing 241 Fire damage split between you and all enemies over 3 sec.\nDamage is increased for each target struck, up to 5 targets. (2 Min Cooldown)",
+        "zh": "使用：召唤失落的矮人向你所在位置开火，在3秒内造成241点火焰伤害，由你和所有敌人分摊。 每有一个目标被击中，伤害都会提高，至多为5个目标。（冷却时间：2分钟）",
+        "source": "official"
+      }
+    ],
+    "250258": [
+      {
+        "en": "Equip: Your spells and abilities have a chance to awaken a soul within the vessel. Each soul increases your Primary Stat by 41 for 1 min.",
+        "zh": "装备：你的法术和技能有几率唤醒容器中的一个灵魂。每个灵魂使你的主属性提高41点，持续1分钟。",
+        "source": "machine"
+      }
+    ],
+    "281643": [
+      {
+        "en": "Equip: Your attacks have a high chance to uncover a shiny to stash in the bucket. Up to 20 shinies can fit at a time.",
+        "zh": "装备：你的攻击很有可能找出一件亮闪闪的宝贝，收进桶里。桶里最多能装20件。",
+        "source": "official"
+      }
+    ],
+    "281647": [
+      {
+        "en": "Use: Engulf yourself in a torus of Azerite power, granting you 158 Primary Stat for 20 sec and increasing by 158 additional Primary Stat every 1 sec for the remaining duration as you become attuned to its harmonics. (3 Min Cooldown)",
+        "zh": "使用：将自己包裹在艾泽里特能量环中，获得158点主属性，持续20秒。随着你逐渐与能量环的谐波共鸣，在剩余时间内每1秒额外获得158点主属性。（冷却时间：3分钟）",
+        "source": "official"
+      }
+    ],
+    "281656": [
+      {
+        "en": "Equip: Your attacks have a high chance to grant Triangulate Target. At 3 stacks, gain 134 Critical Strike for 15 sec as you seize on your enemies' weaknesses.\nIf authorized, your chance to reoriginate foes is increased by 100%.",
+        "zh": "装备：你的攻击有高几率触发三角定位。叠加至3层时，你会抓住敌人的弱点，获得134点爆击，持续15秒。 若获得授权，你重组敌人的几率将提高100%。",
+        "source": "official"
+      }
+    ],
+    "282510": [
+      {
+        "en": "Equip: Every 20 sec the canister will store 1 charge of Realmguard Shielding. Each charge grants you 55 Strength or Agility. You may store up to 6 charges.\nTaking damage exceeding 50% of your maximum health in a single hit consumes a charge to reduce the incoming damage by 50%, up to a maximum of 584735.\nValid only for tank specializations.",
+        "zh": "装备：每隔20秒，该容器会储存1层领域守护护盾充能。每层充能为你提供55点力量或敏捷。你最多可储存6层充能。\n单次受到的伤害超过你最大生命值的50%时，消耗一层充能，将所受伤害降低50%，最多降低584735点。\n仅对坦克专精有效。",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Every 20 sec the canister will store 1 charge of Realmguard Shielding. Each charge grants you 39 Strength or Agility. You may store up to 6 charges.\nTaking damage exceeding 50% of your maximum health in a single hit consumes a charge to reduce the incoming damage by 50%, up to a maximum of 406662.\nValid only for tank specializations.",
+        "zh": "装备：每隔20秒，该容器会储存1层领域守护护盾充能。每层充能为你提供39点力量或敏捷。你最多可储存6层充能。\n单次受到的伤害超过你最大生命值的50%时，消耗一层充能，将所受伤害降低50%，最多降低406662点。\n仅对坦克专精有效。",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Every 20 sec the canister will store 1 charge of Realmguard Shielding. Each charge grants you 45 Strength or Agility. You may store up to 6 charges.\nTaking damage exceeding 50% of your maximum health in a single hit consumes a charge to reduce the incoming damage by 50%, up to a maximum of 463690.\nValid only for tank specializations.",
+        "zh": "装备：每隔20秒，该容器会储存1层领域守护护盾充能。每层充能为你提供45点力量或敏捷。你最多可储存6层充能。\n单次受到的伤害超过你最大生命值的50%时，消耗一层充能，将所受伤害降低50%，最多降低463690点。\n仅对坦克专精有效。",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Every 20 sec the canister will store 1 charge of Realmguard Shielding. Each charge grants you 50 Strength or Agility. You may store up to 6 charges.\nTaking damage exceeding 50% of your maximum health in a single hit consumes a charge to reduce the incoming damage by 50%, up to a maximum of 528663.\nValid only for tank specializations.",
+        "zh": "装备：每隔20秒，该容器会储存1层领域守护护盾充能。每层充能为你提供50点力量或敏捷。你最多可储存6层充能。\n单次受到的伤害超过你最大生命值的50%时，消耗一层充能，将所受伤害降低50%，最多降低528663点。\n仅对坦克专精有效。",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Every 20 sec the canister will store 1 charge of Realmguard Shielding. Each charge grants you 35 Strength or Agility. You may store up to 6 charges.\nTaking damage exceeding 50% of your maximum health in a single hit consumes a charge to reduce the incoming damage by 50%, up to a maximum of 356609.\nValid only for tank specializations.",
+        "zh": "装备：每隔20秒，该容器会储存1层领域守护护盾充能。每层充能为你提供35点力量或敏捷。你最多可储存6层充能。\n单次受到的伤害超过你最大生命值的50%时，消耗一层充能，将所受伤害降低50%，最多降低356609点。\n仅对坦克专精有效。",
+        "source": "machine"
+      }
+    ],
+    "282511": [
+      {
+        "en": "Equip: Your damaging spells have a chance to power the device, forging a combat drone that fires a Focused Blast at your target, inflicting (1 * 12441 * 6) Arcane damage over 6 sec to your target. (5s cooldown)",
+        "zh": "装备：你的伤害性法术有一定几率为该装置充能，锻造出一台战斗无人机，向你的目标发射聚能轰击，在6秒内对你的目标造成（1 * 12441 * 6）点奥术伤害。（5秒冷却）",
+        "source": "machine"
+      },
+      {
+        "en": "Use: Toggle your combat drone's attack mode to Arcane Forgeblasts. (20 Sec Cooldown)",
+        "zh": "使用：切换你的战斗无人机的攻击模式为奥术锻炉轰击。（20秒冷却）",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Your damaging spells have a chance to power the device, forging a combat drone that fires a Focused Blast at your target, inflicting (1 * 7361 * 6) Arcane damage over 6 sec to your target. (5s cooldown)",
+        "zh": "装备：你的伤害性法术有一定几率为该装置充能，锻造出一台战斗无人机，向你的目标发射聚能轰击，在6秒内对你的目标造成（1 * 7361 * 6）点奥术伤害。（5秒冷却）",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Your damaging spells have a chance to power the device, forging a combat drone that fires a Focused Blast at your target, inflicting (1 * 8794 * 6) Arcane damage over 6 sec to your target. (5s cooldown)",
+        "zh": "装备：你的伤害性法术有一定几率为该装置充能，锻造出一台战斗无人机，向你的目标发射聚能轰击，在6秒内对你的目标造成（1 * 8794 * 6）点奥术伤害。（5秒冷却）",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Your damaging spells have a chance to power the device, forging a combat drone that fires a Focused Blast at your target, inflicting (1 * 10474 * 6) Arcane damage over 6 sec to your target. (5s cooldown)",
+        "zh": "装备：你的伤害性法术有一定几率为该装置充能，锻造出一台战斗无人机，向你的目标发射聚能轰击，在6秒内对你的目标造成（1 * 10474 * 6）点奥术伤害。（5秒冷却）",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Your damaging spells have a chance to power the device, forging a combat drone that fires a Focused Blast at your target, inflicting (1 * 6140 * 6) Arcane damage over 6 sec to your target. (5s cooldown)",
+        "zh": "装备：你的伤害性法术有一定几率为该装置充能，锻造出一台战斗无人机，向你的目标发射聚能轰击，在6秒内对你的目标造成（1 * 6140 * 6）点奥术伤害。（5秒冷却）",
+        "source": "machine"
+      }
+    ],
+    "282512": [
+      {
+        "en": "Use: Mark your target with an ominous constellation and gain 692 Haste for 20 sec. Damaging them aligns the stars.\nAligning 5 stars shatters the constellation, granting you an additional 296 Haste for the remaining duration. (1s cooldown) (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：用一组不祥的星座标记你的目标，获得692急速，持续20秒。对其造成伤害会使星辰逐渐对齐。\n对齐5颗星辰后，星座会碎裂，在剩余持续时间内额外为你提供296急速。（1秒冷却）（1分钟30秒冷却）",
+        "source": "machine"
+      },
+      {
+        "en": "Use: Mark your target with an ominous constellation and gain 607 Haste for 20 sec. Damaging them aligns the stars.\nAligning 5 stars shatters the constellation, granting you an additional 260 Haste for the remaining duration. (1s cooldown) (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：用一组不祥的星座标记你的目标，获得607急速，持续20秒。对其造成伤害会使星辰逐渐对齐。\n对齐5颗星辰后，星座会碎裂，在剩余持续时间内额外为你提供260急速。（1秒冷却）（1分钟30秒冷却）",
+        "source": "machine"
+      },
+      {
+        "en": "Use: Mark your target with an ominous constellation and gain 638 Haste for 20 sec. Damaging them aligns the stars.\nAligning 5 stars shatters the constellation, granting you an additional 273 Haste for the remaining duration. (1s cooldown) (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：用一组不祥的星座标记你的目标，获得638急速，持续20秒。对其造成伤害会使星辰逐渐对齐。\n对齐5颗星辰后，星座会碎裂，在剩余持续时间内额外为你提供273急速。（1秒冷却）（1分钟30秒冷却）",
+        "source": "machine"
+      },
+      {
+        "en": "Use: Mark your target with an ominous constellation and gain 668 Haste for 20 sec. Damaging them aligns the stars.\nAligning 5 stars shatters the constellation, granting you an additional 286 Haste for the remaining duration. (1s cooldown) (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：用一组不祥的星座标记你的目标，获得668急速，持续20秒。对其造成伤害会使星辰逐渐对齐。\n对齐5颗星辰后，星座会碎裂，在剩余持续时间内额外为你提供286急速。（1秒冷却）（1分钟30秒冷却）",
+        "source": "machine"
+      },
+      {
+        "en": "Use: Mark your target with an ominous constellation and gain 576 Haste for 20 sec. Damaging them aligns the stars.\nAligning 5 stars shatters the constellation, granting you an additional 247 Haste for the remaining duration. (1s cooldown) (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：用一组不祥的星座标记你的目标，获得576急速，持续20秒。对其造成伤害会使星辰逐渐对齐。\n对齐5颗星辰后，星座会碎裂，在剩余持续时间内额外为你提供247急速。（1秒冷却）（1分钟30秒冷却）",
+        "source": "machine"
+      }
+    ],
+    "282515": [
+      {
+        "en": "Equip: Critical strikes have a chance to Overheat, granting 22 Critical Strike for 15 sec. Critical strikes during Overheat stack it up to 10 times. The duration is not refreshed.\nEvery 10 critical strikes cause an overload, unleashing a Titanic Strike which deals (1 * 117573) Fire damage to your target and stacks Overheat. (15s cooldown)",
+        "zh": "装备：暴击有一定几率引发过热，提供22暴击，持续15秒。过热期间打出暴击可叠加此效果，最多叠加10次。持续时间不会刷新。\n每打出10次暴击会引发一次过载，释放出一记泰坦之击，对你的目标造成（1 * 117573）点火焰伤害并叠加过热。（15秒冷却）",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Critical strikes have a chance to Overheat, granting 19 Critical Strike for 15 sec. Critical strikes during Overheat stack it up to 10 times. The duration is not refreshed.\nEvery 10 critical strikes cause an overload, unleashing a Titanic Strike which deals (1 * 67154) Fire damage to your target and stacks Overheat. (15s cooldown)",
+        "zh": "装备：暴击有一定几率引发过热，提供19暴击，持续15秒。过热期间打出暴击可叠加此效果，最多叠加10次。持续时间不会刷新。\n每打出10次暴击会引发一次过载，释放出一记泰坦之击，对你的目标造成（1 * 67154）点火焰伤害并叠加过热。（15秒冷却）",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Critical strikes have a chance to Overheat, granting 20 Critical Strike for 15 sec. Critical strikes during Overheat stack it up to 10 times. The duration is not refreshed.\nEvery 10 critical strikes cause an overload, unleashing a Titanic Strike which deals (1 * 80114) Fire damage to your target and stacks Overheat. (15s cooldown)",
+        "zh": "装备：暴击有一定几率引发过热，提供20暴击，持续15秒。过热期间打出暴击可叠加此效果，最多叠加10次。持续时间不会刷新。\n每打出10次暴击会引发一次过载，释放出一记泰坦之击，对你的目标造成（1 * 80114）点火焰伤害并叠加过热。（15秒冷却）",
+        "source": "machine"
+      }
+    ],
+    "282518": [
+      {
+        "en": "Equip: Your attacks have a chance to make you proliferate, creating a double who attacks your foes for 20 sec.\nYour double's attacks return some of the target's essence to you, granting a stacking 15 Haste which remains as long as your double still stands.",
+        "zh": "装备：你的攻击有一定几率使你增殖，创造一个持续 20 秒攻击你的敌人的分身。 你的分身的攻击会将目标的部分精华返还给你，赋予你一层可叠加的 15 急速，该效果在你的分身存在期间持续。",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Your attacks have a chance to make you proliferate, creating a double who attacks your foes for 20 sec.\nYour double's attacks return some of the target's essence to you, granting a stacking 13 Haste which remains as long as your double still stands.",
+        "zh": "装备：你的攻击有一定几率使你增殖，创造一个持续 20 秒攻击你的敌人的分身。 你的分身的攻击会将目标的部分精华返还给你，赋予你一层可叠加的 13 急速，该效果在你的分身存在期间持续。",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Your attacks have a chance to make you proliferate, creating a double who attacks your foes for 20 sec.\nYour double's attacks return some of the target's essence to you, granting a stacking 14 Haste which remains as long as your double still stands.",
+        "zh": "装备：你的攻击有一定几率使你增殖，创造一个持续 20 秒攻击你的敌人的分身。 你的分身的攻击会将目标的部分精华返还给你，赋予你一层可叠加的 14 急速，该效果在你的分身存在期间持续。",
+        "source": "machine"
+      }
+    ],
+    "282519": [
+      {
+        "en": "Use: Ingest worldsoul energy and gain Unstable Infusion for 30 sec, granting 1598 of a random secondary stat or 1042 Strength or Agility. Inflicting damage may cause the chosen effect to change. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：摄入世界之魂能量，获得不稳定灌注，持续30秒。随机获得1598点某项次要属性，或获得1042点力量或敏捷。造成伤害时，此效果可能改变。（冷却时间：1分钟30秒）",
+        "source": "machine"
+      },
+      {
+        "en": "Use: Ingest worldsoul energy and gain Unstable Infusion for 30 sec, granting 1403 of a random secondary stat or 745 Strength or Agility. Inflicting damage may cause the chosen effect to change. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：摄入世界之魂能量，获得不稳定灌注，持续30秒。随机获得1403点某项次要属性，或获得745点力量或敏捷。造成伤害时，此效果可能改变。（冷却时间：1分钟30秒）",
+        "source": "machine"
+      },
+      {
+        "en": "Use: Ingest worldsoul energy and gain Unstable Infusion for 30 sec, granting 1474 of a random secondary stat or 841 Strength or Agility. Inflicting damage may cause the chosen effect to change. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：摄入世界之魂能量，获得不稳定灌注，持续30秒。随机获得1474点某项次要属性，或获得841点力量或敏捷。造成伤害时，此效果可能改变。（冷却时间：1分钟30秒）",
+        "source": "machine"
+      },
+      {
+        "en": "Use: Ingest worldsoul energy and gain Unstable Infusion for 30 sec, granting 1544 of a random secondary stat or 949 Strength or Agility. Inflicting damage may cause the chosen effect to change. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：摄入世界之魂能量，获得不稳定灌注，持续30秒。随机获得1544点某项次要属性，或获得949点力量或敏捷。造成伤害时，此效果可能改变。（冷却时间：1分钟30秒）",
+        "source": "machine"
+      },
+      {
+        "en": "Use: Ingest worldsoul energy and gain Unstable Infusion for 30 sec, granting 1332 of a random secondary stat or 660 Strength or Agility. Inflicting damage may cause the chosen effect to change. (1 Min, 30 Sec Cooldown)",
+        "zh": "使用：摄入世界之魂能量，获得不稳定灌注，持续30秒。随机获得1332点某项次要属性，或获得660点力量或敏捷。造成伤害时，此效果可能改变。（冷却时间：1分钟30秒）",
+        "source": "machine"
+      }
+    ],
+    "282542": [
+      {
+        "en": "Equip: Your damaging spells have a chance to unleash Lingering Infinity at your target, dealing (1995 * 6) Cosmic damage over 6 sec.",
+        "zh": "装备：你的伤害性法术有一定几率向目标释放绵延无穷，在6秒内造成（1995 * 6）点宇宙伤害。",
+        "source": "machine"
+      },
+      {
+        "en": "(2) Set : Lingering Infinity is unleashed 100% more often while Ascended.",
+        "zh": "（2）件套：在飞升状态下，绵延无穷的释放频率提高100%。",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Your damaging spells have a chance to unleash Lingering Infinity at your target, dealing (1140 * 6) Cosmic damage over 6 sec.",
+        "zh": "装备：你的伤害性法术有一定几率向目标释放绵延无穷，在6秒内造成（1140 * 6）点宇宙伤害。",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Your damaging spells have a chance to unleash Lingering Infinity at your target, dealing (1359 * 6) Cosmic damage over 6 sec.",
+        "zh": "装备：你的伤害性法术有一定几率向目标释放绵延无穷，在6秒内造成（1359 * 6）点宇宙伤害。",
+        "source": "machine"
+      }
+    ],
+    "284590": [
+      {
+        "en": "Equip: Your damaging spells and abilities have a chance to imbue you with Stellar Might, granting 550 Strength or Agility for 15 sec.",
+        "zh": "装备：你的伤害性法术和技能有一定几率使你获得星辉之力，赋予550点力量或敏捷，持续15秒。",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Your damaging spells and abilities have a chance to imbue you with Stellar Might, granting 372 Strength or Agility for 15 sec.",
+        "zh": "装备：你的伤害性法术和技能有一定几率使你获得星辉之力，赋予372点力量或敏捷，持续15秒。",
+        "source": "machine"
+      },
+      {
+        "en": "Equip: Your damaging spells and abilities have a chance to imbue you with Stellar Might, granting 420 Strength or Agility for 15 sec.",
+        "zh": "装备：你的伤害性法术和技能有一定几率使你获得星辉之力，赋予420点力量或敏捷，持续15秒。",
+        "source": "machine"
+      }
+    ],
+    "287547": [
+      {
+        "en": "Equip: Your attacks have a chance to stir the cursed blood within, granting 26 Critical Strike for 20 sec.",
+        "zh": "装备：你的攻击有几率激荡体内受诅咒的鲜血，使你的爆击提高26，持续20秒。",
+        "source": "official"
+      }
+    ],
+    "56347": [
+      {
+        "en": "Equip: Melee attacks which reduce you below 35% health cause you to gain 31 armor for 10 sec.   Cannot occur more than once every 30 sec. (30s cooldown)",
+        "zh": "装备：当一次近战攻击使你的生命值降至35%以下时，获得31点护甲，持续10秒。此效果每30秒最多触发一次。（冷却时间：30秒）",
+        "source": "machine"
+      }
+    ]
   }
 }
