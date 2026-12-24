@@ -2,8 +2,8 @@ import * as THREE from './three.module.min.js';
 import { GLTFLoader } from './GLTFLoader.js';
 import * as SkeletonUtils from './SkeletonUtils.js';
 
-// OSS 按内容寻址。静态回退也要让浏览器避开旧版错面的团员模型。
-const assetVersion = name => name.startsWith('hero_') && name.endsWith('.glb') ? 'v3' : 'v2';
+// OSS 按内容寻址。静态回退也要避开旧版团员网格和场地材质。
+const assetVersion = name => /^(hero_|arena_).*\.glb$/.test(name) ? 'v3' : 'v2';
 const CACHE_NAME = 'wowdaily-raid3d-glb-v2';
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -147,6 +147,83 @@ const BOSS_CONFIGS = {
     defaultAdd: 'wretch',
   },
 };
+
+// 在同一光照下保留各厅的冷暖差异。原像素场景的动态技能点光源继续工作。
+function sceneLighting(scene, root, cfg) {
+  const originalFog = scene.fog;
+  const originalSky = scene.background;
+  const lights = scene.children.filter(o => o.isHemisphereLight || o.isDirectionalLight);
+  const visible = lights.map(o => o.visible);
+  const accent = new THREE.Color(cfg.rimColor);
+  const haze = new THREE.Color(0x26344b).lerp(accent, 0.052);
+  const sky = haze.clone().multiplyScalar(0.53);
+  const fog = new THREE.Fog(haze, 12, 115);
+  const ambient = new THREE.HemisphereLight(0xddeaff, 0xa6989f, 1.96);
+  ambient.groundColor.lerp(accent, 0.09);
+  const key = new THREE.DirectionalLight(0xffebd4, 2.05);
+  key.position.set(32, 48, 19);
+  const rim = new THREE.DirectionalLight(accent.lerp(new THREE.Color(0xb8ddff), 0.45), 1.22);
+  rim.position.set(-42, 21, -48);
+  root.add(ambient, key, rim);
+  return {
+    enable(on) {
+      lights.forEach((light, i) => { light.visible = !on && visible[i]; });
+      scene.fog = on ? fog : originalFog;
+      scene.background = on ? sky : originalSky;
+    },
+    adjust(camera) {
+      // 跟随镜头时压低远处墙体反差，全景抬高时把雾推到队伍背后。
+      const height = Math.max(0, camera.position.y);
+      fog.near = 6 + height * 1.07;
+      fog.far = fog.near + 104 + height * 0.68;
+    },
+  };
+}
+
+// 两个场地共用带透明缺口的镶嵌地砖。用同场石材垫底，保持实体地面的深度写入。
+function stoneInlay(shader, stone) {
+  shader.uniforms.stone = {value: stone};
+  shader.fragmentShader = 'uniform sampler2D stone;\n' + shader.fragmentShader.replace(
+    '#include <map_fragment>',
+    `#include <map_fragment>
+     vec3 baseStone = texture2D(stone, vMapUv * 2.0).rgb * diffuse;
+     diffuseColor.rgb = mix(baseStone, diffuseColor.rgb, diffuseColor.a);`
+  );
+}
+
+// 全团和敌方共用一批渐变投影，不需要再渲染一遍骨骼或请求阴影贴图。
+function contactShadows(capacity) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 96;
+  const ctx = canvas.getContext('2d');
+  const shade = ctx.createRadialGradient(48, 48, 0, 48, 48, 48);
+  for (const [stop, alpha] of [[0, 0.66], [0.26, 0.49], [0.62, 0.19], [1, 0]]) {
+    shade.addColorStop(stop, 'rgba(255,255,255,' + alpha + ')');
+  }
+  ctx.fillStyle = shade;
+  ctx.fillRect(0, 0, 96, 96);
+  const mesh = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({
+      map: new THREE.CanvasTexture(canvas), color: 0x101324, transparent: true,
+      depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1,
+    }), capacity
+  );
+  mesh.count = 0;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -1;
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const matrix = new THREE.Matrix4();
+  return {
+    mesh,
+    place(pos, radius) {
+      const size = radius / (1 + Math.max(0, pos.y) * 0.55);
+      matrix.makeScale(size * 1.22, 1, size);
+      matrix.setPosition(pos.x - size * 0.16, 0.14, pos.z - size * 0.1);
+      mesh.setMatrixAt(mesh.count++, matrix);
+    },
+  };
+}
 
 export function supportsReal3d(bossKey) {
   return Object.prototype.hasOwnProperty.call(BOSS_CONFIGS, bossKey);
@@ -433,17 +510,27 @@ export async function attachReal3dSkin(engine, scanned, {
   // --- 1. Real 12.2 WMO Arena ---
   const wingCutawayPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 5.6);
   const outerMats = [];
-  const arenaRoot = parsedMap.get(cfg.arena).scene;
+  const arena = parsedMap.get(cfg.arena);
+  const arenaRoot = arena.scene;
+  const inlay = arena.parser.json.extras?.floorLayers;
+  let stone, tile;
   arenaRoot.traverse(o => {
     if (!o.isMesh) return;
     o.receiveShadow = true;
     o.castShadow = false;
     if (o.material) {
-      o.material.roughness = 0.88;
-      o.material.metalness = 0.06;
+      o.material.color.set(0xc3cfe7);
+      o.material.roughness = 0.96;
+      o.material.metalness = 0;
       tuneMat(o.material);
+      if (inlay) {
+        const index = arena.parser.associations.get(o.material.map)?.textures;
+        if (index === inlay.stone) stone = o.material.map;
+        if (index === inlay.tile) tile = o.material;
+      }
     }
   });
+  if (tile && stone) tile.onBeforeCompile = shader => stoneInlay(shader, stone);
   const outerNode = cfg.wingCutaway ? arenaRoot.getObjectByName('outer_temple') : null;
   if (outerNode) {
     outerNode.traverse(o => {
@@ -465,9 +552,9 @@ export async function attachReal3dSkin(engine, scanned, {
   abyssFloor.position.y = -24;
   skinRoot.add(abyssFloor);
 
-  const rimLight = new THREE.DirectionalLight(cfg.rimColor || 0x4cf0a4, 0.78);
-  rimLight.position.set(-48, 24, -55);
-  skinRoot.add(rimLight);
+  const lighting = sceneLighting(scene, skinRoot, cfg);
+  const contacts = contactShadows(scanned.npcEntries.length + scanned.raiderEntries.length);
+  skinRoot.add(contacts.mesh);
 
   let cutawayOn = false;
   function setCutaway(on) {
@@ -598,6 +685,7 @@ export async function attachReal3dSkin(engine, scanned, {
     let actor = pool.find(a => !a._inUse);
     if (!actor) {
       actor = prepareActor(gltf, mdef.h, mdef.tint ?? null, mdef.sink ?? 0, mdef.tintI ?? 0.04);
+      actor.shadowRadius = clamp(mdef.h * 0.49, 1.2, 8);
       pool.push(actor);
     }
     actor._inUse = true;
@@ -629,12 +717,12 @@ export async function attachReal3dSkin(engine, scanned, {
     const footRing = new THREE.Mesh(
       ringGeo,
       new THREE.MeshBasicMaterial({
-        color: roleColors[slot.role] || 0x4cc9ff, transparent: true, opacity: 0.72,
+        color: roleColors[slot.role] || 0x4cc9ff, transparent: true, opacity: 0.54,
         side: THREE.DoubleSide, depthWrite: false,
         polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
       })
     );
-    footRing.position.y = 0.05;
+    footRing.position.y = 0.15;
     actor.root.add(footRing);
     actor.mixer.update((slot.idx * 0.37) % 3.0);
     slot.actor = actor;
@@ -671,6 +759,7 @@ export async function attachReal3dSkin(engine, scanned, {
   function applyModeState() {
     if (disposed) return;
     skinRoot.visible = enabled;
+    lighting.enable(enabled);
     for (const o of scanned.voxelArena) o.visible = !enabled;
     for (const e of scanned.npcEntries) {
       const mk = modelKeyForNpc(e);
@@ -687,7 +776,7 @@ export async function attachReal3dSkin(engine, scanned, {
     if (enabled) {
       renderer.localClippingEnabled = Boolean(cfg.wingCutaway);
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.12;
+      renderer.toneMappingExposure = 1.08;
     } else {
       renderer.localClippingEnabled = origLocalClipping;
       renderer.toneMapping = origToneMapping;
@@ -807,6 +896,7 @@ export async function attachReal3dSkin(engine, scanned, {
 
   function syncBeforeRender(cam) {
     if (!enabled || disposed) return;
+    lighting.adjust(cam);
 
     if (cam.isPerspectiveCamera && (cam.near < 0.9 || cam.far < 600)) {
       cam.near = 1.0;
@@ -823,6 +913,7 @@ export async function attachReal3dSkin(engine, scanned, {
 
     if (lastSyncedToken === frameToken) return;
     lastSyncedToken = frameToken;
+    contacts.mesh.count = 0;
 
     for (const e of scanned.npcEntries) if (e.shadow) e.shadow.visible = false;
     for (const s of raiderSlots) if (s.shadow) s.shadow.visible = false;
@@ -886,6 +977,7 @@ export async function attachReal3dSkin(engine, scanned, {
       setVoxelChildrenVisible(vg, false);
       actor.root.visible = true;
       actor.root.position.copy(vg.position);
+      contacts.place(vg.position, actor.shadowRadius);
       const tYaw = vg.rotation.y;
       actor.smoothYaw = actor.smoothYaw === null ? tYaw : actor.smoothYaw + wrapAngle(tYaw, actor.smoothYaw) * yawLerp;
       actor.root.rotation.y = actor.smoothYaw;
@@ -919,6 +1011,7 @@ export async function attachReal3dSkin(engine, scanned, {
       r.actor.root.visible = true;
       r.actor.root.position.copy(vg.position);
       r.actor.root.scale.copy(vg.scale);
+      contacts.place(vg.position, 1.42 * vg.scale.x);
       const isDead = Math.abs(vg.rotation.z) > 0.7;
       const isHero = engine.G.mode === 'walk' && engine.G.selected === r.playerId;
 
@@ -954,6 +1047,7 @@ export async function attachReal3dSkin(engine, scanned, {
       r.actor.setBlocked(false);
       r.actor.mixer.update(animDt);
     }
+    contacts.mesh.instanceMatrix.needsUpdate = true;
   }
 
   // Wrap BOTH engine.render (完整录像/模拟) and engine.picture (机制教学) so frameToken advances in every mode!
@@ -999,6 +1093,8 @@ export async function attachReal3dSkin(engine, scanned, {
     cancelDetail();
     document.removeEventListener('visibilitychange', hideDetail);
     renderer.render = origRendererRender;
+    lighting.enable(false);
+    contacts.mesh.dispose();
     renderer.localClippingEnabled = origLocalClipping;
     renderer.toneMapping = origToneMapping;
     renderer.toneMappingExposure = origExposure;

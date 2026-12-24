@@ -38,6 +38,31 @@ def groups():
 
 @override_settings(OSS_CONFIG=CONFIG)
 class RaidReplaysTests(SimpleTestCase):
+    def test_arena_materials_have_visible_color(self):
+        """透明通道不能让场地贴图转码后丢失整张颜色。"""
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("场地贴图检查需要 Pillow")
+        arenas = list(publisher_3d.ASSETS_DIR.glob("arena_*.glb"))
+        self.assertTrue(arenas)
+        for path in arenas:
+            data = path.read_bytes()
+            end = 20 + int.from_bytes(data[12:16], "little")
+            scene = json.loads(data[20:end])
+            layers = scene.get("extras", {}).get("floorLayers")
+            if layers:
+                self.assertNotEqual(layers["tile"], layers["stone"])
+                used = {m["pbrMetallicRoughness"]["baseColorTexture"]["index"]
+                        for m in scene["materials"] if "baseColorTexture" in m["pbrMetallicRoughness"]}
+                self.assertTrue({layers["tile"], layers["stone"]} <= used, path.name)
+            for i, image in enumerate(scene["images"]):
+                with self.subTest(arena=path.name, texture=i):
+                    view = scene["bufferViews"][image["bufferView"]]
+                    start = end + 8 + view.get("byteOffset", 0)
+                    with Image.open(BytesIO(data[start:start + view["byteLength"]])) as texture:
+                        self.assertIsNotNone(texture.convert("RGB").getbbox())
+
     def setUp(self):
         self.request = RequestFactory().get(reverse("raid_replays"))
         self.request.user = SimpleNamespace(is_authenticated=True, is_active=True, is_superuser=True)
