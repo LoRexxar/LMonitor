@@ -1,3 +1,4 @@
+import {dressEffects} from './effects.js?v=live24';
 import {createTeam} from './team.js?v=live15';
 import {createCombat} from './combat.js?v=live14';
 import {buildAssignments, buildPhaseRoutes, createPractice, linkedTasks} from './assignments.js?v=live15';
@@ -80,21 +81,21 @@ function fullFrame(engine, ctx, time, dt, snap) {
   return poses;
 }
 
-export function mount(host, {boss, difficulty, trackResponse, media, initialTime, initialMode = 1, initialChapter = 0, initialStyle = 'real3d', openPickerOnStart = false, assetBase, assetMap, onStyle, onPracticeState, onRequireFull, onProgress, onFailure, onDeath, onResume, onTraining, initialRole, onRole, reconnectingAt}) {
+export function mount(host, {boss, difficulty, trackResponse, media, initialTime, initialMode = 1, initialChapter = 0, initialStyle = 'real3d', initialQuality = 'original', onQuality, exporting = false, openPickerOnStart = false, assetBase, assetMap, onStyle, onPracticeState, onRequireFull, onProgress, onFailure, onDeath, onResume, onTraining, initialRole, onRole, reconnectingAt}) {
   const lifecycle = new AbortController();
   const {signal} = lifecycle;
   const listen = (target, name, listener, opts) =>
     target.addEventListener(name, listener, {...opts, signal});
-  const mobile = compact();
+  const mobile = !exporting && compact();
   const interval = 1000 / (mobile ? 30 : 60);
-  const scales = mobile ? [0.8, 0.65, 0.5] : [1, 0.8, 0.6];
+  const scales = mobile ? [1, 0.7, 0.5] : [1, 0.8, 0.6];
   let engine, tracks, poses, recorded, resizeObserver, raf = 0, failed = false;
   let style = initialStyle === 'pixel' ? 'pixel' : 'real3d';
   let skin = null, skinMod = null, skinLoading = null, baseSceneChildren = null;
   let mode = initialMode ? 1 : 0, chapter = clamp(initialChapter || 0, 0, Math.max(0, boss.rows.length - 1));
   let drawn = -1, lastMode = -1, custom = false, snap = true;
-  let quality = 0, lastDraw = 0, deadline = 0, activeUntil = 0;
-  let sampleStart = 0, frames = 0, slow = 0, steady = 0;
+  let quality = initialQuality === 'light' ? 1 : 0, lastDraw = 0, deadline = 0, activeUntil = 0;
+  let sampleStart = 0, frames = 0, slow = 0, steady = 0, lowSamples = 0;
   let frameMs = interval;
   let buttonsDown = 0, toolsUntil = 0;
   const root = document.createElement('div');
@@ -282,6 +283,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     onFailure(reason);
   };
   const refresh = (assetReady = false) => {
+    if (exporting) return;
     // 异步模型到达仅需补画，避免在暂停观察时反复切回播放分辨率。
     if (assetReady) deadline = 0;
     else activeUntil = Math.max(activeUntil, performance.now() + 360);
@@ -297,7 +299,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     if (skin) return skin;
     if (skinLoading) return skinLoading;
     skinLoading = (async () => {
-      skinMod ??= await import('./wow3d-skin.js?v=live23');
+      skinMod ??= await import('./wow3d-skin.js?v=live24');
       if (!skinMod.supportsReal3d(boss.k)) throw new Error('该首领暂未配置实景模型');
       const scanned = skinMod.scanVoxelScene(engine, baseSceneChildren);
       const attached = await skinMod.attachReal3dSkin(engine, scanned, {
@@ -305,7 +307,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         assetMap,
         events: tracks.events,
         signal,
-        canRefine: () => !dead && !failed && !media.seeking &&
+        canRefine: () => !exporting && !dead && !failed && !media.seeking &&
           (media.paused || (media.readyState >= 3 && frameMs <= 1000 / (mobile ? 24 : 40))),
         onProgress: progressCb,
         onAsyncReady: () => refresh(true),
@@ -376,14 +378,14 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     flash.style.height = stage.style.height;
     const maxDprScale = style === 'real3d' && !mobile ? 1.75 : 1.25;
     const effectiveDpr = still && style === 'real3d' ? Math.max(devicePixelRatio, 1.5) : devicePixelRatio;
-    const scale = scales[still ? 0 : quality] * clamp(w * effectiveDpr / width, 0.625, maxDprScale);
+    const scale = exporting ? 1 : scales[still ? 0 : quality] * clamp(w * effectiveDpr / width, 0.625, maxDprScale);
     engine.resize(Math.round(width * scale), Math.round(h * scale));
     // 只精简装饰性战斗粒子，首领施法、轨迹、地板和点名始终保留。
     engine.G.fx = still || quality === 0;
     if (redraw) refresh();
   }
   function resetSample() {
-    frames = sampleStart = slow = steady = 0;
+    frames = sampleStart = slow = steady = lowSamples = 0;
     frameMs = interval;
     deadline = 0;
   }
@@ -397,15 +399,18 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     sampleStart = now;
     if (quality < scales.length - 1 && fps < (mobile ? 23 : 38)) {
       slow = steady = 0;
-      quality++;
+      // 排除单次首次编译、拖动和加载产生的长帧。
+      if (++lowSamples < 2 && fps >= 16) return;
+      lowSamples = 0;
+      if (++quality === 1) onQuality?.('light');
       fit();
     } else if (quality === scales.length - 1 && fps < 16) {
       steady = 0;
-      if (!currentTask && ++slow >= 2) fail('设备持续掉帧');
+      if (!currentTask && engine.G.mode !== 'walk' && ++slow >= 2) fail('设备持续掉帧');
     } else {
-      slow = 0;
+      lowSamples = slow = 0;
       // 升档比降档更保守，避免镜头切换或短暂空闲造成画质来回跳动。
-      steady = quality > 0 && fps >= (mobile ? 28 : 52) ? steady + 1 : 0;
+      steady = quality > 1 && fps >= (mobile ? 28 : 52) ? steady + 1 : 0;
       if (steady >= 3) {
         steady = 0;
         quality--;
@@ -414,7 +419,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     }
   }
   function draw(now, t = media.currentTime || 0) {
-    const dt = clamp((now - lastDraw) / 1000, 0, 0.1);
+    const dt = exporting ? 1/30 : clamp((now - lastDraw) / 1000, 0, 0.1);
     const {G} = engine;
     const seek = snap;
     if (currentTask && (locating || media.seeking || media.readyState < 2)) return;
@@ -624,6 +629,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     listen(find('[data-retry]'), 'click', () => resume(true));
     listen(find('[data-watch]'), 'click', () => resume(false));
     listen(document, 'keydown', e => {
+      if (e.target.closest?.('dialog')) return;
       if (!dead && e.code === 'KeyE' && currentTask && !e.altKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         e.stopPropagation();
@@ -1108,15 +1114,15 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     }
     onProgress('正在加载战斗轨迹…');
     const [module, data, encounter] = await Promise.all([
-      import('./' + difficulty + '-' + boss.k + (boss.k === 78 ? '.js?v=live9' : '.js?v=live10')),
+      import('./' + difficulty + '-' + boss.k + ([50,78].includes(boss.k) ? '.js?v=live24' : '.js?v=live10')),
       loadTracks(trackResponse),
-      boss.k === 78 ? import('./ultrax.js?v=live23') : null,
+      boss.k === 78 ? import('./ultrax.js?v=live24') : null,
     ]);
     if (signal.aborted) return;
     if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== (boss.clipCount ?? boss.rows.length))
       throw Error('场景与章节不匹配');
     tracks = data;
-    onProgress('正在初始化机制练习…');
+    onProgress('正在初始化战斗场景…');
     // 让浏览器先画出提示，再建立 WebGL 资源。此时原视频仍在播放。
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     if (signal.aborted) return;
@@ -1124,6 +1130,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     listen(stage, 'webglcontextlost', () => fail('图形环境已断开'));
     engine = module.create(stage, hud, tracks);
     baseSceneChildren = engine.arena.children.slice();
+    dressEffects(engine.arena, engine.G);
+    if (exporting) engine.G.exportDt = 1/30;
     encounter?.prepareWaves(engine,difficulty);
     recorded=engine.pose;
     avoidance = createAvoidance(engine);
@@ -1143,7 +1151,12 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     if (style === 'real3d') {
       try {
         await ensureSkin(onProgress);
+        if (exporting && !signal.aborted) {
+          await skin.readyAll;
+          if (skin?.missingModels) throw Error('场景模型未加载完整');
+        }
       } catch (err) {
+        if (exporting) throw err;
         if (signal.aborted) return;
         console.warn('实景 3D 初始化失败，已回退像素版', err);
         style = 'pixel';
@@ -1151,7 +1164,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       }
     }
     syncStyleButton(false);
-    draw(performance.now(), initialTime());
+    if (!exporting) draw(performance.now(), initialTime());
   }
 
   // 首帧绘制完成后，播放器才交出媒体时钟和键盘焦点。
@@ -1202,6 +1215,22 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   }
   return {
     ready: start(),
+    setQuality(value) {
+      quality = value === 'light' ? 1 : 0;
+      still = false;
+      resetSample();
+      fit();
+    },
+    renderFrame(t, target) {
+      if (!exporting || failed) throw Error('场景绘制中断');
+      media.currentTime = t;
+      draw(t * 1000, t);
+      const inset = !mode && !boss.cycles;
+      target.fillStyle = '#07111e';
+      target.fillRect(0,0,width,height);
+      target.drawImage(stage,0,inset ? 62 : 0);
+      target.drawImage(hud,0,0);
+    },
     activate,
     navigate,
     setStyle,
@@ -1225,6 +1254,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       refresh();
     },
     destroy() {
+      if (signal.aborted) return;
       lifecycle.abort();
       combat?.reset();
       clearTimeout(hitTimer);

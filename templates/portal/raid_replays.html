@@ -12,9 +12,9 @@
     {% include 'shared/_site_favicon.html' %}
     <script src="{% static 'portal/js/portal-theme.js' %}?v=shared-header2"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live10">
+    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live24">
     <link rel="stylesheet" href="{% static 'portal/raid3d/player.css' %}?v=live23">
-    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live14"></script>
+    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live24"></script>
 </head>
 <body class="portal-bg raid-page">
 {% include 'portal/_header.html' %}
@@ -51,10 +51,10 @@
 <header class="top">
 <div class="head"><button id="back"><svg viewBox="0 0 24 24"><path d="m11 5-7 7 7 7M4 12h17"/></svg>首领列表</button><h1 id="bossName"></h1><span id="location"></span></div>
 <div class="view-options">
-<div id="renderMode" role="group" aria-label="画面版本" hidden><button id="filmView">视频</button><button id="liveView">实景 3D</button><button id="pixelView">像素版</button></div>
-<select id="quality" aria-label="视频清晰度" title="视频清晰度" hidden>
+<div id="renderMode" role="group" aria-label="画面版本" hidden><button id="liveView">实景 3D</button><button id="pixelView">像素版</button><button id="filmView">视频</button></div>
+<select id="quality" aria-label="画质" title="画质，持续卡顿时自动切换流畅" hidden>
+    <option selected value="original">原画</option>
     <option value="light">流畅</option>
-    <option value="original">原画</option>
 </select>
 <div class="mode"><button id="teach"><svg viewBox="0 0 24 24"><path d="M3 5q6-2 9 1 4-3 9-1v14q-5-2-9 1-3-3-9-1zM12 6v14"/></svg><span>机制教学</span></button><button id="full"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9v6l5-3Z"/></svg>完整录像</button><button id="practiceMode" hidden><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>机制练习</button></div></div>
 </header>
@@ -63,7 +63,7 @@
 <div class="replay-stage">
 <video playsinline preload="auto" aria-label="战斗复盘" controls></video>
 <audio id="raidAudio" preload="none" hidden></audio>
-<div id="raidScene" data-module="{% static 'portal/raid3d/player.js' %}?v=live23" data-assets="{% static 'portal/raid3d/assets/' %}" hidden></div>
+<div id="raidScene" data-module="{% static 'portal/raid3d/player.js' %}?v=live24" data-assets="{% static 'portal/raid3d/assets/' %}" hidden></div>
 <div id="sceneStatus" role="status" hidden></div>
 <div class="replay-center">
 <button class="play" aria-label="开始播放"><svg><use href="#playicon"/></svg></button>
@@ -86,11 +86,21 @@
 <span id="soundValue" aria-hidden="true">100%</span>
 </div>
 <select id="rate" aria-label="倍速"><option value=".5">0.5×</option><option value=".75">0.75×</option><option selected value="1">1.0×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2.0×</option></select>
-{% comment %}由 OSS 的附件响应触发下载，登录过期时允许浏览器正常跳转。{% endcomment %}
-<a id="downloadFilm" aria-label="下载原画视频"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span>下载原画</span></a>
+<button id="downloadFilm" aria-label="选择下载版本" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span>下载</span></button>
 <button id="wide" title="网页全屏 (W)" aria-label="网页全屏" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M3 8h18"/><path class="exit-wide" d="M16 8v12"/></svg></button>
 <button id="expand" aria-label="全屏" title="全屏 (F)"><svg viewBox="0 0 24 24"><path d="M3 9V4h6m6 0h6v5m0 6v5h-6m-6 0H3v-5"/></svg></button>
 </div>
+<dialog id="filmOptions" aria-labelledby="filmTitle">
+  <h3 id="filmTitle">下载录像</h3>
+  <p id="filmSummary"></p>
+  <fieldset>
+    <label><input type="radio" name="edition" value="real3d" checked><span>实景 3D<small>在本机生成带音轨的高清 MP4，需保持此页打开</small></span></label>
+    <label><input type="radio" name="edition" value="pixel"><span>像素版<small>直接下载预录的原画 MP4</small></span></label>
+  </fieldset>
+  <progress max="1" hidden></progress>
+  <p id="filmProgress" role="status"></p>
+  <div><button id="dismissFilm">取消</button><a id="saveFilm" hidden></a><button id="buildFilm">生成并下载</button></div>
+</dialog>
 </section>
 <aside>
 <div class="asideHead"><div class="between"><h2>分段讲解</h2>

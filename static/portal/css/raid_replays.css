@@ -1320,3 +1320,28 @@ html.replay-wide body {
   .raid-guide .view-options .mode { flex: 1 0 195px; }
   .raid-guide #renderMode button { padding-inline: 8px; }
 }
+
+/* 下载按画面版本区分，内容和旁白沿用当前选择。 */
+#filmOptions {
+  color-scheme: dark;
+  margin: auto;
+  width: min(420px, 92vw);
+  padding: 22px;
+  color: #f1f5fa;
+  border: 1px solid #384862;
+  border-radius: 14px;
+  background: #121e2f;
+  box-shadow: 0 16px 70px #0008;
+}
+#filmOptions::backdrop { background: #020811ab; }
+#filmOptions h3 { font-size: 19px; line-height: 1.4; margin: 0; color: inherit; }
+#filmOptions p, #filmOptions small { display: block; color: #adc0d7; font-size: 13px; line-height: 1.6; margin: 4px 0 0; }
+#filmOptions fieldset { display: grid; border: 0; padding: 0; margin: 18px 0 10px; gap: 9px; }
+#filmOptions label { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid #39475c; border-radius: 9px; font-size: 15px; cursor: pointer; }
+#filmOptions label:has(:checked) { background: #1c3453; border-color: #70b5ff; }
+#filmOptions input { margin-top: 4px; accent-color: #74bbff; }
+#filmOptions > div { display: flex; gap: 10px; justify-content: flex-end; margin-top: 19px; }
+#filmOptions button, #filmOptions a { min-height: 38px; padding: 9px 16px; border: 0; border-radius: 7px; font-size: 14px; line-height: 20px; color: #091729; background: #91ccff; cursor: pointer; text-decoration: none; }
+#filmOptions #dismissFilm { color: #c3d5ea; background: #24354c; }
+#filmOptions progress { width: 100%; accent-color: #7abaff; }
+#filmOptions #filmProgress { color: #e3edff; }

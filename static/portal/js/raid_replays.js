@@ -335,13 +335,10 @@
   const host = $('#raidScene');
   let scene = null, source = null, savedRate = null, statusTimer;
   let sceneStyle = 'real3d';
-  try {
-    if (localStorage.getItem('wowdaily.replays.sceneStyle') === 'pixel') sceneStyle = 'pixel';
-  } catch {}
   function liveAudioUrl(m = mode) {
     if (!boss?.live) return '';
     if (!m) return !narration && boss.live.quiet ? boss.live.quiet : boss.live.lesson;
-    return boss.light?.audio || boss.live.full;
+    return quality.value === 'light' && boss.light?.audio || boss.live.full;
   }
   function syncRenderButtons(live = !!scene) {
     setBtn('#filmView', !live);
@@ -359,7 +356,7 @@
     clearTimeout(statusTimer);
     $('#sceneStatus').textContent = message;
     $('#sceneStatus').hidden = !message;
-    if (message && !scene) statusTimer = setTimeout(() => notice(), 5500);
+    if (message) statusTimer = setTimeout(() => notice(), 5500);
   }
 
   const status = $('#mediaStatus'), message = $('#mediaMessage');
@@ -411,7 +408,7 @@
     if (!url) return false;
     clearTimeout(waitTimer);
     const at = v.error && !request.loaded ? request.at : v.currentTime;
-    const next = {run:request.run, at, light:request.light, reconnecting:true};
+    const next = {run:request.run, at, light:request.light, lightFailed:request.lightFailed, reconnecting:true};
     source = next;
     v.src = url;
     if (at > 0) v.currentTime = at;
@@ -421,20 +418,36 @@
     return true;
   }
   // 部分浏览器卡在可播放状态但时钟不再走，也不会发出 waiting。
+  function lighterMovie(request) {
+    if (scene || preparing || quality.hidden || request.light || request.lightFailed) return false;
+    quality.value = 'light';
+    loadFilm(request.loaded ? v.currentTime : request.at, request.run, false);
+    notice('播放不流畅，已切换到流畅画质');
+    return true;
+  }
   function checkPlayback(now) {
     const request = source;
     if (!request?.run || request.waiting || request.error || v.ended || document.hidden) return;
+    if (!scene && !preparing && !quality.hidden && !request.light && !v.seeking && movie.getVideoPlaybackQuality &&
+        (!request.sample || now - request.sample.at >= 2500)) {
+      const {totalVideoFrames:total,droppedVideoFrames:dropped} = movie.getVideoPlaybackQuality();
+      const prior = request.sample;
+      request.sample = {at:now,total,dropped};
+      const lag = prior && total-prior.total >= 24 && (dropped-prior.dropped) > (total-prior.total)*.18;
+      request.lag = lag ? (request.lag || 0)+1 : 0;
+      if (request.lag >= 2 && lighterMovie(request)) return;
+    }
     if (request.position !== v.currentTime) {
       request.position = v.currentTime;
       request.advancedAt = now;
     } else if (now - request.advancedAt > 5000) {
-      if (!useRelay(request)) buffering();
+      if (!lighterMovie(request) && !useRelay(request)) buffering();
     }
   }
   function recover(request) {
     if (request !== source || !request.waiting) return;
     if (v.readyState >= 3 && !v.seeking && (v.paused || v.currentTime !== request.waitAt)) return buffered();
-    if (useRelay(request)) return;
+    if (lighterMovie(request) || useRelay(request)) return;
     if (scene) return fallback(scene, '音轨加载超时');
     request.at = v.currentTime;
     request.loaded = request.run = false;
@@ -453,10 +466,11 @@
       const {loaded, at, run} = source;
       quality.value = 'original';
       loadFilm(loaded ? v.currentTime : at, run);
+      source.lightFailed = true;
       notice('流畅片源暂不可用，已切至原画');
       return;
     }
-    cancelPreparation();
+    if (preparing) return;
     clearTimeout(waitTimer);
     source.run = false;
     source.error = '视频加载失败';
@@ -509,7 +523,7 @@
 
   function returnToVideo(reason = '') {
     const t = v.currentTime, run = playing();
-    const reuse = scene?.keepFilm && !movie.error && movie.readyState >= 1;
+    const reuse = scene?.keepFilm && scene.movieQuality === quality.value && !movie.error && movie.readyState >= 1;
     destroyScene();
     loadFilm(t, run, false, reuse);
     if (reason) notice(reason + '，已切换到视频');
@@ -530,6 +544,7 @@
     const owner = preparing;
     if (!owner) return;
     preparing = null;
+    syncRenderButtons(false);
     clearTimeout(owner.timer);
     owner.controller.abort();
     owner.engine?.destroy();
@@ -556,7 +571,6 @@
   async function mountScene(targetStyle = sceneStyle, { openPicker = false, forceFull = false } = {}) {
     const desiredStyle = targetStyle === 'pixel' ? 'pixel' : 'real3d';
     sceneStyle = desiredStyle;
-    try { localStorage.setItem('wowdaily.replays.sceneStyle', sceneStyle); } catch {}
     if (scene) {
       syncRenderButtons(true);
       if (scene.engine.style !== desiredStyle) scene.engine.setStyle?.(desiredStyle);
@@ -569,10 +583,10 @@
     }
     if (preparing || !boss.live) return;
     const targetMode = forceFull || !boss.films.lesson ? 1 : mode;
-    const wasPlaying = playing();
     const startChapter = idx;
     const owner = {phase:'正在加载战斗轨迹和音轨…', controller:new AbortController()};
     preparing = owner;
+    syncRenderButtons(true);
     $('#liveView').disabled = true;
     if ($('#pixelView')) $('#pixelView').disabled = true;
     if ($('#practiceMode')) $('#practiceMode').disabled = true;
@@ -596,12 +610,17 @@
         initialMode: targetMode,
         initialChapter: startChapter,
         initialStyle: desiredStyle,
+        initialQuality: quality.value,
+        onQuality(value) {
+          if (scene !== owner) return;
+          quality.value = value;
+          notice('持续掉帧，已切换到流畅画质');
+        },
         openPickerOnStart: openPicker,
         assetBase: host.dataset.assets,
         assetMap: raid3dAssetMap,
         onStyle(nextStyle, reason) {
           sceneStyle = nextStyle === 'pixel' ? 'pixel' : 'real3d';
-          try { localStorage.setItem('wowdaily.replays.sceneStyle', sceneStyle); } catch {}
           if (scene === owner) syncRenderButtons(true);
           if (reason) notice(reason);
         },
@@ -674,6 +693,8 @@
         audio.src = backup;
       }
       const at = targetMode === mode ? v.currentTime : battleTime();
+      const wasPlaying = playing();
+      owner.movieQuality = source.light ? 'light' : 'original';
       clearTimeout(owner.timer);
       preparing = null;
       scene = owner;
@@ -713,9 +734,12 @@
     if (scene) returnToVideo();
   };
   quality.onchange = () => {
-    if (!scene && source) loadFilm(v.currentTime, playing());
+    const owner = scene || preparing;
+    if (owner) owner.engine?.setQuality(quality.value);
+    else if (source) loadFilm(source.loaded ? v.currentTime : source.at, playing());
   };
-  function loadFilm(t = 0, run = false, live = !!scene, reuse = false) {
+  function loadFilm(t = 0, run = false, live = !!scene, reuse = false, boot = false) {
+    const restart = !!preparing;
     cancelPreparation();
     clearTimeout(waitTimer);
     if (scene?.ready) scene.engine.navigate();
@@ -730,20 +754,21 @@
     const variant = mode ? 'full' : !narration && boss.films.quiet ? 'quiet' : 'lesson';
     const download = $('#downloadFilm');
     const edition = { full: '完整录像', lesson: '机制教学', quiet: '机制教学（无旁白）' }[variant];
-    download.href = `/portal/raid-replays/download/${current.raid}/${current.difficulty}/${boss.k}/${variant}/`;
-    if (boss.hasCourse && !boss.cycles) download.href += '?clips=1';
-    download.title = `下载原画视频 · ${boss.label} · ${edition}（MP4）`;
+    download.dataset.url = `/portal/raid-replays/download/${current.raid}/${current.difficulty}/${boss.k}/${variant}/`;
+    if (boss.hasCourse && !boss.cycles) download.dataset.url += '?clips=1';
+    download.dataset.edition = edition;
+    download.title = `选择下载版本 · ${boss.label} · ${edition}（MP4）`;
     download.setAttribute('aria-label', download.title);
-    quality.hidden = live || !boss.light?.[variant];
-    const light = !quality.hidden && quality.value === 'light';
+    quality.hidden = !live && !boss.light?.[variant];
+    const light = !live && !quality.hidden && quality.value === 'light';
     const request = { run, at:t, light };
     source = request;
     const locked = savedRate !== null;
     $('#teach').disabled = $('#full').disabled = $('#sync').disabled = locked;
     syncRenderButtons(live);
     if (!live) {
+      v.preload = boot && !run ? 'metadata' : 'auto';
       if (!reuse) v.src = (light ? boss.light : boss.films)[variant];
-      v.preload = 'auto';
     } else {
       const nextAudio = liveAudioUrl(mode);
       if (!reuse && nextAudio && v.src !== nextAudio) {
@@ -753,7 +778,7 @@
     }
     if (t > 0 || reuse) v.currentTime = t;
     v.playbackRate = Number($('#rate').value);
-    if (live || (reuse && !v.seeking && v.readyState >= 3)) showStatus();
+    if (boot || live || (reuse && !v.seeking && v.readyState >= 3)) showStatus();
     else buffering();
     syncScene();
     if (request !== source) return;
@@ -761,6 +786,7 @@
     desc(true);
     clock();
     if (run) play();
+    if (boot || restart) mountScene(boot ? 'real3d' : sceneStyle);
   }
   // 教学有起始停帧和慢放，在两种片源之间按当前机制区间映射时间（视频与 3D 均支持自由切换）。
   function switchMode(to, chapter = false, { keepPractice = false } = {}) {
@@ -904,7 +930,88 @@
     $('#directory').innerHTML = html;
     $('#empty').hidden = !!matched;
   }
+  const filmOptions = $('#filmOptions'), filmFields = filmOptions.querySelector('fieldset');
+  const saveFilm = $('#saveFilm'), buildFilm = $('#buildFilm'), filmBar = filmOptions.querySelector('progress');
+  const filmStatus = $('#filmProgress'), dismissFilm = $('#dismissFilm');
+  let filmJob, movieURL;
+  function updateDownload() {
+    const pixel = filmFields.querySelector(':checked').value === 'pixel';
+    saveFilm.hidden = !pixel;
+    buildFilm.hidden = pixel;
+    saveFilm.removeAttribute('download');
+    saveFilm.href = $('#downloadFilm').dataset.url;
+    saveFilm.textContent = '下载像素版';
+    filmStatus.textContent = '';
+    filmBar.hidden = true;
+  }
+  function closeDownload() {
+    filmJob?.abort();
+    filmJob = null;
+    if (movieURL) {
+      const url = movieURL;
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      movieURL = null;
+    }
+    saveFilm.removeAttribute('href');
+  }
+  filmFields.onchange = updateDownload;
+  filmOptions.onclose = closeDownload;
+  dismissFilm.onclick = () => filmOptions.close();
+  $('#downloadFilm').onclick = () => {
+    if (playing()) toggle();
+    $('#filmSummary').textContent = boss.label+' · '+$('#downloadFilm').dataset.edition;
+    filmFields.disabled = false;
+    filmFields.querySelector('[value=real3d]').disabled = !boss.live;
+    filmFields.querySelector(boss.live ? '[value=real3d]' : '[value=pixel]').checked = true;
+    dismissFilm.textContent = '取消';
+    updateDownload();
+    filmOptions.showModal();
+  };
+  buildFilm.onclick = async () => {
+    if (filmJob) return;
+    filmJob = new AbortController();
+    const {signal} = filmJob;
+    const report = (msg, fraction) => {
+      if (signal.aborted) return;
+      filmStatus.textContent = msg;
+      filmBar.hidden = false;
+      if (typeof fraction === 'number') filmBar.value = fraction;
+      else filmBar.removeAttribute('value');
+    };
+    filmFields.disabled = buildFilm.hidden = true;
+    dismissFilm.textContent = '取消生成';
+    report('正在加载视频编码器…');
+    try {
+      const {exportMovie} = await import(new URL('./export.js?v=live24', new URL(host.dataset.module,location.href)));
+      signal.throwIfAborted();
+      const blob = await exportMovie({
+        boss, difficulty: current.difficulty, mode, signal, report,
+        assetBase: host.dataset.assets, assetMap: raid3dAssetMap,
+        audioUrl: mode ? boss.live.full : liveAudioUrl(),
+      });
+      if (signal.aborted) return;
+      movieURL = URL.createObjectURL(blob);
+      saveFilm.href = movieURL;
+      saveFilm.download = $('#filmSummary').textContent+' · 实景3D.mp4';
+      saveFilm.textContent = '保存实景 3D';
+      saveFilm.hidden = false;
+      filmBar.hidden = true;
+      filmStatus.textContent = '已生成实景 3D 录像。若未自动下载，可再次保存。';
+      dismissFilm.textContent = '关闭';
+      saveFilm.click();
+    } catch (err) {
+      if (signal.aborted) return;
+      console.error('实景 3D 导出失败',err);
+      filmJob = null;
+      buildFilm.hidden = filmFields.disabled = false;
+      filmBar.hidden = true;
+      filmStatus.textContent = err.message?.includes('H.264') ? err.message : '实景 3D 生成失败，请重试或选择像素版。';
+      dismissFilm.textContent = '取消';
+    }
+  };
+
   function choose(n, full = 0, step = null, playNow = false) {
+    filmOptions.close();
     home.hidden = true;
     lesson.hidden = false;
     destroyScene();
@@ -936,10 +1043,12 @@
     const options = boss.cycles ? boss.rows.map((_,i) => i) : order(n);
     idx = options.includes(step) ? step : mode ? 0 : options[0];
     list.scrollTop = 0;
-    loadFilm(mode && step === null ? 0 : begin(idx), playNow, false);
+    quality.value = 'original';
+    loadFilm(mode && step === null ? 0 : begin(idx), playNow, false, false, !!boss.live);
     window.scrollTo(0, 0);
   }
   function toBoard() {
+    filmOptions.close();
     wide(false);
     if (document.fullscreenElement === player) document.exitFullscreen();
     v.pause();
@@ -1236,7 +1345,7 @@
   });
   onMedia('timeupdate', () => { if (!lesson.hidden) syncFrame(); });
   document.addEventListener('keydown', (e) => {
-    if (lesson.hidden || e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
+    if ($('#filmOptions').open || lesson.hidden || e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
     if (e.code === 'Escape' && !document.fullscreenElement && player.classList.contains('wide')) {
       wide(false);
       return;

@@ -250,14 +250,16 @@ function refineSurface(material, cutDepth, paving, reliefEnabled) {
         diffuseColor.rgb = base;
       #endif`).replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
       #ifdef USE_MAP
-        // 取同一表面的亮度斜率做浅浮雕。低清档仅保留贴图，不增加法线贴图请求。
+        // 凹缝粗糙、石面轻微反光，随距离淡出。只使用贴图自身色差，避免在地面叠加假裂纹。
         if (reliefEnabled) {
           float relief = dot(diffuseColor.rgb, vec3(.23,.62,.15));
           vec3 dx = dFdx(-vViewPosition), dy = dFdy(-vViewPosition);
           vec3 u = cross(dy, normal), v = cross(normal, dx);
           float det = dot(dx, u);
           vec3 slope = (u*dFdx(relief) + v*dFdy(relief)) * sign(det) / max(abs(det), .00001);
-          normal = normalize(normal - slope * (nearWeight*.24 / (1. + length(slope))));
+          float pavingWeight = smoothstep(.70,.96,abs((vec4(normal,0.) * viewMatrix).y))*nearWeight;
+          normal = normalize(normal - slope * ((nearWeight*.24 + pavingWeight*.19) / (1. + length(slope))));
+          roughnessFactor = mix(roughnessFactor, .91-.30*smoothstep(.035,.42,relief), pavingWeight);
         }
       #endif`);
   };
@@ -1005,6 +1007,7 @@ export async function attachReal3dSkin(engine, scanned, {
   const bgAddFiles = [...new Set(Object.values(cfg.models).map(m => m.file))].filter(f => !parsedMap.has(f));
   const bgHeroKeys = [...heroKeysUsed];
 
+  let missingModels = false;
   const bgLoads = [
     ...bgAddFiles.map(async (fname) => {
       try {
@@ -1014,6 +1017,7 @@ export async function attachReal3dSkin(engine, scanned, {
           onAsyncReady?.();
         }
       } catch (err) {
+        missingModels = true;
         if (!signal?.aborted) console.warn('背景小怪模型加载跳过:', fname, err);
       }
     }),
@@ -1027,6 +1031,7 @@ export async function attachReal3dSkin(engine, scanned, {
         applyModeState();
         onAsyncReady?.();
       } catch (err) {
+        missingModels = true;
         if (!signal?.aborted) console.warn('背景英雄模型加载跳过:', hKey, err);
       }
     }),
@@ -1139,7 +1144,7 @@ export async function attachReal3dSkin(engine, scanned, {
     for (const gl of scanned.ghostLines) if (gl) gl.visible = false;
 
     const now = performance.now();
-    const realDt = clamp((now - lastPerf) / 1000, 0, 0.05);
+    const realDt = engine.G.exportDt || clamp((now - lastPerf) / 1000, 0, 0.05);
     lastPerf = now;
     const simDeltaMs = lastSimTime >= 0 ? Math.abs(simTime - lastSimTime) : 0;
     const simAdvancing = simDeltaMs > 0.5 || (engine.G.mode === 'walk' && engine.G.hero?.speed > 0.01);
@@ -1346,6 +1351,7 @@ export async function attachReal3dSkin(engine, scanned, {
   return {
     get enabled() { return enabled; },
     readyAll,
+    get missingModels() { return missingModels; },
     setEnabled(val) {
       enabled = !!val;
       if (!enabled) cancelDetail();
