@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "revision": "6555dfdacb616da4e57ae7e8e7b064d7cb4e3362",
+  "game_build": "12.1.7.71586",
+  "patches": [
+    {
+      "original_name": "0031-allow-partial-monk-hero-talent-probes.patch",
+      "replacement": "0031-30c4b06-compatible.patch",
+      "original_sha256": "249e6751a4b8719ea05baf054874f2260e1a197de89f88ca67c5c5c351317afc",
+      "replacement_sha256": "dfdbb0e3b5c02c867a47849b7147756d4394637aaa485449a11b788a2c54fb1d"
+    },
+    {
+      "original_name": "0063-luminescent-phoenixblade.patch",
+      "replacement": "0063-6555dfd-compatible.patch",
+      "original_sha256": "bdda5b64ef05336e9a3ebafec979d2e313587f3fa463205c62968021cb98f6f3",
+      "replacement_sha256": "ffc3435e5722ff517bad10352dbb44c40d2b417a21b7f395bdcdc18f5488a9b9"
+    },
+    {
+      "original_name": "0065-trace-native-damage-multipliers.patch",
+      "replacement": "0065-6555dfd-compatible.patch",
+      "original_sha256": "2dfb67a51269f7561369c038a73e8995d70892170b9c1aaa8ad4fd3122b75e6c",
+      "replacement_sha256": "37c3447c1cbafdfa42e1fa833a24a899a37dca12bb85a909abb4cf1f1a53aaca"
+    },
+    {
+      "original_name": "0067-trace-snapshot-damage-layers.patch",
+      "replacement": "0067-6555dfd-compatible.patch",
+      "original_sha256": "46f252bac319a118ab64ea03beca605078f02a9b71be893b67f7d62ced36da31",
+      "replacement_sha256": "0af77eb6f41ac697553a20c95b4acdf3a7a32d5d3c33bf95d9f503cd228274e0"
+    },
+    {
+      "original_name": "0068-preserve-handwritten-factor-provenance.patch",
+      "replacement": "0068-6555dfd-compatible.patch",
+      "original_sha256": "20f54573abc55dcf2df7a8add68440f554b32b7a1b129d21a9283249c4c8216d",
+      "replacement_sha256": "1cb88c9fce3cdca9fdb28fc2ef2b14d2cebf96d85c622c2e5fa0a110a534e169"
+    }
+  ],
+  "append_patches": [
+    {
+      "name": "0071-coiled-fangstone-tracing-types.patch",
+      "path": "0071-coiled-fangstone-tracing-types.patch",
+      "sha256": "8bbde86431ff588784dd9bd184c9ee7bac07595cdfc3ff68b24d6045c50b4491"
+    },
+    {
+      "name": "0072-raw-scope-audit-catalog.patch",
+      "path": "0072-raw-scope-audit-catalog.patch",
+      "sha256": "11165df41d5a47c6b6f3286385632ab5eb3c4fd8aa8f3006853a742dd35cd6d9"
+    },
+    {
+      "name": "0073-reviewed-scope-30c4b06.patch",
+      "path": "0073-reviewed-scope-30c4b06.patch",
+      "sha256": "ef59818a53d908d803d0fc92f0dfee5f1ccc9be5d2ce66a2d087dc278a6965b1"
+    },
+    {
+      "name": "0074-semantic-selectors-30c4b06.patch",
+      "path": "0074-semantic-selectors-30c4b06.patch",
+      "sha256": "2b06575301b7e7b937d4bf42630224d879d437a1267dc75e33c5103255f91550"
+    },
+    {
+      "name": "0075-complete-state-scope-inventory.patch",
+      "path": "0075-complete-state-scope-inventory.patch",
+      "sha256": "18f66af3042f702f3d86f02f595691baffc5e4d3debfe4d79a1aa5a7c83e6eda"
+    },
+    {
+      "name": "0076-6555dfd-probe-execute-context.patch",
+      "path": "0076-6555dfd-probe-execute-context.patch",
+      "sha256": "a24e4c9c7158b3ef9d56422956012327f8a1a2ef716bdd7150cc61a31cdfc24c"
+    },
+    {
+      "name": "0077-exclude-native-racials.patch",
+      "path": "0077-exclude-native-racials.patch",
+      "sha256": "04b623dada2f4bf17cac3884ddbe71b79142cca0a8fb8b10d1b505b173c44fa8"
+    },
+    {
+      "name": "0078-native-registration-inventory.patch",
+      "path": "0078-native-registration-inventory.patch",
+      "sha256": "de3359f027b4ea281b5f5d379f5a2b1722b48d009f83f867fbc47efe76c0d2ae"
+    },
+    {
+      "name": "0079-native-talent-ownership.patch",
+      "path": "0079-native-talent-ownership.patch",
+      "sha256": "9d42b4d84db5347b9216fcc8748fdd97238c0653892344900609bebd61401281"
+    },
+    {
+      "name": "0080-per-impact-child-targets.patch",
+      "path": "0080-per-impact-child-targets.patch",
+      "sha256": "33133e90440f8d043add979688579abb6cf4578f2aca85a79c8491bafd87c4aa"
+    },
+    {
+      "name": "0081-6555dfd-native-tracing-followup.patch",
+      "path": "0081-6555dfd-native-tracing-followup.patch",
+      "sha256": "e177ef2f560cfbc13c06f1d739b091bc39c15f47c02561187bd5f71e0e573624"
+    },
+    {
+      "name": "0082-6555dfd-dual-dbc-scope-contract.patch",
+      "path": "0082-6555dfd-dual-dbc-scope-contract.patch",
+      "sha256": "040686149d688eb2ac45292f38a802410b1ac8925971a162145d9e3d34be45ce"
+    },
+    {
+      "name": "0083-ad4ae62-canonical-native-source-path.patch",
+      "path": "0083-ad4ae62-canonical-native-source-path.patch",
+      "sha256": "03dae6d58d21c8709890a52cae6e6125438e55e4edd8c0d667c899c98c6882aa"
+    }
+  ]
+}

@@ -1,0 +1,110 @@
+diff --git a/engine/class_modules/priest/sc_priest_pets.cpp b/engine/class_modules/priest/sc_priest_pets.cpp
+index 90944342bea84deba444213b0cd675a29b175036..39943f6d0084b880972b7289d5019011894f84b6 100644
+--- a/engine/class_modules/priest/sc_priest_pets.cpp
++++ b/engine/class_modules/priest/sc_priest_pets.cpp
+@@ -788,6 +788,9 @@ struct inescapable_torment_damage_t final : public priest_pet_spell_t
+   inescapable_torment_damage_t( base_fiend_pet_t& p )
+     : priest_pet_spell_t( "inescapable_torment_damage", p, p.o().find_spell( 373442 ) )
+   {
++    // 成员 mod 由实际施法过程提供；独立快照不可读取未定义上下文。
++    snapshot_state_requires_parent_execute_state = true;
++
+     background                 = true;
+     affected_by_shadow_weaving = true;
+     triggers_atonement         = true;
+diff --git a/engine/class_modules/sc_death_knight.cpp b/engine/class_modules/sc_death_knight.cpp
+index e2a3d67bd2c7afd97a02a72f19f036883042f49d..1bb73241b43aa3f4e8e0061cae64a02d539e29be 100644
+--- a/engine/class_modules/sc_death_knight.cpp
++++ b/engine/class_modules/sc_death_knight.cpp
+@@ -8298,6 +8298,9 @@ struct exterminate_aoe_t final : public death_knight_spell_t
+   exterminate_aoe_t( std::string_view name, death_knight_t* p )
+     : death_knight_spell_t( name, p, p->spell.exterminate_aoe )
+   {
++    // 成员 empowered 由实际施法过程提供；独立快照不可读取未定义上下文。
++    snapshot_state_requires_parent_execute_state = true;
++
+     background              = true;
+     cooldown->duration      = 0_ms;
+     aoe                     = -1;
+@@ -8359,6 +8362,9 @@ struct exterminate_t final : public death_knight_spell_t
+     : death_knight_spell_t( name, p, p->spell.exterminate_damage ),
+       second_hit( get_action<exterminate_aoe_t>( name_str + "_second_hit", p ) )
+   {
++    // 成员 empowered 由实际施法过程提供；独立快照不可读取未定义上下文。
++    snapshot_state_requires_parent_execute_state = true;
++
+     background              = true;
+     cooldown->duration      = 0_ms;
+     const int effect_idx    = p->specialization() == DEATH_KNIGHT_FROST ? 2 : 1;
+diff --git a/engine/class_modules/sc_warrior.cpp b/engine/class_modules/sc_warrior.cpp
+index 3b35fa839fd783ad6b733b77a9b1c3e7df994aa8..0aa01ce37e0dbfdc1fa971c257b477b573ccde7b 100644
+--- a/engine/class_modules/sc_warrior.cpp
++++ b/engine/class_modules/sc_warrior.cpp
+@@ -4348,6 +4348,9 @@ struct execute_damage_t : public warrior_attack_t
+     : warrior_attack_t( "execute_damage", p, p->spell.execute->effectN( 1 ).trigger() ), max_rage( 40 ),
+     finishing_wound( nullptr )
+   {
++    // 成员 cost_rage 由实际施法过程提供；独立快照不可读取未定义上下文。
++    snapshot_state_requires_parent_execute_state = true;
++
+     parse_options( options_str );
+     weapon = &( p->main_hand_weapon );
+     background = true;
+diff --git a/engine/class_modules/warlock/sc_warlock_actions.cpp b/engine/class_modules/warlock/sc_warlock_actions.cpp
+index 2d00a7bbad14111eaedbc1a14c1079237f2da7d5..a26b6cf103168e5eac97d0b9b30c65eef2f3bcf7 100644
+--- a/engine/class_modules/warlock/sc_warlock_actions.cpp
++++ b/engine/class_modules/warlock/sc_warlock_actions.cpp
+@@ -3596,6 +3596,9 @@ using namespace helpers;
+       implosion_aoe_t( warlock_t* p )
+         : warlock_spell_t( "Implosion (AoE)", p, p->talents.implosion_aoe )
+       {
++        // 成员 next_imp 由实际施法过程提供；独立快照不可读取未定义上下文。
++        snapshot_state_requires_parent_execute_state = true;
++
+         aoe = -1;
+         background = true;
+       }
+diff --git a/engine/class_modules/warlock/sc_warlock_pets.cpp b/engine/class_modules/warlock/sc_warlock_pets.cpp
+index 007ddef905c30b545d733f07d576b4d9b7063ac3..34ed37f40e571ceca2054c87879be94d5d244051 100644
+--- a/engine/class_modules/warlock/sc_warlock_pets.cpp
++++ b/engine/class_modules/warlock/sc_warlock_pets.cpp
+@@ -2814,6 +2814,8 @@ struct eye_beam_t : public warlock_pet_spell_t
+   {
+     if ( sim->dbc->wowv() < wowv_t( 12, 2, 0 ) )
+     {
++      // Only the pre-12.2 AoE path reads last_chain_target from execute().
++      snapshot_state_requires_parent_execute_state = true;
+       if ( p->o()->talents.nether_plating.ok() )
+         radius = p->o()->talents.nether_plating->effectN( 2 ).base_value();
+     }
+diff --git a/engine/sc_main.cpp b/engine/sc_main.cpp
+index 156f7e1d6aef9bfc229edecc9863c1dac23db59b..e19a5c463c080782d40a4a0c9daac1e555455736 100644
+--- a/engine/sc_main.cpp
++++ b/engine/sc_main.cpp
+@@ -2201,7 +2201,7 @@ std::vector<std::vector<skill_damage_condition_t>> skill_damage_scenarios( actio
+ 
+ void write_skill_damage_json_number( std::ostream& out, double value )
+ {
+-  if ( std::isfinite( value ) )
++  if ( std::isfinite( value ) && (value==0.0 || std::isnormal(value)) )
+   {
+     out.precision( std::numeric_limits<double>::max_digits10 );
+     out << value;
+@@ -2646,7 +2646,7 @@ void export_skill_damage_scope_catalog( sim_t& sim )
+ {
+   std::ofstream out( sim.skill_damage_scope_export_file, std::ios::binary | std::ios::trunc );
+   if ( !out ) throw std::runtime_error( "Unable to open skill damage scope catalog" );
+-  out << "{\"schema_version\":27,\"scope_inventory_version\":2,\"simc_revision\":";
++  out << "{\"schema_version\":27,\"scope_inventory_version\":2,\"probe_context_inventory_version\":1,\"simc_revision\":";
+   apl_metadata_json_string( out, sim.skill_damage_revision );
+   out << ",\"game_build\":"; apl_metadata_json_string( out, sim.skill_damage_game_build );
+   out << ",\"talents\":[";
+@@ -2932,7 +2932,7 @@ void export_skill_damage( sim_t& sim )
+     out << ",\"talent_effectiveness\":";
+     apl_metadata_json_string( out, skill_damage_talent_effectiveness( *player ) );
+     out << ",\"action_universe\":\"dbc_spellbook_selected_traits_and_derived_actions\"";
+-    out << ",\"global_damage_policy\":\"exclude_before_probe\",\"scope_inventory_version\":2";
++    out << ",\"global_damage_policy\":\"exclude_before_probe\",\"scope_inventory_version\":2,\"probe_context_inventory_version\":1";
+     out << ",\"reviewed_global_effects\":[";
+     bool first_reviewed = true;
+     const auto player_spec = util::tokenize_fn( dbc::specialization_string( player->specialization() ) );
