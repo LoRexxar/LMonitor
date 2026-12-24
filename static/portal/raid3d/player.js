@@ -94,7 +94,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   let mode = initialMode ? 1 : 0, chapter = clamp(initialChapter || 0, 0, Math.max(0, boss.rows.length - 1));
   let drawn = -1, lastMode = -1, custom = false, snap = true;
   let quality = 0, lastDraw = 0, deadline = 0, activeUntil = 0;
-  let sampleStart = 0, frames = 0, slow = 0;
+  let sampleStart = 0, frames = 0, slow = 0, steady = 0;
+  let frameMs = interval;
   let buttonsDown = 0;
   const root = document.createElement('div');
   root.className = 'raid3d-view';
@@ -287,13 +288,15 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     if (skin) return skin;
     if (skinLoading) return skinLoading;
     skinLoading = (async () => {
-      skinMod ??= await import('./wow3d-skin.js?v=live16');
+      skinMod ??= await import('./wow3d-skin.js?v=live17');
       if (!skinMod.supportsReal3d(boss.k)) throw new Error('该首领暂未配置实景模型');
       const scanned = skinMod.scanVoxelScene(engine, baseSceneChildren);
       const attached = await skinMod.attachReal3dSkin(engine, scanned, {
         assetBase: assetBase || new URL('./assets/', import.meta.url).href,
         assetMap,
         signal,
+        canRefine: () => !dead && !failed && !media.seeking &&
+          (media.paused || (media.readyState >= 3 && frameMs <= 1000 / (mobile ? 24 : 40))),
         onProgress: progressCb,
         onAsyncReady: () => refresh(),
       });
@@ -302,6 +305,10 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         return null;
       }
       skin = attached;
+      // 基础角色并行解码和首次绘制的开销不代表持续播放性能。
+      attached.readyAll.then(() => {
+        if (!signal.aborted && attached.enabled) resetSample();
+      });
       return skin;
     })();
     try {
@@ -341,6 +348,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     }
     syncStyleButton(false);
     onStyle?.(style);
+    resetSample();
     fit();
   }
   function fit() {
@@ -360,7 +368,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     refresh();
   }
   function resetSample() {
-    frames = sampleStart = slow = 0;
+    frames = sampleStart = slow = steady = 0;
+    frameMs = interval;
     deadline = 0;
   }
   function adapt(now) {
@@ -372,11 +381,22 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     frames = 0;
     sampleStart = now;
     if (quality < scales.length - 1 && fps < (mobile ? 23 : 38)) {
+      slow = steady = 0;
       quality++;
       fit();
     } else if (quality === scales.length - 1 && fps < 16) {
+      steady = 0;
       if (!currentTask && ++slow >= 2) fail('设备持续掉帧');
-    } else slow = 0;
+    } else {
+      slow = 0;
+      // 升档比降档更保守，避免镜头切换或短暂空闲造成画质来回跳动。
+      steady = quality > 0 && fps >= (mobile ? 28 : 52) ? steady + 1 : 0;
+      if (steady >= 3) {
+        steady = 0;
+        quality--;
+        fit();
+      }
+    }
   }
   function draw(now, t = media.currentTime || 0) {
     const dt = clamp((now - lastDraw) / 1000, 0, 0.1);
@@ -491,8 +511,10 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       if (now >= deadline - 1) {
         deadline = Math.max(deadline + interval, now + 0.5);
         if (now - lastDraw > interval * 2) deadline = now + interval;
+        if (sampleStart) frameMs += (now - lastDraw - frameMs) * 0.1;
         draw(now);
-        adapt(now);
+        // 首回调的帧时间戳可能早于初始化完成，按实际绘制完成时间采样。
+        adapt(performance.now());
       }
       if (!dead && !failed && !raf && (!media.paused || now < activeUntil || engine.G.keys.size || engine.G.stick.some(Boolean)))
         raf = requestAnimationFrame(frame);
@@ -1007,6 +1029,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
 
   // 首帧绘制完成后，播放器才交出媒体时钟和键盘焦点。
   function activate() {
+    resetSample();
     controls();
     resizeObserver = new ResizeObserver(fit);
     resizeObserver.observe(host);

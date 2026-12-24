@@ -113,10 +113,16 @@ def assets_3d(config, manifest):
         return {}
     urls = {}
     for name, key in manifest.items():
-        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_]+\.glb", name):
+        if not isinstance(name, str):
             continue
-        stem = name[:-4]
-        pattern = r"raid-replays/assets/" + re.escape(stem) + r"-[0-9a-f]{64}\.glb(?:\.gz)?"
+        if re.fullmatch(r"[a-z0-9_]+\.glb", name):
+            suffix = r"\.glb(?:\.gz)?"
+        elif re.fullmatch(r"hero_[a-z0-9]+_[0-9]+\.webp", name):
+            suffix = r"\.webp"
+        else:
+            continue
+        stem = name.rsplit(".", 1)[0]
+        pattern = r"raid-replays/assets/" + re.escape(stem) + r"-[0-9a-f]{64}" + suffix
         if isinstance(key, str) and re.fullmatch(pattern, key):
             urls[name] = f"{base}/{key}"
     return urls

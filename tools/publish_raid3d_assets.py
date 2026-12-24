@@ -1,4 +1,4 @@
-"""团本回放 3D 模型资产 OSS 发布工具（gzip 预压缩 + 内容哈希 + immutable 永久缓存）。
+"""团本回放 3D 模型和近景贴图 OSS 发布工具（模型预压缩、内容哈希、不可变缓存）。
 
 默认只计算哈希与预演，--apply 才联网上传并原子更新 botend/data/raid_replay_3d_assets.json。
 
@@ -51,14 +51,15 @@ def compress_glb(raw_bytes):
     return gzip.compress(raw_bytes, compresslevel=6, mtime=0)
 
 
-def verify_public(url, expected_gz, expected_raw_sha):
+def verify_public(url, expected_body, expected_raw_sha):
     with requests.get(url, headers={"Accept-Encoding": "identity"}, allow_redirects=False, timeout=(8, 60)) as r:
         if r.status_code != 200:
             raise PublishError(f"公网校验失败，HTTP {r.status_code} ({url})")
         body = r.content
-        if body != expected_gz:
-            raise PublishError(f"公网回读内容与压缩包不一致 ({url})")
-        if hashlib.sha256(gzip.decompress(body)).hexdigest() != expected_raw_sha:
+        if body != expected_body:
+            raise PublishError(f"公网回读内容与本地资源不一致 ({url})")
+        raw = gzip.decompress(body) if url.endswith(".gz") else body
+        if hashlib.sha256(raw).hexdigest() != expected_raw_sha:
             raise PublishError(f"公网回读解压后哈希不一致 ({url})")
 
 
@@ -96,24 +97,25 @@ class Store:
                 return None
             raise
 
-    def ensure(self, key, gz_bytes, raw_sha, gz_sha):
+    def ensure(self, key, body, raw_sha, body_sha):
+        mime = "image/webp" if key.endswith(".webp") else "application/gzip"
         head = self.head(key)
         if head is None:
             self.client.put_object(self.sdk.PutObjectRequest(
                 bucket=self.bucket,
                 key=key,
-                body=gz_bytes,
-                content_type="application/gzip",
+                body=body,
+                content_type=mime,
                 cache_control="public, max-age=31536000, immutable",
                 forbid_overwrite=True,
-                metadata={"sha256": gz_sha},
+                metadata={"sha256": body_sha},
             ))
             head = self.head(key)
-        if (head is None or head.status_code != 200 or head.content_length != len(gz_bytes)
-                or head.content_type != "application/gzip"
-                or (head.metadata or {}).get("sha256") != gz_sha):
+        if (head is None or head.status_code != 200 or head.content_length != len(body)
+                or head.content_type != mime
+                or (head.metadata or {}).get("sha256") != body_sha):
             raise PublishError(f"对象长度、类型或 SHA-256 元数据不符，拒绝覆盖 ({key})")
-        verify_public(f"{self.base}/{key}", gz_bytes, raw_sha)
+        verify_public(f"{self.base}/{key}", body, raw_sha)
 
 
 def publish(assets_dir=ASSETS_DIR, store=None, output=ASSETS_3D_CATALOG, config=None):
@@ -122,26 +124,32 @@ def publish(assets_dir=ASSETS_DIR, store=None, output=ASSETS_3D_CATALOG, config=
         raise PublishError("未找到任何 .glb 资产文件")
     plan = []
     manifest = {}
-    tot_raw = tot_gz = 0
-    for path in files:
-        if not re.fullmatch(r"[a-z0-9_]+\.glb", path.name):
+    textures = sorted(p for p in Path(assets_dir).glob("hero_*.webp") if p.is_file())
+    tot_raw = tot_body = 0
+    for path in files + textures:
+        if not re.fullmatch(r"[a-z0-9_]+\.glb|hero_[a-z0-9]+_[0-9]+\.webp", path.name):
             raise PublishError(f"非法文件名：{path.name}")
         raw = path.read_bytes()
-        gz = compress_glb(raw)
+        if path.suffix == ".webp":
+            if raw[:4] != b"RIFF" or raw[8:12] != b"WEBP":
+                raise PublishError(f"未识别到合法 WebP 文件头：{path.name}")
+            body, suffix = raw, "webp"
+        else:
+            body, suffix = compress_glb(raw), "glb.gz"
         raw_sha = hashlib.sha256(raw).hexdigest()
-        gz_sha = hashlib.sha256(gz).hexdigest()
-        key = f"raid-replays/assets/{path.stem}-{gz_sha}.glb.gz"
+        body_sha = hashlib.sha256(body).hexdigest()
+        key = f"raid-replays/assets/{path.stem}-{body_sha}.{suffix}"
         manifest[path.name] = key
-        plan.append((path.name, key, gz, raw_sha, gz_sha))
+        plan.append((path.name, key, body, raw_sha, body_sha))
         tot_raw += len(raw)
-        tot_gz += len(gz)
-    print(f"选中 {len(plan)} 个 GLB，原始 {tot_raw:,} 字节，gzip 后 {tot_gz:,} 字节", flush=True)
+        tot_body += len(body)
+    print(f"选中 {len(files)} 个 GLB 和 {len(textures)} 张贴图，原始 {tot_raw:,} 字节，传输 {tot_body:,} 字节", flush=True)
     if store is None:
         print("预演完成，未联网或写入清单")
         return manifest
-    for index, (name, key, gz, raw_sha, gz_sha) in enumerate(plan, 1):
-        print(f"[{index}/{len(plan)}] {name} -> {key} ({len(gz)/1024:.1f} KB)", flush=True)
-        store.ensure(key, gz, raw_sha, gz_sha)
+    for index, (name, key, body, raw_sha, body_sha) in enumerate(plan, 1):
+        print(f"[{index}/{len(plan)}] {name} -> {key} ({len(body)/1024:.1f} KB)", flush=True)
+        store.ensure(key, body, raw_sha, body_sha)
     if config is not None and len(assets_3d(config, manifest)) != len(manifest):
         raise PublishError("生成清单未通过目录校验")
     data = (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
@@ -150,7 +158,7 @@ def publish(assets_dir=ASSETS_DIR, store=None, output=ASSETS_3D_CATALOG, config=
         tmp.flush()
         os.fsync(tmp.fileno())
     os.replace(tmp.name, output)
-    print(f"全部 {len(plan)} 个 3D 模型校验通过，已发布清单 {output}", flush=True)
+    print(f"全部 {len(plan)} 个 3D 资源校验通过，已发布清单 {output}", flush=True)
     return manifest
 
 

@@ -343,13 +343,21 @@ class PublishTests(SimpleTestCase):
             "bad.glb": f"raid-replays/assets/other-{DIGEST}.glb.gz",
             "../evil.glb": good_key,
             "hero_thrall.glb": "https://evil.example/a.glb",
+            "hero_thrall_0.webp": f"raid-replays/assets/hero_thrall_1-{DIGEST}.webp",
+            "hero_arator_0.webp": f"raid-replays/assets/hero_arator_0-{DIGEST}.glb.gz",
         })
         self.assertEqual(mapped, {"arena_41.glb": CONFIG["base_url"] + good_key})
         self.assertEqual(assets_3d({}, {"arena_41.glb": good_key}), {})
         manifest = publisher_3d.publish(store=None)
-        self.assertEqual(len(manifest), 40)
+        textures = {n: key for n, key in manifest.items() if n.endswith(".webp")}
+        self.assertEqual(len(manifest) - len(textures), 40)
+        self.assertEqual(len(textures), 14)
+        self.assertEqual(len({n.rsplit("_", 1)[0] for n in textures}), 9)
+        for name, key in textures.items():
+            data = (publisher_3d.ASSETS_DIR / name).read_bytes()
+            self.assertEqual(key, f"raid-replays/assets/{Path(name).stem}-{hashlib.sha256(data).hexdigest()}.webp")
         self.assertIn("arena_ulatek_mythic.glb", manifest)
-        self.assertEqual(len(assets_3d(CONFIG, manifest)), 40)
+        self.assertEqual(len(assets_3d(CONFIG, manifest)), len(manifest))
         # 验证上传 OSS 元数据仅使用纯字母数字键 sha256（避免下划线触发 OSS V4 签名不匹配）
         raw_glb = b"glTF" + b"\x00" * 32
         gz_glb = publisher_3d.compress_glb(raw_glb)
@@ -371,3 +379,14 @@ class PublishTests(SimpleTestCase):
             forbid_overwrite=True, metadata={"sha256": gz_sha},
         )
         verify_pub.assert_called_once()
+        name = "hero_liadrin_0.webp"
+        key = textures[name]
+        data = (publisher_3d.ASSETS_DIR / name).read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        st.head = Mock(side_effect=[None, SimpleNamespace(
+            status_code=200, content_length=len(data), content_type="image/webp", metadata={"sha256": digest}
+        )])
+        with patch.object(publisher_3d.requests, "get") as get:
+            get.return_value.__enter__.return_value = SimpleNamespace(status_code=200, content=data)
+            st.ensure(key, data, digest, digest)
+        self.assertEqual(st.sdk.PutObjectRequest.call_args.kwargs["content_type"], "image/webp")

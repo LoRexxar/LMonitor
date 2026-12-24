@@ -380,6 +380,7 @@ export async function attachReal3dSkin(engine, scanned, {
   assetBase = '/static/portal/raid3d/assets/',
   assetMap = null,
   signal,
+  canRefine = () => true,
   onProgress,
   onAsyncReady,
 } = {}) {
@@ -726,6 +727,81 @@ export async function attachReal3dSkin(engine, scanned, {
   ];
   const readyAll = Promise.all(bgLoads);
 
+  // 三维主体全部到齐后才考虑高清细节。全景不请求贴图，也不另起渲染循环。
+  let detailReady = false, nextCheck = 0, target = '', timer, request;
+  const bitmaps = new Set();
+  const refined = new Set();
+  const center = new THREE.Vector3();
+  readyAll.then(() => {
+    detailReady = true;
+    if (enabled && !disposed) onAsyncReady?.();
+  });
+
+  function nearHero() {
+    const net = navigator.connection;
+    if (!enabled || disposed || document.hidden || signal?.aborted || engine.G.panels ||
+        net?.saveData || /^(slow-2g|2g|3g)$/.test(net?.effectiveType) || !canRefine()) return '';
+    const {camera, G} = engine;
+    const height = renderer.domElement.height;
+    const following = G.selected >= 0;
+    let best = 0, key = '';
+    for (const slot of raiderSlots) {
+      if (!slot.actor?.root.visible || (following && slot.playerId !== G.selected)) continue;
+      const half = HERO_DEFS[slot.hKey].h * 0.5;
+      center.copy(slot.actor.root.position);
+      center.y += half;
+      center.applyMatrix4(camera.matrixWorldInverse);
+      if (center.z >= -camera.near) continue;
+      const pixels = height * half * camera.projectionMatrix.elements[5] / -center.z;
+      if (pixels < (following ? 96 : 180)) continue;
+      center.applyMatrix4(camera.projectionMatrix);
+      const margin = pixels / height;
+      if (Math.abs(center.x) > 1 + margin * 0.5 || Math.abs(center.y) > 1 + margin * 0.8) continue;
+      const score = pixels / (1 + center.x ** 2 + center.y ** 2);
+      if (score > best) { best = score; key = slot.hKey; }
+    }
+    return key;
+  }
+
+  function cancelDetail() {
+    clearTimeout(timer);
+    request?.abort();
+    request = null;
+    target = '';
+  }
+
+  function checkDetail() {
+    const key = nearHero();
+    if (key === target) return;
+    cancelDetail();
+    target = key;
+    if (!key || refined.has(key)) return;
+    timer = setTimeout(async () => {
+      if (nearHero() !== key) return cancelDetail();
+      const controller = request = new AbortController();
+      const active = () => !controller.signal.aborted && nearHero() === key;
+      try {
+        const {refineHero} = await import('./raider-detail.js?v=1');
+        if (!active()) return;
+        const gltf = parsedMap.get(HERO_DEFS[key].file);
+        await refineHero({key, gltf, renderer, urlFor, active, signal:controller.signal,
+          Source:THREE.Source, bitmaps, refresh:onAsyncReady});
+        if (active()) refined.add(key);
+      } catch (err) {
+        // 保留已显示的基础贴图，避免可选请求失败中断战斗或触发整场重载。
+        if (!controller.signal.aborted) console.warn('近景贴图未升级', key, err);
+      } finally {
+        if (request === controller) {
+          request = null;
+          if (!active()) target = '';
+        }
+      }
+    }, 400);
+  }
+
+  const hideDetail = () => { if (document.hidden) cancelDetail(); };
+  document.addEventListener('visibilitychange', hideDetail);
+
   const npcAssignment = new Map();
 
   function syncBeforeRender(cam) {
@@ -904,13 +980,23 @@ export async function attachReal3dSkin(engine, scanned, {
   const origRendererRender = renderer.render.bind(renderer);
   renderer.render = function (sc, cam) {
     if (sc === scene) syncBeforeRender(cam);
-    return origRendererRender(sc, cam);
+    const result = origRendererRender(sc, cam);
+    if (detailReady && enabled && sc === scene && cam === engine.camera) {
+      const now = performance.now();
+      if (now >= nextCheck) {
+        nextCheck = now + 125;
+        checkDetail();
+      }
+    }
+    return result;
   };
 
   function dispose() {
     if (disposed) return;
     disposed = true;
     enabled = false;
+    cancelDetail();
+    document.removeEventListener('visibilitychange', hideDetail);
     renderer.render = origRendererRender;
     renderer.localClippingEnabled = origLocalClipping;
     renderer.toneMapping = origToneMapping;
@@ -929,6 +1015,8 @@ export async function attachReal3dSkin(engine, scanned, {
     resources.add(glowTex);
     resources.add(ringGeo);
     for (const r of resources) r.dispose();
+    for (const image of bitmaps) image.close();
+    bitmaps.clear();
   }
 
   return {
@@ -936,6 +1024,7 @@ export async function attachReal3dSkin(engine, scanned, {
     readyAll,
     setEnabled(val) {
       enabled = !!val;
+      if (!enabled) cancelDetail();
       applyModeState();
     },
     dispose,
