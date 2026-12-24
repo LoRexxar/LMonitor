@@ -1,6 +1,8 @@
 """Managed Agent patch delivery: real Git apply and tiny shell/CMake builds."""
 import hashlib
 import json
+import os
+import shutil
 from dataclasses import replace
 from pathlib import Path
 import subprocess
@@ -27,6 +29,7 @@ class SimcAgentNativePatchTests(SimpleTestCase):
         self.source = self.root / 'upstream'
         self.source.mkdir()
         self.git('init', '-b', 'midnight')
+        self.git('config', 'core.autocrlf', 'false')
         self.git('config', 'user.email', 'test@example.invalid')
         self.git('config', 'user.name', 'Agent fixture')
         self.git('remote', 'add', 'origin', 'https://github.com/simulationcraft/simc.git')
@@ -35,7 +38,7 @@ class SimcAgentNativePatchTests(SimpleTestCase):
             "printf '%s\\n' 'SimulationCraft 1210-01 for World of Warcraft 12.1.0.69933 Live'\n"
             '# native: upstream\n'
         )
-        (self.source / 'simc.in').write_text(self.original)
+        (self.source / 'simc.in').write_bytes(self.original.encode())
         (self.source / 'CMakeLists.txt').write_text(
             'cmake_minimum_required(VERSION 3.19)\n'
             'project(agent_fixture NONE)\n'
@@ -47,9 +50,9 @@ class SimcAgentNativePatchTests(SimpleTestCase):
         self.git('commit', '-m', 'fixture')
         self.revision = self.git('rev-parse', 'HEAD').stdout.strip()
         self.git('update-ref', 'refs/remotes/origin/midnight', self.revision)
-        (self.source / 'simc.in').write_text(self.original.replace('native: upstream', 'native: phoenix-one'))
-        self.patch_path.write_text(self.git('diff', '--', 'simc.in').stdout)
-        (self.source / 'simc.in').write_text(self.original)
+        (self.source / 'simc.in').write_bytes(self.original.replace('native: upstream', 'native: phoenix-one').encode())
+        self.patch_path.write_bytes(self.git('diff', '--', 'simc.in').stdout.encode())
+        (self.source / 'simc.in').write_bytes(self.original.encode())
         # Unselected application patches must never be read or applied.
         (self.patch_path.parent / '0001-exporter.patch').write_text('not a patch\n')
         self.binary = self.root / 'active-simc'
@@ -64,9 +67,27 @@ class SimcAgentNativePatchTests(SimpleTestCase):
         command = self.consumer._command
         self.commands = []
 
+        if os.name == 'nt':
+            # Windows 不能直接执行这个无编译语言的 Shell 夹具。通过 Git 自带的 sh 运行真实探针。
+            shell = Path(shutil.which('git')).resolve().parents[1] / 'bin' / 'sh.exe'
+            run = subprocess.run
+
+            def run_fixture(argv, **kwargs):
+                if Path(argv[0]).name in ('active-simc', 'simc.exe'):
+                    argv = [str(shell), *argv]
+                return run(argv, **kwargs)
+
+            self.enterContext(patch.object(subprocess, 'run', side_effect=run_fixture))
+
         def local_command(argv, **kwargs):
             self.commands.append(argv)
             if argv[:3] == ['git', '-C', str(self.source)] and argv[3:4] == ['fetch']:
+                return subprocess.CompletedProcess(argv, 0, '', '')
+            if os.name == 'nt' and argv[0] == 'cmake':
+                # 对应夹具唯一的 configure_file(... COPYONLY)，保留实际补丁、探针和安装流程。
+                if argv[1] == '--build':
+                    build = Path(argv[2])
+                    shutil.copyfile(build / 'source' / 'simc.in', build / agent._simc_binary_name())
                 return subprocess.CompletedProcess(argv, 0, '', '')
             return command(argv, **kwargs)
 
@@ -82,6 +103,117 @@ class SimcAgentNativePatchTests(SimpleTestCase):
         self.assertEqual((self.source / 'simc.in').read_text(), self.original)
         self.assertEqual(self.git('status', '--porcelain').stdout, '')
         self.assertEqual(self.git('rev-parse', 'HEAD').stdout.strip(), self.revision)
+
+    def compatibility(self):
+        directory = self.patch_path.parent / 'compatibility' / self.revision
+        directory.mkdir(parents=True)
+        original = self.patch_path.read_bytes()
+        adapted = original.replace(b'phoenix-one', b'phoenix-compatible')
+        replacement = directory / '0063-compatible.patch'
+        replacement.write_bytes(adapted.replace(b'\n', b'\r\n'))
+        entry = dict(original_name=self.patch_path.name, replacement=replacement.name,
+                     original_sha256=hashlib.sha256(original).hexdigest(),
+                     replacement_sha256=hashlib.sha256(adapted).hexdigest())
+        manifest = directory / 'manifest.json'
+        manifest.write_text(json.dumps(dict(schema_version=1, revision=self.revision, patches=[entry])))
+        return manifest, replacement, adapted
+
+    def advance_origin(self):
+        for value in ('first', 'second'):
+            (self.source / 'future.txt').write_text(value)
+            self.git('add', 'future.txt')
+            self.git('commit', '-m', value)
+        self.git('update-ref', 'refs/remotes/origin/midnight', 'HEAD')
+
+    def test_pinned_ancestor_uses_compatible_patch_and_keeps_branch(self):
+        original = self.patch_path.read_bytes()
+        _, _, adapted = self.compatibility()
+        digest = hashlib.sha256(adapted).hexdigest()
+        self.assertEqual(agent._read_simc_native_patch(), original)
+        self.assertEqual(agent.prepare_simc_html_build_source(
+            self.source, self.root / 'candidate', revision=self.revision), digest)
+        self.advance_origin()
+        unrelated = self.source / 'untracked.txt'
+        unrelated.write_text('keep')
+        self.marker.write_text(json.dumps({'revision': self.git('rev-parse', 'HEAD').stdout.strip(),
+                                           'html_locale_patch_version': 1}))
+        self.assertTrue(self.consumer._maintain_simc(force=True, required_revision=self.revision))
+        self.assertEqual(self.git('branch', '--show-current').stdout.strip(), 'midnight')
+        self.assertEqual(self.git('rev-parse', 'HEAD').stdout.strip(), self.revision)
+        self.assertFalse(any('pull' in argv for argv in self.commands))
+        self.assertEqual(unrelated.read_text(), 'keep')
+        self.assertEqual(self.patch_path.read_bytes(), original)
+        self.assertIn(b'phoenix-compatible', self.binary.read_bytes())
+        report = self.consumer._report()
+        self.assertEqual(report['current_version'], self.revision)
+        self.assertEqual(report['capabilities']['native_patchset_sha256'], digest)
+        self.commands.clear()
+        self.assertFalse(self.consumer._maintain_simc(force=True))
+        self.assertEqual(self.commands, [])
+
+    def test_dirty_pinned_checkout_stops_before_build(self):
+        self.advance_origin()
+        (self.source / 'future.txt').write_text('local edits')
+        with self.assertRaisesRegex(agent.APIError, 'tracked changes'):
+            self.consumer._maintain_simc(force=True, required_revision=self.revision)
+        self.assertEqual((self.source / 'future.txt').read_text(), 'local edits')
+        self.assertFalse(any('checkout' in cmd or 'cmake' in cmd for cmd in self.commands))
+
+    def test_changed_compatibility_binding_rebuilds_but_mid_build_tamper_stops_activation(self):
+        path, replacement, adapted = self.compatibility()
+        self.assertTrue(self.consumer._maintain_simc())
+        before = self.binary.read_bytes(), self.marker.read_bytes()
+        updated = adapted.replace(b'phoenix-compatible', b'phoenix-updated')
+        replacement.write_bytes(updated)
+        data = json.loads(path.read_text())
+        data['patches'][0]['replacement_sha256'] = hashlib.sha256(updated).hexdigest()
+        path.write_text(json.dumps(data))
+        command = self.command_mock.side_effect
+
+        def tamper(argv, **kwargs):
+            result = command(argv, **kwargs)
+            if argv[:2] == ['cmake', '--build']:
+                replacement.write_bytes(b'corrupt')
+            return result
+
+        self.command_mock.side_effect = tamper
+        with self.assertRaisesRegex(agent.APIError, 'replacement hash mismatch'):
+            self.consumer._maintain_simc()
+        self.assertEqual((self.binary.read_bytes(), self.marker.read_bytes()), before)
+
+    def test_manifest_fallback_and_fail_closed_validation(self):
+        path, replacement, adapted = self.compatibility()
+        data = json.loads(path.read_text())
+        entry = data['patches'][0]
+        self.patch_path.write_bytes(self.patch_path.read_bytes().replace(b'\n', b'\r\n'))
+        self.assertEqual(agent._read_simc_native_patch(self.revision), adapted)
+        path.write_text(json.dumps(dict(data, patches=[dict(entry, original_name='0031-other.patch')])))
+        self.assertEqual(agent._read_simc_native_patch(self.revision), self.patch_path.read_bytes())
+        for bad in (dict(data, revision='0' * 40), dict(data, schema_version=True), dict(data, patches=[]),
+                    dict(data, patches=[entry, entry]), dict(data, patches=[None]),
+                    *(dict(data, patches=[dict(entry, **{field: value})]) for field, value in (
+                        ('replacement', '../escape.patch'), ('replacement', r'..\escape.patch'),
+                        ('replacement', 'file.txt'), ('original_sha256', '0' * 64),
+                        ('replacement_sha256', '0' * 64)))):
+            with self.subTest(bad=bad):
+                path.write_text(json.dumps(bad))
+                with self.assertRaises(agent.APIError):
+                    self.consumer._maintain_simc(force=True)
+        path.write_text(json.dumps(data))
+        replacement.write_bytes(b'corrupt')
+        with self.assertRaises(agent.APIError):
+            self.consumer._maintain_simc(force=True)
+        self.assertFalse(any(cmd[0] == 'cmake' for cmd in self.commands))
+
+    def test_compatibility_links_are_rejected_before_build(self):
+        manifest, replacement, _ = self.compatibility()
+        is_link = Path.is_symlink
+        for linked in (manifest.parent.parent, manifest.parent, manifest, replacement):
+            with self.subTest(linked=linked), patch.object(
+                    Path, 'is_symlink', lambda path: path == linked or is_link(path)):
+                with self.assertRaises(agent.APIError):
+                    self.consumer._maintain_simc(force=True)
+        self.assertFalse(any(cmd[0] == 'cmake' for cmd in self.commands))
 
     def test_copy_without_html_still_applies_only_managed_patch_and_reverse_checks(self):
         copy = self.root / 'candidate-source'
@@ -107,7 +239,7 @@ class SimcAgentNativePatchTests(SimpleTestCase):
         self.consumer.config = replace(self.consumer.config, auto_update_simc=True)
         self.assertFalse(self.consumer._maintain_simc(force=True))
         self.consumer.config = replace(self.consumer.config, auto_update_simc=False)
-        self.patch_path.write_text(self.patch_path.read_text().replace('phoenix-one', 'phoenix-two'))
+        self.patch_path.write_bytes(self.patch_path.read_bytes().replace(b'phoenix-one', b'phoenix-two'))
         self.assertTrue(self.consumer._maintain_simc())
         second = self.consumer._report()
         self.assertEqual(first['current_version'], second['current_version'])
@@ -163,7 +295,7 @@ class SimcAgentNativePatchTests(SimpleTestCase):
                 def fail(argv, **kwargs):
                     if stage == 'compile' and argv[:2] == ['cmake', '--build']:
                         raise agent.APIError('fixture compiler failure')
-                    if stage == 'probe' and len(argv) == 1 and Path(argv[0]).name == 'simc':
+                    if stage == 'probe' and len(argv) == 1 and Path(argv[0]).name == agent._simc_binary_name():
                         return subprocess.CompletedProcess(argv, 0, 'not a simulator', '')
                     return command(argv, **kwargs)
                 self.command_mock.side_effect = fail

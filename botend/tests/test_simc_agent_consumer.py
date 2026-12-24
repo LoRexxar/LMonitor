@@ -795,7 +795,7 @@ class SimcAgentConsumerTests(SimpleTestCase):
             self.assertFalse(any('--version' in command for command in commands))
 
     def test_required_simc_revision_clones_managed_source_and_builds_exact_commit(self):
-        from simc_agent_consumer import AgentConfig, SimcAgentConsumer
+        from simc_agent_consumer import AgentConfig, SimcAgentConsumer, _simc_binary_name
 
         with tempfile.TemporaryDirectory() as root:
             source = Path(root) / 'simc-source'
@@ -806,7 +806,8 @@ class SimcAgentConsumerTests(SimpleTestCase):
             consumer = SimcAgentConsumer(AgentConfig.from_dict(values), transport=MagicMock())
             required_revision = 'b' * 40
             upstream_revision = 'c' * 40
-            local_revision = 'a' * 40
+            checkout = ['git', '-C', str(source), 'checkout', '--no-overwrite-ignore',
+                        '-B', 'midnight', required_revision]
 
             def command_result(command, **_kwargs):
                 stdout = ''
@@ -817,20 +818,15 @@ class SimcAgentConsumerTests(SimpleTestCase):
                 elif command[-2:] == ['branch', '--show-current']:
                     stdout = 'midnight\n'
                 elif command[-2:] == ['rev-parse', 'HEAD']:
-                    pull_done = any(
-                        call.args[0][-5:] == ['pull', '--ff-only', '--force', 'origin', 'midnight']
-                        for call in run_command.call_args_list
-                    )
-                    stdout = (required_revision if pull_done else local_revision) + '\n'
+                    checked_out = any(call.args[0] == checkout for call in run_command.call_args_list)
+                    stdout = (required_revision if checked_out else upstream_revision) + '\n'
                 elif command[-2:] == ['rev-parse', 'origin/midnight']:
                     stdout = upstream_revision + '\n'
-                elif command[-2:] == ['status', '--porcelain']:
-                    stdout = ' M engine/generated.cpp\n'
                 elif command[:2] == ['cmake', '--build']:
-                    candidate = Path(command[2]) / 'simc'
+                    candidate = Path(command[2]) / _simc_binary_name()
                     candidate.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
                     candidate.chmod(0o755)
-                elif command[0].endswith('/simc') and len(command) == 1:
+                elif len(command) == 1 and Path(command[0]).name == _simc_binary_name():
                     stdout = 'SimulationCraft 1200-01\n'
                 return MagicMock(returncode=0, stdout=stdout, stderr='')
 
@@ -850,9 +846,8 @@ class SimcAgentConsumerTests(SimpleTestCase):
                  required_revision, 'origin/midnight'],
                 commands,
             )
-            self.assertIn(
-                ['git', '-C', str(source), 'pull', '--ff-only', '--force', 'origin', 'midnight'], commands,
-            )
+            self.assertIn(checkout, commands)
+            self.assertFalse(any('pull' in command for command in commands))
             self.assertFalse(any('reset' in command or 'clean' in command for command in commands))
             self.assertEqual(
                 json.loads(Path(values['simc_path'] + '.lmonitor-build.json').read_text()),
