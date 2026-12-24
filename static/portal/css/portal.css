@@ -2018,6 +2018,16 @@ body.portal-bg {
     border-color: rgba(118, 130, 148, 0.34) !important;
 }
 
+.portal-peak-ranking::after {
+    content: " →";
+    opacity: 0.65;
+}
+
+.portal-peak-ranking:is(:hover, :focus-visible) {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+}
+
 .portal-theme-dark .portal-peak-card .text-slate-900 {
     color: var(--portal-text) !important;
 }
@@ -3105,6 +3115,14 @@ html.portal-theme-dark .article-content td { border-color: var(--portal-border);
     text-wrap: balance;
 }
 
+.portal-hero-domain {
+    display: inline-block;
+    font-size: 0.95rem;
+    font-weight: 600;
+    letter-spacing: 0;
+    color: var(--portal-text-secondary, #475569);
+}
+
 .portal-hero-description { max-width: 66ch; margin-top: 0.3rem; color: var(--portal-text-secondary, #475569); font-size: 0.86rem; line-height: 1.55; text-wrap: pretty; }
 
 .portal-section-backtop {
@@ -3486,6 +3504,7 @@ html.portal-theme-dark .portal-tool-row-badge.is-new {
     .portal-hero-intro { align-items: flex-start; }
     .portal-hero-logo { width: 3.25rem; height: 3.25rem; }
     .portal-hero-title { font-size: 1.25rem; }
+    .portal-hero-domain { display: block; margin-top: 0.25rem; font-size: 0.82rem; }
     .portal-hero-description { font-size: 0.78rem; }
     .portal-hero-search { width: 100%; }
     .portal-hero-input { min-height: 2.9rem; padding-block: 0.72rem; font-size: 0.84rem; }

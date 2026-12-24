@@ -1,7 +1,11 @@
 import json
+import shutil
+import subprocess
 from importlib import import_module
 from pathlib import Path
+from unittest import skipUnless
 
+from bs4 import BeautifulSoup
 from django.apps import apps
 from django.contrib.auth.models import User
 from django.test import TestCase
@@ -13,6 +17,41 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PortalHomeNavigationTests(TestCase):
+    def test_home_heading_includes_domain(self):
+        response = self.client.get('/')
+        self.assertEqual(response.status_code, 200)
+        heading = BeautifulSoup(response.content, 'html.parser').select_one('h1.portal-hero-title')
+        self.assertIn('今天的艾泽拉斯，从这里开始', heading.get_text())
+        self.assertEqual(heading.select_one('.portal-hero-domain').get_text(), 'wowdaily.cn')
+
+    @skipUnless(shutil.which('node'), '需要 Node 执行首页渲染')
+    def test_peak_titles_link_to_top_players_for_new_and_legacy_snapshots(self):
+        script = """
+            const grid = {};
+            const context = {
+              window: {}, location: {search: ''}, URLSearchParams, URL,
+              document: {addEventListener() {}, getElementById() {return grid;}}
+            };
+            require('vm').runInNewContext(require('fs').readFileSync('static/portal/js/main.js', 'utf8'), context);
+            const items = [
+              {player_ranking_url:'/portal/spec/Mage/Frost/', aggregate_url:'/portal/spec/Mage/Fire/dungeons/'},
+              {aggregate_url:'/portal/spec/Paladin/Holy/dungeons'},
+              {class_name:'DeathKnight', spec_name:'Blood'},
+              {class_name:'Bad/path', spec_name:'Fire', player_ranking_url:'https://example.org/'},
+              {aggregate_url:'/portal/spec/Mage/../dungeons/', player_ranking_url:'/portal/spec/../admin/'}
+            ];
+            items[0].items = [1, 2, 3].map(i => ({name:'p'+i, character_url:'/character/'+i+'/'}));
+            context.renderPeakSpecGrid('grid', {items});
+            process.stdout.write(grid.innerHTML);
+        """
+        html = subprocess.check_output(['node', '-e', script], cwd=ROOT, encoding='utf-8', timeout=10)
+        cards = BeautifulSoup(html, 'html.parser').select('.portal-peak-card')
+        self.assertEqual([[a['href'] for a in card.select('a')] for card in cards], [
+            ['/portal/spec/Mage/Frost/', '/character/1/', '/character/2/', '/character/3/'],
+            ['/portal/spec/Paladin/Holy/'], ['/portal/spec/DeathKnight/Blood/'], [], [],
+        ])
+        self.assertIn('Top 20', cards[0].a['aria-label'])
+
     def test_gear_navigation_has_one_builder_even_with_legacy_entry(self):
         retail = PortalNavigationItem.objects.get(url='/portal/gear-builder/')
         legacy = '/portal/gear-builder/ptr/'

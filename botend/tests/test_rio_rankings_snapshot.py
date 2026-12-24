@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from django.core.management import call_command, CommandError
 from django.test import TestCase, RequestFactory
+from django.urls import reverse
 
 from botend.models import PortalMplusRun, PortalPeakSpecRankRow, SeasonMeta
 from botend.portal.api import PortalMplusRankingsAPIView, PortalPeakSpecRankingsAPIView
@@ -77,7 +78,11 @@ class RioRankingsSnapshotTests(TestCase):
             self.assertEqual(snapshots.read_rankings('peak', role=f' {role.upper()} ')['items'], filtered['items'])
             self.assertEqual(filtered['items'][0]['spec_role'], role)
             self.assertEqual(len(filtered['items'][0]['items']), 20)
-            self.assertIn('/portal/spec/', filtered['items'][0]['aggregate_url'])
+            group = filtered['items'][0]
+            identity = [group['class_name'], group['spec_name']]
+            self.assertEqual(group['player_ranking_url'], f'/portal/spec/{identity[0]}/{identity[1]}/')
+            self.assertEqual(group['player_ranking_url'], reverse('spec_detail_player', args=identity))
+            self.assertEqual(group['aggregate_url'], group['player_ranking_url'] + 'dungeons/')
             self.assertNotIn('profile_url', filtered['items'][0]['items'][0])
 
     def test_peak_roles_follow_ranking_scope_not_current_character_spec(self):

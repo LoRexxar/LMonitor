@@ -175,6 +175,7 @@ def _build(module, season, region):
         if key not in groups:
             groups[key] = {'class_slug': key[0], 'spec_slug': key[1],
                            'class_name': identity[0], 'spec_name': identity[1],
+                           'player_ranking_url': f'/portal/spec/{identity[0]}/{identity[1]}/',
                            'aggregate_url': f'/portal/spec/{identity[0]}/{identity[1]}/dungeons/',
                            'spec_role': role, 'items': [], 'updated_at': _fmt_dt(row.updated_at)}
         groups[key]['items'].append(_peak_row_to_dict(row))

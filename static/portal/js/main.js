@@ -1774,6 +1774,16 @@ function renderPeakSpecControls(payload) {
   el.innerHTML = season ? `<div class="text-xs text-slate-500">赛季：${season}</div>` : "";
 }
 
+function peakPlayerRankingUrl(spec) {
+  const direct = sanitizeHref(spec?.player_ranking_url || "");
+  if (/^\/portal\/spec\/[A-Za-z]+\/[A-Za-z]+\/$/.test(direct)) return direct;
+  const legacy = /^\/portal\/spec\/([A-Za-z]+)\/([A-Za-z]+)\/dungeons\/?$/.exec(spec?.aggregate_url || "");
+  if (legacy) return `/portal/spec/${legacy[1]}/${legacy[2]}/`;
+  const { class_name: cls, spec_name: name } = spec || {};
+  return [cls, name].every(value => typeof value === "string" && /^[A-Za-z]+$/.test(value))
+    ? `/portal/spec/${cls}/${name}/` : "";
+}
+
 function renderPeakSpecGrid(containerId, payload) {
   const el = document.getElementById(containerId);
   if (!el) return;
@@ -1807,6 +1817,11 @@ function renderPeakSpecGrid(containerId, payload) {
       if (!filtered.length) continue;
     }
 
+    const rankingUrl = peakPlayerRankingUrl(spec);
+    const rankingLabel = escapeHtml(`查看${title} Top 20 人物榜`);
+    const heading = rankingUrl
+      ? `<a class="portal-peak-ranking text-slate-900" href="${escapeHtml(rankingUrl)}" title="${rankingLabel}" aria-label="${rankingLabel}">${escapeHtml(title)}</a>`
+      : escapeHtml(title);
     const top3 = filtered.slice(0, 3);
     const rows = top3.map((x) => {
       const name = escapeHtml(x?.name || "-");
@@ -1836,7 +1851,7 @@ function renderPeakSpecGrid(containerId, payload) {
       <div class="relative">
         <div class="flex items-center gap-2 pb-2 border-b border-slate-100">
           <div class="min-w-0">
-            <div class="text-xs font-semibold text-slate-900 truncate">${escapeHtml(title)}</div>
+            <div class="text-xs font-semibold text-slate-900 truncate">${heading}</div>
           </div>
         </div>
         <div class="pt-1">${rows.join("")}</div>

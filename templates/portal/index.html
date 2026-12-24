@@ -15,7 +15,7 @@
     <link rel="stylesheet" href="{% static 'portal/css/portal_utilities.css' %}?v=1">
     <link rel="stylesheet" href="{% static 'shared/css/bluepost-channel.css' %}?v=20261108_channel_colors_1">
     <script src="{% static 'portal/js/portal-theme.js' %}?v=shared-header2"></script>
-    <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261218_video1">
+    <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261224_peak1">
     <link rel="stylesheet" href="{% static 'portal/css/home-news.css' %}?v=20261205_news_versions">
     <link rel="stylesheet" href="{% static 'portal/css/home-ptr.css' %}?v=8">
     {% include 'portal/_report_interaction_assets.html' %}
@@ -34,7 +34,7 @@
                                 <img class="portal-hero-logo-img" src="{% load site_images %}{{ '/static/portal/images/portal-logo.webp'|published_image_url }}" alt="魔兽世界每日节奏徽章" loading="eager" onload="this.previousElementSibling.style.display='none'" onerror="this.style.display='none'">
                             </div>
                             <div>
-                                <h1 class="portal-hero-title">今天的艾泽拉斯，从这里开始</h1>
+                                <h1 class="portal-hero-title">今天的艾泽拉斯，从这里开始 <span class="portal-hero-domain">wowdaily.cn</span></h1>
                                 <p class="portal-hero-description">每日动态、职业数据与玩家工具，按你的节奏快速抵达。</p>
                             </div>
                         </div>
@@ -208,7 +208,7 @@
 
     <nav id="snap-dots" class="snap-dots" aria-label="首页板块导航"></nav>
 
-    <script src="{% static 'portal/js/main.js' %}?v=20261218_video1{% if request.GET.home_retry %}&amp;r={% now 'U' %}{% endif %}"></script>
+    <script src="{% static 'portal/js/main.js' %}?v=20261224_peak1{% if request.GET.home_retry %}&amp;r={% now 'U' %}{% endif %}"></script>
     <script src="{% static 'portal/js/home-news-layout.js' %}?v=20261106_home_masonry_1"></script>
     <script src="{% static 'portal/js/site-updates.js' %}?v=20260911_focus_digest"></script>
 </body>
