@@ -86,7 +86,8 @@
 <span id="soundValue" aria-hidden="true">100%</span>
 </div>
 <select id="rate" aria-label="倍速"><option value=".5">0.5×</option><option value=".75">0.75×</option><option selected value="1">1.0×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2.0×</option></select>
-<a id="downloadFilm" download aria-label="下载原画视频"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span>下载原画</span></a>
+{% comment %}由 OSS 的附件响应触发下载，登录过期时允许浏览器正常跳转。{% endcomment %}
+<a id="downloadFilm" aria-label="下载原画视频"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span>下载原画</span></a>
 <button id="wide" title="网页全屏 (W)" aria-label="网页全屏" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M3 8h18"/><path class="exit-wide" d="M16 8v12"/></svg></button>
 <button id="expand" aria-label="全屏" title="全屏 (F)"><svg viewBox="0 0 24 24"><path d="M3 9V4h6m6 0h6v5m0 6v5h-6m-6 0H3v-5"/></svg></button>
 </div>
