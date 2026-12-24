@@ -188,6 +188,8 @@ urlpatterns = [
     path('api/dashboard/site-analytics/', AnalyticsAPIView.as_view(), name='dashboard_site_analytics'),
     path('portal/raid-replays/', raid_replays.index, name='raid_replays'),
     path('portal/raid-replays/media/<str:digest>/', raid_replays.media, name='raid_replay_media'),
+    path('portal/raid-replays/download/<slug:raid>/<slug:difficulty>/<int:boss_id>/<slug:variant>/',
+         raid_replays.download, name='raid_replay_download'),
     path('portal/combat-logs/', include('botend.portal.combat_urls')),
     path('portal/characters/', my_characters, name='my_character_bindings'),
     path('auth/characters/', my_characters),

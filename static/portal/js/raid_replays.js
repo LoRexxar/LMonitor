@@ -439,8 +439,6 @@
     if (!old) return;
     try { old.engine?.destroy(); } catch { /* 即使引擎清理失败也恢复视频 */ }
     old.controller.abort();
-    movie.muted = audio.muted;
-    movie.volume = audio.volume;
     v = movie;
     releaseMedia(audio);
     host.replaceChildren();
@@ -629,8 +627,6 @@
       if ($('#practiceMode')) $('#practiceMode').disabled = false;
       host.style.visibility = '';
       movie.style.visibility = 'hidden';
-      audio.muted = movie.muted;
-      audio.volume = movie.volume;
       v = audio;
       if (owner.keepFilm) {
         movie.pause();
@@ -672,6 +668,11 @@
     $('#length').textContent = ' / ' + fmt(boss.times[mode]);
     voiceState();
     const variant = mode ? 'full' : !narration && boss.films.quiet ? 'quiet' : 'lesson';
+    const download = $('#downloadFilm');
+    const edition = { full: '完整录像', lesson: '机制教学', quiet: '机制教学（无旁白）' }[variant];
+    download.href = `/portal/raid-replays/download/${current.raid}/${current.difficulty}/${boss.k}/${variant}/`;
+    download.title = `下载原画视频 · ${boss.label} · ${edition}（MP4）`;
+    download.setAttribute('aria-label', download.title);
     quality.hidden = live || !boss.light?.[variant];
     const light = !quality.hidden && quality.value === 'light';
     const request = { run, at:t, light };
@@ -1047,11 +1048,38 @@
   };
   $('#prev').onclick = () => move(-1);
   $('#next').onclick = () => move(1);
-  $('#volume').onclick = () => {
-    v.muted = !v.muted;
-    $('#volume use').setAttribute('href', v.muted ? '#muteicon' : '#soundicon');
-    $('#volume').setAttribute('aria-label', v.muted ? '取消静音' : '静音');
-  };
+  const soundLevel = $('#soundLevel'), mute = $('#volume');
+  const soundKey = 'wowdaily.replays.sound';
+  let lastVolume = 100;
+  function setSound(value, save = true) {
+    const muted = value === 0;
+    if (!muted) lastVolume = value;
+    for (const media of [movie, audio]) {
+      media.volume = value / 100;
+      media.muted = muted;
+    }
+    soundLevel.value = value;
+    soundLevel.style.setProperty('--done', value + '%');
+    soundLevel.setAttribute('aria-valuetext', value + '%');
+    $('#soundValue').textContent = value + '%';
+    $('#volume use').setAttribute('href', muted ? '#muteicon' : '#soundicon');
+    mute.title = muted ? '取消静音' : '静音';
+    mute.setAttribute('aria-label', mute.title);
+    if (save) {
+      try { localStorage.setItem(soundKey, JSON.stringify({ lastVolume, muted })); } catch {}
+    }
+  }
+  let silent = false;
+  try {
+    const saved = JSON.parse(localStorage.getItem(soundKey));
+    if (Number.isInteger(saved?.lastVolume) && saved.lastVolume > 0 && saved.lastVolume <= 100) {
+      lastVolume = saved.lastVolume;
+      silent = saved.muted === true;
+    }
+  } catch {}
+  setSound(silent ? 0 : lastVolume, false);
+  soundLevel.oninput = () => setSound(soundLevel.valueAsNumber);
+  mute.onclick = () => setSound(soundLevel.valueAsNumber ? 0 : lastVolume);
   $('#expand').onclick = expand;
   $('#rate').onchange = (e) => {
     if (savedRate !== null) e.target.value = '1';

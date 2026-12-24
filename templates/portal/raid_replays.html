@@ -12,9 +12,9 @@
     {% include 'shared/_site_favicon.html' %}
     <script src="{% static 'portal/js/portal-theme.js' %}?v=shared-header2"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live8">
+    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live9">
     <link rel="stylesheet" href="{% static 'portal/raid3d/player.css' %}?v=live16">
-    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live11"></script>
+    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live12"></script>
 </head>
 <body class="portal-bg raid-page">
 {% include 'portal/_header.html' %}
@@ -61,7 +61,7 @@
 <div class="layout">
 <section class="player">
 <div class="replay-stage">
-<video controlslist="nodownload" playsinline preload="auto" aria-label="战斗复盘" controls></video>
+<video playsinline preload="auto" aria-label="战斗复盘" controls></video>
 <audio id="raidAudio" preload="none" hidden></audio>
 <div id="raidScene" data-module="{% static 'portal/raid3d/player.js' %}?v=live19" data-assets="{% static 'portal/raid3d/assets/' %}" hidden></div>
 <div id="sceneStatus" role="status" hidden></div>
@@ -80,8 +80,13 @@
 <span id="clock" class="mono"><span id="now">00:00</span><span id="length"></span></span>
 <input id="seek" type="range" value="0" min="0" max="1" step=".01" aria-label="进度">
 <button id="voice"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6"/></svg><span>旁白开</span></button>
+<div class="sound-control">
 <button id="volume" aria-label="静音"><svg><use href="#soundicon"/></svg></button>
+<input id="soundLevel" type="range" min="0" max="100" value="100" aria-label="音量">
+<span id="soundValue" aria-hidden="true">100%</span>
+</div>
 <select id="rate" aria-label="倍速"><option value=".5">0.5×</option><option value=".75">0.75×</option><option selected value="1">1.0×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2.0×</option></select>
+<a id="downloadFilm" download aria-label="下载原画视频"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span>下载原画</span></a>
 <button id="wide" title="网页全屏 (W)" aria-label="网页全屏" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M3 8h18"/><path class="exit-wide" d="M16 8v12"/></svg></button>
 <button id="expand" aria-label="全屏" title="全屏 (F)"><svg viewBox="0 0 24 24"><path d="M3 9V4h6m6 0h6v5m0 6v5h-6m-6 0H3v-5"/></svg></button>
 </div>

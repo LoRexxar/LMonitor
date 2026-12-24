@@ -1,12 +1,36 @@
-"""登录回放的备用取流。只接收服务端已验证的目录地址，单次最多读取 1 MiB。"""
+"""回放的原画下载和备用取流。仅备用取流限制每次最多读取 1 MiB。"""
 
 import re
+from datetime import timedelta
+from urllib.parse import quote
 
 import urllib3
+from django.conf import settings
 from django.http import HttpResponse
 
 LIMIT = 1024 * 1024
 _POOL = urllib3.PoolManager(maxsize=8, block=True)
+
+
+def video_download_url(key, filename):
+    """只为目录中的原画签发直链，下载不占用站点的取流连接。"""
+    import alibabacloud_oss_v2 as oss
+
+    config = settings.OSS_CONFIG
+    cfg = oss.config.load_default()
+    cfg.region = config["region"]
+    cfg.endpoint = f"https://oss-{cfg.region}.aliyuncs.com"
+    cfg.credentials_provider = oss.credentials.StaticCredentialsProvider(
+        config["access_key_id"], config["access_key_secret"],
+    )
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", filename)
+    request = oss.GetObjectRequest(
+        bucket=config["bucket_name"], key=key,
+        response_content_disposition=(
+            'attachment; filename="WowDaily.mp4"; ' + "filename*=UTF-8''" + quote(name, safe="")
+        ),
+    )
+    return oss.Client(cfg).presign(request, expires=timedelta(minutes=30)).url
 
 
 def _origin(method, url, interval=None):

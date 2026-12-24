@@ -5,13 +5,15 @@ import re
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
-from django.http import Http404, HttpResponse
+from django.http import Http404, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_safe
+from django.views.decorators.http import require_GET, require_safe
 
-from botend.services.raid_replay_media import media_segment
-from botend.services.raid_replay_catalog import ASSETS_3D_CATALOG, CATALOG, assets_3d, attach_light, attach_live, playback
+from botend.services.raid_replay_media import media_segment, video_download_url
+from botend.services.raid_replay_catalog import (
+    ASSETS_3D_CATALOG, CATALOG, assets_3d, attach_light, attach_live, playback, public_base,
+)
 
 LIVE_CATALOG = CATALOG.with_name('raid_replay_live.json')
 LIGHT_CATALOG = CATALOG.with_name('raid_replay_light.json')
@@ -55,6 +57,28 @@ def index(request):
     })
     response["X-Robots-Tag"] = "noindex, nofollow, noarchive"
     return response
+
+
+@never_cache
+@login_required
+@require_GET
+def download(request, raid, difficulty, boss_id, variant):
+    labels = {"lesson": "机制教学", "quiet": "机制教学（无旁白）", "full": "完整录像"}
+    if variant not in labels:
+        raise Http404
+    for group in catalog():
+        if (group["raid"], group["difficulty"]) != (raid, difficulty):
+            continue
+        for boss in group["bosses"]:
+            if boss["k"] != boss_id or variant not in boss["films"]:
+                continue
+            key = boss["films"][variant].removeprefix(public_base(settings.OSS_CONFIG) + "/")
+            filename = "-".join((group["name"], group["level"], boss["label"], labels[variant])) + ".mp4"
+            response = HttpResponseRedirect(video_download_url(key, filename))
+            response["Referrer-Policy"] = "no-referrer"
+            response["X-Robots-Tag"] = "noindex, noarchive"
+            return response
+    raise Http404
 
 
 @never_cache

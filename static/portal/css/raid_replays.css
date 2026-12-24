@@ -423,6 +423,31 @@
 .raid-guide #seek {
   flex: 1;
   width: 0;
+}
+.raid-guide .sound-control {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.raid-guide #soundLevel {
+  width: clamp(60px, 6vw, 96px);
+}
+.raid-guide #soundValue {
+  font: 12px var(--nums);
+  color: #c6d5eb;
+  min-width: 4ch;
+  text-align: right;
+}
+.raid-guide #downloadFilm {
+  min-width: 28px;
+  min-height: 36px;
+  justify-content: center;
+  white-space: nowrap;
+}
+.raid-guide #downloadFilm:hover {
+  color: #a4d2ff;
+}
+.raid-guide :is(#seek, #soundLevel) {
   appearance: none;
   background: linear-gradient(to right, #82baff var(--done, 0%), #42516a var(--done, 0%)) center/100% 4px
     no-repeat;
@@ -430,7 +455,7 @@
   cursor: pointer;
   accent-color: #89baff;
 }
-.raid-guide #seek::-webkit-slider-thumb {
+.raid-guide :is(#seek, #soundLevel)::-webkit-slider-thumb {
   appearance: none;
   width: 11px;
   height: 11px;
@@ -856,7 +881,7 @@
 .raid-guide .player:is(:fullscreen, .wide) .control {
   padding: 0 18px;
 }
-.raid-guide #seek:focus-visible {
+.raid-guide :is(#seek, #soundLevel):focus-visible {
   outline-color: #8ac5ff;
 }
 @media (max-width: 560px) {
@@ -1034,6 +1059,39 @@
   .raid-guide .filters {
     gap: 8px;
   }
+}
+@media (max-width: 1199px) {
+  .raid-guide #downloadFilm span, .raid-guide #soundValue {
+    display: none;
+  }
+}
+@media (max-width: 560px) {
+  .raid-guide .player .control,
+  .raid-guide .player:is(:fullscreen, .wide) .control {
+    height: 62px;
+    flex-wrap: wrap;
+    padding: 0 6px;
+    gap: 0 3px;
+    justify-content: space-between;
+  }
+  .raid-guide #seek {
+    order: -1;
+    flex: 0 0 100%;
+    height: 24px;
+    margin: 0;
+  }
+  .raid-guide #soundLevel {
+    width: clamp(46px, 16vw, 84px);
+    margin: 0;
+  }
+  .raid-guide #action {
+    bottom: calc(62px + 14%);
+  }
+}
+@media (max-width: 359px) {
+  .raid-guide #voice span { display: none; }
+  .raid-guide #voice svg { display: block; }
+  .raid-guide #voice[aria-pressed="false"] { opacity: .6; }
 }
 html.replay-wide,
 html.replay-wide body {

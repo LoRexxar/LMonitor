@@ -90,11 +90,43 @@ class RaidReplaysTests(SimpleTestCase):
         self.assertIn("noindex", response["X-Robots-Tag"])
         self.assertIn("no-store", response["Cache-Control"])
         self.assertContains(response, 'name="robots" content="noindex')
-        self.assertContains(response, 'controlslist="nodownload"')
-        self.assertNotContains(response, " download=")
+        self.assertNotContains(response, 'controlslist="nodownload"')
+        self.assertContains(response, 'id="soundLevel" type="range"')
+        self.assertContains(response, 'id="downloadFilm" download', count=1)
         self.assertContains(response, f"https://cdn.example.org/raid-replays/first/heroic/78/full-{DIGEST}.mp4")
         self.assertNotContains(response, "first/heroic/78/lesson-")
         self.assertContains(response, "second/heroic/78/lesson-")
+
+    def test_download_requires_login_and_only_signs_original_films(self):
+        items = groups()
+        for _, films, variant, prefix in publisher.clips(items):
+            films[variant] = prefix + DIGEST + ".mp4"
+        group = items[0]
+        group.update(name="烈毒之渊", level="史诗")
+        group["bosses"][0]["label"] = "乌拉特克"
+        path = reverse("raid_replay_download", args=["first", "mythic", 78, "lesson"])
+        self.assertIs(resolve(path).func, raid_replays.download)
+        anonymous = RequestFactory().get(path)
+        anonymous.user = AnonymousUser()
+        with patch.object(raid_replays, "CATALOG") as catalog, patch.object(
+            raid_replays, "video_download_url", return_value="https://cdn.example.org/file"
+        ) as sign:
+            catalog.read_bytes.return_value = json.dumps(items).encode()
+            download = raid_replays.download
+            self.assertEqual(download(anonymous, "first", "mythic", 78, "lesson").status_code, 302)
+            catalog.read_bytes.assert_not_called()
+            for difficulty, key, variant in (("mythic", 79, "full"), ("heroic", 78, "quiet"),
+                                              ("mythic", 78, "audio"), ("mythic", 78, "data")):
+                with self.assertRaises(Http404):
+                    download(self.request, "first", difficulty, key, variant)
+            sign.assert_not_called()
+            for variant, label in (("lesson", "机制教学"), ("quiet", "机制教学（无旁白）"), ("full", "完整录像")):
+                response = download(self.request, "first", "mythic", 78, variant)
+                self.assertEqual(response.status_code, 302)
+                self.assertIn("no-store", response["Cache-Control"])
+                self.assertEqual(response.url, sign.return_value)
+                sign.assert_called_with(f"raid-replays/first/mythic/78/{variant}-{DIGEST}.mp4",
+                                        f"烈毒之渊-史诗-乌拉特克-{label}.mp4")
 
     def test_light_sources_follow_the_original_clip_and_audio(self):
         base = CONFIG["base_url"] + "raid-replays/first/mythic/78/"
