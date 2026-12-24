@@ -1,5 +1,7 @@
 """HTTP endpoints for independent SimC agents (machine authentication only)."""
 
+import re
+
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -66,7 +68,11 @@ def _agent_response(agent):
 
 
 def _maintenance_task_payload(task):
-    return {'id': task.pk, 'action': 'update_simc'}
+    payload = {'id': task.pk, 'action': 'update_simc'}
+    revision = (task.agent.backend.current_version or '').strip().lower()
+    if re.fullmatch(r'[0-9a-f]{40}', revision):
+        payload['target_revision'] = revision
+    return payload
 
 
 def _next_maintenance_task(agent):
@@ -149,12 +155,16 @@ class SimcAgentMaintenanceTaskAPIView(View):
     def post(self, request, task_id):
         try:
             payload = _parse_request_json(request)
-            if set(payload) != {'status'} or payload['status'] not in {'running', 'success', 'failed'}:
-                raise AgentAPIError('JSON payload must be exactly {"status": "running"|"success"|"failed"}')
+            status = payload.get('status')
+            allowed = {'status', 'error'} if status == 'failed' else {'status'}
+            if status not in ('running', 'success', 'failed') or set(payload) - allowed:
+                raise AgentAPIError('Invalid maintenance task status or fields')
+            error = payload.get('error', '')
+            if not isinstance(error, str) or len(error) > 2048:
+                raise AgentAPIError('Maintenance error must be a string of at most 2048 characters')
             with transaction.atomic():
                 agent = authenticate_bearer(request.headers.get('Authorization', ''), lock=True)
                 task = SimcAgentMaintenanceTask.objects.select_for_update().get(pk=task_id, agent=agent)
-                status = payload['status']
                 if status == 'running':
                     if task.status != SimcAgentMaintenanceTask.STATUS_PENDING:
                         raise AgentAPIError('Maintenance task is not pending', 409)
@@ -167,7 +177,9 @@ class SimcAgentMaintenanceTaskAPIView(View):
                         raise AgentAPIError('Maintenance task is not running', 409)
                     task.status = status
                     task.completed_at = timezone.now()
-                    task.error = '' if status == 'success' else 'Agent reported SimC maintenance failure'
+                    task.error = ''
+                    if status == 'failed':
+                        task.error = ' '.join(error.split())[:500].rstrip() or 'Agent reported SimC maintenance failure'
                     task.save(update_fields=['status', 'completed_at', 'error'])
         except SimcAgentMaintenanceTask.DoesNotExist:
             return _error_response(AgentAPIError('Maintenance task not found', 404))

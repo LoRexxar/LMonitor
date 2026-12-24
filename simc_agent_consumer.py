@@ -1328,28 +1328,55 @@ class SimcAgentConsumer:
         self._maintenance_policy = policy if isinstance(policy, dict) else None
 
     @staticmethod
-    def _maintenance_task(response: dict[str, Any]) -> int | None:
+    def _maintenance_task(response: dict[str, Any]) -> tuple[int, str | None] | None:
         task = response.get('agent_maintenance_task')
-        if (not isinstance(task, dict) or set(task) != {'id', 'action'}
+        if (not isinstance(task, dict) or set(task) - {'id', 'action', 'target_revision'}
                 or type(task.get('id')) is not int or task['id'] <= 0
                 or task.get('action') != 'update_simc'):
             return None
-        return task['id']
+        revision = task.get('target_revision')
+        if 'target_revision' in task:
+            if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-fA-F]{40}', revision):
+                return None
+            revision = revision.lower()
+        return task['id'], revision
 
-    def _report_maintenance_task(self, task_id: int, status: str) -> None:
-        self.transport.json(path=f'/api/simc-agent/v1/maintenance-tasks/{task_id}/',
-                            payload={'status': status}, authorization=self.authorization)
+    def _maintenance_error(self, exc: Exception) -> str:
+        message = str(exc)
+        for secret in (self.agent_token, self.config.enrollment_token):
+            if secret:
+                message = message.replace(secret, '[redacted]')
+        message = re.sub(r'(?i)https?://\S+', '[url]', message)
+        message = re.sub(r'(?i)(bearer\s+|(?:token|password|secret|api[_-]?key)\s*[:=]\s*)\S+',
+                         r'\1[redacted]', message)
+        return ' '.join(message.split())[:480].rstrip() or type(exc).__name__
+
+    def _report_maintenance_task(self, task_id: int, status: str, *, error: str = '') -> None:
+        path = f'/api/simc-agent/v1/maintenance-tasks/{task_id}/'
+        payload = {'status': status}
+        if status == 'failed' and error:
+            payload['error'] = error
+        try:
+            self.transport.json(path=path, payload=payload, authorization=self.authorization)
+        except APIError as exc:
+            if exc.status != 400 or 'error' not in payload:
+                raise
+            self.transport.json(path=path, payload={'status': status}, authorization=self.authorization)
 
     def _run_dispatched_maintenance(self, response: dict[str, Any]) -> None:
-        task_id = self._maintenance_task(response)
-        if task_id is None:
+        task = self._maintenance_task(response)
+        if task is None:
             return
+        task_id, revision = task
         self._report_maintenance_task(task_id, 'running')
         try:
-            self._maintain_simc_with_heartbeats(force=True)
-        except Exception:
+            if revision:
+                self._maintain_simc_with_heartbeats(force=True, required_revision=revision)
+            else:
+                self._maintain_simc_with_heartbeats(force=True)
+        except Exception as exc:
             try:
-                self._report_maintenance_task(task_id, 'failed')
+                self._report_maintenance_task(task_id, 'failed', error=self._maintenance_error(exc))
             except Exception:
                 self.logger.exception('failed to report dispatched SimC maintenance failure')
             raise

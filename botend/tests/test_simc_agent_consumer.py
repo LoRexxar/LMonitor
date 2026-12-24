@@ -103,6 +103,52 @@ class SimcAgentConsumerTests(SimpleTestCase):
                 {'status': 'running'}, {'status': 'success'},
             ])
 
+    def test_dispatched_maintenance_validates_and_pins_revision(self):
+        from simc_agent_consumer import AgentConfig, SimcAgentConsumer
+
+        with tempfile.TemporaryDirectory() as root:
+            values = self.config(root)
+            self.write_token(values, 'x' * 16 + '.' + 'y' * 43)
+            consumer = SimcAgentConsumer(AgentConfig.from_dict(values), transport=MagicMock())
+            consumer._maintain_simc_with_heartbeats = MagicMock()
+            task = {'id': 7, 'action': 'update_simc'}
+            for revision in (None, 123, '', 'a' * 39, 'z' * 40, 'a' * 40 + '\n'):
+                consumer._run_dispatched_maintenance({'agent_maintenance_task': {
+                    **task, 'target_revision': revision,
+                }})
+            consumer.transport.json.assert_not_called()
+            consumer._maintain_simc_with_heartbeats.assert_not_called()
+            consumer._run_dispatched_maintenance({'agent_maintenance_task': {
+                **task, 'target_revision': 'AB' * 20,
+            }})
+            consumer._maintain_simc_with_heartbeats.assert_called_once_with(
+                force=True, required_revision='ab' * 20,
+            )
+            self.assertEqual([c.kwargs['payload'] for c in consumer.transport.json.call_args_list],
+                             [{'status': 'running'}, {'status': 'success'}])
+
+    def test_dispatched_maintenance_redacts_failure_and_retries_legacy_400(self):
+        from simc_agent_consumer import APIError, AgentConfig, SimcAgentConsumer
+
+        with tempfile.TemporaryDirectory() as root:
+            values = self.config(root)
+            token = 'x' * 16 + '.' + 'y' * 43
+            self.write_token(values, token)
+            consumer = SimcAgentConsumer(AgentConfig.from_dict(values), transport=MagicMock())
+            error = f'  git\n failed\t{token} https://user:private@host/path token=private ' + 'a' * 500
+            consumer._maintain_simc_with_heartbeats = MagicMock(side_effect=RuntimeError(error))
+            consumer.transport.json.side_effect = [None, APIError('old server', status=400), None]
+            with self.assertRaisesRegex(RuntimeError, 'git'):
+                consumer._run_dispatched_maintenance({'agent_maintenance_task': {'id': 7, 'action': 'update_simc'}})
+            running, failed, retry = [c.kwargs['payload'] for c in consumer.transport.json.call_args_list]
+            self.assertEqual(running, {'status': 'running'})
+            self.assertEqual(failed['status'], 'failed')
+            self.assertEqual(len(failed['error']), 480)
+            self.assertTrue(failed['error'].startswith('git failed '))
+            self.assertNotIn(token, failed['error'])
+            self.assertNotIn('private', failed['error'])
+            self.assertEqual(retry, {'status': 'failed'})
+
     def test_registration_retries_control_plane_500_until_service_returns(self):
         from simc_agent_consumer import APIError, AgentConfig, SimcAgentConsumer
 

@@ -301,6 +301,41 @@ class SimcAgentAPITests(TestCase):
         self.assertEqual(task_a.status, 'success')
         self.assertIsNotNone(task_a.completed_at)
 
+    def test_maintenance_revision_uses_only_full_backend_sha(self):
+        auth = 'Bearer ' + self.enroll().json()['agent_token']
+        agent = SimcAgent.objects.get(host_identifier=HOST_A)
+        task = SimcAgentMaintenanceTask.objects.create(agent=agent)
+        for version, revision in (('', None), ('abcd1234', None), ('g' * 40, None),
+                                  ('  ' + 'AB' * 20 + ' ', 'ab' * 20)):
+            with self.subTest(version=version):
+                SimcBackendBinary.objects.filter(pk=agent.backend_id).update(current_version=version)
+                response = self.post_json(HEARTBEAT_URL, {'status': 'online'}, auth)
+                expected = {'id': task.pk, 'action': 'update_simc'}
+                if revision:
+                    expected['target_revision'] = revision
+                self.assertEqual(response.json()['agent_maintenance_task'], expected)
+
+    def test_maintenance_failed_error_validation_and_storage(self):
+        auth = 'Bearer ' + self.enroll().json()['agent_token']
+        agent = SimcAgent.objects.get(host_identifier=HOST_A)
+        default = 'Agent reported SimC maintenance failure'
+        for fields, expected in [
+            ({}, default), ({'error': ' \n\t '}, default),
+            ({'error': '  编译\n  失败\t' + 'x' * 600}, '编译 失败 ' + 'x' * 494),
+        ]:
+            task = SimcAgentMaintenanceTask.objects.create(agent=agent)
+            path = f'/api/simc-agent/v1/maintenance-tasks/{task.pk}/'
+            for invalid in (
+                {'status': 'running', 'error': ''}, {'status': 'success', 'error': 'x'},
+                {'status': 'failed', 'extra': 1}, {'status': 'failed', 'error': None},
+                {'status': 'failed', 'error': 'x' * 2049},
+            ):
+                self.assertEqual(self.post_json(path, invalid, auth).status_code, 400)
+            self.assertEqual(self.post_json(path, {'status': 'running'}, auth).status_code, 200)
+            self.assertEqual(self.post_json(path, {'status': 'failed', **fields}, auth).status_code, 200)
+            task.refresh_from_db()
+            self.assertEqual(task.error, expected)
+
     def test_heartbeat_does_not_deliver_maintenance_with_live_or_uncertain_lease(self):
         token = self.enroll().json()['agent_token']
         agent = SimcAgent.objects.get(host_identifier=HOST_A)
