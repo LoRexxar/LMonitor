@@ -9,6 +9,40 @@ ASSETS_3D_CATALOG = Path(__file__).resolve().parents[1] / "data" / "raid_replay_
 VARIANTS = ("lesson", "quiet", "full")
 
 
+def apply_courses(groups, live, light, courses, *, clips_only=False):
+    """按完整录像和原讲稿挂接阶段课。特写、全程、实景轨迹保留各自的原件。"""
+    for group in groups:
+        for boss in group["bosses"]:
+            identity = f"{group['raid']}/{group['difficulty']}/{boss['k']}"
+            course = courses.get(identity)
+            if not course or course["source"] != boss["films"]["full"] or course["script"] != boss["films"].get("lesson"):
+                continue
+            boss["hasCourse"] = True
+            if clips_only:
+                continue
+            rows, starts = [], []
+            for cue in course["rows"]:
+                if "original" in cue:
+                    row = {**boss["rows"][cue["original"]], **cue}
+                else:
+                    row = dict(cue, role="全团", tip=cue["skill"], short=cue["skill"],
+                               acts=[""] * 4, aliases="", featured=False)
+                if not rows or row["phase"] != rows[-1]["phase"]:
+                    starts.append(len(rows))
+                row.update(h=0, say="".join(row["lines"]), cycle=len(starts) - 1)
+                rows.append(row)
+            boss.update(clipCount=len(boss["rows"]), cycles=starts, rows=rows)
+            boss["times"][0] = rows[-1]["b"]
+            for kind in ("lesson", "quiet"):
+                media = course["media"]
+                digest = media[kind]
+                prefix = f"raid-replays/{identity}/{kind}-"
+                boss["films"][kind] = f"{prefix}{digest}.mp4"
+                light[digest] = media["light-" + kind]
+                if identity in live:
+                    live[identity][kind] = prefix + media["audio-" + kind] + ".m4a"
+
+
 def public_base(config):
     base = (config.get("base_url") or "").rstrip("/")
     url = urlsplit(base)

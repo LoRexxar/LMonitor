@@ -33,6 +33,9 @@
     ended = false;
   const row = () => boss.rows[idx],
     begin = (i) => (mode ? boss.rows[i].s : boss.rows[i].a);
+  const cycleStart = () => boss.cycles ? boss.cycles[row().cycle] : idx;
+  const cycleEnd = () => boss.cycles ? (boss.rows[boss.cycles[row().cycle + 1]]?.a ?? boss.times[0]) : row().b;
+  const teachingSpan = r => r.b - r.a - r.h - (boss.cycles ? 0 : 1 / 30);
   const escapeText = (value) =>
     String(value).replace(
       /[&<>"]/g,
@@ -73,6 +76,7 @@
     if (clip) {
       params.set('boss', clip.k);
       params.set('chapter', chapter);
+      if (clip.cycles) params.set('cut', 'cycle');
     }
     return '#' + params.toString();
   }
@@ -82,14 +86,22 @@
       .map((n, i) => '<button data-id="' + i + '" aria-pressed="' + (role === i) + '">' + n + '</button>')
       .join('');
     $('.counter').textContent =
-      allowed.length +
-      ' 段 · ' +
+      (boss.cycles ? boss.cycles.length + ' 阶段' : allowed.length + ' 段') + ' · ' +
       fmt(mode ? boss.times[1] : allowed.reduce((q, i) => q + boss.rows[i].b - boss.rows[i].a, 0));
-    $('#lesson h2').textContent = mode ? '全程定位' : '分段讲解';
+    $('#lesson h2').textContent = mode ? '全程定位' : boss.cycles ? '阶段连讲' : '分段讲解';
+    $('.roles').setAttribute('aria-label', boss.cycles ? '突出职责，保留完整阶段' : '筛选职责');
   }
   function contents() {
-    allowed = boss.rows.map((r, i) => i).filter((i) => !role || boss.rows[i].acts[role - 1]);
+    // 连讲模式按职责突出分工，不再因某个技能没有个人提示而跳过转场。
+    allowed = boss.rows.map((r, i) => i).filter((i) => boss.cycles || !role || boss.rows[i].acts[role - 1]);
     roleChips();
+    const jump = $('#cycleJump');
+    jump.hidden = !boss.cycles || !!(scene?.groups && role);
+    $('#lesson h2').hidden = !jump.hidden;
+    if (!jump.hidden) {
+      jump.replaceChildren(...boss.cycles.map((i, n) =>
+        new Option((n + 1) + '  ' + boss.rows[i].phase, i)));
+    }
     if (scene?.groups && role) {
       const groups = scene.groups;
       $('#lesson h2').textContent = roles[role]+'分工';
@@ -110,17 +122,24 @@
       let r = boss.rows[i];
       if (r.phase && r.phase !== prev) {
         prev = r.phase;
-        html += '<div class="phase">' + escapeText(r.phase) + '</div>';
+        html += boss.cycles
+          ? '<button class="phase cycle" data-i="' + i + '" data-cycle="' + r.cycle +
+            '"><b>' + String(r.cycle + 1).padStart(2, '0') + '</b>' + escapeText(r.phase) + '</button>'
+          : '<div class="phase">' + escapeText(r.phase) + '</div>';
       }
+      const duty = boss.cycles && role && r.acts[role - 1];
+      const label = duty || (r.original === undefined && boss.cycles
+        ? r.lines[0] : r.role ? r.skill + ' · ' + r.role : '');
       html +=
-        '<button class="chapter" data-i="' +
+        '<button class="chapter' + (duty ? ' has-duty' : '') + '" data-i="' +
         i +
         '"><time>' +
         fmt(begin(i)) +
         '</time><span class="txt"><strong>' +
         escapeText(r.tip) +
         '</strong>' +
-        (r.role ? '<small>' + escapeText(r.skill) + ' · ' + escapeText(r.role) + '</small>' : '') +
+        (label ? '<small>' + escapeText(label) + '</small>' : '') +
+        (!mode && r.skip ? '<small>已略去 ' + r.skip + ' 秒重复或输出段</small>' : '') +
         '</span><svg><use href="#playicon"/></svg></button>';
     }
     list.innerHTML = html;
@@ -132,19 +151,26 @@
     const key = idx + ' ' + between;
     if (!force && lastPaint === key) return;
     lastPaint = key;
-    for (let el of list.querySelectorAll('button[data-i]')) {
+    if (boss.cycles && !$('#cycleJump').hidden) {
+      $('#cycleJump').selectedIndex = r.cycle;
+      $('.counter').textContent = (r.cycle + 1) + ' / ' + boss.cycles.length;
+    }
+    for (const el of list.querySelectorAll('[data-cycle]'))
+      el.setAttribute('aria-current', +el.dataset.cycle === r.cycle);
+    for (let el of list.querySelectorAll('.chapter[data-i]')) {
       const active = +el.dataset.i === idx && !between;
       el.setAttribute('aria-current', active);
       if (active) {
         if (
           el.offsetTop + el.offsetHeight > list.scrollTop + list.clientHeight - 5 ||
-          el.offsetTop < list.scrollTop
+          el.offsetTop < list.scrollTop ||
+          (boss.cycles && idx === cycleStart())
         )
           list.scrollTop = el.offsetTop - 40;
       }
     }
     $('#context').textContent =
-      (between && boss.films.lesson ? '关联讲解 · ' : '') + [r.phase, r.skill].filter(Boolean).join(' / ');
+      (between && boss.films.lesson ? '关联讲解 · ' : '') + [...new Set([r.phase, r.skill].filter(Boolean))].join(' / ');
     $('#say').textContent = r.say;
     const active = !!(role && r.acts[role - 1] && !between && !mode);
     $('#action').hidden = !active;
@@ -161,8 +187,18 @@
       $('#duties').append(line);
     });
     $('#sync').textContent = mode ? '看讲解 ' + fmt(r.a) : '看全程 ' + fmt(r.s);
-    $('#prev').disabled = savedRate !== null || !allowed.some((i) => begin(i) < (between ? v.currentTime : begin(idx)) - 0.01);
-    $('#next').disabled = savedRate !== null || !allowed.some((i) => begin(i) > (between ? v.currentTime : begin(idx)) + 0.01);
+    const stops = boss.cycles || allowed;
+    const position = boss.cycles ? cycleStart() : idx;
+    $('#prev').disabled = savedRate !== null || !stops.some((i) => i < position || (!boss.cycles && between && begin(i) < v.currentTime - 0.01));
+    $('#next').disabled = savedRate !== null || !stops.some((i) => i > position);
+    const alternate = $('#alternate');
+    alternate.hidden = !boss.hasCourse;
+    if (boss.hasCourse) {
+      const clip = boss.cycles ? (r.original ?? boss.rows.slice(idx).find(c => c.original !== undefined)?.original ?? boss.clipCount - 1) : idx;
+      alternate.textContent = boss.cycles ? '按机制看特写' : '返回阶段连讲';
+      const hash = new URLSearchParams({ raid: current.raid, difficulty: current.difficulty, boss: boss.k, chapter: clip });
+      alternate.href = location.pathname + (boss.cycles ? '?clips=1' : '') + '#' + hash;
+    }
     $('#loop').disabled = !!mode;
     setBtn('#loop', repeat && !mode);
   }
@@ -213,9 +249,18 @@
     syncScene();
     desc(true);
     clock();
-    if (run) play();
+    if (run) {
+      play();
+      if (matchMedia('(max-width: 760px)').matches && player.getBoundingClientRect().top < 0)
+        player.scrollIntoView({ block: 'center' });
+    }
   }
   function move(dir) {
+    if (boss.cycles) {
+      const next = boss.cycles[row().cycle + dir];
+      if (next !== undefined) go(next);
+      return;
+    }
     const t = mode ? v.currentTime : begin(idx);
     let j =
       dir > 0 ? allowed.find((i) => begin(i) > t + 0.01) : allowed.findLast((i) => begin(i) < t - 0.01);
@@ -226,8 +271,8 @@
   function syncFrame() {
     if (scene?.engine.dead || v.readyState === 0 || v.seeking) return;
     const t = v.currentTime;
-    if (!mode && !v.paused && repeat && t >= row().b - 0.003) {
-      go(idx, false);
+    if (!mode && !v.paused && repeat && t >= cycleEnd() - 0.003) {
+      go(cycleStart(), false);
       return;
     }
     let now = mode
@@ -490,7 +535,7 @@
   function battleTime() {
     if (mode) return v.currentTime;
     const r = row();
-    const fraction = (v.currentTime - r.a - r.h) / (r.b - r.a - r.h - 1 / 30);
+    const fraction = (v.currentTime - r.a - r.h) / teachingSpan(r);
     return r.s + (r.e - r.s) * Math.min(1, Math.max(0, fraction));
   }
   async function mountScene(targetStyle = sceneStyle, { openPicker = false, forceFull = false } = {}) {
@@ -671,6 +716,7 @@
     const download = $('#downloadFilm');
     const edition = { full: '完整录像', lesson: '机制教学', quiet: '机制教学（无旁白）' }[variant];
     download.href = `/portal/raid-replays/download/${current.raid}/${current.difficulty}/${boss.k}/${variant}/`;
+    if (boss.hasCourse && !boss.cycles) download.href += '?clips=1';
     download.title = `下载原画视频 · ${boss.label} · ${edition}（MP4）`;
     download.setAttribute('aria-label', download.title);
     quality.hidden = live || !boss.light?.[variant];
@@ -715,18 +761,16 @@
       run = playing();
     let at;
     if (to)
-      at = chapter
-        ? r.s
-        : t === 0
-          ? r.s
-          : r.s + (r.e - r.s) * Math.min(1, Math.max(0, (t - r.a - r.h) / (r.b - r.a - r.h - 1 / 30)));
+      at = chapter ? r.s : battleTime();
     else {
+      // 完整录像停在精简掉的区间时，从下一段继续，避免重看上一轮。
+      if (boss.cycles && !chapter && t >= r.e && idx + 1 < boss.rows.length) idx++;
       if (!allowed.includes(idx)) idx = allowed.find((i) => i >= idx) ?? allowed.at(-1);
       const b = row();
       at =
         chapter || t <= b.s || t >= b.e
           ? b.a
-          : b.a + b.h + ((b.b - b.a - b.h - 1 / 30) * (t - b.s)) / (b.e - b.s);
+          : b.a + b.h + (teachingSpan(b) * (t - b.s)) / (b.e - b.s);
     }
     mode = to;
     repeat = false;
@@ -774,7 +818,7 @@
       const ranked = [...shown].sort(
         (a, b) => Number(boss.rows[b].featured) - Number(boss.rows[a].featured),
       );
-      const entry = terms.length ? shown[0] : options[0];
+      const entry = terms.length ? shown[0] : boss.cycles ? 0 : options[0];
       const short = terms.length
         ? shown
         : ranked.slice(0, matchMedia('(min-width: 1300px)').matches ? 5 : 3).sort((x, y) => x - y);
@@ -792,7 +836,7 @@
             '</button>',
         )
         .join('<i></i>');
-      const duration = boss.films.lesson
+      const duration = boss.cycles ? boss.times[0] : boss.films.lesson
         ? options.reduce((s, i) => s + boss.rows[i].b - boss.rows[i].a, 0)
         : 0;
       html +=
@@ -812,13 +856,13 @@
         points +
         '</div>' +
         (boss.films.lesson
-          ? '<button class="learn" title="播放当前职责的整套教学" data-index="' +
-            options[0] +
+          ? '<button class="learn" title="播放整套教学" data-index="' +
+            (boss.cycles ? 0 : options[0]) +
             '" aria-label="播放' +
             escapeText(boss.label) +
             '教学"><span>' +
-            options.length +
-            ' 段</span>' +
+            (boss.cycles ? boss.cycles.length + ' 阶段' : options.length + ' 段') +
+            '</span>' +
             glyph +
             '<time>' +
             fmt(duration) +
@@ -836,7 +880,7 @@
         '详情"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button></div>';
     });
     $('.titles span:nth-child(2)').textContent = words.length ? '匹配机制' : '重点机制';
-    $('.titles span:nth-child(3)').textContent = role ? '职责教学' : '教学';
+    $('.titles span:nth-child(3)').textContent = bosses.some(b => b.cycles) ? '阶段连讲' : role ? '职责教学' : '教学';
     $('#totals').textContent =
       matched +
       ' 个首领 · ' +
@@ -850,6 +894,10 @@
     lesson.hidden = false;
     destroyScene();
     boss = bosses[n];
+    $('#teach span').textContent = boss.cycles ? '阶段连讲' : '机制教学';
+    $('#prev span').textContent = boss.cycles ? '上一阶段' : '上一段';
+    $('#next span').textContent = boss.cycles ? '下一阶段' : '下一段';
+    $('#loop span').textContent = boss.cycles ? '阶段循环' : '单段循环';
     $('#renderMode').hidden = !boss.live;
     if ($('#practiceMode')) $('#practiceMode').hidden = !boss.live;
     if (!scene) notice();
@@ -870,7 +918,7 @@
     }
     document.title = boss.label + ' · ' + $('#location').textContent + ' · WowDaily';
     v.setAttribute('aria-label', boss.label + ' 战斗复盘');
-    const options = order(n);
+    const options = boss.cycles ? boss.rows.map((_,i) => i) : order(n);
     idx = options.includes(step) ? step : mode ? 0 : options[0];
     list.scrollTop = 0;
     loadFilm(mode && step === null ? 0 : begin(idx), playNow, false);
@@ -903,9 +951,11 @@
       toBoard();
       return;
     }
-    const cue = params.get('chapter');
-    const full = cue === 'all' || cue?.startsWith('full-');
-    const step = cue === null || cue === 'all' ? null : Number(cue.replace(/^full-/, ''));
+    const cue = params.get('chapter') || '';
+    const full = cue === 'all' || cue.startsWith('full-');
+    let step = !cue || cue === 'all' ? null : Number(cue.replace(/^full-/, ''));
+    if (bosses[pos].cycles && step !== null && params.get('cut') !== 'cycle')
+      step = bosses[pos].rows.findIndex(r => r.original === step);
     choose(pos, Number(full), step);
   }
   function changeFilter() {
@@ -1038,13 +1088,14 @@
     if (b?.dataset.task) scene?.engine.pick(role-1,b.dataset.task);
     else if (b) go(+b.dataset.i);
   };
+  $('#cycleJump').onchange = e => go(Number(e.target.value));
   $('#teach').onclick = () => switchMode(0);
   $('#full').onclick = () => switchMode(1);
   $('#sync').onclick = () => switchMode(1 - mode, true);
   $('#loop').onclick = () => {
     repeat = !repeat;
     desc(true);
-    if (repeat && v.paused && !scene?.engine.dead) go(idx);
+    if (repeat && v.paused && !scene?.engine.dead) go(cycleStart());
   };
   $('#prev').onclick = () => move(-1);
   $('#next').onclick = () => move(1);
@@ -1151,7 +1202,7 @@
     if (!source || !v.ended || scene?.engine.dead) return;
     source.run = false;
     if (repeat && !mode) {
-      v.currentTime = row().a;
+      v.currentTime = begin(cycleStart());
       play();
     } else {
       ended = true;

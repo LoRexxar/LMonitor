@@ -479,6 +479,22 @@
   border-bottom: 1px solid var(--line);
   padding: 16px 18px 0;
 }
+.raid-guide #cycleJump {
+  min-width: 0;
+  flex: 1;
+  padding: 4px 0;
+  background-color: var(--paper);
+  color: var(--fg);
+  font-size: 15px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  border: 0;
+  cursor: pointer;
+}
+.raid-guide #cycleJump + .counter {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
 .raid-guide :is(h2, h3) {
   font-size: 16px;
   font-weight: 650;
@@ -510,6 +526,29 @@
   font-size: 12px;
   color: var(--muted);
   font-weight: 600;
+}
+.raid-guide .cycle {
+  width: 100%;
+  padding: 12px 16px 7px;
+  justify-content: flex-start;
+  gap: 9px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  text-align: left;
+}
+.raid-guide .cycle b {
+  font-variant-numeric: tabular-nums;
+}
+.raid-guide .cycle[aria-current='true'],
+.raid-guide .cycle:hover,
+.raid-guide .chapter.has-duty strong {
+  color: var(--blue);
+}
+.raid-guide .chapter.has-duty {
+  border-left-color: var(--blue);
+}
+.raid-guide .refs {
+  flex-wrap: wrap;
 }
 .raid-guide .chapter {
   justify-content: flex-start;
@@ -790,6 +829,9 @@
   }
   .raid-guide .below button {
     gap: 2px;
+  }
+  .raid-guide .below .line button svg {
+    display: none;
   }
   .raid-guide .assignments {
     padding: 14px;

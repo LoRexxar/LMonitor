@@ -38,6 +38,46 @@ def groups():
 
 @override_settings(OSS_CONFIG=CONFIG)
 class RaidReplaysTests(SimpleTestCase):
+    def test_stage_lessons_keep_chronology_and_the_original_encounter(self):
+        """每个原机制只能出现一次。教学时钟连续，战斗时钟只能向前省略已标出的部分。"""
+        original = raid_replays.catalog(clips_only=True)
+        courses = raid_replays.catalog()
+        inspected = set()
+        for clips, group in zip(original, courses, strict=True):
+            if group["raid"] != "venomous-abyss":
+                continue
+            for old, boss in zip(clips["bosses"], group["bosses"], strict=True):
+                key = group["difficulty"], boss["k"]
+                inspected.add(key)
+                with self.subTest(key=key):
+                    rows = boss["rows"]
+                    self.assertEqual((rows[0]["s"], rows[0]["a"]), (0, 0))
+                    self.assertAlmostEqual(rows[-1]["e"], old["times"][1], places=4)
+                    self.assertEqual(rows[-1]["b"], boss["times"][0])
+                    self.assertEqual([r["original"] for r in rows if "original" in r],
+                                     list(range(len(old["rows"]))))
+                    self.assertEqual(boss["cycles"], [i for i, r in enumerate(rows)
+                                                      if not i or r["phase"] != rows[i-1]["phase"]])
+                    for i, row in enumerate(rows):
+                        self.assertLess(row["s"], row["e"])
+                        self.assertLess(0, row["split"])
+                        self.assertLess(row["split"], row["b"] - row["a"])
+                        if i:
+                            self.assertEqual(row["a"], rows[i-1]["b"])
+                            self.assertEqual(row["s"], rows[i-1]["e"] + row.get("skip", 0))
+                            self.assertGreaterEqual(row["s"], rows[i-1]["e"])
+                    for name in ("films", "live", "light"):
+                        for variant in ("lesson", "quiet"):
+                            self.assertNotEqual(boss[name][variant], old[name][variant])
+                        self.assertEqual(boss[name]["full"], old[name]["full"])
+                    self.assertEqual(boss["live"]["data"], old["live"]["data"])
+                    if key == ("mythic", 78):
+                        for transition in (76.874, 145.413, 173, 284, 294.431, 432.109, 583.616):
+                            self.assertTrue(any(r["s"] <= transition < r["e"] for r in rows))
+                        self.assertEqual(len(boss["cycles"]), 5)
+        self.assertTrue({(diff, k) for diff in ("heroic", "mythic")
+                         for k in (41, 50, 59, 64, 69, 71, 77, 78)} <= inspected)
+
     def test_arena_materials_have_visible_color(self):
         """透明通道不能让场地贴图转码后丢失整张颜色。"""
         try:

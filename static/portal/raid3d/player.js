@@ -437,6 +437,28 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     function paint() {
       if (mode) {
         poses = fullFrame(engine, ctx, t, dt, seek);
+      } else if (boss.cycles) {
+        // 阶段课与视频共用时间映射，跨机制照常推进相机，只有跳过重复轮才重置。
+        let i = chapter;
+        const rows = boss.rows;
+        while (i > 0 && t < rows[i].a) i--;
+        while (i + 1 < rows.length && t >= rows[i].b) i++;
+        const r = rows[i];
+        const time = r.s + (r.e - r.s) * clamp((t - r.a) / (r.b - r.a), 0, 1);
+        const cut = drawn !== i && (drawn !== i - 1 || r.skip);
+        poses = fullFrame(engine, ctx, time, dt, seek || !!cut);
+        drawn = i;
+        const caption = r.lines[Number(t - r.a >= r.split)];
+        ctx.save();
+        ctx.font = '600 25px "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const size = Math.min(width - 48, ctx.measureText(caption).width + 30);
+        ctx.fillStyle = '#07111eef';
+        ctx.fillRect((width - size) / 2, 564, size, 44);
+        ctx.fillStyle = '#fff';
+        ctx.fillText(caption, width / 2, 586, size - 20);
+        ctx.restore();
       } else {
         // 用逐帧时间确定讲解段落，避免播放器的章节事件晚一帧。
         const f = t * 30, rows = tracks.cuts;
@@ -986,7 +1008,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       boss.k === 78 ? import('./ultrax.js?v=live14') : null,
     ]);
     if (signal.aborted) return;
-    if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== boss.rows.length)
+    if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== (boss.clipCount ?? boss.rows.length))
       throw Error('场景与章节不匹配');
     tracks = data;
     onProgress('正在初始化机制练习…');
@@ -1081,7 +1103,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       if (mode === nextMode && chapter === index) return;
       if (dead || (currentTask && mode !== nextMode)) return;
       // 完整录像播放越过章节标题时战斗并未跳转，保留已吃到的毒层和技能冷却。
-      if (!mode || mode !== nextMode) {
+      if ((!mode && !boss.cycles) || mode !== nextMode) {
         resetHits();
         snap = true;
       }

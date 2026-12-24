@@ -12,11 +12,12 @@ from django.views.decorators.http import require_GET, require_safe
 
 from botend.services.raid_replay_media import media_segment, video_download_url
 from botend.services.raid_replay_catalog import (
-    ASSETS_3D_CATALOG, CATALOG, assets_3d, attach_light, attach_live, playback, public_base,
+    ASSETS_3D_CATALOG, CATALOG, apply_courses, assets_3d, attach_light, attach_live, playback, public_base,
 )
 
 LIVE_CATALOG = CATALOG.with_name('raid_replay_live.json')
 LIGHT_CATALOG = CATALOG.with_name('raid_replay_light.json')
+COURSES = CATALOG.with_name('raid_replay_cycles.json')
 
 
 def raid3d_assets():
@@ -28,21 +29,30 @@ def raid3d_assets():
     return assets_3d(config, manifest)
 
 
-def catalog():
+def catalog(*, clips_only=False):
     config = getattr(settings, "OSS_CONFIG", {}) or {}
     try:
-        groups = playback(json.loads(CATALOG.read_bytes()), config)
+        groups = json.loads(CATALOG.read_bytes())
     except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError):
         raise Http404 from None
     try:
         manifest = json.loads(LIVE_CATALOG.read_bytes())
     except (OSError, ValueError, RecursionError):
         manifest = {}
-    attach_live(groups, config, manifest)
     try:
         light = json.loads(LIGHT_CATALOG.read_bytes())
     except (OSError, ValueError, RecursionError):
         light = {}
+    try:
+        courses = json.loads(COURSES.read_bytes())
+    except (OSError, ValueError):
+        courses = {}
+    try:
+        apply_courses(groups, manifest, light, courses, clips_only=clips_only)
+        playback(groups, config)
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+        raise Http404 from None
+    attach_live(groups, config, manifest)
     attach_light(groups, light)
     return groups
 
@@ -52,7 +62,7 @@ def catalog():
 @require_safe
 def index(request):
     response = render(request, "portal/raid_replays.html", {
-        "replay_groups": catalog(),
+        "replay_groups": catalog(clips_only=request.GET.get("clips") == "1"),
         "raid3d_assets": raid3d_assets(),
     })
     response["X-Robots-Tag"] = "noindex, nofollow, noarchive"
@@ -66,7 +76,7 @@ def download(request, raid, difficulty, boss_id, variant):
     labels = {"lesson": "机制教学", "quiet": "机制教学（无旁白）", "full": "完整录像"}
     if variant not in labels:
         raise Http404
-    for group in catalog():
+    for group in catalog(clips_only=request.GET.get("clips") == "1"):
         if (group["raid"], group["difficulty"]) != (raid, difficulty):
             continue
         for boss in group["bosses"]:
@@ -88,7 +98,7 @@ def media(request, digest):
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         return HttpResponse(status=404)
     try:
-        groups = catalog()
+        groups = catalog() + catalog(clips_only=True)
     except Http404:
         return HttpResponse(status=404)
     for group in groups:
