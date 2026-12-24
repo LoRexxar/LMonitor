@@ -2,7 +2,8 @@ import * as THREE from './three.module.min.js';
 import { GLTFLoader } from './GLTFLoader.js';
 import * as SkeletonUtils from './SkeletonUtils.js';
 
-const ASSET_VER = 'v2';
+// OSS 按内容寻址。静态回退也要让浏览器避开旧版错面的团员模型。
+const assetVersion = name => name.startsWith('hero_') && name.endsWith('.glb') ? 'v3' : 'v2';
 const CACHE_NAME = 'wowdaily-raid3d-glb-v2';
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -396,7 +397,7 @@ export async function attachReal3dSkin(engine, scanned, {
   const glowTex = createGlowTexture();
 
   const urlFor = (filename) =>
-    (assetMap && typeof assetMap[filename] === 'string' && assetMap[filename]) || `${base}${filename}?v=${ASSET_VER}`;
+    (assetMap && typeof assetMap[filename] === 'string' && assetMap[filename]) || `${base}${filename}?v=${assetVersion(filename)}`;
 
   const parsedMap = new Map();
   async function loadGlb(filename) {

@@ -1,8 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 
 const root = new URL('../../../static/portal/raid3d/', import.meta.url);
+
+test('团员模型的三角形与顶点顺序匹配，避免整个人物被跨身长边拉成团', async () => {
+  const dir = new URL('assets/', root);
+  const heroes = (await readdir(dir)).filter(name => /^hero_.*\.glb$/.test(name));
+  assert.equal(heroes.length, 9);
+  for (const name of heroes) {
+    const data = await readFile(new URL(name, dir));
+    const end = 20 + data.readUInt32LE(12);
+    const gltf = JSON.parse(data.toString('utf8', 20, end));
+    function values(id, type, ArrayType, width) {
+      const a = gltf.accessors[id], view = gltf.bufferViews[a.bufferView];
+      assert.equal(a.componentType, type, name);
+      assert.equal(view.byteStride || width * ArrayType.BYTES_PER_ELEMENT, width * ArrayType.BYTES_PER_ELEMENT);
+      const offset = data.byteOffset + end + 8 + (view.byteOffset || 0) + (a.byteOffset || 0);
+      return new ArrayType(data.buffer, offset, a.count * width);
+    }
+    for (const mesh of gltf.meshes) {
+      for (const part of mesh.primitives) {
+        const id = part.attributes.POSITION;
+        const xyz = values(id, 5126, Float32Array, 3);
+        const indices = values(part.indices, 5123, Uint16Array, 1);
+        const height = gltf.accessors[id].max[1] - gltf.accessors[id].min[1];
+        assert.ok(indices.length > 0 && indices.length % 3 === 0, name);
+        // 原始九套网格最长边为身高的 21.95%，错序后会出现接近整个身高的边。
+        for (let i = 0; i < indices.length; i++) {
+          const a = indices[i] * 3, b = indices[i % 3 === 2 ? i - 2 : i + 1] * 3;
+          const edge = Math.hypot(xyz[a] - xyz[b], xyz[a+1] - xyz[b+1], xyz[a+2] - xyz[b+2]);
+          assert.ok(edge < height * 0.25, `${name} 面 ${Math.floor(i / 3)} 边长异常`);
+        }
+      }
+    }
+  }
+});
+
 const skinSrc = (await readFile(new URL('wow3d-skin.js', root), 'utf8'))
   .replace(/import \* as THREE from '\.\/three\.module\.min\.js';/, 'const THREE = {};')
   .replace(/import \{ GLTFLoader \} from '\.\/GLTFLoader\.js';/, 'const GLTFLoader = class {};')
