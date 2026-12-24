@@ -14,6 +14,13 @@ from unittest.mock import MagicMock, patch
 from django.test import SimpleTestCase
 
 
+def _command_output(stdout, options):
+    text_mode = any(options.get(key) for key in ('text', 'universal_newlines', 'encoding', 'errors'))
+    if not text_mode:
+        stdout = stdout.encode('utf-8')
+    return MagicMock(returncode=0, stdout=stdout, stderr='' if text_mode else b'')
+
+
 class SimcAgentConsumerTests(SimpleTestCase):
     def write_token(self, values, token):
         token_path = Path(values['token_path'])
@@ -620,7 +627,7 @@ class SimcAgentConsumerTests(SimpleTestCase):
             )
             consumer = SimcAgentConsumer(AgentConfig.from_dict(values), transport=MagicMock())
 
-            def command_result(command, **_kwargs):
+            def command_result(command, **kwargs):
                 stdout = ''
                 if command[-3:] == ['config', '--get', 'remote.origin.url']:
                     stdout = 'https://github.com/simulationcraft/simc.git\n'
@@ -631,12 +638,12 @@ class SimcAgentConsumerTests(SimpleTestCase):
                 elif command[-2:] == ['rev-parse', 'origin/midnight']:
                     stdout = revision + '\n'
                 elif command[:2] == ['cmake', '--build']:
-                    candidate = Path(command[2]) / 'simc'
+                    candidate = Path(command[2]) / ('simc.exe' if os.name == 'nt' else 'simc')
                     candidate.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
                     candidate.chmod(0o755)
-                elif command[0].endswith('/simc') and len(command) == 1:
+                elif len(command) == 1 and Path(command[0]).name in ('simc', 'simc.exe'):
                     stdout = 'SimulationCraft 1200-01\n'
-                return MagicMock(returncode=0, stdout=stdout, stderr='')
+                return _command_output(stdout, kwargs)
 
             with patch('simc_agent_consumer.subprocess.run', side_effect=command_result) as run_command:
                 changed = consumer._maintain_simc(force=True)
@@ -661,7 +668,7 @@ class SimcAgentConsumerTests(SimpleTestCase):
             })
             consumer = SimcAgentConsumer(AgentConfig.from_dict(values), transport=MagicMock())
 
-            def command_result(command, **_kwargs):
+            def command_result(command, **kwargs):
                 stdout = ''
                 if command[-3:] == ['config', '--get', 'remote.origin.url']:
                     stdout = 'https://github.com/simulationcraft/simc.git\n'
@@ -681,7 +688,7 @@ class SimcAgentConsumerTests(SimpleTestCase):
                     candidate.chmod(0o755)
                 elif command[0].endswith('/simc') and len(command) == 1:
                     stdout = 'SimulationCraft 1200-01\n'
-                return MagicMock(returncode=0, stdout=stdout, stderr='')
+                return _command_output(stdout, kwargs)
 
             with patch('simc_agent_consumer.subprocess.run', side_effect=command_result) as run_command:
                 changed = consumer._maintain_simc(force=True)
@@ -755,7 +762,7 @@ class SimcAgentConsumerTests(SimpleTestCase):
             values['simc_source_path'] = str(source)
             consumer = SimcAgentConsumer(AgentConfig.from_dict(values), transport=MagicMock())
 
-            def command_result(command, **_kwargs):
+            def command_result(command, **kwargs):
                 stdout = ''
                 if command[-3:] == ['config', '--get', 'remote.origin.url']:
                     stdout = 'https://github.com/simulationcraft/simc.git\n'
@@ -773,7 +780,7 @@ class SimcAgentConsumerTests(SimpleTestCase):
                     candidate.write_bytes(b'MZ')
                 elif command[0].endswith('simc.exe') and len(command) == 1:
                     stdout = 'SimulationCraft 1200-01\n'
-                return MagicMock(returncode=0, stdout=stdout, stderr='')
+                return _command_output(stdout, kwargs)
 
             with patch('simc_agent_consumer._is_windows', return_value=True), \
                     patch('simc_agent_consumer.os.chmod') as chmod, \
@@ -809,7 +816,7 @@ class SimcAgentConsumerTests(SimpleTestCase):
             checkout = ['git', '-C', str(source), 'checkout', '--no-overwrite-ignore',
                         '-B', 'midnight', required_revision]
 
-            def command_result(command, **_kwargs):
+            def command_result(command, **kwargs):
                 stdout = ''
                 if command[:2] == ['git', 'clone']:
                     (source / '.git').mkdir(parents=True)
@@ -828,7 +835,7 @@ class SimcAgentConsumerTests(SimpleTestCase):
                     candidate.chmod(0o755)
                 elif len(command) == 1 and Path(command[0]).name == _simc_binary_name():
                     stdout = 'SimulationCraft 1200-01\n'
-                return MagicMock(returncode=0, stdout=stdout, stderr='')
+                return _command_output(stdout, kwargs)
 
             with patch('simc_agent_consumer.subprocess.run', side_effect=command_result) as run_command:
                 changed = consumer._maintain_simc(
@@ -1140,7 +1147,7 @@ class SimcAgentConsumerTests(SimpleTestCase):
                     stdout = ('b' * 40) + '\n'
                 elif command[-4:] == ['merge-base', '--is-ancestor', 'b' * 40, 'b' * 40]:
                     stdout = ''
-                return MagicMock(returncode=0, stdout=stdout, stderr='')
+                return _command_output(stdout, kwargs)
 
             with patch('simc_agent_consumer.__file__', str(Path(root) / 'simc_agent_consumer.py')), patch(
                 'simc_agent_consumer.agent_revision', return_value='b' * 40,
@@ -1208,11 +1215,11 @@ class SimcAgentConsumerTests(SimpleTestCase):
             )
             consumer = SimcAgentConsumer(AgentConfig.from_dict(values), transport=MagicMock())
 
-            def git_result(command, **_kwargs):
+            def git_result(command, **kwargs):
                 stdout = 'https://example.invalid/untrusted.git\n' if command[-3:] == [
                     'config', '--get', 'remote.origin.url',
                 ] else ''
-                return MagicMock(returncode=0, stdout=stdout, stderr='')
+                return _command_output(stdout, kwargs)
 
             with patch('simc_agent_consumer.__file__', str(Path(root) / 'simc_agent_consumer.py')), patch(
                 'simc_agent_consumer.subprocess.run', side_effect=git_result,
