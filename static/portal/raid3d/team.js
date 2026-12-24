@@ -1,4 +1,4 @@
-import {createGuide} from './assignments.js?v=live14';
+import {createGuide} from './assignments.js?v=live15';
 import {eggContact,pickupTime} from './egg-contact.js?v=live14';
 
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z);

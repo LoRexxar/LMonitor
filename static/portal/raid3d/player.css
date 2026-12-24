@@ -234,7 +234,21 @@
   gap: 6px;
 }
 .raid3d-picker header { justify-content: space-between; }
-.raid3d-roles { display: flex; gap: 5px; }
+.raid3d-roles, .raid3d-format { display: flex; gap: 5px; flex: none; }
+.raid-guide .raid3d-format {
+  border-bottom: 1px solid #c4e3ff40;
+}
+.raid-guide .raid3d-format button {
+  flex: 1;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: #b4c9da;
+}
+.raid-guide .raid3d-format button[aria-pressed=true] {
+  color: #84ead0;
+  border-color: currentColor;
+  font-weight: 700;
+}
 .raid-guide .raid3d-roles button {
   flex: 1;
   background: #20364b;

@@ -104,6 +104,21 @@
     }
     if (scene?.groups && role) {
       const groups = scene.groups;
+      if (groups[0]?.phase !== undefined) {
+        $('#lesson h2').textContent = roles[role]+' · 阶段连练';
+        const actor = groups.find(g=>g.route)?.route.actor;
+        $('.counter').textContent = actor ? actor+' 号' : '选择队员';
+        list.innerHTML = groups.map((g,n) =>
+          '<button class="phase cycle" data-task="'+g.id+'"><b>'+String(n+1).padStart(2,'0')+'</b>'+
+          escapeText(g.label)+'</button>'+
+          (g.items.map(item=>'<button class="chapter" data-route-id="'+g.id+'" data-task="'+escapeText(item.id)+
+            '"><time>'+fmt(item.at/1000)+'</time><span class="txt"><strong>'+escapeText(item.label)+(item.hits>1?' ×'+item.hits:'')+
+            '</strong><small>'+escapeText(item.hint)+'</small></span></button>').join('') ||
+            '<div class="phase">'+(g.route ? '跟随团队走位，避开地面危险' : '请选择其他队员')+'</div>')
+        ).join('');
+        lastPaint=-1;
+        return;
+      }
       $('#lesson h2').textContent = roles[role]+'分工';
       $('.counter').textContent = groups.length+' 种 · '+groups.reduce((n,g)=>n+g.items.length,0)+' 次';
       list.innerHTML = groups.map(group =>
@@ -1085,7 +1100,7 @@
   };
   list.onclick = (e) => {
     const b = e.target.closest('button');
-    if (b?.dataset.task) scene?.engine.pick(role-1,b.dataset.task);
+    if (b?.dataset.task) scene?.engine.pick(role-1,b.dataset.routeId || b.dataset.task);
     else if (b) go(+b.dataset.i);
   };
   $('#cycleJump').onchange = e => go(Number(e.target.value));
@@ -1210,7 +1225,7 @@
     }
   });
   onMedia('error', () => { if (v.error) mediaError(); });
-  onMedia('loadedmetadata', () => (v.playbackRate = +$('#rate').value));
+  onMedia('loadedmetadata', () => (v.playbackRate = savedRate === null ? +$('#rate').value : practiceRate));
   onMedia('seeked loadeddata', () => {
     if (source && !v.seeking && v.readyState >= 2) {
       source.loaded = true;

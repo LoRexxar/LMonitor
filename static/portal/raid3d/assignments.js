@@ -514,14 +514,94 @@ export function linkedTasks(task,groups,actor,start,end) {
   return pending.sort((a,b)=>a.open-b.open);
 }
 
-export function createPractice(task, groups, engine, begin) {
+// 阶段沿用连讲的原战斗秒数。一次只接管同一个队员，跨界的点名留到实际结算。
+export function buildPhaseRoutes(boss,groups,{D,pose},members) {
+  const byActor=new Map(members.map(id=>[id,[]]));
+  for (const group of groups) for (const item of group.items) {
+    // 普通集火仍由自动攻击负责，单项练习才额外要求按键锁定首领。
+    if (item.type!=='burst') byActor.get(item.actor)?.push({...item,label:group.label});
+  }
+  return boss.cycles.map((first,phase)=>{
+    const next=boss.cycles[phase+1];
+    const rows=boss.rows.slice(first,next);
+    const start=Math.round(rows[0].s*1000);
+    const end=next==null ? D.duration : Math.round(boss.rows[next].s*1000);
+    const label=rows[0].phase, routes=[];
+    for (const [actor,items] of byActor) {
+      const steps=[];
+      for (const item of items.filter(i=>i.at>=start && i.at<end).sort((a,b)=>a.at-b.at)) {
+        // 范围攻击可在同轮命中多个卵盾，单人只选一个转火目标，优先自己将接走的卵。
+        if (item.type==='shield') {
+          const same=steps.findIndex(i=>i.type==='shield' && i.end>item.at);
+          if (same>=0) {
+            if (item.handoff) steps[same]=item;
+            continue;
+          }
+        }
+        steps.push(item);
+      }
+      steps.sort((a,b)=>a.at-b.at);
+      let from=Math.min(start,...steps.map(i=>i.start));
+      const until=Math.min(D.duration,Math.max(end,...steps.map(i=>i.end)));
+      const path=D.tracks[actor];
+      // 开怪首个坐标晚于零点时，和回放一样用首帧站位，不能跳过已出现的点名。
+      const p=pose(path,Math.max(from,path[0][0]));
+      if (p.hp<=0 || p.stale) {
+        // 转场时已阵亡的队员只从本阶段真实恢复行动的位置接管。
+        const resume=path.find(r=>r[0]>from && r[4]>0);
+        if (!resume || resume[0]>=(steps[0]?.at ?? until)) continue;
+        from=resume[0];
+      }
+      // 一秒内同名的多次踩水滴等合在一条提示中，命中判定仍逐次执行。
+      const cues=[];
+      for (const step of steps) {
+        const last=cues.at(-1);
+        if (step.impact && last?.type===step.type && step.at-last.at<1000) {
+          last.hits++;
+          step.cueId=last.id;
+        } else cues.push({...step,hits:1});
+      }
+      routes.push({id:'phase-'+phase+'-'+actor,phase,name:label,actor,steps,cues,rows,
+        at:start,start:from,end:until,hint:rows[0].tip});
+    }
+    routes.sort((a,b)=>b.steps.length-a.steps.length || a.actor-b.actor);
+    return {label,start,end,routes};
+  });
+}
+
+// 连练始终走全程音轨。只压缩教学已标出的空档，危险预警、转阶段和移动前恢复原速。
+function phasePace(task,engine,zones) {
+  const blocked=[
+    ...engine.D.phases.map(([t])=>[t-5000,t+5000]),
+    ...engine.D.casts.map(([a,b])=>[a-3000,b+1000]),
+    ...zones.map(z=>[z.start-3000,z.end+1000]),
+    ...task.steps.map(i=>[i.start-3000,i.end+1000]),
+  ].filter(([a,b])=>a<task.end && b>task.start);
+  const windows=[];
+  for (const row of task.rows) {
+    if (row.skip) windows.push([(row.s-row.skip)*1000,row.s*1000]);
+    if (row.e-row.s>1.6*(row.b-row.a)) windows.push([row.s*1000,row.e*1000]);
+  }
+  let gaps=windows.map(([a,b])=>[Math.max(task.start+3000,a),Math.min(task.end-3000,b)]);
+  for (const [a,b] of blocked) {
+    if (!gaps.length) break;
+    gaps=gaps.flatMap(([s,e])=>[[s,Math.min(e,a)],[Math.max(s,b),e]]).filter(([s,e])=>e-s>=3000);
+  }
+  return t=>gaps.some(([a,b])=>t>=a && t<b) && !engine.G.keys.size && !engine.G.hero.speed ? 1.6 : 1;
+}
+
+export function createPractice(task, groups, engine, begin, zones=[]) {
   const {G}=engine;
-  const main=task && createGuide(task,engine);
-  const primary=main?.state;
+  const phase=task?.steps;
+  const pace=phase && phasePace(task,engine,zones);
+  const main=task && !phase ? createGuide(task,engine) : null;
+  const primary=phase ? {} : main?.state;
   const free={free:true};
-  const pending=linkedTasks(task,groups,G.selected,task?.start ?? begin,task?.end ?? engine.D.duration);
+  const pending=phase ? phase.map(item=>({item,open:item.start,due:item.impact ? item.at : item.due ?? item.enter ?? item.end}))
+    .sort((a,b)=>a.open-b.open) : linkedTasks(task,groups,G.selected,task?.start ?? begin,task?.end ?? engine.D.duration);
   const active=[];
   let index=0, result, extra='', completed=0, pinned, delivery='';
+  let rate=main?.rate ?? 1, current;
   const lead=main && {item:task,guide:main};
   function prepare(t) {
     if (result) return;
@@ -535,6 +615,12 @@ export function createPractice(task, groups, engine, begin) {
     const rows=lead && !main.result ? [lead,...active] : active;
     const egg=rows.find(r=>r.item.egg);
     const orb=rows.find(r=>r.item.ball);
+    if (phase) {
+      shared.focus=active.find(r=>r.guide.state.focus)?.guide.state.focus;
+      shared.taunted=active.some(r=>r.guide.state.taunted);
+      if (shared.egg!==egg?.item.id) shared.carried=shared.nearCarrier=false;
+      rate=active.length ? Math.min(...active.map(r=>r.guide.rate)) : pace(t);
+    }
     shared.egg=egg?.item.id;
     shared.pair=rows.some(r=>r.item.type==='pair');
     shared.flight=rows.find(r=>r.item.flight)?.item.flight;
@@ -569,7 +655,7 @@ export function createPractice(task, groups, engine, begin) {
       }
       index=pending.length;
     }
-    let next;
+    let next, second;
     for (let i=0;i<active.length;) {
       const row=active[i], {item,guide}=row;
       if (item.egg) Object.assign(guide.state,{carried:primary.carried,nearCarrier:primary.nearCarrier});
@@ -588,8 +674,26 @@ export function createPractice(task, groups, engine, begin) {
         active.splice(i,1);
         continue;
       }
-      if (!next || row.due<next.due) next={...row,cue};
+      if (!next || row.due<next.due) {
+        second=next;
+        next={...row,cue};
+      } else if (!second || row.due<second.due) second={...row,cue};
       i++;
+    }
+    if (phase) {
+      current=next?.item;
+      extra=second && second.item.label!==current.label ? second.item.label+' · '+second.cue : '';
+      if (t>=task.end) {
+        result=completed===phase.length
+          ? {status:'success',reason:completed ? '存活至阶段结束，已完成 '+completed+' 项分工。' : '已存活至阶段结束。'}
+          : {status:'failure',reason:'阶段结束时仍有分工未完成。'};
+        return result.reason;
+      }
+      if (next) return next.item.label+' · '+next.cue;
+      const upcoming=pending[index]?.item;
+      const row=task.rows.findLast(r=>r.s*1000<=t);
+      const tip=row && t<row.e*1000 ? row.acts[engine.kind(task.actor)] || row.tip : '跟随团队走位，避开地面危险';
+      return (upcoming ? Math.ceil((upcoming.at-t)/1000)+' 秒后 · '+upcoming.label : '存活至转场或结束')+' · '+tip;
     }
     if (pinned && !active.length) {
       const details=delivery || '已同时完成 '+completed+' 项机制。';
@@ -599,8 +703,9 @@ export function createPractice(task, groups, engine, begin) {
     extra=next ? (next.item.type==='taunt'?'换嘲接怪':next.item.name)+' · '+next.cue : '';
     return main?.result ? '主目标完成，继续处理同时发生的机制' : text;
   }
-  const control=()=>main?.action ? main : active.find(row=>row.guide.action)?.guide;
-  return {prepare,draw,onHit,act:()=>control()?.act(),rate:main?.rate ?? 1,
+  const control=()=>main?.action ? main : (active.find(row=>row.guide.ready) || active.find(row=>row.guide.action))?.guide;
+  return {prepare,draw,onHit,act:()=>control()?.act(),get rate(){return rate;},
+    get current(){return current;},get completed(){return completed;},
     get extra(){return extra;}, get result(){return result;},
     get action(){return control()?.action;},get ready(){return control()?.ready;}};
 }

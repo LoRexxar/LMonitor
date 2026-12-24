@@ -10,7 +10,7 @@ const carrier = await readFile(new URL('egg-contact.js',modules));
 const {createEggCarry} = await import('data:text/javascript;base64,'+carrier.toString('base64'));
 const source = Buffer.from((await readFile(new URL('assignments.js',modules),'utf8'))
   .replace(/\.\/mechanics\.js\?v=\w+/,uri));
-const {buildAssignments, createGuide, createPractice} = await import('data:text/javascript;base64,' + source.toString('base64'));
+const {buildAssignments, buildPhaseRoutes, createGuide, createPractice} = await import('data:text/javascript;base64,' + source.toString('base64'));
 
 function groups(battle, level='mythic') {
   const d = {duration:60000, tracks:[[],[1],[2],[3]], marks:[], casts:[], ...battle};
@@ -105,6 +105,83 @@ function setup(role=0) {
       project() { this.z=2; }
     }};
 }
+
+function phaseFight() {
+  const e=setup();
+  Object.assign(e.D,{duration:30000,casts:[],phases:[[0,'开战'],[15000,'转场']]});
+  e.G.keys=new Set();
+  const boss={cycles:[0,2],rows:[
+    {phase:'接怪',s:0,e:5,a:0,b:3,acts:['进入正面']},
+    {phase:'接怪',s:10,e:15,a:3,b:8,skip:5,acts:[],tip:'小心脚下'},
+    {phase:'转场',s:15,e:30,a:8,b:14,acts:[],tip:'跟随团队'},
+  ]};
+  return {boss,e};
+}
+
+test('阶段从原战斗时钟取边界，保留开场点名、跨阶段结算和同一人的破盾接蛋',()=>{
+  const {e,boss}=phaseFight();
+  const item={actor:1,start:0,end:1900,at:100,id:'opening',type:'egg',egg:true};
+  const shell={...item,egg:false,id:'one',type:'shield',at:4000,end:9000};
+  const groups=[{label:'分工',items:[
+    item,shell,{...shell,id:'mine',at:4200,handoff:'carry'},
+    {...item,id:'carry',at:12000,start:8000,end:17000},
+    {...item,id:'next',at:15000,start:11000,end:19000,actor:2},
+  ]}];
+  e.D.tracks[1][0][0]=850;
+  const [a,b]=buildPhaseRoutes(boss,groups,e,[1,2]);
+  assert.equal(a.routes[0].start,0);
+  assert.equal(a.routes[0].end,17000);
+  assert.deepEqual(a.routes[0].steps.map(i=>i.id),['opening','mine','carry']);
+  assert.deepEqual(b.routes[0].steps.map(i=>i.id),['next']);
+  assert.equal(b.routes[0].start,11000);
+  assert.equal(b.routes[1].steps.length,0);
+  assert.equal(groups[0].items.length,5);
+});
+
+test('阶段内连续两次换嘲，第一次成功不跳转，第二次必须独立处理，未到转场不通关',()=>{
+  const {e,boss}=phaseFight();
+  const item={actor:1,start:0,end:5200,at:3400,id:'first',type:'taunt',name:'首领'};
+  const groups=[{label:'换嘲',items:[item,{...item,id:'second',start:7000,at:11000,end:12800}]}];
+  const route=buildPhaseRoutes(boss,groups,e,[1])[0].routes[0];
+  for (const complete of [false,true]) {
+    const run=createPractice(route,groups,e);
+    const at=t=>{e.G.time=t;run.prepare(t);run.draw({});};
+    at(3400);
+    run.act();
+    at(5200);
+    assert.equal(run.completed,1);
+    assert.equal(run.result,undefined);
+    at(11000);
+    assert.equal(run.ready,true);
+    if (complete) run.act();
+    at(12800);
+    if (!complete) {
+      assert.equal(run.result.status,'failure');
+      assert.match(run.result.reason,/未及时换嘲/);
+      continue;
+    }
+    assert.equal(run.completed,2);
+    assert.equal(run.result,undefined);
+    at(15000);
+    assert.equal(run.result.status,'success');
+  }
+});
+
+test('无人点名仍练转场走位，危险和移动时禁止快进，阶段结尾才结算',()=>{
+  const {e,boss}=phaseFight();
+  const route=buildPhaseRoutes(boss,[],e,[1])[1].routes[0];
+  const run=createPractice(route,[],e,undefined,[{start:26000,end:27000}]);
+  const at=t=>{e.G.time=t;run.prepare(t);run.draw({});return run.rate;};
+  assert.equal(at(15500),1);
+  assert.equal(at(20100),1.6);
+  e.G.keys.add('KeyW');
+  assert.equal(at(20500),1);
+  e.G.keys.clear();
+  assert.equal(at(23000),1);
+  assert.equal(run.result,undefined);
+  at(30000);
+  assert.equal(run.result.status,'success');
+});
 
 test('按承伤记录生成换嘲训练，漏嘲、出圈均会团灭，重练后按每次撕咬检查', () => {
   const e=setup();

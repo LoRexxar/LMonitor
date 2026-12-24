@@ -1,6 +1,6 @@
-import {createTeam} from './team.js?v=live14';
+import {createTeam} from './team.js?v=live15';
 import {createCombat} from './combat.js?v=live14';
-import {buildAssignments, createPractice, linkedTasks} from './assignments.js?v=live14';
+import {buildAssignments, buildPhaseRoutes, createPractice, linkedTasks} from './assignments.js?v=live15';
 import {createLandings} from './mechanics.js?v=live14';
 import {createAvoidance} from './avoidance.js?v=live14';
 import {createHazards} from './hazards.js?v=live14';
@@ -88,7 +88,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   const mobile = compact();
   const interval = 1000 / (mobile ? 30 : 60);
   const scales = mobile ? [0.8, 0.65, 0.5] : [1, 0.8, 0.6];
-  let engine, tracks, poses, resizeObserver, raf = 0, failed = false;
+  let engine, tracks, poses, recorded, resizeObserver, raf = 0, failed = false;
   let style = initialStyle === 'pixel' ? 'pixel' : 'real3d';
   let skin = null, skinMod = null, skinLoading = null, baseSceneChildren = null;
   let mode = initialMode ? 1 : 0, chapter = clamp(initialChapter || 0, 0, Math.max(0, boss.rows.length - 1));
@@ -116,8 +116,13 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     </div>
     <div class="raid3d-picker" hidden>
       <section role="dialog" aria-label="分工练习" aria-modal="true">
-        <header><strong>选择职责</strong><button type="button" data-close>返回观战</button></header>
+        <header><strong>机制练习</strong><button type="button" data-close>返回观战</button></header>
+        <div class="raid3d-format" role="group" aria-label="练习方式" hidden>
+          <button type="button" data-route="phase">阶段连练</button>
+          <button type="button" data-route="single">单项练习</button>
+        </div>
         <div class="raid3d-roles" role="group" aria-label="职责"></div>
+        <div class="raid3d-launch" hidden><select data-phase aria-label="选择练习阶段"></select></div>
         <div class="raid3d-filters"></div>
         <p data-goal>先选择职责，再选择分工或自由走位。</p>
         <div class="raid3d-launch"><select data-instance aria-label="队员与出现时刻"></select>
@@ -159,9 +164,10 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   const parallel = find('.raid3d-parallel');
   const action = find('[data-act]'), combatText = find('[data-combat]');
   let currentTask, guide, closePicker, pickTask, exitPracticeFn, openPickerFn, assignments, combat, encounterState, started = false, locating = false, canAdvance = false;
+  let updatePhase;
   function settle(status, reason, name = currentTask?.name) {
     if (dead) return;
-    const titles = {success:'任务完成', failure:'任务失败', wipe:'团灭'};
+    const titles = {success:currentTask?.steps ? '阶段完成' : '任务完成', failure:'任务失败', wipe:'团灭'};
     death.dataset.status = status;
     find('#deathTitle').textContent = titles[status] || titles.failure;
     death.querySelector('b').textContent = name;
@@ -218,8 +224,9 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     dead = value;
     death.hidden = !value;
     find('[data-next]').hidden = !value || !currentTask || !canAdvance || death.dataset.status !== 'success';
+    find('[data-next]').textContent = currentTask?.steps ? '下一阶段' : '下一项';
     find('[data-change]').hidden = !value || !currentTask;
-    find('[data-retry]').firstChild.nodeValue = currentTask ? '重练 ' : '重试 ';
+    find('[data-retry]').firstChild.nodeValue = currentTask?.steps ? '重练本阶段 ' : currentTask ? '重练 ' : '重试 ';
     action.hidden = true;
     stage.inert = tools.inert = actions.inert = practice.inert = value;
     if (value) {
@@ -355,7 +362,9 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     if (!engine) return;
     const w = Math.min(host.clientWidth, host.clientHeight * width / height);
     root.style.width = w + 'px';
-    const top = mode ? 0 : 62, h = mode ? height : 524;
+    // 只有旧版特写的 picture() 在独立区域绘制标题和字幕。连讲字幕已叠在全幅 HUD 上。
+    const inset = !mode && !boss.cycles;
+    const top = inset ? 62 : 0, h = inset ? 524 : height;
     stage.style.top = (100 * top / height) + '%';
     stage.style.height = (100 * h / height) + '%';
     flash.style.top = stage.style.top;
@@ -408,12 +417,14 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       if (media.paused) return;
       if (t < currentTask.start / 1000 - 0.05 || t > currentTask.end / 1000) return settle('failure', '未能定位到练习起点，请重练。');
       started = true;
-      guide = createPractice(currentTask,assignments,engine);
+      guide = createPractice(currentTask,assignments,engine,undefined,hazards.zones);
       if (guide.rate<1) {
         onTraining(true,guide.rate);
         practice.querySelector('b').textContent += ' · 慢练';
       }
     }
+    // 长帧跨阶段时只结算本阶段最后一帧，避免下一轮伤害提前算入。
+    if (currentTask?.steps) t=Math.min(t,currentTask.end/1000);
     if (lastMode !== mode) {
       lastMode = mode;
       drawn = -1;
@@ -516,6 +527,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         if (text && hint.textContent !== text) hint.textContent = text;
         if (parallel.textContent!==guide.extra) parallel.textContent=guide.extra;
         parallel.hidden=!guide.extra;
+        if (currentTask?.steps) updatePhase();
         updateAction();
         if (guide.result) {
           if (!currentTask) retryTime=guide.result.start/1000;
@@ -582,14 +594,16 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     };
     function resume(retry) {
       if (!dead) return;
-      if (currentTask && retry) return train(position);
-      const time = retry ? retryTime : media.currentTime;
+      if (!retry) {
+        choose('auto');
+        onResume(media.currentTime);
+        return;
+      }
+      if (currentTask) return train(position);
       navigate();
-      if (retry) {
-        protectedUntil = time + 1.5;
-        stage.focus({preventScroll:true});
-      } else choose('auto');
-      onResume(time);
+      protectedUntil = retryTime + 1.5;
+      stage.focus({preventScroll:true});
+      onResume(retryTime);
     }
     listen(find('[data-retry]'), 'click', () => resume(true));
     listen(find('[data-watch]'), 'click', () => resume(false));
@@ -705,6 +719,18 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     const opener = find('[data-assignments]'), filters = find('.raid3d-filters');
     const instances = find('[data-instance]'), startButton = find('[data-start]');
     const actors = find('[data-actor]'), free = find('[data-free]'), goal = find('[data-goal]');
+    const format=find('.raid3d-format'), phases=find('[data-phase]');
+    let continuous=!!boss.cycles, phaseIndex=0, plans, itinerary, lastStep, lastTitle;
+    format.hidden=!boss.cycles;
+    if (boss.cycles) {
+      phases.replaceChildren(...boss.cycles.map((first,i)=>new Option(
+        (i+1)+' · '+boss.rows[first].phase+'　'+engine.clock(boss.rows[first].s*1000),i)));
+      for (const button of format.children) listen(button,'click',()=>{
+        continuous=button.dataset.route==='phase';
+        selectRole(role);
+      });
+      listen(phases,'change',()=>selectPhase(phases.selectedIndex,choices[instances.selectedIndex]?.item.actor));
+    }
     let choices = [], queue = [], position = 0, role = initialRole ?? null, groups = [];
     opener.hidden = false;
     opener.textContent = '换职责';
@@ -717,8 +743,36 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       listen(button, 'click', () => selectRole(index));
       find('.raid3d-roles').append(button);
     }
+    function selectPhase(index,actor) {
+      phases.selectedIndex=phaseIndex=index;
+      const routes=plans[index].routes;
+      choices=routes.map(item=>({item,group:plans[index]}));
+      instances.replaceChildren(...routes.map(item=>{
+        const tasks=[...new Set(item.steps.map(step=>step.label))];
+        const detail=tasks.length ? item.steps.length+' 项 · '+tasks.join('、') : '跟队避险';
+        return new Option(item.actor+' 号 · '+detail,item.id);
+      }));
+      if (!routes.length) instances.add(new Option(role===null ? '请选择职责' : '该阶段没有可接管的队员'));
+      instances.disabled=startButton.disabled=!routes.length;
+      instances.selectedIndex=Math.max(0,routes.findIndex(r=>r.actor===actor));
+      showGoal();
+    }
     function showGoal() {
       const item = choices[instances.selectedIndex]?.item;
+      if (continuous) {
+        if (item) actors.value=item.actor;
+        // 优先保持同一队员，若下阶段已阵亡或缺席则交给玩家重选。
+        itinerary=plans.map((plan,i)=>{
+          const route=plan.routes.find(r=>r.actor===item?.actor);
+          return {id:'phase-'+i,label:plan.label,phase:i,route,items:route?.cues || []};
+        });
+        onRole(role,itinerary,itinerary[phaseIndex].id);
+        const steps=item?.cues.map(s=>s.label+(s.hits>1?' ×'+s.hits:''));
+        goal.textContent=item ? engine.clock(item.start)+' – '+engine.clock(item.end)+' · '+
+          (steps.length ? steps.slice(0,4).join(' → ')+(steps.length>4?' 等 '+item.steps.length+' 项':'') : '跟队移动，存活至本阶段结束') :
+          role===null ? '选择职责和队员，连续处理整段机制。' : '请改选阶段或职责。';
+        return;
+      }
       onRole(role,groups,item?.id);
       goal.textContent = item?.hint || (role === null ? '先选职责，再练机制或自由走位。' : '勾选分工开始练习，也可指定队员自由走位。');
       if (item) {
@@ -741,8 +795,14 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       instances.selectedIndex = Math.max(0, choices.findIndex(c => c.item === previous));
       showGoal();
     }
-    function selectRole(index, itemId) {
+    function selectRole(index, itemId, actor) {
       role = index;
+      for (const button of format.children)
+        button.setAttribute('aria-pressed',String((button.dataset.route==='phase')===continuous));
+      phases.parentElement.hidden=!continuous;
+      filters.hidden=continuous;
+      startButton.textContent=continuous?'开始连练':'开始练习';
+      instances.setAttribute('aria-label',continuous?'接管队员与阶段任务':'队员与出现时刻');
       groups = assignments.map(group => ({...group, items:group.items.filter(item => kind(item.actor) === role)}))
         .filter(group => group.items.length);
       for (const button of find('.raid3d-roles').children)
@@ -753,6 +813,11 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       if (!members.length) actors.add(new Option(role === null ? '请选择职责' : '暂无队员'));
       filters.replaceChildren();
       choices = [];
+      if (continuous) {
+        plans=buildPhaseRoutes(boss,groups,{D:engine.D,pose:recorded},members);
+        selectPhase(phaseIndex,actor);
+        return;
+      }
       for (const group of groups) {
         const count = group.items.length;
         const label = document.createElement('label');
@@ -783,6 +848,11 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     function openPicker() { pickTask(role); }
     openPickerFn = openPicker;
     pickTask = (index, itemId) => {
+      const previous=currentTask?.actor ?? (continuous && !picker.hidden ? choices[instances.selectedIndex]?.item.actor : null);
+      if (continuous) {
+        phaseIndex=itemId ? itinerary.findIndex(g=>g.id===itemId)
+          : currentTask?.phase ?? (picker.hidden ? boss.rows[chapter].cycle : phaseIndex);
+      }
       if (!mode) onRequireFull?.();
       media.pause();
       releaseInputs();
@@ -791,7 +861,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       picker.hidden = false;
       opener.setAttribute('aria-expanded', 'true');
       onPracticeState?.(true);
-      selectRole(index,itemId);
+      selectRole(index,itemId,previous);
       (itemId ? startButton : find('[data-role][aria-pressed=true]') || find('[data-role]')).focus({preventScroll:true});
     };
     function watch() {
@@ -825,10 +895,24 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         }
       }
     });
+    updatePhase=()=>{
+      const progress=currentTask.steps.length ? guide.completed+'/'+currentTask.steps.length : '跟队避险';
+      const title=currentTask.actor+' 号 · 第 '+(position+1)+' 阶段 · '+progress+
+        (guide.rate<1?' · 慢练':guide.rate>1?' · 快进':'');
+      if (lastTitle!==title) {
+        practice.querySelector('b').textContent=lastTitle=title;
+        onTraining(true,guide.rate);
+      }
+      const step=guide.current?.cueId || guide.current?.id || itinerary[position].id;
+      if (step!==lastStep) {
+        onRole(role,itinerary,step);
+        lastStep=step;
+      }
+    };
     function train(index) {
       const {group, item} = queue[index];
       position = index;
-      canAdvance = index + 1 < queue.length;
+      canAdvance = !!queue[index+1];
       releaseInputs();
       choose(item.actor);
       media.pause();
@@ -838,7 +922,11 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       G.time = item.start;
       join();
       currentTask = item;
-      onRole(role,groups,item.id);
+      if (item.steps) {
+        lastStep=lastTitle=null;
+        phaseIndex=index;
+        onRole(role,itinerary,itinerary[index].id);
+      } else onRole(role,groups,item.id);
       locating = media.seeking;
       practice.querySelector('b').textContent = item.actor + ' 号 · ' + group.label;
       hint.textContent = item.hint;
@@ -856,8 +944,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     listen(startButton, 'click', () => {
       if (!choices.length || role === null) return;
       closePicker();
-      queue = choices;
-      train(instances.selectedIndex);
+      queue = continuous ? itinerary.map(group=>group.route && {group,item:group.route}) : choices;
+      train(continuous ? phaseIndex : instances.selectedIndex);
     });
     listen(find('[data-again]'), 'click', () => train(position));
     listen(find('[data-next]'), 'click', () => {
@@ -1020,7 +1108,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     engine = module.create(stage, hud, tracks);
     baseSceneChildren = engine.arena.children.slice();
     encounter?.prepareWaves(engine,difficulty);
-    const recorded=engine.pose;
+    recorded=engine.pose;
     avoidance = createAvoidance(engine);
     // 引擎导出只读。练习判定统一从同一个位置读取器采样，原始轨迹仍供回放使用。
     const byTrack=new WeakMap(engine.ids.map(id=>[engine.D.tracks[id],id]));
