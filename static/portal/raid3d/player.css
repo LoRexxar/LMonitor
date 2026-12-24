@@ -42,6 +42,21 @@
   box-shadow: 0 3px 10px #0003;
   transition: opacity .15s;
 }
+@media (hover: hover) and (pointer: fine) {
+  .raid-guide .raid3d-tools.resting:not(:hover):not(:focus-within) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+.raid-guide .raid3d-tools.split-view { top: 18%; }
+@container (min-width: 860px) {
+  .raid-guide .raid3d-tools {
+    left: 1.5%;
+    transform: none;
+    gap: 2px;
+    font-size: 12px;
+  }
+}
 .raid-guide .raid3d-view :is(button,select) {
   background: transparent;
   padding: 5px 9px;

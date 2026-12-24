@@ -4,11 +4,12 @@ import { readFile, readdir } from 'node:fs/promises';
 
 const root = new URL('../../../static/portal/raid3d/', import.meta.url);
 
-test('团员模型的三角形与顶点顺序匹配，避免整个人物被跨身长边拉成团', async () => {
+test('团员、探险者和小怪的三角形与顶点顺序匹配，避免整个人物被跨身长边拉成团', async () => {
   const dir = new URL('assets/', root);
   const heroes = (await readdir(dir)).filter(name => /^hero_.*\.glb$/.test(name));
   assert.equal(heroes.length, 9);
-  for (const name of heroes) {
+  const repaired = ['boss_explorer.glb', 'boss_morzahi.glb', 'add_amani.glb', 'add_jawae.glb'];
+  for (const name of [...heroes, ...repaired]) {
     const data = await readFile(new URL(name, dir));
     const end = 20 + data.readUInt32LE(12);
     const gltf = JSON.parse(data.toString('utf8', 20, end));
@@ -41,9 +42,34 @@ const skinSrc = (await readFile(new URL('wow3d-skin.js', root), 'utf8'))
   .replace(/import \* as THREE from '\.\/three\.module\.min\.js';/, 'const THREE = {};')
   .replace(/import \{ GLTFLoader \} from '\.\/GLTFLoader\.js';/, 'const GLTFLoader = class {};')
   .replace(/import \* as SkeletonUtils from '\.\/SkeletonUtils\.js';/, 'const SkeletonUtils = {};');
-const { supportsReal3d, scanVoxelScene } = await import(
-  'data:text/javascript;base64,' + Buffer.from(skinSrc).toString('base64')
+const { supportsReal3d, scanVoxelScene, actionTimeline, alignArena } = await import(
+  'data:text/javascript;base64,' + Buffer.from(skinSrc + '\nexport { actionTimeline, alignArena };').toString('base64')
 );
+
+test('攻击按记录时间分别驱动首领、分身和施法者，回退和跳转保持命中相位', () => {
+  const swings = actionTimeline([[8200, 3, 0], [4000, 5, 0, 31], [2000, 5, 0, 0]], 3);
+  assert.equal(swings(0, 8200, 400, 800), .5);
+  assert.equal(swings(0, 4000, 400, 800), -1);
+  assert.equal(swings(31, 4000, 400, 800), .5);
+  assert.equal(swings(0, 1600, 400, 800), 0);
+  assert.equal(swings(0, 2400, 400, 800), -1);
+  const casts = actionTimeline([[2, 8, 0, 275773, 0]], 1);
+  assert.equal(casts(8, 2, 290, 640), 290 / 640);
+  assert.equal(casts(0, 2, 290, 640), -1);
+});
+
+test('平台对齐日志边界，乌拉特克两翼与中央平台独立', () => {
+  const scale = {set(x, y, z) { Object.assign(this, {x, y, z}); }};
+  const center = {scale: {...scale}};
+  const root = {scale: {...scale}, position: {...scale}, getObjectByName: name => name === 'center_platform' && center};
+  alignArena(root, 78);
+  assert.equal(root.scale.x, undefined);
+  assert.ok(Math.abs(center.scale.x * 37.86 - 40.606) < .01);
+  assert.equal(center.scale.y, 1);
+  alignArena(root, 77);
+  assert.ok(Math.abs(48.62 * root.scale.x + root.position.x - 56.849) < .01);
+  assert.ok(Math.abs(-48.62 * root.scale.z + root.position.z + 54.528) < .01);
+});
 
 const shaderMesh = () => ({ isMesh: true, material: { isShaderMaterial: true } });
 const group = (name) => ({ isGroup: true, name, children: [] });
@@ -66,6 +92,8 @@ test('scanVoxelScene 正确识别标准 15 套场景的场地、NPC、团员与�
   const r2 = group('p2'), r2Sh = shadow('p2Sh');
   const ghost = line(6684649);
   const tether = line(0x4cf0a4);
+  const shots = {isInstancedMesh: true, geometry: {type: 'BoxGeometry'}, instanceMatrix: {count: 2900}};
+  const mechanic = {...shots, instanceMatrix: {count: 4096}};
   const children = [
     light, arenaFloor,
     shaderMesh(), shaderMesh(),
@@ -73,7 +101,7 @@ test('scanVoxelScene 正确识别标准 15 套场景的场地、NPC、团员与�
     shaderMesh(), shaderMesh(), group('target'),
     ...Array.from({ length: 200 }, shaderMesh),
     r1, r1Sh, r2, r2Sh,
-    ghost, tether,
+    ghost, tether, mechanic, {isSprite: true}, shots, {isSprite: true},
   ];
   const engine = {
     arena: { children },
@@ -91,6 +119,7 @@ test('scanVoxelScene 正确识别标准 15 套场景的场地、NPC、团员与�
   assert.equal(scanned.raiderEntries[1].group, r2);
   assert.deepEqual(scanned.ghostLines, [ghost]);
   assert.equal(children[2].material.polygonOffset, true);
+  assert.equal(scanned.shots, shots);
 });
 
 test('scanVoxelScene 兼容 mythic-41.js 118 贴花池与后置分身/小怪结构', () => {

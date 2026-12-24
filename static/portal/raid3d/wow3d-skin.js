@@ -3,7 +3,8 @@ import { GLTFLoader } from './GLTFLoader.js';
 import * as SkeletonUtils from './SkeletonUtils.js';
 
 // OSS 按内容寻址。静态回退也要避开旧版团员网格和场地材质。
-const assetVersion = name => /^(hero_|arena_).*\.glb$/.test(name) ? 'v3' : 'v2';
+const rebuiltModels = new Set(['boss_explorer.glb', 'boss_morzahi.glb', 'add_jawae.glb', 'add_amani.glb']);
+const assetVersion = name => rebuiltModels.has(name) ? 'v4' : /^(hero_|arena_).*\.glb$/.test(name) ? 'v3' : 'v2';
 const CACHE_NAME = 'wowdaily-raid3d-glb-v2';
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -27,7 +28,7 @@ const HERO_DEFS = {
 const BOSS_CONFIGS = {
   41: {
     arena: 'arena_41.glb',
-    haze: 0x426988, stone: 0xc3e6ff,
+    haze: 0x5681a0, stone: 0xc3e6ff,
     primaryFiles: ['boss_nekzali.glb'],
     rimColor: 0x8e6bff,
     abyssColor: 0x0c0f24,
@@ -42,7 +43,7 @@ const BOSS_CONFIGS = {
   },
   50: {
     arena: 'arena_50.glb',
-    haze: 0x859646, stone: 0xf6edcf,
+    haze: 0xa3986a, stone: 0xf6edcf,
     floor: { tile: 9, stone: 12, blend: 0.025 },
     primaryFiles: ['boss_blood.glb', 'boss_breath.glb'],
     rimColor: 0x62e8a0,
@@ -58,7 +59,7 @@ const BOSS_CONFIGS = {
   },
   59: {
     arena: 'arena_59.glb',
-    haze: 0x69658b, stone: 0xe5e7ff, moss: 15,
+    haze: 0x7e7d92, stone: 0xe5e7ff, moss: 15,
     primaryFiles: ['boss_vashnik.glb'],
     rimColor: 0x6cf286,
     abyssColor: 0x0a291a,
@@ -72,7 +73,9 @@ const BOSS_CONFIGS = {
   },
   64: {
     arena: 'arena_64.glb',
-    haze: 0x737f91, stone: 0xd7e6f5,
+    haze: 0x758386, stone: 0xd7e6f5,
+    paving: 3,
+    floor: { tile: 1, stone: 3, blend: 0.23 },
     primaryFiles: ['boss_explorer.glb'],
     rimColor: 0xf0c26c,
     abyssColor: 0x1c1812,
@@ -92,7 +95,7 @@ const BOSS_CONFIGS = {
   },
   69: {
     arena: 'arena_69.glb',
-    haze: 0x719867, stone: 0xe1f3d6,
+    haze: 0x73917a, stone: 0xe1f3d6,
     primaryFiles: ['boss_sszorak.glb'],
     rimColor: 0x5cf0a8,
     abyssColor: 0x0a261f,
@@ -104,8 +107,8 @@ const BOSS_CONFIGS = {
   },
   71: {
     arena: 'arena_71.glb',
-    haze: 0x97b868, stone: 0xe6edda,
-    pool: [0x517f26, 0xabdb61],
+    haze: 0x86a473, stone: 0xe6edda,
+    pool: [0x3c6529, 0xb8df66],
     primaryFiles: ['boss_vexhul.glb', 'boss_ithraz.glb'],
     rimColor: 0x68e8d0,
     models: {
@@ -119,8 +122,8 @@ const BOSS_CONFIGS = {
   },
   77: {
     arena: 'arena_77.glb',
-    haze: 0x777652, stone: 0xf1eccd,
-    floor: { tile: 14, stone: 5, blend: 0.42 },
+    haze: 0x827a5e, stone: 0xf1eccd,
+    floor: { tile: 14, stone: 5, blend: 0.13 },
     primaryFiles: ['boss_zuljan.glb', 'boss_malacrass.glb'],
     rimColor: 0xf0c258,
     abyssColor: 0x454328,
@@ -134,8 +137,8 @@ const BOSS_CONFIGS = {
   },
   78: {
     arena: 'arena_ulatek_mythic.glb',
-    haze: 0x658754, stone: 0xc4f2ec,
-    pool: [0x30580c, 0x92b820],
+    haze: 0x648378, stone: 0xc4f2ec,
+    pool: [0x275830, 0xa5ce35],
     primaryFiles: ['boss_ulatek.glb'],
     wingCutaway: true,
     rimColor: 0x4cf0a4,
@@ -168,11 +171,11 @@ function sceneLighting(scene, root, cfg) {
   const haze = new THREE.Color(cfg.haze);
   const sky = haze.clone().multiplyScalar(0.86);
   const fog = new THREE.Fog(haze, 12, 115);
-  const ambient = new THREE.HemisphereLight(0xeff6ff, 0xc5b9ae, 2.65);
-  ambient.groundColor.lerp(haze, 0.28);
-  const key = new THREE.DirectionalLight(0xfff0da, 2.48);
-  key.position.set(32, 48, 19);
-  const rim = new THREE.DirectionalLight(accent.lerp(new THREE.Color(0xb8ddff), 0.45), 1.42);
+  const ambient = new THREE.HemisphereLight(0xf2f5ff, 0xb7bdc7, 2.16);
+  ambient.groundColor.lerp(haze, 0.12);
+  const key = new THREE.DirectionalLight(0xfff3dc, 3.16);
+  key.position.set(-64, 120, 66);
+  const rim = new THREE.DirectionalLight(accent.lerp(new THREE.Color(0xc9e4ff), 0.78), 1.30);
   rim.position.set(-42, 21, -48);
   root.add(ambient, key, rim);
   return {
@@ -184,8 +187,8 @@ function sceneLighting(scene, root, cfg) {
     adjust(camera) {
       // 跟随镜头时压低远处墙体反差，全景抬高时把雾推到队伍背后。
       const height = Math.max(0, camera.position.y);
-      fog.near = 6 + height * 1.07;
-      fog.far = fog.near + 123 + height * 0.76;
+      fog.near = 16 + height * 1.07;
+      fog.far = fog.near + 138 + height * 0.76;
     },
   };
 }
@@ -195,7 +198,7 @@ function stoneInlay(shader, stone, blend = -1) {
   shader.uniforms.stone = {value: stone};
   shader.uniforms.tileBlend = {value: blend};
   shader.vertexShader = 'varying vec2 stoneUv;\n' + shader.vertexShader.replace(
-    '#include <uv_vertex>', '#include <uv_vertex>\nstoneUv = position.xz / 23.0;'
+    '#include <uv_vertex>', '#include <uv_vertex>\nstoneUv = position.xz / 22.0;'
   );
   shader.fragmentShader = 'uniform sampler2D stone; uniform float tileBlend; varying vec2 stoneUv;\n' + shader.fragmentShader.replace(
     '#include <map_fragment>',
@@ -203,6 +206,84 @@ function stoneInlay(shader, stone, blend = -1) {
      vec3 baseStone = texture2D(stone, stoneUv).rgb * diffuse;
      diffuseColor.rgb = mix(baseStone, diffuseColor.rgb, tileBlend < 0.0 ? diffuseColor.a : tileBlend);`
   );
+}
+
+// 使用原材质的细节层，远处由 mipmap 接管，不叠加固定屏幕噪点。
+function refineSurface(material, cutDepth, paving, reliefEnabled) {
+  const original = material.onBeforeCompile;
+  const key = material.customProgramCacheKey();
+  material.customProgramCacheKey = () => key + ':surface:' + paving;
+  material.onBeforeCompile = (shader, renderer) => {
+    original.call(material, shader, renderer);
+    shader.uniforms.cutDepth = cutDepth;
+    shader.uniforms.reliefEnabled = reliefEnabled;
+    shader.vertexShader = 'varying vec3 surfacePos;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\nsurfacePos = (modelMatrix * vec4(position, 1.0)).xyz;'
+    );
+    if (paving) {
+      // 探险者场地中的数段地砖被压进了同一小块 UV，用统一尺度消除横向拉伸。
+      shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>',
+        'diffuseColor *= texture2D(map, surfacePos.xz / 22.0);');
+    }
+    const source = shader.uniforms.stone ? 'stone' : 'map';
+    const uv = shader.uniforms.stone ? 'stoneUv' : paving ? '(surfacePos.xz / 22.0)' : 'vMapUv';
+    shader.fragmentShader = 'varying vec3 surfacePos; uniform float cutDepth; uniform bool reliefEnabled;\n' + shader.fragmentShader.replace(
+      '#include <clipping_planes_fragment>',
+      `#include <clipping_planes_fragment>
+       if (surfacePos.y > 2.35 && vViewPosition.z < cutDepth) discard;`
+    ).replace('#include <color_fragment>', `#include <color_fragment>
+      #ifdef USE_MAP
+        float nearWeight = 1.0 - smoothstep(18., 94., length(vViewPosition));
+        vec3 base = diffuseColor.rgb;
+        vec3 texel = texture2D(${source}, ${uv}).rgb;
+        vec3 blur = texture2D(${source}, ${uv}, 1.22).rgb;
+        vec3 edge = clamp((texel - blur) * 0.56, vec3(-0.055), vec3(0.055));
+        base += clamp(edge * diffuse, -base*.28, base*.41) * (.36+.64*nearWeight);
+        if (reliefEnabled) {
+          vec2 stonePos = surfacePos.xz + vec2(surfacePos.y, -surfacePos.y);
+          vec2 grainUv = mat2(.81,.59,-.59,.81) * stonePos / 6.2;
+          vec3 grain = texture2D(${source}, grainUv).rgb;
+          vec3 soft = texture2D(${source}, grainUv, 2.6).rgb;
+          float detail = dot((grain-soft)/(.15+soft), vec3(.24,.61,.15));
+          base *= 1. + clamp(detail, -.33, .33)*nearWeight*.67;
+        }
+        diffuseColor.rgb = base;
+      #endif`).replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      #ifdef USE_MAP
+        // 取同一表面的亮度斜率做浅浮雕。低清档仅保留贴图，不增加法线贴图请求。
+        if (reliefEnabled) {
+          float relief = dot(diffuseColor.rgb, vec3(.23,.62,.15));
+          vec3 dx = dFdx(-vViewPosition), dy = dFdy(-vViewPosition);
+          vec3 u = cross(dy, normal), v = cross(normal, dx);
+          float det = dot(dx, u);
+          vec3 slope = (u*dFdx(relief) + v*dFdy(relief)) * sign(det) / max(abs(det), .00001);
+          normal = normalize(normal - slope * (nearWeight*.24 / (1. + length(slope))));
+        }
+      #endif`);
+  };
+}
+
+// 仅对齐可见石台和战斗记录中的场地，不改变日志坐标、碰撞与技能范围。
+function alignArena(root, key) {
+  switch (Number(key)) {
+    case 41:
+      root.scale.x = 123.58 / 112.07;
+      break;
+    case 50:
+      root.scale.set(147 / 121.24, 1, 144.54 / 121.24);
+      root.position.x = 2;
+      break;
+    case 77:
+      root.scale.set(112.538 / 97.24, 1, 111.377 / 97.24);
+      root.position.set(0.58, 0, 1.16);
+      break;
+    case 78: {
+      // 两翼与中央平台独立建模，保留通道及内场原点。
+      const factor = 40.606 / 37.86;
+      root.getObjectByName('center_platform')?.scale.set(factor, 1, factor);
+      break;
+    }
+  }
 }
 
 // 场外毒池沿用原底面。用静态明暗表现液面，避免与移动的技能预警混淆。
@@ -215,16 +296,24 @@ function poolMaterial([dark, light]) {
   }
   const noise = new THREE.DataTexture(pixels, 64, 64, THREE.RedFormat);
   noise.wrapS = noise.wrapT = THREE.RepeatWrapping;
-  noise.magFilter = noise.minFilter = THREE.LinearFilter;
+  noise.generateMipmaps = true;
+  noise.minFilter = THREE.LinearMipmapLinearFilter;
+  noise.magFilter = THREE.LinearFilter;
   noise.needsUpdate = true;
   const mat = new THREE.MeshBasicMaterial({ map: noise, color: dark, toneMapped: false });
   mat.onBeforeCompile = shader => {
     shader.uniforms.glow = {value: new THREE.Color(light)};
     shader.fragmentShader = 'uniform vec3 glow;\n' + shader.fragmentShader.replace(
       '#include <map_fragment>',
-      `float ripple = 0.55 * texture2D(map, vMapUv).r + 0.3 * texture2D(map, vMapUv * 3.0).r
-                    + 0.15 * texture2D(map, vMapUv * 8.0).r;
-       diffuseColor.rgb = mix(diffuse, glow, smoothstep(0.04, 0.96, ripple));`
+      `vec2 st = vMapUv;
+       vec2 warp = vec2(texture2D(map, st*3.1).r, texture2D(map, st*2.8+vec2(.31,0.)).r)-.5;
+       vec2 uv = st + .006*warp;
+       float broad = texture2D(map, st).r*.52 + texture2D(map, uv*3.).r*.48;
+       float fine = texture2D(map, uv*8.).r*.7 + texture2D(map, uv*12.).r*.3;
+       float ripple = texture2D(map, uv*vec2(14.,39.)).r;
+       float foam = 1. - smoothstep(.005,.075,abs(.5-fine));
+       vec3 water = mix(diffuse, glow, smoothstep(.04,.95,broad*.67+fine*.19+.025));
+       diffuseColor.rgb = water + (.07*foam + .15*pow(ripple,4.))*glow;`
     );
   };
   return mat;
@@ -481,7 +570,10 @@ export function scanVoxelScene(engine, baseChildren = null) {
     }
   }
 
-  return { voxelArena, npcEntries, raiderEntries, ghostLines };
+  // 两版录像均在团员的投射物之后接辉光精灵，另一批方块是机制判定提示。
+  const shots = children.find((mesh, i) => mesh.isInstancedMesh && mesh.geometry?.type === 'BoxGeometry' &&
+    mesh.instanceMatrix.count === (legacy41 ? 1400 : 2900) && children[i + 1]?.isSprite);
+  return { voxelArena, npcEntries, raiderEntries, ghostLines, shots };
 }
 
 function heroKeyForSpec(specId, role, idx) {
@@ -493,9 +585,64 @@ function heroKeyForSpec(specId, role, idx) {
   return idx % 2 === 0 ? 'khadgar' : 'alleria';
 }
 
+// 保持引擎原有的批量绘制和每段轨迹的方向，只替换团员弹道的截面。
+function makeShotSkin(mesh) {
+  if (!mesh) return null;
+  const original = {geometry: mesh.geometry, material: mesh.material};
+  const geometry = new THREE.SphereGeometry(1, 8, 4);
+  const pos = geometry.attributes.position;
+  const color = new THREE.BufferAttribute(new Float32Array(pos.count * 4), 4);
+  for (let i = 0; i < pos.count; i++) {
+    const z = pos.getZ(i);
+    const radius = 0.48 + z * 0.19;
+    pos.setXYZ(i, pos.getX(i)*radius, pos.getY(i)*radius, z*0.94);
+    color.setXYZW(i, 1, 1, 1, 0.59 + z * 0.35);
+  }
+  geometry.setAttribute('color', color);
+  const material = new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, depthWrite: false, toneMapped: false,
+  });
+  return {
+    enable(on) {
+      mesh.geometry = on ? geometry : original.geometry;
+      mesh.material = on ? material : original.material;
+    },
+    dispose() {
+      this.enable(false);
+      geometry.dispose();
+      material.dispose();
+    },
+  };
+}
+
+// 按日志中的实际命中时间定位动作。随机跳转和倍速切换无需回放历史事件。
+function actionTimeline(rows, column) {
+  const byActor = new Map();
+  for (const row of rows || []) {
+    const id = row[column] ?? 0;
+    if (!byActor.has(id)) byActor.set(id, []);
+    byActor.get(id).push(row[0]);
+  }
+  for (const times of byActor.values()) times.sort((a, b) => a - b);
+  return (id, now, lead, duration) => {
+    const times = byActor.get(id);
+    if (!times) return -1;
+    let lo = 0, hi = times.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (times[mid] <= now + lead) lo = mid + 1;
+      else hi = mid;
+    }
+    if (!lo) return -1;
+    const phase = (now + lead - times[lo - 1]) / duration;
+    return phase < 1 ? phase : -1;
+  };
+}
+
 export async function attachReal3dSkin(engine, scanned, {
   assetBase = '/static/portal/raid3d/assets/',
   assetMap = null,
+  events = {},
   signal,
   canRefine = () => true,
   onProgress,
@@ -503,6 +650,8 @@ export async function attachReal3dSkin(engine, scanned, {
 } = {}) {
   const B = engine.D;
   const cfg = BOSS_CONFIGS[B.key];
+  const swingPhase = actionTimeline(events.swings, 3);
+  const spellPhase = actionTimeline(events.casts, 1);
   if (!cfg) throw new Error(`Boss ${B.key} does not have a Real 3D config`);
 
   const base = assetBase.endsWith('/') ? assetBase : assetBase + '/';
@@ -551,6 +700,10 @@ export async function attachReal3dSkin(engine, scanned, {
   const outerMats = [];
   const arena = parsedMap.get(cfg.arena);
   const arenaRoot = arena.scene;
+  alignArena(arenaRoot, B.key);
+  const cutDepth = {value: 0};
+  const reliefEnabled = {value: true};
+  const neutral = new THREE.Color(0xe8e5df);
   const inlay = cfg.floor || arena.parser.json.extras?.floorLayers;
   let stone, tile;
   arenaRoot.traverse(o => {
@@ -558,7 +711,7 @@ export async function attachReal3dSkin(engine, scanned, {
     o.receiveShadow = true;
     o.castShadow = false;
     if (o.material) {
-      o.material.color.set(cfg.stone);
+      o.material.color.set(cfg.stone).lerp(neutral, 0.42);
       o.material.roughness = 0.96;
       o.material.metalness = 0;
       tuneMat(o.material);
@@ -587,6 +740,12 @@ export async function attachReal3dSkin(engine, scanned, {
       }
     });
   }
+  const surfaces = new Set();
+  arenaRoot.traverse(o => { if (o.isMesh && o.material) surfaces.add(o.material); });
+  for (const material of surfaces) {
+    const paving = cfg.paving !== undefined && arena.parser.associations.get(material.map)?.textures === cfg.paving;
+    refineSurface(material, cutDepth, paving, reliefEnabled);
+  }
   skinRoot.add(arenaRoot);
 
   const boundaryOutline = createBoundaryOutline(B.map);
@@ -600,6 +759,7 @@ export async function attachReal3dSkin(engine, scanned, {
   skinRoot.add(abyssFloor);
 
   const lighting = sceneLighting(scene, skinRoot, cfg);
+  const shots = makeShotSkin(scanned.shots);
   const contacts = contactShadows(scanned.npcEntries.length + scanned.raiderEntries.length);
   skinRoot.add(contacts.mesh);
 
@@ -676,6 +836,14 @@ export async function attachReal3dSkin(engine, scanned, {
       curName = name;
       lastSwitch = nowSec;
     }
+    function playAt(name, phase, nowSec) {
+      const action = actions[name] || actions.Attack;
+      if (!action) return false;
+      // 命中后的收招也跟随媒体时间，不让短片段在低倍速时循环播放。
+      setAnim(action.getClip().name, nowSec, true, 0);
+      action.time = action.getClip().duration * phase;
+      return true;
+    }
     setAnim('Stand', 0, true, 1.0);
 
     let blocked = false;
@@ -704,7 +872,7 @@ export async function attachReal3dSkin(engine, scanned, {
     root.visible = false;
     skinRoot.add(root);
     const actor = {
-      root, model, mixer, setAnim, setBlocked,
+      root, model, mixer, setAnim, playAt, setBlocked,
       smoothYaw: null, isRunning: false,
       lastPos: new THREE.Vector3(), hasLast: false, smoothSpeed: 0,
     };
@@ -807,6 +975,7 @@ export async function attachReal3dSkin(engine, scanned, {
     if (disposed) return;
     skinRoot.visible = enabled;
     lighting.enable(enabled);
+    shots?.enable(enabled);
     for (const o of scanned.voxelArena) o.visible = !enabled;
     for (const e of scanned.npcEntries) {
       const mk = modelKeyForNpc(e);
@@ -952,6 +1121,9 @@ export async function attachReal3dSkin(engine, scanned, {
     }
 
     const simTime = engine.G.time;
+    // 只裁跟随镜头与团员之间的近景建筑，脚下地面和远景保持完整。
+    reliefEnabled.value = !!engine.G.fx;
+    cutDepth.value = engine.G.selected >= 0 && !engine.G.panels ? engine.G.dist : 0;
     if (cfg.wingCutaway) {
       const inWings = B.split && simTime >= B.split[0] && simTime < B.split[1];
       const camInWing = Math.abs(cam.position.x) > 46;
@@ -971,7 +1143,8 @@ export async function attachReal3dSkin(engine, scanned, {
     lastPerf = now;
     const simDeltaMs = lastSimTime >= 0 ? Math.abs(simTime - lastSimTime) : 0;
     const simAdvancing = simDeltaMs > 0.5 || (engine.G.mode === 'walk' && engine.G.hero?.speed > 0.01);
-    const animDt = simAdvancing ? realDt : 0;
+    // 跨段定位时完成一次淡入，暂停在命中帧也能直接看到新动作。
+    const animDt = simDeltaMs > 240 ? 0.11 : simAdvancing ? realDt : 0;
     const simDtSec = clamp(simDeltaMs * 0.001, 0.001, 0.1);
     lastSimTime = simTime;
     elapsedSec += realDt;
@@ -1038,7 +1211,10 @@ export async function attachReal3dSkin(engine, scanned, {
       const isDead = vg.rotation.x < -0.5;
       const casterId = i === 0 ? 0 : 30 + i;
       const isCasting = (B.casts || []).some(c => c[0] <= simTime && simTime < c[1] && c[4] === casterId && c[5] !== '点名');
-      actor.setAnim(isDead ? 'Death' : isCasting ? 'Cast' : actor.smoothSpeed > 1.8 ? 'Run' : 'Stand', elapsedSec, isDead);
+      const hit = swingPhase(casterId, simTime, 440, 910);
+      if (isDead || isCasting || hit < 0 || !actor.playAt('Attack', hit, elapsedSec)) {
+        actor.setAnim(isDead ? 'Death' : isCasting ? 'Cast' : actor.smoothSpeed > 1.8 ? 'Run' : 'Stand', elapsedSec, isDead);
+      }
       actor.setBlocked(!!vg.userData.blocked);
       actor.mixer.update(animDt);
     }
@@ -1088,7 +1264,10 @@ export async function attachReal3dSkin(engine, scanned, {
           const runRate = clamp(0.75 + r.actor.smoothSpeed * 0.06, 0.85, 1.35);
           r.actor.setAnim('Run', elapsedSec, false, runRate);
         } else {
-          r.actor.setAnim(r.role <= 1 ? 'Attack' : 'CastReady', elapsedSec, false, 1.0);
+          const cast = spellPhase(r.playerId, simTime, 290, 640);
+          if (r.role <= 1 || cast < 0 || !r.actor.playAt('Cast', cast, elapsedSec)) {
+            r.actor.setAnim(r.role <= 1 ? 'Attack' : 'CastReady', elapsedSec, false, 1.0);
+          }
         }
       }
       r.actor.setBlocked(false);
@@ -1141,6 +1320,7 @@ export async function attachReal3dSkin(engine, scanned, {
     document.removeEventListener('visibilitychange', hideDetail);
     renderer.render = origRendererRender;
     lighting.enable(false);
+    shots?.dispose();
     contacts.mesh.dispose();
     renderer.localClippingEnabled = origLocalClipping;
     renderer.toneMapping = origToneMapping;

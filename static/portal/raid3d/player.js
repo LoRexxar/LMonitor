@@ -96,7 +96,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   let quality = 0, lastDraw = 0, deadline = 0, activeUntil = 0;
   let sampleStart = 0, frames = 0, slow = 0, steady = 0;
   let frameMs = interval;
-  let buttonsDown = 0;
+  let buttonsDown = 0, toolsUntil = 0;
   const root = document.createElement('div');
   root.className = 'raid3d-view';
   root.innerHTML = `
@@ -281,8 +281,10 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     failed = true;
     onFailure(reason);
   };
-  const refresh = () => {
-    activeUntil = Math.max(activeUntil, performance.now() + 360);
+  const refresh = (assetReady = false) => {
+    // 异步模型到达仅需补画，避免在暂停观察时反复切回播放分辨率。
+    if (assetReady) deadline = 0;
+    else activeUntil = Math.max(activeUntil, performance.now() + 360);
     if (engine && !dead && !raf && !failed && !signal.aborted) raf = requestAnimationFrame(frame);
   };
   function syncStyleButton(loading = false) {
@@ -295,17 +297,18 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     if (skin) return skin;
     if (skinLoading) return skinLoading;
     skinLoading = (async () => {
-      skinMod ??= await import('./wow3d-skin.js?v=live20');
+      skinMod ??= await import('./wow3d-skin.js?v=live23');
       if (!skinMod.supportsReal3d(boss.k)) throw new Error('该首领暂未配置实景模型');
       const scanned = skinMod.scanVoxelScene(engine, baseSceneChildren);
       const attached = await skinMod.attachReal3dSkin(engine, scanned, {
         assetBase: assetBase || new URL('./assets/', import.meta.url).href,
         assetMap,
+        events: tracks.events,
         signal,
         canRefine: () => !dead && !failed && !media.seeking &&
           (media.paused || (media.readyState >= 3 && frameMs <= 1000 / (mobile ? 24 : 40))),
         onProgress: progressCb,
-        onAsyncReady: () => refresh(),
+        onAsyncReady: () => refresh(true),
       });
       if (signal.aborted) {
         attached.dispose();
@@ -358,7 +361,9 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     resetSample();
     fit();
   }
-  function fit() {
+  // 暂停且镜头静止后只加绘一次，拖动、恢复播放时立即归还像素预算。
+  let still = false;
+  function fit(redraw = true) {
     if (!engine) return;
     const w = Math.min(host.clientWidth, host.clientHeight * width / height);
     root.style.width = w + 'px';
@@ -370,11 +375,12 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     flash.style.top = stage.style.top;
     flash.style.height = stage.style.height;
     const maxDprScale = style === 'real3d' && !mobile ? 1.75 : 1.25;
-    const scale = scales[quality] * clamp(w * devicePixelRatio / width, 0.625, maxDprScale);
+    const effectiveDpr = still && style === 'real3d' ? Math.max(devicePixelRatio, 1.5) : devicePixelRatio;
+    const scale = scales[still ? 0 : quality] * clamp(w * effectiveDpr / width, 0.625, maxDprScale);
     engine.resize(Math.round(width * scale), Math.round(h * scale));
     // 只精简装饰性战斗粒子，首领施法、轨迹、地板和点名始终保留。
-    engine.G.fx = quality === 0;
-    refresh();
+    engine.G.fx = still || quality === 0;
+    if (redraw) refresh();
   }
   function resetSample() {
     frames = sampleStart = slow = steady = 0;
@@ -466,9 +472,10 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         ctx.textBaseline = 'middle';
         const size = Math.min(width - 48, ctx.measureText(caption).width + 30);
         ctx.fillStyle = '#07111eef';
-        ctx.fillRect((width - size) / 2, 564, size, 44);
+        const captionY = G.selected >= 0 && !G.panels ? 642 : 586;
+        ctx.fillRect((width - size) / 2, captionY - 22, size, 44);
         ctx.fillStyle = '#fff';
-        ctx.fillText(caption, width / 2, 586, size - 20);
+        ctx.fillText(caption, width / 2, captionY, size - 20);
         ctx.restore();
       } else {
         // 用逐帧时间确定讲解段落，避免播放器的章节事件晚一帧。
@@ -535,6 +542,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         }
       }
     }
+    tools.classList.toggle('split-view', Boolean(G.panels));
+    tools.classList.toggle('resting', !mobile && !currentTask && !media.paused && now > toolsUntil);
     lastDraw = now;
     snap = false;
   }
@@ -542,6 +551,13 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     raf = 0;
     if (signal.aborted || failed || dead || document.hidden) return;
     try {
+      const refine = !mobile && style === 'real3d' && media.paused && !media.seeking &&
+        !buttonsDown && now >= activeUntil && !engine.G.keys.size && !engine.G.stick.some(Boolean);
+      if (still !== refine) {
+        still = refine;
+        deadline = 0;
+        fit(false);
+      }
       if (now >= deadline - 1) {
         deadline = Math.max(deadline + interval, now + 0.5);
         if (now - lastDraw > interval * 2) deadline = now + interval;
@@ -653,6 +669,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       G.focus = G.focusId = null;
       G.wellView = 1;
       engine.select(custom ? Number(value) : -1);
+      if (custom && style === 'real3d' && G.selected >= 0) G.dist = Math.max(22, G.dist);
       G.manual = false;
       state(value);
     }
@@ -1093,7 +1110,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     const [module, data, encounter] = await Promise.all([
       import('./' + difficulty + '-' + boss.k + (boss.k === 78 ? '.js?v=live9' : '.js?v=live10')),
       loadTracks(trackResponse),
-      boss.k === 78 ? import('./ultrax.js?v=live14') : null,
+      boss.k === 78 ? import('./ultrax.js?v=live23') : null,
     ]);
     if (signal.aborted) return;
     if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== (boss.clipCount ?? boss.rows.length))
@@ -1141,6 +1158,14 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   function activate() {
     resetSample();
     controls();
+    const showTools = () => {
+      toolsUntil = performance.now() + 2600;
+      tools.classList.remove('resting');
+    };
+    showTools();
+    listen(root, 'pointermove', showTools, {passive: true});
+    listen(root, 'focusin', showTools);
+    listen(media, 'play', showTools);
     resizeObserver = new ResizeObserver(fit);
     resizeObserver.observe(host);
     for (const event of ['playing','play','pause','seeking','seeked','loadeddata','ended']) {

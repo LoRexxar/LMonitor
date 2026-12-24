@@ -35,16 +35,19 @@ function eggModel(arena,big){
 }
 const globes=new T.SphereGeometry(.65,8,6),glint=flat(0xe9ff9b),bubble=flat(0x9bcc0d),foam=flat(0xdfff49);
 const C=new T.Color();
-const ct=32, profile=[
+const ct=56, profile=[
  [-4.8,.05,0x264011],[-2.6,.15,0x375004],[-1.2,.7,0x415d08],[-.63,1.53,0x6d990a],[.09,2.12,0xbdf51c],[.68,2.1,0xeeff84],[1.03,1.66,0xc7f52c],[.87,1.09,0x719c08],[1.55,.38,0x8dc30b],[1.96,.1,0xc5f028]];
-const liquid=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide});
+const liquid=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,transparent:true,depthWrite:false,forceSinglePass:true});
 function crest(arena){
  const shape=new T.Group();arena.add(shape);
  const pos=new T.BufferAttribute(new Float32Array((ct+1)*profile.length*3),3);
- const rgb=new T.BufferAttribute(new Float32Array(pos.array.length),3),g=new T.BufferGeometry(),ndx=[];
+ const rgb=new T.BufferAttribute(new Float32Array((ct+1)*profile.length*4),4),g=new T.BufferGeometry(),ndx=[];
  for(let i=0;i<=ct;i++)for(let k=0;k<profile.length;k++){
   const n=i*profile.length+k;
-  C.set(profile[k][2]).multiplyScalar(i%4===0?.82:1);rgb.setXYZ(n,C.r,C.g,C.b);
+  const edge=Math.min(1,i/3,(ct-i)/3);
+  const alpha=k===0?0:k===1?.41:k===profile.length-1?.5:.97;
+  C.set(profile[k][2]).multiplyScalar(.94+.06*Math.sin(i*.91+k*.7));
+  rgb.setXYZW(n,C.r,C.g,C.b,alpha*(.25+.75*edge));
   if(k&&i){const m=n-profile.length;ndx.push(m-1,m,n,n,m-1,n-1)}
  }
  g.setAttribute('position',pos);g.setAttribute('color',rgb);g.setIndex(ndx);pos.setUsage(T.DynamicDrawUsage);
