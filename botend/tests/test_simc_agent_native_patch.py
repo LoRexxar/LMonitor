@@ -125,6 +125,84 @@ class SimcAgentNativePatchTests(SimpleTestCase):
             self.git('commit', '-m', value)
         self.git('update-ref', 'refs/remotes/origin/midnight', 'HEAD')
 
+    def fallback_patch(self, before=b'upstream'):
+        path = self.app / agent.SIMC_NATIVE_PATCH_COMPAT_FALLBACK
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = self.patch_path.read_bytes().replace(b'-# native: upstream', b'-# native: ' + before)
+        path.write_bytes(data.replace(b'phoenix-one', b'phoenix-fallback'))
+        return path
+
+    def test_rolling_tip_uses_fallback_once_and_accepts_reverse_check(self):
+        fallback = self.fallback_patch(b'new-upstream')
+        digest = hashlib.sha256(fallback.read_bytes()).hexdigest()
+        self.assertEqual(agent._resolve_simc_native_patch(self.source, self.revision), self.patch_path.read_bytes())
+        new_source = self.original.replace('native: upstream', 'native: new-upstream')
+        (self.source / 'simc.in').write_bytes(new_source.encode())
+        self.git('commit', '-am', 'upstream change')
+        tip = self.git('rev-parse', 'HEAD').stdout.strip()
+        self.git('update-ref', 'refs/remotes/origin/midnight', tip)
+        self.git('checkout', '-B', 'midnight', self.revision)
+        command = self.command_mock.side_effect
+
+        def local_pull(argv, **kwargs):
+            if argv[3:] == ['pull', '--ff-only', '--force', 'origin', 'midnight']:
+                return self.git('merge', '--ff-only', 'origin/midnight')
+            return command(argv, **kwargs)
+
+        self.command_mock.side_effect = local_pull
+        self.consumer.config = replace(self.consumer.config, auto_update_simc=True)
+        self.assertTrue(self.consumer._maintain_simc(force=True))
+        self.assertEqual(self.git('rev-parse', 'HEAD').stdout.strip(), tip)
+        self.assertEqual((self.source / 'simc.in').read_text(), new_source)
+        self.assertEqual(self.git('status', '--porcelain').stdout, '')
+        self.assertIn(b'phoenix-fallback', self.binary.read_bytes())
+        self.assertEqual(json.loads(self.marker.read_text())['native_patchset_sha256'], digest)
+        self.assertEqual(self.consumer._report()['capabilities']['native_patchset_sha256'], digest)
+        self.assertFalse(self.consumer._maintain_simc(force=True))
+        self.assertEqual(sum(cmd[:2] == ['cmake', '--build'] for cmd in self.commands), 1)
+        self.consumer.config = replace(self.consumer.config, auto_update_simc=False)
+        self.commands.clear()
+        self.assertFalse(self.consumer._maintain_simc(force=True))
+        self.assertEqual(self.commands, [])
+        (self.source / 'simc.in').write_bytes(self.binary.read_bytes())
+        self.assertEqual(agent._resolve_simc_native_patch(self.source, tip), fallback.read_bytes())
+
+    def test_both_candidates_conflict_before_compilation(self):
+        self.fallback_patch(b'new-upstream')
+        (self.source / 'simc.in').write_bytes(b'# native: unknown\n')
+        with self.assertRaisesRegex(agent.APIError, 'native patch conflicts with the build source'):
+            self.consumer._maintain_simc(force=True)
+        self.assertFalse(any(cmd[0] == 'cmake' for cmd in self.commands))
+
+    def test_exact_binding_conflict_cannot_use_applicable_fallback(self):
+        _, replacement, adapted = self.compatibility()
+        self.fallback_patch()
+        self.assertEqual(agent._resolve_simc_native_patch(self.source, self.revision), adapted)
+        (self.source / 'simc.in').write_bytes(self.original.replace('native: upstream', 'native: tip').encode())
+        fallback = self.fallback_patch(b'tip')
+        self.assertEqual(agent._resolve_simc_native_patch(self.source), fallback.read_bytes())
+        with self.assertRaisesRegex(agent.APIError, 'native patch conflicts'):
+            self.consumer._maintain_simc(force=True)
+        replacement.write_bytes(b'tampered')
+        with self.assertRaisesRegex(agent.APIError, 'replacement hash mismatch'):
+            self.consumer._maintain_simc(force=True)
+        self.assertFalse(any(cmd[0] == 'cmake' for cmd in self.commands))
+
+    def test_unrelated_manifest_allows_only_safe_fallback(self):
+        path, _, _ = self.compatibility()
+        manifest = json.loads(path.read_text())
+        manifest['patches'][0]['original_name'] = '0031-other.patch'
+        path.write_text(json.dumps(manifest))
+        fallback = self.fallback_patch(b'tip')
+        (self.source / 'simc.in').write_bytes(self.original.replace('native: upstream', 'native: tip').encode())
+        self.assertEqual(agent._resolve_simc_native_patch(self.source, self.revision), fallback.read_bytes())
+        is_link = Path.is_symlink
+        for linked in (fallback, fallback.parent):
+            with self.subTest(linked=linked), patch.object(
+                    Path, 'is_symlink', lambda entry: entry == linked or is_link(entry)):
+                with self.assertRaisesRegex(agent.APIError, 'unsafe'):
+                    agent._resolve_simc_native_patch(self.source, self.revision)
+
     def test_pinned_ancestor_uses_compatible_patch_and_keeps_branch(self):
         original = self.patch_path.read_bytes()
         _, _, adapted = self.compatibility()

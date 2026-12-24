@@ -75,6 +75,10 @@ SIMC_HTML_LOCALE_PATCH_VERSION = 1
 # This application-owned allowlist deliberately excludes Backend exporter patches.
 # No config, task or control-plane payload may supply a patch path.
 SIMC_NATIVE_PATCH = Path('simc_patches') / '0063-luminescent-phoenixblade.patch'
+SIMC_NATIVE_PATCH_COMPAT_FALLBACK = (
+    Path('simc_patches') / 'compatibility' / '6555dfdacb616da4e57ae7e8e7b064d7cb4e3362'
+    / '0063-6555dfd-compatible.patch'
+)
 SIMC_HTML_LOCALE_FALLBACK = '''  catch ( const std::runtime_error& )
   {
     // backup spelling for CI
@@ -91,6 +95,11 @@ SIMC_HTML_LOCALE_FALLBACK = '''  catch ( const std::runtime_error& )
 
 def _read_simc_native_patch(revision: str | None = None) -> bytes:
     """仅加载随 Agent 发布的 0063 或对应修订清单中绑定的替代补丁。"""
+    return _native_patch_binding(revision)[0]
+
+
+def _native_patch_binding(revision: str | None) -> tuple[bytes, bool]:
+    """返回补丁及其是否由精确修订独占绑定，不能按内容是否相同推断绑定。"""
     path = Path(__file__).resolve().parent / SIMC_NATIVE_PATCH
     try:
         if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
@@ -99,7 +108,7 @@ def _read_simc_native_patch(revision: str | None = None) -> bytes:
         if not contents.strip():
             raise APIError(f'managed SimC native patch is empty: {SIMC_NATIVE_PATCH}')
         if revision is None:
-            return contents
+            return contents, False
         if not re.fullmatch(r'[0-9a-f]{40}', revision):
             raise APIError('invalid SimC native patch revision')
         compatibility = path.parent / 'compatibility'
@@ -109,7 +118,7 @@ def _read_simc_native_patch(revision: str | None = None) -> bytes:
             try:
                 mode = entry.lstat().st_mode
             except FileNotFoundError:
-                return contents
+                return contents, False
             if (entry.is_symlink() or getattr(entry, 'is_junction', lambda: False)()
                     or not (stat.S_ISREG(mode) if entry == manifest_path else stat.S_ISDIR(mode))):
                 raise APIError('unsafe SimC native patch manifest path')
@@ -134,7 +143,7 @@ def _read_simc_native_patch(revision: str | None = None) -> bytes:
             overrides[name] = item
         binding = overrides.get(path.name)
         if binding is None:
-            return contents
+            return contents, False
         if hashlib.sha256(contents.replace(b'\r\n', b'\n')).hexdigest() != binding['original_sha256']:
             raise APIError('SimC native patch original hash mismatch')
         replacement_path = directory / binding['replacement']
@@ -143,37 +152,70 @@ def _read_simc_native_patch(revision: str | None = None) -> bytes:
         adapted = replacement_path.read_bytes().replace(b'\r\n', b'\n')
         if not adapted.strip() or hashlib.sha256(adapted).hexdigest() != binding['replacement_sha256']:
             raise APIError('SimC native patch replacement hash mismatch')
-        return adapted
+        return adapted, True
     except ValueError as exc:
         raise APIError('invalid SimC native patch manifest JSON') from exc
     except OSError as exc:
         raise APIError(f'cannot read managed SimC native patch: {exc}') from exc
 
 
+def _native_patch_candidates(revision: str | None):
+    contents, bound = _native_patch_binding(revision)
+    yield contents
+    if bound:
+        return
+    path = Path(__file__).resolve().parent
+    try:
+        for part in SIMC_NATIVE_PATCH_COMPAT_FALLBACK.parts:
+            path /= part
+            if path.is_symlink() or getattr(path, 'is_junction', lambda: False)():
+                raise APIError('unsafe SimC native patch fallback path')
+        if path.is_file():
+            fallback = path.read_bytes().replace(b'\r\n', b'\n')
+            if fallback.strip():
+                yield fallback
+    except OSError as exc:
+        raise APIError(f'cannot read SimC native patch fallback: {exc}') from exc
+
+
+def _git_native_patch(source: Path, contents: bytes, *flags: str) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(
+            ['git', '-C', str(source), 'apply', *flags, '-'],
+            input=contents, capture_output=True, timeout=60, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise APIError(f'SimC native patch command failed: {exc}') from exc
+
+
+def _select_simc_native_patch(source: Path, revision: str | None) -> tuple[bytes, bool]:
+    """只读探测，返回首个匹配的补丁及是否还需正向应用。"""
+    for contents in _native_patch_candidates(revision):
+        checked = _git_native_patch(source, contents, '--check')
+        if checked.returncode == 0:
+            return contents, True
+        if _git_native_patch(source, contents, '--reverse', '--check').returncode == 0:
+            return contents, False
+    raise APIError('SimC native patch conflicts with the build source: ' +
+                   checked.stderr.decode('utf-8', errors='replace')[-4000:])
+
+
+def _resolve_simc_native_patch(source: Path, revision: str | None = None) -> bytes:
+    return _select_simc_native_patch(source, revision)[0]
+
+
 def _apply_simc_native_patch(build_source: Path, *, revision: str | None = None) -> str:
     """Apply a single frozen patch to the isolated copy, never the upstream tree."""
-    contents = _read_simc_native_patch(revision)
-
-    def apply(*flags: str) -> subprocess.CompletedProcess[bytes]:
-        try:
-            return subprocess.run(
-                ['git', '-C', str(build_source), 'apply', *flags, '-'],
-                input=contents, capture_output=True, timeout=60, check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise APIError(f'SimC native patch command failed: {exc}') from exc
-
-    checked = apply('--check')
-    if checked.returncode == 0:
-        applied = apply()
+    contents, needs_apply = _select_simc_native_patch(build_source, revision)
+    if needs_apply:
+        applied = _git_native_patch(build_source, contents)
         if applied.returncode != 0:
             raise APIError('SimC native patch application failed: ' +
                            applied.stderr.decode('utf-8', errors='replace')[-4000:])
-    # Reverse-check also handles an upstream that already contains this exact
-    # post-image. Ordinary conflicts are never silently treated as integrated.
-    if apply('--reverse', '--check').returncode != 0:
-        raise APIError('SimC native patch conflicts with the build source: ' +
-                       checked.stderr.decode('utf-8', errors='replace')[-4000:])
+        reverse = _git_native_patch(build_source, contents, '--reverse', '--check')
+        if reverse.returncode != 0:
+            raise APIError('SimC native patch conflicts with the build source: ' +
+                           reverse.stderr.decode('utf-8', errors='replace')[-4000:])
     return hashlib.sha256(contents).hexdigest()
 
 
@@ -1101,7 +1143,14 @@ class SimcAgentConsumer:
         if not self.config.simc_source_path:
             return False
         current_rev = str(report.get('current_version') or '').lower()
-        current_patch = _read_simc_native_patch(current_rev if re.fullmatch(r'[0-9a-f]{40}', current_rev) else None)
+        source_entry = Path(self.config.simc_source_path).expanduser()
+        if source_entry.is_symlink():
+            raise APIError('SimC automatic update refused for a symlink source checkout')
+        current_rev = current_rev if re.fullmatch(r'[0-9a-f]{40}', current_rev) else None
+        if current_rev and (source_entry / '.git').is_dir() and required_revision in (None, current_rev):
+            current_patch = _resolve_simc_native_patch(source_entry, current_rev)
+        else:
+            current_patch = _read_simc_native_patch(current_rev)
         current_native_digest = hashlib.sha256(current_patch).hexdigest()
         needs_native_patch = report['capabilities'].get('native_patchset_sha256') != current_native_digest
         if (not self.config.auto_update_simc and required_revision is None
@@ -1115,9 +1164,6 @@ class SimcAgentConsumer:
         binary_entry = Path(self.config.simc_path).expanduser()
         if binary_entry.is_symlink():
             raise APIError('SimC automatic update refused for a symlink binary entry')
-        source_entry = Path(self.config.simc_source_path).expanduser()
-        if source_entry.is_symlink():
-            raise APIError('SimC automatic update refused for a symlink source checkout')
         source = source_entry.resolve()
         if not source.is_dir() or not (source / '.git').exists():
             if required_revision is None:
@@ -1162,14 +1208,6 @@ class SimcAgentConsumer:
                     'required SimC revision is not available on the trusted upstream branch',
                 ) from exc
 
-        native_digest = hashlib.sha256(_read_simc_native_patch(target_revision)).hexdigest()
-        report = self._report()
-        if (local_revision == target_revision and report['binary_available']
-                and report['current_version'] == target_revision
-                and report['html_locale_patch_version'] >= SIMC_HTML_LOCALE_PATCH_VERSION
-                and report['capabilities'].get('native_patchset_sha256') == native_digest):
-            self.logger.info('SimC is current at %s', target_revision)
-            return False
         if local_revision != target_revision:
             self.logger.info('updating SimC source %s -> %s', local_revision, target_revision)
             if required_revision is None:
@@ -1181,6 +1219,14 @@ class SimcAgentConsumer:
         revision = git('rev-parse', 'HEAD').stdout.strip().lower()
         if revision != target_revision:
             raise APIError('SimC source update did not reach the required revision')
+
+        native_digest = hashlib.sha256(_resolve_simc_native_patch(source, revision)).hexdigest()
+        report = self._report()
+        if (report['binary_available'] and report['current_version'] == revision
+                and report['html_locale_patch_version'] >= SIMC_HTML_LOCALE_PATCH_VERSION
+                and report['capabilities'].get('native_patchset_sha256') == native_digest):
+            self.logger.info('SimC is current at %s', revision)
+            return False
 
         target = Path(self.config.simc_path).expanduser().resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1207,7 +1253,11 @@ class SimcAgentConsumer:
             probe = self._command([str(candidate)], timeout=30)
             if 'SimulationCraft' not in (probe.stdout + probe.stderr):
                 raise APIError('compiled SimC binary failed its version probe')
-            if hashlib.sha256(_read_simc_native_patch(revision)).hexdigest() != built_native_digest:
+            try:
+                verified_patch = _resolve_simc_native_patch(source, revision)
+            except APIError as exc:
+                raise APIError(f'SimC native patch changed or failed verification during the build: {exc}') from exc
+            if hashlib.sha256(verified_patch).hexdigest() != built_native_digest:
                 raise APIError('SimC native patch changed during the build')
             fd, temporary = tempfile.mkstemp(prefix=f'.{target.name}.', dir=str(target.parent))
             binary_digest = hashlib.sha256()
