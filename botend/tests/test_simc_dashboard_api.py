@@ -2549,6 +2549,60 @@ main_hand=,id=222222
         self.assertEqual(validation['failure_type'], 'talent_apl_dispatch')
         self.assertEqual(validation['unresolved_action_lists'], ['hero'])
 
+    def test_semantic_validation_never_substitutes_target_dps(self):
+        actions = '\n  judgment Count=12 pDPS= 1900\n'
+        target = 'Target: Fluffy_Pillow\n  DPS=2891.8\n'
+        for value in ('inf', '-inf', 'nan', '-nan', '0', '-5', '1e999', '123bad'):
+            with self.subTest(value=value):
+                stdout = f'Player: Tank\n  DPS={value}' + actions + target
+                result = SimcMonitor.validate_simulation_semantics(stdout)
+                self.assertFalse(result['valid'])
+                self.assertEqual(result['dps'], 0.0)
+                self.assertEqual(result['failure_type'], 'non_finite_dps')
+                self.assertIn('玩家 DPS', result['reason'])
+        for prefix in ('DPS=nan', 'Player: Tank', 'Player: Tank DPS=inf'):
+            result = SimcMonitor.validate_simulation_semantics(prefix + actions + target)
+            self.assertFalse(result['valid'])
+            self.assertEqual(result['dps'], 0.0)
+        stdout = 'Player: Tank\n  DPS=45000.25' + actions + target
+        result = SimcMonitor.validate_simulation_semantics(stdout)
+        self.assertTrue(result['valid'])
+        self.assertEqual(result['dps'], 45000.25)
+
+    def test_semantic_validation_keeps_pet_actions_but_excludes_pet_summary(self):
+        stdout = '''Header Player: ignored DPS=99
+Player: Hunter
+  DPS=42000
+  Buffs: Raid: active
+  Pet: Wolf
+    DPS=7000 DPS-Error=70/1%
+    Actions:
+      bite Count=12 pDPS= 7000
+Target: Fluffy_Pillow
+  DPS=2891.8
+    strike Count=5 pDPS= 2000
+'''
+        result = SimcMonitor.validate_simulation_semantics(stdout)
+        self.assertTrue(result['valid'])
+        self.assertEqual(result['dps'], 42000)
+        self.assertIsNone(result['dps_error'])
+        self.assertEqual(result['non_auto_dps'], 7000)
+        missing = SimcMonitor.validate_simulation_semantics(stdout.replace('DPS=42000', ''))
+        self.assertFalse(missing['valid'])
+        self.assertEqual(missing['dps'], 0.0)
+
+    def test_semantic_validation_checks_only_player_summary_dps(self):
+        stdout = 'Player: Tank\n  DPS=42000\n  judgment Count=12 pDPS= 1900'
+        table = ('<table><thead><tr><th>DPS</th><th>DPS Error</th></tr></thead>'
+                 '<tbody><tr><td>{}</td><td>nan</td></tr></tbody></table>')
+        for value in ('inf', '-nan'):
+            result = SimcMonitor.validate_simulation_semantics(stdout, report_html=table.format(value))
+            self.assertFalse(result['valid'])
+            self.assertEqual(result['dps'], 0.0)
+            self.assertEqual(result['failure_type'], 'non_finite_dps')
+        report = table.format('42,000') + table.format('inf')
+        self.assertTrue(SimcMonitor.validate_simulation_semantics(stdout, report_html=report)['valid'])
+
     def test_semantic_validation_rejects_report_invalid_weapon_actions(self):
         stdout = '''Player: MID2_Rogue_Outlaw
 DPS=27230.56 DPS-Error=43.77/0.16%

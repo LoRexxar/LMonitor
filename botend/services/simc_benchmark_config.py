@@ -337,13 +337,14 @@ def _same_profile_spec(profile, expected_class, expected_spec):
 
 
 def _validate_prepared_combination(spec_key, profile, talent, apl):
-    prepared = (profile.source == SimcProfile.SOURCE_PTR_PREPARED,
-                (talent.system_key or '').startswith(SimcTalentString.PTR_PREPARED_PREFIX),
-                apl.source == SimcApl.SOURCE_PTR_PREPARED)
-    if not any(prepared):
+    prepared_profile = profile.source == SimcProfile.SOURCE_PTR_PREPARED
+    prepared_apl = apl.source == SimcApl.SOURCE_PTR_PREPARED
+    if not (prepared_profile or prepared_apl or
+            (talent.system_key or '').startswith(SimcTalentString.PTR_PREPARED_PREFIX)):
         return
-    if not all(prepared):
+    if not (prepared_profile and prepared_apl):
         _error('PTR 预备资源只能按公开配置组合使用')
+    # 统一由公开配置校验 PTR_TALENT_PREFIXES、专精、发布绑定和 APL 授权。
     from botend.services.simc_reference_simulations import _public_resources
     try:
         _public_resources(SimpleNamespace(spec_key=spec_key, use_ptr=True), profile, talent, apl)

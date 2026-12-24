@@ -333,6 +333,39 @@ class PtrBenchmarkTests(TestCase):
         with self.assertRaisesMessage(CommandError, '缺少当前公开配置'):
             self.sync('trinket', dry_run=True, **options)
 
+    def test_prepared_pair_requires_published_authorized_ptr_talent(self):
+        from botend.models import SimcReferencePublication
+        from botend.services.simc_benchmark_config import _resource, _validate_prepared_combination
+
+        self.seed_reference([SPEC])
+        publication = SimcReferencePublication.objects.get(spec_key=SPEC, use_ptr=True)
+        profile = publication.profiles.get()
+        apl = publication.apls.get()
+        talent = publication.talents.get(talent='A' * 32)
+        talent.system_key = f'wcl_ptr:{SPEC}:hero'
+        talent.save(update_fields=['system_key'])
+        loaded = _resource(SimcTalentString, talent.pk, 'talent', self.owner.pk)
+        _validate_prepared_combination(SPEC, profile, loaded, apl)
+        publication.talents.remove(talent)
+        with self.assertRaisesRegex(ValidationError, '公开范围'):
+            _validate_prepared_combination(SPEC, profile, loaded, apl)
+        publication.talents.add(talent)
+        for changes, message in [
+            ({'talent': 'C' * 32}, '尚未验证'),
+            ({'system_key': 'simc_upstream:live:warrior_fury'}, '分支'),
+            ({'is_system': False, 'owner_user_id': self.owner.pk}, '不再公开'),
+            ({'spec': 'warrior_arms'}, '同一专精'),
+        ]:
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValidationError, message):
+                loaded.refresh_from_db()
+                for key, value in changes.items():
+                    setattr(loaded, key, value)
+                _validate_prepared_combination(SPEC, profile, loaded, apl)
+        for mixed in ((self.ptr, talent, apl), (profile, talent, self.ptr_apl),
+                      (self.ptr, publication.talents.get(talent='B' * 32), self.ptr_apl)):
+            with self.assertRaisesRegex(ValidationError, '预备资源'):
+                _validate_prepared_combination(SPEC, *mixed)
+
     def test_reference_rejects_wrong_level_and_unpublished_and_breaks_tie_by_single_target(self):
         from botend.models import SimcReferencePublication, SimcReferenceSimulation
         self.seed_reference([SPEC])

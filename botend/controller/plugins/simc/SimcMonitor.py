@@ -14,6 +14,7 @@ import subprocess
 import hashlib
 import time
 import json
+import math
 import re
 import html
 import platform as py_platform
@@ -1159,15 +1160,34 @@ class SimcMonitor(BaseScan):
                 flags=re.IGNORECASE,
             )
         ))
-        dps_match = re.search(r'\bDPS=([0-9]+(?:\.[0-9]+)?)', text)
+        # 限定首个玩家，避免将目标或其他玩家的输出计入当前角色。
+        player = re.search(r'(?m)^Player:', text)
+        player_text = re.split(r'(?m)^(?:Player|Targets?|Enemy):', text[player.end():] if player else text,
+                               maxsplit=1)[0]
+        # 宠物动作属于玩家循环，但宠物的独立摘要不能替代玩家 DPS。
+        dps_text = re.split(r'(?m)^\s*(?:Player|Targets?|Pet|Enemy|Raid):', player_text, maxsplit=1)[0]
+        dps_match = re.search(r'\bDPS=([^\s,;]*)', dps_text)
+        try:
+            dps = float(dps_match[1]) if dps_match else 0.0
+        except ValueError:
+            dps = 0.0
+        invalid_dps = bool(dps_match and (not math.isfinite(dps) or dps <= 0))
+        # 主摘要表首列为 DPS，忽略后续目标表、技能明细和其他列的非有限值。
+        summary = re.search(
+            r'<tr\b[^>]*>\s*<th\b[^>]*>\s*DPS\s*</th>(?:(?!</tr>).)*</tr>\s*'
+            r'(?:</thead>\s*)?(?:<tbody\b[^>]*>\s*)?<tr\b[^>]*>\s*<td\b[^>]*>\s*([^<]*)</td>',
+            str(report_html or ''), re.I | re.S,
+        )
+        if summary and re.fullmatch(r'[+-]?(?:inf(?:inity)?|nan)', summary[1].strip(), re.I):
+            invalid_dps = True
         dps_error_match = re.search(
             r'\bDPS-Error=([0-9]+(?:\.[0-9]+)?)/([0-9]+(?:\.[0-9]+)?)%',
-            text,
+            dps_text,
             flags=re.IGNORECASE,
         )
         action_rows = re.findall(
             r'^\s{2,}([a-z][a-z0-9_]*)\s+Count=.*?\bpDPS=\s*([0-9]+)',
-            text,
+            player_text,
             flags=re.IGNORECASE | re.MULTILINE,
         )
         ignored = ('auto_attack', 'charge_impact', 'potion', 'blood_fury')
@@ -1177,12 +1197,12 @@ class SimcMonitor(BaseScan):
         )
         declared_action_lists = set(re.findall(
             r'^\s*Priorities \(actions\.([a-z][a-z0-9_]*)\):\s*$',
-            text,
+            player_text,
             flags=re.IGNORECASE | re.MULTILINE,
         ))
         default_priority_match = re.search(
             r'^\s*Priorities \(actions\.default\):\s*$([\s\S]*?)(?=^\s*Priorities \(actions\.|^\s*Actions:|\Z)',
-            text,
+            player_text,
             flags=re.IGNORECASE | re.MULTILINE,
         )
         default_priority_text = default_priority_match.group(1) if default_priority_match else ''
@@ -1213,13 +1233,16 @@ class SimcMonitor(BaseScan):
         # the result when none of the dispatched branches exists in the report.
         missing_talent_dispatch = bool(dispatch_lists and not active_dispatch_lists)
         valid = bool(
-            dps_match and non_auto_dps > 0
+            dps_match and not invalid_dps and non_auto_dps > 0
             and not missing_talent_dispatch and not report_errors
         )
         failure_type = ''
         reason = ''
         if not valid:
-            if report_errors:
+            if invalid_dps:
+                failure_type = 'non_finite_dps'
+                reason = 'SimC 玩家 DPS 无效，必须为大于零的有限数值'
+            elif report_errors:
                 failure_type = 'invalid_weapon_action'
                 reason = 'SimC报告包含武器类型不兼容的技能错误：' + '；'.join(report_errors)
             elif missing_talent_dispatch:
@@ -1248,7 +1271,7 @@ class SimcMonitor(BaseScan):
         return {
             **evidence,
             'valid': valid,
-            'dps': float(dps_match.group(1)) if dps_match else 0.0,
+            'dps': 0.0 if invalid_dps else dps,
             'dps_error': float(dps_error_match.group(1)) if dps_error_match else None,
             'dps_error_pct': float(dps_error_match.group(2)) if dps_error_match else None,
             'non_auto_dps': non_auto_dps,
