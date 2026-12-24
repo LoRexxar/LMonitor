@@ -27,6 +27,7 @@ const HERO_DEFS = {
 const BOSS_CONFIGS = {
   41: {
     arena: 'arena_41.glb',
+    haze: 0x426988, stone: 0xc3e6ff,
     primaryFiles: ['boss_nekzali.glb'],
     rimColor: 0x8e6bff,
     abyssColor: 0x0c0f24,
@@ -41,6 +42,8 @@ const BOSS_CONFIGS = {
   },
   50: {
     arena: 'arena_50.glb',
+    haze: 0x859646, stone: 0xf6edcf,
+    floor: { tile: 9, stone: 12, blend: 0.025 },
     primaryFiles: ['boss_blood.glb', 'boss_breath.glb'],
     rimColor: 0x62e8a0,
     abyssColor: 0x0b261f,
@@ -55,6 +58,7 @@ const BOSS_CONFIGS = {
   },
   59: {
     arena: 'arena_59.glb',
+    haze: 0x69658b, stone: 0xe5e7ff, moss: 15,
     primaryFiles: ['boss_vashnik.glb'],
     rimColor: 0x6cf286,
     abyssColor: 0x0a291a,
@@ -68,6 +72,7 @@ const BOSS_CONFIGS = {
   },
   64: {
     arena: 'arena_64.glb',
+    haze: 0x737f91, stone: 0xd7e6f5,
     primaryFiles: ['boss_explorer.glb'],
     rimColor: 0xf0c26c,
     abyssColor: 0x1c1812,
@@ -87,6 +92,7 @@ const BOSS_CONFIGS = {
   },
   69: {
     arena: 'arena_69.glb',
+    haze: 0x719867, stone: 0xe1f3d6,
     primaryFiles: ['boss_sszorak.glb'],
     rimColor: 0x5cf0a8,
     abyssColor: 0x0a261f,
@@ -98,9 +104,10 @@ const BOSS_CONFIGS = {
   },
   71: {
     arena: 'arena_71.glb',
+    haze: 0x97b868, stone: 0xe6edda,
+    pool: [0x517f26, 0xabdb61],
     primaryFiles: ['boss_vexhul.glb', 'boss_ithraz.glb'],
     rimColor: 0x68e8d0,
-    abyssColor: 0x092421,
     models: {
       vexhul:    { file: 'boss_vexhul.glb',   h: 14.5, sink: 0.3 },
       ithraz:    { file: 'boss_ithraz.glb',   h: 14.5, sink: 0.3 },
@@ -112,9 +119,11 @@ const BOSS_CONFIGS = {
   },
   77: {
     arena: 'arena_77.glb',
+    haze: 0x777652, stone: 0xf1eccd,
+    floor: { tile: 14, stone: 5, blend: 0.42 },
     primaryFiles: ['boss_zuljan.glb', 'boss_malacrass.glb'],
     rimColor: 0xf0c258,
-    abyssColor: 0x161412,
+    abyssColor: 0x454328,
     models: {
       zuljan:     { file: 'boss_zuljan.glb',    h: 11.6, sink: 0.1 },
       malacrass:  { file: 'boss_malacrass.glb', h: 9.2,  sink: 0.1 },
@@ -125,10 +134,11 @@ const BOSS_CONFIGS = {
   },
   78: {
     arena: 'arena_ulatek_mythic.glb',
+    haze: 0x658754, stone: 0xc4f2ec,
+    pool: [0x30580c, 0x92b820],
     primaryFiles: ['boss_ulatek.glb'],
     wingCutaway: true,
     rimColor: 0x4cf0a4,
-    abyssColor: 0x0b3326,
     models: {
       ulatek:    { file: 'boss_ulatek.glb', h: 24.5, sink: 3.2 },
       rattle:    { file: 'add_rattle.glb',  h: 10.2, sink: 0.8 },
@@ -155,14 +165,14 @@ function sceneLighting(scene, root, cfg) {
   const lights = scene.children.filter(o => o.isHemisphereLight || o.isDirectionalLight);
   const visible = lights.map(o => o.visible);
   const accent = new THREE.Color(cfg.rimColor);
-  const haze = new THREE.Color(0x26344b).lerp(accent, 0.052);
-  const sky = haze.clone().multiplyScalar(0.53);
+  const haze = new THREE.Color(cfg.haze);
+  const sky = haze.clone().multiplyScalar(0.86);
   const fog = new THREE.Fog(haze, 12, 115);
-  const ambient = new THREE.HemisphereLight(0xddeaff, 0xa6989f, 1.96);
-  ambient.groundColor.lerp(accent, 0.09);
-  const key = new THREE.DirectionalLight(0xffebd4, 2.05);
+  const ambient = new THREE.HemisphereLight(0xeff6ff, 0xc5b9ae, 2.65);
+  ambient.groundColor.lerp(haze, 0.28);
+  const key = new THREE.DirectionalLight(0xfff0da, 2.48);
   key.position.set(32, 48, 19);
-  const rim = new THREE.DirectionalLight(accent.lerp(new THREE.Color(0xb8ddff), 0.45), 1.22);
+  const rim = new THREE.DirectionalLight(accent.lerp(new THREE.Color(0xb8ddff), 0.45), 1.42);
   rim.position.set(-42, 21, -48);
   root.add(ambient, key, rim);
   return {
@@ -175,20 +185,49 @@ function sceneLighting(scene, root, cfg) {
       // 跟随镜头时压低远处墙体反差，全景抬高时把雾推到队伍背后。
       const height = Math.max(0, camera.position.y);
       fog.near = 6 + height * 1.07;
-      fog.far = fog.near + 104 + height * 0.68;
+      fog.far = fog.near + 123 + height * 0.76;
     },
   };
 }
 
-// 两个场地共用带透明缺口的镶嵌地砖。用同场石材垫底，保持实体地面的深度写入。
-function stoneInlay(shader, stone) {
+// 特效遮罩不能直接当作地面颜色。按场地坐标铺石材，保留原有镶嵌图案。
+function stoneInlay(shader, stone, blend = -1) {
   shader.uniforms.stone = {value: stone};
-  shader.fragmentShader = 'uniform sampler2D stone;\n' + shader.fragmentShader.replace(
+  shader.uniforms.tileBlend = {value: blend};
+  shader.vertexShader = 'varying vec2 stoneUv;\n' + shader.vertexShader.replace(
+    '#include <uv_vertex>', '#include <uv_vertex>\nstoneUv = position.xz / 23.0;'
+  );
+  shader.fragmentShader = 'uniform sampler2D stone; uniform float tileBlend; varying vec2 stoneUv;\n' + shader.fragmentShader.replace(
     '#include <map_fragment>',
     `#include <map_fragment>
-     vec3 baseStone = texture2D(stone, vMapUv * 2.0).rgb * diffuse;
-     diffuseColor.rgb = mix(baseStone, diffuseColor.rgb, diffuseColor.a);`
+     vec3 baseStone = texture2D(stone, stoneUv).rgb * diffuse;
+     diffuseColor.rgb = mix(baseStone, diffuseColor.rgb, tileBlend < 0.0 ? diffuseColor.a : tileBlend);`
   );
+}
+
+// 场外毒池沿用原底面。用静态明暗表现液面，避免与移动的技能预警混淆。
+function poolMaterial([dark, light]) {
+  const pixels = new Uint8Array(64 * 64);
+  let seed = 71;
+  for (let i = 0; i < pixels.length; ++i) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    pixels[i] = seed >>> 24;
+  }
+  const noise = new THREE.DataTexture(pixels, 64, 64, THREE.RedFormat);
+  noise.wrapS = noise.wrapT = THREE.RepeatWrapping;
+  noise.magFilter = noise.minFilter = THREE.LinearFilter;
+  noise.needsUpdate = true;
+  const mat = new THREE.MeshBasicMaterial({ map: noise, color: dark, toneMapped: false });
+  mat.onBeforeCompile = shader => {
+    shader.uniforms.glow = {value: new THREE.Color(light)};
+    shader.fragmentShader = 'uniform vec3 glow;\n' + shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      `float ripple = 0.55 * texture2D(map, vMapUv).r + 0.3 * texture2D(map, vMapUv * 3.0).r
+                    + 0.15 * texture2D(map, vMapUv * 8.0).r;
+       diffuseColor.rgb = mix(diffuse, glow, smoothstep(0.04, 0.96, ripple));`
+    );
+  };
+  return mat;
 }
 
 // 全团和敌方共用一批渐变投影，不需要再渲染一遍骨骼或请求阴影贴图。
@@ -512,25 +551,33 @@ export async function attachReal3dSkin(engine, scanned, {
   const outerMats = [];
   const arena = parsedMap.get(cfg.arena);
   const arenaRoot = arena.scene;
-  const inlay = arena.parser.json.extras?.floorLayers;
+  const inlay = cfg.floor || arena.parser.json.extras?.floorLayers;
   let stone, tile;
   arenaRoot.traverse(o => {
     if (!o.isMesh) return;
     o.receiveShadow = true;
     o.castShadow = false;
     if (o.material) {
-      o.material.color.set(0xc3cfe7);
+      o.material.color.set(cfg.stone);
       o.material.roughness = 0.96;
       o.material.metalness = 0;
       tuneMat(o.material);
+      const index = arena.parser.associations.get(o.material.map)?.textures;
+      if (cfg.moss !== undefined && index === cfg.moss) {
+        // 瓦什尼克的石墙与地面共用苔藓图，降低绿色对暗部的覆盖。
+        o.material.onBeforeCompile = shader => {
+          shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>',
+            `#include <map_fragment>
+             diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * vec3(diffuseColor.g), 0.87);`);
+        };
+      }
       if (inlay) {
-        const index = arena.parser.associations.get(o.material.map)?.textures;
         if (index === inlay.stone) stone = o.material.map;
         if (index === inlay.tile) tile = o.material;
       }
     }
   });
-  if (tile && stone) tile.onBeforeCompile = shader => stoneInlay(shader, stone);
+  if (tile && stone) tile.onBeforeCompile = shader => stoneInlay(shader, stone, inlay.blend);
   const outerNode = cfg.wingCutaway ? arenaRoot.getObjectByName('outer_temple') : null;
   if (outerNode) {
     outerNode.traverse(o => {
@@ -547,9 +594,9 @@ export async function attachReal3dSkin(engine, scanned, {
 
   const abyssFloor = new THREE.Mesh(
     new THREE.CircleGeometry(260, 48).rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: cfg.abyssColor || 0x0b261f })
+    cfg.pool ? poolMaterial(cfg.pool) : new THREE.MeshBasicMaterial({ color: cfg.abyssColor })
   );
-  abyssFloor.position.y = -24;
+  abyssFloor.position.y = cfg.pool ? -3.8 : -24;
   skinRoot.add(abyssFloor);
 
   const lighting = sceneLighting(scene, skinRoot, cfg);
