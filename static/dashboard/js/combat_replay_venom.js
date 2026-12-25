@@ -113,11 +113,12 @@ export function venomEffects(arena, entries, cues) {
             windows.get(t).push(e);
         }
     }
-    return ({time,ready,layers,selectedId,selectedPlayers})=>{
+    return ({time,ready,layers,selectedId,selectedPlayers,practiceCues})=>{
         reset();
         const labels = new Set();
         let inner=0, toxin=0, unknown=0, green=0, purple=0;
-        const rows = ready && layers.mechanics ? windows.get(Math.floor(time/1000)) : null;
+        // 练习只绘制重新结算的物件，不能再叠加原击杀的接球和进门结果。
+        const rows = ready && layers.mechanics ? practiceCues ?? windows.get(Math.floor(time/1000)) : null;
         for (const e of rows || []) {
             const {a,b,r,color,style,id,at,yaw,cast,label}=e;
             if (time<a || time>=b) continue;

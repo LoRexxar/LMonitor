@@ -2,7 +2,7 @@
 import * as T from '../../portal/raid3d/three.module.min.js';
 import {BOSS_CONFIGS} from '../../portal/raid3d/models.js?v=live26';
 import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=scene22';
-import {bindMechanics, venomEffects} from './combat_replay_venom.js?v=raids24';
+import {bindMechanics, venomEffects} from './combat_replay_venom.js?v=drill25';
 
 const $ = id => document.getElementById(id);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -765,6 +765,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
         container.append(renderer.domElement, overlay);
         return {
             dispose, bossIds, floor:scene.floor, caption:'',
+            get heading() { return Math.atan2(camera.matrixWorld.elements[8],camera.matrixWorld.elements[10]); },
             paint(frame) {
                 const {w,h,time,selectedId,layers,points,ready,map} = frame;
                 G.floorChanged = lastMap !== map.id;
@@ -793,6 +794,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                     if (!entry || !ready) continue;
                     const {group} = entry;
                     place(group.position, p.x, p.y);
+                    if (p.height) group.position.y = p.height;
                     if (cfg && (Math.abs(group.position.x)>160 || Math.abs(group.position.z)>120)) continue;
                     entry.dead = p.dead;
                     entry.stale = Math.abs(time-p.t) > 4000;

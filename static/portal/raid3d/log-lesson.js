@@ -1,5 +1,6 @@
 // 教学只取脱敏后的击杀轨迹。音频提供时钟，镜头、光环和技能与日志页共用同一绘制器。
-import {createScene} from '../../dashboard/js/combat_replay_3d.js?v=raids24';
+import {createScene} from '../../dashboard/js/combat_replay_3d.js?v=drill25';
+import {mountDrills} from './log-practice.js?v=drill25';
 
 async function readTrack(response) {
   if (!response.ok) throw new Error('读取战斗轨迹失败');
@@ -47,11 +48,12 @@ export function mount(host, options) {
   const caption=host.querySelector('.log-subtitle'), hint=host.querySelector('.log-hint');
   const layers={mechanics:true,health:false,names:false};
   const roles=['','tank','melee','ranged','healer'];
-  let scene, points, actors, live=false, raf=0, mode=initialMode, selectedId=-1;
+  let scene, drills, points, actors, live=false, raf=0, mode=initialMode, selectedId=-1;
   let quality=initialQuality, last=0, slow=0;
   const selectedPlayers=new Set();
   const resize=new ResizeObserver(redraw);
   function refreshRole() {
+    if (drills?.running) return;
     selectedPlayers.clear();
     const role=roles[currentRole()];
     choice.replaceChildren(new Option('选择队员','-1'));
@@ -76,9 +78,10 @@ export function mount(host, options) {
     const w=box.clientWidth,h=box.clientHeight;
     if (!w || !h) return;
     try {
+      const frame=drills.frame(time,scene.heading,sample(points,time));
       scene.paint({w,h,dpr:quality==='light' ? .8 : window.devicePixelRatio, time,
         selectedId, selectedPlayers, layers, effects:true, activeMechanics:[], failures:new Map(),
-        points:sample(points,time), ready:true, map:{id:scene.floor}});
+        ...frame,ready:true, map:{id:scene.floor}});
       const text=mode ? '' : row.lines[Number(seconds-row.a >= row.split)];
       if (caption.textContent!==text) caption.textContent=text;
       if (hint.textContent!==scene.caption) hint.textContent=scene.caption;
@@ -103,9 +106,16 @@ export function mount(host, options) {
     data.track.assets=options.assetMap;
     options.onProgress('正在加载队员与场地…');
     scene=await createScene({actors,track:data.track,duration:data.duration,events:[],deaths:data.deaths,
-      signal, select, redraw, togglePlayback, progress:options.onProgress,
+      signal, select:id=>{if(!drills?.practicing) select(id);}, redraw,
+      togglePlayback:()=>{if(!drills?.practicing) togglePlayback();}, progress:options.onProgress,
       onLost:()=>onFailure('三维画面中断')});
     if (signal.aborted) { scene.dispose(); return; }
+    drills=mountDrills(host,options,data,signal,id=>{
+      selectedPlayers.clear();
+      choice.replaceChildren(new Option(actors.get(id).name,id));
+      select(id);
+      host.querySelector('#scene-overview').click();
+    },refreshRole,redraw);
     resize.observe(box);
     choice.addEventListener('change',()=>select(+choice.value),{signal});
     for (const name of ['seeked','pause','playing','loadedmetadata','timeupdate'])
@@ -113,12 +123,19 @@ export function mount(host, options) {
   })();
   return {
     ready, style:'real3d', refreshRole,
+    get practicing(){return drills.practicing;},
+    get picking(){return drills.picking;},
+    get dead(){return drills.dead;},
+    openPicker(){drills.openPicker();},
+    pick(index,id){drills.pick(index,id);},
+    exitPractice(){drills.exitPractice();},
     sync(next) {mode=next; redraw();},
     setQuality(value) {quality=value; slow=0; redraw();},
     navigate() {last=0; redraw();},
-    activate() {live=true; redraw();},
+    activate() {live=true; if(options.openPickerOnStart) drills.openPicker(); redraw();},
     destroy() {
       live=false;
+      host.classList.remove('in-drill');
       controller.abort();
       resize.disconnect();
       cancelAnimationFrame(raf);

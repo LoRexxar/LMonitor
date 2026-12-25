@@ -608,6 +608,7 @@
 
   function returnToVideo(reason = '') {
     const t = v.currentTime, run = playing();
+    if (scene?.engine.practicing) scene.engine.exitPractice?.();
     const reuse = scene?.keepFilm && scene.movieQuality === quality.value && !movie.error && movie.readyState >= 1;
     destroyScene();
     loadFilm(t, run, false, reuse);
@@ -738,7 +739,7 @@
       warmScene(owner, desiredStyle);
       selectAudio(targetMode);
       const [{mount}, tracks] = await Promise.all([
-        import(boss.logScene ? sceneModule('log-lesson.js?v=raids24') : host.dataset.module),
+        import(boss.logScene ? sceneModule('log-lesson.js?v=drill25') : host.dataset.module),
         fetch(boss.live.data, {signal:owner.controller.signal, credentials:'omit'}),
       ]);
       if (owner !== preparing) return;
@@ -1165,7 +1166,7 @@
     $('#next span').textContent = boss.cycles ? '下一阶段' : '下一段';
     $('#loop span').textContent = boss.cycles ? '阶段循环' : '单段循环';
     $('#renderMode').hidden = !boss.live;
-    if ($('#practiceMode')) $('#practiceMode').hidden = !boss.live || !!boss.logScene;
+    if ($('#practiceMode')) $('#practiceMode').hidden = !boss.live;
     if ($('#pixelView')) $('#pixelView').hidden = !!boss.logScene;
     if (!scene) notice();
     const teaching = !!boss.films.lesson;

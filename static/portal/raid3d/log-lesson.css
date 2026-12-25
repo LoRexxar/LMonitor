@@ -55,6 +55,47 @@
   text-wrap: balance;
 }
 .raid-guide .log-subtitle:empty {display: none}
+.raid-guide .raid3d-view.log-drills {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  background: transparent;
+  color: #f1f7ff;
+  pointer-events: none;
+  z-index: 3;
+}
+.log-drills :is(.raid3d-picker,.raid3d-death,[data-act]) {pointer-events:auto}
+.log-drills [hidden], .in-drill :is(.log-camera select,#scene-reset,.log-hint,.log-subtitle) {display:none !important}
+.raid-guide .in-drill .log-camera {top:auto;bottom:2%;left:50%;transform:translateX(-50%)}
+.raid-guide .in-drill:has(.raid3d-death:not([hidden])) .log-camera {display:none}
+.raid-guide .log-drills .raid3d-practice {top:3%;max-width:85%}
+.raid-guide .log-drills .raid3d-health {top:4%;bottom:auto;left:2.5%;transform:none}
+.raid-guide .log-drills .raid3d-picker small {color:#a9c1d9;line-height:1.4}
+.raid-guide .log-drills .raid3d-launch select {min-width:0}
+.raid-guide .log-drills .raid3d-hit {inset:0}
+.raid-guide .log-drills .raid3d-hit span {top:33%}
+.raid-guide .log-drills .raid3d-actions {bottom:9%}
+.raid-guide .log-drills [data-act] {bottom:10%}
+.raid-guide .log-drills [data-combat] {bottom:2%}
+.raid-guide .log-drills .raid3d-filters {max-height:96px}
+@container (max-width:640px) {
+  .raid-guide .log-drills .raid3d-practice {max-width:calc(96% - 80px);right:1%}
+  .raid-guide .log-drills .raid3d-health {width:75px;left:1%;font-size:11px}
+  .raid-guide .log-drills [data-combat] {left:2%;bottom:1%;max-width:36%}
+  .raid-guide .in-drill .log-camera {bottom:1%;left:53%}
+  .raid-guide .log-drills .raid3d-picker small {font-size:10px}
+  .raid-guide .log-drills .raid3d-hit span {font-size:11px}
+}
+@media(max-width:760px) {
+  .raid-guide .player:not(.wide):not(:fullscreen) .replay-stage:has(.log-drills .raid3d-picker:not([hidden])) {
+    min-height:min(424px,72dvh);
+  }
+  .raid-guide .player:not(.wide):not(:fullscreen) .replay-stage:has(#raidScene.in-drill) {
+    min-height:min(340px,65dvh);
+  }
+  .raid-guide .log-drills .raid3d-filters {max-height:64px}
+  .raid-guide .log-drills .raid3d-filters label {padding:5px}
+}
 .raid-guide .log-icon {
   display: grid;
   place-items: center;
