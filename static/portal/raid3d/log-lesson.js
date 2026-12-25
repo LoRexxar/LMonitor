@@ -1,6 +1,6 @@
 // 教学只取脱敏后的击杀轨迹。音频提供时钟，镜头、光环和技能与日志页共用同一绘制器。
-import {createScene} from '../../dashboard/js/combat_replay_3d.js?v=drill25';
-import {mountDrills} from './log-practice.js?v=drill25';
+import {createScene} from '../../dashboard/js/combat_replay_3d.js?v=relief26';
+import {mountDrills} from './log-practice.js?v=relief26';
 
 async function readTrack(response) {
   if (!response.ok) throw new Error('读取战斗轨迹失败');

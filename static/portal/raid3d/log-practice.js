@@ -1,4 +1,4 @@
-import {roles,planDrills,routeFor,createDrill} from './log-drills.js?v=drill25';
+import {roles,planDrills,routeFor,createDrill} from './log-drills.js?v=relief26';
 
 const clock=ms=>Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0');
 const jobs=['坦克','近战','远程','治疗'];

@@ -739,7 +739,7 @@
       warmScene(owner, desiredStyle);
       selectAudio(targetMode);
       const [{mount}, tracks] = await Promise.all([
-        import(boss.logScene ? sceneModule('log-lesson.js?v=drill25') : host.dataset.module),
+        import(boss.logScene ? sceneModule('log-lesson.js?v=relief26') : host.dataset.module),
         fetch(boss.live.data, {signal:owner.controller.signal, credentials:'omit'}),
       ]);
       if (owner !== preparing) return;

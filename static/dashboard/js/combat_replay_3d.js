@@ -264,7 +264,7 @@ function controls(canvas, camera, entries, handlers, signal) {
     function setFollow(enabled, actor) {
         following = enabled;
         reset();
-        orientOnArrival = enabled && !actor;
+        orientOnArrival = enabled && (!actor || (roomBoss && !actor.npc));
         if (enabled && actor?.group.visible) {
             const p = actor.group.position;
             yaw = Math.atan2(p.x, p.z);
@@ -297,6 +297,7 @@ function controls(canvas, camera, entries, handlers, signal) {
         return rows;
     }
     const {track, events, deaths, duration} = handlers;
+    const roomBoss=[...entries.values()].find(e=>e.sculpted && e.boss);
     bindMechanics($('scene-specials'), track.scene.key && track.specials || [], t => {
         setFollow(false);
         handlers.jump(t);
@@ -314,9 +315,14 @@ function controls(canvas, camera, entries, handlers, signal) {
     overview.addEventListener('click', () => { following = false; reset(); handlers.redraw(); }, {signal});
     follow.addEventListener('click', () => {
         const current = entries.get(Number($('actor').value));
-        const focus = current?.group.visible ? current : [...entries.values()].find(
+        const tanks = [...entries.values()].filter(
             entry => entry.actor.role === 'tank' && entry.group.visible && !entry.dead
-        ) || [...entries.values()].find(entry => entry.group.visible);
+        );
+        if (roomBoss?.group.visible) {
+            const origin=roomBoss.group.position;
+            tanks.sort((a,b)=>a.group.position.distanceToSquared(origin)-b.group.position.distanceToSquared(origin));
+        }
+        const focus = current?.group.visible ? current : tanks[0] || [...entries.values()].find(entry => entry.group.visible);
         if (focus) {
             setFollow(true, focus);
             handlers.select(focus.actor.id);
@@ -420,7 +426,7 @@ function controls(canvas, camera, entries, handlers, signal) {
         if (state.floorChanged) panned = false;
         if (left <= right) {
             const wide = Math.max(Math.abs(left), Math.abs(right)) > 65;
-            const fitParty = !track.scene.key || wide || showDeath;
+            const fitParty = roomBoss || !track.scene.key || wide || showDeath;
             const x = (left+right)/2, z = (near+far)/2;
             center.lerp(target.set(fitParty ? x : x*.46, 1, fitParty ? z : z*.45), ease);
             const size = Math.max(0, right-left, (near-far) * (showDeath ? 1.42 : 1.16));
@@ -430,9 +436,18 @@ function controls(canvas, camera, entries, handlers, signal) {
         }
         if (active && orientOnArrival) {
             yaw = selected.group.rotation.y + Math.PI/2;
+            // 首次跟随从队员侧后方取景，将转火前方的首领放进画面。之后保留用户旋转。
+            if (roomBoss?.group.visible && !selected.npc) {
+                const p=selected.group.position, b=roomBoss.group.position;
+                yaw=Math.atan2(p.x-b.x,p.z-b.z)+.56;
+                dist=camera.aspect<1.9 ? 27 : 23;
+            }
             orientOnArrival = false;
         }
-        if (active) target.copy(selected.group.position).setY(selected.height * .46);
+        if (active) {
+            const aimHeight=roomBoss && !selected.npc ? (canvas.clientWidth<500 ? 4.4 : 2.36) : selected.height*.46;
+            target.copy(selected.group.position).setY(aimHeight);
+        }
         else target.copy(panned ? manual : center);
         const fit = Math.max(80, (span+28) / Math.min(1.6,camera.aspect), span+17);
         const radius = panned ? dist : active ? Math.max(dist, selected.height * 1.65) :
@@ -492,9 +507,9 @@ function markers(context, camera, entries, signal) {
             const tank = actor.role === 'tank', boss = entry.boss;
             const color = dead ? '#ffc8c5' : hit || mistake ? '#ff6749' :
                 entry.mechanicColor ? '#'+entry.mechanicColor.toString(16).padStart(6,'0') : (chosen || badge) ? '#ffdd77' :
-                compared ? '#97ebff' : boss ? '#ff9281' : marked ? actor.color || '#fff' : tank ? '#72dcff' : '#c3f9cf';
+                compared ? '#97ebff' : boss ? '#ff9281' : entry.sculpted ? '#ffc070' : marked ? actor.color || '#fff' : tank ? '#72dcff' : '#c3f9cf';
             targets.push({x,y,id:actor.id});
-            if (chosen || compared || hit || mistake || marked || badge || tank || (dead && effects)) {
+            if (chosen || compared || hit || mistake || marked || (badge && !entry.sculpted) || tank || (dead && effects)) {
                 const radius = chosen || hit || marked || mistake ? 12 : 8;
                 context.beginPath();
                 context.arc(x,y,radius,0,Math.PI*2);
@@ -523,15 +538,17 @@ function markers(context, camera, entries, signal) {
                 context.fill();
                 context.stroke();
             }
-            const bar = boss || chosen || compared || (layers.health && actor.family === 'Player');
+            const bar = boss || chosen || compared || (layers.health && (actor.family === 'Player' || entry.sculpted));
             const label = [chosen && compareId ? 'A' : compared ? 'B' : '',
                 boss || (entry.npc && (chosen || compared)) ? entry.title : '',
                 badge && (boss || !entry.npc || entry.innerEnemy) ? badge : '',
                 hit ? '浪潮命中' : '', mistake, dead && effects ? '阵亡' : stale && chosen ? '上次位置' : '']
                 .filter(Boolean).join(' ');
             if (!label && !bar && !named) continue;
-            v.copy(group.position).setY(dead ? 1.5 : badge ? 4.1 : height * 1.09).project(camera);
-            const top = Math.max(boss && w < 500 ? 55 : 17, Math.min(y - (tank ? 24 : 12), (1 - v.y)*h/2 - 3));
+            v.copy(group.position).setY(dead ? 1.5 : badge && !entry.sculpted ? 4.1 : height * 1.09).project(camera);
+            const clearance=entry.sculpted && boss ? Math.max(18,4.8*h/camera.position.distanceTo(group.position)) :
+                tank ? 24 : 12;
+            const top = Math.max(boss && w < 500 ? 55 : 17, Math.min(y-clearance, (1 - v.y)*h/2 - 3));
             if (label || named) labels.push({actor,x,y,top,label,named,marked,color,
                 priority:mistake || hit ? 4 : chosen || compared ? 3 : marked ? 2 : boss ? 1 : 0});
             if (bar && hp != null) {
@@ -616,61 +633,21 @@ function markers(context, camera, entries, signal) {
 }
 
 // 没有对应房间时以当前楼层的实测区域为原点，格线相隔五码。
-function coordinateFloor(arena,key) {
+function coordinateFloor(arena) {
     const floor = new T.Group();
     const plane = new T.Mesh(new T.PlaneGeometry(1000,1000), new T.MeshBasicMaterial({
-        color:key===3379 ? 0x214653 : key===3513 ? 0x353450 : 0x33485b
+        color:0x33485b
     }));
     plane.rotation.x = -Math.PI/2;
     plane.position.y = -.08;
-    const grid = new T.GridHelper(1000,200,0x8398a8,key===3379 ? 0x376575 : key===3513 ? 0x525271 : 0x526b7e);
+    const grid = new T.GridHelper(1000,200,0x8398a8,0x526b7e);
     floor.add(plane,grid);
     arena.add(floor);
     return floor;
 }
 
 // 未收录模型的敌人只用有朝向的立体标记，避免显示成另一只首领。
-function enemyMarker(group, boss, key, npc) {
-    if (boss && (key===3379 || key===3513)) {
-        // 区分首领与杂兵的战术标志。用同一时钟控制悬浮和旋转，暂停、拖动时不漂移。
-        const tide=key===3379, accent=tide ? 0x6ffff2 : 0xffc578;
-        const core=new T.Group();
-        const sphere=new T.Mesh(new T.IcosahedronGeometry(1.56,2), new T.MeshStandardMaterial({
-            color:tide ? 0x0c789b : 0x23153a, emissive:tide ? 0x084863 : 0x160c29, roughness:.28
-        }));
-        core.add(sphere);
-        for (let i=0;i<3;i++) {
-            const band=new T.Mesh(new T.TorusGeometry(1.74+i*.34,.085,6,48,tide ? 4.65 : Math.PI*2),
-                new T.MeshBasicMaterial({color:i===1 ? (tide ? 0xb9ecff : 0xc79aff) : accent}));
-            band.rotation.set(tide ? 1.05+i*.37 : i*.88, i*1.22,i*2.1);
-            core.add(band);
-        }
-        const compass=new T.Mesh(new T.RingGeometry(2.85,3.13,48),new T.MeshBasicMaterial({color:0xff937d}));
-        compass.rotation.x=-Math.PI/2;
-        compass.position.y=.12;
-        const arrow=new T.Mesh(new T.ConeGeometry(.8,1.75,4),new T.MeshBasicMaterial({color:0xffe7cf}));
-        arrow.rotation.x=Math.PI/2;
-        arrow.position.set(0,.33,3.75);
-        group.add(core,compass,arrow);
-        return time=>{
-            core.position.y=2.9+.16*Math.sin(time*.0028);
-            core.rotation.y=time*.00065;
-        };
-    }
-    if (key===3379 || key===3513) {
-        const egg=npc===268201, ally=npc===268181, shield=npc===257892;
-        const color=ally ? 0xffdf7f : egg ? 0xe6c2ff : shield ? 0x80deff : npc===268194 ? 0xb4ed70 : 0xffad52;
-        const shape=new T.Mesh(egg ? new T.SphereGeometry(.6,12,8) : new T.ConeGeometry(.86,1.9,6),
-            new T.MeshStandardMaterial({color,roughness:.45}));
-        shape.position.y=.98;
-        if (egg) shape.scale.y=1.4;
-        else shape.rotation.x=Math.PI;
-        const band=new T.Mesh(new T.TorusGeometry(.81,.075,5,18),new T.MeshBasicMaterial({color}));
-        band.rotation.x=Math.PI/2;
-        band.position.y=1.63;
-        group.add(shape,band);
-        return;
-    }
+function enemyMarker(group, boss) {
     const color = boss ? 0xed7660 : 0xf4b764;
     const shape = new T.Mesh(new T.OctahedronGeometry(1),new T.MeshStandardMaterial({color, roughness:.62}));
     shape.position.y = 1.3;
@@ -693,7 +670,8 @@ export async function createScene({actors, track, duration, deaths, events:mecha
     // 独立团本保留机制键，模型层仅使用已有的队员资源。
     const D = {key:cfg ? scene.key : 0, map:{}, spec:{}, npcids:{}};
     const bossIds = new Set();
-    const fallback = !cfg && coordinateFloor(arena,scene.key);
+    const custom = scene.key===3379 || scene.key===3513;
+    const fallback = !cfg && !custom && coordinateFloor(arena);
     let centerX = scene.x, centerY = scene.y, lastMap;
     // 日志为北、西，三维场景为东、南。保留原始距离，不按每次交战重拉比例。
     const place = (v,x,y) => v.set(centerY-y,0,centerX-x);
@@ -703,9 +681,10 @@ export async function createScene({actors, track, duration, deaths, events:mecha
         const player = actor.family === 'Player';
         const npc = !player && Number(actor.guid.split('-')[5]);
         const innerEnemy = scene.key===41 && npc===268204;
+        const beacon = custom && npc===268181;
         const model = cfg?.byNpcId[npc];
         const boss = !player && (scene.primary.length ? scene.primary.includes(npc) : actor.is_boss);
-        if (!player && !model && !boss && !innerEnemy && !actor.is_boss_add && (cfg || actor.side !== 'enemy')) continue;
+        if (!player && !model && !boss && !beacon && !innerEnemy && !actor.is_boss_add && (cfg || actor.side !== 'enemy')) continue;
         const group = new T.Group();
         group.visible = false;
         const height = player ? 2.3 : (cfg?.models[model]?.h || (boss ? 6 : 3));
@@ -722,7 +701,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
             }
         }
         const title = boss && scene.primary.length === 1 ? track.name : actor.name;
-        entries.set(actor.id, {actor, group, height, npc:!player, boss, title, innerEnemy, marker:!player && !model});
+        entries.set(actor.id, {actor, group, height, npc:!player, npcId:npc, boss, title, innerEnemy, marker:!player && !model});
     }
     D.casts = track.casts.filter(row => D.npcids[row[4]]);
     const events = {swings:[], casts:[], loggedOnly:true};
@@ -735,9 +714,10 @@ export async function createScene({actors, track, duration, deaths, events:mecha
     const engine = {arena, renderer, camera, D, G, kind:id => kind(actors.get(id)),
         render:() => renderer.render(arena,camera)};
     const inputs = new AbortController();
-    let skin;
+    let skin, ground;
     function dispose() {
         inputs.abort();
+        ground?.dispose();
         skin?.dispose();
         arena.traverse(obj => {
             if (obj.isInstancedMesh) obj.dispose();
@@ -750,9 +730,23 @@ export async function createScene({actors, track, duration, deaths, events:mecha
         overlay.remove();
     }
     try {
-        skin = await attachReal3dSkin(engine, {raiderEntries, npcEntries, voxelArena:[], ghostLines:[]},
-            {assetMap:track.assets, events, signal, onProgress:progress, onAsyncReady:redraw});
+        // 场地与队员并行加载，其余团本不请求这两个场景的模块。
+        const [actorsReady,room] = await Promise.allSettled([
+            attachReal3dSkin(engine, {raiderEntries, npcEntries, voxelArena:[], ghostLines:[]},
+                {assetMap:track.assets, events, signal, onProgress:progress, onAsyncReady:redraw}),
+            custom ? import('../../portal/raid3d/raid-grounds.js?v=relief26') : null
+        ]);
+        if (actorsReady.status==='rejected') throw actorsReady.reason;
+        skin=actorsReady.value;
         signal.throwIfAborted();
+        if (room.status==='rejected') throw room.reason;
+        if (room.value) {
+            ground=room.value.buildGround(arena,track);
+            for (const entry of entries.values()) if (ground.heights[entry.npcId]) {
+                entry.height=ground.heights[entry.npcId];
+                entry.sculpted=true;
+            }
+        }
         const special = scene.key === 78
             ? ulatek(arena, track, entries, place, await import('../../portal/raid3d/ultrax.js?v=log1')) : null;
         signal.throwIfAborted();
@@ -801,8 +795,8 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                     entry.hp = p.max > 0 ? clamp(p.hp / p.max,0,1) : null;
                     group.visible = !entry.stale || p.dead;
                     if (group.visible && entry.marker && !group.children.length)
-                        entry.pose = enemyMarker(group, entry.boss, scene.key, Number(entry.actor.guid.split('-')[5]));
-                    if (group.visible) entry.pose?.(time);
+                        entry.pose = entry.sculpted ? ground.mount(group,entry.npcId,p.id) : enemyMarker(group,entry.boss);
+                    if (group.visible) entry.pose?.(time,entry.dead);
                     entry.facing = p.facing;
                     group.rotation.y = p.facing == null ? Math.atan2(-group.position.x,-group.position.z) : p.facing+Math.PI;
                     group.rotation.x = entry.npc && p.dead ? -Math.PI/2 : 0;
@@ -812,6 +806,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                 G.time = time;
                 const missing = updateCamera(G, entries.get(selectedId));
                 if (fallback) fallback.position.set(Math.round(camera.position.x/5)*5,0,Math.round(camera.position.z/5)*5);
+                ground?.update(time,camera,frame.practiceCues);
                 const casting = effects(frame);
                 const details = venom?.(frame);
                 const note = special?.(time, ready && layers.mechanics);
@@ -822,7 +817,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                 const death = entries.get(selectedId)?.dead && layers.names ? actors.get(selectedId)?.name : '';
                 const uniqueCasts = casting.split(' / ').filter(name => !details?.split(' · ').includes(name));
                 this.caption = !ready ? '正在读取当前时段…' :
-                    [track.name, fallback && '坐标示意（每格 5 码）', count+' 名玩家',
+                    [track.name, ground ? '场地示意（每格 5 码）' : fallback && '坐标示意（每格 5 码）', count+' 名玩家',
                         entries.get(selectedId)?.dead ? (death || '选中单位')+'已阵亡' : '',
                         carried ? '背蛋 '+carried+' 人' : '', missing ? '跟随目标缺少坐标' : '',
                         note, details, uniqueCasts.join(' / ')].filter(Boolean).join(' · ');

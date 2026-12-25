@@ -117,3 +117,16 @@ test('连续阶段不能因单项通过提前结束，治疗需处理下一次�
   sim.act();sim.advance(30000);
   assert.equal(sim.state.result.status,'success');
 });
+
+test('练习里的鱼人模型与拦截判定同位，转火完成立即撤下',()=>{
+  const sim=fight([{a:100,b:10500,label:'诱人水泡',at:[0,0]}])(3);
+  for (const t of [200,1300]) {
+    sim.advance(t);
+    const target=sim.state.objects.find(o=>o.type==='add');
+    const cue=sim.frame([]).practiceCues.find(c=>c.npc===253032);
+    assert.deepEqual(cue.at,[target.x,target.z]);
+    assert.equal(cue.r,target.r);
+  }
+  sim.act();
+  assert.equal(sim.frame([]).practiceCues.some(c=>c.npc===253032),false);
+});

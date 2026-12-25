@@ -113,6 +113,8 @@ export function createDrill(plan,actor,route) {
     dot:0,guard:0,hurt:new Map(),jump:0,aim:0}));
   const me=roster.find(a=>a.id===actor.id);
   const byId=id=>roster.find(p=>p.id===id);
+  // 练习中的鱼人、护盾目标、虫群和甲虫以本次交互为准，不能叠放原录像的同类目标。
+  const simulated=new Set(data.actors.filter(a=>[253032,257892,268192,268194].includes(+a.guid?.split('-')[5])).map(a=>a.id));
   const timeline=plan.events.filter(e=>e.end>start && e.at<end &&
     (e.at>=start || ['dark','wave','stun'].includes(e.type))).map(e=>({...e,
     targets:e.marks.map(m=>byId(m.id)).filter(Boolean),used:new Set(),next:e.at}));
@@ -186,10 +188,11 @@ export function createDrill(plan,actor,route) {
       nearest(me,of('shard').filter(o=>o.event===e)).reserved=true;
     if(['swarm','bubble','shield'].includes(kind)) {
       const target=kind==='shield'?nearest(me,e.marks.map(pos)):polar(angle(boss)+1.1,kind==='bubble'?26:18);
-      spawn(kind==='shield'?'guard':'add',target,2.6,e.end-time,{event:e,hp:100});
+      const npc=kind==='shield'?257892:kind==='bubble'?253032:268192;
+      spawn(kind==='shield'?'guard':'add',target,2.6,e.end-time,{event:e,hp:100,npc});
     }
     if(kind==='beetle') for(const [i,mark] of e.marks.entries())
-      spawn('beetle',pos(mark),1.7,4000+i*1250,{event:e});
+      spawn('beetle',pos(mark),1.7,4000+i*1250,{event:e,npc:268194});
     if(kind==='pop') {
       raidHit(24,'嘭！');
       for(const p of roster) Object.assign(p,polar(angle(p),dist(p,center)+11));
@@ -435,13 +438,17 @@ export function createDrill(plan,actor,route) {
     }
     if(o.type==='beetle') {
       const target=nearest(o,roster.filter(q=>q.hp));
-      if(target) move(o,target,dt*3);
+      if(target) {
+        o.yaw=angle(target,o);
+        move(o,target,dt*3);
+      }
       if(target && dist(target,o)<=o.r || time+50>=o.b) {
         raidHit(14,'肠胃反应');o.b=time;
       }
     }
     if(o.type==='add'||o.type==='guard') {
       const water=o.event.type==='bubble';
+      o.yaw=angle(o.tank||center,o);
       if(o.tank) {
         move(o,o.tank,dt*7);
         if(dist(o,boss)>=12 && dist(o,me)<9) done(o.event);
@@ -581,8 +588,9 @@ export function createDrill(plan,actor,route) {
     }
     for(const e of data.track.specials) if(e.style==='bubble' && time>=e.a && time<e.b) list.push(e);
     for(const o of objects) {
+      if(o.b<=time) continue;
       const model=appearance[o.type];
-      add(o,o.r,...model);
+      add(o,o.r,...model,o.npc ? {npc:o.npc,yaw:o.yaw} : {});
     }
     if(me.auto && time-lastAttack<230) add(me.aim,.5,'beam',me.role==='healer'?'治疗':'攻击',me.role==='healer'?'lime':'white',{source:me.id});
     const goal=nextGoal(me);
@@ -590,7 +598,7 @@ export function createDrill(plan,actor,route) {
     return list;
   }
   function frame(sampled) {
-    const points=sampled.filter(p=>!byId(p.id) && !p.dead);
+    const points=sampled.filter(p=>!byId(p.id) && !simulated.has(p.id) && !p.dead);
     for(const p of roster) points.push({id:p.id,x:scene.x-p.z,y:scene.y-p.x,hp:p.hp,max:100,dead:!p.hp,t:time,
       facing:p.facing,height:p.jump>time?1.8*Math.sin((p.jump-time)*Math.PI/750):0});
     return {points,practiceCues:cues()};
@@ -607,5 +615,5 @@ const appearance={
   ice:['pool','残留冰霜','blue'],ball:['frost','冰霜宝珠','blue'],light:['blessing','圣光之拥','gold'],
   scar:['scar','虚空之痕','violet'],portal:['portal','虚无之门','violet'],blast:['pool','爆炸复稳','red'],
   shard:['cyst','蚀日碎片','violet'],void:['frost','虚无碎片','red'],guard:['shield','水雾护盾','blue'],
-  beetle:['cyst','自爆甲虫','lime'],add:['cyst','拦截目标','red'],
+  beetle:['pool','自爆甲虫','lime'],add:['pool','拦截目标','red'],
 };
