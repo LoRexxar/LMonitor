@@ -741,6 +741,64 @@ class IncrementalUpdateTests(TestCase):
 
 
 class TalentPreparationTests(TestCase):
+    def test_db2_ownership_gate_checks_every_spec_and_rejects_collisions_without_tables(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from botend.constants.wow import SPEC_IDENTITY_MAP
+        from botend.tests.test_talent_grants import write_spec_fixture
+
+        with TemporaryDirectory() as directory:
+            write_spec_fixture(directory)
+            version = WowTalentVersion.objects.create(
+                key='ownership', branch='retail', current_build=NEW, status='staging', source_dir=directory,
+                granted_entries_json={'build': NEW, 'specs': {str(sid): [] for sid in SPEC_IDENTITY_MAP}})
+            call_command('backfill_db2_talent_nodes', version_key=version.key, allow_inactive=True,
+                         dump_dir=directory, stdout=StringIO())
+            rows = WowTalentNodeMetadata.objects.filter(talent_version=version)
+            self.assertEqual(update.validate_talents(version), rows.count())
+            arms = rows.filter(class_name='Warrior', tree_type='spec', spec_name='Arms')
+            extra = WowTalentNodeMetadata.objects.create(talent_version=version, class_name='Warrior',
+                spec_name='Arms', tree_type='spec', talent_id=10010, node_id=100100, source='db2_backfill')
+            with self.assertRaisesRegex(ValueError, 'Warrior/Arms.*错入 1.*漏入 0'):
+                update.validate_talents(version)
+            extra.delete()
+            arms.filter(talent_id=10022).delete()
+            with self.assertRaisesRegex(ValueError, 'Warrior/Arms.*错入 0.*漏入 1'):
+                update.validate_talents(version)
+            version.source_dir = ''
+            version.save(update_fields=['source_dir'])
+            arms.delete()
+            for row in rows.filter(class_name='Warrior', spec_name='Fury', tree_type='spec'):
+                row.pk, row.spec_name = None, 'Arms'
+                row.save(force_insert=True)
+            with self.assertRaisesRegex(ValueError, '撞树'):
+                update.validate_talents(version)
+
+    def test_apply_prepared_replaces_wrong_tree_and_preserves_same_node_text(self):
+        target = WowTalentVersion.objects.create(key='refresh-target', branch='retail', current_build=OLD)
+        identity = dict(class_name='Warrior', spec_name='Arms', tree_type='spec', source='db2_backfill')
+        old = WowTalentNodeMetadata.objects.create(talent_version=target, **identity,
+            node_id=11, talent_id=101, spell_id=21, name_zh='原名', description_zh='说明', icon='old')
+        wrong = WowTalentNodeMetadata.objects.create(talent_version=target, **identity, node_id=12, talent_id=102)
+        version = WowTalentVersion(branch='retail', current_build=NEW)
+        version._prepared_nodes = [
+            WowTalentNodeMetadata(**identity, node_id=11, talent_id=101, spell_id=21),
+            WowTalentNodeMetadata(**identity, node_id=13, talent_id=103),
+        ]
+        update.apply_prepared_talent_version(target, version)
+        old.refresh_from_db()
+        self.assertEqual((old.name_zh, old.description_zh, old.icon), ('原名', '说明', 'old'))
+        self.assertFalse(WowTalentNodeMetadata.all_objects.filter(pk=wrong.pk).exists())
+        self.assertEqual(set(target.nodes.values_list('talent_id', flat=True)), {101, 103})
+        self.assertTrue(target.is_default_simulator)
+        version.current_build = 'failed'
+        with patch.object(WowTalentNodeMetadata, 'save', side_effect=ValueError('中断')):
+            version._prepared_nodes[0].name_zh = '更新'
+            with self.assertRaisesRegex(ValueError, '中断'):
+                update.apply_prepared_talent_version(target, version)
+        target.refresh_from_db()
+        self.assertEqual(target.current_build, NEW)
+
     def test_122_talent_source_publishes_both_locales_with_derived_spell_names(self):
         build = '12.2.0.71269'
         csv_requests = []

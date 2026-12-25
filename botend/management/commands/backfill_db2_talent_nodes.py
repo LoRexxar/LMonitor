@@ -17,7 +17,7 @@ from botend.constants.wow import CLASS_SPEC_MAP
 from botend.models import WowTalentNodeMetadata, WowTalentVersion
 from botend.wow.talents.default_versions import ensure_default_talent_versions
 from botend.wow.talents.versioning import TalentVersionResolver
-from botend.wow.talents.db2_components import TalentDb2ComponentResolver
+from botend.wow.talents.db2_components import TREE_TO_CLASS, TalentDb2ComponentResolver
 from botend.wow.talents.icon_source import ptr_talent_entry_icon
 
 
@@ -182,24 +182,6 @@ class Command(CentralTalentCommand):
                     }
         self.stdout.write(f'  TraitSubTree: {len(subtrees)}')
 
-        # 8. 构建 tree_id → class_name 映射
-        # 优先从现有数据库数据推断，否则用硬编码
-        tree_to_class = {
-            750: 'DeathKnight',
-            854: 'DemonHunter',
-            793: 'Druid',
-            872: 'Evoker',
-            774: 'Hunter',
-            658: 'Mage',
-            1000: 'Monk',
-            790: 'Paladin',
-            795: 'Priest',
-            852: 'Rogue',
-            786: 'Shaman',
-            720: 'Warlock',
-            850: 'Warrior',
-        }
-
         # 预取现有数据库节点。唯一键不含 source；如果旧玩家/排名采样行已存在，
         # DB2 回填必须升级并补齐该行，而不是跳过，否则完整树会缺共享节点。
         existing_by_key = {}
@@ -213,7 +195,7 @@ class Command(CentralTalentCommand):
         self.stdout.write(f'现有数据库节点: {len(existing_by_key)}')
 
         # 处理每个职业
-        targets = list(tree_to_class.items())
+        targets = list(TREE_TO_CLASS.items())
         if class_name:
             targets = [(tid, cn) for tid, cn in targets if cn == class_name]
 
@@ -257,7 +239,9 @@ class Command(CentralTalentCommand):
                         target_spec_component_ids = component_resolver.get_spec_component_ids(
                             cls_name, spec_name, db2_tree_id
                         )
-                        if target_spec_component_ids and db2_component_id not in target_spec_component_ids:
+                        if (target_spec_component_ids and db2_component_id not in target_spec_component_ids) or (
+                                component_resolver.has_db2_spec_visibility
+                                and not component_resolver.is_spec_node_visible(trait_node_id, cls_name, spec_name)):
                             skipped += 1
                             continue
 

@@ -1,11 +1,117 @@
 """Starter grants are physical entry facts, not root/spell guesses."""
+import csv
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase
 
-from botend.models import WowTalentNodeMetadata, WowTalentVersion
+from botend.constants.wow import SPEC_IDENTITY_MAP
+from botend.models import PlayerSpecTopPlayer, WowTalentNodeMetadata, WowTalentVersion
+from botend.wow.talents.db2_components import TREE_TO_CLASS, TalentDb2ComponentResolver
 from botend.portal.talent_simulator import _merge_nodes_for_simulator
 from botend.wow.talents.grants import PTR_VISIBILITY_REVISION, derive_hidden_spec_nodes
 from botend.wow.talents.parser import normalize_talent_payload
 from botend.wow.talents.metadata import TalentMetadataProvider
+
+
+def write_spec_fixture(directory, *, visibility=True):
+    """每专精一条主树边和一个独立顶峰，战士按防护、狂怒、武器顺序排布。"""
+    trees = {cls: tree for tree, cls in TREE_TO_CLASS.items()}
+    nodes, links, edges, groups, conditions = [], [], [], [], []
+    for tree in trees.values():
+        nodes.append((tree, tree, 0, 0, 1000, 1000, 0))
+    for sid, (cls, _) in SPEC_IDENTITY_MAP.items():
+        root = {73: 10000, 72: 10010, 71: 10020}.get(sid, 20000 + sid * 10)
+        for node, x, y in [(root, 8000, 900 if sid == 71 else 899),
+                           (root + 1, 8500, 1200), (root + 2, 12000, 7050)]:
+            nodes.append((node, trees[cls], 0, 1, x, y, 0))
+        edges.append((root, root + 1))
+        groups.append((sid, root))
+        conditions.append((root + 2, sid))
+    # 两个可见范围互斥的相邻节点，组件取并集后必须再次逐节点过滤。
+    if visibility:
+        for node, sid in [(90001, 71), (90002, 72)]:
+            nodes.append((node, 850, 0, 1, 9000, 2000, 0))
+            conditions.append((node, sid))
+        edges.append((90001, 90002))
+    for node, _, _, _, _, y, _ in nodes:
+        for index, ranks in enumerate((1, 2, 1) if y == 7050 else (1,)):
+            links.append((node, node * 10 + index, ranks))
+
+    def write(name, header, rows):
+        with (Path(directory) / (name + '.csv')).open('w', newline='', encoding='utf-8') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(header.split())
+            writer.writerows(rows)
+
+    write('TraitNode', 'ID TraitTreeID TraitSubTreeID Type PosX PosY Flags', nodes)
+    write('TraitEdge', 'LeftTraitNodeID RightTraitNodeID', edges)
+    write('TraitNodeXTraitNodeEntry', 'TraitNodeID TraitNodeEntryID', (row[:2] for row in links))
+    write('TraitNodeEntry', 'ID TraitDefinitionID MaxRanks', ((e, e, r) for _, e, r in links))
+    write('TraitDefinition', 'ID SpellID', ((e, e) for _, e, _ in links))
+    if visibility:
+        write('TraitCond', 'ID CondType SpecSetID Flags', ((s, 1, s, 0) for s in SPEC_IDENTITY_MAP))
+        write('SpecSetMember', 'SpecSet ChrSpecializationID', ((s, s) for s in SPEC_IDENTITY_MAP))
+        write('TraitNodeXTraitCond', 'TraitNodeID TraitCondID', conditions)
+        write('TraitNodeGroupXTraitCond', 'TraitNodeGroupID TraitCondID', ((s, s) for s in SPEC_IDENTITY_MAP))
+        write('TraitNodeGroupXTraitNode', 'TraitNodeGroupID TraitNodeID', groups)
+
+
+class SpecOwnershipTests(TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = directory.name
+        PlayerSpecTopPlayer.objects.bulk_create([
+            PlayerSpecTopPlayer(season_id=1, character_name=str(i), class_name='Warrior', spec_name='Arms',
+                                talents_json=[[], '', '[]'][i % 3]) for i in range(105)
+        ])
+
+    def test_db2_ownership_overrides_coordinates_and_filters_shared_components(self):
+        write_spec_fixture(self.directory)
+        resolver = TalentDb2ComponentResolver(self.directory)
+        with self.assertNumQueries(0):
+            self.assertTrue(resolver.get_spec_component_ids('Warrior', 'Arms', 850))
+        version = WowTalentVersion.objects.create(key='test-ownership', status='staging')
+        call_command('backfill_db2_talent_nodes', version_key=version.key, allow_inactive=True,
+                     dump_dir=self.directory, class_name='Warrior', stdout=StringIO())
+        for spec, expected in [('Arms', {10020, 10021, 10022, 90001}),
+                               ('Fury', {10010, 10011, 10012, 90002}),
+                               ('Protection', {10000, 10001, 10002})]:
+            rows = WowTalentNodeMetadata.objects.filter(talent_version=version, spec_name=spec, tree_type='spec')
+            self.assertEqual(set(rows.values_list('talent_id', flat=True)), expected)
+
+    def test_partial_and_empty_visibility_tables_fail_closed(self):
+        path = Path(self.directory) / 'TraitCond.csv'
+        path.write_text('ID,CondType,SpecSetID,Flags\n1,1,71,0\n')
+        with self.assertRaisesRegex(ValueError, 'SpecSetMember'):
+            TalentDb2ComponentResolver(self.directory)
+        write_spec_fixture(self.directory)
+        path.write_text('ID,CondType,SpecSetID,Flags\n')
+        with self.assertRaisesRegex(ValueError, 'TraitCond'):
+            TalentDb2ComponentResolver(self.directory)
+
+    def test_unknown_set_and_unmatched_spec_never_use_coordinate_fallback(self):
+        write_spec_fixture(self.directory)
+        path = Path(self.directory) / 'SpecSetMember.csv'
+        path.write_text('SpecSet,ChrSpecializationID\n71,72\n72,72\n73,73\n')
+        resolver = TalentDb2ComponentResolver(self.directory)
+        with self.assertRaisesRegex(ValueError, 'Warrior/Arms.*71.*850'):
+            resolver.get_spec_component_ids('Warrior', 'Arms', 850)
+        path.write_text('SpecSet,ChrSpecializationID\n72,72\n73,73\n')
+        with self.assertRaisesRegex(ValueError, '未知 SpecSetID'):
+            TalentDb2ComponentResolver(self.directory).get_spec_component_ids('Warrior', 'Arms', 850)
+
+    def test_legacy_window_excludes_empty_samples_before_limit(self):
+        write_spec_fixture(self.directory, visibility=False)
+        PlayerSpecTopPlayer.objects.create(season_id=1, character_name='valid', class_name='Warrior',
+            spec_name='Arms', talents_json=[{'node_id': 100200}, {'node_id': 100220}])
+        resolver = TalentDb2ComponentResolver(self.directory)
+        self.assertFalse(resolver.has_db2_spec_visibility)
+        self.assertEqual(resolver.get_spec_component_ids('Warrior', 'Arms', 850),
+                         {resolver.component_id_for_trait_node(n) for n in (10020, 10022)})
 
 
 class TalentStarterDisplayTests(SimpleTestCase):

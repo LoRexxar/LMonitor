@@ -1,11 +1,5 @@
 # -*- coding: utf-8 -*-
-"""DB2 talent component ownership helpers.
-
-The metadata table stores one row per class/spec/tree node. A single class TraitTree
-contains multiple spec-side connected components; only one of those components
-belongs to each specialization. These helpers infer and expose that ownership so
-backfill/repair commands can keep the metadata clean at the database layer.
-"""
+"""按 DB2 可见条件归属专精主树、入口和顶峰组件。仅旧版精简目录使用样本推断。"""
 
 from __future__ import annotations
 
@@ -14,8 +8,28 @@ import json
 import os
 from collections import Counter, defaultdict
 
-from botend.constants.wow import CLASS_SPEC_MAP
+from botend.constants.wow import CLASS_SPEC_MAP, SPEC_IDENTITY_MAP
 from botend.models import PlayerSpecTopPlayer, SpecDungeonRanking, SpecRaidRanking
+from botend.wow.talents.grants import (
+    DB2_SPEC_VISIBILITY_TABLES, build_spec_visibility_context, is_node_visible_for_spec,
+)
+
+_SPEC_IDS = {identity: sid for sid, identity in SPEC_IDENTITY_MAP.items()}
+TREE_TO_CLASS = {
+    750: 'DeathKnight',
+    854: 'DemonHunter',
+    793: 'Druid',
+    872: 'Evoker',
+    774: 'Hunter',
+    658: 'Mage',
+    1000: 'Monk',
+    790: 'Paladin',
+    795: 'Priest',
+    852: 'Rogue',
+    786: 'Shaman',
+    720: 'Warlock',
+    850: 'Warrior',
+}
 
 SPEC_REGION_X = 7000  # spec 区域起始坐标（与 backfill 保持一致）
 
@@ -36,6 +50,19 @@ class TalentDb2ComponentResolver:
         self.load()
 
     def load(self):
+        tables = {}
+        for name in DB2_SPEC_VISIBILITY_TABLES:
+            path = self._csv_path(name + '.csv')
+            if os.path.isfile(path):
+                with open(path, encoding='utf-8-sig', newline='') as handle:
+                    tables[name] = list(csv.DictReader(handle))
+        self.has_db2_spec_visibility = bool(tables)
+        self._spec_sets, self._node_conditions = {}, {}
+        if tables:
+            missing = [name for name in DB2_SPEC_VISIBILITY_TABLES if not tables.get(name)]
+            if missing:
+                raise ValueError(f'DB2 专精可见条件表缺失或为空：{missing}')
+            self._spec_sets, self._node_conditions = build_spec_visibility_context(tables)
         self._load_trait_nodes()
         self._load_node_entries()
         self._load_edges()
@@ -163,7 +190,41 @@ class TalentDb2ComponentResolver:
             self._spec_component_cache[cache_key] = self._infer_spec_component_ids(class_name, spec_name, tree_id)
         return set(self._spec_component_cache[cache_key])
 
+    @staticmethod
+    def _talent_samples(class_name, spec_name):
+        for model in (PlayerSpecTopPlayer, SpecDungeonRanking, SpecRaidRanking):
+            yield (model.objects.filter(class_name=class_name, spec_name=spec_name)
+                   .exclude(talents_json__isnull=True).exclude(talents_json='')
+                   .exclude(talents_json='[]').exclude(talents_json=[])
+                   .order_by('pk').values_list('talents_json', flat=True)[:100])
+
+    def is_spec_node_visible(self, trait_node_id, class_name, spec_name):
+        if not self.has_db2_spec_visibility:
+            return True
+        return is_node_visible_for_spec(trait_node_id, _SPEC_IDS[class_name, spec_name],
+                                        self._spec_sets, self._node_conditions)
+
+    def spec_ids_for_component(self, class_name, tree_id, component_id):
+        """优先取受限节点的共同归属，互斥时保留并集供回填逐节点筛选。"""
+        nodes = self.tree_components[tree_id][component_id - 1]
+        class_ids = {_SPEC_IDS[class_name, spec] for spec in CLASS_SPEC_MAP[class_name]}
+        scopes = [{sid for sid in class_ids
+                   if is_node_visible_for_spec(node, sid, self._spec_sets, self._node_conditions)}
+                  for node in nodes if self._node_conditions.get(node)]
+        if not scopes:
+            return set()
+        return set.intersection(*scopes) or set.union(*scopes)
+
     def _infer_spec_component_ids(self, class_name, spec_name, tree_id):
+        if self.has_db2_spec_visibility:
+            spec_id = _SPEC_IDS.get((class_name, spec_name))
+            components = self.tree_components.get(tree_id, [])
+            matches = {index for index in range(1, len(components) + 1)
+                       if spec_id in self.spec_ids_for_component(class_name, tree_id, index)}
+            if components and not matches:
+                raise ValueError(f'{class_name}/{spec_name} 未匹配 DB2 专精组件，spec_id={spec_id}, tree_id={tree_id}')
+            return matches
+
         specs = CLASS_SPEC_MAP.get(class_name, [])
         try:
             spec_index = specs.index(spec_name)
@@ -174,12 +235,7 @@ class TalentDb2ComponentResolver:
 
         # 先尝试从玩家样本统计
         counter = Counter()
-        querysets = [
-            PlayerSpecTopPlayer.objects.filter(class_name=class_name, spec_name=spec_name).values_list('talents_json', flat=True)[:100],
-            SpecDungeonRanking.objects.filter(class_name=class_name, spec_name=spec_name).values_list('talents_json', flat=True)[:100],
-            SpecRaidRanking.objects.filter(class_name=class_name, spec_name=spec_name).values_list('talents_json', flat=True)[:100],
-        ]
-        for qs in querysets:
+        for qs in self._talent_samples(class_name, spec_name):
             for payload in qs:
                 sample_components = set()
                 for raw_id in self._extract_node_ids(payload):
@@ -290,12 +346,7 @@ class TalentDb2ComponentResolver:
         # 如果已有排名/玩家样本点到了顶峰，优先用样本确定真实专精归属。
         for spec in specs:
             counter = Counter()
-            querysets = [
-                PlayerSpecTopPlayer.objects.filter(class_name=class_name, spec_name=spec).values_list('talents_json', flat=True)[:100],
-                SpecDungeonRanking.objects.filter(class_name=class_name, spec_name=spec).values_list('talents_json', flat=True)[:100],
-                SpecRaidRanking.objects.filter(class_name=class_name, spec_name=spec).values_list('talents_json', flat=True)[:100],
-            ]
-            for qs in querysets:
+            for qs in self._talent_samples(class_name, spec):
                 for payload in qs:
                     for raw_id in self._extract_node_ids(payload):
                         trait_node_id = self.entry_to_node.get(raw_id) or raw_id

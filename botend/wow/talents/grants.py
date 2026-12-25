@@ -4,11 +4,11 @@ from collections import defaultdict
 from botend.constants.wow import SPEC_IDENTITY_MAP
 
 
-DB2_GRANT_TABLES = (
+DB2_SPEC_VISIBILITY_TABLES = (
     'TraitCond', 'SpecSetMember', 'TraitNodeXTraitCond',
     'TraitNodeGroupXTraitCond', 'TraitNodeGroupXTraitNode',
-    'TraitNodeXTraitNodeEntry',
 )
+DB2_GRANT_TABLES = (*DB2_SPEC_VISIBILITY_TABLES, 'TraitNodeXTraitNodeEntry')
 PTR_VISIBILITY_REVISION = 2
 _PLAYER_REQUIREMENTS = (
     'QuestID', 'AchievementID', 'RequiredLevel', 'TraitCondAccountElementID',
@@ -66,8 +66,8 @@ def derive_granted_entries(tables, metadata_rows, *, hidden_by_spec=None):
     return {key: sorted(entries) for key, entries in sorted(grants.items(), key=lambda pair: int(pair[0]))}
 
 
-def derive_hidden_spec_nodes(tables, metadata_rows):
-    """按同构建 Visible 条件推导每个专精应隐藏的职业及英雄 TraitNode。"""
+def build_spec_visibility_context(tables):
+    """合并节点及节点组的静态专精可见条件。"""
     spec_sets = defaultdict(set)
     for row in tables['SpecSetMember']:
         spec_sets[int(row['SpecSet'])].add(int(row['ChrSpecializationID']))
@@ -101,18 +101,25 @@ def derive_hidden_spec_nodes(tables, metadata_rows):
         if rules := group_conditions.get(int(row['TraitNodeGroupID'])):
             node_conditions.setdefault(int(row['TraitNodeID']), set()).update(rules)
 
+    return dict(spec_sets), node_conditions
+
+
+def is_node_visible_for_spec(node_id, spec_id, spec_sets, node_conditions):
+    rules = node_conditions.get(node_id, ())
+    if any(set_id not in spec_sets for set_id, _ in rules):
+        raise ValueError(f'TraitNode {node_id} 的可见条件引用未知 SpecSetID')
+    return (not rules or any(sufficient and spec_id in spec_sets[set_id] for set_id, sufficient in rules)
+            or all(spec_id in spec_sets[set_id] for set_id, _ in rules))
+
+
+def derive_hidden_spec_nodes(tables, metadata_rows):
+    """按同构建 Visible 条件推导每个专精应隐藏的职业及英雄 TraitNode。"""
+    context = build_spec_visibility_context(tables)
     hidden = {spec_id: set() for spec_id in SPEC_IDENTITY_MAP}
     identities = {identity: spec_id for spec_id, identity in SPEC_IDENTITY_MAP.items()}
     for row in metadata_rows:
         spec_id = identities.get((row['class_name'], row['spec_name']))
         node_id = int(row['talent_id'] or 0)
-        rules = node_conditions.get(node_id, ())
-        if spec_id is None or not rules:
-            continue
-        if any(set_id not in spec_sets for set_id, _ in rules):
-            raise ValueError(f'TraitNode {node_id} 的可见条件引用未知 SpecSetID')
-        # 任一满足的充分条件可使节点显示，否则所有适用条件均需满足。
-        if (not any(sufficient and spec_id in spec_sets[set_id] for set_id, sufficient in rules)
-                and not all(spec_id in spec_sets[set_id] for set_id, _ in rules)):
+        if spec_id is not None and not is_node_visible_for_spec(node_id, spec_id, *context):
             hidden[spec_id].add(node_id)
     return {str(spec_id): sorted(nodes) for spec_id, nodes in hidden.items()}

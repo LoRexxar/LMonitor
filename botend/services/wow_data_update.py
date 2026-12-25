@@ -7,6 +7,7 @@ import re
 import shutil
 import tempfile
 import time
+from collections import defaultdict
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import timedelta
@@ -30,7 +31,7 @@ from botend.services.gear_builder_catalog_source import CurrentGearCatalogSource
 from botend.services.journal_source import WagoJournalSource, inertia
 from botend.services.download_checkpoint import atomic_bytes, atomic_json, encoded, fsync_directory
 from botend.management.commands.sync_gear_builder_catalog import Command as CatalogImporter
-from botend.wow.talents.grants import DB2_GRANT_TABLES, PTR_VISIBILITY_REVISION
+from botend.wow.talents.grants import DB2_GRANT_TABLES, DB2_SPEC_VISIBILITY_TABLES, PTR_VISIBILITY_REVISION
 from botend.services.wow_data_branch import variant_branch
 from botend.services.talent_source_retention import source_access, retained_sources, prune_talent_sources, protect_sources
 from utils.log import logger
@@ -536,8 +537,7 @@ def prepare_talent_version(bundle, branch, build, heartbeat):
                 files.append((path.name, hashlib.file_digest(handle, 'sha256').hexdigest()))
         fallback_path = directory / 'display_fallback.json'
         fallback = json.loads(fallback_path.read_text(encoding='utf-8')) if fallback_path.exists() else {}
-        fingerprint = content_digest(['talent-parse-v4-ptr-visibility-groups' if branch == 'ptr' else
-                                      'talent-parse-v2-entry-subtree-names', branch, build, str(directory), files,
+        fingerprint = content_digest(['talent-parse-v5-db2-spec-ownership', branch, build, str(directory), files,
             json.loads((directory / 'manifest.json').read_text(encoding='utf-8')),
             {key: {field: value for field, value in row.items() if not field.startswith('_cache_')}
              for key, row in fallback.items()}])
@@ -606,6 +606,29 @@ def _prepare_talent_version(bundle, branch, build, heartbeat):
     return version
 
 
+def _validate_db2_spec_nodes(directory, actual):
+    from botend.constants.wow import CLASS_SPEC_MAP
+    from botend.wow.talents.db2_components import TREE_TO_CLASS, TalentDb2ComponentResolver
+
+    resolver = TalentDb2ComponentResolver(directory)
+    if not resolver.has_db2_spec_visibility:
+        raise ValueError('缺少 DB2 专精可见条件')
+    trees = {cls: tree for tree, cls in TREE_TO_CLASS.items()}
+    for cls, specs in CLASS_SPEC_MAP.items():
+        tree = trees[cls]
+        for spec in specs:
+            expected = {
+                node for component in resolver.get_spec_component_ids(cls, spec, tree)
+                for node in resolver.tree_components[tree][component - 1]
+                if resolver.node_to_entries.get(node) and resolver.is_spec_node_visible(node, cls, spec)
+            }
+            nodes = actual[cls, spec]
+            wrong, missing = nodes - expected, expected - nodes
+            if wrong or missing or not expected:
+                raise ValueError(f'DB2 专精归属异常 {cls}/{spec}：错入 {len(wrong)} {sorted(wrong)}，'
+                                 f'漏入 {len(missing)} {sorted(missing)}，期望 {len(expected)}')
+
+
 def validate_talents(version):
     from botend.constants.wow import CLASS_SPEC_MAP, SPEC_IDENTITY_MAP
     from botend.wow.talents.metadata import AUTHORITATIVE_TALENT_SOURCES
@@ -616,7 +639,23 @@ def validate_talents(version):
         raise ValueError(f'天赋职业/专精覆盖缺失：{sorted(required - visible)}')
     if any(row.source not in AUTHORITATIVE_TALENT_SOURCES for row in rows):
         raise ValueError('天赋结构来源不可用')
+    actual = defaultdict(set)
+    for row in rows:
+        if row.tree_type == 'spec' and row.talent_id:
+            actual[row.class_name, row.spec_name].add(row.talent_id)
+    for cls, specs in CLASS_SPEC_MAP.items():
+        seen = {}
+        for spec in specs:
+            nodes = frozenset(actual[cls, spec])
+            if nodes in seen:
+                raise ValueError(f'同职业专精撞树：{cls}/{seen[nodes]} 与 {cls}/{spec}')
+            seen[nodes] = spec
     version.refresh_from_db()
+    if version.source_dir:
+        with source_access():
+            directory = Path(version.source_dir)
+            if any((directory / f'{name}.csv').exists() for name in DB2_SPEC_VISIBILITY_TABLES):
+                _validate_db2_spec_nodes(directory, actual)
     grants = version.granted_entries_json
     if grants.get('build') != version.current_build or set(grants.get('specs', {})) != {str(v) for v in SPEC_IDENTITY_MAP}:
         raise ValueError('天赋赠送节点未覆盖同版本全部专精')
@@ -627,6 +666,55 @@ def validate_talents(version):
     if baseline and len(rows) < WowTalentNodeMetadata.objects.filter(talent_version=baseline).count() * .8:
         raise ValueError('天赋节点较当前版本减少超过 20%，需核实上游结构后发布')
     return len(rows)
+
+
+@protect_sources
+@transaction.atomic
+def apply_prepared_talent_version(target, version, *, preserve_missing_icon=True):
+    """原子替换同分支稳定槽位的天赋结构，保留独立本地化行。"""
+    target.refresh_from_db(from_queryset=WowTalentVersion.objects.select_for_update())
+    if target.branch != version.branch:
+        raise ValueError('天赋稳定槽位分支不匹配')
+    fields = ('label', 'major_version', 'current_build', 'source_dir', 'granted_entries_json')
+    for field in fields:
+        setattr(target, field, getattr(version, field))
+    target.status, target.is_active, target.activated_at = 'active', True, timezone.now()
+    if target.branch == 'retail':
+        for flag in DEFAULT_FLAGS:
+            setattr(target, flag, True)
+    target.save()
+    node_key = lambda node: (node.class_name, node.spec_name, node.tree_type, node.node_id)
+    old_nodes = {node_key(node): node for node in WowTalentNodeMetadata.all_objects.filter(
+        talent_version=target, localization_only=False, is_current=True).order_by('pk')}
+    node_fields = [field.name for field in WowTalentNodeMetadata._meta.concrete_fields
+                   if field.name not in ('id', 'talent_version', 'last_updated')]
+    retained = []
+    for node in version._prepared_nodes:
+        old = old_nodes.get(node_key(node))
+        if old:
+            identity_changed = old.talent_id != node.talent_id or old.spell_id != node.spell_id
+            display_fields = ('name', 'name_zh', 'description', 'description_zh', 'icon')
+            preserved_fields = display_fields if preserve_missing_icon else display_fields[:-1]
+            changed = [field for field in node_fields if getattr(old, field) != getattr(node, field)
+                       and not (field in preserved_fields and not getattr(node, field) and not identity_changed)]
+            if identity_changed:
+                changed.extend(field for field in display_fields if field not in changed)
+            if changed:
+                for field in changed:
+                    setattr(old, field, getattr(node, field))
+                old.last_updated = timezone.now()
+                old.save(update_fields=[*changed, 'last_updated'])
+            retained.append(old.pk)
+        else:
+            node.pk, node.talent_version = None, target
+            node.save(force_insert=True)
+            retained.append(node.pk)
+    # 中央表只保留当前节点；旧聚合由资料指纹失效并使用已有采集事实重建。
+    removed = WowTalentNodeMetadata.all_objects.filter(
+        talent_version=target, localization_only=False).exclude(pk__in=retained)
+    removed_ids = list(removed.values_list('pk', flat=True))
+    for offset in range(0, len(removed_ids), 500):
+        WowTalentNodeMetadata.all_objects.filter(pk__in=removed_ids[offset:offset + 500]).delete()
 
 
 @protect_sources
@@ -731,46 +819,7 @@ def publish(bundle, version, state, run, task):
     preserve_missing_icon = run.branch != 'ptr' or (target is not None and target.current_build == run.build)
     if target is None:
         target = WowTalentVersion.objects.create(key=run.branch, branch=run.branch)
-    fields = ('label', 'major_version', 'current_build', 'source_dir', 'granted_entries_json')
-    for field in fields:
-        setattr(target, field, getattr(version, field))
-    target.status, target.is_active, target.activated_at = 'active', True, timezone.now()
-    if run.branch == 'retail':
-        for flag in DEFAULT_FLAGS:
-            setattr(target, flag, True)
-    target.save()
-    node_key = lambda node: (node.class_name, node.spec_name, node.tree_type, node.node_id)
-    old_nodes = {node_key(node): node for node in WowTalentNodeMetadata.all_objects.filter(
-        talent_version=target, localization_only=False, is_current=True).order_by('pk')}
-    node_fields = [field.name for field in WowTalentNodeMetadata._meta.concrete_fields
-                   if field.name not in ('id', 'talent_version', 'last_updated')]
-    retained = []
-    for node in version._prepared_nodes:
-        old = old_nodes.get(node_key(node))
-        if old:
-            identity_changed = old.talent_id != node.talent_id or old.spell_id != node.spell_id
-            display_fields = ('name', 'name_zh', 'description', 'description_zh', 'icon')
-            preserved_fields = display_fields if preserve_missing_icon else display_fields[:-1]
-            changed = [field for field in node_fields if getattr(old, field) != getattr(node, field)
-                       and not (field in preserved_fields and not getattr(node, field) and not identity_changed)]
-            if identity_changed:
-                changed.extend(field for field in display_fields if field not in changed)
-            if changed:
-                for field in changed:
-                    setattr(old, field, getattr(node, field))
-                old.last_updated = timezone.now()
-                old.save(update_fields=[*changed, 'last_updated'])
-            retained.append(old.pk)
-        else:
-            node.pk, node.talent_version = None, target
-            node.save(force_insert=True)
-            retained.append(node.pk)
-    # 中央表只保留当前节点；旧聚合由资料指纹失效并使用已有采集事实重建。
-    removed = WowTalentNodeMetadata.all_objects.filter(
-        talent_version=target, localization_only=False).exclude(pk__in=retained)
-    removed_ids = list(removed.values_list('pk', flat=True))
-    for offset in range(0, len(removed_ids), 500):
-        WowTalentNodeMetadata.all_objects.filter(pk__in=removed_ids[offset:offset + 500]).delete()
+    apply_prepared_talent_version(target, version, preserve_missing_icon=preserve_missing_icon)
     from botend.services.wow_spell_display import sync_spell_display
     sync_spell_display(branch=run.branch, apply=True)
     season.gear_batch_key, season.gear_sync_status, season.gear_synced_at = batch, 'ready', timezone.now()
