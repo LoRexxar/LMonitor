@@ -165,11 +165,6 @@
   width: 100%;
   padding-inline: 20px;
 }
-.raid-guide #location {
-  color: var(--muted);
-  font-size: 13px;
-}
-
 /* 目录和站点导航共用版心，回放仍使用整屏。 */
 .raid-guide #home {
   --fg: var(--portal-text);
@@ -181,7 +176,7 @@
   --hover: color-mix(in srgb, var(--blue) 4%, var(--paper));
   --surface: color-mix(in srgb, var(--portal-canvas) 52%, var(--paper));
   --edge: 24px;
-  --columns: minmax(278px, 26fr) minmax(0, 59fr) 110px 110px 22px;
+  --columns: minmax(278px, 26fr) minmax(0, 59fr) auto;
   max-width: 1280px;
   margin-inline: auto;
   padding: 30px 1rem 48px;
@@ -242,13 +237,6 @@
   font-size: 14px;
   font-weight: 600;
 }
-.raid-guide #raid {
-  min-width: 175px;
-  max-width: 265px;
-}
-.raid-guide #difficulty {
-  min-width: 126px;
-}
 .raid-guide .filters select:hover,
 .raid-guide .query:hover {
   border-color: var(--portal-border-strong);
@@ -301,25 +289,20 @@
 .raid-guide .query input::placeholder {
   color: var(--muted);
 }
-.raid-guide :is(.titles, .entry) {
+.raid-guide .entry {
   display: grid;
   grid-template-columns: var(--columns);
   gap: 14px;
   padding-inline: var(--edge);
   align-items: center;
 }
-.raid-guide .titles {
-  height: 40px;
+.raid-guide h2.raid-section {
+  padding: 10px var(--edge);
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--sub);
   background: var(--surface);
-  font-size: 12px;
-  font-weight: 550;
-  color: var(--muted);
-}
-.raid-guide .titles span:first-child {
-  padding-left: 34px;
-}
-.raid-guide .titles span:nth-child(n+3) {
-  text-align: center;
+  border-top: 1px solid var(--line);
 }
 .raid-guide .entry {
   min-height: 80px;
@@ -346,6 +329,14 @@
   border-radius: 9px;
   background: var(--surface);
 }
+.raid-guide .whom .log-icon {
+  display: grid;
+  flex: none;
+  color: var(--blue);
+  background: var(--tint);
+  border-radius: 9px;
+}
+.raid-guide .whom .log-icon svg { fill: none }
 .raid-guide .whom strong {
   display: block;
   font-size: 16px;
@@ -385,64 +376,31 @@
   background: var(--tint);
   color: var(--blue);
 }
-.raid-guide .entry :is(.learn, .long) {
+.raid-guide .levels {
+  display: grid;
+  grid-template-columns: repeat(2, 74px);
+  gap: 10px;
+}
+.raid-guide .level {
+  height: 36px;
   justify-content: center;
-  justify-self: center;
-  gap: 7px;
-  min-height: 36px;
-  width: 96px;
   border-radius: 8px;
-  transition: background-color .14s, color .14s;
-}
-.raid-guide .entry time {
-  font: 600 14px/1.2 ui-sans-serif, system-ui, sans-serif;
-  font-variant-numeric: tabular-nums;
-}
-.raid-guide .entry .learn {
   background: var(--tint);
   color: var(--blue);
+  font-weight: 600;
 }
-.raid-guide .entry .learn:is(:hover, :focus-visible) {
-  background: var(--blue);
-  color: var(--paper);
+.raid-guide .level.mythic {
+  grid-column: 2;
+  color: #7540b4;
+  background: #f2ebfc;
 }
-.raid-guide .entry .long {
-  color: var(--sub);
-  border: 1px solid var(--portal-border-subtle);
+.portal-theme-dark .raid-guide .level.mythic {
+  color: #d3b5ff;
+  background: #412f59;
 }
-.raid-guide .entry .long:is(:hover, :focus-visible) {
-  border-color: var(--blue);
-  color: var(--blue);
-}
-.raid-guide .long svg {
-  width: 18px;
-  height: 18px;
-}
-.raid-guide .entry :is(.learn, .long) span {
-  display: none;
-}
-.raid-guide .jump {
-  min-height: 36px;
-  color: var(--muted);
-  justify-content: center;
-}
-.raid-guide .entry:hover .jump {
-  color: var(--blue);
-}
-.raid-guide .no-lesson {
-  color: var(--muted);
-  text-align: center;
-  font-size: 13px;
-}
+.raid-guide .level:is(:hover,:focus-visible) { box-shadow: inset 0 0 0 1px currentColor }
 .raid-guide .full-only .filter-line {
   justify-content: flex-end;
-}
-.raid-guide .full-only {
-  --columns: minmax(262px, 3fr) minmax(0, 7fr) 110px 22px;
-}
-.raid-guide .full-only .no-lesson,
-.raid-guide .full-only .titles span:nth-child(3) {
-  display: none;
 }
 .raid-guide #empty {
   padding: 56px 14px;
@@ -456,22 +414,16 @@
 @media (max-width: 1030px) {
   .raid-guide #home {
     --edge: 16px;
-    --columns: 255px minmax(0, 1fr) 84px 84px 16px;
+    --columns: 255px minmax(0, 1fr) auto;
   }
-  .raid-guide :is(.titles, .entry) {
+  .raid-guide .entry {
     gap: 10px;
   }
   .raid-guide .whom {
     gap: 10px;
   }
-  .raid-guide .titles span:first-child {
-    padding-left: 30px;
-  }
   .raid-guide .whom strong {
     font-size: 15px;
-  }
-  .raid-guide .entry :is(.learn, .long) {
-    width: 84px;
   }
   .raid-guide .query {
     width: 222px;
@@ -502,12 +454,9 @@
   .raid-guide #home h1 {
     font-size: 22px;
   }
-  .raid-guide .titles, .raid-guide .no-lesson {
-    display: none;
-  }
   .raid-guide .entry {
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    grid-template-areas: 'name tutorial footage' 'points points points';
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'name levels' 'points points';
     gap: 4px 10px;
     padding-block: 14px 10px;
   }
@@ -522,22 +471,7 @@
     padding: 0;
     column-gap: 5px;
   }
-  .raid-guide .learn {
-    grid-area: tutorial;
-  }
-  .raid-guide .long {
-    grid-area: footage;
-  }
-  .raid-guide .entry :is(.learn, .long) {
-    width: 124px;
-  }
-  .raid-guide .entry :is(.learn, .long) span {
-    display: inline;
-    font-size: 13px;
-  }
-  .raid-guide .jump {
-    display: none;
-  }
+  .raid-guide .levels { grid-area: levels }
 }
 @media (max-width: 720px) {
   .raid-page:has(#lesson:not([hidden])) .portal-header-inner {
@@ -557,10 +491,10 @@
   }
   .raid-guide .filters {
     display: grid;
-    grid-template-columns: 1.4fr 1fr;
+    grid-template-columns: 1fr;
     gap: 8px;
   }
-  .raid-guide .filters :is(#raid, #difficulty) {
+  .raid-guide .filters #season {
     width: 100%;
     max-width: none;
     min-width: 0;
@@ -604,39 +538,16 @@
   .raid-guide .index-sheet {
     border-radius: 12px;
   }
-  .raid-guide .entry {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-areas: 'name name' 'points points' 'tutorial footage';
-    padding-block: 13px;
-    row-gap: 6px;
-  }
-  .raid-guide .whom {
-    padding-right: 30px;
-  }
+  .raid-guide .levels { grid-template-columns: repeat(2, 52px); gap: 6px }
+  .raid-guide .whom { gap: 8px }
   .raid-guide .whom strong {
     font-size: 16px;
   }
-  .raid-guide .whom img {
+  .raid-guide .whom img, .raid-guide .whom .log-icon {
     width: 48px;
     height: 42px;
   }
-  .raid-guide .whom small {
-    width: auto;
-    font-size: 12px;
-  }
-  .raid-guide .jump {
-    display: flex;
-    grid-area: 1 / 2;
-    justify-self: end;
-    width: 30px;
-  }
-  .raid-guide .entry :is(.learn, .long) {
-    width: 100%;
-    min-height: 38px;
-  }
-  .raid-guide .full-only .long {
-    grid-column: 1/-1;
-  }
+  .raid-guide .whom small { display:none }
 }
 @media (max-width: 360px) {
   .raid-guide #scope svg {
@@ -645,7 +556,7 @@
   .raid-guide .filters span {
     display: none;
   }
-  .raid-guide .filters :is(#raid, #difficulty) {
+  .raid-guide .filters #season {
     padding-left: 12px;
   }
 }
@@ -653,8 +564,24 @@
   border-right: 1px solid var(--line);
   padding-right: 14px;
 }
-.raid-guide #bossName {
-  font-size: 23px;
+.raid-guide #lesson .top { flex-wrap: wrap }
+.raid-guide #lesson .head { min-width:0; max-width:100%; flex-wrap:nowrap }
+.raid-guide #lesson .head select {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--fg);
+  height: 38px;
+  font-size: 15px;
+  font-weight: 600;
+  padding-inline: 10px;
+}
+.raid-guide #lesson :is(#back,#difficulty) { flex: none; white-space:nowrap }
+@media (max-width: 640px) {
+  .raid-guide #lesson .head { width:100%; gap:6px }
+  .raid-guide #lesson #bossName { flex:1 }
+  .raid-guide #lesson .head select { font-size:14px; padding-inline:4px }
+  .raid-guide #lesson #back { padding-right:6px; font-size:13px }
 }
 .raid-guide .mode {
   display: flex;
@@ -1072,9 +999,6 @@
     align-items: flex-start;
     flex-direction: column;
   }
-  .raid-guide #bossName {
-    font-size: 19px;
-  }
   .raid-guide .mode {
     width: 100%;
   }
@@ -1135,9 +1059,6 @@
   }
   .raid-guide #back {
     padding-right: 6px;
-  }
-  .raid-guide #bossName {
-    font-size: 17px;
   }
 }
 
@@ -1229,10 +1150,6 @@
   .raid-guide .below,
   .raid-guide footer {
     padding-inline: 12px;
-  }
-  .raid-guide #location {
-    width: 100%;
-    font-size: 12px;
   }
 }
 @media (max-width: 380px) {

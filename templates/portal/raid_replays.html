@@ -12,10 +12,10 @@
     {% include 'shared/_site_favicon.html' %}
     <script src="{% static 'portal/js/portal-theme.js' %}?v=shared-header2"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live27">
+    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=season28">
     <link rel="stylesheet" href="{% static 'portal/raid3d/player.css' %}?v=live28">
     <link rel="stylesheet" href="{% static 'portal/raid3d/log-lesson.css' %}?v=drill25">
-    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=track27"></script>
+    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=season28"></script>
 </head>
 <body class="portal-bg raid-page">
 {% include 'portal/_header.html' %}
@@ -43,8 +43,7 @@
       <span id="totals" aria-live="polite"></span>
     </div>
     <div class="filters">
-      <label><span>副本</span><select id="raid" aria-label="副本"></select><svg aria-hidden="true"><use href="#raid-down"/></svg></label>
-      <label><span>难度</span><select id="difficulty" aria-label="难度"></select><svg aria-hidden="true"><use href="#raid-down"/></svg></label>
+      <label><span>赛季</span><select id="season" aria-label="赛季"></select><svg aria-hidden="true"><use href="#raid-down"/></svg></label>
     </div>
   </header>
   <section class="index-sheet" aria-label="首领列表">
@@ -52,14 +51,13 @@
       <div id="scope" role="group" aria-label="按职责筛选"></div>
       <label class="query"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="search" placeholder="搜索首领或机制" aria-label="搜索首领或机制" autocomplete="off"></label>
     </div>
-    <div class="titles" aria-hidden="true"><span>首领</span><span>重点机制</span><span>教学</span><span>完整录像</span></div>
     <div id="directory" data-previews="{% static 'portal/images/raid-replays/' %}"></div>
     <div id="empty" hidden>没有匹配的首领或机制 <button id="reset">清除筛选</button></div>
   </section>
 </section>
 <section id="lesson" hidden>
 <header class="top">
-<div class="head"><button id="back"><svg viewBox="0 0 24 24"><path d="m11 5-7 7 7 7M4 12h17"/></svg>首领列表</button><h1 id="bossName"></h1><span id="location"></span></div>
+<div class="head"><button id="back"><svg viewBox="0 0 24 24"><path d="m11 5-7 7 7 7M4 12h17"/></svg>首领列表</button><select id="bossName" aria-label="切换首领"></select><select id="difficulty" aria-label="切换难度"></select></div>
 <div class="view-options">
 <div id="renderMode" role="group" aria-label="画面版本" hidden><button id="liveView">实景 3D</button><button id="pixelView">像素版</button><button id="filmView">视频</button></div>
 <select id="quality" aria-label="画质" title="画质，持续卡顿时自动切换流畅" hidden>

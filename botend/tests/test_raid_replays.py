@@ -188,6 +188,93 @@ class RaidReplaysTests(SimpleTestCase):
         self.assertNotContains(response, "first/heroic/78/lesson-")
         self.assertContains(response, "second/heroic/78/lesson-")
 
+    def test_season_directory_and_history(self):
+        from copy import deepcopy
+        from urllib.parse import urlsplit
+        from playwright.sync_api import sync_playwright
+
+        items = raid_replays.catalog()
+        self.assertEqual({g["season"] for g in items}, {"12.1第二赛季"})
+        html = raid_replays.index(self.request).content
+        root = Path(__file__).resolve().parents[2] / "static"
+
+        def respond(route):
+            path = urlsplit(route.request.url).path
+            if path == self.request.path:
+                return route.fulfill(body=html, content_type="text/html; charset=utf-8")
+            if path.startswith("/static/") and (root / path[8:]).is_file():
+                return route.fulfill(path=root / path[8:])
+            return route.fulfill(status=204)
+
+        with sync_playwright() as app, app.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": 1440, "height": 800})
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.route("**/*", respond)
+            url = "https://local.test" + self.request.path
+            page.goto(url)
+            page.wait_for_selector(".entry")
+            self.assertEqual(page.locator(".raid-section").count(), 3)
+            self.assertEqual(page.locator(".entry").count(), 10)
+            self.assertEqual(page.locator(".level").count(), 20)
+            for width in (1440, 390):
+                page.set_viewport_size({"width": width, "height": 800})
+                self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), width)
+            page.click('#scope [data-role="1"]')
+            page.evaluate("scrollTo(0,document.body.scrollHeight)")
+            scroll = page.evaluate("scrollY")
+            page.locator(".entry").last.locator(".heroic").click()
+            self.assertIn("difficulty=heroic", page.url)
+            page.click("#full")
+            self.assertIn("chapter=full-", page.url)
+            self.assertEqual(page.locator("#bossName optgroup").count(), 3)
+            self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
+            page.select_option("#difficulty", "mythic")
+            page.select_option("#bossName", label="尼姆瑞莎·唤波者")
+            self.assertIn("boss=3379", page.url)
+            self.assertIn("chapter=all", page.url)
+            self.assertIn("difficulty=mythic", page.url)
+            page.go_back()
+            page.wait_for_url("**/*boss=3513*")
+            page.go_forward()
+            page.wait_for_url("**/*boss=3379*")
+            page.reload()
+            page.wait_for_selector("#back")
+            page.click("#back")
+            page.wait_for_selector(".entry")
+            self.assertEqual(page.locator('#scope [aria-pressed="true"]').inner_text(), "坦克")
+            self.assertAlmostEqual(page.evaluate("scrollY"), scroll, delta=2)
+
+            # 第二赛季之外的单难度样本，使用相同副本与首领编号验证隔离。
+            extra = deepcopy(items[0])
+            extra["season"] = "另一赛季"
+            extra["bosses"] = extra["bosses"][:1]
+            extra["bosses"][0].pop("live", None)
+            items[0]["bosses"][0]["rows"][1]["short"] = "史诗独有机制"
+            with patch.object(raid_replays, "catalog", return_value=items + [extra]):
+                html = raid_replays.index(self.request).content
+            page.goto(url + "?fixture=1")
+            page.fill("#search", "史诗独有机制")
+            self.assertEqual(page.locator(".level").count(), 1)
+            page.click(".focus button")
+            self.assertIn("difficulty=mythic", page.url)
+            self.assertIn("chapter=1", page.url)
+            page.click("#back")
+            page.wait_for_selector(".entry")
+            self.assertEqual(page.input_value("#search"), "史诗独有机制")
+            page.select_option("#season", "另一赛季")
+            self.assertEqual(page.locator(".entry").count(), 1)
+            page.click(".mythic")
+            self.assertEqual(page.locator("#difficulty option").count(), 1)
+            page.click("#full")
+            self.assertIn("chapter=full-", page.url)
+            page.reload()
+            page.wait_for_selector("#back")
+            self.assertEqual(page.input_value("#season"), "另一赛季")
+            self.assertEqual(page.locator("#full").get_attribute("aria-pressed"), "true")
+            self.assertFalse(errors)
+
     def test_log_scene_recovers_blocked_track_and_audio_before_switching(self):
         import gzip
         import wave

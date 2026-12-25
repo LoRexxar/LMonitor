@@ -1,5 +1,6 @@
 [
   {
+    "season": "12.1第二赛季",
     "raid": "venomous-abyss",
     "name": "烈毒之渊",
     "difficulty": "mythic",
@@ -1518,6 +1519,7 @@
     ]
   },
   {
+    "season": "12.1第二赛季",
     "raid": "venomous-abyss",
     "name": "烈毒之渊",
     "difficulty": "heroic",
@@ -3127,6 +3129,7 @@
     ]
   },
   {
+    "season": "12.1第二赛季",
     "raid": "the-tidebound-grotto",
     "name": "潮缚石窟",
     "difficulty": "mythic",
@@ -3449,6 +3452,7 @@
     ]
   },
   {
+    "season": "12.1第二赛季",
     "raid": "the-tidebound-grotto",
     "name": "潮缚石窟",
     "difficulty": "heroic",
@@ -3771,6 +3775,7 @@
     ]
   },
   {
+    "season": "12.1第二赛季",
     "raid": "the-unbinding-of-kithix",
     "name": "基希克斯破封",
     "difficulty": "mythic",
@@ -4180,6 +4185,7 @@
     ]
   },
   {
+    "season": "12.1第二赛季",
     "raid": "the-unbinding-of-kithix",
     "name": "基希克斯破封",
     "difficulty": "heroic",

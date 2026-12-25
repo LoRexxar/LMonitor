@@ -26,7 +26,7 @@
     },
   });
   for (const track of [movie, audio]) track.preservesPitch = true;
-  const raid = $('#raid'),
+  const season = $('#season'), bossSelect = $('#bossName'),
     difficulty = $('#difficulty'),
     player = $('.player');
   const groups = catalog.filter((group) => group.bosses.length);
@@ -64,28 +64,48 @@
     media.removeAttribute('src');
     media.load();
   }
-  function selectGroup(raidKey, level) {
-    const available = groups.filter((g) => g.raid === raidKey);
-    const next = available.find((g) => g.difficulty === level) || available[0] || groups[0];
-    if (current === next) return;
-    current = next;
-    raid.value = current.raid;
-    difficulty.replaceChildren(
-      ...groups.filter((g) => g.raid === current.raid).map((g) => new Option(g.level, g.difficulty)),
-    );
-    difficulty.value = current.difficulty;
+  // 目录按赛季、副本和首领合并。章节下标只属于原难度，不能跨场复用。
+  const seasons = new Map();
+  groups.forEach(group => {
+    if (!seasons.has(group.season)) seasons.set(group.season, new Map());
+    const raids = seasons.get(group.season);
+    if (!raids.has(group.raid)) raids.set(group.raid, {name:group.name, entries:new Map()});
+    const entries = raids.get(group.raid).entries;
+    group.bosses.forEach((clip, index) => {
+      if (!entries.has(clip.k)) entries.set(clip.k, []);
+      entries.get(clip.k).push({group, clip, index});
+    });
+  });
+  let entries = [];
+  function selectSeason(name) {
+    season.value = name;
+    entries = [];
+    bossSelect.replaceChildren();
+    for (const raid of seasons.get(name).values()) {
+      const section = document.createElement('optgroup');
+      section.label = raid.name;
+      for (const variants of raid.entries.values()) {
+        variants.sort((a,b) => Number(a.group.difficulty==='mythic') - Number(b.group.difficulty==='mythic'));
+        section.append(new Option(variants[0].clip.label, entries.length));
+        entries.push(variants);
+      }
+      bossSelect.append(section);
+    }
+    const teaching = entries.some(items => items.some(v => v.clip.films.lesson));
+    $('#scope').hidden = !teaching;
+    $('.index-sheet').classList.toggle('full-only', !teaching);
+  }
+  function selectVariant(variant) {
+    current = variant.group;
     bosses = current.bosses;
-    role = 0;
-    previous = 0;
-    originButton = null;
-    search.value = '';
-    const hasTeaching = bosses.some((b) => b.films.lesson);
-    $('#scope').hidden = !hasTeaching;
-    $('.index-sheet').classList.toggle('full-only', !hasTeaching);
-    $('#location').textContent = current.name + ' · ' + current.level;
+    const index = entries.findIndex(items => items.includes(variant));
+    bossSelect.value = index;
+    difficulty.replaceChildren(...entries[index].map(({group}) => new Option(group.level, group.difficulty)));
+    difficulty.value = current.difficulty;
   }
   function link(clip, chapter) {
     const params = new URLSearchParams({ raid: current.raid, difficulty: current.difficulty });
+    params.set('season', season.value);
     if (clip) {
       params.set('boss', clip.k);
       params.set('chapter', chapter);
@@ -224,7 +244,7 @@
     if (boss.hasCourse) {
       const clip = boss.cycles ? (r.original ?? boss.rows.slice(idx).find(c => c.original !== undefined)?.original ?? boss.clipCount - 1) : idx;
       alternate.textContent = boss.cycles ? '按机制看特写' : '返回阶段连讲';
-      const hash = new URLSearchParams({ raid: current.raid, difficulty: current.difficulty, boss: boss.k, chapter: clip });
+      const hash = new URLSearchParams({ season:season.value, raid: current.raid, difficulty: current.difficulty, boss: boss.k, chapter: clip });
       alternate.href = location.pathname + (boss.cycles ? '?clips=1' : '') + '#' + hash;
     }
     $('#loop').disabled = !!mode;
@@ -266,7 +286,7 @@
   }
   function markChapter() {
     const fragment = link(boss, mode ? 'full-' + idx : idx);
-    if (location.hash !== fragment) history.replaceState(history.state, '', fragment);
+    if (location.hash !== fragment) history.replaceState({...history.state, role}, '', fragment);
   }
   function go(i, run = true) {
     if (savedRate !== null || scene?.engine.picking) return;
@@ -975,7 +995,7 @@
     desc(true);
     clock();
     if (run) play();
-    if (boot || restart) mountScene(boot ? 'real3d' : sceneStyle);
+    if (boot || restart) mountScene(boss.logScene ? 'real3d' : sceneStyle);
   }
   // 教学有起始停帧和慢放，在两种片源之间按当前机制区间映射时间（视频与 3D 均支持自由切换）。
   function switchMode(to, chapter = false, { keepPractice = false } = {}) {
@@ -1036,79 +1056,57 @@
       )
       .join('');
     const words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
-    let total = 0,
-      matched = 0,
-      html = '';
-    bosses.forEach((boss, n) => {
-      const options = order(n);
-      const terms = words
-        .flatMap((w) => w.replace(boss.label, '').split(/\s+/))
-        .filter((w) => w && !boss.label.includes(w) && w !== boss.num);
-      const shown = options.filter((i) => {
-        const r = boss.rows[i],
-          s = [r.short, r.aliases, r.tip, r.skill, r.phase, r.say, r.role, ...r.acts].join(' ');
-        return terms.every((w) => s.toLowerCase().includes(w));
+    let total = 0, matched = 0, html = '', lastRaid;
+    entries.forEach((variants, n) => {
+      const {clip, group} = variants[0];
+      const terms = words.flatMap(word => word.replace(clip.label, '').replace(group.name, '').split(/\s+/))
+        .filter(word => word && !clip.label.includes(word) && !group.name.includes(word) && word !== clip.num);
+      const points = new Map();
+      const actions = [];
+      variants.forEach(({clip: fight, group: g}, variant) => {
+        const shown = [];
+        fight.rows.forEach((r, i) => {
+          if (role && !r.acts[role-1]) return;
+          const text = [r.short,r.aliases,r.tip,r.skill,r.phase,r.say,r.role,...r.acts].join(' ').toLowerCase();
+          if (!terms.every(w => text.includes(w))) return;
+          shown.push(i);
+          const key = r.short || r.skill;
+          if (!points.has(key)) points.set(key, {variant, i, r, g, fight});
+        });
+        if (!shown.length) return;
+        const step = terms.length || !fight.cycles ? shown[0] : 0;
+        actions.push(`<button class="level ${g.difficulty === 'mythic' ? 'mythic' : 'heroic'}"
+          data-variant="${variant}" data-index="${step}" aria-label="${escapeText(clip.label+' '+g.level)}">${escapeText(g.level)}</button>`);
       });
-      if (!shown.length) return;
-      total += shown.length;
+      if (!points.size) return;
       matched++;
-      const ranked = [...shown].sort(
-        (a, b) => Number(boss.rows[b].featured) - Number(boss.rows[a].featured),
-      );
-      const entry = terms.length ? shown[0] : boss.cycles ? 0 : options[0];
-      const short = terms.length
-        ? shown
-        : ranked.slice(0, wideDirectory.matches ? 5 : 3).sort((x, y) => x - y);
-      const points = short
-        .map(
-          (i) =>
-            '<button data-index="' +
-            i +
-            '" title="' +
-            escapeText(boss.rows[i].skill) +
-            ' · ' +
-            fmt(boss.films.lesson ? boss.rows[i].a : boss.rows[i].s) +
-            '">' +
-            escapeText(boss.rows[i].short) +
-            '</button>',
-        )
-        .join('<i></i>');
-      const duration = boss.cycles ? boss.times[0] : boss.films.lesson
-        ? options.reduce((s, i) => s + boss.rows[i].b - boss.rows[i].a, 0)
-        : 0;
-      const label = escapeText(boss.label);
-      const portrait = directory.dataset.previews + encodeURIComponent(current.raid) + '/' + boss.k + '.webp';
-      const thumbnail = boss.logScene
+      total += points.size;
+      if (lastRaid !== group.raid) {
+        html += `<h2 class="raid-section">${escapeText(group.name)}</h2>`;
+        lastRaid = group.raid;
+      }
+      const visible = [...points.values()];
+      if (!terms.length) {
+        visible.sort((a,b) => Number(!!b.r.featured) - Number(!!a.r.featured));
+        visible.splice(wideDirectory.matches ? 5 : 3);
+        visible.sort((a,b) => a.i-b.i);
+      }
+      const links = visible.map(({variant,i,r,g,fight}) =>
+        `<button data-variant="${variant}" data-index="${i}" title="${escapeText(g.level+' · '+r.skill)} · ${fmt(fight.films.lesson?r.a:r.s)}">${escapeText(r.short || r.skill)}</button>`
+      ).join('<i></i>');
+      const portrait = directory.dataset.previews + encodeURIComponent(group.raid) + '/' + clip.k + '.webp';
+      const thumbnail = clip.logScene
         ? '<span class="log-icon" aria-hidden="true"><svg><use href="#raid-video"/></svg></span>'
         : `<img alt="" src="${escapeText(portrait)}" width="56" height="49" decoding="async">`;
-      const phases = boss.cycles ? boss.cycles.length + ' 阶段 · ' : '';
-      const count = words.length || role ? ' 处匹配' : boss.films.lesson ? ' 段讲解' : ' 个时间点';
-      const lessonButton = boss.films.lesson
-        ? `<button class="learn" title="播放整套教学" data-index="${boss.cycles ? 0 : options[0]}" aria-label="播放${label}教学">
-             <svg aria-hidden="true"><use href="#playicon"/></svg><span>教学</span><time>${fmt(duration)}</time>
-           </button>`
-        : '<span class="no-lesson">仅全程</span>';
-      html += `<div class="entry" data-boss="${n}" data-first="${entry}">
-        <button class="whom" aria-label="查看${label}">
-          <small>${escapeText(boss.num)}</small>
-          ${thumbnail}
-          <span><strong>${label}</strong><span class="summary">${phases}${shown.length}${count}</span></span>
+      html += `<div class="entry" data-boss="${n}">
+        <button class="whom"><small>${escapeText(clip.num)}</small>${thumbnail}
+          <span><strong>${escapeText(clip.label)}</strong><span class="summary">${points.size} ${terms.length || role ? '处匹配' : '项机制'}</span></span>
         </button>
-        <div class="focus">${points}</div>
-        ${lessonButton}
-        <button class="long" data-film="1" aria-label="播放${label}完整录像">
-          <svg aria-hidden="true"><use href="#raid-video"/></svg><span>全程</span><time>${fmt(boss.times[1])}</time>
-        </button>
-        <button class="jump" aria-label="进入${label}详情"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+        <div class="focus">${links}</div>
+        <div class="levels">${actions.join('')}</div>
       </div>`;
     });
-    $('.titles span:nth-child(2)').textContent = words.length ? '匹配机制' : '重点机制';
-    $('.titles span:nth-child(3)').textContent = bosses.some(b => b.cycles) ? '阶段连讲' : role ? '职责教学' : '教学';
-    $('#totals').textContent =
-      matched +
-      ' 个首领 · ' +
-      total +
-      (words.length ? ' 处匹配' : $('#scope').hidden ? ' 个时间点' : ' 段讲解');
+    $('#totals').textContent = matched + ' 个首领 · ' + total + (words.length || role ? ' 处匹配' : ' 项机制');
     directory.innerHTML = html;
     $('#empty').hidden = !!matched;
   }
@@ -1196,11 +1194,13 @@
     }
   };
 
-  function choose(n, full = 0, step = null, playNow = false) {
+  function choose(n, full = 0, step = null, playNow = false, video = false) {
     filmOptions.close();
     home.hidden = true;
     lesson.hidden = false;
+    source = null;
     destroyScene();
+    releaseMedia(movie);
     boss = bosses[n];
     $('#teach span').textContent = boss.cycles ? '阶段连讲' : '机制教学';
     $('#prev span').textContent = boss.cycles ? '上一阶段' : '上一段';
@@ -1213,13 +1213,12 @@
     const teaching = !!boss.films.lesson;
     mode = teaching ? full : 1;
     repeat = false;
-    if (!teaching) role = 0;
+    if (!teaching || !order(n).length) role = 0;
     $('.mode').hidden = !teaching && !boss.live;
     $('#teach').hidden = $('#loop').hidden = $('#sync').hidden = $('#narrator').hidden = !teaching;
     $('.assignments h3').textContent = teaching ? '职责分工' : '观察要点';
     $('#duties').hidden = !teaching;
     $('#note').textContent = boss.note || '';
-    $('#bossName').textContent = boss.label;
     $('#logReplay').hidden = !boss.replayUrl;
     if (boss.replayUrl) $('#logReplay').href = boss.replayUrl;
     for (const key of ['log', 'guide']) {
@@ -1227,13 +1226,13 @@
       ref.hidden = !boss[key];
       if (boss[key]) ref.href = boss[key];
     }
-    document.title = boss.label + ' · ' + $('#location').textContent + ' · WowDaily';
+    document.title = boss.label + ' · ' + current.name + ' · ' + current.level + ' · WowDaily';
     v.setAttribute('aria-label', boss.label + ' 战斗复盘');
     const options = boss.cycles ? boss.rows.map((_,i) => i) : order(n);
     idx = options.includes(step) ? step : mode ? 0 : options[0];
     list.scrollTop = 0;
     quality.value = 'original';
-    loadFilm(mode && step === null ? 0 : begin(idx), playNow, false, false, !!boss.live);
+    loadFilm(mode && step === null ? 0 : begin(idx), playNow, false, false, !video && !!boss.live);
     window.scrollTo(0, 0);
   }
   function toBoard() {
@@ -1247,7 +1246,7 @@
     lesson.hidden = true;
     home.hidden = false;
     releaseMedia(v);
-    document.title = $('#location').textContent + ' · 团本回放攻略 · WowDaily';
+    document.title = season.value + ' · 团本回放攻略 · WowDaily';
     renderBoard();
     window.scrollTo(0, previous);
     if (originButton !== null)
@@ -1255,28 +1254,54 @@
   }
   function route() {
     const params = new URLSearchParams(location.hash.slice(1));
-    selectGroup(params.get('raid'), params.get('difficulty'));
-    const ok =
-      (!params.has('raid') || params.get('raid') === current.raid) &&
-      (!params.has('difficulty') || params.get('difficulty') === current.difficulty);
-    const pos = ok ? bosses.findIndex((b) => String(b.k) === params.get('boss')) : -1;
-    if (pos < 0) {
+    const state = history.state || {};
+    const name = params.get('season') || groups.find(g => g.raid === params.get('raid'))?.season;
+    selectSeason(seasons.has(name) ? name : groups[0].season);
+    // 未携带难度的旧链接沿用原目录顺序，不受按钮展示顺序影响。
+    const candidates = entries.flat().filter(({clip,group}) =>
+      String(clip.k) === params.get('boss') &&
+      (!params.has('raid') || params.get('raid') === group.raid) &&
+      (!params.has('difficulty') || params.get('difficulty') === group.difficulty) &&
+      (!params.has('season') || params.get('season') === group.season));
+    const variant = candidates.sort((a,b) => groups.indexOf(a.group) - groups.indexOf(b.group))[0];
+    role = state.role || 0;
+    if (!variant) {
+      search.value = state.query || '';
+      previous = state.scroll || 0;
+      originButton = state.origin ?? null;
       toBoard();
       return;
     }
+    selectVariant(variant);
+    const pos = variant.index;
     const cue = params.get('chapter') || '';
     const full = cue === 'all' || cue.startsWith('full-');
     let step = !cue || cue === 'all' ? null : Number(cue.replace(/^full-/, ''));
     if (bosses[pos].cycles && step !== null && params.get('cut') !== 'cycle')
       step = bosses[pos].rows.findIndex(r => r.original === step);
-    choose(pos, Number(full), step);
+    sceneStyle = state.style || 'real3d';
+    choose(pos, Number(full), step, false, state.video);
   }
-  function changeFilter() {
-    selectGroup(raid.value, difficulty.value);
-    history.replaceState(null, '', link());
+  season.onchange = () => {
+    selectSeason(season.value);
+    role = 0;
+    search.value = '';
+    previous = 0;
+    originButton = null;
+    history.replaceState(null, '', '#'+new URLSearchParams({season:season.value}));
     toBoard();
-  }
-  raid.onchange = difficulty.onchange = changeFilter;
+  };
+  bossSelect.onchange = difficulty.onchange = () => {
+    const variants = entries[+bossSelect.value];
+    const next = variants.find(v => v.group.difficulty === difficulty.value) || variants[0];
+    const video = !!boss.live && !scene && !preparing;
+    const depth = history.state?.depth;
+    selectVariant(next);
+    const full = mode || !next.clip.films.lesson;
+    const first = next.clip.cycles ? 0 : (order(next.index)[0] ?? 0);
+    history.pushState({depth:depth ? depth+1 : 0, role, video, style:sceneStyle}, '', link(next.clip, full ? 'all' : first));
+    choose(next.index, Number(full), null, false, video);
+  };
   function voiceState() {
     $('#voice').hidden = !!mode || !boss.films.quiet;
     $('#voice').setAttribute('aria-pressed', String(narration));
@@ -1313,28 +1338,25 @@
   directory.onclick = (e) => {
     const item = e.target.closest('.entry');
     if (!item) return;
-    const el = e.target.closest('button'),
-      n = +item.dataset.boss,
-      full = Number(el?.dataset.film === '1');
-    const step =
-      full || (!bosses[n].films.lesson && el?.dataset.index === undefined)
-        ? null
-        : Number(el?.dataset.index ?? item.dataset.first);
-    previous = scrollY;
-    originButton = n;
-    const fragment = link(
-      bosses[n],
-      step === null ? 'all' : bosses[n].films.lesson ? step : 'full-' + step,
-    );
-    history.pushState({ fromList: true }, '', fragment);
-    choose(n, full, step, !!(full || el?.dataset.index !== undefined));
+    const button = e.target.closest('[data-variant]') || item.querySelector('.level');
+    const n = Number(item.dataset.boss);
+    const variant = entries[n][+button.dataset.variant];
+    const {clip, index} = variant;
+    const full = !clip.films.lesson;
+    const step = full && button.classList.contains('level') ? null : +button.dataset.index;
+    history.replaceState({scroll:scrollY, query:search.value, origin:n, role}, '');
+    selectVariant(variant);
+    const fragment = link(clip, full ? (step === null ? 'all' : 'full-' + step) : step);
+    sceneStyle = 'real3d';
+    history.pushState({depth:1, role}, '', fragment);
+    choose(index, Number(full), step, !!button.closest('.focus'));
   };
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   $('#back').onclick = () => {
-    if (history.state?.fromList) history.back();
+    if (history.state?.depth) history.go(-history.state.depth);
     else {
-      history.replaceState(null, '', link());
-      toBoard();
+      history.replaceState(null, '', '#'+new URLSearchParams({season:season.value}));
+      route();
     }
   };
   window.addEventListener('popstate', route);
@@ -1568,8 +1590,7 @@
     root.append(empty);
     return;
   }
-  const raids = new Map(groups.map((g) => [g.raid, g.name]));
-  raid.replaceChildren(...Array.from(raids, ([key, name]) => new Option(name, key)));
+  season.replaceChildren(...Array.from(seasons.keys(), name => new Option(name, name)));
   if (document.readyState === 'complete') route();
   else window.addEventListener('DOMContentLoaded', route, { once: true });
 })();
