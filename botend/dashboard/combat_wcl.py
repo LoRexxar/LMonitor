@@ -81,6 +81,10 @@ def single(request, code, fight):
     try:
         if private and not binding:
             raise wcl.AccessDenied("请先绑定有权读取这场战斗的 WCL 账号。")
+        if (not private and request.GET.get("view") == "3d" and
+                (code, fight) == combat_wcl_index.REPLAY_SAMPLE and combat_wcl_index.replay_sample_path().is_file()):
+            key = combat_wcl_index.replay_sample_key(request.user)
+            return redirect(reverse("combat_replay", args=[key, fight]) + "?view=3d")
         key = combat_wcl_index.index_key(request.user,binding,code,fight)
         if not combat_wcl_index.current(combat_wcl_index.folder() / f"{key}.sqlite3"):
             with combat_loading.navigation(request, index_build=True) as waiting:
@@ -96,6 +100,8 @@ def single(request, code, fight):
     except wcl.WclError as exc:
         error, status = str(exc), exc.status
     else:
+        if request.GET.get("view") == "3d":
+            return redirect(reverse("combat_replay", args=[key, fight]) + "?view=3d")
         args = {"fight":fight}
         if request.GET.get("back_catalog"):
             args["back_catalog"] = request.GET["back_catalog"]

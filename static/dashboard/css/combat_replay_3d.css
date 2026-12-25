@@ -1,0 +1,30 @@
+.player-shell.show-scene .map-toolbar { display: none; }
+.player-shell.show-scene #arena { visibility: hidden; }
+#scene-tools:not([hidden]) {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+    padding: 9px 14px; background: var(--surface); border-bottom: 1px solid var(--line);
+}
+#scene-tools [role=group] { display: flex; gap: 4px; }
+#scene-tools button[aria-pressed=true] {
+    background: var(--action-fill); color: var(--action-ink);
+}
+#scene-tools span { margin-right: auto; color: var(--secondary); font-size: 12px; }
+#scene-error { padding: 8px 14px; color: var(--ink); background: var(--subtle); }
+#scene-viewport, #scene-loading { position: absolute; inset: 0; overflow: hidden; }
+#scene-viewport canvas { width: 100%; height: 100%; display: block; }
+#scene-viewport canvas:last-child { position: absolute; inset: 0; touch-action: none; cursor: grab; }
+#scene-viewport canvas:active { cursor: grabbing; }
+#scene-loading:not([hidden]) {
+    display: flex; z-index: 15; background: #0a1728ed; color: #f1f7ff;
+    align-items: center; justify-content: center; flex-direction: column; gap: 14px;
+    padding: 16px; text-align: center;
+}
+#scene-loading strong { font-size: clamp(19px, 2.5vw, 30px); }
+#scene-loading span { font-size: 14px; color: #c9dfef; }
+#scene-loading button { color: white; border-color: #7792ab; background: #21344a; }
+@media(max-width: 640px) {
+    #scene-tools span { flex-basis: 100%; order: 2; }
+    #scene-reset { margin-left: auto; }
+    .player-shell:has(#with-scene) .view-mode { padding-inline: 4px; gap: 0; flex-wrap: wrap; }
+    .view-mode:has(#with-scene) button { padding-inline: 7px; }
+}

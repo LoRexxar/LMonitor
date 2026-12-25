@@ -342,6 +342,18 @@ def write_index(user, binding, code, fid, path):
         staging.unlink(missing_ok=True)
 
 
+# 日志库试播场次只共用只读索引。链接按登录用户派生，不复用私人渠道或普通索引的授权。
+REPLAY_SAMPLE = ("hy79AR2q8Bx6wNZt", 78)
+
+
+def replay_sample_path():
+    return archive.directory(SimpleNamespace(pk="replay-samples"), create=False) / "ulatek-78.sqlite3"
+
+
+def replay_sample_key(user):
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"lmonitor/replay-3d/{user.pk}/{REPLAY_SAMPLE[0]}/{REPLAY_SAMPLE[1]}")
+
+
 def needs_access_check(key):
     return (folder() / f"{key}.sqlite3").is_file() and not cache.get(f"wcl-view:{key}")
 
@@ -349,16 +361,22 @@ def needs_access_check(key):
 def resolve(user, key):
     from botend.services import combat_ptr_samples as samples
     key = uuid.UUID(str(key))
-    catalog = samples.catalog(user)
+    demo = key == replay_sample_key(user)
+    catalog = {} if demo else samples.catalog(user)
     item = catalog.get(str(key))
-    path = (samples.directory(user) if item else folder()) / f"{key}.sqlite3"
-    if not path.is_file() or (not item and path.stat().st_mtime < time.time()-TTL):
+    path = replay_sample_path() if demo else (samples.directory(user) if item else folder()) / f"{key}.sqlite3"
+    if not path.is_file() or (not demo and not item and path.stat().st_mtime < time.time()-TTL):
         return None
     with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)) as db:
-        if item and db.execute("PRAGMA user_version").fetchone()[0] != INDEX_REVISION:
+        if (demo or item) and db.execute("PRAGMA user_version").fetchone()[0] != INDEX_REVISION:
             raise Http404
         meta = json.loads(db.execute("SELECT meta FROM wcl_source").fetchone()[0])
-    if meta["user"] != user.pk:
+    if demo:
+        if (meta["user"] != 0 or meta["account"] is not None or
+                (meta["code"], meta["fight"]) != REPLAY_SAMPLE or meta.get("batch")):
+            raise Http404
+        meta["title"] = "乌拉特克 · 英雄击杀"
+    elif meta["user"] != user.pk:
         raise Http404
     binding = None
     if meta["account"] is not None:
@@ -373,8 +391,10 @@ def resolve(user, key):
         meta["title"] = f"12.2 PTR · {DIFFICULTY[item['level']]} · 队 {item['fingerprint'][:6]}"
         meta["peer"] = next((dict(row, pk=other) for other, row in catalog.items()
                              if other != str(key) and row["boss"] == item["boss"] and row["level"] == item["level"]), None)
-        # 只复用本批当前版本的成功复核，命中时不续期。撤下后清单已不可见。
-        permission = samples.visibility_key(user, item)
+    if item or demo:
+        # 只复用当前版本的成功复核，命中时不续期。
+        permission = (f"combat-replay-public:{user.pk}:{meta['revision']}" if demo
+                      else samples.visibility_key(user, item))
         if cache.get(permission) is not True:
             public = read(None, "query($code:String!){reportData{report(code:$code){code visibility}}}",
                           {"code": meta["code"]})

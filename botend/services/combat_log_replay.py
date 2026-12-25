@@ -3,6 +3,7 @@
 import json
 import re
 
+from botend.services.combat_log_localization import npc_id
 from botend.services.combat_replay_state import health_thresholds, party_aura_counts, read_subject
 from botend.services.combat_log_facts import DAMAGE, HEAL
 from botend.services.combat_replay_maps import attach_floor_assets
@@ -10,7 +11,7 @@ from botend.constants.wow import SPEC_ROLE, specialization_catalog
 from botend.services.combat_log_analysis import database, evidence_url
 from botend.services.combat_log_index import dungeon_detail, level_label
 
-from botend.services import combat_boss_mechanics
+from botend.services import combat_boss_mechanics, combat_replay_ulatek
 from botend.services import combat_replay_activity as activity
 from botend.services.combat_replay_activity import CHUNK_MS
 GAP_MS = 4000
@@ -75,7 +76,7 @@ def _unit_coordinates(db, units, lines, origin, start, end, facing, *, latest=Fa
         )""", (origin, json.dumps(sorted(units)), *lines, start, end))
 
 
-def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", subject=None, threshold=None, threshold_page=0, party_auras=False, casts_only=False):
+def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", subject=None, threshold=None, threshold_page=0, party_auras=False, casts_only=False, scene3d=False):
     with database(report) as db:
         row = db.execute("SELECT * FROM fight WHERE id=?", (fight_id,)).fetchone()
         if not row:
@@ -83,7 +84,7 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
         fight = dict(row)
         origin = fight["start_ms"]
         if origin is None or fight["start_line"] is None:
-            if chunk is not None or event_page is not None or threshold is not None:
+            if scene3d or chunk is not None or event_page is not None or threshold is not None:
                 raise LookupError
             return fight, None
         lines = (fight["start_line"], fight["end_line"])
@@ -97,6 +98,10 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
                     f"SELECT MAX(ms) FROM {table} WHERE line BETWEEN ? AND ?", lines
                 ).fetchone()[0] or origin
                 for table in tables
+            )
+        if scene3d:
+            return fight, combat_replay_ulatek.timeline(
+                db, fight, end, facing=report.summary.get("position_revision", 0) >= 2
             )
         duration = max(0, end - origin)
         if threshold is not None:
@@ -204,6 +209,8 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
                 db, units, lines, origin, start, stop, facing
             )}
 
+        if combat_replay_ulatek.supports(fight) and any(m["id"] == combat_replay_ulatek.MAP for m in maps):
+            fight["scene3d"] = any(npc_id(a["guid"]) == 257758 for a in actors)
         specs = {s["spec_id"]: s for s in specialization_catalog()}
         for actor in actors:
             ident, family = actor["id"], actor["family"]
@@ -229,6 +236,8 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
             ).fetchone()[0]
             if spec_id in specs:
                 spec = specs[spec_id]
+                if fight.get("scene3d"):
+                    actor["spec_id"] = spec_id
                 actor.update(spec=spec["label"], class_label=spec["class_label"], color=spec["color"],
                              spec_icon=spec["icon"], role=SPEC_ROLE.get((spec["class_name"],spec["spec_name"])))
         death_rows = [dict(r) for r in db.execute(

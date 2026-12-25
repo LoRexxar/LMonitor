@@ -54,6 +54,73 @@ class WclSingleFixture:
 
 
 class WclSingleTests(WclSingleFixture, TestCase):
+    @staticmethod
+    def ulatek(binding, query, variables):
+        if query == index.META:
+            return dict(code=variables["code"], title="真实坐标测试", zone={"id":1,"name":"团本"},
+                        startTime=1730000000000, fights=[dict(id=78,encounterID=3492,name="乌拉特克",
+                        difficulty=4,kill=True,fightPercentage=0,startTime=1000,endTime=10000,keystoneLevel=None,dungeonPulls=[])],
+                        masterData=dict(actors=[dict(id=1,type="Player",gameID=123,name="玩家"),
+                                                dict(id=2,type="NPC",gameID=257758,name="乌拉特克")],
+                                        abilities=[dict(gameID=1298570,name="腐蚀浪潮"),dict(gameID=1295360,name="背蛋")]))
+        if query == index.EVENTS:
+            def event(t, kind, spell, **more):
+                return dict(type=kind, timestamp=t, fight=78, sourceID=2, targetID=1, abilityGameID=spell, **more)
+
+            point = dict(hitPoints=75,maxHitPoints=80,mapID=2610,x=123,y=159981,facing=-472)
+            return {"events":{"nextPageTimestamp":None, "data":[
+                dict(type="damage",fight=78,timestamp=1080,sourceID=1,targetID=2,abilityGameID=5,amount=100),
+                event(1120,"applydebuff",1295360,resourceActor=2,**point),
+                event(1200,"begincast",1298570),
+                event(1700,"cast",1298570,resourceActor=1,**point),
+                event(2300,"removedebuff",1295360),
+                event(2600,"cast",1298570,resourceActor=2,**point),
+                event(3200,"damage",1292403,amount=9),
+                event(4000,"applydebuff",1300312),
+                event(5200,"death",0),
+            ]}}
+        return {"code":variables["code"], "visibility":"public"}
+
+    def test_ulatek_scene_reads_this_fight(self):
+        with patch.object(index, "read", side_effect=self.ulatek):
+            path = reverse("combat_wcl_single",args=[self.code,78])
+            page = self.client.get(path, {"view":"3d"}, follow=True)
+            self.assertContains(page, 'id="with-scene"')
+            url = reverse("combat_replay",args=[page.context["report"].pk,78])
+            self.assertEqual(page.redirect_chain[0][0], url+"?view=3d")
+            data = page.context["replay"]
+            actor = next(a["id"] for a in data["actors"] if a["family"]=="Player")
+            args = {"track":"scene3d","revision":data["revision"]}
+            result = self.client.get(url, args).json()
+            self.assertEqual(result["eggs"], [[120,1300,actor,"1295360"],[3000,4200,actor,"1300312"]])
+            self.assertEqual(result["waves"][0][:3],[200,700,"1298570"])
+            self.assertEqual(result["waves"][0][3][:2],[1599.81,-1.23])
+            self.assertIsNone(result["waves"][1][3])  # 目标坐标不能冒充施法点。
+            self.assertEqual(result["hits"],[[2200,actor,None]])
+            self.assertEqual(self.client.get(url,dict(args,revision="旧")).status_code,409)
+            self.assertEqual(self.client.get(url,dict(args,chunk=0)).status_code,400)
+            self.assertNotIn("eggs",self.client.get(url,{"chunk":0}).json())
+
+    def test_ulatek_sample_requires_public_visibility(self):
+        from types import SimpleNamespace
+        from django.http import Http404
+
+        path = index.replay_sample_path()
+        path.parent.mkdir(parents=True,exist_ok=True)
+        url = reverse("combat_wcl_single", args=index.REPLAY_SAMPLE)
+        with patch.object(index, "read", side_effect=self.ulatek):
+            index.write_index(SimpleNamespace(pk=0),None,*index.REPLAY_SAMPLE,path)
+            key = index.replay_sample_key(self.user)
+            page = self.client.get(url, {"view":"3d"},follow=True)
+            self.assertEqual(page.context["report"].pk,key)
+            self.assertContains(page, 'id="with-scene"')
+            self.assertIsNone(index.resolve(SimpleNamespace(pk=456),key))
+            self.assertFalse((index.folder()/f"{key}.sqlite3").exists())
+        other = SimpleNamespace(pk=567)
+        with patch.object(index, "read", return_value={"code":index.REPLAY_SAMPLE[0],"visibility":"private"}):
+            with self.assertRaises(Http404):
+                index.resolve(other,index.replay_sample_key(other))
+
     def test_wcl_combatant_build_and_source_icons(self):
         upstream = self.upstream
         WowSpellSnapshot.objects.create(spell_id=10060, icon='https://assets-ng.maxroll.gg/wow/icons/135939.webp')
@@ -89,6 +156,9 @@ class WclSingleTests(WclSingleFixture, TestCase):
         self.assertTemplateUsed(page,"dashboard/combat_explorer.html")
         ctx = page.context
         self.assertEqual((ctx["total"],ctx["rate"],ctx["active_wave"]["id"]),(200,100,1))
+        replay = reverse("combat_replay",args=[ctx["report"].pk,12])
+        self.assertNotContains(self.client.get(replay), 'id="with-scene"')
+        self.assertEqual(self.client.get(replay,{"track":"scene3d"}).status_code,404)
         self.assertEqual(len(ctx["waves"]),2)
         native = reverse("combat_analysis",args=[ctx["report"].pk])
         whole = self.client.get(native,{"fight":12,"wave":"all"})
