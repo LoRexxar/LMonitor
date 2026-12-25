@@ -179,6 +179,32 @@ function section(html, marker) {
 
 
 class SimcDetailPageFrontendContractTests(TestCase):
+    def test_interactive_report_rendering(self):
+        import subprocess
+        script = r"""
+const assert = require('node:assert/strict');
+const document = {addEventListener(){}};
+const window = {};
+require('node:vm').runInNewContext(require('node:fs').readFileSync(process.argv[1], 'utf8'), {document,window});
+const api = window.SimcResultReport;
+const attack = '<img src=x onerror=alert(1)>';
+const report = {
+  abilities: [{name:attack, name_en:'slam', spell_id:123, dps_percent:'55%', dps:125, icon_url:'javascript:alert(1)'}],
+  buffs: {dynamic:[{name:'激怒',uptime:'81%',stack_uptimes:[{stack:2,uptime:'13%'}]}],constant:[{name:'战斗怒吼'}]},
+  sample_sequence:Array.from({length:41},()=>({time:'0:08.320',action:attack,buffs:'激怒 (3), 急速',resources:'61% 怒气'})),
+  sections:[{key:'profile',text_blocks:[attack]}]
+};
+for (const html of [api.renderCoreAnalysis(report),api.renderFullReport(report,{use_ptr:true,talent_build_code:attack})]) {
+  for (const token of ['sr-top','sr-track','slam','55%','data-sr-type','width:81%','data-sr-tab="constant"',
+    '2层 13%','sr-timeline','激怒 ×3','展开全部 41 条施法序列','&lt;img']) assert(html.includes(token),token);
+  assert(!html.includes(attack) && !html.includes('javascript:'));
+}
+assert(api.renderFullReport(report,{talent_build_code:'A+B',use_ptr:true}).includes('version=ptr&amp;code=A%2BB'));
+"""
+        result = subprocess.run(['node', '-e', script, str(ROOT / 'static/dashboard/js/simc-result-report.js')],
+                                capture_output=True, text=True, encoding='utf8', timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_reusable_talent_thumbnail_is_mounted_in_all_simc_talent_surfaces(self):
         index = (ROOT / 'templates/dashboard/index.html').read_text(encoding='utf-8')
         detail_template = (ROOT / 'templates/dashboard/simc_detail.html').read_text(encoding='utf-8')
@@ -212,7 +238,7 @@ class SimcDetailPageFrontendContractTests(TestCase):
         self.assertIn('当前 APL', regular)
         self.assertIn('当前 Profile', regular)
         self.assertIn('data-copy-talent-code', regular)
-        self.assertIn('/portal/talents/?code=', regular)
+        self.assertIn('/portal/talents/?version=${talentVersion}&amp;code=', regular)
         self.assertIn('打开天赋模拟器', regular)
         self.assertIn('class="simc-result-configuration"', regular)
         self.assertIn('renderSummary(report, {upperContent: topConfiguration})', regular)
@@ -277,7 +303,7 @@ class SimcDetailPageFrontendContractTests(TestCase):
         script = (ROOT / 'static/dashboard/js/simc-detail.js').read_text(encoding='utf-8')
         self.assertIn('simc-detail.js', template)
         self.assertIn('@media (max-width: 720px)', template)
-        for token in ('角色', 'DPS', '模拟参数', '技能伤害与触发明细', '动态 Buff / Proc', '常驻 Buff', '天赋与套装', '执行轮次', 'Artifact', '引用版本'):
+        for token in ('角色', 'DPS', '模拟参数', '天赋与套装', '执行轮次', 'Artifact', '引用版本'):
             self.assertIn(token, script)
         for token in ('primary-link', 'share-track', 'talent-code', 'status-dot'):
             self.assertIn(token, template)
@@ -295,7 +321,6 @@ class SimcDetailPageFrontendContractTests(TestCase):
         self.assertLess(hero.index('<span>当前 APL</span>'), hero.index('<span>当前 Profile</span>'))
         self.assertIn("row.apl_name", hero)
         self.assertIn("row.profile_name", hero)
-        self.assertIn('percentNumber(item.dps_percent)', script)
         self.assertIn('report.talents', script)
         self.assertIn('simulation.timestamp', script)
         self.assertIn('/api/simc-workbench/${kind}/${objectId}/', script)
@@ -343,7 +368,7 @@ class SimcDetailPageFrontendContractTests(TestCase):
             self.assertIn(token, component)
 
         details = component[component.index('function renderDetails(report)'):]
-        self.assertIn('return `<details class="simc-report-evidence">', details)
+        self.assertIn('return `<details class="simc-report-evidence" id="simc-report-section-evidence">', details)
         self.assertNotIn('${renderResultSummary(report)}', details)
 
         detail_output = detail[detail.index('root.innerHTML = `<section class="hero">'):]
@@ -357,7 +382,7 @@ class SimcDetailPageFrontendContractTests(TestCase):
         self.assertLess(workbench_output.index('${comparisonSections}'), workbench_output.index('${completeReport}'))
         self.assertNotIn('analysisDocument', workbench)
 
-        cache_token = '20260811_result_architecture_zh'
+        cache_token = 'report-20261225'
         self.assertIn(cache_token, detail_template)
         self.assertIn(cache_token, dashboard_template)
 

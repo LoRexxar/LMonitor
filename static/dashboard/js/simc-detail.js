@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const publishedImageUrl = window.publishedImageUrl || (() => '');
+  const publishedImageUrl = globalThis.publishedImageUrl || (() => '');
   const root = document.getElementById('simc-detail-root');
   if (!root) return;
   const kind = 'tasks';
@@ -9,10 +9,8 @@
   const number = value => Number.isFinite(Number(value)) ? Math.round(Number(value)).toLocaleString() : '-';
   const value = (item, fallback = '-') => item == null || item === '' ? fallback : esc(item);
   const card = (title, body, wide = false) => `<section class="card${wide ? ' wide' : ''}"><h2>${title}</h2>${body}</section>`;
-  const disclosureCard = (title, description, body, count = '') => `<details class="card wide result-disclosure"><summary><span><b>${title}</b><small>${description}</small></span>${count ? `<strong>${count}</strong>` : ''}</summary><div class="result-disclosure__body">${body}</div></details>`;
   const statusClass = row => [0, 1, 4].includes(Number(row.status)) ? '运行中' : value(row.status_label || row.status);
   const statusKey = status => ['completed', 'running', 'failed'].includes(String(status)) ? String(status) : '';
-  const percentNumber = input => { const parsed = Number.parseFloat(String(input == null ? '' : input).replace('%', '')); return Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : 0; };
   const humanSize = bytes => { const size = Number(bytes); if (!Number.isFinite(size)) return '-'; if (size < 1024) return `${size} B`; if (size < 1048576) return `${(size / 1024).toFixed(1)} KB`; return `${(size / 1048576).toFixed(2)} MB`; };
   const runStatus = status => ({completed: '已完成', running: '运行中', pending: '等待中', failed: '失败'}[String(status)] || value(status));
   const artifactType = type => ({html_report: 'HTML 原生报告'}[String(type)] || value(type));
@@ -69,25 +67,14 @@
     const setBonuses = Array.isArray(talents.set_bonuses) ? talents.set_bonuses : [];
     const runs = Array.isArray(row.runs) ? row.runs : [];
     const artifacts = Array.isArray(row.artifacts) ? row.artifacts : [];
-    const hasStructuredReport = Boolean(character.name || character.class || character.spec || abilities.length || dynamicBuffs.length || constantBuffs.length || talents.string || setBonuses.length);
-    const nativeArtifact = artifacts.find(item => item.can_preview === true && item.preview_url);
+    const hasStructuredReport = Boolean(character.name || character.class || character.spec || abilities.length || dynamicBuffs.length || constantBuffs.length || sampleSequence.length || talents.string || setBonuses.length);
+    const nativeArtifact = artifacts.find(item => item.id === row.report_artifact_id && item.can_preview && item.preview_url)
+      || artifacts.find(item => item.can_preview === true && item.preview_url);
     const taskFailed = Number(row.status) === 3;
     const failureSummary = runs.find(run => String(run.status) === 'failed' && String(run.error_summary || '').trim())?.error_summary || '';
     const failureTooltip = failureSummary ? `<span class="simc-error-tooltip"><button type="button" class="simc-error-tooltip__trigger" aria-label="查看失败详情"><span aria-hidden="true">!</span></button><span class="simc-error-tooltip__content" role="tooltip">${value(failureSummary)}</span></span>` : '';
     const nativeReportAction = nativeArtifact ? `<div class="hero-actions"><a class="primary-link" href="${esc(nativeArtifact.preview_url)}">查看完整原生报告 <span aria-hidden="true">↗</span></a><span class="muted" style="color:#dbeafe">当前页先展示结论；完整数据在页面底部按需展开，原生报告用于视觉图表与交叉核对</span></div>` : '';
     const modeLabel = row.mode === 'comparison' ? '候选对比' : '普通模拟';
-    const abilityRows = abilities.map(item => {
-      const share = percentNumber(item.dps_percent);
-      const details = item.details || {};
-      return `<tr><td class="ability-name">${value(item.name)}${item.spell_id ? `<small>#${value(item.spell_id)}</small>` : ''}</td><td class="right">${number(item.dps)}</td><td class="ability-share"><b>${value(item.dps_percent)}</b><div class="share-track" aria-hidden="true"><div class="share-fill" style="width:${share}%"></div></div></td><td class="right">${value(item.execute || details.executes)}</td><td class="right">${value(item.interval)}</td><td class="right">${value(item.crit_percent)}</td><td class="right">${value(item.uptime_percent)}</td><td class="right">${value(details.ticks)}</td><td class="right">${value(details.refreshes)}</td></tr>`;
-    }).join('');
-    const dynamicBuffRows = dynamicBuffs.map(item => {
-      const details = item.details || {};
-      const stacks = Array.isArray(item.stack_uptimes) ? item.stack_uptimes : [];
-      return `<tr><td class="ability-name">${value(item.name)}${item.spell_id ? `<small>#${value(item.spell_id)}</small>` : ''}${stacks.length ? `<div class="stack-list">${stacks.map(stack => `<span>${value(stack.stack)} ${value(stack.uptime)}</span>`).join('')}</div>` : ''}</td><td class="right">${value(item.trigger_count_start)}</td><td class="right">${value(item.trigger_count_refresh)}</td><td class="right"><b>${value(item.trigger_count_total)}</b></td><td class="right">${value(item.interval_trigger)}</td><td class="right">${value(item.duration)}</td><td class="right">${value(item.uptime)}</td><td class="right">${value(item.benefit)}</td><td class="right">${value(item.overflow)}</td><td class="right">${value(item.expiry)}</td><td class="right">${value(details.trigger_pct)}</td><td>${details.stat ? `${value(details.stat)} ${value(details.amount, '')}` : '-'}</td></tr>`;
-    }).join('');
-    const constantBuffRows = constantBuffs.map(item => { const details = item.details || {}; return `<tr><td class="ability-name">${value(item.name)}${item.spell_id ? `<small>#${value(item.spell_id)}</small>` : ''}</td><td class="right">${value(details.max_stacks)}</td><td class="right">${value(details.base_duration)}</td><td class="right">${value(details.base_cooldown)}</td><td>${details.stat ? `${value(details.stat)} ${value(details.amount, '')}` : '-'}</td></tr>`; }).join('');
-    const sequenceRows = sampleSequence.map(item => `<tr><td class="right">${value(item.time)}</td><td class="right">${value(item.marker)}</td><td class="ability-name">${value(item.action)}${item.action_list ? `<small>${value(item.action_list)}</small>` : ''}</td><td>${value(item.target)}</td><td>${value(item.resources)}</td><td class="sequence-buffs">${value(item.buffs)}</td></tr>`).join('');
     const runRows = runs.map(run => `<tr><td>#${value(run.sequence)}</td><td><span class="status-dot ${statusKey(run.status)}"></span>${runStatus(run.status)}</td><td class="right">${number(run.result_summary?.dps)}</td><td>${value(run.started_at)}</td><td>${value(run.completed_at)}</td><td class="right"><button type="button" class="run-input-button" data-run-input data-task-id="${objectId}" data-run-id="${Number(run.id)}">查看 SimC 输入</button></td></tr>`).join('');
     const talentCandidate = row.mode_summary?.talent_candidate || null;
     const talentVersion = row.use_ptr ? 'ptr' : 'retail';
@@ -119,16 +106,12 @@
     const completeReport = Array.isArray(report.sections) && report.sections.length
       ? window.SimcResultReport.renderDetails(report)
       : '';
-    const corePerformance = hasStructuredReport ? `<section class="result-group">
-      <header class="result-group__heading"><span>核心表现</span><div><h2>伤害与效果明细</h2><p>这里保留全部技能、Proc 与 Buff 证据。</p></div></header>
-      <div class="grid">
-        ${card('技能伤害与触发明细', `<p class="muted">全部伤害技能按 SimC 原始数值展示；中文名称来自现有技能词典。</p><div class="table-scroll"><table class="dense-table"><thead><tr><th>技能</th><th class="right">DPS</th><th>伤害占比</th><th class="right">施放</th><th class="right">间隔</th><th class="right">暴击</th><th class="right">覆盖</th><th class="right">Ticks</th><th class="right">刷新</th></tr></thead><tbody>${abilityRows || '<tr><td colspan="9" class="empty">暂无已解析技能</td></tr>'}</tbody></table></div>`, true)}
-        ${card('动态 Buff / Proc', `<p class="muted">展示启动、刷新、触发间隔、持续时间、覆盖率、收益覆盖与各层数覆盖。</p><div class="table-scroll"><table class="dense-table"><thead><tr><th>Buff</th><th class="right">启动</th><th class="right">刷新</th><th class="right">总触发</th><th class="right">触发间隔</th><th class="right">持续</th><th class="right">覆盖率</th><th class="right">收益覆盖</th><th class="right">溢出</th><th class="right">到期</th><th class="right">触发率</th><th>属性效果</th></tr></thead><tbody>${dynamicBuffRows || '<tr><td colspan="12" class="empty">暂无动态 Buff</td></tr>'}</tbody></table></div>`, true)}
-        ${card('常驻 Buff', `<div class="table-scroll"><table class="dense-table"><thead><tr><th>Buff</th><th class="right">最大层数</th><th class="right">基础持续</th><th class="right">基础冷却</th><th>属性效果</th></tr></thead><tbody>${constantBuffRows || '<tr><td colspan="5" class="empty">暂无常驻 Buff</td></tr>'}</tbody></table></div>`, true)}
-        ${disclosureCard('技能施放序列', '代表性战斗的逐步动作、目标、资源与激活 Buff，仅在排查 APL 时展开。', `<div class="table-scroll sequence-scroll"><table class="dense-table sequence-table"><thead><tr><th class="right">时间</th><th class="right">序号</th><th>技能 / 动作列表</th><th>目标</th><th>资源</th><th>激活 Buff</th></tr></thead><tbody>${sequenceRows || '<tr><td colspan="6" class="empty">报告中未包含技能施放序列</td></tr>'}</tbody></table></div>`, `${sampleSequence.length} 条`)}
-      </div>
-    </section>` : '';
-    root.innerHTML = `<section class="hero"><div class="hero-status"><span class="pill">任务${statusClass(row)}</span>${failureTooltip}</div><div class="hero-primary-column"><h1>${value(row.name, `任务 #${objectId}`)}</h1><div class="hero-resource-stack" aria-label="当前模拟资源"><div class="hero-resource-line"><span>当前 APL</span><b>${value(row.apl_name, '未命名')}</b></div><div class="hero-resource-line"><span>当前 Profile</span><b>${value(row.profile_name, '未命名')}</b></div></div></div><div class="hero-meta"><span class="pill">${modeLabel}</span><span class="pill">更新 ${value(row.updated_at)}</span></div>${nativeReportAction}</section>
+    const portrait = row.spec_icon_url ? `<img width="36" height="36" src="${esc(row.spec_icon_url)}" alt="">` : '';
+    const encounter = [row.use_ptr ? 'PTR' : '正式服', character.spec, params.desired_targets && params.desired_targets + ' 目标',
+      params.max_time && params.max_time + ' 秒'].filter(Boolean).join(' · ');
+    const corePerformance = hasStructuredReport ? window.SimcResultReport.renderCoreAnalysis(report) : '';
+    const score = report.dps ? `<div class="sr-score"><small>每秒伤害 · DPS</small><strong>${number(report.dps)}</strong><small>${esc(window.SimcResultReport.precision(report))}</small></div>` : '';
+    root.innerHTML = `<section class="hero"><div class="hero-status">${portrait}<span class="pill">任务${statusClass(row)}</span>${failureTooltip}</div><div class="hero-primary-column"><h1>${value(row.name, `任务 #${objectId}`)}</h1><div class="hero-resource-stack" aria-label="当前模拟资源"><div class="hero-resource-line"><span>当前 APL</span><b>${value(row.apl_name, '未命名')}</b></div><div class="hero-resource-line"><span>当前 Profile</span><b>${value(row.profile_name, '未命名')}</b></div></div></div><div class="hero-meta"><span class="pill">${modeLabel}</span><span class="pill">${esc(encounter)}</span><span class="pill">更新 ${value(row.updated_at)}</span></div>${score}${nativeReportAction}</section>
       ${hasStructuredReport ? '' : (taskFailed ? '<div class="analysis-warning"><b>模拟执行失败</b><span>失败状态旁的提示图标可查看详情；只有 SimC 实际生成 HTML Artifact 时才会提供原生报告。</span></div>' : '<div class="analysis-warning"><b>模拟已成功，结构化分析信息不完整</b><span>当前仅展示已确认的执行轮次和原生报告；缺失字段不会被猜测填充。</span></div>')}
       ${resultSummary}
       ${renderTaskComparison(row)}

@@ -40,14 +40,7 @@ class PortalSimcReferenceView(View):
             raw = request.GET['report']
             if not raw.isascii() or not raw.isdigit() or len(raw) > 18:
                 raise Http404
-            # 旧结果撤回推荐后仍可作为普通成绩留在索引中，但不能继续公开其报告。
-            entry = get_object_or_404(
-                _read_queryset(), Q(result__selection__isnull=True) | Q(result__selection__winner=True),
-                result_id=int(raw), config__use_ptr=reference_branch(request.GET),
-            )
-            artifact = reports.filter(task_id=entry.result.task_id).order_by('-created_at', '-pk').first()
-            if not artifact:
-                raise Http404
+            _, artifact = _resolve_public_reference_report(int(raw), reference_branch(request.GET))
             return preview_report(artifact.pk)
         context = reference_context(request.GET, timings=timings)
         results = context['simulation_results']
@@ -112,3 +105,60 @@ class PortalSimcReferenceRankingsView(View):
         response = render(request, 'portal/simc_reference_rankings.html', board)
         response['X-Robots-Tag'] = 'noindex, nofollow'
         return response
+
+
+def _resolve_public_reference_report(result_id, use_ptr):
+    from botend.models import SimcTaskArtifact
+    from botend.services.simc_reference_rankings import _read_queryset
+
+    if result_id > 2**63 - 1:
+        raise Http404
+    entry = get_object_or_404(
+        _read_queryset().select_related(None).select_related(
+            'config', 'result__task__talent_version', 'result__config', 'result__profile',
+            'result__talent', 'result__apl', 'result__scenario').only(
+                'profile_id', 'talent_id', 'apl_id', 'config__spec_key', 'config__use_ptr',
+                'result__config__spec_key', 'result__config__use_ptr', 'result__snapshot', 'result__dps',
+                'result__task__talent_version__payload', 'result__profile__name', 'result__apl__name',
+                'result__talent__name', 'result__talent__talent', 'result__talent__hero_talent_names',
+                'result__scenario__name', 'result__scenario__simulation_params'),
+        Q(result__selection__isnull=True) | Q(result__selection__winner=True),
+        result_id=result_id, config__use_ptr=use_ptr, result__config_id=F('config_id'),
+        result__talent_id=F('talent_id'), result__profile_id=F('profile_id'), result__apl_id=F('apl_id'),
+    )
+    artifact = SimcTaskArtifact.objects.select_related('run').filter(
+        task_id=entry.result.task_id, run__task_id=F('task_id'), run__status='completed',
+        artifact_type='html_report').order_by('-created_at', '-pk').first()
+    if not artifact:
+        raise Http404
+    return entry, artifact
+
+
+@method_decorator(never_cache, name='dispatch')
+@method_decorator(vary_on_cookie, name='dispatch')
+class PortalSimcReferenceReportView(View):
+    http_method_names = ['get', 'head', 'options']
+    data_only = False
+
+    def get(self, request, result_id):
+        from urllib.parse import urlencode
+        from botend.services.simc_result_analysis import reference_report_context, reference_report_data
+
+        ptr = reference_branch(request.GET)
+        entry, artifact = _resolve_public_reference_report(result_id, ptr)
+        url = reverse('portal_simc_reference')
+        params = dict(spec=entry.config.spec_key, profile=entry.profile_id, talent=entry.talent_id, apl=entry.apl_id)
+        if ptr:
+            params['branch'] = 'ptr'
+        context = reference_report_context(
+            entry.result, f'{url}?report={result_id}' + ('&branch=ptr' if ptr else ''),
+            reverse('portal_simc_reference_report_data', args=[result_id]) + ('?branch=ptr' if ptr else ''))
+        context['back_url'] = url + '?' + urlencode(params)
+        response = (reference_report_data(entry.result, artifact, context) if self.data_only else
+                    render(request, 'portal/simc_reference_report.html', context))
+        response['X-Robots-Tag'] = 'noindex, nofollow'
+        return response
+
+
+class PortalSimcReferenceReportDataView(PortalSimcReferenceReportView):
+    data_only = True

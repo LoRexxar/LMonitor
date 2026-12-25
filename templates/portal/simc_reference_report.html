@@ -1,0 +1,41 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-CN"{% block shell %}{% endblock %}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>{{ meta.spec }} · 模拟报告 · WowDaily</title>
+{% include 'shared/_site_images.html' %}
+{% include 'shared/_site_favicon.html' %}
+{% block theme %}
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
+<link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
+<link rel="stylesheet" href="{% static 'portal/css/simc-reference.css' %}?v=20261225_report_link">
+{% endblock %}
+<link rel="stylesheet" href="{% static 'shared/css/wow-item-tooltip.css' %}?v=20260813_simc_equipment_icon">
+<link rel="stylesheet" href="{% static 'dashboard/css/simc-result-report.css' %}?v=report-20261225">
+</head>
+<body class="sr-page {% block body_class %}portal-bg font-sans{% endblock %}">
+{% block navigation %}{% include 'portal/_header.html' %}{% endblock %}
+<main class="sr-reader">
+  <nav class="sr-return">{% block links %}<a href="{{ back_url }}">← 返回专精模拟资料</a>{% endblock %}</nav>
+  <header class="sr-hero">
+    {% if meta.icon %}<img src="{{ meta.icon }}" width="60" height="60" alt="">{% endif %}
+    <div class="sr-identity">
+      <div class="sr-tags"><span>{% if use_ptr %}PTR 12.2{% else %}正式服{% endif %}</span>{% if meta.hero %}<span>{{ meta.hero }}</span>{% endif %}{% block task %}{% endblock %}</div>
+      <h1>{{ meta.spec }} · 模拟报告</h1>
+      <p>{{ meta.scenario }} · {{ meta.targets }} 目标 · {{ meta.duration }} 秒 · {{ meta.conditions }}</p>
+    </div>
+    <div class="sr-score"><small>每秒伤害 · DPS</small><strong>{{ meta.dps|floatformat:'2g'|default:'—' }}</strong><small data-sr-error></small></div>
+    <a class="sr-primary" href="{{ raw_report_url }}" target="_blank" rel="noopener">查看原生 SimC HTML 报告 ↗</a>
+  </header>
+  <div class="sr-lineup"><span>装备 <b>{{ meta.profile }}</b></span><span>天赋 <b>{{ meta.talent }}</b></span><span>APL <b>{{ meta.apl }}</b></span></div>
+  <div data-report-data-url="{{ data_url }}" data-raw-url="{{ raw_report_url }}"><div class="sr-loading" role="status">正在解析模拟报告…</div></div>
+</main>
+<script src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover"></script>
+<script src="{% static 'portal/js/talent_tree_thumbnail.js' %}?v=choice-20261217"></script>
+<script src="{% static 'dashboard/js/simc-result-report.js' %}?v=report-20261225"></script>
+</body>
+</html>

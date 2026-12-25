@@ -147,7 +147,6 @@ from botend.services.simc_task_service import TaskValidationUnavailable
 
 
 from ._shared import _canonical_simc_spec, _fmt_dt, _is_simc_admin, _simc_class_for_spec, _simc_class_label, _simc_spec_label
-from .simc_apl import ConvertTextAPIView, _latest_catalog_identity
 from .simc_benchmarks import _benchmark_safe_string, _benchmark_spec_display_name
 from .simc_resources import SimcTemplateAPIView
 from .simc_tasks import SimcComparisonTaskAPIView
@@ -1093,7 +1092,7 @@ class SimcWorkbenchAPIView(View):
                 profile_payload = task.profile_version.payload if task.profile_version and isinstance(task.profile_version.payload, dict) else {}
                 row.update({
                     'profile_id': task.profile_id, 'template_id': task.template_id, 'apl_id': task.apl_id,
-                    'use_ptr': profile_payload.get('use_ptr') is True,
+                    'use_ptr': bool(profile_payload.get('use_ptr', getattr(task.profile, 'use_ptr', False))),
                     'profile_version_id': task.profile_version_id,
                     'template_version_id': task.template_version_id,
                     'apl_version_id': task.apl_version_id,
@@ -1127,51 +1126,17 @@ class SimcWorkbenchAPIView(View):
                 ), None)
                 report_summary = None
                 if report_artifact:
-                    from botend.services.simc_result_analysis import (
-                        analyze_run_artifact,
-                        localize_report_summary,
+                    from botend.services.simc_result_analysis import build_localized_run_report
+                    from botend.services.simc_reference_rankings import ranking_spec_metadata
+
+                    spec_key = canonical_simc_profile_key(
+                        profile_payload.get('spec') or getattr(task.profile, 'spec', ''),
+                        profile_payload.get('class_name') or getattr(task.profile, 'class_name', ''))
+                    if spec_key:
+                        row['spec_icon_url'] = wow_icon_oss_url(ranking_spec_metadata(spec_key)['icon'])
+                    report_summary = build_localized_run_report(
+                        task, report_artifact, spec_key=spec_key, use_ptr=row['use_ptr'],
                     )
-                    report_summary = analyze_run_artifact(task, report_artifact)
-                    if report_summary:
-                        profile = task.profile
-                        class_name = (profile.class_name if profile else '') or report_summary.get('character', {}).get('class', '')
-                        spec_name = (profile.spec if profile else '') or report_summary.get('character', {}).get('spec', '')
-                        class_token = re.sub(r'[^a-z0-9]+', '_', str(class_name).casefold()).strip('_')
-                        spec_token = re.sub(r'[^a-z0-9]+', '_', str(spec_name).casefold()).strip('_')
-                        spec_key = spec_token if spec_token.startswith(class_token + '_') else '_'.join(
-                            part for part in (class_token, spec_token) if part
-                        )
-                        bilingual_pairs = []
-                        spell_names = {}
-                        try:
-                            if spec_key:
-                                bilingual_pairs = ConvertTextAPIView().bilingual_pairs(spec_key)[0]
-                            identity = _latest_catalog_identity()
-                            spell_ids = {
-                                int(row['spell_id'])
-                                for rows in (
-                                    report_summary.get('abilities') or [],
-                                    (report_summary.get('buffs') or {}).get('dynamic') or [],
-                                    (report_summary.get('buffs') or {}).get('constant') or [],
-                                )
-                                for row in rows
-                                if str(row.get('spell_id') or '').isdigit()
-                            }
-                            if identity and spell_ids:
-                                for localized_spell in WowSpellSnapshot.objects.filter(
-                                    branch='wow', locale='zhCN', snapshot_build=identity[1],
-                                    spell_id__in=spell_ids,
-                                ).exclude(name_zh='').values('spell_id', 'name_zh').order_by(
-                                    'spell_id', '-updated_at', '-id',
-                                ):
-                                    spell_names.setdefault(
-                                        localized_spell['spell_id'], localized_spell['name_zh'],
-                                    )
-                        except Exception:
-                            logger.warning('SimC report APL localization catalog unavailable', exc_info=True)
-                        report_summary = localize_report_summary(
-                            report_summary, bilingual_pairs, spell_names,
-                        )
                 row['report_summary'] = report_summary
                 row['report_artifact_id'] = report_artifact.id if report_artifact else None
                 row['artifacts'] = [self._artifact_row(item) for item in artifacts]

@@ -5,7 +5,10 @@ bound to a SimulationRun and produces a small structured analysis document for
 the workbench UI.
 """
 import copy
+import logging
 import re
+
+from django.core.cache import cache
 
 from botend.services import simc_agent_oss, simc_artifacts
 from botend.services.wow_item_display import load_item_display_metadata
@@ -18,6 +21,7 @@ _CLASS_NAMES_ZH = {
     "warlock": "术士", "warrior": "战士",
 }
 _SPEC_NAMES_ZH = {
+    "devourer": "噬灭",
     "blood": "鲜血", "frost": "冰霜", "unholy": "邪恶", "havoc": "浩劫",
     "vengeance": "复仇", "balance": "平衡", "feral": "野性", "guardian": "守护",
     "restoration": "恢复", "devastation": "湮灭", "preservation": "恩护",
@@ -31,6 +35,7 @@ _SPEC_NAMES_ZH = {
     "fury": "狂怒",
 }
 _RACE_NAMES_ZH = {
+    "haranir": "哈拉尼尔",
     "blood elf": "血精灵", "dark iron dwarf": "黑铁矮人", "draenei": "德莱尼",
     "dracthyr": "龙希尔", "dwarf": "矮人", "earthen": "土灵", "gnome": "侏儒",
     "goblin": "地精", "highmountain tauren": "至高岭牛头人", "human": "人类",
@@ -41,16 +46,24 @@ _RACE_NAMES_ZH = {
     "worgen": "狼人", "zandalari troll": "赞达拉巨魔",
 }
 _FIGHT_STYLE_ZH = {
+    "castingpatchwerk5": "施法木桩战（多目标）", "cleaveadd": "多目标顺劈",
     "patchwerk": "木桩战", "hecticaddcleave": "高频小怪顺劈",
     "lightmovement": "轻度移动", "heavymovement": "重度移动",
     "castingpatchwerk": "施法木桩战", "dungeonroute": "地下城路线",
 }
 _ACTION_LIST_ZH = {
+    "st": "单体", "cleave": "顺劈", "multi_target": "多目标", "trinkets": "饰品",
+    "racials": "种族技能", "potions": "药水", "movement": "移动", "variables": "变量",
+    "finishers": "终结技", "builders": "产资源", "cds": "爆发技能", "burst": "爆发",
+    "burn": "泄能阶段", "conserve": "平稳阶段", "externals": "外部增益",
     "precombat": "战前", "default": "默认", "cooldowns": "爆发技能",
     "aoe": "群体", "single_target": "单体", "single target": "单体",
     "opener": "起手", "execute": "斩杀阶段", "items": "物品",
 }
 _RESOURCE_ZH = {
+    "holy power": "圣能", "soul shards": "灵魂碎片", "combo points": "连击点",
+    "chi": "真气", "runes": "符文", "essence": "精华", "arcane charges": "奥术充能",
+    "soul fragments": "灵魂残片", "maelstrom weapon": "漩涡武器",
     "rage": "怒气", "energy": "能量", "focus": "集中值", "mana": "法力",
     "runic power": "符文能量", "fury": "恶魔之怒", "pain": "痛苦值",
     "maelstrom": "漩涡值", "insanity": "狂乱值", "astral power": "星界能量",
@@ -365,15 +378,16 @@ def localize_report_summary(report, bilingual_pairs=(), spell_names=None):
         for row in buffs.get(key) or []:
             translate_name(row)
 
-    phrase_pairs = sorted(token_map.items(), key=lambda item: len(item[0]), reverse=True)
+    phrase_pairs = [
+        (re.compile(r"(?<![A-Za-z0-9])" + r"[ _]+".join(re.escape(part) for part in token.split("_"))
+                    + r"(?![A-Za-z0-9])", re.IGNORECASE), chinese)
+        for token, chinese in sorted(token_map.items(), key=lambda item: len(item[0]), reverse=True)
+    ]
 
     def translate_phrase(value):
         translated = str(value or "")
-        for token, chinese in phrase_pairs:
-            pattern = r"(?<![A-Za-z0-9])" + r"[ _]+".join(
-                re.escape(part) for part in token.split("_")
-            ) + r"(?![A-Za-z0-9])"
-            translated = re.sub(pattern, chinese, translated, flags=re.IGNORECASE)
+        for pattern, chinese in phrase_pairs:
+            translated = pattern.sub(lambda match: chinese, translated)
         return translated
 
     for row in localized.get("sample_sequence") or []:
@@ -451,6 +465,14 @@ def _parse_simc_report_soup(soup, document=None):
     try:
         from bs4 import BeautifulSoup
 
+        masthead = soup.find(id="masthead")
+        if masthead:
+            heading = masthead.get_text(" ", strip=True)
+            for key, pattern in (("simc_version", r"SimulationCraft\s+(\S+)"),
+                                 ("game_build", r"World of Warcraft (\d+\.\d+\.\d+\.\d+)")):
+                match = re.search(pattern, heading)
+                if match:
+                    document[key] = match.group(1)
         player = soup.find(class_="player")
         if player:
             heading = player.find("h2")
@@ -596,7 +618,7 @@ def _parse_simc_report_soup(soup, document=None):
                 for row in abilities
             ]
             document["top_abilities"] = [
-                {key: row[key] for key in ("name", "dps", "dps_percent")}
+                {key: row[key] for key in ("name", "dps", "dps_percent", "spell_id") if row.get(key) or key != "spell_id"}
                 for row in abilities[:12]
             ]
 
@@ -790,3 +812,129 @@ def analyze_run_artifact(task, artifact):
     except OSError:
         return None
     return parse_simc_html_report(html_content)
+
+
+REPORT_ANALYSIS_CACHE_VERSION = 2
+
+
+def _report_spec(profile, character):
+    actor = _report_token(getattr(profile, 'class_name', '') or character.get('class'))
+    spec = _report_token(getattr(profile, 'spec', '') or character.get('spec'))
+    from botend.services.simc_player_config import canonical_simc_profile_key
+    return canonical_simc_profile_key(spec, actor) if spec else ''
+
+
+def build_localized_run_report(task, artifact, *, spec_key='', use_ptr=False):
+    """仅缓存绑定到本次执行的中文投影，访问权限由入口每次重新校验。"""
+    from botend.dashboard.api.simc_apl import ConvertTextAPIView
+    from botend.models import WowSpellSnapshot
+    from botend.templatetags.wow_tags import wow_icon_oss_url
+
+    if not artifact or artifact.task_id != task.pk:
+        return None
+    profile = getattr(task, 'profile', None) if not spec_key else None
+    spec = _report_token(spec_key) or _report_spec(profile, {})
+
+    def cache_key():
+        fingerprint = artifact.content_hash or artifact.file_size or 0
+        return f'simc-report:{REPORT_ANALYSIS_CACHE_VERSION}:{artifact.pk}:{fingerprint}:{int(bool(use_ptr))}'
+
+    spec = spec or cache.get(cache_key() + ':spec', '')
+    if spec:
+        cached = cache.get(cache_key() + ':' + spec)
+        if cached:
+            return cached
+    raw = analyze_run_artifact(task, artifact)
+    if not raw or not (any(value for key, value in raw.items() if key != 'buffs')
+                       or any((raw.get('buffs') or {}).values())):
+        return None
+    if not spec:
+        spec = _report_spec(profile, raw.get('character') or {}) or 'unknown'
+        cache.set(cache_key() + ':spec', spec, 21600)
+    try:
+        pairs = ConvertTextAPIView().bilingual_pairs(spec)[0]
+    except (LookupError, ValueError, RuntimeError) as exc:
+        logging.getLogger(__name__).warning('模拟报告词典不可用 %s %s', spec, type(exc).__name__)
+        pairs = []
+
+    def spells(data):
+        yield from data.get('abilities') or ()
+        for group in ('dynamic', 'constant'):
+            yield from (data.get('buffs') or {}).get(group) or ()
+
+    ids = {int(row['spell_id']) for row in spells(raw) if str(row.get('spell_id')).isdigit()}
+    branches = ('wowxptr', 'wowt', 'wow') if use_ptr else ('wow',)
+    snapshots = WowSpellSnapshot.objects.filter(
+        locale='zhCN', spell_id__in=ids, branch__in=branches,
+    ).order_by('-updated_at', '-pk').values_list('branch', 'spell_id', 'name_zh', 'icon')
+    names, icons = {}, {}
+    for branch in branches:
+        for source, spell_id, name, icon in snapshots:
+            if source == branch:
+                if name:
+                    names.setdefault(str(spell_id), name)
+                if icon and not icons.get(str(spell_id)):
+                    icons[str(spell_id)] = wow_icon_oss_url(icon)
+    pairs = list(pairs)
+    for row in spells(raw):
+        name = names.get(str(row.get('spell_id')))
+        if name and row.get('name'):
+            pairs.append(('spell', row['name'], name))
+    report = localize_report_summary(raw, pairs, names)
+    tokens = {}
+    for row in spells(report):
+        icon = icons.get(str(row.get('spell_id')))
+        if icon:
+            row['icon_url'] = icon
+            token = _report_token(row.get('name_en') or row.get('name'))
+            if token:
+                tokens.setdefault(token, set()).add(icon)
+    for row in report.get('sample_sequence') or ():
+        matches = tokens.get(_report_token(row.get('action_en') or row.get('action')), ())
+        if len(matches) == 1:
+            row['icon_url'] = next(iter(matches))
+    types = {'Direct': '直接伤害', 'Periodic': '持续伤害', 'Direct+Periodic': '直伤 + 持续', 'Action': '动作'}
+    abilities = report.get('abilities') or []
+    for row in abilities:
+        row['type_zh'] = types.get(row.get('type'), row.get('type', ''))
+    if abilities:
+        report['top_abilities'] = [{key: row[key] for key in (
+            'name', 'name_en', 'spell_id', 'icon_url', 'dps', 'dps_percent') if key in row}
+            for row in abilities[:12]]
+    cache.set(cache_key() + ':' + spec, report, 21600)
+    return report
+
+
+def reference_report_context(result, raw_url, data_url):
+    """只投影展示字段，优先使用本次模拟冻结的天赋与参数。"""
+    from botend.services.simc_reference_rankings import ranking_spec_metadata, _scenario_conditions
+    from botend.templatetags.wow_tags import wow_icon_oss_url
+    from botend.constants.hero_talents import normalize_hero_subtree_names_zh
+
+    info = ranking_spec_metadata(result.config.spec_key)
+    params = (result.snapshot or {}).get('simulation_params') or getattr(result.scenario, 'simulation_params', {})
+    conditions = _scenario_conditions(dict(raid_buffs=[], fight_style='', use_class_raid_buff=False,
+                                           vary_combat_length=0) | params)
+    frozen = getattr(result.task.talent_version, 'payload', {}) or {}
+    code = frozen.get('talent') or frozen.get('build_code') or getattr(result.talent, 'talent', '')
+    meta = dict(spec=info['spec'], icon=wow_icon_oss_url(info['icon']),
+                hero=' / '.join(normalize_hero_subtree_names_zh(getattr(result.talent, 'hero_talent_names', None) or [])),
+                scenario=getattr(result.scenario, 'name', ''), conditions=conditions,
+                targets=params.get('desired_targets'), duration=params.get('max_time'),
+                iterations=params.get('iterations'), dps=result.dps,
+                profile=getattr(result.profile, 'name', ''), talent=getattr(result.talent, 'name', ''),
+                apl=getattr(result.apl, 'name', ''))
+    return dict(meta=meta, use_ptr=result.config.use_ptr, talent_code=code,
+                raw_report_url=raw_url, data_url=data_url)
+
+
+def reference_report_data(result, artifact, context):
+    from django.http import JsonResponse
+
+    report = build_localized_run_report(result.task, artifact, spec_key=result.config.spec_key,
+                                        use_ptr=result.config.use_ptr)
+    if not report:
+        return JsonResponse({'success': False, 'error': '模拟报告暂时无法解析，可先查看原生 SimC HTML 报告。'}, status=503)
+    return JsonResponse(dict(success=True, data=dict(
+        report_summary=report, talent_build_code=context['talent_code'], use_ptr=context['use_ptr'],
+        raw_report_url=context['raw_report_url'], meta=context['meta'])))

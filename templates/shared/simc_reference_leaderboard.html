@@ -21,6 +21,7 @@
             <div class="rank-output">
                 <span class="rank-meter" aria-hidden="true"><i style="width:{{ entry.relative_dps|default:'0' }}%"></i></span>
                 <strong>{{ entry.dps|floatformat:'2g' }}</strong>
+                {% if entry.report_url %}<a class="rank-report" target="_blank" rel="noopener" href="{% if admin_ranking %}{{ entry.admin_report_url }}{% else %}{{ entry.report_url }}{% endif %}">报告</a>{% endif %}
             </div>
         </td>
     </tr>{% endfor %}</tbody>

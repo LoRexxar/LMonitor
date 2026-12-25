@@ -170,3 +170,11 @@
     .rank-output { grid-template-columns:1fr 106px; gap:5px; }
     .rank-output strong { grid-column:2; }
 }
+
+.rank-output .rank-report{display:inline-block;margin-left:.4rem;padding:2px 6px;border:1px solid currentColor;border-radius:6px;color:var(--reference-accent,#2563eb);font-size:12px;white-space:nowrap}
+html:is(.portal-theme-dark,[data-dashboard-theme="dark"]) .rank-output .rank-report{color:#96caff}
+.rank-output .rank-report:is(:hover,:focus-visible){text-decoration:underline}
+
+.rank-output:has(.rank-report){grid-template-columns:minmax(0,1fr) auto auto;gap:4px}
+.rank-output:has(.rank-report) strong{grid-column:2}
+.rank-output .rank-report{grid-column:3;grid-row:1}

@@ -152,7 +152,7 @@ from botend.mythic_planner.views import (
     DashboardMythicPlannerView,
     PortalMythicPlannerView,
 )
-from botend.dashboard.simc_reference_results import SimcReferenceTasksView, SimcReferenceSettingsView, SimcReferenceResultsView, SimcReferenceReportView, SimcReferencePublicationView, SimcReferenceEntryView, SimcReferenceResourcePreviewView, SimcReferenceRankingsView
+from botend.dashboard.simc_reference_results import SimcReferenceTasksView, SimcReferenceSettingsView, SimcReferenceResultsView, SimcReferenceReportView, SimcReferenceReportDataView, SimcReferencePublicationView, SimcReferenceEntryView, SimcReferenceResourcePreviewView, SimcReferenceRankingsView
 from botend.portal.simc_benchmark_api import (
     PortalSimcAplRankingAPIView,
     PortalSimcBaselineResultsAPIView,
@@ -160,7 +160,7 @@ from botend.portal.simc_benchmark_api import (
     PortalSimcBenchmarkPanelDetailAPIView,
     PortalSimcSpecRankingAPIView,
 )
-from botend.portal.simc_reference import PortalSimcReferenceView, PortalSimcReferenceRankingsView
+from botend.portal.simc_reference import PortalSimcReferenceView, PortalSimcReferenceRankingsView, PortalSimcReferenceReportView, PortalSimcReferenceReportDataView
 from botend.simc_agent_api import (
     SimcAgentHeartbeatAPIView, SimcAgentRegisterAPIView,
     SimcAgentJobClaimAPIView, SimcAgentJobHeartbeatAPIView,
@@ -221,6 +221,9 @@ urlpatterns = [
     path('favicon.ico', RedirectView.as_view(url='/static/portal/favicons/3accfdf0352f2189a3292605e1ad80f12bd5a15c605069102f42c03c3c4fceda.ico', permanent=False)),
     path('', PortalHomeView.as_view(), name='portal_home'),
     path('portal/simc-benchmarks/', PortalSimcBenchmarkResultsView.as_view(), name='portal_simc_benchmark_results'),
+    path('portal/simc-reference/report/<int:result_id>/', PortalSimcReferenceReportView.as_view(), name='portal_simc_reference_report'),
+    path('portal/simc-reference/report/<int:result_id>/data/', PortalSimcReferenceReportDataView.as_view(), name='portal_simc_reference_report_data'),
+    path('dashboard/frontend-simulations/results/<int:result_id>/report/data/', SimcReferenceReportDataView.as_view(), name='simc_reference_report_data'),
     path('portal/simc-reference/', PortalSimcReferenceView.as_view(), name='portal_simc_reference'),
     path('portal/simc-reference/rankings/', PortalSimcReferenceRankingsView.as_view(), name='portal_simc_reference_rankings_entry'),
     path('portal/simc-reference/rankings/<int:config_id>/<slug:signature>/<slug:scope>/', PortalSimcReferenceRankingsView.as_view(), name='portal_simc_reference_rankings'),

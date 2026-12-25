@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-const publishedImageUrl = window.publishedImageUrl || (() => '');
+  const publishedImageUrl = window.publishedImageUrl || (() => '');
 
   const sectionMeta = {
     results: {
@@ -356,7 +356,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
   }
 
   function renderTextBlock(text, index) {
-    return `<section class="simc-report-text-block"><div class="simc-report-table-heading"><h4>${index === 0 ? '完整 Profile 文本' : `文本块 ${index + 1}`}</h4><span>${String(text || '').length.toLocaleString()} 字符</span></div><pre><code>${esc(text)}</code></pre></section>`;
+    return `<section class="simc-report-text-block"><div class="simc-report-table-heading"><h4>${index === 0 ? '完整 Profile 文本' : `文本块 ${index + 1}`}</h4><span>${String(text || '').length.toLocaleString()} 字符</span><button type="button" data-simc-report-copy="${esc(text)}">复制 Profile</button></div><pre><code>${esc(text)}</code></pre></section>`;
   }
 
   function sectionFacts(section) {
@@ -424,23 +424,160 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
       : displayValue(value);
   }
 
-  function renderDamageProfile(report) {
-    const source = Array.isArray(report?.top_abilities) && report.top_abilities.length
-      ? report.top_abilities
-      : (Array.isArray(report?.abilities) ? report.abilities : []);
-    const abilities = source.filter(row => row?.name && (row?.dps || row?.dps_percent)).slice(0, 5);
-    if (!abilities.length) return '';
-    return `<section class="simc-report-damage-profile">
-      <div class="simc-report-damage-profile-heading"><div><b>核心伤害构成</b><small>当前 Run 的前 5 个伤害来源</small></div><span>按 DPS 排序</span></div>
-      <div class="simc-report-damage-profile-list">${abilities.map(row => {
-        const percent = Number.parseFloat(String(row.dps_percent || '').replace('%', ''));
-        const width = Number.isFinite(percent) ? Math.max(2, Math.min(100, percent)) : 2;
-        const original = row.name_en && row.name_en !== row.name ? `<small>${esc(row.name_en)}</small>` : '';
-        return `<article><div class="simc-report-damage-profile-name"><b>${esc(row.name)}</b>${original}</div><div class="simc-report-damage-profile-value"><b>${esc(displayValue(row.dps_percent))}</b><small>${esc(displayValue(row.dps))} DPS</small></div><div class="simc-report-damage-profile-track"><span style="width:${width}%"></span></div></article>`;
-      }).join('')}</div>
-    </section>`;
+  const list = rows => Array.isArray(rows) ? rows : [];
+  const show = value => esc(displayValue(value));
+  const numeric = value => parseFloat(String(value ?? '').replaceAll(',', '')) || 0;
+  const percent = value => Math.min(100, Math.max(0, numeric(value)));
+  const meter = value => `<span class="sr-track" aria-hidden="true"><i style="width:${percent(value)}%"></i></span>`;
+  const chip = text => `<span class="sr-chip">${esc(text)}</span>`;
+  const safeUrl = value => /^(https:\/\/|\/(?![\\/]))/i.test(value || '') ? value : '';
+  function identity(row, field = 'name') {
+    const title = row[field] || '—', original = row[field + '_en'];
+    const url = safeUrl(row.icon_url);
+    return `<div class="sr-spell">${url ? `<img width="24" height="24" loading="lazy" src="${esc(url)}" alt="">` : `<span class="sr-initial">${esc(title[0])}</span>`}
+      <div><b>${esc(title)}</b><small>${esc([original, row.spell_id && '#' + row.spell_id].filter(Boolean).join(' · '))}</small></div></div>`;
   }
 
+  function damageSection(rows) {
+    const top = rows.filter(row => numeric(row.dps_percent) > 0).slice(0, 6);
+    const max = Math.max(...top.map(row => numeric(row.dps_percent)), 0.01);
+    return `<section class="sr-panel" id="simc-report-section-damage">
+      <h2>伤害占比 <small>${rows.length} 项</small></h2>
+      <div class="sr-top simc-report-damage-profile">${top.map(row => `<div>${identity(row)}${meter(100 * numeric(row.dps_percent) / max)}
+        <strong>${show(row.dps_percent)}</strong><span>${show(row.dps)} DPS</span></div>`).join('')}</div>
+      <div class="sr-tools"><h3>技能伤害与触发明细</h3><input type="search" data-sr-search placeholder="技能名 / 法术 ID" aria-label="搜索技能">
+      <select data-sr-type aria-label="伤害类型"><option value="">全部类型</option><option value="Direct">直接伤害</option><option value="Periodic">持续伤害</option></select></div>
+      <div class="sr-scroll"><table><thead><tr><th>技能</th><th>DPS</th><th>伤害占比</th><th>施放</th><th>平均间隔</th><th>单次伤害</th><th>暴击率</th><th>覆盖率</th><th>跳数 / 刷新</th></tr></thead>
+      <tbody>${rows.map(r => `<tr data-sr-row data-type="${esc(r.type)}"><td>${identity(r)}<small>${esc(r.type_zh || r.type)}</small></td>
+        <td>${show(r.dps)}</td><td><b>${show(r.dps_percent)}</b>${meter(r.dps_percent)}</td><td>${show(r.execute ?? r.details?.executes)}</td>
+        <td>${show(r.interval)}</td><td>${show(r.dpe)}</td><td>${show(r.crit_percent)}</td><td>${show(r.uptime_percent)}</td>
+        <td>${show(r.details?.ticks)} / ${show(r.details?.refreshes)}</td></tr>`).join('')}</tbody></table></div>
+      <p data-sr-empty ${rows.length ? 'hidden' : ''}>暂无匹配的技能</p></section>`;
+  }
+
+  function buffSection(dynamic, constant) {
+    const effect = d => d?.stat ? show(localizeReportText(d.stat)) + ' ' + esc(d.amount) : '—';
+    const active = dynamic.length || !constant.length;
+    return `<section class="sr-panel sr-buffs" id="simc-report-section-buffs">
+      <h2>Buff 占比</h2><div class="sr-tools">
+      <button data-sr-tab="dynamic" aria-pressed="${!!active}">动态 Buff / Proc (${dynamic.length})</button>
+      <button data-sr-tab="constant" aria-pressed="${!active}">常驻 Buff (${constant.length})</button>
+      <input type="search" data-sr-search placeholder="增益名称 / 法术 ID" aria-label="搜索增益">
+      <select data-sr-sort aria-label="增益排序" ${active ? '' : 'hidden'}><option value="uptime">按覆盖率</option><option value="total">按总触发次数</option><option value="benefit">按收益覆盖</option></select></div>
+      <div class="sr-scroll" data-sr-pane="dynamic" ${active ? '' : 'hidden'}><table><thead><tr><th>动态增益</th><th>覆盖率</th><th>收益覆盖</th><th>启动 / 刷新 / 总触发</th><th>触发间隔</th><th>平均持续</th><th>溢出 / 到期</th><th>属性效果</th></tr></thead>
+      <tbody>${[...dynamic].sort((a,b) => numeric(b.uptime)-numeric(a.uptime)).map(r => `<tr data-sr-row data-uptime="${numeric(r.uptime)}" data-total="${numeric(r.trigger_count_total)}" data-benefit="${numeric(r.benefit)}">
+        <td>${identity(r)}<div class="sr-tags">${list(r.stack_uptimes).map(s => chip(String(s.stack).replace(/\D/g,'') + '层 ' + s.uptime)).join('')}</div></td>
+        <td>${show(r.uptime)}${meter(r.uptime)}</td><td>${chip(r.benefit || '—')}</td>
+        <td>${[r.trigger_count_start,r.trigger_count_refresh,r.trigger_count_total].map(show).join(' / ')}</td>
+        <td>${show(r.interval_trigger)}</td><td>${show(r.duration)}</td><td>${show(r.overflow)} / ${show(r.expiry)}</td><td>${effect(r.details)}</td></tr>`).join('')}</tbody></table></div>
+      <div class="sr-constants" data-sr-pane="constant" ${active ? 'hidden' : ''}>${constant.map(r => `<article data-sr-row>${identity(r)}
+      <p>最大层数 ${show(r.details?.max_stacks)} · 持续 ${show(r.details?.base_duration)}</p>属性效果 ${effect(r.details)}</article>`).join('')}</div>
+      <p data-sr-empty ${dynamic.length + constant.length ? 'hidden' : ''}>暂无匹配的增益</p></section>`;
+  }
+
+  function seconds(time) {
+    if (/^pre|^-/i.test(time)) return -1;
+    return String(time).replace(/s$/, '').split(':').reduce((n, v) => n * 60 + Number(v), 0);
+  }
+  function sequenceSection(rows) {
+    const actions = [...new Set(rows.map(r => r.action_list).filter(Boolean))];
+    return `<section class="sr-panel" id="simc-report-section-sequence"><h2>施法序列 <small>代表性战斗 · ${rows.length} 步</small></h2>
+      <div class="sr-tools">${['全部','战前 Pre','起手 0–30s','前 60s'].map((label,i) => `<button data-sr-phase="${['all','pre','30','60'][i]}" aria-pressed="${!i}">${label}</button>`).join('')}
+      <select data-sr-action aria-label="动作列表"><option value="">全部动作列表</option>${actions.map(a => `<option>${esc(a)}</option>`).join('')}</select>
+      <input type="search" data-sr-search aria-label="搜索施法序列" placeholder="技能 / 目标 / 激活增益"></div>
+      <ol class="sr-timeline">${rows.map((r,i) => {
+        const t = seconds(r.time);
+        const resources = String(r.resources || '').split(/,\s*/).filter(Boolean);
+        const buffs = String(r.buffs || '').split(/,\s*/).filter(Boolean);
+        return `<li data-sr-row data-time="${t}" data-action="${esc(r.action_list)}" ${i>=40?'hidden':''}>
+          <div><time>${show(r.time)}</time><small>#${i+1}</small></div>
+          <div>${identity(r,'action')}<div class="sr-tags">${r.action_list ? chip(r.action_list) : ''}<small>${esc(r.target)}</small></div></div>
+          <div>${resources.map(v => `<small>${esc(v)}</small>${meter(v.match(/([\d.]+)%/)?.[1])}`).join('')}</div>
+          <div class="sr-tags">${buffs.map(b => chip(b.replace(/\s*\((\d+)\)$/, ' ×$1'))).join('')}</div></li>`;
+      }).join('')}</ol><p data-sr-empty ${rows.length ? 'hidden' : ''}>暂无匹配的施法记录</p>
+      <button data-sr-more ${rows.length>40?'':'hidden'}>展开全部 ${rows.length} 条施法序列</button></section>`;
+  }
+
+  function renderCoreAnalysis(report, options = {}) {
+    const rows = report.abilities?.length ? report.abilities : list(report.top_abilities);
+    const dynamic = list(report.buffs?.dynamic), constant = list(report.buffs?.constant);
+    const sequence = list(report.sample_sequence);
+    const nav = [['overview','总览与构筑'],['damage','伤害占比',rows.length],['buffs','Buff 占比',dynamic.length+constant.length],
+      ['sequence','施法序列',sequence.length],['evidence','完整 SimC 数据',list(report.sections).length]];
+    return `<nav class="simc-report-quicknav" aria-label="报告章节">${nav.map(([key,label,n]) =>
+      `<a href="#simc-report-section-${key}" data-simc-report-target="simc-report-section-${key}">${label}${n==null?'':' ('+n+')'}</a>`).join('')}</nav>`
+      + damageSection(rows) + buffSection(dynamic,constant) + sequenceSection(sequence);
+  }
+
+  function renderFullReport(report, options = {}) {
+    const code = options.talent_build_code || report.talents?.string;
+    const build = `<div class="sr-build"><div>${code ? `<div data-sr-thumbnail></div><div class="sr-tools">
+      <button data-simc-report-copy="${esc(code)}">复制天赋字符串</button>
+      <a href="/portal/talents/?version=${options.use_ptr?'ptr':'retail'}&amp;code=${esc(encodeURIComponent(code))}" target="_blank" rel="noopener">打开天赋模拟器 ↗</a></div>` : '暂无天赋字符串'}</div>
+      <div><h3>套装与战斗条件</h3><div class="sr-tags">${list(report.talents?.set_bonuses).map(chip).join('') || '未记录套装效果'}</div>
+      <p>${show(options.meta?.conditions)}</p><small>${show(options.meta?.targets)} 目标 · ${show(options.meta?.iterations)} 次迭代</small></div></div>`;
+    return renderSummary(report,{upperContent:build}) + renderCoreAnalysis(report,options) + renderDetails(report);
+  }
+
+  function filterSection(panel, control) {
+    if (!panel) return;
+    for (const key of ['tab','phase']) {
+      if (control.hasAttribute('data-sr-'+key)) panel.querySelectorAll('[data-sr-'+key+']').forEach(b => b.setAttribute('aria-pressed', String(b===control)));
+    }
+    const tab = panel.querySelector('[data-sr-tab][aria-pressed=true]')?.dataset.srTab;
+    panel.querySelectorAll('[data-sr-pane]').forEach(p => { p.hidden = p.dataset.srPane !== tab; });
+    const sort = panel.querySelector('[data-sr-sort]');
+    if (sort) sort.hidden = tab === 'constant';
+    if (sort && sort===control) {
+      const body = panel.querySelector('tbody');
+      [...body.rows].sort((a,b)=>b.dataset[sort.value]-a.dataset[sort.value]).forEach(r=>body.appendChild(r));
+    }
+    const phase = panel.querySelector('[data-sr-phase][aria-pressed=true]')?.dataset.srPhase;
+    const search = panel.querySelector('[data-sr-search]').value.trim().toLowerCase();
+    const type = panel.querySelector('[data-sr-type]')?.value;
+    const action = panel.querySelector('[data-sr-action]')?.value;
+    const more = panel.querySelector('[data-sr-more]');
+    if (more) more.dataset.open = String(more===control && more.dataset.open !== 'true');
+    let count=0;
+    panel.querySelectorAll('[data-sr-row]').forEach(row => {
+      const t = Number(row.dataset.time);
+      const match = !row.closest('[data-sr-pane][hidden]') && (!type || row.dataset.type.includes(type)) &&
+        (!action || row.dataset.action===action) && (!phase || phase==='all' || (phase==='pre' ? t<0 : t>=0 && t<=Number(phase))) &&
+        (!search || row.textContent.toLowerCase().includes(search));
+      if (match) count++;
+      row.hidden = !match || (more && more.dataset.open!=='true' && count>40);
+    });
+    panel.querySelector('[data-sr-empty]').hidden = count>0;
+    if (more) {
+      more.hidden = count<=40;
+      more.textContent = more.dataset.open==='true' ? '收起施法序列' : `展开全部 ${count} 条施法序列`;
+    }
+  }
+
+  async function mountRemoteReport(root) {
+    root.innerHTML = '<div class="sr-loading" role="status">正在解析模拟报告…</div>';
+    try {
+      const response = await fetch(root.dataset.reportDataUrl,{credentials:'same-origin'});
+      const body = await response.json();
+      if (!response.ok || !body.success) throw new Error('报告不可用');
+      const data = body.data;
+      root.innerHTML = renderFullReport(data.report_summary,data);
+      const score = root.closest('main')?.querySelector('[data-sr-error]');
+      if (score) score.textContent = precision(data.report_summary);
+      const thumb = root.querySelector('[data-sr-thumbnail]');
+      if (thumb && window.TalentTreeThumbnail) {
+        window.TalentTreeThumbnail.mount(thumb,{buildCode:data.talent_build_code || data.report_summary.talents.string,versionKey:data.use_ptr?'ptr':'retail'}, {width:480,borderRadius:12})
+          .catch(()=>{ thumb.textContent='天赋预览暂不可用'; });
+      }
+    } catch (error) {
+      root.innerHTML = `<div class="sr-panel sr-tools" role="alert">暂时无法加载模拟报告。<button data-sr-retry>重试</button><a href="${esc(safeUrl(root.dataset.rawUrl))}">查看原生 SimC 报告 ↗</a></div>`;
+    }
+  }
+
+  function precision(report) {
+    const metrics = tableValueMap(report,'results','DPS');
+    return [['误差','DPS Error'],['波动','DPS Range']].filter(([,k])=>metrics.get(k)).map(([name,k])=>name+' '+metrics.get(k)).join(' · ');
+  }
   function renderSummary(report, options = {}) {
     const upperContent = typeof options.upperContent === 'string' ? options.upperContent : '';
     const character = report?.character || {};
@@ -462,13 +599,14 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
       ['战斗时长', simulation.fight_length],
       ['战斗模型', simulation.fight_style],
       ['报告时间', simulation.timestamp],
+      ['模拟器版本', report?.simc_version], ['游戏构建', report?.game_build],
     ].filter(([, value]) => value !== undefined && value !== null && value !== '');
     const stats = extractPrimaryStats(report);
-    return `<section class="simc-report-result-summary" aria-labelledby="simc-report-result-title">
+    return `<section class="simc-report-result-summary" id="simc-report-section-overview" aria-labelledby="simc-report-result-title">
       <div class="simc-report-result-heading"><span>模拟结论</span><div><h2 id="simc-report-result-title">${esc(character.name ? `${character.name} · 模拟结果` : '模拟结果')}</h2><p>结论来自当前 Run；技能、属性和战斗条件均直接引用 SimC 报告，未解析字段不推算。</p></div></div>
       <div class="simc-report-result-metrics">${metrics.map(metric => `<article class="simc-report-result-metric ${metric.primary ? 'is-primary' : ''}"><span>${esc(metric.label)}</span><strong>${esc(displayValue(metric.value))}</strong></article>`).join('')}</div>
       ${upperContent}
-      ${stats.length ? `<div class="simc-report-result-stats"><b>角色属性</b><div>${stats.map(stat => `<span><small>${esc(localizeReportText(stat.name))}</small><strong>${esc(displayValue(stat.value))}</strong></span>`).join('')}</div></div>` : ''}
+      ${stats.length ? `<div class="simc-report-result-stats"><b>角色属性</b><div>${stats.map(stat => `<span class="sr-stat" data-stat="${esc(stat.name)}"><small>${esc(localizeReportText(stat.name))}</small><strong>${esc(displayValue(stat.value))}</strong>${meter(stat.value)}<small>装备绿字 ${show(report.gear_ratings?.[stat.name.toLowerCase()])}</small></span>`).join('')}</div></div>` : ''}
       ${facts.length ? `<dl class="simc-report-result-facts">${facts.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(displayValue(value))}</dd></div>`).join('')}</dl>` : ''}
     </section>`;
   }
@@ -511,7 +649,7 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
       const sectionId = `simc-report-${key.replace(/[^a-z0-9_-]+/gi, '-')}`;
       return `<a href="#${esc(sectionId)}" data-simc-report-target="${esc(sectionId)}">${esc(meta.title)}</a>`;
     }).join('');
-    return `<details class="simc-report-evidence">
+    return `<details class="simc-report-evidence" id="simc-report-section-evidence">
       <summary><span><b>完整 SimC 数据</b><small>原始数据表、统计分布、APL 执行明细与可复现 Profile；仅在审计时展开。</small></span><strong>${sections.length} 个版块</strong></summary>
       <section class="simc-report-shell">
         <header class="simc-report-header"><div><span class="simc-report-kicker">详细证据</span><h2>原始数据表与 Profile</h2><p>标题、表头和通用统计术语优先显示中文，悬停可查看英文原文；未知专有名词保持原样。</p></div><div class="simc-report-header-actions"><button type="button" data-simc-report-toggle="expand">全部展开</button><button type="button" data-simc-report-toggle="collapse">全部折叠</button></div></header>
@@ -526,6 +664,14 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
   }
 
   document.addEventListener('click', event => {
+    const control = event.target.closest('[data-sr-tab],[data-sr-phase],[data-sr-more]');
+    if (control) {
+      event.preventDefault();
+      filterSection(control.closest('.sr-panel'),control);
+      return;
+    }
+    const retry = event.target.closest('[data-sr-retry]');
+    if (retry) return mountRemoteReport(retry.closest('[data-report-data-url]'));
     const toggle = event.target.closest('[data-simc-report-toggle]');
     if (toggle) {
       const shell = toggle.closest('.simc-report-shell');
@@ -549,9 +695,21 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
     const target = document.getElementById(link.dataset.simcReportTarget || '');
     if (!target) return;
     event.preventDefault();
-    target.open = true;
-    target.scrollIntoView({behavior: 'smooth', block: 'start'});
+    if (target.tagName === 'DETAILS') target.open = true;
+    target.scrollIntoView({behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start'});
   });
 
-  window.SimcResultReport = Object.freeze({render, renderSummary, renderDetails});
+  document.addEventListener('input', event => {
+    if (event.target.matches('[data-sr-search],[data-sr-type],[data-sr-sort],[data-sr-action]')) {
+      filterSection(event.target.closest('.sr-panel'),event.target);
+    }
+  });
+  window.SimcResultReport = Object.freeze({render, renderSummary, renderDetails, renderCoreAnalysis, renderFullReport, mountRemoteReport, precision});
+  const header = document.querySelector?.('.portal-header');
+  if (header && window.ResizeObserver) {
+    new ResizeObserver(() => {
+      document.documentElement.style.setProperty('--sr-offset', header.offsetHeight + 'px');
+    }).observe(header);
+  }
+  document.querySelectorAll?.('[data-report-data-url]').forEach(mountRemoteReport);
 })();

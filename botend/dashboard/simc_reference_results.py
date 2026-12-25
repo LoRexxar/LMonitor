@@ -700,12 +700,36 @@ class SimcReferenceReportView(DashboardPermissionRequiredMixin, View):
     http_method_names = ['get', 'head', 'options']
 
     def get(self, request, result_id):
-        result = get_object_or_404(SimcReferenceSimulation, pk=result_id, task__isnull=False)
+        from botend.services.simc_result_analysis import reference_report_context, reference_report_data
+        result = get_object_or_404(SimcReferenceSimulation.objects.select_related(
+            'config', 'task__talent_version', 'profile', 'talent', 'apl', 'scenario'),
+            pk=result_id, task__isnull=False)
         artifact = SimcTaskArtifact.objects.filter(
             task_id=result.task_id, run__task_id=result.task_id, run__status='completed',
             artifact_type='html_report',
         ).order_by('-created_at', '-pk').first()
         if not artifact:
             raise Http404('报告尚未生成或已不可用')
-        from botend.dashboard.api import SimcArtifactPreviewAPIView
-        return SimcArtifactPreviewAPIView().get(request, object_id=artifact.pk)
+        if not self.data_only and request.GET.get('raw') == '1':
+            from botend.dashboard.api import SimcArtifactPreviewAPIView
+            return SimcArtifactPreviewAPIView().get(request, object_id=artifact.pk)
+        context = reference_report_context(
+            result, reverse('simc_reference_report', args=[result_id]) + '?raw=1',
+            reverse('simc_reference_report_data', args=[result_id]))
+        if self.data_only:
+            response = reference_report_data(result, artifact, context)
+        else:
+            permissions = effective_dashboard_permissions(request.user)
+            context.update(task_id=result.task_id, can_history='simc.history' in permissions,
+                           dashboard_permissions=permissions,
+                           workflow=workflow_context(request, result.config,
+                                                     branch='ptr' if result.config.use_ptr else 'retail'))
+            response = render(request, 'dashboard/simc_reference_report.html', context)
+        response['Cache-Control'] = 'private, no-store'
+        return response
+
+    data_only = False
+
+
+class SimcReferenceReportDataView(SimcReferenceReportView):
+    data_only = True

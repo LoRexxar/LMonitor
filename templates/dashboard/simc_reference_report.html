@@ -1,0 +1,11 @@
+{% extends 'portal/simc_reference_report.html' %}
+{% block shell %} data-dashboard-shell{% endblock %}
+{% block theme %}{% include 'dashboard/_navigation_assets.html' %}{% endblock %}
+{% block body_class %}sr-admin{% endblock %}
+{% block navigation %}{% include 'dashboard/topbar.html' %}{% endblock %}
+{% block links %}
+<a href="{{ workflow.results_url }}">← 模拟结果管理</a>
+<a href="{{ workflow.tasks_url }}">模拟任务与历史</a>
+{% if can_history %}<a href="{% url 'simc_task_detail_page' task_id %}">工作台任务详情 ↗</a>{% endif %}
+{% endblock %}
+{% block task %}<span>Task #{{ task_id }}</span>{% endblock %}

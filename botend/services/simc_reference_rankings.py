@@ -350,7 +350,13 @@ def _ranked_entries(rows, anchor_pk=None):
     from django.urls import reverse
     from urllib.parse import urlencode
     entries = []
+    from botend.models import SimcTaskArtifact
     rows = list(rows)
+    reported = set(SimcTaskArtifact.objects.filter(
+        Q(task__reference_simulation__selection__isnull=True) | Q(task__reference_simulation__selection__winner=True),
+        task__reference_simulation__pk__in=[row.pk for row in rows], artifact_type='html_report',
+        run__task_id=F('task_id'), run__status='completed',
+    ).values_list('task__reference_simulation__pk', flat=True))
     positions, _ = _positions(rows)
     for row in sorted(rows, key=lambda item: (-item.dps, item.pk)):
         metadata = ranking_spec_metadata(row.config.spec_key)
@@ -365,6 +371,9 @@ def _ranked_entries(rows, anchor_pk=None):
             'profile': row.profile.name, 'talent': row.talent_display_name, 'apl': row.apl.name,
             'dps': row.dps, 'is_current': row.pk == anchor_pk,
             'detail_url': detail_url,
+            'report_url': (reverse('portal_simc_reference_report', args=[row.pk]) +
+                           ('?branch=ptr' if row.config.use_ptr else '')) if row.pk in reported else '',
+            'admin_report_url': reverse('simc_reference_report', args=[row.pk]) if row.pk in reported else '',
             'resource_links': {kind: detail_url + '#' + section for kind, section in (
                 ('profile', 'reference-equipment'), ('talent', 'reference-talents'), ('apl', 'reference-apl'),
             )},

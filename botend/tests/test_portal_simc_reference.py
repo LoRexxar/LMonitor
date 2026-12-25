@@ -241,14 +241,46 @@ class PortalReferenceReportTests(TestCase):
         self.add_report(single, 3, status='failed')
         url = reverse('portal_simc_reference')
         params = {'spec': self.config.spec_key, 'branch': 'ptr' if ptr else 'live'}
-        link = f'?report={single.pk}' + ('&amp;branch=ptr' if ptr else '')
+        report = reverse('portal_simc_reference_report', args=[single.pk])
+        data = reverse('portal_simc_reference_report_data', args=[single.pk])
+        link = report + ('?branch=ptr' if ptr else '')
+        self.assertContains(self.client.get(link), data)
+        board = reverse('portal_simc_reference_rankings', args=[self.config.pk, single.signature, 'overall'])
+        self.assertContains(self.client.get(board, params), link)
+        admin = reverse('simc_reference_report', args=[single.pk])
+        private = reverse('simc_reference_report_data', args=[single.pk])
+        for endpoint in (admin, private):
+            self.assertEqual(self.client.get(endpoint).status_code, 403)
+        with patch('botend.services.simc_result_analysis.build_localized_run_report', return_value={'dps': 100}) as parse:
+            response = self.client.get(data, params)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()['data']['report_summary'], {'dps': 100})
+            self.assertEqual(parse.call_args.args[1].run.sequence, 2)
+            self.assertNotContains(response, 'simc_agent_results')
+            self.client.force_login(self.user)
+            self.assertContains(self.client.get(admin), f'Task #{single.task_id}')
+            self.assertRedirects(self.client.get(admin, {'raw': 1}), latest, fetch_redirect_response=False)
+            response = self.client.get(private)
+            self.assertTrue(response.json()['success'])
+            self.assertIn('no-store', response['Cache-Control'])
+            self.client.logout()
+            parse.return_value = None
+            self.assertEqual(self.client.get(data, params).status_code, 503)
+
+        def denied(options):
+            for endpoint in (report, data):
+                self.assertEqual(self.client.get(endpoint, options).status_code, 404)
+
+        denied(dict(params, branch='live' if ptr else 'ptr'))
+        for route in ('portal_simc_reference_report', 'portal_simc_reference_report_data'):
+            self.assertEqual(self.client.get(reverse(route, args=[multi.pk]), params).status_code, 404)
         page = self.client.get(url, params)
         self.assertEqual({r['desired_targets']: r['has_report'] for r in page.context['simulation_results']},
                          {1: True, 5: False})
         fragment = self.client.get(url, params, HTTP_X_SIMC_REFERENCE='workspace').json()['html']
         for html in (page.content.decode(), fragment):
-            self.assertEqual(html.count(f'href="{link}" target="_blank" rel="noopener">SimC 报告</a>'), 1)
-            self.assertNotIn(f'?report={multi.pk}', html)
+            self.assertEqual(html.count(f'href="{link}" target="_blank" rel="noopener">查看报告</a>'), 1)
+            self.assertNotIn(reverse('portal_simc_reference_report', args=[multi.pk]), html)
         filtered = self.client.get(url, dict(params, targets='1'))
         self.assertEqual(filtered.context['report_id'], single.pk)
         self.assertContains(filtered, f'href="{link}"', count=1)
@@ -259,13 +291,16 @@ class PortalReferenceReportTests(TestCase):
         self.publication.is_published = False
         self.publication.save()
         self.assertEqual(self.client.get(url, query).status_code, 404)
+        denied(params)
         self.publication.is_published = True
         self.publication.save()
         single.selection = {'legacy': True, 'winner': False}
         single.save(update_fields=['selection'])
         self.assertEqual(self.client.get(url, query).status_code, 404)
         self.assertNotContains(self.client.get(url, params), f'href="{link}"')
+        denied(params)
         single.selection = None
         single.save(update_fields=['selection'])
         single.ranking_entries.update(is_current=False)
+        denied(params)
         self.assertEqual(self.client.get(url, query).status_code, 404)

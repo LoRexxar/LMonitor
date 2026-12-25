@@ -1,4 +1,4 @@
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from botend.services.simc_result_analysis import localize_report_summary, parse_simc_html_report
 
@@ -220,3 +220,44 @@ class SimcResultAnalysisTests(SimpleTestCase):
         self.assertEqual(localized['sample_sequence'][0]['action_list'], '战前')
         self.assertEqual(localized['sample_sequence'][0]['buffs'], '天神下凡, 激怒, 狂乱(3)')
         self.assertEqual(localized['sample_sequence'][0]['resources'], '79.8/130 61% 怒气')
+
+
+@override_settings(OSS_CONFIG={'base_url': 'https://icons.example'})
+class LocalizedReportTests(TestCase):
+    def test_branches_cache_sequence_and_metadata(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from django.core.cache import cache
+        from botend.models import WowSpellSnapshot
+        from botend.services.simc_result_analysis import build_localized_run_report
+
+        raw = parse_simc_html_report('<header id="masthead">SimulationCraft 123 World of Warcraft 12.2.0.12345</header>')
+        self.assertEqual((raw['simc_version'], raw['game_build']), ('123', '12.2.0.12345'))
+        raw.update(character=dict(spec='devourer', race='haranir'), simulation=dict(fight_style='CastingPatchwerk5'),
+                   abilities=[dict(name='test_spell', type='Direct', spell_id=777)],
+                   buffs=dict(dynamic=[dict(name='proc', spell_id=777)], constant=[dict(name='passive', spell_id=777)]),
+                   sample_sequence=[dict(action='Test Spell', action_list='builders', resources='maelstrom weapon, chi')])
+        for branch in ('wow', 'wowt', 'wowxptr'):
+            WowSpellSnapshot.objects.create(branch=branch, locale='zhCN', spell_id=777, name_zh=branch, icon='inv_'+branch)
+        task = SimpleNamespace(pk=42)
+        artifact = SimpleNamespace(pk=90873, task_id=42, content_hash='example')
+        with patch('botend.templatetags.wow_tags.published_image_url', side_effect=lambda url: '/assets/' + url.split('/')[-1]), patch(
+                'botend.services.simc_result_analysis.analyze_run_artifact', return_value=raw) as parse:
+            for ptr, branch in ((False, 'wow'), (True, 'wowxptr')):
+                key = f'simc-report:2:90873:example:{int(ptr)}:demo'
+                cache.delete(key)
+                self.addCleanup(cache.delete, key)
+                report = build_localized_run_report(task, artifact, spec_key='demo', use_ptr=ptr)
+                self.assertEqual(build_localized_run_report(task, artifact, spec_key='demo', use_ptr=ptr), report)
+                self.assertEqual(report['character']['race'], '哈拉尼尔')
+                self.assertEqual(report['character']['spec'], '噬灭')
+                self.assertEqual(report['simulation']['fight_style'], '施法木桩战（多目标）')
+                self.assertEqual(report['abilities'][0]['type_zh'], '直接伤害')
+                action = report['sample_sequence'][0]
+                self.assertEqual((action['resources'], action['action_list']), ('漩涡武器, 真气', '产资源'))
+                self.assertEqual(action['action'], branch)
+                self.assertEqual(action['icon_url'], f'/assets/inv_{branch}.jpg')
+                for rows in (report['top_abilities'], report['buffs']['dynamic'], report['buffs']['constant']):
+                    self.assertEqual(rows[0]['name'], branch)
+                    self.assertEqual(rows[0]['icon_url'], action['icon_url'])
+            self.assertEqual(parse.call_count, 2)
