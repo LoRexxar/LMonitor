@@ -193,13 +193,52 @@ class RaidReplaysTests(SimpleTestCase):
         self.assertNotContains(response, "first/heroic/78/lesson-")
         self.assertContains(response, "second/heroic/78/lesson-")
 
+    def test_ptr_evidence_and_media(self):
+        groups = [g for g in raid_replays.catalog() if g.get("ptr")]
+        keys = set()
+        chapters = 0
+        with patch.object(raid_replays, "video_download_url", return_value="https://cdn.example.org/file") as sign:
+            for group in groups:
+                for boss in group["bosses"]:
+                    k = boss["k"]
+                    diff = group["difficulty"]
+                    keys.add((k, group["journalDifficulty"]))
+                    self.assertNotIn("live", boss)
+                    rows = boss["rows"]
+                    chapters += len(rows)
+                    end = last = 0
+                    for row in rows:
+                        self.assertEqual(row["a"], end)
+                        self.assertGreater(row["b"], end)
+                        end = row["b"]
+                        self.assertEqual(len(row["acts"]), 4)
+                        if row["s"] is None:
+                            self.assertEqual(row["role"], "手册推演")
+                            continue
+                        self.assertGreater(row["s"], last)
+                        self.assertLess(row["s"], row["e"])
+                        last = row["s"]
+                    self.assertEqual(end, boss["times"][0])
+                    if (k, diff) in {(2909, "heroic"), (2909, "mythic"), (2910, "mythic")}:
+                        self.assertEqual(last, 0)
+                        with self.assertRaises(Http404):
+                            raid_replays.download(self.request, group["raid"], diff, k, "full")
+                    else:
+                        self.assertGreater(boss["times"][1], last)
+                    for variant, url in boss["films"].items():
+                        response = raid_replays.download(self.request, group["raid"], diff, k, variant)
+                        self.assertEqual(response.status_code, 302)
+                        self.assertTrue(url.endswith("/" + sign.call_args.args[0]))
+        self.assertEqual(keys, {(k, d) for k in range(2902, 2911) for d in (15, 233 if k == 2910 else 16)})
+        self.assertEqual((chapters, sign.call_count), (197, 51))
+
     def test_season_directory_and_history(self):
         from copy import deepcopy
         from urllib.parse import urlsplit
         from playwright.sync_api import sync_playwright
 
         items = raid_replays.catalog()
-        self.assertEqual({g["season"] for g in items}, {"12.1第二赛季"})
+        self.assertEqual({g["season"] for g in items}, {"12.1第二赛季", "12.2第三赛季"})
         html = raid_replays.index(self.request).content
         root = Path(__file__).resolve().parents[2] / "static"
 
@@ -220,6 +259,51 @@ class RaidReplaysTests(SimpleTestCase):
             url = "https://local.test" + self.request.path
             page.goto(url)
             page.wait_for_selector(".entry")
+            for width in (390, 1440):
+                page.set_viewport_size({"width": width, "height": 800})
+                self.assertEqual(page.input_value("#season"), "12.2第三赛季")
+                self.assertEqual(page.locator(".raid-section").count(), 2)
+                self.assertEqual(page.locator(".entry").count(), 9)
+                self.assertEqual(page.locator(".level").count(), 18)
+                self.assertEqual(page.evaluate("document.body.scrollWidth"), width)
+                page.locator(".entry").last.locator(".mythic").click()
+                self.assertIn("手册推演", page.inner_text("#evidence"))
+                for selector in ("#full", "#sync", "#practiceMode", "#renderMode"):
+                    self.assertFalse(page.is_visible(selector))
+                self.assertEqual(page.locator("#difficulty option:checked").inner_text(), "弹性史诗")
+                self.assertEqual(page.locator("#back").bounding_box()["x"], page.locator("#evidence").bounding_box()["x"])
+                page.select_option("#difficulty", "heroic")
+                self.assertTrue(page.is_visible("#full"))
+                self.assertEqual(page.locator(".chapter").count(), 11)
+                # 记录播放器收到的定位时间，媒体桩不提供可解码帧。
+                page.eval_on_selector("video", """v => {
+                    const prop = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+                    Object.defineProperty(v, 'currentTime', {
+                        get: () => prop.get.call(v),
+                        set: t => { v.dataset.seek = t; prop.set.call(v, t); },
+                        configurable: true
+                    });
+                }""")
+                page.click('.chapter[data-i="7"]')
+                self.assertEqual(int(float(page.get_attribute("video", "data-seek")) * 30), 1814)
+                page.click("#full")
+                self.assertAlmostEqual(float(page.get_attribute("video", "data-seek")), 182.641)
+                page.eval_on_selector("video", "v => delete v.currentTime")
+                self.assertEqual(page.locator(".chapter").count(), 11)
+                page.select_option("#bossName", "7")
+                self.assertFalse(page.is_visible("#full"))
+                self.assertTrue(page.get_attribute("#downloadFilm", "data-url").endswith("/2909/lesson/"))
+                page.select_option("#bossName", "5")
+                page.select_option("#difficulty", "mythic")
+                self.assertIn("灾厄预兆", page.inner_text("#evidence"))
+                page.click('.chapter[data-i="1"]')
+                self.assertFalse(page.is_visible("#sync"))
+                page.click("#full")
+                self.assertEqual(page.locator(".chapter").count(), 1)
+                self.assertEqual(page.evaluate("document.body.scrollWidth"), width)
+                page.click("#back")
+                page.wait_for_selector(".entry")
+            page.select_option("#season", "12.1第二赛季")
             self.assertEqual(page.locator(".raid-section").count(), 3)
             self.assertEqual(page.locator(".entry").count(), 10)
             self.assertEqual(page.locator(".level").count(), 20)
@@ -293,6 +377,7 @@ class RaidReplaysTests(SimpleTestCase):
                 check_list()
 
             # 第二赛季之外的单难度样本，使用相同副本与首领编号验证隔离。
+            items = [g for g in items if not g.get("ptr")]
             extra = deepcopy(items[0])
             extra["season"] = "另一赛季"
             extra["bosses"] = extra["bosses"][:1]

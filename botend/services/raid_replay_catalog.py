@@ -15,7 +15,7 @@ def apply_courses(groups, live, light, courses, *, clips_only=False):
         for boss in group["bosses"]:
             identity = f"{group['raid']}/{group['difficulty']}/{boss['k']}"
             course = courses.get(identity)
-            if not course or course["source"] != boss["films"]["full"] or course["script"] != boss["films"].get("lesson"):
+            if not course or course["source"] != boss["films"].get("full") or course["script"] != boss["films"].get("lesson"):
                 continue
             boss["hasCourse"] = True
             if clips_only:
@@ -70,7 +70,15 @@ def clips(groups):
             if type(key) is not int or key <= 0 or key in bosses:
                 raise ValueError("重复或无效的首领编号")
             bosses.add(key)
-            if not films.get("full") or set(films).difference(VARIANTS) or (
+            if group.get("ptr"):
+                expected = set(VARIANTS)
+                if boss["evidence"] == "手册推演":
+                    expected.remove("full")
+                if set(films) != expected or ("full" in films) != any(
+                    row["s"] is not None for row in boss["rows"]
+                ):
+                    raise ValueError("PTR 片源与实战证据不一致")
+            elif not films.get("full") or set(films).difference(VARIANTS) or (
                 "quiet" in films and "lesson" not in films
             ):
                 raise ValueError("片源组合不完整")

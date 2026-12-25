@@ -46,6 +46,9 @@
     ended = false;
   const row = () => boss.rows[idx],
     begin = (i) => (mode ? boss.rows[i].s : boss.rows[i].a);
+  // 30 fps 攻略片取章节首帧中点，避免浏览器微秒截断后停在上一帧。
+  const lessonStart = r => current.ptr && r.a > 0 ? r.a + 1 / 60 : r.a;
+  const seekStart = i => mode ? begin(i) : lessonStart(boss.rows[i]);
   const cycleStart = () => boss.cycles ? boss.cycles[row().cycle] : idx;
   const cycleEnd = () => boss.cycles ? (boss.rows[boss.cycles[row().cycle + 1]]?.a ?? boss.times[0]) : row().b;
   const teachingSpan = r => r.b - r.a - r.h - (boss.cycles ? 0 : 1 / 30);
@@ -66,6 +69,7 @@
   }
   // 目录按赛季、副本和首领合并。章节下标只属于原难度，不能跨场复用。
   const seasons = new Map();
+  const defaultSeason = groups.find(g => g.ptr)?.season || groups[0].season;
   groups.forEach(group => {
     if (!seasons.has(group.season)) seasons.set(group.season, new Map());
     const raids = seasons.get(group.season);
@@ -126,7 +130,8 @@
   }
   function contents() {
     // 连讲模式按职责突出分工，不再因某个技能没有个人提示而跳过转场。
-    allowed = boss.rows.map((r, i) => i).filter((i) => boss.cycles || !role || boss.rows[i].acts[role - 1]);
+    allowed = boss.rows.map((r, i) => i).filter(i =>
+      (!mode || boss.rows[i].s != null) && (boss.cycles || !role || boss.rows[i].acts[role - 1]));
     roleChips();
     const jump = $('#cycleJump');
     jump.hidden = !boss.cycles || !!(scene?.groups && role);
@@ -175,8 +180,8 @@
             '"><b>' + String(r.cycle + 1).padStart(2, '0') + '</b>' + escapeText(r.phase) + '</button>'
           : '<div class="phase">' + escapeText(r.phase) + '</div>';
       }
-      const duty = boss.cycles && role && r.acts[role - 1];
-      const label = duty || (r.original === undefined && boss.cycles
+      const duty = (current.ptr || boss.cycles) && role && r.acts[role - 1];
+      const label = current.ptr ? [r.role, duty || null].filter(Boolean).join(" · ") : duty || (r.original === undefined && boss.cycles
         ? r.lines[0] : r.role ? r.skill + ' · ' + r.role : '');
       html +=
         '<button class="chapter' + (duty ? ' has-duty' : '') + '" data-i="' +
@@ -218,7 +223,7 @@
       }
     }
     $('#context').textContent =
-      (between && boss.films.lesson ? '关联讲解 · ' : '') + [...new Set([r.phase, r.skill].filter(Boolean))].join(' / ');
+      (current.ptr ? r.role + ' · ' : '') + (between && boss.films.lesson ? '关联讲解 · ' : '') + [...new Set([r.phase, r.skill].filter(Boolean))].join(' / ');
     $('#say').textContent = r.say;
     const active = !!(role && r.acts[role - 1] && !between && !mode);
     $('#action').hidden = !active;
@@ -234,6 +239,7 @@
       if (i + 1 === role) line.classList.add('selected');
       $('#duties').append(line);
     });
+    $('#sync').hidden = !boss.films.lesson || !boss.films.full || r.s == null;
     $('#sync').textContent = mode ? '看讲解 ' + fmt(r.a) : '看全程 ' + fmt(r.s);
     const stops = boss.cycles || allowed;
     const position = boss.cycles ? cycleStart() : idx;
@@ -294,7 +300,7 @@
     idx = i;
     ended = false;
     markChapter();
-    v.currentTime = begin(idx);
+    v.currentTime = seekStart(idx);
     syncScene();
     desc(true);
     clock();
@@ -327,7 +333,7 @@
     let now = mode
       ? Math.max(
           0,
-          boss.rows.findLastIndex((r) => r.s <= t + 0.001),
+          boss.rows.findLastIndex((r) => r.s != null && r.s <= t + 0.001),
         )
       : boss.rows.findIndex((r) => t < r.b - 0.0003);
     if (now < 0) now = boss.rows.length - 1;
@@ -1004,7 +1010,7 @@
   }
   // 教学有起始停帧和慢放，在两种片源之间按当前机制区间映射时间（视频与 3D 均支持自由切换）。
   function switchMode(to, chapter = false, { keepPractice = false } = {}) {
-    if (savedRate !== null || !boss.films.lesson) return;
+    if (savedRate !== null || !boss.films.lesson || (to && !boss.films.full)) return;
     const wasPracticing = !!scene?.engine.practicing;
     if (scene && !keepPractice && wasPracticing) scene.engine.exitPractice?.();
     if (to === mode) {
@@ -1015,8 +1021,11 @@
       t = v.currentTime,
       run = playing();
     let at;
-    if (to)
-      at = chapter ? r.s : battleTime();
+    // PTR 成片含变速与跳切。全程锚点取实测事件秒，推演段只能从头打开全程。
+    if (current.ptr) {
+      if (to && r.s == null) idx = boss.rows.findIndex(item => item.s != null);
+      at = to ? r.s ?? 0 : lessonStart(r);
+    } else if (to) at = chapter ? r.s : battleTime();
     else {
       // 完整录像停在精简掉的区间时，从下一段继续，避免重看上一轮。
       if (boss.cycles && !chapter && t >= r.e && idx + 1 < boss.rows.length) idx++;
@@ -1030,7 +1039,9 @@
     }
     mode = to;
     repeat = false;
-    markChapter();
+    if (current.ptr && to && r.s == null)
+      history.replaceState({...history.state, role}, '', link(boss, 'all'));
+    else markChapter();
     loadFilm(at, !keepPractice && (run || chapter), !!scene);
   }
   // 目录的短标题、默认展示顺序与搜索别名均随章节维护。
@@ -1079,13 +1090,13 @@
         if (!shown.length) return;
         const step = terms.length || !fight.cycles ? shown[0] : 0;
         actions.push(`<button class="level ${g.difficulty === 'mythic' ? 'mythic' : 'heroic'}"
-          data-variant="${variant}" data-index="${step}" aria-label="${escapeText(clip.label+' '+g.level)}">${escapeText(g.level)}</button>`);
+          data-variant="${variant}" data-index="${step}" aria-label="${escapeText(clip.label+' '+g.level)}">${escapeText(g.level)}${g.ptr ? '<small>' + escapeText(fight.evidence.replace('击杀片段＋推演', '片段＋推演')) + '</small>' : ''}</button>`);
       });
       if (!points.size) return;
       matched++;
       total += points.size;
       if (lastRaid !== group.raid) {
-        html += `<h2 class="raid-section">${escapeText(group.name)}</h2>`;
+        html += `<h2 class="raid-section">${escapeText(group.name)}${group.ptr ? ' <span class="ptr-tag">PTR</span>' : ''}</h2>`;
         lastRaid = group.raid;
       }
       const visible = [...points.values()];
@@ -1098,9 +1109,11 @@
         `<button data-variant="${variant}" data-index="${i}" title="${escapeText(g.level+' · '+r.skill)} · ${fmt(fight.films.lesson?r.a:r.s)}">${escapeText(r.short || r.skill)}</button>`
       ).join('<i></i>');
       const portrait = directory.dataset.previews + encodeURIComponent(group.raid) + '/' + clip.k + '.webp';
-      const thumbnail = `<img alt="" src="${escapeText(portrait)}" width="56" height="49" decoding="async">`;
+      const thumbnail = group.ptr
+        ? `<span class="ptr-mark">${escapeText(clip.num)}</span>`
+        : `<small>${escapeText(clip.num)}</small><img alt="" src="${escapeText(portrait)}" width="56" height="49" decoding="async">`;
       html += `<div class="entry" data-boss="${n}">
-        <button class="whom"><small>${escapeText(clip.num)}</small>${thumbnail}
+        <button class="whom">${thumbnail}
           <span><strong>${escapeText(clip.label)}</strong><span class="summary">${points.size} ${terms.length || role ? '处匹配' : '项机制'}</span></span>
         </button>
         <div class="focus">${links}</div>
@@ -1121,7 +1134,7 @@
     buildFilm.hidden = pixel;
     saveFilm.removeAttribute('download');
     saveFilm.href = $('#downloadFilm').dataset.url;
-    saveFilm.textContent = boss.logScene ? '下载战术俯视版' : '下载像素版';
+    saveFilm.textContent = current.ptr ? '下载攻略视频' : boss.logScene ? '下载战术俯视版' : '下载像素版';
     filmStatus.textContent = '';
     filmBar.hidden = true;
   }
@@ -1145,8 +1158,8 @@
     const export3d = boss.live && !boss.logScene;
     const real = filmFields.querySelector('[value=real3d]');
     real.disabled = !export3d;
-    real.closest('label').hidden = !!boss.logScene;
-    $('#filmKind').textContent = boss.logScene ? '战术俯视版' : '像素版';
+    real.closest('label').hidden = !!boss.logScene || !!current.ptr;
+    $('#filmKind').textContent = current.ptr ? '战术图解' : boss.logScene ? '战术俯视版' : '像素版';
     filmFields.querySelector(export3d ? '[value=real3d]' : '[value=pixel]').checked = true;
     dismissFilm.textContent = '取消';
     updateDownload();
@@ -1211,14 +1224,18 @@
     if ($('#practiceMode')) $('#practiceMode').hidden = !boss.live;
     if (!scene) notice();
     const teaching = !!boss.films.lesson;
-    mode = teaching ? full : 1;
+    mode = teaching ? Number(full && !!boss.films.full) : 1;
+    $('#full').hidden = !boss.films.full;
+    $('#evidence').hidden = !current.ptr;
+    $('#evidence').textContent = current.ptr ? 'PTR · ' + boss.evidence + '　' + boss.note : '';
+    $('#basis').textContent = current.ptr ? '手册与 DBC 版本 12.2.0.71601。战术走位为示意。' : '按击杀日志重建，范围与弹道为示意。';
     repeat = false;
     if (!teaching || !order(n).length) role = 0;
     $('.mode').hidden = !teaching && !boss.live;
     $('#teach').hidden = $('#loop').hidden = $('#sync').hidden = $('#narrator').hidden = !teaching;
     $('.assignments h3').textContent = teaching ? '职责分工' : '观察要点';
     $('#duties').hidden = !teaching;
-    $('#note').textContent = boss.note || '';
+    $('#note').textContent = current.ptr ? '' : boss.note || '';
     $('#logReplay').hidden = !boss.replayUrl;
     if (boss.replayUrl) $('#logReplay').href = boss.replayUrl;
     for (const key of ['log', 'guide']) {
@@ -1229,10 +1246,11 @@
     document.title = boss.label + ' · ' + current.name + ' · ' + current.level + ' · WowDaily';
     v.setAttribute('aria-label', boss.label + ' 战斗复盘');
     const options = boss.cycles ? boss.rows.map((_,i) => i) : order(n);
-    idx = options.includes(step) ? step : mode ? 0 : options[0];
+    if (mode && boss.rows[step]?.s == null) step = null;
+    idx = options.includes(step) ? step : mode ? boss.rows.findIndex(r => r.s != null) : options[0];
     list.scrollTop = 0;
     quality.value = 'original';
-    loadFilm(mode && step === null ? 0 : begin(idx), playNow, false, false, !video && !!boss.live);
+    loadFilm(mode && step === null ? 0 : seekStart(idx), playNow, false, false, !video && !!boss.live);
     document.body.scrollTop = 0;
   }
   function toBoard(state = {}) {
@@ -1261,8 +1279,9 @@
   function route() {
     const params = new URLSearchParams(location.hash.slice(1));
     const state = history.state || {};
-    const name = params.get('season') || groups.find(g => g.raid === params.get('raid'))?.season;
-    selectSeason(seasons.has(name) ? name : groups[0].season);
+    const name = params.get('season') || groups.find(g =>
+      params.has('raid') ? g.raid === params.get('raid') : g.bosses.some(b => String(b.k) === params.get('boss')))?.season;
+    selectSeason(seasons.has(name) ? name : defaultSeason);
     // 未携带难度的旧链接沿用原目录顺序，不受按钮展示顺序影响。
     const candidates = entries.flat().filter(({clip,group}) =>
       String(clip.k) === params.get('boss') &&
@@ -1299,7 +1318,7 @@
     const video = !!boss.live && !scene && !preparing;
     const depth = history.state?.depth;
     selectVariant(next);
-    const full = mode || !next.clip.films.lesson;
+    const full = !!next.clip.films.full && (mode || !next.clip.films.lesson);
     const first = next.clip.cycles ? 0 : (order(next.index)[0] ?? 0);
     history.pushState({depth:depth ? depth+1 : 0, role, video, style:sceneStyle}, '', link(next.clip, full ? 'all' : first));
     choose(next.index, Number(full), null, false, video);
@@ -1550,7 +1569,7 @@
     if (!source || !v.ended || scene?.engine.dead) return;
     source.run = false;
     if (repeat && !mode) {
-      v.currentTime = begin(cycleStart());
+      v.currentTime = seekStart(cycleStart());
       play();
     } else {
       ended = true;
@@ -1596,7 +1615,7 @@
     root.append(empty);
     return;
   }
-  season.replaceChildren(...Array.from(seasons.keys(), name => new Option(name, name)));
+  season.replaceChildren(...[defaultSeason, ...Array.from(seasons.keys()).filter(s => s !== defaultSeason)].map(name => new Option(name, name)));
   if (document.readyState === 'complete') route();
   else window.addEventListener('DOMContentLoaded', route, { once: true });
 })();
