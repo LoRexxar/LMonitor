@@ -87,10 +87,15 @@ def single(request, code, fight):
             return redirect(reverse("combat_replay", args=[key, fight]) + "?view=3d")
         key = combat_wcl_index.index_key(request.user,binding,code,fight)
         if not combat_wcl_index.current(combat_wcl_index.folder() / f"{key}.sqlite3"):
+            token = request.GET.get(combat_loading.PARAM, "")
             with combat_loading.navigation(request, index_build=True) as waiting:
                 if waiting is not None:
                     return waiting
-                key = combat_wcl_index.materialize(request.user,binding,code,fight)
+                if (request.GET.get("view") == "3d" and request.headers.get("X-Combat-Navigation") == "continue"
+                        and re.fullmatch(r"[a-f0-9]{32}", token)):
+                    key = combat_wcl_index.prepare_replay_index(request.user, binding, code, fight, token)
+                else:
+                    key = combat_wcl_index.materialize(request.user,binding,code,fight)
     except combat_wcl_index.IndexBuilding as exc:
         if request.headers.get("X-Combat-Navigation") == "continue":
             response = JsonResponse({"pending": True, "message": str(exc)}, status=exc.status)
@@ -98,6 +103,8 @@ def single(request, code, fight):
             return response
         error, status = str(exc), wcl.WclError.status
     except wcl.WclError as exc:
+        if request.headers.get("X-Combat-Navigation") == "continue":
+            return JsonResponse({"message": str(exc)}, status=exc.status)
         error, status = str(exc), exc.status
     else:
         if request.GET.get("view") == "3d":

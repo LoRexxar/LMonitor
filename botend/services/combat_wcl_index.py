@@ -2,6 +2,7 @@
 
 import json
 import math
+import threading
 import os
 import sqlite3
 import sys
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 
 from django.core.cache import cache
 from django.core.files import locks
+from django.db import connections
 from django.http import Http404
 
 from botend.models import WclUserBinding
@@ -279,6 +281,72 @@ def current(path):
             return db.execute("PRAGMA user_version").fetchone()[0] == INDEX_REVISION
     except (FileNotFoundError, sqlite3.DatabaseError):
         return False
+
+
+# 每个进程最多两个后台构建，不排无界队列。跨进程仍用原有单场文件锁。
+_build_slots = threading.BoundedSemaphore(2)
+
+
+def _build_replay_index(guard, key, binding, code, fid, user_id, job):
+    scope = f"wcl-index:{key}"
+    failure = (503, "建立战斗索引失败，请稍后重新读取。")
+    try:
+        with combat_loading.share(scope):
+            write_index(SimpleNamespace(pk=user_id), binding, code, fid, folder() / f"{key}.sqlite3")
+            cache.set(f"wcl-view:{key}", True, 30)
+    except wcl.WclError as exc:
+        failure = (exc.status, str(exc))
+    else:
+        failure = None
+    finally:
+        if failure:
+            combat_loading.set_shared(job, failure)
+        guard.close()
+        _build_slots.release()
+        connections.close_all()
+
+
+def prepare_replay_index(user, binding, code, fid, token):
+    """浏览器续读仅尝试一次非阻塞加锁，后台构建持锁直到原子发布或记录错误。"""
+    key = index_key(user, binding, code, fid)
+    path = folder() / f"{key}.sqlite3"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    scope = f"wcl-index:{key}"
+    watcher = f"{scope}:wait:{token}"
+    guard = path.with_suffix(".lock").open("ab")
+    try:
+        acquired = locks.lock(guard, locks.LOCK_EX | locks.LOCK_NB)
+        if current(path):
+            return key
+        previous = combat_loading.get_shared(watcher)
+        failure = previous and combat_loading.get_shared(previous)
+        if failure:
+            status, reason = failure
+            error = wcl.WclError(reason)
+            error.status = status
+            raise error
+        if acquired:
+            if not _build_slots.acquire(blocking=False):
+                raise IndexBuilding("正在等待空闲的战斗索引构建位置。")
+            try:
+                os.utime(guard.name, None)
+                job = f"{scope}:result:{uuid.uuid4().hex}"
+                combat_loading.set_shared(scope + ":job", job)
+                combat_loading.set_shared(watcher, job)
+                threading.Thread(target=_build_replay_index, name="wcl-replay-index", daemon=True,
+                                 args=(guard, key, binding, code, fid, user.pk, job)).start()
+                guard = None  # 已交由构建线程关闭
+            finally:
+                if guard is not None:
+                    _build_slots.release()
+        elif job := combat_loading.get_shared(scope + ":job"):
+            combat_loading.set_shared(watcher, job)
+        stage = combat_loading.get_shared(scope) or "正在准备本场战斗的事件索引…"
+        combat_loading.message(stage)
+        raise IndexBuilding(stage)
+    finally:
+        if guard is not None:
+            guard.close()
 
 
 def materialize(user, binding, code, fid):

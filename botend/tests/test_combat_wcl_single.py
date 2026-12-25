@@ -431,3 +431,58 @@ class WclSingleWaitingTests(WclSingleFixture, StaticLiveServerTestCase):
             expect(page.locator(".wait-panel")).to_have_count(0)
             self.assertEqual(len(requests), 3)
             self.assertEqual([v["start"] for q, v in self.requests if q == index.EVENTS], [1000, 7000])
+
+    def test_cold_replay_shares_pages_and_redirects_to_same_3d_fight(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        blocked, release = Event(), Event()
+        url = self.url + "?view=3d"
+        second = self.client.get(url, **self.document).context["continue_url"]
+
+        def upstream(binding, query, variables):
+            if query == index.EVENTS and variables["start"] == 7000:
+                blocked.set()
+                if not release.wait(15):
+                    raise AssertionError("第二页未释放")
+            return self.upstream(binding, query, variables)
+
+        with (patch.object(index, "read", side_effect=upstream),
+              sync_playwright() as playwright, playwright.chromium.launch(channel="msedge") as browser):
+            page = browser.new_page()
+            page.context.add_cookies([{"url": self.live_server_url, "name": "sessionid",
+                                       "value": self.client.cookies["sessionid"].value}])
+            page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(self.live_server_url + "/") else r.abort())
+            try:
+                with page.expect_response(lambda r: r.headers.get("x-combat-pending") == "1"):
+                    page.goto(self.live_server_url + url)
+                self.assertTrue(blocked.wait(5))
+                expect(page.locator("[data-stage]")).to_contain_text("已收到 1 页、2 条事件")
+                pending = page.request.get(self.live_server_url + second, headers={
+                    "X-Combat-Navigation": "continue", "Accept": "text/html"})
+                self.assertEqual(pending.status, 202)
+                self.assertIn("1 页", pending.json()["message"])
+            finally:
+                release.set()
+            dest = reverse("combat_replay", args=[self.key, 12]) + "?view=3d"
+            page.wait_for_url(self.live_server_url + dest, timeout=12000)
+            expect(page.locator(".wait-panel")).to_have_count(0)
+        self.assertEqual(self.client.get(second, **self.continuation).url, dest)
+        self.assertEqual([v["start"] for q, v in self.requests if q == index.EVENTS], [1000, 7000])
+        self.assertEqual(sum(q == index.META for q, _ in self.requests), 1)
+
+    def test_cold_replay_failure_is_terminal_until_new_navigation(self):
+        import time
+        url = self.url + "?view=3d"
+        continuation = self.client.get(url, **self.document).context["continue_url"]
+        with patch.object(index, "read", side_effect=wcl.AccessDenied("无权读取战斗明细")) as read:
+            self.assertEqual(self.client.get(continuation, **self.continuation).status_code, 202)
+            for _ in range(50):
+                response = self.client.get(continuation, **self.continuation)
+                if response.status_code != 202:
+                    break
+                time.sleep(.02)
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(response.json()["message"], "无权读取战斗明细")
+            self.assertEqual(self.client.get(continuation, **self.continuation).status_code, 403)
+            self.assertEqual(read.call_count, 1)
+        self.assertFalse(index.current(index.folder() / f"{self.key}.sqlite3"))
