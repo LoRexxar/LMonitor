@@ -8,7 +8,7 @@
 <script defer src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover"></script>
 {% endblock %}
 {% block management_heading %}
-<header class="simc-page-heading"><div><h1 id="reference-admin-title">模拟结果管理</h1><p>检查公开组合的执行状态、DPS 与报告，更新发生变化的结果。</p></div><a class="reference-heading-link" href="{{ workflow.rankings_url }}">查看完整榜单</a></header>
+<header class="simc-page-heading"><div><h1 id="reference-admin-title">模拟结果管理</h1><p>检查公开组合的执行状态、DPS 与报告，更新发生变化的结果。</p></div><a class="reference-heading-link" href="{{ workflow.tasks_url }}">模拟任务与历史</a><a class="reference-heading-link" href="{{ workflow.rankings_url }}">查看完整榜单</a></header>
 {% endblock %}
 {% block management_selector %}
 <div class="reference-context-bar"><div class="result-spec-selector">

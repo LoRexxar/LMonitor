@@ -1,6 +1,6 @@
 <div class="simc-module-navigation">
     {% if admin_ranking %}
-        {% if module_section == 'rankings' %}{% url 'simc_reference_rankings_entry' as branch_url %}{% elif module_section == 'settings' %}{% url 'simc_reference_settings' as branch_url %}{% elif view_mode == 'publication' %}{% url 'simc_reference_publication' as branch_url %}{% else %}{% url 'simc_reference_results' as branch_url %}{% endif %}
+        {% if module_section == 'rankings' %}{% url 'simc_reference_rankings_entry' as branch_url %}{% elif module_section == 'tasks' %}{% url 'simc_reference_tasks' as branch_url %}{% elif module_section == 'settings' %}{% url 'simc_reference_settings' as branch_url %}{% elif view_mode == 'publication' %}{% url 'simc_reference_publication' as branch_url %}{% else %}{% url 'simc_reference_results' as branch_url %}{% endif %}
     {% elif module_section == 'rankings' %}{% url 'portal_simc_reference_rankings_entry' as branch_url %}
     {% else %}{% url 'portal_simc_reference' as branch_url %}{% endif %}
     <nav class="simc-branch-switcher" aria-label="游戏版本">

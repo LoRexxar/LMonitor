@@ -113,14 +113,14 @@ class PtrBenchmarkTests(TestCase):
         panel.save()
         self.assertEqual(self.client.get(url).status_code, 404)
 
-    def seed_reference(self, specs, *, full_pool=False, journal=False):
+    def seed_reference(self, specs, *, full_pool=False, journal=False, multi_targets=5):
         from hashlib import sha256
         from botend.models import (SimcReferencePublication, SimcReferenceSimulationSettings,
                                    SimcReferenceRankingEntry, SimcReferenceSimulation)
         revision = self.backend.current_version
         settings, _ = SimcReferenceSimulationSettings.objects.update_or_create(
             use_ptr=True, defaults=dict(backend=self.backend, template=self.template, is_enabled=True))
-        scenes = [settings.scenarios.create(name=str(n), simulation_params={'desired_targets': n}) for n in (1, 5)]
+        scenes = [settings.scenarios.create(name=str(n), simulation_params={'desired_targets': n}) for n in (1, multi_targets)]
         for key in specs:
             actor, specialization = key.split('_', 1)
             profile = SimcProfile.objects.create(
@@ -399,7 +399,7 @@ class PtrBenchmarkTests(TestCase):
 
     def test_reference_rejects_wrong_level_and_unpublished_and_breaks_tie_by_single_target(self):
         from botend.models import SimcReferencePublication, SimcReferenceSimulation
-        self.seed_reference([SPEC])
+        self.seed_reference([SPEC], multi_targets=8)
         SimcReferenceSimulation.objects.filter(talent__talent='B' * 32, dps=110).update(dps=200)
         options = dict(from_reference_publication=True, trinket_source='journal')
         result = self.sync('trinket', **options)

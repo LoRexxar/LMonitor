@@ -1,8 +1,12 @@
 """公开配置模拟的独立后台，所有写入均使用受权限和 CSRF 保护的 POST。"""
 
+from urllib.parse import urlencode
+
 from django import forms
 from django.core.paginator import Paginator
 from django.db import transaction
+from django.db.models import Count, Max, Q
+from django.utils import timezone
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -11,8 +15,9 @@ from django.views import View
 from botend.dashboard.permissions import DashboardPermissionRequiredMixin, effective_dashboard_permissions, permission_catalog
 from botend.models import SimcBackendBinary, SimcContentTemplate, SimcReferenceSimulation, SimcReferenceSimulationConfig, SimcReferencePublication, SimcReferenceSimulationSettings, SimcReferenceSimulationScenario, SimcProfile, SimcTalentString, SimcApl, SimcTaskArtifact
 from botend.services.simc_reference import ReferenceTimings, reference_catalog, reference_spec_catalog
+from botend.models import SimulationRun
 from botend.services.simc_reference_simulations import (
-    active_scenarios, enqueue_configs, initialize_configs, is_public_combination,
+    ACTIVE, active_scenarios, enqueue_configs, initialize_configs, is_public_combination,
     normalized_snapshot, public_spec, scenario_for_snapshot, scenario_simulation_params,
     snapshot, validate_config, validate_settings,
 )
@@ -432,8 +437,10 @@ class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):
                 history_scheme = {'pk': group.pk, 'profile': profile, 'talent': talent, 'apl': apl}
                 simulations = with_report(SimcReferenceSimulation.objects.filter(
                     config=selected, **resource_keys,
-                ).only('snapshot', 'status', 'dps', 'error', 'created_at')).order_by('-pk')
+                ).select_related('task').only('snapshot', 'status', 'dps', 'error', 'created_at',
+                                              'task__error_detail')).order_by('-pk')
                 page = Paginator(simulations, 40).get_page(request.GET.get('page'))
+                _attach_execution_details(page)
                 current_signatures = {}
                 for row in page:
                     try:
@@ -511,8 +518,17 @@ class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):
                 publication_form = PublicationForm(request.POST, instance=publication)
                 if publication_form.is_valid():
                     publication_form.save()
-                    return redirect(f'{request.path}?config={config.pk}&saved=publication' + ('&branch=ptr' if use_ptr else ''))
-            return self.render_page(request, publication_form=publication_form, status=400)
+            if publication_form.errors:
+                return self.render_page(request, publication_form=publication_form, status=400)
+            query = {'config': config.pk, 'saved': 'publication'}
+            if use_ptr:
+                query['branch'] = 'ptr'
+            if publication.is_published:
+                result = enqueue_configs([config.pk], request.user.pk, force=False)
+                query.update(auto_created=result['created'], auto_skipped=result['skipped'])
+                if result['errors']:
+                    query['auto_error'] = 1
+            return redirect(request.path + '?' + urlencode(query))
         if action in ('generate', 'rerun', 'rerun_scheme', 'start_scheme'):
             configs = SimcReferenceSimulationConfig.objects.filter(pk=result_config.pk)
             combination = None
@@ -576,6 +592,106 @@ class SimcReferenceEntryView(DashboardPermissionRequiredMixin, View):
         params.pop('tab', None)
         query = params.urlencode()
         return redirect(reverse(name) + (f'?{query}' if query else ''))
+
+
+def _attach_execution_details(page):
+    task_ids = {row.task_id for row in page if row.task_id}
+    latest = SimulationRun.objects.filter(task_id__in=task_ids).order_by().values('task_id').annotate(
+        latest_pk=Max('pk')).values('latest_pk')
+    runs = {run.task_id: run for run in SimulationRun.objects.filter(pk__in=latest).only(
+        'task_id', 'status', 'lease_agent_id', 'error_detail')}
+    for row in page:
+        row.latest_run = runs.get(row.task_id)
+        if row.latest_run:
+            row.run_label = {'pending': '等待', 'running': '运行中', 'completed': '已完成',
+                             'failed': '失败', 'cancelled': '已取消'}.get(row.latest_run.status, row.latest_run.status)
+        details = [row.error, row.task and row.task.error_detail, row.latest_run and row.latest_run.error_detail]
+        row.failure_details = '\n'.join(dict.fromkeys(text for text in details if text))
+
+
+class SimcReferenceTasksView(DashboardPermissionRequiredMixin, View):
+    dashboard_permission = 'frontend.simulations'
+    http_method_names = ['get', 'head', 'post', 'options']
+
+    def records(self, use_ptr):
+        return SimcReferenceSimulation.objects.filter(
+            Q(selection__isnull=True) | Q(selection__winner=True) | Q(selection__legacy=True),
+            config__use_ptr=use_ptr,
+        )
+
+    def get(self, request):
+        from botend.dashboard.dashboard import DashboardView
+
+        use_ptr = _management_ptr(request)
+        status = request.GET.get('status', '')
+        spec = request.GET.get('spec', '')
+        labels = reference_spec_catalog()[1]
+        rows = self.records(use_ptr)
+        if spec:
+            rows = rows.filter(config__spec_key=spec)
+        counts = dict(rows.order_by().values('status').annotate(total=Count('pk')).values_list('status', 'total'))
+        choices = dict(SimcReferenceSimulation._meta.get_field('status').choices)
+        if status == 'active':
+            rows = rows.filter(status__in=ACTIVE)
+        elif status in choices:
+            rows = rows.filter(status=status)
+        elif status:
+            raise Http404('状态不存在')
+        rows = with_report(rows.select_related('config', 'scenario', 'profile', 'talent', 'apl', 'task').only(
+            'config__spec_key', 'scenario__name', 'scenario__is_enabled', 'profile__name', 'talent__name',
+            'apl__name', 'task__error_detail', 'snapshot', 'status', 'dps', 'error', 'created_at', 'updated_at',
+        )).order_by('-pk')
+        page = Paginator(rows, 30).get_page(request.GET.get('page'))
+        _attach_execution_details(page)
+        retry_rows = [r for r in page if r.status in ('failed', 'cancelled') and r.scenario and r.scenario.is_enabled]
+        if retry_rows:
+            public = reference_catalog(use_ptr=use_ptr, project_talent_titles=False, include_talent_codes=False)[1]
+            for row in retry_rows:
+                resources = public.get(row.config.spec_key, {})
+                row.can_retry = all(any(entry['id'] == pk for entry in resources.get(kind, ()))
+                                    for kind, pk in (('profiles', row.profile_id), ('talents', row.talent_id),
+                                                     ('apls', row.apl_id)))
+        for row in page:
+            row.spec_label = labels.get(row.config.spec_key, {}).get('label', row.config.spec_key)
+        branch = 'ptr' if use_ptr else 'retail'
+        dashboard = DashboardView()
+        dashboard.setup(request)
+        context = dashboard.get_context_data(title='模拟任务与历史', page_name='frontend-tasks', include_stats=False)
+        context.update(
+            dashboard_permissions=sorted(effective_dashboard_permissions(request.user)),
+            dashboard_permission_catalog=permission_catalog(), dashboard_default_section='frontend-tasks',
+            management_title='模拟任务与历史', management_description='查看公开配置的排队进度、执行节点与历史报告。',
+            admin_ranking=True, module_section='tasks', use_ptr=use_ptr, branch=branch, page=page,
+            workflow=workflow_context(request, branch=branch), status=status, spec=spec, specs=labels.values(),
+            statuses=[(key, label, counts.get(key, 0)) for key, label in choices.items()],
+            filters=urlencode(dict(branch=branch, status=status, spec=spec)),
+        )
+        response = render(request, 'dashboard/simc_reference_tasks.html', context)
+        response['Cache-Control'] = 'private, no-store'
+        return response
+
+    def post(self, request):
+        use_ptr = _management_ptr(request)
+        row = get_object_or_404(self.records(use_ptr).select_related('config', 'scenario'),
+                                pk=_positive_id(request.POST.get('simulation')))
+        action = request.POST.get('action')
+        if action == 'cancel':
+            changed = self.records(use_ptr).filter(pk=row.pk, status='queued').update(
+                status='cancelled', updated_at=timezone.now())
+            notice = 'cancelled' if changed else 'changed'
+        elif action == 'retry' and row.status in ('failed', 'cancelled'):
+            combination = (row.profile_id, row.talent_id, row.apl_id)
+            if (not all(combination) or not row.scenario or not row.scenario.is_enabled
+                    or not is_public_combination(row.config, combination)):
+                raise Http404('该组合或场景已不可用')
+            result = enqueue_configs([row.config_id], request.user.pk, combination=combination,
+                                     scenario_id=row.scenario_id)
+            notice = 'queued' if result['created'] else ('skipped' if result['skipped'] else 'changed')
+        else:
+            raise Http404('操作不可用')
+        query = request.GET.copy()
+        query['notice'] = notice
+        return redirect(request.path + '?' + query.urlencode())
 
 
 class SimcReferenceReportView(DashboardPermissionRequiredMixin, View):

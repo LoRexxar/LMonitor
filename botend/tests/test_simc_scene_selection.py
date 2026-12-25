@@ -38,6 +38,14 @@ class SceneSelectionTests(TestCase):
             return scenes.advance(self.config.pk, self.scene.pk, self.profile.pk, self.apl.pk,
                                   self.talent.pk, user_id=self.user.pk, action=action, **kwargs)
 
+    def test_eight_target_screen(self):
+        self.scene.simulation_params.update(desired_targets=8, max_time=120)
+        self.scene.save()
+        self.assertEqual(len(self.step()['queued']), 2)
+        for row in scenes.Result.objects.filter(scenario=self.scene):
+            params = row.snapshot['simulation_params']
+            self.assertEqual((params['desired_targets'], params['max_time']), (8, 120))
+
     def finish(self, fail=False):
         self.dispatch()
         rows = scenes.Result.objects.filter(status='submitted')

@@ -423,8 +423,8 @@ def advance(config_id, scene_id, profile_id, apl_id, baseline, *, action='previe
     config = Config.objects.select_related('settings__backend', 'settings__template').get(pk=config_id)
     scene = config.settings.scenarios.get(pk=scene_id, is_enabled=True)
     params = sim.scenario_simulation_params(scene)
-    if params['desired_targets'] not in (1, 5) or params['iterations'] != 10000:
-        raise ValueError('场景必须为 10000 次单体或五目标')
+    if params['desired_targets'] < 1 or params['iterations'] != 10000:
+        raise ValueError('场景必须为 10000 次且至少有一个目标')
     saved = SimcSceneBatch.objects.filter(key=key).first()
     if saved:
         pinned = saved.plan['identity']['agent']
@@ -466,9 +466,9 @@ def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, 
     scene = config.settings.scenarios.select_for_update().get(pk=scene_id, is_enabled=True)
     params = sim.scenario_simulation_params(scene)
     targets = params['desired_targets']
-    if (targets not in (1, 5) or params['iterations'] != 10000
+    if (targets < 1 or params['iterations'] != 10000
             or sim.scenario_for_snapshot(config, {'simulation_params': params}) != scene):
-        raise ValueError('请选择唯一的 10000 次单体或五目标场景')
+        raise ValueError('请选择唯一的 10000 次有效场景')
     pub = SimcReferencePublication.objects.select_for_update().get(
         spec_key=config.spec_key, use_ptr=config.use_ptr, is_published=True)
     profile = pub.profiles.select_for_update().get(pk=profile_id)

@@ -21,6 +21,9 @@ def workflow_context(request, config=None, *, page='publication', branch='retail
     can_open = 'simc.workflow' in effective_dashboard_permissions(request.user)
     can_edit = can_open and (request.user.is_staff or request.user.is_superuser)
     return {
+        'tasks_url': reverse('simc_reference_tasks') + '?' + urlencode({
+            'branch': branch, **({'spec': config.spec_key} if config else {}),
+        }),
         'publication_url': publication, 'results_url': results, 'settings_url': settings,
         'rankings_url': reverse('simc_reference_rankings_entry') + (f'?{query}' if query else ''),
         'can_edit': can_edit, 'can_open': can_open,

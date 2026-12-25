@@ -303,7 +303,12 @@ def reference_context(params, *, timings=None):
     from botend.services.simc_reference_rankings import _read_queryset
     manual = bool(params.get('talent'))
     target = params.get('targets', '')
-    if target not in ('', '1', '5'):
+    from botend.models import SimcReferenceSimulationScenario
+    enabled = SimcReferenceSimulationScenario.objects.filter(
+        settings__use_ptr=use_ptr, is_enabled=True,
+    ).order_by('display_order', 'pk').values_list('simulation_params__desired_targets', flat=True)
+    targets = list(dict.fromkeys(enabled)) or [1, 8]
+    if target and target not in {str(n) for n in targets}:
         raise Http404('模拟场景不存在')
     scenario = params.get('scenario', '')
     choices = _read_queryset().filter(config__use_ptr=use_ptr, spec_key=key, profile=profile,
@@ -453,10 +458,11 @@ def reference_context(params, *, timings=None):
     if not params.get('apl') and not manual:
         scene_params.pop('apl', None)
         selected_params.pop('apl', None)
-    switches = [dict(label=label, active=str(n) == target or any(
+    labels = {1: '单体', 5: '五目标', 8: '八目标'}
+    switches = [dict(label=labels.get(n, f'{n}目标'), active=str(n) == target or any(
         r['desired_targets'] == n for r in simulation_results if scenario),
         url='?' + urlencode(dict(scene_params, targets=n), doseq=True))
-        for n, label in ((1, '单体'), (5, '五目标'))]
+        for n in targets]
     scene_params.pop('targets', None)
     restore = '?' + urlencode(scene_params, doseq=True)
     scene_params.pop('talent', None)

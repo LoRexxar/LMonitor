@@ -129,6 +129,7 @@ class TalentBuildCodeService:
         reference = str(reference_build_code or '').strip()
         if not reference and branch == 'retail':
             reference = cls._find_reference_build_code(class_name, spec_name)
+        decoder_nodes = cls._with_selector_subtrees(decoder_nodes, getattr(resolved_version, 'source_dir', ''))
         if TalentBuildCodeDecoder.matches_spec(reference, class_name, spec_name):
             return TalentBuildCodeEncoder.encode_node_states(
                 reference, decoder_nodes, selected_nodes, active_hero_subtree=active_hero_subtree,
@@ -142,7 +143,6 @@ class TalentBuildCodeService:
         grant_ids = ()
         if grant_snapshot.get('build') and grant_snapshot['build'] == resolved_version.current_build:
             grant_ids = grant_snapshot.get('specs', {}).get(str(spec_id), ())
-        decoder_nodes = cls._with_selector_subtrees(decoder_nodes, getattr(resolved_version, 'source_dir', ''))
         return TalentBuildCodeEncoder.encode_for_spec(
             spec_id, decoder_nodes, selected_nodes, granted_entry_ids=grant_ids,
             active_hero_subtree=active_hero_subtree,

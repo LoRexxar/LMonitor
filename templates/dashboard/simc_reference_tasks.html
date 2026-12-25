@@ -1,0 +1,75 @@
+{% extends 'dashboard/simc_reference_management_base.html' %}
+{% load simc_display %}
+{% block management_actions %}
+<form method="get" class="admin-toolbar">
+    <input type="hidden" name="branch" value="{{ branch }}">
+    <label>专精 <select name="spec"><option value="">全部专精</option>
+        {% for item in specs %}<option value="{{ item.key }}"{% if item.key == spec %} selected{% endif %}>{{ item.label }}</option>{% endfor %}
+    </select></label>
+    <label>状态 <select name="status">
+        <option value="">全部状态</option><option value="active"{% if status == 'active' %} selected{% endif %}>进行中</option>
+        {% for key,label,count in statuses %}<option value="{{ key }}"{% if key == status %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select></label>
+    <button class="primary" type="submit">筛选</button>
+    <a href="?{{ filters }}">刷新状态</a>
+    <a href="{{ workflow.publication_url }}">公开配置管理</a>
+    <a href="{{ workflow.results_url }}">模拟结果管理</a>
+</form>
+<nav class="admin-toolbar" aria-label="当前分支及专精的任务统计">
+    {% for key,label,count in statuses %}
+    <a href="?branch={{ branch }}&amp;spec={{ spec|urlencode }}&amp;status={{ key }}"{% if status == key %} aria-current="page"{% endif %}>{{ label }} <b>{{ count }}</b></a>
+    {% endfor %}
+</nav>
+{% if request.GET.notice %}<p class="admin-feedback" role="status">
+    {% if request.GET.notice == 'queued' %}已为当前场景登记新任务。
+    {% elif request.GET.notice == 'cancelled' %}已取消排队。
+    {% elif request.GET.notice == 'skipped' %}当前场景已有成绩或正在处理，未重复登记。
+    {% else %}任务状态或配置已变化，请刷新并检查模拟配置。{% endif %}
+</p>{% endif %}
+{% endblock %}
+{% block management_workspace %}
+<div class="table-scroll" role="region" aria-label="模拟任务与历史，可横向滚动" tabindex="0">
+<table>
+    <thead><tr><th>记录 / 任务</th><th>专精与组合</th><th>模拟条件</th><th>状态与执行节点</th>
+        <th class="number">DPS</th><th>登记 / 更新</th><th>报告与操作</th></tr></thead>
+    <tbody>
+    {% for row in page %}
+    <tr>
+        <td>#{{ row.pk }}{% if row.task_id %}<small>Task #{{ row.task_id }}</small>{% endif %}</td>
+        <td><strong>{{ row.spec_label }}</strong>
+            <small>装备 · {{ row.profile.name|default:"—" }}</small>
+            <small>天赋 · {{ row.talent.name|default:"—" }}</small>
+            <small>APL · {{ row.apl.name|default:"—" }}</small></td>
+        <td>{% with params=row.snapshot.simulation_params %}
+            {% simc_scenario_label row.scenario.name|default:"历史场景" params.desired_targets params.max_time %}
+            <small>{{ params.desired_targets }} 目标 · {{ params.max_time }} 秒 · {{ params.iterations }} 次</small>
+        {% endwith %}</td>
+        <td>{{ row.get_status_display }}
+            {% if row.latest_run %}<small>执行轮次 · {{ row.run_label }}</small>{% endif %}
+            {% if row.latest_run.lease_agent_id %}<small>Agent #{{ row.latest_run.lease_agent_id }}</small>{% endif %}
+        </td>
+        <td class="number">{{ row.dps|floatformat:'2g'|default:"—" }}</td>
+        <td>{{ row.created_at|date:'Y-m-d H:i:s' }}<small>{{ row.updated_at|date:'Y-m-d H:i:s' }}</small></td>
+        <td>
+            {% if row.has_report %}<a href="{% url 'simc_reference_report' row.pk %}" target="_blank" rel="noopener">SimC 报告</a>{% endif %}
+            {% if row.status == 'queued' or row.can_retry %}
+            <form method="post">{% csrf_token %}<input type="hidden" name="simulation" value="{{ row.pk }}">
+                {% if row.status == 'queued' %}<button name="action" value="cancel">取消排队</button>
+                {% else %}<button name="action" value="retry">重新排队</button>{% endif %}
+            </form>
+            {% endif %}
+        </td>
+    </tr>
+    {% if row.failure_details %}<tr><td colspan="7"><details class="issue"><summary>查看 #{{ row.pk }} 完整错误</summary>
+        <div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ row.failure_details }}</div>
+    </details></td></tr>{% endif %}
+    {% empty %}<tr><td class="empty" colspan="7">暂无符合条件的模拟任务。</td></tr>{% endfor %}
+    </tbody>
+</table>
+</div>
+<nav class="pagination" aria-label="任务分页">
+    {% if page.has_previous %}<a href="?{{ filters }}&amp;page={{ page.previous_page_number }}">上一页</a>{% endif %}
+    <span>共 {{ page.paginator.count }} 条 · 第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span>
+    {% if page.has_next %}<a href="?{{ filters }}&amp;page={{ page.next_page_number }}">下一页</a>{% endif %}
+</nav>
+{% endblock %}

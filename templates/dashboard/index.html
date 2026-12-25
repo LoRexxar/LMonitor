@@ -936,6 +936,7 @@
                             {% endif %}
                             {% if 'frontend.simulations' in dashboard_permissions %}
                             <li class="submenu-item" data-dashboard-section="frontend-results" data-dashboard-url="{% url 'simc_reference_results' %}{% if use_ptr %}?branch=ptr{% endif %}"><a href="{% url 'simc_reference_results' %}{% if use_ptr %}?branch=ptr{% endif %}" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100">模拟结果管理</a></li>
+                            <li class="submenu-item" data-dashboard-section="frontend-tasks" data-dashboard-url="{% url 'simc_reference_tasks' %}{% if use_ptr %}?branch=ptr{% endif %}"><a href="{% url 'simc_reference_tasks' %}{% if use_ptr %}?branch=ptr{% endif %}" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100">模拟任务与历史</a></li>
                             {% endif %}
                             {% if 'frontend.simulations' in dashboard_permissions %}
                             <li class="submenu-item" data-dashboard-section="frontend-rankings" data-dashboard-url="{% url 'simc_reference_rankings_entry' %}{% if use_ptr %}?branch=ptr{% endif %}"><a href="{% url 'simc_reference_rankings_entry' %}{% if use_ptr %}?branch=ptr{% endif %}" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100">模拟排行榜</a></li>
@@ -1600,6 +1601,7 @@
                                                 <label class="block text-xs font-semibold text-gray-600 mb-1">时长与目标预设</label>
                                                 <select id="simc-sim-fight-preset" class="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 bg-white">
                                                     <option value="300,1">300 秒 / 1 目标</option>
+                                                    <option value="120,8">120 秒 / 8 目标</option>
                                                     <option value="40,5">40 秒 / 5 目标</option>
                                                     <option value="40,20">40 秒 / 20 目标</option>
                                                     <option value="custom">自定义时长与目标</option>

@@ -73,12 +73,12 @@ def initialize_settings(*, use_ptr=False):
         if missing:
             settings.save(update_fields=missing)
     if created:
-        for order, target in enumerate((1, 5)):
-            params = dict(desired_targets=target, max_time=300, iterations=10000)
-            if target == 5:
+        for order, (target, duration) in enumerate(((1, 300), (8, 120))):
+            params = dict(desired_targets=target, max_time=duration, iterations=10000)
+            if target > 1:
                 params['raid_buffs'] = ['bloodlust']
             SimcReferenceSimulationScenario.objects.create(settings=settings,
-                name=f'{target} 目标 · 300 秒', display_order=order,
+                name=f'{target} 目标 · {duration} 秒', display_order=order,
                 simulation_params=params)
     return settings
 
@@ -230,7 +230,7 @@ def matching_simulations(config, frozen):
     )
 
 
-def enqueue_configs(config_ids, user_id, *, force=False, combination=None):
+def enqueue_configs(config_ids, user_id, *, force=False, combination=None, scenario_id=None):
     """在短事务内登记矩阵，实际任务由 Worker 分批派发。重复点击不会重复排队。"""
     directories = {}
     result = {'created': 0, 'skipped': 0, 'errors': []}
@@ -245,6 +245,12 @@ def enqueue_configs(config_ids, user_id, *, force=False, combination=None):
             except ValueError as exc:
                 result['errors'].append(f'{config.spec_key}：{exc}')
                 continue
+            scenes = active_scenarios(config)
+            if scenario_id is not None:
+                scenes = [scene for scene in scenes if scene.pk == scenario_id]
+            if not scenes:
+                result['errors'].append('请先在模拟配置中启用场景')
+                continue
             profiles = SimcProfile.objects.in_bulk(r['id'] for r in spec.get('profiles', []) if r['use_ptr'] == config.use_ptr)
             talents = SimcTalentString.objects.in_bulk(r['id'] for r in spec.get('talents', []))
             apls = SimcApl.objects.in_bulk(r['id'] for r in spec.get('apls', []))
@@ -254,7 +260,7 @@ def enqueue_configs(config_ids, user_id, *, force=False, combination=None):
                 profile, talent, apl = profiles.get(profile_id), talents.get(talent_id), apls.get(apl_id)
                 try:
                     snapshots = [(scene, snapshot(config, profile, talent, apl, scene))
-                                 for scene in active_scenarios(config)]
+                                 for scene in scenes]
                 except ValueError as exc:
                     result['errors'].append(f'{getattr(profile, "name", profile_id)} / {getattr(talent, "name", talent_id)}：{exc}')
                     continue
@@ -262,7 +268,8 @@ def enqueue_configs(config_ids, user_id, *, force=False, combination=None):
                     signature = tasks._compute_content_hash(frozen)
                     states = ACTIVE if force else (*ACTIVE, 'completed')
                     if matching_simulations(config, frozen).filter(
-                            Q(selection__isnull=True) | Q(selection__legacy=True), status__in=states).exists():
+                            Q(selection__isnull=True) | Q(selection__legacy=True) | Q(selection__winner=True),
+                            status__in=states).exists():
                         result['skipped'] += 1
                         continue
                     SimcReferenceSimulation.objects.create(
@@ -278,7 +285,7 @@ def _fail(row_id, message, *, claim=None):
     if claim is not None:
         query = query.filter(status='preparing', updated_at=claim)
     query.update(
-        status='failed', error=str(message)[:2000], updated_at=timezone.now(),
+        status='failed', error=str(message), updated_at=timezone.now(),
     )
 
 
@@ -305,7 +312,11 @@ def maintain_simulations(batch_size=5):
     ).select_related('task').order_by('pk')[:100]:
         task = row.task
         if not task or not task.is_active or task.current_status == 3:
-            _fail(row.pk, '模拟任务失败或已停用，请查看任务记录后重新生成')
+            detail = task.error_detail if task else None
+            if task and task.current_status == 3 and not detail:
+                detail = task.simulation_runs.filter(status='failed').order_by('-pk').values_list(
+                    'error_detail', flat=True).first()
+            _fail(row.pk, detail or '模拟任务失败或已停用，请查看任务记录后重新生成')
         elif task.current_status == 2:
             runs = list(task.simulation_runs.values(
                 'status', 'result_summary__dps', 'result_summary__valid',

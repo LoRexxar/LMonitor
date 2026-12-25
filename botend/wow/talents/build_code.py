@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-from botend.constants.hero_talents import hero_subtree_name_by_id, hero_subtree_name_zh
+from botend.constants.hero_talents import hero_subtree_name_by_id, hero_subtree_name_zh, spec_hero_subtree_ids
 from botend.constants.wow import SPEC_IDENTITY_MAP
 
 DEFAULT_HEADER_VERSION = 2
@@ -202,7 +202,8 @@ class TalentBuildCodeEncoder:
 
         writer = _ImportBitWriter()
         writer.write(reference_stream.extract(TalentBuildCodeDecoder.HEADER_VERSION_BITS), TalentBuildCodeDecoder.HEADER_VERSION_BITS)
-        writer.write(reference_stream.extract(TalentBuildCodeDecoder.SPEC_ID_BITS), TalentBuildCodeDecoder.SPEC_ID_BITS)
+        spec_id = reference_stream.extract(TalentBuildCodeDecoder.SPEC_ID_BITS)
+        writer.write(spec_id, TalentBuildCodeDecoder.SPEC_ID_BITS)
         for _ in range(16):
             writer.write(reference_stream.extract(8), 8)
 
@@ -220,6 +221,11 @@ class TalentBuildCodeEncoder:
         # so preserve their reference bits unless the visible payload supplies
         # that same canonical node.
         active = _to_int(active_hero_subtree)
+        if not active:
+            subtrees = {_to_int(node.get('db2_subtree_id')) for node in ordered_nodes
+                        if node.get('tree_type') == 'hero' and _build_node_key(node) in selected_lookup} - {None, 0}
+            if len(subtrees) == 1:
+                active = subtrees.pop()
         inactive = {_build_node_key(n) for n in ordered_nodes if active and n.get('tree_type') == 'hero'
                     and n.get('db2_subtree_id') and n['db2_subtree_id'] != active}
         # 多树预设只编辑当前可见树，保留未打开树的原始选点。手动切树时则去掉旧树。
@@ -242,11 +248,12 @@ class TalentBuildCodeEncoder:
                 continue
             state = reference_states.get(key)
             index = cls._hero_choice_index(node.get('choice_options') or [], active) if active else None
-            if state and index is not None:
-                selected_lookup[key] = dict(state, choice_selection=index)
+            if index is not None:
+                selected_lookup[key] = (dict(state, choice_selection=index) if state else
+                                        {'points': 1, 'purchased': True, 'choice_selection': index})
             elif state:
                 selected_lookup[key] = dict(state)
-        return cls._encode_states(writer, ordered_nodes, selected_lookup)
+        return cls._encode_states(writer, ordered_nodes, selected_lookup, spec_id)
 
     @classmethod
     def encode_for_spec(cls, spec_id, full_nodes, selected_nodes, *, granted_entry_ids=(),
@@ -292,7 +299,7 @@ class TalentBuildCodeEncoder:
         writer.write(spec_id, TalentBuildCodeDecoder.SPEC_ID_BITS)
         for value in tree_hash_bytes:
             writer.write(value, 8)
-        return cls._encode_states(writer, ordered_nodes, selected_lookup)
+        return cls._encode_states(writer, ordered_nodes, selected_lookup, spec_id)
 
     @classmethod
     def selected_hero_subtree(cls, nodes, states, subtrees):
@@ -320,10 +327,18 @@ class TalentBuildCodeEncoder:
         return matches[0] if len(matches) == 1 else None
 
     @classmethod
-    def _encode_states(cls, writer, ordered_nodes, selected_lookup):
+    def _encode_states(cls, writer, ordered_nodes, selected_lookup, spec_id):
+        identity = SPEC_IDENTITY_MAP.get(spec_id)
+        allowed = spec_hero_subtree_ids(*identity) if identity else frozenset()
         for node in ordered_nodes:
             key = _build_node_key(node)
             state = selected_lookup.get(key)
+            # 同职业可共享一棵英雄树。最终写位时统一校验整对，覆盖显式选点、赠送与旧码继承。
+            if state and cls._is_hidden_hero_selector(node):
+                options = node.get('choice_options') or []
+                if len(options) != 2 or {cls._hero_choice_index(options, tree) for tree in allowed} != {0, 1}:
+                    selected_lookup.pop(key)
+                    state = None
             if not state:
                 writer.write(0, 1)
                 continue

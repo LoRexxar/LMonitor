@@ -46,13 +46,25 @@ class ReferenceScenarioTests(TestCase):
     def enqueue(self):
         return service.enqueue_configs([self.config.pk], self.user.pk)
 
+    def test_portal_targets_follow_enabled_scenes(self):
+        self.scene(300, 1, display_order=1)
+        self.scene(120, 8, display_order=2)
+        self.scene(90, 8, display_order=3)
+        url = reverse('portal_simc_reference')
+        response = self.client.get(url, {'spec': 'warrior_fury', 'targets': '8'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([s['label'] for s in response.context['scene_switches']], ['单体', '八目标'])
+        self.assertEqual(self.client.get(url, {'targets': '5'}).status_code, 404)
+
     def test_new_settings_default_bloodlust_and_preserve_saved_scenes(self):
         # 测试库迁移预置了旧 PTR 场景，先移除测试夹具以走新建分支。
         SimcReferenceSimulationScenario.objects.filter(settings__use_ptr=True).delete()
         SimcReferenceSimulationSettings.objects.filter(use_ptr=True).delete()
         settings = service.initialize_settings(use_ptr=True)
         single = settings.scenarios.get(simulation_params__desired_targets=1)
-        multi = settings.scenarios.get(simulation_params__desired_targets=5)
+        multi = settings.scenarios.get(simulation_params__desired_targets=8)
+        self.assertEqual(single.simulation_params['max_time'], 300)
+        self.assertEqual(multi.simulation_params['max_time'], 120)
         self.assertNotIn('raid_buffs', single.simulation_params)
         self.assertEqual(multi.simulation_params['raid_buffs'], ['bloodlust'])
         multi.simulation_params['raid_buffs'] = []

@@ -265,12 +265,13 @@ def _reference_payload(specs, snapshot_id, slug, is_public):
         'spec_key', 'profile_id', 'apl_id', 'talent_id', 'scenario__simulation_params', 'result__dps',
     ):
         targets = params.get('desired_targets')
-        if targets not in (1, 5):
+        if not targets or targets < 1:
             continue
         pair = scores[spec, profile_id, apl_id, talent_id]
-        if targets in pair or not isfinite(dps):
+        bucket = 'single' if targets == 1 else 'multi'
+        if bucket in pair or not isfinite(dps):
             raise ValueError(f'{spec} {targets} 目标成绩重复或无效')
-        pair[targets] = float(dps)
+        pair[bucket] = float(dps)
 
     configured = []
     for spec in keys:
@@ -288,10 +289,10 @@ def _reference_payload(specs, snapshot_id, slug, is_public):
 
         def score(talent):
             pair = scores[spec, profile.pk, apl.pk, talent.pk]
-            if pair.keys() != {1, 5}:
-                raise ValueError(f'{spec} 天赋 {talent.pk} 缺少当前公开配置的单体或五目标成绩')
+            if pair.keys() != {'single', 'multi'}:
+                raise ValueError(f'{spec} 天赋 {talent.pk} 缺少当前公开配置的单体或多目标成绩')
             # 两个坐标的最大值对所有天赋相同，乘积排序与归一化几何平均等价。
-            return pair[1] * pair[5], pair[1], -talent.pk
+            return pair['single'] * pair['multi'], pair['single'], -talent.pk
 
         winner = max(talents.values(), key=score)
         configured.append({

@@ -44,8 +44,9 @@ def read_panel(snapshot, specs, *, lock=False):
         raise ValueError('PTR 全局后端不是同修订可用 production')
     scenes = list(rows(simulations.SimcReferenceSimulationScenario).filter(
         settings=settings, is_enabled=True).order_by('pk'))
-    if sorted(simulations.scenario_simulation_params(s)['desired_targets'] for s in scenes) != [1, 5]:
-        raise ValueError('只支持单体及五目标各一个启用场景')
+    targets = sorted(simulations.scenario_simulation_params(s)['desired_targets'] for s in scenes)
+    if len(targets) != 2 or targets[0] != 1 or targets[1] <= 1:
+        raise ValueError('只支持单体及多目标各一个启用场景')
     changing = any(s.simulation_params != scene_params(s.simulation_params) for s in scenes)
     if lock and changing and set(keys) != published.keys():
         raise ValueError('场景由 PTR 全局共享，首次修改须全批，之后可按专精补缺')
@@ -154,7 +155,7 @@ def apply_plan(snapshot, specs, plan, user_id, rollback):
 
 
 class Command(BaseCommand):
-    help = '预演或按已复核文件刷新 12.2 PTR 公开资料及单体、五目标队列'
+    help = '预演或按已复核文件刷新 12.2 PTR 公开资料及单体、多目标队列'
 
     def add_arguments(self, parser):
         parser.add_argument('--snapshot-id', type=int, required=True)

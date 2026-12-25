@@ -90,6 +90,11 @@ class PtrPanelTests(TestCase):
         from botend.services.simc_ptr_reference_refresh import bind_verified, digest, scene_params
 
         self.command('publish_ptr_reference_panel')
+        from botend.models import SimcReferenceSimulationSettings
+        multi = SimcReferenceSimulationSettings.objects.get(use_ptr=True).scenarios.get(
+            simulation_params__desired_targets=5)
+        multi.simulation_params.update(desired_targets=8, max_time=120)
+        multi.save()
         panel = read_panel(self.snapshot, [SPEC])
         profile, talents, apl = panel[-1][SPEC]
         variant = 'actions=/execute\n'
@@ -122,6 +127,8 @@ class PtrPanelTests(TestCase):
             self.assertIn('set_bonus=midnight_season_3_4pc=1', code.splitlines())
             self.assertNotIn('midnight_season_2', code)
             params = row.snapshot['simulation_params']
+            if params['desired_targets'] != 1:
+                self.assertEqual((params['desired_targets'], params['max_time']), (8, 120))
             for buff in SIMC_RAID_BUFF_VALUES:
                 enabled = params['desired_targets'] == 1 or buff == 'bloodlust'
                 self.assertIn(f"override.{buff}={int(enabled)}", code.splitlines())

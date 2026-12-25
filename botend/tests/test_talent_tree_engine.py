@@ -1143,7 +1143,7 @@ class TalentMetadataProviderTests(TestCase):
             'TraitNodeID,TraitNodeEntryID,_Index\n10,1002,0\n10,1001,1\n', encoding='utf-8',
         )
         (source_dir / 'TraitNodeEntry.csv').write_text(
-            'ID,TraitSubTreeID\n1001,91\n1002,92\n', encoding='utf-8',
+            'ID,TraitSubTreeID\n1001,39\n1002,40\n', encoding='utf-8',
         )
         version, _ = WowTalentVersion.objects.update_or_create(key='ptr', defaults=dict(
             branch='ptr', status='active', is_active=True, source_dir=str(source_dir),
@@ -1153,7 +1153,7 @@ class TalentMetadataProviderTests(TestCase):
         rows = [
             ('hero_anchor', 1001, 10, 0), ('hero_anchor', 1002, 10, 0),
             ('class', 1003, 20, 0), ('class', 1004, 21, 0),
-            ('hero', 1005, 30, 91), ('spec', 1006, 40, 0),
+            ('hero', 1005, 30, 39), ('spec', 1006, 40, 0),
         ]
         for tree, entry, node, subtree in rows:
             WowTalentNodeMetadata.objects.create(
@@ -1170,7 +1170,7 @@ class TalentMetadataProviderTests(TestCase):
         with patch.object(TalentBuildCodeService, '_find_reference_build_code',
                           side_effect=AssertionError('测试服查询了正式服榜单参考串')):
             response = self.client.post(url, payload, content_type='application/json')
-            alternate = self.client.post(url, dict(payload, hero_subtree=92, selected_nodes=payload['selected_nodes'][1:]),
+            alternate = self.client.post(url, dict(payload, hero_subtree=40, selected_nodes=payload['selected_nodes'][1:]),
                                          content_type='application/json')
 
         self.assertEqual(response.status_code, 200)
@@ -1186,10 +1186,16 @@ class TalentMetadataProviderTests(TestCase):
             selected=True, purchased=True, points=1, is_choice_node=True, choice_selection=1,
         ))
         self.assertEqual((states['class:1003']['points'], states['class:1003']['purchased']), (1, False))
+        enriched = TalentBuildCodeService._with_selector_subtrees(decoder, source_dir)
         self.assertEqual(TalentBuildCodeEncoder.encode_node_states(
-            code, decoder, [dict(state, tree_type=key.split(':')[0], node_id=int(key.split(':')[1]))
+            code, enriched, [dict(state, tree_type=key.split(':')[0], node_id=int(key.split(':')[1]))
                             for key, state in states.items()],
         ), code)
+        blank = TalentBuildCodeEncoder.encode_for_spec(62, decoder, [])
+        referenced = self.client.post(url, dict(payload, reference_build_code=blank), content_type='application/json')
+        self.assertEqual(referenced.status_code, 200)
+        decoded = TalentBuildCodeDecoder.decode_node_states(referenced.json()['build_code'], decoder)
+        self.assertEqual(decoded['hero_anchor:1002']['choice_selection'], 1)
         self.assertTrue(alternate.json()['success'], alternate.json())
         chosen = TalentBuildCodeDecoder.decode_node_states(alternate.json()['build_code'], decoder)
         self.assertEqual(chosen['hero_anchor:1002']['choice_selection'], 0)
@@ -2000,6 +2006,35 @@ class TalentSimulatorBuildCodeTests(SimpleTestCase):
         self.assertTrue(merged[1]['selected'])
         self.assertTrue(merged[1]['purchased'])
 
+    def test_blank_reference_activates_hero_selector(self):
+        nodes = [
+            dict(tree_type='hero_anchor', node_id=123390, talent_id=99853, max_points=1,
+                 is_choice_node=True, choice_options=[
+                     dict(node_id=123390, talent_id=99853, db2_subtree_id=60),
+                     dict(node_id=123393, talent_id=99853, db2_subtree_id=62)]),
+            dict(tree_type='hero', node_id=117381, talent_id=94784, max_points=1, db2_subtree_id=62),
+        ]
+        protection = dict(tree_type='hero_anchor', node_id=123380, talent_id=99851, max_points=1,
+                          is_choice_node=True, choice_options=[
+                              dict(node_id=123380, talent_id=99851, db2_subtree_id=62),
+                              dict(node_id=123381, talent_id=99851, db2_subtree_id=61)])
+        nodes.append(protection)
+        blank = TalentBuildCodeEncoder.encode_for_spec(71, nodes, [])
+        self.assertTrue(blank)
+        self.assertNotIn('hero_anchor:123390', TalentBuildCodeDecoder.decode_node_states(blank, nodes))
+        picked = [dict(nodes[1], points=1)]
+        for code in (
+            TalentBuildCodeEncoder.encode_for_spec(71, nodes, picked),
+            TalentBuildCodeEncoder.encode_node_states(blank, nodes, picked),
+            TalentBuildCodeEncoder.encode_node_states(blank, nodes, picked, active_hero_subtree=62),
+            TalentBuildCodeEncoder.encode_node_states(blank, nodes, picked + [
+                dict(protection, points=1, choice_selection=0)]),
+        ):
+            states = TalentBuildCodeDecoder.decode_node_states(code, nodes)
+            self.assertNotIn('hero_anchor:123380', states)
+            self.assertEqual(states['hero_anchor:123390']['choice_selection'], 1)
+            self.assertEqual(TalentBuildCodeEncoder.selected_hero_subtree(nodes, states, {60, 62}), 62)
+
     def test_encoder_preserves_hidden_hero_anchor_state_from_reference(self):
         decoder_nodes = [
             {
@@ -2009,8 +2044,8 @@ class TalentSimulatorBuildCodeTests(SimpleTestCase):
                 'max_points': 1,
                 'is_choice_node': True,
                 'choice_options': [
-                    {'node_id': 123390, 'talent_id': 99853},
-                    {'node_id': 123393, 'talent_id': 99853},
+                    {'node_id': 123390, 'talent_id': 99853, 'db2_subtree_id': 31},
+                    {'node_id': 123393, 'talent_id': 99853, 'db2_subtree_id': 33},
                 ],
             },
             {
@@ -2064,8 +2099,8 @@ class TalentSimulatorBuildCodeTests(SimpleTestCase):
                 'max_points': 1,
                 'is_choice_node': True,
                 'choice_options': [
-                    {'node_id': 123390, 'talent_id': 99853},
-                    {'node_id': 123393, 'talent_id': 99853},
+                    {'node_id': 123390, 'talent_id': 99853, 'db2_subtree_id': 31},
+                    {'node_id': 123393, 'talent_id': 99853, 'db2_subtree_id': 33},
                 ],
             },
             {
@@ -2233,8 +2268,8 @@ class TalentSimulatorBuildCodeTests(SimpleTestCase):
             'max_points': 1,
             'is_choice_node': True,
             'choice_options': [
-                {'node_id': 170001, 'talent_id': 120001, 'max_points': 1},
-                {'node_id': 170002, 'talent_id': 120001, 'max_points': 1},
+                {'node_id': 170001, 'talent_id': 120001, 'db2_subtree_id': 31, 'max_points': 1},
+                {'node_id': 170002, 'talent_id': 120001, 'db2_subtree_id': 33, 'max_points': 1},
             ],
         }]
 
@@ -2714,18 +2749,18 @@ class TalentSimulatorBuildCodeTests(SimpleTestCase):
 
     def test_hidden_selector_controls_multi_tree_import_and_switch(self):
         selector = dict(tree_type='hero_anchor', node_id=10, talent_id=11, is_choice_node=True,
-                        choice_options=[dict(node_id=10, db2_subtree_id=61), dict(node_id=12, db2_subtree_id=60)])
-        left = dict(tree_type='hero', node_id=13, talent_id=14, db2_subtree_id=61, points=1)
+                        choice_options=[dict(node_id=10, db2_subtree_id=62), dict(node_id=12, db2_subtree_id=60)])
+        left = dict(tree_type='hero', node_id=13, talent_id=14, db2_subtree_id=62, points=1)
         right = dict(tree_type='hero', node_id=15, talent_id=16, db2_subtree_id=60, points=1)
         nodes = [selector, left, right]
         code = TalentBuildCodeEncoder.encode_node_states(self.ARMS_REFERENCE_CODE, nodes, [
             dict(selector, choice_selection=1, points=1), left, right,
         ])
         states = TalentBuildCodeDecoder.decode_node_states(code, nodes)
-        self.assertEqual(TalentBuildCodeEncoder.selected_hero_subtree(nodes, states, [61, 60]), 60)
+        self.assertEqual(TalentBuildCodeEncoder.selected_hero_subtree(nodes, states, [62, 60]), 60)
         self.assertEqual(TalentBuildCodeEncoder.encode_node_states(
             code, nodes, [right], active_hero_subtree=60), code)
-        switched = TalentBuildCodeEncoder.encode_node_states(code, nodes, [left], active_hero_subtree=61)
+        switched = TalentBuildCodeEncoder.encode_node_states(code, nodes, [left], active_hero_subtree=62)
         states = TalentBuildCodeDecoder.decode_node_states(switched, nodes)
         self.assertEqual(states['hero_anchor:10']['choice_selection'], 0)
         self.assertNotIn('hero:15', states)

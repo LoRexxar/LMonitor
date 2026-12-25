@@ -59,6 +59,43 @@ class ReferenceSimulationTests(TestCase):
         self.apl.refresh_from_db()
         return service.public_results('warrior_fury', self.profile, self.talent, self.apl)
 
+    def test_publication_enqueues_missing_only_and_survives_bad_settings(self):
+        self.client.force_login(self.user)
+        url = reverse('simc_reference_publication')
+        data = dict(action='publish', config=self.config.pk, profiles=[self.profile.pk],
+                    talents=[self.talent.pk], apls=[self.apl.pk])
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        self.assertFalse(SimcReferenceSimulation.objects.exists())
+        data['is_published'] = 'on'
+        settings = self.config.settings
+        settings.template = None
+        settings.save()
+        self.assertIn('auto_error=1', self.client.post(url, data).url)
+        self.publication.refresh_from_db()
+        self.assertTrue(self.publication.is_published)
+        self.assertEqual(self.publication.talents.get(), self.talent)
+        settings.template = self.template
+        settings.save()
+        self.assertIn('auto_created=2', self.client.post(url, data).url)
+        self.assertIn('auto_skipped=2', self.client.post(url, data).url)
+        self.complete()
+        self.assertIn('auto_skipped=2', self.client.post(url, data).url)
+        self.assertEqual(SimcReferenceSimulation.objects.count(), 2)
+
+    def test_failures_prefer_task_then_latest_failed_run(self):
+        self.enqueue()
+        self.dispatch()
+        first, second = SimcReferenceSimulation.objects.order_by('pk')
+        for row in (first, second):
+            SimcTask.objects.filter(pk=row.task_id).update(
+                current_status=3, error_detail='天赋分流失败' if row == first else '')
+            for seq in (1, 2):
+                SimulationRun.objects.create(task_id=row.task_id, sequence=seq, status='failed',
+                                             error_detail=f'执行错误 {seq}')
+        service.maintain_simulations()
+        self.assertEqual(list(SimcReferenceSimulation.objects.order_by('pk').values_list('error', flat=True)),
+                         ['天赋分流失败', '执行错误 2'])
+
     def test_matrix_crosses_all_published_profiles_talents_and_apls(self):
         second = SimcProfile.objects.create(name='第二套共享装备', spec='warrior_fury', class_name='warrior', player_config_mode='manual_equipment')
         alternate = SimcApl.objects.create(name='另一优先级', spec='warrior_fury', is_system=True, is_selectable=True, content='actions=/bloodthirst', source='simc_upstream')
