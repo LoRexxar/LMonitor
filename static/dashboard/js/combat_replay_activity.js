@@ -305,6 +305,7 @@ window.createReplayActivity = function ({data, actors, badge, precise, redraw, j
     }
     return {
         prepare,
+        selectedPlayers: selected,
         follow:axis.follow,
         currentPull,
         update(time, chunk, playing) {

@@ -93,6 +93,9 @@ class WclSingleTests(WclSingleFixture, TestCase):
             args = {"track":"scene3d","revision":data["revision"]}
             result = self.client.get(url, args).json()
             self.assertEqual(result["eggs"], [[120,1300,actor,"1295360"],[3000,4200,actor,"1300312"]])
+            # 第二次拾取前后 1 秒只有首领位置，不能借用其坐标放地蛋。
+            self.assertEqual(result["ground"], [dict(kind="small", actor=actor, start=0, end=120,
+                                                     x=1599.81, y=-1.23, shield=None)])
             self.assertEqual(result["waves"][0][:3],[200,700,"1298570"])
             self.assertEqual(result["waves"][0][3][:2],[1599.81,-1.23])
             self.assertIsNone(result["waves"][1][3])  # 目标坐标不能冒充施法点。
@@ -100,6 +103,40 @@ class WclSingleTests(WclSingleFixture, TestCase):
             self.assertEqual(self.client.get(url,dict(args,revision="旧")).status_code,409)
             self.assertEqual(self.client.get(url,dict(args,chunk=0)).status_code,400)
             self.assertNotIn("eggs",self.client.get(url,{"chunk":0}).json())
+
+    def test_ulatek_ground_and_channel_boundaries(self):
+        import sqlite3
+        from botend.services.combat_replay_ulatek import timeline
+
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE actor(id INTEGER, family TEXT, guid TEXT);
+            INSERT INTO actor VALUES (1,'Player','Player-1'),(2,'Creature','Creature-0-0-0-0-263535-1'),
+                (3,'Creature','Creature-0-0-0-0-264045-1'),(4,'Creature','Creature-0-0-0-0-264045-2');
+            CREATE TABLE sample(line INTEGER, actor INTEGER, ms INTEGER, map INTEGER, x REAL,y REAL,facing REAL);
+            INSERT INTO sample VALUES (1,2,960,2610,0,0,0),(4,2,1250,2610,1600,72,0),
+                (5,3,1400,2610,1600,81,0),(6,4,1400,2610,1600,-85,0),
+                (11,1,7600,2610,1640,56,0),(12,1,7699,888,30,40,0),
+                (15,8,9900,2610,1589,42,3.1);
+            CREATE TABLE fact(line INTEGER, ms INTEGER, kind TEXT, src INTEGER, dst INTEGER, spell TEXT);
+            INSERT INTO fact VALUES (2,1100,'SPELL_CAST_START',7,0,'1306862'),
+                (4,1250,'SPELL_CAST_SUCCESS',2,0,'1290990'),
+                (7,1600,'SPELL_AURA_REMOVED',2,2,'1290990'),
+                (9,6800,'UNIT_DIED',0,3,NULL),(10,7500,'UNIT_DIED',0,4,NULL),
+                (13,7700,'SPELL_AURA_APPLIED',8,1,'1300312'),
+                (14,8800,'SPELL_CAST_START',8,0,'1319282'),
+                (15,9900,'SPELL_CAST_SUCCESS',8,0,'1319282'),
+                (16,21900,'SPELL_AURA_REMOVED',8,8,'1319282'),
+                (17,22500,'SPELL_AURA_APPLIED',8,1,'1295360');
+        """)
+        fight = dict(kind="首领",game_id="3492",start_line=2,end_line=16,start_ms=1000)
+        track = timeline(db, fight, 22000, facing=True)
+        self.assertEqual(track["ground"], [
+            dict(kind="big",actor=1,start=100,end=6700,x=1640,y=56,shield=5800),
+            dict(kind="clutch",actor=2,start=250,end=600,x=1600,y=72),
+        ])
+        self.assertEqual(track["waves"], [[7800,8900,'1319282',(1589,42,3.1),20900]])
 
     def test_ulatek_sample_requires_public_visibility(self):
         from types import SimpleNamespace
