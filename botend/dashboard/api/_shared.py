@@ -83,7 +83,8 @@ from botend.services.simc_skill_actor_page import (
     ActorPageService, ActorPageError, normalize_query, RESPONSE_BYTES,
 )
 from botend.wow.talents.service import TalentBuildCodeService
-from botend.services.simc_hero_talents import resolve_hero_talent_names
+from botend.services.simc_hero_talents import HeroTalentAnalysisError, resolve_hero_talent_names
+from botend.wow.talents.build_code import TalentBuildCodeDecoder
 from botend.services.simc_talent_titles import (
     apply_talent_display_names, talent_display_name, frozen_talent_display_names,
 )
@@ -243,25 +244,30 @@ def _simc_class_label(spec, class_name=''):
     return str(class_name or '').strip() or '通用职业'
 
 
-def _resolve_simc_talent_hero_names(spec, talent):
+def _resolve_simc_talent_hero_names(spec, talent, *, use_ptr=False):
     """Resolve hero-tree titles through the authoritative talent parser."""
     return resolve_hero_talent_names(
         talent,
         spec,
+        use_ptr=use_ptr,
         build_api_view=TalentBuildCodeService.build_api_view,
         hero_name_resolver=_hero_subtree_name_from_table,
     )
 
 
-def _detect_simc_talent_spec(talent):
-    """Detect the canonical spec by parsing the import string against the spec catalog."""
-    for candidate in SIMC_SPEC_OPTIONS:
-        spec = candidate['value']
-        try:
-            if _resolve_simc_talent_hero_names(spec, talent):
-                return spec
-        except Exception:
-            continue
+def _detect_simc_talent_spec(talent, *, use_ptr=None):
+    identity = TalentBuildCodeDecoder.resolve_spec_identity(talent)
+    for spec, pair in SIMC_SPEC_DB_IDENTITIES.items():
+        if identity == pair:
+            return spec
+    for branch in ((False, True) if use_ptr is None else (use_ptr,)):
+        for candidate in SIMC_SPEC_OPTIONS:
+            spec = candidate['value']
+            try:
+                if _resolve_simc_talent_hero_names(spec, talent, use_ptr=branch):
+                    return spec
+            except HeroTalentAnalysisError:
+                continue
     return ''
 
 
@@ -269,15 +275,33 @@ class SimcTalentHeroTreeValidationError(ValueError):
     pass
 
 
-def _validate_simc_talent_hero_tree(spec, talent):
+def _validate_simc_talent_hero_tree(spec, talent, *, use_ptr=False):
     try:
-        hero_names = _resolve_simc_talent_hero_names(spec, talent)
-    except Exception as exc:
-        logger.exception('保存独立天赋字符串时解析英雄天赋树失败: spec=%s', spec)
+        hero_names = _resolve_simc_talent_hero_names(spec, talent, use_ptr=use_ptr)
+    except HeroTalentAnalysisError as exc:
         raise SimcTalentHeroTreeValidationError('无法获取英雄天赋树，请检查专精和天赋字符串') from exc
     if not hero_names:
         raise SimcTalentHeroTreeValidationError('无法获取英雄天赋树，请检查专精和天赋字符串')
     return hero_names
+
+
+def _resolve_simc_talent_branch_and_hero_tree(spec, talent, *, use_ptr=None, prefer_use_ptr=False):
+    matches = {}
+    for branch in ((False, True) if use_ptr is None else (use_ptr, not use_ptr)):
+        try:
+            matches[branch] = _validate_simc_talent_hero_tree(spec, talent, use_ptr=branch)
+        except SimcTalentHeroTreeValidationError:
+            continue
+        if use_ptr is not None:
+            if branch == use_ptr:
+                return matches[branch], branch
+            label = 'PTR' if branch else '正式服'
+            raise SimcTalentHeroTreeValidationError(
+                f'无法获取英雄天赋树，该字符串可在{label}解析，请切换分支或选择自动识别')
+    if not matches:
+        raise SimcTalentHeroTreeValidationError('无法获取英雄天赋树，请检查专精和天赋字符串（正式服与 PTR 均无法解析）')
+    branch = prefer_use_ptr if prefer_use_ptr in matches else next(iter(matches))
+    return matches[branch], branch
 
 
 def _simc_spec_visual(spec, class_name=''):

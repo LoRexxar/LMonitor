@@ -108,14 +108,13 @@ def observed_version(version):
 def candidate_snapshot(config, profile, talent, apl, scene, baseline, stage, agent_probe=False):
     if agent_probe:
         # 只从公开原方案取得已授权的同树 APL 变体，候选本身不取得选择权限。
-        from botend.services.simc_reference import PTR_TALENT_PREFIXES
         base = SimcTalentString.objects.get(pk=baseline)
         frozen = sim.snapshot(config, profile, base, apl, scene)
         prefix = SimcTalentString.SCENE_PREFIXES[int(config.use_ptr)]
         key = prefix + str(apl.pk) + ':' + sha256(talent.talent.encode()).hexdigest()
         if (not talent.is_system or not talent.is_active or talent.owner_user_id is not None
                 or sim.canonical_simc_profile_key(talent.spec, '') != config.spec_key
-                or (talent.system_key or '').startswith(PTR_TALENT_PREFIXES) != config.use_ptr
+                or talent.is_ptr != config.use_ptr
                 or talent.default_apl_id not in (None, apl.pk)
                 or not re.fullmatch(r'[A-Za-z0-9+/]{26,2000}', talent.talent)
                 or [hero_subtree_name_zh(h) for h in talent.hero_talent_names] !=

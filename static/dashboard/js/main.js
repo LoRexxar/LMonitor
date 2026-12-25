@@ -1805,6 +1805,8 @@ function loadSimcTalentStrings(page = simcTalentStringPage) {
     const list = document.getElementById('simc-talent-string-list');
     if (!list) return;
     const spec = document.getElementById('simc-talent-string-spec-filter')?.value || '';
+    const currentBranch = () => document.getElementById('simc-talent-string-branch-filter')?.value || '';
+    const branch = currentBranch();
     simcTalentStringListController?.abort();
     const controller = new AbortController();
     simcTalentStringListController = controller;
@@ -1812,12 +1814,13 @@ function loadSimcTalentStrings(page = simcTalentStringPage) {
     const isCurrent = () => generation === simcTalentStringListGeneration
         && !controller.signal.aborted
         && requestedPage === simcTalentStringPage
+        && branch === currentBranch()
         && spec === (document.getElementById('simc-talent-string-spec-filter')?.value || '');
     window.simcTalentStringRows = {};
     list.setAttribute('aria-busy', 'true');
     list.innerHTML = '<p role="status" class="py-6 text-center text-sm text-slate-400">加载中...</p>';
     document.getElementById('simc-talent-string-pagination')?.replaceChildren();
-    return fetch('/api/simc-talent-string/?' + new URLSearchParams({ spec, page: requestedPage, page_size: simcTalentStringPageSize }), { signal: controller.signal, headers: { 'X-CSRFToken': getCSRFToken() } })
+    return fetch('/api/simc-talent-string/?' + new URLSearchParams({ spec, page: requestedPage, page_size: simcTalentStringPageSize, ...(branch ? { branch } : {}) }), { signal: controller.signal, headers: { 'X-CSRFToken': getCSRFToken() } })
         .then(async response => {
             const payload = await response.json();
             if (!isCurrent()) return;
@@ -1830,7 +1833,7 @@ function loadSimcTalentStrings(page = simcTalentStringPage) {
         simcTalentStringPage = Number(pagination.page) || requestedPage;
         list.setAttribute('aria-busy', 'false');
         renderSimcTalentStringPagination(pagination);
-        list.innerHTML = rows.length ? `<table class="min-w-full text-sm"><thead><tr class="border-b text-left text-xs text-slate-500"><th class="px-3 py-2">名称</th><th class="px-3 py-2">专精</th><th class="px-3 py-2">英雄天赋树</th><th class="px-3 py-2">来源</th><th class="px-3 py-2 text-right">操作</th></tr></thead><tbody>${rows.map(row => { const heroNames = (row.hero_talent_names || []).join('、') || '未解析'; const simulator = row.talent_simulator_url ? `<a href="${escapeHtml(row.talent_simulator_url)}" target="_blank" rel="noopener noreferrer" class="mr-2 text-violet-600">天赋模拟器</a>` : ''; return `<tr class="border-b"><td class="px-3 py-3 font-medium">${escapeHtml(row.display_name || row.name)}</td><td class="px-3 py-3">${escapeHtml(row.label || `${row.spec_label} · ${row.class_label || ''}`.replace(/ · $/, '') || row.spec)}</td><td class="px-3 py-3 text-slate-600">${escapeHtml(heroNames)}</td><td class="px-3 py-3 text-xs text-slate-500">${row.is_ptr_reference ? 'PTR 仅资料 · 不可模拟' : (row.is_system ? '系统资源' : '个人资源')}</td><td class="px-3 py-3 text-right whitespace-nowrap">${simulator}<button type="button" data-talent-string-action="view" data-talent-string-id="${row.id}" class="mr-2 text-slate-600">查看</button><button type="button" data-talent-string-action="copy-code" data-talent-string-id="${row.id}" class="mr-2 text-blue-600">复制字符串</button>${row.can_edit ? `<button type="button" data-talent-string-action="edit" data-talent-string-id="${row.id}" class="mr-2 text-blue-600">编辑</button>` : ''}${row.can_delete ? `<button type="button" data-talent-string-action="delete" data-talent-string-id="${row.id}" class="text-red-600">删除</button>` : ''}</td></tr>`; }).join('')}</tbody></table>` : '<p class="py-6 text-center text-sm text-slate-400">暂无天赋字符串</p>';
+        list.innerHTML = rows.length ? `<table class="min-w-full text-sm"><thead><tr class="border-b text-left text-xs text-slate-500"><th class="px-3 py-2">名称</th><th class="px-3 py-2">专精</th><th class="px-3 py-2">英雄天赋树</th><th class="px-3 py-2">来源</th><th class="px-3 py-2 text-right">操作</th></tr></thead><tbody>${rows.map(row => { const heroNames = (row.hero_talent_names || []).join('、') || '未解析'; const simulator = row.talent_simulator_url ? `<a href="${escapeHtml(row.talent_simulator_url)}" target="_blank" rel="noopener noreferrer" class="mr-2 text-violet-600">天赋模拟器</a>` : ''; return `<tr class="border-b"><td class="px-3 py-3 font-medium">${escapeHtml(row.display_name || row.name)}${row.use_ptr ? '<span class="ml-1.5 inline-flex rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">PTR</span>' : ''}</td><td class="px-3 py-3">${escapeHtml(row.label || `${row.spec_label} · ${row.class_label || ''}`.replace(/ · $/, '') || row.spec)}</td><td class="px-3 py-3 text-slate-600">${escapeHtml(heroNames)}</td><td class="px-3 py-3 text-xs text-slate-500">${row.is_ptr_reference ? 'PTR 仅资料 · 不可模拟' : (row.is_system ? '系统资源' : '个人资源')}</td><td class="px-3 py-3 text-right whitespace-nowrap">${simulator}<button type="button" data-talent-string-action="view" data-talent-string-id="${row.id}" class="mr-2 text-slate-600">查看</button><button type="button" data-talent-string-action="copy-code" data-talent-string-id="${row.id}" class="mr-2 text-blue-600">复制字符串</button>${row.can_edit ? `<button type="button" data-talent-string-action="edit" data-talent-string-id="${row.id}" class="mr-2 text-blue-600">编辑</button>` : ''}${row.can_delete ? `<button type="button" data-talent-string-action="delete" data-talent-string-id="${row.id}" class="text-red-600">删除</button>` : ''}</td></tr>`; }).join('')}</tbody></table>` : '<p class="py-6 text-center text-sm text-slate-400">暂无天赋字符串</p>';
             rows.forEach(row => { if (!window.simcTalentStringRows) window.simcTalentStringRows = {}; window.simcTalentStringRows[row.id] = row; });
         }).catch(error => {
             if (!isCurrent()) return;
@@ -1846,7 +1849,14 @@ function simcTalentStringOpenEditor(row = null) {
     const body = document.getElementById('simc-dialog-body');
     if (!title || !body) return;
     title.textContent = row ? '编辑天赋字符串' : '新增天赋字符串';
-    body.innerHTML = `<div class="space-y-4"><div class="grid gap-3 sm:grid-cols-2"><label class="text-sm">名称<input id="simc-talent-string-name" class="mt-1 w-full rounded-lg border px-3 py-2" value="${escapeHtml(row?.name || '')}"></label><label class="text-sm">专精（可选，留空自动识别）<select id="simc-talent-string-spec" class="mt-1 w-full rounded-lg border px-3 py-2"></select></label></div><label class="block text-sm">天赋字符串<textarea id="simc-talent-string-talent" rows="5" class="mt-1 w-full rounded-lg border px-3 py-2 font-mono text-xs">${escapeHtml(row?.talent || '')}</textarea></label><div class="flex justify-end gap-2"><button type="button" id="simc-talent-string-cancel" class="rounded-lg border bg-white px-3 py-2 text-sm">取消</button><button type="button" id="simc-talent-string-save" class="rounded-lg bg-blue-600 px-3 py-2 text-sm text-white">保存</button></div></div>`;
+    body.innerHTML = `<div class="space-y-4"><div class="grid gap-3 sm:grid-cols-2"><label class="text-sm">名称<input id="simc-talent-string-name" class="mt-1 w-full rounded-lg border px-3 py-2" value="${escapeHtml(row?.name || '')}"></label><label class="text-sm">专精（可选，留空自动识别）<select id="simc-talent-string-spec" class="mt-1 w-full rounded-lg border px-3 py-2"></select></label></div><label class="block text-sm">版本分支
+        <select id="simc-talent-string-branch" class="mt-1 w-full rounded-lg border px-3 py-2">
+            <option value="auto">自动识别（推荐）</option>
+            <option value="live">正式服</option>
+            <option value="ptr">PTR</option>
+        </select>
+    </label><label class="block text-sm">天赋字符串<textarea id="simc-talent-string-talent" rows="5" class="mt-1 w-full rounded-lg border px-3 py-2 font-mono text-xs">${escapeHtml(row?.talent || '')}</textarea></label><div class="flex justify-end gap-2"><button type="button" id="simc-talent-string-cancel" class="rounded-lg border bg-white px-3 py-2 text-sm">取消</button><button type="button" id="simc-talent-string-save" class="rounded-lg bg-blue-600 px-3 py-2 text-sm text-white">保存</button></div></div>`;
+    body.querySelector('#simc-talent-string-branch').value = row ? (row.use_ptr ? 'ptr' : 'live') : 'auto';
     loadSimcSpecOptions().then(rows => {
         const specSelect = body.querySelector('#simc-talent-string-spec');
         if (!specSelect) return;
@@ -1870,6 +1880,8 @@ async function parseSimcTalentStringResponse(response) {
 
 async function saveSimcTalentString() {
     const payload = { name: document.getElementById('simc-talent-string-name').value.trim(), spec: document.getElementById('simc-talent-string-spec').value, talent: document.getElementById('simc-talent-string-talent').value.trim() };
+    const branch = document.getElementById('simc-talent-string-branch')?.value || 'auto';
+    payload.use_ptr = branch === 'auto' ? 'auto' : branch === 'ptr';
     if (!payload.name || !payload.talent) return showMessage('请填写名称和天赋字符串', 'error');
     if (simcTalentStringEditId) payload.id = simcTalentStringEditId;
     try {
@@ -1901,10 +1913,11 @@ function bindSimcTalentStringControls() {
     document.getElementById('simc-talent-string-refresh')?.addEventListener('click', loadSimcTalentStrings);
     document.getElementById('simc-talent-string-add')?.addEventListener('click', () => simcTalentStringOpenEditor());
     specFilter.addEventListener('change', () => loadSimcTalentStrings(1));
+    document.getElementById('simc-talent-string-branch-filter')?.addEventListener('change', () => loadSimcTalentStrings(1));
     document.addEventListener('click', async event => {
         const button = event.target.closest('[data-talent-string-action]'); if (!button) return;
         const id = Number(button.dataset.talentStringId); const row = window.simcTalentStringRows?.[id]; const action = button.dataset.talentStringAction;
-        if (action === 'view') { openSimcWorkbenchDialog('talent-string-view', row || {}); document.getElementById('simc-dialog-title').textContent = row?.display_name || row?.name || '天赋字符串'; const body = document.getElementById('simc-dialog-body'); body.innerHTML = `<div class="space-y-4"><div class="text-sm text-slate-600">${escapeHtml(row?.spec_label || row?.spec || '')} · 英雄天赋树：${escapeHtml((row?.hero_talent_names || []).join('、') || '未解析')}</div><div data-talent-thumbnail-view class="overflow-hidden rounded-xl"></div><pre class="max-h-[55vh] overflow-auto rounded-lg bg-slate-900 p-4 text-xs text-slate-100 whitespace-pre-wrap break-all">${escapeHtml(row?.talent || '')}</pre>${row?.talent_simulator_url ? `<a href="${escapeHtml(row.talent_simulator_url)}" target="_blank" rel="noopener noreferrer" class="inline-flex rounded-lg bg-violet-600 px-3 py-2 text-sm text-white">在天赋模拟器中打开</a>` : ''}</div>`; mountTalentThumbnail(body.querySelector('[data-talent-thumbnail-view]'), row?.talent || '', row?.use_ptr ? 'ptr' : 'retail'); return; }
+        if (action === 'view') { openSimcWorkbenchDialog('talent-string-view', row || {}); document.getElementById('simc-dialog-title').textContent = row?.display_name || row?.name || '天赋字符串'; const body = document.getElementById('simc-dialog-body'); body.innerHTML = `<div class="space-y-4"><div class="text-sm text-slate-600">${escapeHtml(row?.spec_label || row?.spec || '')} · ${row?.use_ptr ? 'PTR' : '正式服'} · 英雄天赋树：${escapeHtml((row?.hero_talent_names || []).join('、') || '未解析')}</div><div data-talent-thumbnail-view class="overflow-hidden rounded-xl"></div><pre class="max-h-[55vh] overflow-auto rounded-lg bg-slate-900 p-4 text-xs text-slate-100 whitespace-pre-wrap break-all">${escapeHtml(row?.talent || '')}</pre>${row?.talent_simulator_url ? `<a href="${escapeHtml(row.talent_simulator_url)}" target="_blank" rel="noopener noreferrer" class="inline-flex rounded-lg bg-violet-600 px-3 py-2 text-sm text-white">在天赋模拟器中打开</a>` : ''}</div>`; mountTalentThumbnail(body.querySelector('[data-talent-thumbnail-view]'), row?.talent || '', row?.use_ptr ? 'ptr' : 'retail'); return; }
         if (action === 'edit') return simcTalentStringOpenEditor(row);
         if (action === 'copy-code') {
             if (!row?.talent) return showMessage('天赋字符串为空', 'error');

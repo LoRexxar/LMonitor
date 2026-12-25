@@ -321,7 +321,88 @@ class SimcWorkerTaskRunLifecycleTests(TestCase):
 class SimcTalentStringSaveTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='talent_string_user', password='pwd')
+        group = DashboardUserGroup.objects.create(name='天赋字符串测试', permission_codes=['simc.workflow'], is_active=True)
+        DashboardUserGroupMembership.objects.create(user=self.user, group=group)
         self.client.force_login(self.user)
+
+    def save_talent(self, **fields):
+        send = self.client.put if 'id' in fields else self.client.post
+        return send('/api/simc-talent-string/', data={'name': '天赋', 'talent': 'VALID_CODE', **fields},
+                    content_type='application/json')
+
+    @patch('botend.dashboard.api._hero_subtree_name_from_table', return_value='山丘领主')
+    @patch('botend.dashboard.api.TalentBuildCodeService.build_api_view')
+    def test_detect_ptr_header_and_reject_wrong_branch(self, parse, hero):
+        def ptr_only(**kwargs):
+            if kwargs['version_key'] != 'ptr':
+                return {}
+            return {'talent_render_model': {'trees': [{'tree_type': 'hero', 'nodes': [
+                {'tree_type': 'hero', 'db2_subtree_id': 61, 'selected': True}]}]}}
+        parse.side_effect = ptr_only
+        code = 'CcE' + 'A' * 24  # 序列化版本 2，专精 71。
+        result = self.save_talent(talent=code).json()
+        self.assertEqual([c.kwargs['version_key'] for c in parse.call_args_list], ['retail', 'ptr'])
+        self.assertEqual(result['data']['spec'], 'warrior_arms')
+        self.assertTrue(result['data']['use_ptr'])
+        self.assertTrue(SimcTalentString.objects.get().use_ptr)
+        self.assertIn('version=ptr', result['data']['talent_simulator_url'])
+        self.assertIn('自动识别为 PTR', result['message'])
+        self.assertEqual(hero.call_args.kwargs['branch'], 'ptr')
+        rejected = self.save_talent(talent=code, use_ptr=False)
+        self.assertEqual(rejected.status_code, 400)
+        self.assertRegex(rejected.json()['error'], '无法获取英雄天赋树.*PTR')
+        self.assertEqual(SimcTalentString.objects.count(), 1)
+
+    @patch('botend.dashboard.api._resolve_simc_talent_hero_names')
+    def test_auto_branch_and_edit_preference(self, resolve):
+        resolve.side_effect = lambda spec, talent, use_ptr: [] if use_ptr else ['山丘领主']
+        live = self.save_talent(spec='warrior_arms', use_ptr='auto').json()['data']
+        self.assertFalse(live['use_ptr'])
+        resolve.side_effect = lambda spec, talent, use_ptr: ['巨神兵'] if use_ptr else ['山丘领主']
+        self.assertFalse(self.save_talent(spec='warrior_arms').json()['data']['use_ptr'])
+        ptr = self.save_talent(spec='warrior_arms', use_ptr=True).json()['data']
+        self.assertTrue(ptr['use_ptr'])
+        saved = self.save_talent(id=ptr['id'], use_ptr='auto').json()['data']
+        self.assertTrue(saved['use_ptr'])
+        self.assertEqual(saved['hero_talent_names'], ['巨神兵'])
+        changed = self.save_talent(id=ptr['id'], use_ptr='live').json()['data']
+        self.assertFalse(changed['use_ptr'])
+        self.assertNotIn('version=ptr', changed['talent_simulator_url'])
+        self.assertEqual(self.save_talent(spec='warrior_arms', use_ptr='other').status_code, 400)
+
+    def test_ptr_filters_include_personal_and_legacy_prefixes(self):
+        def create(key=None, ptr=False):
+            return SimcTalentString.objects.create(
+                name=key or '个人', talent='CODE', spec='warrior_arms', is_system=bool(key),
+                owner_user_id=None if key else self.user.id, system_key=key, use_ptr=ptr)
+        manual, legacy, upstream = create(ptr=True), create('wcl_ptr:test'), create('simc_upstream:live:test')
+        def ids(path):
+            return {r['id']: r['use_ptr'] for r in self.client.get('/api/simc-talent-string' + path).json()['data']}
+        ptr = {manual.pk: True, legacy.pk: True}
+        for suffix in ('/?branch=ptr', '/?use_ptr=true', '-candidates/?use_ptr=1'):
+            self.assertEqual(ids(suffix), ptr)
+        for suffix in ('/?branch=live', '/?use_ptr=0', '-candidates/'):
+            self.assertEqual(ids(suffix), {upstream.pk: False})
+
+    def test_personal_ptr_talent_cannot_run_on_live(self):
+        from botend.services.simc_task_service import TaskCreationError, _check_resource_specs
+        with self.assertRaisesRegex(TaskCreationError, '正式服/PTR 分支不一致'):
+            _check_resource_specs(
+                SimcProfile(spec='arms', class_name='warrior', use_ptr=False),
+                SimcApl(spec='warrior_arms', is_system=False), SimcContentTemplate(spec='default'),
+                SimcTalentString(spec='warrior_arms', owner_user_id=self.user.pk, use_ptr=True))
+
+    def test_ptr_backfill_is_repeatable(self):
+        from django.apps import apps
+        from django.db import connection
+        migration = importlib.import_module('botend.migrations.0326_simctalentstring_use_ptr')
+        keys = ['simc_upstream:ptr:a', 'wcl_ptr:b', 'ptr_prepared:c', 'simc_upstream:live:d', None]
+        for key in keys:
+            SimcTalentString.objects.create(name='旧天赋', talent='CODE', system_key=key)
+        for _ in range(2):
+            migration.backfill_ptr(apps, SimpleNamespace(connection=connection))
+            self.assertCountEqual(
+                SimcTalentString.objects.filter(use_ptr=True).values_list('system_key', flat=True), keys[:3])
 
     @patch('botend.dashboard.api.TalentBuildCodeService.build_api_view')
     def test_create_rejects_talent_string_without_resolved_hero_tree(self, build_api_view):

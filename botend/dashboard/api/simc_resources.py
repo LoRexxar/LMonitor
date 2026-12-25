@@ -144,7 +144,8 @@ from botend.services.simc_benchmark_execution import (
 from botend.services.simc_task_service import TaskValidationUnavailable
 
 
-from ._shared import SIMC_SPEC_DB_IDENTITIES, SIMC_SPEC_OPTIONS, SIMC_SPEC_VALUES, SimcCatalogPermissionMixin, SimcTalentHeroTreeValidationError, WOW_SIMC_CLASS_NAMES, _canonical_simc_spec, _detect_simc_talent_spec, _is_simc_admin, _simc_class_label, _simc_spec_label, _simc_spec_visual, _validate_simc_talent_hero_tree
+from ._shared import SIMC_SPEC_DB_IDENTITIES, SIMC_SPEC_OPTIONS, SIMC_SPEC_VALUES, SimcCatalogPermissionMixin, SimcTalentHeroTreeValidationError, WOW_SIMC_CLASS_NAMES, _canonical_simc_spec, _detect_simc_talent_spec, _is_simc_admin, _simc_class_label, _simc_spec_label, _simc_spec_visual, _resolve_simc_talent_branch_and_hero_tree
+from botend.services.simc_reference import ptr_talents
 from .simc_benchmarks import _benchmark_resource_spec_key
 
 
@@ -2100,9 +2101,7 @@ class SimcTalentStringAPIView(DashboardPermissionRequiredMixin, View):
     @staticmethod
     def _row(row, request):
         is_system = bool(row.is_system)
-        use_ptr = is_system and (row.system_key or '').startswith((
-            'simc_upstream:ptr:', 'wcl_ptr:', SimcTalentString.PTR_PREPARED_PREFIX,
-        ))
+        use_ptr = row.is_ptr
         cls, spec = SIMC_SPEC_DB_IDENTITIES.get(row.spec, ('', ''))
         talent_query = {'class': cls, 'spec': spec, 'code': row.talent}
         if use_ptr:
@@ -2127,6 +2126,16 @@ class SimcTalentStringAPIView(DashboardPermissionRequiredMixin, View):
         }
 
     @staticmethod
+    def _branch(value):
+        if value in (None, '', 'auto'):
+            return None
+        if value is True or value == 'ptr':
+            return True
+        if value is False or value == 'live':
+            return False
+        raise SimcTalentHeroTreeValidationError('版本分支无效，请选择自动识别、正式服或 PTR')
+
+    @staticmethod
     def _default_apl(raw_id, spec):
         if raw_id in (None, ''):
             return None
@@ -2137,7 +2146,7 @@ class SimcTalentStringAPIView(DashboardPermissionRequiredMixin, View):
         except (TypeError, ValueError):
             apl = None
         if apl is None or _benchmark_resource_spec_key(apl) != spec:
-            raise ValueError('默认 APL 不存在、不可选，或与天赋专精不一致')
+            raise SimcTalentHeroTreeValidationError('默认 APL 不存在、不可选，或与天赋专精不一致')
         return apl
 
     @staticmethod
@@ -2159,6 +2168,13 @@ class SimcTalentStringAPIView(DashboardPermissionRequiredMixin, View):
         spec = str(request.GET.get('spec') or '').strip().lower()
         if spec:
             rows = rows.filter(spec=spec)
+        branch = (request.GET.get('branch') or request.GET.get('use_ptr') or '').lower()
+        if branch in ('ptr', '1', 'true'):
+            rows = rows.filter(ptr_talents())
+        elif branch in ('live', '0', 'false'):
+            rows = rows.exclude(ptr_talents())
+        elif branch:
+            return JsonResponse({'success': False, 'error': '版本分支无效'}, status=400)
         try:
             page = int(request.GET.get('page', 1))
             page_size = int(request.GET.get('page_size', 25))
@@ -2192,21 +2208,24 @@ class SimcTalentStringAPIView(DashboardPermissionRequiredMixin, View):
             talent = str(data.get('talent') or '').strip()
             if not name or not talent:
                 return JsonResponse({'success': False, 'error': '名称和天赋字符串不能为空'}, status=400)
+            requested = self._branch(data.get('use_ptr'))
             if not spec:
-                spec = _detect_simc_talent_spec(talent)
+                spec = _detect_simc_talent_spec(talent, use_ptr=requested)
                 if not spec:
                     return JsonResponse({'success': False, 'error': '无法根据天赋字符串识别专精，请手动选择专精'}, status=400)
             if spec not in SIMC_SPEC_VALUES:
                 return JsonResponse({'success': False, 'error': '必须选择有效的专精'}, status=400)
             default_apl = self._default_apl(data.get('default_apl_id'), spec)
-            hero_talent_names = _validate_simc_talent_hero_tree(spec, talent)
+            hero_talent_names, use_ptr = _resolve_simc_talent_branch_and_hero_tree(
+                spec, talent, use_ptr=requested)
             row = SimcTalentString.objects.create(
                 name=name[:200], spec=spec, talent=talent[:2000],
                 default_apl=default_apl,
-                hero_talent_names=hero_talent_names,
+                hero_talent_names=hero_talent_names, use_ptr=use_ptr,
                 owner_user_id=request.user.id, is_active=True, is_selectable=True,
             )
-            return JsonResponse({'success': True, 'message': '天赋字符串已创建', 'data': self._row(row, request)})
+            message = '天赋字符串已创建' + ('（已自动识别为 PTR）' if requested is None and use_ptr else '')
+            return JsonResponse({'success': True, 'message': message, 'data': self._row(row, request)})
         except json.JSONDecodeError:
             return JsonResponse({'success': False, 'error': '无效的JSON数据'}, status=400)
         except SimcTalentHeroTreeValidationError as exc:
@@ -2223,19 +2242,26 @@ class SimcTalentStringAPIView(DashboardPermissionRequiredMixin, View):
             name = str(data.get('name', row.name) or '').strip()
             spec = str(data.get('spec', row.spec) or '').strip().lower()
             talent = str(data.get('talent', row.talent) or '').strip()
+            requested = self._branch(data.get('use_ptr'))
+            if not spec and talent:
+                spec = _detect_simc_talent_spec(talent, use_ptr=requested)
             if not name or not spec or not talent or spec not in SIMC_SPEC_VALUES:
                 return JsonResponse({'success': False, 'error': '名称、有效专精和天赋字符串不能为空'}, status=400)
             default_apl = self._default_apl(
                 data.get('default_apl_id') if 'default_apl_id' in data else row.default_apl_id,
                 spec,
             )
-            hero_talent_names = _validate_simc_talent_hero_tree(spec, talent)
+            hero_talent_names, row.use_ptr = _resolve_simc_talent_branch_and_hero_tree(
+                spec, talent, use_ptr=requested, prefer_use_ptr=row.is_ptr)
+            if not row.use_ptr and row.is_ptr:
+                return JsonResponse({'success': False, 'error': 'PTR 系统标识的天赋不能改为正式服'}, status=400)
             row.name, row.spec, row.talent, row.default_apl = name[:200], spec, talent[:2000], default_apl
             row.hero_talent_names = hero_talent_names
             if 'is_active' in data: row.is_active = bool(data['is_active'])
             if 'is_selectable' in data: row.is_selectable = bool(data['is_selectable'])
             row.save()
-            return JsonResponse({'success': True, 'message': '天赋字符串已更新', 'data': self._row(row, request)})
+            message = '天赋字符串已更新' + ('（已自动识别为 PTR）' if requested is None and row.use_ptr else '')
+            return JsonResponse({'success': True, 'message': message, 'data': self._row(row, request)})
         except SimcTalentHeroTreeValidationError as exc:
             return JsonResponse({'success': False, 'error': str(exc)}, status=400)
         except (TypeError, ValueError, json.JSONDecodeError):
@@ -2264,15 +2290,15 @@ class SimcTalentStringCandidatesAPIView(DashboardPermissionRequiredMixin, View):
         ).exclude(SimcTalentString.scene_candidates())
         if request.GET.get('use_ptr') in ('1', 'true'):
             queryset = queryset.exclude(models.Q(system_key__startswith='simc_upstream:') &
-                                         ~models.Q(system_key__startswith='simc_upstream:ptr:'))
+                                         ~ptr_talents())
         else:
-            queryset = queryset.exclude(system_key__startswith=SimcTalentString.PTR_PREPARED_PREFIX)
+            queryset = queryset.exclude(ptr_talents())
         if spec:
             queryset = queryset.filter(spec=spec)
         rows = apply_talent_display_names(list(queryset))
         return JsonResponse({'success': True, 'data': [{
             'id': row.id, 'name': row.name, 'display_name': row.display_name,
-            'spec': row.spec, 'talent': row.talent,
+            'spec': row.spec, 'talent': row.talent, 'use_ptr': row.is_ptr,
             'hero_talent_names': row.hero_talent_names, 'is_system': row.is_system,
         } for row in rows]})
 

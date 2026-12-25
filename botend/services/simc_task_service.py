@@ -766,9 +766,9 @@ def _check_resource_specs(profile, apl, template, talent=None, *, allow_live_apl
         if canonical_spec and (talent_spec != profile_spec or (profile_class and talent_class and talent_class != profile_class)):
             raise TaskCreationError('天赋字符串专精与玩家配置专精不一致')
         system_key = talent.system_key or ''
-        if talent.is_system and system_key.startswith(('simc_upstream:', 'wcl_ptr:', talent.PTR_PREPARED_PREFIX)):
-            if system_key.startswith(('simc_upstream:ptr:', 'wcl_ptr:', talent.PTR_PREPARED_PREFIX)) != profile.use_ptr:
-                raise TaskCreationError('默认天赋与玩家配置的正式服/PTR 分支不一致')
+        branch_bound = talent.is_ptr or (talent.is_system and system_key.startswith('simc_upstream:'))
+        if branch_bound and talent.is_ptr != profile.use_ptr:
+            raise TaskCreationError('默认天赋与玩家配置的正式服/PTR 分支不一致')
         if apl.source == SimcApl.SOURCE_PTR_PREPARED and not apl.ptr_prepared_allows_talent(talent.talent):
             raise TaskCreationError('此 PTR 归一化 APL 尚未验证所选天赋，请选择已验证的天赋或其他 APL')
 

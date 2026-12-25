@@ -2253,8 +2253,15 @@ class SimcProfile(models.Model):
 class SimcTalentString(models.Model):
     """可独立选择、按专精归属的 SimC 天赋字符串资源。"""
     PTR_PREPARED_PREFIX = 'ptr_prepared:'
+    PTR_SYSTEM_KEY_PREFIXES = ('simc_upstream:ptr:', 'wcl_ptr:', PTR_PREPARED_PREFIX)
     PTR_REFERENCE_PREFIX = SimcProfile.PTR_REFERENCE_PREFIX
     SCENE_PREFIXES = ('scene:', 'wcl_ptr:scene:')
+
+    use_ptr = models.BooleanField(default=False, help_text='是否为 PTR 分支天赋字符串')
+
+    @property
+    def is_ptr(self):
+        return bool(self.use_ptr or (self.system_key or '').startswith(self.PTR_SYSTEM_KEY_PREFIXES))
 
     @classmethod
     def scene_candidates(cls):

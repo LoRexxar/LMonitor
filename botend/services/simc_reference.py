@@ -99,11 +99,11 @@ def reference_spec_catalog():
     return groups, by_key
 
 
-PTR_TALENT_PREFIXES = ('simc_upstream:ptr:', 'wcl_ptr:', SimcTalentString.PTR_PREPARED_PREFIX)
+PTR_TALENT_PREFIXES = SimcTalentString.PTR_SYSTEM_KEY_PREFIXES
 
 
 def ptr_talents(prefix=''):
-    condition = Q()
+    condition = Q(**{prefix + 'use_ptr': True})
     for key in PTR_TALENT_PREFIXES:
         condition |= Q(**{prefix + 'system_key__startswith': key})
     return condition
@@ -354,7 +354,7 @@ def reference_context(params, *, timings=None):
         simcreferencepublication__spec_key=key, simcreferencepublication__is_published=True,
         simcreferencepublication__use_ptr=use_ptr,
     ).first() if apl_row else None
-    if talent and (talent.system_key or '').startswith(PTR_TALENT_PREFIXES) != use_ptr:
+    if talent and talent.is_ptr != use_ptr:
         raise Http404('天赋分支已变更')
     if apl and (apl.source in SimcApl.PTR_SOURCES) != use_ptr:
         raise Http404('APL 分支已变更')

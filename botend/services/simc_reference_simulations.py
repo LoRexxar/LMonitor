@@ -183,8 +183,7 @@ def _public_resources(config, profile, talent, apl, published_resources=None):
         if not resource.is_active or not resource.is_selectable or not resource.is_system or resource.owner_user_id is not None:
             raise ValueError('天赋或 APL 已停用或不再公开')
 
-    from botend.services.simc_reference import PTR_TALENT_PREFIXES
-    if ((talent.system_key or '').startswith(PTR_TALENT_PREFIXES) != config.use_ptr
+    if (talent.is_ptr != config.use_ptr
             or (apl.source in SimcApl.PTR_SOURCES) != config.use_ptr):
         raise ValueError('天赋或 APL 与公开分支不一致')
     if apl.source == SimcApl.SOURCE_PTR_PREPARED and not apl.ptr_prepared_allows_talent(talent.talent):

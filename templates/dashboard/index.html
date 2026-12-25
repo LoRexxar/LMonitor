@@ -559,7 +559,7 @@
     <script src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover" defer></script>
     <script src="{% static 'portal/js/talent_tree_thumbnail.js' %}?v=choice-20261217" defer></script>
 <script src="{% static 'dashboard/js/simc_skill_query.js' %}?v=20261210_ptr_names" defer></script>
-<script src="{% static 'dashboard/js/main.js' %}?v=choice-20261217" defer></script>
+<script src="{% static 'dashboard/js/main.js' %}?v=ptr-talent-20261225" defer></script>
     {% if 'content.class-guides' in dashboard_permissions or 'tools.wow-localization' in dashboard_permissions %}
     <link rel="stylesheet" href="{% static 'dashboard/css/class_guides.css' %}?v=20260908_shared_localization">
     <script src="{% static 'dashboard/js/guide_management.js' %}?v=20260909_tag_disclaimers" defer></script>
@@ -1867,7 +1867,7 @@
                             <section class="rounded-2xl border bg-white p-5">
                                 <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                                     <div><h3 class="text-xl font-bold text-slate-900">天赋字符串</h3><p class="mt-1 text-sm text-slate-500">按专精维护可独立选择的天赋字符串；系统资源只读，个人资源可编辑。</p></div>
-                                    <div class="flex flex-wrap gap-2"><button type="button" id="simc-talent-string-add" class="rounded-lg bg-blue-600 px-3 py-2 text-sm text-white"><i class="fas fa-plus mr-1"></i>新增</button><select id="simc-talent-string-spec-filter" class="rounded-lg border px-3 py-2 text-sm"><option value="">全部专精</option></select><button type="button" id="simc-talent-string-refresh" class="rounded-lg bg-slate-100 px-3 py-2 text-sm">刷新</button></div>
+                                    <div class="flex flex-wrap gap-2"><button type="button" id="simc-talent-string-add" class="rounded-lg bg-blue-600 px-3 py-2 text-sm text-white"><i class="fas fa-plus mr-1"></i>新增</button><select id="simc-talent-string-spec-filter" class="rounded-lg border px-3 py-2 text-sm"><option value="">全部专精</option></select><select id="simc-talent-string-branch-filter" aria-label="版本分支" class="rounded-lg border px-3 py-2 text-sm"><option value="">全部版本</option><option value="live">正式服</option><option value="ptr">PTR</option></select><button type="button" id="simc-talent-string-refresh" class="rounded-lg bg-slate-100 px-3 py-2 text-sm">刷新</button></div>
                                 </div>
                                 <div id="simc-talent-string-list" class="mt-4 overflow-x-auto" aria-live="polite"><p class="py-6 text-center text-sm text-slate-500" role="status">打开此页后加载天赋字符串。</p></div>
                                 <div id="simc-talent-string-pagination" class="simc-pagination mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-500" aria-label="天赋字符串分页"></div>
