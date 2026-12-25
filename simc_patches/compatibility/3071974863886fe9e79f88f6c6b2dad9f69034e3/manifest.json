@@ -94,7 +94,7 @@
     {
       "name": "0081-3071974-native-tracing-followup.patch",
       "path": "0081-3071974-native-tracing-followup.patch",
-      "sha256": "6e614dc4825f5936682466d95522a85f4fc0db8f629fa152bd3c667423bc7875"
+      "sha256": "b2205061cf09920a47ea85894f03614f3a336b25f49ddd9dd70e2bbfd93ba243"
     },
     {
       "name": "0082-6555dfd-dual-dbc-scope-contract.patch",

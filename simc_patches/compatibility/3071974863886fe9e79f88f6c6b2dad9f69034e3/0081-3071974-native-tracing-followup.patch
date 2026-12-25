@@ -121,6 +121,21 @@ index ea3e6f99954f35c3739d6f225669d794c5dee493..19bacdcd84a93ad0cbacbe73b4a45b98
  
        if ( p()->talent.tectonic_locus.ok() && t == target )
        {
+@@ -7704,12 +7704,12 @@ struct unbound_flame_t : public evoker_spell_t
+       return static_cast<state_t*>( s );
+     }
+ 
+-    double composite_da_multiplier( const action_state_t* s ) const override
++    damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
+     {
+       auto da = evoker_spell_t::composite_da_multiplier( s );
+ 
+       auto s_ = static_cast<const state_t*>( s );
+-      da *= 1.0 + s_->iridescence;
++      da *= native_damage_factor( 1.0 + s_->iridescence );
+ 
+       return da;
+     }
 diff --git a/engine/class_modules/sc_hunter.cpp b/engine/class_modules/sc_hunter.cpp
 index d641f1255e9e0835d1a821f1f44fef9123cd7a6a..9461d62defb4a46c655df95843c10d5f575752e1 100644
 --- a/engine/class_modules/sc_hunter.cpp
