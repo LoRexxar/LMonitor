@@ -1134,7 +1134,7 @@
     buildFilm.hidden = pixel;
     saveFilm.removeAttribute('download');
     saveFilm.href = $('#downloadFilm').dataset.url;
-    saveFilm.textContent = current.ptr ? '下载攻略视频' : boss.logScene ? '下载战术俯视版' : '下载像素版';
+    saveFilm.textContent = boss.logScene ? '下载战术俯视版' : '下载像素版';
     filmStatus.textContent = '';
     filmBar.hidden = true;
   }
@@ -1159,7 +1159,7 @@
     const real = filmFields.querySelector('[value=real3d]');
     real.disabled = !export3d;
     real.closest('label').hidden = !!boss.logScene || !!current.ptr;
-    $('#filmKind').textContent = current.ptr ? '战术图解' : boss.logScene ? '战术俯视版' : '像素版';
+    $('#filmKind').textContent = boss.logScene ? '战术俯视版' : '像素版';
     filmFields.querySelector(export3d ? '[value=real3d]' : '[value=pixel]').checked = true;
     dismissFilm.textContent = '取消';
     updateDownload();
@@ -1228,7 +1228,10 @@
     $('#full').hidden = !boss.films.full;
     $('#evidence').hidden = !current.ptr;
     $('#evidence').textContent = current.ptr ? 'PTR · ' + boss.evidence + '　' + boss.note : '';
-    $('#basis').textContent = current.ptr ? '手册与 DBC 版本 12.2.0.71601。战术走位为示意。' : '按击杀日志重建，范围与弹道为示意。';
+    $('#basis').textContent = current.ptr
+      ? (boss.films.full ? '实战站位依据日志坐标，范围与弹道为示意。' : '') +
+        '手册推演中的站位和动作仅作示范。手册与 DBC 版本为 12.2.0.71601。'
+      : '按击杀日志重建，范围与弹道为示意。';
     repeat = false;
     if (!teaching || !order(n).length) role = 0;
     $('.mode').hidden = !teaching && !boss.live;
