@@ -506,3 +506,31 @@
 @container (max-width: 740px) {
   .raid3d-team { max-width: 43%; }
 }
+
+.raid-guide .raid3d-unaided {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  cursor: pointer;
+  font-size: 14px;
+  color: #d4e7f3;
+}
+.raid-guide .raid3d-unaided input { accent-color: #60dacb; }
+@container (max-width: 560px) {
+  .raid-guide .raid3d-tools:has([data-compare]:not([hidden])) { max-width: 99%; gap: 1px; }
+  .raid-guide .raid3d-tools:has([data-compare]:not([hidden])) button { padding-inline: 3px; }
+}
+.raid-guide:has(.raid3d-view.unaided .raid3d-practice:not([hidden])) #list [data-task] small {
+  display: none;
+}
+.raid-guide .player:has(.raid3d-view.guided) .replay-center:not(:has(#mediaStatus:not([hidden]))) {
+  align-items: flex-start;
+  padding-left: 2%;
+}
+.raid-guide .player:has(.raid3d-view.comparing) #action { display: none; }
+
+@container (max-width: 560px) {
+  .raid-guide .raid3d-view.comparing .raid3d-tools { gap: 1px; padding: 1px; }
+  .raid-guide .raid3d-view.comparing .raid3d-tools button { padding-inline: 3px; }
+  .raid-guide .raid3d-view.comparing .raid3d-tools [data-style] { display: none; }
+}

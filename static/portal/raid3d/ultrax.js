@@ -173,7 +173,21 @@ export function attachEncounter(engine,level,assignments) {
       if (held) root.position.set(p.x-back*Math.sin(yaw),1.73*zoom+(p.y||0)+.11*Math.sin((p.run||0)*3.4),p.z-back*Math.cos(yaw));
       else root.position.set(spot.x,1.88+.07*Math.sin(sec*3.8),spot.z);
       body.rotation.set(held ? -.32 : 0,yaw,.07*Math.sin(sec*2),'YXZ');
-      body.scale.setScalar(held ? .88*zoom : eggRadius);
+      // 教学特写中让蛋从地面弹到肩后。碰撞仍以原始拾取点、时刻和队员坐标为准。
+      const close=G.lessonLens && held && !G.panels && !walk;
+      const hop=close ? clamp((t-at)/240) : 1;
+      if (close) {
+        root.position.x-=.55*Math.cos(yaw);
+        root.position.z+=.55*Math.sin(yaw);
+        root.position.y+=.24;
+      }
+      if (hop<1) {
+        const ease=hop*(2-hop);
+        root.position.x=spot.x+(root.position.x-spot.x)*ease;
+        root.position.z=spot.z+(root.position.z-spot.z)*ease;
+        root.position.y+=Math.sin(hop*Math.PI)*1.4;
+      }
+      body.scale.setScalar(close ? (eggRadius*(1-hop)+.61*zoom*hop)*clamp((end-t)/180) : held ? .88*zoom : eggRadius);
       shield.visible=t<crack;
       if (shield.visible) {
         shield.children[0].material.uniforms.fracture.value=clamp(1-(crack-t)/900);

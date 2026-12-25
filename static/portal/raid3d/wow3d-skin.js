@@ -1052,7 +1052,8 @@ export async function attachReal3dSkin(engine, scanned, {
     const net = navigator.connection;
     if (!enabled || disposed || document.hidden || signal?.aborted || engine.G.panels ||
         net?.saveData || /^(slow-2g|2g|3g)$/.test(net?.effectiveType) || !canRefine()) return '';
-    const {camera, G} = engine;
+    const {G} = engine;
+    const camera=G.lessonLens || engine.camera;
     const height = renderer.domElement.height;
     const following = G.selected >= 0;
     let best = 0, key = '';
@@ -1160,7 +1161,10 @@ export async function attachReal3dSkin(engine, scanned, {
     const activeNpcs = new Set();
     for (let i = 0; i < scanned.npcEntries.length; i++) {
       const vg = scanned.npcEntries[i].group;
-      if (vg && vg.visible) activeNpcs.add(i);
+      if (vg && vg.visible) {
+        if (engine.G.lessonLens && engine.G.lessonShells?.has(i)) setVoxelChildrenVisible(vg,false);
+        else activeNpcs.add(i);
+      }
     }
     for (const [idx, actor] of npcAssignment.entries()) {
       if (!activeNpcs.has(idx)) {
@@ -1213,7 +1217,15 @@ export async function attachReal3dSkin(engine, scanned, {
       }
       actor.lastPos.copy(vg.position);
       actor.hasLast = true;
+      // 读条末尾蓄力，结算后快速落下并回正。改动模型局部姿势，不移动判定中心。
       const isDead = vg.rotation.x < -0.5;
+      if (i===0 && engine.G.lessonShells) {
+        const cast=engine.G.lessonLens && !isDead && B.casts.find(([a,b,spell,,who])=>
+          who===0 && (spell===1298367 || spell===1295905 || spell===1300751) && a<=simTime && simTime<b+420);
+        const dt=cast ? simTime-cast[1] : -1000;
+        actor.root.rotation.x=dt<0 ? -.074*clamp(1+dt/760,0,1) :
+          -.074*Math.max(0,1-dt/90)+.115*Math.sin(Math.PI*dt/420);
+      }
       const casterId = i === 0 ? 0 : 30 + i;
       const isCasting = (B.casts || []).some(c => c[0] <= simTime && simTime < c[1] && c[4] === casterId && c[5] !== '点名');
       const hit = swingPhase(casterId, simTime, 440, 910);
@@ -1243,6 +1255,11 @@ export async function attachReal3dSkin(engine, scanned, {
       const isDead = Math.abs(vg.rotation.z) > 0.7;
       const isHero = engine.G.mode === 'walk' && engine.G.selected === r.playerId;
 
+      if (engine.G.lessonLens && simDeltaMs>240) {
+        r.actor.smoothYaw=vg.rotation.y;
+        r.actor.smoothSpeed=0;
+        r.actor.hasLast=false;
+      }
       if (isHero) {
         r.actor.smoothYaw = vg.rotation.y;
         r.actor.smoothSpeed = (engine.G.hero?.speed || 0) * 8.0;
@@ -1305,9 +1322,11 @@ export async function attachReal3dSkin(engine, scanned, {
 
   const origRendererRender = renderer.render.bind(renderer);
   renderer.render = function (sc, cam) {
+    const auto=sc===scene && cam===engine.camera;
+    if (auto && !engine.G.panels && engine.G.lessonLens) cam=engine.G.lessonLens;
     if (sc === scene) syncBeforeRender(cam);
     const result = origRendererRender(sc, cam);
-    if (detailReady && enabled && sc === scene && cam === engine.camera) {
+    if (detailReady && enabled && auto) {
       const now = performance.now();
       if (now >= nextCheck) {
         nextCheck = now + 125;

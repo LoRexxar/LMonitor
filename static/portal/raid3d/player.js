@@ -37,12 +37,15 @@ function dispose(engine) {
   engine.renderer.forceContextLoss();
 }
 
-function fullFrame(engine, ctx, time, dt, snap) {
+function fullFrame(engine, ctx, time, dt, snap, lesson, index, second, compare, near) {
   const {G, D, camera, render, badges, phase, signal, bossLabel, kind, jobs} = engine;
   G.time = Math.min(time * 1000, D.duration);
   G.fall = clamp((time * 1000 - D.duration) / 700, 0, 1);
+  if (lesson) lesson.begin(near);
+  else G.lessonLens=null;
   const {poses, v} = render(dt, snap);
   ctx.clearRect(0, 0, width, height);
+  if (lesson?.paint(ctx,poses,v,index,second,compare)) return poses;
   ctx.save();
   badges(ctx, width, height, poses, G, camera);
   ctx.restore();
@@ -89,7 +92,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   const mobile = !exporting && compact();
   const interval = 1000 / (mobile ? 30 : 60);
   const scales = mobile ? [1, 0.7, 0.5] : [1, 0.8, 0.6];
-  let engine, tracks, poses, recorded, resizeObserver, raf = 0, failed = false;
+  let engine, director, tracks, poses, recorded, resizeObserver, raf = 0, failed = false;
   let style = initialStyle === 'pixel' ? 'pixel' : 'real3d';
   let skin = null, skinMod = null, skinLoading = null, baseSceneChildren = null;
   let mode = initialMode ? 1 : 0, chapter = clamp(initialChapter || 0, 0, Math.max(0, boss.rows.length - 1));
@@ -184,7 +187,29 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   const teamText=find('.raid3d-team');
   let team,hazards, landings, avoidance, dead = false, rejoin = false, hitTimer;
   let retryTime = 0, protectedUntil = 0, lastHit = -Infinity, releaseInputs;
-  let audio;
+  let audio, blind=false, compare=false, near=false;
+  let compareButton, angleButton;
+  function unlockSound() {
+    if (!window.AudioContext || audio?.state==='running' || media.muted || !media.volume) return;
+    try {
+      audio ??= new AudioContext();
+      if (audio.state==='suspended') audio.resume().catch(()=>{});
+    } catch { /* 无声播放 */ }
+  }
+  function soundCue(hz) {
+    if (media.muted || !media.volume || audio?.state!=='running') return;
+    const start=audio.currentTime;
+    const note=audio.createOscillator(), gain=audio.createGain();
+    note.type='sine';
+    note.frequency.setValueAtTime(hz,start);
+    note.frequency.exponentialRampToValueAtTime(hz*(hz>400 ? 1.5 : .45),start+.18);
+    gain.gain.setValueAtTime(0,start);
+    gain.gain.linearRampToValueAtTime(media.volume*.085,start+.012);
+    gain.gain.exponentialRampToValueAtTime(.0001,start+.28);
+    note.connect(gain).connect(audio.destination);
+    note.start(start);
+    note.stop(start+.29);
+  }
   // 由走位手势解锁音频，沿用播放器静音设置。反馈音短于一句旁白。
   function impactSound(lethal) {
     if (media.muted || !media.volume || audio?.state !== 'running') return;
@@ -299,7 +324,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     if (skin) return skin;
     if (skinLoading) return skinLoading;
     skinLoading = (async () => {
-      skinMod ??= await import('./wow3d-skin.js?v=live24');
+      skinMod ??= await import('./wow3d-skin.js?v=live25');
       if (!skinMod.supportsReal3d(boss.k)) throw new Error('该首领暂未配置实景模型');
       const scanned = skinMod.scanVoxelScene(engine, baseSceneChildren);
       const attached = await skinMod.attachReal3dSkin(engine, scanned, {
@@ -466,11 +491,16 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         while (i > 0 && t < rows[i].a) i--;
         while (i + 1 < rows.length && t >= rows[i].b) i++;
         const r = rows[i];
-        const time = r.s + (r.e - r.s) * clamp((t - r.a) / (r.b - r.a), 0, 1);
+        const time = director && style==='real3d' ? director.clock(r,i,t) :
+          r.s + (r.e - r.s) * clamp((t - r.a) / (r.b - r.a), 0, 1);
         const cut = drawn !== i && (drawn !== i - 1 || r.skip);
-        poses = fullFrame(engine, ctx, time, dt, seek || !!cut);
+        const guided=director && style==='real3d' && !custom && !G.manual && G.selected<0 && G.mode!=='walk';
+        const second=t-r.a>=r.split;
+        poses = fullFrame(engine, ctx, time, dt, seek || !!cut, guided ? director : null, i, second, compare, near);
         drawn = i;
-        const caption = r.lines[Number(t - r.a >= r.split)];
+        director?.sound(soundCue,guided && !exporting && !media.paused && !media.seeking && !seek && !cut);
+        if (guided) return;
+        const caption = r.lines[Number(second)];
         ctx.save();
         ctx.font = '600 25px "Microsoft YaHei", sans-serif';
         ctx.textAlign = 'center';
@@ -523,22 +553,24 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     if (mode && G.mode === 'walk' && !media.seeking && !dead) {
       const statusTeam=team.text;
       if (teamText.textContent!==statusTeam) teamText.textContent=statusTeam;
-      teamText.hidden=!statusTeam;
+      teamText.hidden=blind || !statusTeam;
       ctx.save();
       const warning = hazards.incoming() || encounterState?.warning || '';
       if (incoming.textContent !== warning) incoming.textContent = warning;
-      incoming.hidden = !warning;
+      incoming.hidden = blind || !warning;
       const status = combat.draw(ctx, poses, !media.paused) || '';
       ctx.restore();
       combatText.hidden = !status;
       if (combatText.textContent !== status) combatText.textContent = status;
       if (guide && !media.paused) {
         ctx.save();
+        // 无提示时只裁掉指引绘制，实际判定、受击、死亡和任务结束仍执行。
+        if (blind) { ctx.beginPath(); ctx.rect(0,0,0,0); ctx.clip(); }
         const text = guide.draw(ctx) || currentTask?.hint;
         ctx.restore();
-        if (text && hint.textContent !== text) hint.textContent = text;
+        if (!blind && text && hint.textContent !== text) hint.textContent = text;
         if (parallel.textContent!==guide.extra) parallel.textContent=guide.extra;
-        parallel.hidden=!guide.extra;
+        parallel.hidden=blind || !guide.extra;
         if (currentTask?.steps) updatePhase();
         updateAction();
         if (guide.result) {
@@ -548,6 +580,19 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       }
     }
     tools.classList.toggle('split-view', Boolean(G.panels));
+    if (compareButton) {
+      root.classList.toggle('guided',Boolean(G.lessonLens));
+      const enable=!mode && !currentTask && style==='real3d';
+      if (compareButton.hidden === enable) compareButton.hidden=!enable;
+      const showAngle=enable && compare;
+      if (angleButton.hidden === showAngle) angleButton.hidden=!showAngle;
+      root.classList.toggle('comparing',showAngle);
+      const label=showAngle ? '返回实录' : '搬蛋对照';
+      if (compareButton.textContent!==label) compareButton.textContent=label;
+      if (!enable) compare=near=false;
+      const title=enable ? '教学镜头' : '自动镜头';
+      if (views.options[0].textContent!==title) views.options[0].textContent=title;
+    }
     tools.classList.toggle('resting', !mobile && !currentTask && !media.paused && now > toolsUntil);
     lastDraw = now;
     snap = false;
@@ -582,6 +627,49 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   function controls() {
     const {G, jobs, picks, ids, kind, classes, specs, Vector3} = engine;
     const point = new Vector3();
+    if (director) {
+      compareButton=document.createElement('button');
+      compareButton.type='button';
+      compareButton.textContent='搬蛋对照';
+      compareButton.title='定位到 01:27，暂停对照撞蛋和吃浪两种失误，播放后回到实际轨迹';
+      compareButton.dataset.compare='';
+      tools.insertBefore(compareButton,walk);
+      angleButton=document.createElement('button');
+      angleButton.type='button';
+      angleButton.hidden=true;
+      angleButton.dataset.angle='';
+      angleButton.textContent='切近景';
+      tools.insertBefore(angleButton,walk);
+      listen(angleButton,'click',()=>{
+        near=!near;
+        angleButton.textContent=near ? '看全局' : '切近景';
+        refresh();
+      });
+      const check=document.createElement('input');
+      check.type='checkbox';
+      check.dataset.unaided='';
+      const label=document.createElement('label');
+      label.className='raid3d-unaided';
+      label.append(check,'无提示练习');
+      picker.querySelector('.raid3d-format').after(label);
+      listen(check,'change',()=>{ blind=check.checked; root.classList.toggle('unaided',blind); });
+      listen(compareButton,'click',()=>{
+        if (mode || currentTask || style!=='real3d') return;
+        if (compare) {
+          compare=near=false;
+          refresh();
+          return;
+        }
+        media.pause();
+        choose('auto');
+        compare=true;
+        angleButton.textContent='切近景';
+        media.currentTime=director.compareTime;
+        refresh();
+      });
+      listen(media,'play',()=>{ compare=false; unlockSound(); });
+      listen(media,'seeking',()=>{ if (Math.abs(media.currentTime-director.compareTime)>.08) compare=near=false; });
+    }
     for (const [index, role] of jobs.entries()) {
       const members = ids.filter(id => kind(id) === index);
       const group = document.createElement('optgroup');
@@ -671,6 +759,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       guide = currentTask = null;
       practice.hidden = true;
       release();
+      compare=near=false;
       custom = value !== 'auto';
       G.focus = G.focusId = null;
       G.wellView = 1;
@@ -687,12 +776,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       if (dead) return;
       if (G.mode === 'walk') return choose('auto');
       if (!mode) onRequireFull?.();
-      if (window.AudioContext) {
-        try {
-          audio ??= new AudioContext();
-          if (audio.state === 'suspended') audio.resume().catch(() => {});
-        } catch { /* 不支持音效时仍可走位 */ }
-      }
+      unlockSound();
       if (!custom || !ids.includes(G.selected) || views.value !== String(G.selected)) return openPicker();
       const id = G.selected;
       engine.join();
@@ -721,7 +805,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     }
     function pick(e) {
       const bounds = stage.getBoundingClientRect();
-      const cameras = G.panels || [engine.camera];
+      const cameras = G.panels || [G.lessonLens || engine.camera];
       const paneW = bounds.width / cameras.length;
       let target = -1, distance = clamp(bounds.width / 62, 11, 22);
       // 把日志中的位置投影到当前相机，分屏时分别命中左右两个视口。
@@ -952,7 +1036,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       } else onRole(role,groups,item.id);
       locating = media.seeking;
       practice.querySelector('b').textContent = item.actor + ' 号 · ' + group.label;
-      hint.textContent = item.hint;
+      hint.textContent = blind ? '无提示练习' : item.hint;
       practice.hidden = false;
       updateAction();
     }
@@ -1113,10 +1197,12 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       return;
     }
     onProgress('正在加载战斗轨迹…');
-    const [module, data, encounter] = await Promise.all([
+    const sampleLesson=boss.k===78 && difficulty==='mythic' && Boolean(boss.cycles);
+    const [module, data, encounter, lesson] = await Promise.all([
       import('./' + difficulty + '-' + boss.k + ([50,78].includes(boss.k) ? '.js?v=live24' : '.js?v=live10')),
       loadTracks(trackResponse),
-      boss.k === 78 ? import('./ultrax.js?v=live24') : null,
+      boss.k === 78 ? import('./ultrax.js?v=live25') : null,
+      sampleLesson ? import('./ultrax-director.js?v=live25') : null,
     ]);
     if (signal.aborted) return;
     if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== (boss.clipCount ?? boss.rows.length))
@@ -1143,6 +1229,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     hazards = createHazards(tracks, engine);
     assignments = buildAssignments(tracks,engine,hazards.waves,hazards.zones);
     encounterState = encounter?.attachEncounter(engine,difficulty,assignments);
+    director=lesson?.createDirector(engine,assignments,boss);
     combat = createCombat(tracks, engine);
     team=engine.G.team=createTeam(engine,assignments,hazards,landings,recorded);
     avoidance.bind(assignments,encounterState,team);
@@ -1236,6 +1323,9 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     setStyle,
     openPicker() { if (!dead) openPickerFn?.(); },
     exitPractice() { exitPracticeFn?.(); },
+    lessonTime(row,index,value,inverse=false) {
+      if (director && style==='real3d') return director.clock(row,index,value,inverse);
+    },
     get style() { return style; },
     get practicing() { return Boolean((engine && engine.G.mode === 'walk') || !picker.hidden); },
     pick(index, itemId) { if (!currentTask && !dead) pickTask(index, itemId); },
@@ -1249,6 +1339,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         resetHits();
         snap = true;
       }
+      if (mode!==nextMode) compare=near=false;
       mode = nextMode;
       chapter = clamp(index, 0, boss.rows.length - 1);
       refresh();

@@ -566,7 +566,8 @@
     if (mode) return v.currentTime;
     const r = row();
     const fraction = (v.currentTime - r.a - r.h) / teachingSpan(r);
-    return r.s + (r.e - r.s) * Math.min(1, Math.max(0, fraction));
+    return scene?.engine.lessonTime?.(r,idx,v.currentTime) ??
+      r.s + (r.e - r.s) * Math.min(1, Math.max(0, fraction));
   }
   async function mountScene(targetStyle = sceneStyle, { openPicker = false, forceFull = false } = {}) {
     const desiredStyle = targetStyle === 'pixel' ? 'pixel' : 'real3d';
@@ -811,7 +812,8 @@
       at =
         chapter || t <= b.s || t >= b.e
           ? b.a
-          : b.a + b.h + (teachingSpan(b) * (t - b.s)) / (b.e - b.s);
+          : scene?.engine.lessonTime?.(b,idx,t,true) ??
+            b.a + b.h + (teachingSpan(b) * (t - b.s)) / (b.e - b.s);
     }
     mode = to;
     repeat = false;
@@ -982,7 +984,7 @@
     dismissFilm.textContent = '取消生成';
     report('正在加载视频编码器…');
     try {
-      const {exportMovie} = await import(new URL('./export.js?v=live24', new URL(host.dataset.module,location.href)));
+      const {exportMovie} = await import(new URL('./export.js?v=live25', new URL(host.dataset.module,location.href)));
       signal.throwIfAborted();
       const blob = await exportMovie({
         boss, difficulty: current.difficulty, mode, signal, report,
