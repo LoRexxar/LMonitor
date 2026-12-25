@@ -1549,7 +1549,8 @@
         jumpDeath(death);$('death').value='';
     };
     canvas.onpointerdown=e => {
-        if (e.button!==0 || !camera || drag) return;
+        if (drag) { drag.moved = true; return; }
+        if (e.button!==0 || !camera || !e.isPrimary) return;
         drag={id:e.pointerId,x:e.clientX,y:e.clientY,camera,moved:false};canvas.setPointerCapture(e.pointerId);
         clearHover();
     };
@@ -1572,9 +1573,12 @@
     };
     canvas.onpointerup=e => {
         if (drag?.id !== e.pointerId) return;
-        const hit = !drag.moved && hitAt(e.clientX,e.clientY);
+        const tapped = !drag.moved && Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5;
         drag=null;
+        if (!tapped) return;
+        const hit = hitAt(e.clientX,e.clientY);
         if (hit) {actorSelect.value=String(hit.actor.id);pan=null;draw();}
+        else toggle();
     };
     canvas.onpointercancel=canvas.onlostpointercapture=e => {if (drag?.id === e.pointerId) drag=null;};
     $('focus-players').onclick=$('reset-view').onclick=canvas.ondblclick=() => {setZoomPreset('battle');draw();};
@@ -1741,20 +1745,9 @@
     const shell = canvas.closest('.player-shell');
     const sceneButton = $('with-scene');
     let scene = null, pending = null, showingScene = false;
-    const compacted = new Set();
-
     function showMode(mode) {
         const visible = mode !== 'state';
-        const entering = !showingScene && mode === '3d';
         showingScene = mode === '3d';
-        if (entering) {
-            for (const toggle of [legendToggle, $('meter-toggle')]) {
-                if (toggle.getAttribute('aria-expanded') === 'true') {
-                    compacted.add(toggle);
-                    toggle.click();
-                }
-            }
-        }
         shell.classList.toggle('focus-state', !visible);
         shell.classList.toggle('show-scene', showingScene);
         $('with-map').setAttribute('aria-pressed', String(mode === 'map'));
@@ -1764,12 +1757,6 @@
             $('scene-tools').hidden = $('scene-viewport').hidden = !showingScene;
             $('scene-loading').hidden = !pending;
             $('scene-error').hidden = true;
-        }
-        if (!showingScene) {
-            for (const toggle of compacted) {
-                if (toggle.getAttribute('aria-expanded') === 'false') toggle.click();
-            }
-            compacted.clear();
         }
         pointer = null;
         draw();
@@ -1809,7 +1796,7 @@
             const track = await response.json();
             signal.throwIfAborted();
             const renderer = await module.createScene({
-                actors, track, duration:data.duration, signal, progress,
+                actors, track, duration:data.duration, signal, progress, togglePlayback:toggle,
                 redraw() { if (showingScene && !playing) draw(); },
                 select(id) { actorSelect.value = String(id); draw(); },
                 jump(t, id) {

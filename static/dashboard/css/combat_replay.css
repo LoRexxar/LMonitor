@@ -451,6 +451,23 @@
     #cast-scroll { height: 52vh; min-height: 280px; }
     .mobile-replay-jump { display: inline; font-size: 12px; }
 }
+@media (max-width: 640px) {
+    /* 窄屏展开面板时给它们留出一行，不挡住战场和手势区。 */
+    .player-shell:not(.no-map, .focus-state) .replay-stage:has(:is(#unit-legend-list, #meter-body):not([hidden])) {
+        --panel-space: 156px;
+        padding-bottom: var(--panel-space);
+    }
+    .replay-stage :is(#scene-viewport, #scene-loading) { bottom: var(--panel-space, 0px); }
+    .player-shell:not(.no-map, .focus-state) :is(.unit-legend, .damage-meter) {
+        bottom: 5px; height: var(--panel-height, 146px); min-width: 0;
+    }
+    .player-shell:not(.no-map, .focus-state) .unit-legend { left: 4px; width: var(--panel-width, calc(43% - 6px)); }
+    .player-shell:not(.no-map, .focus-state) .damage-meter { right: 4px; width: var(--panel-width, calc(57% - 6px)); }
+    .meter-head, .meter-total { gap: 3px; padding: 3px 5px; }
+    .meter-scopes { padding: 2px 5px; }
+    .meter-scopes button { padding: 2px; }
+    .meter-row > button { padding-inline: 4px; gap: 3px; }
+}
 
 /* 首领机制标记与同步列表 */
 #mechanic-strip { position: relative; height: 18px; margin: 0 8px; }

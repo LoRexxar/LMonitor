@@ -291,9 +291,11 @@ function controls(canvas, camera, entries, handlers, signal) {
         }
     }, {signal});
     canvas.addEventListener('pointerup', e => {
-        if (drag && !rotating && drag.button===0 && drag.pointerId === e.pointerId) {
+        if (drag && !rotating && drag.button===0 && drag.pointerId === e.pointerId &&
+            Math.hypot(e.clientX-drag.clientX, e.clientY-drag.clientY) < 4) {
             const id = handlers.pick(e.offsetX, e.offsetY);
-            if (id) handlers.select(id);
+            if (id != null) handlers.select(id);
+            else handlers.togglePlayback();
         }
         pointers.delete(e.pointerId);
         drag = null;
@@ -496,10 +498,10 @@ function markers(context, camera, entries) {
     return {paint, pick};
 }
 
-export async function createScene({actors, track, duration, signal, progress, redraw, select, jump, onLost}) {
+export async function createScene({actors, track, duration, signal, progress, redraw, select, jump, togglePlayback, onLost}) {
     const container = $('scene-viewport');
     const overlay = document.createElement('canvas');
-    overlay.setAttribute('aria-label','本次战斗的三维回放，可从单位列表选择跟随目标');
+    overlay.setAttribute('aria-label','本次战斗的三维回放，点击空白处播放或暂停，点击单位选中目标');
     const renderer = new T.WebGLRenderer({antialias:true, alpha:false});
     const arena = new T.Scene(), camera = new T.PerspectiveCamera(54,1,.18,530);
     const entries = new Map(), raiderEntries = [], npcEntries = [];
@@ -555,7 +557,7 @@ export async function createScene({actors, track, duration, signal, progress, re
         signal.throwIfAborted();
         const mechanics = encounter(arena, track, entries);
         const hud = markers(overlay.getContext('2d'), camera, entries);
-        const updateCamera = controls(overlay, camera, entries, {redraw, select, jump, track, duration, pick:hud.pick}, inputs.signal);
+        const updateCamera = controls(overlay, camera, entries, {redraw, select, jump, togglePlayback, track, duration, pick:hud.pick}, inputs.signal);
         renderer.domElement.addEventListener('webglcontextlost', onLost, {signal:inputs.signal});
         container.append(renderer.domElement, overlay);
         return {
