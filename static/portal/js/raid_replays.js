@@ -667,9 +667,11 @@
     // 在轨迹返回前拉起本场依赖，避免逐层等待动态导入。
     const modules = ['three.module.min.js', 'three.core.min.js',
       difficulty + '-' + key + '.js?v=' + ([50, 78].includes(key) ? 'live24' : 'live10')];
-    if (key === 78) {
-      modules.push('ultrax.js?v=live25');
-      if (difficulty === 'mythic' && boss.cycles) modules.push('ultrax-director.js?v=live25');
+    if (key === 78) modules.push('ultrax.js?v=live28');
+    if (boss.cycles) {
+      modules.push('lesson-hud.js?v=live28');
+      if (key === 78 && difficulty === 'mythic') modules.push('ultrax-director.js?v=live28');
+      else modules.push('encounter-director.js?v=live28', 'lesson-plans.js?v=live28');
     }
     if (style === 'real3d') {
       modules.push('wow3d-skin.js?v=live26', 'GLTFLoader.js', 'SkeletonUtils.js');
@@ -1114,7 +1116,7 @@
     dismissFilm.textContent = '取消生成';
     report('正在加载视频编码器…');
     try {
-      const {exportMovie} = await import(new URL('./export.js?v=live26', new URL(host.dataset.module,location.href)));
+      const {exportMovie} = await import(new URL('./export.js?v=live28', new URL(host.dataset.module,location.href)));
       signal.throwIfAborted();
       const blob = await exportMovie({
         boss, difficulty: current.difficulty, mode, signal, report,

@@ -527,7 +527,7 @@
   align-items: flex-start;
   padding-left: 2%;
 }
-.raid-guide .player:has(.raid3d-view.comparing) #action { display: none; }
+.raid-guide .player:has(.raid3d-view.comparing) :is(#action, .replay-center .play) { display: none; }
 
 @container (max-width: 560px) {
   .raid-guide .raid3d-view.comparing .raid3d-tools { gap: 1px; padding: 1px; }

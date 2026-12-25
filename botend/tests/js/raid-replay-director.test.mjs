@@ -4,11 +4,12 @@ import {readFile} from 'node:fs/promises';
 
 const src=name=>readFile(new URL('../../../static/portal/raid3d/'+name+'.js',import.meta.url),'utf8');
 const url=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
+const hud=url(await src('lesson-hud'));
 const contact=url(await src('egg-contact'));
 const {eggContact}=await import(contact);
 const {filmWaves}=await import(url(await src('ultrax-waves')));
 const {lessonClock,shotAt,matchesLesson,mistakeAt}=await import(url(
-  (await src('ultrax-director')).replace('./egg-contact.js?v=live14',contact)));
+  (await src('ultrax-director')).replace('./lesson-hud.js?v=live28',hud).replace('./egg-contact.js?v=live14',contact)));
 
 test('史诗乌拉特克的分镜只匹配这场击杀和这版讲解',()=>{
   const rows=Array.from({length:29},()=>({}));

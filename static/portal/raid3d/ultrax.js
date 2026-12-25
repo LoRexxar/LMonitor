@@ -121,7 +121,15 @@ function drawWave(o,x,z,A,width,life,seed,span,heroic){
 export function prepareWaves({D,waves,G},level) {
   // 英雄场景保留原波列和释放前的预警，释放后交给连续水面绘制。
   if (level==='heroic') {
-    for (const wave of waves) wave.customCrest=true;
+    for (const wave of waves) {
+      wave.customCrest=true;
+      // 英雄的箭头与水面共用原始波列。史诗则由 filmWaves 提供动态取样。
+      wave.crestAt=t=>{
+        const life=(t-wave.m)/1000, travel=life*wave.speed;
+        if (life<0 || travel>109) return null;
+        return {x:wave.p.x+Math.sin(wave.a)*travel,z:wave.p.z+Math.cos(wave.a)*travel,angle:wave.a,life};
+      };
+    }
     return;
   }
   if (D.duration!==596358 || !D.casts.some(([,m,q])=>m===37876 && q===1298570)) throw Error('浪潮与录像不匹配');
@@ -200,18 +208,11 @@ export function attachEncounter(engine,level,assignments) {
     if (G.practice?.egg) G.practice.nearCarrier=warning ? neighbour : null;
     let k=0;
     for (const wave of waves) {
-      if (level==='heroic') {
-        const life=(t-wave.m)/1000, travel=life*wave.speed;
-        if (life<0 || travel>109) continue;
-        const obj=water[k++]??=crest(arena);
-        drawWave(obj,wave.p.x+Math.sin(wave.a)*travel,wave.p.z+Math.cos(wave.a)*travel,
-          wave.a,wave.width*2.24+1.24,life,sec,0,wave);
-        continue;
-      }
-      const f=wave.sample(t,poses);
+      const f=wave.crestAt ? wave.crestAt(t) : wave.sample(t,poses);
       if (!f) continue;
       const obj=water[k++]??=crest(arena);
-      drawWave(obj,f.x,f.z,f.angle,wave.width,f.life,wave.seed,(wave.m-wave.start)/1000);
+      if (level==='heroic') drawWave(obj,f.x,f.z,f.angle,wave.width*2.24+1.24,f.life,sec,0,wave);
+      else drawWave(obj,f.x,f.z,f.angle,wave.width,f.life,wave.seed,(wave.m-wave.start)/1000);
     }
     for (;k<water.length;k++) water[k].shape.visible=false;
   };

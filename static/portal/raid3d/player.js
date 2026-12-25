@@ -41,7 +41,7 @@ function fullFrame(engine, ctx, time, dt, snap, lesson, index, second, compare, 
   const {G, D, camera, render, badges, phase, signal, bossLabel, kind, jobs} = engine;
   G.time = Math.min(time * 1000, D.duration);
   G.fall = clamp((time * 1000 - D.duration) / 700, 0, 1);
-  if (lesson) lesson.begin(near);
+  if (lesson) lesson.begin(near,index,compare);
   else G.lessonLens=null;
   const {poses, v} = render(dt, snap);
   ctx.clearRect(0, 0, width, height);
@@ -587,7 +587,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       const showAngle=enable && compare;
       if (angleButton.hidden === showAngle) angleButton.hidden=!showAngle;
       root.classList.toggle('comparing',showAngle);
-      const label=showAngle ? '返回实录' : '搬蛋对照';
+      const label=showAngle ? '返回实录' : director.compareLabel;
       if (compareButton.textContent!==label) compareButton.textContent=label;
       if (!enable) compare=near=false;
       const title=enable ? '教学镜头' : '自动镜头';
@@ -630,8 +630,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     if (director) {
       compareButton=document.createElement('button');
       compareButton.type='button';
-      compareButton.textContent='搬蛋对照';
-      compareButton.title='定位到 01:27，暂停对照撞蛋和吃浪两种失误，播放后回到实际轨迹';
+      compareButton.textContent=director.compareLabel;
+      compareButton.title=director.compareTitle;
       compareButton.dataset.compare='';
       tools.insertBefore(compareButton,walk);
       angleButton=document.createElement('button');
@@ -667,7 +667,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         media.currentTime=director.compareTime;
         refresh();
       });
-      listen(media,'play',()=>{ compare=false; unlockSound(); });
+      listen(media,'play',()=>{ compare=near=false; unlockSound(); });
       listen(media,'seeking',()=>{ if (Math.abs(media.currentTime-director.compareTime)>.08) compare=near=false; });
     }
     for (const [index, role] of jobs.entries()) {
@@ -1197,12 +1197,12 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       return;
     }
     onProgress('正在加载战斗轨迹…');
-    const sampleLesson=boss.k===78 && difficulty==='mythic' && Boolean(boss.cycles);
+    const ultrax=boss.k===78 && difficulty==='mythic';
     const [module, data, encounter, lesson] = await Promise.all([
       import('./' + difficulty + '-' + boss.k + ([50,78].includes(boss.k) ? '.js?v=live24' : '.js?v=live10')),
       loadTracks(trackResponse),
-      boss.k === 78 ? import('./ultrax.js?v=live25') : null,
-      sampleLesson ? import('./ultrax-director.js?v=live25') : null,
+      boss.k === 78 ? import('./ultrax.js?v=live28') : null,
+      !boss.cycles ? null : ultrax ? import('./ultrax-director.js?v=live28') : import('./encounter-director.js?v=live28'),
     ]);
     if (signal.aborted) return;
     if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== (boss.clipCount ?? boss.rows.length))
@@ -1229,7 +1229,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     hazards = createHazards(tracks, engine);
     assignments = buildAssignments(tracks,engine,hazards.waves,hazards.zones);
     encounterState = encounter?.attachEncounter(engine,difficulty,assignments);
-    director=lesson?.createDirector(engine,assignments,boss);
+    director=lesson?.createDirector(engine,assignments,boss,tracks);
     combat = createCombat(tracks, engine);
     team=engine.G.team=createTeam(engine,assignments,hazards,landings,recorded);
     avoidance.bind(assignments,encounterState,team);

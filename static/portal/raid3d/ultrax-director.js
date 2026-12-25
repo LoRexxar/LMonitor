@@ -1,7 +1,6 @@
 import {eggClearance} from './egg-contact.js?v=live14';
 
-const gold='#ffda7d', mint='#86f8e0', ink='#071622', red='#ff9186';
-const limit=(x,a,b)=>Math.min(b,Math.max(a,x));
+import {gold,mint,ink,red,limit,line,badge,clockAt,frame,waveArrows} from './lesson-hud.js?v=live28';
 
 // 只适用于这次击杀的阶段剪辑。关键帧用战斗秒数，拖动、倍速和离线导出都按同一时刻取景。
 // [时间, 注视点 x、z, 镜头高度、后移量, 垂直视角]。切掉重复轮的位置直接切镜，双翼由原生双机位接管。
@@ -40,13 +39,7 @@ export function shotAt(sec) {
 // 讲解换句时正好抵达关键动作。以同一个锚点做双向映射，片长和章节边界不变。
 const beatsByLine=new Map([[1,21.432],[2,26.943],[4,40.298],[5,56.762],[24,417.627]]);
 export function lessonClock(row,index,value,inverse=false) {
-  const at=beatsByLine.get(index);
-  const src=[row.a,row.a+row.split,row.b];
-  const dst=[row.s,at,row.e];
-  const [x,y]=inverse ? [dst,src] : [src,dst];
-  const k=at && value>x[1] ? 1 : 0;
-  const j=at ? k+1 : 2;
-  return y[k]+(y[j]-y[k])*limit((value-x[k])/(x[j]-x[k]),0,1);
+  return clockAt(row,value,inverse,beatsByLine.get(index));
 }
 
 const cues=[
@@ -87,40 +80,6 @@ export function matchesLesson(boss,D) {
     boss.cycles && boss.rows.length===cues.length &&
     boss.rows[1].short==='破盾背蛋' && boss.rows[8].short==='背蛋躲浪' &&
     boss.rows[28].short==='最后一个核心';
-}
-
-function text(c,s,x,y,color,size,align='center',max=1150) {
-  c.fillStyle=color;
-  c.textAlign=align;
-  c.textBaseline='middle';
-  c.font='600 '+size+'px "Microsoft YaHei", sans-serif';
-  c.fillText(s,x,y,max);
-}
-function line(c,points,color,w) {
-  c.beginPath();
-  for (const [x,y] of points) c.lineTo(x,y);
-  c.strokeStyle=color;
-  c.lineWidth=w;
-  c.stroke();
-}
-function gradient(c,y,end) {
-  const g=c.createLinearGradient(0,y,0,end);
-  g.addColorStop(0,'rgba(4,12,21,.94)');
-  g.addColorStop(1,'rgba(4,12,21,0)');
-  c.fillStyle=g;
-  c.fillRect(0,y,1280,end-y);
-}
-function badge(c,x,y,s,color) {
-  c.font='600 23px "Microsoft YaHei", sans-serif';
-  const w=c.measureText(s).width+30;
-  c.fillStyle=ink;
-  c.beginPath();
-  c.roundRect(x-w/2,y-21,w,42,9);
-  c.fill();
-  c.strokeStyle=color;
-  c.lineWidth=1.7;
-  c.stroke();
-  text(c,s,x,y+1,color,23);
 }
 
 // 对照只在暂停帧上投影假设位置，不改队员轨迹、战斗状态或实际结算。
@@ -189,33 +148,10 @@ export function createDirector(engine,assignments,boss) {
     line(c,[start,[dx,dy]],color,2.5);
     badge(c,dx,dy,label,color);
   }
-  function arrows(c,t,poses,origin) {
-    const visible=[];
-    for (const wave of waves) {
-      const f=wave.sample(t,poses);
-      if (!f) continue;
-      const a=project(f,2);
-      const b=project({x:f.x+Math.sin(f.angle)*3,z:f.z+Math.cos(f.angle)*3},2);
-      if (!a || !b || a[1]<121 || a[1]>575) continue;
-      visible.push({a,b,pre:t<wave.m,d:Math.hypot(f.x-origin.x,f.z-origin.z)});
-    }
-    const used=[];
-    for (const {a,b,pre} of visible.sort((a,b)=>a.d-b.d)) {
-      if (used.some(p=>Math.hypot(p[0]-a[0],p[1]-a[1])<116)) continue;
-      c.save();
-      c.translate(...a);
-      c.rotate(Math.atan2(b[1]-a[1],b[0]-a[0]));
-      for (const [color,w] of [[ink,9],[pre?gold:'#fff',4]]) {
-        line(c,[[-22,0],[26,0]],color,w);
-        line(c,[[12,-12],[26,0],[12,12]],color,w);
-      }
-      c.restore();
-      used.push(a);
-      if (used.length===3) break;
-    }
-  }
   return {
     compareTime,
+    compareLabel:'搬蛋对照',
+    compareTitle:'定位到 01:27，暂停对照撞蛋和吃浪两种失误，播放后回到实际轨迹',
     clock:lessonClock,
     begin(near) {
       const [x,z,h,back,fov]=shotAt(G.time/1000);
@@ -302,12 +238,12 @@ export function createDirector(engine,assignments,boss) {
           mark(c,poses[15],'15 号 · 实际站位',gold,-1);
         } else {
           if (t>=114300 && t<117300) cue='先让横浪过去  ·  别追前面的携带者';
-          arrows(c,t,poses,poses[15]);
+          waveArrows(c,t,poses,poses[15],waves,project);
           if (egg(14)) mark(c,poses[14],'14 号 · 携卵',mint,1);
           mark(c,poses[15],egg(15)?'15 号 · 携卵':'15 号',gold,-1);
         }
       } else if ([5,6,7,24,25,26,27,28].includes(index)) {
-        arrows(c,t,poses,poses[5]);
+        waveArrows(c,t,poses,poses[5],waves,project);
         if (index===24 && t<417627) mark(c,poses[5],'5 号 · 朝外',gold,-1);
       } else if (index===9 || index===21) {
         const item=index===9 ? crossing : eggs.find(e=>e.actor===15 && e.at>330000);
@@ -317,26 +253,8 @@ export function createDirector(engine,assignments,boss) {
         mark(c,poses[1],'1 号',gold,-1);
         mark(c,poses[7],'7 号',mint,1);
       }
-      gradient(c,0,109);
-      gradient(c,720,570);
-      const kill=t>=D.duration;
-      const hp=limit(v.hp??0,0,100);
-      text(c,'P'+(row.cycle+1)+'   '+row.short,27,36,mint,26,'left',305);
-      text(c,kill?'击杀完成':cue,640,36,gold,27,'center',620);
-      text(c,engine.bossLabel(t)+'   '+hp.toFixed(1)+'%',1251,35,'#f2f7ff',22,'right',280);
-      c.fillStyle='#502a37';
-      c.fillRect(1011,57,240,5);
-      c.fillStyle='#ff8269';
-      c.fillRect(1011,57,2.4*hp,5);
-      const cast=engine.signal(t,-1);
-      if (cast && !kill && !showMistake && index!==8) {
-        const label=cast.name+'   '+cast.left;
-        text(c,label,640,611,'#fff',21);
-        line(c,[[493,633],[787,633]],ink,5);
-        line(c,[[493,633],[493+294*limit(cast.pct,0,1),633]],cast.color,4);
-      }
       const caption=showMistake?'红圈是模拟失误位置。15 号原地等浪，和 14 号错开后再走。':row.lines[+second];
-      text(c,caption,640,671,'#fff',29);
+      frame(c,engine,v,row,cue,caption,!showMistake && index!==8);
       c.restore();
       return true;
     },
