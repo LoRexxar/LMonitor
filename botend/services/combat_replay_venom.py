@@ -1,4 +1,4 @@
-"""烈毒之渊日志回放。按本场的事件构造可随机定位的机制片段，时间单位为毫秒。"""
+"""团本日志回放。按本场的事件构造可随机定位的机制片段，时间单位为毫秒。"""
 
 import json
 import math
@@ -9,10 +9,12 @@ from statistics import median
 from typing import NamedTuple
 
 from botend.services.combat_log_localization import npc_id
+from botend.services import combat_replay_grotto_kithix as single
 
 
 # 跟随光环的样式、色系和示意半径（码）。持续时间从日志读取。
 MARKS = {
+    **single.MARKS,
     41: {
         1287427: ("精华撕裂", "ring", "violet", 5.4),
         1287434: ("精华撕裂", "ring", "violet", 5.4),
@@ -83,6 +85,7 @@ MARKS = {
 }
 
 EXTRA = {
+    **single.EXTRA,
     41: (1288554, 1289855, 1284103, 1300238, 1300239, 1300235, 1287533, 1300468),
     50: (1284590, 1284813, 1284941, 1284210),
     59: (1284663, 1302489, 1305833, 1282516, 1298583, 1298587),
@@ -561,7 +564,8 @@ def ulatek(s):
     s.zones(1301510, "盘绕猎物 · 命中", "gold", 1.6, 800, "DAMAGE")
 
 
-HANDLERS = {41: soulcoil, 50: sentinels, 59: fountains, 64: explorers, 69: storm, 71: twins, 77: altar, 78: ulatek}
+HANDLERS = {41: soulcoil, 50: sentinels, 59: fountains, 64: explorers, 69: storm, 71: twins, 77: altar, 78: ulatek,
+            3379: single.grotto, 3513: single.kithix}
 
 
 def build(db, bounds, scene, facing, casts):

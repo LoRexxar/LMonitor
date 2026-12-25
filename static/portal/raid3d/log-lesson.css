@@ -1,0 +1,72 @@
+.raid-guide .log-viewport, .raid-guide .log-viewport canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+.raid-guide .log-camera, .raid-guide .log-hint, .raid-guide .log-subtitle {
+  position: absolute;
+  z-index: 2;
+  color: #eff9ff;
+  font-size: 13px;
+  line-height: 1.5;
+  pointer-events: none;
+  text-shadow: 0 1px 3px #000;
+}
+.raid-guide .log-camera {
+  top: 10px;
+  left: 10px;
+  display: flex;
+  gap: 3px;
+  border-radius: 7px;
+  background: #061422d9;
+  padding: 3px;
+  pointer-events: auto;
+}
+.raid-guide .log-camera :is(button,select) {
+  padding: 4px 8px;
+  font: inherit;
+  color: inherit;
+  min-height: 28px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.raid-guide .log-camera option {color: #fff; background: #13273b}
+.raid-guide #raidScene .log-camera button[aria-pressed=true] {background: #28638c; color:#fff}
+.raid-guide .log-hint {
+  top: 50px;
+  left: 14px;
+  max-width: 82%;
+}
+.raid-guide .log-subtitle {
+  bottom: 5%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 85%;
+  padding: 5px 12px;
+  background: #051321c9;
+  border-radius: 5px;
+  text-align: center;
+  font-size: clamp(14px,1.04vw,21px);
+  text-wrap: balance;
+}
+.raid-guide .log-subtitle:empty {display: none}
+.raid-guide .log-icon {
+  display: grid;
+  place-items: center;
+  color: var(--accent, #349fc6);
+  width: 56px;
+  height: 49px;
+}
+.raid-guide .log-icon svg {width: 26px; height: 26px; fill: currentColor}
+@media(max-width:760px) {
+  .raid-guide .log-camera {top:4px;left:4px;font-size:11px}
+  .raid-guide .log-camera :is(button,select) {padding:2px 6px;min-height:22px}
+  .raid-guide .log-hint {top:33px;left:7px;max-width:94%;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .raid-guide .log-subtitle {bottom:3px;font-size:12px;padding:2px 5px;max-width:96%}
+  .raid-guide .log-icon {display:none}
+}

@@ -2,7 +2,7 @@
 
 import json
 
-from botend.services import combat_replay_ulatek, combat_replay_venom
+from botend.services import combat_replay_grotto_kithix, combat_replay_ulatek, combat_replay_venom
 from botend.services.combat_log_localization import canonical_encounter_id
 
 
@@ -17,6 +17,9 @@ ARENAS = {
     3421: (71, 2607, 1088, 508.5, 501, 469, 1017 / 1002, (257361, 257368)),
     3429: (77, 2610, 1755, 581.25, 501, 515, 1162.5 / 1002, (257911, 259854)),
     3492: (78, 2610, 1755, 581.25, 500, 174, 1162.5 / 1002, (257758,)),
+    # 单首领团本直接使用世界坐标原点，不经过底图像素缩放。
+    3379: (3379, 2632, 4755, -12083, 0, 0, 1, (252959,)),
+    3513: (3513, 2669, 1828.49, 0, 0, 0, 1, (267861,)),
 }
 
 
@@ -51,6 +54,10 @@ def timeline(db, fight, end, *, facing):
         track = combat_replay_ulatek.timeline(db, fight, end, facing=facing)
     else:
         track = _actions(db, bounds)
+    if scene["key"] in (3379, 3513):
+        for spell in track["spells"]:
+            if str(spell).isdigit() and int(spell) in combat_replay_grotto_kithix.CAST_NAMES:
+                track["spells"][spell] = combat_replay_grotto_kithix.CAST_NAMES[int(spell)]
     if scene["key"]:
         track["specials"] = combat_replay_venom.build(db, bounds, scene, facing, track["casts"])
     return dict(track, scene=scene, name=fight["name"])

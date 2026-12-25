@@ -661,6 +661,7 @@
   const sceneModule = name => new URL(name, new URL(host.dataset.module, location.href)).href;
   const warmed = new Set();
   function warmScene(owner, style) {
+    if (boss.logScene) return;
     const base = host.dataset.assets;
     const key = boss.k, difficulty = current.difficulty;
     const {signal} = owner.controller;
@@ -737,7 +738,7 @@
       warmScene(owner, desiredStyle);
       selectAudio(targetMode);
       const [{mount}, tracks] = await Promise.all([
-        import(host.dataset.module),
+        import(boss.logScene ? sceneModule('log-lesson.js?v=raids24') : host.dataset.module),
         fetch(boss.live.data, {signal:owner.controller.signal, credentials:'omit'}),
       ]);
       if (owner !== preparing) return;
@@ -785,6 +786,8 @@
         },
         onTraining: training,
         initialRole: role ? role-1 : null,
+        togglePlayback: toggle,
+        currentRole: () => role,
         onRole(index, groups, itemId) {
           if (owner !== scene) return;
           // 目录和选择器消费同一次过滤的分工，左右切换保留实际队员和发生时间。
@@ -1033,6 +1036,9 @@
         : 0;
       const label = escapeText(boss.label);
       const portrait = directory.dataset.previews + encodeURIComponent(current.raid) + '/' + boss.k + '.webp';
+      const thumbnail = boss.logScene
+        ? '<span class="log-icon" aria-hidden="true"><svg><use href="#raid-video"/></svg></span>'
+        : `<img alt="" src="${escapeText(portrait)}" width="56" height="49" decoding="async">`;
       const phases = boss.cycles ? boss.cycles.length + ' 阶段 · ' : '';
       const count = words.length || role ? ' 处匹配' : boss.films.lesson ? ' 段讲解' : ' 个时间点';
       const lessonButton = boss.films.lesson
@@ -1043,7 +1049,7 @@
       html += `<div class="entry" data-boss="${n}" data-first="${entry}">
         <button class="whom" aria-label="查看${label}">
           <small>${escapeText(boss.num)}</small>
-          <img alt="" src="${escapeText(portrait)}" width="56" height="49" decoding="async">
+          ${thumbnail}
           <span><strong>${label}</strong><span class="summary">${phases}${shown.length}${count}</span></span>
         </button>
         <div class="focus">${points}</div>
@@ -1074,7 +1080,7 @@
     buildFilm.hidden = pixel;
     saveFilm.removeAttribute('download');
     saveFilm.href = $('#downloadFilm').dataset.url;
-    saveFilm.textContent = '下载像素版';
+    saveFilm.textContent = boss.logScene ? '下载战术俯视版' : '下载像素版';
     filmStatus.textContent = '';
     filmBar.hidden = true;
   }
@@ -1095,8 +1101,12 @@
     if (playing()) toggle();
     $('#filmSummary').textContent = boss.label+' · '+$('#downloadFilm').dataset.edition;
     filmFields.disabled = false;
-    filmFields.querySelector('[value=real3d]').disabled = !boss.live;
-    filmFields.querySelector(boss.live ? '[value=real3d]' : '[value=pixel]').checked = true;
+    const export3d = boss.live && !boss.logScene;
+    const real = filmFields.querySelector('[value=real3d]');
+    real.disabled = !export3d;
+    real.closest('label').hidden = !!boss.logScene;
+    $('#filmKind').textContent = boss.logScene ? '战术俯视版' : '像素版';
+    filmFields.querySelector(export3d ? '[value=real3d]' : '[value=pixel]').checked = true;
     dismissFilm.textContent = '取消';
     updateDownload();
     filmOptions.showModal();
@@ -1155,7 +1165,8 @@
     $('#next span').textContent = boss.cycles ? '下一阶段' : '下一段';
     $('#loop span').textContent = boss.cycles ? '阶段循环' : '单段循环';
     $('#renderMode').hidden = !boss.live;
-    if ($('#practiceMode')) $('#practiceMode').hidden = !boss.live;
+    if ($('#practiceMode')) $('#practiceMode').hidden = !boss.live || !!boss.logScene;
+    if ($('#pixelView')) $('#pixelView').hidden = !!boss.logScene;
     if (!scene) notice();
     const teaching = !!boss.films.lesson;
     mode = teaching ? full : 1;
@@ -1167,6 +1178,8 @@
     $('#duties').hidden = !teaching;
     $('#note').textContent = boss.note || '';
     $('#bossName').textContent = boss.label;
+    $('#logReplay').hidden = !boss.replayUrl;
+    if (boss.replayUrl) $('#logReplay').href = boss.replayUrl;
     for (const key of ['log', 'guide']) {
       const ref = $('#' + key);
       ref.hidden = !boss[key];
@@ -1340,6 +1353,7 @@
     const index = +b.dataset.id;
     if (scene && scene.engine.practicing) scene.engine.pick(index ? index-1 : null);
     else setRole(index);
+    scene?.engine.refreshRole?.();
   };
   list.onclick = (e) => {
     const b = e.target.closest('button');
@@ -1491,7 +1505,7 @@
       return;
     }
     if (e.defaultPrevented || host.contains(e.target) ||
-        (scene && ['KeyW', 'KeyF', 'Space', 'ArrowLeft', 'ArrowRight'].includes(e.code))) return;
+        (scene && !boss.logScene && ['KeyW', 'KeyF', 'Space', 'ArrowLeft', 'ArrowRight'].includes(e.code))) return;
     if (!e.target.closest('.portal-header') && !['INPUT', 'SELECT'].includes(e.target.tagName)) {
       if (e.code === 'KeyW') return toggleWide();
       if (e.code === 'KeyF') return expand();

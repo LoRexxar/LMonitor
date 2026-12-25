@@ -139,3 +139,40 @@ class VenomReplayTests(SimpleTestCase):
         self.emit(22000, 1295838, 3, "DAMAGE")
         cues = self.read(78, (100,2100,"1295905",0,10))
         self.assertEqual([e["at"] for e in cues if e["style"]=="soak"], [[10,0],[20,0]])
+
+    def test_grotto_orb_and_bubble_use_distinct_sources(self):
+        self.emit(100, 1257717, 10, "CAST_SUCCESS")
+        self.emit(300, 1313393, 1, "PERIODIC_DAMAGE")
+        self.point(1, 300, 8, 5)
+        self.emit(600, 1313448, 2, "DAMAGE")
+        self.point(2, 600, -10, 0)
+        self.emit(1200, 1313448, 3, "DAMAGE")
+        self.point(3, 1200, 9, 5)
+        self.emit(3000, 1258150, 10, "CAST_SUCCESS")
+        self.emit(4500, 1257717, 10, "CAST_SUCCESS")
+        cues = self.read(3379)
+        self.assertEqual([(e["a"], e["b"], e["estimated"]) for e in cues if e["style"]=="bubble"],
+                         [(100, 3000, True), (4500, 20000, True)])
+        self.assertEqual([(e["at"], e["b"]) for e in cues if e["style"]=="frost"], [([8,5],1200)])
+        self.assertEqual(self.read(3513), [])
+
+    def test_darkness_ends_at_radiance_or_early_transition(self):
+        self.emit(6200, 1303169, 11, "CAST_SUCCESS")
+        self.emit(12400, 1301110, 1)
+        self.emit(14400, 1301110, 1, "AURA_REMOVED")
+        cues = self.read(3513, (100, 1100, "1302951", 0, 10), (8000, 9000, "1302951", 0, 10))
+        self.assertEqual([(e["a"], e["b"]) for e in cues if e["style"]=="darkness"],
+                         [(1100,6200),(9000,12400)])
+
+    def test_gate_needs_impact_and_nearby_restabilization(self):
+        for player in (1, 2, 3):
+            self.emit(500, 1308873, player)
+            self.emit(5500, 1308873, player, "AURA_REMOVED")
+            self.point(player, 5500, player*10, 0)
+        for player in (1, 2):
+            self.emit(5502, 1308874, player, "DAMAGE")
+        self.emit(8800, 1318472, 3, "DAMAGE")
+        self.point(3, 8800, 11, 0)
+        cues = self.read(3513)
+        self.assertEqual([(e["at"], e["b"]) for e in cues if e["style"]=="portal"],
+                         [([10,0],8800),([20,0],20000)])

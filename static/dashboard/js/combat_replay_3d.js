@@ -2,7 +2,7 @@
 import * as T from '../../portal/raid3d/three.module.min.js';
 import {BOSS_CONFIGS} from '../../portal/raid3d/models.js?v=live26';
 import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=scene22';
-import {bindMechanics, venomEffects} from './combat_replay_venom.js?v=venom23';
+import {bindMechanics, venomEffects} from './combat_replay_venom.js?v=raids24';
 
 const $ = id => document.getElementById(id);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -282,6 +282,7 @@ function controls(canvas, camera, entries, handlers, signal) {
     reset();
     function jumps(id, rows, withActor) {
         const button = $(id);
+        if (!button) return; // 教学页由章节时间轴定位。
         button.disabled = !rows.length;
         button.addEventListener('click', () => {
             const event = rows.find(item => item.t > lastTime + 50) || rows[0];
@@ -615,18 +616,61 @@ function markers(context, camera, entries, signal) {
 }
 
 // 没有对应房间时以当前楼层的实测区域为原点，格线相隔五码。
-function coordinateFloor(arena) {
+function coordinateFloor(arena,key) {
     const floor = new T.Group();
-    const plane = new T.Mesh(new T.PlaneGeometry(1000,1000), new T.MeshBasicMaterial({color:0x33485b}));
+    const plane = new T.Mesh(new T.PlaneGeometry(1000,1000), new T.MeshBasicMaterial({
+        color:key===3379 ? 0x214653 : key===3513 ? 0x353450 : 0x33485b
+    }));
     plane.rotation.x = -Math.PI/2;
     plane.position.y = -.08;
-    floor.add(plane, new T.GridHelper(1000,200,0x8398a8,0x526b7e));
+    const grid = new T.GridHelper(1000,200,0x8398a8,key===3379 ? 0x376575 : key===3513 ? 0x525271 : 0x526b7e);
+    floor.add(plane,grid);
     arena.add(floor);
     return floor;
 }
 
 // 未收录模型的敌人只用有朝向的立体标记，避免显示成另一只首领。
-function enemyMarker(group, boss) {
+function enemyMarker(group, boss, key, npc) {
+    if (boss && (key===3379 || key===3513)) {
+        // 区分首领与杂兵的战术标志。用同一时钟控制悬浮和旋转，暂停、拖动时不漂移。
+        const tide=key===3379, accent=tide ? 0x6ffff2 : 0xffc578;
+        const core=new T.Group();
+        const sphere=new T.Mesh(new T.IcosahedronGeometry(1.56,2), new T.MeshStandardMaterial({
+            color:tide ? 0x0c789b : 0x23153a, emissive:tide ? 0x084863 : 0x160c29, roughness:.28
+        }));
+        core.add(sphere);
+        for (let i=0;i<3;i++) {
+            const band=new T.Mesh(new T.TorusGeometry(1.74+i*.34,.085,6,48,tide ? 4.65 : Math.PI*2),
+                new T.MeshBasicMaterial({color:i===1 ? (tide ? 0xb9ecff : 0xc79aff) : accent}));
+            band.rotation.set(tide ? 1.05+i*.37 : i*.88, i*1.22,i*2.1);
+            core.add(band);
+        }
+        const compass=new T.Mesh(new T.RingGeometry(2.85,3.13,48),new T.MeshBasicMaterial({color:0xff937d}));
+        compass.rotation.x=-Math.PI/2;
+        compass.position.y=.12;
+        const arrow=new T.Mesh(new T.ConeGeometry(.8,1.75,4),new T.MeshBasicMaterial({color:0xffe7cf}));
+        arrow.rotation.x=Math.PI/2;
+        arrow.position.set(0,.33,3.75);
+        group.add(core,compass,arrow);
+        return time=>{
+            core.position.y=2.9+.16*Math.sin(time*.0028);
+            core.rotation.y=time*.00065;
+        };
+    }
+    if (key===3379 || key===3513) {
+        const egg=npc===268201, ally=npc===268181, shield=npc===257892;
+        const color=ally ? 0xffdf7f : egg ? 0xe6c2ff : shield ? 0x80deff : npc===268194 ? 0xb4ed70 : 0xffad52;
+        const shape=new T.Mesh(egg ? new T.SphereGeometry(.6,12,8) : new T.ConeGeometry(.86,1.9,6),
+            new T.MeshStandardMaterial({color,roughness:.45}));
+        shape.position.y=.98;
+        if (egg) shape.scale.y=1.4;
+        else shape.rotation.x=Math.PI;
+        const band=new T.Mesh(new T.TorusGeometry(.81,.075,5,18),new T.MeshBasicMaterial({color}));
+        band.rotation.x=Math.PI/2;
+        band.position.y=1.63;
+        group.add(shape,band);
+        return;
+    }
     const color = boss ? 0xed7660 : 0xf4b764;
     const shape = new T.Mesh(new T.OctahedronGeometry(1),new T.MeshStandardMaterial({color, roughness:.62}));
     shape.position.y = 1.3;
@@ -646,9 +690,10 @@ export async function createScene({actors, track, duration, deaths, events:mecha
     const entries = new Map(), raiderEntries = [], npcEntries = [];
     const {scene} = track;
     const cfg = BOSS_CONFIGS[scene.key];
-    const D = {key:scene.key, map:{}, spec:{}, npcids:{}};
+    // 独立团本保留机制键，模型层仅使用已有的队员资源。
+    const D = {key:cfg ? scene.key : 0, map:{}, spec:{}, npcids:{}};
     const bossIds = new Set();
-    const fallback = !cfg && coordinateFloor(arena);
+    const fallback = !cfg && coordinateFloor(arena,scene.key);
     let centerX = scene.x, centerY = scene.y, lastMap;
     // 日志为北、西，三维场景为东、南。保留原始距离，不按每次交战重拉比例。
     const place = (v,x,y) => v.set(centerY-y,0,centerX-x);
@@ -659,7 +704,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
         const npc = !player && Number(actor.guid.split('-')[5]);
         const innerEnemy = scene.key===41 && npc===268204;
         const model = cfg?.byNpcId[npc];
-        const boss = !player && (cfg ? scene.primary.includes(npc) : actor.is_boss);
+        const boss = !player && (scene.primary.length ? scene.primary.includes(npc) : actor.is_boss);
         if (!player && !model && !boss && !innerEnemy && !actor.is_boss_add && (cfg || actor.side !== 'enemy')) continue;
         const group = new T.Group();
         group.visible = false;
@@ -723,7 +768,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
             paint(frame) {
                 const {w,h,time,selectedId,layers,points,ready,map} = frame;
                 G.floorChanged = lastMap !== map.id;
-                if (fallback && G.floorChanged) {
+                if (fallback && !scene.key && G.floorChanged) {
                     centerX = (map.x0+map.x1)/2;
                     centerY = (map.y0+map.y1)/2;
                 }
@@ -753,7 +798,9 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                     entry.stale = Math.abs(time-p.t) > 4000;
                     entry.hp = p.max > 0 ? clamp(p.hp / p.max,0,1) : null;
                     group.visible = !entry.stale || p.dead;
-                    if (group.visible && entry.marker && !group.children.length) enemyMarker(group, entry.boss);
+                    if (group.visible && entry.marker && !group.children.length)
+                        entry.pose = enemyMarker(group, entry.boss, scene.key, Number(entry.actor.guid.split('-')[5]));
+                    if (group.visible) entry.pose?.(time);
                     entry.facing = p.facing;
                     group.rotation.y = p.facing == null ? Math.atan2(-group.position.x,-group.position.z) : p.facing+Math.PI;
                     group.rotation.x = entry.npc && p.dead ? -Math.PI/2 : 0;
@@ -771,11 +818,12 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                 engine.render();
                 hud.paint({...frame,dpr});
                 const death = entries.get(selectedId)?.dead && layers.names ? actors.get(selectedId)?.name : '';
+                const uniqueCasts = casting.split(' / ').filter(name => !details?.split(' · ').includes(name));
                 this.caption = !ready ? '正在读取当前时段…' :
                     [track.name, fallback && '坐标示意（每格 5 码）', count+' 名玩家',
                         entries.get(selectedId)?.dead ? (death || '选中单位')+'已阵亡' : '',
                         carried ? '背蛋 '+carried+' 人' : '', missing ? '跟随目标缺少坐标' : '',
-                        note, details, casting].filter(Boolean).join(' · ');
+                        note, details, uniqueCasts.join(' / ')].filter(Boolean).join(' · ');
             }
         };
     } catch (err) {

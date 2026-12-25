@@ -38,6 +38,33 @@ def groups():
 
 @override_settings(OSS_CONFIG=CONFIG)
 class RaidReplaysTests(SimpleTestCase):
+    def test_single_boss_courses_match_log_arenas(self):
+        from botend.services.combat_replay_scene import ARENAS
+        seen = set()
+        for group in raid_replays.catalog():
+            for boss in group["bosses"]:
+                if not boss.get("logScene"):
+                    continue
+                key = boss["k"]
+                self.assertEqual(ARENAS[key][0], key)
+                self.assertIn(boss["log"].split("/")[-1].replace("#fight=", "/fights/") + "/?view=3d",
+                              boss["replayUrl"])
+                self.assertEqual(set(boss["live"]), {"data", "lesson", "quiet", "full"})
+                self.assertEqual(set(boss["films"]), {"lesson", "quiet", "full"})
+                rows = boss["rows"]
+                self.assertEqual((rows[0]["s"],rows[0]["a"]), (0,0))
+                self.assertEqual([rows[-1]["b"], rows[-1]["e"]], boss["times"])
+                self.assertEqual(boss["cycles"], [i for i,r in enumerate(rows) if i==0 or rows[i-1]["phase"]!=r["phase"]])
+                for i, row in enumerate(rows):
+                    self.assertEqual(len(row["acts"]), 4)
+                    self.assertTrue(all(row["acts"]))
+                    self.assertAlmostEqual(row["e"]-row["s"], row["b"]-row["a"])
+                    if i:
+                        self.assertEqual(row["a"], rows[i-1]["b"])
+                        self.assertGreaterEqual(row["s"], rows[i-1]["e"])
+                seen.add((key, group["difficulty"]))
+        self.assertEqual(seen, {(key, level) for key in (3379,3513) for level in ("heroic","mythic")})
+
     def test_stage_lessons_keep_chronology_and_the_original_encounter(self):
         """每个原机制只能出现一次。教学时钟连续，战斗时钟只能向前省略已标出的部分。"""
         original = raid_replays.catalog(clips_only=True)

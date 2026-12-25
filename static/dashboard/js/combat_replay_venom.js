@@ -133,7 +133,60 @@ export function venomEffects(arena, entries, cues) {
                 entry.badge=label;
                 entry.mechanicColor=colors[color];
             }
-            if (style==='ball' || style==='carry') {
+            if (style==='bubble') {
+                dome(x,z,r+.24*beat,color);
+                ring(x,z,r,color);
+                for (let i=0;i<6;i++) {
+                    const axis=i*tau/6+age*.001;
+                    orb(x+Math.sin(axis)*r,1+.8*Math.sin(age*.003+i),z+Math.cos(axis)*r,.45,color);
+                }
+                if (age<2400) labels.add(label+(e.estimated?' · 位置示意':''));
+            } else if (style==='whirlpool' || style==='swarm') {
+                const water=style==='whirlpool';
+                const reach=water ? r*(1-Math.max(0,(time-cast)/(b-cast))) : r;
+                for (let j=0;j<5;j++) {
+                    const axis=j*tau/5+(water ? f*.65 : 0);
+                    const px=x+Math.sin(axis)*reach, pz=z+Math.cos(axis)*reach;
+                    ring(px,pz,3.5,color,true);
+                    for (let i=0;i<3;i++) {
+                        const theta=age*.008+tau*i/3;
+                        orb(px+2.7*Math.cos(theta),.85+.35*beat,pz+2.7*Math.sin(theta),.58,color);
+                    }
+                }
+                labels.add(label+' · 示意');
+            } else if (style==='rain') {
+                for (let i=0;i<64;i++) {
+                    const axis=i*2.4, reach=r*Math.sqrt(i/64);
+                    const h=1+((i*.57+1-age/820)%1+1)%1*13;
+                    bar(x+reach*Math.cos(axis),z+reach*Math.sin(axis),0,1.2,.13,color,h);
+                }
+                labels.add(label);
+            } else if (style==='frost' || style==='blessing') {
+                const light=style==='blessing';
+                orb(x,(id?3.3:1.25)+.15*beat,z,light?.51:.88,color);
+                ring(x,z,r,color,!light);
+                if (chosen || age<1000) labels.add(label);
+            } else if (style==='darkness') {
+                const radius=r*(1-.73*f);
+                ring(x,z,radius,'gold');
+                ring(x,z,radius+1,color);
+                for (let i=0;i<48;i++) {
+                    const axis=tau*i/48;
+                    bar(x+Math.sin(axis)*(radius+2),z+Math.cos(axis)*(radius+2),axis+tau/4,
+                        (radius+2)*tau/48,2,color,1.5+Math.sin(age*.003+i));
+                }
+                labels.add('窒息黑暗 · 壁垒收缩示意');
+            } else if (style==='portal' || style==='scar') {
+                ring(x,z,r,color,true);
+                ring(x,z,r*(.65+.1*beat),color);
+                if (style==='portal') {
+                    for (let i=0;i<3;i++) {
+                        const axis=age*.002+i*tau/3;
+                        orb(x+Math.cos(axis)*r,1.6+.75*Math.sin(i+age*.004),z+Math.sin(axis)*r,.48,color);
+                    }
+                }
+                if (age<1200) labels.add(label+' · 范围示意');
+            } else if (style==='ball' || style==='carry') {
                 if (color==='lime') green++; else purple++;
                 const carried=style==='carry';
                 const y=(carried?3.5:1.5)+.22*beat;

@@ -7,6 +7,7 @@ from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.http import Http404, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
+from django.urls import reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_safe
 
@@ -59,6 +60,14 @@ def catalog(*, clips_only=False):
         voices = {}
     attach_live(groups, config, manifest, voices)
     attach_light(groups, light)
+    for group in groups:
+        for boss in group["bosses"]:
+            if not boss.get("logScene"):
+                continue
+            match = re.fullmatch(r"https://www\.warcraftlogs\.com/reports/([A-Za-z0-9]{16})#fight=([1-9]\d*)",
+                                 boss.get("log", ""))
+            if match:
+                boss["replayUrl"] = reverse("combat_wcl_single", args=match.groups()) + "?view=3d"
     return groups
 
 

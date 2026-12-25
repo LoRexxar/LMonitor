@@ -94,5 +94,29 @@
     "full": "raid-replays/venomous-abyss/mythic/78/full-fcb9b816dbbdad4d7449c71479e21babfbd2d85829008ef7230441315a122e66.m4a",
     "quiet": "raid-replays/venomous-abyss/mythic/78/quiet-db983966e01118d68c32dd574cf4d7119e00f1e06238234c319f3acc3cfe04dd.m4a",
     "data": "raid-replays/venomous-abyss/mythic/78/data-d8df96d880f103e36362e9d47e37fadde0190c4b96dfaad39541aa44d29fafff.json.gz"
+  },
+  "the-tidebound-grotto/mythic/3379": {
+    "data": "raid-replays/the-tidebound-grotto/mythic/3379/data-c0fd82b77b5a8fb2c24c4d23055d7d9ec75c09dfca0490223f713b9592d9f89f.json.gz",
+    "lesson": "raid-replays/the-tidebound-grotto/mythic/3379/lesson-63640b13e25eae7619ad49ac33c93c13dd4b3a740aac7d3be1b87b00620d367a.m4a",
+    "quiet": "raid-replays/the-tidebound-grotto/mythic/3379/quiet-6e430279a6a455ec0f20a8a0090f17e9a183350ea2564e1ac785588aef0f2904.m4a",
+    "full": "raid-replays/the-tidebound-grotto/mythic/3379/full-089a7a6367b7315e7660ed482470d70e838641a9448bce6cb2768b18104a2629.m4a"
+  },
+  "the-tidebound-grotto/heroic/3379": {
+    "data": "raid-replays/the-tidebound-grotto/heroic/3379/data-fe9b3b1aace6334fba799d37d388f392cf76871f003fa32f0749f21c9a19a63f.json.gz",
+    "lesson": "raid-replays/the-tidebound-grotto/heroic/3379/lesson-1dd41647a44dd728478d5e8fd896b51429b96b383bb84f210bdaa181d8a54cb9.m4a",
+    "quiet": "raid-replays/the-tidebound-grotto/heroic/3379/quiet-ec162a56c6af465bde0230ffd49f6a6a560df3eae6b81fba79a1b35a6978619c.m4a",
+    "full": "raid-replays/the-tidebound-grotto/heroic/3379/full-b0d4c5aa0c38720772150c5639a9d29f6032f13702b8aff5035e11abe1d4d925.m4a"
+  },
+  "the-unbinding-of-kithix/mythic/3513": {
+    "data": "raid-replays/the-unbinding-of-kithix/mythic/3513/data-02dfce655f44eb4093a37be5320ca29ebd447063e6e9ead6c725616fcbee4e9f.json.gz",
+    "lesson": "raid-replays/the-unbinding-of-kithix/mythic/3513/lesson-083d224a517777d11ec7c29877c4d4c6267755f37f241c983a8e9a1b748c99c7.m4a",
+    "quiet": "raid-replays/the-unbinding-of-kithix/mythic/3513/quiet-0cafbbbe54d51639b4e52d8f33de175d99fa7f00d9f9a60f45368f106b692da2.m4a",
+    "full": "raid-replays/the-unbinding-of-kithix/mythic/3513/full-7a4a4af799ebdd7c679cc223462fc3c4fa2322bbc799b2a73e18048fce7bf59e.m4a"
+  },
+  "the-unbinding-of-kithix/heroic/3513": {
+    "data": "raid-replays/the-unbinding-of-kithix/heroic/3513/data-832808b83590fb19c187a50787d9e1ded31af2efc6840b8e39895868b53ee291.json.gz",
+    "lesson": "raid-replays/the-unbinding-of-kithix/heroic/3513/lesson-fbd844a70f2ca8c68caa92088758268d5123c5cdf73cacdd2301b9fa4dc1bd0f.m4a",
+    "quiet": "raid-replays/the-unbinding-of-kithix/heroic/3513/quiet-61d7df28c9162f063a26d9a973642694cd2f81eca6b8355e4f425ce0bbca1346.m4a",
+    "full": "raid-replays/the-unbinding-of-kithix/heroic/3513/full-cbb59a5c5ed2f010bddb6af1938fbcd543150dafa165236db1d6b59cfedb3d0c.m4a"
   }
 }

@@ -14,7 +14,8 @@
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
     <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live27">
     <link rel="stylesheet" href="{% static 'portal/raid3d/player.css' %}?v=live28">
-    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live28"></script>
+    <link rel="stylesheet" href="{% static 'portal/raid3d/log-lesson.css' %}?v=raids24">
+    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=raids24"></script>
 </head>
 <body class="portal-bg raid-page">
 {% include 'portal/_header.html' %}
@@ -104,7 +105,7 @@
   <p id="filmSummary"></p>
   <fieldset>
     <label><input type="radio" name="edition" value="real3d" checked><span>实景 3D<small>在本机生成带音轨的高清 MP4，需保持此页打开</small></span></label>
-    <label><input type="radio" name="edition" value="pixel"><span>像素版<small>直接下载预录的原画 MP4</small></span></label>
+    <label><input type="radio" name="edition" value="pixel"><span><span id="filmKind">像素版</span><small>直接下载预录的原画 MP4</small></span></label>
   </fieldset>
   <progress max="1" hidden></progress>
   <p id="filmProgress" role="status"></p>
@@ -130,7 +131,7 @@
 </section>
 </div>
 <footer><p>按击杀日志重建，范围与弹道为示意。<span id="narrator">中文解说为 AI 合成。</span><span id="note"></span></p>
-<div class="refs"><a id="alternate" hidden></a><a id="log" target="_blank" rel="noopener">战斗日志<svg><use href="#ext"/></svg></a><a id="guide" target="_blank" rel="noopener">机制参考<svg><use href="#ext"/></svg></a></div></footer>
+<div class="refs"><a id="alternate" hidden></a><a id="logReplay" target="_blank" rel="noopener" hidden>日志库 3D 回放<svg><use href="#ext"/></svg></a><a id="log" target="_blank" rel="noopener">战斗日志<svg><use href="#ext"/></svg></a><a id="guide" target="_blank" rel="noopener">机制参考<svg><use href="#ext"/></svg></a></div></footer>
 </section>
 
 </main>
