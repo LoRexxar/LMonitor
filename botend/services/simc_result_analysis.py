@@ -52,6 +52,8 @@ _FIGHT_STYLE_ZH = {
     "castingpatchwerk": "施法木桩战", "dungeonroute": "地下城路线",
 }
 _ACTION_LIST_ZH = {
+    "sanlayn": "萨莱因", "san_gift": "萨莱因之赐", "high_prio_actions": "高优先级",
+    "high_prio": "高优先级", "trinket": "饰品", "utility": "功能技能", "defensives": "减伤",
     "st": "单体", "cleave": "顺劈", "multi_target": "多目标", "trinkets": "饰品",
     "racials": "种族技能", "potions": "药水", "movement": "移动", "variables": "变量",
     "finishers": "终结技", "builders": "产资源", "cds": "爆发技能", "burst": "爆发",
@@ -187,6 +189,10 @@ def _project_report_sections(player_detail):
                         item_id = int(item_link.group(1))
                         projected_cell["item_id"] = item_id
                         item_ids.add(item_id)
+                    for link in cell.find_all("a", href=True):
+                        if spell := re.search(r"(?:spell=|/spell/)(\d+)", link["href"]):
+                            projected_cell["spell_id"] = int(spell[1])
+                            break
                     cells.append(projected_cell)
                 if cells and any(cell["text"] for cell in cells):
                     rows.append(cells)
@@ -345,6 +351,47 @@ def _description(text):
     return readable._tooltip_text(clean)[:600] if clean and clean != '当前资料尚未提供说明。' else ''
 
 
+_CONTROL_TIPS = {
+    'auto_attack': '普通武器自动攻击，造成物理伤害。', 'auto_attack_mh': '主手武器自动攻击，造成物理伤害。',
+    'auto_attack_oh': '副手武器自动攻击，造成物理伤害。', 'auto_shot': '远程武器自动射击，造成物理伤害。',
+    'waiting': '当前无可施放技能，等待资源恢复或冷却就绪。',
+}
+_MODIFIER = re.compile(r'_(penalty_(?:crit|haste|mastery|vers|versatility)|\d+|' + '|'.join(_DETAIL_NAMES) + r')$')
+
+
+def _report_source(raw):
+    tokens = set()
+
+    def collect(value):
+        for part in _report_parts(str(value or '')):
+            key = _report_token(part)
+            if not key:
+                continue
+            tokens.add(key)
+            key = key.removeprefix('use_item_')
+            tokens.update((key, _MODIFIER.sub('', key)))
+
+    buffs = raw.get('buffs') or {}
+    for group in (raw.get('abilities'), buffs.get('dynamic'), buffs.get('constant')):
+        for row in group or ():
+            collect(row.get('name'))
+    for row in raw.get('sample_sequence') or ():
+        collect(row.get('action'))
+        collect(row.get('action_list'))
+        for buff in (row.get('buffs') or '').split(','):
+            collect(re.sub(r'\s*\(\d+\)$', '', buff.strip()))
+    return ' '.join(sorted(tokens | {token.replace('_', '') for token in tokens}))
+
+
+def _catalog_entry(name, original, items, sid=None):
+    entry = {'name': name, 'name_en': original, 'spell_id': sid}
+    for item in items:
+        entry['icon_url'] = entry.get('icon_url') or item.get('icon')
+        entry['description'] = entry.get('description') or _description(item.get('description'))
+        entry['spell_id'] = entry['spell_id'] or item.get('spell_id')
+    return {key: value for key, value in entry.items() if value}
+
+
 class _ReportNames:
     """不同类型分开匹配，只有拼写唯一时才允许折叠分隔符。"""
 
@@ -354,16 +401,23 @@ class _ReportNames:
         from botend.services.simc_consumables import SIMC_CONSUMABLE_LABELS
 
         self.meta = meta
+        self.catalog = report['spell_catalog'] = {}
+        for sid, data in meta.items():
+            if data:
+                self.catalog['id:' + sid] = _catalog_entry(data.get('name'), data.get('name_en'), [data], sid)
         self.entries = {}
         self.folded = {}
-        controls = dict(CONTROL_LABELS, auto_attack='自动攻击', auto_attack_mh='主手自动攻击',
+        controls = dict(CONTROL_LABELS, waiting='等待', auto_attack='自动攻击', auto_attack_mh='主手自动攻击',
                         auto_attack_oh='副手自动攻击', auto_shot='自动射击')
         for kind, labels in [('control', controls), ('semantic', SEMANTIC_TOKEN_LABELS),
                              ('food', SIMC_CONSUMABLE_LABELS)]:
             for token, label in labels.items():
-                self.add(kind, token, {'name': label})
+                item = {'name': label}
                 if kind == 'food':
-                    self.add(kind, re.sub(r'_[23]$', '', token), {'name': label})
+                    item['description'] = '战斗消耗品或合剂/食物增益效果。'
+                self.add(kind, token, item)
+                if kind == 'food':
+                    self.add(kind, re.sub(r'_[23]$', '', token), item)
         legacy = {}
         for kind, token, name in pairs or ():
             if name:
@@ -383,7 +437,7 @@ class _ReportNames:
                 base, detail, source = _report_parts(row.get('name') or '')
                 data = meta.get(str(row.get('spell_id')), {})
                 if data:
-                    self.add(kind, base, data, replace=not (detail or source))
+                    self.add(kind, base, dict(data, spell_id=row.get('spell_id')), replace=not (detail or source))
 
     def add(self, kind, token, data, replace=True):
         key = _report_token(token)
@@ -394,7 +448,7 @@ class _ReportNames:
         if self.folded.setdefault(short, key) != key:
             self.folded[short] = None
 
-    def lookup(self, text, buff=False):
+    def lookup(self, text, buff=False, *, strip_suffix=True):
         token = _report_token(text)
         kinds = _BUFF_KEYS if buff else _ACTION_KEYS
         for key in (token, self.folded.get(token.replace('_', ''))):
@@ -405,6 +459,16 @@ class _ReportNames:
             matches = [item for item in matches if item]
             if matches:
                 return key, matches
+        if buff and strip_suffix and (match := _MODIFIER.search(token)):
+            base, items = self.lookup(token[:match.start()], True, strip_suffix=False)
+            primary = next((m['name'] for m in items if m.get('name') and m['name'] != base), '')
+            if primary:
+                suffix = match[1]
+                if suffix.startswith('penalty_'):
+                    detail = _DETAIL_NAMES[suffix[8:]] + '惩罚'
+                else:
+                    detail = '#' + suffix if suffix.isdigit() else _DETAIL_NAMES[suffix]
+                return token, [{'name': f'{primary}（{detail}）'}, *items]
         return token, []
 
     def label(self, text, buff=False):
@@ -416,6 +480,9 @@ class _ReportNames:
             return
         original = row[field]
         base, detail, source = _report_parts(original)
+        item = field == 'action' and _report_token(base).startswith('use_item_')
+        if item:
+            base, buff = _report_token(base)[9:], True
         key, matches = self.lookup(base, buff)
         direct = self.meta.get(str(row.get('spell_id')), {})
         name = direct.get('name') or self.label(base, buff)
@@ -428,30 +495,51 @@ class _ReportNames:
             name += f'（{suffix}）'
         if source:
             name += f'（{self.label(source)}）'
+        if item:
+            name = '使用物品 · ' + name
         if name != original:
             row[field + '_en'] = original
             row[field] = name
 
         options = [direct, *matches]
-        if field == 'action':
+        if field == 'action' and not item:
             options.extend(self.lookup(base, True)[1])
         icons = options
-        if field == 'action':
+        if field == 'action' and not item:
             icons = [self.entries.get((kind, key), {}) for kind in ('action', 'ability', 'aura')] + options
         icon = next((m['icon'] for m in icons if m.get('icon')), '')
         if not icon and key in _AUTO_IDS:
             icon = self.meta.get(str(_AUTO_IDS[key]), {}).get('icon')
         if icon and 'questionmark' not in icon.lower():
             row['icon_url'] = icon
-        for item in options:
-            if description := _description(item.get('description')):
-                row['description'] = description
-                break
+        entry = _catalog_entry(name, original, options, row.get('spell_id'))
+        if icon:
+            entry['icon_url'] = icon
+        if key in _CONTROL_TIPS:
+            entry.setdefault('description', _CONTROL_TIPS[key])
+        if item:
+            entry.setdefault('description', '使用已装备的饰品或主动道具效果。')
+        if row.get('details') and not entry.get('description'):
+            entry['description'] = '模拟记录的增益效果。' if buff else '模拟记录的技能伤害与触发数据。'
+        if entry.get('description'):
+            row['description'] = entry['description']
+        if entry.get('spell_id'):
+            row.setdefault('spell_id', entry['spell_id'])
+        self.catalog.setdefault(('buff:' if buff and not item else 'action:') + _report_token(original), entry)
 
     def active_buff(self, value):
         name = value.strip()
-        stack = re.search(r'\s*\(\d+\)$', name)
-        return self.label(name[:stack.start()], True) + stack.group() if stack else self.label(name, True)
+        stack = re.search(r'\s*\((\d+)\)$', name)
+        base = name[:stack.start()] if stack else name
+        token = 'buff:' + _report_token(base)
+        if token not in self.catalog:
+            key, items = self.lookup(base, True)
+            self.catalog[token] = _catalog_entry(self.label(base, True), base, items)
+        label = self.catalog[token]['name']
+        item = {'name': label, 'key': token}
+        if stack:
+            item['stacks'] = stack[1]
+        return label + (stack.group() if stack else ''), item
 
 
 def localize_report_summary(report, bilingual_pairs=(), spell_names=None, *, typed_symbols=None, spell_meta=None):
@@ -500,6 +588,7 @@ def localize_report_summary(report, bilingual_pairs=(), spell_names=None, *, typ
         if variable := re.fullmatch(r'VAR\s+\[(\w+)\]\s+(.+)', action):
             op, var = variable.groups()
             label = {'set': '设置变量', 'setif': '条件变量', 'add': '累加变量', 'default': '默认变量'}
+            row['description'] = '模拟器内部条件变量计算，不消耗公共冷却。'
             row.update(action_en=action, action=f'{label.get(op, op)} · {var}')
         else:
             names.translate(row, 'action')
@@ -513,7 +602,9 @@ def localize_report_summary(report, bilingual_pairs=(), spell_names=None, *, typ
                 row["action_list"] = translated_list
         buffs_text = row.get("buffs")
         if isinstance(buffs_text, str) and buffs_text:
-            translated_buffs = ', '.join(names.active_buff(part) for part in buffs_text.split(','))
+            active = [names.active_buff(part) for part in buffs_text.split(',') if part.strip()]
+            row['buff_items'] = [item for _, item in active]
+            translated_buffs = ', '.join(text for text, _ in active)
             if translated_buffs != buffs_text:
                 row["buffs_en"] = buffs_text
                 row["buffs"] = translated_buffs
@@ -921,7 +1012,7 @@ def analyze_run_artifact(task, artifact):
     return parse_simc_html_report(html_content)
 
 
-REPORT_ANALYSIS_CACHE_VERSION = 3
+REPORT_ANALYSIS_CACHE_VERSION = 4
 
 
 def _report_spec(profile, character):
@@ -949,7 +1040,8 @@ def _report_catalog(raw, spec, use_ptr):
     symbols = {}
     if actor and specialization:
         try:
-            symbols = readable.display_symbols(actor, specialization, version, branch=branch, game_build=build)
+            symbols = readable.display_symbols(actor, specialization, version, branch=branch, game_build=build,
+                                               source=_report_source(raw))
         except (LookupError, ValueError, RuntimeError) as exc:
             logging.getLogger(__name__).warning('模拟报告词典不可用 %s %s', spec, type(exc).__name__)
 
@@ -957,6 +1049,9 @@ def _report_catalog(raw, spec, use_ptr):
     rows = [row for group in (raw.get('abilities'), buffs.get('dynamic'), buffs.get('constant'))
             for row in group or ()]
     ids = {int(row['spell_id']) for row in rows if str(row.get('spell_id')).isdigit()} - {0}
+    ids.update(cell['spell_id'] for section in raw.get('sections') or ()
+               for table in section.get('tables') or () for row in table['rows']
+               for cell in row if cell.get('spell_id'))
     ids.update(_AUTO_IDS.values())
     meta = {sid: {} for sid in ids}
     icons = {}
@@ -975,19 +1070,53 @@ def _report_catalog(raw, spec, use_ptr):
                 icons.setdefault(sid, url)
         pending = {sid for sid in ids if not meta[sid].get('name') or not meta[sid].get('description')}
 
+        if use_ptr and reader.name_source:
+            from botend.constants.wow import resolve_spec_identity
+            from botend.services.simc_ptr_spell_tooltips import open_ptr_spell_tooltips, tooltip_is_chinese
+            try:
+                spec_id = resolve_spec_identity(class_name=actor, spec_name=specialization)[0]
+            except ValueError:
+                spec_id = None
+            try:
+                missing = {sid for sid in pending if not meta[sid].get('description')}
+                with open_ptr_spell_tooltips(reader.name_source) as index:
+                    tips = index.display_texts(missing, spec_id) if index and missing else {}
+                for sid, texts in tips.items():
+                    for text in texts:
+                        if tooltip_is_chinese(text) and (clean := _description(text)):
+                            meta[sid].setdefault('description', clean)
+                            break
+            except (ValueError, OSError) as exc:
+                logging.getLogger(__name__).warning('模拟报告提示库不可用 %s', type(exc).__name__)
+
+    for symbol in symbols.values():
+        sid = int(symbol.get('spell_id') or 0)
+        if sid in ids:
+            for field in ('name', 'description'):
+                if symbol.get(field):
+                    meta[sid].setdefault(field, symbol[field])
+            if symbol.get('icon'):
+                icons.setdefault(sid, symbol['icon'])
     if use_ptr:
         icons.update(readable._ptr_icons(ids - icons.keys(), version))
     branches = ('wowxptr', 'wowt', 'wow') if use_ptr else ('wow',)
-    missing = {sid for sid in ids if sid not in icons or not meta[sid].get('name')}
-    snapshots = WowSpellSnapshot.objects.filter(
+    missing = {sid for sid in ids if sid not in icons or not meta[sid].get('name') or not meta[sid].get('description')}
+    snapshots = list(WowSpellSnapshot.objects.filter(
         spell_id__in=missing, branch__in=branches,
-    ).order_by('-updated_at', '-pk').values_list('branch', 'spell_id', 'name_zh', 'icon', 'display_data__default__icon')
+    ).order_by('-updated_at', '-pk').values_list('branch', 'spell_id', 'name_zh', 'icon', 'display_data__default__icon',
+        'display_data__default__description_zh', 'display_data__default__aura_description_zh',
+        'description', 'aura_description'))
     for source in branches:
-        for origin, sid, name, icon, compiled in snapshots:
+        for origin, sid, name, icon, compiled, *texts in snapshots:
             if origin != source:
                 continue
             if name:
                 meta[sid].setdefault('name', name)
+            if not meta[sid].get('description'):
+                for text in texts:
+                    if (clean := _description(text)) and re.search(r'[\u3400-\u9fff]', clean):
+                        meta[sid]['description'] = clean
+                        break
             if sid not in icons and (url := readable._ptr_icon(icon) or readable._ptr_icon(compiled)):
                 icons[sid] = url
     if unresolved := ids - icons.keys():

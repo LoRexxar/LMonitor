@@ -263,6 +263,7 @@
 
   function localizedNameMap(report) {
     const names = new Map();
+    names.catalog = report?.spell_catalog || {};
     const add = (source, translated) => {
       const original = String(source || '').trim();
       const localized = String(translated || '').trim();
@@ -330,7 +331,8 @@
     const longToken = text.length > 60 && !/\s/.test(text);
     const classes = [numeric ? 'simc-report-cell-number' : '', longToken ? 'simc-report-cell-token' : ''].filter(Boolean).join(' ');
     const sourceTitle = text !== sourceText.trim() ? ` title="原文：${esc(sourceText)}"` : '';
-    const baseContent = longToken
+    const spell = cell?.spell_id && !cell.item_id && localizedNames.catalog['id:'+cell.spell_id];
+    const baseContent = spell ? identity({...spell, name:spell.name || text, name_en:sourceText}) : longToken
       ? `<code title="${esc(text)}">${esc(text)}</code><button type="button" data-simc-report-copy="${esc(sourceText)}">复制</button>`
       : esc(text);
     const description = String(cell?.item?.display_description || '').trim();
@@ -436,27 +438,43 @@
   const meter = value => `<span class="sr-track" aria-hidden="true"><i style="width:${percent(value)}%"></i></span>`;
   const chip = text => `<span class="sr-chip">${esc(text)}</span>`;
   const safeUrl = value => /^(https:\/\/|\/(?![\\/]))/i.test(value || '') ? value : '';
-  function identity(row, field = 'name') {
-    const title = row[field] || '—', original = row[field + '_en'];
-    const url = safeUrl(row.icon_url) || (/^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/.test(row.icon_url) ? row.icon_url : '');
-    const tooltip = row.description
-      ? ` data-wow-item-tooltip-name="${esc(title)}" data-wow-item-tooltip="${esc(row.description)}" tabindex="0"` : '';
-    return `<div class="sr-spell"${tooltip}>${url ? `<img width="24" height="24" loading="lazy" src="${esc(url)}" alt="">` : `<span class="sr-initial">${esc(title[0])}</span>`}
-      <div><b>${esc(title)}</b><small>${esc([original, row.spell_id && '#' + row.spell_id].filter(Boolean).join(' · '))}</small></div></div>`;
+  const iconSrc = url => safeUrl(url) || (/^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/.test(url) ? url : '');
+  const searchText = r => esc([r.name,r.name_en,r.action,r.action_en,r.spell_id,r.target,r.buffs,r.buffs_en].join(' '));
+  const share = value => `<td class="sr-col-share"><div>${meter(value)}<b>${show(value)}</b></div></td>`;
+  const types = {Direct:'直伤',Periodic:'持续','Direct+Periodic':'直+持',Action:'动作'};
+  const labels = {raw_amount:'原始总量',total_amount:'总量',mitigation:'减免',execute_time:'执行耗时',
+    max_stacks:'最大层数',base_duration:'基础持续',chance:'触发概率',stat:'属性',amount:'数值',
+    ticks:'跳数',refreshes:'刷新',executes:'施放',proc_chance:'触发概率',cooldown:'冷却'};
+  function tooltip(title, row, original) {
+    const stacks = list(row.stack_uptimes).map(s => String(s.stack).replace(/\D/g,'') + '层 ' + s.uptime);
+    const lines = [row.description, [original,row.spell_id && '#' + row.spell_id].filter(Boolean).join(' · '),
+      row.target && '目标 '+row.target, stacks.join(' · '),
+      ...Object.entries({...row.details, 溢出:row.overflow, 到期:row.expiry, 触发间隔:row.interval_trigger})
+        .filter(([,v])=>v!=null && v!=='' && typeof v!=='object')
+        .map(([k,v])=>(labels[k] || localizeReportText(k))+' '+localizeReportText(String(v)))];
+    return `data-wow-item-tooltip-name="${esc(title)}" data-wow-item-tooltip="${esc(lines.filter(Boolean).join('\n') || '模拟记录 · '+title)}" tabindex="0"`;
+  }
+  function identity(row, field = 'name', badge = '') {
+    const title = row[field] || '—', url = iconSrc(row.icon_url);
+    return `<span class="sr-spell" ${tooltip(title,row,row[field+'_en'])}>${url ? `<img loading="lazy" src="${esc(url)}" alt="">` : `<span class="sr-initial">${esc(title[0])}</span>`}
+      <b>${esc(title)}</b>${badge ? `<span class="sr-type-badge">${esc(badge)}</span>` : ''}</span>`;
+  }
+  function buffIcon(item, catalog) {
+    const row = catalog[item.key] || {}, url = iconSrc(row.icon_url);
+    const title = item.name + (item.stacks ? ' ×'+item.stacks : '');
+    const attrs = tooltip(title,row,row.name_en);
+    return url ? `<span class="sr-buff-icon" ${attrs}><img loading="lazy" alt="${esc(item.name)}" src="${esc(url)}">${item.stacks ? `<i>${esc(item.stacks)}</i>` : ''}</span>`
+      : `<span class="sr-chip" ${attrs}>${esc(title)}</span>`;
   }
 
   function damageSection(rows) {
-    const top = rows.filter(row => numeric(row.dps_percent) > 0).slice(0, 6);
-    const max = Math.max(...top.map(row => numeric(row.dps_percent)), 0.01);
     return `<section class="sr-panel" id="simc-report-section-damage">
       <h2>伤害占比 <small>${rows.length} 项</small></h2>
-      <div class="sr-top simc-report-damage-profile">${top.map(row => `<div>${identity(row)}${meter(100 * numeric(row.dps_percent) / max)}
-        <strong>${show(row.dps_percent)}</strong><span>${show(row.dps)} DPS</span></div>`).join('')}</div>
       <div class="sr-tools"><h3>技能伤害与触发明细</h3><input type="search" data-sr-search placeholder="技能名 / 法术 ID" aria-label="搜索技能">
       <select data-sr-type aria-label="伤害类型"><option value="">全部类型</option><option value="Direct">直接伤害</option><option value="Periodic">持续伤害</option></select></div>
-      <div class="sr-scroll"><table><thead><tr><th>技能</th><th>DPS</th><th>伤害占比</th><th>施放</th><th>平均间隔</th><th>单次伤害</th><th>暴击率</th><th>覆盖率</th><th>跳数 / 刷新</th></tr></thead>
-      <tbody>${rows.map(r => `<tr data-sr-row data-type="${esc(r.type)}"><td>${identity(r)}<small>${esc(r.type_zh || r.type)}</small></td>
-        <td>${show(r.dps)}</td><td><b>${show(r.dps_percent)}</b>${meter(r.dps_percent)}</td><td>${show(r.execute ?? r.details?.executes)}</td>
+      <div class="sr-scroll"><table><thead><tr><th>技能</th><th>DPS</th><th>伤害占比</th><th>施放</th><th>间隔</th><th>单次</th><th>暴击</th><th>覆盖</th><th>跳/刷</th></tr></thead>
+      <tbody>${rows.map(r => `<tr data-sr-row data-search="${searchText(r)}" data-type="${esc(r.type)}"><td>${identity(r,'name',types[r.type] || r.type_zh)}</td>
+        <td>${show(r.dps)}</td>${share(r.dps_percent)}<td>${show(r.execute ?? r.details?.executes)}</td>
         <td>${show(r.interval)}</td><td>${show(r.dpe)}</td><td>${show(r.crit_percent)}</td><td>${show(r.uptime_percent)}</td>
         <td>${show(r.details?.ticks)} / ${show(r.details?.refreshes)}</td></tr>`).join('')}</tbody></table></div>
       <p data-sr-empty ${rows.length ? 'hidden' : ''}>暂无匹配的技能</p></section>`;
@@ -471,14 +489,13 @@
       <button data-sr-tab="constant" aria-pressed="${!active}">常驻 Buff (${constant.length})</button>
       <input type="search" data-sr-search placeholder="增益名称 / 法术 ID" aria-label="搜索增益">
       <select data-sr-sort aria-label="增益排序" ${active ? '' : 'hidden'}><option value="uptime">按覆盖率</option><option value="total">按总触发次数</option><option value="benefit">按收益覆盖</option></select></div>
-      <div class="sr-scroll" data-sr-pane="dynamic" ${active ? '' : 'hidden'}><table><thead><tr><th>动态增益</th><th>覆盖率</th><th>收益覆盖</th><th>启动 / 刷新 / 总触发</th><th>触发间隔</th><th>平均持续</th><th>溢出 / 到期</th><th>属性效果</th></tr></thead>
-      <tbody>${[...dynamic].sort((a,b) => numeric(b.uptime)-numeric(a.uptime)).map(r => `<tr data-sr-row data-uptime="${numeric(r.uptime)}" data-total="${numeric(r.trigger_count_total)}" data-benefit="${numeric(r.benefit)}">
-        <td>${identity(r)}<div class="sr-tags">${list(r.stack_uptimes).map(s => chip(String(s.stack).replace(/\D/g,'') + '层 ' + s.uptime)).join('')}</div></td>
-        <td>${show(r.uptime)}${meter(r.uptime)}</td><td>${chip(r.benefit || '—')}</td>
+      <div class="sr-scroll" data-sr-pane="dynamic" ${active ? '' : 'hidden'}><table><thead><tr><th>动态增益</th><th>覆盖率</th><th>收益</th><th>启/刷/总</th><th>间隔</th><th>均续</th><th>属性效果</th></tr></thead>
+      <tbody>${[...dynamic].sort((a,b) => numeric(b.uptime)-numeric(a.uptime)).map(r => `<tr data-sr-row data-search="${searchText(r)}" data-uptime="${numeric(r.uptime)}" data-total="${numeric(r.trigger_count_total)}" data-benefit="${numeric(r.benefit)}">
+        <td>${identity(r,'name',numeric(r.details?.max_stacks)>1 ? '×'+r.details.max_stacks+'层' : '')}</td>
+        ${share(r.uptime)}<td>${chip(r.benefit || '—')}</td>
         <td>${[r.trigger_count_start,r.trigger_count_refresh,r.trigger_count_total].map(show).join(' / ')}</td>
-        <td>${show(r.interval_trigger)}</td><td>${show(r.duration)}</td><td>${show(r.overflow)} / ${show(r.expiry)}</td><td>${effect(r.details)}</td></tr>`).join('')}</tbody></table></div>
-      <div class="sr-constants" data-sr-pane="constant" ${active ? 'hidden' : ''}>${constant.map(r => `<article data-sr-row>${identity(r)}
-      <p>最大层数 ${show(r.details?.max_stacks)} · 持续 ${show(r.details?.base_duration)}</p>属性效果 ${effect(r.details)}</article>`).join('')}</div>
+        <td>${show(r.interval_trigger)}</td><td>${show(r.duration)}</td><td>${effect(r.details)}</td></tr>`).join('')}</tbody></table></div>
+      <div class="sr-constants" data-sr-pane="constant" ${active ? 'hidden' : ''}>${constant.map(r => `<article data-sr-row data-search="${searchText(r)}">${identity(r)}</article>`).join('')}</div>
       <p data-sr-empty ${dynamic.length + constant.length ? 'hidden' : ''}>暂无匹配的增益</p></section>`;
   }
 
@@ -486,7 +503,7 @@
     if (/^pre|^-/i.test(time)) return -1;
     return String(time).replace(/s$/, '').split(':').reduce((n, v) => n * 60 + Number(v), 0);
   }
-  function sequenceSection(rows) {
+  function sequenceSection(rows, catalog) {
     const actions = [...new Set(rows.map(r => r.action_list).filter(Boolean))];
     return `<section class="sr-panel" id="simc-report-section-sequence"><h2>施法序列 <small>代表性战斗 · ${rows.length} 步</small></h2>
       <div class="sr-tools">${['全部','战前 Pre','起手 0–30s','前 60s'].map((label,i) => `<button data-sr-phase="${['all','pre','30','60'][i]}" aria-pressed="${!i}">${label}</button>`).join('')}
@@ -496,16 +513,30 @@
         const t = seconds(r.time);
         const resources = String(r.resources || '').split(/,\s*/).filter(Boolean);
         const buffs = String(r.buffs || '').split(/,\s*/).filter(Boolean);
-        return `<li data-sr-row data-time="${t}" data-action="${esc(r.action_list)}" ${i>=40?'hidden':''}>
+        return `<li data-sr-row data-search="${searchText(r)}" data-time="${t}" data-action="${esc(r.action_list)}" ${i>=40?'hidden':''}>
           <div><time>${show(r.time)}</time><small>#${i+1}</small></div>
-          <div>${identity(r,'action')}<div class="sr-tags">${r.action_list ? chip(r.action_list) : ''}<small>${esc(r.target)}</small></div></div>
+          <div>${identity(r,'action',r.action_list)}</div>
           <div>${resources.map(v => `<small>${esc(v)}</small>${meter(v.match(/([\d.]+)%/)?.[1])}`).join('')}</div>
-          <div class="sr-tags">${buffs.map(b => chip(b.replace(/\s*\((\d+)\)$/, ' ×$1'))).join('')}</div></li>`;
+          <div class="sr-tags">${r.buff_items ? r.buff_items.map(item=>buffIcon(item,catalog)).join('') : buffs.map(b => chip(b.replace(/\s*\((\d+)\)$/, ' ×$1'))).join('')}</div></li>`;
       }).join('')}</ol><p data-sr-empty ${rows.length ? 'hidden' : ''}>暂无匹配的施法记录</p>
       <button data-sr-more ${rows.length>40?'':'hidden'}>展开全部 ${rows.length} 条施法序列</button></section>`;
   }
 
   function renderCoreAnalysis(report, options = {}) {
+    // 工作台在同步渲染结束后独立挂载缩略图。
+    const detail = document.getElementById?.('simc-detail-root');
+    if (detail) queueMicrotask(() => {
+      const thumb = detail.querySelector('[data-simc-detail-talent-thumbnail]');
+      if (!thumb) return;
+      const observer = new MutationObserver(() => {
+        if (thumb.querySelector('svg')) {
+          bindTalentTips(thumb, report.spell_catalog);
+          observer.disconnect();
+        }
+      });
+      if (thumb.querySelector('svg')) bindTalentTips(thumb, report.spell_catalog);
+      else observer.observe(thumb, {childList:true});
+    });
     const rows = report.abilities?.length ? report.abilities : list(report.top_abilities);
     const dynamic = list(report.buffs?.dynamic), constant = list(report.buffs?.constant);
     const sequence = list(report.sample_sequence);
@@ -513,7 +544,7 @@
       ['sequence','施法序列',sequence.length],['evidence','完整 SimC 数据',list(report.sections).length]];
     return `<nav class="simc-report-quicknav" aria-label="报告章节">${nav.map(([key,label,n]) =>
       `<a href="#simc-report-section-${key}" data-simc-report-target="simc-report-section-${key}">${label}${n==null?'':' ('+n+')'}</a>`).join('')}</nav>`
-      + damageSection(rows) + buffSection(dynamic,constant) + sequenceSection(sequence);
+      + damageSection(rows) + buffSection(dynamic,constant) + sequenceSection(sequence, report.spell_catalog || {});
   }
 
   function renderFullReport(report, options = {}) {
@@ -550,7 +581,7 @@
       const t = Number(row.dataset.time);
       const match = !row.closest('[data-sr-pane][hidden]') && (!type || row.dataset.type.includes(type)) &&
         (!action || row.dataset.action===action) && (!phase || phase==='all' || (phase==='pre' ? t<0 : t>=0 && t<=Number(phase))) &&
-        (!search || row.textContent.toLowerCase().includes(search));
+        (!search || (row.textContent+' '+(row.dataset.search || '')).toLowerCase().includes(search));
       if (match) count++;
       row.hidden = !match || (more && more.dataset.open!=='true' && count>40);
     });
@@ -559,6 +590,18 @@
       more.hidden = count<=40;
       more.textContent = more.dataset.open==='true' ? '收起施法序列' : `展开全部 ${count} 条施法序列`;
     }
+  }
+
+  function bindTalentTips(thumb, catalog = {}) {
+    const byName = new Map(Object.values(catalog).filter(r=>r.name).map(r=>[r.name,r]));
+    thumb.querySelectorAll('.talent-tree-thumbnail-node').forEach(node => {
+      const {spellId,nodeName,points} = node.dataset;
+      const row = catalog['id:'+spellId] || byName.get(nodeName);
+      node.dataset.wowItemTooltipName = (row?.name || nodeName || '天赋')+'（'+points+'点）';
+      node.dataset.wowItemTooltip = row?.description || (Number(points)>0 ? '已选择该天赋' : '未选择该天赋');
+      node.setAttribute('tabindex','0');
+      node.querySelector('title')?.remove();
+    });
   }
 
   async function mountRemoteReport(root) {
@@ -574,6 +617,7 @@
       const thumb = root.querySelector('[data-sr-thumbnail]');
       if (thumb && window.TalentTreeThumbnail) {
         window.TalentTreeThumbnail.mount(thumb,{buildCode:data.talent_build_code || data.report_summary.talents.string,versionKey:data.use_ptr?'ptr':'retail'}, {width:480,borderRadius:12})
+          .then(()=>bindTalentTips(thumb,data.report_summary.spell_catalog))
           .catch(()=>{ thumb.textContent='天赋预览暂不可用'; });
       }
     } catch (error) {

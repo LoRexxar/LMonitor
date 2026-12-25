@@ -189,6 +189,9 @@
                 const cy = y + height / 2;
                 const isSelected = selected(node);
                 const group = svgElement('g', {
+                    ...(node.spell_id ? {'data-spell-id': node.spell_id} : {}),
+                    'data-node-name': node.display_name || node.name || '',
+                    'data-points': node.points || 0,
                     class: `talent-tree-thumbnail-node ${isSelected ? 'is-selected' : 'is-unselected'}`,
                 });
                 const title = svgElement('title');

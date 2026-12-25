@@ -195,12 +195,17 @@ const report = {
   sections:[{key:'profile',text_blocks:[attack]}]
 };
 for (const html of [api.renderCoreAnalysis(report),api.renderFullReport(report,{use_ptr:true,talent_build_code:attack})]) {
-  for (const token of ['sr-top','sr-track','slam','55%','data-sr-type','width:81%','data-sr-tab="constant"',
+  for (const token of ['sr-col-share','sr-track','slam','55%','data-sr-type','width:81%','data-sr-tab="constant"',
     '2层 13%','sr-timeline','激怒 ×3','展开全部 41 条施法序列','&lt;img']) assert(html.includes(token),token);
   assert(html.includes('data-wow-item-tooltip-name="&lt;img') && html.includes('data-wow-item-tooltip="击中&quot;&lt;img'));
   assert(html.includes('tabindex="0"'));
+  assert(!html.includes('sr-top') && html.includes('data-search='));
   assert(!html.includes(attack) && !html.includes('javascript:'));
 }
+report.spell_catalog = {a:{icon_url:'/buff.webp',description:'提高急速'+attack}};
+report.sample_sequence[0].buff_items=[{key:'a',name:'激怒',stacks:'7'}];
+const enhanced=api.renderFullReport(report);
+assert(enhanced.includes('sr-buff-icon') && enhanced.includes('<i>7</i>') && enhanced.includes('提高急速&lt;img'));
 assert(api.renderFullReport(report,{talent_build_code:'A+B',use_ptr:true}).includes('version=ptr&amp;code=A%2BB'));
 """
         result = subprocess.run(['node', '-e', script, str(ROOT / 'static/dashboard/js/simc-result-report.js')],
@@ -362,7 +367,7 @@ assert(api.renderFullReport(report,{talent_build_code:'A+B',use_ptr:true}).inclu
 
         for token in (
             'renderSummary(report)', 'renderDetails(report)',
-            'simc-report-result-summary', 'simc-report-damage-profile',
+            'simc-report-result-summary',
             'simc-report-evidence', '完整 SimC 数据',
             'DPS 误差', 'DPS 波动范围', '每点资源伤害（DPR）',
             '每次执行间隔', '平均值分布', '获取速率', '动作列表：',
@@ -384,7 +389,7 @@ assert(api.renderFullReport(report,{talent_build_code:'A+B',use_ptr:true}).inclu
         self.assertLess(workbench_output.index('${comparisonSections}'), workbench_output.index('${completeReport}'))
         self.assertNotIn('analysisDocument', workbench)
 
-        cache_token = 'report-20261225b'
+        cache_token = 'report-20261225c'
         self.assertIn(cache_token, detail_template)
         self.assertIn(cache_token, dashboard_template)
 

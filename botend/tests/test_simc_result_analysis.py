@@ -146,7 +146,7 @@ class SimcResultAnalysisTests(SimpleTestCase):
             <tr><th colspan="2"></th><td>ilevel: 289, stats: { +115 Mastery }</td></tr>
           </table></div>
           <div class="player-section"><h3>Talents</h3><table class="sc talents">
-            <tr><th></th><th colspan="2">Warrior Talents [34]</th></tr><tr><th>1</th><td>Battle Stance [1]</td><td></td></tr>
+            <tr><th></th><th colspan="2">Warrior Talents [34]</th></tr><tr><th>1</th><td><a href="/spell/2457">Battle Stance [1]</a></td><td></td></tr>
           </table></div>
           <div class="player-section"><h3>Profile</h3><pre>warrior="Tester"\nlevel=90\nactions=/mortal_strike</pre></div>
         '''
@@ -166,6 +166,7 @@ class SimcResultAnalysisTests(SimpleTestCase):
         self.assertEqual(projected['statistics']['tables'][0]['rows'][1][1]['text'], '91,082.8')
         self.assertEqual(projected['gear']['tables'][0]['rows'][2][1]['text'], 'ilevel: 289, stats: { +115 Mastery }')
         self.assertEqual(projected['talents']['tables'][0]['rows'][0][1]['colspan'], 2)
+        self.assertEqual(projected['talents']['tables'][0]['rows'][1][1]['spell_id'], 2457)
         self.assertEqual(projected['profile']['text_blocks'], [
             'warrior="Tester"\nlevel=90\nactions=/mortal_strike',
         ])
@@ -244,7 +245,7 @@ class LocalizedReportTests(TestCase):
         with patch('botend.templatetags.wow_tags.published_image_url', side_effect=lambda url: '/assets/' + url.split('/')[-1]), patch(
                 'botend.services.simc_result_analysis.analyze_run_artifact', return_value=raw) as parse:
             for ptr, branch in ((False, 'wow'), (True, 'wowxptr')):
-                key = f'simc-report:3:90873:example:{int(ptr)}:demo'
+                key = f'simc-report:4:90873:example:{int(ptr)}:demo'
                 cache.delete(key)
                 self.addCleanup(cache.delete, key)
                 report = build_localized_run_report(task, artifact, spec_key='demo', use_ptr=ptr)
@@ -310,9 +311,41 @@ class LocalizedReportTests(TestCase):
         with patch('botend.services.simc_apl.readable.display_symbols', return_value={}) as symbols, patch(
                 'botend.services.combat_replay_activity.spell_icons', return_value={1329517: '/published/icon'}) as icons:
             typed, meta = _report_catalog(raw, 'warrior_arms', True)
-        symbols.assert_called_once_with('warrior', 'arms', None, branch='ptr', game_build=build)
+        symbols.assert_called_once_with('warrior', 'arms', None, branch='ptr', game_build=build,
+                                        source='critical_overpower criticaloverpower')
         icons.assert_called_once_with({1329517, 6603, 75})
         row = localize_report_summary(raw, typed_symbols=typed, spell_meta=meta)['sample_sequence'][0]
         self.assertEqual((row['action'], row['icon_url']), ('致命压制', '/published/icon'))
         self.assertTrue(row['description'].startswith('提高伤害'))
         self.assertEqual(len(row['description']), 600)
+
+    def test_sequence_catalog_modifiers_and_controls(self):
+        from botend.services.simc_result_analysis import _report_source
+        raw = {'sample_sequence': [{'action': 'Waiting', 'action_list': 'sanlayn',
+                'buffs': 'rage_stacks (7), rage_penalty_Vers, rage_2, rage_echo'},
+                {'action': 'use_item_rage'}]}
+        self.assertIn('rage', _report_source(raw).split())
+        report = localize_report_summary(raw, typed_symbols={('buff', 'rage'): {
+            'name': '激怒', 'icon': '/rage.webp', 'description': '造成额外伤害'}})
+        wait, item = report['sample_sequence']
+        self.assertEqual((wait['action'], wait['action_list']), ('等待', '萨莱因'))
+        self.assertIn('冷却', wait['description'])
+        self.assertEqual(item['action'], '使用物品 · 激怒')
+        self.assertEqual(wait['buffs'], '激怒（层数） (7), 激怒（全能惩罚）, 激怒（#2）, 激怒（回响）')
+        for ref in wait['buff_items']:
+            self.assertNotIn('description', ref)
+            self.assertEqual(report['spell_catalog'][ref['key']]['icon_url'], '/rage.webp')
+
+    def test_ptr_section_tooltip(self):
+        from unittest.mock import patch
+        from botend.services.simc_result_analysis import _report_catalog
+        raw = {'sections': [{'tables': [{'rows': [[{'spell_id': 2457}]]}]}]}
+        with patch('botend.services.wow_spell_display.SpellDisplayReader') as reader, patch(
+                'botend.services.simc_ptr_spell_tooltips.open_ptr_spell_tooltips') as tips, patch(
+                'botend.services.simc_apl.readable.display_symbols', return_value={}), patch(
+                'botend.services.combat_replay_activity.spell_icons', return_value={}):
+            reader.return_value.get.return_value = {'name_zh': '战斗姿态'}
+            tips.return_value.__enter__.return_value.display_texts.return_value = {2457: ('进入战斗姿态。', '')}
+            _, meta = _report_catalog(raw, 'warrior_arms', True)
+        entry = localize_report_summary(raw, spell_meta=meta)['spell_catalog']['id:2457']
+        self.assertEqual(entry['description'], '进入战斗姿态。')
