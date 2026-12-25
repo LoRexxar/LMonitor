@@ -1038,9 +1038,7 @@
   directory.addEventListener('error', event => {
     if (event.target.tagName === 'IMG') event.target.hidden = true;
   }, true);
-  let narration = true,
-    previous = 0,
-    originButton = null;
+  let narration = true;
   try {
     narration = localStorage.getItem('wowdaily.replays.narration') !== 'off';
   } catch {}
@@ -1233,9 +1231,9 @@
     list.scrollTop = 0;
     quality.value = 'original';
     loadFilm(mode && step === null ? 0 : begin(idx), playNow, false, false, !video && !!boss.live);
-    window.scrollTo(0, 0);
+    document.body.scrollTop = 0;
   }
-  function toBoard() {
+  function toBoard(state = {}) {
     filmOptions.close();
     wide(false);
     if (document.fullscreenElement === player) document.exitFullscreen();
@@ -1248,9 +1246,15 @@
     releaseMedia(v);
     document.title = season.value + ' · 团本回放攻略 · WowDaily';
     renderBoard();
-    window.scrollTo(0, previous);
-    if (originButton !== null)
-      root.querySelector('[data-boss="' + originButton + '"] .whom')?.focus({ preventScroll: true });
+    // portal.css 将正文设为独立滚动区，必须在目录重建后恢复。
+    document.body.scrollTop = state.scroll || 0;
+    const entry = directory.querySelector('[data-boss="' + state.origin + '"]');
+    if (entry) {
+      const target = Array.from(entry.querySelectorAll('button')).find(button =>
+        button.dataset.variant === state.variant && button.dataset.index === state.index &&
+        button.classList.contains('level') === state.level);
+      (target || entry.querySelector('.whom')).focus({preventScroll: true});
+    }
   }
   function route() {
     const params = new URLSearchParams(location.hash.slice(1));
@@ -1267,9 +1271,7 @@
     role = state.role || 0;
     if (!variant) {
       search.value = state.query || '';
-      previous = state.scroll || 0;
-      originButton = state.origin ?? null;
-      toBoard();
+      toBoard(state);
       return;
     }
     selectVariant(variant);
@@ -1286,8 +1288,6 @@
     selectSeason(season.value);
     role = 0;
     search.value = '';
-    previous = 0;
-    originButton = null;
     history.replaceState(null, '', '#'+new URLSearchParams({season:season.value}));
     toBoard();
   };
@@ -1344,7 +1344,11 @@
     const {clip, index} = variant;
     const full = !clip.films.lesson;
     const step = full && button.classList.contains('level') ? null : +button.dataset.index;
-    history.replaceState({scroll:scrollY, query:search.value, origin:n, role}, '');
+    const trigger = e.target.closest('button') || button;
+    history.replaceState({
+      scroll: document.body.scrollTop, query: search.value, origin: n, role,
+      variant: trigger.dataset.variant, index: trigger.dataset.index, level: trigger.classList.contains('level'),
+    }, '');
     selectVariant(variant);
     const fragment = link(clip, full ? (step === null ? 'all' : 'full-' + step) : step);
     sceneStyle = 'real3d';

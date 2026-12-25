@@ -218,33 +218,74 @@ class RaidReplaysTests(SimpleTestCase):
             self.assertEqual(page.locator(".raid-section").count(), 3)
             self.assertEqual(page.locator(".entry").count(), 10)
             self.assertEqual(page.locator(".level").count(), 20)
+            styles = page.evaluate("Array.from(document.styleSheets, sheet => sheet.href && new URL(sheet.href).pathname)")
+            for name in ('portal', 'raid_replays'):
+                self.assertIn(f'/static/portal/css/{name}.css', styles)
+            self.assertEqual(page.evaluate("getComputedStyle(document.body).overflowY"), "scroll")
+            last = page.locator(".entry").last.locator(".heroic")
+
+            def scroll_down():
+                page.evaluate("document.body.scrollTop = document.body.scrollHeight")
+                offset = page.evaluate("document.body.scrollTop")
+                self.assertGreater(offset, 0)
+                return offset
+
+            def check_detail():
+                page.wait_for_selector("#back")
+                self.assertEqual(page.evaluate("document.body.scrollTop"), 0)
+                self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), width)
+
+            def check_list():
+                page.wait_for_selector(".entry")
+                self.assertEqual(page.locator('#scope [aria-pressed="true"]').inner_text(), "坦克")
+                self.assertEqual(page.evaluate("history.state.scroll"), scroll)
+                self.assertAlmostEqual(page.evaluate("document.body.scrollTop"), scroll, delta=1)
+                self.assertTrue(last.evaluate("button => button === document.activeElement"))
+                self.assertTrue(last.evaluate('''button => {
+                    const rect = button.closest('.entry').getBoundingClientRect();
+                    return rect.top >= document.querySelector('.portal-header').getBoundingClientRect().bottom
+                        && rect.bottom <= innerHeight;
+                }'''))
+
             for width in (1440, 390):
                 page.set_viewport_size({"width": width, "height": 800})
                 self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), width)
-            page.click('#scope [data-role="1"]')
-            page.evaluate("scrollTo(0,document.body.scrollHeight)")
-            scroll = page.evaluate("scrollY")
-            page.locator(".entry").last.locator(".heroic").click()
-            self.assertIn("difficulty=heroic", page.url)
-            page.click("#full")
-            self.assertIn("chapter=full-", page.url)
-            self.assertEqual(page.locator("#bossName optgroup").count(), 3)
-            self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
-            page.select_option("#difficulty", "mythic")
-            page.select_option("#bossName", label="尼姆瑞莎·唤波者")
-            self.assertIn("boss=3379", page.url)
-            self.assertIn("chapter=all", page.url)
-            self.assertIn("difficulty=mythic", page.url)
-            page.go_back()
-            page.wait_for_url("**/*boss=3513*")
-            page.go_forward()
-            page.wait_for_url("**/*boss=3379*")
-            page.reload()
-            page.wait_for_selector("#back")
-            page.click("#back")
-            page.wait_for_selector(".entry")
-            self.assertEqual(page.locator('#scope [aria-pressed="true"]').inner_text(), "坦克")
-            self.assertAlmostEqual(page.evaluate("scrollY"), scroll, delta=2)
+                page.click('#scope [data-role="1"]')
+                scroll = scroll_down()
+                self.assertEqual(page.evaluate("scrollY"), 0)
+                last.click()
+                check_detail()
+                self.assertIn("difficulty=heroic", page.url)
+                page.go_back()
+                check_list()
+                page.go_forward()
+                check_detail()
+                page.click("#full")
+                self.assertIn("chapter=full-", page.url)
+                self.assertEqual(page.locator("#bossName optgroup").count(), 3)
+                # 原生 select_option 会自动滚动到控件，直接派发 change 验证页面自身归顶。
+                scroll_down()
+                page.eval_on_selector("#difficulty", "s => { s.value='mythic'; s.dispatchEvent(new Event('change')); }")
+                check_detail()
+                scroll_down()
+                page.eval_on_selector("#bossName", '''s => {
+                    s.value = Array.from(s.options).find(o => o.label === '尼姆瑞莎·唤波者').value;
+                    s.dispatchEvent(new Event('change'));
+                }''')
+                check_detail()
+                self.assertIn("boss=3379", page.url)
+                self.assertIn("chapter=all", page.url)
+                self.assertIn("difficulty=mythic", page.url)
+                page.go_back()
+                page.wait_for_url("**/*boss=3513*")
+                check_detail()
+                page.go_forward()
+                page.wait_for_url("**/*boss=3379*")
+                check_detail()
+                page.reload()
+                check_detail()
+                page.click("#back")
+                check_list()
 
             # 第二赛季之外的单难度样本，使用相同副本与首领编号验证隔离。
             extra = deepcopy(items[0])
