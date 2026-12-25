@@ -2,6 +2,7 @@
 import * as T from '../../portal/raid3d/three.module.min.js';
 import {BOSS_CONFIGS} from '../../portal/raid3d/models.js?v=live26';
 import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=scene22';
+import {bindMechanics, venomEffects} from './combat_replay_venom.js?v=venom23';
 
 const $ = id => document.getElementById(id);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -167,6 +168,7 @@ function ulatek(arena, track, entries, place, {eggModel, crest, drawWave}) {
 function eventEffects(arena, track, entries) {
     const pools = new Map();
     const casts = track.casts.filter(row => entries.get(row[4])?.boss);
+    const fans = (track.specials || []).filter(e => e.style==='fan');
     const yAxis = new T.Vector3(0,1,0);
     function mark(type, pos, color, opacity, angle = 360) {
         const key = type + angle;
@@ -205,6 +207,11 @@ function eventEffects(arena, track, entries) {
             if (track.spells?.[spell]) names.add(title);
         }
         if (ready && layers.mechanics) for (const e of activeMechanics) {
+            // 通用命中标记会延续两秒，不能在下一刀读条时再画一次上一刀的扇形。
+            // 失误、受击者姓名和右侧检查结果仍使用原始记录。
+            if (e.shape==='cone' && (e.rule_id==='ravage_frontal' || e.rule_id==='cleave_frontal') &&
+                fans.some(f=>f.source===e.source_id && Math.abs(f.cast-e.t)<160)) continue;
+            if (e.rule_id==='corrosive_wave_avoid' && track.hits?.some(([t,id])=>id===e.target_id && Math.abs(t-e.t)<100)) continue;
             const from = point(e.source_id), to = point(e.target_id);
             const center = e.target_id ? to : from;
             const color = e.color || '#6cd5ff';
@@ -289,6 +296,10 @@ function controls(canvas, camera, entries, handlers, signal) {
         return rows;
     }
     const {track, events, deaths, duration} = handlers;
+    bindMechanics($('scene-specials'), track.scene.key && track.specials || [], t => {
+        setFollow(false);
+        handlers.jump(t);
+    }, signal);
     if (track.scene.key === 78) {
         jumps('scene-egg', track.eggs.filter(([, , id]) => entries.has(id)).map(([t, , id]) => ({t,id})), true);
         jumps('scene-ground',grouped(track.ground.filter(e=>e.end-e.start>400)
@@ -478,7 +489,8 @@ function markers(context, camera, entries, signal) {
             const marked = selectedPlayers.has(actor.id), mistake = mistakes.get(actor.id);
             const named = actor.family === 'Player' && (marked || chosen || compared || hit || mistake || layers.names);
             const tank = actor.role === 'tank', boss = entry.boss;
-            const color = dead ? '#ffc8c5' : hit || mistake ? '#ff6749' : (chosen || badge) ? '#ffdd77' :
+            const color = dead ? '#ffc8c5' : hit || mistake ? '#ff6749' :
+                entry.mechanicColor ? '#'+entry.mechanicColor.toString(16).padStart(6,'0') : (chosen || badge) ? '#ffdd77' :
                 compared ? '#97ebff' : boss ? '#ff9281' : marked ? actor.color || '#fff' : tank ? '#72dcff' : '#c3f9cf';
             targets.push({x,y,id:actor.id});
             if (chosen || compared || hit || mistake || marked || badge || tank || (dead && effects)) {
@@ -513,7 +525,7 @@ function markers(context, camera, entries, signal) {
             const bar = boss || chosen || compared || (layers.health && actor.family === 'Player');
             const label = [chosen && compareId ? 'A' : compared ? 'B' : '',
                 boss || (entry.npc && (chosen || compared)) ? entry.title : '',
-                badge && (named || boss || badge === '背大蛋') ? badge : '',
+                badge && (boss || !entry.npc || entry.innerEnemy) ? badge : '',
                 hit ? '浪潮命中' : '', mistake, dead && effects ? '阵亡' : stale && chosen ? '上次位置' : '']
                 .filter(Boolean).join(' ');
             if (!label && !bar && !named) continue;
@@ -645,9 +657,10 @@ export async function createScene({actors, track, duration, deaths, events:mecha
         if (clutches.has(actor.id)) continue;
         const player = actor.family === 'Player';
         const npc = !player && Number(actor.guid.split('-')[5]);
+        const innerEnemy = scene.key===41 && npc===268204;
         const model = cfg?.byNpcId[npc];
         const boss = !player && (cfg ? scene.primary.includes(npc) : actor.is_boss);
-        if (!player && !model && !boss && !actor.is_boss_add && (cfg || actor.side !== 'enemy')) continue;
+        if (!player && !model && !boss && !innerEnemy && !actor.is_boss_add && (cfg || actor.side !== 'enemy')) continue;
         const group = new T.Group();
         group.visible = false;
         const height = player ? 2.3 : (cfg?.models[model]?.h || (boss ? 6 : 3));
@@ -664,7 +677,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
             }
         }
         const title = boss && scene.primary.length === 1 ? track.name : actor.name;
-        entries.set(actor.id, {actor, group, height, npc:!player, boss, title, marker:!player && !model});
+        entries.set(actor.id, {actor, group, height, npc:!player, boss, title, innerEnemy, marker:!player && !model});
     }
     D.casts = track.casts.filter(row => D.npcids[row[4]]);
     const events = {swings:[], casts:[], loggedOnly:true};
@@ -682,6 +695,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
         inputs.abort();
         skin?.dispose();
         arena.traverse(obj => {
+            if (obj.isInstancedMesh) obj.dispose();
             obj.geometry?.dispose();
             obj.material?.dispose();
         });
@@ -698,6 +712,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
             ? ulatek(arena, track, entries, place, await import('../../portal/raid3d/ultrax.js?v=log1')) : null;
         signal.throwIfAborted();
         const effects = eventEffects(arena, track, entries);
+        const venom = track.scene.key && track.specials?.length ? venomEffects(arena, entries, track.specials) : null;
         const hud = markers(overlay.getContext('2d'), camera, entries, inputs.signal);
         const updateCamera = controls(overlay, camera, entries, {redraw, select, jump, togglePlayback,
             track, duration, events:mechanicEvents, deaths, pick:hud.pick}, inputs.signal);
@@ -724,6 +739,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                 for (const entry of entries.values()) {
                     entry.group.visible = false;
                     entry.badge = '';
+                    entry.mechanicColor = null;
                     entry.hit = false;
                 }
                 let count = 0;
@@ -747,10 +763,11 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                 G.time = time;
                 const missing = updateCamera(G, entries.get(selectedId));
                 if (fallback) fallback.position.set(Math.round(camera.position.x/5)*5,0,Math.round(camera.position.z/5)*5);
-                const note = special?.(time, ready && layers.mechanics);
                 const casting = effects(frame);
+                const details = venom?.(frame);
+                const note = special?.(time, ready && layers.mechanics);
                 let carried = 0;
-                if (special) for (const entry of entries.values()) if (!entry.npc && entry.badge) carried++;
+                if (special) for (const entry of entries.values()) if (entry.badge==='背蛋' || entry.badge==='背大蛋') carried++;
                 engine.render();
                 hud.paint({...frame,dpr});
                 const death = entries.get(selectedId)?.dead && layers.names ? actors.get(selectedId)?.name : '';
@@ -758,7 +775,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                     [track.name, fallback && '坐标示意（每格 5 码）', count+' 名玩家',
                         entries.get(selectedId)?.dead ? (death || '选中单位')+'已阵亡' : '',
                         carried ? '背蛋 '+carried+' 人' : '', missing ? '跟随目标缺少坐标' : '',
-                        note, casting].filter(Boolean).join(' · ');
+                        note, details, casting].filter(Boolean).join(' · ');
             }
         };
     } catch (err) {

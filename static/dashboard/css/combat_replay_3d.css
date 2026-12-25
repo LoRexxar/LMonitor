@@ -16,6 +16,12 @@
     background: var(--action-fill); color: var(--action-on);
 }
 #scene-tools .scene-jumps { gap: 6px; }
+#scene-specials {
+    font: inherit; font-size: 12.5px; font-weight: 600; width: 104px; height: 32px;
+    border-radius: var(--control-radius); padding: 0 6px; cursor: pointer;
+    color: var(--action-ink); background-color: var(--surface); border: 1px solid var(--line);
+}
+#scene-specials:focus-visible { outline: 2px solid var(--action-fill); }
 #scene-tools .scene-jumps button { color: var(--ink); background: var(--surface); border: 1px solid var(--line); }
 #scene-tools button:enabled:hover:not([aria-pressed=true]) { color: var(--action-ink); background: var(--action-tint); }
 .scene-utils { margin-left: auto; }
@@ -26,6 +32,7 @@
 }
 .scene-help dd { margin: 0; color: var(--secondary); }
 @container replay-player (max-width: 620px) {
+    #scene-specials { width: 86px; padding: 0 3px; }
     #scene-tools:not([hidden]) { padding: 8px 10px; gap: 6px; }
     #scene-tools .scene-jumps { order: 2; flex-basis: 100%; }
     .scene-jumps button { flex: 1; }

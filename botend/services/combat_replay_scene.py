@@ -2,7 +2,7 @@
 
 import json
 
-from botend.services import combat_replay_ulatek
+from botend.services import combat_replay_ulatek, combat_replay_venom
 from botend.services.combat_log_localization import canonical_encounter_id
 
 
@@ -51,6 +51,8 @@ def timeline(db, fight, end, *, facing):
         track = combat_replay_ulatek.timeline(db, fight, end, facing=facing)
     else:
         track = _actions(db, bounds)
+    if scene["key"]:
+        track["specials"] = combat_replay_venom.build(db, bounds, scene, facing, track["casts"])
     return dict(track, scene=scene, name=fight["name"])
 
 
