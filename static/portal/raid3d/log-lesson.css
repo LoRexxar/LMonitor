@@ -96,18 +96,11 @@
   .raid-guide .log-drills .raid3d-filters {max-height:64px}
   .raid-guide .log-drills .raid3d-filters label {padding:5px}
 }
-.raid-guide .log-icon {
-  display: grid;
-  place-items: center;
-  color: var(--accent, #349fc6);
-  width: 56px;
-  height: 49px;
-}
-.raid-guide .log-icon svg {width: 26px; height: 26px; fill: currentColor}
 @media(max-width:760px) {
   .raid-guide .log-camera {top:4px;left:4px;font-size:11px}
   .raid-guide .log-camera :is(button,select) {padding:2px 6px;min-height:22px}
-  .raid-guide .log-hint {top:33px;left:7px;max-width:94%;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .raid-guide .log-hint:not(.pending) {display:none}
+  .raid-guide .log-hint.pending {top:6px;left:auto;right:5px;max-width:43%;font-size:10px}
+  .raid-guide #raidScene:not(.in-drill) .log-viewport {top:30px;height:calc(100% - 30px)}
   .raid-guide .log-subtitle {bottom:3px;font-size:12px;padding:2px 5px;max-width:96%}
-  .raid-guide .log-icon {display:none}
 }

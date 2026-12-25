@@ -46,6 +46,11 @@ class RaidReplaysTests(SimpleTestCase):
                 if not boss.get("logScene"):
                     continue
                 key = boss["k"]
+                from PIL import Image
+                folder = Path(__file__).resolve().parents[2] / 'static/portal/images/raid-replays'
+                with Image.open(folder / group['raid'] / f'{key}.webp') as portrait:
+                    self.assertEqual((portrait.format, portrait.size), ('WEBP', (176, 154)))
+                    portrait.load()
                 self.assertEqual(ARENAS[key][0], key)
                 self.assertIn(boss["log"].split("/")[-1].replace("#fight=", "/fights/") + "/?view=3d",
                               boss["replayUrl"])
@@ -366,9 +371,25 @@ class RaidReplaysTests(SimpleTestCase):
         with sync_playwright() as app, app.chromium.launch(args=["--enable-unsafe-swiftshader"]) as browser:
             page = browser.new_page()
             page.route("**/*", respond)
+            held_models = []
+            page.route("**/*hero_*.glb*", lambda route: held_models.append(route))
             page.goto("https://local.test" + self.request.path + "#raid=the-tidebound-grotto&difficulty=mythic&boss=3379")
+            page.locator('#pixelView').click()
             page.wait_for_function("document.querySelector('.log-hint')?.textContent.includes('3379')", timeout=20000)
             self.assertEqual(len(pending), 2)
+            # 比较同一暂停帧的实际画布，切换不得重载音轨或新建场景。
+            self.assertTrue(held_models)
+            page.evaluate("window.firstAudio = raidAudio.currentSrc")
+            for button, alpha in (('pixelView', 255), ('liveView', 0)):
+                page.locator('#' + button).click()
+                if button == 'liveView':
+                    for route in held_models:
+                        respond(route)
+                    page.unroute('**/*hero_*.glb*')
+                page.wait_for_function('''a => document.querySelector('#raidScene canvas:last-of-type')
+                    .getContext('2d').getImageData(0,0,1,1).data[3] === a''', arg=alpha)
+                self.assertEqual(page.locator('#' + button).get_attribute('aria-pressed'), 'true')
+                self.assertTrue(page.evaluate("raidAudio.currentSrc === firstAudio && raidAudio.paused"))
             self.assertEqual(page.locator("#raidScene canvas").count(), 2)
             page.locator("#toggle").click()
             page.wait_for_function("document.querySelector('#raidAudio').currentTime > .5", timeout=6000)

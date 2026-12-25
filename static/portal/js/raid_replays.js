@@ -780,6 +780,11 @@
       }
       return;
     }
+    if (preparing && boss.logScene) {
+      preparing.engine?.setStyle(desiredStyle);
+      syncRenderButtons(true);
+      return;
+    }
     if (preparing || !boss.live) return;
     const targetMode = forceFull || !boss.films.lesson ? 1 : mode;
     stopFilmVoice();
@@ -788,7 +793,7 @@
     preparing = owner;
     syncRenderButtons(true);
     $('#liveView').disabled = true;
-    if ($('#pixelView')) $('#pixelView').disabled = true;
+    if ($('#pixelView')) $('#pixelView').disabled = !boss.logScene;
     if ($('#practiceMode')) $('#practiceMode').disabled = true;
     notice();
     showStatus();
@@ -799,7 +804,7 @@
       warmScene(owner, desiredStyle);
       selectAudio(targetMode);
       const [{mount}, tracks] = await Promise.all([
-        import(boss.logScene ? sceneModule('log-lesson.js?v=track27') : host.dataset.module),
+        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics30') : host.dataset.module),
         sceneTrack(owner, boss),
       ]);
       if (owner !== preparing) return;
@@ -810,7 +815,7 @@
         initialTime: () => (targetMode === mode ? v.currentTime : battleTime()),
         initialMode: targetMode,
         initialChapter: startChapter,
-        initialStyle: desiredStyle,
+        initialStyle: sceneStyle,
         initialQuality: quality.value,
         onQuality(value) {
           if (scene !== owner) return;
@@ -995,7 +1000,7 @@
     desc(true);
     clock();
     if (run) play();
-    if (boot || restart) mountScene(boss.logScene ? 'real3d' : sceneStyle);
+    if (boot || restart) mountScene(sceneStyle);
   }
   // 教学有起始停帧和慢放，在两种片源之间按当前机制区间映射时间（视频与 3D 均支持自由切换）。
   function switchMode(to, chapter = false, { keepPractice = false } = {}) {
@@ -1093,9 +1098,7 @@
         `<button data-variant="${variant}" data-index="${i}" title="${escapeText(g.level+' · '+r.skill)} · ${fmt(fight.films.lesson?r.a:r.s)}">${escapeText(r.short || r.skill)}</button>`
       ).join('<i></i>');
       const portrait = directory.dataset.previews + encodeURIComponent(group.raid) + '/' + clip.k + '.webp';
-      const thumbnail = clip.logScene
-        ? '<span class="log-icon" aria-hidden="true"><svg><use href="#raid-video"/></svg></span>'
-        : `<img alt="" src="${escapeText(portrait)}" width="56" height="49" decoding="async">`;
+      const thumbnail = `<img alt="" src="${escapeText(portrait)}" width="56" height="49" decoding="async">`;
       html += `<div class="entry" data-boss="${n}">
         <button class="whom"><small>${escapeText(clip.num)}</small>${thumbnail}
           <span><strong>${escapeText(clip.label)}</strong><span class="summary">${points.size} ${terms.length || role ? '处匹配' : '项机制'}</span></span>
@@ -1206,7 +1209,6 @@
     $('#loop span').textContent = boss.cycles ? '阶段循环' : '单段循环';
     $('#renderMode').hidden = !boss.live;
     if ($('#practiceMode')) $('#practiceMode').hidden = !boss.live;
-    if ($('#pixelView')) $('#pixelView').hidden = !!boss.logScene;
     if (!scene) notice();
     const teaching = !!boss.films.lesson;
     mode = teaching ? full : 1;

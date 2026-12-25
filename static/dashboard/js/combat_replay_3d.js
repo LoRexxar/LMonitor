@@ -2,7 +2,7 @@
 import * as T from '../../portal/raid3d/three.module.min.js';
 import {BOSS_CONFIGS} from '../../portal/raid3d/models.js?v=live26';
 import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=track27';
-import {bindMechanics, venomEffects} from './combat_replay_venom.js?v=drill25';
+import {bindMechanics, venomEffects} from './combat_replay_venom.js?v=tactics30';
 
 const $ = id => document.getElementById(id);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -414,7 +414,7 @@ function controls(canvas, camera, entries, handlers, signal) {
         // 依据此刻活人的分布构图，转场直接定位，连续播放时平滑移动。
         let left = Infinity, right = -Infinity, near = -Infinity, far = Infinity;
         for (const entry of entries.values()) {
-            if ((entry.npc && !entry.boss) || (entry.dead && entry !== selected) || !entry.group.visible) continue;
+            if ((entry.npc && !entry.boss && !entry.sculpted) || (entry.dead && entry !== selected) || !entry.group.visible) continue;
             const {x,z} = entry.group.position;
             left = Math.min(left,x);
             right = Math.max(right,x);
@@ -484,13 +484,17 @@ function markers(context, camera, entries, signal) {
         if (!widths.has(text)) widths.set(text,Math.ceil(context.measureText(text).width));
         return widths.get(text);
     }
-    function paint({w, h, dpr, selectedId, compareId, layers, effects, selectedPlayers, activeMechanics, failures}) {
+    function paint({w, h, dpr, backdrop, selectedId, compareId, layers, effects, selectedPlayers, activeMechanics, failures}) {
         context.setTransform(dpr,0,0,dpr,0,0);
         context.clearRect(0,0,w,h);
+        if (backdrop) {
+            context.imageSmoothingEnabled=false;
+            context.drawImage(backdrop,0,0,w,h);
+        }
         targets.length = 0;
         context.font = '600 12px system-ui, sans-serif';
         context.textAlign = 'center';
-        const labels = [], mistakes = new Map();
+        const labels = [], mistakes = new Map(), seenTypes=new Set();
         if (layers.mechanics) for (const event of activeMechanics) {
             const fail = failures.get(event);
             if (fail) mistakes.set(fail.actor.id, fail.text);
@@ -539,8 +543,10 @@ function markers(context, camera, entries, signal) {
                 context.stroke();
             }
             const bar = boss || chosen || compared || (layers.health && (actor.family === 'Player' || entry.sculpted));
+            const example=entry.sculpted && !boss && !dead && !seenTypes.has(entry.npcId) && w>=750;
+            if(example) seenTypes.add(entry.npcId);
             const label = [chosen && compareId ? 'A' : compared ? 'B' : '',
-                boss || (entry.npc && (chosen || compared)) ? entry.title : '',
+                boss || example || (entry.npc && (chosen || compared)) ? entry.title : '',
                 badge && (boss || !entry.npc || entry.innerEnemy) ? badge : '',
                 hit ? '浪潮命中' : '', mistake, dead && effects ? '阵亡' : stale && chosen ? '上次位置' : '']
                 .filter(Boolean).join(' ');
@@ -658,7 +664,7 @@ function enemyMarker(group, boss) {
     group.scale.setScalar(boss ? 2.5 : 1.1);
 }
 
-export async function createScene({actors, track, duration, deaths, events:mechanicEvents, signal, progress, redraw, select, jump, togglePlayback, onLost}) {
+export async function createScene({actors, track, duration, deaths, events:mechanicEvents, signal, pixelRequested, progress, redraw, select, jump, togglePlayback, onLost}) {
     const container = $('scene-viewport');
     const overlay = document.createElement('canvas');
     overlay.setAttribute('aria-label','本次战斗的三维回放，点击空白处播放或暂停，点击单位选中目标');
@@ -700,7 +706,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                 arena.add(group);
             }
         }
-        const title = boss && scene.primary.length === 1 ? track.name : actor.name;
+        const title = boss && scene.primary.length === 1 ? track.name : beacon ? '引导信标' : actor.name;
         entries.set(actor.id, {actor, group, height, npc:!player, npcId:npc, boss, title, innerEnemy, marker:!player && !model});
     }
     D.casts = track.casts.filter(row => D.npcids[row[4]]);
@@ -731,27 +737,41 @@ export async function createScene({actors, track, duration, deaths, events:mecha
     }
     try {
         // 场地与队员并行加载，其余团本不请求这两个场景的模块。
-        const [actorsReady,room] = await Promise.allSettled([
-            attachReal3dSkin(engine, {raiderEntries, npcEntries, voxelArena:[], ghostLines:[]},
-                {assetMap:track.assets, logRoster:custom, events, signal, onProgress:progress, onAsyncReady:redraw}),
-            custom ? import('../../portal/raid3d/raid-grounds.js?v=relief26') : null
+        const actorsReady=attachReal3dSkin(engine, {raiderEntries, npcEntries, voxelArena:[], ghostLines:[]},
+            {assetMap:track.assets, logRoster:custom, events, signal, onProgress:progress, onAsyncReady:redraw});
+        let failed=false;
+        const models=actorsReady.then(value=>{
+            if (inputs.signal.aborted) { value.dispose(); return; }
+            skin=value;
+            if (ground) {
+                ground.applySky();
+                redraw();
+            }
+        });
+        const [room]=await Promise.all([
+            custom ? import('../../portal/raid3d/raid-grounds.js?v=tactics30') : null,
+            custom && pixelRequested ? Promise.race([models,pixelRequested]) : models
         ]);
-        if (actorsReady.status==='rejected') throw actorsReady.reason;
-        skin=actorsReady.value;
         signal.throwIfAborted();
-        if (room.status==='rejected') throw room.reason;
-        if (room.value) {
-            ground=room.value.buildGround(arena,track);
+        if (room) {
+            ground=room.buildGround(arena,track,inputs.signal,redraw);
             for (const entry of entries.values()) if (ground.heights[entry.npcId]) {
                 entry.height=ground.heights[entry.npcId];
                 entry.sculpted=true;
             }
+            if (!skin) models.catch(error=>{
+                if (!inputs.signal.aborted) {
+                    failed=true;
+                    console.warn('队员模型未就绪，保留像素画面',error);
+                    redraw();
+                }
+            });
         }
         const special = scene.key === 78
             ? ulatek(arena, track, entries, place, await import('../../portal/raid3d/ultrax.js?v=log1')) : null;
         signal.throwIfAborted();
         const effects = eventEffects(arena, track, entries);
-        const venom = track.scene.key && track.specials?.length ? venomEffects(arena, entries, track.specials) : null;
+        const venom = track.scene.key && track.specials?.length ? venomEffects(arena, entries, track.specials, ground?.effect) : null;
         const hud = markers(overlay.getContext('2d'), camera, entries, inputs.signal);
         const updateCamera = controls(overlay, camera, entries, {redraw, select, jump, togglePlayback,
             track, duration, events:mechanicEvents, deaths, pick:hud.pick}, inputs.signal);
@@ -759,6 +779,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
         container.append(renderer.domElement, overlay);
         return {
             dispose, bossIds, floor:scene.floor, caption:'',
+            get modelsReady() { return !!skin; },
             get heading() { return Math.atan2(camera.matrixWorld.elements[8],camera.matrixWorld.elements[10]); },
             paint(frame) {
                 const {w,h,time,selectedId,layers,points,ready,map} = frame;
@@ -806,17 +827,20 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                 G.time = time;
                 const missing = updateCamera(G, entries.get(selectedId));
                 if (fallback) fallback.position.set(Math.round(camera.position.x/5)*5,0,Math.round(camera.position.z/5)*5);
-                ground?.update(time,camera,frame.practiceCues);
+                const pixel=ground && (frame.style==='pixel' || !skin);
+                ground?.update(time,camera,frame.practiceCues,pixel);
                 const casting = effects(frame);
                 const details = venom?.(frame);
                 const note = special?.(time, ready && layers.mechanics);
                 let carried = 0;
                 if (special) for (const entry of entries.values()) if (entry.badge==='背蛋' || entry.badge==='背大蛋') carried++;
-                engine.render();
-                hud.paint({...frame,dpr});
+                if (pixel) camera.updateMatrixWorld();
+                else engine.render();
+                hud.paint({...frame,dpr,backdrop:pixel && ground.paint(camera,entries,frame)});
                 const death = entries.get(selectedId)?.dead && layers.names ? actors.get(selectedId)?.name : '';
                 const uniqueCasts = casting.split(' / ').filter(name => !details?.split(' · ').includes(name));
-                this.caption = !ready ? '正在读取当前时段…' :
+                this.caption = !skin && frame.style!=='pixel' ?
+                    (failed?'队员模型加载失败，保留像素画面':'正在加载实景模型，暂用像素画面') : !ready ? '正在读取当前时段…' :
                     [track.name, ground ? '场地示意（每格 5 码）' : fallback && '坐标示意（每格 5 码）', count+' 名玩家',
                         entries.get(selectedId)?.dead ? (death || '选中单位')+'已阵亡' : '',
                         carried ? '背蛋 '+carried+' 人' : '', missing ? '跟随目标缺少坐标' : '',

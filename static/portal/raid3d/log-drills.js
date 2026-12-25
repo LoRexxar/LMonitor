@@ -570,7 +570,8 @@ export function createDrill(plan,actor,route) {
   function cues() {
     const list=[];
     function add(p,r,style,label,color,extra={}) {
-      list.push({at:[p.x,p.z],a:time,b:time+100,r,style,label,color,...extra});
+      // 帧内物件的判定窗逐帧重建，装饰相位单独取已推进的练习时钟。
+      list.push({at:[p.x,p.z],a:time,b:time+100,motionMs:time,r,style,label,color,...extra});
     }
     add(center,plan.edge,'ring','场地示意','grey');
     if(wall) add(wall,wall.r,'darkness','辉光壁垒','violet');

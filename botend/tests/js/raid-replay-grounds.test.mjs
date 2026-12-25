@@ -10,6 +10,7 @@ const core=src(read('three.core.min.js'));
 const T=await import(core);
 const moduleCode=file=>read(file).replace('./three.module.min.js',core);
 const {buildGround}=await import(src(moduleCode('raid-grounds.js')
+    .replace(/\.\/raid-pixel\.js\?v=\w+/,src(moduleCode('raid-pixel.js')))
     .replace(/\.\/raid-figures\.js\?v=\w+/,src(moduleCode('raid-figures.js')))));
 
 for(const [key,npc,adds] of [[3379,252959,[253032,253180,257892]],[3513,267861,[268190,268192,268194,268201,268181]]]) {

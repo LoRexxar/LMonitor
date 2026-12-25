@@ -10,11 +10,27 @@ export class Relief {
 
     // 依次连接截面，保留同一条棱，避免弯曲的角、尾、触须在拐点翻转。
     sweep(path, start, end=start, sides=10, ridge=0) {
+        // 较粗的角、口器与关节做角点细分。岩层和细鳍保留原切面。
+        if(sides>=10 && path.length<=7) {
+            for(let pass=0;pass<2;pass++) {
+                const smooth=[path[0]];
+                for(let i=1;i<path.length;i++) for(const t of [.25,.75]) {
+                    const a=path[i-1],b=path[i];
+                    smooth.push([0,1,2,3,4].map(j=>(1-t)*(a[j]??a[3])+t*(b[j]??b[3])));
+                }
+                smooth.push(path.at(-1));
+                path=smooth;
+            }
+            ridge*=.32;
+        }
         const n = path.length, centers=path.map(([x,y,z])=>new T.Vector3(x,y,z));
-        let u;
+        let u,previous;
         for (let i=0;i<n;i++) {
             const axis=centers[Math.min(n-1,i+1)].clone().sub(centers[Math.max(0,i-1)]).normalize();
             if (!u) u=Math.abs(axis.x)>.88 ? new T.Vector3(0,0,1) : new T.Vector3(1,0,0);
+            // 平行移动上一截面的基向量，避免急弯处横轴投影退化。
+            if(previous) u.applyQuaternion(new T.Quaternion().setFromUnitVectors(previous,axis));
+            previous=axis;
             const v=new T.Vector3().crossVectors(axis,u).normalize();
             u=new T.Vector3().crossVectors(v,axis);
             const base=this.xyz.length/3, r=path[i][3], h=path[i][4]??r;
@@ -108,28 +124,124 @@ function tideBody() {
     p.oval([0,.27,1.89],[.219,.38,.13],jade);
     return p;
 }
-function tideHead() {
-    const p=new Relief();
-    p.oval([0,.16,.45],[1.27,1.2,1.49],sea,.16,20,14);
-    p.sweep([[0,.38,.21,1.1,.85],[0,.03,1.19,1.21,.65],[0,-.18,2.11,.85,.47],
-        [0,-.21,2.42,.66,.29],[0,-.26,2.48,0]],sea,0x52d6d4,16);
-    for (const s of mirror) {
-        flipper(p,s,.91,.2,.4,1.78,1.42,2.35);
-        p.sweep([[s*.61,.82,.28,.47],[s*1.07,1.55,-.31,.32],
-            [s*1.38,1.96,-1.09,.2],[s*1.51,2.6,-1.58,0]],0x91603a,pearl,12,.13);
-        p.oval([s*.95,.17,1.43],[.36,.22,.4],ink,-.18);
-        p.oval([s*1.08,.2,1.57],[.235,.134,.26],0xffcc41,-.26);
-        p.oval([s*1.21,.22,1.7],[.055,.124,.061],0x322022);
-        p.sweep([[s*.5,.33,1.86,.06],[s*1.05,.5,1.42,.22],[s*1.67,1.17,.08,0]],gold,pearl);
-        for (let i=0;i<4;i++) p.sweep([[s*(.68+.07*i),-.47,2.18-.28*i,.11],
-            [s*(.61+.08*i),-.95+.06*i,2.25-.28*i,0]],pearl,ice,7);
-        p.sweep([[s*.58,-.24,2.08,.15],[s*.96,-.28,2.39,.118],[s*1.32,-.51,2.61,.09],
-            [s*1.58,-.85,2.68,.072],[s*1.83,-1.08,2.6,.054],[s*2.11,-1.25,2.38,.038],[s*2.29,-1.3,2.05,0]],gold,ice,8);
-        p.sweep([[s*1.1,-.28,.99,.1],[s*1.51,-.41,.64,.134],[s*1.9,-.36,-.55,0]],jade,pearl);
-        for(let i=0;i<5;i++) p.oval([s*(1.21+i*.125),.41+i*.17,.64-i*.16],[.08,.09,.105],ice,0,7,4);
+// 面部用连续的经纬曲面塑形。眼窝凹陷、颊骨、鼻梁与吻部使用同一表面坐标。
+function mask(tide) {
+    const p=new Relief(), dark=tide?0x07243d:0x160f2e;
+    const bump=(v,w)=>Math.exp(-v*v/(w*w));
+    function face(a,b,d=0) {
+        const m=Math.abs(a), k=Math.cos(b), u=Math.sin(b);
+        const orbit=bump(m-.71,.41)*bump(b-.09,.24);
+        const cheek=bump(m-1,.44)*bump(b+.27,.29);
+        const brow=bump(m-.65,.61)*bump(b-.37,.23);
+        const nose=bump(m,tide?.54:.23)*bump(b+.19,.58);
+        const r=k*(1-.15*orbit+.13*cheek+.11*brow)+d;
+        const x=(tide?1.53:1.72)*Math.sin(a)*r*(1+.21*u);
+        const y=(tide?1.21:1.54)*u+.06+d*u;
+        const z=(tide?.54:.28)+(tide?1.38:1.27)*Math.cos(a)*r+(tide?.84:.45)*nose;
+        return [x,y,z];
     }
-    p.sweep([[0,.22,1.82,.05],[0,.86,1.28,.35],[0,1.59,.43,.2],[0,2.06,-.36,.01]],gold,ice);
-    p.oval([0,1.01,1.27],[.21,.36,.23],ice,-.41);
+    function patch(cols,rows,point) {
+        for(let i=0;i<=rows;i++) for(let j=0;j<=cols;j++) {
+            const [pos,c]=point(j/cols,i/rows), b=p.xyz.length/3;
+            p.xyz.push(...pos);
+            p.rgb.push(c.r,c.g,c.b);
+            if(i && j) p.faces.push(b-cols-2,b-cols-1,b,b-cols-2,b,b-1);
+        }
+    }
+    patch(80,48,(u,v)=>{
+        const a=(u-.5)*tau,b=(v-.5)*Math.PI;
+        const c=tint(dark).lerp(tint(tide?0x168b98:0x68387e),.19+.78*v);
+        c.lerp(tint(tide?0x80cdc2:0x8e577e),.58*bump(b+.53,.24)*bump(a,.97));
+        return [face(a,b),c];
+    });
+    for(const s of mirror) {
+        if(tide) {
+            // 梭形眼嵌进眉骨下方，两端自然收尖，瞳孔与虹膜均在曲面上着色。
+            const eye=(u,v,h)=>{
+                const a=.72+.39*u;
+                return face(s*a,.09+u*.12+v*.137*Math.pow(Math.max(0,1-u*u),.69),h);
+            };
+            patch(38,18,(i,j)=>{
+                const u=s*(2*i-1),v=2*j-1,depth=(1-v*v)*(1-u*u);
+                const c=tint(0xe0600d).lerp(tint(0xffeb6c),.93*depth);
+                c.lerp(tint(dark),bump(u+.14,.14)*1.25);
+                c.lerp(tint(pearl),bump(u+.34,.14)*bump(v-.32,.26));
+                return [eye(u,v,.045+.17*depth),c];
+            });
+            for(const sign of mirror) {
+                const path=[];
+                for(let i=0;i<=24;i++) {
+                    const u=i/12-1;
+                    path.push([...eye(u,sign,.056),.022+(sign>0?.094:.048)*(1-u*u)]);
+                }
+                p.sweep(path,dark,sea,12);
+            }
+            for(let j=0;j<4;j++) {
+                const ridge=[];
+                for(let i=0;i<=16;i++) {
+                    const u=i/16;
+                    ridge.push([...face(s*(.22+u*1.52),.26+j*.18+.34*u+.07*Math.sin(u*4),.018),
+                        .009+.074*Math.sin(Math.PI*u)]);
+                }
+                p.sweep(ridge,0x308488,ice,10);
+            }
+            for(let i=0;i<8;i++) p.oval(face(s*(.5+i*.1),-.19+.018*i,.024),[.037,.035,.04],ice);
+            flipper(p,s,1.17,.21,.14,1.87,1.15,2.77);
+            p.sweep([[s*.68,.73,.42,.43],[s*1.19,1.35,-.24,.29],[s*1.44,2.09,-1.12,.13],
+                [s*1.34,2.45,-1.82,0]],0x885733,pearl,20,.035);
+            const lip=[];
+            for(let i=0;i<=16;i++) {
+                const u=i/16;
+                lip.push([...face(s*u*1.21,-.46+.22*u*u,.035),.079-.047*u]);
+            }
+            p.sweep(lip,0x102333,dark,12);
+            p.sweep([[s*.48,-.29,2.12,.115],[s*.86,-.42,2.27,.11],[s*1.26,-.77,2.32,.08],
+                [s*1.97,-1.23,2.11,.043],[s*2.68,-.82,1.25,0]],gold,ice,12);
+            p.oval(face(s*.14,-.1,.017),[.067,.041,.043],dark);
+        } else {
+            // 虫首的左右骨板向上翻起，下缘嵌入三枚不同大小的复眼。
+            for(let k=0;k<3;k++) {
+                patch(20,14,(i,j)=>{
+                    const u=s*(i-.5)+.5, v=Math.sin(Math.PI*u);
+                    const a=.09+.52*k+.57*u+.16*j;
+                    const b=.36+.21*u-.14*k+j*(.76+.18*v);
+                    const relief=.026+v*(.16+.16*j)+.09*j;
+                    const c=tint(0x301333).lerp(tint(0x96528f),v*(.38+.58*j));
+                    c.lerp(tint(0xe6939c),.48*bump(u-.88,.07));
+                    return [face(s*a,b,relief),c];
+                });
+            }
+            for(const [az,el,rx,ry] of [[.55,.065,.209,.213],[.964,.159,.145,.145],[.902,-.135,.109,.102]]) {
+                patch(28,28,(i,j)=>{
+                    const u=2*i-1, v=2*j-1;
+                    const a=u*Math.sqrt(1-v*v/2), b=v*Math.sqrt(1-u*u/2);
+                    const r=Math.hypot(a,b);
+                    const c=tint(0xffaf42).lerp(tint(0xbe1a35),r*r);
+                    c.lerp(tint(0x150e20),Math.min(1,Math.max(0,(r-.69)*9)));
+                    c.lerp(tint(0x844168),bump(r-.904,.067));
+                    c.lerp(tint(0xffefbb),bump(a+.23,.19)*bump(b-.38,.22));
+                    const h=.019+.178*(1-r*r)+.052*bump(r-.89,.075);
+                    return [face(s*az+a*rx,el+b*ry,h),c];
+                });
+            }
+            p.sweep([[s*.34,.65,.92,.38],[s*1.04,1.15,.72,.47],[s*1.51,2.04,-.41,.23],
+                [s*1.29,2.41,-1.17,0]],0x492755,0xcc78b2,20,.035);
+            // 颚关节、弯钩和内侧锯缘连为一体。
+            p.sweep([[s*.84,-.36,.71,.47],[s*1.23,-.63,1.27,.39],[s*1.33,-.98,1.87,.29],
+                [s*.99,-1.24,2.41,.169],[s*.41,-1.05,2.75,0]],0x361732,0xfbc888,20,.04);
+            for(let i=0;i<4;i++) {
+                const x=.24+i*.16;
+                p.sweep([[s*x,-.51,1.03,.22],[s*x,-.77,1.47,.15],[s*x*.83,-1.15+i*.05,1.73,.069],
+                    [s*x*.48,-1.2+i*.05,1.91,0]],0x491838,0xe78e6c,12);
+            }
+        }
+    }
+    const crest=[];
+    for(let i=0;i<=22;i++) {
+        const u=i/22;
+        crest.push([...face(0,.18+u*1.33,.07),.013+(tide?.14:.26)*Math.sin(Math.PI*u)]);
+    }
+    p.sweep(crest,tide?gold:0x973c70,tide?ice:0xf69fa1,16);
     return p;
 }
 function tideTail() {
@@ -169,24 +281,6 @@ function eclipseBody() {
     return p;
 }
 
-function eclipseHead() {
-    const p=new Relief();
-    p.oval([0,0,.2],[1.65,1.63,1.39],ink,0,20,12);
-    for(const s of mirror) {
-        p.sweep([[s*.23,-.73,1.26,.06],[s*.84,.65,1.24,.51],[s*1.46,1.24,.42,.56],
-            [s*1.61,2.04,-.41,.3],[s*1.28,2.63,-.81,0]],shell,0xc878ee,10,.17);
-        for(let j=0;j<3;j++) {
-            p.oval([s*(.46+j*.38),.15-j*.15,1.45-j*.18],[.23,.157,.2],0xff7826);
-            p.oval([s*(.46+j*.38),.18-j*.15,1.57-j*.18],[.135,.107,.12],pearl);
-        }
-        p.sweep([[s*1,-.48,.69,.42],[s*1.28,-1.01,1.62,.3],[s*.85,-1.33,2.27,.21],
-            [s*.32,-.93,2.55,0]],0xac6947,pearl,10,.11);
-        for(let i=0;i<3;i++) p.sweep([[s*(.25+.25*i),-.51,1.3,.136],[s*(.23+.26*i),-.96,1.63,0]],bone,pearl,6);
-    }
-    p.sweep([[0,-.29,1.24,.04],[0,.91,1.34,.69],[0,1.94,.48,.25],[0,2.66,.18,.01]],amethyst,shell,8,.24);
-    p.oval([0,.98,1.71],[.22,.43,.17],flare,-.23);
-    return p;
-}
 function sickle(s) {
     const p=new Relief();
     p.sweep([[0,0,0,.56],[s*1.43,.46,.46,.78],[s*2.11,.77,1.87,.58],
@@ -217,6 +311,57 @@ function legs(s) {
 }
 
 // 小怪保留功能轮廓。卵静止，霜鳞鱼有背帆，甲虫用分节外壳，与远程浮游单位区分。
+// 双侧潮冠与虫甲触须单独绑定，脊线、镶边和发光眼斑随头部一起运动。
+function crown(tide,s) {
+    const p=new Relief();
+    for(let i=0;i<5;i++) {
+        const h=1.5-i*.32,w=1.36+.27*i;
+        if(tide) {
+            p.sweep([[s*.47,h*.4,1.48,.08],[s*.88,h*.65,1.11,.16,.09],
+                [s*w,h,.44,.21,.084],[s*(w+.3),h+.41,-.25,.13,.045],
+                [s*(w+.45),h+.73,-.91,0]],sea,ice,9,.13);
+            p.sweep([[s*.48,h*.4,1.53,.022],[s*.95,h*.65,1.25,.049],
+                [s*w,h,.58,.055],[s*(w+.32),h+.47,-.18,0]],gold,pearl,6);
+        } else {
+            const a=.18*i;
+            p.sweep([[s*1.12,.1-a,1,.14],[s*(1.8+a),.36-a,1.14,.21,.1],
+                [s*(2.11+a),.78-a,.82,.12],[s*(2.21+a),1.23-a,.46,.039],
+                [s*(2.1+a),1.54-a,.29,0]],shell,flare,8,.15);
+            p.oval([s*(1.78+a),.36-a,1.27],[.077,.1,.085],0xffb755);
+        }
+    }
+    return p;
+}
+
+// 小怪各有自己的武器、鳍或口器，围绕局部关节摆动。
+function appendage(npc,s) {
+    const p=new Relief();
+    if(npc===253032 || npc===253180) {
+        const big=npc===253180;
+        p.sweep([[s*.9,.28,1,.06],[s*.98,1.2,1,.076],[s*1.18,2.46,.83,.09]],0x653920,gold);
+        if(big) {
+            p.sweep([[s*.96,2.42,.85,.11],[s*1.38,2.3,.82,.29],[s*1.8,2.27,.74,.46,.14],
+                [s*2.13,2.7,.65,0]],0xbb3826,gold,8);
+            for(let i=0;i<4;i++) p.sweep([[s*.55,1.38,.22-i*.16,.14],
+                [s*.98,1.7,.12-i*.21,.19],[s*1.28,2,-i*.34,0]],0xc34424,pearl);
+        } else for(const d of [-1,0,1]) p.sweep([[s*1.12,2,.9,.1],
+            [s*(1.17+.25*d),2.3,.86,.08],[s*(1.2+.29*d),2.96-.27*Math.abs(d),.8,0]],jade,ice,6);
+    } else if(npc===257892) {
+        for(let i=0;i<5;i++) p.sweep([[0,1.12,-.72,.17],[s*.25,1.22,-1.34,.1],
+            [s*.66,1.8-i*.26,-1.91,.12,.044],[s*.93,2-i*.37,-2.34,0]],sea,ice);
+    } else if(npc===268190) {
+        for(let i=0;i<6;i++) p.sweep([[s*.53,.32+i*.39,-.3,.23],[s*1,.49+i*.4,-.36,.17],
+            [s*(1.11+i*.06),.7+i*.42,-.77,0]],0x517918,0xddff54);
+    } else if(npc===268192) {
+        for(let i=0;i<3;i++) p.sweep([[s*.45,1,-.42,.09],[s*.82,1.55,-.52,.16],
+            [s*(1.19+.35*i),2.3-i*.16,-.74,.13],[s*(1.61+.38*i),2.1-i*.27,-1.22,0]],shell,flare);
+    } else {
+        p.sweep([[s*.42,.71,.73,.18],[s*.73,.57,1.28,.13],[s*.57,.72,1.65,.11],
+            [s*.29,.93,1.81,0]],ink,0xe3fc64);
+    }
+    return p;
+}
+
 function addBody(npc) {
     const p=new Relief();
     if (npc===268201) {
@@ -295,29 +440,30 @@ export function createFigures(track,noiseMap) {
     mat.defines={...mat.defines,...(track.scene.key===3379?{GROTTO:1}:{})};
     mat.onBeforeCompile=shader=>{
         shader.uniforms.fleck=noiseMap;
-        shader.vertexShader='varying vec3 localPoint;\n'+shader.vertexShader.replace('#include <begin_vertex>',
-            '#include <begin_vertex>\n localPoint=position;');
-        shader.fragmentShader='uniform sampler2D fleck; varying vec3 localPoint;\n'+shader.fragmentShader
+        shader.vertexShader='varying vec3 localPoint, surfaceAxis;\n'+shader.vertexShader.replace('#include <begin_vertex>',
+            '#include <begin_vertex>\n localPoint=position; surfaceAxis=normal;');
+        shader.fragmentShader='uniform sampler2D fleck; varying vec3 localPoint, surfaceAxis;\n'+shader.fragmentShader
             .replace('#include <color_fragment>',`#include <color_fragment>
-                vec2 uvw=localPoint.zy+vec2(.68,-.35)*abs(localPoint.x);
-                float speckle=texture2D(fleck,uvw*.39).r;
-                float grain=texture2D(fleck,uvw*.051).r;
-                float ink=texture2D(fleck,uvw*.017).r;
-                float crisp=1.-smoothstep(.03,.11,length(fwidth(uvw)));
-                diffuseColor.rgb*=.65+.35*ink+.22*grain+.24*(speckle-.5);
+                vec3 w=pow(abs(surfaceAxis),vec3(4.));
+                w/=max(dot(w,vec3(1.)),.00001);
+                vec3 p=localPoint*.081;
+                float grain=dot(w,vec3(texture2D(fleck,p.yz).r,texture2D(fleck,p.xz).r,texture2D(fleck,p.xy).r));
+                float pore=dot(w,vec3(texture2D(fleck,p.yz*3.7).r,texture2D(fleck,p.xz*3.7).r,texture2D(fleck,p.xy*3.7).r));
+                diffuseColor.rgb*=.955+.056*grain+.034*pore;
                 #ifdef GROTTO
-                  vec2 row=uvw*vec2(3.6,5.1);
-                  row.x+=.5*mod(floor(row.y),2.);
-                  float d=length(vec2(fract(row.x)-.5,fract(row.y)-.89));
-                  float scale=smoothstep(.66,.8,d);
-                  diffuseColor.rgb*=1.+crisp*(.27*smoothstep(.47,.69,d)-.6*scale);
-                  diffuseColor.rgb+=vec3(.061,.18,.18)*crisp*step(.87,grain);
+                  diffuseColor.rgb+=vec3(.003,.012,.013)*smoothstep(.65,.94,grain);
                 #else
-                  float band=abs(sin(uvw.x*11.+1.15*sin(uvw.y*6.)+2.3*ink+.64*grain));
-                  diffuseColor.rgb*=.84+.33*band;
-                  diffuseColor.rgb+=vec3(.37,.092,.44)*crisp*(1.-smoothstep(.025,.17,band))*ink;
-                #endif`)
+                  diffuseColor.rgb+=vec3(.012,.004,.017)*smoothstep(.29,.81,grain);
+                #endif
+                float amber=smoothstep(.42,.86,diffuseColor.r)*(1.-smoothstep(.09,.32,diffuseColor.b));
+                diffuseColor.rgb*=1.+.36*amber;`)
             .replace('#include <opaque_fragment>',`float glint=pow(1.-abs(dot(normal,normalize(vViewPosition))),3.);
+                float rim=pow(glint,.6);
+                #ifdef GROTTO
+                  outgoingLight+=rim*vec3(.045,.24,.22)*smoothstep(.32,.76,diffuseColor.g);
+                #else
+                  outgoingLight+=rim*vec3(.31,.03,.23)*smoothstep(.16,.53,diffuseColor.b);
+                #endif
                 outgoingLight+=glint*vec3(.075,.14,.185);
                 #include <opaque_fragment>`);
     };
@@ -338,24 +484,30 @@ export function createFigures(track,noiseMap) {
         contact.position.y=.014;
         contact.scale.setScalar(boss?5.6:heights[npc]*.67);
         group.add(contact);
+        const motion=envelope(track,id);
         if (!boss) {
             const add=base(group,npc,()=>addBody(npc));
             const scale=npc===253180?1.53:npc===268192?1.29:1;
             add.scale.setScalar(scale);
             if (npc===268201 || npc===268181) return;
+            const joints=mirror.map(s=>base(add,npc+':'+s,()=>appendage(npc,s)));
             return (time,dead)=>{
                 const t=time*.004+id;
-                add.rotation.x=dead?0:.063*Math.sin(t);
+                const {charge,hit}=dead?{charge:0,hit:0}:motion(time);
+                add.rotation.x=dead?0:.063*Math.sin(t)-.2*charge+.24*hit;
+                joints.forEach((joint,i)=>{
+                    joint.rotation.y=dead?0:mirror[i]*(.14*Math.sin(t*1.7)+.19*charge-.26*hit);
+                });
                 add.position.y=dead?0:(npc===257892 ? .27:.06)*(1+Math.sin(t*1.65));
             };
         }
-        const motion=envelope(track,id);
         const torso=base(group,npc,tide?tideBody:eclipseBody);
-        const head=base(torso,'head',tide?tideHead:eclipseHead,0,tide?1.76:.67,tide ? .47:1.77);
+        const head=base(torso,'head',()=>mask(tide),0,tide?1.76:.67,tide ? .47:1.77);
+        const crests=mirror.map(s=>base(head,'crest'+s,()=>crown(tide,s),0,0,-.78));
         let tail,jaw;
         if(tide) {
             tail=base(torso,'tail',tideTail,0,-1.81,-1.91);
-            jaw=base(head,'jaw',()=>new Relief().sweep([[0,0,0,.86,.42],[0,-.25,.93,.88,.26],[0,-.28,1.77,.61,.17],[0,-.28,1.88,0]],sea,pearl),0,-.45,.5);
+            jaw=base(head,'jaw',()=>new Relief().sweep([[0,0,0,.86,.42],[0,-.25,.93,.88,.26],[0,-.28,1.77,.61,.17],[0,-.28,1.88,0]],sea,pearl),0,-.49,.27);
         }
         const arms=mirror.map(s=>base(torso,'arm'+s,()=>{
             if (!tide) return sickle(s);
@@ -384,6 +536,7 @@ export function createFigures(track,noiseMap) {
                 jaw.rotation.x=.04+.4*charge+.26*hit;
             }
             for(const [i,arm] of arms.entries()) {
+                crests[i].rotation.z=mirror[i]*(.036*pulse+.21*charge-.14*hit);
                 arm.rotation.z=mirror[i]*(.19*Math.sin(t*2.2)+.39*charge-.24*hit);
                 arm.rotation.x=(tide ? .23:.08)*pulse-.15*charge+.21*hit;
                 if(!tide) feet[i].rotation.y=mirror[i]*.045*Math.sin(t*3.1);
@@ -391,4 +544,90 @@ export function createFigures(track,noiseMap) {
             contact.visible=ring.visible=arrow.visible=!dead;
         };
     };
+}
+
+// 仅接受项目发布清单中的整包内嵌 GLB；未配资产时不探测网络。
+// 自有模型以 +Z 为正面，按本场单位高度定标，动画可命名 Stand、Cast、Attack。
+export const figureFiles={
+    3379:{252959:'npc_3379_252959.glb',253032:'npc_3379_253032.glb',
+        253180:'npc_3379_253180.glb',257892:'npc_3379_257892.glb'},
+    3513:{267861:'npc_3513_267861.glb',268190:'npc_3513_268190.glb',
+        268192:'npc_3513_268192.glb',268194:'npc_3513_268194.glb',268201:'npc_3513_268201.glb'}
+};
+
+function freeModel(root) {
+    const resources=new Set();
+    root.traverse(obj=>{
+        if(obj.geometry) resources.add(obj.geometry);
+        for(const mat of [obj.material].flat()) if(mat) {
+            resources.add(mat);
+            for(const v of Object.values(mat)) if(v?.isTexture) resources.add(v);
+        }
+    });
+    for(const item of resources) {
+        item.dispose();
+        if(item.isTexture) item.image?.close?.();
+    }
+}
+
+export function mountedFigures(track,noiseMap,signal,redraw) {
+    const fallback=createFigures(track,noiseMap), pending=new Map(), releases=[];
+    function request(file) {
+        if(!pending.has(file)) pending.set(file,(async()=>{
+            const [{GLTFLoader},{clone},{fetchGlbBytes}]=await Promise.all([
+                import('./GLTFLoader.js'),import('./SkeletonUtils.js'),import('./models.js?v=live26')
+            ]);
+            signal.throwIfAborted();
+            const bytes=await fetchGlbBytes(track.assets[file],signal);
+            signal.throwIfAborted();
+            const manager=new T.LoadingManager();
+            manager.setURLModifier(url=>{
+                if(!url.startsWith('blob:') && !url.startsWith('data:')) throw new Error('仅支持内嵌贴图');
+                return url;
+            });
+            const gltf=await new GLTFLoader(manager).parseAsync(bytes.slice(0),'');
+            if(signal.aborted) {freeModel(gltf.scene);return;}
+            releases.push(()=>freeModel(gltf.scene));
+            return {gltf,clone};
+        })().catch(error=>{if(!signal.aborted) console.warn('保留原创战术模型',file,error);}));
+        return pending.get(file);
+    }
+    function mount(group,npc,id) {
+        const file=figureFiles[track.scene.key]?.[npc];
+        if(!file || !track.assets?.[file]) return fallback(group,npc,id);
+        const proxy=new T.Group();
+        group.add(proxy);
+        const pose=fallback(proxy,npc,id), motion=envelope(track,id);
+        let animate;
+        request(file).then(model=>{
+            if(!model || signal.aborted) return;
+            const {gltf,clone}=model, obj=clone(gltf.scene);
+            const box=new T.Box3().setFromObject(obj);
+            if(!(box.max.y>box.min.y)) return;
+            const scale=heights[npc]/(box.max.y-box.min.y);
+            obj.scale.multiplyScalar(scale);
+            obj.position.multiplyScalar(scale);
+            obj.position.y-=box.min.y*scale;
+            const mixer=new T.AnimationMixer(obj);
+            const clips=new Map(gltf.animations.map(c=>[c.name.toLowerCase(),mixer.clipAction(c)]));
+            let last;
+            animate=(time,dead)=>{
+                const {charge,hit}=motion(time);
+                const action=clips.get(charge?'cast':hit?'attack':'stand')||clips.get('stand');
+                if(action!==last) {last?.stop();action?.play();last=action;}
+                if(action) mixer.setTime(dead?0:time*.001);
+            };
+            releases.push(()=>{
+                mixer.stopAllAction();
+                mixer.uncacheRoot(obj);
+                obj.traverse(o=>o.skeleton?.dispose());
+                group.remove(obj);
+            });
+            group.add(obj);
+            proxy.visible=false;
+            redraw();
+        });
+        return (time,dead)=>animate?animate(time,dead):pose?.(time,dead);
+    }
+    return {mount,dispose(){for(const release of releases.reverse()) release();}};
 }

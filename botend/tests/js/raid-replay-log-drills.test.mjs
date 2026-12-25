@@ -39,6 +39,13 @@ test('落球随当前走位，重试重新结算，静止叠球失败',()=>{
   const ball=sim.state.objects.find(o=>o.type==='ball');
   assert.ok(ball.z>15);
   assert.ok(sim.frame([]).practiceCues.some(o=>o.style==='frost'&&o.at[1]===ball.z));
+  const orb=()=>sim.frame([]).practiceCues.find(o=>o.style==='frost');
+  const paused=orb();
+  assert.deepEqual(orb(),paused);
+  sim.advance(2750);
+  assert.equal(orb().motionMs-paused.motionMs,150);
+  assert.deepEqual(orb().at,paused.at);
+  assert.equal(orb().b-orb().a,100);
   const retry=create(2);
   assert.equal(retry.me.hp,100);
   assert.deepEqual(retry.state.objects,[]);

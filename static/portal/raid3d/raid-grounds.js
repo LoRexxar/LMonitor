@@ -1,6 +1,7 @@
 // 单首领场地沿用日志原点和码数。岩壁、台基及远景仅作方向参照，不参与机制结算。
 import * as T from './three.module.min.js';
-import {Relief,createFigures,heights} from './raid-figures.js?v=relief26';
+import {Relief,mountedFigures,heights} from './raid-figures.js?v=tactics30';
+import {pixelBoard} from './raid-pixel.js?v=tactics30';
 
 const tau=Math.PI*2;
 function sequence(seed) {
@@ -151,11 +152,14 @@ function perimeter(tide) {
     return p;
 }
 
-export function buildGround(arena,track) {
+export function buildGround(arena,track,signal,redraw) {
     const tide=track.scene.key===3379;
     const haze=new T.Color(tide?0x78b9c3:0x877ca8);
-    arena.fog.color.copy(haze);
-    arena.background.copy(haze).multiplyScalar(.87);
+    function applySky() {
+        arena.fog?.color.copy(haze);
+        arena.background?.copy(haze).multiplyScalar(.87);
+    }
+    applySky();
     const uniforms={seconds:{value:0},noiseMap:{value:grain()},mist:{value:haze.clone().convertLinearToSRGB()},
         reach:{value:new T.Vector2()}};
     const ground=new T.Mesh(new T.PlaneGeometry(1100,1100).rotateX(-Math.PI/2),
@@ -183,11 +187,17 @@ export function buildGround(arena,track) {
             `);
     };
     arena.add(ground,wall);
-    const mount=createFigures(track,uniforms.noiseMap), units=new Map();
+    let board;
+    const figures=mountedFigures(track,uniforms.noiseMap,signal,redraw);
+    const {mount}=figures, units=new Map();
     return {
-        heights,
+        heights, applySky,
         mount,
-        update(time,camera,cues) {
+        effect:(...args)=>board?.effect(...args),
+        paint:(...args)=>board.paint(...args),
+        update(time,camera,cues,pixel) {
+            if (pixel && !board) board=pixelBoard(tide);
+            board?.reset(pixel);
             uniforms.seconds.value=time*.001;
             const elevation=Math.max(0,camera.position.y);
             uniforms.reach.value.set(16+1.07*elevation,154+1.83*elevation);
@@ -210,6 +220,6 @@ export function buildGround(arena,track) {
                 unit.pose?.(time,false);
             }
         },
-        dispose(){uniforms.noiseMap.value.dispose();}
+        dispose(){figures.dispose();uniforms.noiseMap.value.dispose();}
     };
 }

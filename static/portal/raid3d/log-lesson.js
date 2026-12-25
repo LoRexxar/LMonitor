@@ -1,6 +1,6 @@
 // 教学只取脱敏后的击杀轨迹。音频提供时钟，镜头、光环和技能与日志页共用同一绘制器。
-import {createScene} from '../../dashboard/js/combat_replay_3d.js?v=track27';
-import {mountDrills} from './log-practice.js?v=relief26';
+import {createScene} from '../../dashboard/js/combat_replay_3d.js?v=tactics30';
+import {mountDrills} from './log-practice.js?v=tactics30';
 
 async function readTrack(response) {
   if (!response.ok) throw new Error('读取战斗轨迹失败');
@@ -69,6 +69,10 @@ export function mount(host, options) {
     choice.value=String(id);
     redraw();
   }
+  let style=options.initialStyle==='pixel'?'pixel':'real3d';
+  let allowPixel;
+  const pixelRequested=new Promise(resolve=>{allowPixel=resolve;});
+  if(style==='pixel') allowPixel();
   function draw(now) {
     raf=0;
     if (!scene || !live || signal.aborted) return;
@@ -81,11 +85,14 @@ export function mount(host, options) {
       const frame=drills.frame(time,scene.heading,sample(points,time));
       scene.paint({w,h,dpr:quality==='light' ? .8 : window.devicePixelRatio, time,
         selectedId, selectedPlayers, layers, effects:true, activeMechanics:[], failures:new Map(),
-        ...frame,ready:true, map:{id:scene.floor}});
+        ...frame,style,ready:true, map:{id:scene.floor}});
       const text=mode ? '' : row.lines[Number(seconds-row.a >= row.split)];
       if (caption.textContent!==text) caption.textContent=text;
-      if (hint.textContent!==scene.caption) hint.textContent=scene.caption;
-      if (quality==='original' && last && !media.paused && now-last>62 && now-last<500) {
+      if (hint.textContent!==scene.caption) {
+        hint.textContent=scene.caption;
+        hint.classList.toggle('pending',style==='real3d' && !scene.modelsReady);
+      }
+      if (style==='real3d' && quality==='original' && last && !media.paused && now-last>62 && now-last<500) {
         if (++slow>=35) { quality='light'; options.onQuality(quality); }
       } else slow=Math.max(0,slow-1);
       last=now;
@@ -106,7 +113,7 @@ export function mount(host, options) {
     data.track.assets=options.assetMap;
     options.onProgress('正在加载队员与场地…');
     scene=await createScene({actors,track:data.track,duration:data.duration,events:[],deaths:data.deaths,
-      signal, select:id=>{if(!drills?.practicing) select(id);}, redraw,
+      signal, pixelRequested, select:id=>{if(!drills?.practicing) select(id);}, redraw,
       togglePlayback:()=>{if(!drills?.practicing) togglePlayback();}, progress:options.onProgress,
       onLost:()=>onFailure('三维画面中断')});
     if (signal.aborted) { scene.dispose(); return; }
@@ -122,7 +129,15 @@ export function mount(host, options) {
       media.addEventListener(name,redraw,{signal});
   })();
   return {
-    ready, style:'real3d', refreshRole,
+    ready, refreshRole,
+    get style(){return style;},
+    setStyle(value){
+      style=value==='pixel'?'pixel':'real3d';
+      if(style==='pixel') allowPixel();
+      last=slow=0;
+      options.onStyle(style);
+      redraw();
+    },
     get practicing(){return drills.practicing;},
     get picking(){return drills.picking;},
     get dead(){return drills.dead;},

@@ -11,9 +11,31 @@ function painter(arena) {
     function draw(key, geometry, alpha, color, x, y, z, w, h=w, d=w, yaw=0) {
         let batch = batches.get(key);
         if (!batch) {
-            batch = {used:0, parts:[], shape:geometry(), material:new T.MeshBasicMaterial({
-                transparent:true, opacity:alpha, depthWrite:false, side:T.DoubleSide, toneMapped:false
-            })};
+            const props={transparent:true,opacity:alpha,depthWrite:false,side:T.DoubleSide,toneMapped:false};
+            const material=key==='crystal'||key==='blade'?
+                new T.MeshPhongMaterial({...props,flatShading:true,shininess:42,specular:0xddefff}):
+                new T.MeshBasicMaterial(props);
+            // 视角相关的薄膜高光和冷暖折射色，保留泡内单位及地面边线的可见性。
+            if(key==='film' || key==='halo') {
+                material.side=T.FrontSide;
+                material.onBeforeCompile=shader=>{
+                    const vary='varying vec3 faceNormal, sight;\n';
+                    shader.vertexShader=vary+shader.vertexShader.replace('#include <project_vertex>',
+                        '#include <project_vertex>\n faceNormal=normalMatrix*mat3(instanceMatrix)*normal; sight=-mvPosition.xyz;');
+                    shader.fragmentShader=vary+shader.fragmentShader.replace('#include <opaque_fragment>',key==='halo'?
+                        `diffuseColor.a*=pow(max(0.,dot(normalize(faceNormal),normalize(sight))),3.);
+                         #include <opaque_fragment>`:
+                        `vec3 n=normalize(faceNormal),v=normalize(sight);
+                         float rim=pow(1.-max(dot(n,v),0.),2.);
+                         float spark=pow(max(0.,dot(reflect(-v,n),normalize(vec3(-.55,.7,.55)))),19.);
+                         float band=sin(n.y*14.+n.x*4.);
+                         outgoingLight=mix(outgoingLight,vec3(.97,.65,.98),.32+.27*band)+rim*.65+spark;
+                         diffuseColor.a=min(.93,.09+rim+spark+.055*band);
+                         #include <opaque_fragment>`);
+                };
+                material.customProgramCacheKey=()=>key;
+            }
+            batch={used:0,parts:[],shape:geometry(),material};
             batches.set(key,batch);
         }
         const index = batch.used++, part = Math.floor(index/64);
@@ -67,7 +89,7 @@ function painter(arena) {
     function dome(x,z,r,color) {
         draw('shield',()=>new T.SphereGeometry(1,24,12,0,tau,0,Math.PI/2),.25,color,x,.24,z,r,1.3*r,r);
     }
-    return {reset,flush,ring,bar,link,orb,dome};
+    return {reset,flush,ring,bar,link,orb,dome,draw};
 }
 
 export function bindMechanics(select, cues, jump, signal) {
@@ -99,8 +121,80 @@ export function bindMechanics(select, cues, jump, signal) {
     },{signal});
 }
 
-export function venomEffects(arena, entries, cues) {
-    const {reset,flush,ring,bar,link,orb,dome}=painter(arena);
+export function venomEffects(arena, entries, cues, effect) {
+    const {reset,flush,ring,bar,link,orb,dome,draw}=painter(arena);
+    // 装饰只取当前有效事件，不修改原有判定圈、命中记录与训练结算。
+    function detail(e,x,z,from,age,f) {
+        const {style,color,r,label}=e, t=age*.001;
+        const crystal=(px,y,pz,w,h,yaw,c=color)=>draw('crystal',()=>new T.OctahedronGeometry(),
+            .88,c,px,y,pz,w,h,w*.55,yaw);
+        const arc=(y,scale,yaw,c)=>draw('curl',()=>new T.TorusGeometry(1,.045,6,28,4.6).rotateX(1.18),
+            .84,c,x,y,z,scale,scale,scale,yaw);
+        if (style==='bubble' || style==='shield' || style==='echo') {
+            if(style==='bubble') {
+                draw('film',()=>new T.SphereGeometry(1,36,22),.8,color,x,.16,z,r,r*1.28,r,t);
+                for(let i=0;i<24;i++) {
+                    const a=tau*i/24+t*.67,h=(i*.382+t*.26)%1;
+                    draw('halo',()=>new T.SphereGeometry(1,12,8),.68,'white',
+                        x+r*.95*Math.sin(a),.3+h*2,z+r*.95*Math.cos(a),.34+.57*h);
+                }
+            } else if(style==='shield') {
+                for(let i=0;i<10;i++) {
+                    const a=i*tau/10+t;
+                    crystal(x+.85*r*Math.sin(a),.62*r,z+.85*r*Math.cos(a),.54,.55*r,a,'blue');
+                }
+            } else for(let i=0;i<2;i++) arc(.55*r,r*.87,t*1.8+i*tau/3,i?'white':color);
+        } else if (style==='frost' || style==='blessing' || label.includes('碎片')) {
+            const h=style==='blessing'?3.3:style==='frost' && e.id?3.3:1.25;
+            for(let i=0;i<6;i++) {
+                const a=i*tau/6+2*t;
+                crystal(x+Math.sin(a),h+.48*Math.cos(a*3+t),z+Math.cos(a),.31,i%2?.47:.94,a,i%2?color:'white');
+            }
+            if(style==='frost') {
+                draw('halo',()=>new T.SphereGeometry(1,12,8),.68,color,x,h,z,2.25);
+                crystal(x,h,z,.94,1.57,t*2);
+            }
+            if (style==='blessing') arc(h,1.25,t,'gold');
+        } else if (label.includes('冰刃')) {
+            for(let i=0;i<5;i++) {
+                const a=i*tau/5+3*t;
+                draw('blade',()=>new T.ExtrudeGeometry(new T.Shape().moveTo(0,0).quadraticCurveTo(.5,.68,2,1)
+                    .quadraticCurveTo(.75,1.06,0,.36).closePath(),{depth:.075,bevelEnabled:false}),
+                    .93,i%2?'white':'blue',x+Math.sin(a)*r*.82,2,z+Math.cos(a)*r*.82,1.4,1.45,1.8,a);
+            }
+        } else if (style==='beam' && from && label.includes('喷射')) {
+            for(let i=0;i<14;i++) {
+                const u=(t*1.6+i/14)%1;
+                crystal(from.x+(x-from.x)*u,.7+Math.sin(Math.PI*u)*2,from.z+(z-from.z)*u,.3,.46,u*tau,i%3?color:'white');
+            }
+        } else if (style==='swarm') {
+            for(let i=0;i<5;i++) for(let j=0;j<3;j++) {
+                const a=i*tau/5, v=age*.008+tau*j/3;
+                const px=x+r*Math.sin(a)+2.7*Math.cos(v), pz=z+r*Math.cos(a)+2.7*Math.sin(v);
+                for(const side of [-1,1]) crystal(px+side*.56,1.2+.31*Math.sin(29*t+j),pz,.48,.32,v,'lime');
+            }
+        } else if (style==='portal') {
+            draw('gate',()=>new T.TorusGeometry(1,.13,8,36),.93,color,x,r,z,r*.76,r,r,t);
+            draw('veil',()=>new T.CircleGeometry(1,32),.69,'violet',x,r,z,r*.76,r,r,t);
+        } else if (style==='fan') {
+            // 仅作方向纹理，扇形起止、半径和判定时间仍完全来自原事件。
+            for(let i=0;i<4;i++) {
+                const phase=(f*2+i/4)%1, d=r*phase;
+                draw('ripple'+e.angle,()=>new T.RingGeometry(.86,1,36,1,-(Math.PI+e.angle)/2,e.angle)
+                    .rotateX(-Math.PI/2),.42,color,x,.38+.35*phase,z,d,1,d,e.yaw);
+                for(let j=0;j<12;j++) {
+                    const a=e.yaw+(j/12-.46)*e.angle;
+                    crystal(x+Math.sin(a)*d,.55,z+Math.cos(a)*d,.22,.73+.45*Math.sin(j*13+t*7),a,j%4?color:'white');
+                }
+            }
+        } else if (style==='darkness' || style==='scar') {
+            const reach=style==='darkness'?r*(1-.73*f):r;
+            for(let i=0;i<16;i++) {
+                const a=(e.yaw||0)+(i/15-.5)*(e.angle||tau);
+                crystal(x+reach*Math.sin(a),.68,z+reach*Math.cos(a),.28,1+.55*Math.sin(i+t*6),a,color);
+            }
+        }
+    }
     function live(id) {
         const entry=entries.get(id);
         return entry?.group.visible && !entry.stale && !entry.dead ? entry : null;
@@ -127,6 +221,8 @@ export function venomEffects(arena, entries, cues) {
             if (!p && !at) continue;
             const x=p?.x ?? at[0], z=p?.z ?? at[1];
             const age=time-a, f=age/(b-a), beat=Math.sin(age*.007);
+            const motion=e.motionMs??age;
+            if (effect && !effect(e,x,z,from,motion,f,colors[color])) detail(e,x,z,from,motion,f);
             const chosen=entry && (id===selectedId || selectedPlayers.has(id));
             if (entry && !entry.npc && (chosen || style==='carry' || style==='inner' || style==='pair' ||
                 style==='wind' || style==='soak' || style==='beam' || style==='shrink' ||
@@ -135,7 +231,7 @@ export function venomEffects(arena, entries, cues) {
                 entry.mechanicColor=colors[color];
             }
             if (style==='bubble') {
-                dome(x,z,r+.24*beat,color);
+                if (!effect) dome(x,z,r+.24*beat,color);
                 ring(x,z,r,color);
                 for (let i=0;i<6;i++) {
                     const axis=i*tau/6+age*.001;
@@ -164,7 +260,7 @@ export function venomEffects(arena, entries, cues) {
                 labels.add(label);
             } else if (style==='frost' || style==='blessing') {
                 const light=style==='blessing';
-                orb(x,(id?3.3:1.25)+.15*beat,z,light?.51:.88,color);
+                if(light || !effect) orb(x,(id?3.3:1.25)+.15*beat,z,light?.51:.88,color);
                 ring(x,z,r,color,!light);
                 if (chosen || age<1000) labels.add(label);
             } else if (style==='darkness') {

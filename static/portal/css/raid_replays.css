@@ -329,14 +329,6 @@
   border-radius: 9px;
   background: var(--surface);
 }
-.raid-guide .whom .log-icon {
-  display: grid;
-  flex: none;
-  color: var(--blue);
-  background: var(--tint);
-  border-radius: 9px;
-}
-.raid-guide .whom .log-icon svg { fill: none }
 .raid-guide .whom strong {
   display: block;
   font-size: 16px;
@@ -543,7 +535,7 @@
   .raid-guide .whom strong {
     font-size: 16px;
   }
-  .raid-guide .whom img, .raid-guide .whom .log-icon {
+  .raid-guide .whom img {
     width: 48px;
     height: 42px;
   }
