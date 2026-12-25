@@ -16,6 +16,7 @@ from django.db.models import Q
 from botend.journal_models import JournalEncounter, JournalState
 from botend.models import MythicDungeonAbility, MythicDungeonEnemy, MythicDungeonSpell, WowSpellSnapshot, WowTalentNodeMetadata
 from botend.services import combat_log_localization as localization
+from botend.services.combat_replay_scene import primary_npcs
 from botend.services.combat_log_facts import DAMAGE, HEAL, pull_catalog
 from botend.services.site_image_assets import published_image_url
 from botend.services.wow_skill_report_metadata import _tooltip_icon
@@ -199,7 +200,7 @@ def _boss_catalog(db, report, fight):
 
     def resolve():
         names = defaultdict(set)
-        ptr_primary = {}
+        primary_by_pull = {}
         ptr_adds = {
             53540: {271787, 271477, 278925, 273091}, 53543: {270849, 270850, 278712},
             53544: {274620, 274665, 275204, 277657}, 53545: {275579, 275580, 276021},
@@ -212,8 +213,10 @@ def _boss_catalog(db, report, fight):
             SELECT f.id,f.game_id,f.name,r.name,f.start_line,f.end_line FROM fight f JOIN main.fight r ON r.id=f.id
             WHERE f.kind='首领' AND (f.id=? OR f.parent=?)""", (fight["id"],fight["id"])):
             if localization.number(eid) in localization.PTR_PRIMARY:
-                ptr_primary[-fid] = localization.PTR_PRIMARY[localization.number(eid)]
+                primary_by_pull[-fid] = (localization.PTR_PRIMARY[localization.number(eid)],)
                 adds_by_pull[-fid] = ptr_adds.get(localization.number(eid), ())
+            else:
+                primary_by_pull[-fid] = primary_npcs(eid)
             names[-fid].update(n.casefold() for n in (name,original) if n)
             by_encounter[localization.canonical_encounter_id(eid)].append(-fid)
             lines[-fid] = start, end
@@ -240,7 +243,7 @@ def _boss_catalog(db, report, fight):
                 continue
             npc = localization.npc_id(row["guid"])
             labels = {n.casefold() for n in (row["name"],row["original"]) if n}
-            named = npc == ptr_primary.get(pull) or bool(labels & names[pull])
+            named = npc in primary_by_pull[pull] or bool(labels & names[pull])
             listed = npc in known or named or npc in adds_by_pull.get(pull, ()) or bool(labels & journal_names[pull])
             if ident in friendly and not listed:
                 continue
@@ -263,7 +266,7 @@ def _boss_catalog(db, report, fight):
                 maximum, spread = health.get(ident, (0, 0))
                 if npc in known or named or (maximum >= largest * 0.25 and spread >= 1):
                     primary.append(ident)
-            confirmed = [row["id"] for row, npc, *_ in rows if npc == ptr_primary.get(pull)]
+            confirmed = [row["id"] for row, npc, *_ in rows if npc in primary_by_pull[pull]]
             if confirmed:
                 primary = confirmed
             if not primary:
@@ -277,7 +280,7 @@ def _boss_catalog(db, report, fight):
                             if r["id"] in primary or r["id"] in adds or (listed and r["id"] not in friendly)]
         return roster, groups
 
-    return localization.cached(report, f"boss-roster-v7:{fight['id']}", resolve, persistent=True)
+    return localization.cached(report, f"boss-roster-v8:{fight['id']}", resolve, persistent=True)
 
 
 def boss_roster(db, report, fight):

@@ -1,25 +1,16 @@
 // 一场日志只有一个时钟。这里接收二维回放已经采样好的时刻，不另起播放循环。
 import * as T from '../../portal/raid3d/three.module.min.js';
 import {BOSS_CONFIGS} from '../../portal/raid3d/models.js?v=live26';
-import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=log1';
-import {eggModel, crest, drawWave} from '../../portal/raid3d/ultrax.js?v=log1';
+import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=scene22';
 
 const $ = id => document.getElementById(id);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-const cfg = BOSS_CONFIGS[78];
 const melee = new Set([70,71,72,103,251,252,255,259,260,261,263,269,577]);
 const kind = a => a.role === 'tank' ? 0 : a.role === 'healer' ? 3 : melee.has(a.spec_id) ? 1 : 2;
 
-// 2610 盘卷祭坛。场地中心位于原图 (500,174)，每像素 581.25 / 501 码。
-// 日志库的世界坐标为北、西，场地为东、南。WCL 导入时已完成一次轴变换。
-const scale = 581.25 / 501;
-function place(v, x, y) {
-    return v.set(581.25 - 500 * scale - y, 0, 1755 - 174 * scale - x);
-}
-
 // 同一次引导可能有首领、尾部、左右两侧多个施法点。只有引导和直接受击有时间证据，
 // 每列的宽度、间距和路径为示意，不用画面的相交替代日志中的失误判定。
-function waveSources(track) {
+function waveSources(track, place) {
     const waves = track.waves.map(([start, t, spell, point, end]) => ({
         start:start ?? t, t, end, spell, origin:point && place(new T.Vector3(),point[0],point[1]),
         yaw:point?.[2] == null ? null : point[2]+Math.PI, speed:13.25, width:8, samples:new Map()
@@ -94,9 +85,9 @@ function waveSources(track) {
     return result;
 }
 
-function encounter(arena, track, entries) {
+function ulatek(arena, track, entries, place, {eggModel, crest, drawWave}) {
     const eggs = [[],[]], water = [];
-    const sources = waveSources(track);
+    const sources = waveSources(track, place);
     const ground = (track.ground || []).map(item => ({...item, pos:place(new T.Vector3(),item.x,item.y)}));
     const used = [0,0];
     function shell(big, protectedEgg) {
@@ -172,6 +163,90 @@ function encounter(arena, track, entries) {
     return draw;
 }
 
+// 复用二维机制判定和当前筛选。只有规则明确给出尺寸时才画范围，其他事件仅标出作用单位。
+function eventEffects(arena, track, entries) {
+    const pools = new Map();
+    const casts = track.casts.filter(row => entries.get(row[4])?.boss);
+    const yAxis = new T.Vector3(0,1,0);
+    function mark(type, pos, color, opacity, angle = 360) {
+        const key = type + angle;
+        let pool = pools.get(key);
+        if (!pool) {
+            const rad = angle*Math.PI/180;
+            const geometry = type === 'link' ? new T.PlaneGeometry(1,1) :
+                new T.RingGeometry(type === 'rim' ? .93 : 0, 1, 48, 1, -(Math.PI+rad)/2, rad);
+            geometry.rotateX(-Math.PI/2);
+            pool = {geometry, objects:[], used:0};
+            pools.set(key,pool);
+        }
+        let obj = pool.objects[pool.used++];
+        if (!obj) {
+            obj = new T.Mesh(pool.geometry, new T.MeshBasicMaterial({transparent:true, depthWrite:false, side:T.DoubleSide}));
+            pool.objects.push(obj);
+            arena.add(obj);
+        }
+        obj.position.copy(pos).setY(type === 'rim' ? .23 : .19);
+        obj.visible = true;
+        obj.material.color.set(color);
+        obj.material.opacity = opacity;
+        return obj;
+    }
+    function point(id) {
+        const entry = entries.get(id);
+        return entry?.group.visible && !entry.stale ? entry.group.position : null;
+    }
+    return ({activeMechanics, ready, layers, effects, time}) => {
+        for (const pool of pools.values()) pool.used = 0;
+        const names = new Set();
+        if (ready && effects) for (const [a,b,spell,,who] of casts) {
+            if (time < a || time >= b || !point(who)) continue;
+            const title = track.spells?.[spell] || '施法中';
+            entries.get(who).badge = title;
+            if (track.spells?.[spell]) names.add(title);
+        }
+        if (ready && layers.mechanics) for (const e of activeMechanics) {
+            const from = point(e.source_id), to = point(e.target_id);
+            const center = e.target_id ? to : from;
+            const color = e.color || '#6cd5ff';
+            if (e.shape === 'line' && from && to) {
+                const link = mark('link',from,color,.86);
+                link.position.lerp(to,.5).setY(.38);
+                link.scale.set(.35,1,from.distanceTo(to));
+                link.rotation.y = Math.atan2(to.x-from.x,to.z-from.z);
+            } else if (e.shape === 'ring') {
+                for (const id of new Set([e.target_id, ...e.targets])) {
+                    const pos = point(id);
+                    if (pos) mark('rim',pos,color,.98).scale.setScalar(1.9);
+                }
+            } else if (e.shape === 'pulse' && center) {
+                const phase = (time-e.t)/Math.max(1,e.end_t-e.t);
+                mark('rim',center,color,.9-.6*phase).scale.setScalar(1.3+phase*2.2);
+            } else if (e.shape === 'circle' || e.shape === 'cone') {
+                const cone = e.shape === 'cone', pos = cone ? from : center;
+                const radius = cone ? e.cone_range_yards : e.radius_yards;
+                const angle = cone ? e.cone_angle_deg : 360;
+                if (!pos || !(radius>0 && angle>0)) continue;
+                let yaw = 0;
+                if (cone) {
+                    const facing = entries.get(e.source_id).facing;
+                    if (facing != null) yaw = facing+Math.PI;
+                    else if (to && !from.equals(to)) yaw = Math.atan2(to.x-from.x,to.z-from.z);
+                    else continue;
+                }
+                for (const type of ['fill','rim']) {
+                    const obj = mark(type,pos,color,type === 'rim' ? .9 : .22,angle);
+                    obj.scale.setScalar(radius);
+                    obj.quaternion.setFromAxisAngle(yAxis,yaw);
+                }
+            }
+        }
+        for (const pool of pools.values()) {
+            for (let i=pool.used;i<pool.objects.length;i++) pool.objects[i].visible = false;
+        }
+        return [...names].join(' / ');
+    };
+}
+
 function controls(canvas, camera, entries, handlers, signal) {
     const pointers = new Map(), target = new T.Vector3();
     const overview = $('scene-overview'), follow = $('scene-follow');
@@ -208,17 +283,22 @@ function controls(canvas, camera, entries, handlers, signal) {
             handlers.jump(event.t, event.id);
         }, {signal});
     }
-    jumps('scene-egg', handlers.track.eggs.filter(([, , id]) => entries.has(id))
-        .map(([t, , id]) => ({t,id})), true);
     function grouped(times, gap) {
         const rows = [];
         for (const t of times) if (!rows.length || t-rows.at(-1).t>gap) rows.push({t});
         return rows;
     }
-    jumps('scene-ground',grouped((handlers.track.ground || []).filter(e=>e.end-e.start>400)
-        .map(e=>e.start+Math.min(1300,Math.floor((e.end-e.start)/2))), 3500),false);
-    // 跳到浪头进入场地的时刻，避免停在空白读条；同一时刻多方向只跳一次。
-    jumps('scene-wave',grouped(handlers.track.waves.map(([,t]) => Math.min(t+1600,handlers.duration)),1000),false);
+    const {track, events, deaths, duration} = handlers;
+    if (track.scene.key === 78) {
+        jumps('scene-egg', track.eggs.filter(([, , id]) => entries.has(id)).map(([t, , id]) => ({t,id})), true);
+        jumps('scene-ground',grouped(track.ground.filter(e=>e.end-e.start>400)
+            .map(e=>e.start+Math.min(1300,Math.floor((e.end-e.start)/2))), 3500),false);
+        jumps('scene-wave',grouped(track.waves.map(([,t]) => Math.min(t+1600,duration)),1000),false);
+    } else {
+        jumps('scene-cast',grouped(track.casts.filter(row => entries.get(row[4])?.boss).map(row=>row[0]), 80),false);
+        jumps('scene-mechanic',grouped(events.map(e=>e.t), 180),false);
+        jumps('scene-death',deaths.filter(d=>entries.has(d.actor)).map(d=>({t:Math.max(0,d.t-2000),id:d.actor})),true);
+    }
     overview.addEventListener('click', () => { following = false; reset(); handlers.redraw(); }, {signal});
     follow.addEventListener('click', () => {
         const current = entries.get(Number($('actor').value));
@@ -247,8 +327,12 @@ function controls(canvas, camera, entries, handlers, signal) {
         // 将像素位移沿相机的左右轴、地面前后轴投影，缩放后拖动仍跟手。
         const step = 2*lastRadius*Math.tan(camera.fov*Math.PI/360)/canvas.clientHeight;
         const dz = dy/Math.max(.32,Math.sin(pitch)), c = Math.cos(yaw), s = Math.sin(yaw);
-        manual.x = clamp(manual.x-step*(c*dx+s*dz),-160,160);
-        manual.z = clamp(manual.z+step*(s*dx-c*dz),-120,120);
+        manual.x -= step*(c*dx+s*dz);
+        manual.z += step*(s*dx-c*dz);
+        if (track.scene.key) {
+            manual.x = clamp(manual.x,-160,160);
+            manual.z = clamp(manual.z,-120,120);
+        }
     }
     canvas.addEventListener('wheel', e => {
         e.preventDefault();
@@ -310,9 +394,9 @@ function controls(canvas, camera, entries, handlers, signal) {
         const active = following && selected?.group.visible;
         const showDeath = selected?.group.visible && selected.dead;
         // 依据此刻活人的分布构图，转场直接定位，连续播放时平滑移动。
-        let left = 160, right = -160, near = -120, far = 120;
+        let left = Infinity, right = -Infinity, near = -Infinity, far = Infinity;
         for (const entry of entries.values()) {
-            if (entry.npc || (entry.dead && entry !== selected) || !entry.group.visible) continue;
+            if ((entry.npc && !entry.boss) || (entry.dead && entry !== selected) || !entry.group.visible) continue;
             const {x,z} = entry.group.position;
             left = Math.min(left,x);
             right = Math.max(right,x);
@@ -320,13 +404,14 @@ function controls(canvas, camera, entries, handlers, signal) {
             near = Math.max(near,z);
         }
         const dt = state.time - lastTime;
-        const ease = dt >= 0 && dt < 250 ? 1 - Math.exp(-dt / 380) : 1;
+        const ease = dt >= 0 && dt < 250 && !state.floorChanged ? 1 - Math.exp(-dt / 380) : 1;
+        if (state.floorChanged) panned = false;
         if (left <= right) {
             const wide = Math.max(Math.abs(left), Math.abs(right)) > 65;
-            const fitParty = wide || showDeath;
+            const fitParty = !track.scene.key || wide || showDeath;
             const x = (left+right)/2, z = (near+far)/2;
             center.lerp(target.set(fitParty ? x : x*.46, 1, fitParty ? z : z*.45), ease);
-            const size = Math.max(0, right-left, (near-far) * (showDeath ? 1.42 : 1));
+            const size = Math.max(0, right-left, (near-far) * (showDeath ? 1.42 : 1.16));
             span += (size-span)*ease;
             state.inWings = wide;
             lastTime = state.time;
@@ -337,7 +422,7 @@ function controls(canvas, camera, entries, handlers, signal) {
         }
         if (active) target.copy(selected.group.position).setY(selected.height * .46);
         else target.copy(panned ? manual : center);
-        const fit = Math.max(80, (span+28) / Math.min(1.6,camera.aspect), (span+25)*.78);
+        const fit = Math.max(80, (span+28) / Math.min(1.6,camera.aspect), span+17);
         const radius = panned ? dist : active ? Math.max(dist, selected.height * 1.65) :
             clamp(fit * (following ? 1 : dist/101), 12, 330);
         lastRadius = radius;
@@ -350,9 +435,24 @@ function controls(canvas, camera, entries, handlers, signal) {
     };
 }
 
-function markers(context, camera, entries) {
+function markers(context, camera, entries, signal) {
     const v = new T.Vector3(), targets = [];
     const widths = new Map();
+    // 浮窗可以调整大小。只在布局变化时读边界，避免每帧强制浏览器重新排版。
+    const panels = [...document.querySelectorAll('.replay-stage .unit-legend, .replay-stage .damage-meter')];
+    const reserved = [];
+    const resize = new ResizeObserver(() => {
+        const view = context.canvas.getBoundingClientRect();
+        reserved.length = 0;
+        for (const panel of panels) {
+            const r = panel.getBoundingClientRect();
+            if (r.top >= view.bottom || !r.width) continue;
+            reserved.push({left:r.left-view.left-3,right:r.right-view.left+3,
+                top:r.top-view.top-3,bottom:r.bottom-view.top+3});
+        }
+    });
+    for (const el of [context.canvas,...panels]) resize.observe(el);
+    signal.addEventListener('abort', () => resize.disconnect(), {once:true});
     function widthOf(text) {
         if (!widths.has(text)) widths.set(text,Math.ceil(context.measureText(text).width));
         return widths.get(text);
@@ -377,7 +477,7 @@ function markers(context, camera, entries) {
             const chosen = actor.id === selectedId, compared = actor.id === compareId;
             const marked = selectedPlayers.has(actor.id), mistake = mistakes.get(actor.id);
             const named = actor.family === 'Player' && (marked || chosen || compared || hit || mistake || layers.names);
-            const tank = actor.role === 'tank', boss = entry.npc === 257758;
+            const tank = actor.role === 'tank', boss = entry.boss;
             const color = dead ? '#ffc8c5' : hit || mistake ? '#ff6749' : (chosen || badge) ? '#ffdd77' :
                 compared ? '#97ebff' : boss ? '#ff9281' : marked ? actor.color || '#fff' : tank ? '#72dcff' : '#c3f9cf';
             targets.push({x,y,id:actor.id});
@@ -412,7 +512,8 @@ function markers(context, camera, entries) {
             }
             const bar = boss || chosen || compared || (layers.health && actor.family === 'Player');
             const label = [chosen && compareId ? 'A' : compared ? 'B' : '',
-                boss ? '乌拉特克' : '', badge && (named || badge === '背大蛋') ? badge : '',
+                boss || (entry.npc && (chosen || compared)) ? entry.title : '',
+                badge && (named || boss || badge === '背大蛋') ? badge : '',
                 hit ? '浪潮命中' : '', mistake, dead && effects ? '阵亡' : stale && chosen ? '上次位置' : '']
                 .filter(Boolean).join(' ');
             if (!label && !bar && !named) continue;
@@ -435,17 +536,20 @@ function markers(context, camera, entries) {
         const steps = [0,-20,20,-40,40,-60,60,-80,80,-100,100,-120,120,-140,140,-160,160];
         for (const {actor,x,y,top,label,named,marked,color,priority} of labels.sort((a,b)=>b.priority-a.priority)) {
             const nw = named ? Math.min(124,widthOf(actor.name)+10) : 0;
-            const sw = label ? widthOf(label)+10 : 0;
+            const sw = label ? Math.min(w-nw-8, widthOf(label)+10) : 0;
             const width = nw+sw;
             let left = clamp(x-width/2,3,w-width-3), bottom = top;
             let found = false;
-            const offsets = [0, -width*.78, width*.78, -width*1.55, width*1.55, -w, w];
+            const offsets = [0, -width*.78, width*.78, -width*1.55, width*1.55];
             if (x>w/2) offsets.splice(1,2,width*.78,-width*.78);
             for (const d of steps) {
+                // 先就近错开两行，再尝试屏幕边缘，避免多首领名牌横跨整个战场。
+                if (d === -60) offsets.push(-w,w);
                 bottom = top+d;
                 if (bottom<limit || bottom>h-3) continue;
                 for (const offset of offsets) {
                     left = clamp(x-width/2+offset,3,w-width-3);
+                    if (reserved.some(r=>left<r.right && left+width>r.left && bottom>r.top && bottom-16<r.bottom)) continue;
                     if (occupied.some(r=>left<r.right && left+width>r.left && Math.abs(bottom-r.bottom)<19)) continue;
                     // 集中站位时优先把名牌推向两侧，留出模型和命中圈。
                     if (!crowded && Math.abs(d)<60 && targets.some(p=>Math.abs(bottom-7-p.y)<15 &&
@@ -498,34 +602,69 @@ function markers(context, camera, entries) {
     return {paint, pick};
 }
 
-export async function createScene({actors, track, duration, signal, progress, redraw, select, jump, togglePlayback, onLost}) {
+// 没有对应房间时以当前楼层的实测区域为原点，格线相隔五码。
+function coordinateFloor(arena) {
+    const floor = new T.Group();
+    const plane = new T.Mesh(new T.PlaneGeometry(1000,1000), new T.MeshBasicMaterial({color:0x33485b}));
+    plane.rotation.x = -Math.PI/2;
+    plane.position.y = -.08;
+    floor.add(plane, new T.GridHelper(1000,200,0x8398a8,0x526b7e));
+    arena.add(floor);
+    return floor;
+}
+
+// 未收录模型的敌人只用有朝向的立体标记，避免显示成另一只首领。
+function enemyMarker(group, boss) {
+    const color = boss ? 0xed7660 : 0xf4b764;
+    const shape = new T.Mesh(new T.OctahedronGeometry(1),new T.MeshStandardMaterial({color, roughness:.62}));
+    shape.position.y = 1.3;
+    const nose = new T.Mesh(new T.ConeGeometry(.32,1,4),new T.MeshBasicMaterial({color:0xffe4bd}));
+    nose.rotation.x = Math.PI/2;
+    nose.position.set(0,.32,1.1);
+    group.add(shape,nose);
+    group.scale.setScalar(boss ? 2.5 : 1.1);
+}
+
+export async function createScene({actors, track, duration, deaths, events:mechanicEvents, signal, progress, redraw, select, jump, togglePlayback, onLost}) {
     const container = $('scene-viewport');
     const overlay = document.createElement('canvas');
     overlay.setAttribute('aria-label','本次战斗的三维回放，点击空白处播放或暂停，点击单位选中目标');
     const renderer = new T.WebGLRenderer({antialias:true, alpha:false});
     const arena = new T.Scene(), camera = new T.PerspectiveCamera(54,1,.18,530);
     const entries = new Map(), raiderEntries = [], npcEntries = [];
-    const D = {key:78, map:{}, spec:{}, npcids:{}};
-    let bossId;
+    const {scene} = track;
+    const cfg = BOSS_CONFIGS[scene.key];
+    const D = {key:scene.key, map:{}, spec:{}, npcids:{}};
+    const bossIds = new Set();
+    const fallback = !cfg && coordinateFloor(arena);
+    let centerX = scene.x, centerY = scene.y, lastMap;
+    // 日志为北、西，三维场景为东、南。保留原始距离，不按每次交战重拉比例。
+    const place = (v,x,y) => v.set(centerY-y,0,centerX-x);
     const clutches = new Set(track.ground?.filter(r=>r.kind==='clutch').map(r=>r.actor));
     for (const actor of actors.values()) {
         if (clutches.has(actor.id)) continue;
         const player = actor.family === 'Player';
         const npc = !player && Number(actor.guid.split('-')[5]);
-        const model = cfg.byNpcId[npc];
-        if (!player && !model) continue;
+        const model = cfg?.byNpcId[npc];
+        const boss = !player && (cfg ? scene.primary.includes(npc) : actor.is_boss);
+        if (!player && !model && !boss && !actor.is_boss_add && (cfg || actor.side !== 'enemy')) continue;
         const group = new T.Group();
         group.visible = false;
-        const height = player ? 2.3 : (cfg.models[model]?.h || 3);
+        const height = player ? 2.3 : (cfg?.models[model]?.h || (boss ? 6 : 3));
         if (player) {
             raiderEntries.push({playerId:actor.id, group});
             D.spec[actor.id] = actor.spec_id;
         } else {
-            if (npc === 257758) bossId = actor.id;
-            D.npcids[actor.id] = npc;
-            npcEntries.push({actorId:actor.id, slotIdx:actor.id, group});
+            if (boss) bossIds.add(actor.id);
+            if (model) {
+                D.npcids[actor.id] = npc;
+                npcEntries.push({actorId:actor.id, slotIdx:actor.id, group});
+            } else {
+                arena.add(group);
+            }
         }
-        entries.set(actor.id, {actor, group, height, npc});
+        const title = boss && scene.primary.length === 1 ? track.name : actor.name;
+        entries.set(actor.id, {actor, group, height, npc:!player, boss, title, marker:!player && !model});
     }
     D.casts = track.casts.filter(row => D.npcids[row[4]]);
     const events = {swings:[], casts:[], loggedOnly:true};
@@ -555,15 +694,25 @@ export async function createScene({actors, track, duration, signal, progress, re
         skin = await attachReal3dSkin(engine, {raiderEntries, npcEntries, voxelArena:[], ghostLines:[]},
             {assetMap:track.assets, events, signal, onProgress:progress, onAsyncReady:redraw});
         signal.throwIfAborted();
-        const mechanics = encounter(arena, track, entries);
-        const hud = markers(overlay.getContext('2d'), camera, entries);
-        const updateCamera = controls(overlay, camera, entries, {redraw, select, jump, togglePlayback, track, duration, pick:hud.pick}, inputs.signal);
+        const special = scene.key === 78
+            ? ulatek(arena, track, entries, place, await import('../../portal/raid3d/ultrax.js?v=log1')) : null;
+        signal.throwIfAborted();
+        const effects = eventEffects(arena, track, entries);
+        const hud = markers(overlay.getContext('2d'), camera, entries, inputs.signal);
+        const updateCamera = controls(overlay, camera, entries, {redraw, select, jump, togglePlayback,
+            track, duration, events:mechanicEvents, deaths, pick:hud.pick}, inputs.signal);
         renderer.domElement.addEventListener('webglcontextlost', onLost, {signal:inputs.signal});
         container.append(renderer.domElement, overlay);
         return {
-            dispose, bossId, caption:'',
+            dispose, bossIds, floor:scene.floor, caption:'',
             paint(frame) {
-                const {w,h,time,selectedId,layers,points,ready} = frame;
+                const {w,h,time,selectedId,layers,points,ready,map} = frame;
+                G.floorChanged = lastMap !== map.id;
+                if (fallback && G.floorChanged) {
+                    centerX = (map.x0+map.x1)/2;
+                    centerY = (map.y0+map.y1)/2;
+                }
+                lastMap = map.id;
                 const dpr = Math.min(frame.dpr, 1.65);
                 if (overlay.width !== Math.round(w*dpr) || overlay.height !== Math.round(h*dpr)) {
                     overlay.width = Math.round(w*dpr);
@@ -583,11 +732,13 @@ export async function createScene({actors, track, duration, signal, progress, re
                     if (!entry || !ready) continue;
                     const {group} = entry;
                     place(group.position, p.x, p.y);
-                    if (Math.abs(group.position.x)>160 || Math.abs(group.position.z)>120) continue;
+                    if (cfg && (Math.abs(group.position.x)>160 || Math.abs(group.position.z)>120)) continue;
                     entry.dead = p.dead;
                     entry.stale = Math.abs(time-p.t) > 4000;
                     entry.hp = p.max > 0 ? clamp(p.hp / p.max,0,1) : null;
                     group.visible = !entry.stale || p.dead;
+                    if (group.visible && entry.marker && !group.children.length) enemyMarker(group, entry.boss);
+                    entry.facing = p.facing;
                     group.rotation.y = p.facing == null ? Math.atan2(-group.position.x,-group.position.z) : p.facing+Math.PI;
                     group.rotation.x = entry.npc && p.dead ? -Math.PI/2 : 0;
                     group.rotation.z = !entry.npc && p.dead ? Math.PI/2 : 0;
@@ -595,14 +746,19 @@ export async function createScene({actors, track, duration, signal, progress, re
                 }
                 G.time = time;
                 const missing = updateCamera(G, entries.get(selectedId));
-                const note = mechanics(time, ready && layers.mechanics);
+                if (fallback) fallback.position.set(Math.round(camera.position.x/5)*5,0,Math.round(camera.position.z/5)*5);
+                const note = special?.(time, ready && layers.mechanics);
+                const casting = effects(frame);
                 let carried = 0;
-                for (const entry of entries.values()) if (entry.badge) carried++;
+                if (special) for (const entry of entries.values()) if (!entry.npc && entry.badge) carried++;
                 engine.render();
                 hud.paint({...frame,dpr});
                 const death = entries.get(selectedId)?.dead && layers.names ? actors.get(selectedId)?.name : '';
                 this.caption = !ready ? '正在读取当前时段…' :
-                    ['乌拉特克', count+' 名玩家', entries.get(selectedId)?.dead ? (death || '选中单位')+'已阵亡' : '', carried ? '背蛋 '+carried+' 人' : '', missing ? '跟随目标缺少坐标' : '', note].filter(Boolean).join(' · ');
+                    [track.name, fallback && '坐标示意（每格 5 码）', count+' 名玩家',
+                        entries.get(selectedId)?.dead ? (death || '选中单位')+'已阵亡' : '',
+                        carried ? '背蛋 '+carried+' 人' : '', missing ? '跟随目标缺少坐标' : '',
+                        note, casting].filter(Boolean).join(' · ');
             }
         };
     } catch (err) {

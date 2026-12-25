@@ -444,7 +444,10 @@ export async function attachReal3dSkin(engine, scanned, {
   onAsyncReady,
 } = {}) {
   const B = engine.D;
-  const cfg = BOSS_CONFIGS[B.key];
+  // 日志回放可能只有实测坐标，没有对应房间或怪物资产。此时只加载队员。
+  const cfg = B.key === 0 ? {
+    primaryFiles: [], models: {}, haze: 0x4c647e, rimColor: 0x91c6ff, abyssColor: 0x182636,
+  } : BOSS_CONFIGS[B.key];
   const swingPhase = actionTimeline(events.swings, 3);
   const spellPhase = actionTimeline(events.casts, 1);
   if (!cfg) throw new Error(`Boss ${B.key} does not have a Real 3D config`);
@@ -471,7 +474,7 @@ export async function attachReal3dSkin(engine, scanned, {
   // 首帧只等本团实际使用的角色，避免先露脸方块人再换装。
   const heroKeys = scanned.raiderEntries.map(({playerId}, i) =>
     heroKeyForSpec(B.spec?.[playerId], engine.kind(playerId), i));
-  const stage1Files = [...new Set([cfg.arena, ...cfg.primaryFiles, ...heroKeys.map(key => HERO_DEFS[key].file)])];
+  const stage1Files = [...new Set([cfg.arena, ...cfg.primaryFiles, ...heroKeys.map(key => HERO_DEFS[key].file)].filter(Boolean))];
   let stage1Done = 0;
   onProgress?.(`正在加载场地、首领和队员 (0/${stage1Files.length})…`);
   await Promise.all(stage1Files.map(async (fname) => {
@@ -495,12 +498,12 @@ export async function attachReal3dSkin(engine, scanned, {
   const wingCutawayPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 5.6);
   const outerMats = [];
   const arena = parsedMap.get(cfg.arena);
-  const arenaRoot = arena.scene;
+  const arenaRoot = arena?.scene || new THREE.Group();
   alignArena(arenaRoot, B.key);
   const cutDepth = {value: 0};
   const reliefEnabled = {value: true};
   const neutral = new THREE.Color(0xe8e5df);
-  const inlay = cfg.floor || arena.parser.json.extras?.floorLayers;
+  const inlay = cfg.floor || arena?.parser.json.extras?.floorLayers;
   let stone, tile;
   arenaRoot.traverse(o => {
     if (!o.isMesh) return;

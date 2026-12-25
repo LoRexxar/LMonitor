@@ -3,7 +3,6 @@
 import json
 import re
 
-from botend.services.combat_log_localization import npc_id
 from botend.services.combat_replay_state import health_thresholds, party_aura_counts, read_subject
 from botend.services.combat_log_facts import DAMAGE, HEAL
 from botend.services.combat_replay_maps import attach_floor_assets
@@ -11,7 +10,7 @@ from botend.constants.wow import SPEC_ROLE, specialization_catalog
 from botend.services.combat_log_analysis import database, evidence_url
 from botend.services.combat_log_index import dungeon_detail, level_label
 
-from botend.services import combat_boss_mechanics, combat_replay_ulatek
+from botend.services import combat_boss_mechanics, combat_replay_scene
 from botend.services import combat_replay_activity as activity
 from botend.services.combat_replay_activity import CHUNK_MS
 GAP_MS = 4000
@@ -100,7 +99,7 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
                 for table in tables
             )
         if scene3d:
-            return fight, combat_replay_ulatek.timeline(
+            return fight, combat_replay_scene.timeline(
                 db, fight, end, facing=report.summary.get("position_revision", 0) >= 2
             )
         duration = max(0, end - origin)
@@ -209,8 +208,7 @@ def read(report, fight_id, chunk=None, *, event_page=None, query="", kind="", su
                 db, units, lines, origin, start, stop, facing
             )}
 
-        if combat_replay_ulatek.supports(fight) and any(m["id"] == combat_replay_ulatek.MAP for m in maps):
-            fight["scene3d"] = any(npc_id(a["guid"]) == 257758 for a in actors)
+        fight["scene3d"] = combat_replay_scene.arena(fight, {m["id"] for m in maps})
         specs = {s["spec_id"]: s for s in specialization_catalog()}
         for actor in actors:
             ident, family = actor["id"], actor["family"]

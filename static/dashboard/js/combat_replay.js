@@ -978,7 +978,7 @@
             viewCamera, sceneHits, candidates, points} = renderScene(ctx,w,h,time,current,selectedId,compareId,activeMechanics,view);
         if (showingScene) {
             try {
-                scene.paint({time, points:candidates.filter(p => view.visible(actors.get(p.id)) ||
+                scene.paint({time, map, points:candidates.filter(p => view.visible(actors.get(p.id)) ||
                         activity.selectedPlayers.has(p.id) || p.id===selectedId || p.id===compareId),
                     selectedPlayers:activity.selectedPlayers, activeMechanics, failures:mechanics.failures,
                     selectedId, compareId, layers, effects:view.effects, w, h, dpr, ready:!!current});
@@ -1072,9 +1072,9 @@
         const measured = sameFloor && !estimated.length;
         const distance = measured ? Math.hypot(selected.x-partner.x,selected.y-partner.y) : null;
         if (view.scene3d) {
-            const map = maps.get(2610);
+            const map = maps.get(scene.floor) || mapFor(points,selected || partner,view,time);
             const candidates = points.filter(p => p.map === map.id && (showNpcs || primaryBossIds.has(p.id) ||
-                actors.get(p.id).family === 'Player' || p.id === selectedId || scene.bossId === p.id));
+                actors.get(p.id).family === 'Player' || p.id === selectedId || scene.bossIds.has(p.id)));
             return {map,selected,partner,sameFloor,estimated,measured,distance,points,candidates,
                 viewCamera:{map:map.id},sceneHits:[]};
         }
@@ -1812,7 +1812,8 @@
             const track = await response.json();
             signal.throwIfAborted();
             const renderer = await module.createScene({
-                actors, track, duration:data.duration, signal, progress, togglePlayback:toggle,
+                actors, track, duration:data.duration, deaths:data.deaths, events:data.mechanics.events,
+                signal, progress, togglePlayback:toggle,
                 redraw() { if (showingScene && !playing) draw(); },
                 select(id) { actorSelect.value = String(id); draw(); },
                 jump(t, id) {

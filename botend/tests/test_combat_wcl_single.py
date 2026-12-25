@@ -138,6 +138,62 @@ class WclSingleTests(WclSingleFixture, TestCase):
         ])
         self.assertEqual(track["waves"], [[7800,8900,'1319282',(1589,42,3.1),20900]])
 
+    def test_scene_uses_encounter_and_floor_not_report_fight_number(self):
+        def sentinel(binding, query, variables):
+            result = self.ulatek(binding, query, variables)
+            if query == index.META:
+                result["fights"][0].update(encounterID=3445, name="陵寝哨兵")
+                npcs = result["masterData"]["actors"]
+                npcs[1].update(gameID=258558, name="血")
+                npcs.append(dict(id=3, type="NPC", gameID=258557, name="息"))
+            if query == index.EVENTS:
+                rows = result["events"]["data"]
+                for row in rows:
+                    if "mapID" in row:
+                        row.update(mapID=2608, x=36500, y=71000)
+                rows.append(dict(rows[5], timestamp=6500, sourceID=3, resourceActor=3))
+            return result
+
+        with patch.object(index, "read", side_effect=sentinel):
+            path = reverse("combat_wcl_single", args=[self.code, 78])
+            page = self.client.get(path, {"view":"3d"}, follow=True)
+            self.assertContains(page, 'id="with-scene"')
+            self.assertContains(page, 'id="scene-cast"')
+            self.assertNotContains(page, 'id="scene-egg"')
+            data = page.context["replay"]
+            self.assertEqual(sum(bool(a.get("is_boss")) for a in data["actors"]), 2)
+            track = self.client.get(page.request["PATH_INFO"], {"track":"scene3d","revision":data["revision"]}).json()
+            self.assertEqual((track["scene"]["key"], track["scene"]["floor"]), (50, 2608))
+            self.assertEqual(track["casts"][0][:2], [200, 700])
+            self.assertNotIn("waves", track)
+            self.assertNotIn("eggs", track)
+
+    def test_scene_generic_boss_and_missing_coordinates(self):
+        from botend.services.combat_replay_scene import arena
+
+        for encounter, floor, key in [(3470,2606,41),(3445,2608,50),(3455,2608,59),(3497,2609,64),
+                                      (3420,2609,69),(3421,2607,71),(3429,2610,77),(3492,2610,78)]:
+            for ident in (encounter, 50000+encounter):
+                fight = dict(kind="首领", game_id=str(ident))
+                self.assertEqual(arena(fight, {floor})["key"], key)
+                self.assertEqual(arena(fight, {999})["key"], 0)
+                self.assertIsNone(arena(fight, set()))
+        self.assertIsNone(arena(dict(kind="钥匙"), {2608}))
+
+        def other(binding, query, variables):
+            result = self.ulatek(binding, query, variables)
+            if query == index.META:
+                result["fights"][0].update(encounterID=9999, name="其他首领")
+            return result
+
+        with patch.object(index, "read", side_effect=other):
+            page = self.client.get(reverse("combat_wcl_single", args=[self.code,78]), {"view":"3d"}, follow=True)
+            self.assertContains(page, 'id="with-scene"')
+            track = self.client.get(page.request["PATH_INFO"], {"track":"scene3d","revision":page.context["replay"]["revision"]}).json()
+            self.assertEqual(track["scene"]["key"], 0)
+            self.assertIsNone(track["scene"]["floor"])
+            self.assertNotIn("ground", track)
+
     def test_ulatek_sample_requires_public_visibility(self):
         from types import SimpleNamespace
         from django.http import Http404
