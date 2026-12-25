@@ -3,11 +3,15 @@
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from botend.models import SimcApl, SimcProfile, SimcTalentString, WowTalentVersion
+from botend.models import (
+    SimcApl, SimcProfile, SimcTalentString, SimcTask, SimcTaskArtifact, SimulationRun, WowTalentVersion,
+)
 from botend.services.simc_reference import reference_catalog
+from botend.services.simc_reference_simulations import initialize_settings
+from botend.tests import test_simc_reference_rankings as rankings
 from botend.tests.simc_reference_test_fixtures import publish_resources
 
 
@@ -197,3 +201,71 @@ class PortalSimcReferenceTests(TestCase):
         self.assertContains(self.client.get('/'), f'href="{self.url}"', count=1)
         items = self.client.get('/portal/api/navigation/').json()['data']['items']
         self.assertEqual([item['category'] for item in items if item['url'] == self.url], ['tools'])
+
+
+@override_settings(OSS_CONFIG={'base_url': 'https://reports.example'})
+class PortalReferenceReportTests(TestCase):
+    setUp = rankings.ReferenceRankingTests.setUp
+    result = rankings.ReferenceRankingTests.result
+
+    def add_report(self, result, sequence=1, status='completed'):
+        if not result.task_id:
+            result.task = SimcTask.objects.create(user_id=self.user.pk, name='模拟报告', backend=self.backend,
+                                                  simc_profile_id=self.profile.pk, current_status=2)
+            result.save(update_fields=['task'])
+        run = SimulationRun.objects.create(task=result.task, status=status, sequence=sequence)
+        path = f'simc_agent_results/simc_task_{result.task_id}_run_{run.pk}.html'
+        SimcTaskArtifact.objects.create(task=result.task, run=run, artifact_type='html_report', file_path=path)
+        return 'https://reports.example/' + path
+
+    def test_live_scene_reports(self):
+        self.check_reports(False)
+
+    def test_ptr_scene_reports(self):
+        settings = initialize_settings(use_ptr=True)
+        settings.backend, settings.template = self.backend, self.template
+        settings.save()
+        self.config.settings = settings
+        self.apl.source = SimcApl.SOURCE_SIMC_UPSTREAM_PTR
+        self.apl.save()
+        for row in (self.profile, self.talent, self.config, self.publication):
+            row.use_ptr = True
+            row.save()
+        self.check_reports(True)
+
+    def check_reports(self, ptr):
+        single, multi = self.result(100), self.result(200, targets=5)
+        self.assertEqual(single.ranking_entries.get().recommended_revision, '')
+        self.add_report(single)
+        latest = self.add_report(single, 2)
+        self.add_report(single, 3, status='failed')
+        url = reverse('portal_simc_reference')
+        params = {'spec': self.config.spec_key, 'branch': 'ptr' if ptr else 'live'}
+        link = f'?report={single.pk}' + ('&amp;branch=ptr' if ptr else '')
+        page = self.client.get(url, params)
+        self.assertEqual({r['desired_targets']: r['has_report'] for r in page.context['simulation_results']},
+                         {1: True, 5: False})
+        fragment = self.client.get(url, params, HTTP_X_SIMC_REFERENCE='workspace').json()['html']
+        for html in (page.content.decode(), fragment):
+            self.assertEqual(html.count(f'href="{link}" target="_blank" rel="noopener">SimC 报告</a>'), 1)
+            self.assertNotIn(f'?report={multi.pk}', html)
+        filtered = self.client.get(url, dict(params, targets='1'))
+        self.assertEqual(filtered.context['report_id'], single.pk)
+        self.assertContains(filtered, f'href="{link}"', count=1)
+        query = dict(params, report=single.pk)
+        self.assertRedirects(self.client.get(url, query), latest, fetch_redirect_response=False)
+        self.assertEqual(self.client.get(url, dict(query, branch='live' if ptr else 'ptr')).status_code, 404)
+        self.assertEqual(self.client.get(url, dict(query, report=multi.pk)).status_code, 404)
+        self.publication.is_published = False
+        self.publication.save()
+        self.assertEqual(self.client.get(url, query).status_code, 404)
+        self.publication.is_published = True
+        self.publication.save()
+        single.selection = {'legacy': True, 'winner': False}
+        single.save(update_fields=['selection'])
+        self.assertEqual(self.client.get(url, query).status_code, 404)
+        self.assertNotContains(self.client.get(url, params), f'href="{link}"')
+        single.selection = None
+        single.save(update_fields=['selection'])
+        single.ranking_entries.update(is_current=False)
+        self.assertEqual(self.client.get(url, query).status_code, 404)

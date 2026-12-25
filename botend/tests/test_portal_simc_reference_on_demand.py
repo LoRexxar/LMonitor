@@ -87,17 +87,18 @@ class PortalReferenceOnDemandTests(TestCase):
             unpublished = SimcTalentString.objects.create(
                 name='Unpublished', spec=self.selected.spec, talent='unpublished', is_system=True,
             )
-            # Even publication cannot make private/inactive or wrong-spec resources public.
+            # 显式发布允许个人天赋，停用或跨专精的资源仍不可见。
             foreign = SimcTalentString.objects.exclude(spec=self.selected.spec).first()
             self.publication.talents.add(private, inactive, foreign)
-            for talent_id in ('abc', '-1', '１２', str(private.pk), str(inactive.pk),
+            published = self.client.get(url, {'spec': self.selected.spec, 'talent': private.pk})
+            self.assertEqual(published.status_code, 200)
+            self.assertEqual(published.context['talent'], private)
+            for talent_id in ('abc', '-1', '１２', str(inactive.pk),
                               str(unpublished.pk), str(foreign.pk)):
                 with self.subTest(talent=talent_id):
                     self.assertEqual(self.client.get(url, {'spec': self.selected.spec, 'talent': talent_id}).status_code, 404)
             self.assertEqual(self.client.get(url, {'spec': 'invalid'}).status_code, 404)
             self.client.logout()
-            with patch('botend.portal.simc_reference.reference_context') as context:
-                self.assertEqual(self.client.get(url).status_code, 302)
-            context.assert_not_called()
+            self.assertEqual(self.client.get(url).status_code, 200)
         finally:
             simc_talent_titles._GUIDE_CACHE.clear()

@@ -1,5 +1,6 @@
 """只读展示已发布的 SimC 专精资料和模拟排行榜。"""
 
+from django.db.models import F, Q
 from django.shortcuts import render, get_object_or_404, redirect
 from django.urls import reverse
 from django.http import Http404, JsonResponse
@@ -31,24 +32,33 @@ class PortalSimcReferenceView(View):
     def render_reference(self, request, timings):
         from botend.models import SimcTaskArtifact
         from botend.services.simc_reference_rankings import _read_queryset
+        reports = SimcTaskArtifact.objects.filter(
+            run__task_id=F('task_id'), run__status='completed', artifact_type='html_report',
+        )
         if 'report' in request.GET:
             from botend.services.simc_artifacts import preview_report
             raw = request.GET['report']
             if not raw.isascii() or not raw.isdigit() or len(raw) > 18:
                 raise Http404
-            entry = get_object_or_404(_read_queryset().exclude(recommended_revision=''),
-                                      result_id=int(raw), config__use_ptr=reference_branch(request.GET))
-            artifact = get_object_or_404(SimcTaskArtifact, task_id=entry.result.task_id,
-                                         run__task_id=entry.result.task_id, run__status='completed',
-                                         artifact_type='html_report')
+            # 旧结果撤回推荐后仍可作为普通成绩留在索引中，但不能继续公开其报告。
+            entry = get_object_or_404(
+                _read_queryset(), Q(result__selection__isnull=True) | Q(result__selection__winner=True),
+                result_id=int(raw), config__use_ptr=reference_branch(request.GET),
+            )
+            artifact = reports.filter(task_id=entry.result.task_id).order_by('-created_at', '-pk').first()
+            if not artifact:
+                raise Http404
             return preview_report(artifact.pk)
         context = reference_context(request.GET, timings=timings)
         results = context['simulation_results']
-        if context['recommendation'] and len(results) == 1:
-            result_id = results[0]['result_id']
-            if SimcTaskArtifact.objects.filter(task__reference_simulation__pk=result_id,
-                                               run__status='completed', artifact_type='html_report').exists():
-                context['report_id'] = result_id
+        reported_ids = set(reports.filter(
+            Q(task__reference_simulation__selection__isnull=True) | Q(task__reference_simulation__selection__winner=True),
+            task__reference_simulation__pk__in=[row['result_id'] for row in results],
+        ).values_list('task__reference_simulation__pk', flat=True))
+        for row in results:
+            row['has_report'] = row['result_id'] in reported_ids
+        if len(results) == 1 and results[0]['has_report']:
+            context['report_id'] = results[0]['result_id']
         context.update(module_section='reference', module_reference_url=request.path + '?' + context['canonical_query'],
                        module_rankings_url=reverse('portal_simc_reference_rankings', args=[results[0]['config_id'], results[0]['signature'], 'overall'])
                        if results else reverse('portal_simc_reference_rankings_entry'))
