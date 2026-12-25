@@ -1,14 +1,38 @@
 .player-shell.show-scene .map-toolbar { display: none; }
 .player-shell.show-scene #arena { visibility: hidden; }
 #scene-tools:not([hidden]) {
-    display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
-    padding: 9px 14px; background: var(--surface); border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px 14px;
+    background: var(--subtle); border-bottom: 1px solid var(--line);
 }
-#scene-tools [role=group] { display: flex; gap: 4px; }
+#scene-tools [role=group], .scene-utils { display: flex; align-items: center; gap: 4px; }
+#scene-tools button, .scene-help > summary {
+    display: inline-flex; gap: 5px; align-items: center; justify-content: center;
+    min-height: 32px; font-size: 12.5px; padding: 4px 10px; color: var(--secondary);
+}
+#scene-tools .scene-camera { background: var(--subtle-hover); padding: 3px; border-radius: var(--control-radius); gap: 2px; }
+.scene-camera button, .scene-utils button { border: none; background: none; }
+#scene-tools .scene-camera button { min-height: 28px; border-radius: var(--radius-sm); }
 #scene-tools button[aria-pressed=true] {
-    background: var(--action-fill); border-color: var(--action-fill); color: var(--action-on);
+    background: var(--action-fill); color: var(--action-on);
 }
-#scene-tools span { margin-right: auto; color: var(--secondary); font-size: 12px; }
+#scene-tools .scene-jumps { gap: 6px; }
+#scene-tools .scene-jumps button { color: var(--ink); background: var(--surface); border: 1px solid var(--line); }
+#scene-tools button:enabled:hover:not([aria-pressed=true]) { color: var(--action-ink); background: var(--action-tint); }
+.scene-utils { margin-left: auto; }
+#scene-tools .scene-help > summary { padding: 6px; }
+.scene-help .replay-dropdown {
+    display: grid; grid-template-columns: auto minmax(0,1fr); gap: 8px 16px; padding: 14px 16px;
+    box-sizing: border-box; width: min(272px, 100vw - 56px); font-size: 12px;
+}
+.scene-help dd { margin: 0; color: var(--secondary); }
+@container replay-player (max-width: 620px) {
+    #scene-tools:not([hidden]) { padding: 8px 10px; gap: 6px; }
+    #scene-tools .scene-jumps { order: 2; flex-basis: 100%; }
+    .scene-jumps button { flex: 1; }
+    #scene-tools button { padding-inline: 7px; }
+    #scene-tools .scene-camera button { min-height: 32px; }
+    #scene-tools button, #scene-tools .scene-help > summary { min-height: 36px; }
+}
 .mech-player {
     border-radius: 4px; padding: 1px 5px; background: #081323; font-weight: 700;
     overflow-wrap: anywhere;
@@ -36,8 +60,4 @@
 #scene-loading button { color: white; border-color: #7792ab; background: #21344a; }
 @media(max-width: 640px) {
     .show-scene #stage-mechanics-bar .mech-player { display: none; }
-    #scene-tools span { flex-basis: 100%; order: 2; }
-    #scene-reset { margin-left: auto; }
-    .player-shell:has(#with-scene) .view-mode { padding-inline: 4px; gap: 0; flex-wrap: wrap; }
-    .view-mode:has(#with-scene) button { padding-inline: 7px; }
 }

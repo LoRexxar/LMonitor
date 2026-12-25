@@ -28,6 +28,7 @@
     {% include 'portal/_header.html' with combat_section=True %}
     <div class="combat-shell">
         <div id="combat-navigation">
+            {% block combat_navigation %}
             {% block breadcrumb %}
             <nav class="combat-location crumb" aria-label="当前位置">
                 {% url 'combat_logs' as library_home %}<a href="{% firstof listing_url library_url library_home %}">日志库</a>
@@ -35,6 +36,7 @@
             </nav>
             {% endblock %}
             {% include 'dashboard/combat_appbar.html' %}
+            {% endblock %}
         </div>
         {% block content %}{% endblock %}
         <div id="combat-pending" data-root="{% url 'combat_logs' %}" hidden><strong role="status"></strong><small data-elapsed></small></div>

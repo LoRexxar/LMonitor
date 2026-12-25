@@ -1453,8 +1453,17 @@ def replay(request, pk, fight):
     restore_directory(scope, state)
     scope["battle_url"] = analysis_url
     link_players(scope, state)
+    # WCL 与客户端的团本难度编号不同，副本和钥匙仍用各自的层数说明。
+    raid_level = ""
+    if battle["kind"] == "首领" and not battle.get("dungeon_detail"):
+        if hasattr(report, "wcl_source"):
+            from botend.services.combat_wcl_catalog import DIFFICULTY
+            raid_level = DIFFICULTY.get(int(battle["level"])) if str(battle["level"]).isdigit() else ""
+        else:
+            raid_level = {"14": "普通", "15": "英雄", "16": "史诗", "17": "随机团队"}.get(str(battle["level"]))
     return render(request, "dashboard/combat_replay.html", {
         **scope, "replay_wave_fields": wave_fields,
+        "raid_level": raid_level, "replay_length": boss_compare.clock(data["duration"]) if data else "",
         "report": report, "fight": battle, "replay": data,
         "legacy_format20": report.summary.get("position_revision", 0) < 3 and any(
             session.get("format") == "20" and session.get("advanced")

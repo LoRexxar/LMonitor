@@ -1093,9 +1093,13 @@ class CombatWorkbenchTests(TestCase):
                                  {"back": detail.context["replay_back"]})
         shell = BeautifulSoup(replay.content, "html.parser").select_one(".combat-shell")
         self.assertFalse(shell.select('main .crumb, a[href="/"]'))
-        trail = shell.select_one('#combat-navigation > nav[aria-label="当前位置"]')
-        self.assertEqual([a["href"] for a in trail.select("a")],
-                         [library, detail.context["directory_url"], replay.context["analysis_url"]])
+        header = shell.select_one("#combat-navigation .replay-head")
+        self.assertEqual(header.select_one("h1").get_text(strip=True), replay.context["fight"]["name"])
+        self.assertEqual([a["href"] for a in header.select(".replay-back")], [replay.context["analysis_url"]])
+        self.assertEqual([a["href"] for a in header.select(".replay-menu a")],
+                         [detail.context["directory_url"], replay.context["change_url"], library])
+        self.assertEqual(len(header.select(".replay-menu li")), len(logs))
+        self.assertEqual(header.select_one('a[aria-label="角色对照"]')["href"], replay.context["players_url"])
         self.assertEqual(self.client.get(replay.context["analysis_url"]).context["selected"]["id"], fight)
         compare = self.client.get(replay.context["players_url"])
         self.assertEqual(compare.context["pairing"], "same")

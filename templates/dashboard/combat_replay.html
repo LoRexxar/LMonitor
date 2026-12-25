@@ -1,31 +1,93 @@
 {% extends 'dashboard/combat_base.html' %}{% load static %}
 {% block title %}{{ fight.name }} · 战斗回放{% endblock %}
 {% block assets %}
-<link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}?v=event-timeline"><link rel="stylesheet" href="{% static 'dashboard/css/combat_replay.css' %}?v=tap-1"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2"><script defer src="{% static 'dashboard/js/combat_replay_state.js' %}?v=frame-clock1"></script><script defer src="{% static 'dashboard/js/combat_replay_cast_axis.js' %}?v=frame-clock1"></script><script defer src="{% static 'dashboard/js/combat_replay_activity.js' %}?v=tap-1"></script><script defer src="{% static 'dashboard/js/combat_replay_mechanics.js' %}?v=ulatek-3"></script><script defer src="{% static 'dashboard/js/combat_replay_export.js' %}?v=frame-clock1"></script><script defer src="{% static 'dashboard/js/combat_replay.js' %}?v=tap-1"></script>
-{% if fight.scene3d %}<link rel="stylesheet" href="{% static 'dashboard/css/combat_replay_3d.css' %}?v=ulatek-3">{% endif %}
+<link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}?v=event-timeline"><link rel="stylesheet" href="{% static 'dashboard/css/combat_replay.css' %}?v=frame-21"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2"><script defer src="{% static 'dashboard/js/combat_replay_state.js' %}?v=frame-clock1"></script><script defer src="{% static 'dashboard/js/combat_replay_cast_axis.js' %}?v=frame-clock1"></script><script defer src="{% static 'dashboard/js/combat_replay_activity.js' %}?v=tap-1"></script><script defer src="{% static 'dashboard/js/combat_replay_mechanics.js' %}?v=ulatek-3"></script><script defer src="{% static 'dashboard/js/combat_replay_export.js' %}?v=frame-clock1"></script><script defer src="{% static 'dashboard/js/combat_replay.js' %}?v=frame-21"></script>
+{% if fight.scene3d %}<link rel="stylesheet" href="{% static 'dashboard/css/combat_replay_3d.css' %}?v=frame-21">{% endif %}
 {% endblock %}
-{% block trail %}{% url 'combat_report' report.pk as report_directory %}<i class="crumb-separator" aria-hidden="true"></i><a href="{{ directory_url|default:report_directory }}">{{ report.filename }}</a><i class="crumb-separator" aria-hidden="true"></i><a href="{{ analysis_url }}">单场分析</a><i class="crumb-separator" aria-hidden="true"></i><span aria-current="page">战斗回放</span>{% endblock %}
+{% block combat_navigation %}
+<header class="replay-head">
+    <a class="replay-back" href="{{ analysis_url }}" aria-label="返回战斗分析" title="返回战斗分析">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+        <span>返回分析</span>
+    </a>
+    <div class="replay-title">
+        <div class="replay-heading"><h1>{{ fight.name }}</h1><span>战斗回放</span></div>
+        <div class="replay-facts">
+            {% if fight.kind == '钥匙' %}<span>大秘境 {{ fight.level_label|default:'层数未记录' }}</span>
+            {% elif fight.dungeon_detail %}<span>{{ fight.dungeon_name|default:fight.dungeon_detail }} {{ fight.level_label|default:'层数未记录' }}</span>
+            {% elif raid_level %}<span>{{ raid_level }}</span>
+            {% else %}<span>{{ fight.kind }}{% if fight.level %} · 难度 {{ fight.level }}{% endif %}</span>{% endif %}
+            {% if fight.result %}<span{% if fight.result == '击杀' %} class="replay-kill"{% endif %}>{{ fight.result }}</span>{% endif %}
+            {% if replay_length %}<span class="replay-length"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>{{ replay_length }}</span>{% endif %}
+        </div>
+    </div>
+    <nav class="replay-actions" aria-label="回放导航">
+        {% with peer=report.wcl_source.peer %}{% if peer %}
+        <a class="replay-peer" href="{% url 'combat_replay' peer.pk peer.id %}" aria-label="切换同难度另一团 · {{ peer.kill|yesno:'击杀,未击杀' }}" title="切换同难度另一团 · {{ peer.kill|yesno:'击杀,未击杀' }}">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17l-4-4m5 14H4l4 4"/></svg><span>切换团队</span>
+        </a>
+        {% endif %}{% endwith %}
+        <a href="{{ players_url }}" aria-label="角色对照" title="角色对照">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1M16 5a3.5 3.5 0 0 1 0 6.5M18 14a5 5 0 0 1 4 5v1"/></svg><span>角色对照</span>
+        </a>
+        <details class="replay-menu" data-replay-menu>
+            <summary aria-label="日志菜单" title="日志菜单">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h6"/></svg>
+                <span>日志</span><svg class="replay-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="replay-dropdown">
+                {% url 'combat_report' report.pk as report_directory %}
+                {% url 'combat_logs' as library_home %}
+                <a href="{{ directory_url|default:report_directory }}"><small>当前日志</small>{{ report.filename }}</a>
+                {% if scope_logs|length > 1 %}<details><summary>分析范围 · {{ scope_logs|length }} 份日志</summary><ul>{% for source in scope_logs %}<li>{{ source.filename }}</li>{% endfor %}</ul></details>{% endif %}
+                {% if change_url != directory_url %}<a href="{{ change_url }}">选择日志</a>{% endif %}
+                {% if not listing_url or listing_url != directory_url %}<a href="{% firstof listing_url library_url library_home %}">日志库</a>{% endif %}
+            </div>
+        </details>
+        {% if replay.actors or replay.maps %}
+        <button type="button" id="aside-toggle" aria-expanded="true" aria-controls="replay-aside" aria-label="收起详情" title="收起详情">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16M8 9l3 3-3 3"/></svg><span>收起详情</span>
+        </button>
+        {% endif %}
+    </nav>
+</header>
+{% endblock %}
 {% block content %}
 <main class="replay-wrap">
-<header class="replay-head">{% with peer=report.wcl_source.peer %}{% if peer %}<a href="{% url 'combat_replay' peer.pk peer.id %}">切换同难度另一团 · {{ peer.kill|yesno:"击杀,未击杀" }}</a>{% endif %}{% endwith %}<div><h1>{{ fight.name }}</h1><p>{% if fight.kind == '钥匙' %}大秘境 {{ fight.level_label }}{% elif fight.dungeon_detail %}{{ fight.dungeon_detail }} · {{ fight.dungeon_name }} {{ fight.level_label|default:'层数未记录' }}{% else %}{% if report.wcl_source.batch %}{{ report.filename }}{% else %}{{ fight.kind }} · 难度 {{ fight.level }}{% endif %}{% endif %} · {{ fight.result }}</p></div>{% if replay.pulls %}<form class="wave-picker" action="{% if replay_wave_fields %}{% url 'combat_workspace' %}{% else %}{% url 'combat_analysis' report.pk %}{% endif %}" method="get">{% for name,value in replay_wave_fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}<input type="hidden" name="fight" value="{{ fight.id }}">
+{% if replay.pulls %}<form class="wave-picker" action="{% if replay_wave_fields %}{% url 'combat_workspace' %}{% else %}{% url 'combat_analysis' report.pk %}{% endif %}" method="get">{% for name,value in replay_wave_fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}<input type="hidden" name="fight" value="{{ fight.id }}">
 <label for="replay-wave">分析波次</label><select id="replay-wave" name="wave"><option value="all">整把钥匙</option>
-{% for p in replay.pulls %}<option value="{{ p.id }}">{{ p.caption }}</option>{% endfor %}</select><button id="replay-wave-jump" type="button" disabled>跳到波次起点</button><button type="submit">进入分析</button></form>{% else %}<a href="{{ analysis_url }}">返回战斗分析</a>{% endif %}{% if replay.actors or replay.maps %}<button id="aside-toggle" type="button" aria-expanded="true" aria-controls="replay-aside">收起右侧面板</button>{% endif %}</header>
+{% for p in replay.pulls %}<option value="{{ p.id }}">{{ p.caption }}</option>{% endfor %}</select><button id="replay-wave-jump" type="button" disabled>跳到波次起点</button><button type="submit">进入分析</button></form>{% endif %}
 {% if not report.summary.state_revision or not report.summary.position_revision or legacy_format20 %}<div class="legacy">{% if legacy_format20 %}重建索引后可读取格式 20 的位置。{% elif not report.summary.position_revision %}旧索引仅包含玩家位置。{% endif %}{% if not report.summary.state_revision %}从原文补建后可查看增益、减益和层数。{% endif %}{% if report.owner_id == user.pk %}<form method="post" action="{% url 'combat_rebuild' report.pk %}">{% csrf_token %}<button>从归档补建回放索引</button></form>{% endif %}</div>{% endif %}
 {% if replay.actors or replay.maps %}
 <div class="replay-layout"><div class="player-shell{% if not replay.maps %} no-map{% endif %}">{% if not replay.maps %}<p class="replay-note">本场没有可播放的坐标，可在时间轴查看单位状态与战斗事件。</p>{% endif %}
-{% if replay.maps %}<div class="view-mode" role="group" aria-label="回放视图"><button type="button" id="with-map" aria-pressed="true">地图与状态</button>{% if fight.scene3d %}<button type="button" id="with-scene" data-module="{% static 'dashboard/js/combat_replay_3d.js' %}?v=tap-1" aria-pressed="false">3D 回放</button>{% endif %}<button type="button" id="state-only" aria-pressed="false">专注单位状态</button></div>{% endif %}
+{% if replay.maps %}<div class="view-mode" role="group" aria-label="回放视图"><button type="button" id="with-map" aria-pressed="true">地图与状态</button>{% if fight.scene3d %}<button type="button" id="with-scene" data-module="{% static 'dashboard/js/combat_replay_3d.js' %}?v=tap-1" aria-pressed="false">3D 回放</button>{% endif %}<button type="button" id="state-only" aria-pressed="false">单位状态</button></div>{% endif %}
 <div class="map-toolbar"><span>俯视战场</span><label>地图 <select id="floor"><option value="">自动跟随</option>{% for map in replay.maps %}<option value="{{ map.id }}">{% if map.terrain %}{{ map.terrain.name }} · {% endif %}地图 {{ map.id }}</option>{% endfor %}</select></label><label>底图 <select id="map-mode"><option value="terrain">自动选图</option><option value="native">客户端原图</option><option value="grid">坐标网格</option></select></label><button id="reset-view" type="button">复位视野</button><label>视野 <select id="zoom"><option value="battle">交战区域</option><option value="1">全图</option><option value="2">2 倍</option><option value="4">4 倍</option><option value="8">8 倍</option><option id="zoom-custom" value="custom" hidden>自定义</option></select></label><div class="map-zoom" role="group" aria-label="地图缩放"><button id="zoom-out" type="button" aria-label="缩小地图">−</button><button id="zoom-in" type="button" aria-label="放大地图">+</button><button id="focus-players" type="button">聚焦玩家</button></div></div>
 {% if fight.scene3d %}
 <div id="scene-tools" hidden>
-    <div role="group" aria-label="三维视角">
+    <div class="scene-camera" role="group" aria-label="三维视角">
         <button type="button" id="scene-overview" aria-pressed="true">全景</button>
         <button type="button" id="scene-follow" aria-pressed="false">跟随选中</button>
     </div>
-    <button type="button" id="scene-ground" title="定位下一批地面蛇卵，查看卵巢和拾取位置">下批地蛋</button>
-    <button type="button" id="scene-egg" title="定位下一次背蛋并跟随该玩家">下次背蛋</button>
-    <button type="button" id="scene-wave" title="定位下一轮浪潮并切回全景">下轮浪潮</button>
-    <span>点击空白处播放或暂停 · 拖动平移 · 右键或 Shift 拖动旋转 · 滚轮缩放 · 双指旋转缩放</span>
-    <button type="button" id="scene-reset">复位视角</button>
+    <div class="scene-jumps" role="group" aria-label="定位下一次机制">
+        <button type="button" id="scene-ground" title="定位下一批地面蛇卵，查看卵巢和拾取位置">下批地蛋</button>
+        <button type="button" id="scene-egg" title="定位下一次背蛋并跟随该玩家">下次背蛋</button>
+        <button type="button" id="scene-wave" title="定位下一轮浪潮并切回全景">下轮浪潮</button>
+    </div>
+    <div class="scene-utils">
+        <button type="button" id="scene-reset" aria-label="复位视角" title="复位视角">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6M4 10a8.5 8.5 0 1 1 1.8 8"/></svg><span>复位</span>
+        </button>
+        <details class="scene-help" data-replay-menu>
+            <summary title="操作说明" aria-label="操作说明"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.3 9a2.8 2.8 0 1 1 4.1 2.4c-1 .6-1.4 1.1-1.4 2.1M12 17h.01"/></svg></summary>
+            <dl class="replay-dropdown">
+                <dt>播放或暂停</dt><dd>点击空白处</dd>
+                <dt>选择单位</dt><dd>点击角色</dd>
+                <dt>平移</dt><dd>拖动画面</dd>
+                <dt>旋转</dt><dd>右键或 Shift 拖动，双指旋转</dd>
+                <dt>缩放</dt><dd>滚轮或双指捏合</dd>
+            </dl>
+        </details>
+    </div>
 </div>
 <div role="alert" id="scene-error" hidden></div>
 {% endif %}

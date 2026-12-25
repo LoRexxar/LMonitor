@@ -41,6 +41,19 @@
                 (unknown.has(type) ? '≥ ' : '') + totals[type].toLocaleString('zh-CN');
         }
     }
+    const menus = document.querySelectorAll('[data-replay-menu]');
+    if (menus.length) {
+        document.addEventListener('click', event => {
+            for (const menu of menus) if (menu.open && !menu.contains(event.target)) menu.open = false;
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key !== 'Escape') return;
+            for (const menu of menus) if (menu.open) {
+                menu.open = false;
+                menu.querySelector('summary').focus({preventScroll:true});
+            }
+        });
+    }
     if (!$('replay-data')) return;
     const data = JSON.parse($('replay-data').textContent);
     const canvas = $('arena'), ctx = canvas.getContext('2d');
@@ -1586,7 +1599,10 @@
     function setAside(open) {
         aside.hidden = !open;
         asideToggle.setAttribute('aria-expanded',String(open));
-        asideToggle.textContent = open ? '收起右侧面板' : '展开右侧面板';
+        const label = open ? '收起详情' : '展开详情';
+        asideToggle.querySelector('span').textContent = label;
+        asideToggle.title = label;
+        asideToggle.setAttribute('aria-label',label);
         draw();
     }
     asideToggle.onclick = () => setAside(aside.hidden);
