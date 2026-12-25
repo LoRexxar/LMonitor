@@ -965,8 +965,12 @@
   const home = $('#home'),
     lesson = $('#lesson'),
     search = $('#search');
-  const glyph =
-    '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path stroke="none" fill="currentColor" d="M10 7.5 17 12l-7 4.5z"/></svg>';
+  const directory = $('#directory');
+  const wideDirectory = matchMedia('(min-width: 1140px)');
+  const roleIcons = ['all', 'tank', 'melee', 'ranged', 'heal'];
+  directory.addEventListener('error', event => {
+    if (event.target.tagName === 'IMG') event.target.hidden = true;
+  }, true);
   let narration = true,
     previous = 0,
     originButton = null;
@@ -979,7 +983,9 @@
     $('#scope').innerHTML = roles
       .map(
         (name, i) =>
-          '<button aria-pressed="' + (role === i) + '" data-role="' + i + '">' + name + '</button>',
+          `<button aria-pressed="${role === i}" data-role="${i}">
+            <svg aria-hidden="true"><use href="#raid-${roleIcons[i]}"/></svg>${name}
+          </button>`,
       )
       .join('');
     const words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
@@ -1005,7 +1011,7 @@
       const entry = terms.length ? shown[0] : boss.cycles ? 0 : options[0];
       const short = terms.length
         ? shown
-        : ranked.slice(0, matchMedia('(min-width: 1300px)').matches ? 5 : 3).sort((x, y) => x - y);
+        : ranked.slice(0, wideDirectory.matches ? 5 : 3).sort((x, y) => x - y);
       const points = short
         .map(
           (i) =>
@@ -1023,45 +1029,28 @@
       const duration = boss.cycles ? boss.times[0] : boss.films.lesson
         ? options.reduce((s, i) => s + boss.rows[i].b - boss.rows[i].a, 0)
         : 0;
-      html +=
-        '<div class="entry" data-boss="' +
-        n +
-        '" data-first="' +
-        entry +
-        '">' +
-        '<button class="whom" aria-label="查看' +
-        escapeText(boss.label) +
-        '"><small>' +
-        escapeText(boss.num) +
-        '</small><strong>' +
-        escapeText(boss.label) +
-        '</strong></button>' +
-        '<div class="focus">' +
-        points +
-        '</div>' +
-        (boss.films.lesson
-          ? '<button class="learn" title="播放整套教学" data-index="' +
-            (boss.cycles ? 0 : options[0]) +
-            '" aria-label="播放' +
-            escapeText(boss.label) +
-            '教学"><span>' +
-            (boss.cycles ? boss.cycles.length + ' 阶段' : options.length + ' 段') +
-            '</span>' +
-            glyph +
-            '<time>' +
-            fmt(duration) +
-            '</time></button>'
-          : '<span class="no-lesson">仅全程</span>') +
-        '<button class="long" data-film="1" aria-label="播放' +
-        escapeText(boss.label) +
-        '完整录像">' +
-        glyph +
-        '<time>' +
-        fmt(boss.times[1]) +
-        '</time></button>' +
-        '<button class="jump" aria-label="进入' +
-        escapeText(boss.label) +
-        '详情"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button></div>';
+      const label = escapeText(boss.label);
+      const portrait = directory.dataset.previews + encodeURIComponent(current.raid) + '/' + boss.k + '.webp';
+      const phases = boss.cycles ? boss.cycles.length + ' 阶段 · ' : '';
+      const count = words.length || role ? ' 处匹配' : boss.films.lesson ? ' 段讲解' : ' 个时间点';
+      const lessonButton = boss.films.lesson
+        ? `<button class="learn" title="播放整套教学" data-index="${boss.cycles ? 0 : options[0]}" aria-label="播放${label}教学">
+             <svg aria-hidden="true"><use href="#playicon"/></svg><span>教学</span><time>${fmt(duration)}</time>
+           </button>`
+        : '<span class="no-lesson">仅全程</span>';
+      html += `<div class="entry" data-boss="${n}" data-first="${entry}">
+        <button class="whom" aria-label="查看${label}">
+          <small>${escapeText(boss.num)}</small>
+          <img alt="" src="${escapeText(portrait)}" width="56" height="49" decoding="async">
+          <span><strong>${label}</strong><span class="summary">${phases}${shown.length}${count}</span></span>
+        </button>
+        <div class="focus">${points}</div>
+        ${lessonButton}
+        <button class="long" data-film="1" aria-label="播放${label}完整录像">
+          <svg aria-hidden="true"><use href="#raid-video"/></svg><span>全程</span><time>${fmt(boss.times[1])}</time>
+        </button>
+        <button class="jump" aria-label="进入${label}详情"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+      </div>`;
     });
     $('.titles span:nth-child(2)').textContent = words.length ? '匹配机制' : '重点机制';
     $('.titles span:nth-child(3)').textContent = bosses.some(b => b.cycles) ? '阶段连讲' : role ? '职责教学' : '教学';
@@ -1070,7 +1059,7 @@
       ' 个首领 · ' +
       total +
       (words.length ? ' 处匹配' : $('#scope').hidden ? ' 个时间点' : ' 段讲解');
-    $('#directory').innerHTML = html;
+    directory.innerHTML = html;
     $('#empty').hidden = !!matched;
   }
   const filmOptions = $('#filmOptions'), filmFields = filmOptions.querySelector('fieldset');
@@ -1255,7 +1244,7 @@
     $('#scope [data-role="' + role + '"]').focus({ preventScroll: true });
   };
   search.oninput = renderBoard;
-  matchMedia('(min-width: 1300px)').addEventListener('change', () => {
+  wideDirectory.addEventListener('change', () => {
     if (!home.hidden) renderBoard();
   });
   $('#reset').onclick = () => {
@@ -1264,7 +1253,7 @@
     renderBoard();
     search.focus();
   };
-  $('#directory').onclick = (e) => {
+  directory.onclick = (e) => {
     const item = e.target.closest('.entry');
     if (!item) return;
     const el = e.target.closest('button'),

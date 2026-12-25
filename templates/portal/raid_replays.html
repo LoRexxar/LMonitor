@@ -12,9 +12,9 @@
     {% include 'shared/_site_favicon.html' %}
     <script src="{% static 'portal/js/portal-theme.js' %}?v=shared-header2"></script>
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live24">
+    <link rel="stylesheet" href="{% static 'portal/css/raid_replays.css' %}?v=live27">
     <link rel="stylesheet" href="{% static 'portal/raid3d/player.css' %}?v=live25">
-    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live26"></script>
+    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=live27"></script>
 </head>
 <body class="portal-bg raid-page">
 {% include 'portal/_header.html' %}
@@ -26,25 +26,34 @@
 <symbol viewBox="0 0 24 24" id="soundicon"><path d="M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6M19 6q6 6 0 12"/></symbol>
 <symbol viewBox="0 0 24 24" id="muteicon"><path d="M3 9h4l5-4v14l-5-4H3zM16 9l6 6m-6 0l6-6"/></symbol>
 <symbol viewBox="0 0 24 24" id="ext"><path d="M14 4h6v6m0-6L10 14M19 14v6H4V5h6"/></symbol>
+<symbol viewBox="0 0 24 24" id="raid-all"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+<symbol viewBox="0 0 24 24" id="raid-tank"><path d="M12 2 4 5v6q0 6 8 11 8-5 8-11V5zM12 6v11"/></symbol>
+<symbol viewBox="0 0 24 24" id="raid-melee"><path d="m5 3 4 1 11 12-4 4L4 8zM14 20l6-6m-2 4 3 3M5 21l4-4m-5-3 6 6M15 7l3-3 3-1-1 4-3 3"/></symbol>
+<symbol viewBox="0 0 24 24" id="raid-ranged"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/><path d="M12 1v4m0 14v4M1 12h4m14 0h4"/></symbol>
+<symbol viewBox="0 0 24 24" id="raid-heal"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/></symbol>
+<symbol viewBox="0 0 24 24" id="raid-video"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path fill="currentColor" stroke="none" d="M10 8.5 16 12l-6 3.5Z"/></symbol>
+<symbol viewBox="0 0 24 24" id="raid-down"><path d="m6 9 6 6 6-6"/></symbol>
 </defs></svg>
 
 <section id="home">
   <header class="top">
-    <h1>团本回放攻略</h1>
-    <div class="filters">
-      <label>副本<select id="raid" aria-label="副本"></select></label>
-      <label>难度<select id="difficulty" aria-label="难度"></select></label>
+    <div class="head">
+      <h1>团本回放攻略</h1>
+      <span id="totals" aria-live="polite"></span>
     </div>
-    <span id="totals" aria-live="polite"></span>
+    <div class="filters">
+      <label><span>副本</span><select id="raid" aria-label="副本"></select><svg aria-hidden="true"><use href="#raid-down"/></svg></label>
+      <label><span>难度</span><select id="difficulty" aria-label="难度"></select><svg aria-hidden="true"><use href="#raid-down"/></svg></label>
+    </div>
   </header>
   <section class="index-sheet" aria-label="首领列表">
     <div class="filter-line">
       <div id="scope" role="group" aria-label="按职责筛选"></div>
       <label class="query"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="search" placeholder="搜索首领或机制" aria-label="搜索首领或机制" autocomplete="off"></label>
     </div>
-    <div class="titles" aria-hidden="true"><span>首领</span><span>重点机制</span><span>教学</span><span>全程</span></div>
-    <div id="directory"></div>
-    <div id="empty" hidden>没有符合条件的片段 <button id="reset">清除筛选</button></div>
+    <div class="titles" aria-hidden="true"><span>首领</span><span>重点机制</span><span>教学</span><span>完整录像</span></div>
+    <div id="directory" data-previews="{% static 'portal/images/raid-replays/' %}"></div>
+    <div id="empty" hidden>没有匹配的首领或机制 <button id="reset">清除筛选</button></div>
   </section>
 </section>
 <section id="lesson" hidden>
