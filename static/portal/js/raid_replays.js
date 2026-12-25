@@ -708,6 +708,45 @@
       else idle();
     }, 2500);
   }
+  // 脚本就绪并不表示轨迹正文已经到达。仅日志课的目录轨迹有本站备用入口。
+  async function sceneTrack(owner, currentBoss) {
+    const url = currentBoss.live.data, {signal} = owner.controller;
+    const match = currentBoss.logScene && url.match(/\/data-([a-f0-9]{64})\.json\.gz$/);
+    if (!match) return fetch(url, {signal, credentials:'omit'});
+    const transfer = new AbortController();
+    const abort = () => transfer.abort();
+    signal.addEventListener('abort', abort, {once:true});
+    let timer, startBackup;
+    const backupDue = new Promise(resolve => { startBackup = resolve; });
+    async function read(path, relay) {
+      const response = await fetch(path, {signal:transfer.signal, credentials:relay ? 'same-origin' : 'omit',
+        redirect:'error'});
+      if (!response.ok) throw new Error('轨迹请求失败');
+      const bytes = await response.arrayBuffer();
+      if (!bytes.byteLength) throw new Error('轨迹为空');
+      return {bytes, relay};
+    }
+    try {
+      timer = setTimeout(startBackup, 5000);
+      const direct = read(url, false).catch(error => { startBackup(); throw error; });
+      const backup = backupDue.then(() => {
+        signal.throwIfAborted();
+        owner.phase = '正在通过本站重连战斗轨迹…';
+        showStatus();
+        return read('/portal/raid-replays/track/' + match[1] + '/', true);
+      });
+      const {bytes, relay} = await Promise.any([direct, backup]);
+      owner.relayTrack = relay;
+      owner.phase = '轨迹已收到，正在准备三维模块…';
+      showStatus();
+      return new Response(bytes);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      abort();
+    }
+  }
+
   async function mountScene(targetStyle = sceneStyle, { openPicker = false, forceFull = false } = {}) {
     const desiredStyle = targetStyle === 'pixel' ? 'pixel' : 'real3d';
     sceneStyle = desiredStyle;
@@ -733,14 +772,15 @@
     if ($('#practiceMode')) $('#practiceMode').disabled = true;
     notice();
     showStatus();
-    owner.timer = setTimeout(() => stopPreparation(owner, '3D 场景初始化超时'), desiredStyle === 'real3d' ? 60000 : 30000);
+    owner.timer = setTimeout(() => stopPreparation(owner, '3D 场景初始化超时' +
+      (boss.logScene ? '（' + owner.phase.replace(/…$/, '') + '）' : '')), desiredStyle === 'real3d' ? 60000 : 30000);
     try {
       // 音轨按当前模式选择：机制教学用讲解/无旁白音轨，完整录像/模拟用全程音轨。
       warmScene(owner, desiredStyle);
       selectAudio(targetMode);
       const [{mount}, tracks] = await Promise.all([
-        import(boss.logScene ? sceneModule('log-lesson.js?v=relief26') : host.dataset.module),
-        fetch(boss.live.data, {signal:owner.controller.signal, credentials:'omit'}),
+        import(boss.logScene ? sceneModule('log-lesson.js?v=track27') : host.dataset.module),
+        sceneTrack(owner, boss),
       ]);
       if (owner !== preparing) return;
       host.style.visibility = 'hidden';
@@ -759,7 +799,8 @@
         },
         openPickerOnStart: openPicker,
         assetBase: host.dataset.assets,
-        assetMap: raid3dAssetMap,
+        // 轨迹直连已失效时，队员改用随站发布的同款 GLB，避免继续排在同一故障域名后面。
+        assetMap: owner.relayTrack ? null : raid3dAssetMap,
         onStyle(nextStyle, reason) {
           sceneStyle = nextStyle === 'pixel' ? 'pixel' : 'real3d';
           if (scene === owner) syncRenderButtons(true);
@@ -830,7 +871,7 @@
       });
       await owner.engine.ready;
       if (preparing !== owner) return;
-      if (audio.error) {
+      if (audio.error || (owner.relayTrack && !audio.readyState)) {
         const backup = relayPath(audio);
         if (!backup) return stopPreparation(owner, '练习音轨加载失败');
         audio.src = backup;

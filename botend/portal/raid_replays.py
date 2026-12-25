@@ -11,7 +11,7 @@ from django.urls import reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_safe
 
-from botend.services.raid_replay_media import media_segment, video_download_url
+from botend.services.raid_replay_media import media_segment, track_data, video_download_url
 from botend.services.raid_replay_catalog import (
     ASSETS_3D_CATALOG, CATALOG, apply_courses, assets_3d, attach_light, attach_live, playback, public_base,
 )
@@ -102,6 +102,20 @@ def download(request, raid, difficulty, boss_id, variant):
             response["Referrer-Policy"] = "no-referrer"
             response["X-Robots-Tag"] = "noindex, noarchive"
             return response
+    raise Http404
+
+
+@never_cache
+@login_required
+@require_GET
+def track(request, digest):
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise Http404
+    for group in catalog():
+        for boss in group["bosses"]:
+            url = boss.get("live", {}).get("data", "")
+            if boss.get("logScene") and url.endswith(f"/data-{digest}.json.gz"):
+                return track_data(url, digest)
     raise Http404
 
 

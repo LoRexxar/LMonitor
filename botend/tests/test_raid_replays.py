@@ -188,6 +188,74 @@ class RaidReplaysTests(SimpleTestCase):
         self.assertNotContains(response, "first/heroic/78/lesson-")
         self.assertContains(response, "second/heroic/78/lesson-")
 
+    def test_log_scene_recovers_blocked_track_and_audio_before_switching(self):
+        import gzip
+        import wave
+        from urllib.parse import urlsplit
+        from playwright.sync_api import sync_playwright
+
+        # 真页面、模块和模型，浏览器请求仅由本地夹具响应。两个直连请求一直不发响应头。
+        html = raid_replays.index(self.request).content
+        root = Path(__file__).resolve().parents[2] / "static"
+        scenes = {b["k"]: b for g in raid_replays.catalog() if g["difficulty"] == "mythic"
+                  for b in g["bosses"] if b.get("logScene")}
+
+        def track(key, npc):
+            actors = [dict(id=1, family="Player", name="队员", role="tank", spec_id=73),
+                      dict(id=2, family="Creature", name="首领", guid=f"a-b-c-d-e-{npc}", side="enemy", is_boss=True)]
+            data = dict(encounter=key, difficulty=5, duration=round(scenes[key]["times"][1] * 1000),
+                        actors=actors, deaths=[], points={1: [[0, 8, 6, 1000, 0]], 2: [[0, 0, 0, 1000, 0]]},
+                        track=dict(name=str(key), actions=[], casts=[], specials=[], ground=[],
+                                   scene=dict(key=key, primary=[npc], x=0, y=0, floor=1)))
+            return gzip.compress(json.dumps(data).encode())
+
+        audio = BytesIO()
+        with wave.open(audio, "wb") as stream:
+            stream.setparams((1, 1, 8000, 0, "NONE", "none"))
+            stream.writeframes(bytes([128]) * 80000)
+        pending, relays = [], []
+        live = scenes[3379]["live"]
+        def respond(route):
+            url = route.request.url
+            path = urlsplit(url).path
+            if path == self.request.path:
+                return route.fulfill(body=html, content_type="text/html; charset=utf-8")
+            if url in (live["data"], live["lesson"]):
+                pending.append(route)
+                return
+            if path.startswith("/portal/raid-replays/track/"):
+                relays.append(path)
+                return route.fulfill(body=track(3379, 252959))
+            if url == scenes[3513]["live"]["data"]:
+                return route.fulfill(body=track(3513, 267861), headers={"Access-Control-Allow-Origin": "*"})
+            if path.startswith("/portal/raid-replays/media/") or path.endswith(".m4a"):
+                relays.append(path)
+                return route.fulfill(body=audio.getvalue(), content_type="audio/wav")
+            if path.startswith("/static/") and (root / path[8:]).is_file():
+                return route.fulfill(path=root / path[8:])
+            return route.fulfill(status=204)
+
+        with sync_playwright() as app, app.chromium.launch(args=["--enable-unsafe-swiftshader"]) as browser:
+            page = browser.new_page()
+            page.route("**/*", respond)
+            page.goto("https://local.test" + self.request.path + "#raid=the-tidebound-grotto&difficulty=mythic&boss=3379")
+            page.wait_for_function("document.querySelector('.log-hint')?.textContent.includes('3379')", timeout=20000)
+            self.assertEqual(len(pending), 2)
+            self.assertEqual(page.locator("#raidScene canvas").count(), 2)
+            page.locator("#toggle").click()
+            page.wait_for_function("document.querySelector('#raidAudio').currentTime > .5", timeout=6000)
+            for kind, field in (("track", "data"), ("media", "lesson")):
+                digest = live[field].split("-")[-1].split(".")[0]
+                self.assertIn(f"/portal/raid-replays/{kind}/{digest}/", relays)
+            page.evaluate("location.hash='raid=the-unbinding-of-kithix&difficulty=mythic&boss=3513'")
+            page.wait_for_function("document.querySelector('.log-hint')?.textContent.includes('3513')", timeout=15000)
+            for route in pending:
+                route.fulfill(body=b"late")
+            page.locator("#toggle").click()
+            page.wait_for_function("document.querySelector('#raidAudio').currentTime > .5", timeout=6000)
+            self.assertIn("3513", page.locator(".log-hint").inner_text())
+            self.assertEqual(page.locator("#raidScene canvas").count(), 2)
+
     def test_download_requires_login_and_only_signs_original_films(self):
         items = groups()
         for _, films, variant, prefix in publisher.clips(items):
@@ -336,6 +404,41 @@ class ReplayMediaTests(SimpleTestCase):
             response = self.call(digest, method="head")
             self.assertEqual(response.status_code, 200)
             self.assertEqual(self.fetch.call_args.args, ("HEAD", self.base + f"{variant}-{digest}.m4a"))
+
+    def test_log_track_is_bounded_authenticated_and_verified(self):
+        import gzip
+        body = gzip.compress(b'{"encounter":3379}')
+        digest = hashlib.sha256(body).hexdigest()
+        url = self.base + f"data-{digest}.json.gz"
+
+        def call(key=digest, logged=True):
+            path = reverse("raid_replay_track", args=[key])
+            request = RequestFactory().get(path)
+            request.user = SimpleNamespace(is_authenticated=logged)
+            return resolve(path).func(request, key)
+
+        self.assertEqual(call(logged=False).status_code, 302)
+        boss = {"live": {"data": url}}
+        with patch.object(raid_replays, "catalog", return_value=[{"bosses": [boss]}]):
+            with self.assertRaises(Http404):
+                call()
+            boss["logScene"] = True
+            with self.assertRaises(Http404):
+                call("f" * 64)
+            self.fetch.assert_not_called()
+            origin = self.fetch.return_value = Mock(status=200, headers={"Content-Length": str(len(body))})
+            origin.read.return_value = body
+            response = call()
+            self.assertEqual(response.content, body)
+            self.assertIn("no-store", response["Cache-Control"])
+            self.assertEqual(self.fetch.call_args.args, ("GET", url))
+            self.assertFalse(self.fetch.call_args.kwargs["redirect"])
+            origin.read.return_value = body[:-1] + b"x"
+            self.assertEqual(call().status_code, 502)
+            origin.headers["Content-Length"] = str(4 * 1024 * 1024 + 1)
+            self.assertEqual(call().status_code, 502)
+            self.assertEqual(origin.read.call_count, 2)
+            self.assertEqual(origin.release_conn.call_count, 3)
 
     def test_open_seek_and_eof(self):
         for interval, start, end in ((None, 0, 1048575), ("bytes=0-", 0, 1048575),

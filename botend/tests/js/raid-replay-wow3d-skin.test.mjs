@@ -75,8 +75,8 @@ const skinSrc = (await readFile(new URL('wow3d-skin.js', root), 'utf8'))
   .replace(/import \{ GLTFLoader \} from '\.\/GLTFLoader\.js';/, 'const GLTFLoader = class {};')
   .replace(/import .* from '\.\/models\.js[^']*';/, () => models)
   .replace(/import \* as SkeletonUtils from '\.\/SkeletonUtils\.js';/, 'const SkeletonUtils = {};');
-const { supportsReal3d, scanVoxelScene, actionTimeline, alignArena } = await import(
-  'data:text/javascript;base64,' + Buffer.from(skinSrc + '\nexport { actionTimeline, alignArena };').toString('base64')
+const { supportsReal3d, scanVoxelScene, actionTimeline, alignArena, loadLogRoster } = await import(
+  'data:text/javascript;base64,' + Buffer.from(skinSrc + '\nexport { actionTimeline, alignArena, loadLogRoster };').toString('base64')
 );
 
 test('攻击按记录时间分别驱动首领、分身和施法者，回退和跳转保持命中相位', () => {
@@ -185,4 +185,37 @@ test('scanVoxelScene 兼容 mythic-41.js 118 贴花池与后置分身/小怪结�
   assert.equal(scanned.raiderEntries.length, 1);
   assert.equal(scanned.raiderEntries[0].group, r1);
   assert.deepEqual(scanned.ghostLines, [ghost]);
+});
+
+test('日志场地单个队员挂起时复用已就绪外观，迟到解码不改本场映射', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const keys = ['turalyon', 'thrall'], parsed = new Map();
+  let late, pending;
+  const result = loadLogRoster(keys, parsed, (name, signal) => {
+    if (name === 'hero_thrall.glb') return Promise.resolve('完整外观');
+    pending = signal;
+    return new Promise(resolve => { late = resolve; });
+  }, new AbortController().signal);
+  t.mock.timers.tick(9000);
+  await result;
+  assert.ok(pending.aborted);
+  assert.deepEqual(keys, ['thrall', 'thrall']);
+  late('过期外观');
+  await Promise.resolve();
+  assert.deepEqual([...parsed], [['hero_thrall.glb', '完整外观']]);
+});
+
+test('日志场地切场撤销成员加载，不等待不响应取消的解码器', async () => {
+  const owner = new AbortController(), parsed = new Map();
+  let late, pending;
+  const result = loadLogRoster(['thrall'], parsed, (_, signal) => {
+    pending = signal;
+    return new Promise(resolve => { late = resolve; });
+  }, owner.signal);
+  owner.abort();
+  await assert.rejects(result, {name:'AbortError'});
+  assert.ok(pending.aborted);
+  late('另一场');
+  await Promise.resolve();
+  assert.equal(parsed.size, 0);
 });

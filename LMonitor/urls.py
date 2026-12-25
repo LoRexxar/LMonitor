@@ -187,6 +187,7 @@ urlpatterns = [
     path('api/site-analytics/collect/', CollectView.as_view(), name='site_analytics_collect'),
     path('api/dashboard/site-analytics/', AnalyticsAPIView.as_view(), name='dashboard_site_analytics'),
     path('portal/raid-replays/', raid_replays.index, name='raid_replays'),
+    path('portal/raid-replays/track/<str:digest>/', raid_replays.track, name='raid_replay_track'),
     path('portal/raid-replays/media/<str:digest>/', raid_replays.media, name='raid_replay_media'),
     path('portal/raid-replays/download/<slug:raid>/<slug:difficulty>/<int:boss_id>/<slug:variant>/',
          raid_replays.download, name='raid_replay_download'),

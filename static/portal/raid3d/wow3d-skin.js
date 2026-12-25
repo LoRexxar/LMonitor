@@ -434,7 +434,52 @@ function actionTimeline(rows, column) {
   };
 }
 
+// 两个日志场地不依赖 GLB 场景。个别队员资源不可达时，复用本团已解码的角色外观。
+async function loadLogRoster(keys, parsed, load, signal, progress) {
+  const files = [...new Set(keys.map(key => HERO_DEFS[key].file))];
+  if (!files.length) return;
+  signal.throwIfAborted();
+  const group = new AbortController();
+  let cancel;
+  const cancelled = new Promise((_, reject) => { cancel = reject; });
+  const stop = () => {
+    group.abort();
+    cancel(signal.reason);
+  };
+  signal.addEventListener('abort', stop, {once:true});
+  const pending = new Set(files);
+  const update = () => progress?.(`正在加载队员模型（${parsed.size}/${files.length}）` +
+    (pending.size === 1 ? ' · ' + [...pending][0] : '…'));
+  update();
+  let limit;
+  const tasks = files.map(async file => {
+    const gltf = await load(file, group.signal);
+    group.signal.throwIfAborted();
+    parsed.set(file, gltf);
+    pending.delete(file);
+    update();
+  });
+  try {
+    const all = Promise.allSettled(tasks);
+    const first = Promise.any(tasks);
+    // 保留慢连接的正常机会。超出首屏预算后至少等一份完整模型，不显示空队伍。
+    const budget = new Promise(resolve => { limit = setTimeout(resolve, 9000); });
+    await Promise.race([cancelled, Promise.all([first, Promise.race([all, budget])])]);
+    signal.throwIfAborted();
+    const ready = keys.filter(key => parsed.has(HERO_DEFS[key].file));
+    if (pending.size) console.warn('以下队员模型未就绪，本场复用已载入外观', [...pending]);
+    keys.forEach((key, i) => {
+      if (pending.has(HERO_DEFS[key].file)) keys[i] = ready[i % ready.length];
+    });
+  } finally {
+    clearTimeout(limit);
+    signal.removeEventListener('abort', stop);
+    group.abort();
+  }
+}
+
 export async function attachReal3dSkin(engine, scanned, {
+  logRoster = false,
   assetBase = '/static/portal/raid3d/assets/',
   assetMap = null,
   events = {},
@@ -462,26 +507,55 @@ export async function attachReal3dSkin(engine, scanned, {
   const urlFor = filename => modelUrl(filename, assetMap, base);
 
   const parsedMap = new Map();
+  async function decodeFile(filename, active) {
+    const url = urlFor(filename);
+    const local = modelUrl(filename, null, base);
+    let bytes;
+    if (logRoster && url !== local) {
+      // 慢请求不取消正常回源机会。本站同款文件先完成时中止另一路，避免重复解析。
+      let timer, retry;
+      const due = new Promise(resolve => { retry = resolve; });
+      const transfer = new AbortController();
+      const stop = () => transfer.abort();
+      active.addEventListener('abort', stop, {once:true});
+      try {
+        timer = setTimeout(retry, 4000);
+        bytes = await Promise.any([
+          fetchGlbBytes(url, transfer.signal).catch(error => { retry(); throw error; }),
+          due.then(() => {
+            active.throwIfAborted();
+            return fetchGlbBytes(local, transfer.signal);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+        active.removeEventListener('abort', stop);
+        stop();
+      }
+    } else bytes = await fetchGlbBytes(url, active);
+    active?.throwIfAborted();
+    return new Promise((resolve, reject) => loader.parse(bytes.slice(0), base, resolve, reject));
+  }
   async function loadGlb(filename) {
-    if (parsedMap.has(filename)) return parsedMap.get(filename);
-    const bytes = await fetchGlbBytes(urlFor(filename), signal);
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    const gltf = await new Promise((resolve, reject) => loader.parse(bytes.slice(0), base, resolve, reject));
-    parsedMap.set(filename, gltf);
-    return gltf;
+    if (!parsedMap.has(filename)) parsedMap.set(filename, await decodeFile(filename, signal));
+    return parsedMap.get(filename);
   }
 
   // 首帧只等本团实际使用的角色，避免先露脸方块人再换装。
   const heroKeys = scanned.raiderEntries.map(({playerId}, i) =>
     heroKeyForSpec(B.spec?.[playerId], engine.kind(playerId), i));
   const stage1Files = [...new Set([cfg.arena, ...cfg.primaryFiles, ...heroKeys.map(key => HERO_DEFS[key].file)].filter(Boolean))];
-  let stage1Done = 0;
-  onProgress?.(`正在加载场地、首领和队员 (0/${stage1Files.length})…`);
-  await Promise.all(stage1Files.map(async (fname) => {
-    await loadGlb(fname);
-    stage1Done++;
-    onProgress?.(`正在加载场地、首领和队员 (${stage1Done}/${stage1Files.length})…`);
-  }));
+  if (logRoster) {
+    await loadLogRoster(heroKeys, parsedMap, decodeFile, signal, onProgress);
+  } else {
+    let stage1Done = 0;
+    onProgress?.(`正在加载场地、首领和队员 (0/${stage1Files.length})…`);
+    await Promise.all(stage1Files.map(async (fname) => {
+      await loadGlb(fname);
+      stage1Done++;
+      onProgress?.(`正在加载场地、首领和队员 (${stage1Done}/${stage1Files.length})…`);
+    }));
+  }
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
   function tuneMat(m) {

@@ -1,7 +1,7 @@
 // 一场日志只有一个时钟。这里接收二维回放已经采样好的时刻，不另起播放循环。
 import * as T from '../../portal/raid3d/three.module.min.js';
 import {BOSS_CONFIGS} from '../../portal/raid3d/models.js?v=live26';
-import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=scene22';
+import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=track27';
 import {bindMechanics, venomEffects} from './combat_replay_venom.js?v=drill25';
 
 const $ = id => document.getElementById(id);
@@ -733,7 +733,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
         // 场地与队员并行加载，其余团本不请求这两个场景的模块。
         const [actorsReady,room] = await Promise.allSettled([
             attachReal3dSkin(engine, {raiderEntries, npcEntries, voxelArena:[], ghostLines:[]},
-                {assetMap:track.assets, events, signal, onProgress:progress, onAsyncReady:redraw}),
+                {assetMap:track.assets, logRoster:custom, events, signal, onProgress:progress, onAsyncReady:redraw}),
             custom ? import('../../portal/raid3d/raid-grounds.js?v=relief26') : null
         ]);
         if (actorsReady.status==='rejected') throw actorsReady.reason;

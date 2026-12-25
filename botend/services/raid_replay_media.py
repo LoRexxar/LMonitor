@@ -1,5 +1,6 @@
-"""回放的原画下载和备用取流。仅备用取流限制每次最多读取 1 MiB。"""
+"""回放的原画下载和备用取流。音视频每段至多 1 MiB，日志课压缩轨迹至多 4 MiB。"""
 
+import hashlib
 import re
 from datetime import timedelta
 from urllib.parse import quote
@@ -42,6 +43,27 @@ def _origin(method, url, interval=None):
         retries=False, redirect=False, pool_timeout=0.25,
         timeout=urllib3.Timeout(connect=2, read=4),
     )
+
+
+def track_data(url, digest):
+    """仅中转目录内的压缩轨迹，限制响应体积，不解压或代理任意链接。"""
+    try:
+        upstream = _origin("GET", url)
+        try:
+            size = int(upstream.headers.get("Content-Length", "0"))
+            if upstream.status != 200 or not 0 < size <= 4 * LIMIT:
+                return HttpResponse(status=502)
+            data = upstream.read(size)
+            if len(data) != size or not data.startswith(b"\x1f\x8b") or hashlib.sha256(data).hexdigest() != digest:
+                return HttpResponse(status=502)
+        finally:
+            upstream.close()
+            upstream.release_conn()
+    except (urllib3.exceptions.HTTPError, OSError, ValueError):
+        return HttpResponse(status=502)
+    return HttpResponse(data, content_type="application/gzip", headers={
+        "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex, noarchive",
+    })
 
 
 def _invalid(total=None):
