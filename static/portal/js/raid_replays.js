@@ -46,8 +46,8 @@
     ended = false;
   const row = () => boss.rows[idx],
     begin = (i) => (mode ? boss.rows[i].s : boss.rows[i].a);
-  // 30 fps 攻略片取章节首帧中点，避免浏览器微秒截断后停在上一帧。
-  const lessonStart = r => current.ptr && r.a > 0 ? r.a + 1 / 60 : r.a;
+  // PTR 字幕按厘秒取整，首帧可能残留上章文字。按原章起点定位到 30 fps 第二帧中点。
+  const lessonStart = r => current.ptr && r.a > 0 ? r.a + 1.5 / 30 : r.a;
   const seekStart = i => mode ? begin(i) : lessonStart(boss.rows[i]);
   const cycleStart = () => boss.cycles ? boss.cycles[row().cycle] : idx;
   const cycleEnd = () => boss.cycles ? (boss.rows[boss.cycles[row().cycle + 1]]?.a ?? boss.times[0]) : row().b;

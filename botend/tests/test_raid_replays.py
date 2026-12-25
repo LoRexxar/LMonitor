@@ -284,10 +284,14 @@ class RaidReplaysTests(SimpleTestCase):
                         configurable: true
                     });
                 }""")
-                page.click('.chapter[data-i="7"]')
-                self.assertEqual(int(float(page.get_attribute("video", "data-seek")) * 30), 1814)
+                # 覆盖三种厘秒舍入余数，每章都从原始帧计算，回跳不累加。
+                for index, frame in ((1, 244), (2, 492), (7, 1814)):
+                    page.click(f'.chapter[data-i="{index}"]')
+                    self.assertAlmostEqual(float(page.get_attribute("video", "data-seek")), (frame + 1.5) / 30)
                 page.click("#full")
                 self.assertAlmostEqual(float(page.get_attribute("video", "data-seek")), 182.641)
+                page.click("#teach")
+                self.assertAlmostEqual(float(page.get_attribute("video", "data-seek")), 1815.5 / 30)
                 page.eval_on_selector("video", "v => delete v.currentTime")
                 self.assertEqual(page.locator(".chapter").count(), 11)
                 page.select_option("#bossName", "7")
