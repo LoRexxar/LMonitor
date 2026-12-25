@@ -179,15 +179,14 @@ def _public_resources(config, profile, talent, apl, published_resources=None):
         raise ValueError('装备不属于当前分支的共享配置')
     if profile.player_config_mode != 'manual_equipment':
         raise ValueError('共享装备须使用固定装备输入，不能使用动态角色导入')
-    for resource in (talent, apl):
-        if not resource.is_active or not resource.is_selectable or not resource.is_system or resource.owner_user_id is not None:
-            raise ValueError('天赋或 APL 已停用或不再公开')
+    if not talent.is_active or not talent.is_selectable:
+        raise ValueError('天赋已停用或不再公开')
+    if not apl.is_active or not apl.is_selectable or not apl.is_system or apl.owner_user_id is not None:
+        raise ValueError('APL 已停用或不再公开')
 
     if (talent.is_ptr != config.use_ptr
             or (apl.source in SimcApl.PTR_SOURCES) != config.use_ptr):
         raise ValueError('天赋或 APL 与公开分支不一致')
-    if apl.source == SimcApl.SOURCE_PTR_PREPARED and not apl.ptr_prepared_allows_talent(talent.talent):
-        raise ValueError('PTR APL 尚未验证所选天赋')
     for resource in (profile, talent, apl):
         if canonical_simc_profile_key(resource.spec, getattr(resource, 'class_name', '')) != config.spec_key:
             raise ValueError('装备、天赋和 APL 必须属于同一专精')

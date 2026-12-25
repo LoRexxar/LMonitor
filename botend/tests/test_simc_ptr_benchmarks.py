@@ -333,7 +333,38 @@ class PtrBenchmarkTests(TestCase):
         with self.assertRaisesMessage(CommandError, '缺少当前公开配置'):
             self.sync('trinket', dry_run=True, **options)
 
-    def test_prepared_pair_requires_published_authorized_ptr_talent(self):
+    def test_published_personal_ptr_talent_uses_main_apl_without_hash(self):
+        from urllib.parse import urlencode
+        from botend.models import SimcReferenceSimulationConfig, SimcReferencePublication
+        from botend.services.simc_benchmark_config import _resource, _validate_prepared_combination
+        from botend.services.simc_reference import reference_context
+        from botend.services.simc_reference_simulations import snapshot
+
+        self.seed_reference([SPEC])
+        config = SimcReferenceSimulationConfig.objects.get(spec_key=SPEC, use_ptr=True)
+        publication = SimcReferencePublication.objects.get(spec_key=SPEC, use_ptr=True)
+        profile, apl = publication.profiles.get(), publication.apls.get()
+        talent = SimcTalentString.objects.create(spec=SPEC, name='个人测试', talent='C' * 32,
+            owner_user_id=self.owner.pk, use_ptr=True, is_system=False, is_selectable=True)
+        self.assertFalse(apl.ptr_prepared_allows_talent(talent.talent))
+        scene = config.settings.scenarios.first()
+        with self.assertRaisesRegex(ValueError, '公开范围'):
+            snapshot(config, profile, talent, apl, scene)
+        publication.talents.add(talent)
+        loaded = _resource(SimcTalentString, talent.pk, 'talent', self.owner.pk)
+        _validate_prepared_combination(SPEC, profile, loaded, apl)
+        self.assertEqual(snapshot(config, profile, loaded, apl, scene)['resources']['talent'][0], talent.pk)
+        self.client.force_login(self.owner)
+        for selected, content in [(talent, apl.content), (publication.talents.get(talent='A' * 32), APL_CONTENT)]:
+            params = dict(branch='ptr', spec=SPEC, talent=str(selected.pk), apl=str(apl.pk),
+                          profile=str(profile.pk), config=str(config.pk))
+            context = reference_context(params)
+            self.assertEqual(context['talent'], selected)
+            self.assertEqual(context['apl'].content, content)
+            url = reverse('simc_reference_resource_preview', args=[SPEC, 'apl', apl.pk])
+            self.assertEqual(self.client.get(url + '?' + urlencode(params)).status_code, 200)
+
+    def test_prepared_pair_requires_published_selectable_ptr_talent(self):
         from botend.models import SimcReferencePublication
         from botend.services.simc_benchmark_config import _resource, _validate_prepared_combination
 
@@ -351,9 +382,9 @@ class PtrBenchmarkTests(TestCase):
             _validate_prepared_combination(SPEC, profile, loaded, apl)
         publication.talents.add(talent)
         for changes, message in [
-            ({'talent': 'C' * 32}, '尚未验证'),
+            ({'is_active': False}, '不再公开'),
             ({'system_key': 'simc_upstream:live:warrior_fury'}, '分支'),
-            ({'is_system': False, 'owner_user_id': self.owner.pk}, '不再公开'),
+            ({'is_selectable': False}, '不再公开'),
             ({'spec': 'warrior_arms'}, '同一专精'),
         ]:
             with self.subTest(changes=changes), self.assertRaisesRegex(ValidationError, message):

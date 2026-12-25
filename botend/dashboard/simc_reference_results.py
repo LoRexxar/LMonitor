@@ -61,8 +61,8 @@ class SimcReferenceResourcePreviewView(DashboardPermissionRequiredMixin, View):
         timings.mark('selection')
         if kind == 'apl' and resource.source == SimcApl.SOURCE_PTR_PREPARED:
             talent = SimcTalentString.objects.filter(pk=ids['talent']).first()
-            if not resource_is_shared(talent, 'talent', config) or not resource.ptr_prepared_allows_talent(talent.talent):
-                raise Http404('天赋未经该 APL 验证')
+            if not resource_is_shared(talent, 'talent', config):
+                raise Http404('天赋已不可用')
             resource.content = resource.content_for_talent(talent.talent)
         response = JsonResponse(resource_preview(kind, resource, spec, config, is_public=is_public))
         timings.mark(kind)

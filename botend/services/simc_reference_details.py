@@ -34,8 +34,9 @@ def resource_is_shared(resource, kind, config):
         return False
     if kind == 'profile':
         return resource.user_id is None and resource.use_ptr == config.use_ptr
-    ptr = (resource.is_ptr if kind == 'talent'
-           else resource.source in SimcApl.PTR_SOURCES)
+    if kind == 'talent':
+        return resource.is_active and resource.is_selectable and resource.is_ptr == config.use_ptr
+    ptr = resource.source in SimcApl.PTR_SOURCES
     return resource.owner_user_id is None and resource.is_system and ptr == config.use_ptr
 
 

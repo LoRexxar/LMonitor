@@ -22,7 +22,7 @@ def scheme_resources(groups):
     ).in_bulk({group['profile_id'] for group in groups if group['profile_id']})
     talents = SimcTalentString.objects.only(
         'name', 'spec', 'owner_user_id', 'is_active', 'is_selectable', 'is_system',
-        'system_key', 'talent', 'hero_talent_names',
+        'system_key', 'use_ptr', 'talent', 'hero_talent_names',
     ).in_bulk({group['talent_id'] for group in groups if group['talent_id']})
     apls = SimcApl.objects.only(
         'name', 'spec', 'class_name', 'owner_user_id', 'is_active', 'is_selectable', 'is_system', 'content', 'source',

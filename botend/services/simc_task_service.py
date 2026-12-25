@@ -769,8 +769,6 @@ def _check_resource_specs(profile, apl, template, talent=None, *, allow_live_apl
         branch_bound = talent.is_ptr or (talent.is_system and system_key.startswith('simc_upstream:'))
         if branch_bound and talent.is_ptr != profile.use_ptr:
             raise TaskCreationError('默认天赋与玩家配置的正式服/PTR 分支不一致')
-        if apl.source == SimcApl.SOURCE_PTR_PREPARED and not apl.ptr_prepared_allows_talent(talent.talent):
-            raise TaskCreationError('此 PTR 归一化 APL 尚未验证所选天赋，请选择已验证的天赋或其他 APL')
 
 
 def _load_resources(user_id, profile_id, template_id, apl_id, backend_id, *,

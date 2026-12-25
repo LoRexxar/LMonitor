@@ -125,7 +125,6 @@ def _read_queryset():
         profile__is_active=True, profile__user_id__isnull=True,
         profile__use_ptr=F('config__use_ptr'),
         talent__is_active=True, talent__is_selectable=True,
-        talent__owner_user_id__isnull=True, talent__is_system=True,
         apl__is_active=True, apl__is_selectable=True,
         apl__owner_user_id__isnull=True, apl__is_system=True,
         result__status='completed', result__dps__gt=0,

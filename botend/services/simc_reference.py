@@ -126,7 +126,7 @@ def reference_catalog(*, use_ptr=False, public_only=True, project_talent_titles=
             'id', 'name', 'spec', 'class_name', 'system_key', 'source', 'version', 'profile_set', 'use_ptr',
         ),
         'talents': SimcTalentString.objects.filter(
-            is_active=True, is_selectable=True, is_system=True, owner_user_id__isnull=True,
+            is_active=True, is_selectable=True,
         ).values('id', 'name', 'spec', 'system_key', 'default_apl_id', 'hero_talent_names',
                  *(['talent'] if include_talent_codes else [])),
         'apls': SimcApl.objects.filter(
@@ -344,7 +344,6 @@ def reference_context(params, *, timings=None):
     # 再次约束可见性，避免目录读取后资源被停用或转为个人资源。
     talent = SimcTalentString.objects.filter(
         pk=talent_row['id'], is_active=True, is_selectable=True,
-        is_system=True, owner_user_id__isnull=True,
         simcreferencepublication__spec_key=key, simcreferencepublication__is_published=True,
         simcreferencepublication__use_ptr=use_ptr,
     ).first() if talent_row else None
@@ -359,7 +358,7 @@ def reference_context(params, *, timings=None):
     if apl and (apl.source in SimcApl.PTR_SOURCES) != use_ptr:
         raise Http404('APL 分支已变更')
     if apl and apl.source == SimcApl.SOURCE_PTR_PREPARED:
-        if not talent or not apl.ptr_prepared_allows_talent(talent.talent):
+        if not talent:
             apl, apl_missing = None, True
         else:
             apl.content = apl.content_for_talent(talent.talent)

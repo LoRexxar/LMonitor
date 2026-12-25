@@ -35,6 +35,15 @@ class ReferenceRankingTests(TestCase):
         refresh_configs([config.pk])
         return row
 
+    def test_personal_talent_ranks_only_while_published(self):
+        self.talent.is_system = False
+        self.talent.owner_user_id = self.user.pk
+        self.talent.save(update_fields=['is_system', 'owner_user_id'])
+        row = self.result(100)
+        self.assertIsNotNone(self.rank(row))
+        self.publication.talents.remove(self.talent)
+        self.assertIsNone(self.rank(row))
+
     def test_reference_conditions_follow_verified_scene_not_target_count(self):
         scene = self.config.settings.scenarios.get(simulation_params__desired_targets=5)
         scene.simulation_params.update(raid_buffs=['battle_shout'], use_class_raid_buff=False)

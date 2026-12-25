@@ -65,8 +65,7 @@ def filter_talent_rows(rows, selected, spec, version):
             unknown.append(row['id'])
     if version and unknown:
         for row in SimcTalentString.objects.filter(
-                pk__in=unknown, is_active=True, is_selectable=True, is_system=True,
-                owner_user_id__isnull=True).values('id', 'talent'):
+                pk__in=unknown, is_active=True, is_selectable=True).values('id', 'talent'):
             display = reference_trees(row['talent'], spec, version)
             displays[row['id']] = display
             memberships[row['id']] = tree_hero_ids(display)

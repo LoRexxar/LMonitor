@@ -21,6 +21,48 @@ class ReferenceDetailsTests(TestCase):
             'spec_key': self.config.spec_key, 'kind': kind, 'resource_id': getattr(self, kind).pk,
         }) + '?' + urlencode(query)
 
+    def test_personal_talent_requires_publication_on_its_own_branch(self):
+        from botend.dashboard.simc_reference_results import PublicationForm
+        from botend.models import SimcReferencePublication, SimcTalentString
+        from botend.services.simc_reference import reference_catalog
+
+        key = self.config.spec_key
+        for ptr in (False, True):
+            with self.subTest(ptr=ptr):
+                talent = SimcTalentString.objects.create(
+                    name=f'个人方案{ptr}', talent='demo', owner_user_id=self.user.pk,
+                    spec=key, is_system=False, use_ptr=ptr, is_active=True, is_selectable=True)
+                publication, _ = SimcReferencePublication.objects.get_or_create(spec_key=key, use_ptr=ptr)
+
+                def ids(branch, public):
+                    catalog = reference_catalog(use_ptr=branch, public_only=public)[1]
+                    return {row['id'] for row in catalog[key]['talents']}
+
+                self.assertIn(talent.pk, ids(ptr, False))
+                self.assertNotIn(talent.pk, ids(not ptr, False))
+                self.assertIn(talent, PublicationForm(instance=publication).fields['talents'].queryset)
+                self.assertNotIn(talent.pk, ids(ptr, True))
+                publication.is_published = True
+                publication.save()
+                publication.talents.add(talent)
+                self.assertIn(talent.pk, ids(ptr, True))
+                talent.is_selectable = False
+                talent.save(update_fields=['is_selectable'])
+                self.assertNotIn(talent.pk, ids(ptr, True))
+
+    def test_hero_filter_decodes_published_personal_talent_without_cached_names(self):
+        from unittest.mock import patch
+        from botend.services.simc_reference_heroes import filter_talent_rows
+
+        self.talent.is_system = False
+        self.talent.owner_user_id = self.user.pk
+        self.talent.save(update_fields=['is_system', 'owner_user_id'])
+        rows = [{'id': self.talent.pk}]
+        display = {'trees': [{'tree_type': 'hero', 'nodes': [{'selected': True, 'db2_subtree_id': 42}]}]}
+        with patch('botend.services.simc_reference_heroes.reference_trees', return_value=display):
+            self.assertEqual(filter_talent_rows(rows, {42}, self.config.spec_key, 'retail'),
+                             (rows, {self.talent.pk: display}))
+
     def test_table_previews_are_lazy_and_do_not_open_detail_pages(self):
         self.client.force_login(self.user)
         response = self.client.get(self.url)
@@ -62,7 +104,7 @@ class ReferenceDetailsTests(TestCase):
         self.publication.profiles.clear()
         self.assertEqual(self.client.get(self.detail_url('profile')).status_code, 404)
 
-    def test_historical_global_resources_remain_readable_but_private_or_changed_spec_do_not(self):
+    def test_history_preserves_profile_and_apl_rules_and_requires_selectable_talent(self):
         self.enqueue()
         self.publication.profiles.clear()
         self.client.force_login(self.user)
@@ -77,6 +119,9 @@ class ReferenceDetailsTests(TestCase):
         self.assertEqual(self.client.get(self.detail_url('apl')).status_code, 404)
         self.talent.owner_user_id = self.user.pk
         self.talent.save(update_fields=['owner_user_id'])
+        self.assertEqual(self.client.get(self.detail_url('talent')).status_code, 200)
+        self.talent.is_selectable = False
+        self.talent.save(update_fields=['is_selectable'])
         self.assertEqual(self.client.get(self.detail_url('talent')).status_code, 404)
 
     def test_missing_default_apl_still_allows_gear_and_talent_details(self):

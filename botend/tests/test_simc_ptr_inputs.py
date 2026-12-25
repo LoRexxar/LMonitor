@@ -449,8 +449,8 @@ class PtrInputPreparationTests(TestCase):
         self.assertEqual(verified.default_apl_id, apl.pk)
         self.assertIsNone(unverified.default_apl_id)
         _check_resource_specs(profile, apl, template, verified)
-        with self.assertRaisesMessage(TaskCreationError, '尚未验证所选天赋'):
-            _check_resource_specs(profile, apl, template, unverified)
+        self.assertFalse(apl.ptr_prepared_allows_talent(unverified.talent))
+        _check_resource_specs(profile, apl, template, unverified)
 
     def test_windwalker_retired_buffs_require_native_consensus_and_keep_main_buff(self):
         revision = 'ad4ae62e518c48fa2f7306c58f968a4d9bbb2eec'
@@ -545,7 +545,8 @@ class PtrInputPreparationTests(TestCase):
                                                   current_version=REVISION, game_build=BUILD)
         get_or_create_symbol_scope(simc_revision=REVISION, wow_build=BUILD, symbol_kind='action',
                                    token='keg_smash', defaults={'is_active': True})
-        foreign = SimcTalentString.objects.create(spec=spec, name='未验证', talent='C' * 32, is_selectable=True)
+        foreign = SimcTalentString.objects.create(spec=spec, name='未验证', talent='C' * 32, use_ptr=True,
+                                                  owner_user_id=1, is_selectable=True)
         for row, content in zip(talents, (variant, original)):
             with self.subTest(hero=row['hero_id']):
                 talent = SimcTalentString.objects.get(talent=row['code'])
@@ -553,8 +554,9 @@ class PtrInputPreparationTests(TestCase):
                 task = create_task(user_id=1, name='酒仙测试', profile_id=saved_profile.pk, template_id=template.pk,
                                    apl_id=apl.pk, talent_string_id=talent.pk, backend_id=backend.pk)
                 self.assertEqual(task.apl_version.payload['content'], content)
-        with self.assertRaisesMessage(TaskCreationError, '尚未验证所选天赋'):
-            _check_resource_specs(saved_profile, apl, template, foreign)
+        task = create_task(user_id=1, name='个人天赋', profile_id=saved_profile.pk, template_id=template.pk,
+                           apl_id=apl.pk, talent_string_id=foreign.pk, backend_id=backend.pk)
+        self.assertEqual(task.apl_version.payload['content'], apl.content)
 
     def test_normalized_apl_and_hero_resources_validate_and_remain_separate(self):
         version = WowTalentVersion.objects.create(key='ptr-test', branch='ptr', current_build=BUILD, is_active=True)
