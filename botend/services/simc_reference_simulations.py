@@ -74,9 +74,12 @@ def initialize_settings(*, use_ptr=False):
             settings.save(update_fields=missing)
     if created:
         for order, target in enumerate((1, 5)):
+            params = dict(desired_targets=target, max_time=300, iterations=10000)
+            if target == 5:
+                params['raid_buffs'] = ['bloodlust']
             SimcReferenceSimulationScenario.objects.create(settings=settings,
                 name=f'{target} 目标 · 300 秒', display_order=order,
-                simulation_params=dict(desired_targets=target, max_time=300, iterations=10000))
+                simulation_params=params)
     return settings
 
 

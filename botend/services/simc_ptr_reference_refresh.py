@@ -32,6 +32,9 @@ def scene_params(params):
     result = dict(params)
     if result['desired_targets'] == 1:
         result['raid_buffs'] = list(SIMC_RAID_BUFF_VALUES)
+    elif result['desired_targets'] == 5:
+        buffs = set(params.get('raid_buffs') or []) | {'bloodlust'}
+        result['raid_buffs'] = [buff for buff in SIMC_RAID_BUFF_VALUES if buff in buffs]
     options = [v for v in params.get('extra_options', []) if v not in ('force_current_tier_4pc', PTR_REFERENCE_4PC)]
     result['extra_options'] = [*options, PTR_REFERENCE_4PC]
     return result

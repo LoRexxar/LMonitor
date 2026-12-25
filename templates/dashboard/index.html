@@ -559,7 +559,7 @@
     <script src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover" defer></script>
     <script src="{% static 'portal/js/talent_tree_thumbnail.js' %}?v=choice-20261217" defer></script>
 <script src="{% static 'dashboard/js/simc_skill_query.js' %}?v=20261210_ptr_names" defer></script>
-<script src="{% static 'dashboard/js/main.js' %}?v=ptr-talent-20261225" defer></script>
+<script src="{% static 'dashboard/js/main.js' %}?v=bloodlust-20261225" defer></script>
     {% if 'content.class-guides' in dashboard_permissions or 'tools.wow-localization' in dashboard_permissions %}
     <link rel="stylesheet" href="{% static 'dashboard/css/class_guides.css' %}?v=20260908_shared_localization">
     <script src="{% static 'dashboard/js/guide_management.js' %}?v=20260909_tag_disclaimers" defer></script>
@@ -608,7 +608,7 @@
     <script src="{% static 'dashboard/js/simc-workbench.js' %}?v=20261117_apl_summary" defer></script>
     <script src="{% static 'dashboard/js/simc-reference-editor.js' %}?v=20261111_connected" defer></script>
     <link rel="stylesheet" href="{% static 'dashboard/css/simc-reference-workflow.css' %}?v=20261111_connected">
-    <script src="{% static 'dashboard/js/simc-benchmark-dashboard.js' %}?v=choice-20261217" defer></script>
+    <script src="{% static 'dashboard/js/simc-benchmark-dashboard.js' %}?v=bloodlust-20261225" defer></script>
     {% if 'mythic.config' in dashboard_permissions or 'mythic.positions' in dashboard_permissions or 'mythic.routes' in dashboard_permissions %}
     <link rel="stylesheet" href="{% static 'dashboard/css/mythic_planner.css' %}?v=20260903_route_preflight">
     {% if 'mythic.config' in dashboard_permissions %}
@@ -1638,6 +1638,10 @@
                                                         <label class="flex min-w-0 flex-1 items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-950">
                                                             <input id="simc-sim-use-class-raid-buff" type="checkbox" checked class="mt-0.5 h-4 w-4 rounded border-blue-300">
                                                             <span><b>自动启用当前职业自身团队增益</b><small class="block text-xs text-blue-700">下方选择仅作为额外团队增益，可与职业自身增益叠加。</small></span>
+                                                        </label>
+                                                        <label class="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-900">
+                                                            <input id="simc-sim-default-bloodlust" type="checkbox" checked class="mt-0.5 h-4 w-4 rounded border-amber-300">
+                                                            默认嗜血术（嗜血 / 英勇）
                                                         </label>
                                                         <div id="simc-sim-force-current-tier-4pc" class="flex min-w-0 flex-1"></div>
                                                     </div>

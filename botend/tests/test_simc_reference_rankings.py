@@ -44,6 +44,12 @@ class ReferenceRankingTests(TestCase):
         self.publication.talents.remove(self.talent)
         self.assertIsNone(self.rank(row))
 
+    def test_bloodlust_only_conditions(self):
+        from botend.services.simc_reference_rankings import _scenario_conditions
+        params = dict(fight_style='DungeonSlice', raid_buffs=['bloodlust'], use_class_raid_buff=False)
+        self.assertEqual(_scenario_conditions(params), '嗜血 / 英勇')
+        self.assertEqual(_scenario_conditions(dict(params, use_class_raid_buff=True)), '嗜血 / 英勇及职业默认增益')
+
     def test_reference_conditions_follow_verified_scene_not_target_count(self):
         scene = self.config.settings.scenarios.get(simulation_params__desired_targets=5)
         scene.simulation_params.update(raid_buffs=['battle_shout'], use_class_raid_buff=False)

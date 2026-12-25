@@ -4379,9 +4379,13 @@ function simcResolvedClassName() {
 }
 
 function applyImplicitSimcRaidBuffDefaults() {
+    setSimcRaidBuffs(['bloodlust']);
+}
+
+function setSimcRaidBuffs(values) {
     const control = document.getElementById('simc-sim-raid-buff-control');
     document.querySelectorAll('#simc-sim-raid-buffs input[type="checkbox"]').forEach(input => {
-        input.checked = false;
+        input.checked = values.includes(input.value);
     });
     if (control) control.dataset.raidBuffExplicit = '1';
     syncSimcRaidBuffSummary();
@@ -4408,6 +4412,8 @@ function renderSimcRaidBuffOptions(options) {
 function syncSimcRaidBuffSummary() {
     const control = document.getElementById('simc-sim-raid-buff-control');
     const boxes = Array.from(document.querySelectorAll('#simc-sim-raid-buffs input[type="checkbox"]'));
+    const shortcut = document.getElementById('simc-sim-default-bloodlust');
+    if (shortcut) shortcut.checked = boxes.some(box => box.value === 'bloodlust' && box.checked);
     const selected = boxes.filter(box => box.checked).length;
     const master = document.getElementById('simc-sim-raid-buff-all');
     const summary = document.getElementById('simc-sim-raid-buff-summary');
@@ -4423,20 +4429,24 @@ function bindSimcRaidBuffControls() {
     const control = document.getElementById('simc-sim-raid-buff-control');
     const master = document.getElementById('simc-sim-raid-buff-all');
     document.getElementById('simc-sim-use-class-raid-buff')?.addEventListener('change', syncSimcRaidBuffSummary);
+    document.getElementById('simc-sim-default-bloodlust')?.addEventListener('change', event => {
+        const input = document.querySelector('#simc-sim-raid-buffs input[value="bloodlust"]');
+        if (input) input.checked = event.target.checked;
+        if (control) control.dataset.raidBuffExplicit = '1';
+        syncSimcRaidBuffSummary();
+    });
     master?.addEventListener('change', () => {
         document.querySelectorAll('#simc-sim-raid-buffs input[type="checkbox"]').forEach(box => { box.checked = master.checked; });
         if (control) control.dataset.raidBuffExplicit = '1';
         syncSimcRaidBuffSummary();
     });
     document.querySelector('[data-simc-raid-buff-action="clear"]')?.addEventListener('click', () => {
-        document.querySelectorAll('#simc-sim-raid-buffs input[type="checkbox"]').forEach(box => { box.checked = false; });
-        if (control) control.dataset.raidBuffExplicit = '1';
-        syncSimcRaidBuffSummary();
+        setSimcRaidBuffs([]);
     });
     document.querySelector('[data-simc-raid-buff-action="default"]')?.addEventListener('click', () => {
         const classToggle = document.getElementById('simc-sim-use-class-raid-buff');
         if (classToggle) classToggle.checked = true;
-        applyImplicitSimcRaidBuffDefaults();
+        setSimcRaidBuffs([]);
     });
 }
 
@@ -4546,20 +4556,13 @@ async function hydrateSimcRerunDependencies(form, taskId, specReady) {
     setSimcRerunValue('simc-sim-backend', form.backend_id);
     const classRaidBuff = document.getElementById('simc-sim-use-class-raid-buff');
     if (classRaidBuff && typeof params.use_class_raid_buff === 'boolean') classRaidBuff.checked = params.use_class_raid_buff;
-    if (Array.isArray(params.raid_buffs)) {
-        const control = document.getElementById('simc-sim-raid-buff-control');
-        if (control) control.dataset.raidBuffExplicit = '1';
-        document.querySelectorAll('#simc-sim-raid-buffs input[type="checkbox"]').forEach(input => {
-            input.checked = params.raid_buffs.includes(input.value);
-        });
-    }
+    setSimcRaidBuffs(Array.isArray(params.raid_buffs) ? params.raid_buffs : []);
     if (Array.isArray(params.extra_options)) {
         document.querySelectorAll('[data-simc-extra-option]').forEach(input => {
             input.checked = params.extra_options.includes(input.value);
         });
     }
     releaseSimcRerunSubmitLock(lock, owner);
-    syncSimcRaidBuffSummary();
     showMessage(`已载入历史任务 #${taskId} 的配置；请确认或编辑后再发起模拟。`, 'success');
 }
 

@@ -3,7 +3,8 @@ from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.test import TestCase, TransactionTestCase
-from django.db import connection
+from django.db import connection, connections
+from django.urls import reverse
 from django.db.migrations.executor import MigrationExecutor
 
 from botend.models import (
@@ -12,7 +13,7 @@ from botend.models import (
     SimcReferenceSimulationScenario, SimcReferenceSimulationSettings, SimcTalentString, SimcTask,
 )
 from botend.services import simc_reference_simulations as service
-from botend.tests.simc_reference_test_fixtures import publish_resources
+from botend.tests.simc_reference_test_fixtures import publish_resources, scenario_settings_payload
 
 
 class ReferenceScenarioTests(TestCase):
@@ -45,6 +46,46 @@ class ReferenceScenarioTests(TestCase):
     def enqueue(self):
         return service.enqueue_configs([self.config.pk], self.user.pk)
 
+    def test_new_settings_default_bloodlust_and_preserve_saved_scenes(self):
+        # 测试库迁移预置了旧 PTR 场景，先移除测试夹具以走新建分支。
+        SimcReferenceSimulationScenario.objects.filter(settings__use_ptr=True).delete()
+        SimcReferenceSimulationSettings.objects.filter(use_ptr=True).delete()
+        settings = service.initialize_settings(use_ptr=True)
+        single = settings.scenarios.get(simulation_params__desired_targets=1)
+        multi = settings.scenarios.get(simulation_params__desired_targets=5)
+        self.assertNotIn('raid_buffs', single.simulation_params)
+        self.assertEqual(multi.simulation_params['raid_buffs'], ['bloodlust'])
+        multi.simulation_params['raid_buffs'] = []
+        multi.save()
+        service.initialize_settings(use_ptr=True)
+        multi.refresh_from_db()
+        self.assertEqual(multi.simulation_params['raid_buffs'], [])
+
+    def test_settings_toggle_only_bloodlust_without_enqueuing(self):
+        from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES
+
+        settings = service.initialize_settings(use_ptr=True)
+        single = settings.scenarios.get(simulation_params__desired_targets=1)
+        single.simulation_params['raid_buffs'] = list(SIMC_RAID_BUFF_VALUES)
+        single.save()
+        self.client.force_login(self.user)
+        url = reverse('simc_reference_settings')
+        page = self.client.get(url, {'branch': 'ptr'})
+        self.assertTrue(page.context['scenario_formset'].forms[0]['default_bloodlust'].value())
+        self.assertContains(page, 'scenarios-__prefix__-default_bloodlust')
+        data = scenario_settings_payload(settings, self.settings.backend, self.settings.template,
+                                         [(1, 300, 10000), (5, 300, 10000)])
+        data['scenarios-1-default_bloodlust'] = 'on'
+        for enabled in (False, True):
+            if enabled:
+                data['scenarios-0-default_bloodlust'] = 'on'
+            self.assertEqual(self.client.post(url, data).status_code, 302)
+            single.refresh_from_db()
+            self.assertEqual(single.simulation_params['raid_buffs'],
+                             [v for v in SIMC_RAID_BUFF_VALUES if enabled or v != 'bloodlust'])
+            self.assertFalse(SimcReferenceSimulation.objects.exists())
+            self.assertFalse(SimcTask.objects.exists())
+
     def test_same_targets_different_duration_have_independent_identity_results_and_hash(self):
         short, long = self.scene(), self.scene(300)
         self.assertEqual(self.enqueue()['created'], 2)
@@ -55,6 +96,8 @@ class ReferenceScenarioTests(TestCase):
         with self.assertRaises(ValueError):
             self.frozen(20)
         SimcReferenceSimulation.objects.update(status='completed', dps=123.0)
+        from botend.services.simc_reference_ranking_index import refresh_configs
+        refresh_configs([self.config.pk])
         with patch('botend.services.simc_reference_rankings.current_rankings', return_value={}):
             result = service.public_results('warrior_fury', self.profile, self.talent, self.apl)
         self.assertEqual({r['scenario_id'] for r in result}, {short.pk, long.pk})
@@ -139,9 +182,16 @@ class ReferenceScenarioMigrationTests(TransactionTestCase):
         executor.migrate(target)
         return executor.loader.project_state(target).apps
 
-    def tearDown(self):
-        self.migrate(self.migrate_to)
-        super().tearDown()
+    def setUp(self):
+        # 从空库前进到 0271，避免为验证 0272 而逆转后续不可逆的 0279。
+        original = connections['default']
+        from django.db.backends.sqlite3.base import DatabaseWrapper
+        isolated = DatabaseWrapper(dict(original.settings_dict, ENGINE='django.db.backends.sqlite3',
+                                        NAME=':memory:', OPTIONS={}), alias='default')
+        isolated.ensure_connection()
+        connections['default'] = isolated
+        self.addCleanup(connections.__setitem__, 'default', original)
+        self.addCleanup(isolated.connection.close)
 
     def test_migration_preserves_hashes_backfills_exact_matches_and_preflights_reverse_ddl(self):
         apps = self.migrate(self.migrate_from)

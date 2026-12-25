@@ -4,9 +4,26 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../../static/dashboard/js/simc-benchmark-dashboard.js'), 'utf8');
-const context = vm.createContext({});
+const {JSDOM} = require('jsdom');
+const dom = new JSDOM('<main data-benchmark-editor></main>');
+const context = vm.createContext({window:dom.window, document:dom.window.document});
 const startup = "if(typeof module==='object'&&module.exports)";
-vm.runInContext(beforeMarker(source, startup) + 'globalThis.check=configErrors;globalThis.metrics=metricsFor;globalThis.collect=collectCandidateCard;})();', context);
+vm.runInContext(beforeMarker(source, startup) + `
+globalThis.check=configErrors;globalThis.metrics=metricsFor;globalThis.collect=collectCandidateCard;
+root=document.querySelector('main');
+resources={raid_buffs:[{value:'bloodlust',label:'嗜血'},{value:'skyfury',label:'天怒'}]};
+updateSummary=()=>{};
+bind();
+globalThis.raidCard=(params, inherit=false)=>{
+  const card=el('div',{dataset:inherit?{comparisonConfig:''}:{config:'scenario'}});
+  if(inherit) STRUCTURED_PARAMS.forEach(name=>card.append(el('input',{name})));
+  card.append(renderRaidBuffEditor(card,params,inherit));
+  root.append(card);
+  syncRaidBuffControls(card);
+  return card;
+};
+globalThis.comparison=collectComparisonConfig;
+})();`, context);
 const candidate = params => ({params, is_enabled: true, spec_keys: []});
 const payload = params => ({name:'equipment', interval_seconds:60, benchmark_type:'standard',
   specs:[{spec_key:'warrior_arms', apl_id:1, template_id:1, backend_id:1, is_enabled:true,
@@ -50,3 +67,32 @@ assert.deepEqual(normalize(context.collect(numericCard,0)).map(({key,params})=>(
     raw_value:',id=270173,ilevel=334,bonus_id=123'}}},
 ]);
 console.log('PASS ordinary numeric equipment: exact per-level stable keys and hidden params');
+
+require('node:test').test('基准场景默认嗜血，既有选项和对比继承保持不变', t=>{
+  t.after(()=>dom.window.close());
+  const card=context.raidCard({});
+  const shortcut=card.querySelector('[data-default-bloodlust]');
+  const buff=card.querySelector('[data-raid-buff="bloodlust"]');
+  const check=value=>{assert.equal(shortcut.checked,value);assert.equal(buff.checked,value);};
+  check(true);
+  shortcut.click(); check(false);
+  buff.click(); check(true);
+  card.querySelector('[data-raid-buff-toggle]').click(); check(true);
+  assert.ok(card.querySelector('[data-raid-buff="skyfury"]').checked);
+  card.querySelector('[data-raid-buff-clear]').click(); check(false);
+  for(const raid_buffs of [[],['skyfury'],['bloodlust']]){
+    const existing=context.raidCard({raid_buffs});
+    assert.equal(existing.querySelector('[data-default-bloodlust]').checked,raid_buffs.includes('bloodlust'));
+    assert.deepEqual(Array.from(existing.querySelectorAll('[data-raid-buff]:checked'),n=>n.value),raid_buffs);
+  }
+  const comparison=context.raidCard({},true);
+  assert.equal(comparison.dataset.raidBuffExplicit,'0');
+  assert.equal(context.comparison().simulation_params.raid_buffs,undefined);
+  assert.equal(comparison.querySelector('[data-default-bloodlust]').checked,false);
+  comparison.querySelector('[data-default-bloodlust]').click();
+  assert.equal(comparison.dataset.raidBuffExplicit,'1');
+  assert.ok(comparison.querySelector('[data-raid-buff="bloodlust"]').checked);
+  assert.deepEqual(normalize(context.comparison().simulation_params.raid_buffs),['bloodlust']);
+  comparison.querySelector('[data-raid-buff-clear]').click();
+  assert.deepEqual(normalize(context.comparison().simulation_params.raid_buffs),[]);
+});

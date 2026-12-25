@@ -166,6 +166,7 @@ class ScenarioDurationField(forms.FloatField):
 
 
 class ScenarioForm(forms.ModelForm):
+    default_bloodlust = forms.BooleanField(label='默认嗜血术', required=False)
     desired_targets = forms.IntegerField(label='目标数')
     max_time = ScenarioDurationField(label='时长（秒）', widget=forms.NumberInput(attrs={'step': 'any'}))
     iterations = forms.IntegerField(label='迭代次数')
@@ -178,14 +179,22 @@ class ScenarioForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         params = self.instance.simulation_params or {}
+        self.fields['default_bloodlust'].initial = 'bloodlust' in (params.get('raid_buffs') or [])
         for field, default in [('desired_targets', 1), ('max_time', 300), ('iterations', 10000)]:
             self.fields[field].initial = params.get(field, default)
 
     def clean(self):
         data = super().clean()
         if not self.errors:
+            from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES
             params = dict(self.instance.simulation_params or {})
             params.update({key: data[key] for key in ('desired_targets', 'max_time', 'iterations')})
+            buffs = set(params.get('raid_buffs') or [])
+            if data['default_bloodlust']:
+                buffs.add('bloodlust')
+            else:
+                buffs.discard('bloodlust')
+            params['raid_buffs'] = [buff for buff in SIMC_RAID_BUFF_VALUES if buff in buffs]
             self.instance.simulation_params = params
             try:
                 scenario_simulation_params(self.instance)

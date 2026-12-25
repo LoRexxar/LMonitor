@@ -16,7 +16,7 @@
     <fieldset data-scenario-editor><legend>模拟场景</legend>
     <p class="admin-note">每行独立设置，例如 1 目标 / 300 秒、5 目标 / 300 秒、20 目标 / 40 秒及 20 目标 / 300 秒。取消启用后前台隐藏，移除已有行将停用并保留历史证据。</p>
     {{ scenario_formset.management_form }}{{ scenario_formset.non_form_errors }}
-    <div class="scenario-table-scroll" role="region" aria-label="模拟场景列表，可横向滚动" tabindex="0"><table><thead><tr><th>名称</th><th>目标数</th><th>时长（秒）</th><th>迭代次数</th><th>启用</th><th>移除 / 停用</th></tr></thead>
+    <div class="scenario-table-scroll" role="region" aria-label="模拟场景列表，可横向滚动" tabindex="0"><table><thead><tr><th>名称</th><th>目标数</th><th>时长（秒）</th><th>迭代次数</th><th>默认嗜血术</th><th>启用</th><th>移除 / 停用</th></tr></thead>
     <tbody data-scenario-rows>{% for scene_form in scenario_formset %}{% include 'dashboard/_frontend_simulation_scenario_form.html' %}{% endfor %}</tbody></table></div>
     <template data-scenario-empty>{% include 'dashboard/_frontend_simulation_scenario_form.html' with scene_form=scenario_formset.empty_form %}</template>
     <button type="button" class="scenario-add" data-scenario-add>添加场景</button></fieldset>

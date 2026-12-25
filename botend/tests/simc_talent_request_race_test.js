@@ -18,7 +18,7 @@ async function harness(t) {
     vm.runInContext(readSource('static/dashboard/js/main.js'),dom.getInternalVMContext());
     // Only unrelated presentation/catalog dependencies are replaced; the source,
     // APL, profile list, talent loaders and history hydration remain production code.
-    for (const name of ['applyImplicitSimcRaidBuffDefaults','renderSimcInstantPlayerDetail','renderSimcComparisonCandidates','stopSimcCandidateComparisonPolling','syncSimcRaidBuffSummary','updateSimcHomeMode','syncSimcFightPresetFromInputs']) w[name] = ()=>{};
+    for (const name of ['renderSimcInstantPlayerDetail','renderSimcComparisonCandidates','stopSimcCandidateComparisonPolling','updateSimcHomeMode','syncSimcFightPresetFromInputs']) w[name] = ()=>{};
     for (const name of ['loadSimcBackendOptions','loadSimcRaidBuffOptions','loadSimcExtraOptions','loadSimcConsumableOptions','loadSimcSpecOptions']) w[name] = async()=>{};
     w.showMessage = (message,kind)=>messages.push({message,kind});
     const el = id => w.document.getElementById(id);
@@ -211,6 +211,40 @@ async function finishSource(h, label = 'CURRENT') {
 function startHistory(h, form, taskId = 42) {
     return h.w.hydrateSimcRerunDependencies(form, taskId, h.w.applySimcRerunSelectionShell(form, taskId));
 }
+test('嗜血快捷开关同步默认值、批量操作和历史复填', async t => {
+    const h = await harness(t);
+    const doc = h.w.document;
+    doc.body.insertAdjacentHTML('beforeend', `<div id="simc-sim-raid-buff-control">
+        <input type="checkbox" id="simc-sim-default-bloodlust">
+        <input type="checkbox" id="simc-sim-use-class-raid-buff">
+        <input type="checkbox" id="simc-sim-raid-buff-all">
+        <button data-simc-raid-buff-action="clear"></button><button data-simc-raid-buff-action="default"></button>
+        <span id="simc-sim-raid-buff-summary"></span><div id="simc-sim-raid-buffs"></div></div>`);
+    h.w.bindSimcRaidBuffControls();
+    h.w.renderSimcRaidBuffOptions([{value:'bloodlust',label:'嗜血'}, {value:'skyfury',label:'天怒'}]);
+    const shortcut = h.el('simc-sim-default-bloodlust'), buff = doc.querySelector('[value="bloodlust"]');
+    function check(enabled, other=false) {
+        assert.equal(shortcut.checked, enabled);
+        assert.equal(buff.checked, enabled);
+        assert.equal(doc.querySelector('[value="skyfury"]').checked, other);
+        assert.equal(h.el('simc-sim-raid-buff-control').dataset.raidBuffExplicit, '1');
+    }
+    check(true);
+    assert.match(h.el('simc-sim-raid-buff-summary').textContent, /1 \/ 2/);
+    shortcut.click(); check(false);
+    buff.click(); check(true);
+    h.el('simc-sim-raid-buff-all').click(); check(true, true);
+    doc.querySelector('[data-simc-raid-buff-action="clear"]').click(); check(false);
+    shortcut.click();
+    doc.querySelector('[data-simc-raid-buff-action="default"]').click(); check(false);
+    assert.ok(h.el('simc-sim-use-class-raid-buff').checked);
+    for (const raid_buffs of [['bloodlust'], ['skyfury'], []]) {
+        const loading = startHistory(h, {spec:'mage_fire', talent_string_id:8, simulation_params:{raid_buffs}});
+        await finishSource(h);
+        await loading;
+        check(raid_buffs.includes('bloodlust'), raid_buffs.includes('skyfury'));
+    }
+});
 test('history superseded by source recovers submit; late hydration cannot refill',async t=>{
     const h=await harness(t);
     const old=startHistory(h,{spec:'mage_fire',talent_string_id:7});

@@ -268,6 +268,8 @@ def _scenario_conditions(params, build=''):
     selected = set(params['raid_buffs'])
     if selected == set(SIMC_RAID_BUFF_VALUES):
         buffs = '全团队增益'
+    elif selected == {'bloodlust'}:
+        buffs = '嗜血 / 英勇及职业默认增益' if params['use_class_raid_buff'] else '嗜血 / 英勇'
     elif params['use_class_raid_buff']:
         buffs = '部分团队增益及职业默认增益' if selected else '仅职业默认增益'
     else:

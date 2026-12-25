@@ -77,6 +77,13 @@ class PtrPanelTests(TestCase):
         self.assertEqual([audit[0]['reason'], audit[1]['reason']], ['同场角色或职责不符', '选项错位'])
         self.assertEqual({h: v['rank'] for h, v in picks.items()}, {60: 3, 61: 4})
 
+    def test_ptr_five_targets_merge_only_bloodlust(self):
+        from botend.services.simc_ptr_reference_refresh import scene_params
+        self.assertEqual(scene_params({'desired_targets': 5})['raid_buffs'], ['bloodlust'])
+        original = ['bloodlust', 'skyfury', 'battle_shout', 'skyfury']
+        self.assertEqual(scene_params({'desired_targets': 5, 'raid_buffs': original})['raid_buffs'],
+                         ['battle_shout', 'skyfury', 'bloodlust'])
+
     def test_refresh_preserves_per_tree_apl_and_freezes_ptr_scenes(self):
         from botend.management.commands.refresh_ptr_reference import apply_plan, read_panel, state
         from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES, render_simc_extra_option_lines
@@ -116,7 +123,8 @@ class PtrPanelTests(TestCase):
             self.assertNotIn('midnight_season_2', code)
             params = row.snapshot['simulation_params']
             for buff in SIMC_RAID_BUFF_VALUES:
-                self.assertIn(f"override.{buff}={int(params['desired_targets'] == 1)}", code.splitlines())
+                enabled = params['desired_targets'] == 1 or buff == 'bloodlust'
+                self.assertIn(f"override.{buff}={int(enabled)}", code.splitlines())
             if row.talent_id == talents[60].pk:
                 self.assertEqual(row.task.apl_version.payload['content'], variant)
         self.assertEqual(render_simc_extra_option_lines('force_current_tier_4pc', {}),
@@ -383,9 +391,10 @@ class PtrPanelTests(TestCase):
         public.apls.add(self.live)
         wrong = SimcTalentString.objects.create(name='未验证', talent='未验证', system_key='wcl_ptr:x', spec=SPEC, is_system=True)
         public.talents.add(wrong)
-        with self.assertRaises(ValueError):
-            snapshot(config, self.gear, wrong, self.apl, 1)
+        self.assertEqual(snapshot(config, self.gear, wrong, self.apl, 1)['resources']['talent'][0], wrong.pk)
         public.talents.remove(wrong)
+        with self.assertRaisesRegex(ValueError, '公开范围'):
+            snapshot(config, self.gear, wrong, self.apl, 1)
         SimcReferenceSimulation.objects.update(status='completed', dps=110)
         refresh_configs()
         entry = reverse('portal_simc_reference_rankings_entry')
