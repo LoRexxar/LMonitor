@@ -94,7 +94,7 @@ class AdminGroupRankingTests(TestCase):
     def test_portal_keeps_its_existing_spec_context(self):
         row = self.result(200)
         self.client.force_login(self.user)
-        response = self.client.get(reverse('portal_simc_reference_rankings', args=[self.config.pk,row.signature,'spec']))
+        response = self.client.get(reverse('portal_simc_reference_rankings', args=[self.config.pk,row.signature,'spec']), follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, '当前配置')
         self.assertContains(response, '当前专精')

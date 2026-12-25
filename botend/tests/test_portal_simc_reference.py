@@ -246,7 +246,7 @@ class PortalReferenceReportTests(TestCase):
         link = report + ('?branch=ptr' if ptr else '')
         self.assertContains(self.client.get(link), data)
         board = reverse('portal_simc_reference_rankings', args=[self.config.pk, single.signature, 'overall'])
-        self.assertContains(self.client.get(board, params), link)
+        self.assertContains(self.client.get(board, params, follow=True), link)
         admin = reverse('simc_reference_report', args=[single.pk])
         private = reverse('simc_reference_report_data', args=[single.pk])
         for endpoint in (admin, private):

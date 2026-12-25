@@ -157,7 +157,7 @@ class ReferenceRankingReadTests(TestCase):
             self.assertEqual(len(response.redirect_chain), 1)
             self.assertEqual(len(response.context['entries']), 1)
             self.assertNotContains(response, 'data-ranking-current')
-            self.assertContains(response, '当前配置未上榜')
+            self.assertIsNone(response.context['current'])
         selected = ' '.join(query['sql'].split(' FROM ')[0] for query in queries)
         for forbidden in ('"snapshot"', '"player_equipment"', '"content"', '"talent"', '"current_version"'):
             self.assertNotIn(forbidden, selected)
@@ -175,7 +175,7 @@ class ReferenceRankingReadTests(TestCase):
         self.assertEqual(ranking_entry(self.config.pk), (self.config.pk, stored_signature, 'overall'))
         self.client.force_login(self.user)
         url = reverse('portal_simc_reference_rankings', args=[self.config.pk, stored_signature, 'overall'])
-        self.assertContains(self.client.get(url), 'data-ranking-current', count=1)
+        self.assertContains(self.client.get(url, follow=True), 'data-ranking-current', count=1)
         anchor.refresh_from_db()
         self.assertEqual(anchor.signature, stored_signature)
         self.assertEqual(anchor.snapshot['backend'][-2:], ['old-binary-version', 'old-game-build'])

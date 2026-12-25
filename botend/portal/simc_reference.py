@@ -53,8 +53,7 @@ class PortalSimcReferenceView(View):
         if len(results) == 1 and results[0]['has_report']:
             context['report_id'] = results[0]['result_id']
         context.update(module_section='reference', module_reference_url=request.path + '?' + context['canonical_query'],
-                       module_rankings_url=reverse('portal_simc_reference_rankings', args=[results[0]['config_id'], results[0]['signature'], 'overall'])
-                       if results else reverse('portal_simc_reference_rankings_entry'))
+                       module_rankings_url=reverse('portal_simc_reference_rankings_entry'))
         if context['use_ptr']:
             context['module_rankings_url'] += '?branch=ptr'
         if request.headers.get('X-Simc-Reference') == 'workspace':
@@ -78,29 +77,49 @@ class PortalSimcReferenceRankingsView(View):
     http_method_names = ['get', 'head', 'options']
 
     def get(self, request, config_id=None, signature=None, scope='overall'):
-        from botend.models import SimcReferenceSimulationConfig
+        import re
+        from botend.models import SimcReferenceSimulationConfig, SimcReferenceSimulation
         from botend.services.simc_reference_rankings import (
-            ranking_page_context, ranking_entry, apply_ranking_role, validate_ranking_role, ranking_role_url,
+            portal_ranking_page_context, portal_ranking_url, _read_queryset,
+            apply_ranking_role, validate_ranking_role, ranking_role_url,
         )
-        use_ptr = reference_branch(request.GET)
-        suffix = '?branch=ptr' if use_ptr else ''
-        role = validate_ranking_role(request.GET.get('role'))
-        if config_id is None:
-            entry = ranking_entry(request.GET.get('config'), use_ptr=use_ptr, role=role)
-            if entry:
-                return redirect(ranking_role_url(reverse('portal_simc_reference_rankings', args=entry) + suffix, role))
-            board = {'use_ptr': use_ptr, 'empty_ranking': True, 'scope_label': '全职业', 'module_section': 'rankings',
-                     'module_reference_url': reverse('portal_simc_reference') + suffix,
-                     'module_rankings_url': reverse('portal_simc_reference_rankings_entry') + suffix}
-        else:
-            config = get_object_or_404(SimcReferenceSimulationConfig.objects.select_related('settings__template').only(
-                'id', 'spec_key', 'use_ptr', 'settings_id', 'settings__id', 'settings__use_ptr', 'settings__backend_id',
-                'settings__template_id', 'settings__is_enabled', 'settings__template__id',
-                'settings__template__content',
-            ), pk=config_id, use_ptr=use_ptr)
-            board = ranking_page_context(config, signature, scope)
-            if board is None:
-                raise Http404('当前配置已更新或不再公开，请刷新页面查看排名')
+        query = request.GET
+        use_ptr = reference_branch(query)
+        role = validate_ranking_role(query.get('role'))
+
+        def positive(value):
+            if value is None:
+                return None
+            if not re.fullmatch(r'[1-9][0-9]{0,18}', str(value)) or int(value) >= 2**63:
+                raise Http404
+            return int(value)
+
+        if config_id is not None or 'config' in query:
+            config = get_object_or_404(SimcReferenceSimulationConfig.objects.only('spec_key', 'settings_id'),
+                                       pk=positive(config_id if config_id is not None else query['config']),
+                                       use_ptr=use_ptr)
+            scenario = highlight = None
+            if signature is not None:
+                if scope not in ('overall', 'spec') or not re.fullmatch('[0-9a-f]{64}', signature):
+                    raise Http404
+                entry = _read_queryset().filter(config_id=config.pk, result__signature=signature).values(
+                    'scenario_id', 'profile_id', 'talent_id', 'apl_id').first()
+                if entry:
+                    scenario = entry['scenario_id']
+                    highlight = {key: entry[key+'_id'] for key in ('profile', 'talent', 'apl')}
+                else:
+                    scenario = SimcReferenceSimulation.objects.filter(
+                        config_id=config.pk, signature=signature, scenario__is_enabled=True,
+                        scenario__settings_id=config.settings_id, scenario__settings__is_enabled=True,
+                    ).values_list('scenario_id', flat=True).first()
+            response = redirect(ranking_role_url(portal_ranking_url(
+                use_ptr, scenario, config.spec_key, scope, highlight), role))
+            response['X-Robots-Tag'] = 'noindex, nofollow'
+            return response
+        ids = {key: positive(query.get(key)) for key in ('profile', 'talent', 'apl')}
+        board = portal_ranking_page_context(use_ptr, positive(query.get('scenario')),
+            scope=query.get('scope', 'overall'), spec_key=query.get('spec'),
+            highlight=ids if all(ids.values()) else None)
         apply_ranking_role(board, role, request.get_full_path())
         response = render(request, 'portal/simc_reference_rankings.html', board)
         response['X-Robots-Tag'] = 'noindex, nofollow'

@@ -60,7 +60,7 @@ class ReferenceRankingTests(TestCase):
         self.assertContains(response, '无团队增益', count=1)
         self.assertContains(response, '部分团队增益', count=1)
         board = self.client.get(reverse('portal_simc_reference_rankings',
-                                        args=[self.config.pk, multi.signature, 'overall']))
+                                        args=[self.config.pk, multi.signature, 'overall']), follow=True)
         self.assertContains(board, '部分团队增益')
         self.assertNotContains(board, 'battle_shout')
 
@@ -147,7 +147,7 @@ class ReferenceRankingTests(TestCase):
                 self.assertEqual([(r['talent'], r['dps'], r['rank']) for r in admin['entries']],
                                  [(r['talent'], r['dps'], r['rank']) for r in overall['entries']])
                 response = self.client.get(reverse('portal_simc_reference_rankings',
-                    args=[self.config.pk, anchor.signature, 'overall']))
+                    args=[self.config.pk, anchor.signature, 'overall']), follow=True)
                 self.assertEqual(response.context['current_in_ranking'], targets == 5)
                 if targets == 1:
                     self.assertContains(response, '当前配置未上榜')
@@ -192,7 +192,7 @@ class ReferenceRankingTests(TestCase):
                                                        spec_rank=1, spec_total=1))
                 self.client.force_login(self.user)
                 response = self.client.get(reverse('portal_simc_reference_rankings',
-                    args=[self.config.pk, anchor.signature, 'overall']))
+                    args=[self.config.pk, anchor.signature, 'overall']), follow=True)
                 self.assertEqual(response.status_code, 200)
                 self.assertContains(response, '英雄天赋树尚未明确')
                 self.assertFalse(response.context['current_in_ranking'])
@@ -362,7 +362,7 @@ class ReferenceRankingTests(TestCase):
         refresh_configs()
         anchor = self.result(100)
         url = reverse('portal_simc_reference_rankings', args=[self.config.pk, anchor.signature, 'overall'])
-        response = self.client.get(url)
+        response = self.client.get(url, follow=True)
         self.assertContains(response, '<!DOCTYPE html>')
         self.assertContains(response, '<title>全职业模拟排行榜 · WowDaily</title>')
         self.assertNotContains(response, 'data-ranking-close')
@@ -373,7 +373,10 @@ class ReferenceRankingTests(TestCase):
         self.assertEqual(self.client.post(url).status_code, 405)
         self.publication.profiles.clear()
         refresh_configs()
-        self.assertEqual(self.client.get(url).status_code, 404)
+        redirected = self.client.get(url)
+        self.assertEqual(redirected.status_code, 302)
+        for field in ('profile=', 'talent=', 'apl='):
+            self.assertNotIn(field, redirected.url)
 
     def test_full_leaderboard_is_not_limited_to_management_page(self):
         anchor = self.result(50)
@@ -391,24 +394,51 @@ class ReferenceRankingTests(TestCase):
         refresh_configs()
         self.assertIsNone(leaderboard(self.config, anchor.signature, 'overall'))
 
+    def test_standard_entry_does_not_depend_on_anchor(self):
+        from unittest.mock import patch
+        root = reverse('portal_simc_reference_rankings_entry')
+        anchor = self.result(100)
+        other = self.result(500, 5, **self.other_spec())
+        with patch('botend.services.simc_reference_rankings.ranking_entry', side_effect=AssertionError):
+            plain = self.client.get(root)
+            self.assertNotContains(plain, 'aria-label="排名范围"')
+            self.assertIsNone(plain.context['current'])
+            self.assertEqual(self.client.post(root).status_code, 405)
+            for params in ({'role': ''}, {'scope': 'spec'}, {'scope': 'other'}, {'spec': 'bad'},
+                           {'scenario': ''}, {'scenario': '0'}, {'scenario': '999999'}, {'profile': '-1'}):
+                self.assertEqual(self.client.get(root, params).status_code, 404)
+            response = self.client.get(root, dict(spec=self.config.spec_key, scenario=anchor.scenario_id,
+                profile=anchor.profile_id, talent=anchor.talent_id, apl=anchor.apl_id))
+            self.assertIsNotNone(response.context['current'])
+            url = next(item['url'] for item in response.context['scene_options']
+                       if item['scenario_id'] == other.scenario_id)
+            switched = self.client.get(url)
+            self.assertEqual(switched.status_code, 200)
+            self.assertIsNone(switched.context['current'])
+            self.assertEqual([r['dps'] for r in switched.context['entries']], [500])
+            other.scenario.is_enabled = False
+            other.scenario.save(update_fields=['is_enabled'])
+            self.assertEqual(self.client.get(url).status_code, 404)
+
     def test_standalone_page_switches_scope_and_scene_and_returns_to_configuration(self):
         anchor = self.result(100)
         aoe = self.result(500, 5)
         self.client.force_login(self.user)
         url = reverse('portal_simc_reference_rankings', args=[self.config.pk, anchor.signature, 'overall'])
-        response = self.client.get(url)
+        response = self.client.get(url, follow=True)
         spec_url = reverse('portal_simc_reference_rankings', args=[self.config.pk, anchor.signature, 'spec'])
         aoe_url = reverse('portal_simc_reference_rankings', args=[self.config.pk, aoe.signature, 'overall'])
-        self.assertContains(response, f'href="{spec_url}?role=dps"')
-        self.assertContains(response, f'href="{aoe_url}?role=dps"')
-        self.assertEqual(self.client.get(aoe_url).context['targets'], 5)
-        self.assertEqual(self.client.get(spec_url).context['scope_label'], '本专精')
+        for option in response.context['scene_options'] + response.context['scope_options']:
+            self.assertTrue(option['url'].startswith(reverse('portal_simc_reference_rankings_entry') + '?'))
+            self.assertNotIn(anchor.signature, option['url'])
+        self.assertEqual(self.client.get(aoe_url, follow=True).context['targets'], 5)
+        self.assertEqual(self.client.get(spec_url, follow=True).context['scope_label'], '本专精')
         from urllib.parse import parse_qs, urlsplit
         query = parse_qs(urlsplit(response.context['return_url']).query)
         self.assertEqual(query, {'spec': ['warrior_fury'], 'profile': [str(self.profile.pk)],
                                  'talent': [str(self.talent.pk)], 'apl': [str(self.apl.pk)]})
         source = self.client.get(reverse('portal_simc_reference'), {'spec': 'warrior_fury'})
-        self.assertContains(source, f'href="{url}"')
+        self.assertContains(source, reverse('portal_simc_reference_rankings_entry') + '?scenario=')
         self.assertNotContains(source, 'data-ranking-panel')
         self.assertNotContains(source, 'data-ranking-url')
 
@@ -419,7 +449,7 @@ class ReferenceRankingTests(TestCase):
         self.client.force_login(User.objects.create_user('榜单内测用户'))
         self.assertEqual(self.client.get(url).status_code, 403)
         portal_url = reverse('portal_simc_reference_rankings', args=[self.config.pk, anchor.signature, 'overall'])
-        self.assertEqual(self.client.get(portal_url).status_code, 200)
+        self.assertEqual(self.client.get(portal_url).status_code, 302)
         self.client.force_login(self.user)
         response = self.client.get(url, follow=True)
         self.assertContains(response, 'dashboard-primary-nav')
@@ -460,12 +490,12 @@ class ReferenceRankingTests(TestCase):
         self.client.logout()
         entry_url = reverse('portal_simc_reference_rankings_entry')
         response = self.client.get(entry_url, {'config': self.config.pk})
-        self.assertRedirects(response, reverse('portal_simc_reference_rankings', args=[self.config.pk, anchor.signature, 'overall']))
+        self.assertRedirects(response, entry_url + '?spec=' + self.config.spec_key)
         self.apl.content = 'changed'
         self.apl.save()
         refresh_configs()
         response = self.client.get(entry_url, {'config': self.config.pk})
-        self.assertRedirects(response, reverse('portal_simc_reference_rankings', args=[other['config'].pk, other_row.signature, 'overall']))
+        self.assertRedirects(response, entry_url + '?spec=' + self.config.spec_key)
         from botend.models import SimcReferencePublication
         SimcReferencePublication.objects.update(is_published=False)
         refresh_configs()
@@ -480,7 +510,7 @@ class ReferenceRankingTests(TestCase):
         board = leaderboard(self.config, anchor.signature, 'overall')
         row = board['entries'][0]
         self.client.force_login(self.user)
-        portal = self.client.get(reverse('portal_simc_reference_rankings', args=[self.config.pk, anchor.signature, 'overall']))
+        portal = self.client.get(reverse('portal_simc_reference_rankings', args=[self.config.pk, anchor.signature, 'overall']), follow=True)
         for kind, fragment in (('profile', 'reference-equipment'), ('talent', 'reference-talents'), ('apl', 'reference-apl')):
             parsed = urlsplit(row['resource_links'][kind])
             self.assertEqual(parsed.fragment, fragment)

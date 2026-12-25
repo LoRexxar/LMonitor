@@ -5,7 +5,7 @@
 <div class="ranking-filters">
     {% if admin_ranking %}
     <nav aria-label="模拟配置">{% for option in settings_options %}{% if settings_options|length > 1 %}<a href="{{ option.url }}"{% if option.selected %} aria-current="page"{% endif %}>{{ option.label }}</a>{% else %}<span>{{ option.label }}</span>{% endif %}{% endfor %}</nav>
-    {% else %}
+    {% elif scope_options %}
     <nav aria-label="排名范围">{% for option in scope_options %}<a href="{{ option.url }}"{% if option.selected %} aria-current="page"{% endif %}>{{ option.label }}</a>{% endfor %}</nav>
     {% endif %}
     <nav aria-label="模拟场景">{% for option in scene_options %}{% if option.url %}<a href="{{ option.url }}"{% if option.selected %} aria-current="page"{% endif %}>{{ option.label }}</a>{% else %}<span aria-disabled="true">{{ option.label }} · 未模拟</span>{% endif %}{% endfor %}</nav>

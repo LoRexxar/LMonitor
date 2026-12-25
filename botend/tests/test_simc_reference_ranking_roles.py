@@ -70,21 +70,21 @@ class ReferenceRankingRoleTests(TestCase):
         with CaptureQueriesContext(connection) as queries, patch(
             'botend.services.simc_reference_simulations.snapshot', side_effect=AssertionError('GET rebuilt snapshot')
         ):
-            default = self.client.get(self.ranking_url(tank_rows[0]))
+            default = self.client.get(self.ranking_url(tank_rows[0]), follow=True)
             self.assertEqual(default.context['selected_role'], 'dps')
             self.assertFalse(default.context['current_in_ranking'])
             entry = self.client.get(reverse('portal_simc_reference_rankings_entry'), follow=True)
             self.assertEqual(entry.context['selected_role'], 'dps')
-            self.assertEqual(entry.context['current']['role'], 'dps')
-            healer = self.client.get(self.ranking_url(anchors[0]), {'role': 'healer'})
+            self.assertIsNone(entry.context['current'])
+            healer = self.client.get(self.ranking_url(anchors[0]), {'role': 'healer'}, follow=True)
             self.assertEqual(healer.context['selected_role'], 'healer')
-            response = self.client.get(self.ranking_url(anchors[0]), {'role': 'tank'})
+            response = self.client.get(self.ranking_url(anchors[0]), {'role': 'tank'}, follow=True)
             self.assertEqual([entry['role'] for entry in response.context['entries']], ['tank'])
             self.assertEqual(response.context['current']['role'], 'dps')
             self.assertFalse(response.context['current_in_ranking'])
             for option in response.context['role_options']:
                 self.assertEqual(set(option), {'label', 'url', 'selected'})
-                self.assertEqual(urlsplit(option['url']).path, self.ranking_url(anchors[0]))
+                self.assertEqual(urlsplit(option['url']).path, reverse('portal_simc_reference_rankings_entry'))
             for option in response.context['scope_options'] + response.context['scene_options']:
                 self.assertEqual(parse_qs(urlsplit(option['url']).query)['role'], ['tank'])
                 switched = self.client.get(option['url'])
@@ -139,7 +139,7 @@ class ReferenceRankingRoleTests(TestCase):
         for url in (admin_url, self.ranking_url(anchor), reverse('portal_simc_reference_rankings_entry')):
             for role in ('invalid', '', 'DPS'):
                 self.assertEqual(self.client.get(url, {'role': role}).status_code, 404)
-        empty_role = self.client.get(self.ranking_url(anchor), {'role': 'tank'})
+        empty_role = self.client.get(self.ranking_url(anchor), {'role': 'tank'}, follow=True)
         self.assertEqual(empty_role.status_code, 200)
         self.assertTrue(empty_role.context['empty_ranking'])
         self.assertEqual(empty_role.context['current']['role'], 'dps')
@@ -173,7 +173,7 @@ class ReferenceRankingRoleTests(TestCase):
         self.assertEqual(board['entries'][0]['role'], 'unknown')
         self.assertEqual(board['entries'][0]['icon'], '')
         self.client.force_login(self.user)
-        response = self.client.get(self.ranking_url(anchor), {'role': 'unknown'})
+        response = self.client.get(self.ranking_url(anchor), {'role': 'unknown'}, follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertEqual([row['role'] for row in response.context['entries']], ['unknown'])
         self.assertEqual(response.context['role_label'], '未识别')

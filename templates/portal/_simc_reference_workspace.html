@@ -51,7 +51,7 @@
                 <div><b class="reference-target">{{ result.desired_targets }}T</b>{% simc_scenario_label result.scenario_name result.desired_targets result.max_time %}</div>
                 {% if result.has_report %}<a class="reference-report-link" href="{% url 'portal_simc_reference_report' result.result_id %}{% if use_ptr %}?branch=ptr{% endif %}" target="_blank" rel="noopener">查看报告</a>{% endif %}
             </div>
-            <span>{{ result.scenario_conditions }}</span></dt><dd class="reference-dps"><small>DPS</small><strong>{{ result.dps|floatformat:'2g' }}</strong></dd><dd class="reference-ranking">{% if result.ranking %}{% include 'shared/simc_reference_rank_buttons.html' with use_ptr=use_ptr ranking=result.ranking ranking_role=result.ranking_role config_id=result.config_id signature=result.signature targets=result.desired_targets only %}{% else %}<span>暂无排名</span>{% endif %}</dd></div>{% endfor %}</dl>
+            <span>{{ result.scenario_conditions }}</span></dt><dd class="reference-dps"><small>DPS</small><strong>{{ result.dps|floatformat:'2g' }}</strong></dd><dd class="reference-ranking">{% if result.ranking %}{% include 'shared/simc_reference_rank_buttons.html' with use_ptr=use_ptr ranking=result.ranking ranking_role=result.ranking_role scenario_id=result.scenario_id spec_key=result.spec_key profile_id=result.profile_id talent_id=result.talent_id apl_id=result.apl_id targets=result.desired_targets only %}{% else %}<span>暂无排名</span>{% endif %}</dd></div>{% endfor %}</dl>
         <p class="reference-ranking-note">按同职责、相同模拟条件下的公开组合排名，输出与坦克分别比较；数字为名次 / 有效组合数，DPS 相同则并列。点击排名前往独立榜单页。</p>
         {% else %}<p>当前组合暂无已完成的模拟结果。</p>{% endif %}
     </section>

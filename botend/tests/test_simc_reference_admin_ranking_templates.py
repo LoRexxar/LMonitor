@@ -81,8 +81,8 @@ class AdminRankingTemplateTests(SimpleTestCase):
         context['ranking_route'] = 'portal_simc_reference_rankings'
         html = render_to_string('shared/simc_reference_rank_buttons.html', context)
         self.assertEqual(html.count('<a '), 2)
-        self.assertIn('/overall/', html)
-        self.assertIn('/spec/', html)
+        self.assertIn('/portal/simc-reference/rankings/?scenario=', html)
+        self.assertIn('scope=spec', html)
         self.assertIn('本专精', html)
 
     def test_scheme_table_explains_same_settings_and_scenario(self):

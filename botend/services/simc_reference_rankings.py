@@ -145,7 +145,7 @@ def _ranking_hero(names):
 def _project(entry, params):
     return SimpleNamespace(
         recommended=bool(entry.recommended_revision), revision=(entry.recommended_revision, entry.recommended_sha256, entry.recommended_build),
-        pk=entry.result_id, signature=entry.result.signature, dps=entry.result.dps,
+        pk=entry.result_id, has_report=getattr(entry, 'has_report', None), signature=entry.result.signature, dps=entry.result.dps,
         config_id=entry.config_id, config=entry.config,
         profile_id=entry.profile_id, profile=entry.profile,
         talent_id=entry.talent_id, talent=entry.talent,
@@ -295,6 +295,7 @@ def configuration_results(config, profile_id, talent_id, apl_id):
             params = row.snapshot['simulation_params']
             results[row.pk] = dict(params, result_id=row.pk, dps=row.dps, ranking=rankings[(row.config_id, row.signature)],
                 config_id=row.config_id, signature=row.signature, scenario_id=scene.pk,
+                spec_key=config.spec_key, profile_id=profile_id, talent_id=talent_id, apl_id=apl_id,
                 ranking_role=ranking_spec_metadata(config.spec_key)['role'],
                 scenario_name=scene.name, name=scene.name, scenario_conditions=_scenario_conditions(params, row.revision[2]),
                 targets=params['desired_targets'], duration=params['max_time'])
@@ -352,9 +353,10 @@ def _ranked_entries(rows, anchor_pk=None):
     entries = []
     from botend.models import SimcTaskArtifact
     rows = list(rows)
-    reported = set(SimcTaskArtifact.objects.filter(
+    reported = {row.pk for row in rows if row.has_report}
+    reported.update(SimcTaskArtifact.objects.filter(
         Q(task__reference_simulation__selection__isnull=True) | Q(task__reference_simulation__selection__winner=True),
-        task__reference_simulation__pk__in=[row.pk for row in rows], artifact_type='html_report',
+        task__reference_simulation__pk__in=[row.pk for row in rows if row.has_report is None], artifact_type='html_report',
         run__task_id=F('task_id'), run__status='completed',
     ).values_list('task__reference_simulation__pk', flat=True))
     positions, _ = _positions(rows)
@@ -425,19 +427,117 @@ def leaderboard(config, signature, scope):
     return None
 
 
-def admin_ranking_page_context(settings_id=None, scenario_id=None, *, use_ptr=None):
-    """A complete settings/scenario leaderboard, independent of any result/spec."""
-    from urllib.parse import urlencode
-    from django.urls import reverse
+def _ranking_settings():
     from botend.models import SimcReferenceSimulationSettings
 
-    available = list(SimcReferenceSimulationSettings.objects.filter(
+    return list(SimcReferenceSimulationSettings.objects.filter(
         is_enabled=True, backend__is_active=True, template__is_active=True,
         template__is_selectable=True, template__owner_user_id__isnull=True,
         template__spec__in=('default', 'all', '*'),
     ).select_related('template').only(
         'id', 'use_ptr', 'backend_id', 'template_id', 'template__id', 'template__content',
     ).order_by('use_ptr', 'pk'))
+
+
+def _scene_rows(selected, scene):
+    from botend.models import SimcTaskArtifact
+
+    reports = SimcTaskArtifact.objects.filter(
+        task_id=OuterRef('result__task_id'), run__task_id=F('task_id'),
+        run__status='completed', artifact_type='html_report')
+
+    try:
+        params = scenario_simulation_params(scene)
+    except ValueError:
+        return None
+    routing = SimpleNamespace(use_ptr=selected.use_ptr, backend_id=selected.backend_id, template=selected.template)
+    key = comparison_key(routing, params)
+    rows = [_project(entry, params) for entry in _read_queryset().filter(
+        config__settings_id=selected.pk, scenario_id=scene.pk, comparison_key=key,
+    ).annotate(has_report=Case(
+        When(Q(result__selection__isnull=True) | Q(result__selection__winner=True), then=Exists(reports)),
+        default=False,
+    )) if math.isfinite(entry.result.dps)]
+    return params, _comparable_groups(rows)[-1] if rows else []
+
+
+def portal_ranking_url(use_ptr, scenario=None, spec=None, scope='overall', highlight=None):
+    from django.urls import reverse
+    query = {}
+    if scenario:
+        query['scenario'] = scenario
+    if use_ptr:
+        query['branch'] = 'ptr'
+    if spec:
+        query['spec'] = spec
+    if scope == 'spec':
+        query['scope'] = scope
+    if highlight:
+        query.update(highlight)
+    return reverse('portal_simc_reference_rankings_entry') + ('?' + urlencode(query) if query else '')
+
+
+def portal_ranking_page_context(use_ptr=False, scenario_id=None, *, scope='overall', spec_key=None, highlight=None):
+    from django.urls import reverse
+    from botend.models import SimcReferenceSimulationConfig
+
+    if scope not in ('overall', 'spec') or (scope == 'spec' and not spec_key):
+        raise Http404
+    if spec_key is not None and (not spec_key or not SimcReferenceSimulationConfig.objects.filter(
+            use_ptr=use_ptr, spec_key=spec_key).exists()):
+        raise Http404
+    settings = next((item for item in _ranking_settings() if item.use_ptr == use_ptr), None)
+    scenes = list(settings.scenarios.filter(is_enabled=True).order_by('display_order', 'pk')) if settings else []
+    scene = next((item for item in scenes if scenario_id in (None, item.pk)), None)
+    if scenario_id is not None and not scene:
+        raise Http404
+
+    def url(selected, mode):
+        return portal_ranking_url(use_ptr, selected, spec_key, mode, highlight)
+
+    selected = scene.pk if scene else None
+    board = dict(use_ptr=use_ptr, module_section='rankings', module_rankings_url=url(selected, scope),
+                 scope=scope, scope_label='本专精' if scope == 'spec' else '全职业',
+                 hero_winners_only=scope == 'overall', current=None, entries=[], empty_ranking=True,
+                 return_label='返回当前配置' if spec_key else '查看专精模拟资料',
+                 scope_options=[dict(label=label, selected=scope == mode, url=url(selected, mode))
+                                for mode, label in [('overall', '全职业'), ('spec', '当前专精')]] if spec_key else [],
+                 scene_options=[dict(label=scenario_label(item.name, item.simulation_params.get('desired_targets'),
+                                                           item.simulation_params.get('max_time')),
+                                     selected=item.pk == selected, scenario_id=item.pk, url=url(item.pk, scope))
+                                for item in scenes])
+    query = {'branch': 'ptr'} if use_ptr else {}
+    if spec_key:
+        query['spec'] = spec_key
+    if scene:
+        cohort = _scene_rows(settings, scene)
+        if cohort is None:
+            raise Http404
+        params, rows = cohort
+        matches = [r for r in rows if highlight and (not spec_key or r.config.spec_key == spec_key)
+                   and (r.profile_id, r.talent_id, r.apl_id) == tuple(highlight[k] for k in ('profile','talent','apl'))]
+        anchor = matches[0] if len(matches) == 1 else None
+        ranked = _hero_winners(rows) if scope == 'overall' else [r for r in rows if r.config.spec_key == spec_key]
+        entries = _ranked_entries(ranked, anchor.pk if anchor else None)
+        current = next((entry for entry in entries if entry['is_current']), None)
+        if anchor and not current:
+            current = dict(_ranked_entries([anchor], anchor.pk)[0], rank=None)
+        if current and spec_key:
+            query.update(highlight)
+        build = next((r.revision[2] for r in rows if r.recommended), '')
+        board.update(entries=entries, current=current, empty_ranking=not entries, scenario_id=scene.pk,
+                     scenario_name=scene.name, targets=params['desired_targets'], duration=params['max_time'],
+                     iterations=params['iterations'], scenario_conditions=_scenario_conditions(params, build))
+    board['module_reference_url'] = board['return_url'] = reverse('portal_simc_reference') + (
+        '?' + urlencode(query) if query else '')
+    return board
+
+
+def admin_ranking_page_context(settings_id=None, scenario_id=None, *, use_ptr=None):
+    """A complete settings/scenario leaderboard, independent of any result/spec."""
+    from urllib.parse import urlencode
+    from django.urls import reverse
+    available = _ranking_settings()
     root = reverse('simc_reference_rankings_entry')
     base = {'entries': [], 'current': None, 'scope_options': [], 'settings_options': [], 'hero_winners_only': True,
             'scene_options': [], 'empty_ranking': True, 'admin_ranking': True,
@@ -468,16 +568,11 @@ def admin_ranking_page_context(settings_id=None, scenario_id=None, *, use_ptr=No
     scene = next((item for item in scenes if item.pk == scenario_id), None) if scenario_id is not None else (scenes[0] if scenes else None)
     if scene is None:
         return None if scenario_id is not None else base
-    try:
-        params = scenario_simulation_params(scene)
-    except ValueError:
+    cohort = _scene_rows(selected, scene)
+    if cohort is None:
         return None
-    routing = SimpleNamespace(use_ptr=selected.use_ptr, backend_id=selected.backend_id, template=selected.template)
-    key = comparison_key(routing, params)
-    rows = [_project(entry, params) for entry in _read_queryset().filter(
-        config__settings_id=selected.pk, scenario_id=scene.pk, comparison_key=key,
-    ) if math.isfinite(entry.result.dps)]
-    rows = _hero_winners(_comparable_groups(rows)[-1]) if rows else []
+    params, candidates = cohort
+    rows = _hero_winners(candidates)
     build = next((r.revision[2] for r in rows if r.recommended), '')
     base.update(entries=_ranked_entries(rows), empty_ranking=not rows,
                 use_ptr=selected.use_ptr, targets=params['desired_targets'], duration=params['max_time'],
