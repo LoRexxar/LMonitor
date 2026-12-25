@@ -1,0 +1,308 @@
+{
+  "DeathKnight": {
+    "Blood": {
+      "required_spells": [
+        "心脏打击",
+        "精髓分裂"
+      ],
+      "apex_name": "午夜舞步"
+    },
+    "Frost": {
+      "required_spells": [
+        "冰霜打击",
+        "湮灭"
+      ],
+      "apex_name": "霜巢之眷"
+    },
+    "Unholy": {
+      "required_spells": [
+        "爆发",
+        "天灾打击"
+      ],
+      "apex_name": "禁断知识"
+    }
+  },
+  "DemonHunter": {
+    "Havoc": {
+      "required_spells": [
+        "眼棱",
+        "燃烧之恨"
+      ],
+      "apex_name": "永恒追猎"
+    },
+    "Vengeance": {
+      "required_spells": [
+        "邪能毁灭",
+        "幽魂炸弹"
+      ],
+      "apex_name": "无羁邪怒"
+    },
+    "Devourer": {
+      "required_spells": [
+        "虚空射线",
+        "灵魂献祭"
+      ],
+      "apex_name": "至暗之夜"
+    }
+  },
+  "Druid": {
+    "Balance": {
+      "required_spells": [
+        "日月之蚀",
+        "坠星"
+      ],
+      "apex_name": "蚀相升格"
+    },
+    "Feral": {
+      "required_spells": [
+        "猛虎之怒",
+        "原始之怒"
+      ],
+      "apex_name": "隐秘捕食者"
+    },
+    "Guardian": {
+      "required_spells": [
+        "重殴",
+        "乌索克之怒"
+      ],
+      "apex_name": "荒野守护者"
+    },
+    "Restoration": {
+      "required_spells": [
+        "生命绽放",
+        "迅捷治愈"
+      ],
+      "apex_name": "永茂"
+    }
+  },
+  "Hunter": {
+    "BeastMastery": {
+      "required_spells": [
+        "动物伙伴",
+        "倒刺射击"
+      ],
+      "apex_name": "自然之友"
+    },
+    "Marksmanship": {
+      "required_spells": [
+        "瞄准射击",
+        "急速射击"
+      ],
+      "apex_name": "凝神瞄准"
+    },
+    "Survival": {
+      "required_spells": [
+        "野火炸弹",
+        "猛禽一击"
+      ],
+      "apex_name": "猛禽横扫"
+    }
+  },
+  "Mage": {
+    "Arcane": {
+      "required_spells": [
+        "奥术飞弹",
+        "奥术齐射"
+      ],
+      "apex_name": "棱彩飞弹"
+    },
+    "Fire": {
+      "required_spells": [
+        "炎爆术",
+        "火焰冲击"
+      ],
+      "apex_name": "焚烧殆尽"
+    },
+    "Frost": {
+      "required_spells": [
+        "冰枪术",
+        "暴风雪"
+      ],
+      "apex_name": "寒冰之手"
+    }
+  },
+  "Monk": {
+    "Brewmaster": {
+      "required_spells": [
+        "醉酿投",
+        "活血酒"
+      ],
+      "apex_name": "再来一桶"
+    },
+    "Mistweaver": {
+      "required_spells": [
+        "氤氲之雾",
+        "雷光聚神茶"
+      ],
+      "apex_name": "灵泉"
+    },
+    "Windwalker": {
+      "required_spells": [
+        "怒雷破",
+        "疾拳之势"
+      ],
+      "apex_name": "虎眼酒"
+    }
+  },
+  "Paladin": {
+    "Holy": {
+      "required_spells": [
+        "神圣震击",
+        "黎明之光"
+      ],
+      "apex_name": "救世道标"
+    },
+    "Protection": {
+      "required_spells": [
+        "复仇者之盾",
+        "大十字军"
+      ],
+      "apex_name": "先锋军荣耀"
+    },
+    "Retribution": {
+      "required_spells": [
+        "公正之剑",
+        "神圣风暴"
+      ],
+      "apex_name": "内在之光"
+    }
+  },
+  "Priest": {
+    "Discipline": {
+      "required_spells": [
+        "救赎",
+        "真言术：耀"
+      ],
+      "apex_name": "黑暗主宰"
+    },
+    "Holy": {
+      "required_spells": [
+        "圣言术：静",
+        "圣言术：灵"
+      ],
+      "apex_name": "祈福"
+    },
+    "Shadow": {
+      "required_spells": [
+        "暗言术：癫",
+        "心智联结"
+      ],
+      "apex_name": "虚空幻灵"
+    }
+  },
+  "Rogue": {
+    "Assassination": {
+      "required_spells": [
+        "夺命药膏",
+        "强化药膏"
+      ],
+      "apex_name": "无赦"
+    },
+    "Outlaw": {
+      "required_spells": [
+        "可乘之机",
+        "冲动"
+      ],
+      "apex_name": "掘墓者"
+    },
+    "Subtlety": {
+      "required_spells": [
+        "洞悉弱点",
+        "暗影之刃"
+      ],
+      "apex_name": "诡谋承袭"
+    }
+  },
+  "Shaman": {
+    "Elemental": {
+      "required_spells": [
+        "大地震击",
+        "地震术"
+      ],
+      "apex_name": "反馈连锁"
+    },
+    "Enhancement": {
+      "required_spells": [
+        "漩涡武器",
+        "风怒武器"
+      ],
+      "apex_name": "风暴释放"
+    },
+    "Restoration": {
+      "required_spells": [
+        "激流",
+        "治疗之雨"
+      ],
+      "apex_name": "风暴涌流图腾"
+    }
+  },
+  "Warrior": {
+    "Arms": {
+      "required_spells": [
+        "致死打击",
+        "压制"
+      ],
+      "apex_name": "战争大师"
+    },
+    "Fury": {
+      "required_spells": [
+        "嗜血",
+        "怒击"
+      ],
+      "apex_name": "怒火狂战"
+    },
+    "Protection": {
+      "required_spells": [
+        "挫志怒吼",
+        "复仇"
+      ],
+      "apex_name": "英武方阵"
+    }
+  },
+  "Warlock": {
+    "Affliction": {
+      "required_spells": [
+        "痛楚",
+        "痛苦无常"
+      ],
+      "apex_name": "纳斯雷萨之影"
+    },
+    "Demonology": {
+      "required_spells": [
+        "古尔丹之手",
+        "召唤恐惧猎犬"
+      ],
+      "apex_name": "阿古斯支配"
+    },
+    "Destruction": {
+      "required_spells": [
+        "混乱之箭",
+        "燃烧"
+      ],
+      "apex_name": "奈兰之烬"
+    }
+  },
+  "Evoker": {
+    "Augmentation": {
+      "required_spells": [
+        "黑檀之力",
+        "喷发"
+      ],
+      "apex_name": "复制"
+    },
+    "Devastation": {
+      "required_spells": [
+        "葬火",
+        "红玉精华迸发"
+      ],
+      "apex_name": "冲天怒火"
+    },
+    "Preservation": {
+      "required_spells": [
+        "回响",
+        "梦境吐息"
+      ],
+      "apex_name": "麦琳瑟拉的祝福"
+    }
+  }
+}
