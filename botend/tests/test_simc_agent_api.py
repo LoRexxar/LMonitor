@@ -78,6 +78,16 @@ class SimcAgentAPITests(TestCase):
             f'Enrollment {self.enrollment_code(backend_identifier)}',
         )
 
+    def test_scheduled_revision_only_uses_complete_backend_commit(self):
+        from botend.simc_agent_api import _agent_maintenance_policy
+        backend = SimcBackendBinary()
+        agent = SimcAgent(backend=backend)
+        for version in ('', 'sha', '0' * 39, 'x' * 40):
+            backend.current_version = version
+            self.assertNotIn('target_revision', _agent_maintenance_policy(agent))
+        backend.current_version = 'AB' * 20
+        self.assertEqual(_agent_maintenance_policy(agent)['target_revision'], 'ab' * 20)
+
     def test_first_registration_creates_logical_backend_and_agent_returns_token_once(self):
         response = self.enroll()
         self.assertEqual(response.status_code, 201, response.content)
@@ -314,6 +324,11 @@ class SimcAgentAPITests(TestCase):
                 if revision:
                     expected['target_revision'] = revision
                 self.assertEqual(response.json()['agent_maintenance_task'], expected)
+                policy = response.json()['agent_maintenance_policy']
+                if revision:
+                    self.assertEqual(policy['target_revision'], revision)
+                else:
+                    self.assertNotIn('target_revision', policy)
 
     def test_maintenance_failed_error_validation_and_storage(self):
         auth = 'Bearer ' + self.enroll().json()['agent_token']

@@ -76,8 +76,8 @@ SIMC_HTML_LOCALE_PATCH_VERSION = 1
 # No config, task or control-plane payload may supply a patch path.
 SIMC_NATIVE_PATCH = Path('simc_patches') / '0063-luminescent-phoenixblade.patch'
 SIMC_NATIVE_PATCH_COMPAT_FALLBACK = (
-    Path('simc_patches') / 'compatibility' / '6555dfdacb616da4e57ae7e8e7b064d7cb4e3362'
-    / '0063-6555dfd-compatible.patch'
+    Path('simc_patches') / 'compatibility' / '3071974863886fe9e79f88f6c6b2dad9f69034e3'
+    / '0063-3071974-compatible.patch'
 )
 SIMC_HTML_LOCALE_FALLBACK = '''  catch ( const std::runtime_error& )
   {
@@ -832,6 +832,7 @@ class SimcAgentConsumer:
         self._maintenance_slot_path = Path(self.config.token_path).with_name('simc-maintenance-slots.json')
         self._completed_maintenance_slots = self._load_completed_maintenance_slots()
         self._maintenance_policy: dict[str, Any] | None = None
+        self._blocked_patch_slot = None
         self._lease_block_until = 0.0
         self._active_jobs: dict[int, Future[None]] = {}
         self._active_jobs_lock = threading.Lock()
@@ -1402,10 +1403,19 @@ class SimcAgentConsumer:
             return None
         return revision, start.date().isoformat()
 
+    @staticmethod
+    def _scheduled_revision(policy):
+        revision = policy.get('target_revision')
+        if isinstance(revision, str) and re.fullmatch(r'[0-9a-fA-F]{40}', revision):
+            return revision.lower()
+        return None
+
     def _should_run_scheduled_maintenance(self, policy: dict[str, Any] | None = None,
                                           *, now: datetime | None = None) -> bool:
-        slot = self._maintenance_slot(policy or self._maintenance_policy or {}, now or datetime.now().astimezone())
-        return slot is not None and slot not in self._completed_maintenance_slots
+        policy = policy or self._maintenance_policy or {}
+        slot = self._maintenance_slot(policy, now or datetime.now().astimezone())
+        return (slot is not None and slot not in self._completed_maintenance_slots
+                and (slot, self._scheduled_revision(policy)) != self._blocked_patch_slot)
 
     def _mark_scheduled_maintenance_complete(self, policy: dict[str, Any] | None = None,
                                              *, now: datetime | None = None) -> None:
@@ -1419,10 +1429,25 @@ class SimcAgentConsumer:
             self._save_completed_maintenance_slots()
 
     def _run_scheduled_maintenance_if_due(self) -> None:
-        if not self._should_run_scheduled_maintenance():
+        # 编译期间心跳可能刷新策略，按启动时的窗口与修订记账。
+        policy = self._maintenance_policy or {}
+        now = datetime.now().astimezone()
+        if not self._should_run_scheduled_maintenance(policy, now=now):
             return
-        self._maintain_simc_with_heartbeats(force=True)
-        self._mark_scheduled_maintenance_complete()
+        revision = self._scheduled_revision(policy)
+        try:
+            if revision:
+                self._maintain_simc_with_heartbeats(force=True, required_revision=revision)
+            else:
+                self._maintain_simc_with_heartbeats(force=True)
+        except APIError as exc:
+            if re.search(r'native patch (?:conflicts|application failed|.*hash mismatch|.*failed verification)'
+                         r'|^(?:invalid|unsafe) SimC native patch', str(exc), re.I):
+                self._blocked_patch_slot = (self._maintenance_slot(policy, now), revision)
+                self.logger.error('SimC 补丁冲突或校验失败，本窗口暂停重试 %s：%s',
+                                  revision or 'midnight', self._maintenance_error(exc))
+            raise
+        self._mark_scheduled_maintenance_complete(policy, now=now)
 
     def register(self) -> None:
         payload = {**self._report(), 'host_identifier': self.config.host_identifier,

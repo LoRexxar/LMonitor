@@ -50,13 +50,17 @@ def _no_store(response):
 
 def _agent_maintenance_policy(agent):
     backend = agent.backend
-    return {
+    policy = {
         'enabled': bool(backend.maintenance_enabled),
         'policy_revision': int(backend.maintenance_policy_revision),
         'timezone': 'Asia/Shanghai',
         'daily_time': backend.maintenance_daily_time,
         'window_minutes': int(backend.maintenance_window_minutes),
     }
+    revision = (backend.current_version or '').strip().lower()
+    if re.fullmatch(r'[0-9a-f]{40}', revision):
+        policy['target_revision'] = revision
+    return policy
 
 
 def _agent_response(agent):

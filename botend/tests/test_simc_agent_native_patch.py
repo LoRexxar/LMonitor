@@ -15,6 +15,83 @@ from django.test import SimpleTestCase
 import simc_agent_consumer as agent
 
 
+class MidnightPatchManifestTests(SimpleTestCase):
+    revision = '3071974863886fe9e79f88f6c6b2dad9f69034e3'
+    patches = Path(__file__).resolve().parents[2] / 'simc_patches'
+
+    def test_complete_manifest_and_exact_agent_binding(self):
+        folder = self.patches / 'compatibility' / self.revision
+        raw = (folder / 'manifest.json').read_bytes()
+        self.assertNotIn(b'\r', raw)
+        manifest = json.loads(raw)
+        self.assertEqual(manifest['schema_version'], 1)
+        self.assertEqual(manifest['revision'], self.revision)
+        self.assertEqual(manifest['game_build'], '12.1.7.71586')
+        self.assertEqual([r['original_name'][:4] for r in manifest['patches']],
+                         ['0031', '0032', '0063', '0065', '0067', '0068'])
+        self.assertEqual([r['name'][:4] for r in manifest['append_patches']],
+                         [f'{i:04d}' for i in range(71, 84)])
+
+        def check(path, expected):
+            content = path.read_bytes()
+            # 旧原件在 Windows 上可能被 autocrlf 转换，新兼容包必须直接满足 LF。
+            if os.name == 'nt' and path.parent == self.patches:
+                content = content.replace(b'\r\n', b'\n')
+            self.assertNotIn(b'\r', content)
+            self.assertEqual(hashlib.sha256(content).hexdigest(), expected, path.name)
+
+        for row in manifest['patches']:
+            check(self.patches / row['original_name'], row['original_sha256'])
+            check(folder / row['replacement'], row['replacement_sha256'])
+        for row in manifest['append_patches']:
+            self.assertEqual(row['name'], row['path'])
+            check(folder / row['path'], row['sha256'])
+        selected = folder / '0063-3071974-compatible.patch'
+        self.assertEqual(self.patches.parent / agent.SIMC_NATIVE_PATCH_COMPAT_FALLBACK, selected)
+        self.assertEqual(agent._native_patch_binding(self.revision),
+                         (selected.read_bytes(), True))
+
+    def test_phoenixblade_anchor_survives_new_weapons(self):
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root)
+            path = source / 'engine/player/unique_gear_midnight.cpp'
+            path.parent.mkdir(parents=True)
+            for revision, extra in [(self.revision, ''), ('a' * 40, 'void echoes_of_midnight() {}'),
+                                    ('b' * 40, 'void echoes_of_midnight() {}\nvoid future_weapon() {}')]:
+                with self.subTest(extra=extra):
+                    fixture = """namespace weapons {
+void lights_justice( special_effect_t& effect )
+{
+  damage_cb->activate_with_buff( buff );
+
+  effect.custom_buff = buff;
+
+  new dbc_proc_callback_t( effect.player, effect );
+}
+
+// Midnight's Edge
+// 1318080 Passive Driver
+void midnights_edge( special_effect_t& effect ) {}
+""" + extra + """
+}  // namespace weapons
+void register_special_effects()
+{
+  register_special_effect( 1291718, bite_of_zuljan::venomfang );
+  set_min_version( "12.1.5" );
+  register_special_effect( 1309762, weapons::lights_justice );
+  set_min_version( "12.2.0" );
+  register_special_effect( 1318080, DISABLED_EFFECT ); // Midnight's Edge Passive
+  register_special_effect( 1318086, weapons::midnights_edge, true );  // Midnight's Edge Active
+}
+"""
+                    path.write_bytes(fixture.encode())
+                    agent._apply_simc_native_patch(source, revision=revision)
+                    result = path.read_text(encoding='utf8')
+                    self.assertLess(result.index('void luminescent_phoenixblade'), result.index('void midnights_edge'))
+                    self.assertEqual(result.count('weapons::luminescent_phoenixblade'), 1)
+                    self.assertIn(extra, result)
+
+
 class SimcAgentNativePatchTests(SimpleTestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

@@ -379,6 +379,32 @@ class SimcAgentConsumerTests(SimpleTestCase):
             outside = datetime(2026, 7, 30, 17, 0, tzinfo=timezone.utc)  # 01:00 CST
             self.assertFalse(consumer._should_run_scheduled_maintenance(policy, now=outside))
 
+    def test_scheduled_conflict_blocks_only_that_window_and_revision(self):
+        from simc_agent_consumer import APIError, AgentConfig, SimcAgentConsumer
+        with tempfile.TemporaryDirectory() as root, patch('simc_agent_consumer.datetime') as clock:
+            clock.now.return_value = datetime(2026, 7, 31, 3, 30, tzinfo=ZoneInfo('Asia/Shanghai'))
+            consumer = SimcAgentConsumer(AgentConfig.from_dict(self.config(root)), transport=MagicMock())
+            policy = {'enabled': True, 'policy_revision': 7, 'timezone': 'Asia/Shanghai',
+                      'daily_time': '03:00', 'window_minutes': 60, 'target_revision': 'A' * 40}
+            consumer._maintenance_policy = policy
+            run = consumer._maintain_simc_with_heartbeats = MagicMock(
+                side_effect=[APIError('SimC native patch conflicts with the build source'),
+                             APIError('SimC native patch command failed: timeout'), True])
+            with self.assertRaises(APIError):
+                consumer._run_scheduled_maintenance_if_due()
+            self.assertFalse(consumer._should_run_scheduled_maintenance())
+            consumer._run_scheduled_maintenance_if_due()
+            run.assert_called_once_with(force=True, required_revision='a' * 40)
+            policy['target_revision'] = 'b' * 40
+            with self.assertRaises(APIError):
+                consumer._run_scheduled_maintenance_if_due()
+            run.assert_called_with(force=True, required_revision='b' * 40)
+            self.assertTrue(consumer._should_run_scheduled_maintenance())
+            policy['target_revision'] = 'invalid'
+            consumer._run_scheduled_maintenance_if_due()
+            run.assert_called_with(force=True)
+            self.assertFalse(consumer._should_run_scheduled_maintenance())
+
     def test_example_configuration_documents_every_supported_field(self):
         from simc_agent_consumer import AgentConfig
 
