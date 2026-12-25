@@ -36,7 +36,7 @@ from botend.services.simc_apl.publish import (
     validate_apl_for_profile,
 )
 from botend.services.simc_composer import validate_simulation_options
-from botend.services.simc_player_config import normalize_gear_candidate_value
+from botend.services.simc_player_config import normalize_gear_candidate_value, normalize_omnium_talents_value
 
 
 RUN_LEASE_RESET = dict(lease_token_hash='', lease_expires_at=None, lease_heartbeat_at=None,
@@ -319,19 +319,26 @@ def _create_or_reuse_version(
 
 
 _EMBEDDED_TALENT_KEYS = {
-    'talent', 'talents', 'omnium_talents',
+    'talent', 'talents',
     'class_talents', 'spec_talents', 'hero_talents',
 }
 
 
 def _strip_embedded_talents(player_equipment: str) -> str:
-    """Keep the frozen player block free of any second talent authority."""
+    """职业天赋由独立资源提供，万奥宝典以末次赋值为准，非法则剥离。"""
     lines = []
+    omnium = ''
     for line in str(player_equipment or '').splitlines():
-        key, separator, _value = line.partition('=')
-        if separator and key.strip().lower() in _EMBEDDED_TALENT_KEYS:
+        key, separator, value = line.partition('=')
+        key = key.strip().lower()
+        if separator and key == 'omnium_talents':
+            omnium = normalize_omnium_talents_value(value)
+            continue
+        if separator and key in _EMBEDDED_TALENT_KEYS:
             continue
         lines.append(line)
+    if omnium:
+        lines.append(f'omnium_talents={omnium}')
     return '\n'.join(lines)
 
 

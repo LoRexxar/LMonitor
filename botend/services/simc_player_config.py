@@ -53,7 +53,7 @@ OMNIUM_RUNE_METADATA = {
         'spell_id': 1279603, 'name_zh': '自愈符文',
         'description_zh': '核心符文触发时，若你的生命值低于 75%，则为你恢复生命值。',
     },
-    'rune_of_void_infused_shell': {
+    'rune_of_voidtainted_shell': {
         'spell_id': 1279604, 'name_zh': '虚空侵染外壳符文',
         'description_zh': '单次受到较高伤害时获得吸收护盾；护盾结束后会对你造成部分伤害，且有触发冷却。',
     },
@@ -93,7 +93,41 @@ OMNIUM_RUNE_METADATA = {
         'spell_id': 1279616, 'name_zh': '回响符文',
         'description_zh': '核心符文留下回响诅咒，累计核心符文和萦绕符文的部分效果，并在结束时结算。',
     },
+    'rune_of_critical_mass': {'name_zh': '临界质量符文'},
+    'rune_of_empowerment': {'name_zh': '强化符文'},
 }
+OMNIUM_RUNE_METADATA['rune_of_void_infused_shell'] = OMNIUM_RUNE_METADATA['rune_of_voidtainted_shell']
+
+# 冻结输入使用节点互斥关系，独立于旧导出详情的数据库展示回退。
+OMNIUM_NODE_CHOICES = {
+    110272: {
+        136815: 'rune_of_critical_power',
+        136821: 'rune_of_burning_haste',
+        136818: 'rune_of_masterful_cunning',
+        136820: 'rune_of_the_versatile_warrior',
+    },
+    110273: {136817: 'rune_of_lingering'},
+    110274: {
+        136819: 'rune_of_selfmending',
+        136816: 'rune_of_voidtainted_shell',
+        136823: 'rune_of_lynxlike_reflexes',
+    },
+    110275: {136825: 'rune_of_voidtouched_orbs', 136822: 'rune_of_unleashed_fire'},
+    113576: {141198: 'rune_of_critical_mass'},
+    113577: {
+        141201: 'rune_of_overload',
+        141200: 'rune_of_residual_energy',
+        141199: 'rune_of_echoes',
+    },
+    113632: {141294: 'rune_of_empowerment'},
+}
+OMNIUM_VALID_RUNE_NODES = {
+    token: node for node, choices in OMNIUM_NODE_CHOICES.items() for token in choices.values()
+}
+_OMNIUM_ENTRY_TOKENS = {
+    str(entry): token for choices in OMNIUM_NODE_CHOICES.values() for entry, token in choices.items()
+}
+_OMNIUM_ENTRY_TOKENS['136814'] = 'rune_of_overload'
 
 # 旧版 AddOn 只导出 TraitNodeEntry.entryID。以下三项在全部旧 Profile 中是
 # 固定的公共选择，并可由新版 SimC 的同配置 rune_of_* 输出稳定对应；其余选择
@@ -536,6 +570,21 @@ def _enrich_omnium_talents(detail):
             'icon_url': wow_icon_oss_url(icon) if icon else '',
         })
     return detail
+
+
+def normalize_omnium_talents_value(raw_value) -> str:
+    """保留首次选择的顺序。任一非法条目或同节点冲突使整行无效。"""
+    selected = {}
+    for part in str(raw_value or '').split('/'):
+        token = part.strip().lower()
+        if re.fullmatch(r'[0-9]+(?::1)?', token):
+            token = _OMNIUM_ENTRY_TOKENS.get(token.partition(':')[0])
+        elif token == 'rune_of_void_infused_shell':
+            token = 'rune_of_voidtainted_shell'
+        node = OMNIUM_VALID_RUNE_NODES.get(token)
+        if node is None or selected.setdefault(node, token) != token:
+            return ''
+    return '/'.join(selected.values())
 
 
 def _parse_omnium_talents(raw_value):

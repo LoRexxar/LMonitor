@@ -74,6 +74,28 @@ class SimcComposerEquipmentSlotResolutionTests(ComposerTestCase):
         self.base = self.template()
         self.default_equipment()
 
+    def test_frozen_omnium_and_independent_build_are_composed_once(self):
+        from botend.services.simc_task_service import _build_profile_payload
+
+        expected = (
+            'rune_of_unleashed_fire/rune_of_voidtainted_shell/rune_of_lingering/'
+            'rune_of_the_versatile_warrior/rune_of_overload/rune_of_empowerment/rune_of_critical_mass'
+        )
+        for raw in (expected, '136822:1/136816/136817/136820:1/141201/141294/141198'):
+            with self.subTest(raw=raw):
+                profile = SimcProfile(name='万奥', spec=self.spec_key, player_config_mode='manual_equipment',
+                                      player_equipment='warrior="Player"\nspec=fury\nhead=,id=212048\n'
+                                                       'talents=STALE\nomnium_talents=136825\nomnium_talents=' + raw)
+                frozen = _build_profile_payload(profile)
+                content, _, error = self.compose(
+                    self.base, player_equipment=frozen['player_equipment'], talent='INDEPENDENT_BUILD',
+                )
+                self.assertIsNone(error)
+                self.assertEqual(
+                    [line for line in content.splitlines() if line.startswith(('talents=', 'omnium_talents='))],
+                    ['talents=INDEPENDENT_BUILD', 'omnium_talents=' + expected],
+                )
+
     def test_manual_equipment_emits_explicit_stat_overrides(self):
         base = self.base
         base.content = (

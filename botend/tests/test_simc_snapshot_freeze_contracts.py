@@ -16,7 +16,10 @@ from django.test import Client, TestCase, override_settings
 from botend.controller.plugins.simc.SimcMonitor import SimcMonitor
 from botend.management.commands.import_simc_apl import Command as ImportSimcAplCommand
 from botend.management.commands.update_simc_binary import Command as UpdateSimcBinaryCommand
-from botend.models import SimcApl, SimcContentTemplate, SimcProfile, SimcTalentString, SimcTask
+from botend.models import (
+    DashboardUserGroup, DashboardUserGroupMembership, SimcApl, SimcContentTemplate,
+    SimcProfile, SimcTalentString, SimcTask,
+)
 from botend.services.simc_task_service import _build_profile_payload, initialize_task_runs
 
 
@@ -39,6 +42,8 @@ class UpdateSimcBinarySyncContractTests(TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             Path(tmpdir, 'warrior_fury.simc').write_text(legacy_apl, encoding='utf-8')
             command = ImportSimcAplCommand()
+            command.use_ptr = False
+            command.target_source = SimcApl.SOURCE_SIMC_UPSTREAM
             command.stdout = SimpleNamespace(write=lambda value: None)
 
             self.assertEqual(command._process_file(tmpdir, 'warrior_fury.simc', False), 'ok')
@@ -76,8 +81,8 @@ class UpdateSimcBinarySyncContractTests(TestCase):
         player_calls = [call for call in call_cmd.call_args_list if call[0][0] == 'import_simc_player_templates']
         self.assertEqual(len(player_calls), 1)
         self.assertEqual(player_calls[0][1]['sync_version'], git_hash)
-        self.assertEqual(player_calls[0][1]['source_dir'], '/srv/simc/profiles/MID2')
-        self.assertEqual(player_calls[0][1]['fallback_source_dir'], '/srv/simc/profiles/MID1')
+        self.assertEqual(Path(player_calls[0][1]['source_dir']), Path('/srv/simc/profiles/MID2'))
+        self.assertEqual(Path(player_calls[0][1]['fallback_source_dir']), Path('/srv/simc/profiles/MID1'))
         apl_calls = [call for call in call_cmd.call_args_list if call[0][0] == 'import_simc_apl']
         self.assertEqual(len(apl_calls), 1)
         self.assertEqual(apl_calls[0][1]['sync_version'], git_hash)
@@ -90,6 +95,8 @@ class UpdateSimcBinarySyncContractTests(TestCase):
 class SimcTaskReferenceContracts(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='reference_user', password='pwd')
+        group = DashboardUserGroup.objects.create(name='快照冻结测试', permission_codes=['simc.workflow'], is_active=True)
+        DashboardUserGroupMembership.objects.create(user=self.user, group=group)
         self.client = Client()
         self.client.force_login(self.user)
         # Temporary editor bodies must be saved as resources before creating a Task.
@@ -172,6 +179,54 @@ class SimcTaskReferenceContracts(TestCase):
                     self.assertNotIn(f'\n{key}=', f'\n{frozen}')
                 self.assertIn('main_hand=,id=222222', frozen)
 
+    def test_omnium_seven_nodes_survive_freeze_and_resource_version(self):
+        expected = (
+            'rune_of_unleashed_fire/rune_of_voidtainted_shell/rune_of_lingering/'
+            'rune_of_the_versatile_warrior/rune_of_overload/rune_of_empowerment/rune_of_critical_mass'
+        )
+        for raw in (expected.upper(), '136822/136816:1/136817/136820/136814:1/141294/141198:1'):
+            with self.subTest(raw=raw):
+                self.profile.player_equipment = (
+                    PLAYER_CONTENT + '\ntalents=STALE\nomnium_talents=136825\nOMNIUM_TALENTS = ' + raw
+                )
+                frozen = _build_profile_payload(self.profile)['player_equipment']
+                self.assertEqual(frozen, PLAYER_CONTENT + '\nomnium_talents=' + expected)
+        self.profile.save(update_fields=['player_equipment'])
+        task = self.create_task()
+        self.assertEqual(task.profile_version.payload['player_equipment'], frozen)
+        self.assertEqual(task.talent_version.payload['talent'], 'BUILD')
+
+    def test_omnium_invalid_last_assignment_is_removed_in_full(self):
+        for invalid in (
+            '', '1279599', '136822/136825', 'rune_of_unleashed_fire/rune_of_voidtouched_orbs',
+            '136815/rune_of_burning_haste', '136822:0', '136822:2', '136822:1:1',
+            '136822//136817', '136822/', '136822/unknown', '136822:1,actions=/attack',
+        ):
+            with self.subTest(invalid=invalid):
+                self.profile.player_equipment = PLAYER_CONTENT + '\nomnium_talents=136817\nomnium_talents=' + invalid
+                self.assertEqual(_build_profile_payload(self.profile)['player_equipment'], PLAYER_CONTENT)
+
+    def test_omnium_entry_choices_have_chinese_names_and_aliases_collapse(self):
+        from botend.services.simc_player_config import normalize_omnium_talents_value, parse_manual_player_config
+
+        rows = []
+        for raw in (
+            '136815/136817/136819/136825/141198/141201/141294',
+            '136821/136816/136822/141200', '136818/136823/141199', '136820',
+        ):
+            normalized = normalize_omnium_talents_value(raw)
+            detail = parse_manual_player_config(PLAYER_CONTENT + '\nomnium_talents=' + normalized, 'fury')
+            rows.extend(detail['omnium_talents'])
+        names = {row['token']: row['display_name'] for row in rows}
+        self.assertEqual(len(names), 15)
+        self.assertTrue(all(name.endswith('符文') for name in names.values()))
+        self.assertEqual(names['rune_of_critical_mass'], '临界质量符文')
+        self.assertEqual(names['rune_of_empowerment'], '强化符文')
+        self.assertEqual(names['rune_of_voidtainted_shell'], '虚空侵染外壳符文')
+        self.assertEqual(normalize_omnium_talents_value(
+            '136814/141201:1/rune_of_overload/rune_of_void_infused_shell/136816'
+        ), 'rune_of_overload/rune_of_voidtainted_shell')
+
     def test_task_stores_resource_fks_and_immutable_version_payloads(self):
         task = self.create_task()
 
@@ -243,6 +298,7 @@ class SimcTaskReferenceContracts(TestCase):
             'talent': 'SELECTED_BUILD',
             'hero_talent_names': ['山丘领主'],
             'is_system': False,
+            'use_ptr': False,
         }])
 
         root = Path(__file__).resolve().parents[2]
