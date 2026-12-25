@@ -2,164 +2,11 @@ import * as THREE from './three.module.min.js';
 import { GLTFLoader } from './GLTFLoader.js';
 import * as SkeletonUtils from './SkeletonUtils.js';
 
-// OSS 按内容寻址。静态回退也要避开旧版团员网格和场地材质。
-const rebuiltModels = new Set(['boss_explorer.glb', 'boss_morzahi.glb', 'add_jawae.glb', 'add_amani.glb']);
-const assetVersion = name => rebuiltModels.has(name) ? 'v4' : /^(hero_|arena_).*\.glb$/.test(name) ? 'v3' : 'v2';
-const CACHE_NAME = 'wowdaily-raid3d-glb-v2';
+import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes } from './models.js?v=live26';
+
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
-// Keep decompressed GLB ArrayBuffers in memory across boss switches so shared heroes load once per session.
-const glbByteCache = new Map();
-const glbInFlight = new Map();
-
-const HERO_DEFS = {
-  turalyon: { file: 'hero_turalyon.glb', h: 2.55 },
-  liadrin:  { file: 'hero_liadrin.glb',  h: 2.45 },
-  arator:   { file: 'hero_arator.glb',   h: 2.45 },
-  thrall:   { file: 'hero_thrall.glb',   h: 2.55 },
-  valeera:  { file: 'hero_valeera.glb',  h: 2.35 },
-  khadgar:  { file: 'hero_khadgar.glb',  h: 2.42 },
-  alleria:  { file: 'hero_alleria.glb',  h: 2.38 },
-  velen:    { file: 'hero_velen.glb',    h: 2.58 },
-  tyrande:  { file: 'hero_tyrande.glb',  h: 2.45 },
-};
-
-const BOSS_CONFIGS = {
-  41: {
-    arena: 'arena_41.glb',
-    haze: 0x5681a0, stone: 0xc3e6ff,
-    primaryFiles: ['boss_nekzali.glb'],
-    rimColor: 0x8e6bff,
-    abyssColor: 0x0c0f24,
-    models: {
-      boss:  { file: 'boss_nekzali.glb', h: 11.5, sink: 0.1 },
-      clone: { file: 'boss_nekzali.glb', h: 10.5, sink: 0.1, tint: 0x7b5cff, tintI: 0.24 },
-      jawae: { file: 'add_jawae.glb',    h: 4.5,  sink: 0.05 },
-      amani: { file: 'add_amani.glb',    h: 3.8,  sink: 0.05 },
-    },
-    byNpcId: { 259927: 'boss', 263050: 'jawae', 261509: 'amani' },
-    defaultAdd: 'amani',
-  },
-  50: {
-    arena: 'arena_50.glb',
-    haze: 0xa3986a, stone: 0xf6edcf,
-    floor: { tile: 9, stone: 12, blend: 0.025 },
-    primaryFiles: ['boss_blood.glb', 'boss_breath.glb'],
-    rimColor: 0x62e8a0,
-    abyssColor: 0x0b261f,
-    models: {
-      blood:   { file: 'boss_blood.glb',   h: 11.2, sink: 0.1 },
-      breath:  { file: 'boss_breath.glb',  h: 11.2, sink: 0.1 },
-      clot:    { file: 'add_clot.glb',     h: 3.4,  sink: 0.05 },
-      vashnik: { file: 'boss_vashnik.glb', h: 10.5, sink: 0.1 },
-    },
-    byNpcId: { 258558: 'blood', 258557: 'breath', 260766: 'clot', 266403: 'vashnik' },
-    defaultAdd: 'clot',
-  },
-  59: {
-    arena: 'arena_59.glb',
-    haze: 0x7e7d92, stone: 0xe5e7ff, moss: 15,
-    primaryFiles: ['boss_vashnik.glb'],
-    rimColor: 0x6cf286,
-    abyssColor: 0x0a291a,
-    models: {
-      vashnik:  { file: 'boss_vashnik.glb', h: 12.6, sink: 0.1 },
-      shrouded: { file: 'add_shrouded.glb', h: 3.6,  sink: 0.05 },
-      burning:  { file: 'add_burning.glb',  h: 3.6,  sink: 0.05 },
-    },
-    byNpcId: { 259181: 'vashnik', 260895: 'shrouded', 260905: 'burning' },
-    defaultAdd: 'shrouded',
-  },
-  64: {
-    arena: 'arena_64.glb',
-    haze: 0x758386, stone: 0xd7e6f5,
-    paving: 3,
-    floor: { tile: 1, stone: 3, blend: 0.23 },
-    primaryFiles: ['boss_explorer.glb'],
-    rimColor: 0xf0c26c,
-    abyssColor: 0x1c1812,
-    models: {
-      nema:    { file: 'boss_explorer.glb', h: 5.2, sink: 0.05, tint: 0xff8c5a, tintI: 0.09 },
-      gebbo:   { file: 'boss_explorer.glb', h: 5.0, sink: 0.05, tint: 0x62d6ff, tintI: 0.09 },
-      epu:     { file: 'boss_explorer.glb', h: 5.0, sink: 0.05, tint: 0xd088ff, tintI: 0.09 },
-      morzahi: { file: 'boss_morzahi.glb',  h: 9.8, sink: 0.1 },
-      statue:  { file: 'add_guard.glb',     h: 4.5, sink: 0.05, tint: 0xffe080, tintI: 0.12 },
-      fish:    { file: 'add_clot.glb',      h: 2.8, sink: 0.05, tint: 0x66ffbb, tintI: 0.12 },
-    },
-    byNpcId: {
-      261835: 'nema', 261848: 'gebbo', 261843: 'epu',
-      261584: 'morzahi', 264706: 'statue', 265670: 'fish',
-    },
-    defaultAdd: 'fish',
-  },
-  69: {
-    arena: 'arena_69.glb',
-    haze: 0x73917a, stone: 0xe1f3d6,
-    primaryFiles: ['boss_sszorak.glb'],
-    rimColor: 0x5cf0a8,
-    abyssColor: 0x0a261f,
-    models: {
-      sszorak: { file: 'boss_sszorak.glb', h: 15.2, sink: 0.2 },
-    },
-    byNpcId: { 257347: 'sszorak' },
-    defaultAdd: 'sszorak',
-  },
-  71: {
-    arena: 'arena_71.glb',
-    haze: 0x86a473, stone: 0xe6edda,
-    pool: [0x3c6529, 0xb8df66],
-    primaryFiles: ['boss_vexhul.glb', 'boss_ithraz.glb'],
-    rimColor: 0x68e8d0,
-    models: {
-      vexhul:    { file: 'boss_vexhul.glb',   h: 14.5, sink: 0.3 },
-      ithraz:    { file: 'boss_ithraz.glb',   h: 14.5, sink: 0.3 },
-      spawn_vex: { file: 'add_spawn_vex.glb', h: 4.2,  sink: 0.05 },
-      spawn_ith: { file: 'add_spawn_ith.glb', h: 4.2,  sink: 0.05 },
-    },
-    byNpcId: { 257361: 'vexhul', 257368: 'ithraz', 264023: 'spawn_vex', 270898: 'spawn_ith' },
-    defaultAdd: 'spawn_vex',
-  },
-  77: {
-    arena: 'arena_77.glb',
-    haze: 0x827a5e, stone: 0xf1eccd,
-    floor: { tile: 14, stone: 5, blend: 0.13 },
-    primaryFiles: ['boss_zuljan.glb', 'boss_malacrass.glb'],
-    rimColor: 0xf0c258,
-    abyssColor: 0x454328,
-    models: {
-      zuljan:     { file: 'boss_zuljan.glb',    h: 11.6, sink: 0.1 },
-      malacrass:  { file: 'boss_malacrass.glb', h: 9.2,  sink: 0.1 },
-      soulcoiler: { file: 'add_soulcoiler.glb', h: 4.6,  sink: 0.05 },
-    },
-    byNpcId: { 257911: 'zuljan', 259854: 'malacrass', 261521: 'soulcoiler' },
-    defaultAdd: 'soulcoiler',
-  },
-  78: {
-    arena: 'arena_ulatek_mythic.glb',
-    haze: 0x648378, stone: 0xc4f2ec,
-    pool: [0x275830, 0xa5ce35],
-    primaryFiles: ['boss_ulatek.glb'],
-    wingCutaway: true,
-    rimColor: 0x4cf0a4,
-    models: {
-      ulatek:    { file: 'boss_ulatek.glb', h: 24.5, sink: 3.2 },
-      rattle:    { file: 'add_rattle.glb',  h: 10.2, sink: 0.8 },
-      guard:     { file: 'add_guard.glb',   h: 6.4,  sink: 0.05 },
-      weak:      { file: 'add_guard.glb',   h: 5.6,  sink: 0.05, tint: 0x72ffa8, tintI: 0.14 },
-      viper:     { file: 'add_rattle.glb',  h: 3.6,  sink: 0.2 },
-      hatchling: { file: 'add_rattle.glb',  h: 2.0,  sink: 0.12, tint: 0x9eff52, tintI: 0.08 },
-      egg:       { file: 'add_egg.glb',     h: 2.5,  sink: 0.2 },
-      wretch:    { file: 'add_guard.glb',   h: 4.4,  sink: 0.05, tint: 0xb8ff4a, tintI: 0.12 },
-    },
-    byNpcId: {
-      257758: 'ulatek', 259555: 'rattle', 267460: 'heart', 264045: 'guard',
-      269200: 'weak', 261915: 'viper', 261874: 'hatchling',
-      263535: 'egg', 271194: 'egg',
-    },
-    defaultAdd: 'wretch',
-  },
-};
 
 // 在同一光照下保留各厅的冷暖差异。原像素场景的动态技能点光源继续工作。
 function sceneLighting(scene, root, cfg) {
@@ -357,60 +204,6 @@ function contactShadows(capacity) {
 
 export function supportsReal3d(bossKey) {
   return Object.prototype.hasOwnProperty.call(BOSS_CONFIGS, bossKey);
-}
-
-async function decodeMaybeGzip(arrayBuffer) {
-  const head = new Uint8Array(arrayBuffer, 0, Math.min(2, arrayBuffer.byteLength));
-  if (head.length === 2 && head[0] === 31 && head[1] === 139 && typeof DecompressionStream === 'function') {
-    const stream = new Blob([arrayBuffer]).stream().pipeThrough(new DecompressionStream('gzip'));
-    return await new Response(stream).arrayBuffer();
-  }
-  return arrayBuffer;
-}
-
-async function fetchGlbBytes(url, signal) {
-  if (glbByteCache.has(url)) return glbByteCache.get(url);
-  if (glbInFlight.has(url)) return await glbInFlight.get(url);
-
-  const task = (async () => {
-    let cache = null;
-    try {
-      if (typeof caches !== 'undefined') cache = await caches.open(CACHE_NAME);
-    } catch {}
-
-    if (cache) {
-      try {
-        const hit = await cache.match(url);
-        if (hit && hit.ok) {
-          const buf = await decodeMaybeGzip(await hit.arrayBuffer());
-          glbByteCache.set(url, buf);
-          return buf;
-        }
-      } catch {}
-    }
-
-    const crossOrigin = /^https?:\/\//i.test(url) && !url.startsWith(location.origin + '/');
-    const resp = await fetch(url, { signal, credentials: crossOrigin ? 'omit' : 'same-origin' });
-    if (!resp.ok) throw new Error(`模型资源加载失败 (${resp.status})`);
-    const raw = await resp.arrayBuffer();
-    if (cache) {
-      try {
-        await cache.put(url, new Response(raw.slice(0), {
-          headers: { 'Content-Type': resp.headers.get('Content-Type') || 'model/gltf-binary' },
-        }));
-      } catch {}
-    }
-    const buf = await decodeMaybeGzip(raw);
-    glbByteCache.set(url, buf);
-    return buf;
-  })();
-
-  glbInFlight.set(url, task);
-  try {
-    return await task;
-  } finally {
-    glbInFlight.delete(url);
-  }
 }
 
 function createGlowTexture() {
@@ -663,8 +456,7 @@ export async function attachReal3dSkin(engine, scanned, {
   const loader = new GLTFLoader();
   const glowTex = createGlowTexture();
 
-  const urlFor = (filename) =>
-    (assetMap && typeof assetMap[filename] === 'string' && assetMap[filename]) || `${base}${filename}?v=${assetVersion(filename)}`;
+  const urlFor = filename => modelUrl(filename, assetMap, base);
 
   const parsedMap = new Map();
   async function loadGlb(filename) {
@@ -676,14 +468,16 @@ export async function attachReal3dSkin(engine, scanned, {
     return gltf;
   }
 
-  // Stage 1 (blocking, ~1.5-3.5 MB): load ONLY arena + primary boss(es) so scene appears fast!
-  const stage1Files = [...new Set([cfg.arena, ...(cfg.primaryFiles || [])])];
+  // 首帧只等本团实际使用的角色，避免先露脸方块人再换装。
+  const heroKeys = scanned.raiderEntries.map(({playerId}, i) =>
+    heroKeyForSpec(B.spec?.[playerId], engine.kind(playerId), i));
+  const stage1Files = [...new Set([cfg.arena, ...cfg.primaryFiles, ...heroKeys.map(key => HERO_DEFS[key].file)])];
   let stage1Done = 0;
-  onProgress?.(`正在加载 12.2 实景殿堂与首领 (0/${stage1Files.length})…`);
+  onProgress?.(`正在加载场地、首领和队员 (0/${stage1Files.length})…`);
   await Promise.all(stage1Files.map(async (fname) => {
     await loadGlb(fname);
     stage1Done++;
-    onProgress?.(`正在加载 12.2 实景殿堂与首领 (${stage1Done}/${stage1Files.length})…`);
+    onProgress?.(`正在加载场地、首领和队员 (${stage1Done}/${stage1Files.length})…`);
   }));
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
@@ -924,8 +718,8 @@ export async function attachReal3dSkin(engine, scanned, {
   // --- 3. Raiders: build immediately if already cached, else stream in Stage 2! ---
   const roleColors = [0x4cc9ff, 0xff9f43, 0xc77dff, 0x3ee68a];
   const ringGeo = new THREE.RingGeometry(0.86, 1.08, 28).rotateX(-Math.PI / 2);
+  let disposed = false;
   const raiderSlots = [];
-  const heroKeysUsed = new Set();
 
   function attachHeroActorToSlot(slot, gltf) {
     if (slot.actor || disposed) return;
@@ -947,12 +741,9 @@ export async function attachReal3dSkin(engine, scanned, {
 
   scanned.raiderEntries.forEach((entry, idx) => {
     const role = engine.kind(entry.playerId);
-    const specId = B.spec?.[entry.playerId];
-    const hKey = heroKeyForSpec(specId, role, idx);
-    heroKeysUsed.add(hKey);
+    const hKey = heroKeys[idx];
     const slot = { idx, playerId: entry.playerId, role, hKey, actor: null, voxelGroup: entry.group, shadow: entry.shadow };
-    const cachedGltf = parsedMap.get(HERO_DEFS[hKey].file);
-    if (cachedGltf) attachHeroActorToSlot(slot, cachedGltf);
+    attachHeroActorToSlot(slot, parsedMap.get(HERO_DEFS[hKey].file));
     raiderSlots.push(slot);
   });
 
@@ -967,7 +758,6 @@ export async function attachReal3dSkin(engine, scanned, {
   let elapsedSec = 0;
   let frameToken = 0;
   let lastSyncedToken = -1;
-  let disposed = false;
 
   const origToneMapping = renderer.toneMapping;
   const origExposure = renderer.toneMappingExposure;
@@ -1003,9 +793,8 @@ export async function attachReal3dSkin(engine, scanned, {
   }
   applyModeState();
 
-  // Stage 2 (background non-blocking stream): load adds + 9 hero models progressively without blocking first frame!
+  // 其余出场单位在后台解码。
   const bgAddFiles = [...new Set(Object.values(cfg.models).map(m => m.file))].filter(f => !parsedMap.has(f));
-  const bgHeroKeys = [...heroKeysUsed];
 
   let missingModels = false;
   const bgLoads = [
@@ -1019,20 +808,6 @@ export async function attachReal3dSkin(engine, scanned, {
       } catch (err) {
         missingModels = true;
         if (!signal?.aborted) console.warn('背景小怪模型加载跳过:', fname, err);
-      }
-    }),
-    ...bgHeroKeys.map(async (hKey) => {
-      try {
-        const gltf = await loadGlb(HERO_DEFS[hKey].file);
-        if (disposed) return;
-        for (const slot of raiderSlots) {
-          if (slot.hKey === hKey) attachHeroActorToSlot(slot, gltf);
-        }
-        applyModeState();
-        onAsyncReady?.();
-      } catch (err) {
-        missingModels = true;
-        if (!signal?.aborted) console.warn('背景英雄模型加载跳过:', hKey, err);
       }
     }),
   ];

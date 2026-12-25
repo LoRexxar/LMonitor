@@ -18,6 +18,7 @@ from botend.services.raid_replay_catalog import (
 LIVE_CATALOG = CATALOG.with_name('raid_replay_live.json')
 LIGHT_CATALOG = CATALOG.with_name('raid_replay_light.json')
 COURSES = CATALOG.with_name('raid_replay_cycles.json')
+VOICES = CATALOG.with_name('raid_replay_voices.json')
 
 
 def raid3d_assets():
@@ -52,7 +53,11 @@ def catalog(*, clips_only=False):
         playback(groups, config)
     except (ValueError, KeyError, TypeError, AttributeError, IndexError):
         raise Http404 from None
-    attach_live(groups, config, manifest)
+    try:
+        voices = {} if clips_only else json.loads(VOICES.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        voices = {}
+    attach_live(groups, config, manifest, voices)
     attach_light(groups, light)
     return groups
 
@@ -104,7 +109,7 @@ def media(request, digest):
     for group in groups:
         for boss in group["bosses"]:
             live = boss.get("live", {})
-            sources = (*boss["films"].values(), *boss.get("light", {}).values(),
+            sources = (*boss["films"].values(), *boss.get("light", {}).values(), *boss.get("voices", {}).values(),
                        live.get("full", ""), live.get("lesson", ""), live.get("quiet", ""))
             for url in sources:
                 if url.endswith((f"-{digest}.mp4", f"-{digest}.m4a")):

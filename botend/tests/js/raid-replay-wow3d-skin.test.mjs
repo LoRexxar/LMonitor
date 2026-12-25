@@ -38,9 +38,42 @@ test('团员、探险者和小怪的三角形与顶点顺序匹配，避免整�
   }
 });
 
+const models = await readFile(new URL('models.js', root), 'utf8');
+test('冷启合并模型请求，邻场只低优先级预取场地和首领，切换后不继承取消信号', async () => {
+  const requests = [];
+  const data = new Uint32Array([0x46546c67, 2, 12]).buffer;
+  const { warmModels, fetchGlbBytes } = await import(
+    'data:text/javascript;base64,' + Buffer.from(models).toString('base64')
+  );
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, { priority, signal }) => {
+      requests.push([url, priority]);
+      await Promise.resolve();
+      signal.throwIfAborted();
+      return new Response(data);
+    };
+    const old = new AbortController();
+    const pending = warmModels(78, {}, '/', old.signal);
+    old.abort();
+    const current = new AbortController();
+    await Promise.all([pending, warmModels(78, {}, '/', current.signal),
+      fetchGlbBytes('/boss_ulatek.glb?v=v2', current.signal)]);
+    assert.equal(requests.filter(([url]) => url.startsWith('/boss_ulatek')).length, 2);
+    const start = requests.length;
+    await warmModels(41, {}, '/', current.signal, true);
+    assert.deepEqual(requests.slice(start), [['/arena_41.glb?v=v3', 'low'], ['/boss_nekzali.glb?v=v2', 'low']]);
+    await warmModels(41, {}, '/', current.signal);
+    assert.equal(requests.length, start + 2);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 const skinSrc = (await readFile(new URL('wow3d-skin.js', root), 'utf8'))
   .replace(/import \* as THREE from '\.\/three\.module\.min\.js';/, 'const THREE = {};')
   .replace(/import \{ GLTFLoader \} from '\.\/GLTFLoader\.js';/, 'const GLTFLoader = class {};')
+  .replace(/import .* from '\.\/models\.js[^']*';/, () => models)
   .replace(/import \* as SkeletonUtils from '\.\/SkeletonUtils\.js';/, 'const SkeletonUtils = {};');
 const { supportsReal3d, scanVoxelScene, actionTimeline, alignArena } = await import(
   'data:text/javascript;base64,' + Buffer.from(skinSrc + '\nexport { actionTimeline, alignArena };').toString('base64')

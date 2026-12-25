@@ -1,4 +1,4 @@
-import {mount} from './player.js?v=live25';
+import {mount} from './player.js?v=live26';
 import {
   Output, Mp4OutputFormat, BufferTarget, CanvasSource, EncodedAudioPacketSource,
   Input, BlobSource, MP4, EncodedPacketSink, canEncodeVideo,

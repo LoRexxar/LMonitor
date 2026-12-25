@@ -324,7 +324,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     if (skin) return skin;
     if (skinLoading) return skinLoading;
     skinLoading = (async () => {
-      skinMod ??= await import('./wow3d-skin.js?v=live25');
+      skinMod ??= await import('./wow3d-skin.js?v=live26');
       if (!skinMod.supportsReal3d(boss.k)) throw new Error('该首领暂未配置实景模型');
       const scanned = skinMod.scanVoxelScene(engine, baseSceneChildren);
       const attached = await skinMod.attachReal3dSkin(engine, scanned, {
@@ -1236,18 +1236,11 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     engine.G.outputMovie = true;
     engine.G.running = false;
     if (style === 'real3d') {
-      try {
-        await ensureSkin(onProgress);
-        if (exporting && !signal.aborted) {
-          await skin.readyAll;
-          if (skin?.missingModels) throw Error('场景模型未加载完整');
-        }
-      } catch (err) {
-        if (exporting) throw err;
-        if (signal.aborted) return;
-        console.warn('实景 3D 初始化失败，已回退像素版', err);
-        style = 'pixel';
-        onStyle?.('pixel', '实景 3D 模型暂不可用，已切回像素版');
+      await ensureSkin(onProgress);
+      if (signal.aborted) return;
+      if (exporting) {
+        await skin.readyAll;
+        if (skin?.missingModels) throw Error('场景模型未加载完整');
       }
     }
     syncStyleButton(false);

@@ -9,10 +9,23 @@
   const root = document.querySelector('.raid-guide');
   const $ = (s) => root.querySelector(s),
     movie = $('video'),
-    audio = $('#raidAudio'),
     quality = $('#quality'),
     list = $('#list'),
     range = $('#seek');
+  // 所有镜头、章节、练习共用原时间线。分速音轨已按目标时长混好，原生播放器用 1 倍速。
+  let audioScale = 1;
+  const audio = new Proxy($('#raidAudio'), {
+    get(track, key) {
+      const value = track[key];
+      if (key === 'currentTime' || key === 'duration' || key === 'playbackRate') return value * audioScale;
+      return typeof value === 'function' ? value.bind(track) : value;
+    },
+    set(track, key, value) {
+      track[key] = key === 'currentTime' || key === 'playbackRate' ? value / audioScale : value;
+      return true;
+    },
+  });
+  for (const track of [movie, audio]) track.preservesPitch = true;
   const raid = $('#raid'),
     difficulty = $('#difficulty'),
     player = $('.player');
@@ -240,6 +253,7 @@
     if (source.error) return reloadVideo();
     const request = source;
     request.run = true;
+    if (request.boot) return;
     if (v.readyState < 3 || v.seeking) buffering();
     v.play().catch((e) => {
       if (source !== request || e.name === 'AbortError') return;
@@ -335,10 +349,78 @@
   const host = $('#raidScene');
   let scene = null, source = null, savedRate = null, statusTimer;
   let sceneStyle = 'real3d';
-  function liveAudioUrl(m = mode) {
+  const failedVoices = new Set();
+  function voiceUrl(m, rate) {
+    const url = boss?.voices?.[Math.round(rate * 100)];
+    return !m && narration && !failedVoices.has(url) ? url : null;
+  }
+  function liveAudioUrl(m = mode, rate = +$('#rate').value) {
     if (!boss?.live) return '';
-    if (!m) return !narration && boss.live.quiet ? boss.live.quiet : boss.live.lesson;
+    if (!m) return voiceUrl(m, rate) || (!narration && boss.live.quiet ? boss.live.quiet : boss.live.lesson);
     return quality.value === 'light' && boss.light?.audio || boss.live.full;
+  }
+  function selectAudio(m) {
+    const rate = +$('#rate').value;
+    audioScale = voiceUrl(m, rate) ? rate : 1;
+    audio.preload = 'auto';
+    audio.src = liveAudioUrl(m, rate);
+    audio.playbackRate = rate;
+  }
+  // 手动选视频时以画面为时钟。分速配音真正起播才静音内嵌声道，卡顿时立刻交还。
+  let filmVoice = null;
+  function stopFilmVoice() {
+    if (!filmVoice) return;
+    filmVoice = null;
+    movie.muted = audio.muted;
+    releaseMedia(audio);
+  }
+  function syncFilmVoice() {
+    if (scene || preparing || !source || source.boot) return;
+    const rate = +$('#rate').value;
+    const url = voiceUrl(mode, rate);
+    if (filmVoice && filmVoice.url !== url) stopFilmVoice();
+    if (!url || movie.paused || movie.seeking || movie.readyState < 3) return;
+    if (!filmVoice) {
+      filmVoice = {url};
+      selectAudio(mode);
+    }
+    if (!audio.seeking && Math.abs(audio.currentTime - movie.currentTime) > .14 * rate)
+      audio.currentTime = movie.currentTime;
+    if (audio.paused && !audio.ended) {
+      const active = filmVoice;
+      audio.play().catch(error => {
+        if (filmVoice !== active || error.name === 'AbortError') return;
+        failedVoices.add(url);
+        stopFilmVoice();
+      });
+    }
+  }
+  for (const event of ['pause', 'waiting', 'seeking', 'ended']) {
+    movie.addEventListener(event, () => {
+      if (filmVoice) audio.pause();
+    });
+  }
+  for (const event of ['playing', 'timeupdate', 'ratechange']) movie.addEventListener(event, syncFilmVoice);
+  audio.addEventListener('playing', () => {
+    if (!filmVoice || audio.paused) return;
+    syncFilmVoice();
+    if (filmVoice) movie.muted = true;
+  });
+  audio.addEventListener('waiting', () => {
+    if (filmVoice) movie.muted = audio.muted;
+  });
+  audio.addEventListener('error', () => {
+    if (!filmVoice || !audio.error) return;
+    failedVoices.add(filmVoice.url);
+    stopFilmVoice();
+  });
+  function restoreNarration(request) {
+    const bad = voiceUrl(mode, +$('#rate').value);
+    if (!scene || !bad) return false;
+    failedVoices.add(bad);
+    loadFilm(request.loaded ? v.currentTime : request.at, request.run, true);
+    notice('分速音轨暂不可用，已切至原旁白');
+    return true;
   }
   function syncRenderButtons(live = !!scene) {
     setBtn('#filmView', !live);
@@ -372,7 +454,7 @@
     if (message.textContent !== text) message.textContent = text;
     retry.hidden = !problem && !(source?.slow && !preparing && !scene);
     cancel.hidden = !preparing && !(source?.slow && scene);
-    cancel.textContent = preparing ? '取消' : '返回视频';
+    cancel.textContent = source?.boot ? '切换视频' : preparing ? '取消' : '返回视频';
     player.setAttribute('aria-busy', String(!!text && !problem));
   }
   function buffered() {
@@ -448,6 +530,7 @@
     if (request !== source || !request.waiting) return;
     if (v.readyState >= 3 && !v.seeking && (v.paused || v.currentTime !== request.waitAt)) return buffered();
     if (lighterMovie(request) || useRelay(request)) return;
+    if (restoreNarration(request)) return;
     if (scene) return fallback(scene, '音轨加载超时');
     request.at = v.currentTime;
     request.loaded = request.run = false;
@@ -461,7 +544,8 @@
     // 超时已交给用户重试，迟到的错误不能再切换片源或隐藏重试按钮。
     if (!source || source.error) return;
     if (useRelay(source)) return;
-    if (scene) return fallback(scene, '练习音轨加载失败');
+    if (restoreNarration(source)) return;
+    if (scene) return fallback(scene, '音轨加载失败');
     if (source.light) {
       const {loaded, at, run} = source;
       quality.value = 'original';
@@ -483,7 +567,7 @@
   }
   retry.onclick = reloadVideo;
   cancel.onclick = () => {
-    if (preparing) cancelPreparation();
+    if (preparing) leavePreparation();
     else if (scene) returnToVideo();
   };
 
@@ -505,11 +589,13 @@
     if (!active) desc(true);
   }
   function destroyScene() {
+    stopFilmVoice();
     cancelPreparation();
     clearTimeout(waitTimer);
     training(false);
     const old = scene;
     scene = null;
+    movie.style.visibility = '';
     if (!old) return;
     try { old.engine?.destroy(); } catch { /* 即使引擎清理失败也恢复视频 */ }
     old.controller.abort();
@@ -517,7 +603,6 @@
     releaseMedia(audio);
     host.replaceChildren();
     host.hidden = true;
-    v.style.visibility = '';
     notice();
   }
 
@@ -556,10 +641,14 @@
     if ($('#practiceMode')) $('#practiceMode').disabled = false;
     showStatus();
   }
-  function stopPreparation(owner, reason) {
-    if (owner !== preparing) return;
+  function leavePreparation(reason) {
+    const boot = source?.boot;
     cancelPreparation();
-    notice(reason + '，已保留视频');
+    if (boot) loadFilm(movie.currentTime, source.run, false);
+    if (reason) notice(reason + (boot ? '，已切换到视频' : '，已保留视频'));
+  }
+  function stopPreparation(owner, reason) {
+    if (owner === preparing) leavePreparation(reason);
   }
   // 初始化时视频仍可播放和拖动。以切换瞬间的实际播放时间定位，不能沿用点击时的章节。
   function battleTime() {
@@ -568,6 +657,52 @@
     const fraction = (v.currentTime - r.a - r.h) / teachingSpan(r);
     return scene?.engine.lessonTime?.(r,idx,v.currentTime) ??
       r.s + (r.e - r.s) * Math.min(1, Math.max(0, fraction));
+  }
+  const sceneModule = name => new URL(name, new URL(host.dataset.module, location.href)).href;
+  const warmed = new Set();
+  function warmScene(owner, style) {
+    const base = host.dataset.assets;
+    const key = boss.k, difficulty = current.difficulty;
+    const {signal} = owner.controller;
+    // 在轨迹返回前拉起本场依赖，避免逐层等待动态导入。
+    const modules = ['three.module.min.js', 'three.core.min.js',
+      difficulty + '-' + key + '.js?v=' + ([50, 78].includes(key) ? 'live24' : 'live10')];
+    if (key === 78) {
+      modules.push('ultrax.js?v=live25');
+      if (difficulty === 'mythic' && boss.cycles) modules.push('ultrax-director.js?v=live25');
+    }
+    if (style === 'real3d') {
+      modules.push('wow3d-skin.js?v=live26', 'GLTFLoader.js', 'SkeletonUtils.js');
+      import(sceneModule('models.js?v=live26')).then(({warmModels}) =>
+        warmModels(key, raid3dAssetMap, base, signal)).catch(() => {});
+    }
+    for (const name of modules) {
+      if (warmed.has(name)) continue;
+      const link = document.createElement('link');
+      link.rel = 'modulepreload';
+      link.href = sceneModule(name);
+      document.head.append(link);
+      warmed.add(name);
+    }
+  }
+
+  function warmNeighbor(owner) {
+    const next = bosses[(bosses.indexOf(boss) + 1) % bosses.length];
+    if (!next?.live || next === boss || sceneStyle !== 'real3d') return;
+    const {signal} = owner.controller;
+    const idle = () => {
+      const network = navigator.connection;
+      if (owner !== scene || signal.aborted || document.hidden || sceneStyle !== 'real3d' ||
+          network?.saveData || /^(slow-)?[23]g$/.test(network?.effectiveType) ||
+          source?.waiting || v.seeking || v.readyState < 3) return;
+      import(sceneModule('models.js?v=live26')).then(({warmModels}) =>
+        warmModels(next.k, raid3dAssetMap, host.dataset.assets, signal, true)).catch(() => {});
+    };
+    setTimeout(() => {
+      if (signal.aborted) return;
+      if (window.requestIdleCallback) window.requestIdleCallback(idle);
+      else idle();
+    }, 2500);
   }
   async function mountScene(targetStyle = sceneStyle, { openPicker = false, forceFull = false } = {}) {
     const desiredStyle = targetStyle === 'pixel' ? 'pixel' : 'real3d';
@@ -584,6 +719,7 @@
     }
     if (preparing || !boss.live) return;
     const targetMode = forceFull || !boss.films.lesson ? 1 : mode;
+    stopFilmVoice();
     const startChapter = idx;
     const owner = {phase:'正在加载战斗轨迹和音轨…', controller:new AbortController()};
     preparing = owner;
@@ -596,8 +732,8 @@
     owner.timer = setTimeout(() => stopPreparation(owner, '3D 场景初始化超时'), desiredStyle === 'real3d' ? 60000 : 30000);
     try {
       // 音轨按当前模式选择：机制教学用讲解/无旁白音轨，完整录像/模拟用全程音轨。
-      audio.preload = 'auto';
-      audio.src = liveAudioUrl(targetMode);
+      warmScene(owner, desiredStyle);
+      selectAudio(targetMode);
       const [{mount}, tracks] = await Promise.all([
         import(host.dataset.module),
         fetch(boss.live.data, {signal:owner.controller.signal, credentials:'omit'}),
@@ -717,6 +853,7 @@
       loadFilm(at, !openPicker && wasPlaying, true, true);
       owner.engine.activate();
       owner.ready = true;
+      warmNeighbor(owner);
       syncModeButtons();
     } catch {
       if (owner === preparing) stopPreparation(owner, '3D 场景加载失败');
@@ -731,7 +868,7 @@
   if ($('#pixelView')) $('#pixelView').onclick = () => mountScene('pixel');
   if ($('#practiceMode')) $('#practiceMode').onclick = () => mountScene(sceneStyle, { openPicker: true, forceFull: true });
   $('#filmView').onclick = () => {
-    cancelPreparation();
+    if (preparing) return leavePreparation();
     if (scene) returnToVideo();
   };
   quality.onchange = () => {
@@ -740,7 +877,9 @@
     else if (source) loadFilm(source.loaded ? v.currentTime : source.at, playing());
   };
   function loadFilm(t = 0, run = false, live = !!scene, reuse = false, boot = false) {
+    stopFilmVoice();
     const restart = !!preparing;
+    const startingScene = boot || (restart && source?.boot);
     cancelPreparation();
     clearTimeout(waitTimer);
     if (scene?.ready) scene.engine.navigate();
@@ -762,24 +901,26 @@
     download.setAttribute('aria-label', download.title);
     quality.hidden = !live && !boss.light?.[variant];
     const light = !live && !quality.hidden && quality.value === 'light';
-    const request = { run, at:t, light };
+    const request = { run, at:t, light, boot:startingScene };
     source = request;
     const locked = savedRate !== null;
     $('#teach').disabled = $('#full').disabled = $('#sync').disabled = locked;
     syncRenderButtons(live);
-    if (!live) {
-      v.preload = boot && !run ? 'metadata' : 'auto';
+    if (startingScene) {
+      // 冷启动没有旧画面可保留，只加载场景和音轨。空视频仅暂存章节定位。
+      releaseMedia(movie);
+      movie.style.visibility = 'hidden';
+      $('.play').hidden = true;
+    } else if (!live) {
+      movie.style.visibility = '';
+      v.preload = 'auto';
       if (!reuse) v.src = (light ? boss.light : boss.films)[variant];
-    } else {
-      const nextAudio = liveAudioUrl(mode);
-      if (!reuse && nextAudio && v.src !== nextAudio) {
-        v.src = nextAudio;
-        v.preload = 'auto';
-      }
+    } else if (!reuse && v.src !== liveAudioUrl(mode)) {
+      selectAudio(mode);
     }
-    if (t > 0 || reuse) v.currentTime = t;
+    if (t > 0 || reuse || startingScene) v.currentTime = t;
     v.playbackRate = Number($('#rate').value);
-    if (boot || live || (reuse && !v.seeking && v.readyState >= 3)) showStatus();
+    if (startingScene || live || (reuse && !v.seeking && v.readyState >= 3)) showStatus();
     else buffering();
     syncScene();
     if (request !== source) return;
@@ -984,12 +1125,12 @@
     dismissFilm.textContent = '取消生成';
     report('正在加载视频编码器…');
     try {
-      const {exportMovie} = await import(new URL('./export.js?v=live25', new URL(host.dataset.module,location.href)));
+      const {exportMovie} = await import(new URL('./export.js?v=live26', new URL(host.dataset.module,location.href)));
       signal.throwIfAborted();
       const blob = await exportMovie({
         boss, difficulty: current.difficulty, mode, signal, report,
         assetBase: host.dataset.assets, assetMap: raid3dAssetMap,
-        audioUrl: mode ? boss.live.full : liveAudioUrl(),
+        audioUrl: mode ? boss.live.full : liveAudioUrl(0, 1),
       });
       if (signal.aborted) return;
       movieURL = URL.createObjectURL(blob);
@@ -1233,7 +1374,7 @@
     if (!muted) lastVolume = value;
     for (const media of [movie, audio]) {
       media.volume = value / 100;
-      media.muted = muted;
+      media.muted = muted || (media === movie && !!filmVoice && !audio.paused && audio.readyState >= 3);
     }
     soundLevel.value = value;
     soundLevel.style.setProperty('--done', value + '%');
@@ -1260,13 +1401,19 @@
   $('#expand').onclick = expand;
   $('#rate').onchange = (e) => {
     if (savedRate !== null) e.target.value = '1';
-    v.playbackRate = +e.target.value;
+    const speed = +e.target.value;
+    if (scene && !mode && narration && boss.voices && speed !== v.playbackRate) {
+      loadFilm(v.currentTime, playing(), true);
+    } else {
+      v.playbackRate = speed;
+      if (preparing && !mode && narration && boss.voices) selectAudio(mode);
+    }
   };
   function onMedia(events, handler) {
     for (const media of [movie, audio]) {
       for (const type of events.split(' ')) {
         media.addEventListener(type, () => {
-          if (v === media && source) handler();
+          if (v === media && source && !source.boot) handler();
         });
       }
     }

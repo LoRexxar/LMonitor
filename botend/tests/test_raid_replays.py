@@ -71,12 +71,31 @@ class RaidReplaysTests(SimpleTestCase):
                             self.assertNotEqual(boss[name][variant], old[name][variant])
                         self.assertEqual(boss[name]["full"], old[name]["full"])
                     self.assertEqual(boss["live"]["data"], old["live"]["data"])
+                    self.assertNotIn("voices", old)
+                    self.assertEqual(set(boss["voices"]), {"50", "75", "100", "125", "150", "200"})
+                    for rate, url in boss["voices"].items():
+                        self.assertTrue(url.startswith(boss["live"]["lesson"].rsplit("/", 1)[0] + f"/voice-{rate}-"))
                     if key == ("mythic", 78):
                         for transition in (76.874, 145.413, 173, 284, 294.431, 432.109, 583.616):
                             self.assertTrue(any(r["s"] <= transition < r["e"] for r in rows))
                         self.assertEqual(len(boss["cycles"]), 5)
         self.assertTrue({(diff, k) for diff in ("heroic", "mythic")
                          for k in (41, 50, 59, 64, 69, 71, 77, 78)} <= inspected)
+
+    def test_voice_tracks_require_the_same_lesson_and_a_known_speed(self):
+        manifest = json.loads(raid_replays.VOICES.read_bytes())
+        track = manifest["venomous-abyss/mythic/78"]
+
+        def voices():
+            with patch.object(raid_replays, "VOICES") as data:
+                data.read_bytes.return_value = json.dumps(manifest).encode()
+                return next(b for g in raid_replays.catalog() if g["difficulty"] == "mythic"
+                            for b in g["bosses"] if b["k"] == 78).get("voices", {})
+
+        track["rates"] = {"100": DIGEST, "999": DIGEST, "200": "../invalid"}
+        self.assertEqual(set(voices()), {"100"})
+        track["source"] = "0" * 64
+        self.assertFalse(voices())
 
     def test_arena_materials_have_visible_color(self):
         """透明通道不能让场地贴图转码后丢失整张颜色。"""

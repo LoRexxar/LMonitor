@@ -93,12 +93,13 @@ def playback(groups, config):
     return groups
 
 
-def attach_live(groups, config, manifest):
+def attach_live(groups, config, manifest, voices=None):
     """仅启用与已验证视频坐标一致且四项齐全的实时资源。"""
     base = public_base(config)
     for group in groups:
         for boss in group["bosses"]:
             boss.pop("live", None)
+            boss.pop("voices", None)
             identity = f"{group['raid']}/{group['difficulty']}/{boss['k']}"
             assets = manifest.get(identity) if isinstance(manifest, dict) else None
             if not isinstance(assets, dict):
@@ -113,6 +114,19 @@ def attach_live(groups, config, manifest):
                 urls[kind] = f"{base}/{key}"
             else:
                 boss["live"] = urls
+                # 分速音轨与阶段讲稿同时换版，兼容没有分速音轨的旧特写。
+                track = voices.get(identity) if isinstance(voices, dict) else None
+                if not boss.get("cycles") or not isinstance(track, dict):
+                    continue
+                source, rates = track.get("source"), track.get("rates")
+                if not isinstance(rates, dict) or assets["lesson"] != f"raid-replays/{identity}/lesson-{source}.m4a":
+                    continue
+                boss["voices"] = {
+                    speed: f"{base}/raid-replays/{identity}/voice-{speed}-{digest}.m4a"
+                    for speed, digest in rates.items()
+                    if speed in ("50", "75", "100", "125", "150", "200")
+                    and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                }
 
 
 def attach_light(groups, digests):
