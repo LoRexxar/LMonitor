@@ -12,6 +12,21 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
     const priority = {fail:0,warn:1,pass:2,recorded:3};
     const severity = {critical:0,important:1,info:2};
     const tones = {fail:'#fb7185',warn:'#fbbf24',pass:'#5eead4',recorded:'#38bdf8'};
+    const checks = new Map(rules.map(rule => [rule.id,rule.check_type]));
+    // 只标记有明确玩家目标的个人判定。未驱散的目标不等同于负责驱散的人。
+    const failures = new Map();
+    if ($('with-scene')) for (const event of events) {
+        if (event.status !== 'fail' || event.targets.length !== 1) continue;
+        const actor = actors.get(event.targets[0]), type = checks.get(event.rule_id);
+        if (actor?.family !== 'Player' || !['avoidable_damage','dispel'].includes(type)) continue;
+        failures.set(event, {actor, text:type === 'dispel' ? '未驱散' : '失误'});
+    }
+    function playerTag(actor) {
+        const tag = element('b',actor.name,'mech-player');
+        tag.style.color = actor.color || '#fff';
+        if (actor.lightPlate) tag.classList.add('light');
+        return tag;
+    }
     let filtered = [], longest = 0, focused = null, focusedRow = null, releaseFocus = 0, activeKey = '';
     let rows = new Map(), listDirty = true;
 
@@ -58,7 +73,14 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
         content.append(element('strong',event.title),statusBadge(event));
         const units = [...new Set([event.source_id,event.target_id])].map(id => actors.get(id)?.name)
             .filter(name => name && name !== '未知');
-        if (units.length) content.append(element('p',units.join(' → '),'mech-units'));
+        const failure = failures.get(event);
+        if (failure) {
+            const line = element('p','','mech-units');
+            const source = actors.get(event.source_id);
+            if (source && source !== failure.actor && source.name !== '未知') line.append(source.name+' → ');
+            line.append(playerTag(failure.actor));
+            content.append(line);
+        } else if (units.length) content.append(element('p',units.join(' → '),'mech-units'));
         if (event.detail) content.append(element('p',event.detail));
         const actions = element('div','','replay-event-actions');
         const locate = element('button','定位');
@@ -226,6 +248,7 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
             const visible = active.slice(0,6).map(event => {
                 const label = element('span',event.title,'mech-now');
                 label.append(statusBadge(event));
+                if (failures.has(event)) label.append(playerTag(failures.get(event).actor));
                 return label;
             });
             if (active.length > visible.length) visible.push(element('small','另有 '+(active.length-visible.length)+' 条'));
@@ -235,7 +258,7 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
                 const prior = current.get(event.rule_id);
                 if (!prior || priority[event.status] < priority[prior.status]) current.set(event.rule_id,event);
             }
-            stageBar.replaceChildren(...[...current.values()].slice(0,6).map(event => {
+            stageBar.replaceChildren(...[...current.values()].sort((a,b)=>priority[a.status]-priority[b.status]).slice(0,6).map(event => {
                 const label = element('span',event.title,'mech-now');
                 label.dataset.ruleId = event.rule_id;
                 const dismiss = element('button','×');
@@ -245,7 +268,13 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
                     chips.get(event.rule_id).focus({preventScroll:true});
                     setRuleEnabled(event.rule_id,false);
                 };
-                label.append(statusBadge(event),dismiss);
+                label.append(statusBadge(event));
+                if (failures.has(event)) {
+                    const players = new Set(active.filter(e => e.rule_id===event.rule_id && failures.has(e))
+                        .map(e => failures.get(e).actor));
+                    for (const actor of players) label.append(playerTag(actor));
+                }
+                label.append(dismiss);
                 return label;
             }));
             stageBar.hidden = !active.length;
@@ -358,7 +387,7 @@ window.CombatReplayMechanics = function ({data, duration, actors, query, precise
         }
     }
     return {
-        activeAt, update, draw, setLinked,
+        activeAt, update, draw, setLinked, failures,
         share(params) {
             if (ruleControl.value) params.set('mech',ruleControl.value);
             else for (const id of disabledRules) params.append('mechOff',id);

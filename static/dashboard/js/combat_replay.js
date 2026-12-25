@@ -83,6 +83,15 @@
         tabs[0].focus({preventScroll:true});
     });
     const actors = new Map(data.actors.map(a => [a.id,a]));
+    // 保持原始职业色，按相对亮度为名字选择底色，避免白字和深色职业名消失。
+    if ($('with-scene')) for (const actor of actors.values()) {
+        if (actor.family !== 'Player' || !/^#[0-9a-f]{6}$/i.test(actor.color)) continue;
+        const [r,g,b] = actor.color.slice(1).match(/../g).map(hex => {
+            const c = parseInt(hex,16)/255;
+            return c <= .04045 ? c/12.92 : ((c+.055)/1.055)**2.4;
+        });
+        actor.lightPlate = .2126*r+.7152*g+.0722*b < .18;
+    }
     const playerAnchors = new Map(Object.entries(data.player_anchors).map(([id,p]) => [Number(id),p]));
     const bossAnchors = new Map(Object.entries(data.boss_anchors || {}).map(([id,p]) => [Number(id),p]));
     const bossWindows = new Map();
@@ -956,7 +965,9 @@
             viewCamera, sceneHits, candidates, points} = renderScene(ctx,w,h,time,current,selectedId,compareId,activeMechanics,view);
         if (showingScene) {
             try {
-                scene.paint({time, points:candidates.filter(p => view.visible(actors.get(p.id))),
+                scene.paint({time, points:candidates.filter(p => view.visible(actors.get(p.id)) ||
+                        activity.selectedPlayers.has(p.id) || p.id===selectedId || p.id===compareId),
+                    selectedPlayers:activity.selectedPlayers, activeMechanics, failures:mechanics.failures,
                     selectedId, compareId, layers, effects:view.effects, w, h, dpr, ready:!!current});
             } catch (err) {
                 console.warn('三维渲染中断', err);
@@ -1798,11 +1809,13 @@
             const track = await response.json();
             signal.throwIfAborted();
             const renderer = await module.createScene({
-                actors, track, signal, progress,
+                actors, track, duration:data.duration, signal, progress,
                 redraw() { if (showingScene && !playing) draw(); },
                 select(id) { actorSelect.value = String(id); draw(); },
                 jump(t, id) {
                     stop();
+                    if (!layers.mechanics) $('show-mechanics').click();
+                    setLoop(null);
                     if (id) actorSelect.value = String(id);
                     seek(t);
                 },
