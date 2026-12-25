@@ -2,7 +2,7 @@
 {% block title %}{{ fight.name }} · 战斗回放{% endblock %}
 {% block assets %}
 <link rel="stylesheet" href="{% static 'dashboard/css/combat_logs.css' %}?v=event-timeline"><link rel="stylesheet" href="{% static 'dashboard/css/combat_replay.css' %}?v=replay-ux-v5"><link rel="stylesheet" href="{% static 'dashboard/css/combat_theme.css' %}?v=oss-images2"><script defer src="{% static 'dashboard/js/combat_replay_state.js' %}?v=frame-clock1"></script><script defer src="{% static 'dashboard/js/combat_replay_cast_axis.js' %}?v=frame-clock1"></script><script defer src="{% static 'dashboard/js/combat_replay_activity.js' %}?v=ptr-waves1"></script><script defer src="{% static 'dashboard/js/combat_replay_mechanics.js' %}?v=ptr-waves2"></script><script defer src="{% static 'dashboard/js/combat_replay_export.js' %}?v=frame-clock1"></script><script defer src="{% static 'dashboard/js/combat_replay.js' %}?v=ulatek-1"></script>
-{% if fight.scene3d %}<link rel="stylesheet" href="{% static 'dashboard/css/combat_replay_3d.css' %}?v=ulatek-1">{% endif %}
+{% if fight.scene3d %}<link rel="stylesheet" href="{% static 'dashboard/css/combat_replay_3d.css' %}?v=ulatek-2">{% endif %}
 {% endblock %}
 {% block trail %}{% url 'combat_report' report.pk as report_directory %}<i class="crumb-separator" aria-hidden="true"></i><a href="{{ directory_url|default:report_directory }}">{{ report.filename }}</a><i class="crumb-separator" aria-hidden="true"></i><a href="{{ analysis_url }}">单场分析</a><i class="crumb-separator" aria-hidden="true"></i><span aria-current="page">战斗回放</span>{% endblock %}
 {% block content %}
