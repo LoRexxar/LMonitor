@@ -6,7 +6,7 @@
 }
 #scene-tools [role=group] { display: flex; gap: 4px; }
 #scene-tools button[aria-pressed=true] {
-    background: var(--action-fill); color: var(--action-ink);
+    background: var(--action-fill); border-color: var(--action-fill); color: var(--action-on);
 }
 #scene-tools span { margin-right: auto; color: var(--secondary); font-size: 12px; }
 #scene-error { padding: 8px 14px; color: var(--ink); background: var(--subtle); }
