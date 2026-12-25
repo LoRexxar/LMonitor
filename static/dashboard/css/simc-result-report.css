@@ -679,6 +679,8 @@ body.sr-page { margin:0; color:var(--sr-ink); background:var(--sr-surface-muted)
 .sr-top>div { display:grid; grid-template-columns:minmax(170px,26%) 1fr 65px 128px; gap:16px; align-items:center; padding:8px 0; text-align:right }
 .sr-top>div>span:last-child { color:var(--sr-muted); font-size:13px }
 .sr-spell { flex-wrap:nowrap; text-align:left; overflow-wrap:anywhere; min-width:0 }
+.sr-spell[data-wow-item-tooltip] { cursor:help; border-radius:6px }
+.sr-spell[data-wow-item-tooltip]:is(:hover,:focus-visible) { background:var(--sr-accent-soft); outline:2px solid var(--sr-accent) }
 .sr-spell img,.sr-initial { width:24px; height:24px; border-radius:6px; flex:none }
 .sr-initial { display:grid; place-items:center; color:var(--sr-accent); background:var(--sr-accent-soft); font-weight:700 }
 .sr-track,.simc-report-result-stats span.sr-track { display:block; height:6px; padding:0; border:0; border-radius:9px; background:var(--sr-border); overflow:hidden; margin:5px 0 }

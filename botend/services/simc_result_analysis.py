@@ -319,29 +319,153 @@ def extract_unbuffed_secondary_stats(report):
     return {}
 
 
-def localize_report_summary(report, bilingual_pairs=(), spell_names=None):
-    """Localize a parsed report with the authoritative APL bilingual catalog.
+_AUTO_IDS = {'auto_attack': 6603, 'auto_attack_mh': 6603, 'auto_attack_oh': 6603, 'auto_shot': 75}
+_DETAIL_NAMES = {
+    'dot': '持续伤害', 'impact': '命中', 'proc': '触发', 'crit': '暴击', 'haste': '急速',
+    'mastery': '精通', 'vers': '全能', 'versatility': '全能', 'vers_penalty': '全能惩罚',
+    'final': '终结', 'stacks': '层数', 'stack': '层数', 'echo': '回响', 'accumulator': '累积',
+    'main_hand': '主手', 'mh': '主手', 'off_hand': '副手', 'oh': '副手',
+}
+_ACTION_KEYS = ('action', 'cooldown', 'ability', 'control', 'semantic', 'food', 'talent', 'spell')
+_BUFF_KEYS = ('buff', 'debuff', 'dot', 'aura', 'food', 'semantic', 'talent', 'action', 'spell')
 
-    Original English values are retained in sibling ``*_en`` fields whenever a
-    translation is applied. Unknown text remains untouched rather than guessed.
-    ``spell_names`` may contain exact spell-id-to-Chinese mappings from the same
-    catalog snapshot and takes precedence over token matching.
-    """
+
+def _report_parts(name):
+    source = detail = ''
+    if match := re.fullmatch(r'(.+?)\s+-\s+[^:]+:\s*(.+)', name):
+        source, name = match.groups()
+    if match := re.fullmatch(r'(.+?)\s+\(([^()]+)\)', name):
+        name, detail = match.groups()
+    return name, detail.lstrip('_'), source
+
+
+def _description(text):
+    from botend.services.simc_apl import readable
+    clean = readable.plain_text(re.sub(r'<[^>]+>', '', str(text or '').replace('|n', ' ')))
+    return readable._tooltip_text(clean)[:600] if clean and clean != '当前资料尚未提供说明。' else ''
+
+
+class _ReportNames:
+    """不同类型分开匹配，只有拼写唯一时才允许折叠分隔符。"""
+
+    def __init__(self, report, pairs, symbols, meta):
+        from botend.services.simc_apl.readable import CONTROL_LABELS
+        from botend.services.simc_apl.localization_enrichment import SEMANTIC_TOKEN_LABELS
+        from botend.services.simc_consumables import SIMC_CONSUMABLE_LABELS
+
+        self.meta = meta
+        self.entries = {}
+        self.folded = {}
+        controls = dict(CONTROL_LABELS, auto_attack='自动攻击', auto_attack_mh='主手自动攻击',
+                        auto_attack_oh='副手自动攻击', auto_shot='自动射击')
+        for kind, labels in [('control', controls), ('semantic', SEMANTIC_TOKEN_LABELS),
+                             ('food', SIMC_CONSUMABLE_LABELS)]:
+            for token, label in labels.items():
+                self.add(kind, token, {'name': label})
+                if kind == 'food':
+                    self.add(kind, re.sub(r'_[23]$', '', token), {'name': label})
+        legacy = {}
+        for kind, token, name in pairs or ():
+            if name:
+                legacy.setdefault((kind, _report_token(token)), set()).add(name)
+        for (kind, token), names in legacy.items():
+            if len(names) == 1:
+                self.add(kind, token, {'name': next(iter(names))})
+        for (kind, token), data in (symbols or {}).items():
+            self.add(kind, token, data)
+
+        buffs = report.get('buffs') or {}
+        for kind, rows in [('ability', report.get('abilities')), ('aura', buffs.get('dynamic')),
+                           ('aura', buffs.get('constant'))]:
+            for row in rows or ():
+                if not isinstance(row, dict):
+                    continue
+                base, detail, source = _report_parts(row.get('name') or '')
+                data = meta.get(str(row.get('spell_id')), {})
+                if data:
+                    self.add(kind, base, data, replace=not (detail or source))
+
+    def add(self, kind, token, data, replace=True):
+        key = _report_token(token)
+        if not key or (not replace and (kind, key) in self.entries):
+            return
+        self.entries[kind, key] = data
+        short = key.replace('_', '')
+        if self.folded.setdefault(short, key) != key:
+            self.folded[short] = None
+
+    def lookup(self, text, buff=False):
+        token = _report_token(text)
+        kinds = _BUFF_KEYS if buff else _ACTION_KEYS
+        for key in (token, self.folded.get(token.replace('_', ''))):
+            if not key:
+                continue
+            matches = [self.entries.get((kind, re.sub(r'_[23]$', '', key) if kind == 'food' else key))
+                       for kind in kinds]
+            matches = [item for item in matches if item]
+            if matches:
+                return key, matches
+        return token, []
+
+    def label(self, text, buff=False):
+        key, matches = self.lookup(text, buff)
+        return next((m['name'] for m in matches if m.get('name') and m['name'] != key), text)
+
+    def translate(self, row, field='name', buff=False):
+        if not isinstance(row, dict) or not row.get(field):
+            return
+        original = row[field]
+        base, detail, source = _report_parts(original)
+        key, matches = self.lookup(base, buff)
+        direct = self.meta.get(str(row.get('spell_id')), {})
+        name = direct.get('name') or self.label(base, buff)
+        if key in _AUTO_IDS:
+            name = self.entries['control', key]['name']
+        if detail:
+            suffix = _DETAIL_NAMES.get(_report_token(detail))
+            if not suffix:
+                suffix = '#' + detail if detail.isdigit() else self.label(detail, True)
+            name += f'（{suffix}）'
+        if source:
+            name += f'（{self.label(source)}）'
+        if name != original:
+            row[field + '_en'] = original
+            row[field] = name
+
+        options = [direct, *matches]
+        if field == 'action':
+            options.extend(self.lookup(base, True)[1])
+        icons = options
+        if field == 'action':
+            icons = [self.entries.get((kind, key), {}) for kind in ('action', 'ability', 'aura')] + options
+        icon = next((m['icon'] for m in icons if m.get('icon')), '')
+        if not icon and key in _AUTO_IDS:
+            icon = self.meta.get(str(_AUTO_IDS[key]), {}).get('icon')
+        if icon and 'questionmark' not in icon.lower():
+            row['icon_url'] = icon
+        for item in options:
+            if description := _description(item.get('description')):
+                row['description'] = description
+                break
+
+    def active_buff(self, value):
+        name = value.strip()
+        stack = re.search(r'\s*\(\d+\)$', name)
+        return self.label(name[:stack.start()], True) + stack.group() if stack else self.label(name, True)
+
+
+def localize_report_summary(report, bilingual_pairs=(), spell_names=None, *, typed_symbols=None, spell_meta=None):
+    """保留英文原文，优先使用报告法术编号，再按动作或增益槽位解析。"""
+    from botend.services.simc_apl.narrative import list_title
+
     if not isinstance(report, dict):
         return report
     localized = copy.deepcopy(report)
-    spell_names = {str(key): value for key, value in (spell_names or {}).items() if value}
-    token_values = {}
-    for _kind, token, chinese in bilingual_pairs or ():
-        normalized = _report_token(token)
-        if normalized and chinese:
-            token_values.setdefault(normalized, set()).add(str(chinese))
-    token_map = {key: next(iter(values)) for key, values in token_values.items() if len(values) == 1}
-
-    def translate_exact(value, spell_id=None):
-        if not isinstance(value, str) or not value:
-            return value
-        return spell_names.get(str(spell_id or "")) or token_map.get(_report_token(value)) or value
+    meta = {str(key): dict(value) for key, value in (spell_meta or {}).items()}
+    for sid, name in (spell_names or {}).items():
+        if name:
+            meta.setdefault(str(sid), {})['name'] = name
+    names = _ReportNames(localized, bilingual_pairs, typed_symbols, meta)
 
     def translate_key(container, key, mapping):
         value = container.get(key)
@@ -351,15 +475,6 @@ def localize_report_summary(report, bilingual_pairs=(), spell_names=None):
         if translated and translated != value:
             container[f"{key}_en"] = value
             container[key] = translated
-
-    def translate_name(row):
-        if not isinstance(row, dict):
-            return
-        original = row.get("name")
-        translated = translate_exact(original, row.get("spell_id"))
-        if isinstance(original, str) and translated != original:
-            row["name_en"] = original
-            row["name"] = translated
 
     character = localized.get("character")
     if isinstance(character, dict):
@@ -372,41 +487,33 @@ def localize_report_summary(report, bilingual_pairs=(), spell_names=None):
 
     for key in ("abilities", "top_abilities"):
         for row in localized.get(key) or []:
-            translate_name(row)
+            names.translate(row)
     buffs = localized.get("buffs") or {}
     for key in ("dynamic", "constant"):
         for row in buffs.get(key) or []:
-            translate_name(row)
-
-    phrase_pairs = [
-        (re.compile(r"(?<![A-Za-z0-9])" + r"[ _]+".join(re.escape(part) for part in token.split("_"))
-                    + r"(?![A-Za-z0-9])", re.IGNORECASE), chinese)
-        for token, chinese in sorted(token_map.items(), key=lambda item: len(item[0]), reverse=True)
-    ]
-
-    def translate_phrase(value):
-        translated = str(value or "")
-        for pattern, chinese in phrase_pairs:
-            translated = pattern.sub(lambda match: chinese, translated)
-        return translated
+            names.translate(row, buff=True)
 
     for row in localized.get("sample_sequence") or []:
         if not isinstance(row, dict):
             continue
-        action = row.get("action")
-        translated_action = translate_exact(action)
-        if isinstance(action, str) and translated_action != action:
-            row["action_en"] = action
-            row["action"] = translated_action
+        action = row.get("action") or ''
+        if variable := re.fullmatch(r'VAR\s+\[(\w+)\]\s+(.+)', action):
+            op, var = variable.groups()
+            label = {'set': '设置变量', 'setif': '条件变量', 'add': '累加变量', 'default': '默认变量'}
+            row.update(action_en=action, action=f'{label.get(op, op)} · {var}')
+        else:
+            names.translate(row, 'action')
         action_list = row.get("action_list")
         if isinstance(action_list, str):
-            translated_list = _ACTION_LIST_ZH.get(action_list.casefold())
+            translated_list = _ACTION_LIST_ZH.get(action_list.casefold()) or list_title(action_list)
+            if action_list.endswith('_execute'):
+                translated_list = list_title(action_list[:-8]) + ' · 斩杀'
             if translated_list and translated_list != action_list:
                 row["action_list_en"] = action_list
                 row["action_list"] = translated_list
         buffs_text = row.get("buffs")
         if isinstance(buffs_text, str) and buffs_text:
-            translated_buffs = translate_phrase(buffs_text)
+            translated_buffs = ', '.join(names.active_buff(part) for part in buffs_text.split(','))
             if translated_buffs != buffs_text:
                 row["buffs_en"] = buffs_text
                 row["buffs"] = translated_buffs
@@ -814,7 +921,7 @@ def analyze_run_artifact(task, artifact):
     return parse_simc_html_report(html_content)
 
 
-REPORT_ANALYSIS_CACHE_VERSION = 2
+REPORT_ANALYSIS_CACHE_VERSION = 3
 
 
 def _report_spec(profile, character):
@@ -824,11 +931,89 @@ def _report_spec(profile, character):
     return canonical_simc_profile_key(spec, actor) if spec else ''
 
 
+def _report_catalog(raw, spec, use_ptr):
+    from botend.models import WowSpellSnapshot
+    from botend.services.combat_replay_activity import spell_icons
+    from botend.services.simc_apl import readable
+    from botend.services.simc_player_config import canonical_simc_profile_identity
+    from botend.services.wow_spell_display import SpellDisplayReader
+    from botend.wow.talents.versioning import TalentVersionResolver
+
+    branch = 'ptr' if use_ptr else 'retail'
+    build = str(raw.get('game_build') or '').strip()
+    actor, specialization = canonical_simc_profile_identity(spec)
+    try:
+        version = TalentVersionResolver.resolve(version_key=branch)
+    except ValueError:
+        version = None
+    symbols = {}
+    if actor and specialization:
+        try:
+            symbols = readable.display_symbols(actor, specialization, version, branch=branch, game_build=build)
+        except (LookupError, ValueError, RuntimeError) as exc:
+            logging.getLogger(__name__).warning('模拟报告词典不可用 %s %s', spec, type(exc).__name__)
+
+    buffs = raw.get('buffs') or {}
+    rows = [row for group in (raw.get('abilities'), buffs.get('dynamic'), buffs.get('constant'))
+            for row in group or ()]
+    ids = {int(row['spell_id']) for row in rows if str(row.get('spell_id')).isdigit()} - {0}
+    ids.update(_AUTO_IDS.values())
+    meta = {sid: {} for sid in ids}
+    icons = {}
+    pending = ids
+    for revision in ([build, ''] if use_ptr and build else ['']):
+        reader = SpellDisplayReader(branch, game_build=revision)
+        reader.preload(pending)
+        for sid in pending:
+            data = reader.get(sid, class_name=actor, spec_name=specialization)
+            if data.get('name_zh'):
+                meta[sid].setdefault('name', data['name_zh'])
+            text = _description(data.get('description_zh')) or _description(data.get('aura_description_zh'))
+            if text:
+                meta[sid].setdefault('description', text)
+            if url := readable._ptr_icon(data.get('icon')):
+                icons.setdefault(sid, url)
+        pending = {sid for sid in ids if not meta[sid].get('name') or not meta[sid].get('description')}
+
+    if use_ptr:
+        icons.update(readable._ptr_icons(ids - icons.keys(), version))
+    branches = ('wowxptr', 'wowt', 'wow') if use_ptr else ('wow',)
+    missing = {sid for sid in ids if sid not in icons or not meta[sid].get('name')}
+    snapshots = WowSpellSnapshot.objects.filter(
+        spell_id__in=missing, branch__in=branches,
+    ).order_by('-updated_at', '-pk').values_list('branch', 'spell_id', 'name_zh', 'icon', 'display_data__default__icon')
+    for source in branches:
+        for origin, sid, name, icon, compiled in snapshots:
+            if origin != source:
+                continue
+            if name:
+                meta[sid].setdefault('name', name)
+            if sid not in icons and (url := readable._ptr_icon(icon) or readable._ptr_icon(compiled)):
+                icons[sid] = url
+    if unresolved := ids - icons.keys():
+        icons.update({sid: url for sid, url in spell_icons(unresolved).items()
+                      if url and 'questionmark' not in url.lower()})
+    for sid in ids & readable._LOCAL_ICONS.keys() - icons.keys():
+        icons[sid] = readable._local_icon(sid)
+    for sid, url in icons.items():
+        meta[sid]['icon'] = url
+
+    # 无编号的食物和药剂只接受本分支唯一同名记录，不按行查库。
+    names = {_report_parts(row['name'])[0] for row in rows if row.get('name') and not row.get('spell_id')}
+    candidates = {}
+    for name, zh, icon in WowSpellSnapshot.objects.filter(
+            branch=branches[0], name__in=names).values_list('name', 'name_zh', 'icon'):
+        if name in names:
+            candidates.setdefault(name, set()).add((zh, icon))
+    for name, values in candidates.items():
+        if len(values) == 1:
+            zh, icon = values.pop()
+            symbols.setdefault(('spell', _report_token(name)), {'name': zh, 'icon': readable._ptr_icon(icon)})
+    return symbols, meta
+
+
 def build_localized_run_report(task, artifact, *, spec_key='', use_ptr=False):
     """仅缓存绑定到本次执行的中文投影，访问权限由入口每次重新校验。"""
-    from botend.dashboard.api.simc_apl import ConvertTextAPIView
-    from botend.models import WowSpellSnapshot
-    from botend.templatetags.wow_tags import wow_icon_oss_url
 
     if not artifact or artifact.task_id != task.pk:
         return None
@@ -851,55 +1036,15 @@ def build_localized_run_report(task, artifact, *, spec_key='', use_ptr=False):
     if not spec:
         spec = _report_spec(profile, raw.get('character') or {}) or 'unknown'
         cache.set(cache_key() + ':spec', spec, 21600)
-    try:
-        pairs = ConvertTextAPIView().bilingual_pairs(spec)[0]
-    except (LookupError, ValueError, RuntimeError) as exc:
-        logging.getLogger(__name__).warning('模拟报告词典不可用 %s %s', spec, type(exc).__name__)
-        pairs = []
-
-    def spells(data):
-        yield from data.get('abilities') or ()
-        for group in ('dynamic', 'constant'):
-            yield from (data.get('buffs') or {}).get(group) or ()
-
-    ids = {int(row['spell_id']) for row in spells(raw) if str(row.get('spell_id')).isdigit()}
-    branches = ('wowxptr', 'wowt', 'wow') if use_ptr else ('wow',)
-    snapshots = WowSpellSnapshot.objects.filter(
-        locale='zhCN', spell_id__in=ids, branch__in=branches,
-    ).order_by('-updated_at', '-pk').values_list('branch', 'spell_id', 'name_zh', 'icon')
-    names, icons = {}, {}
-    for branch in branches:
-        for source, spell_id, name, icon in snapshots:
-            if source == branch:
-                if name:
-                    names.setdefault(str(spell_id), name)
-                if icon and not icons.get(str(spell_id)):
-                    icons[str(spell_id)] = wow_icon_oss_url(icon)
-    pairs = list(pairs)
-    for row in spells(raw):
-        name = names.get(str(row.get('spell_id')))
-        if name and row.get('name'):
-            pairs.append(('spell', row['name'], name))
-    report = localize_report_summary(raw, pairs, names)
-    tokens = {}
-    for row in spells(report):
-        icon = icons.get(str(row.get('spell_id')))
-        if icon:
-            row['icon_url'] = icon
-            token = _report_token(row.get('name_en') or row.get('name'))
-            if token:
-                tokens.setdefault(token, set()).add(icon)
-    for row in report.get('sample_sequence') or ():
-        matches = tokens.get(_report_token(row.get('action_en') or row.get('action')), ())
-        if len(matches) == 1:
-            row['icon_url'] = next(iter(matches))
+    symbols, meta = _report_catalog(raw, spec, use_ptr)
+    report = localize_report_summary(raw, typed_symbols=symbols, spell_meta=meta)
     types = {'Direct': '直接伤害', 'Periodic': '持续伤害', 'Direct+Periodic': '直伤 + 持续', 'Action': '动作'}
     abilities = report.get('abilities') or []
     for row in abilities:
         row['type_zh'] = types.get(row.get('type'), row.get('type', ''))
     if abilities:
         report['top_abilities'] = [{key: row[key] for key in (
-            'name', 'name_en', 'spell_id', 'icon_url', 'dps', 'dps_percent') if key in row}
+            'name', 'name_en', 'spell_id', 'icon_url', 'description', 'dps', 'dps_percent') if key in row}
             for row in abilities[:12]]
     cache.set(cache_key() + ':' + spec, report, 21600)
     return report

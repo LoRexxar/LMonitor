@@ -189,7 +189,7 @@ require('node:vm').runInNewContext(require('node:fs').readFileSync(process.argv[
 const api = window.SimcResultReport;
 const attack = '<img src=x onerror=alert(1)>';
 const report = {
-  abilities: [{name:attack, name_en:'slam', spell_id:123, dps_percent:'55%', dps:125, icon_url:'javascript:alert(1)'}],
+  abilities: [{name:attack, description:'击中"'+attack, name_en:'slam', spell_id:123, dps_percent:'55%', dps:125, icon_url:'javascript:alert(1)'}],
   buffs: {dynamic:[{name:'激怒',uptime:'81%',stack_uptimes:[{stack:2,uptime:'13%'}]}],constant:[{name:'战斗怒吼'}]},
   sample_sequence:Array.from({length:41},()=>({time:'0:08.320',action:attack,buffs:'激怒 (3), 急速',resources:'61% 怒气'})),
   sections:[{key:'profile',text_blocks:[attack]}]
@@ -197,6 +197,8 @@ const report = {
 for (const html of [api.renderCoreAnalysis(report),api.renderFullReport(report,{use_ptr:true,talent_build_code:attack})]) {
   for (const token of ['sr-top','sr-track','slam','55%','data-sr-type','width:81%','data-sr-tab="constant"',
     '2层 13%','sr-timeline','激怒 ×3','展开全部 41 条施法序列','&lt;img']) assert(html.includes(token),token);
+  assert(html.includes('data-wow-item-tooltip-name="&lt;img') && html.includes('data-wow-item-tooltip="击中&quot;&lt;img'));
+  assert(html.includes('tabindex="0"'));
   assert(!html.includes(attack) && !html.includes('javascript:'));
 }
 assert(api.renderFullReport(report,{talent_build_code:'A+B',use_ptr:true}).includes('version=ptr&amp;code=A%2BB'));
@@ -382,7 +384,7 @@ assert(api.renderFullReport(report,{talent_build_code:'A+B',use_ptr:true}).inclu
         self.assertLess(workbench_output.index('${comparisonSections}'), workbench_output.index('${completeReport}'))
         self.assertNotIn('analysisDocument', workbench)
 
-        cache_token = 'report-20261225'
+        cache_token = 'report-20261225b'
         self.assertIn(cache_token, detail_template)
         self.assertIn(cache_token, dashboard_template)
 

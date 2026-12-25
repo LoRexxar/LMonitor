@@ -66,6 +66,8 @@
   };
 
   const reportTextTranslations = Object.freeze({
+    'Auto Attack': '自动攻击', 'Buffs': '增益', 'Debuffs': '减益',
+    'Dynamic Buffs': '动态增益', 'Constant Buffs': '常驻增益',
     'Results, Spec and Gear': '结果、专精与装备',
     'Procs, Uptimes & Benefits': '触发、覆盖率与收益',
     'Parsed Player Effects': '已解析的玩家效果',
@@ -264,7 +266,10 @@
     const add = (source, translated) => {
       const original = String(source || '').trim();
       const localized = String(translated || '').trim();
-      if (original && localized && original !== localized) names.set(original, localized);
+      if (!original || !localized || original === localized) return;
+      names.set(original, localized);
+      const base = original.replace(/^.+?\s+-\s+[^:]+:\s*/, '').replace(/\s+\([^()]+\)$/, '');
+      if (base !== original && !names.has(base)) names.set(base, localized.replace(/（[^（）]+）$/u, ''));
     };
     const collect = (rows, sourceKey = 'name_en', translatedKey = 'name') => {
       (Array.isArray(rows) ? rows : []).forEach(row => add(row?.[sourceKey], row?.[translatedKey]));
@@ -433,8 +438,10 @@
   const safeUrl = value => /^(https:\/\/|\/(?![\\/]))/i.test(value || '') ? value : '';
   function identity(row, field = 'name') {
     const title = row[field] || '—', original = row[field + '_en'];
-    const url = safeUrl(row.icon_url);
-    return `<div class="sr-spell">${url ? `<img width="24" height="24" loading="lazy" src="${esc(url)}" alt="">` : `<span class="sr-initial">${esc(title[0])}</span>`}
+    const url = safeUrl(row.icon_url) || (/^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/.test(row.icon_url) ? row.icon_url : '');
+    const tooltip = row.description
+      ? ` data-wow-item-tooltip-name="${esc(title)}" data-wow-item-tooltip="${esc(row.description)}" tabindex="0"` : '';
+    return `<div class="sr-spell"${tooltip}>${url ? `<img width="24" height="24" loading="lazy" src="${esc(url)}" alt="">` : `<span class="sr-initial">${esc(title[0])}</span>`}
       <div><b>${esc(title)}</b><small>${esc([original, row.spell_id && '#' + row.spell_id].filter(Boolean).join(' · '))}</small></div></div>`;
   }
 

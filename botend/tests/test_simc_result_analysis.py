@@ -244,7 +244,7 @@ class LocalizedReportTests(TestCase):
         with patch('botend.templatetags.wow_tags.published_image_url', side_effect=lambda url: '/assets/' + url.split('/')[-1]), patch(
                 'botend.services.simc_result_analysis.analyze_run_artifact', return_value=raw) as parse:
             for ptr, branch in ((False, 'wow'), (True, 'wowxptr')):
-                key = f'simc-report:2:90873:example:{int(ptr)}:demo'
+                key = f'simc-report:3:90873:example:{int(ptr)}:demo'
                 cache.delete(key)
                 self.addCleanup(cache.delete, key)
                 report = build_localized_run_report(task, artifact, spec_key='demo', use_ptr=ptr)
@@ -261,3 +261,58 @@ class LocalizedReportTests(TestCase):
                     self.assertEqual(rows[0]['name'], branch)
                     self.assertEqual(rows[0]['icon_url'], action['icon_url'])
             self.assertEqual(parse.call_count, 2)
+
+    def test_slots_details_sources_and_sequence(self):
+        symbols = {
+            ('action', 'heart_strike'): {'name': '心脏打击', 'icon': '/heart'},
+            ('buff', 'heart_strike'): {'name': '心脏打击增益'},
+            ('talent', 'bloodied_blade'): {'name': '染血利刃'},
+            ('action', 'dancing_rune_weapon'): {'name': '符文刃舞'},
+            ('buff', 'death_and_decay'): {'name': '枯萎凋零'},
+            ('action', 'a_bc'): {'name': '甲'}, ('action', 'ab_c'): {'name': '乙'},
+        }
+        report = localize_report_summary({
+            'abilities': [{'name': 'Heart Strike (_bloodied_blade)'}, {'name': 'Charge (_impact)', 'spell_id': 1}],
+            'buffs': {'dynamic': [
+                {'name': 'dancing_rune_weapon - dancing_rune_weapon: Transfusion', 'spell_id': 2},
+                {'name': 'Blood-Soaked Ground', 'spell_id': 3}, {'name': 'Potion of Recklessness (Crit)'},
+                {'name': 'Flask of the Blood Knights'}]},
+            'sample_sequence': [
+                {'action': 'heart_strike', 'buffs': 'heart_strike, bloodsoaked_ground(3), death_and_decay'},
+                {'action': 'charge', 'action_list': 'colossus_st'},
+                {'action': 'VAR [setif] execute', 'action_list': 'colossus_execute'},
+                {'action': 'auto_attack_mh'}, {'action': 'abc'}, {'action': 'ab_c'}],
+        }, typed_symbols=symbols, spell_meta={
+            1: {'name': '冲锋', 'icon': '/charge', 'description': '$s1'},
+            2: {'name': '鲜血灌注'}, 3: {'name': '染血之地'}, 6603: {'icon': '/auto'}})
+        self.assertEqual([a['name'] for a in report['abilities']], ['心脏打击（染血利刃）', '冲锋（命中）'])
+        self.assertEqual([b['name'] for b in report['buffs']['dynamic']],
+                         ['鲜血灌注（符文刃舞）', '染血之地', '鲁莽药水（暴击）', '血骑士合剂'])
+        steps = report['sample_sequence']
+        self.assertEqual([s['action'] for s in steps], ['心脏打击', '冲锋', '条件变量 · execute', '主手自动攻击', 'abc', '乙'])
+        self.assertEqual(steps[0]['buffs'], '心脏打击增益, 染血之地(3), 枯萎凋零')
+        self.assertEqual(steps[1]['icon_url'], '/charge')
+        self.assertNotIn('description', steps[1])
+        self.assertEqual(steps[3]['icon_url'], '/auto')
+        self.assertEqual([s['action_list'] for s in steps[1:3]], ['巨神兵 · 单体', '巨神兵 · 斩杀'])
+
+    def test_ptr_compiled_metadata_and_replay_fallback(self):
+        from unittest.mock import patch
+        from botend.models import WowSpellSnapshot
+        from botend.services.simc_result_analysis import _report_catalog
+
+        build = '12.2.0.71601'
+        WowSpellSnapshot.objects.create(branch='wowxptr', locale='zhCN', spell_id=1329517,
+            snapshot_build=build, display_data={'game_build': build, 'default': {
+                'name_zh': '致命压制', 'description_zh': '<b>提高伤害</b>' + '。' * 700}})
+        raw = {'game_build': build, 'abilities': [{'name': 'Critical Overpower', 'spell_id': '1329517'}],
+               'sample_sequence': [{'action': 'critical_overpower'}]}
+        with patch('botend.services.simc_apl.readable.display_symbols', return_value={}) as symbols, patch(
+                'botend.services.combat_replay_activity.spell_icons', return_value={1329517: '/published/icon'}) as icons:
+            typed, meta = _report_catalog(raw, 'warrior_arms', True)
+        symbols.assert_called_once_with('warrior', 'arms', None, branch='ptr', game_build=build)
+        icons.assert_called_once_with({1329517, 6603, 75})
+        row = localize_report_summary(raw, typed_symbols=typed, spell_meta=meta)['sample_sequence'][0]
+        self.assertEqual((row['action'], row['icon_url']), ('致命压制', '/published/icon'))
+        self.assertTrue(row['description'].startswith('提高伤害'))
+        self.assertEqual(len(row['description']), 600)
