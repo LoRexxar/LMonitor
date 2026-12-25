@@ -1419,22 +1419,28 @@ def replay(request, pk, fight):
     if subject is not None and chunk is None and threshold is None:
         raise ValueError("请选择回放时段。")
     event_page = analysis.nonnegative(request.GET, "event_page")
+    scene3d = request.GET.get("track") == "scene3d"
+    if scene3d and any(v is not None for v in (chunk, subject, threshold, event_page)):
+        raise ValueError("三维轨道按单场读取。")
     casts_only = request.GET.get("track") == "casts"
     if casts_only and (chunk is None or subject is not None or event_page is not None):
         raise ValueError("请选择施法时间段。")
     query = request.GET.get("q", "").strip()
     if len(query) > 100 or (chunk is not None and event_page is not None):
         raise ValueError("回放查询参数无效。")
-    if (chunk is not None or event_page is not None or threshold is not None) and request.GET.get("revision", str(report.published)) != str(report.published):
+    if (scene3d or chunk is not None or event_page is not None or threshold is not None) and request.GET.get("revision", str(report.published)) != str(report.published):
         return JsonResponse({"message": "索引已更新，请刷新回放。"}, status=409)
     try:
         battle, data = combat_log_replay.read(
             report, fight, chunk, event_page=event_page, query=query, kind=request.GET.get("kind", ""), subject=subject,
             threshold=threshold, threshold_page=threshold_page, party_auras=request.GET.get("party_auras") == "1",
-            casts_only=casts_only,
+            casts_only=casts_only, scene3d=scene3d,
         )
     except LookupError:
         raise Http404
+    if scene3d:
+        from botend.portal.raid_replays import raid3d_assets
+        return JsonResponse({**data, "assets": raid3d_assets()})
     if chunk is not None or event_page is not None or threshold is not None:
         return JsonResponse(data)
     analysis_url, previous = analysis_return(request, report, fight)

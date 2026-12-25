@@ -118,6 +118,9 @@ function drawWave(o,x,z,A,width,life,seed,span,heroic){
  })
 }
 
+// 日志库仅复用几何和材质，不调用教学录像的固定波列表。
+export {eggModel, crest, drawWave};
+
 export function prepareWaves({D,waves,G},level) {
   // 英雄场景保留原波列和释放前的预警，释放后交给连续水面绘制。
   if (level==='heroic') {

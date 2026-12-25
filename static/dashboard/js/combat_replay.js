@@ -951,9 +951,19 @@
             canvas.width = Math.round(w*dpr); canvas.height = Math.round(h*dpr);
         }
         ctx.setTransform(dpr,0,0,dpr,0,0);
-        const view = {...sceneView(), smooth:smoothCamera, continuous:playing && !!current};
+        const view = {...sceneView(), smooth:smoothCamera, continuous:playing && !!current, scene3d:showingScene};
         const {map, terrain, entry, selected, partner, sameFloor, estimated, measured, distance,
             viewCamera, sceneHits, candidates, points} = renderScene(ctx,w,h,time,current,selectedId,compareId,activeMechanics,view);
+        if (showingScene) {
+            try {
+                scene.paint({time, points:candidates.filter(p => view.visible(actors.get(p.id))),
+                    selectedId, compareId, layers, effects:view.effects, w, h, dpr, ready:!!current});
+            } catch (err) {
+                console.warn('三维渲染中断', err);
+                sceneFailure('三维渲染中断，已返回地图。');
+                return;
+            }
+        }
         camera = viewCamera;
         if (current || !playing) smoothCamera = viewCamera.automatic && view.continuous ? viewCamera : null;
         hits = sceneHits;
@@ -990,7 +1000,7 @@
         const source = !terrain ? (map.terrain ? '坐标网格' : '未校准 · 坐标网格') :
             entry.status === 'ready' ? terrain.source+' 底图' :
             entry.status === 'loading' ? '底图加载中' : '底图读取失败 · 坐标网格';
-        $('map-reading').textContent = (map.terrain ? map.terrain.name+' · ' : '')+'地图 '+map.id+' · '+source+' · 视野内 '+hits.length+' 个单位';
+        $('map-reading').textContent = showingScene ? scene.caption : (map.terrain ? map.terrain.name+' · ' : '')+'地图 '+map.id+' · '+source+' · 视野内 '+hits.length+' 个单位';
         $('retry-map').hidden = entry?.status !== 'error';
         $('unit-reading').textContent=selected ? (layers.names ? actors.get(selected.id).name : 'A')+' · '+selected.quality+'坐标 ('+selected.x.toFixed(1)+', '+selected.y.toFixed(1)+') · '+(maps.get(selected.map).terrain?.name || '地图 '+selected.map) :
             selectedId ? '此时没有该单位的位置采样。' : '点击图标或从列表中选择单位。';
@@ -1025,7 +1035,7 @@
     const labelWidths = new Map();
     function renderScene(ctx,w,h,time,chunk,selectedId,compareId,activeMechanics,view) {
         const {zoomPreset,customZoom,pan,layers,visible,showNpcs,effects} = view;
-        ctx.fillStyle = '#16202c'; ctx.fillRect(0,0,w,h);
+        if (!view.scene3d) { ctx.fillStyle = '#16202c'; ctx.fillRect(0,0,w,h); }
         const points = [];
         for (const [id, track] of chunk?.tracks || anchorTracks) {
             const p = at(id,track,time,chunk);
@@ -1037,6 +1047,13 @@
         const estimated = [selected,partner].filter(p => p && (p.quality === '初始位置' || p.quality === '上次采样'));
         const measured = sameFloor && !estimated.length;
         const distance = measured ? Math.hypot(selected.x-partner.x,selected.y-partner.y) : null;
+        if (view.scene3d) {
+            const map = maps.get(2610);
+            const candidates = points.filter(p => p.map === map.id && (showNpcs || primaryBossIds.has(p.id) ||
+                actors.get(p.id).family === 'Player' || p.id === selectedId || scene.bossId === p.id));
+            return {map,selected,partner,sameFloor,estimated,measured,distance,points,candidates,
+                viewCamera:{map:map.id},sceneHits:[]};
+        }
         const map = mapFor(points,view.autoExport ? null : selected || partner,view,time);
         const terrain = chooseTerrain(map,points,view);
         const entry = terrain ? view.floorImage(terrain) : null;
@@ -1335,6 +1352,7 @@
         activity.share(url.searchParams);
         if (actorSelect.value) url.searchParams.set('unit',actors.get(Number(actorSelect.value)).guid);
         if (compareSelect.value) url.searchParams.set('compare',actors.get(Number(compareSelect.value)).guid);
+        if (showingScene) url.searchParams.set('view','3d');
         if (canvas.closest('.player-shell').classList.contains('focus-state')) url.searchParams.set('view','state');
         if (loop) {
             url.searchParams.set('loop',loop.center);
@@ -1710,16 +1728,113 @@
     }
     else if (['1','2','4','8'].includes(params.get('zoom'))) setZoomPreset(params.get('zoom'));
     const shell = canvas.closest('.player-shell');
-    function setMapVisible(visible) {
-        shell.classList.toggle('focus-state',!visible);
-        $('with-map').setAttribute('aria-pressed',String(visible));
-        $('state-only').setAttribute('aria-pressed',String(!visible));
+    const sceneButton = $('with-scene');
+    let scene = null, pending = null, showingScene = false;
+    const compacted = new Set();
+
+    function showMode(mode) {
+        const visible = mode !== 'state';
+        const entering = !showingScene && mode === '3d';
+        showingScene = mode === '3d';
+        if (entering) {
+            for (const toggle of [legendToggle, $('meter-toggle')]) {
+                if (toggle.getAttribute('aria-expanded') === 'true') {
+                    compacted.add(toggle);
+                    toggle.click();
+                }
+            }
+        }
+        shell.classList.toggle('focus-state', !visible);
+        shell.classList.toggle('show-scene', showingScene);
+        $('with-map').setAttribute('aria-pressed', String(mode === 'map'));
+        $('state-only').setAttribute('aria-pressed', String(!visible));
+        if (sceneButton) {
+            sceneButton.setAttribute('aria-pressed', String(showingScene));
+            $('scene-tools').hidden = $('scene-viewport').hidden = !showingScene;
+            $('scene-loading').hidden = !pending;
+            $('scene-error').hidden = true;
+        }
+        if (!showingScene) {
+            for (const toggle of compacted) {
+                if (toggle.getAttribute('aria-expanded') === 'false') toggle.click();
+            }
+            compacted.clear();
+        }
+        pointer = null;
         draw();
     }
+    function leaveScene(mode) {
+        pending?.abort();
+        pending = null;
+        showMode(mode);
+    }
+    function sceneFailure(message) {
+        const broken = scene;
+        scene = null;
+        leaveScene('map');
+        broken?.dispose();
+        $('scene-error').textContent = message;
+        $('scene-error').hidden = false;
+    }
+    async function enterScene() {
+        if (pending || showingScene) return;
+        if (scene) return showMode('3d');
+        const controller = pending = new AbortController();
+        const {signal} = controller;
+        const progress = text => {
+            if (!signal.aborted) $('scene-loading').querySelector('span').textContent = text;
+        };
+        const url = new URL(location.href);
+        url.search = new URLSearchParams({track:'scene3d', revision:data.revision});
+        stop();
+        progress('正在读取本场战斗事件…');
+        showMode('map');
+        const timeout = setTimeout(() => {
+            if (pending === controller) sceneFailure('三维资源加载超时，已返回地图。点击 3D 回放可重试。');
+        }, 60000);
+        try {
+            const [module, response] = await Promise.all([import(sceneButton.dataset.module), fetch(url, {signal})]);
+            if (!response.ok || response.redirected) throw Error('读取战斗轨道失败');
+            const track = await response.json();
+            signal.throwIfAborted();
+            const renderer = await module.createScene({
+                actors, track, signal, progress,
+                redraw() { if (showingScene && !playing) draw(); },
+                select(id) { actorSelect.value = String(id); draw(); },
+                jump(t, id) {
+                    stop();
+                    if (id) actorSelect.value = String(id);
+                    seek(t);
+                },
+                onLost() { sceneFailure('设备中断了 3D 渲染，已返回地图。'); }
+            });
+            if (signal.aborted) return renderer.dispose();
+            scene = renderer;
+            pending = null;
+            showMode('3d');
+        } catch (err) {
+            if (signal.aborted) return;
+            console.warn('三维回放初始化失败', err);
+            sceneFailure('无法打开 3D 回放，已返回地图。请检查网络和硬件加速后重试。');
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
     if ($('with-map')) {
-        $('with-map').onclick=()=>setMapVisible(true);
-        $('state-only').onclick=()=>setMapVisible(false);
-        if (params.get('view')==='state') setMapVisible(false);
+        $('with-map').onclick = () => leaveScene('map');
+        $('state-only').onclick = () => leaveScene('state');
+        if (params.get('view') === 'state') showMode('state');
+        if (sceneButton) {
+            sceneButton.onclick = enterScene;
+            // 锁定视野导出需要俯视图的实际比例尺，先恢复并重算二维镜头。
+            $('export-video').addEventListener('click', () => {
+                if (showingScene) leaveScene('map');
+            }, {capture:true});
+            $('scene-cancel').onclick = () => leaveScene('map');
+            window.addEventListener('pagehide', event => {
+                if (!event.persisted) { pending?.abort(); scene?.dispose(); }
+            });
+        }
     }
     if (!data.maps.length && !unit) actorSelect.value=data.actors.find(a=>a.family==='Player')?.id || '';
     if ($('export-video')) window.createReplayExport({
@@ -1744,4 +1859,5 @@
     const requested=params.get('t');
     const initial=requested===null ? (data.maps[0]?.first || 0) : Number(requested);
     seek(Number.isFinite(initial)?initial:0);
+    if (sceneButton && params.get('view') === '3d') enterScene();
 })();

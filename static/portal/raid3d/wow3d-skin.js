@@ -908,7 +908,7 @@ export async function attachReal3dSkin(engine, scanned, {
     if (cfg.wingCutaway) {
       const inWings = B.split && simTime >= B.split[0] && simTime < B.split[1];
       const camInWing = Math.abs(cam.position.x) > 46;
-      setCutaway(Boolean(engine.G.panels || inWings || camInWing));
+      setCutaway(Boolean(engine.G.panels || engine.G.inWings || inWings || camInWing));
     }
 
     if (lastSyncedToken === frameToken) return;
@@ -929,7 +929,8 @@ export async function attachReal3dSkin(engine, scanned, {
     const simDtSec = clamp(simDeltaMs * 0.001, 0.001, 0.1);
     lastSimTime = simTime;
     elapsedSec += realDt;
-    const yawLerp = 1 - Math.exp(-realDt * 14);
+    const seeking = events.loggedOnly && simDeltaMs > 240;
+    const yawLerp = seeking ? 1 : 1 - Math.exp(-realDt * 14);
 
     // --- Sync Bosses & Adds ---
     if (heartObj) heartObj.root.visible = false;
@@ -985,6 +986,7 @@ export async function attachReal3dSkin(engine, scanned, {
       const tYaw = vg.rotation.y;
       actor.smoothYaw = actor.smoothYaw === null ? tYaw : actor.smoothYaw + wrapAngle(tYaw, actor.smoothYaw) * yawLerp;
       actor.root.rotation.y = actor.smoothYaw;
+      if (seeking) { actor.hasLast = false; actor.smoothSpeed = 0; }
       if (simDeltaMs > 0.5 && actor.hasLast) {
         const d = Math.hypot(vg.position.x - actor.lastPos.x, vg.position.z - actor.lastPos.z);
         const instSpd = d < 20 ? d / simDtSec : 0;
@@ -1001,7 +1003,7 @@ export async function attachReal3dSkin(engine, scanned, {
         actor.root.rotation.x=dt<0 ? -.074*clamp(1+dt/760,0,1) :
           -.074*Math.max(0,1-dt/90)+.115*Math.sin(Math.PI*dt/420);
       }
-      const casterId = i === 0 ? 0 : 30 + i;
+      const casterId = entry.actorId ?? (i === 0 ? 0 : 30 + i);
       const isCasting = (B.casts || []).some(c => c[0] <= simTime && simTime < c[1] && c[4] === casterId && c[5] !== '点名');
       const hit = swingPhase(casterId, simTime, 440, 910);
       if (isDead || isCasting || hit < 0 || !actor.playAt('Attack', hit, elapsedSec)) {
@@ -1030,7 +1032,7 @@ export async function attachReal3dSkin(engine, scanned, {
       const isDead = Math.abs(vg.rotation.z) > 0.7;
       const isHero = engine.G.mode === 'walk' && engine.G.selected === r.playerId;
 
-      if (engine.G.lessonLens && simDeltaMs>240) {
+      if ((engine.G.lessonLens || events.loggedOnly) && simDeltaMs>240) {
         r.actor.smoothYaw=vg.rotation.y;
         r.actor.smoothSpeed=0;
         r.actor.hasLast=false;
@@ -1063,7 +1065,10 @@ export async function attachReal3dSkin(engine, scanned, {
         } else {
           const cast = spellPhase(r.playerId, simTime, 290, 640);
           if (r.role <= 1 || cast < 0 || !r.actor.playAt('Cast', cast, elapsedSec)) {
-            r.actor.setAnim(r.role <= 1 ? 'Attack' : 'CastReady', elapsedSec, false, 1.0);
+            if (events.loggedOnly) {
+              const hit = swingPhase(r.playerId, simTime, 270, 620);
+              if (hit < 0 || !r.actor.playAt('Attack', hit, elapsedSec)) r.actor.setAnim('Stand', elapsedSec);
+            } else r.actor.setAnim(r.role <= 1 ? 'Attack' : 'CastReady', elapsedSec, false, 1.0);
           }
         }
       }
