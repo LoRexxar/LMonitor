@@ -75,6 +75,34 @@ class ReferenceRankingTests(TestCase):
     def rank(self, row):
         return current_rankings(self.config).get((row.config_id, row.signature))
 
+    def test_scheme_results_exclude_losing_probes_before_grouping(self):
+        official = self.result(100)
+        probe_only = self.alternate_talent()
+
+        def record(talent, selection):
+            return SimcReferenceSimulation.objects.create(
+                config=self.config, scenario=official.scenario, profile=self.profile,
+                talent=talent, apl=self.apl, requested_by_id=self.user.pk,
+                selection=selection, status='failed', signature=official.signature,
+            )
+
+        expected = {self.talent.pk: (True, 1), probe_only.pk: (True, 0)}
+        for stage in ('screen', 'final'):
+            candidate = SimcTalentString.objects.create(
+                name=stage, spec=self.config.spec_key, talent=stage, is_selectable=False)
+            for talent in (candidate, self.talent, probe_only):
+                record(talent, {'stage': stage, 'winner': False})
+        for name, selection in [('普通', None), ('中选', {'winner': True}), ('旧版', {'legacy': True})]:
+            historical = SimcTalentString.objects.create(name=name, spec=self.config.spec_key, talent=name)
+            record(historical, selection)
+            expected[historical.pk] = (False, 1)
+
+        groups = {row['talent_id']: row for row in scheme_results(self.config, 1)}
+        self.assertEqual({pk: (row['is_public'], row['record_count']) for pk, row in groups.items()}, expected)
+        self.assertEqual(groups[self.talent.pk]['latest_id'], official.pk)
+        self.assertIsNone(groups[probe_only.pk]['latest_id'])
+        self.assertFalse(any(scene['latest'] for scene in groups[probe_only.pk]['scenes']))
+
     def test_hero_winners_and_full_spec_ranks_agree_across_pages_and_scenes(self):
         """同树的装备、天赋和 APL 组合只占一席，专精内仍保留所有名次。"""
         from botend.services.simc_reference_rankings import admin_ranking_page_context
