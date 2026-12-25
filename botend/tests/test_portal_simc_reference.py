@@ -203,7 +203,7 @@ class PortalSimcReferenceTests(TestCase):
         self.assertEqual([item['category'] for item in items if item['url'] == self.url], ['tools'])
 
 
-@override_settings(OSS_CONFIG={'base_url': 'https://reports.example'})
+@override_settings(OSS_CONFIG={'base_url': 'https://reports.example'}, ALLOWED_HOSTS=['testserver'])
 class PortalReferenceReportTests(TestCase):
     setUp = rankings.ReferenceRankingTests.setUp
     result = rankings.ReferenceRankingTests.result
