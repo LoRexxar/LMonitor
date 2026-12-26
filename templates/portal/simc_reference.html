@@ -22,7 +22,7 @@
 <body class="portal-bg font-sans simc-reference-page">
 {% include 'portal/_header.html' %}
 <main class="simc-reference">
-    {% include 'shared/simc_reference_navigation.html' %}
+    {% if cached_navigation_html %}{{ cached_navigation_html|safe }}{% else %}{% include 'shared/simc_reference_navigation.html' %}{% endif %}
     <header class="reference-heading simc-page-heading"><div>
         <h1>专精模拟资料</h1>
         <p>从天赋构筑、装备选择到技能优先级，完整了解一份模拟的配置。</p>
@@ -33,7 +33,7 @@
         <div><strong data-reference-loading-label></strong><p data-reference-loading-detail></p><a data-reference-loading-retry hidden>重新加载</a></div>
     </div>
     <div class="reference-workbench">
-    {% include 'portal/_simc_reference_workspace.html' %}
+    {% if cached_workspace_html %}{{ cached_workspace_html|safe }}{% else %}{% include 'portal/_simc_reference_workspace.html' %}{% endif %}
     </div>
     <p id="reference-copy-status" class="reference-copy-status" role="status" aria-live="polite"></p>
     <footer class="reference-footer">当前共享模拟资料 · 历史模拟请以该任务保存的输入为准。</footer>

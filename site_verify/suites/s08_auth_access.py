@@ -15,7 +15,8 @@ def register(s):
         require(status in (302, 401, 403), f'匿名访问异常，HTTP {status}')
 
     def authorized(client, path):
-        status, body = client.get_raw(path)
+        headers = {'Referer': client.base_url + '/', 'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'cors'} if '/api/' in path else None
+        status, body = client.get_raw(path, headers=headers)
         require(status == 200 and body.strip(), f'登录态访问异常，HTTP {status}')
         if '/api/' in path:
             data = json.loads(body)

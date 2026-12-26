@@ -173,20 +173,34 @@ class SiteHttpClient:
                 time.sleep(0.4)
         raise Failure('重定向次数过多')
 
-    def get_raw(self, path, follow_redirects=False):
-        return self._request(path, follow=follow_redirects)
+    def get_raw(self, path, follow_redirects=False, headers=None):
+        return self._request(path, follow=follow_redirects, headers=headers)
 
-    def get_text(self, path, expected_status=200):
-        status, text = self.get_raw(path, True)
+    def _same_origin_api_headers(self, path, extra=None):
+        headers = {
+            'Referer': self.base_url + '/',
+            'Sec-Fetch-Site': 'same-origin',
+            'Sec-Fetch-Mode': 'cors',
+        }
+        if extra:
+            headers.update(extra)
+        return headers
+
+    def get_text(self, path, expected_status=200, *, headers=None):
+        status, text = self.get_raw(path, True, headers=headers)
         require(status == expected_status, f'HTTP {status}，预期 {expected_status}')
         require(text.strip() or status != 200, '空响应')
         return text
 
     def get_json(self, path, expected_status=200):
-        return json.loads(self.get_text(path, expected_status))
+        return json.loads(self.get_text(path, expected_status, headers=self._same_origin_api_headers(path)))
 
     def post_json(self, path, payload, expected_status=200, *, csrf=None):
-        headers = {'Content-Type': 'application/json', 'Referer': self.base_url + path}
+        headers = self._same_origin_api_headers(path, {
+            'Content-Type': 'application/json',
+            'Origin': self.base_url,
+            'Referer': self.base_url + path,
+        })
         if csrf:
             headers['X-CSRFToken'] = csrf
         status, text = self._request(path, 'POST', json.dumps(payload).encode(), headers=headers)

@@ -18,7 +18,7 @@
 <body class="portal-bg font-sans simc-reference-page">
 {% include 'portal/_header.html' %}
 <main class="simc-reference ranking-page">
-    {% include 'shared/simc_reference_ranking_panel.html' %}
+    {% if cached_ranking_panel_html %}{{ cached_ranking_panel_html|safe }}{% else %}{% include 'shared/simc_reference_ranking_panel.html' %}{% endif %}
 </main>
 </body>
 </html>

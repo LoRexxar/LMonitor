@@ -171,11 +171,13 @@ from botend.simc_agent_api import (
 )
 from django.http import HttpResponse, JsonResponse
 from botend.portal.updates import PortalSiteUpdatesAPIView
+from botend.portal.origin_guard import protect_portal_api_urlpatterns, robots_txt_view
 from botend.portal.rio_statistics import RioStatisticsView, RioStatisticsAPIView, RioStatisticsMapView, RioStatisticsPrepareView
 
 from botend.site_image_map import image_map_script
 
 urlpatterns = [
+    path('robots.txt', robots_txt_view, name='robots_txt'),
     re_path(r'^assets/site-image-maps/(?P<version>[0-9a-f]{64})\.js$', image_map_script, name='site_image_map_script'),
     path('portal/rio-statistics/', RioStatisticsView.as_view(), name='portal_rio_statistics'),
     path('portal/api/rio-statistics/', RioStatisticsAPIView.as_view(), name='portal_rio_statistics_catalog'),
@@ -475,3 +477,5 @@ urlpatterns = [
     path('portal/spec/<str:class_name>/<str:spec_name>/dungeons/', SpecDetailDungeonView.as_view(), name="spec_detail_dungeon"),
     path('portal/spec/<str:class_name>/<str:spec_name>/raid/', SpecDetailRaidView.as_view(), name="spec_detail_raid"),
 ]
+
+urlpatterns = protect_portal_api_urlpatterns(urlpatterns)
