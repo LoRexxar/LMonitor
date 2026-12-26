@@ -1478,7 +1478,7 @@
     const cue = params.get('chapter') || '';
     const full = cue === 'all' || cue.startsWith('full-');
     let step = !cue || cue === 'all' ? null : Number(cue.replace(/^full-/, ''));
-    if (bosses[pos].cycles && step !== null && params.get('cut') !== 'cycle')
+    if (bosses[pos].hasCourse && bosses[pos].cycles && step !== null && params.get('cut') !== 'cycle')
       step = bosses[pos].rows.findIndex(r => r.original === step);
     sceneStyle = state.style || 'real3d';
     choose(pos, Number(full), step, false, state.video);

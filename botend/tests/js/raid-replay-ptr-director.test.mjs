@@ -172,3 +172,27 @@ test('自动导播镜头输出有界坐标并正确聚焦 2905 炮桥与活跃�
   });
   assert.ok(viewSim.dist >= 42 && viewSim.dist <= 58);
 });
+
+test('全部 18 个 12.2 首领具备阶段连讲分组、差异化战术短标题且清除像素词与复读讲稿', () => {
+  const bannedPhrases = [
+    '金色棱晶', '金色标记', '红色标记',
+    '没有击杀录像', '没有实战录像', '施法记录不全', '这是手册推演', '以下按手册推演',
+  ];
+  for (const { boss, binFile } of ptrBosses) {
+    assert.ok(Array.isArray(boss.cycles) && boss.cycles.length >= 2 && boss.cycles.length <= 5,
+      `${binFile} 阶段数应为 2..5，实际=${boss.cycles?.length}`);
+    const expectedCycles = [];
+    const seenSay = new Set();
+    boss.rows.forEach((row, i) => {
+      if (i === 0 || boss.rows[i - 1].phase !== row.phase) expectedCycles.push(i);
+      assert.equal(row.cycle, expectedCycles.length - 1, `${binFile}[${i}] cycle 不一致`);
+      assert.notEqual(row.tip, row.skill, `${binFile}[${i}] tip 不应与 skill 复读`);
+      assert.ok(!seenSay.has(row.say), `${binFile}[${i}] 同首领讲稿逐字重复: ${row.say}`);
+      seenSay.add(row.say);
+      for (const bad of bannedPhrases) {
+        assert.ok(!row.say.includes(bad), `${binFile}[${i}] 讲稿残留禁用词「${bad}」`);
+      }
+    });
+    assert.deepEqual(boss.cycles, expectedCycles, `${binFile} cycles 索引与 phase 边界不匹配`);
+  }
+});
