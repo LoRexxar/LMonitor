@@ -177,84 +177,297 @@ test('专属操作与逆例', () => {
   good('恶毒回响', move(0, 14));
   bad('恶毒回响', move(3, 0));
 });
-test('各章节四职责存在可完成的训练路径', () => {
-  let cases = 0;
-  for (const file of readdirSync(dir).filter(f => f.endsWith('.bin'))) {
-    const pack = JSON.parse(gunzipSync(readFileSync(new URL(file, dir))));
-    pack.rows.forEach(({
-      技能
-    }, k) => {
-      for (let role = 0; role < 4; role++) {
-        const hero = p(0, 0);
-        const game = task(技能, role, k, hero, p(-8, 0), place, {
-          release: .6,
-          marked: true
-        });
-        for (let j = 0; j <= 100 && !game.failed; j++) {
-          let action = true;
-          switch (game.type) {
-            case 'store':
-              hero.x = -6;
-              break;
-            case 'burst':
-              hero.x = 技能 === '险恶遮盖' ? -8 : 7;
-              hero.z = 3;
-              break;
-            case 'face':
-              hero.x = 3;
-              hero.yaw = Math.atan2(4, 3);
-              break;
-            case 'swap':
-              hero.z = 9;
-              hero.x = role === 1 ? -8 : 0;
-              break;
-            case 'heal':
-              action = role === 3 ? j === 30 || j === 70 : j === 20 || j === 45;
-              break;
-            case 'push':
-              hero.z = -7;
-              break;
-            case 'aim':
-              hero.x = 22;
-              hero.z = 6;
-              break;
-            case 'throw':
-              hero.x = 10;
-              hero.z = j > 60 ? 6 : 0;
-              break;
-            case 'recall':
-              if (j) hero.z = 6;
-              break;
-            case 'prison':
-              hero.x = j < 75 ? 7 : 24;
-              break;
-            case 'carry':
-              hero.x = j < 40 ? 7 : -5;
-              hero.z = 3;
-              break;
-            case 'shield':
-              hero.x = j < 20 ? 20 : j < 50 ? 7 : -5;
-              hero.z = j < 20 ? 6 : 3;
-              break;
-            case 'spread':
-            case 'link':
-              hero.x = -20;
-              break;
-            case 'lane':
-            case 'wave':
-            case 'dodge':
-              hero.z = 16;
-              break;
-            default:
-              hero.x = 7;
-              hero.z = 3;
-          }
-          game.tick(game.type === 'store' ? 25 / 81 : .1, j / 100, action, [], team)
-        }
-        assert.equal(game.failed, undefined, file + ' ' + 技能 + ' ' + role + ' ' + game.failed);
-        cases++;
+import {
+  applyContacts,
+  training,
+  phasesFor,
+  batteries,
+  intervals,
+  assignedTo
+} from '../../static/portal/raid3d/ptr/simulation.js';
+import {
+  distance
+} from '../../static/portal/raid3d/ptr/rules.js';
+
+function scenario(pack, index, role, options = {}) {
+  const entry = pack.rows[index],
+    D = pack[entry.实战 ? '实战' : '推演'],
+    art = create(D);
+  const span = intervals(D, entry, index, options.battery, options.carry);
+  const choices = D.roles.flatMap((r, i) => {
+    if (r !== role) return [];
+    const a = art.unit(i, span[0][0]);
+    return a.hp && !a.stale ? [i] : [];
+  });
+  const slot = choices.find(i => options.battery ? i === options.battery.actor : assignedTo(D, entry, span, i)) ?? choices[0] ?? D
+    .roles.length;
+  return training({
+    D,
+    art,
+    index,
+    entry,
+    role,
+    slot,
+    ...options
+  })
+}
+
+function drive(sim, control) {
+  const {
+    hero,
+    seconds,
+    game
+  } = sim;
+  let last = {
+      ...hero
+    },
+    f;
+  const dt = .1;
+  for (let j = 0; j <= Math.ceil(seconds / dt); j++) {
+    const cmd = control?.(sim, j * dt / seconds) || {};
+    const {
+      to,
+      ...input
+    } = cmd;
+    if (to) {
+      const l = distance(hero, to);
+      if (l > .55) {
+        input.dx = (to.x - hero.x) / l;
+        input.dz = (to.z - hero.z) / l
       }
-    })
+    }
+    f = sim.step(dt, input);
+    if (!sim.actual.battery && game.type !== 'push') assert(distance(last, hero) <= 8 * dt + .001, '超过移动上限');
+    last = {
+      ...hero
+    };
+    if (f.done) return game.failed || '成功';
   }
-  assert.equal(cases, 788)
+  throw Error('未结束')
+}
+
+function readPack(key) {
+  return JSON.parse(gunzipSync(readFileSync(new URL(key + '.bin', dir))))
+}
+
+function driveToGoal({
+  game: g,
+  hero: h,
+  actual: a,
+  skill
+}, u) {
+  const away = shift(g.start, 14, 14);
+  const cmd = {
+    act: true,
+    to: g.target
+  };
+  switch (g.type) {
+    case 'burst':
+      cmd.to = skill === '险恶遮盖' ? g.origin : g.target;
+      break;
+    case 'dodge':
+    case 'lane':
+    case 'wave':
+      cmd.to = away;
+      break;
+    case 'prison':
+      cmd.to = g.title.startsWith('离开牢笼') ? away : g.target;
+      break;
+    case 'store':
+      cmd.to = g.origin;
+      break;
+    case 'throw':
+      cmd.to = u > a.release ? shift(g.start, -12, 15) : away;
+      break;
+    case 'heal':
+      cmd.act = g.hp < 80 || u < .15 || u > .4 && u < .5;
+      break;
+    case 'aim':
+      cmd.to = a.matrix || g.target;
+      if (a.duty === '侧翼' || a.duty === '援护') cmd.to = shift(cmd.to, 7, 7);
+      else cmd.to = shift(cmd.to, (cmd.to.x - g.origin.x) * .1, (cmd.to.z - g.origin.z) * .1);
+      break;
+    case 'carry':
+      cmd.to = g.focus || a.payload || g.target;
+      break;
+    case 'cut':
+      cmd.act = u > .19;
+      break;
+    case 'link':
+    case 'spread':
+      cmd.to = shift(g.start, -17, 10);
+      break;
+    case 'group':
+    case 'soak':
+      cmd.to = shift(g.target, 1, 1);
+      break;
+  }
+  if (a.duty === '驱散') {
+    cmd.act = u > .55 && g.title.endsWith(' 0');
+    cmd.to = shift(g.start, -17, -10)
+  }
+  if (g.type === 'wave') {
+    cmd.to = shift(g.start, -35, 0);
+    cmd.jump = Math.abs(distance(h, a.waveCenter) - a.waveRange * (1 - Math.abs(2 * (a.waveProgress || 0) - 1))) < 4
+  }
+  return cmd
+}
+test('十八组按真实建场、角色、移动及时间窗完成，闲置失败', () => {
+  const routes = {
+    '2902-15': [1, 2],
+    '2902-16': [1, 2],
+    '2903-15': [0, 2],
+    '2903-16': [0, 2],
+    '2904-15': [0, 0],
+    '2904-16': [0, 0],
+    '2905-15': [3, 2],
+    '2905-16': [2, 2],
+    '2906-15': [1, 2],
+    '2906-16': [3, 3],
+    '2907-15': [0, 2],
+    '2907-16': [3, 2],
+    '2908-15': [0, 2],
+    '2908-16': [10, 2],
+    '2909-15': [11, 2],
+    '2909-16': [14, 3],
+    '2910-15': [3, 2],
+    '2910-233': [0, 2]
+  };
+  const failures = [];
+  for (const [key, [i, r]] of Object.entries(routes)) {
+    const pack = readPack(key),
+      sim = scenario(pack, i, r),
+      idle = scenario(pack, i, r);
+    const result = drive(sim, driveToGoal),
+      miss = drive(idle);
+    console.log(key, sim.skill, sim.actual.slot, result, miss);
+    if (result !== '成功' || miss === '成功') failures.push(key);
+  }
+  assert.deepEqual(failures, []);
+});
+test('已发布双炮的二十组装填与命中链，缺少交互不得开炮', () => {
+  let total = 0,
+    blast = 0;
+  for (const key of ['2905-15', '2905-16']) {
+    const pack = readPack(key);
+    for (const battery of batteries(pack.实战)) {
+      total++;
+      if (battery.name === '破界炮弹') blast++;
+      const role = pack.实战.roles[battery.actor],
+        opt = {
+          battery,
+          duty: '搬运'
+        };
+      const sim = scenario(pack, 0, role, opt);
+      assert.equal(sim.actual.slot, battery.actor);
+      const result = drive(sim, ({
+        game: g,
+        actual: a
+      }) => ({
+        act: true,
+        to: g.action === '装填' ? a.gun : a.payload || g.target
+      }));
+      assert.equal(result, '成功', key + ' ' + battery.shot[0] + ' ' + result);
+      assert.ok(sim.actual.now >= battery.end);
+      assert.match(drive(scenario(pack, 0, role, opt)), /错过装填/);
+    }
+  }
+  assert.deepEqual([total, blast], [20, 6])
+});
+test('同轮恶毒回响保留残影，单练从外波准备开始', () => {
+  const pack = readPack('2910-15');
+  const s = scenario(pack, 3, 2);
+  assert.equal(drive(s, ({
+    actual: a
+  }) => ({
+    dx: a.wave.shadow ? -1 : 0
+  })), '成功');
+  const carry = s.next();
+  assert.ok(carry.wave.shadow && carry.wave.burst);
+  const follow = scenario(pack, 4, 2, {
+    carry
+  });
+  assert.equal(follow.actual.wave, carry.wave);
+  assert.deepEqual(follow.span, [
+    [62684, 69534]
+  ]);
+  const frame = follow.step(.1);
+  assert(frame.objects.filter(o => o.why === '波带命中').length <= 1);
+  for (const [i, a] of [
+      [4, 56034],
+      [7, 176058]
+    ]) {
+    const solo = scenario(pack, i, 2);
+    assert(solo.span[0][0] < a);
+    assert.equal(solo.actual.wave.id, a);
+    assert.match(drive(solo), /引爆残影/);
+  }
+});
+test('分难度编组不混合日志和推演，真实场景全职责空输入均失败', () => {
+  let n = 0;
+  for (const file of readdirSync(dir).filter(n => n.endsWith('.bin'))) {
+    const key = file.slice(0, -4),
+      pack = readPack(key),
+      starts = phasesFor(key, pack.rows);
+    for (let i = 0; i < pack.rows.length; i++) {
+      if (i && !!pack.rows[i].实战 !== !!pack.rows[i - 1].实战) assert(starts.includes(i));
+      for (let role = 0; role < 4; role++) {
+        const sim = scenario(pack, i, role);
+        assert.notEqual(drive(sim), '成功', key + ' ' + i + ' ' + role);
+        n++
+      }
+    }
+  }
+  assert.equal(n, 788);
+});
+test('治疗需要观察隔离，触须需要所有队员完成断线', () => {
+  for (const [key, i] of [
+      ['2907-15', 7],
+      ['2907-16', 8],
+      ['2906-16', 3]
+    ]) {
+    const pack = readPack(key);
+    assert.equal(drive(scenario(pack, i, 3), driveToGoal), '成功');
+    assert.match(drive(scenario(pack, i, 3), () => ({
+      act: true
+    })), /驱散过早/);
+  }
+  const pack = readPack('2908-16');
+  for (let r = 0; r < 4; r++) assert.equal(drive(scenario(pack, 1, r), driveToGoal), '成功');
+});
+test('同位置玩家与队友只受生效危险影响，叠加和跳跃判定相同', () => {
+  const hero = {
+      x: 1,
+      z: 0,
+      y: 0,
+      hp: 100
+    },
+    ally = {
+      ...hero
+    },
+    game = {
+      hurt: n => hero.hp -= n
+    };
+  const floor = {
+      p: {
+        x: 0,
+        z: 0
+      },
+      r: 2,
+      rate: 10
+    },
+    wave = {
+      ...floor,
+      rim: true,
+      rate: 20
+    };
+  const check = expected => {
+    applyContacts(hero, [ally], [floor, wave], game, .5);
+    assert.deepEqual([hero.hp, ally.hp], [expected, expected]);
+  };
+  check(100);
+  floor.live = wave.live = true;
+  check(85);
+  hero.y = ally.y = .6;
+  check(80);
 });

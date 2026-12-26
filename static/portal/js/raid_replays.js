@@ -647,15 +647,24 @@
     try {
       const module = await import(new URL('ptr/practice.js', new URL(host.dataset.module, location.href)));
       if (controller.signal.aborted) return;
-      currentDrill.select = await module.mount(node, boss, current.journalDifficulty, idx, (i, job) => {
+      currentDrill.select = await module.mount(node, boss, current.journalDifficulty, idx, (i, job, goal, changing = false) => {
+        if (changing) {
+          $('#context').textContent = goal;
+          $('#say').textContent = goal;
+          const active = list.querySelector('.chapter[aria-current=true] small');
+          if (active) active.textContent = goal;
+          const duty = $('#duties .selected');
+          if (duty) duty.textContent = roles[job+1]+' · '+goal;
+          return;
+        }
         role = job + 1;
         contents();
         const r = boss.rows[i];
-        $('#context').textContent = r.skill;
-        $('#say').textContent = r.say;
+        $('#context').textContent = goal || r.skill;
+        $('#say').textContent = goal || r.say;
         $('#duties').replaceChildren(...r.acts.map((text,k) => {
           const line = document.createElement('p');
-          line.textContent = roles[k+1]+' · '+text;
+          line.textContent = roles[k+1]+' · '+(k===job && goal ? goal : text);
           line.classList.toggle('selected',k === job);
           return line;
         }));
@@ -663,7 +672,10 @@
         $('.counter').textContent = (i+1)+' / '+boss.rows.length;
         for (const item of list.querySelectorAll('.chapter')) {
           item.setAttribute('aria-current', String(+item.dataset.i === i));
-          if (+item.dataset.i === i) list.scrollTop = item.offsetTop - 50;
+          if (+item.dataset.i === i) {
+            if (goal && item.querySelector('small')) item.querySelector('small').textContent = goal;
+            list.scrollTop = item.offsetTop - 50;
+          }
         }
       }, leaveDrill, controller.signal);
     } catch (error) {

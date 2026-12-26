@@ -67,11 +67,43 @@ export function timeline(D, art, from, to) {
       w: 1.5
     }));
   }
+  for (const [a, b, q, i, j] of D.echo || []) {
+    if (q === 1331543 && j >= 0) {
+      const p = art.unit(j, a);
+      if (!p.stale) add(a, a + 940, '守卫双击', t => ({
+        p,
+        r: 34 * (t - a) / 940,
+        rim: true
+      }))
+    }
+    if (q === 1321541 && i > 0) point(b, i, 6, '封锁爆发');
+  }
   for (const [a, b, q, tag, i] of D.fx || []) {
     if (b < from || a > to || i < 0) continue;
     const p = art.unit(i, a);
     if (p.stale) continue;
     const at = (r, x) => shift(p, Math.sin(x) * r, Math.cos(x) * r);
+    if (tag === '射线') {
+      const hit = D.key === 2910 && D.damage.find(([m, i, q]) => m >= a && m < a + 850 && i > 0 && i < 31 && q === 1323466);
+      const v = hit && art.unit(hit[1], hit[0]);
+      const yaw = v && !v.stale ? Math.atan2(v.x - p.x, v.z - p.z) : p.yaw;
+      add(a, b, tag, () => ({
+        p,
+        b: at((D.map.radius - 6) * 1.28, yaw),
+        w: 1.42,
+        land: a + (b - a) * .35
+      }))
+    }
+    if (tag === '环') add(a, b, tag, t => ({
+      p,
+      r: 5 + (t - a) * 3 / (b - a),
+      land: a + (b - a) * .55
+    }));
+    if (tag === '共鸣') add(a, b, tag, t => ({
+      p,
+      r: (D.map.radius - 6) * .7 * (t - a) / (b - a),
+      rim: true
+    }));
     if (tag === '弹片')
       for (let n = 0; n < 8; n++) add(a, b, tag, t => ({
         p,

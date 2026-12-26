@@ -94,6 +94,7 @@ export function task(skill, role, index, hero, boss, place, actual) {
     origin = {
       ...boss
     };
+  const waveState = actual.wave || {};
   const state = {
     hp: 100,
     used: 0,
@@ -111,7 +112,7 @@ export function task(skill, role, index, hero, boss, place, actual) {
   state.hurt = (n, why) => hurt(n, why);
   let held = 0,
     impact = 0,
-    shadow, taunt, lock, charge = 0;
+    taunt, lock, charge = 0;
   const hurt = (n, why) => {
     state.hp = Math.max(0, state.hp - n);
     state.hit = why
@@ -154,7 +155,161 @@ export function task(skill, role, index, hero, boss, place, actual) {
     state.rally = null;
     state.focus = target;
     state.avoid = null;
-    switch (type) {
+    const warning = (live, why, rate, jump = false) => Object.assign(objects.at(-1), {
+      live,
+      why,
+      rate,
+      jump
+    });
+    const handling = actual.duty;
+    if (handling === '驱散' || handling === '隔离') {
+      const collapse = skill === '幽影坍缩',
+        r = collapse ? 15 : 6;
+      const victim = handling === '隔离' ? hero : actual.victim;
+      const near = living.filter(p => p !== victim && distance(p, victim) < r).length + Number(victim !== hero && at(victim,
+      r));
+      state.focus = victim;
+      state.focusLabel = '待驱散';
+      state.slow = collapse && victim === hero && !impact;
+      if (!impact) {
+        circle(victim, r);
+        objects.at(-1).exempt = victim;
+        state.title = (collapse ? '移除会击退' : '驱散附带损毁风险') + ' · 圈内其他人 ' + near;
+        if (handling === '驱散') {
+          if (fire('驱散', distance(hero, victim) <= 40)) {
+            if (near || u < .2) fail('驱散过早 · 波及队友');
+            else impact = 1;
+          }
+        } else if (u >= .78) {
+          if (!moving || near) fail('移除时未隔离');
+          else impact = 1
+        }
+      }
+      if (impact) {
+        state.title = '已安全驱散';
+        state.action = '确认'
+      }
+      ok = impact;
+    } else if (handling === '解网' || handling === '断索') {
+      const dark = handling === '断索',
+        net = actual.network;
+      const edges = net.filter(r => r[2] === (dark ? 1335607 : 1319895));
+      const begin = edges.length ? Math.min(...edges.map(r => r[0])) : actual.now;
+      const connected = edges.some(r => r[3] === actual.slot);
+      const endpoints = edges.map(r => actual.poses[r[3]]).filter(p => p && p !== hero && !p.stale && p.hp);
+      const a = endpoints[0] || target,
+        b = endpoints[1] || second,
+        c = endpoints[2] || origin;
+      const turn = (a, b, p) => (b.x - a.x) * (p.z - a.z) - (b.z - a.z) * (p.x - a.x);
+      const cross = (a, b, c, d) => turn(a, b, c) * turn(a, b, d) < 0 && turn(c, d, a) * turn(c, d, b) < 0;
+      const live = actual.now >= begin;
+      state.slow = live && connected && !impact;
+      state.focus = a;
+      if (!live) {
+        circle(hero, 6);
+        state.title = '点名预警 · 分散六码';
+        charge = others(hero, 6) === 0 ? 1 : 0
+      } else if (!impact) {
+        if (dark) {
+          const anchors = actual.anchors;
+          let bound = 0;
+          for (const {
+              i,
+              source
+            }
+            of anchors) {
+            const victim = actual.poses[i];
+            if (!victim || victim.stale || !victim.hp) continue;
+            if (i === actual.slot) {
+              circle(source, 10);
+              objects.at(-1).link = true
+            }
+            if (distance(source, victim) < 10) {
+              bound++;
+              ray(source, victim, .3);
+              objects.at(-1).link = true
+            }
+          }
+          state.title = (connected ? '断索示意' : '未点名 · 避线') + ' · 剩余连接 ' + bound;
+          const safe = connected || !objects.some(o => o.b && hit(o.p, o.b, 1));
+          if (!bound && moving && safe) held += dt;
+          else held = 0;
+        } else {
+          const blocked = connected ? cross(hero, a, b, c) : nearLine(hero, b, c) < 3 || nearLine(hero, a, b) < 3;
+          ray(connected ? hero : a, connected ? a : b, .32, !blocked);
+          ray(b, c, .32, !blocked);
+          state.title = connected ? '解网示意 · ' + (blocked ? '射线交叉' : '保持不交叉') : '未入网 · 离开射线';
+          if (moving && !blocked && (!connected || charge || actual.inWeb)) held += dt;
+          else held = 0;
+        }
+        if (held > .6) impact = 1;
+        if (connected) hurt(dt * (2 + u * 5), '网络持续伤害');
+      }
+      if (impact) state.title = dark ? '触须已全部脱离' : '解除封锁 · 未授权访问';
+      ok = impact;
+    } else if (handling === '侧翼' || handling === '援护') {
+      const line = actual.matrix || target;
+      const end = shift(origin, (line.x - origin.x) * 1.5, (line.z - origin.z) * 1.5);
+      ray(origin, end, 2);
+      warning(u > .6 && u < .8, '正面冲击', 100);
+      state.title = handling === '侧翼' ? '让开正面 · 侧翼输出' : '让开正面 · 治疗引导者';
+      state.focus = line;
+      if (fire(handling === '侧翼' ? '侧击' : '治疗', u > .25 && moving && !hit(origin, end, 2) && at(line, 40))) charge = 1;
+      ok = charge && !hit(origin, end, 2);
+    } else if (actual.battery) {
+      const {
+        load,
+        shot,
+        end
+      } = actual.battery, now = actual.now;
+      const gun = actual.gun,
+        from = actual.payload || target;
+      const shield = actual.ammo === '盾筒',
+        push = actual.ammo === '破界炮弹';
+      const cover = actual.cover || gun;
+      state.focus = charge ? gun : from;
+      state.title = actual.side + ' · ' + actual.ammo;
+      if (handling === '搬运') {
+        if (!charge) {
+          circle(from, 3, true);
+          state.title += ' · 取弹';
+          if (fire('接取', now >= load[0] && at(from, 3), .01)) charge = 1
+        } else if (charge === 1) {
+          circle(gun, 4, true);
+          circle(actual.other, 4);
+          state.title += ' · 装填';
+          if (act && at(actual.other, 4)) fail('弹种与炮位不符');
+          if (fire('装填', at(gun, 4))) charge = 2;
+        }
+        if (now > load[1] && charge !== 2) fail('错过装填 · 火炮未就绪');
+      } else {
+        state.focus = cover;
+        circle(cover, 12, true);
+        if (fire(handling === '治疗护送' ? '保护' : '掩护', moving && now < shot[0] && at(cover, 12))) charge = 2;
+        if (now >= shot[0] && !charge) fail('未及时护送')
+      }
+      if (charge === 2) {
+        state.title += now < shot[0] ? ' · 已装填' : ' · 已发射';
+        if (now >= shot[0]) ray(gun, shield ? cover : origin, .55, true);
+        if (shield) {
+          state.focus = cover;
+          state.rally = cover;
+          circle(cover, 12, true);
+          state.title = '穹顶 · 保护两名队员';
+          ok = now >= end && others(cover, 12) >= 2 && (handling === '搬运' || at(cover, 12))
+        } else if (now >= end) {
+          if (push && !impact) {
+            const len = distance(hero, origin) || 1;
+            const v = shift(hero, (hero.x - origin.x) * 6 / len, (hero.z - origin.z) * 6 / len);
+            if (!actual.floor(v.x, v.z)) fail('破界击退出界');
+            else Object.assign(hero, v);
+            impact = 1
+          }
+          state.title = push ? '破界命中 · 稳住落点' : '巨型炮弹命中 · 壳壁移除';
+          ok = true;
+        }
+      }
+    } else switch (type) {
       case 'face': {
         const dx = target.x - hero.x,
           dz = target.z - hero.z;
@@ -184,7 +339,11 @@ export function task(skill, role, index, hero, boss, place, actual) {
         ray(origin, end, 3);
         circle(tank, 6);
         state.focus = tank;
-        if (u > .55 && hit(origin, end, 3)) hurt(dt * 95, '正面受击');
+        Object.assign(objects.at(-2), {
+          live: u > .55,
+          why: '正面受击',
+          rate: 95
+        });
         const safe = !hit(origin, end, 3) && !at(tank, 6);
         if (role === 3) {
           if (u > .35 && !impact) {
@@ -220,14 +379,18 @@ export function task(skill, role, index, hero, boss, place, actual) {
             close = actual.cutEnd ?? .9;
           if (actual.cutEnd) state.title = u < open ? '靠近施法者 · 等起手' : '读条中 · 立即打断';
           if (fire('打断', at(target, 5) && u >= open && u < close && (skill !== '贪噬幻影' || actual.marked))) state.interrupt =
-          true;
+            true;
           if (u >= close && !state.interrupt) fail('训练中未打断 · 团灭');
         }
         if (state.interrupt && skill === '寂静湮灭') {
           circle(second, 3);
           circle(place(2, -6), 3);
           state.title = '分裂 · 避开两处落点';
-          if (at(second, 3) || at(place(2, -6), 3)) hurt(80 * dt, '分裂命中')
+          for (const o of objects.slice(-2)) Object.assign(o, {
+            live: true,
+            rate: 80,
+            why: '分裂命中'
+          })
         }
         if (state.interrupt) state.action = '确认';
         ok = state.interrupt;
@@ -289,27 +452,36 @@ export function task(skill, role, index, hero, boss, place, actual) {
         break
       }
       case 'wave': {
-        const f = actual.waveProgress ?? u;
-        const center = actual.waveCenter || shift(start, 0, -10),
-          r = (actual.waveRange || 16) * (1 - Math.abs(2 * f - 1));
-        objects.push({
-          p: center,
-          r,
-          rim: true
-        });
-        if (Math.abs(distance(hero, center) - r) < 1.2 && hero.y < .45) {
-          if (f < .5 && !shadow) shadow = {
-            ...hero
-          };
-          hurt(dt * 85, '波带命中')
+        const f = actual.waveProgress ?? u,
+          center = actual.waveCenter || shift(start, 0, -10);
+        const r = (actual.waveRange || 16) * (1 - Math.abs(2 * f - 1));
+        if (f > 0 && f < 1) {
+          objects.push({
+            p: center,
+            r,
+            rim: true,
+            live: true,
+            jump: true,
+            why: '波带命中',
+            rate: 85
+          });
+          if (f < .5 && !waveState.shadow && Math.abs(distance(hero, center) - r) < 1.2 && hero.y < .45)
+            waveState.shadow = {
+              ...hero
+            };
         }
-        if (shadow) {
+        const shadow = waveState.shadow;
+        if (shadow && !waveState.burst) {
           circle(shadow, 4);
-          if (f > .5 && r <= distance(center, shadow) && !impact) {
-            impact = 1;
-            if (at(shadow, 4)) fail('回波引爆残影')
+          state.title = '残影已留下 · 立即离开';
+          if (f >= .5 && r <= distance(center, shadow)) {
+            waveState.burst = true;
+            waveState.explosion = actual.now;
+            if (at(shadow, 4)) fail('回波引爆残影');
           }
         }
+        if (waveState.burst && actual.now - waveState.explosion < 700) circle(shadow, 4);
+        if (f >= 1) state.title = waveState.burst ? '残影已引爆 · 保持安全' : '回波结束 · 未留影';
         ok = moving && (!shadow || !at(shadow, 4));
         break
       }
@@ -405,7 +577,8 @@ export function task(skill, role, index, hero, boss, place, actual) {
         state.focus = origin;
         ray(actual.flight?.p || origin, wall, 1.8, !lock);
         if (!actual.flight && lock && u > f + .05 && hit(origin, wall, 1.8)) hurt(dt * 62, '晶体命中');
-        ok = moving && lock && !hit(actual.flight?.p || origin, wall, 1.8) && (type === 'recall' || distance(lock, start) > 2 &&
+        ok = moving && lock && !hit(actual.flight?.p || origin, wall, 1.8) && (type === 'recall' || distance(lock, start) >
+          2 &&
           distance(origin, lock) > 8 && others(lock, 3) === 0);
         break
       }
@@ -416,7 +589,7 @@ export function task(skill, role, index, hero, boss, place, actual) {
         if (type === 'lane') ray(p, b, 3);
         else circle(start, 7);
         ok = type === 'lane' ? !hit(p, b, 3) : !at(start, 7);
-        if (!ok && u > settle && hero.y < .45) hurt(dt * 95, '未撤离');
+        warning(u > settle, '未撤离', 95, true);
         break
       }
       case 'store': {
@@ -446,7 +619,7 @@ export function task(skill, role, index, hero, boss, place, actual) {
         const source = shield ? origin : target;
         state.focus = source;
         circle(source, range, true);
-        if (fire(command, u < .87 && at(source, range), .14)) charge += role===3 ? 26 : 22;
+        if (fire(command, u < .87 && at(source, range), .14)) charge += role === 3 ? 26 : 22;
         // 自动攻击与主动技能都计入练习目标，单靠自动攻击无法解除威胁。
         if (at(source, range) && u < .87) held = Math.min(40, held + dt * 7);
         const left = Math.max(0, Math.ceil(100 - charge - held));
@@ -458,7 +631,7 @@ export function task(skill, role, index, hero, boss, place, actual) {
     }
     if (state.hp <= 0) fail('生命耗尽 · ' + state.hit);
     state.progress = ok ? 1 : 0;
-    if (!actual.free && finish && !ok && !state.failed) fail(title + ' · 任务未完成');
+    if (!actual.free && finish && !ok && !state.failed) fail(state.title + ' · 任务未完成');
   };
   return state;
 }
