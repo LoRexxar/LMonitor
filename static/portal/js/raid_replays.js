@@ -662,7 +662,7 @@
     const currentDrill = drill = {controller, node, role, run, source};
     syncModeButtons();
     try {
-      const module = await import(new URL('ptr/practice.js?v=3', new URL(host.dataset.module, location.href)));
+      const module = await import(new URL('ptr/practice.js?v=4', new URL(host.dataset.module, location.href)));
       if (controller.signal.aborted) return;
       currentDrill.select = await module.mount(node, boss, current.journalDifficulty, idx, (i, job, goal, changing = false) => {
         if (changing) {
@@ -902,7 +902,7 @@
           import(sceneModule('models.js?v=live27')).then(({ warmModels }) =>
             warmModels(boss.k, raid3dAssetMap, host.dataset.assets, owner.controller.signal)).catch(() => {});
         }
-        const { mount } = await import(sceneModule('ptr/viewer.js?v=2'));
+        const { mount } = await import(sceneModule('ptr/viewer.js?v=3'));
         if (owner !== preparing) return;
         host.style.visibility = 'hidden';
         host.hidden = false;

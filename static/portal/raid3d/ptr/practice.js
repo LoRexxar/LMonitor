@@ -16,7 +16,7 @@ import {
 import {
   attachPtrReal3dSkin,
   supportsReal3d
-} from './ptr-skin.js?v=1';
+} from './ptr-skin.js?v=2';
 
 const jobs = ['坦克', '近战', '远程', '治疗'];
 const saved = new Map();
@@ -441,6 +441,7 @@ export async function mount(root, boss, level, index, highlight, exit, signal, o
           raiderEntries,
           zoneMeshes: zones.map(z => z.root),
           cannonEntries: scanned.cannonEntries,
+          guideBars: bars,
           assetBase: opts.assetBase || new URL('../assets/', import.meta.url).href,
           assetMap: opts.assetMap || null,
           signal: localCtrl.signal,
@@ -540,7 +541,8 @@ export async function mount(root, boss, level, index, highlight, exit, signal, o
         const m = bars[barIdx++];
         if (!m) continue;
         m.visible = true;
-        m.material.color.set(color);
+        if (m.material?.color) m.material.color.set(color);
+        else if (m.material?.uniforms?.uColor) m.material.uniforms.uColor.value.set(color);
         m.position.set((p.x + b.x) / 2, 0.34, (p.z + b.z) / 2);
         m.rotation.y = Math.atan2(b.x - p.x, b.z - p.z);
         m.scale.set(2 * w, 1, distance(p, b));

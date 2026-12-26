@@ -186,11 +186,464 @@ function createBoundaryOutline(map) {
     g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
     group.add(new THREE.Line(g, new THREE.LineBasicMaterial({ color, transparent: true, opacity })));
   };
-  addPoly(map.area, 0x67e8b8, 0.42, 0.1);
-  for (const pad of map.pads || []) addPoly(pad, 0xf2c97d, 0.45, 0.11);
-  for (const br of map.bridges || []) addPoly(br, 0x7bc2d8, 0.38, 0.1);
-  for (const hole of map.holes || []) addPoly(hole, 0x8b6bff, 0.58, 0.12);
+  addPoly(map.area, 0xdcc48e, 0.22, 0.1);
+  for (const pad of map.pads || []) addPoly(pad, 0xf2c97d, 0.30, 0.11);
+  for (const br of map.bridges || []) addPoly(br, 0x9ec9df, 0.26, 0.1);
+  for (const hole of map.holes || []) addPoly(hole, 0xa882ff, 0.48, 0.12);
   return group;
+}
+
+function createSoftGlowTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 96;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(48, 48, 0, 48, 48, 48);
+  for (const [stop, alpha] of [[0, 1], [0.16, 0.78], [0.42, 0.28], [0.75, 0.06], [1, 0]]) {
+    grad.addColorStop(stop, `rgba(255,255,255,${alpha})`);
+  }
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 96, 96);
+  return new THREE.CanvasTexture(c);
+}
+
+// 将像素版地面预警升级为魔兽风格高精流动法阵（去除 110 格像素化，加入抗锯齿边线与流动能量丝）。
+function upgradeZoneDecalShader(material) {
+  const orig = material?.fragmentShader;
+  if (!orig?.includes('floor(v*110.') || !material.uniforms?.halfArc) return null;
+  const wowFrag = orig
+    .replace('floor(v*110.+.5)/110.', 'v')
+    .replace('k+.006', 'k+max(.0025, fwidth(x)*.92)')
+    .replace('void main()', `
+    float wowCurrent(vec2 q, float t) {
+      vec2 w = q * 9.5;
+      w += .82 * sin(w.yx * .85 + vec2(t, -t));
+      float ripple = sin(w.x + t * 1.1) + cos(w.y - t * .78) + .45 * cos(dot(w, vec2(1.41, .83)) - t);
+      return 1. - smoothstep(.04, .36 + fwidth(ripple), abs(ripple));
+    }
+    void main()`)
+    .replace('gl_FragColor=vec4(rgb,alpha', `
+      float thread = wowCurrent(v * 1.55, spin * .55);
+      float rimGlow = exp(-max(0., border - r) * 18.);
+      rgb *= .84 + .20 * thread + .24 * rimGlow;
+      rgb += (tint + .14) * (.30 * thread + .48 * rimGlow);
+      gl_FragColor=vec4(rgb,alpha`)
+    .replace('gl_FragColor=vec4(mix(tint,', `
+      float wFlow = wowCurrent(v * 1.35, spin * .52);
+      float wRim = exp(-abs(r - .975) * 26.);
+      vec3 wowTint = tint * (.86 + .34 * shine + .26 * wRim + .14 * cos(r * 10. - spin * 1.6));
+      if (fill > .05) wowTint += (tint + vec3(.16)) * (.24 * wFlow + .22 * wRim);
+      gl_FragColor=vec4(mix(wowTint,`);
+  return {
+    material,
+    orig,
+    wowFrag,
+    setReal3d(on) {
+      const target = on ? wowFrag : orig;
+      if (material.fragmentShader !== target) {
+        material.fragmentShader = target;
+        material.needsUpdate = true;
+      }
+    },
+  };
+}
+
+// 魔兽风格流动能量光束着色器（替代像素版的直角 BoxGeometry 光柱/射线）。
+function createWowBeamMaterial(timeUniform) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(0x62d9ff) },
+      uTime: timeUniform,
+      uOpacity: { value: 0.92 },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormalV, vViewDir;
+      void main() {
+        vUv = uv;
+        // 补偿 stage.js 将 bar.scale.y 设为 0.12 的扁平缩放，使能量光束呈饱满圆柱截面。
+        vec3 p = position;
+        p.y *= 3.6;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        vNormalV = normalize(normalMatrix * normalize(vec3(normal.x, normal.y / 3.6, normal.z)));
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec2 vUv;
+      varying vec3 vNormalV, vViewDir;
+      uniform vec3 uColor;
+      uniform float uTime, uOpacity;
+      void main() {
+        float ndv = abs(dot(normalize(vNormalV), normalize(vViewDir)));
+        float core = pow(ndv, 2.2);
+        float sheath = pow(ndv, 0.65);
+        float flow1 = 0.5 + 0.5 * sin(vUv.y * 22.0 - uTime * 9.5 + sin(vUv.x * 12.566 + uTime * 3.0) * 1.2);
+        float flow2 = 0.5 + 0.5 * cos(vUv.y * 38.0 - uTime * 14.0 - vUv.x * 6.283);
+        float streak = mix(0.68, 1.25, flow1 * 0.65 + flow2 * 0.35);
+        float endFade = smoothstep(0.0, 0.06, vUv.y) * smoothstep(1.0, 0.94, vUv.y);
+        vec3 col = uColor * (0.95 * sheath * streak) + mix(uColor, vec3(1.0, 0.98, 0.92), 0.72) * (1.25 * core);
+        float alpha = clamp((sheath * 0.62 + core * 0.58) * endFade * uOpacity, 0.0, 1.0);
+        gl_FragColor = vec4(col, alpha);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+// 魔兽风格流光法球着色器（源自 effects.js 能量核，支持每帧动态颜色同步）。
+function createWowOrbMaterial(timeUniform) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(0x62d9ff) },
+      uTime: timeUniform,
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      varying vec3 localPoint, viewN, sight;
+      void main() {
+        localPoint = position;
+        vec4 p = modelViewMatrix * vec4(position, 1.0);
+        sight = -p.xyz;
+        viewN = normalMatrix * normal;
+        gl_Position = projectionMatrix * p;
+      }`,
+    fragmentShader: `
+      varying vec3 localPoint, viewN, sight;
+      uniform vec3 uColor;
+      uniform float uTime;
+      void main() {
+        vec3 n = normalize(viewN), eye = normalize(sight);
+        float edge = pow(1.0 - clamp(dot(n, eye), 0.0, 1.0), 1.8);
+        vec3 p = localPoint;
+        vec3 w = p * 5.2 + 1.15 * sin(p.zxy * 3.2 + uTime * 2.4);
+        float coil = sin(w.y + uTime * 2.2) + 0.65 * cos(w.x - w.z - uTime * 1.6);
+        float filament = 1.0 - smoothstep(0.02, 0.28, abs(coil));
+        float core = exp(-2.8 * dot(n.xy, n.xy));
+        vec3 c = uColor * (0.45 + core * 1.15 + filament * 0.75 + edge * 1.35)
+               + vec3(0.92, 0.97, 1.0) * (0.42 * core + 0.45 * edge + 0.22 * filament);
+        float alpha = clamp(0.42 + core * 0.55 + edge * 0.48 + filament * 0.2, 0.0, 1.0);
+        gl_FragColor = vec4(c, alpha);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+// 魔兽风格奥术/晶能护盾穹顶（替代 2905 线框半球）。
+function createWowShieldMaterial(timeUniform) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(0x62d9ff) },
+      uTime: timeUniform,
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      varying vec3 localPoint, viewN, sight;
+      void main() {
+        localPoint = position;
+        vec4 p = modelViewMatrix * vec4(position, 1.0);
+        sight = -p.xyz;
+        viewN = normalMatrix * normal;
+        gl_Position = projectionMatrix * p;
+      }`,
+    fragmentShader: `
+      varying vec3 localPoint, viewN, sight;
+      uniform vec3 uColor;
+      uniform float uTime;
+      void main() {
+        vec3 n = normalize(viewN), eye = normalize(sight);
+        float edge = pow(1.0 - abs(dot(n, eye)), 2.0);
+        vec3 p = localPoint;
+        vec3 web = abs(sin(p * 8.5 + sin(p.zxy * 5.5 + uTime * 0.8)));
+        float vein = 1.0 - smoothstep(0.03, 0.13, abs(web.x + web.z - web.y));
+        float baseRim = smoothstep(0.22, 0.0, p.y);
+        vec3 c = uColor * (0.55 + 0.9 * edge + 0.7 * vein) + vec3(0.76, 0.94, 1.0) * (0.55 * edge + 0.4 * vein + 0.65 * baseRim);
+        float alpha = clamp(0.10 + 0.68 * edge + 0.26 * vein + 0.42 * baseRim, 0.0, 0.92);
+        gl_FragColor = vec4(c, alpha);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+// 练习模式矩形危险通道（正面劈砍/直线冲击）升级为魔兽风格半透明流光预警带。
+function createWowLaneMaterial(timeUniform) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(0xffb844) },
+      uTime: timeUniform,
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec2 vUv;
+      uniform vec3 uColor;
+      uniform float uTime;
+      void main() {
+        float side = min(vUv.x, 1.0 - vUv.x);
+        float end = min(vUv.y, 1.0 - vUv.y);
+        float rail = 1.0 - smoothstep(0.015, 0.075, side);
+        float cap = 1.0 - smoothstep(0.01, 0.045, end);
+        float chevron = 0.5 + 0.5 * sin((vUv.y * 10.0 - abs(vUv.x - 0.5) * 4.0) * 3.14159 - uTime * 5.2);
+        float wave = smoothstep(0.55, 0.96, chevron) * 0.28;
+        float rimGlow = exp(-side * 16.0) * 0.45;
+        vec3 col = mix(uColor, vec3(1.0, 0.95, 0.78), clamp(rail * 0.65 + cap * 0.5 + wave * 0.5, 0.0, 0.85));
+        float alpha = clamp(0.18 + rimGlow + rail * 0.55 + cap * 0.42 + wave, 0.0, 0.84);
+        gl_FragColor = vec4(col, alpha);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+// 扫描并美化 stage.js mechanics() 创建的所有光束、弹道球、箭头、护盾穹顶与练习危险通道，像素模式时可完整还原。
+function dressMechanicsVfx(scene, vfxTime, guideBars = []) {
+  const beamGeo = new THREE.CylinderGeometry(0.46, 0.46, 1, 14, 1, true);
+  beamGeo.rotateX(Math.PI / 2);
+  const orbGeo = new THREE.SphereGeometry(0.86, 20, 14);
+  const tipGeo = new THREE.ConeGeometry(0.54, 1.85, 16, 1, true);
+  const laneGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  const items = [];
+  const shieldItems = [];
+  const laneItems = [];
+  const createdMats = [];
+
+  for (const m of guideBars) {
+    if (!m?.isMesh) continue;
+    const wowMat = createWowLaneMaterial(vfxTime);
+    createdMats.push(wowMat);
+    laneItems.push({ mesh: m, origGeo: m.geometry, origMat: m.material, wowMat });
+  }
+
+  for (const ch of scene.children) {
+    // 1. 通用 90 组 [bar(BoxGeometry), orb(OctahedronGeometry), tip(ConeGeometry)]
+    if (ch.isGroup && ch.children.length === 3) {
+      const [bar, orb, tip] = ch.children;
+      if (bar?.geometry?.type === 'BoxGeometry' &&
+          orb?.geometry?.type === 'OctahedronGeometry' &&
+          tip?.geometry?.type === 'ConeGeometry') {
+        const origMat = bar.material;
+        const beamMat = createWowBeamMaterial(vfxTime);
+        const orbMat = createWowOrbMaterial(vfxTime);
+        const tipMat = createWowOrbMaterial(vfxTime);
+        createdMats.push(beamMat, orbMat, tipMat);
+        items.push({
+          root: ch,
+          origMat,
+          parts: [
+            { mesh: bar, origGeo: bar.geometry, origMat: bar.material, wowGeo: beamGeo, wowMat: beamMat },
+            { mesh: orb, origGeo: orb.geometry, origMat: orb.material, wowGeo: orbGeo, wowMat: orbMat },
+            { mesh: tip, origGeo: tip.geometry, origMat: tip.material, wowGeo: tipGeo, wowMat: tipMat },
+          ],
+        });
+        continue;
+      }
+      // 2. 2902 晶体连线 paths: [bar(BoxGeometry), Group(obj), Group(fork)]
+      if (bar?.geometry?.type === 'BoxGeometry' && orb?.isGroup && tip?.isGroup) {
+        const origMat = bar.material;
+        const beamMat = createWowBeamMaterial(vfxTime);
+        createdMats.push(beamMat);
+        items.push({
+          root: ch,
+          origMat,
+          parts: [
+            { mesh: bar, origGeo: bar.geometry, origMat: bar.material, wowGeo: beamGeo, wowMat: beamMat },
+          ],
+        });
+        continue;
+      }
+    }
+    // 3. 2905 保护罩半球 + 线框
+    if (ch.isMesh && ch.geometry?.type === 'SphereGeometry' && ch.children.length === 1 && ch.children[0]?.isLineSegments) {
+      const shieldMat = createWowShieldMaterial(vfxTime);
+      createdMats.push(shieldMat);
+      shieldItems.push({
+        mesh: ch,
+        wire: ch.children[0],
+        origMat: ch.material,
+        wowMat: shieldMat,
+      });
+    }
+  }
+
+  return {
+    setEnabled(on) {
+      for (const item of items) {
+        for (const p of item.parts) {
+          p.mesh.geometry = on ? p.wowGeo : p.origGeo;
+          p.mesh.material = on ? p.wowMat : p.origMat;
+          p.mesh.renderOrder = on ? 6 : 0;
+        }
+      }
+      for (const s of shieldItems) {
+        s.mesh.material = on ? s.wowMat : s.origMat;
+        s.wire.visible = !on;
+        s.mesh.renderOrder = on ? 5 : 0;
+      }
+      for (const l of laneItems) {
+        l.mesh.geometry = on ? laneGeo : l.origGeo;
+        l.mesh.material = on ? l.wowMat : l.origMat;
+        l.mesh.renderOrder = on ? 4 : 0;
+      }
+    },
+    syncColors() {
+      for (const item of items) {
+        if (!item.root.visible) continue;
+        const col = item.origMat?.color;
+        if (!col) continue;
+        for (const p of item.parts) {
+          p.wowMat.uniforms.uColor.value.copy(col);
+        }
+      }
+      for (const l of laneItems) {
+        if (!l.mesh.visible) continue;
+        const col = l.origMat?.color;
+        if (col) l.wowMat.uniforms.uColor.value.copy(col);
+      }
+    },
+    dispose() {
+      this.setEnabled(false);
+      beamGeo.dispose();
+      orbGeo.dispose();
+      tipGeo.dispose();
+      laneGeo.dispose();
+      for (const m of createdMats) m.dispose();
+    },
+  };
+}
+
+// 首领施法时的地面法阵辉光 + 身体能量核心光晕（魔兽读条视觉反馈）。
+function createBossCastAura(colorHex, glowTex, timeUniform) {
+  const root = new THREE.Group();
+  const ringMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex || 0xffaa44) },
+      uTime: timeUniform,
+      uPower: { value: 0 },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv * 2.0 - 1.0;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec2 vUv;
+      uniform vec3 uColor;
+      uniform float uTime, uPower;
+      void main() {
+        float r = length(vUv);
+        if (r > 1.0 || uPower < 0.01) discard;
+        float a = atan(vUv.y, vUv.x);
+        float outer = exp(-abs(r - 0.90) * 26.0);
+        float inner = exp(-abs(r - 0.62) * 22.0) * (0.55 + 0.45 * cos(a * 8.0 + uTime * 3.5));
+        float swirl = 0.5 + 0.5 * sin(a * 6.0 - r * 14.0 + uTime * 5.0);
+        float glow = (outer * 1.1 + inner * 0.75 + smoothstep(0.95, 0.25, r) * 0.28 * swirl) * uPower;
+        vec3 col = mix(uColor, vec3(1.0, 0.96, 0.88), outer * 0.45);
+        gl_FragColor = vec4(col, clamp(glow * 0.82, 0.0, 0.95));
+        #include <colorspace_fragment>
+      }`,
+  });
+  const disk = new THREE.Mesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), ringMat);
+  disk.position.y = 0.22;
+  disk.renderOrder = 6;
+  const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+    color: colorHex || 0xffaa44,
+    map: glowTex,
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  }));
+  halo.renderOrder = 7;
+  root.add(disk, halo);
+  root.visible = false;
+  let smoothPower = 0;
+  return {
+    root,
+    update(dt, active, x, y, z, radius, height) {
+      smoothPower += ((active ? 1 : 0) - smoothPower) * (1 - Math.exp(-dt * 9));
+      if (smoothPower < 0.015) {
+        root.visible = false;
+        return;
+      }
+      root.visible = true;
+      root.position.set(x, y, z);
+      const r = Math.max(3.6, radius * 1.55);
+      disk.scale.setScalar(r);
+      ringMat.uniforms.uPower.value = smoothPower;
+      halo.position.set(0, height * 0.55, 0);
+      halo.scale.setScalar(height * (1.25 + 0.12 * Math.sin(timeUniform.value * 7.5)));
+      halo.material.opacity = smoothPower * 0.48;
+    },
+  };
+}
+
+// 团本氛围浮尘 / 火星 / 虚空粒子（单次 DrawCall，不干扰机制识别）。
+function createAmbientMotes(colorHex, radius, glowTex) {
+  const count = 80;
+  const pos = new Float32Array(count * 3);
+  const speeds = new Float32Array(count);
+  let seed = 12207;
+  const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const spread = Math.max(48, radius * 1.35);
+  for (let i = 0; i < count; i++) {
+    const a = rnd() * Math.PI * 2;
+    const d = (0.25 + 0.85 * Math.sqrt(rnd())) * spread;
+    pos[i * 3] = Math.cos(a) * d;
+    pos[i * 3 + 1] = 0.8 + rnd() * 19;
+    pos[i * 3 + 2] = Math.sin(a) * d;
+    speeds[i] = 0.55 + rnd() * 1.15;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({
+    color: colorHex || 0x88ccff,
+    map: glowTex,
+    size: 1.8,
+    transparent: true,
+    opacity: 0.46,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    sizeAttenuation: true,
+  });
+  const pts = new THREE.Points(geo, mat);
+  pts.frustumCulled = false;
+  pts.renderOrder = 2;
+  return {
+    mesh: pts,
+    update(dt) {
+      const arr = geo.attributes.position.array;
+      for (let i = 0; i < count; i++) {
+        let y = arr[i * 3 + 1] + speeds[i] * dt;
+        if (y > 21) y = 0.6;
+        arr[i * 3 + 1] = y;
+      }
+      geo.attributes.position.needsUpdate = true;
+    },
+  };
 }
 
 // 魔兽经典目标选择圈 + 首领正前方扇形指示箭头。
@@ -304,6 +757,7 @@ export async function attachPtrReal3dSkin({
   raiderEntries = [],
   zoneMeshes = [],
   cannonEntries = [],
+  guideBars = [],
   assetBase = '/static/portal/raid3d/assets/',
   assetMap = null,
   signal,
@@ -345,14 +799,21 @@ export async function attachPtrReal3dSkin({
   }));
   signal?.throwIfAborted();
 
-  // 所有地面预警贴花启用深度偏移，杜绝与真实 WMO 地面闪烁。
+  // 所有地面预警贴花启用深度偏移，并升级为魔兽风格流动法阵着色器。
+  const zoneUpgrades = [];
   for (const zm of zoneMeshes) {
     if (!zm?.material) continue;
     zm.material.polygonOffset = true;
     zm.material.polygonOffsetFactor = -3;
     zm.material.polygonOffsetUnits = -3;
     zm.renderOrder = 4;
+    const upg = upgradeZoneDecalShader(zm.material);
+    if (upg) zoneUpgrades.push(upg);
   }
+
+  const vfxTime = { value: 0 };
+  const glowTex = createSoftGlowTexture();
+  const mechVfx = dressMechanicsVfx(scene, vfxTime, guideBars);
 
   function tuneMat(m) {
     if (!m) return;
@@ -377,9 +838,9 @@ export async function attachPtrReal3dSkin({
     o.castShadow = false;
     if (o.material) {
       o.material = o.material.clone();
-      o.material.color.set(cfg.stone || 0xdce4ee).lerp(neutral, 0.42);
-      o.material.roughness = 0.96;
-      o.material.metalness = 0;
+      o.material.color.set(cfg.stone || 0xdce4ee).lerp(neutral, 0.46);
+      o.material.roughness = 0.88;
+      o.material.metalness = 0.08;
       tuneMat(o.material);
       surfaces.add(o.material);
     }
@@ -403,7 +864,9 @@ export async function attachPtrReal3dSkin({
 
   const targetRing = createTargetRing();
   const playerRing = createPlayerRing();
-  skinRoot.add(targetRing.root, playerRing.root);
+  const bossCastAura = createBossCastAura(cfg.rimColor, glowTex, vfxTime);
+  const ambientMotes = createAmbientMotes(cfg.rimColor, D.map?.radius || 52, glowTex);
+  skinRoot.add(targetRing.root, playerRing.root, bossCastAura.root, ambientMotes.mesh);
 
   // 2. 骨骼模型工厂
   const createdActors = [];
@@ -565,6 +1028,8 @@ export async function attachPtrReal3dSkin({
     if (disposed) return;
     skinRoot.visible = enabled;
     lighting.enable(enabled);
+    for (const upg of zoneUpgrades) upg.setReal3d(enabled);
+    mechVfx.setEnabled(enabled);
     for (const o of voxelArena) o.visible = !enabled;
     for (const g of npcGroups) {
       const mk = modelKeyForLabel(cfg, g.index, g.label);
@@ -616,6 +1081,9 @@ export async function attachPtrReal3dSkin({
     if (!enabled || disposed) return;
     const realDt = clamp(dt || 0.016, 0, 0.08);
     elapsedSec += realDt;
+    vfxTime.value = elapsedSec;
+    mechVfx.syncColors();
+    ambientMotes.update(realDt);
     lighting.adjust(camera);
 
     if (camera.isPerspectiveCamera && (camera.near < 0.8 || camera.far < 600)) {
@@ -685,6 +1153,9 @@ export async function attachPtrReal3dSkin({
       const isDead = g.root.rotation.x < -0.5;
       actor.setAnim(isDead ? 'Death' : isCasting ? 'Cast' : actor.smoothSpeed > 1.7 ? 'Run' : 'Stand', elapsedSec, isDead);
       actor.mixer.update(animDt);
+      if (g.index === 0) {
+        bossCastAura.update(realDt, !isDead && isCasting, g.root.position.x, g.root.position.y, g.root.position.z, actor.ringRadius, actor.targetHeight);
+      }
     }
 
     // 同步团员与玩家角色
@@ -797,6 +1268,9 @@ export async function attachPtrReal3dSkin({
     contacts.mesh.dispose();
     renderer.toneMapping = origToneMapping;
     renderer.toneMappingExposure = origExposure;
+    for (const upg of zoneUpgrades) upg.setReal3d(false);
+    mechVfx.dispose();
+    glowTex.dispose();
     for (const a of createdActors) a.mixer.stopAllAction();
     scene.remove(skinRoot);
     const resources = new Set();
