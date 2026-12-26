@@ -1058,7 +1058,7 @@ def analyze_run_artifact(task, artifact):
     return parse_simc_html_report(html_content)
 
 
-REPORT_ANALYSIS_CACHE_VERSION = 5
+REPORT_ANALYSIS_CACHE_VERSION = 6
 
 
 def _report_spec(profile, character):
@@ -1091,6 +1091,28 @@ def _local_report_icon(sid):
     return static(f'dashboard/img/simc/{_REPORT_LOCAL_ART[sid]}.webp')
 
 
+def _installed_report_icons(ids):
+    """名称表不全时，用本地 SpellMisc 的文件编号查回放图标库，复用回放的两版进程缓存。"""
+    import csv
+    from pathlib import Path
+    from botend.services.combat_replay_activity import _game_icons, _installed_spell_files, published_spell_icon
+    from botend.wow.talents.versioning import TalentVersionResolver
+
+    version = TalentVersionResolver.get_default()
+    if not version or not version.source_dir:
+        return {}
+    path = Path(version.source_dir) / 'SpellMisc.csv'
+    try:
+        st = path.stat()
+        files = _installed_spell_files(path, (st.st_ino, st.st_mtime_ns, st.st_size))
+    except (OSError, KeyError, UnicodeError, csv.Error) as exc:
+        logging.getLogger(__name__).debug('报告无法补查法术图标：%s', type(exc).__name__)
+        return {}
+    missing = {sid for sid in ids if sid in files}
+    return {sid: url for sid, _, name in _game_icons(missing, files)
+            if name != 'inv_misc_questionmark' and (url := published_spell_icon(name))}
+
+
 def _report_icons(ids, use_ptr):
     """只按编号读取站内索引，避免在报告请求内遍历 SpellMisc。"""
     from botend.services.combat_replay_activity import _game_icons, published_spell_icon
@@ -1105,7 +1127,7 @@ def _report_icons(ids, use_ptr):
         url = _ptr_icon(f'{fid}.webp') or published_image_url(f'/portal/adventure-journal/art/{fid}/?v=2')
         if url:
             result[sid] = url
-    for sid, fid, name in _game_icons(ids - result.keys(), files):
+    for sid, fid, name in _game_icons(files.keys() - result.keys(), files):
         if name not in ('trade_engineering', 'inv_misc_questionmark'):
             url = published_spell_icon(name) or _ptr_icon(f'{fid}.webp') or published_image_url(
                 f'/portal/adventure-journal/art/{fid}/?v=2')
@@ -1211,14 +1233,15 @@ def _report_catalog(raw, spec, use_ptr):
                         break
             if sid not in icons and (url := readable._ptr_icon(icon) or readable._ptr_icon(compiled)):
                 icons[sid] = url
-    unresolved = ids - icons.keys()
-    # 回放的默认分支若带原始 CSV，直接走同一只读 SQLite 索引，避免冷请求全表扫描。
-    if unresolved and not getattr(TalentVersionResolver.get_default(), 'source_dir', None):
+    # 先锁定报告专用图，再批量补齐其余编号。回放按文件版本缓存 CSV，并合并站内补表。
+    icons.update(_report_icons(ids, use_ptr))
+    if unresolved := ids - icons.keys():
         icons.update({sid: url for sid, url in spell_icons(unresolved).items()
                       if url and 'questionmark' not in url.lower()})
+    if missing := ids - icons.keys():
+        icons.update(_installed_report_icons(missing))
     for sid in ids & readable._LOCAL_ICONS.keys() - icons.keys():
         icons[sid] = readable._local_icon(sid)
-    icons.update(_report_icons((ids - icons.keys()) | (ids & _REPORT_LOCAL_ART.keys()), use_ptr))
     for driver, effect in ((1328805, 1329517), (1328806, 1328807), (1319600, 1323899)):
         if driver in ids and icons.get(effect):
             icons.setdefault(driver, icons[effect])
@@ -1401,8 +1424,13 @@ def _report_build(report, code, use_ptr):
     rows = equipment_display(detail)
     if not rows:
         return panels
+    catalog = report.setdefault('spell_catalog', {})
     for item in rows:
         enchant = item.get('enchant')
+        # 鹰眼神视的法术记录使用通用工程图，优先显示本次实穿戒指的附魔卷轴。
+        if (item['slot'] in ('finger1', 'finger2') and enchant and enchant.get('enchantment_id') == 7967
+                and enchant.get('display_icon') and 'id:1236701' in catalog):
+            catalog['id:1236701']['icon_url'] = enchant['display_icon']
         if enchant and enchant.get('enchantment_id') in (8052, 8689):
             # 装备模板只接受已发布 URL 或本地内嵌图片。
             from base64 import b64encode
@@ -1411,7 +1439,6 @@ def _report_build(report, code, use_ptr):
             path = Path(__file__).resolve().parents[2] / f'static/dashboard/img/simc/{_REPORT_LOCAL_ART[sid]}.webp'
             enchant['display_icon'] = 'data:image/webp;base64,' + b64encode(path.read_bytes()).decode('ascii')
     gear = {(item['slot'], item['item_id']): item for item in rows}
-    catalog = report.setdefault('spell_catalog', {})
     for section in report.get('sections') or ():
         for table in section.get('tables') or ():
             if section.get('key') == 'gear':

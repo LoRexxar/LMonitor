@@ -373,17 +373,60 @@ finger2=ring,id=42,ilevel=389,bonus_id=40/1300</pre></div>""", 'html.parser')
                 'name_zh': '致命压制', 'description_zh': '<b>提高伤害</b>' + '。' * 700}})
         raw = {'game_build': build, 'abilities': [{'name': 'Critical Overpower', 'spell_id': '1329517'}],
                'sample_sequence': [{'action': 'critical_overpower'}]}
-        with patch('botend.wow.talents.versioning.TalentVersionResolver.get_default', return_value=None), patch(
-                'botend.services.simc_apl.readable.display_symbols', return_value={}) as symbols, patch(
-                'botend.services.combat_replay_activity.spell_icons', return_value={1329517: '/published/icon'}) as icons:
+        with patch('botend.services.simc_apl.readable.display_symbols', return_value={}) as symbols:
             typed, meta = _report_catalog(raw, 'warrior_arms', True)
         symbols.assert_called_once_with('warrior', 'arms', None, branch='ptr', game_build=build,
                                         source='critical_overpower criticaloverpower')
-        icons.assert_called_once_with({1329517, 6603, 75})
         row = localize_report_summary(raw, typed_symbols=typed, spell_meta=meta)['sample_sequence'][0]
-        self.assertEqual((row['action'], row['icon_url']), ('致命压制', '/published/icon'))
+        self.assertEqual(row['action'], '致命压制')
+        self.assertTrue(row['icon_url'].endswith('3c59e0140771e7d74b30f728d37715381e4a21e8388ea42595680e520134c6dd.webp'))
         self.assertTrue(row['description'].startswith('提高伤害'))
         self.assertEqual(len(row['description']), 600)
+
+    def test_installed_spell_files_backfill_damage_and_buffs(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from botend.models import WowTalentVersion
+        from botend.services.combat_replay_activity import _installed_spell_files, _file_icon_names
+        from botend.services.simc_result_analysis import _report_catalog
+
+        raw = {'abilities': [{'name': 'Rune of Critical Mass', 'spell_id': 1325431}],
+               'buffs': {'dynamic': [{'name': 'Venomcursed Ascendance', 'spell_id': 1317581}]},
+               'sample_sequence': [{'action': 'rune_of_critical_mass', 'buffs': 'venomcursed_ascendance'}]}
+        with TemporaryDirectory() as folder:
+            Path(folder, 'SpellMisc.csv').write_text(
+                'SpellID,DifficultyID,SpellIconFileDataID,ActiveIconFileDataID\n'
+                '1325431,0,7554223,0\n1317581,0,5764920,0\n', encoding='utf8')
+            Path(folder, 'file_data_icon_cache.csv').write_text(
+                'FileDataID,IconName\n7554223,inv_12_dh_void_ability_wastenot\n', encoding='utf8')
+            WowTalentVersion.objects.update_or_create(key='retail', defaults=dict(
+                branch='retail', is_active=True, status='active', source_dir=folder))
+            caches = (_installed_spell_files, _file_icon_names)
+            before = [cache.cache_info().misses for cache in caches]
+            for _ in range(2):
+                symbols, meta = _report_catalog(raw, '', False)
+                report = localize_report_summary(raw, typed_symbols=symbols, spell_meta=meta)
+                self.assertIn('inv_12_dh_void_ability_wastenot', report['abilities'][0]['icon_url'])
+                step = report['sample_sequence'][0]
+                key = step['buff_items'][0]['key']
+                self.assertIn('inv_ability_poison_debuff', report['spell_catalog'][key]['icon_url'])
+                self.assertEqual(report['buffs']['dynamic'][0]['icon_url'], report['spell_catalog'][key]['icon_url'])
+            self.assertEqual([cache.cache_info().misses for cache in caches], [n + 1 for n in before])
+
+    def test_ring_effect_uses_equipped_enchantment_only(self):
+        from unittest.mock import patch
+        from botend.services.simc_result_analysis import _report_build
+        scroll = 'https://oss.wowdaily.cn/wow_icons_oss/small/inv_12_profession_enchanting_enchantedvellum_blue.jpg'
+        for enchant_id in (7967, 1234):
+            report = {'sections': [{'key': 'profile', 'text_blocks': ['finger1=ring,id=42']}],
+                      'spell_catalog': {'id:1236701': {'icon_url': '/trade_engineering.jpg'}}}
+            gear = dict(slot='finger1', item_id=42, item_level=344, name='Ring', display_name='戒指',
+                        enchant=dict(enchantment_id=enchant_id, icon_url=scroll, display_name='附魔'))
+            with patch('botend.services.simc_player_config.parse_manual_player_config',
+                       return_value={'equipment': [gear]}):
+                _report_build(report, '', False)
+            self.assertEqual(report['spell_catalog']['id:1236701']['icon_url'],
+                             scroll if enchant_id == 7967 else '/trade_engineering.jpg')
 
     def test_sequence_catalog_modifiers_and_controls(self):
         from botend.services.simc_result_analysis import _report_source
