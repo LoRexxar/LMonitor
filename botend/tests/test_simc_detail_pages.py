@@ -206,7 +206,15 @@ report.spell_catalog = {a:{icon_url:'/buff.webp',description:'提高急速'+atta
 report.sample_sequence[0].buff_items=[{key:'a',name:'激怒',stacks:'7'}];
 const enhanced=api.renderFullReport(report);
 assert(enhanced.includes('sr-buff-icon') && enhanced.includes('<i>7</i>') && enhanced.includes('提高急速&lt;img'));
-assert(api.renderFullReport(report,{talent_build_code:'A+B',use_ptr:true}).includes('version=ptr&amp;code=A%2BB'));
+const oldReport={...report,sections:[{key:'talents',tables:[{rows:[[{text:'原始天赋 [2]'}]]}]}]};
+const options={talent_build_code:'A+B',use_ptr:true};
+const missingTree=api.renderFullReport(oldReport,options);
+for (const token of ['version=ptr&amp;code=A%2BB','data-simc-report-copy="A+B"','无法完整还原','原始天赋 [2]'])
+  assert(missingTree.includes(token), token);
+assert(!/data-sr-thumbnail|data-sr-tree|data-sr-zoom/.test(missingTree));
+const fullTree=api.renderFullReport(oldReport,{...options,build_panels:{trees:'<div></div>'}});
+assert(fullTree.includes('data-sr-tree') && fullTree.includes('data-sr-zoom'));
+assert(!/data-sr-thumbnail|无法完整还原/.test(fullTree));
 report.spell_catalog={'id:7':{name:'双击',icon_url:'/seven.jpg'},'id:8':{name:'警戒',icon_url:'/eight.jpg'}};
 report.sections=[{key:'gear',tables:[{rows:[[
  {text:'ilevel: 389, stats: { +84 Crit }',spell_id:7,spell_ids:[7,8]},
@@ -396,7 +404,7 @@ for(const term of ['role="tablist"','装备详情','ilevel: 389, stats: { +84 Cr
         self.assertLess(workbench_output.index('${comparisonSections}'), workbench_output.index('${completeReport}'))
         self.assertNotIn('analysisDocument', workbench)
 
-        cache_token = 'report-20261226a'
+        cache_token = 'report-20261226b'
         self.assertIn(cache_token, detail_template)
         self.assertIn(cache_token, dashboard_template)
 

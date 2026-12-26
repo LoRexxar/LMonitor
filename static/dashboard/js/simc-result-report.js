@@ -585,7 +585,7 @@
       <button data-simc-report-copy="${esc(code)}">复制天赋字符串</button>
       <a href="/portal/talents/?version=${options.use_ptr?'ptr':'retail'}&amp;code=${esc(encodeURIComponent(code))}" target="_blank" rel="noopener">打开天赋模拟器 ↗</a>
       ${tabs.trees ? '<button data-sr-zoom aria-pressed="false">放大天赋树</button>' : ''}</div>
-      ${tabs.trees ? '<div class="sr-tree-window" tabindex="0" aria-label="天赋树，放大后可横向滚动"><div data-sr-tree></div></div>' : '<div data-sr-thumbnail></div>'}` : '暂无天赋字符串'}</div>
+      ${tabs.trees ? '<div class="sr-tree-window" tabindex="0" aria-label="天赋树，放大后可横向滚动"><div data-sr-tree></div></div>' : '<p class="sr-muted" role="status">当前分支的天赋资料无法完整还原这份代码。可复制代码或查看下方完整数据中的天赋明细。</p>'}` : '暂无天赋字符串'}</div>
       <div role="tabpanel" id="sr-gear" class="simc-reference" aria-labelledby="sr-gear-tab" hidden>
       ${tabs.equipment ? '' : '未找到可还原的装备配置，请查看下方完整数据。'}</div>
       <div><h3>套装与战斗条件</h3><div class="sr-tags">${bonuses || '未记录套装效果'}</div>
@@ -698,12 +698,6 @@
       initBuild(root, data.build_panels);
       const score = root.closest('main')?.querySelector('[data-sr-error]');
       if (score) score.textContent = precision(data.report_summary);
-      const thumb = root.querySelector('[data-sr-thumbnail]');
-      if (thumb && window.TalentTreeThumbnail) {
-        window.TalentTreeThumbnail.mount(thumb,{buildCode:data.talent_build_code || data.report_summary.talents.string,versionKey:data.use_ptr?'ptr':'retail'}, {width:480,borderRadius:12})
-          .then(()=>bindTalentTips(thumb,data.report_summary.spell_catalog))
-          .catch(()=>{ thumb.textContent='天赋预览暂不可用'; });
-      }
     } catch (error) {
       root.innerHTML = `<div class="sr-panel sr-tools" role="alert">暂时无法加载模拟报告。<button data-sr-retry>重试</button><a href="${esc(safeUrl(root.dataset.rawUrl))}">查看原生 SimC 报告 ↗</a></div>`;
     }
