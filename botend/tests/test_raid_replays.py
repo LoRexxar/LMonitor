@@ -225,7 +225,9 @@ class RaidReplaysTests(SimpleTestCase):
         self.assertGreaterEqual(past, 100)
 
     def test_ptr_evidence_and_media(self):
+        from PIL import Image
         groups = [g for g in raid_replays.catalog() if g.get("ptr")]
+        folder = Path(__file__).resolve().parents[2] / 'static/portal/images/raid-replays'
         keys = set()
         chapters = 0
         with patch.object(raid_replays, "video_download_url", return_value="https://cdn.example.org/file") as sign:
@@ -235,6 +237,9 @@ class RaidReplaysTests(SimpleTestCase):
                     diff = group["difficulty"]
                     keys.add((k, group["journalDifficulty"]))
                     self.assertNotIn("live", boss)
+                    with Image.open(folder / group["raid"] / f"{k}.webp") as portrait:
+                        self.assertEqual((portrait.format, portrait.size), ("WEBP", (176, 154)))
+                        portrait.load()
                     rows = boss["rows"]
                     chapters += len(rows)
                     end = last = 0
@@ -300,7 +305,9 @@ class RaidReplaysTests(SimpleTestCase):
                 page.locator(".entry").last.locator(".mythic").click()
                 self.assertIn("手册推演", page.inner_text("#evidence"))
                 self.assertTrue(page.is_visible("#practiceMode"))
-                for selector in ("#full", "#sync", "#renderMode"):
+                self.assertTrue(page.is_visible("#renderMode"))
+                self.assertEqual(page.locator("#liveView").get_attribute("aria-pressed"), "true")
+                for selector in ("#full", "#sync"):
                     self.assertFalse(page.is_visible(selector))
                 self.assertEqual(page.locator("#difficulty option:checked").inner_text(), "弹性史诗")
                 self.assertEqual(page.locator("#back").bounding_box()["x"], page.locator("#evidence").bounding_box()["x"])
@@ -871,13 +878,14 @@ class PublishTests(SimpleTestCase):
         self.assertEqual(assets_3d({}, {"arena_41.glb": good_key}), {})
         manifest = publisher_3d.publish(store=None)
         textures = {n: key for n, key in manifest.items() if n.endswith(".webp")}
-        self.assertEqual(len(manifest) - len(textures), 40)
+        self.assertEqual(len(manifest) - len(textures), 75)
         self.assertEqual(len(textures), 14)
         self.assertEqual(len({n.rsplit("_", 1)[0] for n in textures}), 9)
         for name, key in textures.items():
             data = (publisher_3d.ASSETS_DIR / name).read_bytes()
             self.assertEqual(key, f"raid-replays/assets/{Path(name).stem}-{hashlib.sha256(data).hexdigest()}.webp")
-        self.assertIn("arena_ulatek_mythic.glb", manifest)
+        for expected in ("arena_ulatek_mythic.glb", "arena_2902.glb", "arena_2910.glb", "boss_xalatath.glb", "prop_titan_cannon.glb"):
+            self.assertIn(expected, manifest)
         self.assertEqual(len(assets_3d(CONFIG, manifest)), len(manifest))
         # 验证上传 OSS 元数据仅使用纯字母数字键 sha256（避免下划线触发 OSS V4 签名不匹配）
         raw_glb = b"glTF" + b"\x00" * 32

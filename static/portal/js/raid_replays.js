@@ -379,6 +379,8 @@
   const host = $('#raidScene');
   let scene = null, source = null, savedRate = null, statusTimer;
   let sceneStyle = 'real3d';
+  const hasLiveScene = (b = boss, g = current) => !!(b?.live || g?.ptr);
+  const isPtrScene = (b = boss, g = current) => !!(g?.ptr && !b?.live);
   const failedVoices = new Set();
   function voiceUrl(m, rate) {
     const url = boss?.voices?.[Math.round(rate * 100)];
@@ -561,6 +563,13 @@
     if (v.readyState >= 3 && !v.seeking && (v.paused || v.currentTime !== request.waitAt)) return buffered();
     if (lighterMovie(request) || useRelay(request)) return;
     if (restoreNarration(request)) return;
+    if (scene?.ptrScene) {
+      request.run = false;
+      buffered();
+      showPlay();
+      notice('音频加载超时，3D 场景仍可自由旋转和练习');
+      return;
+    }
     if (scene) return fallback(scene, '音轨加载超时');
     request.at = v.currentTime;
     request.loaded = request.run = false;
@@ -575,6 +584,14 @@
     if (!source || source.error) return;
     if (useRelay(source)) return;
     if (restoreNarration(source)) return;
+    if (scene?.ptrScene) {
+      const wasRunning = !!source.run;
+      source.run = false;
+      buffered();
+      showPlay();
+      if (wasRunning) notice('音频暂不可用，3D 场景仍可自由旋转和练习');
+      return;
+    }
     if (scene) return fallback(scene, '音轨加载失败');
     if (source.light) {
       const {loaded, at, run} = source;
@@ -645,7 +662,7 @@
     const currentDrill = drill = {controller, node, role, run, source};
     syncModeButtons();
     try {
-      const module = await import(new URL('ptr/practice.js?v=2', new URL(host.dataset.module, location.href)));
+      const module = await import(new URL('ptr/practice.js?v=3', new URL(host.dataset.module, location.href)));
       if (controller.signal.aborted) return;
       currentDrill.select = await module.mount(node, boss, current.journalDifficulty, idx, (i, job, goal, changing = false) => {
         if (changing) {
@@ -677,7 +694,11 @@
             list.scrollTop = item.offsetTop - 50;
           }
         }
-      }, leaveDrill, controller.signal);
+      }, leaveDrill, controller.signal, {
+        assetBase: host.dataset.assets,
+        assetMap: raid3dAssetMap,
+        initialStyle: sceneStyle,
+      });
     } catch (error) {
       if (controller.signal.aborted) return;
       console.error(error);
@@ -790,14 +811,14 @@
 
   function warmNeighbor(owner) {
     const next = bosses[(bosses.indexOf(boss) + 1) % bosses.length];
-    if (!next?.live || next === boss || sceneStyle !== 'real3d') return;
+    if ((!next?.live && !current.ptr) || next === boss || sceneStyle !== 'real3d') return;
     const {signal} = owner.controller;
     const idle = () => {
       const network = navigator.connection;
       if (owner !== scene || signal.aborted || document.hidden || sceneStyle !== 'real3d' ||
           network?.saveData || /^(slow-)?[23]g$/.test(network?.effectiveType) ||
-          source?.waiting || v.seeking || v.readyState < 3) return;
-      import(sceneModule('models.js?v=live26')).then(({warmModels}) =>
+          source?.waiting || v.seeking || (!owner.ptrScene && v.readyState < 3)) return;
+      import(sceneModule('models.js?v=live27')).then(({warmModels}) =>
         warmModels(next.k, raid3dAssetMap, host.dataset.assets, signal, true)).catch(() => {});
     };
     setTimeout(() => {
@@ -863,7 +884,82 @@
       syncRenderButtons(true);
       return;
     }
-    if (preparing || !boss.live) return;
+    if (preparing || !hasLiveScene()) return;
+    if (isPtrScene()) {
+      const targetMode = forceFull || !boss.films.lesson ? 1 : mode;
+      stopFilmVoice();
+      const startChapter = idx;
+      const owner = { phase: '正在加载 12.2 实景 3D 场地与模型…', controller: new AbortController(), ptrScene: true };
+      preparing = owner;
+      syncRenderButtons(true);
+      $('#liveView').disabled = true;
+      if ($('#pixelView')) $('#pixelView').disabled = true;
+      notice();
+      showStatus();
+      owner.timer = setTimeout(() => stopPreparation(owner, '3D 场景初始化超时'), desiredStyle === 'real3d' ? 60000 : 30000);
+      try {
+        if (desiredStyle === 'real3d') {
+          import(sceneModule('models.js?v=live27')).then(({ warmModels }) =>
+            warmModels(boss.k, raid3dAssetMap, host.dataset.assets, owner.controller.signal)).catch(() => {});
+        }
+        const { mount } = await import(sceneModule('ptr/viewer.js?v=1'));
+        if (owner !== preparing) return;
+        host.style.visibility = 'hidden';
+        host.hidden = false;
+        owner.engine = mount(host, {
+          boss,
+          journalDifficulty: current.journalDifficulty,
+          media: movie,
+          initialMode: targetMode,
+          initialChapter: startChapter,
+          initialStyle: sceneStyle,
+          initialQuality: quality.value,
+          assetBase: host.dataset.assets,
+          assetMap: raid3dAssetMap,
+          onStyle(nextStyle, reason) {
+            sceneStyle = nextStyle === 'pixel' ? 'pixel' : 'real3d';
+            if (scene === owner) syncRenderButtons(true);
+            if (reason) notice(reason);
+          },
+          onProgress(phase) {
+            if (owner !== preparing) return;
+            owner.phase = phase;
+            showStatus();
+          },
+          onFailure(reason) {
+            if (owner === preparing) stopPreparation(owner, reason);
+            else fallback(owner, reason);
+          },
+          onOpenPractice: () => practicePTR(),
+        });
+        await owner.engine.ready;
+        if (preparing !== owner) return;
+        const wasPlaying = playing();
+        clearTimeout(owner.timer);
+        preparing = null;
+        scene = owner;
+        owner.keepFilm = true;
+        owner.movieQuality = source?.light ? 'light' : 'original';
+        mode = targetMode;
+        if (source) source.boot = false;
+        $('#liveView').disabled = false;
+        if ($('#pixelView')) $('#pixelView').disabled = false;
+        host.style.visibility = '';
+        movie.style.visibility = 'hidden';
+        v = movie;
+        syncRenderButtons(true);
+        syncModeButtons();
+        showStatus();
+        owner.engine.activate();
+        owner.ready = true;
+        if (wasPlaying && movie.paused) play();
+        warmNeighbor(owner);
+      } catch {
+        if (owner === preparing) stopPreparation(owner, '3D 场景加载失败');
+        else fallback(owner, '3D 画面不可用');
+      }
+      return;
+    }
     const targetMode = forceFull || !boss.films.lesson ? 1 : mode;
     stopFilmVoice();
     const startChapter = idx;
@@ -1056,15 +1152,20 @@
     const locked = savedRate !== null;
     $('#teach').disabled = $('#full').disabled = $('#sync').disabled = locked;
     syncRenderButtons(live);
-    if (startingScene) {
+    if (startingScene && !isPtrScene()) {
       // 冷启动没有旧画面可保留，只加载场景和音轨。空视频仅暂存章节定位。
       releaseMedia(movie);
       movie.style.visibility = 'hidden';
       $('.play').hidden = true;
-    } else if (!live) {
+    } else if (!live && !startingScene) {
       movie.style.visibility = '';
       v.preload = 'auto';
       if (!reuse) v.src = (light ? boss.light : boss.films)[variant];
+    } else if (isPtrScene()) {
+      movie.style.visibility = 'hidden';
+      v.preload = run ? 'auto' : 'metadata';
+      const filmUrl = (light ? boss.light : boss.films)[variant];
+      if (!reuse && v.src !== filmUrl) v.src = filmUrl;
     } else if (!reuse && v.src !== liveAudioUrl(mode)) {
       selectAudio(mode);
     }
@@ -1182,9 +1283,7 @@
         `<button data-variant="${variant}" data-index="${i}" title="${escapeText(g.level+' · '+r.skill)} · ${fmt(fight.films.lesson?r.a:r.s)}">${escapeText(r.short || r.skill)}</button>`
       ).join('<i></i>');
       const portrait = directory.dataset.previews + encodeURIComponent(group.raid) + '/' + clip.k + '.webp';
-      const thumbnail = group.ptr
-        ? `<span class="ptr-mark">${escapeText(clip.num)}</span>`
-        : `<small>${escapeText(clip.num)}</small><img alt="" src="${escapeText(portrait)}" width="56" height="49" decoding="async">`;
+      const thumbnail = `<small>${escapeText(clip.num)}</small><img alt="" src="${escapeText(portrait)}" width="56" height="49" decoding="async">`;
       html += `<div class="entry" data-boss="${n}">
         <button class="whom">${thumbnail}
           <span><strong>${escapeText(clip.label)}</strong><span class="summary">${points.size} ${terms.length || role ? '处匹配' : '项机制'}</span></span>
@@ -1293,7 +1392,8 @@
     $('#prev span').textContent = boss.cycles ? '上一阶段' : '上一段';
     $('#next span').textContent = boss.cycles ? '下一阶段' : '下一段';
     $('#loop span').textContent = boss.cycles ? '阶段循环' : '单段循环';
-    $('#renderMode').hidden = !boss.live;
+    const liveCapable = hasLiveScene();
+    $('#renderMode').hidden = !liveCapable;
     if ($('#practiceMode')) $('#practiceMode').hidden = !current.ptr && !boss.live;
     if (!scene) notice();
     const teaching = !!boss.films.lesson;
@@ -1326,7 +1426,7 @@
     idx = options.includes(step) ? step : mode ? boss.rows.findIndex(r => r.s != null) : options[0];
     list.scrollTop = 0;
     quality.value = 'original';
-    loadFilm(mode && step === null ? 0 : seekStart(idx), playNow, false, false, !video && !!boss.live);
+    loadFilm(mode && step === null ? 0 : seekStart(idx), playNow, false, false, !video && liveCapable);
     document.body.scrollTop = 0;
   }
   function toBoard(state = {}) {
@@ -1391,7 +1491,7 @@
   bossSelect.onchange = difficulty.onchange = () => {
     const variants = entries[+bossSelect.value];
     const next = variants.find(v => v.group.difficulty === difficulty.value) || variants[0];
-    const video = !!boss.live && !scene && !preparing;
+    const video = hasLiveScene() && !scene && !preparing;
     const depth = history.state?.depth;
     selectVariant(next);
     const full = !!next.clip.films.full && (mode || !next.clip.films.lesson);
