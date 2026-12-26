@@ -9,12 +9,12 @@ import {
   assignedTo,
   batteries,
   duties
-} from './simulation.js';
+} from './simulation.js?v=2';
 import {
   plan,
   distance,
   shift
-} from './rules.js';
+} from './rules.js?v=2';
 const jobs = ['坦克', '近战', '远程', '治疗'];
 const saved = new Map();
 export async function mount(root, boss, level, index, highlight, exit, signal) {
@@ -150,6 +150,14 @@ export async function mount(root, boss, level, index, highlight, exit, signal) {
   const option = (s, i) => new Option(s, i);
 
   function picker() {
+    // 更新联动选项会替换控件，按原顺序恢复键盘焦点。
+    const controls = 'button,select';
+    const focused = [...panel.querySelectorAll(controls)].indexOf(document.activeElement);
+    renderPicker();
+    if (focused >= 0) panel.querySelectorAll(controls)[focused]?.focus();
+  }
+
+  function renderPicker() {
     carry = null;
     clear();
     el('.pt-marker').hidden = true;
@@ -157,7 +165,11 @@ export async function mount(root, boss, level, index, highlight, exit, signal) {
     run.hidden = true;
     hud.hidden = true;
     panel.innerHTML =
-      '<strong>机制练习</strong><button data-key="exit">返回观战</button><div><button data-key="phase">阶段连练</button><button data-key="single">单项练习</button></div><div class="pt-jobs"></div><select aria-label="练习章节"></select><select aria-label="指定队员"></select><select aria-label="练习分工"></select><p></p><small>WASD / 摇杆移动 · 拖动画面转向 · 空格跳跃 · E 行动 · 自动攻击<br>范围、训练分工与伤害为示意，青绿承接，红色避让。</small><div><button data-key="free">自由走位</button><button data-key="start">开始练习</button></div>';
+      '<strong>机制练习</strong><button data-key="exit">返回观战</button><div><button data-key="phase">阶段连练</button><button data-key="single">单项练习</button></div><div class="pt-jobs"></div>' +
+      '<label>' + (extras.length ? '章节或搬炮' : '练习章节') + '<select aria-label="练习章节"></select></label>' +
+      '<label>指定队员<select aria-label="指定队员"></select></label>' +
+      '<label>练习分工<select aria-label="练习分工"></select></label>' +
+      '<p></p><small>WASD / 摇杆移动 · 拖动画面转向 · 空格跳跃 · E 行动 · 自动攻击<br>范围、训练分工与伤害为示意，青绿承接，红色避让。</small><div><button data-key="free">自由走位</button><button data-key="start">开始练习</button></div>';
     jobs.forEach((name, i) => {
       const b = document.createElement('button');
       b.textContent = name;

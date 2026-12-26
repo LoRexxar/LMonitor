@@ -111,11 +111,15 @@ export function task(skill, role, index, hero, boss, place, actual) {
   };
   state.hurt = (n, why) => hurt(n, why);
   let held = 0,
-    impact = 0,
+    impact = 0, handled = 0,
     taunt, lock, charge = 0;
   const hurt = (n, why) => {
     state.hp = Math.max(0, state.hp - n);
-    state.hit = why
+    state.hit = why;
+    if (type === 'throw' && actual.bystander && why === '晶体投掷') {
+      state.progress = 0;
+      fail('未避开晶体投掷路径');
+    }
   };
   const fail = reason => {
     if (!actual.free || state.hp <= 0) state.failed = reason
@@ -325,13 +329,20 @@ export function task(skill, role, index, hero, boss, place, actual) {
       case 'heal':
         if (u >= .28 && impact === 0 || u >= .66 && impact === 1) {
           impact++;
+          // 先结算本次冲击，再处理按键。同帧按下不能追溯减伤。
+          if (role !== 3 && charge) handled++;
           hurt(role === 3 ? 55 : charge ? 20 : 60, '团队受击');
-          charge = 0
+          charge = 0;
+          if (!state.hp) break;
         }
         if (role === 3) {
-          if (fire('群体治疗', state.hp < 80)) state.hp = Math.min(100, state.hp + 50)
-        } else if (fire('减伤', !charge)) charge = 1;
-        ok = impact === 2 && state.hp >= 60 && state.used >= 2;
+          if (fire('群体治疗', impact === handled + 1)) {
+            state.hp = Math.min(100, state.hp + 50);
+            handled++;
+          }
+        } else if (fire('减伤', impact < 2 && !charge)) charge = 1;
+        state.title = title + ' · ' + handled + '/2' + (charge ? ' · 减伤就绪' : '');
+        ok = handled === 2;
         break;
       case 'swap': {
         const tank = actual.tank || start;
@@ -549,7 +560,7 @@ export function task(skill, role, index, hero, boss, place, actual) {
         const f = actual.release;
         if (actual.bystander) {
           state.title = '未点名 · 避开投掷路径';
-          ok = moving && state.hp >= 75;
+          ok = moving && !state.failed;
           break
         }
         if (!lock && (type === 'recall' || u >= f)) lock = {

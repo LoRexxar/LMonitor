@@ -645,7 +645,7 @@
     const currentDrill = drill = {controller, node, role, run, source};
     syncModeButtons();
     try {
-      const module = await import(new URL('ptr/practice.js', new URL(host.dataset.module, location.href)));
+      const module = await import(new URL('ptr/practice.js?v=2', new URL(host.dataset.module, location.href)));
       if (controller.signal.aborted) return;
       currentDrill.select = await module.mount(node, boss, current.journalDifficulty, idx, (i, job, goal, changing = false) => {
         if (changing) {

@@ -471,3 +471,59 @@ test('同位置玩家与队友只受生效危险影响，叠加和跳跃判定�
   hero.y = ally.y = .6;
   check(80);
 });
+
+// 上章按实际移动完成，额外施加可控擦伤，通过连练接口继承血量和站位。
+function wounded(pack, index, role, damage) {
+  const previous = scenario(pack, index - 1, role);
+  previous.game.hurt(damage, '擦伤');
+  assert.equal(drive(previous, driveToGoal), '成功');
+  const carry = previous.next();
+  const current = scenario(pack, index, role, { carry, slot: carry.slot });
+  assert.equal(current.game.hp, 100 - damage);
+  return current;
+}
+
+test('带伤连练按两次冲击前的减伤判定，漏开、迟开和致死均失败', () => {
+  for (const [key, index, role] of [['2908-15', 3, 2], ['2906-15', 6, 1]]) {
+    const pack = readPack(key);
+    function run(damage, times) {
+      const sim = wounded(pack, index, role, damage);
+      let n = 0;
+      const result = drive(sim, (s, u) => {
+        const act = u >= times[n];
+        if (act) n++;
+        return { ...driveToGoal(s, u), act };
+      });
+      return [result, sim.game.hp];
+    }
+    assert.deepEqual(run(1, [.15, .45]), ['成功', 59]);
+    for (const times of [[.15], [.32, .71], [.15, .71], [.12, .24]]) {
+      const [result, hp] = run(1, times);
+      assert.match(result, /任务未完成/);
+      assert.equal(hp, 19);
+    }
+    assert.match(run(1, [])[0], /生命耗尽/);
+    assert.deepEqual(run(60, [.15, .45]), ['生命耗尽 · 团队受击', 0]);
+  }
+});
+
+test('带伤治疗分次抬血，致死冲击不能同帧复活', () => {
+  const pack = readPack('2906-15');
+  const sim = wounded(pack, 6, 3, 1);
+  assert.equal(drive(sim, driveToGoal), '成功');
+  assert.equal(sim.game.used, 2);
+  const fatal = wounded(pack, 6, 3, 50);
+  assert.match(drive(fatal, () => ({ act: true })), /生命耗尽/);
+  assert.equal(fatal.game.hp, 0);
+});
+
+test('未点名按本轮投掷判定，带伤避开成功，空输入或主动走入轨迹失败', () => {
+  const pack = readPack('2902-15');
+  const sim = wounded(pack, 2, 2, 35);
+  assert.equal(sim.actual.bystander, true);
+  assert.equal(drive(sim, driveToGoal), '成功');
+  assert.equal(sim.game.hp, 65);
+  assert.notEqual(drive(wounded(pack, 2, 2, 35)), '成功');
+  const flight = create(pack.实战).flights.find(f => f.end === pack.rows[2].出手);
+  assert.match(drive(wounded(pack, 2, 2, 1), () => ({ to: flight.p })), /未避开晶体投掷路径/);
+});

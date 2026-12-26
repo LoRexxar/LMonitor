@@ -3,7 +3,7 @@ import {
   nearLine,
   distance,
   shift
-} from './rules.js';
+} from './rules.js?v=2';
 import {
   contact,
   timeline
