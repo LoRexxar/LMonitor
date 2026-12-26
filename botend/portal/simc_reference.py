@@ -1,7 +1,9 @@
 """只读展示已发布的 SimC 专精资料和模拟排行榜。"""
 
 import hashlib
+import json
 import threading
+import zlib
 from collections import OrderedDict
 
 from django.core.cache import cache
@@ -75,17 +77,27 @@ def _canonical_cache_digest(prefix, path, query, allowed_keys, version):
     return f'{prefix}:' + hashlib.sha256(raw).hexdigest()[:32]
 
 
+def _pack_cache_payload(payload):
+    return zlib.compress(json.dumps(payload, ensure_ascii=False).encode('utf-8'), 6)
+
+
+def _unpack_cache_payload(raw):
+    if isinstance(raw, (bytes, bytearray)):
+        return json.loads(zlib.decompress(raw).decode('utf-8'))
+    return raw
+
+
 def _get_or_build_cached(cache_key, builder):
-    payload = cache.get(cache_key)
-    if payload is not None:
-        return payload, True
+    raw = cache.get(cache_key)
+    if raw is not None:
+        return _unpack_cache_payload(raw), True
     lock = _inflight_lock(cache_key)
     with lock:
-        payload = cache.get(cache_key)
-        if payload is not None:
-            return payload, True
+        raw = cache.get(cache_key)
+        if raw is not None:
+            return _unpack_cache_payload(raw), True
         payload = builder()
-        cache.set(cache_key, payload, _REFERENCE_CACHE_TTL)
+        cache.set(cache_key, _pack_cache_payload(payload), _REFERENCE_CACHE_TTL)
         return payload, False
 
 

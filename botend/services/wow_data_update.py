@@ -1,10 +1,13 @@
 """同分支增量发布：保留稳定入口，天赋原位更新并重建受影响聚合，失败保留当前数据。"""
 import csv
+import ctypes
+import gc
 import hashlib
 import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 from collections import defaultdict
@@ -861,6 +864,16 @@ def refresh_projections(state):
     WowDataUpdateState.objects.filter(pk=state.pk, revision=state.revision).update(projections_pending=False)
 
 
+def _release_process_memory():
+    """在分支同步完成后主动回收巨型中间对象并将空闲堆归还操作系统，防止双分支连跑叠加吃满 8G 内存。"""
+    gc.collect()
+    if sys.platform.startswith('linux'):
+        try:
+            ctypes.CDLL('libc.so.6').malloc_trim(0)
+        except (OSError, AttributeError):
+            pass
+
+
 def sync_game_data(*, monitor_task=None, branches=None, source=None):
     if branches is None:
         branches = _active_branches()
@@ -880,6 +893,8 @@ def sync_game_data(*, monitor_task=None, branches=None, source=None):
                 assert_lease(task)
                 state, _ = WowDataUpdateState.objects.get_or_create(branch=branch)
             run = None
+            bundle = None
+            version = None
             try:
                 if state.projections_pending:
                     refresh_projections(state)
@@ -932,6 +947,9 @@ def sync_game_data(*, monitor_task=None, branches=None, source=None):
                     phase_started = time.monotonic()
                     state = publish(bundle, version, state, run, task)
                     logger.info(f'[WowDataUpdate] {branch}/{build} 数据发布耗时 {time.monotonic() - phase_started:.1f}s')
+                bundle = None
+                version = None
+                _release_process_memory()
                 refresh_projections(state)
                 results[branch] = {'status': 'published', **state.report}
                 _maintain_talent_sources(branch, heartbeat)
@@ -948,6 +966,10 @@ def sync_game_data(*, monitor_task=None, branches=None, source=None):
                         status='projection_pending' if run and run.status == 'published' else 'failed',
                         error=str(exc)[:4000], checked_at=timezone.now())
                 failures.append(f'{branch}: {exc}')
+            finally:
+                bundle = None
+                version = None
+                _release_process_memory()
             heartbeat()
     if failures:
         raise ValueError('；'.join(failures))
