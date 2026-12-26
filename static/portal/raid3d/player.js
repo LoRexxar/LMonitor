@@ -101,10 +101,11 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   let sampleStart = 0, frames = 0, slow = 0, steady = 0, lowSamples = 0;
   let frameMs = interval;
   let buttonsDown = 0, toolsUntil = 0;
+  let panX = 0, panZ = 0;
   const root = document.createElement('div');
   root.className = 'raid3d-view';
   root.innerHTML = `
-    <canvas class="raid3d-stage" tabindex="0" aria-label="战斗场景，右键拖动旋转视角与转向，左键点选队员或自由环视，滚轮缩放"></canvas>
+    <canvas class="raid3d-stage" tabindex="0" aria-label="战斗场景，观战时左键拖动平移地图、右键或 Shift+左键旋转视角，走位时右键转向、左键自由环视，滚轮缩放"></canvas>
     <canvas class="raid3d-hud" width="1280" height="720" aria-hidden="true"></canvas>
     <div class="raid3d-tools" role="group" aria-label="镜头与走位" hidden>
       <select aria-label="跟随视角" title="跟随视角"><option value="auto">自动镜头</option><option value="-1">团队全景</option></select>
@@ -763,6 +764,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       custom = value !== 'auto';
       G.focus = G.focusId = null;
       G.wellView = 1;
+      resetPan();
       engine.select(custom ? Number(value) : -1);
       if (custom && style === 'real3d' && G.selected >= 0) G.dist = Math.max(22, G.dist);
       G.manual = false;
@@ -779,6 +781,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       unlockSound();
       if (!custom || !ids.includes(G.selected) || views.value !== String(G.selected)) return openPicker();
       const id = G.selected;
+      resetPan();
       engine.join();
       engine.resetCam();
       state(id);
@@ -797,6 +800,20 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         views.value = G.selected;
       }
       G.manual = true;
+      refresh();
+    }
+    function resetPan() {
+      panX = panZ = 0;
+    }
+    function pan(dx, dy) {
+      manual();
+      const cam = engine.camera;
+      const radius = Math.max(12, (cam.position.y - 1.5) / Math.max(0.18, Math.sin(G.pitch || 0.7)));
+      const step = 2 * radius * Math.tan(cam.fov * Math.PI / 360) / Math.max(1, stage.clientHeight);
+      const dz = dy / Math.max(0.32, Math.sin(G.pitch || 0.7));
+      const c = Math.cos(G.yaw), s = Math.sin(G.yaw);
+      panX = clamp(panX - step * (c * dx + s * dz), -160, 160);
+      panZ = clamp(panZ + step * (s * dx - c * dz), -140, 140);
       refresh();
     }
     function zoom(factor) {
@@ -1087,7 +1104,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       e.preventDefault();
       zoom(Math.exp(e.deltaY * (e.deltaMode ? 0.025 : 0.001)));
     }, {passive:false});
-    // 魔兽默认键位：右键拖动旋转镜头并转向；左键单击选人、拖动自由环视；左右键齐按前进。触屏保留单指拖动与双指缩放。
+    // 观战/讲解同步日志复盘键位：左键拖动平移地图、右键或 Shift+左键旋转视角；走位练习保留魔兽键位（右键转向、左键自由环视、左右键齐按前进）。
     listen(stage, 'pointerdown', e => {
       if (e.pointerType === 'mouse') {
         if (e.button !== 0 && e.button !== 2) return;
@@ -1098,7 +1115,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         mouseBtn = e.button;
         mouseDragStart = {x: e.clientX, y: e.clientY};
         mouseDragPrev = {x: e.clientX, y: e.clientY};
-        mouseTap = e.button === 0;
+        mouseTap = e.button === 0 && !e.shiftKey;
         refresh();
         return;
       }
@@ -1117,15 +1134,19 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         if (mouseTap && Math.hypot(e.clientX - mouseDragStart.x, e.clientY - mouseDragStart.y) >= 4)
           mouseTap = false;
         mouseDragPrev = {x: e.clientX, y: e.clientY};
-        if ((buttonsDown & 2) || mouseBtn === 2) {
+        if ((buttonsDown & 2) || mouseBtn === 2 || (G.mode !== 'walk' && e.shiftKey)) {
           manual();
           G.yaw -= dx * 0.0058;
           G.pitch = clamp(G.pitch + dy * 0.0046, 0.085, 1.54);
           if (G.mode === 'walk' && G.hero) G.hero.yaw = G.yaw + Math.PI;
         } else if (((buttonsDown & 1) || mouseBtn === 0) && !mouseTap) {
-          manual();
-          G.yaw -= dx * 0.0052;
-          G.pitch = clamp(G.pitch + dy * 0.0042, 0.085, 1.54);
+          if (G.mode === 'walk') {
+            manual();
+            G.yaw -= dx * 0.0052;
+            G.pitch = clamp(G.pitch + dy * 0.0042, 0.085, 1.54);
+          } else {
+            pan(dx, dy);
+          }
         }
         return;
       }
@@ -1138,10 +1159,12 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       if (pointers.size > 1) {
         const other = [...pointers.values()].find(p => p.pointerId !== e.pointerId);
         zoom((1 + dist(prev, other)) / (1 + dist(e, other)));
-      } else {
+      } else if (G.mode === 'walk') {
         manual();
         G.yaw -= (e.clientX - prev.clientX) * 0.0055;
         G.pitch = clamp(G.pitch + (e.clientY - prev.clientY) * 0.0045, 0.085, 1.54);
+      } else {
+        pan(e.clientX - prev.clientX, e.clientY - prev.clientY);
       }
     });
     listen(stage, 'pointerup', e => {
@@ -1215,6 +1238,15 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     host.append(root);
     listen(stage, 'webglcontextlost', () => fail('图形环境已断开'));
     engine = module.create(stage, hud, tracks);
+    const origRender = engine.renderer.render.bind(engine.renderer);
+    engine.renderer.render = (sceneObj, camObj) => {
+      if (!exporting && engine.G.mode !== 'walk' && !engine.G.panels && (panX || panZ) && camObj === engine.camera) {
+        camObj.position.x += panX;
+        camObj.position.z += panZ;
+        camObj.updateMatrixWorld();
+      }
+      return origRender(sceneObj, camObj);
+    };
     baseSceneChildren = engine.arena.children.slice();
     dressEffects(engine.arena, engine.G);
     if (exporting) engine.G.exportDt = 1/30;

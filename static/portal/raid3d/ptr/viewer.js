@@ -100,6 +100,7 @@ export function mount(host, {
   onProgress,
   onFailure,
   onOpenPractice,
+  togglePlayback,
 } = {}) {
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
@@ -110,7 +111,7 @@ export function mount(host, {
   const root = document.createElement('div');
   root.className = 'raid3d-view ptr-live-view';
   root.innerHTML = `
-    <canvas class="raid3d-stage" tabindex="0" aria-label="12.2 实景三维战斗场景，右键或左键拖动旋转镜头，滚轮缩放，点击选中目标"></canvas>
+    <canvas class="raid3d-stage" tabindex="0" aria-label="12.2 实景三维战斗场景，左键拖动平移地图，右键或按住 Shift 左键拖动旋转镜头，滚轮缩放，单击空白处播放或暂停，点击单位选中目标"></canvas>
     <canvas class="raid3d-hud" width="${WIDTH}" height="${HEIGHT}" aria-hidden="true"></canvas>
     <div class="raid3d-tools" role="group" aria-label="镜头与视角">
       <select aria-label="视角选择" title="切换视角或跟随队员">
@@ -145,12 +146,18 @@ export function mount(host, {
   let activeUntil = 0;
   let disposed = false;
 
-  // 相机状态：支持全景、魔兽过肩、跟随任意队员与手动 360° 轨道旋转。
+  // 相机状态：同步日志复盘交互（左键平移地图、右键/Shift+左键旋转、滚轮缩放、单击空白播放/暂停）。
   let camMode = 'auto'; // 'auto' | 'wow' | number(raider index)
   let manualYaw = 0;
   let manualPitch = 0.72;
   let manualDist = 56;
   let customCam = false;
+  let panned = false;
+  const panTarget = new T.Vector3(0, 1.2, 0);
+  const lastTarget = new T.Vector3(0, 1.2, 0);
+  let lastYaw = 0;
+  let lastPitch = 0.86;
+  let lastDist = 56;
   let selectedTarget = { kind: 'npc', index: 0 };
 
   // 按需缓存 实战 / 推演 两套场景，共享 WebGL 上下文与 GLB 缓存。
@@ -301,11 +308,13 @@ export function mount(host, {
 
     // 顶部信息栏（对齐 12.1 player.js 风格）
     bar(0, 0, WIDTH, 56, '#07111edd');
-    const viewLabel = camMode === 'auto'
-      ? (customCam ? '自由环视' : '团队全景')
-      : camMode === 'wow'
-        ? '魔兽过肩'
-        : `${JOBS[D.roles[camMode]] || '队员'} · ${camMode} 号`;
+    const viewLabel = panned
+      ? '自由平移'
+      : camMode === 'auto'
+        ? (customCam ? '自由环视' : '团队全景')
+        : camMode === 'wow'
+          ? '魔兽过肩'
+          : `${JOBS[D.roles[camMode]] || '队员'} · ${camMode} 号`;
     label(`${viewLabel} · ${st.kind === '推演' ? '手册推演' : '实战日志'}`, 22, 28, 19, '#87eacf');
 
     const bossPose = poses[0];
@@ -427,7 +436,11 @@ export function mount(host, {
     let targetX = 0, targetY = 1.6, targetZ = 0;
     let camYaw = manualYaw, camPitch = manualPitch, camDist = manualDist;
 
-    if (typeof camMode === 'number' && poses[camMode] && !poses[camMode].stale) {
+    if (panned) {
+      targetX = panTarget.x;
+      targetY = panTarget.y;
+      targetZ = panTarget.z;
+    } else if (typeof camMode === 'number' && poses[camMode] && !poses[camMode].stale) {
       const fp = poses[camMode];
       targetX = fp.x;
       targetY = 2.2;
@@ -458,6 +471,11 @@ export function mount(host, {
         camDist = clamp(radius * 1.48, 48, 96);
       }
     }
+
+    lastTarget.set(targetX, targetY, targetZ);
+    lastYaw = camYaw;
+    lastPitch = camPitch;
+    lastDist = camDist;
 
     const horiz = camDist * Math.cos(camPitch);
     camera.position.set(
@@ -521,52 +539,114 @@ export function mount(host, {
     }
   }
 
-  // 魔兽风格观战交互：右键/左键自由旋转俯仰、滚轮缩放、左键点击点选目标、双击跟随队员。
-  let drag = null;
+  // 对齐日志复盘交互：左键拖动平移地图、右键或 Shift+左键旋转俯仰、滚轮缩放、单击空白播放/暂停、点击单位选目标、双击队员跟随、双指触屏缩放平移旋转。
+  function enterManual() {
+    if (!customCam) {
+      manualYaw = lastYaw;
+      manualPitch = lastPitch;
+      manualDist = lastDist;
+      customCam = true;
+    }
+  }
+  function pan(dx, dy) {
+    enterManual();
+    if (!panned) {
+      panTarget.copy(lastTarget);
+      panned = true;
+    }
+    const maxPan = Math.max(120, (currentStage?.D?.map?.radius || 60) * 2.1);
+    const step = 2 * lastDist * Math.tan(camera.fov * Math.PI / 360) / Math.max(1, stage.clientHeight);
+    const dz = dy / Math.max(0.32, Math.sin(manualPitch));
+    const c = Math.cos(manualYaw), s = Math.sin(manualYaw);
+    panTarget.x = clamp(panTarget.x - step * (c * dx + s * dz), -maxPan, maxPan);
+    panTarget.z = clamp(panTarget.z + step * (s * dx - c * dz), -maxPan, maxPan);
+  }
+  function zoom(ratio) {
+    enterManual();
+    manualDist = clamp(manualDist * ratio, 10, panned ? 210 : 140);
+    wake(300);
+  }
+
+  const pointers = new Map();
+  let drag = null, pinch = null, rotating = false;
+  const gesture = () => {
+    const [a, b] = pointers.values();
+    const dx = b.clientX - a.clientX, dy = b.clientY - a.clientY;
+    return {
+      span: Math.max(1, Math.hypot(dx, dy)),
+      angle: Math.atan2(dy, dx),
+      x: (a.clientX + b.clientX) / 2,
+      y: (a.clientY + b.clientY) / 2,
+    };
+  };
+
+  listen(root, 'click', e => e.stopPropagation());
   listen(stage, 'contextmenu', e => e.preventDefault());
   listen(stage, 'pointerdown', e => {
+    if (pointers.size >= 2 || e.button > 2) return;
+    e.preventDefault();
+    stage.focus({ preventScroll: true });
     stage.setPointerCapture(e.pointerId);
-    if (!customCam) {
-      // 从当前自动镜头无缝切入手动旋转
-      const bossPos = currentStage ? currentStage.art.unit(0, resolveBattleTime(data, boss, mode, chapter, media?.currentTime || 0).tMs) : { x: 0, z: 0 };
-      const dx = camera.position.x - bossPos.x * 0.25;
-      const dz = camera.position.z - bossPos.z * 0.25;
-      const dy = camera.position.y - 1.5;
-      manualDist = clamp(Math.hypot(dx, dy, dz), 12, 115);
-      manualYaw = Math.atan2(dx, dz);
-      manualPitch = clamp(Math.asin(clamp(dy / manualDist, -0.95, 0.95)), 0.16, 1.38);
-    }
-    drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: 0, btn: e.button };
+    pointers.set(e.pointerId, e);
+    drag = pointers.size === 1 ? e : null;
+    rotating = e.button === 2 || e.shiftKey;
+    if (pointers.size === 2) pinch = gesture();
   });
   listen(stage, 'pointermove', e => {
-    if (!drag || drag.id !== e.pointerId) return;
-    const dx = e.clientX - drag.x;
-    const dy = e.clientY - drag.y;
-    drag.moved += Math.hypot(dx, dy);
-    drag.x = e.clientX;
-    drag.y = e.clientY;
-    if (drag.moved > 4) {
-      customCam = true;
-      manualYaw -= dx * 0.0075;
-      manualPitch = clamp(manualPitch + dy * 0.0065, 0.16, 1.38);
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    pointers.set(e.pointerId, e);
+    if (pointers.size > 1) {
+      const next = gesture();
+      enterManual();
+      manualYaw += next.angle - pinch.angle;
+      pan(next.x - pinch.x, next.y - pinch.y);
+      zoom(pinch.span / next.span);
+      pinch = next;
       wake(350);
+      return;
     }
+    if (drag && Math.hypot(e.clientX - drag.clientX, e.clientY - drag.clientY) < 4) return;
+    const dx = e.clientX - (drag || prev).clientX;
+    const dy = e.clientY - (drag || prev).clientY;
+    drag = null;
+    if (rotating) {
+      enterManual();
+      manualYaw -= dx * 0.008;
+      manualPitch = clamp(manualPitch + dy * 0.006, 0.14, 1.48);
+    } else {
+      pan(dx, dy);
+    }
+    wake(350);
   });
   listen(stage, 'pointerup', e => {
-    if (!drag || drag.id !== e.pointerId) return;
-    const wasTap = drag.moved < 6 && drag.btn === 0;
-    drag = null;
-    if (wasTap && currentStage?.skin) {
-      const rect = stage.getBoundingClientRect();
-      const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      const hit = currentStage.skin.pickUnit(ndcX, ndcY, camera);
+    if (drag && !rotating && drag.button === 0 && drag.pointerId === e.pointerId &&
+        Math.hypot(e.clientX - drag.clientX, e.clientY - drag.clientY) < 4) {
+      let hit = null;
+      if (currentStage?.skin) {
+        const rect = stage.getBoundingClientRect();
+        const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        hit = currentStage.skin.pickUnit(ndcX, ndcY, camera);
+      }
       if (hit) {
         selectedTarget = { kind: hit.kind, index: hit.index };
         wake(240);
+      } else {
+        togglePlayback?.();
       }
     }
+    pointers.delete(e.pointerId);
+    drag = null;
+    if (pointers.size < 2) pinch = null;
   });
+  const releasePointer = e => {
+    pointers.delete(e.pointerId);
+    drag = null;
+    if (pointers.size < 2) pinch = null;
+  };
+  listen(stage, 'lostpointercapture', releasePointer);
+  listen(stage, 'pointercancel', releasePointer);
   listen(stage, 'dblclick', e => {
     if (!currentStage?.skin) return;
     const rect = stage.getBoundingClientRect();
@@ -576,26 +656,27 @@ export function mount(host, {
     if (hit?.kind === 'raider') {
       camMode = hit.index;
       customCam = false;
+      panned = false;
       viewSelect.value = String(hit.index);
       wake(350);
     }
   });
   listen(stage, 'wheel', e => {
     e.preventDefault();
-    customCam = true;
-    manualDist = clamp(manualDist * (1 + e.deltaY * 0.0012), 10, 118);
-    wake(300);
+    zoom(Math.exp(clamp(e.deltaY * (e.deltaMode ? 0.025 : 0.0013), -0.35, 0.35)));
   }, { passive: false });
 
   listen(viewSelect, 'change', () => {
     const v = viewSelect.value;
     camMode = v === 'auto' || v === 'wow' ? v : Number(v);
     customCam = false;
+    panned = false;
     wake(350);
   });
   listen(resetBtn, 'click', () => {
     camMode = 'auto';
     customCam = false;
+    panned = false;
     selectedTarget = { kind: 'npc', index: 0 };
     viewSelect.value = 'auto';
     wake(350);

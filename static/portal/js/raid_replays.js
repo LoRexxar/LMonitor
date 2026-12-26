@@ -902,7 +902,7 @@
           import(sceneModule('models.js?v=live27')).then(({ warmModels }) =>
             warmModels(boss.k, raid3dAssetMap, host.dataset.assets, owner.controller.signal)).catch(() => {});
         }
-        const { mount } = await import(sceneModule('ptr/viewer.js?v=1'));
+        const { mount } = await import(sceneModule('ptr/viewer.js?v=2'));
         if (owner !== preparing) return;
         host.style.visibility = 'hidden';
         host.hidden = false;
@@ -931,6 +931,7 @@
             else fallback(owner, reason);
           },
           onOpenPractice: () => practicePTR(),
+          togglePlayback: toggle,
         });
         await owner.engine.ready;
         if (preparing !== owner) return;
