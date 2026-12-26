@@ -11,7 +11,7 @@
                 <thead><tr><th scope="col">部位</th><th scope="col">装备</th><th scope="col">装等</th><th scope="col">附魔与宝石</th></tr></thead>
                 <tbody>{% for item in equipment_rows %}
                     <tr><th scope="row">{{ item.slot_label }}</th>
-                        <td><button type="button" class="reference-item" data-wow-item-tooltip-name="{{ item.display_name }}" data-wow-item-tooltip="{{ item.tooltip_text }}" data-wow-item-tooltip-quality="{{ item.quality }}">
+                        <td><button type="button" class="reference-item"{% if item.report_search %} data-search="{{ item.report_search }} {{ item.item_id }}"{% endif %} data-wow-item-tooltip-name="{{ item.display_name }}" data-wow-item-tooltip="{{ item.tooltip_text }}" data-wow-item-tooltip-quality="{{ item.quality }}">
                             <span class="reference-gear-icon quality-{{ item.quality }}">
                                 {% if item.display_icon %}<img src="{{ item.display_icon|published_image_url }}" alt="" loading="lazy" width="40" height="40">{% else %}{{ item.slot_label|slice:":2" }}{% endif %}
                             </span>

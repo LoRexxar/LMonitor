@@ -383,6 +383,34 @@ finger2=ring,id=42,ilevel=389,bonus_id=40/1300</pre></div>""", 'html.parser')
         self.assertTrue(row['description'].startswith('提高伤害'))
         self.assertEqual(len(row['description']), 600)
 
+    def test_localized_names_preserve_spell_links_and_equipment_snapshot(self):
+        from botend.services.simc_result_analysis import _report_catalog, _bind_report_gear
+        from unittest.mock import patch
+        effects = 'ilevel: 389, stats: { +12 Crit }, item effects: { equip: Venomcursed Ascendance , use: Other }'
+        raw = {'abilities': [{'name': 'Void Blast (_aoe)', 'spell_id': '1325375'}],
+               'buffs': {'dynamic': [{'name': 'Venomcursed Ascendance', 'spell_id': '1317581'}]},
+               'sample_sequence': [{'action': 'Waiting', 'buffs': 'venomcursed_ascendance(2)'}],
+               'sections': [{'key': 'gear', 'tables': [{'rows': [
+                   [{}, {'text': 'Feet'}, {'item_id': 281759, 'text': "Slaughterfiend's Skullcrushers"}],
+                   [{'text': effects, 'effect_links': [[1317582, 'Venomcursed Ascendance'], [1236701, 'Other']],
+                     'spell_id': 1317582, 'spell_ids': [1317582, 1236701]}]]}]},
+                   {'key': 'profile', 'text_blocks': ['actions=void_blast']}]}
+        with patch('botend.services.wow_spell_display.SpellDisplayReader') as reader:
+            reader.return_value.get.side_effect = lambda sid, **kw: {'name_zh': '本版效果'} if sid == 1317582 else {}
+            _, meta = _report_catalog(raw, '', False)
+        report = localize_report_summary(raw, spell_meta=meta)
+        self.assertEqual(report['abilities'][0]['name'], '虚空冲击（范围伤害）')
+        self.assertEqual(report['sample_sequence'][0]['buffs'], '毒咒飞升(2)')
+        rows = report['sections'][0]['tables'][0]['rows']
+        item = dict(display_name='Skullcrushers', display_icon='/feet.jpg')
+        _bind_report_gear(rows, {('feet', 281759): item}, report['spell_catalog'], {})
+        self.assertEqual(item['display_name'], '屠戮之鬼的碎颅战靴')
+        self.assertIn('本版效果', item['tooltip_text'])
+        self.assertIn('+12 暴击', item['tooltip_text'])
+        self.assertEqual(rows[1][0]['text'], effects)
+        self.assertEqual([x['spell_id'] for x in rows[1][0]['display_parts'] if 'spell_id' in x], [1317582, 1236701])
+        self.assertEqual(report['sections'][1], raw['sections'][1])
+
     def test_installed_spell_files_backfill_damage_and_buffs(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

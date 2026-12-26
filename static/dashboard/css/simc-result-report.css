@@ -793,3 +793,5 @@ html[data-dashboard-theme=dark] .sr-loadout .reference-item .quality-4 { color:#
   .sr-reader .simc-report-result-stats .sr-stat { grid-template-columns:1fr }
   .sr-reader .simc-report-result-stats .sr-stat strong { white-space:nowrap; font-size:14px }
 }
+
+#sr-gear tr[hidden] { display: none !important; }

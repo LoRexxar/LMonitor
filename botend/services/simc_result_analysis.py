@@ -196,6 +196,9 @@ def _project_report_sections(player_detail):
                     for link in cell.find_all("a", href=True):
                         if spell := re.search(r"(?:spell=|/spell/)(\d+)", link["href"]):
                             links.append(int(spell[1]))
+                            if projected_cell['text'].startswith('ilevel:'):
+                                projected_cell.setdefault('effect_links', []).append(
+                                    [int(spell[1]), cell_text(link, table)])
                         if item_set := re.search(r"item-set=(\d+)", link["href"]):
                             projected_cell["item_set_id"] = int(item_set[1])
                     if projected_cell.get("item_set_id"):
@@ -344,6 +347,7 @@ def extract_unbuffed_secondary_stats(report):
 
 _AUTO_IDS = {'auto_attack': 6603, 'auto_attack_mh': 6603, 'auto_attack_oh': 6603, 'auto_shot': 75}
 _DETAIL_NAMES = {
+    'aoe': '范围伤害', 'bladestorm_unhinged': '剑刃风暴·迷狂乱舞',
     'dot': '持续伤害', 'impact': '命中', 'proc': '触发', 'crit': '暴击', 'haste': '急速',
     'mastery': '精通', 'vers': '全能', 'versatility': '全能', 'vers_penalty': '全能惩罚',
     'final': '终结', 'stacks': '层数', 'stack': '层数', 'echo': '回响', 'accumulator': '累积',
@@ -365,6 +369,9 @@ def _report_parts(name):
 def _description(text):
     from botend.services.simc_apl import readable
     clean = readable.plain_text(re.sub(r'<[^>]+>', '', str(text or '').replace('|n', ' ')))
+    clean = re.sub(r'\|cn[A-Z_]+:|\|r', '', clean)
+    clean = re.sub(r'(?<![a-zA-Z])pri(?![a-zA-Z])', '主属性', clean)
+    clean = re.sub(r'(?<![a-zA-Z])ec(?:im|\d+(?:s\d+)?)(?![a-zA-Z])', '（动态数值）', clean)
     return readable._tooltip_text(clean)[:600] if clean and clean != '当前资料尚未提供说明。' else ''
 
 
@@ -634,9 +641,22 @@ def localize_report_summary(report, bilingual_pairs=(), spell_names=None, *, typ
             op, var = variable.groups()
             label = {'set': '设置变量', 'setif': '条件变量', 'add': '累加变量', 'default': '默认变量'}
             row['description'] = '模拟器内部条件变量计算，不消耗公共冷却。'
+            if part := re.fullmatch(r'trinket_([12])_(exclude|buffs|manual|duration|high_value|sync)', var):
+                field = {'exclude': '排除条件', 'buffs': '增益', 'manual': '手动使用',
+                         'duration': '持续时间', 'high_value': '高收益', 'sync': '同步'}[part[2]]
+                var = f'饰品{part[1]}{field}'
+            var = {'trinket_priority': '饰品优先级', 'damage_trinket_priority': '伤害饰品优先级'}.get(var, var)
             row.update(action_en=action, action=f'{label.get(op, op)} · {var}')
         else:
             names.translate(row, 'action')
+        target = row.get('target')
+        if target:
+            if isinstance(character, dict) and target == character.get('name'):
+                row.update(target_en=target, target='自身')
+            elif target == 'Fluffy_Pillow':
+                row.update(target_en=target, target='训练假人')
+            elif target.startswith('Old:') and 'New:' in target:
+                row.update(target_en=target, target=target.replace('Old:', '原值：').replace('New:', '新值：'))
         action_list = row.get("action_list")
         if isinstance(action_list, str):
             translated_list = _ACTION_LIST_ZH.get(action_list.casefold()) or list_title(action_list)
@@ -664,6 +684,7 @@ def localize_report_summary(report, bilingual_pairs=(), spell_names=None, *, typ
             if translated_resources != resources:
                 row["resources_en"] = resources
                 row["resources"] = translated_resources
+    _localize_sections(localized)
     return localized
 
 
@@ -1058,7 +1079,7 @@ def analyze_run_artifact(task, artifact):
     return parse_simc_html_report(html_content)
 
 
-REPORT_ANALYSIS_CACHE_VERSION = 6
+REPORT_ANALYSIS_CACHE_VERSION = 7
 
 
 def _report_spec(profile, character):
@@ -1219,13 +1240,16 @@ def _report_catalog(raw, spec, use_ptr):
         spell_id__in=missing, branch__in=branches,
     ).order_by('-updated_at', '-pk').values_list('branch', 'spell_id', 'name_zh', 'icon', 'display_data__default__icon',
         'display_data__default__description_zh', 'display_data__default__aura_description_zh',
-        'description', 'aura_description'))
+        'description', 'aura_description', 'snapshot_build'))
+    if build:
+        snapshots.sort(key=lambda row: row[-1] != build)
+    # 同分支的报告构建先于最新快照，英文占位不能阻止后续中文回填。
     for source in branches:
-        for origin, sid, name, icon, compiled, *texts in snapshots:
+        for origin, sid, name, icon, compiled, *texts, _build in snapshots:
             if origin != source:
                 continue
-            if name:
-                meta[sid].setdefault('name', name)
+            if _is_zh(name) and not _is_zh(meta[sid].get('name')):
+                meta[sid]['name'] = name
             if not meta[sid].get('description'):
                 for text in texts:
                     if (clean := _description(text)) and re.search(r'[\u3400-\u9fff]', clean):
@@ -1233,6 +1257,9 @@ def _report_catalog(raw, spec, use_ptr):
                         break
             if sid not in icons and (url := readable._ptr_icon(icon) or readable._ptr_icon(compiled)):
                 icons[sid] = url
+    for sid in ids & _SPELL_LABELS.keys():
+        if not _is_zh(meta[sid].get('name')) or meta[sid]['name'] == '临界质量符文':
+            meta[sid]['name'] = _SPELL_LABELS[sid]
     # 先锁定报告专用图，再批量补齐其余编号。回放按文件版本缓存 CSV，并合并站内补表。
     icons.update(_report_icons(ids, use_ptr))
     if unresolved := ids - icons.keys():
@@ -1329,11 +1356,100 @@ def reference_report_context(result, raw_url, data_url):
                 raw_report_url=raw_url, data_url=data_url)
 
 
+# 同编号的已核中文资料，仅在本次报告的法术资料缺少中文时使用。
+_SPELL_LABELS = {
+    1236701: '鹰眼神视', 1317581: '毒咒飞升', 1317582: '毒咒飞升', 1291726: '祖尔加之咬',
+    1325431: '临界爆发符文', 1325478: '临界爆发符文', 1325345: '虚空冲击', 1325375: '虚空冲击',
+    1296645: '狂怒战士 12.1 套装（2件）', 1296646: '狂怒战士 12.1 套装（4件）',
+    1322278: '狂怒战士 12.2 套装（2件）', 1322279: '狂怒战士 12.2 套装（4件）',
+}
+_SET_LABELS = {2067: '翡翠督军的统御', 2070: '祖尔加之咬', 2128: '屠戮之巅'}
+_ITEM_LABELS = {281759: '屠戮之鬼的碎颅战靴', 268222: '鲁莽之魂胸甲', 159413: '飞禽哨兵的护手'}
+
+
+def _is_zh(value):
+    return bool(re.search('[一-鿿]', value or ''))
+
+
 _REPORT_STATS = {
-    'Sta': '耐力', 'Armor': '护甲', 'Haste': '急速', 'Crit': '暴击', 'Mastery': '精通', 'Vers': '全能',
+    'BonusArmor': '额外护甲', 'Sta': '耐力', 'Armor': '护甲', 'Haste': '急速', 'Crit': '暴击', 'Mastery': '精通', 'Vers': '全能',
     'Avoidance': '闪避', 'Speed': '加速', 'Leech': '吸血', 'Str': '力量', 'Agi': '敏捷', 'Int': '智力',
     'StrAgiInt': '主属性', 'StrInt': '力量/智力', 'StrAgi': '力量/敏捷', 'AgiInt': '敏捷/智力',
 }
+
+
+_GEAR_TERMS = {
+    **_REPORT_STATS, 'ilevel': '装等', 'stats': '属性', 'gems': '宝石', 'enchant': '附魔',
+    'temporary_enchant': '临时附魔', 'item effects': '物品效果', 'equip': '装备',
+    'weapon': '武器', 'use': '使用', 'catalysed from': '催化来源',
+}
+_GEAR_TOKEN = re.compile(r'\b(?:' + '|'.join(_GEAR_TERMS) + r')\b')
+
+
+def _gear_parts(cell, catalog, enchant=''):
+    """按原链接顺序保留每一段数值和效果，同名使用与装备效果各自关联原 ID。"""
+    line = cell['text']
+    parts = []
+
+    def plain(text):
+        text = _GEAR_TOKEN.sub(lambda m: _GEAR_TERMS[m[0]], text)
+        if enchant:
+            text = re.sub(r'\b(?:enchant_\w+|\w+_armor_kit)_(\d+)\b',
+                          lambda m: f'{enchant}（{m[1]}级）', text)
+        if origin := _ITEM_LABELS.get(cell.get('catalysed_from')):
+            text = re.sub(r'(催化来源:\s*\{\s*)[^}]+', lambda m: m[1] + origin + ' ', text)
+        if text:
+            parts.append({'text': text})
+
+    for sid, original in cell.get('effect_links', []):
+        if not original or original not in line:
+            continue
+        before, _, line = line.partition(original)
+        plain(before)
+        name = catalog.get(f'id:{sid}', {}).get('name') or original
+        parts.append({'text': name, 'spell_id': sid})
+    plain(line)
+    cell['display_parts'] = parts
+    return ''.join(part['text'] for part in parts)
+
+
+def _localize_sections(report):
+    catalog = report.get('spell_catalog', {})
+    sets = []
+    for section in report.get('sections') or ():
+        for table in section.get('tables') or ():
+            for row in table.get('rows') or ():
+                for cell in row:
+                    text = cell.get('text', '')
+                    if cell.get('item_id'):
+                        item = cell.setdefault('item', {})
+                        if not _is_zh(item.get('display_name')) and cell['item_id'] in _ITEM_LABELS:
+                            item['display_name'] = _ITEM_LABELS[cell['item_id']]
+                    if section.get('key') == 'gear' and text.startswith('ilevel:'):
+                        _gear_parts(cell, catalog)
+                    if section.get('key') == 'resources' and cell.get('spell_id') and ' (_' in text:
+                        names = catalog.get('id:' + str(cell['spell_id']), {})
+                        suffix = _DETAIL_NAMES.get(_report_token(_report_parts(text)[1]))
+                        if names.get('name') and suffix:
+                            cell['display_text'] = f"{names['name']}（{suffix}）"
+                    if cell.get('item_set_id') and cell.get('set_labels'):
+                        labels = []
+                        for i, label in enumerate(cell['set_labels']):
+                            links = cell.get('set_links') or []
+                            sid = links[i] if i < len(links) else None
+                            if sid:
+                                label = catalog.get(f'id:{sid}', {}).get('name') or label
+                                pieces = re.search(r'\((\d+)pc\)', cell['set_labels'][i])
+                                if pieces and '件' not in label:
+                                    label += f'（{pieces[1]}件）'
+                            elif i == 0 and cell['item_set_id'] in _SET_LABELS:
+                                suffix = label[label.rfind(' ('):] if ' (' in label else ''
+                                label = _SET_LABELS[cell['item_set_id']] + suffix
+                            labels.append(label)
+                        cell['set_labels'] = labels
+                        sets.extend(labels)
+    if sets:
+        report.setdefault('talents', {})['set_bonuses'] = sets
 
 
 def _bind_report_gear(rows, gear, catalog, aliases):
@@ -1346,6 +1462,13 @@ def _bind_report_gear(rows, gear, catalog, aliases):
         item = gear.get((aliases.get(slot, slot), cell['item_id']))
         if not item:
             continue
+        item['report_search'] = cell['text']
+        if not _is_zh(item.get('display_name')):
+            stored = (cell.get('item') or {}).get('display_name')
+            if _is_zh(stored):
+                item['display_name'] = stored
+            elif cell['item_id'] in _ITEM_LABELS:
+                item['display_name'] = _ITEM_LABELS[cell['item_id']]
         if (item.get('display_name') or '').startswith('#'):
             item['display_name'] = cell['text']
         info = next((c for c in details if c.get('text', '').startswith('ilevel:')), {})
@@ -1358,7 +1481,14 @@ def _bind_report_gear(rows, gear, catalog, aliases):
             if stats := re.search(r'stats: *\{([^}]+)\}', line):
                 for field in stats[1].split(','):
                     item['stat_badges'].append(re.sub(r'[a-zA-Z]+', lambda m: _REPORT_STATS.get(m[0], m[0]), field.strip()))
-            item['tooltip_text'] = '\n'.join([f"模拟装等 {level[1]}", ' · '.join(item['stat_badges']), line])
+            enhancement = item.get('enchant') or {}
+            if enhancement.get('enchantment_id') == 8163 and 'Blood Knight' in enhancement.get('tooltip_text', ''):
+                effect = re.search(r'enchant: \{ ([^(){}]+) \(', line)
+                if effect:
+                    enhancement['tooltip_text'] = '永久强化腿部装备：' + _GEAR_TOKEN.sub(
+                        lambda m: _GEAR_TERMS[m[0]], effect[1])
+            enchant = enhancement.get('display_name')
+            item['tooltip_text'] = '模拟' + _gear_parts(info, catalog, enchant).replace('装等: ', '装等 ', 1)
             if 'item effects:' in line and item['display_icon']:
                 for sid in info.get('spell_ids') or [info.get('spell_id')]:
                     if sid:

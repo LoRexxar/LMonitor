@@ -222,6 +222,14 @@ report.sections=[{key:'gear',tables:[{rows:[[
 const detail=api.renderFullReport(report);
 for(const term of ['role="tablist"','装备详情','ilevel: 389, stats: { +84 Crit }','/seven.jpg','/eight.jpg','双击 [2]'])
   assert(detail.includes(term), term);
+const sequence={time:'Pre',marker:'1',action:'斩杀',action_en:'execute',action_list:'战前',buffs:'激怒(2)',resources:'10 怒气'};
+const grid=[['Time','#','Name [List]','Target','Resources','Buffs'],['Pre','1','execute [precombat]','boss','10 rage','enrage(2)']];
+const html=api.renderDetails({sample_sequence:[sequence],sections:[
+ {key:'action_priority',tables:[{rows:grid.map(line=>line.map(text=>({text})))}]},
+ {key:'gear',tables:[{rows:[[{text:'Boots',item:{display_name:'战靴'}}]]}]}
+]});
+for(const term of ['>战靴<','斩杀 [战前]','激怒(2)','10 怒气','data-search="Boots"'])assert(html.includes(term),term);
+assert(!html.includes('>Boots<') && !html.includes('>enrage(2)<'));
 """
         result = subprocess.run(['node', '-e', script, str(ROOT / 'static/dashboard/js/simc-result-report.js')],
                                 capture_output=True, text=True, encoding='utf8', timeout=20)
@@ -404,7 +412,7 @@ for(const term of ['role="tablist"','装备详情','ilevel: 389, stats: { +84 Cr
         self.assertLess(workbench_output.index('${comparisonSections}'), workbench_output.index('${completeReport}'))
         self.assertNotIn('analysisDocument', workbench)
 
-        cache_token = 'report-20261226b'
+        cache_token = 'report-20261226c'
         self.assertIn(cache_token, detail_template)
         self.assertIn(cache_token, dashboard_template)
 

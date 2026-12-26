@@ -247,8 +247,30 @@
     'Damage': '总伤害',
     'Heal': '总治疗',
   });
+  const reportLabels = {
+    'Skyfury (Main Hand)':'天怒（主手）','Skyfury (Off Hand)':'天怒（副手）','Rage Cap':'怒气上限',
+    melee_main_hand:'主手近战攻击',melee_off_hand:'副手近战攻击',Slayer:'屠戮者',
+    Finger1:'戒指1',Finger2:'戒指2',Trinket1:'饰品1',Trinket2:'饰品2',Wrists:'护腕',
+    direct_results:'直接结果',tick_results:'周期结果',crit_rating:'暴击等级',haste_rating:'急速等级',mastery_rating:'精通等级',versatility_rating:'全能等级',
+    base_cooldown:'基础冷却',default_chance:'默认概率',refresh_behavior:'刷新规则',stack_behavior:'叠层规则',
+    trigger_pct:'触发占比',interval_min_max:'间隔范围',duration_min_max:'持续范围',trigger_min_max:'触发范围',
+    uptime_min_max:'覆盖范围',actual_amount:'实际总量',amount_per_total_execute_time:'单位执行时间数值',
+    amount_per_total_time:'单位时间数值',execute_time_per_execution:'单次执行耗时',tick_time_per_tick:'每跳用时',
+    mitigated:'已减免',disabled:'禁用',duration:'刷新持续时间',pandemic:'延长持续时间',asynchronous:'独立计时',
+    default:'默认',damage:'伤害','Auto Attack Speed':'自动攻击速度','Auto Attack Multiplier':'自动攻击倍率',
+    'All':'全部','Armor Multiplier':'护甲倍率','Armor Type Multiplier':'护甲类型倍率','Attribute Multiplier':'属性倍率',
+    'Block':'格挡','Crit Damage Multiplier':'暴击伤害倍率','Crit Heal Multiplier':'暴击治疗倍率','Current Value':'当前值',
+    'Damage Taken Multiplier':'承伤倍率','Damage Versatility':'全能伤害','Direct Heal%':'直接治疗%','Dummy':'辅助效果',
+    'Energize Power':'资源回复','Guardian Damage Multiplier':'守护者伤害倍率','Heal Versatility':'全能治疗',
+    'Healing Received Multiplier':'受到治疗倍率','Magic':'魔法','Manual':'手动','Melee Crit':'近战暴击','Melee Haste':'近战急速',
+    'Mitigation Versatility':'全能减伤','Modify Damage Taken%':'承伤变化%','Move Speed Modifier - Exclusive':'移动速度（互斥）',
+    'Move Speed Modifier - Stacking':'移动速度（叠加）','Pet Damage Multiplier':'宠物伤害倍率','Player Multiplier':'玩家倍率',
+    'Racial':'种族特长','Ranged Crit':'远程暴击','Ranged Haste':'远程急速','Rating Multiplier':'等级倍率',
+    'Resource Max':'资源上限','Spec Spell':'专精技能','Spell Crit':'法术暴击','Spell Data':'法术数据',
+    'Spell Haste':'法术急速','Target Multiplier':'目标倍率','Bonus Armor':'额外护甲','Run Speed':'奔跑速度'
+  };
   const reportTextTranslationsFolded = new Map(
-    Object.entries(reportTextTranslations).map(([source, translated]) => [source.toLocaleLowerCase(), translated]),
+    Object.entries({...reportTextTranslations,...reportLabels}).map(([source, translated]) => [source.toLocaleLowerCase(), translated]),
   );
 
   const esc = value => String(value == null ? '' : value).replace(
@@ -264,6 +286,7 @@
   function localizedNameMap(report) {
     const names = new Map();
     names.catalog = report?.spell_catalog || {};
+    names.sequence = list(report?.sample_sequence);
     const add = (source, translated) => {
       const original = String(source || '').trim();
       const localized = String(translated || '').trim();
@@ -289,6 +312,7 @@
   function localizeReportText(value, localizedNames) {
     const text = String(value == null ? '' : value).trim();
     if (!text) return '';
+    if (/^Average Item Level: /.test(text)) return text.replace('Average Item Level','平均装等');
     const localizedName = localizedNames?.get(text);
     if (localizedName) return localizedName;
     const exact = reportTextTranslationsFolded.get(text.toLocaleLowerCase());
@@ -333,17 +357,24 @@
     const colspan = boundedInteger(cell?.colspan, 1, 24);
     const rowspan = boundedInteger(cell?.rowspan, 1, 500);
     const sourceText = String(cell?.text == null ? '' : cell.text);
-    const text = localizeReportText(sourceText, localizedNames);
+    const text = cell?.display_text || cell?.item?.display_name || localizeReportText(sourceText, localizedNames);
     const numeric = /^[-+−]?[\d,.]+(?:\s*\/\s*[-+−]?[\d,.]+)?(?:%|ms|s|m|h)?$/i.test(text.trim());
     const longToken = text.length > 60 && !/\s/.test(text);
     const classes = [numeric ? 'simc-report-cell-number' : '', longToken ? 'simc-report-cell-token' : ''].filter(Boolean).join(' ');
-    const sourceTitle = text !== sourceText.trim() ? ` title="原文：${esc(sourceText)}"` : '';
+    const sourceTitle = text !== sourceText.trim() || cell?.display_parts || cell?.set_labels
+      ? ' data-search="' + esc(sourceText) + '"' : '';
     const ids = cell?.spell_ids || (cell?.spell_id ? [cell.spell_id] : []);
     const compound = ids.length > 1 || /ilevel:|\(\d+pc\)|[{}]/i.test(sourceText);
     const spell = !compound && ids.length && localizedNames.catalog['id:'+ids[0]];
     const rank = sourceText.match(/\s*\[\d+\]$/)?.[0] || '';
-    const baseContent = compound ? esc(sourceText) + spellList(ids,localizedNames.catalog) :
-      spell ? identity({...spell, name:spell.name ? spell.name + rank : text, name_en:sourceText}) : longToken
+    const inline = (label, id) => {
+      const entry = id && localizedNames.catalog['id:'+id];
+      return entry ? identity({...entry,spell_id:id,name:label}) : esc(label);
+    };
+    const baseContent = cell?.display_parts ? cell.display_parts.map(part=>inline(part.text,part.spell_id)).join('') :
+      cell?.set_labels?.length ? cell.set_labels.map((label,i)=>inline(label,cell.set_links?.[i])).join(' · ') :
+      compound ? esc(sourceText) + spellList(ids,localizedNames.catalog) :
+      spell ? identity({...spell, name:cell.display_text || (spell.name ? spell.name + rank : text), name_en:sourceText}) : longToken
       ? `<code title="${esc(text)}">${esc(text)}</code><button type="button" data-simc-report-copy="${esc(sourceText)}">复制</button>`
       : esc(text);
     const description = String(cell?.item?.display_description || '').trim();
@@ -364,11 +395,26 @@
     if (!rows.length) return '';
     const sourceLabel = String(table?.label || '').trim();
     const label = localizeReportText(sourceLabel, localizedNames);
-    const labelTitle = label !== sourceLabel ? ` title="原文：${esc(sourceLabel)}"` : '';
+    const sequenceTable = rows[0]?.[2]?.text === 'Name [List]' && rows[0]?.[5]?.text === 'Buffs';
+    const sourceTable = rows[1]?.[2]?.text === 'action,conditions';
+    function renderRow(row, index) {
+      if (sourceTable && index > 1 && row[2]) {
+        return row.map((cell,i)=>renderCell(i===2 ? {...cell,display_text:cell.text} : cell,localizedNames)).join('');
+      }
+      const step = sequenceTable && localizedNames.sequence[index - 1];
+      // 对齐原始时间、序号和动作；条件源码及不匹配的行保持原样。
+      if (step && row[0]?.text === step.time && row[1]?.text === step.marker &&
+          row[2]?.text?.replace(/ \[[^\]]*\]$/, '') === (step.action_en || step.action)) {
+        const values = {2:step.action + (step.action_list ? ' ['+step.action_list+']' : ''),
+          3:step.target,4:step.resources,5:step.buffs};
+        return row.map((cell,i)=>renderCell({...cell,display_text:values[i]},localizedNames)).join('');
+      }
+      return row.map(cell=>renderCell(cell,localizedNames)).join('');
+    }
     const hasDataRow = rows.some(row => (Array.isArray(row) ? row : []).some(cell => cell?.header !== true));
     return `<section class="simc-report-table-block">
-      <div class="simc-report-table-heading"><h4${labelTitle}>${esc(label || `数据表 ${index + 1}`)}</h4><span>${rows.length} 行</span></div>
-      <div class="simc-report-table-scroll"><table><tbody>${rows.map(row => `<tr>${(Array.isArray(row) ? row : []).map(cell => renderCell(cell, localizedNames)).join('')}</tr>`).join('')}</tbody></table></div>
+      <div class="simc-report-table-heading"><h4>${esc(label || `数据表 ${index + 1}`)}</h4><span>${rows.length} 行</span></div>
+      <div class="simc-report-table-scroll"><table><tbody>${rows.map((row,i) => `<tr>${renderRow(Array.isArray(row) ? row : [],i)}</tr>`).join('')}</tbody></table></div>
       ${hasDataRow ? '' : '<p class="simc-report-table-empty">本报告未包含该表的可解析数据行。</p>'}
     </section>`;
   }
@@ -450,15 +496,15 @@
   const chip = text => `<span class="sr-chip">${esc(text)}</span>`;
   const safeUrl = value => /^(https:\/\/|\/(?![\\/]))/i.test(value || '') ? value : '';
   const iconSrc = url => safeUrl(url) || (/^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/.test(url) ? url : '');
-  const searchText = r => esc([r.name,r.name_en,r.action,r.action_en,r.spell_id,r.target,r.buffs,r.buffs_en].join(' '));
+  const searchText = r => esc([r.name,r.name_en,r.action,r.action_en,r.spell_id,r.target,r.target_en,r.buffs,r.buffs_en].join(' '));
   const share = value => `<td class="sr-col-share"><div>${meter(value)}<b>${show(value)}</b></div></td>`;
   const types = {Direct:'直伤',Periodic:'持续','Direct+Periodic':'直+持',Action:'动作'};
   const labels = {raw_amount:'原始总量',total_amount:'总量',mitigation:'减免',execute_time:'执行耗时',
     max_stacks:'最大层数',base_duration:'基础持续',chance:'触发概率',stat:'属性',amount:'数值',
     ticks:'跳数',refreshes:'刷新',executes:'施放',proc_chance:'触发概率',cooldown:'冷却'};
-  function tooltip(title, row, original) {
+  function tooltip(title, row) {
     const stacks = list(row.stack_uptimes).map(s => String(s.stack).replace(/\D/g,'') + '层 ' + s.uptime);
-    const lines = [row.description, [original,row.spell_id && '#' + row.spell_id].filter(Boolean).join(' · '),
+    const lines = [row.description, row.spell_id && '#' + row.spell_id,
       row.target && '目标 '+row.target, stacks.join(' · '),
       ...Object.entries({...row.details, 溢出:row.overflow, 到期:row.expiry, 触发间隔:row.interval_trigger})
         .filter(([,v])=>v!=null && v!=='' && typeof v!=='object')
@@ -467,13 +513,13 @@
   }
   function identity(row, field = 'name', badge = '') {
     const title = row[field] || '—', url = iconSrc(row.icon_url);
-    return `<span class="sr-spell" ${tooltip(title,row,row[field+'_en'])}>${url ? `<img loading="lazy" src="${esc(url)}" alt="">` : `<span class="sr-initial">${esc(title[0])}</span>`}
+    return `<span class="sr-spell" ${tooltip(title,row)}>${url ? `<img loading="lazy" src="${esc(url)}" alt="">` : `<span class="sr-initial">${esc(title[0])}</span>`}
       <b>${esc(title)}</b>${badge ? `<span class="sr-type-badge">${esc(badge)}</span>` : ''}</span>`;
   }
   function buffIcon(item, catalog) {
     const row = catalog[item.key] || {}, url = iconSrc(row.icon_url);
     const title = item.name + (item.stacks ? ' ×'+item.stacks : '');
-    const attrs = tooltip(title,row,row.name_en);
+    const attrs = tooltip(title,row);
     return url ? `<span class="sr-buff-icon" ${attrs}><img loading="lazy" alt="${esc(item.name)}" src="${esc(url)}">${item.stacks ? `<i>${esc(item.stacks)}</i>` : ''}</span>`
       : `<span class="sr-chip" ${attrs}>${esc(title)}</span>`;
   }
@@ -643,7 +689,10 @@
   function initBuild(root, panels) {
     const tree = root.querySelector('[data-sr-tree]');
     // 仅接收本站数据接口由 Django 模板自动转义的片段，不插入 SimC 原始 HTML。
-    if (panels?.equipment) root.querySelector('#sr-gear').innerHTML = panels.equipment;
+    if (panels?.equipment) {
+      const gear = root.querySelector('#sr-gear');
+      gear.innerHTML = '<div class="sr-tools"><input type="search" data-sr-gear-search aria-label="搜索装备" placeholder="装备中文名 / 原名 / ID"></div>' + panels.equipment;
+    }
     if (tree && panels?.trees) {
       tree.innerHTML = panels.trees;
       const width = Number(tree.querySelector('[data-stage-width]')?.dataset.stageWidth);
@@ -751,9 +800,7 @@
     const sectionId = `simc-report-${key.replace(/[^a-z0-9_-]+/gi, '-')}`;
     const sourceTitle = String(section?.title || '').trim();
     const localizedSourceTitle = localizeReportText(sourceTitle, localizedNames);
-    const sourceTitleDisplay = sourceTitle && localizedSourceTitle !== sourceTitle
-      ? `${localizedSourceTitle}（${sourceTitle}）`
-      : (localizedSourceTitle || key);
+    const sourceTitleDisplay = localizedSourceTitle || key;
     return `<details id="${esc(sectionId)}" class="simc-report-section" data-simc-report-key="${esc(key)}" ${meta.open ? 'open' : ''}>
       <summary>
         <span class="simc-report-section-copy"><b>${esc(meta.title)}</b><small>${esc(sourceTitleDisplay)} · ${esc(meta.description)}</small></span>
@@ -781,7 +828,7 @@
     return `<details class="simc-report-evidence" id="simc-report-section-evidence">
       <summary><span><b>完整 SimC 数据</b><small>原始数据表、统计分布、APL 执行明细与可复现 Profile；仅在审计时展开。</small></span><strong>${sections.length} 个版块</strong></summary>
       <section class="simc-report-shell">
-        <header class="simc-report-header"><div><span class="simc-report-kicker">详细证据</span><h2>原始数据表与 Profile</h2><p>标题、表头和通用统计术语优先显示中文，悬停可查看英文原文；未知专有名词保持原样。</p></div><div class="simc-report-header-actions"><button type="button" data-simc-report-toggle="expand">全部展开</button><button type="button" data-simc-report-toggle="collapse">全部折叠</button></div></header>
+        <header class="simc-report-header"><div><span class="simc-report-kicker">详细证据</span><h2>原始数据表与 Profile</h2><p>技能与装备优先显示中文，原始配置和动作条件保留原文。</p></div><div class="simc-report-header-actions"><button type="button" data-simc-report-toggle="expand">全部展开</button><button type="button" data-simc-report-toggle="collapse">全部折叠</button></div></header>
         ${nav ? `<nav class="simc-report-nav" aria-label="完整模拟报告版块">${nav}</nav>` : ''}
         <div class="simc-report-sections">${sections.length ? sections.map((section, index) => renderSection(section, index, localizedNames)).join('') : '<section class="simc-report-empty">此 Artifact 尚未生成完整报告投影。</section>'}</div>
       </section>
@@ -829,6 +876,13 @@
   });
 
   document.addEventListener('input', event => {
+    if (event.target.matches('[data-sr-gear-search]')) {
+      const key = event.target.value.trim().toLowerCase();
+      event.target.closest('#sr-gear').querySelectorAll('.reference-item').forEach(button => {
+        const row = button.closest('tr');
+        row.hidden = !(row.textContent + ' ' + (button.dataset.search || '')).toLowerCase().includes(key);
+      });
+    }
     if (event.target.matches('[data-sr-search],[data-sr-type],[data-sr-sort],[data-sr-action]')) {
       filterSection(event.target.closest('.sr-panel'),event.target);
     }
