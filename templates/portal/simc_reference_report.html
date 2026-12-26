@@ -12,10 +12,13 @@
 <script src="https://cdn.tailwindcss.com"></script>
 <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
 <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-<link rel="stylesheet" href="{% static 'portal/css/simc-reference.css' %}?v=20261225_report_link">
 {% endblock %}
+<link rel="stylesheet" href="{% static 'portal/css/simc-reference.css' %}?v=20261225_report_link">
+<link rel="stylesheet" href="{% static 'portal/css/talent-tree-theme.css' %}?v=report-20261226a">
+<link rel="stylesheet" href="{% static 'portal/css/player-talent-tree.css' %}?v=talent-ui-20261207c">
+<script defer src="{% static 'portal/js/player-talent-tree.js' %}?v=choice-20261217"></script>
 <link rel="stylesheet" href="{% static 'shared/css/wow-item-tooltip.css' %}?v=20260813_simc_equipment_icon">
-<link rel="stylesheet" href="{% static 'dashboard/css/simc-result-report.css' %}?v=report-20261225c">
+<link rel="stylesheet" href="{% static 'dashboard/css/simc-result-report.css' %}?v=report-20261226a">
 </head>
 <body class="sr-page {% block body_class %}portal-bg font-sans{% endblock %}">
 {% block navigation %}{% include 'portal/_header.html' %}{% endblock %}
@@ -36,6 +39,6 @@
 </main>
 <script src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover"></script>
 <script src="{% static 'portal/js/talent_tree_thumbnail.js' %}?v=tooltip-20261225"></script>
-<script src="{% static 'dashboard/js/simc-result-report.js' %}?v=report-20261225c"></script>
+<script src="{% static 'dashboard/js/simc-result-report.js' %}?v=report-20261226a"></script>
 </body>
 </html>

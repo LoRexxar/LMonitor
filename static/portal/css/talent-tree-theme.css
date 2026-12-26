@@ -48,6 +48,7 @@
 }
 
 html.portal-theme-dark,
+html[data-dashboard-theme="dark"] .sr-loadout,
 [data-theme="dark"] {
     color-scheme: dark;
     --talent-canvas: #171a20;

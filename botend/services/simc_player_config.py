@@ -692,7 +692,7 @@ def _enrich_player_detail(detail):
     return _enrich_omnium_talents(detail)
 
 
-def parse_manual_player_config(player_equipment, spec, *, use_ptr=False):
+def parse_manual_player_config(player_equipment, spec, *, use_ptr=False, game_build=''):
     """Parse an exported SimC player block without fetching external data.
 
     The exporter puts the authoritative equipped items before ``### Gear from Bags``;
@@ -781,6 +781,9 @@ def parse_manual_player_config(player_equipment, spec, *, use_ptr=False):
         }
         for _slot, values, _raw_value, hint in equipment_rows
     ]
+    if game_build:
+        for request in requests:
+            request['game_build'] = game_build
     ptr_items = enchant_catalog = None
     if use_ptr:
         parsed['is_ptr'] = True
@@ -799,6 +802,15 @@ def parse_manual_player_config(player_equipment, spec, *, use_ptr=False):
         metadata = load_item_tooltip_metadata([dict(row, is_ptr=True, include_variant_name=True) for row in requests], aggregate_branch='ptr')
         for item in metadata:
             _ptr_item_name(item, snapshots)
+            if game_build and not item.get('icon_url') and (snapshot := snapshots.get(item['id'])):
+                # 历史报告可能没有匹配装等的变体，仅从同一物品的 PTR 档补图。
+                from botend.services.site_image_assets import published_image_url
+                from botend.services.wow_item_icon_asset import ptr2_tooltip_icon_source
+                from botend.templatetags.wow_tags import wow_icon_oss_url
+                facts = (snapshot.metadata or {}).get('branch_display', {}).get('ptr', {})
+                icon = str(facts.get('icon') or '')
+                if icon:
+                    item['icon_url'] = published_image_url(ptr2_tooltip_icon_source(icon)) or wow_icon_oss_url(icon)
         equipment_metadata = metadata[:len(equipment_rows)]
         ptr_items = {item['id']: item for item in metadata}
     else:

@@ -754,3 +754,42 @@ html:is(.portal-theme-dark,[data-dashboard-theme="dark"]) .simc-report-header-ac
 .sr-page .portal-header svg[class*="w-3"] {width:14px;height:14px}
 .simc-report-quicknav { top:calc(var(--sr-offset,56px) + 6px) }
 :is(.sr-panel,.simc-report-result-summary,.simc-report-evidence,.simc-report-section) { scroll-margin-top:calc(var(--sr-offset,56px) + 80px) }
+
+/* 站内报告的构筑区保持独立，不改变工作台缩略图尺寸。 */
+.sr-loadout { margin:18px 0; min-width:0; color:var(--sr-ink) }
+.sr-loadout [hidden] { display:none!important }
+.sr-loadout [role=tablist] { border-bottom:1px solid var(--sr-border); padding-bottom:10px }
+.sr-loadout [role=tab][aria-selected=true] { background:var(--sr-accent); border-color:var(--sr-accent); color:#fff; font-weight:700 }
+.sr-loadout [role=tabpanel] { margin:0 0 14px; padding:0; max-width:100%; min-width:0 }
+.sr-loadout h3 { font-size:15px; margin:12px 0 8px }
+.sr-loadout .sr-tags { margin:8px 0 }
+.sr-loadout small { color:var(--sr-muted) }
+.sr-tree-window { overflow:auto; max-width:100%; border-radius:12px; background:var(--talent-stage-well) }
+.sr-tree-window .talent-stage-scroll { margin:0 }
+.sr-tree-window .sr-enlarged { min-width:1160px; zoom:1.25 }
+.sr-tree-window .talent-stage-scale-wrapper { max-width:var(--sr-tree-width); margin:auto }
+.sr-loadout .sr-tags .sr-spell { font-size:13px; color:var(--sr-ink) }
+.sr-tree-window :is(.talent-choice-popup,.talent-node-tooltip) { display:none!important }
+.sr-tree-window .talent-node-card--tree { cursor:help }
+.sr-tree-window .talent-node-card--tree:focus-visible { outline:3px solid var(--sr-accent) }
+.sr-loadout .simc-reference { --reference-text:var(--sr-ink); --reference-muted:var(--sr-muted); --reference-soft:var(--sr-surface-muted); --reference-border:var(--sr-border); --reference-surface:var(--sr-surface); --reference-accent:var(--sr-accent) }
+.sr-loadout .reference-item { white-space:normal }
+.sr-loadout .reference-gear-copy { min-width:0 }
+.sr-loadout .reference-gear-icon { flex:none }
+.sr-loadout .sr-tools { margin:10px 0; font-size:13px }
+.sr-loadout .sr-tools button { min-height:38px }
+.sr-loadout .sr-tools a { margin-right:auto }
+html:is(.portal-theme-dark,[data-dashboard-theme=dark]) .sr-loadout [role=tab][aria-selected=true] { color:#0c1b30 }
+html[data-dashboard-theme=dark] .sr-loadout .reference-item .quality-4 { color:#d2b1ff }
+@media (max-width:680px) {
+  .sr-loadout .reference-equipment-table :is(tbody,tr,td,th) { display:block; min-width:0; width:auto; padding:0; border:none }
+  .sr-loadout .reference-equipment-table thead { display:none }
+  .sr-loadout .reference-equipment-table tbody tr { display:grid; grid-template-columns:1fr auto; padding:12px 0; gap:6px; border-bottom:1px solid var(--sr-border) }
+  .sr-loadout .reference-equipment-table td:nth-child(3) { grid-row:1; grid-column:2 }
+  .sr-loadout .reference-equipment-table td:nth-child(3)::before { content:'装等 ' }
+  .sr-loadout .reference-equipment-table td:is(:nth-child(2),:last-child) { grid-column:1/-1; width:auto; min-width:0 }
+  .sr-loadout .reference-item { align-items:flex-start }
+  .sr-loadout .sr-tools { gap:6px }
+  .sr-reader .simc-report-result-stats .sr-stat { grid-template-columns:1fr }
+  .sr-reader .simc-report-result-stats .sr-stat strong { white-space:nowrap; font-size:14px }
+}

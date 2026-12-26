@@ -207,6 +207,13 @@ report.sample_sequence[0].buff_items=[{key:'a',name:'激怒',stacks:'7'}];
 const enhanced=api.renderFullReport(report);
 assert(enhanced.includes('sr-buff-icon') && enhanced.includes('<i>7</i>') && enhanced.includes('提高急速&lt;img'));
 assert(api.renderFullReport(report,{talent_build_code:'A+B',use_ptr:true}).includes('version=ptr&amp;code=A%2BB'));
+report.spell_catalog={'id:7':{name:'双击',icon_url:'/seven.jpg'},'id:8':{name:'警戒',icon_url:'/eight.jpg'}};
+report.sections=[{key:'gear',tables:[{rows:[[
+ {text:'ilevel: 389, stats: { +84 Crit }',spell_id:7,spell_ids:[7,8]},
+ {text:'Strike [2]',spell_id:7}]]}]}];
+const detail=api.renderFullReport(report);
+for(const term of ['role="tablist"','装备详情','ilevel: 389, stats: { +84 Crit }','/seven.jpg','/eight.jpg','双击 [2]'])
+  assert(detail.includes(term), term);
 """
         result = subprocess.run(['node', '-e', script, str(ROOT / 'static/dashboard/js/simc-result-report.js')],
                                 capture_output=True, text=True, encoding='utf8', timeout=20)
@@ -389,7 +396,7 @@ assert(api.renderFullReport(report,{talent_build_code:'A+B',use_ptr:true}).inclu
         self.assertLess(workbench_output.index('${comparisonSections}'), workbench_output.index('${completeReport}'))
         self.assertNotIn('analysisDocument', workbench)
 
-        cache_token = 'report-20261225c'
+        cache_token = 'report-20261226a'
         self.assertIn(cache_token, detail_template)
         self.assertIn(cache_token, dashboard_template)
 

@@ -225,6 +225,68 @@ class SimcResultAnalysisTests(SimpleTestCase):
 
 @override_settings(OSS_CONFIG={'base_url': 'https://icons.example'})
 class LocalizedReportTests(TestCase):
+    def test_report_consumables_and_distinct_effect_ids(self):
+        from botend.services.simc_result_analysis import _report_icons
+        icons = _report_icons({1325345, 1325375, 1323899, 1325478, 1328807, 1329517}, True)
+        self.assertEqual(len(icons), 6)
+        self.assertEqual(icons[1325478], icons[1329517])
+        local = _report_icons({1259658, 1237006, 342428, 1297652}, True)
+        self.assertTrue(local[1259658].endswith('/5793729.webp'))
+        self.assertTrue(local[342428].endswith('/3528313.webp'))
+        self.assertNotEqual(icons[1325345], icons[1325375])
+        self.assertFalse(_report_icons({1325345, 1325375}, False))
+        raw = {
+            'sections': [{'key': 'profile', 'text_blocks': ['potion=lights_potential_2']}],
+            'buffs': {'dynamic': [{'name': "Light's Potential", 'spell_id': 1236616}],
+                      'constant': [{'name': 'Harandar Celebration'}, {'name': 'Flask of the Blood Knights'}]},
+            'sample_sequence': [{'action': 'potion', 'buffs': 'lights_potential (2)'}],
+        }
+        meta = {1236616: dict(icon='/potion.jpg', name='圣光潜力')}
+        localized = localize_report_summary(raw, spell_meta=meta)
+        step = localized['sample_sequence'][0]
+        self.assertEqual(step['icon_url'], '/potion.jpg')
+        self.assertEqual(step['buffs'], '圣光潜力 (2)')
+        self.assertEqual(localized['spell_catalog'][step['buff_items'][0]['key']]['spell_id'], 1236616)
+        self.assertTrue(all(x.get('icon_url') for x in localized['buffs']['constant']))
+        raw['buffs']['dynamic'].append({'name': "Light's Potential", 'spell_id': 9})
+        self.assertNotIn('icon_url', localize_report_summary(raw, spell_meta=meta)['sample_sequence'][0])
+        raw['buffs']['dynamic'].pop()
+        raw['sections'] = []
+        self.assertNotIn('icon_url', localize_report_summary(raw, spell_meta=meta)['sample_sequence'][0])
+
+    def test_report_equipment_uses_original_slot_and_stats(self):
+        from bs4 import BeautifulSoup
+        from botend.services.simc_result_analysis import _report_build, _project_report_sections
+        from unittest.mock import patch
+        fragment = BeautifulSoup("""
+        <div class="player-section"><h3>Results, Spec and Gear</h3><table class="sc"><tr><th>Set Bonus</th>
+        <td><ul><li><a href="/item-set=2128">Apex</a></li><li><a href="/spell=1322278">2pc</a></li>
+        <li><a href="/spell=1322279">4pc</a></li></ul></td></tr></table></div>
+        <div class="player-section"><h3>Gear</h3><table class="sc">
+        <tr><th>Local</th><th>Finger2</th><td><a href="/item=42">Ring</a></td></tr>
+        <tr><th></th><td>ilevel: 389, stats: { +84 Crit }, <a href="/spell/10">A</a>
+        <a href="/spell=11">B</a></td></tr></table></div>
+        <div class="player-section"><h3>Profile</h3><pre>warrior="demo"
+spec=fury
+finger2=ring,id=42,ilevel=389,bonus_id=40/1300</pre></div>""", 'html.parser')
+        sections = _project_report_sections(fragment)
+        self.assertEqual(sections[0]['tables'][0]['rows'][0][1]['set_links'], [None, 1322278, 1322279])
+        gear = sections[1]['tables'][0]['rows']
+        self.assertEqual(gear[1][1]['spell_ids'], [10, 11])
+        report = dict(game_build='12.2.0.71601', sections=sections)
+        for ptr in (False, True):
+            with patch('botend.services.simc_player_config.load_item_tooltip_metadata') as items:
+                items.return_value = [dict(id=42, name='Ring', display_name='指环', tooltip='参考 380',
+                                           item_level=380, quality=4, reference_variant=True)]
+                html = _report_build(report, '', ptr)['equipment']
+                req = items.call_args.args[0][0]
+                self.assertEqual((req['game_build'], req['bonus_ids'], req['spec_name'].lower()),
+                                 ('12.2.0.71601', '40/1300', 'fury'))
+                self.assertEqual(items.call_args.kwargs.get('aggregate_branch') == 'ptr', ptr)
+                self.assertIn('模拟装等 389', html)
+                self.assertIn('+84 暴击', html)
+                self.assertNotIn('参考 380', html)
+
     def test_branches_cache_sequence_and_metadata(self):
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -245,7 +307,7 @@ class LocalizedReportTests(TestCase):
         with patch('botend.templatetags.wow_tags.published_image_url', side_effect=lambda url: '/assets/' + url.split('/')[-1]), patch(
                 'botend.services.simc_result_analysis.analyze_run_artifact', return_value=raw) as parse:
             for ptr, branch in ((False, 'wow'), (True, 'wowxptr')):
-                key = f'simc-report:4:90873:example:{int(ptr)}:demo'
+                key = f'simc-report:5:90873:example:{int(ptr)}:demo'
                 cache.delete(key)
                 self.addCleanup(cache.delete, key)
                 report = build_localized_run_report(task, artifact, spec_key='demo', use_ptr=ptr)
@@ -308,7 +370,8 @@ class LocalizedReportTests(TestCase):
                 'name_zh': '致命压制', 'description_zh': '<b>提高伤害</b>' + '。' * 700}})
         raw = {'game_build': build, 'abilities': [{'name': 'Critical Overpower', 'spell_id': '1329517'}],
                'sample_sequence': [{'action': 'critical_overpower'}]}
-        with patch('botend.services.simc_apl.readable.display_symbols', return_value={}) as symbols, patch(
+        with patch('botend.wow.talents.versioning.TalentVersionResolver.get_default', return_value=None), patch(
+                'botend.services.simc_apl.readable.display_symbols', return_value={}) as symbols, patch(
                 'botend.services.combat_replay_activity.spell_icons', return_value={1329517: '/published/icon'}) as icons:
             typed, meta = _report_catalog(raw, 'warrior_arms', True)
         symbols.assert_called_once_with('warrior', 'arms', None, branch='ptr', game_build=build,

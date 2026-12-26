@@ -189,10 +189,21 @@ def _project_report_sections(player_detail):
                         item_id = int(item_link.group(1))
                         projected_cell["item_id"] = item_id
                         item_ids.add(item_id)
+                    links = []
                     for link in cell.find_all("a", href=True):
                         if spell := re.search(r"(?:spell=|/spell/)(\d+)", link["href"]):
-                            projected_cell["spell_id"] = int(spell[1])
-                            break
+                            links.append(int(spell[1]))
+                        if item_set := re.search(r"item-set=(\d+)", link["href"]):
+                            projected_cell["item_set_id"] = int(item_set[1])
+                    if projected_cell.get("item_set_id"):
+                        projected_cell["set_links"] = [
+                            int(match[1]) if (match := re.search(r"(?:spell=|/spell/)(\d+)", entry.a["href"])) else None
+                            for entry in cell.select("li") if entry.a and entry.a.has_attr("href")
+                        ]
+                    if links:
+                        projected_cell["spell_id"] = links[0]
+                        if len(links) > 1:
+                            projected_cell["spell_ids"] = list(dict.fromkeys(links))
                     cells.append(projected_cell)
                 if cells and any(cell["text"] for cell in cells):
                     rows.append(cells)
@@ -400,6 +411,9 @@ class _ReportNames:
         from botend.services.simc_apl.localization_enrichment import SEMANTIC_TOKEN_LABELS
         from botend.services.simc_consumables import SIMC_CONSUMABLE_LABELS
 
+        from botend.templatetags.consumable_tags import ICONS_BY_NAME, consumable_icon
+        from botend.services.site_image_assets import published_image_url
+
         self.meta = meta
         self.catalog = report['spell_catalog'] = {}
         for sid, data in meta.items():
@@ -415,6 +429,11 @@ class _ReportNames:
                 item = {'name': label}
                 if kind == 'food':
                     item['description'] = '战斗消耗品或合剂/食物增益效果。'
+                    if token == 'harandar_celebration':
+                        item['icon'] = _local_report_icon(1259658)
+                        item['spell_id'] = 1259658
+                    elif label in ICONS_BY_NAME:
+                        item['icon'] = published_image_url(consumable_icon(label, ''))
                 self.add(kind, token, item)
                 if kind == 'food':
                     self.add(kind, re.sub(r'_[23]$', '', token), item)
@@ -429,15 +448,33 @@ class _ReportNames:
             self.add(kind, token, data)
 
         buffs = report.get('buffs') or {}
+        aura_ids = {}
         for kind, rows in [('ability', report.get('abilities')), ('aura', buffs.get('dynamic')),
                            ('aura', buffs.get('constant'))]:
             for row in rows or ():
                 if not isinstance(row, dict):
                     continue
                 base, detail, source = _report_parts(row.get('name') or '')
+                if kind == 'aura' and row.get('spell_id'):
+                    aura_ids.setdefault(_report_token(base).replace('_', ''), set()).add(str(row['spell_id']))
                 data = meta.get(str(row.get('spell_id')), {})
                 if data:
                     self.add(kind, base, dict(data, spell_id=row.get('spell_id')), replace=not (detail or source))
+
+        # SimC 使用 lights_potential，报告显示 Light’s Potential。只连接本次消耗品，拒绝多义别名。
+        for category, token in re.findall(r'(?im)^(potion|flask|food|augmentation)=([a-z0-9_]+)\s*$', _profile_text(report)):
+            base = re.sub(r'_[123]$', '', token.lower())
+            label = SIMC_CONSUMABLE_LABELS.get(token) or SIMC_CONSUMABLE_LABELS.get(base)
+            if not label:
+                continue
+            aliases = {k: v for (kind, k), v in self.entries.items() if kind == 'aura'
+                       and k.replace('_', '') == base.replace('_', '')}
+            if len(aura_ids.get(base.replace('_', ''), ())) > 1:
+                continue
+            if len(aliases) == 1:
+                self.add('aura', base, next(iter(aliases.values())), replace=False)
+            if category == 'potion':
+                self.add('action', 'potion', self.entries.get(('aura', base)) or self.entries['food', base])
 
     def add(self, kind, token, data, replace=True):
         key = _report_token(token)
@@ -501,6 +538,8 @@ class _ReportNames:
             row[field + '_en'] = original
             row[field] = name
 
+        if row.get('spell_id'):
+            matches = [m for m in matches if not m.get('spell_id') or str(m['spell_id']) == str(row['spell_id'])]
         options = [direct, *matches]
         if field == 'action' and not item:
             options.extend(self.lookup(base, True)[1])
@@ -718,7 +757,8 @@ def _parse_simc_report_soup(soup, document=None):
                     document["talents"]["string"] = value[:2000]
                 elif label == "Set Bonus" and value:
                     document["talents"]["set_bonuses"] = [
-                        part.strip()[:500] for part in value.splitlines() if part.strip()
+                        part.strip()[:500] for part in ([li.get_text(" ", strip=True) for li in cells[1].select("li")]
+                                                      or value.splitlines()) if part.strip()
                     ][:20]
             set_bonuses = [
                 item.get_text(" ", strip=True)[:500]
@@ -1012,7 +1052,7 @@ def analyze_run_artifact(task, artifact):
     return parse_simc_html_report(html_content)
 
 
-REPORT_ANALYSIS_CACHE_VERSION = 4
+REPORT_ANALYSIS_CACHE_VERSION = 5
 
 
 def _report_spec(profile, character):
@@ -1020,6 +1060,50 @@ def _report_spec(profile, character):
     spec = _report_token(getattr(profile, 'spec', '') or character.get('spec'))
     from botend.services.simc_player_config import canonical_simc_profile_key
     return canonical_simc_profile_key(spec, actor) if spec else ''
+
+
+def _profile_text(report):
+    return next((block for section in report.get('sections') or () if section.get('key') == 'profile'
+                 for block in section.get('text_blocks') or () if block), '')
+
+
+def _report_code(report, frozen):
+    exported = re.search(r'(?m)^talents=([A-Za-z0-9+/]+)\s*$', _profile_text(report))
+    return (report.get('talents') or {}).get('string') or (exported[1] if exported else frozen)
+
+
+# 71601 SpellMisc 摘录。只保留站内索引缺失且已核实的编号。
+_PTR_SPELL_ART = {
+    1323899: 8469898, 1325345: 7554202, 1325375: 7554213, 1325478: 7636523,
+    1328807: 2026009, 1329517: 7636523, 1328946: 132206, 1329564: 136126, 1325431: 7554223,
+}
+_REPORT_LOCAL_ART = {1259658: 5793729, 1237006: 7548987, 342428: 3528313, 1297652: 2065559}
+
+
+def _local_report_icon(sid):
+    from django.templatetags.static import static
+    return static(f'dashboard/img/simc/{_REPORT_LOCAL_ART[sid]}.webp')
+
+
+def _report_icons(ids, use_ptr):
+    """只按编号读取站内索引，避免在报告请求内遍历 SpellMisc。"""
+    from botend.services.combat_replay_activity import _game_icons, published_spell_icon
+    from botend.services.simc_apl.readable import _ptr_icon
+    from botend.services.site_image_assets import published_image_url
+
+    files = {sid: str(_PTR_SPELL_ART[sid]) for sid in ids & _PTR_SPELL_ART.keys()} if use_ptr else {}
+    result = {sid: _local_report_icon(sid) for sid in ids & _REPORT_LOCAL_ART.keys()}
+    for sid, fid in files.items():
+        url = _ptr_icon(f'{fid}.webp') or published_image_url(f'/portal/adventure-journal/art/{fid}/?v=2')
+        if url:
+            result[sid] = url
+    for sid, fid, name in _game_icons(ids - result.keys(), files):
+        if name not in ('trade_engineering', 'inv_misc_questionmark'):
+            url = published_spell_icon(name) or _ptr_icon(f'{fid}.webp') or published_image_url(
+                f'/portal/adventure-journal/art/{fid}/?v=2')
+            if url:
+                result[sid] = url
+    return result
 
 
 def _report_catalog(raw, spec, use_ptr):
@@ -1049,9 +1133,9 @@ def _report_catalog(raw, spec, use_ptr):
     rows = [row for group in (raw.get('abilities'), buffs.get('dynamic'), buffs.get('constant'))
             for row in group or ()]
     ids = {int(row['spell_id']) for row in rows if str(row.get('spell_id')).isdigit()} - {0}
-    ids.update(cell['spell_id'] for section in raw.get('sections') or ()
+    ids.update(sid for section in raw.get('sections') or ()
                for table in section.get('tables') or () for row in table['rows']
-               for cell in row if cell.get('spell_id'))
+               for cell in row if cell.get('spell_id') for sid in cell.get('spell_ids', [cell['spell_id']]))
     ids.update(_AUTO_IDS.values())
     meta = {sid: {} for sid in ids}
     icons = {}
@@ -1119,11 +1203,17 @@ def _report_catalog(raw, spec, use_ptr):
                         break
             if sid not in icons and (url := readable._ptr_icon(icon) or readable._ptr_icon(compiled)):
                 icons[sid] = url
-    if unresolved := ids - icons.keys():
+    unresolved = ids - icons.keys()
+    # 回放的默认分支若带原始 CSV，直接走同一只读 SQLite 索引，避免冷请求全表扫描。
+    if unresolved and not getattr(TalentVersionResolver.get_default(), 'source_dir', None):
         icons.update({sid: url for sid, url in spell_icons(unresolved).items()
                       if url and 'questionmark' not in url.lower()})
     for sid in ids & readable._LOCAL_ICONS.keys() - icons.keys():
         icons[sid] = readable._local_icon(sid)
+    icons.update(_report_icons((ids - icons.keys()) | (ids & _REPORT_LOCAL_ART.keys()), use_ptr))
+    for driver, effect in ((1328805, 1329517), (1328806, 1328807), (1319600, 1323899)):
+        if driver in ids and icons.get(effect):
+            icons.setdefault(driver, icons[effect])
     for sid, url in icons.items():
         meta[sid]['icon'] = url
 
@@ -1141,7 +1231,7 @@ def _report_catalog(raw, spec, use_ptr):
     return symbols, meta
 
 
-def build_localized_run_report(task, artifact, *, spec_key='', use_ptr=False):
+def build_localized_run_report(task, artifact, *, spec_key='', use_ptr=False, panel_code=None):
     """仅缓存绑定到本次执行的中文投影，访问权限由入口每次重新校验。"""
 
     if not artifact or artifact.task_id != task.pk:
@@ -1151,6 +1241,9 @@ def build_localized_run_report(task, artifact, *, spec_key='', use_ptr=False):
 
     def cache_key():
         fingerprint = artifact.content_hash or artifact.file_size or 0
+        if panel_code is not None:
+            import hashlib
+            fingerprint = f'{fingerprint}:panels:' + hashlib.sha256(panel_code.encode()).hexdigest()
         return f'simc-report:{REPORT_ANALYSIS_CACHE_VERSION}:{artifact.pk}:{fingerprint}:{int(bool(use_ptr))}'
 
     spec = spec or cache.get(cache_key() + ':spec', '')
@@ -1175,6 +1268,9 @@ def build_localized_run_report(task, artifact, *, spec_key='', use_ptr=False):
         report['top_abilities'] = [{key: row[key] for key in (
             'name', 'name_en', 'spell_id', 'icon_url', 'description', 'dps', 'dps_percent') if key in row}
             for row in abilities[:12]]
+    if panel_code is not None:
+        code = _report_code(report, panel_code)
+        report['build_panels'] = _report_build(report, code, use_ptr)
     cache.set(cache_key() + ':' + spec, report, 21600)
     return report
 
@@ -1202,13 +1298,113 @@ def reference_report_context(result, raw_url, data_url):
                 raw_report_url=raw_url, data_url=data_url)
 
 
+_REPORT_STATS = {
+    'Sta': '耐力', 'Armor': '护甲', 'Haste': '急速', 'Crit': '暴击', 'Mastery': '精通', 'Vers': '全能',
+    'Avoidance': '闪避', 'Speed': '加速', 'Leech': '吸血', 'Str': '力量', 'Agi': '敏捷', 'Int': '智力',
+    'StrAgiInt': '主属性', 'StrInt': '力量/智力', 'StrAgi': '力量/敏捷', 'AgiInt': '敏捷/智力',
+}
+
+
+def _bind_report_gear(rows, gear, catalog, aliases):
+    """按槽位和编号配对连续两行。相同戒指、饰品的不同变体不能串用。"""
+    for cells, details in zip(rows, rows[1:] + [[]]):
+        if len(cells) < 3 or not cells[2].get('item_id'):
+            continue
+        slot = _report_token(cells[1]['text'])
+        cell = cells[2]
+        item = gear.get((aliases.get(slot, slot), cell['item_id']))
+        if not item:
+            continue
+        if (item.get('display_name') or '').startswith('#'):
+            item['display_name'] = cell['text']
+        info = next((c for c in details if c.get('text', '').startswith('ilevel:')), {})
+        line = info.get('text', '')
+        if level := re.match(r'ilevel: *(\d+)', line):
+            item['item_level'] = int(level[1])
+            item['reference_variant'] = False
+            item['effect_summary'] = ''
+            item['stat_badges'] = []
+            if stats := re.search(r'stats: *\{([^}]+)\}', line):
+                for field in stats[1].split(','):
+                    item['stat_badges'].append(re.sub(r'[a-zA-Z]+', lambda m: _REPORT_STATS.get(m[0], m[0]), field.strip()))
+            item['tooltip_text'] = '\n'.join([f"模拟装等 {level[1]}", ' · '.join(item['stat_badges']), line])
+            if 'item effects:' in line and item['display_icon']:
+                for sid in info.get('spell_ids') or [info.get('spell_id')]:
+                    if sid:
+                        catalog.setdefault('id:' + str(sid), {}).setdefault('icon_url', item['display_icon'])
+        cell['item'] = dict(cell.get('item') or {}, display_name=item['display_name'],
+                            display_description=item['tooltip_text'],
+                            icon_url=item['display_icon'] or (cell.get('item') or {}).get('icon_url'))
+
+
+def _report_build(report, code, use_ptr):
+    """只解析已完成报告的角色块。不得以当前装备方案替换历史结果。"""
+    from django.template.loader import render_to_string
+    from botend.models import WowTalentVersion
+    from botend.services.simc_player_config import EQUIPMENT_SLOT_ALIASES, parse_manual_player_config
+    from botend.services.simc_reference_display import equipment_display, reference_trees
+    from botend.wow.talents.build_code import TalentBuildCodeDecoder
+
+    branch = 'ptr' if use_ptr else 'retail'
+    panels = {}
+    identity = TalentBuildCodeDecoder.resolve_spec_identity(code) if code else None
+    if identity:
+        version = WowTalentVersion.objects.filter(is_active=True, branch=branch).order_by(
+            '-is_default_simulator', '-updated_at', '-id').first()
+        spec = dict(class_name=identity[0], spec_name=identity[1], key='_'.join(identity))
+        display = reference_trees(code, spec, version)
+        if display.get('trees'):
+            panels['trees'] = render_to_string('portal/_simc_reference_trees.html', {
+                'talent_display': display, 'talent_version': branch,
+            })
+
+    profile = _profile_text(report)
+    if not profile:
+        return panels
+    detail = parse_manual_player_config(profile, '', use_ptr=use_ptr, game_build=report.get('game_build', ''))
+    rows = equipment_display(detail)
+    if not rows:
+        return panels
+    for item in rows:
+        enchant = item.get('enchant')
+        if enchant and enchant.get('enchantment_id') in (8052, 8689):
+            # 装备模板只接受已发布 URL 或本地内嵌图片。
+            from base64 import b64encode
+            from pathlib import Path
+            sid = {8052: 1237006, 8689: 1297652}[enchant['enchantment_id']]
+            path = Path(__file__).resolve().parents[2] / f'static/dashboard/img/simc/{_REPORT_LOCAL_ART[sid]}.webp'
+            enchant['display_icon'] = 'data:image/webp;base64,' + b64encode(path.read_bytes()).decode('ascii')
+    gear = {(item['slot'], item['item_id']): item for item in rows}
+    catalog = report.setdefault('spell_catalog', {})
+    for section in report.get('sections') or ():
+        for table in section.get('tables') or ():
+            if section.get('key') == 'gear':
+                _bind_report_gear(table['rows'], gear, catalog, EQUIPMENT_SLOT_ALIASES)
+            elif section.get('key') == 'results':
+                # 12.2 狂怒套装只使用本次实穿套装部件，不匹配同前缀散件。
+                for cell in (c for row in table['rows'] for c in row if c.get('item_set_id') == 2128):
+                    piece = next((x for x in rows if x['item_id'] in {281755, 281756, 281757, 281758}
+                                  and x['display_icon']), None)
+                    if piece:
+                        for sid in set(cell.get('spell_ids', [])) & {1322278, 1322279}:
+                            catalog.setdefault('id:' + str(sid), {}).setdefault('icon_url', piece['display_icon'])
+    levels = [row['item_level'] for row in rows if row['slot'] not in ('shirt', 'tabard')]
+    panels['equipment'] = render_to_string('portal/_simc_reference_equipment.html', {
+        'equipment_rows': rows, 'combat_slots': len(levels), 'use_ptr': use_ptr,
+        'average_level': sum(levels) / len(levels) if levels and all(levels) else None,
+    })
+    return panels
+
+
 def reference_report_data(result, artifact, context):
     from django.http import JsonResponse
 
     report = build_localized_run_report(result.task, artifact, spec_key=result.config.spec_key,
-                                        use_ptr=result.config.use_ptr)
+                                        use_ptr=result.config.use_ptr, panel_code=context['talent_code'] or '')
     if not report:
         return JsonResponse({'success': False, 'error': '模拟报告暂时无法解析，可先查看原生 SimC HTML 报告。'}, status=503)
+    code = _report_code(report, context['talent_code'])
+    panels = report.pop('build_panels', {})
     return JsonResponse(dict(success=True, data=dict(
-        report_summary=report, talent_build_code=context['talent_code'], use_ptr=context['use_ptr'],
+        report_summary=report, talent_build_code=code, build_panels=panels, use_ptr=context['use_ptr'],
         raw_report_url=context['raw_report_url'], meta=context['meta'])))

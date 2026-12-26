@@ -321,6 +321,13 @@
     return text;
   }
 
+  function spellList(ids, catalog) {
+    return ids.map(id => {
+      const spell = catalog?.['id:'+id];
+      return spell ? identity({...spell,spell_id:id,name:spell.name || '#'+id}) : '';
+    }).join('');
+  }
+
   function renderCell(cell, localizedNames) {
     const tag = cell?.header === true ? 'th' : 'td';
     const colspan = boundedInteger(cell?.colspan, 1, 24);
@@ -331,15 +338,19 @@
     const longToken = text.length > 60 && !/\s/.test(text);
     const classes = [numeric ? 'simc-report-cell-number' : '', longToken ? 'simc-report-cell-token' : ''].filter(Boolean).join(' ');
     const sourceTitle = text !== sourceText.trim() ? ` title="原文：${esc(sourceText)}"` : '';
-    const spell = cell?.spell_id && !cell.item_id && localizedNames.catalog['id:'+cell.spell_id];
-    const baseContent = spell ? identity({...spell, name:spell.name || text, name_en:sourceText}) : longToken
+    const ids = cell?.spell_ids || (cell?.spell_id ? [cell.spell_id] : []);
+    const compound = ids.length > 1 || /ilevel:|\(\d+pc\)|[{}]/i.test(sourceText);
+    const spell = !compound && ids.length && localizedNames.catalog['id:'+ids[0]];
+    const rank = sourceText.match(/\s*\[\d+\]$/)?.[0] || '';
+    const baseContent = compound ? esc(sourceText) + spellList(ids,localizedNames.catalog) :
+      spell ? identity({...spell, name:spell.name ? spell.name + rank : text, name_en:sourceText}) : longToken
       ? `<code title="${esc(text)}">${esc(text)}</code><button type="button" data-simc-report-copy="${esc(sourceText)}">复制</button>`
       : esc(text);
     const description = String(cell?.item?.display_description || '').trim();
     const itemName = String(cell?.item?.display_name || text || '装备');
-    const iconUrl = String(cell?.item?.icon_url || '').trim();
+    const iconUrl = iconSrc(publishedImageUrl(cell?.item?.icon_url || '') || cell?.item?.icon_url);
     const itemIcon = iconUrl
-      ? `<img class="wow-item-icon" src="${esc(publishedImageUrl(iconUrl))}" alt="" loading="lazy">`
+      ? `<img class="wow-item-icon" src="${esc(iconUrl)}" alt="" loading="lazy">`
       : '';
     const itemContent = itemIcon ? `${itemIcon}${baseContent}` : baseContent;
     const content = description
@@ -549,10 +560,28 @@
 
   function renderFullReport(report, options = {}) {
     const code = options.talent_build_code || report.talents?.string;
-    const build = `<div class="sr-build"><div>${code ? `<div data-sr-thumbnail></div><div class="sr-tools">
+    const tabs = options.build_panels || {};
+    const setCell = list(report.sections).find(s=>s.key==='results')?.tables?.flatMap(t=>t.rows.flat())
+      .find(c=>c.item_set_id);
+    const bonuses = list(report.talents?.set_bonuses).map((text,i) => {
+      const id = setCell?.set_links?.[i];
+      const entry = report.spell_catalog?.['id:'+id];
+      return entry ? identity({...entry,spell_id:id,name:entry.name || text,name_en:text}) : chip(text);
+    }).join('');
+    const build = `<div class="sr-loadout">
+      <div class="sr-tools" role="tablist" aria-label="本次模拟构筑">
+        <button id="sr-tree-tab" role="tab" aria-controls="sr-tree" aria-selected="true">天赋树</button>
+        <button id="sr-gear-tab" role="tab" aria-controls="sr-gear" aria-selected="false" tabindex="-1">装备详情</button>
+      </div>
+      <div role="tabpanel" id="sr-tree" aria-labelledby="sr-tree-tab">
+      ${code ? `<div class="sr-tools">
       <button data-simc-report-copy="${esc(code)}">复制天赋字符串</button>
-      <a href="/portal/talents/?version=${options.use_ptr?'ptr':'retail'}&amp;code=${esc(encodeURIComponent(code))}" target="_blank" rel="noopener">打开天赋模拟器 ↗</a></div>` : '暂无天赋字符串'}</div>
-      <div><h3>套装与战斗条件</h3><div class="sr-tags">${list(report.talents?.set_bonuses).map(chip).join('') || '未记录套装效果'}</div>
+      <a href="/portal/talents/?version=${options.use_ptr?'ptr':'retail'}&amp;code=${esc(encodeURIComponent(code))}" target="_blank" rel="noopener">打开天赋模拟器 ↗</a>
+      ${tabs.trees ? '<button data-sr-zoom aria-pressed="false">放大天赋树</button>' : ''}</div>
+      ${tabs.trees ? '<div class="sr-tree-window" tabindex="0" aria-label="天赋树，放大后可横向滚动"><div data-sr-tree></div></div>' : '<div data-sr-thumbnail></div>'}` : '暂无天赋字符串'}</div>
+      <div role="tabpanel" id="sr-gear" class="simc-reference" aria-labelledby="sr-gear-tab" hidden>
+      ${tabs.equipment ? '' : '未找到可还原的装备配置，请查看下方完整数据。'}</div>
+      <div><h3>套装与战斗条件</h3><div class="sr-tags">${bonuses || '未记录套装效果'}</div>
       <p>${show(options.meta?.conditions)}</p><small>${show(options.meta?.targets)} 目标 · ${show(options.meta?.iterations)} 次迭代</small></div></div>`;
     return renderSummary(report,{upperContent:build}) + renderCoreAnalysis(report,options) + renderDetails(report);
   }
@@ -604,6 +633,53 @@
     });
   }
 
+  function initBuild(root, panels) {
+    const tree = root.querySelector('[data-sr-tree]');
+    // 仅接收本站数据接口由 Django 模板自动转义的片段，不插入 SimC 原始 HTML。
+    if (panels?.equipment) root.querySelector('#sr-gear').innerHTML = panels.equipment;
+    if (tree && panels?.trees) {
+      tree.innerHTML = panels.trees;
+      const width = Number(tree.querySelector('[data-stage-width]')?.dataset.stageWidth);
+      if (width) tree.style.setProperty('--sr-tree-width',width+'px');
+      tree.querySelectorAll('.talent-node-card--tree').forEach(node => {
+        const tip = node.querySelector('.talent-node-tooltip');
+        const details = Array.from(node.querySelectorAll('[data-option-name]'),
+          opt => [opt.dataset.optionName,opt.dataset.optionDesc].filter(Boolean).join(' · '));
+        node.dataset.wowItemTooltipName = node.getAttribute('aria-label') || tip?.dataset.tooltipName;
+        node.dataset.wowItemTooltip = details.join('\n') || tip?.dataset.tooltipDesc || node.dataset.wowItemTooltipName;
+      });
+      tree.addEventListener('click', e => {
+        if (e.target.closest('.talent-node-card--tree')) e.preventDefault();
+      });
+      document.dispatchEvent(new Event('simc:reference-updated'));
+    }
+    const group = root.querySelector('.sr-loadout');
+    const tabs = Array.from(group.querySelectorAll('[role="tab"]'));
+    function choose(active) {
+      tabs.forEach(tab => {
+        tab.setAttribute('aria-selected', String(tab === active));
+        tab.tabIndex = tab === active ? 0 : -1;
+        group.querySelector('#' + tab.getAttribute('aria-controls')).hidden = tab !== active;
+      });
+      active.focus({preventScroll:true});
+      if (active === tabs[0]) document.dispatchEvent(new Event('simc:reference-updated'));
+    }
+    tabs.forEach(tab => {
+      tab.addEventListener('click', () => choose(tab));
+      tab.addEventListener('keydown', event => {
+        if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+        event.preventDefault();
+        choose(event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs[1] : tabs.find(t => t !== tab));
+      });
+    });
+    group.querySelector('[data-sr-zoom]')?.addEventListener('click', ({currentTarget:button}) => {
+      const large = tree.classList.toggle('sr-enlarged');
+      button.setAttribute('aria-pressed',String(large));
+      button.textContent = large ? '适应宽度' : '放大天赋树';
+      document.dispatchEvent(new Event('simc:reference-updated'));
+    });
+  }
+
   async function mountRemoteReport(root) {
     root.innerHTML = '<div class="sr-loading" role="status">正在解析模拟报告…</div>';
     try {
@@ -612,6 +688,7 @@
       if (!response.ok || !body.success) throw new Error('报告不可用');
       const data = body.data;
       root.innerHTML = renderFullReport(data.report_summary,data);
+      initBuild(root, data.build_panels);
       const score = root.closest('main')?.querySelector('[data-sr-error]');
       if (score) score.textContent = precision(data.report_summary);
       const thumb = root.querySelector('[data-sr-thumbnail]');
