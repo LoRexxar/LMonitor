@@ -614,7 +614,7 @@
       const entry = report.spell_catalog?.['id:'+id];
       if (!entry) return chip(text);
       const pieces = text.match(/\((\d+)pc\)$/i)?.[1];
-      let name = entry.name || text;
+      let name = /（\d+件）$/.test(text) ? text : entry.name || text;
       if (pieces && !/件/.test(name)) {
         name = name.replace(/Warrior Fury ([\d.]+) Class Set/i,'狂怒战士 $1 套装')
           .replace(/(?:\s*\(?\d+pc\)?)+$/i,'') + '（' + pieces + '件）';

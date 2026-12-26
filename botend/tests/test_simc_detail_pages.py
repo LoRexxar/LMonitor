@@ -222,6 +222,18 @@ report.sections=[{key:'gear',tables:[{rows:[[
 const detail=api.renderFullReport(report);
 for(const term of ['role="tablist"','装备详情','ilevel: 389, stats: { +84 Crit }','/seven.jpg','/eight.jpg','双击 [2]'])
   assert(detail.includes(term), term);
+for (const [label,name,expected] of [
+  ['祖尔加之咬（2件）','祖尔加之咬','祖尔加之咬（2件）'],
+  ['祖尔加之咬（2件）','祖尔加之咬（2件）','祖尔加之咬（2件）'],
+  ['Set (2pc)','祖尔加之咬','祖尔加之咬（2件）'],
+  ['Set (4pc)','狂怒战士套装（4件）','狂怒战士套装（4件）']
+]) {
+  const cell={text:label,item_set_id:2070,set_labels:[label],set_links:[1291726]};
+  const page=api.renderFullReport({spell_catalog:{'id:1291726':{name,icon_url:'/set.jpg',description:'套装效果'}},
+    sections:[{key:'results',tables:[{rows:[[cell]]}]}]});
+  const tags=page.split('<div class="sr-tags">')[1].split('</div>')[0];
+  for(const term of ['<b>'+expected+'</b>','1291726','套装效果','/set.jpg']) assert(tags.includes(term),term);
+}
 const sequence={time:'Pre',marker:'1',action:'斩杀',action_en:'execute',action_list:'战前',buffs:'激怒(2)',resources:'10 怒气'};
 const grid=[['Time','#','Name [List]','Target','Resources','Buffs'],['Pre','1','execute [precombat]','boss','10 rage','enrage(2)']];
 const html=api.renderDetails({sample_sequence:[sequence],sections:[
@@ -412,7 +424,7 @@ assert(!html.includes('>Boots<') && !html.includes('>enrage(2)<'));
         self.assertLess(workbench_output.index('${comparisonSections}'), workbench_output.index('${completeReport}'))
         self.assertNotIn('analysisDocument', workbench)
 
-        cache_token = 'report-20261226c'
+        cache_token = 'report-20261226d'
         self.assertIn(cache_token, detail_template)
         self.assertIn(cache_token, dashboard_template)
 
