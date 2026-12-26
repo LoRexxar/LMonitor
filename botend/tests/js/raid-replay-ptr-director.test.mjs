@@ -14,6 +14,7 @@ const {
   computeAutoDirectorView,
   resolveBattleTime,
   resolveChapterWindow,
+  resolveSimChoreography,
   splitNarrationClauses,
   syntheticCastAt,
 } = await import('data:text/javascript;base64,' + Buffer.from(directorSrc).toString('base64'));
@@ -195,4 +196,28 @@ test('全部 18 个 12.2 首领具备阶段连讲分组、差异化战术短标�
     });
     assert.deepEqual(boss.cycles, expectedCycles, `${binFile} cycles 索引与 phase 边界不匹配`);
   }
+});
+
+test('全部 7 个含推演的首领（63 推演章）均触发首领施法编排并匹配 2909/2910/史诗补全 3D 演出道具', () => {
+  let simBossCount = 0;
+  let simChapterCount = 0;
+  let propChapterCount = 0;
+
+  for (const { binFile, pack } of ptrBosses) {
+    if (!pack.推演) continue;
+    simBossCount++;
+    const D = pack.推演;
+    for (const [a, b, skill] of D.chapters) {
+      simChapterCount++;
+      const mid = resolveSimChoreography(D, a + (b - a) * 0.45);
+      assert.ok(mid && mid.active && mid.bossCasting, `${binFile} ${skill} 施法中段未触发 bossCasting`);
+      const end = resolveSimChoreography(D, a + (b - a) * 0.85);
+      assert.ok(end && end.active && !end.bossCasting && end.bossImpact, `${binFile} ${skill} 结算段编排不符`);
+      if (mid.props.length > 0) propChapterCount++;
+    }
+  }
+
+  assert.equal(simBossCount, 7);
+  assert.equal(simChapterCount, 63);
+  assert.ok(propChapterCount >= 38, `推演 3D 道具覆盖章数不足: ${propChapterCount}`);
 });

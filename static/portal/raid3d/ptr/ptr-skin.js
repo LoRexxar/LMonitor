@@ -2,6 +2,7 @@ import * as THREE from '../three.module.min.js';
 import { GLTFLoader } from '../GLTFLoader.js';
 import * as SkeletonUtils from '../SkeletonUtils.js';
 import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes } from '../models.js?v=live27';
+import { resolveSimChoreography } from './director.js?v=2';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -757,6 +758,324 @@ function createSpectralEcho(gltf, glowTex) {
   return root;
 }
 
+// 推演模式（2909 萨拉塔斯 / 2910-233 史诗诺克提纳克斯 / 史诗补全推演章）专属 3D 场景道具演出。
+function createSimEncounterProps(D, glowTex, vfxTime) {
+  const root = new THREE.Group();
+  if (!D?.sim) return { root, update() {} };
+
+  const makeConduit = (x, z, colorHex) => {
+    const g = new THREE.Group();
+    g.position.set(x, 0, z);
+    const col = new THREE.Color(colorHex);
+    const pillar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.55, 0.95, 4.6, 6),
+      new THREE.MeshStandardMaterial({ color: 0x1e182a, metalness: 0.55, roughness: 0.35, emissive: col, emissiveIntensity: 0.45 })
+    );
+    pillar.position.y = 2.3;
+    const crown = new THREE.Mesh(
+      new THREE.OctahedronGeometry(1.05, 0),
+      new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 1.35, roughness: 0.2, metalness: 0.25 })
+    );
+    crown.position.y = 5.5;
+    const baseRing = new THREE.Mesh(
+      new THREE.TorusGeometry(2.1, 0.14, 10, 32).rotateX(Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.72, depthWrite: false })
+    );
+    baseRing.position.y = 0.16;
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: col, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    glow.position.y = 5.5;
+    glow.scale.set(4.8, 4.8, 1);
+    g.add(pillar, crown, baseRing, glow);
+    g.visible = false;
+    root.add(g);
+    return { g, crown, baseRing };
+  };
+
+  const makeDome = (x, z, radius, colorHex) => {
+    const mat = createWowShieldMaterial(vfxTime);
+    mat.uniforms.uColor.value.setHex(colorHex);
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 32, 18, 0, Math.PI * 2, 0, Math.PI * 0.5), mat);
+    mesh.position.set(x, 0.05, z);
+    mesh.renderOrder = 5;
+    mesh.visible = false;
+    root.add(mesh);
+    return mesh;
+  };
+
+  const makeRift = (x, z, radius, colorHex) => {
+    const g = new THREE.Group();
+    g.position.set(x, 0.14, z);
+    const col = new THREE.Color(colorHex);
+    const outer = new THREE.Mesh(
+      new THREE.TorusGeometry(radius, 0.24, 12, 36).rotateX(Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.85, depthWrite: false })
+    );
+    const core = new THREE.Mesh(
+      new THREE.CircleGeometry(radius * 0.88, 28).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0x12061f, transparent: true, opacity: 0.82, depthWrite: false })
+    );
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: col, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    halo.position.y = 1.1;
+    halo.scale.set(radius * 2.2, radius * 2.2, 1);
+    g.add(core, outer, halo);
+    g.visible = false;
+    root.add(g);
+    return { g, outer };
+  };
+
+  // 1) 2909 至暗之眸 + 传送门漩涡
+  const eyeGroup = new THREE.Group();
+  eyeGroup.position.set(0, 4.2, -12);
+  const eyeCore = new THREE.Mesh(
+    new THREE.SphereGeometry(1.7, 24, 16),
+    new THREE.MeshStandardMaterial({ color: 0x3b1366, emissive: 0x9b4dff, emissiveIntensity: 1.5, roughness: 0.25, metalness: 0.3 })
+  );
+  const eyeRingA = new THREE.Mesh(
+    new THREE.TorusGeometry(2.7, 0.15, 10, 36),
+    new THREE.MeshBasicMaterial({ color: 0xc58cff, transparent: true, opacity: 0.85 })
+  );
+  const eyeRingB = new THREE.Mesh(
+    new THREE.TorusGeometry(3.4, 0.12, 10, 36),
+    new THREE.MeshBasicMaterial({ color: 0xff62a8, transparent: true, opacity: 0.72 })
+  );
+  const eyeGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: glowTex, color: 0xb16bff, transparent: true, opacity: 0.78, blending: THREE.AdditiveBlending, depthWrite: false,
+  }));
+  eyeGlow.scale.set(8.8, 8.8, 1);
+  eyeGroup.add(eyeCore, eyeRingA, eyeRingB, eyeGlow);
+  eyeGroup.visible = false;
+  root.add(eyeGroup);
+
+  // 2) 虚空导能器 / 视界之门方尖碑
+  const conduitC = makeConduit(-10, 9, 0x62d9ff);
+  const conduitA = makeConduit(9, 6, 0xb76bff);
+  const conduitFar = makeConduit(23, 5, 0xc36eff);
+
+  // 3) 圣光新月护盾穹顶 & 解救圣光之柱
+  const radiantDome = makeDome(-10, 9, 7.0, 0xffe494);
+  const lightPillars = new THREE.Group();
+  for (const [px, pz] of [[7, 3], [9, 6]]) {
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.0, 1.3, 14, 16, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xffe084, transparent: true, opacity: 0.52, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false })
+    );
+    beam.position.set(px, 7, pz);
+    lightPillars.add(beam);
+  }
+  lightPillars.visible = false;
+  root.add(lightPillars);
+
+  // 4) 永恒细丝奇点黑洞
+  const singularity = new THREE.Group();
+  singularity.position.set(19, 2.2, 5);
+  const bhCore = new THREE.Mesh(
+    new THREE.SphereGeometry(2.1, 24, 16),
+    new THREE.MeshBasicMaterial({ color: 0x05020a })
+  );
+  const bhDisk = new THREE.Mesh(
+    new THREE.TorusGeometry(3.8, 0.45, 12, 42).rotateX(Math.PI * 0.42),
+    new THREE.MeshBasicMaterial({ color: 0xb05cff, transparent: true, opacity: 0.85, depthWrite: false })
+  );
+  const bhHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: glowTex, color: 0x9945ff, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false,
+  }));
+  bhHalo.scale.set(11, 11, 1);
+  singularity.add(bhCore, bhDisk, bhHalo);
+  singularity.visible = false;
+  root.add(singularity);
+
+  // 5) 天启 / 末日天降陨石
+  const twilightMeteor = createSculptedMeteor(glowTex);
+  twilightMeteor.scale.setScalar(1.35);
+  twilightMeteor.visible = false;
+  root.add(twilightMeteor);
+
+  // 6) 吞噬世界之魂虚空风暴
+  const worldsoulVortex = new THREE.Group();
+  const wsRingA = new THREE.Mesh(
+    new THREE.TorusGeometry(5.5, 0.26, 12, 42).rotateX(Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0xb95cff, transparent: true, opacity: 0.82, depthWrite: false })
+  );
+  const wsRingB = new THREE.Mesh(
+    new THREE.TorusGeometry(8.2, 0.18, 12, 48).rotateX(Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0xff5a84, transparent: true, opacity: 0.72, depthWrite: false })
+  );
+  worldsoulVortex.add(wsRingA, wsRingB);
+  worldsoulVortex.visible = false;
+  root.add(worldsoulVortex);
+
+  // 7) 2910-233 5 根结晶柱 & 活体水晶
+  const crystalRing = [];
+  if (D.key === 2910) {
+    for (let j = 0; j < 5; j++) {
+      const c = createSculptedCrystal(false, glowTex);
+      c.scale.setScalar(1.35);
+      c.visible = false;
+      root.add(c);
+      crystalRing.push(c);
+    }
+  }
+  const livingCrystal = D.key === 2910 ? createSculptedCrystal(true, glowTex) : null;
+  if (livingCrystal) {
+    livingCrystal.position.set(15, 0, -3);
+    livingCrystal.scale.setScalar(1.9);
+    livingCrystal.visible = false;
+    root.add(livingCrystal);
+  }
+
+  // 8) 史诗补全推演：泰坦护盾穹顶 / 虚空裂隙 / 反应堆护盾 / 主机核心 / 眩光棱镜
+  const titanDome = D.key === 2905 ? makeDome(-10, 9, 7.0, 0x61e8ff) : null;
+  const riftCenter = D.key === 2906 ? makeRift(0, 5, 4.6, 0xa855ff) : null;
+  const riftPairA = D.key === 2906 ? makeRift(9, 6, 3.4, 0xc365ff) : null;
+  const riftPairB = D.key === 2906 ? makeRift(-10, 6, 3.4, 0xc365ff) : null;
+  const bossShield = D.key === 2908 ? makeDome(0, -12, 6.2, 0x80d8ff) : null;
+  const titanCore = D.key === 2908 ? makeConduit(9, 6, 0xffd166) : null;
+  const solarPrism = D.key === 2904 ? makeConduit(0, -4, 0xffae42) : null;
+
+  return {
+    root,
+    update(choreo, elapsedSec, bossPos) {
+      eyeGroup.visible = false;
+      conduitC.g.visible = false;
+      conduitA.g.visible = false;
+      conduitFar.g.visible = false;
+      radiantDome.visible = false;
+      lightPillars.visible = false;
+      singularity.visible = false;
+      twilightMeteor.visible = false;
+      worldsoulVortex.visible = false;
+      for (const c of crystalRing) c.visible = false;
+      if (livingCrystal) livingCrystal.visible = false;
+      if (titanDome) titanDome.visible = false;
+      if (riftCenter) riftCenter.g.visible = false;
+      if (riftPairA) riftPairA.g.visible = false;
+      if (riftPairB) riftPairB.g.visible = false;
+      if (bossShield) bossShield.visible = false;
+      if (titanCore) titanCore.g.visible = false;
+      if (solarPrism) solarPrism.g.visible = false;
+
+      if (!choreo?.active) return;
+      const f = choreo.frac;
+      const has = name => choreo.props.includes(name);
+      const bx = bossPos?.x ?? 0;
+      const bz = bossPos?.z ?? -12;
+
+      if (has('abyssalEye')) {
+        eyeGroup.visible = true;
+        const isPortal = has('voidPortal');
+        const pulse = isPortal ? 1.25 + 0.16 * Math.sin(elapsedSec * 6) : 1.0 + 0.08 * Math.sin(elapsedSec * 4);
+        eyeGroup.scale.setScalar(pulse);
+        eyeRingA.rotation.set(elapsedSec * 1.4, elapsedSec * 2.1, 0);
+        eyeRingB.rotation.set(-elapsedSec * 1.8, 0, elapsedSec * 1.5);
+      }
+      if (has('conduitC')) {
+        conduitC.g.visible = true;
+        conduitC.crown.rotation.y = elapsedSec * 2.0;
+        conduitC.crown.position.y = 5.4 + 0.25 * Math.sin(elapsedSec * 3.2);
+      }
+      if (has('conduitA')) {
+        conduitA.g.visible = true;
+        conduitA.crown.rotation.y = -elapsedSec * 2.2;
+        conduitA.crown.position.y = 5.4 + 0.25 * Math.cos(elapsedSec * 3.0);
+      }
+      if (has('conduitFar') && f >= 0.68) {
+        conduitFar.g.visible = true;
+        const grow = clamp((f - 0.68) / 0.18, 0.1, 1);
+        conduitFar.g.scale.setScalar(grow);
+        conduitFar.crown.rotation.y = elapsedSec * 2.5;
+      }
+      if (has('radiantDome')) {
+        radiantDome.visible = true;
+        const grow = clamp((f - 0.12) * 3.5, 0.2, 1);
+        radiantDome.scale.setScalar(grow);
+      }
+      if (has('lightPillars') && f >= 0.42) {
+        lightPillars.visible = true;
+        lightPillars.scale.set(1, clamp((f - 0.42) * 4, 0.1, 1), 1);
+      }
+      if (has('singularity')) {
+        singularity.visible = true;
+        bhDisk.rotation.z = elapsedSec * 2.6;
+        singularity.scale.setScalar(0.95 + 0.12 * Math.sin(elapsedSec * 4.5));
+      }
+      if (has('twilightMeteor') && f < 0.82) {
+        twilightMeteor.visible = true;
+        const tFall = clamp(f / 0.78, 0, 1);
+        const h = 1.0 + 16.5 * (1 - tFall * tFall * tFall);
+        twilightMeteor.position.set(9, h, 6);
+        twilightMeteor.rotation.y = elapsedSec * 3.5;
+      }
+      if (has('worldsoulVortex')) {
+        worldsoulVortex.visible = true;
+        worldsoulVortex.position.set(bx, 1.4, bz);
+        const burst = f < 0.56 ? 0.55 + (f / 0.56) * 0.85 : 1.4 + ((f - 0.56) / 0.44) * 2.4;
+        worldsoulVortex.scale.setScalar(burst);
+        wsRingA.rotation.z = elapsedSec * 2.4;
+        wsRingB.rotation.z = -elapsedSec * 1.9;
+      }
+      if (has('crystalRing') && crystalRing.length) {
+        const isShatter = choreo.skill === '共鸣尖啸';
+        for (let j = 0; j < crystalRing.length; j++) {
+          const ang = (j - 2) * 0.62;
+          const cx = bx + 17 * Math.sin(ang);
+          const cz = bz + 17 * Math.cos(ang);
+          const c = crystalRing[j];
+          const shatterAt = 0.25 + j * 0.1;
+          if (isShatter && f >= shatterAt + 0.16) {
+            c.visible = false;
+            continue;
+          }
+          c.visible = true;
+          const dropY = !isShatter ? Math.max(0, (1 - clamp(f * 3.2 - j * 0.15, 0, 1)) * 11) : 0;
+          const scaleS = isShatter && f >= shatterAt ? 1.35 * (1 + (f - shatterAt) * 3.5) : 1.35;
+          c.position.set(cx, dropY, cz);
+          c.scale.setScalar(scaleS);
+          c.rotation.y = elapsedSec * 0.7 + j;
+        }
+      }
+      if (has('livingCrystal') && livingCrystal) {
+        livingCrystal.visible = f < 0.68;
+        const hitPulse = f >= 0.52 ? 1.9 + 0.35 * Math.sin(elapsedSec * 24) : 1.9;
+        livingCrystal.scale.setScalar(hitPulse);
+        livingCrystal.rotation.y = elapsedSec * 1.1;
+      }
+      if (has('titanDome') && titanDome) {
+        titanDome.visible = true;
+        titanDome.scale.setScalar(clamp((f - 0.1) * 3.2, 0.25, 1));
+      }
+      if (has('voidRiftCenter') && riftCenter) {
+        riftCenter.g.visible = true;
+        riftCenter.outer.rotation.z = elapsedSec * 1.8;
+      }
+      if (has('voidRiftPair') && riftPairA && riftPairB) {
+        riftPairA.g.visible = true;
+        riftPairB.g.visible = true;
+        riftPairA.outer.rotation.z = elapsedSec * 1.8;
+        riftPairB.outer.rotation.z = -elapsedSec * 1.8;
+      }
+      if (has('bossShield') && bossShield) {
+        bossShield.visible = f < 0.85;
+        bossShield.position.set(bx, 0.1, bz);
+        bossShield.scale.setScalar(clamp(1.05 - f * 0.35, 0.35, 1.05));
+      }
+      if (has('titanCore') && titanCore) {
+        titanCore.g.visible = true;
+        titanCore.crown.rotation.y = elapsedSec * 2.4;
+        titanCore.crown.position.y = 5.4 + 0.28 * Math.sin(elapsedSec * 3.6);
+      }
+      if (has('solarPrism') && solarPrism) {
+        solarPrism.g.visible = true;
+        solarPrism.crown.rotation.y = elapsedSec * 3.0;
+        solarPrism.crown.position.y = 5.4 + 0.3 * Math.sin(elapsedSec * 4.0);
+      }
+    },
+  };
+}
+
 // 扫描并美化 stage.js mechanics() 创建的所有光束、弹道球、目标微标、护盾、2902 裂隙/晶体/陨石、2909 战锤、2910 虚空残影与练习危险通道。
 function dressMechanicsVfx(scene, vfxTime, guideBars = [], glowTex = null, bossKey = 0, ghostGltf = null) {
   const beamGeo = new THREE.CylinderGeometry(0.42, 0.42, 1, 14, 1, true);
@@ -1237,6 +1556,8 @@ export async function attachPtrReal3dSkin({
   const glowTex = createSoftGlowTexture();
   const ghostGltf = D.key === 2910 ? parsedMap.get(HERO_DEFS[heroKeys[0] || 'alleria']?.file) : null;
   const mechVfx = dressMechanicsVfx(scene, vfxTime, guideBars, glowTex, D.key, ghostGltf);
+  const simProps = createSimEncounterProps(D, glowTex, vfxTime);
+  skinRoot.add(simProps.root);
 
   function tuneMat(m) {
     if (!m) return;
@@ -1527,6 +1848,10 @@ export async function attachPtrReal3dSkin({
 
     contacts.mesh.count = 0;
 
+    const simChoreo = D.sim ? resolveSimChoreography(D, simTime) : null;
+    const bossNpc = npcGroups[0];
+    simProps.update(simChoreo, elapsedSec, bossNpc?.root?.position);
+
     // 同步首领与小怪
     const activeNpcs = new Set();
     for (const g of npcGroups) {
@@ -1572,7 +1897,8 @@ export async function attachPtrReal3dSkin({
       actor.hasLast = true;
 
       const casterId = g.index === 0 ? 0 : 30 + g.index;
-      const isCasting = (D.casts || []).some(c => c[0] <= simTime && simTime < c[1] && c[4] === casterId && c[5] !== '点名');
+      const isCasting = (D.casts || []).some(c => c[0] <= simTime && simTime < c[1] && c[4] === casterId && c[5] !== '点名')
+        || (g.index === 0 && !!simChoreo?.bossCasting);
       const isDead = g.root.rotation.x < -0.5;
       actor.setAnim(isDead ? 'Death' : isCasting ? 'Cast' : actor.smoothSpeed > 1.7 ? 'Run' : 'Stand', elapsedSec, isDead);
       actor.mixer.update(animDt);

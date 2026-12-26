@@ -387,3 +387,52 @@ export function computeAutoDirectorView({ D, kind, tMs, poses, npcGroups, radius
   const pitch = clamp(0.68 + (dist - 40) * 0.004, 0.68, 0.88);
   return { x: tx, y: 1.4, z: tz, yaw: 0, pitch, dist };
 }
+
+// 推演模式（D.sim）实时施法演出与专属 3D 场景道具编排（供 ptr-skin.js 驱动）。
+const SIM_PROP_MAP = {
+  // 2909 萨拉塔斯
+  '坠落': ['abyssalEye'],
+  '湮灭': ['abyssalEye'],
+  '弹幕射击': ['abyssalEye'],
+  '蜂拥': ['abyssalEye', 'voidPortal'],
+  '视界之门': ['conduitC', 'conduitA'],
+  '虚空导能器': ['conduitC', 'conduitA'],
+  '集体记忆': ['conduitC', 'conduitA'],
+  '深渊倾注': ['conduitFar'],
+  '圣光新月': ['radiantDome'],
+  '解救': ['radiantDome', 'lightPillars'],
+  '永恒细丝': ['singularity'],
+  '天启': ['twilightMeteor'],
+  '末日': ['twilightMeteor'],
+  '吞噬世界之魂': ['worldsoulVortex'],
+  // 2910 史诗诺克提纳克斯
+  '崩落': ['crystalRing'],
+  '共鸣尖啸': ['crystalRing'],
+  '音波冲击': ['livingCrystal'],
+  '不谐鸣响': ['livingCrystal'],
+  '活体水晶': ['livingCrystal'],
+  // 史诗补全推演章
+  '护盾弹药筒': ['titanDome'],
+  '裂隙充能': ['voidRiftCenter'],
+  '裂隙撕扯': ['voidRiftPair'],
+  '愤怨之焰': ['voidRiftPair'],
+  '反应堆护盾': ['bossShield'],
+  '主机组件': ['titanCore'],
+  '眩光': ['solarPrism'],
+};
+
+export function resolveSimChoreography(D, simTime) {
+  if (!D?.sim || !Array.isArray(D.chapters) || !D.chapters.length) return null;
+  const hit = D.chapters.find(([a, b]) => simTime >= a && simTime < b);
+  if (!hit) return null;
+  const [a, b, skill] = hit;
+  const frac = clamp((simTime - a) / Math.max(1, b - a), 0, 1);
+  return {
+    active: true,
+    skill,
+    frac,
+    bossCasting: frac >= 0.06 && frac <= 0.78,
+    bossImpact: frac >= 0.76 && frac <= 0.92,
+    props: SIM_PROP_MAP[skill] || [],
+  };
+}
