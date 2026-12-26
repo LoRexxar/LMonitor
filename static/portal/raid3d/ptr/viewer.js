@@ -1,6 +1,6 @@
 import * as T from '../three.module.min.js';
 import { create } from './stage.js';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=3';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=4';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const WIDTH = 1280, HEIGHT = 720;
