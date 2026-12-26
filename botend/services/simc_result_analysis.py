@@ -187,8 +187,11 @@ def _project_report_sections(player_detail):
                     ), None)
                     if item_link:
                         item_id = int(item_link.group(1))
-                        projected_cell["item_id"] = item_id
-                        item_ids.add(item_id)
+                        if "catalysed from:" in projected_cell["text"].lower():
+                            projected_cell["catalysed_from"] = item_id
+                        else:
+                            projected_cell["item_id"] = item_id
+                            item_ids.add(item_id)
                     links = []
                     for link in cell.find_all("a", href=True):
                         if spell := re.search(r"(?:spell=|/spell/)(\d+)", link["href"]):
@@ -196,9 +199,12 @@ def _project_report_sections(player_detail):
                         if item_set := re.search(r"item-set=(\d+)", link["href"]):
                             projected_cell["item_set_id"] = int(item_set[1])
                     if projected_cell.get("item_set_id"):
+                        projected_cell["set_labels"] = [li.get_text(" ", strip=True)[:500] for li in cell.select("li")[:20]]
                         projected_cell["set_links"] = [
-                            int(match[1]) if (match := re.search(r"(?:spell=|/spell/)(\d+)", entry.a["href"])) else None
-                            for entry in cell.select("li") if entry.a and entry.a.has_attr("href")
+                            int(match[1]) if entry.a and (
+                                match := re.search(r"(?:spell=|/spell/)(\d+)", entry.a.get("href", ""))
+                            ) else None
+                            for entry in cell.select("li")[:20]
                         ]
                     if links:
                         projected_cell["spell_id"] = links[0]
@@ -1074,7 +1080,7 @@ def _report_code(report, frozen):
 
 # 71601 SpellMisc 摘录。只保留站内索引缺失且已核实的编号。
 _PTR_SPELL_ART = {
-    1323899: 8469898, 1325345: 7554202, 1325375: 7554213, 1325478: 7636523,
+    1323899: 8469898, 1325345: 7554202, 1325375: 7554213,
     1328807: 2026009, 1329517: 7636523, 1328946: 132206, 1329564: 136126, 1325431: 7554223,
 }
 _REPORT_LOCAL_ART = {1259658: 5793729, 1237006: 7548987, 342428: 3528313, 1297652: 2065559}
@@ -1092,6 +1098,8 @@ def _report_icons(ids, use_ptr):
     from botend.services.site_image_assets import published_image_url
 
     files = {sid: str(_PTR_SPELL_ART[sid]) for sid in ids & _PTR_SPELL_ART.keys()} if use_ptr else {}
+    if 1325478 in ids:  # 临界质量符文在正式服和 PTR 共用同一法术。
+        files[1325478] = '7636523'
     result = {sid: _local_report_icon(sid) for sid in ids & _REPORT_LOCAL_ART.keys()}
     for sid, fid in files.items():
         url = _ptr_icon(f'{fid}.webp') or published_image_url(f'/portal/adventure-journal/art/{fid}/?v=2')
@@ -1337,6 +1345,34 @@ def _bind_report_gear(rows, gear, catalog, aliases):
                             icon_url=item['display_icon'] or (cell.get('item') or {}).get('icon_url'))
 
 
+# SimC item_set_bonus 的套装编号、成员和效果。仅使用本次实穿成员的代表图。
+_REPORT_SETS = {
+    2067: ({271459, 271457, 271456, 271455, 271454}, {1296645, 1296646}),
+    2070: ({270173, 268209, 268213}, {1291726}),
+    2128: ({281755, 281756, 281757, 281758}, {1322278, 1322279}),
+}
+
+
+def _bind_equipped_set(cell, rows, report):
+    members, effects = _REPORT_SETS.get(cell['item_set_id'], ((), set()))
+    icon = next((x['display_icon'] for x in rows if x['item_id'] in members and x['display_icon']), '')
+    if not icon:
+        return
+    catalog = report['spell_catalog']
+    for sid in effects.intersection(cell.get('set_links', [])):
+        entry = catalog.setdefault(f'id:{sid}', {})
+        if not entry.get('icon_url') or 'trade_engineering' in entry['icon_url']:
+            entry['icon_url'] = icon
+        if sid == 1296646:
+            # sc_warrior 以本套装四件效果的第二条属性构造虚拟暴击增益。
+            key = 'fury_mid2_4pc_crit'
+            if buff := catalog.get('buff:' + key):
+                buff.setdefault('icon_url', icon)
+            for row in (report.get('buffs') or {}).get('dynamic', []):
+                if (row.get('name_en') or row.get('name')) == key:
+                    row.setdefault('icon_url', icon)
+
+
 def _report_build(report, code, use_ptr):
     """只解析已完成报告的角色块。不得以当前装备方案替换历史结果。"""
     from django.template.loader import render_to_string
@@ -1381,13 +1417,10 @@ def _report_build(report, code, use_ptr):
             if section.get('key') == 'gear':
                 _bind_report_gear(table['rows'], gear, catalog, EQUIPMENT_SLOT_ALIASES)
             elif section.get('key') == 'results':
-                # 12.2 狂怒套装只使用本次实穿套装部件，不匹配同前缀散件。
-                for cell in (c for row in table['rows'] for c in row if c.get('item_set_id') == 2128):
-                    piece = next((x for x in rows if x['item_id'] in {281755, 281756, 281757, 281758}
-                                  and x['display_icon']), None)
-                    if piece:
-                        for sid in set(cell.get('spell_ids', [])) & {1322278, 1322279}:
-                            catalog.setdefault('id:' + str(sid), {}).setdefault('icon_url', piece['display_icon'])
+                for row in table['rows']:
+                    for cell in row:
+                        if cell.get('item_set_id'):
+                            _bind_equipped_set(cell, rows, report)
     levels = [row['item_level'] for row in rows if row['slot'] not in ('shirt', 'tabard')]
     panels['equipment'] = render_to_string('portal/_simc_reference_equipment.html', {
         'equipment_rows': rows, 'combat_slots': len(levels), 'use_ptr': use_ptr,

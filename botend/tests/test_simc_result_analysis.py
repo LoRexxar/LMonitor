@@ -235,6 +235,7 @@ class LocalizedReportTests(TestCase):
         self.assertTrue(local[342428].endswith('/3528313.webp'))
         self.assertNotEqual(icons[1325345], icons[1325375])
         self.assertFalse(_report_icons({1325345, 1325375}, False))
+        self.assertEqual(_report_icons({1325478}, False)[1325478], icons[1325478])
         raw = {
             'sections': [{'key': 'profile', 'text_blocks': ['potion=lights_potential_2']}],
             'buffs': {'dynamic': [{'name': "Light's Potential", 'spell_id': 1236616}],
@@ -265,7 +266,7 @@ class LocalizedReportTests(TestCase):
         <div class="player-section"><h3>Gear</h3><table class="sc">
         <tr><th>Local</th><th>Finger2</th><td><a href="/item=42">Ring</a></td></tr>
         <tr><th></th><td>ilevel: 389, stats: { +84 Crit }, <a href="/spell/10">A</a>
-        <a href="/spell=11">B</a></td></tr></table></div>
+        <a href="/spell=11">B</a> catalysed from: <a href="/item=268222">C</a></td></tr></table></div>
         <div class="player-section"><h3>Profile</h3><pre>warrior="demo"
 spec=fury
 finger2=ring,id=42,ilevel=389,bonus_id=40/1300</pre></div>""", 'html.parser')
@@ -273,6 +274,8 @@ finger2=ring,id=42,ilevel=389,bonus_id=40/1300</pre></div>""", 'html.parser')
         self.assertEqual(sections[0]['tables'][0]['rows'][0][1]['set_links'], [None, 1322278, 1322279])
         gear = sections[1]['tables'][0]['rows']
         self.assertEqual(gear[1][1]['spell_ids'], [10, 11])
+        self.assertEqual(gear[1][1]['catalysed_from'], 268222)
+        self.assertNotIn('item_id', gear[1][1])
         report = dict(game_build='12.2.0.71601', sections=sections)
         for ptr in (False, True):
             with patch('botend.services.simc_player_config.load_item_tooltip_metadata') as items:

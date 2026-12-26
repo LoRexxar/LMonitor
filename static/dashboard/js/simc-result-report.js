@@ -561,12 +561,19 @@
   function renderFullReport(report, options = {}) {
     const code = options.talent_build_code || report.talents?.string;
     const tabs = options.build_panels || {};
-    const setCell = list(report.sections).find(s=>s.key==='results')?.tables?.flatMap(t=>t.rows.flat())
-      .find(c=>c.item_set_id);
-    const bonuses = list(report.talents?.set_bonuses).map((text,i) => {
-      const id = setCell?.set_links?.[i];
+    const sets = list(report.sections).find(s=>s.key==='results')?.tables?.flatMap(t=>t.rows.flat())
+      .filter(c=>c.item_set_id) || [];
+    const labels = sets.flatMap(cell => list(cell.set_labels).map((text,i) => [text,cell.set_links?.[i]]));
+    const bonuses = (labels.length ? labels : list(report.talents?.set_bonuses).map(text=>[text])).map(([text,id]) => {
       const entry = report.spell_catalog?.['id:'+id];
-      return entry ? identity({...entry,spell_id:id,name:entry.name || text,name_en:text}) : chip(text);
+      if (!entry) return chip(text);
+      const pieces = text.match(/\((\d+)pc\)$/i)?.[1];
+      let name = entry.name || text;
+      if (pieces && !/件/.test(name)) {
+        name = name.replace(/Warrior Fury ([\d.]+) Class Set/i,'狂怒战士 $1 套装')
+          .replace(/(?:\s*\(?\d+pc\)?)+$/i,'') + '（' + pieces + '件）';
+      }
+      return identity({...entry,spell_id:id,name,name_en:text});
     }).join('');
     const build = `<div class="sr-loadout">
       <div class="sr-tools" role="tablist" aria-label="本次模拟构筑">
