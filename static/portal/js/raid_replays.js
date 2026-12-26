@@ -282,6 +282,7 @@
     const request = source;
     request.run = true;
     if (request.boot) return;
+    if (v.preload !== 'auto') v.preload = 'auto';
     if (v.readyState < 3 || v.seeking) buffering();
     v.play().catch((e) => {
       if (source !== request || e.name === 'AbortError') return;
@@ -662,7 +663,7 @@
     const currentDrill = drill = {controller, node, role, run, source};
     syncModeButtons();
     try {
-      const module = await import(new URL('ptr/practice.js?v=4', new URL(host.dataset.module, location.href)));
+      const module = await import(new URL('ptr/practice.js?v=5', new URL(host.dataset.module, location.href)));
       if (controller.signal.aborted) return;
       currentDrill.select = await module.mount(node, boss, current.journalDifficulty, idx, (i, job, goal, changing = false) => {
         if (changing) {
@@ -902,7 +903,7 @@
           import(sceneModule('models.js?v=live27')).then(({ warmModels }) =>
             warmModels(boss.k, raid3dAssetMap, host.dataset.assets, owner.controller.signal)).catch(() => {});
         }
-        const { mount } = await import(sceneModule('ptr/viewer.js?v=3'));
+        const { mount } = await import(sceneModule('ptr/viewer.js?v=4'));
         if (owner !== preparing) return;
         host.style.visibility = 'hidden';
         host.hidden = false;

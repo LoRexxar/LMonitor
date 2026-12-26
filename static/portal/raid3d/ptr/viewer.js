@@ -1,6 +1,6 @@
 import * as T from '../three.module.min.js';
 import { create } from './stage.js';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=2';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=3';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const WIDTH = 1280, HEIGHT = 720;
@@ -52,7 +52,8 @@ function resolveBattleTime(data, boss, mode, chapterIdx, mediaTime) {
   const rows = boss.rows || [];
   if (mode === 1 && data.实战) {
     const D = data.实战;
-    const tMs = clamp(mediaTime * 1000, 0, D.duration || 1e9);
+    const maxMs = D.duration || (boss.times?.[1] ? boss.times[1] * 1000 : 1e9);
+    const tMs = clamp(mediaTime * 1000, 0, maxMs);
     let idx = rows.findLastIndex(r => r.s != null && r.s <= mediaTime + 0.001);
     if (idx < 0) idx = chapterIdx;
     return { kind: '实战', D, tMs, idx: clamp(idx, 0, Math.max(0, rows.length - 1)) };
@@ -68,9 +69,10 @@ function resolveBattleTime(data, boss, mode, chapterIdx, mediaTime) {
     const total = spans.reduce((acc, [lo, hi]) => acc + Math.max(1, hi - lo), 0);
     let rem = frac * total;
     let tMs = spans[0][0];
-    for (const [lo, hi] of spans) {
+    for (let i = 0; i < spans.length; i++) {
+      const [lo, hi] = spans[i];
       const len = Math.max(1, hi - lo);
-      if (rem <= len || [lo, hi] === spans.at(-1)) {
+      if (rem <= len || i === spans.length - 1) {
         tMs = lo + clamp(rem, 0, len);
         break;
       }
@@ -163,6 +165,7 @@ export function mount(host, {
   // 按需缓存 实战 / 推演 两套场景，共享 WebGL 上下文与 GLB 缓存。
   const stages = new Map();
   let currentKind = null;
+  let buildingKind = null;
   let currentStage = null;
 
   function syncStyleBtn(loading = false) {
@@ -386,10 +389,11 @@ export function mount(host, {
     const resolved = resolveBattleTime(data, boss, mode, chapter, mediaTime);
     const { kind, D, tMs, idx: activeIdx } = resolved;
 
-    if (currentKind !== kind) {
+    if (currentStage?.kind !== kind) {
       currentKind = kind;
       if (stages.has(kind)) {
         currentStage = stages.get(kind);
+        buildingKind = null;
         populateRaiderSelect(D);
         if (style === 'real3d' && !currentStage.skin && !currentStage.skinPromise) {
           ensureSkin(currentStage, true).then(sk => {
@@ -397,19 +401,28 @@ export function mount(host, {
           });
         }
       } else {
-        buildStage(kind, D).then(async st => {
-          if (disposed) return;
-          currentStage = st;
-          populateRaiderSelect(D);
-          if (style === 'real3d') await ensureSkin(st, true);
-          wake(300);
-        });
+        if (buildingKind !== kind) {
+          buildingKind = kind;
+          buildStage(kind, D).then(async st => {
+            if (disposed) return;
+            if (currentKind === kind) {
+              currentStage = st;
+              populateRaiderSelect(D);
+            }
+            if (style === 'real3d') await ensureSkin(st, true);
+            if (buildingKind === kind) buildingKind = null;
+            wake(300);
+          }).catch(err => {
+            if (buildingKind === kind) buildingKind = null;
+            if (!signal.aborted) console.error('12.2 切场构建失败:', kind, err);
+          });
+        }
         return;
       }
     }
 
     const st = currentStage;
-    if (!st) return;
+    if (!st || st.kind !== kind) return;
 
     st.resetZones();
     const G = { time: tMs, threats: [] };
@@ -532,9 +545,13 @@ export function mount(host, {
   function tick(now) {
     raf = 0;
     if (disposed || signal.aborted || document.hidden) return;
-    renderAt(now);
+    try {
+      renderAt(now);
+    } catch (err) {
+      console.error('12.2 实景渲染帧异常:', err);
+    }
     const mediaRunning = media && !media.paused && !media.ended;
-    if (mediaRunning || now < activeUntil) {
+    if (mediaRunning || buildingKind || now < activeUntil) {
       raf = requestAnimationFrame(tick);
     }
   }

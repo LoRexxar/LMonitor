@@ -411,6 +411,16 @@ function createWowLaneMaterial(timeUniform) {
   });
 }
 
+function bindSharedColor(shaderMat, origMat) {
+  if (origMat?.color) {
+    shaderMat.uniforms.uColor.value = origMat.color;
+    shaderMat.color = origMat.color;
+  } else {
+    shaderMat.color = shaderMat.uniforms.uColor.value;
+  }
+  return shaderMat;
+}
+
 // 扫描并美化 stage.js mechanics() 创建的所有光束、弹道球、箭头、护盾穹顶与练习危险通道，像素模式时可完整还原。
 function dressMechanicsVfx(scene, vfxTime, guideBars = []) {
   const beamGeo = new THREE.CylinderGeometry(0.46, 0.46, 1, 14, 1, true);
@@ -425,7 +435,7 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = []) {
 
   for (const m of guideBars) {
     if (!m?.isMesh) continue;
-    const wowMat = createWowLaneMaterial(vfxTime);
+    const wowMat = bindSharedColor(createWowLaneMaterial(vfxTime), m.material);
     createdMats.push(wowMat);
     laneItems.push({ mesh: m, origGeo: m.geometry, origMat: m.material, wowMat });
   }
@@ -438,9 +448,9 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = []) {
           orb?.geometry?.type === 'OctahedronGeometry' &&
           tip?.geometry?.type === 'ConeGeometry') {
         const origMat = bar.material;
-        const beamMat = createWowBeamMaterial(vfxTime);
-        const orbMat = createWowOrbMaterial(vfxTime);
-        const tipMat = createWowOrbMaterial(vfxTime);
+        const beamMat = bindSharedColor(createWowBeamMaterial(vfxTime), origMat);
+        const orbMat = bindSharedColor(createWowOrbMaterial(vfxTime), origMat);
+        const tipMat = bindSharedColor(createWowOrbMaterial(vfxTime), origMat);
         createdMats.push(beamMat, orbMat, tipMat);
         items.push({
           root: ch,
@@ -456,7 +466,7 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = []) {
       // 2. 2902 晶体连线 paths: [bar(BoxGeometry), Group(obj), Group(fork)]
       if (bar?.geometry?.type === 'BoxGeometry' && orb?.isGroup && tip?.isGroup) {
         const origMat = bar.material;
-        const beamMat = createWowBeamMaterial(vfxTime);
+        const beamMat = bindSharedColor(createWowBeamMaterial(vfxTime), origMat);
         createdMats.push(beamMat);
         items.push({
           root: ch,
@@ -470,7 +480,7 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = []) {
     }
     // 3. 2905 保护罩半球 + 线框
     if (ch.isMesh && ch.geometry?.type === 'SphereGeometry' && ch.children.length === 1 && ch.children[0]?.isLineSegments) {
-      const shieldMat = createWowShieldMaterial(vfxTime);
+      const shieldMat = bindSharedColor(createWowShieldMaterial(vfxTime), ch.material);
       createdMats.push(shieldMat);
       shieldItems.push({
         mesh: ch,
@@ -502,19 +512,7 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = []) {
       }
     },
     syncColors() {
-      for (const item of items) {
-        if (!item.root.visible) continue;
-        const col = item.origMat?.color;
-        if (!col) continue;
-        for (const p of item.parts) {
-          p.wowMat.uniforms.uColor.value.copy(col);
-        }
-      }
-      for (const l of laneItems) {
-        if (!l.mesh.visible) continue;
-        const col = l.origMat?.color;
-        if (col) l.wowMat.uniforms.uColor.value.copy(col);
-      }
+      // uColor 与原材质共享同一个 THREE.Color 引用，无需逐帧拷贝覆盖。
     },
     dispose() {
       this.setEnabled(false);
