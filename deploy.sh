@@ -18,15 +18,51 @@ fi
 
 kill_processes() {
     local pattern="$1"
+    local sig="${2:-INT}"
     local pids
     pids="$(pgrep -f "$pattern" || true)"
     if [ -n "$pids" ]; then
-        kill -INT $pids 2>/dev/null || true
+        kill "-$sig" $pids 2>/dev/null || true
         sleep 3
         pids="$(pgrep -f "$pattern" || true)"
         if [ -n "$pids" ]; then
             kill -KILL $pids 2>/dev/null || true
         fi
+    fi
+}
+
+stop_web_processes() {
+    screen -S lmweb -X quit 2>/dev/null || true
+    local g_pids r_pids
+    g_pids="$(pgrep -f 'gunicorn.*LMonitor\.wsgi:application' || true)"
+    r_pids="$(pgrep -f 'manage\.py runserver 0\.0\.0\.0:18000' || true)"
+    [ -n "$g_pids" ] && kill -TERM $g_pids 2>/dev/null || true
+    [ -n "$r_pids" ] && kill -INT $r_pids 2>/dev/null || true
+
+    local i
+    for i in $(seq 1 16); do
+        g_pids="$(pgrep -f 'gunicorn.*LMonitor\.wsgi:application' || true)"
+        r_pids="$(pgrep -f 'manage\.py runserver 0\.0\.0\.0:18000' || true)"
+        if [ -z "$g_pids" ] && [ -z "$r_pids" ]; then
+            break
+        fi
+        sleep 0.5
+    done
+
+    g_pids="$(pgrep -f 'gunicorn.*LMonitor\.wsgi:application' || true)"
+    r_pids="$(pgrep -f 'manage\.py runserver 0\.0\.0\.0:18000' || true)"
+    [ -n "$g_pids" ] && kill -KILL $g_pids 2>/dev/null || true
+    [ -n "$r_pids" ] && kill -KILL $r_pids 2>/dev/null || true
+
+    if command -v ss >/dev/null 2>&1; then
+        for i in $(seq 1 10); do
+            if ! ss -tln 2>/dev/null | grep -q ':18000\b'; then
+                break
+            fi
+            sleep 0.3
+        done
+    else
+        sleep 1
     fi
 }
 
@@ -57,7 +93,7 @@ if [ "${DEPLOY_STOP_BEFORE_MIGRATE:-0}" = "1" ]; then
     for session in lmweb lmback lmsimc; do
         screen -S "$session" -X quit 2>/dev/null || true
     done
-    kill_processes 'manage.py runserver 0.0.0.0:18000'
+    stop_web_processes
     kill_processes 'LMonitorCoreBackend'
     kill_processes 'manage.py simc_worker'
 fi
@@ -73,10 +109,19 @@ echo "=== 3. Collectstatic ==="
 "$PYTHON_BIN" manage.py collectstatic --no-input --ignore='simc_results/*'
 
 echo "=== 4. 重启 lmweb ==="
-screen -S lmweb -X quit 2>/dev/null || true
-kill_processes 'manage.py runserver 0.0.0.0:18000'
-sleep 2
-screen -dmS lmweb bash -lc "cd '$PROJECT_DIR' && $PYTHON_BIN manage.py runserver 0.0.0.0:18000 --noreload"
+WEB_MODE="${LMWEB_SERVER:-gunicorn}"
+if [ "$WEB_MODE" = "gunicorn" ] && [ -f "$PROJECT_DIR/gunicorn.conf.py" ] && "$PYTHON_BIN" -m gunicorn --version >/dev/null 2>&1; then
+    stop_web_processes
+    echo "启动 lmweb (gunicorn: $PROJECT_DIR/gunicorn.conf.py)"
+    screen -dmS lmweb bash -lc "cd '$PROJECT_DIR' && exec '$PYTHON_BIN' -m gunicorn -c '$PROJECT_DIR/gunicorn.conf.py' LMonitor.wsgi:application"
+else
+    if [ "$WEB_MODE" = "gunicorn" ]; then
+        echo "警告: 未检测到可用 gunicorn，回退使用 Django runserver"
+        WEB_MODE="runserver"
+    fi
+    stop_web_processes
+    screen -dmS lmweb bash -lc "cd '$PROJECT_DIR' && exec '$PYTHON_BIN' manage.py runserver 0.0.0.0:18000 --noreload"
+fi
 
 echo "=== 5. 重启 lmback ==="
 screen -S lmback -X quit 2>/dev/null || true
@@ -101,7 +146,7 @@ for session in lmweb lmback lmsimc; do
 done
 
 web_ready=0
-for _ in $(seq 1 15); do
+for _ in $(seq 1 20); do
     if curl -fsS http://127.0.0.1:18000/ >/dev/null; then
         web_ready=1
         break
@@ -109,6 +154,11 @@ for _ in $(seq 1 15); do
     sleep 1
 done
 [ "$web_ready" = "1" ] || { echo "lmweb HTTP 健康检查失败"; exit 1; }
+if [ "$WEB_MODE" = "gunicorn" ]; then
+    g_count="$(pgrep -fc 'gunicorn.*LMonitor\.wsgi:application' || echo 0)"
+    echo "lmweb Gunicorn 进程数: ${g_count}"
+    [ "$g_count" -ge 2 ] || { echo "lmweb Gunicorn worker 数量异常 (${g_count})"; exit 1; }
+fi
 screen -list | grep -E '\.(lmweb|lmback|lmsimc)'
 
 echo "=== 部署完成 ==="
