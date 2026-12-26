@@ -1,0 +1,174 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { gunzipSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
+
+const directorSrc = readFileSync(
+  new URL('../../../static/portal/raid3d/ptr/director.js', import.meta.url),
+  'utf8',
+);
+const {
+  activeNoteAt,
+  activeSubtitle,
+  buildTransitionInfo,
+  computeAutoDirectorView,
+  resolveBattleTime,
+  resolveChapterWindow,
+  splitNarrationClauses,
+  syntheticCastAt,
+} = await import('data:text/javascript;base64,' + Buffer.from(directorSrc).toString('base64'));
+
+const catalogPath = new URL('../../../botend/data/raid_replays.json', import.meta.url);
+const binDir = new URL('../../../static/portal/raid3d/ptr/', import.meta.url);
+const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
+
+function loadPtrBosses() {
+  const list = [];
+  for (const group of catalog) {
+    if (!['worldcore', 'gearhold'].includes(group.raid)) continue;
+    const diffCode = group.difficulty === 'mythic' ? (group.raid === 'gearhold' ? 233 : 16) : 15;
+    for (const boss of group.bosses) {
+      const binFile = `${boss.k}-${diffCode}.bin`;
+      const pack = JSON.parse(gunzipSync(readFileSync(new URL(binFile, binDir))));
+      list.push({ group, boss, binFile, pack });
+    }
+  }
+  return list;
+}
+
+const ptrBosses = loadPtrBosses();
+
+test('全部 18 个 12.2 首领（197 章）教学时间轴严格单调、无句中瞬移、且关键技能对准旁白亮点', () => {
+  assert.equal(ptrBosses.length, 18);
+  let totalChapters = 0;
+  let liveChapters = 0;
+  let maxRate = 0;
+  let maxDesyncSec = 0;
+
+  for (const { boss, binFile, pack } of ptrBosses) {
+    assert.equal(boss.rows.length, pack.rows.length, `${binFile} 章节数不一致`);
+    for (let i = 0; i < boss.rows.length; i++) {
+      totalChapters++;
+      const row = boss.rows[i];
+      const packRow = pack.rows[i];
+      const win = resolveChapterWindow(row, packRow, pack, i);
+
+      // 采样验证严格单调递增、无任何中途瞬移（如旧 MULTI_SPAN 跳 60 秒）
+      let prevMs = -Infinity;
+      const spanSec = Math.max(0.01, row.b - row.a - 0.002);
+      for (let step = 0; step <= 40; step++) {
+        const mediaTime = row.a + (spanSec * step) / 40;
+        const resolved = resolveBattleTime(pack, boss, 0, i, mediaTime);
+        assert.equal(resolved.idx, i, `${binFile}[${i}] step=${step}`);
+        assert.ok(resolved.tMs >= prevMs - 1e-6, `${binFile}[${i}] 倒退: ${prevMs} -> ${resolved.tMs}`);
+        if (step > 0) {
+          const jumpMs = resolved.tMs - prevMs;
+          assert.ok(jumpMs < 2500, `${binFile}[${i}] 发生句中瞬移 (${jumpMs.toFixed(0)}ms)`);
+        }
+        prevMs = resolved.tMs;
+      }
+
+      if (win.kind === '实战') {
+        liveChapters++;
+        maxRate = Math.max(maxRate, win.rateBefore, win.rateAfter);
+        // 杜绝旧版 2.36x 极速快进（留少量裕度应对极短前导边界）
+        assert.ok(win.rateAfter <= 1.45, `${binFile}[${i}] 后段速度过高: ${win.rateAfter.toFixed(2)}x`);
+
+        // 验证关键出手/锚点落在旁白亮点附近
+        const anchor = packRow.出手 ?? packRow.锚点;
+        if (anchor && anchor >= win.spanLo && anchor <= win.spanHi) {
+          const cueMediaTime = row.a + win.cueFrac * (row.b - row.a);
+          const atCue = resolveBattleTime(pack, boss, 0, i, cueMediaTime);
+          const desyncSec = Math.abs(atCue.tMs - anchor) / 1000;
+          maxDesyncSec = Math.max(maxDesyncSec, desyncSec);
+          assert.ok(desyncSec <= 0.35, `${binFile}[${i}] 亮点处错位 ${desyncSec.toFixed(2)}s`);
+        }
+      }
+    }
+  }
+
+  assert.equal(totalChapters, 197);
+  assert.equal(liveChapters, 134);
+  assert.ok(maxRate <= 1.45, `异常高倍速: ${maxRate.toFixed(2)}x`);
+  assert.ok(maxDesyncSec <= 0.35, `亮点最大错位过大: ${maxDesyncSec.toFixed(2)}s`);
+});
+
+test('18 个 .bin 全部携带 duration，2902 回填战术提示且不含旧像素色块词', () => {
+  for (const { binFile, pack } of ptrBosses) {
+    if (pack.实战) {
+      assert.ok(Number.isFinite(pack.实战.duration) && pack.实战.duration > 0, `${binFile} 缺实战 duration`);
+      assert.ok(Array.isArray(pack.实战.notes) && pack.实战.notes.length > 0, `${binFile} 缺实战 notes`);
+    }
+    if (pack.推演) {
+      assert.ok(Number.isFinite(pack.推演.duration) && pack.推演.duration > 0, `${binFile} 缺推演 duration`);
+      assert.ok(Array.isArray(pack.推演.notes) && pack.推演.notes.length > 0, `${binFile} 缺推演 notes`);
+    }
+  }
+
+  for (const key of ['2902-15.bin', '2902-16.bin']) {
+    const entry = ptrBosses.find(item => item.binFile === key);
+    const allText = entry.pack.实战.notes.map(n => `${n[2]} ${n[3]}`).join('\n');
+    assert.ok(!allText.includes('金色棱晶'), `${key} notes 残留金色棱晶`);
+    assert.ok(!allText.includes('红标'), `${key} notes 残留红标`);
+    const sample = activeNoteAt(entry.pack.实战, entry.pack.实战.notes[0][0] + 200);
+    assert.ok(sample && sample.title && sample.alpha > 0);
+  }
+});
+
+test('字幕按 say 分句滚动且绝不复读技能名；推演章节产出模拟读条；跨模式与大跳产出过渡提示', () => {
+  let simSwitchCount = 0;
+  let bigSkipCount = 0;
+
+  for (const { boss, binFile, pack } of ptrBosses) {
+    for (let i = 0; i < boss.rows.length; i++) {
+      const row = boss.rows[i];
+      const clauses = splitNarrationClauses(row.say);
+      assert.ok(clauses.length >= 1, `${binFile}[${i}] 字幕为空`);
+      const firstSub = activeSubtitle(row, 0.1);
+      const lastSub = activeSubtitle(row, 0.9);
+      assert.ok(firstSub?.text && lastSub?.text);
+      assert.notEqual(firstSub.text, `${row.skill} · ${row.skill}`);
+
+      const trans = buildTransitionInfo(pack, boss, i);
+      if (trans?.type === 'mode-sim') simSwitchCount++;
+      if (trans?.type === 'skip') bigSkipCount++;
+
+      const win = resolveChapterWindow(row, pack.rows[i], pack, i);
+      if (win.kind === '推演') {
+        const castMid = syntheticCastAt('推演', row, 0.4);
+        assert.ok(castMid && castMid.name === row.skill && castMid.pct > 0 && castMid.pct < 1);
+        assert.equal(syntheticCastAt('推演', row, 0.95), null);
+      }
+    }
+  }
+
+  // 4 个史诗首领（2904/2905/2906/2908-16）均在中途切入推演
+  assert.equal(simSwitchCount, 4);
+  assert.ok(bigSkipCount >= 50, `预期大量跨段快进提示，实际=${bigSkipCount}`);
+});
+
+test('自动导播镜头输出有界坐标并正确聚焦 2905 炮桥与活跃点名', () => {
+  const b2905 = ptrBosses.find(item => item.binFile === '2905-15.bin');
+  const readyAt = b2905.pack.实战.ready[0][0] + 500;
+  const viewBridge = computeAutoDirectorView({
+    D: b2905.pack.实战,
+    kind: '实战',
+    tMs: readyAt,
+    poses: [{ x: 0, z: 0 }],
+    npcGroups: [],
+    radius: b2905.pack.实战.map.radius,
+  });
+  assert.ok(viewBridge.yaw > 0.5, '2905 炮桥阶段应自动偏转机位以展示炮桥');
+  assert.ok(viewBridge.dist >= 68);
+
+  const b2909 = ptrBosses.find(item => item.binFile === '2909-15.bin');
+  const viewSim = computeAutoDirectorView({
+    D: b2909.pack.推演,
+    kind: '推演',
+    tMs: 604000,
+    poses: [{ x: 0, z: -12 }],
+    npcGroups: [],
+    radius: b2909.pack.推演.map.radius,
+  });
+  assert.ok(viewSim.dist >= 42 && viewSim.dist <= 58);
+});

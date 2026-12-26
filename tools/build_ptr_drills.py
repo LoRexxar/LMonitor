@@ -12,9 +12,36 @@ OUT = ROOT / 'static/portal/raid3d/ptr'
 # 仅允许序号、职业分工、匿名采样和课堂的场景要素，禁止直接打包原日志或整个目录。
 FIELDS = frozenset("""
     adds air ammo blast book boost boss casts chapters colors count crystals damage
-    dead echo fx guns hits key labels map marks name notes npcs objEvents objects
-    protect ready roles shots signals sim stops tanks tracks waves
+    dead duration echo fx guns hits key labels map marks name notes npcs objEvents
+    objects protect ready roles shots signals sim stops tanks tracks waves
 """.split())
+
+# 清理早期方块版遗留在 2902 战术提示里的像素色块称呼，使其与实景 3D 模型一致。
+_NOTE_REPLACEMENTS = (
+    ('返回金色棱晶', '晶体回旋 · 返回首领'),
+    ('分坦接红标', '双坦分开接不羁'),
+    ('拉开两只红标，解除强化', '拉开两只不羁，解除强化'),
+)
+
+
+def extract_notes_from_mech(path):
+    """2902 的实战战术提示仅写入了机制.js，生成 .bin 时一并回填。"""
+    if not path.is_file():
+        return []
+    match = re.search(r'export const notes=(\[.*?\])(?:\s*;|\r?\n|$)', path.read_text('utf-8-sig'))
+    if not match:
+        return []
+    raw_notes = json.loads(match.group(1))
+    cleaned = []
+    for row in raw_notes:
+        if not isinstance(row, list) or len(row) < 5:
+            continue
+        a, b, title, detail, color = row[:5]
+        for old, new in _NOTE_REPLACEMENTS:
+            title = title.replace(old, new)
+            detail = detail.replace(old, new)
+        cleaned.append([a, b, title, detail, color])
+    return cleaned
 
 
 def read(path):
@@ -71,6 +98,11 @@ def generate():
                 continue
             path = directory(name)/mode/'battle.json'
             d = read(path if path.exists() else SOURCE/name/mode/'battle.json')
+            if actual and not d.get('notes'):
+                mech_path = (path.parent if path.exists() else SOURCE/name/mode) / '机制.js'
+                extracted = extract_notes_from_mech(mech_path)
+                if extracted:
+                    d['notes'] = extracted
             if actual:
                 for row in chapters:
                     for key in ('锚点', '出手'):

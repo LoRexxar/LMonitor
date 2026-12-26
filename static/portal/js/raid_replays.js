@@ -903,7 +903,7 @@
           import(sceneModule('models.js?v=live27')).then(({ warmModels }) =>
             warmModels(boss.k, raid3dAssetMap, host.dataset.assets, owner.controller.signal)).catch(() => {});
         }
-        const { mount } = await import(sceneModule('ptr/viewer.js?v=5'));
+        const { mount } = await import(sceneModule('ptr/viewer.js?v=6'));
         if (owner !== preparing) return;
         host.style.visibility = 'hidden';
         host.hidden = false;

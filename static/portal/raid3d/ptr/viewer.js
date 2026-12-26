@@ -1,16 +1,21 @@
 import * as T from '../three.module.min.js';
 import { create } from './stage.js';
 import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=4';
+import {
+  activeFocalRaiders,
+  activeNoteAt,
+  activeSubtitle,
+  buildTransitionInfo,
+  computeAutoDirectorView,
+  fmtClock,
+  resolveBattleTime,
+  syntheticCastAt,
+} from './director.js?v=1';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const WIDTH = 1280, HEIGHT = 720;
 const JOBS = ['坦克', '近战', '远程', '治疗'];
 const compact = () => matchMedia('(pointer: coarse)').matches || innerWidth < 768;
-
-const fmtClock = ms => {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
-};
 
 function scanStageScene(scene, D, art, worldStart, worldEnd, npcStart, npcCount, mechStart) {
   const voxelArena = [];
@@ -48,46 +53,6 @@ function scanStageScene(scene, D, art, worldStart, worldEnd, npcStart, npcCount,
   return { voxelArena, npcGroups, cannonEntries };
 }
 
-function resolveBattleTime(data, boss, mode, chapterIdx, mediaTime) {
-  const rows = boss.rows || [];
-  if (mode === 1 && data.实战) {
-    const D = data.实战;
-    const maxMs = D.duration || (boss.times?.[1] ? boss.times[1] * 1000 : 1e9);
-    const tMs = clamp(mediaTime * 1000, 0, maxMs);
-    let idx = rows.findLastIndex(r => r.s != null && r.s <= mediaTime + 0.001);
-    if (idx < 0) idx = chapterIdx;
-    return { kind: '实战', D, tMs, idx: clamp(idx, 0, Math.max(0, rows.length - 1)) };
-  }
-  let idx = rows.findIndex(r => mediaTime < r.b - 0.0003);
-  if (idx < 0) idx = clamp(chapterIdx, 0, Math.max(0, rows.length - 1));
-  const r = rows[idx] || rows[0];
-  const packRow = data.rows?.[idx];
-  const frac = r && r.b > r.a ? clamp((mediaTime - r.a) / (r.b - r.a), 0, 1) : 0;
-
-  if (packRow?.实战?.length && data.实战) {
-    const spans = packRow.实战;
-    const total = spans.reduce((acc, [lo, hi]) => acc + Math.max(1, hi - lo), 0);
-    let rem = frac * total;
-    let tMs = spans[0][0];
-    for (let i = 0; i < spans.length; i++) {
-      const [lo, hi] = spans[i];
-      const len = Math.max(1, hi - lo);
-      if (rem <= len || i === spans.length - 1) {
-        tMs = lo + clamp(rem, 0, len);
-        break;
-      }
-      rem -= len;
-    }
-    return { kind: '实战', D: data.实战, tMs, idx };
-  }
-
-  const D = data.推演 || data.实战;
-  const chapters = D?.chapters || [];
-  const match = chapters.find(c => packRow?.技能 && c[2] === packRow.技能) || chapters[idx] || chapters[0];
-  const tMs = match ? match[0] + frac * Math.max(0, match[1] - match[0]) : clamp(mediaTime * 1000, 0, D?.duration || 60000);
-  return { kind: D === data.推演 ? '推演' : '实战', D, tMs, idx };
-}
-
 export function mount(host, {
   boss,
   journalDifficulty,
@@ -117,7 +82,7 @@ export function mount(host, {
     <canvas class="raid3d-hud" width="${WIDTH}" height="${HEIGHT}" aria-hidden="true"></canvas>
     <div class="raid3d-tools" role="group" aria-label="镜头与视角">
       <select aria-label="视角选择" title="切换视角或跟随队员">
-        <option value="auto">团队全景</option>
+        <option value="auto">智能导播</option>
         <option value="wow">魔兽过肩</option>
       </select>
       <button type="button" data-practice title="进入魔兽操作机制练习">机制练习</button>
@@ -161,6 +126,14 @@ export function mount(host, {
   let lastPitch = 0.86;
   let lastDist = 56;
   let selectedTarget = { kind: 'npc', index: 0 };
+  const autoTarget = new T.Vector3(0, 1.4, 0);
+  let autoYaw = 0;
+  let autoPitch = 0.82;
+  let autoDist = 56;
+  let autoCamReady = false;
+  let prevActiveIdx = -1;
+  let prevBattleMs = -1;
+  const projVec = new T.Vector3();
 
   // 按需缓存 实战 / 推演 两套场景，共享 WebGL 上下文与 GLB 缓存。
   const stages = new Map();
@@ -290,46 +263,203 @@ export function mount(host, {
     if (!raf) raf = requestAnimationFrame(tick);
   }
 
-  function drawHud(st, tMs, poses, G, activeIdx, activeCast) {
+  function drawUnitBadges(st, tMs, poses, activeCast) {
+    const D = st.D;
+    const used = [];
+    const reserve = (cx, cy, hw, hh) => {
+      if (used.some(([u, v, dx, dy]) => Math.abs(cx - u) < dx + hw + 4 && Math.abs(cy - v) < dy + hh + 4)) return false;
+      used.push([cx, cy, hw, hh]);
+      return true;
+    };
+    const project = (x, y, z) => {
+      projVec.set(x, y, z).project(camera);
+      if (projVec.z < -1 || projVec.z > 1 || Math.abs(projVec.x) > 0.98 || Math.abs(projVec.y) > 0.96) return null;
+      return {
+        x: (1 + projVec.x) * WIDTH * 0.5,
+        y: (1 - projVec.y) * HEIGHT * 0.5,
+      };
+    };
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // 1) 活跃小怪头顶血条名牌（排除主首领 index=0）
+    for (let i = 1; i < st.npcGroups.length; i++) {
+      const g = st.npcGroups[i];
+      if (!g?.root?.visible) continue;
+      const p = st.art.unit(i + 30, tMs);
+      if (!p || p.stale || p.hp <= 0) continue;
+      const scr = project(g.root.position.x, 3.8, g.root.position.z);
+      if (!scr || scr.y < 64 || scr.y > 570) continue;
+      const name = g.label || '敌方';
+      ctx.font = '600 13px "Microsoft YaHei", sans-serif';
+      const bw = clamp(ctx.measureText(name).width + 26, 68, 168);
+      const bh = 22;
+      const cx = clamp(scr.x, bw * 0.5 + 8, WIDTH - bw * 0.5 - 8);
+      const cy = clamp(scr.y - 14, 72, 560);
+      if (!reserve(cx, cy, bw * 0.5, bh * 0.5)) continue;
+      const hue = g.role === 1 ? '#ff9f43' : '#ff6b6b';
+      ctx.fillStyle = '#09111ce0';
+      ctx.fillRect(cx - bw * 0.5, cy - bh * 0.5, bw, bh);
+      ctx.fillStyle = '#3b1e28';
+      ctx.fillRect(cx - bw * 0.5, cy + bh * 0.5 - 4, bw, 4);
+      ctx.fillStyle = hue;
+      ctx.fillRect(cx - bw * 0.5, cy + bh * 0.5 - 4, bw * clamp(p.hp / 100, 0, 1), 4);
+      ctx.fillStyle = '#ffeed6';
+      ctx.fillText(name, cx, cy - 2, bw - 10);
+    }
+
+    // 2) 坦克头顶盾标（识别主副坦与换坦）
+    const tanks = Array.isArray(D.tanks) ? D.tanks : [];
+    for (const id of tanks) {
+      const p = poses[id];
+      if (!p || p.stale || p.hp <= 0) continue;
+      const scr = project(p.x, 3.1, p.z);
+      if (!scr || scr.y < 64 || scr.y > 580) continue;
+      const isCastTarget = activeCast && activeCast[3] === id;
+      const cx = clamp(scr.x, 22, WIDTH - 22);
+      const cy = clamp(scr.y - 16, 72, 568);
+      if (!reserve(cx, cy, 18, 13)) continue;
+      const rim = isCastTarget ? '#ff8b5c' : '#74d6ff';
+      ctx.fillStyle = isCastTarget ? '#7c2116e6' : '#0b2d52e6';
+      ctx.beginPath();
+      ctx.roundRect(cx - 17, cy - 11, 34, 22, 6);
+      ctx.fill();
+      ctx.strokeStyle = rim;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.font = '700 12px "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = isCastTarget ? '#fff0c2' : '#e4f8ff';
+      ctx.fillText('坦', cx, cy + 0.5);
+    }
+
+    // 3) 当前点名 / 弹药搬运目标头标
+    const focal = activeFocalRaiders(D, tMs, 6);
+    for (const item of focal) {
+      const p = poses[item.id];
+      if (!p || p.stale || p.hp <= 0) continue;
+      const scr = project(p.x, 3.2, p.z);
+      if (!scr || scr.y < 64 || scr.y > 580) continue;
+      const shortTag = item.kind.length > 6 ? item.kind.slice(0, 6) : item.kind;
+      ctx.font = '600 12px "Microsoft YaHei", sans-serif';
+      const bw = clamp(ctx.measureText(shortTag).width + 18, 46, 112);
+      const cx = clamp(scr.x, bw * 0.5 + 8, WIDTH - bw * 0.5 - 8);
+      const cy = clamp(scr.y - 18, 72, 566);
+      if (!reserve(cx, cy, bw * 0.5, 11)) continue;
+      ctx.fillStyle = '#11101de6';
+      ctx.beginPath();
+      ctx.roundRect(cx - bw * 0.5, cy - 10, bw, 20, 5);
+      ctx.fill();
+      ctx.strokeStyle = item.color;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#fff5e4';
+      ctx.fillText(shortTag, cx, cy + 0.5, bw - 8);
+    }
+    ctx.restore();
+  }
+
+  function drawHud(st, tMs, poses, G, activeIdx, activeCast, frac, mediaTime) {
     const D = st.D;
     ctx.clearRect(0, 0, WIDTH, HEIGHT);
     try {
       st.art.eggChart?.(ctx, WIDTH, HEIGHT, poses, G, camera);
     } catch {}
 
+    drawUnitBadges(st, tMs, poses, activeCast);
+
     const bar = (x, y, w, h, fill) => {
       ctx.fillStyle = fill;
       ctx.fillRect(x, y, w, h);
     };
-    const label = (text, x, y, size, fill, align = 'left') => {
+    const label = (text, x, y, size, fill, align = 'left', maxWidth) => {
       ctx.font = `600 ${size}px "Microsoft YaHei", sans-serif`;
       ctx.fillStyle = fill;
       ctx.textAlign = align;
       ctx.textBaseline = 'middle';
-      ctx.fillText(text, x, y);
+      if (maxWidth) ctx.fillText(text, x, y, maxWidth);
+      else ctx.fillText(text, x, y);
     };
 
-    // 顶部信息栏（对齐 12.1 player.js 风格）
+    const activeRow = boss.rows?.[activeIdx];
+    const isSim = st.kind === '推演';
+
+    // 顶部信息栏（对齐 12.1 player.js 风格，区分实战日志与手册推演）
     bar(0, 0, WIDTH, 56, '#07111edd');
     const viewLabel = panned
       ? '自由平移'
       : camMode === 'auto'
-        ? (customCam ? '自由环视' : '团队全景')
+        ? (customCam ? '自由环视' : '智能导播')
         : camMode === 'wow'
           ? '魔兽过肩'
           : `${JOBS[D.roles[camMode]] || '队员'} · ${camMode} 号`;
-    label(`${viewLabel} · ${st.kind === '推演' ? '手册推演' : '实战日志'}`, 22, 28, 19, '#87eacf');
+    label(`${viewLabel} · ${isSim ? '手册推演' : '实战日志'}`, 22, 28, 18, isSim ? '#6df2de' : '#87eacf');
 
-    const bossPose = poses[0];
-    const hp = clamp(bossPose?.hp ?? 100, 0, 100);
-    label(D.name || boss.label, 640, 21, 22, '#ffdc95', 'center');
-    bar(488, 40, 304, 6, '#49272d');
-    bar(488, 40, 3.04 * hp, 6, '#fc785d');
-    label(hp.toFixed(1) + '%', 804, 29, 17, '#ffe9da');
+    label(D.name || boss.label, 640, isSim ? 20 : 21, 22, '#ffdc95', 'center');
+    if (isSim) {
+      label('手册机制推演 · 站位与技能示意', 640, 42, 13, '#8be8dc', 'center');
+    } else {
+      const bossPose = poses[0];
+      const hp = clamp(bossPose?.hp ?? 100, 0, 100);
+      bar(488, 40, 304, 6, '#49272d');
+      bar(488, 40, 3.04 * hp, 6, '#fc785d');
+      label(hp.toFixed(1) + '%', 804, 29, 17, '#ffe9da');
+    }
 
-    const activeRow = boss.rows?.[activeIdx];
-    const rightText = `${activeRow?.phase || activeRow?.skill || ''} · ${fmtClock(tMs)}`;
-    label(rightText, 1256, 28, 18, '#f9dc95', 'right');
+    const totalChapters = boss.rows?.length || 0;
+    const rightText = isSim
+      ? `${activeRow?.phase || activeRow?.skill || ''} · 第 ${activeIdx + 1}/${totalChapters} 节`
+      : `${activeRow?.phase || activeRow?.skill || ''} · ${fmtClock(tMs)}`;
+    label(rightText, 1256, 28, 17, '#f9dc95', 'right', 360);
+
+    // 章节大跳或「实战→推演」切换过场提示横幅（每章前 2.4 秒淡出）
+    if (mode === 0 && activeRow) {
+      const trans = buildTransitionInfo(data, boss, activeIdx);
+      const elapsed = Math.max(0, mediaTime - activeRow.a);
+      if (trans && elapsed < 2.4) {
+        const alpha = clamp(Math.min(elapsed / 0.18, (2.4 - elapsed) / 0.45), 0, 1);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.font = '600 15px "Microsoft YaHei", sans-serif';
+        const pillText = `${trans.badge}  ${trans.text}`;
+        const tw = Math.min(680, ctx.measureText(pillText).width + 36);
+        const tx = (WIDTH - tw) * 0.5;
+        ctx.fillStyle = '#0a1626eb';
+        ctx.beginPath();
+        ctx.roundRect(tx, 64, tw, 32, 16);
+        ctx.fill();
+        ctx.strokeStyle = trans.accent;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        label(pillText, WIDTH * 0.5, 80, 15, '#fff5e0', 'center', tw - 24);
+        ctx.restore();
+      }
+    }
+
+    // 逐秒战术提示牌（恢复原版 D.notes，位于左上安全区，与顶部栏/目标框/读条条零重叠）
+    const note = activeNoteAt(D, tMs);
+    if (note && note.alpha > 0.02) {
+      ctx.save();
+      ctx.globalAlpha = note.alpha;
+      ctx.font = '600 16px "Microsoft YaHei", sans-serif';
+      const w1 = ctx.measureText(note.title).width;
+      ctx.font = '500 14px "Microsoft YaHei", sans-serif';
+      const w2 = note.detail ? ctx.measureText(note.detail).width : 0;
+      const cw = clamp(Math.max(w1, w2) + 34, 210, 440);
+      const ch = note.detail ? 54 : 34;
+      const cx = 20, cy = 68;
+      ctx.fillStyle = '#081322e6';
+      ctx.beginPath();
+      ctx.roundRect(cx, cy, cw, ch, 6);
+      ctx.fill();
+      bar(cx, cy + 5, 4, ch - 10, note.accent);
+      label(note.title, cx + 14, cy + (note.detail ? 18 : 17), 15, note.accent, 'left', cw - 24);
+      if (note.detail) {
+        label(note.detail, cx + 14, cy + 39, 13, '#edf4fc', 'left', cw - 24);
+      }
+      ctx.restore();
+    }
 
     // 目标框（选中非主首领或小怪/团员时展示魔兽目标卡片）
     if (selectedTarget && !(selectedTarget.kind === 'npc' && selectedTarget.index === 0)) {
@@ -354,29 +484,57 @@ export function mount(host, {
       bar(1024, 103, 2.22 * tHp, 6, tColor);
     }
 
-    // 首领读条框
+    // 首领读条框（实战用真实施法读条，推演模式用机制示意读条）
+    let castBar = null;
     if (activeCast && D.book?.[activeCast[2]]) {
       const [a, b, spellId] = activeCast;
-      const spellName = D.book[spellId][0];
-      const pct = clamp((tMs - a) / Math.max(1, b - a), 0, 1);
-      const left = Math.max(0, (b - tMs) / 1000).toFixed(1) + 's';
-      bar(445, 598, 390, 62, '#09131deb');
-      bar(445, 598, 4, 62, '#ffae42');
-      label('首领施法', 462, 616, 15, '#b8cbd9');
-      label(spellName, 462, 642, 21, '#ffd98e');
-      label(left, 820, 642, 18, '#ffffff', 'right');
-      bar(445, 657, 390 * pct, 3, '#ffae42');
+      castBar = {
+        tag: '首领施法',
+        name: D.book[spellId][0],
+        pct: clamp((tMs - a) / Math.max(1, b - a), 0, 1),
+        left: Math.max(0, (b - tMs) / 1000).toFixed(1) + 's',
+        accent: '#ffae42',
+      };
+    } else if (mode === 0) {
+      castBar = syntheticCastAt(st.kind, activeRow, frac);
+    }
+    if (castBar) {
+      bar(450, 582, 380, 56, '#09131deb');
+      bar(450, 582, 4, 56, castBar.accent);
+      label(castBar.tag, 466, 599, 14, '#b8cbd9');
+      label(castBar.name, 466, 622, 19, '#ffd98e', 'left', 270);
+      label(castBar.left, 816, 622, 17, '#ffffff', 'right');
+      bar(450, 635, 380 * castBar.pct, 3, castBar.accent);
     }
 
-    // 教学模式字幕条
-    if (mode === 0 && activeRow?.tip) {
-      const caption = `${activeRow.skill} · ${activeRow.tip}`;
-      ctx.save();
-      ctx.font = '600 22px "Microsoft YaHei", sans-serif';
-      const w = Math.min(WIDTH - 64, ctx.measureText(caption).width + 34);
-      bar((WIDTH - w) / 2, 668, w, 40, '#07111eee');
-      label(caption, WIDTH / 2, 688, 22, '#ffffff', 'center');
-      ctx.restore();
+    // 教学模式实时分句字幕条（按配音进度切分 say，彻底消除“技能 · 技能”复读）
+    if (mode === 0 && activeRow) {
+      const sub = activeSubtitle(activeRow, frac);
+      if (sub?.text) {
+        const tag = `${activeRow.skill}`;
+        ctx.save();
+        ctx.font = '600 15px "Microsoft YaHei", sans-serif';
+        const tagW = ctx.measureText(tag).width + 20;
+        ctx.font = '600 20px "Microsoft YaHei", sans-serif';
+        const textW = ctx.measureText(sub.text).width;
+        const totalW = Math.min(WIDTH - 52, tagW + textW + 44);
+        const boxX = (WIDTH - totalW) * 0.5;
+        const boxY = 652;
+        ctx.fillStyle = '#07111ef0';
+        ctx.beginPath();
+        ctx.roundRect(boxX, boxY, totalW, 48, 8);
+        ctx.fill();
+        ctx.fillStyle = '#241a10';
+        ctx.beginPath();
+        ctx.roundRect(boxX + 10, boxY + 10, tagW, 28, 5);
+        ctx.fill();
+        ctx.strokeStyle = '#e7b55a';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        label(tag, boxX + 10 + tagW * 0.5, boxY + 24, 14, '#ffd98e', 'center');
+        label(sub.text, boxX + 22 + tagW, boxY + 24, 20, '#ffffff', 'left', totalW - tagW - 34);
+        ctx.restore();
+      }
     }
   }
 
@@ -387,7 +545,7 @@ export function mount(host, {
 
     const mediaTime = Number.isFinite(media?.currentTime) ? media.currentTime : 0;
     const resolved = resolveBattleTime(data, boss, mode, chapter, mediaTime);
-    const { kind, D, tMs, idx: activeIdx } = resolved;
+    const { kind, D, tMs, idx: activeIdx, frac } = resolved;
 
     if (currentStage?.kind !== kind) {
       currentKind = kind;
@@ -475,15 +633,37 @@ export function mount(host, {
         camDist = 26;
       }
     } else {
-      targetX = bossPos.x * 0.25;
-      targetY = 1.2;
-      targetZ = bossPos.z * 0.25;
+      const desired = computeAutoDirectorView({
+        D,
+        kind: st.kind,
+        tMs,
+        poses,
+        npcGroups: st.npcGroups,
+        radius,
+      });
+      const jumped = !autoCamReady || activeIdx !== prevActiveIdx || Math.abs(tMs - prevBattleMs) > 6000;
+      const blend = jumped ? 1 : 1 - Math.exp(-dt * 4.2);
+      autoTarget.set(
+        autoTarget.x + (desired.x - autoTarget.x) * blend,
+        autoTarget.y + (desired.y - autoTarget.y) * blend,
+        autoTarget.z + (desired.z - autoTarget.z) * blend
+      );
+      autoYaw += (desired.yaw - autoYaw) * blend;
+      autoPitch += (desired.pitch - autoPitch) * blend;
+      autoDist += (desired.dist - autoDist) * blend;
+      autoCamReady = true;
+
+      targetX = autoTarget.x;
+      targetY = autoTarget.y;
+      targetZ = autoTarget.z;
       if (!customCam) {
-        camYaw = 0;
-        camPitch = 0.86;
-        camDist = clamp(radius * 1.48, 48, 96);
+        camYaw = autoYaw;
+        camPitch = autoPitch;
+        camDist = autoDist;
       }
     }
+    prevActiveIdx = activeIdx;
+    prevBattleMs = tMs;
 
     lastTarget.set(targetX, targetY, targetZ);
     lastYaw = camYaw;
@@ -539,7 +719,7 @@ export function mount(host, {
 
     renderer.render(st.scene, camera);
     const activeCast = st.art.cur?.(tMs, 0) || st.art.cur?.(tMs);
-    drawHud(st, tMs, poses, G, activeIdx, activeCast);
+    drawHud(st, tMs, poses, G, activeIdx, activeCast, frac, mediaTime);
   }
 
   function tick(now) {
@@ -694,6 +874,7 @@ export function mount(host, {
     camMode = 'auto';
     customCam = false;
     panned = false;
+    autoCamReady = false;
     selectedTarget = { kind: 'npc', index: 0 };
     viewSelect.value = 'auto';
     wake(350);
