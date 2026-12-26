@@ -1,5 +1,6 @@
 """团本回放独立入口、片源隔离与离线发布校验。"""
 
+import gzip
 import hashlib
 from io import BytesIO
 import json
@@ -193,6 +194,36 @@ class RaidReplaysTests(SimpleTestCase):
         self.assertNotContains(response, "first/heroic/78/lesson-")
         self.assertContains(response, "second/heroic/78/lesson-")
 
+    def test_ptr_training_spans_are_independent_of_video_cuts(self):
+        folder = Path(__file__).resolve().parents[2] / 'static/portal/raid3d/ptr'
+        total = live = past = 0
+        for group in raid_replays.catalog():
+            if not group.get('ptr'):
+                continue
+            for boss in group['bosses']:
+                key = f"{boss['k']}-{group['journalDifficulty']}"
+                pack = json.loads(gzip.decompress((folder / f'{key}.bin').read_bytes()))
+                self.assertEqual(len(pack['rows']), len(boss['rows']))
+                for row, item in zip(boss['rows'], pack['rows']):
+                    total += 1
+                    a, b = item['帧']
+                    self.assertAlmostEqual(a/30, row['a'], delta=.001)
+                    self.assertAlmostEqual(b/30, row['b'], delta=.001)
+                    if row['s'] is None:
+                        self.assertFalse(item['实战'])
+                        self.assertTrue(pack['推演']['sim'])
+                        continue
+                    live += 1
+                    spans = item['实战']
+                    past += spans[-1][1] > row['e'] * 1000 + 1
+                    for stamp in (item['锚点'], item.get('出手')):
+                        if stamp is not None:
+                            self.assertTrue(any(lo <= stamp <= hi for lo, hi in spans))
+                    if key == '2905-16' and item['章节'] == 3:
+                        self.assertEqual(spans, [[34000, 45170]])
+        self.assertEqual((total, live), (197, 134))
+        self.assertGreaterEqual(past, 100)
+
     def test_ptr_evidence_and_media(self):
         groups = [g for g in raid_replays.catalog() if g.get("ptr")]
         keys = set()
@@ -268,7 +299,8 @@ class RaidReplaysTests(SimpleTestCase):
                 self.assertEqual(page.evaluate("document.body.scrollWidth"), width)
                 page.locator(".entry").last.locator(".mythic").click()
                 self.assertIn("手册推演", page.inner_text("#evidence"))
-                for selector in ("#full", "#sync", "#practiceMode", "#renderMode"):
+                self.assertTrue(page.is_visible("#practiceMode"))
+                for selector in ("#full", "#sync", "#renderMode"):
                     self.assertFalse(page.is_visible(selector))
                 self.assertEqual(page.locator("#difficulty option:checked").inner_text(), "弹性史诗")
                 self.assertEqual(page.locator("#back").bounding_box()["x"], page.locator("#evidence").bounding_box()["x"])

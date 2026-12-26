@@ -131,7 +131,7 @@
   function contents() {
     // 连讲模式按职责突出分工，不再因某个技能没有个人提示而跳过转场。
     allowed = boss.rows.map((r, i) => i).filter(i =>
-      (!mode || boss.rows[i].s != null) && (boss.cycles || !role || boss.rows[i].acts[role - 1]));
+      (drill || !mode || boss.rows[i].s != null) && (boss.cycles || !role || boss.rows[i].acts[role - 1]));
     roleChips();
     const jump = $('#cycleJump');
     jump.hidden = !boss.cycles || !!(scene?.groups && role);
@@ -187,7 +187,7 @@
         '<button class="chapter' + (duty ? ' has-duty' : '') + '" data-i="' +
         i +
         '"><time>' +
-        fmt(begin(i)) +
+        (drill ? String(i+1).padStart(2,'0') : fmt(begin(i))) +
         '</time><span class="txt"><strong>' +
         escapeText(r.tip) +
         '</strong>' +
@@ -199,6 +199,7 @@
     lastPaint = -1;
   }
   function desc(force = false) {
+    if (drill) return;
     const r = row(),
       between = mode && (v.currentTime < r.s - 0.06 || v.currentTime >= r.e + 0.06);
     const key = idx + ' ' + between;
@@ -269,6 +270,7 @@
     $('#toggle').setAttribute('aria-label', '播放');
   }
   function play() {
+    if (drill) return;
     if (scene?.engine.dead || scene?.engine.picking || (savedRate !== null && v.ended)) return;
     if (ended || v.ended) {
       ended = false;
@@ -295,6 +297,7 @@
     if (location.hash !== fragment) history.replaceState({...history.state, role}, '', fragment);
   }
   function go(i, run = true) {
+    if (drill) return drill.select?.(i);
     if (savedRate !== null || scene?.engine.picking) return;
     scene?.engine.navigate();
     idx = i;
@@ -324,6 +327,7 @@
     if (j !== undefined) go(j);
   }
   function syncFrame() {
+    if (drill) return;
     if (scene?.engine.dead || v.readyState === 0 || v.seeking) return;
     const t = v.currentTime;
     if (!mode && !v.paused && repeat && t >= cycleEnd() - 0.003) {
@@ -454,7 +458,7 @@
     if ($('#pixelView')) setBtn('#pixelView', live && sceneStyle === 'pixel');
   }
   function syncModeButtons() {
-    const practicing = !!scene?.engine.practicing;
+    const practicing = !!drill || !!scene?.engine.practicing;
     setBtn('#teach', !practicing && !mode);
     setBtn('#full', !practicing && !!mode);
     if ($('#practiceMode')) setBtn('#practiceMode', practicing);
@@ -614,7 +618,63 @@
     syncModeButtons();
     if (!active) desc(true);
   }
+  let drill;
+  function leaveDrill(resume = true) {
+    if (!drill) return;
+    drill.controller.abort();
+    drill.node.remove();
+    const previous = drill;
+    drill = null;
+    role = previous.role;
+    syncModeButtons();
+    if (!resume) return;
+    contents();
+    desc(true);
+    if (previous.source === source && previous.run) play();
+  }
+  async function practicePTR() {
+    if (drill) return leaveDrill();
+    const run = playing();
+    if (source) source.run = false;
+    v.pause();
+    const node = document.createElement('div');
+    node.className = 'ptr-drill';
+    node.textContent = '正在准备练习…';
+    host.parentElement.append(node);
+    const controller = new AbortController();
+    const currentDrill = drill = {controller, node, role, run, source};
+    syncModeButtons();
+    try {
+      const module = await import(new URL('ptr/practice.js', new URL(host.dataset.module, location.href)));
+      if (controller.signal.aborted) return;
+      currentDrill.select = await module.mount(node, boss, current.journalDifficulty, idx, (i, job) => {
+        role = job + 1;
+        contents();
+        const r = boss.rows[i];
+        $('#context').textContent = r.skill;
+        $('#say').textContent = r.say;
+        $('#duties').replaceChildren(...r.acts.map((text,k) => {
+          const line = document.createElement('p');
+          line.textContent = roles[k+1]+' · '+text;
+          line.classList.toggle('selected',k === job);
+          return line;
+        }));
+        $('#lesson h2').textContent = role ? roles[role] + ' · 机制练习' : '选择练习职责';
+        $('.counter').textContent = (i+1)+' / '+boss.rows.length;
+        for (const item of list.querySelectorAll('.chapter')) {
+          item.setAttribute('aria-current', String(+item.dataset.i === i));
+          if (+item.dataset.i === i) list.scrollTop = item.offsetTop - 50;
+        }
+      }, leaveDrill, controller.signal);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      console.error(error);
+      node.textContent = '练习加载失败，点击返回观战';
+      node.onclick = () => leaveDrill();
+    }
+  }
   function destroyScene() {
+    leaveDrill(false);
     stopFilmVoice();
     cancelPreparation();
     clearTimeout(waitTimer);
@@ -944,7 +1004,7 @@
   }
   $('#liveView').onclick = () => mountScene('real3d');
   if ($('#pixelView')) $('#pixelView').onclick = () => mountScene('pixel');
-  if ($('#practiceMode')) $('#practiceMode').onclick = () => mountScene(sceneStyle, { openPicker: true, forceFull: true });
+  if ($('#practiceMode')) $('#practiceMode').onclick = () => current.ptr ? practicePTR() : mountScene(sceneStyle, { openPicker: true, forceFull: true });
   $('#filmView').onclick = () => {
     if (preparing) return leavePreparation();
     if (scene) returnToVideo();
@@ -1010,6 +1070,7 @@
   }
   // 教学有起始停帧和慢放，在两种片源之间按当前机制区间映射时间（视频与 3D 均支持自由切换）。
   function switchMode(to, chapter = false, { keepPractice = false } = {}) {
+    leaveDrill();
     if (savedRate !== null || !boss.films.lesson || (to && !boss.films.full)) return;
     const wasPracticing = !!scene?.engine.practicing;
     if (scene && !keepPractice && wasPracticing) scene.engine.exitPractice?.();
@@ -1221,7 +1282,7 @@
     $('#next span').textContent = boss.cycles ? '下一阶段' : '下一段';
     $('#loop span').textContent = boss.cycles ? '阶段循环' : '单段循环';
     $('#renderMode').hidden = !boss.live;
-    if ($('#practiceMode')) $('#practiceMode').hidden = !boss.live;
+    if ($('#practiceMode')) $('#practiceMode').hidden = !current.ptr && !boss.live;
     if (!scene) notice();
     const teaching = !!boss.films.lesson;
     mode = teaching ? Number(full && !!boss.films.full) : 1;
@@ -1443,6 +1504,7 @@
     const b = e.target.closest('button');
     if (!b) return;
     const index = +b.dataset.id;
+    if (drill) return drill.select?.(null, index-1);
     if (scene && scene.engine.practicing) scene.engine.pick(index ? index-1 : null);
     else setRole(index);
     scene?.engine.refreshRole?.();
@@ -1529,6 +1591,7 @@
   };
   movie.onclick = audio.onclick = $('.play').onclick = $('#toggle').onclick = toggle;
   onMedia('play', () => {
+    if (drill) return v.pause();
     if (!source || v.paused) return;
     if (scene && (scene.engine.dead || scene.engine.picking)) return v.pause();
     source.run = true;
@@ -1591,7 +1654,7 @@
   });
   onMedia('timeupdate', () => { if (!lesson.hidden) syncFrame(); });
   document.addEventListener('keydown', (e) => {
-    if ($('#filmOptions').open || lesson.hidden || e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
+    if (drill || $('#filmOptions').open || lesson.hidden || e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
     if (e.code === 'Escape' && !document.fullscreenElement && player.classList.contains('wide')) {
       wide(false);
       return;
