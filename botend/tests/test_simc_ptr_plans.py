@@ -2,7 +2,9 @@
 import json
 from types import SimpleNamespace as NS
 
+from django.db import connection
 from django.test import RequestFactory, TestCase
+from django.test.utils import CaptureQueriesContext
 
 from botend.dashboard.api.simc_resources import SimcTalentStringCandidatesAPIView
 from botend.dashboard.simc_reference_results import PublicationForm
@@ -84,6 +86,34 @@ class PtrPlansTests(TestCase):
         self.assertNotIn('alias_ids', candidates()[0])
         self.pub.talents.remove(current)
         self.assertFalse(candidates())
+
+    def test_workbench_checks_each_public_talent_spec_pair(self):
+        other = SimcReferencePublication.objects.create(
+            spec_key='shaman_elemental', use_ptr=True, is_published=True)
+        first = self.row('wcl_ptr:scene:1:first')
+        second = self.row('wcl_ptr:scene:2:second', 'second')
+        second.spec = other.spec_key
+        second.save(update_fields=['spec'])
+        wrong = self.row('wcl_ptr:scene:3:wrong')
+        self.pub.talents.add(first)
+        other.talents.add(first, second, wrong)
+
+        def candidates(spec=''):
+            request = RequestFactory().get('/', {'spec': spec, 'use_ptr': '1'})
+            request.user = NS(id=5)
+            rows = json.loads(SimcTalentStringCandidatesAPIView().get(request).content)['data']
+            self.assertFalse(any(row.get('alias_ids') for row in rows))
+            return [row['id'] for row in rows]
+
+        with CaptureQueriesContext(connection) as queries:
+            self.assertCountEqual(candidates(), [first.pk, second.pk])
+        sql = next(q['sql'] for q in queries if 'published_spec' in q['sql'])
+        self.assertNotRegex(sql, r'spec_key.\s*=\s*\(?[\w."`]+\.["`]spec["`]')
+        self.assertEqual(candidates(self.spec), [first.pk])
+        self.assertEqual(candidates(other.spec_key), [second.pk])
+        self.pub.is_published = False
+        self.pub.save(update_fields=['is_published'])
+        self.assertEqual(candidates(), [second.pk])
 
     def test_trial_never_takes_a_public_or_owned_slot(self):
         base = NS(config=NS(spec_key=self.spec), apl_id=None, talent=NS(hero_talent_names=['风暴使者']))

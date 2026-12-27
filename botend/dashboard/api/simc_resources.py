@@ -2303,14 +2303,19 @@ class SimcTalentStringCandidatesAPIView(DashboardPermissionRequiredMixin, View):
                 ~SimcTalentString.scene_candidates() |
                 models.Q(is_system=True, owner_user_id=None, system_key__startswith='wcl_ptr:scene:',
                          simcreferencepublication__is_published=True,
-                         simcreferencepublication__use_ptr=True,
-                         simcreferencepublication__spec_key=models.F('spec'))
-            ).distinct().exclude(models.Q(system_key__startswith='simc_upstream:') &
-                                         ~ptr_talents())
+                         simcreferencepublication__use_ptr=True)
+            ).annotate(
+                scene_candidate=SimcTalentString.scene_candidates(),
+                published_spec=models.F('simcreferencepublication__spec_key'),
+            ).exclude(models.Q(system_key__startswith='simc_upstream:') & ~ptr_talents())
         else:
             queryset = queryset.exclude(SimcTalentString.scene_candidates()).exclude(ptr_talents())
         if spec:
             queryset = queryset.filter(spec=spec)
+        if ptr:
+            # 旧库两列排序规则不同，逐条核对公开绑定后再按天赋去重。
+            queryset = {row.pk: row for row in queryset
+                        if not row.scene_candidate or row.published_spec == row.spec}.values()
         rows = apply_talent_display_names(list(queryset))
         if ptr:
             from botend.services import simc_ptr_plans as plans
