@@ -75,7 +75,68 @@ export function create(D) {
         'tint={[D.key]:0x152939', 'tint={2902:0x203447,2903:0x32233e,2904:0x43372b,2905:0x152939,2906:0x39323e,2907:0x152e30,2908:0x262442,2909:0x301e39,2910:0x3c3030')
     code += world.replace('of D.guns)', 'of D.guns||[])') + '\nreturn {world,zone}})();\n'
     for name, mode, cond in [('2902-16','实战','D.key===2902'), ('2909-16','推演','D.sim'), ('2908-15','实战','true')]:
-        code += 'if ('+cond+') {\n'+module(directory(name)/mode/'机制.js')
+        mech_src = module(directory(name)/mode/'机制.js')
+        if name == '2908-15':
+            # 2903 深渊冲撞/深渊突袭：落点锚定在固定地板坐标 unit(q, a)，并提前 2.3 秒刷出地板绿圈预警（不再贴着坦克脚下移动）。
+            old_fx = (
+                "  for(const [a,b,q,tag,source] of D.fx){\n"
+                "   if(t<a||t>b)continue;\n"
+                "   const f=(t-a)/Math.max(1,b-a),src=pos(source)||boss;\n"
+                "   const near=(r,angle)=>xy(src,r,angle);\n"
+                "   if(tag==='冲撞'){const dest=pos(q);if(dest)ring(dest,4,green,f);continue}"
+            )
+            new_fx = (
+                "  for(const [a,b,q,tag,source] of D.fx){\n"
+                "   if(tag==='冲撞'){\n"
+                "    const lead=2300;\n"
+                "    if(t<a-lead||t>b)continue;\n"
+                "    const spot=q>0&&q<31?unit(q,a):pos(q);\n"
+                "    if(!spot||spot.stale)continue;\n"
+                "    if(t<a){\n"
+                "     const u=(t-(a-lead))/lead;\n"
+                "     ring(spot,4.4,green,.92);\n"
+                "     ring(spot,Math.max(.8,4.4*(1-u*.72)),green,.88,2);\n"
+                "     line(boss,spot,hot,1.6,u,1.4);\n"
+                "    }else{\n"
+                "     const f=(t-a)/Math.max(1,b-a);\n"
+                "     ring(spot,4.4,green,1-f);\n"
+                "     wave(spot,11,hot,f);\n"
+                "    }\n"
+                "    continue\n"
+                "   }\n"
+                "   if(t<a||t>b)continue;\n"
+                "   const f=(t-a)/Math.max(1,b-a),src=pos(source)||boss;\n"
+                "   const near=(r,angle)=>xy(src,r,angle);"
+            )
+            assert old_fx in mech_src, 'stage.js 冲撞片段未匹配，请核对 2908-15/实战/机制.js'
+            mech_src = mech_src.replace(old_fx, new_fx, 1)
+
+            old_p2 = "  if(!D.sim){\n   if(K===2904){"
+            new_p2 = (
+                "  if(!D.sim){\n"
+                "   if(K===2903){\n"
+                "    for(const [a,b,q]of D.casts){\n"
+                "     if(q!==1309805||t<a||t>b+1200)continue;\n"
+                "     const hit=D.damage.find(([m,i,sp])=>sp===1309805&&Math.abs(m-b)<500&&i>0&&i<31);\n"
+                "     const spot=hit?unit(hit[1],hit[0]):null;\n"
+                "     if(!spot||spot.stale)continue;\n"
+                "     if(t<b){\n"
+                "      const u=(t-a)/Math.max(1,b-a);\n"
+                "      ring(spot,4.8,green,.92);\n"
+                "      ring(spot,Math.max(.8,4.8*(1-u*.72)),green,.88,2);\n"
+                "      line(boss,spot,hot,1.8,u,1.6);\n"
+                "     }else{\n"
+                "      const f=(t-b)/1200;\n"
+                "      ring(spot,4.8,green,1-f);\n"
+                "      wave(spot,13,hot,f);\n"
+                "     }\n"
+                "    }\n"
+                "   }\n"
+                "   if(K===2904){"
+            )
+            assert old_p2 in mech_src, 'stage.js 2904 片段未匹配，请核对 2908-15/实战/机制.js'
+            mech_src = mech_src.replace(old_p2, new_p2, 1)
+        code += 'if ('+cond+') {\n'+mech_src
         if name=='2902-16':
             code+='\nconst flights=flight;'
         else:
@@ -145,6 +206,12 @@ def _sync_chapter_notes(mode, d, sheet_rows, catalog_rows):
         if not isinstance(row, list) or len(row) < 5:
             continue
         a, b, title, detail, _col = row[:5]
+        # 2903 深渊冲撞事件提示牌：与地板提前 2.3s 绿圈预警对齐，修正旧“标记承伤队员”文案。
+        if d.get('key') == 2903 and isinstance(detail, str) and '绿圈标记承伤队员' in detail:
+            row[0] = max(0, a - 2000)
+            row[1] = a + 700
+            row[3] = '地板绿圈必有人接 · 躲开同侧喷发'
+            continue
         if title not in skill_set:
             continue
         if not isinstance(detail, str) or ('坦 · ' not in detail and '  /  ' not in detail):

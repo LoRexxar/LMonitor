@@ -1,5 +1,5 @@
 import * as T from '../three.module.min.js';
-import { create } from './stage.js';
+import { create } from './stage.js?v=2';
 import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=6';
 import {
   activeFocalRaiders,
@@ -1063,7 +1063,7 @@ export function mount(host, {
 
   const ready = (async () => {
     try {
-      const binKey = `${boss.k}-${journalDifficulty}.bin?v=3`;
+      const binKey = `${boss.k}-${journalDifficulty}.bin?v=4`;
       onProgress?.('正在加载 12.2 团本三维轨迹…');
       const res = await fetch(new URL(binKey, import.meta.url), { signal });
       if (!res.ok) throw new Error(`轨迹读取失败 (${res.status})`);

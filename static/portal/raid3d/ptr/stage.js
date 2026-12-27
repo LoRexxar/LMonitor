@@ -1343,10 +1343,26 @@ function mechanics(scene,mark){
    }
   }
   for(const [a,b,q,tag,source] of D.fx){
+   if(tag==='冲撞'){
+    const lead=2300;
+    if(t<a-lead||t>b)continue;
+    const spot=q>0&&q<31?unit(q,a):pos(q);
+    if(!spot||spot.stale)continue;
+    if(t<a){
+     const u=(t-(a-lead))/lead;
+     ring(spot,4.4,green,.92);
+     ring(spot,Math.max(.8,4.4*(1-u*.72)),green,.88,2);
+     line(boss,spot,hot,1.6,u,1.4);
+    }else{
+     const f=(t-a)/Math.max(1,b-a);
+     ring(spot,4.4,green,1-f);
+     wave(spot,11,hot,f);
+    }
+    continue
+   }
    if(t<a||t>b)continue;
    const f=(t-a)/Math.max(1,b-a),src=pos(source)||boss;
    const near=(r,angle)=>xy(src,r,angle);
-   if(tag==='冲撞'){const dest=pos(q);if(dest)ring(dest,4,green,f);continue}
    if(tag==='冲击'){wave(src,22,hot,f);continue}
    if(tag==='目标'){ring(pos(q),3,ice,f);continue}
    if(tag==='卸壳'){ring(pos(q),6,gold,1-f);continue}
@@ -1382,6 +1398,24 @@ function mechanics(scene,mark){
    const p=unit(i,m);wave(p,5,hot,(t-m)/710)
   }
   if(!D.sim){
+   if(K===2903){
+    for(const [a,b,q]of D.casts){
+     if(q!==1309805||t<a||t>b+1200)continue;
+     const hit=D.damage.find(([m,i,sp])=>sp===1309805&&Math.abs(m-b)<500&&i>0&&i<31);
+     const spot=hit?unit(hit[1],hit[0]):null;
+     if(!spot||spot.stale)continue;
+     if(t<b){
+      const u=(t-a)/Math.max(1,b-a);
+      ring(spot,4.8,green,.92);
+      ring(spot,Math.max(.8,4.8*(1-u*.72)),green,.88,2);
+      line(boss,spot,hot,1.8,u,1.6);
+     }else{
+      const f=(t-b)/1200;
+      ring(spot,4.8,green,1-f);
+      wave(spot,13,hot,f);
+     }
+    }
+   }
    if(K===2904){
     for(const [m,i,q,tag]of D.objEvents)if(m<=t&&t<m+1250&&q===1334389){
      const [,x,z]=D.objects[i][0];wave({x,z},6,hot,(t-m)/1250)
