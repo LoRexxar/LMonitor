@@ -38,26 +38,29 @@ export function resolveChapterWindow(row, packRow, data, idx) {
     const isExtended = durMs >= 13500;
 
     // 扩展因果长章（>13.5s）：不再硬拉一镜到底或飘进无关阶段，而是把镜头锁死在当前机制的核心窗口，
-    // 按自然战术慢放（约 0.62x–0.88x）循环演示 2–3 遍，确保解说每一秒画面都在演示当前机制。
+    // 按自然战术慢放（约 0.62x–0.92x）循环演示 2–3 遍，确保解说每一秒画面都在演示当前机制。
     if (isExtended) {
       let winLo = spanLo;
       let winHi = spanHi;
-      if (anchorAt !== null && castAt !== null && castAt > anchorAt + 500) {
-        // 明确有读条起止（如深渊领域 5s 读条、幻影回响 3s 读条、深渊突袭 6s 读条）：
-        // 紧贴“读条前 1.8s → 落地后 2.6s”，绝不越界切入下一个无关技能。
-        winLo = Math.max(spanLo, anchorAt - 1800);
-        winHi = Math.min(spanHi, castAt + 2600);
-      } else if (anchorAt !== null) {
-        // 无独立读条（如深渊冲撞连续砸拳）：保留提前 2.4s 地板绿圈预警到本波结束，上限 10.5s 保持紧凑。
-        winLo = Math.max(0, Math.min(spanLo, anchorAt - 2400));
-        winHi = Math.min(spanHi, winLo + 10500);
+      const spanDur = spanHi - spanLo;
+      // 如果章节取景本身已精确核定（<= 19s，如 2903 幻影回响 17s、蠕动的疯狂 14s、30%转阶段 13s、深渊突袭两拳 16s），
+      // 完整保留审定区间，不再用 castAt+2600 粗暴腰斩后续分身引导或第二拳！
+      if (spanDur > 19000) {
+        if (anchorAt !== null && castAt !== null && castAt > anchorAt + 500) {
+          winLo = Math.max(spanLo, anchorAt - 1800);
+          winHi = Math.min(spanHi, castAt + 2600);
+        } else if (anchorAt !== null) {
+          winLo = Math.max(0, Math.min(spanLo, anchorAt - 2400));
+          winHi = Math.min(spanHi, winLo + 13500);
+        }
       }
       if (winHi - winLo < 3200) {
         winHi = Math.min(maxDurMs, Math.max(spanHi, winLo + 4800));
       }
       const coreDur = Math.max(1500, winHi - winLo);
-      // 期望每遍慢放约 0.72x（单遍时长 ~ coreDur / 0.72），决定循环次数（1..3 遍）
-      const loops = clamp(Math.round(durMs / (coreDur / 0.72)), 1, 3);
+      // 期望每遍约 0.78x 慢放，长于 12s 的完整机制窗取 2 遍（约 0.85x–1.15x），短窗取 2–3 遍
+      const targetRate = coreDur >= 13000 ? 0.92 : 0.72;
+      const loops = clamp(Math.round(durMs / (coreDur / targetRate)), 1, 3);
       const passDurMs = durMs / loops;
       const playRate = coreDur / Math.max(1, passDurMs * 0.94);
       const safeFocus = clamp(focusMs, winLo + 120, Math.max(winLo + 240, winHi - 120));
@@ -668,8 +671,47 @@ export function resolveBossActionState(D, tMs, bossPos, poses, simChoreo = null)
     };
   }
 
-  // 3) 2903 深渊冲撞（无 CAST_START 记录但有 2.3s 蓄力举拳与砸拳结算）
+  // 3) 2903 专属状态：30% 转阶段中止的深渊领域起手信号 + 深渊冲撞蓄力砸拳
   if (D?.key === 2903 && !D?.sim) {
+    const abortSig = (D.signals || []).find(s => s[1] === 1306631 && s[3] === '起手');
+    if (abortSig) {
+      const a0 = abortSig[0];
+      const shatterAt = a0 + 4300;
+      if (tMs >= a0 && tMs < shatterAt) {
+        const tank = nearestLiveTank();
+        return {
+          anim: 'Cast',
+          isCasting: true,
+          isImpact: false,
+          facePoint: tank,
+          targetId: tank?.id ?? -1,
+          overheadCast: {
+            name: '深渊领域（即将中止）',
+            pct: clamp((tMs - a0) / 5000, 0, 0.86),
+            left: '30%',
+            accent: '#c084fc',
+            kind: 'cast',
+          },
+        };
+      }
+      if (tMs >= shatterAt && tMs < shatterAt + 1500) {
+        return {
+          anim: 'Attack',
+          isCasting: false,
+          isImpact: true,
+          facePoint: nearestLiveTank(),
+          targetId: -1,
+          overheadCast: {
+            name: '30% 转阶段 · 牢笼中止',
+            pct: 1,
+            left: '二阶段',
+            accent: '#fbbf24',
+            kind: 'cast',
+          },
+        };
+      }
+    }
+
     const impactSlam = fx.find(([a, b, q, tag]) => tag === '冲撞' && tMs >= a && tMs < Math.min(b, a + 900));
     if (impactSlam) {
       const [a, , q] = impactSlam;
@@ -741,26 +783,31 @@ export function resolve2903RealmState(D, tMs) {
   const damage = Array.isArray(D.damage) ? D.damage : [];
   const fx = Array.isArray(D.fx) ? D.fx : [];
 
-  // 检查是否正在读条「深渊领域」(1306631)：用于提前标出 10 码分摊进笼目标坦克
+  // 检查是否正在读条「深渊领域」(1306631) 或 30% 转阶段中止起手：用于提前标出 10 码分摊进笼目标坦克
   const activeDomainCast = casts.find(c => c[2] === 1306631 && c[0] <= tMs && tMs < c[1]);
+  const abortSig = (D.signals || []).find(s => s[1] === 1306631 && s[3] === '起手');
+  const activeAbortCast = abortSig && tMs >= abortSig[0] && tMs < abortSig[0] + 4300;
   let castingTankId = -1;
   if (activeDomainCast) {
     const [, b] = activeDomainCast;
     const hits = damage.filter(([m, uid, sp]) => sp === 1306631 && Math.abs(m - b) < 400 && uid > 0);
     const tHit = hits.find(h => (D.tanks || []).includes(h[1])) || hits[0];
     castingTankId = tHit ? tHit[1] : (D.tanks?.[0] ?? -1);
+  } else if (activeAbortCast) {
+    castingTankId = D.tanks?.[0] ?? -1;
   }
 
-  // 检查当前是否处于已开启的深渊牢笼内（每次 1306631 结算后 ~22s，直至本轮最后一拳深渊冲撞后 1.8s）
-  const prevDomain = casts.findLast(c => c[2] === 1306631 && c[1] <= tMs && tMs - c[1] < 24000);
+  // 检查当前是否处于已开启的深渊牢笼内（每次 1306631 结算后 ~24s，直至本轮最后一拳深渊冲撞后 1.8s）
+  const prevDomain = casts.findLast(c => c[2] === 1306631 && c[1] <= tMs && tMs - c[1] < 25000);
   if (!prevDomain) {
     return {
       cageActive: false,
-      castingDomain: Boolean(activeDomainCast),
+      castingDomain: Boolean(activeDomainCast || activeAbortCast),
+      abortingDomain: Boolean(activeAbortCast),
       castingTankId,
       innerIds: new Set(),
       cageCenter: null,
-      cageRadius: 15.5,
+      cageRadius: 16.5,
       remainingSec: 0,
     };
   }
@@ -772,11 +819,12 @@ export function resolve2903RealmState(D, tMs) {
   if (tMs > cageEnd) {
     return {
       cageActive: false,
-      castingDomain: Boolean(activeDomainCast),
+      castingDomain: Boolean(activeDomainCast || activeAbortCast),
+      abortingDomain: Boolean(activeAbortCast),
       castingTankId,
       innerIds: new Set(),
       cageCenter: null,
-      cageRadius: 15.5,
+      cageRadius: 16.5,
       remainingSec: 0,
     };
   }
@@ -785,16 +833,17 @@ export function resolve2903RealmState(D, tMs) {
       .filter(([m, uid, sp]) => sp === 1306631 && Math.abs(m - cageStart) < 400 && uid > 0 && uid < 31)
       .map(h => h[1])
   );
-  // 用进笼成员与首领的质心构造内场深渊牢笼范围中心
-  const bossPt = sampleTrackPoint(D.tracks?.[0], tMs);
+  // 锚定在牢笼开启瞬间 cageStart 的固定场地质心，避免圆顶随队员走位漂移
+  const bossPt = sampleTrackPoint(D.tracks?.[0], cageStart);
   let sx = bossPt ? bossPt.x : 0, sz = bossPt ? bossPt.z : 0, cnt = bossPt ? 1 : 0;
   for (const uid of innerIds) {
-    const pt = sampleTrackPoint(D.tracks?.[uid], tMs);
+    const pt = sampleTrackPoint(D.tracks?.[uid], cageStart);
     if (pt) { sx += pt.x; sz += pt.z; cnt++; }
   }
   return {
     cageActive: innerIds.size > 0,
-    castingDomain: Boolean(activeDomainCast),
+    castingDomain: Boolean(activeDomainCast || activeAbortCast),
+    abortingDomain: Boolean(activeAbortCast),
     castingTankId,
     innerIds,
     cageCenter: cnt > 0 ? { x: sx / cnt, z: sz / cnt } : bossPt,

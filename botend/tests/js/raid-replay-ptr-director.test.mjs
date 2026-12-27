@@ -105,7 +105,7 @@ test('全部 18 个 12.2 首领（197 章）教学时间轴单遍严格单调、
 
   assert.equal(totalChapters, 197);
   assert.equal(liveChapters, 134);
-  assert.ok(loopedChapters >= 16, `2903 扩展因果章应启用多遍循环慢放演示，实际=${loopedChapters}`);
+  assert.ok(loopedChapters >= 14, `2903 扩展因果章应启用多遍循环慢放演示，实际=${loopedChapters}`);
   assert.ok(maxRate <= 1.45, `异常高倍速: ${maxRate.toFixed(2)}x`);
   assert.ok(maxDesyncSec <= 0.35, `亮点最大错位过大: ${maxDesyncSec.toFixed(2)}s`);
 });
@@ -344,4 +344,12 @@ test('首领动作/面向编排、头顶技能读条、2903 内外场识别与�
   const tank13P2 = raid271.members.find(m => m.id === 13);
   assert.ok(tank13P2.hitIntensity > 0.5, '命中瞬间团队框体应有受击红闪');
   assert.ok(tank13P2.auras.some(a => a.short === '易'), '吃深渊突袭后应显示 200% 易伤 Debuff 图标');
+
+  // 5) 独立审阅回归断言：H ch[4]=蠕动的疯狂、H ch[6]=转阶段·湮灭终局、无「未核实施法结算」调试文案、252s 30% 中止可识别
+  assert.equal(b2903.boss.rows[4].skill, '蠕动的疯狂');
+  assert.equal(b2903.boss.rows[6].skill, '转阶段 · 湮灭终局');
+  assert.ok(!D.notes.some(n => String(n[3] || '').includes('未核实施法结算')), '不应残留旧调试提示牌');
+  const p254 = posesAt(254000);
+  const actAbort = resolveBossActionState(D, 254000, p254[0], p254);
+  assert.ok(actAbort.isCasting && actAbort.overheadCast?.name.includes('即将中止'));
 });

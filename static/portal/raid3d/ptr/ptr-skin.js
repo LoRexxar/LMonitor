@@ -2,7 +2,7 @@ import * as THREE from '../three.module.min.js';
 import { GLTFLoader } from '../GLTFLoader.js';
 import * as SkeletonUtils from '../SkeletonUtils.js';
 import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes } from '../models.js?v=live27';
-import { resolveBossActionState, resolveSimChoreography } from './director.js?v=6';
+import { resolve2903RealmState, resolveBossActionState, resolveSimChoreography } from './director.js?v=7';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -756,6 +756,447 @@ function createSpectralEcho(gltf, glowTex) {
   aura.scale.set(5.2, 5.2, 1);
   root.add(model, aura);
   return root;
+}
+
+// 2903 凯瑟雷扎尔专属实景 3D 机制套件（零占用 zones[128] 通用池）：
+// ① 场地外围「虚空束缚」光幕边界；②「蠕动的疯狂」边缘滚入宝珠 + 10 分钟「吞噬之怖」黑水池 + 史诗游荡黑水；
+// ③「幻影之怒」爆发 + 4 个真实骨骼虚空分身「幻影回响」+ 锁定持续致命激光「幻影湮灭」扫清分身；
+// ④「深渊领域」立体暗紫牢笼圆顶 + 30% 转阶段中止碎裂。
+function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
+  const root = new THREE.Group();
+  if (D?.key !== 2903 || D?.sim) return { root, update() {} };
+
+  const arenaR = (D.map?.radius || 52) - 1.2;
+  const isMythic = (D.damage || []).some(e => e[2] === 1325041);
+
+  const samplePos = (uid, tMs) => {
+    const tr = D.tracks?.[uid];
+    if (!Array.isArray(tr) || !tr.length) return null;
+    if (tMs <= tr[0][0]) return { x: -tr[0][2], z: tr[0][1] };
+    const last = tr[tr.length - 1];
+    if (tMs >= last[0]) return { x: -last[2], z: last[1] };
+    let lo = 0, hi = tr.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tr[mid][0] <= tMs) lo = mid;
+      else hi = mid;
+    }
+    const a = tr[lo], b = tr[hi];
+    const f = (tMs - a[0]) / Math.max(1, b[0] - a[0]);
+    return { x: -(a[2] + (b[2] - a[2]) * f), z: a[1] + (b[1] - a[1]) * f };
+  };
+
+  // 1) 场地外缘「虚空束缚」半透明虚空边界环
+  const wallGeo = new THREE.CylinderGeometry(arenaR, arenaR, 2.8, 64, 1, true);
+  const wallMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: vfxTime },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+    `,
+    fragmentShader: `
+      varying vec2 vUv;
+      uniform float uTime;
+      void main() {
+        float w1 = 0.5 + 0.5 * sin(vUv.x * 48.0 + uTime * 2.2);
+        float w2 = 0.5 + 0.5 * sin(vUv.x * 96.0 - uTime * 3.6 + vUv.y * 5.0);
+        float fade = smoothstep(1.0, 0.05, vUv.y);
+        float baseRim = smoothstep(0.24, 0.0, vUv.y);
+        vec3 col = mix(vec3(0.28, 0.07, 0.48), vec3(0.76, 0.36, 1.0), baseRim * 0.75 + w1 * w2 * 0.45);
+        float alpha = clamp((fade * 0.24 + baseRim * 0.42 + w1 * w2 * fade * 0.16), 0.0, 0.62);
+        gl_FragColor = vec4(col, alpha);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+  const boundaryWall = new THREE.Mesh(wallGeo, wallMat);
+  boundaryWall.position.y = 1.4;
+  boundaryWall.renderOrder = 3;
+  root.add(boundaryWall);
+
+  // 2) 预处理全部「蠕动的疯狂」(1305273) 滚入宝珠与 10 分钟「吞噬之怖」黑水记录
+  const orbEvents = [];
+  for (const m of D.marks || []) {
+    if (m[2] !== 1305273 || m[3] <= 0) continue;
+    const [a, b, , uid] = m;
+    const hitP = samplePos(uid, a);
+    const dropP = samplePos(uid, b);
+    if (!hitP || !dropP) continue;
+    const dist = Math.hypot(hitP.x, hitP.z);
+    const ang = dist > 1 ? Math.atan2(hitP.z, hitP.x) : (uid * 1.17);
+    const spawnP = { x: Math.cos(ang) * (arenaR - 1.5), z: Math.sin(ang) * (arenaR - 1.5) };
+    orbEvents.push({ a, b, uid, spawnP, hitP, dropP, ang });
+  }
+
+  // 滚入疯狂宝珠池（16 颗）
+  const orbGeo = new THREE.SphereGeometry(0.95, 14, 10);
+  const orbMat = createWowOrbMaterial(vfxTime);
+  orbMat.uniforms.uColor.value.setHex(0xb84cff);
+  const orbPool = Array.from({ length: 16 }, () => {
+    const g = new THREE.Group();
+    const sphere = new THREE.Mesh(orbGeo, orbMat);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xc86bff, transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    halo.scale.set(4.4, 4.4, 1);
+    g.add(sphere, halo);
+    g.visible = false;
+    root.add(g);
+    return g;
+  });
+
+  // 10 分钟静态「吞噬之怖」黑水池（96 滩，独立暗紫翻涌着色器，绝不挤占 zones[128]）
+  const puddleGeo = new THREE.CircleGeometry(1, 24).rotateX(-Math.PI / 2);
+  const puddleMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: vfxTime },
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() { vUv = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+    `,
+    fragmentShader: `
+      varying vec2 vUv;
+      uniform float uTime;
+      void main() {
+        float r = length(vUv);
+        if (r > 1.0) discard;
+        float sw = 0.5 + 0.5 * sin(vUv.x * 7.0 + uTime * 1.6) * cos(vUv.y * 7.0 - uTime * 1.3);
+        float rim = exp(-abs(r - 0.88) * 18.0);
+        float body = smoothstep(1.0, 0.65, r);
+        vec3 core = mix(vec3(0.05, 0.02, 0.11), vec3(0.24, 0.06, 0.36), sw * 0.75);
+        vec3 col = mix(core, vec3(0.72, 0.28, 0.98), rim * 0.85);
+        float alpha = clamp(body * 0.84 + rim * 0.75, 0.0, 0.92);
+        gl_FragColor = vec4(col, alpha);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+  const puddlePool = Array.from({ length: Math.min(96, Math.max(1, orbEvents.length)) }, () => {
+    const mesh = new THREE.Mesh(puddleGeo, puddleMat);
+    mesh.position.y = 0.065;
+    mesh.renderOrder = 2;
+    mesh.visible = false;
+    root.add(mesh);
+    return mesh;
+  });
+
+  // 史诗专属：游荡的吞噬之怖黑水（最多 8 团，带外圈暗红紫流光清晰区分静态黑水）
+  const wanderMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: vfxTime },
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() { vUv = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+    `,
+    fragmentShader: `
+      varying vec2 vUv;
+      uniform float uTime;
+      void main() {
+        float r = length(vUv);
+        if (r > 1.0) discard;
+        float a = atan(vUv.y, vUv.x);
+        float swirl = 0.5 + 0.5 * sin(a * 4.0 + r * 8.0 - uTime * 4.2);
+        float rim = exp(-abs(r - 0.90) * 16.0);
+        vec3 col = mix(vec3(0.11, 0.02, 0.18), vec3(0.96, 0.26, 0.72), swirl * 0.52 + rim * 0.85);
+        float alpha = clamp(smoothstep(1.0, 0.55, r) * 0.82 + rim * 0.9, 0.0, 0.94);
+        gl_FragColor = vec4(col, alpha);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+  const wanderPool = isMythic ? Array.from({ length: 8 }, () => {
+    const g = new THREE.Group();
+    const disk = new THREE.Mesh(puddleGeo, wanderMat);
+    disk.position.y = 0.095;
+    disk.scale.setScalar(3.3);
+    disk.renderOrder = 3;
+    const wisp = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xf43f97, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    wisp.position.y = 1.2;
+    wisp.scale.set(5.4, 5.4, 1);
+    g.add(disk, wisp);
+    g.visible = false;
+    root.add(g);
+    return g;
+  }) : [];
+
+  // 3)「幻影回响」4 个真实虚空分身（复用 boss_kethrezar.glb 幽灵材质）+ 锁定瞄准线 + 高饱和持续激光「幻影湮灭」+ 分身消散爆裂环
+  const echoWindows = (D.casts || [])
+    .filter(c => c[2] === 1307759)
+    .map((c, idx) => ({ start: c[1], end: c[1] + 13500, seed: idx + 1, p2: false }));
+  if (isMythic) {
+    // 史诗二阶段继续刷新幻影回响（对应 M ch[7] & M ch[8]）
+    echoWindows.push({ start: 207500, end: 221000, seed: 3, p2: true });
+    echoWindows.push({ start: 258500, end: 272500, seed: 4, p2: true });
+  }
+
+  const cloneGhostMat = new THREE.MeshStandardMaterial({
+    color: 0xa855f7,
+    emissive: 0x7e22ce,
+    emissiveIntensity: 1.35,
+    transparent: true,
+    opacity: 0.72,
+    roughness: 0.25,
+    metalness: 0.15,
+    depthWrite: false,
+  });
+  const cloneActors = Array.from({ length: 4 }, () => {
+    const g = new THREE.Group();
+    if (bossGltf) {
+      const m = SkeletonUtils.clone(bossGltf.scene);
+      m.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(m);
+      const sz = new THREE.Vector3();
+      box.getSize(sz);
+      const sc = 9.4 / Math.max(0.1, sz.y);
+      m.scale.setScalar(sc);
+      m.position.y = -box.min.y * sc;
+      m.traverse(o => {
+        if (!o.isMesh) return;
+        o.material = cloneGhostMat;
+        o.frustumCulled = false;
+        o.renderOrder = 5;
+      });
+      g.add(m);
+    }
+    const baseRing = new THREE.Mesh(
+      new THREE.RingGeometry(2.6, 3.3, 32).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.78, side: THREE.DoubleSide, depthWrite: false })
+    );
+    baseRing.position.y = 0.14;
+    const aura = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xc084fc, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    aura.position.y = 4.6;
+    aura.scale.set(10.5, 10.5, 1);
+    g.add(baseRing, aura);
+    g.visible = false;
+    root.add(g);
+    return { g, baseRing, aura };
+  });
+
+  // 幻影湮灭激光（2 条瞄准细线 + 2 条高饱和持续致命激光 uMode=0）
+  const beamGeo = new THREE.CylinderGeometry(0.42, 0.42, 1, 14, 1, true).rotateX(Math.PI / 2);
+  const echoBeams = Array.from({ length: 2 }, () => {
+    const aimMat = new THREE.MeshBasicMaterial({ color: 0xff5a7e, transparent: true, opacity: 0.65, depthWrite: false });
+    const aimMesh = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 1), aimMat);
+    aimMesh.visible = false;
+    const fireMat = createWowBeamMaterial(vfxTime);
+    fireMat.uniforms.uColor.value.setHex(0xe838ff);
+    fireMat.uniforms.uMode.value = 0.0;
+    const fireMesh = new THREE.Mesh(beamGeo, fireMat);
+    fireMesh.renderOrder = 6;
+    fireMesh.visible = false;
+    root.add(aimMesh, fireMesh);
+    return { aimMesh, aimMat, fireMesh, fireMat };
+  });
+
+  // 幻影之怒爆发波 + 分身被射线清除爆裂环（3 个）
+  const burstRings = Array.from({ length: 3 }, (_, idx) => {
+    const mesh = new THREE.Mesh(
+      new THREE.RingGeometry(0.76, 1.0, 48).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({
+        color: idx === 0 ? 0xf59e0b : 0xf0abfc,
+        transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending,
+      })
+    );
+    mesh.position.y = 0.25;
+    mesh.visible = false;
+    root.add(mesh);
+    return mesh;
+  });
+
+  // 4) 深渊领域立体暗紫半圆牢笼光罩 + 30% 转阶段碎裂环
+  const domeMat = createWowShieldMaterial(vfxTime);
+  domeMat.uniforms.uColor.value.setHex(0x8b5cf6);
+  const cageDome = new THREE.Mesh(new THREE.SphereGeometry(1, 36, 18, 0, Math.PI * 2, 0, Math.PI * 0.5), domeMat);
+  cageDome.position.y = 0.06;
+  cageDome.visible = false;
+  root.add(cageDome);
+
+  const abortSig = (D.signals || []).find(s => s[1] === 1306631 && s[3] === '起手');
+  const abortStart = abortSig ? abortSig[0] : -1;
+  const abortShatterAt = abortStart > 0 ? abortStart + 4300 : -1;
+
+  function placeBeam(mesh, ax, az, bx, bz, height, thick) {
+    const dx = bx - ax, dz = bz - az;
+    const len = Math.max(0.5, Math.hypot(dx, dz));
+    mesh.position.set(ax + dx * 0.5, height, az + dz * 0.5);
+    mesh.rotation.set(0, Math.atan2(dx, dz), 0);
+    mesh.scale.set(thick, thick, len);
+    mesh.visible = true;
+  }
+
+  return {
+    root,
+    update(simTime, poses, realm) {
+      // A) 滚入疯狂宝珠（a-4200 .. a）与 10 分钟静态黑水（b .. b+600000）
+      let orbIdx = 0;
+      let pudIdx = 0;
+      const recentDrops = [];
+      for (let i = 0; i < orbEvents.length; i++) {
+        const ev = orbEvents[i];
+        if (simTime >= ev.a - 4200 && simTime < ev.a && orbIdx < orbPool.length) {
+          const u = clamp((simTime - (ev.a - 4200)) / 4200, 0, 1);
+          const orb = orbPool[orbIdx++];
+          orb.visible = true;
+          orb.position.set(
+            ev.spawnP.x + (ev.hitP.x - ev.spawnP.x) * u,
+            1.35 + 0.25 * Math.sin(u * 12.0 + i),
+            ev.spawnP.z + (ev.hitP.z - ev.spawnP.z) * u
+          );
+          orb.scale.setScalar(0.85 + 0.25 * u);
+        }
+        if (simTime >= ev.b && simTime < ev.b + 600000 && pudIdx < puddlePool.length) {
+          const pm = puddlePool[pudIdx++];
+          pm.visible = true;
+          const fadeIn = clamp((simTime - ev.b) / 450, 0.2, 1);
+          pm.position.set(ev.dropP.x, 0.065 + (i % 5) * 0.002, ev.dropP.z);
+          pm.scale.setScalar((3.1 + (i % 3) * 0.42) * fadeIn);
+          recentDrops.push(ev);
+        }
+      }
+      for (let i = orbIdx; i < orbPool.length; i++) orbPool[i].visible = false;
+      for (let i = pudIdx; i < puddlePool.length; i++) puddlePool[i].visible = false;
+
+      // B) 史诗游荡黑水（取最近已落水的 8 处生成后缓慢在场内巡游）
+      if (wanderPool.length) {
+        const activeDrops = recentDrops.slice(-wanderPool.length);
+        for (let i = 0; i < wanderPool.length; i++) {
+          const wg = wanderPool[i];
+          if (i >= activeDrops.length) {
+            wg.visible = false;
+            continue;
+          }
+          const ev = activeDrops[i];
+          const ageSec = (simTime - ev.b) * 0.001;
+          const baseAng = Math.atan2(ev.dropP.z, ev.dropP.x);
+          const orbitAng = baseAng + (i % 2 ? 1 : -1) * ageSec * 0.14;
+          const orbitR = clamp(19 + 14 * Math.sin(ageSec * 0.23 + i * 1.4), 13, arenaR - 6);
+          wg.visible = true;
+          wg.position.set(Math.cos(orbitAng) * orbitR, 0, Math.sin(orbitAng) * orbitR);
+        }
+      }
+
+      // C) 幻影之怒 + 4 个真实幻影回响分身 + 持续致命激光扫清分身
+      const ew = echoWindows.find(w => simTime >= w.start && simTime <= w.end);
+      for (const br of burstRings) br.visible = false;
+      for (const eb of echoBeams) { eb.aimMesh.visible = false; eb.fireMesh.visible = false; }
+
+      if (!ew) {
+        for (const ca of cloneActors) ca.g.visible = false;
+      } else {
+        const age = simTime - ew.start;
+        // 0..1.4s: 幻影之怒全团冲击波
+        if (!ew.p2 && age < 1400) {
+          const bf = age / 1400;
+          const bossP = poses?.[0] || { x: 0, z: 0 };
+          burstRings[0].visible = true;
+          burstRings[0].position.set(bossP.x, 0.35, bossP.z);
+          burstRings[0].scale.setScalar(4 + bf * (arenaR * 0.95));
+          burstRings[0].material.opacity = (1 - bf) * 0.85;
+        }
+        // 4 个分身沿场边对称分布（0/1 为射出激光的引导分身，2/3 为被射线穿中清除的对侧分身）
+        const rot = ew.seed * 0.95;
+        const dist = arenaR * 0.62;
+        const pts = [
+          { x: Math.cos(rot) * dist, z: Math.sin(rot) * dist },
+          { x: Math.cos(rot + Math.PI * 0.5) * dist, z: Math.sin(rot + Math.PI * 0.5) * dist },
+          { x: Math.cos(rot + Math.PI * 0.92) * dist, z: Math.sin(rot + Math.PI * 0.92) * dist },
+          { x: Math.cos(rot + Math.PI * 1.44) * dist, z: Math.sin(rot + Math.PI * 1.44) * dist },
+        ];
+        const clearTimes = [Infinity, Infinity, 6400, 8200];
+
+        for (let i = 0; i < 4; i++) {
+          const ca = cloneActors[i];
+          const clearedAt = clearTimes[i];
+          if (age > clearedAt + 700 || age > 13000) {
+            ca.g.visible = false;
+            continue;
+          }
+          ca.g.visible = true;
+          const p = pts[i];
+          ca.g.position.set(p.x, 0, p.z);
+          // 射出分身面向对侧目标分身，让观众直观看到“引射线扫过其他分身”
+          const aimTarget = i < 2 ? pts[i + 2] : { x: 0, z: 0 };
+          ca.g.rotation.y = Math.atan2(aimTarget.x - p.x, aimTarget.z - p.z);
+          let sc = clamp(age / 750, 0.05, 1);
+          if (age >= clearedAt) {
+            const df = clamp((age - clearedAt) / 700, 0, 1);
+            sc = Math.max(0.05, 1 - df);
+            // 分身被激光扫中爆裂消散环
+            const br = burstRings[i - 1];
+            if (br) {
+              br.visible = true;
+              br.position.set(p.x, 0.3, p.z);
+              br.scale.setScalar(2.5 + df * 10.5);
+              br.material.opacity = (1 - df) * 0.92;
+            }
+          } else if (age > 11800) {
+            sc = clamp((13000 - age) / 1200, 0.05, 1);
+          }
+          ca.g.scale.setScalar(sc);
+        }
+
+        // 2 道持续致命激光「幻影湮灭」：1.4s..3.8s 锁定瞄准微调角度 -> 3.8s..11.2s 高饱和持续射线扫过并清除对侧分身
+        for (let bi = 0; bi < 2; bi++) {
+          const src = pts[bi];
+          const tgtClone = pts[bi + 2];
+          const baseAng = Math.atan2(tgtClone.z - src.z, tgtClone.x - src.x);
+          const sweepOff = age < 3800
+            ? (1 - clamp((age - 1400) / 2400, 0, 1)) * (bi === 0 ? 0.24 : -0.22)
+            : (age < 9000 ? 0 : (clamp((age - 9000) / 2200, 0, 1)) * (bi === 0 ? -0.14 : 0.14));
+          const ang = baseAng + sweepOff;
+          const beamLen = arenaR * 1.65;
+          const endX = src.x + Math.cos(ang) * beamLen;
+          const endZ = src.z + Math.sin(ang) * beamLen;
+          const eb = echoBeams[bi];
+          if (age >= 1400 && age < 3800) {
+            placeBeam(eb.aimMesh, src.x, src.z, endX, endZ, 1.8, 1.0);
+            eb.aimMat.opacity = 0.45 + 0.35 * Math.sin(age * 0.02);
+          } else if (age >= 3800 && age < 11200) {
+            placeBeam(eb.fireMesh, src.x, src.z, endX, endZ, 2.6, 1.55);
+          }
+        }
+      }
+
+      // D) 深渊领域立体暗紫半圆牢笼光罩 + H ch[6] 30% 中止碎裂演出
+      if (realm?.cageActive && realm.cageCenter) {
+        cageDome.visible = true;
+        cageDome.position.set(realm.cageCenter.x, 0.06, realm.cageCenter.z);
+        cageDome.scale.setScalar(realm.cageRadius || 16.5);
+        domeMat.uniforms.uColor.value.setHex(0x8b5cf6);
+      } else if (abortStart > 0 && simTime >= abortStart && simTime < abortShatterAt + 1400) {
+        const tankP = poses?.[D.tanks?.[0]] || poses?.[0] || { x: 0, z: 0 };
+        cageDome.visible = true;
+        cageDome.position.set(tankP.x, 0.06, tankP.z);
+        if (simTime < abortShatterAt) {
+          const u = clamp((simTime - abortStart) / (abortShatterAt - abortStart), 0, 1);
+          cageDome.scale.setScalar(3 + 7 * u);
+          domeMat.uniforms.uColor.value.setHex(0xa855f7);
+        } else {
+          const sf = clamp((simTime - abortShatterAt) / 1400, 0, 1);
+          cageDome.scale.setScalar(10 + sf * 14);
+          domeMat.uniforms.uColor.value.setHex(0xfbbf24);
+          if (sf > 0.85) cageDome.visible = false;
+        }
+      } else {
+        cageDome.visible = false;
+      }
+    },
+  };
 }
 
 // 推演模式（2909 萨拉塔斯 / 2910-233 史诗诺克提纳克斯 / 史诗补全推演章）专属 3D 场景道具演出。
@@ -1557,6 +1998,7 @@ export async function attachPtrReal3dSkin({
   const ghostGltf = D.key === 2910 ? parsedMap.get(HERO_DEFS[heroKeys[0] || 'alleria']?.file) : null;
   const mechVfx = dressMechanicsVfx(scene, vfxTime, guideBars, glowTex, D.key, ghostGltf);
   const simProps = createSimEncounterProps(D, glowTex, vfxTime);
+  const boss2903Vfx = create2903EncounterVfx(D, D.key === 2903 ? parsedMap.get(cfg.models.kethrezar?.file) : null, glowTex, vfxTime);
 
   function tuneMat(m) {
     if (!m) return;
@@ -1567,7 +2009,7 @@ export async function attachPtrReal3dSkin({
   const skinRoot = new THREE.Group();
   skinRoot.name = 'ptr-wow3d-real-skin';
   scene.add(skinRoot);
-  skinRoot.add(simProps.root);
+  skinRoot.add(simProps.root, boss2903Vfx.root);
 
   // 1. 真实 12.2 团本 WMO / ADT 场地
   const arenaGltf = parsedMap.get(cfg.arena);
@@ -1851,7 +2293,9 @@ export async function attachPtrReal3dSkin({
     const simChoreo = D.sim ? resolveSimChoreography(D, simTime) : null;
     const bossNpc = npcGroups[0];
     const bossAction = resolveBossActionState(D, simTime, bossNpc?.root?.position, opts.poses, simChoreo);
+    const realm2903 = resolve2903RealmState(D, simTime);
     simProps.update(simChoreo, elapsedSec, bossNpc?.root?.position);
+    boss2903Vfx.update(simTime, opts.poses, realm2903);
 
     // 同步首领与小怪
     const activeNpcs = new Set();
@@ -1943,7 +2387,43 @@ export async function attachPtrReal3dSkin({
       s.actor.root.position.copy(s.root.position);
       const scaleVal = isPlayer ? 1.18 : 1.0;
       s.actor.root.scale.setScalar(scaleVal);
-      if (s.actor.footRing) s.actor.footRing.visible = !isPlayer;
+      if (s.actor.footRing) {
+        s.actor.footRing.visible = !isPlayer;
+        if (D.key === 2903 && !D.sim && !isPlayer) {
+          let ringColor = ROLE_COLORS[s.role] || 0x4cc9ff;
+          let ringOpacity = 0.48;
+          let ringScale = 1.0;
+          if (realm2903?.cageActive) {
+            if (realm2903.innerIds.has(s.index)) {
+              ringColor = 0xc084fc;
+              ringOpacity = 0.85;
+              ringScale = 1.2;
+            } else {
+              ringOpacity = 0.22;
+            }
+          }
+          // 200% 易伤赤红警示环 & 90s 虚空淬炼紫环
+          let hasVuln = false, hasTempered = false;
+          for (const [dm, duid, dsp] of D.damage || []) {
+            if (dm > simTime) break;
+            if (duid !== s.index) continue;
+            if (dsp === 1309805 && simTime - dm < 15000) hasVuln = true;
+            if (dsp === 1306631 && simTime - dm < 90000) hasTempered = true;
+          }
+          if (hasVuln) {
+            ringColor = 0xff3b30;
+            ringOpacity = 0.92;
+            ringScale = 1.55 + 0.18 * Math.sin(elapsedSec * 9.0);
+          } else if (hasTempered && !realm2903?.cageActive) {
+            ringColor = 0xc084fc;
+            ringOpacity = 0.78;
+            ringScale = 1.18;
+          }
+          s.actor.footRing.material.color.setHex(ringColor);
+          s.actor.footRing.material.opacity = ringOpacity;
+          s.actor.footRing.scale.setScalar(ringScale);
+        }
+      }
       contacts.place(s.root.position, 1.42 * scaleVal);
 
       const isDead = Math.abs(s.root.rotation.z) > 0.7;

@@ -1343,20 +1343,26 @@ function mechanics(scene,mark){
    }
   }
   for(const [a,b,q,tag,source] of D.fx){
+   if(K===2903&&tag==='射线')continue;
+   if(K===2903&&tag==='环'&&q===1309805)continue;
    if(tag==='冲撞'){
+    if(K===2903&&(D.casts||[]).some(c=>c[2]===1309805&&Math.abs(c[1]-a)<600))continue;
     const lead=2300;
     if(t<a-lead||t>b)continue;
     const spot=q>0&&q<31?unit(q,a):pos(q);
     if(!spot||spot.stale)continue;
+    const dirAng=Math.atan2(spot.x-boss.x,spot.z-boss.z);
     if(t<a){
      const u=(t-(a-lead))/lead;
-     ring(spot,4.4,green,.92);
-     ring(spot,Math.max(.8,4.4*(1-u*.72)),green,.88,2);
-     line(boss,spot,hot,1.6,u,1.4);
+     mark(boss.x,boss.z,26,1,hot,u,t*.001,.055,dirAng,.38+.22*u,1.18);
+     ring(spot,4.4,green,.94);
+     ring(spot,Math.max(.8,4.4*(1-u*.72)),green,.9,2);
+     line(boss,spot,green,.26,-1,.14);
     }else{
      const f=(t-a)/Math.max(1,b-a);
+     mark(boss.x,boss.z,28,1,hot,f,t*.001,.065,dirAng,(1-f)*.88,1.22);
      ring(spot,4.4,green,1-f);
-     wave(spot,11,hot,f);
+     wave(spot,12,hot,f);
     }
     continue
    }
@@ -1399,8 +1405,16 @@ function mechanics(scene,mark){
   }
   if(!D.sim){
    if(K===2903){
+    const abortSig=(D.signals||[]).find(s=>s[1]===1306631&&s[3]==='起手');
+    if(abortSig&&t>=abortSig[0]&&t<abortSig[0]+5800){
+     const a0=abortSig[0],sh=a0+4300,tp=D.tanks?.[0]>0?pos(D.tanks[0]):boss;
+     if(tp&&!tp.stale){
+      if(t<sh){const u=(t-a0)/5000;ring(tp,10,purple,u);ring(tp,10,gold,.85,2);line(boss,tp,purple,.35,-1,.18);}
+      else{wave(tp,16,gold,(t-sh)/1500);wave(tp,12,purple,(t-sh)/1500);}
+     }
+    }
     for(const [a,b,q]of D.casts){
-     if(q===1306631&&t>=a&&t<=b+22000){
+     if(q===1306631&&t>=a&&t<=b+25000){
       const hits=D.damage.filter(([m,i,sp])=>sp===1306631&&Math.abs(m-b)<450&&i>0&&i<31);
       const tHit=hits.find(h=>D.tanks.includes(h[1]))||hits[0];
       const tid=tHit?tHit[1]:D.tanks[0];
@@ -1409,15 +1423,15 @@ function mechanics(scene,mark){
        const u=(t-a)/Math.max(1,b-a);
        ring(tp,10,purple,u);
        ring(tp,10,gold,.88,2);
-       line(boss,tp,purple,1.5,u,1.6);
+       line(boss,tp,purple,.35,-1,.18);
       }else if(t>=b&&t<b+1100&&tp&&!tp.stale){
        wave(tp,12,purple,(t-b)/1100);
       }
       const slams=D.fx.filter(([sa,,,tg])=>tg==='冲撞'&&sa>b&&sa<b+25000);
       const cageEnd=slams.length?Math.max(...slams.map(s=>s[0]))+1800:b+18000;
       if(t>=b&&t<=cageEnd&&hits.length){
-       let cx=boss.x,cz=boss.z,cnt=1;
-       for(const h of hits){const hp=pos(h[1]);if(hp&&!hp.stale){cx+=hp.x;cz+=hp.z;cnt++;}}
+       const b0=unit(0,b);let cx=b0.x,cz=b0.z,cnt=1;
+       for(const h of hits){const hp=unit(h[1],b);if(hp&&!hp.stale){cx+=hp.x;cz+=hp.z;cnt++;}}
        const center={x:cx/cnt,z:cz/cnt};
        ring(center,16.5,purple,.72,5);
        ring(center,16.5,purple,.82,2);
@@ -1427,13 +1441,16 @@ function mechanics(scene,mark){
      const hit=D.damage.find(([m,i,sp])=>sp===1309805&&Math.abs(m-b)<500&&i>0&&i<31);
      const spot=hit?unit(hit[1],hit[0]):null;
      if(!spot||spot.stale)continue;
+     const dirAng=Math.atan2(spot.x-boss.x,spot.z-boss.z);
      if(t<b){
       const u=(t-a)/Math.max(1,b-a);
-      ring(spot,4.8,green,.92);
-      ring(spot,Math.max(.8,4.8*(1-u*.72)),green,.88,2);
-      line(boss,spot,hot,1.8,u,1.6);
+      mark(boss.x,boss.z,28,1,hot,u,t*.001,.055,dirAng,.36+.24*u,1.2);
+      ring(spot,4.8,green,.94);
+      ring(spot,Math.max(.8,4.8*(1-u*.72)),green,.9,2);
+      line(boss,spot,green,.28,-1,.14);
      }else{
       const f=(t-b)/1200;
+      mark(boss.x,boss.z,30,1,hot,f,t*.001,.065,dirAng,(1-f)*.88,1.24);
       ring(spot,4.8,green,1-f);
       wave(spot,13,hot,f);
      }

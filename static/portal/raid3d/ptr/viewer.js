@@ -1,6 +1,6 @@
 import * as T from '../three.module.min.js';
-import { create } from './stage.js?v=3';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=7';
+import { create } from './stage.js?v=4';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=8';
 import {
   activeFocalRaiders,
   activeNoteAt,
@@ -15,7 +15,7 @@ import {
   resolveBossActionState,
   resolveSimChoreography,
   syntheticCastAt,
-} from './director.js?v=6';
+} from './director.js?v=7';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const WIDTH = 1280, HEIGHT = 720;
@@ -458,7 +458,7 @@ export function mount(host, {
       }
     }
 
-    // 2903 专属 3D 场内标识：10码深渊领域范围文字 + 内场深渊牢笼标识
+    // 2903 专属 3D 场内标识：10码深渊领域范围文字 + 内场深渊牢笼标识（相机无关锚点）
     const realm = raidState?.realm;
     if (realm?.castingDomain && realm.castingTankId > 0) {
       const tp = poses[realm.castingTankId];
@@ -466,31 +466,31 @@ export function mount(host, {
         const scr = projectWorld(tp.x, 4.6, tp.z);
         if (scr) {
           ctx.save();
-          const txt = '深渊领域 · 10码分摊进笼';
+          const txt = realm.abortingDomain ? '深渊领域 · 30% 血量即将中止' : '深渊领域 · 10码分摊进笼';
           ctx.font = '700 13px "Microsoft YaHei", sans-serif';
           const tw = ctx.measureText(txt).width + 22;
           const bx = clamp(scr.x - tw * 0.5, 306, WIDTH - 344 - tw);
           const by = clamp(scr.y - 14, 72, 550);
-          ctx.fillStyle = '#23103beb';
+          ctx.fillStyle = realm.abortingDomain ? '#2e1d08eb' : '#23103beb';
           ctx.beginPath();
           ctx.roundRect(bx, by, tw, 24, 6);
           ctx.fill();
-          ctx.strokeStyle = '#c084fc';
+          ctx.strokeStyle = realm.abortingDomain ? '#fbbf24' : '#c084fc';
           ctx.lineWidth = 1.4;
           ctx.stroke();
-          label(txt, bx + tw * 0.5, by + 12, 13, '#f3e8ff', 'center');
+          label(txt, bx + tw * 0.5, by + 12, 13, realm.abortingDomain ? '#fef08a' : '#f3e8ff', 'center');
           ctx.restore();
         }
       }
     } else if (realm?.cageActive && realm.cageCenter) {
-      const scr = projectWorld(realm.cageCenter.x, 0.5, realm.cageCenter.z - 12);
+      const scr = projectWorld(realm.cageCenter.x, 16.2, realm.cageCenter.z);
       if (scr) {
         ctx.save();
         const txt = `内场 · 深渊牢笼 (${realm.innerIds.size}人)`;
         ctx.font = '700 12.5px "Microsoft YaHei", sans-serif';
         const tw = ctx.measureText(txt).width + 20;
         const bx = clamp(scr.x - tw * 0.5, 306, WIDTH - 344 - tw);
-        const by = clamp(scr.y - 12, 72, 550);
+        const by = clamp(scr.y - 12, 112, 540);
         ctx.fillStyle = '#1f0d36e0';
         ctx.beginPath();
         ctx.roundRect(bx, by, tw, 22, 6);
@@ -1342,7 +1342,7 @@ export function mount(host, {
 
   const ready = (async () => {
     try {
-      const binKey = `${boss.k}-${journalDifficulty}.bin?v=5`;
+      const binKey = `${boss.k}-${journalDifficulty}.bin?v=6`;
       onProgress?.('正在加载 12.2 团本三维轨迹…');
       const res = await fetch(new URL(binKey, import.meta.url), { signal });
       if (!res.ok) throw new Error(`轨迹读取失败 (${res.status})`);
