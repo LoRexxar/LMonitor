@@ -1400,6 +1400,29 @@ function mechanics(scene,mark){
   if(!D.sim){
    if(K===2903){
     for(const [a,b,q]of D.casts){
+     if(q===1306631&&t>=a&&t<=b+22000){
+      const hits=D.damage.filter(([m,i,sp])=>sp===1306631&&Math.abs(m-b)<450&&i>0&&i<31);
+      const tHit=hits.find(h=>D.tanks.includes(h[1]))||hits[0];
+      const tid=tHit?tHit[1]:D.tanks[0];
+      const tp=tid>0?pos(tid):boss;
+      if(t<b&&tp&&!tp.stale){
+       const u=(t-a)/Math.max(1,b-a);
+       ring(tp,10,purple,u);
+       ring(tp,10,gold,.88,2);
+       line(boss,tp,purple,1.5,u,1.6);
+      }else if(t>=b&&t<b+1100&&tp&&!tp.stale){
+       wave(tp,12,purple,(t-b)/1100);
+      }
+      const slams=D.fx.filter(([sa,,,tg])=>tg==='冲撞'&&sa>b&&sa<b+25000);
+      const cageEnd=slams.length?Math.max(...slams.map(s=>s[0]))+1800:b+18000;
+      if(t>=b&&t<=cageEnd&&hits.length){
+       let cx=boss.x,cz=boss.z,cnt=1;
+       for(const h of hits){const hp=pos(h[1]);if(hp&&!hp.stale){cx+=hp.x;cz+=hp.z;cnt++;}}
+       const center={x:cx/cnt,z:cz/cnt};
+       ring(center,16.5,purple,.72,5);
+       ring(center,16.5,purple,.82,2);
+      }
+     }
      if(q!==1309805||t<a||t>b+1200)continue;
      const hit=D.damage.find(([m,i,sp])=>sp===1309805&&Math.abs(m-b)<500&&i>0&&i<31);
      const spot=hit?unit(hit[1],hit[0]):null;

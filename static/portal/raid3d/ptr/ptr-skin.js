@@ -2,7 +2,7 @@ import * as THREE from '../three.module.min.js';
 import { GLTFLoader } from '../GLTFLoader.js';
 import * as SkeletonUtils from '../SkeletonUtils.js';
 import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes } from '../models.js?v=live27';
-import { resolveSimChoreography } from './director.js?v=2';
+import { resolveBossActionState, resolveSimChoreography } from './director.js?v=6';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -1850,6 +1850,7 @@ export async function attachPtrReal3dSkin({
 
     const simChoreo = D.sim ? resolveSimChoreography(D, simTime) : null;
     const bossNpc = npcGroups[0];
+    const bossAction = resolveBossActionState(D, simTime, bossNpc?.root?.position, opts.poses, simChoreo);
     simProps.update(simChoreo, elapsedSec, bossNpc?.root?.position);
 
     // 同步首领与小怪
@@ -1885,9 +1886,15 @@ export async function attachPtrReal3dSkin({
       actor.root.position.set(g.root.position.x, g.root.position.y + hoverY, g.root.position.z);
       contacts.place(g.root.position, actor.shadowRadius);
 
-      const tYaw = g.root.rotation.y;
+      let tYaw = g.root.rotation.y;
+      if (g.index === 0 && bossAction?.facePoint) {
+        const dx = bossAction.facePoint.x - g.root.position.x;
+        const dz = bossAction.facePoint.z - g.root.position.z;
+        if (dx * dx + dz * dz > 0.25) tYaw = Math.atan2(dx, dz);
+      }
       actor.smoothYaw = actor.smoothYaw === null ? tYaw : actor.smoothYaw + wrapAngle(tYaw, actor.smoothYaw) * yawLerp;
       actor.root.rotation.y = actor.smoothYaw;
+      if (g.index === 0) g.root.rotation.y = actor.smoothYaw;
       if (simDeltaMs > 0.5 && actor.hasLast) {
         const d = Math.hypot(g.root.position.x - actor.lastPos.x, g.root.position.z - actor.lastPos.z);
         const spd = d < 22 ? d / simDtSec : 0;
@@ -1897,10 +1904,21 @@ export async function attachPtrReal3dSkin({
       actor.hasLast = true;
 
       const casterId = g.index === 0 ? 0 : 30 + g.index;
-      const isCasting = (D.casts || []).some(c => c[0] <= simTime && simTime < c[1] && c[4] === casterId && c[5] !== '点名')
-        || (g.index === 0 && !!simChoreo?.bossCasting);
+      const isCasting = g.index === 0
+        ? Boolean(bossAction?.isCasting)
+        : (D.casts || []).some(c => c[0] <= simTime && simTime < c[1] && c[4] === casterId && c[5] !== '点名');
+      const isImpact = g.index === 0 && Boolean(bossAction?.isImpact);
       const isDead = g.root.rotation.x < -0.5;
-      actor.setAnim(isDead ? 'Death' : isCasting ? 'Cast' : actor.smoothSpeed > 1.7 ? 'Run' : 'Stand', elapsedSec, isDead);
+      const desiredAnim = isDead
+        ? 'Death'
+        : isImpact
+          ? 'Attack'
+          : isCasting
+            ? 'Cast'
+            : actor.smoothSpeed > 1.5
+              ? 'Run'
+              : 'Stand';
+      actor.setAnim(desiredAnim, elapsedSec, isDead || isImpact, isImpact ? 1.15 : 1.0);
       actor.mixer.update(animDt);
       if (g.index === 0) {
         bossCastAura.update(realDt, !isDead && isCasting, g.root.position.x, g.root.position.y, g.root.position.z, actor.ringRadius, actor.targetHeight);
@@ -1968,6 +1986,9 @@ export async function attachPtrReal3dSkin({
       if (c.entry.barrel) c.root.rotation.y = c.entry.barrel.rotation.y;
     }
 
+    if (opts.target && opts.target.kind === 'npc' && opts.target.index === 0 && bossNpc?.root) {
+      opts.target = { ...opts.target, yaw: bossNpc.root.rotation.y };
+    }
     contacts.mesh.instanceMatrix.needsUpdate = true;
     targetRing.update(opts.target);
     playerRing.update(opts.player);

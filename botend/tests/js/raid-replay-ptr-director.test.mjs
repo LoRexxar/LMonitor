@@ -13,8 +13,11 @@ const {
   buildMechanicCard,
   buildTransitionInfo,
   computeAutoDirectorView,
+  computeRaidFrameState,
   isRedundantHudNote,
+  resolve2903RealmState,
   resolveBattleTime,
+  resolveBossActionState,
   resolveChapterWindow,
   resolveSimChoreography,
   splitNarrationClauses,
@@ -41,10 +44,11 @@ function loadPtrBosses() {
 
 const ptrBosses = loadPtrBosses();
 
-test('全部 18 个 12.2 首领（197 章）教学时间轴严格单调、无句中瞬移、且关键技能对准旁白亮点', () => {
+test('全部 18 个 12.2 首领（197 章）教学时间轴单遍严格单调、扩展章锁紧核心窗口循环慢放演示、无句中瞬移', () => {
   assert.equal(ptrBosses.length, 18);
   let totalChapters = 0;
   let liveChapters = 0;
+  let loopedChapters = 0;
   let maxRate = 0;
   let maxDesyncSec = 0;
 
@@ -55,31 +59,40 @@ test('全部 18 个 12.2 首领（197 章）教学时间轴严格单调、无句
       const row = boss.rows[i];
       const packRow = pack.rows[i];
       const win = resolveChapterWindow(row, packRow, pack, i);
+      if ((win.loops || 1) > 1) loopedChapters++;
 
-      // 采样验证严格单调递增、无任何中途瞬移（如旧 MULTI_SPAN 跳 60 秒）
+      // 采样验证：单遍内严格单调递增、仅在循环切换遍次时归零复播、绝不跑出当前机制核心窗口
       let prevMs = -Infinity;
+      let prevLoop = 1;
       const spanSec = Math.max(0.01, row.b - row.a - 0.002);
-      for (let step = 0; step <= 40; step++) {
-        const mediaTime = row.a + (spanSec * step) / 40;
+      for (let step = 0; step <= 48; step++) {
+        const mediaTime = row.a + (spanSec * step) / 48;
         const resolved = resolveBattleTime(pack, boss, 0, i, mediaTime);
         assert.equal(resolved.idx, i, `${binFile}[${i}] step=${step}`);
-        assert.ok(resolved.tMs >= prevMs - 1e-6, `${binFile}[${i}] 倒退: ${prevMs} -> ${resolved.tMs}`);
-        if (step > 0) {
-          const jumpMs = resolved.tMs - prevMs;
-          assert.ok(jumpMs < 2500, `${binFile}[${i}] 发生句中瞬移 (${jumpMs.toFixed(0)}ms)`);
+        assert.ok(resolved.tMs >= win.winLo - 1 && resolved.tMs <= win.winHi + 1,
+          `${binFile}[${i}] 超出机制核心窗口: ${resolved.tMs} not in [${win.winLo}, ${win.winHi}]`);
+        if (resolved.loopIndex === prevLoop) {
+          assert.ok(resolved.tMs >= prevMs - 1e-6, `${binFile}[${i}] 同遍倒退: ${prevMs} -> ${resolved.tMs}`);
+          if (step > 0) {
+            const jumpMs = resolved.tMs - prevMs;
+            assert.ok(jumpMs < 2500, `${binFile}[${i}] 发生句中瞬移 (${jumpMs.toFixed(0)}ms)`);
+          }
+        } else {
+          assert.equal(resolved.loopIndex, prevLoop + 1, `${binFile}[${i}] 循环遍次跳变异常`);
         }
         prevMs = resolved.tMs;
+        prevLoop = resolved.loopIndex;
       }
 
       if (win.kind === '实战') {
         liveChapters++;
         maxRate = Math.max(maxRate, win.rateBefore, win.rateAfter);
-        // 杜绝旧版 2.36x 极速快进（留少量裕度应对极短前导边界）
+        // 杜绝旧版 2.36x 极速快进
         assert.ok(win.rateAfter <= 1.45, `${binFile}[${i}] 后段速度过高: ${win.rateAfter.toFixed(2)}x`);
 
-        // 验证关键出手/锚点落在旁白亮点附近
+        // 单遍短章验证关键出手/锚点落在旁白亮点附近
         const anchor = packRow.出手 ?? packRow.锚点;
-        if (anchor && anchor >= win.spanLo && anchor <= win.spanHi) {
+        if ((win.loops || 1) === 1 && anchor && anchor >= win.spanLo && anchor <= win.spanHi) {
           const cueMediaTime = row.a + win.cueFrac * (row.b - row.a);
           const atCue = resolveBattleTime(pack, boss, 0, i, cueMediaTime);
           const desyncSec = Math.abs(atCue.tMs - anchor) / 1000;
@@ -92,6 +105,7 @@ test('全部 18 个 12.2 首领（197 章）教学时间轴严格单调、无句
 
   assert.equal(totalChapters, 197);
   assert.equal(liveChapters, 134);
+  assert.ok(loopedChapters >= 16, `2903 扩展因果章应启用多遍循环慢放演示，实际=${loopedChapters}`);
   assert.ok(maxRate <= 1.45, `异常高倍速: ${maxRate.toFixed(2)}x`);
   assert.ok(maxDesyncSec <= 0.35, `亮点最大错位过大: ${maxDesyncSec.toFixed(2)}s`);
 });
@@ -281,4 +295,53 @@ test('左侧 3D 机制说明卡在三段因果章与其余首领章节均输出�
   assert.equal(fallbackCard.steps.length, 2);
   assert.equal(fallbackCard.steps[0].label, '机制要点');
   assert.equal(fallbackCard.steps[1].label, '机制说明');
+});
+
+test('首领动作/面向编排、头顶技能读条、2903 内外场识别与魔兽原生团队框体状态完整输出', () => {
+  const b2903 = ptrBosses.find(item => item.binFile === '2903-15.bin');
+  const D = b2903.pack.实战;
+  const posesAt = (tMs) => D.roles.map((_, i) => {
+    const tr = D.tracks[i];
+    const r = tr.findLast(x => x[0] <= tMs) || tr[0];
+    return { x: -r[2], z: r[1], hp: r[4], stale: false };
+  });
+
+  // 1) 深渊领域读条中（14.0s）：Cast 动作 + 头顶「深渊领域」读条 + 面向承伤主坦 #13 + 识别 10 码进笼读条
+  const p14 = posesAt(14000);
+  const actCast = resolveBossActionState(D, 14000, p14[0], p14);
+  assert.equal(actCast.anim, 'Cast');
+  assert.equal(actCast.targetId, 13);
+  assert.ok(actCast.overheadCast && actCast.overheadCast.name === '深渊领域');
+  const realm14 = resolve2903RealmState(D, 14000);
+  assert.equal(realm14.castingDomain, true);
+  assert.equal(realm14.castingTankId, 13);
+  assert.equal(realm14.cageActive, false);
+
+  // 2) 深渊领域刚落地（17.2s）：触发 Attack 砸击动作，避免读完就变原地晃手
+  const p17 = posesAt(17200);
+  const actHit = resolveBossActionState(D, 17200, p17[0], p17);
+  assert.equal(actHit.anim, 'Attack');
+  assert.equal(actHit.isImpact, true);
+
+  // 3) 深渊冲撞蓄力期（20.0s）：头顶「深渊冲撞 · 蓄力砸拳」读条 + 面向固定地板绿圈；团队框体自动拆分内场(6)/外场(9)且内场成员带「虚空淬炼」
+  const p20 = posesAt(20000);
+  const actWindup = resolveBossActionState(D, 20000, p20[0], p20);
+  assert.equal(actWindup.isCasting, true);
+  assert.ok(actWindup.overheadCast && actWindup.overheadCast.name.includes('深渊冲撞'));
+  assert.ok(actWindup.facePoint);
+
+  const raid20 = computeRaidFrameState(D, p20, 20000);
+  assert.equal(raid20.total, 15);
+  assert.equal(raid20.groups.length, 2);
+  assert.ok(raid20.groups[0].label.includes('内场') && raid20.groups[0].members.length === 6);
+  assert.ok(raid20.groups[1].label.includes('外场') && raid20.groups[1].members.length === 9);
+  const tank13 = raid20.members.find(m => m.id === 13);
+  assert.ok(tank13.auras.some(a => a.short === '淬'), '进笼主坦 #13 应显示虚空淬炼增益图标');
+
+  // 4) 二阶段深渊突袭命中后（271.6s）：坦克 #13 触发受击红闪并带有 15 秒 200% 易伤图标「易」
+  const p271 = posesAt(271600);
+  const raid271 = computeRaidFrameState(D, p271, 271600);
+  const tank13P2 = raid271.members.find(m => m.id === 13);
+  assert.ok(tank13P2.hitIntensity > 0.5, '命中瞬间团队框体应有受击红闪');
+  assert.ok(tank13P2.auras.some(a => a.short === '易'), '吃深渊突袭后应显示 200% 易伤 Debuff 图标');
 });

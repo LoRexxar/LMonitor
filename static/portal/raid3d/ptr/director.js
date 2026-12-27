@@ -35,40 +35,71 @@ export function resolveChapterWindow(row, packRow, data, idx) {
 
     const rawCue = Number.isFinite(packRow.字幕亮点) ? packRow.字幕亮点 : durMs * 0.54;
     const cueFrac = clamp(rawCue / durMs, 0.30, 0.72);
+    const isExtended = durMs >= 13500;
+
+    // 扩展因果长章（>13.5s）：不再硬拉一镜到底或飘进无关阶段，而是把镜头锁死在当前机制的核心窗口，
+    // 按自然战术慢放（约 0.62x–0.88x）循环演示 2–3 遍，确保解说每一秒画面都在演示当前机制。
+    if (isExtended) {
+      let winLo = spanLo;
+      let winHi = spanHi;
+      if (anchorAt !== null && castAt !== null && castAt > anchorAt + 500) {
+        // 明确有读条起止（如深渊领域 5s 读条、幻影回响 3s 读条、深渊突袭 6s 读条）：
+        // 紧贴“读条前 1.8s → 落地后 2.6s”，绝不越界切入下一个无关技能。
+        winLo = Math.max(spanLo, anchorAt - 1800);
+        winHi = Math.min(spanHi, castAt + 2600);
+      } else if (anchorAt !== null) {
+        // 无独立读条（如深渊冲撞连续砸拳）：保留提前 2.4s 地板绿圈预警到本波结束，上限 10.5s 保持紧凑。
+        winLo = Math.max(0, Math.min(spanLo, anchorAt - 2400));
+        winHi = Math.min(spanHi, winLo + 10500);
+      }
+      if (winHi - winLo < 3200) {
+        winHi = Math.min(maxDurMs, Math.max(spanHi, winLo + 4800));
+      }
+      const coreDur = Math.max(1500, winHi - winLo);
+      // 期望每遍慢放约 0.72x（单遍时长 ~ coreDur / 0.72），决定循环次数（1..3 遍）
+      const loops = clamp(Math.round(durMs / (coreDur / 0.72)), 1, 3);
+      const passDurMs = durMs / loops;
+      const playRate = coreDur / Math.max(1, passDurMs * 0.94);
+      const safeFocus = clamp(focusMs, winLo + 120, Math.max(winLo + 240, winHi - 120));
+      return {
+        kind: '实战',
+        D,
+        winLo,
+        focusMs: safeFocus,
+        winHi,
+        cueFrac: clamp((safeFocus - winLo) / Math.max(1, winHi - winLo), 0.15, 0.85),
+        rateBefore: playRate,
+        rateAfter: playRate,
+        playRate,
+        loops,
+        spanLo,
+        spanHi,
+        durMs,
+      };
+    }
+
     const beforeAudio = cueFrac * durMs;
     const afterAudio = (1 - cueFrac) * durMs;
-
-    const isExtended = durMs >= 11500;
-    const MIN_RATE = isExtended ? 0.45 : 0.72;
+    const MIN_RATE = 0.72;
     const MAX_RATE = 1.38;
 
-    // 1) 前半段：让关键出手/锚点对准旁白重点（字幕亮点），避免技能在片头 1 秒就放完。
+    // 短章（7–13s）：单遍锚点对齐
     const availBefore = focusMs - spanLo;
     let winLo = spanLo;
     if (availBefore < beforeAudio * MIN_RATE) {
-      // 技能触发过早：从实战时间轴向前借取自然前摇；扩展因果长章最多借 3.5 秒，避免跨入上一机制。
-      const targetBefore = isExtended
-        ? Math.min(beforeAudio * 0.72, availBefore + 3500)
-        : beforeAudio * 0.92;
-      winLo = Math.max(0, focusMs - targetBefore);
+      winLo = Math.max(0, focusMs - beforeAudio * 0.92);
     } else if (availBefore > beforeAudio * MAX_RATE) {
-      // 前置跨度过长（例如 8 秒超长前摇）：严格限制前段倍速不超过 MAX_RATE，保持观感平滑不跳帧。
       winLo = focusMs - beforeAudio * MAX_RATE;
     }
 
-    // 2) 后半段：限制尾段快进速度不超过 1.38x；扩展因果长章严控不越界切入下一机制，以舒缓慢放保持焦点。
     const availAfter = spanHi - focusMs;
     let winHi = spanHi;
     if (availAfter > afterAudio * MAX_RATE) {
       winHi = focusMs + afterAudio * MAX_RATE;
     } else if (availAfter < afterAudio * MIN_RATE) {
-      const targetAfter = isExtended
-        ? Math.min(afterAudio * 0.72, availAfter + 1500)
-        : afterAudio * 0.92;
-      winHi = Math.min(maxDurMs, focusMs + targetAfter);
+      winHi = Math.min(maxDurMs, focusMs + afterAudio * 0.92);
     }
 
-    // 保证严格单调递增，避免极短边界退化。
     const safeFocus = clamp(focusMs, winLo + 120, Math.max(winLo + 240, winHi - 120));
     const safeHi = Math.max(safeFocus + 120, winHi);
     const rateBefore = (safeFocus - winLo) / Math.max(1, beforeAudio);
@@ -82,6 +113,8 @@ export function resolveChapterWindow(row, packRow, data, idx) {
       cueFrac,
       rateBefore,
       rateAfter,
+      playRate: (safeHi - winLo) / Math.max(1, durMs),
+      loops: 1,
       spanLo,
       spanHi,
       durMs,
@@ -97,6 +130,8 @@ export function resolveChapterWindow(row, packRow, data, idx) {
     || chapters[0];
   const winLo = match ? match[0] : 0;
   const winHi = match ? Math.max(match[0] + 500, match[1]) : Math.max(1000, D?.duration || 10000);
+  const simDur = Math.max(1500, winHi - winLo);
+  const loops = durMs >= 15000 ? clamp(Math.round(durMs / (simDur / 0.82)), 1, 3) : 1;
   return {
     kind: D === data?.推演 ? '推演' : '实战',
     D,
@@ -106,6 +141,8 @@ export function resolveChapterWindow(row, packRow, data, idx) {
     cueFrac: 0.5,
     rateBefore: 1,
     rateAfter: 1,
+    playRate: (simDur * loops) / Math.max(1, durMs),
+    loops,
     spanLo: winLo,
     spanHi: winHi,
     durMs,
@@ -114,6 +151,14 @@ export function resolveChapterWindow(row, packRow, data, idx) {
 
 export function evalChapterTime(win, frac) {
   const f = clamp(frac, 0, 1);
+  if ((win.loops || 1) > 1) {
+    const scaled = f * win.loops;
+    const rawPass = Math.min(win.loops - 1, Math.floor(scaled));
+    const localF = f >= 1 ? 1 : scaled - rawPass;
+    // 每遍末尾留 6% 短暂停顿定格落点结果，便于看清站位后再开始下一遍循环演示。
+    const activeF = clamp(localF / 0.94, 0, 1);
+    return win.winLo + activeF * (win.winHi - win.winLo);
+  }
   if (f <= win.cueFrac) {
     const u = win.cueFrac > 1e-6 ? f / win.cueFrac : 0;
     return win.winLo + u * (win.focusMs - win.winLo);
@@ -137,6 +182,9 @@ export function resolveBattleTime(data, boss, mode, chapterIdx, mediaTime) {
       idx: clamp(idx, 0, Math.max(0, rows.length - 1)),
       frac: 0,
       win: null,
+      loopIndex: 1,
+      loopCount: 1,
+      playRate: 1,
     };
   }
 
@@ -147,7 +195,21 @@ export function resolveBattleTime(data, boss, mode, chapterIdx, mediaTime) {
   const frac = row && row.b > row.a ? clamp((mediaTime - row.a) / (row.b - row.a), 0, 1) : 0;
   const win = resolveChapterWindow(row, packRow, data, idx);
   const tMs = evalChapterTime(win, frac);
-  return { kind: win.kind, D: win.D, tMs, idx, frac, win };
+  const loopCount = win.loops || 1;
+  const loopIndex = loopCount > 1
+    ? Math.min(loopCount, Math.floor(clamp(frac, 0, 0.999999) * loopCount) + 1)
+    : 1;
+  return {
+    kind: win.kind,
+    D: win.D,
+    tMs,
+    idx,
+    frac,
+    win,
+    loopIndex,
+    loopCount,
+    playRate: win.playRate || 1,
+  };
 }
 
 export function buildTransitionInfo(data, boss, idx) {
@@ -505,5 +567,352 @@ export function resolveSimChoreography(D, simTime) {
     bossCasting: frac >= 0.06 && frac <= 0.78,
     bossImpact: frac >= 0.76 && frac <= 0.92,
     props: SIM_PROP_MAP[skill] || [],
+  };
+}
+
+function sampleTrackPoint(track, tMs) {
+  if (!Array.isArray(track) || !track.length) return null;
+  let lo = 0, hi = track.length - 1;
+  if (tMs <= track[0][0]) return { x: -track[0][2], z: track[0][1] };
+  if (tMs >= track[hi][0]) return { x: -track[hi][2], z: track[hi][1] };
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (track[mid][0] <= tMs) lo = mid;
+    else hi = mid;
+  }
+  const a = track[lo], b = track[hi];
+  const f = (tMs - a[0]) / Math.max(1, b[0] - a[0]);
+  return {
+    x: -(a[2] + (b[2] - a[2]) * f),
+    z: a[1] + (b[1] - a[1]) * f,
+  };
+}
+
+// 统一计算首领动作状态（Cast / CastReady / Attack / Run / Stand）、真实施法目标朝向与头顶技能读条。
+export function resolveBossActionState(D, tMs, bossPos, poses, simChoreo = null) {
+  const bx = bossPos?.x ?? 0;
+  const bz = bossPos?.z ?? 0;
+  const tanks = Array.isArray(D?.tanks) ? D.tanks : [];
+  const casts = Array.isArray(D?.casts) ? D.casts : [];
+  const damage = Array.isArray(D?.damage) ? D.damage : [];
+  const fx = Array.isArray(D?.fx) ? D.fx : [];
+
+  const nearestLiveTank = () => {
+    let best = null, bestD = Infinity;
+    for (const tid of tanks) {
+      const p = poses?.[tid];
+      if (!p || p.stale || p.hp <= 0) continue;
+      const d = Math.hypot(p.x - bx, p.z - bz);
+      if (d < bestD) { bestD = d; best = { id: tid, x: p.x, z: p.z }; }
+    }
+    return best;
+  };
+
+  // 1) 正在读条的真实主首领技能
+  const activeCast = casts.find(c => c[0] <= tMs && tMs < c[1] && c[4] === 0 && c[5] !== '点名');
+  if (activeCast) {
+    const [a, b, spellId, targetId] = activeCast;
+    const spellName = D?.book?.[spellId]?.[0] || '首领技能';
+    let facePoint = null;
+    let castTargetId = targetId > 0 ? targetId : -1;
+    if (targetId > 0 && poses?.[targetId] && !poses[targetId].stale) {
+      facePoint = { x: poses[targetId].x, z: poses[targetId].z };
+    } else {
+      // 战斗日志常不标 CAST_START 目标：从结算瞬间的 DAMAGE 回溯实际承伤坦克/目标位置，使首领读条时正面对准目标！
+      const hitsAtEnd = damage.filter(([m, uid, sp]) => sp === spellId && Math.abs(m - b) < 550 && uid > 0 && uid < 31);
+      const tankHit = hitsAtEnd.find(h => tanks.includes(h[1])) || hitsAtEnd[0];
+      if (tankHit) {
+        castTargetId = tankHit[1];
+        const liveP = poses?.[tankHit[1]];
+        facePoint = (liveP && !liveP.stale) ? { x: liveP.x, z: liveP.z } : sampleTrackPoint(D?.tracks?.[tankHit[1]], tankHit[0]);
+      } else {
+        facePoint = nearestLiveTank();
+        if (facePoint) castTargetId = facePoint.id;
+      }
+    }
+    return {
+      anim: 'Cast',
+      isCasting: true,
+      isImpact: false,
+      facePoint,
+      targetId: castTargetId,
+      overheadCast: {
+        name: spellName,
+        pct: clamp((tMs - a) / Math.max(1, b - a), 0, 1),
+        left: Math.max(0, (b - tMs) / 1000).toFixed(1) + 's',
+        accent: '#ffae42',
+        kind: 'cast',
+      },
+    };
+  }
+
+  // 2) 刚刚读条结束的释放/重击帧（1.1s 内播 Attack 砸击动作，避免读完立刻变原地晃手）
+  const recentCast = casts.findLast(c => c[4] === 0 && c[5] !== '点名' && tMs >= c[1] && tMs < c[1] + 1100);
+  if (recentCast) {
+    const [, b, spellId, targetId] = recentCast;
+    let facePoint = null;
+    if (targetId > 0 && poses?.[targetId] && !poses[targetId].stale) {
+      facePoint = { x: poses[targetId].x, z: poses[targetId].z };
+    } else {
+      const hitsAtEnd = damage.filter(([m, uid, sp]) => sp === spellId && Math.abs(m - b) < 550 && uid > 0 && uid < 31);
+      const tankHit = hitsAtEnd.find(h => tanks.includes(h[1])) || hitsAtEnd[0];
+      facePoint = tankHit ? sampleTrackPoint(D?.tracks?.[tankHit[1]], tankHit[0]) : nearestLiveTank();
+    }
+    return {
+      anim: 'Attack',
+      isCasting: false,
+      isImpact: true,
+      facePoint,
+      targetId: -1,
+      overheadCast: null,
+    };
+  }
+
+  // 3) 2903 深渊冲撞（无 CAST_START 记录但有 2.3s 蓄力举拳与砸拳结算）
+  if (D?.key === 2903 && !D?.sim) {
+    const impactSlam = fx.find(([a, b, q, tag]) => tag === '冲撞' && tMs >= a && tMs < Math.min(b, a + 900));
+    if (impactSlam) {
+      const [a, , q] = impactSlam;
+      const spot = sampleTrackPoint(D?.tracks?.[q], a);
+      return {
+        anim: 'Attack',
+        isCasting: false,
+        isImpact: true,
+        facePoint: spot,
+        targetId: q,
+        overheadCast: null,
+      };
+    }
+    const windupSlam = fx.find(([a, , , tag]) => tag === '冲撞' && tMs >= a - 2300 && tMs < a);
+    if (windupSlam) {
+      const [a, , q] = windupSlam;
+      const spot = sampleTrackPoint(D?.tracks?.[q], a);
+      return {
+        anim: 'Cast',
+        isCasting: true,
+        isImpact: false,
+        facePoint: spot,
+        targetId: q,
+        overheadCast: {
+          name: '深渊冲撞 · 蓄力砸拳',
+          pct: clamp((tMs - (a - 2300)) / 2300, 0, 1),
+          left: Math.max(0, (a - tMs) / 1000).toFixed(1) + 's',
+          accent: '#4df5a8',
+          kind: 'slam',
+        },
+      };
+    }
+  }
+
+  // 4) 推演模式编排
+  if (simChoreo?.active) {
+    return {
+      anim: simChoreo.bossImpact ? 'Attack' : simChoreo.bossCasting ? 'Cast' : 'Stand',
+      isCasting: !!simChoreo.bossCasting,
+      isImpact: !!simChoreo.bossImpact,
+      facePoint: nearestLiveTank(),
+      targetId: -1,
+      overheadCast: simChoreo.bossCasting ? {
+        name: simChoreo.skill,
+        pct: clamp((simChoreo.frac - 0.06) / 0.72, 0, 1),
+        left: '推演',
+        accent: '#6df2de',
+        kind: 'sim',
+      } : null,
+    };
+  }
+
+  // 5) 常态：始终面向当前最近的存活坦克（避免日志朝向僵死时首领面朝空墙）
+  const liveTank = nearestLiveTank();
+  return {
+    anim: null,
+    isCasting: false,
+    isImpact: false,
+    facePoint: liveTank,
+    targetId: liveTank?.id ?? -1,
+    overheadCast: null,
+  };
+}
+
+// 计算 2903 深渊领域内外场状态（哪些玩家在牢笼内场、哪些在竞技场外场、笼子持续时间窗）
+export function resolve2903RealmState(D, tMs) {
+  if (D?.key !== 2903 || D?.sim) return null;
+  const casts = Array.isArray(D.casts) ? D.casts : [];
+  const damage = Array.isArray(D.damage) ? D.damage : [];
+  const fx = Array.isArray(D.fx) ? D.fx : [];
+
+  // 检查是否正在读条「深渊领域」(1306631)：用于提前标出 10 码分摊进笼目标坦克
+  const activeDomainCast = casts.find(c => c[2] === 1306631 && c[0] <= tMs && tMs < c[1]);
+  let castingTankId = -1;
+  if (activeDomainCast) {
+    const [, b] = activeDomainCast;
+    const hits = damage.filter(([m, uid, sp]) => sp === 1306631 && Math.abs(m - b) < 400 && uid > 0);
+    const tHit = hits.find(h => (D.tanks || []).includes(h[1])) || hits[0];
+    castingTankId = tHit ? tHit[1] : (D.tanks?.[0] ?? -1);
+  }
+
+  // 检查当前是否处于已开启的深渊牢笼内（每次 1306631 结算后 ~22s，直至本轮最后一拳深渊冲撞后 1.8s）
+  const prevDomain = casts.findLast(c => c[2] === 1306631 && c[1] <= tMs && tMs - c[1] < 24000);
+  if (!prevDomain) {
+    return {
+      cageActive: false,
+      castingDomain: Boolean(activeDomainCast),
+      castingTankId,
+      innerIds: new Set(),
+      cageCenter: null,
+      cageRadius: 15.5,
+      remainingSec: 0,
+    };
+  }
+  const cageStart = prevDomain[1];
+  const slamsInCage = fx.filter(([a, , , tag]) => tag === '冲撞' && a > cageStart && a < cageStart + 25000);
+  const cageEnd = slamsInCage.length
+    ? Math.max(...slamsInCage.map(s => s[0])) + 1800
+    : cageStart + 18000;
+  if (tMs > cageEnd) {
+    return {
+      cageActive: false,
+      castingDomain: Boolean(activeDomainCast),
+      castingTankId,
+      innerIds: new Set(),
+      cageCenter: null,
+      cageRadius: 15.5,
+      remainingSec: 0,
+    };
+  }
+  const innerIds = new Set(
+    damage
+      .filter(([m, uid, sp]) => sp === 1306631 && Math.abs(m - cageStart) < 400 && uid > 0 && uid < 31)
+      .map(h => h[1])
+  );
+  // 用进笼成员与首领的质心构造内场深渊牢笼范围中心
+  const bossPt = sampleTrackPoint(D.tracks?.[0], tMs);
+  let sx = bossPt ? bossPt.x : 0, sz = bossPt ? bossPt.z : 0, cnt = bossPt ? 1 : 0;
+  for (const uid of innerIds) {
+    const pt = sampleTrackPoint(D.tracks?.[uid], tMs);
+    if (pt) { sx += pt.x; sz += pt.z; cnt++; }
+  }
+  return {
+    cageActive: innerIds.size > 0,
+    castingDomain: Boolean(activeDomainCast),
+    castingTankId,
+    innerIds,
+    cageCenter: cnt > 0 ? { x: sx / cnt, z: sz / cnt } : bossPt,
+    cageRadius: 16.5,
+    remainingSec: Math.max(0, (cageEnd - tMs) / 1000),
+  };
+}
+
+// 构造魔兽世界原生风格团队框体实时数据（HP / 职责 / 受击闪烁 / Buff&Debuff 图标与剩余秒数 / 2903 内外场分组）
+const SPELL_ICON_META = {
+  1305273: { short: '狂', name: '蠕动的疯狂', color: '#f97316', kind: 'debuff' },
+  1310859: { short: '淬', name: '虚空淬炼', color: '#a855f7', kind: 'buff' },
+  1315707: { short: '易', name: '湮灭终局 200%易伤', color: '#ef4444', kind: 'debuff' },
+  1308553: { short: '晶', name: '晶体点名', color: '#38bdf8', kind: 'debuff' },
+  1308158: { short: '星', name: '宇宙碰撞', color: '#22c55e', kind: 'debuff' },
+  1307616: { short: '能', name: '不稳定能量', color: '#a855f7', kind: 'debuff' },
+  1319227: { short: '压', name: '压制力场', color: '#f59e0b', kind: 'debuff' },
+};
+
+export function computeRaidFrameState(D, poses, tMs) {
+  const roles = Array.isArray(D?.roles) ? D.roles : [];
+  const marks = Array.isArray(D?.marks) ? D.marks : [];
+  const damage = Array.isArray(D?.damage) ? D.damage : [];
+  const realm = resolve2903RealmState(D, tMs);
+
+  const members = [];
+  const legendMap = new Map();
+
+  for (let id = 1; id < roles.length; id++) {
+    const role = roles[id];
+    const p = poses?.[id];
+    const hp = p && !p.stale ? clamp(p.hp ?? 100, 0, 100) : 0;
+    const dead = !p || p.stale || hp <= 0;
+
+    // 1) 最近 550ms 内是否受到伤害（用于团队框体红色受击闪框）
+    let hitIntensity = 0;
+    let lastHitSpell = '';
+    for (let j = damage.length - 1; j >= 0; j--) {
+      const [m, uid, sp] = damage[j];
+      if (m > tMs) continue;
+      if (tMs - m > 600) break;
+      if (uid === id) {
+        hitIntensity = Math.max(hitIntensity, clamp(1 - (tMs - m) / 600, 0, 1));
+        if (!lastHitSpell) lastHitSpell = D?.book?.[sp]?.[0] || '受击';
+      }
+    }
+
+    // 2) 实时 Debuff / Buff 列表（来自 D.marks + 2903 派生核心增益/易伤）
+    const auras = [];
+    const seenAura = new Set();
+    const pushAura = (key, short, name, color, leftSec, kind = 'debuff') => {
+      if (seenAura.has(key) || auras.length >= 3) return;
+      seenAura.add(key);
+      auras.push({ key, short, name, color, leftSec, kind });
+      if (!legendMap.has(short)) legendMap.set(short, { short, name, color, kind });
+    };
+
+    for (let j = 0; j < marks.length; j++) {
+      const [a, b, sp, uid] = marks[j];
+      if (uid !== id || tMs < a || tMs >= b) continue;
+      const meta = SPELL_ICON_META[sp];
+      const fullName = meta?.name || D?.book?.[sp]?.[0] || '效果';
+      const short = meta?.short || fullName.slice(0, 1);
+      const color = meta?.color || '#f59e0b';
+      pushAura(`m:${sp}`, short, fullName, color, Math.max(0, (b - tMs) / 1000), meta?.kind || 'debuff');
+    }
+
+    // 2903 派生关键状态：90s 虚空淬炼（挡 100 能量大招 & 400% 进笼易伤）与 15s 湮灭终局（200% 重拳易伤）
+    if (D?.key === 2903 && !D?.sim) {
+      let lastAssault = -1;
+      let lastDomain = -1;
+      for (let j = 0; j < damage.length; j++) {
+        const [m, uid, sp] = damage[j];
+        if (m > tMs) break;
+        if (uid !== id) continue;
+        if (sp === 1309805) lastAssault = m;
+        else if (sp === 1306631) lastDomain = m;
+      }
+      if (lastAssault >= 0 && tMs - lastAssault < 15000) {
+        const meta = SPELL_ICON_META[1315707];
+        pushAura('d:1315707', meta.short, meta.name, meta.color, (15000 - (tMs - lastAssault)) / 1000, 'debuff');
+      }
+      if (lastDomain >= 0 && tMs - lastDomain < 90000) {
+        const meta = SPELL_ICON_META[1310859];
+        pushAura('b:1310859', meta.short, meta.name, meta.color, (90000 - (tMs - lastDomain)) / 1000, 'buff');
+      }
+    }
+
+    const inCage = Boolean(realm?.cageActive && realm.innerIds.has(id));
+    members.push({
+      id,
+      role,
+      hp,
+      dead,
+      hitIntensity,
+      lastHitSpell,
+      auras,
+      inCage,
+    });
+  }
+
+  // 排序：坦克优先，其次近战/远程/治疗，同职责按编号
+  members.sort((a, b) => (a.role - b.role) || (a.id - b.id));
+
+  const groups = realm?.cageActive
+    ? [
+      { key: 'inner', label: `内场 · 深渊牢笼 (${members.filter(m => m.inCage).length})`, accent: '#c084fc', members: members.filter(m => m.inCage) },
+      { key: 'outer', label: `外场 · 竞技场 (${members.filter(m => !m.inCage).length})`, accent: '#38bdf8', members: members.filter(m => !m.inCage) },
+    ]
+    : [
+      { key: 'all', label: `团队框架 · ${members.length} 人`, accent: '#7dd3fc', members },
+    ];
+
+  return {
+    total: members.length,
+    realm,
+    groups,
+    members,
+    legend: [...legendMap.values()].slice(0, 4),
   };
 }

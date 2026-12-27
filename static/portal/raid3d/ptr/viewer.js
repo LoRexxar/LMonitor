@@ -1,6 +1,6 @@
 import * as T from '../three.module.min.js';
-import { create } from './stage.js?v=2';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=6';
+import { create } from './stage.js?v=3';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=7';
 import {
   activeFocalRaiders,
   activeNoteAt,
@@ -8,11 +8,14 @@ import {
   buildMechanicCard,
   buildTransitionInfo,
   computeAutoDirectorView,
+  computeRaidFrameState,
   fmtClock,
   isRedundantHudNote,
   resolveBattleTime,
+  resolveBossActionState,
+  resolveSimChoreography,
   syntheticCastAt,
-} from './director.js?v=5';
+} from './director.js?v=6';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const WIDTH = 1280, HEIGHT = 720;
@@ -87,7 +90,8 @@ export function mount(host, {
         <option value="auto">智能导播</option>
         <option value="wow">魔兽过肩</option>
       </select>
-      <button type="button" data-card aria-pressed="true" title="显示或隐藏左侧机制说明卡">机制卡</button>
+      <button type="button" data-raid aria-pressed="true" title="显示或隐藏左侧团队框体">团队框体</button>
+      <button type="button" data-card aria-pressed="true" title="显示或隐藏右侧机制说明卡">机制卡</button>
       <button type="button" data-practice title="进入魔兽操作机制练习">机制练习</button>
       <button type="button" data-style aria-pressed="true" title="切换实景 3D 与像素版">实景 3D</button>
       <button type="button" data-reset title="复位镜头">复位</button>
@@ -99,6 +103,7 @@ export function mount(host, {
   const ctx = hud.getContext('2d');
   const tools = root.querySelector('.raid3d-tools');
   const viewSelect = root.querySelector('select');
+  const raidBtn = root.querySelector('[data-raid]');
   const cardBtn = root.querySelector('[data-card]');
   const styleBtn = root.querySelector('[data-style]');
   const practiceBtn = root.querySelector('[data-practice]');
@@ -108,6 +113,7 @@ export function mount(host, {
   const camera = new T.PerspectiveCamera(46, WIDTH / HEIGHT, 0.8, 720);
 
   let mode = initialMode ? 1 : 0;
+  let showRaidFrame = true;
   let showCard = true;
   let chapter = clamp(initialChapter || 0, 0, Math.max(0, (boss.rows?.length || 1) - 1));
   if (cardBtn) cardBtn.hidden = mode === 1;
@@ -366,7 +372,7 @@ export function mount(host, {
     ctx.restore();
   }
 
-  function drawHud(st, tMs, poses, G, activeIdx, activeCast, frac, mediaTime) {
+  function drawHud(st, tMs, poses, G, activeIdx, activeCast, frac, mediaTime, resolved, bossAction, raidState) {
     const D = st.D;
     ctx.clearRect(0, 0, WIDTH, HEIGHT);
     try {
@@ -374,6 +380,15 @@ export function mount(host, {
     } catch {}
 
     drawUnitBadges(st, tMs, poses, activeCast);
+
+    const projectWorld = (x, y, z) => {
+      projVec.set(x, y, z).project(camera);
+      if (projVec.z < -1 || projVec.z > 1) return null;
+      return {
+        x: (1 + projVec.x) * WIDTH * 0.5,
+        y: (1 - projVec.y) * HEIGHT * 0.5,
+      };
+    };
 
     const bar = (x, y, w, h, fill) => {
       ctx.fillStyle = fill;
@@ -391,6 +406,103 @@ export function mount(host, {
     const activeRow = boss.rows?.[activeIdx];
     const isSim = st.kind === '推演';
 
+    // 首领头顶魔兽姓名板 + 实时技能读条（直观区分「首领正在读技能」与阶段进度，绝不与阶段倒计时混淆）
+    const bossPos = poses[0];
+    if (bossPos && !bossPos.stale) {
+      const headScr = projectWorld(bossPos.x, 12.2, bossPos.z);
+      if (headScr) {
+        const pw = 186;
+        let px = clamp(headScr.x - pw * 0.5, 310, WIDTH - 348 - pw);
+        let py = clamp(headScr.y - 34, 68, 500);
+        // 避让左上角 .raid3d-tools 工具栏（x <= 472, y <= 114），杜绝首领靠左上方时姓名板被工具栏遮挡
+        if (px < 474 && py < 116) py = 116;
+        const bossHp = clamp(bossPos.hp ?? 100, 0, 100);
+
+        ctx.save();
+        // 姓名板底框 + 血条
+        ctx.fillStyle = '#09101be8';
+        ctx.beginPath();
+        ctx.roundRect(px, py, pw, 22, 4);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 166, 128, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        bar(px + 2, py + 15, pw - 4, 5, '#3b181f');
+        bar(px + 2, py + 15, (pw - 4) * (bossHp / 100), 5, '#e84c3d');
+        label(D.name || boss.label, px + 6, py + 8.5, 11.5, '#ffdf9e', 'left', pw - 52);
+        if (!isSim) label(bossHp.toFixed(0) + '%', px + pw - 6, py + 8.5, 11, '#ffe4d6', 'right');
+
+        // 首领头顶独立技能读条（仅当首领真正施法或蓄力砸拳时显示）
+        const oh = bossAction?.overheadCast;
+        if (oh) {
+          const cy = py + 25;
+          const ch = 20;
+          ctx.fillStyle = '#120d08f2';
+          ctx.beginPath();
+          ctx.roundRect(px, cy, pw, ch, 4);
+          ctx.fill();
+          ctx.fillStyle = oh.accent + '44';
+          ctx.beginPath();
+          ctx.roundRect(px + 1, cy + 1, Math.max(2, (pw - 2) * clamp(oh.pct, 0, 1)), ch - 2, 3);
+          ctx.fill();
+          bar(px + 1, cy + ch - 3, Math.max(2, (pw - 2) * clamp(oh.pct, 0, 1)), 2.5, oh.accent);
+          ctx.strokeStyle = oh.accent;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.roundRect(px, cy, pw, ch, 4);
+          ctx.stroke();
+          label(`施法 · ${oh.name}`, px + 6, cy + 9.5, 11.5, '#fff6df', 'left', pw - 46);
+          label(oh.left, px + pw - 5, cy + 9.5, 11, '#ffd98e', 'right');
+        }
+        ctx.restore();
+      }
+    }
+
+    // 2903 专属 3D 场内标识：10码深渊领域范围文字 + 内场深渊牢笼标识
+    const realm = raidState?.realm;
+    if (realm?.castingDomain && realm.castingTankId > 0) {
+      const tp = poses[realm.castingTankId];
+      if (tp && !tp.stale) {
+        const scr = projectWorld(tp.x, 4.6, tp.z);
+        if (scr) {
+          ctx.save();
+          const txt = '深渊领域 · 10码分摊进笼';
+          ctx.font = '700 13px "Microsoft YaHei", sans-serif';
+          const tw = ctx.measureText(txt).width + 22;
+          const bx = clamp(scr.x - tw * 0.5, 306, WIDTH - 344 - tw);
+          const by = clamp(scr.y - 14, 72, 550);
+          ctx.fillStyle = '#23103beb';
+          ctx.beginPath();
+          ctx.roundRect(bx, by, tw, 24, 6);
+          ctx.fill();
+          ctx.strokeStyle = '#c084fc';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          label(txt, bx + tw * 0.5, by + 12, 13, '#f3e8ff', 'center');
+          ctx.restore();
+        }
+      }
+    } else if (realm?.cageActive && realm.cageCenter) {
+      const scr = projectWorld(realm.cageCenter.x, 0.5, realm.cageCenter.z - 12);
+      if (scr) {
+        ctx.save();
+        const txt = `内场 · 深渊牢笼 (${realm.innerIds.size}人)`;
+        ctx.font = '700 12.5px "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(txt).width + 20;
+        const bx = clamp(scr.x - tw * 0.5, 306, WIDTH - 344 - tw);
+        const by = clamp(scr.y - 12, 72, 550);
+        ctx.fillStyle = '#1f0d36e0';
+        ctx.beginPath();
+        ctx.roundRect(bx, by, tw, 22, 6);
+        ctx.fill();
+        ctx.strokeStyle = '#a855f7cc';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        label(txt, bx + tw * 0.5, by + 11, 12, '#e9d5ff', 'center');
+        ctx.restore();
+      }
+    }
+
     // 顶部信息栏（对齐 12.1 player.js 风格，区分实战日志与手册推演）
     bar(0, 0, WIDTH, 56, '#07111edd');
     const viewLabel = panned
@@ -400,14 +512,16 @@ export function mount(host, {
         : camMode === 'wow'
           ? '魔兽过肩'
           : `${JOBS[D.roles[camMode]] || '队员'} · ${camMode} 号`;
-    label(`${viewLabel} · ${isSim ? '手册推演' : '实战日志'}`, 22, 28, 18, isSim ? '#6df2de' : '#87eacf');
+    const loopSuffix = (mode === 0 && (resolved?.loopCount || 1) > 1)
+      ? ` · 循环演示 ${resolved.loopIndex}/${resolved.loopCount} (${resolved.playRate.toFixed(2)}×)`
+      : '';
+    label(`${viewLabel} · ${isSim ? '手册推演' : '实战日志'}${loopSuffix}`, 22, 28, 16.5, isSim ? '#6df2de' : '#87eacf', 'left', 430);
 
     label(D.name || boss.label, 640, isSim ? 20 : 21, 22, '#ffdc95', 'center');
     if (isSim) {
       label('手册机制推演 · 站位与技能示意', 640, 42, 13, '#8be8dc', 'center');
     } else {
-      const bossPose = poses[0];
-      const hp = clamp(bossPose?.hp ?? 100, 0, 100);
+      const hp = clamp(bossPos?.hp ?? 100, 0, 100);
       bar(488, 40, 304, 6, '#49272d');
       bar(488, 40, 3.04 * hp, 6, '#fc785d');
       label(hp.toFixed(1) + '%', 804, 29, 17, '#ffe9da');
@@ -417,19 +531,21 @@ export function mount(host, {
     const rightText = isSim
       ? `${activeRow?.phase || activeRow?.skill || ''} · 第 ${activeIdx + 1}/${totalChapters} 节`
       : `${activeRow?.phase || activeRow?.skill || ''} · ${fmtClock(tMs)}`;
-    label(rightText, 1256, 28, 17, '#f9dc95', 'right', 360);
+    label(rightText, 1256, 28, 16.5, '#f9dc95', 'right', 390);
 
     // 章节大跳或「实战→推演」切换过场提示横幅（每章前 2.4 秒淡出）
+    let topBannerShown = false;
     if (mode === 0 && activeRow) {
       const trans = buildTransitionInfo(data, boss, activeIdx);
       const elapsed = Math.max(0, mediaTime - activeRow.a);
       if (trans && elapsed < 2.4) {
+        topBannerShown = true;
         const alpha = clamp(Math.min(elapsed / 0.18, (2.4 - elapsed) / 0.45), 0, 1);
         ctx.save();
         ctx.globalAlpha = alpha;
         ctx.font = '600 15px "Microsoft YaHei", sans-serif';
         const pillText = `${trans.badge}  ${trans.text}`;
-        const tw = Math.min(680, ctx.measureText(pillText).width + 36);
+        const tw = Math.min(620, ctx.measureText(pillText).width + 36);
         const tx = (WIDTH - tw) * 0.5;
         ctx.fillStyle = '#0a1626eb';
         ctx.beginPath();
@@ -443,7 +559,169 @@ export function mount(host, {
       }
     }
 
-    // 左侧机制说明小卡（教学模式下位于工具栏下方安全区，实时列出「机制是什么 / 为什么关键 / 如何应对」）
+    // 2903 内外场状态顶栏提示（放在工具栏与右侧机制卡之间的开放区，零重叠）
+    if (!topBannerShown && realm?.cageActive) {
+      const innerN = realm.innerIds.size;
+      const outerN = Math.max(0, (raidState?.total || 0) - innerN);
+      const pillText = `深渊牢笼 · 内场 ${innerN} 人（接拳） | 外场 ${outerN} 人（待命/撞球）`;
+      ctx.save();
+      ctx.font = '600 13px "Microsoft YaHei", sans-serif';
+      const tw = Math.min(440, ctx.measureText(pillText).width + 26);
+      const tx = clamp(695 - tw * 0.5, 476, WIDTH - 348 - tw);
+      ctx.fillStyle = '#180d2ae6';
+      ctx.beginPath();
+      ctx.roundRect(tx, 68, tw, 28, 14);
+      ctx.fill();
+      ctx.strokeStyle = '#c084fcaa';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      label(pillText, tx + tw * 0.5, 82, 13, '#f3e8ff', 'center', tw - 18);
+      ctx.restore();
+    }
+
+    // 左侧：魔兽世界原生风格团队框体（实时血量、受击红闪、Debuff/Buff 图标与倒计时、2903 内外场分组）
+    let leftStackY = 116;
+    if (showRaidFrame && raidState && raidState.total > 0) {
+      const rx = 18;
+      const ry = leftStackY;
+      const cols = raidState.total <= 10 ? 2 : 3;
+      const cellW = cols === 2 ? 124 : 84;
+      const cellH = 33;
+      const gap = 4;
+      const pad = 8;
+      const rw = pad * 2 + cols * cellW + (cols - 1) * gap;
+      const ROLE_FILL = ['#3275b8', '#c96f28', '#6874d6', '#289965'];
+      const ROLE_SHORT = ['坦', '近', '远', '治'];
+
+      let totalH = pad;
+      for (const grp of raidState.groups) {
+        const rowsCnt = Math.max(1, Math.ceil(grp.members.length / cols));
+        totalH += 20 + rowsCnt * cellH + Math.max(0, rowsCnt - 1) * gap + 7;
+      }
+      if (raidState.legend.length) totalH += 20;
+      totalH += 4;
+
+      ctx.save();
+      // 暴雪团队框体外框（深灰金属边框）
+      ctx.fillStyle = '#090e17e8';
+      ctx.beginPath();
+      ctx.roundRect(rx, ry, rw, totalH, 8);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(130, 158, 194, 0.36)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      let gy = ry + pad;
+      for (const grp of raidState.groups) {
+        // 分组标题条（2903 内场/外场用醒目紫/蓝横条区分）
+        bar(rx + pad, gy + 2, 3, 13, grp.accent);
+        label(grp.label, rx + pad + 8, gy + 8.5, 11.5, grp.accent, 'left', rw - pad * 2 - 10);
+        gy += 20;
+
+        for (let idx = 0; idx < grp.members.length; idx++) {
+          const m = grp.members[idx];
+          const col = idx % cols;
+          const row = Math.floor(idx / cols);
+          const cx = rx + pad + col * (cellW + gap);
+          const cy = gy + row * (cellH + gap);
+
+          // 单元格暗底（掉血空槽）
+          ctx.fillStyle = m.dead ? '#1d1f26' : '#161b24';
+          ctx.fillRect(cx, cy, cellW, cellH);
+
+          // 血量填充条 + 顶部微高光（魔兽原生 Raid Frame 质感）
+          if (!m.dead && m.hp > 0) {
+            const fw = Math.max(2, (cellW - 2) * (m.hp / 100));
+            ctx.fillStyle = ROLE_FILL[m.role] || '#4a7ec4';
+            ctx.fillRect(cx + 1, cy + 1, fw, cellH - 2);
+            ctx.fillStyle = 'rgba(255,255,255,0.13)';
+            ctx.fillRect(cx + 1, cy + 1, fw, 6);
+          }
+
+          // 受到伤害时红框闪烁提示
+          if (m.hitIntensity > 0.02) {
+            ctx.fillStyle = `rgba(255, 55, 45, ${(m.hitIntensity * 0.28).toFixed(3)})`;
+            ctx.fillRect(cx + 1, cy + 1, cellW - 2, cellH - 2);
+            ctx.strokeStyle = `rgba(255, 68, 58, ${(0.45 + m.hitIntensity * 0.55).toFixed(3)})`;
+            ctx.lineWidth = 1.6;
+            ctx.strokeRect(cx + 0.5, cy + 0.5, cellW - 1, cellH - 1);
+          } else {
+            ctx.strokeStyle = m.inCage ? 'rgba(192, 132, 252, 0.55)' : 'rgba(10, 14, 22, 0.92)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(cx + 0.5, cy + 0.5, cellW - 1, cellH - 1);
+          }
+
+          // 左上：职责 + 编号（带阴影保证清晰）
+          const nameTxt = `${ROLE_SHORT[m.role] || '队'}${String(m.id).padStart(2, '0')}`;
+          label(nameTxt, cx + 4, cy + 9.5, 11, m.dead ? '#7c8594' : '#ffffff', 'left', cellW - 8);
+
+          // 左下：血量百分比或死亡状态
+          const hpTxt = m.dead ? '死亡' : `${Math.round(m.hp)}%`;
+          label(hpTxt, cx + 4, cy + 24.5, 10.5, m.dead ? '#f87171' : (m.hp < 45 ? '#fde047' : '#e2eef8'), 'left');
+
+          // 右下：魔兽方形 Buff/Debuff 图标（最多 2 个，带剩余秒数）
+          const showAuras = m.auras.slice(0, cols === 2 ? 3 : 2);
+          for (let ai = 0; ai < showAuras.length; ai++) {
+            const au = showAuras[ai];
+            const isz = 15;
+            const ix = cx + cellW - 3 - (ai + 1) * (isz + 2) + 2;
+            const iy = cy + cellH - isz - 3;
+            ctx.fillStyle = '#090c14f0';
+            ctx.fillRect(ix, iy, isz, isz);
+            ctx.fillStyle = au.color + '40';
+            ctx.fillRect(ix + 1, iy + 1, isz - 2, isz - 2);
+            ctx.strokeStyle = au.color;
+            ctx.lineWidth = 1.2;
+            ctx.strokeRect(ix + 0.5, iy + 0.5, isz - 1, isz - 1);
+            label(au.short, ix + isz * 0.5, iy + isz * 0.5 + 0.5, 9.5, '#ffffff', 'center');
+            // 极短剩余秒数标注在图标上方（深底白字高对比度）
+            if (au.leftSec > 0 && au.leftSec < 95) {
+              const secStr = au.leftSec < 10 ? au.leftSec.toFixed(0) : Math.ceil(au.leftSec).toString();
+              ctx.fillStyle = '#080c14d9';
+              ctx.fillRect(ix, iy - 10, isz, 9.5);
+              label(secStr, ix + isz * 0.5, iy - 5, 8.5, '#ffffff', 'center');
+            }
+          }
+        }
+        const rowsCnt = Math.max(1, Math.ceil(grp.members.length / cols));
+        gy += rowsCnt * cellH + Math.max(0, rowsCnt - 1) * gap + 7;
+      }
+
+      // 底部紧凑图例（说明当前出现的 Debuff/Buff 图标含义）
+      if (raidState.legend.length) {
+        const legStr = raidState.legend.map(l => `[${l.short}]${l.name}`).join('  ');
+        label(legStr, rx + pad, gy + 7, 10.5, '#b6cce2', 'left', rw - pad * 2);
+      }
+      ctx.restore();
+      leftStackY = ry + totalH + 8;
+    }
+
+    // 右上目标框（仅选中非主首领或小怪/团员时展示魔兽目标卡片）
+    let rightStackY = 68;
+    if (selectedTarget && !(selectedTarget.kind === 'npc' && selectedTarget.index === 0)) {
+      let tName = '', tHp = 100, tColor = '#ff7b6b';
+      if (selectedTarget.kind === 'npc') {
+        const g = st.npcGroups[selectedTarget.index];
+        const p = st.art.unit(selectedTarget.index ? selectedTarget.index + 30 : 0, tMs);
+        tName = g?.label || '敌方目标';
+        tHp = clamp(p?.hp ?? 100, 0, 100);
+      } else {
+        const id = selectedTarget.index;
+        const p = poses[id];
+        tName = `${JOBS[D.roles[id]] || '队员'} · ${id} 号`;
+        tHp = clamp(p?.hp ?? 100, 0, 100);
+        tColor = '#66f2b3';
+      }
+      bar(1010, 68, 252, 48, '#091422e8');
+      bar(1010, 68, 4, 48, tColor);
+      label(tName, 1024, 84, 16, '#eef7ff');
+      label(tHp.toFixed(0) + '%', 1250, 84, 15, '#cde2f2', 'right');
+      bar(1024, 101, 226, 6, '#2b3342');
+      bar(1024, 101, 2.26 * tHp, 6, tColor);
+      rightStackY = 124;
+    }
+
+    // 右侧机制说明小卡（教学模式下展示「① 机制是什么 / ② 为什么关键 / ③ 如何应对」，与左侧团队框体左右对称不遮挡中心场地）
     const wrapHudLines = (text, maxWidth, maxLines = 4) => {
       const s = String(text || '').trim();
       if (!s) return [];
@@ -478,29 +756,27 @@ export function mount(host, {
       return lines;
     };
 
-    let leftStackY = 118;
     const mechCard = mode === 0 && showCard ? buildMechanicCard(activeRow, frac) : null;
     if (mechCard && mechCard.steps.length) {
-      const cx = 19;
-      const cy = leftStackY;
-      const cw = 334;
-      const padX = 13;
+      const cw = 324;
+      const cx = WIDTH - cw - 18;
+      const cy = rightStackY;
+      const padX = 12;
       const innerW = cw - padX * 2 - 14;
-      const bodyFont = '500 13px "Microsoft YaHei", sans-serif';
-      const lineH = 18;
-      const headerH = mechCard.phase ? 46 : 30;
+      const bodyFont = '500 12.5px "Microsoft YaHei", sans-serif';
+      const lineH = 17.5;
+      const headerH = mechCard.phase ? 44 : 28;
 
       ctx.save();
       ctx.font = bodyFont;
       const measured = mechCard.steps.map(step => {
         const maxLines = mechCard.hasLogic ? 4 : (step.key === 'what' ? 2 : 5);
         const lines = wrapHudLines(step.text, innerW, maxLines);
-        const boxH = 22 + lines.length * lineH + 7;
+        const boxH = 21 + lines.length * lineH + 7;
         return { step, lines, boxH };
       });
       const totalH = headerH + 8 + measured.reduce((sum, m) => sum + m.boxH, 0) + (measured.length - 1) * 6 + 10;
 
-      // 卡片外框
       ctx.fillStyle = '#07111fe8';
       ctx.beginPath();
       ctx.roundRect(cx, cy, cw, totalH, 10);
@@ -509,34 +785,31 @@ export function mount(host, {
       ctx.lineWidth = 1.2;
       ctx.stroke();
 
-      // 头部：技能名 + 当前步骤标签 + 阶段副标题
       const activeStepObj = mechCard.activeStep >= 0 ? mechCard.steps[mechCard.activeStep] : null;
-      const titleMaxW = activeStepObj ? cw - 118 : cw - padX * 2;
-      label(mechCard.skill || '当前机制', cx + padX, cy + 17, 16, '#ffdc95', 'left', titleMaxW);
+      const titleMaxW = activeStepObj ? cw - 114 : cw - padX * 2;
+      label(mechCard.skill || '当前机制', cx + padX, cy + 16, 15.5, '#ffdc95', 'left', titleMaxW);
       if (activeStepObj) {
         const pill = `正在讲 · ${activeStepObj.badge}`;
-        ctx.font = '600 11.5px "Microsoft YaHei", sans-serif';
-        const pw = ctx.measureText(pill).width + 16;
+        ctx.font = '600 11px "Microsoft YaHei", sans-serif';
+        const pw = ctx.measureText(pill).width + 14;
         const px = cx + cw - padX - pw;
-        const py = cy + 7;
+        const py = cy + 6;
         ctx.fillStyle = activeStepObj.accent + '28';
         ctx.beginPath();
-        ctx.roundRect(px, py, pw, 20, 10);
+        ctx.roundRect(px, py, pw, 19, 10);
         ctx.fill();
         ctx.strokeStyle = activeStepObj.accent + 'aa';
         ctx.lineWidth = 1;
         ctx.stroke();
-        label(pill, px + pw * 0.5, py + 10.5, 11.5, activeStepObj.accent, 'center');
+        label(pill, px + pw * 0.5, py + 10, 11, activeStepObj.accent, 'center');
       }
       if (mechCard.phase) {
-        label(mechCard.phase, cx + padX, cy + 36, 12, '#8db4d8', 'left', cw - padX * 2);
+        label(mechCard.phase, cx + padX, cy + 34, 11.5, '#8db4d8', 'left', cw - padX * 2);
       }
 
-      // 分隔线
       ctx.fillStyle = 'rgba(148, 189, 232, 0.16)';
       ctx.fillRect(cx + padX, cy + headerH + 1, cw - padX * 2, 1);
 
-      // 分段渲染：当前解说步骤高亮，其余步骤保持清晰可读
       let sy = cy + headerH + 8;
       for (let i = 0; i < measured.length; i++) {
         const { step, lines, boxH } = measured[i];
@@ -556,35 +829,34 @@ export function mount(host, {
         bar(bx, sy + 5, isCurrent ? 3.5 : 2.5, boxH - 10, isCurrent ? step.accent : step.accent + '88');
 
         const titleColor = isCurrent ? step.accent : '#9ec2e2';
-        label(step.label, bx + 11, sy + 12, 12.5, titleColor, 'left', bw - 20);
+        label(step.label, bx + 10, sy + 11.5, 12, titleColor, 'left', bw - 18);
 
         ctx.font = bodyFont;
         ctx.fillStyle = isCurrent ? '#f7fbff' : '#c3d6e8';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         for (let li = 0; li < lines.length; li++) {
-          ctx.fillText(lines[li], bx + 11, sy + 28 + li * lineH, innerW + 2);
+          ctx.fillText(lines[li], bx + 10, sy + 27 + li * lineH, innerW + 2);
         }
         sy += boxH + 6;
       }
       ctx.restore();
-      leftStackY = cy + totalH + 10;
     }
 
-    // 逐秒实时战术提示牌（位于左侧机制卡下方；与机制卡重复的章节摘要自动去重，实时事件警报照常弹出）
+    // 逐秒实时战术提示牌（位于左侧团队框体下方；与机制卡重复的章节摘要自动去重，实时事件警报照常弹出）
     const note = activeNoteAt(D, tMs);
     const hideDupNote = Boolean(mechCard && isRedundantHudNote(note, activeRow));
     if (note && !hideDupNote && note.alpha > 0.02) {
-      const ch = note.detail ? 52 : 32;
-      if (leftStackY + ch <= 576) {
+      const ch = note.detail ? 48 : 30;
+      if (leftStackY + ch <= 638) {
         ctx.save();
         ctx.globalAlpha = note.alpha;
-        ctx.font = '600 15px "Microsoft YaHei", sans-serif';
+        ctx.font = '600 14px "Microsoft YaHei", sans-serif';
         const w1 = ctx.measureText(note.title).width;
-        ctx.font = '500 13px "Microsoft YaHei", sans-serif';
+        ctx.font = '500 12px "Microsoft YaHei", sans-serif';
         const w2 = note.detail ? ctx.measureText(note.detail).width : 0;
-        const cw = clamp(Math.max(w1, w2) + 32, 210, 334);
-        const cx = 19, cy = leftStackY;
+        const cw = clamp(Math.max(w1, w2) + 28, 210, 278);
+        const cx = 18, cy = leftStackY;
         ctx.fillStyle = '#081322eb';
         ctx.beginPath();
         ctx.roundRect(cx, cy, cw, ch, 7);
@@ -593,43 +865,28 @@ export function mount(host, {
         ctx.lineWidth = 1;
         ctx.stroke();
         bar(cx, cy + 5, 4, ch - 10, note.accent);
-        label(note.title, cx + 13, cy + (note.detail ? 17 : 16), 14.5, note.accent, 'left', cw - 22);
+        label(note.title, cx + 12, cy + (note.detail ? 16 : 15), 13.5, note.accent, 'left', cw - 20);
         if (note.detail) {
-          label(note.detail, cx + 13, cy + 37, 12.5, '#edf4fc', 'left', cw - 22);
+          label(note.detail, cx + 12, cy + 34, 11.5, '#edf4fc', 'left', cw - 20);
         }
         ctx.restore();
       }
     }
 
-    // 目标框（选中非主首领或小怪/团员时展示魔兽目标卡片）
-    if (selectedTarget && !(selectedTarget.kind === 'npc' && selectedTarget.index === 0)) {
-      let tName = '', tHp = 100, tColor = '#ff7b6b';
-      if (selectedTarget.kind === 'npc') {
-        const g = st.npcGroups[selectedTarget.index];
-        const p = st.art.unit(selectedTarget.index ? selectedTarget.index + 30 : 0, tMs);
-        tName = g?.label || '敌方目标';
-        tHp = clamp(p?.hp ?? 100, 0, 100);
-      } else {
-        const id = selectedTarget.index;
-        const p = poses[id];
-        tName = `${JOBS[D.roles[id]] || '队员'} · ${id} 号`;
-        tHp = clamp(p?.hp ?? 100, 0, 100);
-        tColor = '#66f2b3';
-      }
-      bar(1010, 70, 248, 48, '#091422e8');
-      bar(1010, 70, 4, 48, tColor);
-      label(tName, 1024, 86, 16, '#eef7ff');
-      label(tHp.toFixed(0) + '%', 1246, 86, 15, '#cde2f2', 'right');
-      bar(1024, 103, 222, 6, '#2b3342');
-      bar(1024, 103, 2.22 * tHp, 6, tColor);
-    }
-
-    // 首领读条框（实战用真实施法读条，推演模式用机制示意读条）
+    // 底部首领读条框（与首领头顶读条同步，清晰标明「首领施法技能」而非阶段倒计时）
     let castBar = null;
-    if (activeCast && D.book?.[activeCast[2]]) {
+    if (bossAction?.overheadCast) {
+      castBar = {
+        tag: bossAction.overheadCast.kind === 'sim' ? '推演施法' : '首领正在施放技能',
+        name: bossAction.overheadCast.name,
+        pct: bossAction.overheadCast.pct,
+        left: bossAction.overheadCast.left,
+        accent: bossAction.overheadCast.accent,
+      };
+    } else if (activeCast && D.book?.[activeCast[2]]) {
       const [a, b, spellId] = activeCast;
       castBar = {
-        tag: '首领施法',
+        tag: '首领正在施放技能',
         name: D.book[spellId][0],
         pct: clamp((tMs - a) / Math.max(1, b - a), 0, 1),
         left: Math.max(0, (b - tMs) / 1000).toFixed(1) + 's',
@@ -639,11 +896,11 @@ export function mount(host, {
       castBar = syntheticCastAt(st.kind, activeRow, frac);
     }
     if (castBar) {
-      bar(450, 582, 380, 56, '#09131deb');
-      bar(450, 582, 4, 56, castBar.accent);
-      label(castBar.tag, 466, 599, 14, '#b8cbd9');
-      label(castBar.name, 466, 622, 19, '#ffd98e', 'left', 270);
-      label(castBar.left, 816, 622, 17, '#ffffff', 'right');
+      bar(450, 588, 380, 50, '#09131deb');
+      bar(450, 588, 4, 50, castBar.accent);
+      label(castBar.tag, 466, 603, 12.5, '#b8cbd9');
+      label(castBar.name, 466, 623, 17.5, '#ffd98e', 'left', 270);
+      label(castBar.left, 816, 623, 16, '#ffffff', 'right');
       bar(450, 635, 380 * castBar.pct, 3, castBar.accent);
     }
 
@@ -818,6 +1075,15 @@ export function mount(host, {
     );
     camera.lookAt(targetX, targetY, targetZ);
 
+    // 同步首领动作与真实目标朝向（像素版与实景 3D 共用）
+    const simChoreo = D.sim ? resolveSimChoreography(D, tMs) : null;
+    const bossAction = resolveBossActionState(D, tMs, poses[0], poses, simChoreo);
+    if (bossAction?.facePoint && st.npcGroups[0]?.root) {
+      const dx = bossAction.facePoint.x - st.npcGroups[0].root.position.x;
+      const dz = bossAction.facePoint.z - st.npcGroups[0].root.position.z;
+      if (dx * dx + dz * dz > 0.25) st.npcGroups[0].root.rotation.y = Math.atan2(dx, dz);
+    }
+
     // 同步选中目标光环
     let targetSpec = null;
     if (selectedTarget?.kind === 'npc') {
@@ -825,6 +1091,8 @@ export function mount(host, {
       if (g?.root?.visible) {
         targetSpec = {
           visible: true,
+          kind: 'npc',
+          index: selectedTarget.index,
           x: g.root.position.x,
           z: g.root.position.z,
           yaw: g.root.rotation.y,
@@ -838,6 +1106,8 @@ export function mount(host, {
       if (p && !p.stale) {
         targetSpec = {
           visible: true,
+          kind: 'raider',
+          index: selectedTarget.index,
           x: p.x,
           z: p.z,
           yaw: p.yaw,
@@ -854,12 +1124,14 @@ export function mount(host, {
         cutDepth: camMode !== 'auto' ? camDist : 0,
         target: targetSpec,
         player: null,
+        poses,
       });
     }
 
     renderer.render(st.scene, camera);
     const activeCast = st.art.cur?.(tMs, 0) || st.art.cur?.(tMs);
-    drawHud(st, tMs, poses, G, activeIdx, activeCast, frac, mediaTime);
+    const raidState = computeRaidFrameState(D, poses, tMs);
+    drawHud(st, tMs, poses, G, activeIdx, activeCast, frac, mediaTime, resolved, bossAction, raidState);
   }
 
   function tick(now) {
@@ -1020,6 +1292,13 @@ export function mount(host, {
     wake(350);
   });
   listen(styleBtn, 'click', () => setStyle(style === 'real3d' ? 'pixel' : 'real3d'));
+  if (raidBtn) {
+    listen(raidBtn, 'click', () => {
+      showRaidFrame = !showRaidFrame;
+      raidBtn.setAttribute('aria-pressed', String(showRaidFrame));
+      wake(260);
+    });
+  }
   if (cardBtn) {
     listen(cardBtn, 'click', () => {
       showCard = !showCard;
@@ -1063,7 +1342,7 @@ export function mount(host, {
 
   const ready = (async () => {
     try {
-      const binKey = `${boss.k}-${journalDifficulty}.bin?v=4`;
+      const binKey = `${boss.k}-${journalDifficulty}.bin?v=5`;
       onProgress?.('正在加载 12.2 团本三维轨迹…');
       const res = await fetch(new URL(binKey, import.meta.url), { signal });
       if (!res.ok) throw new Error(`轨迹读取失败 (${res.status})`);
