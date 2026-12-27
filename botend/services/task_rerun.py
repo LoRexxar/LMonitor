@@ -77,4 +77,7 @@ def create_rerun(
         is_active=True,
         queue_priority=source.queue_priority,
         is_benchmark_task=source.is_benchmark_task,
+        execution_owner=(SimcTask.EXECUTION_OWNER_AGENT
+                         if source.is_benchmark_task and mode_params.get('trinket34')
+                         else SimcTask.EXECUTION_OWNER_UNASSIGNED),
     )

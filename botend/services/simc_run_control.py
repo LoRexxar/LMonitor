@@ -489,6 +489,12 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
         selection = None
         if task is not None and task.is_benchmark_task:
             ref = SimcReferenceSimulation.objects.filter(task=task).values('selection', 'config__use_ptr').first()
+            if not ref and task.mode == 'comparison':
+                from .simc_trinket34 import task_identity
+                pinned = task_identity(task)
+                if pinned:
+                    ref = {'config__use_ptr': True, 'selection': {
+                        'identity': pinned, 'source': {'trinket34': True}}}
             if ref:
                 from botend.services.simc_scene_selection import matches_agent, measured_claim
                 selection = ref['selection']
@@ -560,6 +566,9 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
                 _locked_runs=locked_runs,
                 scene_strict=bool(selection and selection.get('source', {}).get('agent_probe')),
             )
+            if selection and selection.get('source', {}).get('trinket34'):
+                from .simc_trinket34 import check_input
+                check_input(code, resolved, run)
             if conditional is not None:
                 manifest[MANIFEST_KEY] = deepcopy(conditional)
                 manifest[CONTEXT_KEY] = input_context_digest(code)
@@ -585,6 +594,8 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
         if scene_claim:
             manifest['scene_claim'] = scene_claim
             manifest['scene_required'] = bool(selection)
+            if selection and selection.get('source', {}).get('trinket34'):
+                manifest['trinket34'] = True
         run.resource_manifest = manifest
         run.lease_token_hash = _lease_digest(token)
         run.lease_expires_at = expires
@@ -650,6 +661,8 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
         if scene_claim:
             manifest['scene_claim'] = scene_claim
             manifest['scene_required'] = bool(selection)
+            if selection and selection.get('source', {}).get('trinket34'):
+                manifest['trinket34'] = True
             if (run.resource_manifest or {}).get('scene_strict'):
                 manifest['scene_strict'] = True
         run.resource_manifest = manifest
@@ -1144,6 +1157,8 @@ def complete_run(run_id, metadata, authorization):
             if claim:
                 from botend.services.simc_scene_selection import verified_run
                 summary['scene_sha256'] = metadata.get('scene_sha256')
+                if run.resource_manifest.get('trinket34'):
+                    summary['trinket34_agent'] = agent.pk
                 if ((run.resource_manifest or {}).get('scene_required')
                         and not verified_run(claim, agent.pk, summary, claim)):
                     summary.update(valid=False, reason='执行文件摘要、分支、构建或修订号与认领实测不符')

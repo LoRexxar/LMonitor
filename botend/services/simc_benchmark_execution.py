@@ -884,6 +884,9 @@ def _latest_source_tasks_by_coordinate(panel, coordinate_filter=None):
             if value:
                 case_filters[key] = str(value)
     cases = SimcBenchmarkCase.objects.filter(**case_filters)
+    if panel.pk == 34:
+        from .simc_trinket34 import hidden
+        cases = cases.exclude(execution_id__in=hidden())
     # Only the newest Task reference per coordinate is kept. Do not retain
     # historical executable JSON or hydrate resource payloads before it wins.
     cases = cases.exclude(
@@ -931,6 +934,9 @@ def _reusable_candidate_tasks_by_coordinate(
             if value:
                 case_filters[key] = str(value)
     cases = SimcBenchmarkCase.objects.filter(**case_filters)
+    if panel.pk == 34:
+        from .simc_trinket34 import hidden
+        cases = cases.exclude(execution_id__in=hidden())
     if coordinate_plans:
         current_coordinates = Q(pk__in=[])
         for coordinate in coordinate_plans:
@@ -1414,6 +1420,9 @@ def create_execution(panel, trigger='manual', scheduled_slot=None, requested_by=
         except SimcBenchmarkPanel.DoesNotExist:
             _validation_error('Panel 不存在', 'panel')
         _ensure_panel_not_purging(locked_panel.pk)
+        if locked_panel.pk == 34:
+            from .simc_trinket34 import guard
+            guard()
         if not locked_panel.is_active:
             _validation_error('Panel 未启用，无法执行', 'panel')
         if requester_id is not None and (
@@ -1715,7 +1724,7 @@ def cancel_execution(execution, requested_by=None):
         return locked
 
 
-def rerun_failed_cases(execution, requested_by=None, case_id=None):
+def rerun_failed_cases(execution, requested_by=None, case_id=None, *, staged_retry=False):
     """Create a retry Execution and materialize validation failures per Case.
 
     Cases with a frozen source Task keep the immutable Task-rerun path.  A Case
@@ -1804,6 +1813,9 @@ def rerun_failed_cases(execution, requested_by=None, case_id=None):
         panel = SimcBenchmarkPanel.objects.select_for_update().get(pk=panel_id)
         _ensure_panel_not_purging(panel.pk)
         source = SimcBenchmarkExecution.objects.select_for_update().get(pk=execution.pk)
+        if panel.pk == 34 and not staged_retry:
+            from .simc_trinket34 import guard
+            guard(source)
         if source.panel_id != panel.pk:
             raise BenchmarkExecutionConflict('Execution Panel changed during rerun')
         if requester_id != panel.created_by_id:
@@ -1995,7 +2007,11 @@ def _reusable_result_counts_for_plans(panels, plans):
     if not panel_ids:
         return counts
 
-    results = list(SimcBenchmarkResult.objects.filter(
+    results_qs = SimcBenchmarkResult.objects.all()
+    if 34 in panel_ids:
+        from .simc_trinket34 import hidden
+        results_qs = results_qs.exclude(case__execution_id__in=hidden())
+    results = list(results_qs.filter(
         case__execution__panel_id__in=panel_ids,
         case__task__isnull=False,
     ).exclude(case__execution__in=SimcBenchmarkExecution.objects.filter(
@@ -2182,7 +2198,11 @@ def summarize_panel_coverage_counts(panels):
     from django.db.models.fields.json import KeyTransform
 
     executions_by_panel = {}
-    for row in SimcBenchmarkExecution.objects.filter(panel__in=panels).order_by().annotate(
+    history = SimcBenchmarkExecution.objects.filter(panel__in=panels)
+    if 34 in coverage:
+        from .simc_trinket34 import hidden
+        history = history.exclude(pk__in=hidden())
+    for row in history.order_by().annotate(
         snapshot_case_count=KeyTransform('case_count', 'config_snapshot'),
         snapshot_run_count=KeyTransform('run_count', 'config_snapshot'),
     ).values(
@@ -2994,7 +3014,11 @@ def serialize_panel_apl_ranking_results(panel, *, spec_key, scenario_key):
     panel_spec = panel.specs.filter(spec_key=spec_key, is_enabled=True).first()
     if panel_spec is None:
         return []
-    results = SimcBenchmarkResult.objects.filter(
+    results = SimcBenchmarkResult.objects.all()
+    if panel.pk == 34:
+        from .simc_trinket34 import hidden
+        results = results.exclude(case__execution_id__in=hidden())
+    results = results.filter(
         case__execution__panel_id=panel.pk,
         case__spec_key=spec_key,
         case__scenario_key=scenario_key,
@@ -4123,7 +4147,7 @@ def reconcile_execution(execution):
             'status', 'result_hash', 'results_finalized_at', 'completed_at',
         ])
         published = panel.published_execution
-        newer_already_published = published is not None and (
+        newer_already_published = bool(snapshot.get('trinket34')) or published is not None and (
             published.created_at, published.pk
         ) > (locked.created_at, locked.pk)
         panel_fields = []

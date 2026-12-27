@@ -118,6 +118,12 @@ def _explicit_execution_ids() -> set[int]:
         'active_execution_id', 'published_execution_id', 'aggregate_baseline_execution_id',
     ):
         roots.update(value for value in (active_id, published_id, baseline_id) if value)
+    # 跨批补跑的中间执行和原始回退基线在两次发布之间也需要保留。
+    from botend.models import SimcSceneBatch
+    from .simc_trinket34 import KEY
+    state = SimcSceneBatch.objects.filter(key=KEY).values_list('coordinate', flat=True).first()
+    if state:
+        roots.update([320, *state['ids']])
     return roots
 
 

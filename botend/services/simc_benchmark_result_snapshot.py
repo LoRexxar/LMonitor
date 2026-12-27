@@ -290,6 +290,10 @@ def _publication_revision(panel_id):
     ).aggregate(count=Count('id'), last_id=Max('id'), completed_at=Max('completed_at'))
     revision['completed_at'] = (revision['completed_at'].isoformat()
                                 if revision['completed_at'] else None)
+    if panel_id == 34:
+        from botend.models import SimcBenchmarkPanel
+        revision['publication'] = SimcBenchmarkPanel.objects.filter(pk=34).values_list(
+            'published_execution_id', flat=True).first()
     return revision
 
 

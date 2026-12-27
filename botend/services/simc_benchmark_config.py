@@ -1544,7 +1544,7 @@ def _locked_panel_snapshot_queryset():
 
 
 @transaction.atomic
-def build_execution_plan(panel, validate_for_execution=True, *, lock=True, copy_candidates=True):
+def build_execution_plan(panel, validate_for_execution=True, *, lock=True, copy_candidates=True, _preview=None):
     """Build a deterministic plan from one freshly queried DB snapshot.
 
     ``lock=False`` is the optimistic preflight view used before expensive binary
@@ -1561,6 +1561,8 @@ def build_execution_plan(panel, validate_for_execution=True, *, lock=True, copy_
     specs = panel._snapshot_specs
     scenarios = panel._snapshot_scenarios
     candidates = panel._snapshot_candidates
+    if _preview:
+        _preview(specs, candidates)
     if lock:
         # Locks above cover configuration only. Load display resources afterwards
         # with ordinary batched reads; task persistence acquires their locks in the
