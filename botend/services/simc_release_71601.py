@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from django.db import transaction
+from django.db.models import F
 
 from botend.models import (SimcApl, SimcReferencePublication, SimcReferenceSimulation as Result,
                            SimcReferenceSimulationConfig as Config, SimcSceneBatch, SimcTalentString)
@@ -19,6 +20,9 @@ REV = '6555dfdacb616da4e57ae7e8e7b064d7cb4e3362'
 BUILD = '12.2.0.71601'
 PATCH = '5a98e9613fda7ba9d5fabe053c101e71a46b97b70ba187f69feaf9c26b3c0db8'
 SETTINGS, TEMPLATE, AGENT, BACKEND = 2, 3, 13, 1
+# 原榜唯一有归属的已公开方案。只读引用，不能据此放行同一作者的其他方案。
+OWNED_REPORT, OWNED_TALENT, OWNER = 8467, 1436, 1
+OWNED_SCENES = {8466: 3, 8467: 4}
 PREFIX = SimcTalentString.SCENE_PREFIXES[1] + KEY + ':'
 
 
@@ -72,8 +76,36 @@ def previous_engine(row, scene, cache):
     return not claim or (claim.get('revision') == REV and claim.get('patch') != PATCH)
 
 
-def archived_report(result_id):
-    return result_id in published().get('archive', [])
+def _owned_source(entries, item, result_id):
+    return entries.filter(
+        result_id=result_id, talent_id=OWNED_TALENT, talent__owner_user_id=OWNER,
+        result__requested_by_id=OWNER, result__task__user_id=OWNER, talent__is_system=False, talent__use_ptr=True,
+        talent__spec=item['spec'], talent__talent=item['code'], config__use_ptr=True,
+        config__spec_key=item['spec'], spec_key=item['spec'], profile_id=item['profile'],
+        scenario_id=OWNED_SCENES[result_id], apl_id=item['apl'], result__selection__isnull=True,
+        result__config_id=F('config_id'), result__scenario_id=F('scenario_id'),
+        result__profile_id=F('profile_id'), result__talent_id=F('talent_id'), result__apl_id=F('apl_id'),
+        result__task__is_active=True, result__task__current_status=2,
+        result__task__artifacts__artifact_type='html_report',
+        result__task__artifacts__run__status='completed',
+        result__task__artifacts__run__task_id=F('result__task_id')).distinct()
+
+
+def _owned_archive(covered, item):
+    ids = [pk for pk in OWNED_SCENES if _owned_source(covered, item, pk).exists()]
+    if OWNED_REPORT not in ids:
+        raise ValueError('原公开天赋发布关系已变化')
+    return ids
+
+
+def archived_reports(result_id):
+    entries = _read_queryset(archived_id=result_id)
+    if result_id not in published().get('archive', []):
+        return entries.none()
+    if result_id in OWNED_SCENES:
+        return _owned_source(entries, manifest()[OWNED_REPORT], result_id)
+    return entries.filter(result__task__current_status=2, result__task__is_active=True,
+                          result__selection__isnull=True, talent__owner_user_id__isnull=True)
 
 
 def engine(config):
@@ -90,12 +122,17 @@ def actions(text):
 
 def inputs(old, item):
     config, talent, apl = old.config, old.talent, old.apl
+    if old.pk == OWNED_REPORT:
+        if not _owned_source(_read_queryset(), item, old.pk).exists():
+            raise ValueError(f'{old.pk} 原公开天赋归属、报告或发布关系不匹配')
+    elif not talent.is_system or talent.owner_user_id is not None:
+        raise ValueError(f'{old.pk} 原天赋不是无归属系统资源')
     hero = scenes.hero_subtree_name_zh(scenes.HERO_SUBTREE_ID_TO_NAME[item['tree']])
     if (not config.use_ptr or config.spec_key != item['spec'] or config.settings_id != SETTINGS
             or config.template_id != TEMPLATE or old.scenario_id != item['scenario']
             or old.profile_id != item['profile'] or old.talent_id != item['talent']
             or old.apl_id != item['apl'] or apl.source != SimcApl.SOURCE_PTR_PREPARED
-            or not talent.is_system or talent.owner_user_id or _ranking_hero(talent.hero_talent_names) != hero
+            or _ranking_hero(talent.hero_talent_names) != hero
             or digest(talent.talent) != item['original'] or old.status != 'completed'):
         raise ValueError(f'{old.pk} 原报告资源或英雄树不匹配')
     frozen = sim.snapshot(config, old.profile, talent, apl, old.scenario)
@@ -212,10 +249,12 @@ def switch(batch, rows, configs, rollback, *, verify_only=False):
                                       profile_id__in={r.profile_id for r in rows}, apl_id__in={r.apl_id for r in rows})
     if not rollback:
         # 仅原先已公开、当前可读的普通报告可保留旧链接，继续沿用原发布关系与权限。
-        archive = list(covered.filter(result__selection__isnull=True,
+        archive = list(covered.exclude(result_id__in=OWNED_SCENES).filter(result__selection__isnull=True,
             result__task__artifacts__artifact_type='html_report', result__task__is_active=True,
             result__task__current_status=2, talent__owner_user_id__isnull=True
         ).values_list('result_id', flat=True).distinct())
+        if OWNED_REPORT in {row.selection['source']['release71601'] for row in rows}:
+            archive.extend(_owned_archive(covered, manifest()[OWNED_REPORT]))
         plan['previous'] = {}
         plan['visible'] = list(covered.values_list('result_id', flat=True))
         slots = {}

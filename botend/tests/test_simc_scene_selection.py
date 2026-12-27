@@ -56,12 +56,68 @@ class SceneSelectionTests(TestCase):
             self.assertNotEqual(items[n]['original'], release.digest(items[n]['code']))
 
     def test_release_private_dispatch_publication_and_rebuild(self):
+        self._release_flow(owned=False)
+
+    def test_release_owned_public_baseline(self):
+        self._release_flow(owned=True)
+
+    def test_release_owned_archive_only_visible_pair(self):
+        from botend.services import simc_release_71601 as release
+        from botend.services.simc_reference_rankings import _read_queryset
+        from botend.portal.simc_reference import _resolve_public_reference_report
+        from django.http import Http404
+
+        pub, _ = self.prepare_ptr()
+        self.talent.is_system = False
+        self.talent.owner_user_id = self.user.pk
+        self.talent.use_ptr = True
+        self.talent.save()
+        pair = {}
+        for scene in self.config.settings.scenarios.all()[:2]:
+            result = scenes.Result.objects.create(config=self.config, scenario=scene, profile=self.profile,
+                talent=self.talent, apl=self.apl, requested_by_id=self.user.pk, signature=str(len(pair)) * 64,
+                snapshot=scenes.sim.snapshot(self.config, self.profile, self.talent, self.apl, scene))
+            pair[result.pk] = scene.pk
+        first, second = pair
+        fixtures.ReferenceSimulationTests.complete(self)
+        for result in scenes.Result.objects.filter(pk__in=pair):
+            result.task.artifacts.create(run=result.task.simulation_runs.get(), artifact_type='html_report', file_path='old')
+        scenes.refresh_configs([self.config.pk])
+        item = dict(spec=self.config.spec_key, profile=self.profile.pk, apl=self.apl.pk, code=self.talent.talent)
+        with patch.multiple(release, OWNED_REPORT=second, OWNED_TALENT=self.talent.pk,
+                            OWNER=self.user.pk, OWNED_SCENES=pair), patch.object(
+                release, 'manifest', return_value={second: item}):
+            self.assertEqual(release._owned_archive(_read_queryset().exclude(result_id=first), item), [second])
+            archive = release._owned_archive(_read_queryset(), item)
+            self.assertEqual(archive, [first, second])
+            _read_queryset().filter(result_id__in=pair).update(is_current=False)
+            with patch.object(release, 'published', return_value=dict(archive=archive)):
+                for pk in pair:
+                    self.assertEqual(_resolve_public_reference_report(pk, True)[0].result_id, pk)
+                task_id = scenes.Result.objects.get(pk=first).task_id
+                SimcTask.objects.filter(pk=task_id).update(user_id=self.user.pk + 1)
+                with self.assertRaises(Http404):
+                    _resolve_public_reference_report(first, True)
+                SimcTask.objects.filter(pk=task_id).update(user_id=self.user.pk)
+                pub.talents.remove(self.talent)
+                for pk in pair:
+                    with self.assertRaises(Http404):
+                        _resolve_public_reference_report(pk, True)
+
+    def _release_flow(self, owned):
         from botend.services import simc_release_71601 as release
         from botend.services.simc_reference_rankings import _read_queryset
         from botend.portal.simc_reference import _resolve_public_reference_report
         from django.http import Http404
 
         pub, content = self.prepare_ptr()
+        if owned:
+            self.talent.is_system = False
+            self.talent.system_key = None
+            self.talent.owner_user_id = self.user.pk
+            self.talent.default_apl = None
+            self.talent.use_ptr = True
+            self.talent.save()
         self.template.content = Path('LMonitor/simc_template.txt').read_text(encoding='utf-8')
         self.template.save()
         self.agent.capabilities['native_patchset_sha256'] = release.PATCH
@@ -77,12 +133,28 @@ class SceneSelectionTests(TestCase):
         item = dict(spec=self.config.spec_key, tree=60, profile=self.profile.pk, talent=self.talent.pk,
                     original=release.digest(self.talent.talent), code='C' * 45, apl=self.apl.pk,
                     targets=1, scenario=self.scene.pk, before=release.actions(content), after=release.actions(content))
+        if owned:
+            self.enterContext(patch.object(release, 'OWNED_SCENES', {old.pk: self.scene.pk}))
+            item['code'] = self.talent.talent
+            with self.assertRaisesRegex(ValueError, '不是无归属系统资源'):
+                release.inputs(old, item)
+            for key, value in [('OWNED_REPORT', old.pk), ('OWNED_TALENT', self.talent.pk), ('OWNER', self.user.pk)]:
+                self.enterContext(patch.object(release, key, value))
         with patch.multiple(release, AGENT=self.agent.pk, SETTINGS=self.config.settings_id,
                             TEMPLATE=self.template.pk, BACKEND=self.backend.pk, REV=self.backend.current_version,
                             BUILD=self.version['build']), patch.object(release, 'manifest', return_value={old.pk: item}), \
                 patch.object(release, 'check_codes'):
             with self.assertRaisesRegex(ValueError, '原循环或修订循环不一致'):
                 release.inputs(old, dict(item, before=release.actions('')))
+            if owned:
+                pub.talents.remove(old.talent)
+                with self.assertRaisesRegex(ValueError, '原公开天赋'):
+                    release.execute('precheck')
+                pub.talents.add(old.talent)
+                scenes.refresh_configs([self.config.pk])
+                with patch.object(release, 'OWNER', self.user.pk + 1):
+                    with self.assertRaisesRegex(ValueError, '原公开天赋'):
+                        release.execute('precheck')
             self.assertIsNone(release.execute('precheck')['identity'])
             version = release.execute()['identity']
             self.assertFalse(scenes.SimcSceneBatch.objects.exists())
@@ -97,6 +169,12 @@ class SceneSelectionTests(TestCase):
             self.assertEqual(retried, release.execute('retry', *args)['reports'])
             self.assertEqual(scenes.Result.objects.get(pk=ids[0]).status, 'failed')
             ids = retried
+            if owned:
+                pub.apls.remove(self.apl)
+                with self.assertRaisesRegex(ValueError, '原公开天赋'):
+                    release.release_snapshot(scenes.Result.objects.get(pk=ids[0]), self.scene)
+                pub.apls.add(self.apl)
+                scenes.refresh_configs([self.config.pk])
             self.dispatch()
             row = scenes.Result.objects.get(pk=ids[0])
             self.assertEqual(row.status, 'submitted', row.error)
@@ -132,6 +210,20 @@ class SceneSelectionTests(TestCase):
                                          view='reference-equipment'))
             self.assertEqual(ctx['talent'].pk, row.talent_id)
             self.assertEqual(ctx['simulation_results'][0]['result_id'], row.pk)
+            if owned:
+                self.assertNotEqual(row.talent_id, old.talent_id)
+                self.assertTrue(row.talent.is_system)
+                self.assertIsNone(row.talent.owner_user_id)
+                self.assertEqual(row.talent.default_apl_id, self.apl.pk)
+                self.talent.refresh_from_db()
+                self.assertFalse(self.talent.is_system)
+                self.assertIsNone(self.talent.default_apl_id)
+                self.assertEqual(self.talent.owner_user_id, self.user.pk)
+                for owner in (None, self.user.pk + 1):
+                    SimcTalentString.objects.filter(pk=old.talent_id).update(owner_user_id=owner)
+                    with self.assertRaises(Http404):
+                        _resolve_public_reference_report(old.pk, True)
+                SimcTalentString.objects.filter(pk=old.talent_id).update(owner_user_id=self.user.pk)
             self.assertEqual(_resolve_public_reference_report(old.pk, True)[0].result_id, old.pk)
             from copy import copy, deepcopy
             late = copy(old)

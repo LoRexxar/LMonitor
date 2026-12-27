@@ -261,11 +261,8 @@ def _resolve_public_reference_report(result_id, use_ptr):
         raise Http404
     reports = _read_queryset()
     if use_ptr and not reports.filter(result_id=result_id).exists():
-        from botend.services.simc_release_71601 import archived_report
-        if archived_report(result_id):
-            reports = _read_queryset(archived_id=result_id).filter(
-                result__task__current_status=2, result__task__is_active=True,
-                result__selection__isnull=True, talent__owner_user_id__isnull=True)
+        from botend.services.simc_release_71601 import archived_reports
+        reports = archived_reports(result_id)
     entry = get_object_or_404(
         reports.select_related(None).select_related(
             'config', 'result__task__talent_version', 'result__config', 'result__profile',
