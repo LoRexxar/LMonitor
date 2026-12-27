@@ -226,6 +226,24 @@
     $('#context').textContent =
       (current.ptr ? r.role + ' · ' : '') + (between && boss.films.lesson ? '关联讲解 · ' : '') + [...new Set([r.phase, r.skill].filter(Boolean))].join(' / ');
     $('#say').textContent = r.say;
+    const causalEl = $('#causal');
+    if (causalEl) {
+      const hasLogic = Array.isArray(r.logic) && r.logic.length === 3 && r.logic.every(Boolean);
+      causalEl.hidden = !hasLogic;
+      if (hasLogic) {
+        const meta = [
+          ['what', '① 机制是什么'],
+          ['why', '② 为什么关键 · 后果'],
+          ['how', '③ 如何应对'],
+        ];
+        causalEl.innerHTML = meta.map(([key, title], i) =>
+          '<div class="causal-step" data-step="' + key + '"><strong>' + title + '</strong><p>' +
+          escapeText(r.logic[i]) + '</p></div>'
+        ).join('');
+      } else {
+        causalEl.replaceChildren();
+      }
+    }
     const active = !!(role && r.acts[role - 1] && !between && !mode);
     $('#action').hidden = !active;
     $('#action b').textContent = roles[role];
@@ -903,7 +921,7 @@
           import(sceneModule('models.js?v=live27')).then(({ warmModels }) =>
             warmModels(boss.k, raid3dAssetMap, host.dataset.assets, owner.controller.signal)).catch(() => {});
         }
-        const { mount } = await import(sceneModule('ptr/viewer.js?v=9'));
+        const { mount } = await import(sceneModule('ptr/viewer.js?v=10'));
         if (owner !== preparing) return;
         host.style.visibility = 'hidden';
         host.hidden = false;

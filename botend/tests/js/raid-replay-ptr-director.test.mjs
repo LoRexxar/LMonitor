@@ -207,16 +207,25 @@ test('全部 18 个 12.2 首领具备阶段连讲分组、因果讲稿与提示�
   }
   assert.ok(phaseBannerCount >= 30, `阶段切换横幅数量不足: ${phaseBannerCount}`);
 
-  // 2903 因果与提示牌专项验证：明示 30% 转阶段、虚空淬炼四倍易伤，且 .bin 提示牌按章同步不被末章覆盖
-  const b2903 = ptrBosses.find(item => item.binFile === '2903-15.bin');
-  const full2903 = b2903.boss.rows.map(r => `${r.phase} ${r.tip} ${r.say}`).join('\n');
-  assert.ok(full2903.includes('虚空淬炼') && full2903.includes('四倍易伤'), '2903 缺少虚空淬炼因果说明');
-  assert.ok(full2903.includes('30%') && full2903.includes('三成'), '2903 缺少 30% 血量转阶段条件');
-  const noteCh0 = activeNoteAt(b2903.pack.实战, 13000);
-  const noteCh2 = activeNoteAt(b2903.pack.实战, 53000);
-  assert.ok(noteCh0?.title.includes('一组进笼'), `2903 ch[0] 提示牌未同步: ${noteCh0?.title}`);
-  assert.ok(noteCh2?.title.includes('二组轮换'), `2903 ch[2] 提示牌未同步: ${noteCh2?.title}`);
-  assert.ok(!noteCh0.detail.includes('确认轮换'), '2903 ch[0] 仍残留末章被覆盖的提示牌');
+  // 2903 因果与提示牌专项验证：明示 30% 转阶段、虚空淬炼四倍易伤、三段因果链与 .bin 提示牌同步
+  for (const binName of ['2903-15.bin', '2903-16.bin']) {
+    const b2903 = ptrBosses.find(item => item.binFile === binName);
+    const full2903 = b2903.boss.rows.map(r => `${r.phase} ${r.tip} ${r.say}`).join('\n');
+    assert.ok(full2903.includes('虚空淬炼') && full2903.includes('四百'), `${binName} 缺少虚空淬炼四百易伤因果`);
+    assert.ok(full2903.includes('30%') && full2903.includes('百分之三十'), `${binName} 缺少 30% 血量转阶段条件`);
+    for (const row of b2903.boss.rows) {
+      assert.ok(Array.isArray(row.logic) && row.logic.length === 3 && row.logic.every(s => s.length >= 15),
+        `${binName} 缺少完整三段因果链 logic`);
+      assert.equal(activeSubtitle(row, 0.1).stepTag, '机制');
+      assert.equal(activeSubtitle(row, 0.5).stepTag, '因果');
+      assert.equal(activeSubtitle(row, 0.85).stepTag, '应对');
+    }
+    const noteCh0 = activeNoteAt(b2903.pack.实战, 13000);
+    const noteCh2 = activeNoteAt(b2903.pack.实战, 53000);
+    assert.ok(noteCh0?.title.includes('一组进笼'), `${binName} ch[0] 提示牌未同步: ${noteCh0?.title}`);
+    assert.ok(noteCh2?.title.includes('二组轮换'), `${binName} ch[2] 提示牌未同步: ${noteCh2?.title}`);
+    assert.ok(!noteCh0.detail.includes('确认轮换'), `${binName} ch[0] 仍残留末章被覆盖的提示牌`);
+  }
 });
 
 test('全部 7 个含推演的首领（63 推演章）均触发首领施法编排并匹配 2909/2910/史诗补全 3D 演出道具', () => {

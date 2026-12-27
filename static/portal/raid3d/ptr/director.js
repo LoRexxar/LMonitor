@@ -38,28 +38,33 @@ export function resolveChapterWindow(row, packRow, data, idx) {
     const beforeAudio = cueFrac * durMs;
     const afterAudio = (1 - cueFrac) * durMs;
 
-    const MIN_RATE = 0.72;
+    const isExtended = durMs >= 11500;
+    const MIN_RATE = isExtended ? 0.45 : 0.72;
     const MAX_RATE = 1.38;
 
     // 1) 前半段：让关键出手/锚点对准旁白重点（字幕亮点），避免技能在片头 1 秒就放完。
     const availBefore = focusMs - spanLo;
     let winLo = spanLo;
     if (availBefore < beforeAudio * MIN_RATE) {
-      // 技能触发过早：从实战时间轴向前借取自然前摇（最多借到 0.92x 实时速度），不出现慢动作拖沓。
-      const targetBefore = beforeAudio * 0.92;
+      // 技能触发过早：从实战时间轴向前借取自然前摇；扩展因果长章最多借 3.5 秒，避免跨入上一机制。
+      const targetBefore = isExtended
+        ? Math.min(beforeAudio * 0.72, availBefore + 3500)
+        : beforeAudio * 0.92;
       winLo = Math.max(0, focusMs - targetBefore);
     } else if (availBefore > beforeAudio * MAX_RATE) {
       // 前置跨度过长（例如 8 秒超长前摇）：严格限制前段倍速不超过 MAX_RATE，保持观感平滑不跳帧。
       winLo = focusMs - beforeAudio * MAX_RATE;
     }
 
-    // 2) 后半段：限制尾段快进速度不超过 1.38x，片段过短时自然向后延伸真实收尾画面。
+    // 2) 后半段：限制尾段快进速度不超过 1.38x；扩展因果长章严控不越界切入下一机制，以舒缓慢放保持焦点。
     const availAfter = spanHi - focusMs;
     let winHi = spanHi;
     if (availAfter > afterAudio * MAX_RATE) {
       winHi = focusMs + afterAudio * MAX_RATE;
     } else if (availAfter < afterAudio * MIN_RATE) {
-      const targetAfter = afterAudio * 0.92;
+      const targetAfter = isExtended
+        ? Math.min(afterAudio * 0.72, availAfter + 1500)
+        : afterAudio * 0.92;
       winHi = Math.min(maxDurMs, focusMs + targetAfter);
     }
 
@@ -233,10 +238,14 @@ export function splitNarrationClauses(say) {
 }
 
 export function activeSubtitle(row, frac) {
+  const hasLogic = Array.isArray(row?.logic) && row.logic.length === 3;
+  const stepTag = hasLogic
+    ? (frac < 0.36 ? '机制' : frac < 0.68 ? '因果' : '应对')
+    : '';
   const clauses = splitNarrationClauses(row?.say);
   if (!clauses.length) {
     const fallback = row?.tip && row.tip !== row.skill ? row.tip : row?.skill || '';
-    return fallback ? { text: fallback, index: 0, total: 1 } : null;
+    return fallback ? { text: fallback, index: 0, total: 1, stepTag } : null;
   }
   const weights = clauses.map(c => Math.max(4, c.replace(/[，。！？；、\s]/g, '').length));
   const totalWeight = weights.reduce((a, b) => a + b, 0);
@@ -245,10 +254,10 @@ export function activeSubtitle(row, frac) {
   for (let i = 0; i < clauses.length; i++) {
     acc += weights[i];
     if (target <= acc || i === clauses.length - 1) {
-      return { text: clauses[i], index: i, total: clauses.length };
+      return { text: clauses[i], index: i, total: clauses.length, stepTag };
     }
   }
-  return { text: clauses[clauses.length - 1], index: clauses.length - 1, total: clauses.length };
+  return { text: clauses[clauses.length - 1], index: clauses.length - 1, total: clauses.length, stepTag };
 }
 
 export function activeNoteAt(D, tMs) {

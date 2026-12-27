@@ -174,8 +174,14 @@ def generate():
     rows = [r for group in sheet.values() for r in group]
     assert len(sheet)==18 and len(rows)==197 and sum(bool(r['实战']) for r in rows)==134
     for name, rows in sheet.items():
-        data = {'rows': rows}
         catalog_rows = catalog_by_key.get(name, [])
+        if catalog_rows and len(catalog_rows) == len(rows):
+            for sr, cat in zip(rows, catalog_rows):
+                if cat.get('a') is not None and cat.get('b') is not None:
+                    sr['帧'] = [round(cat['a'] * 30), round(cat['b'] * 30)]
+                    if cat.get('logic'):
+                        sr['字幕亮点'] = round((cat['b'] - cat['a']) * 1000 * 0.45)
+        data = {'rows': rows}
         for actual, mode in [(True,'实战'),(False,'推演')]:
             chapters = [r for r in rows if bool(r['实战']) == actual]
             if not chapters:

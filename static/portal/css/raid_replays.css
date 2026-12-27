@@ -897,6 +897,47 @@
   gap: 4px 18px;
   margin: 10px -5px;
 }
+.raid-guide .causal-chain {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.raid-guide .causal-step {
+  position: relative;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--tint);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.raid-guide .causal-step[data-step='what'] {
+  border-left: 3px solid #38bdf8;
+}
+.raid-guide .causal-step[data-step='why'] {
+  border-left: 3px solid #f59e0b;
+}
+.raid-guide .causal-step[data-step='how'] {
+  border-left: 3px solid #22c55e;
+}
+.raid-guide .causal-step strong {
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.raid-guide .causal-step[data-step='what'] strong { color: #38bdf8; }
+.raid-guide .causal-step[data-step='why'] strong { color: #f59e0b; }
+.raid-guide .causal-step[data-step='how'] strong { color: #22c55e; }
+.raid-guide .causal-step p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--fg);
+}
 .raid-guide #duties p {
   padding: 5px;
   display: flex;
@@ -962,6 +1003,9 @@
   }
   .raid-guide aside {
     height: 330px;
+  }
+  .raid-guide .causal-chain {
+    grid-template-columns: 1fr;
   }
   .raid-guide #duties {
     grid-template-columns: 1fr;
