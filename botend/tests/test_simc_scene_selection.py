@@ -46,6 +46,12 @@ class SceneSelectionTests(TestCase):
         self.assertEqual(len({i['code'] for i in items.values()}), 103)
         self.assertEqual(sum(i['before'] != i['after'] for i in items.values()), 12)
         self.assertEqual(sum(i['original'] != release.digest(i['code']) for i in items.values()), 44)
+        # 以原报告冻结的显式动作校验，HTML 导出可能省略首个斜杠或整个惩戒循环。
+        frozen = "\n".join(f"{n} {items[n]['before']}" for n in sorted(items))
+        self.assertEqual(release.digest(frozen), '684c27f48f6ba82ce20f58ace61aa67ab38c36fcbf8f0a6f1cf619dd7ea96c25')
+        for item in items.values():
+            if item['apl'] in (275, 292, 295, 302):
+                self.assertEqual(item['after'], item['before'])
         for n in (5910, 5911, 5997, 6155, 8357):
             self.assertNotEqual(items[n]['original'], release.digest(items[n]['code']))
 
@@ -75,6 +81,8 @@ class SceneSelectionTests(TestCase):
                             TEMPLATE=self.template.pk, BACKEND=self.backend.pk, REV=self.backend.current_version,
                             BUILD=self.version['build']), patch.object(release, 'manifest', return_value={old.pk: item}), \
                 patch.object(release, 'check_codes'):
+            with self.assertRaisesRegex(ValueError, '原循环或修订循环不一致'):
+                release.inputs(old, dict(item, before=release.actions('')))
             self.assertIsNone(release.execute('precheck')['identity'])
             version = release.execute()['identity']
             self.assertFalse(scenes.SimcSceneBatch.objects.exists())
