@@ -39,6 +39,13 @@ def digest(code):
     return sha256(code.encode()).hexdigest()
 
 
+def invalid_workbench_talent(row):
+    # 仅拦截已核实缺少前置的原始系统码，不改变历史绑定或同编号的其他数据。
+    return (row.pk == 816 and row.spec == 'demonhunter_devourer' and row.is_system
+            and row.owner_user_id is None and row.is_ptr
+            and digest(row.talent) == '23194fee678d9faa00a4e97b0ec164c16adf138c9687ca54929911f3ce0cf5e0')
+
+
 def plan_key(spec, tree, code):
     return f'{PLAN}{spec}:{tree}:{digest(code)}'
 
@@ -99,6 +106,10 @@ def title(spec, code, heroes, key, original=''):
             match = re.search(r'·\s*(?:PTR )?(单体|大秘境|多目标|八目标|[1-9]\d*目标)(?: \d+)?$', original or '')
             usage = match[1] if match else '场景模拟'
             source = SCENE_SOURCES.get(identity, 'WCL')
+            sample = re.search(r' · PTR Zone 66 ([58])T$', original or '')
+            if sample:
+                source = f'WCL 区域 66（{sample[1]} 目标）'
+                usage = '多目标参考'
             if ' · 站内模拟 · ' in (original or ''):
                 source = '站内模拟'
             elif identity == ('deathknight_blood', '9675b3ce4db638621c68f9b84dfa0e9dfb6b70f4d41716c9fe56c45dd5eefcef'):

@@ -2294,31 +2294,21 @@ class SimcTalentStringCandidatesAPIView(DashboardPermissionRequiredMixin, View):
         queryset = SimcTalentString.objects.filter(
             models.Q(is_system=True) | models.Q(owner_user_id=request.user.id),
             is_active=True, is_selectable=True,
-        )
+        ).exclude(SimcTalentString.scene_candidates())
         ptr = request.GET.get('use_ptr') in ('1', 'true')
         if ptr:
             queryset = queryset.filter(models.Q(owner_user_id=None) | models.Q(owner_user_id=request.user.id))
-            # 场景试算与撤回项不可见，只有本专精已公开的系统方案进入工作台。
-            queryset = queryset.filter(
-                ~SimcTalentString.scene_candidates() |
-                models.Q(is_system=True, owner_user_id=None, system_key__startswith='wcl_ptr:scene:',
-                         simcreferencepublication__is_published=True,
-                         simcreferencepublication__use_ptr=True)
-            ).annotate(
-                scene_candidate=SimcTalentString.scene_candidates(),
-                published_spec=models.F('simcreferencepublication__spec_key'),
-            ).exclude(models.Q(system_key__startswith='simc_upstream:') & ~ptr_talents())
+            queryset = queryset.exclude(models.Q(system_key__startswith='simc_upstream:') & ~ptr_talents())
         else:
-            queryset = queryset.exclude(SimcTalentString.scene_candidates()).exclude(ptr_talents())
+            queryset = queryset.exclude(ptr_talents())
         if spec:
             queryset = queryset.filter(spec=spec)
-        if ptr:
-            # 旧库两列排序规则不同，逐条核对公开绑定后再按天赋去重。
-            queryset = {row.pk: row for row in queryset
-                        if not row.scene_candidate or row.published_spec == row.spec}.values()
-        rows = apply_talent_display_names(list(queryset))
+        rows = list(queryset)
         if ptr:
             from botend.services import simc_ptr_plans as plans
+            rows = [row for row in rows if not plans.invalid_workbench_talent(row)]
+        rows = apply_talent_display_names(rows)
+        if ptr:
             rows = plans.choices(rows, version=plans.current_version())
         return JsonResponse({'success': True, 'data': [{
             **({'alias_ids': row.alias_ids} if getattr(row, 'alias_ids', None) else {}),

@@ -2,9 +2,7 @@
 import json
 from types import SimpleNamespace as NS
 
-from django.db import connection
 from django.test import RequestFactory, TestCase
-from django.test.utils import CaptureQueriesContext
 
 from botend.dashboard.api.simc_resources import SimcTalentStringCandidatesAPIView
 from botend.dashboard.simc_reference_results import PublicationForm
@@ -82,38 +80,50 @@ class PtrPlansTests(TestCase):
         request.user = NS(id=5)
         def candidates():
             return json.loads(SimcTalentStringCandidatesAPIView().get(request).content)['data']
-        self.assertEqual([x['id'] for x in candidates()], [current.pk])
-        self.assertNotIn('alias_ids', candidates()[0])
+        self.assertFalse(candidates())
         self.pub.talents.remove(current)
         self.assertFalse(candidates())
 
-    def test_workbench_checks_each_public_talent_spec_pair(self):
-        other = SimcReferencePublication.objects.create(
-            spec_key='shaman_elemental', use_ptr=True, is_published=True)
-        first = self.row('wcl_ptr:scene:1:first')
-        second = self.row('wcl_ptr:scene:2:second', 'second')
-        second.spec = other.spec_key
-        second.save(update_fields=['spec'])
-        wrong = self.row('wcl_ptr:scene:3:wrong')
-        self.pub.talents.add(first)
-        other.talents.add(first, second, wrong)
+    def test_workbench_excludes_scenes_and_only_confirmed_invalid_system_code(self):
+        spec = 'demonhunter_devourer'
+        code = 'CgcBAAAAAAAAAAAAAAAAAAAAAAAWmxMzMzMzMwMAAAAAAAMmthZGAAAAAAAAmxMMzMzMzMzMDzsYGjFZhZmZmtZbmZGADDAAzYwYGA'
+        self.assertEqual(plans.digest(code), manifest()[5910]['original'])
+        bad = SimcTalentString.objects.create(pk=816, name='歼灭者', spec=spec, talent=code,
+            use_ptr=True, is_system=True, system_key='ptr_prepared:r:demonhunter_devourer:1')
+        other = SimcReferencePublication.objects.create(spec_key=spec, use_ptr=True, is_published=True)
+        other.talents.add(bad)
+        scene = self.row('wcl_ptr:scene:1:first')
+        self.pub.talents.add(scene)
+        other.talents.add(scene)
+        allowed = self.row('ptr_prepared:r:shaman_enhancement:1')
+        own = self.row(None, owner=5)
+        self.row(None, owner=6)
 
-        def candidates(spec=''):
-            request = RequestFactory().get('/', {'spec': spec, 'use_ptr': '1'})
+        def candidates(key=''):
+            request = RequestFactory().get('/', {'spec': key, 'use_ptr': '1'})
             request.user = NS(id=5)
             rows = json.loads(SimcTalentStringCandidatesAPIView().get(request).content)['data']
             self.assertFalse(any(row.get('alias_ids') for row in rows))
             return [row['id'] for row in rows]
 
-        with CaptureQueriesContext(connection) as queries:
-            self.assertCountEqual(candidates(), [first.pk, second.pk])
-        sql = next(q['sql'] for q in queries if 'published_spec' in q['sql'])
-        self.assertNotRegex(sql, r'spec_key.\s*=\s*\(?[\w."`]+\.["`]spec["`]')
-        self.assertEqual(candidates(self.spec), [first.pk])
-        self.assertEqual(candidates(other.spec_key), [second.pk])
-        self.pub.is_published = False
-        self.pub.save(update_fields=['is_published'])
-        self.assertEqual(candidates(), [second.pk])
+        self.assertCountEqual(candidates(), [allowed.pk, own.pk])
+        self.assertFalse(candidates(spec))
+        self.assertTrue(other.talents.filter(pk=816).exists())
+        bad.talent = code.swapcase()
+        bad.save(update_fields=['talent'])
+        self.assertEqual(candidates(spec), [816])
+        bad.spec, bad.talent = self.spec, code
+        bad.save(update_fields=['spec', 'talent'])
+        self.assertIn(816, candidates(self.spec))
+
+    def test_zone_sample_does_not_imply_simulation_target(self):
+        for hero, targets in [('邪痕枭雄', 8), ('鳞长', 8), ('祥和宗师', 8), ('山丘领主', 5)]:
+            row = self.row('wcl_ptr:scene:17:' + plans.digest(hero), hero)
+            row.name = f'{hero} · PTR Zone 66 {targets}T'
+            row.hero_talent_names = [hero]
+            row.save()
+            self.pub.talents.add(row)
+            self.assertEqual(talent_display_name(row), f'{hero} · WCL 区域 66（{targets} 目标） · 多目标参考')
 
     def test_trial_never_takes_a_public_or_owned_slot(self):
         base = NS(config=NS(spec_key=self.spec), apl_id=None, talent=NS(hero_talent_names=['风暴使者']))
