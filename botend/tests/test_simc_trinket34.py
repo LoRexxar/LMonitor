@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.test import TestCase
+from django.utils import timezone
 
 from botend.models import SimcBenchmarkPanel, SimcSceneBatch
 from botend.services import simc_trinket34 as batch
@@ -99,17 +100,88 @@ class TrinketStageTests(BenchmarkExecutionFixtureMixin, TestCase):
             self.assertTrue(snapshots.rebuild_panel_result_snapshot(34))
             snapshot = snapshots.read_panel_result_snapshot(self.panel)
             self.assertEqual([r['dps'] for r in snapshot['coordinates'][0]['candidates']], [1000, 1050])
+            self.panel.published_execution_id = old.pk
+            self.assertEqual(snapshots.read_panel_result_snapshot(self.panel)['coordinates'], [])
         stage.coordinate.update(active=False, phase='rolled_back')
         stage.save()
         self.assertEqual(self.scores(), {'baseline': 1234, 'trinket': 1300})
 
+    def test_preview_and_switch_leave_old_execution_frozen(self):
+        self.panel.scenarios.update(id=392, key='castingpatchwerk')
+        self.panel.scenarios.create(pk=393, key='castingpatchwerk5', name='五目标',
+            simulation_params=dict(iterations=10000, desired_targets=5, max_time=60, fight_style='Patchwerk',
+                                   use_class_raid_buff=True))
+        before = batch.build_execution_plan(self.panel, lock=False)
+        old, new = batch.scenario_changes(self.panel)
+        for state in (old, new):
+            state.update(items={}, profiles={str(b.pk): [b.talent_string_id, b.apl_id]
+                for b in batch.SimcBenchmarkProfile.objects.filter(panel_spec__panel=self.panel)})
+        preview = batch.build_execution_plan(self.panel, lock=False,
+            _preview=lambda *args: batch.apply_to_snapshot(*args, new))
+        self.assertEqual(batch.build_execution_plan(self.panel, lock=False), before)
+        batch.install(new)
+        self.assertEqual(batch.build_execution_plan(self.panel, lock=False), preview)
+        scene = self.panel.scenarios.get(pk=393)
+        self.assertEqual((scene.key, scene.simulation_params['max_time'], scene.simulation_params['desired_targets']),
+                         ('castingpatchwerk8', 120, 8))
+        batch.install(old)
+        self.assertEqual(batch.build_execution_plan(self.panel, lock=False), before)
+
+    def test_old_cancelled_batch_stays_hidden(self):
+        ex = self._create(execution_mode='full')
+        stage = SimcSceneBatch.objects.create(pk=309, key=batch.OLD_KEY, name='历史', plan={},
+            coordinate=dict(phase='staging', active=False, ids=[321]))
+        self.assertIn(321, batch.hidden())
+        with self.assertRaises(ValueError):
+            batch.sealed()
+        payload = {'scenarios': [dict(key='castingpatchwerk8',
+            simulation_params=dict(desired_targets=8, max_time=120))]}
+        with self.assertRaises(ValueError):
+            batch.guard_sync(self.panel, payload)
+        stage.coordinate['phase'] = 'rolled_back'
+        stage.save()
+        ex.pk = 321
+        ex.status = 'cancelled'
+        ex.completed_at = timezone.now()
+        ex.save(force_insert=True)
+        batch.sealed()
+        self.panel.scenarios.update(key='castingpatchwerk8')
+        batch.guard_sync(self.panel, payload)
+        payload['scenarios'][0]['key'] = 'castingpatchwerk5'
+        with self.assertRaises(ValueError):
+            batch.guard_sync(self.panel, payload)
+        with self.assertRaises(bench.BenchmarkExecutionConflict):
+            batch.guard(ex)
+        SimcSceneBatch.objects.create(key=batch.KEY, name='新批', plan={},
+            coordinate=dict(phase='staging', active=False, ids=[322]))
+        self.assertCountEqual(batch.hidden(), [321, 322])
+
+    def test_stale_scene_never_displays_another_result(self):
+        from botend.portal import simc_benchmark_api as api
+        self.panel.is_ptr = True
+        options = [dict(spec_key='hunter_survival', profile_key='new', scenario_key=k) for k in batch.SCENES]
+
+        def read(panel, coordinate_filter, scenario_filter, include_details):
+            request = coordinate_filter or dict(scenario_key=scenario_filter)
+            return {'coordinates': [bench._selected_plan_coordinate(options, request)]}
+
+        with patch.object(api, 'read_panel_result_snapshot', side_effect=read):
+            for kwargs in (dict(scenario_filter='castingpatchwerk5'),
+                           dict(coordinate_filter={'scenario_key': 'castingpatchwerk5'})):
+                self.assertEqual(api._public_result_payload(self.panel, **kwargs), {'status': 'scenario_unavailable'})
+            for detail in (True, False):
+                result = api._public_result_payload(self.panel, include_details=detail, coordinate_filter=dict(
+                    spec_key='hunter_survival', profile_key='old', scenario_key='castingpatchwerk8'))
+                self.assertEqual(result['results']['coordinates'], [options[1]])
+            self.assertEqual(api._public_result_payload(self.panel)['results']['coordinates'], [options[0]])
+
     def test_exact_scene(self):
         from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES, SIMC_CLASS_RAID_BUFFS
         buffs = SIMC_CLASS_RAID_BUFFS['hunter']
-        text = ('talents=ABC\niterations=10000\nmax_time=60\nfight_style=Patchwerk\ndesired_targets=5\n'
+        text = ('talents=ABC\niterations=10000\nmax_time=120\nfight_style=Patchwerk\ndesired_targets=8\n'
                 'optimal_raid=0\ntrinket1=\ntrinket2=,id=142506,ilevel=380,bonus_id=607\nactions=/attack\n')
         text += ''.join(f'override.{b}={int(b in buffs)}\n' for b in SIMC_RAID_BUFF_VALUES)
-        resolved = SimpleNamespace(profile_payload={'spec': 'hunter_survival'}, simulation_params={'max_time': 60, 'desired_targets': 5},
+        resolved = SimpleNamespace(profile_payload={'spec': 'hunter_survival'}, simulation_params={'max_time': 120, 'desired_targets': 8},
                                    talent_payload={'talent': 'ABC'}, apl_content='actions=/attack')
         run = SimpleNamespace(task=SimpleNamespace(benchmark_case=SimpleNamespace(spec_key='hunter_survival')),
             candidate_params={'equipment_preset': {'trinket2': 'id=142506,ilevel=380,bonus_id=607'}})
@@ -121,7 +193,6 @@ class TrinketStageTests(BenchmarkExecutionFixtureMixin, TestCase):
     def test_wrong_node_cannot_initialize(self):
         from botend.models import SimcAgent
         from botend.services import simc_run_control as control
-        from django.utils import timezone
         rev = batch.release.REV
         proof = dict(agent=13, revision=rev, ptr=True, sha256=batch.BINARY,
                      build=batch.release.BUILD, patch=batch.release.PATCH)

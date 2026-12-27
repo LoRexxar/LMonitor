@@ -113,7 +113,7 @@ class PtrBenchmarkTests(TestCase):
         panel.save()
         self.assertEqual(self.client.get(url).status_code, 404)
 
-    def seed_reference(self, specs, *, full_pool=False, journal=False, multi_targets=5):
+    def seed_reference(self, specs, *, full_pool=False, journal=False, multi_targets=8):
         from hashlib import sha256
         from botend.models import (SimcReferencePublication, SimcReferenceSimulationSettings,
                                    SimcReferenceRankingEntry, SimcReferenceSimulation)
@@ -126,7 +126,7 @@ class PtrBenchmarkTests(TestCase):
             profile = SimcProfile.objects.create(
                 spec=key, class_name=actor, name=key, source='ptr_prepared', use_ptr=True, sync_version=revision,
                 player_config_mode='manual_equipment', player_equipment=self.ptr.player_equipment.replace(
-                    'warrior=', actor + '=').replace('spec=fury', 'spec=' + specialization).replace('639', '380'))
+                    'warrior=', actor + '=').replace('spec=fury', 'spec=' + specialization).replace('639', '389'))
             talents = [SimcTalentString.objects.create(
                 name=f'英雄{hero}', system_key=f'ptr_prepared:{revision}:{key}:{hero}', spec=key,
                 talent=letter * 32, is_system=True, is_selectable=True) for hero, letter in enumerate('AB', 1)]
@@ -308,10 +308,10 @@ class PtrBenchmarkTests(TestCase):
             self.assertEqual(selected.profile.source, 'ptr_prepared')
             self.assertEqual(spec.apl.source, 'ptr_prepared')
         self.assertEqual(list(panel.scenarios.values_list('key', flat=True)),
-                         ['castingpatchwerk', 'castingpatchwerk5'])
+                         ['castingpatchwerk', 'castingpatchwerk8'])
         self.assertEqual([s.simulation_params for s in panel.scenarios.all()], [
             dict(fight_style='Patchwerk', desired_targets=n, max_time=duration, iterations=10000,
-                 use_class_raid_buff=True) for n, duration in ((1, 300), (5, 60))])
+                 use_class_raid_buff=True) for n, duration in ((1, 300), (8, 120))])
         self.assertCountEqual(panel.candidates.values_list('key', flat=True), [
             f'trinket-{281660+i}-{lv}' for i in range(41) for lv in ((380, 389) if i >= 36 else (367, 380))])
         self.assertEqual(set(panel.candidates.values_list('source_label', flat=True)), {'团本', '地下城'})
@@ -397,6 +397,11 @@ class PtrBenchmarkTests(TestCase):
             with self.assertRaisesRegex(ValidationError, '预备资源'):
                 _validate_prepared_combination(SPEC, *mixed)
 
+    def test_five_targets_cannot_stand_in_for_eight(self):
+        self.seed_reference([SPEC], multi_targets=5)
+        with self.assertRaisesMessage(CommandError, '缺少当前公开配置'):
+            self.sync('trinket', dry_run=True, from_reference_publication=True, trinket_source='journal')
+
     def test_reference_rejects_wrong_level_and_unpublished_and_breaks_tie_by_single_target(self):
         from botend.models import SimcReferencePublication, SimcReferenceSimulation
         self.seed_reference([SPEC], multi_targets=8)
@@ -409,7 +414,7 @@ class PtrBenchmarkTests(TestCase):
         with self.assertRaisesMessage(CommandError, '缺少当前公开配置'):
             self.sync('trinket', dry_run=True, **options)
         SimcProfile.objects.filter(source='ptr_prepared').update(player_equipment=self.ptr.player_equipment)
-        with self.assertRaisesMessage(CommandError, '全身 380'):
+        with self.assertRaisesMessage(CommandError, '主装 389'):
             self.sync('trinket', dry_run=True, **options)
 
     def test_resources_prefer_same_branch_and_dedupe_upstream_and_log_talents(self):

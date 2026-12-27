@@ -267,6 +267,10 @@ def _public_result_payload(panel, *, coordinate_filter=None, scenario_filter=Non
         include_details=include_details,
     )
     coordinates = results.get('coordinates', [])
+    requested = (coordinate_filter or {}).get('scenario_key') or scenario_filter
+    if (panel.pk == 34 and requested in ('castingpatchwerk5', 'castingpatchwerk8') and coordinates
+            and not any(c['scenario_key'] == requested for c in coordinates)):
+        return {'status': 'scenario_unavailable'}
     payload = {
         'status': 'ready' if coordinates else 'not_ready',
         'panel': {

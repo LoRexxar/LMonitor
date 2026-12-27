@@ -230,6 +230,9 @@ def read_panel_result_snapshot(panel, *, coordinate_filter=None, scenario_filter
         index = _index(panel.pk)
         if index is None:
             break
+        # 切换或回退已提交、快照仍在生成时，不把上一版成绩挂在当前场景说明下。
+        if panel.pk == 34 and index.get('publication_revision', {}).get('publication') != panel.published_execution_id:
+            break
         files = index.get('details_files' if include_details else 'files')
         if not isinstance(files, dict):
             break

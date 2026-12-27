@@ -1438,6 +1438,10 @@ const publishedImageUrl = window.publishedImageUrl || (() => '');
       if (payload.status === "ready") {
         if (setPageHeading) applyPanelHeading(payload.panel || panel);
         renderResults(shell, payload, { syncLocation: setPageHeading, detailUrl });
+      } else if (payload.status === "scenario_unavailable") {
+        const link = node("a", "underline", "查看当前场景");
+        link.href = window.location.pathname;
+        shell.body.replaceChildren(state("链接中的场景已不在当前榜单。", "not-ready"), link);
       } else shell.body.replaceChildren(state(
         payload.results?.snapshot?.state === "building"
           ? "结果快照正在后台生成，请稍后刷新；不会重新启动模拟。"

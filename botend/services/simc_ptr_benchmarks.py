@@ -265,7 +265,7 @@ def _reference_payload(specs, snapshot_id, slug, is_public):
         'spec_key', 'profile_id', 'apl_id', 'talent_id', 'scenario__simulation_params', 'result__dps',
     ):
         targets = params.get('desired_targets')
-        if not targets or targets < 1:
+        if targets not in (1, 8):
             continue
         pair = scores[spec, profile_id, apl_id, talent_id]
         bucket = 'single' if targets == 1 else 'multi'
@@ -276,8 +276,9 @@ def _reference_payload(specs, snapshot_id, slug, is_public):
     configured = []
     for spec in keys:
         profile, talents, apl = ptr_resources(spec, revision)
-        if any(level != 380 for _, level in _equipment_slots(profile.player_equipment).values()):
-            raise ValueError(f'{spec} 公开装备并非全身 380')
+        if any(level != 389 for slot, (_, level) in _equipment_slots(profile.player_equipment).items()
+               if slot not in ('trinket1', 'trinket2')):
+            raise ValueError(f'{spec} 公开装备并非主装 389')
         if (not apl.validation_game_build.startswith('12.2.') or apl.validation_revision != revision
                 or apl.validation_status != apl.VALIDATION_VALID
                 or (snapshot and snapshot.game_build != apl.validation_game_build)):
@@ -303,14 +304,14 @@ def _reference_payload(specs, snapshot_id, slug, is_public):
         })
     return {
         'slug': slug, 'name': '[PTR] 12.2 S3 饰品模拟', 'is_public': is_public,
-        'description': (f'基于 12.2 PTR 模拟资料 {len(keys)} 专精最优配置（全身 380 装等 + 择优 APL），'
-                        '单体 300 秒 / 五目标 60 秒，对比 S3 团本与大秘境饰品相对 380 白板基准的 DPS 收益。'),
+        'description': (f'基于 12.2 PTR 模拟资料 {len(keys)} 专精参考配置（主装 389 装等 + 择优 APL），'
+                        '单体 300 秒 / 八目标 120 秒，对比 S3 团本与大秘境饰品相对 380 白板基准的 DPS 收益。'),
         'benchmark_type': SimcBenchmarkPanel.BENCHMARK_TYPE_STANDARD, 'specs': configured,
         'scenarios': [{
             'key': key, 'name': f'Patchwerk · {targets} 目标 / {duration} 秒',
             'simulation_params': dict(fight_style='Patchwerk', desired_targets=targets, max_time=duration,
                                       iterations=10000, use_class_raid_buff=True),
-        } for key, targets, duration in (('castingpatchwerk', 1, 300), ('castingpatchwerk5', 5, 60))],
+        } for key, targets, duration in (('castingpatchwerk', 1, 300), ('castingpatchwerk8', 8, 120))],
     }
 
 
@@ -356,7 +357,8 @@ def build_ptr_trinket_benchmark_payload(user_id, *, specs=(), slug=TRINKET_SLUG,
         items = _db_trinkets()
     elif source == 'journal':
         items = _journal_trinkets({spec['spec_key'] for spec in payload['specs']})
-        payload['description'] = payload.get('description', '') + '严格按 12.2 冒险手册各专精真实掉落筛选。'
+        payload['description'] = payload.get('description', '') + (
+            '参考 12.2 冒险手册筛选。' if from_reference_publication else '严格按 12.2 冒险手册各专精真实掉落筛选。')
         if from_reference_publication and not item_levels:
             payload['description'] += '代表档为英雄 367、神话 380、尾王 389。'
     elif source == 'fixture':
@@ -404,6 +406,9 @@ def sync_ptr_benchmark_panel(payload, user_id, *, dry_run=False):
     queryset = SimcBenchmarkPanel.objects if dry_run else SimcBenchmarkPanel.objects.select_for_update()
     panel = queryset.filter(slug=payload['slug']).first()
     if panel is not None:
+        if panel.pk == 34 and not dry_run:
+            from .simc_trinket34 import guard_sync
+            guard_sync(panel, payload)
         active_profiles = SimcBenchmarkProfile.objects.filter(
             panel_spec__panel=panel, panel_spec__is_enabled=True, is_enabled=True,
         )

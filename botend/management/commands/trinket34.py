@@ -2,7 +2,7 @@ import json
 
 from django.core.management.base import BaseCommand, CommandError
 
-from botend.services.simc_trinket34 import execute
+from botend.services.simc_trinket34 import execute, valid_scene, SCENES, OLD_SCENES
 from botend.services import simc_benchmark_result_snapshot as snapshots
 
 
@@ -29,12 +29,13 @@ class Command(BaseCommand):
                     or len(index.get('files', {})) != 64 or set(index['files']) != set(index['details_files'])):
                 raise CommandError('数据库已切换，索引尚未就绪，请重试相同命令')
             expected = 2148 if result['state']['active'] else 2136
+            scenes = SCENES if result['state']['active'] else OLD_SCENES
             for kind in ('files', 'details_files'):
                 total = 0
                 for key, name in index[kind].items():
                     data = snapshots._load(snapshots._panel_dir(34) / 'coordinates' / name, {})
                     rows = data.get('coordinates', [])
-                    if len(rows) != 1 or snapshots._coordinate_key(rows[0]) != key:
+                    if len(rows) != 1 or snapshots._coordinate_key(rows[0]) != key or not valid_scene(rows[0], scenes):
                         raise CommandError('坐标文件与索引不符，请重建快照')
                     total += len(rows[0]['candidates'])
                 if total != expected:

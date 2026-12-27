@@ -1562,7 +1562,7 @@ def build_execution_plan(panel, validate_for_execution=True, *, lock=True, copy_
     scenarios = panel._snapshot_scenarios
     candidates = panel._snapshot_candidates
     if _preview:
-        _preview(specs, candidates)
+        _preview(panel, specs, scenarios, candidates)
     if lock:
         # Locks above cover configuration only. Load display resources afterwards
         # with ordinary batched reads; task persistence acquires their locks in the

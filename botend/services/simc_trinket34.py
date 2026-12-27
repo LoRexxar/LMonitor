@@ -11,18 +11,15 @@ from botend.models import (SimcBenchmarkPanel, SimcBenchmarkProfile, SimcBenchma
 from . import simc_release_71601 as release, simc_benchmark_execution as bench
 from .simc_benchmark_config import build_execution_plan, _freeze_trinket_benchmark_preset
 
-KEY = 'trinket34-71601-320'
+OLD_KEY = 'trinket34-71601-320'
+KEY = 'trinket34-71601-eight-320'
 BINARY = '4c5fa7927ca24846f00c2ce274a195be250b2b154244634ad7c79fce70c199b7'
-SOURCES = (5919, 5946, 5972, 5979, 5989, 5997, 6011, 6039, 6059, 6079, 6102, 6109,
-           6134, 6143, 6154, 8344, 8352, 8371, 8385, 8402, 8404, 8437, 8448, 8457, 8462, 8471, 8479)
-# 同装备、同修订循环、单五乘积决选后保留的原公开天赋。
+SOURCES = (5919, 5946, 5973, 5979, 5989, 5997, 6002, 6039, 6059, 6079, 6103, 6104,
+           6134, 6143, 6154, 8344, 8352, 8371, 8385, 8402, 8404, 8433, 8448, 8455, 8461, 8471, 8479)
+# 同装备、同修订循环、单八乘积决选后保留的原公开天赋。
 KEEP = {
-    6011: (1425, '5722fc1b9ad5542cdfd4e185e6d6c67ff4398f3a68ca680fe846a2ce43e36c3f'),
     6059: (853, '9173a54b305e4d624b298ef0eb526961e59c984592cb275dd4a28f03080e7c0b'),
     6134: (1325, 'c7b04206abd730937015ca28d77e877b65ccfdac0b50c798924c61b8c9168488'),
-    6143: (1293, '92a4b080f28aeb83c8b32c2c05e4d975e3bfdeabaada02384979c49a18a559a7'),
-    6039: (846, '2022f58bf8540e6e95883006ff75adf17d005159c3d99d888694caba00a3edb8'),
-    6109: (1276, '04c49ff89107b994380b7465f34ef054c33af9b6b3ffc067a55ba9b20e92442f'),
 }
 TANKS = {
     'deathknight_blood': [1625, 1334, 272], 'demonhunter_vengeance': [1630, 821, 277],
@@ -30,7 +27,8 @@ TANKS = {
     'warrior_protection': [1664, 889, 304],
 }
 ADD = ['demonhunter_vengeance', 'druid_guardian', 'monk_brewmaster']
-SCENES = {'castingpatchwerk': (1, 300), 'castingpatchwerk5': (5, 60)}
+OLD_SCENES = {'castingpatchwerk': (1, 300), 'castingpatchwerk5': (5, 60)}
+SCENES = {'castingpatchwerk': (1, 300), 'castingpatchwerk8': (8, 120)}
 hash_of = bench._canonical_hash
 
 
@@ -41,18 +39,35 @@ def require(ok, reason):
 
 def hidden():
     state = SimcSceneBatch.objects.filter(key=KEY).values_list('coordinate', flat=True).first()
-    if not state:
-        return []
-    if not state['active']:
-        return state['ids']
+    if not state or not state['active']:
+        old = SimcSceneBatch.objects.filter(key=OLD_KEY).values_list('coordinate', flat=True).first()
+        return (old or {}).get('ids', []) + (state or {}).get('ids', [])
     return Execution.objects.filter(panel_id=34, pk__lt=state['ids'][0]).values_list('pk', flat=True)
 
 
 def guard(source=None):
     state = SimcSceneBatch.objects.filter(key=KEY).values_list('coordinate', flat=True).first()
+    if not state:
+        state = SimcSceneBatch.objects.filter(key=OLD_KEY).values_list('coordinate', flat=True).first()
+    if source and source.pk == 321:
+        raise bench.BenchmarkExecutionConflict('五目标批次已封存')
     if state and (state['phase'] == 'staging' or source and (
             source.pk in state['ids'] or state['active'] and source.pk < state['ids'][0])):
         raise bench.BenchmarkExecutionConflict('请使用 trinket34 的分批验收及补缺流程')
+
+
+def guard_sync(panel, payload):
+    if SimcSceneBatch.objects.filter(key__in=[KEY, OLD_KEY], coordinate__phase='staging').exists():
+        raise ValueError('34号面板正在暂存，禁止同步覆盖')
+    if panel.scenarios.filter(key='castingpatchwerk8', is_enabled=True).exists():
+        for row in payload['scenarios']:
+            if not row.get('is_enabled', True):
+                continue
+            params = row['simulation_params']
+            pair = params.get('desired_targets'), params.get('max_time')
+            if (row['key'] == 'castingpatchwerk5' or pair[0] == 5
+                    or row['key'] in SCENES and pair != SCENES[row['key']]):
+                raise ValueError('不能以旧场景覆盖34号面板的单体和八目标')
 
 
 def pin(execution, identity):
@@ -119,7 +134,7 @@ def sources(bindings):
         payload = release.sim.tasks._build_apl_payload(r.apl, talent)
         require(payload['content'] == r.task.apl_version.payload['content'], f'{n} 按码循环不符')
         picked[spec] = [r.profile_id, talent.pk, r.apl_id]
-    require(len(picked) == 27 and picked['shaman_enhancement'][1] == 1549, '来源重复或增强平局不符')
+    require(len(picked) == 27, '来源重复')
     provider = release.scenes.TalentMetadataProvider(talent_version=release.scenes.talent_version(True))
     for n in KEEP:
         spec = items[n]['spec']
@@ -129,12 +144,14 @@ def sources(bindings):
     return identity, picked
 
 
-def surface(plan, size):
+def surface(plan, size, scenes=SCENES):
+    require(Counter(c['scenario_key'] for c in plan['cases']) == {key: 32 for key in scenes},
+            '场景分组变化')
     require(len(plan['cases']) == 64 and len(plan['candidates']) == 74, '专精场景或装备档数变化')
     slots = {}
     for c in plan['cases']:
         sp, key = c['spec_key'], c['scenario_key']
-        targets, duration = SCENES[key]
+        targets, duration = scenes[key]
         require(c['simulation_params'] == dict(iterations=10000, max_time=duration, desired_targets=targets,
                 fight_style='Patchwerk', use_class_raid_buff=True) and c['backend_id'] == 1
                 and c['template_id'] == 3 and c['talent_string_id'] != 816, f'{sp} 参数变化')
@@ -148,7 +165,33 @@ def surface(plan, size):
     return slots
 
 
-def apply_to_snapshot(specs, candidates, changes):
+def sealed():
+    old = SimcSceneBatch.objects.filter(pk=309, key=OLD_KEY).values_list('coordinate', flat=True).first()
+    require(old and old['phase'] == 'rolled_back' and old['active'] is False and old['ids'] == [321]
+            and Execution.objects.filter(pk=321, panel_id=34, status='cancelled', completed_at__isnull=False).exists(),
+            '须先取消321并用旧版回退封存309')
+
+
+def scenario_changes(panel):
+    require(dict(panel.scenarios.filter(is_enabled=True).values_list('pk', 'key')) ==
+            {392: 'castingpatchwerk', 393: 'castingpatchwerk5'}, '原场景变化')
+    scene = panel.scenarios.get(pk=393)
+    old = dict(description=panel.description, scene=dict(key=scene.key, name=scene.name,
+               simulation_params=scene.simulation_params))
+    new = dict(description='12.2 PTR 32 专精，主装 389，单体 300 秒 / 八目标 120 秒，每场 10000 次，'
+               '同专精共用天赋与职业光环，对比 S3 团本与大秘境饰品相对 380 全能白板的 DPS 收益。'
+               '代表档为英雄 367、神话 380、尾王 389。',
+               scene=dict(key='castingpatchwerk8', name='Patchwerk · 8 目标 / 120 秒',
+                          simulation_params=dict(scene.simulation_params, desired_targets=8, max_time=120)))
+    return old, new
+
+
+def apply_to_snapshot(panel, specs, scenarios, candidates, changes):
+    panel.description = changes['description']
+    for row in scenarios:
+        if row.pk == 393:
+            for field, value in changes['scene'].items():
+                setattr(row, field, value)
     for s in specs:
         for b in s._snapshot_profiles:
             t, a = changes['profiles'][str(b.pk)]
@@ -162,6 +205,9 @@ def apply_to_snapshot(specs, candidates, changes):
 
 
 def install(changes):
+    panel = SimcBenchmarkPanel.objects.get(pk=34)
+    require(panel.scenarios.filter(pk=393, is_enabled=True).update(**changes['scene']) == 1, '场景已变化')
+    SimcBenchmarkPanel.objects.filter(pk=34).update(description=changes['description'])
     for pk, (t, a) in changes['profiles'].items():
         require(SimcBenchmarkProfile.objects.filter(pk=pk, panel_spec__panel_id=34).update(
             talent_string_id=t, apl_id=a) == 1, '面板绑定已变化')
@@ -208,8 +254,9 @@ def prepare(panel, lock):
         require(all(level == 389 for slot, (_, level) in _equipment_slots(b.profile.player_equipment).items()
                     if slot not in ('trinket1', 'trinket2')), f'{sp} 主装不是389')
     identity, picked = sources(bindings)
-    old = dict(profiles={str(b.pk): [b.talent_string_id, b.apl_id] for b in rows}, items={})
-    new = deepcopy(old)
+    old, new = scenario_changes(panel)
+    old.update(profiles={str(b.pk): [b.talent_string_id, b.apl_id] for b in rows}, items={})
+    new.update(profiles=deepcopy(old['profiles']), items={})
     for sp, (_, t, a) in picked.items():
         new['profiles'][str(bindings[sp].pk)] = [t, a]
     for pk, level in [(6961, 367), (6962, 380)]:
@@ -219,8 +266,10 @@ def prepare(panel, lock):
                 and len(set(row.spec_keys)) == 10 and set(row.spec_keys) <= set(picked), '133206 档位不符')
         old['items'][str(pk)] = row.spec_keys
         new['items'][str(pk)] = row.spec_keys + ADD
-    after = build_execution_plan(panel, lock=False, _preview=lambda s, c: apply_to_snapshot(s, c, new))
-    first, second = surface(before, 2136), surface(after, 2148)
+    after = build_execution_plan(panel, lock=False, _preview=lambda *args: apply_to_snapshot(*args, new))
+    first = {(sp, 'castingpatchwerk8' if key == 'castingpatchwerk5' else key, slot): digest
+             for (sp, key, slot), digest in surface(before, 2136, OLD_SCENES).items()}
+    second = surface(after, 2148)
     keys = set(panel.candidates.filter(pk__in=[6961, 6962]).values_list('key', flat=True))
     require(second.items() >= first.items() and second.keys() - first.keys() == {
         (s, k, i) for s in ADD for k in SCENES for i in keys}, '补充范围超出12位')
@@ -321,12 +370,19 @@ def verify_results(ids, plan, identity):
     return hash_of(sorted(found.values()))
 
 
+def valid_scene(c, scenes):
+    detail = c['scenario_detail']
+    return scenes.get(c['scenario_key']) == (detail['desired_targets'], detail['max_time'])
+
+
 def check_projection(panel, size):
     counts = bench.summarize_panel_coverage_counts([panel])[34]
     require(counts['available_results'] == counts['current_plan_runs'] == size, '后台覆盖数不一致')
     data = bench.serialize_incremental_panel_results(panel, include_details=False)
     coords = data['coordinates']
-    require(len(coords) == 64 and sum(len(c['candidates']) for c in coords) == size
+    scenes = SCENES if size == 2148 else OLD_SCENES
+    require(len(coords) == 64 and Counter(c['scenario_key'] for c in coords) == {k: 32 for k in scenes}
+            and all(valid_scene(c, scenes) for c in coords) and sum(len(c['candidates']) for c in coords) == size
             and all(any(r['key'] == 'baseline' for r in c['candidates']) for c in coords),
             '汇总投影缺项')
 
@@ -336,6 +392,7 @@ def execute(action='preview', confirm=''):
     write = action in ('queue', 'retry', 'publish', 'rollback')
     panels = SimcBenchmarkPanel.objects
     panel = (panels.select_for_update() if write else panels).get(pk=34)
+    sealed()
     batch = SimcSceneBatch.objects.filter(key=KEY).first()
     if batch is None:
         require(action in ('preview', 'queue'), '尚未投递')
