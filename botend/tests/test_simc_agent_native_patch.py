@@ -280,6 +280,46 @@ class SimcAgentNativePatchTests(SimpleTestCase):
                 with self.assertRaisesRegex(agent.APIError, 'unsafe'):
                     agent._resolve_simc_native_patch(self.source, self.revision)
 
+    def test_marker_is_not_the_checkout_for_pinned_build(self):
+        self.compatibility()
+        (self.source / 'simc.in').write_text('incompatible newer source')
+        self.git('add', 'simc.in')
+        self.git('commit', '-m', 'advance')
+        self.git('update-ref', 'refs/remotes/origin/midnight', 'HEAD')
+        self.marker.write_text(json.dumps({'revision': self.revision, 'html_locale_patch_version': 1}))
+        self.assertTrue(self.consumer._maintain_simc(force=True, required_revision=self.revision))
+        self.assert_upstream_unchanged()
+
+    def test_exact_legacy_prefix_upgrade_only_in_copy(self):
+        old = self.patch_path.read_bytes().replace(b'\r\n', b'\n')
+        (self.source / 'second').write_bytes(b'before\n')
+        self.git('add', 'second')
+        (self.source / 'second').write_bytes(b'after\n')
+        extra = self.git('diff', '--', 'second').stdout.encode()
+        (self.source / 'second').write_bytes(b'before\n')
+        full = old + extra
+        self.patch_path.write_bytes(full)
+        target = self.source / 'simc.in'
+        applied = self.original.replace('native: upstream', 'native: phoenix-one').encode()
+        target.write_bytes(applied)
+        with patch.multiple(agent, _PHOENIX_REVISION=self.revision, _PHOENIX_FILE='simc.in',
+                            _PHOENIX_RESULT=hashlib.sha256(applied).hexdigest(),
+                            _PHOENIX_PATCH=hashlib.sha256(old).hexdigest()):
+            dest = self.root / 'upgrade'
+            digest = agent.prepare_simc_html_build_source(self.source, dest, revision=self.revision)
+            self.assertEqual(digest, hashlib.sha256(full).hexdigest())
+            self.assertEqual((dest / 'second').read_bytes(), b'after\n')
+            self.assertEqual((self.source / 'second').read_bytes(), b'before\n')
+            self.assertEqual(target.read_bytes(), applied)
+            self.assertEqual(agent._git_native_patch(dest, full, '--reverse', '--check').returncode, 0)
+            target.write_bytes(applied + b'# drift\n')
+            with self.assertRaisesRegex(agent.APIError, 'no exact legacy'):
+                agent._resolve_simc_native_patch(self.source, self.revision)
+            target.write_bytes(applied)
+            (self.source / 'second').write_bytes(b'conflict\n')
+            with self.assertRaisesRegex(agent.APIError, 'remaining patch'):
+                agent._resolve_simc_native_patch(self.source, self.revision)
+
     def test_pinned_ancestor_uses_compatible_patch_and_keeps_branch(self):
         original = self.patch_path.read_bytes()
         _, _, adapted = self.compatibility()

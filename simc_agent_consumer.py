@@ -188,14 +188,42 @@ def _git_native_patch(source: Path, contents: bytes, *flags: str) -> subprocess.
         raise APIError(f'SimC native patch command failed: {exc}') from exc
 
 
-def _select_simc_native_patch(source: Path, revision: str | None) -> tuple[bytes, bool]:
-    """只读探测，返回首个匹配的补丁及是否还需正向应用。"""
+_PHOENIX_REVISION = '6555dfdacb616da4e57ae7e8e7b064d7cb4e3362'
+_PHOENIX_PATCH = 'ffc3435e5722ff517bad10352dbb44c40d2b417a21b7f395bdcdc18f5488a9b9'
+_PHOENIX_FILE = 'engine/player/unique_gear_midnight.cpp'
+_PHOENIX_RESULT = '3ac39ac7a9578d558f16b80fdea4a73674a52f77d15816d5d143b86298f0f108'
+
+
+def _phoenix_upgrade(source: Path, contents: bytes) -> bytes:
+    """仅接受已完整应用旧 0063 的文件，后续仍须整包反向校验。"""
+    split = contents.find(b'\ndiff --git ') + 1
+    if not split or hashlib.sha256(contents[:split]).hexdigest() != _PHOENIX_PATCH:
+        return b''
+    path = source / _PHOENIX_FILE
+    if (not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(source.resolve())
+            or hashlib.sha256(path.read_bytes().replace(b'\r\n', b'\n')).hexdigest() != _PHOENIX_RESULT):
+        return b''
+    if _git_native_patch(source, contents[:split], '--reverse', '--check').returncode:
+        raise APIError('SimC native patch conflicts (0063): known legacy file matched; legacy reverse check failed')
+    if _git_native_patch(source, contents[split:], '--check').returncode:
+        raise APIError('SimC native patch conflicts (0063): known legacy file matched; remaining patch check failed')
+    return contents[split:]
+
+
+def _select_simc_native_patch(source: Path, revision: str | None) -> tuple[bytes, bytes]:
+    """只读探测，返回完整补丁与隔离副本待应用的差分。"""
     for contents in _native_patch_candidates(revision):
         checked = _git_native_patch(source, contents, '--check')
         if checked.returncode == 0:
-            return contents, True
+            return contents, contents
         if _git_native_patch(source, contents, '--reverse', '--check').returncode == 0:
-            return contents, False
+            return contents, b''
+        if revision == _PHOENIX_REVISION:
+            pending = _phoenix_upgrade(source, contents)
+            if pending:
+                return contents, pending
+    if revision == _PHOENIX_REVISION:
+        raise APIError('SimC native patch conflicts (0063): target patch check failed; no exact legacy match')
     raise APIError('SimC native patch conflicts with the build source: ' +
                    checked.stderr.decode('utf-8', errors='replace')[-4000:])
 
@@ -206,9 +234,9 @@ def _resolve_simc_native_patch(source: Path, revision: str | None = None) -> byt
 
 def _apply_simc_native_patch(build_source: Path, *, revision: str | None = None) -> str:
     """Apply a single frozen patch to the isolated copy, never the upstream tree."""
-    contents, needs_apply = _select_simc_native_patch(build_source, revision)
-    if needs_apply:
-        applied = _git_native_patch(build_source, contents)
+    contents, pending = _select_simc_native_patch(build_source, revision)
+    if pending:
+        applied = _git_native_patch(build_source, pending)
         if applied.returncode != 0:
             raise APIError('SimC native patch application failed: ' +
                            applied.stderr.decode('utf-8', errors='replace')[-4000:])
@@ -1148,7 +1176,13 @@ class SimcAgentConsumer:
         if source_entry.is_symlink():
             raise APIError('SimC automatic update refused for a symlink source checkout')
         current_rev = current_rev if re.fullmatch(r'[0-9a-f]{40}', current_rev) else None
-        if current_rev and (source_entry / '.git').is_dir() and required_revision in (None, current_rev):
+        if required_revision is not None:
+            # 标记描述的是现役二进制。工作区可能已在另一提交，归位后再做上下文探测。
+            target = str(required_revision).strip().lower()
+            if not re.fullmatch(r'[0-9a-f]{40}', target):
+                raise APIError('control plane returned an invalid required SimC revision')
+            current_patch = _read_simc_native_patch(target)
+        elif current_rev and (source_entry / '.git').is_dir():
             current_patch = _resolve_simc_native_patch(source_entry, current_rev)
         else:
             current_patch = _read_simc_native_patch(current_rev)
@@ -1158,7 +1192,7 @@ class SimcAgentConsumer:
                 and not needs_html_locale_patch and not needs_native_patch):
             return False
         now = time.monotonic()
-        if (not force and not needs_html_locale_patch and not needs_native_patch
+        if (required_revision is None and not force and not needs_html_locale_patch and not needs_native_patch
                 and now - self._last_simc_check < self.config.simc_update_interval_seconds):
             return False
         self._last_simc_check = now
@@ -1199,9 +1233,7 @@ class SimcAgentConsumer:
 
         target_revision = upstream_revision
         if required_revision is not None:
-            target_revision = str(required_revision).strip().lower()
-            if not re.fullmatch(r'[0-9a-f]{40}', target_revision):
-                raise APIError('control plane returned an invalid required SimC revision')
+            target_revision = target
             try:
                 git('merge-base', '--is-ancestor', target_revision, f'origin/{branch}')
             except APIError as exc:
@@ -1221,6 +1253,13 @@ class SimcAgentConsumer:
         if revision != target_revision:
             raise APIError('SimC source update did not reach the required revision')
 
+        if revision == _PHOENIX_REVISION:
+            changed = git('diff', '--name-only', 'HEAD', '--').stdout.splitlines()
+            if changed:
+                legacy = _phoenix_upgrade(source, _read_simc_native_patch(revision))
+                if changed != [_PHOENIX_FILE] or not legacy:
+                    state = 'matched' if legacy else 'not matched'
+                    raise APIError(f'SimC native patch conflicts (0063): tracked changes after checkout; legacy {state}')
         native_digest = hashlib.sha256(_resolve_simc_native_patch(source, revision)).hexdigest()
         report = self._report()
         if (report['binary_available'] and report['current_version'] == revision
