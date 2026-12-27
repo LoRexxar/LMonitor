@@ -13,7 +13,7 @@
       "original_name": "0063-luminescent-phoenixblade.patch",
       "replacement": "0063-6555dfd-compatible.patch",
       "original_sha256": "bdda5b64ef05336e9a3ebafec979d2e313587f3fa463205c62968021cb98f6f3",
-      "replacement_sha256": "ffc3435e5722ff517bad10352dbb44c40d2b417a21b7f395bdcdc18f5488a9b9"
+      "replacement_sha256": "5a98e9613fda7ba9d5fabe053c101e71a46b97b70ba187f69feaf9c26b3c0db8"
     },
     {
       "original_name": "0065-trace-native-damage-multipliers.patch",
