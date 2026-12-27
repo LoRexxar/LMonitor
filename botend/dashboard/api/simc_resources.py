@@ -2303,13 +2303,15 @@ class SimcTalentStringCandidatesAPIView(DashboardPermissionRequiredMixin, View):
             queryset = queryset.exclude(ptr_talents())
         if spec:
             queryset = queryset.filter(spec=spec)
+        from botend.services import simc_ptr_plans as plans
         rows = list(queryset)
+        revision = ''
         if ptr:
-            from botend.services import simc_ptr_plans as plans
             rows = [row for row in rows if not plans.invalid_workbench_talent(row)]
-        rows = apply_talent_display_names(rows)
-        if ptr:
-            rows = plans.choices(rows, version=plans.current_version())
+            revision = SimcBackendBinary.objects.filter(identifier='production', is_active=True).values_list(
+                'current_version', flat=True).first()
+        rows = plans.workbench_choices(apply_talent_display_names(rows), ptr=ptr, revision=revision,
+                                       version=plans.current_version() if ptr else None)
         return JsonResponse({'success': True, 'data': [{
             **({'alias_ids': row.alias_ids} if getattr(row, 'alias_ids', None) else {}),
             'id': row.id, 'name': row.name, 'display_name': row.display_name,

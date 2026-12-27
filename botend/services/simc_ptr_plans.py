@@ -188,7 +188,41 @@ def distinct_labels(rows):
                 _set(row, 'display_name', f'{label} · 方案 {index}')
 
 
-def choices(rows, selected=None, version=None, *, public=False):
+def workbench_choices(rows, *, ptr, revision='', version=None):
+    """工作台先折叠已授权系统整码，再对当前 PTR 代表按同一循环核对异码。"""
+    groups = {}
+    for row in rows:
+        managed = row.is_system and row.owner_user_id is None and row.spec and row.talent
+        groups.setdefault((row.spec, row.talent) if managed else row.pk, []).append(row)
+
+    def usable(row):
+        key = row.system_key or ''
+        return not row.is_ptr_reference and (not key.startswith('ptr_prepared:') or
+                                             bool(revision and eligible_default(key, revision)))
+
+    representatives, aliases, comparable = [], {}, []
+    for group in groups.values():
+        winner = min(group, key=lambda r: (not usable(r), r.is_ptr != ptr,
+                                           not r.default_apl_id, r.pk))
+        winner.alias_ids = []
+        representatives.append(winner)
+        aliases[winner.pk] = [r.pk for r in group if r is not winner]
+        if ptr and winner.is_ptr and usable(winner) and winner.is_system and winner.owner_user_id is None:
+            comparable.append(winner)
+
+    hidden = set()
+    if comparable and version:
+        for winner in choices(comparable, version=version, same_apl=True):
+            for pk in getattr(winner, 'alias_ids', ()):
+                hidden.add(pk)
+                aliases[winner.pk].extend([pk, *aliases[pk]])
+    for row in representatives:
+        if aliases[row.pk]:
+            row.alias_ids = sorted(aliases[row.pk])
+    return [row for row in representatives if row.pk not in hidden]
+
+
+def choices(rows, selected=None, version=None, *, public=False, same_apl=False):
     """已选实体优先，别名仅在本次授权范围内有效。解码不确定时只合并完全相同的串。"""
     from .simc_hero_talents import _simc_spec_identity
     from botend.wow.talents.metadata import TalentMetadataProvider
@@ -219,6 +253,8 @@ def choices(rows, selected=None, version=None, *, public=False):
         if (managed and getattr(version, 'current_build', None) == '12.2.0.71601'
                 and digest(code) in VERIFIED.get(spec, ())):
             group = (spec, heroes, 'verified', _read(row, 'default_apl_id'))
+        if same_apl:
+            group = (group, _read(row, 'default_apl_id'))
         groups.setdefault(group, []).append(row)
     result = []
     selected_ids = set(selected) if isinstance(selected, (tuple, list, set)) else {selected}

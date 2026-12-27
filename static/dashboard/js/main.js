@@ -3539,7 +3539,7 @@ async function loadSimcTalentStringCandidates(spec, { force = false } = {}) {
                 const aliases = (item.alias_ids || []).map(id => `<option hidden value="${escapeHtml(id)}">${escapeHtml(label)}</option>`).join('');
                 return `<option value="${escapeHtml(item.id)}">${escapeHtml(label)}</option>` + aliases;
             }).join('');
-            if (prepared && previousTalent && Array.from(select.options).some(o => o.value === previousTalent)) {
+            if (previousTalent && Array.from(select.options).some(o => o.value === previousTalent)) {
                 select.value = previousTalent;
             }
             select.disabled = false;

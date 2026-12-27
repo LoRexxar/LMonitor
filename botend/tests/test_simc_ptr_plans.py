@@ -116,6 +116,54 @@ class PtrPlansTests(TestCase):
         bad.save(update_fields=['spec', 'talent'])
         self.assertIn(816, candidates(self.spec))
 
+    def test_workbench_exact_code_first_and_flattened_aliases(self):
+        spec = 'deathknight_blood'
+        left = 'CoPAAAAAAAAAAAAAAAAAAAAAAwMzyMzwMmZmhZbmZmmZZmZMzMAAAAAmhZmZmZMzYAAzMzMzAAAYgBmxiZssBYbAbAmxAAAMzAYA'
+        right = 'CoPAAAAAAAAAAAAAAAAAAAAAAwMzyYGmxMzMMbzMz0MLzMjZmBAAAAwMMzMzMjZGDAYmZmZGAAADMwMWMjlNAbDYDwMGAAgZGwYA'
+
+        def candidate(pk, code, key, apl=None):
+            return SimcTalentString(pk=pk, spec=spec, talent=code, system_key=key,
+                is_system=True, default_apl_id=apl, hero_talent_names=['萨莱因'])
+
+        rows = [candidate(702, left, 'wcl_ptr:mid2_aoe:a'),
+                candidate(810, left, 'ptr_prepared:now:b', 272),
+                candidate(894, right, 'wcl_ptr:mid2_aoe:c', 272),
+                candidate(900, right, 'generic'), candidate(701, left, 'ptr_prepared:old:b', 272)]
+
+        def check(build='12.2.0.71601'):
+            version = NS(current_build=build, key='test', pk=None)
+            return {r.pk: r.alias_ids for r in plans.workbench_choices(rows, ptr=True,
+                    revision='now', version=version)}
+
+        self.assertEqual(check(), {810: [701, 702, 894, 900]})
+        separate = {810: [701, 702], 894: [900]}
+        self.assertEqual(check('other'), separate)
+        rows[2].default_apl_id = 273
+        self.assertEqual(check(), separate)
+        rows[2].default_apl_id = 272
+        rows[2].system_key = 'ptr_prepared:old:c'
+        self.assertEqual(check(), {810: [701, 702], 900: [894]})
+
+    def test_workbench_mixed_and_live_preserve_personal_and_exact_aliases(self):
+        first = self.row('common:first')
+        second = self.row('common:second')
+        personal = self.row(None, owner=5)
+        self.row(None, owner=6)
+        SimcTalentString.objects.filter(pk__in=[first.pk, second.pk, personal.pk]).update(use_ptr=False)
+        ptr = self.row('wcl_ptr:mid2_aoe:x')
+        other = self.row('common:other')
+        other.spec, other.use_ptr = 'shaman_elemental', False
+        other.save()
+
+        def candidates(flag):
+            request = RequestFactory().get('/', {'use_ptr': flag})
+            request.user = NS(id=5)
+            rows = json.loads(SimcTalentStringCandidatesAPIView().get(request).content)['data']
+            return {r['id']: r.get('alias_ids', []) for r in rows}
+
+        self.assertEqual(candidates('1'), {ptr.pk: [first.pk, second.pk], personal.pk: [], other.pk: []})
+        self.assertEqual(candidates('0'), {first.pk: [second.pk], personal.pk: [], other.pk: []})
+
     def test_zone_sample_does_not_imply_simulation_target(self):
         for hero, targets in [('邪痕枭雄', 8), ('鳞长', 8), ('祥和宗师', 8), ('山丘领主', 5)]:
             row = self.row('wcl_ptr:scene:17:' + plans.digest(hero), hero)
