@@ -174,12 +174,14 @@ test('自动导播镜头输出有界坐标并正确聚焦 2905 炮桥与活跃�
   assert.ok(viewSim.dist >= 42 && viewSim.dist <= 58);
 });
 
-test('全部 18 个 12.2 首领具备阶段连讲分组、差异化战术短标题且清除像素词与复读讲稿', () => {
+test('全部 18 个 12.2 首领具备阶段连讲分组、因果讲稿与提示牌同步，且清除像素词与误导表述', () => {
   const bannedPhrases = [
-    '金色棱晶', '金色标记', '红色标记',
+    '金色棱晶', '金色标记', '红色标记', '约好出口',
     '没有击杀录像', '没有实战录像', '施法记录不全', '这是手册推演', '以下按手册推演',
   ];
-  for (const { boss, binFile } of ptrBosses) {
+  let phaseBannerCount = 0;
+
+  for (const { boss, binFile, pack } of ptrBosses) {
     assert.ok(Array.isArray(boss.cycles) && boss.cycles.length >= 2 && boss.cycles.length <= 5,
       `${binFile} 阶段数应为 2..5，实际=${boss.cycles?.length}`);
     const expectedCycles = [];
@@ -192,10 +194,29 @@ test('全部 18 个 12.2 首领具备阶段连讲分组、差异化战术短标�
       seenSay.add(row.say);
       for (const bad of bannedPhrases) {
         assert.ok(!row.say.includes(bad), `${binFile}[${i}] 讲稿残留禁用词「${bad}」`);
+        assert.ok(!row.tip.includes(bad), `${binFile}[${i}] tip 残留禁用词「${bad}」`);
+      }
+      if (i > 0 && boss.rows[i - 1].phase !== row.phase) {
+        const trans = buildTransitionInfo(pack, boss, i);
+        assert.ok(trans && (trans.type === 'phase' || trans.badge.includes('阶段切换')),
+          `${binFile}[${i}] 切阶段未产出阶段切换横幅`);
+        phaseBannerCount++;
       }
     });
     assert.deepEqual(boss.cycles, expectedCycles, `${binFile} cycles 索引与 phase 边界不匹配`);
   }
+  assert.ok(phaseBannerCount >= 30, `阶段切换横幅数量不足: ${phaseBannerCount}`);
+
+  // 2903 因果与提示牌专项验证：明示 30% 转阶段、虚空淬炼四倍易伤，且 .bin 提示牌按章同步不被末章覆盖
+  const b2903 = ptrBosses.find(item => item.binFile === '2903-15.bin');
+  const full2903 = b2903.boss.rows.map(r => `${r.phase} ${r.tip} ${r.say}`).join('\n');
+  assert.ok(full2903.includes('虚空淬炼') && full2903.includes('四倍易伤'), '2903 缺少虚空淬炼因果说明');
+  assert.ok(full2903.includes('30%') && full2903.includes('三成'), '2903 缺少 30% 血量转阶段条件');
+  const noteCh0 = activeNoteAt(b2903.pack.实战, 13000);
+  const noteCh2 = activeNoteAt(b2903.pack.实战, 53000);
+  assert.ok(noteCh0?.title.includes('一组进笼'), `2903 ch[0] 提示牌未同步: ${noteCh0?.title}`);
+  assert.ok(noteCh2?.title.includes('二组轮换'), `2903 ch[2] 提示牌未同步: ${noteCh2?.title}`);
+  assert.ok(!noteCh0.detail.includes('确认轮换'), '2903 ch[0] 仍残留末章被覆盖的提示牌');
 });
 
 test('全部 7 个含推演的首领（63 推演章）均触发首领施法编排并匹配 2909/2910/史诗补全 3D 演出道具', () => {

@@ -150,13 +150,15 @@ export function buildTransitionInfo(data, boss, idx) {
   if (idx <= 0 || idx >= rows.length) return null;
   const prevWin = resolveChapterWindow(rows[idx - 1], data?.rows?.[idx - 1], data, idx - 1);
   const curWin = resolveChapterWindow(rows[idx], data?.rows?.[idx], data, idx);
+  const prevRow = rows[idx - 1];
   const curRow = rows[idx];
+  const phaseChanged = Boolean(prevRow?.phase && curRow?.phase && prevRow.phase !== curRow.phase);
   const phase = curRow?.phase ? ` · ${curRow.phase}` : '';
 
   if (prevWin.kind === '实战' && curWin.kind === '推演') {
     return {
       type: 'mode-sim',
-      badge: '切换推演',
+      badge: phaseChanged ? '阶段切换 · 推演' : '切换推演',
       text: `后续暂无实测录像 · 切换至手册机制推演${phase}`,
       accent: '#6df2de',
     };
@@ -164,7 +166,7 @@ export function buildTransitionInfo(data, boss, idx) {
   if (prevWin.kind === '推演' && curWin.kind === '实战') {
     return {
       type: 'mode-real',
-      badge: '返回实战',
+      badge: phaseChanged ? '阶段切换 · 实战' : '返回实战',
       text: `切换回真实战斗日志${phase}`,
       accent: '#ffcf6b',
     };
@@ -176,9 +178,9 @@ export function buildTransitionInfo(data, boss, idx) {
       return {
         type: 'skip',
         gapSec: sec,
-        badge: `已略去 ${sec} 秒`,
+        badge: phaseChanged ? `阶段切换 · 略去 ${sec} 秒` : `已略去 ${sec} 秒`,
         text: `跳至 ${fmtClock(curWin.winLo)}${phase}`,
-        accent: '#ffcf6b',
+        accent: phaseChanged ? '#ffd36b' : '#ffcf6b',
       };
     }
     if (gapMs <= -5000) {
@@ -191,6 +193,14 @@ export function buildTransitionInfo(data, boss, idx) {
         accent: '#7ce8ff',
       };
     }
+  }
+  if (phaseChanged) {
+    return {
+      type: 'phase',
+      badge: '进入新阶段',
+      text: curRow.phase,
+      accent: '#ffd36b',
+    };
   }
   return null;
 }

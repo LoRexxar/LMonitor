@@ -10,7 +10,7 @@ import {
   fmtClock,
   resolveBattleTime,
   syntheticCastAt,
-} from './director.js?v=2';
+} from './director.js?v=3';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const WIDTH = 1280, HEIGHT = 720;
@@ -916,7 +916,7 @@ export function mount(host, {
 
   const ready = (async () => {
     try {
-      const binKey = `${boss.k}-${journalDifficulty}.bin`;
+      const binKey = `${boss.k}-${journalDifficulty}.bin?v=2`;
       onProgress?.('正在加载 12.2 团本三维轨迹…');
       const res = await fetch(new URL(binKey, import.meta.url), { signal });
       if (!res.ok) throw new Error(`轨迹读取失败 (${res.status})`);
