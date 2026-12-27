@@ -305,14 +305,16 @@ class WclRecoveryTests(TestCase):
         self.assertEqual(lines['augmentation'], 'void_touched')
         self.assertEqual(lines['temporary_enchant'], 'main_hand:thalassian_phoenix_oil_2')
         self.assertNotIn('talents', lines)
-        for rank, entry in enumerate((101, 102), 1):
-            talent = SimcTalentString.objects.get(system_key=f'wcl_ptr:{SPEC}:{rank}')
+        saved = list(SimcTalentString.objects.filter(system_key__startswith=f'wcl_ptr:{SPEC}:').order_by('pk'))
+        self.assertEqual(len(saved), 2)
+        for talent, entry in zip(saved, (101, 102)):
             decoded = TalentBuildCodeDecoder.decode_node_states(talent.talent, nodes)
             self.assertEqual(decoded[f'class:{entry}']['points'], 1)
-            self.assertEqual(talent.name, f'屠戮者 · PTR 日志 {rank}')
+            self.assertEqual(talent.name, '屠戮者 · WCL 实战 · 通用')
         self.run_recovery(max_talents_per_spec=1)
         self.assertEqual(SimcProfile.objects.get(system_key=profile.system_key).pk, profile.pk)
-        self.assertFalse(SimcTalentString.objects.get(system_key=f'wcl_ptr:{SPEC}:2').is_active)
+        self.assertEqual(list(SimcTalentString.objects.filter(is_active=True).order_by('pk').values_list('pk', 'talent')),
+                         [(t.pk, t.talent) for t in saved])
 
     def test_simc_validation_failure_leaves_all_published_resources_untouched(self):
         self.create_log_fixtures()

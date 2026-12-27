@@ -2321,12 +2321,12 @@ def _project_profile_labels(labels, payloads):
     clean_names = frozen_talent_display_names([
         {'name': (payload or {}).get('name')} for payload in payloads
     ])
-    titles = frozen_talent_display_names(payloads)
+    titles = frozen_talent_display_names(payloads, [(p or {}).get('_talent_id') for p in payloads])
     output = []
     for label, name, title, payload in zip(clean_labels, clean_names, titles, payloads):
         if (not payload or not payload.get('spec') or not payload.get('talent')
                 or not title or title == name
-                or not str(payload.get('name') or '').startswith(('[Icy Veins]', '[Maxroll]'))):
+                or not (payload.get('_talent_id') or str(payload.get('name') or '').startswith(('[Icy Veins]', '[Maxroll]')))):
             output.append(label)
         elif name and name in label:
             output.append(label.replace(name, title, 1))
@@ -2344,9 +2344,11 @@ def _frozen_task_talents(task_ids):
     ids = sorted({pk for pk in task_ids if pk})
     payloads = {}
     for start in range(0, len(ids), 200):
-        payloads.update(SimcTask.objects.filter(pk__in=ids[start:start + 200]).values_list(
-            'pk', 'talent_version__payload',
-        ))
+        for pk, resource_id, payload in SimcTask.objects.filter(pk__in=ids[start:start + 200]).values_list(
+                'pk', 'talent_string_id', 'talent_version__payload'):
+            if isinstance(payload, dict) and not str(payload.get('name')).startswith(('[Icy Veins]', '[Maxroll]')):
+                payload = dict(payload, _talent_id=resource_id)
+            payloads[pk] = payload
     return payloads
 
 
@@ -2376,7 +2378,7 @@ def _coordinate_option(coordinate, display_label=None):
 
 
 def _profile_detail_from_payload(
-        payload, spec_key, talent_payload=None, fallback_talent_name=''):
+        payload, spec_key, talent_payload=None, fallback_talent_name='', talent_id=None):
     """Project the immutable Profile snapshot used by a result-producing Task."""
     payload = payload if isinstance(payload, dict) else {}
     talent_payload = talent_payload if isinstance(talent_payload, dict) else None
@@ -2409,7 +2411,7 @@ def _profile_detail_from_payload(
             'name': detail['talents']['name'],
             'spec': payload.get('spec') or spec_key,
             'talent': profile_talent_code,
-        },
+        }, resource_id=talent_id if payload.get('use_ptr') and talent_payload else None,
     )
     is_ptr = payload.get('use_ptr') is True
     detail['is_ptr'] = is_ptr
@@ -2748,7 +2750,7 @@ def serialize_incremental_panel_results(panel, *, coordinate_filter=None,
                     profile_details[detail_key] = _profile_detail_from_payload(
                         profile_version.payload, coordinate['spec_key'],
                         talent_version.payload if talent_version is not None else None,
-                        coordinate['profile_label'],
+                        coordinate['profile_label'], talent_id=coordinate.get('talent_string_id'),
                     )
                 else:
                     profile = profiles.get(profile_id)

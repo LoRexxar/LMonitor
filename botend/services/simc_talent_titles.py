@@ -392,6 +392,11 @@ def _maxroll_contexts(occurrences):
 
 
 def _project(resource, identity, guide):
+    from .simc_ptr_plans import title
+    projected = title(_get(resource, 'spec'), _get(resource, 'talent'),
+                      _get(resource, 'hero_talent_names'), _get(resource, 'system_key'), _get(resource, 'name'))
+    if projected:
+        return projected
     old = _plain(_get(resource, 'name'))
     if '[Icy Veins]' in old or '[Maxroll]' in old:
         # Import fingerprints are technical identities, not user-facing titles.
@@ -537,11 +542,16 @@ def frozen_talent_display_names(payloads, resource_ids=None):
     if valid:
         try:
             sources = SimcTalentString.objects.filter(filters, Q(system_key__startswith='guide:icy-veins:') |
-                                                       Q(system_key__startswith='guide:maxroll:')).order_by('pk').values(
+                                                       Q(system_key__startswith='guide:maxroll:') |
+                                                       Q(system_key__startswith='wcl_ptr:', is_system=True, owner_user_id=None) |
+                                                       Q(system_key__startswith='ptr_prepared:', is_system=True, owner_user_id=None) |
+                                                       Q(system_key__startswith='simc_upstream:ptr:', is_system=True, owner_user_id=None)).order_by('pk').values(
                 'id', 'spec', 'talent', 'system_key')
             by_identity, by_id = {}, {}
             for source in sources:
                 identity = _identity(source)
+                if not identity and source['system_key'].startswith(SimcTalentString.PTR_SYSTEM_KEY_PREFIXES):
+                    by_id[source['id']] = source
                 if identity:
                     by_identity.setdefault((source['spec'], source['talent']), source)
                     by_identity.setdefault((source['spec'], source['talent'], identity[3]), source)
@@ -554,7 +564,7 @@ def frozen_talent_display_names(payloads, resource_ids=None):
                 source = by_id.get(resource_id) if resource_id is not None else by_identity.get(lookup)
                 # Python exact equality also fences case-insensitive DB collations.
                 if (source and source['spec'] == row['spec'] and source['talent'] == row['talent']
-                        and (not origin or _identity(source)[3] == origin)):
+                        and (not origin or (_identity(source) and _identity(source)[3] == origin))):
                     row['system_key'] = source['system_key']
         except Exception:
             logger.warning('Unable to load frozen talent title provenance', exc_info=True)

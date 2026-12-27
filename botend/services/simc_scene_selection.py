@@ -272,7 +272,12 @@ def candidates(config, pub, profile, base, apl, scene, version, evidence, binary
                 key = prefix + str(apl.pk) + ':' + sha256(code.encode()).hexdigest()
                 talent = SimcTalentString.objects.filter(system_key=key).first()
                 if not talent:
-                    name = unique_title(scene_title(label, config.use_ptr, targets), used_names)
+                    title = scene_title(label, config.use_ptr, targets)
+                    if config.use_ptr:
+                        usage = '单体' if targets == 1 else f'{targets}目标'
+                        origin = 'WCL' if source.get('report') else '站内模拟'
+                        title = f'{label} · {origin} · {usage}'
+                    name = unique_title(title, used_names)
                     used_names.add(name)
                     talent = SimcTalentString(name=name, spec=spec, talent=code,
                                               is_system=True, default_apl=apl, hero_talent_names=[label], system_key=key)
@@ -618,7 +623,11 @@ def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, 
                     return dict(out, status='待补选')
                 used_names = set(SimcTalentString.objects.filter(spec=spec, is_system=True, owner_user_id=None)
                                  .values_list('name', flat=True))
-                name = unique_title(scene_title(hero, config.use_ptr, targets), used_names)
+                title = scene_title(hero, config.use_ptr, targets)
+                if config.use_ptr:
+                    usage = '单体' if targets == 1 else f'{targets}目标'
+                    title = f'{hero} · 站内模拟 · {usage}'
+                name = unique_title(title, used_names)
                 talent = SimcTalentString.objects.create(system_key=system_key, talent=fixed,
                     name=name, spec=spec, hero_talent_names=original.hero_talent_names,
                     is_system=True, is_selectable=False, default_apl=apl)

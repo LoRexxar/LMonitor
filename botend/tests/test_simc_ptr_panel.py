@@ -132,10 +132,13 @@ class PtrPanelTests(TestCase):
             for buff in SIMC_RAID_BUFF_VALUES:
                 enabled = params['desired_targets'] == 1 or buff == 'bloodlust'
                 self.assertIn(f"override.{buff}={int(enabled)}", code.splitlines())
-            if row.talent_id == talents[60].pk:
+            if row.talent_id != talents[61].pk:
+                self.assertNotEqual(row.talent_id, talents[60].pk)
+                self.assertEqual(row.talent.talent, picks[60]['code'])
                 self.assertEqual(row.task.apl_version.payload['content'], variant)
         self.assertEqual(render_simc_extra_option_lines('force_current_tier_4pc', {}),
                          ('set_bonus=midnight_season_2_4pc=1',))
+        self.assertEqual(SimcTalentString.objects.get(pk=talents[60].pk).talent, plan['before']['specs'][SPEC]['talents']['60']['code'])
         apply_plan(*args, True)
         self.assertEqual(state(read_panel(self.snapshot, [SPEC])), plan['before'])
         self.assertEqual(SimcReferenceSimulation.objects.count(), 5)
@@ -368,6 +371,45 @@ class PtrPanelTests(TestCase):
             self.assertEqual(nav['aria-label'], label)
             self.assertEqual([a.text for a in nav.select('a')], links)
             self.assertEqual([a.text for a in nav.select('[aria-current="page"]')], [current])
+
+    def test_explicit_ptr_alias_survives_scene_switch_without_changing_defaults(self):
+        settings, _ = SimcReferenceSimulationSettings.objects.update_or_create(
+            use_ptr=True, defaults={'backend': None, 'template': self.template})
+        self.command('publish_ptr_reference_panel')
+        public = SimcReferencePublication.objects.get(use_ptr=True)
+        original = self.talents[0]
+        alias = SimcTalentString.objects.create(
+            name='手选方案', spec=SPEC, use_ptr=True, talent=original.talent,
+            hero_talent_names=original.hero_talent_names, owner_user_id=self.user.pk)
+        public.talents.add(alias)
+        settings = SimcReferenceSimulationSettings.objects.get(use_ptr=True)
+        if not settings.scenarios.exists():
+            for count in (1, 5):
+                settings.scenarios.create(name=str(count), simulation_params=dict(
+                    desired_targets=count, max_time=300, iterations=500))
+        multi = settings.scenarios.get(simulation_params__desired_targets=5)
+        multi.simulation_params = dict(desired_targets=8, iterations=10000, max_time=120)
+        multi.save()
+        batch = self.command('publish_ptr_reference_panel', '--enqueue', '--user-id', str(self.user.pk))
+        self.assertEqual(batch['queue']['created'], 4)
+        from botend.management.commands.select_simc_scene import coordinates
+        coords = list(coordinates('ptr', [SPEC]))
+        self.assertEqual(len(coords), 4)
+        self.assertEqual(sum(row[1] == multi.pk for row in coords), 2)
+        self.assertIn(alias, public.talents.all())
+        url = reverse('portal_simc_reference')
+        params = dict(spec=SPEC, branch='ptr', view='reference-talents')
+        page = self.client.get(url, params)
+        self.assertNotEqual(page.context['talent'], alias)
+        selected = self.client.get(url, dict(params, talent=alias.pk))
+        self.assertEqual(selected.context['talent'], alias)
+        options = BeautifulSoup(selected.content, 'html.parser').select('#reference-talent option')
+        self.assertEqual(len(options), 2)
+        for switch in selected.context['scene_switches']:
+            self.assertIn(f'talent={alias.pk}', switch['url'])
+            self.assertEqual(self.client.get(url + switch['url']).context['talent'], alias)
+        public.talents.remove(alias)
+        self.assertEqual(self.client.get(url, dict(params, talent=alias.pk)).status_code, 404)
 
     def test_publication_and_index_branch_routes_and_workspace(self):
         self.gear.player_equipment = normalize_equipment_ilevel(EQUIPMENT)

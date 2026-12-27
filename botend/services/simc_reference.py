@@ -21,6 +21,7 @@ from botend.services.simc_apl.readable import display_symbols, readable_apl
 from botend.services.simc_reference_heroes import (
     hero_selection, filter_talent_rows, filter_tree_panels, tree_hero_ids,
 )
+from . import simc_ptr_plans as plans
 from botend.services.simc_talent_titles import _without_heroes, apply_talent_display_names, talent_display_name
 
 
@@ -123,11 +124,11 @@ def reference_catalog(*, use_ptr=False, public_only=True, project_talent_titles=
         groups, by_key = reference_spec_catalog()
     querysets = {
         'profiles': SimcProfile.objects.filter(is_active=True, user_id__isnull=True).values(
-            'id', 'name', 'spec', 'class_name', 'system_key', 'source', 'version', 'profile_set', 'use_ptr',
+            'id', 'name', 'spec', 'class_name', 'system_key', 'source', 'version', 'profile_set', 'use_ptr', 'sync_version',
         ),
         'talents': SimcTalentString.objects.filter(
             is_active=True, is_selectable=True,
-        ).values('id', 'name', 'spec', 'system_key', 'default_apl_id', 'hero_talent_names',
+        ).values('id', 'name', 'spec', 'system_key', 'default_apl_id', 'hero_talent_names', 'is_system', 'use_ptr',
                  *(['talent'] if include_talent_codes else [])),
         'apls': SimcApl.objects.filter(
             is_active=True, is_selectable=True, is_system=True, owner_user_id__isnull=True,
@@ -179,8 +180,7 @@ def reference_catalog(*, use_ptr=False, public_only=True, project_talent_titles=
         # 816 缺少前置，保留旧报告与绑定，发布合规替代后从可选项移出。
         devourer = by_key['demonhunter_devourer']
         if any(r['id'] == 816 for r in devourer['talents']):
-            from botend.services.simc_release_71601 import PREFIX
-            if any((r['system_key'] or '').startswith(PREFIX) for r in devourer['talents']):
+            if any((r['system_key'] or '').startswith((plans.PLAN, plans.LEGACY)) for r in devourer['talents']):
                 devourer['talents'] = [r for r in devourer['talents'] if r['id'] != 816]
     for row in by_key.values():
         row['has_data'] = any(row[kind] for kind in querysets)
@@ -282,9 +282,9 @@ def reference_context(params, *, timings=None):
         titles.setdefault(row['talent_id'], row['talent_display_name'])
     for row in spec['talents']:
         row['talent'] = codes.get(row['id'], '')
-        if row['id'] in titles:
+        if row['id'] in titles and not (use_ptr and (row['system_key'] or '').startswith(SimcTalentString.PTR_SYSTEM_KEY_PREFIXES)):
             row['display_name'] = titles[row['id']]
-    apply_talent_display_names([row for row in spec['talents'] if row['id'] not in titles])
+    apply_talent_display_names([row for row in spec['talents'] if not row.get('display_name')])
     mark('talent_titles')
     heroes = hero_selection(params, spec)
     stable_key = f'simc_upstream:{key}'
@@ -292,9 +292,13 @@ def reference_context(params, *, timings=None):
     talent_default = next((r['id'] for r in spec['talents'] if r['system_key'] == stable_key), None)
     if use_ptr:
         profile_default = next((r['id'] for r in spec['profiles'] if r['source'] == SimcProfile.SOURCE_PTR_PREPARED), None)
-        talent_default = next((r['id'] for r in spec['talents'] if (r['system_key'] or '').startswith(SimcTalentString.PTR_PREPARED_PREFIX)), None)
+        profile_row_version = next((r.get('sync_version') for r in spec['profiles'] if r['id'] == profile_default), None)
+        defaults = [r for r in spec['talents'] if plans.eligible_default(r['system_key'], profile_row_version)]
+        talent_default = next((r['id'] for r in defaults
+                               if (r['system_key'] or '').startswith(SimcTalentString.PTR_PREPARED_PREFIX)), None)
     profile_row = _select(spec['profiles'], params.get('profile', ''), profile_default)
-    talent_row = _select(spec['talents'], params.get('talent', ''), talent_default)
+    selectable = defaults if use_ptr and not params.get('talent') else spec['talents']
+    talent_row = _select(selectable, params.get('talent', ''), talent_default)
     profile = SimcProfile.objects.filter(
         pk=profile_row['id'], is_active=True, use_ptr=use_ptr, user_id__isnull=True,
         simcreferencepublication__spec_key=key, simcreferencepublication__is_published=True,
@@ -306,7 +310,8 @@ def reference_context(params, *, timings=None):
     spec['talents'], cached_displays = filter_talent_rows(spec['talents'], heroes['ids'], spec, talent_version)
     if heroes['ids']:
         preserved_id = talent_row['id'] if talent_row and talent_row in spec['talents'] else talent_default
-        talent_row = _select(spec['talents'], '', preserved_id)
+        filtered = [r for r in spec['talents'] if r in selectable]
+        talent_row = _select(filtered, '', preserved_id)
     from botend.services.simc_reference_rankings import _read_queryset
     manual = bool(params.get('talent'))
     target = params.get('targets', '')
@@ -442,6 +447,11 @@ def reference_context(params, *, timings=None):
                               and (manual or not pick or r['result_id'] == pick['result_id'])]
     if pick and not any(r['result_id'] == pick['result_id'] for r in simulation_results):
         pick = None
+    if use_ptr and talent:
+        spec['talents'] = plans.choices(spec['talents'], talent.pk, talent_version, public=True)
+        if pick and pick['result__selection']['source'].get('release71601'):
+            pick = {**pick, 'result__selection': {**pick['result__selection'], 'source': {
+                'label': talent_row['display_name']}}}
     mark('results')
     from urllib.parse import urlencode
     selected_params = {'spec': key}

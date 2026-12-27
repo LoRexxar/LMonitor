@@ -1,6 +1,7 @@
 """把已选中的 12.2 PTR 战斗事实恢复为可执行的 SimC 资源。"""
 
 import re
+from hashlib import sha256
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -251,17 +252,15 @@ def _save_recovery(spec_key, class_name, actor, talents):
                       'player_config_mode': 'manual_equipment'},
         )
     if talents:
-        keys = []
-        for rank, (code, heroes) in enumerate(talents, 1):
-            talent_key = f'{key}:{rank}'
-            keys.append(talent_key)
+        # 排名只反映本次取样，不可用作长期身份。复用已有同码，历史项留给原绑定。
+        existing = SimcTalentString.objects.select_for_update().filter(
+            system_key__startswith=f'{key}:', owner_user_id=None, is_system=True, spec=spec_key)
+        for code, heroes in talents:
+            current = existing.filter(talent=code).order_by('-is_active', 'pk').first()
+            if current and current.talent == code:
+                continue
             hero_label = ' / '.join(heroes) or '构筑'
-            SimcTalentString.objects.update_or_create(
-                system_key=talent_key, owner_user_id=None, is_system=True,
-                defaults={'spec': spec_key, 'talent': code, 'hero_talent_names': heroes,
-                          'name': f'{hero_label} · PTR 日志 {rank}',
-                          'is_active': True, 'is_selectable': True},
-            )
-        SimcTalentString.objects.filter(
-            system_key__startswith=f'{key}:', owner_user_id=None, is_system=True,
-        ).exclude(system_key__in=keys).update(is_active=False, is_selectable=False)
+            SimcTalentString.objects.create(
+                system_key=f'{key}:{sha256(code.encode()).hexdigest()}', owner_user_id=None,
+                is_system=True, spec=spec_key, talent=code, hero_talent_names=heroes, use_ptr=True,
+                name=f'{hero_label} · WCL 实战 · 通用', is_active=True, is_selectable=True)

@@ -3518,6 +3518,7 @@ async function loadSimcTalentStringCandidates(spec, { force = false } = {}) {
     simcTalentCandidateRequest = request;
     const isCurrent = () => generation === simcTalentCandidateGeneration
         && !controller.signal.aborted && spec === simcResolvedCanonicalSpec && prepared === simcSelectedPreparedProfile();
+    const previousTalent = select.value;
     select.disabled = true;
     select.innerHTML = '<option value="">加载天赋字符串中…</option>';
     syncSimcHomeSubmitState();
@@ -3533,9 +3534,14 @@ async function loadSimcTalentStringCandidates(spec, { force = false } = {}) {
                 const heroTalentNames = Array.isArray(item.hero_talent_names)
                     ? item.hero_talent_names.filter(Boolean).join('、')
                     : '';
-                const label = `${item.display_name || item.name} · ${heroTalentNames || '未解析'}`;
-                return `<option value="${escapeHtml(item.id)}">${escapeHtml(label)}</option>`;
+                const name = item.display_name || item.name;
+                const label = heroTalentNames && !name.includes(heroTalentNames) ? `${name} · ${heroTalentNames}` : name;
+                const aliases = (item.alias_ids || []).map(id => `<option hidden value="${escapeHtml(id)}">${escapeHtml(label)}</option>`).join('');
+                return `<option value="${escapeHtml(item.id)}">${escapeHtml(label)}</option>` + aliases;
             }).join('');
+            if (prepared && previousTalent && Array.from(select.options).some(o => o.value === previousTalent)) {
+                select.value = previousTalent;
+            }
             select.disabled = false;
             syncSimcHomeSubmitState();
             return true;

@@ -43,6 +43,7 @@ class Command(BaseCommand):
             specs = executable_specs(revision, opts['spec'])
             report = dict(revision=revision, dry_run=dry, specs={})
             configs = []
+            bounded = False
             settings = None if dry else initialize_settings(use_ptr=True)
             for spec in specs:
                 profile, talents, apl = ptr_resources(spec, revision, lock=not dry)
@@ -56,22 +57,37 @@ class Command(BaseCommand):
                     raise ValueError(f'{spec} 配置未绑定 PTR 设置')
                 publication, _ = SimcReferencePublication.objects.select_for_update().get_or_create(
                     spec_key=spec, use_ptr=True)
+                preserve_bindings = publication.is_published
                 if not publication.is_published:
                     publication.is_published = True
                     publication.save()
                 for field, ids in public.items():
                     relation = getattr(publication, field)
                     if set(relation.values_list('pk', flat=True)) != set(ids):
-                        relation.set(ids)
+                        if field == 'talents' and preserve_bindings:
+                            bounded |= bool(relation.exclude(pk__in=ids).exists())
+                            relation.add(*ids)
+                        else:
+                            relation.set(ids)
                 configs.append(config.pk)
             if enqueue and not dry:
                 validate_config(config)
                 if settings.backend.current_version != revision or settings.backend.is_updating:
                     raise ValueError('PTR 设置后端修订不符或正在更新')
                 counts = [scenario_simulation_params(scene)['desired_targets'] for scene in active_scenarios(config)]
-                if sorted(counts) != [1, 5]:
-                    raise ValueError('请先将 PTR 启用场景配置为单体和五目标各一个')
-                result = enqueue_configs(configs, opts['user_id'])
+                if sorted(counts) not in ([1, 5], [1, 8]):
+                    raise ValueError('请先将 PTR 启用场景配置为单体和一个多目标（五或八目标）')
+                if bounded:
+                    # 手选项、旧版本及其他场景的绑定只保留，不加入本次基准任务。
+                    result = dict(created=0, skipped=0, errors=[])
+                    for pk, selected in zip(configs, report['specs'].values()):
+                        for talent_id in selected['talents']:
+                            combination = (selected['profiles'][0], talent_id, selected['apls'][0])
+                            batch = enqueue_configs([pk], opts['user_id'], combination=combination)
+                            for field in result:
+                                result[field] += batch[field]
+                else:
+                    result = enqueue_configs(configs, opts['user_id'])
                 if result['errors'] or result['created'] + result['skipped'] != 4 * len(specs):
                     raise ValueError(f'投递不完整，整批回滚 {result}')
                 report['queue'] = result

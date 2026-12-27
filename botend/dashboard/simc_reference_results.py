@@ -345,6 +345,29 @@ class PublicationForm(forms.ModelForm):
         for kind, model in (('profiles', SimcProfile), ('talents', SimcTalentString), ('apls', SimcApl)):
             self.fields[kind].queryset = model.objects.filter(pk__in=[r['id'] for r in candidates.get(kind, [])]).order_by('name', 'pk')
             self.fields[kind].label_from_instance = lambda obj: obj.name
+        self.talent_aliases = {}
+        if self.instance.use_ptr:
+            from botend.services import simc_ptr_plans as plans
+            field = self.fields['talents']
+            bound = {int(getattr(x, 'pk', x)) for x in self.initial.get('talents', [])}
+            rows = list(field.queryset)
+            # 未公开个人项不与公开项共享身份，未勾选的同码也不能随保存自动公开。
+            selected = [r for r in rows if r.pk in bound]
+            version = plans.current_version()
+            visible = plans.choices(selected, version=version, public=True)
+            visible += plans.choices([r for r in rows if r.pk not in bound], version=version)
+            self.talent_aliases = {r.pk: r.alias_ids for r in visible if r.pk in bound and getattr(r, 'alias_ids', None)}
+            self.initial['talents'] = [r.pk for r in visible if r.pk in bound]
+            self.visible_talents = {r.pk for r in visible}
+
+    def clean_talents(self):
+        selected = self.cleaned_data['talents']
+        if not self.talent_aliases:
+            return selected
+        ids = {r.pk for r in selected}
+        for pk in list(ids):
+            ids.update(self.talent_aliases.get(pk, ()))
+        return self.fields['talents'].queryset.filter(pk__in=ids)
 
 
 class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):

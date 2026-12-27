@@ -965,6 +965,11 @@ def _benchmark_options_payload(owner_id=None, ownership_context=None):
     querysets['templates'] = querysets['templates'].defer('content')
     resources = {name: list(queryset) for name, queryset in querysets.items()}
     apply_talent_display_names(resources['talent_strings'])
+    from botend.services import simc_ptr_plans as plans
+    ptr_rows = {row.pk: row for row in resources['talent_strings'] if row.is_ptr}
+    for winner in plans.choices(ptr_rows.values(), version=plans.current_version() if ptr_rows else None):
+        for alias in getattr(winner, 'alias_ids', []):
+            ptr_rows[alias].alias_of = winner.pk
     specs = _benchmark_spec_options()
     backend_game_versions = _benchmark_backend_game_versions(resources['backends'])
     consumable_values = {
@@ -1050,6 +1055,7 @@ def _benchmark_options_payload(owner_id=None, ownership_context=None):
             'talent_strings': [{
                 'id': row.pk, 'name': row.name, 'display_name': row.display_name,
                 'build_code': row.talent,
+                **({'alias_of': row.alias_of} if hasattr(row, 'alias_of') else {}),
                 'use_ptr': row.is_ptr,
                 'spec': row.spec,
                 'spec_key': _benchmark_resource_spec_key(row),

@@ -212,6 +212,10 @@ class Command(BaseCommand):
                     is_system=True,
                     system_key__startswith=key_prefix,
                 ).exclude(system_key__in=active_system_keys).filter(Q(is_active=True) | Q(is_selectable=True))
+                if use_ptr:
+                    # 历史上游码仍供已保存的显式选择使用。
+                    retired_talents = retired_talents.exclude(system_key__contains=':archive:').exclude(
+                        simcreferencepublication__use_ptr=True)
                 if not use_ptr:
                     retired_profiles = retired_profiles.exclude(system_key__startswith='simc_upstream:ptr:')
                     retired_talents = retired_talents.exclude(system_key__startswith='simc_upstream:ptr:')
@@ -274,6 +278,21 @@ class Command(BaseCommand):
                             'is_active': True,
                         },
                     )
+                    if use_ptr and existing_talent:
+                        if existing_talent.spec != spec_key:
+                            raise CommandError('PTR 上游天赋专精不一致')
+                        if existing_talent.talent == talent_string:
+                            continue
+                        existing_talent.system_key = f'{talent_system_key}:archive:{existing_talent.pk}'
+                        existing_talent.save(update_fields=['system_key'])
+                        restored = SimcTalentString.objects.select_for_update().filter(
+                            system_key__startswith=f'{talent_system_key}:archive:', is_system=True,
+                            owner_user_id=None, spec=spec_key, talent=talent_string, is_active=True,
+                            is_selectable=True).first()
+                        if restored and restored.talent == talent_string:
+                            restored.system_key = talent_system_key
+                            restored.save(update_fields=['system_key'])
+                            continue
                     SimcTalentString.objects.update_or_create(
                         system_key=talent_system_key,
                         defaults={

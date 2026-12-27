@@ -132,7 +132,7 @@ def _read_queryset(*, archived_id=None):
         'id', 'comparison_key', 'talent_display_name', 'config_id', 'scenario_id', 'profile_id', 'talent_id', 'apl_id', 'result_id',
         'config__id', 'config__spec_key', 'config__use_ptr', 'config__settings_id',
         'scenario__id', 'scenario__settings_id', 'scenario__name', 'scenario__simulation_params',
-        'profile__id', 'profile__name', 'talent__id', 'talent__name', 'talent__hero_talent_names', 'apl__id', 'apl__name',
+        'profile__id', 'profile__name', 'talent__id', 'talent__name', 'talent__system_key', 'talent__talent', 'talent__hero_talent_names', 'apl__id', 'apl__name',
         'result__id', 'result__signature', 'result__dps', 'recommended_revision', 'recommended_sha256', 'recommended_build',
     )
 
@@ -143,13 +143,17 @@ def _ranking_hero(names):
 
 
 def _project(entry, params):
+    from .simc_ptr_plans import title
+    talent = entry.talent
+    projected = title(entry.config.spec_key, talent.talent,
+                      talent.hero_talent_names, talent.system_key, talent.name)
     return SimpleNamespace(
         recommended=bool(entry.recommended_revision), revision=(entry.recommended_revision, entry.recommended_sha256, entry.recommended_build),
         pk=entry.result_id, has_report=getattr(entry, 'has_report', None), signature=entry.result.signature, dps=entry.result.dps,
         config_id=entry.config_id, config=entry.config,
         profile_id=entry.profile_id, profile=entry.profile,
         talent_id=entry.talent_id, talent=entry.talent,
-        talent_display_name=entry.talent_display_name or entry.talent.name,
+        talent_display_name=projected or entry.talent_display_name or entry.talent.name,
         hero=_ranking_hero(entry.talent.hero_talent_names),
         apl_id=entry.apl_id, apl=entry.apl,
         current_scenario=entry.scenario, snapshot={'simulation_params': params},

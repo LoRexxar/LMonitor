@@ -13,6 +13,7 @@ from botend.models import (SimcApl, SimcReferencePublication, SimcReferenceSimul
                            SimcReferenceSimulationConfig as Config, SimcSceneBatch, SimcTalentString)
 from botend.services import simc_reference_simulations as sim, simc_scene_selection as scenes
 from botend.services.simc_ptr_inputs import _ptr_template
+from .simc_ptr_plans import plan_key, title
 from botend.services.simc_reference_rankings import _read_queryset, _ranking_hero
 
 KEY = 'ptr-71601-6555dfda-5a98e961'
@@ -160,7 +161,8 @@ def release_snapshot(row, scene):
             or row.config_id != old.config_id or scene.pk != old.scenario_id or row.scenario_id != scene.pk
             or row.profile_id != old.profile_id or row.apl_id != old.apl_id
             or row.selection['identity'] != engine(row.config)
-            or talent.talent != item['code'] or talent.system_key != PREFIX + digest(item['code'])
+            or talent.talent != item['code'] or talent.system_key not in (PREFIX + digest(item['code']),
+                plan_key(item['spec'], item['tree'], item['code']))
             or talent.owner_user_id or not talent.is_system or not talent.is_active or talent.is_selectable
             or talent.spec != item['spec'] or talent.default_apl_id != old.apl_id
             or talent.hero_talent_names != old.talent.hero_talent_names):
@@ -187,6 +189,20 @@ def check_codes(items):
         scenes.check_observed_parents(entries, cache[spec])
 
 
+def _trial_talent(key, name, base, code):
+    # 待验项必须是同一方案的独立系统草稿，绝不借用公开、个人或其他批次的实体。
+    values = dict(spec=base.config.spec_key, talent=code, use_ptr=True, is_system=True,
+                  hero_talent_names=base.talent.hero_talent_names, default_apl_id=base.apl_id,
+                  is_selectable=False, owner_user_id=None, is_active=True)
+    row, created = SimcTalentString.objects.select_for_update().get_or_create(
+        system_key=key, defaults=dict(name=name, **values))
+    if not created and (any(getattr(row, k) != v for k, v in values.items())
+                        or row.simcreferencepublication_set.exists()
+                        or Result.objects.filter(talent=row).exists()):
+        raise ValueError('同键天赋存在其他绑定，不能作为本批独立试算')
+    return row
+
+
 def prepare(items, version, user_id):
     check_codes(items)
     if scenes.talent_version(True).current_build != BUILD:
@@ -208,14 +224,13 @@ def prepare(items, version, user_id):
     for code, group in groups.items():
         base, _, _, hero = group[0]
         label = '双场景' if len(group) > 1 else ('单体' if items[base.pk]['targets'] == 1 else '8目标')
-        talent = SimcTalentString.objects.create(
-            name=f'{hero} · PTR {label} · 71601', spec=base.config.spec_key,
-            talent=code, system_key=PREFIX + digest(code), use_ptr=True, is_system=True,
-            hero_talent_names=base.talent.hero_talent_names, default_apl=base.apl, is_selectable=False)
+        key = plan_key(base.config.spec_key, items[base.pk]['tree'], code)
+        name = title(base.config.spec_key, code, [hero], key) or f'{hero} · 站内模拟择优 · {label}'
+        talent = _trial_talent(key, name, base, code)
         for old, frozen, _, _ in group:
             frozen['resources']['talent'] = [talent.pk, sim.tasks._compute_content_hash(
                 sim.tasks._build_talent_payload(talent))]
-            source = dict(release71601=old.pk, agent_probe=True, label='PTR 71601 · ' + label)
+            source = dict(release71601=old.pk, agent_probe=True, label=name)
             row = Result.objects.create(
                 config=old.config, profile=old.profile, talent=talent, apl=old.apl, scenario=old.scenario,
                 requested_by_id=user_id, snapshot=frozen, signature=sim.tasks._compute_content_hash(frozen),

@@ -2183,12 +2183,19 @@ class SimcTalentStringAPIView(DashboardPermissionRequiredMixin, View):
         except (TypeError, ValueError):
             return JsonResponse({'success': False, 'error': '分页参数必须为正整数'}, status=400)
         page_size = min(page_size, 100)
+        if branch in ('ptr', '1', 'true'):
+            from botend.services import simc_ptr_plans as plans
+            groups = plans.choices(list(rows.filter(is_system=True, owner_user_id=None)),
+                                   version=plans.current_version())
+            rows = rows.exclude(pk__in=[pk for group in groups for pk in getattr(group, 'alias_ids', [])])
         total = rows.count()
         offset = (page - 1) * page_size
         # Slice in SQL before projecting guide-backed titles; even huge empty
         # page numbers must not become an overflowing database OFFSET.
         rows = list(rows.order_by('spec', 'name', 'id')[offset:offset + page_size]) if offset < total else []
         rows = apply_talent_display_names(rows)
+        if branch in ('ptr', '1', 'true'):
+            plans.distinct_labels(rows)
         return JsonResponse({
             'success': True,
             'data': [self._row(row, request) for row in rows],
@@ -2287,16 +2294,29 @@ class SimcTalentStringCandidatesAPIView(DashboardPermissionRequiredMixin, View):
         queryset = SimcTalentString.objects.filter(
             models.Q(is_system=True) | models.Q(owner_user_id=request.user.id),
             is_active=True, is_selectable=True,
-        ).exclude(SimcTalentString.scene_candidates())
-        if request.GET.get('use_ptr') in ('1', 'true'):
-            queryset = queryset.exclude(models.Q(system_key__startswith='simc_upstream:') &
+        )
+        ptr = request.GET.get('use_ptr') in ('1', 'true')
+        if ptr:
+            queryset = queryset.filter(models.Q(owner_user_id=None) | models.Q(owner_user_id=request.user.id))
+            # 场景试算与撤回项不可见，只有本专精已公开的系统方案进入工作台。
+            queryset = queryset.filter(
+                ~SimcTalentString.scene_candidates() |
+                models.Q(is_system=True, owner_user_id=None, system_key__startswith='wcl_ptr:scene:',
+                         simcreferencepublication__is_published=True,
+                         simcreferencepublication__use_ptr=True,
+                         simcreferencepublication__spec_key=models.F('spec'))
+            ).distinct().exclude(models.Q(system_key__startswith='simc_upstream:') &
                                          ~ptr_talents())
         else:
-            queryset = queryset.exclude(ptr_talents())
+            queryset = queryset.exclude(SimcTalentString.scene_candidates()).exclude(ptr_talents())
         if spec:
             queryset = queryset.filter(spec=spec)
         rows = apply_talent_display_names(list(queryset))
+        if ptr:
+            from botend.services import simc_ptr_plans as plans
+            rows = plans.choices(rows, version=plans.current_version())
         return JsonResponse({'success': True, 'data': [{
+            **({'alias_ids': row.alias_ids} if getattr(row, 'alias_ids', None) else {}),
             'id': row.id, 'name': row.name, 'display_name': row.display_name,
             'spec': row.spec, 'talent': row.talent, 'use_ptr': row.is_ptr,
             'hero_talent_names': row.hero_talent_names, 'is_system': row.is_system,

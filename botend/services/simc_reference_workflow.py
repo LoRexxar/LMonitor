@@ -53,11 +53,17 @@ def publication_sections(form, config, workflow):
         resources = {str(row.pk): row for row in form.fields[key].queryset}
         if kind == 'talent':
             apply_talent_display_names(list(resources.values()))
+            if hasattr(form, 'visible_talents'):
+                from .simc_ptr_plans import distinct_labels
+                distinct_labels([r for r in resources.values() if r.pk in form.visible_talents])
             labels = {pk: row.display_name for pk, row in resources.items()}
             form.fields[key].label_from_instance = lambda obj, labels=labels: labels.get(str(obj.pk), obj.name)
         choices = []
         for choice in field:
             resource = resources.get(str(choice.data['value']))
+            if (kind == 'talent' and hasattr(form, 'visible_talents') and resource
+                    and resource.pk not in form.visible_talents):
+                continue
             choices.append({'choice': choice, 'resource': resource,
                             'editor_url': editor_url(kind, resource.pk, config=config) if resource and workflow['can_edit'] else ''})
         sections.append({'field': field, 'key': key, 'kind': kind, 'description': description,

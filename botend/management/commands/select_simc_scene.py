@@ -7,6 +7,7 @@ from django.core.exceptions import ObjectDoesNotExist, MultipleObjectsReturned
 from django.core.management.base import BaseCommand, CommandError
 
 from botend.services.simc_scene_selection import advance, Config, SimcSceneBatch, sim
+from botend.services.simc_ptr_plans import eligible_default
 from botend.constants.hero_talents import normalize_hero_subtree_names_zh
 from botend.models import SimcReferencePublication, SimcProfile, SimcApl
 
@@ -35,8 +36,13 @@ def coordinates(branch, specs):
                                           owner_user_id=None).order_by('pk'))
         talents.sort(key=lambda t: (not (t.system_key or '').startswith(('ptr_prepared:', 'simc_upstream:')),
                                     t.default_apl_id not in apls))
+        scenes = sim.active_scenarios(config)
+        targets = {s.simulation_params.get('desired_targets') for s in scenes}
+        allowed = (1, 8) if config.use_ptr and len(scenes) == 2 and targets == {1, 8} else (1, 5)
         seen = set()
         for talent in talents:
+            if config.use_ptr and not eligible_default(talent.system_key, profiles[0].sync_version):
+                continue
             heroes = normalize_hero_subtree_names_zh(talent.hero_talent_names)
             if len(heroes) != 1 or heroes[0] in seen or (talent.system_key or '').startswith(talent.SCENE_PREFIXES):
                 continue
@@ -47,8 +53,8 @@ def coordinates(branch, specs):
             if apl.source == SimcApl.SOURCE_PTR_PREPARED and not apl.ptr_prepared_allows_talent(talent.talent):
                 continue
             seen.add(heroes[0])
-            for scene in sim.active_scenarios(config):
-                if scene.simulation_params.get('desired_targets') in (1, 5):
+            for scene in scenes:
+                if scene.simulation_params.get('desired_targets') in allowed:
                     yield [config.pk, scene.pk, profiles[0].pk, apl_id, talent.pk]
 
 

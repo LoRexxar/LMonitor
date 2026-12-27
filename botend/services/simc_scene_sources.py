@@ -76,7 +76,7 @@ def observations(config, targets, evidence, version, warnings):
     spec = config.spec_key
     branch = 'ptr' if config.use_ptr else 'live'
     cls, name = _simc_spec_identity(spec)
-    if config.use_ptr and targets == 5:
+    if config.use_ptr and targets in (5, 8):
         try:
             batch = ranking_batch([spec])
             if batch[2].resolved_version.current_build != version['build']:

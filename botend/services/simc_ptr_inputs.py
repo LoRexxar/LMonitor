@@ -1278,18 +1278,49 @@ def publish_ptr_apl_refresh(report):
                 is_selectable=not reference,
             )
             suffix = f":{spec}:{choice['hero_id']}"
-            values = dict(name=choice['hero_name'] + (' · PTR 资料' if reference else ' · PTR 基准'),
-                          system_key=f'{prefix}{revision}{suffix}')
+            _reserve_slot(f'{prefix}{revision}{suffix}', talent, spec)
+            values = dict(system_key=f'{prefix}{revision}{suffix}')
             if saved:
                 values['default_apl_id'] = saved.pk if saved.ptr_prepared_allows_talent(talent.talent) else None
             _update_fields(talent, values)
-            if not reference:
-                duplicates = SimcTalentString.objects.select_for_update().filter(
-                    system_key__startswith=PREFIX, system_key__endswith=suffix, spec=spec, is_system=True,
-                    owner_user_id__isnull=True, is_active=True,
-                ).exclude(pk=talent.pk)
-                for old in duplicates:
-                    _update_fields(old, dict(is_active=False, is_selectable=False))
+
+
+def _reserve_slot(key, candidate, spec):
+    """修订槽仅供执行校验。旧码移出默认槽，原主键、名称、权限与引用不变。"""
+    old = SimcTalentString.objects.select_for_update().filter(system_key=key).first()
+    if not old or candidate and old.pk == candidate.pk:
+        return
+    if not old.is_system or old.owner_user_id is not None or old.spec != spec:
+        raise ValueError('PTR 天赋槽被其他资源占用')
+    prefix, tree = key.rsplit(':' + spec + ':', 1)
+    _update_fields(old, {'system_key': f'{prefix}:archive:{old.pk}:{spec}:{tree}'})
+
+
+def _publish_talent(prefix, revision, spec, talent, apl):
+    reference = prefix == SimcTalentString.PTR_REFERENCE_PREFIX
+    suffix = f":{spec}:{talent['hero_id']}"
+    key = prefix + revision + suffix
+    code = talent['code']
+    pool = SimcTalentString.objects.select_for_update().filter(
+        system_key__startswith=prefix, system_key__endswith=suffix, spec=spec,
+        owner_user_id=None, is_system=True, talent=code, is_active=not reference,
+        is_selectable=not reference)
+    if not reference:
+        pool = pool.exclude(system_key__startswith=SimcTalentString.PTR_REFERENCE_PREFIX)
+    matches = [r for r in pool if r.talent == code]
+    row = min(matches, key=lambda r: (r.system_key != key, r.pk), default=None)
+    _reserve_slot(key, row, spec)
+    default = apl.pk if not reference and apl and apl.ptr_prepared_allows_talent(code) else None
+    if row:
+        _update_fields(row, dict(system_key=key, default_apl_id=default))
+        return row
+    source = {'raid_single_target': 'WCL 团本 · 单体', 'mplus_support': 'WCL 大秘境',
+              'simc_ptr_mid3': 'SimC 官方 · 通用', 'inferred_hero_swap': '站内换树 · 通用'}
+    label = 'PTR 资料' if reference else source.get(talent.get('source'), 'PTR 基准')
+    return SimcTalentString.objects.create(
+        system_key=key, is_system=True, use_ptr=True, name=f"{talent['hero_name']} · {label}",
+        spec=spec, talent=code, hero_talent_names=[talent['hero_name']], is_active=not reference,
+        is_selectable=not reference, default_apl_id=default)
 
 
 def _update_fields(row, values):
@@ -1328,18 +1359,4 @@ def publish_ptr_inputs(report):
                 continue
             reference = talent['validation'] == 'reference'
             prefix = SimcTalentString.PTR_REFERENCE_PREFIX if reference else PREFIX
-            name = talent['hero_name'] + (' · PTR 资料' if reference else ' · PTR 基准')
-            lookup = {'system_key': f'{prefix}{revision}:{spec}:{talent["hero_id"]}'}
-            _write(SimcTalentString, lookup, {'owner_user_id': None, 'is_system': True}, {
-                'name': name, 'spec': spec, 'talent': talent['code'],
-                'hero_talent_names': [talent['hero_name']], 'is_active': not reference, 'is_selectable': not reference,
-                'default_apl_id': saved_apl.pk if not reference and saved_apl and saved_apl.ptr_prepared_allows_talent(talent['code']) else None,
-            })
-            if reference:
-                continue
-            SimcTalentString.objects.filter(
-                system_key__startswith=PREFIX, system_key__endswith=f':{spec}:{talent["hero_id"]}',
-                owner_user_id__isnull=True, is_system=True, is_active=True,
-            ).exclude(system_key__startswith=SimcTalentString.PTR_REFERENCE_PREFIX).exclude(**lookup).update(
-                is_active=False, is_selectable=False,
-            )
+            _publish_talent(prefix, revision, spec, talent, saved_apl)

@@ -1345,12 +1345,15 @@ def reference_report_context(result, raw_url, data_url):
                                            vary_combat_length=0) | params)
     frozen = getattr(result.task.talent_version, 'payload', {}) or {}
     code = frozen.get('talent') or frozen.get('build_code') or getattr(result.talent, 'talent', '')
+    from .simc_ptr_plans import title
+    projected = title(result.config.spec_key, code, frozen.get('hero_talent_names'),
+                      getattr(result.talent, 'system_key', ''), frozen.get('name')) if result.config.use_ptr else ''
     meta = dict(spec=info['spec'], icon=wow_icon_oss_url(info['icon']),
                 hero=' / '.join(normalize_hero_subtree_names_zh(getattr(result.talent, 'hero_talent_names', None) or [])),
                 scenario=getattr(result.scenario, 'name', ''), conditions=conditions,
                 targets=params.get('desired_targets'), duration=params.get('max_time'),
                 iterations=params.get('iterations'), dps=result.dps,
-                profile=getattr(result.profile, 'name', ''), talent=getattr(result.talent, 'name', ''),
+                profile=getattr(result.profile, 'name', ''), talent=projected or getattr(result.talent, 'name', ''),
                 apl=getattr(result.apl, 'name', ''))
     return dict(meta=meta, use_ptr=result.config.use_ptr, talent_code=code,
                 raw_report_url=raw_url, data_url=data_url)

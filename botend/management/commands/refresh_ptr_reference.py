@@ -7,11 +7,11 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from botend.models import SimcReferencePublication, SimcReferenceSimulationConfig
+from botend.models import SimcReferencePublication, SimcReferenceSimulationConfig, SimcTalentString
 from botend.services import simc_reference_simulations as simulations
 from botend.services import simc_task_service as tasks
 from botend.services.simc_ptr_apl_selection import ptr_resources, ptr_snapshot
-from botend.services.simc_ptr_inputs import ALL_SPECS, SOURCE, _equipment_slots, _update_fields
+from botend.services.simc_ptr_inputs import ALL_SPECS, SOURCE, _equipment_slots, _reserve_slot, _update_fields
 from botend.services.simc_ptr_native import NativePtrInspector
 from botend.services.simc_ptr_reference_refresh import (
     bind_verified, choose_talents, digest, ranking_batch, scene_params, upgrade_gear, variants_for,
@@ -116,6 +116,49 @@ def preview(snapshot, panel, inspector, supplement):
     return report
 
 
+def _matches(panel, plan, expected):
+    # 预演时尚无新主键。只接受原槽中完全匹配的后像，且须能找到原主键、原码和原修订。
+    actual = state(panel)
+    if expected is plan['after']:
+        for spec, (_, talents, _) in panel[-1].items():
+            for hero, current in talents.items():
+                old = plan['before']['specs'][spec]['talents'][str(hero)]
+                if current.pk == old['id'] or current.talent == old['code']:
+                    continue
+                if SimcTalentString.objects.filter(
+                        pk=old['id'], talent=old['code'], owner_user_id=None, is_system=True, spec=spec,
+                        system_key=_archive(current, old['id'])).exists():
+                    actual['specs'][spec]['talents'][str(hero)]['id'] = old['id']
+    return actual == expected
+
+
+def _archive(current, pk):
+    prefix, tree = current.system_key.rsplit(':' + current.spec + ':', 1)
+    return f'{prefix}:archive:{pk}:{current.spec}:{tree}'
+
+
+def _swap(public, talent, target, rollback):
+    if talent.talent == target['code']:
+        return
+    key = talent.system_key
+    replacement = SimcTalentString.objects.select_for_update().filter(
+        pk=target['id'], system_key=_archive(talent, target['id']), talent=target['code'],
+        is_system=True, owner_user_id=None, spec=talent.spec, is_active=True, is_selectable=True,
+    ).first() if rollback else None
+    if rollback and not replacement:
+        raise ValueError('没有匹配的原始天赋归档，禁止覆盖已引用的天赋')
+    _reserve_slot(key, replacement, talent.spec)
+    if replacement:
+        _update_fields(replacement, dict(system_key=key))
+    else:
+        replacement = SimcTalentString.objects.create(
+            system_key=key, owner_user_id=None, is_system=True, name=talent.name, spec=talent.spec,
+            snapshot_name=talent.snapshot_name, talent=target['code'], use_ptr=True,
+            default_apl_id=talent.default_apl_id, hero_talent_names=talent.hero_talent_names)
+    public.talents.remove(talent)
+    public.talents.add(replacement)
+
+
 @transaction.atomic
 def apply_plan(snapshot, specs, plan, user_id, rollback):
     panel = read_panel(snapshot, specs, lock=True)
@@ -123,9 +166,8 @@ def apply_plan(snapshot, specs, plan, user_id, rollback):
     before, after = plan['before'], plan['after']
     if rollback:
         before, after = after, before
-    current = state(panel)
-    if current != after:
-        if current != before:
+    if not _matches(panel, plan, after):
+        if not _matches(panel, plan, before):
             raise ValueError('公开资料、分树绑定、场景或模板发生漂移')
         if not rollback:
             ids = {i for p, _, _ in resources.values() for i, _ in _equipment_slots(p.player_equipment).values()}
@@ -142,9 +184,10 @@ def apply_plan(snapshot, specs, plan, user_id, rollback):
             if before['specs'][spec]['diagnostics'] != target['diagnostics']:
                 apl.save(update_fields=['validation_diagnostics'])
             _update_fields(profile, dict(player_equipment=target['equipment']))
+            public = SimcReferencePublication.objects.get(use_ptr=True, spec_key=spec)
             for hero, talent in talents.items():
-                _update_fields(talent, dict(talent=selected[hero]['code']))
-        if state(read_panel(snapshot, specs, lock=True)) != after:
+                _swap(public, talent, selected[hero], rollback)
+        if not _matches(read_panel(snapshot, specs, lock=True), plan, after):
             raise ValueError('写后回读与预演不符')
     if rollback:
         return dict(restored=len(resources))

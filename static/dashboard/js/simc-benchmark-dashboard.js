@@ -441,7 +441,9 @@ function updateSpecResources(card,selectedProfileId=null,selectedTalentIds=[],or
     (resources?.resources?.apls||[]).filter(item=>resourceMatches(item,spec)).forEach(apl=>aplSelect.append(el('option',{value:apl.id,selected:String(apl.id)===String(explicitApl)},`覆盖：${apl.name}`)));
     row.append(el('span',{},name),aplSelect);variantAplEditor.append(row);
   };
-  talents.forEach(talent=>addTalent(talent.id,talent.display_name||talent.name,(talent.hero_talent_names||[]).join('、'),talent.build_code));
+  const chosenGroups=new Set(talents.filter(t=>selected.has(String(t.id))).map(t=>t.alias_of||t.id));
+  talents.filter(t=>selected.has(String(t.id))||(!t.alias_of&&!chosenGroups.has(t.id)))
+    .forEach(talent=>addTalent(talent.id,talent.display_name||talent.name,(talent.hero_talent_names||[]).join('、'),talent.build_code));
 }
 function renderRaidBuffEditor(card,simulationParams={},inheritDefaults=false){
   const catalog=Array.isArray(resources?.raid_buffs)?resources.raid_buffs:[],explicit=Object.prototype.hasOwnProperty.call(simulationParams||{},'raid_buffs'),hasClassToggle=Object.prototype.hasOwnProperty.call(simulationParams||{},'use_class_raid_buff'),useClassRaidBuff=hasClassToggle?simulationParams.use_class_raid_buff===true:!explicit,selected=new Set(explicit&&Array.isArray(simulationParams.raid_buffs)?simulationParams.raid_buffs:[]);
