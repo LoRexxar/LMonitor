@@ -1557,7 +1557,6 @@ export async function attachPtrReal3dSkin({
   const ghostGltf = D.key === 2910 ? parsedMap.get(HERO_DEFS[heroKeys[0] || 'alleria']?.file) : null;
   const mechVfx = dressMechanicsVfx(scene, vfxTime, guideBars, glowTex, D.key, ghostGltf);
   const simProps = createSimEncounterProps(D, glowTex, vfxTime);
-  skinRoot.add(simProps.root);
 
   function tuneMat(m) {
     if (!m) return;
@@ -1568,6 +1567,7 @@ export async function attachPtrReal3dSkin({
   const skinRoot = new THREE.Group();
   skinRoot.name = 'ptr-wow3d-real-skin';
   scene.add(skinRoot);
+  skinRoot.add(simProps.root);
 
   // 1. 真实 12.2 团本 WMO / ADT 场地
   const arenaGltf = parsedMap.get(cfg.arena);
