@@ -2479,11 +2479,12 @@ class SimcAgentConsumer:
                                 break
                             claimed = True
                             self.logger.info('claimed Task %s Run %s', job.get('task_id'), job.get('run_id'))
-                            self.heartbeat('busy')
                             run_id = job.get('run_id')
                             future = executor.submit(self.execute_job, job)
                             if isinstance(run_id, int):
                                 self._active_jobs[run_id] = future
+                            # 先登记已领取的任务，让独立续租不依赖节点探测和状态上报。
+                            self.heartbeat('busy')
                         if not self._active_jobs:
                             break
                         completed, _ = wait(tuple(self._active_jobs.values()),

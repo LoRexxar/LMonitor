@@ -632,6 +632,68 @@ class SimcAgentConsumerTests(SimpleTestCase):
             thread.join(timeout=2)
             self.assertFalse(thread.is_alive())
 
+    def test_busy_report_does_not_block_run_renewal_or_lease_fence(self):
+        from simc_agent_consumer import AgentConfig, APIError, SimcAgentConsumer
+
+        with tempfile.TemporaryDirectory() as root:
+            agent = SimcAgentConsumer(AgentConfig.from_dict(self.config(root)), transport=MagicMock())
+            agent.agent_token = 'token'
+            agent.register = MagicMock()
+            agent.flush_completion_outbox = MagicMock(return_value=True)
+            agent._complete = MagicMock()
+            agent.heartbeat_interval = 1
+            expiry = '2999-01-01T00:00:00+00:00'
+            agent.claim = MagicMock(return_value=dict(
+                task_id=1, run_id=17, lease_token='lease', lease_expires_at=expiry,
+                input='abc', input_hash=hashlib.sha256(b'abc').hexdigest(),
+                output_filename='simc_task_1_run_17.html', timeout_seconds=60))
+            renewed, terminated = threading.Event(), threading.Event()
+            observed = []
+            process = MagicMock(returncode=1)
+            process.poll.return_value = None
+            process.terminate.side_effect = terminated.set
+
+            def communicate(**kwargs):
+                terminated.wait(5)
+                return b'', b''
+
+            def report(status):
+                if status == 'busy':
+                    observed.append(renewed.wait(3))
+                return {}
+
+            def heartbeat(*, path, **kwargs):
+                if path != '/api/simc-agent/v1/jobs/17/heartbeat/':
+                    raise AssertionError(path)
+                if renewed.is_set():
+                    raise APIError('Lease expired', 409)
+                renewed.set()
+                return {'lease_expires_at': expiry}
+
+            process.communicate.side_effect = communicate
+            agent.heartbeat = report
+            agent.transport.json.side_effect = heartbeat
+            with patch('simc_agent_consumer.subprocess.Popen', return_value=process):
+                agent.run(once=True)
+            self.assertEqual(observed, [True])
+            process.terminate.assert_called_once_with()
+            agent._complete.assert_not_called()
+
+    def test_busy_error_keeps_claimed_job(self):
+        from simc_agent_consumer import AgentConfig, APIError, SimcAgentConsumer
+
+        with tempfile.TemporaryDirectory() as root:
+            agent = SimcAgentConsumer(AgentConfig.from_dict(self.config(root)), transport=MagicMock())
+            agent.register = MagicMock()
+            agent.flush_completion_outbox = MagicMock(return_value=True)
+            job = {'task_id': 1, 'run_id': 17}
+            agent.claim = MagicMock(return_value=job)
+            agent.execute_job = MagicMock()
+            agent.heartbeat = MagicMock(side_effect=[{}, APIError('busy timeout')])
+            with self.assertRaisesRegex(APIError, 'busy timeout'):
+                agent.run(once=True)
+            agent.execute_job.assert_called_once_with(job)
+
     def test_once_claims_only_one_run_even_when_capacity_is_higher(self):
         from simc_agent_consumer import AgentConfig, SimcAgentConsumer
 
