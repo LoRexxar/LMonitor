@@ -1,4 +1,5 @@
 """隔离任务回放，执行器响应与天赋元数据使用替身。"""
+from pathlib import Path
 from unittest.mock import patch
 
 from django.test import TestCase
@@ -37,6 +38,113 @@ class SceneSelectionTests(TestCase):
                 scenes.TalentMetadataProvider, 'get_decoder_node_list', return_value=[]):
             return scenes.advance(self.config.pk, self.scene.pk, self.profile.pk, self.apl.pk,
                                   self.talent.pk, user_id=self.user.pk, action=action, **kwargs)
+
+
+    def test_release_71601_manifest(self):
+        from botend.services import simc_release_71601 as release
+        items = release.manifest()
+        self.assertEqual(len({i['code'] for i in items.values()}), 103)
+        self.assertEqual(sum(i['before'] != i['after'] for i in items.values()), 12)
+        self.assertEqual(sum(i['original'] != release.digest(i['code']) for i in items.values()), 44)
+        for n in (5910, 5911, 5997, 6155, 8357):
+            self.assertNotEqual(items[n]['original'], release.digest(items[n]['code']))
+
+    def test_release_private_dispatch_publication_and_rebuild(self):
+        from botend.services import simc_release_71601 as release
+        from botend.services.simc_reference_rankings import _read_queryset
+        from botend.portal.simc_reference import _resolve_public_reference_report
+        from django.http import Http404
+
+        pub, content = self.prepare_ptr()
+        self.template.content = Path('LMonitor/simc_template.txt').read_text(encoding='utf-8')
+        self.template.save()
+        self.agent.capabilities['native_patchset_sha256'] = release.PATCH
+        self.agent.save()
+        old = scenes.Result.objects.create(config=self.config, scenario=self.scene, profile=self.profile,
+            talent=self.talent, apl=self.apl, requested_by_id=self.user.pk, signature='0' * 64,
+            snapshot=scenes.sim.snapshot(self.config, self.profile, self.talent, self.apl, self.scene))
+        fixtures.ReferenceSimulationTests.complete(self, dps=9999999)
+        old.refresh_from_db()
+        old.task.artifacts.create(run=old.task.simulation_runs.get(), artifact_type='html_report', file_path='old')
+        scenes.refresh_configs([self.config.pk])
+        self.assertEqual(_read_queryset().get(config=self.config).result_id, old.pk)
+        item = dict(spec=self.config.spec_key, tree=60, profile=self.profile.pk, talent=self.talent.pk,
+                    original=release.digest(self.talent.talent), code='C' * 45, apl=self.apl.pk,
+                    targets=1, scenario=self.scene.pk, before=release.actions(content), after=release.actions(content))
+        with patch.multiple(release, AGENT=self.agent.pk, SETTINGS=self.config.settings_id,
+                            TEMPLATE=self.template.pk, BACKEND=self.backend.pk, REV=self.backend.current_version,
+                            BUILD=self.version['build']), patch.object(release, 'manifest', return_value={old.pk: item}), \
+                patch.object(release, 'check_codes'):
+            self.assertIsNone(release.execute('precheck')['identity'])
+            version = release.execute()['identity']
+            self.assertFalse(scenes.SimcSceneBatch.objects.exists())
+            with self.assertRaises(ValueError):
+                release.execute('queue', self.user.pk, 'f' * 64)
+            args = (self.user.pk, version['sha256'])
+            ids = release.execute('queue', *args)['reports']
+            self.assertEqual(release.execute('queue', *args)['reports'], ids)
+            scenes.Result.objects.filter(pk=ids[0]).update(status='failed', error='模拟失败')
+            retried = release.execute('retry', *args)['reports']
+            self.assertNotEqual(ids, retried)
+            self.assertEqual(retried, release.execute('retry', *args)['reports'])
+            self.assertEqual(scenes.Result.objects.get(pk=ids[0]).status, 'failed')
+            ids = retried
+            self.dispatch()
+            row = scenes.Result.objects.get(pk=ids[0])
+            self.assertEqual(row.status, 'submitted', row.error)
+            self.assertEqual(row.task.talent_version.payload['talent'], item['code'])
+            self.assertEqual(row.task.apl_version.payload['content'], content)
+            self.assertFalse(row.talent.is_selectable)
+            self.assertEqual(row.snapshot['simulation_params']['iterations'], 10000)
+            with self.assertRaisesRegex(ValueError, '缺少合格'):
+                release.execute('publish', *args)
+            SimcTask.objects.filter(pk=row.task_id).update(current_status=2)
+            claim = scenes.measured_claim(self.agent, True)
+            run = SimulationRun.objects.create(task=row.task, sequence=1, status='completed', lease_agent=self.agent,
+                resource_manifest=dict(scene_claim=claim, scene_strict=True), result_summary=dict(
+                    valid=True, dps=100, scene_sha256=version['sha256'], simc_identity=scenes.observed_version(version)))
+            row.task.artifacts.create(run=run, artifact_type='html_report', file_size=100,
+                                      content_hash='c' * 64, file_path='new')
+            scenes.sim.maintain_simulations()
+            with self.assertRaises(Http404):
+                _resolve_public_reference_report(row.pk, True)
+            self.assertFalse(scenes.verified_run(dict(claim, patch='d' * 64), self.agent.pk, run.result_summary, version))
+            self.assertTrue(release.execute('verify', *args)['verified'])
+            self.assertFalse(pub.talents.filter(pk=row.talent_id).exists())
+            release.execute('publish', *args)
+            release.execute('publish', *args)
+            scenes.refresh_configs([self.config.pk])
+            self.assertEqual(_read_queryset().get(config=self.config).result_id, row.pk)
+            from botend.services.simc_reference_rankings import leaderboard
+            from botend.services.simc_reference import reference_context
+            for scope in ('overall', 'spec'):
+                board = leaderboard(self.config, row.signature, scope)
+                self.assertEqual([e['dps'] for e in board['entries']], [100])
+            ctx = reference_context(dict(spec=self.config.spec_key, branch='ptr', targets='1',
+                                         view='reference-equipment'))
+            self.assertEqual(ctx['talent'].pk, row.talent_id)
+            self.assertEqual(ctx['simulation_results'][0]['result_id'], row.pk)
+            self.assertEqual(_resolve_public_reference_report(old.pk, True)[0].result_id, old.pk)
+            from copy import copy, deepcopy
+            late = copy(old)
+            late.snapshot = deepcopy(old.snapshot)
+            self.assertTrue(release.previous_engine(late, self.scene, {}))
+            self.assertFalse(release.previous_engine(late, self.config.settings.scenarios.last(), {}))
+            late.pk = row.pk + 1
+            late.selection = dict(winner=True, identity=dict(version, patch='d' * 64))
+            self.assertTrue(release.previous_engine(late, self.scene, {}))
+            late.selection['identity'] = dict(version, revision='c' * 40)
+            self.assertFalse(release.previous_engine(late, self.scene, {}))
+            late.pk = old.pk
+            late.snapshot['resources']['template'][1] = 'new'
+            self.assertFalse(release.previous_engine(late, self.scene, {}))
+            pub.talents.remove(old.talent)
+            with self.assertRaises(Http404):
+                _resolve_public_reference_report(old.pk, True)
+            pub.talents.add(old.talent)
+            release.execute('rollback')
+            self.assertEqual(_read_queryset().get(config=self.config).result_id, old.pk)
+            self.assertFalse(pub.talents.filter(pk=row.talent_id).exists())
 
     def test_eight_target_screen(self):
         self.scene.simulation_params.update(desired_targets=8, max_time=120)
@@ -307,6 +415,27 @@ class SceneSelectionTests(TestCase):
         self.agent.save()
         self.version = scenes.identity(self.config)
         return pub, variant
+
+    def test_ptr_invalid_baseline_can_only_supply_identity(self):
+        self.prepare_ptr()
+        code = 'C' * 40
+        evidence = dict(branch='ptr', build=self.version['build'], spec='warrior_fury', fights=[
+            dict(public=True, kill=True, boss=3, difficulty=5, primary_share=1, report='public', fight=1,
+                 targets=1, code=code)])
+        nodes = [dict(talent_id=110169, node_id=136694),
+                 dict(talent_id=110174, node_id=136699, parents=[136694])]
+
+        def decode(spec, value, metadata):
+            return 60, {136699: 1, (136694 if value == code else 42): 1}
+
+        with patch.object(scenes, 'verify_code', side_effect=decode), patch.object(
+                scenes.TalentMetadataProvider, 'get_decoder_node_list', return_value=nodes), patch.object(
+                scenes, 'native_check'):
+            result = scenes.advance(self.config.pk, self.scene.pk, self.profile.pk, self.apl.pk, self.talent.pk,
+                                    user_id=self.user.pk, action='run', evidence=evidence, binary='回放')
+        self.assertEqual(len(result['queued']), 1)
+        self.assertEqual([c['id'] for c in result['candidates']], [SimcTalentString.objects.get(talent=code).pk])
+        self.assertIn('110169', ' '.join(result['warnings']))
 
     def test_ptr_supplement_binds_only_the_same_verified_variant(self):
         pub, variant = self.prepare_ptr()

@@ -201,6 +201,41 @@ def observed_selection(spec, code, nodes):
     return next(iter(hero_ids)), entries
 
 
+def check_native_parents(ranks, grants, catalog, node_entries, edges):
+    """每个非赠送节点至少连到一个已点满的父节点，选择项按物理节点合并。"""
+    full = {node_entries[e] for e, rank in ranks.items()
+            if e in node_entries and rank >= catalog[e]['max_ranks']}
+    for entry in ranks.keys() - grants:
+        node = node_entries.get(entry)
+        required = edges.get(node)
+        if required and required.isdisjoint(full):
+            raise ValueError(f'天赋节点 {node} 缺少前置节点 {sorted(required)}')
+
+
+def check_observed_parents(entries, nodes):
+    """仅核可解析的观测连线，执行构建另按 TraitEdge 校验。"""
+    owners, catalog, edges, grants = {}, {}, {}, set()
+    for node in nodes:
+        ident = node.get('talent_id')
+        if not ident or node.get('tree_type') == 'hero_anchor':
+            continue
+        for option in node.get('choice_options') or (node,):
+            entry = option.get('node_id')
+            if entry:
+                owners[entry] = ident
+                catalog[entry] = {'max_ranks': option.get('max_points') or 1}
+                if option.get('granted'):
+                    grants.add(entry)
+        for alias in node.get('node_aliases') or ():
+            owners[alias] = ident
+            catalog[alias] = {'max_ranks': node.get('max_points') or 1}
+    for node in nodes:
+        parents = node.get('parents')
+        if parents and node.get('talent_id') and all(e in owners for e in parents):
+            edges[node['talent_id']] = {owners[e] for e in parents}
+    check_native_parents(entries, grants, catalog, owners, edges)
+
+
 def selection_matches(actual, hero, expected):
     ranks = actual['ranks']
     return (actual['hero_id'] == hero and all(ranks.get(entry) == rank for entry, rank in expected.items())
@@ -445,7 +480,8 @@ class NativePtrInspector:
             if (Path(dbc_dir) / 'TraitEdge.csv').is_file():
                 self.edges = defaultdict(set)
                 for row in self._csv(dbc_dir, 'TraitEdge'):
-                    self.edges[int(row['RightTraitNodeID'])].add(int(row['LeftTraitNodeID']))
+                    if row.get('Type', '2') == '2':
+                        self.edges[int(row['RightTraitNodeID'])].add(int(row['LeftTraitNodeID']))
         with TemporaryDirectory(prefix='ptr-native-catalog-') as temp:
             path = Path(temp) / 'catalog.json'
             self._run(temp, ['ptr=1', f'skill_damage_raw_scope_export={path}'], require_banner=False)
@@ -559,8 +595,11 @@ class NativePtrInspector:
 
     def inspect_talent(self, spec, equipment, code):
         data, output = self._talent_evidence(spec, equipment, code)
-        return read_native_talent_selection(spec, data, output, self.catalog, self.node_entries, self.tiered_nodes,
-                                            self.native_grants(spec))
+        actual = read_native_talent_selection(spec, data, output, self.catalog, self.node_entries, self.tiered_nodes,
+                                              self.native_grants(spec))
+        if self.edges is not None:
+            check_native_parents(actual['ranks'], actual['grants'], self.catalog, self.node_entries, self.edges)
+        return actual
 
     def encode(self, equipment, entries):
         trees = {tree: [] for tree in TREE_OPTIONS.values()}

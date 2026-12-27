@@ -175,6 +175,13 @@ def reference_catalog(*, use_ptr=False, public_only=True, project_talent_titles=
                     continue
                 if key in by_key:
                     by_key[key][kind].append(resource)
+    if use_ptr and public_only and 'demonhunter_devourer' in by_key:
+        # 816 缺少前置，保留旧报告与绑定，发布合规替代后从可选项移出。
+        devourer = by_key['demonhunter_devourer']
+        if any(r['id'] == 816 for r in devourer['talents']):
+            from botend.services.simc_release_71601 import PREFIX
+            if any((r['system_key'] or '').startswith(PREFIX) for r in devourer['talents']):
+                devourer['talents'] = [r for r in devourer['talents'] if r['id'] != 816]
     for row in by_key.values():
         row['has_data'] = any(row[kind] for kind in querysets)
     return groups, by_key

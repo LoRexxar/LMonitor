@@ -21,10 +21,10 @@ from botend.models import (PtrMplusConfig, PtrMplusFight, PtrMplusSample, SimcAp
 from botend.services.simc_benchmark_config import benchmark_resource_querysets
 from botend.services.simc_ptr_inputs import (
     ALL_SPECS, _equipment_slots, _native_gear_choice, _native_talent_picks, _observed_profiles, _profile_choices, _weapon_layout,
-    _verify_native_apl, _write_apl, prepare_ptr_inputs, publish_ptr_inputs, read_raid_observations, replay_native_apls,
+    _apl_content, _ptr_template, _verify_native_apl, _write_apl, prepare_ptr_inputs, publish_ptr_inputs, read_raid_observations, replay_native_apls,
 )
 from botend.services.simc_ptr_native import (
-    NativePtrInspector, _actual_ranks, _select_json_gear_actor, derive_hero_entries,
+    NativePtrInspector, _actual_ranks, check_native_parents, check_observed_parents, _select_json_gear_actor, derive_hero_entries,
     incompatible_choice_node, read_native_talent_selection, resolve_absent_talent_conditions, resolve_inactive_hero_buff,
 )
 from botend.services.simc_skill_damage import SimcSkillDamageSnapshotService
@@ -43,6 +43,60 @@ EQUIPMENT = DEFAULT_PLAYER.replace('spec=fury', 'spec=arms')
 
 
 class PtrNativeInputEvidenceTests(SimpleTestCase):
+    def test_reviewed_ptr_template_only_updates_exact_upstream_lines(self):
+        snapshot = SimpleNamespace(game_build='12.2.0.71601',
+                                   simc_revision='6555dfdacb616da4e57ae7e8e7b064d7cb4e3362')
+        cases = [
+            ('deathknight_unholy', 'actions.aoe+=/soul_reaper,target_if=is_boss,if=buff.dark_transformation.up'
+             '&cooldown.dark_transformation.remains<38|target.health.pct<35', 'target_if=target.is_boss'),
+            ('warlock_destruction', 'actions.aoe_dia+=/soul_fire,target_if=min:(dot.immolate.remains+100*debuff.havoc.remains),'
+             'if=soul_shard<4&(talent.avatar_of_destruction&active_enemies<=10|active_enemies<=5)', 'set_bonus.mid3_2pc'),
+            ('druid_feral', 'actions.builder=prowl,if=!buff.shadowmeld.up&(action.rake.pmultiplier<1.6|dot.rake.refreshable)',
+             'swipe_cat,if=buff.void_slash.up'),
+        ]
+        for spec, original, token in cases:
+            source = original + '\r\n' + original + '&custom'
+            changed = _ptr_template(snapshot, spec, source)
+            self.assertIn(token, changed)
+            self.assertTrue(changed.endswith('\r\n' + original + '&custom'))
+            self.assertEqual(_ptr_template(snapshot, spec, changed), changed)
+            self.assertEqual(_ptr_template(snapshot, 'hunter_marksmanship', source), source)
+            for attr, other in [('game_build', '12.1.7.71586'), ('simc_revision', 'f' * 40)]:
+                with patch.object(snapshot, attr, other):
+                    self.assertEqual(_ptr_template(snapshot, spec, source), source)
+
+    def test_ptr_feral_builder_survives_normalized_apl_generation(self):
+        snapshot = SimpleNamespace(pk=1, game_build='12.2.0.71601',
+                                   simc_revision='6555dfdacb616da4e57ae7e8e7b064d7cb4e3362')
+        row = {'actor_payload': {'hero_talent_trees': [{'id': 21}, {'id': 22}],
+                                 'actions': [sample('swipe_cat', [1] * 5), sample('shred', [2] * 5)]}}
+        template = SimpleNamespace(content=(
+            'actions=call_action_list,name=builder,if=spell_targets=1&combo_points<=4\n'
+            'actions.builder=prowl,if=!buff.shadowmeld.up&(action.rake.pmultiplier<1.6|dot.rake.refreshable)\n'
+            'actions.builder+=/shred\n'))
+        apl = _apl_content(snapshot, row, template, 'druid_feral')
+        self.assertIn('actions.builder=swipe_cat,if=buff.void_slash.up\nactions.builder+=/prowl', apl)
+        self.assertNotIn('void_slash', template.content)
+
+    def test_native_parent_requires_full_rank_and_grant_can_start_path(self):
+        nodes = {11: 1, 12: 2, 13: 3}
+        edges = {1: {99}, 2: {1}, 3: {2}}
+        catalog = {11: dict(max_ranks=1), 12: dict(max_ranks=2), 13: dict(max_ranks=1)}
+        with self.assertRaisesRegex(ValueError, '节点 3 缺少前置'):
+            check_native_parents({11: 1, 12: 1, 13: 1}, {11}, catalog, nodes, edges)
+        check_native_parents({11: 1, 12: 2, 13: 1}, {11}, catalog, nodes, edges)
+        check_native_parents({11: 1, 12: 1}, {11}, catalog, nodes, edges)
+
+    def test_ptr_prerequisite_uses_physical_choice_and_completed_parent(self):
+        nodes = [dict(talent_id=110169, node_id=136694, choice_options=[
+            dict(node_id=136694), dict(node_id=2, max_points=2)]),
+            dict(talent_id=110174, node_id=136699, parents=[136694])]
+        for ranks in ({136699: 1}, {136699: 1, 2: 1}):
+            with self.assertRaisesRegex(ValueError, '110174.*110169'):
+                check_observed_parents(ranks, nodes)
+        check_observed_parents({136699: 1, 2: 2}, nodes)
+        check_observed_parents({136699: 1, 136694: 1}, nodes)
+
     def test_augmentation_disables_simulated_teammates_and_selects_exact_actor(self):
         equipment = 'evoker="PTR_evoker_augmentation"\nspec=augmentation\nlevel=90'
         inspector = object.__new__(NativePtrInspector)

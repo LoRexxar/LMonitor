@@ -30,8 +30,8 @@ from botend.services.simc_player_config import (
     canonical_simc_profile_key, validate_default_player_baseline,
 )
 from botend.services.simc_ptr_native import (
-    derive_hero_entries, incompatible_choice_node, missing_buff_token, missing_talent_token, observed_selection,
-    resolve_absent_buff_conditions, resolve_absent_talent_conditions, resolve_inactive_hero_buff, selection_matches,
+    check_observed_parents, derive_hero_entries, incompatible_choice_node, missing_buff_token, missing_talent_token,
+    observed_selection, resolve_absent_buff_conditions, resolve_absent_talent_conditions, resolve_inactive_hero_buff, selection_matches,
 )
 from botend.services.simc_skill_actor_page import ActorDocumentParser, ActorPageError
 from botend.services.simc_skill_snapshot_storage import SkillSnapshotActorStorage
@@ -553,6 +553,12 @@ def _hero_details(talent_version, class_name, spec_name, code):
     if model.get('talent_parse_status') != 'success':
         return None
     trees = (model.get('talent_render_model') or {}).get('trees') or []
+    nodes = [node for tree in trees for node in tree.get('nodes') or []]
+    try:
+        check_observed_parents({node['node_id']: node['points'] for node in nodes
+                                if node.get('node_id') and node.get('points')}, nodes)
+    except ValueError:
+        return None
     chosen = {node['db2_subtree_id'] for tree in trees if tree.get('tree_type') == 'hero'
               for node in tree.get('nodes') or [] if node.get('db2_subtree_id')
               and node.get('tree_type') == 'hero' and (node.get('selected') or node.get('points'))}
@@ -694,6 +700,9 @@ def _native_talent_picks(spec, equipment, provider, groups, heroes, inspector, *
                         method = 'entry_rank_remap'
                     if not selection_matches(actual, hero, expected):
                         raise ValueError('目标二进制实际选点与观察的条目或阶数不符')
+                if (nodes and getattr(inspector, 'edges', None) is None and
+                        getattr(inspector, 'build', None) and provider.resolved_version.current_build == inspector.build):
+                    check_observed_parents(actual['ranks'], nodes)
                 if hero not in heroes:
                     raise ValueError('原生实际英雄树不在该专精目录中')
             except ValueError as error:
@@ -769,6 +778,28 @@ def _select(choices, validate, *, missing):
     return {'validation': 'failed' if failure else 'missing', 'reason': failure or missing}
 
 
+def _ptr_template(snapshot, spec, text):
+    """只在生成新 PTR 资源时匹配已知上游原句，不改用户循环或历史快照。"""
+    if (snapshot.game_build != '12.2.0.71601' or
+            snapshot.simc_revision != '6555dfdacb616da4e57ae7e8e7b064d7cb4e3362'):
+        return text
+    if spec == 'deathknight_unholy':
+        old = ('actions.aoe+=/soul_reaper,target_if=is_boss,if=buff.dark_transformation.up'
+               '&cooldown.dark_transformation.remains<38|target.health.pct<35')
+        new = old.replace('target_if=is_boss', 'target_if=target.is_boss')
+    elif spec == 'druid_feral':
+        old = 'actions.builder=prowl,if=!buff.shadowmeld.up&(action.rake.pmultiplier<1.6|dot.rake.refreshable)'
+        new = 'actions.builder=swipe_cat,if=buff.void_slash.up\n' + old.replace('builder=', 'builder+=/')
+    elif spec == 'warlock_destruction':
+        old = ('actions.aoe_dia+=/soul_fire,target_if=min:(dot.immolate.remains+100*debuff.havoc.remains),'
+               'if=soul_shard<4&(talent.avatar_of_destruction&active_enemies<=10|active_enemies<=5)')
+        new = old.replace('talent.avatar_of_destruction', '(talent.avatar_of_destruction|set_bonus.mid3_2pc)')
+    else:
+        return text
+    return ''.join(new + line[len(old):] if line.rstrip('\r\n') == old else line
+                   for line in text.splitlines(keepends=True))
+
+
 def _apl_content(snapshot, row, template, spec):
     if not row:
         raise ValueError('目标 PTR 快照没有该专精')
@@ -777,7 +808,8 @@ def _apl_content(snapshot, row, template, spec):
     metadata = row['actor_payload'] or {}
     guards = {int(entry): guard for entry, guard in (metadata.get('apl_talent_guards') or {}).items()}
     parser = ActorDocumentParser(SkillSnapshotActorStorage.iterate_json_document(row, 'actor_payload'))
-    content = build_apl(template.content, parser.actions(), metadata.get('hero_talent_trees') or [],
+    source = _ptr_template(snapshot, spec, template.content)
+    content = build_apl(source, parser.actions(), metadata.get('hero_talent_trees') or [],
                         spec, talent_guards=guards, check_trait_names=not guards)
     if any(not APL_LINE.match(line) for line in content.splitlines() if line.strip() and not line.lstrip().startswith('#')):
         raise ValueError('生成内容含有 APL 以外的指令')

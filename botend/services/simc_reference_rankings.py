@@ -89,7 +89,7 @@ def apply_ranking_role(board, role, path):
     return board
 
 
-def _read_queryset():
+def _read_queryset(*, archived_id=None):
     """Read only index identities, names and the result's authoritative facts.
 
     Currentness is maintained by writers. No frozen input, resource payload,
@@ -113,7 +113,7 @@ def _read_queryset():
             & Exists(verified) & ~Exists(runs[1:])),
         Exists(publication),
         (Q(config__use_ptr=True) & ptr_code & ptr_apl) | (Q(config__use_ptr=False) & ~ptr_code & ~ptr_apl),
-        is_current=True,
+        **({'is_current': True} if archived_id is None else {'result_id': archived_id}),
         config__settings__is_enabled=True,
         config__settings__use_ptr=F('config__use_ptr'),
         config__settings__backend__is_active=True,

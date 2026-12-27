@@ -64,6 +64,10 @@ def _validate(row, config, scenes, published, cache):
     scene = scenes.get(_compute_content_hash(params))
     if not scene or (row.scenario_id is not None and row.scenario_id != scene.pk):
         return None
+    if config.use_ptr:
+        from botend.services.simc_release_71601 import previous_engine
+        if previous_engine(row, scene, cache):
+            return None
     slot = (row.profile_id, row.talent_id, row.apl_id, scene.pk)
     if slot not in cache:
         try:

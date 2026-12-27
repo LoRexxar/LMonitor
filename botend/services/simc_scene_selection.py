@@ -12,7 +12,7 @@ from botend.models import (SimcAgent, SimcSceneBatch, SimcApl, SimcReferencePubl
                            SimcReferenceSimulationConfig as Config, SimcTalentString)
 from botend.services import simc_reference_simulations as sim, simc_scene_validation as validation
 from botend.services.simc_hero_talents import _simc_spec_identity
-from botend.services.simc_ptr_native import CHOICE_NODE_ERROR, observed_selection
+from botend.services.simc_ptr_native import CHOICE_NODE_ERROR, check_observed_parents, observed_selection
 from botend.services.simc_reference_ranking_index import refresh_configs
 from botend.services.simc_scene_sources import sources
 from botend.services.simc_resource_names import scene_title, unique_title
@@ -39,6 +39,7 @@ def matches_agent(agent, version):
             and cap.get('binary_identity_status') == 'ok'
             and cap.get('binary_revision') == agent.current_version == version['revision']
             and cap.get('binary_sha256') == version['sha256']
+            and ('patch' not in version or agent.capabilities.get('native_patchset_sha256') == version['patch'])
             and cap.get('ptr_dbc_build' if version['ptr'] else 'dbc_build') == version['build'])
 
 
@@ -50,6 +51,9 @@ def measured_claim(agent, ptr):
     proof = dict(agent=agent.pk, revision=revision, ptr=ptr, sha256=digest, build=build)
     if (re.fullmatch('[0-9a-f]{40}', revision) and re.fullmatch('[0-9a-f]{64}', digest)
             and build and matches_agent(agent, proof)):
+        patch = agent.capabilities.get('native_patchset_sha256')
+        if ptr and re.fullmatch('[0-9a-f]{64}', str(patch)):
+            proof['patch'] = patch
         return proof
 
 
@@ -58,6 +62,8 @@ def verified_run(claim, agent_id, summary, version):
     if not claim or agent_id != claim.get('agent') or summary.get('scene_sha256') != claim.get('sha256'):
         return False
     if any(claim.get(k) != version[k] for k in ('agent', 'revision', 'build', 'ptr', 'sha256')):
+        return False
+    if 'patch' in version and claim.get('patch') != version['patch']:
         return False
     observed = summary.get('simc_identity') or {}
     prefix = observed.get('revision') or ''
@@ -97,6 +103,8 @@ def identity(config, agent_id=None):
 
 
 def same_engine(version, current):
+    if 'patch' in version and current.get('patch') != version['patch']:
+        return False
     # 后端安装标记和解码数据可独立更新。每次计算仍须匹配冻结节点及完整二进制身份。
     return all(version.get(k) == current[k] for k in ('agent', 'revision', 'build', 'ptr', 'sha256'))
 
@@ -220,7 +228,13 @@ def candidates(config, pub, profile, base, apl, scene, version, evidence, binary
         baseline_source = dict(label='原方案 · ' + base.name)
     if cross_build:
         baseline_source = dict(baseline_source, agent_probe=True)
-    result = [(base, baseline_source)]
+    result = []
+    try:
+        if config.use_ptr:
+            check_observed_parents(points, nodes)
+        result.append((base, baseline_source))
+    except ValueError as exc:
+        warnings.append(f'原方案仅用于确认英雄树与点数，排除出候选：{exc}')
     # 先保护当前同场景同树的正式优胜和攻略席位，再按观测证据补齐。
     previous = config.ranking_entries.filter(profile=profile, apl=apl, scenario=scene, is_current=True,
         talent__hero_talent_names=base.hero_talent_names).order_by('-result__dps', 'pk').values_list(
@@ -238,13 +252,15 @@ def candidates(config, pub, profile, base, apl, scene, version, evidence, binary
     protected.extend(guides[:1])
     used_names = set(SimcTalentString.objects.filter(spec=spec, is_system=True, owner_user_id=None)
                      .values_list('name', flat=True))
-    attempted = 1
+    attempted = len(result)
     for code in dict.fromkeys([*protected, *pool]):
         source = pool[code]
         if attempted == 5:
             break
         try:
             other, selected = verify_code(spec, code, nodes)
+            if config.use_ptr:
+                check_observed_parents(selected, nodes)
             if other != hero or sum(selected.values()) != sum(points.values()):
                 continue
             talent = public.get(code)
@@ -284,6 +300,8 @@ def candidates(config, pub, profile, base, apl, scene, version, evidence, binary
             result.append((talent, source))
         except (ValueError, KeyError) as exc:
             warnings.append(str(exc))
+    if not result:
+        raise ValueError("没有符合前置条件的同树候选")
     return label, result
 
 

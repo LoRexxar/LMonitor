@@ -296,6 +296,9 @@ def dispatch_snapshot(config, row, scene):
     pinned = row.selection['identity']
     if not same_engine(pinned, identity(config, pinned['agent'])):
         raise ValueError('模拟器版本已变化')
+    if row.selection.get('source', {}).get('release71601'):
+        from botend.services.simc_release_71601 import release_snapshot
+        return release_snapshot(row, scene)[0]
     return candidate_snapshot(config, row.profile, row.talent, row.apl, scene,
                               row.selection['baseline'], row.selection['stage'],
                               row.selection.get('source', {}).get('agent_probe'))
@@ -376,7 +379,13 @@ def maintain_simulations(batch_size=5):
                     task.talent_string = talent
                     task.talent_version = tasks._create_or_reuse_version(
                         'talent', talent.pk, tasks._build_talent_payload(talent))
-                    task.save(update_fields=['talent_string', 'talent_version'])
+                    fields = ['talent_string', 'talent_version']
+                    if locked.selection['source'].get('release71601'):
+                        from botend.services.simc_release_71601 import release_snapshot
+                        _, payload = release_snapshot(locked, scene)
+                        task.apl_version = tasks._create_or_reuse_version('apl', locked.apl_id, payload)
+                        fields.append('apl_version')
+                    task.save(update_fields=fields)
                 actual = {kind: [getattr(task, f'{kind}_version').resource_id,
                                  getattr(task, f'{kind}_version').content_hash]
                           for kind in ('profile', 'talent', 'apl', 'template')}
