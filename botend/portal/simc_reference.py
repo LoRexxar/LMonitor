@@ -269,7 +269,8 @@ def _resolve_public_reference_report(result_id, use_ptr):
             'result__talent', 'result__apl', 'result__scenario').only(
                 'profile_id', 'talent_id', 'apl_id', 'config__spec_key', 'config__use_ptr',
                 'result__config__spec_key', 'result__config__use_ptr', 'result__snapshot', 'result__dps',
-                'result__task__talent_version__payload', 'result__profile__name', 'result__apl__name',
+                'result__task__talent_version__payload', 'result__task__talent_string_id',
+                'result__talent__system_key', 'result__profile__name', 'result__apl__name',
                 'result__talent__name', 'result__talent__talent', 'result__talent__hero_talent_names',
                 'result__scenario__name', 'result__scenario__simulation_params'),
         Q(result__selection__isnull=True) | Q(result__selection__winner=True),

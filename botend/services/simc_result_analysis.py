@@ -1345,9 +1345,16 @@ def reference_report_context(result, raw_url, data_url):
                                            vary_combat_length=0) | params)
     frozen = getattr(result.task.talent_version, 'payload', {}) or {}
     code = frozen.get('talent') or frozen.get('build_code') or getattr(result.talent, 'talent', '')
-    from .simc_ptr_plans import title
-    projected = title(result.config.spec_key, code, frozen.get('hero_talent_names'),
-                      getattr(result.talent, 'system_key', ''), frozen.get('name')) if result.config.use_ptr else ''
+    from .simc_ptr_plans import legacy_scene, title
+    key = getattr(result.talent, 'system_key', '')
+    name = frozen.get('name')
+    if result.config.use_ptr and legacy_scene(key):
+        from .simc_talent_titles import public_scene_names
+        name = ''
+        if (frozen.get('spec') == result.config.spec_key and (frozen.get('talent') or frozen.get('build_code'))
+                and result.task.talent_string_id == result.talent_id):
+            name = public_scene_names([result.talent_id]).get((result.talent_id, result.config.spec_key, code), '')
+    projected = title(result.config.spec_key, code, frozen.get('hero_talent_names'), key, name) if result.config.use_ptr else ''
     meta = dict(spec=info['spec'], icon=wow_icon_oss_url(info['icon']),
                 hero=' / '.join(normalize_hero_subtree_names_zh(getattr(result.talent, 'hero_talent_names', None) or [])),
                 scenario=getattr(result.scenario, 'name', ''), conditions=conditions,

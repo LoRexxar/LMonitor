@@ -509,13 +509,24 @@ def talent_display_name(resource):
     return apply_talent_display_names([row])[0]['display_name']
 
 
+def public_scene_names(ids):
+    """仅用于解析可见用途，按专精和完整码精确匹配，避免跨列排序规则比较。"""
+    return {
+        (pk, spec, code): name
+        for pk, spec, code, name, bound_spec in SimcTalentString.objects.filter(
+            pk__in=ids, is_system=True, owner_user_id=None, is_active=True, is_selectable=True,
+            system_key__startswith='wcl_ptr:scene:',
+            simcreferencepublication__is_published=True, simcreferencepublication__use_ptr=True,
+        ).values_list('pk', 'spec', 'talent', 'name', 'simcreferencepublication__spec_key')
+        if spec == bound_spec
+    }
+
+
 def frozen_talent_display_names(payloads, resource_ids=None):
     """Return titles for a page of frozen payloads without mutating that page.
 
-    Two queries per bounded batch (current source identities, then guides), not
-    per payload. IDs, when supplied, must align with payloads; ``None`` means an
-    exact spec/code lookup. Only source keys are borrowed, never current names
-    or hero metadata. The scalar wrapper below has the same identity fence.
+    旧 PTR 场景只对同 ID、专精、完整码且仍公开的系统项补查用途。
+    其他来源仅借用来源键，始终保留冻结英雄树及原始载荷。
     """
     payloads = list(payloads)
     ids = [None] * len(payloads) if resource_ids is None else list(resource_ids)
@@ -556,6 +567,9 @@ def frozen_talent_display_names(payloads, resource_ids=None):
                     by_identity.setdefault((source['spec'], source['talent']), source)
                     by_identity.setdefault((source['spec'], source['talent'], identity[3]), source)
                     by_id[source['id']] = source
+            from .simc_ptr_plans import legacy_scene
+            scenes = [pk for pk, source in by_id.items() if legacy_scene(source['system_key'])]
+            published = public_scene_names(scenes)
             for index, resource_id in valid:
                 row = rows[index]
                 origin = next((key for prefix, key in (('[Icy Veins]', 'icy-veins'), ('[Maxroll]', 'maxroll'))
@@ -566,6 +580,8 @@ def frozen_talent_display_names(payloads, resource_ids=None):
                 if (source and source['spec'] == row['spec'] and source['talent'] == row['talent']
                         and (not origin or (_identity(source) and _identity(source)[3] == origin))):
                     row['system_key'] = source['system_key']
+                    if legacy_scene(source['system_key']):
+                        row['name'] = published.get((resource_id, row['spec'], row['talent']), '')
         except Exception:
             logger.warning('Unable to load frozen talent title provenance', exc_info=True)
     return [row['display_name'] for row in apply_talent_display_names(rows)]

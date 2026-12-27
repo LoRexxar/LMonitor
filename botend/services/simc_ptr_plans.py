@@ -72,6 +72,17 @@ def purpose(targets):
             frozenset([1, 8]): '单体 / 八目标'}[frozenset(targets)]
 
 
+# 旧方案按原报告冻结的专精与完整码核实来源。场景用途与日志采样条件分别展示。
+SCENE_SOURCES = {
+    ('druid_feral', '5fe144c22cf5a234688f6320369fdb1371e9d85b497f952f08749c9be309b626'): 'WCL 区域 66（5 目标）',
+    ('hunter_marksmanship', '47bbfd483b45b75eceb98e9369b9261ae436521daaf57f2687a2e62c89f32093'): 'WCL 大秘境',
+}
+
+
+def legacy_scene(key):
+    return bool(re.fullmatch(r'wcl_ptr:scene:[0-9]+:[0-9a-f]{64}', key or ''))
+
+
 def title(spec, code, heroes, key, original=''):
     key = key or ''
     if not key.startswith(('ptr_prepared:', 'wcl_ptr:', 'simc_upstream:ptr:')):
@@ -83,20 +94,20 @@ def title(spec, code, heroes, key, original=''):
         identity = spec, digest(code)
         row = evidence().get(identity)
         raid = identity == ('deathknight_frost', 'aefd32225f560925744f86d284ef1424736210fc22c8f31b78a30244856fecf9')
-        if re.fullmatch(r'wcl_ptr:scene:[0-9]+:[0-9a-f]{64}', key):
+        if legacy_scene(key):
+            # 只接受生成器的用途词，日志场次、构建状态和自由文本均不参与命名。
+            match = re.search(r'·\s*(?:PTR )?(单体|大秘境|多目标|八目标|[1-9]\d*目标)(?: \d+)?$', original or '')
+            usage = match[1] if match else '场景模拟'
+            source = SCENE_SOURCES.get(identity, 'WCL')
             if ' · 站内模拟 · ' in (original or ''):
-                return original
-            # 原场景含团本、限时及区域样本。沿用记录中的用途，不从前缀推断副本。
-            usage = (original or '').split('·')[-1].replace('PTR ', '').strip()
-            if spec == 'deathknight_blood' and digest(code) == '9675b3ce4db638621c68f9b84dfa0e9dfb6b70f4d41716c9fe56c45dd5eefcef':
-                usage = '大秘境 · 限时 +17'
+                source = '站内模拟'
+            elif identity == ('deathknight_blood', '9675b3ce4db638621c68f9b84dfa0e9dfb6b70f4d41716c9fe56c45dd5eefcef'):
+                return ' · '.join(filter(None, (hero, 'WCL 大秘境', '限时 +17')))
             elif identity in original_uses():
                 usage = purpose(original_uses()[identity])
-                if usage == '单体' and raid:
-                    usage = '团本单体'
-            if usage == hero or not usage or usage.isdecimal():
-                usage = '场景模拟'
-            return ' · '.join(filter(None, (hero, 'WCL', usage)))
+                if raid:
+                    source = 'WCL 团本'
+            return ' · '.join(filter(None, (hero, source, usage)))
         if not row or key not in (LEGACY + digest(code), plan_key(spec, row['tree'], code)):
             return ''
         source = 'WCL 大秘境 · 站内择优' if row['log'] else '站内模拟择优'

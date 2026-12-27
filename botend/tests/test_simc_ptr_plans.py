@@ -143,6 +143,59 @@ class PtrPlansTests(TestCase):
                                          dict(build='12.2.0.71601'), []))
                 self.assertEqual(logs[0][0], self.code)
 
+    def test_report_and_panel_use_only_matching_published_scene_purpose(self):
+        from botend.services.simc_benchmark_execution import _project_profile_labels
+        from botend.services.simc_result_analysis import reference_report_context
+
+        code = 'sample'
+        row = self.row(f'wcl_ptr:scene:17:{plans.digest(code)}', code)
+        self.pub.talents.add(row)
+        for stale, usage in [('日志构建未知', '单体'), ('1场', '大秘境'), ('2场', '大秘境')]:
+            row.name = '风暴使者 · PTR ' + usage
+            row.snapshot_name = '风暴使者 · ' + stale
+            row.save()
+            payload = _build_talent_payload(row)
+            self.assertIn(stale, payload['name'])
+            task = NS(talent_version=NS(payload=payload), talent_string_id=row.pk)
+            result = NS(task=task, talent_id=row.pk, talent=row, config=self.pub,
+                        snapshot={}, scenario=None, profile=None, apl=None, dps=1)
+            for targets in (1, 8):
+                result.snapshot = {'simulation_params': {'desired_targets': targets}}
+                context = reference_report_context(result, '', '')
+                self.assertEqual(context['talent_code'], code)
+                self.assertEqual(context['meta']['talent'], talent_display_name(row))
+                self.assertIn(usage, context['meta']['talent'])
+            self.assertEqual(_project_profile_labels([payload['name']], [dict(payload, _talent_id=row.pk)]),
+                             [talent_display_name(row)])
+            self.assertEqual(payload, _build_talent_payload(row))
+        for key, value in [('spec', 'other'), ('talent', 'Sample')]:
+            task.talent_version.payload = dict(payload, **{key: value})
+            self.assertNotIn('大秘境', reference_report_context(result, '', '')['meta']['talent'])
+        task.talent_version.payload = payload
+        task.talent_string_id = row.pk + 1
+        self.assertNotIn('大秘境', reference_report_context(result, '', '')['meta']['talent'])
+        task.talent_string_id = row.pk
+        self.pub.talents.remove(row)
+        self.assertEqual(reference_report_context(result, '', '')['meta']['talent'], '风暴使者 · WCL · 场景模拟')
+        self.assertNotIn('2场', _project_profile_labels([payload['name']], [dict(payload, _talent_id=row.pk)])[0])
+
+    def test_log_source_is_not_the_simulation_target(self):
+        for report, code, expected in [
+            (8385, 'CcGAAAAAAAAAAAAAAAAAAAAAAAAAAAAgZmZ2YmZmZG2M2mZbGzMmZAAAAYJY2MMmZUzYWMzMzsMmhBAAAAAwADAAAAAwsNzyMLzssBmZAWYwAAYmBAD',
+             'WCL 区域 66（5 目标） · 八目标'),
+            (6000, 'C4PAAAAAAAAAAAAAAAAAAAAAAYzsNwAGwMsNgZBAAAAAAAAMjZmZsZMzMmhtx0MmZMLbmZGzMMzYMWGmZAAAmxYmZmBAYA2YmlZMA',
+             'WCL 大秘境 · 单体'),
+        ]:
+            row = manifest()[report]
+            self.assertEqual(plans.digest(code), row['original'])
+            key = 'wcl_ptr:scene:17:' + row['original']
+            self.assertEqual(plans.title(row['spec'], code, [], key, '日志 · 1场'), expected)
+        singles = [r for r in manifest().values() if r['report'] in plans.LOG_REPORTS and r['targets'] == 1]
+        self.assertEqual(len(singles), 4)
+        for row in singles:
+            key = plans.LEGACY + plans.digest(row['code'])
+            self.assertEqual(plans.title(row['spec'], row['code'], [], key), 'WCL 大秘境 · 站内择优 · 单体')
+
     def test_four_verified_pairs_are_build_scoped(self):
         left = self.row('ptr_prepared:r:shaman_enhancement:1')
         right = self.row('wcl_ptr:mid2_aoe:x', manifest()[8465]['code'])
