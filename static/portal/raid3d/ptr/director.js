@@ -260,6 +260,58 @@ export function activeSubtitle(row, frac) {
   return { text: clauses[clauses.length - 1], index: clauses.length - 1, total: clauses.length, stepTag };
 }
 
+export function buildMechanicCard(row, frac = 0) {
+  if (!row) return null;
+  const skill = String(row.skill || '').trim();
+  const phase = String(row.phase || '').trim();
+  const tip = String(row.tip || '').trim();
+  const hasLogic = Array.isArray(row.logic)
+    && row.logic.length === 3
+    && row.logic.every(s => String(s || '').trim().length > 0);
+  if (hasLogic) {
+    const f = clamp(Number.isFinite(frac) ? frac : 0, 0, 1);
+    const activeStep = f < 0.36 ? 0 : f < 0.68 ? 1 : 2;
+    return {
+      skill,
+      phase,
+      tip,
+      hasLogic: true,
+      activeStep,
+      steps: [
+        { key: 'what', badge: '机制', label: '① 机制是什么', accent: '#38bdf8', text: String(row.logic[0]).trim() },
+        { key: 'why', badge: '因果', label: '② 为什么关键', accent: '#f59e0b', text: String(row.logic[1]).trim() },
+        { key: 'how', badge: '应对', label: '③ 如何应对', accent: '#34d399', text: String(row.logic[2]).trim() },
+      ],
+    };
+  }
+  const steps = [];
+  if (tip && tip !== skill) {
+    steps.push({ key: 'what', badge: '要点', label: '机制要点', accent: '#38bdf8', text: tip });
+  }
+  const say = String(row.say || '').trim();
+  if (say) {
+    steps.push({ key: 'how', badge: '说明', label: '机制说明', accent: '#34d399', text: say });
+  }
+  if (!steps.length && !skill) return null;
+  return {
+    skill,
+    phase,
+    tip,
+    hasLogic: false,
+    activeStep: -1,
+    steps,
+  };
+}
+
+export function isRedundantHudNote(note, row) {
+  if (!note || !row) return false;
+  const title = String(note.title || '').trim();
+  const tip = String(row.tip || '').trim();
+  if (!title || !tip) return false;
+  if (title === tip) return true;
+  return title.length >= 6 && (tip.includes(title) || title.includes(tip));
+}
+
 export function activeNoteAt(D, tMs) {
   const notes = D?.notes;
   if (!Array.isArray(notes) || !notes.length) return null;

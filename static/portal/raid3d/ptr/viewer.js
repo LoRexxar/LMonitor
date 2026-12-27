@@ -5,12 +5,14 @@ import {
   activeFocalRaiders,
   activeNoteAt,
   activeSubtitle,
+  buildMechanicCard,
   buildTransitionInfo,
   computeAutoDirectorView,
   fmtClock,
+  isRedundantHudNote,
   resolveBattleTime,
   syntheticCastAt,
-} from './director.js?v=4';
+} from './director.js?v=5';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const WIDTH = 1280, HEIGHT = 720;
@@ -85,6 +87,7 @@ export function mount(host, {
         <option value="auto">智能导播</option>
         <option value="wow">魔兽过肩</option>
       </select>
+      <button type="button" data-card aria-pressed="true" title="显示或隐藏左侧机制说明卡">机制卡</button>
       <button type="button" data-practice title="进入魔兽操作机制练习">机制练习</button>
       <button type="button" data-style aria-pressed="true" title="切换实景 3D 与像素版">实景 3D</button>
       <button type="button" data-reset title="复位镜头">复位</button>
@@ -96,6 +99,7 @@ export function mount(host, {
   const ctx = hud.getContext('2d');
   const tools = root.querySelector('.raid3d-tools');
   const viewSelect = root.querySelector('select');
+  const cardBtn = root.querySelector('[data-card]');
   const styleBtn = root.querySelector('[data-style]');
   const practiceBtn = root.querySelector('[data-practice]');
   const resetBtn = root.querySelector('[data-reset]');
@@ -104,7 +108,9 @@ export function mount(host, {
   const camera = new T.PerspectiveCamera(46, WIDTH / HEIGHT, 0.8, 720);
 
   let mode = initialMode ? 1 : 0;
+  let showCard = true;
   let chapter = clamp(initialChapter || 0, 0, Math.max(0, (boss.rows?.length || 1) - 1));
+  if (cardBtn) cardBtn.hidden = mode === 1;
   let style = initialStyle === 'pixel' ? 'pixel' : 'real3d';
   let quality = initialQuality === 'light' ? 1 : 0;
   let data = null;
@@ -437,28 +443,162 @@ export function mount(host, {
       }
     }
 
-    // 逐秒战术提示牌（恢复原版 D.notes，位于左上安全区，与顶部栏/目标框/读条条零重叠）
-    const note = activeNoteAt(D, tMs);
-    if (note && note.alpha > 0.02) {
+    // 左侧机制说明小卡（教学模式下位于工具栏下方安全区，实时列出「机制是什么 / 为什么关键 / 如何应对」）
+    const wrapHudLines = (text, maxWidth, maxLines = 4) => {
+      const s = String(text || '').trim();
+      if (!s) return [];
+      const tokens = s.match(/[0-9A-Za-z]+(?:[.%→-][0-9A-Za-z%]+)*|\s+|./gu) || [];
+      const lines = [];
+      let line = '';
+      const noStart = /^[，。、；：！？）》】」]/;
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        const next = line + tok;
+        if (line && ctx.measureText(next).width > maxWidth) {
+          if (noStart.test(tok) && ctx.measureText(next).width <= maxWidth + 14) {
+            lines.push(next.trimEnd());
+            line = '';
+          } else {
+            lines.push(line.trimEnd());
+            line = tok.trimStart();
+          }
+          if (lines.length >= maxLines) {
+            let last = lines[maxLines - 1];
+            while (last.length > 1 && ctx.measureText(last + '…').width > maxWidth) {
+              last = last.slice(0, -1);
+            }
+            lines[maxLines - 1] = last + '…';
+            return lines;
+          }
+        } else {
+          line = next;
+        }
+      }
+      if (line.trim()) lines.push(line.trim());
+      return lines;
+    };
+
+    let leftStackY = 118;
+    const mechCard = mode === 0 && showCard ? buildMechanicCard(activeRow, frac) : null;
+    if (mechCard && mechCard.steps.length) {
+      const cx = 19;
+      const cy = leftStackY;
+      const cw = 334;
+      const padX = 13;
+      const innerW = cw - padX * 2 - 14;
+      const bodyFont = '500 13px "Microsoft YaHei", sans-serif';
+      const lineH = 18;
+      const headerH = mechCard.phase ? 46 : 30;
+
       ctx.save();
-      ctx.globalAlpha = note.alpha;
-      ctx.font = '600 16px "Microsoft YaHei", sans-serif';
-      const w1 = ctx.measureText(note.title).width;
-      ctx.font = '500 14px "Microsoft YaHei", sans-serif';
-      const w2 = note.detail ? ctx.measureText(note.detail).width : 0;
-      const cw = clamp(Math.max(w1, w2) + 34, 210, 440);
-      const ch = note.detail ? 54 : 34;
-      const cx = 20, cy = 68;
-      ctx.fillStyle = '#081322e6';
+      ctx.font = bodyFont;
+      const measured = mechCard.steps.map(step => {
+        const maxLines = mechCard.hasLogic ? 4 : (step.key === 'what' ? 2 : 5);
+        const lines = wrapHudLines(step.text, innerW, maxLines);
+        const boxH = 22 + lines.length * lineH + 7;
+        return { step, lines, boxH };
+      });
+      const totalH = headerH + 8 + measured.reduce((sum, m) => sum + m.boxH, 0) + (measured.length - 1) * 6 + 10;
+
+      // 卡片外框
+      ctx.fillStyle = '#07111fe8';
       ctx.beginPath();
-      ctx.roundRect(cx, cy, cw, ch, 6);
+      ctx.roundRect(cx, cy, cw, totalH, 10);
       ctx.fill();
-      bar(cx, cy + 5, 4, ch - 10, note.accent);
-      label(note.title, cx + 14, cy + (note.detail ? 18 : 17), 15, note.accent, 'left', cw - 24);
-      if (note.detail) {
-        label(note.detail, cx + 14, cy + 39, 13, '#edf4fc', 'left', cw - 24);
+      ctx.strokeStyle = 'rgba(135, 198, 255, 0.28)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      // 头部：技能名 + 当前步骤标签 + 阶段副标题
+      const activeStepObj = mechCard.activeStep >= 0 ? mechCard.steps[mechCard.activeStep] : null;
+      const titleMaxW = activeStepObj ? cw - 118 : cw - padX * 2;
+      label(mechCard.skill || '当前机制', cx + padX, cy + 17, 16, '#ffdc95', 'left', titleMaxW);
+      if (activeStepObj) {
+        const pill = `正在讲 · ${activeStepObj.badge}`;
+        ctx.font = '600 11.5px "Microsoft YaHei", sans-serif';
+        const pw = ctx.measureText(pill).width + 16;
+        const px = cx + cw - padX - pw;
+        const py = cy + 7;
+        ctx.fillStyle = activeStepObj.accent + '28';
+        ctx.beginPath();
+        ctx.roundRect(px, py, pw, 20, 10);
+        ctx.fill();
+        ctx.strokeStyle = activeStepObj.accent + 'aa';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        label(pill, px + pw * 0.5, py + 10.5, 11.5, activeStepObj.accent, 'center');
+      }
+      if (mechCard.phase) {
+        label(mechCard.phase, cx + padX, cy + 36, 12, '#8db4d8', 'left', cw - padX * 2);
+      }
+
+      // 分隔线
+      ctx.fillStyle = 'rgba(148, 189, 232, 0.16)';
+      ctx.fillRect(cx + padX, cy + headerH + 1, cw - padX * 2, 1);
+
+      // 分段渲染：当前解说步骤高亮，其余步骤保持清晰可读
+      let sy = cy + headerH + 8;
+      for (let i = 0; i < measured.length; i++) {
+        const { step, lines, boxH } = measured[i];
+        const isCurrent = mechCard.hasLogic && i === mechCard.activeStep;
+        const bx = cx + padX;
+        const bw = cw - padX * 2;
+
+        ctx.fillStyle = isCurrent ? 'rgba(20, 44, 72, 0.92)' : 'rgba(11, 24, 41, 0.68)';
+        ctx.beginPath();
+        ctx.roundRect(bx, sy, bw, boxH, 7);
+        ctx.fill();
+        if (isCurrent) {
+          ctx.strokeStyle = step.accent + '99';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+        bar(bx, sy + 5, isCurrent ? 3.5 : 2.5, boxH - 10, isCurrent ? step.accent : step.accent + '88');
+
+        const titleColor = isCurrent ? step.accent : '#9ec2e2';
+        label(step.label, bx + 11, sy + 12, 12.5, titleColor, 'left', bw - 20);
+
+        ctx.font = bodyFont;
+        ctx.fillStyle = isCurrent ? '#f7fbff' : '#c3d6e8';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        for (let li = 0; li < lines.length; li++) {
+          ctx.fillText(lines[li], bx + 11, sy + 28 + li * lineH, innerW + 2);
+        }
+        sy += boxH + 6;
       }
       ctx.restore();
+      leftStackY = cy + totalH + 10;
+    }
+
+    // 逐秒实时战术提示牌（位于左侧机制卡下方；与机制卡重复的章节摘要自动去重，实时事件警报照常弹出）
+    const note = activeNoteAt(D, tMs);
+    const hideDupNote = Boolean(mechCard && isRedundantHudNote(note, activeRow));
+    if (note && !hideDupNote && note.alpha > 0.02) {
+      const ch = note.detail ? 52 : 32;
+      if (leftStackY + ch <= 576) {
+        ctx.save();
+        ctx.globalAlpha = note.alpha;
+        ctx.font = '600 15px "Microsoft YaHei", sans-serif';
+        const w1 = ctx.measureText(note.title).width;
+        ctx.font = '500 13px "Microsoft YaHei", sans-serif';
+        const w2 = note.detail ? ctx.measureText(note.detail).width : 0;
+        const cw = clamp(Math.max(w1, w2) + 32, 210, 334);
+        const cx = 19, cy = leftStackY;
+        ctx.fillStyle = '#081322eb';
+        ctx.beginPath();
+        ctx.roundRect(cx, cy, cw, ch, 7);
+        ctx.fill();
+        ctx.strokeStyle = note.accent + '66';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        bar(cx, cy + 5, 4, ch - 10, note.accent);
+        label(note.title, cx + 13, cy + (note.detail ? 17 : 16), 14.5, note.accent, 'left', cw - 22);
+        if (note.detail) {
+          label(note.detail, cx + 13, cy + 37, 12.5, '#edf4fc', 'left', cw - 22);
+        }
+        ctx.restore();
+      }
     }
 
     // 目标框（选中非主首领或小怪/团员时展示魔兽目标卡片）
@@ -880,6 +1020,13 @@ export function mount(host, {
     wake(350);
   });
   listen(styleBtn, 'click', () => setStyle(style === 'real3d' ? 'pixel' : 'real3d'));
+  if (cardBtn) {
+    listen(cardBtn, 'click', () => {
+      showCard = !showCard;
+      cardBtn.setAttribute('aria-pressed', String(showCard));
+      wake(260);
+    });
+  }
   listen(practiceBtn, 'click', () => onOpenPractice?.());
 
   if (media) {
@@ -984,6 +1131,7 @@ export function mount(host, {
     sync(nextMode, nextChapter) {
       mode = nextMode ? 1 : 0;
       chapter = clamp(nextChapter || 0, 0, Math.max(0, (boss.rows?.length || 1) - 1));
+      if (cardBtn) cardBtn.hidden = mode === 1;
       wake(400);
     },
     navigate() {

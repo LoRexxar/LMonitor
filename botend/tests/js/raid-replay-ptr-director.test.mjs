@@ -10,8 +10,10 @@ const directorSrc = readFileSync(
 const {
   activeNoteAt,
   activeSubtitle,
+  buildMechanicCard,
   buildTransitionInfo,
   computeAutoDirectorView,
+  isRedundantHudNote,
   resolveBattleTime,
   resolveChapterWindow,
   resolveSimChoreography,
@@ -250,4 +252,33 @@ test('全部 7 个含推演的首领（63 推演章）均触发首领施法编�
   assert.equal(simBossCount, 7);
   assert.equal(simChapterCount, 63);
   assert.ok(propChapterCount >= 38, `推演 3D 道具覆盖章数不足: ${propChapterCount}`);
+});
+
+test('左侧 3D 机制说明卡在三段因果章与其余首领章节均输出完整结构并自动去重章节摘要提示牌', () => {
+  const b2903 = ptrBosses.find(item => item.binFile === '2903-15.bin');
+  const r0 = b2903.boss.rows[0];
+  const card0 = buildMechanicCard(r0, 0.12);
+  const card1 = buildMechanicCard(r0, 0.50);
+  const card2 = buildMechanicCard(r0, 0.84);
+  assert.equal(card0.hasLogic, true);
+  assert.equal(card0.steps.length, 3);
+  assert.equal(card0.steps[0].label, '① 机制是什么');
+  assert.equal(card0.steps[1].label, '② 为什么关键');
+  assert.equal(card0.steps[2].label, '③ 如何应对');
+  assert.equal(card0.activeStep, 0);
+  assert.equal(card1.activeStep, 1);
+  assert.equal(card2.activeStep, 2);
+
+  // 章节同步提示牌与 row.tip 一致时判定为冗余（避免与机制卡重复叠加），实时事件提示牌则保留显示
+  assert.equal(isRedundantHudNote({ title: r0.tip, detail: 'xxx' }, r0), true);
+  assert.equal(isRedundantHudNote({ title: '中心必须有人接', detail: '空接全团昏迷' }, r0), false);
+
+  // 尚未升级三段 logic 的其余首领也能回退渲染「机制要点 + 机制说明」
+  const b2902 = ptrBosses.find(item => item.binFile === '2902-15.bin');
+  const fallbackCard = buildMechanicCard(b2902.boss.rows[0], 0.3);
+  assert.equal(fallbackCard.hasLogic, false);
+  assert.equal(fallbackCard.activeStep, -1);
+  assert.equal(fallbackCard.steps.length, 2);
+  assert.equal(fallbackCard.steps[0].label, '机制要点');
+  assert.equal(fallbackCard.steps[1].label, '机制说明');
 });
