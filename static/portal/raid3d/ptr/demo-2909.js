@@ -10,7 +10,7 @@
 // 解救（圣光柱轰开蚀变进军缺口穿行）、永恒细丝（黑洞外侧边缘环内侧轮截防扩大加盾）、
 // 星河披风（7码扇区散开+12s内光撞光/暗撞暗同色消星严禁光暗太阳熔合+史诗宇宙主义外轨切线绝不擦身玩家）、
 // 吞噬世界之魂（苍穹坠落6s激光冲击波+120s易伤H+200%/M+500%换坦+躲撕裂宇宙+叠被鼓舞抢满能前斩杀）。
-import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=1';
+import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=2';
 
 const H_KEYS = [
   'torment', 'ravenous_gnaw', 'blade_empire', 'plummet', 'barrage_promises', 'swarm',

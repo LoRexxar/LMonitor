@@ -6,7 +6,7 @@
 // 撕裂尖刺（8码外圈放裂隙防堵回旋）、晶体回旋（定怪+垂直折返线侧移）、
 // 辉光升腾（双不羁拉开>=44码断共鸣联结+光耀冲击头前背人群+同步修血防无缚回响）、
 // 光耀洪流（躲宝珠8s火伤+风筝裂片防16s流血）、碎裂坠击（先躲15码10s昏迷→再主动进池拿+100%伤疗）。
-import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=1';
+import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=2';
 
 function makeSlot(slot, isMythic) {
   const c = createSlotContext(slot);

@@ -3,7 +3,7 @@
 // 星河轰击（+500% 6倍伤与击退30s换坦）、寂静湮灭（H 6s / M 12s全团沉默必打断→血量一分为二二次双断链）、
 // 引力脉冲（2秒外推逆走避裂口）、三大星座拼法与强化对照（一分为二2大/群星有首1大+多小/宇宙入侵者全小、20s 99%众生盾）、
 // 史诗无餍宇宙三标记（饥渴：星辰合大星 / 饥渴：微粒单小星 / 饥渴：熵能禁成星）、星界燃烬（碎宇宙入侵者后错开驱散防毁灭吸收）。
-import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=1';
+import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=2';
 
 function makeSlot(slot, isMythic) {
   const c = createSlotContext(slot);

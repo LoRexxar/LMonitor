@@ -2,7 +2,7 @@ import * as THREE from '../three.module.min.js';
 import { GLTFLoader } from '../GLTFLoader.js';
 import * as SkeletonUtils from '../SkeletonUtils.js';
 import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes } from '../models.js?v=live27';
-import { resolve2903RealmState, resolveBossActionState, resolveSimChoreography } from './director.js?v=9';
+import { resolve2903RealmState, resolveBossActionState, resolveSimChoreography } from './director.js?v=10';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -2945,7 +2945,7 @@ export async function attachPtrReal3dSkin({
     skinRoot.add(root);
     const actor = {
       root, model, mixer, setAnim, targetHeight,
-      smoothYaw: null, isRunning: false,
+      smoothYaw: null, lastMoveYaw: null, isRunning: false,
       lastPos: new THREE.Vector3(), hasLast: false, smoothSpeed: 0,
     };
     createdActors.push(actor);
@@ -3033,6 +3033,7 @@ export async function attachPtrReal3dSkin({
   let disposed = false;
   let elapsedSec = 0;
   let lastSimTime = -1;
+  let simStallSec = 0;
   const origToneMapping = renderer.toneMapping;
   const origExposure = renderer.toneMappingExposure;
 
@@ -3108,11 +3109,15 @@ export async function attachPtrReal3dSkin({
     cutDepth.value = opts.cutDepth ?? 0;
 
     const simDeltaMs = lastSimTime >= 0 ? Math.abs(simTime - lastSimTime) : 0;
-    const simAdvancing = simDeltaMs > 0.5 || opts.heroMoving;
-    const animDt = simDeltaMs > 260 ? 0.1 : simAdvancing ? realDt : realDt * 0.45;
-    const simDtSec = clamp(simDeltaMs * 0.001, 0.001, 0.1);
+    const simJumped = simDeltaMs > 260;
+    if (simDeltaMs > 0.5) simStallSec = 0;
+    else simStallSec += realDt;
+    const simPaused = simStallSec > 0.14 && !opts.heroMoving;
+    const simAdvancing = simDeltaMs > 0.5 || !simPaused;
+    const animDt = simJumped ? 0.1 : simAdvancing ? realDt : realDt * 0.45;
+    const simDtSec = clamp(simDeltaMs * 0.001, 0.001, 0.12);
     lastSimTime = simTime;
-    const yawLerp = simDeltaMs > 260 ? 1 : 1 - Math.exp(-realDt * 14);
+    const yawLerp = simJumped ? 1 : 1 - Math.exp(-realDt * 18);
 
     contacts.mesh.count = 0;
 
@@ -3157,22 +3162,31 @@ export async function attachPtrReal3dSkin({
       actor.root.position.set(g.root.position.x, g.root.position.y + hoverY, g.root.position.z);
       contacts.place(g.root.position, actor.shadowRadius);
 
-      let tYaw = g.root.rotation.y;
-      if (g.index === 0 && bossAction?.facePoint) {
-        const dx = bossAction.facePoint.x - g.root.position.x;
-        const dz = bossAction.facePoint.z - g.root.position.z;
-        if (dx * dx + dz * dz > 0.25) tYaw = Math.atan2(dx, dz);
+      let moveDx = 0, moveDz = 0, moveDist = 0;
+      if (simJumped) {
+        actor.smoothSpeed = 0;
+        actor.isRunning = false;
+        actor.lastMoveYaw = null;
+      } else if (simDeltaMs > 0.5 && actor.hasLast) {
+        moveDx = g.root.position.x - actor.lastPos.x;
+        moveDz = g.root.position.z - actor.lastPos.z;
+        moveDist = Math.hypot(moveDx, moveDz);
+        if (moveDist < 22) {
+          const visSpd = moveDist / Math.max(realDt, 0.016);
+          const simSpd = moveDist / simDtSec;
+          const targetSpd = clamp(Math.max(visSpd, simSpd * 0.85), 0, 14);
+          const alpha = targetSpd > actor.smoothSpeed ? 0.50 : 0.30;
+          actor.smoothSpeed += (targetSpd - actor.smoothSpeed) * alpha;
+          if (moveDist > 0.015) actor.lastMoveYaw = Math.atan2(moveDx, moveDz);
+        } else {
+          actor.smoothSpeed = 0;
+          actor.lastMoveYaw = null;
+        }
+      } else if (simPaused) {
+        actor.smoothSpeed *= Math.exp(-realDt * 14);
       }
-      actor.smoothYaw = actor.smoothYaw === null ? tYaw : actor.smoothYaw + wrapAngle(tYaw, actor.smoothYaw) * yawLerp;
-      actor.root.rotation.y = actor.smoothYaw;
-      if (g.index === 0) g.root.rotation.y = actor.smoothYaw;
-      if (simDeltaMs > 0.5 && actor.hasLast) {
-        const d = Math.hypot(g.root.position.x - actor.lastPos.x, g.root.position.z - actor.lastPos.z);
-        const spd = d < 22 ? d / simDtSec : 0;
-        actor.smoothSpeed += (clamp(spd, 0, 14) - actor.smoothSpeed) * 0.35;
-      }
-      actor.lastPos.copy(g.root.position);
-      actor.hasLast = true;
+      if (actor.isRunning) { if (actor.smoothSpeed < 0.35) actor.isRunning = false; }
+      else { if (actor.smoothSpeed > 0.65) actor.isRunning = true; }
 
       const casterId = g.index === 0 ? 0 : 30 + g.index;
       const isCasting = g.index === 0
@@ -3180,16 +3194,43 @@ export async function attachPtrReal3dSkin({
         : (D.casts || []).some(c => c[0] <= simTime && simTime < c[1] && c[4] === casterId && c[5] !== '点名');
       const isImpact = g.index === 0 && Boolean(bossAction?.isImpact);
       const isDead = g.root.rotation.x < -0.5;
+
+      let tYaw = g.root.rotation.y;
+      const forceBossFace = g.index === 0 && (isCasting || isImpact) && bossAction?.facePoint;
+      if (forceBossFace) {
+        const dx = bossAction.facePoint.x - g.root.position.x;
+        const dz = bossAction.facePoint.z - g.root.position.z;
+        if (dx * dx + dz * dz > 0.25) tYaw = Math.atan2(dx, dz);
+      } else if (actor.isRunning && actor.lastMoveYaw !== null) {
+        tYaw = actor.lastMoveYaw;
+      } else if (g.index === 0 && bossAction?.facePoint) {
+        const dx = bossAction.facePoint.x - g.root.position.x;
+        const dz = bossAction.facePoint.z - g.root.position.z;
+        if (dx * dx + dz * dz > 0.25) tYaw = Math.atan2(dx, dz);
+      }
+      actor.smoothYaw = (actor.smoothYaw === null || simJumped) ? tYaw : actor.smoothYaw + wrapAngle(tYaw, actor.smoothYaw) * yawLerp;
+      actor.root.rotation.y = actor.smoothYaw;
+      if (g.index === 0) g.root.rotation.y = actor.smoothYaw;
+      actor.lastPos.copy(g.root.position);
+      actor.hasLast = true;
+
       const desiredAnim = isDead
         ? 'Death'
         : isImpact
           ? 'Attack'
-          : isCasting
-            ? 'Cast'
-            : actor.smoothSpeed > 1.5
-              ? 'Run'
-              : 'Stand';
-      actor.setAnim(desiredAnim, elapsedSec, isDead || isImpact, isImpact ? 1.15 : 1.0);
+          : (actor.isRunning && !forceBossFace)
+            ? 'Run'
+            : isCasting
+              ? 'Cast'
+              : actor.isRunning
+                ? 'Run'
+                : 'Stand';
+      const bossAnimRate = isImpact
+        ? 1.15
+        : desiredAnim === 'Run'
+          ? clamp(0.55 + actor.smoothSpeed * 0.12, 0.55, 1.45)
+          : 1.0;
+      actor.setAnim(desiredAnim, elapsedSec, isDead || isImpact, bossAnimRate);
       actor.mixer.update(animDt);
       if (g.index === 0) {
         bossCastAura.update(realDt, !isDead && isCasting, g.root.position.x, g.root.position.y, g.root.position.z, actor.ringRadius, actor.targetHeight);
@@ -3258,13 +3299,43 @@ export async function attachPtrReal3dSkin({
         s.actor.smoothYaw = s.root.rotation.y;
         s.actor.smoothSpeed = (opts.heroSpeed || 0) * 8.0;
       } else {
-        const tYaw = s.root.rotation.y;
-        s.actor.smoothYaw = s.actor.smoothYaw === null ? tYaw : s.actor.smoothYaw + wrapAngle(tYaw, s.actor.smoothYaw) * yawLerp;
-        if (simDeltaMs > 0.5 && s.actor.hasLast) {
-          const d = Math.hypot(s.root.position.x - s.actor.lastPos.x, s.root.position.z - s.actor.lastPos.z);
-          const spd = d < 14 ? d / simDtSec : 0;
-          s.actor.smoothSpeed += (clamp(spd, 0, 14) - s.actor.smoothSpeed) * 0.32;
+        const poseSpd = (opts.poses?.[s.index]?.speed || 0) * 6.95;
+        if (simJumped) {
+          s.actor.smoothSpeed = poseSpd > 0.45 ? poseSpd : 0;
+          s.actor.isRunning = s.actor.smoothSpeed > 0.50;
+          s.actor.lastMoveYaw = null;
+          s.actor.smoothYaw = s.root.rotation.y;
+        } else {
+          if (simDeltaMs > 0.5 && s.actor.hasLast) {
+            const mdx = s.root.position.x - s.actor.lastPos.x;
+            const mdz = s.root.position.z - s.actor.lastPos.z;
+            const d = Math.hypot(mdx, mdz);
+            if (d < 14) {
+              const visSpd = d / Math.max(realDt, 0.016);
+              const simSpd = d / simDtSec;
+              const targetSpd = clamp(Math.max(visSpd, simSpd * 0.85, poseSpd * 0.85), 0, 14);
+              const alpha = targetSpd > s.actor.smoothSpeed ? 0.55 : 0.30;
+              s.actor.smoothSpeed += (targetSpd - s.actor.smoothSpeed) * alpha;
+              if (d > 0.012) s.actor.lastMoveYaw = Math.atan2(mdx, mdz);
+            } else {
+              s.actor.smoothSpeed = 0;
+              s.actor.lastMoveYaw = null;
+            }
+          } else if (simPaused) {
+            s.actor.smoothSpeed *= Math.exp(-realDt * 14);
+          } else if (poseSpd > 0.55) {
+            // 视频时钟量化跳帧间隙维持分析速度，防止跑步动作断档飘走
+            s.actor.smoothSpeed += (poseSpd - s.actor.smoothSpeed) * 0.25;
+          }
         }
+        if (s.actor.isRunning) { if (s.actor.smoothSpeed < 0.28) s.actor.isRunning = false; }
+        else { if (s.actor.smoothSpeed > 0.50) s.actor.isRunning = true; }
+        const tYaw = (s.actor.isRunning && s.actor.lastMoveYaw !== null)
+          ? s.actor.lastMoveYaw
+          : s.root.rotation.y;
+        s.actor.smoothYaw = (s.actor.smoothYaw === null || simJumped)
+          ? tYaw
+          : s.actor.smoothYaw + wrapAngle(tYaw, s.actor.smoothYaw) * yawLerp;
       }
       s.actor.root.rotation.y = s.actor.smoothYaw;
       s.actor.lastPos.copy(s.root.position);
@@ -3274,10 +3345,12 @@ export async function attachPtrReal3dSkin({
         s.actor.isRunning = false;
         s.actor.setAnim('Death', elapsedSec, true, 1.0);
       } else {
-        if (s.actor.isRunning) { if (s.actor.smoothSpeed < 1.0) s.actor.isRunning = false; }
-        else { if (s.actor.smoothSpeed > 2.0) s.actor.isRunning = true; }
+        if (isPlayer) {
+          if (s.actor.isRunning) { if (s.actor.smoothSpeed < 0.45) s.actor.isRunning = false; }
+          else { if (s.actor.smoothSpeed > 0.75) s.actor.isRunning = true; }
+        }
         if (s.actor.isRunning) {
-          const runRate = clamp(0.78 + s.actor.smoothSpeed * 0.06, 0.85, 1.38);
+          const runRate = clamp(0.48 + s.actor.smoothSpeed * 0.13, 0.52, 1.45);
           s.actor.setAnim('Run', elapsedSec, false, runRate);
         } else if (isPlayer && !playerAttacking) {
           s.actor.setAnim('Stand', elapsedSec, false, 1.0);

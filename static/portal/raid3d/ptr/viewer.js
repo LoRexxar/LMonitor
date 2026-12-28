@@ -1,7 +1,7 @@
 import * as T from '../three.module.min.js';
 import { create } from './stage.js?v=6';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=12';
-import { buildBossDemoData, computeBossDemoCamera } from './demo-registry.js?v=1';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=13';
+import { buildBossDemoData, computeBossDemoCamera } from './demo-registry.js?v=2';
 import {
   activeFocalRaiders,
   activeNoteAt,
@@ -16,7 +16,7 @@ import {
   resolveBossActionState,
   resolveSimChoreography,
   syntheticCastAt,
-} from './director.js?v=9';
+} from './director.js?v=10';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const WIDTH = 1280, HEIGHT = 720;

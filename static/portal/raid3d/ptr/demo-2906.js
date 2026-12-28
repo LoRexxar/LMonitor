@@ -5,7 +5,7 @@
 // 史诗幽影坍缩（位移空地+队友撤离>=16.5码再驱散防15码击退地形杀）、未来视界双幻影（图拉扬赎罪打击朝外单吃+6s放边圣光之锤拉离+秒断盲目之光+史诗光铸构造体神圣光刃弹幕；
 // 阿拉托尔圣光金颂歌+躲痛苦浪潮+控杀孤独具现防20s全团昏迷+史诗禁碰空虚之触8s昏迷+8s轮踩愤怨之焰）、
 // P2 精神崩溃（75s换坦+边场6s 100%全团进8码平摊防10s迷惑+结算秒撤沉默虚空迷雾+躲0.2s致命荒芜光束）。
-import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=1';
+import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=2';
 
 function makeSlot(slot, isMythic) {
   const c = createSlotContext(slot);

@@ -669,6 +669,53 @@ export function resolveBossActionState(D, tMs, bossPos, poses, simChoreo = null)
     return best;
   };
 
+  // 辅助：查询独立机制沙盘当前槽位里由首领发起的定向锥形 / 砸地 / 射线目标点，确保读条和出手朝向与机制严格一致
+  const demoSlotMeta = D?.isDemo && D.demoMeta?.slots
+    ? D.demoMeta.slots[Math.floor(tMs / 20000)] || null
+    : null;
+  const activeDemoDirTarget = () => {
+    if (!demoSlotMeta) return null;
+    for (const cn of demoSlotMeta.demoCones || []) {
+      if (tMs >= cn.a && tMs <= cn.end) {
+        return {
+          x: cn.x + (cn.dirX || 0) * 16,
+          z: cn.z + (cn.dirZ || 0) * 16,
+          phase: tMs < cn.impact ? 'cast' : (tMs < Math.min(cn.end, cn.impact + 950) ? 'impact' : 'idle'),
+        };
+      }
+    }
+    for (const sl of demoSlotMeta.demoSlams || []) {
+      if (tMs >= sl.a && tMs <= sl.end) {
+        return {
+          x: sl.x,
+          z: sl.z,
+          phase: tMs < sl.impact ? 'cast' : (tMs < Math.min(sl.end, sl.impact + 950) ? 'impact' : 'idle'),
+        };
+      }
+    }
+    for (const bm of demoSlotMeta.demoBeams || []) {
+      if (tMs >= bm.a && tMs < bm.fireEnd && Math.hypot((bm.x0 ?? 0) - bx, (bm.z0 ?? 0) - bz) < 5.5) {
+        let tx = bm.x1, tz = bm.z1;
+        if (bm.targetUid > 0 && poses?.[bm.targetUid] && !poses[bm.targetUid].stale) {
+          tx = poses[bm.targetUid].x;
+          tz = poses[bm.targetUid].z;
+        }
+        if (Number.isFinite(tx) && Number.isFinite(tz)) {
+          return { x: tx, z: tz, phase: 'cast' };
+        }
+      }
+    }
+    return null;
+  };
+  const demoDir = activeDemoDirTarget();
+
+  const demoBossMoving = () => {
+    if (!D?.isDemo || !Array.isArray(D.tracks?.[0]) || D.tracks[0].length < 2) return false;
+    const pPrev = sampleTrackPoint(D.tracks[0], Math.max(0, tMs - 150));
+    const pNext = sampleTrackPoint(D.tracks[0], tMs + 150);
+    return Boolean(pPrev && pNext && Math.hypot(pNext.x - pPrev.x, pNext.z - pPrev.z) > 0.16);
+  };
+
   // 1) 正在读条的真实主首领技能
   const activeCast = casts.find(c => c[0] <= tMs && tMs < c[1] && c[4] === 0 && c[5] !== '点名');
   if (activeCast) {
@@ -676,9 +723,11 @@ export function resolveBossActionState(D, tMs, bossPos, poses, simChoreo = null)
     const spellName = D?.book?.[spellId]?.[0] || '首领技能';
     let facePoint = null;
     let castTargetId = targetId > 0 ? targetId : -1;
-    if (targetId > 0 && poses?.[targetId] && !poses[targetId].stale) {
+    if (demoDir) {
+      facePoint = { x: demoDir.x, z: demoDir.z };
+    } else if (targetId > 0 && poses?.[targetId] && !poses[targetId].stale) {
       facePoint = { x: poses[targetId].x, z: poses[targetId].z };
-    } else {
+    } else if (!demoBossMoving()) {
       // 战斗日志常不标 CAST_START 目标：从结算瞬间的 DAMAGE 回溯实际承伤坦克/目标位置，使首领读条时正面对准目标！
       const hitsAtEnd = damage.filter(([m, uid, sp]) => sp === spellId && Math.abs(m - b) < 550 && uid > 0 && uid < 31);
       const tankHit = hitsAtEnd.find(h => tanks.includes(h[1])) || hitsAtEnd[0];
@@ -804,6 +853,19 @@ export function resolveBossActionState(D, tMs, bossPos, poses, simChoreo = null)
     }
   }
 
+  // 3.5) 独立机制沙盘：无显式 casts 记录的定向锥形/砸地/首领射线自动驱动施法与重击动作及朝向
+  if (demoDir && demoDir.phase !== 'idle') {
+    const isImpact = demoDir.phase === 'impact';
+    return {
+      anim: isImpact ? 'Attack' : 'Cast',
+      isCasting: !isImpact,
+      isImpact,
+      facePoint: { x: demoDir.x, z: demoDir.z },
+      targetId: -1,
+      overheadCast: null,
+    };
+  }
+
   // 4) 推演模式编排
   if (simChoreo?.active) {
     return {
@@ -822,7 +884,23 @@ export function resolveBossActionState(D, tMs, bossPos, poses, simChoreo = null)
     };
   }
 
-  // 5) 常态：始终面向当前最近的存活坦克（避免日志朝向僵死时首领面朝空墙）
+  // 5) 沙盘首领移动期不强锁坦克朝向（避免首领背对行进方向倒着飘走）
+  if (D?.isDemo && Array.isArray(D.tracks?.[0]) && D.tracks[0].length > 1) {
+    const pPrev = sampleTrackPoint(D.tracks[0], Math.max(0, tMs - 150));
+    const pNext = sampleTrackPoint(D.tracks[0], tMs + 150);
+    if (pPrev && pNext && Math.hypot(pNext.x - pPrev.x, pNext.z - pPrev.z) > 0.16) {
+      return {
+        anim: null,
+        isCasting: false,
+        isImpact: false,
+        facePoint: null,
+        targetId: -1,
+        overheadCast: null,
+      };
+    }
+  }
+
+  // 6) 常态：始终面向当前最近的存活坦克（避免日志朝向僵死时首领面朝空墙）
   const liveTank = nearestLiveTank();
   return {
     anim: null,

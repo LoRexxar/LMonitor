@@ -18,7 +18,7 @@ const demoHelpersSrc = readFileSync(
 const demoHelpersUrl = 'data:text/javascript;base64,' + Buffer.from(demoHelpersSrc).toString('base64');
 async function loadDemoModule(name) {
   const src = readFileSync(new URL(`../../../static/portal/raid3d/ptr/${name}`, import.meta.url), 'utf8')
-    .replaceAll('./demo-helpers.js?v=1', demoHelpersUrl);
+    .replaceAll('./demo-helpers.js?v=2', demoHelpersUrl);
   return import('data:text/javascript;base64,' + Buffer.from(src).toString('base64'));
 }
 const { build2903DemoData, compute2903DemoCamera } = await import(
@@ -678,4 +678,77 @@ test('Waves 2 & 3（2905/2906/2907/2908/2909）独立机制沙盘几何零穿帮
     }
   }
   assert.equal(totalLogicChapters, 197);
+});
+
+test('全部 9 大首领独立机制沙盘人物/首领朝向与动作严格对齐（无取反侧飘、无静止背对首领、无首领倒走）', () => {
+  const wrapDiff = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+  const allDemos = [
+    ['2902', build2902DemoData(false)],
+    ['2903', build2903DemoData(false)],
+    ['2904', build2904DemoData(false)],
+    ['2905', build2905DemoData(false)],
+    ['2906', build2906DemoData(false)],
+    ['2907', build2907DemoData(false)],
+    ['2908', build2908DemoData(false)],
+    ['2909', build2909DemoData(false)],
+    ['2910', build2910DemoData(false)],
+  ];
+
+  // 1) 移动期朝向符号校验：stage.js 读取 yaw = -p[3]，移动中 -p[3] 必须与世界行进方向 atan2(dx, dz) 严格一致（误差 < 0.25 rad）
+  let checkedMovingSamples = 0;
+  for (const [name, D] of allDemos) {
+    for (let uid = 0; uid < 13; uid++) {
+      const tr = D.tracks[uid];
+      for (let i = 1; i < tr.length - 1; i++) {
+        const prev = tr[i - 1], cur = tr[i], next = tr[i + 1];
+        if (cur[0] - prev[0] > 400 || next[0] - cur[0] > 400) continue; // 跳过槽位边界
+        const dx = (-next[2]) - (-prev[2]);
+        const dz = next[1] - prev[1];
+        const dist = Math.hypot(dx, dz);
+        if (dist > 1.2 && dist < 10) {
+          const expectedYaw = Math.atan2(dx, dz);
+          const stageYaw = -cur[3];
+          const err = wrapDiff(stageYaw, expectedYaw);
+          assert.ok(err < 0.25, `${name} uid=${uid} t=${cur[0]} 移动朝向错位：stageYaw=${stageYaw.toFixed(2)} vs move=${expectedYaw.toFixed(2)}`);
+          checkedMovingSamples++;
+        }
+      }
+    }
+  }
+  assert.ok(checkedMovingSamples >= 400, `移动朝向样本数不足：${checkedMovingSamples}`);
+
+  // 2) 静止期人物不再硬编码面朝正南（背对首领）：以 2903 slot 0 站在南侧 (0, 27) 的 B 组为例，静止时必须面朝北侧首领 (0, -4)
+  const d2903 = allDemos.find(([n]) => n === '2903')[1];
+  const p9AtMid = d2903.tracks[9].find(r => r[0] >= 5000 && r[0] <= 6000);
+  const bAtMid = d2903.tracks[0].find(r => r[0] === p9AtMid[0]);
+  const expectedBossYaw = Math.atan2((-bAtMid[2]) - (-p9AtMid[2]), bAtMid[1] - p9AtMid[1]);
+  assert.ok(wrapDiff(-p9AtMid[3], expectedBossYaw) < 0.15,
+    `2903 南侧静止队员 #9 应面向北侧首领，实际 stageYaw=${(-p9AtMid[3]).toFixed(2)} vs expected=${expectedBossYaw.toFixed(2)}`);
+
+  // 3) 首领定向施法与移动期动作校验：
+  // 2904 slot 1 信念之锤朝西锥形施法时，resolveBossActionState 必须播 Cast 且朝向西侧 (x < 0)
+  const d2904 = allDemos.find(([n]) => n === '2904')[1];
+  const posesAt = (D, tMs) => D.roles.map((_, i) => {
+    const r = D.tracks[i].findLast(x => x[0] <= tMs) || D.tracks[i][0];
+    return { x: -r[2], z: r[1], hp: r[4], stale: false };
+  });
+  const tHamCast = 20000 + 3600;
+  const pHam = posesAt(d2904, tHamCast);
+  const actHam = resolveBossActionState(d2904, tHamCast, pHam[0], pHam);
+  assert.equal(actHam.anim, 'Cast');
+  assert.ok(actHam.facePoint && actHam.facePoint.x < pHam[0].x - 5, '2904 信念之锤施法应朝向西侧锥形方向');
+
+  // 2904 slot 4 协议锻造指令首领向北移动前往熔炉期间，resolveBossActionState 不应强锁坦克导致首领倒走
+  const tWalkForge = 4 * 20000 + 1200;
+  const pWalk = posesAt(d2904, tWalkForge);
+  const actWalk = resolveBossActionState(d2904, tWalkForge, pWalk[0], pWalk);
+  assert.equal(actWalk.facePoint, null, '2904 首领移动回炉期间不应强锁坦克导致倒走');
+
+  // 2905 slot 3 欧米伽光束朝西南护盾穹顶喷射期间，首领必须播 Cast 且面向光束终点
+  const d2905 = allDemos.find(([n]) => n === '2905')[1];
+  const tOmega = 3 * 20000 + 5000;
+  const pOmega = posesAt(d2905, tOmega);
+  const actOmega = resolveBossActionState(d2905, tOmega, pOmega[0], pOmega);
+  assert.equal(actOmega.anim, 'Cast');
+  assert.ok(actOmega.facePoint && actOmega.facePoint.x < pOmega[0].x - 3, '2905 欧米伽光束喷射应面向光束方向');
 });

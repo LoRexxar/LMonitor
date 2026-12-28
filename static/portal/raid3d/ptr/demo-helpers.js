@@ -27,21 +27,91 @@ export function sampleKeyframes(kfs, t) {
   return last;
 }
 
-// 将世界坐标 (wx, wz) 转换为 stage.js 轨迹格式 [tMs, z, -x, yaw, hp]（stage.js 读 x = -p[2], z = p[1]）
-export function buildTrackSamples(slotStart, kfs, stepMs = 180) {
+// 计算世界坐标系朝向 (worldYaw = atan2(dx, dz)，+Z 为 0，+X 为 +pi/2) 并按 stage.js 约定取反写入 p[3]（stage.js 读 angle = -p[3]）
+function pickStationaryWorldYaw(uid, lt, absT, wx, wz, allKfs, slotCfg) {
+  if (uid === 0) {
+    for (const cn of slotCfg?.demoCones || []) {
+      if (absT >= cn.a && absT <= cn.end) {
+        if ((cn.dirX || 0) * (cn.dirX || 0) + (cn.dirZ || 0) * (cn.dirZ || 0) > 1e-4) {
+          return Math.atan2(cn.dirX, cn.dirZ);
+        }
+      }
+    }
+    for (const sl of slotCfg?.demoSlams || []) {
+      if (absT >= sl.a && absT <= sl.end) {
+        const dx = sl.x - wx, dz = sl.z - wz;
+        if (dx * dx + dz * dz > 0.25) return Math.atan2(dx, dz);
+      }
+    }
+    for (const bm of slotCfg?.demoBeams || []) {
+      if (absT >= bm.a && absT <= bm.fireEnd && Math.hypot((bm.x0 ?? 0) - wx, (bm.z0 ?? 0) - wz) < 5.5) {
+        let tx = bm.x1, tz = bm.z1;
+        if (bm.targetUid > 0 && allKfs?.[bm.targetUid]) {
+          const tp = sampleKeyframes(allKfs[bm.targetUid], lt);
+          tx = tp[1]; tz = tp[2];
+        }
+        if (Number.isFinite(tx) && Number.isFinite(tz)) {
+          const dx = tx - wx, dz = tz - wz;
+          if (dx * dx + dz * dz > 0.25) return Math.atan2(dx, dz);
+        }
+      }
+    }
+    let bestD = Infinity, bestYaw = 0;
+    for (const tid of [1, 2]) {
+      if (!allKfs?.[tid]) continue;
+      const tp = sampleKeyframes(allKfs[tid], lt);
+      if (tp[3] <= 0) continue;
+      const d = Math.hypot(tp[1] - wx, tp[2] - wz);
+      if (d > 0.25 && d < bestD) {
+        bestD = d;
+        bestYaw = Math.atan2(tp[1] - wx, tp[2] - wz);
+      }
+    }
+    return bestYaw;
+  }
+
+  // 团员静止时：若有近身活跃敌方小怪/幽影且首领较远，面向最近威胁；否则一律面向首领（不再背对首领面朝正南！）
+  const bp = allKfs?.[0] ? sampleKeyframes(allKfs[0], lt) : [lt, 0, 0, 100];
+  let tx = bp[1], tz = bp[2];
+  const bossDist = Math.hypot(tx - wx, tz - wz);
+  if (bossDist > 16 && slotCfg?.demoProps?.length) {
+    let bestPropD = 14;
+    for (const pr of slotCfg.demoProps) {
+      if (absT < pr.a || absT > pr.b) continue;
+      if (pr.kind !== 'wraith' && pr.kind !== 'add' && pr.kind !== 'echo') continue;
+      const f = clamp((absT - pr.a) / Math.max(1, pr.b - pr.a), 0, 1);
+      const px = pr.xEnd !== undefined ? lerp(pr.x, pr.xEnd, f) : pr.x;
+      const pz = pr.zEnd !== undefined ? lerp(pr.z, pr.zEnd, f) : pr.z;
+      const d = Math.hypot(px - wx, pz - wz);
+      if (d > 0.5 && d < bestPropD) {
+        bestPropD = d;
+        tx = px;
+        tz = pz;
+      }
+    }
+  }
+  const dx = tx - wx, dz = tz - wz;
+  return dx * dx + dz * dz > 0.09 ? Math.atan2(dx, dz) : 0;
+}
+
+// 将世界坐标 (wx, wz) 转换为 stage.js 轨迹格式 [tMs, z, -x, -worldYaw, hp]（stage.js 读 x = -p[2], z = p[1], yaw = -p[3]）
+export function buildTrackSamples(slotStart, kfs, uid = 1, allKfs = null, slotCfg = null, stepMs = 180) {
   const out = [];
   for (let lt = 0; lt <= DEMO_SLOT_DUR_MS; lt += stepMs) {
+    const absT = slotStart + lt;
     const [, wx, wz, hp] = sampleKeyframes(kfs, lt);
-    const prev = sampleKeyframes(kfs, Math.max(0, lt - stepMs));
-    const next = sampleKeyframes(kfs, Math.min(DEMO_SLOT_DUR_MS, lt + stepMs));
+    const prev = sampleKeyframes(kfs, Math.max(0, lt - 120));
+    const next = sampleKeyframes(kfs, Math.min(DEMO_SLOT_DUR_MS, lt + 120));
     const dx = next[1] - prev[1];
     const dz = next[2] - prev[2];
-    const yaw = dx * dx + dz * dz > 0.04 ? Math.atan2(dx, dz) : 0;
+    const worldYaw = dx * dx + dz * dz > 0.015
+      ? Math.atan2(dx, dz)
+      : pickStationaryWorldYaw(uid, lt, absT, wx, wz, allKfs, slotCfg);
     out.push([
-      slotStart + lt,
+      absT,
       Number(wz.toFixed(2)),
       Number((-wx).toFixed(2)),
-      Number(yaw.toFixed(3)),
+      Number((-worldYaw).toFixed(3)),
       Number(hp.toFixed(1)),
     ]);
   }
@@ -115,7 +185,7 @@ export function finalizeBossDemoData({
   for (let slot = 0; slot < slotCount; slot++) {
     const cfg = makeSlot(slot, isMythic);
     for (let uid = 0; uid < 13; uid++) {
-      tracks[uid].push(...buildTrackSamples(cfg.S, cfg.kfs[uid]));
+      tracks[uid].push(...buildTrackSamples(cfg.S, cfg.kfs[uid], uid, cfg.kfs, cfg));
     }
     casts.push(...cfg.casts);
     damage.push(...cfg.damage);

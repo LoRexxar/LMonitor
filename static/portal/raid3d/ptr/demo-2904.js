@@ -3,7 +3,7 @@
 // 三把铸世武器拆阵（同调之刃驱散留诱饵直线、星辰之矢10秒连线弹射、启明星法杖夹阵与史诗10sDoT）、
 // 史诗星辰弹片（外散回拢零擦碰+踩核压制）、协议：锻造指令（+20%易伤+轮挡截停光束不碰熔炉）、
 // 与眩光横扫（清阵防30s叠加奥术爆破+史诗全团>=8.5码蜂窝分散）。
-import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=1';
+import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=2';
 
 function makeSlot(slot, isMythic) {
   const c = createSlotContext(slot);

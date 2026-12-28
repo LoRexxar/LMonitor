@@ -2,7 +2,7 @@
 // 完整演示崩落（6.5码致命火伤+免疫结晶）、音波冲击（5秒读条嘲讽改向扫晶/+500%易伤90s无视护甲）、
 // 俯冲轰炸（>=6人进12码分摊破晶）、回响突袭 & 恶毒回响（外扩/内收双段均6码分散+提前撤离残影）、
 // 共鸣尖啸（10秒吸气前清晶压低15秒艾泽里特碎片火伤）、史诗活体水晶破壳→初生魔像锁定风筝→净化共鸣递增速杀。
-import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=1';
+import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=2';
 
 function makeSlot(slot, isMythic) {
   const c = createSlotContext(slot);

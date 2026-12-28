@@ -4,7 +4,7 @@
 // 宇宙碰撞（无弹药10码分摊缩毒瘴，搬运者禁进圈/禁踩毒瘴）、护盾穹顶（全团进罩吃60%减伤挡10s欧米伽光束，坦克站罩内边缘把Boss/神谕者/小怪全拉在罩外！）、
 // 热能排放与泰坦排斥轮换（H 20s / M 300s 5分钟全团排班！）、巨型炮弹（+50%易伤20s / 史诗破神谕者99%壳壁压75%逼退）、
 // 护送搬运（截杀掘地者防2s昏迷跳跃+断飞翼喷吐防50%减速+无弹队友肉身挡黑暗之力宝珠）、破界炮弹（回中场防坠桥拿12s不稳定，史诗间隔错峰撞凝体防连吃可怖震颤）。
-import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=1';
+import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=2';
 
 const EAST_X = 40.0;
 const WEST_X = -38.6;

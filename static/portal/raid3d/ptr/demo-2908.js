@@ -7,7 +7,7 @@
 // 回荡猛击 + 熔铸之击（10码击退+复制电路+2全息守护者）+ 史诗淬炼↔日食火花暗蚀内外4码乒乓接球、
 // 转阶段失控熔毁（速杀管理者中止+5%转储、史诗全面封锁日食晶格→引6码黑暗闪电汽化反应堆护盾→搬运主机组件→核心释能击退）、
 // P2 全蚀（阑珊暮光变永久）+ 蚀变裁决（6码+200%即3倍伤40s换坦+腐化物质/史诗恒星坍缩>=4人6码分摊15s+200%回响轮换）+ 暗影星座（80%减速）+ 指令：根除（6秒昏迷闪电波）。
-import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=1';
+import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=2';
 
 function makeSlot(slot, isMythic) {
   const c = createSlotContext(slot);

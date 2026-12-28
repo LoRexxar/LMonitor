@@ -25,17 +25,42 @@ function sampleKeyframes(kfs, t) {
   return last;
 }
 
-// 将世界坐标 (wx, wz) 转换为 stage.js 轨迹格式 [tMs, z, -x, yaw, hp]（stage.js 读 x = -p[2], z = p[1]）
-function buildTrackSamples(slotStart, kfs, stepMs = 180) {
+// 将世界坐标 (wx, wz) 转换为 stage.js 轨迹格式 [tMs, z, -x, -worldYaw, hp]（stage.js 读 x = -p[2], z = p[1], yaw = -p[3]）
+function buildTrackSamples(slotStart, kfs, uid, allKfs, slotCfg, stepMs = 180) {
   const out = [];
   for (let lt = 0; lt <= DEMO_SLOT_DUR_MS; lt += stepMs) {
+    const absT = slotStart + lt;
     const [, wx, wz, hp] = sampleKeyframes(kfs, lt);
-    const prev = sampleKeyframes(kfs, Math.max(0, lt - stepMs));
-    const next = sampleKeyframes(kfs, Math.min(DEMO_SLOT_DUR_MS, lt + stepMs));
+    const prev = sampleKeyframes(kfs, Math.max(0, lt - 120));
+    const next = sampleKeyframes(kfs, Math.min(DEMO_SLOT_DUR_MS, lt + 120));
     const dx = next[1] - prev[1];
     const dz = next[2] - prev[2];
-    const yaw = dx * dx + dz * dz > 0.04 ? Math.atan2(dx, dz) : 0;
-    out.push([slotStart + lt, Number(wz.toFixed(2)), Number((-wx).toFixed(2)), Number(yaw.toFixed(3)), Number(hp.toFixed(1))]);
+    let worldYaw = 0;
+    if (dx * dx + dz * dz > 0.015) {
+      worldYaw = Math.atan2(dx, dz);
+    } else if (uid === 0) {
+      let found = false;
+      for (const sl of slotCfg?.demoSlams || []) {
+        if (absT >= sl.a && absT <= sl.end) {
+          const sx = sl.x - wx, sz = sl.z - wz;
+          if (sx * sx + sz * sz > 0.25) { worldYaw = Math.atan2(sx, sz); found = true; break; }
+        }
+      }
+      if (!found) {
+        let bestD = Infinity;
+        for (const tid of [1, 2]) {
+          const tp = allKfs?.[tid] ? sampleKeyframes(allKfs[tid], lt) : null;
+          if (!tp || tp[3] <= 0) continue;
+          const d = Math.hypot(tp[1] - wx, tp[2] - wz);
+          if (d > 0.25 && d < bestD) { bestD = d; worldYaw = Math.atan2(tp[1] - wx, tp[2] - wz); }
+        }
+      }
+    } else {
+      const bp = allKfs?.[0] ? sampleKeyframes(allKfs[0], lt) : [lt, 0, -4, 100];
+      const bx = bp[1] - wx, bz = bp[2] - wz;
+      worldYaw = bx * bx + bz * bz > 0.09 ? Math.atan2(bx, bz) : 0;
+    }
+    out.push([slotStart + lt, Number(wz.toFixed(2)), Number((-wx).toFixed(2)), Number((-worldYaw).toFixed(3)), Number(hp.toFixed(1))]);
   }
   return out;
 }
@@ -403,7 +428,7 @@ export function build2903DemoData(isMythic = false) {
   for (let slot = 0; slot < 9; slot++) {
     const cfg = makeSlotConfig(slot, isMythic);
     for (let uid = 0; uid < 13; uid++) {
-      tracks[uid].push(...buildTrackSamples(cfg.S, cfg.kfs[uid]));
+      tracks[uid].push(...buildTrackSamples(cfg.S, cfg.kfs[uid], uid, cfg.kfs, cfg));
     }
     casts.push(...cfg.casts);
     damage.push(...cfg.damage);

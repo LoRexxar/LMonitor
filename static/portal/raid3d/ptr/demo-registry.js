@@ -1,14 +1,14 @@
 // 12.2 世界之核全团本 9 大首领「独立机制沙盘」统一注册表
 // 按首领 ID 分发独立沙盘数据与专属电影运镜，供 viewer.js 统一驱动「先独立机制沙盘，再实战录像印证」。
-import { build2902DemoData, compute2902DemoCamera } from './demo-2902.js?v=1';
-import { build2903DemoData, compute2903DemoCamera } from './demo-2903.js?v=2';
-import { build2904DemoData, compute2904DemoCamera } from './demo-2904.js?v=1';
-import { build2905DemoData, compute2905DemoCamera } from './demo-2905.js?v=1';
-import { build2906DemoData, compute2906DemoCamera } from './demo-2906.js?v=1';
-import { build2907DemoData, compute2907DemoCamera } from './demo-2907.js?v=1';
-import { build2908DemoData, compute2908DemoCamera } from './demo-2908.js?v=1';
-import { build2909DemoData, compute2909DemoCamera } from './demo-2909.js?v=1';
-import { build2910DemoData, compute2910DemoCamera } from './demo-2910.js?v=1';
+import { build2902DemoData, compute2902DemoCamera } from './demo-2902.js?v=2';
+import { build2903DemoData, compute2903DemoCamera } from './demo-2903.js?v=3';
+import { build2904DemoData, compute2904DemoCamera } from './demo-2904.js?v=2';
+import { build2905DemoData, compute2905DemoCamera } from './demo-2905.js?v=2';
+import { build2906DemoData, compute2906DemoCamera } from './demo-2906.js?v=2';
+import { build2907DemoData, compute2907DemoCamera } from './demo-2907.js?v=2';
+import { build2908DemoData, compute2908DemoCamera } from './demo-2908.js?v=2';
+import { build2909DemoData, compute2909DemoCamera } from './demo-2909.js?v=2';
+import { build2910DemoData, compute2910DemoCamera } from './demo-2910.js?v=2';
 
 const REGISTRY = new Map([
   [2902, { build: build2902DemoData, camera: compute2902DemoCamera }],
