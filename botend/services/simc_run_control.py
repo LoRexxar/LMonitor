@@ -566,6 +566,9 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
                 _locked_runs=locked_runs,
                 scene_strict=bool(selection and selection.get('source', {}).get('agent_probe')),
             )
+            if selection and selection.get('batch') == 'reference-71601-5ed15ac-bloodlust8':
+                from .simc_5ed import check_reference8_input
+                check_reference8_input(code, resolved.profile_payload['spec'])
             if selection and selection.get('source', {}).get('trinket34'):
                 from .simc_trinket34 import check_input
                 check_input(code, resolved, run)

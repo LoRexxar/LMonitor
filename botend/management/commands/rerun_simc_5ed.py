@@ -77,7 +77,7 @@ def freeze(task, payload):
             for k in ('profile', 'talent', 'template', 'apl')}
 
 
-def submit(r, snapshot, payload, version):
+def submit(r, snapshot, payload, version, key=KEY):
     kwargs = dict(user_id=r.requested_by_id, profile_id=r.profile_id, talent_string_id=r.talent_id,
                   apl_id=r.apl_id, template_id=src.TEMPLATE, backend_id=src.BACKEND, is_admin=True)
     task = tasks.create_task_from_prepared(prepared=tasks.prepare_task_creation(**kwargs), **kwargs,
@@ -85,42 +85,137 @@ def submit(r, snapshot, payload, version):
             simulation_params=snapshot['simulation_params'], benchmark_queue_priority=20, ptr_reference=True)
     require(freeze(task, payload) == snapshot['resources'], '创建期间资源变化')
     SimcTask.objects.filter(pk=task.pk).update(execution_owner=SimcTask.EXECUTION_OWNER_AGENT)
+    if key == compat.REFERENCE8:
+        compose8(task, r.config.spec_key)
     return src.Result.objects.create(config=r.config, profile=r.profile, talent=r.talent, apl=r.apl,
         requested_by_id=r.requested_by_id, scenario=r.scenario, task=task, status='submitted', snapshot=snapshot,
-        signature=hash_of([snapshot, version, r.pk]), selection=dict(batch=KEY, identity=version, stage='final',
+        signature=hash_of([snapshot, version, r.pk]), selection=dict(batch=key, identity=version, stage='final',
             winner=False, baseline=r.talent_id, source=dict(agent_probe=True, original=r.pk)))
 
 
-def references(action, version, batch, confirm):
-    slots = reference_plan()
-    plan = dict(identity=version, originals={k: [r.task_id, r.requested_by_id, r.signature, snap]
+def planned(slots, version):
+    return dict(identity=version, originals={k: [r.task_id, r.requested_by_id, r.signature, snap]
                 for k, (r, snap, _) in slots.items()})
+
+
+def withdraw(row, task):
+    from django.utils import timezone
+    if (row.status != 'submitted' or task.current_status != 0 or not task.is_active
+            or task.started_at or task.completed_at or task.simulation_runs.exists()):
+        return False
+    now = timezone.now()
+    changed = SimcTask.objects.filter(pk=task.pk, current_status=0, is_active=True,
+        started_at=None, completed_at=None).update(current_status=5, completed_at=now, modified_time=now)
+    if changed:
+        row.status, row.updated_at = 'cancelled', now
+        row.save(update_fields=['status', 'updated_at'])
+    return bool(changed)
+
+
+def compose8(task, spec, run=None, preview=None):
+    from types import SimpleNamespace
+    from hashlib import sha256
+    from botend.services.simc_run_control import build_frozen_run_input, _output_filename
+    from botend.services.task_resolver import resolve_task
+    resolved = resolve_task(task)
+    if preview is not None:
+        resolved.simulation_params = preview
+    code, _ = build_frozen_run_input(task, run or SimpleNamespace(candidate_params={}),
+        _output_filename(run) if run else 'preview.html', enrich_hero=False, scene_strict=True, resolved=resolved)
+    compat.check_reference8_input(code, spec)
+    if run:
+        require(sha256(code.encode()).hexdigest() == run.input_hash, '八目标实际领取输入摘要变化')
+
+
+def replacement(slots, version, action, confirm):
+    from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES
+    base = Batch.objects.select_for_update().get(pk=312, key=KEY, coordinate__active=False)
+    ids = base.coordinate['ids']
+    require(base.plan == planned(slots, version) and ids.keys() == slots.keys()
+            and len(set(ids.values())) == 152, '312 原计划或节点身份变化')
+    subset = {k: v for k, v in slots.items() if v[0].scenario_id == 4}
+    require(len(subset) == 75, '非预期八目标数量')
+    prior = {k: ids[k] for k in subset}
+    rows = src.originals().select_for_update().in_bulk(prior.values())
+    require(len(rows) == 75, '旧八目标报告不全')
+    result = {}
+    locked = {}
+    for k, (r, snap, payload) in subset.items():
+        row = rows[prior[k]]
+        params = snap['simulation_params']
+        require(set(params['raid_buffs']) == set(SIMC_RAID_BUFF_VALUES)
+                and params['use_class_raid_buff'] is False and row.snapshot == snap
+                and row.signature == hash_of([snap, version, r.pk])
+                and row.selection == dict(batch=KEY, identity=version, stage='final', winner=False,
+                    baseline=r.talent_id, source=dict(agent_probe=True, original=r.pk))
+                and (row.config_id, row.profile_id, row.talent_id, row.apl_id, row.scenario_id, row.requested_by_id)
+                == (r.config_id, r.profile_id, r.talent_id, r.apl_id, 4, r.requested_by_id),
+                f'{k} 旧八目标绑定或指纹不符')
+        task = SimcTask.objects.select_for_update().get(pk=row.task_id)
+        require(task.user_id == r.requested_by_id and task.is_benchmark_task and task.mode == 'normal'
+                and task.execution_owner == SimcTask.EXECUTION_OWNER_AGENT and task.backend_id == src.BACKEND
+                and task.simulation_params == params and task.apl_version.payload == payload
+                and (task.profile_id, task.talent_string_id, task.apl_id, task.template_id)
+                == (r.profile_id, r.talent_id, r.apl_id, src.TEMPLATE)
+                and all([getattr(task, kind+'_version').resource_id, getattr(task, kind+'_version').content_hash]
+                        == bound for kind, bound in snap['resources'].items()), f'{k} 旧任务资源变化')
+        locked[row.pk] = task
+        result[k] = (r, dict(snap, simulation_params=src.sim.ptr_combat_params(params)), payload)
+        if action == 'preview':
+            compose8(task, r.config.spec_key, preview=result[k][1]['simulation_params'])
+    plan = dict(planned(result, version), replaces=prior, parent=hash_of(base.plan))
+    if action == 'withdraw':
+        require(hash_of(plan) == confirm, '请确认八目标预演摘要')
+        cancelled = [row.pk for row in rows.values() if withdraw(row, locked[row.pk])]
+        return dict(cancelled=cancelled, skipped=75-len(cancelled))
+    return result, plan
+
+
+def references(action, version, batch, confirm, *, replace=False):
+    slots = reference_plan()
+    key = compat.REFERENCE8 if replace else KEY
+    if replace:
+        replacement_plan = replacement(slots, version, action, confirm)
+        if action == 'withdraw':
+            return replacement_plan
+        slots, plan = replacement_plan
+    else:
+        require(batch and batch.pk == 312, '原批次仅支持既有312单体续办')
+        plan = planned(slots, version)
     token = hash_of(plan)
     if action == 'preview':
-        return dict(confirm=token, identity=version, slots=len(slots))
+        return dict(confirm=token, identity=version, slots=len(slots) if replace else 77)
     require(token == confirm, '请确认资料预演摘要')
     if not batch:
         require(action == 'queue', '还未投递')
-        ids = {k: submit(*args, version).pk for k, args in slots.items()}
-        batch = Batch.objects.create(key=KEY, name=KEY, plan=plan,
+        ids = {k: submit(*args, version, key).pk for k, args in slots.items()}
+        batch = Batch.objects.create(key=key, name=key, plan=plan,
                                      coordinate=dict(active=False, ids=ids, retries=[]))
     require(batch.plan == plan and batch.coordinate['ids'].keys() == slots.keys(), '资料批次变化')
     ids = batch.coordinate['ids']
-    rows = src.originals().select_for_update().filter(pk__in=ids.values()).in_bulk()
+    if not replace:
+        slots = {k: v for k, v in slots.items() if v[0].scenario_id == 3}
+        require(len(slots) == 77, '312 单体数量不符')
+    rows = src.originals().select_for_update().filter(pk__in=[ids[k] for k in slots]).in_bulk()
     counts = Counter()
     for k, (r, snap, payload) in slots.items():
         row = rows[ids[k]]
-        require(row.selection['source']['original'] == r.pk and row.selection['identity'] == version
-                and row.selection['batch'] == KEY and not row.selection['winner'] and row.snapshot == snap
+        require(row.requested_by_id == r.requested_by_id and row.signature == hash_of([snap, version, r.pk])
+                and row.selection['source']['original'] == r.pk and row.selection['identity'] == version
+                and row.selection['batch'] == key and not row.selection['winner'] and row.snapshot == snap
                 and (row.config_id, row.profile_id, row.talent_id, row.apl_id, row.scenario_id)
                 == (r.config_id, r.profile_id, r.talent_id, r.apl_id, r.scenario_id), f'{k} 暂存绑定不符')
         if action == 'retry' and row.status in ('failed', 'cancelled'):
             require(not row.task.simulation_runs.filter(status='running').exists(), '任务仍在执行')
             batch.coordinate['retries'].append(row.pk)
-            row = submit(r, snap, payload, version)
+            row = submit(r, snap, payload, version, key)
             ids[k] = row.pk
         if action == 'verify':
             task = row.task
+            if replace:
+                run = task.simulation_runs.filter(status='completed').first()
+                require(run, f'{k} 尚无完成的执行')
+                compose8(task, r.config.spec_key, run)
             require(src.scenes.score(src.Result.objects.filter(pk=row.pk), version, snap, agent_probe=True)
                     and task.apl_version.payload == payload and task.simulation_params == snap['simulation_params']
                     and task.artifacts.filter(artifact_type='html_report', run__task=task, run__status='completed',
@@ -130,7 +225,7 @@ def references(action, version, batch, confirm):
         counts[row.status] += 1
     if action == 'retry':
         batch.save(update_fields=['coordinate'])
-    return dict(counts=dict(counts), confirm=token, ids=ids, verified=action == 'verify')
+    return dict(counts=dict(counts), confirm=token, ids={k: ids[k] for k in slots}, verified=action == 'verify')
 
 
 def trinkets(action, version, batch, confirm):
@@ -206,27 +301,34 @@ class Command(BaseCommand):
     help = '新版暂存重算，资料与饰品分开确认，不切换公开索引'
 
     def add_arguments(self, parser):
-        parser.add_argument('scope', choices=['reference', 'trinket'])
-        parser.add_argument('action', choices=['preview', 'queue', 'retry', 'verify', 'status'])
+        parser.add_argument('scope', choices=['reference', 'reference8', 'trinket'])
+        parser.add_argument('action', choices=['preview', 'queue', 'retry', 'verify', 'status', 'withdraw'])
         parser.add_argument('--confirm', default='')
 
     def handle(self, scope, action, confirm='', **kwargs):
-        key = KEY if scope == 'reference' else panel.NEXT
+        key = {'reference': KEY, 'reference8': compat.REFERENCE8, 'trinket': panel.NEXT}[scope]
+        if action == 'withdraw' and scope != 'reference8':
+            raise CommandError('仅可撤回312旧八目标未领取任务')
         try:
             with acquire_simc_heavy_job_lock(), transaction.atomic():
                 batch = Batch.objects.select_for_update().filter(key=key).first()
                 if action == 'status':
                     require(batch, '未投递')
                     ids = batch.coordinate['ids']
-                    result = dict(confirm=hash_of(batch.plan), identity=batch.plan['identity'], ids=ids)
                     if scope == 'reference':
+                        ids = {k: v for k, v in ids.items() if
+                               batch.plan['originals'][k][-1]['simulation_params']['desired_targets'] == 1}
+                    result = dict(confirm=hash_of(batch.plan), identity=batch.plan['identity'], ids=ids)
+                    if scope != 'trinket':
                         result['counts'] = dict(Counter(src.Result.objects.filter(
                             pk__in=ids.values()).values_list('status', flat=True)))
                     else:
                         result['status'] = panel.Execution.objects.get(pk=ids[-1]).status
                 else:
-                    fn = references if scope == 'reference' else trinkets
-                    result = fn(action, identity(), batch, confirm)
+                    if scope == 'trinket':
+                        result = trinkets(action, identity(), batch, confirm)
+                    else:
+                        result = references(action, identity(), batch, confirm, replace=scope == 'reference8')
                 self.stdout.write(str(result))
         except (ValueError, KeyError, SimcHeavyJobLockBusy) as exc:
             raise CommandError(str(exc)) from exc

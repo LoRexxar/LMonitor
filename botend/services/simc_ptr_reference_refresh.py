@@ -37,7 +37,8 @@ def scene_params(params):
         result['raid_buffs'] = [buff for buff in SIMC_RAID_BUFF_VALUES if buff in buffs]
     options = [v for v in params.get('extra_options', []) if v not in ('force_current_tier_4pc', PTR_REFERENCE_4PC)]
     result['extra_options'] = [*options, PTR_REFERENCE_4PC]
-    return result
+    from .simc_reference_simulations import ptr_combat_params
+    return ptr_combat_params(result)
 
 
 def variants_for(ids):

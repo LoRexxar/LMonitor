@@ -200,6 +200,9 @@ class ScenarioForm(forms.ModelForm):
             else:
                 buffs.discard('bloodlust')
             params['raid_buffs'] = [buff for buff in SIMC_RAID_BUFF_VALUES if buff in buffs]
+            if self.instance.settings.use_ptr:
+                from botend.services.simc_reference_simulations import ptr_combat_params
+                params = ptr_combat_params(params)
             self.instance.simulation_params = params
             try:
                 scenario_simulation_params(self.instance)
@@ -209,6 +212,12 @@ class ScenarioForm(forms.ModelForm):
 
 
 class ScenarioFormSet(forms.BaseInlineFormSet):
+    def _construct_form(self, i, **kwargs):
+        form = super()._construct_form(i, **kwargs)
+        # 新增行在 clean 前也需要分支身份，父设置可能尚未入库。
+        form.instance.settings = self.instance
+        return form
+
     def clean(self):
         super().clean()
         if any(self.errors):

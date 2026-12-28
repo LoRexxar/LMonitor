@@ -68,6 +68,104 @@ class SceneSelectionTests(TestCase):
         SimcTask.objects.filter(pk=result.task_id).update(current_status=2)
         self.assertFalse(current.in_flight(self.backend))
 
+    def test_ptr_eight_target_policy_and_old_snapshot(self):
+        from botend.dashboard.simc_reference_results import ScenarioForm
+        from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES, PTR_REFERENCE_4PC
+        from botend.services.simc_ptr_reference_refresh import scene_params
+        self.prepare_ptr()
+        eight = self.config.settings.scenarios.last()
+        old = dict(desired_targets=8, max_time=120, iterations=10000, raid_buffs=list(SIMC_RAID_BUFF_VALUES),
+                   use_class_raid_buff=False, extra_options=[PTR_REFERENCE_4PC], vary_combat_length=0)
+        eight.simulation_params = old
+        eight.save()
+        expected = dict(old, raid_buffs=['bloodlust'], use_class_raid_buff=True)
+        self.assertEqual(scene_params(old), expected)
+        self.assertEqual(scenes.sim.ptr_combat_params(dict(old, max_time=90)), dict(old, max_time=90))
+        self.assertEqual(scenes.sim.execution_params(self.scene), scenes.sim.scenario_simulation_params(self.scene))
+        args = self.config, self.profile, self.talent, self.apl, eight
+        before = scenes.sim.snapshot(*args)
+        self.assertEqual(before['simulation_params']['raid_buffs'], old['raid_buffs'])
+        self.assertEqual(scenes.sim.scenario_for_snapshot(self.config, before), eight)
+        self.assertEqual(scenes.sim.execution_snapshot(*args)['simulation_params'], dict(expected, fight_style='Patchwerk'))
+        form = ScenarioForm(dict(name='八目标', desired_targets=8, max_time=120, iterations=10000,
+                                 is_enabled=True), instance=eight)
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.instance.simulation_params, expected)
+        eight.refresh_from_db()
+        self.assertEqual(eight.simulation_params, old)
+
+    def test_ptr_eight_target_replacement(self):
+        from botend.management.commands import rerun_simc_5ed as stage
+        from botend.services import simc_5ed as current
+        from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES, PTR_REFERENCE_4PC
+        from copy import copy
+        self.talent.talent = 'C' * 60
+        self.talent.save()
+        self.prepare_ptr()
+        self.template.content = Path('LMonitor/simc_template.txt').read_text(encoding='utf-8')
+        self.template.save()
+        eight = self.config.settings.scenarios.last()
+        eight.simulation_params = dict(desired_targets=8, max_time=120, iterations=10000,
+            raid_buffs=list(SIMC_RAID_BUFF_VALUES), use_class_raid_buff=False, extra_options=[PTR_REFERENCE_4PC])
+        eight.save()
+        version = dict(self.version, agent=13, revision=current.REV, patch=current.PATCH, ptr=True)
+        payload = current.tasks._build_apl_payload(self.apl, self.talent)
+        args = self.config, self.profile, self.talent, self.apl
+        snap = scenes.sim.snapshot(*args, eight)
+        single = scenes.sim.snapshot(*args, self.scene)
+        src = scenes.Result(config=self.config, profile=self.profile, talent=self.talent,
+                            apl=self.apl, requested_by_id=self.user.pk, signature='0' * 64)
+        slots, ids = {}, {}
+        with patch.multiple(stage.src, BACKEND=self.backend.pk, TEMPLATE=self.template.pk), patch.object(
+                current.tasks, 'current_validation_identity', return_value=(self.backend.current_version, self.backend.game_build)):
+            for i in range(152):
+                r = copy(src)
+                r.pk = 10000 + i
+                r.scenario = eight if i < 75 else self.scene
+                frozen = snap if i < 75 else single
+                slots[str(r.pk)] = (r, frozen, payload)
+                ids[str(r.pk)] = stage.submit(r, frozen, payload, version).pk
+            parent = scenes.SimcSceneBatch.objects.create(pk=312, key=stage.KEY, name='旧批',
+                plan=stage.planned(slots, version), coordinate=dict(active=False, ids=ids, retries=[]))
+            rows = list(stage.src.originals().filter(pk__in=ids.values()).order_by('pk'))
+            SimcTask.objects.filter(pk=rows[0].task_id).update(current_status=1)
+            SimulationRun.objects.create(task=rows[1].task, sequence=1, status='pending')
+            SimcTask.objects.filter(pk=rows[2].task_id).update(current_status=2)
+            with patch.object(stage, 'reference_plan', return_value=slots):
+                def run(action, token='', batch=None):
+                    return stage.references(action, version, batch, token, replace=True)
+                token = run('preview')['confirm']
+                with self.assertRaises(ValueError):
+                    run('withdraw', 'wrong')
+                self.assertEqual(len(run('withdraw', token)['cancelled']), 72)
+                self.assertFalse(run('withdraw', token)['cancelled'])
+                self.assertEqual(stage.references('retry', version, parent, stage.hash_of(parent.plan))['counts'],
+                                 {'submitted': 77})
+                queued = run('queue', token)
+                self.assertEqual(len(queued['ids']), 75)
+                new = scenes.SimcSceneBatch.objects.get(key=current.REFERENCE8)
+                self.assertEqual(queued, run('queue', token, new))
+                first = stage.src.originals().get(pk=next(iter(queued['ids'].values())))
+                self.assertEqual(first.task.simulation_params, scenes.sim.ptr_combat_params(snap['simulation_params']))
+                from botend.services.simc_run_control import build_frozen_run_input, _output_filename
+                from hashlib import sha256
+                run8 = SimulationRun.objects.create(task=first.task, sequence=1, status='completed')
+                code, _ = build_frozen_run_input(first.task, run8, _output_filename(run8),
+                                                 enrich_hero=False, scene_strict=True)
+                self.assertIn('override.battle_shout=1', code)
+                self.assertIn('override.bloodlust=1', code)
+                self.assertEqual(code.count('override.'), 11)
+                self.assertIn('set_bonus=midnight_season_3_4pc=1', code)
+                with self.assertRaises(ValueError):
+                    current.check_reference8_input(code, 'warlock_destruction')
+                with self.assertRaises(ValueError):
+                    stage.compose8(first.task, 'warrior_fury', run8)
+                run8.input_hash = sha256(code.encode()).hexdigest()
+                stage.compose8(first.task, 'warrior_fury', run8)
+                self.assertFalse(set(queued['ids'].values()) & set(ids.values()))
+                self.assertEqual(SimcTask.objects.filter(current_status=5).count(), 72)
+                self.assertTrue(stage.src.originals().filter(pk=rows[0].pk, snapshot=snap).exists())
+
     def test_release_71601_manifest(self):
         from botend.services import simc_release_71601 as release
         items = release.manifest()

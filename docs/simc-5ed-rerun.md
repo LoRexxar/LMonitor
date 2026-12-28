@@ -1,5 +1,24 @@
 # PTR 71601 暂存重算
 
+## 312 分场纠正
+
+原 reference 命令仅续办 312 的 77 个单体，原确认摘要不变。禁止再投旧八目标。先核旧 152 仍为当前榜，312 处于未发布状态，13 号身份未变。不要先保存或刷新中央场景。用下列专用命令预演，核对 75 个八目标及节点身份，A8 取此次 preview 的 confirm。
+
+```sh
+python manage.py rerun_simc_5ed reference8 preview
+python manage.py rerun_simc_5ed reference8 withdraw --confirm "$A8"
+python manage.py rerun_simc_5ed reference8 queue --confirm "$A8"
+python manage.py rerun_simc_5ed reference8 status
+python manage.py rerun_simc_5ed reference8 retry --confirm "$A8"
+python manage.py rerun_simc_5ed reference8 verify --confirm "$A8"
+```
+
+withdraw 在事务中仅将原 312 已核八目标里仍待领取、从未开始、没有任何 Run 的任务标为取消并同步关联记录。返回旧报告编号及跳过数。没有可撤回项也可继续。其余旧任务保留，全部旧八目标排除在新验收之外。新批沿用原资源、署名和修订动作，只替换团辅两字段。预演、首次派发、领取及验收核对实际输入，验收还比对 Run 输入摘要。重试仅用于失败或取消项。
+
+切换需另行审核。两份 verify 均通过后，按原公开报告号拼合 77 与 75 的互斥映射，复核共 152 和同一节点身份。后续切换须在同一事务内核旧索引、归档权限、场景和新版动作摘要，切换八目标中央参数及对应排名指针，保留原档案和可恢复的旧场景、旧索引。不得只修改中央参数或直接标 winner。本命令不执行切换。切换前若停止，保留暂存及当前公开榜，不将旧八目标补回。
+
+## 原单体续办与独立饰品批次
+
 先执行内核核验与切换，核实 13 号维护完成、二进制实测摘要、修订 5ed15ac26a4bc46af5a8047d27c13142d4461f63、原生补丁 1bcc527b7296b5d8497e66caa929645283bd44f7cf2f09910d29505dbcd5c49d 和 PTR 构建 12.2.0.71601。不能用开发机摘要代填。下面两组分别预演、核准，确认值绑定节点实测与输入。
 
 ```sh

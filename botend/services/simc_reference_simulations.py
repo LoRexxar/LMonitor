@@ -77,6 +77,8 @@ def initialize_settings(*, use_ptr=False):
             params = dict(desired_targets=target, max_time=duration, iterations=10000)
             if target > 1:
                 params['raid_buffs'] = ['bloodlust']
+            if use_ptr:
+                params = ptr_combat_params(params)
             SimcReferenceSimulationScenario.objects.create(settings=settings,
                 name=f'{target} 目标 · {duration} 秒', display_order=order,
                 simulation_params=params)
@@ -104,6 +106,25 @@ def validate_settings(config):
 def active_scenarios(config):
     """Ordered enabled scenarios owned by this config's central settings."""
     return list(config.settings.scenarios.filter(is_enabled=True).order_by('display_order', 'pk'))
+
+
+def ptr_combat_params(params):
+    # 只约束专精资料新输入。历史场景、索引和报告仍按保存的完整参数校验。
+    if (params.get('desired_targets'), params.get('max_time')) == (8, 120):
+        return dict(params, raid_buffs=['bloodlust'], use_class_raid_buff=True)
+    return params
+
+
+def execution_params(scene):
+    params = scenario_simulation_params(scene)
+    return ptr_combat_params(params) if scene.settings.use_ptr else params
+
+
+def execution_snapshot(config, profile, talent, apl, scene, **kwargs):
+    frozen = snapshot(config, profile, talent, apl, scene, **kwargs)
+    if config.use_ptr:
+        frozen['simulation_params'] = ptr_combat_params(frozen['simulation_params'])
+    return frozen
 
 
 def scenario_simulation_params(scenario):
@@ -259,7 +280,7 @@ def enqueue_configs(config_ids, user_id, *, force=False, combination=None, scena
                     continue
                 profile, talent, apl = profiles.get(profile_id), talents.get(talent_id), apls.get(apl_id)
                 try:
-                    snapshots = [(scene, snapshot(config, profile, talent, apl, scene))
+                    snapshots = [(scene, execution_snapshot(config, profile, talent, apl, scene))
                                  for scene in scenes]
                 except ValueError as exc:
                     result['errors'].append(f'{getattr(profile, "name", profile_id)} / {getattr(talent, "name", talent_id)}：{exc}')
@@ -291,7 +312,7 @@ def _fail(row_id, message, *, claim=None):
 
 def dispatch_snapshot(config, row, scene):
     if not row.selection:
-        return snapshot(config, row.profile, row.talent, row.apl, scene)
+        return execution_snapshot(config, row.profile, row.talent, row.apl, scene)
     from botend.services.simc_scene_selection import candidate_snapshot, identity, same_engine
     pinned = row.selection['identity']
     if not same_engine(pinned, identity(config, pinned['agent'])):

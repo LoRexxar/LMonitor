@@ -100,14 +100,30 @@ def public_bindings(native=None):
     return proof
 
 REFERENCE = 'reference-71601-5ed15ac'
+REFERENCE8 = 'reference-71601-5ed15ac-bloodlust8'
 TRINKETS = 'trinket34-71601-5ed15ac'
+
+
+def check_reference8_input(code, spec):
+    from .simc_composer import SIMC_CLASS_RAID_BUFFS, SIMC_RAID_BUFF_VALUES
+    enabled = {'bloodlust', *SIMC_CLASS_RAID_BUFFS.get(spec.split('_')[0], ())}
+    expected = {f'override.{name}': str(int(name in enabled)) for name in SIMC_RAID_BUFF_VALUES}
+    expected.update(optimal_raid='0', desired_targets='8', max_time='120', iterations='10000')
+    fields = {}
+    for line in code.splitlines():
+        key, sep, value = line.partition('=')
+        key = key.strip().lower()
+        if sep and (key in expected or key.startswith('override.')):
+            fields.setdefault(key, []).append(value.strip())
+    if fields != {k: [v] for k, v in expected.items()}:
+        raise ValueError(f'{spec} 八目标实际指令与嗜血和职业团辅不符')
 
 
 def in_flight(backend):
     """只看本批当前成员的未终结任务，历史失败、等待复核或验收不阻挡维护。"""
     if backend.current_version != REV:
         return False
-    records = SimcSceneBatch.objects.filter(key__in=[REFERENCE, TRINKETS])
+    records = SimcSceneBatch.objects.filter(key__in=[REFERENCE, REFERENCE8, TRINKETS])
     for batch in records:
         identity = batch.plan['identity']
         if identity.get('revision') != REV or identity.get('patch') != PATCH or identity.get('agent') != 13:
@@ -115,9 +131,9 @@ def in_flight(backend):
         pending = tasks.SimcTask.objects.filter(backend=backend, current_status__in=[0, 1], is_active=True,
             execution_owner=tasks.SimcTask.EXECUTION_OWNER_AGENT, is_benchmark_task=True)
         ids = batch.coordinate['ids']
-        if batch.key == REFERENCE:
+        if batch.key in (REFERENCE, REFERENCE8):
             pending = pending.filter(reference_simulation__pk__in=list(ids.values()),
-                reference_simulation__status='submitted', reference_simulation__selection__batch=REFERENCE)
+                reference_simulation__status='submitted', reference_simulation__selection__batch=batch.key)
         else:
             pending = pending.filter(benchmark_case__execution_id__in=ids,
                 benchmark_case__execution__completed_at__isnull=True, mode_params__trinket34__revision=REV)

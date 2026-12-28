@@ -117,7 +117,7 @@ def candidate_snapshot(config, profile, talent, apl, scene, baseline, stage, age
     if agent_probe:
         # 只从公开原方案取得已授权的同树 APL 变体，候选本身不取得选择权限。
         base = SimcTalentString.objects.get(pk=baseline)
-        frozen = sim.snapshot(config, profile, base, apl, scene)
+        frozen = sim.execution_snapshot(config, profile, base, apl, scene)
         prefix = SimcTalentString.SCENE_PREFIXES[int(config.use_ptr)]
         key = prefix + str(apl.pk) + ':' + sha256(talent.talent.encode()).hexdigest()
         if (not talent.is_system or not talent.is_active or talent.owner_user_id is not None
@@ -147,7 +147,7 @@ def candidate_snapshot(config, profile, talent, apl, scene, baseline, stage, age
                 profiles=profile, talents=baseline, apls=apl).exists():
             raise ValueError('原方案已撤回')
         scope = dict(profiles=[profile.pk], talents=[talent.pk], apls=[apl.pk])
-    frozen = sim.snapshot(config, profile, talent, apl, scene, published_resources=scope)
+    frozen = sim.execution_snapshot(config, profile, talent, apl, scene, published_resources=scope)
     if stage == 'screen':
         frozen['simulation_params']['iterations'] = 1500
     return frozen
@@ -165,7 +165,7 @@ def validation_input(config, profile, code, content, scene):
     resolved = SimpleNamespace(
         profile_payload=sim.tasks._build_profile_payload(profile), talent_payload={'talent': code},
         resource_metadata={'profile': {'spec': config.spec_key}}, template_content=config.template.content,
-        apl_content=content, simulation_params=dict(sim.scenario_simulation_params(scene), iterations=2))
+        apl_content=content, simulation_params=dict(sim.execution_params(scene), iterations=2))
     body, _ = build_frozen_run_input(SimpleNamespace(user_id=None), SimpleNamespace(candidate_params={}),
                                      output_filename='validation.html', resolved=resolved, enrich_hero=False)
     return '\n'.join(line for line in body.splitlines() if not line.startswith(('html=', 'json2=', 'threads='))) + (
@@ -445,7 +445,7 @@ def advance(config_id, scene_id, profile_id, apl_id, baseline, *, action='previe
             return dict(status='已撤回', results=ids)
     config = Config.objects.select_related('settings__backend', 'settings__template').get(pk=config_id)
     scene = config.settings.scenarios.get(pk=scene_id, is_enabled=True)
-    params = sim.scenario_simulation_params(scene)
+    params = sim.execution_params(scene)
     if params['desired_targets'] < 1 or params['iterations'] != 10000:
         raise ValueError('场景必须为 10000 次且至少有一个目标')
     saved = SimcSceneBatch.objects.filter(key=key).first()
@@ -467,7 +467,7 @@ def advance(config_id, scene_id, profile_id, apl_id, baseline, *, action='previe
         profile, apl, base = pub.profiles.get(pk=profile_id), pub.apls.get(pk=apl_id), pub.talents.get(pk=baseline)
         if base.default_apl_id not in (None, apl.pk):
             raise ValueError('原方案已绑定其他 APL')
-        original = sim.snapshot(config, profile, base, apl, scene)
+        original = sim.execution_snapshot(config, profile, base, apl, scene)
         warnings = []
         if version['revision'] != version['backend']:
             warnings.append(f"执行节点 {version['agent']} 使用 {version['revision']}，后台为 {version['backend']}")
@@ -487,7 +487,7 @@ def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, 
     slot = Result.objects.filter(config=config, scenario_id=scene_id, profile_id=profile_id,
                                  apl_id=apl_id, selection__winner=True)
     scene = config.settings.scenarios.select_for_update().get(pk=scene_id, is_enabled=True)
-    params = sim.scenario_simulation_params(scene)
+    params = sim.execution_params(scene)
     targets = params['desired_targets']
     if (targets < 1 or params['iterations'] != 10000
             or sim.scenario_for_snapshot(config, {'simulation_params': params}) != scene):
@@ -499,7 +499,7 @@ def _advance_locked(coordinate, batch, key, version, prepared, action, user_id, 
     base = pub.talents.select_for_update().get(pk=baseline)
     if base.default_apl_id not in (None, apl.pk):
         raise ValueError('原方案已绑定其他 APL')
-    current = sim.snapshot(config, profile, base, apl, scene)
+    current = sim.execution_snapshot(config, profile, base, apl, scene)
     frozen_batch = SimcSceneBatch.objects.select_for_update().filter(key=key).first()
     if frozen_batch:
         plan = frozen_batch.plan

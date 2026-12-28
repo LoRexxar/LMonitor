@@ -130,7 +130,7 @@ class PtrPanelTests(TestCase):
             if params['desired_targets'] != 1:
                 self.assertEqual((params['desired_targets'], params['max_time']), (8, 120))
             for buff in SIMC_RAID_BUFF_VALUES:
-                enabled = params['desired_targets'] == 1 or buff == 'bloodlust'
+                enabled = params['desired_targets'] == 1 or buff in ('bloodlust', 'battle_shout')
                 self.assertIn(f"override.{buff}={int(enabled)}", code.splitlines())
             if row.talent_id != talents[61].pk:
                 self.assertNotEqual(row.talent_id, talents[60].pk)
