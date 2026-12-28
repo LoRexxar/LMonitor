@@ -1519,7 +1519,7 @@ export function mount(host, {
 
   const ready = (async () => {
     try {
-      const binKey = `${boss.k}-${journalDifficulty}.bin?v=7`;
+      const binKey = `${boss.k}-${journalDifficulty}.bin?v=8`;
       onProgress?.('正在加载 12.2 团本三维轨迹…');
       const res = await fetch(new URL(binKey, import.meta.url), { signal });
       if (!res.ok) throw new Error(`轨迹读取失败 (${res.status})`);
