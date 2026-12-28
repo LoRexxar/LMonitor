@@ -1,0 +1,460 @@
+diff --git a/engine/player/unique_gear_midnight.cpp b/engine/player/unique_gear_midnight.cpp
+--- a/engine/player/unique_gear_midnight.cpp
++++ b/engine/player/unique_gear_midnight.cpp
+@@ -6317,6 +6317,112 @@
+                            ->set_stat_from_effect( idx, effect.driver()->effectN( 1 ).average( effect ) );
+ 
+   new dbc_proc_callback_t( effect.player, effect );
++}
++
++// Luminescent Phoenixblade: data-driven, single-enemy model.
++// 1310252 Driver; 1310255 Damage (E1); 1310258 Heal (E2).
++void luminescent_phoenixblade( special_effect_t& effect )
++{
++  if ( effect.player->sim->target_list.size() > 1 )
++    throw std::runtime_error( "Luminescent Phoenixblade currently supports single-enemy simulations only." );
++
++  effect.player->sim->error( UNVERIFIED_IMPLEMENTATION,
++    "Luminescent Phoenixblade: one active enemy and self as the modeled healing target. "
++    "Self-heal source eligibility, server-side filters, shared proc opportunity pool and local child-spell "
++    "recursion exclusion are modeled from client data and engine conventions, not verified in game." );
++
++  auto damage = create_proc_action<generic_proc_t>( "luminescent_phoenixblade_damage", effect, 1310255 );
++  damage->base_dd_min = damage->base_dd_max = effect.driver()->effectN( 1 ).average( effect );
++
++  auto heal = create_proc_action<generic_heal_t>( "luminescent_phoenixblade_heal", effect, 1310258 );
++  heal->base_dd_min = heal->base_dd_max = effect.driver()->effectN( 2 ).average( effect );
++
++  // Dispatch both children explicitly. A harmful effect.execute_action would reject friendly
++  // sources in the standard callback before the healing-source -> damage branch can run.
++  // These switches disable only implicit action/buff creation, NOT the children's callbacks.
++  effect.action_disabled = true;
++  effect.buff_disabled = true;
++
++  struct phoenixblade_cb_t : public dbc_proc_callback_t
++  {
++    action_t* damage;
++    action_t* heal;
++
++    phoenixblade_cb_t( const special_effect_t& e, action_t* d, action_t* h )
++      : dbc_proc_callback_t( e.item, e ), damage( d ), heal( h )
++    {}
++
++    player_t* unique_enemy() const
++    {
++      // Fail closed outside the supported model, rather than publishing a false zero proc gain.
++      const auto& targets = listener->sim->target_non_sleeping_list;
++      if ( targets.size() > 1 )
++        throw std::runtime_error( "Luminescent Phoenixblade currently supports single-enemy simulations only." );
++      if ( listener->is_enemy() || listener->is_sleeping() || targets.size() != 1 )
++        return nullptr;
++
++      auto enemy = targets[ 0 ];
++      return enemy && enemy->is_enemy() && !enemy->is_sleeping() ? enemy : nullptr;
++    }
++
++    action_t* reverse_action( player_t* source_target, action_state_t* state ) const
++    {
++      if ( !state || !state->action || !source_target || state->target != source_target ||
++           source_target->is_sleeping() || state->action->player != listener )
++        return nullptr;
++
++      // Local anti-recursion assumption: reject only this driver's two children.
++      // This is NOT a measured game rule. Do not disable their callbacks to other effects.
++      const auto source_id = state->action->data().id();
++      if ( source_id == 1310255 || source_id == 1310258 )
++        return nullptr;
++
++      // Require an amount-bearing direct damage/heal result; ordinary helpful auras are not heals.
++      // impact_proc_type2 uses result_total, so fully overhealed hits remain eligible.
++      // Do not widen the original proc mask to periodic events or invent an effective-heal gate.
++      if ( state->impact_proc_type2() == PROC2_INVALID )
++        return nullptr;
++
++      auto enemy = unique_enemy();
++      if ( !enemy )
++        return nullptr;
++
++      if ( state->result_type == result_amount_type::HEAL_DIRECT && source_target == listener )
++        return damage;
++      if ( state->result_type == result_amount_type::DMG_DIRECT && source_target == enemy )
++        return heal;
++      return nullptr;
++    }
++
++    void trigger( const proc_data_t& source_data, player_t* target, action_state_t* state,
++                  proc_trigger_type_e type ) override
++    {
++      // Scope/state/result/recursion checks run BEFORE roll and its shared RPPM bookkeeping.
++      if ( !reverse_action( target, state ) )
++        return;
++
++      // Preserve standard ICD, weapon, proc-source and suppression checks, then native roll.
++      // In particular, never use trigger_fn_type::TRIGGER to replace these checks.
++      dbc_proc_callback_t::trigger( source_data, target, state, type );
++    }
++
++    void execute( const spell_data_t*, player_t* target, action_state_t* state ) override
++    {
++      // The base callback queues a proc_event_t: recheck validity after that event boundary.
++      // No reroll/refund is invented if a source/destination dies or leaves the modeled scope.
++      auto action = reverse_action( target, state );
++      if ( !action )
++        return;
++
++      auto destination = action == damage ? unique_enemy() : listener;
++      if ( destination && !destination->is_sleeping() )
++        action->execute_on_target( destination );
++    }
++  };
++
++  // One callback/shared native RPPM pool is a modeling assumption. Keep driver RPPM,
++  // scale, ICD, proc_flags and proc_flags2 untouched; do not add a second chance pool.
++  new phoenixblade_cb_t( effect, damage, heal );
+ }
+ 
+ }  // namespace weapons
+@@ -7818,6 +7924,7 @@
+   register_special_effect( 1291718, bite_of_zuljan::venomfang );
+   set_min_version( "12.1.5" );
+   register_special_effect( 1309762, weapons::lights_justice );
++  register_special_effect( 1310252, weapons::luminescent_phoenixblade );  // UNVERIFIED source/target rules
+   set_min_version( "12.2.0" );
+   register_special_effect( 1318080, DISABLED_EFFECT ); // Midnight's Edge Passive
+   register_special_effect( 1318086, weapons::midnights_edge, true );  // Midnight's Edge Active
+diff --git a/engine/class_modules/apl/warlock.cpp b/engine/class_modules/apl/warlock.cpp
+--- a/engine/class_modules/apl/warlock.cpp
++++ b/engine/class_modules/apl/warlock.cpp
+@@ -400,7 +400,10 @@
+   aoe_dia->add_action( "havoc,target_if=min:((-target.time_to_die)<?-15)+dot.immolate.remains+99*(self.target=target),if=(!cooldown.summon_infernal.up|!talent.summon_infernal)&target.time_to_die>8|time<5" );
+   aoe_dia->add_action( "infernal_bolt,if=soul_shard<3" );
+   aoe_dia->add_action( "chaos_bolt,if=active_enemies<=2&variable.ritual_length>4" );
+-  aoe_dia->add_action( "soul_fire,target_if=min:(dot.immolate.remains+100*debuff.havoc.remains),if=soul_shard<4&(talent.avatar_of_destruction&active_enemies<=10|active_enemies<=5)" );
++  if ( p->sim->dbc->wowv() < wowv_t( 12, 2, 0 ) )
++    aoe_dia->add_action( "soul_fire,target_if=min:(dot.immolate.remains+100*debuff.havoc.remains),if=soul_shard<4&(talent.avatar_of_destruction&active_enemies<=10|active_enemies<=5)" );
++  else
++    aoe_dia->add_action( "soul_fire,target_if=min:(dot.immolate.remains+100*debuff.havoc.remains),if=soul_shard<4&((talent.avatar_of_destruction|set_bonus.mid3_2pc)&active_enemies<=10|active_enemies<=5)" );
+   aoe_dia->add_action( "immolate,target_if=min:dot.immolate.remains+99*debuff.havoc.remains,if=dot.immolate.refreshable&(!talent.cataclysm.enabled|cooldown.cataclysm.remains>dot.immolate.remains)&active_dot.immolate<=5&!talent.cataclysm&target.time_to_die>18" );
+   aoe_dia->add_action( "conflagrate,target_if=max:(dot.immolate.remains-99*debuff.havoc.remains),if=buff.backdraft.stack<2|!talent.backdraft" );
+   aoe_dia->add_action( "incinerate" );
+diff --git a/engine/class_modules/sc_druid.cpp b/engine/class_modules/sc_druid.cpp
+--- a/engine/class_modules/sc_druid.cpp
++++ b/engine/class_modules/sc_druid.cpp
+@@ -541,6 +541,8 @@
+   player_t* stellar_amplification_target;
+   moon_stage_e moon_stage;
+   // Feral
++  double void_slash_energy = 0;
++  double energy_per_slash = 0;
+   timespan_t halazzis_fury_duration;  // mid2 2pc
+   // Guardian
+   player_t* red_moon_target;  // lunar wrath hits most recent rm target
+@@ -651,6 +653,7 @@
+     action_t* bloodseeker_vines_implant;
+     action_t* boundless_moonlight_heal;
+     action_t* bursting_growth;
++    action_t* void_shrouded_claws = nullptr;
+     action_t* dream_burst;
+     action_t* rampancy;
+     action_t* star_cascade;
+@@ -821,6 +824,8 @@
+     buff_t* blooming_infusion_heal_counter;
+     buff_t* boundless_moonlight_heal;
+     buff_t* cenarius_might;
++    buff_t* void_slash;
++    buff_t* void_shrouded_claws;
+     buff_t* dream_burst;
+     buff_t* harmony_of_the_grove;
+     buff_t* implant;
+@@ -1372,6 +1377,27 @@
+   std::string default_rune() const override;
+   std::string default_temporary_enchant() const override;
+   void invalidate_cache( cache_e ) override;
++  void grant_void_slash()
++  {
++    buff.void_slash->trigger();
++    buff.void_shrouded_claws->trigger();
++  }
++
++  double resource_loss( resource_e type, double amount, gain_t* source = nullptr, action_t* action = nullptr ) override
++  {
++    const double spent = player_t::resource_loss( type, amount, source, action );
++    if ( type == RESOURCE_ENERGY && energy_per_slash > 0 )
++    {
++      void_slash_energy += spent;
++      while ( void_slash_energy >= energy_per_slash )
++      {
++        void_slash_energy -= energy_per_slash;
++        grant_void_slash();
++      }
++    }
++    return spent;
++  }
++
+   void reset() override;
+   void precombat_init() override;
+   void combat_begin() override;
+@@ -2833,6 +2859,19 @@
+     }
+   }
+
++  void assess_damage( result_amount_type type, action_state_t* s ) override
++  {
++    base_t::assess_damage( type, s );
++    if ( p()->active.void_shrouded_claws && s->result_amount > 0 && p()->buff.void_shrouded_claws->check() &&
++         ( data().mechanic() == MECHANIC_BLEED || range::any_of( data().effects(), []( const auto& e ) {
++             return e.mechanic() == MECHANIC_BLEED;
++           } ) ) )
++    {
++      const auto pct = p()->buff.void_shrouded_claws->data().effectN( 1 ).percent();
++      p()->active.void_shrouded_claws->execute_on_target( s->target, s->result_amount * pct );
++    }
++  }
++
+   void impact( action_state_t* s ) override
+   {
+     base_t::impact( s );
+@@ -4850,6 +4889,9 @@
+                                   trigger_wildpower_surge_t<DRUID_FERAL,
+                                   cp_generator_t>>
+ {
++  swipe_cat_t* slash = nullptr;
++  action_t* shadow = nullptr;
++
+   DRUID_ABILITY( swipe_cat_t, base_t, "swipe_cat", p->apply_override( p->talent.swipe, p->spec.cat_form_override ) )
+   {
+     aoe = -1;
+@@ -4858,10 +4900,40 @@
+     if ( p->talent.merciless_claws.ok() )
+       bleed_mul = p->talent.merciless_claws->effectN( 1 ).percent();
+
+-    if ( p->specialization() == DRUID_FERAL )
++    if ( id == 1326642 )
++    {
++      background = not_a_proc = true;
++      shadow = p->get_secondary_action<cat_attack_t>( "void_slash_shadow", p, p->find_spell( 1326790 ) );
++      shadow->background = shadow->split_aoe_damage = true;
++      shadow->aoe = -1;
++      add_child( shadow );
++    }
++    else if ( p->specialization() == DRUID_FERAL )
++    {
+       name_str_reporting = "swipe";
++      if ( p->sets->has_set_bonus( DRUID_FERAL, MID3, B2 ) )
++        slash = p->get_secondary_action<swipe_cat_t, false>( "void_slash", p->find_spell( 1326642 ) );
++    }
+     else
+       name_str_reporting = "Cat";
++  }
++
++  double cost() const override
++  {
++    return slash && p()->buff.void_slash->check() ? slash->cost() : base_t::cost();
++  }
++
++  void execute() override
++  {
++    if ( slash && p()->buff.void_slash->check() )
++    {
++      p()->buff.void_slash->decrement();
++      slash->execute_on_target( target );
++      return;
++    }
++    base_t::execute();
++    if ( shadow && hit_any_target )
++      shadow->execute_on_target( target );
+   }
+ };
+
+@@ -4880,6 +4952,9 @@
+   void execute() override
+   {
+     cat_attack_t::execute();
++
++    if ( p()->sets->has_set_bonus( DRUID_FERAL, MID3, B4 ) )
++      p()->grant_void_slash();
+
+     p()->buff.tigers_fury->trigger();
+     p()->buff.tigers_tenacity->trigger();
+@@ -11421,6 +11496,12 @@
+       ->set_chance( talent.sudden_ambush->effectN( 1 ).percent() )
+       ->set_trigger_spell( talent.sudden_ambush );
+
++  energy_per_slash = sets->set( DRUID_FERAL, MID3, B2 )->effectN( 1 ).base_value();
++  buff.void_slash = make_fallback( energy_per_slash > 0, this, "void_slash", find_spell( 1326639 ) );
++  buff.void_shrouded_claws = make_fallback( sets->has_set_bonus( DRUID_FERAL, MID3, B4 ), this,
++                                           "void_shrouded_claws", find_spell( 1326978 ) )
++                                ->set_refresh_behavior( buff_refresh_behavior::EXTEND );
++
+   buff.tigers_fury = make_fallback( talent.tigers_fury.ok(), this, "tigers_fury", talent.tigers_fury )
+     ->set_cooldown( 0_ms );
+
+@@ -11828,6 +11909,26 @@
+   using namespace spells;
+   using namespace heals;
+   using namespace auto_attacks;
++
++  if ( sets->has_set_bonus( DRUID_FERAL, MID3, B4 ) )
++  {
++    struct claws_t final : public spell_t
++    {
++      using spell_t::spell_t;
++
++      void init_finished() override
++      {
++        spell_t::init_finished();
++        snapshot_flags = update_flags = 0;
++      }
++    };
++
++    auto claws = get_secondary_action<claws_t>( "void_shrouded_claws", this, find_spell( 1327029 ) );
++    claws->background = true;
++    claws->may_miss = claws->may_crit = claws->callbacks = false;
++    claws->round_base_dmg = false;
++    active.void_shrouded_claws = claws;
++  }
+
+   // Melee Attacks
+   if ( !caster_melee_attack )
+@@ -13201,6 +13302,7 @@
+   moon_stage = static_cast<moon_stage_e>( options.initial_moon_stage );
+   halazzis_fury_duration = 0_ms;
+   red_moon_target = nullptr;
++  void_slash_energy = 0;
+   dark_shard_rage = 0.0;
+   rampant_thorn_berserk_extension = 0_ms;
+   dot_lists.moonfire.clear();
+diff --git a/engine/class_modules/apl/druid/feral_apl_ptr.inc b/engine/class_modules/apl/druid/feral_apl_ptr.inc
+--- a/engine/class_modules/apl/druid/feral_apl_ptr.inc
++++ b/engine/class_modules/apl/druid/feral_apl_ptr.inc
+@@ -54,6 +54,7 @@
+ aoe_finisher->add_action( "primal_wrath,if=combo_points>=5","fallback primal wrath" );
+ aoe_finisher->add_action( "ferocious_bite,target_if=min:dot.rip.remains,if=combo_points>=5","if we dont have primal wrath then bite here" );
+
++builder->add_action( "swipe_cat,if=buff.void_slash.up" );
+ builder->add_action( "prowl,if=!buff.shadowmeld.up&(action.rake.pmultiplier<1.6|dot.rake.refreshable)" );
+ builder->add_action( "shadowmeld,if=!buff.prowl.up&(action.rake.pmultiplier<1.6|dot.rake.refreshable)" );
+ builder->add_action( "rake,if=(buff.tigers_fury.up|remains<variable.tfRemains)&(refreshable&persistent_multiplier>=pmultiplier|remains<2|persistent_multiplier>pmultiplier)","freely upgrade rakes" );
+diff --git a/engine/class_modules/sc_shaman.cpp b/engine/class_modules/sc_shaman.cpp
+--- a/engine/class_modules/sc_shaman.cpp
++++ b/engine/class_modules/sc_shaman.cpp
+@@ -1429,6 +1429,7 @@
+     buff_t* surging_elements;
+     buff_t* storm_unleashed;
+     buff_t* lively_totems;
++    buff_t* elemental_infusion = nullptr;
+
+     buff_t* elemental_overflow; // Elemental Overflow
+
+@@ -1907,6 +1908,7 @@
+   {
+     real_ppm_t* awakening_storms;
+     real_ppm_t* lively_totems;
++    real_ppm_t* void_flames = nullptr;
+     real_ppm_t* totemic_rebound;
+
+     shuffled_rng_t* ancient_fellowship;
+@@ -1943,6 +1945,7 @@
+   // Weapon Enchants
+   shaman_attack_t* windfury_mh;
+   shaman_spell_t* flametongue;
++  shaman_spell_t* void_flames = nullptr;
+
+   shaman_t( sim_t* sim, util::string_view name, race_e r = RACE_TAUREN )
+     : parse_player_effects_t( sim, SHAMAN, name, r ),
+@@ -4512,7 +4515,7 @@
+ struct flametongue_weapon_spell_t : public shaman_spell_t  // flametongue_attack
+ {
+   flametongue_weapon_spell_t( util::string_view n, shaman_t* player, weapon_t* /* w */ )
+-    : shaman_spell_t( n, player, player->find_spell( 10444 ) )
++    : shaman_spell_t( n, player, player->find_spell( player->sets->has_set_bonus( SHAMAN_ENHANCEMENT, MID3, B2 ) ? 1325588 : 10444 ) )
+   {
+     may_crit = background      = true;
+
+@@ -5265,6 +5268,18 @@
+
+     p()->trigger_whirling_fire( execute_state );
+
++    if ( p()->void_flames && p()->off_hand_weapon.buff_type == FLAMETONGUE_IMBUE &&
++         result_is_hit( execute_state->result ) && p()->rng_obj.void_flames->trigger() )
++    {
++      p()->void_flames->execute_on_target( execute_state->target );
++      if ( p()->buff.elemental_infusion )
++      {
++        p()->cooldown.strike->reset( true );
++        p()->cooldown.lava_lash->reset( true );
++        p()->buff.elemental_infusion->trigger();
++      }
++    }
++
+     p()->trigger_splitstream( execute_state );
+
+     if ( p()->talent.lively_totems.ok() && p()->rng_obj.lively_totems_ptr->trigger() )
+@@ -5919,7 +5934,8 @@
+                     player->specialization() == SHAMAN_ENHANCEMENT
+                     ? SLOT_OFF_HAND
+                     : SLOT_MAIN_HAND,
+-                    player->talent.flametongue_weapon, options_str )
++                    player->sets->has_set_bonus( SHAMAN_ENHANCEMENT, MID3, B2 )
++                      ? player->find_spell( 1325576 ) : player->talent.flametongue_weapon.spell(), options_str )
+   {
+     imbue = FLAMETONGUE_IMBUE;
+     imbue_buff = player->buff.flametongue_weapon;
+@@ -10692,7 +10708,16 @@
+   }
+
+   windfury_mh = new windfury_attack_t( "windfury_attack", this, find_spell( 25504 ), &( main_hand_weapon ) );
+-  flametongue = new flametongue_weapon_spell_t( "flametongue_attack", this,
++  const auto* tier = sets->set( SHAMAN_ENHANCEMENT, MID3, B2 );
++  if ( tier->ok() )
++  {
++    void_flames = new shaman_spell_t( "void_flames", this, find_spell( 1325655 ) );
++    void_flames->background = true;
++    void_flames->aoe = void_flames->data().max_targets();
++    void_flames->base_aoe_multiplier = tier->effectN( 1 ).percent();
++  }
++
++  flametongue = new flametongue_weapon_spell_t( tier->ok() ? "shadowflame_attack" : "flametongue_attack", this,
+       specialization() == SHAMAN_ENHANCEMENT
+       ? &( off_hand_weapon )
+       : &( main_hand_weapon ) );
+@@ -12791,6 +12816,8 @@
+   buff.surging_totem = make_buff( this, "surging_totem", find_spell( 1221347 ) )
+     ->set_trigger_spell( talent.surging_totem );
+
++  if ( sets->has_set_bonus( SHAMAN_ENHANCEMENT, MID3, B4 ) )
++    buff.elemental_infusion = make_buff( this, "elemental_infusion", find_spell( 1325669 ) );
+   buff.flametongue_weapon = make_buff( this, "flametongue_weapon", find_class_spell( "Flametongue Weapon") );
+
+   //
+@@ -13124,6 +13151,8 @@
+   parse_player_effects_t::init_rng();
+
+   rng_obj.awakening_storms = get_rppm( "awakening_storms", talent.awakening_storms );
++  if ( sets->has_set_bonus( SHAMAN_ENHANCEMENT, MID3, B2 ) )
++    rng_obj.void_flames = get_rppm( "void_flames", sets->set( SHAMAN_ENHANCEMENT, MID3, B2 ) );
+   rng_obj.lively_totems = get_rppm( "lively_totems", talent.lively_totems );
+   rng_obj.totemic_rebound = get_rppm( "totemic_rebound", talent.totemic_rebound );
+
+@@ -13308,6 +13337,8 @@
+   eff::source_eff_builder_t( buff.lightning_strikes ).build( a );
+   eff::source_eff_builder_t( buff.ascendance ).build( a );
+   eff::source_eff_builder_t( buff.hot_hand ).build( a );
++  if ( buff.elemental_infusion )
++    eff::source_eff_builder_t( buff.elemental_infusion ).build( a );
+   eff::source_eff_builder_t( buff.arc_discharge ).build( a );
+   eff::source_eff_builder_t( buff.whirling_earth )
+     .add_affect_list( affect_list_t( 1 ).remove_spell( 467283 ) ) // Splitstream Sundering
+diff --git a/engine/class_modules/apl/druid/balance_apl_ptr.inc b/engine/class_modules/apl/druid/balance_apl_ptr.inc
+--- a/engine/class_modules/apl/druid/balance_apl_ptr.inc
++++ b/engine/class_modules/apl/druid/balance_apl_ptr.inc
+@@ -15,3 +15,3 @@
+ precombat->add_action( "wrath" );
+-precombat->add_action( "wrath,if=talent.dream_surge&enemies=1" );
++precombat->add_action( "wrath,if=talent.dreamsurge&enemies=1" );
+ precombat->add_action( "starfire,if=hero_tree.elunes_chosen|enemies>2" );
+@@ -22,3 +22,3 @@
+ def->add_action( "use_item,name=font_of_venomous_rage,if=!buff.eclipse.up" );
+-def->add_action( "berserking,if=buff.ca_inc.up&(buff.harmony_of_the_grove.up|!talent.dream_surge)|fight_remains<cooldown.ca_inc.remains","Troll racial" );
++def->add_action( "berserking,if=buff.ca_inc.up&(buff.harmony_of_the_grove.up|!talent.dreamsurge)|fight_remains<cooldown.ca_inc.remains","Troll racial" );
+ def->add_action( "invoke_external_buff,name=power_infusion,if=buff.ca_inc.up","Your priest won't give it to you anyway but here is the PI condition" );

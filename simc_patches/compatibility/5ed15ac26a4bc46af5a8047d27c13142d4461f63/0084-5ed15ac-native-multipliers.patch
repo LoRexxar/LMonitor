@@ -1,0 +1,112 @@
+diff --git a/engine/class_modules/sc_demon_hunter.cpp b/engine/class_modules/sc_demon_hunter.cpp
+--- a/engine/class_modules/sc_demon_hunter.cpp
++++ b/engine/class_modules/sc_demon_hunter.cpp
+@@ -5582,9 +5582,9 @@
+       return base_t::snapshot_internal( state, snapshot_flags, rt );
+     }
+ 
+-    double composite_da_multiplier( const action_state_t* s ) const override
+-    {
+-      double m = base_t::composite_da_multiplier( s );
++    damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
++    {
++      damage_multiplier_t m = base_t::composite_da_multiplier( s );
+ 
+       auto state = debug_cast<const spirit_bomb_state_t*>( s );
+ 
+@@ -6306,9 +6306,9 @@
+       return new reap_state_t( this, target );
+     }
+ 
+-    double composite_da_multiplier( const action_state_t* s ) const override
+-    {
+-      double m = base_t::composite_da_multiplier( s );
++    damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
++    {
++      damage_multiplier_t m = base_t::composite_da_multiplier( s );
+ 
+       auto state = debug_cast<const reap_state_t*>( s );
+       if ( dh()->talent.devourer.soulshaper->ok() )
+@@ -6462,9 +6462,9 @@
+       return base_t::snapshot_internal( state, snapshot_flags, rt );
+     }
+ 
+-    double composite_da_multiplier( const action_state_t* s ) const override
+-    {
+-      double m = base_t::composite_da_multiplier( s );
++    damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
++    {
++      damage_multiplier_t m = base_t::composite_da_multiplier( s );
+ 
+       auto state = debug_cast<const eradicate_state_t*>( s );
+       if ( dh()->talent.devourer.soulshaper->ok() )
+diff --git a/engine/class_modules/sc_evoker.cpp b/engine/class_modules/sc_evoker.cpp
+--- a/engine/class_modules/sc_evoker.cpp
++++ b/engine/class_modules/sc_evoker.cpp
+@@ -7712,7 +7712,7 @@
+       return static_cast<state_t*>( s );
+     }
+ 
+-    double composite_da_multiplier( const action_state_t* s ) const override
++    damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
+     {
+       auto da = evoker_spell_t::composite_da_multiplier( s );
+ 
+diff --git a/engine/class_modules/sc_warrior.cpp b/engine/class_modules/sc_warrior.cpp
+--- a/engine/class_modules/sc_warrior.cpp
++++ b/engine/class_modules/sc_warrior.cpp
+@@ -2980,9 +2980,9 @@
+     return warrior_attack_t::n_targets();
+   }
+ 
+-  double action_multiplier() const override
+-  {
+-    double am = warrior_attack_t::action_multiplier();
++  damage_multiplier_t action_multiplier() const override
++  {
++    damage_multiplier_t am = warrior_attack_t::action_multiplier();
+ 
+     if ( p()->talents.fury.vicious_contempt->ok() && ( target->health_percentage() < 35 ) )
+     {
+@@ -4263,9 +4263,9 @@
+     }
+   }
+ 
+-  double composite_da_multiplier( const action_state_t* state ) const override
+-  {
+-    double m = warrior_attack_t::composite_da_multiplier( state );
++  damage_multiplier_t composite_da_multiplier( const action_state_t* state ) const override
++  {
++    damage_multiplier_t m = warrior_attack_t::composite_da_multiplier( state );
+     if ( p()->talents.fury.meat_cleaver->ok() && p()->talents.mountain_thane.crashing_thunder.ok() &&
+           p()->sim->target_non_sleeping_list.size() >= p()->talents.fury.meat_cleaver->effectN( 2 ).base_value() )
+       m *= 1.0 + p()->talents.fury.meat_cleaver->effectN( 1 ).percent();
+@@ -5282,9 +5282,9 @@
+     return warrior_attack_t::n_targets();
+   }
+ 
+-  double action_multiplier() const override
+-  {
+-    double am = warrior_attack_t::action_multiplier();
++  damage_multiplier_t action_multiplier() const override
++  {
++    damage_multiplier_t am = warrior_attack_t::action_multiplier();
+ 
+     if ( p()->talents.fury.cruelty->ok() && p()->buff.enrage->check() )
+     {
+diff --git a/engine/player/unique_gear_midnight.cpp b/engine/player/unique_gear_midnight.cpp
+--- a/engine/player/unique_gear_midnight.cpp
++++ b/engine/player/unique_gear_midnight.cpp
+@@ -5837,9 +5837,9 @@
+       pct_increase              = e.driver()->effectN( 3 ).percent();
+     }
+ 
+-    double composite_da_multiplier( const action_state_t* s ) const override
+-    {
+-      double mult = generic_proc_t::composite_da_multiplier( s );
++    damage_multiplier_t composite_da_multiplier( const action_state_t* s ) const override
++    {
++      damage_multiplier_t mult = generic_proc_t::composite_da_multiplier( s );
+       if ( s->n_targets == 1 )
+         mult *= 1.0 + pct_increase;
+       return mult;
