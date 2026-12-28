@@ -1,0 +1,152 @@
+diff --git a/engine/class_modules/warlock/sc_warlock.cpp b/engine/class_modules/warlock/sc_warlock.cpp
+--- a/engine/class_modules/warlock/sc_warlock.cpp
++++ b/engine/class_modules/warlock/sc_warlock.cpp
+@@ -39,7 +39,7 @@
+                         if ( p.sim->dbc->wowv() >= wowv_t( 12, 2, 0 ) )
+                         {
+                           // NOTE: 2026-12-16 Haunt resets its cooldown when removed with Shatter Soul (bug?)
+-                          if ( p.bugs && p.talents.shatter_soul.ok() )
++                          if ( p.legacy_warlock_bug() && p.talents.shatter_soul.ok() )
+                           {
+                             if ( cur == 0 )
+                               make_event( p.sim, 0_ms, [ &p ] { p.cooldowns.haunt->reset( true ); } );
+@@ -186,7 +186,7 @@
+ {
+   const int shared_suffering_stacks = ua_stacks[ UA_APPLICATION_SHARED_SUFFERING ];
+   const int seed_stacks = ua_stacks[ UA_APPLICATION_SEED ];
+-  return shared_suffering_stacks > 0 || seed_stacks > 0;
++  return ( warlock.legacy_warlock_bug() && shared_suffering_stacks > 0 ) || seed_stacks > 0;
+ }
+ 
+ double warlock_td_t::ua_calculate_damage_stacks() const
+@@ -389,6 +389,16 @@
+     return spell_data_t::not_found();
+ 
+   return find_spell( id );
++}
++
++bool warlock_t::fixes_71601() const
++{
++  return sim->dbc->ptr && dbc::client_data_build( true ) == 71601;
++}
++
++bool warlock_t::legacy_warlock_bug( specialization_e spec ) const
++{
++  return bugs && !( specialization() == spec && fixes_71601() );
+ }
+ 
+ bool warlock_t::affliction() const
+@@ -1299,7 +1309,7 @@
+     if ( sim->dbc->wowv() >= wowv_t( 12, 2, 0 ) )
+     {
+       // NOTE: 2026-12-08 The damage bonus from Mystic Vulnerability applied by Wither scales with the number of stacks (bug)
+-      if ( bugs )
++      if ( legacy_warlock_bug() )
+         parse_target_effects( d_fn( &warlock_td_t::dots_t::wither ), hero.wither_dot, effect_mask_t( false ).enable( 4, 5 ) ); // 445474
+       else
+         parse_target_effects( d_fn( &warlock_td_t::dots_t::wither, false ), hero.wither_dot, effect_mask_t( false ).enable( 4, 5 ) ); // 445474
+diff --git a/engine/class_modules/warlock/sc_warlock.hpp b/engine/class_modules/warlock/sc_warlock.hpp
+--- a/engine/class_modules/warlock/sc_warlock.hpp
++++ b/engine/class_modules/warlock/sc_warlock.hpp
+@@ -1249,6 +1249,8 @@
+   void feast_of_souls_gain();
+   void summon_dominion_of_argus_pet( dominion_of_argus_pet_e pet );
+ 
++  bool fixes_71601() const;
++  bool legacy_warlock_bug( specialization_e spec = WARLOCK_AFFLICTION ) const;
+   bool affliction() const;
+   bool demonology() const;
+   bool destruction() const;
+diff --git a/engine/class_modules/warlock/sc_warlock_actions.cpp b/engine/class_modules/warlock/sc_warlock_actions.cpp
+--- a/engine/class_modules/warlock/sc_warlock_actions.cpp
++++ b/engine/class_modules/warlock/sc_warlock_actions.cpp
+@@ -309,7 +309,7 @@
+             parse_target_effects( d_fn( &warlock_td_t::dots_t::wither, false ), p()->hero.wither_dot, effect_mask_t( false ).enable( 2 ) );
+ 
+             // The damage bonus from Mystic Vulnerability applied by Wither scales with the number of stacks (bug)
+-            if ( p()->bugs )
++            if ( p()->legacy_warlock_bug() )
+               parse_target_effects( d_fn( &warlock_td_t::dots_t::wither ), p()->hero.wither_dot, effect_mask_t( false ).enable( 3 ) );
+             else
+               parse_target_effects( d_fn( &warlock_td_t::dots_t::wither, false ), p()->hero.wither_dot, effect_mask_t( false ).enable( 3 ) );
+@@ -1620,7 +1620,7 @@
+ 
+       // NOTE: 2026-12-08 Compounding Horror damage spell consumes a Succulent Soul
+       // stack, but without triggering the Demonic Soul damage effect (bug)
+-      if ( soul_harvester() && p()->bugs )
++      if ( soul_harvester() && p()->legacy_warlock_bug() )
+         helpers::consume_succulent_soul( p(), nullptr );
+     }
+ 
+@@ -2536,7 +2536,7 @@
+       affected_by.deaths_embrace = p->talents.deaths_embrace.ok();
+ 
+       // NOTE: 2026-12-10 Xalan's Cruelty damage and critical strike chance bonuses are applied twice to Malefic Grasp (bug?)
+-      if ( p->bugs && p->hero.xalans_cruelty.ok() )
++      if ( p->legacy_warlock_bug() && p->hero.xalans_cruelty.ok() )
+       {
+         base_td_multiplier *= 1.0 + p->hero.xalans_cruelty->effectN( 4 ).percent();
+         crit_chance_multiplier *= 1.0 + p->hero.xalans_cruelty->effectN( 1 ).percent();
+@@ -2592,7 +2592,7 @@
+     void snapshot_state( action_state_t* s, result_amount_type rt ) override
+     {
+       // NOTE: 2026-07-26 Nightfall does not buff Malefic Grasp damage unless the Necrolyte Teachings hero talent (Soul Harvester) is used (bug)
+-      double dmg_mul = ( p()->bugs && !p()->hero.necrolyte_teachings.ok() ) ? 0.0 : p()->talents.nightfall_buff->effectN( 2 ).percent();
++      double dmg_mul = ( p()->legacy_warlock_bug() && !p()->hero.necrolyte_teachings.ok() ) ? 0.0 : p()->talents.nightfall_buff->effectN( 2 ).percent();
+ 
+       debug_cast<malefic_grasp_state_t*>( s )->td_multiplier = 1.0 + ( p()->buffs.nightfall->check() ? dmg_mul : 0.0 );
+       debug_cast<malefic_grasp_state_t*>( s )->tick_time_multiplier = 1.0 + ( p()->buffs.nightfall->check() ? p()->talents.nightfall_buff->effectN( 3 ).percent() : 0.0 );
+@@ -2623,7 +2623,7 @@
+ 
+         if ( sim->dbc->wowv() >= wowv_t( 12, 2, 0 ) )
+         {
+-          if ( !p()->bugs )
++          if ( !p()->legacy_warlock_bug() )
+           {
+             if ( p()->hero.quietus.ok() && p()->hero.shared_fate.ok() )
+               p()->proc_actions.shared_fate->execute_on_target( mg_target );
+@@ -2772,7 +2772,7 @@
+     void snapshot_state( action_state_t* s, result_amount_type rt ) override
+     {
+       // NOTE: 2026-02-20 Nightfall does not buff Drain Soul damage unless the Necrolyte Teachings hero talent (Soul Harvester) is used (bug)
+-      double dmg_mul = ( p()->bugs && !p()->hero.necrolyte_teachings.ok() ) ? 0.0 : p()->talents.nightfall_buff->effectN( 2 ).percent();
++      double dmg_mul = ( p()->legacy_warlock_bug() && !p()->hero.necrolyte_teachings.ok() ) ? 0.0 : p()->talents.nightfall_buff->effectN( 2 ).percent();
+ 
+       debug_cast<drain_soul_state_t*>( s )->td_multiplier = 1.0 + ( p()->buffs.nightfall->check() ? dmg_mul : 0.0 );
+       debug_cast<drain_soul_state_t*>( s )->tick_time_multiplier = 1.0 + ( p()->buffs.nightfall->check() ? p()->talents.nightfall_buff->effectN( 3 ).percent() : 0.0 );
+@@ -2904,7 +2904,7 @@
+           {
+             td( p()->haunt_target )->debuffs.haunt->expire();
+           }
+-          else if ( p()->bugs && p()->talents.shatter_soul.ok() )
++          else if ( p()->legacy_warlock_bug() && p()->talents.shatter_soul.ok() )
+           {
+             // NOTE: 2026-12-09 Haunt resets its cooldown on refreshes with Shatter Soul (bug?)
+             make_event( *sim, 0_ms, [ this ] { p()->cooldowns.haunt->reset( true ); } );
+@@ -4424,11 +4424,11 @@
+         if ( active_2pc<MID3>() )
+         {
+           // NOTE: 2026-12-16 Doom's MID3 2pc does not increase damage to secondary targets (bug)
+-          if ( !p()->bugs )
++          if ( !p()->legacy_warlock_bug( WARLOCK_DEMONOLOGY ) )
+             m *= damage_effect_factor( 1.0 + ( p()->tier.wl_demonology_12_2_class_set_2pc->effectN( 2 ).percent() * stacks_on_expire ), p()->tier.wl_demonology_12_2_class_set_2pc->effectN( 2 ) );
+         }
+         // NOTE: 2026-12-16 Doom's MID3 4pc does not increase damage to secondary targets (bug)
+-        if ( !p()->bugs && active_4pc<MID3>() && stacks_on_expire >= as<int>( p()->tier.wl_demonology_12_2_class_set_4pc->effectN( 1 ).base_value() ) )
++        if ( !p()->legacy_warlock_bug( WARLOCK_DEMONOLOGY ) && active_4pc<MID3>() && stacks_on_expire >= as<int>( p()->tier.wl_demonology_12_2_class_set_4pc->effectN( 1 ).base_value() ) )
+           m *= damage_effect_factor( p()->tier.wl_demonology_12_2_class_set_4pc->effectN( 2 ).percent(), p()->tier.wl_demonology_12_2_class_set_4pc->effectN( 2 ) );
+       }
+ 
+diff --git a/engine/class_modules/warlock/sc_warlock_init.cpp b/engine/class_modules/warlock/sc_warlock_init.cpp
+--- a/engine/class_modules/warlock/sc_warlock_init.cpp
++++ b/engine/class_modules/warlock/sc_warlock_init.cpp
+@@ -89,7 +89,8 @@
+     register_passive_affect_list( hero.wicked_reaping, affect_list_t( 1 ).add_spell( 1269049 ) );
+ 
+     // NOTE: 2026-12-08 Drain Soul is not included in either of Shadow Mastery's effect whitelists despite the talent description (bug?)
+-    if ( affliction() && !bugs )
++    // 71601 两项效果均已包含 198590，禁止额外补录。
++    if ( affliction() && !bugs && !fixes_71601() )
+       register_passive_affect_list( talents.shadow_mastery, affect_list_t( 1, 2 ).add_spell( 198590 ) );
+ 
+     // NOTE: 2026-02-20 Agony (Malefic Grasp extra tick) is not affected by Shared Agony, Sudden Onset or Mark of Xavius
