@@ -307,7 +307,9 @@ def configuration_results(config, profile_id, talent_id, apl_id):
 
 
 def _talent_link(row):
-    if not row.recommended:
+    from .simc_5ed import REV
+    if not row.recommended or not row.hero or (
+            row.revision[0] == REV and row.config.use_ptr and ranking_spec_metadata(row.config.spec_key)['role'] == 'tank'):
         return {'talent': row.talent_id}
     hero = next(sid for sid, name in HERO_SUBTREE_ID_TO_NAME.items() if hero_subtree_name_zh(name) == row.hero)
     return {'hero': hero, 'targets': row.snapshot['simulation_params']['desired_targets']}
@@ -416,9 +418,13 @@ def leaderboard(config, signature, scope):
                (anchor.config_id, anchor.profile_id, anchor.talent_id, anchor.apl_id)
         }
         if anchor.recommended:
-            scene_signatures = {row.current_scenario.pk: row.signature for cohort in cohorts for row in cohort
-                                if row.recommended and (row.config_id, row.profile_id, row.apl_id, row.hero) ==
-                                (anchor.config_id, anchor.profile_id, anchor.apl_id, anchor.hero)}
+            # 同树多个坦克方案先保留手选，另一场没有原方案时取该树最高分。
+            alternatives = [row for cohort in cohorts for row in cohort
+                            if row.recommended and (row.config_id, row.profile_id, row.apl_id, row.hero) ==
+                            (anchor.config_id, anchor.profile_id, anchor.apl_id, anchor.hero)]
+            scene_signatures = {}
+            for row in sorted(alternatives, key=lambda r: (r.talent_id != anchor.talent_id, -r.dps, r.pk)):
+                scene_signatures.setdefault(row.current_scenario.pk, row.signature)
         return {'entries': entries, 'scope_label': '全职业' if scope == 'overall' else '本专精',
                 'hero_winners_only': scope == 'overall',
                 'scenario_conditions': _scenario_conditions(anchor.snapshot['simulation_params'], anchor.revision[2]),

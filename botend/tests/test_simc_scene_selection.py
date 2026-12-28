@@ -68,6 +68,133 @@ class SceneSelectionTests(TestCase):
         SimcTask.objects.filter(pk=result.task_id).update(current_status=2)
         self.assertFalse(current.in_flight(self.backend))
 
+    def test_published_tank_lower_row_keeps_its_own_talent(self):
+        from types import SimpleNamespace as Obj
+        from urllib.parse import parse_qs, urlsplit
+        from botend.services import simc_reference_rankings as ranking, simc_5ed
+        self.prepare_ptr()
+        self.config.spec_key = 'deathknight_blood'
+
+        def row(n):
+            return Obj(config=self.config, config_id=self.config.pk, pk=n, signature=str(n)*64,
+                       profile=self.profile, profile_id=self.profile.pk, talent_id=n, talent=self.talent,
+                       apl=self.apl, apl_id=self.apl.pk, talent_display_name='萨莱因', hero='萨莱因',
+                       has_report=True, recommended=True, dps=100*n, revision=(simc_5ed.REV, 'abc', '71601'),
+                       current_scenario=self.scene, snapshot={'simulation_params': scenes.sim.scenario_simulation_params(self.scene)})
+        low, high = row(1), row(2)
+        with patch.object(ranking, '_current_cohorts', return_value=[[high, low]]):
+            board = ranking.ranking_page_context(self.config, low.signature, 'spec')
+        self.assertEqual(board['current']['dps'], 100)
+        self.assertEqual(board['scene_signatures'][self.scene.pk], low.signature)
+        for url in [board['return_url'], *board['current']['resource_links'].values()]:
+            params = parse_qs(urlsplit(url).query)
+            self.assertEqual(params['talent'], ['1'])
+            self.assertEqual(params['scenario'], [str(self.scene.pk)])
+
+    def test_publication_final_ids(self):
+        from types import SimpleNamespace
+        from botend.management.commands.publish_simc_5ed import mapping
+        ids = {str(n): 1000+n for n in range(152)}
+        prior = {str(n): 1000+n for n in range(75)}
+        fresh = {str(n): 2000+n for n in range(75)}
+        base = SimpleNamespace(coordinate=dict(ids=ids))
+        eight = SimpleNamespace(coordinate=dict(ids=fresh), plan=dict(replaces=prior))
+        self.assertEqual(mapping(base, eight), {**ids, **fresh})
+        fresh['1'] = ids['1']
+        with self.assertRaises(ValueError):
+            mapping(base, eight)
+
+    def test_publication_switch(self):
+        from django.http import Http404
+        from django.template.loader import render_to_string
+        from botend.management.commands import publish_simc_5ed as pub
+        from botend.portal.simc_reference import _resolve_public_reference_report as report
+        from botend.services.simc_reference import reference_context
+        from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES, PTR_REFERENCE_4PC
+        from botend.services.simc_result_analysis import reference_report_context
+
+        self.talent.talent = 'C' * 60
+        self.talent.save()
+        access, _ = self.prepare_ptr()
+        self.template.content = Path('LMonitor/simc_template.txt').read_text(encoding='utf-8')
+        self.template.save()
+        eight = self.config.settings.scenarios.last()
+        before = dict(desired_targets=8, max_time=120, iterations=10000,
+                      raid_buffs=list(SIMC_RAID_BUFF_VALUES), use_class_raid_buff=False, extra_options=[PTR_REFERENCE_4PC])
+        eight.simulation_params = before
+        eight.save()
+        version = dict(self.version, agent=self.agent.pk, revision=pub.compat.REV, patch=pub.compat.PATCH, ptr=True)
+        payload = pub.stage.tasks._build_apl_payload(self.apl, self.talent)
+        changed = dict(payload, content='actions=/bloodthirst\nactions+=/execute\n')
+        original = scenes.Result(config=self.config, scenario=eight, profile=self.profile, talent=self.talent,
+                                 apl=self.apl, requested_by_id=self.user.pk)
+        snap = scenes.sim.snapshot(self.config, self.profile, self.talent, self.apl, eight)
+        after = scenes.sim.ptr_combat_params(before)
+        from botend.services.simc_run_control import build_frozen_run_input, _output_filename
+        from hashlib import sha256
+
+        def finish(row, dps):
+            SimcTask.objects.filter(pk=row.task_id).update(current_status=2)
+            run = SimulationRun.objects.create(task=row.task, sequence=1, status='completed',
+                                                lease_agent=self.agent)
+            code, _ = build_frozen_run_input(row.task, run, _output_filename(run), enrich_hero=False, scene_strict=True)
+            run.input_hash = sha256(code.encode()).hexdigest()
+            run.resource_manifest = dict(scene_claim=version, scene_strict=True)
+            run.result_summary = dict(valid=True, dps=dps, scene_sha256=version['sha256'],
+                simc_identity=dict(revision=version['revision'], build=version['build'], ptr=True))
+            run.save()
+            row.task.artifacts.create(run=run, artifact_type='html_report', file_path='example.html',
+                                      file_size=10, content_hash='c'*64)
+            scenes.Result.objects.filter(pk=row.pk).update(status='completed', dps=dps, selection=row.selection)
+            row.refresh_from_db()
+
+        with patch.multiple(pub.src, BACKEND=self.backend.pk, TEMPLATE=self.template.pk), patch.object(
+                pub.stage.tasks, 'current_validation_identity', return_value=(self.backend.current_version, self.backend.game_build)):
+            old = pub.stage.submit(original, snap, payload, version)
+            old.selection = None
+            finish(old, 9999)
+            revised = dict(snap, simulation_params=scenes.sim.ptr_combat_params(snap['simulation_params']), resources=dict(snap['resources']))
+            revised['resources']['apl'] = [self.apl.pk, pub.stage.tasks._compute_content_hash(changed)]
+            new = pub.stage.submit(old, revised, changed, version, pub.compat.REFERENCE8)
+            finish(new, 8000)
+        slots = {str(old.pk): (old, revised, changed)}
+        ids = {str(old.pk): new.pk}
+        with patch.multiple(pub.src, BACKEND=self.backend.pk, TEMPLATE=self.template.pk):
+            self.assertEqual(pub.evidence(slots, ids, version, False)[0], [new])
+            with self.assertRaises(ValueError):
+                pub.evidence(slots, ids, dict(version, sha256='d'*64), False)
+        configs = [self.config.pk]
+        pub.index.refresh_configs(configs)
+        report(old.pk, True)
+        receipt = pub.Batch.objects.create(key=pub.compat.PUBLIC, name='测试', plan=dict(before=before, after=after),
+            coordinate=dict(active=False, ids={str(old.pk): new.pk}, archive={str(old.pk): pub.compat.seal(old)}))
+        with patch.object(pub.compat, 'revised', return_value=changed):
+            pub.switch(receipt, [new], eight, configs, True)
+            pub.index.refresh_configs(configs)
+            self.assertEqual(pub.src._read_queryset().get(config=self.config).result_id, new.pk)
+            for result, label in ((old, '全团队增益'), (new, '嗜血')):
+                row = report(result.pk, True)[0].result
+                context = reference_report_context(row, '', '')['meta']
+                self.assertIn(label, context['conditions'])
+                html = render_to_string('portal/simc_reference_report.html', {'meta': context})
+                self.assertIn('8 目标 · 120 秒', html)
+                self.assertNotIn('8 目标 · 120 秒 · 8 目标', html)
+            page = reference_context(dict(branch='ptr', spec=self.config.spec_key, targets='8', view='reference-apl'))
+            self.assertTrue(page['recommendation'])
+            self.assertEqual(page['apl'].content, changed['content'])
+            with self.assertRaises(Http404):
+                report(old.pk, False)
+            access.talents.remove(self.talent)
+            with self.assertRaises(Http404):
+                report(old.pk, True)
+            access.talents.add(self.talent)
+            pub.switch(receipt, [new], eight, configs, False)
+        report(old.pk, True)
+        with self.assertRaises(Http404):
+            report(new.pk, True)
+        eight.refresh_from_db()
+        self.assertEqual(eight.simulation_params, before)
+
     def test_ptr_eight_target_policy_and_old_snapshot(self):
         from botend.dashboard.simc_reference_results import ScenarioForm
         from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES, PTR_REFERENCE_4PC
@@ -112,6 +239,7 @@ class SceneSelectionTests(TestCase):
         payload = current.tasks._build_apl_payload(self.apl, self.talent)
         args = self.config, self.profile, self.talent, self.apl
         snap = scenes.sim.snapshot(*args, eight)
+        self.scene.simulation_params = dict(eight.simulation_params, desired_targets=1, max_time=300)
         single = scenes.sim.snapshot(*args, self.scene)
         src = scenes.Result(config=self.config, profile=self.profile, talent=self.talent,
                             apl=self.apl, requested_by_id=self.user.pk, signature='0' * 64)
@@ -149,6 +277,14 @@ class SceneSelectionTests(TestCase):
                 self.assertEqual(first.task.simulation_params, scenes.sim.ptr_combat_params(snap['simulation_params']))
                 from botend.services.simc_run_control import build_frozen_run_input, _output_filename
                 from hashlib import sha256
+                single_task = rows[-1].task
+                run1 = SimulationRun.objects.create(task=single_task, sequence=1, status='completed')
+                code1, _ = build_frozen_run_input(single_task, run1, _output_filename(run1),
+                                                  enrich_hero=False, scene_strict=True)
+                run1.input_hash = sha256(code1.encode()).hexdigest()
+                stage.compose8(single_task, 'warrior_fury', run1, single=True)
+                self.assertEqual(sum(line.startswith('override.') and line.endswith('=1')
+                                     for line in code1.splitlines()), 11)
                 run8 = SimulationRun.objects.create(task=first.task, sequence=1, status='completed')
                 code, _ = build_frozen_run_input(first.task, run8, _output_filename(run8),
                                                  enrich_hero=False, scene_strict=True)

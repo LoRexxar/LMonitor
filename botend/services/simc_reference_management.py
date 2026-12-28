@@ -40,12 +40,14 @@ def with_report(queryset):
 
 
 def _latest_successes(base, wanted, signatures, status_rows):
+    from . import simc_5ed
     if not signatures:
         return {}
     completed = base.filter(wanted, status='completed', dps__gt=0).order_by()
     # 现行输入使用签名索引。仅在本页组合中兼容含版本号的旧后端输入。
     candidates = []
     for queryset in (completed.filter(signature__in=signatures),
+                     completed.filter(selection__winner=True, selection__batch__in=(simc_5ed.REFERENCE, simc_5ed.REFERENCE8)),
                      completed.exclude(signature__in=signatures).filter(snapshot__backend__1__isnull=False)):
         candidates.extend(queryset.values('signature').annotate(latest_id=Max('pk')).values_list('latest_id', flat=True))
     latest = {}
@@ -64,6 +66,7 @@ def _latest_successes(base, wanted, signatures, status_rows):
 
 
 def scheme_results(config, page_number, *, spec=None, scenarios=None):
+    from . import simc_5ed
     from botend.services.simc_reference_details import resource_links
     from botend.services.simc_reference_rankings import current_rankings
     base = SimcReferenceSimulation.objects.filter(
@@ -93,6 +96,11 @@ def scheme_results(config, page_number, *, spec=None, scenarios=None):
     scenarios_by_id = {scenario.pk: scenario for scenario in scenarios}
     published = {kind: {row['id'] for row in spec.get(kind, [])}
                  for kind in ('profiles', 'talents', 'apls')}
+    managed = set()
+    if config.use_ptr:
+        managed = set(SimcReferenceSimulation.objects.filter(config=config, pk__in=list(
+            simc_5ed.publication().get('ids', {}).values())).values_list(
+                'profile_id', 'talent_id', 'apl_id', 'scenario_id'))
     for group in groups:
         profile, talent, apl = profiles.get(group['profile_id']), talents.get(group['talent_id']), apls.get(group['apl_id'])
         group.update(profile=profile, talent=talent, apl=apl, scenes=[], issue='', has_active=False)
@@ -104,6 +112,8 @@ def scheme_results(config, page_number, *, spec=None, scenarios=None):
                      'duration': params['max_time'], 'iterations': params['iterations'], 'signature': ''}
             try:
                 frozen = snapshot(config, profile, talent, apl, scenario, published_resources=published)
+                if (profile.pk, talent.pk, apl.pk, scenario.pk) in managed:
+                    simc_5ed.project_apl(frozen, apl, talent)
                 scene['signature'] = _compute_content_hash(frozen)
                 signatures.add(scene['signature'])
             except ValueError as exc:

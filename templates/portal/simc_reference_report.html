@@ -1,4 +1,4 @@
-{% load static %}
+{% load static simc_display %}
 <!doctype html>
 <html lang="zh-CN"{% block shell %}{% endblock %}>
 <head>
@@ -29,7 +29,7 @@
     <div class="sr-identity">
       <div class="sr-tags"><span>{% if use_ptr %}PTR 12.2{% else %}正式服{% endif %}</span>{% if meta.hero %}<span>{{ meta.hero }}</span>{% endif %}{% block task %}{% endblock %}</div>
       <h1>{{ meta.spec }} · 模拟报告</h1>
-      <p>{{ meta.scenario }} · {{ meta.targets }} 目标 · {{ meta.duration }} 秒 · {{ meta.conditions }}</p>
+      <p>{% simc_scenario_label meta.scenario meta.targets meta.duration %} · {{ meta.conditions }}</p>
     </div>
     <div class="sr-score"><small>每秒伤害 · DPS</small><strong>{{ meta.dps|floatformat:'2g'|default:'—' }}</strong><small data-sr-error></small></div>
     <a class="sr-primary" href="{{ raw_report_url }}" target="_blank" rel="noopener">查看原生 SimC HTML 报告 ↗</a>

@@ -253,17 +253,15 @@ class PortalSimcReferenceRankingsView(View):
         return response
 
 
-def _resolve_public_reference_report(result_id, use_ptr):
-    from botend.models import SimcTaskArtifact
-    from botend.services.simc_reference_rankings import _read_queryset
-
-    if result_id > 2**63 - 1:
-        raise Http404
-    reports = _read_queryset()
+def _report_entry(result_id, use_ptr, reports):
     if use_ptr and not reports.filter(result_id=result_id).exists():
         from botend.services.simc_release_71601 import archived_reports
+        from botend.services.simc_5ed import archived
+        previous = archived(result_id)
+        if previous:
+            return previous
         reports = archived_reports(result_id)
-    entry = get_object_or_404(
+    return get_object_or_404(
         reports.select_related(None).select_related(
             'config', 'result__task__talent_version', 'result__config', 'result__profile',
             'result__talent', 'result__apl', 'result__scenario').only(
@@ -277,6 +275,15 @@ def _resolve_public_reference_report(result_id, use_ptr):
         result_id=result_id, config__use_ptr=use_ptr, result__config_id=F('config_id'),
         result__talent_id=F('talent_id'), result__profile_id=F('profile_id'), result__apl_id=F('apl_id'),
     )
+
+
+def _resolve_public_reference_report(result_id, use_ptr):
+    from botend.models import SimcTaskArtifact
+    from botend.services.simc_reference_rankings import _read_queryset
+
+    if result_id > 2**63 - 1:
+        raise Http404
+    entry = _report_entry(result_id, use_ptr, _read_queryset())
     artifact = SimcTaskArtifact.objects.select_related('run').filter(
         task_id=entry.result.task_id, run__task_id=F('task_id'), run__status='completed',
         artifact_type='html_report').order_by('-created_at', '-pk').first()

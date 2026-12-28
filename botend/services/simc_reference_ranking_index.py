@@ -64,14 +64,26 @@ def _validate(row, config, scenes, published, cache):
     scene = scenes.get(_compute_content_hash(params))
     if not scene or (row.scenario_id is not None and row.scenario_id != scene.pk):
         return None
+    controlled = False
     if config.use_ptr:
+        from botend.services import simc_5ed
+        if 'publication5ed' not in cache:
+            cache['publication5ed'] = simc_5ed.publication()
+        ids = cache['publication5ed'].get('ids', {})
+        if str(row.pk) in ids:
+            return None
+        controlled = row.pk in ids.values()
+        if simc_5ed.is_reference(row.selection) and not controlled:
+            return None
         from botend.services.simc_release_71601 import previous_engine
         if previous_engine(row, scene, cache):
             return None
-    slot = (row.profile_id, row.talent_id, row.apl_id, scene.pk)
+    slot = (row.profile_id, row.talent_id, row.apl_id, scene.pk, controlled)
     if slot not in cache:
         try:
             frozen = source.snapshot(config, row.profile, row.talent, row.apl, scene, published_resources=published)
+            if controlled:
+                simc_5ed.project_apl(frozen, row.apl, row.talent)
             class_key, _ = canonical_simc_profile_identity(row.profile.spec, row.profile.class_name)
             cache[slot] = (_compute_content_hash(frozen), class_key, comparison_key(config, params))
         except (ValueError, TypeError, KeyError):

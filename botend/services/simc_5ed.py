@@ -104,11 +104,60 @@ REFERENCE8 = 'reference-71601-5ed15ac-bloodlust8'
 TRINKETS = 'trinket34-71601-5ed15ac'
 
 
-def check_reference8_input(code, spec):
+PUBLIC = 'published-reference-5ed15ac'
+
+
+def publication():
+    return SimcSceneBatch.objects.filter(key=PUBLIC, coordinate__active=True).values_list(
+        'coordinate', flat=True).first() or {}
+
+
+def is_reference(selection):
+    return (selection or {}).get('batch') in (REFERENCE, REFERENCE8)
+
+
+def project_apl(frozen, apl, talent):
+    payload = revised(tasks._build_apl_payload(apl, talent))
+    frozen['resources']['apl'] = [apl.pk, tasks._compute_content_hash(payload)]
+
+
+def seal(row):
+    return tasks._compute_content_hash([
+        row.pk, row.config_id, row.config.spec_key, row.scenario_id, row.profile_id, row.talent_id,
+        row.apl_id, row.talent.owner_user_id, row.requested_by_id, row.task_id, row.task.user_id,
+        row.signature, row.snapshot, row.selection, row.dps])
+
+
+def archived(result_id):
+    # 旧行与新行共用唯一索引槽。只有发布前确实可读且今天仍授权的同一组合可以回看。
+    state = publication()
+    successor = state.get('ids', {}).get(str(result_id))
+    if not successor:
+        return None
+    row = old.originals().select_related('task').filter(
+        pk=result_id, config__use_ptr=True, status='completed', task__is_active=True,
+        task__current_status=2).first()
+    if not row or seal(row) != state['archive'].get(str(result_id)):
+        return None
+    entry = old._read_queryset().filter(
+        config_id=row.config_id, spec_key=row.config.spec_key, config__use_ptr=True, result_id=successor,
+        result__selection__winner=True, scenario_id=row.scenario_id, profile_id=row.profile_id,
+        talent_id=row.talent_id, apl_id=row.apl_id, result__config_id=row.config_id,
+        result__scenario_id=row.scenario_id, result__profile_id=row.profile_id,
+        result__talent_id=row.talent_id, result__apl_id=row.apl_id).first()
+    if entry:
+        entry.result = row
+    return entry
+
+
+def check_reference8_input(code, spec, *, single=False):
     from .simc_composer import SIMC_CLASS_RAID_BUFFS, SIMC_RAID_BUFF_VALUES
     enabled = {'bloodlust', *SIMC_CLASS_RAID_BUFFS.get(spec.split('_')[0], ())}
     expected = {f'override.{name}': str(int(name in enabled)) for name in SIMC_RAID_BUFF_VALUES}
     expected.update(optimal_raid='0', desired_targets='8', max_time='120', iterations='10000')
+    if single:
+        expected.update({f'override.{name}': '1' for name in SIMC_RAID_BUFF_VALUES})
+        expected.update(desired_targets='1', max_time='300')
     fields = {}
     for line in code.splitlines():
         key, sep, value = line.partition('=')
@@ -116,6 +165,8 @@ def check_reference8_input(code, spec):
         if sep and (key in expected or key.startswith('override.')):
             fields.setdefault(key, []).append(value.strip())
     if fields != {k: [v] for k, v in expected.items()}:
+        if single:
+            raise ValueError(f'{spec} 单体实际指令与全团辅不符')
         raise ValueError(f'{spec} 八目标实际指令与嗜血和职业团辅不符')
 
 

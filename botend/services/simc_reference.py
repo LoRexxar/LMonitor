@@ -234,6 +234,8 @@ def _recommendation_caption(pick, spec_key):
     decision = pick['result__selection']
     hero = decision['hero']
     label = decision['source']['label']
+    if not hero:
+        return label
     if label.startswith('世界之核 PTR · '):
         return f'{hero} · 世界之核'
     if label.startswith('PTR 限时 +'):
@@ -379,6 +381,11 @@ def reference_context(params, *, timings=None):
             apl, apl_missing = None, True
         else:
             apl.content = apl.content_for_talent(talent.talent)
+    from .simc_5ed import is_reference
+    managed = (use_ptr and pick and is_reference(pick['result__selection']) and apl and talent
+               and apl.pk == pick['apl_id'] and talent.pk == pick['talent_id'])
+    if managed:
+        apl.content = choices.get(result_id=pick['result_id']).result.task.apl_version.payload['content']
     mark('selection')
     detail = {}
     equipment_code = ''
@@ -424,6 +431,9 @@ def reference_context(params, *, timings=None):
                 data_branch='ptr' if use_ptr else 'retail', status='succeeded',
             ).order_by('-completed_at', '-pk').values_list('game_build', flat=True).first()
         apl_context = dict(game_build=build or '', simc_revision=apl.validation_revision or apl.sync_version)
+        if managed:
+            identity = pick['result__selection']['identity']
+            apl_context = dict(game_build=identity['build'], simc_revision=identity['revision'])
     apl_display = readable_apl(apl.content, display_symbols(
         class_key, spec_key, talent_version, source=apl.content,
         branch='ptr' if use_ptr else 'retail', **apl_context,
@@ -449,7 +459,12 @@ def reference_context(params, *, timings=None):
         pick = None
     if use_ptr and talent:
         spec['talents'] = plans.choices(spec['talents'], talent.pk, talent_version, public=True)
-        if pick and pick['result__selection']['source'].get('release71601'):
+        if pick and is_reference(pick['result__selection']):
+            from .simc_reference_rankings import _ranking_hero
+            hero = _ranking_hero(talent.hero_talent_names)
+            pick = {**pick, 'result__selection': {**pick['result__selection'], 'hero': hero,
+                    'source': {'label': talent_row['display_name']}}}
+        elif pick and pick['result__selection']['source'].get('release71601'):
             pick = {**pick, 'result__selection': {**pick['result__selection'], 'source': {
                 'label': talent_row['display_name']}}}
     mark('results')

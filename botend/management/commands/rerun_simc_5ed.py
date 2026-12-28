@@ -37,13 +37,13 @@ def identity():
     return version
 
 
-def reference_plan():
+def reference_plan(*, published_ids=None, before=None):
     source = Batch.objects.get(pk=308, key=src.KEY, coordinate__active=True)
     ids = set(source.plan['rows'])
     tank = tanks()
     visible = set(src._read_queryset().filter(config__use_ptr=True).values_list('result_id', flat=True))
-    require(len(ids) == 108 and visible == ids | tank.keys(), '原公开索引变化')
-    rows = src.originals().filter(pk__in=visible).select_related(
+    require(len(ids) == 108 and visible == (published_ids if published_ids is not None else ids | tank.keys()), '原公开索引变化')
+    rows = src.originals().filter(pk__in=ids | tank.keys()).select_related(
         'task__profile_version', 'task__talent_version', 'task__apl_version', 'task__template_version')
     slots = {}
     for r in rows:
@@ -55,6 +55,8 @@ def reference_plan():
                     and r.selection['identity'] == source.plan['identity'], '308 来源不符')
         require(r.requested_by_id and r.config.settings_id == 2 and r.config.template_id == 3
                 and compat.compatible(r.config.backend, r.profile, r.talent, r.apl), f'{r.pk} 未经新版预检')
+        if before is not None and r.scenario_id == 4:
+            r.scenario.simulation_params = before
         snap = src.sim.snapshot(r.config, r.profile, r.talent, r.apl, r.scenario)
         params = snap['simulation_params']
         require(snap == src.sim.normalized_snapshot(r.snapshot) and params['iterations'] == 10000
@@ -112,7 +114,7 @@ def withdraw(row, task):
     return bool(changed)
 
 
-def compose8(task, spec, run=None, preview=None):
+def compose8(task, spec, run=None, preview=None, *, single=False):
     from types import SimpleNamespace
     from hashlib import sha256
     from botend.services.simc_run_control import build_frozen_run_input, _output_filename
@@ -122,9 +124,9 @@ def compose8(task, spec, run=None, preview=None):
         resolved.simulation_params = preview
     code, _ = build_frozen_run_input(task, run or SimpleNamespace(candidate_params={}),
         _output_filename(run) if run else 'preview.html', enrich_hero=False, scene_strict=True, resolved=resolved)
-    compat.check_reference8_input(code, spec)
+    compat.check_reference8_input(code, spec, single=single)
     if run:
-        require(sha256(code.encode()).hexdigest() == run.input_hash, '八目标实际领取输入摘要变化')
+        require(sha256(code.encode()).hexdigest() == run.input_hash, '实际领取输入摘要变化')
 
 
 def replacement(slots, version, action, confirm):
