@@ -64,3 +64,30 @@ PUBLIC_TOKEN 取本次预演输出的 confirm。核对 ids 为旧报告号到最
 python manage.py publish_simc_5ed rollback --confirm "$PUBLIC_TOKEN"
 python manage.py publish_simc_5ed preview
 ```
+
+## 术士九项独立重算
+
+只替换痛苦 8670、8669、8765、8791 和恶魔 8667、8665、8790、8789。沿用 312 单体 300 秒全团辅和 314 八目标 120 秒嗜血加本职业团辅，固定时长，天赋、装备、循环、模板及归属全部取原版本。保留 323 使用的旧清单和节点，不调用维护、派发或领取。
+
+在隔离目录使用后端 88 件原后像加 0086。原始账本按字节复制到 ledger.json，保留 build.log、source、可执行文件 simc 及 inputs/原报告号.simc。原输入须逐字节匹配原执行。以下 ROOT 可换为同内容持久副本。先以应用管理命令环境验签，核对预演给出的八份摘要，人工填写 TOKEN。
+
+```sh
+ROOT=/home/ubuntu/.hermes/cache/scratch/warlock71601.evCOPu1M/candidate
+SHA=0e552b62284d97baaa2e03608b6b042a9a8c36d361889c9748ec887c03f487c2
+python simc_patches/variants/warlock9/variant.py backend "$ROOT/source" check
+python manage.py warlock9 preview --root "$ROOT" --sha256 "$SHA"
+TOKEN=预演返回的confirm
+python manage.py warlock9 run --root "$ROOT" --sha256 "$SHA" --confirm "$TOKEN"
+python manage.py warlock9 verify
+python manage.py warlock9 publish --confirm "$TOKEN"
+python manage.py warlock9 verify
+```
+
+每次只跑一项，四线程，输入设 10000 轮，仅改 HTML 输出文件名，命令行另开 JSON。共享队列末尾可有三轮在途，实际轮数 N 须在 10000 至 10003，DPS 和战斗时长样本均须为 N 减四。逐项核对报告、输入、原生身份和文件后独立提交。本地执行无节点租约。中断时原命令续跑，复核并跳过已登记项，未完成登记的重新执行。保留 ROOT/runs 下每次尝试和应用私有持久目录 var/simc_warlock9 下的 HTML、JSON、输入。禁止静态映射。
+
+verify 需要八项齐全。发布前 active 为假，发布后为真。核对两场底表 77/75、英雄树 66/64、其余 144 份摘要及两代旧链接。仅对本批封存的两种身份按指定报告号同榜比较。若需回退，在保留制品、原绑定和当前发布凭据的条件下执行以下命令，再按原公开号检查。回退不移除报告，后继停止公开。不得先回退上游资料批次。
+
+```sh
+python manage.py warlock9 rollback --confirm "$TOKEN"
+python manage.py warlock9 verify
+```

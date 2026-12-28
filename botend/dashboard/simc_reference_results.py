@@ -70,10 +70,10 @@ class SimcReferenceResourcePreviewView(DashboardPermissionRequiredMixin, View):
                 raise Http404('天赋已不可用')
             resource.content = resource.content_for_talent(talent.talent)
             if is_public and config.use_ptr:
-                from botend.services import simc_5ed
+                from botend.services import simc_5ed, simc_warlock9
                 from botend.services.simc_reference_rankings import _read_queryset
                 entry = _read_queryset().filter(config=config, profile_id=ids['profile'], talent=talent,
-                    apl=resource, result__selection__batch__in=(simc_5ed.REFERENCE, simc_5ed.REFERENCE8),
+                    apl=resource, result__selection__batch__in=(simc_5ed.REFERENCE, simc_5ed.REFERENCE8, simc_warlock9.KEY),
                     result__selection__winner=True).first()
                 if entry:
                     resource.content = entry.result.task.apl_version.payload['content']

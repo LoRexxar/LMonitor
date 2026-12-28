@@ -1050,6 +1050,10 @@ def analyze_run_artifact(task, artifact):
     ):
         return None
     artifact_path = str(artifact.file_path or '').replace('\\', '/')
+    if artifact_path.startswith('simc_warlock9/'):
+        from .simc_warlock9 import report_bytes
+        data = report_bytes(artifact)
+        return parse_simc_html_report(data.decode('utf-8', errors='replace')) if data else None
     if artifact_path.startswith('simc_agent_results/'):
         try:
             expected_key = simc_agent_oss.object_key_for_run(artifact.run)

@@ -104,6 +104,97 @@ class SceneSelectionTests(TestCase):
         with self.assertRaises(ValueError):
             mapping(base, eight)
 
+    def test_warlock9_shared_queue(self):
+        from botend.management.commands.warlock9 import check_iterations
+
+        for total in range(10000, 10004):
+            sim = dict(options=dict(threads=4, iterations=total),
+                       statistics=dict(simulation_length=dict(count=total-4)))
+            self.assertEqual(check_iterations(sim, total-4), total)
+            with self.assertRaises(ValueError):
+                check_iterations(sim, total-1)
+        sim['options']['iterations'] = 10004
+        sim['statistics']['simulation_length']['count'] = 10000
+        with self.assertRaises(ValueError):
+            check_iterations(sim, 10000)
+
+    def test_warlock9_release_only_signed_local_and_two_hop_archive(self):
+        from types import SimpleNamespace
+        from django.http import Http404
+        from django.utils import timezone
+        from botend.management.commands import warlock9 as cmd, rerun_simc_5ed as stage
+        from botend.portal.simc_reference import _resolve_public_reference_report as report
+        from botend.services import simc_warlock9 as wl
+        from unittest.mock import mock_open
+
+        access, _ = self.prepare_ptr()
+        self.template.content = Path('LMonitor/simc_template.txt').read_text(encoding='utf-8')
+        self.template.save()
+        version = dict(self.version, agent=self.agent.pk, revision=cmd.compat.REV, patch=cmd.compat.PATCH, ptr=True)
+        payload = stage.tasks._build_apl_payload(self.apl, self.talent)
+        snapshot = scenes.sim.snapshot(self.config, self.profile, self.talent, self.apl, self.scene)
+        original = scenes.Result(config=self.config, scenario=self.scene, profile=self.profile, talent=self.talent,
+                                 apl=self.apl, requested_by_id=self.user.pk)
+        with patch.multiple(stage.src, BACKEND=self.backend.pk, TEMPLATE=self.template.pk), patch.object(
+                stage.tasks, 'current_validation_identity', return_value=(self.backend.current_version, self.backend.game_build)):
+            first = stage.submit(original, snapshot, payload, version)
+            old = stage.submit(first, snapshot, payload, version)
+        for row in [first, old]:
+            SimcTask.objects.filter(pk=row.task_id).update(current_status=2)
+            run = SimulationRun.objects.create(task=row.task, sequence=1, status='completed', lease_agent=self.agent)
+            row.task.artifacts.create(run=run, artifact_type='html_report', file_path='old.html')
+            row.selection['winner'] = True
+            scenes.Result.objects.filter(pk=row.pk).update(status='completed', dps=3000, selection=row.selection)
+            row.refresh_from_db()
+        cmd.Batch.objects.create(key=cmd.compat.PUBLIC, name='原榜', plan={}, coordinate=dict(active=True,
+            ids={str(first.pk): old.pk}, archive={str(first.pk): cmd.compat.seal(first)}))
+        engine = dict(version, agent=None, build=cmd.src.BUILD, sha256=wl.BINARY, patch=cmd.variant.PATCH['backend'][1],
+                      build_log=wl.BUILD_LOG, ledger=wl.LEDGER, executor='local', chain=cmd.compat.CHAIN)
+        now = timezone.now()
+        with patch.object(Path, 'mkdir'), patch.object(Path, 'open', mock_open()):
+            item = cmd.register(old, engine, (b'html', b'json', now, now, dict(valid=True, dps=2000), 'input'))
+        local = scenes.Result.objects.get(pk=item['id'])
+        local.selection['winner'] = True
+        scenes.Result.objects.filter(pk=local.pk).update(selection=local.selection)
+        self.assertEqual(local.task.execution_owner, 'local')
+        self.assertIsNone(local.task.simulation_runs.get().lease_agent_id)
+        cmd.index.refresh_configs([self.config.pk])
+        report(old.pk, True)
+        with self.assertRaises(Http404):
+            report(local.pk, True)
+        slots = {old.pk: (old.talent_id, old.scenario_id, old.profile_id, old.apl_id)}
+        state = dict(active=True, identity=engine, rows={str(old.pk): item}, others=list(range(10000, 10144)),
+                     prior=[version['revision'], version['sha256'], version['build']],
+                     current=[engine['revision'], engine['sha256'], engine['build']])
+        state['receipt'] = wl.seal({k: v for k, v in state.items() if k != 'active'})
+        record = cmd.Batch.objects.create(key=wl.KEY, name='复算', plan={}, coordinate=state)
+        with patch.object(wl, 'SLOTS', slots):
+            cmd.index.refresh_configs([self.config.pk])
+            self.assertEqual(cmd.src._read_queryset().get(config=self.config).result_id, local.pk)
+            for row in (first, old, local):
+                self.assertEqual(report(row.pk, True)[0].result.pk, row.pk)
+            cohorts = cmd.rankings._comparable_groups([
+                SimpleNamespace(pk=pk, revision=tuple(rev), recommended=True)
+                for pk, rev in [(10000, state['prior']), (local.pk, state['current']), (99999, state['current'])]])
+            self.assertEqual([[r.pk for r in group] for group in cohorts], [[10000, local.pk], [99999]])
+            run = local.task.simulation_runs.get()
+            SimulationRun.objects.filter(pk=run.pk).update(input_hash='x'*64)
+            with self.assertRaises(Http404):
+                report(local.pk, True)
+            SimulationRun.objects.filter(pk=run.pk).update(input_hash=item['input'])
+            access.talents.remove(self.talent)
+            for row in (first, old, local):
+                with self.assertRaises(Http404):
+                    report(row.pk, True)
+            access.talents.add(self.talent)
+            record.coordinate['active'] = False
+            record.save()
+            cmd.index.refresh_configs([self.config.pk])
+            self.assertEqual(cmd.src._read_queryset().get(config=self.config).result_id, old.pk)
+            report(first.pk, True)
+            with self.assertRaises(Http404):
+                report(local.pk, True)
+
     def test_publication_switch(self):
         from django.http import Http404
         from django.template.loader import render_to_string

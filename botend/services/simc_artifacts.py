@@ -171,6 +171,15 @@ def preview_report(object_id):
         id=object_id,
     ).select_related('task', 'run').first()
     artifact_path = str(artifact.file_path or '').replace('\\', '/') if artifact else ''
+    if artifact_path.startswith('simc_warlock9/') and artifact.artifact_type == 'html_report':
+        from io import BytesIO
+        from .simc_warlock9 import report_bytes
+        data = report_bytes(artifact)
+        if not data:
+            return JsonResponse({'success': False, 'error': '产物校验失败'}, status=404)
+        response = FileResponse(BytesIO(data), content_type='text/html; charset=utf-8')
+        response['Content-Security-Policy'] = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; sandbox allow-scripts; frame-ancestors 'self'"
+        return response
     allowed_prefixes = ('simc_results/', 'simc_agent_results/')
     if (not artifact or artifact.artifact_type != 'html_report'
             or not artifact_path.startswith(allowed_prefixes)):

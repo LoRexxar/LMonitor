@@ -105,12 +105,13 @@ def _read_queryset(*, archived_id=None):
     )
     # 已发布的版本取自验收后的索引。节点维护和其他模块的升级不应撤回已发布成绩。
     runs = SimulationRun.objects.filter(task_id=OuterRef('result__task_id')).order_by()
+    from .simc_warlock9 import local_filter
     verified = runs.filter(status='completed', lease_agent_id=OuterRef('recommended_agent_id'))
     return SimcReferenceRankingEntry.objects.filter(
         Q(recommended_revision='') | (
             Q(result__task__current_status=2, result__task__is_active=True)
             & ~Q(recommended_sha256='') & ~Q(recommended_build='')
-            & Exists(verified) & ~Exists(runs[1:])),
+            & (Exists(verified) | local_filter()) & ~Exists(runs[1:])),
         Exists(publication),
         (Q(config__use_ptr=True) & ptr_code & ptr_apl) | (Q(config__use_ptr=False) & ~ptr_code & ~ptr_apl),
         **({'is_current': True} if archived_id is None else {'result_id': archived_id}),
@@ -204,10 +205,12 @@ def _current_cohorts(config, *, positions_only=False):
 def _comparable_groups(rows):
     # 未择优的公开组合留在同场景榜，已知二进制不同的优胜分别比较。
     original = []
+    from .simc_warlock9 import group_keys
+    approved = group_keys(rows)
     engines = defaultdict(list)
     for row in rows:
         if row.recommended:
-            engines[row.revision].append(row)
+            engines[approved.get(row.pk, row.revision)].append(row)
         else:
             original.append(row)
     if not engines:

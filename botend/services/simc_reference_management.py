@@ -40,14 +40,14 @@ def with_report(queryset):
 
 
 def _latest_successes(base, wanted, signatures, status_rows):
-    from . import simc_5ed
+    from . import simc_5ed, simc_warlock9
     if not signatures:
         return {}
     completed = base.filter(wanted, status='completed', dps__gt=0).order_by()
     # 现行输入使用签名索引。仅在本页组合中兼容含版本号的旧后端输入。
     candidates = []
     for queryset in (completed.filter(signature__in=signatures),
-                     completed.filter(selection__winner=True, selection__batch__in=(simc_5ed.REFERENCE, simc_5ed.REFERENCE8)),
+                     completed.filter(selection__winner=True, selection__batch__in=(simc_5ed.REFERENCE, simc_5ed.REFERENCE8, simc_warlock9.KEY)),
                      completed.exclude(signature__in=signatures).filter(snapshot__backend__1__isnull=False)):
         candidates.extend(queryset.values('signature').annotate(latest_id=Max('pk')).values_list('latest_id', flat=True))
     latest = {}

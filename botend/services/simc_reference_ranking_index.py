@@ -73,6 +73,18 @@ def _validate(row, config, scenes, published, cache):
         if str(row.pk) in ids:
             return None
         controlled = row.pk in ids.values()
+        from . import simc_warlock9
+        if row.pk in simc_warlock9.SLOTS or (row.selection or {}).get('batch') == simc_warlock9.KEY:
+            if 'warlock9' not in cache:
+                cache['warlock9'] = simc_warlock9.published().get('rows', {})
+            replacements = cache['warlock9']
+            if str(row.pk) in replacements:
+                return None
+            if (row.selection or {}).get('batch') == simc_warlock9.KEY:
+                replacement = replacements.get(str(row.selection['source']['original']))
+                if not replacement or replacement['id'] != row.pk or replacement['signature'] != row.signature:
+                    return None
+                controlled = True
         if simc_5ed.is_reference(row.selection) and not controlled:
             return None
         from botend.services.simc_release_71601 import previous_engine
