@@ -933,7 +933,7 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
     return g;
   }) : [];
 
-  // 3)「幻影回响」4 个真实虚空分身（仅在独立机制沙盘演示 D.isDemo 中渲染，确保分身/激光与被锁定玩家 100% 精准对齐，绝不在实战日志上叠假坐标）
+  // 3)「幻影回响」4 个真实虚空分身（沙盘演示与实战录像印证共用高精模型与激光；实战模式下根据真实存活团员轨迹动态避人排布安全通道）
   const cloneGhostMat = new THREE.MeshStandardMaterial({
     color: 0xa855f7,
     emissive: 0x7e22ce,
@@ -944,7 +944,7 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
     metalness: 0.18,
     depthWrite: false,
   });
-  const cloneActors = isDemo ? Array.from({ length: 4 }, () => {
+  const cloneActors = Array.from({ length: 4 }, () => {
     const g = new THREE.Group();
     if (bossGltf) {
       const m = SkeletonUtils.clone(bossGltf.scene);
@@ -977,13 +977,13 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
     g.visible = false;
     root.add(g);
     return { g, baseRing, aura };
-  }) : [];
+  });
 
   // 高精暴雪虚空激光束（内芯纤细亮白紫核心 + 外层半透明流光虚空鞘 + 地面预警通道 + 发射/命中辉光球，彻底告别粗糙粗粉柱）
   const coreGeo = new THREE.CylinderGeometry(0.13, 0.13, 1, 12, 1, true).rotateX(Math.PI / 2);
   const sheathGeo = new THREE.CylinderGeometry(0.32, 0.32, 1, 16, 1, true).rotateX(Math.PI / 2);
   const laneGeo = new THREE.PlaneGeometry(1.75, 1).rotateX(-Math.PI / 2);
-  const echoBeams = isDemo ? Array.from({ length: 2 }, () => {
+  const echoBeams = Array.from({ length: 2 }, () => {
     const laneMat = createWowLaneMaterial(vfxTime);
     laneMat.uniforms.uColor.value.setHex(0xff4d79);
     const laneMesh = new THREE.Mesh(laneGeo, laneMat);
@@ -1019,10 +1019,10 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
 
     root.add(laneMesh, aimMesh, sheathMesh, coreMesh, muzzle);
     return { laneMesh, laneMat, aimMesh, aimMat, coreMesh, sheathMesh, muzzle };
-  }) : [];
+  });
 
   // 幻影之怒爆发波 + 分身被射线清除爆裂环（3 个）
-  const burstRings = isDemo ? Array.from({ length: 3 }, (_, idx) => {
+  const burstRings = Array.from({ length: 3 }, (_, idx) => {
     const mesh = new THREE.Mesh(
       new THREE.RingGeometry(0.76, 1.0, 48).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({
@@ -1034,7 +1034,111 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
     mesh.visible = false;
     root.add(mesh);
     return mesh;
-  }) : [];
+  });
+
+  // 实战模式（!isDemo）：基于真实 1307759「幻影回响」施法时刻，按真实存活团员坐标求解安全避人通道，
+  // 还原 4 个虚空分身与高精激光清分身演出，避免切回实战印证时分身与射线消失，且绝不让发射激光横穿大团站位。
+  const liveEchoWaves = [];
+  if (!isDemo) {
+    const distPointToRay = (px, pz, ax, az, ux, uz) => {
+      const vx = px - ax, vz = pz - az;
+      const proj = vx * ux + vz * uz;
+      if (proj < 0) return Math.hypot(vx, vz);
+      return Math.abs(vx * (-uz) + vz * ux);
+    };
+    const solveWave = (castEnd, singlePair = false) => {
+      const aimStart = castEnd + 650;
+      const lockAt = castEnd + 3600;
+      const fireStart = castEnd + 4200;
+      const fireEnd = castEnd + 11500;
+      const pts = [];
+      let rcx = 0, rcz = 0;
+      const sampleTimes = [fireStart + 600, fireStart + 3000, fireStart + 5600];
+      const nPlayers = (D.roles || []).length;
+      for (const stT of sampleTimes) {
+        for (let uid = 1; uid < nPlayers; uid++) {
+          const p = samplePos(uid, stT);
+          if (!p) continue;
+          if (Math.hypot(p.x, p.z) <= 34) {
+            pts.push(p);
+            rcx += p.x;
+            rcz += p.z;
+          }
+        }
+      }
+      if (pts.length) { rcx /= pts.length; rcz /= pts.length; }
+      const clampDisk = (x, z, maxR) => {
+        const r = Math.hypot(x, z);
+        if (r <= maxR || r < 1e-4) return { x, z };
+        return { x: (x / r) * maxR, z: (z / r) * maxR };
+      };
+      let best = null;
+      let bestScore = -1e9;
+      for (let k = 0; k < 24; k++) {
+        const theta = (k / 24) * Math.PI;
+        const ux = Math.cos(theta), uz = Math.sin(theta);
+        const nx = -uz, nz = ux;
+        for (const d of [14, 17, 20]) {
+          const m1x = rcx + nx * d, m1z = rcz + nz * d;
+          const a = clampDisk(m1x - ux * 16, m1z - uz * 16, 26);
+          const c = clampDisk(m1x + ux * 10, m1z + uz * 10, 24);
+          const d1x = c.x - a.x, d1z = c.z - a.z;
+          const l1 = Math.hypot(d1x, d1z);
+          if (l1 < 12) continue;
+          const u1x = d1x / l1, u1z = d1z / l1;
+
+          let b = null, dPt = null, u2x = 0, u2z = 0;
+          if (!singlePair) {
+            const m2x = rcx - nx * d, m2z = rcz - nz * d;
+            b = clampDisk(m2x + ux * 16, m2z + uz * 16, 26);
+            dPt = clampDisk(m2x - ux * 10, m2z - uz * 10, 24);
+            const d2x = dPt.x - b.x, d2z = dPt.z - b.z;
+            const l2 = Math.hypot(d2x, d2z);
+            if (l2 < 12) continue;
+            u2x = d2x / l2; u2z = d2z / l2;
+          }
+
+          let minClear = 99;
+          for (const p of pts) {
+            const c1 = distPointToRay(p.x, p.z, a.x, a.z, u1x, u1z);
+            if (c1 < minClear) minClear = c1;
+            if (!singlePair) {
+              const c2 = distPointToRay(p.x, p.z, b.x, b.z, u2x, u2z);
+              if (c2 < minClear) minClear = c2;
+            }
+          }
+          const avgR = singlePair
+            ? (Math.hypot(a.x, a.z) + Math.hypot(c.x, c.z)) * 0.5
+            : (Math.hypot(a.x, a.z) + Math.hypot(c.x, c.z) + Math.hypot(b.x, b.z) + Math.hypot(dPt.x, dPt.z)) * 0.25;
+          const score = minClear - Math.abs(avgR - 20) * 0.08;
+          if (score > bestScore) {
+            bestScore = score;
+            best = singlePair
+              ? [
+                { x: a.x, z: a.z, role: 'shooter', targetUid: -1, clearIdx: 1, aimEnd: { x: c.x, z: c.z }, sweepDir: 1 },
+                { x: c.x, z: c.z, role: 'target', clearAt: fireStart + 1900 },
+              ]
+              : [
+                { x: a.x, z: a.z, role: 'shooter', targetUid: -1, clearIdx: 2, aimEnd: { x: c.x, z: c.z }, sweepDir: 1 },
+                { x: b.x, z: b.z, role: 'shooter', targetUid: -1, clearIdx: 3, aimEnd: { x: dPt.x, z: dPt.z }, sweepDir: -1 },
+                { x: c.x, z: c.z, role: 'target', clearAt: fireStart + 1800 },
+                { x: dPt.x, z: dPt.z, role: 'target', clearAt: fireStart + 2600 },
+              ];
+          }
+        }
+      }
+      if (best) {
+        liveEchoWaves.push({ burstAt: castEnd, spawnAt: castEnd, aimStart, lockAt, fireStart, fireEnd, clones: best });
+      }
+    };
+    for (const c of D.casts || []) {
+      if (c[2] === 1307759) solveWave(c[1], false);
+    }
+    if (isMythic) {
+      const p2First = (D.casts || []).find(c => c[2] === 1309805);
+      if (p2First) solveWave(p2First[0] + 1800, true);
+    }
+  }
 
   // 4) 深渊领域立体暗紫半圆牢笼光罩 + 30% 转阶段碎裂环
   const domeMat = createWowShieldMaterial(vfxTime);
@@ -1120,97 +1224,103 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
         }
       }
 
-      // C) 独立机制沙盘专属：4 个真实幻影分身 + 精准跟踪被锁定玩家瞄准 + 暴雪风格纤细虚空激光扫清分身
-      if (isDemo) {
-        for (const br of burstRings) br.visible = false;
-        for (const eb of echoBeams) {
-          eb.laneMesh.visible = false;
-          eb.aimMesh.visible = false;
-          eb.coreMesh.visible = false;
-          eb.sheathMesh.visible = false;
-          eb.muzzle.visible = false;
+      // C) 幻影回响 4 个真实虚空分身 + 精准瞄准/锁定变色警示 + 暴雪风格纤细虚空激光扫清分身（沙盘演示与实战录像印证共用）
+      for (const br of burstRings) br.visible = false;
+      for (const eb of echoBeams) {
+        eb.laneMesh.visible = false;
+        eb.aimMesh.visible = false;
+        eb.coreMesh.visible = false;
+        eb.sheathMesh.visible = false;
+        eb.muzzle.visible = false;
+      }
+      const cfg = isDemo
+        ? slotMeta?.demoBeams?.[0]
+        : liveEchoWaves.find(w => simTime >= w.spawnAt && simTime <= w.fireEnd + 600);
+      if (!cfg || simTime < cfg.spawnAt) {
+        for (const ca of cloneActors) ca.g.visible = false;
+      } else {
+        // 幻影之怒全团爆发环
+        if (simTime >= cfg.burstAt && simTime < cfg.burstAt + 1400) {
+          const bf = (simTime - cfg.burstAt) / 1400;
+          const bossP = poses?.[0] || { x: 0, z: 0 };
+          burstRings[0].visible = true;
+          burstRings[0].position.set(bossP.x, 0.35, bossP.z);
+          burstRings[0].scale.setScalar(4 + bf * (arenaR * 0.92));
+          burstRings[0].material.opacity = (1 - bf) * 0.85;
         }
-        const cfg = slotMeta?.demoBeams?.[0];
-        if (!cfg || simTime < cfg.spawnAt) {
-          for (const ca of cloneActors) ca.g.visible = false;
-        } else {
-          // 幻影之怒全团爆发环
-          if (simTime >= cfg.burstAt && simTime < cfg.burstAt + 1400) {
-            const bf = (simTime - cfg.burstAt) / 1400;
-            const bossP = poses?.[0] || { x: 0, z: 0 };
-            burstRings[0].visible = true;
-            burstRings[0].position.set(bossP.x, 0.35, bossP.z);
-            burstRings[0].scale.setScalar(4 + bf * (arenaR * 0.92));
-            burstRings[0].material.opacity = (1 - bf) * 0.85;
+
+        let beamIdx = 0;
+        for (let i = 0; i < cloneActors.length; i++) {
+          const ca = cloneActors[i];
+          const cdef = cfg.clones[i];
+          if (!cdef) {
+            ca.g.visible = false;
+            continue;
           }
-
-          let beamIdx = 0;
-          for (let i = 0; i < cloneActors.length; i++) {
-            const ca = cloneActors[i];
-            const cdef = cfg.clones[i];
-            if (!cdef) {
-              ca.g.visible = false;
-              continue;
+          const clearedAt = cdef.clearAt || Infinity;
+          if (simTime > clearedAt + 750 || simTime > cfg.fireEnd + 400) {
+            ca.g.visible = false;
+            continue;
+          }
+          ca.g.visible = true;
+          ca.g.position.set(cdef.x, 0, cdef.z);
+          let sc = clamp((simTime - cfg.spawnAt) / 650, 0.05, 1);
+          if (simTime >= clearedAt) {
+            const df = clamp((simTime - clearedAt) / 750, 0, 1);
+            sc = Math.max(0.05, 1 - df);
+            const br = burstRings[Math.min(2, Math.max(1, i - 1))] || burstRings[1];
+            if (br) {
+              br.visible = true;
+              br.position.set(cdef.x, 0.32, cdef.z);
+              br.scale.setScalar(2.6 + df * 11.0);
+              br.material.opacity = (1 - df) * 0.94;
             }
-            const clearedAt = cdef.clearAt || Infinity;
-            if (simTime > clearedAt + 750 || simTime > cfg.fireEnd + 400) {
-              ca.g.visible = false;
-              continue;
-            }
-            ca.g.visible = true;
-            ca.g.position.set(cdef.x, 0, cdef.z);
-            let sc = clamp((simTime - cfg.spawnAt) / 650, 0.05, 1);
-            if (simTime >= clearedAt) {
-              const df = clamp((simTime - clearedAt) / 750, 0, 1);
-              sc = Math.max(0.05, 1 - df);
-              const br = burstRings[Math.min(2, i - 1)] || burstRings[1];
-              if (br) {
-                br.visible = true;
-                br.position.set(cdef.x, 0.32, cdef.z);
-                br.scale.setScalar(2.6 + df * 11.0);
-                br.material.opacity = (1 - df) * 0.94;
-              }
-            }
-            ca.g.scale.setScalar(sc);
+          }
+          ca.g.scale.setScalar(sc);
 
-            // 发射分身：瞄准期实时锁定被点名玩家 (targetUid) 的当前位置！引导到位后锁定直线，发射纤细高精激光贯穿对侧分身！
-            if (cdef.role === 'shooter' && beamIdx < echoBeams.length) {
-              const eb = echoBeams[beamIdx++];
-              let aimPt = cdef.aimEnd;
-              if (simTime < cfg.lockAt && cdef.targetUid > 0 && poses?.[cdef.targetUid] && !poses[cdef.targetUid].stale) {
-                aimPt = poses[cdef.targetUid];
-              }
-              const dx = aimPt.x - cdef.x;
-              const dz = aimPt.z - cdef.z;
-              const ang = Math.atan2(dx, dz);
-              ca.g.rotation.y = ang;
-
-              const rayLen = arenaR * 1.45;
-              const ex = cdef.x + Math.sin(ang) * rayLen;
-              const ez = cdef.z + Math.cos(ang) * rayLen;
-              const handX = cdef.x + Math.sin(ang) * 2.2;
-              const handZ = cdef.z + Math.cos(ang) * 2.2;
-
-              if (simTime >= cfg.aimStart && simTime < cfg.fireStart) {
-                // 地面红光预警走廊 + 纤细瞄准追踪射线（严格连接分身双手 → 被锁定玩家延长线！）
-                placeBeam(eb.laneMesh, handX, handZ, ex, ez, 0.10, 1.0, 1.0);
-                placeBeam(eb.aimMesh, handX, handZ, ex, ez, 2.2, 0.75, 0.75);
-                eb.aimMat.opacity = 0.55 + 0.35 * Math.sin(simTime * 0.025);
-                eb.muzzle.visible = true;
-                eb.muzzle.position.set(handX, 2.2, handZ);
-                eb.muzzle.scale.setScalar(3.2);
-              } else if (simTime >= cfg.fireStart && simTime <= cfg.fireEnd) {
-                // 发射阶段：地面红紫通道 + 纤细亮白内芯 + 半透明虚空流光外鞘 + 炮口辉光
-                placeBeam(eb.laneMesh, handX, handZ, ex, ez, 0.10, 1.25, 1.0);
-                placeBeam(eb.sheathMesh, handX, handZ, ex, ez, 2.3, 1.05, 1.05);
-                placeBeam(eb.coreMesh, handX, handZ, ex, ez, 2.3, 1.0, 1.0);
-                eb.muzzle.visible = true;
-                eb.muzzle.position.set(handX, 2.3, handZ);
-                eb.muzzle.scale.setScalar(5.0);
-              }
-            } else {
-              ca.g.rotation.y = Math.atan2(-cdef.x, -cdef.z);
+          // 发射分身：瞄准期跟踪被点名玩家（沙盘）或微调扫入通道（实战），锁定后廊道切换亮金橙警示，发炮射穿对侧分身！
+          if (cdef.role === 'shooter' && beamIdx < echoBeams.length) {
+            const eb = echoBeams[beamIdx++];
+            let aimPt = cdef.aimEnd;
+            if (simTime < cfg.lockAt && cdef.targetUid > 0 && poses?.[cdef.targetUid] && !poses[cdef.targetUid].stale) {
+              aimPt = poses[cdef.targetUid];
             }
+            const dx = aimPt.x - cdef.x;
+            const dz = aimPt.z - cdef.z;
+            let ang = Math.atan2(dx, dz);
+            if (!isDemo && simTime < cfg.lockAt && cdef.sweepDir) {
+              const u = clamp((simTime - cfg.aimStart) / Math.max(1, cfg.lockAt - cfg.aimStart), 0, 1);
+              ang += (1 - u) * 0.18 * cdef.sweepDir;
+            }
+            ca.g.rotation.y = ang;
+
+            const rayLen = arenaR * 1.45;
+            const ex = cdef.x + Math.sin(ang) * rayLen;
+            const ez = cdef.z + Math.cos(ang) * rayLen;
+            const handX = cdef.x + Math.sin(ang) * 2.2;
+            const handZ = cdef.z + Math.cos(ang) * 2.2;
+
+            if (simTime >= cfg.aimStart && simTime < cfg.fireStart) {
+              const isLocked = simTime >= cfg.lockAt;
+              eb.laneMat.uniforms.uColor.value.setHex(isLocked ? 0xff9f1c : 0xff4d79);
+              eb.aimMat.color.setHex(isLocked ? 0xffd166 : 0xff5a87);
+              placeBeam(eb.laneMesh, handX, handZ, ex, ez, 0.10, isLocked ? 1.15 : 1.0, 1.0);
+              placeBeam(eb.aimMesh, handX, handZ, ex, ez, 2.2, isLocked ? 1.05 : 0.75, isLocked ? 1.05 : 0.75);
+              eb.aimMat.opacity = isLocked ? (0.78 + 0.22 * Math.sin(simTime * 0.045)) : (0.55 + 0.35 * Math.sin(simTime * 0.025));
+              eb.muzzle.visible = true;
+              eb.muzzle.position.set(handX, 2.2, handZ);
+              eb.muzzle.scale.setScalar(isLocked ? 4.2 : 3.2);
+            } else if (simTime >= cfg.fireStart && simTime <= cfg.fireEnd) {
+              eb.laneMat.uniforms.uColor.value.setHex(0xff4d79);
+              placeBeam(eb.laneMesh, handX, handZ, ex, ez, 0.10, 1.25, 1.0);
+              placeBeam(eb.sheathMesh, handX, handZ, ex, ez, 2.3, 1.05, 1.05);
+              placeBeam(eb.coreMesh, handX, handZ, ex, ez, 2.3, 1.0, 1.0);
+              eb.muzzle.visible = true;
+              eb.muzzle.position.set(handX, 2.3, handZ);
+              eb.muzzle.scale.setScalar(5.0);
+            }
+          } else {
+            ca.g.rotation.y = Math.atan2(-cdef.x, -cdef.z);
           }
         }
       }

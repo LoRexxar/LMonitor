@@ -383,13 +383,34 @@ test('2903 独立机制沙盘（演示）与实战录像印证两段式切换、
   assert.equal(resLive.stageTag, '实战录像印证');
   assert.equal(resLive.liveJustEntered, true);
 
-  // 幻影回响专属运镜：前期聚焦左上分身，中期跟踪被锁定玩家 #5，后期拉开展示激光清分身
-  const camSpawn = compute2903DemoCamera(3, 0.25, false, { 5: { x: -4, z: -4 } });
-  const camAim = compute2903DemoCamera(3, 0.55, false, { 5: { x: -2, z: 0 } });
-  const camFire = compute2903DemoCamera(3, 0.95, false, { 5: { x: -7, z: 6 } });
+  // 幻影回响专属运镜：前期聚焦左上分身，中期展示「分身A → 分身C → 站在分身C背后的远05」，后期展示侧步躲避 + 激光清分身
+  const camSpawn = compute2903DemoCamera(3, 0.22, false, { 5: { x: 8, z: 9 } });
+  const camAim = compute2903DemoCamera(3, 0.55, false, { 5: { x: 10, z: 6.2 } });
+  const camFire = compute2903DemoCamera(3, 0.95, false, { 5: { x: 6, z: 14.5 } });
   assert.ok(camSpawn.x < -10 && camSpawn.dist < 42, '前期应特写聚焦分身生成');
-  assert.ok(Math.abs(camAim.x - (-2)) < 3, '中期应跟踪被锁定引导玩家 #5');
+  assert.ok(camAim.dist >= 46 && camAim.dist <= 54, '中期应完整构图分身A→分身C→站在分身C背后的远05');
   assert.ok(camFire.dist >= 54 && camFire.dist > camAim.dist, '后期应拉开展示激光贯穿清除分身');
+
+  // 幻影回响（slot 3）几何因果断言：① 瞄准时远05站在分身C背后（三点一线）；② 方向锁定后、发炮前远05已彻底侧步撤出通道（>= 6码）
+  const slot3S = 3 * 20000;
+  const beamCfg = demoH.demoMeta.slots[3].demoBeams[0];
+  const cloneA = beamCfg.clones[0];
+  const cloneC = beamCfg.clones[2];
+  const uACLen = Math.hypot(cloneC.x - cloneA.x, cloneC.z - cloneA.z);
+  const uACx = (cloneC.x - cloneA.x) / uACLen;
+  const uACz = (cloneC.z - cloneA.z) / uACLen;
+  const sampleAt = (uid, tMs) => {
+    const s = demoH.tracks[uid].findLast(r => r[0] <= tMs);
+    return { x: -s[2], z: s[1] };
+  };
+  const p5Aim = sampleAt(5, slot3S + 5600);
+  const projAlong = (p5Aim.x - cloneA.x) * uACx + (p5Aim.z - cloneA.z) * uACz;
+  const perpAim = Math.abs((p5Aim.x - cloneA.x) * (-uACz) + (p5Aim.z - cloneA.z) * uACx);
+  assert.ok(projAlong > uACLen + 4, `瞄准时远05应站在分身C背后拉直射线，实际 proj=${projAlong.toFixed(1)} vs AC=${uACLen.toFixed(1)}`);
+  assert.ok(perpAim < 0.8, `瞄准时分身A→分身C→远05应严格三点一线，实际偏离=${perpAim.toFixed(2)}`);
+  const p5BeforeFire = sampleAt(5, beamCfg.fireStart - 100);
+  const perpBeforeFire = Math.abs((p5BeforeFire.x - cloneA.x) * (-uACz) + (p5BeforeFire.z - cloneA.z) * uACx);
+  assert.ok(perpBeforeFire >= 6, `发炮前远05必须已侧步撤出致命激光通道，实际距离=${perpBeforeFire.toFixed(2)}`);
 
   // 深渊冲撞沙盘（slot 1）站位防穿帮断言：第一拳砸左侧 (x<0) 时，除接拳坦 #1 外全部内场队友均在右侧安全半场 (x>5)
   const impactT = 20000 + 4000;

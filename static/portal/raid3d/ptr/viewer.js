@@ -1,7 +1,7 @@
 import * as T from '../three.module.min.js';
 import { create } from './stage.js?v=5';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=9';
-import { build2903DemoData, compute2903DemoCamera } from './demo-2903.js?v=1';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=10';
+import { build2903DemoData, compute2903DemoCamera } from './demo-2903.js?v=2';
 import {
   activeFocalRaiders,
   activeNoteAt,
