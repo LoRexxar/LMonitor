@@ -252,36 +252,41 @@ void main() {
   vec3 midCol = tint * 0.95;
   vec3 hotCol = mix(tint, vec3(1.0, 0.96, 0.86), 0.52);
 
-  // Type 0: 标准圆圈 / 分摊 / 陨石 / 预警法阵（暴雪 11.1+ 清晰外缘 + 流动法术云雾 + 径向倒计时波）
+  // Type 0: 标准圆圈 / 分摊 / 陨石 / 预警法阵（暴雪 11.1+ 清晰外缘 + 流动法术云雾 + 铭文弧环 + 径向倒计时波）
   if (type < 0.5) {
-    float outerShadow = smoothstep(1.0, 0.93, r) * smoothstep(0.84, 0.97, r) * 0.52;
+    float outerShadow = smoothstep(1.0, 0.92, r) * smoothstep(0.83, 0.97, r) * 0.58;
     float rim = aaLine(r - 0.958, 0.015);
     float innerRim = exp(-abs(r - 0.945) * 26.0) * 0.78;
+    float runeArc = aaLine(r - 0.72, 0.008) * smoothstep(0.15, 0.55, sin(a * 6.0 - t * 1.4));
     float pRad = clamp(prog, 0.02, 0.98) * 0.955;
     float fillZone = smoothstep(pRad + 0.035, pRad - 0.025, r);
     float leadWave = exp(-abs(r - pRad) * 28.0) * smoothstep(0.04, 0.15, prog);
     float coreCloud = smoothstep(0.96, 0.12, r) * (0.35 + 0.65 * mist);
     float body = (0.14 + 0.26 * fillZone) * (0.55 + 0.65 * mist) + 0.16 * wisp * fillZone;
     vec3 col = mix(deepCol, midCol, clamp(coreCloud + fillZone * 0.45, 0.0, 1.0));
-    col = mix(col, hotCol, clamp(rim * 0.72 + leadWave * 0.68 + innerRim * 0.35, 0.0, 1.0));
+    col = mix(col, hotCol, clamp(rim * 0.75 + leadWave * 0.72 + innerRim * 0.38 + runeArc * 0.42, 0.0, 1.0));
     col = mix(col, vec3(0.02, 0.03, 0.05), outerShadow * (1.0 - rim));
-    float aOut = clamp((body + outerShadow * 0.65 + rim * 0.85 + innerRim * 0.55 + leadWave * 0.62) * alpha, 0.0, 0.92);
+    float aOut = clamp((body + outerShadow * 0.68 + rim * 0.88 + innerRim * 0.55 + leadWave * 0.65 + runeArc * 0.34) * alpha, 0.0, 0.93);
     gl_FragColor = vec4(col, aOut);
     #include <colorspace_fragment>
     return;
   }
 
-  // Type 1: 正面扇形劈砍 / 吐息锥
+  // Type 1: 正面扇形劈砍 / 深渊半场喷发锥（暗影裂地脉冲纹 + 径向涌浪 + 蓄力推进前沿 + 深色外缘压边）
   if (type < 1.5) {
     float side = (halfArc - abs(a)) * r;
     if (side < 0.0) discard;
-    float sideRim = aaLine(side, 0.016) + exp(-side * 24.0) * 0.52;
-    float arcRim = aaLine(r - 0.962, 0.016) + exp(-abs(r - 0.95) * 24.0) * 0.55;
-    float sweep = wowFbm(vec2(a * 4.5, r * 4.2 - t * 2.4), t * 1.1);
-    float pWave = exp(-abs(r - prog * 0.95) * 24.0);
-    vec3 col = mix(deepCol, midCol, 0.45 + 0.55 * sweep);
-    col = mix(col, hotCol, clamp(sideRim * 0.55 + arcRim * 0.65 + pWave * 0.65, 0.0, 1.0));
-    float aOut = clamp((0.26 + 0.32 * sweep + 0.18 * prog + sideRim * 0.65 + arcRim * 0.72 + pWave * 0.55) * alpha, 0.0, 0.90);
+    float sideRim = aaLine(side, 0.014) + exp(-side * 26.0) * 0.58;
+    float arcRim = aaLine(r - 0.962, 0.015) + exp(-abs(r - 0.95) * 26.0) * 0.60;
+    float outerDark = smoothstep(1.0, 0.91, r) * smoothstep(0.84, 0.96, r) * 0.45;
+    float sweep = wowFbm(vec2(a * 5.2, r * 4.8 - t * 2.8), t * 1.25);
+    float crack = 1.0 - smoothstep(0.04, 0.17, abs(wowFbm(vec2(a * 8.5, r * 6.5 - t * 1.4), t * 0.9) - 0.5));
+    float surge = smoothstep(prog + 0.04, prog - 0.08, r);
+    float pWave = exp(-abs(r - prog * 0.95) * 26.0);
+    vec3 col = mix(deepCol * 0.72, midCol, clamp(0.32 + 0.58 * sweep + 0.28 * surge, 0.0, 1.0));
+    col = mix(col, hotCol, clamp(crack * 0.42 * (0.4 + 0.6 * surge) + sideRim * 0.60 + arcRim * 0.68 + pWave * 0.78, 0.0, 1.0));
+    col = mix(col, vec3(0.05, 0.01, 0.03), outerDark * (1.0 - arcRim));
+    float aOut = clamp((0.18 + 0.24 * sweep + 0.22 * surge + crack * 0.26 + sideRim * 0.68 + arcRim * 0.76 + pWave * 0.62) * alpha, 0.0, 0.90);
     gl_FragColor = vec4(col, aOut);
     #include <colorspace_fragment>
     return;
@@ -832,25 +837,51 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
     orbEvents.push({ a, b, uid, spawnP, hitP, dropP, ang });
   }
 
-  // 滚入疯狂宝珠池（16 颗）
-  const orbGeo = new THREE.SphereGeometry(0.95, 14, 10);
+  // 滚入疯狂宝珠池（16 颗：暗黑虚空核 + 扭曲紫光触须环 + 地面暗影尾迹）
+  const orbGeo = new THREE.SphereGeometry(0.95, 16, 12);
   const orbMat = createWowOrbMaterial(vfxTime);
-  orbMat.uniforms.uColor.value.setHex(0xb84cff);
+  orbMat.uniforms.uColor.value.setHex(0x9333ea);
+  const orbRingGeo = new THREE.TorusGeometry(1.38, 0.09, 8, 28);
+  const orbRingMat = new THREE.MeshBasicMaterial({
+    color: 0xe879f9, transparent: true, opacity: 0.78, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const orbGroundMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: vfxTime },
+    transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3,
+    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv*2.0-1.0; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
+    fragmentShader: `
+      varying vec2 vUv; uniform float uTime;
+      void main() {
+        float r = length(vUv); if (r > 1.0) discard;
+        float a = atan(vUv.y, vUv.x);
+        float tendril = 0.5 + 0.5 * sin(a * 5.0 - r * 7.0 + uTime * 5.0);
+        float core = smoothstep(1.0, 0.15, r);
+        vec3 col = mix(vec3(0.06, 0.01, 0.12), vec3(0.76, 0.24, 0.98), tendril * 0.55 + exp(-abs(r - 0.78) * 14.0) * 0.65);
+        gl_FragColor = vec4(col, core * (0.58 + 0.28 * tendril));
+        #include <colorspace_fragment>
+      }`,
+  });
   const orbPool = Array.from({ length: 16 }, () => {
     const g = new THREE.Group();
     const sphere = new THREE.Mesh(orbGeo, orbMat);
+    const orbitRing = new THREE.Mesh(orbRingGeo, orbRingMat);
+    orbitRing.rotation.x = Math.PI * 0.35;
+    const groundDisc = new THREE.Mesh(new THREE.CircleGeometry(2.15, 24).rotateX(-Math.PI / 2), orbGroundMat);
+    groundDisc.position.y = -1.24;
+    groundDisc.renderOrder = 2;
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: 0xc86bff, transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false,
+      map: glowTex, color: 0xc026d3, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
-    halo.scale.set(4.4, 4.4, 1);
-    g.add(sphere, halo);
+    halo.scale.set(4.6, 4.6, 1);
+    g.add(sphere, orbitRing, groundDisc, halo);
+    g.userData.orbitRing = orbitRing;
     g.visible = false;
     root.add(g);
     return g;
   });
 
-  // 10 分钟静态「吞噬之怖」黑水池（96 滩，独立暗紫翻涌着色器，绝不挤占 zones[128]）
-  const puddleGeo = new THREE.CircleGeometry(1, 24).rotateX(-Math.PI / 2);
+  // 10 分钟静态「吞噬之怖」黑水池（96 滩：有机锯齿虚空侵蚀边缘 + 深渊漆黑核心 + 紫色虚空裂纹脉络，告别平整紫圆饼）
+  const puddleGeo = new THREE.CircleGeometry(1, 32).rotateX(-Math.PI / 2);
   const puddleMat = new THREE.ShaderMaterial({
     uniforms: { uTime: vfxTime },
     transparent: true,
@@ -865,15 +896,33 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
     fragmentShader: `
       varying vec2 vUv;
       uniform float uTime;
+      float h21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+      float vn(vec2 p){
+        vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+        return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y);
+      }
+      float fbm(vec2 p, float t){
+        float n = 0.55*vn(p + vec2(t*0.25, -t*0.20));
+        n += 0.30*vn(p*2.15 - vec2(t*0.35, t*0.28));
+        n += 0.15*vn(p*4.4 + vec2(-t*0.45, t*0.38));
+        return n;
+      }
       void main() {
         float r = length(vUv);
-        if (r > 1.0) discard;
-        float sw = 0.5 + 0.5 * sin(vUv.x * 7.0 + uTime * 1.6) * cos(vUv.y * 7.0 - uTime * 1.3);
-        float rim = exp(-abs(r - 0.88) * 18.0);
-        float body = smoothstep(1.0, 0.65, r);
-        vec3 core = mix(vec3(0.05, 0.02, 0.11), vec3(0.24, 0.06, 0.36), sw * 0.75);
-        vec3 col = mix(core, vec3(0.72, 0.28, 0.98), rim * 0.85);
-        float alpha = clamp(body * 0.84 + rim * 0.75, 0.0, 0.92);
+        float a = atan(vUv.y, vUv.x);
+        float n1 = fbm(vUv * 3.2, uTime);
+        float n2 = fbm(vUv * 5.8 + vec2(n1 * 1.4), uTime * 1.35);
+        float jagged = 0.85 + 0.13 * (n1 - 0.5) * 2.0 + 0.04 * sin(a * 7.0 + uTime * 0.9);
+        if (r > jagged) discard;
+        float edgeDist = jagged - r;
+        float rim = exp(-edgeDist * 19.0);
+        float body = smoothstep(0.0, 0.16, edgeDist);
+        float veins = 1.0 - smoothstep(0.02, 0.13, abs(n2 - 0.50));
+        float bubble = smoothstep(0.76, 0.92, n2) * smoothstep(0.82, 0.12, r);
+        vec3 abyss = mix(vec3(0.03, 0.01, 0.07), vec3(0.14, 0.03, 0.24), n1 * 0.85);
+        vec3 col = abyss + vec3(0.58, 0.18, 0.94) * (veins * 0.58 + bubble * 0.45);
+        col = mix(col, vec3(0.84, 0.36, 1.0), rim * 0.82);
+        float alpha = clamp(body * (0.86 + 0.10 * n1) + rim * 0.78, 0.0, 0.95);
         gl_FragColor = vec4(col, alpha);
         #include <colorspace_fragment>
       }
@@ -888,7 +937,7 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
     return mesh;
   });
 
-  // 史诗专属：游荡的吞噬之怖黑水（最多 8 团，带外圈暗红紫流光清晰区分静态黑水）
+  // 史诗专属：活体游荡的「吞噬之怖」（最多 8 团：5 触须有机虚空地面拖痕 + 浮空暗影虚空魔核 + 双绕飞暗紫幽灵火星）
   const wanderMat = new THREE.ShaderMaterial({
     uniforms: { uTime: vfxTime },
     transparent: true,
@@ -905,45 +954,102 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
       uniform float uTime;
       void main() {
         float r = length(vUv);
-        if (r > 1.0) discard;
         float a = atan(vUv.y, vUv.x);
-        float swirl = 0.5 + 0.5 * sin(a * 4.0 + r * 8.0 - uTime * 4.2);
-        float rim = exp(-abs(r - 0.90) * 16.0);
-        vec3 col = mix(vec3(0.11, 0.02, 0.18), vec3(0.96, 0.26, 0.72), swirl * 0.52 + rim * 0.85);
-        float alpha = clamp(smoothstep(1.0, 0.55, r) * 0.82 + rim * 0.9, 0.0, 0.94);
+        float arms = 0.82 + 0.16 * sin(a * 5.0 - uTime * 3.2 + r * 4.5);
+        if (r > arms) discard;
+        float ed = arms - r;
+        float swirl = 0.5 + 0.5 * sin(a * 5.0 + r * 9.5 - uTime * 4.8);
+        float rim = exp(-ed * 16.0);
+        vec3 core = mix(vec3(0.05, 0.01, 0.10), vec3(0.46, 0.06, 0.42), swirl * 0.65);
+        vec3 col = mix(core, vec3(0.98, 0.30, 0.76), rim * 0.90 + exp(-r * 3.5) * 0.35);
+        float alpha = clamp(smoothstep(0.0, 0.22, ed) * 0.86 + rim * 0.90, 0.0, 0.95);
         gl_FragColor = vec4(col, alpha);
         #include <colorspace_fragment>
       }
     `,
   });
+  const wraithGeo = new THREE.IcosahedronGeometry(1.15, 2);
+  const wraithMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: vfxTime },
+    transparent: true,
+    depthWrite: false,
+    vertexShader: `
+      varying vec3 vN, vV, vPos;
+      uniform float uTime;
+      void main() {
+        vec3 p = position;
+        float disp = 0.14 * sin(p.x * 3.5 + uTime * 4.2) * cos(p.y * 3.8 - uTime * 3.6);
+        p += normal * disp;
+        vPos = p;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        vN = normalize(normalMatrix * normal);
+        vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec3 vN, vV, vPos;
+      uniform float uTime;
+      void main() {
+        float ndv = clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0);
+        float fres = pow(1.0 - ndv, 2.0);
+        float pulse = 0.5 + 0.5 * sin(vPos.y * 5.0 - uTime * 5.5);
+        vec3 col = mix(vec3(0.05, 0.01, 0.11), vec3(0.96, 0.28, 0.82), clamp(fres * 1.15 + pulse * 0.22, 0.0, 1.0));
+        gl_FragColor = vec4(col, clamp(0.68 + fres * 0.32, 0.0, 0.95));
+        #include <colorspace_fragment>
+      }`,
+  });
   const wanderPool = isMythic ? Array.from({ length: 8 }, () => {
     const g = new THREE.Group();
     const disk = new THREE.Mesh(puddleGeo, wanderMat);
     disk.position.y = 0.095;
-    disk.scale.setScalar(3.3);
+    disk.scale.setScalar(3.4);
     disk.renderOrder = 3;
-    const wisp = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: 0xf43f97, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false,
+    const wraith = new THREE.Mesh(wraithGeo, wraithMat);
+    wraith.position.y = 1.65;
+    wraith.renderOrder = 5;
+    const wispA = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xf43f97, transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
-    wisp.position.y = 1.2;
-    wisp.scale.set(5.4, 5.4, 1);
-    g.add(disk, wisp);
+    wispA.scale.set(3.2, 3.2, 1);
+    const wispB = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xa855f7, transparent: true, opacity: 0.62, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    wispB.scale.set(2.4, 2.4, 1);
+    g.add(disk, wraith, wispA, wispB);
+    g.userData = { wraith, wispA, wispB };
     g.visible = false;
     root.add(g);
     return g;
   }) : [];
 
-  // 3)「幻影回响」4 个真实虚空分身（沙盘演示与实战录像印证共用高精模型与激光；实战模式下根据真实存活团员轨迹动态避人排布安全通道）
+  // 3)「幻影回响」4 个真实虚空幽影分身（暗黑午夜虚空内核 + 亮紫电弧菲涅尔轮廓 + 漂浮暗影波纹，还原魔兽真实幽影分身质感）
   const cloneGhostMat = new THREE.MeshStandardMaterial({
-    color: 0xa855f7,
-    emissive: 0x7e22ce,
-    emissiveIntensity: 1.35,
+    color: 0x1a0836,
+    emissive: 0x4c1d95,
+    emissiveIntensity: 0.85,
     transparent: true,
-    opacity: 0.76,
-    roughness: 0.22,
-    metalness: 0.18,
+    opacity: 0.82,
+    roughness: 0.32,
+    metalness: 0.12,
     depthWrite: false,
   });
+  cloneGhostMat.customProgramCacheKey = () => 'kethrezar-void-phantom-v1';
+  cloneGhostMat.onBeforeCompile = shader => {
+    shader.uniforms.uTime = vfxTime;
+    shader.vertexShader = 'varying vec3 vPhantomWorld;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\nvPhantomWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+    );
+    shader.fragmentShader = 'uniform float uTime; varying vec3 vPhantomWorld;\n' + shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `#include <emissivemap_fragment>
+       float pNdv = clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0);
+       float pFres = pow(1.0 - pNdv, 2.1);
+       float pSmoke = 0.5 + 0.5 * sin(vPhantomWorld.y * 3.8 - uTime * 4.5 + vPhantomWorld.x * 1.7);
+       totalEmissiveRadiance = mix(vec3(0.08, 0.02, 0.18), vec3(0.92, 0.38, 1.0), clamp(pFres * 1.18 + pSmoke * 0.20, 0.0, 1.0)) * 1.35;
+       diffuseColor.a = clamp(0.46 + pFres * 0.52 + pSmoke * 0.08, 0.42, 0.94);`
+    );
+  };
   const cloneActors = Array.from({ length: 4 }, () => {
     const g = new THREE.Group();
     if (bossGltf) {
@@ -1140,11 +1246,46 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
     }
   }
 
-  // 4) 深渊领域立体暗紫半圆牢笼光罩 + 30% 转阶段碎裂环
-  const domeMat = createWowShieldMaterial(vfxTime);
-  domeMat.uniforms.uColor.value.setHex(0x8b5cf6);
-  const cageDome = new THREE.Mesh(new THREE.SphereGeometry(1, 36, 18, 0, Math.PI * 2, 0, Math.PI * 0.5), domeMat);
+  // 4) 深渊领域立体暗黑虚空牢笼结界（俯视顶心高度通透不糊地板，周壁呈厚重暗紫虚空迷雾幕墙 + 上升虚空裂隙）
+  const domeMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(0x8b5cf6) },
+      uTime: vfxTime,
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: `
+      varying vec3 vN, vV, vLocal;
+      void main() {
+        vLocal = position;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal);
+        vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec3 vN, vV, vLocal;
+      uniform vec3 uColor;
+      uniform float uTime;
+      void main() {
+        float ndv = clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0);
+        float fres = pow(1.0 - ndv, 2.2);
+        float ang = atan(vLocal.z, vLocal.x);
+        float baseBand = smoothstep(0.46, 0.0, vLocal.y);
+        float seam = smoothstep(0.74, 0.98, 0.5 + 0.5 * sin(ang * 12.0 + vLocal.y * 5.0 - uTime * 2.4));
+        float mist = 0.5 + 0.5 * sin(ang * 7.0 - uTime * 1.4) * cos(vLocal.y * 9.0 - uTime * 2.2);
+        vec3 darkVoid = vec3(0.07, 0.02, 0.16);
+        vec3 col = mix(darkVoid, uColor * 1.25, clamp(fres * 0.85 + seam * 0.45 + baseBand * 0.35, 0.0, 1.0));
+        // 顶部中心极低不透明度（确保地板绿圈与半场红扇形 100% 锐利可见），四周结界壁深邃醒目
+        float alpha = clamp(fres * 0.58 + baseBand * (0.48 + 0.18 * mist) + seam * fres * 0.35 + 0.03, 0.0, 0.84);
+        gl_FragColor = vec4(col, alpha);
+        #include <colorspace_fragment>
+      }`,
+  });
+  const cageDome = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 20, 0, Math.PI * 2, 0, Math.PI * 0.5), domeMat);
   cageDome.position.y = 0.06;
+  cageDome.renderOrder = 4;
   cageDome.visible = false;
   root.add(cageDome);
 
@@ -1188,9 +1329,13 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
           orb.visible = true;
           orb.position.set(
             ev.spawnP.x + (ev.hitP.x - ev.spawnP.x) * u,
-            1.35 + 0.25 * Math.sin(u * 12.0 + i),
+            1.35 + 0.22 * Math.sin(u * 12.0 + i),
             ev.spawnP.z + (ev.hitP.z - ev.spawnP.z) * u
           );
+          if (orb.userData.orbitRing) {
+            orb.userData.orbitRing.rotation.z = simTime * 0.005 + i;
+            orb.userData.orbitRing.rotation.y = simTime * 0.0035 - i;
+          }
           orb.scale.setScalar(0.85 + 0.25 * u);
         }
         if (simTime >= ev.b && simTime < ev.b + 600000 && pudIdx < puddlePool.length) {
@@ -1221,6 +1366,13 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
           const orbitR = clamp(24 + 10 * Math.sin(ageSec * 0.25 + i * 1.4), 18, arenaR - 6);
           wg.visible = true;
           wg.position.set(Math.cos(orbitAng) * orbitR, 0, Math.sin(orbitAng) * orbitR);
+          const ud = wg.userData;
+          if (ud?.wraith) {
+            ud.wraith.position.y = 1.65 + 0.32 * Math.sin(ageSec * 3.1 + i * 1.7);
+            ud.wraith.rotation.y = ageSec * 1.2 + i;
+            ud.wispA.position.set(Math.cos(ageSec * 2.6 + i) * 1.75, 1.45 + 0.35 * Math.sin(ageSec * 3.8), Math.sin(ageSec * 2.6 + i) * 1.75);
+            ud.wispB.position.set(Math.cos(-ageSec * 2.1 + i + 2.2) * 2.15, 2.05 + 0.28 * Math.cos(ageSec * 3.2), Math.sin(-ageSec * 2.1 + i + 2.2) * 2.15);
+          }
         }
       }
 
