@@ -110,6 +110,11 @@
       "name": "0084-5ed15ac-native-multipliers.patch",
       "path": "0084-5ed15ac-native-multipliers.patch",
       "sha256": "cab70b2e55ba04ebaa8295c424f7256c44550031ec6b1620b5cf336d5b3ba74a"
+    },
+    {
+      "name": "0085-5ed15ac-dual-dbc-contract.patch",
+      "path": "0085-5ed15ac-dual-dbc-contract.patch",
+      "sha256": "dc2830fd761a771ca3271f5d54b0c790cf3ff2f4c61bf8c57557a5b003c4c3fb"
     }
   ]
 }

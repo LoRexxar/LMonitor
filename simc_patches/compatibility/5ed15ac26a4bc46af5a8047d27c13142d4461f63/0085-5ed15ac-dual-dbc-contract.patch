@@ -1,0 +1,41 @@
+diff --git a/engine/skill_damage_scope_contract.inc b/engine/skill_damage_scope_contract.inc
+--- a/engine/skill_damage_scope_contract.inc
++++ b/engine/skill_damage_scope_contract.inc
+@@ -1,7 +1,7 @@
+ // Generated from frozen review and exact-build DBC catalogs. Do not edit.
+ #pragma once
+ #include "util/span.hpp"
+-constexpr const char* skill_damage_scope_revision = "6555dfdacb616da4e57ae7e8e7b064d7cb4e3362";
++constexpr const char* skill_damage_scope_revision = "5ed15ac26a4bc46af5a8047d27c13142d4461f63";
+ struct skill_damage_scope_effect_t { unsigned spell, index, id, family; bool global; bool shared = false; };
+ struct skill_damage_scope_parent_t { unsigned parent, spell, index; };
+ struct skill_damage_scope_buff_t { unsigned spell; bool global, local; };
+@@ -10,7 +10,7 @@
+ struct skill_damage_scope_spec_aura_t { unsigned cls, spec, spell; };
+ constexpr const char* skill_damage_scope_build_live = "12.1.7.71586";
+ // SHA-256: revision + LF, build + LF, selector include, branch arrays (LF), generated spell DBC.
+-constexpr const char* skill_damage_scope_sha256_live = "22b1a7c9d8e9291dac37a99b59c15a8f479cd5d7835704e79998075b6333eb3a";
++constexpr const char* skill_damage_scope_sha256_live = "c689ebc7d9a45dcbc2e78b01f24de8124620c27fbfc1dbcbf2e7477b77630ba2";
+ constexpr skill_damage_scope_effect_t skill_damage_scope_effects_live[] = {
+   {772, 1, 310, 4, false, false},
+   {845, 1, 357, 4, false, false},
+@@ -2907,7 +2907,7 @@
+ // 453799:2 is now a dummy aura (4). Preserve explicit local ownership, not a damage promotion.
+ // 466772:7 (285) and 1241521:12/13 (537) do not grant unrestricted damage.
+ // 117906 proc flags 0x28 do not change the mastery spell mapping.
+-constexpr const char* skill_damage_scope_sha256_ptr = "cc2cb71016c325ff855c3c5e104d9e52772e7513618de5ed184cefd11d3381c7";
++constexpr const char* skill_damage_scope_sha256_ptr = "09cb96808789e303f8ca145fbaf3b80b924ee626f4d8559f589047067df31db4";
+ constexpr skill_damage_scope_effect_t skill_damage_scope_effects_ptr[] = {
+   {772, 1, 310, 4, false, false},
+   {845, 1, 357, 4, false, false},
+diff --git a/engine/skill_damage_semantic_rules.inc b/engine/skill_damage_semantic_rules.inc
+--- a/engine/skill_damage_semantic_rules.inc
++++ b/engine/skill_damage_semantic_rules.inc
+@@ -1,6 +1,6 @@
+ // 由 build_simc_semantic_rules.py 生成；选择器有版本约束，不包含技能白名单。
+ #pragma once
+-constexpr const char* skill_damage_selector_revision = "6555dfdacb616da4e57ae7e8e7b064d7cb4e3362";
++constexpr const char* skill_damage_selector_revision = "5ed15ac26a4bc46af5a8047d27c13142d4461f63";
+ struct skill_damage_semantic_selector_t { unsigned family, word, mask; };
+ constexpr skill_damage_semantic_selector_t skill_damage_semantic_selectors[] = {
+   {3, 0, 8u},
