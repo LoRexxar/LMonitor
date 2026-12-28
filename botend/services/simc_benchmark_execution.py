@@ -1334,11 +1334,14 @@ def _plan_for_coordinates(plan, coordinates):
 
 
 def create_execution(panel, trigger='manual', scheduled_slot=None, requested_by=None,
-                     execution_mode='supplement', selection=None, expected_plan_hash=None):
+                     execution_mode='supplement', selection=None, expected_plan_hash=None, *, _stage_5ed=False):
     """创建全量、缺失补充或指定任务及装备范围的全新执行。"""
     if execution_mode not in {'full', 'supplement', 'targeted'}:
         _validation_error('execution_mode 必须是 full、supplement 或 targeted', 'execution_mode')
-    if execution_mode != 'targeted' and (selection is not None or expected_plan_hash is not None):
+    if _stage_5ed and (panel.pk != 34 or trigger != SimcBenchmarkExecution.TRIGGER_MANUAL
+                       or execution_mode != 'full' or selection is not None):
+        raise BenchmarkExecutionConflict('新版暂存仅允许面板34手动全量执行')
+    if execution_mode != 'targeted' and (selection is not None or (expected_plan_hash is not None and not _stage_5ed)):
         _validation_error('只有定向重跑允许选择范围', 'selection')
     if execution_mode == 'targeted' and trigger != SimcBenchmarkExecution.TRIGGER_MANUAL:
         _validation_error('定向重跑只允许手动发起', 'trigger')
@@ -1372,7 +1375,7 @@ def create_execution(panel, trigger='manual', scheduled_slot=None, requested_by=
             panel=current_panel, completed_at__isnull=True,
         ).values_list('pk', flat=True).first()
         if active_id is not None:
-            if execution_mode == 'targeted':
+            if _stage_5ed or execution_mode == 'targeted':
                 raise BenchmarkExecutionConflict('面板已有未完成执行，请结束后再定向重跑')
             return SimcBenchmarkExecution.objects.get(pk=active_id)
 
@@ -1422,7 +1425,7 @@ def create_execution(panel, trigger='manual', scheduled_slot=None, requested_by=
         _ensure_panel_not_purging(locked_panel.pk)
         if locked_panel.pk == 34:
             from .simc_trinket34 import guard
-            guard()
+            guard(staging=_stage_5ed)
         if not locked_panel.is_active:
             _validation_error('Panel 未启用，无法执行', 'panel')
         if requester_id is not None and (
@@ -1443,7 +1446,7 @@ def create_execution(panel, trigger='manual', scheduled_slot=None, requested_by=
             locked_panel.save(update_fields=['active_execution'])
             active = None
         if active is not None:
-            if execution_mode == 'targeted':
+            if _stage_5ed or execution_mode == 'targeted':
                 raise BenchmarkExecutionConflict('面板已有未完成执行，请结束后再定向重跑')
             if trigger == SimcBenchmarkExecution.TRIGGER_MANUAL:
                 return active
@@ -1506,7 +1509,7 @@ def create_execution(panel, trigger='manual', scheduled_slot=None, requested_by=
                 panel=locked_panel, completed_at__isnull=True,
             ).first()
             if trigger == SimcBenchmarkExecution.TRIGGER_MANUAL and winner is not None:
-                if execution_mode == 'targeted':
+                if _stage_5ed or execution_mode == 'targeted':
                     raise BenchmarkExecutionConflict('面板已有未完成执行，请结束后再定向重跑')
                 return winner
             raise

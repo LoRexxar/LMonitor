@@ -13,6 +13,7 @@ from .simc_benchmark_config import build_execution_plan, _freeze_trinket_benchma
 
 OLD_KEY = 'trinket34-71601-320'
 KEY = 'trinket34-71601-eight-320'
+NEXT = 'trinket34-71601-5ed15ac'
 BINARY = '4c5fa7927ca24846f00c2ce274a195be250b2b154244634ad7c79fce70c199b7'
 SOURCES = (5919, 5946, 5973, 5979, 5989, 5997, 6002, 6039, 6059, 6079, 6103, 6104,
            6134, 6143, 6154, 8344, 8352, 8371, 8385, 8402, 8404, 8433, 8448, 8455, 8461, 8471, 8479)
@@ -38,14 +39,21 @@ def require(ok, reason):
 
 
 def hidden():
+    extra = SimcSceneBatch.objects.filter(key=NEXT).values_list('coordinate', flat=True).first() or {}
     state = SimcSceneBatch.objects.filter(key=KEY).values_list('coordinate', flat=True).first()
     if not state or not state['active']:
         old = SimcSceneBatch.objects.filter(key=OLD_KEY).values_list('coordinate', flat=True).first()
-        return (old or {}).get('ids', []) + (state or {}).get('ids', [])
+        return (old or {}).get('ids', []) + (state or {}).get('ids', []) + extra.get('ids', [])
     return Execution.objects.filter(panel_id=34, pk__lt=state['ids'][0]).values_list('pk', flat=True)
 
 
-def guard(source=None):
+def guard(source=None, *, staging=False):
+    if staging:
+        if SimcSceneBatch.objects.filter(key=NEXT).exists():
+            raise bench.BenchmarkExecutionConflict('已投递新版重算')
+        return
+    if SimcSceneBatch.objects.filter(key=NEXT, coordinate__phase='staging').exists():
+        raise bench.BenchmarkExecutionConflict('新版重算暂存中')
     state = SimcSceneBatch.objects.filter(key=KEY).values_list('coordinate', flat=True).first()
     if not state:
         state = SimcSceneBatch.objects.filter(key=OLD_KEY).values_list('coordinate', flat=True).first()
@@ -57,7 +65,7 @@ def guard(source=None):
 
 
 def guard_sync(panel, payload):
-    if SimcSceneBatch.objects.filter(key__in=[KEY, OLD_KEY], coordinate__phase='staging').exists():
+    if SimcSceneBatch.objects.filter(key__in=[KEY, OLD_KEY, NEXT], coordinate__phase='staging').exists():
         raise ValueError('34号面板正在暂存，禁止同步覆盖')
     if panel.scenarios.filter(key='castingpatchwerk8', is_enabled=True).exists():
         for row in payload['scenarios']:
@@ -216,7 +224,7 @@ def install(changes):
             spec_keys=specs) == 1, '候选档位已变化')
 
 
-def compose_preview(panel, plan):
+def compose_preview(panel, plan, *, transform=lambda payload: payload):
     """复用领取端合成，逐个检查真实档位。仅在预演时计算，投递与验收核资源指纹。"""
     from .simc_run_control import build_frozen_run_input
     tasks = release.sim.tasks
@@ -229,7 +237,7 @@ def compose_preview(panel, plan):
         resolved = SimpleNamespace(profile_payload=tasks._build_profile_payload(profile),
             talent_payload=tasks._build_talent_payload(talent), resource_metadata={'profile': {'spec': profile.spec}},
             simulation_params=c['simulation_params'], template_content=template.content,
-            apl_content=tasks._build_apl_payload(apl, talent)['content'])
+            apl_content=transform(tasks._build_apl_payload(apl, talent))['content'])
         for row in c['candidates']:
             run = SimpleNamespace(candidate_params=row['candidate_params'])
             try:
@@ -239,7 +247,7 @@ def compose_preview(panel, plan):
                 raise ValueError(f"{c['spec_key']} {c['scenario_key']} {row['candidate_key']} {exc}") from exc
 
 
-def prepare(panel, lock):
+def prepare(panel, lock, *, prior=None):
     from .simc_ptr_inputs import _equipment_slots
     rows = SimcBenchmarkProfile.objects.filter(panel_spec__panel=panel, is_enabled=True,
         panel_spec__is_enabled=True).select_related('panel_spec', 'talent_string', 'profile')
@@ -253,7 +261,12 @@ def prepare(panel, lock):
     for sp, b in bindings.items():
         require(all(level == 389 for slot, (_, level) in _equipment_slots(b.profile.player_equipment).items()
                     if slot not in ('trinket1', 'trinket2')), f'{sp} 主装不是389')
-    identity, picked = sources(bindings)
+    if prior is None:
+        identity, picked = sources(bindings)
+    else:
+        identity = prior['identity']
+        picked = {s: ids for s, ids in prior['selected'].items() if s not in TANKS}
+        require(len(picked) == 27, '输出绑定数量错误')
     old, new = scenario_changes(panel)
     old.update(profiles={str(b.pk): [b.talent_string_id, b.apl_id] for b in rows}, items={})
     new.update(profiles=deepcopy(old['profiles']), items={})
@@ -295,11 +308,16 @@ def prepare(panel, lock):
         apl = release.SimcApl.objects.get(pk=a)
         resources[sp] = hash_of([tasks._build_profile_payload(b.profile), tasks._build_talent_payload(talent),
                                  tasks._build_apl_payload(apl, talent), tasks._build_template_payload(b.panel_spec.template)])
+    if prior is not None:
+        require(old == prior['old'] and new == prior['new'] and prior['selected'] == expected
+                and resources == prior['resources'], '310 冻结绑定或原料变化')
     return dict(identity=identity, resources=resources, old=old, new=new, previous=panel.aggregate_baseline_execution_id,
                 before=hash_of(before), after=hash_of(after), selected=expected), after
 
 
 def validate_tasks(execution, plan, identity, *, complete=False):
+    from .simc_5ed import REV, revised
+    transform = revised if identity.get('revision') == REV else lambda payload: payload
     tasks = release.sim.tasks
     coords = {(c['spec_key'], c['scenario_key']): c for c in plan['cases']}
     cases = execution.cases.select_related('task__profile_version', 'task__talent_version',
@@ -317,7 +335,7 @@ def validate_tasks(execution, plan, identity, *, complete=False):
                 and task.simulation_params == c['simulation_params'] and task.backend_id == c['backend_id']
                 and task.template_id == c['template_id'] and task.apl_id == c['apl_id']
                 and task.profile_id == c['profile_id'] and task.talent_string_id == c['talent_string_id']
-                and task.apl_version.payload == tasks._build_apl_payload(task.apl, task.talent_string)
+                and task.apl_version.payload == transform(tasks._build_apl_payload(task.apl, task.talent_string))
                 and task.profile_version.payload == tasks._build_profile_payload(task.profile)
                 and task.talent_version.payload == tasks._build_talent_payload(task.talent_string)
                 and task.template_version.payload == tasks._build_template_payload(task.template),
@@ -390,6 +408,8 @@ def check_projection(panel, size):
 @transaction.atomic
 def execute(action='preview', confirm=''):
     write = action in ('queue', 'retry', 'publish', 'rollback')
+    if write and SimcSceneBatch.objects.filter(key=NEXT).exists():
+        raise ValueError('新批次已创建，不可更改原暂存批次')
     panels = SimcBenchmarkPanel.objects
     panel = (panels.select_for_update() if write else panels).get(pk=34)
     sealed()

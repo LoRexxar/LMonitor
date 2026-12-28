@@ -18,6 +18,48 @@ class TrinketStageTests(BenchmarkExecutionFixtureMixin, TestCase):
         with patch.object(SimcBenchmarkPanel.objects, 'create', side_effect=lambda **kw: create(pk=34, **kw)):
             super().setUp()
 
+    def test_new_stage_hides_previous_and_expires_window(self):
+        from botend.services import simc_5ed as current
+        from botend.management.commands.rerun_simc_5ed import tanks
+        self.assertEqual(len(tanks()), 44)
+        self.assertEqual(sum(x[-1] == 4 for x in tanks().values()), 21)
+        old = self._published_success()
+        previous = self._create(execution_mode='full')
+        previous.status = 'partial'
+        previous.completed_at = timezone.now()
+        previous.save()
+        self.panel.active_execution = None
+        self.panel.save(update_fields=['active_execution'])
+        SimcSceneBatch.objects.create(key=batch.KEY, name='310', plan={},
+            coordinate=dict(phase='staging', active=False, ids=[previous.pk]))
+        with self.assertRaises(bench.BenchmarkExecutionConflict):
+            self._create(execution_mode='full')
+        token = batch.hash_of(batch.build_execution_plan(self.panel, lock=False))
+        ex = self._create(execution_mode='full', _stage_5ed=True, expected_plan_hash=token)
+        version = dict(agent=13, revision=current.REV, patch=current.PATCH, ptr=True,
+                       build=batch.release.BUILD, sha256='f' * 64)
+        ex.config_snapshot['trinket34'] = version
+        ex.config_hash = batch.hash_of(ex.config_snapshot)
+        ex.save()
+        batch.pin(ex, version)
+        SimcSceneBatch.objects.create(key=batch.NEXT, name='新批次', plan=dict(identity=version),
+            coordinate=dict(phase='staging', active=False, ids=[ex.pk]))
+        task = ex.cases.get().task
+        self.assertNotEqual(task.pk, previous.cases.get().task_id)
+        self.assertEqual(set(batch.hidden()), {previous.pk, ex.pk})
+        self.assertEqual(self.scores(), {'baseline': 1234, 'trinket': 1300})
+        backend = task.backend
+        self.assertFalse(current.in_flight(backend))
+        backend.current_version = current.REV
+        self.assertTrue(current.in_flight(backend))
+        task.current_status = 3
+        task.save()
+        self.assertFalse(current.in_flight(backend))
+        self.panel.refresh_from_db()
+        self.assertEqual(self.panel.published_execution_id, old.pk)
+        with self.assertRaises(bench.BenchmarkExecutionConflict):
+            self._create(execution_mode='full', _stage_5ed=True)
+
     def scores(self):
         result = bench.serialize_incremental_panel_results(self.panel, include_details=False)
         return {row['key']: row['dps'] for row in result['coordinates'][0]['candidates']}

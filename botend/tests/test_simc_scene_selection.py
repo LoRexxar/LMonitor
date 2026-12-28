@@ -40,6 +40,34 @@ class SceneSelectionTests(TestCase):
                                   self.talent.pk, user_id=self.user.pk, action=action, **kwargs)
 
 
+    def test_stage_5ed_reference_uses_original_ids_and_only_blocks_while_pending(self):
+        from botend.management.commands import rerun_simc_5ed as stage
+        from botend.services import simc_5ed as current
+        pub, _ = self.prepare_ptr()
+        self.backend.current_version = current.REV
+        self.backend.save()
+        self.template.content = Path('LMonitor/simc_template.txt').read_text(encoding='utf-8')
+        self.template.save()
+        version = dict(self.version, agent=13, revision=current.REV, patch=current.PATCH, ptr=True)
+        snap = scenes.sim.snapshot(self.config, self.profile, self.talent, self.apl, self.scene)
+        src = scenes.Result.objects.create(config=self.config, scenario=self.scene, profile=self.profile,
+            talent=self.talent, apl=self.apl, requested_by_id=self.user.pk, signature='0' * 64, snapshot=snap)
+        token = current.fingerprint(self.profile, self.talent, self.apl)
+        scenes.SimcSceneBatch.objects.create(key=current.KEY, name='凭据', coordinate={'active': True},
+            plan=dict(chain=current.CHAIN, bindings={token: []}))
+        payload = current.tasks._build_apl_payload(self.apl, self.talent)
+        with patch.multiple(stage.src, BACKEND=self.backend.pk, TEMPLATE=self.template.pk), patch.object(
+                current.tasks, 'current_validation_identity', return_value=(current.REV, self.backend.game_build)):
+            result = stage.submit(src, snap, payload, version)
+        self.assertEqual(result.talent_id, src.talent_id)
+        self.assertNotEqual(src.signature, result.signature)
+        self.assertFalse(result.selection['winner'])
+        scenes.SimcSceneBatch.objects.create(key=current.REFERENCE, name='新版', plan=dict(identity=version),
+            coordinate=dict(ids={str(src.pk): result.pk}))
+        self.assertTrue(current.in_flight(self.backend))
+        SimcTask.objects.filter(pk=result.task_id).update(current_status=2)
+        self.assertFalse(current.in_flight(self.backend))
+
     def test_release_71601_manifest(self):
         from botend.services import simc_release_71601 as release
         items = release.manifest()
