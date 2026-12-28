@@ -1116,6 +1116,14 @@ class SimcWorkbenchAPIView(View):
                     'mode_summary': self._safe_mode_summary(task.mode_params),
                     'source_task_id': task.source_task_id,
                 })
+                plan = row['simulation_params'].get('cast_plan')
+                if plan:
+                    from botend.services.simc_cast_plan import skill_labels
+                    from botend.services.simc_player_config import canonical_simc_profile_identity
+                    actor, short = canonical_simc_profile_identity(
+                        profile_payload.get('spec'), getattr(task.profile, 'class_name', ''))
+                    labels = skill_labels(actor, short, {step['skill'] for step in plan['steps'] if 'skill' in step})
+                    row['cast_labels'] = {key: name for key, (name, _) in labels.items() if name}
                 artifacts = list(task.artifacts.all().order_by('-created_at'))
                 runs = list(task.simulation_runs.all().order_by('-sequence'))
                 latest_run = runs[0] if runs else None

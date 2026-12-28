@@ -5,10 +5,11 @@
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
     const title = step => step.skill || '等待 ' + step.wait / 1000 + ' 秒';
     const modeName = mode => mode === 'only' ? '仅观察序列' : '起手后接原 APL';
+    const onlyRule = '每步只试一次，打完停手。自动攻击、宠物和持续效果可继续，整场 DPS 包含空等时间。';
     const button = (key, label, text, disabled = false) =>
         `<button type="button" data-cp="${key}" aria-label="${esc(label)}" title="${esc(label)}" ${disabled ? 'disabled' : ''}>${text}</button>`;
 
-    function report(plan, data) {
+    function report(plan, data, labels = {}) {
         if (!plan) return '';
         const sample = data?.sample_sequence || [];
         const casts = new Map();
@@ -22,11 +23,12 @@
             const row = casts.get(i + 1);
             const missing = !sample.length ? '暂无样本' : !last ? '未记录序列步骤' : i + 1 < last ? '跳过 · 未施放' : '未记录 · 可能跳过或战斗结束';
             const actual = step.wait ? '等待' : row?.action;
-            return `<li><div class="cp-bar"><strong>${i+1} · ${esc(names.get(step.skill) || title(step))}</strong>
+            return `<li><div class="cp-bar"><strong>${i+1} · ${esc(labels[step.skill] || names.get(step.skill) || title(step))}</strong>
                 ${row ? '<b>' + esc(row.time) + '　' + esc(actual) + '</b>' : '<small>' + missing + '</small>'}</div>
                 ${row ? '<details><summary>' + esc(row.resources || '资源未记录') + '</summary>增益 · ' + esc(row.buffs || '未记录') + '</details>' : ''}</li>`;
         }).join('');
         return `<section class="cp cp-report"><div class="cp-bar"><strong>${modeName(plan.mode)}</strong><b>${casts.size} / ${plan.steps.length} 步有记录</b></div>
+            ${plan.mode === 'only' ? '<p>'+onlyRule+'</p>' : ''}
             <p>左侧为计划，时间来自代表性单轮，不代表全部轮次。DPS 为整场统计。完整时间轴见模拟报告。</p><ol>${rows}</ol></section>`;
     }
     const drafts = new Map();
@@ -41,7 +43,8 @@
         el('tools').querySelector('[data-cp="edit"]').setAttribute('aria-pressed', String(enabled));
         if (enabled && saved) {
             el('summary').innerHTML = `<div class="cp-bar"><strong>${modeName(saved.mode)} · ${saved.steps.length} 步</strong>${button('edit','编辑序列','编辑')}</div>
-                <p>${saved.steps.slice(0, 5).map(s => esc(skills.get(s.skill)?.name || title(s))).join(' → ')}${saved.steps.length > 5 ? ' …' : ''}</p>`;
+                <p>${saved.steps.slice(0, 5).map(s => esc(skills.get(s.skill)?.name || title(s))).join(' → ')}${saved.steps.length > 5 ? ' …' : ''}</p>
+                ${saved.mode === 'only' ? '<p>'+onlyRule+'</p>' : ''}`;
         }
     }
     function bind(next, isPtr, restored) {
@@ -52,7 +55,13 @@
             key = nextKey; spec = next; ptr = isPtr;
             skills.clear();
             enabled = !!restored;
-            if (restored) drafts.set(key, {mode: restored.mode, steps: restored.steps.map(s => s.skill ? {skill:s.skill} : {wait:s.wait})});
+            if (restored) {
+                drafts.set(key, {mode: restored.mode, steps: restored.steps.map(s => s.skill ? {skill:s.skill} : {wait:s.wait})});
+                const ticket = serial;
+                fetchSkills().then(rows => {
+                    if (ticket === serial) { skills = rows; sync(); }
+                }).catch(() => { /* 暂用冻结的技能标识，打开编辑器时可重试。 */ });
+            }
         }
         sync();
     }
@@ -109,8 +118,15 @@
         update(next,j,'已移到第 ' + (j+1) + ' 步',focus);
     }
     function rule() {
-        el('rule').textContent = el('end').value === 'only' ? '不运行原 APL，执行一遍后空等至结束。持续伤害、宠物和被动效果仍可能生效。' :
+        el('rule').textContent = el('end').value === 'only' ? onlyRule :
             '保留原战前准备。起手只执行一遍，随后按当前 APL 循环。';
+    }
+    async function fetchSkills() {
+        const q = new URLSearchParams({spec, use_ptr:ptr ? '1':'0', cast_skills:'1'});
+        const res = await fetch('/api/simc-apl-candidates/?'+q);
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error();
+        return new Map(data.data.map(s => [s.skill,s]));
     }
     async function open() {
         const ticket = ++serial;
@@ -130,12 +146,9 @@
             el('pool').textContent = '请先选择角色并等待专精和 APL 加载完成。'; return;
         }
         try {
-            const q = new URLSearchParams({spec, use_ptr:ptr ? '1':'0', cast_skills:'1'});
-            const res = await fetch('/api/simc-apl-candidates/?'+q);
-            const data = await res.json();
-            if (!res.ok || !data.success) throw new Error();
+            const rows = await fetchSkills();
             if (ticket !== serial) return;
-            skills = new Map(data.data.map(s => [s.skill,s]));
+            skills = rows;
             el('search').disabled = false;
             el('editor').querySelector('[data-cp="save"]').disabled = false;
             pool(); render(); sync();

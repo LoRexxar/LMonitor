@@ -36,7 +36,15 @@ def pool(spec, ptr, *, display=False):
             tokens.update(t for t in ACTION.findall(source) if TOKEN.fullmatch(t) and t not in CONTROL)
     if not display:
         return tokens
+    metadata = skill_labels(actor, short, tokens)
     from .combat_replay_activity import spell_icons
+    icons = spell_icons({sid for _, sid in metadata.values() if sid}) if metadata else {}
+    return [dict(skill=t, name=metadata.get(t, ('',))[0] or t,
+                 icon=icons.get(metadata.get(t, ('', None))[1], ''))
+            for t in sorted(tokens, key=lambda t: (not metadata.get(t, ('',))[0], t))]
+
+
+def skill_labels(actor, short, tokens):
     metadata = {}
     scopes = SimcAplSymbolScope.objects.filter(
         is_active=True, symbol__is_active=True, symbol__symbol_kind='action',
@@ -44,9 +52,24 @@ def pool(spec, ptr, *, display=False):
     for token, name, sid in scopes.values_list('symbol__token', 'name_zh', 'spell_id'):
         prev = metadata.get(token, ('', None))
         metadata[token] = (name or prev[0], sid or prev[1])
-    icons = spell_icons({sid for _, sid in metadata.values() if sid}) if metadata else {}
-    return [dict(skill=t, name=metadata.get(t, ('',))[0] or t,
-                 icon=icons.get(metadata.get(t, ('', None))[1], '')) for t in sorted(tokens, key=lambda t: (not metadata.get(t, ('',))[0], t))]
+    return metadata
+
+
+# 只提取主表的自动攻击和明确的战前准备。保留整行动作条件，不提升子表内的动作。
+AUTO = re.compile(r'(?im)^[ \t]*actions[ \t]*\+?=[ \t]*/?((?:auto_attack|auto_shot)(?=[,/\s#]|$).*)$')
+SETUP = re.compile(r'(?im)^[ \t]*actions\.precombat[ \t]*\+?=[ \t]*/?'
+                   r'((?:cat_form|bear_form|moonkin_form|battle_stance|berserker_stance|defensive_stance|'
+                   r'summon_pet|raise_dead|summon_water_elemental)(?=[,/\s#]|$).*)$')
+
+
+def _startup(apl, only):
+    result = []
+    for key, rows in [('actions.precombat', SETUP.findall(apl) if only else []), ('actions', AUTO.findall(apl))]:
+        for i, row in enumerate(rows):
+            if '/' in row.split('#')[0] or (only and 'variable.' in row.split('#')[0]):
+                raise ValueError('自动攻击或战前准备包含复合动作或变量依赖，请更换 APL')
+            result.append(key + ('+=/' if i else '=') + row)
+    return result
 
 
 def compile_plan(plan, apl, allowed=None):
@@ -80,20 +103,24 @@ def compile_plan(plan, apl, allowed=None):
             raise ValueError('所选 APL 缺少唯一的主循环入口或与序列冲突，请更换或使用仅序列')
         if len(set(re.findall(r'(?im)^\s*actions\.(\w+)', apl))) + len(actions) > 60:
             raise ValueError('原循环分支较多，请减少步骤或使用仅序列')
-    lines = []
+    lines = _startup(apl, plan['mode'] == 'only')
+    has_auto = any(line.startswith('actions=') for line in lines)
     for i, token in enumerate(actions, 1):
         name = f'lm_cast_{i:02}'
         # 普通 wait 不进入代表序列，单独包装使报告保留这次等待的时间和编号。
         if token.startswith('wait,'):
             token = f'sequence,name=lm_pause_{i:02}:' + token
-        prefix = 'actions=' if i == 1 else 'actions+=/'
+        prefix = 'actions=' if i == 1 and not has_auto else 'actions+=/'
         lines.extend([f'{prefix}call_action_list,name={name},if=variable.lm_cursor<{i}',
                       f'actions.{name}=variable,name=lm_cursor,op=add,value=1',
                       f'actions.{name}+=/{token}'])
     block = '\n'.join(lines)
     if plan['mode'] == 'only':
         return block + '\nactions+=/wait,sec=1'
-    return ROOT.sub(lambda m: block + '\nactions+=/', apl, count=1)
+    # 主表可能只有自动攻击。把序列放在原主表入口，保留其余行的相对顺序。
+    before, body = apl[:roots[0].start()], apl[roots[0].start():]
+    tail = ROOT.sub('actions+=/', AUTO.sub('', body), count=1)
+    return before + block + '\n' + tail
 
 
 def prepare(params, profile, apl, private):

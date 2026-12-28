@@ -113,6 +113,7 @@
     const score = report.dps ? `<div class="sr-score"><small>每秒伤害 · DPS</small><strong>${number(report.dps)}</strong><small>${esc(window.SimcResultReport.precision(report))}</small></div>` : '';
     root.innerHTML = `<section class="hero"><div class="hero-status">${portrait}<span class="pill">任务${statusClass(row)}</span>${failureTooltip}</div><div class="hero-primary-column"><h1>${value(row.name, `任务 #${objectId}`)}</h1><div class="hero-resource-stack" aria-label="当前模拟资源"><div class="hero-resource-line"><span>当前 APL</span><b>${value(row.apl_name, '未命名')}</b></div><div class="hero-resource-line"><span>当前 Profile</span><b>${value(row.profile_name, '未命名')}</b></div></div></div><div class="hero-meta"><span class="pill">${modeLabel}</span><span class="pill">${esc(encounter)}</span><span class="pill">更新 ${value(row.updated_at)}</span></div>${score}${nativeReportAction}</section>
       ${hasStructuredReport ? '' : (taskFailed ? '<div class="analysis-warning"><b>模拟执行失败</b><span>失败状态旁的提示图标可查看详情；只有 SimC 实际生成 HTML Artifact 时才会提供原生报告。</span></div>' : '<div class="analysis-warning"><b>模拟已成功，结构化分析信息不完整</b><span>当前仅展示已确认的执行轮次和原生报告；缺失字段不会被猜测填充。</span></div>')}
+      ${window.SimcCastPlan.report(params.cast_plan, report, row.cast_labels)}
       ${resultSummary}
       ${renderTaskComparison(row)}
       ${corePerformance}

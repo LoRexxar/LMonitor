@@ -172,6 +172,29 @@ class SimcHomeCreationResourceContractTests(TestCase):
         self.assertTrue(result.endswith('actions+=/bloodthirst'))
         self.assertNotIn('shout', compile_plan(dict(plan, mode='only'), source))
 
+    def test_cast_plan_auto_start_keeps_conditions_and_no_extra_rotation(self):
+        from botend.services.simc_cast_plan import compile_plan
+        plan = dict(mode='only', steps=[{'skill': 'shred'}])
+        auto = 'auto_attack,if=!buff.prowl.up&!buff.shadowmeld.up'
+        source = ('actions.precombat=cat_form,if=buff.cat_form.down\nactions.precombat+=/prowl\n'
+                  'actions=tigers_fury\nactions+=/' + auto + '\nactions.extra=auto_shot')
+        result = compile_plan(plan, source)
+        self.assertIn('actions.precombat=cat_form,if=buff.cat_form.down', result)
+        self.assertIn('actions=' + auto + '\nactions+=/call_action_list', result)
+        for token in ('=prowl', '/prowl', 'tigers_fury', 'auto_shot'):
+            self.assertNotIn(token, result)
+        result = compile_plan(dict(plan, mode='opener'), source)
+        self.assertEqual(result.count(auto), 1)
+        self.assertLess(result.index(auto), result.index('lm_cast_01'))
+        self.assertIn('actions+=/tigers_fury', result)
+        self.assertIn('actions.precombat+=/prowl', result)
+        self.assertIn('actions.extra=auto_shot', result)
+        hunter = compile_plan(plan, 'actions.precombat=summon_pet,if=talent.unbreakable_bond\nactions=auto_shot')
+        self.assertIn('actions.precombat=summon_pet,if=talent.unbreakable_bond\nactions=auto_shot\n', hunter)
+        self.assertNotIn('auto_attack', compile_plan(plan, 'actions=frostbolt'))
+        with self.assertRaises(ValueError):
+            compile_plan(plan, 'actions=auto_attack/tigers_fury')
+
     def test_private_cast_plan_uses_frozen_resources(self):
         from botend.services.simc_run_control import build_frozen_run_input
         from botend.tests.simc_api_worker_fixtures import execution_backend
