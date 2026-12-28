@@ -104,6 +104,29 @@ class SceneSelectionTests(TestCase):
         with self.assertRaises(ValueError):
             mapping(base, eight)
 
+    def test_warlock9_mysql_error_projection(self):
+        import json
+        from unittest.mock import MagicMock
+        from botend.management.commands.warlock9 import summaries_match
+
+        native = dict(valid=True, dps=1736241.4263260204, dps_error=1021.1134026465969, samples=9999)
+        text = json.dumps(native)
+        original = dict(native, receipt='proof')
+        stored = dict(original, dps_error=1021.1134026465968)
+        db = MagicMock(vendor='mysql', mysql_is_mariadb=False)
+        cursor = db.cursor.return_value.__enter__.return_value
+        cursor.fetchone.return_value = (json.dumps(stored),)
+        self.assertTrue(summaries_match(text, stored, native, 'proof', db))
+        cursor.execute.assert_called_once_with('SELECT CAST(CAST(%s AS JSON) AS CHAR)', [json.dumps(original)])
+        for change in (dict(dps_error=1021.1134026465967), dict(dps=1736241.4263260206),
+                       dict(receipt='other'), dict(samples=9998)):
+            self.assertFalse(summaries_match(text, dict(stored, **change), native, 'proof', db))
+        self.assertFalse(summaries_match(json.dumps(dict(native, dps_error=stored['dps_error'])),
+                                         stored, native, 'proof', db))
+        db.vendor = 'sqlite'
+        self.assertFalse(summaries_match(text, stored, native, 'proof', db))
+        self.assertTrue(summaries_match(text, original, native, 'proof', db))
+
     def test_warlock9_shared_queue(self):
         from botend.management.commands.warlock9 import check_iterations
 

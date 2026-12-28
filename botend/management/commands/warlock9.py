@@ -8,7 +8,7 @@ import subprocess
 import uuid
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.db import connections, transaction
 from django.utils import timezone
 
 from botend.models import SimcSceneBatch as Batch, SimcTask, SimulationRun, SimcTaskArtifact
@@ -171,6 +171,18 @@ def register(old, engine, result):
                 proof=proof, old=compat.seal(old), dps=new.dps)
 
 
+def summaries_match(task_text, stored, summary, proof, db):
+    if task_text != json.dumps(summary):
+        return False
+    expected = dict(summary, receipt=proof)
+    # 仅 Run 冗余误差按写入库的 JSON 转换复现。证明和成绩始终使用原生精度。
+    if db.vendor == 'mysql' and not db.mysql_is_mariadb:
+        with db.cursor() as cursor:
+            cursor.execute('SELECT CAST(CAST(%s AS JSON) AS CHAR)', [json.dumps(expected)])
+            expected['dps_error'] = json.loads(cursor.fetchone()[0])['dps_error']
+    return stored == expected
+
+
 def verify_item(old, new, item, engine, active):
     task = new.task
     run = task.simulation_runs.get()
@@ -199,7 +211,8 @@ def verify_item(old, new, item, engine, active):
     proof = hash_of([manifest, summary, run.input_hash, run.started_at.isoformat(), run.completed_at.isoformat()])
     require(manifest['warlock9'] == engine and manifest['original'] == old.pk
             and manifest['html'] == sha(data) and manifest['json'] == sha(raw)
-            and item['proof'] == proof and run.result_summary == dict(summary, receipt=proof)
+            and item['proof'] == proof
+            and summaries_match(task.result_summary, run.result_summary, summary, proof, connections[run._state.db])
             and summary['dps'] == new.dps == item['dps']
             and item['signature'] == new.signature == hash_of([old.pk, old.snapshot, engine, proof]),
             f'{old.pk} 执行证据不符')
