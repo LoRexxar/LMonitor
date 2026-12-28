@@ -1,7 +1,7 @@
 import * as T from '../three.module.min.js';
-import { create } from './stage.js?v=5';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=11';
-import { build2903DemoData, compute2903DemoCamera } from './demo-2903.js?v=2';
+import { create } from './stage.js?v=6';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=12';
+import { buildBossDemoData, computeBossDemoCamera } from './demo-registry.js?v=1';
 import {
   activeFocalRaiders,
   activeNoteAt,
@@ -16,7 +16,7 @@ import {
   resolveBossActionState,
   resolveSimChoreography,
   syntheticCastAt,
-} from './director.js?v=8';
+} from './director.js?v=9';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const WIDTH = 1280, HEIGHT = 720;
@@ -115,7 +115,8 @@ export function mount(host, {
   const renderer = new T.WebGLRenderer({ canvas: stage, antialias: !mobile, powerPreference: 'high-performance' });
   const camera = new T.PerspectiveCamera(46, WIDTH / HEIGHT, 0.8, 720);
 
-  const demoData = boss.k === 2903 ? build2903DemoData(journalDifficulty === 16) : null;
+  const isMythicDiff = journalDifficulty === 16 || journalDifficulty === 233;
+  const demoData = buildBossDemoData(boss.k, isMythicDiff);
   let demoMode = 'auto'; // 'auto' (先独立机制沙盘 → 后实战印证) | 'demo' | 'live'
   let mode = initialMode ? 1 : 0;
   let showRaidFrame = true;
@@ -1098,8 +1099,8 @@ export function mount(host, {
         camDist = 26;
       }
     } else {
-      const desired = (st.kind === '演示' && boss.k === 2903)
-        ? compute2903DemoCamera(resolved.demoSlot, resolved.demoFrac, Boolean(demoData?.isMythic), poses)
+      const desired = st.kind === '演示'
+        ? computeBossDemoCamera(boss.k, resolved.demoSlot, resolved.demoFrac, Boolean(demoData?.isMythic), poses)
         : computeAutoDirectorView({
           D,
           kind: st.kind,
@@ -1424,7 +1425,7 @@ export function mount(host, {
 
   const ready = (async () => {
     try {
-      const binKey = `${boss.k}-${journalDifficulty}.bin?v=6`;
+      const binKey = `${boss.k}-${journalDifficulty}.bin?v=7`;
       onProgress?.('正在加载 12.2 团本三维轨迹…');
       const res = await fetch(new URL(binKey, import.meta.url), { signal });
       if (!res.ok) throw new Error(`轨迹读取失败 (${res.status})`);
@@ -1435,8 +1436,11 @@ export function mount(host, {
         : blob;
       data = await new Response(stream).json();
       signal.throwIfAborted();
-      if (demoData && data?.实战?.map) {
-        demoData.map = data.实战.map;
+      if (demoData) {
+        const realMap = data?.实战?.map || data?.推演?.map;
+        if (realMap) {
+          demoData.map = { ...realMap, pins: Array.isArray(realMap.pins) ? realMap.pins : [] };
+        }
       }
 
       const demoOpt = demoData ? { data: demoData, mode: demoMode, split: 0.68 } : null;
@@ -1452,9 +1456,10 @@ export function mount(host, {
       fit();
       renderAt(performance.now());
       wake(600);
-      // 后台预热实战场景，确保从「独立机制沙盘」切入「实战录像印证」时零卡顿瞬间衔接
-      if (demoData && first.kind === '演示' && data.实战 && !stages.has('实战')) {
-        buildStage('实战', data.实战).then(st => {
+      // 后台预热实战/推演场景，确保从「独立机制沙盘」切入「实战录像印证」时零卡顿瞬间衔接
+      const backKind = data.实战 ? '实战' : (data.推演 ? '推演' : null);
+      if (demoData && first.kind === '演示' && backKind && !stages.has(backKind)) {
+        buildStage(backKind, data[backKind]).then(st => {
           if (!disposed && style === 'real3d') ensureSkin(st, true);
         }).catch(() => {});
       }

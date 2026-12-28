@@ -2,7 +2,7 @@ import * as THREE from '../three.module.min.js';
 import { GLTFLoader } from '../GLTFLoader.js';
 import * as SkeletonUtils from '../SkeletonUtils.js';
 import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes } from '../models.js?v=live27';
-import { resolve2903RealmState, resolveBossActionState, resolveSimChoreography } from './director.js?v=8';
+import { resolve2903RealmState, resolveBossActionState, resolveSimChoreography } from './director.js?v=9';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -1507,6 +1507,523 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
   };
 }
 
+// 全团本（2902 / 2904 / 2905 / 2906 / 2907 / 2908 / 2909 / 2910）通用独立机制沙盘暴雪级 3D 特效引擎：
+// 直接复用 WOW_ZONE_FRAG（六弧符文圈 / 裂纹喷发扇形 / 等离子声波环 / 锯齿虚空池）、熔岩地裂、螺旋光束、
+// 高光艾泽里特结晶簇、彗焰陨石、暮光符文战锤、俯视通透菲涅尔穹顶、真实英雄幽影残影与泰坦矩阵，
+// 确保所有 Boss 沙盘演示与示范团走位达到数学级精确对齐且具备一致的暴雪级视觉品质。
+function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf) {
+  const root = new THREE.Group();
+  if (!D?.isDemo || D.key === 2903 || !D.demoMeta?.slots) return { root, update() {} };
+
+  const zoneGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+  const makeWowDecalMat = () => new THREE.ShaderMaterial({
+    uniforms: {
+      tint: { value: new THREE.Color(0x4df5a8) },
+      alpha: { value: 0.9 },
+      type: { value: 0.0 },
+      halfArc: { value: 0.7 },
+      prog: { value: 0.0 },
+      spin: vfxTime,
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+    vertexShader: 'varying vec2 v; void main(){ v = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: WOW_ZONE_FRAG,
+  });
+
+  // 1) 地面法阵 / 分摊圈 / 危险圈 / 虚空黑水 / 熔岩地裂 / 扩散冲击波 池（最多 24 个）
+  const zonePool = Array.from({ length: 24 }, () => {
+    const mat = makeWowDecalMat();
+    const mesh = new THREE.Mesh(zoneGeo, mat);
+    mesh.position.y = 0.14;
+    mesh.renderOrder = 4;
+    mesh.visible = false;
+    root.add(mesh);
+    return { mesh, mat };
+  });
+  const fissurePool = Array.from({ length: 10 }, () => {
+    const mat = createWowFissureMaterial(vfxTime);
+    const mesh = new THREE.Mesh(zoneGeo, mat);
+    mesh.position.y = 0.11;
+    mesh.renderOrder = 3;
+    mesh.visible = false;
+    root.add(mesh);
+    return { mesh, mat };
+  });
+
+  // 2) 裂纹喷发扇形 / 头前劈砍 池（最多 6 个）
+  const conePool = Array.from({ length: 6 }, () => {
+    const mat = makeWowDecalMat();
+    mat.uniforms.type.value = 1.0;
+    const mesh = new THREE.Mesh(zoneGeo, mat);
+    mesh.position.y = 0.16;
+    mesh.renderOrder = 4;
+    mesh.visible = false;
+    root.add(mesh);
+    return { mesh, mat };
+  });
+
+  // 3) 暴雪级螺旋光束 / 激光 / 连线 池（最多 12 条）
+  const beamGeo = new THREE.CylinderGeometry(1, 1, 1, 16, 1, true);
+  beamGeo.rotateX(Math.PI / 2);
+  beamGeo.translate(0, 0, 0.5);
+  const beamPool = Array.from({ length: 12 }, () => {
+    const g = new THREE.Group();
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff, transparent: true, opacity: 0.92, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    });
+    const outerMat = createWowBeamMaterial(vfxTime);
+    const core = new THREE.Mesh(beamGeo, coreMat);
+    const outer = new THREE.Mesh(beamGeo, outerMat);
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xc084fc, transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    g.add(outer, core, glow);
+    g.visible = false;
+    g.renderOrder = 6;
+    root.add(g);
+    return { g, core, coreMat, outer, outerMat, glow };
+  });
+
+  // 4) 飞行投射物（艾泽里特结晶 / 碎裂水晶 / 天降陨石 / 宇宙星体与虚空宝珠）池（最多 12 颗）
+  const orbPool = Array.from({ length: 12 }, () => {
+    const g = new THREE.Group();
+    const crystal = createSculptedCrystal(false, glowTex);
+    const crystalSplit = createSculptedCrystal(true, glowTex);
+    const meteor = createSculptedMeteor(glowTex);
+    const sphereMat = createWowOrbMaterial(vfxTime);
+    const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.95, 16, 12), sphereMat);
+    const sphereHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xc084fc, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    sphereHalo.scale.set(4.5, 4.5, 1);
+    const orbWrap = new THREE.Group();
+    orbWrap.add(sphere, sphereHalo);
+    g.add(crystal, crystalSplit, meteor, orbWrap);
+    g.visible = false;
+    root.add(g);
+    return { g, crystal, crystalSplit, meteor, orbWrap, sphereMat, sphereHalo };
+  });
+
+  // 5) 场景 3D 立体道具（结晶柱 / 泰坦矩阵 / 通透护盾穹顶 / 虚空裂隙与黑洞 / 英雄幽影残影 / 暮光巨锤 / 传送门 / 圣光新月 / 星体 / 活体魔像或游荡虚空体）
+  const makeMatrixMesh = () => {
+    const g = new THREE.Group();
+    const py = new THREE.Mesh(
+      new THREE.OctahedronGeometry(1.45, 0),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 1.15, metalness: 0.55, roughness: 0.18 })
+    );
+    py.scale.set(1.0, 1.85, 1.0);
+    py.position.y = 2.6;
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(2.3, 0.14, 10, 32).rotateX(Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.85, depthWrite: false })
+    );
+    ring.position.y = 0.25;
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0x60d5ff, transparent: true, opacity: 0.58, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    halo.position.y = 2.6;
+    halo.scale.set(6.0, 6.0, 1);
+    g.add(py, ring, halo);
+    return { g, py, ring, halo };
+  };
+
+  const makeDomeMesh = () => {
+    const mat = createWowShieldMaterial(vfxTime);
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 18, 0, Math.PI * 2, 0, Math.PI * 0.5), mat);
+    mesh.position.y = 0.05;
+    mesh.renderOrder = 5;
+    return { mesh, mat };
+  };
+
+  const makeRiftMesh = () => {
+    const g = new THREE.Group();
+    const core = new THREE.Mesh(
+      new THREE.CircleGeometry(0.92, 32).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0x07020f, transparent: true, opacity: 0.92, depthWrite: false })
+    );
+    const rim = new THREE.Mesh(
+      new THREE.TorusGeometry(0.98, 0.08, 12, 42).rotateX(Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xb45eff, transparent: true, opacity: 0.88, depthWrite: false })
+    );
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0x9b4dff, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    halo.position.y = 0.35;
+    halo.scale.set(2.4, 2.4, 1);
+    g.add(core, rim, halo);
+    return { g, rim, halo };
+  };
+
+  const makeWraithMesh = () => {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(1.35, 2),
+      new THREE.MeshStandardMaterial({ color: 0x26103d, emissive: 0xa855f7, emissiveIntensity: 1.2, roughness: 0.25, metalness: 0.3 })
+    );
+    body.scale.set(0.9, 1.45, 0.9);
+    body.position.y = 2.4;
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(1.85, 0.11, 8, 28).rotateX(Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.78, depthWrite: false })
+    );
+    ring.position.y = 0.22;
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xd946ef, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    halo.position.y = 2.4;
+    halo.scale.set(5.6, 5.6, 1);
+    g.add(body, ring, halo);
+    return { g, body, ring, halo };
+  };
+
+  const makePortalMesh = () => {
+    const g = new THREE.Group();
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(2.6, 0.26, 12, 36),
+      new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.88, depthWrite: false })
+    );
+    const vortex = new THREE.Mesh(
+      new THREE.CircleGeometry(2.4, 28),
+      new THREE.MeshBasicMaterial({ color: 0x1e0738, transparent: true, opacity: 0.84, side: THREE.DoubleSide, depthWrite: false })
+    );
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xa855f7, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    halo.scale.set(7.5, 7.5, 1);
+    g.position.y = 3.2;
+    g.add(vortex, ring, halo);
+    return { g, ring, halo };
+  };
+
+  const makeCrescentMesh = () => {
+    const g = new THREE.Group();
+    const arc = new THREE.Mesh(
+      new THREE.TorusGeometry(1.0, 0.14, 10, 36, Math.PI * 1.15).rotateX(Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xffe484, transparent: true, opacity: 0.9, depthWrite: false })
+    );
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xffd566, transparent: true, opacity: 0.62, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    glow.position.y = 1.6;
+    glow.scale.set(3.2, 3.2, 1);
+    g.position.y = 0.25;
+    g.add(arc, glow);
+    return { g, arc, glow };
+  };
+
+  const crystalProps = Array.from({ length: 10 }, (_, i) => {
+    const c = createSculptedCrystal(i >= 7, glowTex);
+    c.visible = false;
+    root.add(c);
+    return c;
+  });
+  const matrixProps = Array.from({ length: 8 }, () => {
+    const m = makeMatrixMesh();
+    m.g.visible = false;
+    root.add(m.g);
+    return m;
+  });
+  const domeProps = Array.from({ length: 4 }, () => {
+    const d = makeDomeMesh();
+    d.mesh.visible = false;
+    root.add(d.mesh);
+    return d;
+  });
+  const riftProps = Array.from({ length: 6 }, () => {
+    const r = makeRiftMesh();
+    r.g.visible = false;
+    root.add(r.g);
+    return r;
+  });
+  const wraithProps = Array.from({ length: 8 }, () => {
+    const w = makeWraithMesh();
+    w.g.visible = false;
+    root.add(w.g);
+    return w;
+  });
+  const echoProps = Array.from({ length: 6 }, () => {
+    const e = ghostGltf ? createSpectralEcho(ghostGltf, glowTex) : makeWraithMesh().g;
+    e.visible = false;
+    root.add(e);
+    return e;
+  });
+  const portalProps = Array.from({ length: 4 }, () => {
+    const p = makePortalMesh();
+    p.g.visible = false;
+    root.add(p.g);
+    return p;
+  });
+  const crescentProps = Array.from({ length: 2 }, () => {
+    const c = makeCrescentMesh();
+    c.g.visible = false;
+    root.add(c.g);
+    return c;
+  });
+  const hammerProp = createSculptedTwilightHammer(glowTex);
+  hammerProp.visible = false;
+  root.add(hammerProp);
+
+  const ZONE_COLORS = {
+    soak: 0x4df5a8,
+    danger: 0xff5a5f,
+    void: 0xa855f7,
+    eclipse: 0x7c3aed,
+    holy: 0xffd566,
+    arcane: 0x38bdf8,
+    fire: 0xff8a3d,
+  };
+
+  const resolveEndpoint = (pt, poses) => {
+    if (!pt) return null;
+    if (pt.uid != null) {
+      const p = poses?.[pt.uid];
+      return p && !p.stale ? { x: p.x, z: p.z } : null;
+    }
+    return { x: pt.x, z: pt.z };
+  };
+
+  return {
+    root,
+    update(simTime, poses) {
+      for (const z of zonePool) z.mesh.visible = false;
+      for (const f of fissurePool) f.mesh.visible = false;
+      for (const c of conePool) c.mesh.visible = false;
+      for (const b of beamPool) b.g.visible = false;
+      for (const o of orbPool) o.g.visible = false;
+      for (const c of crystalProps) c.visible = false;
+      for (const m of matrixProps) m.g.visible = false;
+      for (const d of domeProps) d.mesh.visible = false;
+      for (const r of riftProps) r.g.visible = false;
+      for (const w of wraithProps) w.g.visible = false;
+      for (const e of echoProps) e.visible = false;
+      for (const p of portalProps) p.g.visible = false;
+      for (const c of crescentProps) c.g.visible = false;
+      hammerProp.visible = false;
+
+      const slotIdx = Math.floor(simTime / 20000);
+      const slotMeta = D.demoMeta?.slots?.[slotIdx];
+      if (!slotMeta) return;
+
+      const tSec = vfxTime.value;
+      let zi = 0, fi = 0, ci = 0, bi = 0, oi = 0;
+
+      // A) 地面区域 & 熔岩地裂
+      for (const item of slotMeta.demoZones || []) {
+        if (simTime < item.a || simTime > item.b) continue;
+        const frac = clamp((simTime - item.a) / Math.max(1, item.b - item.a), 0, 1);
+        const rad = item.rEnd != null ? item.r + (item.rEnd - item.r) * frac : item.r;
+        const px = item.uid != null && poses?.[item.uid] ? poses[item.uid].x : item.x;
+        const pz = item.uid != null && poses?.[item.uid] ? poses[item.uid].z : item.z;
+        if (item.kind === 'fissure' && fi < fissurePool.length) {
+          const f = fissurePool[fi++];
+          f.mesh.visible = true;
+          f.mesh.position.set(px, 0.11, pz);
+          f.mesh.scale.setScalar(rad);
+          continue;
+        }
+        if (zi >= zonePool.length) continue;
+        const z = zonePool[zi++];
+        z.mesh.visible = true;
+        z.mesh.position.set(px, 0.14 + zi * 0.002, pz);
+        z.mesh.scale.setScalar(rad);
+        const col = item.color ?? ZONE_COLORS[item.kind] ?? 0x4df5a8;
+        z.mat.uniforms.tint.value.setHex(col);
+        z.mat.uniforms.type.value = (item.kind === 'void' || item.kind === 'eclipse') ? 5.0 : 0.0;
+        z.mat.uniforms.prog.value = item.fill === false ? 0.0 : frac;
+        z.mat.uniforms.alpha.value = item.alpha ?? 0.9;
+      }
+
+      // B) 扩散/内收冲击波环
+      for (const item of slotMeta.demoWaves || []) {
+        if (simTime < item.a || simTime > item.b || zi >= zonePool.length) continue;
+        const frac = clamp((simTime - item.a) / Math.max(1, item.b - item.a), 0, 1);
+        const rad = Math.max(0.8, item.r0 + (item.r1 - item.r0) * frac);
+        const z = zonePool[zi++];
+        z.mesh.visible = true;
+        z.mesh.position.set(item.x || 0, 0.22, item.z || 0);
+        z.mesh.scale.setScalar(rad);
+        z.mat.uniforms.tint.value.setHex(item.color ?? 0x38bdf8);
+        z.mat.uniforms.type.value = 2.0;
+        z.mat.uniforms.prog.value = frac;
+        z.mat.uniforms.alpha.value = 0.92 * (1 - 0.25 * Math.pow(frac, 3));
+      }
+
+      // C) 裂纹喷发扇形 / 头前劈砍
+      for (const item of slotMeta.demoCones || []) {
+        if (simTime < item.a || simTime > item.end || ci >= conePool.length) continue;
+        const c = conePool[ci++];
+        const isHit = simTime >= item.impact;
+        const prog = isHit ? 1.0 : clamp((simTime - item.a) / Math.max(1, item.impact - item.a), 0, 1);
+        const fade = isHit ? clamp(1 - (simTime - item.impact) / Math.max(1, item.end - item.impact), 0.15, 1) : 0.88;
+        c.mesh.visible = true;
+        c.mesh.position.set(item.x, 0.16, item.z);
+        c.mesh.rotation.set(0, Math.atan2(item.dirX, item.dirZ) - Math.PI, 0);
+        c.mesh.scale.setScalar(item.length || 32);
+        c.mat.uniforms.tint.value.setHex(item.color ?? (isHit ? 0xff4252 : 0xff9444));
+        c.mat.uniforms.halfArc.value = item.arc ?? 0.65;
+        c.mat.uniforms.prog.value = prog;
+        c.mat.uniforms.alpha.value = fade;
+      }
+
+      // D) 螺旋激光 / 引导射线 / 连线
+      const placeBeam = (x0, z0, x1, z1, width, colorHex, yH, isWarn) => {
+        if (bi >= beamPool.length) return;
+        const dx = x1 - x0, dz = z1 - z0;
+        const len = Math.hypot(dx, dz);
+        if (len < 0.2) return;
+        const b = beamPool[bi++];
+        b.g.visible = true;
+        b.g.position.set(x0, yH, z0);
+        b.g.rotation.set(0, Math.atan2(dx, dz), 0);
+        b.core.scale.set(width * (isWarn ? 0.22 : 0.42), width * (isWarn ? 0.22 : 0.42), len);
+        b.outer.scale.set(width * (isWarn ? 0.55 : 1.0), width * (isWarn ? 0.55 : 1.0), len);
+        b.coreMat.color.setHex(isWarn ? colorHex : 0xffffff);
+        b.coreMat.opacity = isWarn ? 0.55 : 0.94;
+        b.outerMat.uniforms.uColor.value.setHex(colorHex);
+        b.outerMat.uniforms.uMode.value = isWarn ? 1.0 : 0.0;
+        b.glow.position.set(0, 0, len);
+        b.glow.scale.setScalar(width * (isWarn ? 3.2 : 5.4));
+        b.glow.material.color.setHex(colorHex);
+        b.glow.material.opacity = isWarn ? 0.45 : 0.82;
+      };
+
+      for (const item of slotMeta.demoBeams || []) {
+        if (simTime < item.a || simTime > item.fireEnd) continue;
+        const isFire = simTime >= item.fireStart;
+        const isLocked = item.lockAt != null && simTime >= item.lockAt;
+        let x1 = item.x1 ?? 0, z1 = item.z1 ?? 0;
+        if (item.targetUid != null && (!isLocked || !isFire)) {
+          const tp = poses?.[item.targetUid];
+          if (tp && !tp.stale) { x1 = tp.x; z1 = tp.z; }
+        }
+        const col = isFire ? (item.color ?? 0xc084fc) : (isLocked ? 0xfbbf24 : (item.warnColor ?? 0x60d5ff));
+        placeBeam(item.x0, item.z0, x1, z1, item.width ?? 0.62, col, item.y ?? 1.85, !isFire);
+      }
+
+      for (const ln of slotMeta.demoLines || []) {
+        if (simTime < ln.a || simTime > ln.b) continue;
+        const p0 = resolveEndpoint(ln.p0, poses);
+        const p1 = resolveEndpoint(ln.p1, poses);
+        if (!p0 || !p1) continue;
+        placeBeam(p0.x, p0.z, p1.x, p1.z, ln.width ?? 0.32, ln.color ?? 0x60d5ff, ln.y ?? 1.35, false);
+      }
+
+      // E) 飞行投射物
+      for (const item of slotMeta.demoOrbs || []) {
+        if (simTime < item.a || simTime > item.b || oi >= orbPool.length) continue;
+        const frac = clamp((simTime - item.a) / Math.max(1, item.b - item.a), 0, 1);
+        const o = orbPool[oi++];
+        o.g.visible = true;
+        const px = item.x0 + (item.x1 - item.x0) * frac;
+        const pz = item.z0 + (item.z1 - item.z0) * frac;
+        const py = (item.y0 ?? 1.8) + ((item.y1 ?? 1.8) - (item.y0 ?? 1.8)) * frac + (item.arcH ? Math.sin(frac * Math.PI) * item.arcH : 0);
+        o.g.position.set(px, py, pz);
+        o.g.scale.setScalar(item.r ?? 1.0);
+        o.crystal.visible = item.style === 'crystal';
+        o.crystalSplit.visible = item.style === 'crystal_split';
+        o.meteor.visible = item.style === 'meteor';
+        o.orbWrap.visible = !o.crystal.visible && !o.crystalSplit.visible && !o.meteor.visible;
+        if (o.crystal.visible) o.crystal.rotation.y = tSec * 3.0;
+        if (o.crystalSplit.visible) o.crystalSplit.rotation.y = -tSec * 3.2;
+        if (o.orbWrap.visible) {
+          o.sphereMat.uniforms.uColor.value.setHex(item.color ?? 0xa855f7);
+          o.sphereHalo.material.color.setHex(item.color ?? 0xc084fc);
+        }
+      }
+
+      // F) 立体场景道具
+      let piCrys = 0, piSplit = 7, piMat = 0, piDome = 0, piRift = 0, piWraith = 0, piEcho = 0, piPortal = 0, piCresc = 0;
+      for (const item of slotMeta.demoProps || []) {
+        if (simTime < item.a || simTime > item.b) continue;
+        if (item.shatteredAt != null && simTime >= item.shatteredAt) continue;
+        const frac = clamp((simTime - item.a) / Math.max(1, item.b - item.a), 0, 1);
+        const px = item.xEnd != null ? item.x + (item.xEnd - item.x) * frac : item.x;
+        const pz = item.zEnd != null ? item.z + (item.zEnd - item.z) * frac : item.z;
+        const rad = item.rEnd != null ? item.r + (item.rEnd - item.r) * frac : (item.r ?? 1.4);
+
+        if (item.kind === 'crystal' && piCrys < 7) {
+          const c = crystalProps[piCrys++];
+          c.visible = true;
+          const cracked = item.crackedAt != null && simTime >= item.crackedAt;
+          c.position.set(px, cracked ? 0.35 + 0.15 * Math.sin(tSec * 12) : 0.2, pz);
+          c.scale.setScalar(rad * (cracked ? 1.15 : 1.0));
+          c.rotation.y = tSec * (cracked ? 2.6 : 0.5);
+        } else if (item.kind === 'crystal_split' && piSplit < crystalProps.length) {
+          const c = crystalProps[piSplit++];
+          c.visible = true;
+          c.position.set(px, 0.25, pz);
+          c.scale.setScalar(rad);
+          c.rotation.y = -tSec * 1.4;
+        } else if (item.kind === 'matrix' && piMat < matrixProps.length) {
+          const m = matrixProps[piMat++];
+          m.g.visible = true;
+          m.g.position.set(px, 0, pz);
+          const disarmed = item.crackedAt != null && simTime >= item.crackedAt;
+          m.g.scale.setScalar(disarmed ? 0.45 : rad * 0.72);
+          m.py.rotation.y = tSec * 1.8;
+          m.ring.rotation.z = -tSec * 1.4;
+          m.halo.material.color.setHex(disarmed ? 0x34d399 : (item.color ?? 0x38bdf8));
+        } else if (item.kind === 'dome' && piDome < domeProps.length) {
+          const d = domeProps[piDome++];
+          d.mesh.visible = true;
+          d.mesh.position.set(px, 0.06, pz);
+          d.mesh.scale.setScalar(rad);
+          d.mat.uniforms.uColor.value.setHex(item.color ?? 0x62d9ff);
+        } else if ((item.kind === 'rift' || item.kind === 'blackhole') && piRift < riftProps.length) {
+          const r = riftProps[piRift++];
+          r.g.visible = true;
+          r.g.position.set(px, 0.16, pz);
+          r.g.scale.setScalar(rad);
+          r.rim.material.color.setHex(item.color ?? (item.kind === 'blackhole' ? 0xff4d8d : 0xb45eff));
+          r.halo.material.color.setHex(item.color ?? 0x9b4dff);
+          r.g.rotation.y = tSec * 1.6;
+        } else if (item.kind === 'echo' && piEcho < echoProps.length) {
+          const e = echoProps[piEcho++];
+          e.visible = true;
+          e.position.set(px, 0, pz);
+          e.rotation.y = item.yaw ?? Math.atan2(-px, -pz);
+        } else if ((item.kind === 'wraith' || item.kind === 'star' || item.kind === 'add') && piWraith < wraithProps.length) {
+          const w = wraithProps[piWraith++];
+          w.g.visible = true;
+          w.g.position.set(px, item.y ?? 0, pz);
+          w.g.scale.setScalar(rad * 0.65);
+          const col = item.color ?? (item.kind === 'star' ? 0xffd566 : 0xa855f7);
+          w.body.material.emissive.setHex(col);
+          w.ring.material.color.setHex(col);
+          w.halo.material.color.setHex(col);
+          w.body.rotation.y = tSec * 1.4;
+          w.body.position.y = 2.4 + 0.3 * Math.sin(tSec * 3.0 + piWraith);
+        } else if (item.kind === 'portal' && piPortal < portalProps.length) {
+          const p = portalProps[piPortal++];
+          p.g.visible = true;
+          p.g.position.set(px, 3.2, pz);
+          p.g.rotation.y = Math.atan2(-px, -pz);
+          p.ring.rotation.z = tSec * 2.2;
+          p.g.scale.setScalar(rad * 0.55);
+        } else if (item.kind === 'crescent' && piCresc < crescentProps.length) {
+          const c = crescentProps[piCresc++];
+          c.g.visible = true;
+          c.g.position.set(px, 0.25, pz);
+          c.g.scale.setScalar(rad);
+          c.g.rotation.y = item.yaw ?? 0;
+        } else if (item.kind === 'hammer') {
+          hammerProp.visible = true;
+          const y0 = item.y ?? 24;
+          const dropY = y0 + (3.5 - y0) * Math.pow(frac, 1.8);
+          hammerProp.position.set(px, dropY, pz);
+          hammerProp.rotation.y = tSec * 0.8;
+          hammerProp.scale.setScalar(rad * 0.85);
+        }
+      }
+    },
+  };
+}
+
 // 推演模式（2909 萨拉塔斯 / 2910-233 史诗诺克提纳克斯 / 史诗补全推演章）专属 3D 场景道具演出。
 function createSimEncounterProps(D, glowTex, vfxTime) {
   const root = new THREE.Group();
@@ -2307,6 +2824,7 @@ export async function attachPtrReal3dSkin({
   const mechVfx = dressMechanicsVfx(scene, vfxTime, guideBars, glowTex, D.key, ghostGltf);
   const simProps = createSimEncounterProps(D, glowTex, vfxTime);
   const boss2903Vfx = create2903EncounterVfx(D, D.key === 2903 ? parsedMap.get(cfg.models.kethrezar?.file) : null, glowTex, vfxTime);
+  const genericDemoVfx = createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf);
 
   function tuneMat(m) {
     if (!m) return;
@@ -2317,7 +2835,7 @@ export async function attachPtrReal3dSkin({
   const skinRoot = new THREE.Group();
   skinRoot.name = 'ptr-wow3d-real-skin';
   scene.add(skinRoot);
-  skinRoot.add(simProps.root, boss2903Vfx.root);
+  skinRoot.add(simProps.root, boss2903Vfx.root, genericDemoVfx.root);
 
   // 1. 真实 12.2 团本 WMO / ADT 场地
   const arenaGltf = parsedMap.get(cfg.arena);
@@ -2604,6 +3122,7 @@ export async function attachPtrReal3dSkin({
     const realm2903 = resolve2903RealmState(D, simTime);
     simProps.update(simChoreo, elapsedSec, bossNpc?.root?.position);
     boss2903Vfx.update(simTime, opts.poses, realm2903);
+    genericDemoVfx.update(simTime, opts.poses);
 
     // 同步首领与小怪
     const activeNpcs = new Set();

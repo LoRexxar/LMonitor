@@ -203,9 +203,11 @@ export function resolveBattleTime(data, boss, mode, chapterIdx, mediaTime, demoO
   const win = resolveChapterWindow(row, packRow, data, idx);
 
   // 两段式教学模式（仅在支持独立机制沙盘的首领且非「仅实战」模式下生效）：
-  // 前 68% 时长播放 100% 物理/站位精确对齐的独立机制沙盘（演示），后 32% 无缝切入真实击杀日志（实战印证）。
+  // 有真实战斗日志的章节：前 68% 播独立机制沙盘，后 32% 切真实击杀日志印证；
+  // 无真实战斗日志的纯推演章（如 2909 / 2910-233 / 史诗补全章）：100% 由高精度独立机制沙盘完整承接，绝不退回空壳旧推演。
   if (demoOpt?.data && demoOpt.mode !== 'live') {
-    const split = demoOpt.mode === 'demo' ? 1.01 : clamp(demoOpt.split ?? 0.68, 0.35, 0.9);
+    const hasLiveProof = win.kind === '实战';
+    const split = (demoOpt.mode === 'demo' || !hasLiveProof) ? 1.01 : clamp(demoOpt.split ?? 0.68, 0.35, 0.9);
     if (frac < split) {
       const demoFrac = clamp(frac / Math.min(1, split), 0, 1);
       const slotMeta = demoOpt.data.demoMeta?.slots?.[idx];
@@ -245,7 +247,7 @@ export function resolveBattleTime(data, boss, mode, chapterIdx, mediaTime, demoO
       loopIndex: 1,
       loopCount: 1,
       playRate: (win.winHi - win.winLo) / durMs,
-      stageTag: '实战录像印证',
+      stageTag: win.kind === '实战' ? '实战录像印证' : '手册推演',
     };
   }
 

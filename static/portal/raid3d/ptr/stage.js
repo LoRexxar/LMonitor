@@ -714,8 +714,8 @@ function design(scene,i){
  }
 }
 const pos=(i,t)=>unit(i,t);
-const flight=D.marks.filter(r=>r[2]===1308553&&r[3]>0).map(([a,b,q,i])=>{
- const end=D.casts.find(r=>r[2]===1308555&&a>=r[0]&&a<=r[1])[1],p=pos(0,end),v=pos(i,end);
+const flight=(D.isDemo?[]:(D.marks||[])).filter(r=>r[2]===1308553&&r[3]>0).map(([a,b,q,i])=>{
+ const end=D.casts.find(r=>r[2]===1308555&&a>=r[0]&&a<=r[1])?.[1]??b,p=pos(0,end),v=pos(i,end);
  const u=new V(v.x-p.x,0,v.z-p.z).normalize(),dot=p.x*u.x+p.z*u.z;
  const length=Math.sqrt(Math.max(0,56*56-p.x*p.x-p.z*p.z+dot*dot))-dot;
  const wall={x:p.x+u.x*length,z:p.z+u.z*length};
@@ -724,7 +724,7 @@ const flight=D.marks.filter(r=>r[2]===1308553&&r[3]>0).map(([a,b,q,i])=>{
 });
 function mechanics(scene,mark){
  const scars=[];
- if(iceBoss)for(const [m,id,burst] of [...D.casts.filter(r=>r[2]===1310265).map(r=>[r[1],0,false]),...D.marks.filter(r=>r[2]===1310960&&r[3]>0).map(r=>[r[1],r[3],true])]){
+ if(iceBoss&&!D.isDemo)for(const [m,id,burst] of [...D.casts.filter(r=>r[2]===1310265).map(r=>[r[1],0,false]),...D.marks.filter(r=>r[2]===1310960&&r[3]>0).map(r=>[r[1],r[3],true])]){
   const p=pos(id,m),root=group(scene,p.x,.06,p.z),b=batch(root);
   for(let j=0;j<8;j++){
    const angle=j*2.4+m,L=1.6+j%4*.52;
@@ -766,17 +766,17 @@ function mechanics(scene,mark){
    const dx=b.x-a.x,dz=b.z-a.z;bar.visible=width>0;bar.material.color.set(color);bar.position.set(a.x+dx*.5,.24,a.z+dz*.5);bar.rotation.y=Math.atan2(dx,dz);bar.scale.set(width,.13,Math.hypot(dx,dz));
    fork.visible=f>=0&&color===0xff76dd;obj.visible=f>=0&&!fork.visible;obj.position.set(a.x+dx*f,1.64+.48*Math.sin(f*Math.PI),a.z+dz*f);obj.rotation.y=t*.01;fork.position.copy(obj.position);fork.rotation.y=t*.002
   }
-  for(const [a,b,i] of D.boost)if(t>=a&&t<b){
+  for(const [a,b,i] of (D.boost||[]))if(t>=a&&t<b){
    const p=pos(i,t);if(!p.stale){mark(p.x,p.z,4.8,2,hot,(t-a)/(b-a),t*.001,.1);mark(p.x,p.z,3+.6*Math.sin(t*.014),0,gold,1,t*.001,.12)}
   }
   for(const {a,end,i,p,v,wall,hit,back} of flight){
    if(t<a||t>back+2600)continue;
-   const special=D.crystals[a+':'+i]===278925,shade=special?0xff76dd:ice;
+   const special=D.crystals?.[a+':'+i]===278925,shade=special?0xff76dd:ice;
    if(t<end){if(!poses[i].stale){line(poses[0],poses[i],shade,.27);mark(poses[i].x,poses[i].z,2.3,0,shade,(t-a)/(end-a),t*.001,.1)}}
    else if(t<back){
     if(t<hit)line(p,v,shade,.39,(t-end)/(hit-end));
     else line(v,wall,shade,t<hit+650?.31:0,clamp((t-hit)/650))
-   }else if(t<back+2600)line(wall,poses[0],special?shade:gold,.24,(t-back)/2600);
+   }else if(!special&&t<back+2600)line(wall,poses[0],gold,.24,(t-back)/2600);
   }
   for(const [m,i]of D.hits)if(t>=m&&t<m+650){const p=pos(i,m);mark(p.x,p.z,3.1,3,hot,(t-m)/650,t*.001,.12)}
   for(const m of D.waves)if(t>=m&&t<m+1200)for(const r of flight)if(m>r.end&&m-r.end<5000)mark(r.wall.x,r.wall.z,2+(t-m)*.022,2,gold,(t-m)/1200,t*.001,.1);
@@ -784,25 +784,28 @@ function mechanics(scene,mark){
    root.visible=t>=m;
    if(t>=m&&t<m+800)mark(p.x,p.z,burst?8:4,0,hot,(t-m)/800,t*.001,.1)
   }
-  for(const [m,i,q] of D.damage)if(t>=m&&t<m+440&&i>0&&i<31&&!poses[i].stale&&q!==1310225)mark(poses[i].x,poses[i].z,1.72,3,q===1310268?0xff6720:hot,(t-m)/440,t*.001,.11);
-  for(const [a,b,q,i,j] of D.marks)if(t>=a&&t<b&&i>0&&i<31&&!poses[i].stale){
-   const p=poses[i];
-   if(q===1310268)mark(p.x,p.z,1.65,3,hot,1,t*.001,.1);if(q===1310960)mark(p.x,p.z,3.3,0,gold,(t-a)/(b-a),t*.001,.1);
-   if(q===1313462&&j>=31&&!pos(j,t).stale&&t<D.dead[j-30])line(pos(j,t),p,hot,.17)
+  if(!D.isDemo){
+   for(const [m,i,q] of D.damage)if(t>=m&&t<m+440&&i>0&&i<31&&!poses[i].stale&&q!==1310225)mark(poses[i].x,poses[i].z,1.72,3,q===1310268?0xff6720:hot,(t-m)/440,t*.001,.11);
+   for(const [a,b,q,i,j] of D.marks)if(t>=a&&t<b&&i>0&&i<31&&!poses[i].stale){
+    const p=poses[i];
+    if(q===1310268)mark(p.x,p.z,1.65,3,hot,1,t*.001,.1);if(q===1310960)mark(p.x,p.z,8.0,0,gold,(t-a)/(b-a),t*.001,.1);
+    if(q===1313462&&j>=31&&!pos(j,t).stale&&t<D.dead[j-30])line(pos(j,t),p,hot,.17)
+   }
   }
  }
 }
-function plot(c,P,t){for(let i=0;i<D.adds.length;i++){const p=pos(i+31,t);if(!p.stale&&t<D.dead[i+1]){const [x,y]=P([p.x,p.z]);c.fillStyle=D.npcs[i+1]===1?'#ff973a':'#fa6657';c.fillRect(x-2,y-2,4,4)}}for(const r of flight)if(t>=r.end+1300&&t<=r.back){const [x,y]=P([r.wall.x,r.wall.z]);c.fillStyle=D.crystals[r.a+':'+r.i]===278925?'#ff76dd':'#8af7ff';c.fillRect(x-2,y-2,4,4)}}
+function plot(c,P,t){for(let i=0;i<D.adds.length;i++){const p=pos(i+31,t);if(!p.stale&&t<D.dead[i+1]){const [x,y]=P([p.x,p.z]);c.fillStyle=D.npcs[i+1]===1?'#ff973a':'#fa6657';c.fillRect(x-2,y-2,4,4)}}for(const r of flight)if(t>=r.end+1300&&t<=r.back){const [x,y]=P([r.wall.x,r.wall.z]);c.fillStyle=D.crystals?.[r.a+':'+r.i]===278925?'#ff76dd':'#8af7ff';c.fillRect(x-2,y-2,4,4)}}
 function eggChart(c,w,h,poses,G,cam){
+ if(D.isDemo)return;
  const t=G.time;c.save();c.font='bold 16px Microsoft YaHei';c.textAlign='center';c.textBaseline='middle';
  for(const [a,b,q,i] of D.marks)if(t>=a&&t<b&&q===1308553&&i>0&&i<31&&!poses[i].stale){
   const p=poses[i],v=new V(p.x,3.6,p.z).project(cam),x=w*(1+v.x)/2,y=h*(1-v.y)/2;
-  if(y<118||y>548)continue;
+  if(x<306||x>936||y<118||y>548)continue;
 
-  const split=D.crystals[a+':'+i]===278925;c.fillStyle=split?'#ff84df':'#69eaff';c.fillRect(x-23,y-11,46,22);c.fillStyle='#061423';c.fillText((split?'碎':'')+String(i).padStart(2,'0'),x,y)
+  const split=D.crystals?.[a+':'+i]===278925;c.fillStyle=split?'#ff84df':'#69eaff';c.fillRect(x-23,y-11,46,22);c.fillStyle='#061423';c.fillText((split?'碎':'')+String(i).padStart(2,'0'),x,y)
  }
  const stamp=D.signals.find(([m,q,i,k])=>q===1310268&&['DAMAGE','AURA_APPLIED'].includes(k)&&t>=m&&t<m+530&&i>0);
- if(stamp){c.fillStyle='#29161be6';c.fillRect(w-221,93,193,29);c.fillStyle='#ffc283';c.fillText('踩地记录 · '+stamp[2]+' 号',w-125,108)}
+ if(stamp){const sx=Math.round(w*0.5-96),sy=548;c.fillStyle='#29161be6';c.fillRect(sx,sy,193,29);c.fillStyle='#ffc283';c.fillText('踩地记录 · '+stamp[2]+' 号',sx+96,sy+15)}
  c.restore()
 }
 
@@ -906,7 +909,7 @@ function eggChart(c,w,h,poses,G,cam){
    const p=unit(j+31,t);if(!p.stale&&t<=D.dead[j+1])labels.push([p,D.labels[j+1],5.1])
   }
  }else{
-  if(D.key===2907)for(const [a,b,q,i]of D.marks)if(t>=a&&t<b&&i>0&&i<31&&[1327119,1327136].includes(q))labels.push([poses[i],q===1327119?'合':'散',3.23]);
+  if(D.key===2907)for(const [a,b,q,i]of D.marks)if(t>=a&&t<b&&i>0&&i<31&&[1327119,1327136,1327159].includes(q))labels.push([poses[i],q===1327119?'合':q===1327159?'避':'散',3.23]);
   if(D.key===2905)for(const [a,b,q,i]of D.marks)if(t>=a&&t<b&&i>=31&&q===1327373)labels.push([unit(i,t),'壳壁',8]);
   if(D.key===2908)for(const [a,b,q,i,j] of D.echo){
    if(t<a||i<=0||i>30)continue;
@@ -922,9 +925,9 @@ function eggChart(c,w,h,poses,G,cam){
  for(const [p,tag,height]of labels){
   if(p.stale)continue;
   const s=new V(p.x,height,p.z).project(cam),x=w*(s.x+1)/2,y=h*(1-s.y)/2;
-  if(x<55||x>w-55||y<115||y>540||used.some(([u,v])=>Math.abs(x-u)<60&&Math.abs(y-v)<24))continue;
+  if(x<306||x>w-344||y<114||y>540||used.some(([u,v])=>Math.abs(x-u)<60&&Math.abs(y-v)<24))continue;
   used.push([x,y]);const r=c.measureText(tag).width/2+6;
-  c.fillStyle=tag==='散'?'#7cd6ff':tag==='合'?'#81ffb9':'#ffcf76';c.fillRect(x-r,y-11,r*2,22);
+  c.fillStyle=tag==='散'?'#7cd6ff':tag==='合'?'#81ffb9':tag==='避'?'#fca5a5':'#ffcf76';c.fillRect(x-r,y-11,r*2,22);
   c.fillStyle='#160e21';c.fillText(tag,x,y)
  }
  c.restore()
@@ -1019,13 +1022,13 @@ function mechanics(scene,mark){
     const p=pos(i);
     if(q===1326117&&i>=31)line(p,origin,purple,.25,((t-a)%1100)/1100,2);
 
-    if(q===1321215)wave(p,22,green,((t-a)%1500)/1500)
+    if(q===1321215)wave(p,22,gold,((t-a)%1500)/1500)
    }
    for(const [a,b,q]of D.casts){
     if(t<b||t>b+4800)continue;const u=(t-b)/4800;
     if(q===1308392&&!D.guns){const p=xy(boss,14,boss.yaw+1.5);ring(p,6,green,u);for(let j=0;j<5;j++)line(xy(p,6,j*tau/5),p,ice,.2,u,1+4*u)}
     if(q===1302849&&u>.22&&K!==2910){for(const [m,i,k] of D.damage)if(k===1302891&&m>=b&&m<b+10000&&i>0){const p=unit(i,m);if(!p.stale)ring(p,2.3,purple,u)}}
-    if(q===1318509){for(const [j,l]of D.labels.entries())if(j&&['大型','小型'].includes(l)){const p=pos(j+30);if(!p.stale)ring(p,l==='大型'?4:1.8,l==='大型'?green:ice,u)}}
+    if(q===1318509){for(const [j,l]of D.labels.entries())if(j&&['大型','小型','分体'].includes(l)){const p=pos(j+30);if(!p.stale)ring(p,l==='大型'?4:1.8,l==='大型'?green:ice,u)}}
    }
   }
   if(K===2908&&!D.sim){
@@ -1286,7 +1289,7 @@ function eggChart(c,w,h,poses,G,cam){
    const p=unit(j+31,t);if(!p.stale&&t<=D.dead[j+1])labels.push([p,D.labels[j+1],5.1])
   }
  }else{
-  if(D.key===2907)for(const [a,b,q,i]of D.marks)if(t>=a&&t<b&&i>0&&i<31&&[1327119,1327136].includes(q))labels.push([poses[i],q===1327119?'合':'散',3.23]);
+  if(D.key===2907)for(const [a,b,q,i]of D.marks)if(t>=a&&t<b&&i>0&&i<31&&[1327119,1327136,1327159].includes(q))labels.push([poses[i],q===1327119?'合':q===1327159?'避':'散',3.23]);
   if(D.key===2905)for(const [a,b,q,i]of D.marks)if(t>=a&&t<b&&i>=31&&q===1327373)labels.push([unit(i,t),'壳壁',8]);
   if(D.key===2908)for(const [a,b,q,i,j] of D.echo){
    if(t<a||i<=0||i>30)continue;
@@ -1302,9 +1305,9 @@ function eggChart(c,w,h,poses,G,cam){
  for(const [p,tag,height]of labels){
   if(p.stale)continue;
   const s=new V(p.x,height,p.z).project(cam),x=w*(s.x+1)/2,y=h*(1-s.y)/2;
-  if(x<55||x>w-55||y<115||y>540||used.some(([u,v])=>Math.abs(x-u)<60&&Math.abs(y-v)<24))continue;
+  if(x<306||x>w-344||y<114||y>540||used.some(([u,v])=>Math.abs(x-u)<60&&Math.abs(y-v)<24))continue;
   used.push([x,y]);const r=c.measureText(tag).width/2+6;
-  c.fillStyle=tag==='散'?'#7cd6ff':tag==='合'?'#81ffb9':'#ffcf76';c.fillRect(x-r,y-11,r*2,22);
+  c.fillStyle=tag==='散'?'#7cd6ff':tag==='合'?'#81ffb9':tag==='避'?'#fca5a5':'#ffcf76';c.fillRect(x-r,y-11,r*2,22);
   c.fillStyle='#160e21';c.fillText(tag,x,y)
  }
  c.restore()
@@ -1465,13 +1468,13 @@ function mechanics(scene,mark){
     const p=pos(i);
     if(q===1326117&&i>=31)line(p,origin,purple,.25,((t-a)%1100)/1100,2);
 
-    if(q===1321215)wave(p,22,green,((t-a)%1500)/1500)
+    if(q===1321215)wave(p,22,gold,((t-a)%1500)/1500)
    }
    for(const [a,b,q]of D.casts){
     if(t<b||t>b+4800)continue;const u=(t-b)/4800;
     if(q===1308392&&!D.guns){const p=xy(boss,14,boss.yaw+1.5);ring(p,6,green,u);for(let j=0;j<5;j++)line(xy(p,6,j*tau/5),p,ice,.2,u,1+4*u)}
     if(q===1302849&&u>.22&&K!==2910){for(const [m,i,k] of D.damage)if(k===1302891&&m>=b&&m<b+10000&&i>0){const p=unit(i,m);if(!p.stale)ring(p,2.3,purple,u)}}
-    if(q===1318509){for(const [j,l]of D.labels.entries())if(j&&['大型','小型'].includes(l)){const p=pos(j+30);if(!p.stale)ring(p,l==='大型'?4:1.8,l==='大型'?green:ice,u)}}
+    if(q===1318509){for(const [j,l]of D.labels.entries())if(j&&['大型','小型','分体'].includes(l)){const p=pos(j+30);if(!p.stale)ring(p,l==='大型'?4:1.8,l==='大型'?green:ice,u)}}
    }
   }
   if(K===2908&&!D.sim){   const web=[],strikes=new Set();

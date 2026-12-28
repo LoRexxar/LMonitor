@@ -11,9 +11,27 @@ const demo2903Src = readFileSync(
   new URL('../../../static/portal/raid3d/ptr/demo-2903.js', import.meta.url),
   'utf8',
 );
+const demoHelpersSrc = readFileSync(
+  new URL('../../../static/portal/raid3d/ptr/demo-helpers.js', import.meta.url),
+  'utf8',
+);
+const demoHelpersUrl = 'data:text/javascript;base64,' + Buffer.from(demoHelpersSrc).toString('base64');
+async function loadDemoModule(name) {
+  const src = readFileSync(new URL(`../../../static/portal/raid3d/ptr/${name}`, import.meta.url), 'utf8')
+    .replaceAll('./demo-helpers.js?v=1', demoHelpersUrl);
+  return import('data:text/javascript;base64,' + Buffer.from(src).toString('base64'));
+}
 const { build2903DemoData, compute2903DemoCamera } = await import(
   'data:text/javascript;base64,' + Buffer.from(demo2903Src).toString('base64')
 );
+const { build2902DemoData, compute2902DemoCamera } = await loadDemoModule('demo-2902.js');
+const { build2904DemoData, compute2904DemoCamera } = await loadDemoModule('demo-2904.js');
+const { build2905DemoData, compute2905DemoCamera } = await loadDemoModule('demo-2905.js');
+const { build2906DemoData, compute2906DemoCamera } = await loadDemoModule('demo-2906.js');
+const { build2907DemoData, compute2907DemoCamera } = await loadDemoModule('demo-2907.js');
+const { build2908DemoData, compute2908DemoCamera } = await loadDemoModule('demo-2908.js');
+const { build2909DemoData, compute2909DemoCamera } = await loadDemoModule('demo-2909.js');
+const { build2910DemoData, compute2910DemoCamera } = await loadDemoModule('demo-2910.js');
 const {
   activeNoteAt,
   activeSubtitle,
@@ -294,9 +312,8 @@ test('左侧 3D 机制说明卡在三段因果章与其余首领章节均输出�
   assert.equal(isRedundantHudNote({ title: r0.tip, detail: 'xxx' }, r0), true);
   assert.equal(isRedundantHudNote({ title: '中心必须有人接', detail: '空接全团昏迷' }, r0), false);
 
-  // 尚未升级三段 logic 的其余首领也能回退渲染「机制要点 + 机制说明」
-  const b2902 = ptrBosses.find(item => item.binFile === '2902-15.bin');
-  const fallbackCard = buildMechanicCard(b2902.boss.rows[0], 0.3);
+  // 未提供三段 logic 的章节也能安全回退渲染「机制要点 + 机制说明」
+  const fallbackCard = buildMechanicCard({ skill: '测试技能', tip: '测试要点', say: '测试说明文本' }, 0.3);
   assert.equal(fallbackCard.hasLogic, false);
   assert.equal(fallbackCard.activeStep, -1);
   assert.equal(fallbackCard.steps.length, 2);
@@ -419,4 +436,246 @@ test('2903 独立机制沙盘（演示）与实战录像印证两段式切换、
     const wx = -sample[2];
     assert.ok(wx > 5, `slot 1 第一拳砸左半场时，队友 #${uid} 应处于右侧安全半场，实际 wx=${wx}`);
   }
+});
+
+test('Wave 1（2902/2904/2910）独立机制沙盘几何零穿帮、纯推演章全沙盘承接与专属运镜断言', () => {
+  const sampleAt = (D, uid, tMs) => {
+    const s = D.tracks[uid].findLast(r => r[0] <= tMs) || D.tracks[uid][0];
+    return { x: -s[2], z: s[1] };
+  };
+  const segDist = (px, pz, x0, z0, x1, z1) => {
+    const vx = x1 - x0, vz = z1 - z0;
+    const len2 = vx * vx + vz * vz;
+    const u = len2 > 1e-6 ? Math.max(0, Math.min(1, ((px - x0) * vx + (pz - z0) * vz) / len2)) : 0;
+    return Math.hypot(px - (x0 + vx * u), pz - (z0 + vz * u));
+  };
+
+  // 1) 2902 艾泽巨兽（H 12 槽 / M 13 槽）
+  const d2902H = build2902DemoData(false);
+  const d2902M = build2902DemoData(true);
+  assert.equal(Object.keys(d2902H.demoMeta.slots).length, 12);
+  assert.equal(Object.keys(d2902M.demoMeta.slots).length, 13);
+  // 2902 H[2] 晶体投掷：飞行期间全部 12 人距任意水晶飞行线段 >= 4.5 码
+  const s2902Throw = d2902H.demoMeta.slots[2];
+  for (const orb of s2902Throw.demoOrbs) {
+    for (let uid = 1; uid <= 12; uid++) {
+      const p = sampleAt(d2902H, uid, s2902Throw.start + 7000);
+      assert.ok(segDist(p.x, p.z, orb.x0, orb.z0, orb.x1, orb.z1) >= 4.5,
+        `2902 晶体投掷穿帮：队员 #${uid} 站在飞行路径上`);
+    }
+  }
+  // 2902 H[9] 碎裂坠击：撞击瞬间全团距中心 >= 18 码避 10s 昏迷；外壳碎后 DPS/治疗 100% 踩进增伤池 <= 5.5 码
+  const s2902Crash = d2902H.demoMeta.slots[9];
+  for (let uid = 1; uid <= 12; uid++) {
+    const pHit = sampleAt(d2902H, uid, s2902Crash.start + 6000);
+    assert.ok(Math.hypot(pHit.x, pHit.z) >= 18, `2902 碎裂坠击前 #${uid} 未撤出 15 码昏迷圈`);
+  }
+  for (let uid = 3; uid <= 12; uid++) {
+    const pPool = sampleAt(d2902H, uid, s2902Crash.start + 9000);
+    const dMin = Math.min(Math.hypot(pPool.x + 18, pPool.z - 4), Math.hypot(pPool.x - 18, pPool.z - 4));
+    assert.ok(dMin <= 5.5, `2902 碎裂坠击后 #${uid} 未主动走进碎片增伤池: dist=${dMin.toFixed(1)}`);
+  }
+  assert.ok(compute2902DemoCamera(7, 0.5, false, {}).dist >= 68);
+
+  // 2) 2904 熔炉守望者（H 9 槽 / M 9 槽）
+  const d2904H = build2904DemoData(false);
+  const d2904M = build2904DemoData(true);
+  assert.equal(Object.keys(d2904H.demoMeta.slots).length, 9);
+  assert.equal(Object.keys(d2904M.demoMeta.slots).length, 9);
+  // 2904 H[1] 信念之锤：主坦在西侧正面 (-x)，其余 11 人全部在安全东侧 (x > 2)
+  const s2904Ham = d2904H.demoMeta.slots[1];
+  for (let uid = 2; uid <= 12; uid++) {
+    const p = sampleAt(d2904H, uid, s2904Ham.start + 5600);
+    assert.ok(p.x > 2, `2904 信念之锤穿帮：非坦 #${uid} 在西侧正面 x=${p.x}`);
+  }
+  // 2904 H[4] 协议锻造指令：3 条光束全部物理截停在挡线队员处（不到熔炉 z=-28！）
+  const s2904Forge = d2904H.demoMeta.slots[4];
+  for (const bm of s2904Forge.demoBeams) {
+    assert.ok(bm.z1 > -24, `2904 能量光束穿人未截停：终点 z1=${bm.z1}`);
+  }
+  // 2904 M[8] 史诗眩光：12 人严格 >= 8.5 码两两分散
+  const s2904Flare = d2904M.demoMeta.slots[8];
+  const ptsFlare = Array.from({ length: 12 }, (_, idx) => sampleAt(d2904M, idx + 1, s2904Flare.start + 6000));
+  for (let i = 0; i < ptsFlare.length; i++) {
+    for (let j = i + 1; j < ptsFlare.length; j++) {
+      const dd = Math.hypot(ptsFlare[i].x - ptsFlare[j].x, ptsFlare[i].z - ptsFlare[j].z);
+      assert.ok(dd >= 8.5, `2904 史诗眩光穿帮：#${i + 1} 与 #${j + 1} 间距=${dd.toFixed(2)} < 8.5`);
+    }
+  }
+  assert.ok(compute2904DemoCamera(8, 0.5, true, {}).dist >= 58);
+
+  // 3) 2910 诺克提纳克斯（H 11 槽 / M-233 10 槽）
+  const d2910H = build2910DemoData(false);
+  const d2910M = build2910DemoData(true);
+  assert.equal(Object.keys(d2910H.demoMeta.slots).length, 11);
+  assert.equal(Object.keys(d2910M.demoMeta.slots).length, 10);
+  // 2910 H[2] 俯冲轰炸：落地瞬间至少 6 人（示范 7 人）在 12 码内
+  const s2910Dive = d2910H.demoMeta.slots[2];
+  let in12 = 0;
+  for (let uid = 1; uid <= 12; uid++) {
+    const p = sampleAt(d2910H, uid, s2910Dive.start + 6800);
+    if (Math.hypot(p.x - 10, p.z - 4) <= 10.5) in12++;
+  }
+  assert.ok(in12 >= 6, `2910 俯冲轰炸分摊人数不足：实际=${in12} < 6`);
+  // 2910 H[3] 回响突袭：外扩期全部 12 人两两 >= 6.8 码
+  const s2910Echo = d2910H.demoMeta.slots[3];
+  const ptsEcho = Array.from({ length: 12 }, (_, idx) => sampleAt(d2910H, idx + 1, s2910Echo.start + 3800));
+  for (let i = 0; i < ptsEcho.length; i++) {
+    for (let j = i + 1; j < ptsEcho.length; j++) {
+      const dd = Math.hypot(ptsEcho[i].x - ptsEcho[j].x, ptsEcho[i].z - ptsEcho[j].z);
+      assert.ok(dd >= 6.8, `2910 回响突袭穿帮：#${i + 1} 与 #${j + 1} 间距=${dd.toFixed(2)} < 6.8`);
+    }
+  }
+  // 2910-233 纯推演章在 auto 模式下即使 frac=0.90 也 100% 由独立机制沙盘承接（绝不退回旧空壳推演！）
+  const b2910M = ptrBosses.find(item => item.binFile === '2910-233.bin');
+  const r2910M0 = b2910M.boss.rows[0];
+  const resPureSim = resolveBattleTime(
+    b2910M.pack, b2910M.boss, 0, 0,
+    r2910M0.a + (r2910M0.b - r2910M0.a) * 0.90,
+    { data: d2910M, mode: 'auto', split: 0.68 },
+  );
+  assert.equal(resPureSim.kind, '演示');
+  assert.equal(resPureSim.stageTag, '独立机制沙盘');
+  assert.ok(compute2910DemoCamera(3, 0.5, true, { 6: { x: 4, z: 16 } }).dist <= 50);
+});
+
+test('Waves 2 & 3（2905/2906/2907/2908/2909）独立机制沙盘几何零穿帮、对象池配额与纯推演全沙盘承接断言', () => {
+  const sampleAt = (D, uid, tMs) => {
+    const s = D.tracks[uid].findLast(r => r[0] <= tMs) || D.tracks[uid][0];
+    return { x: -s[2], z: s[1] };
+  };
+
+  // 1) 2905 维希拉斯（H 10 / M 9）：必须自带实景双炮桥坐标；护盾穹顶全团进罩、Boss 严禁进罩
+  const d2905H = build2905DemoData(false);
+  const d2905M = build2905DemoData(true);
+  assert.equal(Object.keys(d2905H.demoMeta.slots).length, 10);
+  assert.equal(Object.keys(d2905M.demoMeta.slots).length, 9);
+  assert.equal(d2905H.guns.length, 2, '2905 沙盘必须复现实景东西两座泰坦火炮模型');
+  const s2905Dome = d2905M.demoMeta.slots[8];
+  const domeProp = s2905Dome.demoProps.find(p => p.kind === 'dome');
+  assert.ok(domeProp, '2905 史诗护盾穹顶槽必须渲染 dome');
+  const bossAtDome = sampleAt(d2905M, 0, s2905Dome.start + 6000);
+  assert.ok(Math.hypot(bossAtDome.x - domeProp.x, bossAtDome.z - domeProp.z) > domeProp.r + 1.5,
+    '2905 护盾穹顶穿帮：Boss 站在 60% 减伤穹顶内');
+  assert.ok(compute2905DemoCamera(3, 0.5, false, {}).dist >= 44);
+
+  // 2) 2906 神谕者（H 9 / M 8）：全部单位与特效在 hypot(x,z) <= 36（兼容 M map_r=40）；H[1] 黑暗释能主坦离大团 >12 码
+  const d2906H = build2906DemoData(false);
+  const d2906M = build2906DemoData(true);
+  assert.equal(Object.keys(d2906H.demoMeta.slots).length, 9);
+  assert.equal(Object.keys(d2906M.demoMeta.slots).length, 8);
+  const s2906Rel = d2906H.demoMeta.slots[1];
+  const t1Rel = sampleAt(d2906H, 1, s2906Rel.start + 5000);
+  for (let uid = 2; uid <= 12; uid++) {
+    const p = sampleAt(d2906H, uid, s2906Rel.start + 5000);
+    assert.ok(Math.hypot(p.x - t1Rel.x, p.z - t1Rel.z) >= 13.0,
+      `2906 黑暗释能穿帮：队员 #${uid} 距主坦不足 13 码`);
+  }
+  for (const slot of Object.values(d2906M.demoMeta.slots)) {
+    for (let uid = 0; uid <= 12; uid++) {
+      const p = sampleAt(d2906M, uid, slot.start + 6000);
+      assert.ok(Math.hypot(p.x, p.z) <= 36, `2906 史诗出界：slot ${slot.slot} #${uid} r=${Math.hypot(p.x, p.z).toFixed(1)}`);
+    }
+  }
+  assert.ok(compute2906DemoCamera(7, 0.5, false, {}).dist >= 40);
+
+  // 3) 2907 至尊吉美尔鲁斯（H 9 / M 10）：心灵灼烧 3 名点名离群 >5 码；星河轰击非坦全部在北侧 (-z)
+  const d2907H = build2907DemoData(false);
+  const d2907M = build2907DemoData(true);
+  assert.equal(Object.keys(d2907H.demoMeta.slots).length, 9);
+  assert.equal(Object.keys(d2907M.demoMeta.slots).length, 10);
+  const s2907Mind = d2907H.demoMeta.slots[0];
+  for (const mUid of [3, 5, 6]) {
+    const pm = sampleAt(d2907H, mUid, s2907Mind.start + 5000);
+    for (let uid = 1; uid <= 12; uid++) {
+      if (uid === mUid) continue;
+      const po = sampleAt(d2907H, uid, s2907Mind.start + 5000);
+      assert.ok(Math.hypot(pm.x - po.x, pm.z - po.z) >= 6.0,
+        `2907 心灵灼烧穿帮：点名 #${mUid} 与 #${uid} 间距不足 6 码`);
+    }
+  }
+  const s2907Bomb = d2907H.demoMeta.slots[2];
+  for (let uid = 3; uid <= 12; uid++) {
+    const p = sampleAt(d2907H, uid, s2907Bomb.start + 3600);
+    assert.ok(p.z < -6, `2907 星河轰击穿帮：非坦 #${uid} 未在北侧安全区 z=${p.z}`);
+  }
+  assert.ok(compute2907DemoCamera(5, 0.5, false, {}).dist >= 44);
+
+  // 4) 2908 阿扎达斯的回响（H 10 / M 11）：严守 beam+line <= 12 对象池配额；M[10] 恒星坍缩每轮严格 4 人轮换零连吃
+  const d2908H = build2908DemoData(false);
+  const d2908M = build2908DemoData(true);
+  assert.equal(Object.keys(d2908H.demoMeta.slots).length, 10);
+  assert.equal(Object.keys(d2908M.demoMeta.slots).length, 11);
+  for (const D of [d2908H, d2908M]) {
+    for (const slot of Object.values(D.demoMeta.slots)) {
+      const totalBeams = (slot.demoBeams?.length || 0) + (slot.demoLines?.length || 0);
+      assert.ok(totalBeams <= 12, `2908 对象池超限：slot ${slot.slot} beam+line=${totalBeams} > 12`);
+    }
+  }
+  const s2908Col = d2908M.demoMeta.slots[10];
+  let g1InA = 0, g2InB = 0, g1InB = 0;
+  for (const uid of [3, 5, 7, 11]) {
+    const pA = sampleAt(d2908M, uid, s2908Col.start + 4500);
+    const pB = sampleAt(d2908M, uid, s2908Col.start + 9500);
+    if (Math.hypot(pA.x + 10, pA.z - 8) <= 6.0) g1InA++;
+    if (Math.hypot(pB.x - 10, pB.z - 8) <= 6.0) g1InB++;
+  }
+  for (const uid of [4, 6, 8, 12]) {
+    const pB = sampleAt(d2908M, uid, s2908Col.start + 9500);
+    if (Math.hypot(pB.x - 10, pB.z - 8) <= 6.0) g2InB++;
+  }
+  assert.equal(g1InA, 4, '2908 M[10] 第一轮应由 1 组 4 人分摊');
+  assert.equal(g2InB, 4, '2908 M[10] 第二轮应由 2 组 4 人轮换分摊');
+  assert.equal(g1InB, 0, '2908 M[10] 1 组带 15s 3倍易伤绝不能连吃第二轮');
+  assert.ok(compute2908DemoCamera(10, 0.5, true, {}).dist >= 40);
+
+  // 5) 2909 萨拉塔斯（H 18 / M 21）：纯推演 100% 独立沙盘承接；坠落双 8 码 6+6；星河披风同色碰撞且史诗不擦人
+  const d2909H = build2909DemoData(false);
+  const d2909M = build2909DemoData(true);
+  assert.equal(Object.keys(d2909H.demoMeta.slots).length, 18);
+  assert.equal(Object.keys(d2909M.demoMeta.slots).length, 21);
+  const s2909Plum = d2909H.demoMeta.slots[3];
+  let lCnt = 0, rCnt = 0;
+  for (let uid = 1; uid <= 12; uid++) {
+    const p = sampleAt(d2909H, uid, s2909Plum.start + 7400);
+    if (Math.hypot(p.x + 14, p.z - 6) <= 8.0) lCnt++;
+    if (Math.hypot(p.x - 14, p.z - 6) <= 8.0) rCnt++;
+  }
+  assert.equal(lCnt, 6, '2909 坠落左圈应为 6 人均匀分摊');
+  assert.equal(rCnt, 6, '2909 坠落右圈应为 6 人均匀分摊');
+  const s2909Cloak = d2909M.demoMeta.slots[19];
+  for (const orb of s2909Cloak.demoOrbs) {
+    for (let uid = 1; uid <= 12; uid++) {
+      const p = sampleAt(d2909M, uid, s2909Cloak.start + 8500);
+      assert.ok(Math.hypot(p.x - orb.x1, p.z - orb.z1) >= 3.0,
+        `2909 史诗宇宙主义穿帮：撞星点距玩家 #${uid} 不足 3 码`);
+    }
+  }
+  const b2909M = ptrBosses.find(item => item.binFile === '2909-16.bin');
+  const r2909M19 = b2909M.boss.rows[19];
+  const res2909Sim = resolveBattleTime(
+    b2909M.pack, b2909M.boss, 0, 19,
+    r2909M19.a + (r2909M19.b - r2909M19.a) * 0.92,
+    { data: d2909M, mode: 'auto', split: 0.68 },
+  );
+  assert.equal(res2909Sim.kind, '演示');
+  assert.equal(res2909Sim.stageTag, '独立机制沙盘');
+  assert.ok(compute2909DemoCamera(19, 0.5, true, {}).dist >= 44);
+
+  // 全量 18 场 / 197 章三段因果链 logic 覆盖率与零脏词断言
+  const badPtrMistranslations = ['克尔苏加德', '艾露恩', '0.3秒内每6秒'];
+  let totalLogicChapters = 0;
+  for (const { boss, binFile } of ptrBosses) {
+    for (let i = 0; i < boss.rows.length; i++) {
+      const r = boss.rows[i];
+      assert.ok(Array.isArray(r.logic) && r.logic.length === 3 && r.logic.every(s => typeof s === 'string' && s.length >= 12),
+        `${binFile}[${i}] 缺少完整三段因果链 logic`);
+      totalLogicChapters++;
+      const joined = `${r.tip} ${r.say} ${r.logic.join(' ')}`;
+      for (const bad of badPtrMistranslations) {
+        assert.ok(!joined.includes(bad), `${binFile}[${i}] 残留 PTR 误译词「${bad}」`);
+      }
+    }
+  }
+  assert.equal(totalLogicChapters, 197);
 });
