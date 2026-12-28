@@ -1,5 +1,5 @@
 import * as T from '../three.module.min.js';
-import { create } from './stage.js';
+import { create } from './stage.js?v=6';
 import {
   training,
   phasesFor,
@@ -16,7 +16,7 @@ import {
 import {
   attachPtrReal3dSkin,
   supportsReal3d
-} from './ptr-skin.js?v=6';
+} from './ptr-skin.js?v=14';
 
 const jobs = ['坦克', '近战', '远程', '治疗'];
 const saved = new Map();

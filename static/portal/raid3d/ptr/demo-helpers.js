@@ -70,14 +70,16 @@ function pickStationaryWorldYaw(uid, lt, absT, wx, wz, allKfs, slotCfg) {
     return bestYaw;
   }
 
-  // 团员静止时：若有近身活跃敌方小怪/幽影且首领较远，面向最近威胁；否则一律面向首领（不再背对首领面朝正南！）
+  // 团员静止时：若当前槽位开启面向近身幽影/梦魇（如 2909 心灵折磨）或首领较远且身旁有活跃敌方小怪，面向最近威胁；否则面向首领
   const bp = allKfs?.[0] ? sampleKeyframes(allKfs[0], lt) : [lt, 0, 0, 100];
   let tx = bp[1], tz = bp[2];
   const bossDist = Math.hypot(tx - wx, tz - wz);
-  if (bossDist > 16 && slotCfg?.demoProps?.length) {
-    let bestPropD = 14;
+  const preferProp = Boolean(slotCfg?.faceNearestProp && absT >= (slotCfg.faceNearestProp[0] ?? 0) && absT <= (slotCfg.faceNearestProp[1] ?? Infinity));
+  if ((preferProp || bossDist > 16) && slotCfg?.demoProps?.length) {
+    let bestPropD = preferProp ? 22 : 14;
     for (const pr of slotCfg.demoProps) {
       if (absT < pr.a || absT > pr.b) continue;
+      if (pr.shatteredAt != null && absT >= pr.shatteredAt) continue;
       if (pr.kind !== 'wraith' && pr.kind !== 'add' && pr.kind !== 'echo') continue;
       const f = clamp((absT - pr.a) / Math.max(1, pr.b - pr.a), 0, 1);
       const px = pr.xEnd !== undefined ? lerp(pr.x, pr.xEnd, f) : pr.x;
@@ -139,6 +141,7 @@ export function createSlotContext(slot) {
     fx: [],
     signals: [],
     notes: [],
+    air: [],
     labels3d: [],
     demoZones: [],  // [{ a, b, x, z, r, rEnd?, kind:'soak'|'danger'|'fissure'|'void'|'holy'|'arcane'|'eclipse', color? }]
     demoCones: [],  // [{ a, impact, end, x, z, dirX, dirZ, length, arc, color?, kind? }]
@@ -180,6 +183,7 @@ export function finalizeBossDemoData({
   const fx = [];
   const signals = [];
   const notes = [];
+  const air = [];
   const demoMeta = { isMythic, slots: {} };
 
   for (let slot = 0; slot < slotCount; slot++) {
@@ -193,6 +197,7 @@ export function finalizeBossDemoData({
     fx.push(...cfg.fx);
     signals.push(...cfg.signals);
     notes.push(...cfg.notes);
+    if (cfg.air?.length) air.push(...cfg.air);
     demoMeta.slots[slot] = {
       start: cfg.S,
       end: cfg.S + DEMO_SLOT_DUR_MS,
@@ -238,7 +243,7 @@ export function finalizeBossDemoData({
     damage,
     signals,
     stops: [],
-    air: [],
+    air,
     ammo: [],
     blast: [],
     boost: [],

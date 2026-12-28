@@ -10,7 +10,7 @@
 // 解救（圣光柱轰开蚀变进军缺口穿行）、永恒细丝（黑洞外侧边缘环内侧轮截防扩大加盾）、
 // 星河披风（7码扇区散开+12s内光撞光/暗撞暗同色消星严禁光暗太阳熔合+史诗宇宙主义外轨切线绝不擦身玩家）、
 // 吞噬世界之魂（苍穹坠落6s激光冲击波+120s易伤H+200%/M+500%换坦+躲撕裂宇宙+叠被鼓舞抢满能前斩杀）。
-import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=2';
+import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=3';
 
 const H_KEYS = [
   'torment', 'ravenous_gnaw', 'blade_empire', 'plummet', 'barrage_promises', 'swarm',
@@ -32,6 +32,7 @@ function makeSlot(slot, isMythic) {
 
   if (key === 'torment') {
     c.setUnit(0, [[0, 0, -10, 96], [12000, 0, -10, 92]]);
+    c.faceNearestProp = [S + 1600, S + 6000];
     // 心灵撕裂裂隙带位于正南 z=+14，全团停手转身直面各自背后的菲涅尔梦魇并横步避开裂隙！
     demoLines.push({ a: S + 1400, b: S + 6800, p0: { x: -24, z: 14 }, p1: { x: 24, z: 14 }, color: 0xd946ef, width: 0.9 });
     // 4 个代表性梦魇幻影刷在队员身后 6 码处，队员 2..6s 面向梦魇直面恐惧将其驱散！

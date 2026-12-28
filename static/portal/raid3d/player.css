@@ -214,6 +214,109 @@
   color: #d6fff4;
   border-color: #5ee6be66;
 }
+/* 12.2 PTR 实景导播工具栏：分组玻璃拟态 + 克制高亮层级 + 窄屏避让首领血条 */
+.raid-guide .ptr-live-view .ptr-tools {
+  top: 62px;
+  left: 18px;
+  transform: none;
+  padding: 4px 6px;
+  gap: 3px;
+  background: rgba(8, 16, 28, 0.86);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(148, 197, 245, 0.24);
+  border-radius: 10px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  font-size: 12px;
+}
+.raid-guide .ptr-live-view .ptr-tools .ptr-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: rgba(148, 197, 245, 0.22);
+}
+.raid-guide .ptr-live-view .ptr-tools select {
+  background: rgba(24, 48, 74, 0.92);
+  color: #cfe9ff;
+  border: 1px solid rgba(110, 185, 255, 0.28);
+  border-radius: 7px;
+  padding: 4px 8px;
+  max-width: 132px;
+}
+.raid-guide .ptr-live-view .ptr-tools button {
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  color: #c9d9ea;
+  transition: background .15s, border-color .15s, color .15s, transform .1s;
+}
+.raid-guide .ptr-live-view .ptr-tools button:hover {
+  background: rgba(45, 78, 114, 0.55);
+  color: #f4fbff;
+}
+.raid-guide .ptr-live-view .ptr-tools button:active {
+  transform: translateY(1px);
+}
+.raid-guide .ptr-live-view .ptr-tools button[aria-pressed=true] {
+  background: rgba(28, 86, 108, 0.48);
+  border-color: rgba(103, 212, 232, 0.42);
+  color: #e2f9ff;
+}
+.raid-guide .ptr-live-view .ptr-tools [data-demo][aria-pressed=true] {
+  background: rgba(20, 98, 82, 0.65);
+  border-color: rgba(94, 249, 216, 0.48);
+  color: #d8fff4;
+  font-weight: 600;
+}
+.raid-guide .ptr-live-view .ptr-tools [data-practice] {
+  background: rgba(154, 96, 20, 0.42);
+  border-color: rgba(251, 191, 36, 0.48);
+  color: #ffe8a3;
+  font-weight: 600;
+}
+.raid-guide .ptr-live-view .ptr-tools [data-practice]:hover {
+  background: rgba(186, 118, 24, 0.65);
+  color: #fff6d6;
+}
+.raid-guide .ptr-live-view .ptr-toast {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%) scale(0.94);
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(7, 15, 27, 0.88);
+  border: 1px solid rgba(148, 210, 255, 0.42);
+  color: #f1f8ff;
+  font-size: 14px;
+  font-weight: 600;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .16s ease, transform .16s ease;
+}
+.raid-guide .ptr-live-view .ptr-toast.show {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+.raid-guide .ptr-live-view .ptr-hint {
+  position: absolute;
+  right: 18px;
+  bottom: 10px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: rgba(7, 15, 27, 0.68);
+  color: rgba(186, 212, 236, 0.72);
+  font-size: 11px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .22s ease;
+}
+.raid-guide .ptr-live-view:hover .ptr-hint {
+  opacity: 1;
+}
+@container (max-width: 720px) {
+  .raid-guide .ptr-live-view .ptr-tools { top: 56px; left: 8px; padding: 2px 4px; font-size: 11px; }
+  .raid-guide .ptr-live-view .ptr-hint { display: none; }
+}
 .raid-guide .raid3d-tools [data-assignments],
 .raid-guide .raid3d-practice b {
   color: #89efd6;

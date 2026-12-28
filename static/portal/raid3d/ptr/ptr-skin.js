@@ -1511,7 +1511,7 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
 // 直接复用 WOW_ZONE_FRAG（六弧符文圈 / 裂纹喷发扇形 / 等离子声波环 / 锯齿虚空池）、熔岩地裂、螺旋光束、
 // 高光艾泽里特结晶簇、彗焰陨石、暮光符文战锤、俯视通透菲涅尔穹顶、真实英雄幽影残影与泰坦矩阵，
 // 确保所有 Boss 沙盘演示与示范团走位达到数学级精确对齐且具备一致的暴雪级视觉品质。
-function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf) {
+function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null) {
   const root = new THREE.Group();
   if (!D?.isDemo || D.key === 2903 || !D.demoMeta?.slots) return { root, update() {} };
 
@@ -1746,6 +1746,52 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf) {
     root.add(w.g);
     return w;
   });
+  // 真实暴雪 3D 小怪生物池：背景 GLB 就绪后替换 wraith/add 胶囊替身，朝向真实行进方向并播放跑步/战斗动作
+  const creaturePool = [];
+  function getCreatureSlot(slotIdx, gltf, targetH, colHex) {
+    let entry = creaturePool[slotIdx];
+    if (entry && entry.gltf === gltf) return entry;
+    if (entry) root.remove(entry.g);
+    const g = new THREE.Group();
+    const model = SkeletonUtils.clone(gltf.scene);
+    model.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(model);
+    const sz = new THREE.Vector3();
+    box.getSize(sz);
+    const sc = (targetH || 4.2) / Math.max(0.1, sz.y);
+    model.scale.setScalar(sc);
+    model.position.y = -box.min.y * sc;
+    model.traverse(o => {
+      if (!o.isMesh) return;
+      o.castShadow = false;
+      o.receiveShadow = true;
+      o.frustumCulled = false;
+    });
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(1.15, 1.55, 28).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: colHex ?? 0x38bdf8, transparent: true, opacity: 0.78, side: THREE.DoubleSide, depthWrite: false })
+    );
+    ring.position.y = 0.14;
+    g.add(model, ring);
+    const mixer = new THREE.AnimationMixer(model);
+    const actions = {};
+    for (const clip of gltf.animations || []) actions[clip.name] = mixer.clipAction(clip);
+    let cur = null;
+    const play = (name) => {
+      const pick = actions[name] || actions.Stand || Object.values(actions)[0];
+      if (!pick || pick === cur) return;
+      if (cur) cur.fadeOut(0.16);
+      pick.reset().fadeIn(0.16).play();
+      pick.setLoop(THREE.LoopRepeat);
+      cur = pick;
+    };
+    play('Stand');
+    g.visible = false;
+    root.add(g);
+    entry = { g, model, ring, mixer, play, gltf, baseH: targetH || 4.2 };
+    creaturePool[slotIdx] = entry;
+    return entry;
+  }
   const echoProps = Array.from({ length: 6 }, () => {
     const e = ghostGltf ? createSpectralEcho(ghostGltf, glowTex) : makeWraithMesh().g;
     e.visible = false;
@@ -1789,7 +1835,7 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf) {
 
   return {
     root,
-    update(simTime, poses) {
+    update(simTime, poses, dtSec = 0.016, paused = false) {
       for (const z of zonePool) z.mesh.visible = false;
       for (const f of fissurePool) f.mesh.visible = false;
       for (const c of conePool) c.mesh.visible = false;
@@ -1800,6 +1846,7 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf) {
       for (const d of domeProps) d.mesh.visible = false;
       for (const r of riftProps) r.g.visible = false;
       for (const w of wraithProps) w.g.visible = false;
+      for (const cr of creaturePool) if (cr) cr.g.visible = false;
       for (const e of echoProps) e.visible = false;
       for (const p of portalProps) p.g.visible = false;
       for (const c of crescentProps) c.g.visible = false;
@@ -1971,7 +2018,7 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf) {
         } else if (item.kind === 'dome' && piDome < domeProps.length) {
           const d = domeProps[piDome++];
           d.mesh.visible = true;
-          d.mesh.position.set(px, 0.06, pz);
+          d.mesh.position.set(px, item.y ?? 0.06, pz);
           d.mesh.scale.setScalar(rad);
           d.mat.uniforms.uColor.value.setHex(item.color ?? 0x62d9ff);
         } else if ((item.kind === 'rift' || item.kind === 'blackhole') && piRift < riftProps.length) {
@@ -1988,16 +2035,49 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf) {
           e.position.set(px, 0, pz);
           e.rotation.y = item.yaw ?? Math.atan2(-px, -pz);
         } else if ((item.kind === 'wraith' || item.kind === 'star' || item.kind === 'add') && piWraith < wraithProps.length) {
-          const w = wraithProps[piWraith++];
-          w.g.visible = true;
-          w.g.position.set(px, item.y ?? 0, pz);
-          w.g.scale.setScalar(rad * 0.65);
           const col = item.color ?? (item.kind === 'star' ? 0xffd566 : 0xa855f7);
-          w.body.material.emissive.setHex(col);
-          w.ring.material.color.setHex(col);
-          w.halo.material.color.setHex(col);
-          w.body.rotation.y = tSec * 1.4;
-          w.body.position.y = 2.4 + 0.3 * Math.sin(tSec * 3.0 + piWraith);
+          const isMovingProp = item.xEnd != null && Math.hypot(item.xEnd - item.x, (item.zEnd ?? item.z) - item.z) > 0.3;
+          const addSpec = (item.kind !== 'star' && typeof getAddGltf === 'function') ? getAddGltf(item.modelKey, rad) : null;
+          if (addSpec?.gltf) {
+            const cr = getCreatureSlot(piWraith++, addSpec.gltf, addSpec.h || rad * 2.2, col);
+            cr.g.visible = true;
+            cr.g.position.set(px, item.y ?? 0, pz);
+            cr.ring.material.color.setHex(col);
+            cr.ring.scale.setScalar(clamp(rad * 0.72, 0.75, 1.8));
+            if (isMovingProp) {
+              cr.g.rotation.y = Math.atan2(item.xEnd - item.x, (item.zEnd ?? item.z) - item.z);
+              cr.play(paused ? 'Stand' : 'Run');
+            } else {
+              let faceYaw = item.yaw ?? Math.atan2(-px, -pz);
+              if (item.yaw == null && poses?.length > 1) {
+                let bestD = Infinity;
+                for (let pid = 1; pid < poses.length; pid++) {
+                  const pp = poses[pid];
+                  if (!pp || pp.stale || pp.hp <= 0) continue;
+                  const pd = Math.hypot(pp.x - px, pp.z - pz);
+                  if (pd > 0.3 && pd < bestD) { bestD = pd; faceYaw = Math.atan2(pp.x - px, pp.z - pz); }
+                }
+              }
+              cr.g.rotation.y = faceYaw;
+              cr.play('Stand');
+            }
+            cr.mixer.update(paused ? dtSec * 0.25 : dtSec);
+          } else {
+            const w = wraithProps[piWraith++];
+            w.g.visible = true;
+            w.g.position.set(px, item.y ?? 0, pz);
+            w.g.scale.setScalar(rad * 0.65);
+            w.body.material.emissive.setHex(col);
+            w.ring.material.color.setHex(col);
+            w.halo.material.color.setHex(col);
+            if (item.kind === 'star') {
+              w.body.rotation.y = tSec * 1.2;
+              w.body.position.y = 2.4 + 0.22 * Math.sin(tSec * 2.8 + piWraith);
+            } else {
+              w.body.rotation.y = isMovingProp ? Math.atan2(item.xEnd - item.x, (item.zEnd ?? item.z) - item.z) : 0;
+              w.body.position.y = 2.1 + 0.14 * Math.sin(tSec * 2.4 + piWraith);
+            }
+          }
         } else if (item.kind === 'portal' && piPortal < portalProps.length) {
           const p = portalProps[piPortal++];
           p.g.visible = true;
@@ -2824,7 +2904,22 @@ export async function attachPtrReal3dSkin({
   const mechVfx = dressMechanicsVfx(scene, vfxTime, guideBars, glowTex, D.key, ghostGltf);
   const simProps = createSimEncounterProps(D, glowTex, vfxTime);
   const boss2903Vfx = create2903EncounterVfx(D, D.key === 2903 ? parsedMap.get(cfg.models.kethrezar?.file) : null, glowTex, vfxTime);
-  const genericDemoVfx = createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf);
+  const getAddGltfForDemo = (modelKey, rad = 1.6) => {
+    const models = cfg.models || {};
+    let mdef = modelKey ? models[modelKey] : null;
+    if (!mdef) {
+      const nonBoss = Object.entries(models).filter(([k, v]) => k !== cfg.bossModel && v?.file && !/(crystal|egg|conduit|containment)/i.test(v.file));
+      if (rad >= 1.9 && nonBoss.length > 1) mdef = nonBoss[0][1];
+      else {
+        const def = models[cfg.defaultAdd];
+        mdef = (def?.file && !/(crystal|egg|conduit|containment)/i.test(def.file)) ? def : nonBoss[0]?.[1];
+      }
+    }
+    if (!mdef?.file) return null;
+    const gltf = parsedMap.get(mdef.file);
+    return gltf ? { gltf, h: clamp(mdef.h || rad * 2.2, 2.4, 6.2) } : null;
+  };
+  const genericDemoVfx = createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltfForDemo);
 
   function tuneMat(m) {
     if (!m) return;
@@ -2914,22 +3009,26 @@ export async function attachPtrReal3dSkin({
     let curName = null, curAct = null, lastSwitch = -999;
 
     function setAnim(name, nowSec, force = false, timeScale = 1.0) {
-      const pick = actions[name] || actions.Stand || Object.values(actions)[0];
+      const pick = actions[name]
+        || (name === 'Cast' ? actions.CastReady : null)
+        || actions.Stand
+        || Object.values(actions)[0];
       if (!pick) return;
       if (name === curName && pick === curAct) {
         pick.timeScale = timeScale;
         return;
       }
-      if (!force && nowSec - lastSwitch < 0.22 && name !== 'Death' && name !== 'Run') return;
+      if (!force && nowSec - lastSwitch < 0.24 && name !== 'Death' && name !== 'Run') return;
       if (pick === curAct) {
         curName = name;
         pick.timeScale = timeScale;
         return;
       }
-      if (curAct) curAct.fadeOut(0.10);
+      const fadeDur = (name === 'Death' || force) ? 0.08 : 0.18;
+      if (curAct) curAct.fadeOut(fadeDur);
       pick.reset();
       pick.timeScale = timeScale;
-      pick.fadeIn(0.10).play();
+      pick.fadeIn(fadeDur).play();
       if (name === 'Death') {
         pick.setLoop(THREE.LoopOnce);
         pick.clampWhenFinished = true;
@@ -3112,10 +3211,12 @@ export async function attachPtrReal3dSkin({
     const simJumped = simDeltaMs > 260;
     if (simDeltaMs > 0.5) simStallSec = 0;
     else simStallSec += realDt;
-    const simPaused = simStallSec > 0.14 && !opts.heroMoving;
-    const simAdvancing = simDeltaMs > 0.5 || !simPaused;
-    const animDt = simJumped ? 0.1 : simAdvancing ? realDt : realDt * 0.45;
-    const simDtSec = clamp(simDeltaMs * 0.001, 0.001, 0.12);
+    const explicitPaused = Boolean(opts.paused) && !opts.heroMoving;
+    const simPaused = explicitPaused || (simStallSec > 0.14 && !opts.heroMoving);
+    const simAdvancing = (simDeltaMs > 0.5 || !simPaused) && !explicitPaused;
+    const animDt = simJumped ? 0.08 : simAdvancing ? realDt : realDt * 0.35;
+    const simDtSec = clamp(simDeltaMs * 0.001, 0.008, 0.16);
+    const playRateRatio = clamp(simDeltaMs / Math.max(1, realDt * 1000), 0.35, 1.5);
     lastSimTime = simTime;
     const yawLerp = simJumped ? 1 : 1 - Math.exp(-realDt * 18);
 
@@ -3127,7 +3228,7 @@ export async function attachPtrReal3dSkin({
     const realm2903 = resolve2903RealmState(D, simTime);
     simProps.update(simChoreo, elapsedSec, bossNpc?.root?.position);
     boss2903Vfx.update(simTime, opts.poses, realm2903);
-    genericDemoVfx.update(simTime, opts.poses);
+    genericDemoVfx.update(simTime, opts.poses, animDt, simPaused);
 
     // 同步首领与小怪
     const activeNpcs = new Set();
@@ -3163,19 +3264,18 @@ export async function attachPtrReal3dSkin({
       contacts.place(g.root.position, actor.shadowRadius);
 
       let moveDx = 0, moveDz = 0, moveDist = 0;
-      if (simJumped) {
-        actor.smoothSpeed = 0;
+      if (simJumped || explicitPaused) {
+        actor.smoothSpeed = explicitPaused ? actor.smoothSpeed * Math.exp(-realDt * 20) : 0;
         actor.isRunning = false;
-        actor.lastMoveYaw = null;
+        if (simJumped) actor.lastMoveYaw = null;
       } else if (simDeltaMs > 0.5 && actor.hasLast) {
         moveDx = g.root.position.x - actor.lastPos.x;
         moveDz = g.root.position.z - actor.lastPos.z;
         moveDist = Math.hypot(moveDx, moveDz);
         if (moveDist < 22) {
-          const visSpd = moveDist / Math.max(realDt, 0.016);
-          const simSpd = moveDist / simDtSec;
-          const targetSpd = clamp(Math.max(visSpd, simSpd * 0.85), 0, 14);
-          const alpha = targetSpd > actor.smoothSpeed ? 0.50 : 0.30;
+          const worldSpd = moveDist / simDtSec;
+          const targetSpd = clamp(worldSpd * Math.min(1.0, playRateRatio), 0, 14);
+          const alpha = targetSpd > actor.smoothSpeed ? 0.48 : 0.30;
           actor.smoothSpeed += (targetSpd - actor.smoothSpeed) * alpha;
           if (moveDist > 0.015) actor.lastMoveYaw = Math.atan2(moveDx, moveDz);
         } else {
@@ -3237,7 +3337,31 @@ export async function attachPtrReal3dSkin({
       }
     }
 
-    // 同步团员与玩家角色
+    // 同步团员与玩家角色（收集活跃敌方目标位置，杜绝近战/坦克在 25 码外隔空挥刀）
+    const bossActor = npcAssignment.get(0);
+    const bossPos3 = bossNpc?.root?.visible ? bossNpc.root.position : null;
+    const bossAlive = Boolean(bossPos3 && bossNpc.root.rotation.x > -0.5 && (opts.poses?.[0]?.hp ?? 100) > 0);
+    const bossGrounded = bossAlive && (bossPos3.y || 0) < 3.0;
+    const bossMeleeReach = (bossActor?.ringRadius || 4.2) + 5.2;
+    const activeHostiles = [];
+    for (let ni = 1; ni < npcGroups.length; ni++) {
+      const ng = npcGroups[ni];
+      if (ng?.root?.visible && ng.root.rotation.x > -0.5) activeHostiles.push(ng.root.position);
+    }
+    if (D.isDemo && D.demoMeta?.slots) {
+      const sm = D.demoMeta.slots[Math.floor(simTime / 20000)];
+      for (const pr of sm?.demoProps || []) {
+        if (simTime < pr.a || simTime > pr.b) continue;
+        if (pr.shatteredAt != null && simTime >= pr.shatteredAt) continue;
+        if (pr.kind !== 'wraith' && pr.kind !== 'add' && pr.kind !== 'echo' && pr.kind !== 'crystal_split') continue;
+        const f = clamp((simTime - pr.a) / Math.max(1, pr.b - pr.a), 0, 1);
+        activeHostiles.push({
+          x: pr.xEnd != null ? pr.x + (pr.xEnd - pr.x) * f : pr.x,
+          z: pr.zEnd != null ? pr.z + (pr.zEnd - pr.z) * f : pr.z,
+        });
+      }
+    }
+
     const playerSlotIdx = opts.playerSlot ?? -1;
     const playerAttacking = !!opts.playerAttacking;
     for (const s of raiderSlots) {
@@ -3300,21 +3424,20 @@ export async function attachPtrReal3dSkin({
         s.actor.smoothSpeed = (opts.heroSpeed || 0) * 8.0;
       } else {
         const poseSpd = (opts.poses?.[s.index]?.speed || 0) * 6.95;
-        if (simJumped) {
-          s.actor.smoothSpeed = poseSpd > 0.45 ? poseSpd : 0;
-          s.actor.isRunning = s.actor.smoothSpeed > 0.50;
-          s.actor.lastMoveYaw = null;
-          s.actor.smoothYaw = s.root.rotation.y;
+        if (simJumped || explicitPaused) {
+          s.actor.smoothSpeed = explicitPaused ? s.actor.smoothSpeed * Math.exp(-realDt * 20) : (poseSpd > 0.45 ? poseSpd : 0);
+          s.actor.isRunning = !explicitPaused && s.actor.smoothSpeed > 0.50;
+          if (simJumped) s.actor.lastMoveYaw = null;
+          if (simJumped) s.actor.smoothYaw = s.root.rotation.y;
         } else {
           if (simDeltaMs > 0.5 && s.actor.hasLast) {
             const mdx = s.root.position.x - s.actor.lastPos.x;
             const mdz = s.root.position.z - s.actor.lastPos.z;
             const d = Math.hypot(mdx, mdz);
             if (d < 14) {
-              const visSpd = d / Math.max(realDt, 0.016);
-              const simSpd = d / simDtSec;
-              const targetSpd = clamp(Math.max(visSpd, simSpd * 0.85, poseSpd * 0.85), 0, 14);
-              const alpha = targetSpd > s.actor.smoothSpeed ? 0.55 : 0.30;
+              const worldSpd = d / simDtSec;
+              const targetSpd = clamp(Math.max(worldSpd, poseSpd * 0.9) * Math.min(1.0, playRateRatio), 0, 14);
+              const alpha = targetSpd > s.actor.smoothSpeed ? 0.52 : 0.30;
               s.actor.smoothSpeed += (targetSpd - s.actor.smoothSpeed) * alpha;
               if (d > 0.012) s.actor.lastMoveYaw = Math.atan2(mdx, mdz);
             } else {
@@ -3322,14 +3445,13 @@ export async function attachPtrReal3dSkin({
               s.actor.lastMoveYaw = null;
             }
           } else if (simPaused) {
-            s.actor.smoothSpeed *= Math.exp(-realDt * 14);
+            s.actor.smoothSpeed *= Math.exp(-realDt * 16);
           } else if (poseSpd > 0.55) {
-            // 视频时钟量化跳帧间隙维持分析速度，防止跑步动作断档飘走
-            s.actor.smoothSpeed += (poseSpd - s.actor.smoothSpeed) * 0.25;
+            s.actor.smoothSpeed += (poseSpd * Math.min(1.0, playRateRatio) - s.actor.smoothSpeed) * 0.25;
           }
         }
-        if (s.actor.isRunning) { if (s.actor.smoothSpeed < 0.28) s.actor.isRunning = false; }
-        else { if (s.actor.smoothSpeed > 0.50) s.actor.isRunning = true; }
+        if (s.actor.isRunning) { if (s.actor.smoothSpeed < 0.28 || explicitPaused) s.actor.isRunning = false; }
+        else { if (s.actor.smoothSpeed > 0.50 && !explicitPaused) s.actor.isRunning = true; }
         const tYaw = (s.actor.isRunning && s.actor.lastMoveYaw !== null)
           ? s.actor.lastMoveYaw
           : s.root.rotation.y;
@@ -3352,10 +3474,34 @@ export async function attachPtrReal3dSkin({
         if (s.actor.isRunning) {
           const runRate = clamp(0.48 + s.actor.smoothSpeed * 0.13, 0.52, 1.45);
           s.actor.setAnim('Run', elapsedSec, false, runRate);
-        } else if (isPlayer && !playerAttacking) {
+        } else if (explicitPaused || (isPlayer && !playerAttacking)) {
           s.actor.setAnim('Stand', elapsedSec, false, 1.0);
+        } else if (s.role <= 1) {
+          // 坦克/近战仅在真实近战攻击距离内错峰挥击，远离首领（笼外待命/换坦撤出/首领升空）自然切 Stand，绝不隔空狂砍！
+          const dBoss = bossGrounded ? Math.hypot(s.root.position.x - bossPos3.x, s.root.position.z - bossPos3.z) : Infinity;
+          let inMelee = dBoss <= bossMeleeReach;
+          if (!inMelee && activeHostiles.length) {
+            for (const hp of activeHostiles) {
+              if (Math.hypot(s.root.position.x - hp.x, s.root.position.z - hp.z) <= 5.8) { inMelee = true; break; }
+            }
+          }
+          if (inMelee) {
+            const phase = (elapsedSec + s.index * 0.53) % 1.85;
+            s.actor.setAnim(phase < 1.25 ? 'Attack' : 'Stand', elapsedSec, false, 0.95);
+          } else {
+            s.actor.setAnim('Stand', elapsedSec, false, 1.0);
+          }
         } else {
-          s.actor.setAnim(s.role <= 1 ? 'Attack' : 'CastReady', elapsedSec, false, 1.0);
+          // 远程/治疗在射程内按人错峰交替「蓄力 CastReady → 释放 Cast/Attack」，首领倒地或非战期切 Stand
+          const dBoss = bossAlive ? Math.hypot(s.root.position.x - bossPos3.x, s.root.position.z - bossPos3.z) : Infinity;
+          const inRange = dBoss <= 48 || activeHostiles.length > 0;
+          if (inRange) {
+            const phase = (elapsedSec + s.index * 0.67) % 2.65;
+            const releaseAnim = s.hKey === 'alleria' ? 'Attack' : 'Cast';
+            s.actor.setAnim(phase < 1.7 ? 'CastReady' : releaseAnim, elapsedSec, false, 0.95);
+          } else {
+            s.actor.setAnim('Stand', elapsedSec, false, 1.0);
+          }
         }
       }
       s.actor.mixer.update(isPlayer ? realDt : animDt);

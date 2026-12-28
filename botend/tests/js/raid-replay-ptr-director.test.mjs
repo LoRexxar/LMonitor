@@ -18,6 +18,7 @@ const demoHelpersSrc = readFileSync(
 const demoHelpersUrl = 'data:text/javascript;base64,' + Buffer.from(demoHelpersSrc).toString('base64');
 async function loadDemoModule(name) {
   const src = readFileSync(new URL(`../../../static/portal/raid3d/ptr/${name}`, import.meta.url), 'utf8')
+    .replaceAll('./demo-helpers.js?v=3', demoHelpersUrl)
     .replaceAll('./demo-helpers.js?v=2', demoHelpersUrl);
   return import('data:text/javascript;base64,' + Buffer.from(src).toString('base64'));
 }
@@ -751,4 +752,13 @@ test('全部 9 大首领独立机制沙盘人物/首领朝向与动作严格对�
   const actOmega = resolveBossActionState(d2905, tOmega, pOmega[0], pOmega);
   assert.equal(actOmega.anim, 'Cast');
   assert.ok(actOmega.facePoint && actOmega.facePoint.x < pOmega[0].x - 3, '2905 欧米伽光束喷射应面向光束方向');
+
+  // 4) 2902 升空/光耀洪流/碎裂坠击必须包含真实 air 腾空区间；2909 心灵折磨队员在 2..5.5s 必须转身面向身后梦魇
+  const d2902 = allDemos.find(([n]) => n === '2902')[1];
+  assert.ok(Array.isArray(d2902.air) && d2902.air.length >= 3, '2902 沙盘升空阶段应包含真实 air 腾空区间');
+  const d2909 = allDemos.find(([n]) => n === '2909')[1];
+  // 2909 slot 0: 队员 #3 站 (-6, 2)，其身后梦魇在 (-6, -2)（北偏），队员 #5 站 (-12, 8)，梦魇在 (-12, 4)（北）；
+  // 队员 #3 距 Boss (0,-10) 13.4 码 < 16 码，但 faceNearestProp 开启后 3s 必须转向 (-6,-2)（纯北 yaw≈π）！
+  const p3Torm = d2909.tracks[3].find(r => r[0] >= 3000 && r[0] <= 3400);
+  assert.ok(wrapDiff(-p3Torm[3], Math.PI) < 0.2, `2909 心灵折磨队员 #3 应直面身后梦魇，实际 stageYaw=${(-p3Torm[3]).toFixed(2)}`);
 });

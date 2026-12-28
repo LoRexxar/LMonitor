@@ -6,7 +6,7 @@
 // 撕裂尖刺（8码外圈放裂隙防堵回旋）、晶体回旋（定怪+垂直折返线侧移）、
 // 辉光升腾（双不羁拉开>=44码断共鸣联结+光耀冲击头前背人群+同步修血防无缚回响）、
 // 光耀洪流（躲宝珠8s火伤+风筝裂片防16s流血）、碎裂坠击（先躲15码10s昏迷→再主动进池拿+100%伤疗）。
-import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=2';
+import { clamp, lerp, createSlotContext, finalizeBossDemoData } from './demo-helpers.js?v=3';
 
 function makeSlot(slot, isMythic) {
   const c = createSlotContext(slot);
@@ -224,9 +224,10 @@ function makeSlot(slot, isMythic) {
 
   // ── 7. 辉光升腾（满 100 能量升空 99% 减伤 + 双不羁拉开 >40 码 + 头前背人群 + 同步修血） ─
   else if (kind === 'ascend') {
-    // Boss 升空套 99% 护盾
+    // Boss 升空套 99% 护盾（真实腾空离地！）
     c.setUnit(0, [[0, 0, 0, 62], [12000, 0, 0, 62]]);
-    demoProps.push({ a: S + 1400, b: S + 11800, x: 0, z: 0, r: 6.2, kind: 'dome', color: 0xffd566 });
+    c.air.push([S + 1400, S + 13000]);
+    demoProps.push({ a: S + 1400, b: S + 11800, x: 0, z: 0, y: 6.0, r: 6.2, kind: 'dome', color: 0xffd566 });
     // 两只「不羁的艾泽里特」：初始 (-14, 2) 与 (+14, 2)（28 码 < 40 码红线警戒！）-> 2.5s..5.8s 被双坦拉至 (-26, 2) 与 (+26, 2)（52 码 > 40 码断线！）
     demoProps.push({ a: S + 1600, b: S + 5800, x: -14, z: 2, xEnd: -26, zEnd: 2, r: 2.2, kind: 'wraith', color: 0x38bdf8 });
     demoProps.push({ a: S + 5800, b: S + 11800, x: -26, z: 2, r: 2.2, kind: 'wraith', color: 0x38bdf8 });
@@ -257,6 +258,7 @@ function makeSlot(slot, isMythic) {
   // ── 8. 光耀洪流（躲空中宝珠 8s 火伤 + 沿外圈风筝裂片防叠 16s 物理流血） ─────
   else if (kind === 'torrent' || kind === 'torrent2') {
     c.setUnit(0, [[0, 0, 0, 60], [12000, 0, 0, 60]]);
+    c.air.push([S - 2000, S + 13000]);
     demoProps.push({ a: S, b: S + 11800, x: -26, z: -8, r: 2.0, kind: 'wraith', color: 0x38bdf8 });
     demoProps.push({ a: S, b: S + 11800, x: 26, z: -8, r: 2.0, kind: 'wraith', color: 0x38bdf8 });
 
@@ -295,6 +297,7 @@ function makeSlot(slot, isMythic) {
   // ── 9. 碎裂坠击（先撤出 15 码避 10 秒昏迷 → 砸碎 1% 外壳 → 主动踩进碎片池拿 +100% 伤疗！） ─
   else {
     c.setUnit(0, [[0, 0, 0, 60], [6000, 0, 0, 60], [12000, 0, 0, 52]]);
+    c.air.push([S - 2000, S + 5900]);
     // 两具 1% 血结晶外壳在 (-18, 4) 与 (+18, 4) -> 6.0s Boss 坠击震碎外壳 -> 原地化作金青色碎裂艾泽里特池 (r=7)！
     demoProps.push({ a: S, b: S + 6000, x: -18, z: 4, r: 2.1, kind: 'crystal', shatteredAt: S + 6000 });
     demoProps.push({ a: S, b: S + 6000, x: 18, z: 4, r: 2.1, kind: 'crystal', shatteredAt: S + 6000 });

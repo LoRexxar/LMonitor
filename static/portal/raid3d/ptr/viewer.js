@@ -1,7 +1,7 @@
 import * as T from '../three.module.min.js';
 import { create } from './stage.js?v=6';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=13';
-import { buildBossDemoData, computeBossDemoCamera } from './demo-registry.js?v=2';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=14';
+import { buildBossDemoData, computeBossDemoCamera } from './demo-registry.js?v=3';
 import {
   activeFocalRaiders,
   activeNoteAt,
@@ -86,18 +86,22 @@ export function mount(host, {
   root.innerHTML = `
     <canvas class="raid3d-stage" tabindex="0" aria-label="12.2 实景三维战斗场景，左键拖动平移地图，右键或按住 Shift 左键拖动旋转镜头，滚轮缩放，单击空白处播放或暂停，点击单位选中目标"></canvas>
     <canvas class="raid3d-hud" width="${WIDTH}" height="${HEIGHT}" aria-hidden="true"></canvas>
-    <div class="raid3d-tools" role="group" aria-label="镜头与视角">
+    <div class="raid3d-tools ptr-tools" role="group" aria-label="镜头与视角">
       <select aria-label="视角选择" title="切换视角或跟随队员">
         <option value="auto">智能导播</option>
         <option value="wow">魔兽过肩</option>
       </select>
+      <span class="ptr-sep" aria-hidden="true"></span>
       <button type="button" data-demo aria-pressed="true" hidden title="切换先独立机制沙盘后实战印证、仅看沙盘或仅看实战">沙盘→实战</button>
-      <button type="button" data-raid aria-pressed="true" title="显示或隐藏左侧团队框体">团队框体</button>
+      <button type="button" data-raid aria-pressed="true" title="显示或隐藏左侧团队框体（支持单击选中/双击跟随）">团队</button>
       <button type="button" data-card aria-pressed="true" title="显示或隐藏右侧机制说明卡">机制卡</button>
-      <button type="button" data-practice title="进入魔兽操作机制练习">机制练习</button>
       <button type="button" data-style aria-pressed="true" title="切换实景 3D 与像素版">实景 3D</button>
+      <span class="ptr-sep" aria-hidden="true"></span>
+      <button type="button" data-practice title="进入魔兽操作机制练习">机制练习</button>
       <button type="button" data-reset title="复位镜头">复位</button>
-    </div>`;
+    </div>
+    <div class="ptr-toast" aria-live="polite" hidden></div>
+    <div class="ptr-hint" aria-hidden="true">左键平移 · 右键旋转 · 滚轮缩放 · 点击队员选目标</div>`;
   host.replaceChildren(root);
 
   const stage = root.querySelector('.raid3d-stage');
@@ -111,6 +115,21 @@ export function mount(host, {
   const styleBtn = root.querySelector('[data-style]');
   const practiceBtn = root.querySelector('[data-practice]');
   const resetBtn = root.querySelector('[data-reset]');
+  const toastEl = root.querySelector('.ptr-toast');
+  let toastTimer = 0;
+  function flashToast(text) {
+    if (!toastEl) return;
+    toastEl.textContent = text;
+    toastEl.hidden = false;
+    toastEl.classList.remove('show');
+    void toastEl.offsetWidth;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.classList.remove('show'); toastEl.hidden = true; }, 680);
+  }
+  let raidHitBoxes = [];
+  let hoveredRaidId = -1;
+  let lastHoverCheck = 0;
 
   const renderer = new T.WebGLRenderer({ canvas: stage, antialias: !mobile, powerPreference: 'high-performance' });
   const camera = new T.PerspectiveCamera(46, WIDTH / HEIGHT, 0.8, 720);
@@ -647,7 +666,8 @@ export function mount(host, {
       ctx.restore();
     }
 
-    // 左侧：魔兽世界原生风格团队框体（实时血量、受击红闪、Debuff/Buff 图标与倒计时、2903 内外场分组）
+    // 左侧：魔兽世界原生风格团队框体（支持单击选目标、双击跟随队员视角）
+    raidHitBoxes = [];
     let leftStackY = 116;
     if (showRaidFrame && raidState && raidState.total > 0) {
       const rx = 18;
@@ -692,6 +712,9 @@ export function mount(host, {
           const row = Math.floor(idx / cols);
           const cx = rx + pad + col * (cellW + gap);
           const cy = gy + row * (cellH + gap);
+          raidHitBoxes.push({ id: m.id, x: cx, y: cy, w: cellW, h: cellH });
+          const isSelectedCell = selectedTarget?.kind === 'raider' && selectedTarget.index === m.id;
+          const isHoveredCell = hoveredRaidId === m.id;
 
           // 单元格暗底（掉血空槽）
           ctx.fillStyle = m.dead ? '#1d1f26' : '#161b24';
@@ -706,8 +729,12 @@ export function mount(host, {
             ctx.fillRect(cx + 1, cy + 1, fw, 6);
           }
 
-          // 受到伤害时红框闪烁提示
-          if (m.hitIntensity > 0.02) {
+          // 受到伤害时红框闪烁，选中/悬停队员显示金色高亮外框
+          if (isSelectedCell || isHoveredCell) {
+            ctx.strokeStyle = isSelectedCell ? '#ffd978' : 'rgba(147, 197, 253, 0.85)';
+            ctx.lineWidth = isSelectedCell ? 2.0 : 1.4;
+            ctx.strokeRect(cx + 0.5, cy + 0.5, cellW - 1, cellH - 1);
+          } else if (m.hitIntensity > 0.02) {
             ctx.fillStyle = `rgba(255, 55, 45, ${(m.hitIntensity * 0.28).toFixed(3)})`;
             ctx.fillRect(cx + 1, cy + 1, cellW - 2, cellH - 2);
             ctx.strokeStyle = `rgba(255, 68, 58, ${(0.45 + m.hitIntensity * 0.55).toFixed(3)})`;
@@ -780,13 +807,21 @@ export function mount(host, {
         tHp = clamp(p?.hp ?? 100, 0, 100);
         tColor = '#66f2b3';
       }
-      bar(1010, 68, 252, 48, '#091422e8');
-      bar(1010, 68, 4, 48, tColor);
-      label(tName, 1024, 84, 16, '#eef7ff');
-      label(tHp.toFixed(0) + '%', 1250, 84, 15, '#cde2f2', 'right');
-      bar(1024, 101, 226, 6, '#2b3342');
-      bar(1024, 101, 2.26 * tHp, 6, tColor);
-      rightStackY = 124;
+      ctx.save();
+      ctx.fillStyle = '#091422eb';
+      ctx.beginPath();
+      ctx.roundRect(938, 66, 324, 38, 8);
+      ctx.fill();
+      ctx.strokeStyle = tColor + '88';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      bar(938, 72, 4, 26, tColor);
+      label(tName, 952, 79, 14, '#eef7ff', 'left', 220);
+      label(tHp.toFixed(0) + '%', 1250, 79, 13.5, '#cde2f2', 'right');
+      bar(952, 93, 298, 5, '#2b3342');
+      bar(952, 93, 2.98 * tHp, 5, tColor);
+      ctx.restore();
+      rightStackY = 110;
     }
 
     // 右侧机制说明小卡（教学模式下展示「① 机制是什么 / ② 为什么关键 / ③ 如何应对」，与左侧团队框体左右对称不遮挡中心场地）
@@ -1196,6 +1231,7 @@ export function mount(host, {
         target: targetSpec,
         player: null,
         poses,
+        paused: Boolean(media?.paused || media?.ended),
       });
     }
 
@@ -1260,6 +1296,18 @@ export function mount(host, {
     };
   };
 
+  function hitRaidFrame(clientX, clientY) {
+    if (!showRaidFrame || !raidHitBoxes.length) return -1;
+    const rect = stage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return -1;
+    const hx = ((clientX - rect.left) / rect.width) * WIDTH;
+    const hy = ((clientY - rect.top) / rect.height) * HEIGHT;
+    for (const box of raidHitBoxes) {
+      if (hx >= box.x && hx <= box.x + box.w && hy >= box.y && hy <= box.y + box.h) return box.id;
+    }
+    return -1;
+  }
+
   listen(root, 'click', e => e.stopPropagation());
   listen(stage, 'contextmenu', e => e.preventDefault());
   listen(stage, 'pointerdown', e => {
@@ -1274,7 +1322,27 @@ export function mount(host, {
   });
   listen(stage, 'pointermove', e => {
     const prev = pointers.get(e.pointerId);
-    if (!prev) return;
+    if (!prev) {
+      // 未按下拖动时：悬停在团队框体或可点单位上显示手型指针并高亮对应格子
+      const nowMs = performance.now();
+      if (nowMs - lastHoverCheck > 45) {
+        lastHoverCheck = nowMs;
+        const rId = hitRaidFrame(e.clientX, e.clientY);
+        if (rId !== hoveredRaidId) {
+          hoveredRaidId = rId;
+          wake(160);
+        }
+        let overClickable = rId > 0;
+        if (!overClickable && currentStage?.skin) {
+          const rect = stage.getBoundingClientRect();
+          const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          overClickable = Boolean(currentStage.skin.pickUnit(ndcX, ndcY, camera));
+        }
+        stage.style.cursor = overClickable ? 'pointer' : '';
+      }
+      return;
+    }
     pointers.set(e.pointerId, e);
     if (pointers.size > 1) {
       const next = gesture();
@@ -1299,21 +1367,36 @@ export function mount(host, {
     }
     wake(350);
   });
+  listen(stage, 'pointerleave', () => {
+    if (hoveredRaidId !== -1) {
+      hoveredRaidId = -1;
+      wake(160);
+    }
+    stage.style.cursor = '';
+  });
   listen(stage, 'pointerup', e => {
     if (drag && !rotating && drag.button === 0 && drag.pointerId === e.pointerId &&
         Math.hypot(e.clientX - drag.clientX, e.clientY - drag.clientY) < 4) {
-      let hit = null;
-      if (currentStage?.skin) {
-        const rect = stage.getBoundingClientRect();
-        const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-        const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-        hit = currentStage.skin.pickUnit(ndcX, ndcY, camera);
-      }
-      if (hit) {
-        selectedTarget = { kind: hit.kind, index: hit.index };
-        wake(240);
+      const raidId = hitRaidFrame(e.clientX, e.clientY);
+      if (raidId > 0) {
+        selectedTarget = { kind: 'raider', index: raidId };
+        wake(260);
       } else {
-        togglePlayback?.();
+        let hit = null;
+        if (currentStage?.skin) {
+          const rect = stage.getBoundingClientRect();
+          const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          hit = currentStage.skin.pickUnit(ndcX, ndcY, camera);
+        }
+        if (hit) {
+          selectedTarget = { kind: hit.kind, index: hit.index };
+          wake(240);
+        } else {
+          const willPlay = Boolean(media?.paused);
+          togglePlayback?.();
+          if (media) flashToast(willPlay ? '▶ 继续播放' : '❚❚ 已暂停');
+        }
       }
     }
     pointers.delete(e.pointerId);
@@ -1328,6 +1411,16 @@ export function mount(host, {
   listen(stage, 'lostpointercapture', releasePointer);
   listen(stage, 'pointercancel', releasePointer);
   listen(stage, 'dblclick', e => {
+    const raidId = hitRaidFrame(e.clientX, e.clientY);
+    if (raidId > 0) {
+      camMode = raidId;
+      customCam = false;
+      panned = false;
+      viewSelect.value = String(raidId);
+      flashToast(`跟随队员 ${raidId}`);
+      wake(350);
+      return;
+    }
     if (!currentStage?.skin) return;
     const rect = stage.getBoundingClientRect();
     const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1338,6 +1431,7 @@ export function mount(host, {
       customCam = false;
       panned = false;
       viewSelect.value = String(hit.index);
+      flashToast(`跟随队员 ${hit.index}`);
       wake(350);
     }
   });
@@ -1505,8 +1599,16 @@ export function mount(host, {
       wake(600);
     },
     sync(nextMode, nextChapter) {
-      mode = nextMode ? 1 : 0;
-      chapter = clamp(nextChapter || 0, 0, Math.max(0, (boss.rows?.length || 1) - 1));
+      const m = nextMode ? 1 : 0;
+      const ch = clamp(nextChapter || 0, 0, Math.max(0, (boss.rows?.length || 1) - 1));
+      if (m !== mode || ch !== chapter) {
+        // 切换章节或模式时自动释放手动平移/环视锁，避免新章镜头死盯上一章空地板
+        customCam = false;
+        panned = false;
+        autoCamReady = false;
+      }
+      mode = m;
+      chapter = ch;
       if (cardBtn) cardBtn.hidden = mode === 1;
       if (demoBtn) demoBtn.hidden = !demoData || mode === 1;
       wake(400);
