@@ -118,6 +118,9 @@ class SimcWorkerTests(TestCase):
                  'botend.services.simc_worker.call_command',
                  side_effect=mark_checked,
              ) as command:
+            with patch('botend.services.simc_5ed.in_flight', return_value=True):
+                self.assertFalse(worker.run_scheduled_backend_maintenance())
+                command.assert_not_called()
             worker.run_scheduled_backend_maintenance()
             worker.run_scheduled_backend_maintenance()
 

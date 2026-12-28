@@ -2310,7 +2310,9 @@ class SimcTalentStringCandidatesAPIView(DashboardPermissionRequiredMixin, View):
             rows = [row for row in rows if not plans.invalid_workbench_talent(row)]
             revision = SimcBackendBinary.objects.filter(identifier='production', is_active=True).values_list(
                 'current_version', flat=True).first()
+        from botend.services.simc_5ed import approved_ids
         rows = plans.workbench_choices(apply_talent_display_names(rows), ptr=ptr, revision=revision,
+                                       approved=approved_ids(revision) if ptr else (),
                                        version=plans.current_version() if ptr else None)
         return JsonResponse({'success': True, 'data': [{
             **({'alias_ids': row.alias_ids} if getattr(row, 'alias_ids', None) else {}),

@@ -188,7 +188,7 @@ def distinct_labels(rows):
                 _set(row, 'display_name', f'{label} · 方案 {index}')
 
 
-def workbench_choices(rows, *, ptr, revision='', version=None):
+def workbench_choices(rows, *, ptr, revision='', version=None, approved=()):
     """工作台先折叠已授权系统整码，再对当前 PTR 代表按同一循环核对异码。"""
     groups = {}
     for row in rows:
@@ -198,7 +198,8 @@ def workbench_choices(rows, *, ptr, revision='', version=None):
     def usable(row):
         key = row.system_key or ''
         return not row.is_ptr_reference and (not key.startswith('ptr_prepared:') or
-                                             bool(revision and eligible_default(key, revision)))
+                                             bool(revision and eligible_default(key, revision)) or
+                                             (row.pk in approved and ":archive:" not in key))
 
     representatives, aliases, comparable = [], {}, []
     for group in groups.values():

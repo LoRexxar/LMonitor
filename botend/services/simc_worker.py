@@ -317,6 +317,9 @@ class SimcWorker:
                 execution_owner=SimcTask.EXECUTION_OWNER_LOCAL,
             ).exists():
                 return False
+            from .simc_5ed import in_flight
+            if in_flight(backend):
+                return False
             backend.update_status = '定时维护已触发'
             backend.save(update_fields=['update_status'])
 

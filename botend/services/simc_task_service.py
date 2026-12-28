@@ -835,13 +835,17 @@ def _load_resources(user_id, profile_id, template_id, apl_id, backend_id, *,
         profile, apl, template, talent,
         allow_live_apl_fallback=allow_live_apl_fallback and is_admin and backend.identifier == 'production',
     )
-    for resource, source in ((profile, SimcProfile.SOURCE_PTR_PREPARED), (apl, SimcApl.SOURCE_PTR_PREPARED)):
-        if resource.source == source and resource.sync_version != backend.current_version:
-            raise TaskCreationError('PTR 生成资源与选定 SimC 后端修订不一致')
-    talent_key = talent.system_key or ''
-    if talent_key.startswith(talent.PTR_PREPARED_PREFIX) and not talent_key.startswith(
-            f'{talent.PTR_PREPARED_PREFIX}{backend.current_version}:'):
-        raise TaskCreationError('PTR 生成天赋与选定 SimC 后端修订不一致')
+    mismatch = any(resource.source == source and resource.sync_version != backend.current_version
+                   for resource, source in ((profile, SimcProfile.SOURCE_PTR_PREPARED),
+                                            (apl, SimcApl.SOURCE_PTR_PREPARED)))
+    key = talent.system_key or ''
+    stale = key.startswith(talent.PTR_PREPARED_PREFIX) and not key.startswith(
+        f'{talent.PTR_PREPARED_PREFIX}{backend.current_version}:')
+    if mismatch or stale:
+        from .simc_5ed import compatible
+        if not compatible(backend, profile, talent, apl):
+            raise TaskCreationError('PTR 生成资源与选定 SimC 后端修订不一致' if mismatch else
+                                    'PTR 生成天赋与选定 SimC 后端修订不一致')
     return backend, profile, apl, template, talent
 
 
