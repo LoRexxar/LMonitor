@@ -559,7 +559,7 @@
     <script src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover" defer></script>
     <script src="{% static 'portal/js/talent_tree_thumbnail.js' %}?v=tooltip-20261225" defer></script>
 <script src="{% static 'dashboard/js/simc_skill_query.js' %}?v=20261210_ptr_names" defer></script>
-<script src="{% static 'dashboard/js/main.js' %}?v=ptr-plan-1228-2" defer></script>
+<script src="{% static 'dashboard/js/main.js' %}?v=cast-1229" defer></script>
     {% if 'content.class-guides' in dashboard_permissions or 'tools.wow-localization' in dashboard_permissions %}
     <link rel="stylesheet" href="{% static 'dashboard/css/class_guides.css' %}?v=20260908_shared_localization">
     <script src="{% static 'dashboard/js/guide_management.js' %}?v=20260909_tag_disclaimers" defer></script>
@@ -605,7 +605,9 @@
     <script src="{% static 'dashboard/js/player-analysis-management.js' %}?v=20261117_tags_after_list" defer></script>
     {% endif %}
     <script src="{% static 'dashboard/js/simc-result-report.js' %}?v=report-20261226d" defer></script>
-    <script src="{% static 'dashboard/js/simc-workbench.js' %}?v=20261117_apl_summary" defer></script>
+    <link rel="stylesheet" href="{% static 'dashboard/css/simc-cast-plan.css' %}?v=1229">
+    <script src="{% static 'dashboard/js/simc-cast-plan.js' %}?v=1229" defer></script>
+    <script src="{% static 'dashboard/js/simc-workbench.js' %}?v=cast-1229" defer></script>
     <script src="{% static 'dashboard/js/simc-reference-editor.js' %}?v=20261111_connected" defer></script>
     <link rel="stylesheet" href="{% static 'dashboard/css/simc-reference-workflow.css' %}?v=20261111_connected">
     <script src="{% static 'dashboard/js/simc-benchmark-dashboard.js' %}?v=ptr-plan-1228" defer></script>
@@ -1592,6 +1594,7 @@
                                             </select>
                                         </div>
 
+                                        {% include "dashboard/_simc_cast_plan.html" %}
                                         <!-- 区域1 - 战斗配置 -->
                                         <div class="mb-5">
                                             <label class="block text-sm font-semibold text-gray-700 mb-2">

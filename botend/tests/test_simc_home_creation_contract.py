@@ -159,6 +159,66 @@ class SimcHomeCreationResourceContractTests(TestCase):
         )
         return template, apl
 
+    def test_cast_plan_refuses_ambiguous_opener_and_preserves_precombat(self):
+        from botend.services.simc_cast_plan import compile_plan
+        plan = dict(mode='opener', steps=[{'skill': 'bloodthirst'}])
+        for apl in ('', 'actions.foo=bloodthirst', 'actions=x\nactions=y',
+                    'actions=variable,name=lm_cursor', 'default_actions=1\nactions=x'):
+            with self.assertRaises(ValueError):
+                compile_plan(plan, apl)
+        source = 'actions.precombat=shout\nactions=/bloodthirst'
+        result = compile_plan(plan, source)
+        self.assertTrue(result.startswith('actions.precombat=shout\nactions=call_action_list'))
+        self.assertTrue(result.endswith('actions+=/bloodthirst'))
+        self.assertNotIn('shout', compile_plan(dict(plan, mode='only'), source))
+
+    def test_private_cast_plan_uses_frozen_resources(self):
+        from botend.services.simc_run_control import build_frozen_run_input
+        from botend.tests.simc_api_worker_fixtures import execution_backend
+        self.user.dashboard_user_groups.create(name='模拟', permission_codes=['simc.workflow'])
+        backend = execution_backend()
+        template, apl = self._task_resources()
+        template.content = '{simulation_options}\n{player_identity}\n{equipment}\n{talents}\n{action_list}\n{output_options}'
+        template.save()
+        self._apl(name='个人', content='actions=/execute', is_system=False, owner_user_id=self.user.pk,
+                  source=SimcApl.SOURCE_USER)
+        self._apl(name='PTR', content='actions=/rampage', source=SimcApl.SOURCE_PTR_PREPARED,
+                  validated_content_hash=hashlib.sha256(b'actions=/rampage').hexdigest())
+        url = '/api/simc-apl-candidates/?spec=warrior_fury&cast_skills=1'
+        self.assertEqual([r['skill'] for r in self.client.get(url).json()['data']], ['bloodthirst'])
+        self.assertEqual([r['skill'] for r in self.client.get(url+'&use_ptr=1').json()['data']], ['rampage'])
+
+        def submit(**changes):
+            data = dict(name='起手测试', spec='fury', backend_id=backend.pk, player_source={'type': 'default'},
+                        base_template_id=template.id, selected_apl_id=apl.id, talent_string_id=self.talent.id,
+                        fight_style='Patchwerk', time=30, target_count=1)
+            return self.client.post('/api/simc-task/', data=dict(data, **changes), content_type='application/json').json()
+
+        cast = {'skill': 'bloodthirst'}
+        for bad in [None, {}, [], [cast]*41, [{'wait': 100}], [cast, {'wait': True}], [cast, {'wait': -1}],
+                    [cast, {'wait': 101}], [{'skill': 'execute'}], [{'skill': 'rampage'}],
+                    [{'skill': 'bloodthirst:wait'}], [{'skill': 'bloodthirst\niterations=1'}], [dict(cast, extra=1)]]:
+            with self.subTest(bad=bad):
+                self.assertFalse(submit(cast_plan=dict(mode='only', steps=bad))['success'])
+        plan = dict(mode='opener', steps=[cast, {'wait': 1500}, cast])
+        self.assertFalse(submit(cast_plan=plan, additional_simc_input='iterations=1')['success'])
+        self.assertFalse(SimcTask.objects.filter(user_id=self.user.pk).exists())
+        for mode in ('opener', 'only', None):
+            response = submit(**({'cast_plan': dict(plan, mode=mode)} if mode else {}))
+            self.assertTrue(response['success'], response)
+            task = SimcTask.objects.get(pk=response['data']['id'])
+            self.assertEqual(task.apl_version.payload['content'], 'actions=/bloodthirst')
+            code, _ = build_frozen_run_input(task, SimpleNamespace(candidate_params={}), enrich_hero=False)
+            if not mode:
+                self.assertNotIn('lm_cast_', code)
+                self.assertIn('actions=/bloodthirst', code)
+                continue
+            self.assertEqual(code.count('+=/bloodthirst'), 3 if mode == 'opener' else 2)
+            self.assertIn('lm_pause_02:wait,sec=1.5', code)
+            self.assertIn('max_time=30', code)
+            self.assertIn('vary_combat_length=0', code)
+            self.assertEqual('actions+=/wait,sec=1' in code, mode == 'only')
+
     def test_task_default_source_is_frozen_without_preexisting_profile(self):
         template, apl = self._task_resources()
         response = self.client.post('/api/simc-task/', data=json.dumps({

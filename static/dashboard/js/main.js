@@ -3697,6 +3697,7 @@ async function loadSimcAplCandidates(spec, control = null) {
             return `<option value="${Number(row.id) || ''}" ${String(row.id) === selectedAplId ? 'selected' : ''}>${escapeHtml(label)}</option>`;
         }).join('') : '<option value="">当前 Profile 专精没有可选 APL</option>';
         container.disabled = rows.length === 0;
+        window.SimcCastPlan?.bind(spec, prepared);
         syncSimcHomeSubmitState();
     } catch (error) {
         if (error.name === 'AbortError' || !isCurrent()) return;
@@ -4056,6 +4057,7 @@ function addSimcManualTalentCandidate() {
 
 
 function updateSimcHomeMode() {
+    window.SimcCastPlan?.sync();
     const mode = document.getElementById('simc-sim-mode')?.value || 'normal';
     const descriptions = {
         normal: '普通模拟将创建一个引用型原子任务。',
@@ -4291,8 +4293,11 @@ async function createSimcSimulationTask() {
     const references = requireSimcRunReferences();
     const scenario = currentSimcScenario();
     const spec = simcResolvedCanonicalSpec;
+    const plan = window.SimcCastPlan?.plan(spec);
+    if (plan && scenario.additional_simc_input.trim()) throw new Error('使用施法序列前请清空额外 SimC 输入。');
     const requestBody = {
-        name: `${spec} ${scenario.fight_style} ${scenario.time}s ${scenario.target_count}目标`,
+        ...(plan ? {cast_plan:plan} : {}),
+        name: `${plan ? '施法序列 · ' : ''}${spec} ${scenario.fight_style} ${scenario.time}s ${scenario.target_count}目标`,
         spec: simcResolvedCanonicalSpec,
         ...references,
         ...scenario,
@@ -4506,7 +4511,7 @@ function applySimcRerunSelectionShell(form, taskId) {
     switchSimcPlayerImportMode({ resolve: false });
     setSimcRerunValue('simc-sim-mode', form.mode);
     setSimcRerunValue('simc-sim-fight-style', params.fight_style);
-    setSimcRerunValue('simc-sim-time', params.time);
+    setSimcRerunValue('simc-sim-time', params.cast_plan ? params.max_time ?? params.time : params.time);
     setSimcRerunValue('simc-sim-target-count', params.target_count ?? params.desired_targets);
     setSimcRerunValue('simc-sim-enemy-initial-health', params.enemy_initial_health_percentage ?? 100);
     setSimcRerunValue('simc-sim-additional-input', params.additional_simc_input);
@@ -4557,6 +4562,7 @@ async function hydrateSimcRerunDependencies(form, taskId, specReady) {
     if (!talentsReady) throw new Error('历史天赋字符串加载失败，请重新加载来源后重试');
     if (!simcResolvedBaseTemplateId) throw new Error('历史 APL 加载失败，请重新加载来源后重试');
     const params = form.simulation_params || {};
+    window.SimcCastPlan?.bind(simcResolvedCanonicalSpec, simcSelectedPreparedProfile(), params.cast_plan || null);
     setSimcRerunValue('simc-sim-apl-list', form.apl_id);
     setSimcRerunValue('simc-sim-talent-string', form.talent_string_id);
     setSimcRerunValue('simc-sim-backend', form.backend_id);

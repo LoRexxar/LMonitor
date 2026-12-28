@@ -348,6 +348,13 @@ class SimcComposer:
         talents_result = self._resolve_talents(request_data)
         self.slots['talents'] = talents_result
 
+        if '_cast_plan' in request_data:
+            from .simc_cast_plan import compile_plan
+            try:
+                actions = compile_plan(request_data['_cast_plan'], request_data.get('override_action_list') or '')
+            except ValueError as exc:
+                return None, None, str(exc)
+            request_data = dict(request_data, override_action_list=actions)
         # Step 4: Resolve action_list slot
         apl_result = self._resolve_action_list(request_data)
         if apl_result.status == 'conflict':
@@ -388,6 +395,12 @@ class SimcComposer:
 
         # Step 9: Render final content via placeholders
         final_content = self._render_template(base_template_content, request_data)
+        if '_cast_plan' in request_data:
+            roots = re.findall(r'(?im)^[ \t]*actions\s*=\s*(.*)$', final_content)
+            if (len(roots) != 1 or not roots[0].startswith('call_action_list,name=lm_cast_01,')
+                    or re.search(r'(?im)^\s*(?:default_actions|modify_action|skip_actions)\s*=', final_content)):
+                return None, None, '模板与施法序列冲突，请更换模板'
+            final_content = 'strict_parsing=1\nfixed_time=1\n' + final_content
         if '_runtime_threads' in request_data:
             # Additional input/templates cannot override or duplicate frozen policy.
             thread_values = re.findall(r'^\s*threads\s*=\s*([^\r\n]*)', final_content, re.MULTILINE)

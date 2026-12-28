@@ -1001,6 +1001,8 @@ def _parse_simc_report_soup(soup, document=None):
                         continue
                     action_cell = cells[2]
                     action_node = action_cell.find("b")
+                    if "SEQ lm_pause_" in action_cell.get_text():
+                        action_node = next((b for b in action_cell.find_all("b") if b.get_text(strip=True)), None)
                     action = action_node.get_text(" ", strip=True) if action_node else ""
                     action_text = action_cell.get_text(" ", strip=True)
                     list_match = re.search(r"\[([^\]]+)\]\s*$", action_text)

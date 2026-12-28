@@ -174,6 +174,7 @@ def build_frozen_run_input(task, run, output_filename=None, *, enrich_hero=True,
         'gear_versatility': profile_payload.get('gear_versatility'),
         'base_template_content': resolved.template_content or '',
         'override_action_list': resolved.apl_content or '',
+        **({'_cast_plan': resolved.simulation_params['cast_plan']} if 'cast_plan' in resolved.simulation_params else {}),
         'additional_simc_input': resolved.simulation_params.get('additional_simc_input', ''),
         '_result_file_path': filename,
     }

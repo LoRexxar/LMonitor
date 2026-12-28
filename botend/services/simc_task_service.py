@@ -971,7 +971,8 @@ def create_task_from_prepared(*, prepared, user_id: int, name: str,
         queue_priority = benchmark_queue_priority
     else:
         raise TaskCreationError('Invalid benchmark queue priority')
-    normalized_simulation_params = _normalize_params(simulation_params, SIMULATION_PARAMS_WHITELIST)
+    # 榜单及饰品共用外层白名单，序列只在私有任务创建时额外接收并校验。
+    normalized_simulation_params = _normalize_params(simulation_params, SIMULATION_PARAMS_WHITELIST | {'cast_plan'})
     options_error = validate_simulation_options(
         normalized_simulation_params or {},
         ptr_reference=ptr_reference and is_benchmark_task and is_admin
@@ -1011,6 +1012,13 @@ def create_task_from_prepared(*, prepared, user_id: int, name: str,
                                 prepared.template_payload_json, prepared.talent_payload_json)):
             raise TaskPreparedResourceChanged('Prepared task creation is stale')
         profile_payload, apl_payload, template_payload = map(json.loads, payloads[:3])
+        if normalized_simulation_params and 'cast_plan' in normalized_simulation_params:
+            from .simc_cast_plan import prepare
+            try:
+                prepare(normalized_simulation_params, profile, apl_payload,
+                        mode == 'normal' and not is_benchmark_task and not candidates)
+            except ValueError as exc:
+                raise TaskCreationError(str(exc)) from exc
         from botend.services.simc_equipment_eligibility import EquipmentEligibility
         original_candidates = normalized_mode_params['initial_candidates']
         equipment_eligibility = EquipmentEligibility([row['candidate_params'] for row in original_candidates])

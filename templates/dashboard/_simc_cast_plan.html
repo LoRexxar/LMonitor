@@ -1,0 +1,35 @@
+<section id="cast-tools" class="cp">
+  <div class="cp-bar"><strong>施法方式</strong><div class="cp-switch">
+    <button type="button" data-cp="off" aria-pressed="true">原 APL</button>
+    <button type="button" data-cp="edit" aria-pressed="false">自定义序列</button>
+  </div></div>
+  <div id="cast-summary" hidden></div>
+  <dialog id="cast-editor" aria-labelledby="cast-title">
+    <header class="cp-bar"><div><h3 id="cast-title">编排施法序列</h3><small id="cast-source"></small></div>
+      <button type="button" data-cp="close" aria-label="取消编辑">✕</button></header>
+    <div class="cp-body">
+      <section class="cp-col">
+        <div class="cp-bar"><strong>专精技能 <small id="cast-total"></small></strong><small>点击或拖入序列</small></div>
+        <input type="search" id="cast-search" placeholder="搜索中文名或英文技能名" aria-label="搜索技能" autocomplete="off">
+        <div id="cast-pool" class="cp-scroll"></div>
+      </section>
+      <section class="cp-col">
+        <div class="cp-bar"><strong id="cast-count"></strong><div><button type="button" data-cp="undo">撤销</button><button type="button" data-cp="clear">清空</button></div></div>
+        <div class="cp-bar cp-add">
+          <label>等待 <input id="cast-delay" aria-label="等待秒数" type="number" inputmode="decimal" min="0.1" max="10" step="0.1" value="1"> 秒</label>
+          <button type="button" data-cp="wait">＋ 插入等待</button>
+        </div>
+        <div id="cast-list" class="cp-scroll"></div>
+      </section>
+    </div>
+    <div class="cp-notes">
+      <div class="cp-bar"><select id="cast-end" aria-label="序列结束方式">
+        <option value="opener">起手后接原 APL</option><option value="only">仅观察序列</option>
+      </select><button type="button" data-cp="burst">设为 30 秒爆发</button></div>
+      <p id="cast-rule"></p>
+      <p>技能取自专精系统循环，未按当前天赋筛选。每步只尝试一次。冷却中、资源不足或天赋不可用时跳过，后续步骤继续。等待从轮到该步时开始。按设定时长固定模拟。</p>
+      <p id="cast-feedback" role="status" aria-live="polite"></p>
+    </div>
+    <footer class="cp-bar"><button type="button" data-cp="close">取消</button><button type="button" class="cp-primary" data-cp="save">应用序列</button></footer>
+  </dialog>
+</section>

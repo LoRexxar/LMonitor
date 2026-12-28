@@ -691,6 +691,7 @@ class SimcMonitor(BaseScan):
                 'gear_versatility': profile_payload.get('gear_versatility'),
                 'base_template_content': resolved.template_content or '',
                 'override_action_list': resolved.apl_content or '',
+                **({'_cast_plan': resolved.simulation_params['cast_plan']} if 'cast_plan' in resolved.simulation_params else {}),
                 'additional_simc_input': resolved.simulation_params.get('additional_simc_input', ''),
                 'profile_overrides': resolved.simulation_params.get('profile_overrides') or {},
                 '_result_file_path': simc_task.result_file or f'{simc_task.id}.html',

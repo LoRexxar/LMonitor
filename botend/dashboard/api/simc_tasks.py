@@ -484,6 +484,8 @@ class SimcTaskAPIView(DashboardPermissionRequiredMixin, View):
 
             # 构建 simulation_params
             simulation_params = {}
+            if 'cast_plan' in data:
+                simulation_params['cast_plan'] = data['cast_plan']
             if fight_style:
                 simulation_params['fight_style'] = fight_style
             if fight_time is not None:
