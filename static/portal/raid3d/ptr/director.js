@@ -170,7 +170,7 @@ export function evalChapterTime(win, frac) {
   return win.focusMs + u * (win.winHi - win.focusMs);
 }
 
-export function resolveBattleTime(data, boss, mode, chapterIdx, mediaTime) {
+export function resolveBattleTime(data, boss, mode, chapterIdx, mediaTime, demoOpt = null) {
   const rows = boss?.rows || [];
   if (mode === 1 && data?.实战) {
     const D = data.实战;
@@ -185,9 +185,13 @@ export function resolveBattleTime(data, boss, mode, chapterIdx, mediaTime) {
       idx: clamp(idx, 0, Math.max(0, rows.length - 1)),
       frac: 0,
       win: null,
+      demoSlot: -1,
+      demoFrac: 0,
+      liveJustEntered: false,
       loopIndex: 1,
       loopCount: 1,
       playRate: 1,
+      stageTag: '实战录像',
     };
   }
 
@@ -197,6 +201,54 @@ export function resolveBattleTime(data, boss, mode, chapterIdx, mediaTime) {
   const packRow = data?.rows?.[idx];
   const frac = row && row.b > row.a ? clamp((mediaTime - row.a) / (row.b - row.a), 0, 1) : 0;
   const win = resolveChapterWindow(row, packRow, data, idx);
+
+  // 两段式教学模式（仅在支持独立机制沙盘的首领且非「仅实战」模式下生效）：
+  // 前 68% 时长播放 100% 物理/站位精确对齐的独立机制沙盘（演示），后 32% 无缝切入真实击杀日志（实战印证）。
+  if (demoOpt?.data && demoOpt.mode !== 'live') {
+    const split = demoOpt.mode === 'demo' ? 1.01 : clamp(demoOpt.split ?? 0.68, 0.35, 0.9);
+    if (frac < split) {
+      const demoFrac = clamp(frac / Math.min(1, split), 0, 1);
+      const slotMeta = demoOpt.data.demoMeta?.slots?.[idx];
+      const slotStart = slotMeta ? slotMeta.start : idx * 20000;
+      const slotDur = slotMeta ? (slotMeta.end - slotMeta.start) : 12000;
+      const tMs = slotStart + demoFrac * slotDur;
+      const durMs = Math.max(1000, ((row?.b ?? 12) - (row?.a ?? 0)) * 1000 * Math.min(1, split));
+      return {
+        kind: '演示',
+        D: demoOpt.data,
+        tMs,
+        idx,
+        frac,
+        win: null,
+        demoSlot: idx,
+        demoFrac,
+        liveJustEntered: false,
+        loopIndex: 1,
+        loopCount: 1,
+        playRate: slotDur / durMs,
+        stageTag: '独立机制沙盘',
+      };
+    }
+    const liveFrac = clamp((frac - split) / Math.max(0.01, 1 - split), 0, 1);
+    const tMs = win.winLo + liveFrac * (win.winHi - win.winLo);
+    const durMs = Math.max(1000, ((row?.b ?? 12) - (row?.a ?? 0)) * 1000 * (1 - split));
+    return {
+      kind: win.kind,
+      D: win.D,
+      tMs,
+      idx,
+      frac,
+      win,
+      demoSlot: -1,
+      demoFrac: 0,
+      liveJustEntered: (frac - split) < 0.085,
+      loopIndex: 1,
+      loopCount: 1,
+      playRate: (win.winHi - win.winLo) / durMs,
+      stageTag: '实战录像印证',
+    };
+  }
+
   const tMs = evalChapterTime(win, frac);
   const loopCount = win.loops || 1;
   const loopIndex = loopCount > 1
@@ -209,9 +261,13 @@ export function resolveBattleTime(data, boss, mode, chapterIdx, mediaTime) {
     idx,
     frac,
     win,
+    demoSlot: -1,
+    demoFrac: 0,
+    liveJustEntered: false,
     loopIndex,
     loopCount,
     playRate: win.playRate || 1,
+    stageTag: win.kind === '推演' ? '手册推演' : '实战日志',
   };
 }
 
@@ -673,7 +729,7 @@ export function resolveBossActionState(D, tMs, bossPos, poses, simChoreo = null)
 
   // 3) 2903 专属状态：30% 转阶段中止的深渊领域起手信号 + 深渊冲撞蓄力砸拳
   if (D?.key === 2903 && !D?.sim) {
-    const abortSig = (D.signals || []).find(s => s[1] === 1306631 && s[3] === '起手');
+    const abortSig = (D.signals || []).find(s => s[1] === 1306631 && s[3] === '起手' && tMs >= s[0] && tMs < s[0] + 5800);
     if (abortSig) {
       const a0 = abortSig[0];
       const shatterAt = a0 + 4300;
@@ -785,8 +841,8 @@ export function resolve2903RealmState(D, tMs) {
 
   // 检查是否正在读条「深渊领域」(1306631) 或 30% 转阶段中止起手：用于提前标出 10 码分摊进笼目标坦克
   const activeDomainCast = casts.find(c => c[2] === 1306631 && c[0] <= tMs && tMs < c[1]);
-  const abortSig = (D.signals || []).find(s => s[1] === 1306631 && s[3] === '起手');
-  const activeAbortCast = abortSig && tMs >= abortSig[0] && tMs < abortSig[0] + 4300;
+  const abortSig = (D.signals || []).find(s => s[1] === 1306631 && s[3] === '起手' && tMs >= s[0] && tMs < s[0] + 4300);
+  const activeAbortCast = Boolean(abortSig);
   let castingTankId = -1;
   if (activeDomainCast) {
     const [, b] = activeDomainCast;
@@ -855,6 +911,7 @@ export function resolve2903RealmState(D, tMs) {
 // 构造魔兽世界原生风格团队框体实时数据（HP / 职责 / 受击闪烁 / Buff&Debuff 图标与剩余秒数 / 2903 内外场分组）
 const SPELL_ICON_META = {
   1305273: { short: '狂', name: '蠕动的疯狂', color: '#f97316', kind: 'debuff' },
+  1308484: { short: '锁', name: '幻影湮灭锁定', color: '#ff5a87', kind: 'debuff' },
   1310859: { short: '淬', name: '虚空淬炼', color: '#a855f7', kind: 'buff' },
   1315707: { short: '易', name: '湮灭终局 200%易伤', color: '#ef4444', kind: 'debuff' },
   1308553: { short: '晶', name: '晶体点名', color: '#38bdf8', kind: 'debuff' },

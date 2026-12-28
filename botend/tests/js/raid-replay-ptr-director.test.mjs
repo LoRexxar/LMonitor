@@ -7,6 +7,13 @@ const directorSrc = readFileSync(
   new URL('../../../static/portal/raid3d/ptr/director.js', import.meta.url),
   'utf8',
 );
+const demo2903Src = readFileSync(
+  new URL('../../../static/portal/raid3d/ptr/demo-2903.js', import.meta.url),
+  'utf8',
+);
+const { build2903DemoData, compute2903DemoCamera } = await import(
+  'data:text/javascript;base64,' + Buffer.from(demo2903Src).toString('base64')
+);
 const {
   activeNoteAt,
   activeSubtitle,
@@ -352,4 +359,43 @@ test('首领动作/面向编排、头顶技能读条、2903 内外场识别与�
   const p254 = posesAt(254000);
   const actAbort = resolveBossActionState(D, 254000, p254[0], p254);
   assert.ok(actAbort.isCasting && actAbort.overheadCast?.name.includes('即将中止'));
+});
+
+test('2903 独立机制沙盘（演示）与实战录像印证两段式切换、站位零穿帮与专属运镜全部有效', () => {
+  const b2903H = ptrBosses.find(item => item.binFile === '2903-15.bin');
+  const demoH = build2903DemoData(false);
+  const demoM = build2903DemoData(true);
+  assert.equal(demoH.isDemo, true);
+  assert.equal(demoH.roles.length, 13);
+  assert.equal(Object.keys(demoH.demoMeta.slots).length, 9);
+  assert.equal(Object.keys(demoM.demoMeta.slots).length, 9);
+
+  // 第 4 章（幻影回响）：前 68% 播独立机制沙盘，后 32% 无缝切入实战录像印证
+  const row3 = b2903H.boss.rows[3];
+  const tDemo = row3.a + (row3.b - row3.a) * 0.35;
+  const tLive = row3.a + (row3.b - row3.a) * 0.72;
+  const resDemo = resolveBattleTime(b2903H.pack, b2903H.boss, 0, 3, tDemo, { data: demoH, mode: 'auto', split: 0.68 });
+  const resLive = resolveBattleTime(b2903H.pack, b2903H.boss, 0, 3, tLive, { data: demoH, mode: 'auto', split: 0.68 });
+  assert.equal(resDemo.kind, '演示');
+  assert.equal(resDemo.stageTag, '独立机制沙盘');
+  assert.equal(resDemo.demoSlot, 3);
+  assert.equal(resLive.kind, '实战');
+  assert.equal(resLive.stageTag, '实战录像印证');
+  assert.equal(resLive.liveJustEntered, true);
+
+  // 幻影回响专属运镜：前期聚焦左上分身，中期跟踪被锁定玩家 #5，后期拉开展示激光清分身
+  const camSpawn = compute2903DemoCamera(3, 0.25, false, { 5: { x: -4, z: -4 } });
+  const camAim = compute2903DemoCamera(3, 0.55, false, { 5: { x: -2, z: 0 } });
+  const camFire = compute2903DemoCamera(3, 0.95, false, { 5: { x: -7, z: 6 } });
+  assert.ok(camSpawn.x < -10 && camSpawn.dist < 42, '前期应特写聚焦分身生成');
+  assert.ok(Math.abs(camAim.x - (-2)) < 3, '中期应跟踪被锁定引导玩家 #5');
+  assert.ok(camFire.dist >= 54 && camFire.dist > camAim.dist, '后期应拉开展示激光贯穿清除分身');
+
+  // 深渊冲撞沙盘（slot 1）站位防穿帮断言：第一拳砸左侧 (x<0) 时，除接拳坦 #1 外全部内场队友均在右侧安全半场 (x>5)
+  const impactT = 20000 + 4000;
+  for (const uid of [3, 5, 6, 7, 11]) {
+    const sample = demoH.tracks[uid].findLast(r => r[0] <= impactT);
+    const wx = -sample[2];
+    assert.ok(wx > 5, `slot 1 第一拳砸左半场时，队友 #${uid} 应处于右侧安全半场，实际 wx=${wx}`);
+  }
 });

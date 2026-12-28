@@ -1,6 +1,7 @@
 import * as T from '../three.module.min.js';
-import { create } from './stage.js?v=4';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=8';
+import { create } from './stage.js?v=5';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=9';
+import { build2903DemoData, compute2903DemoCamera } from './demo-2903.js?v=1';
 import {
   activeFocalRaiders,
   activeNoteAt,
@@ -15,7 +16,7 @@ import {
   resolveBossActionState,
   resolveSimChoreography,
   syntheticCastAt,
-} from './director.js?v=7';
+} from './director.js?v=8';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const WIDTH = 1280, HEIGHT = 720;
@@ -90,6 +91,7 @@ export function mount(host, {
         <option value="auto">智能导播</option>
         <option value="wow">魔兽过肩</option>
       </select>
+      <button type="button" data-demo aria-pressed="true" hidden title="切换先独立机制沙盘后实战印证、仅看沙盘或仅看实战">沙盘→实战</button>
       <button type="button" data-raid aria-pressed="true" title="显示或隐藏左侧团队框体">团队框体</button>
       <button type="button" data-card aria-pressed="true" title="显示或隐藏右侧机制说明卡">机制卡</button>
       <button type="button" data-practice title="进入魔兽操作机制练习">机制练习</button>
@@ -103,6 +105,7 @@ export function mount(host, {
   const ctx = hud.getContext('2d');
   const tools = root.querySelector('.raid3d-tools');
   const viewSelect = root.querySelector('select');
+  const demoBtn = root.querySelector('[data-demo]');
   const raidBtn = root.querySelector('[data-raid]');
   const cardBtn = root.querySelector('[data-card]');
   const styleBtn = root.querySelector('[data-style]');
@@ -112,11 +115,14 @@ export function mount(host, {
   const renderer = new T.WebGLRenderer({ canvas: stage, antialias: !mobile, powerPreference: 'high-performance' });
   const camera = new T.PerspectiveCamera(46, WIDTH / HEIGHT, 0.8, 720);
 
+  const demoData = boss.k === 2903 ? build2903DemoData(journalDifficulty === 16) : null;
+  let demoMode = 'auto'; // 'auto' (先独立机制沙盘 → 后实战印证) | 'demo' | 'live'
   let mode = initialMode ? 1 : 0;
   let showRaidFrame = true;
   let showCard = true;
   let chapter = clamp(initialChapter || 0, 0, Math.max(0, (boss.rows?.length || 1) - 1));
   if (cardBtn) cardBtn.hidden = mode === 1;
+  if (demoBtn) demoBtn.hidden = !demoData || mode === 1;
   let style = initialStyle === 'pixel' ? 'pixel' : 'real3d';
   let quality = initialQuality === 'light' ? 1 : 0;
   let data = null;
@@ -275,7 +281,7 @@ export function mount(host, {
     if (!raf) raf = requestAnimationFrame(tick);
   }
 
-  function drawUnitBadges(st, tMs, poses, activeCast) {
+  function drawUnitBadges(st, tMs, poses, activeCast, skipFocalIds = null) {
     const D = st.D;
     const used = [];
     const reserve = (cx, cy, hw, hh) => {
@@ -349,10 +355,12 @@ export function mount(host, {
     // 3) 当前点名 / 弹药搬运目标头标
     const focal = activeFocalRaiders(D, tMs, 6);
     for (const item of focal) {
+      if (skipFocalIds?.has(item.id)) continue;
       const p = poses[item.id];
       if (!p || p.stale || p.hp <= 0) continue;
       const scr = project(p.x, 3.2, p.z);
       if (!scr || scr.y < 64 || scr.y > 580) continue;
+      if (D.isDemo && (scr.x < 306 || scr.x > WIDTH - 350)) continue;
       const shortTag = item.kind.length > 6 ? item.kind.slice(0, 6) : item.kind;
       ctx.font = '600 12px "Microsoft YaHei", sans-serif';
       const bw = clamp(ctx.measureText(shortTag).width + 18, 46, 112);
@@ -379,7 +387,13 @@ export function mount(host, {
       st.art.eggChart?.(ctx, WIDTH, HEIGHT, poses, G, camera);
     } catch {}
 
-    drawUnitBadges(st, tMs, poses, activeCast);
+    const isDemoStage = st.kind === '演示';
+    const slotLabels = (isDemoStage && D.demoMeta?.slots?.[resolved?.demoSlot]?.labels3d) || [];
+    const demoLabeledUids = isDemoStage ? new Set(
+      slotLabels.filter(it => it.uid != null && tMs >= it.a && tMs <= it.b).map(it => it.uid)
+    ) : null;
+
+    drawUnitBadges(st, tMs, poses, activeCast, demoLabeledUids);
 
     const projectWorld = (x, y, z) => {
       projVec.set(x, y, z).project(camera);
@@ -406,6 +420,37 @@ export function mount(host, {
     const activeRow = boss.rows?.[activeIdx];
     const isSim = st.kind === '推演';
 
+    // 独立机制沙盘专属 3D 场内角色/分身/安全半场标注（直接投影到对应玩家或分身头顶）
+    if (isDemoStage && slotLabels.length) {
+      ctx.save();
+      for (const item of slotLabels) {
+        if (tMs < item.a || tMs > item.b) continue;
+        let wx = 0, wz = 0, wy = 4.4;
+        if (item.uid != null) {
+          const up = poses[item.uid];
+          if (!up || up.stale) continue;
+          wx = up.x; wz = up.z; wy = item.uid === 0 ? 11.2 : 4.2;
+        } else if (item.pos) {
+          wx = item.pos.x; wz = item.pos.z; wy = item.text.includes('分身') ? 9.8 : 2.6;
+        } else continue;
+        const scr = projectWorld(wx, wy, wz);
+        if (!scr) continue;
+        ctx.font = '700 12.5px "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(item.text).width + 18;
+        const bx = clamp(scr.x - tw * 0.5, 306, WIDTH - 344 - tw);
+        const by = clamp(scr.y - 11, 114, 560);
+        ctx.fillStyle = '#09111ee8';
+        ctx.beginPath();
+        ctx.roundRect(bx, by, tw, 22, 6);
+        ctx.fill();
+        ctx.strokeStyle = item.color || '#6df2de';
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+        label(item.text, bx + tw * 0.5, by + 11, 12, '#ffffff', 'center');
+      }
+      ctx.restore();
+    }
+
     // 首领头顶魔兽姓名板 + 实时技能读条（直观区分「首领正在读技能」与阶段进度，绝不与阶段倒计时混淆）
     const bossPos = poses[0];
     if (bossPos && !bossPos.stale) {
@@ -413,7 +458,7 @@ export function mount(host, {
       if (headScr) {
         const pw = 186;
         let px = clamp(headScr.x - pw * 0.5, 310, WIDTH - 348 - pw);
-        let py = clamp(headScr.y - 34, 68, 500);
+        let py = clamp(headScr.y - 34, 104, 500);
         // 避让左上角 .raid3d-tools 工具栏（x <= 472, y <= 114），杜绝首领靠左上方时姓名板被工具栏遮挡
         if (px < 474 && py < 116) py = 116;
         const bossHp = clamp(bossPos.hp ?? 100, 0, 100);
@@ -503,7 +548,7 @@ export function mount(host, {
       }
     }
 
-    // 顶部信息栏（对齐 12.1 player.js 风格，区分实战日志与手册推演）
+    // 顶部信息栏（清晰标明「独立机制沙盘演示」vs「实战录像印证」）
     bar(0, 0, WIDTH, 56, '#07111edd');
     const viewLabel = panned
       ? '自由平移'
@@ -512,10 +557,12 @@ export function mount(host, {
         : camMode === 'wow'
           ? '魔兽过肩'
           : `${JOBS[D.roles[camMode]] || '队员'} · ${camMode} 号`;
-    const loopSuffix = (mode === 0 && (resolved?.loopCount || 1) > 1)
-      ? ` · 循环演示 ${resolved.loopIndex}/${resolved.loopCount} (${resolved.playRate.toFixed(2)}×)`
+    const stageTag = resolved?.stageTag || (isDemoStage ? '独立机制沙盘' : isSim ? '手册推演' : '实战日志');
+    const loopSuffix = (!isDemoStage && mode === 0 && (resolved?.loopCount || 1) > 1)
+      ? ` · 循环 ${resolved.loopIndex}/${resolved.loopCount} (${resolved.playRate.toFixed(2)}×)`
       : '';
-    label(`${viewLabel} · ${isSim ? '手册推演' : '实战日志'}${loopSuffix}`, 22, 28, 16.5, isSim ? '#6df2de' : '#87eacf', 'left', 430);
+    const topLeftColor = isDemoStage ? '#5ef9d8' : (stageTag === '实战录像印证' ? '#ffd98e' : (isSim ? '#6df2de' : '#87eacf'));
+    label(`${viewLabel} · ${stageTag}${loopSuffix}`, 22, 28, 16.5, topLeftColor, 'left', 430);
 
     label(D.name || boss.label, 640, isSim ? 20 : 21, 22, '#ffdc95', 'center');
     if (isSim) {
@@ -528,34 +575,54 @@ export function mount(host, {
     }
 
     const totalChapters = boss.rows?.length || 0;
-    const rightText = isSim
-      ? `${activeRow?.phase || activeRow?.skill || ''} · 第 ${activeIdx + 1}/${totalChapters} 节`
-      : `${activeRow?.phase || activeRow?.skill || ''} · ${fmtClock(tMs)}`;
+    const rightText = isDemoStage
+      ? `${activeRow?.phase || activeRow?.skill || ''} · 沙盘 ${Math.round((resolved?.demoFrac || 0) * 100)}%`
+      : isSim
+        ? `${activeRow?.phase || activeRow?.skill || ''} · 第 ${activeIdx + 1}/${totalChapters} 节`
+        : `${activeRow?.phase || activeRow?.skill || ''} · ${fmtClock(tMs)}`;
     label(rightText, 1256, 28, 16.5, '#f9dc95', 'right', 390);
 
-    // 章节大跳或「实战→推演」切换过场提示横幅（每章前 2.4 秒淡出）
+    // 章节大跳、阶段切换，或「独立机制沙盘 → 实战录像印证」切场横幅
     let topBannerShown = false;
     if (mode === 0 && activeRow) {
-      const trans = buildTransitionInfo(data, boss, activeIdx);
-      const elapsed = Math.max(0, mediaTime - activeRow.a);
-      if (trans && elapsed < 2.4) {
+      if (resolved?.liveJustEntered) {
         topBannerShown = true;
-        const alpha = clamp(Math.min(elapsed / 0.18, (2.4 - elapsed) / 0.45), 0, 1);
+        const pillText = '切换实战印证  ·  以下对照真实击杀战斗日志';
         ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.font = '600 15px "Microsoft YaHei", sans-serif';
-        const pillText = `${trans.badge}  ${trans.text}`;
-        const tw = Math.min(620, ctx.measureText(pillText).width + 36);
-        const tx = (WIDTH - tw) * 0.5;
-        ctx.fillStyle = '#0a1626eb';
+        ctx.font = '600 14px "Microsoft YaHei", sans-serif';
+        const tw = Math.min(440, ctx.measureText(pillText).width + 30);
+        const tx = clamp(695 - tw * 0.5, 476, WIDTH - 348 - tw);
+        ctx.fillStyle = '#241808ee';
         ctx.beginPath();
-        ctx.roundRect(tx, 64, tw, 32, 16);
+        ctx.roundRect(tx, 68, tw, 30, 15);
         ctx.fill();
-        ctx.strokeStyle = trans.accent;
-        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = '#ffcf6b';
+        ctx.lineWidth = 1.4;
         ctx.stroke();
-        label(pillText, WIDTH * 0.5, 80, 15, '#fff5e0', 'center', tw - 24);
+        label(pillText, tx + tw * 0.5, 83, 13.5, '#fff4d2', 'center', tw - 20);
         ctx.restore();
+      } else {
+        const trans = buildTransitionInfo(data, boss, activeIdx);
+        const elapsed = Math.max(0, mediaTime - activeRow.a);
+        if (trans && elapsed < 2.4) {
+          topBannerShown = true;
+          const alpha = clamp(Math.min(elapsed / 0.18, (2.4 - elapsed) / 0.45), 0, 1);
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.font = '600 14.5px "Microsoft YaHei", sans-serif';
+          const pillText = `${trans.badge}  ${trans.text}`;
+          const tw = Math.min(440, ctx.measureText(pillText).width + 30);
+          const tx = clamp(695 - tw * 0.5, 476, WIDTH - 348 - tw);
+          ctx.fillStyle = '#0a1626eb';
+          ctx.beginPath();
+          ctx.roundRect(tx, 68, tw, 30, 15);
+          ctx.fill();
+          ctx.strokeStyle = trans.accent;
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          label(pillText, tx + tw * 0.5, 83, 14, '#fff5e0', 'center', tw - 20);
+          ctx.restore();
+        }
       }
     }
 
@@ -941,7 +1008,8 @@ export function mount(host, {
     lastNow = now;
 
     const mediaTime = Number.isFinite(media?.currentTime) ? media.currentTime : 0;
-    const resolved = resolveBattleTime(data, boss, mode, chapter, mediaTime);
+    const demoOpt = demoData ? { data: demoData, mode: demoMode, split: 0.68 } : null;
+    const resolved = resolveBattleTime(data, boss, mode, chapter, mediaTime, demoOpt);
     const { kind, D, tMs, idx: activeIdx, frac } = resolved;
 
     if (currentStage?.kind !== kind) {
@@ -1030,14 +1098,16 @@ export function mount(host, {
         camDist = 26;
       }
     } else {
-      const desired = computeAutoDirectorView({
-        D,
-        kind: st.kind,
-        tMs,
-        poses,
-        npcGroups: st.npcGroups,
-        radius,
-      });
+      const desired = (st.kind === '演示' && boss.k === 2903)
+        ? compute2903DemoCamera(resolved.demoSlot, resolved.demoFrac, Boolean(demoData?.isMythic), poses)
+        : computeAutoDirectorView({
+          D,
+          kind: st.kind,
+          tMs,
+          poses,
+          npcGroups: st.npcGroups,
+          radius,
+        });
       const jumped = !autoCamReady || activeIdx !== prevActiveIdx || Math.abs(tMs - prevBattleMs) > 6000;
       const blend = jumped ? 1 : 1 - Math.exp(-dt * 4.2);
       autoTarget.set(
@@ -1292,6 +1362,18 @@ export function mount(host, {
     wake(350);
   });
   listen(styleBtn, 'click', () => setStyle(style === 'real3d' ? 'pixel' : 'real3d'));
+  if (demoBtn) {
+    const syncDemoBtn = () => {
+      demoBtn.textContent = demoMode === 'auto' ? '沙盘→实战' : demoMode === 'demo' ? '仅机制沙盘' : '仅实战日志';
+      demoBtn.setAttribute('aria-pressed', String(demoMode !== 'live'));
+    };
+    listen(demoBtn, 'click', () => {
+      demoMode = demoMode === 'auto' ? 'demo' : demoMode === 'demo' ? 'live' : 'auto';
+      autoCamReady = false;
+      syncDemoBtn();
+      wake(350);
+    });
+  }
   if (raidBtn) {
     listen(raidBtn, 'click', () => {
       showRaidFrame = !showRaidFrame;
@@ -1353,8 +1435,12 @@ export function mount(host, {
         : blob;
       data = await new Response(stream).json();
       signal.throwIfAborted();
+      if (demoData && data?.实战?.map) {
+        demoData.map = data.实战.map;
+      }
 
-      const first = resolveBattleTime(data, boss, mode, chapter, media?.currentTime || 0);
+      const demoOpt = demoData ? { data: demoData, mode: demoMode, split: 0.68 } : null;
+      const first = resolveBattleTime(data, boss, mode, chapter, media?.currentTime || 0, demoOpt);
       currentKind = first.kind;
       currentStage = await buildStage(first.kind, first.D);
       populateRaiderSelect(first.D);
@@ -1366,6 +1452,12 @@ export function mount(host, {
       fit();
       renderAt(performance.now());
       wake(600);
+      // 后台预热实战场景，确保从「独立机制沙盘」切入「实战录像印证」时零卡顿瞬间衔接
+      if (demoData && first.kind === '演示' && data.实战 && !stages.has('实战')) {
+        buildStage('实战', data.实战).then(st => {
+          if (!disposed && style === 'real3d') ensureSkin(st, true);
+        }).catch(() => {});
+      }
     } catch (err) {
       if (signal.aborted || disposed) return;
       console.error('12.2 实景 3D 初始化失败:', err);
@@ -1411,6 +1503,7 @@ export function mount(host, {
       mode = nextMode ? 1 : 0;
       chapter = clamp(nextChapter || 0, 0, Math.max(0, (boss.rows?.length || 1) - 1));
       if (cardBtn) cardBtn.hidden = mode === 1;
+      if (demoBtn) demoBtn.hidden = !demoData || mode === 1;
       wake(400);
     },
     navigate() {

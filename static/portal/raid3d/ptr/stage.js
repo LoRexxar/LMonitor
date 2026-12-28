@@ -1354,15 +1354,15 @@ function mechanics(scene,mark){
     const dirAng=Math.atan2(spot.x-boss.x,spot.z-boss.z);
     if(t<a){
      const u=(t-(a-lead))/lead;
-     mark(boss.x,boss.z,26,1,hot,u,t*.001,.055,dirAng,.38+.22*u,1.18);
+     if(D.isDemo)mark(boss.x,boss.z,24,1,hot,u,t*.001,.055,dirAng,.38+.24*u,1.12);
      ring(spot,4.4,green,.94);
      ring(spot,Math.max(.8,4.4*(1-u*.72)),green,.9,2);
      line(boss,spot,green,.26,-1,.14);
     }else{
      const f=(t-a)/Math.max(1,b-a);
-     mark(boss.x,boss.z,28,1,hot,f,t*.001,.065,dirAng,(1-f)*.88,1.22);
+     if(D.isDemo)mark(boss.x,boss.z,26,1,hot,f,t*.001,.065,dirAng,(1-f)*.88,1.15);
      ring(spot,4.4,green,1-f);
-     wave(spot,12,hot,f);
+     wave(spot,D.isDemo?12:8,hot,f);
     }
     continue
    }
@@ -1405,8 +1405,8 @@ function mechanics(scene,mark){
   }
   if(!D.sim){
    if(K===2903){
-    const abortSig=(D.signals||[]).find(s=>s[1]===1306631&&s[3]==='起手');
-    if(abortSig&&t>=abortSig[0]&&t<abortSig[0]+5800){
+    const abortSig=(D.signals||[]).find(s=>s[1]===1306631&&s[3]==='起手'&&t>=s[0]&&t<s[0]+5800);
+    if(abortSig){
      const a0=abortSig[0],sh=a0+4300,tp=D.tanks?.[0]>0?pos(D.tanks[0]):boss;
      if(tp&&!tp.stale){
       if(t<sh){const u=(t-a0)/5000;ring(tp,10,purple,u);ring(tp,10,gold,.85,2);line(boss,tp,purple,.35,-1,.18);}
@@ -1444,15 +1444,15 @@ function mechanics(scene,mark){
      const dirAng=Math.atan2(spot.x-boss.x,spot.z-boss.z);
      if(t<b){
       const u=(t-a)/Math.max(1,b-a);
-      mark(boss.x,boss.z,28,1,hot,u,t*.001,.055,dirAng,.36+.24*u,1.2);
+      if(D.isDemo)mark(boss.x,boss.z,26,1,hot,u,t*.001,.055,dirAng,.36+.24*u,1.14);
       ring(spot,4.8,green,.94);
       ring(spot,Math.max(.8,4.8*(1-u*.72)),green,.9,2);
       line(boss,spot,green,.28,-1,.14);
      }else{
       const f=(t-b)/1200;
-      mark(boss.x,boss.z,30,1,hot,f,t*.001,.065,dirAng,(1-f)*.88,1.24);
+      if(D.isDemo)mark(boss.x,boss.z,28,1,hot,f,t*.001,.065,dirAng,(1-f)*.88,1.18);
       ring(spot,4.8,green,1-f);
-      wave(spot,13,hot,f);
+      wave(spot,D.isDemo?13:9,hot,f);
      }
     }
    }
