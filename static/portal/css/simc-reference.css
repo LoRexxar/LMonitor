@@ -319,18 +319,20 @@ body.simc-reference-page { height: auto; min-height: 100%; overflow-y: visible; 
 .reference-results .reference-dps small { font-size:12px; font-weight:500; color:var(--reference-muted); }
 .reference-results .reference-dps strong { font-size:20px; font-weight:600; }
 .reference-results>p { margin:0; font-size:13px; color:var(--reference-muted); }
-.reference-results .reference-ranking { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; font-size:12px; font-weight:400; color:var(--reference-muted); }
+.reference-results .reference-ranking { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; font-size:12px; font-weight:400; color:var(--reference-muted); }
 .reference-ranking strong { color:var(--reference-text); font-weight:650; }
-.simc-reference .reference-results .simc-ranking-button { display:grid; grid-template-columns:max-content max-content; align-items:baseline; justify-content:start; gap:4px; min-height:44px; padding:4px 0; border:0; border-radius:4px; background:transparent; color:var(--reference-muted); text-decoration:none; line-height:1.4; }
-.reference-results .simc-ranking-overall { --reference-rank-bg:#fff5df; --reference-rank-border:#e4c480; --reference-rank-ink:#80500a; }
-.reference-results .simc-ranking-spec { --reference-rank-bg:#f0ecff; --reference-rank-border:#cec1ef; --reference-rank-ink:#59409b; }
-.portal-theme-dark .reference-results .simc-ranking-overall { --reference-rank-bg:#3b3020; --reference-rank-border:#796039; --reference-rank-ink:#f1c36d; }
-.portal-theme-dark .reference-results .simc-ranking-spec { --reference-rank-bg:#302b47; --reference-rank-border:#665585; --reference-rank-ink:#d1bfff; }
-.reference-results .simc-ranking-label { grid-column:1 / -1; font-size:12px; font-weight:500; }
-.reference-results .simc-ranking-button strong { font-size:20px; font-weight:600; color:var(--reference-rank-ink); }
-.reference-results .simc-ranking-total { font-size:11px; font-weight:400; }
-.simc-reference .reference-results .simc-ranking-button:hover { background:var(--reference-rank-bg); color:var(--reference-rank-ink); text-decoration:underline; text-underline-offset:4px; }
-.reference-results .simc-ranking-button:focus-visible { outline-color:var(--reference-rank-ink); }
+.simc-reference .reference-results .simc-ranking-button { display:grid; grid-template-columns:auto minmax(0, 1fr); align-items:baseline; justify-content:start; justify-items:start; column-gap:4px; row-gap:3px; width:100%; min-height:54px; padding:8px 12px; border:1px solid var(--reference-rank-border); border-radius:8px; background:var(--reference-rank-bg); color:var(--reference-rank-ink); text-decoration:none; line-height:1.35; transition:border-color 150ms ease, background-color 150ms ease; }
+.reference-results .simc-ranking-overall { --reference-rank-bg:var(--wd-accent-soft, rgba(37, 99, 235, 0.08)); --reference-rank-border:rgba(37, 99, 235, 0.24); --reference-rank-ink:var(--wd-accent-ink, #1d4ed8); --reference-rank-label:#475569; }
+.reference-results .simc-ranking-spec { --reference-rank-bg:var(--portal-surface-muted, #f1f5f9); --reference-rank-border:var(--portal-border, #d8e0e8); --reference-rank-ink:var(--portal-text, #0f172a); --reference-rank-label:#64748b; }
+.portal-theme-dark .reference-results .simc-ranking-overall { --reference-rank-bg:rgba(59, 130, 246, 0.14); --reference-rank-border:rgba(96, 165, 250, 0.32); --reference-rank-ink:#93c5fd; --reference-rank-label:#94a3b8; }
+.portal-theme-dark .reference-results .simc-ranking-spec { --reference-rank-bg:rgba(255, 255, 255, 0.04); --reference-rank-border:var(--portal-border, #283344); --reference-rank-ink:#eef2f7; --reference-rank-label:#8293ab; }
+.reference-results .simc-ranking-label { grid-column:1 / -1; display:flex; align-items:center; justify-content:space-between; width:100%; font-size:11px; font-weight:600; color:var(--reference-rank-label); }
+.reference-results .simc-ranking-label::after { content:"↗"; font-size:11px; opacity:0.65; }
+.reference-results .simc-ranking-button strong { font-size:18px; font-weight:700; color:var(--reference-rank-ink); font-variant-numeric:tabular-nums; }
+.reference-results .simc-ranking-total { font-size:11px; font-weight:500; color:var(--reference-muted); font-variant-numeric:tabular-nums; }
+.simc-reference .reference-results .simc-ranking-button:hover { border-color:var(--reference-accent); background:color-mix(in srgb, var(--reference-accent) 12%, var(--reference-surface)); color:var(--reference-rank-ink); text-decoration:none; }
+.simc-reference .reference-results .simc-ranking-button:hover .simc-ranking-label::after { opacity:1; color:var(--reference-accent); }
+.reference-results .simc-ranking-button:focus-visible { outline:2px solid var(--reference-accent); outline-offset:2px; }
 .reference-results .reference-ranking-note { margin-top:12px; font-size:11px; line-height:1.6; }
 @media(max-width:900px) { .reference-results { padding:16px; }.reference-results dl { grid-template-columns:1fr; gap:20px; } }
 @media(max-width:480px) { .reference-results dl>div { padding:12px; }.reference-results dl>div, .reference-results .reference-ranking { column-gap:8px; }.reference-results .reference-dps strong, .reference-results .simc-ranking-button strong { font-size:18px; } }
@@ -350,12 +352,13 @@ body.simc-reference-page { height: auto; min-height: 100%; overflow-y: visible; 
 .reference-hero-options label { border-radius:24px; }
 .reference-hero-options label:has(:checked), .reference-hero-options label:hover { background:var(--reference-tint); border-color:var(--reference-edge); }
 .reference-target { margin-right:9px; }
-.reference-results dl>div { background:linear-gradient(125deg,var(--reference-tint),var(--reference-surface) 65%); }
+.reference-results dl>div { background:var(--reference-surface); }
 .reference-results .reference-dps strong { font-size:clamp(18px,1.75vw,24px); font-weight:750; font-variant-numeric:tabular-nums; }
-.reference-results .reference-ranking { gap:6px; }
+.reference-results .reference-ranking { gap:10px; }
 .simc-reference .reference-results .simc-ranking-button {
+    width:100%;
     background:var(--reference-rank-bg); border:1px solid var(--reference-rank-border);
-    border-radius:12px; padding:6px 3px; justify-content:center; color:var(--reference-rank-ink);
+    border-radius:8px; padding:8px 12px; justify-content:start; color:var(--reference-rank-ink);
 }
 .reference-sections a { transition:background-color .16s,color .16s; }
 .reference-sections a[aria-selected="true"] { color:var(--reference-accent); background:var(--reference-tint); box-shadow:inset 0 -3px currentColor; }

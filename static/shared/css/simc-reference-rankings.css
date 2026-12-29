@@ -24,6 +24,18 @@
 .ranking-empty a { color:var(--rank-accent); text-decoration:underline; text-underline-offset:4px; }
 :is(.simc-reference,.reference-admin) .simc-ranking-button { display:inline-block; width:fit-content; min-height:30px; padding:3px 0; border:0; border-radius:2px; background:transparent; color:var(--rank-ink); font:inherit; text-decoration:underline; text-decoration-color:var(--rank-line); text-underline-offset:4px; cursor:pointer; white-space:nowrap; }
 :is(.simc-reference,.reference-admin) .simc-ranking-button:hover { color:var(--rank-accent); background:transparent; text-decoration-color:currentColor; }
+.simc-reference .reference-results .simc-ranking-button {
+    display:grid; width:100%; min-height:54px; padding:8px 12px;
+    border:1px solid var(--reference-rank-border); border-radius:8px;
+    background:var(--reference-rank-bg); color:var(--reference-rank-ink);
+    text-decoration:none;
+}
+.simc-reference .reference-results .simc-ranking-button:hover {
+    border-color:var(--reference-accent);
+    background:color-mix(in srgb, var(--reference-accent) 12%, var(--reference-surface));
+    color:var(--reference-rank-ink);
+    text-decoration:none;
+}
 .ranking-back { display:inline-block; margin-bottom:22px; color:var(--rank-muted); font-size:13px; text-decoration:underline; text-underline-offset:4px; }
 .ranking-page-heading { margin-bottom:26px; }
 .ranking-page-heading p { margin-top:8px; color:var(--rank-muted); }

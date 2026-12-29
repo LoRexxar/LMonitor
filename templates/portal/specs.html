@@ -8,7 +8,7 @@
     <title>全职业数据 - 魔兽世界每日节奏</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="{% static 'portal/js/portal-theme.js' %}?v=shared-header3"></script>
-    <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261229_wd2">
+    <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261230_wd5">
     <link rel="stylesheet" href="{% static 'shared/css/wowdaily-design-system.css' %}?v=wd2">
 </head>
 <body class="portal-bg font-sans">
@@ -24,9 +24,9 @@
         </header>
         <div id="spec-class-grid" class="wd-spec-grid">
             {% for cls in classes %}
-            <section class="wd-spec-class-card">
-                <div class="wd-spec-class-head" style="--cls-color: {{ cls.color }}">
-                    <img src="{{ cls.icon|published_image_url }}" alt="{{ cls.name }}" width="24" height="24" loading="lazy">
+            <section class="wd-spec-class-card" data-class="{{ cls.key }}" style="--cls-color: {{ cls.color }}">
+                <div class="wd-spec-class-head">
+                    <img src="{{ cls.icon|published_image_url }}" alt="{{ cls.name }}" width="26" height="26" loading="lazy">
                     <span class="wd-spec-class-name">{{ cls.name }}</span>
                 </div>
                 <div class="wd-spec-list">
