@@ -3502,8 +3502,7 @@ function simcSelectedPreparedProfile() {
 
 function simcSelectedUsePtr() {
     const option = document.getElementById('simc-sim-profile-select')?.selectedOptions?.[0];
-    return simcSelectedPreparedProfile() || (window.SimcCastPage?.active === true
-        && option?.dataset.ptr === '1' && option.dataset.spec === simcResolvedCanonicalSpec);
+    return simcSelectedPreparedProfile() || (option?.dataset.ptr === '1' && option.dataset.spec === simcResolvedCanonicalSpec);
 }
 
 function syncSimcHomeSubmitState() {
@@ -3683,9 +3682,8 @@ async function loadSimcAplCandidates(spec, control = null) {
     const isCurrent = () => generation === simcAplCandidateGeneration && isCurrentSimcResourceControl(control)
         && spec === simcResolvedCanonicalSpec && prepared === simcSelectedPreparedProfile() && usePtr === simcSelectedUsePtr();
     try {
-        const query = new URLSearchParams({ spec });
-        const opener = window.SimcCastPage?.active;
-        if (opener) query.set('opener', '1');
+        // 普通模拟和起手调试共用手选模式，未传参数的 API 仍严格要求唯一默认。
+        const query = new URLSearchParams({ spec, opener: '1' });
         container.dataset.prepared = prepared ? '1' : '0';
         container.dataset.ptr = usePtr ? '1' : '0';
         if (usePtr) query.set('use_ptr', '1');
@@ -3700,7 +3698,7 @@ async function loadSimcAplCandidates(spec, control = null) {
         const rows = Array.isArray(payload.data) ? payload.data : [];
         simcResolvedBaseTemplateId = Number(payload.default_template_id) || 0;
         const defaults = rows.filter(row => row.is_default === true);
-        const manual = opener && payload.default_apl_id === null && defaults.length === 0;
+        const manual = payload.default_apl_id === null && defaults.length === 0;
         if ((!manual && defaults.length !== 1) || !simcResolvedBaseTemplateId) throw new Error('后端未返回唯一默认 APL 和基础模板');
         const selectedAplId = rows.some(row => String(row.id) === simcPendingAplId)
             ? simcPendingAplId
@@ -3712,10 +3710,7 @@ async function loadSimcAplCandidates(spec, control = null) {
                 simc_upstream: 'SimC 正式服', simc_builtin: 'SimC 内置',
                 simc_upstream_ptr: 'SimC PTR', ptr_prepared: 'PTR 预设',
             }[row.source] || '系统维护');
-            const label = opener ? name + ' · ' + source + ' #' + row.id
-                : ['simc_upstream', 'simc_builtin'].includes(row.source)
-                ? `${name} · SimC`
-                : name;
+            const label = name + ' · ' + source + ' #' + row.id;
             return `<option value="${Number(row.id) || ''}" ${String(row.id) === selectedAplId ? 'selected' : ''}>${escapeHtml(label)}</option>`;
         }).join('') : '<option value="">当前 Profile 专精没有可选 APL</option>';
         if (manual && !rows.length) {
