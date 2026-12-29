@@ -3382,6 +3382,7 @@ async function startSimcSimulationFromResource({ profileId = 0, aplId = 0, spec 
         const aplSelect = document.getElementById('simc-sim-apl-list');
         if (aplSelect && Array.from(aplSelect.options).some(option => option.value === simcPendingAplId)) {
             aplSelect.value = simcPendingAplId;
+            groupPlannerApls(aplSelect,aplSelect.value);
             simcPendingAplId = '';
         }
     }
@@ -3440,6 +3441,8 @@ function clearSimcResolvedResources() {
     if (apl) {
         apl.disabled = true;
         delete apl.dataset.empty;
+        const more = document.getElementById('cast-apl-more');
+        if (more) more.hidden = true;
         apl.innerHTML = '<option value="">请先完成来源预检以加载 APL</option>';
         if (window.SimcCastPage?.active) window.SimcCastPlan?.bind('', false);
     }
@@ -3601,6 +3604,7 @@ function clearSimcBranchLabel() {
 function groupPlannerApls(select, preferred, verified=false) {
     if (!window.SimcCastPage?.active || !select.options.length) return;
     const selected = select.value;
+    const more = document.getElementById('cast-apl-more');
     const groups = new Map();
     const prompt = [];
     for (const option of Array.from(select.options)) {
@@ -3614,6 +3618,19 @@ function groupPlannerApls(select, preferred, verified=false) {
         Number(b.label.startsWith('当前')) - Number(a.label.startsWith('当前')));
     select.replaceChildren(...prompt, ...ordered);
     select.value = selected;
+    // 未选时保留同服的系统候选；没有明确优先项时完整展示，绝不代选。
+    const options = Array.from(select.options).filter(option => option.value);
+    const keep = options.filter(option => selected ? option.selected : option.dataset.primary === '1');
+    const extra = keep.length ? options.filter(option => !keep.includes(option)) : [];
+    const toggle = expanded => {
+        for (const option of options) option.hidden = !expanded && extra.includes(option);
+        for (const group of ordered) group.hidden = Array.from(group.children).every(option => option.hidden);
+        more.hidden = !extra.length;
+        more.setAttribute('aria-expanded',String(expanded));
+        more.textContent = expanded ? '收起备选' : '显示更多循环（'+extra.length+'）';
+    };
+    more.onclick = () => toggle(more.getAttribute('aria-expanded') !== 'true');
+    toggle(false);
 }
 
 async function switchTalentBranch(select) {
@@ -3778,6 +3795,8 @@ async function loadSimcAplCandidates(spec, control = null) {
     const usePtr = simcSelectedUsePtr();
     delete container.dataset.empty;
     delete container.dataset.manual;
+    const more = document.getElementById('cast-apl-more');
+    if (more) more.hidden = true;
     simcResolvedBaseTemplateId = 0;
     container.disabled = true;
     syncSimcHomeSubmitState();
@@ -3819,7 +3838,8 @@ async function loadSimcAplCandidates(spec, control = null) {
                 simc_upstream_ptr: 'SimC PTR', ptr_prepared: 'PTR 预设',
             }[row.source] || '系统维护');
             const label = name + ' · ' + source + ' #' + row.id;
-            return `<option data-source="${escapeHtml(source)}" value="${Number(row.id) || ''}" ${String(row.id) === selectedAplId ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+            const primary = row.is_system && (!usePtr || row.source === (prepared ? 'ptr_prepared' : 'simc_upstream_ptr'));
+            return `<option data-primary="${primary ? '1' : '0'}" data-source="${escapeHtml(source)}" value="${Number(row.id) || ''}" ${String(row.id) === selectedAplId ? 'selected' : ''}>${escapeHtml(label)}</option>`;
         }).join('') : '<option value="">当前 Profile 专精没有可选 APL</option>';
         if (manual && !rows.length) {
             container.dataset.empty = (usePtr ? 'PTR' : '正式服') + '暂无可用 APL，请切换角色或专精';
@@ -4705,6 +4725,7 @@ async function hydrateSimcRerunDependencies(form, taskId, specReady) {
     const params = form.simulation_params || {};
     window.SimcCastPlan?.bind(simcResolvedCanonicalSpec, simcSelectedUsePtr(), params.cast_plan || null);
     setSimcRerunValue('simc-sim-apl-list', form.apl_id);
+    groupPlannerApls(document.getElementById('simc-sim-apl-list'),form.apl_id);
     setSimcRerunValue('simc-sim-talent-string', form.talent_string_id);
     setSimcRerunValue('simc-sim-backend', form.backend_id);
     const classRaidBuff = document.getElementById('simc-sim-use-class-raid-buff');

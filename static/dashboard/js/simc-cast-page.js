@@ -59,9 +59,9 @@
             return;
         }
         message();
-        if (next === 2 && !validate()) return;
+        if (next === 2 && !validate(true)) return;
         if (next===2) status('');
-        if (next === 3 && !ids.length) {
+        if (next === 3 && (blocked || !ids.length)) {
             message(blocked ? '当前账号没有历史任务查看权限。' : '还没有模拟记录。请先试跑默认 APL，或完成编排后发起模拟。');
             return;
         }
@@ -96,8 +96,8 @@
         input.scrollIntoView({block:'center'});
         return false;
     }
-    function validate() {
-        if (blocked || panel.dataset.matching) return false;
+    function validate(editing=false) {
+        if ((blocked && !editing) || panel.dataset.matching) return false;
         clearIssue();
         const source=capture().source;
         if (source.type==='specified_spec') {
@@ -139,7 +139,7 @@
         el('source').textContent = empty || (!field('apl-list').disabled ? label('apl-list') : '选择角色后加载专精技能');
         el('context').textContent = [label('spec'), label('profile-select'), label('talent-string')].filter(Boolean).join(' · ');
         el('scenario').textContent = value('time')+' 秒 · '+value('target-count')+' 目标 · '+el('end').selectedOptions[0].text;
-        field('submit-btn').textContent = simcHomeSubmissionPending || posting ? '正在提交…' : ids.length ? '按当前编排再跑' : '模拟这套序列';
+        field('submit-btn').textContent = blocked ? '仅练习 · 不可提交' : simcHomeSubmissionPending || posting ? '正在提交…' : ids.length ? '按当前编排再跑' : '模拟这套序列';
     }
     function capture() {
         const type = panel.querySelector('[name="simc-sim-player-source"]:checked')?.value;
@@ -412,7 +412,7 @@
         step(3);
     }
     async function again(id) {
-        if (busy() || simcHomeSubmissionPending) return;
+        if (blocked || busy() || simcHomeSubmissionPending) return;
         posting = true;
         syncSimcHomeSubmitState(); summary();
         status('正在按 #'+id+' 的冻结版本新建任务…');
@@ -501,7 +501,7 @@
         panel.addEventListener('change',summary);
         document.addEventListener('visibilitychange',()=>{ if (document.hidden) saveDraft(); });
         window.addEventListener('pagehide',saveDraft);
-        ids=(read('ids') || []).filter(Number.isSafeInteger).slice(0,10);
+        ids=blocked ? [] : (read('ids') || []).filter(Number.isSafeInteger).slice(0,10);
         if (!ids.includes(pinned)) pinned=0;
         selected=ids.includes(read('selected')) ? read('selected') : ids[0];
         draw();
@@ -509,6 +509,11 @@
         locked(async()=>{
             const target=history.state?.owner===panel.dataset.castOwner ? history.state.phase : read('phase') || 1;
             await catalogs;
+            if (blocked && new URLSearchParams(location.search).has('simc_rerun_task')) {
+                history.replaceState(null,'',location.pathname);
+                message('当前账号没有历史任务查看权限，无法导入历史方案。');
+                return;
+            }
             if (new URLSearchParams(location.search).has('simc_rerun_task')) {
                 const saved=read('draft');
                 if (saved?.plan?.steps?.length && !confirm('历史方案会替换当前草稿，继续载入吗？')) {

@@ -293,6 +293,20 @@
         .simc-apl-table .simc-apl-actions-col { width: 19%; }
         .simc-apl-name { color: #0f172a; font-weight: 800; line-height: 1.4; overflow-wrap: anywhere; }
         .simc-apl-scope-value { color: #0f172a; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: .76rem; font-weight: 700; overflow-wrap: anywhere; }
+        .apl-shelf { margin: .55rem 0; border: 1px solid #8594b53d; border-radius: .85rem; }
+        .apl-shelf summary { padding: .72rem .85rem; font-size: .88rem; font-weight: 650; cursor: pointer; }
+        .apl-shelf summary span { float:right; font-weight: 500; opacity:.8; }
+        .apl-shelf summary:hover { background: #738bc311; }
+        #simc-apl-branch { min-height:40px; }
+        #simc-unified-apl-list .simc-template-badge { white-space:normal; }
+        @media(max-width:760px) {
+            #simc-unified-apl-list :is(.simc-apl-table,tbody,tr,td) { display:block; width:100%; min-width:0; }
+            #simc-unified-apl-list thead { display:none; }
+            #simc-unified-apl-list tr { padding:.7rem; border-bottom:1px solid #8397b433; }
+            #simc-unified-apl-list .simc-apl-table td { padding:.18rem; border:0; }
+            #simc-unified-apl-list .simc-apl-table td:nth-child(n+2):nth-child(-n+5) { display:inline-block; width:auto; }
+            #simc-unified-apl-list .simc-apl-row-actions { justify-content:flex-start; }
+        }
         .simc-apl-row-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .2rem; }
         .simc-template-detail-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
         .simc-template-detail-meta > div { border: 1px solid #e2e8f0; border-radius: .75rem; background: #f8fafc; padding: .65rem .75rem; }
@@ -559,7 +573,7 @@
     <script src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover" defer></script>
     <script src="{% static 'portal/js/talent_tree_thumbnail.js' %}?v=tooltip-20261225" defer></script>
 <script src="{% static 'dashboard/js/simc_skill_query.js' %}?v=20261210_ptr_names" defer></script>
-<script src="{% static 'dashboard/js/main.js' %}?v=planner8" defer></script>
+<script src="{% static 'dashboard/js/main.js' %}?v=planner9" defer></script>
     {% if 'content.class-guides' in dashboard_permissions or 'tools.wow-localization' in dashboard_permissions %}
     <link rel="stylesheet" href="{% static 'dashboard/css/class_guides.css' %}?v=20260908_shared_localization">
     <script src="{% static 'dashboard/js/guide_management.js' %}?v=20260909_tag_disclaimers" defer></script>
@@ -607,8 +621,8 @@
     <script src="{% static 'dashboard/js/simc-result-report.js' %}?v=report-20261226d" defer></script>
     <link rel="stylesheet" href="{% static 'dashboard/css/simc-cast-plan.css' %}?v=planner8">
     <script src="{% static 'dashboard/js/simc-cast-plan.js' %}?v=planner8" defer></script>
-    <script src="{% static 'dashboard/js/simc-cast-page.js' %}?v=planner8" defer></script>
-    <script src="{% static 'dashboard/js/simc-workbench.js' %}?v=cast-1229b" defer></script>
+    <script src="{% static 'dashboard/js/simc-cast-page.js' %}?v=planner9" defer></script>
+    <script src="{% static 'dashboard/js/simc-workbench.js' %}?v=apl9" defer></script>
     <script src="{% static 'dashboard/js/simc-reference-editor.js' %}?v=20261111_connected" defer></script>
     <link rel="stylesheet" href="{% static 'dashboard/css/simc-reference-workflow.css' %}?v=20261111_connected">
     <script src="{% static 'dashboard/js/simc-benchmark-dashboard.js' %}?v=ptr-plan-1228" defer></script>
@@ -1701,15 +1715,17 @@
                         <div class="simc-workbench-panel hidden" id="simc-workbench-apl-panel" data-simc-panel="apl">
                             <section class="rounded-2xl border bg-white p-5">
                                 <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                                    <div><h3 class="text-xl font-bold">APL 资源库</h3><p class="mt-1 text-sm text-slate-500">统一查看系统与个人 APL；职业和专精独立展示，正文按需在浮窗中加载。</p></div>
+                                    <div><h3 class="text-xl font-bold">APL 资源库</h3><p class="mt-1 text-sm text-slate-500">优先展示可选循环。共用项可在两服选择，实际兼容性以提交校验为准。</p></div>
                                     <button data-inline-create="apl-storage" class="self-start rounded-lg bg-blue-600 px-3 py-2 text-sm text-white"><i class="fas fa-plus mr-1"></i>新增 APL</button>
                                 </div>
                                 <div class="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                                    <div class="flex w-full flex-col gap-2 sm:max-w-2xl sm:flex-row">
-                                        <label class="relative block min-w-0 flex-1"><span class="sr-only">搜索 APL</span><i class="fas fa-search pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400"></i><input type="search" id="simc-apl-search" autocomplete="off" placeholder="搜索名称、职业或专精" class="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"></label>
-                                        <label class="block sm:w-56"><span class="sr-only">按专精筛选</span><select id="simc-apl-spec-filter" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"><option value="">全部专精</option></select></label>
+                                    <div class="flex w-full flex-wrap gap-2">
+                                        <label class="relative block min-w-0 w-full sm:flex-1"><span class="sr-only">搜索 APL</span><i class="fas fa-search pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400"></i><input type="search" id="simc-apl-search" autocomplete="off" placeholder="名称、专精、来源或 #编号" class="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"></label>
+                                        <select id="simc-apl-branch" aria-label="游戏分支" class="rounded-lg border bg-white px-2 text-sm"><option value="">全部版本</option><option value="live">正式服</option><option value="ptr">PTR</option><option value="shared">仅共用</option></select>
+                                        <label class="flex-1 min-w-0 sm:max-w-56"><span class="sr-only">按专精筛选</span><select id="simc-apl-spec-filter" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"><option value="">全部专精</option></select></label>
+                                        <button type="button" id="simc-apl-clear" class="px-2 text-sm text-blue-700">清除</button>
                                     </div>
-                                    <p class="text-xs text-slate-500" data-apl-list-summary aria-live="polite">正在加载 APL…</p>
+                                    <p class="text-xs text-slate-500 shrink-0" data-apl-list-summary aria-live="polite">正在加载 APL…</p>
                                 </div>
                                 <div id="simc-unified-apl-list" class="mt-4"></div>
                             </section>
