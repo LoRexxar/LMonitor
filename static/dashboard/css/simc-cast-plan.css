@@ -97,8 +97,8 @@
  .cp-scroll {overscroll-behavior-y:auto}
 }
 
-.opener-page {background:#f4f7fb;color:#172943}
-#openers {max-width:1440px;margin:auto;padding:20px 4vw 80px}
+.dashboard-page[data-dashboard-page="openers"] .main-content {padding:clamp(8px,1.6vw,24px)}
+#openers {max-width:1440px;margin:auto;min-width:0;padding-bottom:48px;color:var(--dashboard-text)}
 #openers nav {font-size:14px;color:#4b6482}
 #openers h1 {font-size:28px;font-weight:750;letter-spacing:-1px}
 #openers .op-start {padding:15px 20px;background:#e7f0ff;border-radius:14px;margin:14px 0}
@@ -117,22 +117,17 @@
 #openers #cast-config>summary {background:white;border-radius:10px;padding:14px;cursor:pointer}
 #openers [aria-current] {color:#245ac6}
 @media(max-width:650px){
- #openers {padding:12px 8px 80px}
+ #openers {padding:0 0 32px}
  #openers .op-event {font-size:12px;gap:5px}
  #openers .op-event .cp-icon {width:25px;height:25px}
  #openers .op-start {padding:12px}
  #openers .op-score {font-size:14px}
 }
 
-#openers :is(#cast-editor,#cast-results,#cast-status) {scroll-margin-top:76px}
-@media(max-width:700px){
- #openers :is(#cast-editor,#cast-results,#cast-status) {scroll-margin-top:146px}
-}
 
 .op-title {display:flex;align-items:center;flex-wrap:wrap;gap:14px;margin:6px 0 14px}
 .op-title h1 {margin-right:auto}
 .op-title a {font-size:14px;font-weight:600;color:#2158b0}
-#cast-base {scroll-margin-top:180px}
 #openers #cast-config .grid {min-width:0}
 @media(max-width:600px){#openers .op-title h1 {width:100%}}
 
@@ -184,3 +179,18 @@
  #openers .op-start>div {flex:1;min-width:100px;font-size:12px}
  #openers #cast-base {padding:8px 12px}
 }
+
+/* 起手页复用后台明暗主题，保留对照差异和选中态的语义色。 */
+html[data-dashboard-theme=dark] #openers {--op-blue:#a8cdff;--op-highlight:#243d60}
+html[data-dashboard-theme=dark] #openers :is(.cp,#cast-config,#cast-editor,#cast-results,#cast-context,.cp-report details) {color:var(--dashboard-text);border-color:var(--dashboard-border)}
+html[data-dashboard-theme=dark] #openers :is(#cast-config,#cast-config>summary,#cast-editor,#cast-results,.cp-report li,.cp button:where(:not(#cast-base,[data-act=load],[aria-pressed=true]))) {background:var(--dashboard-surface);color:var(--dashboard-text);border-color:var(--dashboard-border)}
+html[data-dashboard-theme=dark] #openers :is(#cast-config>div.grid>div:first-child>div,#op-combat,.cp-notes,.cp-report,.op-strip>div,.cp-step:hover,#simc-sim-combat-advanced,#op-summary>div,label:has([data-simc-player-source]):not(:has(:checked))) {background:var(--dashboard-surface-muted);color:var(--dashboard-text);border-color:var(--dashboard-border)}
+html[data-dashboard-theme=dark] #openers :is(.op-start,.op-score,#cast-rounds button[aria-pressed=true]) {color:var(--op-blue);background:var(--op-highlight);border-color:#648acd}
+html[data-dashboard-theme=dark] #openers :is(#simc-sim-combat-advanced>summary,nav,.cp small,.cp p,.op-sample p,.op-comparison>p) {color:var(--dashboard-muted)}
+html[data-dashboard-theme=dark] #openers :is(a,[aria-current],#op-summary summary,#cast-feedback,.cp-report b,#cast-pool b) {color:var(--op-blue)}
+html[data-dashboard-theme=dark] #openers .op-hit {background:#533c15;color:#ffdf96}
+html[data-dashboard-theme=dark] #openers .op-hit small {color:#ffeac6}
+html[data-dashboard-theme=dark] #openers :is(.cp-error,#cast-feedback.cp-error,.cp-step.cp-invalid) {color:#ffc7b0;background:#562c24}
+html[data-dashboard-theme=dark] #openers #cast-launch {color:white}
+#openers :is(#cast-results,#cast-editor,#cast-status,#cast-base) {scroll-margin-top:12px}
+html[data-dashboard-theme=dark] #openers #cast-config label:has([data-simc-player-source]:checked) {background:var(--op-highlight)!important;border-color:#648acd!important}

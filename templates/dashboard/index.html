@@ -949,7 +949,7 @@
                     {% endif %}
                     {% if 'simc.workflow' in dashboard_permissions or 'simc.history' in dashboard_permissions or 'simc.advanced' in dashboard_permissions or 'simc.skill-damage' in dashboard_permissions or 'simc.benchmarks' in dashboard_permissions %}
                     {% if 'simc.workflow' in dashboard_permissions %}
-                    <li class="nav-item" data-section="openers" data-dashboard-url="/dashboard/openers/"><a href="/dashboard/openers/" class="flex items-center gap-3 px-4 py-3"><i class="fas fa-stopwatch"></i>起手调试</a></li>
+                    <li class="nav-item" data-section="openers" data-dashboard-url="/dashboard/openers/"><a href="/dashboard/openers/" {% if cast_page %}aria-current="page"{% endif %} class="flex items-center gap-3 px-4 py-3"><i class="fas fa-stopwatch"></i>起手调试</a></li>
                     {% endif %}
                     <li class="nav-item has-submenu open" data-section="simc">
                         <a href="#" aria-expanded="true" aria-controls="simc-sidebar-submenu" class="flex items-center px-4 py-3 text-gray-700 rounded-lg hover:bg-blue-50 hover:text-blue-600 transition-colors duration-200">

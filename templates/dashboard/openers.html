@@ -1,26 +1,17 @@
+{% extends "dashboard/index.html" %}
 {% load static %}
-<!doctype html>
-<html lang="zh-CN" data-system-theme>
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="csrf-token" content="{{ csrf_token }}">
-<title>起手调试 · WowDaily</title>
-{% include 'shared/_site_images.html' %}
-{% include 'dashboard/_navigation_assets.html' %}
-<script src="https://cdn.tailwindcss.com" defer></script>
-<link rel="stylesheet" href="{% static 'dashboard/css/simc-cast-plan.css' %}?v=page3">
+
+{% block dashboard_extra_head %}
+<link rel="stylesheet" href="{% static 'dashboard/css/simc-cast-plan.css' %}?v=frame1">
 <script src="{% static 'dashboard/js/main.js' %}?v=cast-page3" defer></script>
 <script src="{% static 'dashboard/js/simc-cast-plan.js' %}?v=page3" defer></script>
 <script src="{% static 'dashboard/js/simc-cast-page.js' %}?v=page3" defer></script>
-</head>
-<body class="opener-page">
-{% include 'dashboard/topbar.html' %}
-{{ dashboard_permissions|json_script:"dashboard-permissions-data" }}
-<div id="toast-root"></div>
+{% endblock %}
+
+{% block dashboard_content %}
 <main id="openers">
 <nav><a href="/dashboard/">游戏工具</a>　/　<strong aria-current="page">起手调试</strong></nav>
 <header class="op-title"><h1>起手调试</h1><a href="#cast-base">默认循环试跑 ↓</a><a href="#cast-editor">编排 ↓</a><a href="#cast-results">对照 ↓</a></header>
 {% include "dashboard/_simc_launch.html" %}
 </main>
-</body></html>
+{% endblock %}
