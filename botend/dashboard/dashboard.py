@@ -479,7 +479,7 @@ class DashboardView(View):
             context['dashboard_default_section'] = section or 'dashboard-home'
             context['cast_page'] = opener
             if opener:
-                context.update(page_name='openers', dashboard_default_section='openers', title='起手调试 · WowDaily')
+                context.update(page_name='openers', dashboard_default_section='openers', title='模拟技能编排器 · WowDaily')
             response = render(request, 'dashboard/openers.html' if opener else 'dashboard/index.html', context)
             response['Cache-Control'] = 'private, no-store'
             response['X-Robots-Tag'] = 'noindex, nofollow'

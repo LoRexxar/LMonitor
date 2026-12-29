@@ -2299,6 +2299,48 @@ class SimcTalentStringAPIView(DashboardPermissionRequiredMixin, View):
             return JsonResponse({'success': False, 'error': '请求数据无效'}, status=400)
 
 
+def _match_planner_talent(request, rows, spec, ptr):
+    """仅从本次授权候选里解析原 ID，不按英雄树或名称代选。"""
+    from botend.services.simc_task_service import _load_resources
+    try:
+        pk = int(request.GET['match'])
+        backend_id = int(request.GET['backend'])
+        current = int(request.GET.get('profile') or 0)
+    except (ValueError, KeyError):
+        return JsonResponse({'success': False, 'error': '请选择有效的角色、天赋和后端。'})
+    talent = next((item for item in rows if item.pk == pk), None)
+    if not talent or not spec:
+        return JsonResponse({'success': False, 'error': '该天赋已不可选，请刷新后重试。'})
+    cls = spec.split('_')[0]
+    profiles = SimcProfile.objects.filter(
+        models.Q(user_id=request.user.id) | models.Q(user_id=None, source__in=SimcProfile.VISIBLE_SYSTEM_PRESET_SOURCES),
+        spec=spec, is_active=True, use_ptr=ptr,
+    )
+    allowed = _list_selectable_apl_for_spec(spec, cls, owner_user_id=request.user.id, use_ptr=ptr, opener=True)
+    apl = next((item for item in allowed if item['id'] == talent.default_apl_id), None)
+    if ptr and talent.default_apl_id and not apl and (talent.system_key or '').startswith(talent.PTR_PREPARED_PREFIX):
+        return JsonResponse({'success': False, 'error': '该 PTR 预设的原循环已不可选，请更换天赋。'})
+    prepared = bool(apl and apl['source'] == SimcApl.SOURCE_PTR_PREPARED)
+    choices = sorted((p for p in profiles if not p.is_ptr_reference), key=lambda p: (
+        (p.source == SimcProfile.SOURCE_PTR_PREPARED) != prepared, p.pk != current, p.user_id is not None, p.pk))
+    for profile in choices:
+        if prepared and profile.source != SimcProfile.SOURCE_PTR_PREPARED:
+            continue
+        try:
+            default, template = _resolve_home_creation_defaults(
+                spec, cls, request.user.id, use_ptr=ptr, prepared=profile.source == SimcProfile.SOURCE_PTR_PREPARED,
+                explicit_choice=True)
+            apl_id = apl['id'] if apl else (default.pk if default else None)
+            if apl_id:
+                _load_resources(request.user.id, profile.pk, template.pk, apl_id, backend_id, talent_string_id=pk)
+            elif profile.source == SimcProfile.SOURCE_PTR_PREPARED:
+                continue
+        except (TaskCreationError, ValueError):
+            continue
+        return JsonResponse({'success': True, 'profile': profile.pk, 'apl': apl_id})
+    return JsonResponse({'success': False, 'error': '找不到与该天赋及后端兼容的同服角色和循环，请更换配置。'})
+
+
 class SimcTalentStringCandidatesAPIView(DashboardPermissionRequiredMixin, View):
     dashboard_permission = 'simc.workflow'
 
@@ -2323,11 +2365,22 @@ class SimcTalentStringCandidatesAPIView(DashboardPermissionRequiredMixin, View):
             rows = [row for row in rows if not plans.invalid_workbench_talent(row)]
             revision = SimcBackendBinary.objects.filter(identifier='production', is_active=True).values_list(
                 'current_version', flat=True).first()
+        if 'match' in request.GET or request.GET.get('planner') == '1':
+            rows = [row for row in rows if row.owner_user_id in (None, request.user.pk) and not row.is_ptr_reference]
+        if 'match' in request.GET:
+            return _match_planner_talent(request, rows, spec, ptr)
         from botend.services.simc_5ed import approved_ids
         rows = plans.workbench_choices(apply_talent_display_names(rows), ptr=ptr, revision=revision,
                                        approved=approved_ids(revision) if ptr else (),
                                        version=plans.current_version() if ptr else None)
-        return JsonResponse({'success': True, 'data': [{
+        extra = {}
+        if request.GET.get('planner') == '1':
+            from botend.services.simc_scene_selection import talent_version
+            try:
+                extra['talent_build'] = talent_version(ptr).current_build
+            except ValueError:
+                extra['talent_build'] = ''
+        return JsonResponse({'success': True, **extra, 'data': [{
             **({'alias_ids': row.alias_ids} if getattr(row, 'alias_ids', None) else {}),
             'id': row.id, 'name': row.name, 'display_name': row.display_name,
             'spec': row.spec, 'talent': row.talent, 'use_ptr': row.is_ptr,

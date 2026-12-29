@@ -547,7 +547,7 @@
         html[data-dashboard-theme="dark"] #simc-skill-damage select { background-color: #fff !important; border-color: #d6d0c7 !important; color: #292b2f !important; }
 
     </style>
-    <script src="{% static 'dashboard/js/sidebar.js' %}?v=opener1" defer></script>
+    <script src="{% static 'dashboard/js/sidebar.js' %}?v=planner7" defer></script>
     {% if ptr_recovery_url %}<script>history.replaceState(null, '', '{{ ptr_recovery_url|escapejs }}');</script>{% endif %}
     {% block dashboard_extra_head %}{% endblock %}
     {{ dashboard_permissions|json_script:"dashboard-permissions-data" }}
@@ -559,7 +559,7 @@
     <script src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover" defer></script>
     <script src="{% static 'portal/js/talent_tree_thumbnail.js' %}?v=tooltip-20261225" defer></script>
 <script src="{% static 'dashboard/js/simc_skill_query.js' %}?v=20261210_ptr_names" defer></script>
-<script src="{% static 'dashboard/js/main.js' %}?v=cast-page6" defer></script>
+<script src="{% static 'dashboard/js/main.js' %}?v=planner7" defer></script>
     {% if 'content.class-guides' in dashboard_permissions or 'tools.wow-localization' in dashboard_permissions %}
     <link rel="stylesheet" href="{% static 'dashboard/css/class_guides.css' %}?v=20260908_shared_localization">
     <script src="{% static 'dashboard/js/guide_management.js' %}?v=20260909_tag_disclaimers" defer></script>
@@ -605,9 +605,9 @@
     <script src="{% static 'dashboard/js/player-analysis-management.js' %}?v=20261117_tags_after_list" defer></script>
     {% endif %}
     <script src="{% static 'dashboard/js/simc-result-report.js' %}?v=report-20261226d" defer></script>
-    <link rel="stylesheet" href="{% static 'dashboard/css/simc-cast-plan.css' %}?v=page3">
-    <script src="{% static 'dashboard/js/simc-cast-plan.js' %}?v=page6" defer></script>
-    <script src="{% static 'dashboard/js/simc-cast-page.js' %}?v=page6" defer></script>
+    <link rel="stylesheet" href="{% static 'dashboard/css/simc-cast-plan.css' %}?v=planner7">
+    <script src="{% static 'dashboard/js/simc-cast-plan.js' %}?v=planner7" defer></script>
+    <script src="{% static 'dashboard/js/simc-cast-page.js' %}?v=planner7" defer></script>
     <script src="{% static 'dashboard/js/simc-workbench.js' %}?v=cast-1229b" defer></script>
     <script src="{% static 'dashboard/js/simc-reference-editor.js' %}?v=20261111_connected" defer></script>
     <link rel="stylesheet" href="{% static 'dashboard/css/simc-reference-workflow.css' %}?v=20261111_connected">
@@ -948,9 +948,6 @@
                     </li>
                     {% endif %}
                     {% if 'simc.workflow' in dashboard_permissions or 'simc.history' in dashboard_permissions or 'simc.advanced' in dashboard_permissions or 'simc.skill-damage' in dashboard_permissions or 'simc.benchmarks' in dashboard_permissions %}
-                    {% if 'simc.workflow' in dashboard_permissions %}
-                    <li class="nav-item" data-section="openers" data-dashboard-url="/dashboard/openers/"><a href="/dashboard/openers/" {% if cast_page %}aria-current="page"{% endif %} class="flex items-center gap-3 px-4 py-3"><i class="fas fa-stopwatch"></i>起手调试</a></li>
-                    {% endif %}
                     <li class="nav-item has-submenu open" data-section="simc">
                         <a href="#" aria-expanded="true" aria-controls="simc-sidebar-submenu" class="flex items-center px-4 py-3 text-gray-700 rounded-lg hover:bg-blue-50 hover:text-blue-600 transition-colors duration-200">
                             <i class="fas fa-microchip mr-3"></i>
@@ -963,6 +960,11 @@
                                 <a href="#" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100 hover:text-gray-800 transition-colors duration-200">
                                     <i class="fas fa-project-diagram mr-2 text-xs"></i>
                                     模拟工作流
+                                </a>
+                            </li>
+                            <li class="submenu-item" data-dashboard-section="openers" data-dashboard-url="/dashboard/openers/">
+                                <a href="/dashboard/openers/" {% if cast_page %}aria-current="page"{% endif %} class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100">
+                                    <i class="fas fa-stopwatch mr-2 text-xs"></i>模拟技能编排器
                                 </a>
                             </li>
                             {% endif %}

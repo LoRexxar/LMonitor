@@ -3536,24 +3536,46 @@ async function loadSimcTalentStringCandidates(spec, { force = false } = {}) {
     syncSimcHomeSubmitState();
     request.promise = (async () => {
         try {
-            const query = new URLSearchParams({ spec });
-            if (prepared) query.set('use_ptr', '1');
-            const response = await fetch(`/api/simc-talent-string-candidates/?${query}`, { signal: controller.signal });
-            const payload = await response.json();
+            const grouped = document.querySelector('[name="simc-sim-player-source"]:checked')?.value === 'specified_spec';
+            const groups = await Promise.all((grouped ? [false,true] : [prepared]).map(async ptr => {
+                const query = new URLSearchParams({spec,planner:'1',use_ptr:ptr ? '1':'0'});
+                const response = await fetch('/api/simc-talent-string-candidates/?'+query,{signal:controller.signal});
+                const payload = await response.json();
+                if (!response.ok || !payload.success) throw new Error(payload.error || '加载天赋字符串失败');
+                return {ptr,rows:payload.data,build:payload.talent_build};
+            }));
             if (!isCurrent()) return false;
-            if (!response.ok || !payload.success) throw new Error(payload.error || '加载天赋字符串失败');
-            select.innerHTML = '<option value="">请选择天赋字符串</option>' + payload.data.map(item => {
-                const heroTalentNames = Array.isArray(item.hero_talent_names)
-                    ? item.hero_talent_names.filter(Boolean).join('、')
-                    : '';
-                const name = item.display_name || item.name;
-                const label = heroTalentNames && !name.includes(heroTalentNames) ? `${name} · ${heroTalentNames}` : name;
-                const aliases = (item.alias_ids || []).map(id => `<option hidden value="${escapeHtml(id)}">${escapeHtml(label)}</option>`).join('');
-                return `<option value="${escapeHtml(item.id)}">${escapeHtml(label)}</option>` + aliases;
-            }).join('');
-            if (previousTalent && Array.from(select.options).some(o => o.value === previousTalent)) {
-                select.value = previousTalent;
+            const current = groups.find(g=>g.ptr===prepared);
+            const ids = group => new Set(group?.rows.flatMap(row=>[row.id,...(row.alias_ids || [])]));
+            select.innerHTML = '<option value="">请选择天赋字符串</option>';
+            for (const group of groups) {
+                const other=ids(groups.find(g=>g!==group));
+                const options=document.createElement('optgroup');
+                options.label=(group.ptr?'PTR':'正式服')+' · '+group.rows.length+' 套';
+                for (const item of group.rows) {
+                    const hero=(item.hero_talent_names || []).filter(Boolean).join('、');
+                    const name=item.display_name || item.name;
+                    for (const id of [item.id,...(item.alias_ids || [])]) {
+                        const cross=group.ptr!==prepared;
+                        const prefix=(group.ptr?'【PTR】':'')+(other.has(id)?'共用 · ':'');
+                        const option=new Option(prefix+(hero && !name.includes(hero) ? name+' · '+hero : name),
+                            cross ? 'switch:'+id : String(id));
+                        option.hidden=id!==item.id;
+                        option.dataset.ptr=group.ptr?'1':'0';
+                        if (cross) option.dataset.switch='1';
+                        options.append(option);
+                    }
+                }
+                select.append(options);
             }
+            if (previousTalent && select.dataset.ptr===String(prepared) && ids(current).has(Number(previousTalent))) {
+                select.value=previousTalent;
+            }
+            select.dataset.ptr=String(prepared);
+            const target=document.getElementById('simc-sim-target-branch');
+            target.textContent=(prepared?'PTR':'正式服')+(current.build?' · 天赋版本 '+current.build:'');
+            target.classList.toggle('is-ptr',prepared);
+            document.getElementById('simc-branch-note').textContent='';
             select.disabled = false;
             syncSimcHomeSubmitState();
             return true;
@@ -3565,6 +3587,51 @@ async function loadSimcTalentStringCandidates(spec, { force = false } = {}) {
         }
     })();
     return request.promise;
+}
+
+async function switchTalentBranch(select) {
+    const option=select.selectedOptions[0];
+    const ptr=option?.dataset.ptr==='1';
+    const profile=document.getElementById('simc-sim-profile-select');
+    const backend=document.getElementById('simc-sim-backend');
+    const apl=document.getElementById('simc-sim-apl-list');
+    const note=document.getElementById('simc-branch-note');
+    if (!select.value || (!option.dataset.switch && !ptr)) { note.textContent=''; return; }
+    if (document.querySelector('[name="simc-sim-player-source"]:checked')?.value!=='specified_spec') return;
+    const id=select.value.replace('switch:','');
+    const spec=simcResolvedCanonicalSpec;
+    const query=new URLSearchParams({spec,match:id,use_ptr:ptr?'1':'0',backend:backend.value,
+        profile:Number(profile.value)||0});
+    const panel=document.getElementById('simc-workbench-import-panel');
+    panel.inert=true;
+    note.textContent='正在匹配同服角色和循环…';
+    try {
+        const response=await fetch('/api/simc-talent-string-candidates/?'+query);
+        const match=await response.json();
+        if (!match.success) throw new Error(match.error);
+        if (!Array.from(profile.options).some(o=>o.value===String(match.profile)))
+            throw new Error('当前列表没有对应角色，请重新加载专精。');
+        if (profile.value!==String(match.profile)) {
+            profile.value=match.profile;
+            await onSimcProfileSelect();
+            await loadSimcTalentStringCandidates(spec);
+        }
+        if (ptr!==simcSelectedUsePtr()) throw new Error('角色版本不匹配，请重新选择。');
+        select.value=id;
+        if (!select.value) throw new Error('原天赋已不可用，请重新选择。');
+        if (match.apl) {
+            apl.value=match.apl;
+            if (!apl.value) throw new Error('原循环已不可用，请重新选择。');
+        }
+        note.textContent=apl.value ? '已匹配同服角色与循环' : '已切换角色，请手动选择循环';
+    } catch (e) {
+        select.value='';
+        note.textContent=e.message || '切换失败，请重新选择。';
+    } finally {
+        panel.inert=false;
+        syncSimcHomeSubmitState();
+        window.SimcCastPage?.summary();
+    }
 }
 
 function currentSimcScenario() {
@@ -3682,7 +3749,7 @@ async function loadSimcAplCandidates(spec, control = null) {
     const isCurrent = () => generation === simcAplCandidateGeneration && isCurrentSimcResourceControl(control)
         && spec === simcResolvedCanonicalSpec && prepared === simcSelectedPreparedProfile() && usePtr === simcSelectedUsePtr();
     try {
-        // 普通模拟和起手调试共用手选模式，未传参数的 API 仍严格要求唯一默认。
+        // 普通模拟和模拟技能编排器共用手选模式，未传参数的 API 仍严格要求唯一默认。
         const query = new URLSearchParams({ spec, opener: '1' });
         container.dataset.prepared = prepared ? '1' : '0';
         container.dataset.ptr = usePtr ? '1' : '0';
@@ -3761,14 +3828,14 @@ async function loadSimcSimProfileSelect(preferredId = 0, control = null) {
         const matchingProfiles = profiles.filter(profile => (
             canonicalSpec && simcProfileIsSelectable(profile) && simcProfileMatchesSpecFilter(profile, canonicalSpec)
         ));
-        const defaultSystemProfile = matchingProfiles.find(profile => profile.is_system === true && profile.source !== 'ptr_prepared') || null;
+        const defaultSystemProfile = matchingProfiles.find(profile => profile.is_system === true && !profile.use_ptr && profile.source !== 'ptr_prepared') || null;
         const fallbackDefaultOption = defaultSystemProfile ? '' : '<option value="default">系统默认配置</option>';
         select.innerHTML = fallbackDefaultOption + matchingProfiles.map(profile => {
             const prepared = profile.source === 'ptr_prepared';
-            const label = profile.is_system === true && !prepared
+            const label = profile.is_system === true && !profile.use_ptr && !prepared
                 ? `系统默认配置 · ${profile.name || `Profile #${profile.id}`}`
                 : (profile.name || `Profile #${profile.id}`);
-            return `<option value="${Number(profile.id) || ''}" data-spec="${escapeHtml(canonicalSpec)}" data-ptr="${profile.use_ptr ? 1 : 0}"${prepared ? ' data-prepared="1"' : ''}>${escapeHtml(label)} (${escapeHtml(profile.spec_label || profile.spec || '-')})</option>`;
+            return `<option value="${Number(profile.id) || ''}" data-spec="${escapeHtml(canonicalSpec)}" data-ptr="${profile.use_ptr ? 1 : 0}"${prepared ? ' data-prepared="1"' : ''}>${profile.use_ptr ? '【PTR】' : '正式服 · '}${escapeHtml(label)} (${escapeHtml(profile.spec_label || profile.spec || '-')})</option>`;
         }).join('');
         if (matchingProfiles.some(profile => String(profile.id) === previous)) {
             select.value = previous;
@@ -4325,7 +4392,7 @@ async function createSimcSimulationTask(baseline=false) {
     if (plan && scenario.additional_simc_input.trim()) throw new Error('使用施法序列前请清空额外 SimC 输入。');
     const requestBody = {
         ...(plan ? {cast_plan:plan} : {}),
-        name: `${baseline ? '起手基准 · ' : plan ? '施法序列 · ' : ''}${spec} ${scenario.fight_style} ${scenario.time}s ${scenario.target_count}目标`,
+        name: `${baseline ? '默认循环基准 · ' : plan ? '模拟技能编排器 · ' : ''}${spec} ${scenario.fight_style} ${scenario.time}s ${scenario.target_count}目标`,
         spec: simcResolvedCanonicalSpec,
         ...references,
         ...scenario,
@@ -4503,8 +4570,7 @@ async function loadSimcBackendOptions() {
     const backends = payload.data?.backends || [];
     select.innerHTML = backends.map(backend => {
         const identifier = escapeHtml(backend.identifier || backend.name || '');
-        const gameVersion = escapeHtml(backend.game_version || '-');
-        return `<option value="${backend.id}" ${backend.is_default ? 'selected' : ''}>${identifier} · WoW ${gameVersion}</option>`;
+        return `<option value="${backend.id}" ${backend.is_default ? 'selected' : ''}>${identifier}</option>`;
     }).join('');
     select.disabled = backends.length === 0;
     if (!backends.length) select.innerHTML = '<option value="">暂无可用后端</option>';
@@ -4670,6 +4736,11 @@ function bindSimcWorkbenchSimulationControls() {
         spec.dataset.bound = '1';
         spec.addEventListener('change', () => onSimcTargetSpecChange().catch(error => showMessage(String(error.message || error), 'error')));
     }
+    const talentSelect = document.getElementById('simc-sim-talent-string');
+    document.getElementById('simc-sim-apl-list')?.addEventListener('change',()=>{
+        document.getElementById('simc-branch-note').textContent='';
+    });
+    talentSelect?.addEventListener('change',()=>switchTalentBranch(talentSelect));
     const profileSelect = document.getElementById('simc-sim-profile-select');
     if (profileSelect && profileSelect.dataset.bound !== '1') {
         profileSelect.dataset.bound = '1';

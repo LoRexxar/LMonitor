@@ -10,10 +10,26 @@
     const value = k => field(k)?.value || '';
     const label = k => field(k)?.selectedOptions[0]?.textContent || '';
     const read = k => {
-        try { return JSON.parse(sessionStorage.getItem(key+k)); } catch { return null; }
+        try {
+            const session = sessionStorage.getItem(key+k);
+            return JSON.parse(session ?? localStorage.getItem(key+k));
+        } catch { return null; }
     };
     function write(k, v) {
-        try { sessionStorage.setItem(key+k, JSON.stringify(v)); }
+        try {
+            sessionStorage.setItem(key+k, JSON.stringify(v));
+            // 持久草稿仅保存资源引用和普通战斗参数，不保存导入原文、角色名、附加输入。
+            if (k === 'draft') {
+                if (v.source.type !== 'specified_spec') v = null;
+                else {
+                    const p = v.params;
+                    v = {...v, params:{time:p.time,target_count:p.target_count,fight_style:p.fight_style,
+                        enemy_initial_health_percentage:p.enemy_initial_health_percentage,
+                        raid_buffs:p.raid_buffs,use_class_raid_buff:p.use_class_raid_buff,extra_options:p.extra_options}};
+                }
+            }
+            localStorage.setItem(key+k,JSON.stringify(v));
+        }
         catch { throw new Error('无法暂存配置，请检查浏览器的会话存储权限。'); }
     }
     let started = false, restoring = false, posting = false, selected = 0, ids = [];
@@ -31,7 +47,38 @@
         msg.hidden=true;
         panel.querySelector('[aria-describedby="cast-required"]')?.removeAttribute('aria-describedby');
     }
+    let phase = 1;
+    function message(text='') {
+        el('message').hidden = !text;
+        el('message').textContent = text;
+    }
+    function step(next, push=true) {
+        if (!active || ![1,2,3].includes(next)) return;
+        message();
+        if (next === 2 && !validate()) return;
+        if (next===2) status('');
+        if (next === 3 && !ids.length) {
+            message(blocked ? '当前账号没有历史任务查看权限。' : '还没有模拟记录。请先试跑默认 APL，或完成编排后发起模拟。');
+            return;
+        }
+        phase = next;
+        el('setup').hidden = next !== 1;
+        el('editor').hidden = el('launch').hidden = next !== 2;
+        el('results').hidden = next !== 3;
+        if (next===1) el('config').open=true;
+        el('tabs').querySelectorAll('button').forEach(btn=>{
+            if (Number(btn.dataset.phase)===next) btn.setAttribute('aria-current','step');
+            else btn.removeAttribute('aria-current');
+        });
+        const state={phase, owner:panel.dataset.castOwner};
+        if (push && history.state?.phase!==next) history.pushState(state,'',location.href);
+        else history.replaceState(state,'',location.href);
+        write('phase',phase);
+        saveDraft();
+        document.querySelector('#openers').scrollIntoView({block:'start'});
+    }
     function issue(id,text) {
+        if (phase!==1) step(1);
         const input=field(id);
         const msg=el('required');
         el('config').open=true;
@@ -61,6 +108,7 @@
         if (!simcResolvedCanonicalSpec || !simcResolvedBaseTemplateId)
             return issue('apl-list','尚未取得角色或模板，请检查角色并等待加载完成。');
         if (!value('apl-list')) return issue('apl-list','请选择要试跑的 APL。');
+        if (field('talent-string').selectedOptions[0]?.dataset.switch) return issue('talent-string','请先选择匹配版本的角色。');
         if (!value('talent-string')) return issue('talent-string','请选择天赋方案。');
         if (!value('backend')) return issue('backend','请选择模拟后端。');
         for (const k of ['time','target-count','enemy-initial-health']) {
@@ -75,6 +123,7 @@
             el('base-error').scrollIntoView({block:'center'});
             return;
         }
+        if (phase!==2) { message(e.message || String(e)); return; }
         status(e.message || String(e), true);
         el('status').scrollIntoView({block:'center'});
     }
@@ -93,11 +142,11 @@
         const source = type === 'specified_spec' ? {type, spec:value('spec'), profile:value('profile-select')} :
             type === 'simc_addon' ? {type, addon:value('addon-code')} :
             {type, realm:value('bnet-realm'), region:value('bnet-region'), character:value('bnet-character')};
-        return {source, apl:value('apl-list'), talent:value('talent-string'), backend:value('backend'),
+        return {source, ptr:simcSelectedUsePtr(), apl:value('apl-list'), talent:value('talent-string'), backend:value('backend'),
             params:currentSimcScenario(), plan:active ? SimcCastPlan.snapshot() : null};
     }
     function saveDraft() {
-        if (!active || restoring || !started) return;
+        if (!active || restoring || !started || panel.inert) return;
         try { write('draft',capture()); } catch (e) { error(e); }
     }
     function scenario(params) {
@@ -140,7 +189,11 @@
             if (!await loadSimcTalentStringCandidates(simcResolvedCanonicalSpec)) {
                 await loadSimcTalentStringCandidates(simcResolvedCanonicalSpec,{force:true});
             }
-            SimcCastPlan.bind(simcResolvedCanonicalSpec,simcSelectedUsePtr(),plan);
+            if (typeof state.ptr==='boolean' && state.ptr!==simcSelectedUsePtr()) {
+                field('talent-string').value='';
+                throw new Error('原角色的游戏版本已变化，请重新选择角色和天赋。');
+            }
+            if (active) SimcCastPlan.bind(simcResolvedCanonicalSpec,simcSelectedUsePtr(),plan);
             if (source.profile && value('profile-select') !== String(source.profile)) {
                 field('profile-select').value = '';
                 throw new Error('原角色已不可选，请重新选择。');
@@ -152,7 +205,7 @@
             field(k).value = v;
             if (!value(k)) throw new Error(({ 'apl-list':'原循环','talent-string':'原天赋',backend:'原后端' })[k]+'已不可选，请重新确认配置。');
         }
-        if (active) el('config').open = !value('talent-string') || !value('apl-list');
+        if (active) el('config').open = true;
     }
     async function locked(fn) {
         if (busy() || simcHomeSubmissionPending) return;
@@ -160,7 +213,7 @@
         panel.inert = true;
         try { await fn(); }
         catch (e) {
-            if (active) { el('config').open = true; error(e); }
+            if (active) { step(1,false); error(e); }
             else showMessage(e.message,'warning');
         } finally {
             panel.inert = false;
@@ -187,7 +240,7 @@
     const score = n => n == null ? '—' : Number(n).toLocaleString('zh-CN',{maximumFractionDigits:1});
     function describe(row) {
         const s = row.simulation_params;
-        return [row.use_ptr ? 'PTR' : '正式服',s.cast_plan.mode === 'default' ? '默认 APL' : s.cast_plan.mode === 'only' ? '仅观察' : '起手接循环',
+        return [row.use_ptr ? 'PTR' : '正式服',s.cast_plan.mode === 'default' ? '默认 APL' : s.cast_plan.mode === 'only' ? '仅按编排' : '编排接循环',
             ...(s.cast_plan.mode==='default'?[]:[s.cast_plan.steps.length+' 步']),(s.max_time ?? s.time)+' 秒',s.desired_targets+' 目标'].join(' · ');
     }
     let pinned = Number(read('pin')), limit = 8;
@@ -347,8 +400,8 @@
         saveDraft();
         remember(Number(id));
         summary();
-        status('已提交 #'+id+(el('tools').dataset.history ? '，下方自动更新进度。' : '，当前账号无历史查看权限。'));
-        el('results').scrollIntoView({block:'start'});
+        status('');
+        step(3);
     }
     async function again(id) {
         if (busy() || simcHomeSubmissionPending) return;
@@ -370,15 +423,21 @@
         started = true;
         if (!active) {
             el('entry')?.querySelector('a').addEventListener('click',()=>{
+                write('phase',1);
                 const state = capture();
                 const prev = read('draft');
-                if (JSON.stringify(prev?.source) === JSON.stringify(state.source)) state.plan = prev.plan;
+                if (prev?.ptr===state.ptr && JSON.stringify(prev?.source) === JSON.stringify(state.source)) state.plan = prev.plan;
                 if (state.source.spec || state.source.addon || state.source.character) write('draft',state);
             });
             if (new URLSearchParams(location.search).get('resume_cast') !== '1') return false;
             locked(async()=>{ await catalogs; const old=read('draft'); if (old) await restore(old); });
             return true;
         }
+        document.getElementById('openers').addEventListener('click',e=>{
+            const btn=e.target.closest('[data-phase]');
+            if (btn && !busy()) step(Number(btn.dataset.phase));
+        });
+        window.addEventListener('popstate',event=>step(event.state?.owner===panel.dataset.castOwner ? event.state.phase : 1,false));
         for (const k of ['time','target-count']) field(k).addEventListener('input',syncSimcFightPresetFromInputs);
         panel.addEventListener('input',clearIssue);
         panel.addEventListener('change',clearIssue);
@@ -405,19 +464,19 @@
                 if (row.cast_spec!==simcResolvedCanonicalSpec || row.use_ptr!==simcSelectedUsePtr()
                     || row.talent_string_id!==Number(value('talent-string'))
                     || row.apl_id!==Number(value('apl-list'))) {
-                    status('请先复用该轮配置，再装入实际起手。',true);
-                    el('status').scrollIntoView({block:'center'}); return;
+                    message('请先复用该轮配置，再装入实际起手。'); return;
                 }
                 if (SimcCastPlan.snapshot().steps.length && !confirm('用代表轮起手替换当前步骤？可撤销。')) return;
                 limit=Number(input.value);
-                SimcCastPlan.importSteps(sequence(row).filter(x=>x.skill).slice(0,limit).map(x=>({skill:x.skill})));
+                step(2);
+                if (phase===2) SimcCastPlan.importSteps(sequence(row).filter(x=>x.skill).slice(0,limit).map(x=>({skill:x.skill})));
             }
             if (action==='refresh') poll(id);
             if (action==='again') again(id);
             if (action==='reuse' && SimcCastPlan.snapshot().steps.length && !confirm('载入该轮配置和计划，将替换当前草稿。继续吗？')) return;
             if (action==='reuse') locked(async()=>{
                 await fromHistory((await get(id,true)).rerun_form,id);
-                el('editor').scrollIntoView({block:'start'});
+                step(planOf(row).mode==='default' ? 1 : 2);
             });
         });
         panel.addEventListener('click',event=>{
@@ -436,6 +495,7 @@
         draw();
         if (el('tools').dataset.history) ids.forEach(id=>poll(id));
         locked(async()=>{
+            const target=history.state?.owner===panel.dataset.castOwner ? history.state.phase : read('phase') || 1;
             await catalogs;
             if (new URLSearchParams(location.search).has('simc_rerun_task')) {
                 const saved=read('draft');
@@ -444,8 +504,13 @@
                     return restore(saved);
                 }
                 await loadSimcRerunFormFromLocation();
+                step(SimcCastPlan.snapshot().steps.length ? 2 : 1,false);
             }
-            else if (read('draft')) await restore(read('draft'));
+            else {
+                const draft=read('draft');
+                if (draft) await restore(draft);
+                step(target,false);
+            }
         });
         return true;
     }
