@@ -250,11 +250,18 @@ class SimcHomeCreationResourceContractTests(TestCase):
         self.user.dashboard_user_groups.create(name='编排', permission_codes=['simc.workflow'])
         template, apl = self._task_resources()
         backend = execution_backend()
-        self.assertContains(self.client.get(page), 'id="cast-editor"')
+        opened = self.client.get(page)
+        self.assertContains(opened, 'id="cast-editor"')
+        self.assertContains(opened, 'value="30,1" selected')
+        self.assertContains(opened, 'id="simc-sim-time" type="number" min="1" value="30"')
+        self.assertContains(opened, '本页暂停提交')
+        self.assertContains(opened, 'id="cast-base" disabled')
         self.assertNotContains(self.client.get(page), 'id="simc-workbench"')
         normal = self.client.get('/dashboard/?section=simc-workflow')
         self.assertContains(normal, 'id="cast-entry"')
         self.assertNotContains(normal, 'id="cast-editor"')
+        self.assertNotContains(normal, 'value="30,1"')
+        self.assertContains(normal, 'id="simc-sim-time" type="number" min="1" value="300"')
         payload = dict(name='连续模拟', spec='fury', backend_id=backend.pk,
                        player_source={'type': 'default'}, base_template_id=template.id,
                        selected_apl_id=apl.id, talent_string_id=self.talent.id,
@@ -277,6 +284,7 @@ class SimcHomeCreationResourceContractTests(TestCase):
         endpoint = f'/api/simc-workbench/tasks/{first.pk}/?cast_result=1'
         self.assertEqual(self.client.get(endpoint).status_code, 403)
         self.user.dashboard_user_groups.create(name='查看', permission_codes=['simc.history'])
+        self.assertNotContains(self.client.get(page), '本页暂停提交')
         self.assertEqual(self.client.get(endpoint).json()['data']['simulation_params']['cast_plan'], plan)
         other = submit(payload)
         self.assertEqual(self.client.get(f'/api/simc-workbench/tasks/{other.pk}/?cast_result=1').status_code, 404)

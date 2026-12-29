@@ -3503,7 +3503,7 @@ function syncSimcHomeSubmitState() {
     if (!submit) return;
     const apl = document.getElementById('simc-sim-apl-list');
     const talent = document.getElementById('simc-sim-talent-string');
-    submit.disabled = simcHomeSubmissionPending || window.SimcCastPage?.busy() || Boolean(simcRerunSubmitLock)
+    submit.disabled = window.SimcCastPage?.blocked || simcHomeSubmissionPending || window.SimcCastPage?.busy() || Boolean(simcRerunSubmitLock)
         || !simcResolvedBaseTemplateId || apl?.disabled !== false || talent?.disabled !== false;
 }
 
@@ -4323,6 +4323,7 @@ async function createSimcSimulationTask(baseline=false) {
 
 async function submitSimcHomeCreation(baseline=false) {
     if (simcHomeSubmissionPending || window.SimcCastPage?.busy()) return;
+    if (window.SimcCastPage?.active && !window.SimcCastPage.validate()) return;
     const button = document.getElementById('simc-sim-submit-btn');
     simcHomeSubmissionPending = true;
     if (button) button.disabled = true;
@@ -4339,7 +4340,7 @@ async function submitSimcHomeCreation(baseline=false) {
             throw new Error('未知的模拟模式');
         }
     } catch (error) {
-        if (window.SimcCastPage?.active) window.SimcCastPage.error(error);
+        if (window.SimcCastPage?.active) window.SimcCastPage.error(error, baseline === true);
         else showMessage(String(error.message || error), 'warning');
     } finally {
         simcHomeSubmissionPending = false;
@@ -4640,7 +4641,7 @@ async function loadSimcImportCatalogs() {
         retry.textContent = '重试';
         retry.addEventListener('click', loadSimcImportCatalogs);
         status.append(retry);
-    } else status.textContent = '模拟配置选项已加载';
+    } else status.textContent = window.SimcCastPage?.active ? '' : '模拟配置选项已加载';
 }
 
 function bindSimcWorkbenchSimulationControls() {

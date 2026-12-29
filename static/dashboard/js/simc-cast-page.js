@@ -24,13 +24,64 @@
         el('status').textContent = text;
         el('status').classList.toggle('cp-error', bad);
     }
-    function error(e) {
+    const blocked = active && !el('tools').dataset.history;
+    function clearIssue() {
+        const msg=el('required');
+        if (!msg || msg.hidden) return;
+        msg.hidden=true;
+        panel.querySelector('[aria-describedby="cast-required"]')?.removeAttribute('aria-describedby');
+    }
+    function issue(id,text) {
+        const input=field(id);
+        const msg=el('required');
+        el('config').open=true;
+        const parent=input.closest('details');
+        if (parent) parent.open=true;
+        input.after(msg);
+        msg.textContent=text;
+        msg.hidden=false;
+        input.setAttribute('aria-describedby',msg.id);
+        input.focus({preventScroll:true});
+        input.scrollIntoView({block:'center'});
+        return false;
+    }
+    function validate() {
+        if (blocked) return false;
+        clearIssue();
+        const source=capture().source;
+        if (source.type==='specified_spec') {
+            if (!source.spec) return issue('spec','先选择要调试的专精。');
+            if (!source.profile) return issue('profile-select','请选择角色配置。');
+        } else if (source.type==='simc_addon') {
+            if (!source.addon.trim()) return issue('addon-code','请粘贴 SimC 插件导出内容。');
+        } else {
+            if (!source.realm.trim()) return issue('bnet-realm','请填写服务器。');
+            if (!source.character.trim()) return issue('bnet-character','请填写角色名。');
+        }
+        if (!simcResolvedCanonicalSpec || !simcResolvedBaseTemplateId)
+            return issue('apl-list','尚未取得角色或模板，请检查角色并等待加载完成。');
+        if (!value('apl-list')) return issue('apl-list','请选择要试跑的 APL。');
+        if (!value('talent-string')) return issue('talent-string','请选择天赋方案。');
+        if (!value('backend')) return issue('backend','请选择模拟后端。');
+        for (const k of ['time','target-count','enemy-initial-health']) {
+            if (!value(k) || !field(k).validity.valid) return issue(k,'请填写有效数值。');
+        }
+        if (value('additional-input').trim()) return issue('additional-input','请清空附加 SimC 内容再试跑。');
+        return true;
+    }
+    function error(e, baseline=false) {
+        if (baseline) {
+            el('base-error').textContent=e.message || String(e);
+            el('base-error').scrollIntoView({block:'center'});
+            return;
+        }
         status(e.message || String(e), true);
         el('status').scrollIntoView({block:'center'});
     }
     function summary() {
         if (!active) return;
-        el('base').disabled=busy() || simcHomeSubmissionPending;
+        el('conditions').textContent=value('time')+' 秒 · '+value('target-count')+' 目标 · '+label('fight-style');
+        el('base').disabled=blocked || busy() || simcHomeSubmissionPending;
         el('source').textContent = value('apl-list') ? label('apl-list') : '选择角色后加载专精技能';
         el('context').textContent = [label('spec'), label('profile-select'), label('talent-string')].filter(Boolean).join(' · ');
         el('scenario').textContent = value('time')+' 秒 · '+value('target-count')+' 目标 · '+el('end').selectedOptions[0].text;
@@ -175,7 +226,9 @@
         let i=0;
         while (i<n && x[i]?.key===y[i]?.key) i++;
         const at=i===n ? 0 : i;
-        let html='<h4>'+title+' · '+(i===n?'顺序相同（'+n+' 步）':'第 '+(i+1)+' 步首次不同')+'</h4>';
+        const note=i===n ? '前后顺序相同，共 '+n+' 步' : '第 '+(i+1)+' 步首次不同'+
+            (i===Math.min(x.length,y.length) ? ' · '+(x.length<y.length?'A':'B')+' 已结束' : '');
+        let html='<h4>'+title+' · '+note+'</h4>';
         for(let j=Math.max(0,at-1); j<Math.min(at+2,n); j++) {
             html+='<div class="op-pair '+(i===j?'op-hit':'')+'"><b>'+(j+1)+'</b>'+badge(x[j])+badge(y[j])+'</div>';
         }
@@ -205,11 +258,11 @@
         const x=sequence(left), y=sequence(right);
         const diff=dps(right)-dps(left);
         return '<div class="op-comparison"><div class="op-pair"><span></span><strong>A · 基准 #'+left.id+'</strong><strong>B · 本轮 #'+right.id+'</strong></div>'+
-            (planOf(left).steps.length && planOf(right).steps.length ? difference('冻结计划',sequence(left,true),sequence(right,true)):'')+
-            (x.length && y.length ? difference('代表轮实放',x,y):'<p>缺少可识别的代表轮动作，无法比较实放。</p>')+
+            (planOf(left).steps.length && planOf(right).steps.length ? difference('编排顺序',sequence(left,true),sequence(right,true)):'')+
+            (x.length && y.length ? difference('实际施放（代表轮）',x,y):'<p>缺少可识别的代表轮动作，无法比较实放。</p>')+
             '<p>按可识别动作对齐，时间仅供参考。单轮差异可能来自随机触发。</p>'+
             '<div class="op-score">整场平均 DPS　'+score(dps(left))+' → '+score(dps(right))+
-            (keys.length ? '<p>配置不同，仅并列展示 · '+esc(keys.map(k=>names[k]||k).join('、'))+'</p>' :
+            (keys.length ? '<p>条件不同，不计算提升 · '+esc(keys.map(k=>names[k]||k).join('、'))+'</p>' :
                 '　<strong>'+(diff>0?'+':'')+score(diff)+'（'+(diff>0?'+':'')+(100*diff/dps(left)).toFixed(2)+'%）</strong>')+
             '</div></div>';
     }
@@ -325,7 +378,11 @@
             locked(async()=>{ await catalogs; const old=read('draft'); if (old) await restore(old); });
             return true;
         }
+        for (const k of ['time','target-count']) field(k).addEventListener('input',syncSimcFightPresetFromInputs);
+        panel.addEventListener('input',clearIssue);
+        panel.addEventListener('change',clearIssue);
         el('base').onclick=event=>{
+            el('base-error').textContent='';
             if (event.detail<2) submitSimcHomeCreation(true);
         };
         el('launch').append(field('submit-btn'));
@@ -391,5 +448,5 @@
         });
         return true;
     }
-    window.SimcCastPage={active, busy, init, created, fromHistory, error, summary};
+    window.SimcCastPage={active, blocked, validate, busy, init, created, fromHistory, error, summary};
 })();

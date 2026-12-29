@@ -147,3 +147,40 @@
  #openers #cast-config>div.grid {display:grid;grid-template-columns:1.2fr 1fr}
  #openers #cast-config>div.grid>div {grid-column:auto}
 }
+
+#openers {padding-top:12px}
+#openers .op-title {margin:2px 0 4px}
+#openers .cp-heading {margin-bottom:6px}
+#openers #cast-config {margin-bottom:8px}
+#openers #cast-config>div.grid {gap:12px}
+#openers #cast-config>div.grid>div:first-child>div {padding:12px 16px}
+#openers #simc-sim-player-sources>.grid {grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+#openers #simc-sim-player-sources>.grid label {padding:9px 6px;font-size:14px}
+#openers #simc-sim-player-sources>.grid label span:first-child {justify-content:center}
+#openers #simc-sim-player-sources>.grid label span+span {display:none}
+#openers #cast-config .mb-5,#openers #op-combat {margin-bottom:8px}
+#openers #cast-config select,#openers #cast-config input[type=number] {padding:8px;min-height:40px}
+#openers #cast-config label.mb-2 {margin-bottom:3px}
+#openers #op-combat {padding:12px}
+#openers #op-combat>.grid {grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+#op-combat>.grid>div {grid-column:span 2}
+#op-combat>.grid>div:nth-child(-n+2) {grid-column:span 3}
+#openers #op-summary>summary {padding:8px 12px;cursor:pointer;font-size:14px;color:#405475}
+#openers .op-start {margin:8px 0 14px;padding:12px 16px}
+#openers #cast-base {min-height:46px;font-size:16px}
+#openers [aria-describedby="cast-required"] {border-color:#c43e2d;outline:2px solid #ffdcc8}
+#cast-required,#cast-base-error:not(:empty),.op-denied {color:#a3321b;padding:6px 10px;background:#fff4e9;border-radius:6px;font-size:14px}
+@media(max-width:700px){
+ #openers nav,#openers .cp-heading span,#openers .op-title a:first-of-type {display:none}
+ #openers .op-title h1 {font-size:21px;width:auto}
+ #openers #cast-config[open]>summary span {display:none}
+ #openers #cast-config>div.grid>div:first-child>div,#openers #op-combat {padding:8px}
+ #openers #simc-sim-player-sources>.grid label {font-size:12px;padding:10px 1px}
+ #openers #simc-sim-player-sources>.grid span {gap:3px}
+ #openers #cast-config>div.grid {gap:0}
+ #openers .op-start p {display:none}
+ #openers .op-start-wrap {position:sticky;bottom:6px;z-index:4;margin:0}
+ #openers .op-start {box-shadow:0 3px 12px #243f6f21;padding:8px}
+ #openers .op-start>div {flex:1;min-width:100px;font-size:12px}
+ #openers #cast-base {padding:8px 12px}
+}
