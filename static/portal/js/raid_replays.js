@@ -921,7 +921,7 @@
           import(sceneModule('models.js?v=live28')).then(({ warmModels }) =>
             warmModels(boss.k, raid3dAssetMap, host.dataset.assets, owner.controller.signal)).catch(() => {});
         }
-        const { mount } = await import(sceneModule('ptr/viewer.js?v=22'));
+        const { mount } = await import(sceneModule('ptr/viewer.js?v=23'));
         if (owner !== preparing) return;
         host.style.visibility = 'hidden';
         host.hidden = false;
@@ -998,7 +998,7 @@
       warmScene(owner, desiredStyle);
       selectAudio(targetMode);
       const [{mount}, tracks] = await Promise.all([
-        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics31') : host.dataset.module),
+        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics32') : host.dataset.module),
         sceneTrack(owner, boss),
       ]);
       if (owner !== preparing) return;

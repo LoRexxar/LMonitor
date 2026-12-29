@@ -1326,7 +1326,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     });
     if (!exporting) {
       try {
-        const { mountSandboxHost } = await import('./ptr/sandbox-host.js?v=1');
+        const { mountSandboxHost } = await import('./ptr/sandbox-host.js?v=2');
         if (!signal.aborted) {
           sandbox = mountSandboxHost(root, {
             boss,

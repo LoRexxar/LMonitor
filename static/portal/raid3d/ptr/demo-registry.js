@@ -11,6 +11,14 @@ import { build2909DemoData, compute2909DemoCamera } from './demo-2909.js?v=3';
 import { build2910DemoData, compute2910DemoCamera } from './demo-2910.js?v=2';
 import { build3379DemoData, compute3379DemoCamera } from './demo-3379.js?v=1';
 import { build3513DemoData, compute3513DemoCamera } from './demo-3513.js?v=1';
+import { build41DemoData, compute41DemoCamera } from './demo-41.js?v=1';
+import { build50DemoData, compute50DemoCamera } from './demo-50.js?v=1';
+import { build59DemoData, compute59DemoCamera } from './demo-59.js?v=1';
+import { build64DemoData, compute64DemoCamera } from './demo-64.js?v=1';
+import { build69DemoData, compute69DemoCamera } from './demo-69.js?v=1';
+import { build71DemoData, compute71DemoCamera } from './demo-71.js?v=1';
+import { build77DemoData, compute77DemoCamera } from './demo-77.js?v=1';
+import { build78DemoData, compute78DemoCamera } from './demo-78.js?v=1';
 
 const REGISTRY = new Map([
   [2902, { build: build2902DemoData, camera: compute2902DemoCamera }],
@@ -24,6 +32,14 @@ const REGISTRY = new Map([
   [2910, { build: build2910DemoData, camera: compute2910DemoCamera }],
   [3379, { build: build3379DemoData, camera: compute3379DemoCamera }],
   [3513, { build: build3513DemoData, camera: compute3513DemoCamera }],
+  [41, { build: build41DemoData, camera: compute41DemoCamera }],
+  [50, { build: build50DemoData, camera: compute50DemoCamera }],
+  [59, { build: build59DemoData, camera: compute59DemoCamera }],
+  [64, { build: build64DemoData, camera: compute64DemoCamera }],
+  [69, { build: build69DemoData, camera: compute69DemoCamera }],
+  [71, { build: build71DemoData, camera: compute71DemoCamera }],
+  [77, { build: build77DemoData, camera: compute77DemoCamera }],
+  [78, { build: build78DemoData, camera: compute78DemoCamera }],
 ]);
 
 export function hasBossDemo(bossKey) {

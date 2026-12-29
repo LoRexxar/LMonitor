@@ -35,6 +35,14 @@ const { build2909DemoData, compute2909DemoCamera } = await loadDemoModule('demo-
 const { build2910DemoData, compute2910DemoCamera } = await loadDemoModule('demo-2910.js');
 const { build3379DemoData, compute3379DemoCamera } = await loadDemoModule('demo-3379.js');
 const { build3513DemoData, compute3513DemoCamera } = await loadDemoModule('demo-3513.js');
+const { build41DemoData, compute41DemoCamera } = await loadDemoModule('demo-41.js');
+const { build50DemoData, compute50DemoCamera } = await loadDemoModule('demo-50.js');
+const { build59DemoData, compute59DemoCamera } = await loadDemoModule('demo-59.js');
+const { build64DemoData, compute64DemoCamera } = await loadDemoModule('demo-64.js');
+const { build69DemoData, compute69DemoCamera } = await loadDemoModule('demo-69.js');
+const { build71DemoData, compute71DemoCamera } = await loadDemoModule('demo-71.js');
+const { build77DemoData, compute77DemoCamera } = await loadDemoModule('demo-77.js');
+const { build78DemoData, compute78DemoCamera } = await loadDemoModule('demo-78.js');
 const {
   activeNoteAt,
   activeSubtitle,
@@ -699,6 +707,22 @@ test('全部 9 大首领独立机制沙盘人物/首领朝向与动作严格对�
     ['3379M', build3379DemoData(true)],
     ['3513H', build3513DemoData(false)],
     ['3513M', build3513DemoData(true)],
+    ['41H', build41DemoData(false)],
+    ['41M', build41DemoData(true)],
+    ['50H', build50DemoData(false)],
+    ['50M', build50DemoData(true)],
+    ['59H', build59DemoData(false)],
+    ['59M', build59DemoData(true)],
+    ['64H', build64DemoData(false)],
+    ['64M', build64DemoData(true)],
+    ['69H', build69DemoData(false)],
+    ['69M', build69DemoData(true)],
+    ['71H', build71DemoData(false)],
+    ['71M', build71DemoData(true)],
+    ['77H', build77DemoData(false)],
+    ['77M', build77DemoData(true)],
+    ['78H', build78DemoData(false)],
+    ['78M', build78DemoData(true)],
   ];
 
   // 1) 移动期朝向符号校验：stage.js 读取 yaw = -p[3]，移动中 -p[3] 必须与世界行进方向 atan2(dx, dz) 严格一致（误差 < 0.25 rad）
@@ -835,4 +859,67 @@ test('正式服 Wave R1（3379 潮缚石窟 / 3513 基希克斯破封）独立�
     }
   }
   assert.equal(logicCount, 45);
+});
+
+test('正式服 Wave R2 & R3（烈毒之渊全 8 王 41/50/59/64/69/71/77/78）独立沙盘槽位、几何零穿帮与三段因果全覆盖', () => {
+  const cycles = JSON.parse(readFileSync(new URL('../../data/raid_replay_cycles.json', import.meta.url), 'utf8'));
+  const sampleAt = (D, uid, tMs) => {
+    const s = D.tracks[uid].findLast(r => r[0] <= tMs) || D.tracks[uid][0];
+    return { x: -s[2], z: s[1] };
+  };
+  const builders = {
+    41: [build41DemoData, compute41DemoCamera],
+    50: [build50DemoData, compute50DemoCamera],
+    59: [build59DemoData, compute59DemoCamera],
+    64: [build64DemoData, compute64DemoCamera],
+    69: [build69DemoData, compute69DemoCamera],
+    71: [build71DemoData, compute71DemoCamera],
+    77: [build77DemoData, compute77DemoCamera],
+    78: [build78DemoData, compute78DemoCamera],
+  };
+
+  let totalCycleRows = 0;
+  for (const [kStr, [build, cam]] of Object.entries(builders)) {
+    const k = Number(kStr);
+    for (const diff of ['heroic', 'mythic']) {
+      const course = cycles[`venomous-abyss/${diff}/${k}`];
+      assert.ok(course, `缺少课程 ${diff}/${k}`);
+      const demo = build(diff === 'mythic');
+      assert.equal(Object.keys(demo.demoMeta.slots).length, course.rows.length,
+        `烈毒之渊 ${diff}/${k} 沙盘槽位数须严格匹配章节数 ${course.rows.length}`);
+      assert.ok(cam(0, 0.5, diff === 'mythic', {}).dist >= 44);
+      for (const r of course.rows) {
+        assert.ok(Array.isArray(r.logic) && r.logic.length === 3 && r.logic.every(s => typeof s === 'string' && s.length >= 10),
+          `烈毒之渊 ${diff}/${k} ${r.skill || r.phase} 缺少有效三段因果 logic`);
+        totalCycleRows++;
+      }
+    }
+  }
+  assert.equal(totalCycleRows, 238);
+
+  // 关键几何防穿帮断言：
+  // 1) 41 开场正面朝外 (dirZ=-1)：除主副坦外全部输出与治疗在首领背后 (z > -12)
+  const d41M = build41DemoData(true);
+  for (let uid = 3; uid <= 12; uid++) {
+    const p = sampleAt(d41M, uid, 5600);
+    assert.ok(p.z > -12, `41 开场盘魂点燃穿帮：非坦 #${uid} 站在首领正面 z=${p.z}`);
+  }
+  // 2) 69 劫掠单坦独接 (M slot 1)：除主坦 #1 外全部输出/治疗远离首领正面扇形 (z <= -6)
+  const d69M = build69DemoData(true);
+  for (let uid = 3; uid <= 12; uid++) {
+    const p = sampleAt(d69M, uid, 20000 + 4600);
+    assert.ok(p.z <= -6, `69 劫掠穿帮：非坦 #${uid} 误入单坦正面 z=${p.z}`);
+  }
+  // 3) 77 撕裂清球 (M slot 2)：除主坦 #1 外其余队友均撤出正面扇形 (|x| >= 8)
+  const d77M = build77DemoData(true);
+  for (let uid = 2; uid <= 12; uid++) {
+    const p = sampleAt(d77M, uid, 40000 + 5600);
+    assert.ok(Math.abs(p.x) >= 8, `77 撕裂穿帮：队友 #${uid} 未撤出正面扇形 x=${p.x}`);
+  }
+  // 4) 78 腐蚀浪潮 (M slot 5)：左翼绿浪推进 (x<=0) 时，全团 12 人均提前移至右侧安全区 (x >= 5)
+  const d78M = build78DemoData(true);
+  for (let uid = 1; uid <= 12; uid++) {
+    const p = sampleAt(d78M, uid, 5 * 20000 + 4500);
+    assert.ok(p.x >= 5, `78 腐蚀浪潮穿帮：队员 #${uid} 未躲至右侧安全半场 x=${p.x}`);
+  }
 });
