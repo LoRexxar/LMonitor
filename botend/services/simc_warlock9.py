@@ -87,5 +87,10 @@ def group_keys(rows):
         return {}
     new = {r['id'] for r in state['rows'].values()}
     prior = set(state['others'])
+    from .simc_single_apl import active
+    for item in active():
+        if item['old'] in prior:
+            prior.remove(item['old'])
+            prior.add(item['new'])
     identities = {tuple(state['prior']): prior, tuple(state['current']): new}
     return {r.pk: KEY for r in rows if r.recommended and r.pk in identities.get(r.revision, ())}

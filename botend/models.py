@@ -1836,7 +1836,8 @@ class SimcApl(models.Model):
     SOURCE_SIMC_UPSTREAM = 'simc_upstream'
     SOURCE_SIMC_UPSTREAM_PTR = 'simc_upstream_ptr'
     SOURCE_PTR_PREPARED = 'ptr_prepared'
-    PTR_SOURCES = (SOURCE_SIMC_UPSTREAM_PTR, SOURCE_PTR_PREPARED)
+    SOURCE_PTR_RESULT = 'ptr_result'
+    PTR_SOURCES = (SOURCE_SIMC_UPSTREAM_PTR, SOURCE_PTR_PREPARED, SOURCE_PTR_RESULT)
     PTR_HERO_COVERAGE = 'ptr_hero_coverage'
     SOURCE_SIMC_BUILTIN = 'simc_builtin'
     SOURCE_USER = 'user'

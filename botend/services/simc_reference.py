@@ -325,11 +325,17 @@ def reference_context(params, *, timings=None):
     if target and target not in {str(n) for n in targets}:
         raise Http404('模拟场景不存在')
     scenario = params.get('scenario', '')
-    choices = _read_queryset().filter(config__use_ptr=use_ptr, spec_key=key, profile=profile,
+    choices = _read_queryset(use_ptr=use_ptr).filter(spec_key=key, profile=profile,
                                       talent_id__in=[r['id'] for r in spec['talents']]).exclude(
         recommended_revision='').order_by()
+    scoped = None
+    if use_ptr:
+        scoped = choices.filter(apl__source=SimcApl.SOURCE_PTR_RESULT).first()
     if params.get('apl'):
-        choices = choices.filter(apl_id=_select(spec['apls'], params['apl'])['id'])
+        if scoped and str(scoped.apl_id) == params['apl']:
+            choices = choices.filter(result_id=scoped.result_id)
+        else:
+            choices = choices.filter(apl_id=_select(spec['apls'], params['apl'])['id'])
     if manual and talent_row:
         choices = choices.filter(talent_id=talent_row['id'])
     recommendations = list(choices.values('scenario_id', 'scenario__simulation_params', 'talent_id',
@@ -353,7 +359,12 @@ def reference_context(params, *, timings=None):
     if default_apl_id is None and len(spec['apls']) == 1:
         default_apl_id = spec['apls'][0]['id']
     apl_missing = bool(linked_apl_id and not any(r['id'] == linked_apl_id for r in spec['apls']))
-    if pick and not manual:
+    scoped = scoped if scoped and pick and pick['result_id'] == scoped.result_id else None
+    if scoped:
+        spec = dict(spec, apls=[*spec['apls'], dict(id=scoped.apl_id, name=scoped.apl.name,
+                                                   source=SimcApl.SOURCE_PTR_RESULT, spec=key)])
+        apl_row = spec['apls'][-1]
+    elif pick and not manual:
         apl_row = _select(spec['apls'], str(pick['apl_id']))
     elif params.get('apl') or default_apl_id and not apl_missing:
         apl_row = _select(spec['apls'], params.get('apl', ''), default_apl_id)
@@ -366,7 +377,7 @@ def reference_context(params, *, timings=None):
         simcreferencepublication__spec_key=key, simcreferencepublication__is_published=True,
         simcreferencepublication__use_ptr=use_ptr,
     ).first() if talent_row else None
-    apl = SimcApl.objects.filter(
+    apl = scoped.apl if scoped else SimcApl.objects.filter(
         pk=apl_row['id'], is_active=True, is_selectable=True,
         is_system=True, owner_user_id__isnull=True,
         simcreferencepublication__spec_key=key, simcreferencepublication__is_published=True,
@@ -487,6 +498,8 @@ def reference_context(params, *, timings=None):
         selected_params.pop('talent', None)
     scene_params = dict(selected_params, view=section)
     scene_params.pop('scenario', None)
+    if scoped:
+        scene_params.pop('apl', None)
     if not params.get('apl') and not manual:
         scene_params.pop('apl', None)
         selected_params.pop('apl', None)

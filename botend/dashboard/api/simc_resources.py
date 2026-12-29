@@ -2042,7 +2042,7 @@ class SimcAplCandidatesAPIView(DashboardPermissionRequiredMixin, View):
         if total_count <= 0:
             raise Exception('候选数量无效')
 
-        apl = SimcApl.objects.filter(id=apl_id, is_active=True).first()
+        apl = SimcApl.objects.exclude(source=SimcApl.SOURCE_PTR_RESULT).filter(id=apl_id, is_active=True).first()
         base_apl = str(apl.content if apl else '').strip()
         if not base_apl:
             raise Exception('当前配置缺少基础APL')

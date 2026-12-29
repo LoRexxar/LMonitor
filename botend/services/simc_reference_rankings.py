@@ -89,7 +89,7 @@ def apply_ranking_role(board, role, path):
     return board
 
 
-def _read_queryset(*, archived_id=None):
+def _read_queryset(*, archived_id=None, use_ptr=None):
     """Read only index identities, names and the result's authoritative facts.
 
     Currentness is maintained by writers. No frozen input, resource payload,
@@ -107,13 +107,21 @@ def _read_queryset(*, archived_id=None):
     runs = SimulationRun.objects.filter(task_id=OuterRef('result__task_id')).order_by()
     from .simc_warlock9 import local_filter
     verified = runs.filter(status='completed', lease_agent_id=OuterRef('recommended_agent_id'))
+    from .simc_single_apl import scoped_filter
+    allowed = Q(Exists(publication), apl__is_selectable=True)
+    if archived_id is None and use_ptr is not False:
+        allowed |= scoped_filter()
+    verified_run = Q(Exists(verified))
+    if use_ptr is not False:
+        verified_run |= local_filter()
     return SimcReferenceRankingEntry.objects.filter(
         Q(recommended_revision='') | (
             Q(result__task__current_status=2, result__task__is_active=True)
             & ~Q(recommended_sha256='') & ~Q(recommended_build='')
-            & (Exists(verified) | local_filter()) & ~Exists(runs[1:])),
-        Exists(publication),
+            & verified_run & ~Exists(runs[1:])),
+        allowed,
         (Q(config__use_ptr=True) & ptr_code & ptr_apl) | (Q(config__use_ptr=False) & ~ptr_code & ~ptr_apl),
+        **({} if use_ptr is None else {'config__use_ptr': use_ptr}),
         **({'is_current': True} if archived_id is None else {'result_id': archived_id}),
         config__settings__is_enabled=True,
         config__settings__use_ptr=F('config__use_ptr'),
@@ -126,7 +134,7 @@ def _read_queryset(*, archived_id=None):
         profile__is_active=True, profile__user_id__isnull=True,
         profile__use_ptr=F('config__use_ptr'),
         talent__is_active=True, talent__is_selectable=True,
-        apl__is_active=True, apl__is_selectable=True,
+        apl__is_active=True,
         apl__owner_user_id__isnull=True, apl__is_system=True,
         result__status='completed', result__dps__gt=0,
     ).select_related('config', 'scenario', 'profile', 'talent', 'apl', 'result').only(
@@ -178,8 +186,8 @@ def _current_cohorts(config, *, positions_only=False):
     if not keys:
         return []
     cohorts = defaultdict(list)
-    entries = _read_queryset().filter(
-        comparison_key__in=keys, config__use_ptr=config.use_ptr,
+    entries = _read_queryset(use_ptr=config.use_ptr).filter(
+        comparison_key__in=keys,
         config__settings__backend_id=config.backend_id,
     )
     if positions_only:
@@ -465,7 +473,7 @@ def _scene_rows(selected, scene):
         return None
     routing = SimpleNamespace(use_ptr=selected.use_ptr, backend_id=selected.backend_id, template=selected.template)
     key = comparison_key(routing, params)
-    rows = [_project(entry, params) for entry in _read_queryset().filter(
+    rows = [_project(entry, params) for entry in _read_queryset(use_ptr=selected.use_ptr).filter(
         config__settings_id=selected.pk, scenario_id=scene.pk, comparison_key=key,
     ).annotate(has_report=Case(
         When(Q(result__selection__isnull=True) | Q(result__selection__winner=True), then=Exists(reports)),
@@ -642,7 +650,7 @@ def ranking_entry(preferred_config_id=None, *, use_ptr=False, role=None):
     except (TypeError, ValueError, OverflowError):
         preferred = None
     preferred_specs = [key for key, spec in _spec_metadata().items() if spec['role'] == (role or 'dps')]
-    entries = _read_queryset().filter(config__use_ptr=use_ptr).annotate(
+    entries = _read_queryset(use_ptr=use_ptr).annotate(
         recommendation_order=Case(When(recommended_revision='', then=Value(1)), default=Value(0)),
         role_order=Case(When(config__spec_key__in=preferred_specs, then=Value(0)),
                         default=Value(1), output_field=IntegerField()),

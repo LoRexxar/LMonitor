@@ -948,7 +948,7 @@ class SimcTaskAPIView(DashboardPermissionRequiredMixin, View):
         if override_action_list_provided:
             base['override_action_list'] = str(override_action_list or '')
             if selected_apl_id not in (None, ''):
-                apl_obj = SimcApl.objects.filter(id=selected_apl_id, is_active=True).filter(
+                apl_obj = SimcApl.objects.exclude(source=SimcApl.SOURCE_PTR_RESULT).filter(id=selected_apl_id, is_active=True).filter(
                     models.Q(is_system=True, owner_user_id__isnull=True)
                     | models.Q(is_system=False, owner_user_id=owner_user_id)
                 ).first()
@@ -958,7 +958,7 @@ class SimcTaskAPIView(DashboardPermissionRequiredMixin, View):
                 base['override_action_list_name'] = apl_obj.name or apl_obj.spec
                 base['override_action_list_type'] = 'default_apl' if apl_obj.is_system else 'custom_apl'
         elif selected_apl_id not in (None, ''):
-            apl_obj = SimcApl.objects.filter(id=selected_apl_id, is_active=True).filter(
+            apl_obj = SimcApl.objects.exclude(source=SimcApl.SOURCE_PTR_RESULT).filter(id=selected_apl_id, is_active=True).filter(
                 models.Q(is_system=True, owner_user_id__isnull=True)
                 | models.Q(is_system=False, owner_user_id=owner_user_id)
             ).first()

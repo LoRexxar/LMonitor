@@ -1394,7 +1394,7 @@ class SimcWorkbenchAPIView(View):
                     models.Q(is_system=True, owner_user_id__isnull=True)
                     | models.Q(is_system=False, owner_user_id=request.user.id)
                 )
-            qs = qs.order_by('is_system', 'spec', 'name')
+            qs = qs.exclude(source=SimcApl.SOURCE_PTR_RESULT).order_by('is_system', 'spec', 'name')
             if object_id:
                 apl = qs.filter(id=object_id).first()
                 if not apl:

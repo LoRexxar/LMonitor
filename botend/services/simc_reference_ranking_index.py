@@ -64,7 +64,8 @@ def _validate(row, config, scenes, published, cache):
     scene = scenes.get(_compute_content_hash(params))
     if not scene or (row.scenario_id is not None and row.scenario_id != scene.pk):
         return None
-    controlled = False
+    controlled = retired = False
+    replacement = None
     if config.use_ptr:
         from botend.services import simc_5ed
         if 'publication5ed' not in cache:
@@ -81,10 +82,22 @@ def _validate(row, config, scenes, published, cache):
             if str(row.pk) in replacements:
                 return None
             if (row.selection or {}).get('batch') == simc_warlock9.KEY:
-                replacement = replacements.get(str(row.selection['source']['original']))
-                if not replacement or replacement['id'] != row.pk or replacement['signature'] != row.signature:
+                warlock = replacements.get(str(row.selection['source']['original']))
+                if not warlock or warlock['id'] != row.pk or warlock['signature'] != row.signature:
                     return None
                 controlled = True
+        from . import simc_single_apl as single
+        if 'single' not in cache:
+            cache['single'] = list(single.active())
+        for item in cache['single']:
+            if not single.slot(item, row):
+                continue
+            if row.apl_id == item['original_apl']:
+                if row.pk != item['old'] or simc_5ed.seal(row) != item['original_seal']:
+                    return None
+                retired = True
+            if row.pk == item['new']:
+                controlled, replacement = True, item
         if simc_5ed.is_reference(row.selection) and not controlled:
             return None
         from botend.services.simc_release_71601 import previous_engine
@@ -93,8 +106,11 @@ def _validate(row, config, scenes, published, cache):
     slot = (row.profile_id, row.talent_id, row.apl_id, scene.pk, controlled)
     if slot not in cache:
         try:
-            frozen = source.snapshot(config, row.profile, row.talent, row.apl, scene, published_resources=published)
-            if controlled:
+            if replacement:
+                frozen = single.replacement_snapshot(replacement, row, config, scene, published)
+            else:
+                frozen = source.snapshot(config, row.profile, row.talent, row.apl, scene, published_resources=published)
+            if controlled and not replacement:
                 simc_5ed.project_apl(frozen, row.apl, row.talent)
             class_key, _ = canonical_simc_profile_identity(row.profile.spec, row.profile.class_name)
             cache[slot] = (_compute_content_hash(frozen), class_key, comparison_key(config, params))
@@ -115,7 +131,7 @@ def _validate(row, config, scenes, published, cache):
                 recommended_revision=identity.get('revision', ''), recommended_build=identity.get('build', ''),
                 scenario_id=scene.pk, result_id=row.pk, class_key=class_key, spec_key=config.spec_key,
                 talent_display_name=cache[title_key],
-                input_signature=signature, comparison_key=cohort, is_current=True)
+                input_signature=signature, comparison_key=cohort, is_current=not retired)
 
 
 def _store(values, existing=None, *, protect_latest=False):

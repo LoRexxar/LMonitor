@@ -1,0 +1,161 @@
+"""隔离测试库模拟节点回执，测试单方案切换，不向生产队列投递。"""
+from hashlib import sha256
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from django.contrib.auth.models import User
+from django.http import Http404, QueryDict
+from django.test import TestCase
+
+from botend.management.commands import single_reference_apl as cmd
+from botend.models import (SimcAgent, SimcApl, SimcBackendBinary, SimcContentTemplate, SimcProfile,
+                           SimcReferencePublication, SimcSceneBatch, SimcTalentString, SimulationRun)
+from botend.services import simc_reference_simulations as sim, simc_warlock9
+from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES
+from botend.services.simc_run_control import build_frozen_run_input, _output_filename
+
+
+class SingleAplTest(TestCase):
+    def complete(self, row):
+        task = row.task
+        run = SimulationRun.objects.create(task=task, sequence=1, lease_agent=self.agent, status='completed',
+            resource_manifest={'scene_strict': True, 'scene_claim': self.engine},
+            result_summary=dict(valid=True, scene_sha256=self.engine['sha256'], simc_identity=self.engine, dps=123.0))
+        code, _ = build_frozen_run_input(task, run, _output_filename(run), enrich_hero=False, scene_strict=True)
+        run.input_hash = sha256(code.encode()).hexdigest()
+        run.save()
+        task.artifacts.create(run=run, artifact_type='html_report', content_hash='e'*64, file_size=100)
+        task.current_status = 2
+        task.save()
+        sim.maintain_simulations()
+        row.refresh_from_db()
+        self.assertEqual(row.status, 'completed')
+
+    def setUp(self):
+        self.user = User.objects.create_user('测试')
+        spec = 'warrior_fury'
+        backend, _ = SimcBackendBinary.objects.update_or_create(identifier='production',
+            defaults=dict(current_version=cmd.release.REV, game_build='12.1.7.71586', is_active=True))
+        self.agent = SimcAgent.objects.create(backend=backend, host_identifier='本机测试')
+        self.engine = dict(agent=self.agent.pk, sha256='a'*64, ptr=True, build='12.2.0.71601',
+                           revision=cmd.release.REV, backend=cmd.release.REV, patch=cmd.release.PATCH)
+        identity = patch.object(sim.tasks, 'current_validation_identity', return_value=(cmd.release.REV, backend.game_build))
+        identity.start()
+        self.addCleanup(identity.stop)
+        template = SimcContentTemplate.objects.create(name='模板', spec='default', is_selectable=True,
+            content='{simulation_options}\n{player_identity}\n{equipment}\n{talents}\n{action_list}\n{output_options}')
+        apl = SimcApl.objects.create(name='原版', spec=spec, is_system=True, is_selectable=True,
+            source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR, content='actions=auto_attack')
+        talent = SimcTalentString.objects.create(name='原天赋', spec=spec, use_ptr=True, talent='C'+'A'*52,
+                                                is_selectable=True, is_system=True, default_apl=apl)
+        profile = SimcProfile.objects.create(name='原装备', spec=spec, use_ptr=True, class_name='warrior',
+            player_config_mode='manual_equipment', player_equipment='warrior="Test"\nlevel=90\nspec=fury\nmain_hand=,id=1')
+        pub = SimcReferencePublication.objects.create(use_ptr=True, spec_key=spec, is_published=True)
+        pub.profiles.add(profile)
+        pub.talents.add(talent)
+        pub.apls.add(apl)
+        settings = sim.initialize_settings(use_ptr=True)
+        settings.backend, settings.template = backend, template
+        settings.save()
+        config = cmd.index.Config.objects.create(settings=settings, spec_key=spec, use_ptr=True)
+        scene = settings.scenarios.order_by('display_order').first()
+        scene.simulation_params = dict(desired_targets=1, max_time=300, iterations=10000, raid_buffs=list(SIMC_RAID_BUFF_VALUES))
+        scene.save()
+        snap = sim.snapshot(config, profile, talent, apl, scene)
+        def make():
+            task = sim.tasks.create_task(user_id=self.user.pk, name='原方案', profile_id=profile.pk, apl_id=apl.pk,
+                talent_string_id=talent.pk, template_id=template.pk, backend_id=backend.pk, is_benchmark_task=True,
+                simulation_params=snap['simulation_params'], benchmark_queue_priority=20)
+            return cmd.index.Result.objects.create(config=config, scenario=scene, profile=profile, apl=apl,
+                requested_by_id=self.user.pk, talent=talent, task=task, snapshot=snap, status='submitted')
+        self.first = make()
+        self.complete(self.first)
+        self.old = make()
+        self.old.selection = dict(batch=cmd.release.REFERENCE, identity=self.engine, winner=True,
+                                  source=dict(agent_probe=True, original=self.first.pk))
+        self.old.signature = cmd.stage.hash_of([snap, self.engine, self.first.pk])
+        self.old.save()
+        self.complete(self.old)
+        scene = settings.scenarios.order_by('display_order').last()
+        scene.simulation_params = dict(desired_targets=8, max_time=120, iterations=10000,
+                                       raid_buffs=['bloodlust'], use_class_raid_buff=True)
+        scene.save()
+        snap = sim.snapshot(config, profile, talent, apl, scene)
+        self.other = make()
+        self.complete(self.other)
+        SimcSceneBatch.objects.create(key=cmd.release.PUBLIC, name='原发布', plan={}, coordinate=dict(active=True,
+            ids={str(self.first.pk): self.old.pk}, archive={str(self.first.pk): cmd.release.seal(self.first)}))
+        cmd.index.refresh_configs([config.pk])
+        self.assertEqual(cmd.visible(), {self.old.pk, self.other.pk})
+
+    def test_switch(self):
+        def run(action, confirm=''):
+            return cmd.execute(action, self.old.pk, '新循环', 'actions=auto_attack\nactions+=/bloodthirst', confirm)
+        with patch.object(cmd, 'validate', return_value=[]):
+            preview = run('preview')
+            result = run('submit', preview['confirm'])
+            self.assertEqual(result, run('submit', preview['confirm']))
+        row = cmd.index.Result.objects.get(pk=result['new'])
+        self.assertNotEqual(row.apl_id, self.old.apl_id)
+        self.assertFalse(row.apl.is_selectable)
+        from botend.dashboard.api.simc_workbench import SimcWorkbenchAPIView
+        from botend.portal.simc_reference import _resolve_public_reference_report
+        from botend.services.simc_reference import reference_context
+        request = SimpleNamespace(user=self.user)
+        view = SimcWorkbenchAPIView()
+        self.assertEqual(view.get(request, 'apls', row.apl_id).status_code, 404)
+        self.assertNotIn('新循环', view.get(request, 'apls').content.decode('utf8'))
+        base = f'branch=ptr&spec={row.config.spec_key}&view=reference-apl'
+        with self.assertRaises(Http404):
+            reference_context(QueryDict(base + f'&apl={row.apl_id}'))
+        self.complete(row)
+        self.assertEqual(cmd.visible(), {self.old.pk, self.other.pk})
+        report_run = row.task.simulation_runs.get()
+        row.task.simulation_runs.update(input_hash='b' * 64)
+        with self.assertRaisesRegex(ValueError, '领取输入'):
+            run('verify')
+        row.task.simulation_runs.update(input_hash=report_run.input_hash)
+        token = run('verify')['confirm']
+        with self.assertRaises(ValueError):
+            run('publish', '错误')
+        run('publish', token)
+        run('publish', token)
+        cmd.index.refresh_configs([row.config_id])
+        self.assertEqual(cmd.visible(), {row.pk, self.other.pk})
+        self.assertEqual(cmd.release.archived(self.old.pk).result.pk, self.old.pk)
+        self.assertEqual(cmd.release.archived(self.first.pk).result.pk, self.first.pk)
+        self.assertEqual(sim.public_results(row.config.spec_key, row.profile, row.talent, row.apl)[0]['result_id'], row.pk)
+        for record in (self.first, self.old, row):
+            entry, report = _resolve_public_reference_report(record.pk, True)
+            self.assertEqual(entry.result.apl_id, record.apl_id)
+            self.assertEqual(report.task_id, record.task_id)
+            with self.assertRaises(Http404):
+                _resolve_public_reference_report(record.pk, False)
+        for extra in ('', f'&talent={row.talent_id}&apl={row.apl_id}'):
+            query = QueryDict(base + '&targets=1' + extra)
+            page = reference_context(query)
+            self.assertEqual(page['apl'].name, '新循环')
+            self.assertEqual(page['apl'].content, row.task.apl_version.payload['content'])
+            self.assertEqual(page['simulation_results'][0]['result_id'], row.pk)
+            self.assertTrue(all('apl=' not in choice['url'] for choice in page['scene_switches']))
+        with self.assertRaises(Http404):
+            reference_context(QueryDict(base + f'&apl={row.apl_id}&targets=8'))
+        other = reference_context(QueryDict(base + f'&targets=8&talent={row.talent_id}'))
+        self.assertEqual(other['apl'].pk, self.old.apl_id)
+        self.assertEqual(other['simulation_results'][0]['result_id'], self.other.pk)
+        state = dict(prior=['原'], current=['新'], others=[self.old.pk], rows={'另一项': {'id': 999}})
+        with patch.object(simc_warlock9, 'published', return_value=state):
+            entries = [SimpleNamespace(pk=pk, recommended=True, revision=(revision,))
+                       for pk, revision in [(self.old.pk, '原'), (row.pk, '原'), (999, '新')]]
+            self.assertEqual(set(simc_warlock9.group_keys(entries)), {row.pk, 999})
+        pub = SimcReferencePublication.objects.get(spec_key=row.config.spec_key)
+        pub.apls.remove(self.old.apl)
+        self.assertFalse(cmd.visible())
+        self.assertIsNone(cmd.release.archived(self.old.pk))
+        pub.apls.add(self.old.apl)
+        cmd.index.refresh_configs([row.config_id])
+        self.assertEqual(list(SimcReferencePublication.objects.get(spec_key=row.config.spec_key).apls.all()), [self.old.apl])
+        run('rollback', token)
+        self.assertEqual(cmd.visible(), {self.old.pk, self.other.pk})
+        self.assertIsNone(cmd.release.archived(row.pk))
+        self.assertEqual(reference_context(QueryDict(base + '&targets=1'))['apl'].pk, self.old.apl_id)

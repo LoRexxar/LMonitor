@@ -114,7 +114,8 @@ def publication():
 
 def is_reference(selection):
     from .simc_warlock9 import KEY as WARLOCK
-    return (selection or {}).get('batch') in (REFERENCE, REFERENCE8, WARLOCK)
+    from .simc_single_apl import KEY
+    return (selection or {}).get('batch') in (REFERENCE, REFERENCE8, WARLOCK, KEY)
 
 
 def project_apl(frozen, apl, talent):
@@ -133,6 +134,10 @@ def archived(result_id):
     # 旧行与新行共用唯一索引槽。只有发布前确实可读且今天仍授权的同一组合可以回看。
     state = publication()
     successor = state.get('ids', {}).get(str(result_id))
+    from .simc_single_apl import previous_entry
+    prior = previous_entry(successor or result_id)
+    if prior and not successor:
+        return prior
     from .simc_warlock9 import SLOTS, published
     if not successor and result_id not in SLOTS:
         return None
@@ -154,7 +159,7 @@ def archived(result_id):
         task__current_status=2).first()
     if not row or seal(row) != state['archive'].get(str(result_id)):
         return None
-    entry = old._read_queryset().filter(
+    entry = prior or old._read_queryset().filter(
         config_id=row.config_id, spec_key=row.config.spec_key, config__use_ptr=True, result_id=successor,
         result__selection__winner=True, scenario_id=row.scenario_id, profile_id=row.profile_id,
         talent_id=row.talent_id, apl_id=row.apl_id, result__config_id=row.config_id,
