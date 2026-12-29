@@ -2,7 +2,7 @@
   margin: 0;
   background: var(--wd-canvas, #eef1f4);
   color: var(--wd-text, #0f172a);
-  font: 14px/1.6 var(--wd-font-sans, system-ui, 'Microsoft YaHei UI', sans-serif);
+  font: 14px/1.6 var(--wd-font-sans, system-ui, 'Microsoft YaHei', sans-serif);
 }
 .raid-guide {
   --paper: var(--wd-surface-raised, #ffffff);

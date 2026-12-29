@@ -1,7 +1,7 @@
 .ptr-stats-page {
     margin: 0;
     color: var(--portal-text, #0f172a);
-    font: 14px/1.55 var(--wd-font-sans, system-ui, "Microsoft YaHei UI", sans-serif);
+    font: 14px/1.55 var(--wd-font-sans, system-ui, "Microsoft YaHei", sans-serif);
 }
 
 .ptr-shell {

@@ -147,7 +147,7 @@
 :is(#home-ptr-news, #home-ptr-devnotes, #home-ptr-reports) li:is(:hover, :focus-within) { background: var(--portal-surface-raised); }
 #home-ptr-reports { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; }
 .home-ptr-report-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
-.home-ptr-news-title { color: var(--portal-text); font-size: 14px; font-weight: 500; text-decoration: none; }
+.home-ptr-news-title { color: var(--portal-text); font-size: 14px; font-weight: 600; text-decoration: none; }
 .home-ptr-meta {
     display: flex;
     align-items: center;
@@ -266,7 +266,7 @@
 .home-ptr-schedule li time,
 .home-ptr-schedule-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-ptr-schedule li time { color: var(--portal-text-muted); font-variant-numeric: tabular-nums; }
-.home-ptr-schedule-title { flex: 1 1 45%; font-weight: 500; }
+.home-ptr-schedule-title { flex: 1 1 45%; font-weight: 600; }
 .home-ptr-schedule-more { max-height: 200px; overflow: auto; overscroll-behavior: contain; padding: 4px; }
 .home-ptr-schedule-more h4 { margin: 8px 0 4px; color: var(--portal-text-secondary); font-size: 12px; }
 .home-ptr-schedule-more ul { display: grid; gap: 4px; }

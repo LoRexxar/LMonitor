@@ -5,6 +5,8 @@
  * Built with unslop methodology (CC BY 4.0 credit: @heydamir)
  * ========================================================================== */
 
+@import url("../fonts/harmonyos-sans-sc/fonts.css?v=1");
+
 :root {
     color-scheme: light;
 
@@ -55,8 +57,8 @@
     --wd-shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
     --wd-shadow-inset-top: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 
-    /* ── Typography (CJK-first + Tabular Figures) ───────────────── */
-    --wd-font-sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "HarmonyOS Sans SC", "Source Han Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    /* ── Typography (Dedicated HarmonyOS Sans SC + Native CJK Fallback) ── */
+    --wd-font-sans: "HarmonyOS Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
     --wd-font-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, ui-monospace, monospace;
 
     /* ── 4px Spacing & Nested Radius System ─────────────────────── */
@@ -157,12 +159,15 @@ html {
     color: var(--wd-text);
     font-family: var(--wd-font-sans);
     line-break: strict;
-    -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
+}
+
+body,
+body.font-sans,
+.font-sans {
+    font-family: var(--wd-font-sans);
 }
 
 body {
-    font-family: var(--wd-font-sans);
     font-synthesis-style: none;
     color: var(--wd-text);
 }

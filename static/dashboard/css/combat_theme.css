@@ -30,8 +30,8 @@
     --danger-border: #fecdd3;
     --check-line: #94a3b8;
     --check-image: var(--published-check-image-light, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 8 3.2 3.2L13 4.5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"));
-    --font: var(--wd-font-sans, "PingFang SC", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif);
-    --num: var(--wd-font-sans, "Bahnschrift", "Inter", "Segoe UI", ui-monospace, sans-serif);
+    --font: var(--wd-font-sans, "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif);
+    --num: var(--wd-font-sans, "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif);
     --mono: var(--wd-font-mono, "JetBrains Mono", "Cascadia Code", Consolas, monospace);
     --shadow-sm: var(--wd-shadow-sm, 0 1px 2px rgb(15 23 42 / .05));
     --shadow-md: var(--wd-shadow-md, 0 8px 24px rgb(15 23 42 / .08));
@@ -84,7 +84,7 @@ html.portal-theme-dark {
 }
 
 .icon { width: 17px; height: 17px; flex: none; vertical-align: middle; }
-.combat-page { margin: 0; font: 14px/1.55 var(--font); -webkit-font-smoothing: antialiased; }
+.combat-page { margin: 0; font: 14px/1.55 var(--font); }
 html:has(.combat-page), body.combat-page { height: auto; }
 body.combat-page { overflow-y: visible; }
 html:has(.combat-page), .combat-page { scroll-padding-top: var(--combat-header-height, 4rem); }

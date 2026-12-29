@@ -15,7 +15,7 @@ body.simc-reference-page { height: auto; min-height: 100%; overflow-y: visible; 
     --reference-tab-ink: #ffffff;
     --reference-canvas: #0f131a;
     max-width: 1320px; margin: 0 auto; padding: 28px 28px 40px;
-    color: var(--reference-text); font: 14px/1.6 var(--wd-font-sans, "Microsoft YaHei UI", "PingFang SC", sans-serif);
+    color: var(--reference-text); font: 14px/1.6 var(--wd-font-sans, "Microsoft YaHei", "PingFang SC", sans-serif);
 }
 .portal-theme-dark .simc-reference { --reference-accent: var(--wd-accent, #3b82f6); --reference-tab-ink: #ffffff; }
 .simc-reference * { box-sizing: border-box; }
