@@ -24,6 +24,7 @@ export const BOSS_CONFIGS = {
     arena: 'arena_41.glb',
     haze: 0x5681a0, stone: 0xc3e6ff,
     primaryFiles: ['boss_nekzali.glb'],
+    bossModel: 'boss',
     rimColor: 0x8e6bff,
     abyssColor: 0x0c0f24,
     models: {
@@ -40,6 +41,7 @@ export const BOSS_CONFIGS = {
     haze: 0xa3986a, stone: 0xf6edcf,
     floor: { tile: 9, stone: 12, blend: 0.025 },
     primaryFiles: ['boss_blood.glb', 'boss_breath.glb'],
+    bossModel: 'blood',
     rimColor: 0x62e8a0,
     abyssColor: 0x0b261f,
     models: {
@@ -55,6 +57,7 @@ export const BOSS_CONFIGS = {
     arena: 'arena_59.glb',
     haze: 0x7e7d92, stone: 0xe5e7ff, moss: 15,
     primaryFiles: ['boss_vashnik.glb'],
+    bossModel: 'vashnik',
     rimColor: 0x6cf286,
     abyssColor: 0x0a291a,
     models: {
@@ -71,6 +74,7 @@ export const BOSS_CONFIGS = {
     paving: 3,
     floor: { tile: 1, stone: 3, blend: 0.23 },
     primaryFiles: ['boss_explorer.glb'],
+    bossModel: 'nema',
     rimColor: 0xf0c26c,
     abyssColor: 0x1c1812,
     models: {
@@ -91,6 +95,7 @@ export const BOSS_CONFIGS = {
     arena: 'arena_69.glb',
     haze: 0x73917a, stone: 0xe1f3d6,
     primaryFiles: ['boss_sszorak.glb'],
+    bossModel: 'sszorak',
     rimColor: 0x5cf0a8,
     abyssColor: 0x0a261f,
     models: {
@@ -104,6 +109,7 @@ export const BOSS_CONFIGS = {
     haze: 0x86a473, stone: 0xe6edda,
     pool: [0x3c6529, 0xb8df66],
     primaryFiles: ['boss_vexhul.glb', 'boss_ithraz.glb'],
+    bossModel: 'vexhul',
     rimColor: 0x68e8d0,
     models: {
       vexhul:    { file: 'boss_vexhul.glb',   h: 14.5, sink: 0.3 },
@@ -119,6 +125,7 @@ export const BOSS_CONFIGS = {
     haze: 0x827a5e, stone: 0xf1eccd,
     floor: { tile: 14, stone: 5, blend: 0.13 },
     primaryFiles: ['boss_zuljan.glb', 'boss_malacrass.glb'],
+    bossModel: 'zuljan',
     rimColor: 0xf0c258,
     abyssColor: 0x454328,
     models: {
@@ -134,6 +141,7 @@ export const BOSS_CONFIGS = {
     haze: 0x648378, stone: 0xc4f2ec,
     pool: [0x275830, 0xa5ce35],
     primaryFiles: ['boss_ulatek.glb'],
+    bossModel: 'ulatek',
     wingCutaway: true,
     rimColor: 0x4cf0a4,
     models: {
@@ -307,6 +315,42 @@ export const BOSS_CONFIGS = {
     },
     byLabel: { '诺克提纳克斯': 'noctinaxx', '水晶': 'crystal', '魔像': 'golem' },
     defaultAdd: 'crystal',
+  },
+};
+
+// 正式服独立单王团本（3379 潮缚石窟 / 3513 基希克斯破封）沙盘专用实景配置：
+// 与 BOSS_CONFIGS 隔离，确保日志回放 combat_replay_3d.js 继续使用各自专属雕刻地形。
+export const SANDBOX_BOSS_CONFIGS = {
+  3379: {
+    arena: 'arena_71.glb',
+    haze: 0x3b6e8c, stone: 0xbde8ff,
+    rimColor: 0x38d8ff,
+    pool: [0x0c3452, 0x38bdf8],
+    primaryFiles: ['boss_ulatek.glb'],
+    bossModel: 'nimresa',
+    models: {
+      nimresa: { file: 'boss_ulatek.glb',    h: 15.8, sink: 1.6, tint: 0x38bdf8, tintI: 0.22 },
+      tideadd: { file: 'add_spawn_vex.glb',  h: 4.4,  sink: 0.05, tint: 0x67e8f9, tintI: 0.18 },
+      orb:     { file: 'add_geode.glb',      h: 2.6,  sink: 0.04, tint: 0x7dd3fc, tintI: 0.24 },
+    },
+    byLabel: { '尼姆瑞莎': 'nimresa', '潮汐': 'tideadd', '水泡': 'tideadd', '冰霜': 'orb' },
+    defaultAdd: 'tideadd',
+  },
+  3513: {
+    arena: 'arena_2903.glb',
+    haze: 0x4b3b6e, stone: 0xd0c4f0,
+    rimColor: 0xb57cff,
+    abyssColor: 0x100822,
+    primaryFiles: ['boss_sszorak.glb'],
+    bossModel: 'kithix',
+    models: {
+      kithix:   { file: 'boss_sszorak.glb',       h: 14.5, sink: 0.15, tint: 0x8b5cf6, tintI: 0.22 },
+      aqir:     { file: 'add_winged_horror.glb',  h: 4.6,  sink: 0.05, tint: 0xa78bfa, tintI: 0.16 },
+      fiend:    { file: 'add_shadowfiend.glb',    h: 3.8,  sink: 0.05, tint: 0xc084fc, tintI: 0.18 },
+      tentacle: { file: 'add_void_eye.glb',       h: 4.2,  sink: 0.05, tint: 0x9333ea, tintI: 0.2 },
+    },
+    byLabel: { '基希克斯': 'kithix', '亚基': 'aqir', '甲虫': 'fiend', '触须': 'tentacle' },
+    defaultAdd: 'aqir',
   },
 };
 

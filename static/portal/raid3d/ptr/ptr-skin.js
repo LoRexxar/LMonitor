@@ -1,15 +1,16 @@
 import * as THREE from '../three.module.min.js';
 import { GLTFLoader } from '../GLTFLoader.js';
 import * as SkeletonUtils from '../SkeletonUtils.js';
-import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes } from '../models.js?v=live27';
+import { BOSS_CONFIGS, SANDBOX_BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes } from '../models.js?v=live28';
 import { resolve2903RealmState, resolveBossActionState, resolveSimChoreography } from './director.js?v=10';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 const ROLE_COLORS = [0x4cc9ff, 0xff9f43, 0xc77dff, 0x3ee68a];
+const bossConfigFor = bossKey => BOSS_CONFIGS[bossKey] || SANDBOX_BOSS_CONFIGS[bossKey] || null;
 
 export function supportsReal3d(bossKey) {
-  return Object.prototype.hasOwnProperty.call(BOSS_CONFIGS, bossKey);
+  return Boolean(bossConfigFor(bossKey));
 }
 
 function heroKeyForRole(role, idx) {
@@ -2851,7 +2852,7 @@ export async function attachPtrReal3dSkin({
   onProgress,
   onAsyncReady,
 } = {}) {
-  const cfg = BOSS_CONFIGS[D.key];
+  const cfg = bossConfigFor(D.key);
   if (!cfg) throw new Error(`Boss ${D.key} does not have a Real 3D config`);
 
   const base = assetBase.endsWith('/') ? assetBase : assetBase + '/';

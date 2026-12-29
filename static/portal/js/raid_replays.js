@@ -815,7 +815,7 @@
     }
     if (style === 'real3d') {
       modules.push('wow3d-skin.js?v=live26', 'GLTFLoader.js', 'SkeletonUtils.js');
-      import(sceneModule('models.js?v=live26')).then(({warmModels}) =>
+      import(sceneModule('models.js?v=live28')).then(({warmModels}) =>
         warmModels(key, raid3dAssetMap, base, signal)).catch(() => {});
     }
     for (const name of modules) {
@@ -837,7 +837,7 @@
       if (owner !== scene || signal.aborted || document.hidden || sceneStyle !== 'real3d' ||
           network?.saveData || /^(slow-)?[23]g$/.test(network?.effectiveType) ||
           source?.waiting || v.seeking || (!owner.ptrScene && v.readyState < 3)) return;
-      import(sceneModule('models.js?v=live27')).then(({warmModels}) =>
+      import(sceneModule('models.js?v=live28')).then(({warmModels}) =>
         warmModels(next.k, raid3dAssetMap, host.dataset.assets, signal, true)).catch(() => {});
     };
     setTimeout(() => {
@@ -918,10 +918,10 @@
       owner.timer = setTimeout(() => stopPreparation(owner, '3D 场景初始化超时'), desiredStyle === 'real3d' ? 60000 : 30000);
       try {
         if (desiredStyle === 'real3d') {
-          import(sceneModule('models.js?v=live27')).then(({ warmModels }) =>
+          import(sceneModule('models.js?v=live28')).then(({ warmModels }) =>
             warmModels(boss.k, raid3dAssetMap, host.dataset.assets, owner.controller.signal)).catch(() => {});
         }
-        const { mount } = await import(sceneModule('ptr/viewer.js?v=21'));
+        const { mount } = await import(sceneModule('ptr/viewer.js?v=22'));
         if (owner !== preparing) return;
         host.style.visibility = 'hidden';
         host.hidden = false;
@@ -998,7 +998,7 @@
       warmScene(owner, desiredStyle);
       selectAudio(targetMode);
       const [{mount}, tracks] = await Promise.all([
-        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics30') : host.dataset.module),
+        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics31') : host.dataset.module),
         sceneTrack(owner, boss),
       ]);
       if (owner !== preparing) return;

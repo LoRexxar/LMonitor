@@ -16,7 +16,7 @@ import {
 import {
   attachPtrReal3dSkin,
   supportsReal3d
-} from './ptr-skin.js?v=14';
+} from './ptr-skin.js?v=15';
 
 const jobs = ['坦克', '近战', '远程', '治疗'];
 const saved = new Map();

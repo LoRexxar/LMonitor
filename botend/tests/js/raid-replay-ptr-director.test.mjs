@@ -33,6 +33,8 @@ const { build2907DemoData, compute2907DemoCamera } = await loadDemoModule('demo-
 const { build2908DemoData, compute2908DemoCamera } = await loadDemoModule('demo-2908.js');
 const { build2909DemoData, compute2909DemoCamera } = await loadDemoModule('demo-2909.js');
 const { build2910DemoData, compute2910DemoCamera } = await loadDemoModule('demo-2910.js');
+const { build3379DemoData, compute3379DemoCamera } = await loadDemoModule('demo-3379.js');
+const { build3513DemoData, compute3513DemoCamera } = await loadDemoModule('demo-3513.js');
 const {
   activeNoteAt,
   activeSubtitle,
@@ -693,6 +695,10 @@ test('全部 9 大首领独立机制沙盘人物/首领朝向与动作严格对�
     ['2908', build2908DemoData(false)],
     ['2909', build2909DemoData(false)],
     ['2910', build2910DemoData(false)],
+    ['3379H', build3379DemoData(false)],
+    ['3379M', build3379DemoData(true)],
+    ['3513H', build3513DemoData(false)],
+    ['3513M', build3513DemoData(true)],
   ];
 
   // 1) 移动期朝向符号校验：stage.js 读取 yaw = -p[3]，移动中 -p[3] 必须与世界行进方向 atan2(dx, dz) 严格一致（误差 < 0.25 rad）
@@ -761,4 +767,72 @@ test('全部 9 大首领独立机制沙盘人物/首领朝向与动作严格对�
   // 队员 #3 距 Boss (0,-10) 13.4 码 < 16 码，但 faceNearestProp 开启后 3s 必须转向 (-6,-2)（纯北 yaw≈π）！
   const p3Torm = d2909.tracks[3].find(r => r[0] >= 3000 && r[0] <= 3400);
   assert.ok(wrapDiff(-p3Torm[3], Math.PI) < 0.2, `2909 心灵折磨队员 #3 应直面身后梦魇，实际 stageYaw=${(-p3Torm[3]).toFixed(2)}`);
+});
+
+test('正式服 Wave R1（3379 潮缚石窟 / 3513 基希克斯破封）独立沙盘槽位、几何零穿帮与三段因果全覆盖', () => {
+  const sampleAt = (D, uid, tMs) => {
+    const s = D.tracks[uid].findLast(r => r[0] <= tMs) || D.tracks[uid][0];
+    return { x: -s[2], z: s[1] };
+  };
+
+  // 1) 3379 尼姆瑞莎·唤波者（H 10 / M 10）
+  const d3379H = build3379DemoData(false);
+  const d3379M = build3379DemoData(true);
+  assert.equal(Object.keys(d3379H.demoMeta.slots).length, 10);
+  assert.equal(Object.keys(d3379M.demoMeta.slots).length, 10);
+  // H ch[2] 冰刃乱舞：非坦全部位于首领侧后方 (z < -6)
+  const s3379Blade = d3379H.demoMeta.slots[2];
+  for (let uid = 3; uid <= 12; uid++) {
+    const p = sampleAt(d3379H, uid, s3379Blade.start + 4600);
+    assert.ok(p.z < -6, `3379 H 冰刃乱舞穿帮：队友 #${uid} 位于正面 z=${p.z}`);
+  }
+  // M ch[2] 水流喷射：主坦引水柱向右 (x>0)，其余 DPS/治疗全部在左侧安全区 (x<0)
+  const s3379Jet = d3379M.demoMeta.slots[2];
+  assert.equal(s3379Jet.demoBeams.length, 1);
+  for (let uid = 3; uid <= 12; uid++) {
+    const p = sampleAt(d3379M, uid, s3379Jet.start + 5000);
+    assert.ok(p.x < 0, `3379 M 水流喷射穿帮：队友 #${uid} 未避开右侧水柱 x=${p.x}`);
+  }
+  // ch[6] 激荡漩涡：漩涡沿 x=0 通道推进时，全部近战/远程/治疗横向撤出 >= 11 码
+  const s3379Vortex = d3379H.demoMeta.slots[6];
+  for (let uid = 3; uid <= 12; uid++) {
+    const p = sampleAt(d3379H, uid, s3379Vortex.start + 6000);
+    assert.ok(Math.abs(p.x) >= 11, `3379 激荡漩涡穿帮：队员 #${uid} 未横向撤出通道 x=${p.x}`);
+  }
+  assert.ok(compute3379DemoCamera(6, 0.5, false, {}).dist >= 54);
+
+  // 2) 3513 基希克斯（H 12 / M 13）
+  const d3513H = build3513DemoData(false);
+  const d3513M = build3513DemoData(true);
+  assert.equal(Object.keys(d3513H.demoMeta.slots).length, 12);
+  assert.equal(Object.keys(d3513M.demoMeta.slots).length, 13);
+  // ch[2] 熄灭 · 圣光之拥：爆发前全团 12 人 100% 进入中央金色圣光圈 (0, 9, r=9.5)
+  const s3513Ext = d3513M.demoMeta.slots[2];
+  for (let uid = 1; uid <= 12; uid++) {
+    const p = sampleAt(d3513M, uid, s3513Ext.start + 6500);
+    assert.ok(Math.hypot(p.x, p.z - 9) <= 9.5, `3513 熄灭穿帮：队员 #${uid} 未进圣光圈`);
+  }
+  // M ch[8] 黑暗中的熄灭：壁垒内恐惧点名 5/6 号贴内缘散开但不越出壁垒 (r=14)
+  const s3513DarkExt = d3513M.demoMeta.slots[8];
+  for (const uid of [5, 6]) {
+    const p = sampleAt(d3513M, uid, s3513DarkExt.start + 8000);
+    assert.ok(Math.hypot(p.x, p.z - 6) < 13.5, `3513 M 黑暗中的熄灭穿帮：队员 #${uid} 踩出壁垒外黑暗`);
+  }
+  assert.ok(compute3513DemoCamera(11, 0.5, true, {}).dist >= 50);
+
+  // 3) 校验 raid_replays.json 中 3379 / 3513 全部 45 章均具备三段式因果 logic
+  const retailGroups = catalog.filter(g => g.raid === 'the-tidebound-grotto' || g.raid === 'the-unbinding-of-kithix');
+  let logicCount = 0;
+  for (const g of retailGroups) {
+    for (const b of g.bosses) {
+      const demo = b.k === 3379 ? build3379DemoData(g.difficulty === 'mythic') : build3513DemoData(g.difficulty === 'mythic');
+      assert.equal(Object.keys(demo.demoMeta.slots).length, b.rows.length, `${g.raid}/${g.difficulty} 槽位数须严格匹配章节数`);
+      for (const r of b.rows) {
+        assert.ok(Array.isArray(r.logic) && r.logic.length === 3 && r.logic.every(s => typeof s === 'string' && s.length >= 12),
+          `${g.raid}/${g.difficulty} ${r.skill} 缺少有效三段因果 logic`);
+        logicCount++;
+      }
+    }
+  }
+  assert.equal(logicCount, 45);
 });

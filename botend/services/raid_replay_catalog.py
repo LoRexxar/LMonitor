@@ -25,8 +25,15 @@ def apply_courses(groups, live, light, courses, *, clips_only=False):
                 if "original" in cue:
                     row = {**boss["rows"][cue["original"]], **cue}
                 else:
-                    row = dict(cue, role="全团", tip=cue["skill"], short=cue["skill"],
-                               acts=[""] * 4, aliases="", featured=False)
+                    row = dict(
+                        cue,
+                        role=cue.get("role") or "全团",
+                        tip=cue.get("tip") or cue["skill"],
+                        short=cue.get("short") or cue["skill"],
+                        acts=cue.get("acts") or [""] * 4,
+                        aliases=cue.get("aliases") or "",
+                        featured=cue.get("featured", False),
+                    )
                 if not rows or row["phase"] != rows[-1]["phase"]:
                     starts.append(len(rows))
                 row.update(h=0, say="".join(row["lines"]), cycle=len(starts) - 1)

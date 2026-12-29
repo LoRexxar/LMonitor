@@ -48,7 +48,8 @@ export function mount(host, options) {
   const caption=host.querySelector('.log-subtitle'), hint=host.querySelector('.log-hint');
   const layers={mechanics:true,health:false,names:false};
   const roles=['','tank','melee','ranged','healer'];
-  let scene, drills, points, actors, live=false, raf=0, mode=initialMode, selectedId=-1;
+  let scene, drills, sandbox, points, actors, live=false, raf=0, mode=initialMode, selectedId=-1;
+  let chapter = Math.max(0, Math.min((boss.rows?.length || 1) - 1, options.initialChapter || 0));
   let quality=initialQuality, last=0, slow=0;
   const selectedPlayers=new Set();
   const resize=new ResizeObserver(redraw);
@@ -123,10 +124,41 @@ export function mount(host, options) {
       select(id);
       host.querySelector('#scene-overview').click();
     },refreshRole,redraw);
+    const cameraBar = host.querySelector('.log-camera');
     resize.observe(box);
     choice.addEventListener('change',()=>select(+choice.value),{signal});
     for (const name of ['seeked','pause','playing','loadedmetadata','timeupdate'])
       media.addEventListener(name,redraw,{signal});
+    try {
+      const { mountSandboxHost } = await import('./ptr/sandbox-host.js?v=1');
+      if (!signal.aborted) {
+        sandbox = mountSandboxHost(host, {
+          boss,
+          isMythic: options.difficulty === 'mythic',
+          media,
+          initialMode: mode,
+          initialChapter: chapter,
+          initialStyle: style,
+          assetBase: options.assetBase,
+          assetMap: options.assetMap,
+          onStyle: next => {
+            style = next === 'pixel' ? 'pixel' : 'real3d';
+            if (style === 'pixel') allowPixel();
+            options.onStyle(style);
+            redraw();
+          },
+          onOpenPractice: () => drills.openPicker(),
+          onResetLive: () => host.querySelector('#scene-reset')?.click(),
+          togglePlayback: () => { if (!drills?.practicing) togglePlayback(); },
+          isPracticing: () => Boolean(drills?.practicing || drills?.picking),
+          setLegacyUiHidden: hide => {
+            if (cameraBar) cameraBar.hidden = hide;
+            if (caption) caption.hidden = hide;
+            if (hint) hint.hidden = hide;
+          },
+        });
+      }
+    } catch { /* 非沙盘首领沿用原回放视图 */ }
   })();
   return {
     ready, refreshRole,
@@ -135,21 +167,24 @@ export function mount(host, options) {
       style=value==='pixel'?'pixel':'real3d';
       if(style==='pixel') allowPixel();
       last=slow=0;
+      sandbox?.setStyle(style);
       options.onStyle(style);
       redraw();
     },
     get practicing(){return drills.practicing;},
     get picking(){return drills.picking;},
     get dead(){return drills.dead;},
-    openPicker(){drills.openPicker();},
-    pick(index,id){drills.pick(index,id);},
-    exitPractice(){drills.exitPractice();},
-    sync(next) {mode=next; redraw();},
+    openPicker(){drills.openPicker(); sandbox?.refresh();},
+    pick(index,id){drills.pick(index,id); sandbox?.refresh();},
+    exitPractice(){drills.exitPractice(); sandbox?.refresh();},
+    sync(next, idx) {mode=next; if (typeof idx === 'number') chapter=idx; sandbox?.sync(mode, chapter); redraw();},
     setQuality(value) {quality=value; slow=0; redraw();},
-    navigate() {last=0; redraw();},
-    activate() {live=true; if(options.openPickerOnStart) drills.openPicker(); redraw();},
+    navigate() {last=0; sandbox?.refresh(); redraw();},
+    activate() {live=true; if(options.openPickerOnStart) drills.openPicker(); sandbox?.refresh(); redraw();},
     destroy() {
       live=false;
+      sandbox?.destroy();
+      sandbox=null;
       host.classList.remove('in-drill');
       controller.abort();
       resize.disconnect();

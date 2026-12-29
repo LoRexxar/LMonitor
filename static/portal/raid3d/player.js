@@ -84,7 +84,7 @@ function fullFrame(engine, ctx, time, dt, snap, lesson, index, second, compare, 
   return poses;
 }
 
-export function mount(host, {boss, difficulty, trackResponse, media, initialTime, initialMode = 1, initialChapter = 0, initialStyle = 'real3d', initialQuality = 'original', onQuality, exporting = false, openPickerOnStart = false, assetBase, assetMap, onStyle, onPracticeState, onRequireFull, onProgress, onFailure, onDeath, onResume, onTraining, initialRole, onRole, reconnectingAt}) {
+export function mount(host, {boss, difficulty, trackResponse, media, initialTime, initialMode = 1, initialChapter = 0, initialStyle = 'real3d', initialQuality = 'original', onQuality, exporting = false, openPickerOnStart = false, assetBase, assetMap, onStyle, onPracticeState, onRequireFull, onProgress, onFailure, onDeath, onResume, onTraining, initialRole, onRole, reconnectingAt, togglePlayback}) {
   const lifecycle = new AbortController();
   const {signal} = lifecycle;
   const listen = (target, name, listener, opts) =>
@@ -92,7 +92,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   const mobile = !exporting && compact();
   const interval = 1000 / (mobile ? 30 : 60);
   const scales = mobile ? [1, 0.7, 0.5] : [1, 0.8, 0.6];
-  let engine, director, tracks, poses, recorded, resizeObserver, raf = 0, failed = false;
+  let engine, director, sandbox, tracks, poses, recorded, resizeObserver, raf = 0, failed = false;
   let style = initialStyle === 'pixel' ? 'pixel' : 'real3d';
   let skin = null, skinMod = null, skinLoading = null, baseSceneChildren = null;
   let mode = initialMode ? 1 : 0, chapter = clamp(initialChapter || 0, 0, Math.max(0, boss.rows.length - 1));
@@ -385,6 +385,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       skin?.setEnabled(false);
     }
     syncStyleButton(false);
+    sandbox?.setStyle(style);
     onStyle?.(style);
     resetSample();
     fit();
@@ -1323,6 +1324,29 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         if (currentTask) media.pause();
       }
     });
+    if (!exporting) {
+      try {
+        const { mountSandboxHost } = await import('./ptr/sandbox-host.js?v=1');
+        if (!signal.aborted) {
+          sandbox = mountSandboxHost(root, {
+            boss,
+            isMythic: difficulty === 'mythic',
+            media,
+            initialMode: mode,
+            initialChapter: chapter,
+            initialStyle: style,
+            assetBase,
+            assetMap,
+            onStyle: next => setStyle(next),
+            onOpenPractice: () => { if (!dead) openPickerFn?.(); },
+            onResetLive: () => find('[data-reset]')?.click(),
+            togglePlayback,
+            isPracticing: () => Boolean((engine && engine.G.mode === 'walk') || !picker.hidden || dead),
+            setLegacyUiHidden: hide => { tools.hidden = hide; },
+          });
+        }
+      } catch { /* 非沙盘首领沿用原有视图 */ }
+    }
     refresh();
   }
   return {
@@ -1346,14 +1370,14 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     activate,
     navigate,
     setStyle,
-    openPicker() { if (!dead) openPickerFn?.(); },
-    exitPractice() { exitPracticeFn?.(); },
+    openPicker() { if (!dead) openPickerFn?.(); sandbox?.refresh(); },
+    exitPractice() { exitPracticeFn?.(); sandbox?.refresh(); },
     lessonTime(row,index,value,inverse=false) {
       if (director && style==='real3d') return director.clock(row,index,value,inverse);
     },
     get style() { return style; },
     get practicing() { return Boolean((engine && engine.G.mode === 'walk') || !picker.hidden); },
-    pick(index, itemId) { if (!currentTask && !dead) pickTask(index, itemId); },
+    pick(index, itemId) { if (!currentTask && !dead) pickTask(index, itemId); sandbox?.refresh(); },
     get picking() { return !picker.hidden; },
     get dead() { return dead; },
     sync(nextMode, index) {
@@ -1367,10 +1391,13 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       if (mode!==nextMode) compare=near=false;
       mode = nextMode;
       chapter = clamp(index, 0, boss.rows.length - 1);
+      sandbox?.sync(mode, chapter);
       refresh();
     },
     destroy() {
       if (signal.aborted) return;
+      sandbox?.destroy();
+      sandbox = null;
       lifecycle.abort();
       combat?.reset();
       clearTimeout(hitTimer);
