@@ -15,9 +15,10 @@
     {% else %}
     <link rel="stylesheet" href="{% static 'portal/css/portal_utilities.css' %}?v=1">
     <script src="{% static 'portal/js/portal-theme.js' %}?v=20261123_shared_navigation"></script>
-    <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261124_log_navigation2">
-    <link rel="stylesheet" href="{% static 'portal/css/talent-tree-theme.css' %}?v=talent-ui-20261207c">
-    <link rel="stylesheet" href="{% static 'portal/css/talent_simulator.css' %}?v=talent-ui-20261207c">
+    <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261229_wd2">
+    <link rel="stylesheet" href="{% static 'shared/css/wowdaily-design-system.css' %}?v=wd2">
+    <link rel="stylesheet" href="{% static 'portal/css/talent-tree-theme.css' %}?v=20261229_wd3">
+    <link rel="stylesheet" href="{% static 'portal/css/talent_simulator.css' %}?v=20261229_wd3">
     {% endif %}
 </head>
 <body class="{% if mini_mode %}talent-mini-body{% else %}portal-bg font-sans{% endif %}">
@@ -40,7 +41,7 @@
     <main class="talent-sim-page" data-initial-class="{{ class_name }}" data-initial-spec="{{ spec_name }}" data-default-version="{{ default_talent_version.key }}">
         <section class="talent-sim-hero portal-card portal-card-accent portal-accent-indigo">
             <div class="talent-sim-title-block">
-                <div class="talent-sim-kicker">LMonitor Tools</div>
+                <div class="talent-sim-kicker">WowDaily 天赋工具</div>
                 <h1 id="talent-simulator-title">天赋模拟器</h1>
                 <p>基于站内已有 DB2 天赋树、中文描述和 Blizzard 导入字符串编码逻辑。职业树独立使用34点；专精普通天赋与顶峰天赋共享34点预算，专精树前7层投入20点、满足最后3层条件后即可点顶峰天赋。</p>
             </div>

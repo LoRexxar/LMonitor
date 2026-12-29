@@ -3,16 +3,16 @@ body.portal-bg { margin: 0; font-family: system-ui, "Microsoft YaHei", sans-seri
 .portal-header .portal-logo-fallback-icon { width: 1.25rem; height: 1.25rem; }
 
 .ptr-atlas {
-    --atlas-text: var(--portal-text, #172033);
-    --atlas-muted: var(--portal-text-muted, #526177);
+    --atlas-text: var(--portal-text, #0f172a);
+    --atlas-muted: var(--portal-text-muted, #64748b);
     --atlas-surface: var(--portal-surface-raised, #fff);
-    --atlas-soft: var(--portal-surface-muted, #f0f3f8);
-    --atlas-line: var(--portal-border-subtle, #d7deea);
-    --atlas-accent: var(--portal-accent-primary, #5146aa);
-    --atlas-select: var(--portal-surface-accent, #efedff);
+    --atlas-soft: var(--portal-surface-muted, #ebf0f5);
+    --atlas-line: var(--portal-border, rgba(15, 23, 42, 0.11));
+    --atlas-accent: var(--wd-accent-ink, #1d4ed8);
+    --atlas-select: var(--wd-accent-soft, rgba(37, 99, 235, 0.09));
     color: var(--atlas-text);
     max-width: 1400px;
-    padding: 1.3rem clamp(.75rem, 2.6vw, 2rem) 2rem;
+    padding: 20px clamp(12px, 2.4vw, 32px) 32px;
     margin: auto;
     box-sizing: border-box;
 }

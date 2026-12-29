@@ -1,24 +1,24 @@
 :root {
-  --assistant-blue: #2563eb;
-  --assistant-blue-soft: #eff6ff;
-  --assistant-border: #dce4ef;
-  --assistant-text: #172033;
-  --assistant-muted: #667085;
-  --assistant-surface: rgba(255, 255, 255, .96);
+  --assistant-blue: var(--wd-accent, #2563eb);
+  --assistant-blue-soft: var(--wd-accent-soft, rgba(37, 99, 235, 0.09));
+  --assistant-border: var(--portal-border, rgba(15, 23, 42, 0.11));
+  --assistant-text: var(--portal-text, #0f172a);
+  --assistant-muted: var(--portal-text-muted, #64748b);
+  --assistant-surface: var(--portal-surface-raised, #ffffff);
 }
 
 .gear-assistant-page { max-width: 1560px; margin: 0 auto; padding: 28px 24px 48px; color: var(--assistant-text); }
 .gear-assistant-toolbar { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 20px; }
-.gear-assistant-eyebrow, .assistant-panel-head > div > span, .assistant-workbench-head > div > span { color: var(--assistant-blue); font-size: 12px; font-weight: 800; }
-.gear-assistant-toolbar h1 { margin: 4px 0; font-size: clamp(28px, 3vw, 42px); line-height: 1.05; font-weight: 850; letter-spacing: -.035em; }
+.gear-assistant-eyebrow, .assistant-panel-head > div > span, .assistant-workbench-head > div > span { color: var(--assistant-blue); font-size: 12px; font-weight: 600; }
+.gear-assistant-toolbar h1 { margin: 4px 0; font-size: clamp(24px, 2.8vw, 32px); line-height: 1.2; font-weight: 700; letter-spacing: -.015em; }
 .gear-assistant-toolbar p { color: var(--assistant-muted); margin: 0; }
 .gear-assistant-controls { display: flex; align-items: end; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
-.gear-assistant-controls label, .assistant-wide-control { display: grid; gap: 5px; color: var(--assistant-muted); font-size: 12px; font-weight: 700; }
-.gear-assistant-controls select, .assistant-wide-control select { min-width: 142px; height: 40px; border: 1px solid var(--assistant-border); border-radius: 10px; background: #fff; padding: 0 34px 0 12px; color: var(--assistant-text); }
-.assistant-btn { min-height: 40px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--assistant-border); border-radius: 10px; padding: 0 15px; background: #fff; color: #344054; font-size: 13px; font-weight: 750; cursor: pointer; text-decoration: none; transition: .18s ease; }
-.assistant-btn:hover { border-color: #aab8cc; transform: translateY(-1px); }
-.assistant-btn--primary { border-color: var(--assistant-blue); color: #fff; background: var(--assistant-blue); }
-.assistant-btn--primary:hover { border-color: #1d4ed8; background: #1d4ed8; }
+.gear-assistant-controls label, .assistant-wide-control { display: grid; gap: 5px; color: var(--assistant-muted); font-size: 12px; font-weight: 600; }
+.gear-assistant-controls select, .assistant-wide-control select { min-width: 142px; height: 38px; border: 1px solid var(--assistant-border); border-radius: var(--wd-radius-md, 8px); background: var(--assistant-surface); padding: 0 34px 0 12px; color: var(--assistant-text); }
+.assistant-btn { min-height: 38px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--assistant-border); border-radius: var(--wd-radius-md, 8px); padding: 0 14px; background: var(--assistant-surface); color: var(--assistant-text); font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms cubic-bezier(0.22, 1, 0.36, 1); }
+.assistant-btn:hover { border-color: var(--portal-border-strong); background: var(--portal-surface-muted); }
+.assistant-btn--primary { border-color: transparent; color: var(--wd-on-accent, #fff); background: var(--assistant-blue); }
+.assistant-btn--primary:hover { background: var(--wd-accent-hover, #1d4ed8); border-color: transparent; }
 .assistant-btn:focus-visible, .assistant-link-btn:focus-visible, .assistant-library-tabs button:focus-visible, .assistant-slot-lock:focus-visible { outline: 2px solid #5b8def; outline-offset: 2px; }
 .assistant-btn:disabled { opacity: .55; cursor: wait; transform: none; }
 

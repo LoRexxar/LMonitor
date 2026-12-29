@@ -65,7 +65,7 @@
 .simc-apl-skill__chinese { overflow: hidden; color: #0f172a; font-size: .78rem; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .simc-apl-skill__kind { flex: none; border-radius: 999px; padding: .1rem .4rem; color: #1d4ed8; background: #dbeafe; font-size: .62rem; font-weight: 700; }
 .simc-apl-skill__english { overflow: hidden; color: #475569; font-size: .7rem; text-overflow: ellipsis; white-space: nowrap; }
-.simc-apl-skill__token { overflow: hidden; width: fit-content; max-width: 100%; color: #7c3aed; font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }
+.simc-apl-skill__token { overflow: hidden; width: fit-content; max-width: 100%; color: var(--wd-accent-ink, #1d4ed8); font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }
 .simc-apl-assistant-toggle { display: none; }
 
 .simc-apl-editor-heading-actions {
@@ -153,9 +153,10 @@
     justify-content: space-between;
     gap: 1rem;
     padding: .85rem 1rem;
-    border: 1px solid #cbd5e1;
-    border-radius: .85rem;
-    background: linear-gradient(135deg, #f8fafc, #eff6ff);
+    border: 1px solid var(--wd-border, #d8e0e8);
+    border-left: 3px solid var(--wd-accent, #2563eb);
+    border-radius: .65rem;
+    background: var(--wd-surface, #f7f9fb);
 }
 .simc-apl-import-picker__copy { min-width: 0; }
 .simc-apl-import-picker__copy strong { display: block; color: #0f172a; font-size: .85rem; }

@@ -70,7 +70,7 @@
 
 .mp-admin-shell { display: grid; grid-template-columns: 250px minmax(0, 1fr); min-height: calc(100vh - 66px); }
 .mp-admin-sidebar { padding: 20px 16px; border-right: 1px solid #d8e1eb; background: #f9fbfd; }
-.mp-admin-version-card { padding: 14px; border: 1px solid #cbd9e8; border-radius: 10px; background: linear-gradient(135deg, #eff6ff, #fff); box-shadow: 0 5px 18px #2c5d8f0a; }
+.mp-admin-version-card { padding: 14px; border: 1px solid var(--wd-border, #d8e0e8); border-left: 3px solid var(--admin-blue, #2563eb); border-radius: 10px; background: var(--wd-surface-raised, #ffffff); box-shadow: var(--wd-shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.04)); }
 .mp-admin-version-card span, .mp-admin-version-card strong, .mp-admin-version-card small { display: block; }
 .mp-admin-version-card span { color: var(--admin-muted); font-size: 11px; }
 .mp-admin-version-card strong { margin-top: 5px; font-size: 14px; }
@@ -685,7 +685,7 @@
 .mp-route-detail-body { min-height: 220px; padding: 20px; overflow-y: auto; }
 .mp-route-detail-loading { display: grid; min-height: 220px; place-items: center; color: var(--admin-muted); }
 .mp-route-detail-loading.is-error { color: var(--admin-red); }
-.mp-route-detail-hero { padding: 17px; border: 1px solid #ccd9e9; border-radius: 10px; background: linear-gradient(135deg, #f1f6ff, #fff); }
+.mp-route-detail-hero { padding: 17px; border: 1px solid var(--wd-border, #d8e0e8); border-left: 3px solid var(--admin-blue, #2563eb); border-radius: 10px; background: var(--wd-surface-raised, #ffffff); }
 .mp-route-detail-hero > div { display: flex; gap: 7px; }
 .mp-route-detail-hero > strong { display: block; margin-top: 12px; font-size: 20px; }
 .mp-route-detail-hero > p { margin: 5px 0 0; color: var(--admin-muted); }

@@ -16,29 +16,26 @@
     <!-- Font Awesome for icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <!-- Custom styles -->
-    <link rel="stylesheet" href="{% static 'dashboard/css/simc-apl-editor.css' %}?v=20260811_apl_full_catalog">
-    <link rel="stylesheet" href="{% static 'dashboard/css/simc-benchmark-dashboard.css' %}?v=20260930_compact_candidates">
-    <link rel="stylesheet" href="{% static 'dashboard/css/simc-result-report.css' %}?v=report-20261226c">
+    <link rel="stylesheet" href="{% static 'dashboard/css/simc-apl-editor.css' %}?v=20261229_wd4">
+    <link rel="stylesheet" href="{% static 'dashboard/css/simc-benchmark-dashboard.css' %}?v=20261229_wd4">
+    <link rel="stylesheet" href="{% static 'dashboard/css/simc-result-report.css' %}?v=report-20261229_wd4">
     <link rel="stylesheet" href="{% static 'shared/css/wow-item-tooltip.css' %}?v=20260813_simc_equipment_icon">
     <style>
-        .sidebar-transition { transition: all 0.3s ease; }
-        .card-hover:hover { transform: translateY(-2px); }
-        .glass-effect { backdrop-filter: blur(10px); background: rgba(255, 255, 255, 0.1); }
+        .sidebar-transition { transition: transform 220ms var(--wd-ease, cubic-bezier(0.22, 1, 0.36, 1)), left 220ms var(--wd-ease, cubic-bezier(0.22, 1, 0.36, 1)); }
+        .card-hover { transition: border-color 150ms var(--wd-ease, ease), background-color 150ms var(--wd-ease, ease); }
+        .card-hover:hover { border-color: var(--wd-border-strong, var(--dashboard-border)); }
         .rotate-180 { transform: rotate(180deg); }
-        .fa-chevron-down { transition: transform 0.3s ease; }
-        .submenu { transition: max-height 0.2s ease-out; }
+        .fa-chevron-down { transition: transform 180ms var(--wd-ease, cubic-bezier(0.22, 1, 0.36, 1)); }
+        .submenu { transition: max-height 200ms var(--wd-ease, cubic-bezier(0.22, 1, 0.36, 1)); }
         @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(10px); }
+            from { opacity: 0; transform: translateY(6px); }
             to { opacity: 1; transform: translateY(0); }
         }
-        .content-section.active { animation: fadeIn 0.3s ease-out; }
-        .dashboard-page-loading { padding: 24px; border: 1px solid #e2e8f0; border-radius: 16px; background: #fff; color: #475569; }
-        .dashboard-page-loading strong { display: block; margin-bottom: 8px; font-size: 18px; color: #0f172a; }
-        .dashboard-page-loading a { display: inline-block; margin-top: 12px; color: #2563eb; }
-        .dashboard-loading-line { height: 12px; margin-top: 16px; border-radius: 6px; background: #e2e8f0; }
-        html[data-dashboard-theme="dark"] .dashboard-page-loading { background: #1e293b; border-color: #334155; color: #cbd5e1; }
-        html[data-dashboard-theme="dark"] .dashboard-page-loading strong { color: #f1f5f9; }
-        html[data-dashboard-theme="dark"] .dashboard-loading-line { background: #334155; }
+        .content-section.active { animation: fadeIn 220ms var(--wd-ease, cubic-bezier(0.22, 1, 0.36, 1)); }
+        .dashboard-page-loading { padding: 24px; border: 1px solid var(--dashboard-border); border-radius: var(--wd-radius-lg, 12px); background: var(--dashboard-surface); color: var(--dashboard-muted); }
+        .dashboard-page-loading strong { display: block; margin-bottom: 8px; font-size: 16px; font-weight: 600; color: var(--dashboard-text); }
+        .dashboard-page-loading a { display: inline-block; margin-top: 12px; color: var(--wd-accent-ink, #1d4ed8); text-underline-offset: 3px; }
+        .dashboard-loading-line { height: 12px; margin-top: 16px; border-radius: 6px; background: var(--dashboard-surface-muted); }
         
         html, body {
             height: 100%;
@@ -61,9 +58,9 @@
 
         :where(.dashboard-page .hidden) { display: none; }
 
-        /* 确保侧边栏固定宽度 */
+        /* 确保侧边栏固定宽度：240px + 4px 节奏 + 统一冷灰石板/冷夜石墨锚点 */
         .sidebar-fixed {
-            --sidebar-width: 13.5rem;
+            --sidebar-width: 15rem;
             width: var(--sidebar-width) !important;
             min-width: var(--sidebar-width) !important;
             max-width: var(--sidebar-width) !important;
@@ -73,56 +70,75 @@
             overscroll-behavior: contain;
             -webkit-overflow-scrolling: touch;
             box-sizing: border-box;
-            padding: 1rem 0 1.5rem;
-            border-right: 1px solid var(--dashboard-border, #e5e7eb);
+            padding: 16px 0 24px;
+            border-right: 1px solid var(--dashboard-border);
+            background-color: var(--wd-surface, var(--dashboard-surface)) !important;
             scrollbar-width: thin;
-            scrollbar-color: var(--dashboard-border, #e5e7eb) transparent;
+            scrollbar-color: var(--dashboard-border) transparent;
         }
 
-        /* 主入口紧凑排列，子项使用缩进表达层级。 */
+        /* 主入口紧凑排列（36px 行高 / 2px 行距 / 对齐 16px 图标列），激活项使用钴蓝锚条。 */
         #sidebar li > a {
+            position: relative;
             display: flex;
             align-items: center;
-            gap: 0.625rem;
-            min-height: 2.25rem;
-            padding: 0.5rem 0.625rem;
-            border-radius: 0.375rem;
-            color: var(--dashboard-text, #374151);
-            font-size: 0.8125rem;
-            line-height: 1.25rem;
+            gap: 10px;
+            min-height: 36px;
+            padding: 6px 10px;
+            border-radius: var(--wd-radius-md, 8px);
+            color: var(--wd-text-secondary, var(--dashboard-text)) !important;
+            font-size: 13px;
+            font-weight: 500;
+            line-height: 20px;
             text-decoration: none;
-            transition: background-color 120ms ease, color 120ms ease;
+            transition: background-color 150ms var(--wd-ease, ease), color 150ms var(--wd-ease, ease);
         }
 
         #sidebar li > a > i:first-child {
-            width: 1rem;
-            flex: 0 0 1rem;
+            width: 16px;
+            flex: 0 0 16px;
             margin: 0;
-            color: var(--dashboard-muted, #4b5563);
+            color: var(--dashboard-muted);
+            font-size: 13px;
             text-align: center;
         }
 
-        #sidebar li > a:hover { background: var(--dashboard-surface-muted, #f3f4f6); }
-        #sidebar li > a:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
+        #sidebar li > a:hover {
+            background: var(--dashboard-surface-muted) !important;
+            color: var(--dashboard-text) !important;
+        }
+        #sidebar li > a:focus-visible { outline: 2px solid var(--wd-accent, #2563eb); outline-offset: -2px; }
         #sidebar li:not(.has-submenu).active > a,
         #sidebar li > a[aria-current="page"] {
-            background: var(--sidebar-selected, #eaf1fc) !important;
-            color: var(--sidebar-accent, #1d4ed8) !important;
+            background: var(--wd-accent-soft, rgba(37, 99, 235, 0.09)) !important;
+            color: var(--wd-accent-ink, #1d4ed8) !important;
             font-weight: 600;
         }
-        #sidebar [aria-current="page"] > i:first-child { color: inherit; }
-        html[data-dashboard-theme="dark"] #sidebar { --sidebar-selected: #263b58; --sidebar-accent: #a8cdff; }
+        #sidebar li:not(.has-submenu).active > a::before,
+        #sidebar li > a[aria-current="page"]::before {
+            content: "";
+            position: absolute;
+            left: 0;
+            top: 8px;
+            bottom: 8px;
+            width: 2px;
+            border-radius: 1px;
+            background: var(--wd-accent, #2563eb);
+        }
+        #sidebar [aria-current="page"] > i:first-child,
+        #sidebar li:not(.has-submenu).active > a > i:first-child { color: var(--wd-accent-ink, #1d4ed8); }
 
         #sidebar .sidebar-submenu {
-            margin: 0.125rem 0 0.5rem 1.125rem;
-            padding-left: 0.5rem;
-            border-left: 1px solid var(--dashboard-border, #e5e7eb);
+            margin: 2px 0 8px 18px;
+            padding-left: 8px;
+            border-left: 1px solid var(--wd-border-subtle, var(--dashboard-border));
         }
 
         #sidebar .sidebar-submenu > li > a {
-            min-height: 2rem;
-            padding: 0.375rem 0.5rem;
-            color: var(--dashboard-muted, #4b5563);
+            min-height: 32px;
+            padding: 4px 8px;
+            color: var(--dashboard-muted) !important;
+            font-weight: 400;
         }
 
         #sidebar .sidebar-submenu > li > a > i:first-child { display: none; }
@@ -131,11 +147,11 @@
         #sidebar .sidebar-submenu .truncate { min-width: 0; }
 
         #sidebar nav > ul {
-            padding: 0 0.625rem;
+            padding: 0 12px;
         }
 
         #sidebar .sidebar-group {
-            margin-top: 1.125rem;
+            margin-top: 24px;
         }
 
         #sidebar .sidebar-group:first-child { margin-top: 0; }
@@ -144,29 +160,30 @@
             display: flex;
             width: 100%;
             align-items: center;
-            padding: 0 0.625rem 0.375rem;
-            color: var(--dashboard-muted, #4b5563);
-            font-size: 0.6875rem;
-            font-weight: 600;
+            padding: 0 10px 8px;
+            color: var(--dashboard-muted);
+            font-size: 12px;
+            font-weight: 500;
         }
 
         #sidebar .sidebar-group-menu {
-            display: block;
+            display: grid;
+            gap: 2px;
         }
 
         #sidebar .sidebar-group-menu > .nav-item > a {
-            min-height: 2.25rem;
+            min-height: 36px;
         }
 
         #sidebar .sidebar-group-menu > .nav-item > a > i:first-child {
-            width: 1rem;
-            flex: 0 0 1rem;
+            width: 16px;
+            flex: 0 0 16px;
             text-align: center;
         }
 
         #sidebar .sidebar-group-menu > .nav-item.has-submenu > .sidebar-submenu {
-            margin-top: 0.125rem;
-            margin-bottom: 0.375rem;
+            margin-top: 2px;
+            margin-bottom: 6px;
         }
 
         @media (prefers-reduced-motion: reduce) {
@@ -312,8 +329,8 @@
         .simc-template-detail-meta > div { border: 1px solid #e2e8f0; border-radius: .75rem; background: #f8fafc; padding: .65rem .75rem; }
         .template-code-preview { max-height: 32rem; overflow: auto; border-radius: .85rem; background: #0f172a; padding: 1rem; color: #dbeafe; font-size: .78rem; line-height: 1.65; white-space: pre; }
         .simc-task-list { display: grid; gap: .75rem; }
-        .simc-task-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 1rem; padding: 1rem 1.125rem; border: 1px solid #e2e8f0; border-radius: 1rem; background: linear-gradient(135deg, #fff 0%, #f8fafc 100%); box-shadow: 0 1px 2px rgba(15, 23, 42, .04); transition: border-color .18s, box-shadow .18s, transform .18s; }
-        .simc-task-card:hover { border-color: #bfdbfe; box-shadow: 0 10px 28px rgba(15, 23, 42, .08); transform: translateY(-1px); }
+        .simc-task-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 1rem; padding: 1rem 1.125rem; border: 1px solid var(--dashboard-border); border-radius: var(--wd-radius-lg, 12px); background: var(--dashboard-surface); box-shadow: var(--wd-shadow-sm); transition: border-color 150ms var(--wd-ease, ease), background-color 150ms var(--wd-ease, ease); }
+        .simc-task-card:hover { border-color: var(--wd-border-strong, var(--dashboard-border)); }
         .simc-task-card.is-status-actionable { cursor: pointer; }
         .simc-task-card__main { min-width: 0; }
         .simc-task-card__eyebrow { display: flex; align-items: center; gap: .5rem; margin-bottom: .35rem; }
@@ -334,7 +351,7 @@
         .simc-task-status.is-pending { background: #fff7ed; color: #c2410c; }
         .simc-task-progress { display: flex; align-items: center; gap: .55rem; max-width: 30rem; margin-top: .65rem; color: #64748b; font-size: .72rem; font-weight: 700; }
         .simc-task-progress__track { height: .38rem; flex: 1; overflow: hidden; border-radius: 999px; background: #e2e8f0; }
-        .simc-task-progress__fill { height: 100%; border-radius: inherit; background: linear-gradient(90deg, #2563eb, #60a5fa); }
+        .simc-task-progress__fill { height: 100%; border-radius: inherit; background: var(--wd-accent, #2563eb); }
         .simc-task-card__actions { display: flex; align-items: center; justify-content: flex-end; gap: .55rem; }
         /* 历史任务的复选框、主体和操作区各占自己的列，避免自动布局错位。 */
         #simc-workbench .simc-task-card:not(.simc-benchmark-task-group) { grid-template-columns: auto minmax(0, 1fr) auto; gap: .75rem; padding: .55rem .75rem; border-radius: .75rem; }
@@ -408,11 +425,11 @@
         }
         .simc-task-status.is-cancelled { background: #f1f5f9; color: #64748b; }
         .simc-task-status.is-partial { background: #fff7ed; color: #c2410c; }
-        .simc-task-primary-action, .simc-task-secondary-action { display: inline-flex; min-height: 40px; align-items: center; justify-content: center; gap: .45rem; border-radius: .7rem; padding: .55rem .85rem; font-size: .78rem; font-weight: 800; transition: background .16s, border-color .16s, color .16s, box-shadow .16s; }
-        .simc-task-primary-action { border: 1px solid #2563eb; background: #2563eb; color: #fff; box-shadow: 0 5px 14px rgba(37, 99, 235, .2); }
-        .simc-task-primary-action:hover { border-color: #1d4ed8; background: #1d4ed8; color: #fff; }
-        .simc-task-secondary-action { border: 1px solid #cbd5e1; background: #fff; color: #334155; }
-        .simc-task-secondary-action:hover { border-color: #93c5fd; background: #eff6ff; color: #1d4ed8; }
+        .simc-task-primary-action, .simc-task-secondary-action { display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 6px; border-radius: var(--wd-radius-md, 8px); padding: 6px 14px; font-size: 13px; font-weight: 600; transition: background-color 150ms var(--wd-ease, ease), border-color 150ms var(--wd-ease, ease), color 150ms var(--wd-ease, ease); }
+        .simc-task-primary-action { border: 1px solid transparent; background: var(--wd-accent, #2563eb); color: var(--wd-on-accent, #ffffff); box-shadow: var(--wd-shadow-inset-top); }
+        .simc-task-primary-action:hover { background: var(--wd-accent-hover, #1d4ed8); color: var(--wd-on-accent, #ffffff); }
+        .simc-task-secondary-action { border: 1px solid var(--dashboard-border); background: var(--dashboard-surface); color: var(--dashboard-text); }
+        .simc-task-secondary-action:hover { border-color: var(--wd-accent-border, var(--dashboard-border)); background: var(--dashboard-surface-muted); color: var(--wd-accent-ink, var(--dashboard-text)); }
         .simc-step-title { font-size: .875rem; font-weight: 700; color: #1f2937; }
         .simc-table-cell-label { display: none; }
         .simc-apl-description { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -493,15 +510,15 @@
 
             #simc-workbench .simc-pagination { justify-content: space-between; gap: .5rem; }
         }
-        /* Dashboard theme: restrained warm stone neutrals, with blue-purple retained only as the product accent. */
+        /* Dashboard theme: bridged directly to WowDaily unified Cool Slate / Midnight Graphite tokens. */
         :root {
-            --dashboard-canvas: #f3f1ed;
-            --dashboard-surface: #fcfbf8;
-            --dashboard-surface-muted: #eeece7;
-            --dashboard-border: #dedad2;
-            --dashboard-text: #292b2f;
-            --dashboard-muted: #686b71;
-            --dashboard-shadow: 0 10px 28px rgba(41, 43, 47, .06);
+            --dashboard-canvas: var(--wd-canvas, #eef1f4);
+            --dashboard-surface: var(--wd-surface-raised, #ffffff);
+            --dashboard-surface-muted: var(--wd-surface-muted, #ebf0f5);
+            --dashboard-border: var(--wd-border, rgba(15, 23, 42, 0.11));
+            --dashboard-text: var(--wd-text, #0f172a);
+            --dashboard-muted: var(--wd-text-muted, #64748b);
+            --dashboard-shadow: var(--wd-shadow-sm, 0 1px 2px rgba(15, 23, 42, 0.05));
         }
         body.dashboard-page, footer { background-color: var(--dashboard-canvas); color: var(--dashboard-text); }
         .main-content { background-color: var(--dashboard-canvas) !important; }
@@ -523,28 +540,28 @@
         #sidebar [class~="text-gray-900"], #sidebar [class~="text-gray-800"], footer [class~="text-gray-900"] { color: var(--dashboard-text) !important; }
         .main-content [class~="text-gray-700"], .main-content [class~="text-gray-600"], .main-content [class~="text-gray-500"],
         #sidebar [class~="text-gray-700"], #sidebar [class~="text-gray-600"], #user-menu [class~="text-gray-700"], footer [class~="text-gray-600"] { color: var(--dashboard-muted) !important; }
-        .dashboard-theme-toggle { min-width: 2.5rem; min-height: 2.5rem; }
+        .dashboard-theme-toggle { min-width: 2.25rem; min-height: 2.25rem; }
 
         html[data-dashboard-theme="dark"] {
-            --dashboard-canvas: #181a1f;
-            --dashboard-surface: #23262d;
-            --dashboard-surface-muted: #2c3038;
-            --dashboard-border: #3b404a;
-            --dashboard-text: #edece8;
-            --dashboard-muted: #b7bac1;
-            --dashboard-shadow: 0 16px 34px rgba(0, 0, 0, .28);
+            --dashboard-canvas: var(--wd-canvas, #0f131a);
+            --dashboard-surface: var(--wd-surface-raised, #1a212e);
+            --dashboard-surface-muted: var(--wd-surface-muted, #222b3b);
+            --dashboard-border: var(--wd-border, rgba(226, 236, 250, 0.11));
+            --dashboard-text: var(--wd-text, #eef2f7);
+            --dashboard-muted: var(--wd-text-muted, #8293ab);
+            --dashboard-shadow: var(--wd-shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.35));
             color-scheme: dark;
         }
-        html[data-dashboard-theme="dark"] #sidebar [class~="bg-blue-50"] { background-color: #2b3443 !important; }
-        html[data-dashboard-theme="dark"] #sidebar [class~="hover:bg-blue-50"]:hover { background-color: #354156 !important; }
+        html[data-dashboard-theme="dark"] #sidebar [class~="bg-blue-50"] { background-color: var(--wd-accent-soft) !important; }
+        html[data-dashboard-theme="dark"] #sidebar [class~="hover:bg-blue-50"]:hover { background-color: var(--dashboard-surface-muted) !important; }
         html[data-dashboard-theme="dark"] #sidebar,
         html[data-dashboard-theme="dark"] #user-menu,
         html[data-dashboard-theme="dark"] #news-wow-detail-modal > div,
-        html[data-dashboard-theme="dark"] #system-alert-modal > div > div { box-shadow: 0 18px 40px rgba(0, 0, 0, .38); }
+        html[data-dashboard-theme="dark"] #system-alert-modal > div > div { box-shadow: none; }
         html[data-dashboard-theme="dark"] .main-content [class~="text-gray-400"],
         html[data-dashboard-theme="dark"] .main-content [class~="text-slate-400"],
         html[data-dashboard-theme="dark"] #sidebar [class~="text-gray-400"],
-        html[data-dashboard-theme="dark"] #user-menu [class~="text-gray-500"], footer [class~="text-gray-500"] { color: #a8adb6 !important; }
+        html[data-dashboard-theme="dark"] #user-menu [class~="text-gray-500"], footer [class~="text-gray-500"] { color: var(--dashboard-muted) !important; }
         html[data-dashboard-theme="dark"] .main-content [class*="hover:bg-gray-"],
         html[data-dashboard-theme="dark"] #sidebar [class*="hover:bg-gray-"] { --tw-bg-opacity: 1; }
 
@@ -587,7 +604,7 @@
     <script src="{% static 'dashboard/js/user_management.js' %}?v=20261125_access" defer></script>
     <script src="{% static 'dashboard/js/gear_builder_management.js' %}?v=20260901a" defer></script>
     {% if 'database.central-data' in dashboard_permissions %}
-    <link rel="stylesheet" href="{% static 'dashboard/css/central-data.css' %}?v=20261016">
+    <link rel="stylesheet" href="{% static 'dashboard/css/central-data.css' %}?v=20261229_wd4">
     <script src="{% static 'dashboard/js/central-data.js' %}?v=oss-images2" defer></script>
     {% endif %}
     <script src="{% static 'dashboard/js/wow_today_management.js' %}?v=20260903a" defer></script>
@@ -606,7 +623,7 @@
     {% if dashboard_default_section == 'combat-upload-policy' %}
     <script src="{% static 'dashboard/js/combat_upload_policy.js' %}?v=oss-images2" defer></script>
     {% endif %}
-    <link rel="stylesheet" href="{% static 'dashboard/css/home.css' %}?v=20261022_traffic_home">
+    <link rel="stylesheet" href="{% static 'dashboard/css/home.css' %}?v=20261229_wd1">
     {% if 'portal.navigation' in dashboard_permissions %}
     {% if user.is_staff or user.is_superuser %}
     <link rel="stylesheet" href="{% static 'dashboard/css/ptr_spotlight.css' %}?v=ptr-admin-20261207">
@@ -627,7 +644,7 @@
     <link rel="stylesheet" href="{% static 'dashboard/css/simc-reference-workflow.css' %}?v=20261111_connected">
     <script src="{% static 'dashboard/js/simc-benchmark-dashboard.js' %}?v=ptr-plan-1228" defer></script>
     {% if 'mythic.config' in dashboard_permissions or 'mythic.positions' in dashboard_permissions or 'mythic.routes' in dashboard_permissions %}
-    <link rel="stylesheet" href="{% static 'dashboard/css/mythic_planner.css' %}?v=20260903_route_preflight">
+    <link rel="stylesheet" href="{% static 'dashboard/css/mythic_planner.css' %}?v=20261229_wd4">
     {% if 'mythic.config' in dashboard_permissions %}
     <script src="{% static 'dashboard/js/mythic_planner.js' %}?v=20261118_mdt_navigation" defer></script>
     {% endif %}
@@ -751,7 +768,7 @@
                             职业攻略
                             <i class="fas fa-chevron-down ml-auto text-xs"></i>
                         </a>
-                        <ul id="class-guide-sidebar-submenu" class="sidebar-submenu submenu mt-2 ml-6 max-h-0 space-y-1 overflow-hidden transition-all duration-300">
+                        <ul id="class-guide-sidebar-submenu" class="sidebar-submenu submenu mt-2 ml-6 max-h-0 space-y-1 overflow-hidden transition-[max-height] duration-200">
                             {% if 'content.class-guides' in dashboard_permissions %}
                             <li class="submenu-item" data-dashboard-section="class-guides">
                                 <a href="?section=class-guides" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100 hover:text-gray-800 transition-colors duration-200">
@@ -872,7 +889,7 @@
                             大秘境规划器
                             <i class="fas fa-chevron-down ml-auto text-xs"></i>
                         </a>
-                        <ul id="mythic-planner-sidebar-submenu" class="sidebar-submenu submenu mt-2 ml-6 max-h-0 space-y-1 overflow-hidden transition-all duration-300">
+                        <ul id="mythic-planner-sidebar-submenu" class="sidebar-submenu submenu mt-2 ml-6 max-h-0 space-y-1 overflow-hidden transition-[max-height] duration-200">
                             {% if 'mythic.config' in dashboard_permissions %}
                             <li class="submenu-item" data-dashboard-section="mythic-planner-config" data-mythic-resource="route_targets">
                                 <a href="/dashboard/?section=mythic-planner-config&amp;resource=route_targets" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100">每日 MDT 路线采集</a>
@@ -968,7 +985,7 @@
                             SimC
                             <i class="fas fa-chevron-down ml-auto text-xs"></i>
                         </a>
-                        <ul id="simc-sidebar-submenu" class="sidebar-submenu submenu mt-2 ml-6 max-h-0 space-y-1 overflow-hidden transition-all duration-300">
+                        <ul id="simc-sidebar-submenu" class="sidebar-submenu submenu mt-2 ml-6 max-h-0 space-y-1 overflow-hidden transition-[max-height] duration-200">
                             {% if 'simc.workflow' in dashboard_permissions %}
                             <li class="submenu-item" data-dashboard-section="simc-workflow">
                                 <a href="#" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100 hover:text-gray-800 transition-colors duration-200">
@@ -1024,7 +1041,7 @@
                             工具箱
                             <i class="fas fa-chevron-down ml-auto text-xs"></i>
                         </a>
-                        <ul id="tools-sidebar-submenu" class="sidebar-submenu submenu mt-2 ml-6 space-y-1 max-h-0 overflow-hidden transition-all duration-300">
+                        <ul id="tools-sidebar-submenu" class="sidebar-submenu submenu mt-2 ml-6 space-y-1 max-h-0 overflow-hidden transition-[max-height] duration-200">
                             {% if 'tools.wcl-analysis' in dashboard_permissions %}
                             <li class="submenu-item" data-tool="wcl-analysis-entry">
                                 <a href="#" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100 hover:text-gray-800 transition-colors duration-200">
@@ -1054,7 +1071,7 @@
                             数据库
                             <i class="fas fa-chevron-down ml-auto text-xs"></i>
                         </a>
-                        <ul id="database-sidebar-submenu" class="sidebar-submenu submenu mt-2 ml-6 space-y-1 max-h-0 overflow-hidden transition-all duration-300">
+                        <ul id="database-sidebar-submenu" class="sidebar-submenu submenu mt-2 ml-6 space-y-1 max-h-0 overflow-hidden transition-[max-height] duration-200">
                             <li class="px-1 pb-2">
                                 <div class="relative">
                                     <i class="fas fa-search absolute left-3 top-2.5 text-xs text-gray-400"></i>
@@ -1194,7 +1211,7 @@
                 </div>
 
                 <div class="bg-white rounded-2xl shadow-lg border border-gray-100 overflow-hidden">
-                    <div class="p-5 border-b border-gray-100 bg-gradient-to-r from-slate-50 to-white">
+                    <div class="p-5 border-b border-gray-100 bg-slate-50">
                         <div class="flex flex-col xl:flex-row xl:items-center gap-3">
                             <div class="relative flex-1 min-w-[260px]">
                                 <input type="text" id="news-wow-search" placeholder="搜索标题 / 摘要 / 作者 / 链接..." class="w-full pl-10 pr-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white">
@@ -1467,7 +1484,7 @@
                 </div>
 
                 <div id="log-file-layout" class="flex flex-col xl:flex-row gap-6 min-h-[calc(100vh-220px)]">
-                    <div id="log-file-sidebar" class="bg-white rounded-xl shadow-lg overflow-hidden flex flex-col min-h-[520px] xl:w-[28rem] xl:min-w-[28rem] transition-all duration-200">
+                    <div id="log-file-sidebar" class="bg-white rounded-xl shadow-lg overflow-hidden flex flex-col min-h-[520px] xl:w-[28rem] xl:min-w-[28rem] transition-[width] duration-200">
                         <div class="px-5 py-4 border-b border-gray-200 flex items-center justify-between gap-3">
                             <div class="min-w-0">
                                 <h3 class="text-lg font-semibold text-gray-800">日志列表</h3>
@@ -1615,7 +1632,7 @@
                                 </div>
                                 <!-- Hidden source cloned into the unified dialog by main.js. -->
                                 <div id="simc-wb-profile-form-source" class="simc-profile-form hidden space-y-4">
-                                    <div class="rounded-2xl bg-gradient-to-br from-slate-900 to-blue-950 p-4 text-white">
+                                    <div class="rounded-xl bg-slate-900 border border-slate-700 p-4 text-white">
                                         <div><h4 class="simc-wb-form-title text-lg font-bold">新增配置</h4><p class="mt-1 text-xs leading-5 text-blue-100">选择一种玩家来源；只填写当前来源对应的信息，执行时由 Composer 动态组装。</p></div>
                                     </div>
                                     <section class="simc-profile-section">
@@ -1644,7 +1661,7 @@
                                     </div>
                                     </section>
                                     <section class="simc-profile-section" data-profile-mode-section="manual_equipment">
-                                        <h5 class="simc-profile-section-title"><i class="fas fa-code mr-2 text-indigo-600"></i>玩家装备块</h5>
+                                        <h5 class="simc-profile-section-title"><i class="fas fa-code mr-2 text-blue-600"></i>玩家装备块</h5>
                                         <label class="block"><span class="text-xs text-gray-500">粘贴 SimC 导出的玩家装备与天赋行；保留原始换行。</span><textarea name="player_equipment" rows="12" class="simc-code-editor mt-3 rounded-xl border border-slate-700" placeholder="talents=...&#10;head=...&#10;neck=..."></textarea></label>
                                         <div class="mt-4 border-t border-slate-200 pt-4" data-profile-equipment-preview>
                                             <div class="flex items-center justify-between gap-3">
@@ -1887,7 +1904,7 @@
                                             <p class="text-sm text-gray-500 mt-1">职业级规则只保存每 1% 所需绿字；每个专精的 mastery coefficient 在这里单独维护。</p>
                                         </div>
                                         <div class="flex items-center gap-2">
-                                            <button type="button" data-simc-inline-create="mastery-rules" class="px-3 py-1.5 text-sm rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white">
+                                            <button type="button" data-simc-inline-create="mastery-rules" class="px-3 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white">
                                                 <i class="fas fa-plus mr-1"></i>新增精通系数
                                             </button>
                                             <button type="button" id="simc-wb-mastery-refresh" class="px-3 py-1.5 text-sm rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700">
@@ -1895,17 +1912,17 @@
                                             </button>
                                         </div>
                                     </div>
-                                    <div id="simc-wb-mastery-form" class="hidden bg-indigo-50 border border-indigo-200 rounded-xl p-4 mb-4">
+                                    <div id="simc-wb-mastery-form" class="hidden bg-blue-50 border border-blue-200 rounded-xl p-4 mb-4">
                                         <div class="flex items-center justify-between mb-3">
-                                            <h4 class="simc-wb-form-title text-base font-semibold text-indigo-800">新增精通系数</h4>
+                                            <h4 class="simc-wb-form-title text-base font-semibold text-blue-800">新增精通系数</h4>
                                             <button type="button" data-mastery-form-action="close" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times"></i></button>
                                         </div>
                                         <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-sm">
-                                            <label class="block"><span class="text-gray-600">专精 *</span><select name="spec" class="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"><option value="">正在加载专精选项...</option></select></label>
-                                            <label class="block"><span class="text-gray-600">精通系数 *</span><input name="mastery_coefficient" type="number" step="0.0001" class="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500" placeholder="如 1.4"></label>
+                                            <label class="block"><span class="text-gray-600">专精 *</span><select name="spec" class="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"><option value="">正在加载专精选项...</option></select></label>
+                                            <label class="block"><span class="text-gray-600">精通系数 *</span><input name="mastery_coefficient" type="number" step="0.0001" class="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500" placeholder="如 1.4"></label>
                                         </div>
                                         <div class="flex items-center gap-2 mt-3">
-                                            <button type="button" data-mastery-form-action="save" class="simc-wb-form-save px-4 py-1.5 text-sm rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium"><i class="fas fa-save mr-1"></i>保存</button>
+                                            <button type="button" data-mastery-form-action="save" class="simc-wb-form-save px-4 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium"><i class="fas fa-save mr-1"></i>保存</button>
                                             <button type="button" data-mastery-form-action="cancel" class="px-4 py-1.5 text-sm rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700">取消</button>
                                         </div>
                                     </div>
@@ -2066,7 +2083,7 @@
                             <button id="clear-all" class="bg-gray-500 hover:bg-gray-600 text-white px-6 py-2 rounded-lg transition-colors duration-200">
                                 <i class="fas fa-trash mr-2"></i>清空所有
                             </button>
-                            <button id="copy-result" class="bg-purple-500 hover:bg-purple-600 text-white px-6 py-2 rounded-lg transition-colors duration-200">
+                            <button id="copy-result" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg transition-colors duration-200">
                                 <i class="fas fa-copy mr-2"></i>复制结果
                             </button>
                         </div>
@@ -2120,7 +2137,7 @@
                                         <div class="text-xs text-gray-500">更新状态</div>
                                         <div id="simc-upload-status" class="mt-1 font-semibold text-gray-900 break-all">-</div>
                                         <div id="simc-upload-progress-bar" class="mt-2 w-full bg-gray-200 rounded-full h-2 overflow-hidden hidden">
-                                            <div id="simc-upload-progress-fill" class="bg-blue-600 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
+                                            <div id="simc-upload-progress-fill" class="bg-blue-600 h-2 rounded-full transition-[width] duration-300" style="width: 0%"></div>
                                         </div>
                                         <div id="simc-upload-last-error" class="mt-2 text-xs text-red-600 whitespace-pre-wrap break-words hidden"></div>
                                     </div>
@@ -2324,7 +2341,7 @@
                 </div>
                 <div id="user-management-modal" class="fixed inset-0 bg-black bg-opacity-70 hidden z-[1000] items-start justify-center overflow-y-auto p-3">
                     <div class="relative w-full max-w-2xl my-6 bg-white rounded-2xl shadow-2xl overflow-hidden">
-                        <div class="bg-gradient-to-r from-blue-600 to-indigo-600 px-6 py-4 flex items-center justify-between"><h3 id="user-management-modal-title" class="text-xl font-bold text-white">新增用户</h3><button id="user-management-modal-close" type="button" class="text-white text-2xl" aria-label="关闭">&times;</button></div>
+                        <div class="bg-slate-900 px-6 py-4 flex items-center justify-between border-b border-slate-700"><h3 id="user-management-modal-title" class="text-xl font-bold text-white">新增用户</h3><button id="user-management-modal-close" type="button" class="text-white text-2xl" aria-label="关闭">&times;</button></div>
                         <form id="user-management-form" class="p-6 space-y-4">
                             <input id="user-management-user-id" type="hidden">
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2461,24 +2478,11 @@
     </div>
     </div>
 
-    <!-- 现代化Footer -->
     <footer class="bg-white border-t border-gray-200 mt-auto">
-        <div class="container mx-auto px-6 py-4">
-            <div class="flex items-center justify-between">
-                <div class="flex items-center space-x-4">
-                    <p class="text-gray-600 text-sm">&copy; 2024 Dashboard. All rights reserved.</p>
-                </div>
-                <div class="flex items-center space-x-6">
-                    <a href="#" class="text-gray-500 hover:text-gray-700 transition-colors duration-200">
-                        <i class="fab fa-github"></i>
-                    </a>
-                    <a href="#" class="text-gray-500 hover:text-gray-700 transition-colors duration-200">
-                        <i class="fas fa-question-circle"></i>
-                    </a>
-                    <a href="#" class="text-gray-500 hover:text-gray-700 transition-colors duration-200">
-                        <i class="fas fa-cog"></i>
-                    </a>
-                </div>
+        <div class="container mx-auto px-6 py-3">
+            <div class="flex items-center justify-between text-xs text-gray-500">
+                <p>WowDaily · 魔兽世界每日节奏</p>
+                <span>wowdaily.cn</span>
             </div>
         </div>
     </footer>
@@ -2487,16 +2491,16 @@
     <div id="add-record-modal" class="fixed inset-0 bg-black bg-opacity-70 hidden z-[1000] items-start justify-center overflow-y-auto p-2">
         <div class="relative w-full max-w-2xl my-1 bg-white rounded-2xl shadow-2xl overflow-hidden">
             <!-- 弹窗头部 -->
-            <div class="bg-gradient-to-r from-blue-500 to-purple-600 px-6 py-3 flex-shrink-0">
+            <div class="bg-slate-900 px-6 py-3.5 flex-shrink-0 border-b border-slate-700">
                 <div class="flex items-center justify-between">
                     <div class="flex items-center space-x-3">
-                        <div class="w-10 h-10 bg-white bg-opacity-20 rounded-full flex items-center justify-center">
-                            <i class="fas fa-plus text-white text-lg"></i>
+                        <div class="w-9 h-9 bg-blue-600/20 border border-blue-500/30 rounded-lg flex items-center justify-center">
+                            <i class="fas fa-plus text-blue-300 text-base"></i>
                         </div>
-                        <h3 class="text-2xl font-bold text-white" id="modal-title">新增记录</h3>
+                        <h3 class="text-xl font-bold text-white" id="modal-title">新增记录</h3>
                     </div>
-                    <button id="close-modal-btn" class="text-white hover:text-gray-200 transition-colors duration-200 p-2 hover:bg-white hover:bg-opacity-20 rounded-full">
-                        <i class="fas fa-times text-xl"></i>
+                    <button id="close-modal-btn" class="text-slate-300 hover:text-white transition-colors duration-150 p-2 hover:bg-white/10 rounded-lg">
+                        <i class="fas fa-times text-lg"></i>
                     </button>
                 </div>
             </div>
@@ -2514,11 +2518,11 @@
             
             <!-- 弹窗底部 -->
             <div class="bg-gray-50 px-6 py-3 border-t border-gray-200">
-                <div class="flex justify-end space-x-4">
-                    <button type="button" id="cancel-btn" class="px-6 py-2 bg-white text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50 hover:border-gray-400 transition-all duration-200 font-medium">
+                <div class="flex justify-end space-x-3">
+                    <button type="button" id="cancel-btn" class="px-5 py-2 bg-white text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50 hover:border-gray-400 transition-colors duration-150 font-medium">
                         <i class="fas fa-times mr-2"></i>取消
                     </button>
-                    <button type="submit" form="add-record-form" id="submit-btn" class="px-6 py-2 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-lg hover:from-blue-600 hover:to-purple-700 transition-all duration-200 font-medium shadow-lg hover:shadow-xl">
+                    <button type="submit" form="add-record-form" id="submit-btn" class="px-5 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors duration-150 font-medium">
                         <i class="fas fa-save mr-2"></i>保存
                     </button>
                 </div>
@@ -2529,16 +2533,16 @@
     <!-- 编辑记录弹窗 -->
     <div id="edit-record-modal" class="fixed inset-0 bg-black bg-opacity-70 hidden z-[1000] items-start justify-center overflow-y-auto p-2">
         <div class="relative w-full max-w-2xl my-1 bg-white rounded-2xl shadow-2xl overflow-hidden">
-            <div class="bg-gradient-to-r from-emerald-500 to-teal-600 px-6 py-3 flex-shrink-0">
+            <div class="bg-slate-900 px-6 py-3.5 flex-shrink-0 border-b border-slate-700">
                 <div class="flex items-center justify-between">
                     <div class="flex items-center space-x-3">
-                        <div class="w-10 h-10 bg-white bg-opacity-20 rounded-full flex items-center justify-center">
-                            <i class="fas fa-edit text-white text-lg"></i>
+                        <div class="w-9 h-9 bg-emerald-600/20 border border-emerald-500/30 rounded-lg flex items-center justify-center">
+                            <i class="fas fa-edit text-emerald-300 text-base"></i>
                         </div>
-                        <h3 class="text-2xl font-bold text-white" id="edit-modal-title">编辑记录</h3>
+                        <h3 class="text-xl font-bold text-white" id="edit-modal-title">编辑记录</h3>
                     </div>
-                    <button id="close-edit-modal-btn" class="text-white hover:text-gray-200 transition-colors duration-200 p-2 hover:bg-white hover:bg-opacity-20 rounded-full">
-                        <i class="fas fa-times text-xl"></i>
+                    <button id="close-edit-modal-btn" class="text-slate-300 hover:text-white transition-colors duration-150 p-2 hover:bg-white/10 rounded-lg">
+                        <i class="fas fa-times text-lg"></i>
                     </button>
                 </div>
             </div>
@@ -2553,11 +2557,11 @@
             </div>
 
             <div class="bg-gray-50 px-6 py-3 border-t border-gray-200">
-                <div class="flex justify-end space-x-4">
-                    <button type="button" id="cancel-edit-btn" class="px-6 py-2 bg-white text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50 hover:border-gray-400 transition-all duration-200 font-medium">
+                <div class="flex justify-end space-x-3">
+                    <button type="button" id="cancel-edit-btn" class="px-5 py-2 bg-white text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50 hover:border-gray-400 transition-colors duration-150 font-medium">
                         <i class="fas fa-times mr-2"></i>取消
                     </button>
-                    <button type="submit" form="edit-record-form" id="submit-edit-btn" class="px-6 py-2 bg-gradient-to-r from-emerald-500 to-teal-600 text-white rounded-lg hover:from-emerald-600 hover:to-teal-700 transition-all duration-200 font-medium shadow-lg hover:shadow-xl">
+                    <button type="submit" form="edit-record-form" id="submit-edit-btn" class="px-5 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors duration-150 font-medium">
                         <i class="fas fa-save mr-2"></i>保存
                     </button>
                 </div>

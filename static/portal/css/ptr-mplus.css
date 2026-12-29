@@ -1,35 +1,35 @@
 .ptr-stats-page {
     margin: 0;
-    color: var(--portal-text, #172033);
-    font: 14px/1.55 system-ui, "Microsoft YaHei", sans-serif;
+    color: var(--portal-text, #0f172a);
+    font: 14px/1.55 var(--wd-font-sans, system-ui, "Microsoft YaHei UI", sans-serif);
 }
 
 .ptr-shell {
-    --ptr-text: var(--portal-text, #172033);
-    --ptr-muted: var(--portal-text-muted, #526075);
+    --ptr-text: var(--portal-text, #0f172a);
+    --ptr-muted: var(--portal-text-muted, #64748b);
     --ptr-surface: var(--portal-surface-raised, #fff);
-    --ptr-subtle: var(--portal-surface-muted, #f5f6fa);
-    --ptr-border: var(--portal-border, #dbe1eb);
-    --ptr-accent: #5942a6;
-    --ptr-tint: #efebfa;
-    --ptr-rose: #8b2d57;
-    --ptr-rose-bg: #fbebf2;
-    --ptr-amber: #854807;
-    --ptr-amber-bg: #fcf1d9;
+    --ptr-subtle: var(--portal-surface-muted, #ebf0f5);
+    --ptr-border: var(--portal-border, rgba(15, 23, 42, 0.11));
+    --ptr-accent: var(--wd-accent-ink, #1d4ed8);
+    --ptr-tint: var(--wd-accent-soft, rgba(37, 99, 235, 0.09));
+    --ptr-rose: var(--wd-alert-red, #be123c);
+    --ptr-rose-bg: var(--wd-alert-red-bg, rgba(225, 29, 72, 0.09));
+    --ptr-amber: var(--wd-warning, #d97706);
+    --ptr-amber-bg: var(--wd-warning-bg, rgba(217, 119, 6, 0.10));
     max-width: 1200px;
-    padding: 1.5rem 1rem 3rem;
+    padding: 24px 16px 48px;
     margin-inline: auto;
     line-height: 1.55;
     overflow-wrap: anywhere;
 }
 
 html.portal-theme-dark .ptr-shell {
-    --ptr-accent: #c2b5ff;
-    --ptr-tint: #342c51;
-    --ptr-rose: #f5adc9;
-    --ptr-rose-bg: #492c3d;
-    --ptr-amber: #f1ce87;
-    --ptr-amber-bg: #43351e;
+    --ptr-accent: var(--wd-accent-ink, #60a5fa);
+    --ptr-tint: var(--wd-accent-soft, rgba(59, 130, 246, 0.15));
+    --ptr-rose: var(--wd-alert-red, #fda4af);
+    --ptr-rose-bg: var(--wd-alert-red-bg, rgba(251, 113, 133, 0.16));
+    --ptr-amber: var(--wd-warning, #fbbf24);
+    --ptr-amber-bg: var(--wd-warning-bg, rgba(251, 191, 36, 0.14));
 }
 
 .ptr-shell *, .ptr-shell *::before, .ptr-shell *::after { box-sizing: border-box; }
@@ -38,17 +38,17 @@ html.portal-theme-dark .ptr-shell {
 .ptr-shell :where(button, input) { font: inherit; }
 .ptr-shell :where(a, summary, button, input, [tabindex]):focus-visible { outline: 2px solid var(--ptr-accent); outline-offset: 3px; }
 .ptr-shell small { color: var(--ptr-muted); }
-.ptr-panel { min-width: 0; border: 1px solid var(--ptr-border); border-radius: 16px; background: var(--ptr-surface); }
+.ptr-panel { min-width: 0; border: 1px solid var(--ptr-border); border-radius: var(--wd-radius-lg, 12px); background: var(--ptr-surface); }
 .ptr-hero {
     display: flex;
     align-items: flex-end;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 1.1rem;
-    padding: clamp(1.1rem, 3vw, 2rem);
-    margin-bottom: 1rem;
-    border-top: 3px solid #bb639b;
-    background: radial-gradient(ellipse at 92% 0, var(--ptr-tint), transparent 56%), var(--ptr-surface);
+    gap: 16px;
+    padding: 20px 24px;
+    margin-bottom: 16px;
+    border-left: 3px solid var(--ptr-rose);
+    background: var(--ptr-surface);
 }
 .ptr-hero h1 { color: var(--ptr-text); margin: .55rem 0 .3rem; font-size: clamp(1.45rem, 3.2vw, 2.25rem); line-height: 1.25; }
 .ptr-hero p { color: var(--ptr-muted); }

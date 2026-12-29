@@ -6,7 +6,7 @@
             {% if dashboard_sidebar %}<button id="sidebar-toggle" type="button" class="portal-pill portal-action-btn dashboard-menu-toggle" aria-label="后台导航" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>{% endif %}
             <a href="/" class="portal-header-brand" aria-label="返回 WowDaily 首页">
                 <div class="portal-header-logo">
-                    <svg class="portal-logo-fallback-icon w-5 h-5 text-indigo-700" aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-globe"></use></svg>
+                    <svg class="portal-logo-fallback-icon w-5 h-5" aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-globe"></use></svg>
                     <img class="portal-logo-img" src="{% load site_images %}{{ '/static/portal/images/portal-logo.webp'|published_image_url }}" alt="魔兽世界每日节奏徽章" loading="eager" onload="this.previousElementSibling.style.display='none'" onerror="this.style.display='none'">
                 </div>
                 <div class="portal-header-wordmark">

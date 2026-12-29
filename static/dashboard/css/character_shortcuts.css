@@ -12,7 +12,7 @@
 .character-shortcuts-list li { margin: 0; padding: 0; }
 .character-shortcut { display: flex; align-items: center; gap: 10px; min-height: 58px; padding: 8px 10px; border-radius: 8px; color: var(--shortcut-text); text-decoration: none; box-sizing: border-box; }
 a.character-shortcut:hover, a.character-shortcut:focus-visible { background: var(--shortcut-surface); color: var(--shortcut-text); }
-a.character-shortcut:focus-visible { outline: 2px solid #6366f1; outline-offset: -2px; }
+a.character-shortcut:focus-visible { outline: 2px solid var(--wd-accent, #2563eb); outline-offset: -2px; }
 .character-shortcut-icon { flex: 0 0 34px; height: 34px; position: relative; overflow: hidden; display: grid; place-items: center; border-radius: 7px; background: var(--shortcut-surface); color: var(--shortcut-muted); font-size: 14px; }
 .character-shortcut-icon img { position: absolute; inset: 0; width: 34px; height: 34px; object-fit: cover; }
 .character-shortcut-info { flex: 1; min-width: 0; }

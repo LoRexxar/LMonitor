@@ -6,34 +6,34 @@ body:has(.rio-observer) {
 }
 
 .rio-observer {
-    --rio-surface: #fff;
-    --rio-text: var(--portal-text, #182032);
-    --rio-muted: var(--portal-text-secondary, #526079);
-    --rio-line: var(--portal-border-subtle, #dce0e8);
-    --rio-accent: #4146ad;
-    --rio-on-accent: #fff;
-    --rio-soft: #edf0ff;
-    --rio-positive: #19734e;
-    --rio-negative: #b34343;
-    --rio-warning: #91601b;
+    --rio-surface: var(--wd-surface-raised, #fff);
+    --rio-text: var(--wd-text, #0f172a);
+    --rio-muted: var(--wd-text-muted, #64748b);
+    --rio-line: var(--wd-border, rgba(15, 23, 42, 0.11));
+    --rio-accent: var(--wd-accent-ink, #1d4ed8);
+    --rio-on-accent: var(--wd-on-accent, #fff);
+    --rio-soft: var(--wd-accent-soft, rgba(37, 99, 235, 0.09));
+    --rio-positive: var(--wd-positive, #059669);
+    --rio-negative: var(--wd-danger, #dc2626);
+    --rio-warning: var(--wd-warning, #d97706);
     color: var(--rio-text);
     font-size: 14px;
     line-height: 1.6;
     min-width: 0;
-    padding: 10px 0 36px;
+    padding: 12px 0 36px;
 }
 
 html.portal-theme-dark .rio-observer {
-    --rio-surface: #1b2331;
-    --rio-text: #e7ebf3;
-    --rio-muted: #b0bacb;
-    --rio-line: #354052;
-    --rio-accent: #a5b4fc;
-    --rio-on-accent: #182032;
-    --rio-soft: #293356;
-    --rio-positive: #83d6b0;
-    --rio-negative: #ffabab;
-    --rio-warning: #e9c37d;
+    --rio-surface: var(--wd-surface-raised, #1a212e);
+    --rio-text: var(--wd-text, #eef2f7);
+    --rio-muted: var(--wd-text-muted, #8293ab);
+    --rio-line: var(--wd-border, rgba(226, 236, 250, 0.11));
+    --rio-accent: var(--wd-accent-ink, #60a5fa);
+    --rio-on-accent: var(--wd-on-accent, #ffffff);
+    --rio-soft: var(--wd-accent-soft, rgba(59, 130, 246, 0.15));
+    --rio-positive: var(--wd-positive, #34d399);
+    --rio-negative: var(--wd-danger, #f87171);
+    --rio-warning: var(--wd-warning, #fbbf24);
 }
 
 .rio-observer [hidden] { display: none !important; }

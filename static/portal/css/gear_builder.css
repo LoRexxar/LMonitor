@@ -1,15 +1,15 @@
 :root {
-    --gear-blue: #2556d8;
-    --gear-blue-soft: #edf4ff;
+    --gear-blue: var(--wd-accent, #2563eb);
+    --gear-blue-soft: var(--wd-accent-soft, rgba(37, 99, 235, 0.09));
     --gear-purple: #7c3aed;
     --gear-green: #168a57;
     --gear-gold: #a96900;
     --gear-red: #b42318;
-    --gear-text: var(--portal-text, #172033);
+    --gear-text: var(--portal-text, #0f172a);
     --gear-muted: var(--portal-text-muted, #64748b);
-    --gear-border: var(--portal-border, #dce2ea);
+    --gear-border: var(--portal-border, rgba(15, 23, 42, 0.11));
     --gear-surface: var(--portal-surface-raised, #fff);
-    --gear-surface-muted: var(--portal-surface-muted, #f7f9fc);
+    --gear-surface-muted: var(--portal-surface-muted, #ebf0f5);
 }
 
 .gear-builder-page {
@@ -54,7 +54,7 @@
 }
 
 .gear-builder-heading { gap: 12px; }
-.gear-builder-heading h1 { margin: 0; font-size: 1.22rem; font-weight: 820; letter-spacing: -.02em; }
+.gear-builder-heading h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.015em; }
 .gear-builder-controls { justify-content: flex-end; gap: 9px; flex-wrap: wrap; }
 
 .gear-catalog-status {

@@ -1,40 +1,37 @@
 .raid-page {
   margin: 0;
-  background: #f5f7fa;
-  color: #172235;
-  font:
-    14px/1.6 system-ui,
-    'Microsoft YaHei',
-    sans-serif;
+  background: var(--wd-canvas, #eef1f4);
+  color: var(--wd-text, #0f172a);
+  font: 14px/1.6 var(--wd-font-sans, system-ui, 'Microsoft YaHei UI', sans-serif);
 }
 .raid-guide {
-  --paper: #fff;
-  --fg: #192538;
-  --sub: #46576d;
-  --muted: #64758a;
-  --line: #e3e9f0;
-  --surface: #f6f8fb;
-  --hover: #f2f6fc;
-  --blue: #235fbc;
-  --tint: #edf4ff;
-  --nums: ui-monospace, Consolas, monospace;
+  --paper: var(--wd-surface-raised, #ffffff);
+  --fg: var(--wd-text, #0f172a);
+  --sub: var(--wd-text-secondary, #334155);
+  --muted: var(--wd-text-muted, #64748b);
+  --line: var(--wd-border, rgba(15, 23, 42, 0.11));
+  --surface: var(--wd-surface, #f7f9fb);
+  --hover: var(--wd-surface-muted, #ebf0f5);
+  --blue: var(--wd-accent-ink, #1d4ed8);
+  --tint: var(--wd-accent-soft, rgba(37, 99, 235, 0.09));
+  --nums: var(--wd-font-mono, ui-monospace, Consolas, monospace);
   width: 100%;
   padding: 0;
   color: var(--fg);
 }
 .portal-theme-dark .raid-page {
-  background: #0e1624;
+  background: var(--wd-canvas, #0f131a);
 }
 .portal-theme-dark .raid-guide {
-  --paper: #172234;
-  --fg: #f0f4fa;
-  --sub: #ccdaea;
-  --muted: #a3b3c9;
-  --line: #2b394e;
-  --surface: #1c293d;
-  --hover: #1e3049;
-  --blue: #8abbff;
-  --tint: #253c59;
+  --paper: var(--wd-surface-raised, #1a212e);
+  --fg: var(--wd-text, #eef2f7);
+  --sub: var(--wd-text-secondary, #b0bed2);
+  --muted: var(--wd-text-muted, #8293ab);
+  --line: var(--wd-border, rgba(226, 236, 250, 0.11));
+  --surface: var(--wd-surface, #141923);
+  --hover: var(--wd-surface-muted, #222b3b);
+  --blue: var(--wd-accent-ink, #60a5fa);
+  --tint: var(--wd-accent-soft, rgba(59, 130, 246, 0.15));
   color-scheme: dark;
 }
 .raid-guide,

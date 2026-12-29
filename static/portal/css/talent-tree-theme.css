@@ -7,9 +7,9 @@
     --talent-text: var(--portal-text, #263042);
     --talent-secondary: var(--portal-text-secondary, #49556a);
     --talent-muted: var(--portal-text-muted, #576478);
-    --talent-accent: var(--portal-accent-primary, #6155b7);
-    --talent-action-bg: #525081;
-    --talent-action-text: #f4f6fa;
+    --talent-accent: var(--portal-accent-primary, #2563eb);
+    --talent-action-bg: var(--wd-accent, #2563eb);
+    --talent-action-text: #ffffff;
     --talent-stage-well: #e3e8ee;
     --talent-panel-top: #eff2f6;
     --talent-panel-bottom: #e8edf3;
@@ -51,16 +51,16 @@ html.portal-theme-dark,
 html[data-dashboard-theme="dark"] .sr-loadout,
 [data-theme="dark"] {
     color-scheme: dark;
-    --talent-canvas: #171a20;
-    --talent-surface: #1d2129;
-    --talent-raised: #242a35;
-    --talent-muted-surface: #262c36;
-    --talent-border: #485263;
-    --talent-text: #e8ecf3;
-    --talent-secondary: #c1cada;
-    --talent-muted: #aeb9ca;
-    --talent-accent: #aca0ff;
-    --talent-action-bg: #504b82;
+    --talent-canvas: var(--wd-canvas, #0f131a);
+    --talent-surface: var(--wd-surface, #141923);
+    --talent-raised: var(--wd-surface-raised, #1a212e);
+    --talent-muted-surface: var(--wd-surface-muted, #222b3b);
+    --talent-border: var(--wd-border-strong, rgba(226, 236, 250, 0.20));
+    --talent-text: var(--wd-text, #eef2f7);
+    --talent-secondary: var(--wd-text-secondary, #b0bed2);
+    --talent-muted: var(--wd-text-muted, #8293ab);
+    --talent-accent: var(--wd-accent-ink, #60a5fa);
+    --talent-action-bg: var(--wd-accent, #3b82f6);
     --talent-stage-well: #151920;
     --talent-panel-top: #212733;
     --talent-panel-bottom: #1b202a;

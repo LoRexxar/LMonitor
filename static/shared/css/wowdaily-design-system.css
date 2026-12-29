@@ -1,0 +1,685 @@
+/* ==========================================================================
+ * WowDaily Unified Design System (Wave 0 Foundation)
+ * Direction: Cool Slate (Light) / Cool Midnight Graphite (Dark) + Cobalt Blue
+ * Preserves authentic red alert/new/PTR emphasis & official WoW class colors.
+ * Built with unslop methodology (CC BY 4.0 credit: @heydamir)
+ * ========================================================================== */
+
+:root {
+    color-scheme: light;
+
+    /* ── Neutral Ramp: Cool Slate (Light) ───────────────────────── */
+    --wd-canvas: #eef1f4;
+    --wd-canvas-deep: #e5e9f0;
+    --wd-surface: #f7f9fb;
+    --wd-surface-raised: #ffffff;
+    --wd-surface-muted: #ebf0f5;
+    --wd-surface-hover: #e2e8f0;
+
+    --wd-border: rgba(15, 23, 42, 0.11);
+    --wd-border-subtle: rgba(15, 23, 42, 0.07);
+    --wd-border-strong: rgba(15, 23, 42, 0.20);
+
+    --wd-text: #0f172a;
+    --wd-text-secondary: #334155;
+    --wd-text-muted: #64748b;
+
+    /* ── Single Cool Product Accent: Crisp Cobalt Blue ──────────── */
+    --wd-accent: #2563eb;
+    --wd-accent-hover: #1d4ed8;
+    --wd-accent-ink: #1d4ed8;
+    --wd-accent-soft: rgba(37, 99, 235, 0.09);
+    --wd-accent-soft-strong: rgba(37, 99, 235, 0.15);
+    --wd-accent-border: rgba(37, 99, 235, 0.28);
+    --wd-on-accent: #ffffff;
+
+    /* ── Preserved Semantic & Alert Colors (Authentic Red Alerts) ─ */
+    --wd-positive: #059669;
+    --wd-positive-bg: rgba(5, 150, 105, 0.10);
+    --wd-positive-border: rgba(5, 150, 105, 0.28);
+    --wd-warning: #d97706;
+    --wd-warning-bg: rgba(217, 119, 6, 0.10);
+    --wd-warning-border: rgba(217, 119, 6, 0.28);
+    --wd-danger: #dc2626;
+    --wd-danger-bg: rgba(220, 38, 38, 0.09);
+    --wd-danger-border: rgba(220, 38, 38, 0.26);
+    --wd-alert-red: #be123c;
+    --wd-alert-red-bg: rgba(225, 29, 72, 0.09);
+    --wd-alert-red-border: rgba(225, 29, 72, 0.26);
+    --wd-info: #0284c7;
+    --wd-info-bg: rgba(2, 132, 199, 0.09);
+    --wd-info-border: rgba(2, 132, 199, 0.26);
+
+    /* ── Depth (Light: crisp neutral micro-shadows only) ────────── */
+    --wd-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --wd-shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
+    --wd-shadow-inset-top: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+
+    /* ── Typography (CJK-first + Tabular Figures) ───────────────── */
+    --wd-font-sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "HarmonyOS Sans SC", "Source Han Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    --wd-font-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, ui-monospace, monospace;
+
+    /* ── 4px Spacing & Nested Radius System ─────────────────────── */
+    --wd-radius-xs: 4px;
+    --wd-radius-sm: 6px;
+    --wd-radius-md: 8px;
+    --wd-radius-lg: 12px;
+    --wd-radius-xl: 14px;
+
+    /* ── Unified Motion ─────────────────────────────────────────── */
+    --wd-ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --wd-duration-fast: 150ms;
+    --wd-duration-base: 220ms;
+
+    /* ── Unified Legacy Bridges (Portal + Dashboard single truth) ─ */
+    --portal-canvas: var(--wd-canvas);
+    --portal-canvas-deep: var(--wd-canvas-deep);
+    --portal-surface: var(--wd-surface);
+    --portal-surface-raised: var(--wd-surface-raised);
+    --portal-surface-muted: var(--wd-surface-muted);
+    --portal-border: var(--wd-border);
+    --portal-border-subtle: var(--wd-border-subtle);
+    --portal-border-strong: var(--wd-border-strong);
+    --portal-text: var(--wd-text);
+    --portal-text-secondary: var(--wd-text-secondary);
+    --portal-text-muted: var(--wd-text-muted);
+    --portal-accent-primary: var(--wd-accent);
+    --portal-accent-primary-soft: var(--wd-accent-soft);
+    --portal-surface-accent: var(--wd-accent-soft);
+    --portal-shadow: rgba(15, 23, 42, 0.06);
+
+    --dashboard-canvas: var(--wd-canvas);
+    --dashboard-surface: var(--wd-surface-raised);
+    --dashboard-surface-muted: var(--wd-surface-muted);
+    --dashboard-border: var(--wd-border);
+    --dashboard-text: var(--wd-text);
+    --dashboard-muted: var(--wd-text-muted);
+    --dashboard-shadow: var(--wd-shadow-sm);
+}
+
+html.portal-theme-dark,
+html[data-dashboard-theme="dark"] {
+    color-scheme: dark;
+
+    /* ── Neutral Ramp: Cool Midnight Graphite (Dark) ────────────── */
+    --wd-canvas: #0f131a;
+    --wd-canvas-deep: #0a0d12;
+    --wd-surface: #141923;
+    --wd-surface-raised: #1a212e;
+    --wd-surface-muted: #222b3b;
+    --wd-surface-hover: #2a3548;
+
+    --wd-border: rgba(226, 236, 250, 0.11);
+    --wd-border-subtle: rgba(226, 236, 250, 0.07);
+    --wd-border-strong: rgba(226, 236, 250, 0.20);
+
+    --wd-text: #eef2f7;
+    --wd-text-secondary: #b0bed2;
+    --wd-text-muted: #8293ab;
+
+    /* ── Single Cool Product Accent: Clear Sky / Cobalt Blue ────── */
+    --wd-accent: #3b82f6;
+    --wd-accent-hover: #60a5fa;
+    --wd-accent-ink: #60a5fa;
+    --wd-accent-soft: rgba(59, 130, 246, 0.15);
+    --wd-accent-soft-strong: rgba(59, 130, 246, 0.22);
+    --wd-accent-border: rgba(96, 165, 250, 0.34);
+    --wd-on-accent: #ffffff;
+
+    /* ── Preserved Semantic & Alert Colors (Dark) ───────────────── */
+    --wd-positive: #34d399;
+    --wd-positive-bg: rgba(52, 211, 153, 0.14);
+    --wd-positive-border: rgba(52, 211, 153, 0.32);
+    --wd-warning: #fbbf24;
+    --wd-warning-bg: rgba(251, 191, 36, 0.14);
+    --wd-warning-border: rgba(251, 191, 36, 0.32);
+    --wd-danger: #f87171;
+    --wd-danger-bg: rgba(248, 113, 113, 0.15);
+    --wd-danger-border: rgba(248, 113, 113, 0.34);
+    --wd-alert-red: #fda4af;
+    --wd-alert-red-bg: rgba(251, 113, 133, 0.16);
+    --wd-alert-red-border: rgba(251, 113, 133, 0.34);
+    --wd-info: #38bdf8;
+    --wd-info-bg: rgba(56, 189, 248, 0.15);
+    --wd-info-border: rgba(56, 189, 248, 0.32);
+
+    /* ── Depth (Dark: surface steps + hairlines) ────────────────── */
+    --wd-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --wd-shadow-md: 0 10px 28px rgba(0, 0, 0, 0.48);
+    --wd-shadow-inset-top: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+    --portal-shadow: rgba(0, 0, 0, 0.35);
+}
+
+/* ── Global CJK Typography & Line-Breaking Baseline ─────────────── */
+html {
+    background-color: var(--wd-canvas);
+    color: var(--wd-text);
+    font-family: var(--wd-font-sans);
+    line-break: strict;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+}
+
+body {
+    font-family: var(--wd-font-sans);
+    font-synthesis-style: none;
+    color: var(--wd-text);
+}
+
+:is(h1, h2, h3) {
+    text-wrap: balance;
+}
+
+.wd-tabular,
+time,
+kbd,
+code {
+    font-variant-numeric: tabular-nums;
+}
+
+/* ── Shared Auth Shell (Login / Register / Change Password) ─────── */
+body.wd-auth-body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--wd-canvas);
+    color: var(--wd-text);
+    font-family: var(--wd-font-sans);
+    display: flex;
+    flex-direction: column;
+}
+
+.wd-auth-topbar {
+    width: 100%;
+    border-bottom: 1px solid var(--wd-border-subtle);
+    background-color: var(--wd-surface);
+}
+
+.wd-auth-topbar-inner {
+    max-width: 1200px;
+    margin: 0 auto;
+    height: 56px;
+    padding: 0 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.wd-auth-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--wd-text);
+    text-decoration: none;
+    min-width: 0;
+}
+
+.wd-auth-brand-mark {
+    width: 32px;
+    height: 32px;
+    border-radius: var(--wd-radius-md);
+    border: 1px solid var(--wd-border);
+    background-color: var(--wd-surface-raised);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    flex-shrink: 0;
+}
+
+.wd-auth-brand-mark img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+}
+
+.wd-auth-brand-text {
+    display: grid;
+    gap: 2px;
+    line-height: 1.1;
+}
+
+.wd-auth-brand-text strong {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--wd-text);
+}
+
+.wd-auth-brand-text span {
+    font-size: 12px;
+    color: var(--wd-text-muted);
+}
+
+.wd-auth-topbar-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.wd-auth-link-btn,
+.wd-auth-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--wd-border);
+    border-radius: var(--wd-radius-md);
+    background-color: var(--wd-surface-raised);
+    color: var(--wd-text-secondary);
+    font-size: 13px;
+    font-weight: 500;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background-color var(--wd-duration-fast) var(--wd-ease),
+                border-color var(--wd-duration-fast) var(--wd-ease),
+                color var(--wd-duration-fast) var(--wd-ease);
+}
+
+.wd-auth-icon-btn {
+    width: 36px;
+    padding: 0;
+}
+
+.wd-auth-icon-btn svg,
+.wd-auth-link-btn svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+}
+
+.wd-auth-link-btn:hover,
+.wd-auth-icon-btn:hover {
+    background-color: var(--wd-surface-muted);
+    border-color: var(--wd-border-strong);
+    color: var(--wd-text);
+}
+
+.wd-auth-link-btn:focus-visible,
+.wd-auth-icon-btn:focus-visible {
+    outline: 2px solid var(--wd-accent);
+    outline-offset: 2px;
+}
+
+.wd-auth-main {
+    flex: 1 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 40px 20px 56px;
+}
+
+.wd-auth-card {
+    width: 100%;
+    max-width: 440px;
+    border: 1px solid var(--wd-border);
+    border-radius: var(--wd-radius-xl);
+    background-color: var(--wd-surface-raised);
+    box-shadow: var(--wd-shadow-sm);
+    padding: 32px;
+    position: relative;
+}
+
+.wd-auth-card--wide {
+    max-width: 480px;
+}
+
+.wd-auth-head {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 24px;
+    padding-bottom: 20px;
+    border-bottom: 1px solid var(--wd-border-subtle);
+}
+
+.wd-auth-head-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.wd-auth-crest {
+    width: 40px;
+    height: 40px;
+    border-radius: var(--wd-radius-md);
+    border: 1px solid var(--wd-border);
+    background-color: var(--wd-surface-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    flex-shrink: 0;
+}
+
+.wd-auth-crest img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+}
+
+.wd-auth-title {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--wd-text);
+}
+
+.wd-auth-subtitle {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--wd-text-muted);
+}
+
+.wd-auth-form {
+    display: grid;
+    gap: 16px;
+}
+
+.wd-field {
+    display: grid;
+    gap: 6px;
+}
+
+.wd-field-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--wd-text-secondary);
+}
+
+.wd-field-label svg {
+    width: 16px;
+    height: 16px;
+    color: var(--wd-text-muted);
+    flex-shrink: 0;
+}
+
+.wd-input-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.wd-input {
+    width: 100%;
+    height: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--wd-border-strong);
+    border-radius: var(--wd-radius-md);
+    background-color: var(--wd-surface);
+    color: var(--wd-text);
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 1.5;
+    box-sizing: border-box;
+    transition: border-color var(--wd-duration-fast) var(--wd-ease),
+                background-color var(--wd-duration-fast) var(--wd-ease),
+                box-shadow var(--wd-duration-fast) var(--wd-ease);
+}
+
+.wd-input--password {
+    padding-right: 44px;
+}
+
+.wd-input::placeholder {
+    color: var(--wd-text-muted);
+}
+
+.wd-input:hover {
+    border-color: var(--wd-text-muted);
+}
+
+.wd-input:focus {
+    outline: none;
+    border-color: var(--wd-accent);
+    background-color: var(--wd-surface-raised);
+    box-shadow: 0 0 0 3px var(--wd-accent-soft);
+}
+
+.wd-input-toggle {
+    position: absolute;
+    right: 4px;
+    width: 36px;
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: var(--wd-radius-sm);
+    background: transparent;
+    color: var(--wd-text-muted);
+    cursor: pointer;
+    transition: background-color var(--wd-duration-fast) var(--wd-ease),
+                color var(--wd-duration-fast) var(--wd-ease);
+}
+
+.wd-input-toggle:hover {
+    background-color: var(--wd-surface-muted);
+    color: var(--wd-text);
+}
+
+.wd-input-toggle:focus-visible {
+    outline: 2px solid var(--wd-accent);
+    outline-offset: -2px;
+}
+
+.wd-input-toggle svg {
+    width: 16px;
+    height: 16px;
+}
+
+.wd-input-toggle svg[hidden] {
+    display: none;
+}
+
+.wd-field-hint {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--wd-text-muted);
+}
+
+.wd-field-hint.is-valid {
+    color: var(--wd-positive);
+}
+
+.wd-field-hint.is-invalid {
+    color: var(--wd-danger);
+}
+
+.wd-strength-track {
+    height: 4px;
+    border-radius: 2px;
+    background-color: var(--wd-surface-muted);
+    overflow: hidden;
+    margin-top: 4px;
+}
+
+.wd-strength-fill {
+    height: 100%;
+    width: 0;
+    border-radius: 2px;
+    background-color: var(--wd-border-strong);
+    transition: width var(--wd-duration-base) var(--wd-ease),
+                background-color var(--wd-duration-base) var(--wd-ease);
+}
+
+.wd-strength-fill.is-weak,
+.strength-weak .wd-strength-fill {
+    width: 33%;
+    background-color: var(--wd-danger);
+}
+
+.wd-strength-fill.is-medium,
+.strength-medium .wd-strength-fill {
+    width: 66%;
+    background-color: var(--wd-warning);
+}
+
+.wd-strength-fill.is-strong,
+.strength-strong .wd-strength-fill {
+    width: 100%;
+    background-color: var(--wd-positive);
+}
+
+.wd-alert {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 12px;
+    border-radius: var(--wd-radius-md);
+    border: 1px solid var(--wd-danger-border);
+    background-color: var(--wd-danger-bg);
+    color: var(--wd-danger);
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.wd-alert[hidden],
+.wd-alert.hidden {
+    display: none;
+}
+
+.wd-alert--success {
+    border-color: var(--wd-positive-border);
+    background-color: var(--wd-positive-bg);
+    color: var(--wd-positive);
+}
+
+.wd-alert svg {
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    flex-shrink: 0;
+}
+
+.wd-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    height: 44px;
+    padding: 0 16px;
+    border: 1px solid transparent;
+    border-radius: var(--wd-radius-md);
+    background-color: var(--wd-accent);
+    color: var(--wd-on-accent);
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: var(--wd-shadow-inset-top);
+    transition: background-color var(--wd-duration-fast) var(--wd-ease),
+                transform var(--wd-duration-fast) var(--wd-ease),
+                opacity var(--wd-duration-fast) var(--wd-ease);
+}
+
+.wd-btn-primary:hover:not(:disabled) {
+    background-color: var(--wd-accent-hover);
+}
+
+.wd-btn-primary:active:not(:disabled) {
+    transform: scale(0.985);
+}
+
+.wd-btn-primary:focus-visible {
+    outline: 2px solid var(--wd-accent);
+    outline-offset: 2px;
+}
+
+.wd-btn-primary:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.wd-spinner {
+    width: 16px;
+    height: 16px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    display: inline-block;
+    animation: wd-spin 0.7s linear infinite;
+}
+
+.wd-spinner.hidden,
+.wd-spinner[hidden] {
+    display: none;
+}
+
+@keyframes wd-spin {
+    to { transform: rotate(360deg); }
+}
+
+.wd-auth-footer {
+    margin-top: 20px;
+    padding-top: 16px;
+    border-top: 1px solid var(--wd-border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    font-size: 13px;
+    color: var(--wd-text-muted);
+}
+
+.wd-auth-footer a {
+    color: var(--wd-accent-ink);
+    font-weight: 500;
+    text-decoration: none;
+    text-underline-offset: 3px;
+}
+
+.wd-auth-footer a:hover {
+    text-decoration: underline;
+}
+
+.wd-auth-footer a:focus-visible {
+    outline: 2px solid var(--wd-accent);
+    outline-offset: 2px;
+    border-radius: var(--wd-radius-xs);
+}
+
+.wd-auth-meta-footer {
+    padding: 16px 24px 24px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--wd-text-muted);
+}
+
+.wd-auth-card .bb-widget {
+    margin: 4px 0 0;
+    padding: 16px;
+    border: 1px solid var(--wd-border);
+    border-radius: var(--wd-radius-lg);
+    background-color: var(--wd-surface);
+    color: var(--wd-text);
+}
+
+@media (max-width: 520px) {
+    .wd-auth-topbar-inner { padding: 0 16px; }
+    .wd-auth-main { padding: 24px 16px 40px; align-items: flex-start; }
+    .wd-auth-card { padding: 24px 20px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .wd-auth-link-btn,
+    .wd-auth-icon-btn,
+    .wd-input,
+    .wd-input-toggle,
+    .wd-strength-fill,
+    .wd-btn-primary {
+        transition: none;
+    }
+    .wd-spinner { animation: none; }
+}

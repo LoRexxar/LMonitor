@@ -6,18 +6,18 @@
 .reference-variable-assignment p { overflow-wrap: anywhere; }
 body.simc-reference-page { height: auto; min-height: 100%; overflow-y: visible; }
 .simc-reference {
-    --reference-text: var(--portal-text, #172033);
-    --reference-muted: var(--portal-text-muted, #526176);
+    --reference-text: var(--portal-text, #0f172a);
+    --reference-muted: var(--portal-text-muted, #64748b);
     --reference-surface: var(--portal-surface-raised, #fff);
-    --reference-soft: var(--portal-surface-muted, #f1f5f9);
-    --reference-border: var(--portal-border-subtle, #d6dde7);
-    --reference-accent: var(--portal-accent-primary, #5445ac);
-    --reference-tab-ink: #fff;
-    --reference-canvas: #151c26;
-    max-width: 1320px; margin: 0 auto; padding: 32px 32px 40px;
-    color: var(--reference-text); font: 14px/1.6 "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    --reference-soft: var(--portal-surface-muted, #ebf0f5);
+    --reference-border: var(--portal-border, rgba(15, 23, 42, 0.11));
+    --reference-accent: var(--wd-accent, #2563eb);
+    --reference-tab-ink: #ffffff;
+    --reference-canvas: #0f131a;
+    max-width: 1320px; margin: 0 auto; padding: 28px 28px 40px;
+    color: var(--reference-text); font: 14px/1.6 var(--wd-font-sans, "Microsoft YaHei UI", "PingFang SC", sans-serif);
 }
-.portal-theme-dark .simc-reference { --reference-tab-ink: #18202e; }
+.portal-theme-dark .simc-reference { --reference-accent: var(--wd-accent, #3b82f6); --reference-tab-ink: #ffffff; }
 .simc-reference * { box-sizing: border-box; }
 .simc-reference [hidden] { display: none !important; }
 .simc-reference :is(h1,h2,h3,p) { margin: 0; }
