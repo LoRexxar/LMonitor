@@ -4,7 +4,8 @@
     const field = id => document.getElementById('simc-sim-' + id);
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
     const title = step => step.skill || '等待 ' + step.wait / 1000 + ' 秒';
-    const modeName = mode => mode === 'only' ? '仅按编排运行' : '编排后接原 APL';
+    const modeName = mode => mode === 'only' ? '历史模式 · 一遍后停手' :
+        mode === 'sequence' ? '按序列结束 · 完成即停' : '按时间结束 · 编排一次后接所选 APL';
     const onlyRule = '每步只试一次，打完停手。自动攻击、宠物和持续效果可继续，整场 DPS 包含空等时间。';
     const button = (key, label, text, disabled = false) =>
         `<button type="button" data-cp="${key}" aria-label="${esc(label)}" title="${esc(label)}" ${disabled ? 'disabled' : ''}>${text}</button>`;
@@ -29,7 +30,7 @@
         }).join('');
         return `<section class="cp cp-report"><div class="cp-bar"><strong>${modeName(plan.mode)}</strong><b>${casts.size} / ${plan.steps.length} 步有记录</b></div>
             ${plan.mode === 'only' ? '<p>'+onlyRule+'</p>' : ''}
-            <p>左侧为计划，时间来自代表性单轮，不代表全部轮次。DPS 为整场统计。完整时间轴见模拟报告。</p><ol>${rows}</ol></section>`;
+            <p>实际平均时长：${esc(data?.mean_duration ?? '未记录')} 秒。下列时间来自代表轮，DPS 为整场统计。${data?.sample_truncated?'代表轮记录达到原生容量或 2000 条展示上限，后续步骤无法判定。':''}更多记录请查看模拟报告。</p><ol>${rows}</ol></section>`;
     }
     const drafts = new Map();
     let key = '', spec = '', ptr = false, steps = [], history = [], skills = new Map();
@@ -46,7 +47,8 @@
         if (!spec) return;
         const owner = document.getElementById('simc-workbench-import-panel').dataset.castOwner;
         drafts.set(key,snapshot());
-        try { localStorage.setItem('simc.cast.v1.'+owner+'.plan.'+key, JSON.stringify(snapshot())); } catch {}
+        try { localStorage.setItem('simc.cast.v1.'+owner+'.plan.'+key, JSON.stringify(snapshot())); }
+        catch { notice('浏览器存储空间不足，本次编排仅保留在当前页面。',true); }
     }
     function bind(next, isPtr, restored) {
         if (!el('editor')) return;
@@ -59,8 +61,11 @@
             if (!saved && spec) {
                 try { saved=JSON.parse(localStorage.getItem('simc.cast.v1.'+owner+'.plan.'+key)); } catch {}
             }
-            steps = Array.isArray(saved?.steps) ? saved.steps.slice(0,40) : []; history = [];
-            el('end').value = saved?.mode === 'only' ? 'only' : 'opener';
+            steps = Array.isArray(saved?.steps) ? saved.steps.slice() : []; history = [];
+            const end=el('end');
+            end.querySelector('option[value=only]')?.remove();
+            if (saved?.mode==='only') end.add(new Option(modeName('only'),'only'));
+            end.value=['only','sequence'].includes(saved?.mode) ? saved.mode : 'timed';
             el('search').value = '';
             notice(''); rule(); load();
         } else if (noApl !== !!field('apl-list').dataset.empty) load();
@@ -83,7 +88,7 @@
             (skills.size ? '<p>未找到匹配项，试试技能名中的一个字。</p>' : '<p>该专精暂无可用的系统技能，请换一个专精。</p>');
     }
     function render(index, focus) {
-        el('count').textContent = '施法顺序 · ' + steps.length + '/40';
+        el('count').textContent = '施法顺序 · ' + steps.length + ' 步';
         el('editor').querySelector('[data-cp="clear"]').disabled = !steps.length;
         el('editor').querySelector('[data-cp="undo"]').disabled = !history.length;
         el('list').innerHTML = steps.map((s, i) => {
@@ -104,7 +109,6 @@
         }
     }
     function update(next, index, msg, focus) {
-        if (next.length > 40) return notice('已达 40 步，请先移除一步。',true);
         history.push(steps);
         if (history.length > 50) history.shift();
         steps = next;
@@ -129,15 +133,32 @@
         update(next,j,'已移到第 ' + (j+1) + ' 步',focus);
     }
     function rule() {
-        el('rule').textContent = el('end').value === 'only' ? onlyRule :
-            '每步只试一次，不可用则跳过。完成后按原 APL 循环。';
+        const mode=el('end').value;
+        el('rule').textContent = mode === 'only' ? onlyRule : mode === 'sequence' ?
+            (sequenceBackend && String(sequenceBackend)===field('backend').value ? (sequenceBusy ? '专用引擎忙碌，提交后排队执行。' : '') : '专用引擎未就绪，请稍后重试或切换按时间结束。') +
+            '每步只试一次。最后一次读条、引导、公共冷却或等待结束即停，不计之后的伤害。忽略时间设置，超出保护时限或耗时为零则报错。' :
+            '每步只试一次，不可用则跳过。提前完成就接所选 APL，到设定时间立即结束。';
+        el('tools').querySelector('[data-cp=burst]').hidden=mode==='sequence';
+    }
+    let sequenceBackend, sequenceBusy;
+    async function refreshSequence() {
+        if (!spec || el('end').value!=='sequence') return;
+        const ticket=serial;
+        try {
+            const response=await fetch('/api/simc-apl-candidates/?'+new URLSearchParams({spec,sequence_status:'1'}),{cache:'no-store'});
+            const data=await response.json();
+            if (ticket===serial) { sequenceBackend=data.sequence_backend; sequenceBusy=data.sequence_busy; }
+        } catch {
+            if (ticket===serial) sequenceBackend=null;
+        }
+        rule();
     }
     async function fetchSkills() {
         const q = new URLSearchParams({spec, use_ptr:ptr ? '1':'0', cast_skills:'1'});
         const res = await fetch('/api/simc-apl-candidates/?'+q);
         const data = await res.json();
         if (!res.ok || !data.success) throw new Error();
-        return new Map(data.data.map(s => [s.skill,s]));
+        return {pool:new Map(data.data.map(s => [s.skill,s])), backend:data.sequence_backend,busy:data.sequence_busy};
     }
     async function load() {
         const ticket = ++serial;
@@ -155,7 +176,8 @@
         try {
             const rows = await fetchSkills();
             if (ticket !== serial) return;
-            skills = rows;
+            skills = rows.pool;
+            sequenceBackend=rows.backend; sequenceBusy=rows.busy; rule();
             el('search').disabled = false;
             loaded = true;
             pool(); render(); sync();
@@ -182,7 +204,9 @@
         el('pool').textContent = '请展开角色与战斗设置，选择专精后加载技能。';
         root.addEventListener('error',e => { if (e.target.tagName === 'IMG') e.target.hidden = true; },true);
         el('search').addEventListener('input',pool);
-        el('end').addEventListener('change',rule);
+        el('end').addEventListener('change',()=>{ rule(); storePlan(); sync(); refreshSequence(); });
+        window.addEventListener('focus',refreshSequence);
+        field('backend').addEventListener('change',rule);
         root.addEventListener('click', e => {
             const target = e.target.closest('button');
             if (!target) return;

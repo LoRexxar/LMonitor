@@ -1034,6 +1034,9 @@ def create_task_from_prepared(*, prepared, user_id: int, name: str,
             try:
                 prepare(normalized_simulation_params, profile, apl_payload,
                         mode == 'normal' and not is_benchmark_task and not candidates)
+                if normalized_simulation_params['cast_plan']['mode'] == 'sequence':
+                    from .simc_sequence import require_engine
+                    normalized_mode_params['sequence_sha'] = require_engine(backend)
             except ValueError as exc:
                 raise TaskCreationError(str(exc)) from exc
         from botend.services.simc_equipment_eligibility import EquipmentEligibility
@@ -1067,6 +1070,8 @@ def create_task_from_prepared(*, prepared, user_id: int, name: str,
             mode=mode,
             simulation_params=deepcopy(normalized_simulation_params),
             mode_params=deepcopy(normalized_mode_params), candidate_label='',
+            execution_owner=(SimcTask.EXECUTION_OWNER_LOCAL if 'sequence_sha' in normalized_mode_params
+                             else SimcTask.EXECUTION_OWNER_UNASSIGNED),
             result_file=f'{uuid.uuid4().hex}.html', current_status=0, is_active=True,
             queue_priority=queue_priority, is_benchmark_task=is_benchmark_task,
         )

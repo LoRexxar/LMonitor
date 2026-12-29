@@ -1758,9 +1758,16 @@ class SimcAplCandidatesAPIView(DashboardPermissionRequiredMixin, View):
                 spec_key = f'{class_token}_{spec_token}'
 
             use_ptr = request.GET.get('use_ptr') in ('1', 'true')
+            if request.GET.get('sequence_status') == '1':
+                from botend.services.simc_sequence import ready
+                state = ready()
+                return JsonResponse({'success': True, 'sequence_backend': state.get('backend'), 'sequence_busy': state.get('busy', False)})
             if request.GET.get('cast_skills') == '1':
                 from botend.services.simc_cast_plan import pool
-                return JsonResponse({'success': True, 'data': pool(spec_key, use_ptr, display=True)})
+                from botend.services.simc_sequence import ready
+                state = ready()
+                return JsonResponse({'success': True, 'data': pool(spec_key, use_ptr, display=True),
+                                     'sequence_backend': state.get('backend'), 'sequence_busy': state.get('busy', False)})
             opener = request.GET.get('opener') == '1'
             data = _list_selectable_apl_for_spec(
                 opener=opener,

@@ -52,6 +52,13 @@ def create_rerun(
     if source.mode != 'normal' and not mode_params.get('initial_candidates'):
         raise TaskRerunError("Source task does not have a complete frozen request")
 
+    sequence = ((source.simulation_params or {}).get('cast_plan') or {}).get('mode') == 'sequence'
+    if sequence:
+        from .simc_sequence import require_engine
+        try:
+            require_engine(source.backend, mode_params.get('sequence_sha', ''))
+        except ValueError as exc:
+            raise TaskRerunError(str(exc)) from exc
     return SimcTask.objects.create(
         user_id=user_id,
         name=f"{source.name} (rerun)",
@@ -77,7 +84,7 @@ def create_rerun(
         is_active=True,
         queue_priority=source.queue_priority,
         is_benchmark_task=source.is_benchmark_task,
-        execution_owner=(SimcTask.EXECUTION_OWNER_AGENT
+        execution_owner=(SimcTask.EXECUTION_OWNER_LOCAL if sequence else SimcTask.EXECUTION_OWNER_AGENT
                          if source.is_benchmark_task and mode_params.get('trinket34')
                          else SimcTask.EXECUTION_OWNER_UNASSIGNED),
     )

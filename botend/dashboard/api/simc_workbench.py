@@ -484,6 +484,12 @@ class SimcWorkbenchAPIView(View):
     def _safe_run_error_summary(error_detail):
         """Expose the first native SimC diagnostic without leaking execution context."""
         text = str(error_detail or '')
+        if 'LM_INCOMPLETE:' in text:
+            return '序列未完成，已触发保护截止，请缩短编排'
+        if 'LM_EMPTY:' in text:
+            return '本轮没有有效战斗时间，请检查技能是否可用或添加等待'
+        if text.startswith(('专用引擎未及时领取', 'Worker 心跳超时，Task 重试复制失败: 按序列')):
+            return '专用引擎未就绪或已离线，请稍后重试'
         match = re.search(r'错误输出\s*:\s*([^\r\n]+)', text, flags=re.IGNORECASE)
         if not match:
             match = re.search(r'^\s*Error\s*:\s*([^\r\n]+)', text, flags=re.IGNORECASE | re.MULTILINE)
@@ -1169,10 +1175,17 @@ class SimcWorkbenchAPIView(View):
                     result['apl_id'] = task.apl_id
                     result['engine'] = [(report_summary or {}).get(k) for k in ('simc_version', 'game_build')]
                     result['engine'].append((latest_run.result_summary or {}).get('scene_sha256') if latest_run else None)
+                    if (task.mode_params or {}).get('sequence_sha'):
+                        result['engine'][-1] = (latest_run.result_summary or {}).get('sequence_sha') if latest_run else None
                     result['result_summary'] = {'dps': (row['result_summary'] or {}).get('dps')}
                     result['report_summary'] = {
-                        key: (report_summary or {}).get(key) for key in ('dps', 'sample_sequence')
+                        key: (report_summary or {}).get(key) for key in ('dps', 'sample_sequence', 'sample_truncated', 'mean_duration')
                     }
+                    # 5ed 固定时长下只记录战斗内前 2 * 秒数 + 4 项，战前记录单独存放。
+                    sample = result['report_summary']['sample_sequence'] or []
+                    cap = 2 * float(result['simulation_params'].get('max_time') or 300) + 4
+                    if sum(1 for event in sample if ':' in event.get('time', '')) >= cap:
+                        result['report_summary']['sample_truncated'] = True
                     return JsonResponse({'success': True, 'data': result})
                 row['report_summary'] = report_summary
                 row['report_artifact_id'] = report_artifact.id if report_artifact else None

@@ -4494,7 +4494,7 @@ async function createSimcSimulationTask(baseline=false) {
     if (plan && scenario.additional_simc_input.trim()) throw new Error('使用施法序列前请清空额外 SimC 输入。');
     const requestBody = {
         ...(plan ? {cast_plan:plan} : {}),
-        name: `${baseline ? '默认循环基准 · ' : plan ? '模拟技能编排器 · ' : ''}${spec} ${scenario.fight_style} ${scenario.time}s ${scenario.target_count}目标`,
+        name: `${baseline ? '默认循环基准 · ' : plan ? '模拟技能编排器 · ' : ''}${spec} ${scenario.fight_style} ${plan?.mode==='sequence'?'按序列结束':scenario.time+'s'} ${scenario.target_count}目标`,
         spec: simcResolvedCanonicalSpec,
         ...references,
         ...scenario,

@@ -400,7 +400,7 @@ class SimcComposer:
             baseline = request_data['_cast_plan']['mode'] == 'default'
             expected = re.findall(r'(?im)^[ \t]*actions\s*=\s*(.*)$', actions)
             if (len(expected) != 1 or [root.rstrip() for root in roots] != [expected[0].rstrip()]
-                    or (not baseline and 'call_action_list,name=lm_cast_01,' not in final_content)
+                    or (not baseline and not re.search(r'(?m)^actions\+?=/?(?:call_action_list|sequence),name=lm_cast_01,', final_content))
                     or re.search(r'(?im)^\s*(?:default_actions|modify_action|skip_actions)\s*=', final_content)):
                 return None, None, '模板与施法序列冲突，请更换模板'
             final_content = 'strict_parsing=1\nfixed_time=1\n' + final_content

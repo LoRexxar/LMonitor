@@ -315,7 +315,7 @@ class SimcHomeCreationResourceContractTests(TestCase):
             return self.client.post('/api/simc-task/', data=dict(data, **changes), content_type='application/json').json()
 
         cast = {'skill': 'bloodthirst'}
-        for bad in [None, {}, [], [cast]*41, [{'wait': 100}], [cast, {'wait': True}], [cast, {'wait': -1}],
+        for bad in [None, {}, [], [{'wait': 100}], [cast, {'wait': True}], [cast, {'wait': -1}],
                     [cast, {'wait': 101}], [{'skill': 'execute'}], [{'skill': 'rampage'}],
                     [{'skill': 'bloodthirst:wait'}], [{'skill': 'bloodthirst\niterations=1'}], [dict(cast, extra=1)]]:
             with self.subTest(bad=bad):
@@ -338,6 +338,47 @@ class SimcHomeCreationResourceContractTests(TestCase):
             self.assertIn('max_time=30', code)
             self.assertIn('vary_combat_length=0', code)
             self.assertEqual('actions+=/wait,sec=1' in code, mode == 'only')
+
+        from botend.services.simc_sequence import REVISION
+        from botend.services.task_rerun import create_rerun, TaskRerunError
+        backend, _ = type(backend).objects.get_or_create(identifier='production', defaults={'name': '本地验证'})
+        backend.is_active = True
+        backend.current_version = REVISION
+        backend.local_worker_enabled = False
+        backend.save()
+        long_plan = dict(mode='sequence', steps=[cast] * 102)
+        with patch('botend.services.simc_sequence.ready', return_value={}):
+            self.assertFalse(submit(cast_plan=long_plan)['success'])
+        available = {'backend': backend.pk, 'sha256': 'a' * 64}
+        with patch('botend.services.simc_sequence.ready', return_value=available):
+            response = submit(cast_plan=long_plan)
+            self.assertTrue(response['success'], response)
+            task = SimcTask.objects.get(pk=response['data']['id'])
+            self.assertEqual(task.execution_owner, SimcTask.EXECUTION_OWNER_LOCAL)
+            self.assertGreater(task.simulation_params['max_time'], 30)
+            code, _ = build_frozen_run_input(task, SimpleNamespace(candidate_params={}), enrich_hero=False)
+            self.assertIn('lm_cast_102', code)
+            self.assertIn('actions+=/lm_finish_v1', code)
+            copy = create_rerun(task.id, self.user.id)
+            self.assertEqual(copy.mode_params, task.mode_params)
+            self.assertEqual(copy.execution_owner, task.execution_owner)
+        for receipt in ({}, dict(available, sha256='b' * 64)):
+            with patch('botend.services.simc_sequence.ready', return_value=receipt), self.assertRaises(TaskRerunError):
+                create_rerun(task.id, self.user.id)
+
+    def test_cast_plan_long_single_pass_and_terminal(self):
+        from botend.services.simc_cast_plan import compile_plan
+        source = 'actions.precombat=snapshot_stats\nactions=auto_attack\nactions+=/bloodthirst'
+        for length in (41, 105, 500):
+            steps = [{'wait': 100}] * (length - 1) + [{'skill': 'raging_blow'}]
+            for mode in ('timed', 'sequence', 'opener', 'only'):
+                code = compile_plan(dict(mode=mode, steps=steps), source, {'raging_blow'})
+                self.assertEqual(code.count('sequence,name=lm_cast_'), length)
+                self.assertIn(f'lm_cast_{length},if=variable.lm_cursor={length}:raging_blow', code)
+                self.assertEqual(code.count('auto_attack'), 1)
+                self.assertNotIn('actions.lm_cast_', code)
+                self.assertEqual(code.endswith('actions+=/lm_finish_v1'), mode == 'sequence')
+                self.assertEqual('actions+=/bloodthirst' in code, mode in ('opener', 'timed'))
 
     def test_sequence_page_private_results_and_identical_rerun(self):
         from botend.tests.simc_api_worker_fixtures import execution_backend

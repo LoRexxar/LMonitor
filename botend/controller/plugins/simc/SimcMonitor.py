@@ -364,7 +364,7 @@ class SimcMonitor(BaseScan):
         当运行前置条件不满足时，为待执行任务写入失败原因，避免前端无日志可看。
         """
         try:
-            pending_tasks = SimcTask.objects.filter(is_active=True, current_status=0)
+            pending_tasks = SimcTask.objects.filter(is_active=True, current_status=0).exclude(mode_params__has_key='sequence_sha')
             for task in pending_tasks:
                 self.mark_task_failed(task, reason)
         except Exception as e:
@@ -417,7 +417,7 @@ class SimcMonitor(BaseScan):
             first_task = SimcTask.objects.filter(
                 is_active=True,
                 current_status=0,
-            ).order_by('-queue_priority', 'create_time', 'id').first()
+            ).exclude(mode_params__has_key='sequence_sha').order_by('-queue_priority', 'create_time', 'id').first()
             if not first_task:
                 logger.info("[SimC Monitor] No pending SimC task.")
                 return True
@@ -781,7 +781,7 @@ class SimcMonitor(BaseScan):
                     process.communicate()
 
             simc_code = prepare_control_input(
-                simc_code, simc_task.backend.simc_path, self.result_path,
+                simc_code, self.simc_path if getattr(self, 'sequence_sha', None) else simc_task.backend.simc_path, self.result_path,
                 execute=execute_equipment_probe,
             )
 
@@ -814,6 +814,8 @@ class SimcMonitor(BaseScan):
                         return False
                     ext_payload = self.parse_task_ext(simc_task.ext)
                     result_summary = ext_payload.get('semantic_validation') or {}
+                    if getattr(self, 'sequence_sha', None):
+                        result_summary['sequence_sha'] = self.sequence_sha
                     completed_at = timezone.now()
                     if not self._save_run_for_active_claim(
                         simc_task,
@@ -1055,6 +1057,8 @@ class SimcMonitor(BaseScan):
         ``already_claimed`` 供独立 Worker 使用：Worker 负责原子领取，Monitor 只负责执行。
         """
         try:
+            if (getattr(simc_task, 'mode_params', None) or {}).get('sequence_sha') != getattr(self, 'sequence_sha', None):
+                return False
             if not already_claimed:
                 claimed_at = timezone.now()
                 claimed = SimcTask.objects.filter(
@@ -1367,6 +1371,11 @@ class SimcMonitor(BaseScan):
                 raise RuntimeError('SimC任务未绑定执行后端')
             backend = simc_task.backend
             binary_path = str(backend.simc_path or '').strip()
+            if (getattr(simc_task, 'mode_params', None) or {}).get('sequence_sha'):
+                from botend.services.simc_sequence import digest
+                if getattr(self, 'sequence_sha', None) != simc_task.mode_params['sequence_sha'] or digest(self.simc_path) != self.sequence_sha:
+                    raise RuntimeError('专用引擎与冻结的执行凭据不符')
+                binary_path = self.simc_path
             if not binary_path or not os.path.isfile(binary_path) or not os.access(binary_path, os.X_OK):
                 raise RuntimeError(f'SimC后端不可用: {backend.identifier}')
             cmd = [
@@ -1508,10 +1517,16 @@ class SimcMonitor(BaseScan):
                 if result.stdout:
                     error_info += f"标准输出: {result.stdout}\n"
                 
-                simc_task.error_detail = error_info
+                summary = f"SimC执行失败（返回码: {result.returncode}）"
+                if getattr(self, 'sequence_sha', None):
+                    if 'LM_INCOMPLETE:' in combined_output:
+                        summary = '序列未完成，已触发保护截止，请缩短编排'
+                    elif 'LM_EMPTY:' in combined_output:
+                        summary = '本轮没有经过有效战斗时间，请检查技能是否可用或添加等待'
+                simc_task.error_detail = (summary + '\n' if getattr(self, 'sequence_sha', None) else '') + error_info
                 self.save_simc_error_details(
                     simc_task,
-                    summary=f"SimC执行失败（返回码: {result.returncode}）",
+                    summary=summary,
                     return_code=result.returncode,
                     stderr_text=result.stderr,
                     stdout_text=result.stdout

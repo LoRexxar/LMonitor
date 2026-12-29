@@ -54,6 +54,14 @@ class SimcWorker:
         """Fail stale Tasks and retry by copying the frozen Task request."""
         now = timezone.now()
         threshold = now - timedelta(seconds=self.stale_seconds)
+        # 专用进程在投递与领取之间失联时，普通 Worker 仅收尾，不接管执行。
+        from .simc_sequence import ready
+        if not ready():
+            SimcTask.objects.filter(
+                is_active=True, current_status=0, execution_owner=SimcTask.EXECUTION_OWNER_LOCAL,
+                modified_time__lt=threshold, mode_params__has_key='sequence_sha',
+            ).update(current_status=3, completed_at=now, modified_time=now,
+                     error_detail='专用引擎未及时领取，请确认已就绪后重试')
         recovered = 0
         task_ids = list(SimcTask.objects.filter(
             is_active=True, current_status=1,
@@ -335,10 +343,12 @@ class SimcWorker:
         ).update(modified_time=timezone.now())
         self._perform_maintenance()
 
+    heartbeat_ceiling = 30.0
+
     def _start_heartbeat(self, task_id, claimed_at):
         """Refresh the task lease while one long SimC subprocess is blocking."""
         stopped = threading.Event()
-        interval = max(1.0, min(float(self.stale_seconds) / 3.0, 30.0))
+        interval = max(1.0, min(float(self.stale_seconds) / 3.0, self.heartbeat_ceiling))
 
         def beat():
             while not stopped.wait(interval):
@@ -380,7 +390,7 @@ class SimcWorker:
                     is_active=True, current_status=0,
                     execution_owner__in=(SimcTask.EXECUTION_OWNER_UNASSIGNED,
                                          SimcTask.EXECUTION_OWNER_LOCAL),
-                ).filter(
+                ).exclude(mode_params__has_key='sequence_sha').filter(
                     ~Q(mode='attribute_sweep')
                     | Q(create_time__lte=attribute_search_local_cutoff),
                 ).annotate(

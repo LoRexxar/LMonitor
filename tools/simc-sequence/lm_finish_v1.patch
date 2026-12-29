@@ -1,0 +1,51 @@
+--- a/engine/player/player.cpp
++++ b/engine/player/player.cpp
+@@ -6233,8 +6233,38 @@
+   }
+ }
+-
++
++namespace
++{
++struct lm_finish_v1_t final : public action_t
++{
++  bool finished = false;
++
++  explicit lm_finish_v1_t( player_t* p ) : action_t( ACTION_OTHER, "lm_finish_v1", p )
++  {
++    trigger_gcd = timespan_t::zero();
++    harmful = false;
++  }
++
++  void reset() override
++  {
++    action_t::reset();
++    finished = false;
++  }
++
++  void execute() override
++  {
++    if ( sim->current_time() <= timespan_t::zero() )
++      throw std::runtime_error( "LM_EMPTY: no elapsed combat time" );
++    finished = true;
++    sim->cancel_iteration();
++  }
++};
++}
++
+ void player_t::combat_end()
+ {
++  if ( auto* end = dynamic_cast<lm_finish_v1_t*>( find_action( "lm_finish_v1" ) ); end && !end->finished )
++    throw std::runtime_error( "LM_INCOMPLETE: sequence did not reach its end" );
+   for ( auto* pet : pet_list )
+   {
+     pet->combat_end();
+@@ -11166,6 +11196,8 @@
+     return new use_item_t( this, options_str );
+   if ( name == "use_items" )
+     return new use_items_t( this, options_str );
++  if ( name == "lm_finish_v1" )
++    return new lm_finish_v1_t( this );
+   if ( name == "wait" )
+     return new wait_fixed_t( this, options_str );
+   if ( name == "wait_until_ready" )

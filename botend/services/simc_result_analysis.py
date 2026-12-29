@@ -1001,7 +1001,8 @@ def _parse_simc_report_soup(soup, document=None):
                         continue
                     action_cell = cells[2]
                     action_node = action_cell.find("b")
-                    if "SEQ lm_pause_" in action_cell.get_text():
+                    step = re.search(r"SEQ (lm_cast_\d+)\[0\]", action_cell.get_text())
+                    if step or "SEQ lm_pause_" in action_cell.get_text():
                         action_node = next((b for b in action_cell.find_all("b") if b.get_text(strip=True)), None)
                     action = action_node.get_text(" ", strip=True) if action_node else ""
                     action_text = action_cell.get_text(" ", strip=True)
@@ -1012,12 +1013,26 @@ def _parse_simc_report_soup(soup, document=None):
                         "time": cells[0].get_text(" ", strip=True)[:50],
                         "marker": cells[1].get_text(" ", strip=True)[:20],
                         "action": action[:300],
-                        "action_list": list_match.group(1)[:100] if list_match else "",
+                        "action_list": step.group(1) if step else list_match.group(1)[:100] if list_match else "",
                         "target": cells[3].get_text(" ", strip=True)[:300],
                         "resources": cells[4].get_text(" ", strip=True)[:300],
                         "buffs": cells[5].get_text(" ", strip=True)[:2000],
                     })
                 document["sample_sequence"] = sequence[:2000]
+                if len(sequence) > 2000:
+                    document["sample_truncated"] = True
+
+            # 页眉 Fight Length 是配置值。用角色统计表中全部有效轮的均值。
+            length_link = player_detail.find("a", id=re.compile(r"_fight_length_stats_toggle$"))
+            if length_link:
+                details = length_link.find_parent("tr").find_next_sibling("tr", class_="details")
+                for tr in details.select("tr") if details else ():
+                    cells = tr.find_all("td", recursive=False)
+                    if len(cells) == 2 and cells[0].get_text(strip=True) == "Mean":
+                        value = cells[1].get_text(strip=True).replace(",", "")
+                        if re.fullmatch(r"\d+(?:\.\d+)?", value):
+                            document["mean_duration"] = float(value)
+                        break
 
             document["sections"] = _project_report_sections(player_detail)
             document["gear_ratings"] = _extract_gear_ratings(document["sections"])

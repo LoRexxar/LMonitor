@@ -1,5 +1,12 @@
 <section id="cast-tools" class="cp" data-history="{% if 'simc.history' in dashboard_permissions %}1{% endif %}">
   <div id="cast-editor" hidden>
+    <div class="cp-notes">
+      <div class="cp-bar"><select id="cast-end" aria-label="序列结束方式">
+        <option value="timed">按时间结束 · 编排一次后接所选 APL</option>
+        <option value="sequence">按序列结束 · 完成即停</option>
+      </select><button type="button" data-cp="burst">设为 30 秒爆发</button></div>
+      <p id="cast-rule"></p>
+    </div>
     <div class="cp-body">
       <section class="cp-col">
         <div class="cp-bar"><strong>专精技能 <small id="cast-total"></small></strong><small id="cast-source"></small></div>
@@ -16,11 +23,7 @@
       </section>
     </div>
     <div class="cp-notes">
-      <div class="cp-bar"><select id="cast-end" aria-label="序列结束方式">
-        <option value="opener">编排后接原 APL</option><option value="only">仅按编排运行</option>
-      </select><button type="button" data-cp="burst">设为 30 秒爆发</button></div>
-      <p id="cast-rule"></p>
-      <details><summary>技能跳过、等待与战前准备规则</summary><p>仅自动启动主表明列的自动攻击或射击，沿用条件，不占步骤。仅按编排运行时保留常见战前姿态、变形和召宠，不执行潜行、献祭或其他准备。<br>技能池未按天赋筛选。冷却中、资源不足或天赋不可用时跳过。等待从轮到该步开始，按设定时长固定模拟。</p></details>
+      <details><summary>技能跳过、等待与战前准备规则</summary><p>仅自动启动主表明列的自动攻击或射击，沿用条件，不占步骤。按序列结束时保留常见战前姿态、变形和召宠，不执行潜行、献祭或其他准备。<br>技能池未按天赋筛选。冷却中、资源不足或天赋不可用时跳过。等待从轮到该步开始。序列结束不等待在途弹道和后续持续伤害。</p></details>
       <p id="cast-feedback" role="status" aria-live="polite"></p>
     </div>
   </div>

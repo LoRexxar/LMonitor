@@ -139,7 +139,7 @@
         el('base').disabled=blocked || busy() || simcHomeSubmissionPending || !!empty;
         el('source').textContent = empty || (!field('apl-list').disabled ? label('apl-list') : '选择角色后加载专精技能');
         el('context').textContent = [label('spec'), label('profile-select'), label('talent-string')].filter(Boolean).join(' · ');
-        el('scenario').textContent = value('time')+' 秒 · '+value('target-count')+' 目标 · '+el('end').selectedOptions[0].text;
+        el('scenario').textContent = (el('end').value==='sequence'?'完成即停':value('time')+' 秒')+' · '+value('target-count')+' 目标 · '+el('end').selectedOptions[0].text;
         field('submit-btn').textContent = blocked ? '仅练习 · 不可提交' : simcHomeSubmissionPending || posting ? '正在提交…' : ids.length ? '按当前编排再跑' : '模拟这套序列';
     }
     function capture() {
@@ -156,7 +156,7 @@
     }
     function scenario(params) {
         const set = (k,v) => { if (v != null) field(k).value = v; };
-        set('time',params.max_time ?? params.time);
+        set('time',params.sequence_requested_time ?? params.max_time ?? params.time);
         set('target-count',params.desired_targets ?? params.target_count);
         set('fight-style',params.fight_style);
         set('enemy-initial-health',params.enemy_initial_health_percentage ?? 100);
@@ -257,8 +257,8 @@
     const score = n => n == null ? '—' : Number(n).toLocaleString('zh-CN',{maximumFractionDigits:1});
     function describe(row) {
         const s = row.simulation_params;
-        return [row.use_ptr ? 'PTR' : '正式服',s.cast_plan.mode === 'default' ? '默认 APL' : s.cast_plan.mode === 'only' ? '仅按编排' : '编排接循环',
-            ...(s.cast_plan.mode==='default'?[]:[s.cast_plan.steps.length+' 步']),(s.max_time ?? s.time)+' 秒',s.desired_targets+' 目标'].join(' · ');
+        return [row.use_ptr ? 'PTR' : '正式服',s.cast_plan.mode === 'default' ? '默认 APL' : s.cast_plan.mode === 'only' ? '历史停手' : s.cast_plan.mode==='sequence'?'按序列结束':'按时间结束 · 接 APL',
+            ...(s.cast_plan.mode==='default'?[]:[s.cast_plan.steps.length+' 步']),(s.cast_plan.mode==='sequence'?'保护上限 ':'设定 ')+(s.max_time ?? s.time)+' 秒','实际均值 '+(row.report_summary?.mean_duration ?? '未知')+' 秒',s.desired_targets+' 目标'].join(' · ');
     }
     let pinned = Number(read('pin')), limit = 8;
     const sample = row => row.report_summary?.sample_sequence || [];
@@ -292,10 +292,12 @@
             (x.icon?'<img alt="" src="'+esc(x.icon)+'">':'')+'</span><span>'+esc(x.name)+
             '<small>'+esc(x.time)+'</small></span></span>';
     }
-    function difference(title,x,y) {
+    function difference(title,x,y,partial=false) {
         const n=Math.max(x.length,y.length);
         let i=0;
         while (i<n && x[i]?.key===y[i]?.key) i++;
+        if (partial && i===Math.min(x.length,y.length))
+            return '<h4>'+title+' · 已记录的前 '+i+' 步一致，样本有截断，无法判断后续差异</h4>';
         const at=i===n ? 0 : i;
         const note=i===n ? '前后顺序相同，共 '+n+' 步' : '第 '+(i+1)+' 步首次不同'+
             (i===Math.min(x.length,y.length) ? ' · '+(x.length<y.length?'A':'B')+' 已结束' : '');
@@ -306,13 +308,15 @@
         return html;
     }
     function settings(row) {
-        const {cast_plan,...params}=row.simulation_params;
+        const {cast_plan,sequence_requested_time,...params}=row.simulation_params;
+        if (cast_plan.mode==='sequence') { delete params.max_time; delete params.time; }
         return {角色:row.profile_id,装备版本:row.profile_version_id,天赋:row.talent_string_id,
             天赋版本:row.talent_version_id,循环版本:row.apl_version_id,模板版本:row.template_version_id,
-            服务器:row.use_ptr,后端:row.backend_id,内核:row.engine,结束方式:cast_plan.mode==='only'?'停手':'循环',...params};
+            服务器:row.use_ptr,后端:row.backend_id,内核:row.engine,结束方式:cast_plan.mode==='only'?'停手':cast_plan.mode==='sequence'?'按序列':'按时间',...params};
     }
     function changedSettings(left,right) {
         const a=settings(left), b=settings(right);
+        if (!(left.report_summary?.mean_duration>0 && right.report_summary?.mean_duration>0)) return ['实际时长缺失'];
         return [...new Set([...Object.keys(a),...Object.keys(b)])].filter(k=>JSON.stringify(a[k])!==JSON.stringify(b[k]));
     }
     function vsBase(row) {
@@ -330,8 +334,9 @@
         const diff=dps(right)-dps(left);
         return '<div class="op-comparison"><div class="op-pair"><span></span><strong>A · 基准 #'+left.id+'</strong><strong>B · 本轮 #'+right.id+'</strong></div>'+
             (planOf(left).steps.length && planOf(right).steps.length ? difference('编排顺序',sequence(left,true),sequence(right,true)):'')+
-            (x.length && y.length ? difference('实际施放（代表轮）',x,y):'<p>缺少可识别的代表轮动作，无法比较实放。</p>')+
+            (x.length && y.length ? difference('实际施放（代表轮）',x,y,left.report_summary?.sample_truncated || right.report_summary?.sample_truncated):'<p>缺少可识别的代表轮动作，无法比较实放。</p>')+
             '<p>按可识别动作对齐，时间仅供参考。单轮差异可能来自随机触发。</p>'+
+            '<p>实际平均时长　A '+esc(left.report_summary?.mean_duration ?? '未知')+' 秒 → B '+esc(right.report_summary?.mean_duration ?? '未知')+' 秒</p>'+
             '<div class="op-score">整场平均 DPS　'+score(dps(left))+' → '+score(dps(right))+
             (keys.length ? '<p>条件不同，不计算提升 · '+esc(keys.map(k=>names[k]||k).join('、'))+'</p>' :
                 '　<strong>'+(diff>0?'+':'')+score(diff)+'（'+(diff>0?'+':'')+(100*diff/dps(left)).toFixed(2)+'%）</strong>')+
@@ -339,12 +344,12 @@
     }
     function preview(row) {
         if (row.status!==2) return '';
-        const events=sequence(row), items=events.filter(x=>x.skill).slice(0,40);
+        const events=sequence(row), items=events.filter(x=>x.skill);
         const canLoad=planOf(row).mode==='default' && items.length;
         return '<div class="op-sample"><div class="cp-bar"><strong>代表轮 · 实际起手</strong>'+
             (canLoad ? '<label>取前 <input id="cast-limit" type="number" min="1" max="'+items.length+'" value="'+Math.min(limit,items.length)+'"> 步</label><button data-act="load">装入草稿</button>':'')+
-            '</div><div class="op-strip">'+events.slice(0,40).map((x,i)=>'<div><small>'+(i+1)+'</small>'+badge(x)+'</div>').join('')+
-            '</div><p>'+(events.length?'展示前 '+Math.min(40,events.length)+' 步，省略 '+(sample(row).length-events.length)+' 条战前、自动攻击、控制或池外记录。仅取技能顺序，不复制时间或条件。':sample(row).length?'样本中没有可识别的手动技能。':'原生报告未提供代表轮动作，无法判断具体施放或导入。DPS 为整场统计。')+'</p></div>';
+            '</div><div class="op-strip">'+events.map((x,i)=>'<div><small>'+(i+1)+'</small>'+badge(x)+'</div>').join('')+
+            '</div><p>'+(events.length?'展示 '+events.length+' 步，省略 '+(sample(row).length-events.length)+' 条战前、自动攻击、控制或池外记录。'+(row.report_summary?.sample_truncated?'代表轮记录已达原生容量或 2000 条展示上限，之后的步骤未知。':'')+'仅取技能顺序，不复制时间或条件。':sample(row).length?'样本中没有可识别的手动技能。':'原生报告未提供代表轮动作，无法判断具体施放或导入。DPS 为整场统计。')+'</p></div>';
     }
     function draw(changed) {
         const list = el('rounds');
