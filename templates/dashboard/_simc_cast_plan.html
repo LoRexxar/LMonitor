@@ -1,12 +1,6 @@
-<section id="cast-tools" class="cp">
-  <div class="cp-bar"><strong>施法方式</strong><div class="cp-switch">
-    <button type="button" data-cp="off" aria-pressed="true">原 APL</button>
-    <button type="button" data-cp="edit" aria-pressed="false">自定义序列</button>
-  </div></div>
-  <div id="cast-summary" hidden></div>
-  <dialog id="cast-editor" aria-labelledby="cast-title">
-    <header class="cp-bar"><div><h3 id="cast-title">编排施法序列</h3><small id="cast-source"></small></div>
-      <button type="button" data-cp="close" aria-label="取消编辑">✕</button></header>
+<section id="cast-tools" class="cp" data-history="{% if 'simc.history' in dashboard_permissions %}1{% endif %}">
+  <div id="cast-editor">
+    <header class="cp-bar"><h3>编排技能</h3><small id="cast-source">请先选择角色与专精</small></header>
     <div class="cp-body">
       <section class="cp-col">
         <div class="cp-bar"><strong>专精技能 <small id="cast-total"></small></strong><small>点击或拖入序列</small></div>
@@ -30,6 +24,14 @@
       <p>仅自动启动主表明列的自动攻击或射击，沿用条件，不占步骤。仅观察保留常见战前姿态、变形和召宠，不执行潜行、献祭或其他准备。<br>技能池未按天赋筛选。冷却中、资源不足或天赋不可用时跳过。等待从轮到该步开始，按设定时长固定模拟。</p>
       <p id="cast-feedback" role="status" aria-live="polite"></p>
     </div>
-    <footer class="cp-bar"><button type="button" data-cp="close">取消</button><button type="button" class="cp-primary" data-cp="save">应用序列</button></footer>
-  </dialog>
+  </div>
+  <div id="cast-launch" class="cp-bar">
+    <div><strong id="cast-scenario"></strong><p role="status" id="cast-status">选择技能后发起模拟，可在这里连续试跑。</p></div>
+    <a href="#cast-results">查看对照 ↓</a>
+  </div>
+  <section id="cast-results" aria-label="本页模拟记录">
+    <div class="cp-bar"><h3>本页对照</h3><small>当前标签页最近 10 轮 · 选择记录查看实跑或复用配置</small></div>
+    <div id="cast-rounds"></div>
+    <div id="cast-preview"></div>
+  </section>
 </section>

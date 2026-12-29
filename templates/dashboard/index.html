@@ -559,7 +559,7 @@
     <script src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover" defer></script>
     <script src="{% static 'portal/js/talent_tree_thumbnail.js' %}?v=tooltip-20261225" defer></script>
 <script src="{% static 'dashboard/js/simc_skill_query.js' %}?v=20261210_ptr_names" defer></script>
-<script src="{% static 'dashboard/js/main.js' %}?v=cast-1229" defer></script>
+<script src="{% static 'dashboard/js/main.js' %}?v=cast-page1" defer></script>
     {% if 'content.class-guides' in dashboard_permissions or 'tools.wow-localization' in dashboard_permissions %}
     <link rel="stylesheet" href="{% static 'dashboard/css/class_guides.css' %}?v=20260908_shared_localization">
     <script src="{% static 'dashboard/js/guide_management.js' %}?v=20260909_tag_disclaimers" defer></script>
@@ -605,8 +605,9 @@
     <script src="{% static 'dashboard/js/player-analysis-management.js' %}?v=20261117_tags_after_list" defer></script>
     {% endif %}
     <script src="{% static 'dashboard/js/simc-result-report.js' %}?v=report-20261226d" defer></script>
-    <link rel="stylesheet" href="{% static 'dashboard/css/simc-cast-plan.css' %}?v=1229">
-    <script src="{% static 'dashboard/js/simc-cast-plan.js' %}?v=1229b" defer></script>
+    <link rel="stylesheet" href="{% static 'dashboard/css/simc-cast-plan.css' %}?v=page1">
+    <script src="{% static 'dashboard/js/simc-cast-plan.js' %}?v=page1" defer></script>
+    <script src="{% static 'dashboard/js/simc-cast-page.js' %}?v=page1" defer></script>
     <script src="{% static 'dashboard/js/simc-workbench.js' %}?v=cast-1229b" defer></script>
     <script src="{% static 'dashboard/js/simc-reference-editor.js' %}?v=20261111_connected" defer></script>
     <link rel="stylesheet" href="{% static 'dashboard/css/simc-reference-workflow.css' %}?v=20261111_connected">
@@ -1515,8 +1516,8 @@
                         <!-- SimC Page: 模拟工作流 -->
                         {% if 'simc.workflow' in dashboard_permissions %}
                         <div class="content-section simc-l1-panel" id="simc-workflow" data-simc-page="workflow" data-simc-l1-panel="workflow" style="display: none;">
-                            <h2 data-simc-page-heading class="mb-6 text-3xl font-bold text-gray-800">模拟工作流</h2>
-                            <nav class="mb-4 flex flex-wrap gap-2" aria-label="模拟工作流资源">
+                            <h2 data-simc-page-heading class="mb-6 text-3xl font-bold text-gray-800">{% if cast_page %}施法序列模拟{% else %}模拟工作流{% endif %}</h2>
+                            <nav class="mb-4 flex flex-wrap gap-2" aria-label="模拟工作流资源" {% if cast_page %}style="display:none"{% endif %}>
                                 <button type="button" data-simc-workflow-entry="import" class="rounded-lg bg-blue-600 px-3 py-2 text-sm text-white">模拟配置</button>
                                 <button type="button" data-simc-workflow-entry="profiles" class="rounded-lg border bg-white px-3 py-2 text-sm text-gray-700">玩家配置</button>
                                 <button type="button" data-simc-workflow-entry="talent-strings" class="rounded-lg border bg-white px-3 py-2 text-sm text-gray-700">天赋字符串</button>
@@ -1526,7 +1527,14 @@
                             </nav>
                             <div class="space-y-6">
                                 <!-- Workflow continues with import panel content below -->
-                        <div class="simc-workbench-panel" id="simc-workbench-import-panel" data-simc-panel="import">
+                        <div class="simc-workbench-panel" id="simc-workbench-import-panel" data-simc-panel="import" data-cast-owner="{{ request.user.pk }}">
+                            {% if cast_page %}
+                            <div class="cp cp-bar cp-heading"><a href="/dashboard/?section=simc-workflow" id="cast-return">← 返回普通模拟</a>
+                                <span>每轮独立保存 · 仅本人可见</span>
+                                {% if 'simc.history' in dashboard_permissions %}<a href="/dashboard/?section=simc-history">历史任务 ↗</a>{% endif %}
+                            </div>
+                            <details id="cast-config" open><summary>角色与战斗设置 <span id="cast-context"></span></summary>
+                            {% endif %}
                             <div class="grid grid-cols-1 xl:grid-cols-12 gap-6">
                                 <div class="xl:col-span-7">
                                     <div class="rounded-2xl border border-blue-100 bg-blue-50/40 p-5">
@@ -1594,7 +1602,12 @@
                                             </select>
                                         </div>
 
-                                        {% include "dashboard/_simc_cast_plan.html" %}
+                                        {% if not cast_page %}
+                                        <section id="cast-entry" class="cp cp-bar">
+                                            <strong>施法方式 · 原 APL</strong>
+                                            <a href="/dashboard/?section=simc-workflow&amp;cast=1">自定义施法序列 ↗</a>
+                                        </section>
+                                        {% endif %}
                                         <!-- 区域1 - 战斗配置 -->
                                         <div class="mb-5">
                                             <label class="block text-sm font-semibold text-gray-700 mb-2">
@@ -1727,6 +1740,10 @@
                                     </div>
                                 </div>
                             </div>
+                            {% if cast_page %}
+                            </details>
+                            {% include "dashboard/_simc_cast_plan.html" %}
+                            {% endif %}
                         </div>
 
                         <!-- Main workflow resources: Profiles, Templates, APL -->

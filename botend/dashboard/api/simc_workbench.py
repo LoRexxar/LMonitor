@@ -101,6 +101,7 @@ from botend.services.simc_attribute_search import (
     attribute_variants,
 )
 from botend.services.task_rerun import create_rerun, TaskRerunError
+from botend.services.simc_cast_plan import foreign_plan
 from botend.services.battlenet_preflight import fetch_battlenet_character_preflight
 from botend.controller.plugins.simc.SimcMonitor import SimcMonitor
 from botend.constants.hero_talents import (
@@ -1045,8 +1046,12 @@ class SimcWorkbenchAPIView(View):
         if resource == 'tasks':
             if object_id:
                 task = SimcTask.objects.filter(id=object_id).first()
-                if not task:
+                if not task or foreign_plan(task, request.user):
                     return JsonResponse({'success': False, 'error': '任务不存在'}, status=404)
+                if request.GET.get('cast_result') == '1' and (
+                        task.user_id != request.user.id or not task.is_active or task.is_benchmark_task
+                        or task.mode != 'normal' or not (task.simulation_params or {}).get('cast_plan')):
+                    return JsonResponse({'success': False, 'error': '找不到可读取的序列任务'}, status=404)
                 if request.GET.get('rerun_form') == '1':
                     if task.user_id != request.user.id:
                         return JsonResponse({'success': False, 'error': '任务不存在或无权限访问'}, status=404)
@@ -1123,6 +1128,8 @@ class SimcWorkbenchAPIView(View):
                     actor, short = canonical_simc_profile_identity(
                         profile_payload.get('spec'), getattr(task.profile, 'class_name', ''))
                     labels = skill_labels(actor, short, {step['skill'] for step in plan['steps'] if 'skill' in step})
+                    row['talent_string_id'] = task.talent_string_id
+                    row['talent_version_id'] = task.talent_version_id
                     row['cast_labels'] = {key: name for key, (name, _) in labels.items() if name}
                 artifacts = list(task.artifacts.all().order_by('-created_at'))
                 runs = list(task.simulation_runs.all().order_by('-sequence'))
@@ -1145,6 +1152,18 @@ class SimcWorkbenchAPIView(View):
                     report_summary = build_localized_run_report(
                         task, report_artifact, spec_key=spec_key, use_ptr=row['use_ptr'],
                     )
+                if request.GET.get('cast_result') == '1':
+                    # 连续试跑只需本轮进度、冻结引用和代表序列。完整分析仍由详情页按需加载。
+                    result = {k: row[k] for k in (
+                        'id', 'status', 'status_label', 'progress', 'task_error_summary', 'use_ptr',
+                        'profile_id', 'profile_name', 'profile_version_id', 'apl_name', 'apl_version_id',
+                        'talent_string_id', 'talent_version_id', 'cast_labels', 'simulation_params',
+                    )}
+                    result['result_summary'] = {'dps': (row['result_summary'] or {}).get('dps')}
+                    result['report_summary'] = {
+                        key: (report_summary or {}).get(key) for key in ('dps', 'sample_sequence')
+                    }
+                    return JsonResponse({'success': True, 'data': result})
                 row['report_summary'] = report_summary
                 row['report_artifact_id'] = report_artifact.id if report_artifact else None
                 row['artifacts'] = [self._artifact_row(item) for item in artifacts]
@@ -1289,7 +1308,7 @@ class SimcWorkbenchAPIView(View):
                 row = SimcTaskArtifact.objects.filter(
                     id=object_id,
                 ).select_related('task').first()
-                if not row:
+                if not row or foreign_plan(row.task, request.user):
                     return JsonResponse({'success': False, 'error': '产物不存在'}, status=404)
                 return JsonResponse({
                     'success': True,
@@ -1899,7 +1918,7 @@ class SimcRunInputPreviewAPIView(DashboardPermissionRequiredMixin, View):
         run = SimulationRun.objects.filter(
             id=run_id, task_id=task_id,
         ).select_related('task').first()
-        if run is None:
+        if run is None or foreign_plan(run.task, request.user):
             return JsonResponse({'success': False, 'error': '执行输入不存在'}, status=404)
 
         from botend.services.simc_run_control import build_frozen_run_input
@@ -1921,7 +1940,7 @@ class SimcTaskReportPreviewAPIView(DashboardPermissionRequiredMixin, View):
 
     def get(self, request, object_id):
         task = SimcTask.objects.filter(id=object_id).first()
-        if not task or not task.result_file:
+        if not task or foreign_plan(task, request.user) or not task.result_file:
             return JsonResponse({'success': False, 'error': '任务报告不存在'}, status=404)
         if all((task.profile_id, task.template_id, task.apl_id,
                 task.profile_version_id, task.template_version_id, task.apl_version_id)):
@@ -1958,7 +1977,7 @@ class SimcArtifactPreviewAPIView(DashboardPermissionRequiredMixin, View):
 
     def get(self, request, object_id):
         from botend.services.simc_artifacts import preview_report
-        return preview_report(object_id)
+        return preview_report(object_id, viewer=request.user)
 
 
 class _SkillDamageSnapshotSpool:

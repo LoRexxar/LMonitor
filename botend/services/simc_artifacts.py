@@ -163,13 +163,17 @@ def map_existing_successful_task_artifact(task):
     return upsert_task_html_artifact(task, task.result_file)
 
 
-def preview_report(object_id):
+def preview_report(object_id, *, viewer=None):
     """调用方先授权，再按任务与运行归属校验产物位置。"""
     from django.http import FileResponse, HttpResponseRedirect, JsonResponse
 
     artifact = SimcTaskArtifact.objects.filter(
         id=object_id,
     ).select_related('task', 'run').first()
+    if viewer is not None and artifact:
+        from .simc_cast_plan import foreign_plan
+        if foreign_plan(artifact.task, viewer):
+            return JsonResponse({'success': False, 'error': '产物不存在'}, status=404)
     artifact_path = str(artifact.file_path or '').replace('\\', '/') if artifact else ''
     if artifact_path.startswith('simc_warlock9/') and artifact.artifact_type == 'html_report':
         from io import BytesIO

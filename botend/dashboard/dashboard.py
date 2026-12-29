@@ -471,6 +471,7 @@ class DashboardView(View):
             context['dashboard_permissions'] = sorted(permissions)
             context['dashboard_permission_catalog'] = catalog
             context['dashboard_default_section'] = section or 'dashboard-home'
+            context['cast_page'] = section == 'simc-workflow' and request.GET.get('cast') == '1'
             response = render(request, 'dashboard/index.html', context)
             response['Cache-Control'] = 'private, no-store'
             response['X-Robots-Tag'] = 'noindex, nofollow'
@@ -1268,6 +1269,9 @@ class SimcWorkbenchDetailPageView(DashboardPermissionRequiredMixin, View):
         if model is None:
             return HttpResponse(status=404)
         obj = get_object_or_404(model, id=object_id)
+        from botend.services.simc_cast_plan import foreign_plan
+        if foreign_plan(obj, request.user):
+            return HttpResponse(status=404)
         return render(request, 'dashboard/simc_detail.html', {
             'detail_kind': kind,
             'detail_id': obj.id,

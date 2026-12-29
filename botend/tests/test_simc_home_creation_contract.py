@@ -242,6 +242,53 @@ class SimcHomeCreationResourceContractTests(TestCase):
             self.assertIn('vary_combat_length=0', code)
             self.assertEqual('actions+=/wait,sec=1' in code, mode == 'only')
 
+    def test_sequence_page_private_results_and_identical_rerun(self):
+        from botend.tests.simc_api_worker_fixtures import execution_backend
+        page = '/dashboard/?section=simc-workflow&cast=1'
+        self.assertEqual(self.client.get(page).status_code, 403)
+        self.user.dashboard_user_groups.create(name='编排', permission_codes=['simc.workflow'])
+        template, apl = self._task_resources()
+        backend = execution_backend()
+        self.assertContains(self.client.get(page), 'id="cast-editor"')
+        normal = self.client.get('/dashboard/?section=simc-workflow')
+        self.assertContains(normal, 'id="cast-entry"')
+        self.assertNotContains(normal, 'id="cast-editor"')
+        payload = dict(name='连续模拟', spec='fury', backend_id=backend.pk,
+                       player_source={'type': 'default'}, base_template_id=template.id,
+                       selected_apl_id=apl.id, talent_string_id=self.talent.id,
+                       fight_style='Patchwerk', time=30, target_count=1)
+        api = '/api/simc-task/'
+        plan = {'mode': 'only', 'steps': [{'skill': 'bloodthirst'}]}
+        def submit(body):
+            res = self.client.post(api, data=body, content_type='application/json').json()
+            self.assertTrue(res['success'], res)
+            return SimcTask.objects.get(pk=res['data']['id'])
+        first = submit(dict(payload, cast_plan=plan))
+        endpoint = f'/api/simc-workbench/tasks/{first.pk}/?cast_result=1'
+        self.assertEqual(self.client.get(endpoint).status_code, 403)
+        self.user.dashboard_user_groups.create(name='查看', permission_codes=['simc.history'])
+        self.assertEqual(self.client.get(endpoint).json()['data']['simulation_params']['cast_plan'], plan)
+        other = submit(payload)
+        self.assertEqual(self.client.get(f'/api/simc-workbench/tasks/{other.pk}/?cast_result=1').status_code, 404)
+        repeat = submit({'action': 'rerun', 'id': first.pk})
+        self.assertEqual(repeat.source_task_id, first.pk)
+        self.assertNotEqual(repeat.pk, first.pk)
+        self.assertEqual(repeat.simulation_params, first.simulation_params)
+        self.assertEqual(repeat.apl_version_id, first.apl_version_id)
+        stranger = User.objects.create_user(username='other-reader')
+        stranger.dashboard_user_groups.create(name='独立历史', permission_codes=['simc.history'])
+        self.client.force_login(stranger)
+        self.assertEqual(self.client.get(endpoint).status_code, 404)
+        self.assertEqual(self.client.get(endpoint.replace('cast_result', 'rerun_form')).status_code, 404)
+        run = first.simulation_runs.create(sequence=1)
+        artifact = first.artifacts.create(run=run, artifact_type='html_report', file_path='private.html')
+        for path in (endpoint.split('?')[0], f'/dashboard/simc/tasks/{first.pk}/',
+                     f'/api/simc-workbench/tasks/{first.pk}/runs/{run.pk}/input/',
+                     f'/api/simc-workbench/artifacts/{artifact.pk}/',
+                     f'/api/simc-workbench/artifacts/{artifact.pk}/preview/'):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 404)
+
     def test_task_default_source_is_frozen_without_preexisting_profile(self):
         template, apl = self._task_resources()
         response = self.client.post('/api/simc-task/', data=json.dumps({

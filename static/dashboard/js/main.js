@@ -3498,7 +3498,7 @@ function syncSimcHomeSubmitState() {
     if (!submit) return;
     const apl = document.getElementById('simc-sim-apl-list');
     const talent = document.getElementById('simc-sim-talent-string');
-    submit.disabled = simcHomeSubmissionPending || Boolean(simcRerunSubmitLock)
+    submit.disabled = simcHomeSubmissionPending || window.SimcCastPage?.busy() || Boolean(simcRerunSubmitLock)
         || !simcResolvedBaseTemplateId || apl?.disabled !== false || talent?.disabled !== false;
 }
 
@@ -4294,6 +4294,9 @@ async function createSimcSimulationTask() {
     const scenario = currentSimcScenario();
     const spec = simcResolvedCanonicalSpec;
     const plan = window.SimcCastPlan?.plan(spec);
+    if (document.getElementById('cast-editor') && (!plan || !window.SimcCastPage?.active)) {
+        throw new Error('施法序列未加载，请刷新后重试。');
+    }
     if (plan && scenario.additional_simc_input.trim()) throw new Error('使用施法序列前请清空额外 SimC 输入。');
     const requestBody = {
         ...(plan ? {cast_plan:plan} : {}),
@@ -4309,10 +4312,12 @@ async function createSimcSimulationTask() {
     });
     const payload = await response.json();
     if (!response.ok || !payload.success) throw new Error(payload.error || '创建任务失败');
+    if (plan) return window.SimcCastPage.created(payload.data.id);
     await showSimcTaskCreatedDialog();
 }
 
 async function submitSimcHomeCreation() {
+    if (simcHomeSubmissionPending || window.SimcCastPage?.busy()) return;
     const button = document.getElementById('simc-sim-submit-btn');
     simcHomeSubmissionPending = true;
     if (button) button.disabled = true;
@@ -4329,10 +4334,12 @@ async function submitSimcHomeCreation() {
             throw new Error('未知的模拟模式');
         }
     } catch (error) {
-        showMessage(String(error.message || error), 'warning');
+        if (window.SimcCastPage?.active) window.SimcCastPage.error(error);
+        else showMessage(String(error.message || error), 'warning');
     } finally {
         simcHomeSubmissionPending = false;
         syncSimcHomeSubmitState();
+        window.SimcCastPage?.summary();
     }
 }
 
@@ -4587,12 +4594,17 @@ async function loadSimcRerunFormFromLocation() {
         throw new Error(payload.error || '无法读取历史任务的模拟配置');
     }
     const form = payload.data.rerun_form;
+    if (form.simulation_params?.cast_plan && !window.SimcCastPage?.active) {
+        window.location.replace('/dashboard/?section=simc-workflow&cast=1&simc_rerun_task=' + Number(taskId));
+        return;
+    }
     // `simc_rerun_task` is a one-shot handoff, not persistent workflow state.
     // Consume it only after the projection is available, so a failed fetch can
     // still be retried, while later Dashboard routing never re-hydrates it.
     const url = new URL(window.location.href);
     url.searchParams.delete('simc_rerun_task');
     window.history.replaceState(window.history.state, '', url);
+    if (window.SimcCastPage?.active) return window.SimcCastPage.fromHistory(form, taskId);
     const specReady = applySimcRerunSelectionShell(form, taskId);
     hydrateSimcRerunDependencies(form, taskId, specReady).catch(error => showMessage(String(error.message || error), 'error'));
 }
@@ -4682,9 +4694,10 @@ function bindSimcWorkbenchSimulationControls() {
     const preset = document.getElementById('simc-sim-fight-preset');
     preset?.addEventListener('change', () => applySimcFightPreset(preset.value));
     bindSimcRaidBuffControls();
-    loadSimcImportCatalogs();
+    const catalogs = loadSimcImportCatalogs();
     updateSimcHomeMode();
     switchSimcPlayerImportMode({ resolve: false });
+    if (window.SimcCastPage?.init(catalogs)) return;
     loadSimcRerunFormFromLocation().catch(error => showMessage(String(error.message || error), 'error'));
 }
 

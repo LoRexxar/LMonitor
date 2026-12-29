@@ -16,6 +16,10 @@ CONTROL = CONTROL_ACTIONS | {'sequence', 'restart_sequence', 'swap_action_list',
 ROOT = re.compile(r'(?im)^([ \t]*actions[ \t]*)(\+?=)[ \t]*/?')
 
 
+def foreign_plan(task, user):
+    return task.user_id != user.pk and isinstance(task.simulation_params, dict) and 'cast_plan' in task.simulation_params
+
+
 def pool(spec, ptr, *, display=False):
     actor, short = canonical_simc_spec_identity(spec)
     if not actor or not short:

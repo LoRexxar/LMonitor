@@ -32,36 +32,27 @@
             <p>左侧为计划，时间来自代表性单轮，不代表全部轮次。DPS 为整场统计。完整时间轴见模拟报告。</p><ol>${rows}</ol></section>`;
     }
     const drafts = new Map();
-    let key = '', spec = '', ptr = false, enabled = false, steps = [], history = [], skills = new Map();
-    let dragged = null, burst = false, serial = 0;
+    let key = '', spec = '', ptr = false, steps = [], history = [], skills = new Map();
+    let dragged = null, serial = 0, loaded = false;
     function sync() {
-        if (!el('tools')) return;
-        el('tools').hidden = field('mode')?.value !== 'normal';
-        const saved = drafts.get(key);
-        el('summary').hidden = !enabled;
-        el('tools').querySelector('[data-cp="off"]').setAttribute('aria-pressed', String(!enabled));
-        el('tools').querySelector('[data-cp="edit"]').setAttribute('aria-pressed', String(enabled));
-        if (enabled && saved) {
-            el('summary').innerHTML = `<div class="cp-bar"><strong>${modeName(saved.mode)} · ${saved.steps.length} 步</strong>${button('edit','编辑序列','编辑')}</div>
-                <p>${saved.steps.slice(0, 5).map(s => esc(skills.get(s.skill)?.name || title(s))).join(' → ')}${saved.steps.length > 5 ? ' …' : ''}</p>
-                ${saved.mode === 'only' ? '<p>'+onlyRule+'</p>' : ''}`;
-        }
+        const entry = el('entry');
+        if (entry) entry.hidden = field('mode')?.value !== 'normal';
+        window.SimcCastPage?.summary();
+    }
+    function snapshot() {
+        return {mode:el('end').value, steps:steps.slice()};
     }
     function bind(next, isPtr, restored) {
+        if (!el('editor')) return;
         const nextKey = next + ':' + isPtr;
         if (key !== nextKey || restored !== undefined) {
-            el('editor')?.close();
-            serial++;
+            if (key) drafts.set(key,snapshot());
             key = nextKey; spec = next; ptr = isPtr;
-            skills.clear();
-            enabled = !!restored;
-            if (restored) {
-                drafts.set(key, {mode: restored.mode, steps: restored.steps.map(s => s.skill ? {skill:s.skill} : {wait:s.wait})});
-                const ticket = serial;
-                fetchSkills().then(rows => {
-                    if (ticket === serial) { skills = rows; sync(); }
-                }).catch(() => { /* 暂用冻结的技能标识，打开编辑器时可重试。 */ });
-            }
+            const saved = restored || drafts.get(key);
+            steps = saved?.steps.slice() || []; history = [];
+            el('end').value = saved?.mode || 'opener';
+            el('search').value = '';
+            notice(''); rule(); load();
         }
         sync();
     }
@@ -92,7 +83,11 @@
                 ${button('up','上移第' + (i+1) + '步','↑',!i)}${button('down','下移第' + (i+1) + '步','↓',i===steps.length-1)}${button('remove','移除第' + (i+1) + '步','×')}</div>`;
         }).join('') || '<div class="cp-empty"><strong>从一个技能开始</strong><p>点击技能可重复添加，拖动可插入指定位置。也可用上下箭头改序。</p></div>';
         const row = el('list').children[index];
-        row?.scrollIntoView({block:'nearest'});
+        if (row) {
+            const list = el('list');
+            const delta = row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+            list.scrollTop += Math.min(0,delta) || Math.max(0,delta+row.offsetHeight-list.clientHeight);
+        }
         if (focus && row) {
             const dest = row.querySelector('[data-cp="' + focus + '"]:enabled') || row.querySelector('button:enabled');
             dest?.focus({preventScroll:true});
@@ -128,20 +123,14 @@
         if (!res.ok || !data.success) throw new Error();
         return new Map(data.data.map(s => [s.skill,s]));
     }
-    async function open() {
+    async function load() {
         const ticket = ++serial;
-        const saved = drafts.get(key);
-        steps = saved?.steps.slice() || []; history = []; burst = false;
-        el('source').textContent = (ptr ? 'PTR' : '正式服') + ' · ' + (field('apl-list')?.selectedOptions[0]?.text || spec);
-        el('end').value = saved?.mode || 'opener';
-        el('delay').value = '1'; el('search').value = '';
-        el('editor').querySelector('[data-cp="burst"]').setAttribute('aria-pressed','false');
-        el('editor').querySelector('[data-cp="save"]').disabled = true;
+        loaded = false;
+        skills.clear();
         el('search').disabled = true;
         el('pool').textContent = '正在加载技能…';
         el('total').textContent = '';
-        notice(''); rule(); render();
-        el('editor').showModal();
+        render();
         if (!spec || field('apl-list')?.disabled) {
             el('pool').textContent = '请先选择角色并等待专精和 APL 加载完成。'; return;
         }
@@ -150,30 +139,28 @@
             if (ticket !== serial) return;
             skills = rows;
             el('search').disabled = false;
-            el('editor').querySelector('[data-cp="save"]').disabled = false;
+            loaded = true;
             pool(); render(); sync();
         } catch {
             if (ticket === serial) el('pool').innerHTML = button('retry','重试加载技能','技能加载失败，重试');
         }
     }
-    function save() {
-        if (!steps.some(s => s.skill)) return notice('至少添加一个施法技能。',true);
+    function plan(current) {
+        if (!el('editor')) return null;
+        if (spec !== current || !loaded) throw new Error('请等待当前专精的技能加载完成。');
+        if (!steps.some(s => s.skill)) throw new Error('至少添加一个施法技能。');
         const invalid = steps.findIndex(s => s.skill && !skills.has(s.skill));
         if (invalid >= 0) {
             render(invalid,'remove');
-            return notice('第 ' + (invalid+1) + ' 步不在技能池内，请移除后重新选择。',true);
+            throw new Error('第 ' + (invalid+1) + ' 步不在技能池内，请移除后重新选择。');
         }
-        drafts.set(key,{steps:steps.slice(),mode:el('end').value});
-        if (burst) {
-            field('time').value = 30;
-            field('time').dispatchEvent(new Event('input',{bubbles:true}));
-            window.syncSimcFightPresetFromInputs?.();
-        }
-        enabled = true; sync(); el('editor').close();
+        return snapshot();
     }
     function init() {
         const root = el('tools');
         if (!root) return;
+        render(); rule();
+        el('pool').textContent = '请展开角色与战斗设置，选择专精后加载技能。';
         root.addEventListener('error',e => { if (e.target.tagName === 'IMG') e.target.hidden = true; },true);
         el('search').addEventListener('input',pool);
         el('end').addEventListener('change',rule);
@@ -183,15 +170,12 @@
             if (target.dataset.skill) return insert({skill:target.dataset.skill});
             const i = Number(target.closest('[data-index]')?.dataset.index);
             switch(target.dataset.cp) {
-                case 'edit': return open();
-                case 'retry': el('editor').close(); return open();
-                case 'off': enabled = false; return sync();
-                case 'close': el('editor').close(); break;
-                case 'save': return save();
+                case 'retry': return load();
                 case 'burst':
-                    burst = !burst;
-                    target.setAttribute('aria-pressed',String(burst));
-                    return notice(burst ? '应用后将时长设为 30 秒，目标数保持不变。' : '保持原战斗时长。');
+                    field('time').value = 30;
+                    field('time').dispatchEvent(new Event('input',{bubbles:true}));
+                    window.syncSimcFightPresetFromInputs?.();
+                    return notice('已设为 30 秒，目标数保持不变。');
                 case 'clear': return update([],0,'已清空，可撤销。');
                 case 'undo': steps=history.pop(); render(); return notice('已恢复上一步。');
                 case 'up': return move(i,i-1,'up');
@@ -234,9 +218,6 @@
         });
         sync();
     }
-    window.SimcCastPlan={bind,sync,report,plan:(current=spec)=>{
-        if (enabled && current !== spec) throw new Error('专精已变化，请重新选择施法序列。');
-        return enabled ? drafts.get(key) : null;
-    }};
+    window.SimcCastPlan = {bind, sync, report, plan, snapshot};
     init();
 })();

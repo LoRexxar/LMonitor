@@ -6,15 +6,10 @@
 .cp button:hover:not(:disabled) {color:#164bbd;border-color:#86abed;background:#eef5ff}
 .cp button:disabled {cursor:default;opacity:.42}
 .cp :focus-visible {outline:3px solid #5894fd;outline-offset:-3px}
-.cp-switch {border-radius:10px;padding:3px;background:#edf2fa;display:flex}
-.cp-switch button {border:none;background:none;color:#475569}
 .cp button[aria-pressed=true],.cp .cp-primary {background:#215cda;color:white}
 .cp .cp-primary:hover:not(:disabled) {background:#184ab5;color:white}
-#cast-summary,.cp-report {background:#f4f8ff;border:1px solid #cbdffe;border-radius:12px;padding:12px;margin-top:10px;overflow-wrap:anywhere}
-#cast-editor {color:inherit;border:0;padding:0;background:white;border-radius:18px;margin:auto;width:min(960px,96vw);max-width:96vw;max-height:94dvh;box-shadow:0 28px 100px #0b1f4544;overscroll-behavior:contain}
-#cast-editor::backdrop {background:#12203699}
-#cast-editor header,#cast-editor footer {padding:15px 22px}
-#cast-editor header {border-bottom:1px solid #dce5f2}
+.cp-report {background:#f4f8ff;border:1px solid #cbdffe;border-radius:12px;padding:12px;margin-top:10px;overflow-wrap:anywhere}
+#cast-editor header {padding:14px 20px;border-bottom:1px solid #dce5f2}
 #cast-editor h3 {font-size:19px;font-weight:700;margin:0}
 .cp small,.cp p {font-size:13px;color:#56667d;overflow-wrap:anywhere}
 .cp-body {display:grid;grid-template-columns: 43% minmax(0,1fr);gap:18px;padding:16px 22px}
@@ -44,9 +39,7 @@
 .cp-report details {color:#526782;font-size:13px}
 .cp-report summary {cursor:pointer}
 @media(max-width:700px){
- #cast-editor {width:100vw;max-width:100vw;max-height:100dvh;border-radius:0}
- #cast-editor header,#cast-editor footer,.cp-notes {padding:9px 12px}
- #cast-editor footer {position:sticky;bottom:0;background:white;box-shadow:0 -1px #dbe5f5;padding-bottom:max(9px,env(safe-area-inset-bottom))}
+ #cast-editor header,.cp-notes {padding:9px 12px}
  .cp-body {display:block;padding:8px 12px}
  .cp-col {height:clamp(205px,30dvh,320px);gap:4px}
  .cp-col+.cp-col {margin-top:8px;height:clamp(226px,34dvh,366px)}
@@ -56,4 +49,50 @@
  .cp input,.cp select {font-size:16px}
  .cp-notes select {max-width:100%;padding:6px;font-size:14px}
  .cp-notes button {padding:7px}
+}
+#cast-entry {padding:10px 14px;background:#f1f6ff;border-radius:10px}
+.cp a {color:#1859c8;font-weight:600}
+#cast-entry a {border:1px solid #bad2fc;border-radius:9px;padding:9px 14px;background:white}
+#cast-config {margin-bottom:16px;background:white;border-radius:15px;border:1px solid #dae4f0}
+#cast-config>summary {padding:16px;font-weight:650;cursor:pointer;color:#274270}
+#cast-context {font-weight:normal;color:#56667d;margin-inline-start:10px;font-size:14px}
+#cast-config[open] {padding:0 12px 12px}
+#cast-config:has(#simc-sim-mode) .mb-5:has(>#simc-sim-mode) {display:none}
+#cast-editor,#cast-results {border:1px solid #dae4f0;border-radius:16px;background:white;overflow:hidden;scroll-margin-top:80px}
+#cast-tools h3 {font-size:18px;font-weight:700}
+#cast-launch {background:#162e58;color:white;border-radius:14px;padding:12px 18px;margin:14px 0;box-shadow:0 5px 18px #1027502b}
+#cast-launch p {color:#cee0ff;margin:2px 0 0}
+#cast-launch a {color:#e5edff;margin-left:auto;margin-right:10px}
+#cast-launch button {background:white;color:#174eae;padding:11px 24px;font-weight:bold}
+#cast-launch .cp-error {color:#ffcfb1}
+#cast-results {padding:20px}
+#cast-rounds {display:flex;overflow-x:auto;gap:10px;padding:12px 0 16px;scroll-snap-type:x proximity}
+#cast-rounds button {display:grid;text-align:left;min-width:230px;gap:4px;scroll-snap-align:start;padding:12px 14px}
+#cast-rounds strong {font-size:21px}
+#cast-rounds button[aria-pressed=true] {background:#eaf2ff;color:#10419e;border-color:#568aeb}
+#cast-preview {overflow-wrap:anywhere}
+#cast-preview>p {margin:6px 0}
+#cast-preview pre {max-height:220px;overflow:auto}
+.cp-actions {display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.cp-error {color:#ae3017}
+@media(max-width:700px) {
+ #cast-launch {padding:10px;gap:5px}
+ #cast-launch>div {width:100%}
+ #cast-launch button {padding:8px 16px}
+ #cast-results {padding:12px}
+ .cp-heading span {display:none}
+ #cast-config[open] {padding:0}
+ #cast-tools .cp-col:first-child {height:230px}
+ #cast-tools .cp-col+.cp-col {height:310px}
+}
+
+#simc-workbench-import-panel:has(#cast-tools) [data-simc-catalog-status]:not(:has(button)) {display:none}
+#cast-tools .cp-scroll {scroll-padding-block:6px}
+#cast-tools .cp-step,#cast-tools [data-skill] {scroll-margin-bottom:100px}
+#cast-results {scroll-margin-top:20px}
+#cast-config>summary {overflow-wrap:anywhere}
+#cast-config .grid>* {min-width:0}
+.cp-heading {gap:12px}
+@media(max-width:700px) {
+ .cp-scroll {overscroll-behavior-y:auto}
 }
