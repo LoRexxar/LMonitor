@@ -278,8 +278,13 @@
             const match=/^lm_cast_(\d+)$/.exec(list);
             const step=match && planOf(row).steps[Number(match[1])-1];
             const skill=event.action_en || event.action;
-            if (step?.wait) out.push(item(step,event.time));
-            else if (list!=='precombat' && /^\d+:/.test(event.time) && pool.has(skill)
+            // 编号关联原计划，实际动作可能是技能池外的天赋替换技。仅池内动作可导入。
+            if (step?.wait) out.push({...item(step,event.time), number:Number(match[1])});
+            else if (step?.skill && skill) {
+                out.push({key:skill, number:Number(match[1]), time:event.time,
+                    name:SimcCastPlan.actualName(event,row.cast_labels), icon:pool.get(skill)?.icon,
+                    skill:pool.has(skill) ? skill : undefined});
+            } else if (list!=='precombat' && /^\d+:/.test(event.time) && pool.has(skill)
                 && !/^(auto_attack|auto_shot|summon_pet|use_item|use_items|potion|pet|wait|snapshot_stats|variable|flask|food)$/.test(skill)) {
                 out.push(item({skill},event.time));
             }
@@ -348,7 +353,7 @@
         const canLoad=planOf(row).mode==='default' && items.length;
         return '<div class="op-sample"><div class="cp-bar"><strong>代表轮 · 实际起手</strong>'+
             (canLoad ? '<label>取前 <input id="cast-limit" type="number" min="1" max="'+items.length+'" value="'+Math.min(limit,items.length)+'"> 步</label><button data-act="load">装入草稿</button>':'')+
-            '</div><div class="op-strip">'+events.map((x,i)=>'<div><small>'+(i+1)+'</small>'+badge(x)+'</div>').join('')+
+            '</div><div class="op-strip">'+events.map((x,i)=>'<div><small>'+(x.number ?? i+1)+'</small>'+badge(x)+'</div>').join('')+
             '</div><p>'+(events.length?'展示 '+events.length+' 步，省略 '+(sample(row).length-events.length)+' 条战前、自动攻击、控制或池外记录。'+(row.report_summary?.sample_truncated?'代表轮记录已达原生容量或 2000 条展示上限，之后的步骤未知。':'')+'仅取技能顺序，不复制时间或条件。':sample(row).length?'样本中没有可识别的手动技能。':'原生报告未提供代表轮动作，无法判断具体施放或导入。DPS 为整场统计。')+'</p></div>';
     }
     function draw(changed) {

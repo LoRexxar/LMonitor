@@ -10,6 +10,11 @@
     const button = (key, label, text, disabled = false) =>
         `<button type="button" data-cp="${key}" aria-label="${esc(label)}" title="${esc(label)}" ${disabled ? 'disabled' : ''}>${text}</button>`;
 
+    function actualName(event, labels = {}) {
+        const token = event.action_en || event.action;
+        return event.action && event.action !== token ? event.action : labels[token] || token;
+    }
+
     function report(plan, data, labels = {}) {
         if (!plan || plan.mode === 'default') return '';
         const sample = data?.sample_sequence || [];
@@ -23,8 +28,10 @@
         const rows = plan.steps.map((step, i) => {
             const row = casts.get(i + 1);
             const missing = !sample.length ? '暂无样本' : !last ? '未记录序列步骤' : i + 1 < last ? '跳过 · 未施放' : '未记录 · 可能跳过或战斗结束';
-            const actual = step.wait ? '等待' : row?.action;
-            return `<li><div class="cp-bar"><strong>${i+1} · ${esc(labels[step.skill] || names.get(step.skill) || title(step))}</strong>
+            const actual = step.wait ? '等待' : row && actualName(row, labels);
+            const planned = labels[step.skill] || names.get(step.skill) || title(step);
+            const variant = step.skill && row?.action_en && row.action_en !== step.skill;
+            return `<li><div class="cp-bar"><strong>${i+1} · ${esc(variant ? planned + ' → ' + actual : planned)}</strong>
                 ${row ? '<b>' + esc(row.time) + '　' + esc(actual) + '</b>' : '<small>' + missing + '</small>'}</div>
                 ${row ? '<details><summary>' + esc(row.resources || '资源未记录') + '</summary>增益 · ' + esc(row.buffs || '未记录') + '</details>' : ''}</li>`;
         }).join('');
@@ -266,6 +273,6 @@
         update(list,0,'已装入实际起手，可撤销或继续修改。');
         el('list').scrollTop=0;
     }
-    window.SimcCastPlan = {bind, sync, report, plan, snapshot, importSteps};
+    window.SimcCastPlan = {bind, sync, report, actualName, plan, snapshot, importSteps};
     init();
 })();
