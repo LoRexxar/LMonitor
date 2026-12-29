@@ -81,8 +81,9 @@
     function summary() {
         if (!active) return;
         el('conditions').textContent=value('time')+' 秒 · '+value('target-count')+' 目标 · '+label('fight-style');
-        el('base').disabled=blocked || busy() || simcHomeSubmissionPending;
-        el('source').textContent = value('apl-list') || !field('apl-list').disabled ? label('apl-list') : '选择角色后加载专精技能';
+        const empty = field('apl-list').dataset.empty;
+        el('base').disabled=blocked || busy() || simcHomeSubmissionPending || !!empty;
+        el('source').textContent = empty || (!field('apl-list').disabled ? label('apl-list') : '选择角色后加载专精技能');
         el('context').textContent = [label('spec'), label('profile-select'), label('talent-string')].filter(Boolean).join(' · ');
         el('scenario').textContent = value('time')+' 秒 · '+value('target-count')+' 目标 · '+el('end').selectedOptions[0].text;
         field('submit-btn').textContent = simcHomeSubmissionPending || posting ? '正在提交…' : ids.length ? '按当前编排再跑' : '模拟这套序列';
@@ -139,7 +140,7 @@
             if (!await loadSimcTalentStringCandidates(simcResolvedCanonicalSpec)) {
                 await loadSimcTalentStringCandidates(simcResolvedCanonicalSpec,{force:true});
             }
-            SimcCastPlan.bind(simcResolvedCanonicalSpec,simcSelectedPreparedProfile(),plan);
+            SimcCastPlan.bind(simcResolvedCanonicalSpec,simcSelectedUsePtr(),plan);
             if (source.profile && value('profile-select') !== String(source.profile)) {
                 field('profile-select').value = '';
                 throw new Error('原角色已不可选，请重新选择。');
@@ -401,7 +402,7 @@
             if (action==='load') {
                 const input=el('limit');
                 if (!input.value || !input.reportValidity()) return;
-                if (row.cast_spec!==simcResolvedCanonicalSpec || row.use_ptr!==simcSelectedPreparedProfile()
+                if (row.cast_spec!==simcResolvedCanonicalSpec || row.use_ptr!==simcSelectedUsePtr()
                     || row.talent_string_id!==Number(value('talent-string'))
                     || row.apl_id!==Number(value('apl-list'))) {
                     status('请先复用该轮配置，再装入实际起手。',true);

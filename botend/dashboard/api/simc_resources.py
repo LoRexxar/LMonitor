@@ -179,12 +179,16 @@ def _get_active_simc_content(spec=None, source=None, class_name=None, selectable
     return qs.order_by('id').first()
 
 
-def _list_selectable_apl_for_spec(spec_key='', class_name='', spec='', owner_user_id=None, *, use_ptr=False):
+def _list_selectable_apl_for_spec(spec_key='', class_name='', spec='', owner_user_id=None, *, use_ptr=False, opener=False):
     qs = SimcApl.objects.filter(is_active=True).filter(
         models.Q(is_system=True, is_selectable=True, owner_user_id__isnull=True)
         | models.Q(is_system=False, owner_user_id=owner_user_id)
     )
-    if not use_ptr:
+    if opener:
+        # 与 _check_resource_specs 的普通任务分服规则一致，个人循环沿用原归属过滤。
+        incompatible = (SimcApl.SOURCE_SIMC_UPSTREAM,) if use_ptr else SimcApl.PTR_SOURCES
+        qs = qs.exclude(is_system=True, source__in=incompatible)
+    elif not use_ptr:
         qs = qs.exclude(source=SimcApl.SOURCE_PTR_PREPARED)
     specs = [v for v in [spec_key, spec] if v]
     if specs:
@@ -228,7 +232,7 @@ def _accessible_simc_profile_q(user):
 
 def _resolve_home_creation_defaults(spec_key, class_name='', owner_user_id=None, *, use_ptr=False, prepared=False,
                                     explicit_choice=False):
-    """起手页可在多份默认 APL 时等待手选，基础模板仍须唯一。"""
+    """起手页没有唯一默认 APL 时等待手选，基础模板仍须唯一。"""
     default_apls = SimcApl.objects.filter(
         is_active=True, is_selectable=True, is_system=True,
         owner_user_id__isnull=True, spec=spec_key,
@@ -238,7 +242,7 @@ def _resolve_home_creation_defaults(spec_key, class_name='', owner_user_id=None,
     selected = default_apls.filter(source=SimcApl.SOURCE_PTR_PREPARED)
     default_apls = selected if prepared and use_ptr and selected.exists() else _system_apls_for_branch(default_apls, use_ptr)
     apl_count = default_apls.count()
-    if apl_count != 1 and not (explicit_choice and apl_count > 1):
+    if apl_count != 1 and not explicit_choice:
         raise ValueError(f'专精 {spec_key} 需要且只能有一个系统默认 APL，当前为 {apl_count} 个')
     default_apl = default_apls.only('id').get() if apl_count == 1 else None
 
@@ -1757,7 +1761,9 @@ class SimcAplCandidatesAPIView(DashboardPermissionRequiredMixin, View):
             if request.GET.get('cast_skills') == '1':
                 from botend.services.simc_cast_plan import pool
                 return JsonResponse({'success': True, 'data': pool(spec_key, use_ptr, display=True)})
+            opener = request.GET.get('opener') == '1'
             data = _list_selectable_apl_for_spec(
+                opener=opener,
                 spec_key=spec_key,
                 class_name=class_token,
                 spec=spec_token,
@@ -1767,7 +1773,7 @@ class SimcAplCandidatesAPIView(DashboardPermissionRequiredMixin, View):
             default_apl, default_template = _resolve_home_creation_defaults(
                 spec_key, class_name=class_token, owner_user_id=request.user.id,
                 use_ptr=use_ptr, prepared=request.GET.get('prepared') == '1',
-                explicit_choice=request.GET.get('opener') == '1',
+                explicit_choice=opener,
             )
             default_id = default_apl.pk if default_apl else None
             for row in data:

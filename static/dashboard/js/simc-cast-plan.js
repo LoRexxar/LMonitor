@@ -33,7 +33,7 @@
     }
     const drafts = new Map();
     let key = '', spec = '', ptr = false, steps = [], history = [], skills = new Map();
-    let dragged = null, serial = 0, loaded = false;
+    let dragged = null, serial = 0, loaded = false, noApl = false;
     function sync() {
         const entry = el('entry');
         if (entry) entry.hidden = field('mode')?.value !== 'normal';
@@ -53,7 +53,7 @@
             el('end').value = saved?.mode === 'only' ? 'only' : 'opener';
             el('search').value = '';
             notice(''); rule(); load();
-        }
+        } else if (noApl !== !!field('apl-list').dataset.empty) load();
         sync();
     }
     function notice(msg, error=false) {
@@ -131,8 +131,10 @@
         el('pool').textContent = '正在加载技能…';
         el('total').textContent = '';
         render();
+        const empty = field('apl-list')?.dataset.empty;
+        noApl = !!empty;
         if (!spec || field('apl-list')?.disabled) {
-            el('pool').textContent = '请先选择角色并等待专精和 APL 加载完成。'; return;
+            el('pool').textContent = empty || '请先选择角色并等待专精和 APL 加载完成。'; return;
         }
         try {
             const rows = await fetchSkills();

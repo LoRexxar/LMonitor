@@ -176,6 +176,36 @@ class SimcHomeCreationResourceContractTests(TestCase):
         self._template('冲突', source=SimcContentTemplate.SOURCE_USER, owner_user_id=self.user.pk)
         self.assertEqual(self.client.get(opener).status_code, 409)
 
+    def test_cast_plan_branch_choices_and_empty_pool(self):
+        self.user.dashboard_user_groups.create(name='起手', permission_codes=['simc.workflow'])
+        self._template()
+        url = '/api/simc-apl-candidates/?spec=warrior_fury&class_name=warrior'
+        live = url + '&opener=1'
+        ptr = live + '&use_ptr=1'
+
+        def check(path, rows, default=None):
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200)
+            data = response.json()
+            self.assertEqual({row['id'] for row in data['data']}, {obj.pk for obj in rows})
+            self.assertEqual(data['default_apl_id'], default.pk if default else None)
+
+        prepared = self._apl('预设', source=SimcApl.SOURCE_PTR_PREPARED)
+        check(live, [])
+        self.assertEqual(self.client.get(url).status_code, 409)
+        own = self._apl('个人', source=SimcApl.SOURCE_USER, is_system=False, owner_user_id=self.user.pk)
+        check(live, [own])
+        check(ptr, [own, prepared])
+        upstream = self._apl()
+        other = self._apl('测试服', source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR)
+        check(live, [own, upstream], upstream)
+        check(ptr, [own, prepared, other], other)
+        check(ptr + '&prepared=1', [own, prepared, other], prepared)
+        local = self._apl('维护', source=SimcApl.SOURCE_USER)
+        builtin = self._apl('内置', source=SimcApl.SOURCE_SIMC_BUILTIN)
+        check(live, [own, upstream, local, builtin])
+        check(ptr, [own, prepared, other, local, builtin], other)
+
     def test_cast_plan_refuses_ambiguous_opener_and_preserves_precombat(self):
         from botend.services.simc_cast_plan import compile_plan
         plan = dict(mode='opener', steps=[{'skill': 'bloodthirst'}])
