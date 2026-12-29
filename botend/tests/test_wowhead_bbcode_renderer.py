@@ -409,3 +409,123 @@ class WowheadBBCodeRendererTests(SimpleTestCase):
             uploaded_soup.select_one("a.article-image-link")["href"],
             "https://oss.wowdaily.cn/portal/articles/wowhead/a.png",
         )
+
+    def test_renders_video_previews_box_hr_reddit_entity_urls_and_mount_pet_cards(self):
+        from botend.services.article_content_service import number_fact_mismatch
+
+        source = r'''
+        <script>
+        var _ = g_videos;
+        _[449788]={"id":449788,"videoType":2,"videoId":"red-arcane-torrent","caption":"Red Arcane Torrent","thumbnailScreenshot":1312905};
+        _[449789]={"id":449789,"videoType":1,"videoId":"CMEYax4Yba0","caption":"YouTube Demo"};
+        WH.Gatherer.addData(91, 1, {"1312905":{"id":1312905,"imageType":2,"width":1600,"height":900}});
+        WH.Gatherer.addData(1, 1, {"276418":{"name_enus":"Grump"}});
+        WH.Gatherer.addData(3, 1, {"286635":{"name_enus":"Primal Stegodon","icon":"8415319"}});
+        WH.Gatherer.addData(168, 1, {"3164":{"spellId":1320803}});
+        WH.Gatherer.addData(173, 1, {"3164":{"description":"Spiky mount.","itemId":286635}});
+        WH.Gatherer.addData(174, 1, {"276418":{"description":"Mighty pet."}});
+        </script>
+        <div class="news-post-content text">
+          <div id="news-post-384314"></div>
+          <script>WH.markup.printHtml("[db=ptr2][center][box][ul][li][b]2-Set[/b] - [url=spell=1322202]2-Set Bonus[/url][/li] - [li][b]4-Set[/b] - Bonus[/li] - [/ul][/box][/center][hr][center][video=embed id=449788 width=800][video=embed id=449789][mount=3164 card][battle-pet=276418 card][achievement=64662 tooltip][reddit=https://www.reddit.com/r/classicwow/comments/1ykot5w/test/][/center]", "news-post-384314", {});</script>
+          <noscript>Fallback.</noscript>
+        </div>
+        '''
+        blocks = extract_structured_article(
+            source,
+            base_url="https://www.wowhead.com/news/test-article-384314",
+            source="wowhead",
+            materialize_tooltips=False,
+        )
+        soup = BeautifulSoup(blocks[0]["html"], "html.parser")
+
+        self.assertFalse(soup.select(".wh-unsupported-token"))
+        self.assertIsNotNone(soup.select_one(".wh-box"))
+        self.assertIsNotNone(soup.select_one("hr.wh-hr"))
+        self.assertEqual([li.get_text(" ", strip=True) for li in soup.select(".wh-box li")], [
+            "2-Set - 2-Set Bonus",
+            "4-Set - Bonus",
+        ])
+        self.assertEqual(
+            soup.select_one('a[href="https://www.wowhead.com/spell=1322202"]').text,
+            "2-Set Bonus",
+        )
+        fig = soup.select_one("figure.wowhead-video-preview")
+        self.assertIsNotNone(fig)
+        self.assertEqual(fig.find("img")["src"], "https://wow.zamimg.com/uploads/screenshots/normal/1312905.jpg")
+        self.assertEqual(fig.select_one(".wh-video-caption").text, "Red Arcane Torrent")
+        self.assertEqual(
+            soup.select_one(".wowhead-youtube iframe")["src"],
+            "https://www.youtube-nocookie.com/embed/CMEYax4Yba0",
+        )
+        mount_card = soup.select_one('.wh-inline-tooltip-card[data-wh-entity="mount"][data-wh-id="3164"]')
+        self.assertIsNotNone(mount_card)
+        self.assertIn("Primal Stegodon", mount_card.get_text())
+        self.assertIn("Spiky mount.", mount_card.get_text())
+        pet_card = soup.select_one('.wh-inline-tooltip-card[data-wh-entity="battle-pet"][data-wh-id="276418"]')
+        self.assertIsNotNone(pet_card)
+        self.assertIn("Grump", pet_card.get_text())
+        self.assertIn("Mighty pet.", pet_card.get_text())
+        self.assertIsNotNone(soup.select_one('a.wowhead-achievement-card[data-wh-inline-tooltip="true"][data-wh-id="64662"]'))
+        reddit = soup.select_one(".wh-external-embed a")
+        self.assertEqual(reddit["href"], "https://www.reddit.com/r/classicwow/comments/1ykot5w/test/")
+        self.assertIsNone(number_fact_mismatch("2 pieces: Delve Bonus", "2件：地下宝库加成"))
+
+    def test_inline_tooltips_support_forever_branch_achievements_and_proxy(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from django.test import override_settings
+
+        source = r'''
+        <div class="news-post-content text">
+          <div id="news-post-384328"></div>
+          <script>WH.markup.printHtml("[db=classicplus][center][item=18329 tooltip][achievement=64662 tooltip][/center]", "news-post-384328", {});</script>
+          <noscript>Fallback.</noscript>
+        </div>
+        '''
+
+        def fake_get(url, **kwargs):
+            if "/forever/tooltip/item/18329" in url:
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "name": "Arcanum of Rapidity",
+                        "icon": "inv_misc_gem_02",
+                        "tooltip": "<table><tr><td>Binds when picked up</td><th>Head</th></tr><tr><td>+1% Haste</td></tr></table>",
+                    },
+                )
+            if "/forever/tooltip/achievement/64662" in url:
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "name": "Amaze! Amaze! Amaze!",
+                        "icon": "inv_babycavegiantcrystal_yellow",
+                        "tooltip": "<table><tr><td>10 Points</td></tr></table>",
+                    },
+                )
+            return SimpleNamespace(status_code=404, json=lambda: {"error": "not found"})
+
+        fake_req = SimpleNamespace(
+            s=SimpleNamespace(proxies={"https": "http://127.0.0.1:7890"}),
+            current_task=None,
+        )
+        with TemporaryDirectory() as folder, override_settings(
+            WOWHEAD_INLINE_TOOLTIP_CACHE_PATH=Path(folder) / "cache.json"
+        ), patch("requests.get", side_effect=fake_get) as mock_get:
+            blocks = extract_structured_article(
+                source,
+                base_url="https://www.wowhead.com/forever/news/test-384328",
+                source="wowhead",
+                materialize_tooltips=True,
+                req=fake_req,
+            )
+        soup = BeautifulSoup(blocks[0]["html"], "html.parser")
+        cards = soup.select(".wh-inline-tooltip-card")
+        self.assertEqual(len(cards), 2)
+        item_lines = cards[0].select_one(".wh-inline-tooltip-body").get_text("\n")
+        self.assertIn("Binds when picked up\nHead", item_lines)
+        self.assertIn("+1% Haste", item_lines)
+        self.assertIn("10 Points", cards[1].select_one(".wh-inline-tooltip-body").get_text())
+        self.assertTrue(all(call.kwargs.get("proxies") == {"https": "http://127.0.0.1:7890"} for call in mock_get.call_args_list))

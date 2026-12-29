@@ -323,7 +323,10 @@ class WowheadForeverFeedTests(TestCase):
                 if max_tokens == 200:
                     return '新增中文标题'
                 batch = json.loads(prompt.split('输入JSON：\n', 1)[1])
-                return json.dumps([chinese for _ in batch], ensure_ascii=False)
+                return json.dumps([
+                    ('811 ' * item.count('811') + chinese) if '811' in item else chinese
+                    for item in batch
+                ], ensure_ascii=False)
 
         service = ArticleTranslationService(engine=Engine(), sleep_func=lambda _: None, glossary=WowNewsGlossary.empty())
         self.monitor.translation_service = service
@@ -378,3 +381,73 @@ class WowheadForeverFeedTests(TestCase):
         self.assertFalse(self.monitor.scan(''))
         self.assertEqual(WowArticle.objects.count(), 2)
         self.assertIn('broken first article 601', self.monitor.last_error_detail)
+
+    def test_existing_plain_paragraph_wowhead_article_auto_heals_to_structured_html(self):
+        body = 'Plain fallback body that lost formatting and images. ' * 8
+        article = WowArticle.objects.create(
+            title='Degraded plain article',
+            url='https://www.wowhead.com/news/degraded-plain-701',
+            description=body,
+            content=body.strip(),
+            content_blocks=json.dumps([{'type': 'paragraph', 'text': body.strip()}]),
+            source='wowhead',
+            category='news',
+        )
+        rich_blocks = [{
+            'type': 'html',
+            'html': '<p>{}</p><img src="https://oss.wowdaily.cn/portal/articles/wowhead/a.jpg"/>'.format(body.strip()),
+        }]
+        self.monitor._parse_posts_from_page_html = lambda page_html, limit=10: [{
+            'type': 'PTR',
+            'title': 'Degraded plain article',
+            'link': article.url,
+            'preview': 'Preview',
+            'date': '2026/12/28 at 09:00 AM',
+        }]
+        self.monitor._translate_budget = 0
+        with patch.object(self.monitor, '_fetch_article_blocks', return_value=rich_blocks) as fetch:
+            self.assertEqual(self.monitor.resolve_data(type('D', (), {'html': '<html></html>'})(), 'wowhead', limit=1), (1, 0))
+        fetch.assert_called_once()
+        article.refresh_from_db()
+        blocks = json.loads(article.content_blocks)
+        self.assertEqual(blocks[0]['type'], 'html')
+        self.assertIn('oss.wowdaily.cn/portal/articles/wowhead/a.jpg', blocks[0]['html'])
+
+    def test_portal_translate_monitor_prefers_print_html_and_uploads_wowhead_images(self):
+        from botend.controller.plugins.portal.PortalArticleTranslateMonitor import PortalArticleTranslateMonitor
+
+        class _Req:
+            is_chrome = True
+            def __init__(self):
+                self.calls = []
+                self.s = None
+            def getResponse(self, url, *args, **kwargs):
+                self.calls.append('getResponse')
+                return type('Resp', (), {
+                    'status_code': 200,
+                    'text': (
+                        '<div class="news-post-content text"><div id="p1"></div>'
+                        '<script>WH.markup.printHtml("Complete rich body with image [img src=https://wow.zamimg.com/pic.jpg]", "p1", {});</script>'
+                        '<noscript>Complete rich body with image</noscript></div>'
+                    ),
+                })()
+            def get(self, url, mode, *args, **kwargs):
+                self.calls.append(mode)
+                raise AssertionError('Chrome should not run when raw printHtml response is valid')
+
+        req = _Req()
+        monitor = PortalArticleTranslateMonitor(req, None)
+        with patch(
+            'botend.services.article_image_service.download_and_upload_article_image',
+            return_value='https://oss.wowdaily.cn/portal/articles/wowhead/pic.jpg',
+        ) as upload:
+            blocks = monitor._fetch_content_blocks(
+                'https://www.wowhead.com/news/test-702',
+                'wowhead',
+                reference_title='Complete rich body',
+            )
+        self.assertEqual(req.calls, ['getResponse'])
+        upload.assert_called_once()
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0]['type'], 'html')
+        self.assertIn('https://oss.wowdaily.cn/portal/articles/wowhead/pic.jpg', blocks[0]['html'])

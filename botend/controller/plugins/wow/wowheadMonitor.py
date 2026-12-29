@@ -280,7 +280,7 @@ class wowheadMonitor(BaseScan):
                     if wa:
                         existing_blocks = loads_blocks(wa.content_blocks)
                         existing_blocks_cn = loads_blocks(wa.content_blocks_cn)
-                        needs_image_blocks = not existing_blocks
+                        needs_image_blocks = self._blocks_need_structured_refresh(existing_blocks, existing_blocks_cn)
                         needs_image_upload = self._needs_article_image_upload(existing_blocks)
                         needs_image_upload_cn = self._needs_article_image_upload(existing_blocks_cn)
                         if (needs_image_upload and not needs_image_blocks) or needs_image_upload_cn:
@@ -619,12 +619,22 @@ class wowheadMonitor(BaseScan):
         blocks = self._fetch_article_blocks(url, cookies=cookies)
         return blocks_to_plain_text(blocks)
 
+    def _blocks_need_structured_refresh(self, blocks, blocks_cn=None):
+        if not blocks:
+            return True
+        if blocks_cn:
+            return False
+        return not any(
+            isinstance(block, dict) and block.get("type") == "html" and (block.get("html") or "").strip()
+            for block in blocks
+        )
+
     def _fetch_article_blocks(self, url, cookies="", reference_text="", reference_title="", allow_plain_fallback=True):
         try:
             html_text = self._fetch_article_html(url, cookies=cookies)
             if not html_text:
                 return []
-            blocks = extract_structured_article(html_text, base_url=url, source="wowhead")
+            blocks = extract_structured_article(html_text, base_url=url, source="wowhead", req=self.req)
             if blocks:
                 uploaded_blocks = upload_article_images_in_blocks(
                     blocks,
@@ -646,6 +656,7 @@ class wowheadMonitor(BaseScan):
                 return []
             if not allow_plain_fallback:
                 return []
+            logger.warning("[wowheadMonitor] Structured extraction empty, falling back to plain text url={} html_len={}".format(url, len(html_text)))
             body = self._extract_body_from_html(html_text)
             fallback_blocks = plain_text_to_blocks(body)
             if fallback_blocks and (

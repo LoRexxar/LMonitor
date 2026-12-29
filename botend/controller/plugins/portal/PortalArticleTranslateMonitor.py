@@ -15,6 +15,7 @@ from django.utils import timezone
 from botend.controller.BaseScan import BaseScan
 from botend.models import WowArticle
 from botend.services.article_content_service import article_blocks_match_reference, blocks_to_plain_text, dumps_blocks, extract_structured_article, plain_text_to_blocks
+from botend.services.article_image_service import upload_article_images_in_blocks
 from botend.services.article_translation_service import _title_needs_retranslation, build_translation_service
 from utils.log import logger
 
@@ -216,8 +217,15 @@ class PortalArticleTranslateMonitor(BaseScan):
             if not html_text:
                 return []
 
-            blocks = extract_structured_article(html_text, base_url=url, source=source)
+            blocks = extract_structured_article(html_text, base_url=url, source=source, req=self.req)
             if blocks:
+                uploaded = upload_article_images_in_blocks(
+                    blocks,
+                    req=self.req,
+                    article_url=url,
+                    source=source,
+                )
+                blocks = uploaded or blocks
                 if article_blocks_match_reference(blocks, reference_text=reference_text, reference_title=reference_title):
                     return blocks
                 logger.warning(f"[PortalArticleTranslateMonitor] skip unsafe content blocks: {url}")
@@ -266,19 +274,34 @@ class PortalArticleTranslateMonitor(BaseScan):
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122 Safari/537.36'
         }
+        # Wowhead 原始 HTML 包含权威的 WH.markup.printHtml 与 Gatherer 数据，
+        # 优先走 requests/LReq，避免 Chrome 返回未渲染完成的骨架壳导致丢失格式和图片。
+        if source == 'wowhead':
+            for fetcher in (
+                lambda: self.req.getResponse(url, '', headers=headers) if self.req and hasattr(self.req, 'getResponse') else None,
+                lambda: requests.get(url, headers=headers, timeout=30),
+            ):
+                try:
+                    resp = fetcher()
+                    if resp and getattr(resp, 'status_code', 0) == 200:
+                        t = (getattr(resp, 'text', '') or '').strip()
+                        if t and ('WH.markup.printHtml' in t or 'news-post-content' in t or 'id="news-post"' in t or 'id="blog-post"' in t):
+                            return t
+                except (requests.RequestException, ValueError, RuntimeError):
+                    pass
+
         try:
-            # wowhead 某些页面内容依赖前端渲染，优先尝试 Chrome 渲染版本
             if source == 'wowhead' and self.req and getattr(self.req, 'is_chrome', False):
                 driver = None
                 try:
                     driver = self.req.get(url, 'RespByChrome', 0, '', is_origin=1)
-                except Exception:
+                except (RuntimeError, ValueError, OSError):
                     driver = None
                 if driver and hasattr(driver, 'html'):
                     t = (getattr(driver, 'html', '') or '').strip()
                     if t:
                         return t
-        except Exception:
+        except (RuntimeError, ValueError, OSError):
             pass
 
         # 通用：走 LReq 的 Response（含重试/代理等）

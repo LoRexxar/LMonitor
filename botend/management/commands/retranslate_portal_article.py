@@ -44,6 +44,7 @@ class Command(BaseCommand):
         mode.add_argument("--repair-missing", action="store_true", help="只补同源富文中仍残留原文的段落。")
         parser.add_argument("--dry-run", action="store_true", help="打印预览，跳过文章写入。")
         parser.add_argument("--no-tooltip-fetch", action="store_true", help="仅用本地缓存和快照填充内嵌提示卡。")
+        parser.add_argument("--refetch", action="store_true", help="先从原文重新抓取并解析 Wowhead 结构化正文（含视频预览、图片转存与内嵌提示卡），再执行规范化或重译。")
 
     def handle(self, *args, **options):
         try:
@@ -67,7 +68,8 @@ class Command(BaseCommand):
                 self._repair_missing(articles[ident], service=service, dry_run=options['dry_run'], reuse_only=recover)
                 continue
             self._process(articles[ident], service=service, dry_run=options["dry_run"],
-                          tooltip_fetcher=False if options["no_tooltip_fetch"] else None)
+                          tooltip_fetcher=False if options["no_tooltip_fetch"] else None,
+                          refetch=options["refetch"])
 
     def _repair_missing(self, article, *, service, dry_run, reuse_only):
         fields = (*_CONTENT_FIELDS, 'source', 'title', 'url', 'blizzard_topic_id')
@@ -86,13 +88,39 @@ class Command(BaseCommand):
         self.stdout.write(f"文章 #{article.pk} {'预览' if dry_run else '执行'}，漏译候选 {diagnostics['gaps']} 段，"
                           f"可验证复用 {reused} 段，新增译文 {translated} 段，尚待补译 {diagnostics['gaps'] - reused - translated} 段。")
 
-    def _process(self, article, *, service, dry_run, tooltip_fetcher=None):
+    def _refetch_wowhead_blocks(self, article):
+        from botend.controller.plugins.wow.wowheadMonitor import wowheadMonitor
+        from botend.models import MonitorTask
+        from utils.LReq import LReq
+
+        task = MonitorTask.objects.filter(name="wowheadMonitor").first()
+        req = LReq(is_chrome=False)
+        try:
+            if task is not None:
+                req.set_current_task(task)
+            monitor = wowheadMonitor(req, task)
+            return monitor._fetch_article_blocks(
+                article.url or "",
+                reference_text=article.content or article.description or "",
+                reference_title=article.title or "",
+                allow_plain_fallback=False,
+            )
+        finally:
+            req.set_current_task(None)
+
+    def _process(self, article, *, service, dry_run, tooltip_fetcher=None, refetch=False):
         old = {field: getattr(article, field) for field in _CONTENT_FIELDS}
         values = {}
         stats = Counter()
         blocks = loads_blocks(article.content_blocks)
-        if article.source == "wowhead" and blocks:
-            branch = article_tooltip_branch(article)
+        if refetch and article.source == "wowhead" and article.url:
+            fetched_blocks = self._refetch_wowhead_blocks(article)
+            if not fetched_blocks:
+                raise CommandError(f"文章 #{article.pk} 原文重抓失败或正文未通过完整性校验，原数据已保留。")
+            blocks = fetched_blocks
+            values.update(content_blocks=dumps_blocks(blocks), content=blocks_to_plain_text(blocks))
+        elif article.source == "wowhead" and blocks:
+            branch = resolve_article_game_version(article) or article_tooltip_branch(article)
             blocks = [
                 {**block, "html": normalize_wowhead_html_fragment(
                     block["html"], base_url=article.url or "", stats=stats,

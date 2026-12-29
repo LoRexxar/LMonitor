@@ -26,24 +26,27 @@ _MAX_DEPTH = 128
 
 _CONTAINER_TAGS = {
     "b", "bold", "i", "italic", "u", "s", "strike", "del", "ins",
-    "center", "left", "right", "quote", "code", "pre", "url", "color",
+    "center", "left", "right", "quote", "box", "code", "pre", "url", "color",
     "size", "table", "thead", "tbody", "tfoot", "tr", "td", "th",
     "ul", "ol", "list", "li", "html", "span", "h1", "h2", "h3", "h4", "h5", "h6",
     "cta-button",
 }
 _WRAPPER_ONLY_TAGS = {
     "div", "p", "toggler", "tab", "tabs", "pad", "spoiler", "pin", "item-list",
-    "markup", "box", "section", "aside", "card", "grid", "row", "col", "tooltip",
+    "markup", "section", "aside", "card", "grid", "row", "col", "tooltip",
+    "large", "small",
 }
 ENTITY_TAGS = {
     "item", "item-set", "spell", "npc", "object", "quest", "achievement", "currency", "faction",
-    "zone", "decor", "title", "pet", "mount", "outfit", "transmog-set", "enchant",
+    "zone", "decor", "title", "pet", "battle-pet", "mount", "outfit", "transmog-set", "enchant",
 }
-_VOID_TAGS = ENTITY_TAGS | {"screenshot", "img", "br", "db", "icon", "model", "video", "youtube", "money", "bluetweet"}
+_VOID_TAGS = ENTITY_TAGS | {
+    "screenshot", "img", "br", "hr", "db", "icon", "model", "video", "youtube", "money", "bluetweet", "reddit",
+}
 _KNOWN_TAGS = _VOID_TAGS | _CONTAINER_TAGS | _WRAPPER_ONLY_TAGS
 WOWHEAD_CLOSING_TAG = re.compile(r"\[/\s*(?:" + "|".join(sorted(_KNOWN_TAGS)) + r")\s*\]", re.I)
 INLINE_BBCODE = re.compile(
-    r"\[/?(?:del|ins|strike|s|span|icon|model|video|youtube|money|bluetweet|"
+    r"\[/?(?:del|ins|strike|s|span|icon|model|video|youtube|money|bluetweet|hr|reddit|"
     + "|".join(sorted(ENTITY_TAGS)) + r")(?=[\s=\]])", re.I,
 )
 _STRUCTURAL_CONTEXTS = {"center", "table", "thead", "tbody", "tfoot", "tr", "ul", "ol", "list", "grid", "tabs"}
@@ -230,12 +233,14 @@ def render_wowhead_bbcode(
     base_url: str = "https://www.wowhead.com/",
     entities: Optional[Dict[Tuple[str, str], Dict[str, str]]] = None,
     screenshot_extensions: Optional[Dict[str, str]] = None,
+    videos: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> str:
     root = parse_wowhead_bbcode(_normalize_markdown_links(markup or "", base_url))
     context = {
         "base_url": base_url,
         "entities": entities or {},
         "screenshot_extensions": screenshot_extensions or {},
+        "videos": videos or {},
     }
     return _render_children(root, context, [], block_end=True)
 
@@ -285,6 +290,8 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
         return '<div class="wh-{0}" style="text-align: {0}">{1}</div>'.format(name, children)
     if name == "quote":
         return '<blockquote class="wh-quote">{}</blockquote>'.format(children)
+    if name == "box":
+        return '<div class="wh-box">{}</div>'.format(children) if children.strip() else ""
     if name in {"td", "th"}:
         return _render_table_cell(node, children)
     if name == "url":
@@ -293,6 +300,8 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
         return '<a href="{}">{}</a>'.format(html.escape(safe, quote=True), children) if safe else children
     if name == "br":
         return "<br/>"
+    if name == "hr":
+        return '<hr class="wh-hr"/>'
     if name == "img":
         src = _safe_url(node.attrs.get("src", ""), context["base_url"])
         if not src:
@@ -320,6 +329,8 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
                     f'<a href="https://x.com/i/status/{ident}" target="_blank" rel="noreferrer">'
                     '查看暴雪官方推文 (X)</a></div>')
         return html.escape(node.raw, quote=False)
+    if name == "reddit":
+        return _render_reddit(node)
     if name == "cta-button":
         return _render_cta_button(node, children, context)
     if name == "grid":
@@ -350,7 +361,9 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
         if re.fullmatch(r"[A-Za-z0-9_-]+", icon):
             return f'<img class="wh-inline-icon" src="https://wow.zamimg.com/images/wow/icons/small/{icon}.jpg" alt="" loading="lazy"/>'
         return ""
-    if name in {"model", "video"}:
+    if name == "video":
+        return _render_video(node, context)
+    if name == "model":
         return '<span class="wh-media-placeholder" hidden></span>'
     if name == "db":
         return children
@@ -437,7 +450,37 @@ def _render_entity(node: BBNode, context: dict, ancestors: Optional[List[str]] =
         return '<a class="wowhead-decor-card" data-wh-entity="decor" data-wh-id="{id}"{quality} href="{href}">{body}</a>'.format(
             id=entity_id, quality=quality_attr, href=html.escape(href, quote=True), body="".join(parts),
         )
-    is_card = kind in {"spell", "item"} and (
+    if kind in {"mount", "battle-pet"} and ("card" in node.flags or "tooltip" in node.flags or in_card_grid):
+        description = (metadata.get("description") or "").strip()
+        icon = metadata.get("icon") or ""
+        if icon and "://" not in icon:
+            icon = "https://wow.zamimg.com/images/wow/icons/medium/{}.jpg".format(icon)
+        safe_icon = _safe_url(icon, context["base_url"]) if icon else ""
+        if description or safe_icon or thumbnail:
+            head_parts = []
+            if safe_icon:
+                head_parts.append('<img class="wh-inline-icon" src="{}" alt="" loading="lazy"/>'.format(
+                    html.escape(safe_icon, quote=True),
+                ))
+            head_parts.append(
+                '<a class="wowhead-entity-link" data-wh-entity="{kind}" data-wh-id="{id}" href="{href}">{name}</a>'.format(
+                    kind=kind, id=entity_id, href=html.escape(href, quote=True), name=html.escape(name, quote=False),
+                )
+            )
+            body_html = (
+                '<div class="wh-inline-tooltip-body">{}</div>'.format(html.escape(description, quote=False))
+                if description else ""
+            )
+            media_html = (
+                '<div class="wh-card-media"><img alt="{}" src="{}" loading="lazy"/></div>'.format(
+                    html.escape(name, quote=True), html.escape(thumbnail, quote=True),
+                ) if thumbnail else ""
+            )
+            return (
+                '<div class="wh-inline-tooltip-card" data-wh-entity="{kind}" data-wh-id="{id}">'
+                '{media}<div class="wh-inline-tooltip-head">{head}</div>{body}</div>'
+            ).format(kind=kind, id=entity_id, media=media_html, head="".join(head_parts), body=body_html)
+    is_card = kind in {"spell", "item", "achievement"} and (
         bool({"tooltip", "card"} & node.flags) or node.attrs.get("tooltip", "").lower() in {"true", "1", "yes"}
     )
     classes = "wowhead-{}-card".format(kind) if is_card else "wowhead-entity-link"
@@ -456,10 +499,7 @@ def _render_entity(node: BBNode, context: dict, ancestors: Optional[List[str]] =
     )
 
 
-def _render_youtube(node: BBNode) -> str:
-    video_id = node.value.strip()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
-        return '<span class="wh-unsupported-token">{}</span>'.format(html.escape(node.raw, quote=False))
+def _render_youtube_embed(video_id: str) -> str:
     src = "https://www.youtube-nocookie.com/embed/{}".format(video_id)
     return (
         '<div class="wowhead-youtube">'
@@ -468,6 +508,56 @@ def _render_youtube(node: BBNode) -> str:
         'referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>'
         '</div>'
     ).format(src=src)
+
+
+def _render_youtube(node: BBNode) -> str:
+    video_id = node.value.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        return '<span class="wh-unsupported-token">{}</span>'.format(html.escape(node.raw, quote=False))
+    return _render_youtube_embed(video_id)
+
+
+def _render_video(node: BBNode, context: dict) -> str:
+    vid = (node.attrs.get("id") or (node.value if node.value.isdigit() else "")).strip()
+    video = context.get("videos", {}).get(vid) if vid.isdigit() else None
+    if not isinstance(video, dict):
+        return '<span class="wh-media-placeholder" hidden></span>'
+    video_id = str(video.get("videoId") or "").strip()
+    if video.get("videoType") == 1 and re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        return _render_youtube_embed(video_id)
+    thumb_id = str(video.get("thumbnailScreenshot") or "").strip()
+    if not thumb_id.isdigit():
+        return '<span class="wh-media-placeholder" hidden></span>'
+    ext = context["screenshot_extensions"].get(thumb_id, "jpg")
+    if ext not in {"png", "jpg", "jpeg", "webp"}:
+        ext = "jpg"
+    src = "https://wow.zamimg.com/uploads/screenshots/normal/{}.{}".format(thumb_id, ext)
+    caption = html.unescape(str(video.get("caption") or "").strip())
+    width = node.attrs.get("width", "")
+    width_attr = ' width="{}"'.format(width) if width.isdigit() and int(width) <= 4096 else ""
+    caption_html = (
+        '<figcaption class="wh-video-caption">{}</figcaption>'.format(html.escape(caption, quote=False))
+        if caption else ""
+    )
+    return (
+        '<figure class="wowhead-video-preview">'
+        '<a class="article-image-link" href="{src}"><img alt="{alt}" src="{src}"{width}/></a>'
+        '{caption}</figure>'
+    ).format(src=html.escape(src, quote=True), alt=html.escape(caption, quote=True), width=width_attr, caption=caption_html)
+
+
+def _render_reddit(node: BBNode) -> str:
+    raw_url = (node.value or node.attrs.get("url") or "").strip()
+    try:
+        parsed = urlparse(raw_url)
+    except ValueError:
+        parsed = None
+    if not parsed or parsed.scheme != "https" or parsed.hostname not in {"reddit.com", "www.reddit.com", "old.reddit.com"}:
+        return html.escape(node.raw, quote=False)
+    return (
+        '<div class="wh-external-embed">'
+        '<a href="{}" target="_blank" rel="noreferrer">查看 Reddit 原帖</a></div>'
+    ).format(html.escape(raw_url, quote=True))
 
 
 def _render_screenshot(node: BBNode, context: dict) -> str:
@@ -562,10 +652,20 @@ def _render_safe_html(value: str, base_url: str) -> str:
     return "".join(str(child) for child in soup.contents)
 
 
+_ROOT_RELATIVE_ENTITY_RE = re.compile(
+    r"^(?:(?:ptr|ptr-2|beta|cn|classic|tbc|cata|mop-classic|forever)/)?"
+    r"(?:item|item-set|spell|npc|object|quest|achievement|currency|faction|zone|decor|"
+    r"title|pet|battle-pet|mount|outfit|transmog-set|enchant|guide)=[0-9]+",
+    re.I,
+)
+
+
 def _safe_url(value: str, base_url: str) -> str:
     normalized = html.unescape((value or "").strip())
     if not normalized:
         return ""
+    if _ROOT_RELATIVE_ENTITY_RE.match(normalized):
+        normalized = "/" + normalized
     try:
         absolute = urljoin(base_url, normalized)
         scheme = urlparse(absolute).scheme.lower()

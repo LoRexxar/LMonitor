@@ -137,7 +137,7 @@ def plain_text_to_blocks(text: str) -> List[Dict[str, Any]]:
 
 
 def extract_structured_article(
-    html_text: str, *, base_url: str = "", source: str = "", materialize_tooltips: bool = True,
+    html_text: str, *, base_url: str = "", source: str = "", materialize_tooltips: bool = True, req=None,
 ) -> List[Dict[str, Any]]:
     if not html_text or not BeautifulSoup:
         return []
@@ -146,11 +146,11 @@ def extract_structured_article(
     branch = ""
     if source == "wowhead":
         if materialize_tooltips:
-            from botend.services.wow_news_glossary_service import article_tooltip_branch
+            from botend.services.wow_news_glossary_service import resolve_article_game_version
 
             meta = soup.find("meta", property="og:title")
             heading = soup.find(["h1", "title"])
-            branch = article_tooltip_branch(SimpleNamespace(
+            branch = _wowhead_markup_branch(soup) or resolve_article_game_version(SimpleNamespace(
                 source=source, url=base_url,
                 title=(meta.get("content") if meta else "") or (heading.get_text(" ", strip=True) if heading else ""),
             ))
@@ -171,7 +171,7 @@ def extract_structured_article(
     if source == "blizzard_tracker":
         _clean_discourse_lightbox_meta(root)
 
-    block = _html_block(root, base_url=base_url, entities=entities, tooltip_branch=branch)
+    block = _html_block(root, base_url=base_url, entities=entities, tooltip_branch=branch, req=req)
     if block:
         return [block]
     return plain_text_to_blocks(_clean_plain_text(root.get_text("\n", strip=True)))
@@ -440,7 +440,7 @@ _DAMAGE_CHANGE_TO = re.compile(
 )
 _DAMAGE_PERCENT_SUFFIX = re.compile(r"\s*%")
 _DAMAGE_SENTENCE_END = re.compile(r"\([^()]*\)|(?P<boundary>[;；。!！?？]|\.(?![0-9]))")
-_HAN_SET_SUFFIX = r"(?:件套|(?:-\s*)?套装|(?P<short>件)(?=\s*(?:效果|加成|[-—–:;,。.!?、/]|$)))"
+_HAN_SET_SUFFIX = r"(?:件套|(?:-\s*)?套装|(?P<short>件)(?=\s*(?:效果|加成|[-—–:：;,，；。.!?、/]|$)))"
 _SET_PIECES = re.compile(
     rf"(?:(?-i:pcs?){_EN_END}|p{_EN_END}(?!\.\s*m{_EN_END})|\s*(?:pcs?\s+set{_EN_END}|-\s*pieces?{_EN_END}|"
     rf"pieces?\s+(?:set|bonus){_EN_END}|-\s*set(?:\s+bonus)?{_EN_END}|{_HAN_SET_SUFFIX}))", re.I,
@@ -850,17 +850,23 @@ def apply_html_block_translations(block, soup, segments, translations):
     return {**block, "html": str(soup), "original_html": block["html"]}
 
 
-def _html_block(root, *, base_url: str, entities=None, tooltip_branch="") -> Dict[str, Any]:
+def _html_block(root, *, base_url: str, entities=None, tooltip_branch="", req=None) -> Dict[str, Any]:
     cloned = copy.copy(root)
     for tag in cloned.find_all(["script"]):
         tag.decompose()
     for tag in cloned.find_all("noscript"):
         tag.unwrap()
-    _restore_empty_image_links(cloned, base_url=base_url)
+    allowed_image_check = None
+    if entities is not None:
+        from botend.services.article_image_service import wowhead_image_allowed
+        allowed_image_check = lambda url: wowhead_image_allowed(url, include_managed=True)
+    _restore_empty_image_links(cloned, base_url=base_url, allowed_check=allowed_image_check)
     for tag in cloned.find_all(True):
         _sanitize_html_tag(tag, base_url=base_url)
     if entities is not None:
-        _normalize_wowhead_tree(cloned, base_url=base_url, entities=entities, tooltip_branch=tooltip_branch)
+        _normalize_wowhead_tree(
+            cloned, base_url=base_url, entities=entities, tooltip_branch=tooltip_branch, req=req,
+        )
     else:
         _normalize_html_inline_markup(cloned, base_url=base_url)
 
@@ -875,7 +881,7 @@ def _is_image_url(value: str) -> bool:
     return bool(re.search(r"\.(?:png|jpe?g|webp|gif)$", path))
 
 
-def _restore_empty_image_links(root, *, base_url: str):
+def _restore_empty_image_links(root, *, base_url: str, allowed_check=None):
     """Turn Wowhead-rendered empty image anchors back into visible images.
 
     Wowhead article HTML can contain rendered ``<a href=image></a>`` anchors while the
@@ -894,7 +900,7 @@ def _restore_empty_image_links(root, *, base_url: str):
         if has_visible_text or has_media:
             continue
         absolute_href = urljoin(base_url, href)
-        if _is_image_url(absolute_href):
+        if _is_image_url(absolute_href) and (allowed_check is None or allowed_check(absolute_href)):
             img = factory.new_tag("img", src=absolute_href)
             alt = (link.get("title") or link.get("alt") or "").strip()
             if alt:
@@ -921,7 +927,9 @@ def _wowhead_fallback_entity_metadata(soup, *, base_url="") -> Dict[tuple, Dict[
         if item.get("icon"):
             current["icon"] = item["icon"]
     kinds = {1: "npc", 2: "object", 3: "item", 4: "item-set", 5: "quest", 6: "spell",
-             8: "faction", 10: "achievement", 17: "currency", 100: "guide", 201: "decor"}
+             8: "faction", 10: "achievement", 17: "currency", 100: "guide",
+             168: "mount", 173: "mount", 174: "battle-pet", 201: "decor"}
+    mount_links = {}
     decoder = json.JSONDecoder()
     for script in soup.find_all("script"):
         source = script.string or script.get_text("", strip=False) or ""
@@ -938,7 +946,8 @@ def _wowhead_fallback_entity_metadata(soup, *, base_url="") -> Dict[tuple, Dict[
             for ident, row in data.items():
                 if not isinstance(row, dict):
                     continue
-                entry = result.setdefault((kind, str(ident)), {})
+                ident_str = str(ident)
+                entry = result.setdefault((kind, ident_str), {})
                 raw_name = (
                     row.get("name_enus")
                     if isinstance(row.get("name_enus"), str) and row["name_enus"].strip()
@@ -952,9 +961,70 @@ def _wowhead_fallback_entity_metadata(soup, *, base_url="") -> Dict[tuple, Dict[
                     entry["thumbnail"] = row["thumbnailUrl"].strip()
                 if isinstance(row.get("icon"), str) and row["icon"].strip():
                     entry.setdefault("icon", row["icon"].strip())
+                if isinstance(row.get("description"), str) and row["description"].strip():
+                    entry["description"] = row["description"].strip()
                 if type(row.get("quality")) is int:
                     entry["quality"] = row["quality"]
+                if kind == "mount":
+                    links = mount_links.setdefault(ident_str, {})
+                    if type(row.get("itemId")) is int and row["itemId"] > 0:
+                        links["item"] = str(row["itemId"])
+                    if type(row.get("spellId")) is int and row["spellId"] > 0:
+                        links["spell"] = str(row["spellId"])
+    for mount_id, links in mount_links.items():
+        entry = result.setdefault(("mount", mount_id), {})
+        for ref_kind in ("item", "spell"):
+            ref_id = links.get(ref_kind)
+            ref = result.get((ref_kind, ref_id)) if ref_id else None
+            if not ref:
+                continue
+            if not entry.get("name") and ref.get("name"):
+                entry["name"] = ref["name"]
+            if not entry.get("icon") and ref.get("icon"):
+                entry["icon"] = ref["icon"]
+    for (kind, ident_str), entry in list(result.items()):
+        if kind == "battle-pet" and not entry.get("name"):
+            npc = result.get(("npc", ident_str))
+            if npc and npc.get("name"):
+                entry["name"] = npc["name"]
     return result
+
+
+def _wowhead_videos_by_id(soup) -> Dict[str, Dict[str, Any]]:
+    """Read embedded ``g_videos`` metadata without evaluating JavaScript."""
+    result = {}
+    decoder = json.JSONDecoder()
+    for script in soup.find_all("script"):
+        source = script.string or script.get_text("", strip=False) or ""
+        if "g_videos" not in source:
+            continue
+        for match in re.finditer(r"(?:g_videos|_)\s*\[\s*(\d+)\s*\]\s*=\s*(?=\{)", source):
+            try:
+                row, _ = decoder.raw_decode(source, match.end())
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict):
+                result[match.group(1)] = row
+    return result
+
+
+def _wowhead_markup_branch(soup) -> str:
+    """Infer Wowhead tooltip branch from explicit ``[db=...]`` directives in printHtml."""
+    branch = ""
+    for script in soup.find_all("script"):
+        text = script.string or script.get_text("", strip=False) or ""
+        if "WH.markup.printHtml" not in text or "[db=" not in text:
+            continue
+        for call in extract_wowhead_print_html_calls(text):
+            for match in re.finditer(r"\[db=([A-Za-z0-9_-]+)\]", call.get("markup") or "", re.I):
+                token = match.group(1).lower()
+                if token in {"ptr", "ptr2", "ptr-2", "beta"}:
+                    branch = "ptr"
+                elif token in {"classicplus", "classic-plus", "forever"}:
+                    branch = "forever"
+                elif token in {"classic", "tbc", "wotlk", "cata", "mop-classic"}:
+                    branch = "classic"
+    return branch
 
 
 def _wowhead_lost_body_tail(fragment, fallback, markup: str) -> bool:
@@ -984,6 +1054,7 @@ def _materialize_wowhead_print_html(soup, *, base_url: str, entities) -> bool:
         return False
     from botend.services.article_image_service import wowhead_image_allowed
     screenshot_extensions = _wowhead_screenshot_extensions_by_id(soup)
+    videos = _wowhead_videos_by_id(soup)
     rendered_any = False
     article_root = _select_article_root(soup, source="wowhead")
     for script in list(soup.find_all("script")):
@@ -999,6 +1070,7 @@ def _materialize_wowhead_print_html(soup, *, base_url: str, entities) -> bool:
                 base_url=base_url,
                 entities=entities,
                 screenshot_extensions=screenshot_extensions,
+                videos=videos,
             )
             if not rendered:
                 continue
@@ -1114,7 +1186,7 @@ def _restore_wowhead_markup_screenshots(soup, *, base_url: str):
 def _wowhead_screenshot_extensions_by_id(soup) -> Dict[str, str]:
     """Infer Wowhead screenshot file extensions from Gatherer imageType data."""
     result = {}
-    image_type_to_ext = {"2": "jpg", "3": "png"}
+    image_type_to_ext = {"2": "jpg", "3": "png", "4": "webp"}
     for script in soup.find_all("script"):
         text = script.string or script.get_text("", strip=False) or ""
         if "WH.Gatherer.addData(91" not in text or "imageType" not in text:
@@ -1504,12 +1576,15 @@ def _inline_tooltip_links(soup, base_url):
                            for tag in link.parents):
             return None
         value = _wowhead_link_entity(urljoin(base_url, link["href"]))
-        if value and value[0] in {"spell", "item"} and re.fullmatch(r"[1-9][0-9]{0,17}", value[1]):
+        if value and value[0] in {"spell", "item", "achievement"} and re.fullmatch(r"[1-9][0-9]{0,17}", value[1]):
             return value[:2]
         return None
 
     targets = {}
-    for link in soup.select('a[href][data-wh-inline-tooltip="true"], a.wowhead-spell-card[href], a.wowhead-item-card[href]'):
+    for link in soup.select(
+        'a[href][data-wh-inline-tooltip="true"], a.wowhead-spell-card[href], '
+        'a.wowhead-item-card[href], a.wowhead-achievement-card[href]'
+    ):
         if key := entity(link):
             targets[id(link)] = (link, key)
     for row in soup.select("table tr"):
@@ -1536,7 +1611,7 @@ def _inline_tooltip_data(name, icon, markup):
     _normalize_difficulty_comments(tooltip)
     for tag in tooltip.select("script, style, iframe, template, [hidden], [aria-hidden=true]"):
         tag.decompose()
-    for tag in tooltip.find_all(["br", "hr", "div", "td", "tr", "p", "li"]):
+    for tag in tooltip.find_all(["br", "hr", "div", "td", "th", "tr", "p", "li"]):
         tag.insert_after("\n")
     lines = []
     for raw in tooltip.get_text().splitlines():
@@ -1589,20 +1664,30 @@ def _local_inline_tooltips(branch, keys):
     return result
 
 
-def _fetch_inline_tooltip(branch, kind, ident, *, wago_fetcher=None):
+def _fetch_inline_tooltip(branch, kind, ident, *, wago_fetcher=None, req=None):
     import requests
+    from botend.services.article_image_service import _get_request_proxies
 
-    for prefix in ("ptr-2/", "") if branch == "ptr" else ("",):
+    prefixes = {
+        "ptr": ("ptr-2/", ""),
+        "forever": ("forever/", "classic/"),
+        "classic": ("classic/",),
+    }.get(branch, ("",))
+    proxies = _get_request_proxies(req) if req is not None else None
+    options = {"timeout": (4, 10), "allow_redirects": False}
+    if proxies:
+        options["proxies"] = proxies
+    for prefix in prefixes:
         url = f"https://nether.wowhead.com/{prefix}tooltip/{kind}/{ident}?locale=enus"
         try:
-            response = requests.get(url, timeout=(4, 10), allow_redirects=False)
+            response = requests.get(url, **options)
             payload = response.json() if response.status_code == 200 else None
         except (requests.RequestException, ValueError):
             continue
         if isinstance(payload, dict):
             if data := _inline_tooltip_data(payload.get("name"), payload.get("icon"), payload.get("tooltip")):
                 return data
-    if kind == "spell":
+    if kind == "spell" and branch in {"retail", "ptr"}:
         return wago_fetcher(ident) if wago_fetcher is not None else _fetch_wago_inline_spell_tooltip(branch, ident)
     return None
 
@@ -1790,13 +1875,13 @@ def _fetch_wago_inline_spell_tooltip(branch, ident):
         return fetch(ident)
 
 
-def materialize_wowhead_inline_tooltips(soup, *, base_url="", branch="retail", stats=None, fetcher=None):
+def materialize_wowhead_inline_tooltips(soup, *, base_url="", branch="retail", stats=None, fetcher=None, req=None):
     """在抓取或重译时填入提示卡。普通 HTML 规范化只处理已有正文。"""
     from bs4 import Tag
     from django.conf import settings
     from botend.services.simc_benchmark_result_snapshot import _load, _lock, _write
 
-    if branch not in {"retail", "ptr"}:
+    if branch not in {"retail", "ptr", "forever", "classic"}:
         return
     base_url = base_url or _WOWHEAD_ORIGIN
     targets = _inline_tooltip_links(soup, base_url)
@@ -1809,13 +1894,19 @@ def materialize_wowhead_inline_tooltips(soup, *, base_url="", branch="retail", s
     cache_keys = {key: ":".join((branch, *key)) for key in keys}
     data = {key: cache[cache_key] for key, cache_key in cache_keys.items() if cache.get(cache_key)}
     missing = [key for key in keys if key not in data]
-    found = _local_inline_tooltips(branch, missing) if missing else {}
+    found = _local_inline_tooltips(branch, missing) if (missing and branch in {"retail", "ptr"}) else {}
     missing = [key for key in missing if key not in found]
     if missing and fetcher is not False:
-        with _wago_inline_spell_batch(branch) as wago_fetcher, ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
-            get = fetcher or partial(_fetch_inline_tooltip, wago_fetcher=wago_fetcher)
-            payloads = pool.map(lambda key: get(branch, *key), missing)
-            found.update((key, value) for key, value in zip(missing, payloads) if value)
+        if branch in {"retail", "ptr"}:
+            with _wago_inline_spell_batch(branch) as wago_fetcher, ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
+                get = fetcher or partial(_fetch_inline_tooltip, wago_fetcher=wago_fetcher, req=req)
+                payloads = pool.map(lambda key: get(branch, *key), missing)
+                found.update((key, value) for key, value in zip(missing, payloads) if value)
+        else:
+            with ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
+                get = fetcher or partial(_fetch_inline_tooltip, wago_fetcher=None, req=req)
+                payloads = pool.map(lambda key: get(branch, *key), missing)
+                found.update((key, value) for key, value in zip(missing, payloads) if value)
     if found:
         data.update(found)
         try:
@@ -1990,7 +2081,7 @@ def _normalize_wowhead_lists(root, stats):
                         item.append(child.extract())
                     continue
                 adjacent = (_significant_sibling(child, previous=direction) for direction in (False, True))
-                if re.fullmatch(r"[\s'\"‘’“”.,;:!?]+", child) or (
+                if re.fullmatch(r"[\s'\"‘’“”.,;:!?\-–—•]+", child) or (
                     re.fullmatch(_EFFECT_LABEL, child.strip(), re.I) and any(
                         getattr(node, "name", None) == "li" and re.match(_EFFECT_LABEL, node.get_text(" ", strip=True), re.I)
                         for node in adjacent
@@ -2111,7 +2202,7 @@ def _normalize_wowhead_paragraphs(root):
         wrap()
 
 
-def _normalize_wowhead_tree(soup, *, base_url="", entities=None, stats=None, tooltip_branch="", fetcher=None):
+def _normalize_wowhead_tree(soup, *, base_url="", entities=None, stats=None, tooltip_branch="", fetcher=None, req=None):
     from bs4 import NavigableString
 
     stats = Counter() if stats is None else stats
@@ -2164,7 +2255,9 @@ def _normalize_wowhead_tree(soup, *, base_url="", entities=None, stats=None, too
     _normalize_wowhead_lists(soup, stats)
     _normalize_wowhead_tables(soup, base_url, stats)
     if tooltip_branch:
-        materialize_wowhead_inline_tooltips(soup, branch=tooltip_branch, base_url=base_url, stats=stats, fetcher=fetcher)
+        materialize_wowhead_inline_tooltips(
+            soup, branch=tooltip_branch, base_url=base_url, stats=stats, fetcher=fetcher, req=req,
+        )
     _normalize_wowhead_inline_breaks(soup)
     _normalize_wowhead_paragraphs(soup)
     soup.smooth()

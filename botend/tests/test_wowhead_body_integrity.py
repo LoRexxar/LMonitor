@@ -60,9 +60,13 @@ class WowheadBodyIntegrityTests(SimpleTestCase):
 
     def test_article_image_sources_are_cdn_or_managed_only(self):
         approved = ['https://bnetcmsus-a.akamaihd.net/cms/a.jpg', 'https://wow.zamimg.com/b.jpg',
+                    'https://d176jfkp3gfyt8.cloudfront.net/original/1X/forum.png',
+                    'https://d2ertrwg9e34np.cloudfront.net/optimized/2X/forum.jpeg',
                     'https://oss.wowdaily.cn/portal/articles/wowhead/c.jpg']
         markup = (f'[img src={approved[0]}][img]{approved[1]}[/img][img src={approved[2]}]'
-                  '[img src=https://other.invalid/p.jpg][img src=http://wow.zamimg.com/d.jpg]After images.')
+                  f'[img src={approved[3]}][img src={approved[4]}]'
+                  '[url=https://other.invalid/p.jpg][img src=https://other.invalid/p.jpg][/url]'
+                  '[img src=http://wow.zamimg.com/d.jpg]After images.')
         source = f'<article><div id="body"></div><script>WH.markup.printHtml({json.dumps(markup)}, "body");</script><noscript>After images.</noscript></article>'
         body = BeautifulSoup(extract_structured_article(source, source='wowhead')[0]['html'], 'html.parser')
         self.assertEqual([img['src'] for img in body.select('img')], approved)

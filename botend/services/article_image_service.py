@@ -9,15 +9,24 @@ from django.conf import settings
 from utils.log import logger
 
 
+_WOWHEAD_ALLOWED_IMAGE_HOSTS = frozenset({
+    'wow.zamimg.com',
+    'bnetcmsus-a.akamaihd.net',
+    # Official Blizzard Discourse forum image CDNs quoted directly in Wowhead news.
+    'd176jfkp3gfyt8.cloudfront.net',
+    'd2ertrwg9e34np.cloudfront.net',
+})
+
+
 def wowhead_image_allowed(image_url, *, include_managed=False):
-    """Only the two source CDNs are fetchable. Managed objects are display-only."""
+    """Only approved Blizzard/Wowhead image CDNs are fetchable. Managed objects are display-only."""
     try:
         parsed = urlparse(image_url)
         if (parsed.scheme != 'https' or not parsed.hostname or
                 parsed.netloc.lower() not in {parsed.hostname, parsed.hostname + ':443'} or
                 re.search(r'[\s\\\x00-\x1f\x7f]', image_url)):
             return False
-        return (parsed.hostname in {'wow.zamimg.com', 'bnetcmsus-a.akamaihd.net'} or
+        return (parsed.hostname in _WOWHEAD_ALLOWED_IMAGE_HOSTS or
                 (include_managed and _is_managed_article_image_url(image_url)))
     except ValueError:
         return False
