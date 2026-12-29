@@ -3645,7 +3645,7 @@ function groupPlannerApls(select, preferred, verified=false) {
     toggle(false);
 }
 
-async function switchTalentBranch(select, restoring=false) {
+async function switchTalentBranch(select, restoring=false, changeProfile=false) {
     const option=select.selectedOptions[0];
     const ptr=option?.dataset.ptr==='1';
     const profile=document.getElementById('simc-sim-profile-select');
@@ -3660,19 +3660,33 @@ async function switchTalentBranch(select, restoring=false) {
     const manual=!option.dataset.switch && apl.dataset.manual==='1' ? apl.value : '';
     const query=new URLSearchParams({spec,apl:manual,match:id,use_ptr:ptr?'1':'0',backend:backend.value,
         profile:Number(profile.value)||0});
-    if (restoring) query.set('restore','1');
+    // 手切角色和回填只验当前角色，不能由配对结果反向切走。
+    const fixedProfile=restoring || changeProfile;
+    if (fixedProfile) query.set('restore','1');
     const panel=document.getElementById('simc-workbench-import-panel');
+    if (panel.dataset.matching) return;
     const wasInert=panel.inert;
     panel.dataset.matching='1';
     panel.inert=true;
+    syncSimcHomeSubmitState();
     note.textContent='正在匹配同服角色和循环…';
     try {
+        if (changeProfile) {
+            // 先等两份新候选就绪，保留重载前的手选循环 ID。
+            await onSimcProfileSelect();
+            if (!await loadSimcTalentStringCandidates(spec) || select.value!==id)
+                throw new Error('原天赋已不可用，请重新选择。');
+        }
+        const generation=simcProfileSwitchGeneration;
         const response=await fetch('/api/simc-talent-string-candidates/?'+query);
         const match=await response.json();
+        if (generation!==simcProfileSwitchGeneration || spec!==simcResolvedCanonicalSpec ||
+            previousProfile!==profile.value || backend.value!==query.get('backend')) return;
         if (!match.success && match.state!=='unavailable') throw new Error(match.error);
         if (!Array.from(profile.options).some(o=>o.value===String(match.profile)))
             throw new Error('当前列表没有对应角色，请重新加载专精。');
         if (profile.value!==String(match.profile)) {
+            if (fixedProfile) throw new Error('原角色无法匹配，请重新选择。');
             profile.value=match.profile;
             await onSimcProfileSelect();
             await loadSimcTalentStringCandidates(spec);
@@ -3703,8 +3717,13 @@ async function switchTalentBranch(select, restoring=false) {
         changes.push(empty ? apl.dataset.empty : !apl.value ? '有 '+available.length+' 个兼容循环，请手动选择' :
             manual===apl.value ? '已保留手选循环' : '已匹配同服循环');
         note.textContent=changes.join(' · ');
+        return Boolean(apl.value);
     } catch (e) {
-        select.value='';
+        if (fixedProfile) {
+            apl.value='';
+            apl.disabled=true;
+            apl.dataset.empty=e.message || '原组合无法验证，请重新选择天赋。';
+        } else select.value='';
         note.textContent=e.message || '切换失败，请重新选择。';
     } finally {
         delete panel.dataset.matching;
@@ -4757,7 +4776,13 @@ async function hydrateSimcRerunDependencies(form, taskId, specReady) {
             input.checked = params.extra_options.includes(input.value);
         });
     }
+    let valid=true;
+    if (form.talent_string_id && simcSelectedUsePtr()) {
+        document.getElementById('simc-sim-apl-list').dataset.manual='1';
+        valid=await switchTalentBranch(document.getElementById('simc-sim-talent-string'),true);
+    }
     releaseSimcRerunSubmitLock(lock, owner);
+    if (!valid) return showMessage('原角色、天赋和循环不兼容，请重新确认。','warning');
     showMessage(`已载入历史任务 #${taskId} 的配置；请确认或编辑后再发起模拟。`, 'success');
 }
 
@@ -4833,7 +4858,12 @@ function bindSimcWorkbenchSimulationControls() {
     const profileSelect = document.getElementById('simc-sim-profile-select');
     if (profileSelect && profileSelect.dataset.bound !== '1') {
         profileSelect.dataset.bound = '1';
-        profileSelect.addEventListener('change', () => onSimcProfileSelect().catch(error => showMessage(String(error.message || error), 'error')));
+        profileSelect.addEventListener('change', () => {
+            const retained=talentSelect?.value && talentSelect.selectedOptions[0]?.dataset.ptr==='1'
+                && simcSelectedUsePtr();
+            const update=retained ? switchTalentBranch(talentSelect,false,true) : onSimcProfileSelect();
+            update.catch(error => showMessage(String(error.message || error), 'error'));
+        });
     }
     const sourceInputs = document.querySelectorAll('input[name="simc-sim-player-source"]');
     sourceInputs.forEach(source => {

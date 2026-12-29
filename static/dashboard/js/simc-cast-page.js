@@ -205,17 +205,23 @@
             }
         }
         scenario(params);
-        for (const [k,v] of [['apl-list',state.apl],['talent-string',state.talent],['backend',state.backend]]) {
+        const verifyPtr=state.talent && source.type==='specified_spec' && simcSelectedUsePtr();
+        for (const [k,v] of [['talent-string',state.talent],['backend',state.backend],['apl-list',state.apl]]) {
             if (!v) continue;
             field(k).value = v;
+            if (verifyPtr && k==='apl-list' && !value(k)) continue; // 原循环下架也要过滤其余备选
             if (!value(k)) throw new Error(({ 'apl-list':'原循环','talent-string':'原天赋',backend:'原后端' })[k]+'已不可选，请重新确认配置。');
         }
         if (state.apl) {
             field('apl-list').dataset.manual='1';
             groupPlannerApls(field('apl-list'),state.apl);
         }
-        if (state.ptr && state.talent && source.type==='specified_spec')
-            await switchTalentBranch(field('talent-string'),true);
+        // 旧历史没有 ptr 字段，按实际回填的角色版本验证，不自动替换原循环。
+        if (verifyPtr) {
+            if (!state.apl) field('apl-list').value='';
+            if (!await switchTalentBranch(field('talent-string'),true))
+                throw new Error(field('apl-list').dataset.empty || '原循环不适用，请手选兼容循环。');
+        }
         if (active) el('config').open = true;
     }
     async function locked(fn) {
