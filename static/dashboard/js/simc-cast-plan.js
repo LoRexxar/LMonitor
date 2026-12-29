@@ -59,7 +59,7 @@
             if (!saved && spec) {
                 try { saved=JSON.parse(localStorage.getItem('simc.cast.v1.'+owner+'.plan.'+key)); } catch {}
             }
-            steps = saved?.steps.slice() || []; history = [];
+            steps = Array.isArray(saved?.steps) ? saved.steps.slice(0,40) : []; history = [];
             el('end').value = saved?.mode === 'only' ? 'only' : 'opener';
             el('search').value = '';
             notice(''); rule(); load();
@@ -111,6 +111,11 @@
         storePlan();
         render(index, focus);
         notice(msg);
+        if (matchMedia('(max-width:700px)').matches) {
+            const row=el('list').children[index];
+            if (row && (row.getBoundingClientRect().bottom > innerHeight - 85 || row.getBoundingClientRect().top < 80))
+                row.scrollIntoView({block:'center'});
+        }
     }
     function insert(step, at=steps.length) {
         const next = steps.slice();

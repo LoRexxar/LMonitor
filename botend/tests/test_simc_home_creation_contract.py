@@ -221,6 +221,20 @@ class SimcHomeCreationResourceContractTests(TestCase):
         query = dict(spec='warrior_fury', use_ptr=1, backend=backend.pk, match=talent.pk)
         self.assertEqual(self.client.get(url, query).json(),
                          dict(success=True, profile=profile.pk, apl=apl.pk))
+        preset = self._apl('预设', source=SimcApl.SOURCE_PTR_PREPARED, sync_version=backend.current_version)
+        profile.source = SimcProfile.SOURCE_PTR_PREPARED
+        profile.sync_version = backend.current_version
+        profile.save()
+        talent.default_apl_id = preset.pk
+        talent.save()
+        self.assertEqual(preset.content_for_talent(talent.talent), preset.content)
+        self.assertFalse(self.client.get(url, query).json()['success'])
+        preset.validation_diagnostics = [dict(code=SimcApl.PTR_HERO_COVERAGE,
+            verified_talent_hashes=[hashlib.sha256(b'SHARED').hexdigest()])]
+        preset.save()
+        self.assertEqual(self.client.get(url, query).json()['apl'], preset.pk)
+        keep = dict(query, profile=profile.pk, apl=apl.pk)
+        self.assertEqual(self.client.get(url, keep).json()['apl'], apl.pk)
         for change in (dict(is_active=False), dict(system_key='scene:test'), dict(owner_user_id=self.user.pk+1)):
             SimcTalentString.objects.filter(pk=talent.pk).update(**change)
             self.assertFalse(self.client.get(url, query).json()['success'])

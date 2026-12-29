@@ -2320,24 +2320,38 @@ def _match_planner_talent(request, rows, spec, ptr):
     apl = next((item for item in allowed if item['id'] == talent.default_apl_id), None)
     if ptr and talent.default_apl_id and not apl and (talent.system_key or '').startswith(talent.PTR_PREPARED_PREFIX):
         return JsonResponse({'success': False, 'error': '该 PTR 预设的原循环已不可选，请更换天赋。'})
+    selectable = {item['id'] for item in allowed}
+    requested = request.GET.get('apl', '')
+    manual = next((pk for pk in selectable if str(pk) == requested), None)
     prepared = bool(apl and apl['source'] == SimcApl.SOURCE_PTR_PREPARED)
     choices = sorted((p for p in profiles if not p.is_ptr_reference), key=lambda p: (
-        (p.source == SimcProfile.SOURCE_PTR_PREPARED) != prepared, p.pk != current, p.user_id is not None, p.pk))
+        p.pk != current, (p.source == SimcProfile.SOURCE_PTR_PREPARED) != prepared, p.user_id is not None, p.pk))
     for profile in choices:
-        if prepared and profile.source != SimcProfile.SOURCE_PTR_PREPARED:
-            continue
+        preset = profile.source == SimcProfile.SOURCE_PTR_PREPARED
         try:
             default, template = _resolve_home_creation_defaults(
-                spec, cls, request.user.id, use_ptr=ptr, prepared=profile.source == SimcProfile.SOURCE_PTR_PREPARED,
-                explicit_choice=True)
-            apl_id = apl['id'] if apl else (default.pk if default else None)
-            if apl_id:
-                _load_resources(request.user.id, profile.pk, template.pk, apl_id, backend_id, talent_string_id=pk)
-            elif profile.source == SimcProfile.SOURCE_PTR_PREPARED:
-                continue
-        except (TaskCreationError, ValueError):
+                spec, cls, request.user.id, use_ptr=ptr, prepared=preset, explicit_choice=True)
+        except ValueError:
             continue
-        return JsonResponse({'success': True, 'profile': profile.pk, 'apl': apl_id})
+        # 只在原角色上优先保留手选。不能用预设的通用回退文本冒充逐码验证。
+        candidates = [manual] if manual and profile.pk == current else []
+        if not prepared or preset:
+            candidates.append(apl['id'] if apl else (default.pk if default else None))
+        for apl_id in dict.fromkeys(candidates):
+            if not apl_id:
+                if preset:
+                    continue
+            elif apl_id not in selectable:
+                continue
+            else:
+                try:
+                    resources = _load_resources(request.user.id, profile.pk, template.pk, apl_id, backend_id,
+                                                talent_string_id=pk)
+                    from botend.services.simc_task_service import check_planner_coverage
+                    check_planner_coverage(resources[0], profile, resources[2], talent)
+                except (TaskCreationError, ValueError):
+                    continue
+            return JsonResponse({'success': True, 'profile': profile.pk, 'apl': apl_id})
     return JsonResponse({'success': False, 'error': '找不到与该天赋及后端兼容的同服角色和循环，请更换配置。'})
 
 

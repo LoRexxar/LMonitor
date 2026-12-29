@@ -3427,6 +3427,7 @@ function renderSimcBattlenetLoadState(state, message = '') {
 function clearSimcResolvedResources() {
     simcAplCandidateGeneration += 1;
     simcTalentCandidateRequest?.controller.abort();
+    clearSimcBranchLabel();
     simcTalentCandidateRequest = null;
     simcTalentCandidateGeneration += 1;
     simcSourceResolutionAbortController?.abort();
@@ -3530,6 +3531,7 @@ async function loadSimcTalentStringCandidates(spec, { force = false } = {}) {
     simcTalentCandidateRequest = request;
     const isCurrent = () => generation === simcTalentCandidateGeneration
         && !controller.signal.aborted && spec === simcResolvedCanonicalSpec && prepared === simcSelectedUsePtr();
+    clearSimcBranchLabel();
     const previousTalent = select.value;
     select.disabled = true;
     select.innerHTML = '<option value="">加载天赋字符串中…</option>';
@@ -3589,6 +3591,31 @@ async function loadSimcTalentStringCandidates(spec, { force = false } = {}) {
     return request.promise;
 }
 
+function clearSimcBranchLabel() {
+    for (const id of ['simc-sim-target-branch','simc-branch-note']) {
+        const node = document.getElementById(id);
+        if (node) node.textContent = '';
+    }
+}
+
+function groupPlannerApls(select, preferred, verified=false) {
+    if (!window.SimcCastPage?.active || !select.options.length) return;
+    const selected = select.value;
+    const groups = new Map();
+    const prompt = [];
+    for (const option of Array.from(select.options)) {
+        if (!option.value) { prompt.push(option); continue; }
+        const source = option.dataset.source || '其他';
+        const label = option.value === String(preferred) ? (verified ? '当前匹配 · ' : '当前选择 · ') + source : source;
+        if (!groups.has(label)) groups.set(label, Object.assign(document.createElement('optgroup'), {label}));
+        groups.get(label).append(option);
+    }
+    const ordered = Array.from(groups.values()).sort((a,b) =>
+        Number(b.label.startsWith('当前')) - Number(a.label.startsWith('当前')));
+    select.replaceChildren(...prompt, ...ordered);
+    select.value = selected;
+}
+
 async function switchTalentBranch(select) {
     const option=select.selectedOptions[0];
     const ptr=option?.dataset.ptr==='1';
@@ -3600,9 +3627,12 @@ async function switchTalentBranch(select) {
     if (document.querySelector('[name="simc-sim-player-source"]:checked')?.value!=='specified_spec') return;
     const id=select.value.replace('switch:','');
     const spec=simcResolvedCanonicalSpec;
-    const query=new URLSearchParams({spec,match:id,use_ptr:ptr?'1':'0',backend:backend.value,
+    const previousProfile=profile.value;
+    const manual=!option.dataset.switch && apl.dataset.manual==='1' ? apl.value : '';
+    const query=new URLSearchParams({spec,apl:manual,match:id,use_ptr:ptr?'1':'0',backend:backend.value,
         profile:Number(profile.value)||0});
     const panel=document.getElementById('simc-workbench-import-panel');
+    panel.dataset.matching='1';
     panel.inert=true;
     note.textContent='正在匹配同服角色和循环…';
     try {
@@ -3622,13 +3652,23 @@ async function switchTalentBranch(select) {
         if (match.apl) {
             apl.value=match.apl;
             if (!apl.value) throw new Error('原循环已不可用，请重新选择。');
+        } else {
+            apl.value='';
         }
-        note.textContent=apl.value ? '已匹配同服角色与循环' : '已切换角色，请手动选择循环';
+        apl.dataset.manual=manual && manual===apl.value ? '1':'0';
+        groupPlannerApls(apl,apl.value,true);
+        const changes=[];
+        if (previousProfile!==profile.value) changes.push('角色和装备已切换至 '+profile.selectedOptions[0].text);
+        if (manual && manual!==apl.value) changes.push('原循环不适用');
+        changes.push(!apl.value ? '请手动选择循环' : manual===apl.value ? '已保留手选循环' : '已匹配同服循环');
+        note.textContent=changes.join(' · ');
     } catch (e) {
         select.value='';
         note.textContent=e.message || '切换失败，请重新选择。';
     } finally {
+        delete panel.dataset.matching;
         panel.inert=false;
+        window.SimcCastPage?.matched?.();
         syncSimcHomeSubmitState();
         window.SimcCastPage?.summary();
     }
@@ -3737,6 +3777,7 @@ async function loadSimcAplCandidates(spec, control = null) {
     const generation = ++simcAplCandidateGeneration;
     const usePtr = simcSelectedUsePtr();
     delete container.dataset.empty;
+    delete container.dataset.manual;
     simcResolvedBaseTemplateId = 0;
     container.disabled = true;
     syncSimcHomeSubmitState();
@@ -3778,7 +3819,7 @@ async function loadSimcAplCandidates(spec, control = null) {
                 simc_upstream_ptr: 'SimC PTR', ptr_prepared: 'PTR 预设',
             }[row.source] || '系统维护');
             const label = name + ' · ' + source + ' #' + row.id;
-            return `<option value="${Number(row.id) || ''}" ${String(row.id) === selectedAplId ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+            return `<option data-source="${escapeHtml(source)}" value="${Number(row.id) || ''}" ${String(row.id) === selectedAplId ? 'selected' : ''}>${escapeHtml(label)}</option>`;
         }).join('') : '<option value="">当前 Profile 专精没有可选 APL</option>';
         if (manual && !rows.length) {
             container.dataset.empty = (usePtr ? 'PTR' : '正式服') + '暂无可用 APL，请切换角色或专精';
@@ -3788,6 +3829,7 @@ async function loadSimcAplCandidates(spec, control = null) {
             container.value = selectedAplId;
         }
         container.disabled = rows.length === 0;
+        groupPlannerApls(container,selectedAplId);
         window.SimcCastPlan?.bind(spec, usePtr);
         syncSimcHomeSubmitState();
     } catch (error) {
@@ -4737,7 +4779,9 @@ function bindSimcWorkbenchSimulationControls() {
         spec.addEventListener('change', () => onSimcTargetSpecChange().catch(error => showMessage(String(error.message || error), 'error')));
     }
     const talentSelect = document.getElementById('simc-sim-talent-string');
-    document.getElementById('simc-sim-apl-list')?.addEventListener('change',()=>{
+    document.getElementById('simc-sim-apl-list')?.addEventListener('change',event=>{
+        event.target.dataset.manual='1';
+        groupPlannerApls(event.target,event.target.value);
         document.getElementById('simc-branch-note').textContent='';
     });
     talentSelect?.addEventListener('change',()=>switchTalentBranch(talentSelect));

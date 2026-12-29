@@ -1,9 +1,8 @@
 <section id="cast-tools" class="cp" data-history="{% if 'simc.history' in dashboard_permissions %}1{% endif %}">
   <div id="cast-editor" hidden>
-    <header class="cp-bar"><h3>编排技能</h3><small id="cast-source">请先选择角色与专精</small></header>
     <div class="cp-body">
       <section class="cp-col">
-        <div class="cp-bar"><strong>专精技能 <small id="cast-total"></small></strong><small>点击或拖入序列</small></div>
+        <div class="cp-bar"><strong>专精技能 <small id="cast-total"></small></strong><small id="cast-source"></small></div>
         <input type="search" id="cast-search" placeholder="搜索中文名或英文技能名" aria-label="搜索技能" autocomplete="off">
         <div id="cast-pool" class="cp-scroll"></div>
       </section>

@@ -35,7 +35,7 @@
     let started = false, restoring = false, posting = false, selected = 0, ids = [];
     const rounds = new Map();
     const loading = new Set();
-    const busy = () => restoring || posting;
+    const busy = () => restoring || posting || !!panel.dataset.matching;
     function status(text, bad=false) {
         el('status').textContent = text;
         el('status').classList.toggle('cp-error', bad);
@@ -54,6 +54,10 @@
     }
     function step(next, push=true) {
         if (!active || ![1,2,3].includes(next)) return;
+        if (panel.dataset.matching) {
+            message('正在匹配角色和循环，请稍候。');
+            return;
+        }
         message();
         if (next === 2 && !validate()) return;
         if (next===2) status('');
@@ -93,7 +97,7 @@
         return false;
     }
     function validate() {
-        if (blocked) return false;
+        if (blocked || panel.dataset.matching) return false;
         clearIssue();
         const source=capture().source;
         if (source.type==='specified_spec') {
@@ -142,7 +146,7 @@
         const source = type === 'specified_spec' ? {type, spec:value('spec'), profile:value('profile-select')} :
             type === 'simc_addon' ? {type, addon:value('addon-code')} :
             {type, realm:value('bnet-realm'), region:value('bnet-region'), character:value('bnet-character')};
-        return {source, ptr:simcSelectedUsePtr(), apl:value('apl-list'), talent:value('talent-string'), backend:value('backend'),
+        return {source, ptr:simcSelectedUsePtr(), apl:value('apl-list'), talent:field('talent-string').selectedOptions[0]?.dataset.switch ? '' : value('talent-string'), backend:value('backend'),
             params:currentSimcScenario(), plan:active ? SimcCastPlan.snapshot() : null};
     }
     function saveDraft() {
@@ -204,6 +208,10 @@
             if (!v) continue;
             field(k).value = v;
             if (!value(k)) throw new Error(({ 'apl-list':'原循环','talent-string':'原天赋',backend:'原后端' })[k]+'已不可选，请重新确认配置。');
+        }
+        if (state.apl) {
+            field('apl-list').dataset.manual='1';
+            groupPlannerApls(field('apl-list'),state.apl);
         }
         if (active) el('config').open = true;
     }
@@ -422,7 +430,8 @@
         if (started) return true;
         started = true;
         if (!active) {
-            el('entry')?.querySelector('a').addEventListener('click',()=>{
+            el('entry')?.querySelector('a').addEventListener('click',event=>{
+                if (panel.inert) { event.preventDefault(); return; }
                 write('phase',1);
                 const state = capture();
                 const prev = read('draft');
@@ -435,7 +444,7 @@
         }
         document.getElementById('openers').addEventListener('click',e=>{
             const btn=e.target.closest('[data-phase]');
-            if (btn && !busy()) step(Number(btn.dataset.phase));
+            if (btn && (!busy() || panel.dataset.matching)) step(Number(btn.dataset.phase));
         });
         window.addEventListener('popstate',event=>step(event.state?.owner===panel.dataset.castOwner ? event.state.phase : 1,false));
         for (const k of ['time','target-count']) field(k).addEventListener('input',syncSimcFightPresetFromInputs);
@@ -448,6 +457,9 @@
         el('launch').append(field('submit-btn'));
         field('mode').disabled = true;
         el('return').href += '&resume_cast=1';
+        el('return').addEventListener('click',event=>{
+            if (panel.inert) event.preventDefault();
+        });
         history.scrollRestoration = 'manual';
         el('rounds').addEventListener('click',e=>{
             const btn=e.target.closest('[data-round]');
@@ -514,5 +526,5 @@
         });
         return true;
     }
-    window.SimcCastPage={active, blocked, validate, busy, init, created, fromHistory, error, summary};
+    window.SimcCastPage={active, matched:()=>{ if(active) { message(); saveDraft(); } }, blocked, validate, busy, init, created, fromHistory, error, summary};
 })();

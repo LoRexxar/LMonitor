@@ -231,17 +231,35 @@ html[data-dashboard-theme=dark] #openers #cast-config label:has([data-simc-playe
 #openers #cast-launch>div {margin-right:auto}
 #openers .cp-notes {padding:9px 16px}
 #openers .cp-notes p {margin:4px 0}
-#openers #cast-editor>.cp-bar {padding:8px 16px}
 #openers .cp-body {padding:10px 16px}
-@media(min-width:701px){
- #openers .cp-col {height:clamp(234px,calc(100dvh - 590px),560px)}
+#openers .cp-col {grid-template-rows:34px 38px minmax(0,1fr);gap:5px}
+#cast-source {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:62%}
+#openers #cast-list .cp-step {padding:3px 10px;min-height:44px}
+#openers #cast-pool button {padding:4px 10px;min-height:46px}
+#openers #cast-list .cp-step button {min-height:36px;padding:2px}
+#openers #cast-editor .cp-icon {width:30px;height:30px}
+#openers #cast-tabs {position:sticky;top:0;z-index:5}
+@media(min-width:701px) {
+ #openers .cp-col {height:clamp(316px,calc(100dvh - 480px),680px)}
+ #openers .cp-notes {display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:18px;align-items:center}
+ #openers .cp-notes .cp-bar {grid-row:1/3;gap:10px}
+ #openers .cp-notes #cast-feedback {grid-column:1/-1}
  #openers .op-title h1 {font-size:24px}
 }
 @media(max-width:700px){
  #openers .cp-body {padding:5px 10px}
- #openers #cast-editor>.cp-bar small {max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
- #openers #cast-tools .cp-col:first-child {height:200px}
- #openers .cp-col+.cp-col {height:236px}
+ #openers #cast-pool {overscroll-behavior:auto}
+ #openers #cast-tools .cp-col:first-child {height:184px}
+ #openers #cast-tools .cp-col+.cp-col {display:block;height:auto}
+ #openers #cast-list {overflow:visible;scroll-margin-top:60px}
+ #openers #cast-list .cp-step {padding:2px 4px}
+ #openers #cast-list .cp-step button {min-height:42px}
+ #openers #cast-tools .cp-add {margin:3px 0 6px}
+ #openers #cast-pool {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(48px,auto)}
+ #openers #cast-pool button {padding:4px;gap:5px;font-size:13px}
+ #openers #cast-pool small {display:none}
+ #openers #cast-pool p {grid-column:1/-1;padding:12px}
+
 }
 
 #openers .cp-notes summary {font-size:13px;cursor:pointer;color:var(--op-blue,#2358bd)}
