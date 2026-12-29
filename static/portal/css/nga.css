@@ -15,11 +15,11 @@
 .nga-filters button:hover{background:var(--wd-accent-hover,#1d4ed8)}
 .nga-filters>a{padding:8px 10px;font-size:13px}
 .nga-shell :focus-visible{outline:2px solid var(--wd-accent,#2563eb);outline-offset:2px}
-.nga-meta{font-size:12px;color:var(--portal-text-muted);line-height:1.8;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.nga-meta{font-size:12px;color:var(--portal-text-muted);line-height:1.5;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .nga-badge{display:inline-block;color:var(--portal-text-secondary);background:var(--portal-surface-muted);border:1px solid var(--portal-border-subtle);border-radius:4px;padding:1px 7px;font-weight:500}
-.nga-card{background:var(--portal-surface-raised,#fff);border:1px solid var(--portal-border);border-radius:var(--wd-radius-lg,12px);padding:18px 24px;margin-top:12px;box-shadow:var(--wd-shadow-sm)}
+.nga-card{background:var(--portal-surface-raised,#fff);border:1px solid var(--portal-border);border-radius:var(--wd-radius-lg,12px);padding:14px 20px;margin-top:10px;box-shadow:var(--wd-shadow-sm)}
 .nga-card:hover{border-color:var(--portal-border-strong)}
-.nga-card h2{font-size:17px;font-weight:600;line-height:1.5;margin:6px 0}
+.nga-card h2{font-size:16px;font-weight:600;line-height:1.4;margin:2px 0}
 .nga-card h2 a{color:var(--portal-text)}
 .nga-card h2 a:hover{color:var(--wd-accent-ink,#1d4ed8)}
 .nga-thread>.nga-body,.nga-body-empty,.nga-thread-footer{grid-column:1/-1;min-width:0}
@@ -36,7 +36,7 @@
 .nga-batch-actions button:disabled{opacity:.6;cursor:wait}
 #nga-batch{scroll-margin-top:110px}
 #nga-batch:focus{outline:none}
-.nga-thread{display:grid;grid-template-columns:minmax(0,1fr) 90px;gap:16px;border-radius:0;margin-top:0;border-width:0 0 1px;border-color:var(--portal-border-subtle);box-shadow:none;padding:16px 20px}
+.nga-thread{display:grid;grid-template-columns:minmax(0,1fr) 90px;gap:12px;border-radius:0;margin-top:0;border-width:0 0 1px;border-color:var(--portal-border-subtle);box-shadow:none;padding:10px 16px}
 .nga-thread:last-child{border-bottom:0}
 .nga-thread-main{min-width:0;flex:1}
 .nga-thread h2{margin:0 0 4px;overflow-wrap:anywhere}
