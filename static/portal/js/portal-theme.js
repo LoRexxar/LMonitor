@@ -104,6 +104,9 @@
             grouped.get(key).push(item);
         });
 
+        // 仅复用后端按当前账号权限输出的入口，公共菜单数据不授予后台访问权。
+        const opener = nav.querySelector('[data-opener-link]');
+        const toolsKey = items.find(item => item.url === '/portal/simc-reference/')?.category || 'tools';
         nav.replaceChildren();
         categories.forEach((category) => {
             const key = String(category.key || '');
@@ -146,6 +149,7 @@
                 link.className = item.subheading ? 'portal-guide-child' : 'portal-quick-nav-link';
                 link.href = href;
                 const parsed = new URL(href, window.location.origin);
+                if (parsed.origin === window.location.origin && parsed.pathname === '/dashboard/openers/') return;
                 if (parsed.pathname === window.location.pathname && !parsed.hash) {
                     link.classList.add('is-active');
                     link.setAttribute('aria-current', 'page');
@@ -185,7 +189,9 @@
                 }
                 panel.appendChild(link);
             });
-            if (nav.dataset.simulationManagementUrl && groupItems.some((item) => item.url === '/portal/simc-reference/')) {
+            const simulationGroup = groupItems.some((item) => item.url === '/portal/simc-reference/');
+            if (key === toolsKey && opener) panel.appendChild(opener);
+            if (simulationGroup && nav.dataset.simulationManagementUrl) {
                 const manage = document.createElement('a');
                 manage.className = 'portal-nav-management';
                 manage.href = nav.dataset.simulationManagementUrl;

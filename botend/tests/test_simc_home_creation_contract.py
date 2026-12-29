@@ -159,6 +159,23 @@ class SimcHomeCreationResourceContractTests(TestCase):
         )
         return template, apl
 
+    def test_cast_plan_multiple_defaults_require_explicit_choice(self):
+        self.user.dashboard_user_groups.create(name='编排', permission_codes=['simc.workflow'])
+        template, upstream = self._task_resources()
+        url = '/api/simc-apl-candidates/?spec=warrior_fury&class_name=warrior'
+        opener = url + '&opener=1'
+        self.assertEqual(self.client.get(opener).json()['default_apl_id'], upstream.pk)
+        local = self._apl('维护', source=SimcApl.SOURCE_USER)
+        self._apl('他人', source=SimcApl.SOURCE_USER, is_system=False, owner_user_id=self.user.pk + 1)
+        self.assertEqual(self.client.get(url).status_code, 409)
+        data = self.client.get(opener).json()
+        self.assertIsNone(data['default_apl_id'])
+        self.assertEqual(data['default_template_id'], template.pk)
+        self.assertEqual({row['id'] for row in data['data']}, {upstream.pk, local.pk})
+        self.assertFalse(any(row['is_default'] for row in data['data']))
+        self._template('冲突', source=SimcContentTemplate.SOURCE_USER, owner_user_id=self.user.pk)
+        self.assertEqual(self.client.get(opener).status_code, 409)
+
     def test_cast_plan_refuses_ambiguous_opener_and_preserves_precombat(self):
         from botend.services.simc_cast_plan import compile_plan
         plan = dict(mode='opener', steps=[{'skill': 'bloodthirst'}])
@@ -251,6 +268,7 @@ class SimcHomeCreationResourceContractTests(TestCase):
         template, apl = self._task_resources()
         backend = execution_backend()
         opened = self.client.get(page)
+        self.assertContains(opened, 'data-opener-link', count=1)
         self.assertContains(opened, 'id="cast-editor"')
         self.assertTemplateUsed(opened, 'dashboard/index.html')
         self.assertContains(opened, 'id="sidebar"', count=1)

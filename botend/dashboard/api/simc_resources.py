@@ -195,7 +195,7 @@ def _list_selectable_apl_for_spec(spec_key='', class_name='', spec='', owner_use
     if class_name:
         qs = qs.filter(models.Q(class_name='') | models.Q(class_name=class_name))
     rows = []
-    for item in qs.only('id', 'name', 'source', 'spec', 'class_name').annotate(
+    for item in qs.only('id', 'name', 'source', 'spec', 'class_name', 'is_system').annotate(
         display_content_length=Length('content'),
     ).order_by('source', 'name', 'id')[:50]:
         rows.append({
@@ -203,6 +203,7 @@ def _list_selectable_apl_for_spec(spec_key='', class_name='', spec='', owner_use
             'name': item.name or item.spec,
             'source': item.source,
             'use_ptr': item.source in SimcApl.PTR_SOURCES,
+            'is_system': item.is_system,
             'spec': item.spec,
             'class_name': item.class_name,
             'content_length': item.display_content_length,
@@ -225,8 +226,9 @@ def _accessible_simc_profile_q(user):
     )
 
 
-def _resolve_home_creation_defaults(spec_key, class_name='', owner_user_id=None, *, use_ptr=False, prepared=False):
-    """Resolve the one explicit system APL and base template for the home flow."""
+def _resolve_home_creation_defaults(spec_key, class_name='', owner_user_id=None, *, use_ptr=False, prepared=False,
+                                    explicit_choice=False):
+    """起手页可在多份默认 APL 时等待手选，基础模板仍须唯一。"""
     default_apls = SimcApl.objects.filter(
         is_active=True, is_selectable=True, is_system=True,
         owner_user_id__isnull=True, spec=spec_key,
@@ -236,9 +238,9 @@ def _resolve_home_creation_defaults(spec_key, class_name='', owner_user_id=None,
     selected = default_apls.filter(source=SimcApl.SOURCE_PTR_PREPARED)
     default_apls = selected if prepared and use_ptr and selected.exists() else _system_apls_for_branch(default_apls, use_ptr)
     apl_count = default_apls.count()
-    if apl_count != 1:
+    if apl_count != 1 and not (explicit_choice and apl_count > 1):
         raise ValueError(f'专精 {spec_key} 需要且只能有一个系统默认 APL，当前为 {apl_count} 个')
-    default_apl = default_apls.only('id').get()
+    default_apl = default_apls.only('id').get() if apl_count == 1 else None
 
     templates = SimcContentTemplate.objects.filter(
         is_active=True, is_selectable=True,
@@ -1765,14 +1767,16 @@ class SimcAplCandidatesAPIView(DashboardPermissionRequiredMixin, View):
             default_apl, default_template = _resolve_home_creation_defaults(
                 spec_key, class_name=class_token, owner_user_id=request.user.id,
                 use_ptr=use_ptr, prepared=request.GET.get('prepared') == '1',
+                explicit_choice=request.GET.get('opener') == '1',
             )
+            default_id = default_apl.pk if default_apl else None
             for row in data:
-                row['is_default'] = row['id'] == default_apl.id
+                row['is_default'] = row['id'] == default_id
                 row['spec_label'] = _simc_spec_label(row.get('spec'), row.get('class_name'))
             return JsonResponse({
                 'success': True,
                 'data': data,
-                'default_apl_id': default_apl.id,
+                'default_apl_id': default_id,
                 'default_template_id': default_template.id,
             })
         except ValueError as e:

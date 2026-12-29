@@ -3674,6 +3674,8 @@ async function loadSimcAplCandidates(spec, control = null) {
         && spec === simcResolvedCanonicalSpec && prepared === simcSelectedPreparedProfile();
     try {
         const query = new URLSearchParams({ spec });
+        const opener = window.SimcCastPage?.active;
+        if (opener) query.set('opener', '1');
         container.dataset.prepared = prepared ? '1' : '0';
         if (prepared) {
             query.set('use_ptr', '1');
@@ -3689,18 +3691,28 @@ async function loadSimcAplCandidates(spec, control = null) {
         const rows = Array.isArray(payload.data) ? payload.data : [];
         simcResolvedBaseTemplateId = Number(payload.default_template_id) || 0;
         const defaults = rows.filter(row => row.is_default === true);
-        if (defaults.length !== 1 || !simcResolvedBaseTemplateId) throw new Error('后端未返回唯一默认 APL 和基础模板');
+        const manual = opener && payload.default_apl_id === null && defaults.length === 0;
+        if ((!manual && defaults.length !== 1) || !simcResolvedBaseTemplateId) throw new Error('后端未返回唯一默认 APL 和基础模板');
         const selectedAplId = rows.some(row => String(row.id) === simcPendingAplId)
             ? simcPendingAplId
-            : String(defaults[0].id);
+            : manual ? '' : String(defaults[0].id);
         simcPendingAplId = '';
         container.innerHTML = rows.length ? rows.map(row => {
             const name = row.name || `APL #${row.id}`;
-            const label = ['simc_upstream', 'simc_builtin'].includes(row.source)
+            const source = !row.is_system ? '个人' : ({
+                simc_upstream: 'SimC 正式服', simc_builtin: 'SimC 内置',
+                simc_upstream_ptr: 'SimC PTR', ptr_prepared: 'PTR 预设',
+            }[row.source] || '系统维护');
+            const label = opener ? name + ' · ' + source + ' #' + row.id
+                : ['simc_upstream', 'simc_builtin'].includes(row.source)
                 ? `${name} · SimC`
                 : name;
             return `<option value="${Number(row.id) || ''}" ${String(row.id) === selectedAplId ? 'selected' : ''}>${escapeHtml(label)}</option>`;
         }).join('') : '<option value="">当前 Profile 专精没有可选 APL</option>';
+        if (manual) {
+            container.add(new Option('多个默认循环，请选择 APL', '', false, !selectedAplId), 0);
+            container.value = selectedAplId;
+        }
         container.disabled = rows.length === 0;
         window.SimcCastPlan?.bind(spec, prepared);
         syncSimcHomeSubmitState();

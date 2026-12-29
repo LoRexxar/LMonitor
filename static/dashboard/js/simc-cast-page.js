@@ -82,7 +82,7 @@
         if (!active) return;
         el('conditions').textContent=value('time')+' 秒 · '+value('target-count')+' 目标 · '+label('fight-style');
         el('base').disabled=blocked || busy() || simcHomeSubmissionPending;
-        el('source').textContent = value('apl-list') ? label('apl-list') : '选择角色后加载专精技能';
+        el('source').textContent = value('apl-list') || !field('apl-list').disabled ? label('apl-list') : '选择角色后加载专精技能';
         el('context').textContent = [label('spec'), label('profile-select'), label('talent-string')].filter(Boolean).join(' · ');
         el('scenario').textContent = value('time')+' 秒 · '+value('target-count')+' 目标 · '+el('end').selectedOptions[0].text;
         field('submit-btn').textContent = simcHomeSubmissionPending || posting ? '正在提交…' : ids.length ? '按当前编排再跑' : '模拟这套序列';
