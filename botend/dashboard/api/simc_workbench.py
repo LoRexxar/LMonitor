@@ -1159,6 +1159,16 @@ class SimcWorkbenchAPIView(View):
                         'profile_id', 'profile_name', 'profile_version_id', 'apl_name', 'apl_version_id',
                         'talent_string_id', 'talent_version_id', 'cast_labels', 'simulation_params',
                     )}
+                    from botend.services.simc_cast_plan import pool
+                    result['cast_spec'] = canonical_simc_profile_key(
+                        profile_payload.get('spec') or getattr(task.profile, 'spec', ''),
+                        getattr(task.profile, 'class_name', ''))
+                    result['skills'] = pool(result['cast_spec'], row['use_ptr'], display=True) if report_artifact and result['cast_spec'] else []
+                    result['template_version_id'] = task.template_version_id
+                    result['backend_id'] = task.backend_id
+                    result['apl_id'] = task.apl_id
+                    result['engine'] = [(report_summary or {}).get(k) for k in ('simc_version', 'game_build')]
+                    result['engine'].append((latest_run.result_summary or {}).get('scene_sha256') if latest_run else None)
                     result['result_summary'] = {'dps': (row['result_summary'] or {}).get('dps')}
                     result['report_summary'] = {
                         key: (report_summary or {}).get(key) for key in ('dps', 'sample_sequence')

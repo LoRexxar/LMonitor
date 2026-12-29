@@ -54,6 +54,9 @@
                             <span class="portal-nav-item-icon"><svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-chart"></use></svg></span>
                             <span class="portal-nav-item-copy"><strong>模拟专题</strong><small>查看全部装备模拟与历期结果</small></span>
                         </a>
+                        {% if 'simc.workflow' in dashboard_permissions %}
+                        <a href="/dashboard/openers/" class="portal-nav-management" {% if cast_page %}aria-current="page"{% endif %}>起手调试</a>
+                        {% endif %}
                         {% if management_url %}<a class="portal-nav-management" href="{{ management_url }}">模拟数据管理</a>{% endif %}
                     </div>
                 </details>

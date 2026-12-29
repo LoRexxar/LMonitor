@@ -397,8 +397,10 @@ class SimcComposer:
         final_content = self._render_template(base_template_content, request_data)
         if '_cast_plan' in request_data:
             roots = re.findall(r'(?im)^[ \t]*actions\s*=\s*(.*)$', final_content)
-            expected_root = next(line[8:] for line in actions.splitlines() if line.startswith('actions='))
-            if ([root.rstrip() for root in roots] != [expected_root.rstrip()] or 'call_action_list,name=lm_cast_01,' not in final_content
+            baseline = request_data['_cast_plan']['mode'] == 'default'
+            expected = re.findall(r'(?im)^[ \t]*actions\s*=\s*(.*)$', actions)
+            if (len(expected) != 1 or [root.rstrip() for root in roots] != [expected[0].rstrip()]
+                    or (not baseline and 'call_action_list,name=lm_cast_01,' not in final_content)
                     or re.search(r'(?im)^\s*(?:default_actions|modify_action|skip_actions)\s*=', final_content)):
                 return None, None, '模板与施法序列冲突，请更换模板'
             final_content = 'strict_parsing=1\nfixed_time=1\n' + final_content

@@ -244,12 +244,14 @@ class SimcHomeCreationResourceContractTests(TestCase):
 
     def test_sequence_page_private_results_and_identical_rerun(self):
         from botend.tests.simc_api_worker_fixtures import execution_backend
-        page = '/dashboard/?section=simc-workflow&cast=1'
+        page = '/dashboard/openers/'
+        self.assertEqual(self.client.get('/dashboard/?section=simc-workflow&cast=1').url, page)
         self.assertEqual(self.client.get(page).status_code, 403)
         self.user.dashboard_user_groups.create(name='编排', permission_codes=['simc.workflow'])
         template, apl = self._task_resources()
         backend = execution_backend()
         self.assertContains(self.client.get(page), 'id="cast-editor"')
+        self.assertNotContains(self.client.get(page), 'id="simc-workbench"')
         normal = self.client.get('/dashboard/?section=simc-workflow')
         self.assertContains(normal, 'id="cast-entry"')
         self.assertNotContains(normal, 'id="cast-editor"')
@@ -263,6 +265,14 @@ class SimcHomeCreationResourceContractTests(TestCase):
             res = self.client.post(api, data=body, content_type='application/json').json()
             self.assertTrue(res['success'], res)
             return SimcTask.objects.get(pk=res['data']['id'])
+        from botend.services.simc_cast_plan import compile_plan
+        original = 'actions=bloodthirst,if=rage<80'
+        default = {'mode': 'default', 'steps': []}
+        self.assertEqual(compile_plan(default, original), original)
+        with self.assertRaises(ValueError):
+            compile_plan(dict(default, steps=plan['steps']), original)
+        baseline = submit(dict(payload, cast_plan=default))
+        self.assertEqual(baseline.simulation_params['vary_combat_length'], 0)
         first = submit(dict(payload, cast_plan=plan))
         endpoint = f'/api/simc-workbench/tasks/{first.pk}/?cast_result=1'
         self.assertEqual(self.client.get(endpoint).status_code, 403)
@@ -279,6 +289,7 @@ class SimcHomeCreationResourceContractTests(TestCase):
         stranger.dashboard_user_groups.create(name='独立历史', permission_codes=['simc.history'])
         self.client.force_login(stranger)
         self.assertEqual(self.client.get(endpoint).status_code, 404)
+        self.assertEqual(self.client.get(f'/api/simc-workbench/tasks/{baseline.pk}/?cast_result=1').status_code, 404)
         self.assertEqual(self.client.get(endpoint.replace('cast_result', 'rerun_form')).status_code, 404)
         run = first.simulation_runs.create(sequence=1)
         artifact = first.artifacts.create(run=run, artifact_type='html_report', file_path='private.html')

@@ -26,9 +26,11 @@
     }
     function error(e) {
         status(e.message || String(e), true);
+        el('status').scrollIntoView({block:'center'});
     }
     function summary() {
         if (!active) return;
+        el('base').disabled=busy() || simcHomeSubmissionPending;
         el('source').textContent = value('apl-list') ? label('apl-list') : '选择角色后加载专精技能';
         el('context').textContent = [label('spec'), label('profile-select'), label('talent-string')].filter(Boolean).join(' · ');
         el('scenario').textContent = value('time')+' 秒 · '+value('target-count')+' 目标 · '+el('end').selectedOptions[0].text;
@@ -133,8 +135,92 @@
     const score = n => n == null ? '—' : Number(n).toLocaleString('zh-CN',{maximumFractionDigits:1});
     function describe(row) {
         const s = row.simulation_params;
-        return [row.use_ptr ? 'PTR' : '正式服',s.cast_plan.mode === 'only' ? '仅观察' : '起手接循环',
-            s.cast_plan.steps.length+' 步',(s.max_time ?? s.time)+' 秒',s.desired_targets+' 目标'].join(' · ');
+        return [row.use_ptr ? 'PTR' : '正式服',s.cast_plan.mode === 'default' ? '默认 APL' : s.cast_plan.mode === 'only' ? '仅观察' : '起手接循环',
+            ...(s.cast_plan.mode==='default'?[]:[s.cast_plan.steps.length+' 步']),(s.max_time ?? s.time)+' 秒',s.desired_targets+' 目标'].join(' · ');
+    }
+    let pinned = Number(read('pin')), limit = 8;
+    const sample = row => row.report_summary?.sample_sequence || [];
+    const planOf = row => row.simulation_params.cast_plan;
+    function sequence(row, planned=false) {
+        const pool = new Map(row.skills.map(s=>[s.skill,s]));
+        const item = (step,time='') => {
+            const def = pool.get(step.skill);
+            return {key:step.skill || 'wait:'+step.wait, skill:step.skill, time,
+                name:step.wait ? '等待 '+step.wait/1000+' 秒' : def?.name || row.cast_labels[step.skill] || step.skill,
+                icon:def?.icon};
+        };
+        if (planned) return planOf(row).steps.map(step=>item(step));
+        const out=[];
+        for (const event of sample(row)) {
+            const list=event.action_list_en || event.action_list;
+            const match=/^lm_cast_(\d+)$/.exec(list);
+            const step=match && planOf(row).steps[Number(match[1])-1];
+            const skill=event.action_en || event.action;
+            if (step?.wait) out.push(item(step,event.time));
+            else if (list!=='precombat' && /^\d+:/.test(event.time) && pool.has(skill)
+                && !/^(auto_attack|auto_shot|summon_pet|use_item|use_items|potion|pet|wait|snapshot_stats|variable|flask|food)$/.test(skill)) {
+                out.push(item({skill},event.time));
+            }
+        }
+        return out;
+    }
+    function badge(x) {
+        if (!x) return '<span class="op-missing">无此步</span>';
+        return '<span class="op-event"><span class="cp-icon">'+esc(x.name[0])+
+            (x.icon?'<img alt="" src="'+esc(x.icon)+'">':'')+'</span><span>'+esc(x.name)+
+            '<small>'+esc(x.time)+'</small></span></span>';
+    }
+    function difference(title,x,y) {
+        const n=Math.max(x.length,y.length);
+        let i=0;
+        while (i<n && x[i]?.key===y[i]?.key) i++;
+        const at=i===n ? 0 : i;
+        let html='<h4>'+title+' · '+(i===n?'顺序相同（'+n+' 步）':'第 '+(i+1)+' 步首次不同')+'</h4>';
+        for(let j=Math.max(0,at-1); j<Math.min(at+2,n); j++) {
+            html+='<div class="op-pair '+(i===j?'op-hit':'')+'"><b>'+(j+1)+'</b>'+badge(x[j])+badge(y[j])+'</div>';
+        }
+        return html;
+    }
+    function settings(row) {
+        const {cast_plan,...params}=row.simulation_params;
+        return {角色:row.profile_id,装备版本:row.profile_version_id,天赋:row.talent_string_id,
+            天赋版本:row.talent_version_id,循环版本:row.apl_version_id,模板版本:row.template_version_id,
+            服务器:row.use_ptr,后端:row.backend_id,内核:row.engine,结束方式:cast_plan.mode==='only'?'停手':'循环',...params};
+    }
+    function changedSettings(left,right) {
+        const a=settings(left), b=settings(right);
+        return [...new Set([...Object.keys(a),...Object.keys(b)])].filter(k=>JSON.stringify(a[k])!==JSON.stringify(b[k]));
+    }
+    function vsBase(row) {
+        const base=rounds.get(pinned);
+        if (!row || row.id===pinned || !(dps(base)>0) || dps(row)==null) return '';
+        if (changedSettings(base,row).length) return '<small>参数不同</small>';
+        const diff=dps(row)-dps(base);
+        return '<small>相对 A　'+(diff>0?'+':'')+score(diff)+' · '+(100*diff/dps(base)).toFixed(2)+'%</small>';
+    }
+    function comparison(left,right) {
+        if (!left || left.id===right.id || dps(right)==null || !(dps(left)>0)) return '';
+        const keys=changedSettings(left,right);
+        const names={max_time:'时长',desired_targets:'目标数',raid_buffs:'团队增益',use_class_raid_buff:'职业增益',fight_style:'模型',profile_overrides:'装备覆盖'};
+        const x=sequence(left), y=sequence(right);
+        const diff=dps(right)-dps(left);
+        return '<div class="op-comparison"><div class="op-pair"><span></span><strong>A · 基准 #'+left.id+'</strong><strong>B · 本轮 #'+right.id+'</strong></div>'+
+            (planOf(left).steps.length && planOf(right).steps.length ? difference('冻结计划',sequence(left,true),sequence(right,true)):'')+
+            (x.length && y.length ? difference('代表轮实放',x,y):'<p>缺少可识别的代表轮动作，无法比较实放。</p>')+
+            '<p>按可识别动作对齐，时间仅供参考。单轮差异可能来自随机触发。</p>'+
+            '<div class="op-score">整场平均 DPS　'+score(dps(left))+' → '+score(dps(right))+
+            (keys.length ? '<p>配置不同，仅并列展示 · '+esc(keys.map(k=>names[k]||k).join('、'))+'</p>' :
+                '　<strong>'+(diff>0?'+':'')+score(diff)+'（'+(diff>0?'+':'')+(100*diff/dps(left)).toFixed(2)+'%）</strong>')+
+            '</div></div>';
+    }
+    function preview(row) {
+        if (row.status!==2) return '';
+        const events=sequence(row), items=events.filter(x=>x.skill).slice(0,40);
+        const canLoad=planOf(row).mode==='default' && items.length;
+        return '<div class="op-sample"><div class="cp-bar"><strong>代表轮 · 实际起手</strong>'+
+            (canLoad ? '<label>取前 <input id="cast-limit" type="number" min="1" max="'+items.length+'" value="'+Math.min(limit,items.length)+'"> 步</label><button data-act="load">装入草稿</button>':'')+
+            '</div><div class="op-strip">'+events.slice(0,40).map((x,i)=>'<div><small>'+(i+1)+'</small>'+badge(x)+'</div>').join('')+
+            '</div><p>'+(events.length?'展示前 '+Math.min(40,events.length)+' 步，省略 '+(sample(row).length-events.length)+' 条战前、自动攻击、控制或池外记录。仅取技能顺序，不复制时间或条件。':'暂无可识别的实放记录。')+'</p></div>';
     }
     function draw(changed) {
         const list = el('rounds');
@@ -143,14 +229,15 @@
             const progress = row?.progress == null || [2,3,5].includes(row.status) ? '' : ' '+row.progress+'%';
             const text = row?.problem ? '读取失败' : row?.status_label || '读取中…';
             return '<button type="button" data-round="'+id+'" aria-pressed="'+(selected===id)+'"><span>#'+id+
-                ' · '+esc(text+progress)+'</span><strong>'+score(dps(row))+' DPS</strong><small>'+
-                (row?.simulation_params ? esc(describe(row)) : '等待任务数据')+'</small></button>';
+                (pinned===id?' · 基准 ':' · ')+esc(text+progress)+'</span><strong>'+score(dps(row))+' DPS</strong><small>'+
+                (row?.simulation_params ? esc(describe(row)) : '等待任务数据')+'</small>'+vsBase(row)+'</button>';
         }).join('') || '<p>还没有记录。每次模拟都会保留一份独立的方案和结果。</p>';
         if (!el('tools').dataset.history) {
             list.textContent = '当前账号没有历史任务查看权限，无法在本页读取结果。';
             return;
         }
-        if (changed && selected !== changed && !ids.slice(ids.indexOf(selected)+1).includes(changed)) return;
+        if (changed && selected !== changed && changed!==pinned) return;
+        el('diff').innerHTML='';
         const host = el('preview');
         const row = rounds.get(selected);
         if (!row || row.problem) {
@@ -158,21 +245,17 @@
             return;
         }
         const params = row.simulation_params;
-        const previous = ids.slice(ids.indexOf(selected)+1).map(id=>rounds.get(id)).find(r=>dps(r)>0);
-        const sameScene = previous && previous.profile_id === row.profile_id && previous.use_ptr === row.use_ptr
-            && ['desired_targets','max_time','fight_style'].every(k=>params[k]===previous.simulation_params[k])
-            && previous.simulation_params.cast_plan.mode === params.cast_plan.mode;
-        const delta = sameScene && dps(row)!=null ? (dps(row)/dps(previous)-1)*100 : null;
-        const compare = delta == null ? (previous && dps(row)!=null ? '<p>与上一轮的角色、场景或结束方式不同，仅并列展示。</p>' : '') : '<p>较上一成功轮 #'+previous.id+'　'+(delta>0?'+':'')+
-            delta.toFixed(2)+'% · 仅比较整场 DPS，配置可能不同</p>';
+        const previous = rounds.get(pinned);
+        el('diff').innerHTML=comparison(previous,row);
         host.innerHTML = '<div class="cp-bar"><strong>#'+selected+' · '+esc(row.status_label)+' · '+esc(describe(row))+
             '</strong><div class="cp-actions"><button type="button" data-act="reuse">复用这套配置</button>'+
             ([2,3,5].includes(row.status) ? '<button type="button" data-act="again">'+(row.status===2?'原样再跑':'原样重试')+'</button>' : '')+
             '<a href="/dashboard/simc/tasks/'+selected+'/" target="_blank" rel="noopener">完整报告 ↗</a></div></div>'+
             '<p>'+esc([row.profile_name,row.apl_name,'天赋 #'+row.talent_string_id,params.fight_style].join(' · '))+'</p>'+
             (row.task_error_summary ? '<p class="cp-error">'+esc(row.task_error_summary)+'</p>' : '')+
-            compare+'<details><summary>本轮战斗参数与资源版本</summary><pre>'+esc(JSON.stringify({
-                角色版本:row.profile_version_id,天赋版本:row.talent_version_id,循环版本:row.apl_version_id,
+            (dps(row)!=null ? '<button data-act="pin">'+(pinned===selected?'✓ 已固定为基准':'设为对照基准')+'</button>':'')+
+            preview(row)+'<details><summary>本轮战斗参数与资源版本</summary><pre>'+esc(JSON.stringify({
+                引擎与游戏版本:row.engine,模板版本:row.template_version_id,角色版本:row.profile_version_id,天赋版本:row.talent_version_id,循环版本:row.apl_version_id,
                 ...params,cast_plan:undefined},null,2))+'</pre></details>'+
             SimcCastPlan.report(params.cast_plan,row.report_summary,row.cast_labels);
     }
@@ -184,6 +267,10 @@
             if (row.id !== id || !row.simulation_params?.cast_plan) throw new Error('任务与序列不符');
             if (!ids.includes(id)) return;
             rounds.set(id,row);
+            if (!pinned && dps(row)>0) {
+                pinned=id;
+                try { write('pin',id); } catch (e) { error(e); }
+            }
             if (![2,3,5].includes(row.status)) setTimeout(()=>poll(id),3000);
         } catch (e) {
             rounds.set(id,{problem:'未能读取本轮，未重复投递。'+e.message});
@@ -193,9 +280,10 @@
     function remember(id) {
         if (!Number.isSafeInteger(id) || id <= 0) throw new Error('未收到任务号，请先检查历史记录。');
         selected = id;
-        ids = [id,...ids.filter(n=>n!==id).slice(0,9)].sort((a,b)=>b-a);
+        ids = [id,...ids.filter(n=>n!==id)].slice(0,10);
+        if (pinned && !ids.includes(pinned)) ids[9]=pinned;
         for (const old of rounds.keys()) if (!ids.includes(old)) rounds.delete(old);
-        try { write('ids',ids); } catch (e) { error(e); }
+        try { write('ids',ids); write('selected',id); } catch (e) { error(e); }
         draw();
         if (el('tools').dataset.history && (!rounds.has(id) || rounds.get(id).problem)) poll(id);
         const card = el('rounds').querySelector('[aria-pressed=true]');
@@ -237,20 +325,38 @@
             locked(async()=>{ await catalogs; const old=read('draft'); if (old) await restore(old); });
             return true;
         }
-        document.title='施法序列模拟 · WowDaily';
+        el('base').onclick=event=>{
+            if (event.detail<2) submitSimcHomeCreation(true);
+        };
         el('launch').append(field('submit-btn'));
         field('mode').disabled = true;
         el('return').href += '&resume_cast=1';
         history.scrollRestoration = 'manual';
         el('rounds').addEventListener('click',e=>{
             const btn=e.target.closest('[data-round]');
-            if (btn) { selected=Number(btn.dataset.round); draw(); }
+            if (btn) { selected=Number(btn.dataset.round); write('selected',selected); draw(); }
         });
         el('preview').addEventListener('click',e=>{
             const action=e.target.closest('[data-act]')?.dataset.act;
             const id=selected;
+            const row=rounds.get(id);
+            if (action==='pin') { pinned=id; write('pin',id); draw(); }
+            if (action==='load') {
+                const input=el('limit');
+                if (!input.value || !input.reportValidity()) return;
+                if (row.cast_spec!==simcResolvedCanonicalSpec || row.use_ptr!==simcSelectedPreparedProfile()
+                    || row.talent_string_id!==Number(value('talent-string'))
+                    || row.apl_id!==Number(value('apl-list'))) {
+                    status('请先复用该轮配置，再装入实际起手。',true);
+                    el('status').scrollIntoView({block:'center'}); return;
+                }
+                if (SimcCastPlan.snapshot().steps.length && !confirm('用代表轮起手替换当前步骤？可撤销。')) return;
+                limit=Number(input.value);
+                SimcCastPlan.importSteps(sequence(row).filter(x=>x.skill).slice(0,limit).map(x=>({skill:x.skill})));
+            }
             if (action==='refresh') poll(id);
             if (action==='again') again(id);
+            if (action==='reuse' && SimcCastPlan.snapshot().steps.length && !confirm('载入该轮配置和计划，将替换当前草稿。继续吗？')) return;
             if (action==='reuse') locked(async()=>{
                 await fromHistory((await get(id,true)).rerun_form,id);
                 el('editor').scrollIntoView({block:'start'});
@@ -264,14 +370,23 @@
         },true);
         panel.addEventListener('input',summary);
         panel.addEventListener('change',summary);
+        document.addEventListener('visibilitychange',()=>{ if (document.hidden) saveDraft(); });
         window.addEventListener('pagehide',saveDraft);
         ids=(read('ids') || []).filter(Number.isSafeInteger).slice(0,10);
-        selected=ids[0];
+        if (!ids.includes(pinned)) pinned=0;
+        selected=ids.includes(read('selected')) ? read('selected') : ids[0];
         draw();
         if (el('tools').dataset.history) ids.forEach(id=>poll(id));
         locked(async()=>{
             await catalogs;
-            if (new URLSearchParams(location.search).has('simc_rerun_task')) await loadSimcRerunFormFromLocation();
+            if (new URLSearchParams(location.search).has('simc_rerun_task')) {
+                const saved=read('draft');
+                if (saved?.plan?.steps?.length && !confirm('历史方案会替换当前草稿，继续载入吗？')) {
+                    history.replaceState(null,'',location.pathname);
+                    return restore(saved);
+                }
+                await loadSimcRerunFormFromLocation();
+            }
             else if (read('draft')) await restore(read('draft'));
         });
         return true;

@@ -7,6 +7,11 @@ function applyDashboardPagePermissions() { window.DashboardSidebar.applyPermissi
  */
 
 document.addEventListener('DOMContentLoaded', function() {
+    if (document.getElementById('openers')) {
+        document.getElementById('op-side').prepend(document.getElementById('op-combat'));
+        bindSimcWorkbenchSimulationControls();
+        return;
+    }
     applyDashboardPagePermissions();
     initSidebarGroups();
     // 初始化导航菜单点击事件
@@ -4289,18 +4294,18 @@ async function createSimcAplCandidateTask() {
     showMessage('APL 候选任务已创建', 'success');
 }
 
-async function createSimcSimulationTask() {
+async function createSimcSimulationTask(baseline=false) {
     const references = requireSimcRunReferences();
     const scenario = currentSimcScenario();
     const spec = simcResolvedCanonicalSpec;
-    const plan = window.SimcCastPlan?.plan(spec);
+    const plan = baseline ? {mode:'default',steps:[]} : window.SimcCastPlan?.plan(spec);
     if (document.getElementById('cast-editor') && (!plan || !window.SimcCastPage?.active)) {
         throw new Error('施法序列未加载，请刷新后重试。');
     }
     if (plan && scenario.additional_simc_input.trim()) throw new Error('使用施法序列前请清空额外 SimC 输入。');
     const requestBody = {
         ...(plan ? {cast_plan:plan} : {}),
-        name: `${plan ? '施法序列 · ' : ''}${spec} ${scenario.fight_style} ${scenario.time}s ${scenario.target_count}目标`,
+        name: `${baseline ? '起手基准 · ' : plan ? '施法序列 · ' : ''}${spec} ${scenario.fight_style} ${scenario.time}s ${scenario.target_count}目标`,
         spec: simcResolvedCanonicalSpec,
         ...references,
         ...scenario,
@@ -4316,7 +4321,7 @@ async function createSimcSimulationTask() {
     await showSimcTaskCreatedDialog();
 }
 
-async function submitSimcHomeCreation() {
+async function submitSimcHomeCreation(baseline=false) {
     if (simcHomeSubmissionPending || window.SimcCastPage?.busy()) return;
     const button = document.getElementById('simc-sim-submit-btn');
     simcHomeSubmissionPending = true;
@@ -4325,7 +4330,7 @@ async function submitSimcHomeCreation() {
     try {
         requireSimcRunReferences();
         if (mode === 'normal') {
-            await createSimcSimulationTask();
+            await createSimcSimulationTask(baseline === true);
         } else if (mode === 'attribute') {
             await startSimcAttributeSearch();
         } else if (mode === 'comparison') {
@@ -4595,7 +4600,7 @@ async function loadSimcRerunFormFromLocation() {
     }
     const form = payload.data.rerun_form;
     if (form.simulation_params?.cast_plan && !window.SimcCastPage?.active) {
-        window.location.replace('/dashboard/?section=simc-workflow&cast=1&simc_rerun_task=' + Number(taskId));
+        window.location.replace('/dashboard/openers/?simc_rerun_task=' + Number(taskId));
         return;
     }
     // `simc_rerun_task` is a one-shot handoff, not persistent workflow state.

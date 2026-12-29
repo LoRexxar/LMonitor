@@ -77,6 +77,10 @@ def _startup(apl, only):
 
 
 def compile_plan(plan, apl, allowed=None):
+    if plan == {'mode': 'default', 'steps': []}:
+        if not ROOT.search(apl) or re.search(r'(?im)^\s*default_actions\s*=|\blm_(?:cursor|cast_|pause_)', apl):
+            raise ValueError('基准需要显式的原循环主表')
+        return apl
     if (not isinstance(plan, dict) or set(plan) != {'mode', 'steps'}
             or plan['mode'] not in ('opener', 'only') or not isinstance(plan['steps'], list)
             or not 1 <= len(plan['steps']) <= 40):

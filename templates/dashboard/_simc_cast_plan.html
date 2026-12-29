@@ -1,4 +1,6 @@
 <section id="cast-tools" class="cp" data-history="{% if 'simc.history' in dashboard_permissions %}1{% endif %}">
+  <div class="cp-bar op-start"><div><strong>从默认循环开始</strong><p>先跑所选 APL，再从代表轮截取起手。也可直接编排。</p></div>
+    <button type="button" id="cast-base">运行默认 APL</button></div>
   <div id="cast-editor">
     <header class="cp-bar"><h3>编排技能</h3><small id="cast-source">请先选择角色与专精</small></header>
     <div class="cp-body">
@@ -30,7 +32,8 @@
     <a href="#cast-results">查看对照 ↓</a>
   </div>
   <section id="cast-results" aria-label="本页模拟记录">
-    <div class="cp-bar"><h3>本页对照</h3><small>当前标签页最近 10 轮 · 选择记录查看实跑或复用配置</small></div>
+    <div class="cp-bar"><h3>起手对照</h3><small>当前标签页最近 10 轮 · 选择记录查看实跑或复用配置</small></div>
+    <div id="cast-diff"></div>
     <div id="cast-rounds"></div>
     <div id="cast-preview"></div>
   </section>

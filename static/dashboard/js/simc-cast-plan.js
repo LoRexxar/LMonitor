@@ -10,7 +10,7 @@
         `<button type="button" data-cp="${key}" aria-label="${esc(label)}" title="${esc(label)}" ${disabled ? 'disabled' : ''}>${text}</button>`;
 
     function report(plan, data, labels = {}) {
-        if (!plan) return '';
+        if (!plan || plan.mode === 'default') return '';
         const sample = data?.sample_sequence || [];
         const casts = new Map();
         const names = new Map(sample.filter(r => r.action_en).map(r => [r.action_en,r.action]));
@@ -50,7 +50,7 @@
             key = nextKey; spec = next; ptr = isPtr;
             const saved = restored || drafts.get(key);
             steps = saved?.steps.slice() || []; history = [];
-            el('end').value = saved?.mode || 'opener';
+            el('end').value = saved?.mode === 'only' ? 'only' : 'opener';
             el('search').value = '';
             notice(''); rule(); load();
         }
@@ -218,6 +218,11 @@
         });
         sync();
     }
-    window.SimcCastPlan = {bind, sync, report, plan, snapshot};
+    function importSteps(list) {
+        if (!loaded || !list.length || list.some(s=>!skills.has(s.skill))) return notice('请核对当前专精和技能池。',true);
+        update(list,0,'已装入实际起手，可撤销或继续修改。');
+        el('editor').scrollIntoView({block:'start'});
+    }
+    window.SimcCastPlan = {bind, sync, report, plan, snapshot, importSteps};
     init();
 })();

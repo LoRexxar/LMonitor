@@ -1,0 +1,218 @@
+                        <div class="simc-workbench-panel" id="simc-workbench-import-panel" data-simc-panel="import" data-cast-owner="{{ request.user.pk }}">
+                            {% if cast_page %}
+                            <div class="cp cp-bar cp-heading"><a href="/dashboard/?section=simc-workflow" id="cast-return">← 返回普通模拟</a>
+                                <span>每轮独立保存 · 仅本人可见</span>
+                                {% if 'simc.history' in dashboard_permissions %}<a href="/dashboard/?section=simc-history">历史任务 ↗</a>{% endif %}
+                            </div>
+                            <details id="cast-config" open><summary>角色与战斗设置 <span id="cast-context"></span></summary>
+                            {% endif %}
+                            <div class="grid grid-cols-1 xl:grid-cols-12 gap-6">
+                                <div class="xl:col-span-7">
+                                    <div class="rounded-2xl border border-blue-100 bg-blue-50/40 p-5">
+                                        <div class="flex items-start justify-between gap-4 mb-5">
+                                            <div>
+                                                <h3 class="text-xl font-bold text-gray-900">{% if cast_page %}角色与循环{% else %}发起模拟{% endif %}</h3>
+                                                <p class="text-sm text-gray-600 mt-1">{% if cast_page %}选择角色、天赋和已有 APL。两种试跑都固定战斗时长。{% else %}从 Battle.net、SimC Addon 或指定专精三个同级入口解析玩家配置，再选择 APL、战斗参数与模拟模式。{% endif %}</p>
+                                            </div>
+                                        </div>
+
+                                        <div id="simc-sim-player-sources" class="mb-5">
+                                            <label class="block text-sm font-semibold text-gray-700 mb-2"><i class="fas fa-user-check mr-1 text-blue-500"></i>本次玩家配置来源</label>
+                                            <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                                                <label class="rounded-xl border border-blue-200 bg-blue-50 p-3 cursor-pointer">
+                                                    <span class="flex items-center gap-2 font-semibold"><input type="radio" name="simc-sim-player-source" data-simc-player-source="battlenet" value="battlenet" {% if not cast_page %}checked{% endif %}>Battle.net</span>
+                                                    <span class="mt-1 block text-xs text-gray-500">查询角色并自动识别职业专精；国服角色无法通过 Battle.net 加载，请使用 SimC Addon。</span>
+                                                </label>
+                                                <label class="rounded-xl border border-gray-200 bg-white p-3 cursor-pointer">
+                                                    <span class="flex items-center gap-2 font-semibold"><input type="radio" name="simc-sim-player-source" data-simc-player-source="simc_addon" value="simc_addon">SimC Addon</span>
+                                                    <span class="mt-1 block text-xs text-gray-500">粘贴导出代码并自动识别职业专精。</span>
+                                                </label>
+                                                <label class="rounded-xl border border-gray-200 bg-white p-3 cursor-pointer">
+                                                    <span class="flex items-center gap-2 font-semibold"><input type="radio" name="simc-sim-player-source" data-simc-player-source="specified_spec" value="specified_spec" {% if cast_page %}checked{% endif %}>指定专精</span>
+                                                    <span class="mt-1 block text-xs text-gray-500">选择系统默认配置或匹配专精的已有 Profile。</span>
+                                                </label>
+                                            </div>
+                                            <div id="simc-sim-source-battlenet" class="mt-3 space-y-2">
+                                                <div class="grid gap-2 md:grid-cols-2">
+                                                    <select id="simc-sim-bnet-spec" class="rounded-lg border p-2.5">
+                                                        <option value="">-- 选择专精加载当前赛季 Top10 --</option>
+                                                    </select>
+                                                    <select id="simc-sim-bnet-top-player" class="rounded-lg border p-2.5" disabled>
+                                                        <option value="">先选择专精</option>
+                                                    </select>
+                                                </div>
+                                                <div class="grid gap-2 md:grid-cols-3">
+                                                    <select id="simc-sim-bnet-region" class="rounded-lg border p-2.5"><option value="us">美服</option><option value="eu">欧服</option><option value="kr">韩服</option><option value="tw">台服</option></select>
+                                                    <input id="simc-sim-bnet-realm" class="rounded-lg border p-2.5" placeholder="服务器（可手工填写）">
+                                                    <input id="simc-sim-bnet-character" class="rounded-lg border p-2.5" placeholder="角色名（可手工填写）">
+                                                </div>
+                                                <div id="simc-sim-bnet-load-status" class="hidden rounded-lg border px-3 py-2 text-sm" role="status" aria-live="polite"></div>
+                                            </div>
+                                            <div id="simc-sim-source-addon" class="hidden mt-3">
+                                                <textarea id="simc-sim-addon-code" rows="9" class="w-full rounded-lg border p-3 font-mono text-xs" placeholder="粘贴 SimulationCraft Addon 导出的玩家配置"></textarea>
+                                            </div>
+                                            <div id="simc-sim-source-specified-spec" class="hidden mt-3 space-y-2">
+                                                <select id="simc-sim-spec" class="w-full p-2.5 border border-blue-200 rounded-xl bg-white">
+                                                    <option value="">-- 请选择目标专精 --</option>
+                                                </select>
+                                                <select id="simc-sim-profile-select" class="w-full rounded-lg border p-2.5"><option value="default" selected>系统默认配置</option></select>
+                                            </div>
+                                        </div>
+
+                                        <div class="mb-5">
+                                            <label for="simc-sim-apl-list" class="block text-sm font-semibold text-gray-700 mb-2"><i class="fas fa-list-ol mr-1 text-green-500"></i>APL</label>
+                                            <select id="simc-sim-apl-list" class="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 bg-white" disabled>
+                                                <option value="">请选择目标专精以加载 APL</option>
+                                            </select>
+                                        </div>
+
+                                        <div class="mb-5">
+                                            <label for="simc-sim-talent-string" class="block text-sm font-semibold text-gray-700 mb-2">天赋字符串</label>
+                                            <select id="simc-sim-talent-string" class="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 bg-white">
+                                                <option value="">沿用玩家配置中的天赋</option>
+                                            </select>
+                                        </div>
+
+                                        {% if not cast_page %}
+                                        <section id="cast-entry" class="cp cp-bar">
+                                            <strong>施法方式 · 原 APL</strong>
+                                            <a href="/dashboard/openers/">起手调试 ↗</a>
+                                        </section>
+                                        {% endif %}
+                                        <!-- 区域1 - 战斗配置 -->
+                                        <div class="mb-5" {% if cast_page %}id="op-combat"{% endif %}>
+                                            <label class="block text-sm font-semibold text-gray-700 mb-2">
+                                                <i class="fas fa-crosshairs mr-1 text-red-500"></i>战斗配置
+                                            </label>
+                                            <div class="mb-3">
+                                                <label class="block text-xs font-semibold text-gray-600 mb-1">时长与目标预设</label>
+                                                <select id="simc-sim-fight-preset" class="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 bg-white">
+                                                    <option value="300,1">300 秒 / 1 目标</option>
+                                                    <option value="120,8">120 秒 / 8 目标</option>
+                                                    <option value="40,5">40 秒 / 5 目标</option>
+                                                    <option value="40,20">40 秒 / 20 目标</option>
+                                                    <option value="custom">自定义时长与目标</option>
+                                                </select>
+                                            </div>
+                                            <div class="grid grid-cols-1 md:grid-cols-5 gap-3">
+                                                <div>
+                                                    <label class="block text-xs font-semibold text-gray-600 mb-1">SimC 后端</label>
+                                                    <select id="simc-sim-backend" class="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 bg-white">
+                                                        <option value="">正在加载...</option>
+                                                    </select>
+                                                </div>
+                                                <div>
+                                                    <label class="block text-xs font-semibold text-gray-600 mb-1">SimC 战斗模型</label>
+                                                    <select id="simc-sim-fight-style" class="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500" disabled>
+                                                        <option value="">正在加载战斗模型…</option>
+                                                    </select>
+                                                </div>
+                                                <div>
+                                                    <label class="block text-xs font-semibold text-gray-600 mb-1">战斗时长(s)</label>
+                                                    <input id="simc-sim-time" type="number" min="1" value="300" class="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                                                </div>
+                                                <div>
+                                                    <label class="block text-xs font-semibold text-gray-600 mb-1">目标数量</label>
+                                                    <input id="simc-sim-target-count" type="number" min="1" value="1" class="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                                                </div>
+                                                <div>
+                                                    <label class="block text-xs font-semibold text-gray-600 mb-1">目标初始生命值 (%)</label>
+                                                    <input id="simc-sim-enemy-initial-health" type="number" min="1" max="100" step="1" value="100" class="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                                                </div>
+                                            </div>
+                                            <details id="simc-sim-combat-advanced" class="mt-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                                                <summary class="cursor-pointer text-sm font-semibold text-slate-700">进阶</summary>
+                                                <div id="simc-sim-raid-buff-control" class="mt-3" data-raid-buff-explicit="1">
+                                                    <div class="mb-3 flex flex-wrap items-stretch gap-2">
+                                                        <label class="flex min-w-0 flex-1 items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-950">
+                                                            <input id="simc-sim-use-class-raid-buff" type="checkbox" checked class="mt-0.5 h-4 w-4 rounded border-blue-300">
+                                                            <span><b>自动启用当前职业自身团队增益</b><small class="block text-xs text-blue-700">下方选择仅作为额外团队增益，可与职业自身增益叠加。</small></span>
+                                                        </label>
+                                                        <label class="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-900">
+                                                            <input id="simc-sim-default-bloodlust" type="checkbox" checked class="mt-0.5 h-4 w-4 rounded border-amber-300">
+                                                            默认嗜血术（嗜血 / 英勇）
+                                                        </label>
+                                                        <div id="simc-sim-force-current-tier-4pc" class="flex min-w-0 flex-1"></div>
+                                                    </div>
+                                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                                        <div><b class="text-sm text-slate-800">额外团队增益</b><span id="simc-sim-raid-buff-summary" class="ml-2 text-xs text-slate-500">未选择额外增益</span></div>
+                                                        <div class="flex gap-2 text-xs">
+                                                            <label class="inline-flex items-center gap-1.5 rounded border bg-white px-2.5 py-1"><input id="simc-sim-raid-buff-all" type="checkbox">全选</label>
+                                                            <button type="button" data-simc-raid-buff-action="clear" class="rounded border bg-white px-2.5 py-1">清空</button>
+                                                            <button type="button" data-simc-raid-buff-action="default" class="rounded border bg-white px-2.5 py-1">仅自身增益</button>
+                                                        </div>
+                                                    </div>
+                                                    <div id="simc-sim-raid-buffs" class="simc-raid-buff-grid mt-2 grid gap-2" aria-live="polite">正在加载团队增益…</div>
+                                                </div>
+                                                <div class="mt-4 border-t border-slate-200 pt-4">
+                                                    <div class="text-sm font-semibold text-slate-800">额外选项</div>
+                                                    <div id="simc-sim-extra-options" class="mt-2 grid gap-2" aria-live="polite">正在加载额外选项…</div>
+                                                </div>
+                                                <div class="mt-4 border-t border-slate-200 pt-4">
+                                                    <div class="text-sm font-semibold text-gray-700">本次 Profile 覆盖</div>
+                                                    <div class="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                                                        <label class="text-xs text-gray-600">合剂<select data-simc-profile-override="flask" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs"><option value="">不覆盖</option></select></label>
+                                                        <label class="text-xs text-gray-600">药水<select data-simc-profile-override="potion" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs"><option value="">不覆盖</option></select></label>
+                                                        <label class="text-xs text-gray-600">食物<select data-simc-profile-override="food" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs"><option value="">不覆盖</option></select></label>
+                                                        <label class="text-xs text-gray-600">增幅符文<select data-simc-profile-override="augmentation" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs"><option value="">不覆盖</option></select></label>
+                                                        <label class="text-xs text-gray-600">主手临时附魔<select data-simc-profile-override="temporary_enchant_main_hand" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs"><option value="">不覆盖</option></select></label>
+                                                        <label class="text-xs text-gray-600">副手临时附魔<select data-simc-profile-override="temporary_enchant_off_hand" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs"><option value="">不覆盖</option></select></label>
+                                                        <label class="text-xs text-gray-600 sm:col-span-2 lg:col-span-3">天赋导入字符串<input data-simc-profile-override="talents" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono text-xs" placeholder="未填写则不覆盖"></label>
+                                                        <label class="text-xs text-gray-600">职业天赋<input data-simc-profile-override="class_talents" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono text-xs" placeholder="spell:rank/..."></label>
+                                                        <label class="text-xs text-gray-600">专精天赋<input data-simc-profile-override="spec_talents" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono text-xs" placeholder="spell:rank/..."></label>
+                                                        <label class="text-xs text-gray-600">英雄天赋<input data-simc-profile-override="hero_talents" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono text-xs" placeholder="spell:rank/..."></label>
+                                                    </div>
+                                                </div>
+                                                <div class="mt-4 border-t border-slate-200 pt-4">
+                                                    <label for="simc-sim-additional-input" class="block text-sm font-semibold text-gray-700">附加 SimC 内容</label>
+                                                    <textarea id="simc-sim-additional-input" rows="5" class="mt-2 w-full rounded-lg border border-slate-300 bg-slate-950 p-3 font-mono text-xs text-slate-100 focus:border-blue-500 focus:ring-2 focus:ring-blue-200" placeholder="set_bonus=...&#10;custom_option=..."></textarea>
+                                                    <p class="mt-1 text-xs text-gray-500">{% if cast_page %}调试时请保持为空。{% else %}完全自由输入；仅随本次任务冻结，并追加在用户 Profile 之后。{% endif %}</p>
+                                                </div>
+                                            </details>
+                                        </div>
+
+                                        <div {% if cast_page %}hidden{% endif %} class="mb-5 rounded-xl border bg-white p-4">
+                                            <label class="block text-sm font-semibold text-gray-700 mb-2">任务模式</label>
+                                            <select id="simc-sim-mode" class="w-full rounded-lg border p-2.5">
+                                                <option value="normal">普通模拟</option>
+                                                <option value="attribute">属性寻优</option>
+                                                <option value="comparison">候选对比</option>
+                                            </select>
+                                            <div id="simc-sim-mode-options" class="mt-3 text-xs text-gray-500">普通模拟将创建一个引用型任务。</div>
+                                        </div>
+                                        <div id="simc-sim-comparison-candidates" class="hidden mb-5 rounded-xl border border-violet-200 bg-violet-50/60 p-4"></div>
+
+                                        <!-- 主要操作按钮 -->
+                                        <div class="flex flex-wrap items-center gap-3">
+                                            <button type="button" id="simc-sim-submit-btn" disabled class="px-6 py-2.5 rounded-xl bg-blue-600 text-white font-semibold hover:bg-blue-700 transition-colors duration-200 shadow-sm">
+                                                <i class="fas fa-play-circle mr-2"></i>发起模拟
+                                            </button>
+                                            <div id="simc-comparison-simulation-count" class="hidden rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs text-violet-900"></div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="xl:col-span-5" {% if cast_page %}id="op-side"{% endif %}>
+                                    <div class="rounded-2xl border border-gray-200 bg-white p-5">
+                                        <!-- 已保存配置：紧凑单行选择，点击后回填左侧表单 -->
+
+                                            <div class="font-semibold text-gray-800"><i class="fas fa-user mr-1 text-purple-500"></i>本次玩家详情</div>
+                                        </div>
+                                        <!-- 玩家配置详情：仅解析当前输入和本地快照，不联网、不创建任务 -->
+                                        <div class="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+                                            <div class="flex items-center justify-between gap-3">
+                                                <div class="font-semibold text-gray-800"><i class="fas fa-user-shield mr-1 text-emerald-600"></i>玩家配置详情</div>
+                                                <button type="button" id="simc-sim-player-detail-refresh-btn" class="shrink-0 text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white">
+                                                    <i class="fas fa-sync-alt mr-1"></i>刷新摘要
+                                                </button>
+                                            </div>
+                                            <p class="text-xs text-gray-500 mt-1">展示当前即时来源摘要；完整身份、天赋、装备和属性由后端在提交时解析并固化。</p>
+                                            <div id="simc-sim-player-detail" class="mt-3 text-sm text-gray-500">填写玩家信息后点击“刷新详情”查看结构化详情。</div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            {% if cast_page %}
+                            </details>
+                            {% include "dashboard/_simc_cast_plan.html" %}
+                            {% endif %}
+                        </div>

@@ -96,3 +96,54 @@
 @media(max-width:700px) {
  .cp-scroll {overscroll-behavior-y:auto}
 }
+
+.opener-page {background:#f4f7fb;color:#172943}
+#openers {max-width:1440px;margin:auto;padding:20px 4vw 80px}
+#openers nav {font-size:14px;color:#4b6482}
+#openers h1 {font-size:28px;font-weight:750;letter-spacing:-1px}
+#openers .op-start {padding:15px 20px;background:#e7f0ff;border-radius:14px;margin:14px 0}
+#openers #cast-base,#openers [data-act=load] {color:white;border-color:#2256cf;background:#2256cf;padding:10px 18px}
+#openers h4 {font-weight:700;margin:12px 0 5px}
+.op-pair {display:grid;grid-template-columns:28px repeat(2,minmax(0,1fr));align-items:center;padding:6px;gap:5px}
+.op-hit {background:#fff3cd;border-radius:9px;box-shadow:inset 3px 0 #ef9e18;color:#703f07}
+.op-score {margin:14px 0;padding:12px;background:#edf4ff;border-radius:10px;font-size:16px}
+.op-event {display:flex;gap:8px;align-items:center;overflow-wrap:anywhere}
+.op-event small {display:block;font-variant-numeric:tabular-nums}
+.op-strip {display:flex;gap:8px;overflow:auto;padding:10px 0}
+.op-strip>div {background:#f3f6fb;border-radius:10px;padding:6px 12px;min-width:max-content}
+.op-sample {margin:16px 0}
+.op-sample input {width:72px}
+#openers .op-sample p,#openers .op-comparison>p {color:#526881;font-size:13px}
+#openers #cast-config>summary {background:white;border-radius:10px;padding:14px;cursor:pointer}
+#openers [aria-current] {color:#245ac6}
+@media(max-width:650px){
+ #openers {padding:12px 8px 80px}
+ #openers .op-event {font-size:12px;gap:5px}
+ #openers .op-event .cp-icon {width:25px;height:25px}
+ #openers .op-start {padding:12px}
+ #openers .op-score {font-size:14px}
+}
+
+#openers :is(#cast-editor,#cast-results,#cast-status) {scroll-margin-top:76px}
+@media(max-width:700px){
+ #openers :is(#cast-editor,#cast-results,#cast-status) {scroll-margin-top:146px}
+}
+
+.op-title {display:flex;align-items:center;flex-wrap:wrap;gap:14px;margin:6px 0 14px}
+.op-title h1 {margin-right:auto}
+.op-title a {font-size:14px;font-weight:600;color:#2158b0}
+#cast-base {scroll-margin-top:180px}
+#openers #cast-config .grid {min-width:0}
+@media(max-width:600px){#openers .op-title h1 {width:100%}}
+
+#op-combat {border:1px solid #dae4f0;background:#f8faff;border-radius:16px;padding:18px}
+#op-combat>.grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+#openers label:has([data-simc-player-source]) {background:white;border-color:#d5dfea}
+#openers label:has([data-simc-player-source]:checked) {background:#eef4ff;border-color:#5488ec}
+#openers .cp-heading {display:flex;align-items:center;gap:15px;margin-bottom:12px}
+#openers .cp-heading span {margin-left:auto}
+#openers #cast-config>summary {padding:10px 14px}
+@media(min-width:980px){
+ #openers #cast-config>div.grid {display:grid;grid-template-columns:1.2fr 1fr}
+ #openers #cast-config>div.grid>div {grid-column:auto}
+}

@@ -278,6 +278,7 @@ urlpatterns = [
     path('webhook/gewechat', csrf_exempt(GeWechatWebhookView.as_view()), name="gewechat"),
 
     # Dashboard路由
+    path('dashboard/openers/', DashboardView.as_view(), name='dashboard_openers'),
     path('dashboard/', DashboardView.as_view(), name="dashboard"),
     path('dashboard/player-analyses/', PlayerAnalysisManagementPage.as_view(), name='dashboard_player_analyses'),
     path('dashboard/api/player-analyses/', PlayerAnalysisCollectionAPI.as_view(), name='dashboard_player_analyses_api'),

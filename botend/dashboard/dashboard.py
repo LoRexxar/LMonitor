@@ -422,6 +422,12 @@ class DashboardView(View):
         """
         try:
             section = request.GET.get('section', '').strip()
+            opener = request.resolver_match.url_name == 'dashboard_openers'
+            if opener:
+                section = 'simc-workflow'
+            elif section == 'simc-workflow' and request.GET.get('cast') == '1':
+                task_id = request.GET.get('simc_rerun_task', '')
+                return redirect('/dashboard/openers/' + ('?simc_rerun_task=' + task_id if task_id.isdecimal() else ''))
             if section == 'combat-logs':
                 return redirect('combat_logs')
             if section == 'my-characters':
@@ -471,8 +477,8 @@ class DashboardView(View):
             context['dashboard_permissions'] = sorted(permissions)
             context['dashboard_permission_catalog'] = catalog
             context['dashboard_default_section'] = section or 'dashboard-home'
-            context['cast_page'] = section == 'simc-workflow' and request.GET.get('cast') == '1'
-            response = render(request, 'dashboard/index.html', context)
+            context['cast_page'] = opener
+            response = render(request, 'dashboard/openers.html' if opener else 'dashboard/index.html', context)
             response['Cache-Control'] = 'private, no-store'
             response['X-Robots-Tag'] = 'noindex, nofollow'
             return response
