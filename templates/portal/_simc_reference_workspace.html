@@ -129,7 +129,7 @@
 
     <section id="reference-apl" data-loaded="{% if active_section == 'reference-apl' %}true{% else %}false{% endif %}" class="reference-section" data-reference-panel aria-labelledby="apl-title">
         {% if active_section == 'reference-apl' %}
-        <div class="reference-section-heading"><h2 id="apl-title">APL 行动优先级</h2>{% if apl %}<span>{{ apl.get_source_display }}</span>{% endif %}</div>
+        <div class="reference-section-heading"><h2 id="apl-title">APL 行动优先级</h2>{% if apl %}<span>{% if apl.source == 'ptr_result' %}方案专用 APL{% else %}{{ apl.get_source_display }}{% endif %}</span>{% endif %}</div>
         <div class="reference-apl-controls">
         {% if selected_spec.apls %}
         <form method="get" class="reference-resource-picker">
@@ -167,7 +167,7 @@
         </div>
         {% if apl %}
         <div class="reference-apl-provenance">
-        <p class="reference-subtitle">{% if apl_is_default %}{% if talent.default_apl_id %}当前天赋关联的默认 APL{% else %}当前专精的默认 APL{% endif %}{% else %}手动选择的参考 APL{% endif %}</p>
+        <p class="reference-subtitle">{% if apl_scene_label %}当前{{ apl_scene_label }}方案使用的 APL{% elif apl_is_default %}{% if talent.default_apl_id %}当前天赋关联的默认 APL{% else %}当前专精的默认 APL{% endif %}{% else %}手动选择的参考 APL{% endif %}</p>
         <dl class="reference-metadata">
             <div><dt>同步版本</dt><dd class="reference-revision">{{ apl.sync_version|default:'未记录' }}</dd></div>
             <div><dt>更新时间</dt><dd>{{ apl.updated_at|date:'Y-m-d H:i' }}</dd></div>

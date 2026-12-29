@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.http import Http404, QueryDict
+from django.template.loader import render_to_string
 from django.test import TestCase
 
 from botend.management.commands import single_reference_apl as cmd
@@ -131,9 +132,15 @@ class SingleAplTest(TestCase):
             self.assertEqual(report.task_id, record.task_id)
             with self.assertRaises(Http404):
                 _resolve_public_reference_report(record.pk, False)
-        for extra in ('', f'&talent={row.talent_id}&apl={row.apl_id}'):
+        workspace = 'portal/_simc_reference_workspace.html'
+        for extra in ('', f'&talent={row.talent_id}', f'&talent={row.talent_id}&apl={row.apl_id}'):
             query = QueryDict(base + '&targets=1' + extra)
             page = reference_context(query)
+            html = render_to_string(workspace, page)
+            self.assertIn('方案专用 APL', html)
+            self.assertNotIn('ptr_result', html)
+            self.assertEqual('当前单体方案使用的 APL' in html, 'apl' not in query)
+            self.assertEqual('手动选择的参考 APL' in html, 'apl' in query)
             self.assertEqual(page['apl'].name, '新循环')
             self.assertEqual(page['apl'].content, row.task.apl_version.payload['content'])
             self.assertEqual(page['simulation_results'][0]['result_id'], row.pk)
@@ -142,6 +149,9 @@ class SingleAplTest(TestCase):
             reference_context(QueryDict(base + f'&apl={row.apl_id}&targets=8'))
         other = reference_context(QueryDict(base + f'&targets=8&talent={row.talent_id}'))
         self.assertEqual(other['apl'].pk, self.old.apl_id)
+        other_html = render_to_string(workspace, other)
+        self.assertIn('当前天赋关联的默认 APL', other_html)
+        self.assertNotIn('方案专用 APL', other_html)
         self.assertEqual(other['simulation_results'][0]['result_id'], self.other.pk)
         state = dict(prior=['原'], current=['新'], others=[self.old.pk], rows={'另一项': {'id': 999}})
         with patch.object(simc_warlock9, 'published', return_value=state):

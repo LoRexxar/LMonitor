@@ -539,6 +539,8 @@ def reference_context(params, *, timings=None):
         'talent_display': tree_display, 'equipment_rows': equipment,
         'apl_display': apl_display,
         'apl_missing': apl_missing, 'apl_is_default': bool(apl and apl.id == default_apl_id),
+        'apl_scene_label': labels.get(pick['scenario__simulation_params']['desired_targets'])
+        if scoped and pick and not params.get('apl') else None,
         'attribute_overrides': overrides,
         'simulation_results': simulation_results,
         'scene_switches': switches, 'scene_target': target, 'manual_choice': manual,
