@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 
@@ -921,5 +922,24 @@ test('正式服 Wave R2 & R3（烈毒之渊全 8 王 41/50/59/64/69/71/77/78）�
   for (let uid = 1; uid <= 12; uid++) {
     const p = sampleAt(d78M, uid, 5 * 20000 + 4500);
     assert.ok(p.x >= 5, `78 腐蚀浪潮穿帮：队员 #${uid} 未躲至右侧安全半场 x=${p.x}`);
+  }
+});
+
+test('正式服与 PTR 全部核心 3D ES 模块均可通过严格语法解析（杜绝非 async 函数内 await 等运行前语法炸裂）', () => {
+  const modules = [
+    '../../../static/portal/raid3d/player.js',
+    '../../../static/portal/raid3d/log-lesson.js',
+    '../../../static/portal/raid3d/models.js',
+    '../../../static/portal/raid3d/ptr/sandbox-host.js',
+    '../../../static/portal/raid3d/ptr/viewer.js',
+    '../../../static/portal/raid3d/ptr/stage.js',
+    '../../../static/portal/raid3d/ptr/ptr-skin.js',
+    '../../../static/portal/raid3d/ptr/demo-registry.js',
+    '../../../static/portal/raid3d/ptr/demo-helpers.js',
+    '../../../static/portal/raid3d/ptr/director.js',
+  ];
+  for (const rel of modules) {
+    const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    execFileSync(process.execPath, ['--input-type=module', '--check'], { input: src, stdio: 'pipe' });
   }
 });

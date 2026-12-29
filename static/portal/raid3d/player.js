@@ -92,7 +92,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
   const mobile = !exporting && compact();
   const interval = 1000 / (mobile ? 30 : 60);
   const scales = mobile ? [1, 0.7, 0.5] : [1, 0.8, 0.6];
-  let engine, director, sandbox, tracks, poses, recorded, resizeObserver, raf = 0, failed = false;
+  let engine, director, sandbox, sandboxMod = null, tracks, poses, recorded, resizeObserver, raf = 0, failed = false;
   let style = initialStyle === 'pixel' ? 'pixel' : 'real3d';
   let skin = null, skinMod = null, skinLoading = null, baseSceneChildren = null;
   let mode = initialMode ? 1 : 0, chapter = clamp(initialChapter || 0, 0, Math.max(0, boss.rows.length - 1));
@@ -1222,13 +1222,18 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     }
     onProgress('正在加载战斗轨迹…');
     const ultrax=boss.k===78 && difficulty==='mythic';
-    const [module, data, encounter, lesson] = await Promise.all([
+    const [module, data, encounter, lesson, loadedSandbox] = await Promise.all([
       import('./' + difficulty + '-' + boss.k + ([50,78].includes(boss.k) ? '.js?v=live24' : '.js?v=live10')),
       loadTracks(trackResponse),
       boss.k === 78 ? import('./ultrax.js?v=live28') : null,
       !boss.cycles ? null : ultrax ? import('./ultrax-director.js?v=live28') : import('./encounter-director.js?v=live28'),
+      exporting ? null : import('./ptr/sandbox-host.js?v=2').catch(err => {
+        console.warn('[raid3d] sandbox-host load failed:', err);
+        return null;
+      }),
     ]);
     if (signal.aborted) return;
+    sandboxMod = loadedSandbox;
     if (data.level !== difficulty || data.battle.key !== boss.k || data.cuts.length !== (boss.clipCount ?? boss.rows.length))
       throw Error('场景与章节不匹配');
     tracks = data;
@@ -1324,28 +1329,27 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         if (currentTask) media.pause();
       }
     });
-    if (!exporting) {
+    if (!exporting && sandboxMod?.mountSandboxHost && !signal.aborted) {
       try {
-        const { mountSandboxHost } = await import('./ptr/sandbox-host.js?v=2');
-        if (!signal.aborted) {
-          sandbox = mountSandboxHost(root, {
-            boss,
-            isMythic: difficulty === 'mythic',
-            media,
-            initialMode: mode,
-            initialChapter: chapter,
-            initialStyle: style,
-            assetBase,
-            assetMap,
-            onStyle: next => setStyle(next),
-            onOpenPractice: () => { if (!dead) openPickerFn?.(); },
-            onResetLive: () => find('[data-reset]')?.click(),
-            togglePlayback,
-            isPracticing: () => Boolean((engine && engine.G.mode === 'walk') || !picker.hidden || dead),
-            setLegacyUiHidden: hide => { tools.hidden = hide; },
-          });
-        }
-      } catch { /* 非沙盘首领沿用原有视图 */ }
+        sandbox = sandboxMod.mountSandboxHost(root, {
+          boss,
+          isMythic: difficulty === 'mythic',
+          media,
+          initialMode: mode,
+          initialChapter: chapter,
+          initialStyle: style,
+          assetBase,
+          assetMap,
+          onStyle: next => setStyle(next),
+          onOpenPractice: () => { if (!dead) openPickerFn?.(); },
+          onResetLive: () => find('[data-reset]')?.click(),
+          togglePlayback,
+          isPracticing: () => Boolean((engine && engine.G.mode === 'walk') || !picker.hidden || dead),
+          setLegacyUiHidden: hide => { tools.hidden = hide; },
+        });
+      } catch (err) {
+        console.warn('[raid3d] sandbox mount failed:', err);
+      }
     }
     refresh();
   }
