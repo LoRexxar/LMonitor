@@ -2301,7 +2301,7 @@ class SimcTalentStringAPIView(DashboardPermissionRequiredMixin, View):
 
 def _match_planner_talent(request, rows, spec, ptr):
     """仅从本次授权候选里解析原 ID，不按英雄树或名称代选。"""
-    from botend.services.simc_task_service import _load_resources
+    from botend.services.simc_task_service import check_loaded_resources, check_planner_coverage
     try:
         pk = int(request.GET['match'])
         backend_id = int(request.GET['backend'])
@@ -2317,42 +2317,65 @@ def _match_planner_talent(request, rows, spec, ptr):
         spec=spec, is_active=True, use_ptr=ptr,
     )
     allowed = _list_selectable_apl_for_spec(spec, cls, owner_user_id=request.user.id, use_ptr=ptr, opener=True)
-    apl = next((item for item in allowed if item['id'] == talent.default_apl_id), None)
-    if ptr and talent.default_apl_id and not apl and (talent.system_key or '').startswith(talent.PTR_PREPARED_PREFIX):
-        return JsonResponse({'success': False, 'error': '该 PTR 预设的原循环已不可选，请更换天赋。'})
-    selectable = {item['id'] for item in allowed}
-    requested = request.GET.get('apl', '')
-    manual = next((pk for pk in selectable if str(pk) == requested), None)
-    prepared = bool(apl and apl['source'] == SimcApl.SOURCE_PTR_PREPARED)
+    # 仅检查这一次选定的码。复用提交校验，不为每个循环重复加载同一组资源。
+    backend = SimcBackendBinary.objects.filter(pk=backend_id, is_active=True).first()
+    if backend is None:
+        return JsonResponse({'success': False, 'error': '模拟后端已不可用，请重新选择。'})
+    selectable = SimcApl.objects.in_bulk([item['id'] for item in allowed])
+    original = selectable.get(talent.default_apl_id)
+    retired = ptr and talent.default_apl_id and not original and (
+        (talent.system_key or '').startswith(talent.PTR_PREPARED_PREFIX)
+        or SimcApl.objects.filter(pk=talent.default_apl_id, is_system=True,
+                                  source=SimcApl.SOURCE_PTR_PREPARED).exists())
+    prepared = bool(original and original.source == SimcApl.SOURCE_PTR_PREPARED)
+    manual = next((key for key in selectable if str(key) == request.GET.get('apl')), None)
     choices = sorted((p for p in profiles if not p.is_ptr_reference), key=lambda p: (
         p.pk != current, (p.source == SimcProfile.SOURCE_PTR_PREPARED) != prepared, p.user_id is not None, p.pk))
+    if request.GET.get('restore') == '1':
+        choices = [p for p in choices if p.pk == current]
+    if not choices:
+        return JsonResponse({'success': False, 'error': '没有可用的同服角色，请先配置角色。'})
+    defaults = {}
+    fallback = None
     for profile in choices:
+        if retired:
+            break
         preset = profile.source == SimcProfile.SOURCE_PTR_PREPARED
-        try:
-            default, template = _resolve_home_creation_defaults(
-                spec, cls, request.user.id, use_ptr=ptr, prepared=preset, explicit_choice=True)
-        except ValueError:
+        if preset not in defaults:
+            try:
+                defaults[preset] = _resolve_home_creation_defaults(
+                    spec, cls, request.user.id, use_ptr=ptr, prepared=preset, explicit_choice=True)
+            except ValueError:
+                defaults[preset] = (None, None)
+        default, template = defaults[preset]
+        if not template:
             continue
-        # 只在原角色上优先保留手选。不能用预设的通用回退文本冒充逐码验证。
-        candidates = [manual] if manual and profile.pk == current else []
-        if not prepared or preset:
-            candidates.append(apl['id'] if apl else (default.pk if default else None))
-        for apl_id in dict.fromkeys(candidates):
-            if not apl_id:
-                if preset:
-                    continue
-            elif apl_id not in selectable:
+        valid = []
+        for candidate in selectable.values():
+            try:
+                check_loaded_resources(backend, profile, candidate, template, talent)
+                check_planner_coverage(backend, profile, candidate, talent)
+            except (TaskCreationError, ValueError):
                 continue
-            else:
-                try:
-                    resources = _load_resources(request.user.id, profile.pk, template.pk, apl_id, backend_id,
-                                                talent_string_id=pk)
-                    from botend.services.simc_task_service import check_planner_coverage
-                    check_planner_coverage(resources[0], profile, resources[2], talent)
-                except (TaskCreationError, ValueError):
-                    continue
-            return JsonResponse({'success': True, 'profile': profile.pk, 'apl': apl_id})
-    return JsonResponse({'success': False, 'error': '找不到与该天赋及后端兼容的同服角色和循环，请更换配置。'})
+            valid.append(candidate.pk)
+        if not valid:
+            continue
+        preferred = original or default
+        selected = manual if current == profile.pk and manual in valid else None
+        if not selected and preferred and preferred.pk in valid and (not prepared or preset):
+            selected = preferred.pk
+        result = dict(success=True, profile=profile.pk, apl=selected, compatible_apls=valid,
+                      state='matched' if selected else 'manual')
+        if selected or not prepared:
+            return JsonResponse(result)
+        # 预设原配优先，只有其他角色也没有原配时才提示手选。
+        fallback = fallback or result
+    if fallback:
+        return JsonResponse(fallback)
+    reason = ('原 PTR 预设循环已不可选，请更换天赋。' if retired else
+              '没有兼容此天赋的循环。请更换天赋，或先在我的 APL 中准备适用循环。')
+    return JsonResponse(dict(success=False, state='unavailable', profile=choices[0].pk,
+                             apl=None, compatible_apls=[], error=reason))
 
 
 class SimcTalentStringCandidatesAPIView(DashboardPermissionRequiredMixin, View):
@@ -2373,6 +2396,12 @@ class SimcTalentStringCandidatesAPIView(DashboardPermissionRequiredMixin, View):
         if spec:
             queryset = queryset.filter(spec=spec)
         from botend.services import simc_ptr_plans as plans
+        if 'match' in request.GET:
+            try:
+                match_id = int(request.GET['match'])
+            except ValueError:
+                match_id = 0
+            queryset = queryset.filter(pk=match_id) if 0 < match_id < 2**63 else queryset.none()
         rows = list(queryset)
         revision = ''
         if ptr:

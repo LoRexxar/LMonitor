@@ -111,6 +111,7 @@
         }
         if (!simcResolvedCanonicalSpec || !simcResolvedBaseTemplateId)
             return issue('apl-list','尚未取得角色或模板，请检查角色并等待加载完成。');
+        if (field('apl-list').dataset.empty) return issue('apl-list',field('apl-list').dataset.empty);
         if (!value('apl-list')) return issue('apl-list','请选择要试跑的 APL。');
         if (field('talent-string').selectedOptions[0]?.dataset.switch) return issue('talent-string','请先选择匹配版本的角色。');
         if (!value('talent-string')) return issue('talent-string','请选择天赋方案。');
@@ -213,6 +214,8 @@
             field('apl-list').dataset.manual='1';
             groupPlannerApls(field('apl-list'),state.apl);
         }
+        if (state.ptr && state.talent && source.type==='specified_spec')
+            await switchTalentBranch(field('talent-string'),true);
         if (active) el('config').open = true;
     }
     async function locked(fn) {
@@ -335,7 +338,7 @@
         return '<div class="op-sample"><div class="cp-bar"><strong>代表轮 · 实际起手</strong>'+
             (canLoad ? '<label>取前 <input id="cast-limit" type="number" min="1" max="'+items.length+'" value="'+Math.min(limit,items.length)+'"> 步</label><button data-act="load">装入草稿</button>':'')+
             '</div><div class="op-strip">'+events.slice(0,40).map((x,i)=>'<div><small>'+(i+1)+'</small>'+badge(x)+'</div>').join('')+
-            '</div><p>'+(events.length?'展示前 '+Math.min(40,events.length)+' 步，省略 '+(sample(row).length-events.length)+' 条战前、自动攻击、控制或池外记录。仅取技能顺序，不复制时间或条件。':'暂无可识别的实放记录。')+'</p></div>';
+            '</div><p>'+(events.length?'展示前 '+Math.min(40,events.length)+' 步，省略 '+(sample(row).length-events.length)+' 条战前、自动攻击、控制或池外记录。仅取技能顺序，不复制时间或条件。':sample(row).length?'样本中没有可识别的手动技能。':'原生报告未提供代表轮动作，无法判断具体施放或导入。DPS 为整场统计。')+'</p></div>';
     }
     function draw(changed) {
         const list = el('rounds');

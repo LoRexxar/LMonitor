@@ -220,7 +220,7 @@ class SimcHomeCreationResourceContractTests(TestCase):
         url = '/api/simc-talent-string-candidates/'
         query = dict(spec='warrior_fury', use_ptr=1, backend=backend.pk, match=talent.pk)
         self.assertEqual(self.client.get(url, query).json(),
-                         dict(success=True, profile=profile.pk, apl=apl.pk))
+                         dict(success=True, profile=profile.pk, apl=apl.pk, state='matched', compatible_apls=[apl.pk]))
         preset = self._apl('预设', source=SimcApl.SOURCE_PTR_PREPARED, sync_version=backend.current_version)
         profile.source = SimcProfile.SOURCE_PTR_PREPARED
         profile.sync_version = backend.current_version
@@ -228,7 +228,20 @@ class SimcHomeCreationResourceContractTests(TestCase):
         talent.default_apl_id = preset.pk
         talent.save()
         self.assertEqual(preset.content_for_talent(talent.talent), preset.content)
-        self.assertFalse(self.client.get(url, query).json()['success'])
+        partial = self.client.get(url, query).json()
+        self.assertEqual((partial['state'], partial['apl'], partial['compatible_apls']), ('manual', None, [apl.pk]))
+        apl.is_active = False
+        apl.save()
+        missing = self.client.get(url, query).json()
+        self.assertEqual((missing['state'], missing['compatible_apls']), ('unavailable', []))
+        private = self._apl('我的', is_system=False, owner_user_id=self.user.pk, source='user')
+        self.assertEqual(self.client.get(url, query).json()['compatible_apls'], [private.pk])
+        preset.is_active = False
+        preset.save()
+        self.assertEqual(self.client.get(url, query).json()['state'], 'unavailable')
+        preset.is_active = True
+        apl.is_active = True
+        apl.save()
         preset.validation_diagnostics = [dict(code=SimcApl.PTR_HERO_COVERAGE,
             verified_talent_hashes=[hashlib.sha256(b'SHARED').hexdigest()])]
         preset.save()

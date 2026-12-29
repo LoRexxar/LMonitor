@@ -1520,7 +1520,13 @@
                 else if (actionName === 'edit' && id) editManagedApl(id).catch(notify);
                 else if (actionName === 'delete' && id) confirmDeleteApl(id);
                 else if (actionName === 'confirm-delete' && id) deleteApl(id).then(closeDialog).catch(notify);
-                else if (actionName === 'simulate' && id) window.startSimcSimulationFromResource({ aplId: id, spec: aplAction.dataset.spec }).catch(notify);
+                else if (actionName === 'simulate' && id) {
+                    const row = state.rows.apls?.find(item => String(item.id) === String(id));
+                    if (row) window.startSimcSimulationFromResource({
+                        aplId:id, spec:row.spec, prepared:row.source === 'ptr_prepared',
+                        ptr:row.use_ptr ? true : row.is_system && row.source==='simc_upstream' ? false : null,
+                    }).catch(notify);
+                }
                 else if (actionName === 'use' && id) useAplForSimulation(id).catch(notify);
                 else if (actionName === 'edit' && id) fetchAplStorageDetail(id).then(renderAplStorageForm).catch(notify);
                 else if ((actionName === 'archive' || actionName === 'restore') && id) lifecycle('apl-storage', id, actionName).catch(notify);

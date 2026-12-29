@@ -827,6 +827,12 @@ def _load_resources(user_id, profile_id, template_id, apl_id, backend_id, *,
         talent = talent_qs.get(pk=talent_string_id)
     except SimcTalentString.DoesNotExist:
         raise TaskCreationError(f'天赋字符串 {talent_string_id} 不存在')
+    return check_loaded_resources(backend, profile, apl, template, talent,
+                                  allow_live_apl_fallback=allow_live_apl_fallback, is_admin=is_admin)
+
+
+def check_loaded_resources(backend, profile, apl, template, talent, *, allow_live_apl_fallback=False, is_admin=False):
+    """已加载资源的执行约束。调用方须先限定可见范围。"""
     _validate_executable_resource_state(profile, 'profile')
     _validate_executable_resource_state(apl, 'apl')
     _validate_executable_resource_state(template, 'template')
