@@ -4,7 +4,7 @@
     const field = id => document.getElementById('simc-sim-' + id);
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
     const title = step => step.skill || '等待 ' + step.wait / 1000 + ' 秒';
-    const modeName = mode => mode === 'only' ? '仅观察序列' : '起手后接原 APL';
+    const modeName = mode => mode === 'only' ? '仅按编排运行' : '编排后接原 APL';
     const onlyRule = '每步只试一次，打完停手。自动攻击、宠物和持续效果可继续，整场 DPS 包含空等时间。';
     const button = (key, label, text, disabled = false) =>
         `<button type="button" data-cp="${key}" aria-label="${esc(label)}" title="${esc(label)}" ${disabled ? 'disabled' : ''}>${text}</button>`;
@@ -42,14 +42,24 @@
     function snapshot() {
         return {mode:el('end').value, steps:steps.slice()};
     }
+    function storePlan() {
+        if (!spec) return;
+        const owner = document.getElementById('simc-workbench-import-panel').dataset.castOwner;
+        drafts.set(key,snapshot());
+        try { localStorage.setItem('simc.cast.v1.'+owner+'.plan.'+key, JSON.stringify(snapshot())); } catch {}
+    }
     function bind(next, isPtr, restored) {
         if (!el('editor')) return;
         const nextKey = next + ':' + isPtr;
         if (key !== nextKey || restored !== undefined) {
-            if (key) drafts.set(key,snapshot());
+            storePlan();
             key = nextKey; spec = next; ptr = isPtr;
-            const saved = restored || drafts.get(key);
-            steps = saved?.steps.slice() || []; history = [];
+            let saved = restored || drafts.get(key);
+            const owner = document.getElementById('simc-workbench-import-panel').dataset.castOwner;
+            if (!saved && spec) {
+                try { saved=JSON.parse(localStorage.getItem('simc.cast.v1.'+owner+'.plan.'+key)); } catch {}
+            }
+            steps = Array.isArray(saved?.steps) ? saved.steps.slice(0,40) : []; history = [];
             el('end').value = saved?.mode === 'only' ? 'only' : 'opener';
             el('search').value = '';
             notice(''); rule(); load();
@@ -98,8 +108,14 @@
         history.push(steps);
         if (history.length > 50) history.shift();
         steps = next;
+        storePlan();
         render(index, focus);
         notice(msg);
+        if (matchMedia('(max-width:700px)').matches) {
+            const row=el('list').children[index];
+            if (row && (row.getBoundingClientRect().bottom > innerHeight - 85 || row.getBoundingClientRect().top < 80))
+                row.scrollIntoView({block:'center'});
+        }
     }
     function insert(step, at=steps.length) {
         const next = steps.slice();
@@ -114,7 +130,7 @@
     }
     function rule() {
         el('rule').textContent = el('end').value === 'only' ? onlyRule :
-            '保留原战前准备。起手只执行一遍，随后按当前 APL 循环。';
+            '每步只试一次，不可用则跳过。完成后按原 APL 循环。';
     }
     async function fetchSkills() {
         const q = new URLSearchParams({spec, use_ptr:ptr ? '1':'0', cast_skills:'1'});
@@ -161,6 +177,7 @@
     function init() {
         const root = el('tools');
         if (!root) return;
+        window.addEventListener('pagehide',storePlan);
         render(); rule();
         el('pool').textContent = '请展开角色与战斗设置，选择专精后加载技能。';
         root.addEventListener('error',e => { if (e.target.tagName === 'IMG') e.target.hidden = true; },true);
@@ -179,7 +196,7 @@
                     window.syncSimcFightPresetFromInputs?.();
                     return notice('已设为 30 秒，目标数保持不变。');
                 case 'clear': return update([],0,'已清空，可撤销。');
-                case 'undo': steps=history.pop(); render(); return notice('已恢复上一步。');
+                case 'undo': steps=history.pop(); storePlan(); render(); return notice('已恢复上一步。');
                 case 'up': return move(i,i-1,'up');
                 case 'down': return move(i,i+1,'down');
                 case 'remove': return update(steps.filter((_,j)=>i!==j),Math.min(i,steps.length-2),'已移除第 '+(i+1)+' 步','remove');
@@ -223,7 +240,7 @@
     function importSteps(list) {
         if (!loaded || !list.length || list.some(s=>!skills.has(s.skill))) return notice('请核对当前专精和技能池。',true);
         update(list,0,'已装入实际起手，可撤销或继续修改。');
-        el('editor').scrollIntoView({block:'start'});
+        el('list').scrollTop=0;
     }
     window.SimcCastPlan = {bind, sync, report, plan, snapshot, importSteps};
     init();

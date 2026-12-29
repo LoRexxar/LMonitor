@@ -827,6 +827,12 @@ def _load_resources(user_id, profile_id, template_id, apl_id, backend_id, *,
         talent = talent_qs.get(pk=talent_string_id)
     except SimcTalentString.DoesNotExist:
         raise TaskCreationError(f'天赋字符串 {talent_string_id} 不存在')
+    return check_loaded_resources(backend, profile, apl, template, talent,
+                                  allow_live_apl_fallback=allow_live_apl_fallback, is_admin=is_admin)
+
+
+def check_loaded_resources(backend, profile, apl, template, talent, *, allow_live_apl_fallback=False, is_admin=False):
+    """已加载资源的执行约束。调用方须先限定可见范围。"""
     _validate_executable_resource_state(profile, 'profile')
     _validate_executable_resource_state(apl, 'apl')
     _validate_executable_resource_state(template, 'template')
@@ -847,6 +853,16 @@ def _load_resources(user_id, profile_id, template_id, apl_id, backend_id, *,
             raise TaskCreationError('PTR 生成资源与选定 SimC 后端修订不一致' if mismatch else
                                     'PTR 生成天赋与选定 SimC 后端修订不一致')
     return backend, profile, apl, template, talent
+
+
+def check_planner_coverage(backend, profile, apl, talent):
+    if apl.source != SimcApl.SOURCE_PTR_PREPARED:
+        return
+    if talent and apl.ptr_prepared_allows_talent(talent.talent):
+        return
+    from .simc_5ed import compatible
+    if not talent or not compatible(backend, profile, talent, apl):
+        raise TaskCreationError('该 PTR 预设没有验证所选天赋，请更换循环。')
 
 
 def _validate_executable_resource_state(resource, resource_type: str) -> None:
@@ -1013,6 +1029,7 @@ def create_task_from_prepared(*, prepared, user_id: int, name: str,
             raise TaskPreparedResourceChanged('Prepared task creation is stale')
         profile_payload, apl_payload, template_payload = map(json.loads, payloads[:3])
         if normalized_simulation_params and 'cast_plan' in normalized_simulation_params:
+            check_planner_coverage(backend, profile, apl, talent)
             from .simc_cast_plan import prepare
             try:
                 prepare(normalized_simulation_params, profile, apl_payload,

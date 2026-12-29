@@ -57,7 +57,7 @@
                         {% if 'simc.workflow' in dashboard_permissions %}
                         <a href="/dashboard/openers/" data-opener-link class="portal-quick-nav-link{% if cast_page %} is-active{% endif %}"{% if cast_page %} aria-current="page"{% endif %}>
                             <span class="portal-nav-item-icon"><svg aria-hidden="true"><use href="{% static 'portal/icons/icons.svg' %}#icon-tools"></use></svg></span>
-                            <span class="portal-nav-item-copy"><strong>起手调试</strong><small>编排技能并对比实际施放顺序</small></span>
+                            <span class="portal-nav-item-copy"><strong>模拟技能编排器</strong><small>编排技能并对比实际施放顺序</small></span>
                         </a>
                         {% endif %}
                         {% if management_url %}<a class="portal-nav-management" href="{{ management_url }}">模拟数据管理</a>{% endif %}

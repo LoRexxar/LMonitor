@@ -2,16 +2,22 @@
 {% load static %}
 
 {% block dashboard_extra_head %}
-<link rel="stylesheet" href="{% static 'dashboard/css/simc-cast-plan.css' %}?v=frame1">
-<script src="{% static 'dashboard/js/main.js' %}?v=cast-page6" defer></script>
-<script src="{% static 'dashboard/js/simc-cast-plan.js' %}?v=page6" defer></script>
-<script src="{% static 'dashboard/js/simc-cast-page.js' %}?v=page6" defer></script>
+<link rel="stylesheet" href="{% static 'dashboard/css/simc-cast-plan.css' %}?v=planner8">
+<script src="{% static 'dashboard/js/main.js' %}?v=planner10" defer></script>
+<script src="{% static 'dashboard/js/simc-cast-plan.js' %}?v=planner8" defer></script>
+<script src="{% static 'dashboard/js/simc-cast-page.js' %}?v=planner10" defer></script>
 {% endblock %}
 
 {% block dashboard_content %}
 <main id="openers">
-<nav><a href="/dashboard/">游戏工具</a>　/　<strong aria-current="page">起手调试</strong></nav>
-<header class="op-title"><h1>起手调试</h1><a href="#cast-base">默认循环试跑 ↓</a><a href="#cast-editor">编排 ↓</a><a href="#cast-results">对照 ↓</a></header>
+<nav><a href="/dashboard/">游戏工具</a>　/　<a href="/dashboard/?section=simc-workflow">SimC</a>　/　<strong aria-current="page">模拟技能编排器</strong></nav>
+<header class="op-title"><h1>模拟技能编排器</h1></header>
+<div id="cast-tabs" aria-label="模拟步骤" role="group">
+    <button type="button" data-phase="1" aria-current="step"><b>1</b>基础配置</button>
+    <button type="button" data-phase="2"><b>2</b>技能编排</button>
+    <button type="button" data-phase="3"><b>3</b>模拟结果</button>
+</div>
+<p role="status" id="cast-message" hidden></p>
 {% include "dashboard/_simc_launch.html" %}
 </main>
 {% endblock %}

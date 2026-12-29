@@ -206,6 +206,56 @@ class SimcHomeCreationResourceContractTests(TestCase):
         check(live, [own, upstream, local, builtin])
         check(ptr, [own, prepared, other, local, builtin], other)
 
+    def test_cast_plan_matches_authorized_branch_and_exact_talent(self):
+        from botend.models import SimcTalentString
+        from botend.tests.simc_api_worker_fixtures import execution_backend
+        self.user.dashboard_user_groups.create(name='编排', permission_codes=['simc.workflow'])
+        self._task_resources()
+        backend = execution_backend()
+        apl = self._apl('测试服', source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR)
+        profile = SimcProfile.objects.create(user_id=self.user.pk, name='测试服战士', use_ptr=True,
+                                             spec='warrior_fury', class_name='warrior', is_active=True)
+        talent = SimcTalentString.objects.create(owner_user_id=self.user.pk, name='通用',
+            spec='warrior_fury', talent='SHARED', is_active=True, is_selectable=True)
+        url = '/api/simc-talent-string-candidates/'
+        query = dict(spec='warrior_fury', use_ptr=1, backend=backend.pk, match=talent.pk)
+        self.assertEqual(self.client.get(url, query).json(),
+                         dict(success=True, profile=profile.pk, apl=apl.pk, state='matched', compatible_apls=[apl.pk]))
+        preset = self._apl('预设', source=SimcApl.SOURCE_PTR_PREPARED, sync_version=backend.current_version)
+        profile.source = SimcProfile.SOURCE_PTR_PREPARED
+        profile.sync_version = backend.current_version
+        profile.save()
+        talent.default_apl_id = preset.pk
+        talent.save()
+        self.assertEqual(preset.content_for_talent(talent.talent), preset.content)
+        partial = self.client.get(url, query).json()
+        self.assertEqual((partial['state'], partial['apl'], partial['compatible_apls']), ('manual', None, [apl.pk]))
+        apl.is_active = False
+        apl.save()
+        missing = self.client.get(url, query).json()
+        self.assertEqual((missing['state'], missing['compatible_apls']), ('unavailable', []))
+        private = self._apl('我的', is_system=False, owner_user_id=self.user.pk, source='user')
+        self.assertEqual(self.client.get(url, query).json()['compatible_apls'], [private.pk])
+        preset.is_active = False
+        preset.save()
+        self.assertEqual(self.client.get(url, query).json()['state'], 'unavailable')
+        preset.is_active = True
+        apl.is_active = True
+        apl.save()
+        preset.validation_diagnostics = [dict(code=SimcApl.PTR_HERO_COVERAGE,
+            verified_talent_hashes=[hashlib.sha256(b'SHARED').hexdigest()])]
+        preset.save()
+        self.assertEqual(self.client.get(url, query).json()['apl'], preset.pk)
+        keep = dict(query, profile=profile.pk, apl=apl.pk)
+        self.assertEqual(self.client.get(url, keep).json()['apl'], apl.pk)
+        for change in (dict(is_active=False), dict(system_key='scene:test'), dict(owner_user_id=self.user.pk+1)):
+            SimcTalentString.objects.filter(pk=talent.pk).update(**change)
+            self.assertFalse(self.client.get(url, query).json()['success'])
+            talent.save()
+        profile.use_ptr = False
+        profile.save()
+        self.assertFalse(self.client.get(url, query).json()['success'])
+
     def test_cast_plan_refuses_ambiguous_opener_and_preserves_precombat(self):
         from botend.services.simc_cast_plan import compile_plan
         plan = dict(mode='opener', steps=[{'skill': 'bloodthirst'}])
@@ -299,6 +349,9 @@ class SimcHomeCreationResourceContractTests(TestCase):
         backend = execution_backend()
         opened = self.client.get(page)
         self.assertContains(opened, 'data-opener-link', count=1)
+        self.assertContains(opened, 'class="submenu-item" data-dashboard-section="openers"')
+        self.assertContains(opened, 'id="cast-tabs"')
+        self.assertContains(opened, '模拟技能编排器')
         self.assertContains(opened, 'id="cast-editor"')
         self.assertTemplateUsed(opened, 'dashboard/index.html')
         self.assertContains(opened, 'id="sidebar"', count=1)

@@ -174,7 +174,7 @@
  #openers #simc-sim-player-sources>.grid span {gap:3px}
  #openers #cast-config>div.grid {gap:0}
  #openers .op-start p {display:none}
- #openers .op-start-wrap {position:sticky;bottom:6px;z-index:4;margin:0}
+ #openers .op-start-wrap {margin:0}
  #openers .op-start {box-shadow:0 3px 12px #243f6f21;padding:8px}
  #openers .op-start>div {flex:1;min-width:100px;font-size:12px}
  #openers #cast-base {padding:8px 12px}
@@ -194,3 +194,89 @@ html[data-dashboard-theme=dark] #openers :is(.cp-error,#cast-feedback.cp-error,.
 html[data-dashboard-theme=dark] #openers #cast-launch {color:white}
 #openers :is(#cast-results,#cast-editor,#cast-status,#cast-base) {scroll-margin-top:12px}
 html[data-dashboard-theme=dark] #openers #cast-config label:has([data-simc-player-source]:checked) {background:var(--op-highlight)!important;border-color:#648acd!important}
+
+/* 编排器步骤与当前执行分支 */
+#openers [hidden] {display:none!important}
+#openers {padding-bottom:60px}
+#openers #cast-tabs {display:flex;gap:4px;padding:5px;margin:12px 0;background:var(--dashboard-surface-muted,#eef3fa);border:1px solid var(--dashboard-border,#d9e2ef);border-radius:14px}
+#cast-tabs button {display:flex;align-items:center;justify-content:center;gap:10px;flex:1;min-height:44px;border-radius:10px;color:var(--dashboard-muted,#526683);font-weight:600}
+#cast-tabs b {display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:#7291c524;font-variant-numeric:tabular-nums}
+#openers #cast-tabs [aria-current] {background:#2156ce;color:#fff;box-shadow:0 2px 5px #11398626}
+#cast-tabs [aria-current] b {background:white;color:#2156ce}
+#cast-tabs button:hover:not([aria-current]) {background:#7291c519}
+#cast-message {margin:8px 0;padding:10px 14px;background:#e1a13620;border-left:3px solid #d49720}
+#simc-sim-target-branch {display:inline-block;font-size:12px;font-weight:600;color:var(--dashboard-muted,#39557c)}
+#simc-sim-target-branch.is-ptr {color:#fff;background:#7044bc;padding:1px 7px;border-radius:5px}
+#simc-branch-note {font-size:13px;overflow-wrap:anywhere;color:var(--dashboard-muted,#425478)}
+#simc-sim-talent-string option[data-ptr="1"] {font-weight:600}
+#openers .op-start-wrap {position:static}
+#openers .op-start {gap:10px}
+#openers .op-start>div {margin-right:auto}
+#openers #cast-config {margin-bottom:8px}
+#openers .cp button[data-phase] {padding:10px 14px;font-weight:600}
+#cast-launch #simc-sim-submit-btn {background:#3366dc;color:white}
+#openers .op-title {scroll-margin-top:14px}
+@media(max-width:700px){
+ #openers #cast-tabs {padding:3px;gap:1px}
+ #cast-tabs button {gap:4px;font-size:13px}
+ #cast-tabs b {width:18px;height:18px;font-size:11px}
+ #openers .op-start>div {flex-basis:100%}
+ #openers .op-start button {flex:1;font-size:13px!important;padding:8px 2px!important}
+ #openers .op-start p {display:block}
+ #openers #cast-launch button {flex:1;font-size:13px}
+}
+
+#openers .cp-heading {margin:4px 0 8px;font-size:13px}
+#openers #cast-launch {gap:10px;margin:8px 0;padding:10px 14px}
+#openers #cast-launch>div {margin-right:auto}
+#openers .cp-notes {padding:9px 16px}
+#openers .cp-notes p {margin:4px 0}
+#openers .cp-body {padding:10px 16px}
+#openers .cp-col {grid-template-rows:34px 38px minmax(0,1fr);gap:5px}
+#cast-source {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:62%}
+#openers #cast-list .cp-step {padding:3px 10px;min-height:44px}
+#openers #cast-pool button {padding:4px 10px;min-height:46px}
+#openers #cast-list .cp-step button {min-height:36px;padding:2px}
+#openers #cast-editor .cp-icon {width:30px;height:30px}
+#openers #cast-tabs {position:sticky;top:0;z-index:5}
+@media(min-width:701px) {
+ #openers .cp-col {height:clamp(316px,calc(100dvh - 480px),680px)}
+ #openers .cp-notes {display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:18px;align-items:center}
+ #openers .cp-notes .cp-bar {grid-row:1/3;gap:10px}
+ #openers .cp-notes #cast-feedback {grid-column:1/-1}
+ #openers .op-title h1 {font-size:24px}
+}
+@media(max-width:700px){
+ #openers .cp-body {padding:5px 10px}
+ #openers #cast-pool {overscroll-behavior:auto}
+ #openers #cast-tools .cp-col:first-child {height:184px}
+ #openers #cast-tools .cp-col+.cp-col {display:block;height:auto}
+ #openers #cast-list {overflow:visible;scroll-margin-top:60px}
+ #openers #cast-list .cp-step {padding:2px 4px}
+ #openers #cast-list .cp-step button {min-height:42px}
+ #openers #cast-tools .cp-add {margin:3px 0 6px}
+ #openers #cast-pool {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(48px,auto)}
+ #openers #cast-pool button {padding:4px;gap:5px;font-size:13px}
+ #openers #cast-pool small {display:none}
+ #openers #cast-pool p {grid-column:1/-1;padding:12px}
+
+}
+
+#openers .cp-notes summary {font-size:13px;cursor:pointer;color:var(--op-blue,#2358bd)}
+#cast-feedback:empty,#cast-status:empty {display:none}
+#openers #cast-launch {padding:7px 12px}
+#openers .cp-notes {padding:7px 16px}
+#openers .cp-notes p {margin:2px 0}
+#openers .cp-notes #cast-feedback {margin:0}
+@media(max-width:700px){
+ #openers #cast-setup:not([hidden]), #openers #cast-tools {display:flex;flex-direction:column}
+ #openers .op-start-wrap {order:-1;margin:0 0 8px}
+ #openers .op-start {margin:0}
+ #openers .op-start p {display:none}
+ #openers .op-start>div {font-size:12px}
+ #openers .op-start {gap:4px}
+ #openers #cast-launch {order:-1;gap:5px;margin-top:0}
+ #openers #cast-launch button {padding:8px 6px}
+ #openers #cast-launch>div {font-size:12px}
+ #openers .cp-notes {padding:10px}
+}

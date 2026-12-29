@@ -12,7 +12,7 @@
         detailRequestSerial: 0, detailAbortController: null, detailRequestKey: '',
         dialogStack: [],
         rows: Object.create(null),
-        aplQuery: '', aplSpecFilter: '',
+        aplQuery: '', aplSpecFilter: '', aplBranch: '',
         aplLoadState: {
             personal: { loading: false, error: '' },
             default: { loading: false, error: '' },
@@ -814,18 +814,29 @@
         const personalRows = (state.rows.apls || []).filter(row => !row.is_system).map(row => ({ ...row, title: row.name, apl_code: '', kind: 'personal', managedViaResource: true }));
         const defaultRows = (state.rows.apls || []).filter(row => row.is_system).map(row => ({ ...row, kind: 'default', managedViaResource: true }));
         const allRows = [...personalRows, ...defaultRows];
+        // 来源和归属分开判断。系统维护的 user 循环也可供两服选择。
+        const branch = row => row.use_ptr ? 'ptr' : row.is_system && row.source === 'simc_upstream' ? 'live' : 'shared';
+        const sourceOf = row => row.is_system ? ({
+            simc_upstream: '系统上游', simc_upstream_ptr: '系统上游',
+            ptr_prepared: '系统预设', simc_builtin: '系统内置',
+        }[row.source] || '系统维护') : '个人';
+        const versionOf = row => ({ptr:'PTR',live:'正式服',shared:'共用'})[branch(row)];
+        const shelf = row => {
+            if (!row.is_active) return '停用';
+            if (row.validation_status === 'draft') return '草稿';
+            if (!row.can_use_for_task) return '模板与不可选项';
+            if (['stale','invalid'].includes(row.validation_status)) return '待重新验证';
+            if (row.source === 'simc_builtin') return '内置策略';
+            return row.is_system ? '系统循环' : '个人循环';
+        };
         const query = state.aplQuery.trim().toLowerCase();
-        const queryRows = query ? allRows.filter(row => {
-            const searchable = [
-                row.title, row.name,
-                row.kind === 'personal' ? row.apl_code : '',
-                row.class_name, row.class_label, row.spec, row.spec_label
-            ].map(v => String(v || '').toLowerCase()).join('\n');
-            return searchable.includes(query);
-        }) : allRows;
-        const filteredRows = state.aplSpecFilter
-            ? queryRows.filter(row => row.spec === state.aplSpecFilter)
-            : queryRows;
+        const filteredRows = allRows.filter(row => {
+            if (state.aplBranch && ![state.aplBranch,'shared'].includes(branch(row))) return false;
+            if (state.aplSpecFilter && row.spec !== state.aplSpecFilter) return false;
+            if (/^#\d+$/.test(query)) return query === '#'+row.id;
+            return !query || [row.name, row.class_name, row.class_label, row.spec, row.spec_label,
+                sourceOf(row), versionOf(row), shelf(row)].join(' ').toLowerCase().includes(query);
+        });
         const specFilter = document.getElementById('simc-apl-spec-filter');
         if (specFilter) {
             const options = Array.from(new Map(allRows
@@ -849,12 +860,12 @@
             statusParts.push(`<div class="mb-3 rounded-lg border border-amber-100 bg-amber-50 px-3 py-2 text-sm text-amber-700">${esc(state.aplLoadState.default.error)}</div>`);
         }
         const summary = document.querySelector('[data-apl-list-summary]');
-        if (summary) summary.textContent = query || state.aplSpecFilter ? `共 ${allRows.length} 个 APL · 筛选后 ${filteredRows.length} 个` : `共 ${allRows.length} 个 APL`;
-        const rowsHtml = filteredRows.map(row => {
+        if (summary) summary.textContent = `共 ${allRows.length} 条 · 匹配 ${filteredRows.length} 条`;
+        const renderRow = row => {
             const isPersonal = row.kind === 'personal';
             const active = row.is_active !== false;
             const name = row.title || row.name || `APL #${idOf(row.id)}`;
-            const sourceLabel = isPersonal ? '个人' : (row.source === 'simc_upstream' ? 'SimC 上游' : '系统默认');
+            const sourceLabel = sourceOf(row) + ' · ' + versionOf(row);
             const sourceClass = isPersonal ? 'bg-blue-50 text-blue-700' : 'bg-slate-100 text-slate-600';
             const statusClass = active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500';
             const canUseForTask = row.can_use_for_task === true;
@@ -869,17 +880,38 @@
                 const copyAction = row.can_copy === true ? `<button data-default-apl-action="copy" data-id="${idOf(row.id)}" class="simc-touch-action text-blue-700 hover:bg-blue-50">复制</button>` : '';
                 actions = `${simulateAction}<button data-default-apl-action="view" data-id="${idOf(row.id)}" class="simc-touch-action text-slate-700 hover:bg-slate-100">查看</button>${copyAction}${row.read_only ? '' : writableActions}`;
             }
+            const status = !active ? '已停用' : ({
+                draft:'草稿', stale:'待复核', invalid:'未通过',
+            }[row.validation_status] || (!canUseForTask ? '不可选' : row.validation_stale_reason ? '待复核' : '启用'));
             return `<tr>
-                <td data-label="APL 名称"><div class="simc-apl-name">${esc(name)}</div></td>
+                <td data-label="APL 名称"><div class="simc-apl-name">${esc(name)}</div><small>#${idOf(row.id)}</small></td>
                 <td data-label="职业" class="simc-apl-class-col"><span class="simc-apl-scope-value">${esc(classLabel(row))}</span></td>
                 <td data-label="专精" class="simc-apl-spec-col"><span class="simc-apl-scope-value">${esc(specLabel(row))}</span></td>
                 <td data-label="来源"><span class="simc-template-badge ${sourceClass}">${esc(sourceLabel)}</span></td>
-                <td data-label="状态"><span class="simc-template-badge ${statusClass}">${active ? '启用' : '已停用'}</span></td>
+                <td data-label="状态"><span class="simc-template-badge ${statusClass}">${status}</span></td>
                 <td data-label="操作" class="simc-apl-actions-col"><div class="simc-apl-row-actions">${actions}</div></td>
             </tr>`;
-        }).join('');
-        const table = rowsHtml ? `<div class="simc-apl-table-wrap"><table class="simc-apl-table"><thead><tr><th>APL 名称</th><th class="simc-apl-class-col">职业</th><th class="simc-apl-spec-col">专精</th><th>来源</th><th>状态</th><th class="simc-apl-actions-col">操作</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>` : empty(query ? '无匹配结果' : '暂无数据');
-        host.innerHTML = statusParts.join('') + table;
+        };
+        const table = rows => `<div class="simc-apl-table-wrap"><table class="simc-apl-table"><thead><tr><th>APL 名称</th><th class="simc-apl-class-col">职业</th><th class="simc-apl-spec-col">专精</th><th>来源</th><th>状态</th><th class="simc-apl-actions-col">操作</th></tr></thead><tbody>${rows.map(renderRow).join('')}</tbody></table></div>`;
+        const groups = ['个人循环','系统循环','草稿','内置策略','模板与不可选项','待重新验证','停用'];
+        const sections = [];
+        for (const name of groups) {
+            const rows = filteredRows.filter(row => shelf(row) === name);
+            if (!rows.length) continue;
+            const primary = name.endsWith('循环');
+            const open = query || (primary && (!sections.length || state.aplSpecFilter));
+            const shown = primary && !query && !state.aplSpecFilter ? rows.slice(0,8) : rows;
+            const more = rows.length > shown.length
+                ? `<details class="apl-shelf"><summary>显示其余 ${rows.length-shown.length} 条${name}</summary>${table(rows.slice(shown.length))}</details>` : '';
+            sections.push(`<details class="apl-shelf" ${open ? 'open' : ''}><summary>${name}<span>${rows.length} 条</span></summary>${table(shown)}${more}</details>`);
+        }
+        host.innerHTML = statusParts.join('') + (sections.join('') || empty(allRows.length ? '无匹配结果，请清除筛选' : '暂无数据'));
+    }
+    function filterAplList(query='') {
+        state.aplQuery = document.getElementById('simc-apl-search').value = query;
+        state.aplSpecFilter = document.getElementById('simc-apl-spec-filter').value = '';
+        state.aplBranch = document.getElementById('simc-apl-branch').value = '';
+        renderUnifiedAplList();
     }
     function renderMyAplList() {
         renderUnifiedAplList();
@@ -963,12 +995,13 @@
         state.defaultAplCopyInFlight.add(templateId);
         if (button) button.disabled = true;
         try {
-            await json(resourceUrl('apls'), {
+            const saved = await json(resourceUrl('apls'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRFToken': window.getCSRFToken() },
                 body: JSON.stringify({ copy_template_id: templateId }),
             });
             await loadApl('apls', 'simc-unified-apl-list');
+            if (saved.data?.id) filterAplList('#'+saved.data.id);
             window.showMessage('已复制到我的APL', 'success');
         } finally {
             state.defaultAplCopyInFlight.delete(templateId);
@@ -980,12 +1013,13 @@
         state.defaultAplCopyInFlight.add(sourceId);
         if (button) button.disabled = true;
         try {
-            await json(resourceUrl('apls'), {
+            const saved = await json(resourceUrl('apls'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRFToken': window.getCSRFToken() },
                 body: JSON.stringify({ copy_source_id: sourceId }),
             });
             await loadApl('apls', 'simc-unified-apl-list');
+            if (saved.data?.id) filterAplList('#'+saved.data.id);
             window.showMessage('APL 已复制', 'success');
         } finally {
             state.defaultAplCopyInFlight.delete(sourceId);
@@ -1021,13 +1055,15 @@
             if (saveSnapshot && (state.aplEditor !== editor || !editor.isCurrentSaveSnapshot(saveSnapshot))) {
                 throw new Error('保存检查期间正文已变化，请确认最新内容后重试');
             }
-            await json(resourceUrl('apls', id), {
+            const saved = await json(resourceUrl('apls', id), {
                 method: id ? 'PUT' : 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRFToken': window.getCSRFToken() },
                 body: JSON.stringify({ name: payload.title, spec: payload.spec, content: payload.apl_code }),
             });
             closeAplStorageForm();
             await loadApl('apls', 'simc-unified-apl-list');
+            const savedId = id || saved.data?.id;
+            if (savedId) filterAplList('#'+savedId);
             window.showMessage(id ? 'APL 已更新' : 'APL 已新增', 'success');
         });
     }
@@ -1403,6 +1439,7 @@
         const root = document.getElementById('simc-workbench');
         if (!root) return;
         document.addEventListener('click', async event => {
+            if (event.target.closest('#simc-apl-clear')) return filterAplList();
             const aplCreate = event.target.closest('[data-inline-create="apl-storage"]');
             if (aplCreate) openNewAplStorageForm().catch(notify);
 
@@ -1483,7 +1520,13 @@
                 else if (actionName === 'edit' && id) editManagedApl(id).catch(notify);
                 else if (actionName === 'delete' && id) confirmDeleteApl(id);
                 else if (actionName === 'confirm-delete' && id) deleteApl(id).then(closeDialog).catch(notify);
-                else if (actionName === 'simulate' && id) window.startSimcSimulationFromResource({ aplId: id, spec: aplAction.dataset.spec }).catch(notify);
+                else if (actionName === 'simulate' && id) {
+                    const row = state.rows.apls?.find(item => String(item.id) === String(id));
+                    if (row) window.startSimcSimulationFromResource({
+                        aplId:id, spec:row.spec, prepared:row.source === 'ptr_prepared',
+                        ptr:row.use_ptr ? true : row.is_system && row.source==='simc_upstream' ? false : null,
+                    }).catch(notify);
+                }
                 else if (actionName === 'use' && id) useAplForSimulation(id).catch(notify);
                 else if (actionName === 'edit' && id) fetchAplStorageDetail(id).then(renderAplStorageForm).catch(notify);
                 else if ((actionName === 'archive' || actionName === 'restore') && id) lifecycle('apl-storage', id, actionName).catch(notify);
@@ -1756,6 +1799,11 @@
                 state.taskTypeFilter = taskTypeFilter.value || 'all';
                 state.taskResponseSignature = '';
                 loadTasks(1).catch(notify);
+                return;
+            }
+            if (event.target.id === 'simc-apl-branch') {
+                state.aplBranch = event.target.value;
+                renderUnifiedAplList();
                 return;
             }
             const aplSpecFilter = event.target.closest('#simc-apl-spec-filter');
