@@ -1,5 +1,5 @@
 {% load simc_issues %}{% if bugs %}
-<button type="button" class="simc-flag" aria-haspopup="dialog" aria-label="查看 {{ bugs|length }} 项已知问题 · {% for bug in bugs %}{{ bug.public_type }} {{ bug.title }} {% endfor %}" data-tip="{% for bug in bugs %}{{ bug.title }} · {{ bug.status_label }} · {% if bug.direction != 'partial' %}{{ bug.get_direction_display }} · {% endif %} {{ bug.magnitude|default:"待量化" }}{% if not forloop.last %}；{% endif %}{% endfor %}">
+<button type="button" class="simc-flag" aria-haspopup="dialog" aria-label="查看 {{ bugs|length }} 项已知问题 · {% for bug in bugs %}{{ bug.public_type }} {{ bug.title }} {% endfor %}" data-tip="{% for bug in bugs %}{{ bug.title }} · {{ bug.status_label }} · {% if bug.direction != 'partial' and bug.direction != 'unknown' %}{{ bug.get_direction_display }} · {% endif %}{{ bug.magnitude|default:"待量化" }}{% if not forloop.last %}&#10;{% endif %}{% endfor %}">
     {% for kind in bugs|issue_kinds %}<svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">{% if kind == 'wow' %}<path d="M10 2 19 18H1Z"/>{% else %}<circle cx="10" cy="10" r="8"/>{% endif %}<path d="M10 5v6m0 2v2"/></svg>{% endfor %}
 </button>
 <template>{% include 'shared/simc_issue_content.html' with bugs=bugs only %}</template>

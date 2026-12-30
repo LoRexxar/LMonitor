@@ -5161,6 +5161,8 @@ class SimcKnownIssue(models.Model):
     @property
     def status_label(self):
         labels = {'correct': '正常', 'fixed': '已修复', 'unknown': '待核实', 'affected': '仍存在'}
+        if self.game_state == 'affected' and self.simc_state == 'correct':
+            return '游戏仍存在 · SimC 按现象模拟'
         simc = '未修' if self.simc_state == 'affected' else labels[self.simc_state]
         return f'游戏{labels[self.game_state]} · SimC {simc}'
 

@@ -20,7 +20,7 @@ from botend.services.simc_reference_cache import get_or_build_shared
 
 
 _REFERENCE_CACHE_TTL = 1800
-_REFERENCE_CACHE_SCHEMA = 'schemes-v8'
+_REFERENCE_CACHE_SCHEMA = 'schemes-v9'
 _REFERENCE_QUERY_KEYS = ('branch', 'spec', 'profile', 'talent', 'apl', 'view', 'hero', 'apl_hero', 'targets', 'scenario')
 _RANKING_QUERY_KEYS = ('branch', 'scenario', 'scope', 'spec', 'role', 'profile', 'talent', 'apl')
 

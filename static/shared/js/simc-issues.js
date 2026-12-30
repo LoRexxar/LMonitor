@@ -15,10 +15,26 @@ function showIssueTip(event) {
     const tip = document.createElement('div');
     tip.id = 'simc-issue-tip';
     tip.setAttribute('role', 'tooltip');
-    tip.textContent = button.dataset.tip;
+    const lines = button.dataset.tip.split('\n');
+    const rect = button.getBoundingClientRect();
+    const room = Math.max(rect.top, innerHeight - rect.bottom) - 14;
+    const more = document.createElement('small');
+    tip.append(more);
     document.body.append(tip);
     button.setAttribute('aria-describedby', tip.id);
-    const rect = button.getBoundingClientRect();
+    let shown = 0;
+    for (const line of lines.slice(0, 4)) {
+        const row = document.createElement('div');
+        row.textContent = line;
+        more.before(row);
+        more.textContent = '点击查看全部';
+        if (tip.offsetHeight > room) {
+            row.remove();
+            break;
+        }
+        shown++;
+    }
+    more.textContent = shown < lines.length ? `还有 ${lines.length - shown} 项，点击查看全部` : '';
     tip.style.left = Math.max(8, Math.min(rect.left, innerWidth - tip.offsetWidth - 12)) + 'px';
     tip.style.top = (rect.top > tip.offsetHeight + 10 ? rect.top - tip.offsetHeight - 6 : rect.bottom + 6) + 'px';
 }
@@ -41,7 +57,10 @@ document.addEventListener('click', event => {
     dialog.className = 'simc-issue-reader';
     dialog.setAttribute('aria-label', '当前成绩的已知问题');
     dialog.innerHTML = '<header><strong>当前成绩的已知问题</strong><button type="button">关闭</button></header>';
-    dialog.append(button.nextElementSibling.content.cloneNode(true));
+    const body = document.createElement('div');
+    body.className = 'simc-issue-body';
+    body.append(button.nextElementSibling.content.cloneNode(true));
+    dialog.append(body);
     dialog.querySelector('button').onclick = () => dialog.close();
     dialog.addEventListener('close', () => dialog.remove(), {once: true});
     document.body.append(dialog);

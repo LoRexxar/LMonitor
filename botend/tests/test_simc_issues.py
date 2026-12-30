@@ -129,12 +129,20 @@ class IssueTests(TestCase):
             run(apply=True, confirm='错版')
         confirm = hashlib.sha256(source.read_bytes()).hexdigest()
         run(apply=True, confirm=confirm)
-        self.assertEqual(len(issue_catalog(True)), 12)
+        self.assertEqual(len(issue_catalog(True)), 17)
         self.assertFalse(issue_catalog(False))
         scope = [9, 'warlock_affliction', True, '地狱召唤者', 1, '12.2.0.71601', '5ed15ac', 'f0b75234']
-        self.assertEqual(len(issue_map([dict(issue_scope=scope)])[9]), 4)
+        matches = issue_map([dict(issue_scope=scope)])[9]
+        self.assertEqual(len(matches), 5)
+        self.assertEqual({item.public_kind for item in matches}, {'wow', 'simc'})
+        self.assertEqual(SimcKnownIssue.objects.filter(visible=False, game_state='unknown', simc_state='unknown').count(), 8)
+        self.assertEqual(sum(item.public_kind == 'wow' for item in issue_catalog(True)), 4)
         scope[-1] = '0e552b62'
-        self.assertFalse(issue_map([dict(issue_scope=scope)])[9])
+        game, = issue_map([dict(issue_scope=scope)])[9]
+        self.assertEqual(game.public_kind, 'wow')
+        self.assertTrue(game.import_key.endswith('-020'))
+        scope[3:5] = ['灵魂收割者', 8]
+        self.assertEqual({item.import_key[-3:] for item in issue_map([dict(issue_scope=scope)])[9]}, {'020', '024'})
         scope[1:4] = ['shaman_enhancement', True, '风暴使者']
         scope[-1] = 'f0b75234'
         issue, = issue_map([dict(issue_scope=scope)])[9]
@@ -143,8 +151,8 @@ class IssueTests(TestCase):
         issue.visible = False
         issue.save()
         run(apply=True, confirm=confirm)
-        self.assertEqual(len(issue_catalog(True)), 11)
-        self.assertEqual(SimcKnownIssue.objects.count(), 12)
+        self.assertEqual(len(issue_catalog(True)), 16)
+        self.assertEqual(SimcKnownIssue.objects.count(), 25)
         self.assertEqual(len(SimcKnownIssue.objects.get(pk=issue.pk).history), 1)
 
     def test_review_evidence(self):

@@ -11,7 +11,9 @@ button.simc-flag[aria-haspopup] {
 }
 .simc-issue-reader::backdrop { background:#07122580 }
 .simc-issue-reader header,.issue-admin header { display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:12px 0 }
-.simc-issue-reader header { position:sticky; top:0; justify-content:space-between; background:inherit }
+.simc-issue-reader[open] { display:flex; flex-direction:column; overflow:hidden }
+.simc-issue-reader header { justify-content:space-between; flex:none }
+.simc-issue-body { overflow:auto; overscroll-behavior:contain }
 .simc-issue-reader button { color:inherit; background:#8996ac24; border:0; border-radius:8px; padding:9px 14px; cursor:pointer }
 .simc-issue-reader article { border-top:1px solid #8793a355; padding:16px 0; line-height:1.6 }
 .simc-issue-reader p,.simc-issue-reader h3,.issue-admin h2 { margin:6px 0 }
@@ -67,10 +69,12 @@ button.simc-flag[aria-haspopup] {
 }
 
 #simc-issue-tip {
-    position:fixed; z-index:1100; pointer-events:none; width:max-content; max-width:min(330px,90vw);
+    position:fixed; z-index:1100; pointer-events:none; width:max-content; max-width:min(390px,90vw);
     box-sizing:border-box; padding:8px 12px; border-radius:8px; background:#182435; color:#fff4d5;
     font-size:13px; line-height:1.55; overflow-wrap:anywhere; box-shadow:0 3px 16px #0003;
 }
+#simc-issue-tip div + div { border-top:1px solid #ffffff36; margin-top:6px; padding-top:6px }
+#simc-issue-tip small:not(:empty) { display:block; margin-top:4px; color:#ffcb7a }
 .issue-catalog {
     grid-column:1/-1; border:1px solid #c2893859; border-radius:10px; padding:6px 14px;
     margin:8px 0; background:#d89a2210; font-size:14px; line-height:1.65; overflow-wrap:anywhere;
