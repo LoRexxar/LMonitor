@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import stat
 import threading
 import time
 from types import SimpleNamespace
@@ -302,6 +303,91 @@ def read_guide_snapshot(guide_id=None):
         return None
     article = _content(entry['file'])
     return _article_context(article, catalog)
+
+
+_SNAPSHOT_CONTENT_RE = re.compile(r'^[0-9a-f]{64}\.(?:json|html)$')
+
+
+def prune_class_guide_snapshots(*, apply=False, grace_seconds=48 * 3600, limit=2000):
+    """在发布锁内按 index.json 活闭包保守回收过期未引用的攻略快照文件。"""
+    root = snapshot_root()
+    report = {
+        'kind': 'class_guides', 'apply': bool(apply), 'status': 'ok',
+        'deleted': 0, 'deleted_bytes': 0, 'candidates': 0, 'error': '',
+    }
+    if not root.exists():
+        return report
+    if root.is_symlink() or not root.is_dir():
+        return {**report, 'status': 'refused', 'error': 'unsafe snapshot root'}
+    with _lock(root / 'publish.lock', blocking=False) as acquired:
+        if not acquired:
+            return {**report, 'status': 'busy'}
+        index = _load(root / 'index.json')
+        if not isinstance(index, dict) or index.get('schema') != SCHEMA:
+            return {**report, 'status': 'refused', 'error': 'invalid or missing index.json'}
+        referenced = set()
+        catalog_file = index.get('catalog')
+        catalog_page = index.get('catalog_page') or {}
+        articles = index.get('articles')
+        if (not isinstance(catalog_file, str) or not _SNAPSHOT_CONTENT_RE.fullmatch(catalog_file)
+                or not isinstance(catalog_page, dict)
+                or not isinstance(catalog_page.get('html'), str)
+                or not _SNAPSHOT_CONTENT_RE.fullmatch(catalog_page['html'])
+                or not isinstance(articles, dict)):
+            return {**report, 'status': 'refused', 'error': 'incomplete index.json closure'}
+        referenced.add(catalog_file)
+        referenced.add(catalog_page['html'])
+        for entry in articles.values():
+            if not isinstance(entry, dict):
+                return {**report, 'status': 'refused', 'error': 'invalid article entry'}
+            article_file = entry.get('file')
+            page_html = entry.get('html')
+            if (not isinstance(article_file, str) or not _SNAPSHOT_CONTENT_RE.fullmatch(article_file)
+                    or not isinstance(page_html, str) or not _SNAPSHOT_CONTENT_RE.fullmatch(page_html)):
+                return {**report, 'status': 'refused', 'error': 'invalid article filename'}
+            referenced.add(article_file)
+            referenced.add(page_html)
+            article_body = _load(root / article_file)
+            body_file = article_body.get('body_file') if isinstance(article_body, dict) else None
+            if not isinstance(body_file, str) or not _SNAPSHOT_CONTENT_RE.fullmatch(body_file):
+                return {**report, 'status': 'refused', 'error': f'invalid body_file in {article_file}'}
+            referenced.add(body_file)
+        for name in referenced:
+            target = root / name
+            try:
+                info = target.lstat()
+            except OSError:
+                return {**report, 'status': 'refused', 'error': f'missing live file {name}'}
+            if not stat.S_ISREG(info.st_mode):
+                return {**report, 'status': 'refused', 'error': f'non-regular live file {name}'}
+        cutoff = time.time() - max(0, float(grace_seconds))
+        candidates = []
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if not _SNAPSHOT_CONTENT_RE.fullmatch(entry.name) or entry.name in referenced:
+                    continue
+                try:
+                    info = Path(entry.path).lstat()
+                except OSError:
+                    continue
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    continue
+                if info.st_mtime < cutoff:
+                    candidates.append((info.st_mtime, Path(entry.path), info.st_size))
+        candidates.sort(key=lambda item: item[0])
+        report['candidates'] = len(candidates)
+        chosen = candidates[:limit] if limit else candidates
+        if not apply:
+            report['deleted_bytes'] = sum(size for _, _, size in chosen)
+            return report
+        for _, path, size in chosen:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            report['deleted'] += 1
+            report['deleted_bytes'] += size
+        return report
 
 
 def start_guide_snapshot_worker(*, lifecycle=None):

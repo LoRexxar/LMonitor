@@ -170,3 +170,56 @@ with source_access(cleanup=True) as acquired:
         report = {'talent_sources': {'current': '当前', 'previous': '上一份'}}
         self.assertEqual(retained_sources('当前', '当前', report), report['talent_sources'])
         self.assertEqual(retained_sources('更新', '当前', report), {'current': '更新', 'previous': '当前'})
+
+    def test_prune_stale_download_sources_protects_active_and_recent_builds_and_removes_expired(self):
+        import os
+        import time
+        from botend.services.talent_source_retention import prune_stale_download_sources
+        from botend.services.snapshot_cache_maintenance import prune_old_app_logs
+
+        self.version.current_build = '12.1.7.71586'
+        self.version.save(update_fields=['current_build'])
+        self.state.published_build = '12.1.7.71586'
+        self.state.save(update_fields=['published_build'])
+
+        src_root = source_root() / 'retail' / 'a' / 'source'
+        active_dir = src_root / '12.1.7.71586' / 'zhCN'
+        recent_dir = src_root / '12.1.7.71500' / 'zhCN'
+        expired_dir = src_root / '12.1.5.70100' / 'zhCN' / 'SpellEffect.zhCN.parts'
+        legacy_named = src_root / 'current'
+        for d in (active_dir, recent_dir, expired_dir, legacy_named):
+            d.mkdir(parents=True, exist_ok=True)
+            (d / 'data.csv').write_text('a,b\n1,2\n', encoding='utf-8')
+
+        old_ts = time.time() - 72 * 3600
+        for p in (expired_dir / 'data.csv', expired_dir, expired_dir.parent, expired_dir.parent.parent):
+            os.utime(p, (old_ts, old_ts))
+
+        dry = prune_stale_download_sources('retail', apply=False, grace_seconds=48 * 3600)
+        self.assertEqual(dry['removed'], [str(src_root / '12.1.5.70100')])
+        self.assertTrue((src_root / '12.1.5.70100').exists())
+
+        applied = prune_stale_download_sources('retail', apply=True, grace_seconds=48 * 3600)
+        self.assertEqual(applied['removed'], [str(src_root / '12.1.5.70100')])
+        self.assertGreater(applied['deleted_bytes'], 0)
+        self.assertFalse((src_root / '12.1.5.70100').exists())
+        self.assertTrue((src_root / '12.1.7.71586').exists())
+        self.assertTrue((src_root / '12.1.7.71500').exists())
+        self.assertTrue(legacy_named.exists())
+
+        # 同时验证按天时间戳日志回收只删超期 10 位数字 .log 文件
+        logs_dir = self.base / 'logs'
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        expired_log = logs_dir / '1794326400.log'
+        recent_log = logs_dir / '1798473600.log'
+        other_log = logs_dir / 'manual.log'
+        for p in (expired_log, recent_log, other_log):
+            p.write_text('sample log line\n', encoding='utf-8')
+        ancient_ts = time.time() - 45 * 86400
+        os.utime(expired_log, (ancient_ts, ancient_ts))
+        os.utime(other_log, (ancient_ts, ancient_ts))
+        log_report = prune_old_app_logs(apply=True, keep_days=30)
+        self.assertEqual(log_report['deleted'], 1)
+        self.assertFalse(expired_log.exists())
+        self.assertTrue(recent_log.exists())
+        self.assertTrue(other_log.exists())
