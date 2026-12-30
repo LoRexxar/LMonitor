@@ -24,6 +24,14 @@ BASELINE_CARD = re.compile(
     r'<article\b(?=[^>]*\bdata-baseline-key\s*=)[^>]*>.*?</article\s*>',
     flags=re.IGNORECASE | re.DOTALL,
 )
+BASELINE_KEY_ATTR = re.compile(
+    r'\bdata-baseline-key\s*=\s*(?:"([^"]*)"|\'([^\']*)\')',
+    flags=re.IGNORECASE,
+)
+_REPORT_FACTS_BATCH_SIZE = 25
+_REPORT_ENTRIES_CACHE_TTL = 3600
+_SPELL_NAMES_CACHE_TTL = 1800
+_CONTINUOUS_CACHE_TTL = 600
 
 
 def _text(raw):
@@ -148,11 +156,15 @@ def _overlay_published_client_baselines(report, rows):
     if not keys:
         return
     content = path.read_text(encoding='utf-8')
+    if 'data-baseline-key' not in content:
+        return
     for match in BASELINE_CARD.finditer(content):
-        card = BeautifulSoup(match.group(0), 'html.parser').find('article')
-        if not card or 'reader-impact-card' not in (card.get('class') or []):
+        fragment = match.group(0)
+        key_match = BASELINE_KEY_ATTR.search(fragment)
+        if not key_match:
             continue
-        parts = (card.get('data-baseline-key') or '').split(':')
+        raw_key = key_match.group(1) if key_match.group(1) is not None else (key_match.group(2) or '')
+        parts = raw_key.split(':')
         if len(parts) != 5:
             continue
         try:
@@ -161,6 +173,9 @@ def _overlay_published_client_baselines(report, rows):
             continue
         row = keys.get(identity)
         if not row:
+            continue
+        card = BeautifulSoup(fragment, 'html.parser').find('article')
+        if not card or 'reader-impact-card' not in (card.get('class') or []):
             continue
         raw_fields = {field['key']: field for field in row['fields']}
         raw_values = row.get('_raw_search') or {}
@@ -182,30 +197,86 @@ def _overlay_published_client_baselines(report, rows):
             row['status_label'] = '同 build 客户端基表对照（非线上前态）'
 
 
-def frozen_report_entries(report):
+def _report_cache_key(report):
+    return (
+        f"wow-hotfix-entries-v3:{report['id']}:{report['updated_at'].timestamp()}:"
+        f"{int(report.get('entry_count') or 0)}:{report.get('content_html_path') or ''}"
+    )
+
+
+def _decode_report_entries(report, raw):
+    try:
+        facts = json.loads(raw)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"Hotfix report #{report['id']} frozen source is invalid JSON") from exc
+    rows = project_report_entries(report, facts)
+    _overlay_published_client_baselines(report, rows)
+    return rows
+
+
+def frozen_report_entries(report, *, raw=None):
     """Cache a derived, disposable projection, never a second persisted fact."""
-    key = (f"wow-hotfix-entries-v2:{report['id']}:{report['updated_at'].timestamp()}:"
-           f"{report.get('content_html_path') or ''}")
+    key = _report_cache_key(report)
     rows = cache.get(key)
     if rows is None:
-        from botend.models import WowHotfixReport
-        raw = WowHotfixReport.objects.values_list('source_facts_json', flat=True).get(pk=report['id'])
-        try:
-            facts = json.loads(raw)
-        except (ValueError, TypeError) as exc:
-            raise ValueError(f"Hotfix report #{report['id']} frozen source is invalid JSON") from exc
-        rows = project_report_entries(report, facts)
-        _overlay_published_client_baselines(report, rows)
-        cache.set(key, rows, timeout=300)
+        if raw is None:
+            from botend.models import WowHotfixReport
+            raw = WowHotfixReport.objects.values_list('source_facts_json', flat=True).get(pk=report['id'])
+        rows = _decode_report_entries(report, raw)
+        cache.set(key, rows, timeout=_REPORT_ENTRIES_CACHE_TTL)
     return rows
+
+
+def _load_reports_entries(reports):
+    if not reports:
+        return {}
+    key_by_id = {report['id']: _report_cache_key(report) for report in reports}
+    cached = cache.get_many(key_by_id.values())
+    result = {}
+    missing = []
+    for report in reports:
+        rows = cached.get(key_by_id[report['id']])
+        if rows is not None:
+            result[report['id']] = rows
+        else:
+            missing.append(report)
+    if missing:
+        from botend.models import WowHotfixReport
+        to_cache = {}
+        for offset in range(0, len(missing), _REPORT_FACTS_BATCH_SIZE):
+            batch = missing[offset:offset + _REPORT_FACTS_BATCH_SIZE]
+            raw_by_id = dict(
+                WowHotfixReport.objects.filter(pk__in=[r['id'] for r in batch])
+                .values_list('id', 'source_facts_json')
+            )
+            for report in batch:
+                raw = raw_by_id.get(report['id'])
+                if raw is None:
+                    raise ValueError(f"Hotfix report #{report['id']} frozen source is missing")
+                rows = _decode_report_entries(report, raw)
+                result[report['id']] = rows
+                to_cache[key_by_id[report['id']]] = rows
+        if to_cache:
+            cache.set_many(to_cache, timeout=_REPORT_ENTRIES_CACHE_TTL)
+    return result
 
 
 def continuous_entries(reports):
     """Merge report intervals by exact source identity, sorted by physical push."""
+    if not reports:
+        return []
+    fingerprint = sha256(
+        '|'.join(_report_cache_key(report) for report in reports).encode('utf-8')
+    ).hexdigest()[:20]
+    continuous_key = f'wow-hotfix-continuous-v1:{fingerprint}'
+    cached_entries = cache.get(continuous_key)
+    if cached_entries is not None:
+        return cached_entries
+    entries_by_report = _load_reports_entries(reports)
     merged = {}
     frozen_spell_names = {}
     for report in reports:
-        for row in frozen_report_entries(report):
+        for row in entries_by_report[report['id']]:
             identity = (row['branch'], row['locale'], row['region_id'],
                         row['source_id'] if row['source_id'] is not None else
                         (row['table'].lower(), row['record_id'], row['push'], row['build']))
@@ -218,7 +289,7 @@ def continuous_entries(reports):
                     frozen_spell_names.setdefault(key, []).append((row['push'], name))
     entries = list(merged.values())
     # Reuse the report's authoritative same-branch/build metadata lookup in
-    # batches. Missing snapshots never trigger a Wago request per source row.
+    # batches. Missing snapshots never trigger a Wago request or DB2 icon scan.
     missing_by_build = {}
     for row in entries:
         if row['spell_id'] and row['title'] == f"技能 #{row['spell_id']}":
@@ -227,13 +298,14 @@ def continuous_entries(reports):
                 missing_by_build.setdefault((row['branch'], build), set()).add(row['spell_id'])
     snapshot_names = {}
     for (branch, build), ids in missing_by_build.items():
-        fingerprint = sha256(','.join(map(str, sorted(ids))).encode('ascii')).hexdigest()[:16]
-        key = f'wow-hotfix-spell-names-v1:{branch}:{build}:{fingerprint}'
+        ids_fingerprint = sha256(','.join(map(str, sorted(ids))).encode('ascii')).hexdigest()[:16]
+        key = f'wow-hotfix-spell-names-v2:{branch}:{build}:{ids_fingerprint}'
         names = cache.get(key)
         if names is None:
             names = {sid: metadata['name'] for sid, metadata in database_spell_metadata(
-                ids, branch, build, allow_compatible_name=True).items() if metadata.get('name')}
-            cache.set(key, names, timeout=120)
+                ids, branch, build, allow_compatible_name=True, include_icons=False).items()
+                if metadata.get('name')}
+            cache.set(key, names, timeout=_SPELL_NAMES_CACHE_TTL)
         for sid, name in names.items():
             snapshot_names[(branch, build, sid)] = name
     for row in entries:
@@ -247,6 +319,7 @@ def continuous_entries(reports):
                 row['title'] = name
     entries.sort(key=lambda row: (row['push'], row['time'], row['source_id'] or 0,
                                   row['record_id']), reverse=True)
+    cache.set(continuous_key, entries, timeout=_CONTINUOUS_CACHE_TTL)
     return entries
 
 

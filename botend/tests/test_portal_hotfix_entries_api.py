@@ -170,13 +170,15 @@ class PortalHotfixEntriesAPITests(TestCase):
         self.report(103, 104, [effect])
         cache.clear()
         with patch('botend.services.wow_hotfix_entries.database_spell_metadata',
-                   wraps=database_spell_metadata) as lookup:
+                   wraps=database_spell_metadata) as lookup, \
+             patch('botend.services.wow_skill_report_metadata._build_icon_urls') as icon_lookup:
             for query in ('1357281', '踏风武僧'):
                 row = self.read(q=query).json()['data'][0]
                 self.assertEqual(row['title'], '踏风武僧')
         lookup.assert_called_once()
+        icon_lookup.assert_not_called()
         self.assertEqual(lookup.call_args.args[1:], ('wow', '12.1.0.69933'))
-        self.assertEqual(lookup.call_args.kwargs, {'allow_compatible_name': True})
+        self.assertEqual(lookup.call_args.kwargs, {'allow_compatible_name': True, 'include_icons': False})
 
     def test_frozen_spell_name_does_not_cross_region_or_locale(self):
         effect = self.fact(40, 104, 'SpellEffect', 903,
@@ -286,3 +288,17 @@ class PortalHotfixEntriesAPITests(TestCase):
         self.assertIn('概率 / Probability', visual_fields['Probability']['label'])
         self.assertIn('技能视觉效果 ID / SpellVisualID', visual_fields['SpellVisualID']['label'])
         self.assertIn('属性位组[9] / Attributes_9', misc_fields['Attributes_9']['label'])
+
+    def test_continuous_cache_reuses_merged_entries_and_invalidates_on_new_report(self):
+        cache.clear()
+        with patch('botend.services.wow_hotfix_entries._load_reports_entries',
+                   wraps=__import__('botend.services.wow_hotfix_entries', fromlist=['_load_reports_entries'])._load_reports_entries) as loader:
+            first = self.read(page=1, page_size=2).json()
+            second = self.read(page=2, page_size=2).json()
+            self.assertEqual(first['meta']['total'], 4)
+            self.assertEqual(second['meta']['total'], 4)
+            self.assertEqual(loader.call_count, 1)
+            self.report(103, 105, [self.fact(55, 105, 'SpellScript', 86173, None, status=3)])
+            third = self.read(page=1, page_size=2).json()
+            self.assertEqual(third['meta']['total'], 5)
+            self.assertEqual(loader.call_count, 2)

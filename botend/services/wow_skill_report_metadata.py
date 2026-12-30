@@ -101,51 +101,73 @@ def with_build_icons(content, branch, build):
     return str(soup) if changed else content
 
 
-def database_spell_metadata(spell_ids, branch, build, *, allow_compatible_name=False):
+def database_spell_metadata(spell_ids, branch, build, *, allow_compatible_name=False, include_icons=True):
     """优先同分支图标，兼容版本的同 ID 图标无冲突时跨分支复用。"""
     ids = set(spell_ids)
     result = {sid: {'icon': '', 'name': '', 'icon_source': ''} for sid in ids}
-    rows = list(WowSpellSnapshot.objects.filter(spell_id__in=ids).values(
+    if not ids:
+        return result
+    spell_qs = WowSpellSnapshot.objects.filter(spell_id__in=ids)
+    if not include_icons:
+        spell_qs = spell_qs.filter(branch=branch)
+    rows = list(spell_qs.values(
         'spell_id', 'branch', 'locale', 'snapshot_build', 'name', 'name_zh', 'icon',
     ))
     rows.sort(key=lambda r: (r['snapshot_build'] == build, r['locale'] == 'zhCN', _build_parts(r['snapshot_build'])), reverse=True)
-    shared_icons = {sid: set() for sid in ids}
+    shared_icons = {sid: set() for sid in ids} if include_icons else None
     for row in rows:
         value = result[row['spell_id']]
         if (row['branch'] == branch and not value['name']
                 and (row['snapshot_build'] == build or (
                     allow_compatible_name and _compatible_build(row['snapshot_build'], build)))):
             value['name'] = row['name_zh'] or (row['name'] if row['locale'] == 'zhCN' else '')
-        if _compatible_build(row['snapshot_build'], build) and row['icon']:
+        if include_icons and _compatible_build(row['snapshot_build'], build) and row['icon']:
             shared_icons[row['spell_id']].add(row['icon'])
             if row['branch'] == branch and not value['icon']:
                 value.update(icon=row['icon'], icon_source='spell_snapshot')
     talent_branch = {'wow': 'retail', 'wowt': 'ptr', 'wowxptr': 'ptr', 'wow_beta': 'beta'}.get(branch, branch)
-    talents = list(WowTalentNodeMetadata.objects.filter(
-        Q(spell_id__in=ids) | Q(display_spell_id__in=ids),
-    ).values('spell_id', 'display_spell_id', 'name', 'name_zh', 'icon', 'talent_version__current_build', 'talent_version__branch'))
-    talents.sort(key=lambda r: _build_parts(r['talent_version__current_build']), reverse=True)
-    for row in talents:
-        sid = row['display_spell_id'] or row['spell_id']
-        version = row['talent_version__current_build']
-        if sid not in ids or not _compatible_build(version, build):
-            continue
-        value = result[sid]
-        if row['icon']:
-            shared_icons[sid].add(row['icon'])
-        same_branch = row['talent_version__branch'] == talent_branch
-        if same_branch and not value['icon'] and row['icon']:
-            value.update(icon=row['icon'], icon_source='talent_metadata')
-        if same_branch and version == build and not value['name']:
-            value['name'] = row['name_zh'] or row['name']
-    # 上线后的天赋版本可能由 PTR 改标正式服。仅图标允许复用同 ID 的无歧义结果，
-    # 不跨分支借用名称、描述或作用关系；不同来源图标有冲突时交给对应分支备用源。
-    for sid, icons in shared_icons.items():
-        if not result[sid]['icon'] and len(icons) == 1:
-            result[sid].update(icon=next(iter(icons)), icon_source='database_shared')
-    for sid, url in _build_icon_urls(ids, branch, build).items():
-        if url:
-            result[sid].update(icon=url, icon_source='spell_misc')
+    if include_icons:
+        talent_qs = WowTalentNodeMetadata.objects.filter(
+            Q(spell_id__in=ids) | Q(display_spell_id__in=ids),
+        )
+    else:
+        missing_names = {sid for sid, value in result.items() if not value['name']}
+        talent_qs = (
+            WowTalentNodeMetadata.objects.filter(
+                Q(spell_id__in=missing_names) | Q(display_spell_id__in=missing_names),
+                talent_version__branch=talent_branch,
+                talent_version__current_build=build,
+            )
+            if missing_names else None
+        )
+    if talent_qs is not None:
+        talents = list(talent_qs.values(
+            'spell_id', 'display_spell_id', 'name', 'name_zh', 'icon',
+            'talent_version__current_build', 'talent_version__branch',
+        ))
+        talents.sort(key=lambda r: _build_parts(r['talent_version__current_build']), reverse=True)
+        for row in talents:
+            sid = row['display_spell_id'] or row['spell_id']
+            version = row['talent_version__current_build']
+            if sid not in ids or not _compatible_build(version, build):
+                continue
+            value = result[sid]
+            if include_icons and row['icon']:
+                shared_icons[sid].add(row['icon'])
+            same_branch = row['talent_version__branch'] == talent_branch
+            if include_icons and same_branch and not value['icon'] and row['icon']:
+                value.update(icon=row['icon'], icon_source='talent_metadata')
+            if same_branch and version == build and not value['name']:
+                value['name'] = row['name_zh'] or row['name']
+    if include_icons:
+        # 上线后的天赋版本可能由 PTR 改标正式服。仅图标允许复用同 ID 的无歧义结果，
+        # 不跨分支借用名称、描述或作用关系；不同来源图标有冲突时交给对应分支备用源。
+        for sid, icons in shared_icons.items():
+            if not result[sid]['icon'] and len(icons) == 1:
+                result[sid].update(icon=next(iter(icons)), icon_source='database_shared')
+        for sid, url in _build_icon_urls(ids, branch, build).items():
+            if url:
+                result[sid].update(icon=url, icon_source='spell_misc')
     return result
 
 
