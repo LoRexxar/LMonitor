@@ -95,7 +95,8 @@ class SemanticTests(unittest.TestCase):
                     coordinate=dict(
                         module='heatmaps', season='season-mn-2', region='cn', scope='tok',
                         dungeon='windrunner-spire', layer='player_death', level='10-plus',
-                        period='season', zero='0',
+                        period='last-reset', zero='0', period_id=1094, min_period=1090, max_period=1094,
+                        filters=dict(affix='tyrannical'),
                     ),
                 )]))
             return dict(success=True, data=dict(points=[1]))
@@ -105,7 +106,9 @@ class SemanticTests(unittest.TestCase):
         self.assertIn('dungeon=windrunner-spire', rio_paths[1])
         self.assertIn('layer=player_death', rio_paths[1])
         self.assertIn('level=10-plus', rio_paths[1])
-        self.assertNotIn('scope=', rio_paths[1])
+        self.assertIn('affix=tyrannical', rio_paths[1])
+        for internal in ('scope=', 'period_id=', 'min_period=', 'max_period='):
+            self.assertNotIn(internal, rio_paths[1])
 
     def test_enchantment_severity(self):
         client = Mock()

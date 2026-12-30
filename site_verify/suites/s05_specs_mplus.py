@@ -14,10 +14,13 @@ def board(client, ptr):
     require({'dps', 'tank', 'healer'} <= data['role_rankings'].keys(), '职责榜缺失')
 
 
+_RIO_INTERNAL_KEYS = {'module', 'scope', 'period_id', 'min_period', 'max_period'}
+
+
 def _rio_query_params(coord):
     params = {}
     for key, value in coord.items():
-        if key in ('module', 'scope') or value is None or value == '':
+        if key in _RIO_INTERNAL_KEYS or value is None or value == '':
             continue
         if key == 'filters' and isinstance(value, dict):
             for fkey, fval in value.items():
