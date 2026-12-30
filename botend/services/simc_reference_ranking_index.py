@@ -349,6 +349,10 @@ def _changed(sender, instance, raw=False, update_fields=None, **kwargs):
             return
         if getattr(instance, '_ranking_previous_active', None) == instance.is_active:
             return
+    # 已授权资源即使尚无成绩，也会出现在公开目录。
+    field = {SimcProfile: 'profiles', SimcTalentString: 'talents', SimcApl: 'apls'}.get(sender)
+    if field:
+        SimcReferencePublication.objects.filter(**{field: instance.pk}).update(updated_at=timezone.now())
     invalidate_configs(_ids(instance) | getattr(instance, '_ranking_previous_configs', set()))
 
 

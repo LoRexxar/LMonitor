@@ -3,6 +3,7 @@
 import hashlib
 import json
 
+from django.db import transaction
 from django.db.models import Count, F, Max, Q
 from django.shortcuts import render, get_object_or_404, redirect
 from django.urls import reverse
@@ -19,26 +20,28 @@ from botend.services.simc_reference_cache import get_or_build_shared
 
 
 _REFERENCE_CACHE_TTL = 1800
-_REFERENCE_CACHE_SCHEMA = 'schemes-v3'
+_REFERENCE_CACHE_SCHEMA = 'schemes-v4'
 _REFERENCE_QUERY_KEYS = ('branch', 'spec', 'profile', 'talent', 'apl', 'view', 'hero', 'apl_hero', 'targets', 'scenario')
 _RANKING_QUERY_KEYS = ('branch', 'scenario', 'scope', 'spec', 'role', 'profile', 'talent', 'apl')
 
 
 def _reference_cache_enabled(request):
     host = (request.get_host() or '').strip().lower()
-    if host == 'testserver' and request.META.get('HTTP_X_ENABLE_REFERENCE_CACHE') != '1':
-        return False
-    return True
+    if host == 'testserver':
+        return request.META.get('HTTP_X_ENABLE_REFERENCE_CACHE') == '1'
+    # 事务内不共享尚未提交的页面。
+    return transaction.get_autocommit()
 
 
 def _reference_cache_version(use_ptr):
-    # 每次从同一已授权当前集取版本，不能让某个进程继续复用撤权或切换前的页面。
-    from botend.models import SimcReferencePublication
-    from botend.services.simc_reference_rankings import _read_queryset
+    # 版本只用于失效。命中时不解析历史授权，未命中时仍由场景指针和完整授权构建。
+    from botend.models import SimcReferencePublication, SimcReferenceRankingEntry
     pub = SimcReferencePublication.objects.filter(is_published=True, use_ptr=use_ptr).aggregate(
         c=Count('id'), u=Max('updated_at'),
     )
-    rank = _read_queryset(use_ptr=use_ptr).aggregate(c=Count('id'), u=Max('updated_at'))
+    rank = SimcReferenceRankingEntry.objects.filter(is_current=True, config__use_ptr=use_ptr).aggregate(
+        c=Count('id'), u=Max('updated_at'),
+    )
     return f'{_REFERENCE_CACHE_SCHEMA}:{pub["c"]}:{pub["u"]}:{rank["c"]}:{rank["u"]}'
 
 

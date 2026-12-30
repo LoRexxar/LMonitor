@@ -284,6 +284,13 @@ class SchemeRankingCacheTests(TestCase):
         with TemporaryDirectory() as root, override_settings(BASE_DIR=root):
             cache.clear()
             check(self.old.pk, attempt.result_id)
+            with CaptureQueriesContext(connection) as hit:
+                check(self.old.pk, attempt.result_id)
+            sql = ' '.join(q['sql'].lower() for q in hit)
+            self.assertEqual(sum('simcreferencerankingentry' in q['sql'].lower() for q in hit), 2)
+            for table in ('schemetrial', 'schemescene', 'simcreferencesimulation"', 'simulationrun',
+                          'simcscenebatch', 'simcreferencepublication_', 'simctask'):
+                self.assertNotIn(table, sql)
             before = _reference_cache_version(True)
             pub.decide(slot, self.user, attempt.pk, 'adopt', 0, '采用')
             self.assertNotEqual(_reference_cache_version(True), before)
@@ -300,3 +307,39 @@ class SchemeRankingCacheTests(TestCase):
             self.assertFalse(rankings._read_queryset(use_ptr=True).exists())
             self.assertNotContains(board(), reverse('portal_simc_reference_report', args=[self.old.pk]))
             self.assertNotIn(reverse('portal_simc_reference_report', args=[self.old.pk]).encode(), workspace().content)
+
+    def test_version_reads_only_directory_and_index_and_tracks_unranked_resources(self):
+        from django.db import transaction
+        from django.test import RequestFactory, override_settings
+        from botend.models import SimcReferencePublication
+        from botend.portal.simc_reference import _reference_cache_version, _reference_cache_enabled
+
+        self.create(self.old)
+        with CaptureQueriesContext(connection) as queries:
+            initial = _reference_cache_version(True)
+        self.assertEqual(len(queries), 2)
+        for query in queries:
+            sql = query['sql'].upper()
+            self.assertTrue(sql.startswith('SELECT '))
+            self.assertEqual(sql.count('SELECT '), 1)
+            self.assertLessEqual(sql.count(' JOIN '), 1)
+            if ' JOIN ' in sql:
+                self.assertIn('SIMCREFERENCESIMULATIONCONFIG', sql)
+        publication = SimcReferencePublication.objects.get(use_ptr=True, spec_key=self.config.spec_key)
+        other = self.old.talent
+        other.pk = None
+        other.talent = 'C'+'A'*51+'X'
+        other.save()
+        publication.talents.add(other)
+        added = _reference_cache_version(True)
+        self.assertNotEqual(initial, added)
+        with transaction.atomic(), override_settings(ALLOWED_HOSTS=['localhost']):
+            request = RequestFactory().get('/', HTTP_HOST='localhost')
+            self.assertFalse(_reference_cache_enabled(request))
+            other.name = '仅改目录名称'
+            other.save(update_fields=['name'])
+            self.assertNotEqual(added, _reference_cache_version(True))
+            transaction.set_rollback(True)
+        self.assertEqual(added, _reference_cache_version(True))
+        publication.talents.remove(other)
+        self.assertNotEqual(added, _reference_cache_version(True))
