@@ -90,3 +90,32 @@ class ArticleFetchSingleAttemptTests(TransactionTestCase):
         self.assertIsNone(article.content_fetch_retry_at)
         self.assertTrue(monitor().scan(''))
         self.assertEqual(requests_seen, ['/article', '/article', '/article'])
+
+    def test_translate_monitor_selects_candidates_without_sql_regexp(self):
+        WowArticle.objects.create(
+            title='Untranslated English news title',
+            source='wowhead',
+            category='news',
+            content='Full English article body.',
+            url='https://www.wowhead.com/news/test-no-regexp-123',
+        )
+        WowArticle.objects.create(
+            title='Already localized title',
+            title_cn='已经翻译的中文标题',
+            source='wowhead',
+            category='news',
+            content='English body',
+            content_cn='中文正文',
+            content_blocks=[{'type': 'paragraph', 'text': 'English body'}],
+            content_blocks_cn=[{'type': 'paragraph', 'text': '中文正文'}],
+            url='https://www.wowhead.com/news/test-already-cn-124',
+        )
+        obj = PortalArticleTranslateMonitor(None, None)
+        with CaptureQueriesContext(connection) as captured:
+            selected = obj._select_pending_articles()
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0].title, 'Untranslated English news title')
+        article_sqls = [q['sql'].upper() for q in captured if 'BOTEND_WOWARTICLE' in q['sql'].upper()]
+        self.assertTrue(article_sqls)
+        for sql in article_sqls:
+            self.assertNotIn('REGEXP', sql)

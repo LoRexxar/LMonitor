@@ -181,9 +181,15 @@ def refresh_guide_snapshot(*, poll=False):
         try:
             specs = {s['spec_id']: s for s in specialization_catalog()}
             rows, articles = [], {}
-            query = (ClassGuide.objects.filter(archived=False).defer('source_markdown')
-                     .prefetch_related('tags').order_by('class_name', 'spec_name', 'title', 'id'))
-            for guide in query.iterator(chunk_size=100):
+            # 避免 MySQL 对含大正文/JSON 的 200+ 行做磁盘 filesort，改为无序拉取后在内存排序。
+            guides = list(
+                ClassGuide.objects.filter(archived=False)
+                .defer('source_markdown')
+                .order_by()
+                .prefetch_related('tags')
+            )
+            guides.sort(key=lambda g: (g.class_name, g.spec_name, g.title, g.id))
+            for guide in guides:
                 row = _summary(guide, specs)
                 rows.append(row)
                 fingerprint = _digest({'row': row, 'body': guide.content_markdown, 'version': guide.game_version,

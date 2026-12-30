@@ -1809,3 +1809,23 @@ class SimcAgentJobAPITests(TestCase):
         self.assertEqual(self.claim().headers['Cache-Control'], 'no-store')
         response = self.client.post(CLAIM, data='{}', content_type='application/json')
         self.assertEqual(response.headers['Cache-Control'], 'no-store')
+
+    def test_discover_claim_task_id_avoids_run_join_and_subquery_order_by(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from botend.services.simc_run_control import _discover_claim_task_id
+
+        benchmark = self.task(mode='comparison', name='legacy-benchmark')
+        self.benchmark_task(benchmark, 'sql-guard-benchmark')
+        normal = self.task(name='normal-task')
+        now = timezone.now()
+        with CaptureQueriesContext(connection) as captured:
+            picked = _discover_claim_task_id(self.agent, now)
+        self.assertEqual(picked, normal.pk)
+        task_sqls = [q['sql'].upper() for q in captured if 'SIMC_TASK' in q['sql'].upper()]
+        self.assertTrue(task_sqls)
+        for sql in task_sqls:
+            self.assertNotIn('JOIN "SIMC_SIMULATION_RUN"', sql)
+            self.assertNotIn('JOIN `SIMC_SIMULATION_RUN`', sql)
+            order_clause = sql.split('ORDER BY', 1)[1] if 'ORDER BY' in sql else ''
+            self.assertNotIn('EXISTS', order_clause)

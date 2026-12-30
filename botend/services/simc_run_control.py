@@ -262,24 +262,63 @@ def _discover_claim_task_id(agent, now):
     expired_run = SimulationRun.objects.filter(
         task_id=OuterRef('pk'), status='running', lease_expires_at__lte=now,
     )
+    pending_run = SimulationRun.objects.filter(
+        task_id=OuterRef('pk'), status='pending',
+    )
     candidates = _task_scope_queryset(
         SimcTask.objects.filter(backend_id=agent.backend_id, is_active=True),
         agent.task_scope,
     ).annotate(has_expired_run=Exists(expired_run)).filter(has_expired_run=False)
+    # 使用 Exists 替代 INNER JOIN simc_simulation_run，直接沿 simctask_owner_queue_idx 索引顺序 LIMIT 1。
     task_id = candidates.filter(
-        current_status=1, execution_owner=SimcTask.EXECUTION_OWNER_AGENT,
-        simulation_runs__status='pending',
+        execution_owner=SimcTask.EXECUTION_OWNER_AGENT,
+        current_status=1,
+    ).annotate(has_pending=Exists(pending_run)).filter(
+        has_pending=True,
     ).order_by('-queue_priority', 'create_time', 'id').values_list('pk', flat=True).first()
     if task_id is not None:
         return task_id
+    # 将 execution_owner IN ('', 'agent') 拆为两次精确前缀点探，沿 simctask_owner_queue_idx 索引顺序 LIMIT 1，
+    # 避免 ORDER BY 中带 Exists(SimcBenchmarkCase) 相关子查询导致 MySQL 丢弃索引并全表 filesort。
+    # simctask_queue_priority_ck 约束非基准任务 priority=100、基准任务 priority∈{10,20,30}；仅当
+    # 最高优先级恰好为 100 且首行关联了历史 SimcBenchmarkCase 时，才在同一 priority=100 内点探非基准任务。
     benchmark = SimcBenchmarkCase.objects.filter(task_id=OuterRef('pk'))
-    return candidates.filter(
-        current_status=0,
-        execution_owner__in=(SimcTask.EXECUTION_OWNER_UNASSIGNED,
-                             SimcTask.EXECUTION_OWNER_AGENT),
-    ).annotate(is_benchmark=Exists(benchmark)).order_by(
-        '-queue_priority', 'is_benchmark', 'create_time', 'id',
-    ).values_list('pk', flat=True).first()
+    best = None
+    for owner in (SimcTask.EXECUTION_OWNER_UNASSIGNED, SimcTask.EXECUTION_OWNER_AGENT):
+        row = candidates.filter(
+            execution_owner=owner,
+            current_status=0,
+        ).order_by('-queue_priority', 'create_time', 'id').values_list(
+            'pk', 'queue_priority', 'is_benchmark_task', 'create_time',
+        ).first()
+        if row is None:
+            continue
+        pk, priority, is_bench_flag, create_time = row
+        priority_val = int(priority)
+        if best is not None and -priority_val > best[0][0]:
+            continue
+        is_bench = bool(is_bench_flag) or SimcBenchmarkCase.objects.filter(task_id=pk).exists()
+        if (
+            is_bench
+            and priority_val == SimcTask.QUEUE_PRIORITY_NORMAL
+            and agent.task_scope != SimcAgent.TASK_SCOPE_BENCHMARK_ONLY
+            and (best is None or (-priority_val, False) <= best[0][:2])
+        ):
+            non_bench = candidates.filter(
+                execution_owner=owner,
+                current_status=0,
+                queue_priority=priority_val,
+                is_benchmark_task=False,
+            ).annotate(has_benchmark=Exists(benchmark)).filter(
+                has_benchmark=False,
+            ).order_by('create_time', 'id').values_list('pk', 'queue_priority', 'create_time').first()
+            if non_bench is not None:
+                pk, priority_val, create_time = non_bench[0], int(non_bench[1]), non_bench[2]
+                is_bench = False
+        rank_key = (-priority_val, is_bench, create_time, pk)
+        if best is None or rank_key < best[0]:
+            best = (rank_key, pk)
+    return best[1] if best is not None else None
 
 
 CLAIM_DISCOVERY_PAGE_SIZE = 32

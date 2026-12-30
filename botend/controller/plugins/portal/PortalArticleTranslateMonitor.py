@@ -10,6 +10,7 @@ import requests
 from bs4 import BeautifulSoup
 from django.db import transaction
 from django.db.models import Q
+from django.db.models.functions import Substr
 from django.utils import timezone
 
 from botend.controller.BaseScan import BaseScan
@@ -22,6 +23,8 @@ from utils.log import logger
 
 _GAP_CURSOR = 'article-rich-gap:'
 _GAP_ARTICLES_PER_PASS = 2
+_BLIZZARD_FORUM_URL_RE = re.compile(r'^https?://([a-z0-9-]+\.)*forums\.blizzard\.com([:/]|$)', re.IGNORECASE)
+_CANDIDATE_BATCH_LIMIT = 15
 
 
 class PortalArticleTranslateMonitor(BaseScan):
@@ -32,11 +35,12 @@ class PortalArticleTranslateMonitor(BaseScan):
         self.task = task
         self.translation_service = build_translation_service()
 
-    def scan(self, url):
+    @staticmethod
+    def _article_filters():
         source_query = Q(
             source__in=['blizzard_tracker', 'wowhead', 'icy_veins'],
             category__in=['bluepost', 'news'],
-            is_active=True,
+            is_active__in=[True],
             url__isnull=False,
         ) & ~Q(url='')
         missing = (
@@ -44,19 +48,51 @@ class PortalArticleTranslateMonitor(BaseScan):
             Q(title_cn__isnull=True) | Q(title_cn='') |
             Q(content_cn__isnull=True) | Q(content_cn='')
         )
+        return source_query, missing
+
+    def _select_pending_articles(self):
+        source_query, missing = self._article_filters()
 
         # Filter before LIMIT so rejected newest articles do not monopolize
         # every run. Persist the bounded cooldown across backend restarts.
+        # 避免在 MySQL 中对 LONGTEXT/URL 执行 REGEXP 扫全表，先沿 article_active_time_id 索引
+        # 流式扫描轻量标量字段并在 Python 中判定论坛链接与空白正文，最多回表 15 条完整记录。
+        now = timezone.now()
         has_content = Q(content__isnull=False) & ~Q(content='')
-        eligible = has_content | Q(content_fetch_retry_at__isnull=True) | Q(content_fetch_retry_at__lte=timezone.now())
-        # The primary collector owns exact-floor fetches, including forum links
-        # filed as news. Non-forum news retains the normal fetch/backoff path.
-        forum = Q(source='blizzard_tracker') & (
-            Q(category='bluepost') | Q(blizzard_topic__isnull=False) |
-            Q(url__iregex=r'^https?://([a-z0-9-]+\.)*forums\.blizzard\.com([:/]|$)')
+        retry_due = Q(content_fetch_retry_at__isnull=True) | Q(content_fetch_retry_at__lte=now)
+        candidate_ids = []
+        candidate_stream = (
+            WowArticle.objects.filter(source_query & missing & (has_content | retry_due))
+            .annotate(content_head=Substr('content', 1, 64))
+            .order_by('-publish_time', '-pk')
+            .values('id', 'source', 'category', 'blizzard_topic_id', 'url', 'content_head')
+            .iterator(chunk_size=64)
         )
-        eligible &= ~forum | Q(content__regex=r'\S')
-        articles = WowArticle.objects.filter(source_query & missing & eligible).order_by('-publish_time', '-pk')[:15]
+        for row in candidate_stream:
+            is_forum = row['source'] == 'blizzard_tracker' and (
+                row['category'] == 'bluepost'
+                or row['blizzard_topic_id'] is not None
+                or bool(_BLIZZARD_FORUM_URL_RE.match(row['url'] or ''))
+            )
+            if is_forum:
+                head = row['content_head'] or ''
+                if not head.strip():
+                    if len(head) < 64:
+                        continue
+                    full_content = WowArticle.objects.filter(pk=row['id']).values_list('content', flat=True).first() or ''
+                    if not full_content.strip():
+                        continue
+            candidate_ids.append(row['id'])
+            if len(candidate_ids) >= _CANDIDATE_BATCH_LIMIT:
+                break
+        if not candidate_ids:
+            return []
+        by_id = WowArticle.objects.in_bulk(candidate_ids)
+        return [by_id[pk] for pk in candidate_ids if pk in by_id]
+
+    def scan(self, url):
+        source_query, missing = self._article_filters()
+        articles = self._select_pending_articles()
 
         fetched_count = 0
         translated_count = 0

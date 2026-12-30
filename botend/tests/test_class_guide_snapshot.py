@@ -310,3 +310,31 @@ class GuideSnapshotTests(TestCase):
         refused = files.prune_class_guide_snapshots(apply=True, grace_seconds=0)
         self.assertEqual(refused['status'], 'refused')
         self.assertEqual(refused['deleted'], 0)
+
+    def test_refresh_guide_snapshot_sorts_in_python_without_db_filesort(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        ClassGuide.objects.create(
+            title='Z 标题', slug='z-guide', class_name='warrior', spec_name='arms', spec_id=71, game_version='current',
+        )
+        ClassGuide.objects.create(
+            title='A 标题', slug='a-guide', class_name='mage', spec_name='arcane', spec_id=62, game_version='current',
+        )
+        with CaptureQueriesContext(connection) as captured:
+            files.refresh_guide_snapshot()
+        guide_sqls = [
+            q['sql'].upper() for q in captured
+            if ('FROM "BOTEND_CLASSGUIDE"' in q['sql'].upper() or 'FROM `BOTEND_CLASSGUIDE`' in q['sql'].upper())
+            and 'COUNT(' not in q['sql'].upper()
+        ]
+        self.assertTrue(guide_sqls)
+        for sql in guide_sqls:
+            self.assertNotIn('ORDER BY', sql)
+        index = files._load(self.root / 'index.json')
+        rows = files._load(self.root / index['catalog'])['rows']
+        keys = [
+            (r['guide']['class_name'], r['guide']['spec_name'], r['guide']['title'], r['guide']['id'])
+            for r in rows
+        ]
+        self.assertEqual(keys, sorted(keys))
