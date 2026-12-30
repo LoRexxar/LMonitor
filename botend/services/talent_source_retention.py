@@ -248,3 +248,136 @@ def prune_talent_sources(branch):
                 _remove_source(path, entries)
                 report['removed'].append(str(path))
     return report
+
+
+_BUILD_DIR_RE = re.compile(r'^\d+\.\d+\.\d+\.\d+$')
+
+
+def _inspect_build_tree(root_dir):
+    """不跟随符号链接地检查构建下载目录并返回 (ok, newest_mtime, total_bytes)。"""
+    newest_mtime = 0.0
+    total_bytes = 0
+    if not _safe(root_dir):
+        return False, newest_mtime, total_bytes
+    for dirpath, dirnames, filenames in os.walk(root_dir, topdown=True, followlinks=False):
+        current = Path(dirpath)
+        try:
+            newest_mtime = max(newest_mtime, current.lstat().st_mtime)
+        except OSError:
+            return False, newest_mtime, total_bytes
+        for name in dirnames:
+            sub = current / name
+            try:
+                info = sub.lstat()
+            except OSError:
+                return False, newest_mtime, total_bytes
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+                return False, newest_mtime, total_bytes
+        for name in filenames:
+            child = current / name
+            try:
+                info = child.lstat()
+            except OSError:
+                return False, newest_mtime, total_bytes
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return False, newest_mtime, total_bytes
+            newest_mtime = max(newest_mtime, info.st_mtime)
+            total_bytes += info.st_size
+    return True, newest_mtime, total_bytes
+
+
+def _remove_build_tree(root_dir):
+    """按自底向上顺序安全移除已验明的旧构建下载缓存，绝不跟随符号链接。"""
+    for dirpath, dirnames, filenames in os.walk(root_dir, topdown=False, followlinks=False):
+        current = Path(dirpath)
+        for name in filenames:
+            child = current / name
+            info = child.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                raise ValueError(f'拒绝清理包含符号链接的文件: {child}')
+            child.unlink()
+        for name in dirnames:
+            sub = current / name
+            info = sub.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                raise ValueError(f'拒绝清理包含符号链接的目录: {sub}')
+            sub.rmdir()
+    root_dir.rmdir()
+
+
+def prune_stale_download_sources(branch, *, apply=True, grace_seconds=48 * 3600):
+    """仅回收 wow_data_updates/<branch>/{a,b}/source/ 下已过期的非现役四段构建下载目录。"""
+    from botend.models import WowDataUpdateRun, WowDataUpdateState, WowTalentVersion
+
+    if branch not in ('retail', 'ptr', 'beta'):
+        raise ValueError('无法识别的天赋来源分支')
+    report = {
+        'branch': branch, 'apply': bool(apply), 'removed': [], 'retained': [],
+        'blocked': [], 'deleted_bytes': 0, 'busy': False,
+    }
+    with source_access(cleanup=True) as locked:
+        if not locked:
+            report['busy'] = True
+            return report
+        if WowDataUpdateRun.objects.filter(branch=branch, status='running').exists():
+            report['busy'] = True
+            return report
+        protected = set()
+        for build in WowTalentVersion.objects.filter(branch=branch).exclude(current_build='').values_list('current_build', flat=True):
+            if _BUILD_DIR_RE.fullmatch(str(build)):
+                protected.add(str(build))
+        for state in WowDataUpdateState.objects.filter(branch=branch):
+            for value in (state.published_build, state.observed_build):
+                if _BUILD_DIR_RE.fullmatch(str(value or '')):
+                    protected.add(str(value))
+            for src in ((state.report or {}).get('talent_sources') or {}).values():
+                if not src:
+                    continue
+                manifest_path = _absolute(src) / 'manifest.json'
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(manifest, dict):
+                    for row in manifest.values():
+                        b = (row.get('identity') or {}).get('build') if isinstance(row, dict) else ''
+                        if _BUILD_DIR_RE.fullmatch(str(b or '')):
+                            protected.add(str(b))
+        root = source_root()
+        for slot in ('a', 'b'):
+            marker = root / branch / slot / 'source_build.txt'
+            try:
+                value = marker.read_text(encoding='utf-8').strip()
+            except OSError:
+                value = ''
+            if _BUILD_DIR_RE.fullmatch(value):
+                protected.add(value)
+        if not protected:
+            report['blocked'].append('尚无可核验的现役构建号，跳过旧下载目录回收')
+            return report
+        cutoff = time.time() - max(0, float(grace_seconds))
+        for slot in ('a', 'b'):
+            parent = root / branch / slot / 'source'
+            if not parent.exists() or not _safe(parent):
+                continue
+            for path in sorted(parent.iterdir(), key=lambda p: p.name):
+                if not _BUILD_DIR_RE.fullmatch(path.name):
+                    continue
+                if not _safe(path) or not path.is_dir() or path.resolve().parent != parent.resolve():
+                    report['blocked'].append(str(path))
+                    continue
+                if path.name in protected:
+                    report['retained'].append(str(path))
+                    continue
+                ok, newest_mtime, total_bytes = _inspect_build_tree(path)
+                if not ok:
+                    report['blocked'].append(str(path))
+                    continue
+                if newest_mtime >= cutoff:
+                    report['retained'].append(str(path))
+                    continue
+                if apply:
+                    _remove_build_tree(path)
+                report['removed'].append(str(path))
+                report['deleted_bytes'] += total_bytes
+    return report

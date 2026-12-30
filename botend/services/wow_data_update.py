@@ -36,7 +36,9 @@ from botend.services.download_checkpoint import atomic_bytes, atomic_json, encod
 from botend.management.commands.sync_gear_builder_catalog import Command as CatalogImporter
 from botend.wow.talents.grants import DB2_GRANT_TABLES, DB2_SPEC_VISIBILITY_TABLES, PTR_VISIBILITY_REVISION
 from botend.services.wow_data_branch import variant_branch
-from botend.services.talent_source_retention import source_access, retained_sources, prune_talent_sources, protect_sources
+from botend.services.talent_source_retention import (
+    source_access, retained_sources, prune_talent_sources, prune_stale_download_sources, protect_sources,
+)
 from utils.log import logger
 
 TASK_NAME = 'WowDataVersionMonitor'
@@ -1048,3 +1050,12 @@ def _maintain_talent_sources(branch, heartbeat):
             logger.info('天赋中间文件维护 %s：%s', branch, report)
     except Exception as exc:
         logger.warning('天赋中间文件维护待重试 %s：%s', branch, exc)
+    heartbeat()
+    try:
+        download_report = prune_stale_download_sources(branch, apply=True)
+        if download_report['removed'] or download_report['blocked']:
+            logger.info('旧构建下载缓存维护 %s：removed=%s bytes=%s blocked=%s',
+                        branch, len(download_report['removed']),
+                        download_report['deleted_bytes'], len(download_report['blocked']))
+    except Exception as exc:
+        logger.warning('旧构建下载缓存维护待重试 %s：%s', branch, exc)

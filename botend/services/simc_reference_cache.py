@@ -26,6 +26,9 @@ _CACHE_DIR_NAME = 'simc-reference-shared'
 _INFLIGHT_GUARD = threading.Lock()
 _INFLIGHT_LOCKS = OrderedDict()
 _MAX_INFLIGHT_LOCKS = 512
+_LOCK_STATE = threading.local()
+_LOCK_WAIT_SECONDS = 8.0
+_LOCK_POLL_INTERVAL = 0.05
 _PRUNE_LOCK = threading.Lock()
 _WRITE_COUNTER = 0
 _PRUNE_INTERVAL = 150
@@ -66,26 +69,40 @@ def _inflight_lock(cache_key):
 
 
 @contextmanager
-def _process_lock(root, key_name):
+def _process_lock(root, namespace, key_name, *, timeout=_LOCK_WAIT_SECONDS):
     if fcntl is None:
-        yield
+        yield True
         return
     lock_dir = root / '.locks'
     try:
         lock_dir.mkdir(parents=True, exist_ok=True)
-        # Bucket into 64 lock files so lock directory never accumulates unbounded inodes.
+        # 按命名空间分桶且严格使用非阻塞轮询+超时，避免跨层级共享锁桶或永久阻塞工作线程。
+        safe_ns = ''.join(ch for ch in str(namespace) if ch.isalnum() or ch in ('_', '-'))[:24] or 'shared'
         bucket = hashlib.sha256(key_name.encode('ascii')).hexdigest()[:2]
-        lock_path = lock_dir / f'{bucket}.lock'
+        lock_path = lock_dir / f'{safe_ns}_{bucket}.lock'
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     except OSError:
-        yield
+        yield False
         return
+    acquired = False
+    deadline = time.monotonic() + max(0.0, float(timeout))
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(_LOCK_POLL_INTERVAL)
+            except OSError:
+                break
+        yield acquired
     finally:
         try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            if acquired:
+                fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
             os.close(fd)
 
@@ -150,9 +167,18 @@ def _prune_disk(root, *, max_files=_DEFAULT_MAX_FILES, max_bytes=_DEFAULT_MAX_BY
         _PRUNE_LOCK.release()
 
 
+def _build_and_store(cache_key, root, disk_path, builder, *, ttl, max_files, max_bytes):
+    payload = builder()
+    packed = _pack(payload)
+    cache.set(cache_key, packed, ttl)
+    _write_disk(root, disk_path, packed, max_files=max_files, max_bytes=max_bytes)
+    return payload, False
+
+
 def get_or_build_shared(namespace, digest, builder, *, ttl=1800,
-                        max_files=_DEFAULT_MAX_FILES, max_bytes=_DEFAULT_MAX_BYTES):
-    """Return `(payload, hit)` from L1 LocMemCache -> L2 atomic disk -> locked builder."""
+                        max_files=_DEFAULT_MAX_FILES, max_bytes=_DEFAULT_MAX_BYTES,
+                        lock_timeout=_LOCK_WAIT_SECONDS):
+    """Return `(payload, hit)` from L1 LocMemCache -> L2 atomic disk -> bounded-lock builder."""
     cache_key = f'simc_shared:{namespace}:{digest}'
     raw = cache.get(cache_key)
     if raw is not None:
@@ -170,12 +196,22 @@ def get_or_build_shared(namespace, digest, builder, *, ttl=1800,
             cache.set(cache_key, disk_raw, ttl)
             return payload, True
 
+    # 嵌套调用（如 page 内构建 tree/apl，或 rank_page 内构建 rank_scene）绝不再抢第二把锁，
+    # 从数学上彻底杜绝单线程同桶 flock 自死锁与多线程 AB-BA 死锁；os.replace 写入本身保持原子性。
+    depth = getattr(_LOCK_STATE, 'depth', 0)
+    if depth > 0:
+        return _build_and_store(
+            cache_key, root, disk_path, builder, ttl=ttl, max_files=max_files, max_bytes=max_bytes,
+        )
+
     lock = _inflight_lock(cache_key)
-    with lock:
+    lock_acquired = lock.acquire(timeout=max(0.0, float(lock_timeout)))
+    _LOCK_STATE.depth = depth + 1
+    try:
         raw = cache.get(cache_key)
         if raw is not None:
             return _unpack(raw), True
-        with _process_lock(root, cache_key):
+        with _process_lock(root, namespace, cache_key, timeout=lock_timeout):
             disk_raw = _read_disk(disk_path, ttl)
             if disk_raw is not None:
                 try:
@@ -185,8 +221,10 @@ def get_or_build_shared(namespace, digest, builder, *, ttl=1800,
                 else:
                     cache.set(cache_key, disk_raw, ttl)
                     return payload, True
-            payload = builder()
-            packed = _pack(payload)
-            cache.set(cache_key, packed, ttl)
-            _write_disk(root, disk_path, packed, max_files=max_files, max_bytes=max_bytes)
-            return payload, False
+            return _build_and_store(
+                cache_key, root, disk_path, builder, ttl=ttl, max_files=max_files, max_bytes=max_bytes,
+            )
+    finally:
+        _LOCK_STATE.depth = depth
+        if lock_acquired:
+            lock.release()

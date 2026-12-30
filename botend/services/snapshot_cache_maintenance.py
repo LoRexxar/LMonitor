@@ -1,13 +1,53 @@
 """Idle cache maintenance; deliberately independent of snapshot rebuild eligibility."""
+import os
+from pathlib import Path
+import re
+import stat
 import threading
+import time
 
 from django.conf import settings
 from django.db import close_old_connections
 from utils.log import logger
 from botend.services.snapshot_cache_gc import maintain_snapshot_caches
+from .class_guide_snapshot import prune_class_guide_snapshots
 from .raiderio_profile_cache import maintain_profile_cache
 from .player_profile_storage import maintain_top_player_storage
 from .spec_work_retention import maintain_work_cache
+
+_APP_LOG_RE = re.compile(r'^\d{10}\.log$')
+
+
+def prune_old_app_logs(*, apply=False, keep_days=30):
+    """保守回收超过保留期的按天 Unix 时间戳应用日志，不触碰当天及未知日志。"""
+    root = Path(settings.BASE_DIR) / 'logs'
+    report = {
+        'kind': 'app_logs', 'apply': bool(apply), 'status': 'ok',
+        'deleted': 0, 'deleted_bytes': 0, 'error': '',
+    }
+    if not root.exists() or root.is_symlink() or not root.is_dir():
+        return report
+    cutoff = time.time() - max(1, int(keep_days)) * 86400
+    with os.scandir(root) as entries:
+        for entry in entries:
+            if not _APP_LOG_RE.fullmatch(entry.name):
+                continue
+            try:
+                info = Path(entry.path).lstat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                continue
+            if info.st_mtime >= cutoff:
+                continue
+            if apply:
+                try:
+                    Path(entry.path).unlink()
+                except FileNotFoundError:
+                    continue
+                report['deleted'] += 1
+            report['deleted_bytes'] += info.st_size
+    return report
 
 _guard = threading.Lock()
 _thread = None
@@ -20,13 +60,23 @@ def run_maintenance_once():
     global _work_cursor, _profile_cursor, _player_cursor
     # Opt in after an operator reviews a production dry-run. Publishers retain
     # history even while automatic deletion is disabled.
+    snapshot_apply = getattr(settings, 'SNAPSHOT_CACHE_GC_AUTO_APPLY', False) is True
     try:
-        results = maintain_snapshot_caches(
-            apply=getattr(settings, 'SNAPSHOT_CACHE_GC_AUTO_APPLY', False) is True,
-        )
+        results = maintain_snapshot_caches(apply=snapshot_apply)
     except Exception as exc:
         results = [dict(kind='snapshot', apply=False, status='error',
                         deleted=0, deleted_bytes=0, error=str(exc))]
+    try:
+        results.append(prune_class_guide_snapshots(apply=snapshot_apply))
+    except Exception as exc:
+        results.append(dict(kind='class_guides', apply=snapshot_apply, status='error',
+                            deleted=0, deleted_bytes=0, error=str(exc)))
+    try:
+        keep_days = int(getattr(settings, 'APP_LOG_RETENTION_DAYS', 30))
+        results.append(prune_old_app_logs(apply=snapshot_apply, keep_days=keep_days))
+    except Exception as exc:
+        results.append(dict(kind='app_logs', apply=snapshot_apply, status='error',
+                            deleted=0, deleted_bytes=0, error=str(exc)))
     try:
         from .combat_log_archive import maintain_archives
         deleted = maintain_archives()

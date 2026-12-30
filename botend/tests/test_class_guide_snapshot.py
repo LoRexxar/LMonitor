@@ -262,3 +262,51 @@ class GuideSnapshotTests(TestCase):
         self.assertContains(self.request(article=True), '新推荐标题')
         self.assertNotContains(self.request(article=True), '原推荐标题')
         self.assertEqual(files._load(self.root / 'index.json')['articles'][str(self.guide.pk)]['file'], old_body)
+
+    def test_prune_class_guide_snapshots_keeps_live_closure_and_removes_expired_orphans(self):
+        import os
+        import time
+
+        files.refresh_guide_snapshot()
+        old_index = files._load(self.root / 'index.json')
+        old_article_file = old_index['articles'][str(self.guide.pk)]['file']
+        old_page_html = old_index['articles'][str(self.guide.pk)]['html']
+        old_body_html = files._load(self.root / old_article_file)['body_file']
+
+        self.guide.content_markdown = '## 更新章节\n\n全新内容'
+        self.guide.save()
+        files.refresh_guide_snapshot()
+
+        # 旧快照默认处于宽限期内，不会被误删
+        dry = files.prune_class_guide_snapshots(apply=False, grace_seconds=3600)
+        self.assertEqual(dry['status'], 'ok')
+        self.assertEqual(dry['candidates'], 0)
+
+        # 将旧快照文件 mtime 回拨超过宽限期，确认干跑统计后实际清理，但活闭包与控制文件完整保留
+        stale_ts = time.time() - 72 * 3600
+        for name in (old_article_file, old_page_html, old_body_html):
+            os.utime(self.root / name, (stale_ts, stale_ts))
+        (self.root / 'custom-note.txt').write_text('keep', encoding='utf-8')
+        os.utime(self.root / 'custom-note.txt', (stale_ts, stale_ts))
+
+        dry_after = files.prune_class_guide_snapshots(apply=False, grace_seconds=48 * 3600)
+        self.assertEqual(dry_after['status'], 'ok')
+        self.assertGreaterEqual(dry_after['candidates'], 3)
+        self.assertEqual(dry_after['deleted'], 0)
+        self.assertTrue((self.root / old_page_html).exists())
+
+        applied = files.prune_class_guide_snapshots(apply=True, grace_seconds=48 * 3600)
+        self.assertEqual(applied['status'], 'ok')
+        self.assertGreaterEqual(applied['deleted'], 3)
+        self.assertGreater(applied['deleted_bytes'], 0)
+        for name in (old_article_file, old_page_html, old_body_html):
+            self.assertFalse((self.root / name).exists())
+        self.assertTrue((self.root / 'custom-note.txt').exists())
+        self.assertContains(self.request(article=True), '全新内容')
+
+        # 若活闭包缺文件，必须拒绝删除任何内容
+        live_html = files._load(self.root / 'index.json')['catalog_page']['html']
+        (self.root / live_html).unlink()
+        refused = files.prune_class_guide_snapshots(apply=True, grace_seconds=0)
+        self.assertEqual(refused['status'], 'refused')
+        self.assertEqual(refused['deleted'], 0)
