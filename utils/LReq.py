@@ -401,8 +401,13 @@ class LReq:
             if cs is not None:
                 cs.close_driver()
         finally:
-            if csp:
-                csp.close_driver()
+            try:
+                if csp:
+                    csp.close_driver()
+            finally:
+                session = getattr(self, 's', None)
+                if session is not None:
+                    session.close()
 
 
 if __name__ == "__main__":

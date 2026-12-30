@@ -382,6 +382,13 @@ class LMonitorCore:
             error_type = type(exc).__name__
             raise
         finally:
+            if getattr(now_task, '_monitor_task_is_long', False) or now_task.name in NIGHT_LANE_TASKS:
+                try:
+                    from botend.services.wow_data_update import _release_process_memory
+                    _release_process_memory()
+                except Exception as cleanup_exc:
+                    cleanup_errors.append(type(cleanup_exc).__name__)
+            close_old_connections()
             log_execution(
                 'finished', finished_at=datetime.now(datetime_timezone.utc).isoformat(),
                 elapsed_seconds=time.monotonic() - started_clock,

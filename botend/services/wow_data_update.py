@@ -129,9 +129,12 @@ def update_lease(task=None):
             release_monitor_task_lease(task.pk, task._monitor_task_lease_owner)
 
 
-def assert_lease(task):
-    MonitorTask.objects.select_for_update().get(pk=task.pk)
-    if not MonitorTaskLease.objects.select_for_update().filter(
+def assert_lease(task, *, lock=True):
+    leases = MonitorTaskLease.objects
+    if lock:
+        MonitorTask.objects.select_for_update().get(pk=task.pk)
+        leases = leases.select_for_update()
+    if not leases.filter(
         task_id=task.pk, owner=task._monitor_task_lease_owner, expires_at__gt=timezone.now(),
     ).exists():
         raise MonitorTaskLeaseLost('更新执行权已失效，拒绝发布')
@@ -678,26 +681,31 @@ def apply_prepared_talent_version(target, version, *, preserve_missing_icon=True
     target.refresh_from_db(from_queryset=WowTalentVersion.objects.select_for_update())
     if target.branch != version.branch:
         raise ValueError('天赋稳定槽位分支不匹配')
+    now = timezone.now()
     fields = ('label', 'major_version', 'current_build', 'source_dir', 'granted_entries_json')
     for field in fields:
         setattr(target, field, getattr(version, field))
-    target.status, target.is_active, target.activated_at = 'active', True, timezone.now()
+    target.status, target.is_active, target.activated_at = 'active', True, now
     if target.branch == 'retail':
         for flag in DEFAULT_FLAGS:
             setattr(target, flag, True)
     target.save()
     node_key = lambda node: (node.class_name, node.spec_name, node.tree_type, node.node_id)
-    old_nodes = {node_key(node): node for node in WowTalentNodeMetadata.all_objects.filter(
-        talent_version=target, localization_only=False, is_current=True).order_by('pk')}
+    existing_all = list(WowTalentNodeMetadata.all_objects.filter(
+        talent_version=target, localization_only=False).order_by('pk'))
+    old_nodes = {node_key(node): node for node in existing_all if node.is_current}
     node_fields = [field.name for field in WowTalentNodeMetadata._meta.concrete_fields
                    if field.name not in ('id', 'talent_version', 'last_updated')]
-    retained = []
+    display_fields = ('name', 'name_zh', 'description', 'description_zh', 'icon')
+    preserved_fields = display_fields if preserve_missing_icon else display_fields[:-1]
+    retained_pks = set()
+    to_update = []
+    update_fields = set()
+    to_create = []
     for node in version._prepared_nodes:
         old = old_nodes.get(node_key(node))
         if old:
             identity_changed = old.talent_id != node.talent_id or old.spell_id != node.spell_id
-            display_fields = ('name', 'name_zh', 'description', 'description_zh', 'icon')
-            preserved_fields = display_fields if preserve_missing_icon else display_fields[:-1]
             changed = [field for field in node_fields if getattr(old, field) != getattr(node, field)
                        and not (field in preserved_fields and not getattr(node, field) and not identity_changed)]
             if identity_changed:
@@ -705,26 +713,31 @@ def apply_prepared_talent_version(target, version, *, preserve_missing_icon=True
             if changed:
                 for field in changed:
                     setattr(old, field, getattr(node, field))
-                old.last_updated = timezone.now()
-                old.save(update_fields=[*changed, 'last_updated'])
-            retained.append(old.pk)
+                old.last_updated = now
+                to_update.append(old)
+                update_fields.update(changed)
+            retained_pks.add(old.pk)
         else:
-            node.pk, node.talent_version = None, target
-            node.save(force_insert=True)
-            retained.append(node.pk)
-    # 中央表只保留当前节点；旧聚合由资料指纹失效并使用已有采集事实重建。
-    removed = WowTalentNodeMetadata.all_objects.filter(
-        talent_version=target, localization_only=False).exclude(pk__in=retained)
-    removed_ids = list(removed.values_list('pk', flat=True))
+            node.pk, node.talent_version, node.last_updated = None, target, now
+            to_create.append(node)
+    # 先删旧/失活节点再批量写新节点，避免回归节点触发唯一键冲突并把数千次单行写压成批次 SQL。
+    removed_ids = [row.pk for row in existing_all if row.pk not in retained_pks]
     for offset in range(0, len(removed_ids), 500):
         WowTalentNodeMetadata.all_objects.filter(pk__in=removed_ids[offset:offset + 500]).delete()
+    if to_update:
+        WowTalentNodeMetadata.all_objects.bulk_update(
+            to_update, [*sorted(update_fields), 'last_updated'], batch_size=500)
+    if to_create:
+        WowTalentNodeMetadata.all_objects.bulk_create(to_create, batch_size=500)
 
 
 @protect_sources
 @transaction.atomic
 def publish(bundle, version, state, run, task):
-    assert_lease(task)
-    state = WowDataUpdateState.objects.select_for_update().get(pk=state.pk)
+    # 入口仅做无锁快速校验，不提前锁住 MonitorTask 行，避免发布期间阻塞其他 worker 领取及自身心跳续租；
+    # 真正落盘提交前在事务尾部以相同 MonitorTask -> MonitorTaskLease -> WowDataUpdateState 锁序做排他核验。
+    assert_lease(task, lock=False)
+    state = WowDataUpdateState.objects.get(pk=state.pk)
     if version.branch != run.branch or state.branch != run.branch:
         raise ValueError('天赋候选分支不匹配，拒绝串服发布')
     if version.current_build != run.build:
@@ -741,12 +754,23 @@ def publish(bundle, version, state, run, task):
     importer = CatalogImporter()
     # 批次和主键保持稳定，已保存配装/强化继续引用原记录。
     batch = season.gear_batch_key
+    now = timezone.now()
+    item_ids = sorted({int(p['item_id']) for p in bundle['catalog']['items']})
+    existing_items = {
+        row.item_id: row
+        for row in WowItemSnapshot.objects.select_for_update().filter(item_id__in=item_ids).order_by('pk')
+    }
     previous = list(WowItemVariantSnapshot.objects.filter(season=season, batch_key=season.gear_batch_key))
     previous_by_key = {(row.item_id, row.variant_key.removeprefix(f'{run.branch}:')): row
                        for row in previous if variant_branch(row) == run.branch}
     changed_variants = 0
+    variants_to_update = []
+    variant_update_fields = set()
+    variants_to_create = []
+    from botend.services.gear_builder_catalog_source import merge_effects
+    from botend.services.variant_text import prepare_effects
     for payload in bundle['catalog']['items']:
-        existing = WowItemSnapshot.objects.select_for_update().filter(item_id=payload['item_id']).first()
+        existing = existing_items.get(int(payload['item_id']))
         payload = deepcopy(payload)
         # 中央身份/激活事实及人工中文资料不能被另一分支的目录覆盖。
         payload['metadata'] = {**(existing.metadata if existing else {}), **(payload.get('metadata') or {})}
@@ -766,13 +790,14 @@ def publish(bundle, version, state, run, task):
             for key in displays[run.branch]:
                 if hasattr(existing, key):
                     payload[key] = deepcopy(getattr(existing, key))
-        item = importer._upsert_item(payload)
+        item = importer._upsert_item(payload, existing=existing)
+        existing_items[item.item_id] = item
         for variant in payload['variants']:
             defaults = importer._variant_defaults(variant, bundle['catalog'].get('game_build') or run.build)
             defaults['data_branch'] = run.branch
             row = previous_by_key.get((item.pk, variant['key'].removeprefix(f'{run.branch}:')))
             if row:
-                from botend.services.gear_builder_catalog_source import merge_effects
+                row.item = item
                 for field in ('stats_json', 'source_json', 'crafting_options', 'compatible_slots'):
                     if not defaults.get(field):
                         defaults[field] = deepcopy(getattr(row, field))
@@ -780,34 +805,56 @@ def publish(bundle, version, state, run, task):
                     same_coordinates=(row.item_level == defaults['item_level']
                                       and sorted(row.bonus_ids or []) == sorted(defaults['bonus_ids'] or [])))
                 defaults['metadata'] = {**(row.metadata or {}), **defaults['metadata']}
-                from botend.services.variant_text import prepare_effects
                 defaults['effects_json'] = prepare_effects(item, defaults['effects_json'])
                 fields = [field for field, value in defaults.items() if getattr(row, field) != value]
                 if fields:
                     for field in fields:
                         setattr(row, field, defaults[field])
-                    row.save(update_fields=[*fields, 'updated_at'])
+                    row.updated_at = now
+                    variants_to_update.append(row)
+                    variant_update_fields.update(fields)
                     changed_variants += 1
             else:
                 if not (defaults['stats_json'] or defaults['effects_json'] or defaults['metadata'].get('primary_stat_values')):
                     continue
-                from botend.services.variant_text import prepare_effects
                 defaults['effects_json'] = prepare_effects(item, defaults['effects_json'])
-                WowItemVariantSnapshot.objects.create(season=season, batch_key=batch, item=item,
-                    variant_key=variant['key'], **defaults)
+                variants_to_create.append(WowItemVariantSnapshot(
+                    season=season, batch_key=batch, item=item,
+                    variant_key=variant['key'], **defaults))
                 changed_variants += 1
+    if variants_to_update:
+        WowItemVariantSnapshot.objects.bulk_update(
+            variants_to_update, [*sorted(variant_update_fields), 'updated_at'], batch_size=500)
+    if variants_to_create:
+        WowItemVariantSnapshot.objects.bulk_create(variants_to_create, batch_size=500)
     from botend.services.wow_item_effects import sync_central_effects
     sync_central_effects(season=season, item_ids=[item['item_id'] for item in bundle['catalog']['items']], notify=False)
     # 可变资料只保留分支当前值；任务内已冻结的引用无需回写。
-    for field, facts in (('item_identity_by_build', bundle.get('identities', [])),
-                         ('simc_effect_activation_by_build', bundle.get('activations', []))):
+    fact_groups = (('item_identity_by_build', bundle.get('identities', [])),
+                   ('simc_effect_activation_by_build', bundle.get('activations', [])))
+    missing_fact_ids = sorted({
+        int(fact['item_id'])
+        for _, facts in fact_groups
+        for fact in facts
+        if int(fact['item_id']) not in existing_items
+    })
+    if missing_fact_ids:
+        for row in WowItemSnapshot.objects.select_for_update().filter(item_id__in=missing_fact_ids).order_by('pk'):
+            existing_items[row.item_id] = row
+    dirty_fact_items = {}
+    for field, facts in fact_groups:
+        if not facts:
+            continue
+        from botend.services.wow_item_identity import identity_reference
+        from botend.services.wow_item_effect_activation_store import activation_reference
+        from botend.services.wow_data_branch import current_fact_store
         for fact in facts:
-            from botend.services.wow_item_identity import identity_reference
-            from botend.services.wow_item_effect_activation_store import activation_reference
             ref = (identity_reference(fact, is_ptr=run.branch == 'ptr') if field == 'item_identity_by_build'
                    else activation_reference(fact))
-            item = WowItemSnapshot.objects.select_for_update().get(item_id=fact['item_id'])
-            from botend.services.wow_data_branch import current_fact_store
+            item = existing_items.get(int(fact['item_id']))
+            if item is None:
+                item = WowItemSnapshot.objects.select_for_update().get(item_id=fact['item_id'])
+                existing_items[item.item_id] = item
             store = current_fact_store(item.metadata.get(field) or {})
             store.setdefault('current_by_branch', {})[run.branch] = deepcopy(fact)
             item.metadata[field] = store
@@ -817,14 +864,17 @@ def publish(bundle, version, state, run, task):
                             'allowable_class_mask', 'quality', 'name', 'name_zh'):
                     if ref.get(key) not in ('', None):
                         display[key] = ref[key]
-            item.save(update_fields=['metadata'])
+            dirty_fact_items[item.pk] = item
+    if dirty_fact_items:
+        WowItemSnapshot.objects.bulk_update(list(dirty_fact_items.values()), ['metadata'], batch_size=500)
     source_history = retained_sources(version.source_dir, target.source_dir if target else '', state.report)
     preserve_missing_icon = run.branch != 'ptr' or (target is not None and target.current_build == run.build)
     if target is None:
         target = WowTalentVersion.objects.create(key=run.branch, branch=run.branch)
     apply_prepared_talent_version(target, version, preserve_missing_icon=preserve_missing_icon)
     from botend.services.wow_spell_display import sync_spell_display
-    sync_spell_display(branch=run.branch, apply=True)
+    # 发布后 refresh_projections 会在事务外统一触发 SpecDetailAggregationMonitor，避免事务内二次锁 MonitorTask。
+    sync_spell_display(branch=run.branch, apply=True, notify_aggregation=False)
     season.gear_batch_key, season.gear_sync_status, season.gear_synced_at = batch, 'ready', timezone.now()
     if bundle.get('loot_specializations'):
         from botend.services.item_loot_specializations import publish_specializations
@@ -837,6 +887,13 @@ def publish(bundle, version, state, run, task):
     report.setdefault('data_versions', {})[run.branch] = {'build': run.build, 'talent_key': target.key, 'run_id': run.pk}
     season.gear_sync_report = report
     season.save(update_fields=['gear_batch_key', 'gear_sync_status', 'gear_synced_at', 'game_build', 'gear_sync_report', 'updated_at'])
+    # 最终排他租约围栏：紧邻提交前持锁数毫秒，若租约已失效则整体回滚，杜绝分钟级阻塞其他 worker/心跳。
+    assert_lease(task, lock=True)
+    state = WowDataUpdateState.objects.select_for_update().get(pk=state.pk)
+    if state.branch != run.branch:
+        raise ValueError('天赋候选分支不匹配，拒绝串服发布')
+    if state.published_build and build_number(run.build)[-1] < build_number(state.published_build)[-1]:
+        raise ValueError('拒绝旧构建覆盖当前分支')
     missing_fields = run.report.get('missing_fields', [])
     state.published_build, state.status, state.error = run.build, ('partial' if missing_fields else 'ready'), ''
     state.revision += 1
@@ -865,7 +922,11 @@ def refresh_projections(state):
 
 
 def _release_process_memory():
-    """在分支同步完成后主动回收巨型中间对象并将空闲堆归还操作系统，防止双分支连跑叠加吃满 8G 内存。"""
+    """在分支同步或长任务完成后清理巨型 DB2 CSV 缓存并将空闲堆归还操作系统，防止进程常驻吃满内存。"""
+    from botend.wow.spell_text import clear_dump_caches
+    from botend.services.wow_instance_change_icons import clear_caches as clear_icon_caches
+    clear_dump_caches()
+    clear_icon_caches()
     gc.collect()
     if sys.platform.startswith('linux'):
         try:
@@ -953,6 +1014,8 @@ def sync_game_data(*, monitor_task=None, branches=None, source=None):
                 refresh_projections(state)
                 results[branch] = {'status': 'published', **state.report}
                 _maintain_talent_sources(branch, heartbeat)
+            except MonitorTaskLeaseLost:
+                raise
             except Exception as exc:
                 with transaction.atomic():
                     assert_lease(task)

@@ -698,6 +698,59 @@ class IncrementalUpdateTests(TestCase):
         self.assertEqual(WowDataUpdateState.objects.get(branch='retail').revision, 0)
         self.assertEqual(MonitorTaskLease.objects.get().owner, 'replacement')
 
+    def test_publish_defers_exclusive_lease_lock_until_final_fence_and_rolls_back_on_mid_publish_loss(self):
+        from botend.models import MonitorTaskLease, MonitorTaskLeaseLost
+        from botend.services import wow_spell_display
+
+        events = []
+        original_assert = update.assert_lease
+        original_apply = update.apply_prepared_talent_version
+        original_sync = wow_spell_display.sync_spell_display
+
+        def traced_assert(task, *, lock=True):
+            events.append(('assert_lease', lock))
+            return original_assert(task, lock=lock)
+
+        def traced_apply(*args, **kwargs):
+            events.append(('apply_talents', None))
+            return original_apply(*args, **kwargs)
+
+        def traced_sync(*args, **kwargs):
+            events.append(('sync_spell_display', kwargs.get('notify_aggregation')))
+            return original_sync(*args, **kwargs)
+
+        with patch.object(update, 'assert_lease', side_effect=traced_assert), \
+             patch.object(update, 'apply_prepared_talent_version', side_effect=traced_apply), \
+             patch.object(wow_spell_display, 'sync_spell_display', side_effect=traced_sync):
+            self.run_update(('retail',))
+
+        # 事务入口无锁校验，真正写完装备/天赋/技能展示后再做最终排他租约锁，且事务内不更新聚合任务行。
+        apply_idx = events.index(('apply_talents', None))
+        sync_idx = events.index(('sync_spell_display', False))
+        publish_events = events[apply_idx - 1:]
+        self.assertEqual(publish_events[0], ('assert_lease', False))
+        self.assertGreater(sync_idx, apply_idx)
+        self.assertIn(('assert_lease', True), events[sync_idx + 1:])
+
+        # 发布中途租约被抢占时，尾部排他围栏必须拒绝提交并完整回滚所有表写入。
+        self.talent.refresh_from_db()
+        before_build = self.talent.current_build
+        before_rev = WowDataUpdateState.objects.get(branch='retail').revision
+        stolen_build = '12.1.5.70699'
+        self.source.discover.return_value = stolen_build
+
+        def steal_mid_publish(*args, **kwargs):
+            MonitorTaskLease.objects.filter(task=update.get_monitor_task()).update(owner='replacement-mid')
+            return original_apply(*args, **kwargs)
+
+        with patch.object(update, 'apply_prepared_talent_version', side_effect=steal_mid_publish):
+            with self.assertRaises(MonitorTaskLeaseLost):
+                self.run_update(('retail',))
+
+        self.talent.refresh_from_db()
+        self.assertEqual(self.talent.current_build, before_build)
+        self.assertEqual(WowDataUpdateState.objects.get(branch='retail').revision, before_rev)
+
     def test_missing_talent_text_does_not_erase_existing_description(self):
         def missing(*args):
             version = self.candidate(*args)
@@ -792,7 +845,7 @@ class TalentPreparationTests(TestCase):
         self.assertEqual(set(target.nodes.values_list('talent_id', flat=True)), {101, 103})
         self.assertTrue(target.is_default_simulator)
         version.current_build = 'failed'
-        with patch.object(WowTalentNodeMetadata, 'save', side_effect=ValueError('中断')):
+        with patch.object(WowTalentNodeMetadata.all_objects, 'bulk_update', side_effect=ValueError('中断')):
             version._prepared_nodes[0].name_zh = '更新'
             with self.assertRaisesRegex(ValueError, '中断'):
                 update.apply_prepared_talent_version(target, version)
@@ -872,3 +925,36 @@ class TalentPreparationTests(TestCase):
         self.assertEqual(candidate._prepared_nodes[0].node_id, 77)
         self.assertEqual((WowTalentVersion.objects.count(), WowTalentNodeMetadata.objects.count()), before)
         self.assertFalse(WowTalentVersion.objects.filter(key=candidate.key).exists())
+
+    def test_release_process_memory_clears_bounded_db2_dump_caches(self):
+        from botend.wow import spell_text
+        from utils.LReq import LReq
+
+        self.assertLessEqual(spell_text._cached_dump_effect_index.cache_info().maxsize, 2)
+        self.assertLessEqual(spell_text._cached_misc_index.cache_info().maxsize, 2)
+        self.assertLessEqual(spell_text._cached_dump_spell_text.cache_info().maxsize, 4)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'Spell_zhCN.csv').write_text('ID,Description_lang\n1001,测试技能描述\n', encoding='utf-8')
+            (root / 'SpellMisc.csv').write_text('SpellID,DurationIndex,RangeIndex\n1001,1,2\n', encoding='utf-8')
+            (root / 'SpellEffect.csv').write_text(
+                'DifficultyID,SpellID,EffectIndex,EffectBasePointsF,Coefficient,PvpMultiplier,EffectPointsPerResource\n'
+                '0,1001,0,10,0.5,1,0\n', encoding='utf-8')
+            spell_text._cached_dump_spell_text(*spell_text._file_cache_key(root / 'Spell_zhCN.csv'), 'description')
+            spell_text._cached_misc_index(
+                *spell_text._file_cache_key(root / 'missing.csv'),
+                *spell_text._file_cache_key(root / 'SpellMisc.csv'),
+            )
+            spell_text._cached_dump_effect_index(*spell_text._file_cache_key(root / 'SpellEffect.csv'))
+            self.assertGreater(spell_text._cached_dump_effect_index.cache_info().currsize, 0)
+
+            update._release_process_memory()
+            self.assertEqual(spell_text._cached_dump_effect_index.cache_info().currsize, 0)
+            self.assertEqual(spell_text._cached_misc_index.cache_info().currsize, 0)
+            self.assertEqual(spell_text._cached_dump_spell_text.cache_info().currsize, 0)
+
+        req = LReq(is_chrome=False)
+        with patch.object(req.s, 'close', wraps=req.s.close) as closed:
+            req.close_driver()
+        closed.assert_called_once()

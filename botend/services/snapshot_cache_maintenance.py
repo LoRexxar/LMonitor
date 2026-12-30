@@ -2,6 +2,7 @@
 import threading
 
 from django.conf import settings
+from django.db import close_old_connections
 from utils.log import logger
 from botend.services.snapshot_cache_gc import maintain_snapshot_caches
 from .raiderio_profile_cache import maintain_profile_cache
@@ -97,10 +98,13 @@ def _loop(lifecycle=None):
     from botend.backend_lifecycle import worker_cycles
     interval = lambda: max(60, int(getattr(settings, 'SNAPSHOT_CACHE_GC_INTERVAL_SECONDS', 3600)))
     for _ in worker_cycles(lifecycle, interval=interval, label='snapshot-cache-maintenance'):
+        close_old_connections()
         try:
             run_maintenance_once()
         except Exception:
             logger.exception('[Snapshot Cache Maintenance] cycle failed')
+        finally:
+            close_old_connections()
 
 
 

@@ -66,6 +66,68 @@ stop_web_processes() {
     fi
 }
 
+gunicorn_master_pid() {
+    local pids pid ppid masters="" count=0
+    pids="$(pgrep -f 'gunicorn.*LMonitor\.wsgi:application' | tr '\n' ' ' || true)"
+    [ -n "${pids// /}" ] || return 1
+    for pid in $pids; do
+        ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' \r\n' || true)"
+        case " $pids " in
+            *" $ppid "*) ;;
+            *)
+                masters="$masters $pid"
+                count=$((count + 1))
+                ;;
+        esac
+    done
+    [ "$count" -eq 1 ] || return 1
+    echo "${masters# }"
+}
+
+reload_gunicorn_in_place() {
+    [ "${DEPLOY_STOP_BEFORE_MIGRATE:-0}" != "1" ] || return 1
+    [ "${DEPLOY_FORCE_WEB_RESTART:-0}" != "1" ] || return 1
+    screen -list 2>/dev/null | grep -q '\.lmweb' || return 1
+
+    local master_pid old_workers cur_workers pid new_count old_alive i
+    master_pid="$(gunicorn_master_pid)" || return 1
+    if command -v ss >/dev/null 2>&1; then
+        ss -tln 2>/dev/null | grep -q ':18000\b' || return 1
+    fi
+
+    old_workers="$(pgrep -P "$master_pid" | tr '\n' ' ' || true)"
+    echo "平滑重载 lmweb Gunicorn (master PID=${master_pid}, HUP 零停机切换)"
+    kill -HUP "$master_pid" 2>/dev/null || return 1
+
+    for i in $(seq 1 30); do
+        if ! kill -0 "$master_pid" 2>/dev/null; then
+            echo "警告: Gunicorn master 在平滑重载期间退出，回退冷启动"
+            return 1
+        fi
+        cur_workers="$(pgrep -P "$master_pid" | tr '\n' ' ' || true)"
+        new_count=0
+        old_alive=0
+        for pid in $cur_workers; do
+            case " $old_workers " in
+                *" $pid "*) old_alive=$((old_alive + 1)) ;;
+                *) new_count=$((new_count + 1)) ;;
+            esac
+        done
+        if [ "$new_count" -ge 1 ] && [ "$old_alive" -eq 0 ] && curl -fsS http://127.0.0.1:18000/ >/dev/null; then
+            echo "lmweb Gunicorn 平滑重载完成 (新 worker=${new_count})"
+            return 0
+        fi
+        sleep 1
+    done
+
+    if kill -0 "$master_pid" 2>/dev/null && [ "${new_count:-0}" -ge 1 ] && curl -fsS http://127.0.0.1:18000/ >/dev/null; then
+        echo "lmweb Gunicorn 新 worker 已接管流量 (新=${new_count}, 排空中旧=${old_alive:-0})"
+        return 0
+    fi
+    echo "警告: lmweb Gunicorn 平滑重载超时，回退冷启动"
+    return 1
+}
+
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 if [ -x .venv/bin/python ]; then
     PYTHON_BIN=".venv/bin/python"
@@ -73,8 +135,13 @@ fi
 
 echo "=== 1. Git pull ==="
 DEPLOY_HASH_BEFORE="$(sha256sum "$DEPLOY_SCRIPT" | cut -d' ' -f1)"
+GUNICORN_CONF_HASH_BEFORE="$(sha256sum "$PROJECT_DIR/gunicorn.conf.py" 2>/dev/null | cut -d' ' -f1 || true)"
 GIT_MERGE_AUTOEDIT=no git pull origin master
 DEPLOY_HASH_AFTER="$(sha256sum "$DEPLOY_SCRIPT" | cut -d' ' -f1)"
+GUNICORN_CONF_HASH_AFTER="$(sha256sum "$PROJECT_DIR/gunicorn.conf.py" 2>/dev/null | cut -d' ' -f1 || true)"
+if [ "$GUNICORN_CONF_HASH_BEFORE" != "$GUNICORN_CONF_HASH_AFTER" ]; then
+    export DEPLOY_FORCE_WEB_RESTART=1
+fi
 
 if [ "$DEPLOY_HASH_BEFORE" != "$DEPLOY_HASH_AFTER" ]; then
     if [ "${LMONITOR_DEPLOY_REEXEC:-0}" = "1" ]; then
@@ -111,9 +178,11 @@ echo "=== 3. Collectstatic ==="
 echo "=== 4. 重启 lmweb ==="
 WEB_MODE="${LMWEB_SERVER:-gunicorn}"
 if [ "$WEB_MODE" = "gunicorn" ] && [ -f "$PROJECT_DIR/gunicorn.conf.py" ] && "$PYTHON_BIN" -m gunicorn --version >/dev/null 2>&1; then
-    stop_web_processes
-    echo "启动 lmweb (gunicorn: $PROJECT_DIR/gunicorn.conf.py)"
-    screen -dmS lmweb bash -lc "cd '$PROJECT_DIR' && exec '$PYTHON_BIN' -m gunicorn -c '$PROJECT_DIR/gunicorn.conf.py' LMonitor.wsgi:application"
+    if ! reload_gunicorn_in_place; then
+        stop_web_processes
+        echo "启动 lmweb (gunicorn: $PROJECT_DIR/gunicorn.conf.py)"
+        screen -dmS lmweb bash -lc "cd '$PROJECT_DIR' && exec '$PYTHON_BIN' -m gunicorn -c '$PROJECT_DIR/gunicorn.conf.py' LMonitor.wsgi:application"
+    fi
 else
     if [ "$WEB_MODE" = "gunicorn" ]; then
         echo "警告: 未检测到可用 gunicorn，回退使用 Django runserver"

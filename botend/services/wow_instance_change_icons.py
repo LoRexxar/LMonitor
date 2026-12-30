@@ -151,6 +151,14 @@ def _icon_names(path, stamp):
                 if re.fullmatch(r'[a-zA-Z0-9_-]{1,160}', row.get('IconName') or '')}
 
 
+def clear_caches():
+    """Release module-level DB2/atlas icon caches for long-lived worker memory hygiene."""
+    _index.cache_clear()
+    _atlas_data.cache_clear()
+    _atlas.cache_clear()
+    _icon_names.cache_clear()
+
+
 def available(branch, build, files, candidates):
     digests = {fid: candidates[fid] for fid in set(files.values()) if fid in candidates}
     present = set(PtrAtlasAsset.objects.filter(pk__in=digests.values(), media_type='image/webp')

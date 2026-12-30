@@ -238,10 +238,11 @@ class Command(BaseCommand):
             'warnings': warnings[:200],
         }
 
-    def _upsert_item(self, payload, branch=None):
+    def _upsert_item(self, payload, branch=None, *, existing=...):
         from botend.services.wow_item_text import normalize_catalog_text
         item_id = int(payload['item_id'])
-        existing = WowItemSnapshot.objects.filter(item_id=item_id).first()
+        if existing is ...:
+            existing = WowItemSnapshot.objects.filter(item_id=item_id).first()
         for field in ('description', 'description_zh'):
             payload.setdefault(field, getattr(existing, field, ''))
         normalize_catalog_text(payload)

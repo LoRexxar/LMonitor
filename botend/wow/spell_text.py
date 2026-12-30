@@ -56,7 +56,7 @@ def _file_cache_key(path: Path) -> tuple[str, int, int]:
         return str(resolved), 0, 0
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=4)
 def _cached_dump_spell_text(
     path_value: str,
     _mtime_ns: int,
@@ -84,7 +84,7 @@ def _cached_dump_spell_text(
     return out
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=2)
 def _cached_misc_index(
     index_path_value: str,
     _index_mtime_ns: int,
@@ -125,7 +125,7 @@ def _cached_misc_index(
     return out
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=2)
 def _cached_dump_effect_index(
     path_value: str,
     _mtime_ns: int,
@@ -159,6 +159,13 @@ def _cached_dump_effect_index(
     except (OSError, csv.Error, ValueError, TypeError):
         return {}
     return index
+
+
+def clear_dump_caches() -> None:
+    """Release module-level DB2 CSV dump indexes so long-lived workers can return RAM."""
+    _cached_dump_spell_text.cache_clear()
+    _cached_misc_index.cache_clear()
+    _cached_dump_effect_index.cache_clear()
 
 
 @dataclass

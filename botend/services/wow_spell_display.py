@@ -311,7 +311,7 @@ def _apply_ptr_review(target, build, default):
 
 @protect_sources
 @transaction.atomic
-def sync_spell_display(*, branch='retail', apply=False, batch_size=200, spell_ids=None):
+def sync_spell_display(*, branch='retail', apply=False, batch_size=200, spell_ids=None, notify_aggregation=True):
     """合并当前分支资料；预览不写库，相同结果不更新，重复运行不增加副本。"""
     from botend.wow.talents.metadata import AUTHORITATIVE_TALENT_SOURCES, TalentMetadataProvider
 
@@ -459,7 +459,7 @@ def sync_spell_display(*, branch='retail', apply=False, batch_size=200, spell_id
             WowSpellSnapshot.objects.bulk_create(creates, batch_size=batch_size)
             # 合成不能改变原始资料时间，否则下次会误把合成当成上游更新。
             WowSpellSnapshot.objects.bulk_update(updates, ['display_data'], batch_size=batch_size)
-    if apply and branch == 'retail' and (report['created'] or report['updated']):
+    if apply and notify_aggregation and branch == 'retail' and (report['created'] or report['updated']):
         from botend.models import MonitorTask
         # 现有后台任务负责原子发布聚合文件，合并命令不直接覆盖页面缓存。
         MonitorTask.objects.filter(name='SpecDetailAggregationMonitor', is_active=True).update(
