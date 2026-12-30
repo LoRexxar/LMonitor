@@ -317,6 +317,11 @@ class GuideSnapshotTests(TestCase):
 
         ClassGuide.objects.create(
             title='Z 标题', slug='z-guide', class_name='warrior', spec_name='arms', spec_id=71, game_version='current',
+            source_payload={
+                'featuredImage': 'https://example.com/z-cover.png',
+                'chapters': [{'title': '章节一', 'url': 'https://example.com/ch1'}],
+                'raw_huge_blob': 'x' * 4096,
+            },
         )
         ClassGuide.objects.create(
             title='A 标题', slug='a-guide', class_name='mage', spec_name='arcane', spec_id=62, game_version='current',
@@ -331,6 +336,10 @@ class GuideSnapshotTests(TestCase):
         self.assertTrue(guide_sqls)
         for sql in guide_sqls:
             self.assertNotIn('ORDER BY', sql)
+            select_head = sql.split('FROM', 1)[0]
+            # 仅允许通过 JSON 函数提取 featuredImage / chapters，不得整列拉取 source_payload。
+            import re
+            self.assertIsNone(re.search(r'(?:SELECT|,)\s*[`"]BOTEND_CLASSGUIDE[`"]\.[`"]SOURCE_PAYLOAD[`"]\s*(?:,|$)', select_head))
         index = files._load(self.root / 'index.json')
         rows = files._load(self.root / index['catalog'])['rows']
         keys = [
@@ -338,3 +347,5 @@ class GuideSnapshotTests(TestCase):
             for r in rows
         ]
         self.assertEqual(keys, sorted(keys))
+        covers = {r['guide']['title']: r['cover'] for r in rows}
+        self.assertEqual(covers['Z 标题'], 'https://example.com/z-cover.png')

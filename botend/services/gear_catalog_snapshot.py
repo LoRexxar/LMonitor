@@ -29,6 +29,7 @@ SCHEMA_VERSION = storage.SCHEMA_VERSION
 logger = logging.getLogger(__name__)
 _thread = None
 _thread_lock = threading.Lock()
+_worker_batch_cache = {'key': None, 'batches': {}}
 
 
 def snapshot_root():
@@ -249,7 +250,15 @@ def refresh_catalog_snapshots(*, batch_size=1, force=False, poll=False, targets=
                 return gb.catalog_context(gb.active_season()) != catalog
             return _source()[2] != version
 
-        batches = {}
+        global _worker_batch_cache
+        cache_key = (str(root.resolve()), version)
+        use_worker_cache = bool(poll and not force and not strict)
+        if use_worker_cache and _worker_batch_cache['key'] == cache_key:
+            batches = _worker_batch_cache['batches']
+        else:
+            batches = {}
+            if use_worker_cache:
+                _worker_batch_cache = {'key': cache_key, 'batches': batches}
         pending = []
         current = []
         for path in requests:
@@ -297,6 +306,7 @@ def refresh_catalog_snapshots(*, batch_size=1, force=False, poll=False, targets=
                 if (previous and previous['schema_version'] == SCHEMA_VERSION
                         and previous.get('content_hash') == content_hash and _verified_index(key)):
                     if source_changed():
+                        _worker_batch_cache = {'key': None, 'batches': {}}
                         break
                     _write(directory / 'index.json', {**previous, 'source_version': version, 'built_at': time.time()})
                     built.append(key)
@@ -309,6 +319,7 @@ def refresh_catalog_snapshots(*, batch_size=1, force=False, poll=False, targets=
                 try:
                     # Source drift abandons only our candidate, leaving no large orphan.
                     if source_changed():
+                        _worker_batch_cache = {'key': None, 'batches': {}}
                         break
                     storage.publish(directory, key, candidate, previous, write_index=_write)
                     built.append(key)
@@ -320,6 +331,9 @@ def refresh_catalog_snapshots(*, batch_size=1, force=False, poll=False, targets=
                     logger.exception('装备目录历史回收失败，保留历史：%s', key)
             except Exception:
                 logger.exception('装备目录分片构建失败：%s', key)
+        if use_worker_cache and len(pending) <= len(selected):
+            # 本轮版本的所有待建分片已完成，立即释放进程内批次缓存，保持空闲零常驻内存。
+            _worker_batch_cache = {'key': None, 'batches': {}}
         if strict:
             expected = targets if targets is not None else (selected + current)[:max(1, batch_size)]
             required = [key for _, key in pending] if targets is not None else selected

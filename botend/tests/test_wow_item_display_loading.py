@@ -114,10 +114,11 @@ class ItemDisplayLoadingTests(TestCase):
         self.assertEqual(len(queries), 3)
         with self.subTest(contract='single central metadata decode'):
             self.assertEqual(decoded['metadata'], 1)
-        with self.subTest(contract='no variant join including model default ordering'):
+        with self.subTest(contract='no variant join or db filesort including model default ordering'):
             sql = queries[-1]['sql']
             self.assertIn('wow_item_variant_snapshot', sql)
             self.assertNotIn('JOIN', sql.upper())
+            self.assertNotIn('ORDER BY', sql.upper())
             self.assertNotIn('wow_item_snapshot', sql)
         with self.subTest(contract='shared central instance'):
             for snapshot, variant in projections:

@@ -1079,9 +1079,12 @@ def load_item_tooltip_metadata(requests, *, aggregate_branch='', observed_equipm
         if ptr_requested:
             from botend.services.ptr_keystone import reference_variants
             catalog = reference_variants(catalog.filter(data_branch='ptr', game_build__startswith='12.2.'))
-        for variant in catalog.order_by('item_level', 'variant_key'):
+        # 避免 MySQL 对宽 JSON 变体行执行 filesort（7 天 1.89 亿排序行），改为无序拉取后按单物品在内存排序。
+        for variant in catalog.order_by():
             variant.item = snapshots_by_pk[variant.item_id]
             variants_by_item.setdefault(int(variant.item.item_id), []).append(variant)
+        for item_variants in variants_by_item.values():
+            item_variants.sort(key=lambda v: (v.item_level, v.variant_key))
     result = []
     from botend.services.wow_item_effects import compile_effects
     for item_id, snapshot in snapshots.items():

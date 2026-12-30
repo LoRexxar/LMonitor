@@ -52,7 +52,7 @@ class EquipmentEligibility:
                            season__gear_sync_status='ready', item__inventory_type=12, game_build__startswith='12.2.')
             for row in WowItemVariantSnapshot.objects.filter(
                 scope,
-                item__item_id__in=self.items,
+                item_id__in=items_by_pk,
                 batch_key=F('season__gear_batch_key'),
                 variant_type__in=(WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT,
                                   WowItemVariantSnapshot.TYPE_CRAFTED_EQUIPMENT),
