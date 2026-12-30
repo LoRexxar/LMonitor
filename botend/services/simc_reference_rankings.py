@@ -113,6 +113,9 @@ def _read_queryset(*, archived_id=None, use_ptr=None, archived_single=False):
         allowed |= scoped_filter()
     elif archived_single and use_ptr and archived_id:
         allowed = scoped_filter(archived_id)
+    if archived_id is None:
+        from .simc_scheme_publication import managed_filter
+        allowed |= managed_filter()
     verified_run = Q(Exists(verified))
     if use_ptr is not False:
         verified_run |= local_filter()
@@ -374,7 +377,8 @@ def _ranked_entries(rows, anchor_pk=None):
     rows = list(rows)
     reported = {row.pk for row in rows if row.has_report}
     reported.update(SimcTaskArtifact.objects.filter(
-        Q(task__reference_simulation__selection__isnull=True) | Q(task__reference_simulation__selection__winner=True),
+        Q(task__reference_simulation__selection__isnull=True) | Q(task__reference_simulation__selection__winner=True)
+        | Q(task__reference_simulation__scheme_trial__published=True),
         task__reference_simulation__pk__in=[row.pk for row in rows if row.has_report is None], artifact_type='html_report',
         run__task_id=F('task_id'), run__status='completed',
     ).values_list('task__reference_simulation__pk', flat=True))
@@ -478,7 +482,7 @@ def _scene_rows(selected, scene):
     rows = [_project(entry, params) for entry in _read_queryset(use_ptr=selected.use_ptr).filter(
         config__settings_id=selected.pk, scenario_id=scene.pk, comparison_key=key,
     ).annotate(has_report=Case(
-        When(Q(result__selection__isnull=True) | Q(result__selection__winner=True), then=Exists(reports)),
+        When(Q(result__selection__isnull=True) | Q(result__selection__winner=True) | Q(result__scheme_trial__published=True), then=Exists(reports)),
         default=False,
     )) if math.isfinite(entry.result.dps)]
     return params, _comparable_groups(rows)[-1] if rows else []

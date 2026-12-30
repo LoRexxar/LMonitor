@@ -159,7 +159,8 @@ def archived(result_id):
         task__current_status=2).first()
     if not row or seal(row) != state['archive'].get(str(result_id)):
         return None
-    entry = prior or old._read_queryset().filter(
+    from .simc_scheme_publication import archive
+    entry = prior or archive(successor, True) or old._read_queryset().filter(
         config_id=row.config_id, spec_key=row.config.spec_key, config__use_ptr=True, result_id=successor,
         result__selection__winner=True, scenario_id=row.scenario_id, profile_id=row.profile_id,
         talent_id=row.talent_id, apl_id=row.apl_id, result__config_id=row.config_id,

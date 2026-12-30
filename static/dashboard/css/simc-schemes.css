@@ -1,0 +1,23 @@
+.scheme-board { display:grid; gap:16px; grid-template-columns:minmax(0,1fr); max-width:1180px; margin:auto; color:var(--ink); overflow-wrap:anywhere }
+.scheme-board section,.sch-panel { background:var(--dashboard-surface); border:1px solid var(--line); padding:18px; border-radius:12px; min-width:0 }
+.scheme-board .sch-summary { border-inline-start:4px solid var(--accent) }
+.scheme-board h2 { font-size:1.12rem; margin:6px 0 12px }
+.sch-line { display:flex; align-items:center; flex-wrap:wrap; gap:10px 16px; margin:6px 0 }
+.sch-line>* { min-width:0; max-width:100% }
+.sch-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr)); gap:14px }
+.sch-choice { display:grid; gap:5px; background:var(--dashboard-surface-muted); padding:14px; border-radius:8px; text-decoration:none }
+.scheme-board small,.scheme-board p { color:var(--muted); font-size:.9rem }
+.scheme-board b,.scheme-board summary { color:var(--accent) }
+.scheme-board summary { cursor:pointer; padding:6px 0 }
+.scheme-board select,.scheme-board input:not([type]),.scheme-board textarea,.scheme-board pre { box-sizing:border-box; width:100%; min-width:0; margin:6px 0 12px; border:1px solid var(--line); border-radius:7px; padding:10px; background:var(--dashboard-surface-muted); color:var(--ink) }
+.scheme-board pre,.scheme-board textarea { font:13px/1.6 Consolas,monospace; max-height:420px; white-space:pre; overflow:auto }
+.scheme-board .sch-line input:not([type]) { width:min(270px,100%) }
+.scheme-board [aria-current] { font-weight:bold; border-bottom:3px solid var(--accent) }
+.scheme-board [role=alert] { color:var(--error) }
+.scheme-board [id] { scroll-margin-top:100px }
+.scheme-board #history { display:grid; gap:12px; grid-template-columns:minmax(0,1fr) }
+.scheme-board .sch-line details { flex:1 1 380px }
+.scheme-board section>.sch-line:last-child { align-items:baseline }
+.scheme-board label { display:block; min-width:0 }
+.scheme-board .primary { background:#2859a6!important; color:white }
+@media(max-width:600px){.scheme-board section,.sch-panel{padding:12px}.scheme-board .sch-line button{flex:auto}.scheme-board textarea{max-height:230px}}

@@ -152,6 +152,7 @@ from botend.mythic_planner.views import (
     DashboardMythicPlannerView,
     PortalMythicPlannerView,
 )
+from botend.dashboard.simc_schemes import SchemeView
 from botend.dashboard.simc_reference_results import SimcReferenceTasksView, SimcReferenceSettingsView, SimcReferenceResultsView, SimcReferenceReportView, SimcReferenceReportDataView, SimcReferencePublicationView, SimcReferenceEntryView, SimcReferenceResourcePreviewView, SimcReferenceRankingsView
 from botend.portal.simc_benchmark_api import (
     PortalSimcAplRankingAPIView,
@@ -234,6 +235,8 @@ urlpatterns = [
     path('dashboard/frontend-simulations/tasks/', SimcReferenceTasksView.as_view(), name='simc_reference_tasks'),
     path('dashboard/frontend-simulations/settings/', SimcReferenceSettingsView.as_view(), name='simc_reference_settings'),
     path('dashboard/frontend-simulations/publication/', SimcReferencePublicationView.as_view(), name='simc_reference_publication'),
+    path('dashboard/frontend-simulations/schemes/', SchemeView.as_view(), name='simc_schemes'),
+    path('dashboard/frontend-simulations/schemes/<int:scheme_id>/', SchemeView.as_view(), name='simc_scheme'),
     path('dashboard/frontend-simulations/results/', SimcReferenceResultsView.as_view(), name='simc_reference_results'),
     path('dashboard/frontend-simulations/rankings/', SimcReferenceRankingsView.as_view(), name='simc_reference_rankings_entry'),
     path('dashboard/frontend-simulations/rankings/<int:config_id>/<slug:signature>/<slug:scope>/', SimcReferenceRankingsView.as_view(), name='simc_reference_rankings'),

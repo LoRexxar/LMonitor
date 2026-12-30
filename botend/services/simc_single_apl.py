@@ -58,8 +58,10 @@ def original(item):
 def scoped_filter(archived_id=None):
     allowed = Q(pk__in=[])
     for chain in chains():
-        item = chain[0] if archived_id is None else next(
-            (r for r in chain[1:] if r['new'] == archived_id), None)
+        from botend.models import SchemeScene
+        item = next((r for r in chain if r['new'] == archived_id), None) if archived_id else chain[0]
+        if not archived_id and len(chain) > 1:
+            item = next((r for r in chain[1:] if SchemeScene.objects.filter(current_id=r['new']).exists()), item)
         if not item:
             continue
         engine = item['identity']
@@ -90,7 +92,10 @@ def previous_entry(result_id):
     for chain in chains():
         item = chain[0]
         prior = next((r for r in chain[1:] if r['new'] == result_id), None)
-        if (prior or item['old'] == result_id) and _read_queryset().filter(result_id=item['new']).exists():
+        if not (prior or item['old'] == result_id):
+            continue
+        from .simc_scheme_publication import archive
+        if _read_queryset().filter(result_id=item['new']).exists() or archive(item['new'], True):
             entry = original(item).first()
             if entry and seal(entry.result) == item['original_seal']:
                 if not prior:

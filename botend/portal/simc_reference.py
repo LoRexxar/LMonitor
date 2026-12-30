@@ -127,7 +127,8 @@ class PortalSimcReferenceView(View):
         context = reference_context(request.GET, timings=timings)
         results = context['simulation_results']
         reported_ids = set(reports.filter(
-            Q(task__reference_simulation__selection__isnull=True) | Q(task__reference_simulation__selection__winner=True),
+            Q(task__reference_simulation__selection__isnull=True) | Q(task__reference_simulation__selection__winner=True)
+            | Q(task__reference_simulation__scheme_trial__published=True),
             task__reference_simulation__pk__in=[row['result_id'] for row in results],
         ).values_list('task__reference_simulation__pk', flat=True))
         for row in results:
@@ -254,6 +255,10 @@ class PortalSimcReferenceRankingsView(View):
 
 
 def _report_entry(result_id, use_ptr, reports):
+    from botend.services.simc_scheme_publication import archive
+    previous = archive(result_id, use_ptr)
+    if previous:
+        return previous
     if use_ptr and not reports.filter(result_id=result_id).exists():
         from botend.services.simc_release_71601 import archived_reports
         from botend.services.simc_5ed import archived

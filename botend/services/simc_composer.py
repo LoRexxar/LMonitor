@@ -864,7 +864,7 @@ class SimcComposer:
         # Selected APL by ID - must check user_id isolation
         if selected_apl_id:
             try:
-                apl = SimcApl.objects.exclude(source=SimcApl.SOURCE_PTR_RESULT).filter(
+                apl = SimcApl.objects.exclude(source__in=SimcApl.RESULT_SOURCES).filter(
                     id=selected_apl_id,
                     is_active=True,
                 ).filter(

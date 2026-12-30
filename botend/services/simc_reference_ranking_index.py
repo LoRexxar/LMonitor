@@ -56,7 +56,10 @@ def _validate(row, config, scenes, published, cache):
             or not math.isfinite(row.dps) or row.dps <= 0 or not isinstance(row.snapshot, dict)
             or not all((row.profile_id, row.talent_id, row.apl_id))):
         return None
-    if row.selection and not (row.selection.get('winner') or row.selection.get('legacy')):
+    from botend.models import SchemeTrial
+    from .simc_scheme_publication import KEY, projection
+    managed = (row.selection or {}).get('batch') == KEY
+    if row.selection and not (managed or row.selection.get('winner') or row.selection.get('legacy')):
         return None
     params = row.snapshot.get('simulation_params')
     if not isinstance(params, dict):
@@ -66,7 +69,11 @@ def _validate(row, config, scenes, published, cache):
         return None
     controlled = retired = False
     replacement = None
-    if config.use_ptr:
+    if managed:
+        checked = projection(row)
+        if not checked:
+            return None
+    elif config.use_ptr:
         from botend.services import simc_5ed
         if 'publication5ed' not in cache:
             cache['publication5ed'] = simc_5ed.publication()
@@ -103,10 +110,23 @@ def _validate(row, config, scenes, published, cache):
         from botend.services.simc_release_71601 import previous_engine
         if previous_engine(row, scene, cache):
             return None
+    if 'imports' not in cache:
+        imports = SchemeTrial.objects.filter(imported=True, version__slot__scheme__config=config).values_list(
+            'result_id', 'version__slot__current_id', 'result__profile_id', 'result__talent_id',
+            'result__apl_id', 'result__scenario_id')
+        cache['imports'] = {pk: current for pk, current, *_ in imports}
+        cache['managed_slots'] = {tuple(key) for _, _, *key in imports}
+    if row.pk in cache['imports']:
+        retired = cache['imports'][row.pk] != row.pk
+    elif (row.profile_id, row.talent_id, row.apl_id, scene.pk) in cache['managed_slots']:
+        # 批量重跑仍可留档，但不得挤掉已接入方案的原授权位置。
+        return None
     slot = (row.profile_id, row.talent_id, row.apl_id, scene.pk, controlled)
     if slot not in cache:
         try:
-            if replacement:
+            if managed:
+                frozen = checked
+            elif replacement:
                 frozen = single.replacement_snapshot(replacement, row, config, scene, published)
             else:
                 frozen = source.snapshot(config, row.profile, row.talent, row.apl, scene, published_resources=published)
@@ -124,7 +144,7 @@ def _validate(row, config, scenes, published, cache):
     if title_key not in cache:
         from botend.services.simc_talent_titles import talent_display_name
         cache[title_key] = talent_display_name(row.talent)
-    identity = row.selection['identity'] if row.selection and row.selection.get('winner') else {}
+    identity = row.selection['identity'] if managed or row.selection and row.selection.get('winner') else {}
     return dict(config_id=config.pk, profile_id=row.profile_id, talent_id=row.talent_id, apl_id=row.apl_id,
                 recommended_agent_id=identity.get('agent'), recommended_backend=identity.get('backend', ''),
                 recommended_sha256=identity.get('sha256', ''),

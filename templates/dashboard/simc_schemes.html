@@ -1,0 +1,151 @@
+{% extends 'dashboard/simc_reference_management_base.html' %}
+{% load static %}
+{% block dashboard_extra_head %}{{ block.super }}
+<link rel="stylesheet" href="{% static 'dashboard/css/simc-schemes.css' %}?v=1">
+{% endblock %}
+{% block management_heading %}
+<header class="simc-page-heading"><div>
+{% if scheme %}<a href="{% url 'simc_schemes' %}?config={{ selected.pk }}{% if use_ptr %}&amp;branch=ptr{% endif %}">← {{ selected.label }} 的方案</a>{% endif %}
+<h1 id="reference-admin-title">{{ scheme.title|default:"方案管理" }}</h1>
+{% if not scheme %}<p>按专精组织装备、天赋和循环。每个场景分别试跑、采用和回退。</p>{% endif %}
+</div></header>
+{% endblock %}
+{% block management_actions %}{% endblock %}
+{% block management_workspace %}
+<div class="scheme-board">
+{% if problem %}<p class="admin-feedback" role="alert">{{ problem }}</p>{% endif %}
+{% if not scheme %}
+<form method="get" class="sch-line">
+{% if use_ptr %}<input type="hidden" name="branch" value="ptr">{% endif %}
+<label>职业专精 <select name="config">{% for c in configs %}<option value="{{ c.pk }}"{% if selected == c %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select></label>
+<button>查看方案</button><a href="{{ workflow.publication_url }}">管理公开资源</a>
+</form>
+{% for s in schemes %}
+<section><h2>{{ s.title }}</h2>
+<div class="sch-grid">{% for item in s.slots.all %}
+<a class="sch-choice" href="{% url 'simc_scheme' s.pk %}?slot={{ item.pk }}">
+<strong>{{ item.scene.name }} →</strong>
+{% if item.current %}<span>{{ item.current.talent.name }}</span><b>{{ item.current.dps|floatformat:"0g" }} DPS</b>{% else %}<span>尚未采用 · 配置并试跑</span>{% endif %}
+</a>{% endfor %}</div></section>{% endfor %}
+{% if selected %}
+<details class="sch-panel"{% if not schemes %} open{% endif %}><summary>新建方案或接入已有成绩</summary>
+<form method="post">{% csrf_token %}
+<label>方案名称<input required name="title" maxlength="100" placeholder="例如：山丘领主 · 团本与多目标" value="{{ request.POST.title }}"></label>
+{% include 'dashboard/_scheme_scenes.html' %}
+<button class="primary" name="action" value="create">建立方案</button>
+</form></details>{% endif %}
+{% else %}
+<nav class="sch-line" aria-label="方案场景">{% for item in slots %}
+<a href="?slot={{ item.pk }}"{% if item.pk == slot.pk %} aria-current="page"{% endif %}>{{ item.scene.name }}</a>{% endfor %}
+<a href="#history">试跑与历史 ↓</a></nav>
+{% if scenes %}<details class="sch-panel"><summary>补充场景</summary>
+<form method="post">{% csrf_token %}{% include 'dashboard/_scheme_scenes.html' %}
+<button name="action" value="attach">添加勾选的场景</button></form></details>{% endif %}
+<section class="sch-summary">
+<div><small>{{ selected.label }} · {{ params.desired_targets }} 目标 / {{ params.max_time }} 秒 / {{ params.iterations }} 次</small>
+{% if slot.current %}<h2>当前第 {{ slot.current.scheme_trial.version.number }} 版 · {{ slot.current.dps|floatformat:"1g" }} DPS</h2>
+{{ slot.current.profile.name }} · {{ slot.current.talent.name }} #{{ slot.current.talent_id }} · {{ slot.current.apl.name }}
+<a href="{% url 'simc_reference_report' slot.current_id %}">查看报告</a>
+{% else %}<h2>尚未采用成绩</h2>{% endif %}</div>
+</section>
+{% if plan %}
+<section><h2>确认本场试跑</h2>
+<p>{{ plan.profile.name }} · {{ plan.talent.name }} · 授权来源 {{ plan.apl.name }} · 节点 {{ plan.engine.agent }} · {{ plan.engine.build }} / {{ plan.engine.revision|slice:":10" }}</p>
+{% with options=plan.inputs.simulation_params %}
+<p>{{ options.desired_targets }} 目标 · {{ options.max_time }} 秒 · {{ options.iterations }} 次 · {{ options.fight_style }} · {% if options.vary_combat_length %}时长浮动 {{ options.vary_combat_length }}{% else %}固定时长{% endif %}</p>
+<p>增益：{{ buffs }}</p>{% endwith %}
+<p>本次使用{% if fields.mode == 'library' %}按天赋码匹配的授权循环{% else %}编辑区正文{% endif %}。{{ plan.note }}。仅运行当前场景，原生校验通过后排队，完成后仍需人工采用。</p>
+<pre>{{ diff|default:"与当前循环相同，按所选配置复测。" }}</pre>
+<details><summary>查看本次完整循环</summary><pre>{{ plan.content }}</pre></details>
+<form method="post" class="sch-line">{% csrf_token %}
+<input type="hidden" name="generation" value="{{ slot.generation }}">
+<input type="hidden" name="token" value="{{ plan.token }}">
+{% for k,v in fields.items %}<textarea hidden name="{{ k }}">{{ v }}</textarea>{% endfor %}
+<button class="primary" name="action" value="submit">确认试跑</button>
+<a href="#editor">继续修改</a></form></section>
+{% endif %}
+<details class="sch-panel" id="editor"{% if not plan and not pending %} open{% endif %}>
+<summary>{% if slot.current %}改进或复测当前方案{% else %}选择配置并试跑{% endif %}</summary>
+<form method="post">{% csrf_token %}
+<input type="hidden" name="generation" value="{{ slot.generation }}">
+<div class="sch-grid">
+<label>装备配置<select name="profile" required><option value="">选择公开装备</option>
+{% for p in profiles %}<option value="{{ p.pk }}"{% if fields.profile|stringformat:"s" == p.pk|stringformat:"s" %} selected{% endif %}>{{ p.name }} #{{ p.pk }}</option>{% endfor %}</select></label>
+<label>天赋与英雄树<select name="talent" required><option value="">选择公开天赋</option>
+{% for t in talents %}<option value="{{ t.pk }}"{% if fields.talent|stringformat:"s" == t.pk|stringformat:"s" %} selected{% endif %}>{{ t.hero }} · {{ t.name }} #{{ t.pk }}</option>{% endfor %}</select></label>
+<label>授权循环<select name="apl" required><option value="">选择公开循环</option>
+{% for a in apls %}<option value="{{ a.pk }}"{% if fields.apl|stringformat:"s" == a.pk|stringformat:"s" %} selected{% endif %}>{{ a.name }} #{{ a.pk }}</option>{% endfor %}</select></label>
+</div>
+<div class="sch-line">
+<label><input name="mode" type="radio" value="library"{% if fields.mode == 'library' %} checked{% endif %}> 直接使用所选天赋对应的循环</label>
+<label><input name="mode" type="radio" value="edit"{% if fields.mode == 'edit' %} checked{% endif %}> 使用下方正文</label>
+<button name="action" value="load" formnovalidate>用授权循环替换正文</button>
+</div>
+<textarea name="content" aria-label="编辑或粘贴循环" rows="10" spellcheck="false" placeholder="编辑或粘贴动作行，试跑不会修改共享 APL">{{ fields.content }}</textarea>
+<label>变更说明<input name="note" required maxlength="300" value="{{ fields.note }}" placeholder="本次改了什么，或为何复测"></label>
+<button class="primary" name="action" value="preview">预览差分</button>
+</form></details>
+<div id="history" data-generation="{{ slot.generation }}">
+<div class="sch-line"><h2>试跑与历史</h2><button type="button" id="update-history">刷新状态</button><small role="status" id="refresh-msg"></small>{% if pending %}<small role="status">正在排队或执行，可稍后回来查看</small>{% endif %}</div>
+{% for t in trials %}{% with r=t.result %}
+<section>
+<div class="sch-line"><strong>第 {{ t.version.number }} 版 · 试跑 {{ t.pk }}</strong>
+{% if slot.current_id == r.pk %}<b>当前采用</b>{% elif t.published %}曾采用{% elif t.declined %}已保留原版{% elif t.stale %}基线已变化，请重新试跑{% else %}{{ r.get_status_display }}{% endif %}
+<small>{{ t.created|date:"Y-m-d H:i" }}</small></div>
+{% if r.dps %}<div class="sch-line"><b>{{ r.dps|floatformat:"1g" }} DPS{% if t.error != None %} ± {{ t.error|floatformat:1 }}{% endif %}</b>
+{% if t.comparison %}<span>基线 {{ t.baseline.dps|floatformat:1 }} · {% if t.delta > 0 %}+{% endif %}{{ t.delta|floatformat:1 }}（{{ t.rate|floatformat:2 }}%） · {{ t.comparison }}</span>{% endif %}
+<a href="{% url 'simc_reference_report' r.pk %}">报告</a></div>{% endif %}
+{% if r.error %}<p role="alert">{{ r.error }}</p>{% endif %}
+<details><summary>{{ t.attempt.reason|default:t.version.note }} · {{ r.talent.name }} · {{ r.profile.name }}</summary>
+<p>{% if t.imported %}历史接入人{% else %}版本登记人{% endif %} {{ t.version.author }}{% if t.attempt %} · 试跑发起人 {{ t.attempt.actor }}{% endif %} · 任务 {{ r.task_id }} · {% if r.selection.identity.executor == 'local' %}独立本机执行{% else %}节点 {{ r.selection.identity.agent|default:"历史未记录" }}{% endif %} · {{ r.selection.identity.build }} · {{ r.selection.identity.revision|slice:":10" }}</p>
+<p>授权来源 {{ t.version.source_apl.name }} · 实际使用 {{ r.apl.name }} #{{ r.apl_id }}</p><pre>{{ t.version.content }}</pre>
+</details>
+<div class="sch-line"><a href="?slot={{ slot.pk }}&amp;reuse={{ t.pk }}#editor">以此版继续改进</a>
+{% if slot.current_id != r.pk and r.status == 'completed' and not t.declined %}
+{% if t.published or not t.stale %}
+<details><summary>{% if t.published %}回退到此版{% else %}处理候选{% endif %}</summary>
+<form class="sch-line" method="post">{% csrf_token %}
+<input type="hidden" name="trial" value="{{ t.pk }}"><input type="hidden" name="generation" value="{{ slot.generation }}">
+<input name="reason" required maxlength="300" placeholder="填写决定原因" aria-label="决定原因">
+{% if t.published %}<button name="action" value="rollback">确认回退本场</button>{% else %}
+<button class="primary" name="action" value="adopt">采用本场成绩</button><button name="action" value="keep">保留当前</button>{% endif %}
+</form></details>{% endif %}{% endif %}</div>
+</section>{% endwith %}{% empty %}<p>还没有试跑记录。</p>{% endfor %}
+<details class="sch-panel"><summary>操作记录</summary>{% for e in events %}<p>{{ e.created|date:"Y-m-d H:i" }} · {{ e.actor }} · {{ e.action }}{% if e.trial %} · 第 {{ e.trial.version.number }} 版 / 试跑 {{ e.trial_id }}{% endif %} · {{ e.reason }}</p>{% endfor %}</details>
+</div>
+<script>
+(() => {
+document.querySelector('.scheme-board').addEventListener('click', async event => {
+    if (event.target.id !== 'update-history') return;
+    const area = document.querySelector('#history');
+    const msg = area.querySelector('#refresh-msg');
+    event.target.disabled = true;
+    msg.textContent = '正在读取…';
+    try {
+        const response = await fetch('?slot={{ slot.pk }}', {cache:'no-store'});
+        if (!response.ok) throw Error();
+        const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+        const fresh = page.querySelector('#history');
+        if (!fresh) throw Error();
+        if (area.dataset.generation !== fresh.dataset.generation) {
+            msg.textContent = '当前版已切换，请保留编辑内容后重新打开。';
+            return;
+        }
+        area.replaceWith(fresh);
+        fresh.querySelector('#refresh-msg').textContent = '已刷新';
+    } catch {
+        msg.textContent = '读取失败，请稍后重试';
+    } finally {
+        event.target.disabled = false;
+    }
+});
+const editor = document.querySelector('#editor');
+editor.querySelector('[name=content]').addEventListener('input', () => editor.querySelector('[value=edit]').checked = true);
+function openEditor() { if(location.hash === '#editor') editor.open = true; }
+window.addEventListener('hashchange', openEditor);
+openEditor();
+})();
+</script>
+{% endif %}
+</div>
+{% endblock %}

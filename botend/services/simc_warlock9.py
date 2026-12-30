@@ -92,5 +92,10 @@ def group_keys(rows):
         if item['old'] in prior:
             prior.remove(item['old'])
             prior.add(item['new'])
+    from botend.models import SchemeTrial
+    for old, current in SchemeTrial.objects.filter(imported=True, result_id__in=prior | new).values_list(
+            'result_id', 'version__slot__current_id'):
+        if current:
+            (prior if old in prior else new).add(current)
     identities = {tuple(state['prior']): prior, tuple(state['current']): new}
     return {r.pk: KEY for r in rows if r.recommended and r.pk in identities.get(r.revision, ())}

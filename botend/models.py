@@ -1837,6 +1837,7 @@ class SimcApl(models.Model):
     SOURCE_SIMC_UPSTREAM_PTR = 'simc_upstream_ptr'
     SOURCE_PTR_PREPARED = 'ptr_prepared'
     SOURCE_PTR_RESULT = 'ptr_result'
+    RESULT_SOURCES = (SOURCE_PTR_RESULT, 'retail_result')
     PTR_SOURCES = (SOURCE_SIMC_UPSTREAM_PTR, SOURCE_PTR_PREPARED, SOURCE_PTR_RESULT)
     PTR_HERO_COVERAGE = 'ptr_hero_coverage'
     SOURCE_SIMC_BUILTIN = 'simc_builtin'
@@ -1900,6 +1901,10 @@ class SimcApl(models.Model):
         owner = 'global' if self.owner_user_id is None else str(self.owner_user_id)
         spec = str(self.spec or 'unknown').strip().lower()
         if self.is_system:
+            if self.source in self.RESULT_SOURCES and self.owner_user_id is None:
+                for item in self.validation_diagnostics or []:
+                    if item.get('code') == 'scheme_version':
+                        return f"system:global:scheme:{int(item['version'])}"
             if self.source == self.SOURCE_PTR_RESULT and self.owner_user_id is None:
                 # 原发布项没有报告标记，继续沿用按专精生成的旧键。
                 for item in self.validation_diagnostics or []:
@@ -2828,6 +2833,66 @@ class SimcReferenceRankingEntry(models.Model):
         constraints = [models.UniqueConstraint(
             fields=['config', 'profile', 'talent', 'apl', 'scenario'], name='simc_rank_current_slot_uniq')]
         indexes = [models.Index(fields=['comparison_key', 'is_current', 'spec_key'], name='simc_rank_cohort_idx')]
+
+
+class ReferenceScheme(models.Model):
+    config = models.ForeignKey(SimcReferenceSimulationConfig, on_delete=models.PROTECT)
+    title = models.CharField(max_length=100)
+    author = models.ForeignKey('auth.User', on_delete=models.PROTECT)
+    created = models.DateTimeField(auto_now_add=True)
+
+
+class SchemeScene(models.Model):
+    scheme = models.ForeignKey(ReferenceScheme, related_name='slots', on_delete=models.PROTECT)
+    scene = models.ForeignKey(SimcReferenceSimulationScenario, on_delete=models.PROTECT)
+    current = models.OneToOneField(SimcReferenceSimulation, null=True, on_delete=models.PROTECT)
+    generation = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['scheme', 'scene'], name='scheme_scene_once')]
+
+
+class SchemeVersion(models.Model):
+    slot = models.ForeignKey(SchemeScene, related_name='versions', on_delete=models.PROTECT)
+    number = models.PositiveIntegerField()
+    fingerprint = models.CharField(max_length=64)
+    parent = models.ForeignKey('self', null=True, on_delete=models.PROTECT)
+    author = models.ForeignKey('auth.User', on_delete=models.PROTECT)
+    note = models.CharField(max_length=300)
+    source_apl = models.ForeignKey(SimcApl, on_delete=models.PROTECT)
+    content = models.TextField()
+    inputs = models.JSONField()
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['slot', 'number'], name='scheme_version_no'),
+            models.UniqueConstraint(fields=['slot', 'fingerprint'], name='scheme_version_input'),
+        ]
+
+
+class SchemeTrial(models.Model):
+    version = models.ForeignKey(SchemeVersion, related_name='trials', on_delete=models.PROTECT)
+    result = models.OneToOneField(SimcReferenceSimulation, related_name='scheme_trial', on_delete=models.PROTECT)
+    baseline = models.ForeignKey(SimcReferenceSimulation, related_name='+', null=True, on_delete=models.PROTECT)
+    generation = models.PositiveIntegerField()
+    request_key = models.CharField(max_length=64, unique=True)
+    input_hash = models.CharField(max_length=64)
+    imported = models.BooleanField(default=False)
+    published = models.BooleanField(default=False)
+    declined = models.BooleanField(default=False)
+    receipt = models.JSONField(default=dict)
+    created = models.DateTimeField(auto_now_add=True)
+
+
+class SchemeEvent(models.Model):
+    slot = models.ForeignKey(SchemeScene, related_name='events', on_delete=models.PROTECT)
+    actor = models.ForeignKey('auth.User', on_delete=models.PROTECT)
+    action = models.CharField(max_length=24)
+    previous = models.ForeignKey(SimcReferenceSimulation, related_name='+', null=True, on_delete=models.PROTECT)
+    trial = models.ForeignKey(SchemeTrial, null=True, on_delete=models.PROTECT)
+    reason = models.CharField(max_length=300)
+    created = models.DateTimeField(auto_now_add=True)
 
 
 class SimcBenchmarkPanel(models.Model):

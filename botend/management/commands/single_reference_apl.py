@@ -1,11 +1,8 @@
 """同一已发布 PTR 方案换独立循环。预演、单次实跑、验收、切换和回退分别确认。"""
 import json
-import re
 from copy import deepcopy
 from pathlib import Path
-from types import SimpleNamespace
 
-from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.management.base import BaseCommand, CommandError
@@ -15,30 +12,14 @@ from django.utils import timezone
 from botend.models import SimcApl, SimcSceneBatch, SimcTask
 from botend.services import simc_5ed as release, simc_reference_ranking_index as index
 from botend.services import simc_single_apl as single, simc_release_71601 as src
-from botend.services.simc_apl.authoritative_validator import RestrictedSimcValidator
+from botend.services.simc_reference_proof import composed, non_actions, native, evidence as verified_evidence
 from botend.services.simc_apl.publish import content_hash
-from botend.services.simc_apl.validation import validate_payload
 from botend.services.simc_heavy_job_lock import acquire_simc_heavy_job_lock, SimcHeavyJobLockBusy
-from botend.services.simc_run_control import build_frozen_run_input, _output_filename
 from botend.services.simc_trinket34 import require
-from botend.services.task_resolver import resolve_task
 from . import rerun_simc_5ed as stage
 
 tasks = src.sim.tasks
 digest = single.digest
-
-
-def composed(task, content=None, run=None):
-    resolved = resolve_task(task)
-    if content is not None:
-        resolved.apl_content = content
-    code, _ = build_frozen_run_input(task, run or SimpleNamespace(candidate_params={}),
-                                     'validation.html', enrich_hero=False, scene_strict=True, resolved=resolved)
-    return code
-
-
-def non_actions(code):
-    return [line for line in code.splitlines() if line.strip() and not line.lstrip().startswith(('#', 'actions'))]
 
 
 def validate(old, content, engine, code):
@@ -49,34 +30,14 @@ def validate(old, content, engine, code):
             and backend.current_version == engine['revision'] == release.REV
             and src.scenes.identity(old.config, engine['agent']) == engine, '原节点或后端实测身份不一致')
     release.check_reference8_input(code, old.config.spec_key, single=old.snapshot['simulation_params']['desired_targets'] == 1)
-    validator = RestrictedSimcValidator(backend.simc_path, catalog_revision=engine['revision'],
-        binary_revision=backend.current_version, temp_root=getattr(settings, 'SIMC_APL_VALIDATION_TEMP_ROOT', None))
-    result = validate_payload(content, mode='both', authoritative_validator=validator,
-                              validation_context={'validation_input': code})
-    require(result['structural_valid'] and result['authoritative_valid'],
-            '新循环未通过结构或原生验证：' + str(result.get('authoritative_status')))
-    return result['diagnostics']
+    return native(backend, content, engine, code)
 
 
 def evidence(row, engine, frozen):
-    task = row.task
-    require(task.is_benchmark_task and task.mode == 'normal' and task.user_id == row.requested_by_id
-            and task.simulation_params == frozen['simulation_params'] and task.backend_id == row.config.backend_id
-            and task.profile_id == row.profile_id and task.talent_string_id == row.talent_id
-            and task.apl_id == row.apl_id and task.template_id == row.config.template_id, '任务绑定漂移')
-    for k, bound in frozen['resources'].items():
-        version = getattr(task, k + '_version')
-        require([version.resource_id, version.content_hash] == bound and digest(version.payload) == version.content_hash,
-                '冻结版本不符：' + k)
-    require(row.snapshot == frozen and src.scenes.score(index.Result.objects.filter(pk=row.pk), engine, frozen,
-                                                       agent_probe=True), '成绩未完成或执行凭据不符')
-    run = task.simulation_runs.select_for_update().get(status='completed')
-    require(run.resource_manifest.get('output_filename', _output_filename(run)) == _output_filename(run),
-            '原生报告文件名变化')
-    stage.compose8(task, row.config.spec_key, run, single=frozen['simulation_params']['desired_targets'] == 1)
-    html = task.artifacts.select_for_update().get(run=run, artifact_type='html_report')
-    require(html.file_size > 0 and re.fullmatch('[0-9a-f]{64}', html.content_hash), '缺少原生报告')
-    return [task.pk, run.pk, run.input_hash, html.pk, html.content_hash]
+    proof = verified_evidence(row, engine, frozen)
+    stage.compose8(row.task, row.config.spec_key, row.task.simulation_runs.get(pk=proof[1]),
+                   single=frozen['simulation_params']['desired_targets'] == 1)
+    return proof
 
 
 def submit(old, plan, diagnostics, code):
@@ -124,6 +85,9 @@ def execute(action, original, name, content, confirm):
     config = index._locked_config(index.Result.objects.get(pk=original).config_id)
     rows = src.originals().select_for_update().select_related('task')
     before = rows.get(pk=original, config__use_ptr=True, selection__winner=True)
+    from botend.models import SchemeTrial
+    require(not SchemeTrial.objects.filter(result=before).exists() or action in ('preview', 'verify'),
+            '已接入方案管理，请在后台操作')
     old = before
     if before.selection.get('batch') == single.KEY:
         old = rows.get(pk=before.selection['source']['original'], config=config, selection__winner=True)

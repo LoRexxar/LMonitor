@@ -329,7 +329,7 @@ def reference_context(params, *, timings=None):
                                       talent_id__in=[r['id'] for r in spec['talents']]).exclude(
         recommended_revision='').order_by()
     explicit = params.get('apl')
-    dedicated = explicit and use_ptr and not any(str(r['id']) == explicit for r in spec['apls'])
+    dedicated = explicit and not any(str(r['id']) == explicit for r in spec['apls'])
     if explicit and not dedicated:
         choices = choices.filter(apl_id=_select(spec['apls'], explicit)['id'])
     if manual and talent_row:
@@ -338,7 +338,7 @@ def reference_context(params, *, timings=None):
                                            'apl_id', 'apl__source', 'result_id', 'result__dps', 'result__selection'))
     if dedicated:
         recommendations = [r for r in recommendations if str(r['apl_id']) == explicit
-                           and r['apl__source'] == SimcApl.SOURCE_PTR_RESULT
+                           and r['apl__source'] in SimcApl.RESULT_SOURCES
                            and (not manual or str(r['talent_id']) == params['talent'])]
     recommendations.sort(key=lambda r: (r['scenario__simulation_params']['desired_targets'], -r['result__dps'], r['result_id']))
     pick = next((r for r in recommendations
@@ -362,11 +362,11 @@ def reference_context(params, *, timings=None):
         default_apl_id = spec['apls'][0]['id']
     apl_missing = bool(linked_apl_id and not any(r['id'] == linked_apl_id for r in spec['apls']))
     scoped = None
-    if use_ptr and pick and pick['apl__source'] == SimcApl.SOURCE_PTR_RESULT:
+    if pick and pick['apl__source'] in SimcApl.RESULT_SOURCES:
         scoped = choices.get(result_id=pick['result_id'], apl_id=pick['apl_id'])
     if scoped:
         spec = dict(spec, apls=[*spec['apls'], dict(id=scoped.apl_id, name=scoped.apl.name,
-                                                   source=SimcApl.SOURCE_PTR_RESULT, spec=key)])
+                                                   source=scoped.apl.source, spec=key)])
         apl_row = spec['apls'][-1]
     elif pick and not manual:
         apl_row = _select(spec['apls'], str(pick['apl_id']))
