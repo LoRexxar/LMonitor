@@ -304,3 +304,72 @@ class PortalReferenceReportTests(TestCase):
         single.ranking_entries.update(is_current=False)
         denied(params)
         self.assertEqual(self.client.get(url, query).status_code, 404)
+
+    def test_cross_worker_disk_cache_survives_locmem_clear_and_reuses_provider_and_apl(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from django.core.cache import cache
+        from django.test import override_settings
+        from botend.portal.simc_reference import PortalSimcReferenceView
+        from botend.services import simc_reference_cache, simc_reference_display
+
+        url = reverse('portal_simc_reference')
+        with TemporaryDirectory() as tmpdir, override_settings(BASE_DIR=tmpdir):
+            cache.clear()
+            with patch.object(
+                PortalSimcReferenceView, '_build_workspace_payload',
+                wraps=PortalSimcReferenceView._build_workspace_payload, autospec=True,
+            ) as build_ws:
+                first = self.client.get(
+                    url, {'spec': 'warrior_fury'},
+                    HTTP_X_ENABLE_REFERENCE_CACHE='1',
+                )
+                self.assertEqual(first.status_code, 200)
+                self.assertEqual(build_ws.call_count, 1)
+                # Simulate a Gunicorn worker recycle wiping LocMemCache: L2 disk cache must serve without rebuild.
+                cache.clear()
+                second = self.client.get(
+                    url, {'spec': 'warrior_fury'},
+                    HTTP_X_ENABLE_REFERENCE_CACHE='1',
+                )
+                self.assertEqual(second.status_code, 200)
+                self.assertEqual(build_ws.call_count, 1)
+                self.assertIn('warrior_fury', second.content.decode('utf-8'))
+
+            # Verify bounded disk pruning keeps file count within limit.
+            root = Path(tmpdir) / '.cache' / 'simc-reference-shared'
+            root.mkdir(parents=True, exist_ok=True)
+            for idx in range(12):
+                (root / f'test_{idx}.zlib').write_bytes(b'x' * 32)
+            simc_reference_cache._prune_disk(root, max_files=8, max_bytes=1024 * 1024)
+            remaining = [p for p in root.iterdir() if p.suffix == '.zlib']
+            self.assertLessEqual(len(remaining), 8)
+
+            # Verify reference_trees reuses a single TalentMetadataProvider instead of instantiating two.
+            with patch.object(
+                simc_reference_display, 'TalentMetadataProvider',
+                wraps=simc_reference_display.TalentMetadataProvider,
+            ) as provider_cls, patch.object(
+                simc_reference_display.TalentBuildCodeDecoder, 'resolve_spec_identity',
+                return_value=('Warrior', 'Fury'),
+            ), patch.object(
+                simc_reference_display.TalentBuildCodeService, 'build_full_payload',
+                return_value={'nodes': []},
+            ) as build_payload, patch.object(
+                simc_reference_display, 'build_talent_view_model',
+                return_value={'render_model': {'trees': []}},
+            ):
+                class DummyVersion:
+                    pk = 99
+                    current_build = '12.1.7.71586'
+                    updated_at = None
+                    source_dir = ''
+
+                spec = {'key': 'warrior_fury', 'class_name': 'Warrior', 'spec_name': 'Fury'}
+                simc_reference_display.reference_trees('FAKE_CODE', spec, DummyVersion(), use_cache=True)
+                self.assertEqual(provider_cls.call_count, 1)
+                self.assertIsNotNone(build_payload.call_args.kwargs.get('metadata_provider'))
+                # Second call with L1 cleared still hits L2 disk cache and never constructs provider again.
+                cache.clear()
+                simc_reference_display.reference_trees('FAKE_CODE', spec, DummyVersion(), use_cache=True)
+                self.assertEqual(provider_cls.call_count, 1)

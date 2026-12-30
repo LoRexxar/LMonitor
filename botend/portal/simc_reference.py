@@ -1,10 +1,6 @@
 """只读展示已发布的 SimC 专精资料和模拟排行榜。"""
 
 import hashlib
-import json
-import threading
-import zlib
-from collections import OrderedDict
 
 from django.core.cache import cache
 from django.db.models import Count, F, Max, Q
@@ -19,15 +15,14 @@ from django.views.decorators.vary import vary_on_cookie
 
 from botend.portal.origin_guard import forbidden_origin_response, is_portal_browser_origin_allowed
 from botend.services.simc_reference import reference_branch, reference_context, ReferenceTimings
+from botend.services.simc_reference_cache import get_or_build_shared
 
 
-_REFERENCE_CACHE_TTL = 300
-_REFERENCE_VERSION_TTL = 15
+_REFERENCE_CACHE_TTL = 1800
+_REFERENCE_VERSION_TTL = 30
+_REFERENCE_CACHE_SCHEMA = 'v2'
 _REFERENCE_QUERY_KEYS = ('branch', 'spec', 'profile', 'talent', 'apl', 'view', 'hero', 'apl_hero', 'targets', 'scenario')
 _RANKING_QUERY_KEYS = ('branch', 'scenario', 'scope', 'spec', 'role', 'profile', 'talent', 'apl')
-_INFLIGHT_GUARD = threading.Lock()
-_INFLIGHT_LOCKS = OrderedDict()
-_MAX_INFLIGHT_LOCKS = 512
 
 
 def _reference_cache_enabled(request):
@@ -35,19 +30,6 @@ def _reference_cache_enabled(request):
     if host == 'testserver' and request.META.get('HTTP_X_ENABLE_REFERENCE_CACHE') != '1':
         return False
     return True
-
-
-def _inflight_lock(cache_key):
-    with _INFLIGHT_GUARD:
-        lock = _INFLIGHT_LOCKS.get(cache_key)
-        if lock is None:
-            lock = threading.Lock()
-            _INFLIGHT_LOCKS[cache_key] = lock
-            if len(_INFLIGHT_LOCKS) > _MAX_INFLIGHT_LOCKS:
-                _INFLIGHT_LOCKS.popitem(last=False)
-        else:
-            _INFLIGHT_LOCKS.move_to_end(cache_key)
-        return lock
 
 
 def _reference_cache_version(use_ptr):
@@ -62,7 +44,7 @@ def _reference_cache_version(use_ptr):
     rank = SimcReferenceRankingEntry.objects.filter(is_current=True, config__use_ptr=use_ptr).aggregate(
         c=Count('id'), u=Max('updated_at'),
     )
-    token = f'{pub["c"]}:{pub["u"]}:{rank["c"]}:{rank["u"]}'
+    token = f'{_REFERENCE_CACHE_SCHEMA}:{pub["c"]}:{pub["u"]}:{rank["c"]}:{rank["u"]}'
     cache.set(version_key, token, _REFERENCE_VERSION_TTL)
     return token
 
@@ -77,28 +59,9 @@ def _canonical_cache_digest(prefix, path, query, allowed_keys, version):
     return f'{prefix}:' + hashlib.sha256(raw).hexdigest()[:32]
 
 
-def _pack_cache_payload(payload):
-    return zlib.compress(json.dumps(payload, ensure_ascii=False).encode('utf-8'), 6)
-
-
-def _unpack_cache_payload(raw):
-    if isinstance(raw, (bytes, bytearray)):
-        return json.loads(zlib.decompress(raw).decode('utf-8'))
-    return raw
-
-
 def _get_or_build_cached(cache_key, builder):
-    raw = cache.get(cache_key)
-    if raw is not None:
-        return _unpack_cache_payload(raw), True
-    lock = _inflight_lock(cache_key)
-    with lock:
-        raw = cache.get(cache_key)
-        if raw is not None:
-            return _unpack_cache_payload(raw), True
-        payload = builder()
-        cache.set(cache_key, _pack_cache_payload(payload), _REFERENCE_CACHE_TTL)
-        return payload, False
+    namespace, _, digest = cache_key.partition(':')
+    return get_or_build_shared(namespace or 'page', digest or cache_key, builder, ttl=_REFERENCE_CACHE_TTL)
 
 
 @method_decorator(never_cache, name='dispatch')
@@ -119,12 +82,12 @@ class PortalSimcReferenceView(View):
         finally:
             timings.finish(error)
 
-    def _build_workspace_payload(self, request, timings):
+    def _build_workspace_payload(self, request, timings, *, use_cache=False):
         from botend.models import SimcTaskArtifact
         reports = SimcTaskArtifact.objects.filter(
             run__task_id=F('task_id'), run__status='completed', artifact_type='html_report',
         )
-        context = reference_context(request.GET, timings=timings)
+        context = reference_context(request.GET, timings=timings, use_cache=use_cache)
         results = context['simulation_results']
         reported_ids = set(reports.filter(
             Q(task__reference_simulation__selection__isnull=True) | Q(task__reference_simulation__selection__winner=True)
@@ -160,7 +123,9 @@ class PortalSimcReferenceView(View):
         if _reference_cache_enabled(request):
             version = _reference_cache_version(use_ptr)
             cache_key = _canonical_cache_digest('simc_ref_ws', request.path, request.GET, _REFERENCE_QUERY_KEYS, version)
-            payload, _hit = _get_or_build_cached(cache_key, lambda: self._build_workspace_payload(request, timings)[0])
+            payload, _hit = _get_or_build_cached(
+                cache_key, lambda: self._build_workspace_payload(request, timings, use_cache=True)[0],
+            )
             if is_workspace:
                 response = JsonResponse(payload)
             else:
@@ -227,11 +192,12 @@ class PortalSimcReferenceRankingsView(View):
             return response
         ids = {key: positive(query.get(key)) for key in ('profile', 'talent', 'apl')}
 
-        def _build_ranking_payload():
+        def _build_ranking_payload(cache_version=None):
             board = portal_ranking_page_context(
                 use_ptr, positive(query.get('scenario')),
                 scope=query.get('scope', 'overall'), spec_key=query.get('spec'),
                 highlight=ids if all(ids.values()) else None,
+                cache_version=cache_version,
             )
             apply_ranking_role(board, role, request.get_full_path())
             return {
@@ -242,7 +208,7 @@ class PortalSimcReferenceRankingsView(View):
         if _reference_cache_enabled(request):
             version = _reference_cache_version(use_ptr)
             cache_key = _canonical_cache_digest('simc_ref_rank', request.path, query, _RANKING_QUERY_KEYS, version)
-            payload, _hit = _get_or_build_cached(cache_key, lambda: _build_ranking_payload()[0])
+            payload, _hit = _get_or_build_cached(cache_key, lambda: _build_ranking_payload(cache_version=version)[0])
             response = render(request, 'portal/simc_reference_rankings.html', {
                 'scope_label': payload['scope_label'],
                 'cached_ranking_panel_html': payload['panel_html'],

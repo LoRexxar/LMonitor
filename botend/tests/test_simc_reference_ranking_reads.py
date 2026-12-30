@@ -189,3 +189,48 @@ class ReferenceRankingReadTests(TestCase):
             self.assertIsNone(ranking_entry())
             self.assertContains(self.client.get(reverse('portal_simc_reference_rankings_entry')), '暂无可展示的模拟结果')
         self.assertFalse(SimcReferenceRankingEntry.objects.exists())
+
+    def test_ranking_scene_cohort_cache_shared_across_highlights_roles_and_worker_recycles(self):
+        from tempfile import TemporaryDirectory
+        from django.core.cache import cache
+        from django.test import override_settings
+        from botend.services import simc_reference_rankings as rankings_svc
+
+        anchor = self.result(100)
+        alt_talent = self.alternate_talent()
+        alt = self.result(250, talent=alt_talent)
+        entry_url = reverse('portal_simc_reference_rankings_entry')
+        scenario_id = anchor.scenario_id
+        with TemporaryDirectory() as tmpdir, override_settings(BASE_DIR=tmpdir):
+            cache.clear()
+            with patch.object(rankings_svc, '_scene_rows', wraps=rankings_svc._scene_rows) as scene_rows:
+                r1 = self.client.get(
+                    entry_url,
+                    {'scenario': scenario_id, 'spec': self.config.spec_key, 'scope': 'overall',
+                     'profile': self.profile.pk, 'talent': self.talent.pk, 'apl': self.apl.pk},
+                    HTTP_X_ENABLE_REFERENCE_CACHE='1',
+                )
+                self.assertEqual(r1.status_code, 200)
+                self.assertEqual(scene_rows.call_count, 1)
+                # Different highlight & scope & role on same scenario must reuse cached scene snapshot without DB query.
+                r2 = self.client.get(
+                    entry_url,
+                    {'scenario': scenario_id, 'spec': self.config.spec_key, 'scope': 'spec',
+                     'profile': self.profile.pk, 'talent': alt_talent.pk, 'apl': self.apl.pk, 'role': 'dps'},
+                    HTTP_X_ENABLE_REFERENCE_CACHE='1',
+                )
+                self.assertEqual(r2.status_code, 200)
+                self.assertEqual(scene_rows.call_count, 1)
+                self.assertContains(r2, 'data-ranking-current', count=1)
+                # Wipe LocMemCache (worker recycle) -> L2 disk snapshot still serves without hitting _scene_rows.
+                cache.clear()
+                r3 = self.client.get(
+                    entry_url,
+                    {'scenario': scenario_id, 'spec': self.config.spec_key, 'scope': 'spec',
+                     'profile': self.profile.pk, 'talent': self.talent.pk, 'apl': self.apl.pk},
+                    HTTP_X_ENABLE_REFERENCE_CACHE='1',
+                )
+                self.assertEqual(r3.status_code, 200)
+                self.assertEqual(scene_rows.call_count, 1)
+                self.assertContains(r3, 'data-ranking-current', count=1)
+                self.assertTrue(alt.pk)

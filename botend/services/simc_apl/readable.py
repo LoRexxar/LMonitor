@@ -14,7 +14,7 @@ from botend.models import SimcAplSymbol, SimcAplSymbolScope, SimcSkillDamageSnap
 from botend.services.simc_apl.ast import (
     ActionAssignment, ActionEntry, InvalidLine, Option,
 )
-from botend.services.simc_apl.catalog import query_visible_symbols
+from botend.services.simc_apl.catalog import _scope_rank, _symbol_preference, query_visible_symbols
 from botend.services.simc_apl.display_identity import (
     module_aura_note, module_context, module_spell_id, projected_description, ptr_talent_entry,
 )
@@ -219,9 +219,37 @@ def display_symbols(class_name, spec_name, talent_version=None, *, branch='retai
     code = re.sub(r'#[^\n]*', '', source or '')
     tokens = set(re.findall(r'[a-zA-Z0-9_]+', code)) if source is not None else None
     spec = f'{class_name}_{spec_name}'
+    class_lower = str(class_name or '').strip().lower()
+    spec_lower = str(spec_name or '').strip().lower()
+    hero_lowers = [str(h or '').strip().lower() for h in hero_trees if str(h or '').strip()]
+    scope_filter = (
+        Q(class_name__isnull=True)
+        | Q(class_name=class_lower, spec__isnull=True)
+        | Q(class_name=class_lower, spec=spec_lower, hero_tree__isnull=True)
+    )
+    if hero_lowers:
+        scope_filter |= Q(class_name=class_lower, spec=spec_lower, hero_tree__in=hero_lowers)
+    scope_qs = SimcAplSymbolScope.objects.select_related('symbol').filter(
+        is_active=True, symbol__is_active=True,
+    ).filter(scope_filter)
+    if tokens is not None:
+        scope_qs = scope_qs.filter(symbol__token__in=tokens)
+    all_scope_rows = list(scope_qs)
     candidates = {}
-    for hero in [None, *hero_trees]:
-        for row in query_visible_symbols(class_name, spec_name, hero, tokens=tokens):
+    for hero in [None, *hero_lowers]:
+        selected = {}
+        ranks = {}
+        for row in all_scope_rows:
+            rank = _scope_rank(row, class_lower, spec_lower, hero)
+            if rank < 0:
+                continue
+            identity = (row.token, row.symbol_kind)
+            current = selected.get(identity)
+            if (rank > ranks.get(identity, -1) or
+                    (rank == ranks.get(identity, -1) and current is not None and
+                     _symbol_preference(row) > _symbol_preference(current))):
+                selected[identity], ranks[identity] = row, rank
+        for row in selected.values():
             # Engine operations have labels and semantics, not a game-spell tooltip.
             if row.symbol_kind == 'action' and row.token in CONTROL_ACTIONS:
                 continue
