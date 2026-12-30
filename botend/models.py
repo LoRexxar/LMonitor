@@ -5115,6 +5115,55 @@ class SimcKnownIssue(models.Model):
         verbose_name = '模拟已知问题'
         indexes = [models.Index(fields=['use_ptr', 'visible'])]
 
+    SIDES = [('unknown', '待核实'), ('affected', '仍存在'), ('fixed', '已修复'), ('correct', '行为正确')]
+    CLEAR = ('fixed', 'correct')
+    game_state = models.CharField('游戏状态', max_length=10, choices=SIDES, default='unknown')
+    game_version = models.CharField('游戏核验版本', max_length=80, blank=True)
+    game_url = models.URLField('游戏核验依据', max_length=500, blank=True)
+    simc_state = models.CharField('上游 SimC 状态', max_length=10, choices=SIDES, default='unknown')
+    simc_version = models.CharField('上游 SimC 核验版本', max_length=80, blank=True)
+    simc_url = models.URLField('上游 SimC 核验依据', max_length=500, blank=True)
+    direction = models.CharField('未修模型的影响', max_length=12, default='unknown',
+        choices=[('unknown', '方向待核实'), ('high', '偏高'), ('low', '偏低'), ('mixed', '随条件变化'), ('partial', '仅单项对照，整体方向待核实')])
+    magnitude = models.CharField('量化结果及适用范围', max_length=240, blank=True)
+    measurement_basis = models.CharField('量化依据', max_length=500, blank=True)
+    summary_only = models.BooleanField('仅列入问题汇总，不标记成绩', default=False)
+    import_key = models.SlugField(max_length=120, null=True, unique=True, editable=False)
+
+    @classmethod
+    def public_filter(cls):
+        return models.Q(visible=True) & (models.Q(game_state='affected') | models.Q(simc_state='affected'))
+
+    @classmethod
+    def public(cls):
+        return cls.objects.filter(cls.public_filter())
+
+    @property
+    def public_kind(self):
+        if self.game_state == 'affected':
+            return 'wow'
+        if self.simc_state == 'affected':
+            return 'simc'
+        return ''
+
+    @property
+    def mitigation_summary(self):
+        return self.mitigation.partition('。')[0]
+
+    @property
+    def public_type(self):
+        return dict(self.KINDS).get(self.public_kind, '暂无已证实问题')
+
+    @property
+    def resolved(self):
+        return self.game_state in self.CLEAR and self.simc_state in self.CLEAR
+
+    @property
+    def status_label(self):
+        labels = {'correct': '正常', 'fixed': '已修复', 'unknown': '待核实', 'affected': '仍存在'}
+        simc = '未修' if self.simc_state == 'affected' else labels[self.simc_state]
+        return f'游戏{labels[self.game_state]} · SimC {simc}'
+
     @property
     def due(self):
-        return self.state != 'fixed' and bool(self.review and self.review <= timezone.localdate())
+        return not self.resolved and bool(self.review and self.review <= timezone.localdate())

@@ -20,7 +20,7 @@ from botend.services.simc_reference_cache import get_or_build_shared
 
 
 _REFERENCE_CACHE_TTL = 1800
-_REFERENCE_CACHE_SCHEMA = 'schemes-v7'
+_REFERENCE_CACHE_SCHEMA = 'schemes-v8'
 _REFERENCE_QUERY_KEYS = ('branch', 'spec', 'profile', 'talent', 'apl', 'view', 'hero', 'apl_hero', 'targets', 'scenario')
 _RANKING_QUERY_KEYS = ('branch', 'scenario', 'scope', 'spec', 'role', 'profile', 'talent', 'apl')
 
@@ -50,7 +50,7 @@ def _issue_version(use_ptr):
     from botend.models import SimcKnownIssue
     # 下架、改动和跨日复查同时失效，无需逐条清理详情与榜单，原始场景快照不包含问题文案。
     version = SimcKnownIssue.objects.filter(use_ptr=use_ptr).aggregate(
-        changed=Max('updated_at'), public=Count('id', filter=Q(visible=True)))
+        changed=Max('updated_at'), public=Count('id', filter=SimcKnownIssue.public_filter()))
     return f'{timezone.localdate()}:{version["changed"]}:{version["public"]}'
 
 

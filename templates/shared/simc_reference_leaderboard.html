@@ -1,4 +1,4 @@
-{% load simc_issues %}{% issue_map entries as issue_lookup %}
+{% load simc_issues %}{% issue_map entries known_issues as issue_lookup %}
 {% load site_images %}
 {% load simc_display %}
 <div class="simc-ranking-heading"><h3 tabindex="-1" data-ranking-title>{% simc_scenario_label scenario_name targets duration %}{% if not admin_ranking %} · {{ scope_label }}榜单{% endif %}</h3><span>{{ entries|length }} 个有效组合</span></div>

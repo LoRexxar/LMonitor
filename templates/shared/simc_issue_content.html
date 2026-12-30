@@ -1,0 +1,6 @@
+{% for bug in bugs %}
+<article>
+    <strong>{{ bug.title }}</strong> · {{ bug.status_label }}
+    {% include 'shared/simc_issue_item.html' with bug=bug only %}
+</article>
+{% endfor %}

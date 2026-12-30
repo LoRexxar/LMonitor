@@ -1,5 +1,18 @@
 {% if not admin_ranking %}{% include 'shared/simc_reference_navigation.html' %}{% endif %}
 <header class="ranking-page-heading simc-page-heading"><div><h1 id="reference-admin-title">模拟排行榜</h1></div>{% if return_url %}<a class="ranking-back" href="{{ return_url }}">{{ return_label }}</a>{% endif %}</header>
+{% load simc_issues %}{% issue_catalog use_ptr as known_issues %}
+{% if known_issues %}
+<details class="issue-catalog"><summary>{% if use_ptr %}PTR{% else %}正式服{% endif %} · 全部已知问题（{{ known_issues|length }}）</summary>
+{% for bug in known_issues %}
+<details class="issue-entry">
+    <summary><span>{{ bug.label }}{% if bug.hero %} · {{ bug.hero_name }}{% endif %}</span>
+        <strong>{{ bug.title }}</strong><span>{{ bug.status_label }}</span>
+        <small>{{ bug.mitigation_summary|truncatechars:16|default:"站内处理待核实" }}</small></summary>
+    {% include 'shared/simc_issue_item.html' with bug=bug only %}
+</details>
+{% endfor %}
+</details>
+{% endif %}
 <div class="simc-ranking-workspace">
 {% if not empty_ranking or admin_ranking or role_options %}
 <div class="ranking-filters">

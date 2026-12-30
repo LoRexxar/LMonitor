@@ -1,0 +1,9 @@
+<small>{{ bug.public_type }} · {{ bug.label }}{% if bug.hero %} · {{ bug.hero_name }}{% endif %}{% if bug.targets %} · {{ bug.targets }} 目标{% endif %} · {% if bug.use_ptr %}PTR{% else %}正式服{% endif %} {{ bug.build }}{% if bug.revision %} · SimC {{ bug.revision }}{% endif %}{% if bug.digest %} · 限指定构建产物{% endif %}</small>
+<p>{{ bug.impact }}</p>
+<p>未修模型的影响 · {{ bug.get_direction_display }} · {{ bug.magnitude|default:"待量化" }}
+{% if bug.measurement_basis %}<small>量化依据 · {{ bug.measurement_basis }}</small>{% endif %}</p>
+<p>来源 · {% if bug.url %}<a href="{{ bug.url }}" target="_blank" rel="noopener noreferrer">{{ bug.source }} ↗</a>{% else %}{{ bug.source }}{% endif %}</p>
+{% if bug.game_version or bug.game_url %}<p>游戏 {{ bug.game_version }} {% if bug.game_url %}<a href="{{ bug.game_url }}" target="_blank" rel="noopener noreferrer">游戏依据 ↗</a>{% endif %}</p>{% endif %}
+{% if bug.simc_version or bug.simc_url %}<p>上游 SimC {{ bug.simc_version }} {% if bug.simc_url %}<a href="{{ bug.simc_url }}" target="_blank" rel="noopener noreferrer">上游依据 ↗</a>{% endif %}</p>{% endif %}
+{% if bug.mitigation %}<p>本地规避 · {{ bug.mitigation }}</p>{% endif %}
+<small>{{ bug.checked|date:"Y-m-d" }} 核验{% if bug.due %} · 已到复查日{% endif %}</small>

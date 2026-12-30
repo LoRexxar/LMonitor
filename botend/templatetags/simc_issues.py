@@ -20,19 +20,41 @@ def affected(issue, hero, targets, build, revision, digest):
         return False
     if issue.revision:
         return (revision or '').lower().startswith(issue.revision.lower())
-    return issue.kind == 'wow'
+    return issue.public_kind == 'wow'
 
 
 @register.simple_tag
-def issue_map(rows):
+def issue_catalog(use_ptr, spec=None):
+    qs = SimcKnownIssue.public().filter(use_ptr=bool(use_ptr))
+    if spec is not None:
+        qs = qs.filter(spec=spec)
+    return decorate(qs)
+
+
+def decorate(qs):
+    from botend.services.simc_reference import reference_spec_catalog
+    items = list(qs.defer('history').order_by('spec', 'pk'))
+    if items:
+        specs = reference_spec_catalog()[1]
+        for item in items:
+            item.label = specs.get(item.spec, {}).get('label', item.spec)
+            item.hero_name = hero_subtree_name_zh(HERO_SUBTREE_ID_TO_NAME.get(item.hero, ''))
+    return items
+
+
+@register.simple_tag
+def issue_map(rows, catalog=None):
     scopes = [row['issue_scope'] for row in rows if row.get('issue_scope')]
     matches = {}
     if not scopes:
         return matches
     issues = defaultdict(list)
-    for item in SimcKnownIssue.objects.filter(visible=True, spec__in={s[1] for s in scopes},
-                                              use_ptr__in={s[2] for s in scopes}).defer('history').order_by('pk'):
-        issues[item.spec, item.use_ptr].append(item)
+    if not isinstance(catalog, list):
+        catalog = decorate(SimcKnownIssue.public().filter(
+            spec__in={s[1] for s in scopes}, use_ptr__in={s[2] for s in scopes}))
+    for item in catalog:
+        if not item.summary_only:
+            issues[item.spec, item.use_ptr].append(item)
     # 老成绩若没有推荐版本，只认实际成功执行的版本，不使用当前后端配置。
     missing = [pk for pk, spec, ptr, _, _, build, rev, digest in scopes
                if (spec, ptr) in issues and (not build or not rev or
@@ -54,6 +76,11 @@ def issue_map(rows):
                 rev = rev or identity.get('revision')
         matches[pk] = [item for item in issues.get((spec, ptr), ()) if affected(item, hero, targets, build, rev, digest)]
     return matches
+
+
+@register.filter
+def issue_kinds(items):
+    return sorted({item.public_kind for item in items})
 
 
 @register.filter

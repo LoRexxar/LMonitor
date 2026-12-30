@@ -30,7 +30,7 @@ class IssueForm(forms.ModelForm):
 
     class Meta:
         model = SimcKnownIssue
-        exclude = ['use_ptr']
+        exclude = ['use_ptr', 'state', 'fixed_in', 'fix_url']
         widgets = {**{k: forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'}) for k in ('checked', 'review')},
                    'impact': forms.Textarea(attrs={'rows': 3}), 'targets': forms.NumberInput(attrs={'min': 1})}
 
@@ -41,6 +41,7 @@ class IssueForm(forms.ModelForm):
             (k, v['label']) for k, v in self.specs.items()])
         self.fields['hero'] = forms.TypedChoiceField(label='英雄树', required=False, coerce=int, empty_value=None,
             choices=[('', '该专精全部英雄树')] + [(k, hero_subtree_name_zh(v)) for k, v in HERO_SUBTREE_ID_TO_NAME.items()])
+        self.fields['kind'].label = '最初登记类型（公开分类随核验状态变化）'
         self.fields['targets'].help_text = '留空匹配全部目标数。'
         self.fields['checked'].initial = timezone.localdate()
         self.fields['review'].initial = timezone.localdate() + timedelta(days=7)
@@ -52,22 +53,43 @@ class IssueForm(forms.ModelForm):
             self.add_error('hero', '英雄树与专精不符。')
         if data.get('targets') == 0:
             self.add_error('targets', '请填写正整数。')
-        for key in ('url', 'fix_url'):
+        for key in ('url', 'game_url', 'simc_url'):
             if data.get(key) and not data[key].lower().startswith(('https://', 'http://')):
                 self.add_error(key, '请填写网页链接。')
-        if data.get('kind') == 'simc' and not data.get('revision'):
+        if (data.get('simc_state') == 'affected' and data.get('game_state') != 'affected'
+                and not data.get('revision')):
             self.add_error('revision', '请填写受影响的 SimC 修订。')
         if data.get('checked') and data['checked'] > timezone.localdate():
             self.add_error('checked', '核验日期不能晚于今天。')
-        if data.get('state') == 'fixed':
+        for side in ('game', 'simc'):
+            if data.get(side + '_state') in SimcKnownIssue.CLEAR:
+                for key in ('_version', '_url'):
+                    if not data.get(side + key):
+                        self.add_error(side + key, '请填写核验版本和依据，不能仅凭工单关闭判定。')
+        if data.get('magnitude'):
+            if not data.get('measurement_basis'):
+                self.add_error('measurement_basis', '请提供可复核的量化依据。')
+            if data.get('direction') == 'unknown':
+                self.add_error('direction', '请说明影响方向或选择随条件变化。')
+        if all(data.get(side + '_state') in SimcKnownIssue.CLEAR for side in ('game', 'simc')):
             data['review'] = None
-            if not data.get('fixed_in') or not data.get('fix_url'):
-                self.add_error('fixed_in', '请核实修复版本并填写修复证据，关闭工单不能代替复验。')
         elif not data.get('review'):
-            self.add_error('review', '未修复问题请排定下次复查。')
-        elif data.get('fixed_in') or data.get('fix_url'):
-            self.add_error('fixed_in', '未确认修复时请清空修复信息。')
+            self.add_error('review', '未解决问题请排定下次复查。')
         return data
+
+
+def record_review(form, actor, **audit):
+    item = form.save(commit=False)
+    item.state = ('fixed' if item.resolved else 'confirmed'
+                  if 'affected' in (item.game_state, item.simc_state) else 'pending')
+    item.history = [*item.history, dict(
+        actor=actor.pk, time=timezone.now().isoformat(), state=item.status_label,
+        game_state=item.game_state, simc_state=item.simc_state,
+        checked=item.checked.isoformat(), note=form.cleaned_data['note'], visible=item.visible,
+        game_version=item.game_version, game_url=item.game_url, simc_version=item.simc_version,
+        simc_url=item.simc_url, mitigation=item.mitigation, **audit)]
+    item.save()
+    return item
 
 
 @method_decorator([csrf_protect, never_cache], name='dispatch')
@@ -94,14 +116,14 @@ class IssueView(DashboardPermissionRequiredMixin, View):
                 records.select_for_update() if post else records, pk=int(key) if key and key.isdecimal() else 0)
         form = IssueForm(request.POST if post else None, instance=item) if item else None
         if post and form.is_valid():
-            item.history = [*item.history, dict(actor=request.user.pk, time=timezone.now().isoformat(),
-                state=item.get_state_display(), checked=item.checked.isoformat(), note=form.cleaned_data['note'],
-                fixed_in=item.fixed_in, evidence=item.fix_url, visible=item.visible)]
-            item.save()
+            record_review(form, request.user)
             return redirect(base + '&saved=1')
         status = request.GET.get('status')
         if status == 'due':
-            records = records.exclude(state='fixed').filter(review__lte=timezone.localdate())
+            records = records.exclude(game_state__in=SimcKnownIssue.CLEAR, simc_state__in=SimcKnownIssue.CLEAR).filter(review__lte=timezone.localdate())
+        elif status == 'pending':
+            from django.db.models import Q
+            records = records.filter(Q(game_state='unknown') | Q(simc_state='unknown'))
         elif status in dict(SimcKnownIssue.STATES):
             records = records.filter(state=status)
         page = Paginator(records.defer('history').order_by('-updated_at'), 30).get_page(request.GET.get('page'))
@@ -115,5 +137,5 @@ class IssueView(DashboardPermissionRequiredMixin, View):
         ctx.update(dashboard_permissions=sorted(effective_dashboard_permissions(request.user)),
                    dashboard_permission_catalog=permission_catalog(), dashboard_default_section='frontend-results',
                    module_section='issues', admin_ranking=True, use_ptr=ptr, issues=page, item=item, form=form,
-                   base=base, status=status, states=SimcKnownIssue.STATES, management_url=base)
+                   base=base, status=status, states=[("pending", "待复查"), ("confirmed", "已确认"), ("fixed", "已解决")], management_url=base)
         return render(request, 'dashboard/simc_issues.html', ctx)

@@ -1,17 +1,6 @@
-{% if bugs %}
-<button type="button" class="simc-flag" aria-haspopup="dialog" aria-label="查看 {{ bugs|length }} 项已知问题">
-    <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M10 5v6m0 2v2"/></svg>
-    {% if bugs|length > 1 %}{{ bugs|length }} 项问题{% elif bugs.0.kind == 'wow' %}魔兽 Bug{% else %}SimC Bug{% endif %}
+{% load simc_issues %}{% if bugs %}
+<button type="button" class="simc-flag" aria-haspopup="dialog" aria-label="查看 {{ bugs|length }} 项已知问题 · {% for bug in bugs %}{{ bug.public_type }} {{ bug.title }} {% endfor %}" data-tip="{% for bug in bugs %}{{ bug.title }} · {{ bug.status_label }} · {% if bug.direction != 'partial' %}{{ bug.get_direction_display }} · {% endif %} {{ bug.magnitude|default:"待量化" }}{% if not forloop.last %}；{% endif %}{% endfor %}">
+    {% for kind in bugs|issue_kinds %}<svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">{% if kind == 'wow' %}<path d="M10 2 19 18H1Z"/>{% else %}<circle cx="10" cy="10" r="8"/>{% endif %}<path d="M10 5v6m0 2v2"/></svg>{% endfor %}
 </button>
-<template>{% for bug in bugs %}
-<article>
-    <small>{{ bug.get_kind_display }} · {% if bug.use_ptr %}PTR{% else %}正式服{% endif %} {{ bug.build }}{% if bug.revision %} · SimC {{ bug.revision }}{% endif %}</small>
-    <h3>{{ bug.title }}</h3>
-    <p>{{ bug.impact }}</p>
-    <p>{% if bug.url %}<a href="{{ bug.url }}" target="_blank" rel="noopener noreferrer">{{ bug.source }} ↗</a>{% else %}来源 · {{ bug.source }}{% endif %}</p>
-    {% if bug.state == 'fixed' %}<p><a href="{{ bug.fix_url }}" target="_blank" rel="noopener noreferrer">{{ bug.fixed_in }} 已修复 ↗</a>，此处仍为受影响版本的成绩。</p>{% endif %}
-    {% if bug.mitigation %}<p>本地规避 · {{ bug.mitigation }}</p>{% endif %}
-    <small>{{ bug.get_state_display }} · {{ bug.checked|date:"Y-m-d" }} 核验{% if bug.due %} · 已到复查日{% endif %}</small>
-</article>
-{% endfor %}</template>
+<template>{% include 'shared/simc_issue_content.html' with bugs=bugs only %}</template>
 {% endif %}

@@ -1,6 +1,6 @@
 button.simc-flag[aria-haspopup] {
-    display:inline-flex; width:max-content; height:auto; justify-self:end; box-sizing:border-box; box-shadow:none; align-items:center; gap:4px; white-space:nowrap; min-height:26px!important;
-    padding:2px 6px!important; border:1px solid #c2893859; border-radius:7px; cursor:pointer;
+    display:inline-flex; width:26px; justify-content:center; height:26px; justify-self:end; box-sizing:border-box; box-shadow:none; align-items:center; gap:4px; white-space:nowrap; min-height:26px!important;
+    padding:0!important; border:1px solid #c2893859; border-radius:7px; cursor:pointer;
     color:#854408!important; background:#fff3cf!important; font-size:12px; font-weight:600; line-height:1.4;
 }
 .simc-flag:hover,.simc-flag:focus-visible { outline:2px solid #cc8724; outline-offset:1px }
@@ -40,14 +40,14 @@ button.simc-flag[aria-haspopup] {
 }
 @container (width > 820px) {
     .simc-ranking-panel .simc-leaderboard:has(.simc-flag) {
-        grid-template-columns:46px fit-content(245px) fit-content(130px) fit-content(164px) fit-content(120px) minmax(0,1fr);
+        grid-template-columns:46px fit-content(210px) fit-content(130px) fit-content(164px) fit-content(120px) minmax(0,1fr);
     }
 }
 @container (390px < width <= 820px) {
     .simc-leaderboard tbody tr:has(.simc-flag) { --meter-width:calc(100cqi - 270px) }
 }
 @media (pointer:coarse), (max-width:760px) {
-    button.simc-flag[aria-haspopup] { min-height:36px!important }
+    button.simc-flag[aria-haspopup] { width:36px; min-height:36px!important }
 }
 .issue-register { border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--dashboard-surface) }
 .issue-register .issue-row {
@@ -65,3 +65,32 @@ button.simc-flag[aria-haspopup] {
     .issue-row a { grid-column:1/-1; grid-row:1; padding:0; font-size:16px }
     .issue-row span:last-child::before { content:"复查 · " }
 }
+
+#simc-issue-tip {
+    position:fixed; z-index:1100; pointer-events:none; width:max-content; max-width:min(330px,90vw);
+    box-sizing:border-box; padding:8px 12px; border-radius:8px; background:#182435; color:#fff4d5;
+    font-size:13px; line-height:1.55; overflow-wrap:anywhere; box-shadow:0 3px 16px #0003;
+}
+.issue-catalog {
+    grid-column:1/-1; border:1px solid #c2893859; border-radius:10px; padding:6px 14px;
+    margin:8px 0; background:#d89a2210; font-size:14px; line-height:1.65; overflow-wrap:anywhere;
+}
+.issue-catalog summary { cursor:pointer; font-weight:600; padding:5px 0 }
+.issue-catalog article { padding:12px 0; border-top:1px solid #8793a355 }
+.issue-catalog p { margin:3px 0 }
+.issue-catalog small,.simc-issue-reader small { display:block; font-size:13px; opacity:.85 }
+.issue-catalog a { text-decoration:underline; text-underline-offset:3px; color:inherit }
+.issue-game_state,.issue-simc_state,.issue-direction { grid-column-start:1 }
+
+.issue-entry { border-top:1px solid #8793a33b }
+.issue-entry > summary { display:grid; grid-template-columns:14px 1.1fr 1.4fr 1.1fr .85fr; gap:10px; align-items:center; font-weight:400; padding:8px 0 }
+.issue-entry > summary::before { content:'▸' }
+.issue-entry[open] > summary::before { content:'▾' }
+.issue-entry[open] { padding-bottom:10px }
+@media(max-width:940px) {
+    .issue-entry > summary { grid-template-columns:12px 1fr; gap:2px 8px }
+    .issue-entry > summary > * { grid-column:2 }
+}
+
+button.simc-flag[aria-haspopup]:has(svg + svg) { width:40px; gap:2px }
+.issue-catalog > small { display:inline }

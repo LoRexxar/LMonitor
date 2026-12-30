@@ -1,14 +1,19 @@
-﻿from datetime import timedelta
+import hashlib
+from datetime import timedelta
+from io import StringIO
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from django.core.cache import cache
+from django.core.management import call_command, CommandError
+from django.template.loader import render_to_string
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 from botend.dashboard.simc_issues import IssueForm
 from botend.models import SimcKnownIssue, SimulationRun
-from botend.templatetags.simc_issues import issue_map
+from botend.templatetags.simc_issues import issue_catalog, issue_map
 from . import test_reference_schemes as fixtures
 
 
@@ -21,7 +26,8 @@ class IssueTests(TestCase):
         return dict(kind='simc', title='短时触发', source='隔离回执', impact='频率偏差',
                     spec='shaman_enhancement', hero=55, targets=1, build='71601', revision='5ed15ac',
                     digest='a'*8, visible=True, checked=timezone.localdate(),
-                    review=timezone.localdate(), state='confirmed', note='内部记录')
+                    review=timezone.localdate(), game_state='correct', game_version='71601', game_url='https://example.org/game',
+                    simc_state='affected', direction='unknown', note='内部记录')
 
     def test_management(self):
         path = reverse('simc_issues') + '?branch=ptr'
@@ -32,15 +38,15 @@ class IssueTests(TestCase):
         self.assertEqual(secure.post(new, self.payload()).status_code, 403)
         self.assertFalse(IssueForm(dict(self.payload(), hero=61)).is_valid())
         self.assertFalse(IssueForm(dict(self.payload(), digest='abc')).is_valid())
-        self.assertFalse(IssueForm(dict(self.payload(), state='fixed')).is_valid())
+        self.assertFalse(IssueForm(dict(self.payload(), simc_state='fixed')).is_valid())
         self.assertEqual(self.client.post(new, self.payload()).status_code, 302)
         issue = SimcKnownIssue.objects.get()
         self.assertTrue(issue.due)
         self.assertContains(self.client.get(path + '&status=due'), issue.title)
         self.assertNotContains(self.client.get(reverse('simc_issues')), issue.title)
         edit = path + '&edit=' + str(issue.pk)
-        self.assertEqual(self.client.post(edit, dict(self.payload(), state='fixed', fixed_in='新构建',
-                                                    fix_url='https://example.org/proof')).status_code, 302)
+        self.assertEqual(self.client.post(edit, dict(self.payload(), simc_state='fixed', simc_version='新构建',
+                                                    simc_url='https://example.org/proof')).status_code, 302)
         issue.refresh_from_db()
         self.assertFalse(issue.due)
         self.assertIsNone(issue.review)
@@ -78,8 +84,10 @@ class IssueTests(TestCase):
                 self.assertEqual(resp.status_code, 200)
                 if title:
                     self.assertContains(resp, title)
+                    self.assertContains(resp, 'class="simc-flag"')
                 else:
                     self.assertNotContains(resp, 'class="simc-flag"')
+                    self.assertNotContains(resp, '游戏已修复 · SimC 已修复')
                 self.assertNotContains(resp, '内部记录')
         with TemporaryDirectory() as root, override_settings(BASE_DIR=root):
             cache.clear()
@@ -96,11 +104,75 @@ class IssueTests(TestCase):
             issue.save()
             check(None)
             issue.digest = 'a'*8
-            issue.state = 'fixed'
-            issue.fixed_in = '后续引擎'
-            issue.fix_url = 'https://example.org/fixed'
+            issue.game_state = 'fixed'
             issue.save()
-            check('此处仍为受影响版本的成绩')
+            check('游戏已修复 · SimC 未修')
+            issue.simc_state = 'fixed'
+            issue.simc_version = '后续引擎'
+            issue.simc_url = 'https://example.org/fixed'
+            issue.save()
+            check(None)
+            cache.clear()
+            check(None)
+            issue.simc_state = 'affected'
             issue.visible = False
             issue.save()
             check(None)
+
+    def test_import_and_boundary(self):
+        source = Path(__file__).resolve().parents[2] / 'docs/simc-issues-71601.json'
+        def run(**options):
+            call_command('import_simc_issues', str(source), actor=self.user.pk, stdout=StringIO(), **options)
+        run()
+        self.assertFalse(SimcKnownIssue.objects.exists())
+        with self.assertRaises(CommandError):
+            run(apply=True, confirm='错版')
+        confirm = hashlib.sha256(source.read_bytes()).hexdigest()
+        run(apply=True, confirm=confirm)
+        self.assertEqual(len(issue_catalog(True)), 12)
+        self.assertFalse(issue_catalog(False))
+        scope = [9, 'warlock_affliction', True, '地狱召唤者', 1, '12.2.0.71601', '5ed15ac', 'f0b75234']
+        self.assertEqual(len(issue_map([dict(issue_scope=scope)])[9]), 4)
+        scope[-1] = '0e552b62'
+        self.assertFalse(issue_map([dict(issue_scope=scope)])[9])
+        scope[1:4] = ['shaman_enhancement', True, '风暴使者']
+        scope[-1] = 'f0b75234'
+        issue, = issue_map([dict(issue_scope=scope)])[9]
+        self.assertEqual(issue.game_state, 'correct')
+        self.assertIn('12146', issue.url)
+        issue.visible = False
+        issue.save()
+        run(apply=True, confirm=confirm)
+        self.assertEqual(len(issue_catalog(True)), 11)
+        self.assertEqual(SimcKnownIssue.objects.count(), 12)
+        self.assertEqual(len(SimcKnownIssue.objects.get(pk=issue.pk).history), 1)
+
+    def test_review_evidence(self):
+        self.assertFalse(IssueForm(dict(self.payload(), magnitude='1%')).is_valid())
+        form = IssueForm(dict(self.payload(), game_state='unknown', simc_state='unknown'))
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertIn('待核实', form.instance.status_label)
+        self.assertNotIn('仍存在', form.instance.status_label)
+
+    def test_live_classification(self):
+        data = self.payload()
+        data.pop('note')
+        issue = SimcKnownIssue.objects.create(**dict(data, kind='wow', game_state='affected'))
+        def badge():
+            return render_to_string('shared/simc_issue_badge.html', {'bugs': issue_catalog(False)}).strip()
+        self.assertIn('魔兽世界 Bug', badge())
+        self.assertNotIn('SimC Bug', badge())
+        issue.game_state = 'fixed'
+        issue.save()
+        self.assertIn('SimC Bug', badge())
+        self.assertNotIn('魔兽世界 Bug', badge())
+        other = SimcKnownIssue.objects.create(**dict(data, game_state='affected'))
+        self.assertEqual(badge().count('<svg'), 2)
+        other.game_state = other.simc_state = 'unknown'
+        other.save()
+        issue.simc_state = 'fixed'
+        issue.save()
+        self.assertFalse(badge())
+        issue.game_state = 'unknown'
+        issue.save()
+        self.assertFalse(badge())

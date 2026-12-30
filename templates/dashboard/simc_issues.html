@@ -9,13 +9,17 @@
 {% if form %}
 <form method="post">{% csrf_token %}
 <header><h2>{% if item.pk %}复查与编辑{% else %}登记问题{% endif %}</h2><a href="{{ base }}">返回列表</a></header>
+<p>两侧分别核验。行为一直正确请选择「行为正确」，证据不足请选择「待核实」。只有已证实仍存在的问题可以公开。量化请注明方向、场景、幅度及依据。</p>
 {{ form.non_field_errors }}
 <div class="issue-grid">
 {% for field in form %}<div class="issue-field issue-{{ field.name }}">{{ field.label_tag }}{{ field }}{{ field.errors }}{% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}</div>{% endfor %}
 </div>
 <button type="submit">保存并记录</button>
 </form>
-{% if item.history %}<h2>复核记录</h2>{% for h in item.history reversed %}<article><strong>{{ h.checked }} · {{ h.state }} · 操作人 #{{ h.actor }}</strong> {{ h.note }}{% if h.fixed_in %} · <a href="{{ h.evidence }}">{{ h.fixed_in }}</a>{% endif %}</article>{% endfor %}{% endif %}
+{% if item.history %}<h2>复核记录</h2>{% for h in item.history reversed %}<article><strong>{{ h.checked }} · {{ h.state }} · 操作人 #{{ h.actor }}</strong> {{ h.note }}
+{% if h.game_url %}<a href="{{ h.game_url }}">游戏 {{ h.game_version }}</a>{% endif %}
+{% if h.simc_url %}<a href="{{ h.simc_url }}">SimC {{ h.simc_version }}</a>{% endif %}
+{% if h.import_sha256 %} · 导入 {{ h.import_sha256 }}{% endif %}{% if h.fixed_in %} · <a href="{{ h.evidence }}">{{ h.fixed_in }}</a>{% endif %}</article>{% endfor %}{% endif %}
 {% else %}
 {% if request.GET.saved %}<p role="status">已保存复核记录。</p>{% endif %}
 <header><a href="{{ base }}" {% if not status %}aria-current="page"{% endif %}>全部</a>
@@ -25,10 +29,10 @@
 <div class="issue-register">
 <div class="issue-row issue-head"><span>类型</span><span>专精与版本</span><span>问题</span><span>核验状态</span><span>下次复查</span></div>
 {% for issue in issues %}<article class="issue-row">
-<span>{{ issue.get_kind_display }}<small>{{ issue.visible|yesno:"公开,未公开" }}</small></span>
+<span>{{ issue.public_type }}<small>{% if not issue.public_kind %}已隐藏{% else %}{{ issue.visible|yesno:"公开,未公开" }}{% endif %}</small></span>
 <span>{{ issue.label }}{% if issue.hero %} · {{ issue.hero_name }}{% endif %}{% if issue.targets %} · {{ issue.targets }} 目标{% endif %}<small>{{ issue.build }} {{ issue.revision|slice:":10" }}{% if issue.digest %} · {{ issue.digest|slice:":8" }}{% endif %}</small></span>
 <a href="{{ base }}&amp;edit={{ issue.pk }}">{{ issue.title }}</a>
-<span>{{ issue.get_state_display }}<small>{{ issue.checked|date:"Y-m-d" }}</small></span>
+<span>{{ issue.status_label }}<small>{{ issue.checked|date:"Y-m-d" }}</small></span>
 <span>{{ issue.review|date:"Y-m-d"|default:"—" }}{% if issue.due %} <strong>已到期</strong>{% endif %}</span>
 </article>{% empty %}<p>该分支和筛选条件下暂无问题。</p>{% endfor %}
 </div>

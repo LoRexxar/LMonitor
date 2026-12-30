@@ -1,4 +1,4 @@
-{% load simc_issues %}{% issue_map simulation_results as issue_lookup %}
+{% load simc_issues %}{% issue_catalog use_ptr selected_spec.key as known_issues %}{% issue_map simulation_results known_issues as issue_lookup %}
 {% load site_images %}
 {% load simc_display %}
     <div class="reference-workspace-heading">
@@ -22,6 +22,13 @@
     </form>
 
     </div>
+    {% if known_issues %}
+    <section class="issue-catalog" aria-label="专精已知问题">
+        <strong>本专精已知问题</strong> <small>命中相应版本的成绩旁有提示图标</small>
+        {% for bug in known_issues %}<details><summary>{{ bug.title }} · {{ bug.status_label }}</summary>
+        {% include 'shared/simc_issue_item.html' with bug=bug only %}</details>{% endfor %}
+    </section>
+    {% endif %}
     {% if heroes.options %}
     <form method="get" class="reference-hero-filter" data-hero-filter>
         {% if scene_target %}<input type="hidden" name="targets" value="{{ scene_target }}">{% endif %}
