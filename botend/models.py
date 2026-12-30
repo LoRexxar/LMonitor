@@ -5083,3 +5083,38 @@ class CombatLogMechanicReview(models.Model):
 class CombatLogScheduler(models.Model):
     """序列化解析任务的并发准入。"""
     id = models.PositiveSmallIntegerField(primary_key=True)
+
+
+class SimcKnownIssue(models.Model):
+    KINDS = [('simc', 'SimC Bug'), ('wow', '魔兽世界 Bug')]
+    STATES = [('pending', '待复查'), ('confirmed', '已确认'), ('fixed', '后续版本已修复')]
+
+    kind = models.CharField('类型', max_length=8, choices=KINDS)
+    title = models.CharField('简题', max_length=80)
+    impact = models.TextField('对成绩的影响', max_length=800)
+    source = models.CharField('证据出处', max_length=160)
+    url = models.URLField('证据链接', max_length=500, blank=True)
+    use_ptr = models.BooleanField('PTR', default=False)
+    spec = models.CharField('专精', max_length=80)
+    hero = models.PositiveSmallIntegerField('英雄树', null=True, blank=True)
+    targets = models.PositiveSmallIntegerField('目标数', null=True, blank=True)
+    build = models.CharField('受影响游戏构建', max_length=32)
+    revision = models.CharField('受影响 SimC 修订', max_length=40, blank=True)
+    digest = models.CharField('受影响二进制 SHA256', max_length=64, blank=True)
+    state = models.CharField('核验状态', choices=STATES, max_length=12, default='pending')
+    mitigation = models.CharField('本地规避情况', max_length=240, blank=True)
+    checked = models.DateField('最近核验')
+    review = models.DateField('下次复查', null=True, blank=True)
+    fixed_in = models.CharField('已修复版本', max_length=80, blank=True)
+    fix_url = models.URLField('修复证据链接', max_length=500, blank=True)
+    visible = models.BooleanField('公开提示', default=False)
+    history = models.JSONField(default=list, editable=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = '模拟已知问题'
+        indexes = [models.Index(fields=['use_ptr', 'visible'])]
+
+    @property
+    def due(self):
+        return self.state != 'fixed' and bool(self.review and self.review <= timezone.localdate())

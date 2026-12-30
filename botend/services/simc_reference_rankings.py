@@ -324,6 +324,12 @@ def _scenario_conditions(params, build=''):
     return buffs
 
 
+def _issue_scope(row):
+    revision, digest, build = getattr(row, 'revision', ('', '', ''))
+    return [row.pk, row.config.spec_key, row.config.use_ptr, row.hero,
+            row.snapshot['simulation_params']['desired_targets'], build, revision, digest]
+
+
 def configuration_results(config, profile_id, talent_id, apl_id):
     """配置页仅消费现行索引，不重建输入或扫描历史结果 JSON。"""
     cohorts = _current_cohorts(config)
@@ -336,7 +342,7 @@ def configuration_results(config, profile_id, talent_id, apl_id):
                 continue
             scene = row.current_scenario
             params = row.snapshot['simulation_params']
-            results[row.pk] = dict(params, result_id=row.pk, dps=row.dps, ranking=rankings[(row.config_id, row.signature)],
+            results[row.pk] = dict(params, issue_scope=_issue_scope(row), result_id=row.pk, dps=row.dps, ranking=rankings[(row.config_id, row.signature)],
                 config_id=row.config_id, signature=row.signature, scenario_id=scene.pk,
                 spec_key=config.spec_key, profile_id=profile_id, talent_id=talent_id, apl_id=apl_id,
                 ranking_role=ranking_spec_metadata(config.spec_key)['role'],
@@ -425,6 +431,7 @@ def _ranked_entries(rows, anchor_pk=None):
             apl_name = scheme_apl_name(row.hero, targets, row.scheme_number)
             labels['apl'] = f'v{row.scheme_number}'
         entries.append({
+            'result_id': row.pk, 'issue_scope': _issue_scope(row),
             'rank': positions[row.pk], **metadata, 'hero': row.hero,
             'class_key': row.config.spec_key.partition('_')[0],
             'labels': labels, 'apl_original': row.apl.name,

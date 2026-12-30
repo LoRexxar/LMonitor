@@ -1,6 +1,6 @@
 <div class="simc-module-navigation">
     {% if admin_ranking %}
-        {% if module_section == 'schemes' %}{% url 'simc_schemes' as branch_url %}{% elif module_section == 'rankings' %}{% url 'simc_reference_rankings_entry' as branch_url %}{% elif module_section == 'tasks' %}{% url 'simc_reference_tasks' as branch_url %}{% elif module_section == 'settings' %}{% url 'simc_reference_settings' as branch_url %}{% elif view_mode == 'publication' %}{% url 'simc_reference_publication' as branch_url %}{% else %}{% url 'simc_schemes' as branch_url %}{% endif %}
+        {% if module_section == 'issues' %}{% url 'simc_issues' as branch_url %}{% elif module_section == 'schemes' %}{% url 'simc_schemes' as branch_url %}{% elif module_section == 'rankings' %}{% url 'simc_reference_rankings_entry' as branch_url %}{% elif module_section == 'tasks' %}{% url 'simc_reference_tasks' as branch_url %}{% elif module_section == 'settings' %}{% url 'simc_reference_settings' as branch_url %}{% elif view_mode == 'publication' %}{% url 'simc_reference_publication' as branch_url %}{% else %}{% url 'simc_schemes' as branch_url %}{% endif %}
     {% elif module_section == 'rankings' %}{% url 'portal_simc_reference_rankings_entry' as branch_url %}
     {% else %}{% url 'portal_simc_reference' as branch_url %}{% endif %}
     <nav class="simc-branch-switcher" aria-label="游戏版本">
@@ -10,6 +10,7 @@
     {% if admin_ranking %}
     <nav class="simc-module-tabs" aria-label="模拟资料管理">
         <a href="{% url 'simc_schemes' %}?branch={% if use_ptr %}ptr{% else %}retail{% endif %}&amp;config={{ selected.pk }}"{% if module_section == 'schemes' %} aria-current="page"{% endif %}>方案管理</a>
+        <a href="{% url 'simc_issues' %}?branch={% if use_ptr %}ptr{% else %}retail{% endif %}"{% if module_section == 'issues' %} aria-current="page"{% endif %}>已知问题</a>
         {% if workflow %}<a href="{{ workflow.publication_url }}">公开资源</a>
         <a href="{{ workflow.tasks_url }}">任务历史</a>{% endif %}
     </nav>

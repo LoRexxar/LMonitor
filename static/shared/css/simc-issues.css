@@ -1,0 +1,67 @@
+button.simc-flag[aria-haspopup] {
+    display:inline-flex; width:max-content; height:auto; justify-self:end; box-sizing:border-box; box-shadow:none; align-items:center; gap:4px; white-space:nowrap; min-height:26px!important;
+    padding:2px 6px!important; border:1px solid #c2893859; border-radius:7px; cursor:pointer;
+    color:#854408!important; background:#fff3cf!important; font-size:12px; font-weight:600; line-height:1.4;
+}
+.simc-flag:hover,.simc-flag:focus-visible { outline:2px solid #cc8724; outline-offset:1px }
+.simc-issue-reader {
+    box-sizing:border-box; margin:auto; padding:0 20px; width:min(480px,92vw); max-height:80dvh;
+    border:1px solid #8793a355; border-radius:16px; overflow:auto; overflow-wrap:anywhere;
+    background:var(--dashboard-surface,#fff); color:var(--ink,#15263c); box-shadow:0 24px 80px #07112142;
+}
+.simc-issue-reader::backdrop { background:#07122580 }
+.simc-issue-reader header,.issue-admin header { display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:12px 0 }
+.simc-issue-reader header { position:sticky; top:0; justify-content:space-between; background:inherit }
+.simc-issue-reader button { color:inherit; background:#8996ac24; border:0; border-radius:8px; padding:9px 14px; cursor:pointer }
+.simc-issue-reader article { border-top:1px solid #8793a355; padding:16px 0; line-height:1.6 }
+.simc-issue-reader p,.simc-issue-reader h3,.issue-admin h2 { margin:6px 0 }
+.simc-issue-reader h3,.issue-admin h2 { font-size:17px; font-weight:650 }
+.simc-issue-reader a { color:#1666b8; text-decoration:underline }
+:is(.portal-theme-dark,[data-dashboard-theme=dark]) .simc-issue-reader { background:#182435; color:#edf3ff }
+:is(.portal-theme-dark,[data-dashboard-theme=dark]) .simc-issue-reader a { color:#89c5ff }
+:is(.portal-theme-dark,[data-dashboard-theme=dark]) button.simc-flag[aria-haspopup] { color:#ffd58b!important; background:#403122!important }
+.issue-admin { padding-bottom:100px; max-width:1020px; margin:auto; color:var(--ink); overflow-wrap:anywhere }
+.issue-admin article,.issue-admin form { background:var(--dashboard-surface); border:1px solid var(--line); border-radius:12px; padding:16px; margin:10px 0 }
+.issue-admin a { color:var(--accent); padding:6px 0 }
+.issue-admin a[aria-current] { font-weight:700; text-decoration:underline; text-underline-offset:5px }
+.issue-admin .issue-add,.issue-admin button { background:#185dc4; color:white; border:none; border-radius:8px; padding:10px 14px; cursor:pointer }
+.issue-admin .issue-add { margin-left:auto }
+.issue-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr)); gap:16px; margin-bottom:20px }
+.issue-field { display:grid; align-content:start; gap:5px; min-width:0 }
+.issue-field :is(input:not([type=checkbox]),select,textarea) { box-sizing:border-box; width:100%; min-width:0; padding:9px; border:1px solid var(--line); border-radius:7px; color:inherit; background:var(--dashboard-surface-muted) }
+.issue-field label { font-weight:600 }
+.issue-impact,.issue-note { grid-column:1/-1 }
+.issue-field small,.issue-admin small { color:var(--muted) }
+.issue-admin .errorlist { color:#cf5436 }
+.issue-visible { display:flex; gap:10px; align-items:center }
+
+.simc-leaderboard tbody tr td.simc-rank-spec:has(.simc-flag) {
+    display:flex; align-items:center; gap:6px; justify-content:space-between; flex-wrap:wrap;
+}
+@container (width > 820px) {
+    .simc-ranking-panel .simc-leaderboard:has(.simc-flag) {
+        grid-template-columns:46px fit-content(245px) fit-content(130px) fit-content(164px) fit-content(120px) minmax(0,1fr);
+    }
+}
+@container (390px < width <= 820px) {
+    .simc-leaderboard tbody tr:has(.simc-flag) { --meter-width:calc(100cqi - 270px) }
+}
+@media (pointer:coarse), (max-width:760px) {
+    button.simc-flag[aria-haspopup] { min-height:36px!important }
+}
+.issue-register { border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--dashboard-surface) }
+.issue-register .issue-row {
+    display:grid; grid-template-columns:1fr 1.55fr 2.4fr 1.2fr 1fr; gap:12px; padding:12px 16px;
+    border:0; margin:0; border-radius:0; align-items:center; font-size:14px;
+}
+.issue-row small { display:block; margin-top:3px }
+.issue-register .issue-row+.issue-row { border-top:1px solid var(--line) }
+.issue-register .issue-head { background:var(--dashboard-surface-muted); font-size:13px; color:var(--muted) }
+.issue-row a { font-weight:600 }
+.issue-row strong { color:#c16a12 }
+@media(max-width:960px) {
+    .issue-register .issue-head { display:none }
+    .issue-register article.issue-row { grid-template-columns:1fr 1.5fr; gap:8px; font-size:13px }
+    .issue-row a { grid-column:1/-1; grid-row:1; padding:0; font-size:16px }
+    .issue-row span:last-child::before { content:"复查 · " }
+}

@@ -1,0 +1,39 @@
+{% extends 'dashboard/simc_reference_management_base.html' %}
+{% block management_heading %}
+<header class="simc-page-heading"><div><h1 id="reference-admin-title">模拟已知问题</h1>
+<p>{% if use_ptr %}PTR{% else %}正式服{% endif %} · 按成绩的实际版本提示。工单关闭后仍需人工核实修复。</p></div></header>
+{% endblock %}
+{% block management_actions %}{% endblock %}
+{% block management_workspace %}
+<div class="issue-admin">
+{% if form %}
+<form method="post">{% csrf_token %}
+<header><h2>{% if item.pk %}复查与编辑{% else %}登记问题{% endif %}</h2><a href="{{ base }}">返回列表</a></header>
+{{ form.non_field_errors }}
+<div class="issue-grid">
+{% for field in form %}<div class="issue-field issue-{{ field.name }}">{{ field.label_tag }}{{ field }}{{ field.errors }}{% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}</div>{% endfor %}
+</div>
+<button type="submit">保存并记录</button>
+</form>
+{% if item.history %}<h2>复核记录</h2>{% for h in item.history reversed %}<article><strong>{{ h.checked }} · {{ h.state }} · 操作人 #{{ h.actor }}</strong> {{ h.note }}{% if h.fixed_in %} · <a href="{{ h.evidence }}">{{ h.fixed_in }}</a>{% endif %}</article>{% endfor %}{% endif %}
+{% else %}
+{% if request.GET.saved %}<p role="status">已保存复核记录。</p>{% endif %}
+<header><a href="{{ base }}" {% if not status %}aria-current="page"{% endif %}>全部</a>
+<a href="{{ base }}&amp;status=due" {% if status == 'due' %}aria-current="page"{% endif %}>到期复查</a>
+{% for value,label in states %}<a href="{{ base }}&amp;status={{ value }}" {% if status == value %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+<a class="issue-add" href="{{ base }}&amp;edit=new">＋ 登记问题</a></header>
+<div class="issue-register">
+<div class="issue-row issue-head"><span>类型</span><span>专精与版本</span><span>问题</span><span>核验状态</span><span>下次复查</span></div>
+{% for issue in issues %}<article class="issue-row">
+<span>{{ issue.get_kind_display }}<small>{{ issue.visible|yesno:"公开,未公开" }}</small></span>
+<span>{{ issue.label }}{% if issue.hero %} · {{ issue.hero_name }}{% endif %}{% if issue.targets %} · {{ issue.targets }} 目标{% endif %}<small>{{ issue.build }} {{ issue.revision|slice:":10" }}{% if issue.digest %} · {{ issue.digest|slice:":8" }}{% endif %}</small></span>
+<a href="{{ base }}&amp;edit={{ issue.pk }}">{{ issue.title }}</a>
+<span>{{ issue.get_state_display }}<small>{{ issue.checked|date:"Y-m-d" }}</small></span>
+<span>{{ issue.review|date:"Y-m-d"|default:"—" }}{% if issue.due %} <strong>已到期</strong>{% endif %}</span>
+</article>{% empty %}<p>该分支和筛选条件下暂无问题。</p>{% endfor %}
+</div>
+{% if issues.has_previous %}<a href="{{ base }}&amp;status={{ status|default:''|urlencode }}&amp;page={{ issues.previous_page_number }}">上一页</a>{% endif %}
+{% if issues.has_next %}<a href="{{ base }}&amp;status={{ status|default:''|urlencode }}&amp;page={{ issues.next_page_number }}">下一页</a>{% endif %}
+{% endif %}
+</div>
+{% endblock %}

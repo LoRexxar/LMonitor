@@ -20,7 +20,7 @@ from botend.services.simc_reference_cache import get_or_build_shared
 
 
 _REFERENCE_CACHE_TTL = 1800
-_REFERENCE_CACHE_SCHEMA = 'schemes-v6'
+_REFERENCE_CACHE_SCHEMA = 'schemes-v7'
 _REFERENCE_QUERY_KEYS = ('branch', 'spec', 'profile', 'talent', 'apl', 'view', 'hero', 'apl_hero', 'targets', 'scenario')
 _RANKING_QUERY_KEYS = ('branch', 'scenario', 'scope', 'spec', 'role', 'profile', 'talent', 'apl')
 
@@ -43,6 +43,15 @@ def _reference_cache_version(use_ptr):
         c=Count('id'), u=Max('updated_at'),
     )
     return f'{_REFERENCE_CACHE_SCHEMA}:{pub["c"]}:{pub["u"]}:{rank["c"]}:{rank["u"]}'
+
+
+def _issue_version(use_ptr):
+    from django.utils import timezone
+    from botend.models import SimcKnownIssue
+    # 下架、改动和跨日复查同时失效，无需逐条清理详情与榜单，原始场景快照不包含问题文案。
+    version = SimcKnownIssue.objects.filter(use_ptr=use_ptr).aggregate(
+        changed=Max('updated_at'), public=Count('id', filter=Q(visible=True)))
+    return f'{timezone.localdate()}:{version["changed"]}:{version["public"]}'
 
 
 def _canonical_cache_digest(prefix, path, query, allowed_keys, version):
@@ -115,7 +124,7 @@ class PortalSimcReferenceView(View):
         is_workspace = request.headers.get('X-Simc-Reference') == 'workspace'
         if _reference_cache_enabled(request):
             version = _reference_cache_version(use_ptr)
-            cache_key = _canonical_cache_digest('simc_ref_ws', request.path, request.GET, _REFERENCE_QUERY_KEYS, version)
+            cache_key = _canonical_cache_digest('simc_ref_ws', request.path, request.GET, _REFERENCE_QUERY_KEYS, version + _issue_version(use_ptr))
             payload, _hit = _get_or_build_cached(
                 cache_key, lambda: self._build_workspace_payload(request, timings, use_cache=True)[0],
             )
@@ -195,7 +204,7 @@ class PortalSimcReferenceRankingsView(View):
 
         if _reference_cache_enabled(request):
             version = _reference_cache_version(use_ptr)
-            cache_key = _canonical_cache_digest('simc_ref_rank', request.path, query, _RANKING_QUERY_KEYS, version)
+            cache_key = _canonical_cache_digest('simc_ref_rank', request.path, query, _RANKING_QUERY_KEYS, version + _issue_version(use_ptr))
             payload, _hit = _get_or_build_cached(cache_key, lambda: _build_ranking_payload(cache_version=version)[0])
             response = render(request, 'portal/simc_reference_rankings.html', {
                 'scope_label': payload['scope_label'],
