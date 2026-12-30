@@ -1890,12 +1890,21 @@ class SimcApl(models.Model):
             models.Index(fields=['source', 'is_system'], name='simc_apl_so_sy_idx'),
         ]
 
+    @classmethod
+    def result_key(cls, original):
+        return f'system:global:{cls.SOURCE_PTR_RESULT}:report:{int(original)}'
+
     def _compute_active_unique_key(self):
         if not self.is_active:
             return None
         owner = 'global' if self.owner_user_id is None else str(self.owner_user_id)
         spec = str(self.spec or 'unknown').strip().lower()
         if self.is_system:
+            if self.source == self.SOURCE_PTR_RESULT and self.owner_user_id is None:
+                # 原发布项没有报告标记，继续沿用按专精生成的旧键。
+                for item in self.validation_diagnostics or []:
+                    if item.get('code') == 'ptr_result_origin':
+                        return self.result_key(item['report'])
             return f'system:{owner}:{self.source}:{spec}'
         normalized_name = ' '.join(str(self.name or '').strip().lower().split())
         name_hash = hashlib.sha256(normalized_name.encode('utf-8')).hexdigest()

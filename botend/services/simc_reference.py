@@ -328,22 +328,24 @@ def reference_context(params, *, timings=None):
     choices = _read_queryset(use_ptr=use_ptr).filter(spec_key=key, profile=profile,
                                       talent_id__in=[r['id'] for r in spec['talents']]).exclude(
         recommended_revision='').order_by()
-    scoped = None
-    if use_ptr:
-        scoped = choices.filter(apl__source=SimcApl.SOURCE_PTR_RESULT).first()
-    if params.get('apl'):
-        if scoped and str(scoped.apl_id) == params['apl']:
-            choices = choices.filter(result_id=scoped.result_id)
-        else:
-            choices = choices.filter(apl_id=_select(spec['apls'], params['apl'])['id'])
+    explicit = params.get('apl')
+    dedicated = explicit and use_ptr and not any(str(r['id']) == explicit for r in spec['apls'])
+    if explicit and not dedicated:
+        choices = choices.filter(apl_id=_select(spec['apls'], explicit)['id'])
     if manual and talent_row:
         choices = choices.filter(talent_id=talent_row['id'])
     recommendations = list(choices.values('scenario_id', 'scenario__simulation_params', 'talent_id',
-                                           'apl_id', 'result_id', 'result__dps', 'result__selection'))
+                                           'apl_id', 'apl__source', 'result_id', 'result__dps', 'result__selection'))
+    if dedicated:
+        recommendations = [r for r in recommendations if str(r['apl_id']) == explicit
+                           and r['apl__source'] == SimcApl.SOURCE_PTR_RESULT
+                           and (not manual or str(r['talent_id']) == params['talent'])]
     recommendations.sort(key=lambda r: (r['scenario__simulation_params']['desired_targets'], -r['result__dps'], r['result_id']))
     pick = next((r for r in recommendations
                  if (not scenario or str(r['scenario_id']) == scenario)
                  and (not target or str(r['scenario__simulation_params']['desired_targets']) == target)), None)
+    if dedicated and not pick:
+        raise Http404('方案专用 APL 不匹配')
     if pick and not manual:
         talent_row = _select(spec['talents'], str(pick['talent_id']))
         target = str(pick['scenario__simulation_params']['desired_targets'])
@@ -359,7 +361,9 @@ def reference_context(params, *, timings=None):
     if default_apl_id is None and len(spec['apls']) == 1:
         default_apl_id = spec['apls'][0]['id']
     apl_missing = bool(linked_apl_id and not any(r['id'] == linked_apl_id for r in spec['apls']))
-    scoped = scoped if scoped and pick and pick['result_id'] == scoped.result_id else None
+    scoped = None
+    if use_ptr and pick and pick['apl__source'] == SimcApl.SOURCE_PTR_RESULT:
+        scoped = choices.get(result_id=pick['result_id'], apl_id=pick['apl_id'])
     if scoped:
         spec = dict(spec, apls=[*spec['apls'], dict(id=scoped.apl_id, name=scoped.apl.name,
                                                    source=SimcApl.SOURCE_PTR_RESULT, spec=key)])

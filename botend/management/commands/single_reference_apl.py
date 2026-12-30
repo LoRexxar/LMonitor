@@ -85,7 +85,8 @@ def submit(old, plan, diagnostics, code):
         spec=old.apl.spec, class_name=old.apl.class_name, content=plan['content'], is_system=True,
         is_selectable=False, sync_version=engine['revision'], validation_revision=engine['revision'],
         validation_game_build=engine['build'], validated_content_hash=content_hash(plan['content']),
-        validation_status=SimcApl.VALIDATION_VALID, validated_at=timezone.now(), validation_diagnostics=diagnostics)
+        validation_status=SimcApl.VALIDATION_VALID, validated_at=timezone.now(),
+        validation_diagnostics=[*diagnostics, dict(code='ptr_result_origin', report=old.pk)])
     # 原组合走完整资源锁和兼容校验。事务内仅替换新任务的循环及其版本，提交前不可领取。
     args = dict(user_id=old.requested_by_id, profile_id=old.profile_id, template_id=old.task.template_id,
                 talent_string_id=old.talent_id, apl_id=old.apl_id, backend_id=old.task.backend_id, is_admin=True)
@@ -153,18 +154,22 @@ def execute(action, original, name, content, confirm):
     token = digest(plan)
     if not batch:
         require(action in ('preview', 'submit'), '尚未提交')
-        require(not SimcApl.objects.filter(spec=old.apl.spec, is_system=True, is_active=True,
-            source=SimcApl.SOURCE_PTR_RESULT).exists(), '该专精已有单方案专用循环')
+        require(not SimcApl.objects.filter(active_unique_key=SimcApl.result_key(old.pk)).exists(),
+                '该报告已有专用循环')
         diagnostics = validate(old, content, engine, code)
         if action == 'preview':
             return dict(confirm=token, original=old.pk, proof=proof, identity=engine, content=content_hash(content),
                         validation_input=plan['validation_input'], non_actions=len(non_actions(code)))
         require(confirm == token, '须确认原输入和新循环摘要')
         row = submit(old, plan, diagnostics, code)
-        state = dict(active=False, new=row.pk, apl=row.apl_id, task=row.task_id)
+        state = dict(active=False, new=row.pk, apl=row.apl_id, task=row.task_id, scoped_key=True)
         batch = SimcSceneBatch.objects.create(key=key, name=key, coordinate=state, plan=plan)
     require(plan == batch.plan, '计划变化，禁止重复投递')
     row = rows.get(pk=state['new'], apl_id=state['apl'], task_id=state['task'])
+    expected_key = (SimcApl.result_key(old.pk) if state.get('scoped_key')
+                    else f'system:global:{SimcApl.SOURCE_PTR_RESULT}:{old.apl.spec.strip().lower()}')
+    require(row.apl.active_unique_key == row.apl._compute_active_unique_key() == expected_key,
+            '专用循环与原报告不匹配')
     summary = dict(original=old.pk, new=row.pk, apl=row.apl_id, task=row.task_id, status=row.status, active=active)
     if action in ('preview', 'submit') and row.status != 'completed':
         return dict(summary, confirm=token)
