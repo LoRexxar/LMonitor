@@ -843,11 +843,28 @@ def _picker_variants(season):
 
 
 def _catalog_queryset(season, variant_types, query=''):
-    qs = _picker_variants(season).filter(
-        season=season,
-        batch_key=season.gear_batch_key,
-        variant_type__in=variant_types,
-    ).select_related('item')
+    if builder_branch() == 'retail':
+        from botend.services.gear_builder_branch import PTR_SEASON
+        if season.season_key == PTR_SEASON:
+            qs = WowItemVariantSnapshot.objects.none()
+        else:
+            # season 已明确传入，直接跳过 season__season_key 过滤避免无意义的 INNER JOIN wow_spec_season_meta。
+            qs = WowItemVariantSnapshot.objects.filter(
+                season=season,
+                batch_key=season.gear_batch_key,
+                data_branch='retail',
+                variant_type__in=variant_types,
+            ).exclude(metadata__has_key='difficulty_drop').filter(
+                Q(metadata__data_branch__isnull=True) | Q(metadata__data_branch='retail'),
+                Q(metadata__ptr_preview__isnull=True) | Q(metadata__ptr_preview=False),
+            )
+        qs = qs.select_related('item')
+    else:
+        qs = _picker_variants(season).filter(
+            season=season,
+            batch_key=season.gear_batch_key,
+            variant_type__in=variant_types,
+        ).select_related('item')
     query = str(query or '').strip()
     if query:
         lookup = Q(item__name__icontains=query) | Q(item__name_zh__icontains=query)

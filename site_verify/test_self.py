@@ -17,7 +17,7 @@ from site_verify import reporting
 from site_verify.core import Failure, SiteHttpClient, Status, Suite, WarningResult
 from site_verify.run import main
 from site_verify.suites import s02_talents as talents, s03_simc as simc
-from site_verify.suites import s01_portal_content as portal, s04_gear_builder as gear
+from site_verify.suites import s01_portal_content as portal, s04_gear_builder as gear, s05_specs_mplus as specs_mplus
 
 
 def fixture(spec, apex=None):
@@ -64,6 +64,51 @@ class SemanticTests(unittest.TestCase):
         article.update(title='其他标题', content='正文')
         with self.assertRaisesRegex(Failure, '标题不符'):
             portal.drill(client, 'news', 'article')
+
+    def test_blueposts_fallback_window_and_rio_full_coordinate_params(self):
+        client = Mock()
+        client.get_text.return_value = '<h1>蓝贴</h1>/portal/api/article/9/'
+        seen_paths = []
+
+        def fake_json(path):
+            seen_paths.append(path)
+            if path == '/portal/api/blueposts/':
+                return dict(status='success', data=[])
+            if path == '/portal/api/blueposts/?days=30':
+                return dict(status='success', data=[dict(id=9, title='蓝贴')])
+            if path == '/portal/api/article/9/':
+                return dict(status='success', data=dict(id=9, title='蓝贴', content='正文'))
+            raise AssertionError(path)
+
+        client.get_json.side_effect = fake_json
+        portal.drill(client, 'blueposts', 'article')
+        self.assertEqual(seen_paths[:2], ['/portal/api/blueposts/', '/portal/api/blueposts/?days=30'])
+
+        rio_client = Mock()
+        rio_paths = []
+
+        def fake_rio(path):
+            rio_paths.append(path)
+            if path == '/portal/api/rio-statistics/':
+                return dict(success=True, data=dict(available=[dict(
+                    state='ready',
+                    coordinate=dict(
+                        module='heatmaps', season='season-mn-2', region='cn', scope='tok',
+                        dungeon='windrunner-spire', layer='player_death', level='10-plus',
+                        period='last-reset', zero='0', period_id=1094, min_period=1090, max_period=1094,
+                        filters=dict(affix='tyrannical'),
+                    ),
+                )]))
+            return dict(success=True, data=dict(points=[1]))
+
+        rio_client.get_json.side_effect = fake_rio
+        specs_mplus.rio(rio_client)
+        self.assertIn('dungeon=windrunner-spire', rio_paths[1])
+        self.assertIn('layer=player_death', rio_paths[1])
+        self.assertIn('level=10-plus', rio_paths[1])
+        self.assertIn('affix=tyrannical', rio_paths[1])
+        for internal in ('scope=', 'period_id=', 'min_period=', 'max_period='):
+            self.assertNotIn(internal, rio_paths[1])
 
     def test_enchantment_severity(self):
         client = Mock()

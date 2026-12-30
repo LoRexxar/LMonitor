@@ -368,3 +368,35 @@ class GearCatalogSnapshotTests(GearBuilderTestDataMixin, TestCase):
         with self.assertLogs(snapshots.logger, level='ERROR'), patch.object(gb, 'catalog_snapshot_items', side_effect=build):
             self.assertEqual(snapshots.refresh_catalog_snapshots(batch_size=2), [second])
         self.assertIsNotNone(snapshots._index(second))
+
+    def test_poll_reuses_worker_batch_cache_across_ticks_and_skips_season_join(self):
+        second = snapshots.coordinate('Warrior', 'Fury', 'neck')
+        snapshots.request_refresh(self.key)
+        snapshots.request_refresh(second)
+        snapshots._worker_batch_cache = {'key': None, 'batches': {}}
+        # 零售分支 _catalog_queryset 不应产生 wow_spec_season_meta JOIN。
+        retail_sql = str(gb._catalog_queryset(
+            self.season, (WowItemVariantSnapshot.TYPE_DROP_EQUIPMENT,),
+        ).query).lower()
+        self.assertNotIn('wow_spec_season_meta', retail_sql)
+
+        with CaptureQueriesContext(connection) as tick1:
+            built1 = snapshots.refresh_catalog_snapshots(batch_size=1, poll=True)
+        self.assertEqual(len(built1), 1)
+        self.assertIsNotNone(snapshots._worker_batch_cache['key'])
+        tick1_batch_sqls = [
+            q['sql'] for q in tick1
+            if 'wow_item_variant_snapshot' in q['sql'].lower() and 'variant_type' in q['sql'].lower()
+        ]
+        self.assertEqual(len(tick1_batch_sqls), 1)
+
+        with CaptureQueriesContext(connection) as tick2:
+            built2 = snapshots.refresh_catalog_snapshots(batch_size=1, poll=True)
+        self.assertEqual(len(built2), 1)
+        tick2_batch_sqls = [
+            q['sql'] for q in tick2
+            if 'wow_item_variant_snapshot' in q['sql'].lower() and 'variant_type' in q['sql'].lower()
+        ]
+        self.assertEqual(tick2_batch_sqls, [])
+        # 全部待建分片完成后自动清空缓存，不留空闲内存。
+        self.assertIsNone(snapshots._worker_batch_cache['key'])

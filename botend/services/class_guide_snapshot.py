@@ -15,7 +15,10 @@ import uuid
 
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import close_old_connections, transaction
+from django.db import close_old_connections, connection, transaction
+from django.db.models import TextField, Value
+from django.db.models.fields.json import KeyTextTransform, KeyTransform
+from django.db.models.functions import Coalesce, SHA256
 from django.db.models.signals import m2m_changed, post_delete, post_save
 from django.template.loader import render_to_string
 from django.utils.dateparse import parse_date, parse_datetime
@@ -78,12 +81,17 @@ def article_updated(guide):
 
 def _summary(guide, specs):
     updated = article_updated(guide)
+    featured_image = (
+        guide.featured_image
+        if hasattr(guide, 'featured_image')
+        else (guide.source_payload or {}).get('featuredImage', '')
+    )
     return {
         'guide': {key: getattr(guide, key) for key in ('id', 'title', 'spec_id', 'class_name', 'spec_name', 'source_url')},
         'title': guide.title, 'spec': specs[guide.spec_id],
         'author_name': author_profile_for(guide)['name'],
         'tags': [{'name': tag.name} for tag in guide.tags.all()],
-        'cover': safe_url(guide.source_payload.get('featuredImage', '')),
+        'cover': safe_url(featured_image or ''),
         'updated': updated.isoformat() if updated else None,
         'role': SPEC_ROLE[(guide.class_name, guide.spec_name)],
     }
@@ -148,6 +156,29 @@ def _save_article(article):
     return _save_content(article)
 
 
+def _guide_metadata_queryset(*, use_db_digest):
+    """构建攻略轻量首轮查询；MySQL 下用数据库摘要跳过 65+ MiB 宽列回传。"""
+    guide_qs = (
+        ClassGuide.objects.filter(archived=False)
+        .defer('source_markdown', 'source_payload')
+        .annotate(
+            featured_image=KeyTextTransform('featuredImage', 'source_payload'),
+            source_chapters=KeyTransform('chapters', 'source_payload'),
+        )
+        .order_by()
+        .prefetch_related('tags')
+    )
+    if use_db_digest:
+        empty_text = Value('', output_field=TextField())
+        guide_qs = guide_qs.defer('content_markdown', 'check_data').annotate(
+            body_sha256=SHA256('content_markdown'),
+            refs_sha256=SHA256(
+                Coalesce(KeyTextTransform('source_refs', 'check_data'), empty_text, output_field=TextField()),
+            ),
+        )
+    return guide_qs
+
+
 def _publish_page(template, context, header):
     # 随机标记仅存在于构建过程，最终文件记录字节偏移，避免与正文内容混淆。
     header_slot, management_slot = uuid.uuid4().hex, uuid.uuid4().hex
@@ -181,20 +212,29 @@ def refresh_guide_snapshot(*, poll=False):
         try:
             specs = {s['spec_id']: s for s in specialization_catalog()}
             rows, articles = [], {}
-            # 避免 MySQL 对含大正文/JSON 的 200+ 行做磁盘 filesort，改为无序拉取后在内存排序。
-            guides = list(
-                ClassGuide.objects.filter(archived=False)
-                .defer('source_markdown')
-                .order_by()
-                .prefetch_related('tags')
-            )
+            # 避免 MySQL 对含大正文/JSON（65.7 MiB）的 200+ 行全量回传和磁盘 filesort：
+            # 始终跳过 34.3 MiB 的 source_payload，仅提取 featuredImage 与 chapters；
+            # MySQL 下首轮扫描一并跳过 content_markdown 与 check_data，只对需要编译的攻略回表。
+            use_db_digest = connection.vendor == 'mysql'
+            guides = list(_guide_metadata_queryset(use_db_digest=use_db_digest))
             guides.sort(key=lambda g: (g.class_name, g.spec_name, g.title, g.id))
+            need_compile = []
             for guide in guides:
                 row = _summary(guide, specs)
                 rows.append(row)
-                fingerprint = _digest({'row': row, 'body': guide.content_markdown, 'version': guide.game_version,
-                                       'refs': (guide.check_data or {}).get('source_refs'),
-                                       'author': author_profile_for(guide), 'disclaimers': guide_disclaimers(guide)})
+                if use_db_digest:
+                    fingerprint = _digest({
+                        'v': 2, 'row': row, 'body_sha256': guide.body_sha256 or '',
+                        'version': guide.game_version, 'refs_sha256': guide.refs_sha256 or '',
+                        'chapters': guide.source_chapters or [],
+                        'author': author_profile_for(guide), 'disclaimers': guide_disclaimers(guide),
+                    })
+                else:
+                    fingerprint = _digest({
+                        'row': row, 'body': guide.content_markdown, 'version': guide.game_version,
+                        'refs': (guide.check_data or {}).get('source_refs'),
+                        'author': author_profile_for(guide), 'disclaimers': guide_disclaimers(guide),
+                    })
                 old = previous.get('articles', {}).get(str(guide.pk), {})
                 filename = old.get('file')
                 if not full and old.get('source') == fingerprint:
@@ -205,8 +245,29 @@ def refresh_guide_snapshot(*, poll=False):
                 else:
                     filename = None
                 if filename is None:
+                    need_compile.append((guide, row, fingerprint))
+                else:
+                    articles[str(guide.pk)] = {'source': fingerprint, 'file': filename}
+            if need_compile:
+                if use_db_digest:
+                    bodies = (
+                        ClassGuide.objects.filter(pk__in=[g.pk for g, _, _ in need_compile])
+                        .only('id', 'content_markdown', 'check_data')
+                        .order_by()
+                        .in_bulk()
+                    )
+                    for guide, _, _ in need_compile:
+                        hydrated = bodies[guide.pk]
+                        guide.content_markdown = hydrated.content_markdown
+                        guide.check_data = hydrated.check_data
+                for guide, row, fingerprint in need_compile:
+                    # 仅向 GuideLinkPolicy 提供 chapters 轻量切片，避免触发整列 source_payload 延迟回读。
+                    guide.source_payload = {
+                        'featuredImage': guide.featured_image or '',
+                        'chapters': guide.source_chapters if isinstance(guide.source_chapters, list) else [],
+                    }
                     filename = _save_article(_article(guide, row))
-                articles[str(guide.pk)] = {'source': fingerprint, 'file': filename}
+                    articles[str(guide.pk)] = {'source': fingerprint, 'file': filename}
             catalog = {'schema': SCHEMA, 'rows': rows, 'specializations': list(specs.values()),
                        'classes': [{'key': key, 'label': label, 'color': CLASS_COLOR[key],
                                     'icon': f'https://render.worldofwarcraft.com/us/icons/56/classicon_{key.lower()}.jpg',

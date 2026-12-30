@@ -209,12 +209,16 @@ class NewsSnapshotTests(TestCase):
     def test_publisher_reads_limited_fields_and_no_body_is_published(self):
         with CaptureQueriesContext(connection) as queries:
             ns.refresh_news_snapshot()
-        self.assertEqual(len(queries), 1)
+        # 主全表流扫描不读 600 字正文，仅当存在 NGA 热帖时才追加 1 次按主键限界的摘要回读。
+        self.assertLessEqual(len(queries), 2)
         sql = queries[0]['sql']
         self.assertIn('SUBSTR("botend_wowarticle"."content_blocks", 1, 2)', sql)
         self.assertNotIn('"content_blocks" AS "content_blocks"', sql)
         self.assertNotIn('"description"', sql)
+        self.assertNotIn('SUBSTR("botend_wowarticle"."content", 1, 600)', sql)
         self.assertIn('SUBSTR(', sql)
+        if len(queries) == 2:
+            self.assertIn('IN (', queries[1]['sql'].upper())
         index = ns._index()
         data = ns._content(index['shards'][0]['file'])
         self.assertNotIn('大结构正文', json.dumps(data, ensure_ascii=False))

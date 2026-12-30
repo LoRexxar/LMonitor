@@ -14,16 +14,35 @@ def board(client, ptr):
     require({'dps', 'tank', 'healer'} <= data['role_rankings'].keys(), '职责榜缺失')
 
 
+_RIO_INTERNAL_KEYS = {'module', 'scope', 'period_id', 'min_period', 'max_period'}
+
+
+def _rio_query_params(coord):
+    params = {}
+    for key, value in coord.items():
+        if key in _RIO_INTERNAL_KEYS or value is None or value == '':
+            continue
+        if key == 'filters' and isinstance(value, dict):
+            for fkey, fval in value.items():
+                if fval is not None and fval != '':
+                    params[fkey] = fval
+        else:
+            params[key] = value
+    return params
+
+
 def rio(client):
     path = '/portal/api/rio-statistics/'
     body = client.get_json(path)
     require(body['success'] is True, 'RIO 目录错误')
     ready = [r['coordinate'] for r in body['data']['available'] if r['state'] == 'ready']
     require(ready, '没有就绪的 RIO 模块')
-    module = ready[0]['module']
+    # 优先挑无嵌套 filters 的就绪模块坐标，并完整透传该模块所需的全部查询参数（如 heatmaps 的 dungeon/layer/level/period）。
+    target = next((c for c in ready if not c.get('filters')), ready[0])
+    module = target['module']
     require(re.fullmatch('[a-z0-9_-]+', module), '模块标识错误')
-    query = urlencode({k: v for k, v in ready[0].items() if k in ('season', 'region')})
-    detail = client.get_json(path + module + '/?' + query)
+    query = urlencode(_rio_query_params(target))
+    detail = client.get_json(path + module + '/' + (('?' + query) if query else ''))
     require(detail.get('success') is True and detail['data'], 'RIO 模块无数据')
 
 
