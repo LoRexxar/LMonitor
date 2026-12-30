@@ -1,0 +1,10 @@
+{% load simc_issues %}
+{% if bugs %}
+<details class="issue-catalog issue-view">
+    <summary><strong>{% if spec_page %}本专精{% elif use_ptr %}PTR {% else %}正式服{% endif %}已知问题</strong>
+        <span class="issue-count wow">游戏 {{ bugs|count_kind:"wow" }}</span>
+        <span class="issue-count simc">SimC {{ bugs|count_kind:"simc" }}</span>
+    </summary>
+    {% include 'shared/simc_issue_content.html' with bugs=bugs only %}
+</details>
+{% endif %}

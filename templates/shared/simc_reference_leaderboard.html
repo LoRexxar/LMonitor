@@ -16,7 +16,7 @@
                 {% if entry.icon %}<img class="simc-rank-icon" src="{{ entry.icon|published_image_url }}" width="30" height="30" alt="" loading="lazy">{% endif %}
                 <span><strong>{{ entry.spec }}</strong>{% if entry.hero %}<span class="rank-hero">{{ entry.hero }}</span>{% endif %}</span>
             </a>
-            {% include 'shared/simc_issue_badge.html' with bugs=issue_lookup|issues_for:entry.result_id only %}
+            {% include 'shared/simc_issue_badge.html' with bugs=issue_lookup|issues_for:entry.result_id scope=entry.issue_scope only %}
         </td>
         <td class="rank-gear" data-label="装备">{% include 'shared/simc_reference_rank_resource.html' with name=entry.profile short=entry.labels.profile detail_url=entry.resource_links.profile preview_url=entry.preview_links.profile label='装备' %}</td>
         <td class="rank-build" data-label="天赋">{% include 'shared/simc_reference_rank_resource.html' with name=entry.talent short=entry.labels.talent detail_url=entry.resource_links.talent preview_url=entry.preview_links.talent label='天赋' %}</td>

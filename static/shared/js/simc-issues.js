@@ -15,7 +15,7 @@ function showIssueTip(event) {
     const tip = document.createElement('div');
     tip.id = 'simc-issue-tip';
     tip.setAttribute('role', 'tooltip');
-    const lines = button.dataset.tip.split('\n');
+    const lines = button.nextElementSibling.content.querySelectorAll('.issue-entry > summary');
     const rect = button.getBoundingClientRect();
     const room = Math.max(rect.top, innerHeight - rect.bottom) - 14;
     const more = document.createElement('small');
@@ -23,16 +23,30 @@ function showIssueTip(event) {
     document.body.append(tip);
     button.setAttribute('aria-describedby', tip.id);
     let shown = 0;
-    for (const line of lines.slice(0, 4)) {
-        const row = document.createElement('div');
-        row.textContent = line;
-        more.before(row);
-        more.textContent = '点击查看全部';
-        if (tip.offsetHeight > room) {
-            row.remove();
-            break;
+    const groups = new Map();
+    for (const line of lines) {
+        const status = Array.from(line.querySelectorAll('.issue-state, .issue-local'),
+            item => item.firstElementChild.textContent + ' ' + item.lastChild.textContent).join('  ·  ');
+        if (!groups.has(status)) groups.set(status, []);
+        groups.get(status).push(line);
+    }
+    const order = rows => Number(rows[0].dataset.order);
+    outer: for (const [status, rows] of [...groups].sort((a, b) => order(a[1]) - order(b[1]))) {
+        const head = document.createElement('span');
+        head.textContent = status;
+        more.before(head);
+        for (const line of rows) {
+            const row = document.createElement('div');
+            row.append(line.querySelector('.issue-name').cloneNode(true), line.querySelector('.issue-amount').cloneNode(true));
+            more.before(row);
+            more.textContent = shown + 1 < lines.length ? '点击查看全部' : '';
+            if (tip.offsetHeight > room) {
+                row.remove();
+                if (line === rows[0]) head.remove();
+                break outer;
+            }
+            shown++;
         }
-        shown++;
     }
     more.textContent = shown < lines.length ? `还有 ${lines.length - shown} 项，点击查看全部` : '';
     tip.style.left = Math.max(8, Math.min(rect.left, innerWidth - tip.offsetWidth - 12)) + 'px';
@@ -54,7 +68,7 @@ document.addEventListener('click', event => {
     if (!button || document.querySelector('dialog.simc-issue-reader')) return;
     hideIssueTip();
     const dialog = document.createElement('dialog');
-    dialog.className = 'simc-issue-reader';
+    dialog.className = 'simc-issue-reader issue-view';
     dialog.setAttribute('aria-label', '当前成绩的已知问题');
     dialog.innerHTML = '<header><strong>当前成绩的已知问题</strong><button type="button">关闭</button></header>';
     const body = document.createElement('div');

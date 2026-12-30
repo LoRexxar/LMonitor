@@ -162,6 +162,17 @@ class IssueTests(TestCase):
         self.assertIn('待核实', form.instance.status_label)
         self.assertNotIn('仍存在', form.instance.status_label)
 
+    def test_metric_scope(self):
+        from botend.templatetags.simc_issues import impact_rows, issue_amount, metric_width
+        self.assertFalse(impact_rows('数据待核，不能直接套用 +5%'))
+        metrics = impact_rows('单体 / 八目标分别为灵魂收割者 −1.51% / −0.90%，地狱召唤者 −1.09% / −1.34%。')
+        bug = SimcKnownIssue()
+        bug.metrics, bug.peak = metrics, 1.51
+        self.assertEqual(issue_amount(bug, [1, '', True, '灵魂收割者', 8]), '−0.90%')
+        self.assertEqual(issue_amount(bug, [1, '', True, '其他', 8]), '待量化')
+        self.assertEqual(metric_width(bug, '−0.90%'), 60)
+        self.assertEqual(metric_width(bug, '误差内'), 0)
+
     def test_live_classification(self):
         data = self.payload()
         data.pop('note')

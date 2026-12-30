@@ -1,9 +1,26 @@
-<small>{{ bug.public_type }} · {{ bug.label }}{% if bug.hero %} · {{ bug.hero_name }}{% endif %}{% if bug.targets %} · {{ bug.targets }} 目标{% endif %} · {% if bug.use_ptr %}PTR{% else %}正式服{% endif %} {{ bug.build }}{% if bug.revision %} · SimC {{ bug.revision }}{% endif %}{% if bug.digest %} · 限指定构建产物{% endif %}</small>
-<p>{{ bug.impact|urlizetrunc:40 }}</p>
-<p>影响评估 · {% if bug.direction != 'unknown' %}{{ bug.get_direction_display }} · {% endif %}{{ bug.magnitude|default:"待量化" }}
-{% if bug.measurement_basis %}<small>量化依据 · {{ bug.measurement_basis }}</small>{% endif %}</p>
-<p>来源 · {% if bug.url %}<a href="{{ bug.url }}" target="_blank" rel="noopener noreferrer">{{ bug.source }} ↗</a>{% else %}{{ bug.source }}{% endif %}</p>
-{% if bug.game_version or bug.game_url %}<p>游戏 {{ bug.game_version }} {% if bug.game_url %}<a href="{{ bug.game_url }}" target="_blank" rel="noopener noreferrer">游戏依据 ↗</a>{% endif %}</p>{% endif %}
-{% if bug.simc_version or bug.simc_url %}<p>上游 SimC {{ bug.simc_version }} {% if bug.simc_url %}<a href="{{ bug.simc_url }}" target="_blank" rel="noopener noreferrer">上游依据 ↗</a>{% endif %}</p>{% endif %}
-{% if bug.mitigation %}<p>本站处理 · {{ bug.mitigation }}</p>{% endif %}
-<small>{{ bug.checked|date:"Y-m-d" }} 核验{% if bug.due %} · 已到复查日{% endif %}</small>
+{% load simc_issues %}
+<div class="issue-info">
+    <p>{{ bug.impact|prose }}</p>
+    {% if bug.metrics %}
+    <table class="issue-metrics">
+        <caption>{{ bug.metric_label }} · 模拟 DPS 差异{% if bug.direction == 'partial' %}，非实战增减{% endif %}</caption>
+        <thead><tr><th>适用范围</th><th>单体</th><th>8 目标</th></tr></thead>
+        <tbody>{% for hero,one,eight in bug.metrics %}<tr><th>{{ hero|default:bug.hero_name|default:bug.label }}</th>{% metric_width bug one as first %}{% metric_width bug eight as second %}
+            <td{% if first %} style="--amount:{{ first }}%"{% endif %}>{{ one|default:"—" }}</td>
+            <td{% if second %} style="--amount:{{ second }}%"{% endif %}>{{ eight|default:"—" }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% elif bug.magnitude %}<p>{{ bug.magnitude|prose }}</p>{% endif %}
+    <details class="issue-proof"><summary>版本与依据{% if bug.due %} · 待复查{% endif %}</summary>
+        <p>{{ bug.public_type }} · {{ bug.label }}{% if bug.hero %} · {{ bug.hero_name }}{% endif %}{% if bug.targets %} · {{ bug.targets }} 目标{% endif %} · {% if bug.use_ptr %}PTR{% else %}正式服{% endif %} {{ bug.build }}{% if bug.revision %} · SimC {{ bug.revision }}{% endif %}{% if bug.digest %} · 限指定构建产物{% endif %} · {{ bug.checked|date:"Y-m-d" }} 核验</p>
+        {% if bug.game_version or bug.simc_version %}<p>游戏 {{ bug.game_version|default:"待核" }} · 上游 {{ bug.simc_version|default:"待核" }}</p>{% endif %}
+        {% if bug.mitigation %}<p>{{ bug.mitigation|prose }}</p>{% endif %}
+        {% if bug.metrics %}<p>{{ bug.magnitude|prose }}</p>{% endif %}
+        {% if bug.measurement_basis %}<p>{{ bug.measurement_basis|prose }}</p>{% endif %}
+        <div class="issue-links">
+            {% if bug.url %}<a href="{{ bug.url }}" target="_blank" rel="noopener noreferrer">{{ bug.source|prose|default:"原始来源" }} ↗</a>{% else %}{{ bug.source|prose }}{% endif %}
+            {% if bug.game_url %}<a href="{{ bug.game_url }}" target="_blank" rel="noopener noreferrer">游戏依据 ↗</a>{% endif %}
+            {% if bug.simc_url and bug.simc_url != bug.url %}<a href="{{ bug.simc_url }}" target="_blank" rel="noopener noreferrer">上游依据 ↗</a>{% endif %}
+            {% for link in bug|references %}<a href="{{ link }}" target="_blank" rel="noopener noreferrer">补充证据 {{ forloop.counter }} ↗</a>{% endfor %}
+        </div>
+    </details>
+</div>
