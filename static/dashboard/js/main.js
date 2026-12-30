@@ -2054,6 +2054,7 @@ function loadSimcWorkbenchProfiles(page) {
     simcWbProfileListAbortController = abortController;
     const tbody = document.getElementById('simc-wb-profile-list');
     if (!tbody) return;
+    document.getElementById('simc-wb-profile-pagination')?.replaceChildren();
     tbody.innerHTML = '<tr><td colspan="6" class="text-center py-6 text-gray-400"><i class="fas fa-spinner fa-spin mr-2"></i>加载中…</td></tr>';
 
     const csrf = getCSRFToken();
@@ -2075,6 +2076,7 @@ function loadSimcWorkbenchProfiles(page) {
         };
         const { query, branch, origin, expand, clear, count } = profileControls();
         const renderPage = page => {
+            if (requestSerial !== simcWbProfileListRequestSerial) return;
             const needle = query.value.trim().toLowerCase();
             let rows = data.data.filter(row =>
                 simcProfileMatchesSpecFilter(row, requestedFilter)
