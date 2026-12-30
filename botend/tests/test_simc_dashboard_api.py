@@ -1331,12 +1331,17 @@ class SimcProfileResourceListTests(TestCase):
         self.assertIn('chest=,id=888,ilevel=285', profile.player_equipment)
 
     def test_workbench_uses_api_edit_permission_and_shows_sync_metadata(self):
-        source = (Path(__file__).resolve().parents[2] / 'static/dashboard/js/main.js').read_text()
+        root = Path(__file__).resolve().parents[2]
+        source = (root / 'static/dashboard/js/main.js').read_text(encoding='utf-8')
+        launch = (root / 'templates/dashboard/_simc_launch.html').read_text(encoding='utf-8')
 
         self.assertIn('row.is_system', source)
         self.assertIn('row.can_edit', source)
         self.assertIn('row.can_delete', source)
-        self.assertIn('系统默认配置', source)
+        self.assertIn('<option value="default" selected>系统默认配置</option>', launch)
+        self.assertIn('const defaultId = defaults.length === 1 ? defaults[0].id : null;', source)
+        self.assertIn('const isDefault = profile.id === defaultId;', source)
+        self.assertIn("new Option((isDefault ? '默认 · ' : '') + source", source)
         self.assertNotIn('系统只读', source)
         self.assertIn('版本 ${row.version}', source)
         self.assertIn('row.sync_version', source)
