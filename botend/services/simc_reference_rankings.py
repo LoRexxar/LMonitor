@@ -161,7 +161,7 @@ def _authorized_entries(*, archived_id=None, use_ptr=None, archived_single=False
         'id', 'comparison_key', 'talent_display_name', 'config_id', 'scenario_id', 'profile_id', 'talent_id', 'apl_id', 'result_id',
         'config__id', 'config__spec_key', 'config__use_ptr', 'config__settings_id',
         'scenario__id', 'scenario__settings_id', 'scenario__name', 'scenario__simulation_params',
-        'profile__id', 'profile__name', 'talent__id', 'talent__name', 'talent__system_key', 'talent__talent', 'talent__hero_talent_names', 'apl__id', 'apl__name', 'apl__source',
+        'profile__id', 'profile__name', 'talent__id', 'talent__name', 'talent__is_system', 'talent__system_key', 'talent__talent', 'talent__hero_talent_names', 'apl__id', 'apl__name', 'apl__source',
         'result__id', 'result__signature', 'result__dps', 'recommended_revision', 'recommended_sha256', 'recommended_build',
     )
 
@@ -354,7 +354,7 @@ def _talent_link(row):
     return {'hero': hero, 'targets': row.snapshot['simulation_params']['desired_targets']}
 
 
-def _row_labels(spec, hero, profile, talent, apl):
+def _row_labels(spec, hero, profile, talent, apl, *, system_targets=None):
     """表内已标明专精和英雄树，完整资源名仍用于详情和无障碍说明。"""
     cls, _, specialization = spec.partition(' · ')
     prefix = specialization + cls
@@ -390,7 +390,9 @@ def _row_labels(spec, hero, profile, talent, apl):
         option = option.removeprefix('PTR ')
     if hero and talent in (hero + '单体', hero + '多目标', hero + '通用'):
         option = talent.removeprefix(hero)
-    option = option.replace('站内模拟择优', '站内择优')
+    usage = {1: '单体', 8: '八目标'}.get(system_targets)
+    if usage and hero and talent == f'{hero} · 站内模拟择优 · {usage}' and not source:
+        option = '站内择优'
     return dict(profile=gear, talent=option or talent, apl=rotation)
 
 
@@ -415,17 +417,17 @@ def _ranked_entries(rows, anchor_pk=None):
             'spec': row.config.spec_key, 'profile': row.profile_id, **_talent_link(row), 'apl': row.apl_id,
             'scenario': row.current_scenario.pk, **({'branch': 'ptr'} if row.config.use_ptr else {}),
         })
-        labels = _row_labels(metadata['spec'], row.hero, row.profile.name, row.talent_display_name, row.apl.name)
+        targets = row.snapshot['simulation_params'].get('desired_targets')
+        labels = _row_labels(metadata['spec'], row.hero, row.profile.name, row.talent_display_name, row.apl.name,
+                             system_targets=targets if row.config.use_ptr and row.talent.is_system else None)
         apl_name = row.apl.name
-        if getattr(row.apl, 'source', None) == 'user':
-            labels['apl'] = apl_name
-        elif getattr(row, 'scheme_number', None) and row.apl.source in SimcApl.RESULT_SOURCES:
-            apl_name = scheme_apl_name(row.hero, row.snapshot['simulation_params']['desired_targets'], row.scheme_number)
+        if getattr(row, 'scheme_number', None) and row.apl.source in SimcApl.RESULT_SOURCES:
+            apl_name = scheme_apl_name(row.hero, targets, row.scheme_number)
             labels['apl'] = f'v{row.scheme_number}'
         entries.append({
             'rank': positions[row.pk], **metadata, 'hero': row.hero,
             'class_key': row.config.spec_key.partition('_')[0],
-            'labels': labels,
+            'labels': labels, 'apl_original': row.apl.name,
             'profile': row.profile.name, 'talent': row.talent_display_name, 'apl': apl_name,
             'dps': row.dps, 'is_current': row.pk == anchor_pk,
             'detail_url': detail_url,
@@ -599,7 +601,7 @@ def portal_ranking_page_context(use_ptr=False, scenario_id=None, *, scope='overa
     if scene:
         if cache_version:
             from botend.services.simc_reference_cache import cache_digest, get_or_build_shared
-            digest = cache_digest('rank_scene_v2', 'ptr' if use_ptr else 'live', settings.pk, scene.pk, cache_version)
+            digest = cache_digest('rank_scene_v3', 'ptr' if use_ptr else 'live', settings.pk, scene.pk, cache_version)
             snap, _hit = get_or_build_shared(
                 'rank_scene', digest, lambda: _scene_ranking_snapshot(settings, scene), ttl=1800,
             )

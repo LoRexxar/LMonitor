@@ -18,7 +18,8 @@
         </td>
         <td class="rank-gear" data-label="装备">{% include 'shared/simc_reference_rank_resource.html' with name=entry.profile short=entry.labels.profile detail_url=entry.resource_links.profile preview_url=entry.preview_links.profile label='装备' %}</td>
         <td class="rank-build" data-label="天赋">{% include 'shared/simc_reference_rank_resource.html' with name=entry.talent short=entry.labels.talent detail_url=entry.resource_links.talent preview_url=entry.preview_links.talent label='天赋' %}</td>
-        <td class="rank-apl{% if entry.labels.apl|length > 10 %} rank-long{% endif %}" data-label="APL">{% include 'shared/simc_reference_rank_resource.html' with name=entry.apl short=entry.labels.apl detail_url=entry.resource_links.apl preview_url=entry.preview_links.apl label='APL' %}</td>
+        {% firstof entry.apl_original entry.apl as apl_title %}
+        <td class="rank-apl{% if entry.labels.apl|length > 10 %} rank-long{% endif %}" data-label="APL">{% include 'shared/simc_reference_rank_resource.html' with name=apl_title short=entry.labels.apl detail_url=entry.resource_links.apl preview_url=entry.preview_links.apl label='APL' %}</td>
         <td class="simc-rank-dps">
             <div class="rank-output">
                 <span class="rank-meter" aria-hidden="true"><i style="width:{{ entry.relative_dps|default:'0' }}%"></i></span>

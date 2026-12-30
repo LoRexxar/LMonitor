@@ -106,7 +106,9 @@
 {% if r.error %}<p role="alert">{{ r.error }}</p>{% endif %}
 <details><summary>{{ t.attempt.reason|default:t.version.note }} · {{ r.talent.name }} · {{ r.profile.name }}</summary>
 <p>{% if t.imported %}原成绩作者{% else %}版本登记人{% endif %} {% if t.imported %}#{{ r.requested_by_id }}{% else %}{{ t.version.author }}{% endif %}{% if t.attempt %} · 试跑发起人 {{ t.attempt.actor }}{% endif %} · 任务 {{ r.task_id }} · {% if r.selection.identity.executor == 'local' %}独立本机执行{% else %}节点 {{ r.selection.identity.agent|default:"历史未记录" }}{% endif %} · {{ r.selection.identity.build }} · {{ r.selection.identity.revision|slice:":10" }}</p>
-<p>授权来源 {{ t.version.source_apl.name }} · 实际使用 {% simc_apl_name r t.version.number %} #{{ r.apl_id }}</p><pre>{{ t.version.content }}</pre>
+{% simc_apl_name r t.version.number as used_name %}
+<p>授权来源 {{ t.version.source_apl.name }} · 实际使用 {{ used_name }} #{{ r.apl_id }}</p>
+{% if used_name != r.apl.name %}<p>APL 原名 · {{ r.apl.name }}</p>{% endif %}<pre>{{ t.version.content }}</pre>
 </details>
 <div class="sch-line"><a href="?slot={{ slot.pk }}&amp;reuse={{ t.pk }}#editor">以此版继续改进</a>
 {% if slot.current_id != r.pk and r.status == 'completed' and not t.declined %}

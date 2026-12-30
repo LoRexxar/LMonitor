@@ -180,6 +180,17 @@ class PtrReferenceDisplayTests(TestCase):
             self.assertEqual(_row_labels('战士 · 武器', '屠戮者', '装备', '屠戮者 · ' + label,
                                          '自选 · 8目标')['talent'], label)
 
+        def labels(title, targets):
+            return _row_labels('战士 · 武器', '屠戮者', '装备', '屠戮者 · ' + title,
+                               '武器战士 · 标准', system_targets=targets)
+        for usage, targets in [('单体', 1), ('八目标', 8)]:
+            title = '站内模拟择优 · ' + usage
+            self.assertEqual(labels(title, targets), dict(profile='装备', talent='站内择优', apl='标准'))
+            for other in (None, 9 - targets):
+                self.assertEqual(labels(title, other)['talent'], title)
+        for title in ('WCL 大秘境 · 站内择优 · 八目标', '站内模拟择优 · 通用', '站内模拟择优 · 八目标 2'):
+            self.assertEqual(labels(title, 8)['talent'], title)
+
     def test_role_meter_and_medals(self):
         def display(scores):
             board = dict(entries=[dict(role='dps', rank=i, dps=v) for i, v in enumerate(scores, 1)]
