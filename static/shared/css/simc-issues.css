@@ -99,11 +99,11 @@ button.simc-flag[aria-haspopup]:has(svg + svg) { width:38px }
 .issue-state,.issue-local { display:flex; align-items:center; gap:4px; color:var(--secondary); white-space:nowrap; font-size:12px }
 .issue-state i,.issue-local i { display:none; font-style:normal }
 .issue-state::before { content:"?" }
-.issue-state.correct,.issue-state.fixed { color:var(--ok) }
-.issue-state.correct::before,.issue-state.fixed::before { content:"✓"; font-weight:bold }
-.issue-state.affected { color:var(--game) }
-.issue-state + .issue-state.affected { color:var(--model) }
-.issue-state.affected::before { content:""; width:6px; height:6px; background:currentColor; border-radius:50% }
+.issue-state[data-issue-state="correct"],.issue-state[data-issue-state="fixed"] { color:var(--ok) }
+.issue-state[data-issue-state="correct"]::before,.issue-state[data-issue-state="fixed"]::before { content:"✓"; font-weight:bold }
+.issue-state[data-issue-state="affected"] { color:var(--game) }
+.issue-state + .issue-state[data-issue-state="affected"] { color:var(--model) }
+.issue-state[data-issue-state="affected"]::before { content:""; width:6px; height:6px; background:currentColor; border-radius:50% }
 .issue-local { justify-self:start; padding:2px 6px; border-radius:5px; background:color-mix(in srgb,var(--secondary) 9%,transparent) }
 .issue-amount { text-align:right; font-variant-numeric:tabular-nums; font-weight:700; font-size:13px; color:var(--link) }
 .issue-amount small { display:block; font-size:11px; font-weight:500; color:var(--secondary) }

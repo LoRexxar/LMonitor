@@ -5,8 +5,8 @@
     <summary class="issue-gridline" data-order="{% if bug.local_label == '未修' %}0{% elif bug.local_label == '保留' %}1{% else %}2{% endif %}" aria-label="{{ bug.title }} · {{ bug.status_label }} · 本站{{ bug.local_label }}">
         <span class="issue-spec">{{ bug.label }}{% if bug.hero %}<small>{{ bug.hero_name }}</small>{% endif %}</span>
         <strong class="issue-name {{ bug.public_kind }}">{{ bug.title }}</strong>
-        <span class="issue-state {{ bug.game_state }}"><i>游戏</i>{{ bug.get_game_state_display }}</span>
-        <span class="issue-state {{ bug.simc_state }}"><i>SimC</i>{% if bug.simc_state == 'correct' and bug.game_state == 'affected' %}已模拟{% elif bug.simc_state == 'affected' %}未修{% else %}{{ bug.get_simc_state_display }}{% endif %}</span>
+        <span class="issue-state" data-issue-state="{{ bug.game_state }}"><i>游戏</i>{{ bug.get_game_state_display }}</span>
+        <span class="issue-state" data-issue-state="{{ bug.simc_state }}"><i>SimC</i>{% if bug.simc_state == 'correct' and bug.game_state == 'affected' %}已模拟{% elif bug.simc_state == 'affected' %}未修{% else %}{{ bug.get_simc_state_display }}{% endif %}</span>
         <span class="issue-local"><i>本站</i>{{ bug.local_label }}</span>
         {% issue_amount bug scope as amount %}
         <span class="issue-amount{% if amount == '待量化' %} quiet{% endif %}">{% if bug.direction == 'partial' and amount != '待量化' %}<small>{{ bug.metric_label }}</small>{% endif %}{{ amount }}</span>

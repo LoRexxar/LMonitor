@@ -185,6 +185,13 @@ class IssueTests(TestCase):
         issue.save()
         self.assertIn('SimC Bug', badge())
         self.assertNotIn('魔兽世界 Bug', badge())
+        # Tailwind 的 fixed 工具类会使任意一列脱离文档流。
+        self.assertIn('class="issue-state" data-issue-state="fixed"><i>游戏', badge())
+        issue.game_state, issue.simc_state = 'affected', 'fixed'
+        issue.save()
+        self.assertIn('class="issue-state" data-issue-state="fixed"><i>SimC', badge())
+        issue.game_state, issue.simc_state = 'fixed', 'affected'
+        issue.save()
         other = SimcKnownIssue.objects.create(**dict(data, game_state='affected'))
         self.assertEqual(badge().count('<svg'), 2)
         other.game_state = other.simc_state = 'unknown'
