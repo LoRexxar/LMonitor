@@ -1,10 +1,11 @@
 """沿用单方案隔离库，模拟专用节点凭据，不启动外部进程。"""
 from hashlib import sha256
 from types import SimpleNamespace
-from unittest.mock import patch
+from threading import RLock
+from unittest.mock import Mock, patch
 
 from django.db import transaction
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 from django.urls import reverse
 
@@ -17,6 +18,30 @@ from simc_patches.variants.enhancement125 import agent as launcher, variant as v
 from . import test_reference_schemes as fixtures
 
 
+class RevisionTests(SimpleTestCase):
+    def test_checkout_differs_from_upstream(self):
+        for cls, expected in [(launcher.PinnedAgent, 'e'*40), (launcher.SimcAgentConsumer, 'a'*40)]:
+            consumer = object.__new__(cls)
+            consumer.config = SimpleNamespace(host_identifier=v.HOST, auto_update=False, auto_update_simc=False,
+                simc_path='unused', name='test', platform='linux', backend_identifier='', max_concurrent_runs=1)
+            consumer.instance_id = 'test'
+            consumer.agent_token = 'test'
+            consumer.transport = Mock()
+            consumer.transport.json.return_value = {'heartbeat_interval_seconds': 30}
+            consumer._binary_identity_lock = RLock()
+            consumer._binary_identity_diagnostics = {}
+            consumer._probe_binary_identity = Mock(return_value=dict(native_patchset_sha256=v.PATCH,
+                scene_binary=dict(binary_sha256=v.BINARY, binary_revision=v.REV,
+                                  ptr_dbc_build=v.BUILD, binary_identity_status='ok')))
+            with patch.object(launcher, 'agent_revision', return_value='e'*40), \
+                    patch('simc_agent_consumer.agent_upstream_revision', return_value='a'*40):
+                consumer.register()
+                consumer.heartbeat()
+                consumer.claim()
+            self.assertEqual([call.kwargs['payload']['agent_revision']
+                              for call in consumer.transport.json.call_args_list], [expected]*3)
+
+
 class EngineTests(TestCase):
     setUp = fixtures.SchemeTests.setUp
     create = fixtures.SchemeTests.create
@@ -26,9 +51,10 @@ class EngineTests(TestCase):
         consumer = object.__new__(launcher.PinnedAgent)
         consumer.config = SimpleNamespace(host_identifier=v.HOST, auto_update=False, auto_update_simc=False)
         report = dict(capabilities=self.node().capabilities)
-        with patch.object(launcher.SimcAgentConsumer, '_report', return_value=report), \
-                patch.object(launcher, 'agent_revision', return_value='e'*40):
-            self.assertEqual(consumer._report()['agent_revision'], 'e'*40)
+        with patch.object(launcher, 'agent_revision', return_value=''):
+            self.assertRaises(launcher.ConfigError, consumer._reported_revision)
+        with patch.object(launcher.SimcAgentConsumer, '_report', return_value=report):
+            self.assertEqual(consumer._report(), report)
             report['capabilities']['native_patchset_sha256'] = service.release.PATCH
             self.assertRaises(launcher.ConfigError, consumer._report)
         self.assertRaises(launcher.ConfigError, consumer._maintain_simc, force=True)

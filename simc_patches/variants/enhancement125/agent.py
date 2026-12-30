@@ -4,15 +4,18 @@ from . import variant
 
 
 class PinnedAgent(SimcAgentConsumer):
+    def _reported_revision(self):
+        # 独立检出可能尚未合入主线，注册、心跳和领取统一使用实际检出。
+        revision = agent_revision()
+        if not revision:
+            raise ConfigError('无法核对专用节点代码版本')
+        return revision
+
     def _report(self, status='online'):
         if (self.config.host_identifier != variant.HOST or self.config.auto_update
                 or self.config.auto_update_simc):
             raise ConfigError('专用节点必须独立登记并关闭两项自动更新')
         report = super()._report(status)
-        # 独立检出可能尚未合入主线，必须报告本进程实际检出的提交。
-        report['agent_revision'] = agent_revision()
-        if not report['agent_revision']:
-            raise ConfigError('无法核对专用节点代码版本')
         caps = report['capabilities']
         scene = caps.get('scene_binary', {})
         if (scene.get('binary_sha256') != variant.BINARY or scene.get('binary_revision') != variant.REV

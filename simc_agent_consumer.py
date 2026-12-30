@@ -1068,6 +1068,9 @@ class SimcAgentConsumer:
                     self._binary_identity_diagnostics = {}
                 return failed(stage)
 
+    def _reported_revision(self) -> str:
+        return agent_upstream_revision()
+
     def _report(self, status: str = 'online') -> dict[str, Any]:
         binary = Path(self.config.simc_path)
         binary_available = _is_executable_regular_file(binary)
@@ -1124,7 +1127,7 @@ class SimcAgentConsumer:
                 native_patch['native_patchset_sha256'] = digest
         return {
             'status': status, 'platform': self.config.platform,
-            'agent_version': VERSION, 'agent_revision': agent_upstream_revision(), 'protocol_version': PROTOCOL_VERSION,
+            'agent_version': VERSION, 'agent_revision': self._reported_revision(), 'protocol_version': PROTOCOL_VERSION,
             'capabilities': {
                 'max_concurrent_runs': self.config.max_concurrent_runs,
                 # Transport support is distinct from server-side contract approval.
@@ -1608,7 +1611,7 @@ class SimcAgentConsumer:
                                    payload={
                                        'instance_id': self.instance_id,
                                        'agent_version': VERSION,
-                                       'agent_revision': agent_upstream_revision(),
+                                       'agent_revision': self._reported_revision(),
                                        'protocol_version': PROTOCOL_VERSION,
                                    },
                                    authorization=self.authorization)
