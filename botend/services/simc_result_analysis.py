@@ -1376,13 +1376,14 @@ def reference_report_context(result, raw_url, data_url):
                 and result.task.talent_string_id == result.talent_id):
             name = public_scene_names([result.talent_id]).get((result.talent_id, result.config.spec_key, code), '')
     projected = title(result.config.spec_key, code, frozen.get('hero_talent_names'), key, name) if result.config.use_ptr else ''
+    from .simc_scenario_display import result_apl_name
     meta = dict(spec=info['spec'], icon=wow_icon_oss_url(info['icon']),
                 hero=' / '.join(normalize_hero_subtree_names_zh(getattr(result.talent, 'hero_talent_names', None) or [])),
                 scenario=getattr(result.scenario, 'name', ''), conditions=conditions,
                 targets=params.get('desired_targets'), duration=params.get('max_time'),
                 iterations=params.get('iterations'), dps=result.dps,
                 profile=getattr(result.profile, 'name', ''), talent=projected or getattr(result.talent, 'name', ''),
-                apl=getattr(result.apl, 'name', ''))
+                apl=result_apl_name(result))
     return dict(meta=meta, use_ptr=result.config.use_ptr, talent_code=code,
                 raw_report_url=raw_url, data_url=data_url)
 

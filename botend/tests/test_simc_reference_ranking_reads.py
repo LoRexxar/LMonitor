@@ -295,6 +295,8 @@ class SchemeRankingCacheTests(TestCase):
             pub.decide(slot, self.user, attempt.pk, 'adopt', 0, '采用')
             self.assertNotEqual(_reference_cache_version(True), before)
             check(attempt.result_id, self.old.pk)
+            self.assertContains(board(), f'>v{attempt.version.number}</span>')
+            self.assertContains(workspace(), attempt.result.apl.name)
             cache.clear()
             check(attempt.result_id, self.old.pk)
             link = reverse('portal_simc_reference_rankings', args=[self.config.pk, self.old.signature, 'spec'])

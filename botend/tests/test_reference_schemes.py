@@ -59,6 +59,7 @@ class SchemeTests(TestCase):
             self.assertFalse(SchemeTrial.objects.exists())
             self.assertEqual(self.client.post(url, data).status_code, 302)
         trial = SchemeTrial.objects.get()
+        self.assertEqual(trial.result.apl.name, f'{service.hero(trial.result.talent)}·单体 v1')
         self.complete(trial.result)
         self.assertContains(self.client.get(url), '处理候选')
         decision = dict(generation=0, trial=trial.pk, action='adopt', reason='通过')
@@ -238,6 +239,9 @@ class SchemeTests(TestCase):
         scheme = self.create(old)
         slot = scheme.slots.get(scene=old.scenario)
         self.assertEqual(slot.versions.count(), 3)
+        label = f'{service.hero(old.talent)}·单体 v3'
+        self.assertContains(self.client.get(self.list_url), label)
+        self.assertEqual(type(old.apl).objects.get(pk=old.apl_id).name, 'thunder_clap')
         trial = self.trial(slot)
         with self.assertRaises(Http404):
             _report_entry(trial.result_id, True, service.visible(self.config))

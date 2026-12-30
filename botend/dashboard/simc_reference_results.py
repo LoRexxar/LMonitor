@@ -14,6 +14,7 @@ from django.views import View
 
 from botend.dashboard.permissions import DashboardPermissionRequiredMixin, effective_dashboard_permissions, permission_catalog
 from botend.models import SimcBackendBinary, SimcContentTemplate, SimcReferenceSimulation, SimcReferenceSimulationConfig, SimcReferencePublication, SimcReferenceSimulationSettings, SimcReferenceSimulationScenario, SimcProfile, SimcTalentString, SimcApl, SimcTaskArtifact
+from botend.services.simc_scenario_display import result_apl_name
 from botend.services.simc_reference import ReferenceTimings, reference_catalog, reference_spec_catalog
 from botend.models import SimulationRun, SchemeTrial
 from botend.services.simc_reference_simulations import (
@@ -77,7 +78,14 @@ class SimcReferenceResourcePreviewView(DashboardPermissionRequiredMixin, View):
                     result__selection__winner=True).first()
                 if entry:
                     resource.content = entry.result.task.apl_version.payload['content']
-        response = JsonResponse(resource_preview(kind, resource, spec, config, is_public=is_public))
+        preview = resource_preview(kind, resource, spec, config, is_public=is_public)
+        if kind == 'apl' and resource.source in SimcApl.RESULT_SOURCES:
+            from botend.services.simc_reference_rankings import _read_queryset, entry_apl_name
+            entry = _read_queryset(use_ptr=config.use_ptr).filter(
+                config=config, profile_id=ids['profile'], talent_id=ids['talent'], apl=resource).first()
+            if entry:
+                preview['name'] = entry_apl_name(entry)
+        response = JsonResponse(preview)
         timings.mark(kind)
         response['Cache-Control'] = 'private, no-store'
         response['X-Robots-Tag'] = 'noindex, nofollow'
@@ -592,16 +600,17 @@ class SimcReferenceTasksView(DashboardPermissionRequiredMixin, View):
             raise Http404('状态不存在')
         rows = with_report(rows.select_related('config', 'scenario', 'profile', 'talent', 'apl', 'task').only(
             'config__spec_key', 'scenario__name', 'scenario__is_enabled', 'profile__name', 'talent__name',
-            'apl__name', 'task__error_detail', 'snapshot', 'status', 'dps', 'error', 'created_at', 'updated_at',
+            'apl__name', 'apl__source', 'talent__hero_talent_names', 'task__error_detail', 'snapshot', 'status', 'dps', 'error', 'created_at', 'updated_at',
         )).order_by('-pk')
         page = Paginator(rows, 30).get_page(request.GET.get('page'))
         _attach_execution_details(page)
-        links = {result: (scheme, slot, trial) for result, scheme, slot, trial in
+        links = {result: (scheme, slot, trial, number) for result, scheme, slot, trial, number in
                  SchemeTrial.objects.filter(result_id__in=[r.pk for r in page]).values_list(
-                     'result_id', 'version__slot__scheme_id', 'version__slot_id', 'pk')}
+                     'result_id', 'version__slot__scheme_id', 'version__slot_id', 'pk', 'version__number')}
         for row in page:
             if row.pk in links:
-                scheme, slot, trial = links[row.pk]
+                scheme, slot, trial, number = links[row.pk]
+                row.apl_label = result_apl_name(row, number)
                 row.scheme_url = reverse('simc_scheme', args=[scheme]) + f'?slot={slot}&reuse={trial}#editor'
             row.spec_label = labels.get(row.config.spec_key, {}).get('label', row.config.spec_key)
         branch = 'ptr' if use_ptr else 'retail'

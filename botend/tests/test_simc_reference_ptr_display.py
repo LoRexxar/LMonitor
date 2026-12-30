@@ -175,6 +175,11 @@ class PtrReferenceDisplayTests(TestCase):
                                      '天神御师 · PTR 单体 2', 'PTR 踏风武僧 · 标准'),
                          dict(profile='标准', talent='单体 2', apl='标准'))
 
+        for usage in ('单体', '通用', '多目标'):
+            label = f'方案 2 · {usage}'
+            self.assertEqual(_row_labels('战士 · 武器', '屠戮者', '装备', '屠戮者 · ' + label,
+                                         '自选 · 8目标')['talent'], label)
+
     def test_role_meter_and_medals(self):
         def display(scores):
             board = dict(entries=[dict(role='dps', rank=i, dps=v) for i, v in enumerate(scores, 1)]

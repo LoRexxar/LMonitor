@@ -20,7 +20,7 @@ from botend.services.simc_reference_cache import get_or_build_shared
 
 
 _REFERENCE_CACHE_TTL = 1800
-_REFERENCE_CACHE_SCHEMA = 'schemes-v4'
+_REFERENCE_CACHE_SCHEMA = 'schemes-v5'
 _REFERENCE_QUERY_KEYS = ('branch', 'spec', 'profile', 'talent', 'apl', 'view', 'hero', 'apl_hero', 'targets', 'scenario')
 _RANKING_QUERY_KEYS = ('branch', 'scenario', 'scope', 'spec', 'role', 'profile', 'talent', 'apl')
 
@@ -227,7 +227,7 @@ def _report_entry(result_id, use_ptr, reports):
                 'profile_id', 'talent_id', 'apl_id', 'config__spec_key', 'config__use_ptr',
                 'result__config__spec_key', 'result__config__use_ptr', 'result__snapshot', 'result__dps',
                 'result__task__talent_version__payload', 'result__task__talent_string_id',
-                'result__talent__system_key', 'result__profile__name', 'result__apl__name',
+                'result__talent__system_key', 'result__profile__name', 'result__apl__name', 'result__apl__source',
                 'result__talent__name', 'result__talent__talent', 'result__talent__hero_talent_names',
                 'result__scenario__name', 'result__scenario__simulation_params'),
         Q(result__selection__isnull=True) | Q(result__selection__winner=True),

@@ -33,3 +33,26 @@ def scenario_label(name, targets, duration):
             continue
         extras.append(part)
     return ' · '.join([*extras, *(value for value in conditions if value)])
+
+
+def scheme_apl_name(hero, targets, version):
+    """版本号取自场景的方案版本，不解析名称、备注或资源主键。"""
+    scene = '单体' if targets == 1 else f'{targets}目标' if targets else ''
+    return '·'.join(filter(None, (hero, scene))) + f' v{version}'
+
+
+def result_apl_name(result, version=None):
+    from botend.constants.hero_talents import normalize_hero_subtree_names_zh
+    from botend.models import SimcApl
+
+    apl = result.apl
+    if getattr(apl, 'source', None) not in SimcApl.RESULT_SOURCES:
+        return getattr(apl, 'name', '')
+    if version is None:
+        trial = getattr(result, 'scheme_trial', None)
+        version = trial.version.number if trial else None
+    if not version:
+        return apl.name
+    params = result.snapshot.get('simulation_params', {})
+    heroes = normalize_hero_subtree_names_zh(result.talent.hero_talent_names)
+    return scheme_apl_name('、'.join(heroes), params.get('desired_targets'), version)

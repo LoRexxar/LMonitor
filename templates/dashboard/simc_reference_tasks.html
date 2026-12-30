@@ -39,7 +39,7 @@
         <td><strong>{{ row.spec_label }}</strong>
             <small>装备 · {{ row.profile.name|default:"—" }}</small>
             <small>天赋 · {{ row.talent.name|default:"—" }}</small>
-            <small>APL · {{ row.apl.name|default:"—" }}</small></td>
+            <small>APL · {% firstof row.apl_label row.apl.name "—" %}</small></td>
         <td>{% with params=row.snapshot.simulation_params %}
             {% simc_scenario_label row.scenario.name|default:"历史场景" params.desired_targets params.max_time %}
             <small>{{ params.desired_targets }} 目标 · {{ params.max_time }} 秒 · {{ params.iterations }} 次</small>

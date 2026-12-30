@@ -1,12 +1,12 @@
 {% extends 'dashboard/simc_reference_management_base.html' %}
-{% load static %}
+{% load static simc_display %}
 {% block dashboard_extra_head %}{{ block.super }}
 <link rel="stylesheet" href="{% static 'dashboard/css/simc-schemes.css' %}?v=1">
 {% endblock %}
 {% block management_heading %}
 <header class="simc-page-heading"><div>
 {% if scheme %}<a href="{% url 'simc_schemes' %}?config={{ selected.pk }}{% if use_ptr %}&amp;branch=ptr{% endif %}">← {{ selected.label }} 的方案</a>{% endif %}
-<h1 id="reference-admin-title">{{ scheme.title|default:"方案管理" }}</h1>
+<h1 id="reference-admin-title">{% if scheme %}{% scheme_heading scheme slots %}{% else %}方案管理{% endif %}</h1>
 {% if not scheme %}<p>按专精组织装备、天赋和循环。每个场景分别试跑、采用和回退。</p>{% endif %}
 </div></header>
 {% endblock %}
@@ -30,11 +30,11 @@
 </form></details>{% endif %}
 <p>共 {{ schemes.paginator.count }} 份方案</p>
 {% for s in schemes %}
-<section><h2>{{ s.title }}</h2>
+<section><h2>{% scheme_heading s s.slots.all %}</h2>
 <div class="sch-grid">{% for item in s.slots.all %}
 <a class="sch-choice" href="{% url 'simc_scheme' s.pk %}?slot={{ item.pk }}">
 <strong>{{ item.scene.name }} →</strong>
-{% if item.current %}<span>{{ item.current.talent.name }} · {{ item.current.profile.name }} · {{ item.current.apl.name }}</span><b>{{ item.current.dps|floatformat:"0g" }} DPS</b>{% else %}<span>尚未采用 · 配置并试跑</span>{% endif %}
+{% if item.current %}<span>{{ item.current.talent.name }} · {{ item.current.profile.name }} · {% simc_apl_name item.current %}</span><b>{{ item.current.dps|floatformat:"0g" }} DPS</b>{% else %}<span>尚未采用 · 配置并试跑</span>{% endif %}
 </a>{% endfor %}</div></section>{% endfor %}
 {% if schemes.has_other_pages %}<nav class="sch-line">
 {% if schemes.has_previous %}<a href="?config={{ selected.pk }}&amp;branch={{ use_ptr|yesno:'ptr,retail' }}&amp;q={{ query|urlencode }}&amp;page={{ schemes.previous_page_number }}">上一页</a>{% endif %}
@@ -52,7 +52,7 @@
 <section class="sch-summary">
 <div><small>{{ selected.label }} · {{ params.desired_targets }} 目标 / {{ params.max_time }} 秒 / {{ params.iterations }} 次</small>
 {% if slot.current %}<h2>当前第 {{ slot.current.scheme_trial.version.number }} 版 · {{ slot.current.dps|floatformat:"1g" }} DPS</h2>
-{{ slot.current.profile.name }} · {{ slot.current.talent.name }} #{{ slot.current.talent_id }} · {{ slot.current.apl.name }}
+{{ slot.current.profile.name }} · {{ slot.current.talent.name }} #{{ slot.current.talent_id }} · {% simc_apl_name slot.current %}
 <a href="{% url 'simc_reference_report' slot.current_id %}">查看报告</a>
 {% else %}<h2>尚未采用成绩</h2>{% endif %}</div>
 </section>
@@ -106,7 +106,7 @@
 {% if r.error %}<p role="alert">{{ r.error }}</p>{% endif %}
 <details><summary>{{ t.attempt.reason|default:t.version.note }} · {{ r.talent.name }} · {{ r.profile.name }}</summary>
 <p>{% if t.imported %}原成绩作者{% else %}版本登记人{% endif %} {% if t.imported %}#{{ r.requested_by_id }}{% else %}{{ t.version.author }}{% endif %}{% if t.attempt %} · 试跑发起人 {{ t.attempt.actor }}{% endif %} · 任务 {{ r.task_id }} · {% if r.selection.identity.executor == 'local' %}独立本机执行{% else %}节点 {{ r.selection.identity.agent|default:"历史未记录" }}{% endif %} · {{ r.selection.identity.build }} · {{ r.selection.identity.revision|slice:":10" }}</p>
-<p>授权来源 {{ t.version.source_apl.name }} · 实际使用 {{ r.apl.name }} #{{ r.apl_id }}</p><pre>{{ t.version.content }}</pre>
+<p>授权来源 {{ t.version.source_apl.name }} · 实际使用 {% simc_apl_name r t.version.number %} #{{ r.apl_id }}</p><pre>{{ t.version.content }}</pre>
 </details>
 <div class="sch-line"><a href="?slot={{ slot.pk }}&amp;reuse={{ t.pk }}#editor">以此版继续改进</a>
 {% if slot.current_id != r.pk and r.status == 'completed' and not t.declined %}

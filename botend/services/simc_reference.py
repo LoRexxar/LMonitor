@@ -366,7 +366,9 @@ def reference_context(params, *, timings=None, use_cache=False):
     if pick and pick['apl__source'] in SimcApl.RESULT_SOURCES:
         scoped = choices.get(result_id=pick['result_id'], apl_id=pick['apl_id'])
     if scoped:
-        spec = dict(spec, apls=[*spec['apls'], dict(id=scoped.apl_id, name=scoped.apl.name,
+        from .simc_reference_rankings import entry_apl_name
+        label = entry_apl_name(scoped)
+        spec = dict(spec, apls=[*spec['apls'], dict(id=scoped.apl_id, name=label,
                                                    source=scoped.apl.source, spec=key)])
         apl_row = spec['apls'][-1]
     elif pick and not manual:

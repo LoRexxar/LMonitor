@@ -13,7 +13,7 @@ from botend.constants.wow import specialization_catalog, SPEC_ROLE
 from botend.constants.hero_talents import HERO_SUBTREE_ID_TO_NAME, hero_subtree_name_zh, HERO_SUBTREE_NAME_ZH, normalize_hero_subtree_names_zh
 from botend.models import SimulationRun, SimcApl, SimcReferencePublication, SimcReferenceRankingEntry
 from botend.services.simc_player_config import canonical_simc_profile_key
-from botend.services.simc_scenario_display import scenario_label
+from botend.services.simc_scenario_display import scenario_label, scheme_apl_name
 from botend.services.simc_reference_ranking_index import comparison_key
 from botend.services.simc_reference_simulations import active_scenarios, scenario_simulation_params
 
@@ -100,7 +100,8 @@ def _current_entries(entries):
     return entries.filter(result__scheme_trial__published=True,
         result__scheme_trial__version__slot__current_id=F('result_id'),
         result__scheme_trial__version__slot__scene_id=F('scenario_id'),
-        result__scheme_trial__version__slot__scheme__config_id=F('config_id'))
+        result__scheme_trial__version__slot__scheme__config_id=F('config_id')).annotate(
+            scheme_number=F('result__scheme_trial__version__number'))
 
 
 def _authorized_entries(*, archived_id=None, use_ptr=None, archived_single=False):
@@ -160,9 +161,17 @@ def _authorized_entries(*, archived_id=None, use_ptr=None, archived_single=False
         'id', 'comparison_key', 'talent_display_name', 'config_id', 'scenario_id', 'profile_id', 'talent_id', 'apl_id', 'result_id',
         'config__id', 'config__spec_key', 'config__use_ptr', 'config__settings_id',
         'scenario__id', 'scenario__settings_id', 'scenario__name', 'scenario__simulation_params',
-        'profile__id', 'profile__name', 'talent__id', 'talent__name', 'talent__system_key', 'talent__talent', 'talent__hero_talent_names', 'apl__id', 'apl__name',
+        'profile__id', 'profile__name', 'talent__id', 'talent__name', 'talent__system_key', 'talent__talent', 'talent__hero_talent_names', 'apl__id', 'apl__name', 'apl__source',
         'result__id', 'result__signature', 'result__dps', 'recommended_revision', 'recommended_sha256', 'recommended_build',
     )
+
+
+def entry_apl_name(entry):
+    number = getattr(entry, 'scheme_number', None)
+    if not number or entry.apl.source not in SimcApl.RESULT_SOURCES:
+        return entry.apl.name
+    return scheme_apl_name(_ranking_hero(entry.talent.hero_talent_names),
+                           entry.scenario.simulation_params.get('desired_targets'), number)
 
 
 def _ranking_hero(names):
@@ -183,7 +192,7 @@ def _project(entry, params):
         talent_id=entry.talent_id, talent=entry.talent,
         talent_display_name=projected or entry.talent_display_name or entry.talent.name,
         hero=_ranking_hero(entry.talent.hero_talent_names),
-        apl_id=entry.apl_id, apl=entry.apl,
+        apl_id=entry.apl_id, apl=entry.apl, scheme_number=getattr(entry, 'scheme_number', None),
         current_scenario=entry.scenario, snapshot={'simulation_params': params},
     )
 
@@ -379,6 +388,9 @@ def _row_labels(spec, hero, profile, talent, apl):
         option = ' · '.join(filter(None, (source, option)))
     elif option != talent:
         option = option.removeprefix('PTR ')
+    if hero and talent in (hero + '单体', hero + '多目标', hero + '通用'):
+        option = talent.removeprefix(hero)
+    option = option.replace('站内模拟择优', '站内择优')
     return dict(profile=gear, talent=option or talent, apl=rotation)
 
 
@@ -403,11 +415,18 @@ def _ranked_entries(rows, anchor_pk=None):
             'spec': row.config.spec_key, 'profile': row.profile_id, **_talent_link(row), 'apl': row.apl_id,
             'scenario': row.current_scenario.pk, **({'branch': 'ptr'} if row.config.use_ptr else {}),
         })
+        labels = _row_labels(metadata['spec'], row.hero, row.profile.name, row.talent_display_name, row.apl.name)
+        apl_name = row.apl.name
+        if getattr(row.apl, 'source', None) == 'user':
+            labels['apl'] = apl_name
+        elif getattr(row, 'scheme_number', None) and row.apl.source in SimcApl.RESULT_SOURCES:
+            apl_name = scheme_apl_name(row.hero, row.snapshot['simulation_params']['desired_targets'], row.scheme_number)
+            labels['apl'] = f'v{row.scheme_number}'
         entries.append({
             'rank': positions[row.pk], **metadata, 'hero': row.hero,
             'class_key': row.config.spec_key.partition('_')[0],
-            'labels': _row_labels(metadata['spec'], row.hero, row.profile.name, row.talent_display_name, row.apl.name),
-            'profile': row.profile.name, 'talent': row.talent_display_name, 'apl': row.apl.name,
+            'labels': labels,
+            'profile': row.profile.name, 'talent': row.talent_display_name, 'apl': apl_name,
             'dps': row.dps, 'is_current': row.pk == anchor_pk,
             'detail_url': detail_url,
             'report_url': (reverse('portal_simc_reference_report', args=[row.pk]) +
@@ -580,7 +599,7 @@ def portal_ranking_page_context(use_ptr=False, scenario_id=None, *, scope='overa
     if scene:
         if cache_version:
             from botend.services.simc_reference_cache import cache_digest, get_or_build_shared
-            digest = cache_digest('rank_scene_v1', 'ptr' if use_ptr else 'live', settings.pk, scene.pk, cache_version)
+            digest = cache_digest('rank_scene_v2', 'ptr' if use_ptr else 'live', settings.pk, scene.pk, cache_version)
             snap, _hit = get_or_build_shared(
                 'rank_scene', digest, lambda: _scene_ranking_snapshot(settings, scene), ttl=1800,
             )

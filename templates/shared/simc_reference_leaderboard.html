@@ -1,7 +1,9 @@
 {% load site_images %}
 {% load simc_display %}
 <div class="simc-ranking-heading"><h3 tabindex="-1" data-ranking-title>{% simc_scenario_label scenario_name targets duration %}{% if not admin_ranking %} · {{ scope_label }}榜单{% endif %}</h3><span>{{ entries|length }} 个有效组合</span></div>
-<p class="simc-ranking-description">{% if use_ptr %}PTR{% else %}正式服{% endif %} · {{ scenario_conditions }}{% if role_label %} · {{ role_label }}{% endif %}{% if hero_winners_only %} · 每棵英雄树取最高 DPS{% endif %} · 同分并列</p>
+<details class="simc-ranking-description"><summary>模拟条件{% if hero_winners_only %} · 每棵英雄树取最高 DPS{% endif %}</summary>
+    {% if use_ptr %}PTR{% else %}正式服{% endif %} · {{ scenario_conditions }}{% if role_label %} · {{ role_label }}{% endif %} · 同分并列
+</details>
 <div class="simc-ranking-scroll" tabindex="0" role="region" aria-label="{% if not admin_ranking %}{{ scope_label }}{% endif %}完整排名表">
 <table class="simc-leaderboard">
     <thead><tr><th scope="col">排名</th><th scope="col">职业专精</th><th scope="col">装备</th><th scope="col">天赋</th><th scope="col">APL</th><th scope="col">DPS</th></tr></thead>
@@ -16,7 +18,7 @@
         </td>
         <td class="rank-gear" data-label="装备">{% include 'shared/simc_reference_rank_resource.html' with name=entry.profile short=entry.labels.profile detail_url=entry.resource_links.profile preview_url=entry.preview_links.profile label='装备' %}</td>
         <td class="rank-build" data-label="天赋">{% include 'shared/simc_reference_rank_resource.html' with name=entry.talent short=entry.labels.talent detail_url=entry.resource_links.talent preview_url=entry.preview_links.talent label='天赋' %}</td>
-        <td class="rank-apl" data-label="APL">{% include 'shared/simc_reference_rank_resource.html' with name=entry.apl short=entry.labels.apl detail_url=entry.resource_links.apl preview_url=entry.preview_links.apl label='APL' %}</td>
+        <td class="rank-apl{% if entry.labels.apl|length > 10 %} rank-long{% endif %}" data-label="APL">{% include 'shared/simc_reference_rank_resource.html' with name=entry.apl short=entry.labels.apl detail_url=entry.resource_links.apl preview_url=entry.preview_links.apl label='APL' %}</td>
         <td class="simc-rank-dps">
             <div class="rank-output">
                 <span class="rank-meter" aria-hidden="true"><i style="width:{{ entry.relative_dps|default:'0' }}%"></i></span>

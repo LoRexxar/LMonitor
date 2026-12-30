@@ -4,7 +4,7 @@ from math import hypot
 
 from django.core import signing
 from django.core.paginator import Paginator
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError
 from django.shortcuts import get_object_or_404, redirect, render
@@ -14,7 +14,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 
 from botend.dashboard.permissions import DashboardPermissionRequiredMixin, effective_dashboard_permissions, permission_catalog
-from botend.models import ReferenceScheme, SchemeTrial, SimcApl, SimulationRun
+from botend.models import ReferenceScheme, SchemeScene, SchemeTrial, SimcApl, SimulationRun
 from botend.services import simc_schemes as service
 from botend.services.simc_scheme_publication import decide
 from botend.services.simc_heavy_job_lock import SimcHeavyJobLockBusy, acquire_simc_heavy_job_lock
@@ -141,7 +141,7 @@ class SchemeView(DashboardPermissionRequiredMixin, View):
         status = 200
         try:
             if scheme:
-                slots = scheme.slots.select_related('current__apl', 'scene').order_by('scene__display_order', 'pk')
+                slots = scheme.slots.select_related('current__apl', 'current__talent', 'current__scheme_trial__version', 'scene').order_by('scene__display_order', 'pk')
                 slot = get_object_or_404(slots, pk=request.GET['slot']) if request.GET.get('slot') else slots.first()
                 ctx.update(slots=slots, scenes=scene_options(config, scheme),
                            **editor(slot, post, request.GET.get('reuse')))
@@ -178,8 +178,12 @@ class SchemeView(DashboardPermissionRequiredMixin, View):
                     schemes = schemes.filter(Q(title__icontains=query) | Q(slots__current__talent__name__icontains=query)
                         | Q(slots__current__profile__name__icontains=query)
                         | Q(slots__current__apl__name__icontains=query)).distinct()
-                schemes = schemes.prefetch_related('slots__scene', 'slots__current__talent',
-                    'slots__current__profile', 'slots__current__apl').order_by('-pk')
+                slots = SchemeScene.objects.select_related(
+                    'scene', 'current__talent', 'current__profile', 'current__apl', 'current__scheme_trial__version'
+                ).only('scheme_id', 'scene__name', 'current__talent__name', 'current__talent__hero_talent_names',
+                       'current__profile__name', 'current__apl__name', 'current__apl__source', 'current__dps',
+                       'current__snapshot', 'current__scheme_trial__imported', 'current__scheme_trial__version__number')
+                schemes = schemes.prefetch_related(Prefetch('slots', queryset=slots)).order_by('-pk')
                 ctx.update(scenes=scene_options(config), query=query,
                            schemes=Paginator(schemes, 16).get_page(request.GET.get('page')))
             else:

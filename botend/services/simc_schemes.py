@@ -17,6 +17,7 @@ from .simc_reference_rankings import _read_queryset
 from .simc_apl.publish import content_hash
 from .simc_apl.validation import validate_payload
 from .simc_release_71601 import actions
+from .simc_scenario_display import scheme_apl_name
 from .simc_trinket34 import require
 
 tasks = sim.tasks
@@ -166,7 +167,7 @@ def submit(slot, user, data):
     diagnostics = validate_engine(config, plan, code)
     require(scenes.identity(config, engine['agent']) == engine, '节点身份变化')
     apl, _ = SimcApl.objects.get_or_create(active_unique_key=f'system:global:scheme:{version.pk}',
-        defaults=dict(name=f'{slot.scheme.title} · {slot.scene.name} · 第{version.number}版'[:120],
+        defaults=dict(name=scheme_apl_name(hero(talent), inputs['simulation_params']['desired_targets'], version.number),
             source=SimcApl.SOURCE_PTR_RESULT if config.use_ptr else 'retail_result', spec=source.spec,
             class_name=source.class_name, content=content, is_system=True, is_selectable=False,
             sync_version=engine['revision'], validation_revision=engine['revision'],
