@@ -310,6 +310,15 @@
         .simc-apl-table .simc-apl-actions-col { width: 19%; }
         .simc-apl-name { color: #0f172a; font-weight: 800; line-height: 1.4; overflow-wrap: anywhere; }
         .simc-apl-scope-value { color: #0f172a; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: .76rem; font-weight: 700; overflow-wrap: anywhere; }
+        #simc-profile-filters :is(input,select) { min-height:40px; max-width:100%; padding:.5rem; border:1px solid #90a4c066; border-radius:.65rem; }
+        #simc-wb-profile-list [data-profile-row-action] { min-width:30px; min-height:34px; }
+        @media(max-width:700px) {
+            #simc-profile-filters :is(input,select) { flex:1 1 40%; min-width:0; }
+            #simc-profile-filters input { flex-basis:100%; }
+            #simc-wb-profile-list [data-profile-row-action] { min-width:38px; min-height:42px; }
+            #simc-wb-profile-list td { white-space:normal; overflow-wrap:anywhere; max-width:none; }
+            #simc-wb-profile-pagination > div { flex-wrap:wrap; }
+        }
         .apl-shelf { margin: .55rem 0; border: 1px solid #8594b53d; border-radius: .85rem; }
         .apl-shelf summary { padding: .72rem .85rem; font-size: .88rem; font-weight: 650; cursor: pointer; }
         .apl-shelf summary span { float:right; font-weight: 500; opacity:.8; }
@@ -590,7 +599,7 @@
     <script src="{% static 'shared/js/wow-item-tooltip.js' %}?v=20261117_preview_hover" defer></script>
     <script src="{% static 'portal/js/talent_tree_thumbnail.js' %}?v=tooltip-20261225" defer></script>
 <script src="{% static 'dashboard/js/simc_skill_query.js' %}?v=20261210_ptr_names" defer></script>
-<script src="{% static 'dashboard/js/main.js' %}?v=planner12" defer></script>
+<script src="{% static 'dashboard/js/main.js' %}?v=gear31" defer></script>
     {% if 'content.class-guides' in dashboard_permissions or 'tools.wow-localization' in dashboard_permissions %}
     <link rel="stylesheet" href="{% static 'dashboard/css/class_guides.css' %}?v=20260908_shared_localization">
     <script src="{% static 'dashboard/js/guide_management.js' %}?v=20260909_tag_disclaimers" defer></script>
@@ -1613,24 +1622,36 @@
                                 <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
                                     <div>
                                         <h3 class="text-xl font-bold text-gray-900">SimC 配置管理</h3>
-                                        <p class="text-sm text-gray-500 mt-1">统一查看个人配置与迁移后的 SimC 系统默认玩家；系统配置只读，由上游同步维护。</p>
+                                        <p class="text-sm text-gray-500 mt-1">按版本和来源查看装备配置。同名配置保留独立编号。</p>
                                     </div>
-                                    <div class="flex items-center gap-2">
+                                    <div class="flex flex-wrap items-center gap-2">
                                         <a href="{% url 'portal_gear_builder' %}" target="_blank" rel="noopener noreferrer" id="simc-wb-open-gear-builder" class="inline-flex items-center rounded-lg border border-violet-200 bg-violet-50 px-3 py-1.5 text-sm font-medium text-violet-700 transition hover:border-violet-400 hover:bg-violet-100" title="打开职业配装器并生成 SimC 装备 Profile">
                                             <i class="fas fa-shield-alt mr-1"></i>职业配装器
                                         </a>
                                         <button type="button" id="simc-wb-profile-add" data-profile-form-action="create" class="px-3 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-blue-700 text-white">
                                             <i class="fas fa-plus mr-1"></i>新增配置
                                         </button>
-                                        <select id="simc-wb-profile-spec-filter" class="px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
-                                            <option value="">全部专精</option>
-                                        </select>
+
                                         <button type="button" id="simc-wb-profile-refresh" class="px-3 py-1.5 text-sm rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700">
                                             <i class="fas fa-sync-alt mr-1"></i>刷新
                                         </button>
                                     </div>
                                 </div>
-                                <!-- Hidden source cloned into the unified dialog by main.js. -->
+
+                                <div id="simc-profile-filters" class="flex flex-wrap items-center gap-2 mb-3 text-sm">
+                                    <input type="search" id="simc-profile-query" placeholder="配置名或 #编号" aria-label="搜索配置" class="min-w-0 flex-1 basis-40">
+                                    <select aria-label="游戏版本" id="simc-profile-branch"><option value="">全部版本</option><option value="live">正式服</option><option value="ptr">PTR</option></select>
+                                    <select aria-label="配置来源" id="simc-profile-origin"><option value="">全部来源</option><option value="mine">个人</option><option value="simc_upstream">SimC 上游</option><option value="wcl">WCL</option><option value="ptr_prepared">PTR 预设</option><option value="managed">仅管理</option></select>
+                                    <select aria-label="专精" id="simc-wb-profile-spec-filter" class="px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                                            <option value="">全部专精</option>
+                                        </select>
+                                    <button type="button" id="simc-profile-clear" class="p-2 text-blue-700">清除</button>
+                                </div>
+                                <div class="flex flex-wrap items-center justify-between gap-2 mb-3 text-sm">
+                                    <span id="simc-profile-count" aria-live="polite"></span>
+                                    <button id="simc-profile-expand" type="button" aria-expanded="false" class="text-blue-700 underline py-1" hidden></button>
+                                </div>
+<!-- Hidden source cloned into the unified dialog by main.js. -->
                                 <div id="simc-wb-profile-form-source" class="simc-profile-form hidden space-y-4">
                                     <div class="rounded-xl bg-slate-900 border border-slate-700 p-4 text-white">
                                         <div><h4 class="simc-wb-form-title text-lg font-bold">新增配置</h4><p class="mt-1 text-xs leading-5 text-blue-100">选择一种玩家来源；只填写当前来源对应的信息，执行时由 Composer 动态组装。</p></div>

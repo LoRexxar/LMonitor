@@ -513,6 +513,33 @@ class SimcProfileResourceListTests(TestCase):
         self.client = Client()
         self.client.force_login(self.user)
 
+    def test_profile_summary_separates_audit_visibility_from_picker_scope(self):
+        self.user.dashboard_user_groups.create(name='配置测试', permission_codes=['simc.workflow'])
+        common = dict(name='同名', class_name='deathknight', spec='blood', version='12.1',
+                      player_config_mode='manual_equipment', player_equipment='deathknight="Blood"')
+        mine = SimcProfile.objects.create(user_id=self.user.pk, **common)
+        foreign = SimcProfile.objects.create(user_id=self.other_user.pk, **common)
+        shared = SimcProfile.objects.create(source=SimcProfile.SOURCE_SIMC_UPSTREAM, user_id=None,
+                                            use_ptr=True, profile_set='MID2', **common)
+        url = '/api/simc-profile/?view=summary&spec=deathknight_blood'
+        rows = {row['id']: row for row in self.client.get(url).json()['data']}
+        self.assertNotIn(foreign.pk, rows)
+        self.assertTrue(rows[mine.pk]['can_match'])
+        self.assertEqual(rows[mine.pk]['canonical_spec'], 'deathknight_blood')
+        self.assertEqual(rows[shared.pk]['profile_set'], 'MID2')
+        self.assertTrue(rows[shared.pk]['use_ptr'])
+        self.assertTrue(rows[shared.pk]['can_match'])
+        self.assertNotIn('player_equipment', rows[mine.pk])
+        legacy = {row['id']: row for row in self.client.get('/api/simc-profile/').json()['data']}
+        self.assertNotIn(foreign.pk, legacy)
+        self.assertNotIn('can_match', legacy[mine.pk])
+        self.assertEqual(legacy[mine.pk]['player_equipment'], mine.player_equipment)
+        self.user.is_staff = True
+        self.user.save(update_fields=['is_staff'])
+        audit = {row['id']: row for row in self.client.get(url).json()['data']}
+        self.assertFalse(audit[foreign.pk]['can_match'])
+        self.assertTrue(audit[mine.pk]['can_match'])
+
     def test_profile_api_exposes_active_retail_and_ptr_talent_simulator_versions(self):
         WowTalentVersion.objects.create(
             key='retail-profile-link', branch='retail', major_version='12.0.7',

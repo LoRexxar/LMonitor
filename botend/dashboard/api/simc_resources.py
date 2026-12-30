@@ -967,7 +967,7 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
                     profiles = profiles.only(
                         'user_id', 'name', 'spec', 'class_name', 'version', 'use_ptr',
                         'player_config_mode', 'battlenet_region', 'battlenet_realm',
-                        'battlenet_character', 'is_active', 'source', 'sync_version', 'system_key',
+                        'battlenet_character', 'is_active', 'source', 'sync_version', 'system_key', 'profile_set',
                     ).annotate(equipment_length=Length('player_equipment'))
 
                 profile_list = []
@@ -998,6 +998,10 @@ class SimcProfileAPIView(DashboardPermissionRequiredMixin, View):
                     }
                     if summary:
                         row['has_player_equipment'] = has_equipment
+                        row['profile_set'] = profile.profile_set if is_system else ''
+                        row['is_mine'] = profile.user_id == request.user.pk
+                        row['can_match'] = row['is_mine'] or (
+                            profile.user_id is None and profile.source in SimcProfile.VISIBLE_SYSTEM_PRESET_SOURCES)
                     else:
                         player_equipment = profile.player_equipment or ''
                         row.update({

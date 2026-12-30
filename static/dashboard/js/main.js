@@ -1952,17 +1952,7 @@ function simcProfileSortValue(row, key) {
     if (key === 'name') return String(row.name || '');
     if (key === 'spec') return String(row.spec_label || row.spec || '');
     if (key === 'status') return row.is_active ? 1 : 0;
-    if (key === 'source') {
-        if (row.is_system === true) return `系统默认配置 ${row.version || ''} ${row.sync_version || ''}`;
-        const labels = {
-            manual_equipment: '手动配置',
-            attribute_only: '冻结玩家基线 + 绿字覆盖',
-            wcl: 'Warcraft Logs',
-            battlenet: 'Battle.net',
-        };
-        const mode = row.player_config_mode || 'battlenet';
-        return `${labels[mode] || mode} ${row.battlenet_region || ''} ${row.battlenet_realm || ''} ${row.battlenet_character || ''}`;
-    }
+    if (key === 'source') return profileSourceLabel(row);
     return '';
 }
 
@@ -2004,6 +1994,54 @@ function simcProfileMatchesSpecFilter(row, requestedFilter) {
     return String(row.canonical_spec || '').trim().toLowerCase() === filter;
 }
 
+function profileOrigin(row) {
+    if (row.can_match === false) return 'managed';
+    return row.is_system ? row.source : 'mine';
+}
+
+function profileSourceLabel(row) {
+    const source = {
+        mine: '个人', simc_upstream: 'SimC 上游', wcl: 'WCL', ptr_prepared: '预设', managed: '仅管理',
+    }[profileOrigin(row)] || '系统';
+    const mode = { manual_equipment: '手动配置', attribute_only: '属性覆盖', battlenet: 'Battle.net' };
+    const detail = row.is_system ? row.profile_set : mode[row.player_config_mode];
+    const missing = row.player_config_mode === 'attribute_only' && !row.has_player_equipment;
+    return [row.use_ptr ? 'PTR' : '正式服', source, detail, missing && '历史配置缺少基线'].filter(Boolean).join(' · ');
+}
+
+function profileQueryMatches(id, text, query) {
+    return /^#\d+$/.test(query) ? query === '#' + id : text.toLowerCase().includes(query);
+}
+
+// 每个专精和分支各保留一份系统和个人配置。个人优先展示命名配置，临时导入仍能按编号找回。
+function primaryProfileIds(rows) {
+    const picks = new Map();
+    const transient = row => !row.is_system && /^本次(?:默认配置| SimC 导入| Battle\.net)\s*·/.test(row.name);
+    for (const row of rows) {
+        if (!simcProfileIsSelectable(row)) continue;
+        const key = [row.canonical_spec || row.spec, row.use_ptr, row.is_system].join(':');
+        const prior = picks.get(key);
+        if (!prior || (transient(prior) && !transient(row))) picks.set(key, row);
+    }
+    return new Set(Array.from(picks.values(), row => row.id));
+}
+
+function profileControls() {
+    const field = key => document.getElementById('simc-profile-' + key);
+    return {
+        query: field('query'), branch: field('branch'), origin: field('origin'), expand: field('expand'),
+        clear: field('clear'), count: field('count'), spec: document.getElementById('simc-wb-profile-spec-filter'),
+    };
+}
+
+function resetProfileFilters(id) {
+    const { query, branch, origin, expand, spec } = profileControls();
+    query.value = id ? '#' + id : '';
+    branch.value = origin.value = spec.value = simcWbProfileSpecFilter = '';
+    expand.setAttribute('aria-expanded', 'false');
+    loadSimcWorkbenchProfiles(1);
+}
+
 function loadSimcWorkbenchProfiles(page) {
     page = page || 1;
     simcWbProfilePage = page;
@@ -2035,71 +2073,85 @@ function loadSimcWorkbenchProfiles(page) {
             retail: String(data.talent_versions?.retail || ''),
             ptr: String(data.talent_versions?.ptr || ''),
         };
-        let rows = data.data || [];
+        const { query, branch, origin, expand, clear, count } = profileControls();
+        const renderPage = page => {
+            const needle = query.value.trim().toLowerCase();
+            let rows = data.data.filter(row =>
+                simcProfileMatchesSpecFilter(row, requestedFilter)
+                && (!branch.value || (row.use_ptr ? 'ptr' : 'live') === branch.value)
+                && (!origin.value || profileOrigin(row) === origin.value)
+                && profileQueryMatches(row.id, [row.name, profileSourceLabel(row), row.spec_label, row.canonical_spec].join(' '), needle));
+            const total = rows.length;
+            const primary = primaryProfileIds(rows);
+            const compact = primary.size > 0 && primary.size < total && !needle && !origin.value;
+            const expanded = expand.getAttribute('aria-expanded') === 'true';
+            expand.hidden = !compact;
+            expand.textContent = expanded ? '收起备选' : '显示更多配置（' + (total - primary.size) + '）';
+            if (compact && !expanded) rows = rows.filter(row => primary.has(row.id));
+            count.textContent = '匹配 ' + total + ' 条 · 展示 ' + rows.length + ' 条';
+            rows = sortSimcProfileRows(rows, requestedSort);
+            simcWbProfileTotalPages = Math.max(1, Math.ceil(rows.length / 20));
+            simcWbProfilePage = Math.min(page, simcWbProfileTotalPages);
+            const startIdx = (simcWbProfilePage - 1) * 20;
+            const endIdx = startIdx + 20;
+            const pageRows = rows.slice(startIdx, endIdx);
 
-        // Client-side spec filtering. System profiles use class_spec while user
-        // profiles use the Dashboard canonical spec key, so compare normalized pairs.
-        if (requestedFilter) {
-            rows = rows.filter(row => simcProfileMatchesSpecFilter(row, requestedFilter));
-        }
-        rows = sortSimcProfileRows(rows, requestedSort);
+            if (!pageRows.length) {
+                tbody.innerHTML = '<tr><td colspan="6" class="text-center py-6 text-gray-400">暂无配置</td></tr>';
+                renderSimcWbPagination('simc-wb-profile-pagination', simcWbProfilePage, simcWbProfileTotalPages, renderPage);
+                return;
+            }
 
-        // Client-side pagination
-        const total = rows.length;
-        simcWbProfileTotalPages = Math.max(1, Math.ceil(total / 20));
-        const startIdx = (requestedPage - 1) * 20;
-        const endIdx = startIdx + 20;
-        const pageRows = rows.slice(startIdx, endIdx);
+            tbody.innerHTML = pageRows.map(row => {
+                const id = row.id || 0;
+                const name = escapeHtml(row.name || '-');
+                const spec = row.spec || '';
+                const specLabel = row.spec_label || spec;
+                const mode = row.player_config_mode || 'battlenet';
+                const isSystem = row.is_system === true;
+                const equipmentLineCount = Number(row.equipment_line_count || 0);
+                const hasEquipment = row.has_player_equipment ?? Boolean(row.player_equipment);
+                const equipmentLabel = equipmentLineCount ? ` · ${equipmentLineCount} 行` : '';
+                const versionLabel = row.version ? ` · 版本 ${row.version}` : '';
+                const syncLabel = row.sync_version ? ` · 同步 ${row.sync_version}` : '';
+                const sourceText = isSystem
+                    ? `${profileSourceLabel(row)}${versionLabel}${syncLabel}${equipmentLabel}`
+                    : mode === 'manual_equipment'
+                        ? ('手动配置' + equipmentLabel)
+                        : mode === 'attribute_only'
+                            ? ('冻结玩家基线 + 绿字覆盖' + (hasEquipment ? equipmentLabel : '（历史配置缺少基线）'))
+                            : ('Battle.net ' + [row.battlenet_region, row.battlenet_realm, row.battlenet_character].filter(Boolean).join('/'));
+                const sourceTitle = escapeHtml(isSystem ? sourceText : profileSourceLabel(row)+' · '+sourceText);
+                const statusText = row.is_ptr_reference ? '仅资料 · 不可模拟' : (row.is_active ? '生效中' : '未生效');
+                const statusClass = row.is_active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500';
+                const managementActions = `${!simcProfileIsSelectable(row) ? '' : `<button class="text-violet-600 hover:text-violet-800 text-xs" data-profile-row-action="simulate" data-profile-id="${id}" data-profile-spec="${escapeHtml(row.canonical_spec || '')}" title="立即模拟"><i class="fas fa-play"></i></button>`}
+                    <button class="text-slate-600 hover:text-slate-900 text-xs" data-profile-row-action="view" data-profile-id="${id}" title="查看详情"><i class="fas fa-eye"></i></button>
+                    ${row.is_ptr_reference ? '' : `<button class="text-emerald-600 hover:text-emerald-800 text-xs" data-profile-row-action="copy" data-profile-id="${id}" title="复制"><i class="fas fa-copy"></i></button>`}
+                    ${row.can_edit ? `<button class="text-blue-600 hover:text-blue-800 text-xs" data-profile-row-action="edit" data-profile-id="${id}" title="编辑"><i class="fas fa-edit"></i></button>` : ''}
+                    ${row.can_delete ? `<button class="text-red-600 hover:text-red-800 text-xs" data-profile-row-action="delete" data-profile-id="${id}" title="删除"><i class="fas fa-trash-alt"></i></button>` : ''}`;
+                return `<tr class="hover:bg-gray-50 border-b border-gray-100">
+                    <td class="px-3 py-3 text-center text-gray-500 text-xs font-mono">#${id}</td>
+                    <td class="px-3 py-3 text-sm font-medium text-gray-900 max-w-[200px] truncate" title="${name}">${name}</td>
+                    <td class="px-3 py-3 text-center">${renderSpecBadgeHtml(spec, specLabel, { spec_icon_url: row.spec_icon_url, class_color: row.class_color })}</td>
+                    <td class="px-3 py-3 text-xs text-gray-500 max-w-[220px] truncate" title="${sourceTitle}">${escapeHtml(profileSourceLabel(row))}</td>
+                    <td class="px-3 py-3 text-center"><span class="rounded-full px-2 py-1 text-xs ${statusClass}">${statusText}</span></td>
+                    <td class="px-3 py-3 text-center">
+                        <div class="flex items-center justify-center gap-1 flex-wrap">
+                            ${managementActions}
+                        </div>
+                    </td>
+                </tr>`;
+            }).join('');
 
-        if (!pageRows.length) {
-            tbody.innerHTML = '<tr><td colspan="6" class="text-center py-6 text-gray-400">暂无配置</td></tr>';
-            renderSimcWbPagination('simc-wb-profile-pagination', simcWbProfilePage, simcWbProfileTotalPages, loadSimcWorkbenchProfiles);
-            return;
-        }
-
-        tbody.innerHTML = pageRows.map((row, idx) => {
-            const id = row.id || 0;
-            const name = escapeHtml(row.name || '-');
-            const spec = row.spec || '';
-            const specLabel = row.spec_label || spec;
-            const mode = row.player_config_mode || 'battlenet';
-            const isSystem = row.is_system === true;
-            const equipmentLineCount = Number(row.equipment_line_count || 0);
-            const hasEquipment = row.has_player_equipment ?? Boolean(row.player_equipment);
-            const equipmentLabel = equipmentLineCount ? ` · ${equipmentLineCount} 行` : '';
-            const versionLabel = row.version ? ` · 版本 ${row.version}` : '';
-            const syncLabel = row.sync_version ? ` · 同步 ${row.sync_version}` : '';
-            const sourceText = isSystem
-                ? `系统默认配置${versionLabel}${syncLabel}${equipmentLabel}`
-                : mode === 'manual_equipment'
-                    ? ('手动配置' + equipmentLabel)
-                    : mode === 'attribute_only'
-                        ? ('冻结玩家基线 + 绿字覆盖' + (hasEquipment ? equipmentLabel : '（历史配置缺少基线）'))
-                        : ('Battle.net ' + [row.battlenet_region, row.battlenet_realm, row.battlenet_character].filter(Boolean).join('/'));
-            const sourceTitle = escapeHtml(sourceText || '-');
-            const statusText = row.is_ptr_reference ? '仅资料 · 不可模拟' : (row.is_active ? '生效中' : '未生效');
-            const statusClass = row.is_active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500';
-            const offset = startIdx + idx + 1;
-            const managementActions = `${row.is_ptr_reference ? '' : `<button class="text-violet-600 hover:text-violet-800 text-xs" data-profile-row-action="simulate" data-profile-id="${id}" data-profile-spec="${escapeHtml(row.canonical_spec || '')}" title="立即模拟"><i class="fas fa-play"></i></button>`}
-                <button class="text-slate-600 hover:text-slate-900 text-xs" data-profile-row-action="view" data-profile-id="${id}" title="查看详情"><i class="fas fa-eye"></i></button>
-                ${row.is_ptr_reference ? '' : `<button class="text-emerald-600 hover:text-emerald-800 text-xs" data-profile-row-action="copy" data-profile-id="${id}" title="复制"><i class="fas fa-copy"></i></button>`}
-                ${row.can_edit ? `<button class="text-blue-600 hover:text-blue-800 text-xs" data-profile-row-action="edit" data-profile-id="${id}" title="编辑"><i class="fas fa-edit"></i></button>` : ''}
-                ${row.can_delete ? `<button class="text-red-600 hover:text-red-800 text-xs" data-profile-row-action="delete" data-profile-id="${id}" title="删除"><i class="fas fa-trash-alt"></i></button>` : ''}`;
-            return `<tr class="hover:bg-gray-50 border-b border-gray-100">
-                <td class="px-3 py-3 text-center text-gray-500 text-xs">${offset}</td>
-                <td class="px-3 py-3 text-sm font-medium text-gray-900 max-w-[200px] truncate" title="${name}">${name}</td>
-                <td class="px-3 py-3 text-center">${renderSpecBadgeHtml(spec, specLabel, { spec_icon_url: row.spec_icon_url, class_color: row.class_color })}</td>
-                <td class="px-3 py-3 text-xs text-gray-500 max-w-[220px] truncate" title="${sourceTitle}">${sourceTitle}</td>
-                <td class="px-3 py-3 text-center"><span class="rounded-full px-2 py-1 text-xs ${statusClass}">${statusText}</span></td>
-                <td class="px-3 py-3 text-center">
-                    <div class="flex items-center justify-center gap-1 flex-wrap">
-                        ${managementActions}
-                    </div>
-                </td>
-            </tr>`;
-        }).join('');
-
-        renderSimcWbPagination('simc-wb-profile-pagination', simcWbProfilePage, simcWbProfileTotalPages, loadSimcWorkbenchProfiles);
+            renderSimcWbPagination('simc-wb-profile-pagination', simcWbProfilePage, simcWbProfileTotalPages, renderPage);
+        };
+        query.oninput = branch.onchange = origin.onchange = () => renderPage(1);
+        expand.onclick = () => {
+            expand.setAttribute('aria-expanded', String(expand.getAttribute('aria-expanded') !== 'true'));
+            renderPage(1);
+        };
+        clear.onclick = () => resetProfileFilters();
+        renderPage(requestedPage);
     }).catch(error => {
         if (error.name === 'AbortError') return;
         if (requestSerial !== simcWbProfileListRequestSerial || requestedPage !== simcWbProfilePage || requestedFilter !== simcWbProfileSpecFilter) return;
@@ -2244,7 +2296,7 @@ async function simcWbCopyProfile(id) {
         const payload = await response.json();
         if (!response.ok || !payload.success) throw new Error(payload.error || '复制配置失败');
         showMessage(`已复制为“${payload.data?.name || '配置副本'}”`, 'success');
-        await loadSimcWorkbenchProfiles(simcWbProfilePage);
+        resetProfileFilters(payload.data?.id);
     } catch (error) {
         showMessage(String(error.message || error), 'error');
     }
@@ -2834,8 +2886,9 @@ async function simcWbSaveProfile() {
         const data = await resp.json();
         if (data.success) {
             showMessage(simcWbProfileFormMode === 'edit' ? '配置已更新' : '配置已创建', 'success');
+            const savedId = data.data?.id || simcWbProfileFormEditId;
             simcWbCloseProfileForm();
-            loadSimcWorkbenchProfiles(simcWbProfilePage);
+            resetProfileFilters(savedId);
         } else {
             showMessage('保存失败: ' + (data.message || data.error || '未知错误'), 'error');
         }
@@ -3915,7 +3968,47 @@ async function simcWbFetchProfilesForWorkbench(signal = undefined, spec = '') {
 }
 
 function simcProfileIsSelectable(profile) {
-    return profile.is_active === true && !profile.is_ptr_reference;
+    return profile.is_active === true && !profile.is_ptr_reference && profile.can_match !== false;
+}
+
+function refreshProfileChoices() {
+    const select = document.getElementById('simc-sim-profile-select');
+    const more = document.getElementById('simc-profile-more');
+    const search = document.getElementById('simc-choice-query');
+    if (!more || !select) return;
+    const filters = document.getElementById('simc-choice-filters');
+    const expanded = more.getAttribute('aria-expanded') === 'true';
+    const query = expanded ? search.value.trim().toLowerCase() : '';
+    const branch = document.getElementById('simc-choice-branch');
+    const origin = document.getElementById('simc-choice-origin');
+    let extra = 0, hits = 0;
+    for (const option of select.options) {
+        if (!option.dataset.spec) continue;
+        const match = profileQueryMatches(option.value, option.text, query)
+            && (!branch.value || option.dataset.ptr === branch.value)
+            && (!origin.value || option.dataset.origin === origin.value);
+        if (match) hits++;
+        if (!option.selected && !option.dataset.primary) extra++;
+        option.hidden = !option.selected && (expanded ? !match : !option.dataset.primary);
+    }
+    for (const group of select.querySelectorAll('optgroup')) {
+        group.hidden = Array.from(group.children).every(option => option.hidden);
+    }
+    more.hidden = !expanded && select.options.length < 2;
+    more.textContent = expanded ? '收起' : (extra ? '显示更多配置（' + extra + '）' : '筛选配置');
+    filters.hidden = !expanded || more.hidden;
+    document.getElementById('simc-choice-count').textContent = hits ? '匹配 ' + hits + ' 条' : '无匹配，保留当前选择';
+    search.oninput = branch.onchange = origin.onchange = refreshProfileChoices;
+    const reset = () => {
+        search.value = branch.value = origin.value = '';
+        refreshProfileChoices();
+    };
+    document.getElementById('simc-choice-reset').onclick = reset;
+    more.onclick = () => {
+        more.setAttribute('aria-expanded', String(!expanded));
+        reset();
+        if (!expanded) search.focus();
+    };
 }
 
 async function loadSimcSimProfileSelect(preferredId = 0, control = null) {
@@ -3930,21 +4023,37 @@ async function loadSimcSimProfileSelect(preferredId = 0, control = null) {
         const matchingProfiles = profiles.filter(profile => (
             canonicalSpec && simcProfileIsSelectable(profile) && simcProfileMatchesSpecFilter(profile, canonicalSpec)
         ));
-        const defaultSystemProfile = matchingProfiles.find(profile => profile.is_system === true && !profile.use_ptr && profile.source !== 'ptr_prepared') || null;
-        const fallbackDefaultOption = defaultSystemProfile ? '' : '<option value="default">系统默认配置</option>';
-        select.innerHTML = fallbackDefaultOption + matchingProfiles.map(profile => {
-            const prepared = profile.source === 'ptr_prepared';
-            const label = profile.is_system === true && !profile.use_ptr && !prepared
-                ? `系统默认配置 · ${profile.name || `Profile #${profile.id}`}`
-                : (profile.name || `Profile #${profile.id}`);
-            return `<option value="${Number(profile.id) || ''}" data-spec="${escapeHtml(canonicalSpec)}" data-ptr="${profile.use_ptr ? 1 : 0}"${prepared ? ' data-prepared="1"' : ''}>${profile.use_ptr ? '【PTR】' : '正式服 · '}${escapeHtml(label)} (${escapeHtml(profile.spec_label || profile.spec || '-')})</option>`;
-        }).join('');
+        const retail = matchingProfiles.filter(row => row.is_system && !row.use_ptr && row.source !== 'ptr_prepared');
+        const defaults = retail.filter(row => row.source === 'simc_upstream' && row.spec === canonicalSpec);
+        const defaultId = defaults.length === 1 ? defaults[0].id : null;
+        const primary = primaryProfileIds(matchingProfiles);
+        select.innerHTML = retail.length ? '' : '<option value="default">使用专精默认配置</option>';
+        const groups = new Map();
+        for (const profile of matchingProfiles) {
+            const source = profileSourceLabel(profile);
+            if (!groups.has(source)) {
+                const group = document.createElement('optgroup');
+                group.label = source;
+                groups.set(source, group);
+                select.append(group);
+            }
+            const isDefault = profile.id === defaultId;
+            const option = new Option((isDefault ? '默认 · ' : '') + source + ' · #' + profile.id + ' ' + profile.name, profile.id);
+            option.dataset.spec = canonicalSpec;
+            option.dataset.ptr = profile.use_ptr ? '1' : '0';
+            option.dataset.origin = profileOrigin(profile);
+            if (profile.source === 'ptr_prepared') option.dataset.prepared = '1';
+            if (isDefault || primary.has(profile.id)) option.dataset.primary = '1';
+            groups.get(source).append(option);
+        }
+        document.getElementById('simc-profile-more')?.setAttribute('aria-expanded', 'false');
         if (matchingProfiles.some(profile => String(profile.id) === previous)) {
             select.value = previous;
-        } else if (defaultSystemProfile) {
-            select.value = String(defaultSystemProfile.id);
+        } else if (retail.length) {
+            select.value = String(defaultId || retail[0].id);
         }
         select.disabled = matchingProfiles.length === 0;
+        refreshProfileChoices();
         if (select.value) await onSimcProfileSelect({ refreshCandidates: false });
     } catch (error) {
         if (error.name === 'AbortError' || !isCurrentSimcResourceControl(control)) return;
@@ -4067,6 +4176,7 @@ function refreshSimcSavedProfiles() {
 }
 
 async function onSimcProfileSelect({ refreshCandidates = true } = {}) {
+    refreshProfileChoices();
     const select = document.getElementById('simc-sim-profile-select');
     const option = select?.selectedOptions?.[0];
     const profileId = selectedSimcReferenceValue('#simc-sim-profile-select');

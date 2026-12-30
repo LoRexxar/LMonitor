@@ -64,7 +64,23 @@
                                                 <select id="simc-sim-spec" class="w-full p-2.5 border border-blue-200 rounded-xl bg-white">
                                                     <option value="">-- 请选择目标专精 --</option>
                                                 </select>
-                                                <select id="simc-sim-profile-select" class="w-full rounded-lg border p-2.5"><option value="default" selected>系统默认配置</option></select>
+                                                <div class="flex items-center justify-between gap-2 text-sm">
+                                                    <label for="simc-sim-profile-select" class="font-semibold">装备配置</label>
+                                                    <button type="button" id="simc-profile-more" aria-controls="simc-sim-profile-select" aria-expanded="false" hidden class="text-blue-700 underline">更多配置</button>
+                                                </div>
+                                                <div id="simc-choice-filters" hidden class="space-y-2 text-sm">
+                                                    <input type="search" id="simc-choice-query" placeholder="配置名或 #编号" aria-label="搜索可选装备" class="w-full rounded-lg border p-2">
+                                                    <div class="grid grid-cols-2 gap-2">
+                                                        <select id="simc-choice-branch" aria-label="筛选装备版本" class="min-w-0 rounded-lg border p-2">
+                                                            <option value="">全部版本</option><option value="0">正式服</option><option value="1">PTR</option>
+                                                        </select>
+                                                        <select id="simc-choice-origin" aria-label="筛选装备来源" class="min-w-0 rounded-lg border p-2">
+                                                            <option value="">全部来源</option><option value="mine">个人</option><option value="simc_upstream">SimC 上游</option><option value="wcl">WCL</option><option value="ptr_prepared">PTR 预设</option>
+                                                        </select>
+                                                    </div>
+                                                    <div class="flex items-center justify-between"><span id="simc-choice-count" aria-live="polite"></span><button type="button" id="simc-choice-reset" class="p-1 text-blue-700">清除筛选</button></div>
+                                                </div>
+                                                <select id="simc-sim-profile-select" class="w-full min-w-0 rounded-lg border p-2.5"><option value="default" selected>系统默认配置</option></select>
                                             </div>
                                         </div>
 
