@@ -18,7 +18,7 @@ from botend.services.simc_reference import ReferenceTimings, reference_catalog, 
 from botend.models import SimulationRun, SchemeTrial
 from botend.services.simc_reference_simulations import (
     ACTIVE, initialize_configs, is_public_combination,
-    scenario_for_snapshot, scenario_simulation_params,
+    scenario_simulation_params,
     validate_config, validate_settings,
 )
 from botend.services.simc_task_service import _compute_content_hash
@@ -109,12 +109,10 @@ class SimcReferenceRankingsView(DashboardPermissionRequiredMixin, View):
             if signature is not None:
                 if len(signature) != 64 or any(c not in '0123456789abcdef' for c in signature):
                     raise Http404('排行榜链接无效')
-                old = SimcReferenceSimulation.objects.filter(config_id=config.pk, signature=signature).only('id', 'scenario_id', 'snapshot').order_by('-pk').first()
-                if scene_id is None and old:
-                    scene_id = old.scenario_id
-                    if scene_id is None:
-                        legacy_scene = scenario_for_snapshot(config, old.snapshot)
-                        scene_id = legacy_scene.pk if legacy_scene else None
+                if scene_id is None:
+                    from botend.services.simc_reference_rankings import _read_queryset
+                    scene_id = _read_queryset(use_ptr=config.use_ptr).filter(
+                        config_id=config.pk, result__signature=signature).values_list('scenario_id', flat=True).first()
             from urllib.parse import urlencode
             params = {'settings': config.settings_id}
             if config.use_ptr:

@@ -1,7 +1,6 @@
 """方案试跑与公开资料之间的发布边界。"""
 from hashlib import file_digest
 
-from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Q
@@ -185,6 +184,5 @@ def switch(slot, user, trial_id, action, generation, reason, checked):
         require(visible(config).filter(result=row).exists()
                 and not visible(config).filter(result__scheme_trial__version__slot=slot).exclude(result=row).exists(),
                 '切换后未得到唯一可见的成绩，请检查授权、场景和节点')
-        transaction.on_commit(lambda: cache.delete('simc_ref_ver:' + ('ptr' if config.use_ptr else 'live')))
     SchemeEvent.objects.create(slot=slot, actor=user, previous=previous, trial=trial,
         action={'adopt':'采用', 'keep':'保留当前', 'rollback':'回退'}[action], reason=reason.strip())

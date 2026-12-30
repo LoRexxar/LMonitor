@@ -29,7 +29,9 @@ class SchemeSwitchTest(TestCase):
         self.assertEqual(SchemeTrial.objects.count(), 2)
         self.assertTrue(switch('apply', self.user, done['confirm'])['active'])
         from unittest.mock import patch
-        with patch('django.db.models.query.QuerySet.select_for_update', side_effect=AssertionError('只读命令不能加写锁')):
+        with (patch('django.db.models.query.QuerySet.select_for_update', side_effect=AssertionError('只读命令不能加写锁')),
+              patch('django.core.cache.cache.set', side_effect=AssertionError('不允许写缓存')),
+              patch('botend.services.simc_reference_cache._write_disk', side_effect=AssertionError('不允许写磁盘缓存'))):
             with CaptureQueriesContext(connection) as statements:
                 self.assertTrue(switch('preview', self.user)['active'])
                 self.assertTrue(switch('verify', self.user)['active'])

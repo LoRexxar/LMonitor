@@ -245,7 +245,7 @@ class TalentBuildCodeService:
     @classmethod
     def build_full_payload(cls, class_name='', spec_name='', talent_build_code='', talents_json=None,
                            talent_version=None, version_key='', usage=TalentVersionResolver.USAGE_PLAYER_TREE,
-                           *, validate_display=False):
+                           *, validate_display=False, metadata_provider=None):
         build_code = cls.extract_build_code(talent_build_code, talents_json)
         if not build_code and talents_json:
             build_code = cls.encode_build_code_from_nodes(talents_json, class_name=class_name, spec_name=spec_name, talent_version=talent_version, version_key=version_key, usage=usage)
@@ -258,7 +258,7 @@ class TalentBuildCodeService:
                 continue
             selected_nodes.append(dict(item))
 
-        provider = TalentMetadataProvider(talent_version=talent_version, version_key=version_key, usage=usage)
+        provider = metadata_provider or TalentMetadataProvider(talent_version=talent_version, version_key=version_key, usage=usage)
         full_nodes = provider.get_full_tree_nodes(class_name, spec_name)
 
         # --- build code decoding uses ALL nodes (all hero subtrees + hero_anchor) ---

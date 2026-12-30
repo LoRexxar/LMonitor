@@ -518,7 +518,34 @@ def portal_ranking_url(use_ptr, scenario=None, spec=None, scope='overall', highl
     return reverse('portal_simc_reference_rankings_entry') + ('?' + urlencode(query) if query else '')
 
 
-def portal_ranking_page_context(use_ptr=False, scenario_id=None, *, scope='overall', spec_key=None, highlight=None):
+def _scene_ranking_snapshot(settings, scene):
+    cohort = _scene_rows(settings, scene)
+    if cohort is None:
+        return None
+    params, rows = cohort
+    build = next((r.revision[2] for r in rows if r.recommended), '')
+    conditions = _scenario_conditions(params, build)
+    overall_rows = _hero_winners(rows)
+    overall_sorted = sorted(overall_rows, key=lambda item: (-item.dps, item.pk))
+    overall_entries = [
+        {**entry, '_id': [r.config.spec_key, r.profile_id, r.talent_id, r.apl_id, r.pk]}
+        for entry, r in zip(_ranked_entries(overall_rows), overall_sorted)
+    ]
+    rows_by_spec = {}
+    for row in rows:
+        rows_by_spec.setdefault(row.config.spec_key, []).append(row)
+    by_spec = {}
+    for sk, spec_rows in rows_by_spec.items():
+        spec_sorted = sorted(spec_rows, key=lambda item: (-item.dps, item.pk))
+        by_spec[sk] = [
+            {**entry, '_id': [r.config.spec_key, r.profile_id, r.talent_id, r.apl_id, r.pk]}
+            for entry, r in zip(_ranked_entries(spec_rows), spec_sorted)
+        ]
+    return {'params': params, 'conditions': conditions, 'overall': overall_entries, 'by_spec': by_spec}
+
+
+def portal_ranking_page_context(use_ptr=False, scenario_id=None, *, scope='overall', spec_key=None, highlight=None,
+                                cache_version=None):
     from django.urls import reverse
     from botend.models import SimcReferenceSimulationConfig
 
@@ -551,24 +578,56 @@ def portal_ranking_page_context(use_ptr=False, scenario_id=None, *, scope='overa
     if spec_key:
         query['spec'] = spec_key
     if scene:
-        cohort = _scene_rows(settings, scene)
-        if cohort is None:
-            raise Http404
-        params, rows = cohort
-        matches = [r for r in rows if highlight and (not spec_key or r.config.spec_key == spec_key)
-                   and (r.profile_id, r.talent_id, r.apl_id) == tuple(highlight[k] for k in ('profile','talent','apl'))]
-        anchor = matches[0] if len(matches) == 1 else None
-        ranked = _hero_winners(rows) if scope == 'overall' else [r for r in rows if r.config.spec_key == spec_key]
-        entries = _ranked_entries(ranked, anchor.pk if anchor else None)
-        current = next((entry for entry in entries if entry['is_current']), None)
-        if anchor and not current:
-            current = dict(_ranked_entries([anchor], anchor.pk)[0], rank=None)
-        if current and spec_key:
-            query.update(highlight)
-        build = next((r.revision[2] for r in rows if r.recommended), '')
-        board.update(entries=entries, current=current, empty_ranking=not entries, scenario_id=scene.pk,
-                     scenario_name=scene.name, targets=params['desired_targets'], duration=params['max_time'],
-                     iterations=params['iterations'], scenario_conditions=_scenario_conditions(params, build))
+        if cache_version:
+            from botend.services.simc_reference_cache import cache_digest, get_or_build_shared
+            digest = cache_digest('rank_scene_v1', 'ptr' if use_ptr else 'live', settings.pk, scene.pk, cache_version)
+            snap, _hit = get_or_build_shared(
+                'rank_scene', digest, lambda: _scene_ranking_snapshot(settings, scene), ttl=1800,
+            )
+            if snap is None:
+                raise Http404
+            params = snap['params']
+            target_triple = (
+                [highlight['profile'], highlight['talent'], highlight['apl']] if highlight else None
+            )
+            pool = snap['by_spec'].get(spec_key, []) if spec_key else [
+                e for lst in snap['by_spec'].values() for e in lst
+            ]
+            matches = [e for e in pool if target_triple and e['_id'][1:4] == target_triple]
+            anchor = matches[0] if len(matches) == 1 else None
+            anchor_pk = anchor['_id'][4] if anchor else None
+            raw_entries = snap['overall'] if scope == 'overall' else snap['by_spec'].get(spec_key, [])
+            entries = [
+                {**{k: v for k, v in e.items() if k != '_id'}, 'is_current': e['_id'][4] == anchor_pk}
+                for e in raw_entries
+            ]
+            current = next((entry for entry in entries if entry['is_current']), None)
+            if anchor and not current:
+                current = {**{k: v for k, v in anchor.items() if k != '_id'}, 'is_current': True, 'rank': None}
+            if current and spec_key:
+                query.update(highlight)
+            board.update(entries=entries, current=current, empty_ranking=not entries, scenario_id=scene.pk,
+                         scenario_name=scene.name, targets=params['desired_targets'], duration=params['max_time'],
+                         iterations=params['iterations'], scenario_conditions=snap['conditions'])
+        else:
+            cohort = _scene_rows(settings, scene)
+            if cohort is None:
+                raise Http404
+            params, rows = cohort
+            matches = [r for r in rows if highlight and (not spec_key or r.config.spec_key == spec_key)
+                       and (r.profile_id, r.talent_id, r.apl_id) == tuple(highlight[k] for k in ('profile','talent','apl'))]
+            anchor = matches[0] if len(matches) == 1 else None
+            ranked = _hero_winners(rows) if scope == 'overall' else [r for r in rows if r.config.spec_key == spec_key]
+            entries = _ranked_entries(ranked, anchor.pk if anchor else None)
+            current = next((entry for entry in entries if entry['is_current']), None)
+            if anchor and not current:
+                current = dict(_ranked_entries([anchor], anchor.pk)[0], rank=None)
+            if current and spec_key:
+                query.update(highlight)
+            build = next((r.revision[2] for r in rows if r.recommended), '')
+            board.update(entries=entries, current=current, empty_ranking=not entries, scenario_id=scene.pk,
+                         scenario_name=scene.name, targets=params['desired_targets'], duration=params['max_time'],
+                         iterations=params['iterations'], scenario_conditions=_scenario_conditions(params, build))
     board['module_reference_url'] = board['return_url'] = reverse('portal_simc_reference') + (
         '?' + urlencode(query) if query else '')
     return board

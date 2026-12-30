@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from botend.services.talent_source_retention import protect_sources
 import csv
+from functools import lru_cache
 import os
 from dataclasses import dataclass, field
 import re
@@ -101,6 +102,25 @@ def order_talent_choice_nodes(nodes, entry_order=None):
     return [node for _, node in sorted(enumerate(nodes or []), key=sort_key)]
 
 
+@lru_cache(maxsize=8)
+def _read_choice_entry_order_file(path, mtime_ns, size):
+    """Parse TraitNodeXTraitNodeEntry.csv once per unchanged file stat."""
+    result = {}
+    with open(path, encoding='utf-8-sig', newline='') as handle:
+        for row in csv.DictReader(handle):
+            raw_index = row.get('_Index')
+            try:
+                entry_id = int(row.get('TraitNodeEntryID') or 0)
+                entry_index = int(raw_index)
+            except (TypeError, ValueError):
+                continue
+            # `_Index` is zero-based.  In particular, a valid first
+            # choice entry is commonly recorded as 0 rather than 100.
+            if entry_id and raw_index not in (None, ''):
+                result[entry_id] = entry_index
+    return result
+
+
 @dataclass
 class TalentMetadataProvider:
     compile_display: bool = field(default=False, kw_only=True)
@@ -164,18 +184,8 @@ class TalentMetadataProvider:
         result = {}
         path = os.path.join(source_dir, 'TraitNodeXTraitNodeEntry.csv')
         try:
-            with open(path, encoding='utf-8-sig', newline='') as handle:
-                for row in csv.DictReader(handle):
-                    raw_index = row.get('_Index')
-                    try:
-                        entry_id = int(row.get('TraitNodeEntryID') or 0)
-                        entry_index = int(raw_index)
-                    except (TypeError, ValueError):
-                        continue
-                    # `_Index` is zero-based.  In particular, a valid first
-                    # choice entry is commonly recorded as 0 rather than 100.
-                    if entry_id and raw_index not in (None, ''):
-                        result[entry_id] = entry_index
+            st = os.stat(path)
+            result = _read_choice_entry_order_file(path, st.st_mtime_ns, st.st_size)
         except OSError:
             # Backfilled historical versions can legitimately lack a local dump.
             # In that case `order_talent_choice_nodes` preserves the DB order.

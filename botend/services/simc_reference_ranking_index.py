@@ -255,7 +255,7 @@ def refresh_talent_titles(*, talent_ids=None, config_ids=None):
         apply_talent_display_names(rows)
         for row in rows:
             count += entries.filter(talent_id=row.pk).exclude(talent_display_name=row.display_name).update(
-                talent_display_name=row.display_name)
+                talent_display_name=row.display_name, updated_at=timezone.now())
         return count
 
     for resource in resources.iterator(chunk_size=200):
@@ -374,6 +374,15 @@ def _publication_m2m(sender, instance, action, reverse, model, pk_set, **kwargs)
             ids = _ids(instance)
         instance._ranking_m2m_configs = ids
     elif action.startswith('post_'):
+        # 即使尚无成绩，公开目录项的增减也应使其他进程的资料页失效。
+        publications = SimcReferencePublication.objects
+        if reverse:
+            ids = getattr(instance, '_ranking_m2m_configs', set())
+            publications = publications.filter(Exists(Config.objects.filter(
+                pk__in=ids, use_ptr=OuterRef('use_ptr'), spec_key=OuterRef('spec_key'))))
+        else:
+            publications = publications.filter(pk=instance.pk)
+        publications.update(updated_at=timezone.now())
         invalidate_configs(getattr(instance, '_ranking_m2m_configs', set()))
 
 

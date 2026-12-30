@@ -16,6 +16,7 @@ from botend.services.simc_db_timing import StageTimings, measure_stage
 from botend.services.simc_player_config import (
     SUPPORTED_SIMC_SPEC_IDENTITIES, build_player_config_detail, canonical_simc_profile_key,
 )
+from botend.services.simc_reference_cache import cache_digest, get_or_build_shared
 from botend.services.simc_reference_display import equipment_display, reference_trees
 from botend.services.simc_apl.readable import display_symbols, readable_apl
 from botend.services.simc_reference_heroes import (
@@ -257,7 +258,7 @@ def _recommendation_caption(pick, spec_key):
     return ' · '.join([hero, *parts])
 
 
-def reference_context(params, *, timings=None):
+def reference_context(params, *, timings=None, use_cache=False):
     from botend.services.simc_reference_simulations import public_results
     def mark(stage):
         if timings is not None:
@@ -429,7 +430,7 @@ def reference_context(params, *, timings=None):
     talent_code = talent.talent if talent else ''
     tree_display = cached_displays.get(talent.id) if talent else None
     if tree_display is None and section == 'reference-talents':
-        tree_display = reference_trees(talent_code, spec, talent_version)
+        tree_display = reference_trees(talent_code, spec, talent_version, use_cache=use_cache)
     tree_display = tree_display or {'trees': []}
     if heroes['ids'] and not talent and not tree_hero_ids(tree_display) & heroes['ids']:
         talent_code = ''
@@ -449,12 +450,28 @@ def reference_context(params, *, timings=None):
         if managed:
             identity = pick['result__selection']['identity']
             apl_context = dict(game_build=identity['build'], simc_revision=identity['revision'])
-    apl_display = readable_apl(apl.content, display_symbols(
-        class_key, spec_key, talent_version, source=apl.content,
-        branch='ptr' if use_ptr else 'retail', **apl_context,
-    ), hero_id=heroes['apl_id'], hero_ids=[int(o['id']) for o in heroes['options']]) if (
-        section == 'reference-apl' and apl and apl.content
-    ) else {'groups': [], 'unsupported': [], 'count': 0}
+    if section == 'reference-apl' and apl and apl.content:
+        hero_option_ids = [int(o['id']) for o in heroes['options']]
+        def _build_apl_display():
+            return readable_apl(apl.content, display_symbols(
+                class_key, spec_key, talent_version, source=apl.content,
+                branch='ptr' if use_ptr else 'retail', **apl_context,
+            ), hero_id=heroes['apl_id'], hero_ids=hero_option_ids)
+        if use_cache:
+            tv_stamp = (
+                f"{talent_version.pk}:{talent_version.updated_at.timestamp()}"
+                if talent_version and talent_version.updated_at else str(getattr(talent_version, 'pk', ''))
+            )
+            apl_digest = cache_digest(
+                'apl_v1', 'ptr' if use_ptr else 'retail', class_key, spec_key, tv_stamp,
+                apl_context.get('game_build', ''), apl_context.get('simc_revision', ''),
+                heroes['apl_id'], ','.join(str(x) for x in hero_option_ids), apl.content,
+            )
+            apl_display, _hit = get_or_build_shared('apl', apl_digest, _build_apl_display, ttl=1800)
+        else:
+            apl_display = _build_apl_display()
+    else:
+        apl_display = {'groups': [], 'unsupported': [], 'count': 0}
     mark('apl')
     overrides = []
     if profile:

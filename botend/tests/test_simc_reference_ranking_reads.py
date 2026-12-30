@@ -189,3 +189,114 @@ class ReferenceRankingReadTests(TestCase):
             self.assertIsNone(ranking_entry())
             self.assertContains(self.client.get(reverse('portal_simc_reference_rankings_entry')), '暂无可展示的模拟结果')
         self.assertFalse(SimcReferenceRankingEntry.objects.exists())
+
+
+class SchemeRankingCacheTests(TestCase):
+    from .test_reference_schemes import SchemeTests as _fixture
+    setUp = _fixture.setUp
+    complete = _fixture.complete
+    trial = _fixture.trial
+    create = _fixture.create
+
+    def test_ranking_scene_cohort_cache_shared_across_highlights_roles_and_worker_recycles(self):
+        from tempfile import TemporaryDirectory
+        from django.core.cache import cache
+        from django.test import override_settings
+        from botend.services import simc_reference_rankings as rankings_svc
+
+        from . import legacy_reference
+        mocks = legacy_reference.legacy_projection(self)
+        anchor = self.other
+        self.profile, self.talent, self.apl = anchor.profile, anchor.talent, anchor.apl
+        alt_talent = type(self.talent).objects.get(pk=self.talent.pk)
+        alt_talent.pk = None
+        alt_talent.talent = 'C'+'A'*51+'B'
+        alt_talent.save()
+        self.config_publication = legacy_reference.index.SimcReferencePublication.objects.get(use_ptr=True)
+        self.config_publication.talents.add(alt_talent)
+        # 两条普通成绩按同一场景分组，测试不同高亮命中同一场景缓存。
+        alt = self.make(alt_talent, anchor.scenario)
+        self.complete(alt)
+        legacy_reference.index.refresh_configs()
+        for mock in mocks:
+            mock.stop()
+        self.create(anchor)
+        entry_url = reverse('portal_simc_reference_rankings_entry')
+        scenario_id = alt.scenario_id
+        with TemporaryDirectory() as tmpdir, override_settings(BASE_DIR=tmpdir):
+            cache.clear()
+            with patch.object(rankings_svc, '_scene_rows', wraps=rankings_svc._scene_rows) as scene_rows:
+                r1 = self.client.get(
+                    entry_url,
+                    {'branch': 'ptr', 'scenario': scenario_id, 'spec': self.config.spec_key, 'scope': 'overall',
+                     'profile': self.profile.pk, 'talent': self.talent.pk, 'apl': self.apl.pk},
+                    HTTP_X_ENABLE_REFERENCE_CACHE='1',
+                )
+                self.assertEqual(r1.status_code, 200)
+                self.assertEqual(scene_rows.call_count, 1)
+                # Different highlight & scope & role on same scenario must reuse cached scene snapshot without DB query.
+                r2 = self.client.get(
+                    entry_url,
+                    {'branch': 'ptr', 'scenario': scenario_id, 'spec': self.config.spec_key, 'scope': 'spec',
+                     'profile': self.profile.pk, 'talent': alt_talent.pk, 'apl': self.apl.pk, 'role': 'dps'},
+                    HTTP_X_ENABLE_REFERENCE_CACHE='1',
+                )
+                self.assertEqual(r2.status_code, 200)
+                self.assertEqual(scene_rows.call_count, 1)
+                self.assertContains(r2, 'data-ranking-current', count=1)
+                # Wipe LocMemCache (worker recycle) -> L2 disk snapshot still serves without hitting _scene_rows.
+                cache.clear()
+                r3 = self.client.get(
+                    entry_url,
+                    {'branch': 'ptr', 'scenario': scenario_id, 'spec': self.config.spec_key, 'scope': 'spec',
+                     'profile': self.profile.pk, 'talent': self.talent.pk, 'apl': self.apl.pk},
+                    HTTP_X_ENABLE_REFERENCE_CACHE='1',
+                )
+                self.assertEqual(r3.status_code, 200)
+                self.assertEqual(scene_rows.call_count, 1)
+                self.assertContains(r3, 'data-ranking-current', count=1)
+                self.assertTrue(alt.pk)
+
+    def test_shared_cache_obeys_current_pointer_and_authorization(self):
+        from tempfile import TemporaryDirectory
+        from django.core.cache import cache
+        from django.test import override_settings
+        from botend.services import simc_scheme_publication as pub
+        from botend.services import simc_reference_rankings as rankings
+        from botend.portal.simc_reference import _reference_cache_version
+
+        slot = self.create(self.old).slots.get(scene=self.old.scenario)
+        attempt = self.trial(slot)
+        query = dict(branch='ptr', scenario=slot.scene_id, spec=self.config.spec_key)
+        def board():
+            return self.client.get(reverse('portal_simc_reference_rankings_entry'),
+                                   dict(query, scope='spec'), HTTP_X_ENABLE_REFERENCE_CACHE='1')
+
+        def workspace():
+            return self.client.get(reverse('portal_simc_reference'), dict(query, view='reference-apl'),
+                                   HTTP_X_ENABLE_REFERENCE_CACHE='1')
+
+        def check(current, missing):
+            for response in (board(), workspace()):
+                self.assertContains(response, reverse('portal_simc_reference_report', args=[current]))
+                self.assertNotContains(response, reverse('portal_simc_reference_report', args=[missing]))
+
+        with TemporaryDirectory() as root, override_settings(BASE_DIR=root):
+            cache.clear()
+            check(self.old.pk, attempt.result_id)
+            before = _reference_cache_version(True)
+            pub.decide(slot, self.user, attempt.pk, 'adopt', 0, '采用')
+            self.assertNotEqual(_reference_cache_version(True), before)
+            check(attempt.result_id, self.old.pk)
+            cache.clear()
+            check(attempt.result_id, self.old.pk)
+            link = reverse('portal_simc_reference_rankings', args=[self.config.pk, self.old.signature, 'spec'])
+            self.assertNotIn('scenario=', self.client.get(link, {'branch': 'ptr'}).url)
+            slot.refresh_from_db()
+            pub.decide(slot, self.user, self.old.scheme_trial.pk, 'rollback', 1, '回退')
+            check(self.old.pk, attempt.result_id)
+            self.assertIn('scenario=', self.client.get(link, {'branch': 'ptr'}).url)
+            pub.index.SimcReferencePublication.objects.filter(use_ptr=True).update(is_published=False)
+            self.assertFalse(rankings._read_queryset(use_ptr=True).exists())
+            self.assertNotContains(board(), reverse('portal_simc_reference_report', args=[self.old.pk]))
+            self.assertNotIn(reverse('portal_simc_reference_report', args=[self.old.pk]).encode(), workspace().content)
