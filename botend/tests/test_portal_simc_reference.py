@@ -373,3 +373,99 @@ class PortalReferenceReportTests(TestCase):
                 cache.clear()
                 simc_reference_display.reference_trees('FAKE_CODE', spec, DummyVersion(), use_cache=True)
                 self.assertEqual(provider_cls.call_count, 1)
+
+    def test_nested_shared_cache_never_deadlocks_and_external_flock_wait_is_bounded(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        from types import SimpleNamespace
+        from django.core.cache import cache
+        from botend.services import simc_reference_cache
+
+        held_paths = set()
+        fd_to_path = {}
+        flock_calls = []
+
+        class StrictNonReentrantFcntl:
+            LOCK_EX = 2
+            LOCK_NB = 4
+            LOCK_UN = 8
+
+            @staticmethod
+            def flock(fd, op):
+                path = fd_to_path[fd]
+                flock_calls.append((path, op))
+                if op & StrictNonReentrantFcntl.LOCK_EX:
+                    if path in held_paths:
+                        if op & StrictNonReentrantFcntl.LOCK_NB:
+                            raise BlockingIOError('already locked')
+                        raise AssertionError('blocking re-entrant flock would deadlock')
+                    held_paths.add(path)
+                elif op & StrictNonReentrantFcntl.LOCK_UN:
+                    held_paths.discard(path)
+
+        real_open = simc_reference_cache.os.open
+        real_close = simc_reference_cache.os.close
+
+        def tracked_open(path, flags, mode=0o777):
+            fd = real_open(path, flags, mode)
+            fd_to_path[fd] = str(path)
+            return fd
+
+        def tracked_close(fd):
+            fd_to_path.pop(fd, None)
+            return real_close(fd)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / '.cache' / 'simc-reference-shared'
+            with patch.object(simc_reference_cache, '_disk_root', return_value=root), \
+                 patch.object(simc_reference_cache, 'fcntl', StrictNonReentrantFcntl), \
+                 patch.object(simc_reference_cache.os, 'open', side_effect=tracked_open), \
+                 patch.object(simc_reference_cache.os, 'close', side_effect=tracked_close):
+                cache.clear()
+
+                def build_outer():
+                    inner_tree, hit_tree = simc_reference_cache.get_or_build_shared(
+                        'tree', 'same_digest', lambda: {'nodes': [1, 2]}, ttl=300,
+                    )
+                    inner_apl, hit_apl = simc_reference_cache.get_or_build_shared(
+                        'apl', 'same_digest', lambda: {'lines': ['a']}, ttl=300,
+                    )
+                    self.assertFalse(hit_tree)
+                    self.assertFalse(hit_apl)
+                    return {'tree': inner_tree, 'apl': inner_apl}
+
+                result, hit = simc_reference_cache.get_or_build_shared(
+                    'page', 'same_digest', build_outer, ttl=300,
+                )
+                self.assertFalse(hit)
+                self.assertEqual(result, {'tree': {'nodes': [1, 2]}, 'apl': {'lines': ['a']}})
+                # 外层只持有一把进程锁，内层绝不再抢锁；同时内层结果已落盘 L2。
+                lock_acquires = [op for _, op in flock_calls if op & StrictNonReentrantFcntl.LOCK_EX]
+                self.assertEqual(len(lock_acquires), 1)
+                self.assertEqual(held_paths, set())
+
+                cache.clear()
+                cached_tree, hit_tree2 = simc_reference_cache.get_or_build_shared(
+                    'tree', 'same_digest', lambda: {'nodes': ['stale']}, ttl=300,
+                )
+                self.assertTrue(hit_tree2)
+                self.assertEqual(cached_tree, {'nodes': [1, 2]})
+
+                # 模拟外部进程永久持锁：必须在 lock_timeout 内超时放行而不是永久卡死线程。
+                always_busy = SimpleNamespace(
+                    LOCK_EX=2, LOCK_NB=4, LOCK_UN=8,
+                    flock=lambda fd, op: (_ for _ in ()).throw(BlockingIOError('busy'))
+                    if (op & 2) else None,
+                )
+                with patch.object(simc_reference_cache, 'fcntl', always_busy):
+                    cache.clear()
+                    started = time.monotonic()
+                    payload, hit_busy = simc_reference_cache.get_or_build_shared(
+                        'page', 'contended_digest', lambda: {'ok': True},
+                        ttl=300, lock_timeout=0.06,
+                    )
+                    elapsed = time.monotonic() - started
+                    self.assertFalse(hit_busy)
+                    self.assertEqual(payload, {'ok': True})
+                    self.assertLess(elapsed, 1.0)
