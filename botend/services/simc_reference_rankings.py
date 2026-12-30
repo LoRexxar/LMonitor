@@ -89,7 +89,7 @@ def apply_ranking_role(board, role, path):
     return board
 
 
-def _read_queryset(*, archived_id=None, use_ptr=None):
+def _read_queryset(*, archived_id=None, use_ptr=None, archived_single=False):
     """Read only index identities, names and the result's authoritative facts.
 
     Currentness is maintained by writers. No frozen input, resource payload,
@@ -111,6 +111,8 @@ def _read_queryset(*, archived_id=None, use_ptr=None):
     allowed = Q(Exists(publication), apl__is_selectable=True)
     if archived_id is None and use_ptr is not False:
         allowed |= scoped_filter()
+    elif archived_single and use_ptr and archived_id:
+        allowed = scoped_filter(archived_id)
     verified_run = Q(Exists(verified))
     if use_ptr is not False:
         verified_run |= local_filter()

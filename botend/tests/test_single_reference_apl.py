@@ -175,6 +175,82 @@ class SingleAplTest(TestCase):
             entries = [SimpleNamespace(pk=r.pk, recommended=True, revision=('原',)) for r in rows + originals]
             entries.append(SimpleNamespace(pk=999, recommended=True, revision=('新',)))
             self.assertEqual(set(simc_warlock9.group_keys(entries)), {r.pk for r in rows} | {999})
+        # 两场分别接续。首代仍可按原证据回看，屠戮单体及八目标不参与切换。
+        successors = {}
+        for i in (1, 2):
+            prior = rows[i]
+            args = (prior.pk, '全程同名', 'actions=auto_attack\nactions+=/' +
+                    ('odyns_fury' if i == 1 else 'thunder_blast'))
+            with patch.object(cmd, 'validate', return_value=[]):
+                preview = cmd.execute('preview', *args, '')
+                self.assertEqual(preview['root'], originals[i].pk)
+                with self.assertRaises(ValueError):
+                    cmd.execute('submit', *args, tokens[i])
+                result = cmd.execute('submit', *args, preview['confirm'])
+                self.assertEqual(result, cmd.execute('submit', *args, preview['confirm']))
+            row = cmd.index.Result.objects.get(pk=result['new'])
+            self.assertNotEqual(row.apl_id, prior.apl_id)
+            self.assertEqual(row.apl.active_unique_key, SimcApl.result_key(prior.pk))
+            self.complete(row)
+            self.assertEqual(cmd.visible(), expected)
+            with self.assertRaises(Http404):
+                _resolve_public_reference_report(row.pk, True)
+            with self.assertRaises(Http404):
+                page(f'&apl={row.apl_id}')
+            seal = cmd.execute('verify', prior.pk, '', '', '')['confirm']
+            with self.assertRaises(ValueError):
+                cmd.execute('publish', prior.pk, '', '', tokens[i])
+            cmd.execute('publish', prior.pk, '', '', seal)
+            cmd.execute('publish', prior.pk, '', '', seal)
+            self.assertEqual(cmd.execute('submit', *args, preview['confirm'])['new'], row.pk)
+            expected = expected - {prior.pk} | {row.pk}
+            successors[i] = row, seal
+            for _ in range(2):
+                cmd.index.refresh_configs([self.old.config_id])
+                self.assertEqual(cmd.visible(), expected)
+            with self.assertRaises(ValueError):
+                cmd.execute('rollback', originals[i].pk, '', '', tokens[i])
+            for pk in (originals[i].selection['source']['original'], originals[i].pk, prior.pk, row.pk):
+                self.assertEqual(_resolve_public_reference_report(pk, True)[0].result_id, pk)
+                with self.assertRaises(Http404):
+                    _resolve_public_reference_report(pk, False)
+            with self.assertRaises(Http404):
+                page(f'&apl={prior.apl_id}')
+        for i, target in ((1, 1), (2, 8)):
+            row = successors[i][0]
+            context = page(f'&hero=61&targets={target}')
+            self.assertEqual(context['apl'].pk, row.apl_id)
+            self.assertIn(row.apl.content, render_to_string('portal/_simc_reference_workspace.html', context))
+        self.assertEqual(page('&hero=60&targets=1')['apl'].pk, rows[0].apl_id)
+        self.assertEqual(page('&hero=60&targets=8')['apl'].pk, self.other.apl_id)
+        # 历史报告也必须逐份验证原生输入。前任凭据损坏时拒绝回退，不影响另一场。
+        previous_run = rows[1].task.simulation_runs.get()
+        rows[1].task.simulation_runs.update(input_hash='b'*64)
+        with self.assertRaises(Http404):
+            _resolve_public_reference_report(rows[1].pk, True)
+        with self.assertRaises(ValueError):
+            cmd.execute('rollback', rows[1].pk, '', '', successors[1][1])
+        self.assertEqual(cmd.visible(), expected)
+        rows[1].task.simulation_runs.update(input_hash=previous_run.input_hash)
+        parent = SimcSceneBatch.objects.get(key=f'{cmd.single.KEY}-{originals[1].pk}')
+        SimcSceneBatch.objects.filter(pk=parent.pk).update(coordinate=dict(parent.coordinate, seal='错误'))
+        self.assertNotIn(successors[1][0].pk, cmd.visible())
+        self.assertIn(successors[2][0].pk, cmd.visible())
+        SimcSceneBatch.objects.filter(pk=parent.pk).update(coordinate=parent.coordinate)
+        with patch.object(simc_warlock9, 'published', return_value=state):
+            entries.extend(SimpleNamespace(pk=r.pk, recommended=True, revision=('原',))
+                           for r, _ in successors.values())
+            self.assertEqual(set(simc_warlock9.group_keys(entries)), expected - {self.other.pk} | {999})
+        for i in (1, 2):
+            row, seal = successors[i]
+            cmd.execute('rollback', rows[i].pk, '', '', seal)
+            cmd.execute('rollback', rows[i].pk, '', '', seal)
+            expected = expected - {row.pk} | {rows[i].pk}
+            cmd.index.refresh_configs([self.old.config_id])
+            self.assertEqual(cmd.visible(), expected)
+            with self.assertRaises(Http404):
+                _resolve_public_reference_report(row.pk, True)
+            self.assertEqual(cmd.execute('verify', originals[i].pk, '', '', '')['confirm'], tokens[i])
         cmd.execute('rollback', originals[1].pk, '', '', tokens[1])
         cmd.index.refresh_configs([self.old.config_id])
         self.assertEqual(cmd.visible(), expected - {rows[1].pk} | {originals[1].pk})
@@ -184,7 +260,7 @@ class SingleAplTest(TestCase):
         self.assertEqual(cmd.execute('submit', originals[1].pk, '', '', '')['new'], rows[1].pk)
         with self.assertRaises(Http404):
             page(f'&apl={rows[1].apl_id}')
-        self.assertEqual(SimcApl.objects.filter(source=SimcApl.SOURCE_PTR_RESULT).count(), 3)
+        self.assertEqual(SimcApl.objects.filter(source=SimcApl.SOURCE_PTR_RESULT).count(), 5)
 
     def test_switch(self):
         def run(action, confirm=''):

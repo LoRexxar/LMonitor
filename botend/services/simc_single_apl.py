@@ -7,12 +7,44 @@ from .simc_task_service import _compute_content_hash as digest
 KEY = 'ptr-single-apl'
 
 
+def chains():
+    """从当前回执向前核对。只认被后继明确替换的已发布项，不收录待发或已回退项。"""
+    rows = SimcSceneBatch.objects.filter(key__startswith=KEY + '-')
+    states = dict(rows.values_list('key', 'coordinate'))
+    for key, state in states.items():
+        if not state.get('active'):
+            continue
+        chain = []
+        while state:
+            item = state.get('receipt')
+            if not item or digest(item) != state.get('seal') or item['new'] != state.get('new'):
+                break
+            link = item.get('prior')
+            if key != f"{KEY}-{link['new'] if link else item['old']}":
+                break
+            if chain:
+                child = chain[-1]
+                if (state.get('active') or state.get('superseded_by') != child['new']
+                        or child['prior'] != predecessor(key, item)
+                        or any(item[k] != child[k] for k in ('old', 'slot', 'original_seal', 'identity'))):
+                    break
+            chain.append(item)
+            if not link:
+                yield chain
+                break
+            if link['new'] >= item['new']:
+                break
+            key = link['key']
+            state = states.get(key)
+
+
+def predecessor(key, item):
+    return dict(key=key, new=item['new'], seal=digest(item))
+
+
 def active():
-    rows = SimcSceneBatch.objects.filter(key__startswith=KEY + '-', coordinate__active=True)
-    for key, state in rows.values_list('key', 'coordinate'):
-        item = state.get('receipt')
-        if item and key == f"{KEY}-{item['old']}" and digest(item) == state.get('seal'):
-            yield item
+    for chain in chains():
+        yield chain[0]
 
 
 def original(item):
@@ -23,9 +55,13 @@ def original(item):
         result__signature=item['original_signature'], result__selection__winner=True)
 
 
-def scoped_filter():
+def scoped_filter(archived_id=None):
     allowed = Q(pk__in=[])
-    for item in active():
+    for chain in chains():
+        item = chain[0] if archived_id is None else next(
+            (r for r in chain[1:] if r['new'] == archived_id), None)
+        if not item:
+            continue
         engine = item['identity']
         task, run, input_hash, artifact, html = item['measured']
         evidence = SimulationRun.objects.filter(
@@ -51,11 +87,17 @@ def scoped_filter():
 def previous_entry(result_id):
     from .simc_5ed import seal
     from .simc_reference_rankings import _read_queryset
-    for item in active():
-        if item['old'] == result_id and _read_queryset().filter(result_id=item['new']).exists():
+    for chain in chains():
+        item = chain[0]
+        prior = next((r for r in chain[1:] if r['new'] == result_id), None)
+        if (prior or item['old'] == result_id) and _read_queryset().filter(result_id=item['new']).exists():
             entry = original(item).first()
             if entry and seal(entry.result) == item['original_seal']:
-                return entry
+                if not prior:
+                    return entry
+                previous = _read_queryset(archived_id=result_id, use_ptr=True, archived_single=True).first()
+                if previous and seal(previous.result) == prior['new_seal']:
+                    return previous
 
 
 def slot(item, row):

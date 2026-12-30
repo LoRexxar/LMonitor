@@ -88,8 +88,8 @@ def _validate(row, config, scenes, published, cache):
                 controlled = True
         from . import simc_single_apl as single
         if 'single' not in cache:
-            cache['single'] = list(single.active())
-        for item in cache['single']:
+            cache['single'] = [(item, i > 0) for chain in single.chains() for i, item in enumerate(chain)]
+        for item, historical in cache['single']:
             if not single.slot(item, row):
                 continue
             if row.apl_id == item['original_apl']:
@@ -97,7 +97,7 @@ def _validate(row, config, scenes, published, cache):
                     return None
                 retired = True
             if row.pk == item['new']:
-                controlled, replacement = True, item
+                controlled, replacement, retired = True, item, historical
         if simc_5ed.is_reference(row.selection) and not controlled:
             return None
         from botend.services.simc_release_71601 import previous_engine
