@@ -8,7 +8,7 @@ from django.http import Http404, QueryDict
 from django.template.loader import render_to_string
 from django.test import TestCase
 
-from botend.management.commands import single_reference_apl as cmd
+from . import legacy_reference as cmd
 from botend.models import (SimcAgent, SimcApl, SimcBackendBinary, SimcContentTemplate, SimcProfile,
                            SimcReferencePublication, SimcSceneBatch, SimcTalentString, SimulationRun)
 from botend.services import simc_reference_simulations as sim, simc_warlock9
@@ -33,6 +33,7 @@ class SingleAplTest(TestCase):
         self.assertEqual(row.status, 'completed')
 
     def setUp(self):
+        self.old_projection = cmd.legacy_projection(self)
         self.user = User.objects.create_user('测试')
         spec = 'warrior_fury'
         backend, _ = SimcBackendBinary.objects.update_or_create(identifier='production',
@@ -49,7 +50,7 @@ class SingleAplTest(TestCase):
             source=SimcApl.SOURCE_SIMC_UPSTREAM_PTR, content='actions=auto_attack')
         talent = SimcTalentString.objects.create(name='原天赋', spec=spec, use_ptr=True, talent='C'+'A'*52,
                                                 is_selectable=True, is_system=True, default_apl=apl,
-                                                hero_talent_names=['Slayer'])
+                                                hero_talent_names=getattr(self, 'original_heroes', ['Slayer']))
         profile = SimcProfile.objects.create(name='原装备', spec=spec, use_ptr=True, class_name='warrior',
             player_config_mode='manual_equipment', player_equipment='warrior="Test"\nlevel=90\nspec=fury\nmain_hand=,id=1')
         pub = SimcReferencePublication.objects.create(use_ptr=True, spec_key=spec, is_published=True)

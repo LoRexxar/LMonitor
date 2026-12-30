@@ -52,11 +52,23 @@ def _published(config):
 
 
 def _validate(row, config, scenes, published, cache):
+    from .simc_5ed import seal
+    trial = getattr(row, 'scheme_trial', None)
+    if (not trial or not trial.published or trial.version.slot.scheme.config_id != config.pk
+            or trial.version.slot.scene_id != row.scenario_id or not row.task_id or not row.talent_id
+            or trial.receipt.get('seal') != seal(row)):
+        return None
+    values = _authorized_values(row, config, scenes, published, cache)
+    if values:
+        values['is_current'] = trial.version.slot.current_id == row.pk
+    return values
+
+
+def _authorized_values(row, config, scenes, published, cache):
     if (row.status != 'completed' or not isinstance(row.dps, (int, float)) or isinstance(row.dps, bool)
             or not math.isfinite(row.dps) or row.dps <= 0 or not isinstance(row.snapshot, dict)
             or not all((row.profile_id, row.talent_id, row.apl_id))):
         return None
-    from botend.models import SchemeTrial
     from .simc_scheme_publication import KEY, projection
     managed = (row.selection or {}).get('batch') == KEY
     if row.selection and not (managed or row.selection.get('winner') or row.selection.get('legacy')):
@@ -110,17 +122,6 @@ def _validate(row, config, scenes, published, cache):
         from botend.services.simc_release_71601 import previous_engine
         if previous_engine(row, scene, cache):
             return None
-    if 'imports' not in cache:
-        imports = SchemeTrial.objects.filter(imported=True, version__slot__scheme__config=config).values_list(
-            'result_id', 'version__slot__current_id', 'result__profile_id', 'result__talent_id',
-            'result__apl_id', 'result__scenario_id')
-        cache['imports'] = {pk: current for pk, current, *_ in imports}
-        cache['managed_slots'] = {tuple(key) for _, _, *key in imports}
-    if row.pk in cache['imports']:
-        retired = cache['imports'][row.pk] != row.pk
-    elif (row.profile_id, row.talent_id, row.apl_id, scene.pk) in cache['managed_slots']:
-        # 批量重跑仍可留档，但不得挤掉已接入方案的原授权位置。
-        return None
     slot = (row.profile_id, row.talent_id, row.apl_id, scene.pk, controlled)
     if slot not in cache:
         try:
@@ -129,7 +130,8 @@ def _validate(row, config, scenes, published, cache):
             elif replacement:
                 frozen = single.replacement_snapshot(replacement, row, config, scene, published)
             else:
-                frozen = source.snapshot(config, row.profile, row.talent, row.apl, scene, published_resources=published)
+                frozen = source.snapshot(config, row.profile, row.talent, row.apl, scene,
+                    published_resources=published, profile_hashes=cache.setdefault('profile_hashes', {}))
             if controlled and not replacement:
                 simc_5ed.project_apl(frozen, row.apl, row.talent)
             class_key, _ = canonical_simc_profile_identity(row.profile.spec, row.profile.class_name)
@@ -191,13 +193,20 @@ def sync_result(result_id):
         return _store(values, protect_latest=True)
 
 
-def refresh_configs(config_ids=None):
-    """Idempotently rebuild each selected config from latest valid successes.
+def _titles(rows):
+    from botend.services.simc_talent_titles import apply_talent_display_names
+    talents = {row.talent_id: row.talent for row in rows if row.talent_id}
+    return {('talent_title', t.pk): t.display_name for t in apply_talent_display_names(list(talents.values()))}
 
-    Scan successful history once per config, memoizing current full-input hashes per
-    resource/scenario slot. Legacy backend version tails are normalized only in memory.
-    No history, frozen signature, task, or simulation is rewritten or created.
-    """
+
+def _published_rows(rows):
+    # 旧授权根保留只读索引，非方案结果和未采用试跑永不参与重建。
+    return rows.filter(scheme_trial__published=True).select_related(
+        'scheme_trial__version__slot__scheme', 'talent', 'task', 'profile', 'apl')
+
+
+def refresh_configs(config_ids=None):
+    """按已采用试跑重建当前成绩和历史授权根，禁止用最新完成时间决定当前版。"""
     configs = Config.objects.order_by('pk')
     if config_ids is not None:
         configs = configs.filter(pk__in=config_ids)
@@ -208,14 +217,14 @@ def refresh_configs(config_ids=None):
             scenes, published, cache, selected = _scenes(config), _published(config), {}, {}
             # Serialize references before entries; only successful history is relevant.
             rows = Result.objects.select_for_update().filter(config_id=config_id, status='completed', dps__gt=0).order_by('-pk')
-            for row in rows.iterator(chunk_size=200):
-                if (not (row.selection and row.selection.get('winner'))
-                        and (row.profile_id, row.talent_id, row.apl_id, row.scenario_id) in selected):
-                    continue
+            rows = list(_published_rows(rows))
+            cache.update(_titles(rows))
+            for row in rows:
+                row.config = config
                 values = _validate(row, config, scenes, published, cache)
                 if values is not None:
                     slot = tuple(values[k] for k in ('profile_id', 'talent_id', 'apl_id', 'scenario_id'))
-                    if slot not in selected or (values['recommended_revision'] and not selected[slot]['recommended_revision']):
+                    if slot not in selected or values['is_current']:
                         selected[slot] = values
             existing = { (e.profile_id, e.talent_id, e.apl_id, e.scenario_id): e
                          for e in Entry.objects.select_for_update().filter(config_id=config_id) }

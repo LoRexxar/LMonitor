@@ -90,6 +90,20 @@ def apply_ranking_role(board, role, path):
 
 
 def _read_queryset(*, archived_id=None, use_ptr=None, archived_single=False):
+    entries = _authorized_entries(archived_id=archived_id, use_ptr=use_ptr, archived_single=archived_single)
+    if archived_id is not None:
+        return entries
+    return _current_entries(entries)
+
+
+def _current_entries(entries):
+    return entries.filter(result__scheme_trial__published=True,
+        result__scheme_trial__version__slot__current_id=F('result_id'),
+        result__scheme_trial__version__slot__scene_id=F('scenario_id'),
+        result__scheme_trial__version__slot__scheme__config_id=F('config_id'))
+
+
+def _authorized_entries(*, archived_id=None, use_ptr=None, archived_single=False):
     """Read only index identities, names and the result's authoritative facts.
 
     Currentness is maintained by writers. No frozen input, resource payload,
@@ -568,9 +582,9 @@ def admin_ranking_page_context(settings_id=None, scenario_id=None, *, use_ptr=No
     root = reverse('simc_reference_rankings_entry')
     base = {'entries': [], 'current': None, 'scope_options': [], 'settings_options': [], 'hero_winners_only': True,
             'scene_options': [], 'empty_ranking': True, 'admin_ranking': True,
-            'module_section': 'rankings', 'module_reference_url': reverse('simc_reference_results'),
-            'module_rankings_url': root, 'return_url': reverse('simc_reference_results'),
-            'return_label': '返回模拟结果管理', 'scope_label': '全部方案'}
+            'module_section': 'rankings', 'module_reference_url': reverse('simc_schemes'),
+            'module_rankings_url': root, 'return_url': reverse('simc_schemes'),
+            'return_label': '返回方案管理', 'scope_label': '全部方案'}
     if use_ptr is None:
         use_ptr = next((item.use_ptr for item in available if item.pk == settings_id), False)
     settings_options = available
@@ -643,7 +657,7 @@ def ranking_page_context(config, signature, scope, *, admin=False):
                                **board['talent_link'], 'apl': board['apl_id'],
                                **({'scenario': board['scenario_id']} if board['recommended'] else {}),
                            }))
-    board.update(return_label='返回模拟结果管理' if admin else '返回当前配置', use_ptr=config.use_ptr,
+    board.update(return_label='返回方案管理' if admin else '返回当前配置', use_ptr=config.use_ptr,
                  admin_ranking=admin, module_section='rankings', module_reference_url=board['return_url'],
                  module_rankings_url=reverse(route, args=[config.pk, signature, scope]) + suffix)
     return board

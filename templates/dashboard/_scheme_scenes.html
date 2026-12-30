@@ -1,8 +1,5 @@
 {% load simc_display %}
-<p>勾选要管理的场景。接入已有成绩会自动带入对应装备、天赋、有效循环和发布历史，前台保持原样。</p>
+<p>勾选需要的场景，再分别选择已授权的装备、天赋和循环。</p>
 {% for scene in scenes %}
 <div class="sch-field"><label><input type="checkbox" name="scenes" value="{{ scene.pk }}"> {% simc_scenario_label scene.name scene.simulation_params.desired_targets scene.simulation_params.max_time %}</label>
-<select name="take_{{ scene.pk }}" aria-label="{{ scene.name }} 接入方式">
-<option value="">从公开资源开始配置</option>
-{% for e in scene.options %}<option value="{{ e.result_id }}">{{ e.hero }} · {{ e.talent.name }} #{{ e.talent_id }} · {{ e.profile.name }} · {{ e.apl.name }} · {{ e.result.dps|floatformat:0 }} DPS</option>{% endfor %}
-</select></div>{% empty %}<p>请先启用模拟场景。</p>{% endfor %}
+</div>{% empty %}<p>请先启用模拟场景。</p>{% endfor %}

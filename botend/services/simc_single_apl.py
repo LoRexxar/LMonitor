@@ -57,11 +57,14 @@ def original(item):
 
 def scoped_filter(archived_id=None):
     allowed = Q(pk__in=[])
-    for chain in chains():
-        from botend.models import SchemeScene
+    from botend.models import SchemeScene
+    history = list(chains())
+    previous = [r['new'] for chain in history for r in chain[1:]]
+    current = set(SchemeScene.objects.filter(current_id__in=previous).values_list('current_id', flat=True)) if not archived_id else set()
+    for chain in history:
         item = next((r for r in chain if r['new'] == archived_id), None) if archived_id else chain[0]
         if not archived_id and len(chain) > 1:
-            item = next((r for r in chain[1:] if SchemeScene.objects.filter(current_id=r['new']).exists()), item)
+            item = next((r for r in chain[1:] if r['new'] in current), item)
         if not item:
             continue
         engine = item['identity']

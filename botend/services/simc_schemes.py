@@ -44,27 +44,17 @@ def visible(config):
     return _read_queryset(use_ptr=config.use_ptr).filter(config=config)
 
 
-def history(row):
-    if (row.selection or {}).get('batch') != single.KEY:
-        return [row]
-    chain = next((c for c in single.chains() if c[0]['new'] == row.pk), None)
-    require(chain, '缺少已发布的专用方案凭据')
-    rows = [single.previous_entry(i) for i in [chain[0]['old'], *[r['new'] for r in reversed(chain[1:])]]]
-    require(all(rows), '专用方案历史授权已变化')
-    return [r.result for r in rows] + [row]
-
-
 @transaction.atomic
-def create(user, config_id, title, scene_ids, reports):
+def create(user, config_id, title, scene_ids):
     config = index._locked_config(config_id)
     sim.validate_config(config)
     require(0 < len(title) <= 100 and scene_ids, '请填写方案名并勾选场景')
     scheme = ReferenceScheme.objects.create(config=config, title=title, author=user)
-    return attach(user, scheme, scene_ids, reports)
+    return attach(user, scheme, scene_ids)
 
 
 @transaction.atomic
-def attach(user, scheme, scene_ids, reports):
+def attach(user, scheme, scene_ids):
     config = index._locked_config(scheme.config_id)
     sim.validate_config(config)
     require(scene_ids, '请勾选需要补充的场景')
@@ -72,29 +62,7 @@ def attach(user, scheme, scene_ids, reports):
     for scene_id in scene_ids:
         scene = config.settings.scenarios.get(pk=scene_id, is_enabled=True)
         slot = SchemeScene.objects.create(scene=scene, scheme=scheme)
-        report = reports.get('take_' + str(scene_id))
-        trial = None
-        if report:
-            row = visible(config).get(scenario=scene, result_id=report).result
-            require(not SchemeTrial.objects.filter(result=row).exists(), '已接入另一方案')
-            chain = history(row)
-            apl = chain[0].apl
-            parent = previous = None
-            for old in chain:
-                require(old.scenario_id == scene.pk and old.config_id == config.pk and old.task_id
-                        and old.task.apl_version_id, '原报告缺少冻结版本')
-                sim._public_resources(config, old.profile, old.talent, apl)
-                inputs = sim.normalized_snapshot(old.snapshot)
-                inputs['resources']['apl'] = chain[0].snapshot['resources']['apl']
-                parent = version_for(slot, user, apl, inputs, old.task.apl_version.payload['content'],
-                                     '接入既有公开成绩', parent)
-                trial = SchemeTrial.objects.create(version=parent, result=old, baseline=previous,
-                    generation=0, request_key=digest(['import', old.pk]), input_hash=old.signature,
-                    imported=True, published=True, receipt={'seal': release.seal(old)})
-                previous = old
-            slot.current = row
-            slot.save(update_fields=['current'])
-        SchemeEvent.objects.create(slot=slot, actor=user, trial=trial, action='接入' if trial else '创建', reason=title)
+        SchemeEvent.objects.create(slot=slot, actor=user, action='创建', reason=title)
     return scheme
 
 

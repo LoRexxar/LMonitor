@@ -340,6 +340,8 @@ class Command(BaseCommand):
         parser.add_argument('--confirm')
 
     def handle(self, action, root=None, sha256=None, confirm=None, **kwargs):
+        if action in ('publish', 'rollback', 'run'):
+            raise CommandError('旧成绩批次写入已关闭，请在方案管理中试跑并采用')
         try:
             with acquire_simc_heavy_job_lock():
                 if action in ('preview', 'run'):

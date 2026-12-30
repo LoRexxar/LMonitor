@@ -81,6 +81,8 @@ class Command(BaseCommand):
         mode.add_argument('--validation-results', type=Path, help='执行时读取受信目标机的原始回执')
 
     def handle(self, **opts):
+        if opts['action'] != 'preview':
+            raise CommandError('旧批次写入已关闭，请使用方案管理')
         if opts['agent_validation'] and not opts['agent']:
             raise CommandError('节点校验须明确指定 --agent')
         if opts['export_validation'] and opts['action'] != 'preview':

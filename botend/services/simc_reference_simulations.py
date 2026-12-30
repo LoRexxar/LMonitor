@@ -216,14 +216,19 @@ def _public_resources(config, profile, talent, apl, published_resources=None):
             raise ValueError('装备、天赋和 APL 必须属于同一专精')
 
 
-def snapshot(config, profile, talent, apl, scenario, *, published_resources=None):
+def snapshot(config, profile, talent, apl, scenario, *, published_resources=None, profile_hashes=None):
     validate_config(config)
     _public_resources(config, profile, talent, apl, published_resources)
     scenario = _resolve_scenario(config, scenario)
+    # 同一轮索引校验只解析每套装备一次，不在请求或事务之间共享。
+    if profile_hashes is None:
+        profile_hashes = {}
+    if profile.pk not in profile_hashes:
+        profile_hashes[profile.pk] = tasks._compute_content_hash(tasks._build_profile_payload(profile))
     return {
         'spec': config.spec_key, 'use_ptr': config.use_ptr,
         'resources': {
-            'profile': [profile.pk, tasks._compute_content_hash(tasks._build_profile_payload(profile))],
+            'profile': [profile.pk, profile_hashes[profile.pk]],
             'talent': [talent.pk, tasks._compute_content_hash(tasks._build_talent_payload(talent))],
             'apl': [apl.pk, tasks._compute_content_hash(tasks._build_apl_payload(apl, talent))],
             'template': [config.template_id, tasks._compute_content_hash(tasks._build_template_payload(config.template))],
@@ -252,53 +257,7 @@ def matching_simulations(config, frozen):
 
 
 def enqueue_configs(config_ids, user_id, *, force=False, combination=None, scenario_id=None):
-    """在短事务内登记矩阵，实际任务由 Worker 分批派发。重复点击不会重复排队。"""
-    directories = {}
-    result = {'created': 0, 'skipped': 0, 'errors': []}
-    for config_id in config_ids:
-        with transaction.atomic():
-            config = SimcReferenceSimulationConfig.objects.select_related('settings__backend', 'settings__template').select_for_update().get(pk=config_id)
-            if config.use_ptr not in directories:
-                directories[config.use_ptr] = catalog(use_ptr=config.use_ptr)
-            spec = directories[config.use_ptr].get(config.spec_key, {})
-            try:
-                validate_config(config)
-            except ValueError as exc:
-                result['errors'].append(f'{config.spec_key}：{exc}')
-                continue
-            scenes = active_scenarios(config)
-            if scenario_id is not None:
-                scenes = [scene for scene in scenes if scene.pk == scenario_id]
-            if not scenes:
-                result['errors'].append('请先在模拟配置中启用场景')
-                continue
-            profiles = SimcProfile.objects.in_bulk(r['id'] for r in spec.get('profiles', []) if r['use_ptr'] == config.use_ptr)
-            talents = SimcTalentString.objects.in_bulk(r['id'] for r in spec.get('talents', []))
-            apls = SimcApl.objects.in_bulk(r['id'] for r in spec.get('apls', []))
-            for profile_id, talent_id, apl_id in public_combination_keys(config, spec=spec):
-                if combination and (profile_id, talent_id, apl_id) != combination:
-                    continue
-                profile, talent, apl = profiles.get(profile_id), talents.get(talent_id), apls.get(apl_id)
-                try:
-                    snapshots = [(scene, execution_snapshot(config, profile, talent, apl, scene))
-                                 for scene in scenes]
-                except ValueError as exc:
-                    result['errors'].append(f'{getattr(profile, "name", profile_id)} / {getattr(talent, "name", talent_id)}：{exc}')
-                    continue
-                for scene, frozen in snapshots:
-                    signature = tasks._compute_content_hash(frozen)
-                    states = ACTIVE if force else (*ACTIVE, 'completed')
-                    if matching_simulations(config, frozen).filter(
-                            Q(selection__isnull=True) | Q(selection__legacy=True) | Q(selection__winner=True),
-                            status__in=states).exists():
-                        result['skipped'] += 1
-                        continue
-                    SimcReferenceSimulation.objects.create(
-                        config=config, scenario=scene, profile=profile, talent=talent, apl=apl,
-                        requested_by_id=user_id, signature=signature, snapshot=frozen,
-                    )
-                    result['created'] += 1
-    return result
+    raise ValueError('批量矩阵入口已关闭，请在方案管理中选择场景试跑')
 
 
 def _fail(row_id, message, *, claim=None):

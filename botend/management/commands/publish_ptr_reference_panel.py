@@ -25,6 +25,8 @@ class Command(BaseCommand):
 
     @transaction.atomic
     def handle(self, *args, **opts):
+        if opts['enqueue']:
+            raise CommandError('旧成绩批次写入已关闭，请在方案管理中试跑并采用')
         try:
             dry = opts['dry_run']
             enqueue = opts['enqueue']

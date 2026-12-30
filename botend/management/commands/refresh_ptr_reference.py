@@ -213,6 +213,8 @@ class Command(BaseCommand):
         parser.add_argument('--user-id', type=int)
 
     def handle(self, *args, **opts):
+        if opts['apply']:
+            raise CommandError('旧成绩批次写入已关闭，请在方案管理中试跑并采用')
         try:
             snapshot = ptr_snapshot(opts['snapshot_id'])
             panel = read_panel(snapshot, opts['spec'])

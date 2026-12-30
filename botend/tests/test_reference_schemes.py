@@ -11,7 +11,8 @@ from botend.services.simc_reference import reference_context
 from botend.models import SchemeTrial
 from botend.portal.simc_reference import _report_entry
 from botend.services import simc_schemes as service, simc_scheme_publication as publication
-from botend.management.commands import single_reference_apl as cmd
+from . import legacy_reference as cmd
+from botend.management.commands.switch_reference_schemes import switch
 from . import test_single_reference_apl as legacy
 
 
@@ -28,6 +29,8 @@ class SchemeTests(TestCase):
                      self.files):
             mock.start()
             self.addCleanup(mock.stop)
+        for mock in self.old_projection:
+            mock.stop()
         self.config = self.old.config
         self.data = dict(profile=self.old.profile_id, talent=self.old.talent_id, apl=self.old.apl_id,
                          mode='edit', content='actions=auto_attack\nactions+=/rampage', note='首轮')
@@ -91,9 +94,9 @@ class SchemeTests(TestCase):
             _report_entry(b.result_id, False, service._read_queryset(use_ptr=False))
 
     def test_attach_and_retry_failed(self):
-        scheme = service.create(self.user, self.config.pk, '部分接入', [self.old.scenario_id], {})
-        service.attach(self.user, scheme, [self.other.scenario_id], {f'take_{self.other.scenario_id}': self.other.pk})
-        self.assertEqual(scheme.slots.get(scene=self.other.scenario).current, self.other)
+        scheme = service.create(self.user, self.config.pk, '部分接入', [self.old.scenario_id])
+        service.attach(self.user, scheme, [self.other.scenario_id])
+        self.assertIsNone(scheme.slots.get(scene=self.other.scenario).current)
         one = scheme.slots.get(scene=self.old.scenario)
         with self.assertRaises(ValueError):
             service.preview(one, self.user, dict(self.data, content='actions=rampage\niterations=1'))
@@ -127,7 +130,7 @@ class SchemeTests(TestCase):
         pub.apls.add(a)
         pub.talents.add(t)
         self.engine.update(ptr=False, build=config.backend.game_build)
-        slot = service.create(self.user, config.pk, '正式服', [config.settings.scenarios.first().pk], {}).slots.get()
+        slot = service.create(self.user, config.pk, '正式服', [config.settings.scenarios.first().pk]).slots.get()
         with self.assertRaises(ValueError):
             service.preview(slot, self.user, self.data)
         trial = self.trial(slot, profile=p.pk, talent=t.pk, apl=a.pk)
@@ -206,9 +209,8 @@ class SchemeTests(TestCase):
             self.assertEqual(cmd.visible(), {trial.result_id, self.other.pk})
 
     def create(self, first):
-        ids = [first.scenario_id, self.other.scenario_id]
-        return service.create(self.user, self.config.pk, '双场景', ids, {
-            f'take_{r.scenario_id}': r.pk for r in (first, self.other)})
+        switch('apply', self.user, switch('preview', self.user)['confirm'])
+        return first.scheme_trial.version.slot.scheme
 
     def trial(self, slot, **kwargs):
         data = dict(self.data, **kwargs)
@@ -219,6 +221,7 @@ class SchemeTests(TestCase):
         return trial
 
     def test_legacy_and_attempts(self):
+        mocks = cmd.legacy_projection(self)
         old = self.old
         history = [self.first.pk, old.pk]
         for spell in ('bloodthirst', 'thunder_clap'):
@@ -230,6 +233,8 @@ class SchemeTests(TestCase):
             cmd.execute('publish', old.pk, '', '', cmd.execute('verify', old.pk, '', '', '')['confirm'])
             history.append(row.pk)
             old = row
+        for mock in mocks:
+            mock.stop()
         scheme = self.create(old)
         slot = scheme.slots.get(scene=old.scenario)
         self.assertEqual(slot.versions.count(), 3)

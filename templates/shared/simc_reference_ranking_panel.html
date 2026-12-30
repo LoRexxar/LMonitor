@@ -24,7 +24,7 @@
 </section>
 {% endif %}
 {% if empty_ranking %}
-<section class="ranking-empty"><h2>暂无可展示的模拟结果</h2><p>当前没有符合榜单条件的公开配置模拟结果。{% if hero_winners_only %}全职业榜仅展示英雄天赋树已明确的各专精最佳组合。{% endif %}</p><a href="{{ module_reference_url }}">{% if admin_ranking %}前往模拟结果管理{% else %}查看专精模拟资料{% endif %}</a></section>
+<section class="ranking-empty"><h2>暂无可展示的模拟结果</h2><p>当前没有符合榜单条件的公开配置模拟结果。{% if hero_winners_only %}全职业榜仅展示英雄天赋树已明确的各专精最佳组合。{% endif %}</p><a href="{{ module_reference_url }}">{% if admin_ranking %}前往方案管理{% else %}查看专精模拟资料{% endif %}</a></section>
 {% else %}
 <section class="simc-ranking-panel" aria-label="模拟完整榜单">
     {% include 'shared/simc_reference_leaderboard.html' %}

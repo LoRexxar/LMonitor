@@ -3,6 +3,8 @@ from difflib import unified_diff
 from math import hypot
 
 from django.core import signing
+from django.core.paginator import Paginator
+from django.db.models import Q
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError
 from django.shortcuts import get_object_or_404, redirect, render
@@ -12,7 +14,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 
 from botend.dashboard.permissions import DashboardPermissionRequiredMixin, effective_dashboard_permissions, permission_catalog
-from botend.models import ReferenceScheme, SchemeTrial, SimcApl
+from botend.models import ReferenceScheme, SchemeTrial, SimcApl, SimulationRun
 from botend.services import simc_schemes as service
 from botend.services.simc_scheme_publication import decide
 from botend.services.simc_heavy_job_lock import SimcHeavyJobLockBusy, acquire_simc_heavy_job_lock
@@ -23,12 +25,6 @@ from botend.services.simc_reference_workflow import workflow_context
 def scene_options(config, scheme=None):
     excluded = set(scheme.slots.values_list('scene_id', flat=True)) if scheme else set()
     active = [s for s in service.sim.active_scenarios(config) if s.pk not in excluded]
-    if active:
-        entries = list(service.visible(config).filter(result__scheme_trial__isnull=True))
-        for scene in active:
-            scene.options = [e for e in entries if e.scenario_id == scene.pk]
-            for e in scene.options:
-                e.hero = service.hero(e.talent)
     return active
 
 
@@ -43,15 +39,11 @@ def buffs(params):
     return '、'.join(selected) or '无额外团辅'
 
 
-def error_of(result):
-    run = result.task.simulation_runs.filter(status='completed').first() if result.task_id else None
-    error = (run.result_summary or {}).get('dps_error') if run else None
-    return error if isinstance(error, (float, int)) and error >= 0 else None
-
-
-def compare(trial):
+def compare(trial, errors=None):
+    if errors is None:
+        errors = run_errors([trial])
     row, base = trial.result, trial.baseline
-    trial.error = error_of(row)
+    trial.error = errors.get(row.task_id)
     if not base or not base.dps or not row.dps:
         return
     trial.delta = row.dps - base.dps
@@ -68,12 +60,18 @@ def compare(trial):
             changed.append('引擎或游戏版本')
             break
     trial.comparison = '、'.join(changed) + '不同或未知，仅供参考' if changed else '同条件'
-    margin = error_of(base)
+    margin = errors.get(base.task_id)
     if not changed and margin is not None and trial.error is not None:
         if abs(trial.delta) <= hypot(margin, trial.error):
             trial.comparison += ' · 误差内未分出高下'
     elif not changed:
         trial.comparison += ' · 误差资料不足'
+
+
+def run_errors(trials):
+    ids = {r.task_id for trial in trials for r in (trial.result, trial.baseline) if r and r.task_id}
+    return {task: error for task, error in SimulationRun.objects.filter(status='completed', task_id__in=ids)
+            .values_list('task_id', 'result_summary__dps_error') if type(error) in (int, float) and error >= 0}
 
 
 def editor(slot, post, reuse):
@@ -90,9 +88,10 @@ def editor(slot, post, reuse):
         talent.hero = service.hero(talent)
     trials = list(SchemeTrial.objects.filter(version__slot=slot).select_related('version__author', 'version__source_apl', 'result__talent',
         'result__profile', 'result__apl', 'result__task', 'baseline__task').order_by('-pk'))
+    errors = run_errors(trials)
     for t in trials:
         t.stale = t.generation != slot.generation or t.baseline_id != slot.current_id
-        compare(t)
+        compare(t, errors)
     events = list(slot.events.select_related('actor', 'trial__version').order_by('-pk'))
     attempts = {e.trial_id: e for e in events if e.action == '试跑'}
     for t in trials:
@@ -105,7 +104,7 @@ def editor(slot, post, reuse):
                     apl=initial.version.source_apl_id, content=initial.version.content, mode='edit')
     if post.get('action') in ('preview', 'submit', 'load'):
         data = {k: post.get(k, '') for k in ('profile', 'talent', 'apl', 'content', 'note', 'mode')}
-    return dict(slot=slot, profiles=profiles, talents=talents, apls=apls, trials=trials, fields=data,
+    return dict(slot=slot, missing_hero=initial and not service.hero(initial.result.talent), profiles=profiles, talents=talents, apls=apls, trials=trials, fields=data,
                 params=slot.scene.simulation_params, events=events,
                 pending=any(t.result.status in ('submitted', 'preparing', 'queued') for t in trials))
 
@@ -148,7 +147,7 @@ class SchemeView(DashboardPermissionRequiredMixin, View):
                            **editor(slot, post, request.GET.get('reuse')))
                 if action:
                     if action == 'attach':
-                        service.attach(request.user, scheme, post.getlist('scenes'), post)
+                        service.attach(request.user, scheme, post.getlist('scenes'))
                         return redirect('simc_scheme', scheme_id=scheme.pk)
                     if int(post['generation']) != slot.generation:
                         raise ValueError('当前版本已变化，请先刷新查看')
@@ -171,10 +170,18 @@ class SchemeView(DashboardPermissionRequiredMixin, View):
             elif config:
                 if action == 'create':
                     created = service.create(request.user, config.pk, post.get('title', '').strip(),
-                                             post.getlist('scenes'), post)
+                                             post.getlist('scenes'))
                     return redirect('simc_scheme', scheme_id=created.pk)
-                ctx.update(scenes=scene_options(config), schemes=ReferenceScheme.objects.filter(config=config)
-                           .prefetch_related('slots__scene', 'slots__current__talent').order_by('-pk'))
+                query = request.GET.get('q', '').strip()[:100]
+                schemes = ReferenceScheme.objects.filter(config=config)
+                if query:
+                    schemes = schemes.filter(Q(title__icontains=query) | Q(slots__current__talent__name__icontains=query)
+                        | Q(slots__current__profile__name__icontains=query)
+                        | Q(slots__current__apl__name__icontains=query)).distinct()
+                schemes = schemes.prefetch_related('slots__scene', 'slots__current__talent',
+                    'slots__current__profile', 'slots__current__apl').order_by('-pk')
+                ctx.update(scenes=scene_options(config), query=query,
+                           schemes=Paginator(schemes, 16).get_page(request.GET.get('page')))
             else:
                 raise ValueError('请选择已同步的专精')
         except (signing.BadSignature, ObjectDoesNotExist, IntegrityError, KeyError, TypeError):

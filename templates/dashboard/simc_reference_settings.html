@@ -5,7 +5,7 @@
 </header>
 {% endblock %}
 {% block management_selector %}
-<div class="reference-context-bar"><div class="result-spec-selector"><label for="simulation-settings-branch">游戏分支</label><select id="simulation-settings-branch" aria-label="选择游戏分支"><option value="{% url 'simc_reference_settings' %}?branch=retail{% if return_config %}&amp;config={{ return_config.pk }}{% endif %}"{% if branch == 'retail' %} selected{% endif %}>正式服</option><option value="{% url 'simc_reference_settings' %}?branch=ptr{% if return_config %}&amp;config={{ return_config.pk }}{% endif %}"{% if branch == 'ptr' %} selected{% endif %}>PTR</option></select></div><a class="reference-heading-link" href="{{ workflow.results_url }}">返回模拟结果</a></div>
+<div class="reference-context-bar"><div class="result-spec-selector"><label for="simulation-settings-branch">游戏分支</label><select id="simulation-settings-branch" aria-label="选择游戏分支"><option value="{% url 'simc_reference_settings' %}?branch=retail{% if return_config %}&amp;config={{ return_config.pk }}{% endif %}"{% if branch == 'retail' %} selected{% endif %}>正式服</option><option value="{% url 'simc_reference_settings' %}?branch=ptr{% if return_config %}&amp;config={{ return_config.pk }}{% endif %}"{% if branch == 'ptr' %} selected{% endif %}>PTR</option></select></div><a class="reference-heading-link" href="{{ workflow.results_url }}">返回方案管理</a></div>
 {% endblock %}
 {% block management_actions %}{% endblock %}
 {% block management_workspace %}

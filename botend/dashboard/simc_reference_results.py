@@ -15,16 +15,16 @@ from django.views import View
 from botend.dashboard.permissions import DashboardPermissionRequiredMixin, effective_dashboard_permissions, permission_catalog
 from botend.models import SimcBackendBinary, SimcContentTemplate, SimcReferenceSimulation, SimcReferenceSimulationConfig, SimcReferencePublication, SimcReferenceSimulationSettings, SimcReferenceSimulationScenario, SimcProfile, SimcTalentString, SimcApl, SimcTaskArtifact
 from botend.services.simc_reference import ReferenceTimings, reference_catalog, reference_spec_catalog
-from botend.models import SimulationRun
+from botend.models import SimulationRun, SchemeTrial
 from botend.services.simc_reference_simulations import (
-    ACTIVE, active_scenarios, enqueue_configs, initialize_configs, is_public_combination,
-    normalized_snapshot, public_spec, scenario_for_snapshot, scenario_simulation_params,
-    snapshot, validate_config, validate_settings,
+    ACTIVE, initialize_configs, is_public_combination,
+    scenario_for_snapshot, scenario_simulation_params,
+    validate_config, validate_settings,
 )
 from botend.services.simc_task_service import _compute_content_hash
-from botend.services.simc_reference_management import scheme_resources, scheme_results, with_report
+from botend.services.simc_reference_management import with_report
 from botend.services.simc_reference_details import RESOURCE_LABELS, resource_is_shared, resource_preview
-from botend.services.simc_reference_workflow import workflow_context, publication_sections, editor_url
+from botend.services.simc_reference_workflow import workflow_context, publication_sections
 
 
 def _positive_id(value):
@@ -425,13 +425,10 @@ class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):
             configs = [row for row in configs if row.spec_key == spec_key]
             if not configs:
                 raise Http404('专精不存在')
-            if self.view_mode == 'results':
-                public_directory[spec_key] = public_spec(spec_key, use_ptr=use_ptr)
         for config in configs:
             spec = directory.get(config.spec_key, {})
             config.label = spec.get('label', config.spec_key)
             public = public_directory.get(config.spec_key, {})
-            config.combination_count = sum(row['use_ptr'] == config.use_ptr for row in public.get('profiles', [])) * len(public.get('talents', [])) * len(public.get('apls', []))
             config.public_count = sum(len(public.get(kind, [])) for kind in ('profiles', 'talents', 'apls'))
             config.issue = ''
             try:
@@ -442,11 +439,6 @@ class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):
             (request.POST.get('config') or request.GET.get('config')) if request.method == 'POST' else request.GET.get('config')
         )
         selected = next((row for row in configs if str(row.pk) == selected_id), configs[0] if configs else None)
-        if self.view_mode == 'results':
-            if not spec_key:
-                selected = None
-            elif selected_id and not any(str(row.pk) == selected_id for row in configs):
-                raise Http404('该配置不属于当前专精')
         if self.view_mode == 'publication':
             primary_configs = {}
             for config in configs:
@@ -462,40 +454,6 @@ class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):
             if publication_form is None:
                 publication_form = PublicationForm(instance=publication or SimcReferencePublication(spec_key=selected.spec_key, use_ptr=use_ptr))
         timings.mark('catalog')
-        history_scheme, page, scheme_page = None, None, None
-        scenarios = active_scenarios(selected) if selected and self.view_mode == 'results' else []
-        if selected and self.view_mode == 'results':
-            public = public_directory.get(selected.spec_key, {})
-            if request.GET.get('scheme'):
-                published = {kind: {row['id'] for row in public.get(kind, [])}
-                             for kind in ('profiles', 'talents', 'apls')}
-                group = get_object_or_404(SimcReferenceSimulation.objects.only('profile_id', 'talent_id', 'apl_id'),
-                                          pk=_positive_id(request.GET['scheme']), config=selected)
-                resource_keys = {field: getattr(group, field) for field in ('profile_id', 'talent_id', 'apl_id')}
-                profiles, talents, apls = scheme_resources([resource_keys])
-                profile, talent, apl = (profiles.get(group.profile_id), talents.get(group.talent_id), apls.get(group.apl_id))
-                history_scheme = {'pk': group.pk, 'profile': profile, 'talent': talent, 'apl': apl}
-                simulations = with_report(SimcReferenceSimulation.objects.filter(
-                    config=selected, **resource_keys,
-                ).select_related('task').only('snapshot', 'status', 'dps', 'error', 'created_at',
-                                              'task__error_detail')).order_by('-pk')
-                page = Paginator(simulations, 40).get_page(request.GET.get('page'))
-                _attach_execution_details(page)
-                current_signatures = {}
-                for row in page:
-                    try:
-                        scene = scenario_for_snapshot(selected, row.snapshot, scenarios=scenarios)
-                        row.scene_name = scene.name if scene else '历史场景'
-                        if scene and scene.pk not in current_signatures:
-                            current_signatures[scene.pk] = _compute_content_hash(snapshot(
-                                selected, profile, talent, apl, scene, published_resources=published))
-                        row.is_stale = not scene or current_signatures[scene.pk] != _compute_content_hash(
-                            normalized_snapshot(row.snapshot))
-                    except (ValueError, KeyError):
-                        row.is_stale = True
-            else:
-                scheme_page = scheme_results(selected, request.GET.get('page'), spec=public, scenarios=scenarios)
-            timings.mark('history' if history_scheme else 'schemes')
         from botend.dashboard.dashboard import DashboardView
         dashboard = DashboardView()
         dashboard.setup(request)
@@ -508,8 +466,8 @@ class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):
             'view_mode': self.view_mode, 'management_title': self.management_title,
             'management_description': self.management_description, 'management_url': request.path,
             'spec_groups': spec_groups.items(), 'spec_count': sum(len(rows) for rows in spec_groups.values()),
-            'configs': configs, 'selected': selected, 'active_scenarios': scenarios, 'form': form, 'result': result, 'page': page,
-            'publication_form': publication_form, 'scheme_page': scheme_page, 'history_scheme': history_scheme,
+            'configs': configs, 'selected': selected, 'form': form, 'result': result,
+            'publication_form': publication_form,
             'module_section': 'publication' if self.view_mode == 'publication' else 'reference', 'admin_ranking': True,
         })
         workflow = workflow_context(request, selected, page=self.view_mode, branch='ptr' if use_ptr else 'retail')
@@ -519,14 +477,6 @@ class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):
         context['selected_publication'] = publication
         if publication_form is not None and selected:
             context['publication_sections'] = publication_sections(publication_form, selected, workflow)
-        if scheme_page is not None:
-            from botend.services.simc_reference_rankings import ranking_spec_metadata
-            ranking_role = ranking_spec_metadata(selected.spec_key)['role']
-            for scheme in scheme_page:
-                for scene in scheme['scenes']:
-                    scene['ranking_role'] = ranking_role
-                scheme['editor_links'] = {kind: editor_url(kind, scheme[kind + '_id'], config=selected, page='results')
-                                          for kind in ('profile', 'talent', 'apl') if scheme[kind + '_id']} if workflow['can_edit'] else {}
         response = render(request, self.template_name, context, status=status)
         timings.mark('render')
         response['Cache-Control'] = 'private, no-store'
@@ -538,15 +488,6 @@ class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):
         if action not in self.allowed_actions:
             return self.render_page(request, result={'errors': ['该操作不属于当前管理页面']}, status=400)
         use_ptr = _management_ptr(request)
-        result_config = None
-        if self.view_mode == 'results':
-            if not self.kwargs.get('spec_key'):
-                return self.render_page(request, result={'errors': ['请先选择专精，再管理该专精的模拟结果']}, status=400)
-            scoped = SimcReferenceSimulationConfig.objects.filter(spec_key=self.kwargs['spec_key'], use_ptr=use_ptr).order_by('use_ptr')
-            config_id = request.POST.get('config') or request.GET.get('config')
-            result_config = get_object_or_404(scoped, pk=_positive_id(config_id)) if config_id else scoped.first()
-            if result_config is None:
-                raise Http404('专精不存在')
         if action == 'sync':
             initialize_configs()
             return redirect(reverse(self.url_name) + ('?branch=ptr' if use_ptr else ''))
@@ -563,32 +504,7 @@ class SimcReferenceManagementView(DashboardPermissionRequiredMixin, View):
             query = {'config': config.pk, 'saved': 'publication'}
             if use_ptr:
                 query['branch'] = 'ptr'
-            if publication.is_published:
-                result = enqueue_configs([config.pk], request.user.pk, force=False)
-                query.update(auto_created=result['created'], auto_skipped=result['skipped'])
-                if result['errors']:
-                    query['auto_error'] = 1
             return redirect(request.path + '?' + urlencode(query))
-        if action in ('generate', 'rerun', 'rerun_scheme', 'start_scheme'):
-            configs = SimcReferenceSimulationConfig.objects.filter(pk=result_config.pk)
-            combination = None
-            if action == 'start_scheme':
-                combination = tuple(_positive_id(request.POST.get(kind)) for kind in ('profile', 'talent', 'apl'))
-                if not is_public_combination(result_config, combination):
-                    raise Http404('该组合不属于当前专精的公开配置')
-            if action == 'rerun_scheme':
-                scheme = get_object_or_404(SimcReferenceSimulation, pk=_positive_id(request.POST.get('scheme')), config=result_config)
-                configs = configs.filter(pk=scheme.config_id)
-                combination = (scheme.profile_id, scheme.talent_id, scheme.apl_id)
-            if request.POST.get('config'):
-                config = get_object_or_404(configs, pk=_positive_id(request.POST['config']))
-                configs = configs.filter(pk=config.pk)
-            result = enqueue_configs(list(configs.values_list('pk', flat=True)), request.user.pk, force=action in ('rerun', 'rerun_scheme'), combination=combination)
-            return self.render_page(request, result=result)
-        if action == 'cancel':
-            simulation = get_object_or_404(SimcReferenceSimulation, pk=_positive_id(request.POST.get('simulation')), config=result_config)
-            SimcReferenceSimulation.objects.filter(pk=simulation.pk, status='queued').update(status='cancelled')
-            return redirect(f'{request.path}?config={result_config.pk}&scheme={simulation.pk}')
         return self.render_page(request, result={'errors': ['不支持的操作']}, status=400)
 
 
@@ -601,24 +517,23 @@ class SimcReferencePublicationView(SimcReferenceManagementView):
     allowed_actions = {'sync', 'publish'}
 
 
-class SimcReferenceResultsView(SimcReferenceManagementView):
-    view_mode = 'results'
-    url_name = 'simc_reference_results'
-    template_name = 'dashboard/simc_reference_results.html'
-    management_title = '模拟结果管理'
-    management_description = '查看已公开方案的 DPS 结果、运行历史与报告，模拟条件由全局配置统一管理。'
-    allowed_actions = {'generate', 'rerun', 'rerun_scheme', 'start_scheme', 'cancel'}
+class SimcReferenceResultsView(DashboardPermissionRequiredMixin, View):
+    dashboard_permission = 'frontend.simulations'
 
-    def get(self, request, **kwargs):
-        if not kwargs.get('spec_key'):
-            if request.GET.get('config'):
-                config = get_object_or_404(SimcReferenceSimulationConfig, pk=_positive_id(request.GET['config']))
-            else:
-                config = SimcReferenceSimulationConfig.objects.filter(use_ptr=_management_ptr(request)).order_by('spec_key').first()
-            if config:
-                query = request.GET.urlencode()
-                return redirect(reverse('simc_reference_spec_results', kwargs={'spec_key': config.spec_key}) + (f'?{query}' if query else ''))
-        return self.render_page(request)
+    def get(self, request, spec_key=None):
+        ptr = _management_ptr(request)
+        configs = SimcReferenceSimulationConfig.objects.filter(use_ptr=ptr)
+        if spec_key:
+            configs = configs.filter(spec_key=spec_key)
+        if request.GET.get('config'):
+            configs = configs.filter(pk=_positive_id(request.GET['config']))
+        if request.GET.get('scheme'):
+            trial = SchemeTrial.objects.filter(result_id=_positive_id(request.GET['scheme']),
+                version__slot__scheme__config__in=configs).select_related('version__slot').first()
+            if trial:
+                slot = trial.version.slot
+                return redirect(reverse('simc_scheme', args=[slot.scheme_id]) + f'?slot={slot.pk}#history')
+        return redirect(workflow_context(request, configs.first(), branch='ptr' if ptr else 'retail')['results_url'])
 
 
 class SimcReferenceEntryView(DashboardPermissionRequiredMixin, View):
@@ -627,7 +542,7 @@ class SimcReferenceEntryView(DashboardPermissionRequiredMixin, View):
     http_method_names = ['get', 'head', 'options']
 
     def get(self, request):
-        name = 'simc_reference_results' if request.GET.get('tab') == 'results' else 'simc_reference_publication'
+        name = 'simc_schemes' if request.GET.get('tab') == 'results' else 'simc_reference_publication'
         params = request.GET.copy()
         params.pop('tab', None)
         query = params.urlencode()
@@ -655,7 +570,7 @@ class SimcReferenceTasksView(DashboardPermissionRequiredMixin, View):
 
     def records(self, use_ptr):
         return SimcReferenceSimulation.objects.filter(
-            Q(selection__isnull=True) | Q(selection__winner=True) | Q(selection__legacy=True),
+            Q(selection__isnull=True) | Q(selection__winner=True) | Q(selection__legacy=True) | Q(scheme_trial__isnull=False),
             config__use_ptr=use_ptr,
         )
 
@@ -683,15 +598,13 @@ class SimcReferenceTasksView(DashboardPermissionRequiredMixin, View):
         )).order_by('-pk')
         page = Paginator(rows, 30).get_page(request.GET.get('page'))
         _attach_execution_details(page)
-        retry_rows = [r for r in page if r.status in ('failed', 'cancelled') and r.scenario and r.scenario.is_enabled]
-        if retry_rows:
-            public = reference_catalog(use_ptr=use_ptr, project_talent_titles=False, include_talent_codes=False)[1]
-            for row in retry_rows:
-                resources = public.get(row.config.spec_key, {})
-                row.can_retry = all(any(entry['id'] == pk for entry in resources.get(kind, ()))
-                                    for kind, pk in (('profiles', row.profile_id), ('talents', row.talent_id),
-                                                     ('apls', row.apl_id)))
+        links = {result: (scheme, slot, trial) for result, scheme, slot, trial in
+                 SchemeTrial.objects.filter(result_id__in=[r.pk for r in page]).values_list(
+                     'result_id', 'version__slot__scheme_id', 'version__slot_id', 'pk')}
         for row in page:
+            if row.pk in links:
+                scheme, slot, trial = links[row.pk]
+                row.scheme_url = reverse('simc_scheme', args=[scheme]) + f'?slot={slot}&reuse={trial}#editor'
             row.spec_label = labels.get(row.config.spec_key, {}).get('label', row.config.spec_key)
         branch = 'ptr' if use_ptr else 'retail'
         dashboard = DashboardView()
@@ -719,14 +632,6 @@ class SimcReferenceTasksView(DashboardPermissionRequiredMixin, View):
             changed = self.records(use_ptr).filter(pk=row.pk, status='queued').update(
                 status='cancelled', updated_at=timezone.now())
             notice = 'cancelled' if changed else 'changed'
-        elif action == 'retry' and row.status in ('failed', 'cancelled'):
-            combination = (row.profile_id, row.talent_id, row.apl_id)
-            if (not all(combination) or not row.scenario or not row.scenario.is_enabled
-                    or not is_public_combination(row.config, combination)):
-                raise Http404('该组合或场景已不可用')
-            result = enqueue_configs([row.config_id], request.user.pk, combination=combination,
-                                     scenario_id=row.scenario_id)
-            notice = 'queued' if result['created'] else ('skipped' if result['skipped'] else 'changed')
         else:
             raise Http404('操作不可用')
         query = request.GET.copy()

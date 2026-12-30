@@ -18,23 +18,31 @@
 <form method="get" class="sch-line">
 {% if use_ptr %}<input type="hidden" name="branch" value="ptr">{% endif %}
 <label>职业专精 <select name="config">{% for c in configs %}<option value="{{ c.pk }}"{% if selected == c %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select></label>
+<label>搜索 <input name="q" value="{{ query }}" placeholder="方案、装备、天赋或循环"></label>
 <button>查看方案</button><a href="{{ workflow.publication_url }}">管理公开资源</a>
 </form>
-{% for s in schemes %}
-<section><h2>{{ s.title }}</h2>
-<div class="sch-grid">{% for item in s.slots.all %}
-<a class="sch-choice" href="{% url 'simc_scheme' s.pk %}?slot={{ item.pk }}">
-<strong>{{ item.scene.name }} →</strong>
-{% if item.current %}<span>{{ item.current.talent.name }}</span><b>{{ item.current.dps|floatformat:"0g" }} DPS</b>{% else %}<span>尚未采用 · 配置并试跑</span>{% endif %}
-</a>{% endfor %}</div></section>{% endfor %}
 {% if selected %}
-<details class="sch-panel"{% if not schemes %} open{% endif %}><summary>新建方案或接入已有成绩</summary>
+<details class="sch-panel"{% if not schemes %} open{% endif %}><summary>新建方案</summary>
 <form method="post">{% csrf_token %}
 <label>方案名称<input required name="title" maxlength="100" placeholder="例如：山丘领主 · 团本与多目标" value="{{ request.POST.title }}"></label>
 {% include 'dashboard/_scheme_scenes.html' %}
 <button class="primary" name="action" value="create">建立方案</button>
 </form></details>{% endif %}
+<p>共 {{ schemes.paginator.count }} 份方案</p>
+{% for s in schemes %}
+<section><h2>{{ s.title }}</h2>
+<div class="sch-grid">{% for item in s.slots.all %}
+<a class="sch-choice" href="{% url 'simc_scheme' s.pk %}?slot={{ item.pk }}">
+<strong>{{ item.scene.name }} →</strong>
+{% if item.current %}<span>{{ item.current.talent.name }} · {{ item.current.profile.name }} · {{ item.current.apl.name }}</span><b>{{ item.current.dps|floatformat:"0g" }} DPS</b>{% else %}<span>尚未采用 · 配置并试跑</span>{% endif %}
+</a>{% endfor %}</div></section>{% endfor %}
+{% if schemes.has_other_pages %}<nav class="sch-line">
+{% if schemes.has_previous %}<a href="?config={{ selected.pk }}&amp;branch={{ use_ptr|yesno:'ptr,retail' }}&amp;q={{ query|urlencode }}&amp;page={{ schemes.previous_page_number }}">上一页</a>{% endif %}
+第 {{ schemes.number }} / {{ schemes.paginator.num_pages }} 页
+{% if schemes.has_next %}<a href="?config={{ selected.pk }}&amp;branch={{ use_ptr|yesno:'ptr,retail' }}&amp;q={{ query|urlencode }}&amp;page={{ schemes.next_page_number }}">下一页</a>{% endif %}
+</nav>{% endif %}
 {% else %}
+{% if missing_hero %}<p role="alert">原天赋缺少英雄树记录，已保留原成绩。试跑前请改选标明英雄树的公开天赋。</p>{% endif %}
 <nav class="sch-line" aria-label="方案场景">{% for item in slots %}
 <a href="?slot={{ item.pk }}"{% if item.pk == slot.pk %} aria-current="page"{% endif %}>{{ item.scene.name }}</a>{% endfor %}
 <a href="#history">试跑与历史 ↓</a></nav>
@@ -97,7 +105,7 @@
 <a href="{% url 'simc_reference_report' r.pk %}">报告</a></div>{% endif %}
 {% if r.error %}<p role="alert">{{ r.error }}</p>{% endif %}
 <details><summary>{{ t.attempt.reason|default:t.version.note }} · {{ r.talent.name }} · {{ r.profile.name }}</summary>
-<p>{% if t.imported %}历史接入人{% else %}版本登记人{% endif %} {{ t.version.author }}{% if t.attempt %} · 试跑发起人 {{ t.attempt.actor }}{% endif %} · 任务 {{ r.task_id }} · {% if r.selection.identity.executor == 'local' %}独立本机执行{% else %}节点 {{ r.selection.identity.agent|default:"历史未记录" }}{% endif %} · {{ r.selection.identity.build }} · {{ r.selection.identity.revision|slice:":10" }}</p>
+<p>{% if t.imported %}原成绩作者{% else %}版本登记人{% endif %} {% if t.imported %}#{{ r.requested_by_id }}{% else %}{{ t.version.author }}{% endif %}{% if t.attempt %} · 试跑发起人 {{ t.attempt.actor }}{% endif %} · 任务 {{ r.task_id }} · {% if r.selection.identity.executor == 'local' %}独立本机执行{% else %}节点 {{ r.selection.identity.agent|default:"历史未记录" }}{% endif %} · {{ r.selection.identity.build }} · {{ r.selection.identity.revision|slice:":10" }}</p>
 <p>授权来源 {{ t.version.source_apl.name }} · 实际使用 {{ r.apl.name }} #{{ r.apl_id }}</p><pre>{{ t.version.content }}</pre>
 </details>
 <div class="sch-line"><a href="?slot={{ slot.pk }}&amp;reuse={{ t.pk }}#editor">以此版继续改进</a>

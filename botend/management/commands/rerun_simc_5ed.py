@@ -308,6 +308,8 @@ class Command(BaseCommand):
         parser.add_argument('--confirm', default='')
 
     def handle(self, scope, action, confirm='', **kwargs):
+        if scope != 'trinket' and action in ('queue', 'retry', 'withdraw'):
+            raise CommandError('旧成绩批次写入已关闭，请在方案管理中试跑并采用')
         key = {'reference': KEY, 'reference8': compat.REFERENCE8, 'trinket': panel.NEXT}[scope]
         if action == 'withdraw' and scope != 'reference8':
             raise CommandError('仅可撤回312旧八目标未领取任务')

@@ -9,14 +9,14 @@
 {% block management_selector %}
 <div class="reference-context-bar">
     <div class="result-spec-selector"><label for="publication-spec-select">职业专精</label><select id="publication-spec-select" aria-label="选择专精">{% for class_name, specs in spec_groups %}<optgroup label="{{ class_name }}">{% for spec in specs %}<option value="{{ spec.url }}"{% if selected.spec_key == spec.key %} selected{% endif %}>{{ spec.label }}</option>{% endfor %}</optgroup>{% endfor %}</select></div>
-    {% if selected %}<div class="reference-context-links"><span class="publication-state">{% if selected_publication.is_published %}前台已启用{% else %}前台未启用{% endif %}</span><a href="{{ workflow.results_url }}">查看模拟结果</a><a href="{% url 'portal_simc_reference' %}?spec={{ selected.spec_key }}{% if use_ptr %}&amp;branch=ptr{% endif %}" target="_blank" rel="noopener">查看前台</a></div>{% endif %}
+    {% if selected %}<div class="reference-context-links"><span class="publication-state">{% if selected_publication.is_published %}前台已启用{% else %}前台未启用{% endif %}</span><a href="{{ workflow.results_url }}">进入方案管理</a><a href="{% url 'portal_simc_reference' %}?spec={{ selected.spec_key }}{% if use_ptr %}&amp;branch=ptr{% endif %}" target="_blank" rel="noopener">查看前台</a></div>{% endif %}
 </div>
 {% endblock %}
 {% block management_actions %}{% endblock %}
 {% block management_workspace %}
 {% if selected %}
 <form method="post" class="publication-form publication-editor" data-publication-form>{% csrf_token %}<input type="hidden" name="config" value="{{ selected.pk }}"><input type="hidden" name="action" value="publish">
-    <div class="publication-intro"><div><h2>{{ selected.label }}</h2><p>编辑源资料请使用 SimC 编辑器；这里维护公开范围。启用后保存将自动补齐缺失的模拟，已有成绩不会重跑。</p></div><label class="publication-switch">{{ publication_form.is_published }} 启用该专精的前台展示</label></div>
+    <div class="publication-intro"><div><h2>{{ selected.label }}</h2><p>编辑源资料请使用 SimC 编辑器；这里维护公开范围。保存仅更新授权范围，试跑与采用请前往方案管理。</p></div><label class="publication-switch">{{ publication_form.is_published }} 启用该专精的前台展示</label></div>
     {{ publication_form.non_field_errors }}
     <div class="publication-resource-grid">
     {% for section in publication_sections %}<section data-resource-section="{{ section.key }}" class="publication-resource-section" aria-labelledby="resource-{{ section.key }}">

@@ -14,7 +14,7 @@ def workflow_context(request, config=None, *, page='publication', branch='retail
     if branch == 'ptr':
         query = (query + '&' if query else '') + 'branch=ptr'
     publication = reverse('simc_reference_publication') + (f'?{query}' if query else '')
-    results = reverse('simc_reference_results') + (f'?{query}' if query else '')
+    results = reverse('simc_schemes') + (f'?{query}' if query else '')
     settings = reverse('simc_reference_settings') + '?' + urlencode({
         'branch': branch, **({'config': config_id} if config_id else {}),
     })

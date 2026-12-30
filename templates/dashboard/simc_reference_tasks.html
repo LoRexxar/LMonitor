@@ -13,7 +13,7 @@
     <button class="primary" type="submit">筛选</button>
     <a href="?{{ filters }}">刷新状态</a>
     <a href="{{ workflow.publication_url }}">公开配置管理</a>
-    <a href="{{ workflow.results_url }}">模拟结果管理</a>
+    <a href="{{ workflow.results_url }}">方案管理</a>
 </form>
 <nav class="admin-toolbar" aria-label="当前分支及专精的任务统计">
     {% for key,label,count in statuses %}
@@ -52,10 +52,10 @@
         <td>{{ row.created_at|date:'Y-m-d H:i:s' }}<small>{{ row.updated_at|date:'Y-m-d H:i:s' }}</small></td>
         <td>
             {% if row.has_report %}<a href="{% url 'simc_reference_report' row.pk %}" target="_blank" rel="noopener">SimC 报告</a>{% endif %}
-            {% if row.status == 'queued' or row.can_retry %}
+            {% if row.scheme_url %}<a href="{{ row.scheme_url }}">查看方案</a>{% endif %}
+            {% if row.status == 'queued' %}
             <form method="post">{% csrf_token %}<input type="hidden" name="simulation" value="{{ row.pk }}">
-                {% if row.status == 'queued' %}<button name="action" value="cancel">取消排队</button>
-                {% else %}<button name="action" value="retry">重新排队</button>{% endif %}
+                <button name="action" value="cancel">取消排队</button>
             </form>
             {% endif %}
         </td>

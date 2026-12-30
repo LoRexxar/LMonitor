@@ -11,7 +11,7 @@ from django.http import Http404
 from utils.log import logger
 
 from botend.constants.wow import CLASS_CN, CLASS_SPEC_MAP, SPEC_CN, SPEC_ICON
-from botend.models import SimcApl, SimcProfile, SimcTalentString, WowTalentVersion, SimcReferencePublication, SimcReferenceRankingEntry
+from botend.models import SimcApl, SimcProfile, SimcTalentString, WowTalentVersion, SimcReferencePublication
 from botend.services.simc_db_timing import StageTimings, measure_stage
 from botend.services.simc_player_config import (
     SUPPORTED_SIMC_SPEC_IDENTITIES, build_player_config_detail, canonical_simc_profile_key,
@@ -279,7 +279,8 @@ def reference_context(params, *, timings=None):
     talent_ids = [row['id'] for row in spec['talents']]
     codes = dict(SimcTalentString.objects.filter(pk__in=talent_ids).values_list('pk', 'talent'))
     titles = {}
-    for row in SimcReferenceRankingEntry.objects.filter(talent_id__in=talent_ids, is_current=True, config__use_ptr=use_ptr).exclude(
+    from .simc_reference_rankings import _read_queryset
+    for row in _read_queryset(use_ptr=use_ptr).filter(talent_id__in=talent_ids).exclude(
             talent_display_name='').order_by('-updated_at', '-pk').values('talent_id', 'talent_display_name'):
         titles.setdefault(row['talent_id'], row['talent_display_name'])
     for row in spec['talents']:
@@ -314,7 +315,6 @@ def reference_context(params, *, timings=None):
         preserved_id = talent_row['id'] if talent_row and talent_row in spec['talents'] else talent_default
         filtered = [r for r in spec['talents'] if r in selectable]
         talent_row = _select(filtered, '', preserved_id)
-    from botend.services.simc_reference_rankings import _read_queryset
     manual = bool(params.get('talent'))
     target = params.get('targets', '')
     from botend.models import SimcReferenceSimulationScenario

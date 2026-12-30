@@ -978,7 +978,7 @@
                             <li class="submenu-item" data-dashboard-section="frontend-settings" data-dashboard-url="{% url 'simc_reference_settings' %}{% if use_ptr %}?branch=ptr{% endif %}"><a href="{% url 'simc_reference_settings' %}{% if use_ptr %}?branch=ptr{% endif %}" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100">模拟配置</a></li>
                             {% endif %}
                             {% if 'frontend.simulations' in dashboard_permissions %}
-                            <li class="submenu-item" data-dashboard-section="frontend-results" data-dashboard-url="{% url 'simc_reference_results' %}{% if use_ptr %}?branch=ptr{% endif %}"><a href="{% url 'simc_reference_results' %}{% if use_ptr %}?branch=ptr{% endif %}" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100">模拟结果管理</a></li>
+                            <li class="submenu-item" data-dashboard-section="frontend-results" data-dashboard-url="{% url 'simc_schemes' %}{% if use_ptr %}?branch=ptr{% endif %}"><a href="{% url 'simc_schemes' %}{% if use_ptr %}?branch=ptr{% endif %}" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100">方案管理</a></li>
                             <li class="submenu-item" data-dashboard-section="frontend-tasks" data-dashboard-url="{% url 'simc_reference_tasks' %}{% if use_ptr %}?branch=ptr{% endif %}"><a href="{% url 'simc_reference_tasks' %}{% if use_ptr %}?branch=ptr{% endif %}" class="block px-4 py-2 text-sm text-gray-600 rounded-md hover:bg-gray-100">模拟任务与历史</a></li>
                             {% endif %}
                             {% if 'frontend.simulations' in dashboard_permissions %}
