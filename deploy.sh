@@ -67,12 +67,19 @@ stop_web_processes() {
 }
 
 gunicorn_master_pid() {
-    local pids pid ppid masters="" count=0
-    pids="$(pgrep -f 'gunicorn.*LMonitor\.wsgi:application' | tr '\n' ' ' || true)"
-    [ -n "${pids// /}" ] || return 1
-    for pid in $pids; do
+    local raw_pids pid comm py_pids="" ppid masters="" count=0
+    raw_pids="$(pgrep -f 'gunicorn.*LMonitor\.wsgi:application' | tr '\n' ' ' || true)"
+    [ -n "${raw_pids// /}" ] || return 1
+    for pid in $raw_pids; do
+        comm="$(ps -o comm= -p "$pid" 2>/dev/null | tr -d ' \r\n' || true)"
+        case "$comm" in
+            python*|gunicorn*) py_pids="$py_pids $pid" ;;
+        esac
+    done
+    [ -n "${py_pids// /}" ] || return 1
+    for pid in $py_pids; do
         ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' \r\n' || true)"
-        case " $pids " in
+        case " $py_pids " in
             *" $ppid "*) ;;
             *)
                 masters="$masters $pid"
@@ -84,18 +91,34 @@ gunicorn_master_pid() {
     echo "${masters# }"
 }
 
+gunicorn_worker_pids() {
+    local master_pid="$1" raw_pids pid comm workers=""
+    raw_pids="$(pgrep -P "$master_pid" | tr '\n' ' ' || true)"
+    for pid in $raw_pids; do
+        comm="$(ps -o comm= -p "$pid" 2>/dev/null | tr -d ' \r\n' || true)"
+        case "$comm" in
+            python*|gunicorn*) workers="$workers $pid" ;;
+        esac
+    done
+    echo "${workers# }"
+}
+
 reload_gunicorn_in_place() {
     [ "${DEPLOY_STOP_BEFORE_MIGRATE:-0}" != "1" ] || return 1
     [ "${DEPLOY_FORCE_WEB_RESTART:-0}" != "1" ] || return 1
     screen -list 2>/dev/null | grep -q '\.lmweb' || return 1
 
-    local master_pid old_workers cur_workers pid new_count old_alive i
+    local master_pid old_workers cur_workers pid new_count old_alive i listen_info
     master_pid="$(gunicorn_master_pid)" || return 1
     if command -v ss >/dev/null 2>&1; then
-        ss -tln 2>/dev/null | grep -q ':18000\b' || return 1
+        listen_info="$(ss -tlnp 2>/dev/null | grep ':18000\b' || true)"
+        [ -n "$listen_info" ] || return 1
+        if echo "$listen_info" | grep -q 'pid='; then
+            echo "$listen_info" | grep -Eq "pid=${master_pid}([^0-9]|$)" || return 1
+        fi
     fi
 
-    old_workers="$(pgrep -P "$master_pid" | tr '\n' ' ' || true)"
+    old_workers="$(gunicorn_worker_pids "$master_pid")"
     echo "平滑重载 lmweb Gunicorn (master PID=${master_pid}, HUP 零停机切换)"
     kill -HUP "$master_pid" 2>/dev/null || return 1
 
@@ -104,7 +127,7 @@ reload_gunicorn_in_place() {
             echo "警告: Gunicorn master 在平滑重载期间退出，回退冷启动"
             return 1
         fi
-        cur_workers="$(pgrep -P "$master_pid" | tr '\n' ' ' || true)"
+        cur_workers="$(gunicorn_worker_pids "$master_pid")"
         new_count=0
         old_alive=0
         for pid in $cur_workers; do
@@ -114,7 +137,7 @@ reload_gunicorn_in_place() {
             esac
         done
         if [ "$new_count" -ge 1 ] && [ "$old_alive" -eq 0 ] && curl -fsS http://127.0.0.1:18000/ >/dev/null; then
-            echo "lmweb Gunicorn 平滑重载完成 (新 worker=${new_count})"
+            echo "lmweb Gunicorn 平滑重载完成 (master=${master_pid}, 新 worker=${new_count})"
             return 0
         fi
         sleep 1
