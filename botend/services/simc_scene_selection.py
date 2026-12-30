@@ -79,8 +79,11 @@ def identity(config, agent_id=None):
         raise ValueError('分支天赋版本缺少完整构建')
     agents = config.backend.agents.filter(is_active=True, binary_available=True).exclude(
         task_scope=SimcAgent.TASK_SCOPE_REGULAR_ONLY).order_by('pk')
+    from simc_patches.variants.enhancement125 import variant
     eligible = []
     for agent in agents:
+        if agent.host_identifier == variant.HOST or scene_capabilities(agent).get('binary_sha256') == variant.BINARY:
+            continue
         proof = measured_claim(agent, config.use_ptr)
         if not proof or not agent.is_online() or not re.fullmatch(pattern, proof['build']):
             continue

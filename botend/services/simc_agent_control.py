@@ -299,6 +299,9 @@ def register_agent(payload, authorization):
             agent.registered_at = now
         if values['name'] is not None:
             agent.name = values['name']
+        from simc_patches.variants.enhancement125.variant import HOST
+        if agent.host_identifier == HOST:
+            agent.task_scope = SimcAgent.TASK_SCOPE_BENCHMARK_ONLY
         _apply_report(agent, values, now, registration=True)
         agent.save()
         if enrollment_code is not None:

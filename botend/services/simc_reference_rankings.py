@@ -242,10 +242,15 @@ def _comparable_groups(rows):
     # 未择优的公开组合留在同场景榜，已知二进制不同的优胜分别比较。
     original = []
     from .simc_warlock9 import group_keys
+    from simc_patches.variants.enhancement125 import variant
     approved = group_keys(rows)
     engines = defaultdict(list)
     for row in rows:
         if row.recommended:
+            if row.revision[1] == variant.BINARY:
+                if row.pk not in approved:
+                    continue
+                row.frequency_estimate = True
             engines[approved.get(row.pk, row.revision)].append(row)
         else:
             original.append(row)
@@ -342,7 +347,7 @@ def configuration_results(config, profile_id, talent_id, apl_id):
                 continue
             scene = row.current_scenario
             params = row.snapshot['simulation_params']
-            results[row.pk] = dict(params, issue_scope=_issue_scope(row), result_id=row.pk, dps=row.dps, ranking=rankings[(row.config_id, row.signature)],
+            results[row.pk] = dict(params, frequency_estimate=getattr(row, 'frequency_estimate', False), issue_scope=_issue_scope(row), result_id=row.pk, dps=row.dps, ranking=rankings[(row.config_id, row.signature)],
                 config_id=row.config_id, signature=row.signature, scenario_id=scene.pk,
                 spec_key=config.spec_key, profile_id=profile_id, talent_id=talent_id, apl_id=apl_id,
                 ranking_role=ranking_spec_metadata(config.spec_key)['role'],
@@ -431,7 +436,7 @@ def _ranked_entries(rows, anchor_pk=None):
             apl_name = scheme_apl_name(row.hero, targets, row.scheme_number)
             labels['apl'] = f'v{row.scheme_number}'
         entries.append({
-            'result_id': row.pk, 'issue_scope': _issue_scope(row),
+            'result_id': row.pk, 'issue_scope': _issue_scope(row), 'frequency_estimate': getattr(row, 'frequency_estimate', False),
             'rank': positions[row.pk], **metadata, 'hero': row.hero,
             'class_key': row.config.spec_key.partition('_')[0],
             'labels': labels, 'apl_original': row.apl.name,
@@ -527,7 +532,8 @@ def _scene_rows(selected, scene):
         When(Q(result__selection__isnull=True) | Q(result__selection__winner=True) | Q(result__scheme_trial__published=True), then=Exists(reports)),
         default=False,
     )) if math.isfinite(entry.result.dps)]
-    return params, _comparable_groups(rows)[-1] if rows else []
+    groups = _comparable_groups(rows)
+    return params, groups[-1] if groups else []
 
 
 def portal_ranking_url(use_ptr, scenario=None, spec=None, scope='overall', highlight=None):
@@ -608,7 +614,7 @@ def portal_ranking_page_context(use_ptr=False, scenario_id=None, *, scope='overa
     if scene:
         if cache_version:
             from botend.services.simc_reference_cache import cache_digest, get_or_build_shared
-            digest = cache_digest('rank_scene_v3', 'ptr' if use_ptr else 'live', settings.pk, scene.pk, cache_version)
+            digest = cache_digest('rank_scene_v4', 'ptr' if use_ptr else 'live', settings.pk, scene.pk, cache_version)
             snap, _hit = get_or_build_shared(
                 'rank_scene', digest, lambda: _scene_ranking_snapshot(settings, scene), ttl=1800,
             )

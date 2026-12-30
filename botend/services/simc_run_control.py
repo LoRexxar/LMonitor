@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from simc_patches.variants.enhancement125 import variant as enhancement
 import json
 import logging
 import re
@@ -269,6 +270,10 @@ def _discover_claim_task_id(agent, now):
         SimcTask.objects.filter(backend_id=agent.backend_id, is_active=True),
         agent.task_scope,
     ).annotate(has_expired_run=Exists(expired_run)).filter(has_expired_run=False)
+    if agent.host_identifier == enhancement.HOST:
+        candidates = candidates.filter(reference_simulation__selection__identity__agent=agent.pk,
+            reference_simulation__selection__identity__sha256=enhancement.BINARY,
+            reference_simulation__scheme_trial__published=False)
     # 使用 Exists 替代 INNER JOIN simc_simulation_run，直接沿 simctask_owner_queue_idx 索引顺序 LIMIT 1。
     task_id = candidates.filter(
         execution_owner=SimcTask.EXECUTION_OWNER_AGENT,
@@ -326,6 +331,10 @@ CLAIM_DISCOVERY_PAGE_SIZE = 32
 
 class _ConditionalIncompatible(Exception):
     """Abort only this candidate transaction; never fail it for other Agents."""
+
+
+class _ReservedTask(_ConditionalIncompatible):
+    """专用通道排队时，默认节点继续寻找普通任务，无任务时正常空闲。"""
 
 
 def _remaining_claim_task_ids(agent, now, first_id):
@@ -441,7 +450,9 @@ def claim_run(payload, authorization):
     try:
         return _claim_task(task_id, discovered_agent, authorization, instance_id)
     except _ConditionalIncompatible as exc:
-        first_error = str(exc)
+        first_error = None if isinstance(exc, _ReservedTask) else str(exc)
+    if discovered_agent.host_identifier == enhancement.HOST:
+        return None
     for next_id in _remaining_claim_task_ids(discovered_agent, timezone.now(), task_id):
         try:
             return _claim_task(next_id, discovered_agent, authorization, instance_id)
@@ -449,7 +460,9 @@ def claim_run(payload, authorization):
             continue
     # Preserve the diagnostic for a queue with no compatible work, but never
     # prevent a later ordinary/v2 Task from being considered in this same poll.
-    raise AgentAPIError(first_error, 409)
+    if first_error:
+        raise AgentAPIError(first_error, 409)
+    return None
 
 
 def _claim_timeout(task, resolved, runs):
@@ -525,6 +538,10 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
             raise AgentAPIError('Agent backend changed during claim', 409)
         if task is not None and not _task_scope_allows(agent.task_scope, task.is_benchmark_task):
             return None
+        reserved = agent.host_identifier == enhancement.HOST
+        if reserved and (agent.task_scope != SimcAgent.TASK_SCOPE_BENCHMARK_ONLY
+                         or not task or not task.is_benchmark_task):
+            return None
         scene_claim = None
         selection = None
         if task is not None and task.is_benchmark_task:
@@ -539,8 +556,12 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
                 from botend.services.simc_scene_selection import matches_agent, measured_claim
                 selection = ref['selection']
                 scene_claim = measured_claim(agent, ref['config__use_ptr'])
-                if selection and (not scene_claim or not matches_agent(agent, selection['identity'])):
-                    pinned = selection['identity']
+                pinned = (selection or {}).get('identity') or {}
+                if reserved != (pinned.get('sha256') == enhancement.BINARY):
+                    raise _ReservedTask('专用场景与默认节点隔离')
+                if selection and not {'agent', 'revision', 'sha256', 'ptr', 'build'} <= pinned.keys():
+                    raise _ConditionalIncompatible('缺少场景执行凭据')
+                if selection and (not scene_claim or not matches_agent(agent, pinned)):
                     assigned = (agent if agent.pk == pinned['agent'] else
                                 SimcAgent.objects.filter(pk=pinned['agent'], backend_id=task.backend_id).first())
                     if (not assigned or not matches_agent(assigned, pinned)) and not any(
@@ -552,6 +573,14 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
                             status='failed', error_detail=task.error_detail, completed_at=now)
                         return None
                     raise _ConditionalIncompatible('该场景批次已限定执行节点及二进制版本')
+        if reserved:
+            from . import simc_enhancement125 as special
+            from .simc_scheme_publication import frozen_for
+            trial = special.SchemeTrial.objects.filter(result__task=task, published=False, declined=False).first()
+            if not trial or not selection or not scene_claim or selection.get('batch') != 'reference-scheme':
+                return None
+        elif ((agent.capabilities or {}).get('scene_binary') or {}).get('binary_sha256') == enhancement.BINARY:
+            return None
         live_run_count = SimulationRun.objects.filter(
             lease_agent=agent, status='running', lease_expires_at__gt=now,
         ).count()
@@ -594,6 +623,8 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
 
         token = secrets.token_urlsafe(32)
         try:
+            if reserved:
+                frozen_for(trial)
             resolved = resolve_task(task)
             try:
                 conditional = freeze_for_agent(run, agent=agent,
@@ -606,6 +637,9 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
                 _locked_runs=locked_runs,
                 scene_strict=bool(selection and selection.get('source', {}).get('agent_probe')),
             )
+            if reserved:
+                from .simc_5ed import check_reference8_input
+                check_reference8_input(code, special.SPEC, single=task.simulation_params['desired_targets'] == 1)
             if selection and selection.get('batch') == 'reference-71601-5ed15ac-bloodlust8':
                 from .simc_5ed import check_reference8_input
                 check_reference8_input(code, resolved.profile_payload['spec'])
@@ -679,6 +713,10 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
             raise AgentAPIError('Run is no longer claimable', 409)
         if not _task_scope_allows(agent.task_scope, task.is_benchmark_task):
             raise AgentAPIError('Agent task scope changed during claim', 409)
+        if reserved and (agent.host_identifier != enhancement.HOST
+                         or agent.task_scope != SimcAgent.TASK_SCOPE_BENCHMARK_ONLY
+                         or not matches_agent(agent, pinned)):
+            raise AgentAPIError('专用节点在领取过程中发生变化', 409)
         _validate_fence(run, agent, token, instance_id, now)
         if run.input_hash != digest:
             raise AgentAPIError('Run input changed during claim', 409)

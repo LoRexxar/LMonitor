@@ -80,7 +80,9 @@ def local_filter():
 
 def group_keys(rows):
     # 不覆盖真实二进制身份。仅按切换事务封存的同一批 144+8 个报告分组。
-    if len({r.revision for r in rows if r.recommended}) < 2:
+    from . import simc_enhancement125 as special
+    if len({r.revision for r in rows if r.recommended}) < 2 and not any(
+            r.recommended and r.revision[1] == special.v.BINARY for r in rows):
         return {}
     state = published()
     if not state:
@@ -98,4 +100,6 @@ def group_keys(rows):
         if current:
             (prior if old in prior else new).add(current)
     identities = {tuple(state['prior']): prior, tuple(state['current']): new}
-    return {r.pk: KEY for r in rows if r.recommended and r.pk in identities.get(r.revision, ())}
+    keys = {r.pk: KEY for r in rows if r.recommended and r.pk in identities.get(r.revision, ())}
+    keys.update(dict.fromkeys(special.approved(rows, state), KEY))
+    return keys

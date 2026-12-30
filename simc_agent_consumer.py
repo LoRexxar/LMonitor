@@ -2547,7 +2547,7 @@ class SimcAgentConsumer:
         self.stop_event.set()
 
 
-def main() -> int:
+def main(consumer_class=None) -> int:
     parser = argparse.ArgumentParser(description='Standalone LMonitor SimC Agent')
     parser.add_argument(
         '--config', default=str(Path(__file__).resolve().with_name('simc_agent.json')),
@@ -2567,7 +2567,7 @@ def main() -> int:
         )
         process_lock.acquire()
         try:
-            consumer = SimcAgentConsumer(config, config_path=args.config)
+            consumer = (consumer_class or SimcAgentConsumer)(config, config_path=args.config)
             signal.signal(signal.SIGINT, consumer.stop)
             signal.signal(signal.SIGTERM, consumer.stop)
             consumer.run(once=args.once)

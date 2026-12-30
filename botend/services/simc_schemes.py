@@ -10,6 +10,7 @@ from django.utils import timezone
 from botend.constants.hero_talents import normalize_hero_subtree_names_zh, spec_hero_subtree_names
 from botend.models import (ReferenceScheme, SchemeScene, SchemeVersion, SchemeTrial, SchemeEvent,
                            SimcApl, SimcSceneBatch, SimcTask)
+from . import simc_enhancement125 as special
 from . import simc_5ed as release, simc_single_apl as single, simc_reference_ranking_index as index
 from . import simc_reference_simulations as sim, simc_scene_selection as scenes
 from .simc_reference_proof import composed, non_actions, native
@@ -95,7 +96,9 @@ def context(slot, user, data):
     profile, talent, apl, inputs, content = binding(slot, data)
     note = data.get('note', '').strip()
     require(0 < len(note) <= 300, '请填写变更或复测说明')
-    engine = scenes.identity(config)
+    require(data.get('channel', '') in ('', special.KEY), '未知执行通道')
+    engine = (special.identity(slot, inputs, talent) if data.get('channel') == special.KEY
+              else scenes.identity(config))
     require(engine['revision'] == config.backend.current_version and not config.backend.is_updating,
             '后端和节点修订不一致或正在更新')
     state = [user.pk, slot.pk, slot.generation, slot.current_id, inputs, content, engine, note]
@@ -119,6 +122,11 @@ def validate_engine(config, plan, code):
         with open(backend.simc_path, 'rb') as f:
             require(proof['chain'] == release.CHAIN and file_digest(f, 'sha256').hexdigest() == proof['sha256'],
                     '后端构建与已验凭据不一致')
+    if engine.get('variant') == special.KEY:
+        release.check_reference8_input(code, config.spec_key, single=plan['inputs']['simulation_params']['desired_targets'] == 1)
+        validator = deepcopy(backend)
+        validator.simc_path = special.validator_path()
+        return native(validator, plan['content'], engine, code)
     return native(backend, plan['content'], engine, code)
 
 
@@ -165,7 +173,9 @@ def submit(slot, user, data):
     require(actions(code) == actions(content) and non_actions(code) == non_actions(composed(task)),
             '合成的动作或非动作输入与预览不一致')
     diagnostics = validate_engine(config, plan, code)
-    require(scenes.identity(config, engine['agent']) == engine, '节点身份变化')
+    observed = (special.identity(slot, inputs, talent) if engine.get('variant') == special.KEY
+                else scenes.identity(config, engine['agent']))
+    require(observed == engine, '节点身份变化')
     apl, _ = SimcApl.objects.get_or_create(active_unique_key=f'system:global:scheme:{version.pk}',
         defaults=dict(name=scheme_apl_name(hero(talent), inputs['simulation_params']['desired_targets'], version.number),
             source=SimcApl.SOURCE_PTR_RESULT if config.use_ptr else 'retail_result', spec=source.spec,

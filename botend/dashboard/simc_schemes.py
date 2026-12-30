@@ -55,7 +55,7 @@ def compare(trial, errors=None):
     if base.snapshot['simulation_params'] != row.snapshot['simulation_params']:
         changed.append('战斗条件')
     for key in ('revision', 'sha256', 'build', 'patch', 'ptr'):
-        left, right = [(r.selection or {}).get('identity', {}).get(key) for r in (base, row)]
+        left, right = [((r.selection or {}).get('identity') or {}).get(key) for r in (base, row)]
         if left != right or (not left and key in ('revision', 'sha256', 'build')):
             changed.append('引擎或游戏版本')
             break
@@ -101,10 +101,11 @@ def editor(slot, post, reuse):
     data = dict(mode='library')
     if initial:
         data = dict(profile=initial.result.profile_id, talent=initial.result.talent_id,
-                    apl=initial.version.source_apl_id, content=initial.version.content, mode='edit')
+                    apl=initial.version.source_apl_id, content=initial.version.content, mode='edit',
+                    channel=((initial.result.selection or {}).get('identity') or {}).get('variant', ''))
     if post.get('action') in ('preview', 'submit', 'load'):
-        data = {k: post.get(k, '') for k in ('profile', 'talent', 'apl', 'content', 'note', 'mode')}
-    return dict(slot=slot, missing_hero=initial and not service.hero(initial.result.talent), profiles=profiles, talents=talents, apls=apls, trials=trials, fields=data,
+        data = {k: post.get(k, '') for k in ('profile', 'talent', 'apl', 'content', 'note', 'mode', 'channel')}
+    return dict(slot=slot, has_special=service.special.eligible(slot), missing_hero=initial and not service.hero(initial.result.talent), profiles=profiles, talents=talents, apls=apls, trials=trials, fields=data,
                 params=slot.scene.simulation_params, events=events,
                 pending=any(t.result.status in ('submitted', 'preparing', 'queued') for t in trials))
 

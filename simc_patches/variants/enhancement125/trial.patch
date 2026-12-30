@@ -1,0 +1,64 @@
+--- a/engine/class_modules/sc_shaman.cpp
++++ b/engine/class_modules/sc_shaman.cpp
+@@ -16,6 +16,7 @@
+ #include "class_modules/class_module.hpp"
+ #include "dbc/data_enums.hh"
+ #include "dbc/dbc.hpp"
++#include "dbc/client_data.hpp"
+ #include "item/item.hpp"
+ #include "item/special_effect.hpp"
+ #include "player/action_priority_list.hpp"
+@@ -2126,6 +2127,12 @@
+   void init_procs() override;
+   void init_uptimes() override;
+   void init_assessors() override;
++  bool use_short_dw() const
++  {
++    return dbc->ptr && dbc::client_data_build( true ) == 71601 && specialization() == SHAMAN_ENHANCEMENT &&
++           talent.ascendance->id() == 114051;
++  }
++
+   void init_rng() override;
+   bool validate_fight_style( fight_style_e style ) const override;
+   void init_special_effects() override;
+@@ -8956,7 +8963,15 @@
+     // During ascendance, Doom Winds pandemic-extends any existing buff, or triggers normally
+     else if ( is_variant( spell_variant::ASCENDANCE ) )
+     {
+-      p()->buff.doom_winds->trigger();
++      // 主动升腾先获得升腾光环。仅升腾外的漩涡武器触发使用独立时长。
++      if ( p()->use_short_dw() && !p()->buff.ascendance->check() )
++      {
++        p()->buff.doom_winds->trigger( p()->spell.ascendance_mw_passive->effectN( 2 ).time_value() );
++      }
++      else
++      {
++        p()->buff.doom_winds->trigger();
++      }
+     }
+     // During DRE-based Ascendance, Doom Winds does not get extension, only triggers for the special
+     // duration.
+@@ -11954,7 +11969,7 @@
+     sim->print_debug("{} attempts to proc doom_winds on {}, mw_stacks={}, success={}",
+       name(), state->action->name(), stacks, success );
+ 
+-    if ( success )
++    if ( success && !( use_short_dw() && buff.doom_winds->check() ) )
+     {
+       action.doom_winds_asc->execute_on_target( state->target );
+     }
+@@ -13268,11 +13283,11 @@
+   if ( talent.ascendance.ok() )
+   {
+     rng_obj.asc_dw
+-        .set_param_fn( []( rng::deck_rng_wrapper_t<rng::dre_deck_rng_t>& obj ) {
++        .set_param_fn( [this]( rng::deck_rng_wrapper_t<rng::dre_deck_rng_t>& obj ) {
+           // Default: 3 successful procs per deck
+           auto n_draws = obj.opt_success() != -1 ? as<unsigned>( obj.opt_success() ) : 3U;
+-          // Default: 600 total cards
+-          auto n_total = obj.opt_total() > 0 ? obj.opt_total() : 600U;
++          // 仅指定测试服增强采用实验牌组，显式设置仍优先。
++          auto n_total = obj.opt_total() > 0 ? obj.opt_total() : ( use_short_dw() ? 125U : 600U );
+           return std::make_tuple( n_total, n_draws, 10U );
+         } )
+         .build();

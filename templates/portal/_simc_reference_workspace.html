@@ -51,6 +51,7 @@
         {% if simulation_results %}<dl>{% for result in simulation_results %}<div><dt>
             <div class="reference-scene-head">
                 <div><b class="reference-target">{{ result.desired_targets }}T</b>{% simc_scenario_label result.scenario_name result.desired_targets result.max_time %}</div>
+                {% if result.frequency_estimate %}{% include 'shared/simc_frequency_estimate.html' %}{% endif %}
                 {% include 'shared/simc_issue_badge.html' with bugs=issue_lookup|issues_for:result.result_id scope=result.issue_scope only %}
                 {% if result.has_report %}<a class="reference-report-link" href="{% url 'portal_simc_reference_report' result.result_id %}{% if use_ptr %}?branch=ptr{% endif %}" target="_blank" rel="noopener">查看报告</a>{% endif %}
             </div>
