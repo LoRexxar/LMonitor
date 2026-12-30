@@ -5,14 +5,21 @@ TITLE = '首页与资讯'
 API = '/portal/api/'
 
 
-def listing(client, name):
-    body = client.get_json(API + name + '/')
+def listing(client, name, query=''):
+    suffix = ('?' + query) if query else ''
+    body = client.get_json(API + name + '/' + suffix)
     require(body.get('status') == 'success', '列表接口未成功')
     return body.get('data')
 
 
 def drill(client, name, page):
     rows = listing(client, name)
+    if name == 'blueposts' and not rows:
+        # 暴雪假期周 7 天内可能无新蓝贴，详情下钻顺延至 30/90 天窗口验证真实文章链路。
+        for days in (30, 90):
+            rows = listing(client, name, f'days={days}')
+            if rows:
+                break
     require(isinstance(rows, list) and rows, '列表无内容')
     row = rows[0]
     key = str(row.get('id', ''))

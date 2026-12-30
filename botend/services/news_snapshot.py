@@ -88,15 +88,25 @@ def lightweight_rows():
               'publish_time', 'reply_count', 'nga_board_id',
               'blizzard_topic__category__game_version', 'blizzard_topic__category__external_id',
               'blizzard_topic__category__name', 'blizzard_topic__category__url')
-    # 显式等值范围使布尔列也能作为发布顺序复合索引的首列。
+    # 显式等值范围使布尔列也能作为发布顺序复合索引的首列；
+    # NGA 热帖 600 字摘要延后到选出最多 40+40 条后按主键一次回读，避免全表扫大文本页。
     return (WowArticle.objects.filter(is_active__in=[True])
             .annotate(content_flag=Substr('content', 1, 1), translation_flag=Substr('content_cn', 1, 1),
                       blocks_prefix=Case(When(source='blizzard_tracker', then=Substr('content_blocks', 1, 2)),
-                                         default=Value(''), output_field=CharField()),
-                      preview=Case(When(source='nga', reply_count__gt=20, then=Substr('content', 1, 600)),
-                                   default=Value(''), output_field=CharField()))
-            .values(*fields, 'content_flag', 'blocks_prefix', 'translation_flag', 'preview')
+                                         default=Value(''), output_field=CharField()))
+            .values(*fields, 'content_flag', 'blocks_prefix', 'translation_flag')
             .order_by('-publish_time', '-id').iterator(chunk_size=1000))
+
+
+def _load_nga_previews(rows):
+    """仅对最终展示的 NGA 热帖按主键一次回读 600 字正文并转纯文本摘要。"""
+    ids = list(dict.fromkeys(row['id'] for row in rows))
+    if not ids:
+        return {}
+    previews = {}
+    for pk, raw_preview in WowArticle.objects.filter(pk__in=ids).order_by().values_list('pk', Substr('content', 1, 600)):
+        previews[pk] = BeautifulSoup(raw_preview or '', 'html.parser').get_text(' ', strip=True)[:200]
+    return previews
 
 
 def _ptr_originals(rows):
@@ -255,9 +265,6 @@ def refresh_news_snapshot(*, poll=False):
                     'nga_hot': row['source'] == 'nga' and row['category'] == 'hot' and row['reply_count'] > 20,
                     'nga_fallback': row['source'] == 'nga' and row['reply_count'] > 20,
                 }
-                # 仅为实际显示的热帖生成摘要，历史归档不逐篇解析 HTML。
-                if any(flags[key] and len(home[key]) < 40 for key in ('nga_hot', 'nga_fallback')):
-                    row['_preview'] = BeautifulSoup(raw['preview'] or '', 'html.parser').get_text(' ', strip=True)[:200]
                 for key in ('nga_hot', 'nga_fallback'):
                     if flags[key] and len(home[key]) < 40:
                         home[key].append(row)
@@ -294,6 +301,11 @@ def refresh_news_snapshot(*, poll=False):
                 save_chunk()
             if home_chunk:
                 save_home_chunk()
+            nga_preview_rows = home['nga_hot'] + home['nga_fallback']
+            if nga_preview_rows:
+                previews = _load_nga_previews(nga_preview_rows)
+                for row in nga_preview_rows:
+                    row['_preview'] = previews.get(row['id'], '')
             cards = _ptr_cards(select_ptr_rows(ptr_candidates, _ptr_originals(ptr_candidates)))
             home[PTR_SECTION] = cards[:PTR_LIMIT]
             body = {'schema': SCHEMA, 'shards': shards, 'sources': dict(source_counts),
