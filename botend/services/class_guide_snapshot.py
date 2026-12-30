@@ -16,7 +16,7 @@ import uuid
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import close_old_connections, connection, transaction
-from django.db.models import Value
+from django.db.models import TextField, Value
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Coalesce, SHA256
 from django.db.models.signals import m2m_changed, post_delete, post_save
@@ -156,6 +156,29 @@ def _save_article(article):
     return _save_content(article)
 
 
+def _guide_metadata_queryset(*, use_db_digest):
+    """构建攻略轻量首轮查询；MySQL 下用数据库摘要跳过 65+ MiB 宽列回传。"""
+    guide_qs = (
+        ClassGuide.objects.filter(archived=False)
+        .defer('source_markdown', 'source_payload')
+        .annotate(
+            featured_image=KeyTextTransform('featuredImage', 'source_payload'),
+            source_chapters=KeyTransform('chapters', 'source_payload'),
+        )
+        .order_by()
+        .prefetch_related('tags')
+    )
+    if use_db_digest:
+        empty_text = Value('', output_field=TextField())
+        guide_qs = guide_qs.defer('content_markdown', 'check_data').annotate(
+            body_sha256=SHA256('content_markdown'),
+            refs_sha256=SHA256(
+                Coalesce(KeyTextTransform('source_refs', 'check_data'), empty_text, output_field=TextField()),
+            ),
+        )
+    return guide_qs
+
+
 def _publish_page(template, context, header):
     # 随机标记仅存在于构建过程，最终文件记录字节偏移，避免与正文内容混淆。
     header_slot, management_slot = uuid.uuid4().hex, uuid.uuid4().hex
@@ -193,22 +216,7 @@ def refresh_guide_snapshot(*, poll=False):
             # 始终跳过 34.3 MiB 的 source_payload，仅提取 featuredImage 与 chapters；
             # MySQL 下首轮扫描一并跳过 content_markdown 与 check_data，只对需要编译的攻略回表。
             use_db_digest = connection.vendor == 'mysql'
-            guide_qs = (
-                ClassGuide.objects.filter(archived=False)
-                .defer('source_markdown', 'source_payload')
-                .annotate(
-                    featured_image=KeyTextTransform('featuredImage', 'source_payload'),
-                    source_chapters=KeyTransform('chapters', 'source_payload'),
-                )
-                .order_by()
-                .prefetch_related('tags')
-            )
-            if use_db_digest:
-                guide_qs = guide_qs.defer('content_markdown', 'check_data').annotate(
-                    body_sha256=SHA256('content_markdown'),
-                    refs_sha256=SHA256(Coalesce(KeyTextTransform('source_refs', 'check_data'), Value(''))),
-                )
-            guides = list(guide_qs)
+            guides = list(_guide_metadata_queryset(use_db_digest=use_db_digest))
             guides.sort(key=lambda g: (g.class_name, g.spec_name, g.title, g.id))
             need_compile = []
             for guide in guides:

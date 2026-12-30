@@ -349,3 +349,9 @@ class GuideSnapshotTests(TestCase):
         self.assertEqual(keys, sorted(keys))
         covers = {r['guide']['title']: r['cover'] for r in rows}
         self.assertEqual(covers['Z 标题'], 'https://example.com/z-cover.png')
+        # 验证 MySQL 摘要分支（use_db_digest=True）表达式类型一致且可正常编译为 SQL（防 FieldError 回归）。
+        digest_sql, _params = files._guide_metadata_queryset(use_db_digest=True).query.sql_with_params()
+        digest_select = digest_sql.upper().split('FROM', 1)[0]
+        self.assertIn('SHA2', digest_select)
+        for col in ('SOURCE_PAYLOAD', 'CONTENT_MARKDOWN', 'CHECK_DATA'):
+            self.assertIsNone(re.search(rf'(?:SELECT|,)\s*[`"]BOTEND_CLASSGUIDE[`"]\.[`"]{col}[`"]\s*(?:,|$)', digest_select))
